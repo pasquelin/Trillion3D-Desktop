@@ -1,0 +1,170 @@
+# Découpage en crates
+
+> **Provisoire** (DEC-015). Ce découpage a été posé avant les designs pour que le
+> squelette existe. Chaque design peut l'amender : ajouter, fusionner, scinder ou
+> renommer une crate, dans sa section « Architecture ».
+>
+> Fichier produit par `tools/gen-carte-crates.sh` à partir de `tools/crates.tsv` :
+> ne pas le modifier à la main.
+
+## Principes
+
+Ils répondent à D14 (temps de compilation) et à la spec `modules-et-build`.
+
+- **Petites crates**, une responsabilité chacune, préfixe `t3dd_`.
+- **Six couches.** Une crate ne dépend que de crates de sa couche ou d'une couche
+  inférieure. Aucun cycle, aucune exception tolérée.
+- **Pas de générique dans une API publique entre crates**, sauf justification dans un
+  design : c'est ce qui garde les recompilations locales.
+- **Macros procédurales à part**, dans des crates `*_macros` légères.
+- **Les crates vides ne déclarent aucune dépendance.** Les dépendances entre crates sont
+  fixées par les designs, pas par le squelette.
+- **Chaque crate déclare son chantier, sa couche et son design** dans
+  `[package.metadata.t3dd]`. Le contrôle de conformité refuse tout code dans une crate dont
+  le design n'est pas validé.
+- **Nos noms.** Aucune crate ne porte un nom venu d'Unreal (DEC-018). La couche GPU
+  s'appelle `gpu` (DEC-027).
+
+## Les couches
+
+| Couche | Nom | Contenu |
+|:---:|-----|---------|
+| 0 | Socle | mémoire, types de base, profilage, topologie : ne dépend de rien d'autre dans le moteur |
+| 1 | Cœur | tâches, ECS, réflexion, frame, registre de commandes, registre de réglages |
+| 2 | Plateforme et GPU | fenêtre, entrées, I/O, couche GPU et ses backends, shaders, render graph, présentation |
+| 3 | Contenu et rendu | assets, streaming, géométrie, matériaux, renderer, niveaux de rendu, rendu avancé |
+| 4 | Simulation et monde | physique, monde, animation, audio, interface en jeu, code de jeu, réseau |
+| 5 | Applications et outils | façade du moteur, terminal, MCP, UTCP, cook, import, build d'application, éditeur, process de jeu, export web |
+
+### Couche 0 — Socle
+
+| Crate | Chantier | Design | Rôle |
+|-------|:---:|--------|------|
+| `t3dd_profiling` | P0 | `workspace.md` | Tracy CPU and GPU instrumentation wrappers. |
+| `t3dd_base` | P1 | `core.md` | Foundation types: generational handles, ids, time, math re-exports. |
+| `t3dd_alloc` | P1 | `core.md` | Global allocator, per-frame arenas, typed pools, allocation-counting test allocator. |
+| `t3dd_topology` | P1 | `ordonnanceur.md` | CPU topology detection and placement of critical threads. |
+
+### Couche 1 — Cœur
+
+| Crate | Chantier | Design | Rôle |
+|-------|:---:|--------|------|
+| `t3dd_tasks` | P1 | `ordonnanceur.md` | Work-stealing task scheduler and per-frame dependency graph. |
+| `t3dd_ecs` | P1 | `ecs.md` | Archetype ECS with SoA storage, change detection and deferred structural commands. |
+| `t3dd_ecs_macros` | P1 | `ecs.md` | Derive macros for t3dd_ecs. |
+| `t3dd_reflect` | P1 | `ecs.md` | Compile-time reflection metadata, emitted only where tools need it. |
+| `t3dd_reflect_macros` | P1 | `ecs.md` | Derive macros for t3dd_reflect. |
+| `t3dd_frame` | P1 | `frame.md` | Frame pipelining, fixed timestep and transform interpolation. |
+| `t3dd_command` | P1 | `commandes.md` | Command registry: one declaration feeds the terminal, MCP and UTCP surfaces. |
+| `t3dd_command_macros` | P1 | `commandes.md` | Derive macros for t3dd_command. |
+| `t3dd_settings` | P1 | `reglages.md` | Settings registry: every tunable value is declared once with a default, bounds and a scope. |
+
+### Couche 2 — Plateforme et GPU
+
+| Crate | Chantier | Design | Rôle |
+|-------|:---:|--------|------|
+| `t3dd_platform` | P2 | `presentation.md` | Windowing and OS event pump. |
+| `t3dd_input` | P2 | `presentation.md` | Raw input, gamepads and late input sampling. |
+| `t3dd_gpu` | P2 | `gpu.md` | Thin bindless GPU abstraction: types and backend interface. |
+| `t3dd_gpu_metal` | P2 | `gpu.md` | Metal backend of t3dd_gpu. |
+| `t3dd_gpu_vulkan` | P2 | `gpu.md` | Vulkan backend of t3dd_gpu. |
+| `t3dd_gpu_d3d12` | P2 | `gpu.md` | Direct3D 12 backend of t3dd_gpu. |
+| `t3dd_shader` | P2 | `shaders-et-pipelines.md` | Shader front ends (Slang and Rust), pipeline creation at load time and on-disk pipeline cache. |
+| `t3dd_render_graph` | P2 | `render-graph.md` | Render graph with automatic barriers, transient aliasing and async compute scheduling. |
+| `t3dd_present` | P2 | `presentation.md` | Presentation, frame pacing, FPS limiter and latency markers. |
+| `t3dd_io` | P4 | `io-et-streaming.md` | Native asynchronous I/O backends. |
+
+### Couche 3 — Contenu et rendu
+
+| Crate | Chantier | Design | Rôle |
+|-------|:---:|--------|------|
+| `t3dd_geometry` | P3 | `renderer.md` | Meshlet building and geometry processing. |
+| `t3dd_renderer` | P3 | `renderer.md` | GPU-driven renderer: GPU scene, two-pass culling, visibility buffer. |
+| `t3dd_material` | P3 | `eclairage.md` | Materials and deferred material shading. |
+| `t3dd_lighting` | P3 | `eclairage.md` | Clustered lighting. |
+| `t3dd_upscale` | P3 | `upscaling.md` | Temporal upscaler and vendor upscaler integrations. |
+| `t3dd_render_levels` | P3 | `niveaux-de-rendu.md` | Render levels: named sets of setting values, device detection and runtime adaptation. |
+| `t3dd_asset` | P4 | `assets.md` | Zero-deserialization runtime asset formats and content-addressed handles. |
+| `t3dd_streaming` | P4 | `io-et-streaming.md` | Priority streaming by distance and visibility. |
+| `t3dd_virtual_geometry` | P10 | `geometrie-virtualisee.md` | Virtualized geometry: cluster hierarchy, continuous LOD, software rasterization. |
+| `t3dd_virtual_shadows` | P10 | `ombres-virtuelles.md` | Virtual shadow maps with cached pages. |
+| `t3dd_gi` | P10 | `illumination-globale.md` | Real-time global illumination and reflections. |
+| `t3dd_virtual_texture` | P10 | `texturing-virtuel.md` | Virtual texturing and sparse texture streaming. |
+
+### Couche 4 — Simulation et monde
+
+| Crate | Chantier | Design | Rôle |
+|-------|:---:|--------|------|
+| `t3dd_physics` | P5 | `physique.md` | Jolt physics driven by the engine task scheduler. |
+| `t3dd_world` | P6 | `monde.md` | Spatial cells, cell streaming and 64-bit world positions. |
+| `t3dd_animation` | P6b | `animation.md` | Skeletal animation, GPU skinning, blending, state machines, IK, retargeting and ragdoll. |
+| `t3dd_audio` | P6b | `audio.md` | Audio playback, bus mixing, 3D spatialization and streaming on a dedicated low-latency thread. |
+| `t3dd_ui` | P6b | `interface-de-jeu.md` | Retained user interface for games and for the editor, stored in the ECS and redrawn only when it changes. |
+| `t3dd_game` | P7 | `code-de-jeu.md` | Game-facing API: what a game written in Rust links against. |
+| `t3dd_hot_reload` | P7 | `code-de-jeu.md` | Hot reload of Rust game code during development. |
+| `t3dd_wasm_host` | P7 | `code-de-jeu.md` | Sandboxed host for Rust game code compiled to WebAssembly. |
+| `t3dd_net` | P9 | `reseau.md` | Network transport. |
+| `t3dd_replication` | P9 | `reseau.md` | ECS state replication, interest management, prediction and reconciliation. |
+
+### Couche 5 — Applications et outils
+
+| Crate | Chantier | Design | Rôle |
+|-------|:---:|--------|------|
+| `t3dd_cli` | P1 | `commandes.md` | Terminal front end generated from the command registry. |
+| `t3dd_mcp` | P1 | `commandes.md` | MCP server generated from the command registry. |
+| `t3dd_utcp` | P1 | `commandes.md` | UTCP manual generated from the command registry. |
+| `t3dd_engine` | P1 | `core.md` | Engine facade assembling the runtime crates. |
+| `t3dd_import` | P4 | `assets.md` | Source asset import. |
+| `t3dd_cook` | P4 | `assets.md` | Incremental content-addressed cook and hot asset reload. |
+| `t3dd_bundle` | P7 | `application-native.md` | Builds, bundles and signs a native game application. |
+| `t3dd_editor_protocol` | P8 | `mode-play.md` | Protocol between the editor and the game process. |
+| `t3dd_player` | P8 | `mode-play.md` | Game process launched by the editor in Play mode. |
+| `t3dd_editor` | P8 | `editeur.md` | Editor built on t3dd_ui: on-demand redraw, transactions, every action a command. |
+| `t3dd_export_web` | P8b | `export-web.md` | Exports a project to the Trillion3D web runtime. |
+
+Les rôles sont les descriptions des manifestes, en anglais comme le code.
+
+## Par chantier
+
+56 crates.
+
+| Chantier | Crates |
+|:---:|--------|
+| P0 | `t3dd_profiling` |
+| P1 | `t3dd_base`, `t3dd_alloc`, `t3dd_topology`, `t3dd_tasks`, `t3dd_ecs`, `t3dd_ecs_macros`, `t3dd_reflect`, `t3dd_reflect_macros`, `t3dd_frame`, `t3dd_command`, `t3dd_command_macros`, `t3dd_settings`, `t3dd_cli`, `t3dd_mcp`, `t3dd_utcp`, `t3dd_engine` |
+| P2 | `t3dd_platform`, `t3dd_input`, `t3dd_gpu`, `t3dd_gpu_metal`, `t3dd_gpu_vulkan`, `t3dd_gpu_d3d12`, `t3dd_shader`, `t3dd_render_graph`, `t3dd_present` |
+| P3 | `t3dd_geometry`, `t3dd_renderer`, `t3dd_material`, `t3dd_lighting`, `t3dd_upscale`, `t3dd_render_levels` |
+| P4 | `t3dd_io`, `t3dd_asset`, `t3dd_streaming`, `t3dd_import`, `t3dd_cook` |
+| P5 | `t3dd_physics` |
+| P6 | `t3dd_world` |
+| P6b | `t3dd_animation`, `t3dd_audio`, `t3dd_ui` |
+| P7 | `t3dd_game`, `t3dd_hot_reload`, `t3dd_wasm_host`, `t3dd_bundle` |
+| P8 | `t3dd_editor_protocol`, `t3dd_player`, `t3dd_editor` |
+| P8b | `t3dd_export_web` |
+| P9 | `t3dd_net`, `t3dd_replication` |
+| P10 | `t3dd_virtual_geometry`, `t3dd_virtual_shadows`, `t3dd_gi`, `t3dd_virtual_texture` |
+
+P0 crée en plus une crate d'outillage `xtask` (mesure du temps de build), hors de
+`crates/`.
+
+## Ce qui n'est pas dans le squelette
+
+- **Bancs** : `bench/`, un dossier par banc, créés par les chantiers.
+- **Exemples** : `examples/`, un par chantier.
+- **Jeux** : un jeu créé avec le moteur est un projet Rust séparé qui dépend de
+  `t3dd_game` (DEC-053).
+
+## Ajouter ou modifier une crate
+
+1. Le besoin est écrit dans un design, section « Architecture », avec la couche visée.
+2. Après validation du design : ajouter la ligne dans `tools/crates.tsv`, puis lancer
+   `tools/gen-squelette.sh`, qui crée la crate sans toucher aux existantes, et
+   `tools/gen-carte-crates.sh`, qui régénère ce fichier.
+
+Renommer ou supprimer une crate se fait à la main, dans le même commit que la mise à jour
+de `tools/crates.tsv`.
+
+## Vérification
+
+P0 livre un test qui échoue si une crate dépend d'une couche supérieure ou si un cycle
+apparaît (`docs/plan/P0-squelette.md`, tâche 7).

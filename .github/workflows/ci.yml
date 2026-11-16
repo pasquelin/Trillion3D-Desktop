@@ -1,0 +1,71 @@
+# CI du workspace.
+# Hébergement supposé : GitHub Actions (DEC-043, docs/plan/decisions.md).
+#
+# La CI vérifie la conformité, le format, les lints, la compilation et les tests.
+# Elle ne mesure pas la performance : les bancs tournent sur la machine de référence
+# (docs/regles/08-machine-de-reference.md).
+
+name: ci
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: always
+  RUSTFLAGS: -D warnings
+
+jobs:
+  conformite:
+    name: Conformité (règles n°1 à n°3)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Installer cargo-deny
+        run: cargo install cargo-deny --locked
+      - name: Contrôle de conformité
+        run: tools/check-conformite.sh
+
+  format:
+    name: Format
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt
+      - run: cargo fmt --all --check
+
+  build:
+    name: Build et tests (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        # macOS : plateforme de référence (Metal). Linux et Windows : vérification
+        # de compilation des chemins Vulkan et D3D12, non mesurés (DEC-047).
+        os: [macos-latest, ubuntu-latest, windows-latest]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy
+      - uses: Swatinem/rust-cache@v2
+      - name: Clippy
+        run: cargo clippy --workspace --all-targets
+      - name: Build
+        run: cargo build --workspace --all-targets
+      - name: Tests
+        run: cargo test --workspace
+
+  # Ajoutés par P0 (docs/plan/P0-squelette.md) :
+  #   - mesure du temps de build (à froid, incrémental sur une crate feuille, sans changement) ;
+  #   - build du profil release pour vérifier que le profil imposé compile.
+  # Ajouté par P1 :
+  #   - test de parité des surfaces de commande (critère C-8).

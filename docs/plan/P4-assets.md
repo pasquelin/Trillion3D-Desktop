@@ -1,0 +1,106 @@
+# P4 — Pipeline d'assets
+
+| | |
+|---|---|
+| **But** | Cook incrémental adressé par contenu, formats lisibles sans désérialisation, I/O natives asynchrones, streaming par priorité, rechargement à chaud. |
+| **Specs d'entrée** | `assets-registre-et-cook.md`, `assets-chargement-et-streaming.md` |
+| **Références Trillion3D** | `trillion3d-geometrie-et-lod.md` (compilateur, format, cache, pages), `trillion3d-export-web.md` (formats que le web accepte) |
+| **Designs à produire** | `assets.md`, `io-et-streaming.md` |
+| **Porte** | **STOP-design** après chaque design. |
+| **Dépend de** | P3 validé |
+
+## Designs et crates
+
+| Design | Contenu | Crates |
+|--------|---------|--------|
+| `assets.md` | Identité des assets, formats runtime, import, cook incrémental adressé par contenu, graphe de dépendances, rechargement à chaud | `t3dd_asset`, `t3dd_import`, `t3dd_cook` |
+| `io-et-streaming.md` | I/O asynchrones natives, décompression, chargement sans blocage, streaming par distance et visibilité, budgets mémoire | `t3dd_io`, `t3dd_streaming` |
+
+## Notions tirées de Trillion3D (DEC-057)
+
+Le compilateur d'assets de Trillion3D est en Rust, déterministe, à cache adressé par
+contenu : ces idées valent pour le natif, et `assets.md` dit ce qu'il en retient. Ce
+n'est pas un plafond : le pipeline natif vise plus haut (`docs/regles/11-trillion3d.md`).
+
+Ce compilateur sert surtout à l'export web (P8b) : c'est lui qui prépare les assets du
+jeu exporté (T3D-14). Pour cela, le cook conserve les sources triangulées, car la
+géométrie préparée pour Trillion3D Desktop ne s'importe pas telle quelle dans Trillion3D.
+
+## Défauts visés
+
+| Défaut | Ce que P4 doit montrer |
+|--------|------------------------|
+| D13 | Aucun chargement bloquant ; un asset cooké se lit sans désérialisation. |
+| D10 | Un asset modifié ne recuit que ce qui en dépend ; il se recharge à chaud. |
+| D1 | Charger ou décharger un asset ne passe par aucun ramasse-miettes. |
+| D4, D15 | Le streaming ne provoque ni allocation dans la frame ni saccade. |
+| D6 | Les pipelines dont un asset a besoin sont connus au cook et prêts au chargement. |
+
+## Techniques
+
+| MUST dans la première version | SHOULD avant la fin du chantier |
+|-------------------------------|---------------------------------|
+| T-IO-1, T-IO-2 | T-CPU-7 |
+
+Statut : Metal IO est mesuré ; io_uring et DirectStorage avec décompression GPU sont
+conçus sans être mesurés (DEC-048). Le design isole chaque backend d'I/O derrière la même
+interface.
+
+## Critères mesurés
+
+| Critère | Banc | Remarque |
+|---------|------|----------|
+| C-S2 chargement du niveau de référence | `bench/chargement-niveau` | < 2 s depuis le SSD interne, cache système vidé |
+| Durée d'un recook après modification d'un asset | `bench/cook-incremental` | chiffre publié ; seuil proposé dans `assets.md` |
+| C-3 zéro compilation de pipeline | `bench/chargement-niveau` | après la fin du chargement |
+| CMP-3, premier volet | `bench/cmp-traversee` | la traversée complète vient en P6 |
+| C-1, C-2, C-6, C-8 | — | toujours mesurés |
+
+Exemple : `examples/p4-assets` — importer, cuire, charger, modifier et recharger à chaud
+un asset, le tout par commandes.
+
+## Surface de commande minimale
+
+- import : importer un fichier source, lister les importeurs ;
+- cook : cuire un asset, un dossier ou tout le projet ; essai à blanc ; lire ce qui serait
+  recuit et pourquoi ;
+- registre : lister, chercher, lire les dépendances et les référents d'un asset ;
+- chargement : charger, décharger, lire l'état et la priorité d'une requête ;
+- streaming : lire les budgets, l'occupation, les requêtes en attente ;
+- événements : fin de cook, asset rechargé, échec de chargement.
+
+## Machine de référence
+
+- Stockage : SSD NVMe interne.
+- Pour mesurer C-S2, le cache de fichiers du système doit être vidé entre les essais ;
+  la fiche du banc dit comment.
+
+## Points d'attention tirés des specs
+
+**Registre et cook**
+- Le cook d'Unreal charge et sauvegarde sur le seul thread de jeu, avec des collectes
+  périodiques ; le multi-processus compense en répétant le chargement.
+- Les clés de données dérivées reposent sur des versions écrites à la main.
+- Deux moteurs d'incrémental coexistent ; le plus récent dépend d'un service externe.
+- Le démarrage de l'éditeur repose sur un balayage validé par la seule date des fichiers.
+- Renommer un asset charge tous les paquets qui le référencent.
+- L'identifiant runtime d'un paquet est un hash de son nom ; une collision n'est détectée
+  qu'à la mise en conteneur.
+
+**Chargement et streaming**
+- Voir `docs/specs/assets-chargement-et-streaming.md` : cas de chargement bloquant forcé,
+  étapes de finalisation sur le thread de jeu, rôle du ramasse-miettes au déchargement.
+
+## Déroulé
+
+1. Relire les specs ; lever les `[à vérifier]` décisifs.
+2. Rédiger les deux designs, relecture de conformité, **STOP-design** pour chacun.
+3. Après validation : implémenter par lots, mesurer.
+4. `docs/rapports/RAPPORT-P4.md`, puis **STOP-chantier**.
+
+## Terminé quand
+
+- [ ] Les deux designs portent `Statut : VALIDÉ`.
+- [ ] C-S2 est mesuré ; la durée de recook est publiée.
+- [ ] Un asset se recharge à chaud sans redémarrage, par commande.
+- [ ] Aucun chargement ne bloque une frame, test à l'appui ; le rapport est déposé.

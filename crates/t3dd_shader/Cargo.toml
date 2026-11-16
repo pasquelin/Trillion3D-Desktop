@@ -1,0 +1,17 @@
+[package]
+name = "t3dd_shader"
+description = "Shader front ends (Slang and Rust), pipeline creation at load time and on-disk pipeline cache."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+# Porte de validation : tools/check-conformite.sh refuse tout code dans cette
+# crate tant que son design ne porte pas « Statut : VALIDÉ ».
+[package.metadata.t3dd]
+chantier = "P2"
+couche = 2
+design = "docs/design/shaders-et-pipelines.md"
+
+[lints]
+workspace = true

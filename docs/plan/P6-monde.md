@@ -1,0 +1,101 @@
+# P6 — Monde
+
+| | |
+|---|---|
+| **But** | Partition du monde, streaming de cellules sans saccade, coordonnées `f64` et rendu relatif à la caméra. |
+| **Spec d'entrée** | `monde.md` |
+| **Référence Trillion3D** | `trillion3d-geometrie-et-lod.md` (HLOD, pages et résidence) |
+| **Design à produire** | `monde.md` |
+| **Porte** | **STOP-design**. |
+| **Dépend de** | P5 validé ; s'appuie sur P1 (ECS prévu pour `f64`), P3 (rendu), P4 (streaming) |
+
+## Design et crates
+
+| Design | Contenu | Crates |
+|--------|---------|--------|
+| `monde.md` | Partition spatiale, sources de streaming, états de cellule, activation en parallèle et sans blocage, niveaux de détail lointains, couches de données, positions en `f64`, conversion vers l'espace de rendu relatif à la caméra, streaming côté serveur | `t3dd_world` |
+
+## Notions tirées de Trillion3D (DEC-057)
+
+Le HLOD est l'un des sujets que le mainteneur dit avoir eu du mal à régler dans
+Trillion3D. `monde.md` s'en instruit — construction des groupes, critères de bascule,
+lien avec les cellules et le streaming, journal des difficultés — sans s'y limiter : le
+monde natif vise plus haut (`docs/regles/11-trillion3d.md`, T3D-2, T3D-4).
+
+L'étude relève : un HLOD par cellule, construit depuis les objets d'origine de la
+cellule ; des clés de cellule qui rendent la construction incrémentale ; une bascule
+atomique après quelques images d'échauffement ; une bascule décidée par la distance, pas
+par l'erreur projetée. Difficulté notable : des niveaux fusionnés qui redessinaient
+plusieurs millions de triangles.
+
+## Défauts visés
+
+| Défaut | Ce que P6 doit montrer |
+|--------|------------------------|
+| D12 | Monde ouvert et grande précision natifs, pas greffés ; le serveur ne garde pas tout actif. |
+| D13 | Aucun chargement de cellule ne bloque le jeu ; un streaming en retard ne gèle pas la partie. |
+| D15 | Activer ou désactiver une cellule ne provoque pas de saccade. |
+| D1 | Décharger une cellule ne déclenche aucun ramasse-miettes. |
+| D2 | L'activation d'une cellule est parallèle, pas séquentielle sur un thread unique. |
+| D16 | Joueur immobile : aucun travail de streaming. |
+
+## Techniques
+
+| MUST dans la première version | SHOULD |
+|-------------------------------|--------|
+| T-IO-2 (streaming par distance et visibilité), T-CPU-8 (changements structurels en lot) | — |
+
+Le brief place « partition du monde, coordonnées `f64` et rendu relatif à la caméra » dans
+la colonne « à la place » de D12 : c'est la technique principale du chantier.
+
+## Critères mesurés
+
+| Critère | Banc | Remarque |
+|---------|------|----------|
+| CMP-3 traversée de monde ouvert | `bench/cmp-traversee` | reproduite dans Unreal 5.8 ; saccades et streaming |
+| C-6 régularité pendant la traversée | `bench/cmp-traversee` | écart-type et 1 % les plus lents |
+| C-S2 chargement du niveau | `bench/chargement-niveau` | avec un monde partitionné |
+| C-3 zéro compilation de pipeline | `bench/cmp-traversee` | pendant toute la traversée |
+| C-1, C-2, C-5, C-8 | — | toujours mesurés |
+
+Exemple : `examples/p6-monde` — un monde partitionné traversé par une caméra scriptée par
+commandes.
+
+## Surface de commande minimale
+
+- partition : lire la grille, les cellules, leur état, leur contenu ;
+- streaming : ajouter, déplacer, retirer une source ; forcer le chargement ou le
+  déchargement d'une cellule ; lire les budgets et la file d'attente ;
+- coordonnées : lire et écrire une position en grande précision ; lire l'origine de rendu ;
+- couches de données : lister, activer, désactiver ;
+- événements : cellule chargée, activée, désactivée, déchargée ; streaming en retard.
+
+## Points d'attention tirés de la spec
+
+- Dans Unreal, l'activation d'une cellule est séquentielle sur le thread de jeu, dans un
+  budget de temps, un niveau à la fois.
+- Tout déchargement force un ramasse-miettes global.
+- Quand le streaming est en retard, le jeu est gelé par une vidange synchrone des
+  chargements.
+- Par défaut, le serveur garde toutes les cellules actives.
+- Le grand monde d'Unreal est hybride : double précision en jeu, simple précision côté
+  GPU avec décalage par tuile. Le recentrage d'origine hérité est sans lien avec la
+  partition du monde.
+- L'hystérésis se réduit à une quantification de la position de la source : aucun écart
+  entre rayon de chargement et rayon de déchargement n'a été lu.
+- Bien fait chez Unreal, donc barre à dépasser : les niveaux de détail lointains masqués quand la cellule source est
+  visible ; la physique déjà en double précision.
+
+## Déroulé
+
+1. Relire la spec ; lever les `[à vérifier]` décisifs.
+2. Rédiger le design, relecture de conformité, **STOP-design**.
+3. Après validation : implémenter par lots, mesurer, comparer avec Unreal.
+4. `docs/rapports/RAPPORT-P6.md`, puis **STOP-chantier**.
+
+## Terminé quand
+
+- [ ] Le design porte `Statut : VALIDÉ`.
+- [ ] CMP-3 est mesuré des deux côtés ; la régularité pendant la traversée est publiée.
+- [ ] Un test prouve qu'aucune activation de cellule ne bloque une frame.
+- [ ] Le rapport est déposé.

@@ -1,0 +1,88 @@
+# P9 — Réseau
+
+| | |
+|---|---|
+| **But** | Réplication de l'état de l'ECS, par intérêt et en delta, avec prédiction côté client et réconciliation. |
+| **Spec d'entrée** | `reseau.md` ; à connaître : `physique.md`, `monde.md` |
+| **Design à produire** | `reseau.md` |
+| **Porte** | **STOP-design**. |
+| **Dépend de** | P8b validé ; s'appuie sur P1 (ECS prévu pour la réplication), P5 (déterminisme), P6 (zones) |
+
+## Design et crates
+
+| Design | Contenu | Crates |
+|--------|---------|--------|
+| `reseau.md` | Transport, description de l'état répliqué depuis l'ECS, suivi des modifications, intérêt par zones, priorisation, compression delta, prédiction et réconciliation, synchronisation du temps, rollback en option | `t3dd_net`, `t3dd_replication` |
+
+## Défauts visés
+
+| Défaut | Ce que P9 doit montrer |
+|--------|------------------------|
+| D12 | La réplication lit l'ECS tel qu'il a été conçu en P1 ; rien n'est greffé après coup. Un seul modèle de réplication, un seul modèle de prédiction. |
+| D2 | Le travail du serveur par entité et par connexion est parallèle. |
+| D16 | Une entité qui ne change pas ne coûte rien au serveur. |
+| D4 | Aucune allocation par paquet ni par entité sur le chemin chaud. |
+| D1 | L'état répliqué n'est pas décrit par une réflexion runtime. |
+
+## Techniques
+
+| Niveau | Technique |
+|--------|-----------|
+| SHOULD | T-NET-1 : transport QUIC ou UDP maison, compression delta, réplication par intérêt, prédiction et réconciliation ; rollback en option |
+
+Le brief classe tout le réseau en SHOULD : le design dit ce qui entre dans la première
+version et ce qui vient ensuite.
+
+## Critères mesurés
+
+| Critère | Banc | Remarque |
+|---------|------|----------|
+| Coût serveur par entité et par connexion | `bench/reseau-serveur` | chiffres publiés ; seuils proposés dans le design |
+| Bande passante par client | `bench/reseau-serveur` | avec et sans compression delta |
+| C-7 latence perçue avec prédiction | `bench/latence` | avec latence réseau simulée |
+| C-1, C-2, C-6, C-8 | — | toujours mesurés |
+
+Les mesures se font en local, sur la machine de référence, avec latence et perte
+simulées.
+
+Exemple : `examples/p9-reseau` — un serveur et deux clients sans fenêtre, lancés et
+observés par commandes.
+
+## Surface de commande minimale
+
+- session : héberger, rejoindre, quitter ; lister les connexions ;
+- réplication : lire ce qui est répliqué vers qui, les priorités, les zones d'intérêt ;
+- conditions réseau : simuler latence, gigue, perte ;
+- prédiction : lire les corrections appliquées, leur ampleur, leur fréquence ;
+- mesure : bande passante, taille des paquets, coût serveur ;
+- événements : connexion, déconnexion, correction, dépassement de budget.
+
+## Points d'attention tirés de la spec
+
+- Dans Unreal, le réseau est greffé sur le modèle objet : l'état répliqué est la liste des
+  champs réfléchis ; rôles et propriété sont des champs de l'acteur.
+- Trois systèmes de réplication coexistent, négociés à la connexion. Le plus récent est
+  un greffon désactivé par défaut et tourne dans un canal de l'ancien.
+- En réplication classique, pertinence, priorité, comparaison et sérialisation tournent
+  sur le thread de jeu, pour chaque couple acteur et connexion.
+- Du travail est refait quand rien ne change ; le mode à marquage explicite a moins gagné
+  que prévu, de l'aveu du source.
+- Quatre modèles de prédiction non unifiés.
+- Le temps serveur est répliqué sans compensation de latence.
+- Bien fait chez Unreal, donc barre à dépasser : la comparaison de propriétés partagée entre connexions.
+
+Le rollback dépend du déterminisme de Jolt, à établir dans `physique.md` (P5) et non dans
+le source d'Unreal.
+
+## Déroulé
+
+1. Relire les specs ; lever les `[à vérifier]` décisifs.
+2. Rédiger le design, relecture de conformité, **STOP-design**.
+3. Après validation : implémenter par lots, mesurer.
+4. `docs/rapports/RAPPORT-P9.md`, puis **STOP-chantier**.
+
+## Terminé quand
+
+- [ ] Le design porte `Statut : VALIDÉ`.
+- [ ] Le coût serveur et la bande passante sont publiés.
+- [ ] L'exemple à un serveur et deux clients tourne sans fenêtre ; le rapport est déposé.

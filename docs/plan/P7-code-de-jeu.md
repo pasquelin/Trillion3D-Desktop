@@ -1,0 +1,154 @@
+# P7 — Code de jeu en Rust et application native
+
+| | |
+|---|---|
+| **But** | Écrire un jeu entièrement en Rust avec le moteur, itérer vite grâce au rechargement à chaud, isoler le code de jeu quand il le faut, et produire l'application native du jeu par une seule commande. |
+| **Spec d'entrée** | `script-et-code-de-jeu.md` ; à connaître : `modules-et-build.md` |
+| **Designs à produire** | `code-de-jeu.md`, `application-native.md` |
+| **Porte** | **STOP-design** après chaque design. |
+| **Dépend de** | P6b validé ; s'appuie sur P0 (itération) et P1 (ECS, réflexion, commandes) |
+
+## Ce que DEC-010 change
+
+Le brief intitulait ce chantier « Script WASM + hot reload Rust » et prévoyait un graphe
+visuel compilé vers WASM. Le mainteneur a tranché depuis :
+
+- **aucun Blueprint, aucun script visuel, aucun graphe de logique** ;
+- **aucun C++** ;
+- **tout projet s'écrit en Rust, y compris les jeux créés avec le moteur.**
+
+Le chantier devient donc : l'API qu'un jeu en Rust utilise, la structure d'un projet de
+jeu, le rechargement à chaud du code de jeu, et l'isolation. wasmtime reste disponible
+pour une seule chose : exécuter du code de jeu **Rust** compilé vers WASM (DEC-016). Le
+design tranche entre natif rechargé à chaud, WASM, ou les deux selon le contexte.
+
+La spec n'est donc pas lue pour reproduire Blueprint, mais pour inventorier les besoins
+qu'il couvre et que l'approche tout-Rust doit couvrir autrement.
+
+## Designs et crates
+
+| Design | Contenu | Crates |
+|--------|---------|--------|
+| `code-de-jeu.md` | API de jeu, structure et gabarit d'un projet de jeu, rechargement à chaud du code Rust avec migration d'état, isolation du code de jeu, composition de données sans logique (prefabs), actions étalées dans le temps, débogage | `t3dd_game`, `t3dd_hot_reload`, `t3dd_wasm_host` |
+| `application-native.md` | Ce qu'est un jeu livré, la commande qui le produit (compiler, cuire les assets, préparer le cache de pipelines, assembler, signer), les cibles, le lancement, les réglages d'un jeu livré | `t3dd_bundle` |
+
+## Construire et lancer un jeu (DEC-020, DEC-021)
+
+**En quoi un jeu est compilé.** Un jeu est un projet Rust qui dépend des crates du
+moteur. Le build compile le code du jeu et le moteur ensemble en **un seul exécutable
+natif** : du code machine pour la plateforme visée, sans machine virtuelle ni
+interpréteur. Les assets cuits l'accompagnent dans des fichiers de données.
+
+| Plateforme | Ce qui est livré | État sur la machine de référence |
+|------------|------------------|----------------------------------|
+| macOS | une application (`.app`) : l'exécutable, les données, sa fiche d'identité, signée | construite et mesurée |
+| Windows | un exécutable et ses données | conçue, non construite ici (DEC-047) |
+| Linux | un exécutable et ses données | conçue, non construite ici (DEC-047) |
+| Web | un jeu Trillion3D | chantier P8b |
+
+**Le build passe par l'outillage Rust.** Une seule commande de notre outillage produit
+l'application. Aucun projet d'un environnement de développement tiers, aucun système de
+build externe à tenir à jour. Cette commande est une commande comme les autres : elle se
+lance depuis le terminal, par MCP et par UTCP, rend sa progression, et s'annule.
+
+**Le même jeu pour le web (DEC-041).** Pour l'export par Trillion3D (P8b), la logique de
+jeu en Rust est compilée en WebAssembly, pas traduite. `code-de-jeu.md` conçoit donc
+l'interface entre le jeu et le moteur pour qu'elle existe des deux côtés : la liste des
+appels qu'un jeu fait au moteur, et ceux que le moteur fait au jeu à chaque image. Il
+dit quelle part de cette interface est portable vers le web, et ce qui ne l'est pas.
+
+Livrable de P7 (DEC-055) : `docs/references/demande-trillion3d-module-de-jeu.md`, la
+description de ce qu'il faut ajouter à Trillion3D (chargeur de module WebAssembly, liste
+des appels du jeu au moteur). Le mainteneur le réalise dans Trillion3D.
+
+**Frontière non Rust (DEC-042).** Charger du code à chaud impose `unsafe` : le design
+demande une crate-frontière pour cela, ou choisit une voie qui s'en passe.
+
+Ce que `application-native.md` doit établir :
+
+- les étapes du build, ce que chacune produit, et ce qui est réutilisé d'un build à
+  l'autre (rien n'est refait si rien n'a changé) ;
+- les profils : développement, livraison, profilage ;
+- le niveau de CPU visé et la sélection au lancement (T-BUILD-2) ;
+- ce qu'un jeu livré laisse régler au joueur, et ce qui reste réservé à l'auteur
+  (règle n°4) ;
+- ce qu'un jeu livré expose comme commandes (règle n°3), et comment cet accès se ferme ;
+- le démarrage : du lancement à la première image, sans compilation de pipeline (C-3).
+
+## Défauts visés
+
+| Défaut | Ce que P7 doit montrer |
+|--------|------------------------|
+| D9 | La logique de jeu est du Rust compilé, jamais interprété. |
+| D10 | Une modification de code de jeu est visible en jeu sans redémarrage ; le délai est mesuré. |
+| D11 | Une erreur dans le code de jeu n'emporte ni le moteur en développement ni, en P8, l'éditeur. |
+| D5 | L'API de jeu repose sur la réflexion à la compilation de P1, sans génération de code séparée. |
+| D2 | Le code de jeu tourne dans des systèmes parallèles, pas sur un thread unique. |
+
+## Critères mesurés
+
+| Critère | Banc | Remarque |
+|---------|------|----------|
+| Délai modification → effet en jeu | `bench/iteration-code-de-jeu` | chiffre publié ; seuil proposé dans le design. C-1 (< 5 s) en est le plancher. |
+| C-1 build incrémental | outillage de P0 | sur une crate de jeu |
+| Durée d'un build complet et d'un rebuild sans changement | `bench/build-application` | chiffres publiés |
+| Taille de l'application et temps de démarrage | `bench/build-application` | du lancement à la première image ; chiffres publiés |
+| C-2, C-6, C-8 | — | toujours mesurés, code de jeu chargé |
+
+Exemple : `examples/p7-jeu` — un petit jeu écrit en Rust, modifié à chaud pendant qu'il
+tourne. C'est aussi le gabarit de projet de jeu.
+
+## Surface de commande minimale
+
+- projet : créer un projet de jeu depuis le gabarit, le construire, le lancer ;
+- application : produire l'application d'une cible, lire la progression, annuler, lister
+  les cibles, lire le rapport du dernier build, lancer l'application produite ;
+- rechargement : recharger le code de jeu, lire l'état du dernier rechargement, ses
+  erreurs, la migration d'état effectuée ;
+- systèmes de jeu : lister, activer, désactiver ;
+- isolation : lire les limites appliquées au code isolé, les dépassements ;
+- événements : rechargement réussi, rechargement refusé, erreur du code de jeu.
+
+Les commandes d'un jeu sont déclarées par le jeu avec le même mécanisme que celles du
+moteur : un jeu est lui aussi entièrement pilotable (règle n°3).
+
+## Points d'attention tirés de la spec
+
+Besoins que Blueprint couvre dans Unreal et qu'il faut couvrir sans lui :
+
+- **Composition sans logique.** Un Blueprint sans graphe sert de prefab. Ce besoin est de
+  la donnée, pas du code : il relève des assets et de l'ECS, pas d'un langage.
+- **Actions étalées dans le temps** : délais, chronologies, attentes d'événement.
+- **Itération sans recompiler le moteur**, accessible à quelqu'un qui n'est pas
+  programmeur moteur.
+- **Débogage de la logique** : points d'arrêt, inspection des valeurs.
+
+Défauts constatés à ne pas reproduire :
+
+- Les garde-fous contre les boucles infinies et la récursion n'existent qu'en
+  développement : un build livré n'en a aucun.
+- Aucune isolation : la logique de jeu peut lancer des commandes arbitraires.
+- Tout s'exécute sur le thread de jeu.
+- Un appel sur une référence absente est sauté en silence et rend zéro.
+- Le changement de disposition d'un type pendant un rechargement est le cas dangereux
+  (voir `modules-et-build.md`).
+
+Question laissée au design par la décision tout-Rust : comment quelqu'un qui n'est pas
+programmeur compose et règle du gameplay. La réponse passe par les données, l'éditeur et
+les commandes, pas par un langage visuel.
+
+## Déroulé
+
+1. Relire les deux specs ; lever les `[à vérifier]` décisifs.
+2. Rédiger les deux designs, relecture de conformité, **STOP-design** pour chacun.
+3. Après validation : implémenter par lots, mesurer.
+4. `docs/rapports/RAPPORT-P7.md`, puis **STOP-chantier**.
+
+## Terminé quand
+
+- [ ] Les deux designs portent `Statut : VALIDÉ`.
+- [ ] Une commande produit l'application macOS du jeu d'exemple ; elle démarre ; durée, taille et démarrage sont publiés.
+- [ ] La demande d'ajout à Trillion3D est rédigée et remise au mainteneur.
+- [ ] L'exemple de jeu est modifié à chaud sans redémarrage ; le délai est publié.
+- [ ] Un test montre qu'une erreur du code de jeu est contenue.
+- [ ] Le dépôt ne contient ni C++ ni script visuel ; le rapport est déposé.

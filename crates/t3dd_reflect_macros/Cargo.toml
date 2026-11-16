@@ -1,0 +1,20 @@
+[package]
+name = "t3dd_reflect_macros"
+description = "Derive macros for t3dd_reflect."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[lib]
+proc-macro = true
+
+# Porte de validation : tools/check-conformite.sh refuse tout code dans cette
+# crate tant que son design ne porte pas « Statut : VALIDÉ ».
+[package.metadata.t3dd]
+chantier = "P1"
+couche = 1
+design = "docs/design/ecs.md"
+
+[lints]
+workspace = true

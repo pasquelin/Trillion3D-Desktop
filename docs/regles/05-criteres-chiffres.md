@@ -1,0 +1,78 @@
+# Critères chiffrés
+
+> Autorité : `docs/00-brief.md`. Chaque rapport de chantier mesure ces critères.
+> Un chiffre sans machine, sans commande et sans commit n'est pas une mesure.
+
+## Critères MUST
+
+| Id | Critère | Seuil | Mesuré à partir de | Méthode |
+|----|---------|-------|:---:|---------|
+| **C-1** | Build incrémental en dev après modification d'une crate feuille | < 5 s | P0 | Modifier une ligne dans une crate dont aucune autre ne dépend, puis chronométrer `cargo build` en profil dev. Médiane de 5 essais. Publié à chaque rapport, avec le build à froid et le build sans changement. |
+| **C-2** | Allocations par frame dans les systèmes chauds | 0 | P1 | Allocateur de test qui compte les allocations entre le début et la fin d'une frame, après échauffement. Un test échoue dès la première allocation. |
+| **C-3** | Compilations de pipeline après le chargement | 0 | P2 | Compteur exposé par la couche GPU, lu par commande. Le banc échoue si le compteur bouge après la fin du chargement. |
+| **C-4** | Scaling de l'ordonnanceur de 1 à 8 cœurs sur le banc ECS | ≥ 80 % d'efficacité | P1 | Efficacité = accélération à 8 workers ÷ 8. Les 8 workers sont placés sur les 8 cœurs performance de la machine de référence. |
+| **C-5** | Coût CPU et GPU d'une frame en scène immobile | quasi nul | P1 (CPU), P2 (GPU) | Scène chargée, aucune entrée, aucun mouvement. Le seuil chiffré est proposé dans les designs P1 et P2 et validé par le mainteneur. |
+| **C-6** | Régularité des frames sur les bancs | écart-type du temps de frame < 0,5 ms ; 1 % les plus lents ≥ 90 % du FPS moyen | P2 | Temps de frame relevés sur toute la durée du banc, hors échauffement. |
+| **C-7** | Latence entrée → affichage | mesurée et publiée à chaque rapport | P2 | Le brief demande des marqueurs Reflex ou un capteur. Reflex n'existe pas sur la machine de référence : la mesure passe par les marqueurs du moteur (horodatage de l'entrée, horodatage de la présentation) et, si possible, un capteur externe. Protocole défini dans le design P2. |
+| **C-8** | Couverture de commande (règle n°3) | 100 % | P1 | Test de parité : chaque action existe dans le terminal, MCP et UTCP ; aucune action de l'interface sans commande. Ajouté par le mainteneur le 2026-11-16. |
+| **C-9** | Couverture des réglages (règle n°4) | 100 % | P1 | Test : chaque réglage déclaré a un défaut, des bornes et une description, et se lit et s'écrit par le terminal, MCP et UTCP. Le rapport liste toute valeur restée en dur comme un écart. Ajouté par le mainteneur le 2026-11-16. |
+
+## Critères SHOULD
+
+| Id | Critère | Seuil | Mesuré à partir de | Méthode |
+|----|---------|-------|:---:|---------|
+| **C-S1** | Banc de rendu : 1 M d'instances, 10 k meshes uniques | ≥ 60 fps sur la machine de référence | P3 | Banc `bench/rendu-1m-instances`. Résolution et réglages figés dans la fiche du banc. |
+| **C-S2** | Chargement d'un niveau de référence | < 2 s depuis un SSD NVMe | P4 | Du lancement de la commande de chargement à la première frame complète. Cache système vidé entre les essais. |
+
+## Comparaison avec Unreal
+
+À partir de P3. Scènes reproduites à l'identique dans Unreal 5.8 et dans le moteur, sur la
+machine de référence.
+
+| Id | Scène | Ce qu'elle éprouve |
+|----|-------|--------------------|
+| **CMP-1** | Scène dense en objets dynamiques | CPU : simulation, ordonnanceur, mise à jour de la scène |
+| **CMP-2** | Scène de géométrie massive | GPU : culling, rastérisation, shading |
+| **CMP-3** | Traversée de monde ouvert | streaming, saccades |
+
+Mesures comparées : FPS moyen, 1 % les plus lents, temps de frame CPU et GPU, mémoire,
+latence, captures visuelles côte à côte. Unreal sert uniquement de point de comparaison
+chiffré.
+
+Prérequis : un build d'Unreal 5.8 exécutable sur la machine de référence, avec les mêmes
+réglages d'affichage (DEC-050).
+
+## Règles de mesure
+
+1. **Banc reproductible.** Chaque chiffre vient d'un banc de `bench/`, lancé par une
+   commande, qui écrit un résultat JSON. Fiche de banc : `docs/gabarits/banc.md`.
+2. **Trois repères obligatoires.** La machine, la commande exacte, le commit.
+3. **Profil.** Les mesures de performance se font en profil release, au niveau de CPU de
+   la machine. Seul C-1 se mesure en profil dev.
+4. **Conditions.** Secteur branché, mode d'énergie le plus performant, applications
+   fermées, état thermique relevé. Un portable ralentit quand il chauffe : un banc long
+   note la dérive.
+5. **Statistique.** Médiane de plusieurs exécutions, dispersion publiée. Jamais le
+   meilleur essai.
+6. **Honnêteté.** Un critère non mesuré est écrit « non mesuré ». Un critère manqué est
+   écrit « manqué », avec le chiffre et la cause. Un critère sans objet pour le chantier
+   est écrit « sans objet ».
+7. **Régression.** Un critère tenu à un chantier reste mesuré aux suivants. Une
+   régression est un écart à déclarer dans le rapport.
+
+## Quel chantier mesure quoi
+
+| Critère | P0 | P1 | P2 | P3 | P4 | P5 | P6 | P6b | P7 | P8 | P8b | P9 | P10 |
+|---------|:--:|:--:|:--:|:--:|:--:|:--:|:--:|:--:|:--:|:--:|:--:|:--:|:---:|
+| C-1 build incrémental | ● | ● | ● | ● | ● | ● | ● | ● | ● | ● | ● | ● | ● |
+| C-2 zéro allocation | | ● | ● | ● | ● | ● | ● | ● | ● | ● | | ● | ● |
+| C-3 zéro compilation de pipeline | | | ● | ● | ● | | ● | | ● | ● | | | ● |
+| C-4 scaling de l'ordonnanceur | | ● | | | | ● | | | | | | | |
+| C-5 scène immobile | | ● | ● | ● | | ● | ● | ● | | ● | | | ● |
+| C-6 régularité | | | ● | ● | ● | ● | ● | ● | ● | | | ● | ● |
+| C-7 latence | | | ● | ● | | | | | | ● | | ● | ● |
+| C-8 couverture de commande | | ● | ● | ● | ● | ● | ● | ● | ● | ● | ● | ● | ● |
+| C-9 couverture des réglages | | ● | ● | ● | ● | ● | ● | ● | ● | ● | ● | ● | ● |
+| C-S1 1 M d'instances | | | | ● | | | | | | | | | ● |
+| C-S2 chargement < 2 s | | | | | ● | | ● | | | | | | |
+| CMP-1 à CMP-3 | | | | ● | ● | ● | ● | | | | | | ● |

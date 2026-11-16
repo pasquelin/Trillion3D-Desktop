@@ -1,0 +1,17 @@
+---
+description: Lance les bancs d'un chantier et rédige son rapport
+argument-hint: P0 | P1 | … | P10
+---
+
+Chantier à mesurer : $ARGUMENTS
+
+Confie le travail au sous-agent `mesures` : lancer les bancs du chantier sur la machine de
+référence, **un à la fois**, puis rédiger `docs/rapports/RAPPORT-<P#>.md` selon
+`docs/gabarits/rapport.md`.
+
+Vérifie ensuite que chaque chiffre du rapport renvoie à un fichier de résultat, une
+commande et un commit, et que chaque critère a un verdict : tenu, manqué, non mesuré ou
+sans objet.
+
+Mets `docs/plan/ETAT.md` à jour (critères, rapport) et **arrête-toi** : le rapport ouvre la
+porte STOP-chantier, que seul le mainteneur franchit.

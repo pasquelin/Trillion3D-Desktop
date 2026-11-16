@@ -1,0 +1,108 @@
+# Trillion3D Desktop — workspace racine.
+#
+# Squelette préparé avant P0 (DEC-002) : crates vides, aucune logique.
+# Règles : docs/regles/. Découpage des crates : docs/architecture/crates.md.
+
+[workspace]
+resolver = "3"
+members = ["crates/*"]
+
+[workspace.package]
+version = "0.0.0"
+edition = "2024"
+rust-version = "1.99"
+publish = false
+
+# --- Lints ------------------------------------------------------------------
+# docs/regles/07-conventions-rust.md. Une crate qui a besoin d'`unsafe` l'autorise
+# en tête de crate, avec un renvoi à son design.
+# Code propre (DEC-042, docs/regles/07-conventions-rust.md) : aucun `unsafe`, rien qui
+# contourne le compilateur. Seules les crates-frontière inscrites par le mainteneur dans
+# tools/frontieres-autorisees.txt portent leur propre table de lints.
+[workspace.lints.rust]
+unsafe_code = "forbid"
+missing_docs = "warn"
+unused_must_use = "deny"
+
+[workspace.lints.clippy]
+all = { level = "warn", priority = -1 }
+dbg_macro = "deny"
+todo = "warn"
+unwrap_used = "warn"
+expect_used = "warn"
+allow_attributes_without_reason = "deny"
+mem_forget = "deny"
+undocumented_unsafe_blocks = "deny"
+multiple_unsafe_ops_per_block = "deny"
+
+# --- Stack imposée ----------------------------------------------------------
+# docs/regles/04-stack-imposee.md. Versions relevées sur crates.io le 2026-11-16 :
+# point de départ, à confirmer par le design de chaque chantier avant usage.
+# Les crates héritent avec `workspace = true` ; aucune version ailleurs qu'ici.
+[workspace.dependencies]
+# Socle (P1)
+glam = "0.34"
+mimalloc = { version = "0.1", default-features = false }
+bumpalo = "3"
+wide = "1"
+rkyv = "0.8"
+serde = { version = "1", features = ["derive"] }
+# Profilage (P0)
+tracy-client = { version = "0.19", default-features = false }
+# Surface de commande (P1, règle n°3)
+clap = { version = "4", features = ["derive"] }
+schemars = "1"
+rmcp = "3"
+rs-utcp = "0.3"
+# Plateforme et GPU (P2)
+winit = "0.30"
+gilrs = "0.11"
+objc2-metal = "0.3"
+ash = "0.38"
+windows = "0.62"
+shader-slang = "0.1"
+# Rendu (P3)
+meshopt = "0.7"
+# Assets (P4)
+gltf = "1"
+ktx2 = "0.5"
+basis-universal = "0.3"
+# Physique (P5) : bindings Jolt à trancher dans docs/design/physique.md
+joltc-sys = "0.3"
+# Code de jeu isolé (P7)
+wasmtime = "50"
+# Éditeur (P8)
+muda = "0.21"
+rfd = "0.18"
+# Réseau (P9)
+quinn = "0.11"
+# Audio (P6b)
+kira = "0.12"
+# Backend de compatibilité / web uniquement, jamais comme socle
+wgpu = "30"
+
+# --- Profils ----------------------------------------------------------------
+# dev : itération rapide. Critère C-1 : build incrémental d'une crate feuille < 5 s.
+# Réglages à affiner en P0 par la mesure (liaison dynamique, Cranelift, éditeur de liens).
+[profile.dev]
+opt-level = 1
+debug = "line-tables-only"
+incremental = true
+
+# Dépendances externes optimisées même en dev : elles ne sont compilées qu'une fois.
+[profile.dev.package."*"]
+opt-level = 3
+debug = false
+
+# release : imposé par le brief (T-BUILD-1). Ne pas modifier sans décision du mainteneur.
+[profile.release]
+opt-level = 3
+lto = "fat"
+codegen-units = 1
+panic = "abort"
+
+# profiling : release avec symboles, pour Tracy et les bancs instrumentés.
+[profile.profiling]
+inherits = "release"
+debug = "line-tables-only"
+strip = false

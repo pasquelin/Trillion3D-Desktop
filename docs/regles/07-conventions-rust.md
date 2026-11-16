@@ -1,0 +1,142 @@
+# Conventions de code Rust
+
+> S'applique à tout le code du dépôt : moteur, éditeur, outils, bancs, exemples, et aux
+> jeux créés avec le moteur. Chaque règle renvoie au défaut ou à l'exigence qu'elle sert.
+
+## Langue
+
+- Documentation de développement (`docs/`, hors `docs/manual/`) : français. Elle est
+  provisoire : elle sera supprimée quand le travail sera fait (DEC-059).
+- Documentation d'utilisation (`docs/manual/`) : anglais. Elle sera traduite plus tard,
+  en une session dédiée. Elle ne cite jamais Unreal.
+- Code, identifiants, commentaires, rustdoc, messages de commit : anglais.
+- **Nos noms, partout.** Crates, fichiers, modules, types, fonctions, variables,
+  commandes, formats, messages : rien ne porte un nom venu d'Unreal, même adapté ou
+  traduit, et rien dans le code ne fait référence à Unreal, pas même un commentaire
+  (règle n°1, DEC-018). Un nom dit ce que la chose fait.
+- Les termes génériques du métier sont permis : ils n'appartiennent à personne.
+- **Rien en dur.** Aucun nombre littéral nu sur une valeur de comportement, de qualité, de
+  coût ou de limite : c'est un réglage déclaré, avec un défaut (règle n°4). Les rares
+  constantes admises sont nommées, écrites une fois, et commentées.
+
+## Crates
+
+| Règle | Sert |
+|-------|------|
+| Petites crates, une responsabilité chacune. Préfixe `t3dd_`. | D14 |
+| Dépendances acycliques, en couches (`docs/architecture/crates.md`). Une crate ne dépend que de couches inférieures. | D14 |
+| Pas de génériques dans les API publiques entre crates, sauf justification dans le design. Préférer types concrets, traits objets aux frontières froides, fonctions non génériques qui délèguent. | D14 |
+| Les macros procédurales vivent dans des crates `*_macros` séparées et légères. | D14, D5 |
+| Code propre à une plateforme isolé par `cfg(target_os)` dans des modules dédiés, jamais dispersé. | — |
+| Versions de dépendances uniquement dans `[workspace.dependencies]`. | stack |
+| Chaque crate déclare son chantier et son design dans `[package.metadata.t3dd]`. | règle n°1 |
+
+## Données et mémoire
+
+| Règle | Sert |
+|-------|------|
+| Pas de `Rc` ni d'`Arc` dans les données de jeu. Les références entre entités sont des handles générationnels. | D1 |
+| Composants en SoA, `Copy` quand c'est possible, sans pointeur vers d'autres composants. | D1, T-CPU-1 |
+| Aucune allocation dans un système chaud. Mémoire temporaire : aréna de frame. Mémoire durable : pool ou capacité réservée au chargement. | D4, C-2 |
+| Tout système chaud a un test d'allocation qui échoue à la première allocation. | C-2 |
+| Données partagées entre threads alignées pour éviter le faux partage (128 octets sur la machine de référence). | T-CPU-1 |
+| Changements structurels de l'ECS différés et appliqués en lot aux points de synchronisation. | T-CPU-8 |
+
+## Concurrence
+
+| Règle | Sert |
+|-------|------|
+| Un système déclare ses accès en lecture et en écriture ; l'ordonnanceur en déduit le parallélisme. Parallèle par défaut. | D2 |
+| Pas de mutex sur le chemin d'une frame. Échanges entre threads par files sans verrou. | T-CPU-5 |
+| Aucune attente bloquante dans une frame : ni I/O, ni compilation, ni lecture GPU. | D13, T-LAT-6 |
+| Pas de thread créé hors de l'ordonnanceur du moteur, sauf threads dédiés listés dans un design validé. Les bibliothèques tierces utilisent l'ordonnanceur du moteur. | D2 |
+
+## Travail inutile
+
+| Règle | Sert |
+|-------|------|
+| Un système ne fait rien si ses entrées n'ont pas changé. La détection de changement est fournie par l'ECS. | D16, C-5 |
+| Aucun rendu si rien ne change dans l'éditeur. | D16 |
+
+## Commandes
+
+| Règle | Sert |
+|-------|------|
+| Toute action et toute lecture d'état est une commande enregistrée. Aucune fonction d'action appelable seulement depuis l'interface. | règle n°3 |
+| Les arguments et le résultat d'une commande sont des types décrits par schéma. | PIL-1, PIL-6 |
+| Une commande destructrice est marquée comme telle et passe par les transactions. | PIL-9 |
+
+## Code propre
+
+Décision du mainteneur (DEC-042) : **aucun `unsafe`, rien qui contourne le compilateur.**
+Quand le compilateur refuse un code, on revoit la structure du code. On ne fait pas
+taire le compilateur.
+
+| Interdit | À la place |
+|----------|------------|
+| `unsafe` : bloc, fonction, trait ou implémentation | du Rust sûr ; une bibliothèque éprouvée qui offre une interface sûre |
+| `transmute`, pointeurs bruts, `static mut`, `UnsafeCell` écrit à la main, variantes `_unchecked` | types et conversions vérifiés, itérateurs, tranches |
+| `#[allow(...)]` pour faire taire un avertissement | corriger la cause ; à défaut `#[expect(..., reason = "…")]`, rare et relu |
+| `unwrap`, `expect` pour ne pas traiter une erreur | `Result` avec un type d'erreur précis |
+| `clone()` ou comptage de références pour apaiser le vérificateur d'emprunts | revoir à qui appartient la donnée ; handles générationnels |
+| `mem::forget`, fuite volontaire pour échapper à une durée de vie | une durée de vie correcte |
+| Conversion `as` qui tronque en silence | `try_from`, ou une conversion nommée et bornée |
+| `todo!`, `unimplemented!`, `dbg!`, code mort | finir, ou retirer |
+
+Pas d'`unsafe` pour gagner en vitesse. Si un chemin chaud semble l'exiger, on mesure, on
+restructure, ou on s'appuie sur une bibliothèque éprouvée. Le `unsafe` interne d'une
+bibliothèque tierce n'est pas le nôtre : on la choisit éprouvée, et le design la cite.
+
+### Les crates-frontière
+
+Rust impose le mot `unsafe` pour tout appel à du code qui n'est pas du Rust : l'API
+graphique du système, une bibliothèque C ou C++, le chargement d'une bibliothèque à
+chaud. C'est la seule exception, et elle est encadrée.
+
+| Règle |
+|-------|
+| Chercher d'abord une bibliothèque tierce qui offre déjà une interface sûre : la meilleure frontière est celle qu'on n'écrit pas. |
+| Une crate-frontière ne fait qu'une chose : envelopper une bibliothèque non Rust et offrir une interface sûre. Aucune logique du moteur n'y vit. |
+| Elle est inscrite dans `tools/frontieres-autorisees.txt`. **Seul le mainteneur écrit dans ce fichier.** Le contrôle automatique refuse `unsafe` dans toute autre crate. |
+| Le design la demande, section « Frontières non Rust » : quelle bibliothèque, pourquoi aucune interface sûre existante ne convient, quels appels. |
+| Chaque bloc `unsafe` porte un commentaire `// SAFETY:` qui énonce l'invariant, et ne contient qu'une opération. |
+| La crate a ses tests sous Miri ou sous sanitizers quand l'outil le permet. |
+| Son manifeste n'hérite pas de l'interdiction du workspace : il porte sa propre table de lints, identique à celle du workspace, sauf pour `unsafe_code`. |
+
+### Erreurs
+
+| Règle | Sert |
+|-------|------|
+| Pas de `unwrap` ni d'`expect` sur un chemin d'exécution du moteur, sauf invariant démontré et commenté. Les erreurs remontent par `Result` avec des types d'erreur précis. | PIL-6 |
+| En release, `panic = "abort"`. Un panic est un bug, pas un mécanisme de contrôle. | T-BUILD-1 |
+
+## Instrumentation
+
+| Règle | Sert |
+|-------|------|
+| Chaque système, chaque passe de rendu, chaque tâche longue ouvre une zone Tracy. | brief |
+| Les compteurs exigés par les critères (allocations par frame, compilations de pipeline) sont exposés par commande. | C-2, C-3 |
+| L'instrumentation coûte zéro quand elle est désactivée à la compilation. | — |
+
+## Tests, exemples, bancs
+
+- Tests unitaires dans la crate, à côté du code.
+- Un exemple exécutable par chantier dans `examples/`, lançable et pilotable depuis le
+  terminal.
+- Les bancs vivent dans `bench/`, chacun avec sa fiche (`docs/gabarits/banc.md`).
+- Un correctif de bug arrive avec le test qui l'aurait attrapé.
+
+## Lints et format
+
+- `cargo fmt` et `cargo clippy` passent sans avertissement en CI. La configuration est au
+  niveau du workspace.
+- Aucun `#[allow]`. Si un avertissement ne peut pas être corrigé, `#[expect(..., reason = "…")]`,
+  relu par la conformité.
+
+## Commits et branches
+
+- Un lot de design = une branche = une suite de commits cohérente.
+- Message : `P#(crate): résumé à l'impératif`, en anglais. Exemple :
+  `P1(ecs): add archetype storage`.
+- Deux lots ne modifient jamais le même fichier (section « Découpage en lots » du design).
+- Rien n'est fusionné sans passer `tools/check-conformite.sh` et la CI.

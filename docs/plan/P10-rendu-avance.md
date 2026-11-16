@@ -1,0 +1,152 @@
+# P10 — Rendu avancé
+
+| | |
+|---|---|
+| **But** | Géométrie virtualisée, ombres virtuelles, illumination globale et réflexions en temps réel, texturing virtuel. |
+| **Specs d'entrée** | `geometrie-virtualisee.md`, `ombres-virtuelles.md`, `illumination-globale.md`, `texturing-virtuel.md` |
+| **Références Trillion3D** | `trillion3d-geometrie-et-lod.md`, `trillion3d-lumiere-et-reflets.md`, `trillion3d-niveaux-de-rendu.md` |
+| **Designs à produire** | `geometrie-virtualisee.md`, `ombres-virtuelles.md`, `illumination-globale.md`, `texturing-virtuel.md` |
+| **Porte** | **STOP-design** après chaque design. |
+| **Dépend de** | P9 validé ; s'appuie sur P3 (meshlets, visibility buffer) et P4 (streaming) |
+
+Tout ce chantier est de niveau SHOULD dans le brief. Les quatre systèmes sont largement
+indépendants : après validation, ils peuvent être menés en parallèle.
+
+## Designs et crates
+
+| Design | Contenu | Crate | Technique |
+|--------|---------|-------|:---:|
+| `geometrie-virtualisee.md` | Hiérarchie de clusters, LOD continu, culling hiérarchique, rastérisation logicielle des petits triangles en compute, streaming des pages | `t3dd_virtual_geometry` | T-RND-6 |
+| `ombres-virtuelles.md` | Pages d'ombre virtuelles, marquage, cache des pages inchangées, filtrage | `t3dd_virtual_shadows` | T-RND-7 |
+| `illumination-globale.md` | Illumination globale et réflexions : rayons matériels avec rééchantillonnage et débruitage, repli logiciel | `t3dd_gi` | T-RND-9 |
+| `texturing-virtuel.md` | Texturing virtuel ou ressources éparses, rétroaction sans attente, streaming de tuiles | `t3dd_virtual_texture` | T-RND-8 |
+
+Ordre conseillé pour les designs : géométrie virtualisée d'abord, parce que les ombres
+virtuelles et le ray tracing s'appuient sur elle.
+
+## Notions tirées de Trillion3D (DEC-057)
+
+Trillion3D a une géométrie virtualisée, des ombres, des reflets et une lumière indirecte
+que le mainteneur a longuement réglés pour le web. Les quatre designs de P10 s'en
+instruisent (`docs/regles/11-trillion3d.md`) : ils en tirent les leçons et les cas de
+test, pas l'architecture. Le rendu avancé natif doit faire mieux qu'Unreal dans tous les
+cas, avec ce que le navigateur n'a pas : mesh shaders, plusieurs files GPU, rayons
+matériels quand ils existent. Chaque design déclare ses réglages pour chaque niveau de
+rendu (`niveaux-de-rendu.md`, P3), et dit ce qui est réduit à l'export web.
+
+### Ce que les études de Trillion3D relèvent
+
+**Géométrie** (`trillion3d-geometrie-et-lod.md`, 38 exigences)
+
+- Une hiérarchie de clusters de 128 triangles, regroupés par 8 à 32, simplifiés avec
+  leurs attributs, avec une erreur qui ne décroît jamais en remontant.
+- Une règle de coupe qui garde le niveau grossier à l'écran tant que le niveau fin
+  n'est pas arrivé : jamais de trou. Seuil par défaut d'un pixel.
+- Des bords verrouillés à tous les niveaux ; des pages de streaming de 128 Kio ; une
+  éviction décidée sur GPU ; sous pression mémoire, on dégrade au lieu de refuser.
+- Un résultat identique à l'octet près sur toute plateforme, et un cache adressé par
+  contenu.
+
+Difficultés les plus coûteuses, à couvrir par des tests (T3D-4) : fissures et trous aux
+jointures ; quatre versions successives du modèle d'erreur de LOD ; murs fins,
+feuillage et vitres qui disparaissent avec la distance, encore sans mesure de
+couverture.
+
+**Lumière** (`trillion3d-lumiere-et-reflets.md`, 38 exigences, 38 difficultés)
+
+- Une lumière indirecte dynamique sans rayons matériels, des ombres virtuelles par
+  pages, une chaîne de replis pour les reflets, et une image immobile qui ne coûte rien.
+
+Difficultés les plus coûteuses : stabilité de l'indirect près des objets mobiles
+(traînées, scintillement) ; perte de lumière causée par le décalage de sous-pixel de
+l'anticrénelage temporel ; coût du rebond.
+
+**Attention (DEC-037).** Une partie de ces techniques, de leurs noms et de leurs valeurs
+par défaut vient d'Unreal, que Trillion3D avait pris pour référence. Le mainteneur les
+corrige en ce moment dans Trillion3D, et elles ne se reprennent pas : cela vise surtout
+l'architecture de la lumière indirecte et des ombres. La première étape du chantier est
+de relire Trillion3D et de remettre les deux études à jour (T3D-11). Ce qui sert de
+notion, c'est ce que le mainteneur a réglé, corrigé et testé lui-même.
+
+## Défauts visés
+
+| Défaut | Ce que P10 doit montrer |
+|--------|------------------------|
+| D16 | C'est le défaut central du chantier. Scène, caméra et lumières immobiles : pages, caches et éclairage ne sont pas recalculés. |
+| D7 | Tout est piloté par le GPU ; aucune boucle CPU par objet, par lumière ou par page. |
+| D13 | Le streaming de pages et de tuiles ne bloque jamais ; aucune lecture GPU attendue. |
+| D6 | Pas d'explosion de permutations de pipelines ; zéro compilation après le chargement. |
+| D4 | Tampons dimensionnés sur l'occupation, pas sur le pire cas ; aucune allocation par frame. |
+
+## Critères mesurés
+
+| Critère | Banc | Remarque |
+|---------|------|----------|
+| CMP-2 géométrie massive | `bench/cmp-geometrie-massive` | avec géométrie virtualisée des deux côtés |
+| C-S1 1 M d'instances | `bench/rendu-1m-instances` | sans régression |
+| C-5 scène immobile | `bench/scene-immobile-gpu` | avec chaque système actif |
+| C-3 zéro compilation de pipeline | tous les bancs | après chargement |
+| Coût GPU par système | `bench/rendu-avance` | temps par passe, publié |
+| C-1, C-2, C-6, C-7, C-8 | — | toujours mesurés |
+
+Exemple : `examples/p10-rendu-avance` — une scène qui active chaque système par commande.
+
+## Machine de référence
+
+Ce chantier est celui où la plateforme pèse le plus. À confirmer dans la documentation
+Apple avant chaque design :
+
+- **Atomics 64 bits en compute.** La lecture d'Unreal les situe à partir de la génération
+  de GPU du M2 : la machine de référence les a, le M1 non. Le plancher « apple-m1+ » du
+  brief et la géométrie virtualisée sont donc en tension : le design tranche.
+- **Ray tracing.** Le M2 Max expose l'API sans accélération matérielle dédiée : le repli
+  logiciel est probablement le chemin mesuré ici. Le design dit lequel vient en premier.
+- **Mesh shaders.** Unreal ne les utilise pas sur Mac ; à évaluer pour le moteur.
+- **Textures éparses.** Unreal n'emploie aucune ressource éparse matérielle pour son
+  texturing virtuel ; le brief en fait une option.
+
+## Points d'attention tirés des specs
+
+**Géométrie virtualisée**
+- À scène et caméra immobiles, culling, traversée et rastérisation sont refaits en entier.
+- Tampons de travail de taille fixe, débordement silencieux qui laisse des trous.
+- Le streaming se décide sur un retour GPU en retard de plusieurs frames.
+- Un seul matériau incompatible renvoie tout l'objet hors du système.
+- Bien fait chez Unreal, donc barre à dépasser : les arêtes verrouillées entre niveaux, qui évitent les fissures sans
+  raccord à l'exécution.
+
+**Ombres virtuelles**
+- Le cache économise le rendu des pages, pas leur gestion ni la projection : le coût de
+  gestion dépend du nombre de cartes, pas de l'occupation.
+- Le marquage depuis la profondeur est refait à chaque frame.
+- Au débordement du pool, l'allocation suit l'ordre d'itération, sans priorité.
+
+**Illumination globale**
+- Aucun court-circuit quand rien ne change : un budget fixe de mise à jour est consommé à
+  chaque frame.
+- La scène de ray tracing est reconstruite à chaque frame.
+- Trois représentations de la scène doivent concorder, d'où de nombreux biais de réglage.
+
+**Texturing virtuel**
+- La chaîne de rétroaction tourne en entier à chaque frame, même scène immobile.
+- Attentes bloquantes sur le thread de rendu.
+- Latence structurelle de plusieurs frames entre le besoin d'une page et sa disponibilité.
+
+## Déroulé
+
+1. Relire les quatre specs ; lever les `[à vérifier]` décisifs.
+2. Vérifier les capacités Metal listées ci-dessus.
+3. Rédiger les quatre designs, relecture de conformité, **STOP-design** pour chacun.
+4. Après validation : implémenter par lots, en parallèle, mesurer, comparer avec Unreal.
+5. `docs/rapports/RAPPORT-P10.md`, puis **STOP-chantier**.
+
+## Après P10
+
+Les techniques NICE (T-RND-13, T-RND-14) ne s'ouvrent que si les mesures de P10 le
+justifient. Les sujets encore sans chantier (particules, navigation, séquenceur, terrain, végétation : question O-3) attendent une décision du mainteneur.
+
+## Terminé quand
+
+- [ ] Les quatre designs portent `Statut : VALIDÉ`.
+- [ ] Scène immobile mesurée avec chaque système actif.
+- [ ] CMP-2 mesuré des deux côtés ; le rapport est déposé.

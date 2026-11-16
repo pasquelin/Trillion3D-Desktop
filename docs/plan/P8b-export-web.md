@@ -1,0 +1,97 @@
+# P8b — Export web par Trillion3D
+
+| | |
+|---|---|
+| **But** | Un projet Trillion3D Desktop s'exporte en jeu jouable dans un navigateur, par Trillion3D. |
+| **Entrée** | `docs/references/trillion3d-export-web.md` (24 exigences, 21 questions). Aucune spec d'Unreal : la référence est Trillion3D. |
+| **Design à produire** | `export-web.md` |
+| **Porte** | **STOP-design**. |
+| **Dépend de** | P8 validé ; s'appuie sur P4 (assets sources), P6 (monde), P6b (animation, audio, interface), P7 (code de jeu, application native) |
+
+## Ce que le mainteneur a décidé
+
+- Un jeu s'exporte **en application native** : c'est le chemin principal, livré en P7.
+- L'export **vers le web est prévu, par Trillion3D** (DEC-020).
+- Le web ne contraint pas le moteur natif : **toute conversion se fait à l'export**
+  (DEC-025).
+- La logique de jeu en Rust est **compilée en WebAssembly**, pas traduite en TypeScript
+  (DEC-041).
+- Le moteur natif est bien plus puissant que le moteur web : **on bride à l'export**,
+  selon ce que Trillion3D sait faire (DEC-057). Une commande dit ce qui sera gardé,
+  réduit ou perdu, avant tout export.
+- L'ajout nécessaire à Trillion3D est décrit dès P7 ; le mainteneur le réalise (DEC-055).
+
+La place de ce chantier, après l'éditeur, est un choix de préparation (DEC-032). Le
+mainteneur peut l'avancer ou le reculer.
+
+## Design et crate
+
+| Design | Contenu | Crate |
+|--------|---------|-------|
+| `export-web.md` | Sous-ensemble exportable, formats pivots, conversion du niveau, des assets, des matériaux, de l'interface et de la logique de jeu, rapport de ce qu'un export perd, lancement du jeu exporté | `t3dd_export_web` |
+
+## Ce que l'étude de Trillion3D a établi
+
+**Ce qui rend l'export faisable**
+
+- Le niveau de l'éditeur Trillion3D est un document JSON versionné ; son compilateur lit
+  des formats d'échange courants.
+- Ce compilateur est une crate Rust, appelable comme bibliothèque, à cache déterministe
+  adressé par contenu.
+- Un jeu exporté est un dossier statique ; le SDK s'utilise sans l'éditeur.
+- La physique est Jolt des deux côtés.
+
+**Ce qui le rend difficile**
+
+| Obstacle | Conséquence pour le design |
+|----------|----------------------------|
+| Trillion3D n'a aucun chemin pour de la logique de jeu en Rust : ses scripts sont du TypeScript sur le fil principal. | Le mainteneur a tranché (DEC-041) : la logique est compilée en WebAssembly, pas traduite. Il faut ajouter à Trillion3D un chargeur de module et la liste des appels que le jeu peut faire au moteur ; un pont généré relie le module à la page. Le design décrit cet ajout et le liste comme demande au mainteneur (T3D-12, DEC-055). |
+| La géométrie virtualisée de Trillion3D Desktop n'est pas importable telle quelle. | L'export repart des sources triangulées et laisse Trillion3D recompiler. |
+| Les shaders du projet n'ont aucune voie vers Trillion3D. | Seuls les matériaux décrits en données s'exportent ; un shader sur mesure est signalé comme perdu. |
+| Le moteur de Trillion3D n'a pas d'interface de jeu : son éditeur la rend dans la page. | L'interface de `t3dd_ui` est convertie vers ce modèle à l'export. |
+| Certains sujets n'existent pas côté web. | Le rapport d'export les liste ; rien n'est perdu en silence. |
+
+Les versions de formats et le commit de Jolt du cache physique sont à vérifier par le
+design. La licence de Trillion3D n'est pas un obstacle (DEC-038).
+
+## Défauts visés
+
+| Défaut | Ce que P8b doit montrer |
+|--------|-------------------------|
+| D13 | L'export ne bloque pas l'éditeur ; il est annulable et rend sa progression. |
+| D10 | Un réexport ne reconvertit que ce qui a changé. |
+| D11 | Un échec d'export laisse le projet intact. |
+
+## Critères mesurés
+
+| Critère | Mesure | Remarque |
+|---------|--------|----------|
+| Le jeu d'exemple exporté démarre dans un navigateur | test dédié | sur la machine de référence, navigateur WebGPU |
+| Durée d'un export complet et d'un réexport | chiffre publié | — |
+| Couverture de l'export | part des fonctions du jeu d'exemple qui survivent à l'export | chiffre publié, avec la liste de ce qui est perdu |
+| C-8, C-9 | — | toujours mesurés |
+
+Exemple : l'export de `examples/p7-jeu`.
+
+## Surface de commande minimale
+
+- vérifier : dire, sans rien écrire, ce qu'un export garderait et perdrait ;
+- exporter : produire le dossier du jeu web, lire la progression, annuler ;
+- lancer : servir et ouvrir le jeu exporté ;
+- lire le rapport du dernier export.
+
+## Déroulé
+
+1. Relire la référence ; relire dans Trillion3D ce qu'elle laisse `[à vérifier]`.
+2. Rédiger le design, avec la liste des demandes à Trillion3D ; relecture de conformité ;
+   **STOP-design**.
+3. Après validation, et après accord du mainteneur sur les demandes à Trillion3D :
+   implémenter par lots, mesurer.
+4. `docs/rapports/RAPPORT-P8b.md`, puis **STOP-chantier**.
+
+## Terminé quand
+
+- [ ] Le design porte `Statut : VALIDÉ`.
+- [ ] Le jeu d'exemple exporté démarre dans un navigateur.
+- [ ] La commande de vérification liste ce qu'un export perd.
+- [ ] Le rapport est déposé.

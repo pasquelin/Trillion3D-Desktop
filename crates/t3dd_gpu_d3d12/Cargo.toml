@@ -1,0 +1,17 @@
+[package]
+name = "t3dd_gpu_d3d12"
+description = "Direct3D 12 backend of t3dd_gpu."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+# Porte de validation : tools/check-conformite.sh refuse tout code dans cette
+# crate tant que son design ne porte pas « Statut : VALIDÉ ».
+[package.metadata.t3dd]
+chantier = "P2"
+couche = 2
+design = "docs/design/gpu.md"
+
+[lints]
+workspace = true

@@ -1,0 +1,189 @@
+# Règle n°1 — Lire, spécifier, puis concevoir (jamais traduire)
+
+> Autorité : `docs/00-brief.md`. Ce fichier précise la règle et la rend vérifiable.
+> En cas de contradiction, le brief l'emporte.
+
+## 1. Principe
+
+Le source d'Unreal Engine est une **base d'étude**, rien d'autre. On le lit pour
+comprendre comment un problème a été abordé, ses cas limites et ses pièges, dans un seul
+but : **faire mieux**. On ne fait jamais pareil.
+
+Unreal a deux rôles dans ce projet, et seulement deux : **objet d'étude** (les specs) et
+**point de comparaison** (les bancs et les rapports). Il n'est ni un modèle, ni une source
+de noms, ni une source de code.
+
+Quatre interdits absolus :
+
+1. Traduire un fichier C++ ligne à ligne ou classe par classe vers Rust.
+2. Faire entrer dans le dépôt du code, des commentaires, des noms de fichiers internes
+   ou des structures de classes d'Unreal.
+3. Écrire du code d'un sous-système avant que son design soit validé par le mainteneur.
+4. Donner à quoi que ce soit dans le moteur un nom venu d'Unreal, ou y faire référence à
+   Unreal : fonctions, variables, types, fichiers, crates, commandes, messages
+   (DEC-018).
+
+Et une obligation : **toujours faire mieux.** Chaque design dit en quoi son système fait
+mieux qu'Unreal, et par quelle mesure on le constatera. « Aussi bien » n'est pas un
+objectif ; « pareil » n'est pas recevable.
+
+## 2. Le cycle, étape par étape
+
+Chaque sous-système passe par ces cinq étapes, dans cet ordre, sans en sauter.
+
+| # | Étape | Produit | Qui | Porte de sortie |
+|---|-------|---------|-----|-----------------|
+| 1 | Lire les fichiers UE concernés | trace locale `.ue-ref/lecture/<systeme>.md` | lecteur-spec | — |
+| 2 | Spécifier | `docs/specs/<systeme>.md` | lecteur-spec | relecture de conformité |
+| 3 | Concevoir | `docs/design/<systeme>.md` | architecte | relecture de conformité |
+| 4 | **STOP** | bloc « Validation » du design rempli | **mainteneur uniquement** | statut `VALIDÉ` |
+| 5 | Implémenter puis mesurer | code, tests, exemple, bancs, `docs/rapports/RAPPORT-Px.md` | implémenteur, mesures | critères chiffrés |
+
+Règles de passage :
+
+- Pas de design sans spec relue. Pas de code sans design `VALIDÉ`.
+- Un agent ne remplit jamais le bloc « Validation » et ne change jamais un statut en
+  `VALIDÉ`. Il s'arrête et rend la main.
+- On n'enchaîne jamais deux chantiers sans validation du rapport du précédent.
+- Si l'implémentation révèle que le design est faux, on **arrête**, on amende le design
+  (section « Amendements »), et on redemande une validation. On ne dévie pas en silence.
+
+## 3. Provenance : ce qui peut entrer dans le dépôt
+
+| Contenu | Dépôt (versionné) | `.ue-ref/` (local, ignoré par git) |
+|---------|-------------------|-------------------------------------|
+| Code C++ ou shader UE, même une ligne | interdit | interdit (on ne recopie pas, on pointe) |
+| Commentaires UE recopiés ou traduits | interdit | interdit |
+| Noms de fichiers et chemins internes UE | interdit | autorisé |
+| Noms de classes, fonctions, champs, variables de console UE | interdit | autorisé |
+| Hiérarchies de classes, listes de membres | interdit | interdit |
+| Noms publics de systèmes et de fonctionnalités (TaskGraph, RDG, Nanite, Lumen, World Partition, Iris, Chaos, Blueprint…) | autorisé | autorisé |
+| Noms de modules (Core, RHI, RenderCore, Renderer, UnrealEd…) | autorisé | autorisé |
+| Description d'un comportement en mots propres | **attendu** | — |
+| Valeurs par défaut, seuils, tailles observés (« 2 frames de retard par défaut ») | autorisé, comme fait de comportement | — |
+
+Conséquences pratiques :
+
+- Une spec ne contient **aucun** extrait de C++, aucun pseudo-code calqué sur une fonction
+  UE, aucun nom de fichier. Elle décrit des comportements.
+- Pour retrouver où un comportement a été lu, on consulte la trace locale
+  `.ue-ref/lecture/<systeme>.md`, qui n'est jamais versionnée.
+- Un design peut contenir des esquisses de signatures **Rust**. Jamais de C++.
+
+### Où Unreal peut être cité
+
+| Endroit | Unreal peut-il y être cité ? |
+|---------|------------------------------|
+| `docs/specs/` : l'étude | oui, c'est leur objet |
+| `docs/rapports/`, fiches et résultats de `bench/` : la comparaison | oui, comme point de comparaison chiffré |
+| `docs/regles/`, `docs/plan/`, `docs/agents/`, `AGENTS.md`, `README.md` : l'organisation de l'étude | oui |
+| `docs/design/` | seulement pour dire ce que le design évite ou dépasse ; jamais comme vocabulaire du système conçu |
+| `docs/references/` : l'étude de Trillion3D | non : ces documents décrivent notre propre moteur web ; ils citent librement les noms de Trillion3D |
+| `crates/`, `examples/`, code des bancs : **le moteur** | **jamais** |
+| `docs/manual/` : la documentation d'utilisation | **jamais** |
+
+### Nos noms
+
+Tout ce qui appartient au moteur porte un nom à nous : crates, fichiers, modules, types,
+fonctions, variables, commandes, formats, messages, libellés de l'interface.
+
+- Aucun nom de système, de fonctionnalité ou de type d'Unreal, même adapté, préfixé ou
+  traduit. Un système du moteur n'est pas « notre Nanite » : il a son nom, qui dit ce
+  qu'il fait.
+- Aucun commentaire, aucune documentation de code qui renvoie à Unreal. Le code
+  s'explique par lui-même et par son design.
+- Les termes génériques du métier restent permis (render graph, meshlet, visibility
+  buffer, ECS, culling…) : ils n'appartiennent à personne.
+- Le contrôle de conformité refuse les noms d'Unreal les plus reconnaissables dans le
+  code et les noms de fichiers ; la relecture attrape le reste.
+
+## 4. Qui lit le source, et pour quoi faire
+
+Décision du mainteneur (DEC-017) : **tout agent peut lire le source d'Unreal**, quel que
+soit son rôle. C'est une base d'étude ouverte à tous, pour comprendre comment mieux
+faire.
+
+| Rôle | Lit le source UE | Écrit des specs | Écrit des designs | Écrit du code Rust |
+|------|:---:|:---:|:---:|:---:|
+| lecteur-spec | oui, c'est son travail | oui | non | non |
+| architecte | oui, pour comprendre et dépasser | amende | oui | non (esquisses de signatures seulement) |
+| implémenteur | oui, pour comprendre et dépasser | amende | propose des amendements | oui |
+| mesures | oui, pour reproduire une scène de comparaison | non | non | bancs et outils de mesure |
+| conformité | oui, pour vérifier qu'un travail ne copie pas | relit | relit | relit |
+
+Lire donne des obligations :
+
+1. **Comprendre, puis refermer.** On lit pour saisir le problème, la solution retenue et
+   ses limites. On n'écrit jamais de Rust avec le C++ sous les yeux : ce serait traduire.
+2. **Jamais pareil.** Si ce qu'on s'apprête à écrire a la structure de ce qu'on vient de
+   lire, on n'a pas encore conçu. On repart des exigences, de l'ECS, de l'ordonnanceur,
+   des techniques de pointe, et on cherche ce qui fera mieux.
+3. **Nos noms.** Rien de ce qu'on a lu ne passe dans un identifiant (section 3).
+4. **Partager ce qu'on apprend.** Un comportement découvert en lisant est reporté dans la
+   spec, en mots propres, et dans la trace locale. La connaissance ne reste pas dans la
+   tête d'un agent, et le design continue de s'appuyer sur un document, pas sur un
+   souvenir de code.
+
+La porte de validation ne change pas : lire est libre, **coder attend toujours un design
+validé**.
+
+## 5. Contenu obligatoire d'une spec
+
+Gabarit : `docs/gabarits/spec.md`. Une spec décrit, en mots propres :
+
+- responsabilités du système et périmètre lu ;
+- entrées, sorties, interfaces attendues par les autres systèmes ;
+- un flux tracé de bout en bout ;
+- invariants et cas limites ;
+- coûts observés : threads, synchronisations, allocations, indirections ;
+- défauts identifiés, reliés à D1–D16 quand ils s'appliquent
+  (`docs/regles/02-defauts-a-eviter.md`) ;
+- comportements discutables à ne pas reproduire ;
+- ce qu'UE fait bien : la barre à dépasser, pas un modèle à reproduire ;
+- exigences et questions pour le design, **sans proposer la solution**.
+
+Une spec distingue toujours ce qui a été **lu** de ce qui est **supposé** : toute
+affirmation non vérifiée dans le source porte la mention `[à vérifier]`.
+
+## 6. Contenu obligatoire d'un design
+
+Gabarit : `docs/gabarits/design.md`. Un design contient au minimum :
+
+- **en quoi le système fait mieux qu'Unreal**, par des affirmations mesurables ;
+- l'architecture Rust cible (crates, types, flux de données, threads), sous des noms à
+  nous ;
+- une section **« Défauts évités »** : la liste D1–D16 cochée, plus chaque défaut local
+  de la spec, avec la réponse apportée ;
+- une section **« Techniques appliquées »** : les identifiants de
+  `docs/regles/03-techniques-de-pointe.md`, leur niveau, leur statut sur la machine de
+  référence ;
+- les **alternatives rejetées** et pourquoi ;
+- tout écart à la stack imposée, avec justification **chiffrée** ;
+- le plan de tests et de mesures face aux critères ;
+- le découpage en lots d'implémentation ;
+- le bloc « Validation », laissé vide.
+
+## 7. Portes STOP
+
+| Porte | Quand | Ce que l'agent fait |
+|-------|-------|---------------------|
+| STOP-P0 | fin du chantier P0 | dépose `RAPPORT-P0.md`, met à jour `docs/plan/ETAT.md`, s'arrête |
+| STOP-design | chaque doc de design terminé | passe le statut à `SOUMIS`, met à jour `ETAT.md`, s'arrête |
+| STOP-chantier | fin de chaque chantier | dépose `RAPPORT-Px.md`, s'arrête ; le chantier suivant ne démarre qu'après accord |
+
+Un design est validé quand son bloc « Validation » porte la ligne
+`Statut : VALIDÉ`, la date et la décision du mainteneur. Seul le mainteneur l'écrit.
+
+## 8. Vérification automatique
+
+`tools/check-conformite.sh` est exécuté en CI et avant toute remise :
+
+- aucun fichier C, C++ ou shader UE dans le dépôt ;
+- aucun extrait C++ ni chemin UE dans `docs/` ;
+- aucun nom d'Unreal dans le code du moteur ni dans ses noms de fichiers ;
+- aucune crate ne contient de code tant que le design dont elle dépend n'est pas `VALIDÉ` ;
+- les licences GPL et LGPL sont refusées (`cargo deny`, configuration `deny.toml`).
+
+La vérification automatique ne remplace pas la relecture : elle attrape les fautes
+grossières, pas une traduction déguisée. L'agent de conformité relit chaque spec et
+chaque design avant soumission.

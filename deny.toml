@@ -1,0 +1,39 @@
+# cargo-deny — licences et sources des dépendances.
+# Brief : toute dépendance GPL ou LGPL est interdite (docs/regles/04-stack-imposee.md).
+#
+# Fonctionnement par liste blanche : une licence absente de `allow` fait échouer le
+# contrôle. GPL, LGPL et AGPL n'y figurent pas et n'y figureront pas.
+# Ajouter une licence ici exige une ligne dans le design qui introduit la dépendance.
+
+[graph]
+all-features = true
+
+[licenses]
+confidence-threshold = 0.9
+allow = [
+    "MIT",
+    "Apache-2.0",
+    "Apache-2.0 WITH LLVM-exception",
+    "BSD-2-Clause",
+    "BSD-3-Clause",
+    "ISC",
+    "Zlib",
+    "BSL-1.0",
+    "CC0-1.0",
+    "Unicode-3.0",
+]
+
+# Les crates du workspace ne sont pas publiées et n'ont pas encore de licence déclarée.
+[licenses.private]
+ignore = true
+
+[bans]
+multiple-versions = "warn"
+wildcards = "deny"
+
+[sources]
+unknown-registry = "deny"
+unknown-git = "deny"
+
+[advisories]
+yanked = "deny"

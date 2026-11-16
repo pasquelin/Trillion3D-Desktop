@@ -1,0 +1,59 @@
+# Liste des crates du workspace — source de tools/gen-squelette.sh et de tools/gen-carte-crates.sh.
+# Colonnes séparées par des tabulations : nom, chantier, couche, design, type (lib|macro), description (anglais).
+# Découpage provisoire (DEC-015) : chaque design peut l'amender.
+t3dd_profiling	P0	0	docs/design/workspace.md	lib	Tracy CPU and GPU instrumentation wrappers.
+t3dd_base	P1	0	docs/design/core.md	lib	Foundation types: generational handles, ids, time, math re-exports.
+t3dd_alloc	P1	0	docs/design/core.md	lib	Global allocator, per-frame arenas, typed pools, allocation-counting test allocator.
+t3dd_topology	P1	0	docs/design/ordonnanceur.md	lib	CPU topology detection and placement of critical threads.
+t3dd_tasks	P1	1	docs/design/ordonnanceur.md	lib	Work-stealing task scheduler and per-frame dependency graph.
+t3dd_ecs	P1	1	docs/design/ecs.md	lib	Archetype ECS with SoA storage, change detection and deferred structural commands.
+t3dd_ecs_macros	P1	1	docs/design/ecs.md	macro	Derive macros for t3dd_ecs.
+t3dd_reflect	P1	1	docs/design/ecs.md	lib	Compile-time reflection metadata, emitted only where tools need it.
+t3dd_reflect_macros	P1	1	docs/design/ecs.md	macro	Derive macros for t3dd_reflect.
+t3dd_frame	P1	1	docs/design/frame.md	lib	Frame pipelining, fixed timestep and transform interpolation.
+t3dd_command	P1	1	docs/design/commandes.md	lib	Command registry: one declaration feeds the terminal, MCP and UTCP surfaces.
+t3dd_command_macros	P1	1	docs/design/commandes.md	macro	Derive macros for t3dd_command.
+t3dd_settings	P1	1	docs/design/reglages.md	lib	Settings registry: every tunable value is declared once with a default, bounds and a scope.
+t3dd_cli	P1	5	docs/design/commandes.md	lib	Terminal front end generated from the command registry.
+t3dd_mcp	P1	5	docs/design/commandes.md	lib	MCP server generated from the command registry.
+t3dd_utcp	P1	5	docs/design/commandes.md	lib	UTCP manual generated from the command registry.
+t3dd_engine	P1	5	docs/design/core.md	lib	Engine facade assembling the runtime crates.
+t3dd_platform	P2	2	docs/design/presentation.md	lib	Windowing and OS event pump.
+t3dd_input	P2	2	docs/design/presentation.md	lib	Raw input, gamepads and late input sampling.
+t3dd_gpu	P2	2	docs/design/gpu.md	lib	Thin bindless GPU abstraction: types and backend interface.
+t3dd_gpu_metal	P2	2	docs/design/gpu.md	lib	Metal backend of t3dd_gpu.
+t3dd_gpu_vulkan	P2	2	docs/design/gpu.md	lib	Vulkan backend of t3dd_gpu.
+t3dd_gpu_d3d12	P2	2	docs/design/gpu.md	lib	Direct3D 12 backend of t3dd_gpu.
+t3dd_shader	P2	2	docs/design/shaders-et-pipelines.md	lib	Shader front ends (Slang and Rust), pipeline creation at load time and on-disk pipeline cache.
+t3dd_render_graph	P2	2	docs/design/render-graph.md	lib	Render graph with automatic barriers, transient aliasing and async compute scheduling.
+t3dd_present	P2	2	docs/design/presentation.md	lib	Presentation, frame pacing, FPS limiter and latency markers.
+t3dd_geometry	P3	3	docs/design/renderer.md	lib	Meshlet building and geometry processing.
+t3dd_renderer	P3	3	docs/design/renderer.md	lib	GPU-driven renderer: GPU scene, two-pass culling, visibility buffer.
+t3dd_material	P3	3	docs/design/eclairage.md	lib	Materials and deferred material shading.
+t3dd_lighting	P3	3	docs/design/eclairage.md	lib	Clustered lighting.
+t3dd_upscale	P3	3	docs/design/upscaling.md	lib	Temporal upscaler and vendor upscaler integrations.
+t3dd_render_levels	P3	3	docs/design/niveaux-de-rendu.md	lib	Render levels: named sets of setting values, device detection and runtime adaptation.
+t3dd_io	P4	2	docs/design/io-et-streaming.md	lib	Native asynchronous I/O backends.
+t3dd_asset	P4	3	docs/design/assets.md	lib	Zero-deserialization runtime asset formats and content-addressed handles.
+t3dd_streaming	P4	3	docs/design/io-et-streaming.md	lib	Priority streaming by distance and visibility.
+t3dd_import	P4	5	docs/design/assets.md	lib	Source asset import.
+t3dd_cook	P4	5	docs/design/assets.md	lib	Incremental content-addressed cook and hot asset reload.
+t3dd_physics	P5	4	docs/design/physique.md	lib	Jolt physics driven by the engine task scheduler.
+t3dd_world	P6	4	docs/design/monde.md	lib	Spatial cells, cell streaming and 64-bit world positions.
+t3dd_animation	P6b	4	docs/design/animation.md	lib	Skeletal animation, GPU skinning, blending, state machines, IK, retargeting and ragdoll.
+t3dd_audio	P6b	4	docs/design/audio.md	lib	Audio playback, bus mixing, 3D spatialization and streaming on a dedicated low-latency thread.
+t3dd_ui	P6b	4	docs/design/interface-de-jeu.md	lib	Retained user interface for games and for the editor, stored in the ECS and redrawn only when it changes.
+t3dd_game	P7	4	docs/design/code-de-jeu.md	lib	Game-facing API: what a game written in Rust links against.
+t3dd_hot_reload	P7	4	docs/design/code-de-jeu.md	lib	Hot reload of Rust game code during development.
+t3dd_wasm_host	P7	4	docs/design/code-de-jeu.md	lib	Sandboxed host for Rust game code compiled to WebAssembly.
+t3dd_bundle	P7	5	docs/design/application-native.md	lib	Builds, bundles and signs a native game application.
+t3dd_editor_protocol	P8	5	docs/design/mode-play.md	lib	Protocol between the editor and the game process.
+t3dd_player	P8	5	docs/design/mode-play.md	lib	Game process launched by the editor in Play mode.
+t3dd_editor	P8	5	docs/design/editeur.md	lib	Editor built on t3dd_ui: on-demand redraw, transactions, every action a command.
+t3dd_export_web	P8b	5	docs/design/export-web.md	lib	Exports a project to the Trillion3D web runtime.
+t3dd_net	P9	4	docs/design/reseau.md	lib	Network transport.
+t3dd_replication	P9	4	docs/design/reseau.md	lib	ECS state replication, interest management, prediction and reconciliation.
+t3dd_virtual_geometry	P10	3	docs/design/geometrie-virtualisee.md	lib	Virtualized geometry: cluster hierarchy, continuous LOD, software rasterization.
+t3dd_virtual_shadows	P10	3	docs/design/ombres-virtuelles.md	lib	Virtual shadow maps with cached pages.
+t3dd_gi	P10	3	docs/design/illumination-globale.md	lib	Real-time global illumination and reflections.
+t3dd_virtual_texture	P10	3	docs/design/texturing-virtuel.md	lib	Virtual texturing and sparse texture streaming.

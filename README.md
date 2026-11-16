@@ -1,0 +1,74 @@
+# Trillion3D Desktop
+
+Moteur de jeu en Rust, conçu pour être plus rapide, plus fluide et à plus faible latence
+qu'Unreal Engine. Le source d'Unreal 5.8 est une base d'étude et un point de comparaison :
+on le lit pour comprendre comment mieux faire, on ne fait jamais pareil, et rien dans le
+moteur ne porte un de ses noms. Trillion3D, le moteur web du mainteneur, est la cible de
+l'export web et une source de notions : le moteur natif vise bien plus haut.
+
+## État
+
+**Préparation terminée, aucun chantier commencé.** Le dépôt contient les règles, le plan,
+27 specs de lecture d'Unreal, 9 études de Trillion3D et un workspace de 56 crates vides. Il ne contient encore
+aucune logique. Détail : [`docs/plan/ETAT.md`](docs/plan/ETAT.md).
+
+## Quatre règles
+
+1. **Lire, spécifier, concevoir — jamais traduire, jamais pareil.** Lecture → spec →
+   design → STOP → code → mesures → rapport.
+2. **Toujours mieux qu'Unreal** : les seize défauts D1 à D16 évités, et une mesure qui
+   le montre.
+3. **Tout est pilotable** : terminal, MCP, UTCP.
+4. **Tout est réglable** : rien n'est en dur, toute valeur a un défaut et se modifie.
+
+Et une contrainte de langage : tout s'écrit en Rust, y compris les jeux. Ni Blueprint, ni
+script visuel, ni C++. Seuls les shaders peuvent s'écrire en Slang.
+
+## Par où commencer
+
+| Tu es… | Lis |
+|--------|-----|
+| le mainteneur | [`docs/plan/plan-action.md`](docs/plan/plan-action.md), puis [`docs/plan/decisions.md`](docs/plan/decisions.md) |
+| un agent | [`AGENTS.md`](AGENTS.md), puis [`docs/plan/ETAT.md`](docs/plan/ETAT.md) |
+| curieux du projet | [`docs/00-brief.md`](docs/00-brief.md) |
+
+## Arborescence
+
+```
+AGENTS.md, CLAUDE.md     règles pour les agents
+Cargo.toml               workspace : profils, lints, stack imposée
+crates/                  56 crates vides, préfixe t3dd_
+docs/
+  00-brief.md            le brief d'origine : document d'autorité
+  regles/                les règles, numérotées
+  plan/                  plan d'action, état, décisions, risques, un brief par chantier
+  agents/                un brief par rôle d'agent
+  gabarits/              spec, design, rapport, banc
+  specs/                 ce que fait Unreal, système par système
+  references/            ce que fait Trillion3D : la cible web, et des notions
+  manual/                la documentation d'utilisation, en anglais
+  design/                l'architecture Rust — à écrire, chantier par chantier
+  rapports/              un rapport par chantier — à venir
+  architecture/          découpage en crates
+bench/                   bancs reproductibles
+examples/                un exemple exécutable par chantier
+tools/                   contrôle de conformité, générateurs
+.claude/                 sous-agents et commandes Claude Code
+.github/workflows/       CI
+```
+
+## Commandes
+
+```
+cargo check --workspace --all-targets
+cargo fmt --all --check
+cargo clippy --workspace --all-targets
+cargo test --workspace
+tools/check-conformite.sh
+```
+
+## Machine de référence
+
+MacBook Pro M2 Max, macOS, Metal. Toutes les mesures s'y font ; ce qui n'y est pas
+exécutable est conçu sans être mesuré. Détail :
+[`docs/regles/08-machine-de-reference.md`](docs/regles/08-machine-de-reference.md).

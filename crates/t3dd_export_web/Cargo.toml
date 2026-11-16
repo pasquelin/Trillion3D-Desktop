@@ -1,0 +1,17 @@
+[package]
+name = "t3dd_export_web"
+description = "Exports a project to the Trillion3D web runtime."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+# Porte de validation : tools/check-conformite.sh refuse tout code dans cette
+# crate tant que son design ne porte pas « Statut : VALIDÉ ».
+[package.metadata.t3dd]
+chantier = "P8b"
+couche = 5
+design = "docs/design/export-web.md"
+
+[lints]
+workspace = true

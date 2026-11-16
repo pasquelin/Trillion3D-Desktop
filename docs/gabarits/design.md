@@ -1,0 +1,215 @@
+# Design — <Nom du système>
+
+<!--
+Gabarit de design. Règles : docs/regles/01-lire-specifier-concevoir.md.
+Rappels impératifs :
+- le design part des specs ; il ne recopie ni code, ni structure de classes UE ;
+- tout ce qu'il nomme porte un nom à nous : aucun nom venu d'Unreal pour un système, un
+  type ou une commande du moteur ;
+- il fait mieux qu'Unreal et dit comment on le mesurera : « pareil » n'est pas recevable ;
+- il fait mieux qu'Unreal dans tous les cas ; Trillion3D lui donne des notions, jamais un
+  plafond, et une limite du web ne bride jamais le natif ;
+- il déclare tous ses réglages : aucune valeur en dur ;
+- esquisses de signatures Rust autorisées, jamais de C++ ;
+- les sections « Défauts évités », « Techniques appliquées », « Surface de commande »
+  et « Alternatives rejetées » sont obligatoires ;
+- le bloc « Validation » reste vide : seul le mainteneur le remplit.
+Supprimer ce commentaire une fois le design rédigé.
+-->
+
+| | |
+|---|---|
+| **Chantier** | P# |
+| **Statut** | BROUILLON · SOUMIS · VALIDÉ · AMENDÉ |
+| **Date** | AAAA-MM-JJ |
+| **Specs d'entrée** | `docs/specs/…md` |
+| **Crates concernées** | `t3dd_…` |
+| **Designs dont celui-ci dépend** | |
+
+## 1. Objectifs et non-objectifs
+
+Ce que ce système doit faire dans ce chantier. Ce qu'il ne fera pas, et où ce sera
+traité.
+
+**En quoi ce système fait mieux qu'Unreal.** Une à cinq affirmations mesurables, chacune
+reliée à un critère, un banc ou un test. C'est la raison d'être du design.
+
+| Ce que le système fait mieux | Par rapport à quel constat de spec | Mesure qui le montrera |
+|------------------------------|-------------------------------------|------------------------|
+| | `<SYS>-F#` ou section de spec | `C-#`, banc ou test |
+
+## 2. Exigences reprises des specs
+
+| Exigence | Source | Prise en compte |
+|----------|--------|-----------------|
+| `EX-#` | spec | section de ce design qui y répond |
+
+Chaque question `Q-#` des specs reçoit ici sa réponse ou un renvoi vers la section qui
+la tranche.
+
+## 3. Architecture
+
+Crates, modules, types principaux, propriété des données, flux de données sur une frame.
+Un schéma si la structure le demande. Les noms sont ceux du moteur Rust.
+
+## 4. API publique
+
+Esquisses de signatures Rust des points d'entrée. Pas de génériques dans les API
+publiques entre crates, sauf justification (D14).
+
+## 5. Modèle d'exécution
+
+Quels systèmes ou tâches, sur quels threads ou workers, avec quelles dépendances
+déclarées ; ce qui tourne en parallèle ; place dans le pipelining simulation / rendu /
+GPU ; points de synchronisation et leur justification.
+
+## 6. Mémoire
+
+Disposition des données (SoA, alignement), allocateurs utilisés, durée de vie, budget
+d'allocation par frame — la cible sur le chemin chaud est zéro —, comportement quand
+rien ne change.
+
+## 7. Défauts évités
+
+Les seize lignes, aucune supprimée. Format : `docs/regles/02-defauts-a-eviter.md`.
+
+| # | S'applique ? | Réponse du design | Vérification |
+|---|:---:|---|---|
+| D1 | | | |
+| D2 | | | |
+| D3 | | | |
+| D4 | | | |
+| D5 | | | |
+| D6 | | | |
+| D7 | | | |
+| D8 | | | |
+| D9 | | | |
+| D10 | | | |
+| D11 | | | |
+| D12 | | | |
+| D13 | | | |
+| D14 | | | |
+| D15 | | | |
+| D16 | | | |
+
+Défauts locaux relevés par les specs :
+
+| Défaut de spec | Réponse du design | Vérification |
+|----------------|-------------------|--------------|
+| `<SYS>-F#` | | |
+
+## 8. Techniques appliquées
+
+Identifiants de `docs/regles/03-techniques-de-pointe.md`.
+
+| Technique | Niveau | Appliquée ici ? | Comment | Statut sur la machine de référence |
+|-----------|:---:|:---:|---------|------------------------------------|
+| `T-…` | MUST · SHOULD · NICE | oui · plus tard (quand) · non (pourquoi) | | mesurable · adaptée · spécifiée seulement |
+
+Toute technique MUST du chantier non appliquée dans la première version est un écart :
+elle figure en section 13.
+
+### Notions tirées de Trillion3D
+
+Règle : `docs/regles/11-trillion3d.md`. À remplir si le design a des études dans
+`docs/references/` ; sinon écrire « sans objet ». Trillion3D donne des notions : il n'est
+ni un modèle ni un plafond.
+
+| Leçon, difficulté ou réglage relevé dans Trillion3D | Ce que ce design en fait | Test ou banc qui couvre la difficulté |
+|-----------------------------------------------------|--------------------------|---------------------------------------|
+| | retenu · dépassé (comment) · sans objet en natif | |
+
+### Export web
+
+Ce que ce système devient quand le jeu est exporté vers le navigateur par Trillion3D. Le
+moteur natif n'est jamais bridé : c'est l'export qui réduit.
+
+| Fonction du système | À l'export web | Ce que fait l'export |
+|---------------------|:---:|----------------------|
+| | gardée · réduite · perdue | conversion, repli, ou avertissement |
+
+## 9. Surface de commande
+
+Règle : `docs/regles/09-tout-pilotable.md`. Toute action et tout état de ce système.
+
+| Commande ou requête | Arguments | Résultat | Effet | Destructrice ? | Événements émis |
+|---------------------|-----------|----------|-------|:---:|-----------------|
+| | | | | | |
+
+Rien n'est accessible uniquement par l'interface graphique. Si une action ne peut pas
+être exposée, le dire ici et le faire remonter.
+
+### Réglages
+
+Règle : `docs/regles/10-tout-reglable.md`. Toute valeur de ce système qui influe sur le
+comportement, la qualité, le coût ou les limites. Rien n'est en dur.
+
+| Réglage | Type | Défaut, et d'où il vient | Bornes | Unité | Portée | Prise d'effet | Valeur par niveau de rendu |
+|---------|------|--------------------------|--------|-------|--------|:---:|----------------------------|
+| | | mesure · Trillion3D · à mesurer | | | moteur · projet · plateforme · scène · utilisateur | immédiat · rechargement · build | — ou une valeur par niveau |
+
+Constantes gardées en dur, et pourquoi chacune ne peut pas être un réglage :
+
+| Constante | Valeur | Raison |
+|-----------|--------|--------|
+| | | |
+
+## 10. Stack et dépendances
+
+Dépendances utilisées, versions, licences. Tout écart à la stack imposée
+(`docs/regles/04-stack-imposee.md`) porte une **justification chiffrée**.
+
+### Frontières non Rust
+
+Règle : `docs/regles/07-conventions-rust.md`, « Code propre ». Aucun `unsafe` hors d'une
+crate-frontière autorisée par le mainteneur. Si ce système appelle du code qui n'est pas
+du Rust, la demande se fait ici ; sinon écrire « aucune ».
+
+| Crate-frontière demandée | Bibliothèque enveloppée | Pourquoi aucune interface sûre existante ne convient | Appels enveloppés |
+|--------------------------|-------------------------|-------------------------------------------------------|-------------------|
+| | | | |
+
+Les bibliothèques tierces dont ce système dépend et qui contiennent du `unsafe` sont
+citées, avec ce qui les rend dignes de confiance.
+
+## 11. Alternatives rejetées
+
+| Alternative | Pourquoi elle était envisageable | Pourquoi elle est rejetée |
+|-------------|----------------------------------|---------------------------|
+| | | |
+
+## 12. Plan de tests et de mesures
+
+| Critère | Comment il est mesuré | Banc ou test | Seuil |
+|---------|-----------------------|--------------|-------|
+| `C-#` | | `bench/…` | |
+
+Tests unitaires prévus, test d'allocation, exemple exécutable livré dans `examples/`.
+
+## 13. Écarts, risques, questions ouvertes
+
+Écarts au brief ou aux règles, avec leur coût. Risques techniques et moyen de les lever.
+Questions qui demandent une décision du mainteneur.
+
+## 14. Découpage en lots
+
+Lots d'implémentation indépendants autant que possible, pour des agents en parallèle.
+
+| Lot | Contenu | Fichiers possédés | Dépend de | Critère de fin |
+|-----|---------|-------------------|-----------|----------------|
+| L1 | | | | |
+
+Deux lots ne possèdent jamais le même fichier.
+
+## 15. Amendements
+
+Modifications apportées après validation, datées, avec la raison. Tout amendement remet
+le statut à `AMENDÉ` et redemande une validation.
+
+## 16. Validation
+
+> Réservé au mainteneur. Un agent ne remplit jamais ce bloc.
+
+- Statut :
+- Date :
+- Décision et remarques :

@@ -1,0 +1,7 @@
+# Toolchain du projet.
+# Préparation : canal stable (1.99.1 sur la machine de référence au 2026-11-16).
+# Le canal reste stable (DEC-045). P0 épingle la version exacte et chiffre ce que la
+# version expérimentale ferait gagner.
+[toolchain]
+channel = "stable"
+components = ["rustfmt", "clippy", "llvm-tools"]

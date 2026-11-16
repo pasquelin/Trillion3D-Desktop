@@ -1,0 +1,19 @@
+# Build
+/target/
+**/*.rs.bk
+
+# Référence Unreal : chemins et traces de lecture locaux, jamais versionnés
+# (docs/regles/01-lire-specifier-concevoir.md, §3)
+/.ue-ref/
+
+# Résultats de bancs bruts (les synthèses vont dans docs/rapports/)
+/bench/resultats/brut/
+
+# Caches du moteur (pipelines, cook)
+/.cache/
+
+# OS / éditeurs
+.DS_Store
+.idea/
+.vscode/
+*.swp

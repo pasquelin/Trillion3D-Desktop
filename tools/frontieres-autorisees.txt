@@ -1,0 +1,14 @@
+# Crates-frontière autorisées à contenir `unsafe` (DEC-042).
+#
+# SEUL LE MAINTENEUR ÉCRIT DANS CE FICHIER. Un agent ne l'édite jamais.
+#
+# Une crate-frontière ne fait qu'une chose : envelopper une bibliothèque qui n'est pas du
+# Rust (API graphique du système, bibliothèque C ou C++, chargement à chaud) et offrir
+# une interface sûre. Aucune logique du moteur n'y vit.
+# Règle : docs/regles/07-conventions-rust.md, « Code propre ».
+#
+# Une ligne par crate : son nom, puis la bibliothèque enveloppée et le design qui la
+# demande. Exemple de forme :
+#   t3dd_exemple    bibliotheque-enveloppee    docs/design/exemple.md
+#
+# Aucune crate n'est autorisée pour l'instant.

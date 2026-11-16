@@ -1,0 +1,153 @@
+# Trillion3D Desktop — règles pour tout agent
+
+Moteur de jeu en Rust, conçu pour être plus rapide, plus fluide et à plus faible latence
+qu'Unreal Engine. Le source d'Unreal 5.8 est une **base d'étude** et un **point de
+comparaison**, rien d'autre : on le lit pour comprendre comment mieux faire. On ne fait
+jamais pareil, on fait toujours mieux, et rien dans le moteur ne porte un nom d'Unreal.
+
+Dans tout le dépôt, « Trillion3D » seul désigne le moteur web du mainteneur et son
+éditeur ; « Trillion3D Desktop » désigne ce moteur natif.
+
+Trillion3D, le moteur web, a deux rôles : il est **la cible de l'export
+web**, et il **donne des notions** (difficultés déjà rencontrées, niveaux de rendu, style
+d'interface, vocabulaire d'actions). Il n'est ni un modèle ni un plafond : le moteur natif
+doit être bien plus puissant, et on ne bride qu'à l'export.
+
+Document d'autorité : `docs/00-brief.md`. Cette page en est le résumé opérationnel.
+Avant d'agir, lis aussi `docs/plan/ETAT.md` : il dit où en est le projet.
+
+## Les quatre règles
+
+| # | Règle | Détail |
+|---|-------|--------|
+| 1 | **Lire, spécifier, concevoir — jamais traduire, jamais pareil.** Chaque système suit : lecture → spec → design → **STOP** → code → mesures → rapport. | `docs/regles/01-lire-specifier-concevoir.md` |
+| 2 | **Toujours mieux qu'Unreal, dans tous les cas.** Chaque design traite les seize défauts D1–D16, applique les techniques de pointe, et dit par quelle mesure il fait mieux. | `docs/regles/02-defauts-a-eviter.md`, `03-techniques-de-pointe.md` |
+| 3 | **Tout est pilotable.** Toute action du moteur se joue depuis un terminal, par MCP et par UTCP. | `docs/regles/09-tout-pilotable.md` |
+| 4 | **Tout est réglable.** Rien n'est en dur : toute valeur a un défaut et se modifie. | `docs/regles/10-tout-reglable.md` |
+
+## Les portes
+
+Un agent s'arrête à chaque porte et rend la main. Seul le mainteneur la franchit.
+
+| Porte | Quand | Condition pour continuer |
+|-------|-------|--------------------------|
+| STOP-P0 | fin de P0 | accord du mainteneur sur `docs/rapports/RAPPORT-P0.md` |
+| STOP-design | chaque design terminé | le bloc « Validation » du design porte `Statut : VALIDÉ` |
+| STOP-chantier | fin de chaque chantier | accord du mainteneur sur le rapport |
+
+**Aucun code dans une crate tant que son design n'est pas `VALIDÉ`.** Le contrôle
+automatique le refuse. Un agent n'écrit jamais `Statut : VALIDÉ`, ni dans
+`tools/frontieres-autorisees.txt`.
+
+## Tout en Rust
+
+Le moteur, l'éditeur, les outils et les jeux créés avec le moteur s'écrivent en Rust.
+Aucun Blueprint, aucun script visuel, aucun C++. Seule exception : les shaders, qui
+s'écrivent en Slang ou en Rust, au choix du projet. Un graphe de matière reste permis :
+il décrit une apparence, pas une logique.
+
+## Ce qui ne doit jamais entrer dans le dépôt
+
+- Du code Unreal, même une ligne ; des commentaires Unreal recopiés ou traduits.
+- Des noms de fichiers, de classes, de fonctions ou de variables Unreal.
+- Une structure de classes calquée sur Unreal.
+- Une dépendance GPL ou LGPL.
+
+Unreal n'est cité que là où il est étudié ou comparé : les specs, les rapports, les
+fiches de bancs, les règles et le plan. Les chemins de son source vivent dans `.ue-ref/`,
+ignoré par git.
+
+Trillion3D se lit aussi, et ne se modifie jamais depuis ce dépôt. Ses noms sont à nous :
+ils peuvent être repris, sauf ceux qu'il tient lui-même d'Unreal.
+
+## Nos noms, partout
+
+Tout ce qui appartient au moteur porte un nom à nous : crates, fichiers, modules, types,
+fonctions, variables, commandes, formats, messages. Aucun nom venu d'Unreal, même adapté
+ou traduit ; aucune référence à Unreal dans le code, pas même un commentaire. Un nom dit
+ce que la chose fait. Les termes génériques du métier restent permis.
+
+## Où est quoi
+
+| Besoin | Fichier |
+|--------|---------|
+| Le brief d'origine | `docs/00-brief.md` |
+| Où en est le projet | `docs/plan/ETAT.md` |
+| Le plan et la ligne de conduite | `docs/plan/plan-action.md` |
+| Le brief d'un chantier | `docs/plan/P#-….md` (P0 à P10, plus P6b et P8b) |
+| Les décisions et les questions ouvertes | `docs/plan/decisions.md` |
+| Les risques | `docs/plan/risques.md` |
+| Les règles | `docs/regles/` |
+| Ton rôle | `docs/agents/<role>.md` |
+| Les gabarits (spec, design, rapport, banc) | `docs/gabarits/` |
+| Ce que fait Unreal, système par système | `docs/specs/` |
+| Ce que fait Trillion3D : la cible web, et des notions | `docs/references/`, `docs/regles/11-trillion3d.md` |
+| La documentation d'utilisation, en anglais | `docs/manual/` |
+| L'architecture Rust, système par système | `docs/design/` |
+| Les rapports de chantier | `docs/rapports/` |
+| Le découpage en crates | `docs/architecture/crates.md` |
+| La machine de référence | `docs/regles/08-machine-de-reference.md` |
+
+## Rôles
+
+| Rôle | Écrit |
+|------|-------|
+| lecteur-spec | specs, études de Trillion3D |
+| architecte | designs |
+| implémenteur | code et tests d'un lot validé |
+| mesures | bancs et rapports |
+| conformité | relectures |
+
+Tout agent peut lire le source d'Unreal pour comprendre. Il lit, il referme, il ne fait
+jamais pareil, il n'emprunte aucun nom, et il reporte dans la spec ce qu'il a appris.
+
+Détail et consignes de lancement : `docs/agents/README.md`.
+
+## Commandes
+
+```
+cargo check --workspace --all-targets     # compile
+cargo fmt --all --check                   # format
+cargo clippy --workspace --all-targets    # lints
+cargo test --workspace                    # tests
+tools/check-conformite.sh                 # règles du projet
+```
+
+Tout doit passer avant de rendre la main.
+
+## Règles de code, en bref
+
+Détail : `docs/regles/07-conventions-rust.md`.
+
+- Petites crates en couches, préfixe `t3dd_`, sans cycle ; pas de générique dans une API
+  publique entre crates.
+- Données de jeu dans l'ECS : pas de `Rc` ni d'`Arc`, handles générationnels.
+- Systèmes parallèles par défaut ; pas de mutex sur le chemin d'une frame.
+- Zéro allocation dans un système chaud, prouvé par un test.
+- Rien ne bloque une frame : ni I/O, ni compilation, ni lecture GPU.
+- Rien n'est recalculé quand rien ne change.
+- Toute action est une commande enregistrée.
+- Rien en dur : toute valeur de comportement est un réglage déclaré, avec un défaut.
+- Du Rust propre : aucun `unsafe`, rien qui contourne le compilateur. Seule exception :
+  les crates-frontière inscrites par le mainteneur dans `tools/frontieres-autorisees.txt`.
+- Code, identifiants et commentaires en anglais. Documentation de développement en
+  français, provisoire ; documentation d'utilisation en anglais, dans `docs/manual/`.
+
+## Machine de référence
+
+MacBook Pro M2 Max, macOS, Metal. Seule la famille Apple est exécutable : Vulkan, D3D12,
+DLSS, Reflex, DirectStorage et io_uring sont conçus sans être mesurés. Tout chiffre publié
+vient d'un banc de `bench/`, avec la machine, la commande et le commit.
+
+## Ne jamais
+
+- Coder avant validation du design, ou enchaîner deux chantiers.
+- Remplir un bloc « Validation ».
+- Dévier d'un design validé sans amendement.
+- Faire pareil qu'Unreal, ou donner à quoi que ce soit un nom d'Unreal.
+- Écrire une valeur en dur.
+- Écrire `unsafe` hors d'une crate-frontière autorisée, ou faire taire le compilateur.
+- Écrire dans `tools/frontieres-autorisees.txt`.
+- Modifier Trillion3D depuis ce dépôt.
+- Publier un chiffre non reproductible, ou présenter comme mesuré ce qui ne l'est pas.
+- Pousser vers un remote ou réécrire l'historique sans demande explicite.

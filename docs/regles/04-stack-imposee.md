@@ -1,0 +1,124 @@
+# Stack imposée
+
+> Autorité : `docs/00-brief.md`, amendé par les décisions DEC-005, DEC-010, DEC-019,
+> DEC-023, DEC-026, DEC-027 et DEC-040 (`docs/plan/decisions.md`).
+> Tout écart demande une **justification chiffrée** dans un doc de design.
+
+## Langage
+
+**Tout est écrit en Rust** : le moteur, l'éditeur, les outils, et les jeux créés avec le
+moteur (DEC-010).
+
+- Aucun Blueprint, aucun script visuel, aucun graphe de logique.
+- Un graphe de matière est admis (DEC-052) : il décrit l'apparence d'une surface, en
+  données, et se compile en shader à la préparation des assets.
+- Aucun C++ dans les projets, ni côté moteur ni côté jeu.
+- Les shaders s'écrivent en Slang ou en Rust, au choix, par un réglage (DEC-026). Slang
+  est le seul langage admis en dehors de Rust, et celui des shaders du moteur (DEC-031).
+- Les bibliothèques tierces imposées par le brief restent ce qu'elles sont (Jolt,
+  meshoptimizer, Slang, mimalloc, Tracy sont écrits en C ou C++) : on les utilise par
+  bindings, on n'écrit pas de C++ nous-mêmes.
+
+## Dépendances imposées
+
+Versions relevées sur crates.io le 2026-11-16, à titre de point de départ. Le design de
+chaque chantier confirme la version, la licence et l'adéquation avant usage. Les versions
+sont centralisées dans le `Cargo.toml` racine (`[workspace.dependencies]`).
+
+| Domaine | Imposé par le brief | Crate (version relevée) | Licence relevée | Chantier |
+|---------|---------------------|-------------------------|-----------------|:---:|
+| Maths | glam | `glam` 0.34 | MIT OR Apache-2.0 | P1 |
+| Fenêtrage | winit | `winit` 0.30 (ligne stable ; 0.31 en bêta à cette date) | Apache-2.0 | P2 |
+| Manettes | gilrs | `gilrs` 0.11 | Apache-2.0 / MIT | P2 |
+| Entrées brutes | natives par OS si winit ne suffit pas | à trancher en P2 | — | P2 |
+| Couche GPU, Metal | objc2-metal | `objc2-metal` 0.3 | Zlib OR Apache-2.0 OR MIT | P2 |
+| Couche GPU, Vulkan | ash | `ash` 0.38 | MIT OR Apache-2.0 | P2 |
+| Couche GPU, D3D12 | windows-rs | `windows` 0.62 | MIT OR Apache-2.0 | P2 |
+| Backend de compatibilité / web | wgpu, jamais comme socle | `wgpu` 30 | MIT OR Apache-2.0 | après P3 |
+| Shaders | Slang | `shader-slang` 0.1 (bindings ; compilateur Slang en amont) | MIT OR Apache-2.0 ; licence du compilateur à vérifier en P2 | P2 |
+| Shaders en Rust | ajout du mainteneur (DEC-026) | outillage de compilation de Rust vers shader : crate, version et chemin vers Metal à établir en P2 | à vérifier en P2 | P2 |
+| Géométrie | meshoptimizer | `meshopt` 0.7 | MIT OR Apache-2.0 | P3 |
+| Textures | KTX2 + Basis Universal | `ktx2` 0.5, `basis-universal` 0.3 | Apache-2.0 ; MIT OR Apache-2.0 | P4 |
+| Import | gltf | `gltf` 1.4 | MIT OR Apache-2.0 | P4 |
+| Physique | Jolt via bindings, sur l'ordonnanceur du moteur | `joltc-sys` 0.3 (Jolt 5.0) ou bindings maison, à trancher en P5 | MIT OR Apache-2.0 | P5 |
+| Audio | kira ; le mainteneur écarte FMOD et Wwise pour la première version (DEC-023) | `kira` 0.12 | MIT OR Apache-2.0 | P6b |
+| Interface en jeu | aucune dépendance imposée : système à nous (DEC-025, DEC-030) | — | — | P6b |
+| Sérialisation runtime | rkyv | `rkyv` 0.8 | MIT | P1, P4 |
+| Sérialisation outils et configs | serde | `serde` 1 | MIT OR Apache-2.0 | P0 |
+| Code de jeu isolé | wasmtime | `wasmtime` 50 (ligne stable ; 51 en version candidate à cette date) | Apache-2.0 WITH LLVM-exception | P7 |
+| Allocateur global | mimalloc | `mimalloc` 0.1 | MIT | P1 |
+| Arènas | bumpalo | `bumpalo` 3 | MIT OR Apache-2.0 | P1 |
+| SIMD | `core::arch` / wide | `wide` 1 | Zlib OR Apache-2.0 OR MIT | P1 |
+| Profilage | Tracy, CPU et GPU, dès le premier commit | `tracy-client` 0.19 | MIT / Apache-2.0 | P0 |
+| Interface de l'éditeur | le brief imposait egui + egui_dock ; **remplacés** par le système d'interface du moteur (DEC-040), dans le style de Trillion3D (DEC-019) | aucune : `t3dd_ui` | — | P6b, P8 |
+| Mise en forme du texte | ajout : écritures complexes et de droite à gauche, pour l'éditeur et les jeux | bibliothèque en Rust à choisir dans `interface-de-jeu.md` ; ni GPL ni LGPL | à vérifier en P6b | P6b |
+| Menus natifs | muda | `muda` 0.21 | Apache-2.0 OR MIT | P8 |
+| Dialogues natifs | rfd | `rfd` 0.18 | MIT | P8 |
+| Transport réseau | QUIC (quinn) ou UDP maison | `quinn` 0.11 | MIT OR Apache-2.0 | P9 |
+
+### wasmtime après DEC-010
+
+Le brief prévoyait un script sandboxé et un graphe visuel compilés vers WASM. Le graphe
+visuel est abandonné. wasmtime reste dans la stack pour une seule raison possible :
+exécuter du **code de jeu Rust compilé vers WASM**, isolé et rechargeable. Le design P7
+tranche entre code de jeu natif rechargé à chaud, code de jeu en WASM, ou les deux selon
+le contexte (développement, livraison, mods).
+
+Le web ajoute une raison (DEC-041) : pour l'export par Trillion3D, la logique de jeu est
+compilée en WebAssembly et exécutée par le navigateur. L'interface entre le jeu et le
+moteur doit donc exister des deux côtés. L'outil qui génère le pont vers la page est à
+choisir dans `export-web.md`.
+
+## Dépendances ajoutées par la règle n°3
+
+| Besoin | Crate (version relevée) | Licence relevée | Chantier |
+|--------|-------------------------|-----------------|:---:|
+| Serveur MCP | `rmcp` 3 (SDK Rust du protocole) | Apache-2.0 | P1 |
+| Manuel et appels UTCP | `rs-utcp` 0.3, ou génération directe du manuel | MIT OR Apache-2.0 | P1 |
+| Terminal | `clap` 4 | MIT OR Apache-2.0 | P1 |
+| Schémas | `schemars` 1 | MIT | P1 |
+
+À confirmer dans `docs/design/commandes.md`.
+
+## Contraintes sur l'éditeur
+
+- 100 % Rust, bâti sur le système d'interface du moteur, `t3dd_ui` (DEC-040) : un seul
+  système d'interface pour l'éditeur et pour les jeux.
+- Le style est celui de l'éditeur de Trillion3D (`docs/references/trillion3d-interface.md`).
+- Chaque valeur d'aspect est un réglage ; les formulaires viennent du schéma des réglages.
+- La vue 3D est rendue par le moteur et affichée sans copie, sur le même device GPU.
+  L'éditeur ne lui coûte rien de mesurable (DEC-039).
+- L'interface est une couche gardée en mémoire : tant qu'elle ne change pas, elle n'est
+  ni recalculée ni redessinée.
+- Plusieurs vues possibles, résolution de la vue indépendante de l'interface.
+- Menus et dialogues natifs via muda et rfd.
+- Redessin à la demande : rien n'est rendu si rien ne change.
+- Le mode Play tourne dans un process enfant, connecté à l'éditeur par protocole.
+- Toute action de l'éditeur est une commande (règle n°3).
+
+## Interdits
+
+| Interdit | Vérification |
+|----------|--------------|
+| Toute dépendance GPL ou LGPL, directe ou transitive | `cargo deny check licenses`, configuration `deny.toml`, en CI |
+| Tout code repris d'Unreal | règle n°1, relecture de conformité, `tools/check-conformite.sh` |
+| C++ ou script visuel dans les projets | `tools/check-conformite.sh` refuse les fichiers C et C++ dans le dépôt |
+| Tout nom venu d'Unreal dans le moteur | `tools/check-conformite.sh`, contrôle du vocabulaire |
+
+## Ajouter ou changer une dépendance
+
+1. Le besoin et la crate sont décrits dans le design du chantier, section « Stack et
+   dépendances » : version, licence, poids à la compilation, alternatives.
+2. La licence n'est ni GPL ni LGPL, y compris pour les dépendances transitives.
+3. La version est ajoutée dans `[workspace.dependencies]` du `Cargo.toml` racine ; les
+   crates l'héritent avec `workspace = true`. Aucune version n'est écrite dans une crate.
+4. Un écart à la stack imposée (remplacer une crate imposée, s'en passer) exige des
+   chiffres : mesure comparée, sur la machine de référence, dans le design.
+
+## SDK propriétaires
+
+DLSS, XeSS, Reflex, Anti-Lag 2, DirectStorage, Aftermath, FMOD et Wwise ont leurs propres
+licences. Aucune n'est GPL, mais chacune pose des conditions de redistribution : le design
+qui en intègre une cite sa licence et isole le SDK derrière une option de compilation.
+Aucun de ces SDK n'est utilisable sur la machine de référence, à l'exception des
+frameworks Apple (MetalFX, Metal IO), fournis par le système.

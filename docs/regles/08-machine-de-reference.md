@@ -1,0 +1,115 @@
+# Machine de référence
+
+> Résout `<MACHINE_REF>` du brief. Décision du mainteneur du 2026-11-16 (DEC-001).
+
+## Fiche
+
+| | |
+|---|---|
+| **Modèle** | MacBook Pro 16 pouces, identifiant `Mac14,6` |
+| **Puce** | Apple M2 Max |
+| **CPU** | 12 cœurs : 8 performance + 4 efficacité |
+| **GPU** | intégré, 38 cœurs, mémoire unifiée |
+| **Mémoire** | 96 Go |
+| **Stockage** | SSD NVMe interne, 1 To |
+| **Écran** | intégré Liquid Retina XDR, 3456 × 2234, fréquence variable `[fréquence maximale à relever en P2]` |
+| **OS** | macOS 27.0 (build 26A428) |
+| **API graphique** | Metal ; le système annonce Metal 4 |
+| **Ligne de cache** | 128 octets |
+| **Page mémoire** | 16 Kio |
+| **Outils** | Xcode 27.2 ; Rust stable 1.99.1 (`aarch64-apple-darwin`) |
+
+Valeurs relevées sur la machine le 2026-11-16. Un rapport qui mesure sur une autre
+configuration (autre OS, autre écran, batterie) le dit explicitement.
+
+## Ce que ce choix change
+
+Le brief cite des technologies de trois plateformes. Sur cette machine, seule la famille
+Apple est exécutable. Conséquences, à connaître avant tout design :
+
+### Chemin prioritaire
+
+| Domaine | Chemin mesuré ici |
+|---------|-------------------|
+| Backend graphique | Metal, via `objc2-metal` |
+| Bindless | argument buffers niveau 2 |
+| Upscaling | upscaler maison + MetalFX |
+| I/O | Metal IO |
+| Présentation | CAMetalLayer configuré pour faible latence |
+| SIMD | NEON |
+| Niveau de CPU du build | `apple-m1` au minimum, `apple-m2` pour les bancs |
+
+### Non mesurable ici
+
+Ces éléments restent dus par le brief pour leur plateforme. Ils sont **conçus** dans les
+designs, mais ni exécutés ni mesurés tant qu'aucune machine adaptée n'existe (DEC-047, DEC-048).
+
+| Élément du brief | Raison |
+|------------------|--------|
+| Backend Vulkan natif | pas de pilote Vulkan natif sous macOS ; une couche de traduction existe mais ne vaut pas mesure |
+| Backend D3D12, flip model DXGI, PIX | Windows uniquement |
+| DLSS, DLSS FG, NVIDIA Reflex, Aftermath | matériel NVIDIA |
+| XeSS | non disponible sous macOS |
+| AMD Anti-Lag 2, FSR FG | hors macOS |
+| DirectStorage, décompression GPU GDeflate | Windows |
+| io_uring, BOLT, mold | Linux |
+| Niveau x86-64-v3, AVX2 | puce ARM |
+| Work graphs | D3D12 |
+
+### À adapter
+
+L'intention du brief s'applique, le mécanisme diffère. Chaque point est à confirmer dans
+le design du chantier indiqué, documentation Apple à jour à l'appui.
+
+| Intention du brief | Sur cette machine | À confirmer en |
+|--------------------|-------------------|:---:|
+| Affinité des threads critiques | pas d'épinglage strict sur Apple Silicon ; classes de qualité de service, groupes de travail temps réel pour l'audio | P1 |
+| Un worker par cœur physique | 8 workers sur les cœurs performance ; rôle des 4 cœurs efficacité à décider | P1 |
+| Grandes pages | pages de 16 Kio, pas de grandes pages exposées | P1 |
+| Plusieurs files GPU avec timelines | plusieurs files de commandes sur un device, événements partagés | P2 |
+| Mode Mailbox | pas de mode nommé ainsi ; synchronisation d'affichage désactivable, lien d'affichage Metal | P2 |
+| Marqueurs Reflex | marqueurs du moteur + horodatage de présentation, capteur externe si disponible | P2 |
+| Cache de pipelines sur disque | archives binaires de pipelines Metal | P2 |
+| RenderDoc | débogueur Metal de Xcode, Instruments | P2 |
+| Liaison rapide en dev (mold) | éditeur de liens Apple récent ou lld ; à mesurer | P0 |
+| Cranelift en dev | disponibilité sur `aarch64-apple-darwin` et canal requis | P0 |
+| Ray queries matérielles | API présente, pas d'accélération dédiée sur M2 ; le repli logiciel est le chemin réaliste | P10 |
+| Variable rate shading | mécanisme Metal différent | P3 |
+| Atomics 64 bits en compute | présents à partir de la génération de GPU du M2 d'après la lecture d'Unreal, absents du M1 : le plancher « apple-m1+ » du brief et la géométrie virtualisée sont en tension | P10 |
+
+## Ce que la lecture d'Unreal dit de cette plateforme
+
+Constats issus des specs (détails dans `docs/specs/`). Ils fixent le point de
+comparaison : sur Mac, Unreal n'utilise pas tout ce que le brief vise.
+
+- Dans le backend Metal d'Unreal, une seule file GPU : pas de calcul asynchrone
+  (`specs/rhi.md`).
+- Aucun allocateur de ressources transitoires avec recouvrement mémoire sur Metal
+  (`specs/render-graph.md`).
+- L'itération à chaud la plus aboutie d'Unreal n'existe pas sous macOS
+  (`specs/modules-et-build.md`).
+- La mesure de latence d'Unreal repose sur une technologie absente du Mac
+  (`specs/presentation-et-latence.md`).
+- Sur macOS, un jeu est plafonné à quatre workers par défaut, sans distinction entre
+  cœurs performance et efficacité (`specs/core-taches-threads.md`).
+- La géométrie virtualisée d'Unreal exige sur Mac la génération de GPU du M2 au minimum
+  (`specs/geometrie-virtualisee.md`).
+
+Conséquence pour la comparaison : un écart mesuré ici entre le moteur et Unreal ne se
+transpose pas à une plateforme où le backend d'Unreal est complet.
+
+## Protocole de mesure sur un portable
+
+- Secteur branché, batterie chargée, mode d'énergie « haute performance ».
+- Écran intégré, luminosité fixe, aucune application au premier plan autre que le banc.
+- État thermique relevé au début et à la fin ; un banc de plus de quelques minutes note
+  la dérive du temps de frame.
+- Résolution et fréquence de rendu écrites dans la fiche du banc : l'écran est à fréquence
+  variable, et la résolution native est élevée.
+- Les mesures de CI hébergée ne valent pas mesure de performance : les bancs se lancent
+  sur cette machine.
+
+## Si une seconde machine arrive
+
+Ajouter sa fiche ici, basculer les lignes concernées de « non mesurable » vers
+« mesurable », et revoir DEC-047 et DEC-048. Les rapports publient alors une colonne par machine.
