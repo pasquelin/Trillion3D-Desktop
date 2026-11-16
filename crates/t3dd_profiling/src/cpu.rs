@@ -117,4 +117,21 @@ mod tests {
             assert!(!is_profiler_connected());
         }
     }
+
+    /// Checked when this test is compiled, in the build under test: were the guard `Send`,
+    /// both implementations below would apply to it and the call could not choose one.
+    ///
+    /// The doctest of the guard shows the same to a reader, but it passes on any error: a
+    /// stable toolchain does not check the error code it names.
+    #[test]
+    fn a_zone_guard_cannot_be_sent_to_another_thread() {
+        trait AmbiguousIfSend<Marker> {
+            fn check() {}
+        }
+        struct WhenSend;
+        impl<T: ?Sized> AmbiguousIfSend<()> for T {}
+        impl<T: ?Sized + Send> AmbiguousIfSend<WhenSend> for T {}
+
+        <crate::CpuZone as AmbiguousIfSend<_>>::check();
+    }
 }
