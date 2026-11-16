@@ -6,7 +6,8 @@
 > performances prioritaires dans la relecture, DEC-080 ; interface de l'éditeur reprise de
 > l'éditeur web, DEC-081 ; lot suivant lancé pendant la relecture du précédent, DEC-082 ;
 > `unsafe` seulement si l'on ne peut pas faire autrement, après recherche sur le web,
-> DEC-083).
+> DEC-083 ; second questionnaire : modèles des sous-agents, push de `main`, inscription
+> des crates-frontière, design amendé bloquant, confirmations, DEC-084 à DEC-088).
 
 ## Où on en est
 
@@ -231,35 +232,18 @@ Relevées le 2026-11-16 sur la machine de référence, après la relecture de co
 
 ## En attente du mainteneur
 
-Rien ici ne bloque P0 : l'agent qui conduit le chantier committe, fusionne et enchaîne
-les lots jusqu'à STOP-P0 (DEC-079).
+Rien ici ne bloque P0 : l'agent qui conduit le chantier committe, fusionne, pousse `main`
+et enchaîne les lots jusqu'à STOP-P0 (DEC-079, DEC-085). Les lectures et les choix
+d'agent qui attendaient ont été tranchés par le second questionnaire du 2026-11-16
+(DEC-084 à DEC-088). Une question nouvelle lui est posée par un questionnaire (DEC-088).
 
-- Confirmer ou corriger deux lectures du mandat d'autonomie (DEC-079) : il ne couvre pas
-  le push vers un remote ; les portes STOP — valider un design, accorder un rapport de
-  chantier — restent au mainteneur.
-- Pousser `main` quand il le veut : la CI ne tourne qu'après un push.
-- Confirmer ou corriger deux lectures de DEC-083 (`unsafe` seulement si l'on ne peut pas
-  faire autrement) : la liste `tools/frontieres-autorisees.txt` reste écrite par le seul
-  mainteneur, l'agent lui apporte le dossier (recherche sur le web, justification) ;
-  gagner en vitesse ne suffit toujours pas à justifier un `unsafe`.
-- Confirmer ou corriger une lecture de DEC-081 : à l'écran, les libellés suivent ceux de
-  l'éditeur web ; un libellé que l'éditeur web tiendrait encore d'Unreal le jour du design
-  est signalé à la porte du design, pas renommé d'office.
 - Quand il le veut, une fois le lot 1 fusionné : ouvrir `tracy-profiler`, lancer
   l'exemple, et constater que les zones et le marqueur de frame s'affichent. Tracy 0.14.1
   est installé (voir le journal) ; un agent prouve la connexion par une capture sans
   fenêtre, il ne juge pas de l'affichage.
-- Confirmer ou corriger cinq choix faits par un agent en son absence :
-  - la section « Dans l'éditeur » des designs est exigée dès P3c, premier chantier après
-    P3b, et non à partir de P4 comme l'écrivait DEC-063 avant que P3c existe ;
-  - la règle des bancs préparatoires, qui dit qui mesure avant la porte d'un design
-    (`docs/regles/03-techniques-de-pointe.md`, « Mesurer avant la porte ») ;
-  - deux lectures inscrites dans DEC-069 : « plus belle » se mesure par l'écart à une
-    image de référence, et la cible du double se lit sur la moyenne ;
-  - un design amendé est signalé par un avertissement qui ne bloque pas (R-29) ;
-  - deux sujets ajoutés au périmètre de P8 sans décision : l'ouverture de l'éditeur aux
-    extensions, et le travail à plusieurs sur un projet versionné.
 - Pendant P0 : dire comment une branche de lot passe la CI avant sa fusion (tâche 9).
+- À la porte de chaque chantier : relire les crates-frontière que l'agent a inscrites
+  (DEC-086) ; le rapport les cite, avec leur dossier. Aucune pour l'instant.
 - Plus tard : la mesure d'écart et la mesure de stabilité de l'image (O-18), à la porte
   de `image-finale.md` ; la référence, le rendu hors temps réel d'Unreal, s'essaie en P2.
 - Dans Trillion3D : terminer la correction et le renommage de ce qu'il tient d'Unreal,
@@ -295,3 +279,5 @@ les lots jusqu'à STOP-P0 (DEC-079).
 | 2026-11-16 | Décision du mainteneur, devant une maquette de l'éditeur : l'interface est celle de l'éditeur web de Trillion3D, on ne réinvente pas une interface qui existe (DEC-081). Sous macOS les menus vont dans la barre du système ; sous Windows et Linux ils restent dans la fenêtre. Briefs P3b et P8 alignés. Maquette de travail hors dépôt : l'éditeur web, capturé le jour même, dans une fenêtre de chacun des trois systèmes. |
 | 2026-11-16 | Lot 1 livré sur sa branche (7 commits). Relecture complète, premier tour : nettoyage par deux relecteurs, puis recherche de bugs ; treize corrections renvoyées à l'implémenteur, huit cas rares notés. Décision du mainteneur : le lot suivant démarre pendant la relecture du précédent quand il n'en dépend pas (DEC-082) ; le lot 2 est lancé. |
 | 2026-11-16 | Décision du mainteneur : `unsafe` peut être utilisé à la seule condition qu'on ne puisse pas faire autrement, justifié, et toujours après avoir vérifié sur le web si une solution existe sans lui (DEC-083). Inscrite dans `07-conventions-rust.md` (« Avant tout `unsafe` »), le gabarit de design, `AGENTS.md`, `CLAUDE.md` et les briefs des agents. |
+| 2026-11-16 | Second questionnaire au mainteneur, quinze réponses. Décisions : les sous-agents suivent les règles de modèles de l'éditeur web — `opus` pour le code et ses relectures, `sonnet` pour la recherche, le travail mécanique et les textes, jamais le modèle de la session principale (DEC-084) ; `main` est poussé après chaque lot fusionné (DEC-085) ; l'agent qui conduit le chantier inscrit lui-même une crate-frontière, dossier fait, et un gain de vitesse peut justifier un `unsafe` en dernier recours (DEC-086) ; un design amendé non revalidé bloque le code (DEC-087). Confirmations : portes STOP, libellés de l'éditeur, section « Dans l'éditeur » dès P3c, bancs préparatoires, lectures de DEC-069, périmètre de P8 (DEC-088). |
+| 2026-11-16 | Recherche sur le web pour le client Tracy (DEC-083), deux questions. Dernières millisecondes perdues à la sortie sous macOS : limite connue et documentée par Tracy (manuel, « Apple woes »), non corrigée en 0.15.0 ; aucune solution sans `unsafe`, et l'arrêt propre par `unsafe` pose des conditions qu'une interface sûre ne garantit pas — le lot 1 livre donc une courte attente à la sortie, sans `unsafe`. Verrou pris par chaque événement GPU : c'est aussi ce que fait le backend Metal de Tracy ; les fonctions sans verrou sont déconseillées par Tracy hors API à un seul fil — pas d'`unsafe` non plus. Le dossier complet, avec ses sources, ira dans `docs/design/workspace.md`. |

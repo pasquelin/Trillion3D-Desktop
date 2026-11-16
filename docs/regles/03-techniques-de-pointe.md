@@ -179,7 +179,7 @@ validation. Deux voies, et deux seulement :
 
 L'architecte n'écrit pas de code. Un banc préparatoire reste soumis au contrôle de
 conformité : ni nom d'Unreal, ni `unsafe`. *Règle proposée par un agent le 2026-11-16,
-en attente de confirmation du mainteneur (`docs/plan/ETAT.md`).*
+confirmée par le mainteneur le même jour (DEC-088).*
 
 ## Trillion3D
 

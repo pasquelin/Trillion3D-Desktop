@@ -6,6 +6,9 @@
 /.claude/worktrees/
 /.worktrees/
 
+# Note des cas rares de la relecture complète : propre au poste (DEC-088)
+/.claude/full-review-notes.md
+
 # Référence Unreal : chemins et traces de lecture locaux, jamais versionnés
 # (docs/regles/01-lire-specifier-concevoir.md, §3)
 /.ue-ref/

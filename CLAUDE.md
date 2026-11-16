@@ -13,14 +13,25 @@ Définis dans `.claude/agents/`. Chacun renvoie à son brief dans `docs/agents/`
 
 | Sous-agent | Rôle | Modèle |
 |------------|------|--------|
-| `lecteur-spec` | lit Unreal et écrit une spec ; lit Trillion3D et écrit une étude | Sonnet |
-| `architecte` | écrit un design | le plus capable (`fable`) |
-| `implementeur` | code un lot d'un design validé | le plus capable (`fable`) |
-| `conformite` | relit specs, designs et code | le plus capable (`fable`) |
-| `mesures` | bancs et rapport de chantier | Sonnet |
+| `lecteur-spec` | lit Unreal et écrit une spec ; lit Trillion3D et écrit une étude | `sonnet` |
+| `architecte` | écrit un design, que tu relis et contestes avant la porte | `opus` |
+| `implementeur` | code un lot d'un design validé | `opus` |
+| `conformite` | relit specs, designs et code | `opus` |
+| `mesures` | bancs et rapport de chantier | `opus` pour écrire un banc ; `sonnet`, nommé au lancement, pour lancer des bancs existants et rédiger le rapport |
 
-Modèles fixés par le mainteneur (DEC-006, DEC-046). `fable` est l'alias du modèle le plus
-capable à ce jour : le changer dans `.claude/agents/` quand un modèle plus capable existe.
+Modèles fixés par le mainteneur (DEC-084), les mêmes règles que dans l'éditeur web.
+Chaque lancement nomme son modèle :
+
+| Modèle | Pour quoi |
+|--------|-----------|
+| `opus` | le code et ses relectures |
+| `sonnet` | la recherche, le travail mécanique (un rebase, une correction déjà décrite), et tout texte qu'une personne lit |
+| `haiku` | seulement une petite tâche qui ne juge rien : une liste, un compte, un tri |
+
+Jamais le modèle de la session principale (`fable`) pour un sous-agent, donc jamais de
+fork, qui prend le plan de la session pour le sien : un relecteur est un agent neuf, à qui
+l'on dit de relire seulement. Le réglage `CLAUDE_CODE_SUBAGENT_MODEL=opus` de
+`.claude/settings.json` rattrape un lancement sans modèle nommé.
 
 ### Commandes
 
@@ -53,7 +64,11 @@ la machine, dis-le et arrête-toi : une relecture « à la main » ne le remplac
   suivant. Tu ne rends pas la main pour demander un commit ou une fusion.
 - Un implémenteur ne committe que sur la branche de son lot, dans son arbre de travail
   (DEC-062) : jamais sur `main`, jamais de fusion.
-- Aucun push vers un remote sans demande explicite du mainteneur. Le dépôt est privé.
+- Tu pousses `main` après chaque lot relu et fusionné, contrôles repassés (DEC-085), et
+  rien d'autre : ni branche de lot, ni push forcé, ni réécriture d'historique. Le dépôt
+  est privé.
+- Une question pour le mainteneur se pose toujours par un questionnaire, avec des options
+  et ta recommandation en premier (DEC-088) ; le travail qui n'en dépend pas continue.
 - Les implémenteurs se lancent avec l'isolation par arbre de travail git (`worktree`) :
   un lot, un arbre, une branche.
 - Chaque livraison de code passe par `/full-review` avant d'être rendue au mainteneur
@@ -64,9 +79,12 @@ la machine, dis-le et arrête-toi : une relecture « à la main » ne le remplac
   prioritaires (DEC-080) : un défaut de performance relevé se corrige, il ne se note pas.
 - Le source Unreal se lit ; l'application Unreal peut aussi être lancée sur la machine
   quand la lecture ne suffit pas à comprendre (DEC-068). Jamais pendant un banc.
-- Aucun `unsafe` hors d'une crate-frontière autorisée ; tu n'écris jamais dans
-  `tools/frontieres-autorisees.txt`.
+- Aucun `unsafe` hors d'une crate-frontière autorisée. Quand tu conduis le chantier,
+  c'est toi qui inscris la crate dans `tools/frontieres-autorisees.txt`, une fois le
+  dossier fait, et le rapport de chantier le dit (DEC-086) ; un sous-agent n'y écrit
+  jamais.
 - `unsafe` n'est admis que si l'on ne peut pas faire autrement, et justifié (DEC-083).
   Avant d'en écrire, d'en demander ou d'en proposer un, tu cherches sur le web une
   solution qui s'en passe, et tu écris ce que tu as cherché, tes sources et pourquoi
-  rien ne convient.
+  rien ne convient. Un gain de vitesse ne le justifie qu'en dernier recours, mesure à
+  l'appui (DEC-086).

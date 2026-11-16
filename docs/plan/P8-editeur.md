@@ -27,10 +27,9 @@ jeu de P7.
 Si `editeur-complet.md` doit modifier le cœur du premier éditeur (`t3dd_editor`), il le
 fait par un amendement de `editeur.md`, validé comme tout amendement.
 
-Deux sujets de ce périmètre ont été ajoutés par un agent à la seconde revue, sans
-décision du mainteneur : l'ouverture de l'éditeur aux extensions d'un projet, et le
-travail à plusieurs sur un projet versionné. Ils sont à confirmer ou à retirer à la porte
-de `editeur-complet.md` (`ETAT.md`, « En attente du mainteneur »).
+Deux sujets de ce périmètre avaient été ajoutés par un agent à la seconde revue :
+l'ouverture de l'éditeur aux extensions d'un projet, et le travail à plusieurs sur un
+projet versionné. Le mainteneur les a confirmés tous les deux le 2026-11-16 (DEC-088).
 
 ## Contraintes
 

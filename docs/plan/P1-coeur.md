@@ -115,7 +115,7 @@ thread sur macOS, la lecture des niveaux de cœurs performance et efficacité, e
 l'allocateur de test qui compte les allocations (un allocateur global s'écrit par un
 trait `unsafe`). Pour chacun, le design cherche d'abord une bibliothèque éprouvée qui
 l'enveloppe ; à défaut, il demande une crate-frontière, section « Frontières non Rust »,
-que le mainteneur inscrit lui-même. Les deux premiers sont des appels au système, cas
+que l'agent qui conduit le chantier inscrit une fois le dossier fait (DEC-086). Les deux premiers sont des appels au système, cas
 ordinaire d'une crate-frontière ; le troisième est admis par DEC-076, pour ce seul point
 (`docs/regles/07-conventions-rust.md`). Hors de ces trois points, aucune crate-frontière
 n'est attendue en P1 : en demander une autre se justifie par une mesure. De même,

@@ -88,9 +88,12 @@ le web si une solution existe sans lui. Le détail est plus bas, « Avant tout `
 | Conversion `as` qui tronque en silence | `try_from`, ou une conversion nommée et bornée |
 | `todo!`, `unimplemented!`, `dbg!`, code mort | finir, ou retirer |
 
-Pas d'`unsafe` pour gagner en vitesse. Si un chemin chaud semble l'exiger, on mesure, on
-restructure, ou on s'appuie sur une bibliothèque éprouvée. Le `unsafe` interne d'une
-bibliothèque tierce n'est pas le nôtre : on la choisit éprouvée, et le design la cite.
+Un gain de vitesse ne justifie un `unsafe` qu'en dernier recours (DEC-086). Si un chemin
+chaud semble l'exiger, on mesure, on restructure, on cherche une bibliothèque éprouvée.
+L'`unsafe` ne vient qu'après, quand une mesure rejouable montre qu'aucun code sûr ni
+aucune bibliothèque éprouvée n'atteint le seuil visé, et avec ses trois écrits. Le
+`unsafe` interne d'une bibliothèque tierce n'est pas le nôtre : on la choisit éprouvée,
+et le design la cite.
 
 ### Les crates-frontière
 
@@ -103,7 +106,8 @@ chaud. C'est là que vit tout `unsafe` admis, et c'est encadré.
 | Chercher d'abord une bibliothèque tierce qui offre déjà une interface sûre : la meilleure frontière est celle qu'on n'écrit pas. |
 | Une crate-frontière ne fait qu'une chose : envelopper une bibliothèque non Rust ou un appel au système, et offrir une interface sûre. Aucune logique du moteur n'y vit. |
 | Un seul autre cas est admis (DEC-076) : un point que Rust lui-même marque `unsafe` sans appel à du code étranger, comme l'allocateur de test qui compte les allocations. Le design cherche d'abord une bibliothèque éprouvée qui le fait ; s'il n'en trouve pas de convenable, il demande une crate-frontière dédiée à ce seul point. |
-| Elle est inscrite dans `tools/frontieres-autorisees.txt`. **Seul le mainteneur écrit dans ce fichier.** Le contrôle automatique refuse `unsafe` dans toute autre crate. |
+| Un `unsafe` admis pour la vitesse (DEC-086) vit lui aussi dans une crate-frontière dédiée à ce seul point, derrière une interface sûre. |
+| Elle est inscrite dans `tools/frontieres-autorisees.txt` par **l'agent qui conduit le chantier**, une fois les trois écrits faits (DEC-086). Ni un implémenteur ni un architecte n'écrit dans ce fichier. Le rapport de chantier cite chaque inscription : le mainteneur la relit à la porte. Le contrôle automatique refuse `unsafe` dans toute autre crate. |
 | Le design la demande, section « Frontières non Rust » : quelle bibliothèque, la recherche faite sur le web (DEC-083), pourquoi aucune interface sûre existante ne convient, quels appels. |
 | Chaque bloc `unsafe` porte un commentaire `// SAFETY:` qui énonce l'invariant, et ne contient qu'une opération. |
 | La crate a ses tests sous Miri ou sous sanitizers quand l'outil le permet. |
@@ -126,8 +130,9 @@ design à valider, ils s'écrivent dans `docs/design/workspace.md`. Sans eux, pa
 d'`unsafe` : la relecture de conformité le relève comme un écart.
 
 Une solution sans `unsafe` qui existe mais fait moins bien se dit aussi : ce qu'elle
-fait, ce qu'elle ne garantit pas, et ce que l'`unsafe` apporterait de plus. C'est le
-mainteneur qui tranche, en inscrivant ou non la crate-frontière.
+fait, ce qu'elle ne garantit pas, et ce que l'`unsafe` apporterait de plus. C'est
+l'agent qui conduit le chantier qui tranche, en inscrivant ou non la crate-frontière
+(DEC-086) ; il l'écrit, et le mainteneur relit ce choix à la porte du chantier.
 
 ### Erreurs
 
@@ -172,7 +177,7 @@ mainteneur qui tranche, en inscrivant ou non la crate-frontière.
   sur la branche du lot.
 - Rien n'est fusionné sans relecture complète, sans relecture de conformité, ni sans
   passer `tools/check-conformite.sh` et les contrôles de `AGENTS.md`. Un lot relu est
-  fusionné par l'agent qui conduit le chantier, sans attendre de demande (DEC-079) ; rien
-  n'est poussé sans demande du mainteneur. La CI ne tourne que sur `main` et sur une
-  demande de fusion : comment une branche de lot y passe avant sa fusion se règle en P0
-  (tâche 9).
+  fusionné par l'agent qui conduit le chantier, sans attendre de demande (DEC-079), qui
+  pousse ensuite `main` (DEC-085) : `main` seulement, jamais en force, jamais une branche
+  de lot. La CI ne tourne que sur `main` et sur une demande de fusion : comment une
+  branche de lot y passe avant sa fusion se règle en P0 (tâche 9).

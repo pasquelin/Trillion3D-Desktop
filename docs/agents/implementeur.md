@@ -95,9 +95,9 @@ uns sur le code en cours des autres.
   refusée (DEC-061).
 - Du Rust propre : aucun `unsafe`, rien qui contourne le compilateur
   (`docs/regles/07-conventions-rust.md`, « Code propre »). Si le compilateur refuse ton
-  code, revois sa structure. `unsafe` n'existe que dans une crate-frontière que le
-  mainteneur a inscrite dans `tools/frontieres-autorisees.txt` ; tu n'écris jamais dans
-  ce fichier. Il n'est admis que si l'on ne peut pas faire autrement, justifié par
+  code, revois sa structure. `unsafe` n'existe que dans une crate-frontière inscrite
+  dans `tools/frontieres-autorisees.txt` par l'agent qui conduit le chantier (DEC-086) ;
+  tu n'écris jamais dans ce fichier. Il n'est admis que si l'on ne peut pas faire autrement, justifié par
   écrit, après une recherche sur le web d'une solution qui s'en passe (DEC-083) : si tu
   penses en avoir besoin, tu ne l'écris pas, tu rends ce que tu as cherché et trouvé.
 - Code, identifiants et commentaires en anglais.

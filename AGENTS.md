@@ -40,8 +40,9 @@ Un agent s'arrête à chaque porte et rend la main. Seul le mainteneur la franch
 
 **Aucun code dans une crate tant que son design n'est pas `VALIDÉ`.** Le contrôle
 automatique le refuse. Seul P0 en est dispensé : il n'a pas de design à valider
-(DEC-013). Un agent n'écrit jamais `Statut : VALIDÉ`, ni dans
-`tools/frontieres-autorisees.txt`.
+(DEC-013). Un agent n'écrit jamais `Statut : VALIDÉ`. Dans
+`tools/frontieres-autorisees.txt`, seul l'agent qui conduit le chantier écrit, une fois
+le dossier de l'`unsafe` fait (DEC-086).
 
 ## Tout en Rust
 
@@ -137,7 +138,8 @@ Les performances y sont prioritaires (DEC-080) : un défaut de performance relev
 corrige avant de rendre, il ne part pas dans une note.
 
 Un lot relu — relecture complète, conformité, contrôles — est fusionné dans `main` par
-l'agent qui conduit le chantier, sans attendre de demande (DEC-079).
+l'agent qui conduit le chantier, sans attendre de demande (DEC-079), puis `main` est
+poussé (DEC-085).
 
 Détail : `docs/agents/README.md`, « La relecture complète d'une livraison ».
 
@@ -157,9 +159,10 @@ Détail : `docs/regles/07-conventions-rust.md`.
 - Toute action est une commande enregistrée.
 - Rien en dur : toute valeur de comportement est un réglage déclaré, avec un défaut.
 - Du Rust propre : aucun `unsafe`, rien qui contourne le compilateur. Seule exception :
-  les crates-frontière inscrites par le mainteneur dans `tools/frontieres-autorisees.txt`.
+  les crates-frontière inscrites dans `tools/frontieres-autorisees.txt`.
   `unsafe` n'y est admis que si l'on ne peut pas faire autrement, justifié par écrit,
-  après une recherche sur le web d'une solution qui s'en passe (DEC-083).
+  après une recherche sur le web d'une solution qui s'en passe (DEC-083). Un gain de
+  vitesse ne le justifie qu'en dernier recours, mesure à l'appui (DEC-086).
 - Code, identifiants et commentaires en anglais. Documentation de développement en
   français, provisoire ; documentation d'utilisation en anglais, dans `docs/manual/`.
 
@@ -180,7 +183,8 @@ vient d'un banc de `bench/`, avec la machine, la commande et le commit.
 - Écrire `unsafe` hors d'une crate-frontière autorisée, ou faire taire le compilateur.
 - Écrire ou demander un `unsafe` sans avoir cherché sur le web une solution qui s'en
   passe, ou sans justification écrite (DEC-083).
-- Écrire dans `tools/frontieres-autorisees.txt`.
+- Écrire dans `tools/frontieres-autorisees.txt` sans être l'agent qui conduit le
+  chantier, ou sans le dossier fait (DEC-086).
 - Modifier Trillion3D depuis ce dépôt.
 - Publier un chiffre non reproductible, ou présenter comme mesuré ce qui ne l'est pas.
 - Rendre une livraison de code sans sa relecture complète, ou relire soi-même le code
@@ -189,4 +193,7 @@ vient d'un banc de `bench/`, avec la machine, la commande et le commit.
   Seul l'agent qui conduit le chantier committe sur `main` et y fusionne un lot (DEC-079).
 - Fusionner un lot qui n'a pas passé sa relecture complète, la conformité et les
   contrôles.
-- Pousser vers un remote ou réécrire l'historique sans demande explicite.
+- Pousser autre chose que `main` après un lot relu et fusionné (DEC-085), pousser en
+  force, ou réécrire l'historique.
+- Lancer un sous-agent sur le modèle de la session principale, ou sans nommer son modèle
+  (DEC-084).

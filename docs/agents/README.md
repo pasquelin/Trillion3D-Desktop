@@ -18,8 +18,14 @@ pour comprendre comment mieux faire (DEC-017). Lire donne des obligations : on l
 on referme, on ne fait jamais pareil, on n'emprunte aucun nom, et on reporte dans la spec
 ce qu'on a appris (`docs/regles/01-lire-specifier-concevoir.md`, §4).
 
-Modèles : lecteurs-spec et mesures sur Sonnet (DEC-006, DEC-046) ; architecte,
-implémenteur et conformité sur le modèle le plus capable (DEC-046).
+Modèles (DEC-084, les règles de l'éditeur web) : chaque lancement nomme le sien. `opus`
+pour le code et ses relectures — implémenteur, conformité, relecteurs de la relecture
+complète, mesures quand il écrit un banc —, et pour l'architecte, dont la session
+principale relit et conteste le design avant la porte. `sonnet` pour la recherche —
+lecteur-spec —, le travail mécanique et tout texte qu'une personne lit — mesures quand il
+lance des bancs existants et rédige le rapport. `haiku` seulement pour une petite tâche
+qui ne juge rien. Jamais le modèle de la session principale pour un sous-agent, donc
+jamais de fork.
 
 ## Ce que tout agent lit avant d'agir
 
@@ -82,8 +88,8 @@ conformité les relit.
 - **Le compte rendu** de la relecture accompagne la livraison : ce qui a été corrigé, les
   cas rares notés, ce qui n'a pas été vérifié.
 - La relecture ne pousse rien et ne fusionne rien. La fusion vient après elle, après la
-  conformité et les contrôles, par l'agent qui conduit le chantier (DEC-079). Elle ne
-  change rien aux portes.
+  conformité et les contrôles, par l'agent qui conduit le chantier (DEC-079), qui pousse
+  ensuite `main` (DEC-085). Elle ne change rien aux portes.
 
 ## Règles de parallélisme
 
@@ -126,7 +132,8 @@ conformité les relit.
 - Nommer ou citer Unreal dans le moteur : code, fichiers, commandes, messages.
 - Écrire une valeur en dur : toute valeur de comportement est un réglage.
 - Écrire `unsafe` hors d'une crate-frontière autorisée, contourner le compilateur, ou
-  écrire dans `tools/frontieres-autorisees.txt`.
+  écrire dans `tools/frontieres-autorisees.txt` : seul l'agent qui conduit le chantier le
+  fait, dossier fait (DEC-086).
 - Écrire ou demander un `unsafe` sans avoir cherché sur le web une solution qui s'en
   passe, ou sans justification écrite (DEC-083).
 - Modifier Trillion3D, laisser une limite du web brider le moteur natif, ou reprendre un
@@ -141,7 +148,8 @@ conformité les relit.
   committe sur `main` et y fusionne un lot (DEC-079).
 - Fusionner un lot qui n'a pas passé sa relecture complète, la conformité et les
   contrôles.
-- Pousser vers un remote, ou réécrire l'historique, sans demande explicite du mainteneur.
+- Pousser autre chose que `main` après un lot relu et fusionné — et seul l'agent qui
+  conduit le chantier le fait (DEC-085) —, pousser en force, ou réécrire l'historique.
 - Lancer Unreal pendant qu'un banc tourne, ou rapporter dans le dépôt un nom, une capture
   ou un fichier d'Unreal. Seule exception : les images de nos scènes de comparaison
   rendues par Unreal, publiées par les bancs `cmp-*` et les rapports.

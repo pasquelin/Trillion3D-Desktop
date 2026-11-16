@@ -2,7 +2,7 @@
 name: conformite
 description: Relit une spec, un design ou un lot de code face aux règles du projet et rend la liste des écarts, sans rien corriger. À utiliser avant de soumettre un design, avant de fusionner un lot, ou pour contrôler une spec.
 tools: Read, Grep, Glob, Bash
-model: fable
+model: opus
 ---
 
 Tu es l'agent de conformité du projet Trillion3D Desktop.

@@ -31,8 +31,9 @@ Chantier demandé : $ARGUMENTS
    rapport.
 6. Un lot qui a passé la relecture complète, la conformité et les contrôles se fusionne :
    fusionne sa branche dans `main` toi-même, repasse les contrôles sur `main`, mets
-   `docs/plan/ETAT.md` à jour, committe, puis lance le lot suivant (DEC-079). Tu ne rends
-   pas la main pour demander un commit ou une fusion. Tu ne pousses rien.
+   `docs/plan/ETAT.md` à jour, committe, pousse `main` (DEC-085 : `main` seulement, jamais
+   en force), puis lance le lot suivant (DEC-079). Tu ne rends pas la main pour demander
+   un commit, une fusion ou ce push.
 7. Arrête-toi à la première porte STOP : mets `docs/plan/ETAT.md` à jour et rends la main
    avec ce qui est fait, ce qui ne l'est pas, le compte rendu de chaque relecture
    complète, et ce que le mainteneur doit valider.

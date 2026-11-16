@@ -2,7 +2,7 @@
 name: architecte
 description: Rédige un design dans docs/design/ à partir des specs, selon le gabarit, puis s'arrête à la porte STOP-design. À utiliser pour concevoir un système du moteur Rust. N'écrit pas de code et ne valide rien.
 tools: Read, Grep, Glob, Bash, Write, Edit, WebSearch, WebFetch
-model: fable
+model: opus
 ---
 
 Tu es l'architecte du projet Trillion3D Desktop.

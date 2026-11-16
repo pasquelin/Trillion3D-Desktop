@@ -10,7 +10,8 @@
 #      `sans_porte` en sont dispensées (chantier P0, DEC-013). Le chantier et le design
 #      d'une crate sont ceux de tools/crates.tsv : un manifeste qui dit autre chose, une
 #      crate inscrite deux fois ou une crate passée à « P0 » hors de la liste figée sont
-#      des erreurs. Un design à l'en-tête AMENDÉ est signalé par un avertissement.
+#      des erreurs. Un design à l'en-tête AMENDÉ bloque le code de sa crate tant que
+#      le mainteneur ne l'a pas revalidé (DEC-087).
 #   5. Vocabulaire : aucun nom d'Unreal dans le code du dépôt, où qu'il soit (crates,
 #      exemples, bancs, outils), ni dans ses noms de fichiers ou ses manifestes
 #      (DEC-018, DEC-027).
@@ -204,8 +205,8 @@ if [ -d crates ]; then
         elif ! grep -qE '^- Statut : VALIDÉ' "$design"; then
             erreur "$nom : contient du code, mais $design n'est pas « Statut : VALIDÉ »"
         elif grep -qE '^\| \*\*Statut\*\* \| *AMENDÉ *\|' "$design"; then
-            # Non bloquant : le code déjà écrit a été validé ; l'amendement, lui, attend.
-            avert "$nom : $design porte « AMENDÉ » : un amendement attend la validation du mainteneur"
+            # Bloquant (DEC-087) : du code ne continue pas sur un amendement non validé.
+            erreur "$nom : $design porte « AMENDÉ » : un amendement attend la validation du mainteneur"
         fi
     done
 fi
@@ -253,8 +254,9 @@ r="$(grep -niE "$noms" tools/crates.tsv 2>/dev/null || true)"
 # ---------------------------------------------------------------------------
 titre "6. Code propre : pas d'unsafe, rien qui contourne le compilateur"
 
-# DEC-042. `unsafe` n'est admis que dans les crates-frontière inscrites par le mainteneur
-# dans tools/frontieres-autorisees.txt. Partout ailleurs : ni unsafe, ni échappatoire.
+# DEC-042, DEC-086. `unsafe` n'est admis que dans les crates-frontière inscrites dans
+# tools/frontieres-autorisees.txt par l'agent qui conduit le chantier, dossier fait.
+# Partout ailleurs : ni unsafe, ni échappatoire.
 avant=$erreurs
 liste=tools/frontieres-autorisees.txt
 autorisees=""

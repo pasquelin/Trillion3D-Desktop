@@ -45,7 +45,8 @@ Parler à Metal, à Vulkan, à Direct3D ou au compilateur de shaders, c'est appe
 qui n'est pas du Rust : Rust y impose le mot `unsafe`. Les designs de P2 demandent donc,
 section « Frontières non Rust », les crates-frontière dont ils ont besoin. Chacune
 n'enveloppe qu'une bibliothèque, n'abrite aucune logique du moteur, et n'existe qu'une
-fois inscrite par le mainteneur dans `tools/frontieres-autorisees.txt`. Tout le reste de
+fois inscrite dans `tools/frontieres-autorisees.txt` par l'agent qui conduit le chantier,
+dossier fait (DEC-083, DEC-086). Tout le reste de
 P2 est du Rust sûr.
 
 ## Défauts visés

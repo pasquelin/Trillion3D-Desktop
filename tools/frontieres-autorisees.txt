@@ -1,6 +1,10 @@
 # Crates-frontière autorisées à contenir `unsafe` (DEC-042).
 #
-# SEUL LE MAINTENEUR ÉCRIT DANS CE FICHIER. Un agent ne l'édite jamais.
+# SEUL L'AGENT QUI CONDUIT LE CHANTIER ÉCRIT DANS CE FICHIER (DEC-086), et seulement
+# quand le dossier est fait (DEC-083) : la recherche sur le web d'une solution sans
+# `unsafe`, la raison qui écarte chaque piste, et les appels enveloppés. Ni un
+# implémenteur ni un architecte ne l'édite. Le rapport de chantier cite chaque
+# inscription : le mainteneur la relit à la porte.
 #
 # Une crate-frontière ne fait qu'une chose : envelopper une bibliothèque qui n'est pas du
 # Rust (API graphique du système, bibliothèque C ou C++, chargement à chaud) et offrir

@@ -67,7 +67,9 @@ Rien d'autre, sauf une mise à jour de `docs/plan/ETAT.md` en fin de travail.
 - **Du Rust propre.** Ton design tient en Rust sûr. Si le système doit appeler du code
   qui n'est pas du Rust, tu demandes une crate-frontière dans la section « Frontières non
   Rust », après avoir cherché une bibliothèque qui offre déjà une interface sûre. Tu ne
-  prévois jamais d'`unsafe` pour gagner en vitesse. `unsafe` n'est admis que si l'on ne
+  prévois un `unsafe` pour gagner en vitesse qu'en dernier recours, quand une mesure
+  rejouable montre qu'aucun code sûr ni aucune bibliothèque éprouvée n'atteint le seuil
+  visé (DEC-086). `unsafe` n'est admis que si l'on ne
   peut pas faire autrement (DEC-083) : ta demande porte la recherche faite sur le web
   d'une solution qui s'en passe — ce que tu as cherché, tes sources, la date — et dit
   pourquoi aucune piste ne convient.
