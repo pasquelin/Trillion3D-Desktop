@@ -1,0 +1,147 @@
+# Profiling with Tracy
+
+The engine can record what it does for the [Tracy](https://github.com/wolfpld/tracy)
+profiler: timed zones on the CPU, values drawn over time, frame marks and thread names.
+Recording is a build-time setting. When it is off, which is the default, it costs
+nothing: the calls compile to nothing.
+
+This page shows how to see a run in Tracy, with the example `p0-profilage`.
+
+## What you need
+
+The Tracy profiler, **version 0.14.1** exactly. An instrumented program and the profiler
+only connect when they speak the same version of Tracy's network protocol (version 82
+here). A profiler of another version is turned away at connection.
+
+A package manager usually installs the latest Tracy, which may not be this one. Build
+Tracy from its source at the tag `v0.14.1` to get the three programs used below:
+
+| Program | What it does |
+|---------|--------------|
+| `tracy-profiler` | the window that shows a run, live or from a saved file |
+| `tracy-capture` | records a run to a file, without a window |
+| `tracy-csvexport` | prints the zones of a saved file as CSV |
+
+## See the example in the profiler window
+
+Two steps. The order matters: the program is started first, and the profiler is
+connected while the program waits for it.
+
+**1. Start the example**, told to wait for a profiler for up to 20 seconds:
+
+```
+cargo run -p p0-profilage --profile profiling --features instrumentation -- --wait-for-profiler-ms 20000
+```
+
+Its first line says where it listens:
+
+```
+p0-profilage: instrumentation on. Open the profiler of Tracy 0.14.1 (protocol 82) and connect it to 127.0.0.1, on the first free port of the 20 from 8086 up.
+```
+
+**2. Connect the profiler** within those 20 seconds: open `tracy-profiler`, enter the
+client address `127.0.0.1` and connect. The program does not announce itself on the
+network, so it does not appear in the profiler's list of discovered clients: the address
+is entered by hand.
+
+The run starts as soon as the profiler is connected. It lasts 300 frames, about five
+seconds, then prints one line of JSON and ends. What the profiler received stays on
+screen after the program has ended.
+
+### What you should see
+
+| In the profiler | Comes from |
+|-----------------|------------|
+| a thread named `main` with one `frame` zone per frame, and inside it `simulate`, `prepare render` and `wait for next frame` | the main loop |
+| threads named `worker 0` and `worker 1`, each with `worker job` zones | the worker threads |
+| a plot named `frame time (ms)` | one value per frame |
+| frame marks along the timeline, one per frame | the end of each frame |
+
+## Record a run without a window
+
+Useful for an agent, a script or CI. Same order: the example first, the capture tool
+shortly after the example has printed its first line.
+
+Terminal 1:
+
+```
+TRACY_PORT=8086 cargo run -p p0-profilage --profile profiling --features instrumentation -- --wait-for-profiler-ms 20000
+```
+
+Terminal 2:
+
+```
+tracy-capture -o run.tracy -a 127.0.0.1 -p 8086 -f
+```
+
+The capture tool stops by itself when the example ends. If it gives up at once, the
+example was not listening yet: start it again, the example keeps waiting until its 20
+seconds are over.
+
+Then open the file with `tracy-profiler run.tracy`, or list its zones:
+
+```
+tracy-csvexport run.tracy
+```
+
+A complete capture holds as many `frame` zones as the run had frames.
+
+## Options of the example
+
+```
+cargo run -p p0-profilage -- --help
+```
+
+lists every option with its default: the number of frames, the duration of a frame, the
+number of worker threads, the amount of work per zone, and how long to wait for a
+profiler. Without `--wait-for-profiler-ms` the example does not wait: a profiler
+connected after the run has started sees only what comes after its connection.
+
+## Where the program listens
+
+- On the loopback interface only, `127.0.0.1`: the profiler runs on the same machine.
+  Tracy's protocol has no authentication, so the engine does not open it to the network.
+- On the first free port of the 20 ports starting at 8086. A second instrumented program
+  running at the same time listens one port higher. Set the environment variable
+  `TRACY_PORT` to give a program a port of its own, and give the same port to the
+  profiler (`127.0.0.1:8087` in the window, `-p 8087` for the capture tool).
+
+## Instrument your own code
+
+Add the engine's profiling crate, and forward its build-time setting with a feature of
+your own:
+
+```toml
+[features]
+instrumentation = ["t3dd_profiling/instrumentation"]
+```
+
+Then mark what you want to see:
+
+```rust
+use t3dd_profiling::{cpu_zone, mark_frame, name_current_thread, plot};
+
+name_current_thread("main");
+for frame in 0..3_u32 {
+    let _frame_zone = cpu_zone!("frame"); // timed until the end of the scope
+    plot!("frame index", f64::from(frame));
+    mark_frame();
+}
+t3dd_profiling::let_last_events_leave(); // once, just before the program ends
+```
+
+Build with `--profile profiling --features instrumentation` to record. Build without the
+feature and the same code records nothing and costs nothing.
+
+## Good to know
+
+- **An instrumented build is a profiling build, not one to ship.** It keeps what it
+  records in memory until a profiler reads it: left running with no profiler connected,
+  its memory keeps growing.
+- **The start of an instrumented program is slower.** Tracy calibrates its clock before
+  `main` runs.
+- **On macOS, call `let_last_events_leave()` before the program ends.** Tracy cannot
+  flush what it still holds when a program exits on Apple systems; without that call,
+  the end of the last frame may be missing from the capture. The example does it.
+- **A profiler started before the program may give up.** Start the program first, as
+  shown above.

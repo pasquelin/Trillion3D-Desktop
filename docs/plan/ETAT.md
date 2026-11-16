@@ -279,7 +279,8 @@ d'agent qui attendaient ont été tranchés par le second questionnaire du 2026-
 - Quand il le veut, le lot 1 étant fusionné : ouvrir `tracy-profiler`, lancer l'exemple
   (`cargo run -p p0-profilage --profile profiling --features instrumentation --
   --wait-for-profiler-ms 20000`), connecter le profileur, et constater que les zones et
-  le marqueur de frame s'affichent. Tracy 0.14.1 est installé (voir le journal) ; un
+  le marqueur de frame s'affichent. La marche à suivre, avec ce qu'on doit voir, est
+  dans `docs/manual/profiling.md`. Tracy 0.14.1 est installé (voir le journal) ; un
   agent a prouvé la connexion par des captures sans fenêtre, il ne juge pas de
   l'affichage.
 - Pendant P0 : dire comment une branche de lot passe la CI avant sa fusion (tâche 9).

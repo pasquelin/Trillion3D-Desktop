@@ -1,7 +1,8 @@
 # Exemples
 
 Un exemple exécutable par chantier : chaque chantier livre le sien. Le premier existe,
-`p0-profilage` ; `cargo run -p p0-profilage -- --help` liste ses options.
+`p0-profilage` ; `cargo run -p p0-profilage -- --help` liste ses options. Comment le voir
+dans Tracy, pas à pas : `docs/manual/profiling.md`.
 
 ## Règles
 

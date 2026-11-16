@@ -6,8 +6,13 @@ its settings, build a native application and export a game to the web.
 
 It is written in English. Translations will be produced later, in a dedicated pass.
 
-Nothing is documented yet: the engine has no code. Each work package adds the pages for
-what it ships.
+Each work package adds the pages for what it ships.
+
+## Pages
+
+| Page | What it covers |
+|------|----------------|
+| [Profiling with Tracy](profiling.md) | see a run in the Tracy profiler, record one without a window, instrument your own code |
 
 ## What belongs here
 
