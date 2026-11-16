@@ -31,9 +31,9 @@ de P1 ne démarrent qu'après la validation de P0.
 | Lot | Branche | Tâches | État |
 |:---:|---------|--------|------|
 | 1 | `lot/P0-profilage` | 1, 2, 10 | **fusionné** le 2026-11-17 (commit `f829e93`, dans `main` avant DEC-089 ; `develop` en part), après trois tours de relecture complète, la conformité et les contrôles |
-| 2 | `lot/P0-outillage` | 3, 7 | livré sur sa branche (parti de `main` au commit `99ff66f`) ; relecture complète en cours : premier tour trié, corrections chez un implémenteur |
+| 2 | `lot/P0-outillage` | 3, 7 | livré sur sa branche (parti du commit `99ff66f`) ; relecture complète : 33 corrections du premier tour committées, second tour en cours sur ces seules corrections |
 | 3 | `lot/P0-mesures` | 4, 5, 6, 8, 11 | attend la fusion du lot 2, dont il utilise l'outil, et une machine où plus rien ne compile ; son état de l'art est fait (recherche sur le web du 2026-11-17) |
-| 4 | `lot/P0-ci` | 9 | en cours, lancé pendant la relecture du lot 2 (DEC-082) pour laisser la machine au lot 3 ; se fusionne après le lot 3 |
+| 4 | `lot/P0-ci` | 9 | livré sur sa branche (parti du commit `07e68f3`) ; relecture complète en cours : premier tour trié, corrections chez son implémenteur ; se fusionne après le lot 3 |
 
 Un arbre de travail part du dernier commit de `develop` (DEC-062, DEC-089) : ce qui n'y est pas
 committé n'existe pas pour lui. À la fusion du lot 2, l'agent qui conduit le chantier
@@ -311,6 +311,10 @@ d'agent qui attendaient ont été tranchés par le second questionnaire du 2026-
 | 2026-11-17 | Le lot 4 (CI) démarre pendant la relecture du lot 2 et se fusionne à son rang, après le lot 3. Ses étapes qui utilisent `xtask` sont écrites d'après l'interface du lot 2 et vérifiées à la fusion. | DEC-082 ; `bench/README.md` : une mesure se fait seule sur la machine, donc tout ce qui compile passe avant le lot 3. |
 | 2026-11-17 | `cargo-deny` 0.21.0 installé sur la machine de référence. | Brief P0, tâche 9. |
 | 2026-11-17 | Deux mesures lancées en même temps dans le même dossier de build sont refusées par un verrou ; le verrou « un seul banc sur la machine » reste une consigne, à faire tenir par l'outillage des bancs. | `bench/README.md` (« un seul banc à la fois ») ; noté pour le lot 3. |
+| 2026-11-17 | Un seul script, `tools/check.sh`, déroule tous les contrôles d'un lot, avertissements refusés ; la CI appelle le même script. Les contrôles d'`AGENTS.md` y renverront à la fusion du lot 4. | DEC-089 : la CI ne tourne qu'à la porte, donc ce qu'elle refuse doit être refusé avant la fusion d'un lot. Pratique courante : une seule source pour les contrôles locaux et ceux de la CI. |
+| 2026-11-17 | La CI installe `cargo-deny` par `cargo install` à version épinglée, sans action tierce de plus. Elle contrôle aussi les avis de sécurité et les versions retirées, dans un job à part : un avis publié entre deux portes peut la faire échouer sans aucun commit. | Brief P0, tâche 9 ; DEC-061. Pratique courante des dépôts Rust pour les avis de sécurité. |
+| 2026-11-17 | La CI refuse les avertissements par le réglage `build.warnings` de Cargo, et non plus par `RUSTFLAGS`, qui remplaçait les options de `.cargo/config.toml` (le niveau de CPU `apple-m1` n'était pas appliqué). Elle compile aussi le build instrumenté (`--all-features`) et la documentation. | Brief P0, tâche 9 ; notes de version de Cargo 1.97. |
+| 2026-11-17 | Le lot 4 possède, en plus de `ci.yml` et `deny.toml`, `tools/check.sh` et la section « Licences » de `tools/check-conformite.sh`. | Mêmes raisons ; le brief ne donnait que les deux premiers fichiers. |
 
 ## Journal
 
