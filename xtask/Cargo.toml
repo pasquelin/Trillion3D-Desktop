@@ -7,8 +7,10 @@ rust-version.workspace = true
 publish.workspace = true
 
 # Tooling outside `crates/`: it sits above every layer of the engine and has no design
-# gate (work package P0). It declares no dependency on purpose: it is a member of the
-# workspace it measures, and whatever it pulled in would weigh on every build it times.
+# gate (work package P0). It declares no dependency on purpose. A plain `cargo build`, the
+# build it times, leaves it out (it is not a default member), but whatever it depended on
+# would enter the lock file of the workspace, be downloaded with it, and be compiled by
+# every build of the whole workspace, the continuous integration's included.
 [package.metadata.t3dd]
 chantier = "P0"
 design = "docs/design/workspace.md"
