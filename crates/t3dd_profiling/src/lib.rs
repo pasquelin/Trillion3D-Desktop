@@ -13,9 +13,10 @@
 //!   the whole interface builds to the same executable, byte for byte, as the same program
 //!   with the calls removed.
 //! - **On**: events go to the Tracy client compiled into the executable. The client starts
-//!   by itself: with the process or, on Apple systems, at the first call that reaches it,
-//!   which then pays for its threads and its socket. Make that call at start-up, outside
-//!   the frame loop: [`name_current_thread`] on the main thread does it. What the client
+//!   by itself when the program is loaded, before `main`, on every system: nothing has to
+//!   be called to start it, and no call of this crate pays for its threads or its socket.
+//!   The program pays at its start instead: on x86 and on Apple processors the client
+//!   holds it there for 200 ms, the time it takes to calibrate its clock. What the client
 //!   records is kept in memory until a profiler connects and reads it. An instrumented
 //!   build is a profiling build: left running with no profiler, its capture keeps growing.
 //!
@@ -130,10 +131,11 @@ pub const TRACY_PORT_VARIABLE: &str = "TRACY_PORT";
 /// call. It is built once and reused on every pass. [`cpu_zone!`] declares its own site;
 /// call this macro directly for GPU zones ([`GpuTimeline::begin_zone`]).
 ///
-/// The name is a string literal: zone names are static. Once a site has been passed
-/// through a first time, opening a zone there neither allocates nor copies text. The first
-/// pass builds the site, which allocates once; and the first call that reaches the client
-/// may start it whole, as the crate documentation says: make that call at start-up.
+/// The name is a string literal: zone names are static, so that a zone copies no text.
+/// The first pass through a site builds it, which allocates once; after it, opening a
+/// zone there only queues an event for the client. That queue is the client's: the first
+/// zone or plot of a thread sets up the thread's end of it, once, and it takes memory as
+/// it fills.
 ///
 /// ```
 /// let site: t3dd_profiling::ZoneSite = t3dd_profiling::zone_site!("shadow pass");

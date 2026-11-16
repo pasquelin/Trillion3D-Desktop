@@ -1,8 +1,8 @@
 //! Sink of an instrumented build: every event goes to the Tracy client.
 //!
-//! The client library starts its client by itself: with the process or, on Apple systems,
-//! at the first call that reaches it. `Client::start()` only returns a handle to it:
-//! calling it on every event costs nothing and cannot fail.
+//! The client library starts its client by itself when the program is loaded, before
+//! `main`. `Client::start()` only returns a handle to it: calling it on every event costs
+//! nothing and cannot fail.
 
 use tracy_client::{
     Client, GpuContext, GpuContextCreationError, GpuContextType, Span, SpanLocation,

@@ -50,6 +50,9 @@ impl CpuZone {
 /// Marks the end of a frame of the main loop.
 ///
 /// Call it once per frame, at the point where one frame ends and the next begins.
+///
+/// With instrumentation, each call takes a lock inside the Tracy client, the one GPU
+/// events take: zones and plots do not.
 #[inline(always)]
 pub fn mark_frame() {
     sink::mark_frame();
