@@ -13,6 +13,11 @@
 //! ```
 //!
 //! Without `--features instrumentation` the same loop runs and nothing is recorded.
+//!
+//! A capture holds what the profiler received while the program ran: nothing keeps the
+//! program alive once its last frame is done. Either the profiler is already waiting for
+//! `127.0.0.1` when the example starts, or the example is told to wait for it with
+//! `--wait-for-profiler-ms`.
 
 use std::fmt;
 use std::hint::black_box;
@@ -34,6 +39,7 @@ const FRAMES_OPTION: &str = "--frames";
 const FRAME_MICROS_OPTION: &str = "--frame-micros";
 const WORKERS_OPTION: &str = "--workers";
 const WORK_STEPS_OPTION: &str = "--work-steps";
+const WAIT_FOR_PROFILER_OPTION: &str = "--wait-for-profiler-ms";
 const HELP_OPTION: &str = "--help";
 
 /// Exit status of a run that could not start a worker thread.
@@ -43,6 +49,10 @@ const EXIT_USAGE: u8 = 2;
 
 /// Unit conversion, for the plot of frame durations.
 const MILLISECONDS_PER_SECOND: f64 = 1_000.0;
+
+/// Pause between two looks at the profiler connection while the run waits for one. Not an
+/// option: it only bounds how late the run notices that a profiler has arrived.
+const PROFILER_POLL_PERIOD: Duration = Duration::from_millis(10);
 
 /// What a run does. Every value has a default and an option on the command line.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -56,6 +66,8 @@ struct Settings {
     workers: u32,
     /// Additions one simulated piece of work performs.
     work_steps: u32,
+    /// Longest wait for a profiler before the first frame, in milliseconds.
+    wait_for_profiler_millis: u32,
 }
 
 impl Settings {
@@ -67,11 +79,14 @@ impl Settings {
     /// - 2 workers: the least that shows several named threads side by side.
     /// - 200 000 additions per piece of work: enough for a zone to have a visible width.
     ///   The exact number has no importance.
+    /// - No wait for a profiler: a run that nobody watches ends as soon as one that is
+    ///   watched.
     const DEFAULT: Self = Self {
         frames: 300,
         frame_micros: 16_667,
         workers: 2,
         work_steps: 200_000,
+        wait_for_profiler_millis: 0,
     };
 }
 
@@ -142,6 +157,10 @@ fn parse_request(arguments: &[String]) -> Result<Request, UsageError> {
             FRAME_MICROS_OPTION => (FRAME_MICROS_OPTION, &mut settings.frame_micros),
             WORKERS_OPTION => (WORKERS_OPTION, &mut settings.workers),
             WORK_STEPS_OPTION => (WORK_STEPS_OPTION, &mut settings.work_steps),
+            WAIT_FOR_PROFILER_OPTION => (
+                WAIT_FOR_PROFILER_OPTION,
+                &mut settings.wait_for_profiler_millis,
+            ),
             unknown => return Err(UsageError::UnknownOption(unknown.to_owned())),
         };
         let Some(value) = remaining.next() else {
@@ -168,20 +187,26 @@ fn help() -> String {
 Usage: {PROGRAM} [options]
 
 Options, where <n> is a whole number:
-  {FRAMES_OPTION} <n>        frames to run                           [default: {}]
-  {FRAME_MICROS_OPTION} <n>  duration of a frame, in microseconds    [default: {}]
-  {WORKERS_OPTION} <n>       worker threads beside the main loop     [default: {}]
-  {WORK_STEPS_OPTION} <n>    additions per simulated piece of work   [default: {}]
-  {HELP_OPTION}              print this text
+  {FRAMES_OPTION} <n>                 frames to run                               [default: {}]
+  {FRAME_MICROS_OPTION} <n>           duration of a frame, in microseconds        [default: {}]
+  {WORKERS_OPTION} <n>                worker threads beside the main loop         [default: {}]
+  {WORK_STEPS_OPTION} <n>             additions per simulated piece of work       [default: {}]
+  {WAIT_FOR_PROFILER_OPTION} <n>  longest wait for a profiler, in milliseconds  [default: {}]
+  {HELP_OPTION}                       print this text
 
 Result: one line of JSON on the standard output. Exit status {EXIT_USAGE} for a command
 line that is not understood, {EXIT_RUN_FAILED} for a run that could not start.
 
 To see the run in Tracy, build with `--features instrumentation`, open the profiler of
 Tracy {TRACY_RELEASE} (protocol {TRACY_PROTOCOL_VERSION}) and connect it to 127.0.0.1. The
-client listens on port 8086 unless TRACY_PORT is set. Set TRACY_NO_EXIT=1 to keep the
-program alive after its last frame until a profiler has read the capture.",
-        defaults.frames, defaults.frame_micros, defaults.workers, defaults.work_steps,
+client listens on port 8086 unless TRACY_PORT is set. The capture holds what the profiler
+received while the program ran: have the profiler waiting before the run starts, or give
+the run `{WAIT_FOR_PROFILER_OPTION}` and connect within that time.",
+        defaults.frames,
+        defaults.frame_micros,
+        defaults.workers,
+        defaults.work_steps,
+        defaults.wait_for_profiler_millis,
     )
 }
 
@@ -235,9 +260,25 @@ fn run_worker(index: u32, settings: Settings, main_loop_done: &AtomicBool) {
     }
 }
 
+/// Waits until a profiler is connected, for `limit` at the longest.
+///
+/// Without instrumentation no profiler can ever connect: there is nothing to wait for.
+fn wait_for_profiler(limit: Duration) {
+    if !INSTRUMENTED {
+        return;
+    }
+    let wait_start = Instant::now();
+    while !is_profiler_connected() && wait_start.elapsed() < limit {
+        thread::sleep(PROFILER_POLL_PERIOD);
+    }
+}
+
 /// Runs the workers and the main loop, and returns once every thread has ended.
 fn run(settings: Settings) -> Result<(), RunError> {
     name_current_thread("main");
+    wait_for_profiler(Duration::from_millis(u64::from(
+        settings.wait_for_profiler_millis,
+    )));
     let main_loop_done = AtomicBool::new(false);
     let main_loop_done = &main_loop_done;
     thread::scope(|scope| {
@@ -273,12 +314,13 @@ fn summary(settings: Settings) -> String {
         "{{\"example\":\"{PROGRAM}\",\"instrumentation\":{INSTRUMENTED},\
          \"tracy_release\":{tracy_release},\"tracy_protocol\":{tracy_protocol},\
          \"profiler_connected\":{},\"frames\":{},\"frame_micros\":{},\"workers\":{},\
-         \"work_steps\":{}}}",
+         \"work_steps\":{},\"wait_for_profiler_ms\":{}}}",
         is_profiler_connected(),
         settings.frames,
         settings.frame_micros,
         settings.workers,
         settings.work_steps,
+        settings.wait_for_profiler_millis,
     )
 }
 
@@ -324,7 +366,7 @@ fn main() -> ExitCode {
 mod tests {
     use super::{
         FRAME_MICROS_OPTION, FRAMES_OPTION, HELP_OPTION, Request, Settings, UsageError,
-        WORK_STEPS_OPTION, WORKERS_OPTION, parse_request,
+        WAIT_FOR_PROFILER_OPTION, WORK_STEPS_OPTION, WORKERS_OPTION, parse_request,
     };
 
     fn arguments(words: &[&str]) -> Vec<String> {
@@ -347,12 +389,15 @@ mod tests {
             "3",
             WORK_STEPS_OPTION,
             "11",
+            WAIT_FOR_PROFILER_OPTION,
+            "1500",
         ]);
         let expected = Settings {
             frames: 7,
             frame_micros: 250,
             workers: 3,
             work_steps: 11,
+            wait_for_profiler_millis: 1500,
         };
         assert_eq!(parse_request(&command_line), Ok(Request::Run(expected)));
     }
