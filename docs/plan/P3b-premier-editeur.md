@@ -63,6 +63,32 @@ web tenait d'Unreal dans sa disposition et ses libellés ; le mainteneur le reno
 Trillion3D (T3D-11). Un libellé qui en viendrait encore le jour du design est signalé à
 la porte du design, pas renommé d'office.
 
+### La gestion des panneaux à reprendre
+
+Le châssis de l'éditeur web est la bibliothèque du mainteneur, `@pasquelin/panels`. Son
+modèle est celui des fenêtres d'outils de WebStorm, thème « Islands », que le mainteneur a
+montré en captures le 2026-11-16. La palette sombre de l'éditeur web en reprend les
+valeurs, relevées dans WebStorm 2025.3.6 : fond `#2B2D30`, surface `#191A1C`, texte
+`#DFE1E5`, accent `#3574F0`, arrondi de 10, écart de 6. `editeur.md` reprend ces
+comportements, lus dans la bibliothèque et dans les captures :
+
+| Comportement | Détail |
+|--------------|--------|
+| Deux bandes d'icônes | à gauche et à droite, toujours visibles : un panneau fermé est à un clic |
+| Deux groupes par bande | en haut, les panneaux de la colonne ; en bas, ceux de la zone basse, côté gauche ou côté droit |
+| Deux moitiés par colonne | un trait sur la bande sépare les panneaux de la moitié haute de ceux de la moitié basse ; dans une moitié, les panneaux se relaient |
+| Zone basse | sur toute la largeur entre les bandes ; fermée, les colonnes reprennent toute la hauteur |
+| État d'une icône | accent quand son panneau a le focus, fond relevé quand il est ouvert sans focus, neutre quand il est fermé |
+| En-tête d'un panneau | un titre ou des onglets ; au survol, deux actions : options, réduire |
+| Menu d'un panneau | afficher sa barre d'outils, mode d'affichage, déplacer vers une zone, redimensionner, retirer de la bande |
+| Bouton « … » de la bande | liste les panneaux absents de la bande, avec leur raccourci |
+| Glisser une icône | déplace le panneau vers une autre zone ; la disposition est mémorisée |
+| Ligne choisie d'une liste | accent adouci quand la liste a le focus, gris sinon |
+| Ligne haute sous macOS | boutons de fenêtre à gauche, aucun menu : les menus sont dans la barre du système |
+
+La bibliothèque du mainteneur a en plus une zone haute sur toute la largeur. WebStorm
+permet en plus de détacher un panneau en fenêtre flottante : à décider dans le design.
+
 `editeur.md` établit aussi la liste des **composants** qu'il bâtit sur `t3dd_ui`, à partir
 de l'inventaire de l'étude : boutons, champs de texte et de nombre, sections repliables,
 arbres, listes qui ne dessinent que ce qui se voit, onglets, panneaux ancrables, menus,
