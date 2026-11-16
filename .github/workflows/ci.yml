@@ -1,9 +1,22 @@
-# CI du workspace.
-# Hébergement supposé : GitHub Actions (DEC-043, docs/plan/decisions.md).
+# CI of the workspace, on GitHub Actions (DEC-043, docs/plan/decisions.md).
 #
-# La CI vérifie la conformité, le format, les lints, la compilation et les tests.
-# Elle ne mesure pas la performance : les bancs tournent sur la machine de référence
-# (docs/regles/08-machine-de-reference.md).
+# When it runs (DEC-089): development happens on `develop`, and `main` is the branch of
+# the CI. The CI runs on a push to `main` and on a pull request, nowhere else. `main`
+# moves once per work package: at its end, before the STOP gate, the agent leading it
+# merges `develop` into `main` and pushes, and the result of this run goes into the
+# report. Between two gates nobody watches the CI. A lot branch never goes through it:
+# its checks are the commands of AGENTS.md, run in the lot's worktree before its merge.
+#
+# What it checks: conformity, licences and sources, the crate graph, format, lints,
+# compilation (with and without the profiler, and in the release profile), tests, and
+# that the build-time tool works end to end on the three systems.
+#
+# What it does not do: measure performance. No duration it prints is a measure; the
+# benches run on the reference machine (docs/regles/08-machine-de-reference.md).
+#
+# What it follows rather than restates: the toolchain and its components come from
+# rust-toolchain.toml, the compiler options from .cargo/config.toml, the profiles from
+# Cargo.toml. Nothing here overrides them.
 
 name: ci
 
@@ -16,56 +29,134 @@ concurrency:
   group: ci-${{ github.ref }}
   cancel-in-progress: true
 
+# The workflow only reads the repository; artifacts and the cache need no permission.
+permissions:
+  contents: read
+
 env:
   CARGO_TERM_COLOR: always
-  RUSTFLAGS: -D warnings
+  # Warnings are refused by Cargo itself (`build.warnings`, stable since Cargo 1.97), for
+  # every compiler it drives on the workspace's own crates: rustc, clippy and rustdoc.
+  # Unlike RUSTFLAGS, it does not replace the `rustflags` of .cargo/config.toml (the CPU
+  # level stays applied), and it does not change what is compiled, so it does not
+  # invalidate the build cache.
+  CARGO_BUILD_WARNINGS: deny
+
+# One shell on the three systems. On Windows the default would be PowerShell, where a
+# step of several lines only fails on its last command; bash stops at the first failure.
+defaults:
+  run:
+    shell: bash
 
 jobs:
-  conformite:
-    name: Conformité (règles n°1 à n°3)
+  conformity:
+    name: Conformity, licences, crate graph
     runs-on: ubuntu-latest
+    env:
+      # Pinned: a new release of cargo-deny may read deny.toml differently. Raise it on
+      # purpose, after checking deny.toml with the new version.
+      CARGO_DENY_VERSION: 0.21.0
     steps:
-      - uses: actions/checkout@v4
-      - uses: dtolnay/rust-toolchain@stable
-      - name: Installer cargo-deny
-        run: cargo install cargo-deny --locked
-      - name: Contrôle de conformité
+      - uses: actions/checkout@v7
+      # With no argument, rustup installs the toolchain rust-toolchain.toml names, with
+      # its components.
+      - name: Toolchain of rust-toolchain.toml
+        run: rustup toolchain install --no-self-update
+      # Also keeps the installed cargo-deny between runs (it caches the Cargo binaries).
+      - uses: Swatinem/rust-cache@v2
+      - name: Install cargo-deny
+        run: cargo install cargo-deny --version "$CARGO_DENY_VERSION" --locked
+      # Rules 1 to 3 of the project; its last part checks licences and sources with
+      # cargo-deny, installed above.
+      - name: Conformity check
         run: tools/check-conformite.sh
+      # The rest of deny.toml: wildcards, duplicate versions, and the advisory database.
+      - name: Bans and advisories
+        run: cargo deny check bans advisories
+      # Fails if a crate depends on a higher layer, or if crates depend on one another
+      # in a circle.
+      - name: Crate graph
+        run: cargo xtask crate-graph
 
   format:
     name: Format
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
-      - uses: dtolnay/rust-toolchain@stable
-        with:
-          components: rustfmt
-      - run: cargo fmt --all --check
+      - uses: actions/checkout@v7
+      - name: Toolchain of rust-toolchain.toml
+        run: rustup toolchain install --no-self-update
+      - name: Format
+        run: cargo fmt --all --check
 
   build:
-    name: Build et tests (${{ matrix.os }})
+    name: Build and tests (${{ matrix.os }})
     runs-on: ${{ matrix.os }}
     strategy:
       fail-fast: false
       matrix:
-        # macOS : plateforme de référence (Metal). Linux et Windows : vérification
-        # de compilation des chemins Vulkan et D3D12, non mesurés (DEC-047).
+        # macOS: the reference platform (Metal). Linux and Windows: the Vulkan and
+        # Direct3D 12 paths are compiled, not measured (DEC-047).
         os: [macos-latest, ubuntu-latest, windows-latest]
     steps:
-      - uses: actions/checkout@v4
-      - uses: dtolnay/rust-toolchain@stable
-        with:
-          components: clippy
+      - uses: actions/checkout@v7
+      - name: Toolchain of rust-toolchain.toml
+        run: rustup toolchain install --no-self-update
       - uses: Swatinem/rust-cache@v2
       - name: Clippy
         run: cargo clippy --workspace --all-targets
+      # The instrumented build: the `instrumentation` feature of t3dd_profiling, relayed
+      # by the example, compiles the profiler client (C++, built by its crate) and the
+      # code that feeds it. Without these steps it is never compiled nor tested here.
+      - name: Clippy, instrumented
+        run: cargo clippy --workspace --all-targets --features p0-profilage/instrumentation
       - name: Build
         run: cargo build --workspace --all-targets
       - name: Tests
         run: cargo test --workspace
+      - name: Tests, instrumented
+        run: cargo test --workspace --features p0-profilage/instrumentation
+      # Proves that the release profile Cargo.toml imposes compiles. Its duration is not
+      # a measure.
+      - name: Build, release profile
+        run: cargo build --workspace --release
 
-  # Ajoutés par P0 (docs/plan/P0-squelette.md) :
-  #   - mesure du temps de build (à froid, incrémental sur une crate feuille, sans changement) ;
-  #   - build du profil release pour vérifier que le profil imposé compile.
-  # Ajouté par P1 :
-  #   - test de parité des surfaces de commande (critère C-8).
+  build-time:
+    name: Build-time tool, end to end (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-latest, ubuntu-latest, windows-latest]
+    env:
+      # One trial per measure: enough to prove the tool works, nothing to measure with.
+      BUILD_TIME_TRIALS: 1
+    steps:
+      - uses: actions/checkout@v7
+      - name: Toolchain of rust-toolchain.toml
+        run: rustup toolchain install --no-self-update
+      # No build cache in this job: each measure builds a copy of the workspace in its
+      # own directory, so there is nothing to reuse.
+      #
+      # THESE ARE NOT MEASURES. The CI publishes no performance figure: a shared runner,
+      # one trial, no warm-up, no isolation. The JSON files are kept as artifacts of the
+      # run to show that the tool goes from end to end and writes its result; the figures
+      # of criterion C-1 come from the reference machine (bench/README.md).
+      #
+      # The measures work and write outside the checkout: their files neither mark the
+      # tree as changed for the next measure, nor lengthen the paths of the copy.
+      - name: Build-time tool, one trial per measure (not a measure)
+        run: |
+          for measure in cold incremental no-change; do
+            cargo xtask build-time "$measure" \
+              --trials "$BUILD_TIME_TRIALS" \
+              --build-dir "$RUNNER_TEMP/build-time" \
+              --output "$RUNNER_TEMP/build-time-results/$measure.json"
+          done
+      - name: Keep the JSON files (not measures)
+        uses: actions/upload-artifact@v7
+        with:
+          name: build-time-not-a-measure-${{ matrix.os }}
+          path: ${{ runner.temp }}/build-time-results/
+          if-no-files-found: error
+
+  # Added by P1: the parity test of the command surfaces (criterion C-8).
