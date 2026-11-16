@@ -47,6 +47,11 @@ const EXIT_RUN_FAILED: u8 = 1;
 /// Exit status of a command line this program does not understand.
 const EXIT_USAGE: u8 = 2;
 
+/// Widths of the two text columns of the option list `--help` prints: each is the longest
+/// text of its column and two spaces.
+const OPTION_COLUMN: usize = 28;
+const MEANING_COLUMN: usize = 46;
+
 /// Unit conversion, for the plot of frame durations.
 const MILLISECONDS_PER_SECOND: f64 = 1_000.0;
 
@@ -179,34 +184,55 @@ fn parse_request(arguments: &[String]) -> Result<Request, UsageError> {
     Ok(Request::Run(settings))
 }
 
+/// One line of the option list of `--help`: the option, what it sets, its default.
+fn option_line(option: &str, meaning: &str, default: u32) -> String {
+    let usage = format!("{option} <n>");
+    format!("  {usage:<OPTION_COLUMN$}{meaning:<MEANING_COLUMN$}[default: {default}]\n")
+}
+
 fn help() -> String {
     let defaults = Settings::DEFAULT;
+    let options = [
+        option_line(FRAMES_OPTION, "frames to run", defaults.frames),
+        option_line(
+            FRAME_MICROS_OPTION,
+            "duration of a frame, in microseconds",
+            defaults.frame_micros,
+        ),
+        option_line(
+            WORKERS_OPTION,
+            "worker threads beside the main loop",
+            defaults.workers,
+        ),
+        option_line(
+            WORK_STEPS_OPTION,
+            "additions per simulated piece of work",
+            defaults.work_steps,
+        ),
+        option_line(
+            WAIT_FOR_PROFILER_OPTION,
+            "longest wait for a profiler, in milliseconds",
+            defaults.wait_for_profiler_millis,
+        ),
+    ]
+    .concat();
     format!(
         "{PROGRAM}: a frame loop whose zones, plot, thread names and frame marks show in Tracy.
 
 Usage: {PROGRAM} [options]
 
 Options, where <n> is a whole number:
-  {FRAMES_OPTION} <n>                 frames to run                               [default: {}]
-  {FRAME_MICROS_OPTION} <n>           duration of a frame, in microseconds        [default: {}]
-  {WORKERS_OPTION} <n>                worker threads beside the main loop         [default: {}]
-  {WORK_STEPS_OPTION} <n>             additions per simulated piece of work       [default: {}]
-  {WAIT_FOR_PROFILER_OPTION} <n>  longest wait for a profiler, in milliseconds  [default: {}]
-  {HELP_OPTION}                       print this text
+{options}  {HELP_OPTION:<OPTION_COLUMN$}print this text
 
 Result: one line of JSON on the standard output. Exit status {EXIT_USAGE} for a command
 line that is not understood, {EXIT_RUN_FAILED} for a run that could not start.
 
-To see the run in Tracy, build with `--features instrumentation`, open the profiler of
-Tracy {TRACY_RELEASE} (protocol {TRACY_PROTOCOL_VERSION}) and connect it to 127.0.0.1. The
-client listens on port 8086 unless TRACY_PORT is set. The capture holds what the profiler
-received while the program ran: have the profiler waiting before the run starts, or give
-the run `{WAIT_FOR_PROFILER_OPTION}` and connect within that time.",
-        defaults.frames,
-        defaults.frame_micros,
-        defaults.workers,
-        defaults.work_steps,
-        defaults.wait_for_profiler_millis,
+To see the run in Tracy, build with `--features instrumentation` and open the profiler
+of Tracy {TRACY_RELEASE} (protocol {TRACY_PROTOCOL_VERSION}).
+Connect it to 127.0.0.1: the client listens on port 8086 unless TRACY_PORT is set.
+The capture holds what the profiler received while the program ran: have the profiler
+waiting before the run starts, or give the run `{WAIT_FOR_PROFILER_OPTION}` and connect
+within that time."
     )
 }
 
