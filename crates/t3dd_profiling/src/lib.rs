@@ -81,13 +81,16 @@ pub const INSTRUMENTED: bool = cfg!(feature = "instrumentation");
 /// Release of the Tracy profiler whose client the `instrumentation` feature compiles in.
 ///
 /// Fixed by the locked version of the client library, not a setting: it changes only when
-/// that dependency is updated.
+/// that dependency is updated, and is then rewritten by hand, with
+/// [`TRACY_PROTOCOL_VERSION`]. No test can read it from the client.
 pub const TRACY_RELEASE: &str = "0.14.1";
 
 /// Version of the Tracy network protocol spoken by an instrumented executable.
 ///
 /// Fixed by the locked version of the client library, not a setting. A profiler that
-/// speaks another version is refused at the handshake.
+/// speaks another version is refused at the handshake. The tests of
+/// `examples/p0-profilage`, run with instrumentation, check this number against the
+/// client itself.
 pub const TRACY_PROTOCOL_VERSION: u32 = 82;
 
 /// Declares an instrumented place in the code and returns its [`ZoneSite`].
