@@ -1,0 +1,72 @@
+//! Sink of a build without instrumentation: nothing is recorded, nothing is emitted.
+//!
+//! Every type here is zero-sized and has no destructor; every function is empty and
+//! always inlined. The assertions at the end of this file hold the first half of that
+//! claim at compile time.
+
+#[derive(Clone, Copy)]
+pub struct ZoneSite;
+
+pub struct CpuZone;
+
+impl CpuZone {
+    #[inline(always)]
+    pub const fn enter(_site: ZoneSite) -> Self {
+        Self
+    }
+}
+
+#[inline(always)]
+pub const fn mark_frame() {}
+
+#[inline(always)]
+pub const fn name_current_thread(_name: &str) {}
+
+#[inline(always)]
+pub const fn is_profiler_connected() -> bool {
+    false
+}
+
+/// What the exported macros expand to in this build.
+pub mod macro_support {
+    use super::ZoneSite;
+
+    /// A site that holds nothing.
+    #[inline(always)]
+    #[must_use]
+    pub const fn zone_site() -> crate::ZoneSite {
+        crate::ZoneSite::from_sink(ZoneSite)
+    }
+
+    /// Never called: `plot!` guards it with a constant that is false in this build. It
+    /// only gives the value expression the same type check as the instrumented build.
+    #[inline(always)]
+    pub const fn record_plot(_value: f64) {}
+}
+
+/// Declares a zone site. Without instrumentation a site holds nothing.
+#[doc(hidden)]
+#[macro_export]
+macro_rules! __t3dd_zone_site {
+    ($name:literal) => {
+        $crate::macro_support::zone_site()
+    };
+}
+
+/// Records a plot point. Without instrumentation the value is type-checked and dropped.
+#[doc(hidden)]
+#[macro_export]
+macro_rules! __t3dd_record_plot {
+    ($name:literal, $value:expr) => {
+        $crate::macro_support::record_plot($value)
+    };
+}
+
+// What "costs nothing" rests on, checked on every build without instrumentation: the
+// values the interface hands out occupy no memory and run no code when they are dropped.
+const _: () = {
+    use std::mem::{needs_drop, size_of};
+
+    assert!(size_of::<crate::ZoneSite>() == 0);
+    assert!(size_of::<crate::CpuZone>() == 0 && !needs_drop::<crate::CpuZone>());
+};
