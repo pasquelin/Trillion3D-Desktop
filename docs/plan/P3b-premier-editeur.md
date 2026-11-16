@@ -44,17 +44,24 @@ Lancer Unreal est permis pour saisir le fonctionnement d'ensemble d'un outil de 
 quand le source ne suffit pas (DEC-068, `docs/regles/06-methode-lecture-ue.md`). Ce qu'on
 y voit se décrit en mots propres ; aucun nom de panneau ou d'outil n'en sort.
 
-## Le style de Trillion3D, nos noms (DEC-019, DEC-060)
+## L'interface de Trillion3D (DEC-019, DEC-060, DEC-081)
 
 L'interface suit la **charte visuelle** de l'éditeur de Trillion3D : surfaces, accent,
 densité, jetons de design, règles de panneau, comportement des composants. L'étude
 `docs/references/trillion3d-interface.md` en donne les valeurs. Toutes sont des
 **réglages** (règle n°4) : le style de Trillion3D est le défaut, pas une constante.
 
-Les **noms** sont à nous. La disposition par défaut de l'éditeur de Trillion3D, les noms
-de ses panneaux et de ses modes viennent d'Unreal : l'étude le signale, et ils ne se
-reprennent pas (T3D-10). `editeur.md` choisit la disposition par défaut et nomme chaque
-panneau, chaque mode et chaque outil par ce qu'il fait.
+**On ne réinvente pas l'interface (DEC-081).** L'éditeur reprend les panneaux, la
+disposition et les composants de l'éditeur web de Trillion3D, tels qu'ils sont le jour du
+design. `editeur.md` part de l'éditeur web lancé et de son source, pas de l'étude seule,
+et ne propose un panneau ou une disposition à lui que là où le natif l'exige. Seule la
+fenêtre change d'un système à l'autre : sous macOS, les menus vont dans la barre du
+système ; sous Windows et Linux, ils restent dans la ligne haute de la fenêtre.
+
+Les **identifiants du code** restent à nous (DEC-018). L'étude signale ce que l'éditeur
+web tenait d'Unreal dans sa disposition et ses libellés ; le mainteneur le renomme dans
+Trillion3D (T3D-11). Un libellé qui en viendrait encore le jour du design est signalé à
+la porte du design, pas renommé d'office.
 
 `editeur.md` établit aussi la liste des **composants** qu'il bâtit sur `t3dd_ui`, à partir
 de l'inventaire de l'étude : boutons, champs de texte et de nombre, sections repliables,

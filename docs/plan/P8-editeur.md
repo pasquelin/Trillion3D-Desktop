@@ -42,8 +42,10 @@ de `editeur-complet.md` (`ETAT.md`, « En attente du mainteneur »).
 - Plusieurs vues possibles ; résolution de la vue indépendante de celle de l'interface.
 - Redessin à la demande : rien n'est rendu si rien ne change.
 - Le mode Play tourne dans un process enfant, connecté par protocole.
-- Le style suit la charte de Trillion3D (DEC-019) ; les noms sont à nous (DEC-060) :
-  aucun panneau, mode ou outil ne porte un nom venu d'Unreal, y compris par Trillion3D.
+- L'interface est celle de l'éditeur web de Trillion3D : mêmes panneaux, même
+  disposition, même style (DEC-019, DEC-081). Les identifiants du code sont à nous
+  (DEC-018) ; un libellé affiché que l'éditeur web tiendrait encore d'Unreal le jour du
+  design est signalé à la porte.
 
 ## Défauts visés
 

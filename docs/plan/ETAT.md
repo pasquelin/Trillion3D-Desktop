@@ -3,7 +3,8 @@
 > À lire avant toute action. À mettre à jour à la fin de chaque étape, par un seul agent à
 > la fois. Dernière mise à jour : 2026-11-16 (lancement de P0, lot 1 en cours ; relecture
 > complète de chaque livraison, DEC-078 ; agent conducteur autonome, DEC-079 ;
-> performances prioritaires dans la relecture, DEC-080).
+> performances prioritaires dans la relecture, DEC-080 ; interface de l'éditeur reprise de
+> l'éditeur web, DEC-081).
 
 ## Où on en est
 
@@ -235,6 +236,9 @@ les lots jusqu'à STOP-P0 (DEC-079).
   le push vers un remote ; les portes STOP — valider un design, accorder un rapport de
   chantier — restent au mainteneur.
 - Pousser `main` quand il le veut : la CI ne tourne qu'après un push.
+- Confirmer ou corriger une lecture de DEC-081 : à l'écran, les libellés suivent ceux de
+  l'éditeur web ; un libellé que l'éditeur web tiendrait encore d'Unreal le jour du design
+  est signalé à la porte du design, pas renommé d'office.
 - Quand il le veut, une fois le lot 1 fusionné : ouvrir `tracy-profiler`, lancer
   l'exemple, et constater que les zones et le marqueur de frame s'affichent. Tracy 0.14.1
   est installé (voir le journal) ; un agent prouve la connexion par une capture sans
@@ -282,3 +286,4 @@ les lots jusqu'à STOP-P0 (DEC-079).
 | 2026-11-16 | Le mainteneur lance P0. Lot 1, `lot/P0-profilage` (Tracy et exemple), confié à un implémenteur dans son arbre de travail, parti de `main` au commit `95a9133`. Décision du mainteneur : chaque livraison de code passe par une relecture complète avant d'être rendue (DEC-078) ; règles, consignes des rôles et commandes alignées. |
 | 2026-11-16 | Tracy installé sur la machine de référence, à la demande du mainteneur : version 0.14.1, protocole 82, compilée depuis sa source officielle au tag `v0.14.1`. C'est la version que `tracy-client` 0.19.0 embarque (par `tracy-client-sys` 0.30.1), la plus récente du registre public. Le gestionnaire de paquets de la machine ne propose que Tracy 0.15.0, protocole 83, qui refuse ce client. Vérifié : les trois programmes se lancent, la fenêtre de l'interface s'ouvre. Non vérifié : une connexion avec l'exemple, qui attend la livraison du lot 1. `docs/regles/08-machine-de-reference.md`. |
 | 2026-11-16 | Décisions du mainteneur pendant le lot 1 : l'agent qui conduit le chantier est autonome — il committe sur `main`, fusionne les lots relus et enchaîne, sans rendre la main pour le demander (DEC-079, qui amende DEC-062) ; dans la relecture complète, les performances sont prioritaires, un défaut de performance se corrige (DEC-080). Règles, consignes et commandes alignées, puis committées sur `main` avec celles de DEC-078. Rien n'est poussé. |
+| 2026-11-16 | Décision du mainteneur, devant une maquette de l'éditeur : l'interface est celle de l'éditeur web de Trillion3D, on ne réinvente pas une interface qui existe (DEC-081). Sous macOS les menus vont dans la barre du système ; sous Windows et Linux ils restent dans la fenêtre. Briefs P3b et P8 alignés. Maquette de travail hors dépôt : l'éditeur web, capturé le jour même, dans une fenêtre de chacun des trois systèmes. |
