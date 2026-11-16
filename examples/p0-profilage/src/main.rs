@@ -16,20 +16,24 @@
 //!
 //! A capture holds what the profiler received while the program ran: nothing keeps the
 //! program alive once its last frame is done. Either the profiler is already waiting for
-//! `127.0.0.1` when the example starts, or the example is told to wait for it with
-//! `--wait-for-profiler-ms`.
+//! the example when it starts, or the example is told to wait for it with
+//! `--wait-for-profiler-ms`. Where the profiler connects is said by `--help`, and by the
+//! example itself when it starts.
 
+use std::env;
 use std::fmt;
 use std::hint::black_box;
 use std::io;
+use std::num::NonZeroU16;
 use std::process::ExitCode;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::thread;
 use std::time::{Duration, Instant};
 
 use t3dd_profiling::{
-    INSTRUMENTED, TRACY_PROTOCOL_VERSION, TRACY_RELEASE, cpu_zone, is_profiler_connected,
-    mark_frame, name_current_thread, plot,
+    INSTRUMENTED, TRACY_ADDRESS, TRACY_FIRST_PORT, TRACY_PORT_ATTEMPTS, TRACY_PORT_VARIABLE,
+    TRACY_PROTOCOL_VERSION, TRACY_RELEASE, cpu_zone, is_profiler_connected, mark_frame,
+    name_current_thread, plot,
 };
 
 /// Name of this program in its messages and in its result.
@@ -171,15 +175,10 @@ fn parse_request(arguments: &[String]) -> Result<Request, UsageError> {
         let Some(value) = remaining.next() else {
             return Err(UsageError::MissingValue { option });
         };
-        *target = match value.parse() {
-            Ok(number) => number,
-            Err(_) => {
-                return Err(UsageError::InvalidValue {
-                    option,
-                    value: value.clone(),
-                });
-            }
-        };
+        *target = value.parse().map_err(|_| UsageError::InvalidValue {
+            option,
+            value: value.clone(),
+        })?;
     }
     Ok(Request::Run(settings))
 }
@@ -229,7 +228,8 @@ line that is not understood, {EXIT_RUN_FAILED} for a run that could not start.
 
 To see the run in Tracy, build with `--features instrumentation` and open the profiler
 of Tracy {TRACY_RELEASE} (protocol {TRACY_PROTOCOL_VERSION}).
-Connect it to 127.0.0.1: the client listens on port 8086 unless TRACY_PORT is set.
+Connect it to {TRACY_ADDRESS}. The run listens on the first free port of the
+{TRACY_PORT_ATTEMPTS} from {TRACY_FIRST_PORT} up; set {TRACY_PORT_VARIABLE} to give it a port of its own.
 The capture holds what the profiler received while the program ran: have the profiler
 waiting before the run starts, or give the run `{WAIT_FOR_PROFILER_OPTION}` and connect
 within that time."
@@ -244,11 +244,45 @@ fn busy_work(steps: u32) {
     }
 }
 
+/// A fixed cadence: turn after turn, a deadline one period after the one before.
+///
+/// Deadlines are counted from one another, not from the moment a turn happens to end: a
+/// wait that ends late shortens the turn that follows instead of delaying every turn
+/// after it.
+#[derive(Clone, Copy, Debug)]
+struct Cadence {
+    period: Duration,
+    deadline: Instant,
+}
+
+impl Cadence {
+    /// A cadence whose first turn begins at `start`.
+    fn starting_at(start: Instant, period: Duration) -> Self {
+        Self {
+            period,
+            deadline: start,
+        }
+    }
+
+    /// Begins a turn at `now` and returns its deadline.
+    ///
+    /// A loop more than one period late does not catch up, which would run its next turns
+    /// back to back: it counts again from `now`.
+    fn begin_turn(&mut self, now: Instant) -> Instant {
+        if now.saturating_duration_since(self.deadline) > self.period {
+            self.deadline = now;
+        }
+        self.deadline += self.period;
+        self.deadline
+    }
+}
+
 /// The main loop: frames of nested zones, one plot point and one frame mark each.
-fn run_frames(settings: Settings) {
-    let frame_duration = Duration::from_micros(u64::from(settings.frame_micros));
+fn run_frames(settings: Settings, frame_duration: Duration) {
+    let mut frame_start = Instant::now();
+    let mut cadence = Cadence::starting_at(frame_start, frame_duration);
     for _ in 0..settings.frames {
-        let frame_start = Instant::now();
+        let deadline = cadence.begin_turn(frame_start);
         {
             let _frame_zone = cpu_zone!("frame");
             {
@@ -262,27 +296,62 @@ fn run_frames(settings: Settings) {
             {
                 // Stands for the wait on the display: the example has none.
                 let _wait_zone = cpu_zone!("wait for next frame");
-                thread::sleep(frame_duration.saturating_sub(frame_start.elapsed()));
+                thread::sleep(deadline.saturating_duration_since(Instant::now()));
             }
         }
+        // The clock is read twice per frame: above, to know how long to wait, and here.
+        // The end of a frame is the start of the next, so that the plot and the frame
+        // mark count in the pace.
+        let frame_end = Instant::now();
         plot!(
             "frame time (ms)",
-            frame_start.elapsed().as_secs_f64() * MILLISECONDS_PER_SECOND
+            frame_end.duration_since(frame_start).as_secs_f64() * MILLISECONDS_PER_SECOND
         );
         mark_frame();
+        frame_start = frame_end;
     }
 }
 
 /// A worker: one zone of work per frame duration, until the main loop is done.
-fn run_worker(index: u32, settings: Settings, main_loop_done: &AtomicBool) {
-    name_current_thread(&format!("worker {index}"));
-    let frame_duration = Duration::from_micros(u64::from(settings.frame_micros));
+///
+/// Its jobs follow deadlines one frame duration apart, as the frames of the main loop do,
+/// so that its zones do not drift against the frame marks. Between two jobs it rests
+/// parked: the main loop wakes it as soon as it is done, instead of waiting out its rest.
+fn run_worker(work_steps: u32, frame_duration: Duration, main_loop_done: &AtomicBool) {
+    // The thread was named when it was spawned: no second copy of its name to build.
+    name_current_thread(thread::current().name().unwrap_or_default());
+    let mut turn_start = Instant::now();
+    let mut cadence = Cadence::starting_at(turn_start, frame_duration);
     while !main_loop_done.load(Ordering::Relaxed) {
+        let deadline = cadence.begin_turn(turn_start);
         {
             let _job_zone = cpu_zone!("worker job");
-            busy_work(settings.work_steps);
+            busy_work(work_steps);
         }
-        thread::sleep(frame_duration);
+        turn_start = rest_until(deadline, main_loop_done);
+    }
+}
+
+/// Parks the calling thread until `deadline`, or until `stop` is raised and the thread
+/// unparked. Returns the instant the rest ended at.
+fn rest_until(deadline: Instant, stop: &AtomicBool) -> Instant {
+    loop {
+        let now = Instant::now();
+        let rest = deadline.saturating_duration_since(now);
+        if rest.is_zero() || stop.load(Ordering::Relaxed) {
+            return now;
+        }
+        // Parking may end early, with no one having asked: hence the loop.
+        thread::park_timeout(rest);
+    }
+}
+
+/// Tells the workers that the main loop is done, and wakes them out of their rest.
+fn release_workers(main_loop_done: &AtomicBool, workers: &[thread::ScopedJoinHandle<'_, ()>]) {
+    // The flag first: a worker woken before it is raised would go back to rest.
+    main_loop_done.store(true, Ordering::Relaxed);
+    for worker in workers {
+        worker.thread().unpark();
     }
 }
 
@@ -299,30 +368,63 @@ fn wait_for_profiler(limit: Duration) {
     }
 }
 
+/// Where a profiler finds this run, as far as the run itself can tell: the client does
+/// not say which port it took.
+///
+/// `port_variable` is the value of the environment variable that gives the client one
+/// port to listen on, when that variable is set.
+fn profiler_address(port_variable: Option<&str>) -> String {
+    let Some(value) = port_variable else {
+        return format!(
+            "{TRACY_ADDRESS}, on the first free port of the {TRACY_PORT_ATTEMPTS} from \
+             {TRACY_FIRST_PORT} up"
+        );
+    };
+    match value.parse::<NonZeroU16>() {
+        Ok(port) => format!("{TRACY_ADDRESS}, port {port}"),
+        // The client reads the variable more loosely than a port number is written: what
+        // it makes of such a value is not guessed here.
+        Err(_) => format!(
+            "{TRACY_ADDRESS}, on the port the client reads in `{TRACY_PORT_VARIABLE}={value}`"
+        ),
+    }
+}
+
 /// Runs the workers and the main loop, and returns once every thread has ended.
 fn run(settings: Settings) -> Result<(), RunError> {
     name_current_thread("main");
     wait_for_profiler(Duration::from_millis(u64::from(
         settings.wait_for_profiler_millis,
     )));
-    let main_loop_done = AtomicBool::new(false);
-    let main_loop_done = &main_loop_done;
+    let frame_duration = Duration::from_micros(u64::from(settings.frame_micros));
+    let main_loop_done = &AtomicBool::new(false);
     thread::scope(|scope| {
-        let mut started = Ok(());
+        // The workers are kept one by one: those already started must be woken at the
+        // end even when a later one could not start.
+        let mut workers = Vec::new();
+        let mut failure = None;
         for index in 0..settings.workers {
             let worker = thread::Builder::new()
                 .name(format!("worker {index}"))
-                .spawn_scoped(scope, move || run_worker(index, settings, main_loop_done));
-            if let Err(source) = worker {
-                started = Err(RunError::WorkerNotStarted { index, source });
-                break;
+                .spawn_scoped(scope, move || {
+                    run_worker(settings.work_steps, frame_duration, main_loop_done);
+                });
+            match worker {
+                Ok(worker) => workers.push(worker),
+                Err(source) => {
+                    failure = Some(RunError::WorkerNotStarted { index, source });
+                    break;
+                }
             }
         }
-        if started.is_ok() {
-            run_frames(settings);
+        if failure.is_none() {
+            run_frames(settings, frame_duration);
         }
-        main_loop_done.store(true, Ordering::Relaxed);
-        started
+        // In every case, a worker that could not start included: the workers that did
+        // start are released before the failure is reported. The scope ends when they
+        // have all returned.
+        release_workers(main_loop_done, &workers);
+        failure.map_or(Ok(()), Err)
     })
 }
 
@@ -351,7 +453,7 @@ fn summary(settings: Settings) -> String {
 }
 
 fn main() -> ExitCode {
-    let arguments: Vec<String> = std::env::args().skip(1).collect();
+    let arguments: Vec<String> = env::args().skip(1).collect();
     let settings = match parse_request(&arguments) {
         Ok(Request::Run(settings)) => settings,
         Ok(Request::Help) => {
@@ -367,7 +469,8 @@ fn main() -> ExitCode {
     if INSTRUMENTED {
         eprintln!(
             "{PROGRAM}: instrumentation on. Open the profiler of Tracy {TRACY_RELEASE} \
-             (protocol {TRACY_PROTOCOL_VERSION}) and connect it to 127.0.0.1."
+             (protocol {TRACY_PROTOCOL_VERSION}) and connect it to {}.",
+            profiler_address(env::var(TRACY_PORT_VARIABLE).ok().as_deref()),
         );
     } else {
         eprintln!(
@@ -390,10 +493,33 @@ fn main() -> ExitCode {
 
 #[cfg(test)]
 mod tests {
+    use std::io;
+    use std::sync::atomic::AtomicBool;
+    use std::thread;
+    use std::time::{Duration, Instant};
+
+    use t3dd_profiling::{TRACY_ADDRESS, TRACY_FIRST_PORT, TRACY_PORT_VARIABLE};
+
     use super::{
-        FRAME_MICROS_OPTION, FRAMES_OPTION, HELP_OPTION, Request, Settings, UsageError,
+        Cadence, FRAME_MICROS_OPTION, FRAMES_OPTION, HELP_OPTION, Request, Settings, UsageError,
         WAIT_FOR_PROFILER_OPTION, WORK_STEPS_OPTION, WORKERS_OPTION, parse_request,
+        profiler_address, release_workers, rest_until, run_worker,
     };
+
+    /// A period for the cadence tests. Any length would do: no test waits it out.
+    const PERIOD: Duration = Duration::from_millis(10);
+    /// A lateness shorter than [`PERIOD`].
+    const SLIGHTLY_LATE: Duration = Duration::from_millis(3);
+
+    /// A rest no test may wait out: far longer than a thread takes to start and to end on
+    /// the slowest machine, so that a worker left to its rest cannot pass for a slow one.
+    const LONG_REST: Duration = Duration::from_secs(30);
+    /// Time given to a worker to do its first job and begin its rest. If a worker is
+    /// slower than that, the test passes all the same, by the path of a worker that finds
+    /// the main loop already done.
+    const TIME_TO_BEGIN_A_REST: Duration = Duration::from_millis(50);
+    /// A rest short enough to be waited out by a test.
+    const SHORT_REST: Duration = Duration::from_millis(20);
 
     fn arguments(words: &[&str]) -> Vec<String> {
         words.iter().map(|&word| word.to_owned()).collect()
@@ -488,12 +614,92 @@ mod tests {
         let invalid = UsageError::InvalidValue {
             option: FRAMES_OPTION,
             value: "many".to_owned(),
-        };
-        assert!(
-            invalid.to_string().contains("from 0 to 4294967295"),
-            "{invalid}"
-        );
+        }
+        .to_string();
+        assert!(invalid.contains("from 0 to 4294967295"), "{invalid}");
         let unknown = UsageError::UnknownOption("--speed".to_owned()).to_string();
         assert!(unknown.contains("--help"), "{unknown}");
+    }
+
+    #[test]
+    fn a_turn_that_begins_late_does_not_delay_the_turns_after_it() {
+        let start = Instant::now();
+        let mut cadence = Cadence::starting_at(start, PERIOD);
+        assert_eq!(cadence.begin_turn(start), start + PERIOD);
+        assert_eq!(
+            cadence.begin_turn(start + PERIOD + SLIGHTLY_LATE),
+            start + 2 * PERIOD,
+        );
+        // Late by exactly one period: still caught up, the turn has no time left.
+        assert_eq!(cadence.begin_turn(start + 3 * PERIOD), start + 3 * PERIOD);
+    }
+
+    #[test]
+    fn a_cadence_more_than_one_period_late_counts_again_from_now() {
+        let start = Instant::now();
+        let mut cadence = Cadence::starting_at(start, PERIOD);
+        assert_eq!(cadence.begin_turn(start), start + PERIOD);
+        let late = start + 2 * PERIOD + SLIGHTLY_LATE;
+        assert_eq!(cadence.begin_turn(late), late + PERIOD);
+        assert_eq!(cadence.begin_turn(late + PERIOD), late + 2 * PERIOD);
+    }
+
+    #[test]
+    fn a_cadence_without_a_period_never_waits() {
+        let start = Instant::now();
+        let mut cadence = Cadence::starting_at(start, Duration::ZERO);
+        assert_eq!(cadence.begin_turn(start), start);
+        let later = start + SLIGHTLY_LATE;
+        assert_eq!(cadence.begin_turn(later), later);
+    }
+
+    #[test]
+    fn a_rest_lasts_until_its_deadline_when_nothing_ends_it() {
+        let never_raised = AtomicBool::new(false);
+        let deadline = Instant::now() + SHORT_REST;
+        assert!(rest_until(deadline, &never_raised) >= deadline);
+    }
+
+    #[test]
+    fn a_resting_worker_ends_as_soon_as_it_is_released() -> io::Result<()> {
+        let main_loop_done = AtomicBool::new(false);
+        let start = Instant::now();
+        thread::scope(|scope| {
+            let worker = thread::Builder::new()
+                .spawn_scoped(scope, || run_worker(1, LONG_REST, &main_loop_done))?;
+            thread::sleep(TIME_TO_BEGIN_A_REST);
+            release_workers(&main_loop_done, &[worker]);
+            Ok::<(), io::Error>(())
+        })?;
+        let elapsed = start.elapsed();
+        assert!(
+            elapsed < LONG_REST,
+            "the worker ended after {elapsed:?}: it waited out its rest of {LONG_REST:?}"
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn the_run_says_where_a_profiler_finds_it() {
+        let searched = profiler_address(None);
+        assert!(searched.starts_with(TRACY_ADDRESS), "{searched}");
+        assert!(
+            searched.contains(&format!("from {TRACY_FIRST_PORT} up")),
+            "{searched}"
+        );
+
+        assert_eq!(
+            profiler_address(Some("9000")),
+            format!("{TRACY_ADDRESS}, port 9000")
+        );
+
+        // Not a port number: the run does not guess what the client makes of it.
+        for unclear in ["0", "many", "", "70000"] {
+            let said = profiler_address(Some(unclear));
+            assert!(
+                said.ends_with(&format!("`{TRACY_PORT_VARIABLE}={unclear}`")),
+                "{said}"
+            );
+        }
     }
 }
