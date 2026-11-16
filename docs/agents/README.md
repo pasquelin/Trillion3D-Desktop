@@ -97,6 +97,11 @@ conformité les relit.
 - **Un arbre part du dernier commit de `main`.** Le design validé, et tout ce dont un lot
   dépend, doit y être committé avant le lancement des lots : l'agent qui conduit le
   chantier le committe (DEC-079). De même, un lot qui dépend d'un autre attend sa fusion.
+- **Un lot qui ne dépend pas du précédent n'attend pas sa relecture** (DEC-082) : il
+  démarre du dernier `main` pendant que le précédent est relu et corrigé. Les lots se
+  fusionnent dans l'ordre ; si deux lots inscrivent chacun quelque chose au même endroit
+  du workspace (liste des membres, `Cargo.lock`), l'agent qui conduit le chantier raccorde
+  ces inscriptions à la fusion, et rien d'autre.
 - **Chaque arbre a son dossier de build** : le premier build d'un lot est un build à
   froid. P0 mesure ce coût et dit s'il faut un cache partagé.
 - **La fusion vers `main` attend les relectures, pas le mainteneur** (DEC-079) : relecture

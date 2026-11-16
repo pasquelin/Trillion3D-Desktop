@@ -94,12 +94,17 @@ en P1.
 
 P0 n'a pas de design pour fixer les fichiers de chaque lot : ce tableau en tient lieu.
 **Une ligne est un lot** : un agent, un arbre de travail, une branche (DEC-062). Les lots
-se suivent, ils ne tournent pas en parallèle : chacun inscrit quelque chose dans
-`Cargo.toml` ou change `Cargo.lock`, et une mesure de temps de build se fait seule sur la
-machine, sans autre compilation (`bench/README.md`). Chaque lot livré passe par la
-relecture complète (DEC-078), puis par la conformité et les contrôles. L'agent qui conduit
-le chantier le fusionne alors dans `main`, sans attendre de demande (DEC-079) : le lot
-suivant part du `main` qui le contient.
+se fusionnent dans l'ordre. Chaque lot livré passe par la relecture complète (DEC-078),
+puis par la conformité et les contrôles ; l'agent qui conduit le chantier le fusionne
+alors dans `main`, sans attendre de demande (DEC-079).
+
+Un lot peut démarrer pendant la relecture et la correction du précédent, quand il ne
+dépend pas de son code (DEC-082). Il part alors du dernier `main`. Ce qu'il partage avec
+le lot en relecture se limite à deux inscriptions, la liste des membres de `Cargo.toml` et
+`Cargo.lock` : l'agent qui conduit le chantier les raccorde à la fusion. Le lot 2 démarre
+ainsi pendant la relecture du lot 1. Une mesure de temps de build, elle, se fait toujours
+seule sur la machine, sans autre compilation (`bench/README.md`) : le lot 3 attend la
+fusion du lot 2, dont il utilise l'outil, et une machine où plus rien ne compile.
 
 | Ordre | Lot et branche | Tâches | Fichiers possédés |
 |:---:|----------------|--------|-------------------|

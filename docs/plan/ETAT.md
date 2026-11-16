@@ -19,8 +19,8 @@ demande du mainteneur. Les designs de P1 ne démarrent qu'après la validation d
 
 | Lot | Branche | Tâches | État |
 |:---:|---------|--------|------|
-| 1 | `lot/P0-profilage` | 1, 2, 10 | en cours, parti de `main` au commit `95a9133` |
-| 2 | `lot/P0-outillage` | 3, 7 | attend la fusion du lot 1 |
+| 1 | `lot/P0-profilage` | 1, 2, 10 | livré sur sa branche ; relecture complète en cours : premier tour trié, corrections chez l'implémenteur |
+| 2 | `lot/P0-outillage` | 3, 7 | en cours, lancé pendant la relecture du lot 1 (DEC-082) |
 | 3 | `lot/P0-mesures` | 4, 5, 6, 8, 11 | attend la fusion du lot 2 |
 | 4 | `lot/P0-ci` | 9 | attend la fusion du lot 3 |
 
@@ -287,3 +287,4 @@ les lots jusqu'à STOP-P0 (DEC-079).
 | 2026-11-16 | Tracy installé sur la machine de référence, à la demande du mainteneur : version 0.14.1, protocole 82, compilée depuis sa source officielle au tag `v0.14.1`. C'est la version que `tracy-client` 0.19.0 embarque (par `tracy-client-sys` 0.30.1), la plus récente du registre public. Le gestionnaire de paquets de la machine ne propose que Tracy 0.15.0, protocole 83, qui refuse ce client. Vérifié : les trois programmes se lancent, la fenêtre de l'interface s'ouvre. Non vérifié : une connexion avec l'exemple, qui attend la livraison du lot 1. `docs/regles/08-machine-de-reference.md`. |
 | 2026-11-16 | Décisions du mainteneur pendant le lot 1 : l'agent qui conduit le chantier est autonome — il committe sur `main`, fusionne les lots relus et enchaîne, sans rendre la main pour le demander (DEC-079, qui amende DEC-062) ; dans la relecture complète, les performances sont prioritaires, un défaut de performance se corrige (DEC-080). Règles, consignes et commandes alignées, puis committées sur `main` avec celles de DEC-078. Rien n'est poussé. |
 | 2026-11-16 | Décision du mainteneur, devant une maquette de l'éditeur : l'interface est celle de l'éditeur web de Trillion3D, on ne réinvente pas une interface qui existe (DEC-081). Sous macOS les menus vont dans la barre du système ; sous Windows et Linux ils restent dans la fenêtre. Briefs P3b et P8 alignés. Maquette de travail hors dépôt : l'éditeur web, capturé le jour même, dans une fenêtre de chacun des trois systèmes. |
+| 2026-11-16 | Lot 1 livré sur sa branche (7 commits). Relecture complète, premier tour : nettoyage par deux relecteurs, puis recherche de bugs ; treize corrections renvoyées à l'implémenteur, huit cas rares notés. Décision du mainteneur : le lot suivant démarre pendant la relecture du précédent quand il n'en dépend pas (DEC-082) ; le lot 2 est lancé. |
