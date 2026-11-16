@@ -59,15 +59,16 @@ jobs:
     steps:
       - uses: actions/checkout@v7
       # With no argument, rustup installs the toolchain rust-toolchain.toml names, with
-      # its components.
-      - name: Toolchain of rust-toolchain.toml
-        run: rustup toolchain install --no-self-update
-      # Also keeps the installed cargo-deny between runs (it caches the Cargo binaries).
+      # its components. The minimal profile leaves out what no job uses (the local
+      # documentation); the components the file lists are installed all the same.
+      - &toolchain
+        name: Toolchain of rust-toolchain.toml
+        run: rustup toolchain install --no-self-update --profile minimal
+      # Keeps the build of the crate-graph tool between runs.
       - uses: Swatinem/rust-cache@v2
       - name: Install cargo-deny
         run: cargo install cargo-deny --version "$CARGO_DENY_VERSION" --locked
-      # Rules 1 to 3 of the project; its last part checks licences and sources with
-      # cargo-deny, installed above.
+      # Rules 1 to 3 of the project; also runs `cargo deny check licenses sources`.
       - name: Conformity check
         run: tools/check-conformite.sh
       # The rest of deny.toml: wildcards, duplicate versions, and the advisory database.
@@ -83,8 +84,7 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
-      - name: Toolchain of rust-toolchain.toml
-        run: rustup toolchain install --no-self-update
+      - *toolchain
       - name: Format
         run: cargo fmt --all --check
 
@@ -96,25 +96,39 @@ jobs:
       matrix:
         # macOS: the reference platform (Metal). Linux and Windows: the Vulkan and
         # Direct3D 12 paths are compiled, not measured (DEC-047).
-        os: [macos-latest, ubuntu-latest, windows-latest]
+        os: &systems [macos-latest, ubuntu-latest, windows-latest]
     steps:
       - uses: actions/checkout@v7
-      - name: Toolchain of rust-toolchain.toml
-        run: rustup toolchain install --no-self-update
+      - *toolchain
       - uses: Swatinem/rust-cache@v2
       - name: Clippy
         run: cargo clippy --workspace --all-targets
-      # The instrumented build: the `instrumentation` feature of t3dd_profiling, relayed
-      # by the example, compiles the profiler client (C++, built by its crate) and the
-      # code that feeds it. Without these steps it is never compiled nor tested here.
-      - name: Clippy, instrumented
-        run: cargo clippy --workspace --all-targets --features p0-profilage/instrumentation
+      # With every feature on: today, the `instrumentation` feature of t3dd_profiling,
+      # relayed by the example, which compiles the profiler client (C++, built by its
+      # crate) and the code that feeds it. A feature off by default is otherwise never
+      # compiled nor tested here; deny.toml reads the graph the same way.
+      - name: Clippy, all features
+        run: cargo clippy --workspace --all-targets --all-features
       - name: Build
         run: cargo build --workspace --all-targets
       - name: Tests
         run: cargo test --workspace
-      - name: Tests, instrumented
-        run: cargo test --workspace --features p0-profilage/instrumentation
+      - name: Tests, all features
+        run: cargo test --workspace --all-features
+
+  release:
+    name: Release profile (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: *systems
+    steps:
+      - uses: actions/checkout@v7
+      - *toolchain
+      # Its own job, in parallel with the dev build: the release profile shares no
+      # artifact with it, and its own cache keeps it out of theirs.
+      - uses: Swatinem/rust-cache@v2
       # Proves that the release profile Cargo.toml imposes compiles. Its duration is not
       # a measure.
       - name: Build, release profile
@@ -126,21 +140,18 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [macos-latest, ubuntu-latest, windows-latest]
-    env:
-      # One trial per measure: enough to prove the tool works, nothing to measure with.
-      BUILD_TIME_TRIALS: 1
+        os: *systems
     steps:
       - uses: actions/checkout@v7
-      - name: Toolchain of rust-toolchain.toml
-        run: rustup toolchain install --no-self-update
+      - *toolchain
       # No build cache in this job: each measure builds a copy of the workspace in its
       # own directory, so there is nothing to reuse.
       #
       # THESE ARE NOT MEASURES. The CI publishes no performance figure: a shared runner,
-      # one trial, no warm-up, no isolation. The JSON files are kept as artifacts of the
-      # run to show that the tool goes from end to end and writes its result; the figures
-      # of criterion C-1 come from the reference machine (bench/README.md).
+      # one trial (enough to prove the tool works, nothing to measure with), no warm-up,
+      # no isolation. The JSON files are kept as artifacts of the run to show that the
+      # tool goes from end to end and writes its result; the figures of criterion C-1
+      # come from the reference machine (bench/README.md).
       #
       # The measures work and write outside the checkout: their files neither mark the
       # tree as changed for the next measure, nor lengthen the paths of the copy.
@@ -148,7 +159,7 @@ jobs:
         run: |
           for measure in cold incremental no-change; do
             cargo xtask build-time "$measure" \
-              --trials "$BUILD_TIME_TRIALS" \
+              --trials 1 \
               --build-dir "$RUNNER_TEMP/build-time" \
               --output "$RUNNER_TEMP/build-time-results/$measure.json"
           done

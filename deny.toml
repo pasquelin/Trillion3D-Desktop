@@ -1,5 +1,5 @@
 # cargo-deny: licences, sources, bans and advisories of the dependencies.
-# Checked with cargo-deny 0.21.0, the version the CI installs.
+# Checked with the cargo-deny version pinned in .github/workflows/ci.yml.
 # Brief: no GPL or LGPL dependency (docs/regles/04-stack-imposee.md).
 #
 # The licences work as an allow list: a licence missing from `allow` fails the check.
