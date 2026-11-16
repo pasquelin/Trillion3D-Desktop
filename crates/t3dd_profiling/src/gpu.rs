@@ -21,6 +21,12 @@
 //! nothing in the executable, which `tests/zero_cost.rs` proves. Gathering the slots in a
 //! collection first and iterating over it does leave code behind: the compiler does not
 //! always remove a loop over a collection it could know to be empty.
+//!
+//! With instrumentation, a GPU zone is not free of locks: every event goes through a lock
+//! inside the Tracy client, four times per zone, for its beginning, its end and their two
+//! timestamps. And each timeline holds 128 KiB that the client library allocates for a
+//! bookkeeping of its own, which this crate does not use. The safe interface of the client
+//! library offers no way around either.
 
 use std::error::Error;
 use std::fmt;

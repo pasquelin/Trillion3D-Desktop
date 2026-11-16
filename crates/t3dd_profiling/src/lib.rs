@@ -13,10 +13,11 @@
 //!   the whole interface builds to the same executable, byte for byte, as the same program
 //!   with the calls removed.
 //! - **On**: events go to the Tracy client compiled into the executable. The client starts
-//!   by itself: with the process or, on Apple systems, at the first call that reaches it.
-//!   What it records is kept in memory until a profiler connects and reads it. An
-//!   instrumented build is a profiling build: left running with no profiler, its capture
-//!   keeps growing.
+//!   by itself: with the process or, on Apple systems, at the first call that reaches it,
+//!   which then pays for its threads and its socket. Make that call at start-up, outside
+//!   the frame loop: [`name_current_thread`] on the main thread does it. What the client
+//!   records is kept in memory until a profiler connects and reads it. An instrumented
+//!   build is a profiling build: left running with no profiler, its capture keeps growing.
 //!
 //! A binary forwards the setting with a feature of its own, and instrumented builds use
 //! the `profiling` Cargo profile, which keeps the symbols the profiler needs.
@@ -25,9 +26,14 @@
 //!
 //! An instrumented executable embeds the client of Tracy [`TRACY_RELEASE`] and speaks
 //! version [`TRACY_PROTOCOL_VERSION`] of its network protocol: a profiler that speaks
-//! another version is turned away. The client listens on the loopback interface only, on
-//! port 8086 unless the environment variable `TRACY_PORT` says otherwise, and does not
-//! announce itself: in the profiler, connect to `127.0.0.1` by hand.
+//! another version is turned away.
+//!
+//! The client listens on the loopback interface only, at [`TRACY_ADDRESS`], and does not
+//! announce itself: the profiler is connected by hand. Its port is not fixed. The client
+//! takes the first free one of the [`TRACY_PORT_ATTEMPTS`] ports that start at
+//! [`TRACY_FIRST_PORT`]: a second instrumented program running at the same time listens
+//! one port higher, and nothing says so. To give a program a port of its own, set the
+//! environment variable named by [`TRACY_PORT_VARIABLE`].
 //!
 //! A capture holds what the profiler received while the program ran. On macOS nothing
 //! holds a program back once it is done, not even the `TRACY_NO_EXIT` variable of Tracy:
@@ -98,14 +104,36 @@ pub const TRACY_RELEASE: &str = "0.14.1";
 /// client itself.
 pub const TRACY_PROTOCOL_VERSION: u32 = 82;
 
+/// Address the client of an instrumented executable listens on: the loopback interface.
+///
+/// Fixed by the `only-localhost` option this crate builds the client library with, not a
+/// setting: the capture protocol has no authentication.
+pub const TRACY_ADDRESS: &str = "127.0.0.1";
+
+/// First port the client of an instrumented executable tries to listen on.
+///
+/// Fixed by the client library, not a setting of this crate. The port of one program is
+/// set from outside, with the environment variable named by [`TRACY_PORT_VARIABLE`].
+pub const TRACY_FIRST_PORT: u16 = 8086;
+
+/// Number of ports the client tries, counting up from [`TRACY_FIRST_PORT`], before it
+/// gives up listening. Fixed by the client library, not a setting.
+pub const TRACY_PORT_ATTEMPTS: u16 = 20;
+
+/// Name of the environment variable that gives the client one port to listen on, instead
+/// of the first free one from [`TRACY_FIRST_PORT`]. Fixed by the client library.
+pub const TRACY_PORT_VARIABLE: &str = "TRACY_PORT";
+
 /// Declares an instrumented place in the code and returns its [`ZoneSite`].
 ///
 /// The site records the given name with the file, the line and the function of the macro
 /// call. It is built once and reused on every pass. [`cpu_zone!`] declares its own site;
 /// call this macro directly for GPU zones ([`GpuTimeline::begin_zone`]).
 ///
-/// The name is a string literal: zone names are static, so that opening a zone neither
-/// allocates nor copies text.
+/// The name is a string literal: zone names are static. Once a site has been passed
+/// through a first time, opening a zone there neither allocates nor copies text. The first
+/// pass builds the site, which allocates once; and the first call that reaches the client
+/// may start it whole, as the crate documentation says: make that call at start-up.
 ///
 /// ```
 /// let site: t3dd_profiling::ZoneSite = t3dd_profiling::zone_site!("shadow pass");

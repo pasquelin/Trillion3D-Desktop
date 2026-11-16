@@ -24,7 +24,7 @@ pub struct ZoneSite {
 /// order of their opening, which scopes guarantee. A zone closes on the thread that opened
 /// it: the guard cannot be sent to another thread, in either build.
 ///
-/// ```compile_fail
+/// ```compile_fail,E0277
 /// fn requires_send<T: Send>(_: T) {}
 /// requires_send(t3dd_profiling::cpu_zone!("stays on its thread"));
 /// ```
@@ -57,9 +57,13 @@ pub fn mark_frame() {
 
 /// Names the calling thread in the capture.
 ///
-/// Call it once, from the thread itself, when the thread starts. The name stops at its
-/// first NUL character, if it has one. Without instrumentation this does nothing: it is
-/// not a way to name a thread for the operating system.
+/// Call it once, from the thread itself, when the thread starts: never per task nor per
+/// frame, because the profiler client keeps every name it is given until the process
+/// ends. The name stops at its first NUL character, if it has one.
+///
+/// This is not the way to name a thread for the operating system. Without instrumentation
+/// it does nothing; with it, the client also renames the thread of the system on Linux and
+/// on Windows, and not on macOS.
 #[inline(always)]
 pub fn name_current_thread(name: &str) {
     sink::name_current_thread(name);

@@ -40,8 +40,9 @@ pub fn mark_frame() {
 }
 
 pub fn name_current_thread(name: &str) {
-    // The client reads the name as a C string: it would stop at a NUL, and refuses a name
-    // that contains one.
+    // The client copies the name and keeps the copy until the process ends: one call per
+    // thread, not one per task. It reads the name as a C string: it would stop at a NUL,
+    // and refuses a name that contains one.
     let visible = name
         .split_once('\0')
         .map_or(name, |(before_nul, _)| before_nul);
