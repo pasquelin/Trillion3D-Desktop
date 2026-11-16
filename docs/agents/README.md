@@ -127,6 +127,8 @@ conformité les relit.
 - Écrire une valeur en dur : toute valeur de comportement est un réglage.
 - Écrire `unsafe` hors d'une crate-frontière autorisée, contourner le compilateur, ou
   écrire dans `tools/frontieres-autorisees.txt`.
+- Écrire ou demander un `unsafe` sans avoir cherché sur le web une solution qui s'en
+  passe, ou sans justification écrite (DEC-083).
 - Modifier Trillion3D, laisser une limite du web brider le moteur natif, ou reprendre un
   nom de Trillion3D parce qu'il existe là-bas : le moteur a ses noms (DEC-060).
 - Ajouter une dépendance sans l'avoir inscrite dans un design, ou une dépendance dont la

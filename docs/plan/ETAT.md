@@ -4,7 +4,9 @@
 > la fois. Dernière mise à jour : 2026-11-16 (lancement de P0, lot 1 en cours ; relecture
 > complète de chaque livraison, DEC-078 ; agent conducteur autonome, DEC-079 ;
 > performances prioritaires dans la relecture, DEC-080 ; interface de l'éditeur reprise de
-> l'éditeur web, DEC-081).
+> l'éditeur web, DEC-081 ; lot suivant lancé pendant la relecture du précédent, DEC-082 ;
+> `unsafe` seulement si l'on ne peut pas faire autrement, après recherche sur le web,
+> DEC-083).
 
 ## Où on en est
 
@@ -236,6 +238,10 @@ les lots jusqu'à STOP-P0 (DEC-079).
   le push vers un remote ; les portes STOP — valider un design, accorder un rapport de
   chantier — restent au mainteneur.
 - Pousser `main` quand il le veut : la CI ne tourne qu'après un push.
+- Confirmer ou corriger deux lectures de DEC-083 (`unsafe` seulement si l'on ne peut pas
+  faire autrement) : la liste `tools/frontieres-autorisees.txt` reste écrite par le seul
+  mainteneur, l'agent lui apporte le dossier (recherche sur le web, justification) ;
+  gagner en vitesse ne suffit toujours pas à justifier un `unsafe`.
 - Confirmer ou corriger une lecture de DEC-081 : à l'écran, les libellés suivent ceux de
   l'éditeur web ; un libellé que l'éditeur web tiendrait encore d'Unreal le jour du design
   est signalé à la porte du design, pas renommé d'office.
@@ -288,3 +294,4 @@ les lots jusqu'à STOP-P0 (DEC-079).
 | 2026-11-16 | Décisions du mainteneur pendant le lot 1 : l'agent qui conduit le chantier est autonome — il committe sur `main`, fusionne les lots relus et enchaîne, sans rendre la main pour le demander (DEC-079, qui amende DEC-062) ; dans la relecture complète, les performances sont prioritaires, un défaut de performance se corrige (DEC-080). Règles, consignes et commandes alignées, puis committées sur `main` avec celles de DEC-078. Rien n'est poussé. |
 | 2026-11-16 | Décision du mainteneur, devant une maquette de l'éditeur : l'interface est celle de l'éditeur web de Trillion3D, on ne réinvente pas une interface qui existe (DEC-081). Sous macOS les menus vont dans la barre du système ; sous Windows et Linux ils restent dans la fenêtre. Briefs P3b et P8 alignés. Maquette de travail hors dépôt : l'éditeur web, capturé le jour même, dans une fenêtre de chacun des trois systèmes. |
 | 2026-11-16 | Lot 1 livré sur sa branche (7 commits). Relecture complète, premier tour : nettoyage par deux relecteurs, puis recherche de bugs ; treize corrections renvoyées à l'implémenteur, huit cas rares notés. Décision du mainteneur : le lot suivant démarre pendant la relecture du précédent quand il n'en dépend pas (DEC-082) ; le lot 2 est lancé. |
+| 2026-11-16 | Décision du mainteneur : `unsafe` peut être utilisé à la seule condition qu'on ne puisse pas faire autrement, justifié, et toujours après avoir vérifié sur le web si une solution existe sans lui (DEC-083). Inscrite dans `07-conventions-rust.md` (« Avant tout `unsafe` »), le gabarit de design, `AGENTS.md`, `CLAUDE.md` et les briefs des agents. |

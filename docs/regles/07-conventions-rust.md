@@ -73,6 +73,10 @@ Décision du mainteneur (DEC-042) : **aucun `unsafe`, rien qui contourne le comp
 Quand le compilateur refuse un code, on revoit la structure du code. On ne fait pas
 taire le compilateur.
 
+`unsafe` n'est admis qu'à une condition (DEC-083) : **on ne peut pas faire autrement, et
+c'est justifié par écrit.** Avant d'en écrire ou d'en demander un, on cherche toujours sur
+le web si une solution existe sans lui. Le détail est plus bas, « Avant tout `unsafe` ».
+
 | Interdit | À la place |
 |----------|------------|
 | `unsafe` : bloc, fonction, trait ou implémentation | du Rust sûr ; une bibliothèque éprouvée qui offre une interface sûre |
@@ -92,7 +96,7 @@ bibliothèque tierce n'est pas le nôtre : on la choisit éprouvée, et le desig
 
 Rust impose le mot `unsafe` pour tout appel à du code qui n'est pas du Rust : l'API
 graphique du système, une bibliothèque C ou C++, le chargement d'une bibliothèque à
-chaud. C'est la seule exception, et elle est encadrée.
+chaud. C'est là que vit tout `unsafe` admis, et c'est encadré.
 
 | Règle |
 |-------|
@@ -100,10 +104,30 @@ chaud. C'est la seule exception, et elle est encadrée.
 | Une crate-frontière ne fait qu'une chose : envelopper une bibliothèque non Rust ou un appel au système, et offrir une interface sûre. Aucune logique du moteur n'y vit. |
 | Un seul autre cas est admis (DEC-076) : un point que Rust lui-même marque `unsafe` sans appel à du code étranger, comme l'allocateur de test qui compte les allocations. Le design cherche d'abord une bibliothèque éprouvée qui le fait ; s'il n'en trouve pas de convenable, il demande une crate-frontière dédiée à ce seul point. |
 | Elle est inscrite dans `tools/frontieres-autorisees.txt`. **Seul le mainteneur écrit dans ce fichier.** Le contrôle automatique refuse `unsafe` dans toute autre crate. |
-| Le design la demande, section « Frontières non Rust » : quelle bibliothèque, pourquoi aucune interface sûre existante ne convient, quels appels. |
+| Le design la demande, section « Frontières non Rust » : quelle bibliothèque, la recherche faite sur le web (DEC-083), pourquoi aucune interface sûre existante ne convient, quels appels. |
 | Chaque bloc `unsafe` porte un commentaire `// SAFETY:` qui énonce l'invariant, et ne contient qu'une opération. |
 | La crate a ses tests sous Miri ou sous sanitizers quand l'outil le permet. |
 | Son manifeste n'hérite pas de l'interdiction du workspace : il porte sa propre table de lints, identique à celle du workspace, sauf pour `unsafe_code`. |
+
+### Avant tout `unsafe`
+
+Décision du mainteneur (DEC-083) : `unsafe` peut être utilisé à la seule condition qu'on
+ne puisse pas faire autrement, et qu'on le justifie. On vérifie toujours sur le web si une
+solution est possible sans lui. Trois écrits précèdent donc tout `unsafe` :
+
+| # | Écrit | Contenu |
+|---|-------|---------|
+| 1 | La recherche sur le web | Ce qui a été cherché : une bibliothèque qui offre déjà une interface sûre, une version plus récente de la dépendance, le problème connu et son contournement, une autre approche. Les sources lues, avec leur adresse, et la date. |
+| 2 | Pourquoi rien ne convient | Pour chaque piste trouvée, ce qui l'écarte : ce qu'elle ne fait pas, ce qu'elle coûte, sa licence, son état. « Rien trouvé » se dit aussi, avec ce qui a été cherché. |
+| 3 | Ce que l'`unsafe` enveloppe | Les appels ou le point exact, et l'invariant qui les rend sûrs. |
+
+Ils s'écrivent dans le design, section « Frontières non Rust ». En P0, qui n'a pas de
+design à valider, ils s'écrivent dans `docs/design/workspace.md`. Sans eux, pas
+d'`unsafe` : la relecture de conformité le relève comme un écart.
+
+Une solution sans `unsafe` qui existe mais fait moins bien se dit aussi : ce qu'elle
+fait, ce qu'elle ne garantit pas, et ce que l'`unsafe` apporterait de plus. C'est le
+mainteneur qui tranche, en inscrivant ou non la crate-frontière.
 
 ### Erreurs
 

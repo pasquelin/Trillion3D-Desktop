@@ -158,6 +158,8 @@ Détail : `docs/regles/07-conventions-rust.md`.
 - Rien en dur : toute valeur de comportement est un réglage déclaré, avec un défaut.
 - Du Rust propre : aucun `unsafe`, rien qui contourne le compilateur. Seule exception :
   les crates-frontière inscrites par le mainteneur dans `tools/frontieres-autorisees.txt`.
+  `unsafe` n'y est admis que si l'on ne peut pas faire autrement, justifié par écrit,
+  après une recherche sur le web d'une solution qui s'en passe (DEC-083).
 - Code, identifiants et commentaires en anglais. Documentation de développement en
   français, provisoire ; documentation d'utilisation en anglais, dans `docs/manual/`.
 
@@ -176,6 +178,8 @@ vient d'un banc de `bench/`, avec la machine, la commande et le commit.
   Trillion3D un code, une architecture ou une valeur qu'il tient d'Unreal.
 - Écrire une valeur en dur.
 - Écrire `unsafe` hors d'une crate-frontière autorisée, ou faire taire le compilateur.
+- Écrire ou demander un `unsafe` sans avoir cherché sur le web une solution qui s'en
+  passe, ou sans justification écrite (DEC-083).
 - Écrire dans `tools/frontieres-autorisees.txt`.
 - Modifier Trillion3D depuis ce dépôt.
 - Publier un chiffre non reproductible, ou présenter comme mesuré ce qui ne l'est pas.

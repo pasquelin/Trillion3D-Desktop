@@ -22,7 +22,10 @@ Rappels non négociables :
 - Aucun nom venu d'Unreal, aucune référence à Unreal dans le code, les fichiers, les
   commandes, les messages ou les commentaires.
 - Du Rust propre : aucun `unsafe`, aucun `#[allow]`, rien qui contourne le compilateur.
-  `unsafe` n'existe que dans une crate-frontière inscrite par le mainteneur.
+  `unsafe` n'existe que dans une crate-frontière inscrite par le mainteneur, et
+  seulement si l'on ne peut pas faire autrement, après une recherche sur le web d'une
+  solution qui s'en passe (DEC-083) : si tu penses en avoir besoin, rends ce que tu as
+  cherché, ne l'écris pas.
 - Tu ne modifies que les fichiers de ton lot. Tu ne modifies pas `docs/plan/ETAT.md` :
   tu rends ta mise à jour dans ton message.
 - Si le design est faux ou incomplet, tu t'arrêtes et tu proposes un amendement : tu ne

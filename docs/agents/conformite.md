@@ -80,7 +80,7 @@ déguisée, ni un design creux. C'est pour cela que tu relis.
 | Les conventions sont-elles tenues ? | référence comptée dans les données de jeu, mutex sur le chemin d'une frame, allocation ou attente bloquante dans un système chaud, générique dans une API publique entre crates |
 | Les tests exigés existent-ils ? | un système chaud n'a pas de test d'allocation |
 | Chaque action est-elle une commande ? | une action n'est appelable que par l'interface ou par du code |
-| L'`unsafe` est-il justifié ? | un bloc n'a pas de commentaire `// SAFETY:` ; la crate n'était pas prévue pour |
+| L'`unsafe` est-il justifié ? | un bloc n'a pas de commentaire `// SAFETY:` ; la crate n'était pas prévue pour ; la demande n'a pas sa recherche sur le web d'une solution sans `unsafe`, ses sources, ou la raison qui écarte chaque piste (DEC-083) |
 | Le code sent-il la traduction ? | structure, noms ou commentaires évoquent du C++ transposé : hiérarchies profondes, préfixes d'une lettre, accesseurs systématiques, pointeurs partout |
 | Le code nomme-t-il Unreal ? | un identifiant, un nom de fichier, un message ou un commentaire porte un nom d'Unreal ou y renvoie |
 | Une valeur est-elle en dur ? | un nombre littéral nu fixe un seuil, une taille, un budget, une limite ou un délai, sans être un réglage déclaré ni une constante nommée et justifiée |

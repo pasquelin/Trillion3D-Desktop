@@ -97,7 +97,9 @@ uns sur le code en cours des autres.
   (`docs/regles/07-conventions-rust.md`, « Code propre »). Si le compilateur refuse ton
   code, revois sa structure. `unsafe` n'existe que dans une crate-frontière que le
   mainteneur a inscrite dans `tools/frontieres-autorisees.txt` ; tu n'écris jamais dans
-  ce fichier.
+  ce fichier. Il n'est admis que si l'on ne peut pas faire autrement, justifié par
+  écrit, après une recherche sur le web d'une solution qui s'en passe (DEC-083) : si tu
+  penses en avoir besoin, tu ne l'écris pas, tu rends ce que tu as cherché et trouvé.
 - Code, identifiants et commentaires en anglais.
 
 ## Si le design est faux ou incomplet

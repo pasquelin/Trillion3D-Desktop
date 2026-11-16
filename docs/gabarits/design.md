@@ -207,9 +207,13 @@ Règle : `docs/regles/07-conventions-rust.md`, « Code propre ». Aucun `unsafe`
 crate-frontière autorisée par le mainteneur. Si ce système appelle du code qui n'est pas
 du Rust, la demande se fait ici ; sinon écrire « aucune ».
 
-| Crate-frontière demandée | Bibliothèque enveloppée | Pourquoi aucune interface sûre existante ne convient | Appels enveloppés |
-|--------------------------|-------------------------|-------------------------------------------------------|-------------------|
-| | | | |
+`unsafe` n'est admis que si l'on ne peut pas faire autrement (DEC-083). Chaque demande
+porte donc la recherche faite sur le web d'une solution qui s'en passe : ce qui a été
+cherché, les sources lues avec leur adresse, la date.
+
+| Crate-frontière demandée | Bibliothèque enveloppée | Recherche sur le web d'une solution sans `unsafe` (sources, date) | Pourquoi aucune piste trouvée ne convient | Appels enveloppés |
+|--------------------------|-------------------------|---------------------------------------------------------------------|--------------------------------------------|-------------------|
+| | | | | |
 
 Les bibliothèques tierces dont ce système dépend et qui contiennent du `unsafe` sont
 citées, avec ce qui les rend dignes de confiance.

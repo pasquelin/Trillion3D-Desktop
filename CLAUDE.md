@@ -66,3 +66,7 @@ la machine, dis-le et arrête-toi : une relecture « à la main » ne le remplac
   quand la lecture ne suffit pas à comprendre (DEC-068). Jamais pendant un banc.
 - Aucun `unsafe` hors d'une crate-frontière autorisée ; tu n'écris jamais dans
   `tools/frontieres-autorisees.txt`.
+- `unsafe` n'est admis que si l'on ne peut pas faire autrement, et justifié (DEC-083).
+  Avant d'en écrire, d'en demander ou d'en proposer un, tu cherches sur le web une
+  solution qui s'en passe, et tu écris ce que tu as cherché, tes sources et pourquoi
+  rien ne convient.
