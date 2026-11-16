@@ -2,12 +2,12 @@
 
 | | |
 |---|---|
-| **Chantier** | P6b |
+| **Chantier** | P3b |
 | **Statut** | BROUILLON |
 | **Version UE lue** | 5.8 |
 | **Date** | 2026-11-16 |
 | **Modules UE parcourus** | Slate, SlateCore, SlateRHIRenderer, UMG, Engine (couche de jeu du viewport, HUD classique, viewport de jeu), Launch (ordre de la boucle) ; AdvancedWidgets non lu |
-| **Design associé** | `docs/design/interface-en-jeu.md` |
+| **Design associé** | `docs/design/interface-de-jeu.md` |
 
 ## 1. Périmètre
 
@@ -23,7 +23,7 @@ Cette spec décrit l'interface utilisateur affichée par un jeu (menus, HUD, pan
 - les threads, la mise à l'échelle selon la résolution, les zones sûres, la localisation ;
 - le coût d'un écran immobile.
 
-Hors périmètre, couvert ailleurs : l'éditeur (`editeur`), le trajet de l'entrée avant Slate et la présentation (`presentation-et-latence`), le script et le code de jeu (`script-et-code-de-jeu`), la RHI et le graphe de rendu (`rhi`, `render-graph`). L'animation de squelettes et l'audio, rattachés au même chantier P6b dans le plan, ne sont pas traités ici : cette spec ne couvre que l'interface en jeu. Les consoles, mobiles, XR, Direct3D 11 et OpenGL sont ignorés. Les widgets avancés (module AdvancedWidgets) n'ont pas été lus.
+Hors périmètre, couvert ailleurs : l'éditeur (`editeur`), le trajet de l'entrée avant Slate et la présentation (`presentation-et-latence`), le script et le code de jeu (`script-et-code-de-jeu`), la RHI et le graphe de rendu (`rhi`, `render-graph`). L'animation de squelettes et l'audio ne sont pas traités ici : cette spec ne couvre que l'interface en jeu. Les consoles, mobiles, XR, Direct3D 11 et OpenGL sont ignorés. Les widgets avancés (module AdvancedWidgets) n'ont pas été lus.
 
 Demande du mainteneur : l'interface doit être ce qu'il y a de plus performant et de moins gourmand sur un ordinateur. Cette spec chiffre donc, autant que la lecture le permet, ce que coûte l'interface par frame et par élément, et ce qui est refait quand rien ne change.
 
@@ -59,10 +59,10 @@ Dépendances du reste du moteur : la boucle de frame (qui appelle l'interface à
 | Boîte d'invalidation (Invalidation Box) | racine d'invalidation locale pour un sous-arbre | ne fonctionne que si l'invalidation globale est désactivée |
 | Boîte de rétention (Retainer Box) | rend un sous-arbre dans une texture et réaffiche la texture | cadence réglable par phase |
 | Widget volatil | widget redessiné à chaque frame, jamais mis en cache | résulte d'une liaison de type délégué ou d'un forçage |
-| Attribut lié (Slate Attribute / binding) | valeur d'un widget lue par un délégué à chaque frame au lieu d'être poussée | invalide le widget quand la valeur change |
+| Attribut lié | valeur d'un widget lue par un délégué à chaque frame au lieu d'être poussée | invalide le widget quand la valeur change |
 | Lot (batch) | ensemble d'éléments dessinables en un seul appel de dessin | même couche, ressource, shader, découpe, effets |
 | Atlas | grande texture regroupant plusieurs petites images ou glyphes | atlas de brosses, atlas de polices |
-| Grille de hit-test (Hittest Grid) | grille de cellules qui associe positions et widgets pour l'entrée | remplie pendant la peinture |
+| Grille de hit-test | grille de cellules qui associe positions et widgets pour l'entrée | remplie pendant la peinture |
 | Widget Component | composant de scène affichant un widget dans le monde via une texture | |
 | HUD classique | dessin immédiat à chaque frame sur un canevas | ancien mécanisme, coexiste |
 
@@ -73,7 +73,7 @@ Dépendances du reste du moteur : la boucle de frame (qui appelle l'interface à
 Constat préalable lu : dans la version lue, l'invalidation globale est désactivée par défaut et aucun réglage de configuration du moteur ne l'active ; un projet peut l'activer [à vérifier : modèles de projet non lus]. Le chemin décrit ci-dessous est donc celui d'un jeu non réglé.
 
 1. La boucle moteur exécute d'abord le monde (tick de jeu). Puis elle traite les opérations d'interface mises en file pendant ce tick (changements de focus demandés par le jeu), puis fait avancer la partie plateforme et entrées de Slate : curseur, infobulles, déplacement de curseur synthétique, gestes. Puis elle fait avancer le temps et les widgets (thread de jeu, sous un verrou global du tick de Slate).
-2. Avant la peinture, un abonné de pré-tick fait avancer les animations d'interface des widgets utilisateurs (voir § 6). Slate ne s'endort jamais en jeu : le sommeil est désactivé par défaut en jeu et le viewport est toujours actif.
+2. Avant la peinture, un abonné de pré-tick fait avancer les animations d'interface des widgets utilisateurs (leur place dans l'ordre de la frame est décrite en § 6 ; le détail de l'évaluation d'une animation n'a pas été lu au-delà de son coût en § 10 [à vérifier]). Slate ne s'endort jamais en jeu : le sommeil est désactivé par défaut en jeu et le viewport est toujours actif.
 3. Prepass de chaque fenêtre visible : sans invalidation globale, la fenêtre refait le prepass de tout son arbre à chaque frame. Chaque widget lit ses attributs liés, puis calcule sa taille souhaitée, de façon récursive. Les widgets masqués par « réduit » sont sautés mais marqués pour être remesurés à leur retour.
 4. Un tampon de dessin est pris parmi trois ; si tous sont encore utilisés par le rendu, le thread de jeu vide la file de rendu et attend.
 5. Peinture de chaque fenêtre, sous un verrou qui protège les ressources de rendu pendant toute la peinture : pour chaque widget visible, calcul des règles de découpe, exécution du tick et des timers actifs s'il y en a, écriture d'un état persistant (deux géométries, style, découpe, référence au parent), inscription dans la grille de hit-test, puis appel de la peinture du widget. Les panneaux arrangent leurs enfants dans cet appel, puis peignent chaque enfant non coupé. Chaque widget feuille ajoute ses éléments à des tableaux par type.
@@ -105,7 +105,7 @@ Ce flux ne dépend pas de ce qui a changé : une frame sans aucun changement ex�
 
 ### Flux D. Interface dans le monde
 
-Voir § 9 pour le détail. En bref : un composant de scène a une fenêtre virtuelle Slate ; à chaque tick (par défaut, toujours) et si son composant a été rendu récemment, il peint la fenêtre virtuelle complètement dans une liste de dessin propre et met en file un rendu dans une texture ; la texture est lue par le matériau du maillage.
+Seul un cas limite est détaillé (§ 9, CL-16 : extinction du composant quand le widget devient invisible) ; le dessin dans la fenêtre virtuelle et le routage des entrées vers elle n'ont pas été lus au-delà de ce résumé [à vérifier]. En bref : un composant de scène a une fenêtre virtuelle Slate ; à chaque tick (par défaut, toujours) et si son composant a été rendu récemment, il peint la fenêtre virtuelle complètement dans une liste de dessin propre et met en file un rendu dans une texture ; la texture est lue par le matériau du maillage.
 
 ## 5. Entrées, sorties, interfaces
 
@@ -122,7 +122,7 @@ Voir § 9 pour le détail. En bref : un composant de scène a une fenêtre virtu
 | sortie | consommation (« traité ») de l'entrée | système d'entrées, contrôleur du joueur | par événement | décide si le jeu reçoit l'entrée |
 | sortie | forme du curseur, infobulle | plateforme | chaque frame | |
 
-Contrat attendu du moteur Rust : arbre d'interface décrit en données et en Rust ; mesure, arrangement et dessin ; entrées pointeur, clavier, manette avec focus et navigation ; liaison explicite avec l'état du jeu ; rendu sur la cible finale ; zone sûre, DPI, localisation ; interface dans le monde ; observation de l'arbre et des coûts.
+Constat sur ce que les autres systèmes attendent de l'interface dans Unreal : le chargement lui fournit des arbres de widgets décrits comme assets ; le jeu y ajoute des écrans, y écrit des valeurs et reçoit des événements par délégués ; le système d'entrées lui confie les entrées pointeur, clavier et manette, avec focus et navigation, et lui demande si elles ont été consommées ; le fenêtrage et les réglages lui donnent taille, échelle DPI, zone sûre et culture ; le rendu reçoit d'elle les éléments à dessiner par-dessus la scène, et les matériaux une texture quand l'interface vit dans le monde. En sens inverse, l'interface ne rend visibles ni son arbre ni ses coûts à un outil externe autrement que par des outils d'éditeur et des compteurs de développement `[à vérifier]`.
 
 ## 6. Modèle d'exécution
 
@@ -239,8 +239,8 @@ Ordres de grandeur lus comme valeurs : cellules du hit-test 128 × 128 ; trois t
 
 ## 12. Comportements discutables à ne pas reproduire
 
-- **Interface partagée avec les outils.** Slate est le cadre de l'éditeur et du jeu ; il porte des fonctions (fenêtres natives, menus contextuels, notifications, glisser-déposer inter-fenêtres) dont un jeu n'a pas besoin, et qui obligent à des verrous et des chemins lents.
-- **Mise à jour paresseuse par sondage.** Les liaisons par délégué évaluées à chaque frame viennent d'un modèle « sondage plutôt que notification » inadapté à l'interface de jeu ; la documentation de l'en-tête l'admet elle-même.
+- **Coûts imposés au jeu par des fonctions d'outil.** Slate est le cadre de l'éditeur et du jeu ; il porte des fonctions (fenêtres natives, menus contextuels, notifications, glisser-déposer inter-fenêtres) dont un jeu n'a pas besoin, et le jeu en paie des verrous larges et des chemins lents. Ce qui n'est pas à reproduire, ce sont ces coûts, pas le partage : le mainteneur a décidé un seul système d'interface pour les jeux et l'éditeur (DEC-040). Voir EX-16 et Q-13.
+- **Mise à jour paresseuse par sondage.** Les liaisons par délégué évaluées à chaque frame viennent d'un modèle « sondage plutôt que notification » inadapté à l'interface de jeu ; constat de lecture : chaque liaison est rappelée à chaque frame (CL-5).
 - **Deux arbres pour un écran.** La séparation objets du moteur / widgets Slate existe pour le ramasse-miettes et l'éditeur visuel.
 - **Arrangement dans la peinture.** L'absence de passe de mise en page séparée empêche de réutiliser les positions pour autre chose (hit-test, navigation) sans repeindre.
 - **Ordre fait par numéros de couche.** Le tri par couche impose des fusions locales seulement.
@@ -282,6 +282,7 @@ Ordres de grandeur lus comme valeurs : cellules du hit-test 128 × 128 ; trois t
 - EX-13 : le focus, la capture et la navigation à la manette s'expriment par données, avec un ordre de focus déterministe ; plusieurs utilisateurs locaux sont possibles.
 - EX-14 : l'arbre d'interface, son état (visible, tailles, focus), les compteurs de coût (widgets, éléments, sommets, lots, appels de dessin, temps) sont lisibles et pilotables par commande, sans fenêtre.
 - EX-15 : tout écran est testable en mode sans fenêtre (génération des éléments, entrées simulées, captures).
+- EX-16 : le socle d'interface sert aussi un éditeur sans que le jeu en paie le coût : listes de milliers de lignes, fenêtres multiples, menus, saisie de texte (composition comprise) doivent y fonctionner sans verrou large ni chemin lent sur le jeu. Cette spec décrit mal ces besoins (voir section 15) ; le design doit les faire lire d'abord.
 
 **Questions**
 
@@ -297,6 +298,7 @@ Ordres de grandeur lus comme valeurs : cellules du hit-test 128 × 128 ; trois t
 - Q-10 : l'interface dans le monde partage-t-elle le même moteur de dessin et un même format de lots, ou une variante dédiée ?
 - Q-11 : comment piloter la navigation à la manette (règles explicites, recherche spatiale, ordre déclaratif) ?
 - Q-12 : quelle part de l'interface (mesure, formage, génération) mérite d'être parallélisée, au vu de tailles d'écran réelles ?
+- Q-13 : comment un même socle sert-il l'éditeur (listes de milliers de lignes, fenêtres multiples, menus, saisie de texte) et un jeu, sans que l'un porte le coût des besoins de l'autre ?
 
 ## 15. Limites de cette spec
 
@@ -308,8 +310,19 @@ Ordres de grandeur lus comme valeurs : cellules du hit-test 128 × 128 ; trois t
 - Valeur par défaut du tick de widgets utilisateur scriptés : le défaut de la classe est « présumé actif » ; l'analyse à la compilation du script qui le désactive n'a pas été lue [à vérifier].
 - Cadence exacte des déplacements de curseur synthétiques : le mécanisme est lu (deux frames actives par cycle) ; la cadence stricte n'a pas été simulée [à vérifier].
 - Texte simple : valeur par défaut côté UMG non relevée [à vérifier].
-- Peu lus : accessibilité, widgets de saisie de texte, widgets avancés, écrans de chargement avec fil dédié, canevas HUD classique au-delà du point d'appel, mode d'entrée du contrôleur (UI seule/jeu), pilotes de rendu des matériaux d'interface.
-- Animation de squelettes et audio : non traités ici (même chantier du plan, autres sujets).
+- Non lus ou peu lus, et dont les designs de P3b auront besoin : la relecture de début de chantier doit les lire d'abord.
+  - saisie de texte et méthodes de saisie (composition, clavier virtuel) ;
+  - curseur (formes, capture) et presse-papiers ;
+  - mode d'entrée : capture de la souris, curseur masqué et verrouillé, focus clavier, molette. Une vue 3D d'éditeur les exige ; le mode d'entrée du contrôleur (interface seule, jeu, mixte) est donc à lire d'abord pour P3b, et non plus classé « non requis » ;
+  - menus et fenêtres surgissantes ;
+  - glisser-déposer ;
+  - arbres et tableaux (vues en liste, virtualisation) ;
+  - styles et thèmes ;
+  - texte bidirectionnel et mise en forme des écritures complexes ;
+  - accessibilité.
+- Peu lus, non requis par P3b : widgets avancés, écrans de chargement avec fil dédié, canevas HUD classique au-delà du point d'appel, pilotes de rendu des matériaux d'interface.
+- **Manques annoncés, non lus ou peu lus** : (1) le vocabulaire des contraintes de mise en page : règles de taille, alignement, marges, minimum et maximum, débordement, défilement, retour à la ligne, grille, superposition, découpe, ordre en profondeur ; (2) les primitives visuelles : coins arrondis, ombres, dégradés, anticrénelage, couleur et plage dynamique étendue avec la scène ; (3) les animations d'interface : évaluation, courbes, déclenchement ; (4) l'interface placée dans le monde et ses entrées (visée, pointeur, interaction). Un design qui les vise doit d'abord les faire lire.
+- Animation de squelettes et audio : non traités ici (autres sujets, autres specs).
 - Entrées avant Slate, présentation : `presentation-et-latence`. Script : `script-et-code-de-jeu`. Éditeur : `editeur`. Mémoire et conteneurs : `core-memoire-conteneurs`. Objets et ramasse-miettes : `core-modele-objet`.
 
 ## 16. Actions et états pilotables

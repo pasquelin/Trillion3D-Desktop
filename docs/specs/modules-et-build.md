@@ -7,7 +7,7 @@
 | **Version UE lue** | 5.8 |
 | **Date** | 2026-11-16 |
 | **Modules UE parcourus** | Core, CoreUObject, Engine, Renderer, RenderCore, RHI, Projects, Launch, HotReload, LiveCoding, outil de build (UBT), outil d'en-têtes (UHT, lecture de surface), Unreal Build Accelerator (UBA, lecture de surface) |
-| **Design associé** | `docs/design/modules-et-build.md` |
+| **Design associé** | `docs/design/workspace.md` |
 
 ## 1. Périmètre
 
@@ -55,7 +55,7 @@ Tout le moteur dépend de ce système : il fixe la forme des dépendances entre 
 1. Le développeur lance le build d'une cible dans une configuration (debug, development, test, shipping) et sur une plateforme.
 2. L'outil de build compile les fichiers de règles de cible et de modules (ce sont de petits programmes C#, compilés dynamiquement) puis construit le graphe des modules : dépendances publiques, privées, chargées dynamiquement, modules d'inclusion seule.
 3. Il valide les cycles : un cycle non autorisé est une erreur de build, un cycle historique figure sur une liste d'exceptions.
-4. L'outil d'en-têtes est exécuté avant toute compilation C++. Il lit les en-têtes des modules qui déclarent des types réfléchis et écrit, par module, des fichiers générés (en-têtes et sources). Il est sauté si les horodatages indiquent que rien n'a changé ; un cache d'entrée existe mais n'est actif par défaut que sur les machines de build [à vérifier : valeur par défaut hors machine de build].
+4. L'outil d'en-têtes est exécuté avant toute compilation C++. Il lit les en-têtes des modules qui déclarent des types réfléchis et écrit, par module, des fichiers générés (en-têtes et sources). Il est sauté si les horodatages indiquent que rien n'a changé ; un cache d'entrée existe ; sa valeur par défaut est « désactivé » dans le code de la configuration de build, et il n'est actif que sur une machine de build reconnue comme telle ou si le développeur le demande en ligne de commande (valeur lue là où elle prend effet : la lecture et l'écriture du cache sont autorisées si l'une de ces deux conditions est remplie, la lecture l'étant seulement si la régénération forcée n'est pas demandée).
 5. Pour chaque module, les fichiers sources sont regroupés en unités « unity » d'une taille cible (384 Ko par défaut, 480 Ko pour Core, 576 Ko pour Engine : valeurs lues, dites optimales par profilage). Les fichiers générés sont fusionnés dans ces unités.
 6. Les fichiers que le développeur est en train de modifier (l'« ensemble de travail », déduit du système de contrôle de source) sont sortis de leur unité et compilés seuls, avec de l'espace virtuel réservé pour que les autres unités ne changent pas de contenu.
 7. Les en-têtes précompilés : chaque module peut avoir le sien ; les modules du moteur utilisent par défaut des PCH partagés, fournis par quelques modules de base (Core, CoreUObject, Engine) et chaînés (un PCH partagé a un parent).
@@ -66,7 +66,7 @@ Tout le moteur dépend de ce système : il fixe la forme des dépendances entre 
 
 1. Le point d'entrée initialise la boucle moteur (voir spec boucle de frame pour la suite).
 2. Le module de socle (Core) est déjà là ; CoreUObject est chargé en premier parmi les modules « cœur », avec son initialisation propre.
-3. Les modules de projet et de plugins sont chargés par phase, dans cet ordre : au plus tôt (avant la lecture des archives), après la configuration, après l'écran de démarrage, avant l'écran de chargement précoce, avant l'écran de chargement, avant le défaut, le défaut, après le défaut, après l'initialisation du moteur. Dans chaque phase, les modules du projet passent avant ceux des plugins.
+3. Les modules de projet et de plugins sont chargés par phase, chaque module déclarant la sienne. Les phases se regroupent en trois temps : un temps très précoce (avant la lecture des archives et juste après la configuration), un temps intermédiaire autour des écrans de démarrage et de chargement (plusieurs points d'accroche successifs, de l'écran de démarrage jusqu'à l'écran de chargement), puis un temps principal (une phase par défaut encadrée d'un point avant et d'un point après) suivi d'un dernier point après l'initialisation complète du moteur. Les groupes se suivent dans cet ordre ; l'ordre exact à l'intérieur d'un groupe n'a pas été lu [à vérifier]. Dans chaque phase, les modules du projet passent avant ceux des plugins.
 4. Entre ces phases, une liste codée en dur charge des modules du moteur par nom : pré-initialisation (Engine, Renderer, RenderCore, RHI de base, outils de textures...), puis modules de démarrage (Core, réseau, messagerie, interface Slate et UMG, et, dans l'éditeur, une longue liste d'outils).
 5. Les dépendances de liaison entre bibliothèques sont résolues par le chargeur du système d'exploitation ; l'ordre de démarrage logique des modules est celui des appels de chargement.
 6. À l'arrêt, les modules sont déchargés dans l'ordre inverse de la fin de leur démarrage, de sorte qu'un module qui en charge un autre à son démarrage peut l'utiliser à son arrêt.
@@ -156,7 +156,7 @@ Distribution et cache : plusieurs exécuteurs distribués sont pris en charge, c
 | BLD-F2 | Génération de code de réflexion comme étape séparée et bloquante | L'outil d'en-têtes relit les en-têtes, écrit du code C++ généré, et doit finir avant toute compilation dépendante | Latence fixe à chaque changement d'en-tête réfléchi ; fichiers générés à compiler en plus | D5, D14 | haute |
 | BLD-F3 | Unity builds comme correctif de l'inclusion | Concaténation de fichiers pour amortir le parsing des en-têtes | Recompilation de 384 à 576 Ko pour modifier un fichier ; fragilité vis-à-vis des inclusions ; dépendance au contrôle de source pour l'ensemble de travail | D14 | moyenne |
 | BLD-F4 | Cycles de modules tolérés | Liste d'exceptions pour dépendances circulaires | Builds plus lents (la doc de l'option le dit), contournements dans le code généré | D14 | moyenne |
-| BLD-F5 | Le choix par défaut favorise le build complet distribué, pas l'itération locale | Unity activé partout ; Renderer garde unity alors que son propre commentaire dit qu'il itérerait mieux sans | Boucle d'itération locale lente sans infrastructure distribuée | D10, D14 | moyenne |
+| BLD-F5 | Le choix par défaut favorise le build complet distribué, pas l'itération locale | Unity activé partout ; Renderer garde unity alors que l'itération locale y gagnerait à s'en passer | Boucle d'itération locale lente sans infrastructure distribuée | D10, D14 | moyenne |
 | BLD-F6 | Hot reload historique fragile | Déchargement/rechargement de bibliothèques, réinstanciation de classes, anciennes bibliothèques abandonnées, rappels incohérents selon scénario | Corruption d'état possible, exclusion mutuelle avec Live Coding, redémarrages fréquents | D10 | haute |
 | BLD-F7 | Itération à chaud limitée à Windows | Live Coding est un composant propre à Windows et à x64 | Pas d'équivalent sous macOS/Metal et Linux : l'itération y passe par un build puis un redémarrage | D10 | haute |
 | BLD-F8 | Changement de disposition de données : non sûr en patch | Live Coding ne supporte les changements de types qu'avec réinstanciation (liée au modèle objet), sinon crash | L'itération sur les structures de données reste risquée | D10, D1 | moyenne |
@@ -219,9 +219,9 @@ Questions :
 ## 15. Limites de cette spec
 
 - Lu en détail : règles de module (Core, CoreUObject, Engine, Renderer, RenderCore, RHI), types de cible, unity, PCH partagés, exécuteurs, ordre de chargement au démarrage, interface de module et gestionnaire, hot reload et Live Coding (surface).
-- Non lu : internes d'UBA (virtualisation, protocole de cache), de l'outil d'en-têtes, de la résolution transitive des dépendances publiques, de l'éditeur de liens, des chaînes d'outils macOS (PCH Clang, modules C++), du gestionnaire de plugins et du format des descripteurs.
+- Non lu : internes d'UBA (virtualisation, protocole de cache), de l'outil d'en-têtes, de la résolution transitive des dépendances publiques, de l'éditeur de liens, des chaînes d'outils macOS (PCH Clang, modules C++), du gestionnaire de plugins et du format complet des descripteurs de plugin et de projet. Les champs d'un descripteur de module (nom, type d'hôte, phase de chargement, listes de plateformes autorisées et refusées) ont été lus et sont décrits en section 5 et en EX-3 ; ce qui n'a pas été lu, ce sont les autres champs des descripteurs, leur activation et leur résolution par le gestionnaire de plugins.
 - Aucune mesure de temps de build ou de démarrage ; tous les coûts sont des constats de mécanisme.
-- `[à vérifier]` : propagation exacte de l'invalidation de la génération de code lors d'un changement du socle ; valeurs par défaut du cache d'entrée hors machine de build ; comportement des PCH sous Clang/macOS ; disponibilité de commandes de console de rechargement en configuration livrée.
+- `[à vérifier]` : propagation exacte de l'invalidation de la génération de code lors d'un changement du socle ; comportement des PCH sous Clang/macOS ; disponibilité de commandes de console de rechargement en configuration livrée.
 - Dépend de : spec `core-modele-objet` (réinstanciation, génération de code), spec `core-boucle-de-frame` (point d'application des patchs).
 
 ## 16. Actions et états pilotables

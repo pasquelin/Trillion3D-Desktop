@@ -4,14 +4,17 @@ Moteur de jeu en Rust, conçu pour être plus rapide, plus fluide et à plus fai
 qu'Unreal Engine. Le source d'Unreal 5.8 est une **base d'étude** et un **point de
 comparaison**, rien d'autre : on le lit pour comprendre comment mieux faire. On ne fait
 jamais pareil, on fait toujours mieux, et rien dans le moteur ne porte un nom d'Unreal.
+Ce qu'Unreal atteint est le minimum à faire : le moteur doit rendre plus d'images par
+seconde que lui, pour une image plus belle (DEC-069).
 
 Dans tout le dépôt, « Trillion3D » seul désigne le moteur web du mainteneur et son
 éditeur ; « Trillion3D Desktop » désigne ce moteur natif.
 
 Trillion3D, le moteur web, a deux rôles : il est **la cible de l'export
-web**, et il **donne des notions** (difficultés déjà rencontrées, niveaux de rendu, style
-d'interface, vocabulaire d'actions). Il n'est ni un modèle ni un plafond : le moteur natif
-doit être bien plus puissant, et on ne bride qu'à l'export.
+web**, comme le serait une autre plateforme de sortie, et il **donne des notions**
+(difficultés déjà rencontrées, niveaux de rendu, style d'interface). Il n'est ni un modèle
+ni un plafond : le moteur natif doit être bien plus puissant, on ne bride qu'à l'export,
+et ses noms n'engagent pas le moteur — la correspondance se fait à l'export (DEC-060).
 
 Document d'autorité : `docs/00-brief.md`. Cette page en est le résumé opérationnel.
 Avant d'agir, lis aussi `docs/plan/ETAT.md` : il dit où en est le projet.
@@ -21,7 +24,7 @@ Avant d'agir, lis aussi `docs/plan/ETAT.md` : il dit où en est le projet.
 | # | Règle | Détail |
 |---|-------|--------|
 | 1 | **Lire, spécifier, concevoir — jamais traduire, jamais pareil.** Chaque système suit : lecture → spec → design → **STOP** → code → mesures → rapport. | `docs/regles/01-lire-specifier-concevoir.md` |
-| 2 | **Toujours mieux qu'Unreal, dans tous les cas.** Chaque design traite les seize défauts D1–D16, applique les techniques de pointe, et dit par quelle mesure il fait mieux. | `docs/regles/02-defauts-a-eviter.md`, `03-techniques-de-pointe.md` |
+| 2 | **Toujours mieux qu'Unreal, dans tous les cas.** Chaque design traite les seize défauts D1–D16, applique les techniques les plus récentes, et dit par quelle mesure il fait mieux. Unreal est le minimum : plus d'images par seconde, pour une image plus belle. | `docs/regles/02-defauts-a-eviter.md`, `03-techniques-de-pointe.md`, `05-criteres-chiffres.md` |
 | 3 | **Tout est pilotable.** Toute action du moteur se joue depuis un terminal, par MCP et par UTCP. | `docs/regles/09-tout-pilotable.md` |
 | 4 | **Tout est réglable.** Rien n'est en dur : toute valeur a un défaut et se modifie. | `docs/regles/10-tout-reglable.md` |
 
@@ -36,7 +39,8 @@ Un agent s'arrête à chaque porte et rend la main. Seul le mainteneur la franch
 | STOP-chantier | fin de chaque chantier | accord du mainteneur sur le rapport |
 
 **Aucun code dans une crate tant que son design n'est pas `VALIDÉ`.** Le contrôle
-automatique le refuse. Un agent n'écrit jamais `Statut : VALIDÉ`, ni dans
+automatique le refuse. Seul P0 en est dispensé : il n'a pas de design à valider
+(DEC-013). Un agent n'écrit jamais `Statut : VALIDÉ`, ni dans
 `tools/frontieres-autorisees.txt`.
 
 ## Tout en Rust
@@ -51,14 +55,19 @@ il décrit une apparence, pas une logique.
 - Du code Unreal, même une ligne ; des commentaires Unreal recopiés ou traduits.
 - Des noms de fichiers, de classes, de fonctions ou de variables Unreal.
 - Une structure de classes calquée sur Unreal.
-- Une dépendance GPL ou LGPL.
+- Une dépendance GPL, LGPL, MPL ou CDLA : seules les licences permissives de la liste
+  blanche de `deny.toml` sont admises (DEC-061).
 
 Unreal n'est cité que là où il est étudié ou comparé : les specs, les rapports, les
-fiches de bancs, les règles et le plan. Les chemins de son source vivent dans `.ue-ref/`,
-ignoré par git.
+fiches de bancs, les règles et le plan ; dans un design, seulement pour dire ce qu'il
+évite ou dépasse ; dans une étude de Trillion3D, seulement pour signaler ce qui en vient.
+Les chemins de son source vivent dans `.ue-ref/`, ignoré par git. Le lire est permis à
+tout agent ; le lancer sur la machine de référence aussi, quand la lecture ne suffit pas
+à comprendre un fonctionnement d'ensemble (DEC-068).
 
-Trillion3D se lit aussi, et ne se modifie jamais depuis ce dépôt. Ses noms sont à nous :
-ils peuvent être repris, sauf ceux qu'il tient lui-même d'Unreal.
+Trillion3D se lit aussi, et ne se modifie jamais depuis ce dépôt. Rien n'oblige à
+reprendre ses noms : le moteur a les siens (DEC-060). Ceux que Trillion3D tient d'Unreal
+n'entrent jamais.
 
 ## Nos noms, partout
 
@@ -74,7 +83,7 @@ ce que la chose fait. Les termes génériques du métier restent permis.
 | Le brief d'origine | `docs/00-brief.md` |
 | Où en est le projet | `docs/plan/ETAT.md` |
 | Le plan et la ligne de conduite | `docs/plan/plan-action.md` |
-| Le brief d'un chantier | `docs/plan/P#-….md` (P0 à P10, plus P6b et P8b) |
+| Le brief d'un chantier | `docs/plan/P#-….md` (P0 à P10, plus P3b, P3c, P6b et P8b) |
 | Les décisions et les questions ouvertes | `docs/plan/decisions.md` |
 | Les risques | `docs/plan/risques.md` |
 | Les règles | `docs/regles/` |
@@ -121,6 +130,8 @@ Détail : `docs/regles/07-conventions-rust.md`.
 
 - Petites crates en couches, préfixe `t3dd_`, sans cycle ; pas de générique dans une API
   publique entre crates.
+- Ce qui est commun vit dans le socle, à un seul endroit : les maths viennent de
+  `t3dd_math`, et de là seulement.
 - Données de jeu dans l'ECS : pas de `Rc` ni d'`Arc`, handles générationnels.
 - Systèmes parallèles par défaut ; pas de mutex sur le chemin d'une frame.
 - Zéro allocation dans un système chaud, prouvé par un test.
@@ -141,13 +152,16 @@ vient d'un banc de `bench/`, avec la machine, la commande et le commit.
 
 ## Ne jamais
 
-- Coder avant validation du design, ou enchaîner deux chantiers.
+- Coder avant validation du design (hors P0, DEC-013), ou enchaîner deux chantiers.
 - Remplir un bloc « Validation ».
 - Dévier d'un design validé sans amendement.
-- Faire pareil qu'Unreal, ou donner à quoi que ce soit un nom d'Unreal.
+- Faire pareil qu'Unreal, ou donner à quoi que ce soit un nom d'Unreal ; reprendre par
+  Trillion3D un code, une architecture ou une valeur qu'il tient d'Unreal.
 - Écrire une valeur en dur.
 - Écrire `unsafe` hors d'une crate-frontière autorisée, ou faire taire le compilateur.
 - Écrire dans `tools/frontieres-autorisees.txt`.
 - Modifier Trillion3D depuis ce dépôt.
 - Publier un chiffre non reproductible, ou présenter comme mesuré ce qui ne l'est pas.
+- Committer ailleurs que sur la branche de son lot, dans son arbre de travail (DEC-062) ;
+  committer sur `main` ou fusionner sans demande explicite.
 - Pousser vers un remote ou réécrire l'historique sans demande explicite.

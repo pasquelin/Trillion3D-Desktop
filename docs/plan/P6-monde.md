@@ -28,6 +28,10 @@ atomique après quelques images d'échauffement ; une bascule décidée par la d
 par l'erreur projetée. Difficulté notable : des niveaux fusionnés qui redessinaient
 plusieurs millions de triangles.
 
+## Dans l'éditeur (DEC-063)
+
+Le premier éditeur existe depuis P3b : ce chantier y livre son panneau. Ici : la grille et l'état des cellules dans la vue 3D, les sources de streaming, les couches de données, l'édition d'un monde plus grand que ce qui est chargé. Chaque design le décrit dans sa section « Dans l'éditeur », et chaque action du panneau est une commande (règle n°3).
+
 ## Défauts visés
 
 | Défaut | Ce que P6 doit montrer |
@@ -53,10 +57,12 @@ la colonne « à la place » de D12 : c'est la technique principale du chantier.
 | Critère | Banc | Remarque |
 |---------|------|----------|
 | CMP-3 traversée de monde ouvert | `bench/cmp-traversee` | reproduite dans Unreal 5.8 ; saccades et streaming |
+| C-10 avance sur Unreal | `bench/cmp-traversee` | plancher : plus d'images par seconde qu'Unreal, en moyenne et sur le 1 % le plus lent ; cible : le double (DEC-069) |
+| C-11 qualité d'image | `bench/cmp-traversee` | les niveaux de détail lointains changent l'image : écart au rendu hors temps réel d'Unreal plus faible que le sien, stabilité pendant la traversée (DEC-074, DEC-075) |
 | C-6 régularité pendant la traversée | `bench/cmp-traversee` | écart-type et 1 % les plus lents |
 | C-S2 chargement du niveau | `bench/chargement-niveau` | avec un monde partitionné |
 | C-3 zéro compilation de pipeline | `bench/cmp-traversee` | pendant toute la traversée |
-| C-1, C-2, C-5, C-8 | — | toujours mesurés |
+| C-1, C-2, C-5, C-8, C-9 | — | toujours mesurés |
 
 Exemple : `examples/p6-monde` — un monde partitionné traversé par une caméra scriptée par
 commandes.

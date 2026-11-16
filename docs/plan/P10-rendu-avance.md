@@ -7,7 +7,7 @@
 | **Références Trillion3D** | `trillion3d-geometrie-et-lod.md`, `trillion3d-lumiere-et-reflets.md`, `trillion3d-niveaux-de-rendu.md` |
 | **Designs à produire** | `geometrie-virtualisee.md`, `ombres-virtuelles.md`, `illumination-globale.md`, `texturing-virtuel.md` |
 | **Porte** | **STOP-design** après chaque design. |
-| **Dépend de** | P9 validé ; s'appuie sur P3 (meshlets, visibility buffer) et P4 (streaming) |
+| **Dépend de** | P9 validé ; s'appuie sur P3 (meshlets, visibility buffer), P3c (ombres, ciel, image finale) et P4 (streaming) |
 
 Tout ce chantier est de niveau SHOULD dans le brief. Les quatre systèmes sont largement
 indépendants : après validation, ils peuvent être menés en parallèle.
@@ -23,6 +23,10 @@ indépendants : après validation, ils peuvent être menés en parallèle.
 
 Ordre conseillé pour les designs : géométrie virtualisée d'abord, parce que les ombres
 virtuelles et le ray tracing s'appuient sur elle.
+
+Les ombres classiques existent depuis P3c (`ombres.md`). `ombres-virtuelles.md` dit ce
+qu'il en garde, ce qu'il remplace, et sur quel matériel chaque chemin sert : là où la
+géométrie virtualisée n'est pas disponible, les ombres de P3c restent le chemin.
 
 ## Notions tirées de Trillion3D (DEC-057)
 
@@ -47,6 +51,12 @@ rendu (`niveaux-de-rendu.md`, P3), et dit ce qui est réduit à l'export web.
 - Un résultat identique à l'octet près sur toute plateforme, et un cache adressé par
   contenu.
 
+Ces lignes décrivent Trillion3D. L'étude range chaque élément dans une de trois classes
+(sa section « Ce qui vient d'Unreal ») : ce qui est établi venir d'Unreal ne se reprend
+pas, et c'est le cas du simplificateur et de la forme de la hiérarchie de clusters
+(DEC-071) ; ce dont l'origine n'est pas établie est un indice, à mesurer avant tout
+usage (DEC-073) ; ce que le mainteneur a réglé lui-même est une notion à peser.
+
 Difficultés les plus coûteuses, à couvrir par des tests (T3D-4) : fissures et trous aux
 jointures ; quatre versions successives du modèle d'erreur de LOD ; murs fins,
 feuillage et vitres qui disparaissent avec la distance, encore sans mesure de
@@ -63,10 +73,15 @@ l'anticrénelage temporel ; coût du rebond.
 
 **Attention (DEC-037).** Une partie de ces techniques, de leurs noms et de leurs valeurs
 par défaut vient d'Unreal, que Trillion3D avait pris pour référence. Le mainteneur les
-corrige en ce moment dans Trillion3D, et elles ne se reprennent pas : cela vise surtout
-l'architecture de la lumière indirecte et des ombres. La première étape du chantier est
+corrige en ce moment dans Trillion3D, et elles ne se reprennent pas (DEC-071) : cela vise
+l'architecture de la lumière indirecte et des ombres, et, dans la géométrie, le
+simplificateur et la forme de la hiérarchie de clusters. La première étape du chantier est
 de relire Trillion3D et de remettre les deux études à jour (T3D-11). Ce qui sert de
 notion, c'est ce que le mainteneur a réglé, corrigé et testé lui-même.
+
+## Dans l'éditeur (DEC-063)
+
+Le premier éditeur existe depuis P3b : ce chantier y livre son panneau. Ici : les vues de diagnostic de chaque système dans la vue 3D, ses budgets et son occupation. Chaque design le décrit dans sa section « Dans l'éditeur », et chaque action du panneau est une commande (règle n°3).
 
 ## Défauts visés
 
@@ -83,11 +98,13 @@ notion, c'est ce que le mainteneur a réglé, corrigé et testé lui-même.
 | Critère | Banc | Remarque |
 |---------|------|----------|
 | CMP-2 géométrie massive | `bench/cmp-geometrie-massive` | avec géométrie virtualisée des deux côtés |
+| C-10 avance sur Unreal | les bancs `cmp-*` | avec chaque système avancé actif des deux côtés : plancher, plus d'images par seconde qu'Unreal ; cible, le double (DEC-069) |
+| C-11 qualité d'image | les bancs `cmp-*` | lumière indirecte, reflets et ombres compris : écart au rendu hors temps réel d'Unreal plus faible que le sien (DEC-075) ; le rendu de référence du moteur (T-RND-18) sert de vérification |
 | C-S1 1 M d'instances | `bench/rendu-1m-instances` | sans régression |
 | C-5 scène immobile | `bench/scene-immobile-gpu` | avec chaque système actif |
 | C-3 zéro compilation de pipeline | tous les bancs | après chargement |
 | Coût GPU par système | `bench/rendu-avance` | temps par passe, publié |
-| C-1, C-2, C-6, C-7, C-8 | — | toujours mesurés |
+| C-1, C-2, C-6, C-7, C-8, C-9 | — | toujours mesurés |
 
 Exemple : `examples/p10-rendu-avance` — une scène qui active chaque système par commande.
 
@@ -98,9 +115,20 @@ Apple avant chaque design :
 
 - **Atomics 64 bits en compute.** La lecture d'Unreal les situe à partir de la génération
   de GPU du M2 : la machine de référence les a, le M1 non. Le plancher « apple-m1+ » du
-  brief et la géométrie virtualisée sont donc en tension : le design tranche.
-- **Ray tracing.** Le M2 Max expose l'API sans accélération matérielle dédiée : le repli
-  logiciel est probablement le chemin mesuré ici. Le design dit lequel vient en premier.
+  brief et la géométrie virtualisée sont donc en tension : le design tranche. Dans Unreal,
+  la porte est le niveau de shader le plus récent de Metal, qui exige cette génération de
+  GPU **et macOS 15** ; ses ombres virtuelles ont la même condition.
+- **Ray tracing.** Sur Mac, Unreal ne l'active qu'au niveau de shader le plus récent de
+  Metal : il lui faut donc, comme pour la géométrie virtualisée et les ombres virtuelles,
+  la génération de GPU du M2 et macOS 15 ; un M1 n'en a pas (`specs/illumination-globale.md`,
+  corrigée le 2026-11-16). Son source ne dit rien d'une accélération matérielle dédiée.
+  Que le M2 Max en ait une ou non se vérifie dans la documentation Apple, puis par la
+  mesure : le design dit quel chemin vient en premier. Le débruitage joint à l'upscaling
+  fourni par le système est à évaluer (T-RND-19), et le rendu de référence du moteur
+  (T-RND-18) sert à vérifier les rendus temps réel.
+- **Ressources réservées.** Le backend Metal d'Unreal ne les déclare pas : ses tampons de
+  pages y sont des allocations ordinaires (`specs/geometrie-virtualisee.md`). Ce que Metal
+  offre se vérifie dans la documentation Apple.
 - **Mesh shaders.** Unreal ne les utilise pas sur Mac ; à évaluer pour le moteur.
 - **Textures éparses.** Unreal n'emploie aucune ressource éparse matérielle pour son
   texturing virtuel ; le brief en fait une option.
@@ -149,4 +177,5 @@ justifient. Les sujets encore sans chantier (particules, navigation, séquenceur
 
 - [ ] Les quatre designs portent `Statut : VALIDÉ`.
 - [ ] Scène immobile mesurée avec chaque système actif.
-- [ ] CMP-2 mesuré des deux côtés ; le rapport est déposé.
+- [ ] CMP-2 mesuré des deux côtés ; C-10 et C-11 publiés avec chaque système actif.
+- [ ] Le rapport est déposé.

@@ -7,7 +7,7 @@
 | **Version UE lue** | 5.8 |
 | **Date** | 2026-11-16 |
 | **Modules UE parcourus** | ApplicationCore, Slate, Engine, Launch, RenderCore, RHI, MetalRHI, D3D12RHI, VulkanRHI, SlateRHIRenderer, plugin Reflex (NVIDIA) |
-| **Design associé** | `docs/design/presentation-et-latence.md` |
+| **Design associé** | `docs/design/presentation.md` |
 
 ## 1. Périmètre
 
@@ -217,8 +217,11 @@ débit, plus de latence). Modes :
 Constat essentiel : **le mode 2 s'appuie sur un suivi de flip qui n'est démarré nulle part
 dans l'arbre lu (runtime, plugins, dossier des plateformes), et les trois backends ciblés
 ne fournissent pas d'attente de flip** (l'implémentation par défaut renvoie un état vide).
-Sur macOS, Windows et Linux, ce mode est donc inopérant : l'événement de flip n'est jamais
-déclenché, la barrière du jeu peut attendre indéfiniment.
+Sur macOS, Windows et Linux, ce mode est donc inopérant, mais il ne bloque pas : faute de
+suivi de flip, l'événement attendu par la barrière du jeu est déclenché tout de suite, dès
+que la commande posée après la présentation a été exécutée côté RHI. Le mode se dégrade en
+non-attente du flip : le jeu n'attend jamais l'affichage effectif, et la promesse de latence
+plus faible n'est pas tenue.
 
 Décalage cumulé par défaut, de l'entrée à l'écran, en frames : (a) attente avant la
 lecture de l'entrée (jusqu'à une frame de jeu) ; (b) une frame de recouvrement rendu ;
@@ -230,10 +233,11 @@ présentation se remplit et la latence monte vers le maximum.
 ### 6.3 Threads concernés
 
 Thread principal OS (macOS : événements), thread de jeu, thread de rendu, thread RHI /
-soumission, thread de suivi de flip et thread de décalage de frame (créés quand le rendu
-est multi-thread, voir LAT-F4), thread d'entrée brute optionnel (Windows, coupé par défaut), callbacks du système
+soumission, thread d'entrée brute optionnel (Windows, coupé par défaut), callbacks du système
 d'exploitation pour l'achèvement des tampons de commande et les deltas de la souris
 haute précision (macOS).
+
+Deux threads sont prévus par le code mais ne sont jamais créés : le thread de suivi de flip et le thread de décalage de frame, parce que l'initialisation du suivi de flip n'est appelée nulle part dans l'arbre lu. Aucun thread de ce type n'existe donc sur les cibles.
 
 ### 6.4 Plafond de cadence et attente
 
@@ -265,10 +269,11 @@ d'adaptation de l'écran est laissé au système. Cadence d'affichage supposée 
 car la requête de cadence maximale n'est pas implémentée pour macOS (valeur générique).
 
 *Acquisition de l'image.* La cible de présentation est obtenue **paresseusement, sur le
-thread RHI**, à la première utilisation de la texture du back buffer pendant la traduction
+thread qui traduit** (thread RHI, ou tâche de traduction parallèle, active par défaut sur Mac), à la première utilisation de la texture du back buffer pendant la traduction
 des commandes (donc tard dans la frame : l'interface est dessinée en dernier). C'est un
 appel au système **bloquant** tant qu'aucune image n'est libre ; le temps passé est compté
-comme attente de présentation du thread de rendu. Une option expérimentale, coupée par
+dans les statistiques d'inactivité sous le nom d'attente de présentation, mais c'est le thread
+qui traduit qui est bloqué, non le thread de rendu. Une option expérimentale, coupée par
 défaut, teste la disponibilité et saute la frame. Si aucune image n'est disponible
 (fenêtre masquée ou de taille nulle, image sans texture), le moteur **rend dans une
 texture de remplacement** et avertit : la frame est perdue sans blocage.
@@ -308,13 +313,13 @@ limite de cadence par le compositeur. Pour éviter de produire des images inutil
 pacer CPU « très naïf » dort avant la présentation selon une cadence dérivée de
 l'intervalle de synchronisation. L'acquisition de l'image est bloquante sans délai maximal
 et suivie d'une attente de fence côté CPU ; une sortie « périmée » ou « surface perdue »
-déclenche la recréation. Un commentaire du code note que l'intervalle de synchronisation
-n'est pas respecté par la présentation.
+déclenche la recréation. D'après la lecture, l'intervalle de synchronisation n'est pas
+respecté par la présentation sur ce backend.
 
 ### 6.6 Décalage de frame et marge de synchronisation
 
-Un thread dédié attend le flip, puis se rendort jusqu'à « flip prévu − marge » (10 ms par
-défaut), puis signale le thread de jeu : le jeu est censé démarrer sa frame **un peu avant
+Un thread dédié, prévu mais jamais créé, attendrait le flip, puis dormirait jusqu'à « flip prévu − marge » (10 ms par
+défaut), puis signalerait le thread de jeu : le jeu est censé démarrer sa frame **un peu avant
 le vsync** pour réduire la latence tout en laissant de la marge. Comme l'attente de flip
 n'existe pas sur les backends ciblés et que le suivi n'est jamais démarré, ce mécanisme est
 inactif sur desktop. La cadence de référence qu'il utiliserait vaut **60 Hz** par défaut
@@ -357,9 +362,9 @@ que si le lissage est autorisé (option de jeu, non serveur). Par défaut le lis
 **désactivé**, avec une plage de 22 à 62 images par seconde ; l'éditeur le désactive aussi,
 avec une plage de 5 à 120. Le plafond utilisateur est par défaut **nul (illimité)** et le
 verrouillage vertical **coupé** (désactivé aussi dans l'éditeur, pour ne pas fausser le
-profilage GPU). Un delta maximal de simulation est nul (aucun bridage) par défaut. Un commentaire du moteur
-explique que d'autres approches (réserver un pourcentage du temps) créaient des
-**boucles de rétroaction négatives** avec la charge GPU et ont été abandonnées.
+profilage GPU). Un delta maximal de simulation est nul (aucun bridage) par défaut. D'après la
+lecture, d'autres approches, comme réserver un pourcentage du temps, ont été abandonnées
+pour leur **instabilité avec la charge GPU**.
 
 **Résolution dynamique** : heuristique de budget (33,3 ms par défaut) avec : modèle
 quadratique, marge de tête GPU ciblée (10 %), historique de 16 frames, poids récursif
@@ -418,8 +423,9 @@ le retard de mesure (frames en vol) est une source d'oscillation.
   présentation s'enchaînent ; un plafond légèrement au-dessus de la cadence du vsync crée
   des battements de phase, un plafond légèrement en dessous saute des rafraîchissements.
 - **CL-3 — Mode de synchro par flip.** Réglage qui promet une latence plus faible mais qui,
-  d'après la lecture, ne peut pas fonctionner sur macOS, Windows ni Linux ; au pire,
-  attente éternelle de la barrière.
+  d'après la lecture, ne peut pas fonctionner sur macOS, Windows ni Linux : sans suivi de
+  flip, l'événement est déclenché immédiatement et le mode se dégrade en non-attente. Il ne
+  bloque pas la barrière ; il ne fait simplement pas ce qu'il promet.
 - **CL-4 — Vulkan, « vsync » ≠ vsync.** La boîte aux lettres remplace la FIFO. La GPU produit
   des images que le compositeur écarte ; la consommation augmente et le rythme dépend du
   pacer CPU naïf, non du rafraîchissement.
@@ -469,7 +475,6 @@ le retard de mesure (frames en vol) est une source d'oscillation.
 | Copie des fournisseurs de marqueurs | allocation | ≥ 9 fois/frame | nombre de jalons |
 | Attente de présentation Metal / Vulkan / D3D12 | attente bloquante | chaque présentation | GPU-bound |
 | Verrou de file d'événements + copie | verrou, allocation | chaque frame | volume d'événements |
-| Thread de suivi de flip + thread de décalage | thread | tant que le rendu est multi-thread | — |
 | Pool d'autorelease + fermetures à la présentation Metal | allocation | chaque présentation | nombre de couches |
 | Blocage complet au redimensionnement Metal | attente GPU | redimensionnement | taille d'image |
 | Traitement des événements d'entrée haute fréquence sur le thread de jeu (Windows) | thread | chaque frame | fréquence d'interrogation de la souris |
@@ -483,7 +488,7 @@ le retard de mesure (frames en vol) est une source d'oscillation.
 | `LAT-F1` | Jeu et rendu verrouillés par barrière à chaque frame, avec un retard par défaut d'une frame de rendu et de deux frames RHI | Barrière de fin de frame avec recouvrement fixe réglé par un réglage global | Latence d'entrée de 3+ frames en régime GPU-bound ; pas de limite adaptative | D3, D15 | haute |
 | `LAT-F2` | Entrée lue une fois par frame, après l'attente et avant la simulation, jamais ré-échantillonnée | Pompage + polling groupés ; accumulation de deltas | Latence plancher = une frame de jeu ; pas d'entrée traitée à fréquence du matériel | D15 | haute |
 | `LAT-F3` | Événements différés (clavier, boutons, souris ordinaire) vidés après le tick du monde sur macOS et Linux | Ordre de tick : tick moteur puis tick plateforme de Slate ; file remplie en continu par le thread principal | Âge de l'entrée de une à deux frames, gigue d'une frame, latence différente de celle de la souris haute précision et de Windows | D15 | haute |
-| `LAT-F4` | Mécanisme de synchro par flip et de décalage de frame non opérant sur les backends ciblés | Suivi de flip non initialisé dans le runtime lu ; attente de flip non fournie par Metal, D3D12 ni Vulkan | Promesse de latence réduite non tenue ; deux threads créés sans effet dans les configurations qui les démarrent | D15 | haute |
+| `LAT-F4` | Mécanisme de synchro par flip et de décalage de frame non opérant sur les backends ciblés | Suivi de flip non initialisé dans le runtime lu ; attente de flip non fournie par Metal, D3D12 ni Vulkan | Promesse de latence réduite non tenue ; le mode se dégrade en non-attente, sans blocage ; les deux threads prévus (suivi de flip, décalage de frame) ne sont jamais créés, car l'initialisation du suivi n'est appelée nulle part | D15 | moyenne |
 | `LAT-F5` | Présentation Vulkan avec boîte aux lettres quand le verrouillage est demandé, plus un pacer CPU naïf | Ordre de préférence des modes ; intervalle de synchro non honoré | GPU/CPU gaspillés, rythme imprécis, risque de saccades | D15 | moyenne |
 | `LAT-F6` | Plafond de cadence par sommeil + attente semi-active sans connaissance de la phase du rafraîchissement | Limiteur basé sur le temps CPU seul ; indépendant de la présentation | Battements de phase, saccades régulières près de la cadence d'écran, CPU brûlé 2 ms par frame | D15 | moyenne |
 | `LAT-F7` | Attentes de présentation et d'acquisition sans délai maximal | Blocage infini sur sémaphore (Metal) et acquisition (Vulkan, Metal) | Gel complet possible du thread de présentation | hors liste | moyenne |

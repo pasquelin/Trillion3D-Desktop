@@ -30,7 +30,7 @@ qu'il couvre et que l'approche tout-Rust doit couvrir autrement.
 | Design | Contenu | Crates |
 |--------|---------|--------|
 | `code-de-jeu.md` | API de jeu, structure et gabarit d'un projet de jeu, rechargement à chaud du code Rust avec migration d'état, isolation du code de jeu, composition de données sans logique (prefabs), actions étalées dans le temps, débogage | `t3dd_game`, `t3dd_hot_reload`, `t3dd_wasm_host` |
-| `application-native.md` | Ce qu'est un jeu livré, la commande qui le produit (compiler, cuire les assets, préparer le cache de pipelines, assembler, signer), les cibles, le lancement, les réglages d'un jeu livré | `t3dd_bundle` |
+| `application-native.md` | Ce qu'est un jeu livré, la commande qui le produit (compiler, cuire les assets, préparer le cache de pipelines, retirer les symboles, assembler, signer), les cibles, le lancement, les réglages d'un jeu livré | `t3dd_bundle` |
 
 ## Construire et lancer un jeu (DEC-020, DEC-021)
 
@@ -46,6 +46,23 @@ interpréteur. Les assets cuits l'accompagnent dans des fichiers de données.
 | Linux | un exécutable et ses données | conçue, non construite ici (DEC-047) |
 | Web | un jeu Trillion3D | chantier P8b |
 
+**Le code livré n'est pas lisible (DEC-067).** Un jeu livré ne contient ni source, ni
+script, ni code intermédiaire interprété : seulement du code machine. `application-native.md`
+établit ce que le build de livraison retire et garde :
+
+| Élément | Dans un jeu livré |
+|---------|-------------------|
+| Symboles et informations de débogage | retirés de l'exécutable ; gardés à part par l'auteur, pour lire un rapport de crash |
+| Noms de types et de champs issus de la réflexion | seulement ceux dont le jeu a besoin à l'exécution ; les métadonnées d'éditeur n'y sont pas (D5) |
+| Noms et descriptions des commandes et des réglages | ceux que le jeu laisse ouverts au joueur ; le reste est fermé ou retiré |
+| Chemins de la machine de build, messages de diagnostic | retirés ou neutralisés |
+| Assets | cuits, dans leurs formats d'exécution ; les sources ne sont pas livrées |
+
+Le design dit ce que cela change à la taille et au démarrage, et comment l'auteur
+retrouve une pile lisible à partir d'un rapport de crash. Le moteur lui-même reste en
+dépôt privé (DEC-044). Pour le web, la logique est livrée en WebAssembly : plus facile à
+relire que du code machine, jamais le source.
+
 **Le build passe par l'outillage Rust.** Une seule commande de notre outillage produit
 l'application. Aucun projet d'un environnement de développement tiers, aucun système de
 build externe à tenir à jour. Cette commande est une commande comme les autres : elle se
@@ -59,7 +76,9 @@ dit quelle part de cette interface est portable vers le web, et ce qui ne l'est 
 
 Livrable de P7 (DEC-055) : `docs/references/demande-trillion3d-module-de-jeu.md`, la
 description de ce qu'il faut ajouter à Trillion3D (chargeur de module WebAssembly, liste
-des appels du jeu au moteur). Le mainteneur le réalise dans Trillion3D.
+des appels du jeu au moteur). Le mainteneur le réalise dans Trillion3D. Les appels du jeu
+au moteur portent nos noms ; leur correspondance avec ceux de Trillion3D est tenue par
+l'export (DEC-060).
 
 **Frontière non Rust (DEC-042).** Charger du code à chaud impose `unsafe` : le design
 demande une crate-frontière pour cela, ou choisit une voie qui s'en passe.
@@ -74,6 +93,10 @@ Ce que `application-native.md` doit établir :
   (règle n°4) ;
 - ce qu'un jeu livré expose comme commandes (règle n°3), et comment cet accès se ferme ;
 - le démarrage : du lancement à la première image, sans compilation de pipeline (C-3).
+
+## Dans l'éditeur (DEC-063)
+
+Le premier éditeur existe depuis P3b : ce chantier y livre son panneau. Ici : l'état du rechargement à chaud et ses erreurs, les systèmes de jeu et leurs réglages, la commande qui produit l'application et sa progression. Chaque design le décrit dans sa section « Dans l'éditeur », et chaque action du panneau est une commande (règle n°3).
 
 ## Défauts visés
 
@@ -93,7 +116,7 @@ Ce que `application-native.md` doit établir :
 | C-1 build incrémental | outillage de P0 | sur une crate de jeu |
 | Durée d'un build complet et d'un rebuild sans changement | `bench/build-application` | chiffres publiés |
 | Taille de l'application et temps de démarrage | `bench/build-application` | du lancement à la première image ; chiffres publiés |
-| C-2, C-6, C-8 | — | toujours mesurés, code de jeu chargé |
+| C-1, C-2, C-3, C-6, C-8, C-9 | — | toujours mesurés, code de jeu chargé |
 
 Exemple : `examples/p7-jeu` — un petit jeu écrit en Rust, modifié à chaud pendant qu'il
 tourne. C'est aussi le gabarit de projet de jeu.
@@ -148,6 +171,7 @@ les commandes, pas par un langage visuel.
 
 - [ ] Les deux designs portent `Statut : VALIDÉ`.
 - [ ] Une commande produit l'application macOS du jeu d'exemple ; elle démarre ; durée, taille et démarrage sont publiés.
+- [ ] L'exécutable livré ne contient ni symboles ni chemins de la machine de build, test à l'appui.
 - [ ] La demande d'ajout à Trillion3D est rédigée et remise au mainteneur.
 - [ ] L'exemple de jeu est modifié à chaud sans redémarrage ; le délai est publié.
 - [ ] Un test montre qu'une erreur du code de jeu est contenue.

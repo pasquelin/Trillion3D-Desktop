@@ -21,9 +21,10 @@ collision, résolution des contraintes, îlots, arbres d'accélération) n'est p
 contrat compte.
 
 Renvois : la boucle de frame et les groupes de tick relèvent de `core-boucle-de-frame` ; le système
-de tâches et les threads de `core-taches-threads` ; la réplication, la prédiction et la
-réconciliation côté réseau de la spec `reseau`. Les points de contact avec ces trois specs sont
-signalés au fil du texte, sans être traités.
+de tâches et les threads de `core-taches-threads` ; la réplication des objets de jeu de
+la spec `reseau`. La réplication et la prédiction de la physique elle-même ne sont portées par
+aucune spec (section 15). Les points de contact avec ces trois specs sont signalés au fil du
+texte, sans être traités.
 
 Hors lecture volontaire : destruction par fragments (Geometry Collection), tissus et déformables,
 véhicules, cuisson des formes, animation physique, caractères ragdoll. Ils sont cités seulement
@@ -57,8 +58,8 @@ quand ils éclairent une interface.
 | Sommeil (sleeping) | État d'un dynamique au repos | Le solveur l'endort et le réveille ; le jeu peut forcer l'un ou l'autre |
 | Proxy physique | Représentant d'un objet de jeu dans le solveur | Un par corps simple, plus des variantes pour fragments et unions |
 | Particule côté jeu / côté physique | Deux copies d'un même corps | La copie jeu est lue et écrite par le thread de jeu ; la copie physique par la simulation |
-| Données poussées (push data) | Paquet de modifications jeu → simulation, daté | Un par pas de simulation |
-| Données tirées (pull data) | Paquet de résultats simulation → jeu, daté | Une file à producteur et consommateur uniques |
+| (pas de terme public) | paquet de modifications : ensemble des changements du jeu vers la simulation, daté | Un par pas de simulation |
+| (pas de terme public) | paquet de résultats : ensemble des résultats de la simulation vers le jeu, daté | Une file à producteur et consommateur uniques |
 | Canal de collision | Catégorie d'objet pour le filtrage | 64 canaux ; 50 laissés au jeu |
 | Profil de collision | Préréglage nommé de réponses par canal | Bloquer, recouvrir, ignorer |
 | Requête de scène (scene query) | Rayon, balayage de forme, recouvrement | Mono-résultat, multi-résultats, ou simple test booléen |
@@ -84,7 +85,7 @@ quand ils éclairent une interface.
    corps cinématiques doivent suivre le squelette sont mis à jour (boucle parallèle) ; la
    réplication physique tourne ; les abonnés de pré-tick sont prévenus. Le solveur reçoit alors le
    pas à exécuter : chaque corps modifié depuis la dernière frame est copié, en parallèle, de sa
-   copie jeu vers un paquet de données poussées (forces cumulées moyennées sur les pas externes,
+   copie jeu vers un paquet de modifications (forces cumulées moyennées sur les pas externes,
    impulsions appliquées une fois). Les callbacks qui veulent produire leurs entrées au dernier
    moment sont appelés. Le paquet est daté et empilé.
 4. **Tâches physiques, workers du système de tâches, priorité haute.** Une chaîne de tâches par
@@ -93,7 +94,7 @@ quand ils éclairent une interface.
    thread de jeu, programmés comme tâche nommée sur le thread de jeu pendant que la chaîne attend ;
    avance du solveur (sous-pas internes si le temps dépasse le pas maximal, jusqu'au nombre de
    sous-pas permis ; le temps non consommé est perdu) ; remplissage des événements ; copie des
-   résultats des corps éveillés et modifiés dans un paquet de données tirées, placé dans une file
+   résultats des corps éveillés et modifiés dans un paquet de résultats, placé dans une file
    à producteur unique. Les boucles internes du solveur et la copie des résultats vont sur les
    workers par lots (au moins 50 corps par lot, au plus 100 workers).
 5. **Pendant la physique, thread de jeu.** Le jeu continue sa frame. Les requêtes de scène lues
@@ -115,8 +116,8 @@ quand ils éclairent une interface.
 1. Le temps de frame, borné comme ci-dessus, s'ajoute à un accumulateur. Le nombre de pas est la
    partie entière du quotient de l'accumulateur par le pas fixe (1/30 s par défaut). Zéro pas est
    possible. Avec la borne par défaut (1/30 s) et un pas de 1/30 s, la simulation ne peut jamais
-   rattraper plus d'un pas par frame : au-delà de 30 images par seconde le temps simulé prend du
-   retard.
+   rattraper plus d'un pas par frame : sous 30 images par seconde seulement le temps simulé prend du
+   retard (au-dessus, la borne n'est jamais atteinte). Quand la prédiction physique est active avec la simulation asynchrone, cette borne est relevée au moins à la latence maximale supportée par la prédiction (et la borne minimale est annulée).
 2. Pour chaque pas, un paquet daté est empilé. Les modifications du jeu sont partagées entre les
    pas d'une même frame ; les forces non nulles sont recopiées dans les paquets suivants, les
    impulsions seulement dans le premier.
@@ -155,13 +156,17 @@ quand ils éclairent une interface.
 ### Flux D — rien ne change
 
 Les corps endormis ne sont pas copiés ; un corps qui ne change pas n'apparaît dans aucun paquet.
-Mais la machinerie tourne : les paquets sont créés, la chaîne de tâches s'exécute, la structure
-d'accélération externe est recopiée, les compteurs sont mis à jour. Un monde au repos garde donc un
-coût fixe par frame, sans lien direct avec le nombre de corps modifiés.
+Mais la machinerie tourne : les paquets sont créés, la chaîne de tâches s'exécute, les compteurs
+sont mis à jour. Côté solveur, un cycle de copie de la structure d'accélération vers la copie
+externe est relancé à chaque pas de simulation dès que le précédent est terminé, sans test de
+changement : la partie dynamique est recopiée en entier à chaque cycle ; la partie statique n'est
+pas reconstruite si elle n'a pas changé, mais sa copie est refaite par tranches. Un monde au repos
+garde donc un coût fixe par pas, sans lien direct avec le nombre de corps modifiés ; l'ampleur de
+ce coût sur une scène réelle n'est pas mesurée.
 
 ### Flux E — rewind et resimulation (niveau interface)
 
-1. Le jeu active la capture : l'historique conserve les paquets poussés et les états des corps sur
+1. Le jeu active la capture : l'historique conserve les paquets de modifications et les états des corps sur
    un nombre de pas égal à la latence maximale prise en charge (1 s par défaut) divisée par le pas
    fixe, soit 30 pas par défaut.
 2. Après un pas, un callback de rewind peut demander un retour au pas N. Le solveur restaure les
@@ -170,7 +175,15 @@ coût fixe par frame, sans lien direct avec le nombre de corps modifiés.
    l'historique. Une coalescence adaptative regroupe des pas si le budget de temps est dépassé.
 3. Les résultats de resimulation arrivent côté jeu comme des résultats ordinaires ; l'écart entre
    la position affichée et la nouvelle est lissé sur une durée (0,3 s par défaut) ou repris
-   brutalement si l'erreur dépasse un seuil (250 cm par défaut).
+   brutalement selon deux seuils combinés. L'erreur est lissée tant qu'elle reste sous l'un ou
+   l'autre : un plancher de distance (250 cm par défaut) **ou** une distance proportionnelle à la
+   vitesse du corps (0,6 s multiplié par la vitesse, actif par défaut ; une valeur négative le
+   désactive). Le recalage brutal n'a donc lieu que si l'erreur dépasse les deux ; 250 cm n'est que
+   le plancher valable aux basses vitesses, et un corps rapide est lissé sur une distance bien plus
+   grande. Le test de vitesse regarde la vitesse courante du corps et celles des deux résultats
+   encadrants. Les seuils peuvent aussi être imposés corps par corps par un composant de réglages
+   réseau de la physique. Origine des valeurs : code seulement (lissage 0,3 s, plancher 250 cm,
+   facteur 0,6 s) ; aucune configuration livrée ne les surcharge.
 
 ## 5. Entrées, sorties, interfaces
 
@@ -189,7 +202,7 @@ coût fixe par frame, sans lien direct avec le nombre de corps modifiés.
 | sortie | Événements de contact | Acteurs, composants, gameplay | Chaque frame, agrégés | Point, normale, impulsion cumulée, vitesses avant et après, masses, pénétration, matériaux, indicateur de sonde, indices de formes. Un drapeau par forme décide qui est notifié |
 | sortie | Sommeil et réveil | Composants | Quand l'état change | Attachés au corps, distribués après le déplacement du composant |
 | sortie | Rupture, retrait, effondrement, traînée | Destruction | Selon activation | Hors périmètre sauf pour la rupture de contrainte |
-| sortie | Structure d'accélération spatiale externe | Requêtes | Recopiée à chaque frame | Interrogée sous verrou de lecture |
+| sortie | Structure d'accélération spatiale externe | Requêtes | Recopiée à chaque cycle du solveur, même au repos (voir PHY-F7) | Interrogée sous verrou de lecture |
 | sortie | Historique et états passés | Réseau | À la demande | Pour rewind ; bornes dictées par la latence |
 
 ## 6. Modèle d'exécution
@@ -204,7 +217,7 @@ parallélisant seulement ses boucles internes.
 la copie jeu ; la simulation lit et écrit la sienne. Les deux ne se touchent jamais directement : la
 copie jeu produit des modifications datées (par propriété : position, vitesses, dynamiques, masses,
 cible cinématique, filtres et matériaux de forme, paramètres de contraintes) qui descendent par
-les paquets poussés ; la simulation produit des résultats qui remontent par les paquets tirés. Une
+les paquets de modifications ; la simulation produit des résultats qui remontent par les paquets de résultats. Une
 horodatage par corps permet d'ignorer un résultat plus ancien que la dernière écriture du jeu.
 
 **Points de synchronisation.**
@@ -212,7 +225,7 @@ horodatage par corps permet d'ignorer un résultat plus ancien que la dernière 
   protège la copie jeu, l'accélérateur externe et les matériaux de requête entre threads non
   physiques. Il ne protège pas la simulation, qui a ses propres données.
 - Lecture : requêtes sur n'importe quel thread. Écriture : modifications d'un corps par le jeu,
-  mises à jour de l'accélérateur, synchronisation de fin de frame (par défaut tout le pull se fait
+  mises à jour de l'accélérateur, synchronisation de fin de frame (par défaut toute la récupération des résultats se fait
   sous verrou en écriture, un réglage permet de ne le garder que pour la mise à jour de
   l'accélérateur).
 - Un verrou lecture ne peut pas être promu en verrou écriture. Les vérifications de ces
@@ -240,11 +253,11 @@ moteur, avec un plafond de workers et des seuils minimaux de lot.
 
 - Deux copies par corps : une pour le jeu, une pour la simulation. Chaque copie porte les formes,
   matériaux, filtres et drapeaux ; la géométrie est partagée.
-- Les paquets poussés sont recyclés par un bassin ; leur contenu est un ensemble de tableaux par
+- Les paquets de modifications sont recyclés par un bassin ; leur contenu est un ensemble de tableaux par
   type de proxy et par propriété, avec index de bascule par corps. Ils sont conservés dans
   l'historique si le rewind est actif (donc jusqu'à 30 pas par défaut), avec les entrées des
   callbacks et les commandes.
-- Les paquets tirés sont aussi recyclés ; chacun contient une entrée par corps modifié, jamais plus.
+- Les paquets de résultats sont aussi recyclés ; chacun contient une entrée par corps modifié, jamais plus.
 - La structure d'accélération externe est dupliquée (interne, externe) ; la dernière copie
   disponible remplace l'ancienne à la fin de frame. Une file d'opérations en attente est rejouée
   pour ne pas perdre les ajouts et suppressions faits par le jeu entre deux copies.
@@ -335,11 +348,11 @@ Constats de lecture, pas mesures.
 
 | Coût | Nature | Quand | Passe à l'échelle avec |
 |------|--------|-------|------------------------|
-| Copie des modifications vers le paquet poussé (parallèle) | travail, allocation (bassin) | Chaque frame avec corps modifiés | Corps modifiés par le jeu |
-| Pull des résultats sous verrou en écriture, un corps à la fois | verrou, thread unique | Fin de la physique | Corps éveillés et modifiés |
+| Copie des modifications vers le paquet de modifications (parallèle) | travail, allocation (bassin) | Chaque frame avec corps modifiés | Corps modifiés par le jeu |
+| Récupération des résultats sous verrou en écriture, un corps à la fois | verrou, thread unique | Fin de la physique | Corps éveillés et modifiés |
 | Mise à jour de l'accélérateur externe par corps déplacé | travail, verrou | Chaque corps qui bouge | Corps mobiles |
 | Déplacement de composant puis mise à jour de recouvrement par corps simulé | indirection, requête | Chaque corps qui bouge | Corps mobiles, composants avec événements de recouvrement |
-| Recopie de l'accélérateur interne vers l'externe | travail inutile | Chaque frame | Taille de la scène, même au repos |
+| Recopie de l'accélérateur interne vers l'externe | travail inutile | Chaque pas de simulation, même au repos (partie dynamique recopiée en entier, partie statique recopiée par tranches) | Taille de la scène, même au repos |
 | Verrou de lecture par requête, conversion des résultats | verrou, allocation | Chaque requête | Nombre de requêtes |
 | Mouvement de personnage : plusieurs balayages, sondes au sol, lignes, recouvrements par itération | requêtes synchrones, thread de jeu | Chaque personnage, chaque frame | Personnages × 8 itérations maximum |
 | Traces asynchrones : lot en worker, rappels sur le thread de jeu au tick suivant | thread, allocation | Chaque frame avec traces | Traces émises |
@@ -359,10 +372,10 @@ Constats de lecture, pas mesures.
 | `PHY-F1` | Pas variable par défaut, pas fixe en option expérimentale | Temps de frame borné à 1/30 s ; pas fixe asynchrone désactivé, étiqueté expérimental | Résultats dépendants de la fréquence de rendu, ralenti sous la borne, jeu et physique couplés | D3 | haute |
 | `PHY-F2` | Retard d'interpolation de deux pas fixes | Temps de lecture placé deux pas en arrière du temps écoulé pour garantir un résultat futur | Tout corps simulé s'affiche avec 66 ms de retard à 30 Hz, ce qui s'additionne à la latence d'entrée | D15 | haute |
 | `PHY-F3` | Callbacks de jeu qui suspendent la simulation | Un callback « gelé » est une tâche nommée sur le thread de jeu que la chaîne physique attend | La simulation est bloquée par ce thread ; couplage fort ; resimulation impossible pour ces callbacks | D2, D3 | moyenne |
-| `PHY-F4` | Synchronisation de fin de frame monolithique | Pull sous verrou en écriture, corps par corps, avec déplacement de composant et recouvrements | Le thread de jeu porte le coût de chaque corps mobile ; les requêtes d'autres threads sont bloquées | D2 | haute |
+| `PHY-F4` | Synchronisation de fin de frame monolithique | Récupération des résultats sous verrou en écriture, corps par corps, avec déplacement de composant et recouvrements | Le thread de jeu porte le coût de chaque corps mobile ; les requêtes d'autres threads sont bloquées | D2 | haute |
 | `PHY-F5` | Verrou de scène unique et non vérifié | Un verrou lecteurs-rédacteur par solveur ; promotion impossible ; vérifications d'hypothèses désactivées partout | Courses silencieuses, inversions, attentes entre threads d'anim, d'audio et de jeu | D2 | moyenne |
 | `PHY-F6` | Deux copies de chaque corps | Copie jeu et copie simulation marshalées par propriété et par pas | Mémoire doublée, coût proportionnel au nombre de modifications, complexité d'horodatage | hors liste | moyenne |
-| `PHY-F7` | Accélérateur copié en entier chaque frame | Copie de l'interne vers l'externe et rejeu d'une file d'opérations ; le code note « pour l'instant » | Travail à frame constante même au repos | D16 | moyenne |
+| `PHY-F7` | Accélérateur recopié à chaque cycle, même au repos | Le solveur relance un cycle de copie vers la structure externe à chaque pas de simulation dès que le précédent est fini, sans test de changement (suspendu pendant une resimulation) ; la partie dynamique est recopiée en entier à chaque cycle, la partie statique n'est reconstruite que si elle a changé mais est recopiée par tranches bornées en octets (100 000 par pas par défaut, valeur du code), forcée d'un seul coup quand la file de mises à jour dépasse 1 000 entrées ; en fin de frame, le jeu installe la dernière copie publiée sous verrou en écriture et rejoue une file d'opérations en attente | Travail constant par pas de simulation même quand rien ne bouge ; le motif de cette absence de test de changement n'est pas établi par la lecture ; l'ampleur du coût n'est pas mesurée | D16 | moyenne |
 | `PHY-F8` | Requêtes de mouvement sur le thread de jeu | Boucle de mouvement à 8 itérations maximum, chacune avec balayage, sondes au sol, ligne, recouvrements, verrou et conversion de résultats | Le coût du personnage est sériel et croît avec le nombre de personnages ; pas d'accès par lot | D2 | haute |
 | `PHY-F9` | Traces asynchrones tardives et limitées au thread de jeu | Émises seulement par le thread de jeu, exécutées à la fin du tick, rappels au début du suivant | Une frame de latence minimale ; aucune requête différée depuis un worker | D2 | moyenne |
 | `PHY-F10` | Événements : course connue sur objets détruits et allocations par frame | Collecte côté simulation, nettoyage au pas suivant ; tables de paires et tableaux de notification réalloués | Notifications sur objets morts ; pression d'allocation avec beaucoup de contacts | D4 | moyenne |
@@ -379,7 +392,7 @@ Constats de lecture, pas mesures.
   l'époque où la physique tournait en tâche persistante et où le jeu faisait autorité.
 - Verrou lecteur-rédacteur récursif sans promotion, accompagné de vérifications désactivées :
   contrainte d'architecture, sans garantie.
-- Recopie intégrale de l'accélérateur à chaque frame, justifiée dans le code par la simplicité.
+- Recopie de l'accélérateur à chaque cycle du solveur, même au repos : le code borne la copie statique en octets par pas mais la rend complète dès que la file de mises à jour est longue ; le motif de l'absence de test de changement n'est pas établi par la lecture.
 - Recouvrements calculés par le gameplay à chaque mouvement : choix historique, pas une propriété
   du solveur.
 - « Dormir » pour un statique, « peut simuler » toujours vrai.
@@ -457,7 +470,7 @@ Constats de lecture, pas mesures.
 - **EX-15** L'interface doit exposer un moyen de forcer le déterminisme et de le désactiver, avec
   son coût annoncé.
 - **EX-16** Le rewind doit être possible avec un historique borné, par îlot désynchronisé, et
-  l'interface de prédiction doit pouvoir être branchée par la spec `reseau`.
+  l'interface de prédiction doit pouvoir être branchée par le réseau (manque signalé en section 15).
 - **EX-17** Le moteur doit pouvoir mettre en pause un monde, avancer d'un pas et couper la simulation
   sans l'arrêter.
 - **EX-18** Les créations et destructions de corps en masse (chargement de niveau) ne doivent pas
@@ -487,7 +500,7 @@ Constats de lecture, pas mesures.
 - **Q-8** Quelle forme prennent les événements dans l'ECS : file d'événements par pas, composant
   éphémère, canal par abonnement ?
 - **Q-9** Quelle garantie de déterminisme offre Jolt sur les trois plates-formes cibles et à quel
-  coût ? Suffit-elle pour le rewind demandé par la spec `reseau` ?
+  coût ? Suffit-elle pour le rewind demandé par la prédiction côté client ?
 - **Q-10** Comment la resimulation s'articule-t-elle avec l'ordonnanceur : dans la tâche physique,
   ou sur un thread dédié, pour ne pas bloquer le pas courant ?
 - **Q-11** Le jeu écrit-il la pose d'un dynamique, et dans quelles conditions (téléportation,
@@ -501,23 +514,32 @@ Constats de lecture, pas mesures.
 
 ## 15. Limites de cette spec
 
+- **Manque : réplication et prédiction de la physique.** Aucune spec ne porte ce sujet (la spec `reseau` le signale aussi comme manque). Ici, seules sont lues l'interface de rembobinage et de resimulation (flux E) et la relève de la borne de temps de frame à la latence maximale supportée. À lire avant le design de physique (P5) pour la resimulation (politique, seuils de déviation, correction visuelle) et avant le design de réseau (P9) pour la réplication (état envoyé, quantification, cache de réplication). `[à vérifier]`
 - Le solveur lui-même n'est pas lu : contraintes, îlots, coloration, CCD, boucle de résolution,
-  marges, géométrie de collision, arbres d'accélération.
+  marges, géométrie de collision ; la structure d'accélération n'est lue que pour son cycle de copie (PHY-F7), pas pour sa construction ni ses requêtes internes. À lire dans la documentation de Jolt avant le design de physique (P5).
 - La destruction par fragments, les tissus, les déformables, les véhicules, la suspension, les
-  champs et l'animation physique sont seulement nommés.
+  champs et l'animation physique sont seulement nommés ; à lire avant le design de physique (P5) pour ceux que le jeu livré utilise, et avant celui de l'animation (P6b) pour l'animation physique.
 - La réplication physique, le cache de réplication, la quantification et les composants réseau de
-  physique sont relevés comme interfaces ; leur comportement relève de la spec `reseau`.
-- La cuisson des formes et le format des données de collision relèvent des specs d'assets et de cuisson.
+  physique sont seulement relevés comme interfaces ; leur comportement n'est lu dans aucune spec (voir le manque ci-dessus), à lire avant le design de réseau (P9).
+- La cuisson des formes et le format des données de collision relèvent des specs d'assets et de
+  cuisson ; or **aucune** de ces specs ne décrit les données de collision cuites : ce manque n'est
+  couvert ni ici ni dans les specs d'assets. À lire avant le design d'assets (P4) et avant celui de physique (P5).
+- Hors de cette spec, à lire dans la documentation de Jolt avant le design : les formes
+  disponibles, leurs capacités fixes (bornes de corps, de contraintes, de paires de contact), la
+  détection continue contre l'effet tunnel, le système de couches et de filtres de collision, et le
+  contrôleur de personnage de Jolt (avant le design de physique, P5).
+- La structure des corps et des contraintes d'un squelette (poupée de chiffon, ragdoll) n'est
+  décrite par aucune spec ; seule la simulation de corps est décrite ici. À lire avant le design de l'animation (P6b) et celui de physique (P5).
 - Les garanties de déterminisme entre plates-formes de Chaos ne sont pas établies par la lecture
-  `[à vérifier]`.
+  `[à vérifier]` ; à trancher avant le design de physique (P5), car la resimulation en dépend.
 - La sémantique exacte du sommeil (seuils, compteurs, propagation partielle d'îlot) n'est lue qu'à
-  son interface externe.
+  son interface externe ; à lire avant le design de physique (P5).
 - Que le thread de jeu traite bien, pendant le groupe de tick « pendant la physique », les tâches
   nommées à priorité haute dont la simulation attend dépend de la planification du moteur ;
-  la lecture établit la condition, pas la latence réelle `[à vérifier]`.
+  la lecture établit la condition, pas la latence réelle `[à vérifier]` ; à observer avant le design de physique (P5).
 - Un point reste ouvert : le comportement réel quand plusieurs solveurs sont présents dans un même
   monde (solveurs d'acteurs séparés) n'est lu que sur la création et l'ordre de mise à jour
-  `[à vérifier]`.
+  `[à vérifier]` ; à lire avant le design de physique (P5).
 - Les valeurs par défaut citées (bornes, pas, sous-pas, retard d'interpolation, historique, seuils
   de lissage) sont des constats de lecture sur la version 5.8 ; les projets peuvent les modifier.
 - Les canaux de pilotage par API distante et la sauvegarde d'état (section 16) n'ont pas été lus

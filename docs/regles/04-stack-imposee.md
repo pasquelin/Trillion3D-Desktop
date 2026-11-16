@@ -1,7 +1,7 @@
 # Stack imposée
 
 > Autorité : `docs/00-brief.md`, amendé par les décisions DEC-005, DEC-010, DEC-019,
-> DEC-023, DEC-026, DEC-027 et DEC-040 (`docs/plan/decisions.md`).
+> DEC-023, DEC-026, DEC-027, DEC-040, DEC-061, DEC-064 et DEC-072 (`docs/plan/decisions.md`).
 > Tout écart demande une **justification chiffrée** dans un doc de design.
 
 ## Langage
@@ -27,7 +27,7 @@ sont centralisées dans le `Cargo.toml` racine (`[workspace.dependencies]`).
 
 | Domaine | Imposé par le brief | Crate (version relevée) | Licence relevée | Chantier |
 |---------|---------------------|-------------------------|-----------------|:---:|
-| Maths | glam | `glam` 0.34 | MIT OR Apache-2.0 | P1 |
+| Maths | glam | `glam` 0.34, derrière la crate commune `t3dd_math` : aucune autre crate n'en dépend directement (DEC-072). La bibliothèque de maths de Trillion3D est candidate à ses côtés : `core.md` mesure les deux et dit laquelle sert où | MIT OR Apache-2.0 pour glam ; la bibliothèque de Trillion3D est le code du mainteneur (DEC-038) | P1 |
 | Fenêtrage | winit | `winit` 0.30 (ligne stable ; 0.31 en bêta à cette date) | Apache-2.0 | P2 |
 | Manettes | gilrs | `gilrs` 0.11 | Apache-2.0 / MIT | P2 |
 | Entrées brutes | natives par OS si winit ne suffit pas | à trancher en P2 | — | P2 |
@@ -41,8 +41,8 @@ sont centralisées dans le `Cargo.toml` racine (`[workspace.dependencies]`).
 | Textures | KTX2 + Basis Universal | `ktx2` 0.5, `basis-universal` 0.3 | Apache-2.0 ; MIT OR Apache-2.0 | P4 |
 | Import | gltf | `gltf` 1.4 | MIT OR Apache-2.0 | P4 |
 | Physique | Jolt via bindings, sur l'ordonnanceur du moteur | `joltc-sys` 0.3 (Jolt 5.0) ou bindings maison, à trancher en P5 | MIT OR Apache-2.0 | P5 |
-| Audio | kira ; le mainteneur écarte FMOD et Wwise pour la première version (DEC-023) | `kira` 0.12 | MIT OR Apache-2.0 | P6b |
-| Interface en jeu | aucune dépendance imposée : système à nous (DEC-025, DEC-030) | — | — | P6b |
+| Audio | kira ; le mainteneur écarte FMOD et Wwise pour la première version (DEC-023) | `kira` 0.12 — **en suspens** : elle dépend obligatoirement de `triple_buffer`, sous MPL-2.0, refusée par DEC-061. `audio.md` instruit deux voies, une exception nommée ou un mixage écrit sur `cpal`, et le mainteneur tranche (DEC-064, O-17) | MIT OR Apache-2.0 pour kira ; MPL-2.0 dans ses dépendances | P6b |
+| Interface en jeu | aucune dépendance imposée : système à nous (DEC-025, DEC-030) | — | — | P3b |
 | Sérialisation runtime | rkyv | `rkyv` 0.8 | MIT | P1, P4 |
 | Sérialisation outils et configs | serde | `serde` 1 | MIT OR Apache-2.0 | P0 |
 | Code de jeu isolé | wasmtime | `wasmtime` 50 (ligne stable ; 51 en version candidate à cette date) | Apache-2.0 WITH LLVM-exception | P7 |
@@ -50,11 +50,11 @@ sont centralisées dans le `Cargo.toml` racine (`[workspace.dependencies]`).
 | Arènas | bumpalo | `bumpalo` 3 | MIT OR Apache-2.0 | P1 |
 | SIMD | `core::arch` / wide | `wide` 1 | Zlib OR Apache-2.0 OR MIT | P1 |
 | Profilage | Tracy, CPU et GPU, dès le premier commit | `tracy-client` 0.19 | MIT / Apache-2.0 | P0 |
-| Interface de l'éditeur | le brief imposait egui + egui_dock ; **remplacés** par le système d'interface du moteur (DEC-040), dans le style de Trillion3D (DEC-019) | aucune : `t3dd_ui` | — | P6b, P8 |
-| Mise en forme du texte | ajout : écritures complexes et de droite à gauche, pour l'éditeur et les jeux | bibliothèque en Rust à choisir dans `interface-de-jeu.md` ; ni GPL ni LGPL | à vérifier en P6b | P6b |
-| Menus natifs | muda | `muda` 0.21 | Apache-2.0 OR MIT | P8 |
-| Dialogues natifs | rfd | `rfd` 0.18 | MIT | P8 |
-| Transport réseau | QUIC (quinn) ou UDP maison | `quinn` 0.11 | MIT OR Apache-2.0 | P9 |
+| Interface de l'éditeur | le brief imposait egui + egui_dock ; **remplacés** par le système d'interface du moteur (DEC-040), dans le style de Trillion3D (DEC-019) | aucune : `t3dd_ui` | — | P3b, P8 |
+| Mise en forme du texte | ajout : écritures complexes et de droite à gauche, pour l'éditeur et les jeux | bibliothèque en Rust à choisir dans `interface-de-jeu.md` ; licence de la liste blanche | à vérifier en P3b | P3b |
+| Menus natifs | muda | `muda` 0.21 | Apache-2.0 OR MIT | P3b |
+| Dialogues natifs | rfd | `rfd` 0.18 | MIT | P3b |
+| Transport réseau | QUIC (quinn) ou UDP maison | `quinn` 0.11, sans son option `platform-verifier`, qui tire une dépendance sous CDLA-Permissive-2.0 (DEC-061) | MIT OR Apache-2.0 | P9 |
 
 ### wasmtime après DEC-010
 
@@ -74,11 +74,52 @@ choisir dans `export-web.md`.
 | Besoin | Crate (version relevée) | Licence relevée | Chantier |
 |--------|-------------------------|-----------------|:---:|
 | Serveur MCP | `rmcp` 3 (SDK Rust du protocole) | Apache-2.0 | P1 |
-| Manuel et appels UTCP | `rs-utcp` 0.3, ou génération directe du manuel | MIT OR Apache-2.0 | P1 |
+| Manuel et appels UTCP | génération directe du manuel à partir du registre. `rs-utcp` 0.3 est **écartée** (DEC-061) : elle dépend obligatoirement d'un interpréteur de script dont une dépendance est sous MPL-2.0 | — | P1 |
 | Terminal | `clap` 4 | MIT OR Apache-2.0 | P1 |
 | Schémas | `schemars` 1 | MIT | P1 |
 
 À confirmer dans `docs/design/commandes.md`.
+
+### Les maths : une crate commune, deux candidates (DEC-072)
+
+Toutes les maths du moteur passent par `t3dd_math` : vecteurs, matrices, quaternions,
+positions du monde en `f64`, volumes englobants, rayons, courbes de couleur, suites à
+graine. Les autres crates ne dépendent d'aucune bibliothèque de maths : ainsi le choix
+de ce qu'il y a dessous se fait une fois, par la mesure, et se change sans toucher au
+reste.
+
+| Candidate | Ce qui est établi | Indiquée pour |
+|-----------|------------------------------------------|---------------|
+| `glam` | imposée par le brief ; types `f32` et `f64` ; voies SIMD, dont NEON d'après sa documentation `[à vérifier dans core.md]` | les boucles chaudes du natif, à confirmer par la mesure |
+| la bibliothèque de maths de Trillion3D | lue dans son source le 2026-11-16 : écrite pour donner les mêmes résultats au bit près que ses jumeaux du moteur web et sur tout hôte ; calcul scalaire, surtout en `f64` ; aucune voie SIMD en natif ; aucun `unsafe` ; aucun banc de vitesse | ce qui exige l'identité des résultats : préparation des assets, export web ; ailleurs si la mesure la donne gagnante |
+
+`core.md` les fait mesurer sur la machine de référence, boucle chaude par boucle chaude,
+par un banc préparatoire (`03-techniques-de-pointe.md`, « Mesurer avant la porte ») : il
+compare deux bibliothèques, sans code du moteur. Le design écrit laquelle sert où. Le
+SIMD portable (`wide`) passe lui aussi par `t3dd_math` : les lots de calcul vectorisés y
+vivent (T-CPU-2). Reprendre la bibliothèque de Trillion3D n'est pas un écart à la
+stack : le mainteneur l'a proposée. S'en servir ne dispense pas de la mesure. Un point
+pratique pour `core.md` : la licence que son manifeste déclare n'est pas dans la liste
+blanche de `deny.toml`, et le contrôle des licences la refuserait telle quelle ; le
+design dit comment le mainteneur, qui en est l'auteur, la met à disposition du moteur.
+
+## Licences admises (DEC-061)
+
+Seules les licences permissives de la liste blanche de `deny.toml` sont admises. GPL et
+LGPL étaient interdites par le brief ; le mainteneur refuse aussi **MPL-2.0** et
+**CDLA-Permissive-2.0**. La liste blanche ne s'allonge que par décision du mainteneur.
+
+La stack entière a été résolue une fois, le 2026-11-16, hors du workspace : 820 paquets,
+aucune licence GPL ou LGPL imposée. Trois dépendances tirent une licence refusée :
+
+| Dépendance | Ce qui tire la licence refusée | Traitement |
+|------------|--------------------------------|------------|
+| `rs-utcp` | un interpréteur de script, obligatoire, et l'une de ses dépendances (MPL-2.0) | écartée ; le manuel UTCP est généré directement |
+| `kira` | `triple_buffer`, obligatoire (MPL-2.0) ; ses décodeurs et l'option temps réel de sa couche de sortie, facultatifs (MPL-2.0) | en suspens : O-17, tranché en P6b |
+| `quinn` | son option `platform-verifier`, active par défaut (CDLA-Permissive-2.0) | gardée, option coupée |
+
+Chaque design refait ce contrôle pour ses dépendances, sur les versions du moment : une
+résolution change avec le temps.
 
 ## Contraintes sur l'éditeur
 
@@ -100,7 +141,7 @@ choisir dans `export-web.md`.
 
 | Interdit | Vérification |
 |----------|--------------|
-| Toute dépendance GPL ou LGPL, directe ou transitive | `cargo deny check licenses`, configuration `deny.toml`, en CI |
+| Toute dépendance GPL, LGPL, MPL ou CDLA, directe ou transitive : toute licence absente de la liste blanche (DEC-061) | `cargo deny check licenses`, configuration `deny.toml`, en CI |
 | Tout code repris d'Unreal | règle n°1, relecture de conformité, `tools/check-conformite.sh` |
 | C++ ou script visuel dans les projets | `tools/check-conformite.sh` refuse les fichiers C et C++ dans le dépôt |
 | Tout nom venu d'Unreal dans le moteur | `tools/check-conformite.sh`, contrôle du vocabulaire |
@@ -109,7 +150,8 @@ choisir dans `export-web.md`.
 
 1. Le besoin et la crate sont décrits dans le design du chantier, section « Stack et
    dépendances » : version, licence, poids à la compilation, alternatives.
-2. La licence n'est ni GPL ni LGPL, y compris pour les dépendances transitives.
+2. La licence figure dans la liste blanche de `deny.toml`, y compris pour les dépendances
+   transitives : ni GPL, ni LGPL, ni MPL, ni CDLA (DEC-061).
 3. La version est ajoutée dans `[workspace.dependencies]` du `Cargo.toml` racine ; les
    crates l'héritent avec `workspace = true`. Aucune version n'est écrite dans une crate.
 4. Un écart à la stack imposée (remplacer une crate imposée, s'en passer) exige des

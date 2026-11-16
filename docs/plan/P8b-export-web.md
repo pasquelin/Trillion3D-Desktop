@@ -20,6 +20,9 @@
   selon ce que Trillion3D sait faire (DEC-057). Une commande dit ce qui sera gardé,
   réduit ou perdu, avant tout export.
 - L'ajout nécessaire à Trillion3D est décrit dès P7 ; le mainteneur le réalise (DEC-055).
+- Trillion3D est **une cible d'export, comme le serait une autre plateforme** (DEC-060) :
+  le moteur garde ses noms partout, et c'est l'export qui traduit vers ceux de
+  Trillion3D.
 
 La place de ce chantier, après l'éditeur, est un choix de préparation (DEC-032). Le
 mainteneur peut l'avancer ou le reculer.
@@ -28,7 +31,7 @@ mainteneur peut l'avancer ou le reculer.
 
 | Design | Contenu | Crate |
 |--------|---------|-------|
-| `export-web.md` | Sous-ensemble exportable, formats pivots, conversion du niveau, des assets, des matériaux, de l'interface et de la logique de jeu, rapport de ce qu'un export perd, lancement du jeu exporté | `t3dd_export_web` |
+| `export-web.md` | Sous-ensemble exportable, formats pivots, conversion du document de scène vers le document de niveau de Trillion3D, des assets, des matériaux, de l'interface et de la logique de jeu ; **table de correspondance** entre nos commandes, nos types et nos réglages et ceux de Trillion3D ; rapport de ce qu'un export perd ; lancement du jeu exporté | `t3dd_export_web` |
 
 ## Ce que l'étude de Trillion3D a établi
 
@@ -36,10 +39,14 @@ mainteneur peut l'avancer ou le reculer.
 
 - Le niveau de l'éditeur Trillion3D est un document JSON versionné ; son compilateur lit
   des formats d'échange courants.
-- Ce compilateur est une crate Rust, appelable comme bibliothèque, à cache déterministe
-  adressé par contenu.
+- Ce compilateur est écrit en Rust, à cache déterministe adressé par contenu. L'export le
+  lance comme un programme séparé (DEC-077) : rien de lui n'est lié ni copié dans ce
+  dépôt. Il contient un simplificateur de maillages repris d'Unreal ; c'est l'outil de
+  Trillion3D, il reste chez lui.
 - Un jeu exporté est un dossier statique ; le SDK s'utilise sans l'éditeur.
-- La physique est Jolt des deux côtés.
+- La physique de Trillion3D est Jolt ; celle du moteur natif aussi, par des bindings
+  choisis en P5 (`04-stack-imposee.md`). Même bibliothèque ne veut pas dire mêmes
+  réglages : l'export les fait correspondre.
 
 **Ce qui le rend difficile**
 
@@ -53,6 +60,23 @@ mainteneur peut l'avancer ou le reculer.
 
 Les versions de formats et le commit de Jolt du cache physique sont à vérifier par le
 design. La licence de Trillion3D n'est pas un obstacle (DEC-038).
+
+**Ce que l'étude ne donne pas.** Sa section des limites le liste : les schémas du monde,
+du terrain, de la végétation et de la partition ne sont pas lus ; aucun exemple complet
+de document de niveau ; aucune description champ par champ des fichiers produits par le
+compilateur ; aucune interface pour de la logique de jeu en Rust. Trillion3D renomme en
+ce moment son vocabulaire : l'étude se remet à jour au début du chantier (T3D-11), et la
+table de correspondance se construit sur les noms du moment.
+
+**Les budgets du web sont des règles de l'export.** Mémoire WebAssembly, budget GPU,
+nombre de corps physiques : l'export les vérifie, réduit ou signale. Ils ne limitent
+jamais le jeu natif (T3D-3).
+
+## Dans l'éditeur (DEC-063)
+
+Ce chantier livre son panneau : ce qui sera gardé, réduit ou perdu avant tout export
+(T3D-8), le lancement de l'export et son suivi. Le design le décrit dans sa section
+« Dans l'éditeur », et chaque action du panneau est une commande (règle n°3).
 
 ## Défauts visés
 
@@ -69,7 +93,7 @@ design. La licence de Trillion3D n'est pas un obstacle (DEC-038).
 | Le jeu d'exemple exporté démarre dans un navigateur | test dédié | sur la machine de référence, navigateur WebGPU |
 | Durée d'un export complet et d'un réexport | chiffre publié | — |
 | Couverture de l'export | part des fonctions du jeu d'exemple qui survivent à l'export | chiffre publié, avec la liste de ce qui est perdu |
-| C-8, C-9 | — | toujours mesurés |
+| C-1, C-8, C-9 | — | toujours mesurés |
 
 Exemple : l'export de `examples/p7-jeu`.
 

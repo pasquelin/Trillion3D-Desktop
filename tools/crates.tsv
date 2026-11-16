@@ -2,7 +2,8 @@
 # Colonnes séparées par des tabulations : nom, chantier, couche, design, type (lib|macro), description (anglais).
 # Découpage provisoire (DEC-015) : chaque design peut l'amender.
 t3dd_profiling	P0	0	docs/design/workspace.md	lib	Tracy CPU and GPU instrumentation wrappers.
-t3dd_base	P1	0	docs/design/core.md	lib	Foundation types: generational handles, ids, time, math re-exports.
+t3dd_base	P1	0	docs/design/core.md	lib	Foundation types: generational handles, ids, time, errors and the log.
+t3dd_math	P1	0	docs/design/core.md	lib	Common maths for every crate: vectors, matrices, quaternions, 64-bit world positions, bounding volumes, rays, colour curves and seeded sequences.
 t3dd_alloc	P1	0	docs/design/core.md	lib	Global allocator, per-frame arenas, typed pools, allocation-counting test allocator.
 t3dd_topology	P1	0	docs/design/ordonnanceur.md	lib	CPU topology detection and placement of critical threads.
 t3dd_tasks	P1	1	docs/design/ordonnanceur.md	lib	Work-stealing task scheduler and per-frame dependency graph.
@@ -14,6 +15,7 @@ t3dd_frame	P1	1	docs/design/frame.md	lib	Frame pipelining, fixed timestep and tr
 t3dd_command	P1	1	docs/design/commandes.md	lib	Command registry: one declaration feeds the terminal, MCP and UTCP surfaces.
 t3dd_command_macros	P1	1	docs/design/commandes.md	macro	Derive macros for t3dd_command.
 t3dd_settings	P1	1	docs/design/reglages.md	lib	Settings registry: every tunable value is declared once with a default, bounds and a scope.
+t3dd_scene	P1	1	docs/design/scene.md	lib	Scene document: the editable source of truth, serialized through reflection and projected into the ECS.
 t3dd_cli	P1	5	docs/design/commandes.md	lib	Terminal front end generated from the command registry.
 t3dd_mcp	P1	5	docs/design/commandes.md	lib	MCP server generated from the command registry.
 t3dd_utcp	P1	5	docs/design/commandes.md	lib	UTCP manual generated from the command registry.
@@ -33,6 +35,9 @@ t3dd_material	P3	3	docs/design/eclairage.md	lib	Materials and deferred material 
 t3dd_lighting	P3	3	docs/design/eclairage.md	lib	Clustered lighting.
 t3dd_upscale	P3	3	docs/design/upscaling.md	lib	Temporal upscaler and vendor upscaler integrations.
 t3dd_render_levels	P3	3	docs/design/niveaux-de-rendu.md	lib	Render levels: named sets of setting values, device detection and runtime adaptation.
+t3dd_shadows	P3c	3	docs/design/ombres.md	lib	Shadow maps for directional, spot and point lights, with caching of unchanged regions.
+t3dd_sky	P3c	3	docs/design/ciel-et-atmosphere.md	lib	Sky, atmosphere, fog and clouds.
+t3dd_final_image	P3c	3	docs/design/image-finale.md	lib	Transparency, exposure, tone mapping, bloom and final image composition.
 t3dd_io	P4	2	docs/design/io-et-streaming.md	lib	Native asynchronous I/O backends.
 t3dd_asset	P4	3	docs/design/assets.md	lib	Zero-deserialization runtime asset formats and content-addressed handles.
 t3dd_streaming	P4	3	docs/design/io-et-streaming.md	lib	Priority streaming by distance and visibility.
@@ -42,14 +47,15 @@ t3dd_physics	P5	4	docs/design/physique.md	lib	Jolt physics driven by the engine 
 t3dd_world	P6	4	docs/design/monde.md	lib	Spatial cells, cell streaming and 64-bit world positions.
 t3dd_animation	P6b	4	docs/design/animation.md	lib	Skeletal animation, GPU skinning, blending, state machines, IK, retargeting and ragdoll.
 t3dd_audio	P6b	4	docs/design/audio.md	lib	Audio playback, bus mixing, 3D spatialization and streaming on a dedicated low-latency thread.
-t3dd_ui	P6b	4	docs/design/interface-de-jeu.md	lib	Retained user interface for games and for the editor, stored in the ECS and redrawn only when it changes.
+t3dd_ui	P3b	4	docs/design/interface-de-jeu.md	lib	Retained user interface for games and for the editor, stored in the ECS and redrawn only when it changes.
 t3dd_game	P7	4	docs/design/code-de-jeu.md	lib	Game-facing API: what a game written in Rust links against.
 t3dd_hot_reload	P7	4	docs/design/code-de-jeu.md	lib	Hot reload of Rust game code during development.
 t3dd_wasm_host	P7	4	docs/design/code-de-jeu.md	lib	Sandboxed host for Rust game code compiled to WebAssembly.
 t3dd_bundle	P7	5	docs/design/application-native.md	lib	Builds, bundles and signs a native game application.
 t3dd_editor_protocol	P8	5	docs/design/mode-play.md	lib	Protocol between the editor and the game process.
 t3dd_player	P8	5	docs/design/mode-play.md	lib	Game process launched by the editor in Play mode.
-t3dd_editor	P8	5	docs/design/editeur.md	lib	Editor built on t3dd_ui: on-demand redraw, transactions, every action a command.
+t3dd_editor	P3b	5	docs/design/editeur.md	lib	First editor built on t3dd_ui: 3D view, scene tree, inspector, undo, on-demand redraw, every action a command.
+t3dd_editor_tools	P8	5	docs/design/editeur-complet.md	lib	Specialised editing tools built on the first editor: material graph, asset editors, multi-view layouts.
 t3dd_export_web	P8b	5	docs/design/export-web.md	lib	Exports a project to the Trillion3D web runtime.
 t3dd_net	P9	4	docs/design/reseau.md	lib	Network transport.
 t3dd_replication	P9	4	docs/design/reseau.md	lib	ECS state replication, interest management, prediction and reconciliation.

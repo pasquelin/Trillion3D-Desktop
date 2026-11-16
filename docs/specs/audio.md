@@ -58,8 +58,8 @@ audio du monde (réverbération par zone).
 |-----------------|---------------|----------|
 | Audio Mixer | moteur de mélange par blocs, côté rendu | Seul moteur actif en 5.8 ; l'ancien moteur par plateforme n'est plus utilisé. |
 | Audio Device | contexte audio (une instance par monde ou par fenêtre d'aperçu) | Possède écouteurs, sons actifs, voix, catégories. |
-| Active Sound | son demandé et en cours de vie, côté jeu | Un par demande de lecture ; peut produire plusieurs instances de lecture. |
-| Wave Instance | une voix candidate : une onde à lire avec ses paramètres du moment | Triée par priorité pondérée par le volume. |
+| (pas de terme public) | son demandé et en cours de vie, côté jeu (« son actif » dans cette spec) | Un par demande de lecture ; peut produire plusieurs instances de lecture. Notion interne : nom neutre choisi ici. |
+| (pas de terme public) | voix candidate : une onde à lire avec ses paramètres du moment (« instance de lecture » dans cette spec) | Triée par priorité pondérée par le volume. Notion interne : nom neutre choisi ici. |
 | Source (voix) | emplacement de lecture réel dans le mélangeur | Nombre borné (32 par défaut). |
 | Audio Component | composant attaché à un objet, qui joue et suit un son | Pas d'activité propre par frame. |
 | Sound Class | catégorie hiérarchique de sons (musique, effets, voix, interface) | Porte volume, hauteur, filtre, échelle de distance. |
@@ -76,8 +76,11 @@ audio du monde (réverbération par zone).
 
 ### Flux A — un son d'impact joué à une position, en jeu
 
-Cas par défaut sur macOS : le « thread audio » est désactivé (voir section 6), donc la
-logique audio s'exécute sur le thread de jeu.
+Deux cas selon le contexte (voir section 6). Dans un jeu (hors éditeur), la configuration
+de base livrée active le « thread audio » : la logique de voix s'exécute alors dans une
+chaîne de tâches séparée du thread de jeu. Dans l'éditeur, il est toujours inactif : la
+logique audio s'exécute sur le thread de jeu. Le déroulé ci-dessous vaut pour les deux ;
+seul le contexte d'exécution des étapes de gestion des voix change.
 
 1. **Thread de jeu, pendant la simulation.** Le gameplay demande un son à une position (ou
    un composant audio démarre). Le moteur vérifie que le monde autorise l'audio, calcule la
@@ -172,12 +175,17 @@ du matériel, le mélangeur demande un échange de périphérique forcé.
 Quatre contextes d'exécution interviennent.
 
 **Thread de jeu.** Il appelle les points d'entrée, construit les sons actifs, et, par
-défaut sur macOS, exécute aussi toute la logique de voix. Par défaut, l'option de « thread
-audio » est désactivée : elle n'est lue que si la configuration du projet la demande, que le
-mode n'est pas éditeur et que la plateforme l'autorise. Dans ce cas par défaut, « envoyer au
-thread audio » signifie exécuter sur place. La mise à jour audio est appelée une fois par
-frame et, quand l'option de synchronisation est active (valeur par défaut), le moteur attend
-la fin de la mise à jour précédente avant d'en lancer une nouvelle.
+dans l'éditeur, exécute aussi toute la logique de voix. Origine de la valeur par défaut :
+dans le code, l'option de « thread audio » est inactive ; mais la configuration de base
+livrée l'active, et le démarrage lit cette configuration dès que le moteur n'est pas lancé en
+mode éditeur, que le multithreading est permis et que la plateforme n'a pas refusé (aucune
+surcharge macOS lue : la plateforme accepte par défaut). Valeur effective : **active dans un
+jeu, inactive dans l'éditeur**, sur macOS comme ailleurs ; aucune configuration macOS ne la
+surcharge. Quand elle est inactive, « envoyer au thread audio » signifie exécuter sur place.
+La mise à jour audio est appelée une fois par frame et, quand l'option de synchronisation
+est active (valeur par défaut du code ; aucune configuration livrée ne la change), le moteur
+attend la fin de la mise à jour précédente avant d'en lancer une nouvelle : le thread de jeu
+ne prend donc jamais plus d'une frame d'avance sur la logique de voix.
 
 **« Thread audio » optionnel.** Quand il est activé, ce n'est pas un thread dédié mais une
 chaîne de tâches sérialisée (un tuyau) sur le système de tâches, à priorité normale. Les
@@ -239,9 +247,10 @@ dépendances (bus lisant une voix, voix lisant un bus) et casse les cycles.
 - **Décodage** : une tâche asynchrone allouée par bloc décodé, un tampon entier 16 bits
   alloué et mis à zéro dans la tâche, puis converti en flottant. **Aucune** décompression
   complète en PCM n'est faite en cache : le mode de cache PCM est désactivé pour toutes les
-  plateformes ; chaque lecture d'un son court redécode.
+  plateformes ; chaque lecture d'un son court **compressé** redécode. Un son stocké en
+  échantillons bruts n'a rien à décoder : il est lu tel quel.
 - **Précache** : 2 blocs décodés conservés par onde (hors iOS) pour partir sans attente.
-- **Cache de flux** : réserve fixe de 64 Mo par défaut (réglable par plateforme), découpée en
+- **Cache de flux** : réserve fixe de 64 Mo par défaut (valeur du code ; réglable par plateforme dans la configuration), découpée en
   morceaux compressés ; éviction du moins récemment utilisé ; certains morceaux sont
   « retenus » (le premier morceau de sons marqués).
 - **Sorties** : tampon circulaire de 2 blocs de 1024 trames, tampon de dépilage remis à zéro
@@ -287,9 +296,12 @@ dépendances (bus lisant une voix, voix lisant un bus) et casse les cycles.
   Deux sons déclenchés dans la même frame commencent ensemble, deux déclenchés dans deux
   frames peuvent commencer dans le même bloc ou à deux blocs d'écart.
 - **CL-5 — Occlusion.** Un seul rayon, de la position du son vers l'écouteur, par son
-  occluable, au plus toutes les 0,1 s par défaut. **Par défaut, le rayon est exécuté de
-  façon synchrone sur le thread qui met à jour l'audio** (le thread de jeu quand le thread
-  audio est désactivé). Une variante asynchrone fait aller-retour par le thread de jeu et le
+  occluable, au plus toutes les 0,1 s par défaut. **Par défaut (code ; aucune configuration
+  livrée ne le change), le rayon est exécuté de façon synchrone sur le thread qui met à
+  jour l'audio** : le thread de jeu dans l'éditeur ou quand le thread audio est inactif, la
+  chaîne de tâches audio dans un jeu où la configuration de base l'active — et alors
+  l'interrogation de la scène depuis cette chaîne est un point de contact avec le monde de
+  jeu qui n'a pas été suivi [à vérifier]. Une variante asynchrone fait aller-retour par le thread de jeu et le
   moteur de requêtes de scène. Le résultat n'est qu'un booléen interpolé (filtre passe-bas
   et atténuation) en 0,1 s par défaut ; l'occlusion est désactivée par défaut dans les
   profils d'atténuation. Les greffons d'occlusion remplacent ce calcul.
@@ -303,7 +315,14 @@ dépendances (bus lisant une voix, voix lisant un bus) et casse les cycles.
   périphérique audio par défaut du système est reconfiguré pour un tampon de 256 trames
   (réglage qui touche tout le système).
 - **CL-8 — Taille de bloc ignorée.** La taille de bloc demandée par le projet ou la ligne de
-  commande est ignorée sur macOS : la valeur est codée en dur à 1024.
+  commande est ignorée sur macOS : la plateforme renvoie toujours 1024, quelle que soit la
+  demande (constat de code ; la configuration de base livrée déclare aussi 1024 pour macOS,
+  sans effet puisque la plateforme ne la lit pas). Le **nombre de tampons en file** est à
+  2 dans le code de la plateforme ; la configuration de base livrée déclare 1, mais la
+  plateforme macOS ne lit pas cette configuration : valeur effective 2 par défaut. Seule la
+  ligne de commande peut le changer sur macOS (elle l'emporte sur la valeur de la
+  plateforme) ; la ligne de commande peut aussi demander une autre taille de bloc, mais la
+  plateforme la remet à 1024.
 - **CL-9 — Taux d'échantillonnage.** La lecture du taux du matériel semble utiliser un
   sélecteur de propriété qui ne correspond pas ; [à vérifier à l'exécution] : le format de
   sortie est annoncé à 48 kHz par défaut et la conversion éventuelle vers le taux réel du
@@ -338,7 +357,7 @@ Constats de lecture, aucune mesure.
 
 | Coût | Nature | Quand | Passe à l'échelle avec |
 |------|--------|-------|------------------------|
-| Mise à jour audio sur le thread de jeu (collecte, tri, atténuation, concurrence, boucle sur les sources) | travail sur le thread de jeu | Chaque frame, par défaut | Nombre de sons actifs et de voix |
+| Mise à jour audio (collecte, tri, atténuation, concurrence, boucle sur les sources) | travail sur le thread de jeu dans l'éditeur ; sur la chaîne de tâches audio dans un jeu | Chaque frame | Nombre de sons actifs et de voix |
 | Copie du tableau des sons actifs et des propriétés de toutes les catégories | allocation, travail inutile | Chaque frame | Sons actifs, catégories |
 | Tri de toutes les instances de lecture, comparateur qui recalcule le volume pondéré | travail inutile | Chaque frame | n log n sur les instances |
 | Rayon d'occlusion synchrone | travail sur le thread de jeu, appel à la scène | Toutes les 0,1 s par son occluable | Nombre de sons occluables |
@@ -348,7 +367,7 @@ Constats de lecture, aucune mesure.
 | Tâche de rendu par source plus une tâche « maître » avec attente | thread, tâche, allocation | Chaque bloc (47 fois par seconde environ) | Voix actives |
 | Remise à zéro de 3 à 4 tampons par source et par bloc | travail inutile | Chaque bloc | Voix |
 | Décodage par blocs de 4800 trames | thread (pool), allocation, conversion | Chaque 100 ms par voix en lecture | Voix compressées |
-| Redécodage à chaque lecture d'un son court (pas de cache PCM) | travail refait | Chaque lecture | Taux de déclenchement |
+| Redécodage à chaque lecture d'un son court compressé (pas de cache PCM ; les sons bruts n'en ont pas besoin) | travail refait | Chaque lecture | Taux de déclenchement |
 | Attente du thread de rendu sur le décodage | verrou, attente | Au changement de bloc d'une voix | Voix, charge du pool |
 | Verrou unique du cache de flux | verrou | À chaque accès de morceau par un décodeur | Voix en flux |
 | Sous-mix en série | thread | Chaque bloc | Profondeur de l'arbre, effets |
@@ -360,12 +379,12 @@ Constats de lecture, aucune mesure.
 | Id | Défaut | Mécanisme en cause | Conséquence | Réf. D1–D16 | Gravité |
 |----|--------|--------------------|-------------|:---:|:---:|
 | `AUD-F1` | Latence de bout en bout structurellement longue et cadencée par blocs | Mise à jour audio une fois par frame ; double tampon de commandes relevé au plus une fois par bloc ; bloc de rendu de 1024 trames ; file de sortie de 2 blocs ; tampon matériel de 256 trames | Des bornes sommées : au moins environ 43 ms entre le calcul d'un bloc et son écoute, plus jusqu'à environ 21 ms d'attente de la relève, plus jusqu'à une frame de jeu avant la relève, plus un nombre de frames d'attente de préparation du fichier. Le minimum ne diminue pas quand le CPU est plus rapide (valeurs dérivées des constantes lues, non mesurées) | D15 | haute |
-| `AUD-F2` | Réglages de latence ignorés sur macOS | Taille de bloc codée en dur, nombre de tampons fixé à 2, tampon matériel imposé au périphérique système | Le projet ne peut pas réduire la latence ; changer le tampon du périphérique affecte les autres applications | D15 | haute |
+| `AUD-F2` | Réglages de latence ignorés sur macOS | Taille de bloc codée en dur à 1024 ; nombre de tampons à 2 par défaut (la configuration de base livrée en déclare 1 mais la plateforme ne la lit pas ; seule la ligne de commande le change) ; tampon matériel imposé au périphérique système | Le projet ne peut pas réduire la taille de bloc par réglage ; il ne peut changer le nombre de tampons que par la ligne de commande ; changer le tampon du périphérique affecte les autres applications | D15 | haute |
 | `AUD-F3` | Le rendu audio dépend du pool de tâches du jeu | Le thread de rendu lance des tâches de haute priorité sur le pool partagé et attend ; le code documente un interblocage avec les workers | Un pic de charge du jeu retarde le rendu audio, risque d'interblocage, inversion de priorité | D2 | haute |
 | `AUD-F4` | Le décodage peut bloquer le mélange entier | Le thread de rendu attend la fin de la tâche de décodage d'une voix au changement de bloc ; la tâche part sur le pool général ou d'arrière-plan | Une seule voix en retard fait manquer le bloc pour toutes les autres : trou global | D13 | haute |
-| `AUD-F5` | La logique de voix tourne dans la frame de jeu par défaut | Le thread audio est désactivé par défaut ; mise à jour appelée en fin de frame ; occlusion synchrone | Le coût audio s'ajoute à la frame du jeu et croît avec les sons ; les à-coups de collecte ou d'I/O se voient dans le son | D2 | haute |
+| `AUD-F5` | La logique de voix tourne dans la frame de jeu dans l'éditeur, et reste liée à la frame dans un jeu | Dans le code, le thread audio est inactif par défaut ; la configuration de base livrée l'active, et le démarrage la lit hors éditeur : valeur effective **active dans un jeu, inactive dans l'éditeur**. Ce « thread » est une chaîne de tâches sérialisée sur le pool partagé, à priorité normale ; la mise à jour est appelée en fin de frame et le thread de jeu attend la fin de la précédente (synchronisation active par défaut) ; occlusion synchrone ; chaîne suspendue pendant la collecte | Dans l'éditeur, le coût audio s'ajoute à la frame et croît avec les sons : la gêne y est forte (haute pour l'éditeur) ; la gravité retenue est celle d'un jeu livré. Dans un jeu, le coût quitte le thread de jeu mais reste cadencé par la frame et dépendant du pool partagé (voir AUD-F3) : une frame longue retarde la logique de voix, la collecte la suspend | D2 | moyenne |
 | `AUD-F6` | Allocations sur le chemin chaud | Un son actif et ses instances par demande, une fermeture par paramètre et par voix, une tâche et un tampon par bloc décodé, copies de tableaux par frame, tâches lancées par bloc | Pression d'allocation proportionnelle au nombre de sons et de frames ; contention possible d'allocateur sur le thread de rendu | D4 | haute |
-| `AUD-F7` | Redécodage permanent des sons courts | Le cache PCM est désactivé pour toutes les plateformes ; toute onde est décodée à chaque lecture | CPU et allocations répétés pour les effets très fréquents, sans bénéfice mémoire visible | D4 | moyenne |
+| `AUD-F7` | Redécodage permanent des sons courts compressés | Le cache PCM est désactivé pour toutes les plateformes ; toute onde compressée est décodée à chaque lecture (les ondes stockées en échantillons bruts ne se décodent pas) | CPU et allocations répétés pour les effets compressés très fréquents ; le contournement (stocker brut) coûte de la mémoire et du disque | D4 | moyenne |
 | `AUD-F8` | Coût fixe quand rien ne joue | Flux ouvert en permanence, thread de rendu qui lance une tâche à chaque bloc, mise à jour audio par frame même sans son | Réveils continus à environ 47 Hz et travail par frame sans effet | D16 | moyenne |
 | `AUD-F9` | Rappel temps réel non strictement temps réel | Le rappel prend un verrou en essai, remet à zéro un tampon de 8 Ko, signale un événement (appel système), peut journaliser | Risque de gigue ou d'inversion dans le thread le plus sensible ; priorité de rendu non temps réel | D15 | moyenne |
 | `AUD-F10` | Support macOS incomplet | Aucun changement de périphérique, stéréo seulement, un seul périphérique, lecture du taux à vérifier | Casque ou interface branché en cours de jeu : comportement non géré ; pas de multicanal | hors liste | haute |
@@ -503,6 +522,8 @@ Constats de lecture, aucune mesure.
   groupe de travail) n'a pas été lue ; seule la valeur de priorité nominale l'a été. Les
   décisions d'attente du système sur CoreAudio (décalage de sécurité, latence du
   périphérique) ne sont pas dans le source lu. [à vérifier]
+- Les ondes stockées en échantillons bruts (type de tampon natif) ne se décodent pas : constat
+  de lecture sur la création du tampon, chemin de lecture complet non suivi. [à vérifier]
 - Le comportement réel de la lecture du taux d'échantillonnage macOS est à vérifier à
   l'exécution. [à vérifier]
 - Les chiffres de latence de la section 11 sont dérivés des constantes lues (1024 trames,
@@ -512,6 +533,19 @@ Constats de lecture, aucune mesure.
 - Les graphes sonores (cues, MetaSounds), les horloges quantifiées, AudioLink, le champ
   sonore ambisonique, la capture micro, le rendu hors-ligne et les décodeurs concrets
   (Bink, Opus, ADPCM, RAD, Vorbis) n'ont pas été lus au-delà de leurs interfaces.
+- **Non lus du tout** : l'effet Doppler (et donc le calcul de la vitesse relative entre
+  source et écouteur), le rôle de plusieurs écouteurs (choix de l'écouteur qui règle un son,
+  partage de la réverbération, écran partagé), la spatialisation binaurale et le rendu
+  ambisonique. Un design qui les vise doit d'abord les faire lire.
+- Valeurs par défaut vérifiées avec leur origine : thread audio (code : inactif ;
+  configuration de base : actif ; effectif hors éditeur : actif), taille de bloc et nombre
+  de tampons macOS (code de la plateforme ; la configuration de base livrée les déclare
+  mais la plateforme ne les lit pas), nombre de voix 32 (code ; aucune configuration livrée
+  ne le surcharge), cache de flux 64 Mo (code ; la configuration de base livrée déclare la même valeur pour Windows seulement, rien pour macOS), occlusion et rayon
+  asynchrone (code ; aucune surcharge de configuration livrée lue). Le moteur de mélange
+  par blocs est annoncé comme le seul actif ; la configuration de base livrée porte pourtant
+  un réglage d'activation du mélangeur à « faux » : aucune lecture de ce réglage n'existe
+  dans le source du runtime, c'est un reste inerte.
 - Le chemin de mise à jour de l'écouteur depuis la caméra et la cadence de remontée des
   résultats vers le thread de jeu n'ont pas été lus en détail. [à vérifier]
 - Les dépendances vers `assets-chargement-et-streaming` (lecture de morceaux, mémoire des
@@ -522,7 +556,7 @@ Constats de lecture, aucune mesure.
 | Action ou état | Nature | Canal dans UE | Pilotable sans interface graphique ? | Remarque |
 |----------------|--------|---------------|:---:|----------|
 | Couper le son de sortie / régler le volume principal | action, réglage | console, ligne de commande, code | oui | Le muet n'existe que hors version finale. |
-| Taille de bloc, nombre de tampons en file, nombre de voix | réglage | ligne de commande, fichier de configuration, paramètres du projet | oui (partiel) | Taille de bloc **sans effet** sur macOS. |
+| Taille de bloc, nombre de tampons en file, nombre de voix | réglage | ligne de commande, fichier de configuration, paramètres du projet | oui (partiel) | Sur macOS : taille de bloc **sans effet** (toujours 1024) ; nombre de tampons en file à 2 par défaut (code de la plateforme), la valeur 1 de la configuration livrée n'étant pas lue, seule la ligne de commande le change. |
 | Activer le thread audio, le suspendre | réglage, action | configuration au démarrage, console | partiel | Le mode éditeur l'interdit. |
 | Priorité et affinité du thread de rendu | réglage | console | oui | |
 | Jouer un son (2D, 3D, composant) | action | script (Blueprint), code ; éditeur (aperçu) | non (aucun équivalent console général lu) | Aucune commande console générale de lecture lue ; à confirmer. [à vérifier] |

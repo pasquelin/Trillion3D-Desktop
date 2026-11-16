@@ -19,6 +19,9 @@ Ils répondent à D14 (temps de compilation) et à la spec `modules-et-build`.
 - **Macros procédurales à part**, dans des crates `*_macros` légères.
 - **Les crates vides ne déclarent aucune dépendance.** Les dépendances entre crates sont
   fixées par les designs, pas par le squelette.
+- **La couche dit de qui on dépend, pas quand on est livré.** `t3dd_ui` est en couche 4
+  et livrée en P3b, avant les assets de la couche 3 : elle ne dépend alors que de ce qui
+  existe (DEC-063).
 - **Chaque crate déclare son chantier, sa couche et son design** dans
   `[package.metadata.t3dd]`. Le contrôle de conformité refuse tout code dans une crate dont
   le design n'est pas validé.
@@ -29,19 +32,20 @@ Ils répondent à D14 (temps de compilation) et à la spec `modules-et-build`.
 
 | Couche | Nom | Contenu |
 |:---:|-----|---------|
-| 0 | Socle | mémoire, types de base, profilage, topologie : ne dépend de rien d'autre dans le moteur |
-| 1 | Cœur | tâches, ECS, réflexion, frame, registre de commandes, registre de réglages |
+| 0 | Socle | mémoire, types de base, maths communes, profilage, topologie : ne dépend de rien d'autre dans le moteur |
+| 1 | Cœur | tâches, ECS, réflexion, document de scène, frame, registre de commandes, registre de réglages |
 | 2 | Plateforme et GPU | fenêtre, entrées, I/O, couche GPU et ses backends, shaders, render graph, présentation |
-| 3 | Contenu et rendu | assets, streaming, géométrie, matériaux, renderer, niveaux de rendu, rendu avancé |
-| 4 | Simulation et monde | physique, monde, animation, audio, interface en jeu, code de jeu, réseau |
-| 5 | Applications et outils | façade du moteur, terminal, MCP, UTCP, cook, import, build d'application, éditeur, process de jeu, export web |
+| 3 | Contenu et rendu | assets, streaming, géométrie, matériaux, renderer, niveaux de rendu, ombres, ciel, image finale, rendu avancé |
+| 4 | Simulation et monde | physique, monde, animation, audio, interface des jeux et de l'éditeur, code de jeu, réseau |
+| 5 | Applications et outils | façade du moteur, terminal, MCP, UTCP, cook, import, build d'application, premier éditeur et ses outils spécialisés, process de jeu, export web |
 
 ### Couche 0 — Socle
 
 | Crate | Chantier | Design | Rôle |
 |-------|:---:|--------|------|
 | `t3dd_profiling` | P0 | `workspace.md` | Tracy CPU and GPU instrumentation wrappers. |
-| `t3dd_base` | P1 | `core.md` | Foundation types: generational handles, ids, time, math re-exports. |
+| `t3dd_base` | P1 | `core.md` | Foundation types: generational handles, ids, time, errors and the log. |
+| `t3dd_math` | P1 | `core.md` | Common maths for every crate: vectors, matrices, quaternions, 64-bit world positions, bounding volumes, rays, colour curves and seeded sequences. |
 | `t3dd_alloc` | P1 | `core.md` | Global allocator, per-frame arenas, typed pools, allocation-counting test allocator. |
 | `t3dd_topology` | P1 | `ordonnanceur.md` | CPU topology detection and placement of critical threads. |
 
@@ -58,6 +62,7 @@ Ils répondent à D14 (temps de compilation) et à la spec `modules-et-build`.
 | `t3dd_command` | P1 | `commandes.md` | Command registry: one declaration feeds the terminal, MCP and UTCP surfaces. |
 | `t3dd_command_macros` | P1 | `commandes.md` | Derive macros for t3dd_command. |
 | `t3dd_settings` | P1 | `reglages.md` | Settings registry: every tunable value is declared once with a default, bounds and a scope. |
+| `t3dd_scene` | P1 | `scene.md` | Scene document: the editable source of truth, serialized through reflection and projected into the ECS. |
 
 ### Couche 2 — Plateforme et GPU
 
@@ -84,6 +89,9 @@ Ils répondent à D14 (temps de compilation) et à la spec `modules-et-build`.
 | `t3dd_lighting` | P3 | `eclairage.md` | Clustered lighting. |
 | `t3dd_upscale` | P3 | `upscaling.md` | Temporal upscaler and vendor upscaler integrations. |
 | `t3dd_render_levels` | P3 | `niveaux-de-rendu.md` | Render levels: named sets of setting values, device detection and runtime adaptation. |
+| `t3dd_shadows` | P3c | `ombres.md` | Shadow maps for directional, spot and point lights, with caching of unchanged regions. |
+| `t3dd_sky` | P3c | `ciel-et-atmosphere.md` | Sky, atmosphere, fog and clouds. |
+| `t3dd_final_image` | P3c | `image-finale.md` | Transparency, exposure, tone mapping, bloom and final image composition. |
 | `t3dd_asset` | P4 | `assets.md` | Zero-deserialization runtime asset formats and content-addressed handles. |
 | `t3dd_streaming` | P4 | `io-et-streaming.md` | Priority streaming by distance and visibility. |
 | `t3dd_virtual_geometry` | P10 | `geometrie-virtualisee.md` | Virtualized geometry: cluster hierarchy, continuous LOD, software rasterization. |
@@ -95,11 +103,11 @@ Ils répondent à D14 (temps de compilation) et à la spec `modules-et-build`.
 
 | Crate | Chantier | Design | Rôle |
 |-------|:---:|--------|------|
+| `t3dd_ui` | P3b | `interface-de-jeu.md` | Retained user interface for games and for the editor, stored in the ECS and redrawn only when it changes. |
 | `t3dd_physics` | P5 | `physique.md` | Jolt physics driven by the engine task scheduler. |
 | `t3dd_world` | P6 | `monde.md` | Spatial cells, cell streaming and 64-bit world positions. |
 | `t3dd_animation` | P6b | `animation.md` | Skeletal animation, GPU skinning, blending, state machines, IK, retargeting and ragdoll. |
 | `t3dd_audio` | P6b | `audio.md` | Audio playback, bus mixing, 3D spatialization and streaming on a dedicated low-latency thread. |
-| `t3dd_ui` | P6b | `interface-de-jeu.md` | Retained user interface for games and for the editor, stored in the ECS and redrawn only when it changes. |
 | `t3dd_game` | P7 | `code-de-jeu.md` | Game-facing API: what a game written in Rust links against. |
 | `t3dd_hot_reload` | P7 | `code-de-jeu.md` | Hot reload of Rust game code during development. |
 | `t3dd_wasm_host` | P7 | `code-de-jeu.md` | Sandboxed host for Rust game code compiled to WebAssembly. |
@@ -114,32 +122,35 @@ Ils répondent à D14 (temps de compilation) et à la spec `modules-et-build`.
 | `t3dd_mcp` | P1 | `commandes.md` | MCP server generated from the command registry. |
 | `t3dd_utcp` | P1 | `commandes.md` | UTCP manual generated from the command registry. |
 | `t3dd_engine` | P1 | `core.md` | Engine facade assembling the runtime crates. |
+| `t3dd_editor` | P3b | `editeur.md` | First editor built on t3dd_ui: 3D view, scene tree, inspector, undo, on-demand redraw, every action a command. |
 | `t3dd_import` | P4 | `assets.md` | Source asset import. |
 | `t3dd_cook` | P4 | `assets.md` | Incremental content-addressed cook and hot asset reload. |
 | `t3dd_bundle` | P7 | `application-native.md` | Builds, bundles and signs a native game application. |
 | `t3dd_editor_protocol` | P8 | `mode-play.md` | Protocol between the editor and the game process. |
 | `t3dd_player` | P8 | `mode-play.md` | Game process launched by the editor in Play mode. |
-| `t3dd_editor` | P8 | `editeur.md` | Editor built on t3dd_ui: on-demand redraw, transactions, every action a command. |
+| `t3dd_editor_tools` | P8 | `editeur-complet.md` | Specialised editing tools built on the first editor: material graph, asset editors, multi-view layouts. |
 | `t3dd_export_web` | P8b | `export-web.md` | Exports a project to the Trillion3D web runtime. |
 
 Les rôles sont les descriptions des manifestes, en anglais comme le code.
 
 ## Par chantier
 
-56 crates.
+62 crates.
 
 | Chantier | Crates |
 |:---:|--------|
 | P0 | `t3dd_profiling` |
-| P1 | `t3dd_base`, `t3dd_alloc`, `t3dd_topology`, `t3dd_tasks`, `t3dd_ecs`, `t3dd_ecs_macros`, `t3dd_reflect`, `t3dd_reflect_macros`, `t3dd_frame`, `t3dd_command`, `t3dd_command_macros`, `t3dd_settings`, `t3dd_cli`, `t3dd_mcp`, `t3dd_utcp`, `t3dd_engine` |
+| P1 | `t3dd_base`, `t3dd_math`, `t3dd_alloc`, `t3dd_topology`, `t3dd_tasks`, `t3dd_ecs`, `t3dd_ecs_macros`, `t3dd_reflect`, `t3dd_reflect_macros`, `t3dd_frame`, `t3dd_command`, `t3dd_command_macros`, `t3dd_settings`, `t3dd_scene`, `t3dd_cli`, `t3dd_mcp`, `t3dd_utcp`, `t3dd_engine` |
 | P2 | `t3dd_platform`, `t3dd_input`, `t3dd_gpu`, `t3dd_gpu_metal`, `t3dd_gpu_vulkan`, `t3dd_gpu_d3d12`, `t3dd_shader`, `t3dd_render_graph`, `t3dd_present` |
 | P3 | `t3dd_geometry`, `t3dd_renderer`, `t3dd_material`, `t3dd_lighting`, `t3dd_upscale`, `t3dd_render_levels` |
+| P3b | `t3dd_ui`, `t3dd_editor` |
+| P3c | `t3dd_shadows`, `t3dd_sky`, `t3dd_final_image` |
 | P4 | `t3dd_io`, `t3dd_asset`, `t3dd_streaming`, `t3dd_import`, `t3dd_cook` |
 | P5 | `t3dd_physics` |
 | P6 | `t3dd_world` |
-| P6b | `t3dd_animation`, `t3dd_audio`, `t3dd_ui` |
+| P6b | `t3dd_animation`, `t3dd_audio` |
 | P7 | `t3dd_game`, `t3dd_hot_reload`, `t3dd_wasm_host`, `t3dd_bundle` |
-| P8 | `t3dd_editor_protocol`, `t3dd_player`, `t3dd_editor` |
+| P8 | `t3dd_editor_protocol`, `t3dd_player`, `t3dd_editor_tools` |
 | P8b | `t3dd_export_web` |
 | P9 | `t3dd_net`, `t3dd_replication` |
 | P10 | `t3dd_virtual_geometry`, `t3dd_virtual_shadows`, `t3dd_gi`, `t3dd_virtual_texture` |

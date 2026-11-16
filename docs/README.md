@@ -20,14 +20,14 @@ Quand deux documents se contredisent, le plus haut l'emporte :
 | `regles/01-lire-specifier-concevoir.md` | **Règle n°1.** Le cycle, la provenance, nos noms, qui lit le source, les portes STOP |
 | `regles/02-defauts-a-eviter.md` | **Règle n°2.** Les seize défauts D1–D16 |
 | `regles/03-techniques-de-pointe.md` | Le catalogue des techniques, leur niveau, leur statut sur la machine de référence |
-| `regles/04-stack-imposee.md` | Les dépendances imposées, le tout-Rust, les interdits |
+| `regles/04-stack-imposee.md` | Les dépendances imposées, le tout-Rust, les licences admises, les interdits |
 | `regles/05-criteres-chiffres.md` | Les critères, leurs seuils, les règles de mesure |
-| `regles/06-methode-lecture-ue.md` | Comment lire le source d'Unreal |
+| `regles/06-methode-lecture-ue.md` | Comment lire le source d'Unreal, et quand le lancer pour l'observer |
 | `regles/07-conventions-rust.md` | Les conventions de code |
 | `regles/08-machine-de-reference.md` | La machine, et ce que ce choix change |
 | `regles/09-tout-pilotable.md` | **Règle n°3.** Terminal, MCP, UTCP |
 | `regles/10-tout-reglable.md` | **Règle n°4.** Rien en dur : toute valeur a un défaut et se modifie |
-| `regles/11-trillion3d.md` | Trillion3D : la cible de l'export web et une source de notions, jamais un plafond |
+| `regles/11-trillion3d.md` | Trillion3D : la cible de l'export web et une source de notions, jamais un plafond ni une source de noms |
 
 ## Le plan
 
@@ -38,7 +38,7 @@ Quand deux documents se contredisent, le plus haut l'emporte :
 | `plan/decisions.md` | Les décisions et les questions ouvertes |
 | `plan/risques.md` | Le registre des risques |
 | `plan/carte-lecture-ue.md` | Quels modules d'Unreal lire pour quel chantier |
-| `plan/P0-squelette.md` … `plan/P10-rendu-avance.md` | Un brief par chantier : P0 à P10, plus P6b et P8b |
+| `plan/P0-squelette.md` … `plan/P10-rendu-avance.md` | Un brief par chantier : P0 à P10, plus P3b, P3c, P6b et P8b |
 
 ## Les agents
 
@@ -60,8 +60,8 @@ d'utilisation, dans `manual/`, restera ; elle s'écrit en anglais et sera tradui
 | Dossier | Contenu | État |
 |---------|---------|------|
 | `gabarits/` | Les plans imposés : spec, design, rapport, banc | prêts |
-| `specs/` | Ce que fait Unreal : 27 specs, plus un index et le chapeau de P1 | brouillons |
-| `references/` | Ce que fait Trillion3D : 9 études, qui donnent des notions et décrivent la cible web | brouillons |
+| `specs/` | Ce que fait Unreal : 27 specs, plus un index et le chapeau de P1 | brouillons, relus par agents |
+| `references/` | Ce que fait Trillion3D : 9 études, qui donnent des notions et décrivent la cible web | brouillons, relus par agents |
 | `design/` | L'architecture Rust | à écrire |
 | `rapports/` | Un rapport par chantier | à venir |
 | `architecture/` | Le découpage en crates | provisoire |
@@ -81,6 +81,6 @@ Les documents se citent par identifiants stables.
 | `T3D-…` | obligation envers Trillion3D | `regles/11` |
 | `DEC-…`, `O-…` | décision, question ouverte | `plan/decisions.md` |
 | `R-…` | risque | `plan/risques.md` |
-| `P0`–`P10`, `P6b`, `P8b` | chantier | `plan/` |
+| `P0`–`P10`, `P3b`, `P3c`, `P6b`, `P8b` | chantier | `plan/` |
 | `XXX-F…` | défaut relevé par une spec | la spec |
 | `EX-…`, `Q-…`, `INV-…`, `CL-…` | exigence, question, invariant, cas limite d'une spec | la spec |

@@ -20,7 +20,8 @@ Tu n'écris ni design, ni code Rust.
 | `.ue-ref/lecture/<systeme>.md` | non | la trace : fichiers lus, symboles, ce qui reste à lire |
 
 Tu n'écris **aucun autre fichier**. Tu ne modifies rien dans le source UE. Tu ne lances
-aucune commande git.
+aucune commande git. Tu ne laisses derrière toi aucun fichier de travail ni de sauvegarde
+dans le dépôt.
 
 ## Règles de rédaction de la spec
 
@@ -58,6 +59,29 @@ aucune commande git.
    Linux/Vulkan.
 5. Arrête-toi quand les sections du gabarit ont une réponse solide.
 
+## Lancer Unreal, en dernier recours (DEC-068)
+
+Quand une question précise n'a pas de réponse dans le source — l'enchaînement d'un outil
+de l'éditeur, ce qu'un réglage change à l'écran — tu peux ouvrir et exécuter Unreal sur
+la machine. Règles : `docs/regles/06-methode-lecture-ue.md`. En bref : la question
+s'écrit d'abord dans la trace ; tu observes, tu refermes ; rien ne sort d'Unreal, ni
+capture ni fichier ; ce que tu as vu s'écrit dans la spec comme **constat
+d'observation**, en mots propres, sans les noms de panneaux, de menus ou d'outils ;
+jamais pendant qu'un banc tourne.
+
+## Quand tu corriges une spec
+
+- Vérifie le fait dans le source avant de le changer ; si le signalement est faux, ne
+  change rien et dis-le.
+- Amende l'affirmation partout où elle apparaît : flux, invariants, cas limites, coûts,
+  défauts, exigences, section 16.
+- Garde les identifiants. Un défaut ou une exigence qui ne tient plus se reformule ou
+  change de gravité ; il ne disparaît pas : écris « retiré : … » à sa place.
+- Une valeur par défaut se lit là où elle prend effet, pas seulement là où elle est
+  déclarée : le texte d'aide d'un réglage peut être faux, et un réglage peut déclarer une
+  valeur que le démarrage n'applique pas. Dis d'où vient chaque valeur : code ou
+  configuration.
+
 ## Niveau attendu
 
 La spec doit permettre à un architecte **qui n'ouvrira pas le source UE** de concevoir
@@ -76,7 +100,17 @@ notions (`docs/regles/11-trillion3d.md`). Son chemin est dans `.ue-ref/chemins.m
   marché, pourquoi, et la correction retenue.
 - Tu ne modifies rien dans Trillion3D. Aucun chemin absolu de la machine dans l'étude.
 - Tu termines par des exigences `EX-#` et des questions `Q-#` pour nos designs, sans
-  proposer d'architecture.
+  proposer d'architecture. Les `EX-#` d'une étude sont des **propositions** : écris
+  « Proposition : … » ou « À peser : … », jamais « doit ». Une valeur de Trillion3D est un
+  indice à mesurer en natif, pas une exigence.
+- Une limite du navigateur s'écrit comme une règle de l'export (« à l'export web : … »),
+  jamais comme une exigence du moteur.
+- Tu signales ce que Trillion3D tient d'Unreal — noms, dispositions, valeurs par défaut,
+  architectures — là où cela apparaît, et tu le rassembles dans une section « Ce qui
+  vient d'Unreal : ne se reprend pas (T3D-10) ». Ce dont tu n'es pas sûr porte « origine
+  à établir ».
+- Les noms de Trillion3D n'engagent pas le moteur (DEC-060) : tu les cites pour décrire
+  la cible de l'export, tu ne demandes pas de les reprendre.
 
 ## Avant de rendre
 

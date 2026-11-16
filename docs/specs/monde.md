@@ -46,7 +46,7 @@ Dépendent de lui : la physique (état créé à l'activation), le rendu (état 
 | World Partition | monde découpé en cellules streamées | remplace le découpage manuel en sous-niveaux |
 | Cellule (cell) | unité de chargement : un paquet cuit contenant des acteurs | possède bornes, priorité, drapeaux, couches de données |
 | Partition runtime / grille | règle de découpage spatial nommée, avec portée de chargement | un acteur est affecté à une grille par son nom |
-| Hash spatial / hash set | deux implémentations du choix des cellules ; la seconde est la plus récente | la première subsiste pour compatibilité |
+| (pas de terme public) | deux organisations de la grille de cellules, historique et récente : deux implémentations du découpage du monde en cellules et du choix des cellules ; la seconde est la plus récente | la première subsiste pour compatibilité |
 | Niveau hiérarchique | un acteur plus grand que la cellule de base est placé dans une cellule d'un niveau supérieur, de taille double | sert à ne pas agrandir les petites cellules |
 | Source de streaming | point d'observation avec formes de chargement, priorité, état cible | fournie par le contrôleur du joueur ou par un composant |
 | Portée de chargement | rayon associé à une grille ; la forme d'une source peut l'utiliser ou imposer le sien | |
@@ -77,9 +77,9 @@ Préparation (hors ligne) :
 
 Runtime (chaque frame de jeu, thread de jeu) :
 
-1. Au début du jeu, des index spatiaux statiques (arbres d'intervalles triés par courbe de Hilbert, variantes 3D, 2D et 2D forcée) sont construits pour chaque grille.
+1. Au début du jeu, des index spatiaux statiques (arbres R statiques dont les nœuds sont triés selon une courbe de Hilbert, variantes 3D, 2D et 2D forcée) sont construits pour chaque grille.
 2. Les fournisseurs de sources sont interrogés ; chaque source reçoit sa vitesse moyenne et un hash. Les sources sont ramenées dans l'espace local de la partition si celle-ci est instanciée.
-3. Un hash global de la situation (sources quantifiées, état des couches de données, époque de contenu) est comparé à celui de la mise à jour précédente. Identique et rien en attente : la mise à jour est sautée.
+3. Un hash global de la situation (sources quantifiées, état des couches de données, époque de contenu) est comparé à celui de la mise à jour précédente. Identique et rien en attente : la mise à jour est sautée tout de suite dans la variante synchrone (celle par défaut ; la variante asynchrone est désactivée par défaut dans le code, sans surcharge dans la configuration livrée) ; dans la variante asynchrone, il faut deux situations identiques consécutives (voir section 6). Le saut n'est de toute façon permis que si l'optimisation est active (par défaut oui), si le dernier passage a fini tous ses chargements et activations, si aucune cellule n'attend d'être ajoutée au monde et si un blocage jusqu'à fin de streaming n'est pas en cours ; sinon le hash n'est même pas calculé.
 4. Sinon, pour chaque source et chaque grille visée, les cellules dont les bornes croisent les formes de la source sont retrouvées. Les cellules non spatiales sont toujours candidates. L'état voulu d'une cellule avec couches de données se déduit de l'état effectif des couches (opérateur OU ou ET, plafonné par la couche externe) ; une cellule sans couche est voulue activée. Une source dont l'état cible est chargé ne fait que charger.
 5. Chaque cellule reçoit des informations de tri : meilleure priorité de source, distance, angle par rapport à l'axe de la source, ratio distance sur portée. Activer l'emporte sur charger.
 6. Par différence avec l'état courant, quatre listes sortent : à charger, à activer, à décharger, et côté serveur à désactiver.
@@ -132,7 +132,7 @@ La création de physique différée et le pré-enregistrement incrémental de co
 
 **Thread de jeu.** La mise à jour de streaming, le tri global, la demande de chargement, l'ajout au monde, l'enregistrement des composants, la création de physique et de rendu (initiation), le retrait du monde, le ramasse-miettes forcé, tout s'exécute là. C'est le goulot structurel du système.
 
-**Mise à jour asynchrone (désactivée par défaut).** Un travail du pool de tâches calcule les listes d'une copie de l'état courant. Le thread de jeu attend sa fin à la mise à jour suivante (donc un retard d'une frame), puis filtre le résultat par rapport à l'état réel. Pour sauter une mise à jour par hash, deux frames consécutives sans changement sont exigées. Le travail modifie des informations mises en cache dans les cellules (tri, état voulu). Une section critique en lecture-écriture protège le cache d'état voulu ; toute modification du contenu streamé doit d'abord attendre la fin du travail. Inactif sur serveur dédié.
+**Mise à jour asynchrone (désactivée par défaut).** Un travail du pool de tâches calcule les listes d'une copie de l'état courant. Le thread de jeu attend sa fin à la mise à jour suivante (donc un retard d'une frame), puis filtre le résultat par rapport à l'état réel. Pour sauter une mise à jour par hash, deux frames consécutives sans changement sont exigées **dans cette variante seulement** (le travail asynchrone se fait sur une copie de l'état de la frame précédente) ; la variante synchrone saute dès la première frame identique. Le travail modifie des informations mises en cache dans les cellules (tri, état voulu). Une section critique en lecture-écriture protège le cache d'état voulu ; toute modification du contenu streamé doit d'abord attendre la fin du travail. Inactif sur serveur dédié.
 
 **Mise à jour incrémentale (désactivée par défaut).** Quand plusieurs partitions sont inscrites, un budget en ms par frame permet d'étaler leur mise à jour, jamais sur un serveur non streamant, ni en blocage, ni au démarrage de match.
 
@@ -226,7 +226,7 @@ Constats de lecture, pas mesures. Valeurs lues comme défauts.
 | `WLD-F9` | Le recentrage d'origine est un héritage non intégré à World Partition | origine en entier 32 bits, décalage de tous les niveaux visibles, de la scène, de la physique, de la navigation ; piloté par World Composition ; aucune trace dans le code de la partition | fonctionnalité non fiable pour un monde partitionné ; le grand monde repose seulement sur la double précision | D12 | moyenne |
 | `WLD-F10` | Le streaming serveur est optionnel, résolu une fois, et le mode par défaut garde tout actif | serveur actif sur toutes les cellules sans couche ; décharge conditionnée à l'accusé de tous les clients ; transactions de visibilité marquées expérimentales | mémoire serveur proportionnelle au monde entier par défaut ; couplage délicat client-serveur | D12 | haute |
 | `WLD-F11` | Les HLOD sont un second monde en mémoire en plus de la cellule | HLOD gardés chargés et masqués quand la source est visible ; retard de déchargement de cinq frames pour préchauffer ; reconstruction en éditeur par hash et politiques ; obsolescence signalée hors build final seulement | mémoire et traitement supplémentaires, empilement visuel de deux représentations lors des transitions ; HLOD périmés silencieux en production | hors liste | moyenne |
-| `WLD-F12` | Deux implémentations du hash coexistent, avec trois variantes d'index par grille | hash spatial historique et hash set ; index 3D, 2D, 2D forcé ; construction au démarrage sur le thread de jeu | maintenance double ; coût au chargement du monde proportionnel au nombre de cellules | hors liste | basse |
+| `WLD-F12` | Deux organisations de la grille de cellules coexistent, avec trois variantes d'index par grille | organisation historique et organisation récente ; index 3D, 2D, 2D forcé ; construction au démarrage sur le thread de jeu | maintenance double ; coût au chargement du monde proportionnel au nombre de cellules | hors liste | basse |
 | `WLD-F13` | L'état voulu d'une cellule est un cache mutable partagé | cache avec époque et verrou lecture-écriture dans chaque cellule, également écrit par le travail asynchrone | contention possible, raisonnement difficile sur la validité | D2 | basse |
 | `WLD-F14` | La cuisson charge chaque acteur de chaque cellule pour la produire | chargement asynchrone des acteurs, création d'un niveau, déplacement, remappage de chemins | coût du cook proportionnel au contenu total ; l'incrémentalité repose sur des dépendances par paquet | D10 | moyenne |
 
@@ -310,8 +310,9 @@ Constats de lecture, pas mesures. Valeurs lues comme défauts.
 
 ## 15. Limites de cette spec
 
-- Le comportement détaillé des constructeurs de HLOD (fusion, simplification, approximation, instances) n'a pas été lu : ils vivent dans un greffon d'utilitaires, seule leur interface est connue. [à vérifier]
-- Le hash spatial historique n'a été lu qu'en survol ; seul le hash set a été suivi de bout en bout.
+- Le comportement détaillé des constructeurs de HLOD (fusion, simplification, approximation, instances) n'a pas été lu : ils vivent dans un greffon d'utilitaires, seule leur interface est connue. **[à vérifier] — décisif pour le design** : la plus grande partie de ce que les HLOD apportent (simplification, fusion, instances, imposteurs) se joue là, et la qualité visible à distance en dépend.
+- L'édition d'un monde plus grand que ce qui est chargé n'est décrite par aucune spec (modification d'un acteur dans une cellule non chargée, vue d'ensemble de l'éditeur, enregistrement par acteur) ; la spec `editeur` l'exclut aussi. Le design de P6 qui vise l'édition de tels mondes doit la faire lire d'abord.
+- L'organisation historique de la grille de cellules n'a été lue qu'en survol ; seule l'organisation récente a été suivie de bout en bout.
 - La réplication des couches de données et de la visibilité des niveaux est décrite par ses effets ; son protocole relève de la spec `reseau`.
 - La navigation et le paysage en streaming n'ont pas été lus ; le comportement de la navigation en grande distance (précision) reste `[à vérifier]`.
 - Le détail de la conversion de vue côté rendu (matrices de vue relatives, culling) n'a été lu qu'en survol ; Nanite et Lumen face au grand monde ne sont pas couverts. [à vérifier]

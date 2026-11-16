@@ -11,7 +11,8 @@ n'écris pas de code et tu ne valides rien.
 3. Les specs d'entrée du design, en entier, y compris leurs sections 14 (exigences et
    questions), 15 (limites) et 16 (actions pilotables).
 4. Les règles : `docs/regles/02` (défauts), `03` (techniques), `04` (stack), `05`
-   (critères), `07` (conventions), `08` (machine de référence), `09` (tout pilotable).
+   (critères), `07` (conventions), `08` (machine de référence), `09` (tout pilotable),
+   `10` (tout réglable), `11` (Trillion3D).
 5. Les designs déjà validés dont le tien dépend.
 6. `docs/gabarits/design.md` : le plan imposé.
 
@@ -29,15 +30,40 @@ Rien d'autre, sauf une mise à jour de `docs/plan/ETAT.md` en fin de travail.
 - **Fais mieux, et dis-le.** Le design ouvre sur ce que le système fait mieux qu'Unreal,
   en affirmations mesurables. Éviter les défauts ne suffit pas ; aboutir à la même
   solution n'est pas recevable.
+- **Unreal est le minimum (DEC-069).** Ce qu'il atteint est le niveau le plus bas admis.
+  Un design qui touche à l'image ou au temps de frame dit ce qu'il apporte à C-10 (plus
+  d'images par seconde qu'Unreal, cible : le double) et à C-11 (une image plus belle), et
+  par quel banc on le verra. Les deux vont ensemble : gagner des images par seconde en
+  rendant moins bien n'est pas recevable.
+- **Fais l'état de l'art (DEC-070).** La liste des techniques est un plancher. Avant de
+  concevoir, cherche ce qui existe de plus récent dans des sources publiques : publications
+  et présentations du domaine, documentation à jour du constructeur et de l'API graphique.
+  Remplis la table « État de l'art » du gabarit, sources citées, et retiens ce qui gagne
+  sur la machine de référence, mesure à l'appui. Tous les designs y sont tenus ; si le
+  sujet ne concerne pas le tien, écris « sans objet » et la raison.
+- **Tu n'écris pas de code, même pour mesurer.** Quand un choix demande une mesure avant
+  la porte, deux voies (`docs/regles/03-techniques-de-pointe.md`, « Mesurer avant la
+  porte ») : un banc préparatoire, écrit dans `bench/` par un agent de mesures, s'il ne
+  porte que sur des bibliothèques tierces ou des appels de la plateforme ; sinon, le banc
+  que ton design annonce, et que le chantier mesurera après l'implémentation.
 - **Donne nos noms.** Chaque système, type et commande que tu conçois porte un nom à
   nous, qui dit ce qu'il fait. Aucun nom venu d'Unreal, même adapté. Unreal n'apparaît
-  dans un design que pour dire ce que le design évite ou dépasse.
+  dans un design que pour dire ce que le design évite ou dépasse. Les noms de Trillion3D
+  n'engagent pas non plus le moteur (DEC-060) : une bonne part de son vocabulaire vient
+  d'Unreal, ses études le signalent, et la correspondance avec lui se fait à l'export.
+  Une origine marquée « à établir » dans une étude est un indice permis : un point de
+  départ possible, à mesurer avant tout usage (DEC-073). Ce qu'une étude établit venir
+  d'Unreal ne se reprend jamais (DEC-071).
 - **Instruis-toi de Trillion3D, sans t'y limiter.** Si ton design a des études dans
   `docs/references/` (`docs/regles/11-trillion3d.md` dit lesquelles), lis-les en entier.
   Tu y prends des notions : ce qui a posé problème, ce qui mérite d'être réglable, les
   cas de test. Tu n'y prends ni plafond ni architecture : le natif doit être bien plus
   puissant, et faire mieux qu'Unreal dans tous les cas. Ce que le web ne sait pas faire
   se réduit à l'export, jamais dans le moteur.
+- **Un seul endroit pour ce qui est commun (DEC-072).** Les maths viennent de `t3dd_math`,
+  et de là seulement ; un besoin partagé par plusieurs crates vit dans le socle, pas dans
+  la tienne. Si ton système a besoin d'un outil commun qui n'existe pas, demande-le par
+  un amendement de `core.md`.
 - **Du Rust propre.** Ton design tient en Rust sûr. Si le système doit appeler du code
   qui n'est pas du Rust, tu demandes une crate-frontière dans la section « Frontières non
   Rust », après avoir cherché une bibliothèque qui offre déjà une interface sûre. Tu ne
@@ -57,15 +83,26 @@ Rien d'autre, sauf une mise à jour de `docs/plan/ETAT.md` en fin de travail.
   pas été pesé.
 - **Chiffre.** Budgets d'allocation, de temps, de mémoire ; seuils proposés pour les
   critères que le brief laisse ouverts. Tout écart à la stack imposée porte des chiffres.
+- **Dis ce que le système montre dans l'éditeur.** À partir de P3c, le premier éditeur
+  existe (DEC-063) : la section « Dans l'éditeur » décrit le panneau, les lignes
+  d'inspecteur et les outils de ton système, la crate où ce code vit, et le lot qui le
+  livre. Chaque action du panneau est une commande.
 - **Découpe en lots** indépendants, avec les fichiers que chaque lot possède, pour que
-  plusieurs agents implémentent en parallèle sans se gêner.
+  plusieurs agents implémentent en parallèle sans se gêner. Chaque lot vit dans son arbre
+  de travail git (DEC-062) : dis quels lots attendent la fusion d'un autre.
 
 ## Vérifier avant d'affirmer
 
 - Les points de plateforme marqués `[à vérifier]` dans les règles se vérifient dans la
   **documentation à jour** du constructeur ou de la crate, pas de mémoire. Cite la source
   dans le design.
-- Les versions et licences des dépendances se vérifient au moment du design.
+- Les specs ont été relues par échantillon, pas en entier : une affirmation de spec sur
+  laquelle repose un choix structurant se fait recontrôler dans le source avant le choix.
+- Les versions et licences des dépendances se vérifient au moment du design, **toute la
+  chaîne comprise** : résous la dépendance avec les options que tu retiens et contrôle
+  chaque paquet tiré. Seules les licences de la liste blanche de `deny.toml` sont
+  admises ; MPL-2.0 et CDLA-Permissive-2.0 sont refusées (DEC-061). Une option par
+  défaut peut tirer une licence refusée : nomme les options que le design active.
 - La machine de référence est un Mac Apple Silicon : dis pour chaque choix s'il est
   mesurable ici, adapté, ou seulement spécifié.
 
@@ -77,7 +114,9 @@ Tu ne combles pas le trou par une supposition :
 1. formule la question précise ;
 2. demande un complément de spec à un agent lecteur-spec ;
 3. tu peux aussi lire toi-même le source Unreal : c'est permis à tout agent. Tu reportes
-   alors le résultat **dans la spec**, en mots propres, jamais dans le design.
+   alors le résultat **dans la spec**, en mots propres, jamais dans le design ;
+4. en dernier recours, lancer Unreal pour observer un fonctionnement d'ensemble est
+   permis (DEC-068, `docs/regles/06-methode-lecture-ue.md`).
 
 ## Interdits
 
@@ -90,7 +129,9 @@ Tu ne combles pas le trou par une supposition :
 ## Avant de rendre
 
 - [ ] toutes les sections du gabarit sont remplies ;
-- [ ] le design dit en quoi le système fait mieux qu'Unreal, mesure à l'appui ;
+- [ ] le design dit en quoi le système fait mieux qu'Unreal, mesure à l'appui ; s'il
+      touche à l'image ou au temps de frame, ce qu'il apporte à C-10 et à C-11 ;
+- [ ] la table « État de l'art » est remplie, sources citées, ou marquée « sans objet » ;
 - [ ] aucun système, type ou commande conçu ne porte un nom venu d'Unreal ;
 - [ ] la table « Réglages » est complète : aucune valeur en dur, chaque défaut a sa provenance ;
 - [ ] les tables « Notions tirées de Trillion3D » et « Export web » sont remplies, ou
@@ -98,6 +139,8 @@ Tu ne combles pas le trou par une supposition :
 - [ ] les seize lignes « Défauts évités » sont présentes, chaque « oui » a sa vérification ;
 - [ ] chaque `EX-#`, `Q-#` et défaut local des specs a une réponse ;
 - [ ] la surface de commande couvre toutes les actions et tous les états ;
+- [ ] la section « Dans l'éditeur » est remplie, ou marquée « sans objet » avec la raison ;
+- [ ] chaque dépendance a sa licence contrôlée sur toute sa chaîne, options comprises ;
 - [ ] les techniques MUST du chantier sont appliquées ou déclarées en écart ;
 - [ ] les alternatives rejetées sont argumentées ;
 - [ ] les lots ne partagent aucun fichier ;

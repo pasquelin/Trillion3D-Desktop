@@ -16,7 +16,7 @@
 | `renderer.md` | Scène GPU persistante à mises à jour incrémentales, culling GPU en deux passes avec HZB, draws indirects et compaction, meshlets, visibility buffer | `t3dd_renderer`, `t3dd_geometry` |
 | `eclairage.md` | Matériaux décrits en données par un graphe de nœuds compilé en shader à la préparation des assets (DEC-052), appliqués en passe différée par tuiles ou par groupes, éclairage clusterisé, structure de la frame | `t3dd_material`, `t3dd_lighting` |
 | `upscaling.md` | Upscaler temporel maison, intégration des upscalers des constructeurs, résolution dynamique, vecteurs de mouvement | `t3dd_upscale` |
-| `niveaux-de-rendu.md` | Niveaux de rendu repris de Trillion3D : la table des valeurs par niveau, le choix automatique selon l'appareil, l'adaptation en cours de jeu, le changement à chaud, les budgets | `t3dd_render_levels` |
+| `niveaux-de-rendu.md` | Niveaux de rendu, sur le mécanisme de Trillion3D et avec notre propre échelle (DEC-071) : la table des valeurs par niveau, le choix automatique selon l'appareil, l'adaptation en cours de jeu, le changement à chaud, les budgets | `t3dd_render_levels` |
 
 ## Notions tirées de Trillion3D (DEC-057)
 
@@ -56,6 +56,12 @@ Trillion3D Desktop s'inspire :
 | Budgets | mémoire GPU, pools, mémoire CPU ; sous pression on affiche plus grossier, on ne refuse jamais |
 | Garde-fou | aucun niveau ne dégrade l'erreur en pixels de la géométrie |
 
+**Le mécanisme, pas l'échelle (DEC-071).** L'étude établit que l'échelle à cinq rangs,
+le découpage en groupes et plusieurs de leurs valeurs viennent d'Unreal. Ils ne se
+reprennent pas : `niveaux-de-rendu.md` choisit le nombre de niveaux, leurs noms et leurs
+groupes, et mesure chaque valeur sur la machine de référence. Le tableau ci-dessus décrit
+Trillion3D ; il ne fixe rien pour le moteur.
+
 Pièges que l'étude relève dans Trillion3D, à ne pas reproduire : un réglage écrit à la
 main sur un groupe fixé à un niveau nommé est enregistré sans effet (d'où REG-14) ; le
 niveau le plus bas coupe toutes les ombres alors que son aide en promet ; aucune table
@@ -63,9 +69,26 @@ de coûts par niveau n'est publiée ; aucun outil ne permet à un agent de chois
 préréglage ou de lancer la mesure.
 
 Ce que `niveaux-de-rendu.md` ajoute pour un ordinateur (T3D-2) : des niveaux au-dessus
-de `cinematic` si le matériel le permet, les écrans à haute fréquence, plusieurs API
-graphiques, et un coût mesuré par niveau sur la machine de référence. Chaque valeur d'un
-niveau reste un réglage modifiable (règle n°4).
+du plus haut niveau de Trillion3D si le matériel le permet, les écrans à haute fréquence,
+plusieurs API graphiques, et un coût mesuré par niveau sur la machine de référence. Chaque
+valeur d'un niveau reste un réglage modifiable (règle n°4).
+
+## Ce que P3 ne rend pas encore (DEC-065)
+
+Les ombres, le ciel et l'atmosphère, la transparence et le post-traitement ne sont pas
+de ce chantier : ils arrivent en P3c, après le premier éditeur (P3b). P3 rend des
+surfaces opaques éclairées, sans ombre portée, et une image sans chaîne finale au-delà
+de l'upscaling.
+
+Ce que les designs de P3 doivent préparer pour autant :
+
+- `eclairage.md` décrit la structure de la frame en y réservant la place des ombres, du
+  ciel, des surfaces transparentes et de la chaîne finale, pour que P3c s'y branche sans
+  la refaire ;
+- `renderer.md` dit comment une vue supplémentaire (une vue d'ombre, une seconde vue
+  d'éditeur) réutilise la scène GPU et le culling ;
+- `renderer.md` dit aussi comment un dessin en peu de lots, hors de la scène 3D, passe
+  par le renderer : l'interface de P3b s'en sert.
 
 ## Défauts visés
 
@@ -81,7 +104,7 @@ niveau reste un réglage modifiable (règle n°4).
 
 | MUST dans la première version | SHOULD avant la fin du chantier |
 |-------------------------------|---------------------------------|
-| T-RND-1, T-RND-2, T-RND-3, T-RND-4, T-RND-5, T-CPU-2 | T-RND-10, T-RND-11, T-BUILD-3 |
+| T-RND-1, T-RND-2, T-RND-3, T-RND-4, T-RND-5, T-CPU-2 | T-RND-10, T-RND-11, T-BUILD-3, T-GPU-8 (GPU à tuiles), T-RND-15 (matériaux physiquement fondés) |
 
 Statut : l'upscaler maison et MetalFX sont mesurés ; DLSS et XeSS sont conçus sans être
 mesurés ; un portage de FSR vers Metal est à évaluer. Le design isole chaque upscaler
@@ -94,8 +117,10 @@ tiers derrière la même interface.
 | C-S1 1 M d'instances, 10 k meshes | `bench/rendu-1m-instances` | ≥ 60 fps sur la machine de référence |
 | CMP-1 objets dynamiques | `bench/cmp-objets-dynamiques` | reproduit dans Unreal 5.8 |
 | CMP-2 géométrie massive | `bench/cmp-geometrie-massive` | reproduit dans Unreal 5.8 |
+| C-10 avance sur Unreal | les deux bancs `cmp-*` | plancher : plus d'images par seconde qu'Unreal, en moyenne et sur le 1 % le plus lent ; cible : le double (DEC-069) |
+| C-11 qualité d'image | — | **non mesuré** en P3 (DEC-074) : l'image n'a ni ombres ni ciel, aucun rendu hors temps réel ne lui correspond. Le rapport publie les captures côte à côte ; la mesure commence en P3c |
 | C-5 scène immobile | `bench/scene-immobile-gpu` | avec une vraie scène |
-| C-1, C-2, C-3, C-6, C-7, C-8 | — | toujours mesurés |
+| C-1, C-2, C-3, C-6, C-7, C-8, C-9 | — | toujours mesurés |
 
 Exemple : `examples/p3-scene` — une scène dense, pilotable par commandes.
 
@@ -107,7 +132,18 @@ P3 ouvre la comparaison. Prérequis à réunir **pendant P2** (DEC-050) :
   mainteneur les lance ;
 - les scènes CMP-1 et CMP-2 décrites sans ambiguïté dans leur fiche de banc, pour être
   reconstruites à l'identique des deux côtés ;
-- les mêmes réglages d'affichage : résolution, fréquence, synchronisation.
+- les mêmes réglages d'affichage : résolution, fréquence, synchronisation ;
+- les mêmes fonctions de rendu des deux côtés : tant que le moteur n'a ni ombres, ni
+  ciel, ni post-traitement, Unreal est réglé sans eux, et la fiche du banc le dit. La
+  comparaison sur image complète se fait en P3c (DEC-065) ;
+- Unreal dans son meilleur réglage raisonnable pour la scène, jamais bridé. Son rendu
+  hors temps réel, image de référence de C-11 (DEC-075), est essayé pendant P2 ; il ne
+  sert qu'à partir de P3c.
+
+**Unreal est le minimum (DEC-069).** Ses chiffres, relevés pendant P2, sont le niveau le
+plus bas admis. Chaque design de P3 dit ce qu'il apporte à C-10 et à C-11, et les deux se
+lisent ensemble : plus d'images par seconde pour une image moins belle n'est pas un gain.
+En P3, C-11 n'est pas encore mesuré (DEC-074) : les captures côte à côte en tiennent lieu.
 
 La comparaison se fait sur Mac, où le backend d'Unreal est moins complet qu'ailleurs
 (`docs/regles/08-machine-de-reference.md`). Le rapport le rappelle : un écart mesuré ici
@@ -150,13 +186,15 @@ ne se transpose pas tel quel à Windows.
 
 1. Relire les specs ; lever les `[à vérifier]` décisifs.
 2. Vérifier dans la documentation Apple les capacités Metal marquées `[à vérifier en P3]`.
-3. Rédiger les trois designs, relecture de conformité, **STOP-design** pour chacun.
+3. Rédiger les quatre designs, relecture de conformité, **STOP-design** pour chacun.
 4. Après validation : implémenter par lots, mesurer, comparer avec Unreal.
 5. `docs/rapports/RAPPORT-P3.md`, puis **STOP-chantier**.
 
 ## Terminé quand
 
-- [ ] Les trois designs portent `Statut : VALIDÉ`.
+- [ ] Les quatre designs portent `Statut : VALIDÉ`.
 - [ ] C-S1 est mesuré ; CMP-1 et CMP-2 sont mesurés des deux côtés, captures à l'appui.
+- [ ] C-10 est publié scène par scène : le plancher est tenu, l'écart à la cible du double est dit.
+- [ ] Les captures côte à côte sont publiées ; C-11 est écrit « non mesuré » (il commence en P3c, DEC-074).
 - [ ] Scène immobile : coût GPU mesuré et publié.
 - [ ] L'exemple se pilote par commandes ; le rapport est déposé.

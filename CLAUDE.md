@@ -29,7 +29,7 @@ Définies dans `.claude/commands/`.
 | Commande | Effet |
 |----------|-------|
 | `/etat` | résume l'état du projet et la prochaine action possible |
-| `/chantier P#` | déroule l'étape suivante du chantier, jusqu'à la prochaine porte |
+| `/chantier P#` | déroule l'étape suivante du chantier (P0 à P10, P3b, P3c, P6b, P8b), jusqu'à la prochaine porte |
 | `/spec <systeme>` | relit ou complète une spec |
 | `/design <systeme>` | rédige un design |
 | `/implementer <design> <lot>` | implémente un lot d'un design validé |
@@ -44,5 +44,11 @@ Définies dans `.claude/commands/`.
 - Trillion3D se lit, il ne se modifie pas ; son chemin est dans le même fichier.
 - Un seul banc à la fois sur la machine.
 - Aucun commit, aucun push sans demande explicite du mainteneur. Le dépôt est privé.
+  Une seule exception (DEC-062) : un implémenteur committe sur la branche de son lot, dans
+  son arbre de travail. Jamais sur `main`, jamais de push, jamais de fusion sans demande.
+- Les implémenteurs se lancent avec l'isolation par arbre de travail git (`worktree`) :
+  un lot, un arbre, une branche.
+- Le source Unreal se lit ; l'application Unreal peut aussi être lancée sur la machine
+  quand la lecture ne suffit pas à comprendre (DEC-068). Jamais pendant un banc.
 - Aucun `unsafe` hors d'une crate-frontière autorisée ; tu n'écris jamais dans
   `tools/frontieres-autorisees.txt`.

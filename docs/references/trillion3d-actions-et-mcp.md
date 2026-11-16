@@ -16,9 +16,9 @@ Trillion3D Editor est un éditeur de jeu qui tourne dans une page web, sur le mo
 3. **Une action d'édition = un pas d'annulation.** Un glisser de poignée est un seul pas, grâce à un jeton de « geste ».
 4. Un **pont Node** local (`bridge/`) relie un agent MCP (HTTP ou stdio) à la page de l'éditeur par une WebSocket. Le pont ne contient aucune logique d'éditeur : il relaie `tools/list` et `tools/call`.
 
-Ordre de grandeur : de l'ordre de 600 à 700 actions (section 2), 72 fichiers de déclaration, 952 fichiers de test. Le catalogue publié pèse plusieurs centaines de Ko de JSON (630 Ko pour l'instantané de 474 outils du 6 novembre).
+Ordre de grandeur : environ 600 actions (587 à 601 selon le motif de comptage, section 2.1), 72 fichiers de déclaration, 952 fichiers de test. Le catalogue publié pèse plusieurs centaines de Ko de JSON (630 Ko pour l'instantané de 474 outils du 6 novembre).
 
-Ce que Trillion3D ne fait pas, et que Trillion3D Desktop exige (section 10) : résultats typés, codes d'erreur stables, événements poussés, essai à blanc général, portées de permission, parité vérifiée par CI dans les deux sens, mode sans fenêtre, rejeu déterministe, UTCP.
+Ce que Trillion3D ne fait pas, et que le design de Trillion3D Desktop pourrait viser (section 10, propositions) : résultats typés, codes d'erreur stables, événements poussés, essai à blanc général, portées de permission, parité vérifiée par CI dans les deux sens, mode sans fenêtre, rejeu déterministe, UTCP.
 
 ---
 
@@ -94,12 +94,12 @@ Comportement : l'action **reste listée** (l'agent la trouve) mais est **refusé
 
 Deux mesures, aucune exacte :
 
-- **Source du 2026-11-16** : un `grep` des lignes `name: 'domaine.verbe',` dans `src/features` et `src/core`, hors tests, donne **601 noms distincts**. Le motif manque les actions dont le nom est construit, et il n'est pas contrôlé par l'exécution du catalogue. `defineAction` apparaît 668 fois hors tests. Ordre de grandeur honnête : **600 à 700 actions**.
+- **Source du 2026-11-16, méthode de comptage** (dernier commit lu de l'éditeur `c44c2e38`) : on cherche, dans `src/features` et `src/core`, hors fichiers de test, les lignes qui ne contiennent qu'un champ `name:` suivi d'un nom pointé entre apostrophes (lettres seulement), puis on retire les doublons. Avec un motif qui accepte un nombre quelconque de segments (`domaine.verbe` et `domaine.famille.verbe`), le compte est de **601 noms distincts** (92 `image.*`, 45 `level.*`). Avec un motif strict à **deux segments** seulement (`domaine.verbe`), le compte est de **587** : l'écart de 14 est exactement les quatorze noms à trois segments `imageFilter.filters.*` (filtres d'image : bruit, flou, relief, etc.), relevés par différence des deux listes. Le relecteur indépendant a compté 587 par le motif strict ; les deux chiffres sont donc reproductibles et ne se contredisent pas. Aucun des deux n'a été confronté au catalogue exécuté `[à vérifier]`. La relecture de l'étude compte 621 actions, dont 96 `image.*` et 46 `level.*` ; je n'ai pas pu reproduire ce chiffre (un motif plus large, qui ajoute les noms des fichiers de test, donne 622 noms mais y mêle des noms de fixtures, ex. `test.*`). L'écart de 20 vient donc de la méthode de comptage, pas d'un fait établi. Le motif manque les actions dont le nom est construit, et il n'est pas contrôlé par l'exécution du catalogue. `defineAction` apparaît 668 fois hors tests. Ordre de grandeur retenu dans toute l'étude : **environ 600 actions** (587 au motif à deux segments, 601 au motif large ; le 621 de la relecture, non reproduit, est écarté) ; ne pas citer un de ces chiffres sans sa méthode.
 - **Cache du pont, 2026-11-06** (`bridge/.cache/tools.json`, 474 outils, périmé) : risques `read` 174, `edit` 220, `files` 72, `destructive` 7, `credits` 1.
 
-Croissance : l'audit du 5 novembre compte 66 actions web contre 310 côté AI Desktop Studio (ADS, éditeur bureau frère). Le 6 novembre : 474. Le 16 : ~600+. Le catalogue a doublé en dix jours.
+Croissance : l'audit du 5 novembre compte 66 actions web contre 310 côté AI Desktop Studio (ADS, éditeur bureau frère). Le 6 novembre : 474. Le 16 : environ 600. Le catalogue a doublé en dix jours.
 
-### 2.2 Familles (comptage du source, ordre décroissant)
+### 2.2 Familles (comptage du source, ordre décroissant ; les nombres valent à quelques unités près, voir 2.1)
 
 | Famille | Nb | Exemples |
 |---------|---:|----------|
@@ -135,11 +135,13 @@ Un domaine = un fichier (ou deux). Les domaines suivent les **documents et les p
 - Incohérences : `tasks.list` / `task.wait` ; `jobs.list` / `job.*` ; `models.*` / `model.*` ; `project.exportZip` déclaré dans `features/content` ; `content.*` et `files.*` voisins. Le singulier/pluriel n'est pas une règle.
 - Les noms et les descriptions sont en anglais ; l'interface est en 15 langues ; ce qu'un agent lit est en anglais (`AGENTS.md`, conventions de code).
 
-### 2.4 Le vocabulaire transposable
+**Provenance du vocabulaire.** Trois classes (`docs/regles/11-trillion3d.md`). (1) **Établi venu d'Unreal** : `landscape`, `foliage` et `levelSequence`, dont les audits de l'éditeur comparent le mode ou le document, fonction par fonction, à « l'éditeur de référence » en citant les dossiers du source d'Unreal (même constat dans l'étude de l'interface et celle du terrain) ; ces noms ne se reprennent pas (DEC-037, DEC-071, T3D-10). (2) **Origine à établir** : `level.*` (niveau), `actor` (acteur), `pawn` (pion), `dataTable`, `physicsAsset`, `hlodLayer` et les espèces d'acteurs ; l'`AGENTS.md` de l'éditeur demande « mêmes panneaux, mêmes noms, mêmes raccourcis » qu'un éditeur professionnel sans nommer Unreal, et plusieurs de ces mots sont aussi des noms publics d'Unreal, mais aucun commentaire ni audit ne rattache ces noms-là à lui : des indices permis, à mesurer (T3D-9), et de toute façon Desktop nomme ses actions lui-même (DEC-060). (3) **Du mainteneur** : le **mécanisme** (registre, pas d'annulation, porte, document), une notion à peser (T3D-2). Trillion3D est en train de renommer ce vocabulaire ; voir « Ce qui vient d'Unreal » plus bas.
 
-Les familles qui n'ont de sens que dans l'éditeur web (`image.*`, `gui.*`, `levelSequence.*`, `compile.*` côté page, `accounts.*`, `cloud.*`, `generator.*`) ne se reprennent pas telles quelles. Le noyau qui compte pour un moteur natif :
+### 2.4 Inventaire des besoins, avec les noms de la cible
 
-| Besoin | Actions Trillion3D |
+Cette table est un **inventaire de besoins**, pas une liste de noms à reprendre : Trillion3D Desktop nomme ses actions lui-même (DEC-018, DEC-060). Les familles qui n'ont de sens que dans l'éditeur web (`image.*`, `gui.*`, `levelSequence.*`, `compile.*` côté page, `accounts.*`, `cloud.*`, `generator.*`) ne se reprennent pas telles quelles. Le noyau de besoins qui compte pour un moteur natif, avec les noms qu'ils ont chez Trillion3D :
+
+| Besoin | Actions Trillion3D (noms de la cible, non repris) |
 |--------|--------------------|
 | Découverte | `editor.listActions {prefix}`, `editor.state`, `editor.help` |
 | Projet | `project.list/templates/create/open/close/info/update/rename/delete/exportZip/importZip` |
@@ -276,9 +278,17 @@ Principe (`src/core/gesture.ts`, repris d'ADS) : les pas d'un même geste sont u
 - Une dépense de crédits.
 - Le contenu qu'un pas a perdu au-delà de 100 pas ou du budget mémoire.
 
-### 4.6 Point à vérifier : « une action = un pas » est-il garanti ?
+### 4.6 Constat de lecture : « une action = un pas » n'est pas garanti
 
-À la lecture de `editLevel` (`stores/level.ts`) et de `createKeyedHistory.merges`, deux éditions successives **sans geste** (cas d'un agent), de même `id` de commande (`transform:<id>` pour `level.setTransform`), semblent fusionner : `merges(undefined, byId=true)` renvoie `byId && last === null`, et le pas précédent poussé hors geste a justement `last === null`. Aucun test lu ne couvre « deux `level.setTransform` MCP consécutifs sur le même acteur = deux pas ». `[à vérifier]` : si c'est le cas, c'est un défaut de la promesse du titre, né de ce que l'identité d'un pas se déduit d'un id de contenu. D'autres ids sont rendus uniques par `Date.now()` (`duplicate:${Date.now()}`, `reorder:${Date.now()}`), signe que le problème a été rencontré cas par cas. Voir `EX-6`.
+**Lu, non exécuté.** La fusion de pas d'annulation par identifiant de contenu a été relue dans le code, puis confirmée par une seconde lecture indépendante ; aucun test lu ne la couvre et rien n'a été lancé. Le mécanisme, de bout en bout :
+
+- Toute édition de niveau passe par une fonction commune (`editLevel`, `stores/level.ts`) qui reçoit un identifiant de commande, dérivé du contenu (pour le déplacement : « transform » suivi des identifiants des acteurs touchés, sans les valeurs). Elle demande à l'historique s'il faut fusionner (`merges`, `core/historySteps.ts`), en lui disant que ce magasin fusionne par identifiant.
+- Hors de tout geste (cas d'un agent, qui n'en porte aucun, § 4.3), la réponse est « oui » dès que le pas précédent n'a pas été poussé dans un geste : or un pas poussé hors geste laisse justement cette trace à vide. La fusion elle-même (`runCoalescing`, `core/history.ts`) a lieu si la dernière commande de la pile a le **même identifiant** et que les deux commandes sont « simples ».
+- Les actions de niveau fabriquent donc leur identifiant : le déplacement l'écrit d'après les acteurs (`features/level/actions.ts`, vers la ligne 385), alors que la duplication et le réordonnancement y ajoutent l'heure (`duplicate:` et `reorder:` suivis de `Date.now()`, vers les lignes 439 et 474) : ces deux-là ne fusionnent jamais, celle du déplacement le peut.
+
+**Conséquence.** Deux actions consécutives d'un agent sur les **mêmes objets** (par exemple deux déplacements de la même sélection) peuvent fusionner en **un seul pas d'annulation** : un seul retour en arrière défait les deux. La promesse du titre de la section (une action, un pas) tient donc par construction pour les actions qui s'identifient par l'heure et pas pour celles qui s'identifient par leur contenu. Les valeurs sont absolues, donc le résultat reste exact ; c'est la granularité de l'historique qui trompe l'agent et la personne.
+
+**Difficulté que le design `commandes.md` traite (T3D-4)** : symptôme, un agent qui enchaîne deux actions sur les mêmes objets ne peut défaire que les deux ensemble ; cause, l'identité d'un pas se déduit d'un identifiant de contenu au lieu d'être celle de l'appel ; correction trouvée dans Trillion3D, au cas par cas, une heure ajoutée à l'identifiant (`duplicate`, `reorder`), ce qui est un contournement et non une règle. Voir `EX-6`.
 
 ---
 
@@ -466,94 +476,102 @@ Barrière avant fusion (`AGENTS.md` règle 4) : `pnpm typecheck && pnpm check:jo
 
 ---
 
-## 10. Ce que Trillion3D Desktop doit reprendre
+## 10. Ce que le design de Trillion3D Desktop peut peser
 
-Ces points ne dictent aucune architecture. Chaque `EX` dit ce qu'il faut obtenir et pourquoi, avec la référence PIL quand elle existe. Chaque `Q` est une décision à prendre dans `docs/design/commandes.md`.
+Ces points ne dictent aucune architecture. Chaque `EX` est une **proposition de l'agent lecteur** : elle dit ce qu'on pourrait viser et pourquoi, avec la référence PIL quand elle existe, et le design la pèse. Chaque `Q` est une décision à prendre dans `docs/design/commandes.md`. Depuis DEC-060, Trillion3D est une cible d'export : les noms d'actions et de champs de Trillion3D ne s'imposent pas à Desktop ; une table de correspondance relève de l'export web. Ce qui reste utile, c'est le **mécanisme** : registre unique, une action égale un pas d'annulation, le document comme vérité, porte d'exécution qui ne lève jamais, et la liste de ses manques.
 
 ### 10.1 Exigences
 
-**EX-1 (PIL-1, PIL-2). Une déclaration, toutes les surfaces dérivées.** Trillion3D dérive outil MCP, outil WebMCP, ligne de menu, libellé de journal, liste d'actions et description d'une seule définition (`name`, `title`, `description`, `input`, `risk`, `unavailable`, `module`, `run`). Reprendre le principe ; y ajouter ce qui manque : un **type de résultat** déclaré (absent là-bas, tout est `unknown` décrit en prose), des **exemples**, et le manuel UTCP comme surface dérivée de plus.
+**EX-1 (PIL-1, PIL-2). Une déclaration, toutes les surfaces dérivées.** *(Proposition.)* Trillion3D dérive outil MCP, outil WebMCP, ligne de menu, libellé de journal, liste d'actions et description d'une seule définition (`name`, `title`, `description`, `input`, `risk`, `unavailable`, `module`, `run`). Proposition : retenir le principe et y ajouter ce qui manque : un **type de résultat** déclaré (absent là-bas, tout est `unknown` décrit en prose), des **exemples**, et le manuel UTCP comme surface dérivée de plus.
 
-**EX-2 (PIL-6). Une porte unique qui ne lève jamais.** `runAction` renvoie toujours `{ok:true,data}` ou `{ok:false,error}`, y compris pour une action inconnue, une entrée invalide, une action indisponible, un module éteint, une exception. Reprendre. Ajouter un **code d'erreur stable** (absent là-bas : l'agent lit une phrase) en gardant la phrase qui dit quoi corriger.
+**EX-2 (PIL-6). Une porte unique qui ne lève jamais.** *(Proposition.)* `runAction` renvoie toujours `{ok:true,data}` ou `{ok:false,error}`, y compris pour une action inconnue, une entrée invalide, une action indisponible, un module éteint, une exception. Proposition : retenir ce comportement et y ajouter un **code d'erreur stable** (absent là-bas : l'agent lit une phrase) en gardant la phrase qui dit quoi corriger.
 
-**EX-3 (PIL-3). L'interface est un client comme les autres.** Menu, bouton et raccourci appellent la même porte avec une `source` ; l'action ne doit pas se comporter autrement selon la source. Trillion3D l'énonce mais deux actions lisent la source (`editor.help`, `history.undoTo`) : à tolérer ou à interdire explicitement.
+**EX-3 (PIL-3). L'interface est un client comme les autres.** *(Proposition.)* Menu, bouton et raccourci appellent la même porte avec une `source` ; l'action ne se comporte pas autrement selon la source (proposition à peser). Trillion3D l'énonce mais deux actions lisent la source (`editor.help`, `history.undoTo`) : à tolérer ou à interdire explicitement.
 
-**EX-4 (PIL-9). Risque déclaré, relié aux indices MCP, et recoupé.** Cinq classes (`read`, `edit`, `files`, `destructive`, `credits`) projetées sur `readOnlyHint`, `destructiveHint`, `idempotentHint`, `openWorldHint`. Trillion3D a des incohérences (section 1.3) parce qu'aucun test ne recoupe le risque avec l'effet. Prévoir un contrôle automatique (une commande `read` ne doit pas changer l'état observable ; une commande qui écrit sur disque n'est pas `edit`). Dire en plus ce que `destructive` implique : corbeille, essai à blanc, confirmation.
+**EX-4 (PIL-9). Risque déclaré, relié aux indices MCP, et recoupé.** *(Proposition.)* Cinq classes (`read`, `edit`, `files`, `destructive`, `credits`) projetées sur `readOnlyHint`, `destructiveHint`, `idempotentHint`, `openWorldHint`. Trillion3D a des incohérences (section 1.3) parce qu'aucun test ne recoupe le risque avec l'effet. À peser : un contrôle automatique (une commande `read` ne devrait pas changer l'état observable ; une commande qui écrit sur disque n'est pas `edit`). À peser aussi : ce que `destructive` implique : corbeille, essai à blanc, confirmation.
 
-**EX-5. Disponibilité = raison lisible, et l'action reste listée.** `unavailable()` rend une phrase qui dit quoi faire d'abord ; une action étiquetée d'un module éteint reste dans le catalogue et se refuse en disant comment la rallumer. Raison : un agent trouve ce qu'il ne peut pas encore faire et sait comment le débloquer.
+**EX-5. Disponibilité = raison lisible, et l'action reste listée.** *(Proposition.)* `unavailable()` rend une phrase qui dit quoi faire d'abord ; une action étiquetée d'un module éteint reste dans le catalogue et se refuse en disant comment la rallumer. Raison : un agent trouve ce qu'il ne peut pas encore faire et sait comment le débloquer.
 
-**EX-6 (PIL-9). Une action d'édition = un pas d'annulation, et l'identité d'un pas ne se déduit pas du contenu.** Garder : un pas par action, un lot (`addActors`) est un pas, une action composée nomme son pas d'après l'action extérieure, le pas est nommé d'après l'action, `refuses` (une commande sans effet ne se pousse pas), tout-ou-rien pour un pas composé. Éviter : la fusion de pas par id de contenu (`transform:<id>`), qui semble fusionner deux appels consécutifs d'un agent (section 4.6) et que Trillion3D a dû contourner cas par cas avec `Date.now()`. Prévoir la capture du contexte d'édition avant un point d'attente (`editContext`).
+**EX-6 (PIL-9). Une action d'édition = un pas d'annulation, et l'identité d'un pas ne se déduit pas du contenu.** *(Proposition.)* À peser, à garder : un pas par action, un lot (`addActors`) est un pas, une action composée nomme son pas d'après l'action extérieure, le pas est nommé d'après l'action, `refuses` (une commande sans effet ne se pousse pas), tout-ou-rien pour un pas composé. À éviter, d'après la lecture : la fusion de pas par id de contenu (`transform:<id>`), qui fusionne, à la lecture du code (non exécuté), deux appels consécutifs d'un agent sur les mêmes objets (section 4.6) et que Trillion3D a dû contourner cas par cas avec `Date.now()`. À peser : la capture du contexte d'édition avant un point d'attente (`editContext`).
 
-**EX-7 (PIL-9, PIL-4). Historique lisible et pilotable par commande.** `history.list` (pas, action, acteurs, appliqué, horodatage, `limit`, `trimmed`), `history.undoTo {step}` (un seul passage dans le store, quel que soit le nombre de pas), `history.clear`. Un historique par document, plus un historique joint quand deux documents sont travaillés ensemble.
+**EX-7 (PIL-9, PIL-4). Historique lisible et pilotable par commande.** *(Proposition.)* Chez Trillion3D : `history.list` (pas, action, acteurs, appliqué, horodatage, `limit`, `trimmed`), `history.undoTo {step}` (un seul passage dans le store, quel que soit le nombre de pas), `history.clear`. Proposition : un historique par document, plus un historique joint quand deux documents sont travaillés ensemble.
 
-**EX-8. Le document est la vérité, le moteur en est la projection.** Une action écrit le document par une fonction pure ; la projection vers le monde est un diff déclenché par le changement ; le résultat de l'action est lu dans le document. Un agent peut donc rejouer, comparer, valider et sauvegarder sans le moteur. Prévoir les exceptions assumées (un glisser où l'objet mène) et les écrire.
+**EX-8. Le document est la vérité, le moteur en est la projection.** *(Proposition.)* Une action écrit le document par une fonction pure ; la projection vers le monde est un diff déclenché par le changement ; le résultat de l'action est lu dans le document. Un agent peut donc rejouer, comparer, valider et sauvegarder sans le moteur. À peser : les exceptions assumées (un glisser où l'objet mène), écrites.
 
-**EX-9 (PIL-10). Deux formes d'actions longues et une annulation honnête.** (a) démarrer et rendre un identifiant, avec `wait`, `list`, `cancel` ; (b) attente bornée qui rend l'état et dit « rappeler » plutôt qu'échouer. Garder les N dernières fins pour un agent en retard. Une annulation tardive n'est pas une erreur. Ce qui est déjà écrit reste. Le délai maximal d'une attente doit rester sous le délai du transport.
+**EX-9 (PIL-10). Deux formes d'actions longues et une annulation honnête.** *(Proposition.)* (a) démarrer et rendre un identifiant, avec `wait`, `list`, `cancel` ; (b) attente bornée qui rend l'état et dit « rappeler » plutôt qu'échouer. Proposition : garder les N dernières fins pour un agent en retard. Une annulation tardive n'est pas une erreur. Ce qui est déjà écrit reste. Proposition : le délai maximal d'une attente reste sous le délai du transport.
 
-**EX-10 (PIL-4). Lire autant qu'agir, et rendre l'image comme une image.** Instantané d'état (`editor.state`), requête sur le document (par chemin de propriété), schéma des champs, métriques, journal, capture. Une capture est un bloc image, pas du texte base64 ; elle exclut les aides d'édition et attend que ce qui charge soit posé.
+**EX-10 (PIL-4). Lire autant qu'agir, et rendre l'image comme une image.** *(Proposition.)* Instantané d'état (`editor.state`), requête sur le document (par chemin de propriété), schéma des champs, métriques, journal, capture. Une capture est un bloc image, pas du texte base64 ; elle exclut les aides d'édition et attend que ce qui charge soit posé.
 
-**EX-11 (PIL-12). Événements.** Trillion3D n'en pousse aucun vers l'agent : l'agent interroge. Son journal structuré (niveau, thème, source, détail) et l'écouteur interne `onAction` sont la base à reprendre pour un flux d'événements abonnable. Chaque appel d'agent doit rester visible côté humain (journal, indicateur).
+**EX-11 (PIL-12). Événements.** *(Proposition.)* Trillion3D n'en pousse aucun vers l'agent : l'agent interroge. Son journal structuré (niveau, thème, source, détail) et l'écouteur interne `onAction` sont une base possible pour un flux d'événements abonnable. Proposition : chaque appel d'agent reste visible côté humain (journal, indicateur).
 
-**EX-12 (PIL-9). Transports et sécurité par défaut.** Loopback uniquement ; contrôle de `Host` (réassociation DNS) et d'`Origin` ; jeton à comparaison en temps constant ; messages à taille bornée ; jeton propre à chaque session d'éditeur pour les canaux secondaires. Trillion3D n'a **pas** de portées (lecture seule / édition / fichiers / destructif) ni de jeton obligatoire : PIL-9 exige des portées explicites et une authentification pour le distant. Les indices de risque sont déjà là pour les alimenter.
+**EX-12 (PIL-9). Transports et sécurité par défaut.** *(Proposition.)* Loopback uniquement ; contrôle de `Host` (réassociation DNS) et d'`Origin` ; jeton à comparaison en temps constant ; messages à taille bornée ; jeton propre à chaque session d'éditeur pour les canaux secondaires. Trillion3D n'a **pas** de portées (lecture seule / édition / fichiers / destructif) ni de jeton obligatoire : PIL-9 vise des portées explicites et une authentification pour le distant (proposition à peser). Les indices de risque sont déjà là pour les alimenter.
 
-**EX-13 (PIL-7). Découverte sans lire le code.** `editor.listActions {prefix}`, `editor.state`, des `instructions` MCP qui nomment les deux premiers appels, un catalogue gardé quand aucun éditeur n'est connecté, des appels qui, sans éditeur, répondent exactement comment le lancer. Prévoir un filtre : le catalogue de Trillion3D pèse plusieurs centaines de Ko et ses descriptions sont longues ; certaines actions de lecture sont conçues pour économiser le contexte (`library.list` répond d'abord par des comptes).
+**EX-13 (PIL-7). Découverte sans lire le code.** *(Proposition.)* `editor.listActions {prefix}`, `editor.state`, des `instructions` MCP qui nomment les deux premiers appels, un catalogue gardé quand aucun éditeur n'est connecté, des appels qui, sans éditeur, répondent exactement comment le lancer. À peser : un filtre ; le catalogue de Trillion3D pèse plusieurs centaines de Ko et ses descriptions sont longues ; certaines actions de lecture sont conçues pour économiser le contexte (`library.list` répond d'abord par des comptes).
 
-**EX-14. Pas de rejeu aveugle après un basculement.** Quand un relais perd son pont, seuls les appels en lecture seule sont rejoués ; un appel qui modifie reçoit une erreur qui dit de vérifier l'état. Reprendre la règle, et la fonder sur le risque déclaré (EX-4), pas sur une liste.
+**EX-14. Pas de rejeu aveugle après un basculement.** *(Proposition.)* Quand un relais perd son pont, seuls les appels en lecture seule sont rejoués ; un appel qui modifie reçoit une erreur qui dit de vérifier l'état. Proposition : retenir la règle, et la fonder sur le risque déclaré (EX-4), pas sur une liste.
 
-**EX-15 (PIL-11). Parité vérifiée dans les deux sens, par la CI.** Trillion3D ne vérifie que : nombre de descripteurs = nombre d'actions ; chaque clé de texte existe ; quelques menus nomment une action enregistrée. Il ne vérifie pas que chaque gestionnaire d'interface appelle une action, ni que chaque action a un accès. Trillion3D Desktop doit aller plus loin : échec si une commande manque dans une surface, ou si une action d'interface n'est reliée à aucune commande. Reprendre aussi : le test qui interdit les textes en dur, le test qui scanne source et documents pour les références interdites (le garde de la section 9.4 est l'exemple de forme), le test de grisure par raison.
+**EX-15 (PIL-11). Parité vérifiée dans les deux sens, par la CI.** *(Proposition.)* Trillion3D ne vérifie que : nombre de descripteurs = nombre d'actions ; chaque clé de texte existe ; quelques menus nomment une action enregistrée. Il ne vérifie pas que chaque gestionnaire d'interface appelle une action, ni que chaque action a un accès. Proposition : aller plus loin que Trillion3D : échec si une commande manque dans une surface, ou si une action d'interface n'est reliée à aucune commande. À peser aussi : le test qui interdit les textes en dur, le test qui scanne source et documents pour les références interdites (le garde de la section 9.4 est l'exemple de forme), le test de grisure par raison.
 
-**EX-16. Textes.** Description écrite pour l'agent, en anglais, qui dit : unités, ce qui est renvoyé, « un pas d'annulation », effets de bord, quoi appeler ensuite. Titre séparé (clé), pour l'interface. Message d'erreur qui dit quoi corriger. Les listes de valeurs et leurs bornes viennent d'un schéma généré, pas d'une liste à la main (`engine.schema` généré depuis les tables du moteur).
+**EX-16. Textes.** *(Proposition.)* Description écrite pour l'agent, en anglais, qui dit : unités, ce qui est renvoyé, « un pas d'annulation », effets de bord, quoi appeler ensuite. Titre séparé (clé), pour l'interface. Message d'erreur qui dit quoi corriger. Les listes de valeurs et leurs bornes viennent d'un schéma généré, pas d'une liste à la main (`engine.schema` généré depuis les tables du moteur).
 
-**EX-17 (PIL-8). Déterminisme du rejeu.** Trillion3D fabrique ses identifiants avec l'horloge et le hasard (`newId` : `Date.now()` en base 36 plus `Math.random()`) et certains ids de commande avec `Date.now()`. Aucune exportation de session en script de commandes n'a été trouvée. Trillion3D Desktop, qui exige le rejeu (PIL-8), doit pouvoir injecter la source des identifiants et du temps, et exporter une session.
+**EX-17 (PIL-8). Déterminisme du rejeu.** *(Proposition.)* Trillion3D fabrique ses identifiants avec l'horloge et le hasard (`newId` : `Date.now()` en base 36 plus `Math.random()`) et certains ids de commande avec `Date.now()`. Aucune exportation de session en script de commandes n'a été trouvée. Proposition : comme la règle 3 vise le rejeu (PIL-8), pouvoir injecter la source des identifiants et du temps, et exporter une session.
 
-**EX-18 (PIL-9). Essai à blanc général.** Trillion3D n'a qu'un `dryRun` ciblé (la génération cloud, `cost.estimate`). PIL-9 le demande pour toute commande destructrice.
+**EX-18 (PIL-9). Essai à blanc général.** *(Proposition.)* Trillion3D n'a qu'un `dryRun` ciblé (la génération cloud, `cost.estimate`). PIL-9 le demande pour toute commande destructrice ; proposition : l'étendre.
 
-**EX-19 (PIL-5). Pas de dépendance à une fenêtre.** Dans Trillion3D tout passe par une page d'éditeur connectée, visible, au premier plan ; l'appel expire sinon (le navigateur suspend le dessin). C'est une contrainte du web, pas un modèle. Trillion3D Desktop doit pouvoir exécuter le registre sans interface, sans surface d'affichage ni boucle de frame obligatoire.
+**EX-19 (PIL-5). Pas de dépendance à une fenêtre.** *(Proposition.)* Dans Trillion3D tout passe par une page d'éditeur connectée, visible, au premier plan ; l'appel expire sinon (le navigateur suspend le dessin). C'est une contrainte du web, pas un modèle. Proposition : pouvoir exécuter le registre sans interface, sans surface d'affichage ni boucle de frame obligatoire.
 
-**EX-20. Migration de format à la lecture, version explicite.** Le niveau porte `format` et `version` (6) et se migre à la lecture. Le protocole page ↔ pont porte `PROTOCOL_VERSION`. Il n'y a pas de version d'action : prévoir comment un nom ou un schéma évolue sans casser un agent.
+**EX-20. Migration de format à la lecture, version explicite.** *(Proposition.)* Le niveau porte `format` et `version` (6) et se migre à la lecture. Le protocole page ↔ pont porte `PROTOCOL_VERSION`. Il n'y a pas de version d'action : À peser : comment un nom ou un schéma évolue sans casser un agent.
 
 ### 10.2 Questions
 
-**Q-1. Même vocabulaire d'actions des deux côtés ?** Ce qui incline à dire oui : le mainteneur est le même ; un agent qui connaît `level.addActor` doit réussir sur l'autre éditeur ; PIL-7 vaut des deux côtés. Ce qui incline à dire non : l'unité éditée diffère (Trillion3D : un *acteur* typé avec composants dans un fichier de niveau JSON ; Trillion3D Desktop : un monde ECS natif). Jusqu'où va l'identité : les **noms** seulement, les **noms et les schémas d'entrée**, ou aussi les **formes de résultat** ? Quel sous-ensemble commun (voir la table de la section 2.4) ?
+**Q-1. Même vocabulaire d'actions des deux côtés ?** Tranchée par DEC-060 : **non**. Trillion3D Desktop nomme ses actions lui-même (DEC-018). Une table de correspondance entre les actions de Desktop et celles de Trillion3D relève de l'export web, pas du moteur. L'exigence antérieure (DEC-054, T3D-7 : même nom et mêmes arguments quand une action existe des deux côtés, pour qu'un même agent pilote les deux éditeurs) est remplacée. Les arguments qui poussaient vers l'identité (même mainteneur, PIL-7) valent pour la découvrabilité de Desktop, non pour l'alignement avec Trillion3D.
 
-**Q-2. Qui possède le vocabulaire ?** Un fichier de noms et de schémas partagé entre les deux dépôts, ou chaque côté déclare et un test de concordance compare ? Un nom présent d'un côté seulement doit-il être signalé comme tel dans le catalogue ?
+**Q-2. Qui possède le vocabulaire ?** Tranchée avec Q-1 : Desktop. Reste à décider où se tient la table de correspondance de l'export et comment elle signale un nom présent d'un côté seulement (question d'export).
 
-**Q-3. Conventions de données communes ?** Trillion3D : mètres, degrés (Euler XYZ), y vers le haut, couleurs `#rrggbb`, chemins sans `/` initial relatifs au projet, identifiants-chaînes. Trillion3D Desktop doit-il adopter les mêmes unités, ordre d'axes et angles dans les arguments, quitte à convertir à l'intérieur ? Les quaternions, la main du repère, le linéaire/sRGB des couleurs ?
+**Q-3. Conventions de données.** Trillion3D : mètres, degrés (Euler XYZ), y vers le haut, couleurs `#rrggbb`, chemins relatifs au projet, identifiants-chaînes. À peser par le design de Desktop pour ses propres arguments ; les conversions vers ces conventions se font à l'export (voir l'étude de l'export web, EX-2).
 
-**Q-4. Format de projet et de scène.** Trillion3D Desktop ouvre-t-il le `.scene.json` (`t3d-level`) et la disposition de dossiers par rôle (celle d'ADS) ? Si oui, `level.open` d'un côté lit le fichier de l'autre. Si non, qu'est-ce qui reste commun pour qu'un agent déplace un travail d'un éditeur à l'autre ?
+**Q-4. Format de projet et de scène.** Desktop n'a pas à ouvrir le `.scene.json` de Trillion3D ; produire ce format relève de l'export. Question restante : ce qu'un agent peut déplacer d'un éditeur à l'autre se traite à l'export, non dans le registre d'actions.
 
-**Q-5. Un agent, deux serveurs.** Deux serveurs MCP côte à côte portent des noms d'outils identiques (`level_addActor`). Comment un agent sait-il à quel éditeur il parle ? Préfixe de serveur, champ `engine`/`host` dans `editor.state`, ou un seul pont qui agrège ? Quel identifiant d'éditeur dans `bridge_status` ?
+**Q-5. Un agent, deux serveurs.** Caduque comme exigence d'alignement (DEC-060) ; reste utile seulement comme précaution : un agent qui se connecte à deux serveurs doit savoir à quel éditeur il parle (champ d'identité dans l'état de l'éditeur de Desktop).
 
 **Q-6. Capacités propres à un côté.** Le web n'a ni compilateur de modèles natif (il passe par la page WebAssembly ou le pont), ni accès libre au disque, ni mode sans fenêtre. Le natif n'a pas OPFS, WebMCP, ni les familles `image.*` d'un éditeur de pixels. Comment une action absente d'un côté se distingue-t-elle d'une action indisponible maintenant (`unavailable`) ? Faut-il un drapeau de capacité dans le catalogue ?
 
-**Q-7. Taxonomie de risque et d'erreur commune.** Mêmes cinq risques ? `credits` a-t-il un sens pour Trillion3D Desktop ? ADS ajoute un `commitment` (`none`, `files`, `asset`, `remote`, `studio`, `credits`) à côté de `risk` ; le garder, le fusionner ? Les codes d'erreur stables : même liste des deux côtés ?
+**Q-7. Taxonomie de risque et d'erreur commune.** Quelles classes de risque pour Desktop (Trillion3D en a cinq) ? `credits` a-t-il un sens pour Trillion3D Desktop ? ADS ajoute un `commitment` (`none`, `files`, `asset`, `remote`, `studio`, `credits`) à côté de `risk` ; le garder, le fusionner ? Les codes d'erreur stables : à définir par Desktop.
 
-**Q-8. Événements.** Le web n'en pousse pas. Si Trillion3D Desktop pousse des événements (PIL-12), un agent qui pilote les deux doit-il retrouver le même modèle d'abonnement ? Sinon le web doit-il être rattrapé (flux depuis `onAction` et le journal) ?
+**Q-8. Événements.** Le web n'en pousse pas. Si Trillion3D Desktop pousse des événements (PIL-12), quel modèle d'abonnement ? Aucune obligation d'identité avec Trillion3D (DEC-060).
 
-**Q-9. Actions longues et délais.** Même motif `wait` borné à 50 s, mêmes états (`running`/`done`/`cancelled`/`failed`) et même identifiant des deux côtés ? Un délai de transport commun ?
+**Q-9. Actions longues et délais.** Le motif `wait` borné à 50 s et les états (`running`/`done`/`cancelled`/`failed`) de Trillion3D sont-ils une notion à peser dans le design de Desktop, avec ses propres noms ? Quel délai de transport ?
 
 **Q-10. Historique.** Le modèle « une action = un pas, historique par document, geste = jeton » est conçu pour des éditions du document à la souris. Le registre de commandes de Trillion3D Desktop alimente aussi des command buffers ECS (règle 09, PIL-10) et des transactions d'éditeur : lesquelles des commandes sont annulables, et la sémantique de `history.list`/`undoTo` est-elle la même ?
 
 **Q-11. Sécurité distante et portées.** Quelles portées, quelle authentification pour un accès non local ? Les indices de risque suffisent-ils à les définir ? Un jeton obligatoire dès que l'écoute n'est pas loopback ?
 
-**Q-12. Taille du catalogue.** 600 outils et 630 Ko de JSON dépassent ce qu'un agent peut garder en contexte. Exposer tout comme outils, ou une recherche d'outils/un chargement par domaine ? Comment éviter le piège de descriptions de plusieurs milliers de caractères (celle de `level.updateActor` énumère des dizaines de champs) tout en gardant le contexte nécessaire ?
+**Q-12. Taille du catalogue.** Environ 600 outils et 630 Ko de JSON dépassent ce qu'un agent peut garder en contexte. Exposer tout comme outils, ou une recherche d'outils/un chargement par domaine ? Comment éviter le piège de descriptions de plusieurs milliers de caractères (celle de `level.updateActor` énumère des dizaines de champs) tout en gardant le contexte nécessaire ?
 
 **Q-13. Versions.** Comment un nom d'action, un schéma ou un format de résultat évolue-t-il ? Trillion3D n'a que la version du protocole et l'empreinte du catalogue ; rien par action.
 
-**Q-14. UTCP.** Trillion3D n'a pas d'UTCP. Si le mainteneur veut un manuel UTCP des deux côtés, est-il dérivé des mêmes descripteurs ?
+**Q-14. UTCP.** Trillion3D n'a pas d'UTCP. Si Desktop dérive un manuel UTCP de ses descripteurs (règle 3), le web n'est pas concerné.
 
-### 10.3 Pour qu'un agent pilote indifféremment les deux éditeurs
+### 10.3 Ce que la décision de 2026-11-16 change à l'alignement des deux éditeurs
 
-Conditions minimales, à discuter sous Q-1 à Q-9 :
+L'ancienne section demandait huit conditions pour qu'un même agent pilote indifféremment les deux éditeurs (noyau commun à noms et arguments identiques, même enveloppe, même découverte, mêmes conventions de données, même attente, déclaration de capacités, identification de l'éditeur, test de concordance). Elles supposaient l'alignement des noms, que DEC-060 retire. Ce qui subsiste, et ne dépend pas des noms :
 
-1. Un **noyau commun** de commandes à noms, arguments et résultats identiques (projet, scène, entités, composants, sélection, transformation, historique, fichiers, jeu, capture, état, journal).
-2. La **même enveloppe** de résultat `{ok,data}` / `{ok:false,error,code}`, et les mêmes indices de risque.
-3. La **même découverte** : `listActions {prefix}`, `state`, schéma d'entrée, même texte d'`instructions` de départ.
-4. Les **mêmes conventions de données** (unités, axes, couleurs, chemins, identifiants).
-5. La **même forme d'attente et d'annulation** des travaux longs.
-6. Une **déclaration de capacités** : l'agent apprend ce qui manque d'un côté sans l'essayer.
-7. Un moyen de **savoir à quel éditeur il parle**, et de se connecter aux deux sans collision de noms.
-8. Un **test de concordance** qui échoue quand un nom partagé a deux signatures.
+1. Une **enveloppe de résultat** uniforme et des indices de risque, dans le design de Desktop (EX-2, EX-4).
+2. Une **découverte** sans lire le code (EX-13).
+3. Une **identification de l'éditeur** dans l'état, par précaution.
+4. Une **déclaration de capacités** si le registre de Desktop distingue une action absente d'une action indisponible (Q-6).
+5. Une **table de correspondance** Desktop ↔ Trillion3D, tenue par l'export web, avec son test de concordance.
+
+---
+
+## Ce qui vient d'Unreal : ne se reprend pas (T3D-10)
+
+Une part du vocabulaire des actions et des objets édités vient d'Unreal Engine, comme la disposition de l'éditeur (voir l'étude de l'interface). Ce que les audits de l'éditeur établissent ne se reprend pas dans Trillion3D Desktop (DEC-037, DEC-071, T3D-10) ; Trillion3D est en train de le renommer.
+
+- **Établi** (classe 1) : les familles et objets `landscape`, `foliage` et `levelSequence` (audits du paysage, de la végétation et du séquenceur de l'éditeur, qui les comparent à l'éditeur de référence), ainsi que les noms de panneaux et de modes décrits dans l'étude de l'interface.
+- **Origine à établir** (classe 2, des indices permis, T3D-9) : `level.*`, `actor` / `level.addActor`, `pawn`, `dataTable`, `physicsAsset`, `hlodLayer` ; les espèces d'acteurs `playerStart`, `springArm`, `bodyCapsule`, `cameraRail`, `cameraCrane`. Plusieurs sont des noms publics d'Unreal, ce que le source ne dit pas lui-même ; le design n'en a de toute façon pas l'usage, puisque Desktop nomme ses actions lui-même (DEC-060).
+- **Verbes et conventions** (`add`, `update`, `set`…) : génériques, pas d'Unreal.
+- **Du mainteneur** (classe 3, notions à peser, T3D-2) : le mécanisme (registre unique, une action égale un pas d'annulation, document comme vérité, porte qui ne lève jamais, pont, gardes de CI).
 
 ---
 
@@ -562,7 +580,8 @@ Conditions minimales, à discuter sous Q-1 à Q-9 :
 Non lu, non vérifié ou non exécuté (`[à vérifier]`) :
 
 - **Aucun code n'a été exécuté.** Les comptages d'actions sont des `grep` ; ils ne valent qu'à un ordre de grandeur près (le motif rate les noms construits ; le cache de 474 outils est du 6 novembre). Le catalogue réel au moment de l'exécution n'a pas été listé.
-- **La fusion de deux éditions d'agent de même id** (section 4.6) est une lecture de `editLevel` et `createKeyedHistory.merges`, non confirmée par un test ni un essai.
+- **La fusion de deux éditions d'agent de même id** (section 4.6) est un constat de lecture (`editLevel`, `merges`, `runCoalescing`), confirmé par une seconde lecture, non exécuté et sans test lu.
+- **Aucun schéma d'arguments n'est reproduit.** L'étude décrit un **mécanisme**, pas un **catalogue** : une quinzaine d'actions seulement ont été lues sur environ 600 ; les schémas d'entrée, les formes de résultat et les effets des autres ne sont pas relevés. Elle ne suffit pas pour dresser la liste des commandes de Desktop ni leurs arguments.
 - **Les actions elles-mêmes** : une quinzaine seulement lues (`level.addActor(s)`, `updateActor`, `setTransform`, `undo/redo`, `files.delete`, `dataTable.addRow`, `compile.model`, `editor.*`, `viewport.screenshot`, `play.*`, `task.*`, `history.*`, `job.*`, `cost.estimate`). Les ~600 autres (image, séquence, terrain, matière, feuillage, personnages, GUI) n'ont pas été ouvertes : leur granularité de pas d'annulation et leur forme de résultat peuvent différer.
 - **Pas lus** : `src/runtime/` (jeu, scripts QuickJS, physique), `src/engine/viewport.ts` en détail (seul le point d'entrée du sync), le compilateur natif et `bridge/compile.ts` au-delà de l'en-tête, `src/features/sequencer/` (hors `jointHistory`), le moteur lui-même (`Trillion3D-Motor`), le site, les paquets `@pasquelin/panels` et ADS.
 - **L'audit de parité** (`docs/fr/audit-parite.md`, 5 novembre) est antérieur à la décision du 7 novembre qui sépare l'éditeur d'ADS ; ses chiffres (66 actions web, 310 d'ADS) et sa proposition de paquet partagé `t3d-actions` sont historiques, non à jour. Je n'ai pas lu le registre d'ADS.

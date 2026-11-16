@@ -7,7 +7,7 @@
 | **Version UE lue** | 5.8 |
 | **Date** | 2026-11-16 |
 | **Modules UE parcourus** | CoreUObject, Engine (parties Actor, Component, monde), Core (délégués), MassEntity (survol) |
-| **Design associé** | `docs/design/core-modele-objet.md` |
+| **Design associé** | `docs/design/ecs.md`, `docs/design/scene.md` |
 
 ## 1. Périmètre
 
@@ -47,17 +47,19 @@ Le modèle objet est le socle commun de presque tout UE. Il remplit ces responsa
 Ce que l'ECS Rust devra remplacer n'est donc pas seulement « une façon de ranger les
 objets de jeu », mais cette liste de services (section 5).
 
+Le cadre Mass, qui répond par des données plutôt que par des objets à plusieurs de ces services, est décrit à part en section 4.6, avec son stockage, son exécution, ses commandes différées et son lien avec les Actors ; ses défauts sont `OBJ-F19` à `OBJ-F24` en section 11, et ses cas limites `CL-17` à `CL-20` en section 9.
+
 ## 3. Vocabulaire
 
 | Terme public UE | Notion neutre | Remarque |
 |---|---|---|
 | UObject | objet réfléchi et géré | base de presque tout ; possède classe, nom, parent, drapeaux |
 | GC | ramasse-miettes par atteignabilité | marque depuis des racines, libère le reste |
-| Outer | conteneur parent | arbre de propriété et espace de noms |
+| (pas de terme public) | relation de contenance : conteneur parent | arbre de propriété et espace de noms |
 | Package | paquet | conteneur de plus haut niveau, unité de sauvegarde et de chargement |
 | Class | classe réfléchie | décrit propriétés, fonctions, parent, constructeur |
-| Class Default Object | objet par défaut de classe | une instance modèle par classe, source des valeurs par défaut |
-| Default subobject | sous-objet par défaut | composant créé par le constructeur de classe, instancié à chaque création |
+| (pas de terme public) | instance modèle de classe : objet par défaut de classe | une instance modèle par classe, source des valeurs par défaut |
+| (pas de terme public) | composant de construction : sous-objet par défaut | composant créé par le constructeur de classe, instancié à chaque création |
 | Property | propriété réfléchie | description d'un champ : type, décalage, drapeaux |
 | Weak pointer | référence faible | index + numéro de série ; devient nulle à la mort de l'objet |
 | Soft object pointer | référence souple | chemin de l'objet ; chargeable à la demande |
@@ -127,7 +129,7 @@ mises à jour.
 
 1. **Déclenchement** (thread de jeu, une fois par frame, après le tick du monde) : si un
    monde de jeu a démarré, un compteur de temps est incrémenté ; passé un intervalle
-   (60 secondes par défaut dans le code, 61,1 dans la configuration de base, et plus court
+   (60 secondes par défaut dans le code, 61,1 secondes dans la configuration de base, et plus court
    quand la mémoire est basse), une collecte démarre. D'autres déclencheurs : demande
    explicite, changement de niveau, saturation de la table d'objets, mode forcé de test.
    La collecte est refusée tant qu'un chargement asynchrone est en cours (sauf réglage).
@@ -229,6 +231,86 @@ assets et celle issue des Actors d'un niveau sont **désactivées**. Le jeu cuit
 défaut n'en profite donc pas, tant que le projet ne les active pas. Le pool « hors GC » est
 réglé à 1 entrée.
 
+### 4.6 Le cadre Mass, lu au-delà des en-têtes
+
+Mass est la réponse d'Unreal à ses propres limites sur le
+volume d'entités. Ce qu'il fait, précisément :
+
+- *Identité.* Une entité est un identifiant de 64 bits : un index et un numéro de série
+  (même principe que les références faibles du modèle objet). L'index 0 est réservé. La
+  table d'entités est un tableau paginé ; la valeur par défaut permet jusqu'à un milliard
+  d'entités. Chaque entrée a trois états : libre, réservée, créée. Une entité réservée
+  n'est pas encore utilisable (création en deux temps).
+- *Stockage.* Les entités sont rangées par **archétype** : l'ensemble exact des types de
+  données (fragments) et d'étiquettes qu'elles portent. Chaque archétype stocke ses
+  entités par **blocs de 128 Kio** (valeur par défaut). Dans un bloc, la liste des
+  identifiants d'entités est suivie d'un tableau contigu par type de fragment (disposition
+  en structure-de-tableaux) ; le nombre d'entités par bloc est calculé à la création de
+  l'archétype d'après la taille d'une entité, avec une marge d'alignement volontairement
+  large. Les blocs d'un archétype sont de plus groupés par valeur de **fragment partagé**
+  (donnée commune à un groupe d'entités) et peuvent porter des **fragments de bloc**
+  (donnée par bloc). Une troisième catégorie, d'éléments « épars » (introduite récemment),
+  garde certaines données hors des tableaux denses. Chaque archétype tient une table de
+  hachage entité vers emplacement absolu.
+- *Changement de composition.* Ajouter ou retirer une donnée d'une entité trouve ou crée
+  l'archétype cible, copie toutes les données communes dans un bloc de la cible, puis
+  retire l'entité de l'ancien bloc en recopiant la dernière entité du bloc à sa place. Un
+  bloc vide en queue est libéré. Une compaction budgétée en temps regroupe les blocs
+  partiellement remplis (par groupe de valeurs partagées).
+- *Requêtes.* Une requête déclare des exigences : données lues, écrites, optionnelles,
+  absentes, étiquettes, fragments partagés, sous-systèmes. Elle garde la liste des archétypes
+  qui correspondent, mise à jour **par numéro de version** (seuls les archétypes créés depuis
+  la dernière fois sont testés par comparaison d'ensembles binaires). L'itération se fait
+  bloc par bloc : le processeur reçoit, pour chaque bloc, des vues sur les tableaux de
+  fragments demandés. Une variante parallèle distribue les blocs sur des tâches, chacune
+  avec son propre tampon de commandes ; elle peut être désactivée globalement et n'est pas
+  disponible pour les requêtes groupées.
+- *Processeurs.* Un processeur est un objet géré qui déclare ses requêtes, un groupe
+  d'ordre (avant, après, dans tel groupe), la phase de la frame où il tourne et un
+  drapeau « thread de jeu obligatoire ». Un **résolveur de dépendances** construit un graphe
+  à partir de ce que chaque processeur lit et écrit (fragments, étiquettes, valeurs partagées,
+  sous-systèmes) et des contraintes d'ordre ; il détecte et rapporte les cycles. Les
+  processeurs d'une phase sont lancés comme des tâches du graphe de tâches avec leurs
+  prérequis ; les phases sont accrochées aux groupes de tick du moteur (avant physique,
+  pendant, après, fin de frame). Un mode « tout en parallèle » et une file de traitement
+  existent comme réglages.
+- *Commandes différées.* Pendant le traitement, l'API synchrone de modification est refusée.
+  Les créations, ajouts, retraits, changements de composition, écritures et destructions
+  sont enregistrés dans un tampon : une instance de commande par type d'opération, qui
+  accumule ses cibles. À la fin du traitement (fin de phase) le tampon est appliqué **en
+  série** dans un ordre fixé par type (création, ajout, changement de composition,
+  écriture, puis retrait et destruction). Deux tampons alternent pour permettre d'enregistrer
+  pendant l'application.
+- *Observateurs.* Des processeurs particuliers réagissent à la création et à la destruction
+  d'entités, à l'ajout ou au retrait d'un type de donnée ; ils peuvent être verrouillés
+  pendant l'application d'un lot (réglage désactivé par défaut car il change ce que l'observateur de
+  retrait peut lire).
+- *Signaux et niveaux de détail.* Un sous-système de signaux nommés prévient des entités
+  (immédiatement ou avec délai). Un module de niveaux de détail calcule par entité un niveau
+  selon la distance et peut diminuer le taux de tick des entités éloignées.
+- *Lien avec les Actors.* Une entité peut porter une référence faible vers un Actor et un
+  identifiant d'instance d'Actor ; un sous-système tient la carte Actor vers entité ; des
+  processeurs de **traduction** recopient, sur le thread de jeu, la position et la vitesse
+  entre composants (mouvement de personnage, capsule, composant de scène) et fragments, dans
+  les deux sens, aux étapes « synchroniser le monde vers Mass » et « mettre à jour le monde depuis
+  Mass ». Un module de représentation décide, par distance, si une entité est un Actor de
+  haute ou de basse résolution, une instance de maillage (statique ou animé) ou rien ; un
+  sous-système de création d'Actors les crée et les met en réserve avec un budget de temps par
+  tick. Une relation « enfant de » (avec politique de retrait) existe comme bookkeeping.
+- *Outillage.* Des commandes de journalisation (archétypes, tailles de fragments, mémoire,
+  graphe de traitement), l'affichage des données d'une entité, la sélection d'une entité de
+  débogage, des points d'arrêt sur un type de données, un débogueur dans l'éditeur.
+
+Ce que cela montre : (1) pour des milliers d'entités, Unreal contourne son propre modèle
+objet ; (2) l'orienté données rend à bas coût l'identité (S1, S2), l'énumération par type
+(S5) et le parallélisme, mais laisse de côté nom, chemin, propriété hiérarchique, valeurs par
+défaut par classe, hiérarchie de transformations (S4, S7, S10) ; (3) Mass reste **attaché au
+modèle objet** : types décrits par la réflexion, processeurs et sous-systèmes en objets
+gérés, phases du moteur, gestionnaire racine du GC ; (4) il n'a pas de détection de
+changement de données : tous les blocs qui correspondent sont reparcourus à chaque tick ;
+(5) le pont avec les Actors est une copie bidirectionnelle sur le thread de jeu ; (6) la
+frontière entre Actors et entités est tracée à la main par le projet.
+
 ## 5. Entrées, sorties, interfaces
 
 | Sens | Quoi | Avec qui | Fréquence | Remarque |
@@ -310,7 +392,7 @@ verrouille pas, sauf la table des fonctions.
 de 65 536 entrées, avec un nombre maximal d'objets réglé au démarrage (2 millions environ
 par défaut en jeu cuit, plus de 25 millions dans l'éditeur). Une entrée contient : drapeaux
 internes et un petit compteur de références externes (dans un même mot de 64 bits pour des
-tests sans verrou), le pointeur vers l'objet (compressé), le numéro de série pour les
+tests sans verrou), le pointeur vers l'objet (stocké en clair sur 8 octets : une variante qui le compacte, en logeant ses bits hauts dans le mot de drapeaux, existe mais n'est activée par aucun réglage du source lu), le numéro de série pour les
 références faibles, l'index de cluster. Soit 24 octets par objet en pratique (voir plus bas). Les index libérés sont réutilisés en pile (le dernier
 libéré est le premier réattribué).
 
@@ -324,24 +406,24 @@ compression du pointeur dans l'entrée n'est activée par aucun réglage du sour
 (en-tête + entrée) plus les entrées de hachage (voir plus bas), avant toute donnée utile.
 
 **Acteurs et composants (ordres de grandeur, estimés d'après l'inventaire des membres ; la taille
-réelle n'a pas été calculée, aucun contrôle de taille n'existe dans le source).**
-- Une fonction de tick pèse de l'ordre de 100 octets (table virtuelle, groupes, drapeaux,
+réelle n'a pas été calculée, aucun contrôle de taille n'existe dans le source). Toutes les tailles de ce bloc sont des estimations `[à vérifier]`.**
+- Une fonction de tick pèse de l'ordre de 100 octets `[à vérifier]` (table virtuelle, groupes, drapeaux,
   intervalle, liste de prérequis dynamique, pointeur de données internes, nom et chaîne de
   diagnostic). Chaque composant et chaque Actor en possède une.
-- Un composant de base : de l'ordre de 300 octets (sa fonction de tick, une quarantaine de
+- Un composant de base : de l'ordre de 300 octets `[à vérifier]` (sa fonction de tick, une quarantaine de
   drapeaux d'un bit, trois délégués, des tableaux de données utilisateur, états
   d'enregistrement).
-- Un composant de scène : de l'ordre de 0,7 à 1 Kio en tout. Il ajoute la transformation
+- Un composant de scène : de l'ordre de 0,7 à 1 Kio en tout `[à vérifier]`. Il ajoute la transformation
   monde (96 octets, coordonnées en double précision), les trois valeurs relatives (72 octets),
   une vitesse (24), des bornes (56), deux caches de conversion de rotation (environ 110),
   deux tableaux d'enfants, le parent, deux noms de prise, un pointeur de volume physique
   et une trentaine de drapeaux.
-- Un Actor de base : de l'ordre de 1 à 2 Kio (une fonction de tick, une soixantaine de
+- Un Actor de base : de l'ordre de 1 à 2 Kio `[à vérifier]` (une fonction de tick, une soixantaine de
   drapeaux d'un bit, seize délégués multicast, une quinzaine de tableaux, ensembles et
   tables, des structures de réplication, des identifiants, des noms et chaînes).
 - Un Actor simple avec une racine et un composant visible pèse donc plusieurs Kio d'objets,
   sans compter l'état de rendu, de physique et les entrées de hachage de chacun de ses
-  objets. À titre de comparaison, une entité du cadre orienté données (section 14) pèse la
+  objets. À titre de comparaison, une entité du cadre orienté données (section 4.6) pèse la
   somme de ses données plus 8 octets d'identifiant.
 
 **Allocation.** Un objet est alloué comme un bloc unique sur le tas général : une allocation
@@ -504,7 +586,7 @@ Constats de lecture, pas mesures.
 | `OBJ-F11` | Références non déclarées invisibles au GC | seuls les champs réfléchis ou les rappels explicites sont suivis | pointeurs pendants silencieux | D1 | haute |
 | `OBJ-F12` | Sensibilité de la destruction aux ressources externes | destruction finale conditionnée à la fin de ressources (rendu), file revisitée à chaque frame | travail répété ; fuite apparente temporaire | D16 | basse |
 | `OBJ-F13` | Tick par composant | chaque composant avec tick est une entrée séparée inscrite au monde | dispersion ; coût par composant même quand rien ne change (détail dans `core-boucle-de-frame`) | D16, D2 | moyenne |
-| `OBJ-F14` | Taille d'objet et d'entrée de table non maîtrisées | l'en-tête d'objet, l'entrée de table et les champs d'Actor s'ajoutent à chaque entité | surcoût par entité : 64 octets minimum avant toute donnée, de l'ordre de 1 à 2 Kio pour un Actor, 0,7 à 1 Kio pour un composant de scène (section 7) | D1, D4 | moyenne |
+| `OBJ-F14` | Taille d'objet et d'entrée de table non maîtrisées | l'en-tête d'objet, l'entrée de table et les champs d'Actor s'ajoutent à chaque entité | surcoût par entité : 64 octets minimum avant toute donnée, de l'ordre de 1 à 2 Kio pour un Actor, 0,7 à 1 Kio pour un composant de scène, ces deux ordres de grandeur étant des estimations non vérifiées `[à vérifier]` (section 7) ; seuls les 64 octets sont établis | D1, D4 | moyenne |
 | `OBJ-F15` | Délégués à liste dynamique | chaque diffusion parcourt un tableau d'appels indirects ; liaison par objet faible + nom de fonction pour la version réfléchie | indirection et recherche de fonction par nom au moment de l'appel réfléchi | D4 | basse |
 | `OBJ-F16` | Parallélisme du marquage plafonné et sans garantie | vol de travail tous-vers-tous, borne de 16 workers, dépend des threads de travail partagés avec le reste du moteur ; le thread de jeu peut finir seul | la pause ne diminue plus au-delà de 16 cœurs ; elle varie avec la charge des autres tâches | D2, D15 | moyenne |
 | `OBJ-F17` | Étapes séquentielles et rappels dans la pause | nettoyage des références faibles en série ; rappels personnalisés de parcours traités par tranches ; collecte des racines natives | part incompressible de la pause, croissante avec le nombre de références faibles et de racines natives | D1 | basse |
@@ -568,84 +650,6 @@ Constats de lecture, pas mesures.
   durée de vie dépend de celle d'objets.
 
 ## 14. Exigences et questions pour le design
-
-**Mass, lu au-delà des en-têtes.** Mass est la réponse d'Unreal à ses propres limites sur le
-volume d'entités. Ce qu'il fait, précisément :
-
-- *Identité.* Une entité est un identifiant de 64 bits : un index et un numéro de série
-  (même principe que les références faibles du modèle objet). L'index 0 est réservé. La
-  table d'entités est un tableau paginé ; la valeur par défaut permet jusqu'à un milliard
-  d'entités. Chaque entrée a trois états : libre, réservée, créée. Une entité réservée
-  n'est pas encore utilisable (création en deux temps).
-- *Stockage.* Les entités sont rangées par **archétype** : l'ensemble exact des types de
-  données (fragments) et d'étiquettes qu'elles portent. Chaque archétype stocke ses
-  entités par **blocs de 128 Kio** (valeur par défaut). Dans un bloc, la liste des
-  identifiants d'entités est suivie d'un tableau contigu par type de fragment (disposition
-  en structure-de-tableaux) ; le nombre d'entités par bloc est calculé à la création de
-  l'archétype d'après la taille d'une entité, avec une marge d'alignement volontairement
-  large. Les blocs d'un archétype sont de plus groupés par valeur de **fragment partagé**
-  (donnée commune à un groupe d'entités) et peuvent porter des **fragments de bloc**
-  (donnée par bloc). Une troisième catégorie, d'éléments « épars » (introduite récemment),
-  garde certaines données hors des tableaux denses. Chaque archétype tient une table de
-  hachage entité vers emplacement absolu.
-- *Changement de composition.* Ajouter ou retirer une donnée d'une entité trouve ou crée
-  l'archétype cible, copie toutes les données communes dans un bloc de la cible, puis
-  retire l'entité de l'ancien bloc en recopiant la dernière entité du bloc à sa place. Un
-  bloc vide en queue est libéré. Une compaction budgétée en temps regroupe les blocs
-  partiellement remplis (par groupe de valeurs partagées).
-- *Requêtes.* Une requête déclare des exigences : données lues, écrites, optionnelles,
-  absentes, étiquettes, fragments partagés, sous-systèmes. Elle garde la liste des archétypes
-  qui correspondent, mise à jour **par numéro de version** (seuls les archétypes créés depuis
-  la dernière fois sont testés par comparaison d'ensembles binaires). L'itération se fait
-  bloc par bloc : le processeur reçoit, pour chaque bloc, des vues sur les tableaux de
-  fragments demandés. Une variante parallèle distribue les blocs sur des tâches, chacune
-  avec son propre tampon de commandes ; elle peut être désactivée globalement et n'est pas
-  disponible pour les requêtes groupées.
-- *Processeurs.* Un processeur est un objet géré qui déclare ses requêtes, un groupe
-  d'ordre (avant, après, dans tel groupe), la phase de la frame où il tourne et un
-  drapeau « thread de jeu obligatoire ». Un **résolveur de dépendances** construit un graphe
-  à partir de ce que chaque processeur lit et écrit (fragments, étiquettes, valeurs partagées,
-  sous-systèmes) et des contraintes d'ordre ; il détecte et rapporte les cycles. Les
-  processeurs d'une phase sont lancés comme des tâches du graphe de tâches avec leurs
-  prérequis ; les phases sont accrochées aux groupes de tick du moteur (avant physique,
-  pendant, après, fin de frame). Un mode « tout en parallèle » et une file de traitement
-  existent comme réglages.
-- *Commandes différées.* Pendant le traitement, l'API synchrone de modification est refusée.
-  Les créations, ajouts, retraits, changements de composition, écritures et destructions
-  sont enregistrés dans un tampon : une instance de commande par type d'opération, qui
-  accumule ses cibles. À la fin du traitement (fin de phase) le tampon est appliqué **en
-  série** dans un ordre fixé par type (création, ajout, changement de composition,
-  écriture, puis retrait et destruction). Deux tampons alternent pour permettre d'enregistrer
-  pendant l'application.
-- *Observateurs.* Des processeurs particuliers réagissent à la création et à la destruction
-  d'entités, à l'ajout ou au retrait d'un type de donnée ; ils peuvent être verrouillés
-  pendant l'application d'un lot (réglage désactivé par défaut car il change ce que l'observateur de
-  retrait peut lire).
-- *Signaux et niveaux de détail.* Un sous-système de signaux nommés prévient des entités
-  (immédiatement ou avec délai). Un module de niveaux de détail calcule par entité un niveau
-  selon la distance et peut diminuer le taux de tick des entités éloignées.
-- *Lien avec les Actors.* Une entité peut porter une référence faible vers un Actor et un
-  identifiant d'instance d'Actor ; un sous-système tient la carte Actor vers entité ; des
-  processeurs de **traduction** recopient, sur le thread de jeu, la position et la vitesse
-  entre composants (mouvement de personnage, capsule, composant de scène) et fragments, dans
-  les deux sens, aux étapes « synchroniser le monde vers Mass » et « mettre à jour le monde depuis
-  Mass ». Un module de représentation décide, par distance, si une entité est un Actor de
-  haute ou de basse résolution, une instance de maillage (statique ou animé) ou rien ; un
-  sous-système de création d'Actors les crée et les met en réserve avec un budget de temps par
-  tick. Une relation « enfant de » (avec politique de retrait) existe comme bookkeeping.
-- *Outillage.* Des commandes de journalisation (archétypes, tailles de fragments, mémoire,
-  graphe de traitement), l'affichage des données d'une entité, la sélection d'une entité de
-  débogage, des points d'arrêt sur un type de données, un débogueur dans l'éditeur.
-
-Ce que cela montre : (1) pour des milliers d'entités, Unreal contourne son propre modèle
-objet ; (2) l'orienté données rend à bas coût l'identité (S1, S2), l'énumération par type
-(S5) et le parallélisme, mais laisse de côté nom, chemin, propriété hiérarchique, valeurs par
-défaut par classe, hiérarchie de transformations (S4, S7, S10) ; (3) Mass reste **attaché au
-modèle objet** : types décrits par la réflexion, processeurs et sous-systèmes en objets
-gérés, phases du moteur, gestionnaire racine du GC ; (4) il n'a pas de détection de
-changement de données : tous les blocs qui correspondent sont reparcourus à chaque tick ;
-(5) le pont avec les Actors est une copie bidirectionnelle sur le thread de jeu ; (6) la
-frontière entre Actors et entités est tracée à la main par le projet.
 
 **Exigences.**
 
@@ -731,10 +735,14 @@ frontière entre Actors et entités est tracée à la main par le projet.
 
 Ce qui reste hors d'atteinte ou incertain après la seconde lecture :
 
+- **Compaction du pointeur dans la table d'objets** : tranchée par lecture : le pointeur est stocké en clair par défaut ; la variante compactée n'est activée par aucun réglage du source lu (la présence éventuelle d'un réglage dans un projet n'est pas lue).
+
 - **Outil de génération de code d'en-têtes** : non lu ; son rôle (produire le code
   d'enregistrement des classes, propriétés et fonctions avant compilation) est déduit
   des API d'enregistrement compilées et de l'ordre de démarrage lu [à vérifier : détail
   de ce qui est généré].
+- **Ce qui manque pour le design `scene.md` (DEC-066)** : le mécanisme de versions et de migration d'un document (comment un fichier ancien se relit après un changement de forme) ; les compositions réutilisables et leurs variantes (un ensemble d'objets assemblé une fois, instancié plusieurs fois, avec des écarts locaux) ; les identités stables à travers un renommage ou une fusion ; le chargement sans blocage. `assets-registre-et-cook.md` en traite en partie (identité des assets, redirections après renommage) et `assets-chargement-et-streaming.md` aussi (chargement asynchrone, format de propriétés sans étiquettes) ; ni l'un ni l'autre ne décrit la migration de versions d'un document, ni les compositions réutilisables et leurs variantes `[à vérifier]`. Ces quatre points sont à lire dans le source, en s'appuyant sur ces deux specs, avant `scene.md`.
+- **Réplication et positions `f64`** : la réplication et les positions en double précision (D12, demandées à `ecs.md`) ne sont pas couvertes ici ; elles le sont dans `reseau.md` et `monde.md`.
 - **Sérialisation des propriétés, réplication, instanciation de composants de Blueprint,
   éditeur de propriétés** : relèvent d'`assets-*`, `reseau`, `script`, `editeur`.
 - **Références souples** : mécanisme lu par ses types (chemin plus référence faible de cache,

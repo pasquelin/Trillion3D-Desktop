@@ -14,6 +14,10 @@
 |--------|---------|--------|
 | `reseau.md` | Transport, description de l'état répliqué depuis l'ECS, suivi des modifications, intérêt par zones, priorisation, compression delta, prédiction et réconciliation, synchronisation du temps, rollback en option | `t3dd_net`, `t3dd_replication` |
 
+## Dans l'éditeur (DEC-063)
+
+Le premier éditeur existe depuis P3b : ce chantier y livre son panneau. Ici : les connexions, ce qui est répliqué vers qui, les conditions de réseau simulées, les corrections de prédiction. Chaque design le décrit dans sa section « Dans l'éditeur », et chaque action du panneau est une commande (règle n°3).
+
 ## Défauts visés
 
 | Défaut | Ce que P9 doit montrer |
@@ -33,6 +37,11 @@
 Le brief classe tout le réseau en SHOULD : le design dit ce qui entre dans la première
 version et ce qui vient ensuite.
 
+**Transport et licences (DEC-061).** `quinn` reste dans la stack avec ses options par
+défaut coupées : l'une d'elles tire une dépendance sous CDLA-Permissive-2.0, refusée. Le
+design choisit le runtime et la cryptographie parmi les options restantes, vérifie les
+licences de toute la chaîne, ou retient un transport UDP à nous.
+
 ## Critères mesurés
 
 | Critère | Banc | Remarque |
@@ -40,7 +49,7 @@ version et ce qui vient ensuite.
 | Coût serveur par entité et par connexion | `bench/reseau-serveur` | chiffres publiés ; seuils proposés dans le design |
 | Bande passante par client | `bench/reseau-serveur` | avec et sans compression delta |
 | C-7 latence perçue avec prédiction | `bench/latence` | avec latence réseau simulée |
-| C-1, C-2, C-6, C-8 | — | toujours mesurés |
+| C-1, C-2, C-6, C-8, C-9 | — | toujours mesurés |
 
 Les mesures se font en local, sur la machine de référence, avec latence et perte
 simulées.
@@ -67,7 +76,8 @@ observés par commandes.
   sur le thread de jeu, pour chaque couple acteur et connexion.
 - Du travail est refait quand rien ne change ; le mode à marquage explicite a moins gagné
   que prévu, de l'aveu du source.
-- Quatre modèles de prédiction non unifiés.
+- Quatre modèles de prédiction non unifiés. Dans le plus récent, les objets que le joueur
+  ne contrôle pas sont prédits vers l'avant par défaut, et non interpolés.
 - Le temps serveur est répliqué sans compensation de latence.
 - Bien fait chez Unreal, donc barre à dépasser : la comparaison de propriétés partagée entre connexions.
 

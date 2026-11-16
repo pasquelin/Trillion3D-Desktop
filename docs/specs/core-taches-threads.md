@@ -7,7 +7,7 @@
 | **Version UE lue** | 5.8 |
 | **Date** | 2026-11-16 |
 | **Modules UE parcourus** | Core (tâches, HAL, conteneurs sans verrou), Launch (démarrage des pools, lecture ciblée) |
-| **Design associé** | `docs/design/core-taches-threads.md` |
+| **Design associé** | `docs/design/ordonnanceur.md` |
 
 ## 1. Périmètre
 
@@ -40,14 +40,14 @@ les allocateurs (`core-memoire-conteneurs`). Les renvois sont signalés au fil d
 | Terme public UE | Notion neutre | Remarque |
 |-----------------|---------------|----------|
 | TaskGraph | Première génération de tâches : graphe de dépendances, destinations par thread nommé | Aujourd'hui une façade de compatibilité au-dessus de la seconde génération |
-| Système de tâches (Tasks) | Seconde génération : tâches à compteur de verrous, prérequis, imbrication, tubes | Porte la logique de dépendances et d'attente |
+| Système de tâches (Tasks) | Seconde génération : tâches à compteur de verrous, prérequis, imbrication, séquenceurs | Porte la logique de dépendances et d'attente |
 | Ordonnanceur bas niveau | Moteur d'exécution : workers, files locales, file globale, vol, sommeil | Ne connaît ni prérequis ni threads nommés |
 | Threads nommés | Threads dédiés : jeu, rendu, RHI | Chacun a des files propres, hors ordonnanceur |
-| Pipe (tube) | Chaîne de tâches non concurrentes entre elles | Présenté comme remplaçant léger des threads nommés |
-| Task event | Jalon manuel déclenchable, utilisable comme prérequis | Ne bloque aucun worker |
-| ParallelFor | Boucle parallèle par lots | |
-| Thread pool (file de travail) | Pool de threads consommant une file prioritaire | Trois pools globaux : travail, I/O, arrière-plan |
-| Oversubscription | Création/réveil de workers de réserve quand un worker se bloque | Plafonné par un ratio |
+| (pas de terme public) | séquenceur de tâches : chaîne de tâches non concurrentes entre elles | Présenté comme remplaçant léger des threads nommés |
+| (pas de terme public) | jalon manuel : jalon déclenchable à la main, utilisable comme prérequis | Ne bloque aucun worker |
+| (pas de terme public) | boucle parallèle : boucle exécutée par lots sur plusieurs workers | |
+| (pas de terme public) | file de travail : pool de threads consommant une file prioritaire | Trois pools globaux : travail, I/O, arrière-plan |
+| (pas de terme public) | workers de réserve : création ou réveil de workers supplémentaires quand un worker se bloque | Plafonné par un ratio |
 | Unreal Insights | Outil de traces | Consommateur de l'instrumentation |
 
 ## 4. Flux de bout en bout
@@ -100,10 +100,10 @@ sur un événement, sans rotation.
 
 | Sens | Quoi | Avec qui | Fréquence | Remarque |
 |------|------|----------|-----------|----------|
-| entrée | Lancer une tâche (corps, nom de débogage, priorité, prérequis) | tout le moteur | très haute | Deux API : récente (poignées typées avec résultat) et TaskGraph (classes de tâche, graph events) |
-| entrée | Jalon manuel (task event) | tout le moteur | haute | Remplace l'événement système pour la signalisation entre tâches |
+| entrée | Lancer une tâche (corps, nom de débogage, priorité, prérequis) | tout le moteur | très haute | Deux API : récente (poignées typées avec résultat) et TaskGraph (classes de tâche, jalons de complétion) |
+| entrée | Jalon manuel | tout le moteur | haute | Remplace l'événement système pour la signalisation entre tâches |
 | entrée | Ajouter une tâche imbriquée à la tâche courante | corps de tâche | moyenne | Évite de bloquer un worker en fin de tâche |
-| entrée | Tube de tâches | systèmes à ressource partagée | moyenne | Exécution séquentielle sans thread dédié |
+| entrée | Séquenceur de tâches | systèmes à ressource partagée | moyenne | Exécution séquentielle sans thread dédié |
 | entrée | Limiteur de concurrence | systèmes bornant leur parallélisme | moyenne | Créneaux libres dans une file bornée sans verrou |
 | entrée | Boucle parallèle (taille, lot minimal, drapeaux, contextes par worker) | simulation, rendu, animation, etc. | haute | Participation du thread appelant |
 | entrée | Travail asynchrone « fire and forget » à choix d'exécution (TaskGraph, thread nommé, thread dédié, pool) | gameplay, outils | moyenne | Enveloppe à promesse/futur |
@@ -118,9 +118,9 @@ sur un événement, sans rotation.
 ### 6.1 Deux générations, une relation de délégation
 
 Le système récent détient la logique : compteur de verrous (prérequis puis imbrication), listes de
-suivants, rétraction, tubes, événements, traces. L'ordonnanceur bas niveau ne reçoit que des
+suivants, rétraction, séquenceurs, événements, traces. L'ordonnanceur bas niveau ne reçoit que des
 objets « prêts » avec une priorité. Le TaskGraph est une couche de compatibilité : ses tâches et
-ses « graph events » sont des tâches du système récent ; sa conversion des destinations
+ses jalons de complétion sont des tâches du système récent ; sa conversion des destinations
 historiques (thread nommé + priorité de thread + priorité de tâche + file) en priorités étendues est
 faite à la création. Ce que le TaskGraph conserve en propre : les threads nommés et leurs boucles,
 les attentes qui pompent un thread nommé, l'API d'attache d'un thread externe comme thread nommé, et
@@ -160,10 +160,7 @@ démarre l'ordonnanceur bas niveau et lui délègue tout.
   configuration du moteur ou posée par commande, appliquée **en redémarrant l'ordonnanceur** après
   avoir immobilisé le thread de rendu. Les réglages de ratio, de priorité dynamique, de création à
   la demande et de pile ne sont lus qu'après la création initiale des workers : s'ils ont été
-  modifiés, les workers sont donc détruits puis recréés au démarrage. Premier plan = au moins 2, environ un
-  vingt-et-unième du total sinon ; si le total est inférieur ou égal à 3, premier plan = 1 ;
-  arrière-plan = le reste, au moins 1. Un thread de réserve (« standby ») supplémentaire existe pour
-  chaque famille jusqu'à un ratio de 2,0 du nombre normal. Les threads sont créés à la demande sur
+  modifiés, les workers sont donc détruits puis recréés au démarrage. Règle : un petit nombre de workers est de premier plan, le reste est d'arrière-plan, avec au moins un worker de chaque famille. Résultats : 4 workers donnent 2 de premier plan et 2 d'arrière-plan ; 3 workers donnent 1 et 2 ; 2 workers donnent 1 et 1. Sur la machine de référence, où un jeu est plafonné à 4 workers, seuls 2 workers sur 4 sont donc de premier plan ; les 2 autres, d'arrière-plan, exécutent toutes les priorités. Chaque famille peut en outre disposer de threads supplémentaires gardés en réserve, jusqu'à deux fois son nombre normal. Les threads sont créés à la demande sur
   poste de bureau.
 
 ### 6.3 Création, files, vol, réveil
@@ -183,13 +180,19 @@ démarre l'ordonnanceur bas niveau et lui délègue tout.
   cache). Au plus 1 024 files locales peuvent être enregistrées ; aucune ne l'est jamais retirée
   avant l'arrêt global.
 - Ordre de prise d'un worker : pour chaque priorité, de la plus haute à la plus basse, d'abord le
-  vol dans la file locale du thread de jeu puis sa propre file puis la file globale ; ensuite
-  seulement, vol dans les files des autres workers. **Le parcours des files commence toujours à la
+  vol dans la file locale du thread de jeu puis sa propre file puis la file globale de cette
+  priorité ; **toutes les priorités sont ainsi épuisées sur ces trois sources proches avant le
+  moindre vol** dans les files des autres workers. Dans la phase de vol, la boucle est organisée
+  par file puis par priorité : elle prend, dans la première file qui contient quelque chose, la
+  tâche de plus haute priorité qu'elle y trouve, sans comparer les priorités d'une file à l'autre.
+  **Le parcours des files commence toujours à la
   première file enregistrée** (celle du thread de jeu, créée la première) : l'indice aléatoire
   mémorisé est avancé mais ne sert pas de point de départ à la boucle, il ne randomise donc pas
   la victime. Le coût d'une recherche infructueuse est linéaire en nombre de files × priorités.
-  La priorité prime donc sur la localité : une tâche haute d'un autre worker est atteinte avant une
-  tâche normale locale, après épuisement des files proches de même priorité.
+  La localité prime donc sur la priorité : une tâche normale locale (ou de la file globale) est
+  exécutée avant une tâche haute encore en attente dans la file d'un autre worker ; et, pendant un
+  vol, une tâche de priorité basse située dans une file d'indice faible est prise avant une tâche
+  haute située dans une file d'indice plus élevé.
 - Le thread de jeu a toujours sa file locale, mais ne la dépile jamais lui-même : tout lancement
   depuis le thread de jeu force un réveil de worker.
 - Un worker d'arrière-plan lance toujours vers lui-même en local ; un lancement de tâche
@@ -264,18 +267,18 @@ démarre l'ordonnanceur bas niveau et lui délègue tout.
 - Les données partagées sont allouées sur un allocateur linéaire concurrent, les tâches
   auxiliaires sont des sous-objets préalloués (pas d'allocation par worker).
 
-### 6.5 bis Tubes et limiteur de concurrence
+### 6.5 bis Séquenceurs et limiteur de concurrence
 
-- **Tube** : un pointeur atomique vers la dernière tâche du tube et un compteur de tâches. Une tâche
-  de tube a un verrou supplémentaire jusqu'à ce que ses prérequis soient finis ; à ce moment
+- **Séquenceur** : un pointeur atomique vers la dernière tâche du séquenceur et un compteur de tâches. Une tâche
+  de séquenceur a un verrou supplémentaire jusqu'à ce que ses prérequis soient finis ; à ce moment
   seulement (et non à la création) elle prend sa place : échange atomique du pointeur de dernière
   tâche, puis enregistrement comme suivant de la précédente. L'ordre est donc celui du déblocage, pas
   celui du lancement, dès qu'il y a des prérequis. Si la précédente est déjà finie, la tâche est
-  planifiée directement. Chaque tâche de tube est une tâche complète (allocation, ordonnancement) :
+  planifiée directement. Chaque tâche de séquenceur est une tâche complète (allocation, ordonnancement) :
   une chaîne de n tâches coûte n planifications en série, le suivant étant pris en file locale du
-  worker qui finit le précédent. Un tube garde une référence sur sa dernière tâche (libérée à son
+  worker qui finit le précédent. Un séquenceur garde une référence sur sa dernière tâche (libérée à son
   remplacement ou à sa fin) et fournit une attente de vidage fondée sur le compteur d'événements. Une
-  pile de tubes en cours d'exécution par thread permet de tester « suis-je dans ce tube ? » (seul le
+  pile de séquenceurs en cours d'exécution par thread permet de savoir si le code courant s'exécute dans un séquenceur donné (seul le
   sommet de pile compte). La barrière à la fin de chaque tâche publie les données produites au
   suivant, d'un thread à l'autre, sans autre synchronisation.
 - **Limiteur de concurrence** : N créneaux numérotés dans une file bornée sans verrou (bibliothèque
@@ -336,9 +339,16 @@ chaud) ; chaque thread du pool dort sur un événement.
   affinité) n'a pas été lu en détail.
 - Pile par défaut d'un thread sur Mac : 4 Mo ; pile du pool I/O : 96 Ko ; thread RHI : 512 Ko.
 - **Thread de rendu (survol, hors périmètre)** : créé hors de l'ordonnanceur avec la priorité
-  critique d'Apple ; quand il est sans travail il **ne dort pas indéfiniment** : par défaut il se
-  réveille toutes les millisecondes pour interroger sa file (le réglage < 0 rétablit le réveil
-  explicite par les lanceurs). Le thread RHI est créé avec 512 Ko de pile.
+  critique d'Apple ; le réglage de réveil périodique a pour valeur déclarée 1 ms, mais **cette
+  valeur n'est jamais appliquée au démarrage** : le rappel de changement qui active le sondage
+  n'est exécuté que lorsque quelqu'un modifie le réglage (console, fichier de configuration,
+  ligne de commande) ; l'enregistrement du réglage n'exécute pas le rappel, et les
+  deux variables globales qu'il pilote valent « sondage coupé » et −1 à l'initialisation. Par
+  défaut, le thread de rendu inactif attend donc **sans limite de temps** et est réveillé
+  explicitement par les lanceurs ; il ne sonde que si le réglage est changé en cours de route ou
+  fixé par configuration. Quand le sondage est actif, il se réveille à la période choisie pour
+  interroger sa file, et le moteur le réveille de force avant le dessin d'une scène. Aucun fichier
+  de configuration du moteur lu ne fixe ce réglage. Conclusion tirée de la lecture de l'enregistrement des réglages de console, du chargement de configuration et de l'initialisation des deux variables ; un chemin de démarrage hors du source lu n'est pas exclu [à vérifier]. Le thread RHI est créé avec 512 Ko de pile.
 
 ### 6.8 Primitives de synchronisation et files sans verrou
 
@@ -359,17 +369,16 @@ chaud) ; chaque thread du pool dort sur un événement.
   (disponible à partir de macOS 15, version dégradée sinon), identifiant de thread et compteur de
   récursion ; verrou partagé/exclusif = verrou lecture-écriture POSIX.
 - Événements : événement système manuel/auto, événement manuel léger (condition + mutex sur
-  Apple, pas d'attente par adresse du noyau — une piste de remplacement est notée en commentaire
-  dans le source), compteur d'événements pour attente sans perte de réveil.
+  Apple, pas d'attente par adresse du noyau), compteur d'événements pour attente sans perte de réveil.
 - Structures : file à un consommateur à vider en bloc, file MPSC, file MPSC fermable, file SPSC,
   liste sans verrou à compteur anti-ABA, allocateur sans verrou de blocs de taille fixe avec cache
   par thread, file bornée sans verrou (créneaux du limiteur), file de tâches de thread nommé à
-  blocage (« stalling queue »).
+  blocage.
   Détails lus : (a) la file MPSC non intrusive alloue un nœud par élément et libère le nœud sentinelle
   à chaque retrait ; (b) la file SPSC non bornée recycle ses nœuds consommés (cache interne) et ne
   libère qu'à la destruction ; (c) la file MPSC fermable alloue un nœud par élément, ne se consomme
   qu'une fois, en bloc, en FIFO ; (d) la liste sans verrou (pile et FIFO) utilise des liens
-  indexés dans un pool global jamais libéré, plafonné à 67 millions de liens (au-delà, arrêt fatal), un
+  indexés dans un pool global jamais libéré, plafonné à 2 puissance 26 liens (soit 67,1 millions) (au-delà, arrêt fatal), un
   compteur anti-ABA de 38 bits dans le mot de 64 bits, et un nœud-lien par élément même pour une
   file de pointeurs ; (e) la file des threads nommés est une file FIFO par priorité sur ces liens
   plus un masque de threads endormis dans un état unique : un ajout réveille un dormeur choisi par
@@ -385,7 +394,7 @@ chaud) ; chaque thread du pool dort sur un événement.
   élément + objet bas niveau + événement de changement d'état + identifiant de trace). Les tâches
   de 256 octets ou moins utilisent un allocateur de blocs fixes à cache par thread (paquets de blocs,
   jamais rendus à l'OS) ; les plus grosses l'allocateur général ; les tâches TaskGraph et les données de boucle parallèle
-  utilisent un allocateur linéaire concurrent par blocs de 64 Ko. Les « graph events » ont un
+  utilisent un allocateur linéaire concurrent par blocs de 64 Ko. Les jalons de complétion du TaskGraph ont un
   allocateur à taille fixe avec cache par thread. Les listes de prérequis et de suivants dépassent
   leur capacité inline dès le deuxième élément (allocation tas supplémentaire).
 - **Par lancement** : le corps est déplacé dans l'objet ; l'objet bas niveau tient sur une ligne de
@@ -410,7 +419,7 @@ chaud) ; chaque thread du pool dort sur un événement.
 - **INV-3** Les prérequis ne peuvent être ajoutés qu'avant le lancement ; les tâches imbriquées
   qu'en cours d'exécution de la tâche mère.
 - **INV-4** Un suivant ajouté à une tâche déjà terminée est refusé, et le compteur est restitué.
-- **INV-5** Les tâches d'un même tube ne s'exécutent jamais simultanément ; l'ordre est FIFO sans
+- **INV-5** Les tâches d'un même séquenceur ne s'exécutent jamais simultanément ; l'ordre est FIFO sans
   prérequis.
 - **INV-6** Les workers de premier plan n'exécutent jamais de tâche d'arrière-plan.
 - **INV-7** Seul le thread de jeu démarre et arrête les workers ; un redémarrage ne perd aucune
@@ -448,7 +457,7 @@ chaud) ; chaque thread du pool dort sur un événement.
   réveil (boucle de cession) : arrêt non borné dans le temps.
 - **CL-11 Attente de n'importe quelle tâche.** Alloue largement (par tâche d'entrée) ; l'API le note
   elle-même.
-- **CL-12 Tube et prérequis.** Une tâche de tube avec prérequis prend sa place dans le tube au
+- **CL-12 Séquenceur et prérequis.** Une tâche de séquenceur avec prérequis prend sa place dans le séquenceur au
   moment du déblocage, pas du lancement : deux tâches lancées dans l'ordre A puis B peuvent
   s'exécuter dans l'ordre B puis A si les prérequis de A finissent plus tard.
 - **CL-13 Limiteur : attente active de rétraction.** L'attente du limiteur reboucle tant qu'elle
@@ -476,12 +485,12 @@ Constats de lecture, pas mesures.
 | Réveil d'un worker par événement noyau | thread | lancement depuis le thread de jeu ou un thread externe, tâche de premier plan avec arrière-plan seul | fréquence de lancement |
 | Rotation avant sommeil (53 itérations) | travail inutile | worker sans travail | nombre de workers |
 | Vol : parcours des files de tous les workers × 5 priorités, toujours depuis la première | indirection | worker sans travail local | nombre de workers (linéaire), contention sur les premières files |
-| Réveil d'un thread de rendu toutes les millisecondes | thread | thread de rendu inactif, réglage par défaut | durée (temps) |
+| Réveil périodique d'un thread de rendu (sondage) | thread | thread de rendu inactif, **seulement si le réglage a été modifié** (inactif par défaut effectif) | durée (temps) |
 | Mémoire des files locales (≈ 1,25 Mo par worker sur Apple Silicon) | allocation | démarrage de chaque worker | nombre de workers, dont ceux de réserve |
 | Nœud de lien global par élément des files sans verrou et file des threads nommés | allocation | chaque ajout à une file de thread nommé | nombre de tâches nommées |
 | Parking : verrou de seau + condition POSIX par réveil sur Apple | verrou, thread | chaque attente sur verrou contendu ou compteur d'événements | contention |
 | Limiteur : un objet à comptage de références par travail, boucle de rétraction active à l'attente | allocation, travail inutile | chaque push et chaque attente | nombre de travaux |
-| Tube : planification complète par maillon | allocation, thread | chaque tâche de tube | longueur de la chaîne |
+| Séquenceur : planification complète par maillon | allocation, thread | chaque tâche de séquenceur | longueur de la chaîne |
 | Abaissement/rétablissement de la priorité d'un thread | thread (appel système) | chaque tâche d'arrière-plan racine | nombre de tâches d'arrière-plan |
 | Capture et restauration du contexte hérité par tâche | travail inutile | chaque tâche | nombre de tâches |
 | Traçage : identifiant, événements de création/lancement/planification/début/fin/relation | travail inutile | chaque tâche, version non finale avec trace active | nombre de tâches |
@@ -507,7 +516,7 @@ s'ajoutent que si la tâche déclare un identifiant ; leur coût dépend de la c
 | `TSK-F5` | Compensation par threads supplémentaires (sur-souscription) au lieu de continuations | Toute attente bloquante en worker en crée un | Plus de threads, commutations, migration de cache ; masque les attentes évitables | D2 | haute |
 | `TSK-F6` | Aucune topologie CPU hétérogène sur Apple Silicon (constat sur tout Core, Launch et programmes) | Comptage des cœurs physiques sans distinction P/E ; aucune classe de qualité de service ; affinité jamais posée par défaut et de type étiquette ; priorité du thread appelant non implémentée ; limite de cœurs de ligne de commande ignorée | Placement laissé entièrement à l'OS avec des valeurs de priorité POSIX dont l'effet n'est pas garanti ; tâches critiques possiblement sur cœurs d'efficacité, travail d'arrière-plan sur cœurs de performance | hors liste | haute |
 | `TSK-F7` | Nombre de workers plafonné à 4 en jeu sur macOS | Plafond figé dans le calcul générique utilisé par macOS ; Windows et Linux n'ont pas ce plafond | Passage à l'échelle limité sur la machine de référence (la plus parallèle des cibles est la plus bridée) ; l'éditeur et le jeu ne se comportent pas pareil ; aucun réglage direct, seulement une commande de tuning et une limite de compilation | D2 | haute |
-| `TSK-F8` | Vol linéaire dans tous les workers, priorité prioritaire sur la localité | Parcours de toutes les files locales × priorités ; la boucle commence toujours à la première file, l'indice aléatoire n'y sert pas | Coût de recherche en O(workers × priorités) quand l'on est inactif ; tâche haute lointaine préférée à une tâche locale ; concentration des voleurs sur les premières files (dont celle du thread de jeu) | D2 | moyenne |
+| `TSK-F8` | Vol linéaire dans tous les workers, par file puis par priorité, après épuisement des sources locales | Parcours de toutes les files locales × priorités ; la boucle commence toujours à la première file, l'indice aléatoire n'y sert pas | Coût de recherche en O(workers × priorités) quand l'on est inactif ; tâche haute d'un autre worker laissée en attente tant que du travail local ou global de priorité inférieure existe, et, pendant le vol, priorités non comparées d'une file à l'autre ; concentration des voleurs sur les premières files (dont celle du thread de jeu) | D2 | moyenne |
 | `TSK-F9` | Pool de threads classique à section critique unique | File prioritaire + liste de threads libres sous un verrou | Contention sur ajouts fréquents, réveil systématique d'un thread dédié | D2 | moyenne |
 | `TSK-F10` | Priorité de thread modifiée par tâche d'arrière-plan | Abaissement et rétablissement autour du corps | Appels système par tâche, politique OS opaque | hors liste | basse |
 | `TSK-F11` | Rotation d'attente fixe en cycles (53 itérations) et durées par worker en table | Valeurs figées, non adaptées à la plateforme | Gaspille du temps de cœur d'efficacité, surtout sur machine peu chargée | hors liste | basse |
@@ -515,11 +524,11 @@ s'ajoutent que si la tâche déclare un identifiant ; leur coût dépend de la c
 | `TSK-F13` | Aucun mécanisme d'héritage de priorité | La rétraction est la seule parade | Inversion de priorité possible si la tâche basse n'est pas rétractable (déjà en cours, ou drapeau d'exclusion) | hors liste | moyenne |
 | `TSK-F14` | Deux API de lancement à sémantiques voisines, plus pools et travail asynchrone à choix d'exécution | Couches historiques cumulées | Surface large, comportements d'attente et de priorité différents selon la porte d'entrée | hors liste | moyenne |
 | `TSK-F15` | Événement manuel Apple sur condition + mutex | Pas d'attente par adresse du noyau ; le parking par adresse s'appuie dessus | Réveils plus coûteux que nécessaire sur la plateforme de référence, jusque dans les verrous contendus | hors liste | basse |
-| `TSK-F16` | Thread de rendu qui s'éveille toutes les millisecondes par défaut | Attente à délai de 1 ms au lieu d'un sommeil jusqu'au signal | Environ 1 000 réveils par seconde même sans travail, consommation d'énergie sur un thread à priorité critique | D16 | moyenne |
+| `TSK-F16` | Réglage de sondage du thread de rendu : valeur déclarée (1 ms) différente de l'état effectif au démarrage (sondage coupé) | Le rappel qui applique le réglage n'est exécuté qu'à un changement ; si le réglage est modifié, attente à délai court au lieu d'un sommeil jusqu'au signal | Le comportement dépend de l'historique des modifications du réglage et non de sa valeur lue (piège de diagnostic) ; une fois activé, environ 1 000 réveils par seconde à 1 ms même sans travail, sur un thread à priorité critique | D16 | basse |
 | `TSK-F17` | Files locales surdimensionnées en mémoire | 1 024 créneaux de 256 octets par priorité et par worker sur Apple Silicon, ×5 priorités, plus pointeurs de danger alignés sur deux lignes de cache | Environ 1,25 Mo par worker (et par worker de réserve), pollution de cache, pression mémoire proportionnelle au nombre de workers ; priorités rarement utilisées payées pareil | hors liste | basse |
 | `TSK-F18` | Redémarrage complet des workers pour appliquer la configuration de threads | Réglages lus après la création initiale, application en immobilisant le thread de rendu puis en détruisant/recréant les workers | Coût et risque (attente non bornée) au démarrage ; création de threads deux fois | hors liste | basse |
 | `TSK-F19` | Pool de liens global pour les files sans verrou, un nœud-lien par élément, non libéré, plafonné | Pool indexé jamais rendu, 2^26 liens, erreur fatale à l'épuisement | Mémoire croissante irréversible ; échec dur sous charge extrême | D4 | basse |
-| `TSK-F20` | Tubes : une tâche complète par maillon | Chaque tâche de tube est allouée, ordonnancée, et son ordre dépend du déblocage | Un pipeline séquentiel de petits maillons paie n planifications ; ordre surprenant avec prérequis | hors liste | basse |
+| `TSK-F20` | Séquenceurs : une tâche complète par maillon | Chaque tâche de séquenceur est allouée, ordonnancée, et son ordre dépend du déblocage | Un pipeline séquentiel de petits maillons paie n planifications ; ordre surprenant avec prérequis | hors liste | basse |
 
 ## 12. Comportements discutables à ne pas reproduire
 
@@ -530,7 +539,7 @@ s'ajoutent que si la tâche déclare un identifiant ; leur coût dépend de la c
 - Une API de compatibilité dont les destinations sont encodées dans un entier à champs de bits
   (thread, file, priorité de thread, priorité de tâche) : illisible et sujette aux combinaisons non
   valides.
-- Le plafond de 4 workers en jeu et la répartition 1/21 premier plan : valeurs historiques liées
+- Le plafond de 4 workers en jeu et la répartition fixe entre workers de premier plan et d'arrière-plan : valeurs historiques liées
   à des plateformes à peu de cœurs.
 - La section critique unique du pool classique.
 - Les réglages de test intégrés au chemin de production (délais aléatoires, bascule de familles de
@@ -538,7 +547,7 @@ s'ajoutent que si la tâche déclare un identifiant ; leur coût dépend de la c
 
 ## 13. Ce qu'Unreal fait bien : la barre à dépasser
 
-- **L'unification** des dépendances, de l'imbrication et des tubes sous un compteur de verrous simple
+- **L'unification** des dépendances, de l'imbrication et des séquenceurs sous un compteur de verrous simple
   à un seul point d'exécution : correct, testé, et couvre le besoin d'ordre sans thread dédié.
 - **L'imbrication de tâches** (la tâche mère se termine après ses enfants sans bloquer) : remplace
   l'attente par continuation.
@@ -548,7 +557,7 @@ s'ajoutent que si la tâche déclare un identifiant ; leur coût dépend de la c
 - **Le sommeil en deux phases** (annonce puis validation) avec rotation courte : évite les réveils perdus.
 - **La boucle parallèle** : lancement en chaîne, thread appelant qui participe, dernier lot réservé
   à l'appelant, contexte par worker, réajustement de la priorité d'arrière-plan.
-- **Les tubes et le limiteur de concurrence** comme alternatives légères aux threads dédiés.
+- **Les séquenceurs et le limiteur de concurrence** comme alternatives légères aux threads dédiés.
 - **Le jalon manuel** sans blocage de worker.
 - **L'instrumentation** : nom de débogage par tâche, relations prérequis/suivants, temps d'attente,
   événement de limite de sur-souscription, état « worker cherche du travail ».
@@ -562,7 +571,7 @@ s'ajoutent que si la tâche déclare un identifiant ; leur coût dépend de la c
 
 - **EX-1** Un seul ordonnanceur pour tout le travail, threads « nommés » compris : aucune seconde file
   dont les priorités ne soient pas comparables.
-- **EX-2** Dépendances exprimées sans bloquer un worker : prérequis, imbrication, tube, jalon manuel.
+- **EX-2** Dépendances exprimées sans bloquer un worker : prérequis, imbrication, séquenceur, jalon manuel.
 - **EX-3** Attendre doit pouvoir exécuter du travail utile plutôt que bloquer ; toute attente
   bloquante doit être visible (compteur, trace) et le nombre de workers maîtrisé.
 - **EX-4** Zéro allocation par tâche sur le chemin chaud d'une frame stable (D4), vérifiable par test.
@@ -586,10 +595,10 @@ s'ajoutent que si la tâche déclare un identifiant ; leur coût dépend de la c
   de conception, pas un no-op silencieux ; l'application doit être vérifiable par lecture de l'état
   du thread.
 - **EX-14** Les threads qui n'ont rien à faire dorment jusqu'à un signal : pas d'interrogation
-  périodique par défaut (D16).
+  périodique par défaut (D16) ; la valeur par défaut déclarée d'un réglage doit être la valeur effective au démarrage (leçon de TSK-F16).
 - **EX-15** La recherche de travail à voler ne doit pas être biaisée vers une file fixe et ne doit
   pas coûter proportionnellement au nombre total de workers quand rien n'est à voler.
-- **EX-16** Un séquenceur de tâches non concurrentes (tube) doit garantir un ordre documenté et
+- **EX-16** Un séquenceur de tâches non concurrentes doit garantir un ordre documenté et
   stable, y compris avec prérequis.
 - **EX-17** Toute structure sans verrou à nœuds doit avoir une borne mémoire explicite et un
   comportement défini à l'épuisement autre que l'arrêt brutal, ou ne pas allouer par élément.
@@ -619,19 +628,23 @@ s'ajoutent que si la tâche déclare un identifiant ; leur coût dépend de la c
   d'instructions, et faut-il la désactiver sur les cœurs d'efficacité ?
 - **Q-12** Comment obtenir la distinction P/E sur macOS (interface d'OS à identifier hors de ce
   périmètre de lecture) et quelle politique d'attribution des rôles aux classes de cœurs ?
-- **Q-13** Faut-il un chemin de séquencement (tube) distinct de l'ordonnanceur, ou une propriété
+- **Q-13** Faut-il un chemin de séquencement (séquenceur) distinct de l'ordonnanceur, ou une propriété
   des tâches ordinaires ?
 
 ## 15. Limites de cette spec
 
 - **Lu en détail** : ordonnanceur bas niveau (files, vol, sommeil en deux phases, sur-souscription),
-  base des tâches (verrous, rétraction, fermeture), boucle parallèle, boucle des threads nommés, tube,
+  base des tâches (verrous, rétraction, fermeture), boucle parallèle, boucle des threads nommés, séquenceur,
   limiteur de concurrence, parking par adresse, mutex d'un octet et d'un mot, compteur d'événements,
   files MPSC / SPSC / fermable, liste sans verrou et file des threads nommés, allocateur de blocs
   fixes, pool classique et enveloppes, couche plateforme Apple/Mac (priorités, affinité, comptage des
   cœurs, verrou récursif, événement), origine et réglage du nombre de workers sur Mac, Windows et
   Linux, démarrage des pools, configuration de threads, création des threads de rendu et RHI
   (survol).
+- **Point tranché par lecture (réveil du thread de rendu)** : le sondage à 1 ms n'est pas actif par défaut (voir 6.7 et TSK-F16) ; seule une modification du réglage l'active ; seul un chemin de démarrage non lu pourrait contredire ce constat [à vérifier].
+- **À lire hors d'Unreal avant le design `ordonnanceur.md`** : la détection des cœurs performance et
+  efficacité et les classes de qualité de service de macOS ne se lisent pas dans Unreal, qui ne les
+  utilise pas sur macOS (c'est le constat TSK-F6). Elles sont à lire dans la documentation d'Apple.
 - **Hors d'atteinte du source** (comportement de l'OS, à mesurer sur la machine de référence) :
   l'effet réel des valeurs de priorité POSIX et de l'étiquette d'affinité sur le planificateur
   d'Apple Silicon ; la valeur exacte du nombre de cœurs physiques et logiques renvoyée par l'OS sur
@@ -670,17 +683,17 @@ réglages ; tout le reste est du code C++ appelé depuis le moteur.
 | Interdire la sur-souscription pendant l'attente d'une boucle parallèle | réglage | console | oui | |
 | Priorités par système (réglable par chaîne de caractères) | réglage | console | oui | Format de trois caractères, sans découverte |
 | Configuration de threads par rôle (priorité, affinité : jeu, rendu, RHI, workers, arrière-plan) | réglage | fichier de configuration du moteur (lu au démarrage) et commande de console (relecture à chaud, redémarre l'ordonnanceur) | oui | Seul canal de réglage des priorités ; sur macOS la priorité du thread de jeu n'a pas d'effet (CL-15) |
-| Réveil périodique du thread de rendu inactif | réglage | variable de console (modifiable à chaud, appliquée par une commande de rendu) | oui | 1 ms par défaut |
+| Réveil périodique du thread de rendu inactif | réglage | variable de console (modifiable à chaud, appliquée par une commande de rendu) | oui | Valeur déclarée 1 ms, mais effet nul tant que le réglage n'est pas modifié (voir TSK-F16) |
 | Limite de cœurs, usage des cœurs logiques, mode mono-thread, forçage des threads de performance | réglage | ligne de commande | oui | La limite de cœurs n'est pas lue par macOS |
 | Limite de threads de l'ordonnanceur | réglage | définition à la compilation | non | |
 | Priorité et affinité effectives actuelles d'un worker | lecture | journal à la suite d'une commande de configuration seulement | partiel | Pas de requête dédiée |
-| Lancer, attendre, annuler une tâche, tubes, limiteurs | action | code seulement | non | Aucune commande utilisateur pour soumettre un travail |
+| Lancer, attendre, annuler une tâche, séquenceurs, limiteurs | action | code seulement | non | Aucune commande utilisateur pour soumettre un travail |
 | Liste des workers, taille des files, nombre de tâches en cours | lecture | statistiques de thread, compteurs de profilage CSV | partiel | Pas d'interrogation structurée ; la sur-souscription est un compteur CSV |
 | Traces par tâche, relations, attentes | lecture | outil de traces (Unreal Insights), trace en direct | partiel | Nécessite un outil graphique pour l'analyse ; l'enregistrement se pilote par ligne de commande |
 | Événement « limite de sur-souscription atteinte » | événement | code (délégué) | non | Aucun relais vers un client distant |
 | Nombre de cœurs, topologie | lecture | journal de démarrage | partiel | Une ligne de journal, pas de requête |
-| État d'un tube / d'un pool (travaux en file) | lecture | code seulement | non | |
+| État d'un séquenceur / d'un pool (travaux en file) | lecture | code seulement | non | |
 
-Ce qui n'est accessible que par du code : soumission, attente, annulation, tubes, événements,
+Ce qui n'est accessible que par du code : soumission, attente, annulation, séquenceurs, événements,
 tailles de files, topologie. Ce qui n'est pilotable que par la console : les réglages, sans schéma
 ni découverte. Aucun accès par API distante n'a été lu dans ce périmètre [à vérifier hors Core].

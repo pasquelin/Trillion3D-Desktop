@@ -4,14 +4,20 @@
 
 > **Depuis cette étude**, le mainteneur a décidé que l'éditeur serait bâti sur le système
 > d'interface du moteur, et non sur egui (DEC-040). Les questions de la section 9 qui
-> portent sur egui sont closes ; la charte, les règles et l'inventaire des composants
-> restent la référence.
+> portent sur egui (Q-1 à Q-8, Q-12, Q-17, Q-20 en partie, Q-21, Q-22 et Q-23) sont closes par DEC-040 ;
+> la charte, les règles et l'inventaire des composants restent la référence.
+
+> **Date de lecture (T3D-11).** Lu le 2026-11-16, dans l'état de `Trillion3D-Editor` au dernier commit
+> `c44c2e38` du 16 novembre 2026 (relevé par `git log -1`, lecture seule). L'éditeur épingle un commit du
+> moteur plus ancien que celui de l'étude du moteur (voir l'étude de l'export web). Relire avant de s'en
+> servir si l'éditeur a avancé.
 
 Document de référence, rédigé par lecture seule de `Trillion3D-Editor/`.
-Le mainteneur exige que l'interface de Trillion3D Desktop (egui + egui_dock) soit **dans le même style**
-que celle de Trillion3D. Ce document décrit ce style assez précisément pour qu'on le reproduise
-sans rouvrir Trillion3D. Il ne propose aucune architecture : il fixe des exigences (§ 9) et pose des
+Le mainteneur veut que l'interface de Trillion3D Desktop garde le **style visuel** de celle de Trillion3D (charte, jetons, composants : DEC-019). Ce document décrit ce style assez précisément pour qu'on le reproduise
+sans rouvrir Trillion3D. Il ne propose aucune architecture : il formule des propositions d'exigences (§ 9) et pose des
 questions (§ 9) que le design tranchera.
+
+> **Provenance (DEC-060, T3D-10).** La charte visuelle (couleurs, gabarits, rayons, comportements des composants) vient d'une autre application du mainteneur, « AI Desktop Studio » (ADS) : l'éditeur est né comme son portage, et ses feuilles de style de base en étaient des copies octet pour octet (§ 1.1) ; l'éditeur la fait évoluer seul depuis le 7 novembre 2026, et `editor.css` y ajoute son propre. Ses jetons, rayons et gabarits sont donc **du mainteneur** (classe 3 de `docs/regles/11-trillion3d.md`) : relu le 2026-11-16, ni l'`AGENTS.md` de l'éditeur ni celui d'ADS, ni les feuilles de style d'ADS, ne les rapportent à Unreal, et un test d'ADS en mesure les contrastes. Deux nuances, établies dans ADS : la feuille de base dit la palette « accordée à l'interface de référence » sans nommer celle-ci (**origine à établir**, un indice) ; et des commentaires d'ADS rapportent à Unreal quelques comportements de composants (le glisser sur le champ numérique lui-même, le bouton de parcours du sélecteur de fichier, la barre d'aimantation, les profils de navigation) : **établi du tiers**, voir § 9.3. Ce qu'ADS tenait avant l'éditeur n'a pas été lu plus loin. En revanche, la **disposition par défaut** des panneaux, leurs **noms** (Place Actors, Outliner, Details, Content Browser, Output Log), ceux des modes (Landscape, Foliage, Sequencer), les réglages et valeurs par défaut du mode Landscape, ainsi que le profil de navigation nommé d'après Unreal, **viennent d'Unreal Engine** (classe 1) : l'`AGENTS.md` de l'éditeur demande « a professional editor's layout… same panels in the same places… same names, same shortcuts », et ses audits (`audit-vue-organiseur`, `audit-contenu-outils`, `audit-paysage`, `audit-vegetation`, `audit-sequencer`) comparent chaque panneau et chaque mode, fonction par fonction, à « l'éditeur de référence » dont ils citent les dossiers du source d'Unreal. Cela ne se reprend pas (DEC-037, DEC-071) ; Trillion3D Desktop choisit ses propres noms et sa propre disposition dans le design. Voir « Ce qui vient d'Unreal » au § 9.3.
 
 Conventions : les chemins sont relatifs à `Trillion3D-Editor/` ; les noms de jetons CSS
 (`--color-panel`), de composants (`PropertySection`) et de constantes (`PANEL_HEAD`) sont ceux du
@@ -91,7 +97,7 @@ disposition est persistée (`localStorage`, clé `t3d-editor:layout`), **par vue
 `material`, `gui`, `image`, `particle`, `physics`, `dataTable`, `skybox`…) : chaque type de document
 garde ses panneaux ouverts, les largeurs sont partagées.
 
-Disposition par défaut de l'éditeur de scène (`DEFAULT_OPEN` dans `features/shell/panels.ts`) :
+Disposition par défaut de l'éditeur de scène (`DEFAULT_OPEN` dans `features/shell/panels.ts`, qui ne déclare ouverts que gauche, droite et bas-gauche) :
 
 | Zone | Moitié | Panneau |
 |---|---|---|
@@ -99,8 +105,10 @@ Disposition par défaut de l'éditeur de scène (`DEFAULT_OPEN` dans `features/s
 | droite | primaire | **Outliner** (arbre des acteurs) |
 | droite | secondaire | **Détails** (réglages de la sélection ; de la scène sinon) |
 | bas-gauche | primaire | **Navigateur de contenu** (fichiers du projet) |
-| bas-droite | — | Journal de sortie, Problèmes, Historique d'annulation, Statistiques |
+| bas-droite | — | **rien d'ouvert par défaut** : la zone est déclarée (Journal de sortie, Problèmes, Historique d'annulation, Statistiques y sont offerts) et se remplit à la demande ; seule la disposition de l'éditeur de matières y ouvre les Statistiques |
 | centre | — | onglets de documents (Dockview) ; le **viewport 3D** pour la scène |
+
+Cette disposition et ces noms viennent d'Unreal (l'éditeur le demande dans son `AGENTS.md` et le vérifie dans ses audits, § 9.3) : ils ne se reprennent pas.
 
 Autres panneaux déclarés : Paysage, Feuillage, Mouvements (selon le mode), Aperçu, Palette, Calques,
 Texte (éditeur d'image), Qualité du rendu, Mode de jeu, Sequencer, Bibliothèque de modèles,
@@ -115,7 +123,7 @@ d'une interface 460 (`OUTLINED_WIDTH`) ; colonne Détails d'une matière, d'une 
 de tables de données 380 (`DETAILS_WIDTH`) ; une colonne tirée à son minimum touche 140. L'ensemble
 a un plancher de fenêtre : `#root { min-width: 1280px; min-height: 720px }`.
 
-**Modes de l'éditeur** (sélecteur de mode de la barre du viewport) : Sélection, Paysage, Feuillage,
+**Modes de l'éditeur** (noms et partage en modes repris d'Unreal ; sélecteur de mode de la barre du viewport) : Sélection, Paysage, Feuillage,
 Maillage, Squelette, Animation, Sculpture. Le mode choisit la colonne d'outils du viewport et les
 panneaux offerts ; un mode et ses panneaux sont « un seul fait » (`followModes`).
 
@@ -681,7 +689,7 @@ et le raccourci. Les bulles des contrôles grisés disent pourquoi (`tipOf`).
 
 ### 5.1 Vue 3D : navigation
 
-- **Profils de navigation** (`shared/domain/navigationPreset.ts`) : `studio` (défaut), `unreal`,
+- **Profils de navigation** (`shared/domain/navigationPreset.ts` ; le profil `unreal` porte le nom d'Unreal et en reprend les gestes et touches, comme `unity`, `blender` et `roblox` reprennent ceux de leurs logiciels) : `studio` (défaut), `unreal`,
   `unity`, `blender`, `roblox`, `custom`. Geste = (bouton, touche tenue : Alt/Maj/Ctrl).
   Profil `studio` : **orbite = Alt + glisser gauche** ; **panoramique = bouton milieu** ou Maj + Alt +
   gauche ; **zoom (dolly) = Alt + glisser droit** ; **marche/vol = glisser gauche simple** (la souris
@@ -926,9 +934,15 @@ réglages du personnage par sections Marche, Saut et chute, Corps, Vue, Accroupi
 ### 7.6 Modules activables
 
 Les fonctions du moteur sont des **modules**, allumés ou éteints **pour tout un projet**
-(Édition › Modules…). La liste vient du moteur (`schema.modules` : nom, phrase, `requires`) ; aujourd'hui
-cinq (ciel, statistiques, physique, particules, paysage), l'éditeur en suit déjà quatre autres par leur
-nom (animation, audio, effets d'image, feuillage). L'état vit dans `Project.modules` (un nom à `false` =
+(Édition › Modules…). La liste vient du moteur (`schema.modules` : nom, phrase, `requires`, parties,
+allumé par défaut ou non). Au commit lu de l'éditeur (`c44c2e38`, 16 novembre 2026), le schéma généré en
+liste **dix** : ciel, statistiques, physique, paysage, particules, audio, animation, effets d'image,
+mesure de la machine et repères de travail. Le feuillage est suivi par l'éditeur par son nom, avec le
+paysage pour l'herbe, mais **n'est pas dans cette liste du schéma** `[à vérifier : si le moteur le déclare
+ailleurs]`. Le commit `c44c2e38` fait suivre à l'éditeur l'audio, l'animation, les effets d'image et le
+feuillage ; à l'export, le dossier moteur du jeu laisse de côté les fichiers que seuls les modules éteints
+du projet demandent. La vue d'édition garde toujours les repères et la mesure de la machine, quoi qu'en dise
+le projet : ce sont les outils de l'éditeur. L'état vit dans `Project.modules` (un nom à `false` =
 éteint ; absent = allumé). La fenêtre Modules liste chaque module avec sa phrase, ce qu'il demande, ce qui
 le demande, un interrupteur et une recherche. Allumer un module allume ses dépendances ; l'éteindre éteint
 ses dépendants **après une question** qui dit ce que le projet en utilise (« 3 corps, 1 contrainte »)
@@ -1036,211 +1050,173 @@ scène introuvable = erreur).
 
 ---
 
-## 9. Ce que Trillion3D Desktop doit reprendre
+## 9. Propositions et questions pour Trillion3D Desktop
 
 ### 9.1 Exigences
 
+Chaque `EX-#` est une proposition de l'agent lecteur, que le design pèse ; aucune n'est un ordre. Les valeurs de la charte (EX-1 à EX-8) sont celles du mainteneur : des notions à peser (T3D-2), le style étant voulu par DEC-019 ; les noms de panneaux, de modes et de profils sont à Desktop.
+
 **Identité visuelle**
 
-- **EX-1.** L'interface de Trillion3D Desktop doit reposer sur un **châssis gris** (`#2b2d30` sombre, `#dcdde1`
+- **EX-1.** Proposition : l'interface de Trillion3D Desktop pourrait reposer sur un **châssis gris** (`#2b2d30` sombre, `#dcdde1`
   clair) sur lequel les panneaux sont des **surfaces arrondies de rayon 10 px**, plus sombres en thème sombre,
   plus claires (blanches) en thème clair, séparées par une gouttière de 6 px (4 compact), sans bordure de panneau.
-- **EX-2.** Elle doit offrir les **deux thèmes** (sombre, clair) et le choix « système », avec les valeurs
+- **EX-2.** Proposition : elle pourrait offrir les **deux thèmes** (sombre, clair) et le choix « système », avec les valeurs
   exactes du § 2 (surface, panneau, élevé, bordure, texte, muted, accent, statuts, domaines, axes), tenues
   par des jetons uniques ; aucune couleur écrite hors de la table de jetons. Les teintes de domaine, de
-  statut et d'accent doivent respecter les contrastes mesurés (texte 4,5:1, glyphe/trait 3:1).
-- **EX-3.** L'accent doit être **`#346ef2`**, avec dérivés (survol `#2a58c2`, encre `#6193f3`/`#2a5dc0`, ligne choisie à
+  statut et d'accent pourraient respecter les contrastes mesurés (texte 4,5:1, glyphe/trait 3:1).
+- **EX-3.** Proposition : l'accent pourrait être **`#346ef2`**, avec dérivés (survol `#2a58c2`, encre `#6193f3`/`#2a5dc0`, ligne choisie à
   55 % / 22 %, voile à 35 %) recalculés quand l'utilisateur choisit un autre accent.
-- **EX-4.** Elle doit suivre l'échelle typographique 9/10/11/12/13/14/16/18 px, texte courant 13 px, libellés de champ et
+- **EX-4.** Proposition : elle pourrait suivre l'échelle typographique 9/10/11/12/13/14/16/18 px, texte courant 13 px, libellés de champ et
   lignes de menu 11 px, titres de ligne 12 px, titres de section en capitales 11 px medium, titre de panneau 600,
   police système sans-serif et monospace pour les valeurs ; avec un **réglage d'échelle de texte** (0,85–1,4) qui
   n'agrandit pas les cibles.
-- **EX-5.** Elle doit offrir deux **densités** (confortable/compacte) avec les gabarits du § 2.7 (contrôle 28/24,
+- **EX-5.** Proposition : elle pourrait offrir deux **densités** (confortable/compacte) avec les gabarits du § 2.7 (contrôle 28/24,
   gouttière 6/4, en-tête 40/28, rail 48/42, etc.), pilotés par des variables et non par des constantes dispersées.
-- **EX-6.** Rayons 4 / 6 / 10 selon le § 2.8 ; bordures 1 px `border` seulement sur champs, menus, barres d'outils,
+- **EX-6.** Proposition : retenir les rayons 4 / 6 / 10 selon le § 2.8 ; bordures 1 px `border` seulement sur champs, menus, barres d'outils,
   bulles ; boutons et lignes sans bordure ; ombres « furniture » et « floating » aux valeurs du § 2.8 ; **aucun
   anneau de focus** (le focus se lit par le fond accent pour les menus, le caret pour les champs).
-- **EX-7.** Les icônes doivent venir d'un jeu **contour de type Material Design Icons**, en tailles 12/14/16/22/32,
+- **EX-7.** Proposition : les icônes pourraient venir d'un jeu **contour de type Material Design Icons**, en tailles 12/14/16/22/32,
   muted au repos, `text` actif, teintées par domaine pour les sortes de fichier.
-- **EX-8.** Les transitions sont de 120 ms et désactivables par un réglage « réduire le mouvement ».
+- **EX-8.** Proposition : transitions de 120 ms, désactivables par un réglage « réduire le mouvement ».
 
 **Disposition**
 
-- **EX-9.** Elle doit offrir l'**en-tête d'une ligne** (menus, lecture du moteur, projet, scène avec pastille non
+- **EX-9.** Proposition : elle pourrait offrir l'**en-tête d'une ligne** (menus, lecture du moteur, projet, scène avec pastille non
   enregistré, réglages, plein écran), la **barre d'état** (tiroirs, chemin, compteurs, états), des **rails d'icônes
   de 48 px** (boutons de 36 px, glyphes 22) sur les bords gauche et droit, et cinq zones (gauche, droite, haut, bas-gauche,
   bas-droite) à **deux moitiés** dont les panneaux se relaient par le rail, avec poignées de redimensionnement bornées
   (centre jamais écrasé).
-- **EX-10.** La disposition par défaut d'une scène doit être : Placer des acteurs à gauche ; Outliner (en haut) et
-  Détails (en bas) à droite ; Navigateur de contenu en bas à gauche, Journal/Problèmes/Historique en bas à droite ;
-  viewport au centre ; Jouer/Arrêter au bout de la barre d'aimantation du viewport. Largeurs d'ouverture 260 / 460 /
-  380 ; minimum 140.
-- **EX-11.** La disposition doit être **persistée, par vue** (par type de document), avec « Réinitialiser la
+- **EX-10.** Proposition : la disposition par défaut d'une scène telle que Trillion3D la fait (outil de placement à gauche ; arbre des acteurs en haut à droite et détails en dessous ; navigateur de contenu en bas à gauche ; vue 3D au centre ; zone du bas à droite déclarée mais fermée) vient d'Unreal et **ne se reprend pas** (§ 9.3) : le design décide la sienne. Deux éléments ne viennent pas de là : Jouer et Arrêter au bout de la barre d'aimantation est une règle du mainteneur (`AGENTS.md` de l'éditeur), une notion à peser ; les largeurs d'ouverture 260 / 460 / 380 et le minimum 140 sont d'origine à établir, des indices à mesurer. Les panneaux de Desktop portent des noms à nous.
+- **EX-11.** Proposition : la disposition pourrait être **persistée, par vue** (par type de document), avec « Réinitialiser la
   disposition », panneaux déplaçables par le rail, et panneaux **absents** (pas seulement grisés) quand l'onglet ne les
   utilise pas.
-- **EX-12.** Le centre doit être une zone d'**onglets de documents** (le style du § 4.8 : seul l'onglet visible a un
+- **EX-12.** Proposition : le centre pourrait être une zone d'**onglets de documents** (le style du § 4.8 : seul l'onglet visible a un
   fond, rayon 6, bouton de fermeture au survol, pastille non enregistré, onglets flottants détachables, menu d'onglet,
   débordement).
-- **EX-13.** Les modes de l'éditeur (Sélection, Paysage, Feuillage, Maillage, Squelette, Animation, Sculpture) doivent
-  piloter la colonne d'outils du viewport et les panneaux.
+- **EX-13.** Proposition : le découpage de Trillion3D en sept modes (sélection, paysage, feuillage, maillage, squelette, animation, sculpture), qui pilotent la colonne d'outils de la vue et les panneaux offerts, vient d'Unreal pour ses noms et son partage : il **ne se reprend pas** (§ 9.3). Seul le mécanisme (un mode choisit la colonne d'outils et les panneaux offerts, « un seul fait ») est une notion que le design peut peser ; ses modes portent des noms à nous et se découpent comme le design le décide.
 
 **Panneaux et composants**
 
-- **EX-14.** Chaque panneau doit suivre les 12 règles du § 3.1, notamment : ligne de titre sans filet,
+- **EX-14.** Proposition : chaque panneau pourrait suivre les 12 règles du § 3.1, notamment : ligne de titre sans filet,
   **une seule** barre de recherche/filtres/tri sur une ligne, un seul filet sous la barre d'un panneau de côté,
   `EmptyState` pour tout panneau vide, bouton principal au pied d'un formulaire, aucune apparence écrite à la main dans un
   panneau.
-- **EX-15.** Un jeu de **composants partagés** unique doit couvrir l'inventaire du § 4 (boutons, bouton d'outil,
+- **EX-15.** Proposition : un jeu de **composants partagés** unique pourrait couvrir l'inventaire du § 4 (boutons, bouton d'outil,
   champs, champ numérique à glisser, curseur, sélecteur, case, interrupteur, vecteur à bande d'axe, couleur, champ de
   fichier, section pliable, ligne de propriété, arbre virtualisé, liste/grille de vignettes, tableau, menu, menu
   contextuel, volet, barre d'outils, dialogue, toast, barre de progression, bulle, état vide).
-- **EX-16.** La **ligne de propriété** doit avoir la colonne de libellés (30 %, max 200/180 px, filet `border-e`,
+- **EX-16.** Proposition : la **ligne de propriété** pourrait avoir la colonne de libellés (30 %, max 200/180 px, filet `border-e`,
   `muted`, tronquée avec bulle), le contrôle, une colonne d'actions de fin de 2 contrôles (↺ remise au défaut,
   cadenas…), et les états valeur multiple, valeur suivie, grisé.
-- **EX-17.** Le **champ numérique** doit se glisser sur le champ lui-même (seuil 4 px, débit = pas × px, Maj ×10),
+- **EX-17.** Proposition : le **champ numérique** pourrait se glisser sur le champ lui-même (seuil 4 px, débit = pas × px, Maj ×10),
   se taper, se stepper par ↑/↓, afficher la décimale locale et l'unité, porter une bande d'axe X/Y/Z, et ne produire qu'**un** pas d'annulation par
-  geste.
-- **EX-18.** La **section pliable** doit avoir titre en capitales, chevron, filet entre sections, repli par panneau,
+  geste. Le glisser sur le champ lui-même est un geste qu'ADS rapporte à Unreal (§ 9.3) : il ne se reprend pas tel quel, le design décide du sien ; seuil, débit et pas d'annulation sont des indices.
+- **EX-18.** Proposition : la **section pliable** pourrait avoir titre en capitales, chevron, filet entre sections, repli par panneau,
   bouton « tout replier/déplier » (grisé avec raison), recherche qui déplie tout, interrupteur de section dans le
   titre, section imbriquée sans retrait, corps non monté quand replié.
-- **EX-19.** **Dépendances** : toute option dépendant d'une chose inactive doit être grisée (opacité 40 %), refuser tout
+- **EX-19.** Proposition : **dépendances** : toute option dépendant d'une chose inactive pourrait être grisée (opacité 40 %), refuser tout
   changement et **dire dans sa bulle quoi activer** — y compris sur un widget grisé ; une option sans sens est cachée.
-- **EX-20.** Les **bulles** doivent s'ouvrir après 1 s, rester ouvertes quand le pointeur les traverse, se fermer à Échap/
+- **EX-20.** Proposition : les **bulles** pourraient s'ouvrir après 1 s, rester ouvertes quand le pointeur les traverse, se fermer à Échap/
   défilement/changement de cible, n'avoir ni flèche ni transparence, être de largeur ≤ 42 caractères, **expliquer** le
   contrôle (nom + description + raccourci) ; **tout bouton d'icône, toute ligne de menu et toute ligne de réglage en a
   une**.
-- **EX-21.** Les **menus** doivent avoir la surface du § 4.10 (rayon 10, `p-1`, `gap 2`), des lignes de 28 px avec colonnes
+- **EX-21.** Proposition : les **menus** pourraient avoir la surface du § 4.10 (rayon 10, `p-1`, `gap 2`), des lignes de 28 px avec colonnes
   coche/icône/libellé/raccourci, **survol en fond accent plein**, colonnes qui se ferment quand aucune ligne ne les
   utilise, un seul niveau de sous-menu, repli sur l'autre côté quand la place manque, défilement dans la place restante.
-- **EX-22.** Les **listes et arbres** doivent être virtualisés, sélection = `accent-soft` (pas de survol sur une ligne de
+- **EX-22.** Proposition : les **listes et arbres** pourraient être virtualisés, sélection = `accent-soft` (pas de survol sur une ligne de
   liste), indentation de 12 px, colonnes triables sous une tête qui lâche des colonnes quand elle rétrécit, renommage sur
   place (F2), clavier (flèches, Entrée, Suppr, ⌘A, ⌘D).
-- **EX-23.** Les **dépôts** doivent montrer un contour accent (accepté) ou danger (refusé) de 1 px, un filet d'insertion
+- **EX-23.** Proposition : les **dépôts** pourraient montrer un contour accent (accepté) ou danger (refusé) de 1 px, un filet d'insertion
   de 2 px dans les arbres, l'ouverture d'un dossier après 600 ms, une opacité 40 % de la ligne glissée.
-- **EX-24.** Le **sélecteur de fichier** doit avoir les quatre boutons (←, 🔍, ↗, ↺), la liste avec recherche active, l'ordre
-  scène/derniers/autres, la fenêtre « Parcourir… », le dépôt et le clic droit.
+- **EX-24.** Proposition : le **sélecteur de fichier** pourrait avoir les quatre boutons (←, 🔍, ↗, ↺), la liste avec recherche active, l'ordre
+  scène/derniers/autres, la fenêtre « Parcourir… », le dépôt et le clic droit. Le bouton de parcours est un geste qu'ADS rapporte à Unreal (§ 9.3) : le design décide du sien.
 
 **Interaction**
 
-- **EX-25.** La vue 3D doit offrir les **profils de navigation** (studio, unreal, unity, blender, roblox, personnalisé) avec leurs
-  gestes (§ 5.1), le vol clavier, quatre vues, vues orthographiques, signets, l'aide de navigation de 6 s, les axes de la vue.
-- **EX-26.** La sélection doit se faire par clic, Maj/⌘ + clic, rectangle, dans la vue et dans l'Outliner de façon
+- **EX-25.** Proposition : la vue 3D pourrait offrir plusieurs **profils de navigation** avec leurs gestes (§ 5.1), le vol clavier, quatre vues, vues orthographiques, signets, l'aide de navigation de 6 s, les axes de la vue. Les profils de Trillion3D sont nommés d'après d'autres logiciels (dont Unreal) ; Desktop nomme les siens et décide quels gestes il propose, sans nom d'Unreal.
+- **EX-26.** Proposition : la sélection pourrait se faire par clic, Maj/⌘ + clic, rectangle, dans la vue et dans l'Outliner de façon
   synchrone, avec un contour de 2 px d'accent dans le viewport ; les manipulateurs (déplacer, pivoter, échelle ; monde/local ;
-  aimantation à pas réglables) doivent suivre le § 5.3 avec les couleurs d'axe du § 2.5.
-- **EX-27.** Tout raccourci doit venir d'un **registre unique** de commandes (portée, titre, aide, liaison), être affiché
+  aimantation à pas réglables) pourraient suivre le § 5.3 avec les couleurs d'axe du § 2.5.
+- **EX-27.** Proposition : tout raccourci pourrait venir d'un **registre unique** de commandes (portée, titre, aide, liaison), être affiché
   dans les bulles et menus depuis ce registre, être **personnalisable**, avec détection des conflits.
-- **EX-28.** Toute modification doit être une **action nommée** donnant un pas d'annulation nommé ; un geste continu = un pas ;
+- **EX-28.** Proposition : toute modification pourrait être une **action nommée** donnant un pas d'annulation nommé ; un geste continu = un pas ;
   un historique **par document** et un panneau Historique cliquable. (Cohérent avec la règle 3 de Trillion3D Desktop : une action
   par bouton, pilotable par terminal, MCP et UTCP.)
 
 **Textes et langues**
 
-- **EX-29.** Aucun texte d'interface ne doit être écrit en dur : tout passe par des clés de traduction, **15 langues**
+- **EX-29.** Proposition : aucun texte d'interface ne pourrait être écrit en dur : tout passe par des clés de traduction, **15 langues**
   (ar de en es fr hi id it ja ko pt ru tr vi zh), français comme référence, chargement paresseux, arabe en
   **droite-à-gauche** avec début/fin logiques, et un garde automatique qui échoue sur un littéral.
-- **EX-30.** Les formulaires de réglages du moteur doivent être **générés depuis un schéma** exposé par le moteur (type,
+- **EX-30.** Proposition : les formulaires de réglages du moteur pourraient être **générés depuis un schéma** exposé par le moteur (type,
   format, unité, bornes, pas, énumération, défaut, section), avec la règle de contrôle du § 6.4 ; libellés et aides
-  tirés d'un bundle indexé par la position du champ dans le schéma ; un champ nouveau doit apparaître avec son nom épelé
+  tirés d'un bundle indexé par la position du champ dans le schéma ; un champ nouveau pourrait apparaître avec son nom épelé
   à défaut de traduction.
 
 **Organisation**
 
-- **EX-31.** Les **menus** doivent être de la donnée (action, commande, panneau, interrupteur, sous-menu), filtrés par
+- **EX-31.** Proposition : les **menus** pourraient être de la donnée (action, commande, panneau, interrupteur, sous-menu), filtrés par
   l'onglet (`requires`) et le module (`module`), grisés avec raison quand sans effet, avec la structure du § 7.1.
-- **EX-32.** Le **Navigateur de contenu** doit avoir l'arbre de dossiers (Collections, Favoris, projet), les vues Icônes
+- **EX-32.** Proposition : le **Navigateur de contenu** pourrait avoir l'arbre de dossiers (Collections, Favoris, projet), les vues Icônes
   (64 px → max) et Liste (Nom, Type, Taille, Modifié, Dossier), des **vignettes dessinées**, les sortes de fichier du § 7.4
   avec leurs icônes et teintes, le menu « + » de création depuis modèle, l'import.
-- **EX-33.** Le **mode Jouer** doit jouer la scène courante non enregistrée sur le viewport, avec Arrêter qui revient à
+- **EX-33.** Proposition : le **mode Jouer** pourrait jouer la scène courante non enregistrée sur le viewport, avec Arrêter qui revient à
   l'état d'avant, pause, aide de touches, journal.
-- **EX-34.** Les **modules** doivent exister comme mécanisme unique (champ `module` sur toute surface), listés par le moteur,
+- **EX-34.** Proposition : les **modules** pourraient exister comme mécanisme unique (champ `module` sur toute surface), listés par le moteur,
   allumés/éteints par projet, avec dépendances, confirmation chiffrée à l'extinction, sans rien supprimer, non annulables.
-- **EX-35.** Les **réglages** doivent exposer thème, densité, accent, échelle de texte, réduction du mouvement, langue, profil
+- **EX-35.** Proposition : les **réglages** pourraient exposer thème, densité, accent, échelle de texte, réduction du mouvement, langue, profil
   de navigation et raccourcis ; ils sont mémorisés pour la personne, pas pour le projet.
 
 **Interface de jeu**
 
-- **EX-36.** L'éditeur doit permettre de créer des interfaces de jeu dont le **modèle de données** couvre les 13 types
+- **EX-36.** Proposition : l'éditeur pourrait permettre de créer des interfaces de jeu dont le **modèle de données** couvre les 13 types
   d'éléments, le placement (ancre, pivot, décalage, tailles fixe/pourcentage/auto/stretch, min/max, aspect, marge, part),
   le style, le texte, l'interaction, les liaisons, les résolutions de composition ; avec **solveur de mise en page pur**,
   éditeur à page zoomable, Outliner et Détails du § 8.3, modèles de départ.
-- **EX-37.** En jeu, l'interface doit se superposer à la vue, se résoudre contre la fenêtre réelle, relire ses liaisons
+- **EX-37.** Proposition : en jeu, l'interface pourrait se superposer à la vue, se résoudre contre la fenêtre réelle, relire ses liaisons
   à chaque image, répondre au pointeur par un test de sélection du solveur (pas par un toolkit d'interface), émettre
   `UiOpened/UiClosed/UiAction`, être pilotable par script (`ui.open/close/set`) et vérifiée par un contrôle de scène.
 
 ### 9.2 Questions pour le design
 
-**Disposition et docking**
+**Disposition, rendu, texte, interaction**
 
-- **Q-1.** `egui_dock` sait faire des onglets et des divisions arbitraires ; il ne connaît ni **rails d'icônes**, ni **zones à
-  deux moitiés dont les panneaux se relaient**, ni panneaux **absents** selon l'onglet. Faut-il un châssis maison au-dessus
-  d'egui (zones/moitiés/rails) avec `egui_dock` seulement pour les onglets de documents du centre, ou étendre `egui_dock` ?
-- **Q-2.** Les onglets flottants détachables (fenêtres) existent côté Trillion3D (Dockview) : egui_dock les
-  permet-il avec la même apparence (tête `chassis`, titre = onglet seul, renommage) et la persistance par vue ?
-- **Q-3.** Comment persister la disposition **par vue**, avec des tailles de zone partagées entre vues (sérialisation
-  serde, fichier utilisateur ?) ?
-- **Q-4.** Le rayon de 10 px, l'espacement entre surfaces (gouttière) et l'absence de bordure de panneau se règlent
-  par `Frame`/`Style` ; la **barre de défilement flottante** (qui se dessine au-dessus du contenu) est le comportement
-  d'egui par défaut sur toutes les plates-formes, alors que la règle 8 réserve explicitement `pe-2`. Que garde-t-on ?
+Ces questions ont été écrites pour une bibliothèque d'interface tierce que le mainteneur a écartée (DEC-040) ; l'éditeur est bâti sur le système d'interface du moteur. Relues une à une, la plupart sont closes ; les autres restent posées, sans la bibliothèque écartée.
 
-**Rendu et widgets**
+- **Q-1** : close par DEC-040 (châssis de zones, moitiés et rails au-dessus d'une bibliothèque de docking tierce, ou extension de celle-ci). Le comportement à obtenir reste décrit par EX-9 et EX-11.
+- **Q-2** : close par DEC-040 (onglets flottants détachables, avec la même apparence et la persistance par vue). Voir EX-12.
+- **Q-3** : close par DEC-040 (persister la disposition par vue, avec des tailles de zone partagées). Voir EX-11.
+- **Q-4** : close par DEC-040 (rayon de 10 px, gouttière, absence de bordure de panneau et barre de défilement flottante, posés contre les réglages de la bibliothèque écartée). Voir EX-1 et EX-6.
+- **Q-5** : close par DEC-040 (champ numérique à glisser : seuil 4 px, Maj ×10, ↑/↓, bande d'axe, un seul pas d'annulation par geste). Voir EX-17.
+- **Q-6** : close par DEC-040 (bulles : délai de 1 s, bulle traversable, largeur maximale, bulle sur un contrôle désactivé). Voir EX-20.
+- **Q-7** : close par DEC-040 (menus : survol en fond accent, colonnes qui se ferment, un niveau de sous-menu, repli de placement). Voir EX-21.
+- **Q-8** : close par DEC-040 (ombres et flou d'arrière-plan des barres posées sur la vue). Voir EX-6.
 
-- **Q-5.** `DragValue` d'egui ne suit pas le champ de Trillion3D (seuil 4 px, Maj ×10, ↑/↓, bande d'axe, états mixte/suivi/inconnu,
-  décimale locale, un seul pas d'annulation par geste). Écrit-on un widget maison ? Comment relier un geste egui à un
-  identifiant de geste d'annulation ?
-- **Q-6.** **Bulles** : `on_hover_text` n'a ni délai de 1 s paramétrable ni bulle « cliquable » traversable ni largeur
-  max en caractères. Peut-on obtenir ce comportement (délai, grâce, fermeture au défilement) ? Et une bulle sur un widget
-  **désactivé** (`on_disabled_hover_text` existe) pour dire pourquoi, avec l'opacité de 40 % ?
-- **Q-7.** **Menus** : le survol en fond accent plein avec texte blanc, les colonnes coche/icône qui se ferment par menu, un
-  niveau de sous-menu, le repli de placement : comment le rendre avec `egui::menu` / `Area` ? Les raccourcis à droite ?
-- **Q-8.** **Ombres, flou** : egui a des ombres (`Shadow`) mais **pas de flou d'arrière-plan** (`panel/80` + flou 8 px sur les
-  barres posées sur le viewport) ni de `color-mix`. Accepte-t-on un voile sans flou, ou une passe de rendu dédiée ?
-- **Q-9.** **Icônes MDI** : en police d'icônes, en SVG (`egui_extras`), ou en tracés convertis ? Teinte par état (muted/text/accent)
-  et par domaine, 5 tailles ; quel coût avec 15 langues ?
-- **Q-10.** **Listes virtualisées** (20 000 fichiers) : `ScrollArea::show_rows` convient pour des lignes de hauteur fixe ;
-  les vignettes en grille, les arbres à indentation et les colonnes triables avec colonnes qui se lâchent demandent plus.
-  Vignettes dessinées par GPU, chargement paresseux, drag-and-drop de fichiers du bureau (winit) : comment ?
-- **Q-11.** **Pas d'anneau de focus** : egui dessine par défaut un contour de focus ; l'accessibilité (AccessKit) et la navigation
-  clavier sont-elles acceptées sans lui, comme le fait Trillion3D ? `[à vérifier]` comment Trillion3D marque le focus d'un
-  champ texte.
-- **Q-12.** **Mouvement** : transitions de 120 ms (`animate_bool` d'egui conviennent) ; réglage `reduceMotion` à relier.
+Pour ces huit questions, reste à savoir si le système d'interface du moteur offre les comportements ci-dessus `[à vérifier au design]`.
+- **Q-9** reste posée : sous quelle forme les icônes d'un jeu contour sont-elles embarquées (tracés, atlas, police), avec teinte par état et par domaine, cinq tailles, et à quel coût ?
+- **Q-10** reste posée : comment tenir des listes de 20 000 éléments, des grilles de vignettes dessinées par le GPU, des arbres à indentation, des colonnes triables, et le dépôt de fichiers depuis le bureau ?
+- **Q-11** reste posée : l'absence d'anneau de focus est-elle acceptable pour l'accessibilité et la navigation au clavier ? `[à vérifier]` comment Trillion3D marque le focus d'un champ texte.
+- **Q-12** : close par DEC-040 (transitions de 120 ms et réglage de réduction du mouvement : EX-8).
+- **Q-13** reste posée : langues à écriture de droite à gauche, jonction des lettres, conjoints, polices de repli et saisie composée ; faut-il un moteur de texte complexe, et la disposition en début/fin logiques de toute l'interface est-elle réalisable ?
+- **Q-14** reste posée : quelle police, embarquée ou système, avec quelle licence et quel poids, pour 15 langues ; comment l'échelle de texte de 0,85 à 1,4 s'applique-t-elle ?
+- **Q-15** reste posée : format et chargement des traductions (clés, pluriels, trous), garde « aucun texte en dur » en Rust, pseudo-locale.
+- **Q-16** reste posée : où vit le schéma des réglages du moteur et comment en générer les contrôles et la table des mots (≈ 1,4 Mo par langue) ?
+- **Q-17** : close par DEC-040 (la vue 3D et l'interface relèvent du même système d'interface du moteur) ; ses effets sur les barres posées sur la vue, le rectangle de sélection et les curseurs verrouillés sont à traiter au design.
+- **Q-18** reste posée : registre de commandes et raccourcis : touche Méta, portées (global, scène, explorateur, canevas, interface de jeu), conflits, personnalisation, champ de saisie focalisé qui absorbe les touches sauf les globales.
+- **Q-19** reste posée : le magasin d'actions fusionne-t-il les pas qui portent le même jeton de geste ? Un agent (terminal, MCP, UTCP) qui agit pendant un geste doit-il attendre ?
+- **Q-20** : close par DEC-040 pour sa partie « glisser-déposer interne de la bibliothèque écartée » ; le retour visuel (EX-23) et le dépôt depuis le bureau (Q-10) restent à traiter.
 
-**Texte**
+- **Q-21.** Close par DEC-040 (la question portait sur une bibliothèque écartée). Reste le comportement : les contrôles « désactivés mais cliquables pour la bulle » (`aria-disabled`) gardent le survol et la bulle (EX-19, EX-20), à vérifier au design contre le système d'interface du moteur `[à vérifier au design]`.
 
-- **Q-13.** **Arabe (RTL, jonction des lettres), hindi (conjoints), japonais/chinois/coréen (polices de repli, IME)** : egui
-  n'a pas de mise en forme de texte complexe (pas de bidi ni de shaping de l'arabe/devanagari) et ses polices de repli sont
-  limitées. Est-ce bloquant pour les 15 langues ? Faut-il un moteur de texte externe (`cosmic-text`, `parley`) et comment
-  l'intégrer à egui ? La disposition en droite-à-gauche (début/fin logiques) de **toute** l'interface est-elle
-  réalisable dans egui, qui pose ses widgets de gauche à droite ?
-- **Q-14.** Quelle police système ? Le web emploie `system-ui` ; egui ne lit pas les polices système. Embarque-t-on une police
-  (licence, poids du binaire, 15 langues) ? Les 9–18 px et le réglage 0,85–1,4 s'obtiennent par `Style::text_styles` ;
-  l'échelle doit-elle passer par `pixels_per_point` ou par des tailles de texte ?
-- **Q-15.** Format et chargement des traductions (JSON par section, clés anglaises, 13 langues générées, pluriels, `{{trous}}`),
-  garde « aucun texte en dur » **en Rust** (lint, test sur l'AST, macro `t!` obligatoire ?), pseudo-locale.
-- **Q-16.** Le **schéma du moteur** et ses mots (≈ 1,4 Mo par langue) : où vit le schéma dans Trillion3D Desktop (généré depuis les tables
-  du moteur Rust, `serde`/`schemars`) ; comment générer les contrôles (§ 6.4) et la table des mots ?
-
-**Interaction**
-
-- **Q-17.** La vue 3D est-elle rendue **dans** une zone egui (texture partagée, `egui_wgpu` callback) ou dans une fenêtre
-  native avec egui par-dessus ? Impact sur : barres d'outils posées sur le viewport, rectangle de sélection, fourmis marchantes,
-  axes de la vue, aide de navigation, Mode Jouer superposé, curseurs verrouillés (marche/FPS).
-- **Q-18.** Registre de commandes et raccourcis : egui reçoit les touches par `InputState` ; comment gérer `Meta`
-  (⌘/Ctrl), les portées (global/scène/explorateur/canevas/GUI), les conflits, la personnalisation, et l'attribution
-  « un champ de saisie focalisé absorbe les touches sauf les globales » ?
-- **Q-19.** Annulation par geste : le magasin d'actions du moteur Rust fusionne-t-il les pas porteurs du même jeton de geste ?
-  Un agent (terminal, MCP, UTCP) qui agit pendant un geste doit-il attendre ? (cf. règle 3 de Trillion3D Desktop.)
-- **Q-20.** Glisser-déposer : egui fournit un DnD interne (`dnd_drag_source`/`dnd_drop_zone`) ; le retour visuel (contour accent/
-  danger 1 px, filet d'insertion 2 px, ouverture après 600 ms) et le DnD depuis le bureau demandent du code propre.
-- **Q-21.** Les contrôles « désactivés mais cliquables pour la bulle » (`aria-disabled`) : egui les appelle `add_enabled`, qui
-  coupe les interactions ; comment conserver le survol ?
+Note : Q-21, Q-22 et Q-23 citaient la bibliothèque écartée ; leur partie qui la concerne est close par DEC-040. Le comportement à obtenir (garder le survol et la bulle sur un contrôle désactivé ; une page zoomable avec damier, cadre de sélection et guides ; un rendu de l'interface de jeu partagé avec l'éditeur) reste à vérifier au design.
 
 **GUI de jeu**
 
-- **Q-22.** Le moteur Rust rend l'interface de jeu : avec quel rendu (pas egui, qui sert l'éditeur) ? Le solveur pur de mise
+- **Q-22.** Close par DEC-040 pour le rendu (l'interface de jeu et l'éditeur relèvent du même système d'interface du moteur) ; le reste reste posé au design : le solveur pur de mise
   en page, la mesure du texte et `pickAt` vivent-ils dans une crate indépendante, utilisée par l'éditeur (aperçu), le jeu et l'export ?
   Quelles polices embarquées pour le jeu ?
-- **Q-23.** L'éditeur d'interface exige une **page zoomable** (molette, pincement) avec damier, cadre de sélection, guides : à rendre
-  par peinture egui (`Painter`) ou par le moteur ? Compatible avec le même solveur ?
+- **Q-23.** Close par DEC-040 pour le moyen de peinture (le moteur, pas une bibliothèque tierce) ; reste posé : l'éditeur d'interface de Trillion3D a une **page zoomable** (molette, pincement) avec damier, cadre de sélection, guides ; est-elle compatible avec le même solveur de mise en page ?
 - **Q-24.** Liaisons à `game.state` : quel équivalent en Rust (état du jeu typé, chemin à points, ou registre de valeurs) et
   quelle API de script puisque Trillion3D Desktop interdit le script visuel ?
 - **Q-25.** Compatibilité de format : reprend-on `.ui.json` à l'identique (zod → serde) ou le redéfinit-on ?
@@ -1252,9 +1228,33 @@ scène introuvable = erreur).
 - **Q-27.** Portée du premier jalon visuel : quelles exigences sont indispensables à une première fenêtre crédible (thème,
   disposition, composants de ligne de propriété) et lesquelles peuvent suivre (RTL, flou, onglets flottants) ?
 
+### 9.3 Ce qui vient d'Unreal : ne se reprend pas (T3D-10)
+
+Trillion3D tient d'Unreal Engine une part de l'interface de son éditeur. Rien de cela ne se reprend (DEC-037, DEC-071, T3D-10) ; Trillion3D est d'ailleurs en train de renommer ce vocabulaire. Ce qui l'établit : l'`AGENTS.md` de l'éditeur demande une disposition et des motifs d'éditeur professionnel, « mêmes panneaux aux mêmes endroits, mêmes noms, mêmes raccourcis » ; ses audits comparent chaque panneau et chaque mode à l'éditeur d'Unreal, dossiers du source à l'appui ; un garde interdit le mot Unreal partout sauf pour le profil de navigation.
+
+- **Disposition par défaut** : outil de placement à gauche, arbre des acteurs et détails à droite, navigateur de contenu en bas à gauche, vue au centre, zone du bas à droite offerte aux journaux mais fermée au départ.
+- **Noms de panneaux** : Place Actors, Outliner, Details, Content Browser, Output Log ; et les modes Landscape, Foliage, Sequencer, ainsi que leur partage en sept modes (EX-13) ; les réglages et valeurs par défaut du mode Landscape (audit de l'éditeur, valeurs converties des centimètres en mètres).
+- **Profil de navigation** nommé d'après Unreal, avec ses gestes et touches ; les profils Unity, Blender et Roblox reprennent de même ceux d'autres logiciels.
+- **Raccourcis d'outils** : le défaut W/E/R des profils `unity`/`unreal` (classe 1) ; origine à établir pour le reste du registre (≈ 1 300 lignes, non relu) : des indices.
+- **Menus** : la structure du § 7.1 (Fichier, Édition, Fenêtre, etc.) est classique ; l'origine exacte de chaque entrée est à établir : un indice, à décider par le design.
+- **Comportements de composants qu'ADS rapporte lui-même à Unreal** (commentaires d'ADS) : glisser un nombre sur le champ lui-même (EX-17), bouton de parcours du sélecteur de fichier (EX-24), barre d'aimantation (EX-26), contenu navigable distant « là où se tiendrait un navigateur de contenu d'Unreal » ; ils ne se reprennent pas, et le design décide ses gestes.
+- **Origine à établir** : la palette « accordée à l'interface de référence » (feuille de base d'ADS, interface non nommée) : un indice, à mesurer et à juger par le design.
+- **Ce qui n'est pas d'Unreal** : les jetons, couleurs, rayons et gabarits de la charte, venus d'une autre application du mainteneur (ADS, voir la provenance en tête), et la mécanique d'actions. Ce sont des notions du mainteneur ; le style en est voulu par DEC-019, et le design le pèse (T3D-2).
+
 ---
 
 ## 10. Limites de l'étude
+
+**Ce qui manque pour reconstruire le style** (constat de la relecture ; rien n'a été relu de plus). **À faire avant le chantier P3b** (l'interface), par une relecture de l'éditeur, faute de quoi le style ne se reproduit pas : les états de survol, d'appui et de focus composant par composant ; la liste complète des icônes ; les courbes d'animation ; les captures de référence. Le reste de la liste est à lire au même moment `[à vérifier]`.
+
+- les états survol, enfoncé et focus, composant par composant : relevés seulement pour quelques-uns ;
+- le focus d'un champ texte sans anneau : `[à vérifier]` ;
+- la liste complète des icônes employées ;
+- les courbes d'animation (seules la durée de 120 ms et le réglage de mouvement sont relevés) ;
+- des valeurs héritées du thème (daisyUI, châssis) plutôt que relevées dans le code de l'éditeur ;
+- aucune capture de référence.
+
+**Autres limites.**
 
 - **Aucune capture, aucune exécution.** Je n'ai pas lancé l'éditeur ; toutes les valeurs viennent du code et des
   feuilles de style, pas d'une mesure à l'écran. Les rendus réels (poids visuel des bordures, rythme, interlignes) ne sont pas vérifiés.

@@ -15,7 +15,7 @@ src=tools/crates.tsv
 sortie=docs/architecture/crates.md
 
 # Ordre des chantiers. Un chantier absent de cette liste est une erreur.
-chantiers=(P0 P1 P2 P3 P4 P5 P6 P6b P7 P8 P8b P9 P10)
+chantiers=(P0 P1 P2 P3 P3b P3c P4 P5 P6 P6b P7 P8 P8b P9 P10)
 couches=("Socle" "Cœur" "Plateforme et GPU" "Contenu et rendu" "Simulation et monde" "Applications et outils")
 
 lignes() { grep -v '^#' "$src" | grep -v '^[[:space:]]*$'; }
@@ -51,6 +51,9 @@ Ils répondent à D14 (temps de compilation) et à la spec `modules-et-build`.
 - **Macros procédurales à part**, dans des crates `*_macros` légères.
 - **Les crates vides ne déclarent aucune dépendance.** Les dépendances entre crates sont
   fixées par les designs, pas par le squelette.
+- **La couche dit de qui on dépend, pas quand on est livré.** `t3dd_ui` est en couche 4
+  et livrée en P3b, avant les assets de la couche 3 : elle ne dépend alors que de ce qui
+  existe (DEC-063).
 - **Chaque crate déclare son chantier, sa couche et son design** dans
   `[package.metadata.t3dd]`. Le contrôle de conformité refuse tout code dans une crate dont
   le design n'est pas validé.
@@ -61,12 +64,12 @@ Ils répondent à D14 (temps de compilation) et à la spec `modules-et-build`.
 
 | Couche | Nom | Contenu |
 |:---:|-----|---------|
-| 0 | Socle | mémoire, types de base, profilage, topologie : ne dépend de rien d'autre dans le moteur |
-| 1 | Cœur | tâches, ECS, réflexion, frame, registre de commandes, registre de réglages |
+| 0 | Socle | mémoire, types de base, maths communes, profilage, topologie : ne dépend de rien d'autre dans le moteur |
+| 1 | Cœur | tâches, ECS, réflexion, document de scène, frame, registre de commandes, registre de réglages |
 | 2 | Plateforme et GPU | fenêtre, entrées, I/O, couche GPU et ses backends, shaders, render graph, présentation |
-| 3 | Contenu et rendu | assets, streaming, géométrie, matériaux, renderer, niveaux de rendu, rendu avancé |
-| 4 | Simulation et monde | physique, monde, animation, audio, interface en jeu, code de jeu, réseau |
-| 5 | Applications et outils | façade du moteur, terminal, MCP, UTCP, cook, import, build d'application, éditeur, process de jeu, export web |
+| 3 | Contenu et rendu | assets, streaming, géométrie, matériaux, renderer, niveaux de rendu, ombres, ciel, image finale, rendu avancé |
+| 4 | Simulation et monde | physique, monde, animation, audio, interface des jeux et de l'éditeur, code de jeu, réseau |
+| 5 | Applications et outils | façade du moteur, terminal, MCP, UTCP, cook, import, build d'application, premier éditeur et ses outils spécialisés, process de jeu, export web |
 
 EOF
 

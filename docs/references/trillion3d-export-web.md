@@ -1,4 +1,4 @@
-# Trillion3D : ce que l'export web d'un jeu Trillion3D Desktop doit viser
+# Trillion3D : ce que l'export web d'un jeu Trillion3D Desktop rencontre
 
 > **Notions, pas plafond (DEC-057).** Cette étude décrit Trillion3D, la cible de l'export web. Le moteur natif n'est pas tenu par elle : il vise plus haut, et on ne bride qu'à l'export. Les exigences `EX-#` sont des propositions de l'agent lecteur, à peser dans les designs (`docs/regles/11-trillion3d.md`).
 
@@ -122,6 +122,8 @@ du compilateur : `hlodLayer`, `hlodInclude`, `hlodInstance`, `spatiallyLoaded`, 
 | `particleEffect` | Joue un système `*.particles.json` ; paramètres utilisateur |
 | `ambientSound`, `audioVolume` | Son placé (fichier audio, atténuation, classe) ; volume de réverbération |
 | `sequencePlayer` | Joue une séquence `.seq.json` (quand, boucle, vitesse, blocage des contrôles, fin) |
+
+**Provenance du vocabulaire.** Les noms d'acteurs `playerStart`, `springArm`, le réglage `killZ`, le mot « pion » (Pawn), les modèles d'ombrage `preintegratedSkin`, `twoSidedFoliage`, `subsurfaceProfile`, `eye`, les « Layer Infos » du paysage, les « notifies » et les « montages » d'animation sont des noms que Trillion3D tient d'Unreal Engine, d'après ma connaissance des noms publics d'Unreal ; le source lu ne le dit pas lui-même (origine à établir pour chacun), et Trillion3D est en train de renommer ce vocabulaire. Ce sont les noms de la **cible** : l'export les produit, Trillion3D Desktop ne les adopte pas (DEC-018, DEC-060, T3D-10). Voir la section « Ce qui vient d'Unreal ».
 
 **Composants** (`components[]` : `id`, `type`, `enabled`, `props`) : quatre types seulement,
 `script` (`props.source` = `Scripts/x.ts` + valeurs de props), `rotator`, `oscillator`,
@@ -251,7 +253,7 @@ machine (`cache/identity.rs`) ; deux builds sur cinq plateformes doivent donner 
 | Textures (prévisualisation et mips) | `TEXTURE_PREVIEW_VERSION` **12** |
 | Tables de scène | `SCENE_TABLES_VERSION` **12** (nœuds 7, matériaux 6) |
 | Animation banks | `ANIMATION_BANKS_VERSION` (magique `TBNK`, v2) |
-| Lumières | `SCENE_LIGHTS_VERSION` 3, `SCENE_LIGHT_CONTRACT` 4 |
+| Lumières | `SCENE_LIGHTS_VERSION` **4**, `SCENE_LIGHT_CONTRACT` **4** (les deux valent 4 : `asset-compiler-rust/src/compiler/lights.rs`, relu le 2026-11-16) |
 | Colliders | `PHYSICS_FORMAT_VERSION`, `PIECES_FORMAT_VERSION`, `JOLT_COMMIT` |
 
 **La règle de version** (`format/the-version-rule.md`) : les octets d'une famille ne changent
@@ -305,7 +307,7 @@ préoccupation à part (`pnpm audit:assets`).
 [simplification]`, ou `--args FILE` (tableau JSON), ou `--jobs FILE|-` (lot). Sorties :
 `status: ready|error`, codes d'erreur à catalogue. `--list-nodes` (liste les nœuds comme la
 compilation les publierait), `--fit-ragdoll`. Depuis Rust : `trillion3d_compiler::compile(&Options,
-progress)` est appelable directement (`main.rs` est une couche mince) ; pas de binding N-API, pas
+progress)` est appelable directement (`main.rs` est une couche mince) ; Trillion3D Desktop n'en fait pas une bibliothèque : l'export lance le programme (décision du 2026-11-16) ; pas de binding N-API, pas
 de binding WASM publié pour un hôte tiers (celui du navigateur est interne). Plateformes visées :
 macOS arm64/x64, Linux x64/arm64, Windows x64 ; seul macOS arm64 est construit et exécuté chez le
 mainteneur.
@@ -537,7 +539,7 @@ modules WASM du moteur (Jolt, kernels, codec, compilateur) sont internes.
 
 **Ce qui manque (liste d'exigences amont, voir §9)** : un ABI entre un module Rust/WASM et l'API
 de jeu ; un mode d'exécution hors fil principal ; la limite mémoire (WASM 32 bits, 4 Gio
-adressables, budget 3584 Mio vu pour le compilateur) ; le déterminisme (un pas de logique couplé
+adressables, budget 3584 Mio vu pour le compilateur : une contrainte de la cible, que l'export vérifie, pas du moteur natif) ; le déterminisme (un pas de logique couplé
 au pas de physique de 1/60 s avec 5 pas de retard de lecture) ; la sérialisation de l'état pour
 `game.saved` ; le pont de types entre `ActorHandle` et des identifiants Rust ; la gestion d'un
 appel `await` (les hooks peuvent être asynchrones, rien ne les attend).
@@ -626,8 +628,11 @@ occlusion, classes) et `ecarts-moteur.md` dit que l'éditeur joue encore ses son
 contexte audio (`Editor/src/runtime/audio/`) et que le moteur ne lui sert qu'en lecture. De même
 `audit-parite.md` (5 nov.) dit « séquenceur : absent », « UI : absent », alors que
 `Motor/docs/sdk/sequencer.md` existe et que `ecarts-moteur.md` parle d'« un Sequencer sur les séquences
-du moteur ». Règle de lecture : le moteur du dépôt `Motor/` est plus récent que les audits ; le
-commit épinglé par l'éditeur peut être plus ancien `[à vérifier]`.
+du moteur ». Règle de lecture : le moteur du dépôt `Motor/` est plus récent que les audits. **Constat (par git, lecture
+seule) : l'éditeur épingle un commit du moteur plus ancien que celui lu ici** : le commit épinglé
+(`ddd6f045a0`, 15 novembre 2026, 23 h 44) est un ancêtre de la tête lue de `Motor/` (`4fa3b9d2d8`,
+16 novembre 2026, 15 h 57), dont il est séparé de **930 commits**, soit environ seize heures de travail du
+moteur ; ce que dit l'éditeur du moteur reste donc vrai du commit épinglé, pas forcément de la tête.
 
 | Domaine | État constaté |
 |---------|---------------|
@@ -662,8 +667,8 @@ quand ils existent]`. « Sous-ensemble exportable » = ce qui a un équivalent �
 | **Textures** | Images listées §3.1, cuites en BC7/ASTC/ETC2, mips auto | Fichiers image du projet, `extras.compression` | Textures virtuelles/streaming propres à Trillion3D Desktop (le moteur a les siennes) ; formats exotiques (HEIC) |
 | **Lumières** | directional, point, spot, rect, ambient, hemisphere, probe ; unités physiques (lux, candela, lumen, nit, EV) ; profils IES ; fonctions de lumière ; ombres par lumière | `light` (niveau) ou `SceneLight` v4 (moteur) ; `KHR_lights_punctual` | Lumières de zone non rectangulaires (disque, tube) ; IBL spéculaire par carte HDR ; lumières cuites par UV (lightmaps UV absentes, seule la lightmap volumétrique) |
 | **Ombres** | Cartes virtuelles (pool fixe), classiques, contact, translucides | `castShadow`, `castsShadowMaps`, `shadowQuality`, réglages `shadow*` | Ombres lancer de rayons ; réglages d'ombre de Trillion3D Desktop sans équivalent nom pour nom |
-| **GI / ciel** | Sondes écran, surface cache, réservoirs, lightmap volumétrique cuite, AO, atmosphère, nuages, brouillard | `settings.sky` par partie, `engine.settings.values`, cuisson `--lightmap-bake` | Lumen-like de Trillion3D Desktop : approximé, pas reproduit ; résultat visuel différent |
-| **Physique** | Jolt (WASM) : corps, formes, joints, véhicules (voiture), ragdoll, tissus, personnage, eau | `physics` sur le maillage, `physics.json` cuit, acteurs `constraint` | **Réglages Jolt de Trillion3D Desktop** à reporter nom pour nom ; moteur de physique différent si Trillion3D Desktop n'utilisait pas Jolt (risque R-8 : « bindings Jolt en 0.3 ») ; avions, bateaux ; déterminisme inter-moteurs (voir Q) |
+| **GI / ciel** | Sondes écran, surface cache, réservoirs, lightmap volumétrique cuite, AO, atmosphère, nuages, brouillard | `settings.sky` par partie, `engine.settings.values`, cuisson `--lightmap-bake` | La lumière indirecte de Trillion3D Desktop, quelle que soit sa technique : la cible n'a que ses sondes d'écran, son cache de surface et sa lightmap cuite, donc le résultat est approché et visuellement différent |
+| **Physique** | Jolt (WASM) : corps, formes, joints, véhicules (voiture), ragdoll, tissus, personnage, eau | `physics` sur le maillage, `physics.json` cuit, acteurs `constraint` | **Réglages de la physique de Trillion3D Desktop** : l'export les traduit par une table de correspondance, sans les reprendre tels quels ; moteur de physique différent si Trillion3D Desktop n'utilisait pas Jolt (risque R-8 : « bindings Jolt en 0.3 ») ; avions, bateaux ; déterminisme inter-moteurs (voir Q) |
 | **Monde / streaming** | Partition en cellules (grilles nommées, priorité, plage de chargement), HLOD, sources de streaming, terrain, feuillage | `partition`, `--partition-grid(s)`, `objectSettings`, `streamingSource`, `world.partition()` | Data layers ; partition avec règles propres à Trillion3D Desktop ; mondes à coordonnées 64 bits `[à vérifier]` ; terrains à plusieurs grains |
 | **Audio** | Fichiers wav/ogg/mp3… ; sons placés, atténuations (sphère/capsule/boîte/cône ; 5 courbes), classes (Master/Music/SFX/Voice), volumes de réverbération | `ambientSound`, `audioVolume`, `game.playSound` | Graphes audio/DSP, synthèse, moteur audio natif de Trillion3D Desktop ; HRTF ; courbes sur mesure |
 | **Animation** | Clips glTF, graphes `.anim.json` (états, transitions, blend 1D/2D), fondus, montages, root motion « sur place/avec déplacement », ragdoll, banques GPU | glTF `animations` + `extras.events` ; `.anim.json` | Graphe d'animation de Trillion3D Desktop (format propre) ; IK avancé ; retargeting automatique hors reciblage de l'éditeur ; clip seul sans maillage |
@@ -678,95 +683,119 @@ quand ils existent]`. « Sous-ensemble exportable » = ce qui a un équivalent �
 
 ---
 
-## 9. Ce que Trillion3D Desktop doit prévoir
+## 9. Propositions pour l'export
 
-Pas de solution d'architecture. Chaque exigence se lit : « pour être exportable vers le web via
-Trillion3D, un projet Trillion3D Desktop doit… ». Les questions sont pour le design, pas pour moi.
+Pas de solution d'architecture. Depuis la décision du 2026-11-16 (DEC-060), Trillion3D est une cible d'export parmi d'autres : il faut prévoir cet export, rien de plus. Chaque `EX-#` est une **proposition de l'agent lecteur**, que le design pèse. Sauf EX-17 et EX-24, qui portent sur le projet natif et se lisent comme des propositions pour le design, elles se lisent comme des **règles de l'export web** : ce que l'export convertit, réduit, signale ou refuse pour que la cible accepte le contenu. Le projet natif n'y est tenu par rien (T3D-3) : ses maillages, ses repères, ses corps et ses hiérarchies peuvent être plus riches, et c'est l'export qui s'adapte, avec un rapport de ce qu'il a changé. Les EX-1 à EX-12 portent sur les données, les EX-13 à EX-18 sur la logique et les budgets, les EX-19 à EX-24 sur l'export lui-même. Les noms de Trillion3D n'engagent pas Trillion3D Desktop : la correspondance de noms se fait à l'export. **Décision du mainteneur du 2026-11-16** : l'export lance le compilateur d'assets de Trillion3D comme un **programme séparé** ; aucun code de Trillion3D n'est lié ni copié dans le dépôt du moteur natif. Les questions sont pour le design, pas pour moi.
 
 ### 9.1 Exigences
 
 **Scène et données**
 
-- **EX-1** … pouvoir énumérer son monde comme un arbre de nœuds : identifiant stable et unique
-  (texte), nom, parent, transformation locale (position en mètres, rotation, échelle), visibilité,
-  étiquettes. Trillion3D attend une liste plate « parents avant enfants » et des identifiants
-  uniques par niveau.
-- **EX-2** … déclarer ses unités et son repère (mètres, Y vers le haut, main droite : à confirmer
-  contre glTF) et savoir convertir ses rotations vers des Euler en degrés XYZ ou des quaternions.
-- **EX-3** … référencer ses assets par des **chemins ou des identifiants stables et résolubles** en
-  fichiers sources : un export doit retrouver, pour chaque asset, un fichier dans un format que
-  Trillion3D lit (§3.1).
-- **EX-4** … conserver, pour chaque maillage exportable, sa **source triangulée** (ou savoir la
-  régénérer) : le format interne virtualisé de Trillion3D Desktop n'est pas lisible par Trillion3D, qui exige
-  du glTF/GLB (ou FBX/OBJ/USD) et refuse points, lignes et positions quantifiées.
-- **EX-5** … décrire un maillage exportable en triangles indexés, au plus 8 jeux d'UV, normales,
-  tangentes optionnelles, 4 influences d'os par sommet, morph targets ; un bornage explicite du
-  nombre de triangles (le compilateur prend un `triangleBudget` positif en `slice`).
-- **EX-6** … exprimer ses matériaux exportables dans le sous-ensemble métal-rugosité (couleur,
-  métal, rugosité, émission, opacité/alpha mode, cartes : couleur, normale, rugosité, métal, AO,
-  émission ; extensions glTF clearcoat, sheen, transmission, volume, spécularité, iridescence,
-  anisotropie, ior, dispersion, bump). Un matériau fait de shaders Slang libres n'est pas
-  exportable tel quel ; il doit déclarer un repli.
-- **EX-7** … fournir ses textures en formats lisibles (PNG, JPEG, TGA, TIFF, BMP, EXR, HDR, DDS, KTX2,
-  WebP, PSD), avec espace colorimétrique connu (couleur sRGB, données linéaires) et
-  convention de normal map (espace tangent) connue.
-- **EX-8** … décrire ses lumières avec type, couleur linéaire, **intensité dans une unité
-  physique déclarée**, portée, demi-angles de cône, drapeau d'ombre, orientation ; Trillion3D
-  n'éclaire que par lumières déclarées (pas d'ambiante implicite).
-- **EX-9** … décrire sa physique par type de corps (static/dynamic/kinematic), forme (box, sphere,
-  capsule, cylinder, compound, heightfield, maillage), masse ou densité, friction, restitution,
-  amortissements, canaux de collision, joints (liste §4.4) ; un dynamique n'est pas imbriqué sous
-  un autre corps. La description doit rester **indépendante du solveur** (voir Q-10).
-- **EX-10** … décrire son streaming de monde en cellules (taille, portée de chargement, priorité,
-  grille nommée, objets `spatiallyLoaded`/`hlod`) si l'on veut garder le streaming à l'export.
-- **EX-11** … décrire caméras (perspective ou orthographique, FOV, plans), ciel (atmosphère,
-  soleil, nuages, brouillard) et post-traitement par paramètres nommés et unités connues.
-- **EX-12** … exprimer sons, interfaces, séquences, graphes d'animation et effets comme **des
-  données** (fichiers décrits), jamais comme du code de dessin : tout ce qui n'a pas de
-  description exportable est perdu ou refusé.
+- **EX-1** À l'export web : la cible attend une liste plate « parents avant enfants », avec un identifiant
+  unique par niveau (texte), un nom, un parent, une transformation locale (position en mètres, rotation,
+  échelle), une visibilité et des étiquettes. Proposition : l'export aplatit la hiérarchie du projet dans
+  cet ordre, fabrique les identifiants manquants ou en collision et le dit au rapport (EX-19). Le projet
+  n'a aucune obligation de tenir ses mondes en liste plate.
+- **EX-2** À l'export web : la cible lit des mètres, un repère Y vers le haut et, d'après l'hypothèse non
+  testée de § 10.1, une main droite `[à vérifier contre glTF]`, et des rotations en Euler (degrés XYZ) ou en
+  quaternions. Proposition : l'export convertit les unités, le repère et les rotations du projet et dit
+  ce qu'il a converti ; le projet natif garde les siens.
+- **EX-3** À l'export web : la cible lit des fichiers sources, dans un format qu'elle accepte (§ 3.1), par
+  chemin. Proposition : l'export retrouve pour chaque asset un fichier source résoluble et refuse, avec
+  une ligne de rapport, l'asset qu'il ne peut pas retrouver.
+- **EX-4** À l'export web : la cible ne lit pas le format interne de géométrie virtualisée du moteur natif :
+  elle exige du glTF/GLB (ou FBX, OBJ, USD) et refuse points, lignes et positions quantifiées.
+  Proposition : l'export repart de la source triangulée du maillage, ou la régénère depuis le format
+  interne ; le natif garde sa géométrie telle quelle.
+- **EX-5** À l'export web : un maillage s'exporte en triangles indexés avec au plus 8 jeux d'UV, des
+  normales, des tangentes optionnelles, 4 influences d'os par sommet au plus et des cibles de morphing,
+  et le compilateur prend un `triangleBudget` positif en `slice`. Ce sont des limites de la cible, pas du
+  moteur natif, qui peut tenir plus de jeux d'UV et plus d'influences. Proposition : l'export réduit au
+  plus proche (jeux d'UV au-delà de 8 retirés, influences renormalisées aux 4 plus fortes) et le dit au
+  rapport (EX-19).
+- **EX-6** À l'export web : un matériau s'exporte dans le sous-ensemble métal-rugosité (couleur, métal,
+  rugosité, émission, opacité et mode alpha, cartes : couleur, normale, rugosité, métal, AO, émission ;
+  extensions glTF clearcoat, sheen, transmission, volume, spécularité, iridescence, anisotropie, ior,
+  dispersion, bump). Un matériau fait de shaders libres ne s'exporte pas tel quel. Proposition : l'export
+  le remplace par un repli déclaré au projet, ou le refuse avec une ligne de rapport ; le projet natif
+  n'est pas limité à ce sous-ensemble.
+- **EX-7** À l'export web : les textures sont lues dans les formats PNG, JPEG, TGA, TIFF, BMP, EXR, HDR,
+  DDS, KTX2, WebP, PSD, avec un espace colorimétrique connu (couleur sRGB, données linéaires) et une
+  convention de carte de normales en espace tangent. Proposition : l'export convertit ce qui est dans un
+  autre format ou une autre convention et signale ce qu'il n'a pas su convertir.
+- **EX-8** À l'export web : la cible n'éclaire que par lumières déclarées (pas d'ambiante implicite), chacune
+  avec un type, une couleur linéaire, une intensité dans une unité physique déclarée, une portée, des
+  demi-angles de cône, un drapeau d'ombre et une orientation. Proposition : l'export déclare les lumières
+  implicites du projet, convertit les unités d'intensité et signale les types sans équivalent (disque,
+  tube).
+- **EX-9** À l'export web : la physique s'exporte par type de corps (static, dynamic, kinematic), forme
+  (box, sphere, capsule, cylinder, compound, heightfield, maillage), masse ou densité, friction,
+  restitution, amortissements, canaux de collision et joints (liste § 4.4) ; la cible n'admet pas un
+  corps dynamique imbriqué sous un autre corps. Proposition : l'export décrit la physique de façon
+  indépendante du solveur (Q-10) et, pour un corps dynamique imbriqué du projet, le remonte au rang d'enfant
+  direct de la scène ou le refuse, avec une ligne de rapport. Le natif n'est pas tenu de cette contrainte.
+- **EX-10** À l'export web : le streaming de monde s'exporte en cellules (taille, portée de chargement,
+  priorité, grille nommée, objets `spatiallyLoaded` et `hlod`). Proposition : l'export traduit le
+  streaming du projet en cellules de la cible, ou, s'il ne peut pas, charge le monde d'un bloc et le
+  signale ; le natif garde son propre découpage.
+- **EX-11** À l'export web : caméras (perspective ou orthographique, FOV, plans), ciel (atmosphère, soleil,
+  nuages, brouillard) et post-traitement se lisent par paramètres nommés et unités connues. Proposition :
+  l'export traduit ce qu'il peut, approche le reste et signale l'écart.
+- **EX-12** À l'export web : sons, interfaces, séquences, graphes d'animation et effets ne passent que
+  comme **des données** (fichiers décrits), jamais comme du code de dessin ; ce qui n'a pas de description
+  exportable est perdu ou refusé. Proposition : l'export refuse ou approche, avec une ligne de rapport,
+  ce que le projet exprime par du code ; le projet natif n'y est pas tenu.
 
 **Logique de jeu**
 
-- **EX-13** … produire la logique de jeu comme un module Rust compilable pour la cible
+- **EX-13** À l'export web : la logique de jeu est livrée comme un module compilé pour la cible
   `wasm32` (sans threads, sans système de fichiers, sans horloge système, sans dépendances
-  natives), appelable depuis un hôte JavaScript.
-- **EX-14** … déclarer l'**ensemble des fonctions d'API de jeu** qu'il utilise, afin que l'export
-  vérifie que chacune a un équivalent web, et refuse ou signale les autres.
-- **EX-15** … avancer par pas de temps fourni par l'hôte (aucune horloge propre, aucun thread
-  propre) ; supporter un pas fixe de 1/60 s et des lectures de physique en retard de 5 pas lorsque
-  les hooks de pas sont utilisés.
-- **EX-16** … sérialiser l'état de logique à persister en données simples (JSON) ; Trillion3D ne
-  persiste que du JSON (`game.saved`).
-- **EX-17** … exprimer ses entrées par **actions nommées** (axes 1D/2D, boutons), liées aux
-  contrôles dans des données, pas par lecture de périphérique.
-- **EX-18** … rester dans les budgets web : mémoire WASM 32 bits, budget GPU par défaut
-  ≈ 2 Gio, pools de géométrie et de textures à 512 Mio chacun, physique 16 384 corps, 8 ragdolls
-  simultanés.
+  natives), appelable depuis un hôte JavaScript. Proposition : c'est une règle de l'export, que
+  l'export vérifie ; le moteur natif n'y est pas tenu et sa logique peut utiliser threads, fichiers et
+  horloge.
+- **EX-14** Proposition : l'export établit l'**ensemble des fonctions d'API de jeu** que le projet
+  utilise, afin de vérifier que chacune a un équivalent web, et de refuser ou signaler les autres
+  (rapport de l'EX-19).
+- **EX-15** À l'export web : la logique avance par pas de temps fourni par l'hôte ; l'export signale ce
+  qui suppose une horloge ou un thread propres, et tient compte d'un pas fixe de 1/60 s et de lectures
+  de physique en retard de 5 pas lorsque les hooks de pas sont utilisés. Ces contraintes sont celles
+  du web, pas du natif.
+- **EX-16** À l'export web : l'état de logique à persister est converti en données simples (JSON),
+  car Trillion3D ne persiste que du JSON (`game.saved`) ; l'export signale ce qui ne s'y convertit pas.
+- **EX-17** Proposition : les entrées du projet sont exprimées par **actions nommées** (axes 1D/2D,
+  boutons) liées aux contrôles dans des données, ce qui rend la traduction vers les cartes d'entrées de
+  Trillion3D possible ; à peser avec le design des entrées natives.
+- **EX-18** À l'export web : l'export vérifie, réduit ou signale ce qui dépasse les budgets du web
+  (mémoire WebAssembly 32 bits, budget GPU par défaut ≈ 2 Gio, pools de géométrie et de textures à 512 Mio
+  chacun, physique à 16 384 corps, 8 ragdolls simultanés). Ce sont des limites de la cible, jamais
+  une limite du jeu natif ni une condition du projet ; l'export dit ce qu'il a réduit.
 
 **Export lui-même**
 
-- **EX-19** … produire, à l'export, un **rapport de traduction** : pour chaque élément non traduit
+- **EX-19** Proposition : l'export pourrait produire un **rapport de traduction** : pour chaque élément non traduit
   ou approximé, une ligne (code, élément, cause) ; aucune perte silencieuse (Trillion3D compte déjà
   ses pertes par code : `unsupported`, `*-dropped`, `*-not-imported`).
-- **EX-20** … rendre l'export **reproductible et versionné** : il enregistre la version de Trillion3D Desktop,
+- **EX-20** Proposition : l'export pourrait être **reproductible et versionné** : il enregistre la version de Trillion3D Desktop,
   celle du pivot, `FORMAT_VERSION`/`LEVEL_VERSION` visés et le commit de Trillion3D utilisé ; même
   entrée + mêmes options = mêmes octets (à l'image de la clé du compilateur).
-- **EX-21** … être une action du moteur au sens de la règle 3 (terminal, MCP, UTCP), avec
+- **EX-21** Proposition : l'export pourrait être une action du moteur au sens de la règle 3 (terminal, MCP, UTCP), avec
   progression, annulation et codes d'erreur ; l'export de l'éditeur Trillion3D l'est déjà
   (`export.game`).
-- **EX-22** … documenter pour le jeu exporté les contraintes d'hébergement : serveur statique avec
+- **EX-22** Proposition : l'export pourrait documenter pour le jeu exporté les contraintes d'hébergement : serveur statique avec
   requêtes Range, en-têtes COOP/COEP pour la physique threadée, `application/wasm`, WebGPU
   obligatoire, navigateurs supportés.
-- **EX-23** … porter la licence des assets et du code livrés (Trillion3D copie `THIRD_PARTY_NOTICES`
+- **EX-23** Proposition : l'export pourrait porter la licence des assets et du code livrés (Trillion3D copie `THIRD_PARTY_NOTICES`
   et les licences de polices dans l'export) et savoir ce que la licence de Trillion3D impose à un
   jeu commercial (Q-13).
-- **EX-24** … posséder des **jeux d'essai** exportables de bout en bout (un niveau, un modèle
+- **EX-24** Proposition : le projet pourrait posséder des **jeux d'essai** exportables de bout en bout (un niveau, un modèle
   animé, une physique, une logique WASM) pour mesurer l'écart visuel et de comportement natif ↔ web ;
   Trillion3D fournit captures et comparaisons d'images (`sdk/captures-and-image-checks.md`).
 
 ### 9.2 Questions pour le design
 
 **Formats pivots**
+
+Rappel : les noms d'actions et de champs de Trillion3D n'engagent pas Trillion3D Desktop (DEC-018, DEC-060). Toute voie qui passe par les actions de l'éditeur Trillion3D suppose une table de correspondance tenue par l'export.
 
 - **Q-1** Le pivot de géométrie est-il glTF 2.0/GLB (que le compilateur lit, avec ses extensions et
   `extras`) ? Qui écrit les `extras` (`compression`, `events`, paramètres d'objet) et dans quel
@@ -779,8 +808,7 @@ Trillion3D, un projet Trillion3D Desktop doit… ». Les questions sont pour le 
 - **Q-3** Quel est le point d'entrée de l'export : le lecteur de l'éditeur (`player.js`, qui ne
   comprend que le niveau de l'éditeur et son API `@game`) ou un lecteur de Trillion3D Desktop construit sur le
   SDK ? Qui possède ce lecteur, et qui l'héberge ?
-- **Q-4** Qui possède le convertisseur : un outil Rust de Trillion3D Desktop, une crate de Trillion3D (le
-  compilateur offre `compile(&Options, progress)` en bibliothèque Rust), ou un hôte tiers ?
+- **Q-4** Qui possède le convertisseur : un outil Rust de Trillion3D Desktop qui lance le compilateur de Trillion3D comme programme séparé (décision du 2026-11-16 : aucun code de Trillion3D n'est lié ni copié dans le dépôt natif ; la bibliothèque Rust du compilateur n'est donc pas une voie), ou un hôte tiers ? Qui lance le programme, avec quels arguments, comment lit-il ses événements et son code de sortie ?
 
 **Logique de jeu en Rust → WebAssembly**
 
@@ -816,8 +844,9 @@ Trillion3D, un projet Trillion3D Desktop doit… ». Les questions sont pour le 
 
 **Physique, matériaux, audio, interface**
 
-- **Q-14** La physique de Trillion3D Desktop est-elle Jolt (R-8 parle de bindings Jolt 0.3) ? Dans ce cas les
-  paramètres sont-ils portables nom pour nom ? Faut-il **cuire** les colliders à l'export
+- **Q-14** La physique de Trillion3D Desktop est-elle Jolt (R-8 parle de bindings Jolt 0.3) ? Dans ce cas,
+  quelle table de correspondance l'export tient-il entre les réglages du projet, qui portent nos noms
+  (DEC-060), et ceux de la cible, sans reprendre les siens ? Faut-il **cuire** les colliders à l'export
   (le format `physics.json` n'est lisible que par le commit Jolt qui l'a écrit : `JOLT_COMMIT`) ou
   livrer des descriptions de formes et laisser Trillion3D cuire ? Le déterminisme natif ↔ web est-il
   exigé ?
@@ -832,8 +861,7 @@ Trillion3D, un projet Trillion3D Desktop doit… ». Les questions sont pour le 
 
 **Cuisine, versions, environnement**
 
-- **Q-18** Où et quand se compile un modèle : au cook natif de Trillion3D Desktop (appel direct du binaire ou de
-  la crate), à l'export, ou dans le navigateur de l'éditeur (WASM) ? Comment partager le cache
+- **Q-18** Où et quand se compile un modèle : au cook natif de Trillion3D Desktop (lancement du programme du compilateur, jamais un lien à sa crate), à l'export, ou dans le navigateur de l'éditeur (WASM) ? Comment partager le cache
   adressé par contenu entre les deux projets ?
 - **Q-19** Quelle version de Trillion3D l'export vise-t-il (commit épinglé à la manière de l'éditeur ?),
   et qui met à jour les constantes (`FORMAT_VERSION` 11, `LEVEL_VERSION` 6, `SCENE_TABLES_VERSION` 12…)
@@ -845,13 +873,36 @@ Trillion3D, un projet Trillion3D Desktop doit… ». Les questions sont pour le 
 
 ---
 
+## Ce qui vient d'Unreal : ne se reprend pas (T3D-10)
+
+Trillion3D tient d'Unreal Engine une part de son vocabulaire, de ses dispositions et de ses valeurs. Ce que le code ou les audits de l'éditeur établissent ne se reprend pas dans Trillion3D Desktop (DEC-037, DEC-071, T3D-10) ; Trillion3D est d'ailleurs en train de renommer ce vocabulaire. L'export produit ces noms parce que la cible les attend. Le source lu ne désigne pas lui-même toutes ces origines : ce qui est établi est dit « établi », ce qui ne l'est pas porte « origine à établir » et est un indice permis, à mesurer (T3D-9), pas une chose venue d'Unreal ; Desktop nomme de toute façon ses propres notions, et la table de correspondance relève de l'export.
+
+- **Établi** (audits de l'éditeur, qui comparent à « l'éditeur de référence » en citant des dossiers du source d'Unreal) : le vocabulaire du paysage (dont les « Layer Infos », le mode Landscape, ses réglages), du feuillage et du séquenceur ; les courbes « à tangentes Unreal » du séquenceur, écrites ainsi dans le source de Trillion3D (valeurs et conventions d'Unreal).
+- **Origine à établir** : `playerStart`, `springArm`, `killZ`, le mot « pion » (Pawn) et les documents de pion ; les modèles d'ombrage `defaultLit`, `subsurface`, `preintegratedSkin`, `subsurfaceProfile`, `twoSidedFoliage`, `eye` et, dans le graphe, les noms d'entrées d'un matériau comme `worldPositionOffset` ; en animation, « notifies », « montages », root motion, mixeur à couches et masques d'os. Plusieurs sont des noms publics d'Unreal d'après ma connaissance, ce que le source ne dit pas.
+- **Valeurs par défaut** : (1) **établi par les audits de l'éditeur** : les formules d'atténuation des sons et les classes de son Master/Music/SFX/Voice (audit du son, qui les compare à l'éditeur de référence), et les valeurs d'une nouvelle lampe dans l'éditeur, en candelas (8 cd, portée 10 m), et du soleil à 10 lux, « comme l'éditeur de référence » (audit des détails) ; ces valeurs ne se reprennent pas. (2) **Origine à établir** : les défauts du moteur lui-même (lampe sans unité à 5 000 = 8 cd, soleil à 10 lux) : le commentaire du code et la page de documentation des lumières déclarées les donnent sans en nommer l'origine, et l'étude de la lumière ne trouve aucun commentaire non plus ; ce sont des indices, à mesurer (T3D-9), mais leur identité avec les valeurs de (1) pèse à leur détriment. Les valeurs que je n'ai pas recoupées sont à établir.
+- **Vocabulaire des actions** de l'éditeur : voir l'étude des actions et du pont MCP.
+
+Conséquence pour l'export : une table de correspondance entre les noms de Desktop et ceux de la cible relève de l'export ; Desktop ne reprend jamais le nom d'origine.
+
+---
+
 ## 10. Limites de l'étude et sources lues
 
 ### 10.1 Limites
 
+**Ce qui manque pour concevoir un exporteur** (constat de la relecture ; rien n'a été lu de plus pour cette reprise). **À compléter au début du chantier P8b** (l'export web), par une lecture du moteur et de l'éditeur, avant tout design de l'exporteur : les schémas champ par champ de `world`, `foliage`, `landscape` et `partition` ; les fichiers de tables de scène, de lumières, de physique, d'animation, de séquence, d'interface et d'entrées ; et un exemple complet de niveau. Détail :
+
+- les schémas des blocs `world`, `foliage`, `landscape` et `partition` ne sont pas lus (seuls les en-têtes le sont) ;
+- aucun exemple JSON complet d'un niveau, ni liste des champs obligatoires par espèce d'acteur ;
+- aucune description champ par champ de `scene-tables.json`, `lights.json`, `physics.json`, des graphes d'animation (`.anim.json`), des séquences (`.seq.json`), des interfaces (`.ui.json`) ni des cartes d'entrées (`.input.json`) ;
+- aucune interface offerte par Trillion3D pour de la logique de jeu écrite en Rust : elle est à concevoir entièrement (§ 5.5) ;
+- la correspondance du § 8 est écrite sans les designs de Trillion3D Desktop.
+
+**Autres limites.**
+
 - **Version.** J'ai lu le dépôt `Motor/` tel qu'il est le 2026-11-16 et `Editor/` en cours de
-  développement ; l'éditeur épingle le moteur au commit `ddd6f045…`. Je n'ai pas comparé ce commit
-  à l'état de `Motor/` (aucune commande git). Les écarts entre les audits (début novembre) et le
+  développement ; l'éditeur épingle le moteur au commit `ddd6f045a0`, **plus ancien de 930 commits** que la tête de `Motor/`
+  lue ici (`4fa3b9d2d8`) : voir § 7. Les écarts entre les audits (début novembre) et le
   moteur actuel sont signalés en §7 ; d'autres peuvent exister `[à vérifier]`.
 - **Pas exécuté.** Rien n'a été lancé : ni compilateur, ni éditeur, ni export. Les affirmations
   sur le comportement viennent de la documentation et du code lu, pas de tests.

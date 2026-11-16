@@ -9,11 +9,25 @@
 
 > Référence d'étude, lecture seule de Trillion3D. Rédigée pour l'architecte de Trillion3D Desktop, qui n'a pas
 > à rouvrir Trillion3D. Les deux projets appartiennent au même mainteneur : les noms de fichiers,
-> de types, de réglages et de formats de Trillion3D sont cités tels quels, et Trillion3D Desktop peut les
-> reprendre. Dernière lecture : 2026-11-16. Trillion3D bouge vite (17 772 commits depuis le
+> de types, de réglages et de formats de Trillion3D sont cités tels quels pour la correspondance à l'export ;
+> ils n'engagent pas Trillion3D Desktop, dont les noms l'emportent (DEC-060), et ceux que Trillion3D tient
+> d'Unreal ne se reprennent pas (12.0). Dernière lecture : 2026-11-16. Trillion3D bouge vite (17 772 commits depuis le
 > 2026-09-12) : les valeurs citées sont celles lues ce jour-là.
 > Ce document décrit. Il ne propose aucune architecture : les exigences (`EX-`) et les questions
 > (`Q-`) sont en section 12.
+
+> **Trois classes, partout dans cette étude (décision du mainteneur du 2026-11-16).** Chaque élément de
+> Trillion3D (nom, valeur, architecture, code) tombe dans une seule de ces classes, et l'étude dit laquelle.
+> 1. **Établi repris d'Unreal** : un commit, un commentaire ou un audit de Trillion3D le dit. Jamais repris
+>    (DEC-071, T3D-10). Ce n'est pas un indice : la valeur native se mesure sans partir de celle-là.
+> 2. **Origine à établir** : rien dans le source ne le dit. C'est un **indice permis**, un point de départ
+>    possible, à mesurer avant tout usage (T3D-9). Cela ne se traite pas comme venu d'Unreal.
+> 3. **Du mainteneur** : il l'a mesuré, corrigé ou réglé lui-même. Une notion à peser (T3D-2).
+>
+> « Selon toute vraisemblance » n'est pas une classe : ou le source le dit (classe 1), ou il ne le dit pas
+> (classe 2). Le 12.0 de cette étude donne la classe de chaque élément de géométrie ; **pour les noms et
+> l'échelle des niveaux de rendu, la pression du pool et les niveaux de l'anticrénelage, la table 10.0 de
+> l'étude des niveaux de rendu fait foi** (`trillion3d-niveaux-de-rendu.md`).
 
 Légende : `[à vérifier]` = non lu, déduit, ou contradictoire entre deux sources. Les chemins sans
 préfixe sont relatifs à `Trillion3D-Motor/` (`Motor/`).
@@ -21,7 +35,8 @@ préfixe sont relatifs à `Trillion3D-Motor/` (`Motor/`).
 `packages/page-codec-wasm/src/`, `core/` = `packages/sdk-core/src/`, `browser/` =
 `packages/sdk-browser/src/`. Un numéro hexadécimal court (`f088fb191d`) est un commit de
 Trillion3D, retrouvable par `git show`. Les noms internes d'un moteur tiers ne sont pas cités :
-quand Trillion3D dit qu'il « suit la référence », on écrit « moteur de bureau de référence ».
+quand Trillion3D dit qu'il « suit la référence », on écrit « moteur de bureau de référence » : c'est
+Unreal Engine (fonctionnalité Nanite pour la géométrie virtualisée). Ce qui en vient est rassemblé en 12.0.
 
 ---
 
@@ -157,7 +172,7 @@ ou l'autre couvre le groupe, jamais les deux.
 
 Algorithme : effondrement d'arêtes ordonné par erreur quadrique (Garland et Heckbert 1997), avec
 attributs portés par les sommets (Hoppe 1999, 2000), contrainte de volume, quadriques d'arête pour
-les bords ouverts et de couture, optimiseur qui place le point fusionné. Écrit maison ; la crate
+les bords ouverts et de couture, optimiseur qui place le point fusionné. Écrit en Rust, mais réécrit pas à pas sur celui du moteur de bureau de référence (D-3, 12.0) ; la crate
 `meshopt` n'intervient que pour décoder les sources compressées.
 
 - **Cadre.** Positions lues en centimètres (×100), puis mises à l'échelle par la puissance de deux
@@ -255,7 +270,9 @@ quart de la surface de la boîte.
   **références** (paires cluster/index, rang de paire jusqu'à `MAX_PAIR_RANK` = 255, chaîne relative
   d'au plus `MAX_RELATIVE_CHAIN` = 6 pages) ; tous les autres champs en flux de deltas, signe replié,
   octets répartis en trois plans. Une page de 128 triangles sur 75 sommets : 1 012 octets résidents,
-  1 396 en format 10, 1 144 en format 11 page seule, 784 si la moitié des sommets est nommée.
+  1 396 en première version du format 10 (flux disque en plans de deltas), 1 144 en format 11 (bandes et
+  références, page seule), 784 si la moitié des sommets est nommée (formules de la documentation du format
+  des pages de Trillion3D ; le format disque courant est le 12).
 - Un paquet de pages est stocké raw-deflate (niveau le meilleur) seulement s'il est strictement plus
   petit.
 
@@ -294,7 +311,7 @@ bits inversés un niveau sur deux). `[à vérifier]` aucune mesure du gain d'un 
   `0` garde les feuilles exactes (« source »). Préréglages `LOD_QUALITY` : `source` 0 px, `high` 1 px,
   `balanced` 4 px. Les niveaux de qualité du moteur (`smooth`, `balanced`, `fine`, `max`,
   `cinematic`) **ne touchent pas** `pixelError` : ils écrivent seulement `cutViewDistanceScale`
-  (0,4 ; 0,6 ; 0,8 ; 1).
+  (0,4 ; 0,6 ; 0,8 ; 1 ; 10 pour `cinematic`). Échelles de distance : classe 1, reprises d'Unreal ; noms de niveaux : classe 2, origine à établir (table 10.0 de l'étude des niveaux de rendu).
 - Seuil effectif = `pixelError / (biais d'upscale × échelle de qualité)`, avec :
   - biais d'upscale (`lodBiasFactor`, `cutLodBiasFollowsUpscale` vrai) : si le TAA reconstruit vers
     un affichage plus large, `min(largeur affichage / largeur rendue × 2^-cutLodBiasOffset,
@@ -519,7 +536,9 @@ proches.
 
 ### 5.2 Codec
 
-Format disque 12 (`VERSION`), format résident 10 (`RESIDENT_VERSION`) ; le disque est compact (bandes,
+Format disque 12 (`VERSION`), page résidente de mot de version 11 (`RESIDENT_VERSION`), dont les flux sont ceux du
+format 10 derrière une table de décalages (la documentation du format appelle ce layout « format 10 » en tête
+de son document, et le code le numérote 11 : le code fait foi) ; le disque est compact (bandes,
 références, plans de deltas), le résident lisible en place par les shaders (flux à largeur propre
 derrière une table de décalages de 15 mots). Un paquet de pages est compressé raw-deflate si
 strictement plus petit ; lu par une requête HTTP Range, condensat sha256 vérifié, inflaté par
@@ -595,7 +614,7 @@ objets partagés sont `native/objects/<sha256>.bin` (adressés par contenu), les
 | Famille | Version lue | Contenu géométrique |
 |---------|-------------|---------------------|
 | Colonnes du manifeste (`manifest-page-<sha>.bin`) | `MANIFEST_BINARY_VERSION` 23 (22 et 21 lisibles), 28 colonnes | erreurs, sphères, boîtes, premier/dernier enfant, `cullingNodes` à `CULLING_STRIDE` 16 nombres, dépendances |
-| Pages `WGP3` | disque 12, résident 10, table résidente 11, `HEADER_WORDS` 23 | clusters quantifiés |
+| Pages `WGP3` | disque 12 ; résident : flux du format 10 derrière une table, mot de version résident 11 ; `HEADER_WORDS` 23 | clusters quantifiés |
 | Tables du monde HLOD | `WORLD_ROOTS_VERSION` 40 | `world-roots.table` (en-tête 68 o, paquets 56 o, pages 24 o, cellules HLOD 140 o, acteurs du monde 8 o), `world-roots.dag`, `world-roots.bin` |
 | Champs de distance, cartes de mailles, rayons | fichiers propres | hors périmètre ; leurs acteurs HLOD en reçoivent aussi |
 
@@ -696,7 +715,7 @@ Réglages de l'approximation (`approximation`), en bref : `voxelClamp` 64–1290
 | Réglage | Plage | Défaut | Effet |
 |---------|-------|--------|-------|
 | `pixelError` | ≥ 0 | 1 | seuil en pixels |
-| `cutViewDistanceScale` | ≥ 0 | 1 (0,4 smooth ; 0,6 balanced ; 0,8 fine) | distances de dessin : seul réglage de géométrie lié au niveau de qualité |
+| `cutViewDistanceScale` | ≥ 0 | 1 (0,4 smooth ; 0,6 balanced ; 0,8 fine ; 10 cinematic) | distances de dessin : seul réglage de géométrie lié au niveau de qualité |
 | `cutFrustumCulling`, `cutOcclusionCulling`, `cutTwoPassOcclusion`, `cutMinLodCulling`, `cutDrawDistanceCulling`, `cutDistanceCullToSphereEdge`, `cutClipPlaneCulling` | booléens | vrai | |
 | `cutLodBiasFollowsUpscale` / `Offset` / `Min` | | vrai / 0 / −2 | |
 | `cutEdgeScaleBudgetMs`, `cutEdgeScaleMinPercent` | | 0 ; 30 | |
@@ -711,8 +730,7 @@ Réglages de l'approximation (`approximation`), en bref : `voxelClamp` 64–1290
 | `hlodWarmupTextureScale`, `hlodWarmupTextureClamp` | | 2 ; 2048 | |
 | `geometryPoolBytes`, `texturePoolBytes`, `world.budget.gpu` | | 512 Mio, 512 Mio, 2 007 Mio | |
 
-**Liens avec le niveau de qualité** : seul `cutViewDistanceScale` suit les niveaux `smooth`, `balanced`,
-`fine`, `max`. Le seuil `pixelError` a ses préréglages propres (`source`, `high`, `balanced`). Le
+**Liens avec le niveau de qualité** : seul `cutViewDistanceScale` suit les niveaux : `smooth` 0,4, `balanced` 0,6, `fine` 0,8, `max` 1 (le défaut, rien d'écrit) et `cinematic` 10 (`qualityLevels.ts`). Ces échelles sont de classe 1, reprises d'Unreal (12.0) ; les noms de niveaux sont de classe 2 (étude des niveaux de rendu, 10.0). Le seuil `pixelError` a ses préréglages propres (`source`, `high`, `balanced`). Le
 benchmark matériel (`auto`) choisit un niveau mais n'a pas été lu en détail `[à vérifier]`.
 
 ---
@@ -727,7 +745,7 @@ le DAG) n'a laissé que quelques sujets de commit.
 |---|----------|-------|--------------------|------------------------------|--------|
 | D-1 | Fissure ou éclat entre deux tuiles voisines à distance ; trou le long d'une coupe | Le bord ouvert d'un maillage découpé était libre à tous les niveaux : deux tuiles amincissaient chacune à leur façon la rangée commune ; le repli d'une couche fusionnée ne verrouillait rien ; le dernier groupe divisait ses triangles par deux sans égard au bord ; au-delà de 4 098 positions de bord, aucun niveau n'était un groupe unique, les groupes calaient et étaient gardés sans sortie | `cut_border` : arêtes ouvertes sur les faces de la boîte verrouillées à tout niveau ; un groupe qui ne peut tenir son bord cale et passe ses enfants ; le DAG se termine quand le bord remplit autant de clusters qu'il en contient ; boîtes par pièce et par cellule ; repli verrouillé de même | Carte, feuille et vitre restent libres ; un ruban garde ses longs côtés libres | `f088fb191d`, `54f7a7638a`, `469a1167e3`, `308a4e4cc6`, `36857fcafa`, `4efaf31e25`, `aaa00b3415`, `52e3970de9`, `bcd19bdc66`, `bdb8148a10` ; test `cut_border.rs` |
 | D-2 | Groupes qui ne se réduisent pas (`stall`) ; triangle grossier qui dessine l'autre côté d'une couture | Soudure de repli indexée sur `TEXCOORD_0` seul : deux copies d'une position ne différant que par `TEXCOORD_1` devenaient un point | Soudure indexée sur **tous** les jeux de texture que portent les pages ; diagnostic d'un groupe calé en le relançant avec une contrainte levée ; recensement par niveau (`seam`, `locked`, `islands`) ; corpus de 41 cas générés | Quatre dispositions calent de nature (tout sommet est un coin de couture) ; l'erreur est comptée, pas masquée | `f74857ed71`, `c6f2a46d8e`, `1e875f5d77`, `eab73be9bf` |
-| D-3 | LOD qui se voit trop tôt ou trop tard, trous sur pièces retirées | Modèle d'erreur v1 : déviation de normale non bornée, pièces retirées sans coût, face entre deux îles de texture facturée trop bas | v2 : déviation de normale bornée par les triangles source du groupe ; pièce retirée facturée à l'étendue de ses coins ; face entre deux îles facturée à sa plus longue arête ; v3 : l'erreur publiée jamais sous la distance de Hausdorff mesurée (mesurée seulement au-delà de la borne quadrique) ; v4 (20 oct.) : simplificateur réécrit pas à pas sur celui d'un moteur de bureau | Chaque changement refuse l'ancien cache ; deux calculs d'écran d'erreur ont coexisté, un seul garde (`74411ece11`) | `9eeb44d39e`, `776bb68345`, `4b8b0802ba`, `7eb88ea5a9`, `b5ff7d5ede`, `fcb6979bef` |
+| D-3 | LOD qui se voit trop tôt ou trop tard, trous sur pièces retirées | Modèle d'erreur v1 : déviation de normale non bornée, pièces retirées sans coût, face entre deux îles de texture facturée trop bas | v2 : déviation de normale bornée par les triangles source du groupe ; pièce retirée facturée à l'étendue de ses coins ; face entre deux îles facturée à sa plus longue arête ; v3 : l'erreur publiée jamais sous la distance de Hausdorff mesurée (mesurée seulement au-delà de la borne quadrique) ; v4 (20 oct.) : simplificateur réécrit pas à pas sur celui d'un moteur de bureau (la référence : donc **repris**, 12.0) | Chaque changement refuse l'ancien cache ; deux calculs d'écran d'erreur ont coexisté, un seul garde (`74411ece11`) | `9eeb44d39e`, `776bb68345`, `4b8b0802ba`, `7eb88ea5a9`, `b5ff7d5ede`, `fcb6979bef` |
 | D-4 | Murs fins, bardeaux, vitres, feuillage qui disparaissent ou s'amincissent avec la distance | Des milliers de parties fermées, chacune sous l'erreur d'un niveau grossier, ne partageant aucune arête : la bisection ne peut que les retirer | Coût d'une petite pièce borné à son aire ; réglages `shapePreservation: area` (bord repoussé de l'aire perdue), `edgeLengthBound`, `holdTextureCoordinates` ; maillages de test `thin_shapes.rs` (chalet de rondins, planches, bardeaux), `window_panes.rs`, famille `foliage.rs` (2 400 parties) | Les réglages sont **opt-in**, non par défaut ; `[à vérifier]` aucune mesure de couverture publiée | `03e989d724`, `d1cbef3186`, `window_panes.rs`, `foliage.rs` |
 | D-5 | Forme écrasée coupée trop grossière (sphère de 32 côtés à l'échelle 0,25 sur un axe : environ 16 côtés, polygone en contour, 2 px d'écart pour 0,5 permis) | L'erreur d'un placement était mise à l'échelle par son plus **petit** axe | Plus **grand** axe, partout (coupe de la caméra, ombres, cartes, arbre de placement) ; coût mesuré nul dans le bruit (22,49 à 22,43 ms) | — | `95441fc648`, `909c4facb3` |
 | D-6 | Niveaux HLOD fusionnés dessinant les mêmes triangles à toute distance | Chaque niveau fusionnait les objets de sa cellule et dessinait le maillage entier : 3 835 736 triangles aux niveaux 1 à 4 d'une ville ; acteur de champ lointain à 2,3 millions à toute distance | `clusterDag` vrai par défaut pour `merge` : chaque niveau, vu deux fois plus loin, dessine une coupe plus grossière | `approximate` et `simplify` gardent l'acteur entier (`clusterDag` faux) | `eff9f825d8`, `d91672c050` |
@@ -795,29 +813,41 @@ Metal ni natif : Trillion3D ne mesure que dans Dawn et Chrome.
 
 ## 10. Web ou natif
 
+> **Filiation (DEC-071, T3D-10).** La colonne « se transpose tel quel » dit ce qui est vrai de
+> Trillion3D, pas ce que Trillion3D Desktop reprend. Chaque ligne dit la classe de son contenu (celles de
+> l'en-tête, détaillées en 12.0) : le simplificateur, la forme de la hiérarchie, l'arbre de culling à
+> 4 enfants, l'occlusion en deux passes, le raster mixte à 32 pixels, la pression du pool, les noms et
+> défauts des réglages de maillage et du HLOD sont de **classe 1** (le source dit qu'ils suivent la
+> référence) : cette architecture et ces valeurs ne se reprennent pas ; les clusters de 128 triangles, les
+> groupes de 8 à 32, les pages de 128 Kio, le LRU du pool et le seuil de 1 pixel sont de **classe 2**
+> (origine à établir : indices permis, à mesurer en natif) ; le bord de coupe, la soudure sur tous les
+> jeux de texture, le `clusterDag` du HLOD fusionné, la bascule HLOD atomique, la résidence fermée par
+> groupe sont de **classe 3** (du mainteneur : des notions). Ce que la section garde, ce sont les limites
+> du web (règles de l'export) et les leçons.
+
 | Technique | Tient aux limites du web | Se transpose tel quel | Ce qu'un moteur natif peut faire de mieux |
 |-----------|--------------------------|-----------------------|-------------------------------------------|
-| DAG de clusters, groupes de 8 à 32, bords verrouillés, erreur monotone | non | oui, intégralement (la crate est du Rust pur) | |
-| Simplificateur quadrique à attributs | non | oui | échelle d'un cœur à tous (déjà rayon) ; SIMD |
-| Bord de coupe, stalls, diagnostic | non | oui | |
-| Clusters de 128 triangles, 256 sommets | indirectement : limites d'attribution de stockage de WebGPU | valeur à rejustifier pour Metal | tailles plus grandes ou meshlets d'une taille de wave Metal `[à vérifier]` |
-| Raster logiciel des petits triangles, deux phases | oui : pas d'atomique 64 bits dans le navigateur (profondeur puis identifiants) | seuil de 32 px | atomiques 64 bits sur la génération M2 : une passe ; **mesh shaders** disponibles (le web n'en a pas) |
-| Coupe du DAG sur GPU, file de descente, listes à capacité | oui : lecture GPU tardive, pas d'indirect imbriqué | règle et seuil | dispatch indirect à partir du GPU, pas de relecture : la demande de pages peut se faire par mémoire partagée unifiée sans retour tardif |
-| Occlusion Hi-Z en deux passes | non | oui | |
-| Pool de pages 512 Mio, cases de 128 Kio, LRU décidé sur GPU | oui : budget fixe, pas de mémoire virtuelle éparse | oui | mémoire unifiée, ressources éparses de Metal `[à vérifier]` |
-| Décompression raw-deflate dans le navigateur, installation par compute | oui : pas d'accès direct au disque | format de page | E/S natives asynchrones et décompression matérielle ; format disque pensé pour la lecture directe |
-| Pages lues par HTTP Range avec condensat | oui | contrôle de condensat | lecture de fichier mappé |
-| HLOD par cellules, acteurs cuits, bascule atomique | non | oui | cuisson d'atlas sur le GPU du poste (déjà fait avec un périphérique sans tête) |
+| DAG de clusters, groupes de 8 à 32, bords verrouillés, erreur monotone | non | vrai de Trillion3D (Rust pur). Forme de la hiérarchie : classe 1, ne se reprend pas. Bornes 8 et 32 : classe 2, indices. Erreur monotone vérifiée et bords verrouillés : propriétés à garantir | à reconcevoir |
+| Simplificateur quadrique à attributs | non | classe 1 : réécrit pas à pas sur celui du moteur de bureau (commits `fcb6979bef`, `9adf26636b`) ; ne se reprend pas | échelle d'un cœur à tous (déjà rayon) ; SIMD ; algorithme à concevoir |
+| Bord de coupe, stalls, diagnostic | non | classe 3, notions du mainteneur (D-1) | |
+| Clusters de 128 triangles, 256 sommets | indirectement : limites d'attribution de stockage de WebGPU | classe 2, indice permis, à mesurer pour Metal (Q-3) | tailles plus grandes ou meshlets d'une taille de wave Metal `[à vérifier]` |
+| Raster logiciel des petits triangles, deux phases | oui : pas d'atomique 64 bits dans le navigateur (profondeur puis identifiants) | seuil de 32 px : classe 1, valeur de la référence selon le commentaire du réglage ; ne se reprend pas | atomiques 64 bits sur la génération M2 : une passe ; **mesh shaders** disponibles (le web n'en a pas) |
+| Coupe du DAG sur GPU, file de descente, listes à capacité | oui : lecture GPU tardive, pas d'indirect imbriqué | règle de coupe sur l'erreur projetée et seuil de 1 pixel : classe 2, indices ; plus grand axe : classe 3 | dispatch indirect à partir du GPU, pas de relecture : la demande de pages peut se faire par mémoire partagée unifiée sans retour tardif |
+| Occlusion Hi-Z en deux passes | non | classe 1 : défaut « de la référence » selon le commentaire des réglages de coupe ; ne se reprend pas | à concevoir et à mesurer |
+| Pool de pages 512 Mio, cases de 128 Kio, LRU décidé sur GPU | oui : budget fixe, pas de mémoire virtuelle éparse | pool, taille de case et LRU : classe 2, indices ; pression du pool (× 0,97, × 1,01, 70 / 85 %) : classe 1 (commit `5e3284d815`) | mémoire unifiée, ressources éparses de Metal `[à vérifier]` |
+| Décompression raw-deflate dans le navigateur, installation par compute | oui : pas d'accès direct au disque | format de page (bandes, références, plans de deltas) : classe 3, mesuré par le mainteneur (§ 5.2) | E/S natives asynchrones et décompression matérielle ; format disque pensé pour la lecture directe |
+| Pages lues par HTTP Range avec condensat | oui | contrôle de condensat : classe 3 | lecture de fichier mappé |
+| HLOD par cellules, acteurs cuits, bascule atomique | non | noms, constructeurs et défauts du HLOD : classe 1 ; bascule atomique avec échauffement, `clusterDag` des HLOD fusionnés, cuisson d'atlas sur GPU : classe 3 | cuisson d'atlas sur le GPU du poste (déjà fait avec un périphérique sans tête) |
 | Compilateur dans le navigateur (Wasm, 3 584 Mio) | oui | sans objet | aucun plafond de 4 Gio |
-| Déterminisme octet pour octet sur cinq plateformes | non | oui | |
-| Pas de fondu entre niveaux, TAA qui lisse | non | oui | fondu ou dither possible `[à vérifier]` |
+| Déterminisme octet pour octet sur cinq plateformes | non | classe 3 | |
+| Pas de fondu entre niveaux, TAA qui lisse | non | classe 3 (constat) | fondu ou dither possible `[à vérifier]` |
 | Fils : une seule file de messages, workers | oui | | tâches parallèles natives, aucun aller-retour de messages |
 
 Mesures de natif : aucune `[à vérifier]`.
 
 ---
 
-## 11. Code Rust réutilisable
+## 11. Code Rust : ce qui peut servir, ce qui se reconçoit
 
 | Crate | Rôle | Taille | API publique | Dépendances | Licence |
 |-------|------|--------|--------------|-------------|---------|
@@ -826,71 +856,186 @@ Mesures de natif : aucune `[à vérifier]`.
 | `trillion3d-math` (`packages/math/rust`) | vecteurs, boîtes, boules, tas indexé, union-find, aléa déterministe | ~5 400 lignes | primitives pures (sans état, sans horloge) | aucune hors `libm` | idem |
 | `trillion3d-compiler` (`packages/asset-compiler-rust`) | CLI, importeurs, cache adressé par contenu, pages, HLOD, textures, physique | ~186 650 lignes dont ~59 300 pour le HLOD | exécutable à trois flux (événements JSON sur stderr, pointeur sur stdout, annulation sur stdin) ; lib `trillion3d_compiler` | `serde_json`, `sha2`, `rayon`, `meshopt` 0.6 (décodage), `ufbx` 0.11.3, `image`, `zip`, `flate2`, `tar`, `yaml-rust2`, `texture2ddecoder`, `block_compression` =0.10.0 (BC7, BC6H), `exr`, `half`, `basisu`, `ruzstd`, `openusd`, `draco-core` 2.1.0, `mimalloc` | idem ; notices MIT, Apache-2.0, BSD-3 ; **aucune dépendance GPL ou LGPL repérée** `[à vérifier : arbre complet de Cargo non parcouru]` |
 
-Ce qui pourrait être repris **directement** :
+Ce qui pourrait servir (DEC-071 : rien de ce que Trillion3D tient d'Unreal n'entre dans Trillion3D
+Desktop, ni par ses noms, ni par ses valeurs, ni par son architecture, ni par son code ; « on ne copie
+pas : on s'inspire et on fait mieux ». Une origine à établir (classe 2) n'est pas une origine Unreal : elle
+donne un indice permis, jamais une obligation) :
 
-- `trillion3d-geometry`, `trillion3d-page-codec` et `trillion3d-math`, à renommer `t3dd_` : API sur
-  tranches et sans générique entre crates, sans `Rc` ni `Arc`, sans E/S, sans horloge, conformes à la
-  règle de Trillion3D Desktop « pas de générique dans une API publique entre crates ». Le trait `Fork` du
-  partitionneur et le module `par.rs` isolent le parallélisme.
+- **Forme de l'API.** Les trois crates de calcul (`trillion3d-geometry`, `trillion3d-page-codec`,
+  `trillion3d-math`) travaillent sur des tableaux et des tranches, sans générique dans leur API publique
+  entre crates, **sans `Rc` ni `Arc`**, **sans entrée-sortie** (la crate de géométrie ne convertit qu'une
+  erreur d'E/S ; la crate de maths ne lit des fichiers que dans ses aides de test de valeurs de référence),
+  **sans horloge**. Le parallélisme est isolé : le partitionneur du codec reçoit un **trait de
+  parallélisme** (`Fork`, avec une version en série), et la crate de géométrie range ses boucles
+  parallèles dans un module (`par.rs`) qui devient série dans le noyau Wasm du navigateur. Ces faits valent
+  aussi pour la bibliothèque de maths (11.1) ; aucun source ne les rattache à Unreal (classe 2 : une forme
+  qui peut servir de point de départ) et ils sont conformes à la règle de
+  Trillion3D Desktop « pas de générique dans une API publique entre crates ». C'est une **leçon de forme**,
+  pas une raison d'importer le contenu.
+- `trillion3d-geometry` **ne s'importe pas telle quelle.** Son simplificateur est réécrit pas à pas sur
+  celui du moteur de référence (D-3, 12.0) et la forme de son graphe de clusters en est tirée (DEC-071) :
+  classe 1, l'un et l'autre se **reconçoivent**, de même que l'algorithme de partition en clusters, l'arbre
+  de culling et le HLOD qui les entourent. Les tailles de cluster, de groupe et de page, de classe 2, sont
+  des indices à mesurer. `trillion3d-page-codec` porte la même réserve pour son partitionneur et son arbre
+  de culling ; son format disque (bandes, références, plans d'octets) est de classe 3 et est à peser
+  séparément (Q-9). Ni l'une ni l'autre ne se reprend « directement ».
+- Ce qui reste utile de ces crates, ce sont des **notions** : le journal des difficultés (section 8), les
+  tests, et ce que le mainteneur a mesuré et corrigé lui-même (liste en 12.0).
 - Les tests : corpus de 41 cas générés, tests de bord de coupe, tests de stalls, panneaux de vitre, famille
-  de feuillage, tests de monotonie. Ils portent la connaissance des cas dégénérés.
-- Le codec de pages tel quel, **si** le format disque de Trillion3D Desktop se décide pour la lecture directe (Q-9).
+  de feuillage, tests de monotonie. Ils portent la connaissance des cas dégénérés ; comme cas, ils
+  servent (EX-36), à condition de ne rien en reprendre qui suppose la forme du graphe de la référence.
+- `trillion3d-math` : candidate, voir 11.1 (DEC-072).
 
 Ce qui ne se reprend pas tel quel : le HLOD (couplé aux tables du monde de Trillion3D et à un GPU sans tête
-pour la cuisson d'atlas), les importeurs, le code TypeScript/WGSL de la coupe (à réécrire en MSL).
+pour la cuisson d'atlas ; et dont les noms et défauts sont de classe 1), les importeurs, le code
+TypeScript/WGSL de la coupe (à réécrire en MSL).
 
-Contraintes de nommage de Trillion3D Desktop : le dépôt interdit tout nom d'Unreal ; les noms de Trillion3D sont
-autorisés. Le code Trillion3D est commenté en anglais, comme Trillion3D Desktop l'exige.
+Contraintes de nommage de Trillion3D Desktop : le dépôt interdit tout nom d'Unreal, et le moteur a ses
+noms (DEC-060) : les noms de Trillion3D que cette étude cite servent à la correspondance à l'export, ils
+n'entrent pas dans le code natif, et ceux que Trillion3D tient d'Unreal n'entrent jamais (T3D-10). Le code
+de Trillion3D est commenté en anglais, comme Trillion3D Desktop l'exige.
+
+
+### 11.1 La bibliothèque de maths (DEC-072)
+
+Relevé dans `packages/math/rust` (lu le 2026-11-16) :
+
+- Crate `trillion3d-math`, environ 5 400 lignes, tests compris. Aucun `unsafe`.
+- Calcul scalaire, surtout en `f64`, avec des formes en `f32` (vecteurs de largeur quelconque,
+  produit de matrices). La seule voie SIMD est celle du WebAssembly (`simd128`) pour le produit de
+  matrices 4×4, deux lignes par registre ; aucune voie NEON, aucune voie AVX.
+- Écrite pour donner **les mêmes bits** que ses jumeaux TypeScript et WGSL, sur tout hôte : les
+  fonctions transcendantes viennent de fdlibm, par la crate `libm` (MIT), jamais de la bibliothèque C de
+  la plateforme ; des fonctions reproduisent `Math.min`, `Math.max` et `Math.hypot` de JavaScript au bit.
+- Contenu : vecteurs de 2, 3 et n composantes, scalaires, matrices (produit, transformations,
+  décomposition, rotations et ordres d'Euler), quaternions et interpolation sphérique, boîtes alignées
+  et boîtes déplacées, rayons contre boîte, triangles, sphères englobantes, suites pseudo-aléatoires et
+  hachages, courbe de transfert sRGB, tas binaire indexé, union-find.
+- API : des fonctions pures sur des tranches et des valeurs, sans `Rc` ni `Arc`, sans entrée-sortie ni
+  horloge (les lectures de fichiers sont dans ses aides de test de valeurs de référence), comme les deux
+  crates de 11 ; aucune dépendance hors `libm`.
+- Aucun banc de vitesse dans la crate.
+- Licence déclarée dans son manifeste : PolyForm Noncommercial 1.0.0. C'est le code du mainteneur
+  (DEC-038), qui peut la relicencier.
+
+Ce que cela implique, sans concevoir : elle est faite pour **l'identité des résultats** entre le moteur
+web et la préparation des assets, pas pour le débit des boucles chaudes en natif ; rien n'établit
+qu'elle batte `glam` sur la machine de référence. DEC-072 la déclare candidate : le design `core.md` la
+mesure face à `glam` et la retient là où elle gagne, ou là où il faut les mêmes résultats au bit près
+que le moteur web (préparation des assets, export web).
 
 ---
 
-## 12. Ce que Trillion3D Desktop doit reprendre
+## 12. Propositions et questions pour Trillion3D Desktop
 
 Designs concernés : `renderer.md` (P3), `assets.md` (P4), `monde.md` (P6), `geometrie-virtualisee.md` (P10).
-Pas d'architecture ici : seulement des exigences et des questions.
+Pas d'architecture ici : des propositions et des questions. Trillion3D est une cible d'export
+(DEC-060) : ses noms et ses constantes n'engagent pas Trillion3D Desktop, dont les noms l'emportent ; la
+correspondance se fait à l'export. Les valeurs de Trillion3D sont des indices, à mesurer en natif (T3D-9).
 
-### 12.1 Exigences
+### 12.0 Ce qui vient d'Unreal : ne se reprend pas (T3D-10)
 
-| N° | Trillion3D Desktop doit… | Design |
-|----|--------------|--------|
-| EX-1 | construire un DAG de clusters monotone : à chaque cluster `lod_error` et `parent_error`, `parent_error` ≥ `lod_error`, coupe plate `parent_error > t >= lod_error` ; refuser un DAG non monotone (`DAG_ERROR_NOT_MONOTONE`) | geometrie-virtualisee |
-| EX-2 | partitionner le niveau 0 par le graphe des triangles (arête partagée 260, lien de localité 1, 5 voisins), clusters de 128 triangles au plus (124 à 128) | geometrie-virtualisee |
-| EX-3 | regrouper 8 à 32 clusters (arête 16, sœurs 12, paire 4, localité 1), un seul groupe sous 32 clusters | geometrie-virtualisee |
-| EX-4 | simplifier chaque groupe par effondrement quadrique à attributs, bords verrouillés, volume gardé, cadre normalisé (triangle moyen 1/4 à 1/2 d'unité), poids d'attributs normale 1, tangente 1/16 (signe 1/2), couleur 1/16, UV `1/(128·taille)` min 1/1024, os 0 | geometrie-virtualisee |
-| EX-5 | cibler la moitié des triangles par niveau, taille de cluster 126 puis −2 jusqu'à 64 exclu, puis **caler** le groupe sans le garder | geometrie-virtualisee |
-| EX-6 | verrouiller le **bord de coupe** (arêtes ouvertes sur les faces de la boîte, 1e-6 du plus grand côté, profondeur ≥ 1/8, pièces et boîte de cellule) à tous les niveaux, et terminer le DAG quand ce bord remplit les clusters du niveau | geometrie-virtualisee, monde |
-| EX-7 | ne jamais souder les copies de sommets d'une couture de texture ou d'une arête dure, et clef de soudure sur **tous** les jeux de texture portés | geometrie-virtualisee |
-| EX-8 | compter et nommer chaque groupe calé (niveau, triangles, sommets de couture, sommets verrouillés, îles) dans le rapport de cuisson | geometrie-virtualisee, assets |
-| EX-9 | refuser un cache dont le modèle d'erreur est ancien (`DAG_ERROR_MODEL`) et versionner chaque famille de fichier, un lecteur refusant toute version inconnue avant tout champ | assets |
-| EX-10 | projeter l'erreur par le **plus grand axe** de l'échelle du placement, jamais le plus petit | renderer, geometrie-virtualisee |
-| EX-11 | choisir le seuil par défaut à **1 pixel** (préréglage « source » 0, « équilibré » 4) et le laisser indépendant des niveaux de qualité d'image ; seul le facteur de distance de dessin suit les niveaux (0,4 ; 0,6 ; 0,8 ; 1) | renderer |
-| EX-12 | appliquer la règle de coupe `résident && parent > t && (propre <= t || !résident(groupe fin))` sur une résidence **fermée par groupe**, de sorte qu'une page absente garde le parent et qu'aucun trou n'apparaisse | geometrie-virtualisee |
-| EX-13 | comparer les erreurs en demi-flottants (arrondi au plus proche pour l'erreur d'un cluster ou d'un groupe, par excès pour l'erreur minimale d'un nœud) si les tables GPU le font | geometrie-virtualisee |
-| EX-14 | fournir un arbre de culling par niveau, 4 enfants par nœud, feuilles = parties de groupes d'une page, nœud portant boîte, boule de LOD, erreur de remplacement maximale, erreur propre minimale | geometrie-virtualisee |
-| EX-15 | culler en frustum, en occlusion Hi-Z **en deux passes** (image précédente puis reteste après reconstruction), par distance de dessin, par feuille trop grossière | renderer, geometrie-virtualisee |
-| EX-16 | décider la coupe, l'occlusion, la demande de pages et l'ordre d'éviction **sur GPU**, l'hôte ne tenant aucune horloge d'usage | renderer, geometrie-virtualisee |
-| EX-17 | partager l'état de résidence entre tous les placements d'un même modèle | renderer |
-| EX-18 | choisir le raster par cluster : matériel si le bord le plus long dépasse 32 pixels (64 au plus) ou si la boîte coupe le plan proche ou lointain, logiciel sinon | renderer, geometrie-virtualisee |
-| EX-19 | ne jamais dégrader en silence : listes de la coupe croissantes avec avertissement de débordement et haut-fond (2 Mi nœuds, 16 Mi candidats, 4 Mi visibles de départ), la vue coarsifiant son seuil avec hystérésis | geometrie-virtualisee |
-| EX-20 | coarsifier sous pression du pool (échelle ×0,97 au-dessus de 85 % deux mises à jour, ×1,01 sous 70 % trente mises à jour, plancher 0,3) plutôt que refuser | geometrie-virtualisee, assets |
-| EX-21 | découper en pages de streaming de 128 Kio (256 clusters au plus) et pages racines de 32 Kio (64 clusters), épingler la couverture racine, fermer les dépendances de pages, fixer l'ordre par Morton | assets, geometrie-virtualisee |
-| EX-22 | demander des pages par **feuille** (première page, nombre, priorité), fermer les dépendances (+1 de priorité par saut), mettre à jour les demandes en différences | assets, geometrie-virtualisee |
-| EX-23 | limiter les départs en attente (128) et les installations par image (128), regrouper les installations d'une tâche en une écriture et une passe | assets, renderer |
-| EX-24 | ne jamais évincer une page demandée, ni dont dépend une page démarrée ou résidente, ni pendant qu'une coupe tenue la dessine | assets |
-| EX-25 | rendre la quantification configurable par primitive (position `2^-n` cm, normale 8 bits, tangente 7 bits) avec refus nommé d'un cluster trop large | assets |
-| EX-26 | cuire de façon déterministe : mêmes octets sur toute plateforme, graines fixes, ordre par identité, pas de fusion multiply-add, libm pour les fonctions transcendantes | assets |
-| EX-27 | adresser le cache par contenu (clé = déclaré sans volatil + empreinte des ressources consommées), prouver un dossier existant en entier avant de le garder, inclure le compilateur dans la clé | assets |
-| EX-28 | cuire par vagues dans un budget de RAM, avec admission par estimation d'octets et pièce mesurée, sans limite RSS prétendue | assets |
-| EX-29 | cuire le HLOD **par cellule**, chaque acteur construit depuis les **objets d'origine** de sa cellule, avec clé de cellule incrémentale (format, réglages communs, options de couche, contenu des cellules en dessous) | assets, monde |
-| EX-30 | proposer les constructeurs `instanced`, `merge`, `approximate`, `voxel`, `simplify`, avec `clusterDag` vrai par défaut pour `merge` | monde, geometrie-virtualisee |
-| EX-31 | doubler cellule et portée par niveau HLOD à partir de la grille principale (128 m, 256 m par défaut ; HLOD 0 à 3 : 256, 512, 1024, 2048 m chargés à 512, 1024, 2048, 4096 m) | monde |
-| EX-32 | basculer un acteur HLOD de manière atomique en une image pour les deux côtés, avec échauffement (5 images) de la géométrie et des textures, sans paire coplanaire | monde, renderer |
-| EX-33 | ne présenter aucune image tant que chaque cellule voulue visible n'a pas ses racines résidentes, sauf saut de caméra supérieur à 100 m | monde |
-| EX-34 | ordonner le chargement de cellules par priorité de source, niveau, priorité de grille, puis rapport de distance (au plus 4 cellules à la fois) | monde |
-| EX-35 | publier pour chaque réglage de géométrie nom, plage, défaut et effet, et exposer un tableau de commandes (`pixelError`, caps de coupe, budgets de pool) | renderer, assets |
-| EX-36 | porter la suite de tests de cas dégénérés (corpus généré, tuiles à bord de coupe, vitres, feuillage, sommets soupe, grille à un point, stalls) | geometrie-virtualisee |
-| EX-37 | laisser `shapePreservation` (`area`), `edgeLengthBound` et `holdTextureCoordinates` à l'artiste par maillage | geometrie-virtualisee, assets |
-| EX-38 | rogner les niveaux les plus fins par `keptTriangles` et `trimmedError` sans toucher à la grille de quantification déjà fixée | geometrie-virtualisee, assets |
+Trillion3D dit lui-même, dans ses commentaires et ses messages de commit, qu'il suit « la référence » (le
+moteur de bureau Unreal, dont Nanite est la fonctionnalité de géométrie virtualisée) sur certains points ;
+l'étude le signale ici élément par élément, avec la classe de chacun (celles de l'en-tête : **1** établi
+repris d'Unreal ; **2** origine à établir, indice permis ; **3** du mainteneur). Rien de la classe 1 ne se
+reprend, ni le nom, ni la valeur par défaut, ni l'architecture : le design en tire ce qui est du
+**principe**, et le justifie par une mesure native. Trillion3D est d'ailleurs en train de renommer ce
+vocabulaire (DEC-037).
+
+| Élément | Ce que dit le source de Trillion3D | Classe |
+|---------|------------------------------------|--------|
+| Simplificateur (effondrement quadrique à attributs, file d'erreur, quadriques d'arête, placement du point fusionné, poids d'attributs) | le journal (D-3, 20 octobre) dit « réécrit pas à pas sur celui d'un moteur de bureau » ; commits `fcb6979bef` et `9adf26636b` : « l'ordre et les coûts d'effondrement de la référence » | **1** : repris. Le modèle d'erreur v1, v2 et v3 qui le précède est, lui, **3** |
+| Partition en clusters par le graphe des triangles (bisection) ; HLOD cuit | commit `fcb6979bef` : « le simplificateur, la partition en clusters et la cuisson du HLOD suivent la référence pas à pas » | **1** : l'algorithme. Les poids de liens (260, 1, 5 voisins) en font partie `[à vérifier : le message ne les nomme pas]` |
+| Forme de la hiérarchie : graphe de groupes simplifiés à bords verrouillés, racines sans arête externe | commentaires de la construction des assemblages : « comme la référence les construit » ; DEC-071 le range ainsi | **1** : la forme ne se reprend pas ; les propriétés (couverture exacte, monotonie vérifiée à la cuisson) restent à garantir |
+| Arbre de culling à 4 enfants, nœuds sur les parties de groupes | commentaire : « l'arbre sur les parties de groupes, tel que la référence le construit » | **1** : repris, arité de 4 comprise |
+| Clusters de 128 triangles au plus (124 à 128) ; 256 sommets | le commentaire de la constante dit seulement qu'elle « correspond au budget de page du chemin exact » ; aucun commentaire ne la rattache à Unreal | **2** : indice permis, à mesurer pour Metal (Q-3) |
+| Groupes de 8 à 32 clusters | aucun commentaire | **2** : indice permis, à mesurer |
+| Pages de streaming de 128 Kio de 256 clusters au plus ; pages racines de 32 Kio de 64 clusters au plus ; couverture racine épinglée ; dépendances fermées | aucun commentaire ne les rattache à Unreal ; la page d'une case de pool est justifiée par le compilateur lui-même (« une case du pool ») | **2** : indices permis, à mesurer en natif (Q-10) |
+| Seuil d'erreur de 1 pixel par défaut ; coupe sur l'erreur projetée d'une sphère de LOD | le seuil est justifié par le mainteneur dans son commentaire (« un niveau grossier s'écarte d'un pixel au plus ») ; les réglages de coupe voisins ont, eux, le défaut de la référence | **2** : indice permis. La correction par le plus grand axe (D-5) est **3** |
+| Occlusion Hi-Z en deux passes ; réglages de coupe par champ (frustum, distance, feuille trop grossière) | le commentaire des réglages de coupe : chacun a « le défaut de la référence : deux passes, tous les rejets actifs » | **1** : repris |
+| Raster mixte matériel / logiciel, seuil d'un bord de 32 pixels | le commentaire du réglage : « 32 pixels : celui de la référence » ; la documentation du raster dresse la liste de ses différences avec la référence | **1** : repris, seuil de 32 compris |
+| Visibility buffer, classement des clusters, shading par classe de matériau | aucun commentaire | **2** : indice permis (technique publiée) |
+| Pool de pages à ordre d'éviction par dernier usage (LRU), demandes de pages par feuille, priorités, installations limitées par image | aucun commentaire | **2** : indices permis, à mesurer |
+| **Pression du pool** : lecture des demandes en pourcentage des emplacements que le budget paie ; × 0,97 après 2 mises à jour au-dessus de 85 % ; × 1,01 après 30 sous 70 % ; plancher 0,3 | message du commit `5e3284d815` (6 novembre) : « la qualité sous pression du pool est celle de la référence » ; les valeurs y sont écrites. **L'étude des niveaux de rendu (10.0) fait foi** | **1** : mécanisme et valeurs ; ce n'est pas un indice |
+| Noms de réglages de maillage (précision de position, de normale, de tangente, part de triangles gardés, erreur de rognage, préservation de forme, borne de longueur d'arête, rayons de voxel, assemblages, cartes de déplacement, nombre de cartes de maillage) et leurs défauts | commentaires des constantes partagées : les réglages de construction d'un maillage « et leurs défauts, ceux de la référence » ; pour la préservation de la forme, « leurs défauts, ceux de la référence » | **1** : noms et défauts |
+| Noms et valeurs du HLOD : couches, constructeurs `instanced`, `merge`, `approximate`, `voxel`, `simplify`, partition `hashSet` / `spatialHash`, grille par défaut 128 m chargée à 256 m, chargement spatial, distance de dessin, grilles d'exécution | commit `fcb6979bef` (cuisson du HLOD) ; documentation : « les réglages par défaut de la référence » pour les couches fusionnées, « les grilles par défaut de la référence » pour la partition | **1** : repris. Le doublement de la cellule par niveau de la forme simple (`2 << i`) : **2** |
+| Échelles de distance de dessin 0,4 ; 0,6 ; 0,8 ; 1 ; 10 | un commentaire parle des « groupes de réglage de la référence » et de « la dernière ligne de la référence, 10 » | **1** : repris. **Les noms de niveaux `smooth`, `balanced`, `fine`, `max`, `cinematic` : classe 2** (étude des niveaux de rendu, 10.0, qui fait foi) |
+
+La pression du pool n'est donc pas rangée parmi ce que le mainteneur a réglé seul : le message du commit
+`5e3284d815` la dit de la référence, avec la lecture des emplacements et l'hystérésis. Rien de cette ligne
+ne se reprend, et elle n'est pas un indice.
+
+**Ce que le mainteneur a mesuré, corrigé ou réglé lui-même** (classe 3, qui garde donc sa valeur
+d'enseignement, à confirmer en natif) : le bord de coupe verrouillé (D-1), la soudure sur tous les
+jeux de texture (D-2), les modèles d'erreur v2 et v3 et la distance de Hausdorff (D-3 : le v4 est le
+simplificateur réécrit sur celui de la référence, classe 1), les opt-in
+de préservation de forme (D-4), le plus grand axe pour l'échelle d'erreur (D-5), le `clusterDag` des
+HLOD fusionnés (D-6), les triangles sans aire (D-7), les budgets de RAM (D-8), le lot d'installation
+(D-10), la résidence fermée par groupe (D-11), les listes croissantes à hystérésis (D-13), la bascule
+HLOD atomique avec échauffement (D-19), le cache adressé par contenu, le déterminisme sur cinq
+plateformes, le codec de pages
+(bandes, références, plans d'octets) et ses douze versions, et la cuisson d'atlas HLOD sur GPU. Les
+valeurs numériques de ces mécanismes sont mesurées dans Dawn et Chrome seulement (section 9).
+
+### 12.1 Propositions
+
+> **Avertissement (DEC-071, T3D-10).** Les EX-1 à 8, 12, 14, 21 et leurs voisines décrivent
+> l'architecture de Trillion3D : clusters de 128 triangles, groupes de 8 à 32, arbre de culling à
+> 4 enfants, pages de 128 Kio, hiérarchie à bords verrouillés. Chaque élément porte sa classe en 12.0 :
+> la forme de la hiérarchie, la partition en clusters, le simplificateur, l'arbre de culling à 4 enfants,
+> l'occlusion en deux passes, le seuil de 32 pixels, la pression du pool, les noms et défauts de maillage
+> et de HLOD sont de **classe 1** (établis repris d'Unreal) : ils ne se reprennent pas, et ne sont pas des
+> indices. Les tailles de cluster, de groupe et de page, le seuil de 1 pixel et le LRU sont de
+> **classe 2** (origine à établir) : des indices permis, à mesurer en natif (T3D-9), sans être tenus pour
+> venus d'Unreal. Dans ces exigences, ce qui est une leçon se garde dans tous les cas : un cas de test,
+> une difficulté du journal, une propriété à garantir (couverture exacte de la surface, absence de trou,
+> erreur monotone vérifiée à la cuisson).
+
+Chaque `EX-#` est une proposition de l'agent lecteur, que le design pèse. Les constantes de
+Trillion3D sont des constats et des indices (T3D-9), jamais des obligations. Un nom de Trillion3D
+cité ici ne vaut que pour la correspondance à l'export.
+
+| N° | Proposition ou à-peser | Design |
+|----|------------------------|--------|
+| EX-1 | Proposition : garantir qu'une coupe à seuil couvre la surface exactement une fois, sans trou ni recouvrement, et que l'erreur est monotone d'un niveau à son remplaçant, vérifiée à la cuisson avec refus d'un modèle qui ne l'est pas (Trillion3D la vérifie ainsi : D-3). C'est la propriété à garantir, une leçon ; la forme de la hiérarchie qui la porte est de classe 1 (12.0) : le design choisit la sienne, et ses noms | geometrie-virtualisee |
+| EX-2 | Dans Trillion3D : partition du niveau 0 par le graphe des triangles (arête partagée 260, lien de localité 1, 5 voisins), clusters de 128 triangles au plus (124 à 128) ; l'algorithme de partition est de classe 1 (commit `fcb6979bef`), la taille de 128 est de classe 2 (12.0) : indice permis, à mesurer en natif (T3D-9) ; la taille est aussi la question Q-3. Proposition : partitionner le niveau 0 par le graphe d'adjacence des triangles, taille et poids des liens réglables | geometrie-virtualisee |
+| EX-3 | Dans Trillion3D : regroupement de 8 à 32 clusters (arête 16, sœurs 12, paire 4, localité 1), un seul groupe sous 32 clusters. Bornes de classe 2 : indices permis, à mesurer en natif (T3D-9) ; la forme du regroupement fait partie de la hiérarchie (classe 1, 12.0). À peser : regrouper des clusters voisins pour les simplifier ensemble, bornes et poids réglables | geometrie-virtualisee |
+| EX-4 | Dans Trillion3D : effondrement quadrique à attributs, bords verrouillés, volume gardé, cadre normalisé (triangle moyen 1/4 à 1/2 d'unité), poids normale 1, tangente 1/16 (signe 1/2), couleur 1/16, UV `1/(128·taille)` min 1/1024, os 0 ; le simplificateur est de classe 1, repris de la référence (D-3, 12.0), poids compris : ils ne se reprennent pas et ne sont pas des indices. Proposition : simplifier chaque groupe en gardant ses bords, avec des attributs pesés dans l'erreur ; le design choisit l'algorithme et ses poids par la mesure | geometrie-virtualisee |
+| EX-5 | Dans Trillion3D : cible de la moitié des triangles par niveau, taille de cluster 126 puis −2 jusqu'à 64 exclu, puis calage du groupe, qui n'est pas gardé. Constat d'implémentation de Trillion3D, non une exigence. Proposition : prévoir qu'un groupe peut ne pas se réduire, le détecter, le compter et passer ses enfants au niveau suivant sans les perdre | geometrie-virtualisee |
+| EX-6 | Proposition : verrouiller à tous les niveaux le bord de coupe d'un maillage découpé dans une surface plus grande (arêtes ouvertes posées sur les faces de la boîte, pièces et boîte de cellule), et terminer le graphe quand ce bord remplit les clusters du niveau. Seuils de Trillion3D (1e-6 du plus grand côté, profondeur 1/8) : indices | geometrie-virtualisee, monde |
+| EX-7 | Proposition : ne pas souder les copies de sommets d'une couture de texture ou d'une arête dure, et tenir la clef de soudure sur tous les jeux de texture portés (D-2) | geometrie-virtualisee |
+| EX-8 | Proposition : compter et nommer chaque groupe calé (niveau, triangles, sommets de couture, sommets verrouillés, îles) dans le rapport de cuisson | geometrie-virtualisee, assets |
+| EX-9 | Proposition : versionner le modèle d'erreur et chaque famille de fichier, refuser un cache d'un modèle ancien et un fichier de version inconnue avant de lire un champ | assets |
+| EX-10 | Proposition : projeter l'erreur par le plus grand axe de l'échelle du placement, jamais le plus petit (D-5, correction du mainteneur) | renderer, geometrie-virtualisee |
+| EX-11 | Dans Trillion3D : seuil d'erreur de 1 pixel par défaut (préréglages 0 et 4), indépendant des niveaux de qualité, dont seul le facteur de distance de dessin dépend (0,4 ; 0,6 ; 0,8 ; 1 ; 10 pour `cinematic`). Les échelles de distance sont de classe 1 (12.0) : elles ne se reprennent pas ; les noms de niveaux sont de classe 2 (étude des niveaux de rendu, 10.0) ; le seuil de 1 pixel est de classe 2 : un indice permis. Proposition : un seuil en pixels réglable, défaut à mesurer en natif ; la relation entre niveaux de rendu et distance de dessin est à concevoir (voir l'étude des niveaux de rendu) | renderer |
+| EX-12 | Proposition : une règle de coupe sur une résidence fermée par groupe (un groupe n'est résident que si tous ses clusters le sont) : une page absente garde le parent, aucun trou n'apparaît. La formule exacte de Trillion3D (résident, erreur de remplacement, erreur propre) en est une écriture | geometrie-virtualisee |
+| EX-13 | À peser : comparer les erreurs en demi-flottants (arrondi au plus proche pour un cluster ou un groupe, par excès pour l'erreur minimale d'un nœud) ne vaut que si les tables GPU sont compactées ainsi ; le natif n'y est pas tenu | geometrie-virtualisee |
+| EX-14 | Dans Trillion3D : un arbre de culling par niveau, 4 enfants par nœud, feuilles = parties de groupes d'une page, nœud portant boîte, boule de LOD, erreur de remplacement maximale, erreur propre minimale. L'arité de 4 et la construction de l'arbre sont de classe 1 (12.0) : elles ne se reprennent pas ; le contenu des nœuds (boîte, boule de LOD, erreurs) est de classe 2 : indice permis. Proposition : une hiérarchie de culling dont les nœuds portent assez pour décider d'y descendre | geometrie-virtualisee |
+| EX-15 | Proposition : culler en frustum, en occlusion Hi-Z (image précédente, puis reteste après reconstruction de la pyramide), par distance de dessin et par feuille trop grossière ; le nombre de passes est à mesurer | renderer, geometrie-virtualisee |
+| EX-16 | Dans Trillion3D : coupe, occlusion, demande de pages et ordre d'éviction sont décidés sur GPU, l'hôte ne tenant aucune horloge d'usage, parce que le navigateur relit tard le GPU et n'a pas d'indirect imbriqué (section 10). À l'export web : cette décision tout-GPU est la règle. Pour le natif : à peser, la mémoire unifiée et le dispatch indirect permettent peut-être de choisir le lieu de chaque décision (Q-11) | renderer, geometrie-virtualisee |
+| EX-17 | Proposition : partager l'état de résidence entre tous les placements d'un même modèle | renderer |
+| EX-18 | Dans Trillion3D : raster matériel si le bord le plus long dépasse 32 pixels (64 au plus) ou si la boîte coupe le plan proche ou lointain, logiciel sinon ; seuil de 32 pixels de classe 1, établi repris de la référence par le commentaire du réglage (12.0) : ne se reprend pas, n'est pas un indice ; la taille projetée comme critère se mesure en natif (Q-4). Proposition : choisir le raster par cluster selon sa taille projetée, seuil réglable. À l'export web : raster logiciel en deux phases, faute d'atomique 64 bits | renderer, geometrie-virtualisee |
+| EX-19 | Proposition : ne jamais dégrader en silence : toute liste de la coupe grandit ou, à défaut, avertit avec son haut-fond, et la vue coarsifie son seuil avec hystérésis. Dans Trillion3D : capacités de départ de 2 Mi nœuds, 16 Mi candidats, 4 Mi visibles : ce sont des limites du web, à l'export web seulement ; en natif les capacités se déduisent de la mémoire et se règlent | geometrie-virtualisee |
+| EX-20 | Proposition : coarsifier sous pression du pool plutôt que refuser. Dans Trillion3D : échelle ×0,97 au-dessus de 85 % deux mises à jour de suite, ×1,01 sous 70 % trente mises à jour de suite, plancher 0,3 ; la lecture des emplacements et l'hystérésis sont de classe 1, établis repris de la référence (commit `5e3284d815`, 12.0 ; étude des niveaux de rendu, 10.0) : ne se reprennent pas, ne sont pas des indices ; le design choisit ses seuils et ses pas par la mesure en natif | geometrie-virtualisee, assets |
+| EX-21 | Dans Trillion3D : pages de streaming de 128 Kio (256 clusters au plus) et pages racines de 32 Kio (64 clusters), couverture racine épinglée, dépendances fermées, ordre de Morton ; tailles de pages de classe 2 (origine à établir, 12.0) : indices permis, à mesurer en natif (Q-10). Proposition : un découpage en unités de streaming, une couverture grossière toujours résidente et des dépendances fermées ; tailles réglables | assets, geometrie-virtualisee |
+| EX-22 | Proposition : demander les pages par feuille de la hiérarchie (première page, nombre, priorité), fermer les dépendances (priorité +1 par saut), mettre à jour les demandes en différences | assets, geometrie-virtualisee |
+| EX-23 | Dans Trillion3D : au plus 128 départs en attente et 128 installations par image, installations d'une tâche regroupées en une écriture et une passe. Les plafonds par image sont des limites du web : à l'export web seulement. Proposition pour le natif : regrouper les installations ; les plafonds éventuels sont des réglages à mesurer | assets, renderer |
+| EX-24 | Proposition : ne jamais évincer une page demandée, ni dont dépend une page démarrée ou résidente, ni pendant qu'une coupe tenue la dessine | assets |
+| EX-25 | Proposition : quantification réglable par primitive (position en cellules de `2^-n` cm, normale, tangente), avec refus nommé d'un cluster trop large. Défauts de Trillion3D (normale 8 bits, tangente 7 bits) : classe 2, indices permis ; noms de réglages de maillage : classe 1, repris de la référence selon les commentaires des constantes partagées (12.0), nos noms | assets |
+| EX-26 | Proposition : une cuisson déterministe (mêmes octets sur toute plateforme, graines fixes, ordre par identité, pas de fusion multiply-add, libm pour les fonctions transcendantes) ; Trillion3D la tient en test de CI sur cinq plateformes | assets |
+| EX-27 | Proposition : adresser le cache par contenu (clé = déclaré sans volatil + empreinte des ressources consommées), prouver un dossier existant en entier avant de le garder, inclure le compilateur dans la clé | assets |
+| EX-28 | Proposition : cuire par vagues dans un budget de RAM, avec admission par estimation d'octets et pièce mesurée, sans prétendre à une limite RSS. Le plafond de 3 584 Mio est une limite du Wasm : il ne vaut qu'à l'export web | assets |
+| EX-29 | Proposition : cuire le HLOD par cellule, chaque acteur construit depuis les objets d'origine de sa cellule, avec une clé de cellule incrémentale (format, réglages communs, options de couche, contenu des cellules en dessous) | assets, monde |
+| EX-30 | Dans Trillion3D : cinq constructeurs de HLOD (`instanced`, `merge`, `approximate`, `voxel`, `simplify`), `clusterDag` vrai par défaut pour `merge` ; noms de notions, constructeurs et défauts de classe 1, établis repris de la référence (12.0), ne se reprennent pas. Proposition : plusieurs recettes d'acteur de HLOD (instances, fusion, coque, voxels, simplification) ; nos noms, la correspondance à l'export | monde, geometrie-virtualisee |
+| EX-31 | Dans Trillion3D : cellule et portée doublées par niveau à partir de la grille principale (128 m, 256 m ; HLOD 0 à 3 : 256, 512, 1 024, 2 048 m chargés à 512, 1 024, 2 048, 4 096 m). Valeurs de la grille par défaut (128 m, 256 m) de classe 1, reprises de la référence (12.0) ; doublement par niveau de classe 2 : indice permis, à mesurer en natif. Proposition : une grille de HLOD hiérarchique dont cellules et portées sont des réglages | monde |
+| EX-32 | Proposition : basculer un acteur HLOD de manière atomique en une image pour les deux côtés, avec échauffement de la géométrie et des textures, sans paire coplanaire (D-19). Les 5 images d'échauffement sont un indice | monde, renderer |
+| EX-33 | Proposition : ne présenter aucune image tant que chaque cellule voulue visible n'a pas ses racines résidentes, sauf saut de caméra (100 m dans Trillion3D : indice) | monde |
+| EX-34 | Proposition : ordonner le chargement de cellules par priorité de source, niveau, priorité de grille, puis rapport de distance. Dans Trillion3D : au plus 4 cellules à la fois, indice lié au navigateur, à mesurer en natif | monde |
+| EX-35 | Proposition : publier pour chaque réglage de géométrie nom, plage, défaut et effet, et l'exposer par commande (règles 3 et 4). Les noms de réglages de Trillion3D n'engagent pas Desktop ; la correspondance se fait à l'export | renderer, assets |
+| EX-36 | Proposition : porter la suite de tests de cas dégénérés (corpus généré, tuiles à bord de coupe, vitres, feuillage, sommets soupe, grille à un point, stalls) ; ces cas sont des enseignements du mainteneur, indépendants du navigateur | geometrie-virtualisee |
+| EX-37 | À peser : laisser à l'artiste, par maillage, des réglages de préservation de la forme (aire, borne de longueur d'arête, UV tenues) ; opt-in dans Trillion3D (D-4, Q-6). Les noms et défauts sont de classe 1, établis repris de la référence (12.0) : nos noms, nos défauts | geometrie-virtualisee, assets |
+| EX-38 | À peser : rogner les niveaux les plus fins (part de triangles gardés, erreur de rognage) sans toucher à la grille de quantification déjà fixée ; noms et défauts de classe 1, établis repris de la référence (12.0) : nos noms | geometrie-virtualisee, assets |
 
 ### 12.2 Questions pour les designs
 
@@ -908,7 +1053,7 @@ Pas d'architecture ici : seulement des exigences et des questions.
 | Q-10 | La taille de page de streaming (128 Kio, 256 clusters) et le pool (512 Mio) sont-ils les bons pour la mémoire unifiée de la machine de référence ? | assets, geometrie-virtualisee |
 | Q-11 | Le retour GPU arrive en retard de quelques images : en natif, la demande de pages peut-elle se passer de relecture ? | renderer, assets |
 | Q-12 | Un seul matériau incompatible ne doit pas exclure tout l'objet de la géométrie virtualisée : Trillion3D le fait-il, et par quel mécanisme de matériau ? | geometrie-virtualisee |
-| Q-13 | Quelle part de la crate `trillion3d-geometry` reprendre telle quelle (relicence, renommage `t3dd_`) et quelle part réécrire pour des raisons d'architecture (ECS, handles générationnels) ? | assets, geometrie-virtualisee |
+| Q-13 | **Close par DEC-071** : `trillion3d-geometry` ne s'importe pas telle quelle ; le simplificateur et la forme de la hiérarchie se reconçoivent. Restent des notions : le journal des difficultés, les tests et ce que le mainteneur a mesuré et corrigé lui-même (11, 12.0). Numéro conservé. | assets, geometrie-virtualisee |
 | Q-14 | L'ordre des sommets pour le cache GPU (aujourd'hui première utilisation le long des bandes) est-il à améliorer par une passe dédiée ? | assets |
 | Q-15 | Le terrain a son propre LOD (niveaux `2^L`, marge 10 %) hors DAG : monde.md doit-il le garder séparé du DAG ? | monde |
 

@@ -7,10 +7,34 @@
 > des ombres (DEC-037). Ces points ne se reprennent pas. Relire Trillion3D et remettre
 > cette étude à jour avant de s'en servir (`docs/regles/11-trillion3d.md`, T3D-11).
 
+> **Ce que le mainteneur a décidé (DEC-069, DEC-071).** Unreal est le minimum à dépasser : Trillion3D
+> Desktop doit toujours tenir plus d'images par seconde que lui, pour une image plus belle. Rien de ce que
+> Trillion3D tient d'Unreal n'entre dans Trillion3D Desktop, ni par ses noms, ni par ses valeurs, ni par son
+> architecture, ni par son code ; on ne copie pas, on s'inspire et on fait mieux. Pour les niveaux de rendu,
+> seul **le mécanisme** et **les leçons du mainteneur** sont des notions : des niveaux nommés, des groupes
+> réglables séparément, un choix automatique selon l'appareil. **Le nombre de niveaux, le découpage en
+> groupes et les valeurs, que cette étude établit venir d'Unreal, ne se reprennent pas** : le design choisit
+> les siens (les noms des niveaux, eux, sont d'origine à établir : § 10.0 ; ils n'engagent pas Desktop de
+> toute façon, DEC-060).
+
+> **Trois classes, partout dans cette étude (décision du mainteneur du 2026-11-16).** Chaque élément de
+> Trillion3D (nom, valeur, architecture, code) tombe dans une seule de ces classes, et l'étude dit laquelle.
+> 1. **Établi repris d'Unreal** : un commit, un commentaire ou un audit de Trillion3D le dit. Jamais repris
+>    (DEC-071, T3D-10). Ce n'est pas un indice : la valeur native se mesure sans partir de celle-là.
+> 2. **Origine à établir** : rien dans le source ne le dit. C'est un **indice permis**, un point de départ
+>    possible, à mesurer avant tout usage (T3D-9). Cela ne se traite pas comme venu d'Unreal.
+> 3. **Du mainteneur** : il l'a mesuré, corrigé ou réglé lui-même. Une notion à peser (T3D-2).
+>
+> « Selon toute vraisemblance » n'est pas une classe : ou le source le dit (classe 1), ou il ne le dit pas
+> (classe 2). **La table 10.0 de cette étude fait foi** pour l'origine des niveaux, des groupes, des
+> ombres, des sondes, des reflets, de l'anticrénelage temporel, de la mesure du matériel, de la résolution
+> dynamique et de la pression du pool ; les études de la géométrie et de la lumière y renvoient.
+
 Étude de référence pour le chantier P3 (renderer) de Trillion3D Desktop. Source : le moteur Trillion3D
 (`Trillion3D-Motor`, état du 16 novembre 2026, dernier commit lu `4fa3b9d2d8`) et son éditeur
-(`Trillion3D-Editor`). Trillion3D est le projet du même mainteneur : ses noms peuvent être repris
-tels quels. Le document décrit ce qui existe, sans proposer d'architecture. Les valeurs viennent du
+(`Trillion3D-Editor`). Trillion3D est le projet du même mainteneur : ses noms sont cités tels quels pour la
+correspondance à l'export ; ils n'engagent pas Trillion3D Desktop (DEC-060), et ceux qu'il tient d'Unreal ne
+se reprennent pas (§ 10.0). Le document décrit ce qui existe, sans proposer d'architecture. Les valeurs viennent du
 code (`qualityLevels.ts` et les tables `*_PRESET_LEVELS`) et du schéma généré de l'éditeur
 (`schema.json`, bloc `quality.levelWrites`), qui concordent. Quand la documentation du moteur
 contredit le code, le code est retenu et l'écart est signalé en section 8.
@@ -39,13 +63,41 @@ le renvoie quand au moins un groupe posé par la page diffère du préréglage. 
 mesure sont `smooth` à `max` ; la mesure ne donne jamais `cinematic`.
 
 La table reprend une échelle de qualité à cinq rangs d'un moteur du marché (les commentaires du code
-parlent de « la référence » et de ses rangs 0 à 4 : le rang 3 est le défaut, le rang 4 est `cinematic`).
-Trillion3D a dévié de cette échelle quand une mesure l'a justifié (section 8).
+parlent de « la référence » et de ses rangs 0 à 4 : le rang 3 est le défaut, le rang 4 est `cinematic` ; le
+commentaire de tête de la table dit que le niveau `cinematic` écrit « les valeurs de la cinquième rangée de la
+référence »). Trillion3D a dévié de cette échelle quand une mesure l'a justifié (section 8).
+
+**Provenance (T3D-10, DEC-071).** La table 10.0 donne la classe de chaque élément ; en résumé.
+**Établis repris d'Unreal** (le source le dit ; ne se reprennent pas) : l'échelle à cinq rangs et la
+rangée de chaque niveau (les commentaires disent, réglage par réglage, que `smooth` est la première rangée
+de la référence, `max` la quatrième, `cinematic` la cinquième), ses échelles de distance 0,4 à 10, le
+découpage en groupes (les huit groupes en descendent pour l'essentiel : § 1.2), le groupe `foliage` et ses
+valeurs 0 / 0,4 / 0,8, les valeurs de la table des ombres, pool de 4 096 pages compris (§ 2.3), celles des
+textures, du ciel, du post-traitement, de la profondeur de champ, de la translucidité, de la diffusion sous
+la surface, des sondes et de leurs caches, des reflets (§ 2), la part de débit des particules par niveau
+(§ 2.9), les niveaux de l'anticrénelage temporel (§ 2.2), les tests, les poids, la machine d'indice 100 et
+les seuils 18 / 42 / 105 / 115 de la mesure du matériel (§ 3.2), la pression du pool de géométrie (§ 3.4).
+**Origine à établir (indices permis, à mesurer)** : les cinq étiquettes `smooth`, `balanced`, `fine`, `max`,
+`cinematic` (aucune ligne ne dit qu'elles viennent d'Unreal : elles servent d'étiquettes aux cinq rangs
+repris), les étiquettes des niveaux de sondes d'écran, de reflets et d'anticrénelage, le brouillard
+volumétrique, les paliers de la fraction de résolution par défaut. **Du mainteneur (notions à peser)** :
+le mécanisme (niveaux nommés, groupes réglables séparément, choix automatique selon l'appareil, registre à
+sources ordonnées, refus nommés, schéma généré), son histoire des réglages (§ 8), ses écarts déclarés, la
+garde de cadence, la mesure en 3 s, les règles « aucune perte d'image » et « plus grossier, jamais refusé ».
 
 ### 1.2 Les huit groupes
 
+> Provenance (DEC-071) : découpage et noms de groupes en grande partie repris de la référence (Unreal), établi
+> par les commentaires qui parlent des « groupes de réglage de la référence » et des groupes « ombrage » et
+> « paysage » qu'elle a et que Trillion3D n'a pas : **ils ne se reprennent pas ; seul le mécanisme des
+> groupes est une notion**. Le groupe `foliage` est repris lui aussi du
+> groupe de qualité de végétation d'Unreal (message du commit `50653f063e` du 11 novembre 2026, relu par
+> `git show -s`) ; seule la fusion de l'éclairage indirect et des reflets en un groupe, et la famille de
+> réglages, sont du mainteneur (§ 10.0). Les seuils de la dernière colonne sont ceux de la référence (§ 3.2).
+
 Le code compte **huit groupes**, pas sept : `foliage` a été ajouté le 11 novembre 2026 (commit
-`50653f063e`). Un commentaire de l'éditeur (`QualityPanel.tsx`) et `audit-parite.md` disent encore
+`50653f063e`, dont le message dit qu'il reprend le groupe de qualité de végétation d'Unreal et ses trois
+valeurs sous le maximum). Un commentaire de l'éditeur (`QualityPanel.tsx`) et `audit-parite.md` disent encore
 « sept groupes ».
 
 | Groupe | Ce qu'il règle | Réglages écrits | Indice de la mesure (3.2) |
@@ -96,7 +148,17 @@ le moteur s'ouvre sur un appareil modeste. Ils ne fixent aucun réglage.
 « = défaut » : le niveau n'écrit pas ce réglage, qui garde sa valeur par défaut (colonne `max`). Les
 valeurs viennent de `QUALITY_LEVELS`. La colonne « Famille » est la famille de réglages (`world.<famille>`).
 
+> **Avertissement général (DEC-071).** Ces tables sont des constats de Trillion3D. La plus grande part de
+> leurs valeurs vient des rangées d'Unreal (le code les appelle « la référence », et le dit dans les
+> commentaires de chaque famille de réglages) : elles sont de classe 1, elles ne se reprennent pas, ni par
+> commodité ni comme point de départ. Les rares valeurs de classe 3 (écarts déclarés du mainteneur) sont
+> nommées dans la note de leur table. Chaque table porte sa propre note de provenance, et la table 10.0
+> fait foi. Ce qui reste utile, c'est la forme : quels réglages un niveau écrit, lesquels il laisse au défaut.
+
 ### 2.1 Distance d'affichage et géométrie (`viewDistance`)
+
+> Provenance : les échelles 0,4 / 0,6 / 0,8 / 1 et la valeur 10 de `cinematic` sont celles de la référence
+> (Unreal) selon le code, qui parle de sa « dernière rangée ». Elles ne se reprennent pas.
 
 | Réglage | Famille | smooth | balanced | fine | max (défaut) | cinematic |
 |---|---|---|---|---|---|---|
@@ -113,6 +175,14 @@ valeurs viennent de `QUALITY_LEVELS`. La colonne « Famille » est la famille de
   8, 4, 1 pour `smooth`, `balanced`, `fine`). En production il reste à 1.
 
 ### 2.2 Anticrénelage temporel (`edgeSmoothing`)
+
+> Provenance : le message du commit `81a7a3f50b` (20 octobre 2026) dit que la passe temporelle suit les passes
+> de la référence (Unreal), avec des niveaux de qualité ; le commentaire du code les appelle « les niveaux
+> d'échelonnement 0 à 3 » de l'anticrénelage, et dit que chaque réglage de la passe a le défaut de la
+> référence. **Classe 1** : les niveaux, leurs boutons et l'écart de `cinematic` (l'historique en
+> demi-flottants) ne se reprennent pas. **Classe 2** : les noms `low`, `medium`, `high`, `max` (étiquettes
+> des rangs, comme pour les niveaux de rendu, § 10.0). Ce qui est propre au mainteneur dans cette table
+> n'a pas été séparé `[à vérifier]`.
 
 | Réglage | Famille | smooth | balanced | fine | max (défaut) | cinematic |
 |---|---|---|---|---|---|---|
@@ -164,7 +234,8 @@ différence d'origine, un préfiltre, n'a pas de réglage.
   Le texte d'aide de l'éditeur dit « ombres courtes » : inexact (section 8).
 - Le pool est de 4096 pages au défaut ; 8192 demande une liaison de 512 Mio, et un appareil qui en accorde
   moins reçoit le plus grand pool qui tient.
-- Les nombres de rayons d'ombre valent 0 partout : aucun lancer de rayons d'ombre par défaut.
+- Les nombres de rayons d'ombre valent 0 partout : aucun lancer de rayons d'ombre par défaut (écart déclaré du mainteneur).
+- Provenance : le commentaire de la table des réglages d'ombre dit que chaque réglage porte le nombre de la référence (Unreal) et les rangées de ses niveaux (`smooth` la première, `max` la quatrième, `cinematic` la cinquième), et que, quand le défaut de la référence diffère de la quatrième rangée, le défaut du réglage est celui de la rangée. **Classe 1** : les rangées de cette table, **pool de 4 096 pages compris** (la quatrième rangée ; l'arrondi en rangées de 128 pages est dit « règle de la référence »). **Classe 3**, écarts déclarés du mainteneur : les biais de résolution locaux dès `balanced` (30 octobre), le biais directionnel de `fine` (1er novembre), aucun rayon d'ombre par défaut (§ 8, § 10.0). Rien ne s'en reprend d'autre que la leçon des écarts.
 - Chaque unité de biais de résolution sous 0 double la résolution. Les biais « en mouvement » s'appliquent
   à une lumière qui bouge ou vient d'être créée, avec retour au biais de repos en 10 images
   (`shadowLightActiveFrameCount`).
@@ -172,6 +243,15 @@ différence d'origine, un préfiltre, n'a pas de réglage.
   tranches, 16 échantillons.
 
 ### 2.4 Lumière indirecte, sondes, cache de surface (`indirectLight`)
+
+> Provenance : les commentaires du code disent que les niveaux des sondes d'écran et du cache de surface sont
+> « les rangées d'échelonnement de la référence » (Unreal), de la plus basse rangée de l'éclairage global à
+> sa rangée cinématique, et que les niveaux des reflets sont les rangées d'échelonnement de ses reflets.
+> **Classe 1** : ces rangées et leurs valeurs ne se reprennent pas. **Classe 3** : les niveaux `balanced` et
+> `fine` de reflets en `high`, un cran au-dessus de la rangée de la référence, écarts mesurés par le
+> mainteneur (§ 8). **Classe 2** : les étiquettes `high`, `ultra`, `cinematic`, `medium`, et les lignes
+> `skyLightIntensityScale` et les valeurs `bounce` hors niveau le plus bas, dont aucun commentaire lu ne dit
+> l'origine `[à vérifier]`.
 
 | Réglage | Famille | smooth | balanced | fine | max (défaut) | cinematic |
 |---|---|---|---|---|---|---|
@@ -270,6 +350,9 @@ de marche, 70 sondes. `cinematic` : résolution de tracé 4, sonde de 16 texels,
 
 ### 2.5 Textures et mémoire (`textures`)
 
+> Provenance : le commentaire du code dit que ces niveaux sont les rangées 0 à 2 de la qualité des textures
+> de la référence (Unreal), les rangées haute et `cinematic` gardant les défauts. Ne se reprennent pas.
+
 | Réglage | Famille | smooth | balanced | fine | max (défaut) | cinematic |
 |---|---|---|---|---|---|---|
 | `textureMaxAnisotropy` | textureFiltering | 1 | 2 | 4 | 8 | = défaut |
@@ -282,6 +365,13 @@ de tuiles. `cinematic` écrit `{}` : 8, le défaut, que le réglage peut monter 
 la taille des pools mémoire ni la résolution des textures** : cela relève des budgets (section 5).
 
 ### 2.6 Post-traitement (`imageEffects`)
+
+> Provenance : les commentaires du code disent, famille par famille, que chaque réglage a le défaut de la
+> référence (Unreal) et que les niveaux écrivent ses propres rangées d'échelonnement : le bloom (nombre de
+> flous gaussiens 3 / 3 / 4 / 5 / 6, « la dernière rangée de la référence » pour `cinematic`), le flou
+> gaussien, le flou de mouvement (échantillons 4 / 8 / 12 / 16), la profondeur de champ, la courbe filmique
+> et ses réglages, l'occlusion ambiante, l'étalonnage. **Classe 1** pour toute la table : elle ne se
+> recopie pas. Aucune ligne n'est un écart déclaré du mainteneur.
 
 | Réglage | Famille | smooth | balanced | fine | max (défaut) | cinematic |
 |---|---|---|---|---|---|---|
@@ -329,6 +419,11 @@ la taille des pools mémoire ni la résolution des textures** : cela relève des
 
 ### 2.7 Ciel, atmosphère, translucides, sous-surface (`effects`)
 
+> Provenance : le code dit que les niveaux du ciel sont les rangées 0, 1, 2 et la cinquième de la référence
+> (Unreal), que les niveaux du volume de translucidité sont ses rangées d'effets 0 et 1 (24 et 32), et que
+> ceux de la diffusion sous la surface sont ses propres rangées. **Classe 1** pour toute la table : elle ne
+> se recopie pas.
+
 | Réglage | Famille | smooth | balanced | fine | max (défaut) | cinematic |
 |---|---|---|---|---|---|---|
 | `aerialFastOnOpaque` | skyQuality | oui | oui | oui | oui | non |
@@ -356,6 +451,10 @@ translucidité (`smooth` et `balanced` seuls) et quatre réglages de la diffusio
 
 ### 2.8 Végétation (`foliage`)
 
+> Provenance : groupe, noms de réglages et valeurs 0 / 0,4 / 0,8 repris du groupe de qualité de végétation
+> d'Unreal (message du commit `50653f063e`, et commentaire du code : « les rangées de la référence »). Ils ne
+> se reprennent pas ; seule la mécanique (une densité qui n'écrit que les copies concernées) est une notion.
+
 | Réglage | Famille | smooth | balanced | fine | max (défaut) | cinematic |
 |---|---|---|---|---|---|---|
 | `foliageDensityScale` | foliage | 0 | 0.4 | 0.8 | 1 | = défaut |
@@ -368,6 +467,12 @@ translucidité (`smooth` et `balanced` seuls) et quatre réglages de la diffusio
 - `viewDistance` met aussi à l'échelle les distances de coupe des copies.
 
 ### 2.9 Particules
+
+> Provenance : le message du commit `74ce5e6b0c` (10 novembre 2026) dit que la part de débit par niveau de
+> qualité reprend le mécanisme d'échelle de nombre d'émissions du système de particules d'Unreal, et celui de
+> `c6adb51d7d` que la coupe par distance reprend sa mise à l'échelle par appareil. Ce sont des mécanismes
+> d'origine Unreal : l'idée d'une part par niveau peut s'étudier ; ni les noms ni l'exemple chiffré ne se
+> reprennent.
 
 Les particules n'ont pas de groupe. Chaque émetteur peut porter une table `qualityShare` : la part de son
 débit et de ses rafales émise à chaque niveau du **groupe `effects`**. Absent, 1 (tout) partout. Une rafale
@@ -385,6 +490,11 @@ la distance le LOD des ragdolls (8 simulés à la fois, les plus proches de l'œ
 au-delà de `simulationRange`.
 
 ### 2.11 Résolution
+
+> Provenance : les rapports 1,5 / 1,7 / 2 / 3 sont ceux, publics, des suréchantillonneurs du marché ; le
+> choix de chaque part, la borne de 1/3 et le défaut sont réglés par le mainteneur (commits `b59b99182a`,
+> `edb4bf62cc`, `d68e29fa00`). Classe 3 : ce choix des parts, la borne et le défaut sont du mainteneur, des
+> notions à peser, à mesurer en natif (T3D-9) ; les rapports eux-mêmes sont publics.
 
 La résolution n'est pas un groupe mais fait partie de la qualité (`world.quality.resolution`).
 
@@ -462,6 +572,8 @@ l'indice atteint (0 à 3 : `smooth`, `balanced`, `fine`, `max`).
 | min(CPU, GPU) | 18, 42, 105 | `viewDistance`, `shadows`, `effects` |
 | GPU | 18, 42, 115 | `edgeSmoothing`, `indirectLight`, `imageEffects`, `textures`, `foliage` |
 
+Provenance : ces seuils, les tests de la table précédente, leurs poids et la machine d'indice 100 viennent de la référence (Unreal, 10.0) ; l'indice 100 n'a aucun lien avec notre machine de référence (9.3). Seuls la mesure en 3 s sur toute horloge, le plafond à `max` et la garde sont du mainteneur.
+
 Un indice sous 18 donne `smooth`, de 18 à moins de 42 `balanced`, de 42 à moins de 105 (ou 115) `fine`, au
 moins 105 (ou 115) `max`.
 
@@ -487,7 +599,7 @@ palier. La fraction par axe est la racine carrée du rapport : 1 jusqu'à 720 de
 1920×1080, 0,5 en 3840×2160 et au-delà. L'image est reconstruite à l'affichage par l'anticrénelage
 temporel, ou par interpolation cubique si la passe est éteinte.
 
-**Garde à 30 images par seconde** (commit `8d7370ae9e`, 14 novembre). Sans échelle demandée, l'échelle reste à
+**Garde à 30 images par seconde** (commit `8d7370ae9e`, 14 novembre ; classe 3, du mainteneur). Sans échelle demandée, l'échelle reste à
 la fraction par défaut tant que les images tiennent 30 par seconde. En dessous, la garde baisse l'échelle par
 seizièmes entiers de la fraction, le moins qui ramène la médiane des derniers temps GPU sous la cible de 30
 images par seconde (son intervalle moins le travail de l'appareil à côté de l'image, avec un dixième de
@@ -498,6 +610,17 @@ page nomme. Chaque pas relance l'historique des sondes d'écran (quelques images
 
 **Résolution dynamique** (échelle `'auto'`, `{ min, max }` ou `quality.resolution.dynamic`) : le contrôleur
 ajuste l'échelle d'après le temps GPU de l'image contre un budget.
+
+> Provenance : la documentation de Trillion3D compare cette résolution dynamique à celle de la référence
+> (Unreal) : elle dresse la liste de ses différences, donne la valeur de la référence pour le budget, 33,3 ms,
+> que Trillion3D remplace par l'intervalle d'images, et dit que la fraction par défaut suit, comme le
+> pourcentage d'écran de la référence, la résolution de l'affichage. **Classe 1** : le mécanisme (contrôleur
+> sur le temps GPU de l'image, réglé par les onze réglages) et la fraction qui suit la résolution de
+> l'affichage. **Classe 3** : le budget par défaut (intervalle du plafond d'images),
+> le visé sur diviseurs du rafraîchissement, la garde à 30 images par seconde, le plancher de `'auto'`.
+> **Classe 2** : les valeurs par défaut des dix autres réglages (historique 16, exposant 0,9, période 8,
+> seuil 2 %, amortissement 0,9, marge 10 %…) et les trois paliers d'affichage, que rien ne rattache à
+> Unreal ni ne dit réglés par le mainteneur : indices permis, à mesurer.
 
 | Réglage (`world.dynamicResolution`) | Défaut | Borne |
 |---|---|---|
@@ -528,7 +651,12 @@ horodatages GPU, l'échelle reste à la fraction par défaut.
 
 **Cadence** (`framePace.ts`, `world.maxFrameRate`, infini par défaut). Le plafond dessine un nombre entier de rafraîchissements ; au-delà, le coût des images (le plus grand de leur temps GPU et CPU, 1 ms au moins, lu sur deux secondes sans le plus coûteux) les espace en rafraîchissements entiers. Un monde à jour à chaque rafraîchissement n'est jamais ralenti.
 
-**Pression des pools.**
+**Pression des pools.** Pour le pool de géométrie, le message du commit `5e3284d815` (6 novembre) dit que
+la qualité sous pression du pool est celle de la référence (Unreal) : les demandes uniques lues en pourcentage
+des pages du pool, l'échelle de l'erreur qui tombe de 3 % par mise à jour au-dessus de 85 % et monte de 1 %
+après trente mises à jour sous 70 %. **Classe 1** : mécanisme et valeurs ; la table suivante les décrit, elle
+ne les propose pas. Les lignes des ombres et du pool refusé (moitié des pages, moitié des octets) sont du
+mainteneur (classe 3).
 
 | Pool | Mécanisme | Valeurs |
 |---|---|---|
@@ -681,12 +809,14 @@ Règles du dépôt (`CONTRIBUTING.md`, `AGENTS.md`) :
 
 | Budget | Défaut | Rôle |
 |---|---|---|
-| `gpu` | 2007 Mio | tous les pools GPU, divisé par `split` ; non réglé il ne fait que diviser, rien ne le plafonne ; réglé, il plafonne les allocations |
+| `gpu` | 2007 Mio (valeur calculée, voir sous le tableau) | tous les pools GPU, divisé par `split` ; non réglé il ne fait que diviser, rien ne le plafonne ; réglé, il plafonne les allocations |
 | `cpu` | 256 Mio (cache de pages) | ce que le monde garde en mémoire du processeur |
 | `geometryPool` | 512 Mio | emplacements de pages de 128 Kio, pages racines dans la région racine ; plafonné par `geometryPoolCeiling` |
 | `texturePool` | 512 Mio | tuiles de textures virtuelles, queues résidentes ; plafonné par `texturePoolCeiling` |
 | `canvas` | 3840 × 2160 | plus grand tampon de dessin ; les cibles d'effets sont réservées à cette taille |
 | `physics` | `DEFAULT_PHYSICS_BUDGET` | 5.5 |
+
+**2007 Mio n'est pas une constante** : c'est le total par défaut calculé pour le canevas par défaut (3840 × 2160), somme des parts fixes (ombres, sondes de rebond, cibles d'effets) et des deux pools à leurs défauts (`defaultGpuBudget`, `session/memory/memoryBudget.ts`). Un autre canevas ou un autre état de session donne un autre total.
 
 Partage du total GPU : d'abord le pool d'ombres, les sondes de rebond et les cibles d'effets, puis la
 géométrie et les textures jusqu'à leurs plafonds, à parts égales. Couverture racine et queues de textures
@@ -913,14 +1043,30 @@ revenue par le mainteneur (`81e86aec39`).
 - **Threads** : un worker pour le processeur ; la physique n'a plus d'un thread que sur une page isolée entre
   origines.
 
-### 9.2 Ce qui se transpose tel quel
+### 9.2 Ce qui se transpose, et comment
 
-La table `QUALITY_LEVELS` (cinq niveaux, huit groupes, valeurs ci-dessus) ; le registre à cinq sources ; la
-validation par type et bornes ; le schéma généré ; la mesure par indices à seuils (18, 42, 105 ou 115) ; la
-garde à 30 images par seconde ; la résolution dynamique et ses onze réglages ; le visé sur diviseurs du
-rafraîchissement ; la pression de pool (× 0,97, × 1,01, 70 % et 85 %) ; les refus nommés ; « plus grossier,
-jamais refusé » ; les actions de lecture et d'écriture ; les parts d'effets par niveau ; la preuve par niveau
-épinglé.
+**Rien ne se transpose tel quel (T3D-9, DEC-071).** Trillion3D est la cible de l'export web, pas un modèle ;
+et Trillion3D Desktop doit viser bien plus haut qu'un plancher de 30 images par seconde (DEC-069 : toujours
+plus d'images par seconde qu'Unreal, pour une image plus belle). Ce qui suit se classe selon les trois
+classes de l'en-tête.
+
+- **Notions du mainteneur (classe 3), lisibles pour peser** : le registre à cinq sources ; la validation par
+  type et bornes ; le schéma généré ; le principe du choix automatique selon l'appareil (mesurer, garder le
+  résultat, ouvrir sans attendre à un niveau sûr), sans sa forme par indices pondérés et seuils, qui est celle
+  d'une mesure reprise d'Unreal (classe 1, ci-dessous) ; le visé sur diviseurs du rafraîchissement ; les
+  refus nommés ; « plus grossier, jamais refusé » ; les actions de lecture et d'écriture ; la preuve par niveau
+  épinglé ; la garde de cadence (réglage du mainteneur pour une page web, § 8 : sa valeur de 30 images par
+  seconde est celle d'un portable, elle ne dit rien du natif).
+- **Établi repris d'Unreal (classe 1), qui ne se reprend ni en forme ni en valeur** : l'échelle à cinq rangs
+  et la rangée de chaque niveau, le découpage en huit groupes, les valeurs de `QUALITY_LEVELS` (§ 2 : chaque
+  note de table le dit), la mesure du matériel (tests, poids, machine d'indice 100, seuils 18, 42, 105 ou
+  115), les niveaux de l'anticrénelage temporel, le mécanisme de la résolution dynamique et sa fraction par
+  défaut, la pression du pool de géométrie (× 0,97, × 1,01, 70 % et 85 %), les parts d'effets par niveau.
+  Ce n'est pas un indice : la valeur native se mesure sans partir de celles-là.
+- **Origine à établir (classe 2), indices permis** : les cinq étiquettes de niveau (le design a les siens de
+  toute façon), les étiquettes des niveaux de sondes, de reflets et d'anticrénelage, les paliers de la
+  fraction par défaut et les défauts de dix des onze réglages de la résolution dynamique, le brouillard
+  volumétrique par niveau. Point de départ possible seulement après mesure sur la machine de référence.
 
 ### 9.3 À ajouter pour un ordinateur natif
 
@@ -931,7 +1077,8 @@ Ces points ne sont pas dans Trillion3D ; ils sont déduits de ses manques.
   classé `max` comme un GPU moderne de milieu de gamme. Les budgets par défaut (512 Mio de géométrie, 512 Mio de
   textures, 2007 Mio, canvas 3840 × 2160) sont d'un portable.
 - **Écrans à haute fréquence** : le visé couvre jusqu'à 165 Hz et ne descend jamais sous 30 images par
-  seconde ; pas de cible par défaut à 120 ou 240 Hz ; pas de fréquence variable.
+  seconde ; pas de cible par défaut à 120 ou 240 Hz ; pas de fréquence variable. Un plancher de 30 images par
+  seconde est très loin de ce que vise DEC-069 : pour Desktop, c'est une limite de page web, pas une cible.
 - **Plusieurs API graphiques** : les niveaux écrivent des réglages indépendants de l'API, mais certaines
   valeurs dépendent de l'appareil (liaison de stockage de 512 Mio pour 8192 pages d'ombre, formats de texture,
   atomiques larges, horodatages). Pas de table de capacités ni d'indice de mesure par API.
@@ -939,99 +1086,101 @@ Ces points ne sont pas dans Trillion3D ; ils sont déduits de ses manques.
   seuils sont à recalibrer.
 - **Mémoire unifiée, VRAM, bande passante** : aucun budget n'en dépend.
 
-## 10. Ce que Trillion3D Desktop doit reprendre
+## 10. Propositions pour Trillion3D Desktop
 
-Aucune solution d'architecture : des comportements et des valeurs.
+Aucune solution d'architecture. Trillion3D est une cible d'export (DEC-060) : ses noms et ses valeurs
+n'engagent pas Trillion3D Desktop, dont les noms l'emportent ; la correspondance se fait à l'export. Les
+`EX-#` sont des propositions de l'agent lecteur, que le design pèse ; les valeurs de Trillion3D sont des
+constats et des indices, à mesurer en natif (T3D-9). Ce que Trillion3D tient d'Unreal ne se reprend
+pas (T3D-10).
 
-- **EX-1.** Trillion3D Desktop doit offrir cinq niveaux nommés `smooth`, `balanced`, `fine`, `max`, `cinematic`, du
-  moins coûteux au plus coûteux, et un préréglage `auto` ; `custom` est un état en lecture seule quand un
-  groupe diffère du préréglage.
-- **EX-2.** Trillion3D Desktop doit avoir huit groupes : `viewDistance`, `edgeSmoothing`, `imageEffects`, `shadows`,
-  `textures`, `effects`, `indirectLight`, `foliage`, chacun pouvant prendre un niveau propre par-dessus le
-  préréglage, ou revenir au préréglage.
-- **EX-3.** Trillion3D Desktop doit tenir la table de la section 2 comme donnée pure : valeurs exactes par groupe, niveau
-  et réglage ; `max` n'écrit rien ; un réglage qu'un niveau ne liste pas n'est pas touché par lui.
-- **EX-4.** Trillion3D Desktop doit résoudre chaque réglage par cinq sources, du plus faible au plus fort : défaut,
-  scène, qualité, page (application), éditeur ; une valeur de l'application tient à travers tout changement de
-  préréglage ; un préréglage ne l'écrase jamais ; un groupe posé à un niveau nommé l'écrase ; le rendre au
-  préréglage la retire.
-- **EX-5.** Trillion3D Desktop doit appeler un crochet une fois par changement de la valeur résolue, jamais pour une
-  écriture qu'une source plus forte cache.
-- **EX-6.** Trillion3D Desktop doit valider chaque écriture par type, bornes ou noms, refuser par un code nommé (valeur,
-  inconnu, éditeur seul, préréglage, groupe, niveau, résolution) ; `null` rend le défaut ; une qualité refusée
-  l'est avant toute création d'appareil ou de mesure.
-- **EX-7.** Trillion3D Desktop doit générer un schéma de tous les réglages (famille, groupe, type, défaut, bornes, unité,
-  description, module) et la table exacte `levelWrites`, d'où l'éditeur tire ses formulaires et les agents
-  leur vocabulaire ; les descriptions longues sont séparées du schéma de démarrage.
-- **EX-8.** Trillion3D Desktop doit dire la même chose dans le code et dans les aides sur ce que fait `smooth` (aucune
-  ombre, aucun rebond, aucun reflet tracé, aucune occlusion), ou décider le contraire (Q-2).
-- **EX-9.** Trillion3D Desktop doit mesurer la machine par adaptateur : deux tests processeur (poids 1 et 1,5), cinq tests
-  graphiques pondérés (1, 0,1, 0,1, 3, 1) et deux tests de sommets de poids 0, en 3 s au plus (processeur 750
-  ms), un indice 100 sur la machine d'indice, gardé par clé d'adaptateur versionnée ; une autre version ou un
-  autre adaptateur impose de mesurer à nouveau.
-- **EX-10.** Trillion3D Desktop doit convertir les indices en niveaux par seuils : 18, 42, 105 sur le plus bas des deux
-  indices pour `viewDistance`, `shadows`, `effects` ; 18, 42, 115 sur l'indice GPU pour les cinq autres ; ne
-  jamais donner `cinematic` ; donner `max` sans indice GPU.
-- **EX-11.** Trillion3D Desktop doit, sous `auto` sans mesure gardée, ouvrir sans attendre à `balanced` partout, mesurer à
-  côté des images, ne jamais mesurer sur une fenêtre cachée, appliquer le résultat comme tout changement de
-  qualité ; `max` si la mesure ne peut pas tourner, `balanced` si elle échoue.
-- **EX-12.** Trillion3D Desktop doit changer un niveau à chaud, sans rechargement ni image vide : un changement d'ombres, de
-  cibles ou de programmes garde l'ensemble en place jusqu'à ce que le suivant soit prêt.
-- **EX-13.** Trillion3D Desktop doit offrir une résolution dynamique à onze réglages et mêmes défauts (historique 16,
-  exposant 0,9, période 8, seuil 2 %, amortissement 0,9, marge 10 %, 2 images au-dessus du budget), un plancher
-  `min(0,5 ; moitié des pixels de la fraction par défaut)`, une borne de page de 1/3 à 1, et suivre le temps de
-  l'image, jamais la caméra.
-- **EX-14.** Trillion3D Desktop doit calculer la fraction de résolution par défaut sur trois paliers (affichage de 720,
-  2160, 4320 de haut vers 720, 1080, 1440) par la racine du rapport de pixels, la garder à 30 images par seconde
-  au moins (seizièmes, retour après 4 s) et nommer cinq modes (1, 1/1,5, 1/1,7, 1/2, 1/3).
-- **EX-15.** Trillion3D Desktop doit ne dégrader la finesse de la géométrie à aucun niveau : `pixelError` reste à 1 ;
-  seul `cutViewDistanceScale` (0,4, 0,6, 0,8, 1, 10) change la portée.
-- **EX-16.** Trillion3D Desktop doit exposer les budgets mémoire GPU et CPU, les pools de géométrie et de textures, le
-  canvas déclaré et la physique, avec les défauts, planchers et plafonds de 5.2 et 5.5 ; le total GPU non réglé
-  ne refuse rien, réglé il plafonne ; un dépassement donne un dessin plus grossier, jamais un refus (hors les
-  codes de 5.3) ; un pool refusé est refait à moitié jusqu'à son plancher.
-- **EX-17.** Trillion3D Desktop doit tenir la pression de pool : échelle de l'erreur d'écran × 0,97 après 2 mises à jour
-  au-dessus de 85 %, × 1,01 après 30 sous 70 %, plancher 0,3.
-- **EX-18.** Trillion3D Desktop doit offrir les parts de débit de particules par niveau du groupe `effects`, avec refus
-  nommé d'une part invalide, et la densité de végétation (0, 0,4, 0,8, 1).
-- **EX-19.** Trillion3D Desktop doit rendre pilotables depuis un terminal, par MCP et par UTCP (règle 3) : la lecture de la
-  qualité (préréglage, niveaux, résolution, mesure), l'écriture du préréglage, des niveaux et de la résolution,
-  le lancement de la mesure, la lecture et l'écriture de chaque réglage par nom, la lecture du schéma, des
-  budgets et leur écriture. Trillion3D n'a pas d'outil de kit pour le préréglage ni pour la mesure : Trillion3D Desktop en
-  a besoin.
-- **EX-20.** Trillion3D Desktop doit prouver un niveau par un banc qui l'épingle, imprime le niveau de chaque groupe,
-  refuse de comparer des passes à niveaux différents, et publie ses chiffres avec machine, commande et commit ;
-  0 pixel d'écart pour un refactor, une borne dite pour une technique.
-- **EX-21.** Trillion3D Desktop doit reprendre les noms de Trillion3D : `QUALITY_PRESETS`, `QUALITY_GROUPS`,
-  `QUALITY_LEVELS`, `levelWrites`, les noms de réglages (`shadowQuality`, `cutViewDistanceScale`,
-  `screenProbes`, `reflectionQuality`, `dynamicResolution*`…), les codes de refus et les actions
-  `engine.setQuality`, `engine.quality`, `engine.benchmark`, `engine.setSettings`, `engine.getSettings`,
-  `engine.schema`.
+### 10.0 Ce qui vient d'Unreal : ne se reprend pas (T3D-10)
+
+La « référence » des commentaires de Trillion3D est le moteur de bureau Unreal Engine, dont les
+niveaux d'échelonnement de qualité sont publics. Ce que le source de Trillion3D dit lui-même est séparé
+de ce que l'agent en sait. Chaque ligne porte **une classe** (celles de l'en-tête) : **1** établi repris
+d'Unreal, jamais repris ; **2** origine à établir, indice permis à mesurer ; **3** du mainteneur, notion à
+peser. Cette table **fait foi** : les études de la géométrie et de la lumière y renvoient pour les niveaux,
+les groupes, les ombres, les sondes, les reflets, l'anticrénelage temporel, la mesure du matériel, la
+résolution dynamique et la pression du pool. Les preuves citées sont des commits et des commentaires de
+Trillion3D, relus par `git show -s` et par lecture directe ; aucun nom interne d'Unreal n'est écrit ici.
+
+| Élément | Ce que dit le source de Trillion3D | Classe |
+|---------|------------------------------------|--------|
+| Échelle à cinq rangs ; rangée de chaque niveau ; échelles de distance d'affichage 0,4 / 0,6 / 0,8 / 1 / 10 | « la dernière ligne de la référence, 10 » ; « les rangs 0 à 4 de la référence, le rang 3 est le défaut » ; le commentaire de tête : `cinematic` écrit « les valeurs de la cinquième rangée de la référence » ; le commentaire de la table des ombres : `smooth` est la première rangée d'échelonnement, `balanced` la deuxième, `fine` la troisième, `max` la quatrième, `cinematic` la cinquième ; la documentation du ciel : le défaut est « la quatrième rangée de la référence (`max`) » | **1** : repris d'Unreal |
+| Les cinq étiquettes `smooth`, `balanced`, `fine`, `max`, `cinematic` | aucun commentaire ni message de commit ne dit qu'elles viennent d'Unreal. Les quatre premières sont posées le 6 octobre (commit `8cee1c7701`), avant tout commentaire qui parle de la référence ; `cinematic` s'ajoute au plus tard le 26 octobre (commit `7f63e0679a`). Les commentaires s'en servent pour désigner un à un les rangs 0 à 4 de l'échelle reprise | **2** : origine à établir. Elles ne sont pas pour autant un modèle : Desktop a ses noms (DEC-060, T3D-5) |
+| Les huit groupes : distance d'affichage, anticrénelage, post-traitement, ombres, textures, effets, lumière indirecte, végétation | le commentaire du résultat de mesure parle des groupes de réglage de la référence pour l'éclairage indirect et les reflets, et dit que les groupes « ombrage » et « paysage » de la référence n'ont pas d'équivalent ici | **1** : découpage et noms repris ; le groupe `foliage` est repris du groupe de qualité de végétation d'Unreal, avec ses valeurs 0 / 0,4 / 0,8 (message du commit `50653f063e`). **3** : la fusion de l'éclairage indirect et des reflets en un groupe, la famille de 53 réglages |
+| Valeurs de la table des ombres : distance 0,6 / 0,7 / 0,85 / 1, niveaux proches, **pool de 4 096 pages** (rangées 512 / 512 / 2 048 / 4 096 / 8 192), qualité 0 / 3 / 5, rayons et échantillons par rayon, résolutions maximales | le commentaire de la table : chaque réglage porte « le nombre de la référence » et les rangées de ses niveaux, le défaut du réglage étant la quatrième rangée quand celui de la référence diffère ; l'arrondi du pool en rangées de 128 pages est « la règle de la référence » | **1** : repris, 4 096 compris |
+| Écarts d'ombres déclarés : biais de résolution locaux dès `balanced`, biais directionnel de `fine`, premier niveau de clipmap à 16 cm, aucun rayon d'ombre par défaut | « plus fins que la rangée de la référence (déclaré, 2026-10-30) », « (déclaré, 2026-11-01) », « 3, plus fin que 6 de la référence » | **3** : du mainteneur, des leçons |
+| Niveaux de reflets `off`, `medium`, `high`, `ultra`, `cinematic` | le commentaire : « les niveaux sont les rangées d'échelonnement des reflets de la référence » ; `balanced` et `fine` en `high` sont « un cran au-dessus de la rangée de la référence », écart déclaré, coût mesuré 0,1 à 0,9 ms | **1** : rangées et valeurs ; **3** : l'écart `balanced` / `fine` ; **2** : les étiquettes |
+| Sondes d'écran, cache de surface, GI des translucides : système, architecture et valeurs des niveaux | les commentaires parlent des « rangées d'échelonnement de la référence » (du plus bas niveau d'éclairage global à sa rangée cinématique) ; le contrôle de noms du mainteneur (commit `f5db77aa6f`) refuse « sonde d'écran », « cache de surface » parmi les noms qu'un autre moteur a forgés ; les commits de correction écrivent « comme la référence » | **1** : repris. **3** : les corrections D-12 à D-32 de l'étude de la lumière. **2** : les étiquettes de niveau `high`, `ultra`, `cinematic` |
+| Mesure du matériel : tests (processeur, graphiques, sommets), poids, temps de la machine d'indice 100, flux aléatoire, seuils 18 / 42 / 105 et 18 / 42 / 115, forme « indices pondérés puis seuils par groupe » | « les tests de la référence », « le flux aléatoire de la référence », « les rangées de la référence » ; la rangée de la végétation (18 42 115) est celle de la ligne graphique | **1** : repris. **3** : la mesure en 3 s sur toute horloge (commit `5fa5181315`), le plafond à `max`, la garde, le module |
+| Niveaux de l'anticrénelage temporel et leurs boutons | message du commit `81a7a3f50b` : la passe suit les passes de la référence, avec des niveaux de qualité ; commentaire : « les niveaux d'échelonnement 0 à 3 » de l'anticrénelage ; chaque réglage de la passe a le défaut de la référence | **1** : repris ; **2** : les étiquettes `low`, `medium`, `high`, `max` ; ce qui est propre au mainteneur dans les boutons `[à vérifier]` |
+| Textures (anisotropie), ciel, post-traitement (bloom, flous, flou de mouvement, courbe filmique, occlusion, étalonnage), profondeur de champ, volume de translucidité, diffusion sous la surface | commentaires de chaque famille : « le défaut de la référence », « les rangées 0 à 2 de la référence », « ses propres rangées », « la dernière rangée de la référence » | **1** : repris |
+| Brouillard volumétrique par niveau (`off`, `low`, `high`, `ultra`) | aucun commentaire lu | **2** : origine à établir |
+| Parts de débit des particules par niveau, coupe par distance | messages des commits `74ce5e6b0c` et `c6adb51d7d` (10 novembre) : mécanismes du système de particules d'Unreal | **1** : le mécanisme ; ni les noms ni l'exemple chiffré ne se reprennent |
+| Résolution dynamique : mécanisme et onze réglages ; fraction de résolution par défaut qui suit l'affichage | la documentation la compare à celle de la référence, liste ses différences et donne la valeur de la référence pour le budget (33,3 ms) | **1** : mécanisme et suivi de l'affichage. **3** : budget par défaut sur l'intervalle d'images, plancher, visé, cadence. **2** : défauts des dix autres réglages (historique 16, exposant 0,9, période 8, seuil 2 %, amortissement 0,9, marge 10 %) et trois paliers d'affichage |
+| **Pression du pool de géométrie** (× 0,97 après 2 mises à jour au-dessus de 85 %, × 1,01 après 30 sous 70 %, plancher 0,3) | message du commit `5e3284d815` (6 novembre) : « la qualité sous pression du pool est celle de la référence », les demandes lues en pourcentage des pages du pool, l'échelle qui tombe de 3 % au-dessus de 85 %, qui monte de 1 % après trente mises à jour sous 70 % | **1** : mécanisme et valeurs. **3** : la pression du pool d'ombres et la reprise d'un pool refusé |
+| Garde à 30 images par seconde, budgets de 512 Mio, fraction de canevas | règles du dépôt de Trillion3D ; la garde est ajoutée par le commit `8d7370ae9e` du 14 novembre 2026, qui ne la rattache à aucun autre moteur | **3** : réglages pour une page web : notions à peser, jamais cibles du natif (DEC-069) |
+| Rapports de résolution 1,5 / 1,7 / 2 / 3, choix de la part de chaque mode, borne de 1/3 | commits `b59b99182a`, `edb4bf62cc`, `d68e29fa00` | **3** (les rapports sont publics) |
+| Registre à cinq sources, validation, schéma généré, refus nommés, actions de pilotage | architecture de Trillion3D | **3** |
+
+Mesuré, corrigé ou réglé par le mainteneur lui-même (classe 3) : l'histoire des réglages (§ 8) en entier
+(reflets, biais d'ombre, échelle de rendu, garde de 30 images par seconde, mesure en 3 s, ouverture à
+`balanced`), le budget GPU par défaut calculé, la règle « aucune perte d'image », les budgets fixes.
+
+### 10.1 Propositions
+
+- **EX-1.** Proposition : des niveaux de rendu nommés, ordonnés du moins coûteux au plus coûteux, avec un préréglage automatique et un état en lecture seule quand un groupe diffère du préréglage. C'est une décision du mainteneur pour Trillion3D Desktop : le mécanisme est la notion, rien d'autre (DEC-071). Dans Trillion3D : cinq niveaux `smooth`, `balanced`, `fine`, `max`, `cinematic` (échelle à cinq rangs de classe 1, reprise d'Unreal ; étiquettes de classe 2, 10.0) et `auto`, `custom` en lecture seule. **L'échelle et le nombre de niveaux ne se reprennent pas ; le design choisit ses propres noms** (DEC-060, DEC-071, T3D-5) ; la correspondance se fait à l'export.
+- **EX-2.** Proposition : des groupes de réglages, chacun pouvant prendre un niveau propre par-dessus le préréglage, ou revenir au préréglage. C'est une décision du mainteneur. Dans Trillion3D : huit groupes (`viewDistance`, `edgeSmoothing`, `imageEffects`, `shadows`, `textures`, `effects`, `indirectLight`, `foliage`), découpage de classe 1, repris d'Unreal (10.0), `foliage` compris. **Seul le mécanisme (un groupe réglable à part) est une notion ; le découpage, les noms et les valeurs ne se reprennent pas** (DEC-071). Le découpage de Desktop est à concevoir (Q-1) ; les noms sont à nous.
+- **EX-3.** Proposition : tenir la table des niveaux comme donnée pure, sans code : valeurs exactes par groupe, niveau et réglage ; le niveau par défaut n'écrit rien ; un réglage qu'un niveau ne liste pas n'est pas touché par lui. Les valeurs de la section 2 sont des constats de Trillion3D : la plus grande part est de classe 1, établie venir d'Unreal (10.0, et la note de chaque table), ne se reprend pas et n'est pas un indice ; seuls les écarts déclarés du mainteneur (classe 3, mesurés sur M2 Max sous Dawn) sont des notions à peser, et les rares valeurs de classe 2 des indices à mesurer en natif (T3D-9). Aucune ne s'impose (DEC-071) ; Desktop vise plus d'images par seconde et une image plus belle (DEC-069).
+- **EX-4.** Proposition : résoudre chaque réglage par plusieurs sources ordonnées. Dans Trillion3D : cinq, du plus faible au plus fort : défaut, scène, qualité, page (application), éditeur ; une valeur de l'application tient à travers tout changement de préréglage ; un groupe posé à un niveau nommé l'écrase ; le rendre au préréglage la retire. Le nombre et le nom des sources sont à concevoir (Q-6).
+- **EX-5.** Proposition : appeler un crochet une fois par changement de la valeur résolue, jamais pour une écriture qu'une source plus forte cache.
+- **EX-6.** Proposition : valider chaque écriture par type, bornes ou noms, refuser par un code nommé (valeur, inconnu, éditeur seul, préréglage, groupe, niveau, résolution) ; `null` rend le défaut ; une qualité refusée l'est avant toute création d'appareil ou de mesure.
+- **EX-7.** Proposition : générer un schéma de tous les réglages (famille, groupe, type, défaut, bornes, unité, description, module) et la table exacte des écritures par niveau, d'où l'éditeur tire ses formulaires et les agents leur vocabulaire (règles 3 et 4).
+- **EX-8.** Proposition : dire la même chose dans le code et dans les aides sur ce que fait le plus bas niveau (dans Trillion3D : aucune ombre, aucun rebond, aucun reflet tracé, aucune occlusion), ou décider le contraire (Q-2).
+- **EX-9.** Dans Trillion3D : mesure du matériel par adaptateur, deux tests processeur (poids 1 et 1,5), cinq tests graphiques pondérés (1, 0,1, 0,1, 3, 1) et deux tests de sommets de poids 0, en 3 s au plus (processeur 750 ms), indice 100 sur la machine d'indice, résultat gardé par clé d'adaptateur versionnée. Tests, poids et machine d'indice sont de classe 1, repris d'Unreal (10.0) : ne se reprennent pas. Proposition : mesurer la machine par adaptateur, garder le résultat par clé versionnée, et mesurer à nouveau si la version ou l'adaptateur change ; les tests, leurs poids et la machine d'indice sont à concevoir pour le natif (Q-5). Le plafond de 3 s tient en partie à l'horloge de 100 µs du navigateur : à l'export web.
+- **EX-10.** Dans Trillion3D : les indices deviennent des niveaux par seuils (18, 42, 105 sur le plus bas des deux indices pour `viewDistance`, `shadows`, `effects` ; 18, 42, 115 sur l'indice GPU pour les cinq autres), sans jamais donner `cinematic`, `max` sans indice GPU. Ces seuils, et la forme « indices pondérés puis seuils par groupe », sont de classe 1, ceux de la référence (10.0), sur une machine d'indice 100 sans lien avec la nôtre : ne se reprennent pas et ne sont pas un indice. Proposition : décider du niveau de chaque groupe d'après une mesure de la machine ; le design choisit la forme, les unités et les seuils par la mesure sur la machine de référence, réglables (Q-3, Q-5).
+- **EX-11.** Proposition : sous le préréglage automatique et sans mesure gardée, ouvrir sans attendre à un niveau sûr, mesurer à côté des images, appliquer le résultat comme tout changement de qualité ; un niveau sûr si la mesure échoue. Dans Trillion3D : `balanced` partout, `max` si la mesure ne peut pas tourner ; « jamais sur une page cachée » est une règle du navigateur : à l'export web.
+- **EX-12.** Proposition : changer un niveau à chaud, sans rechargement ni image vide : un changement d'ombres, de cibles ou de programmes garde l'ensemble en place jusqu'à ce que le suivant soit prêt.
+- **EX-13.** Dans Trillion3D : résolution dynamique à onze réglages (historique 16, exposant 0,9, période 8, seuil 2 %, amortissement 0,9, marge 10 %, 2 images au-dessus du budget), plancher `min(0,5 ; moitié des pixels de la fraction par défaut)`, borne de page de 1/3 à 1, suivant le temps de l'image et jamais la caméra ; le mécanisme est de classe 1 (la documentation le compare à celui de la référence), le suivi de l'image sans la caméra et le plancher sont du mainteneur (classe 3), les dix défauts cités sont de classe 2 (origine à établir : indices permis, à mesurer). Proposition : une résolution dynamique qui suit le temps de l'image, jamais la caméra, avec ses défauts réglables et mesurés en natif.
+- **EX-14.** Dans Trillion3D : fraction de résolution par défaut sur trois paliers d'affichage (720, 2160, 4320 de haut vers 720, 1080, 1440) par la racine du rapport de pixels, garde à 30 images par seconde (seizièmes, retour après 4 s ; réglage du mainteneur pour une page web, commit `8d7370ae9e`), cinq modes (1, 1/1,5, 1/1,7, 1/2, 1/3) ; rien ne se transpose tel quel (9.2) ; la garde est de classe 3, les paliers de classe 2 (origine à établir : indices permis à mesurer). Proposition : une fraction par défaut et une garde de cadence réglables, dont les valeurs sont à mesurer en natif (T3D-9) ; le plancher de 30 images par seconde est d'un portable et DEC-069 vise bien plus haut : à repenser pour les écrans à haute fréquence (9.3).
+- **EX-15.** Proposition : ne dégrader la finesse de la géométrie à aucun niveau pour le seuil d'erreur en pixels ; ce que le niveau règle est la portée. Dans Trillion3D : `pixelError` reste à 1, seul `cutViewDistanceScale` change (0,4 ; 0,6 ; 0,8 ; 1 ; 10 pour `cinematic`), échelles de distance reprises d'Unreal (10.0) : ne se reprennent pas (DEC-071).
+- **EX-16.** Proposition : exposer les budgets mémoire GPU et CPU, les pools de géométrie et de textures, le canvas et la physique, avec défauts, planchers et plafonds ; un dépassement donne un dessin plus grossier, jamais un refus (hors les codes de 5.3). Dans Trillion3D : le total GPU est fixe (« jamais lu de la machine », 2 007 Mio pour le canevas par défaut, valeur calculée et non constante), géométrie 512 Mio, textures 512 Mio. Le budget fixe est une limite du web (mémoire non lisible) : à l'export web. En natif, la mémoire se lit et les défauts se déduisent de l'appareil (Q-5).
+- **EX-17.** Dans Trillion3D : pression de pool : échelle de l'erreur d'écran × 0,97 après 2 mises à jour au-dessus de 85 %, × 1,01 après 30 sous 70 %, plancher 0,3 ; établi repris d'Unreal par le commit `5e3284d815` (classe 1, 10.0) : ne se reprend pas, n'est pas un indice. Proposition : une pression de pool qui coarsifie plutôt que refuser, à hystérésis ; le design choisit ses seuils et ses pas par la mesure.
+- **EX-18.** À peser : des parts de débit de particules par niveau (groupe `effects`) avec refus nommé d'une part invalide, et une densité de végétation par niveau (0, 0,4, 0,8, 1 dans Trillion3D : valeurs reprises du groupe de qualité de végétation d'Unreal, commit `50653f063e` ; elles ne se reprennent pas, DEC-071). De même, les parts de débit de particules par niveau reprennent un mécanisme d'Unreal (2.9, classe 1) : le design peut garder l'idée, il choisit ses noms et ses valeurs.
+- **EX-19.** Proposition : rendre pilotables depuis un terminal, par MCP et par UTCP (règle 3) la lecture de la qualité (préréglage, niveaux, résolution, mesure), l'écriture du préréglage, des niveaux et de la résolution, le lancement de la mesure, la lecture et l'écriture de chaque réglage par nom, la lecture du schéma, des budgets et leur écriture. Trillion3D n'a pas d'outil de kit pour le préréglage ni pour la mesure : Trillion3D Desktop en a besoin.
+- **EX-20.** Proposition : prouver un niveau par un banc qui l'épingle, imprime le niveau de chaque groupe, refuse de comparer des passes à niveaux différents, et publie ses chiffres avec machine, commande et commit ; 0 pixel d'écart pour un refactor, une borne dite pour une technique.
+- **EX-21.** Constat : Trillion3D nomme ses niveaux, groupes, réglages, codes de refus et actions (`QUALITY_PRESETS`, `QUALITY_GROUPS`, `QUALITY_LEVELS`, `levelWrites`, `shadowQuality`, `cutViewDistanceScale`, `screenProbes`, `reflectionQuality`, `dynamicResolution*`, `engine.setQuality`, `engine.quality`, `engine.benchmark`, `engine.setSettings`, `engine.getSettings`, `engine.schema`). Plusieurs viennent de la référence (10.0) et Trillion3D est en train de les renommer. Proposition : nos noms l'emportent (DEC-060) ; une table de correspondance, établie à l'export, relie nos noms à ceux que la cible web attend.
 
 Questions pour les designs.
 
-- **Q-1.** Garde-t-on les huit groupes et le rangement des réglages par groupe, ou range-t-on par domaine de
-  Trillion3D Desktop (géométrie, ombres, lumière indirecte, reflets, textures, post, résolution, physique, végétation,
-  particules) ? Les reflets n'ont pas de groupe chez Trillion3D.
+- **Q-1.** **Close** par T3D-5 et DEC-071 : le découpage en huit groupes est de classe 1 (repris d'Unreal) et ne
+  se reprend pas ; le design range les réglages par les domaines de Trillion3D Desktop (géométrie, ombres,
+  lumière indirecte, reflets, textures, post, résolution, physique, végétation, particules) et nomme ses
+  groupes. Numéro conservé.
 - **Q-2.** `smooth` sans ombre ni occlusion : est-ce voulu pour un moteur natif dont la machine de référence est
   un M2 Max ? Quel est le plus petit niveau qu'un jeu livré peut proposer ?
-- **Q-3.** Faut-il un niveau au-dessus de `cinematic` pour les GPU de bureau, que la mesure puisse donner ?
-  Faut-il des seuils par API graphique ?
+- **Q-3.** Dans l'échelle de Trillion3D Desktop, faut-il des niveaux au-dessus de ce qu'un GPU de bureau
+  de milieu de gamme tient, et que la mesure propre au natif puisse donner (la mesure de Trillion3D ne donne
+  jamais son plus haut niveau) ? Faut-il des seuils par API graphique ?
 - **Q-4.** Les niveaux changent-ils en cours de jeu (baisse et remontée automatiques avec hystérésis), ce que
   Trillion3D ne fait pas, ou seule la résolution s'adapte-t-elle ?
 - **Q-5.** Un natif lit la mémoire GPU et le mode d'affichage : les budgets restent-ils fixes ou deviennent-ils des
-  défauts dérivés de l'appareil ? Quelle machine d'indice 100, quels seuils ?
+  défauts dérivés de l'appareil ? Quelle machine d'étalon et quels seuils pour la mesure propre au natif
+  (ceux de Trillion3D sont de classe 1 et ne se reprennent pas) ?
 - **Q-6.** Où persister la mesure (adaptateur, version, fichier de profil) ? Un joueur a-t-il une sixième source
   de préférences au-dessus de l'éditeur ?
-- **Q-7.** Les valeurs de `balanced` et `fine` qui s'écartent de l'échelle d'origine (reflets, biais de
-  résolution des ombres) restent-elles ? Faut-il une mesure de coût par niveau sur la machine de référence
-  avant de les geler ?
+- **Q-7.** Les leçons des écarts que le mainteneur a déclarés (des reflets traçant au-delà de l'écran dès les
+  niveaux bas, des biais de résolution d'ombre plus fins) valent-elles pour l'échelle de Trillion3D Desktop ?
+  Faut-il une mesure de coût par niveau sur la machine de référence avant de fixer nos valeurs ?
 - **Q-8.** La physique reçoit-elle des niveaux ou reste-t-elle sur des budgets seuls ?
 - **Q-9.** Les particules : `qualityShare` par émetteur suffit-il, ou faut-il un budget global ?
 - **Q-10.** Faut-il l'événement « le résultat de mesure a changé » qui manque à Trillion3D (relecture d'un monde
   ouvert) ?
-- **Q-11.** Aligne-t-on les noms de code des modes de résolution (`native`, `sharp`, `mixed`, `fast`, `turbo`)
-  sur ceux de l'éditeur français (Native, Qualité, Équilibrée, Performance, Ultra performance) ?
+- **Q-11.** **Close** par DEC-060 : nos noms l'emportent, la correspondance avec ceux de Trillion3D (`native`,
+  `sharp`, `mixed`, `fast`, `turbo` ; Native, Qualité, Équilibrée, Performance, Ultra performance) se fait à
+  l'export. Numéro conservé.
 - **Q-12.** Comment signaler à l'utilisateur et à l'agent un réglage sans effet (écrit sur un groupe à niveau
   nommé) ?
 
@@ -1053,8 +1202,13 @@ Questions pour les designs.
 - **Site** (`Trillion3D-Site`) et pages d'exemples (`choose-your-quality`) : non lus.
 - **Cohérence** : table du code et schéma de l'éditeur concordent ; les textes de documentation dérivent
   (section 8, point 6).
-- **Source tierce** : les commentaires du code citent les rangées d'un autre moteur ; leurs noms n'ont pas été
-  repris.
+- **Source tierce** : les commentaires du code citent les rangées d'un autre moteur (Unreal) ; cette étude
+  n'écrit aucun nom interne de ce moteur. Ce qu'elle en tire est dans § 10.0, qui range chaque élément dans
+  une des trois classes ; restent de classe 2 (origine à établir) les étiquettes de niveau, le brouillard
+  volumétrique par niveau, les paliers de la fraction de résolution et dix défauts de la résolution dynamique.
+- **Pas de journal des difficultés au sens de T3D-4** : l'étude n'a que l'« histoire des réglages » (§ 8), qui
+  dit ce qui a changé et pourquoi, et quelques pièges ; aucun tableau symptôme, cause, correction, essais
+  abandonnés n'en a été tiré, et il n'en a pas été fabriqué.
 
 ### 11.2 Sources lues
 

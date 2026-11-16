@@ -18,7 +18,11 @@ Rappels non négociables :
   locale `.ue-ref/lecture/<systeme>.md`.
 - Tu décris et tu critiques. Tu ne proposes pas l'architecture Rust.
 - Ce qui n'est pas lu porte `[à vérifier]`.
-- Tu n'écris que la spec et sa trace. Tu ne modifies rien dans le source Unreal.
+- Tu n'écris que la spec et sa trace. Tu ne modifies rien dans le source Unreal. Lancer
+  Unreal pour observer un fonctionnement d'ensemble est permis en dernier recours
+  (DEC-068) : rien n'en sort, et jamais pendant un banc.
 - Pour Trillion3D, le moteur web du mainteneur : tu écris une étude dans
   `docs/references/`, tu peux citer ses noms, tu relèves ses valeurs et son journal des
   difficultés, tu ne le modifies pas, et tu n'écris aucun chemin absolu de la machine.
+  Ses exigences sont des propositions, ses limites web des règles de l'export, et ce
+  qu'il tient d'Unreal est signalé comme tel.

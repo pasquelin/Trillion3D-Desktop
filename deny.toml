@@ -3,7 +3,13 @@
 #
 # Fonctionnement par liste blanche : une licence absente de `allow` fait échouer le
 # contrôle. GPL, LGPL et AGPL n'y figurent pas et n'y figureront pas.
-# Ajouter une licence ici exige une ligne dans le design qui introduit la dépendance.
+#
+# DEC-061 : le mainteneur refuse aussi MPL-2.0 et CDLA-Permissive-2.0. Elles ne figurent
+# pas dans `allow` et n'y entrent que par une nouvelle décision du mainteneur.
+# Seul le mainteneur allonge cette liste ; le design qui en a besoin le lui demande.
+#
+# Une licence « au choix » (OR) passe si l'une de ses branches est admise : c'est le cas
+# de `ittapi` (GPL-2.0-only OR BSD-3-Clause, tiré par wasmtime) et de `r-efi`.
 
 [graph]
 all-features = true

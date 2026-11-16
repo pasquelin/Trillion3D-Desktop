@@ -26,13 +26,22 @@ déguisée, ni un design creux. C'est pour cela que tu relis.
 | Question | Écart si… |
 |----------|-----------|
 | Est-ce écrit en mots propres ? | un passage suit une fonction pas à pas, reprend l'ordre et les noms des étapes d'un algorithme comme le ferait une traduction |
-| Y a-t-il des identifiants Unreal ? | un nom de fichier, de classe, de fonction, de champ ou de variable de console apparaît |
+| Y a-t-il des identifiants Unreal ? | un nom de fichier, de classe, de fonction, de champ ou de variable de console apparaît, même traduit ; un nom de panneau, de menu ou d'outil vu en lançant Unreal apparaît |
 | Décrit-elle ou conçoit-elle ? | elle propose une architecture Rust au lieu d'exigences et de questions |
-| Les affirmations sont-elles étayées ? | un défaut n'a ni mécanisme ni conséquence ; une incertitude n'est pas marquée `[à vérifier]` |
+| Les affirmations sont-elles étayées ? | un défaut n'a ni mécanisme ni conséquence ; une incertitude n'est pas marquée `[à vérifier]` ; une valeur par défaut est donnée sans dire si elle vient du code ou de la configuration |
 | Les coûts sont-ils des constats de lecture ? | un chiffre de performance est présenté comme mesuré |
 | Dit-elle ce qu'Unreal fait bien ? | la section 13 est vide ou de pure forme |
 | Inventorie-t-elle les actions pilotables ? | la section 16 est absente ou incomplète |
 | Permet-elle de concevoir sans ouvrir Unreal ? | un architecte devrait relire le source pour comprendre le contrat |
+
+## Relire une étude de Trillion3D
+
+| Question | Écart si… |
+|----------|-----------|
+| Ses exigences sont-elles des propositions ? | une `EX-#` dit « doit » ; une valeur de Trillion3D est posée comme exigence au lieu d'indice à mesurer (T3D-9) |
+| Le web reste-t-il à l'export ? | une limite du navigateur est écrite comme une exigence du moteur ou du projet (T3D-3) |
+| Ce qui vient d'Unreal est-il signalé ? | la section « Ce qui vient d'Unreal » manque ; un nom, une disposition ou une valeur repris d'Unreal n'y figure pas (T3D-10) |
+| Demande-t-elle de reprendre des noms ? | une exigence pousse à aligner les noms du moteur sur ceux de Trillion3D (DEC-060) |
 
 ## Relire un design
 
@@ -40,15 +49,18 @@ déguisée, ni un design creux. C'est pour cela que tu relis.
 |----------|-----------|
 | Est-il pensé pour Rust ? | il reprend le découpage ou la nomenclature d'Unreal |
 | Fait-il mieux qu'Unreal ? | il ne dit pas ce qu'il gagne, ou sans mesure ; il aboutit à la même solution |
+| Unreal est-il le minimum ? | un design qui touche à l'image ou au temps de frame ne dit pas ce qu'il apporte à C-10 et à C-11 ; il gagne des images par seconde en rendant moins bien ; il vise le niveau d'Unreal au lieu de le dépasser (DEC-069) |
+| L'état de l'art est-il fait ? | la table « État de l'art » est vide, sans sources, ou « sans objet » sans raison (tous les designs y sont tenus) ; une technique plus récente et meilleure est écartée sans mesure ni raison (DEC-070) |
 | Porte-t-il nos noms ? | un système, un type ou une commande conçu porte un nom venu d'Unreal, même adapté |
 | Tout est-il réglable ? | une valeur de comportement n'est pas dans la table « Réglages » ; un défaut n'a pas de provenance ; une constante en dur n'est pas justifiée |
-| Trillion3D reste-t-il à sa place ? | une limite du navigateur est entrée dans le moteur natif ; le design se contente du niveau de Trillion3D au lieu de viser mieux qu'Unreal ; une difficulté du journal qui concerne le natif n'a pas de test ; un nom venu d'Unreal arrive par Trillion3D |
+| Trillion3D reste-t-il à sa place ? | une crate ou un morceau de code que Trillion3D tient d'Unreal est repris tel quel (DEC-071) ; un élément d'origine « à établir » est repris sans mesure (DEC-073) ; le compilateur d'assets de Trillion3D est lié ou copié dans le dépôt au lieu d'être lancé comme un programme séparé (DEC-077) ; une limite du navigateur est entrée dans le moteur natif ; le design se contente du niveau de Trillion3D au lieu de viser mieux qu'Unreal ; une difficulté du journal qui concerne le natif n'a pas de test ; un nom venu d'Unreal arrive par Trillion3D ; un nom est repris de Trillion3D au seul motif qu'il existe là-bas (DEC-060) ; une origine « à établir » est traitée comme sûre |
+| Le système est-il dans l'éditeur ? | à partir de P3c, la section « Dans l'éditeur » manque ou ne dit ni le panneau, ni la crate, ni le lot ; une action du panneau n'a pas de commande |
 | Les seize défauts sont-ils traités ? | une ligne manque, un « oui » n'a pas de vérification, un « non » n'est pas justifié |
 | Les défauts locaux des specs ont-ils une réponse ? | un `<SYS>-F#` de gravité haute est ignoré |
 | Les exigences et questions des specs sont-elles reprises ? | un `EX-#` ou un `Q-#` n'a ni réponse ni renvoi |
 | Les techniques MUST sont-elles appliquées ? | une technique MUST du chantier manque sans être déclarée en écart |
 | La surface de commande est-elle complète ? | une action ou un état n'a pas de commande |
-| La stack est-elle respectée ? | une dépendance s'écarte de la stack sans chiffres ; une licence n'est pas vérifiée |
+| La stack est-elle respectée ? | une dépendance s'écarte de la stack sans chiffres ; une licence n'est pas vérifiée sur toute la chaîne, options comprises ; une licence hors de la liste blanche (GPL, LGPL, MPL, CDLA) est tirée (DEC-061) |
 | Y a-t-il des alternatives rejetées ? | la section est vide ou ne rejette que des hommes de paille |
 | Les critères sont-ils mesurables ? | un critère du chantier n'a ni banc ni test |
 | Les lots sont-ils disjoints ? | deux lots possèdent le même fichier |
@@ -59,9 +71,11 @@ déguisée, ni un design creux. C'est pour cela que tu relis.
 
 | Question | Écart si… |
 |----------|-----------|
-| Le design est-il validé ? | le code précède la validation |
+| Le design est-il validé ? | le code précède la validation ; l'en-tête du design porte `AMENDÉ` sans nouvelle validation (le contrôle automatique le signale par un avertissement, il ne bloque pas) ; hors P0, que DEC-013 dispense |
+| Le lot est-il sur sa branche ? | un commit sur `main`, une fusion ou un push sans demande du mainteneur ; `docs/plan/ETAT.md` modifié dans un arbre de lot (DEC-062) |
 | Le code suit-il le design ? | types publics, frontières ou dépendances diffèrent sans amendement validé |
 | Reste-t-il dans son lot ? | des fichiers d'un autre lot sont modifiés |
+| Ce qui est commun l'est-il resté ? | une crate autre que `t3dd_math` dépend d'une bibliothèque de maths ; un outil du socle est réécrit dans une crate de rendu ou de jeu (DEC-072) |
 | Les conventions sont-elles tenues ? | référence comptée dans les données de jeu, mutex sur le chemin d'une frame, allocation ou attente bloquante dans un système chaud, générique dans une API publique entre crates |
 | Les tests exigés existent-ils ? | un système chaud n'a pas de test d'allocation |
 | Chaque action est-elle une commande ? | une action n'est appelable que par l'interface ou par du code |

@@ -64,7 +64,7 @@ P2 est du Rust sûr.
 
 | MUST dans la première version | SHOULD avant la fin du chantier |
 |-------------------------------|---------------------------------|
-| T-GPU-1, T-GPU-2, T-GPU-3, T-GPU-4, T-GPU-5, T-LAT-1, T-LAT-2, T-LAT-3, T-LAT-4, T-LAT-5, T-LAT-6 | T-GPU-6, T-GPU-7 |
+| T-GPU-1, T-GPU-2, T-GPU-3, T-GPU-4, T-GPU-5, T-LAT-1, T-LAT-2, T-LAT-3, T-LAT-4, T-LAT-5, T-LAT-6 | T-GPU-6, T-GPU-7, T-GPU-8 (architecture à tuiles des GPU Apple, DEC-070) |
 
 Statut sur la machine de référence : Metal est mesuré ; Vulkan, D3D12, Reflex et
 Anti-Lag 2 sont conçus sans être mesurés (DEC-047 et DEC-048). T-LAT-5 n'a pas
@@ -78,12 +78,31 @@ d'équivalent Apple : la latence se mesure par les marqueurs du moteur.
 | C-5 scène immobile, côté GPU | `bench/scene-immobile-gpu` | seuil proposé dans `render-graph.md` |
 | C-6 régularité | `bench/pacing` | écart-type < 0,5 ms |
 | C-7 latence entrée → affichage | `bench/latence` | protocole défini dans `presentation.md` |
-| C-1, C-2, C-8 | — | toujours mesurés |
+| C-1, C-2, C-8, C-9 | — | toujours mesurés |
 
 Exemple : `examples/p2-fenetre` — une fenêtre, un rendu bindless minimal, une caméra à
 late latching, pilotable par commandes et lançable sans fenêtre.
 
 P2 branche aussi les zones GPU de Tracy, définies en P0.
+
+## Préparer la comparaison avec Unreal (DEC-050, DEC-069)
+
+P3 ouvre la comparaison ; elle se prépare ici, pendant que la couche GPU se construit.
+Un agent de mesures écrit les fiches des bancs `cmp-objets-dynamiques` et
+`cmp-geometrie-massive` selon `docs/gabarits/banc.md` ; le mainteneur lance Unreal.
+
+- Les scènes sont décrites sans ambiguïté, pour être reconstruites à l'identique des deux
+  côtés : objets, triangles, lumières, trajectoire de caméra, résolution, durée.
+- Le réglage d'Unreal est écrit : son meilleur réglage raisonnable pour la scène, jamais
+  bridé (`docs/regles/05-criteres-chiffres.md`, « Unreal est le minimum »).
+- Les chiffres d'Unreal sont relevés une première fois sur la machine de référence : ils
+  fixent le minimum à dépasser (C-10) avant que le renderer existe, et la cible du double.
+  Deux relevés par scène : sans ombres, ciel ni post-traitement, pour P3 (DEC-065), et
+  sur image complète, pour P3c.
+- Le rendu hors temps réel d'Unreal, qui sert d'image de référence à C-11 à partir de P3c
+  (DEC-075), est essayé sur la machine de référence. S'il n'y tourne pas, le rapport de P2
+  le dit et le mainteneur choisit une autre référence. La mesure d'écart et la mesure de
+  stabilité s'arrêtent dans `image-finale.md` (question O-18).
 
 ## Surface de commande minimale
 
@@ -103,6 +122,12 @@ P2 branche aussi les zones GPU de Tracy, définies en P0.
 - Pas de mode de présentation nommé Mailbox : l'équivalent est à construire.
 - Écran à fréquence variable et résolution native élevée : fixer résolution et fréquence
   dans chaque fiche de banc.
+- Les GPU Apple sont des GPU à tuiles. Le backend Mac d'Unreal ne s'en sert pas : il ne
+  se déclare pas « GPU à tuiles », n'emploie pas les cibles sans mémoire sur Mac, et ne
+  fusionne donc pas ses passes (`specs/rhi.md`). `gpu.md` et `render-graph.md` disent ce
+  que le moteur en tire, mesure à l'appui (T-GPU-8) : c'est un des leviers de C-10.
+- Le backend Metal d'Unreal n'emploie aucune interface de Metal 4 (`specs/rhi.md`) : ce
+  que Metal 4 apporte se mesure ici (DEC-049).
 
 ## Points d'attention tirés des specs
 
@@ -157,5 +182,7 @@ P2 branche aussi les zones GPU de Tracy, définies en P0.
 - [ ] Les quatre designs portent `Statut : VALIDÉ`.
 - [ ] C-3 est tenu par un test bloquant ; C-5, C-6 et C-7 sont mesurés et publiés.
 - [ ] Les zones GPU apparaissent dans Tracy.
+- [ ] Les fiches des deux bancs de comparaison sont écrites ; les chiffres d'Unreal sont
+      relevés ; son rendu hors temps réel est essayé sur la machine de référence.
 - [ ] L'exemple se pilote par commandes, avec et sans fenêtre.
 - [ ] Le rapport liste ce qui n'a pas pu être mesuré sur la machine de référence.

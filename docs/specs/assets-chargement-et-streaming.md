@@ -7,7 +7,7 @@
 | **Version UE lue** | 5.8 |
 | **Date** | 2026-11-16 |
 | **Modules UE parcourus** | CoreUObject, Core, PakFile, Engine, RHI, MetalRHI (Apple), configuration de base du moteur |
-| **Design associé** | `docs/design/assets-chargement-et-streaming.md` |
+| **Design associé** | `docs/design/io-et-streaming.md` |
 
 ## 1. Périmètre
 
@@ -146,7 +146,7 @@ Contrat attendu par les autres systèmes : un objet publié est entièrement dé
 
 **Par requête d'E/S** : requête et lot pris dans des allocateurs par blocs, tampons de lecture de 256 Kio tirés d'un pool de 8 Mo (alignement 4 Kio), tampons de décompression réutilisés dans un petit ensemble de contextes ; une copie de bloc par recouvrement quand un bloc compressé chevauche plusieurs blocs bruts ; un cache de blocs désactivé par défaut. Le tampon résultat est copié depuis le bloc décompressé, pas mappé.
 
-**Données volumineuses** : une donnée volumineuse peut être chargée en tas (copie, avec risque de double copie quand le contenu déjà résident est recopié puis libéré), mappée mémoire (non disponible sur Mac par la propriété de plateforme), lue à la demande dans un tampon fourni par l'appelant, ou marquée à usage unique. Le verrouillage synchrone d'une donnée non résidente déclenche une lecture bloquante à priorité haute.
+**Données volumineuses** : une donnée volumineuse peut être chargée en tas (copie, avec risque de double copie quand le contenu déjà résident est recopié puis libéré), mappée mémoire (non disponible sur Mac par la propriété de plateforme), lue à la demande dans un tampon fourni par l'appelant, ou marquée à usage unique. Le verrouillage synchrone d'une donnée non résidente déclenche une lecture bloquante à priorité haute. Le seuil de taille minimale pour le chargement asynchrone de données volumineuses vaut 131 072 octets (128 Kio) : valeur du code, identique dans la configuration de base livrée ; modifiable par réglage de projet et par console. En revanche, la variable qui le porte n'est lue nulle part ailleurs dans le source : le réglage est déclaré et exposé, sans effet constaté dans cette version, et sa description dans le code est une copie de celle d'un autre réglage. À ne pas reprendre comme comportement.
 
 **Textures et maillages** : le budget est un pool exprimé en octets ; sur Mac par défaut 70 % de la mémoire graphique (partagée avec le CPU sur puce Apple), avec marge et plafond de réserve de 1 Go ; une mémoire temporaire (50 Mo par défaut) borne les montées en cours. Le mip initial est copié en tas puis recopié sur le thread de rendu.
 
@@ -293,7 +293,6 @@ Constats de lecture, pas mesures.
 - Les chemins de streaming de volumes, d'audio, d'animation, de peau et de textures virtuelles n'ont pas été lus (autres specs ou hors budget).
 - Le gestionnaire expérimental d'assets enregistrés sans composant est seulement mentionné.
 - Le tri par offset de la file de lecture, au-delà de la priorité, n'a été que survolé `[à vérifier]`.
-- Le rôle exact du seuil de taille « chargement asynchrone minimum » pour les données volumineuses reste incertain : sa description dans le code est une copie d'une autre ; son usage réel n'a pas été tracé `[à vérifier]`.
 - L'affinité du thread de chargement et du répartiteur sur Apple n'est pas relevée `[à vérifier]`.
 - Aucune mesure : toutes les valeurs de coût sont des constats de lecture ; les valeurs par défaut citées sont celles du code et de la configuration de base lus.
 

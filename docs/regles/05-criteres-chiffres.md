@@ -16,6 +16,8 @@
 | **C-7** | Latence entrée → affichage | mesurée et publiée à chaque rapport | P2 | Le brief demande des marqueurs Reflex ou un capteur. Reflex n'existe pas sur la machine de référence : la mesure passe par les marqueurs du moteur (horodatage de l'entrée, horodatage de la présentation) et, si possible, un capteur externe. Protocole défini dans le design P2. |
 | **C-8** | Couverture de commande (règle n°3) | 100 % | P1 | Test de parité : chaque action existe dans le terminal, MCP et UTCP ; aucune action de l'interface sans commande. Ajouté par le mainteneur le 2026-11-16. |
 | **C-9** | Couverture des réglages (règle n°4) | 100 % | P1 | Test : chaque réglage déclaré a un défaut, des bornes et une description, et se lit et s'écrit par le terminal, MCP et UTCP. Le rapport liste toute valeur restée en dur comme un écart. Ajouté par le mainteneur le 2026-11-16. |
+| **C-10** | Avance sur Unreal (DEC-069) | **plancher** : strictement plus d'images par seconde qu'Unreal sur chaque scène de comparaison, en moyenne et sur le 1 % le plus lent ; **cible** : le double, lu sur la moyenne | P3 | Rapport entre les images par seconde du moteur et celles d'Unreal 5.8, scène par scène, sur les bancs `cmp-*`, lu avec le dernier C-11 mesuré. Le rapport publie le chiffre en moyenne et sur le 1 % le plus lent, dit si le plancher est tenu et si la cible est atteinte, et pour une cible manquée ce qui manque pour l'atteindre. Ajouté par le mainteneur le 2026-11-16 ; le double confirmé comme cible, non comme seuil, le même jour. |
+| **C-11** | Qualité d'image (DEC-069) | l'image du moteur est plus proche de l'image de référence que celle d'Unreal, sur chaque scène de comparaison ; elle est aussi stable ou plus stable d'une image à l'autre | P3c | Les deux moteurs rendent la même scène ; chaque image est comparée à la même image de référence : le rendu hors temps réel d'Unreal lui-même (DEC-075). L'écart du moteur doit être plus faible que celui d'Unreal. La mesure d'écart et la mesure de stabilité sont arrêtées dans `image-finale.md` (question O-18). Se mesure en P3c, P6 et P10 (DEC-074) ; en P3, le rapport publie les captures côte à côte et écrit C-11 « non mesuré ». Ajouté par le mainteneur le 2026-11-16. |
 
 ## Critères SHOULD
 
@@ -36,11 +38,34 @@ machine de référence.
 | **CMP-3** | Traversée de monde ouvert | streaming, saccades |
 
 Mesures comparées : FPS moyen, 1 % les plus lents, temps de frame CPU et GPU, mémoire,
-latence, captures visuelles côte à côte. Unreal sert uniquement de point de comparaison
-chiffré.
+latence, écart à l'image de référence, captures visuelles côte à côte. Unreal sert
+uniquement de point de comparaison chiffré.
+
+### Unreal est le minimum (DEC-069)
+
+Ce qu'Unreal atteint sur une scène est le niveau le plus bas admis, pas l'objectif. Le
+moteur doit rendre **plus d'images par seconde** (C-10) **et une image plus belle** (C-11),
+sur la même scène et la même machine.
+
+| Règle | Détail |
+|-------|--------|
+| Les deux ensemble | C-10 ne se lit qu'avec C-11. Un gain d'images par seconde obtenu en rendant moins bien n'est pas un gain : quand C-11 est manqué, C-10 est écrit « manqué » lui aussi, et le rapport dit pourquoi. Là où C-11 n'est pas mesuré (DEC-074), C-10 se lit face au dernier C-11 mesuré : en P3, avant l'image complète, le rapport publie les captures côte à côte ; en P4 et P5, qui ne changent pas l'image, il renvoie au C-11 de P3c. |
+| Réglages équitables | Unreal est mesuré dans son meilleur réglage raisonnable pour la scène, écrit dans la fiche du banc, et jamais bridé pour faire gagner le moteur. Les deux rendent à la même résolution de sortie ; si l'un passe par un upscaler, l'autre aussi, à réglage comparable. |
+| Des images réellement rendues | C-10 compte les images calculées par le renderer. Une image interpolée ou générée entre deux images rendues ne compte d'aucun côté. |
+| Une référence commune | L'image de référence est le rendu hors temps réel d'Unreal lui-même, sur la même scène, décrit dans la fiche du banc (DEC-075). Le biais joue contre le moteur : un gain n'en est que plus sûr. Sa disponibilité sur la machine de référence se vérifie en P2 ; si elle manque, le mainteneur choisit une autre référence. Le rendu de référence du moteur (T-RND-18) vérifie nos rendus temps réel : il ne juge pas la comparaison. |
+| Plancher et cible | Le plancher de C-10 est « strictement plus qu'Unreal ». La cible est le double : c'est l'exemple donné par le mainteneur, 120 images par seconde quand Unreal en rend 60. Un plancher manqué s'écrit « manqué », avec le chiffre et la cause, et le mainteneur arbitre à la porte du chantier ; une cible manquée est publiée avec ce qui manque pour l'atteindre : elle ne fait pas échouer un chantier (confirmé par le mainteneur le 2026-11-16). La cible se lit sur la moyenne ; le rapport sur le 1 % le plus lent est publié à côté. |
+| Ce que la mesure vaut | La comparaison se fait sur Mac, où le backend d'Unreal est moins complet qu'ailleurs (`08-machine-de-reference.md`). Un rapport ne transpose pas ce chiffre à une autre plateforme. |
 
 Prérequis : un build d'Unreal 5.8 exécutable sur la machine de référence, avec les mêmes
 réglages d'affichage (DEC-050).
+
+Jusqu'à P3c, le moteur n'a ni ombres, ni ciel, ni post-traitement (DEC-065) : en P3, les
+scènes de comparaison sont rendues sans eux **des deux côtés**, Unreal étant réglé de
+même, et la fiche du banc le dit. La comparaison sur image complète commence en P3c.
+C-11 commence en P3c, avec l'image complète (DEC-074) : en P3, aucun rendu hors temps
+réel ne correspond à une image sans ombres ni ciel, et le rapport publie les captures
+côte à côte en écrivant C-11 « non mesuré ». C-11 se refait en P6, où les niveaux de
+détail lointains changent l'image, et en P10.
 
 ## Règles de mesure
 
@@ -62,17 +87,24 @@ réglages d'affichage (DEC-050).
 
 ## Quel chantier mesure quoi
 
-| Critère | P0 | P1 | P2 | P3 | P4 | P5 | P6 | P6b | P7 | P8 | P8b | P9 | P10 |
-|---------|:--:|:--:|:--:|:--:|:--:|:--:|:--:|:--:|:--:|:--:|:--:|:--:|:---:|
-| C-1 build incrémental | ● | ● | ● | ● | ● | ● | ● | ● | ● | ● | ● | ● | ● |
-| C-2 zéro allocation | | ● | ● | ● | ● | ● | ● | ● | ● | ● | | ● | ● |
-| C-3 zéro compilation de pipeline | | | ● | ● | ● | | ● | | ● | ● | | | ● |
-| C-4 scaling de l'ordonnanceur | | ● | | | | ● | | | | | | | |
-| C-5 scène immobile | | ● | ● | ● | | ● | ● | ● | | ● | | | ● |
-| C-6 régularité | | | ● | ● | ● | ● | ● | ● | ● | | | ● | ● |
-| C-7 latence | | | ● | ● | | | | | | ● | | ● | ● |
-| C-8 couverture de commande | | ● | ● | ● | ● | ● | ● | ● | ● | ● | ● | ● | ● |
-| C-9 couverture des réglages | | ● | ● | ● | ● | ● | ● | ● | ● | ● | ● | ● | ● |
-| C-S1 1 M d'instances | | | | ● | | | | | | | | | ● |
-| C-S2 chargement < 2 s | | | | | ● | | ● | | | | | | |
-| CMP-1 à CMP-3 | | | | ● | ● | ● | ● | | | | | | ● |
+| Critère | P0 | P1 | P2 | P3 | P3b | P3c | P4 | P5 | P6 | P6b | P7 | P8 | P8b | P9 | P10 |
+|---------|:--:|:--:|:--:|:--:|:---:|:---:|:--:|:--:|:--:|:---:|:--:|:--:|:---:|:--:|:---:|
+| C-1 build incrémental | ● | ● | ● | ● | ● | ● | ● | ● | ● | ● | ● | ● | ● | ● | ● |
+| C-2 zéro allocation | | ● | ● | ● | ● | ● | ● | ● | ● | ● | ● | ● | | ● | ● |
+| C-3 zéro compilation de pipeline | | | ● | ● | ● | ● | ● | | ● | | ● | ● | | | ● |
+| C-4 scaling de l'ordonnanceur | | ● | | | | | | ● | | | | | | | |
+| C-5 scène immobile | | ● | ● | ● | ● | ● | | ● | ● | ● | | ● | | | ● |
+| C-6 régularité | | | ● | ● | ● | ● | ● | ● | ● | ● | ● | | | ● | ● |
+| C-7 latence | | | ● | ● | | | | | | | | ● | | ● | ● |
+| C-8 couverture de commande | | ● | ● | ● | ● | ● | ● | ● | ● | ● | ● | ● | ● | ● | ● |
+| C-9 couverture des réglages | | ● | ● | ● | ● | ● | ● | ● | ● | ● | ● | ● | ● | ● | ● |
+| C-10 avance sur Unreal | | | | ● | | ● | ● | ● | ● | | | | | | ● |
+| C-11 qualité d'image | | | | | | ● | | | ● | | | | | | ● |
+| C-S1 1 M d'instances | | | | ● | | ● | | | | | | | | | ● |
+| C-S2 chargement < 2 s | | | | | | | ● | | ● | | | | | | |
+| CMP-1 à CMP-3 | | | | ● | | ● | ● | ● | ● | | | | | | ● |
+
+P3b mesure C-5 sur l'interface immobile et sur l'éditeur au repos, et C-6 sur la vue 3D
+placée dans l'éditeur (DEC-039). P3c remesure C-S1, CMP-1 et CMP-2 avec l'image complète.
+C-10 se mesure partout où une scène `cmp-*` est mesurée ; C-11 là où l'image complète
+change : P3c, P6 et P10 (DEC-074). Ailleurs, C-10 se lit face au dernier C-11 mesuré.

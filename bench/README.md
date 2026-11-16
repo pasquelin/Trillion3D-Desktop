@@ -13,7 +13,8 @@ Détail : `docs/regles/05-criteres-chiffres.md` et `docs/regles/08-machine-de-re
   dans `bench/resultats/<P#>/<nom>.json`.
 - Le résultat porte la machine, l'OS, le commit, la commande, la date, les paramètres et
   les métriques.
-- **Un seul banc à la fois** sur la machine.
+- **Un seul banc à la fois** sur la machine, et rien d'autre : ni compilation, ni Unreal
+  ouvert, sauf quand c'est lui qu'on mesure.
 - Profil release au niveau de CPU de la machine ; médiane de plusieurs exécutions ;
   échauffement exclu.
 - Les sorties brutes volumineuses vont dans `bench/resultats/brut/`, ignoré par git.
@@ -32,21 +33,41 @@ Les noms sont ceux des briefs de chantier. Chaque design confirme ou ajuste.
 | `scene-immobile-gpu` | P2 | C-5 |
 | `pacing` | P2 | C-6 |
 | `latence` | P2 | C-7 |
-| `rendu-1m-instances` | P3 | C-S1 |
-| `cmp-objets-dynamiques` | P3, P5 | CMP-1 |
-| `cmp-geometrie-massive` | P3, P10 | CMP-2 |
+| `rendu-1m-instances` | P3, P3c | C-S1 |
+| `cmp-objets-dynamiques` | P3, P3c, P5 | CMP-1, C-10 ; C-11 en P3c |
+| `cmp-geometrie-massive` | P3, P3c, P10 | CMP-2, C-10 ; C-11 en P3c et P10 |
+| `interface-au-repos` | P3b, P6b | C-5 |
+| `interface-charge` | P3b, P6b | coût d'un changement local |
+| `editeur-au-repos` | P3b, P8 | C-5 |
+| `editeur-vue-3d` | P3b, P8 | coût de l'éditeur sur la vue 3D |
+| `image-complete` | P3c | coût GPU par passe |
 | `chargement-niveau` | P4 | C-S2 |
 | `cook-incremental` | P4 | durée de recook |
 | `physique-scaling` | P5 | C-4 |
-| `cmp-traversee` | P4, P6 | CMP-3 |
+| `cmp-traversee` | P4, P6 | CMP-3, C-10 ; C-11 en P6 |
+| `animation-foule` | P6b | coût par personnage |
+| `audio-latence` | P6b | retard événement → son |
 | `iteration-code-de-jeu` | P7 | délai d'itération |
-| `editeur-au-repos` | P8 | C-5 |
+| `build-application` | P7 | durée de build, taille, démarrage |
 | `reseau-serveur` | P9 | coût serveur, bande passante |
 | `rendu-avance` | P10 | coût GPU par système |
 
 ## Comparaison avec Unreal
 
+Unreal est le minimum à faire (DEC-069). Chaque banc `cmp-*` publie le rapport entre les
+images par seconde du moteur et celles d'Unreal (C-10 : plancher, plus qu'Unreal ; cible,
+le double). L'écart de chacun à la même image de référence (C-11) se mesure en P3c, P6 et
+P10 (DEC-074) ; ailleurs, C-10 se lit face au dernier C-11 mesuré. La référence est le
+rendu hors temps réel d'Unreal sur la même scène (DEC-075). Unreal est mesuré dans son
+meilleur réglage raisonnable, jamais bridé ; aucune image interpolée ne compte.
+Détail : `docs/regles/05-criteres-chiffres.md`.
+
+Un **banc préparatoire** peut précéder un design, quand celui-ci doit choisir entre deux
+bibliothèques ou vérifier une capacité de la plateforme : il ne contient aucune logique
+du moteur (`docs/regles/03-techniques-de-pointe.md`, « Mesurer avant la porte »).
+
 Les bancs `cmp-*` décrivent leur scène assez précisément pour qu'elle soit reconstruite à
 l'identique dans Unreal 5.8 : nombre d'objets, de triangles, de lumières, trajectoire de
 caméra, résolution, durée. Les deux moteurs sont mesurés avec le même protocole, sur la
-même machine.
+même machine, et rendent les mêmes fonctions : tant que le moteur n'a ni ombres, ni ciel,
+ni post-traitement (jusqu'à P3c), Unreal est réglé sans eux et la fiche le dit.

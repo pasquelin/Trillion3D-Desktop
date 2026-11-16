@@ -13,13 +13,16 @@
 
 La préparation a livré (DEC-002) :
 
-- le workspace Cargo, 56 crates vides, chacune avec son chantier, sa couche et son design
+- le workspace Cargo, 62 crates vides, chacune avec son chantier, sa couche et son design
   déclarés (`tools/crates.tsv`, `docs/architecture/crates.md`) ;
 - les profils `dev`, `release` (imposé par le brief) et `profiling` ;
 - la stack imposée centralisée dans `[workspace.dependencies]` ;
 - la CI (`.github/workflows/ci.yml`), le contrôle de licences (`deny.toml`), le contrôle
   de conformité (`tools/check-conformite.sh`) ;
-- la vérification locale : `cargo check`, `cargo fmt --check` et `cargo clippy` passent.
+- la vérification locale : `cargo check`, `cargo fmt --check` et `cargo clippy` passent ;
+- la CI a tourné une fois, avec succès, sur le premier commit ;
+- la stack entière a été résolue une fois hors du workspace : elle tient ensemble, et ses
+  licences sont connues (`docs/regles/04-stack-imposee.md`, « Licences admises »).
 
 ## Ce qu'il reste à faire
 
@@ -32,9 +35,10 @@ La préparation a livré (DEC-002) :
 | 5 | **Niveaux de CPU** | Produire un build au plancher `apple-m1` et un build au niveau de la machine ; décrire le mécanisme de sélection au lancement. Le niveau x86-64-v3 est décrit, non mesuré. | T-BUILD-2 |
 | 6 | **Toolchain** | Rester sur la version stable et épingler la version exacte dans `rust-toolchain.toml`. Chiffrer ce que la version expérimentale ferait gagner : le mainteneur décide sur ces chiffres. | DEC-045 |
 | 7 | **Graphe de crates vérifié** | Un test échoue si une crate dépend d'une couche supérieure ou si un cycle apparaît. | D14, EX-1 de la spec |
-| 8 | **Profil release** | Vérifier que le profil imposé compile et mesurer sa durée, pour savoir ce que coûtera un build de banc. | T-BUILD-1 |
-| 9 | **CI** | GitHub Actions, dépôt privé (DEC-043, DEC-044) : le dépôt distant se crée à la demande du mainteneur ; faire tourner le workflow une fois, installer `cargo-deny` localement. | DEC-043 |
+| 8 | **Profil release** | Vérifier que le profil imposé compile et mesurer sa durée, pour savoir ce que coûtera un build de banc. Le profil retire les symboles (DEC-067) : vérifier que l'exécutable n'en contient plus, et que le profil `profiling` les garde pour Tracy. | T-BUILD-1, DEC-067 |
+| 9 | **CI et licences** | GitHub Actions, dépôt privé (DEC-043, DEC-044) : le workflow a déjà tourné une fois sur le squelette. Installer `cargo-deny` localement ; ajouter à la CI la mesure du temps de build et le build du profil release. Deux points relevés à la relecture du 2026-11-16, à régler ici : la CI pose les options du compilateur par une variable d'environnement, qui remplace celles de `.cargo/config.toml` (le niveau de CPU `apple-m1` n'y est donc pas appliqué) ; elle ne se déclenche que sur `main` et sur les demandes de fusion, alors qu'aucun agent ne pousse : dire comment une branche de lot passe la CI avant sa fusion, et le soumettre au mainteneur. | DEC-043, DEC-061, DEC-062 |
 | 10 | **Exemple** | `examples/p0-profilage` : un programme minimal qui émet des zones et un marqueur de frame visibles dans Tracy. | livrable |
+| 11 | **Arbres de travail** | Les lots s'implémentent chacun dans son arbre de travail git (DEC-062), donc chacun avec son dossier de build. Mesurer le coût d'un premier build dans un arbre neuf, et dire s'il faut un cache de build partagé entre arbres. | DEC-062, D14 |
 
 ## Défauts visés
 
@@ -74,14 +78,43 @@ en P1.
 ## Déroulé
 
 1. Lire `docs/specs/modules-et-build.md` et ce brief.
-2. Faire les tâches 1 à 10. Les tâches 1, 3, 4 et 7 sont indépendantes et peuvent être
-   menées en parallèle par des agents distincts.
+2. Faire les tâches 1 à 11, dans l'ordre du tableau « Ordre et fichiers » ci-dessous.
+   P0 n'a pas de porte « design validé » : l'implémenteur suit ce brief
+   (`docs/agents/implementeur.md`, « Exception : le chantier P0 »).
 3. Rédiger `docs/design/workspace.md` : choix faits, chiffres, alternatives rejetées,
    réponse à chaque `BLD-F#`, sections « Défauts évités » et « Techniques appliquées ».
-4. Lancer `tools/check-conformite.sh` et la CI.
+4. Lancer `tools/check-conformite.sh` et les contrôles de `AGENTS.md`. La CI ne part que
+   sur `main` et sur une demande de fusion, et aucun agent ne pousse : c'est le mainteneur
+   qui la déclenche.
 5. Rédiger `docs/rapports/RAPPORT-P0.md` selon le gabarit.
 6. Mettre à jour `docs/plan/ETAT.md`.
 7. **STOP.** Rendre la main au mainteneur.
+
+## Ordre et fichiers
+
+P0 n'a pas de design pour fixer les fichiers de chaque lot : ce tableau en tient lieu.
+**Une ligne est un lot** : un agent, un arbre de travail, une branche (DEC-062). Les lots
+se suivent, ils ne tournent pas en parallèle : chacun inscrit quelque chose dans
+`Cargo.toml` ou change `Cargo.lock`, et une mesure de temps de build se fait seule sur la
+machine, sans autre compilation (`bench/README.md`). Entre deux lots, le mainteneur
+demande la fusion du précédent : le lot suivant part du `main` qui le contient.
+
+| Ordre | Lot et branche | Tâches | Fichiers possédés |
+|:---:|----------------|--------|-------------------|
+| 1 | `lot/P0-profilage` | 1 et 2 (Tracy), 10 (exemple) | `crates/t3dd_profiling/`, `examples/p0-profilage/`, l'inscription de l'exemple dans les membres du workspace, `Cargo.lock` |
+| 2 | `lot/P0-outillage` | 3 (outillage de mesure), 7 (test du graphe de crates) | la crate `xtask`, son inscription dans les membres du workspace, l'alias dans `.cargo/config.toml`, `Cargo.lock` |
+| 3 | `lot/P0-mesures` | 4, 5, 6, 8, 11 : les mesures et les choix qui en sortent, une à la fois | `Cargo.toml` (profils), `.cargo/config.toml` (éditeur de liens, niveaux de CPU), `rust-toolchain.toml`, les résultats dans `bench/resultats/P0/` |
+| 4 | `lot/P0-ci` | 9 (CI et licences) | `.github/workflows/ci.yml` ; `deny.toml`, sans allonger la liste blanche des licences : seul le mainteneur le fait (DEC-061) |
+
+Les mesures du lot 3 se font avec l'outil du lot 2 : chaque chiffre vient d'une commande
+rejouable. `docs/design/workspace.md` et le rapport s'écrivent sur `main`, après la
+fusion du dernier lot, par l'agent qui clôt le chantier.
+
+Le contrôle de conformité a été durci à la relecture du 2026-11-16. La seule crate
+dispensée de la porte « design validé » est `t3dd_profiling`, inscrite dans une liste
+figée du script : passer une autre crate à « P0 » est une erreur. `xtask` et l'exemple,
+hors de `crates/`, n'attendent pas de design, mais restent soumis aux contrôles de
+vocabulaire et de code propre.
 
 ## Terminé quand
 
@@ -90,4 +123,10 @@ en P1.
 - [ ] Le choix d'itération en dev est fait, chiffres à l'appui.
 - [ ] Le test du graphe de crates passe.
 - [ ] `docs/design/workspace.md` et `docs/rapports/RAPPORT-P0.md` sont déposés.
-- [ ] `tools/check-conformite.sh` et la CI passent.
+- [ ] `tools/check-conformite.sh` passe ; la CI passe sur `main` une fois le mainteneur
+      l'ayant déclenchée.
+- [ ] Les choix du lot 3 (éditeur de liens, niveaux de CPU, profils, tâches 8 et 11) sont
+      faits, chacun avec sa mesure.
+- [ ] La CI mesure le temps de build et construit le profil release ; `cargo deny` tourne
+      en local ; la façon dont une branche de lot passe la CI avant sa fusion est
+      proposée au mainteneur.

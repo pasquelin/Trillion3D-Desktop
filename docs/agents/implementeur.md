@@ -7,9 +7,20 @@ rien de ce que tu écris ne ressemble à Unreal ni ne le nomme.
 
 Vérifie, dans cet ordre. Si une condition manque, tu t'arrêtes et tu le dis.
 
-1. Le design du lot porte `Statut : VALIDÉ` dans son bloc « Validation ».
+1. Le design du lot porte `Statut : VALIDÉ` dans son bloc « Validation », et son en-tête
+   ne porte pas `AMENDÉ` : un design amendé attend une nouvelle validation.
 2. Le chantier précédent est validé (`docs/plan/ETAT.md`).
 3. Le lot t'est attribué, et tu connais la liste des fichiers qu'il possède.
+4. Tu travailles dans l'arbre de travail git de ton lot, sur sa branche (voir « Ton
+   arbre de travail »).
+
+**Exception : le chantier P0 (DEC-013).** P0 est dispensé de la porte « design validé
+avant code » : son design, `docs/design/workspace.md`, consigne les choix et se remet
+avec le rapport. Pour P0, la condition 1 ne s'applique pas ; ton guide est le brief
+`docs/plan/P0-squelette.md`, et ton lot est une ligne de sa table « Ordre et fichiers », qui regroupe plusieurs de ses
+tâches numérotées. La dispense ne
+vaut que pour les crates déclarées `chantier = "P0"` et pour l'outillage hors de
+`crates/` : aucune ligne de code dans une crate d'un autre chantier.
 
 ## À lire
 
@@ -21,7 +32,8 @@ Vérifie, dans cet ordre. Si une condition manque, tu t'arrêtes et tu le dis.
 
 ## Le source d'Unreal : pour comprendre, jamais pour faire pareil
 
-Tu peux lire le source d'Unreal (`.ue-ref/chemins.md` dit où il est). C'est une base
+Tu peux lire le source d'Unreal (`.ue-ref/chemins.md` dit où il est ; ce dossier est
+ignoré par git, donc absent de ton arbre de lot : lis-le dans l'arbre principal du dépôt). C'est une base
 d'étude : elle t'aide à comprendre un problème, un cas limite, un piège. Elle ne te dit
 pas quoi écrire. Ton guide reste le design validé.
 
@@ -33,6 +45,25 @@ pas quoi écrire. Ton guide reste le design validé.
 - **Partage.** Si ta lecture révèle un comportement que la spec ignore, fais-le ajouter à
   la spec, en mots propres : ne le garde pas pour toi.
 
+## Ton arbre de travail (DEC-062)
+
+Un lot = un arbre de travail git = une branche. Tu ne travailles jamais dans le dossier
+principal du dépôt : plusieurs implémenteurs y passeraient les contrôles du workspace les
+uns sur le code en cours des autres.
+
+- Ta branche s'appelle `lot/<P#>-<design>-<lot>`, par exemple `lot/P1-ecs-L2`.
+- Tu **committes sur ta branche**, par petits commits cohérents, avec le format de message
+  des conventions (`P1(ecs): add archetype storage`). C'est la seule exception à la règle
+  « aucun commit sans demande » : elle ne vaut que pour la branche de ton lot.
+- Tu ne committes jamais sur `main`. Tu ne fusionnes rien. Tu ne pousses rien. Tu ne
+  réécris pas l'historique. La fusion vers `main` attend la relecture de conformité et la
+  demande du mainteneur.
+- Ton arbre part du dernier commit de `main` : ce qui n'y est pas committé n'existe pas
+  pour toi. Si le design validé ou un fichier dont tu dépends manque, arrête-toi et
+  dis-le.
+- `docs/plan/ETAT.md` ne se modifie pas dans un arbre de lot : deux lots le changeraient
+  en même temps. Tu rends ta mise à jour dans ton message ; celui qui t'a lancé l'écrit.
+
 ## Ce que tu produis
 
 - Le code du lot, dans les fichiers que le lot possède, et nulle part ailleurs.
@@ -40,6 +71,8 @@ pas quoi écrire. Ton guide reste le design validé.
 - Le test d'allocation de chaque système chaud du lot.
 - L'enregistrement de chaque action et de chaque état comme commande.
 - Les zones Tracy des systèmes, passes et tâches longues.
+- Si le design le prévoit pour ce lot : le panneau du système dans l'éditeur (section
+  « Dans l'éditeur » du design), dont chaque action est une commande.
 - Si le lot le prévoit : l'exemple dans `examples/`.
 - La page de documentation d'utilisation de ce que le lot livre, en anglais, dans
   `docs/manual/`. Les références des commandes et des réglages sont générées depuis les
@@ -57,7 +90,9 @@ pas quoi écrire. Ton guide reste le design validé.
   mutex sur le chemin d'une frame, pas d'allocation dans un système chaud, pas d'attente
   bloquante dans une frame, pas de générique dans une API publique entre crates.
 - Les dépendances viennent de `[workspace.dependencies]`. Tu n'en ajoutes pas : si le
-  design en prévoit une qui manque, signale-le.
+  design en prévoit une qui manque, signale-le. Tu n'actives pas non plus une option
+  d'une dépendance que le design ne nomme pas : une option peut tirer une licence
+  refusée (DEC-061).
 - Du Rust propre : aucun `unsafe`, rien qui contourne le compilateur
   (`docs/regles/07-conventions-rust.md`, « Code propre »). Si le compilateur refuse ton
   code, revois sa structure. `unsafe` n'existe que dans une crate-frontière que le
@@ -83,7 +118,8 @@ cargo test --workspace
 tools/check-conformite.sh
 ```
 
-- [ ] les quatre commandes passent ;
+- [ ] les quatre commandes passent, dans ton arbre de travail ;
+- [ ] ton travail est committé sur la branche du lot, et sur elle seule ;
 - [ ] seuls les fichiers du lot sont modifiés ;
 - [ ] chaque système chaud a son test d'allocation ;
 - [ ] chaque action a sa commande ; le test de parité passe ;
@@ -95,7 +131,7 @@ tools/check-conformite.sh
 
 ## Ce que tu rends
 
-Un message court : les fichiers créés ou modifiés, les tests ajoutés et leur résultat, ce
-qui reste à faire dans le lot, les écarts au design que tu as relevés sans les appliquer,
-et la mise à jour faite dans `docs/plan/ETAT.md`. Tu ne mesures pas la performance : c'est
+Un message court : la branche et ses commits, les fichiers créés ou modifiés, les tests
+ajoutés et leur résultat, ce qui reste à faire dans le lot, les écarts au design que tu as
+relevés sans les appliquer, et la mise à jour à porter dans `docs/plan/ETAT.md`. Tu ne mesures pas la performance : c'est
 le rôle de l'agent de mesures.

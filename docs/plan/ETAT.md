@@ -1,15 +1,21 @@
 # État du projet
 
 > À lire avant toute action. À mettre à jour à la fin de chaque étape, par un seul agent à
-> la fois. Dernière mise à jour : 2026-11-16 (fin de la préparation, seconde passe).
+> la fois. Dernière mise à jour : 2026-11-16 (relecture de conformité des revues, questionnaire du
+> mainteneur).
 
 ## Où on en est
 
-**La préparation est terminée. Aucun chantier n'a commencé.**
+**La préparation est terminée et relue. Aucun chantier n'a commencé.**
 
 Prochaine action possible : **P0**, dès que le mainteneur le lance
 (`docs/plan/P0-squelette.md`). Les designs de P1 ne démarrent qu'après la validation de
 P0.
+
+P0 part d'un `main` propre : les arbres de travail des lots partent du dernier commit de
+`main` (DEC-062), et ce qui n'y est pas committé n'existe pas pour eux. Tant que
+`git status` montre des changements non committés sur `main`, le commit des revues de
+préparation reste à demander par le mainteneur, et P0 ne part pas.
 
 ## Portes
 
@@ -17,7 +23,7 @@ P0.
 |-------|------|-------------|
 | Lancement de P0 | **en attente du mainteneur** | — |
 | STOP-P0 | fermée | rapport P0 à produire |
-| STOP-design P1 | fermée | six designs à produire |
+| STOP-design P1 | fermée | sept designs à produire |
 | toutes les suivantes | fermées | — |
 
 ## Chantiers
@@ -27,35 +33,115 @@ Légende : `—` pas commencé · `B` brouillon · `S` soumis · `V` validé · 
 | # | Chantier | Specs | Références Trillion3D | Designs | Validation designs | Code | Mesures | Rapport | Validation chantier |
 |:---:|----------|:---:|:---:|:---:|:---:|:---:|:---:|:---:|:---:|
 | P0 | Squelette | B (1) | — | — | sans objet | squelette vide livré | — | — | — |
-| P1 | Cœur | B (5) | 2 | — (0/6) | — | — | — | — | — |
+| P1 | Cœur | B (5) | 2 | — (0/7) | — | — | — | — | — |
 | P2 | Couche GPU et présentation | B (4) | — | — (0/4) | — | — | — | — | — |
 | P3 | Renderer et niveaux de rendu | B (3) | 3 | — (0/4) | — | — | — | — | — |
+| P3b | Premier éditeur | B (2), lecture à compléter | 2 | — (0/2) | — | — | — | — | — |
+| P3c | Image complète | — (1 à écrire) | 2 | — (0/3) | — | — | — | — | — |
 | P4 | Assets | B (2) | 2 | — (0/2) | — | — | — | — | — |
 | P5 | Physique | B (1) | — | — (0/1) | — | — | — | — | — |
 | P6 | Monde | B (1) | 1 | — (0/1) | — | — | — | — | — |
-| P6b | Animation, audio, interface en jeu | B (3) | 2 | — (0/3) | — | — | — | — | — |
+| P6b | Animation, audio, interface des jeux | B (2) | 2 | — (0/2) | — | — | — | — | — |
 | P7 | Code de jeu et application native | B (1) | 1 | — (0/2) | — | — | — | — | — |
-| P8 | Éditeur | B (1) | 2 | — (0/2) | — | — | — | — | — |
+| P8 | Éditeur complet et mode Play | B (1, partagée avec P3b) | 2 | — (0/2) | — | — | — | — | — |
 | P8b | Export web | sans objet | 1 | — (0/1) | — | — | — | — | — |
 | P9 | Réseau | B (1) | — | — (0/1) | — | — | — | — | — |
 | P10 | Rendu avancé | B (4) | 3 | — (0/4) | — | — | — | — | — |
 
 Les 27 specs sont au statut BROUILLON : rédigées par des agents lecteurs, passées au
-contrôle automatique, jamais relues par un humain. Index : `docs/specs/README.md`.
+contrôle automatique, **relues trois fois par des agents le 2026-11-16** (deux fois face
+au source, une fois en conformité), jamais relues par un humain. Index : `docs/specs/README.md`.
 
-Les 9 études de Trillion3D (`docs/references/`) sont dans le même état : lues par des
-agents, non relues. Elles donnent des notions ; elles ne fixent aucun plafond (DEC-057).
+Les 9 études de Trillion3D (`docs/references/`) sont dans le même état. Elles donnent des
+notions ; elles ne fixent aucun plafond (DEC-057) et leurs noms n'engagent pas le moteur
+(DEC-060).
+
+### Ce que la relecture du 2026-11-16 a établi
+
+| Objet | Contrôlé | Résultat |
+|-------|----------|----------|
+| Specs d'Unreal | un peu plus de 200 affirmations, dans le source d'Unreal 5.8 : cinq à huit par spec, les défauts graves et les chiffres d'abord | 6 fausses, une quinzaine imprécises : toutes corrigées, avec les défauts et les exigences qui s'appuyaient dessus. Aucun extrait de code ni nom de fichier d'Unreal ; les termes internes relevés sont remplacés par des descriptions neutres. |
+| Études de Trillion3D | environ 75 affirmations, dans le source de Trillion3D | 1 fausse, quelques imprécises : corrigées. Exigences reformulées en propositions ; ce qui vient d'Unreal est signalé dans chaque étude ; les limites du web sont devenues des règles de l'export. |
+| Stack imposée | résolue en entier hors du workspace : 820 paquets | aucune licence GPL ou LGPL imposée ; trois dépendances tiraient une licence refusée par DEC-061 : `rs-utcp` (écartée), `quinn` (option coupée), `kira` (en suspens, O-17) |
+| Outillage | compilation, format, lints, tests, conformité, générateurs | tout passe ; les générateurs ne produisent aucun écart |
+
+### Ce que la troisième revue a établi et corrigé
+
+Relecture indépendante de toute la préparation, demandée par le mainteneur le même jour.
+
+| Objet | Contrôlé | Résultat |
+|-------|----------|----------|
+| Specs d'Unreal | 96 autres affirmations, dans le source d'Unreal 5.8 | 1 fausse (le thread audio est actif par défaut dans un jeu), 9 imprécises, 1 interprétation erronée (Unreal recouvre déjà simulation et rendu), des manques non annoncés : corrigés dans 26 specs, chaque fait revérifié dans le source ; les manques sont annoncés en section 15. Aucun code ni nom interne d'Unreal. |
+| Études de Trillion3D | 47 affirmations, dans le source de Trillion3D | aucune valeur fausse ; 1 provenance fausse et 5 imprécisions : corrigées dans les 9 études. Chacune porte maintenant sa date de lecture et sa section « Ce qui vient d'Unreal : ne se reprend pas ». |
+| Portes automatiques | essayées sur une copie du dépôt | toutes tiennent ; deux failles corrigées dans `tools/check-conformite.sh` : la porte se contournait par le manifeste d'une crate, et le dossier de build d'un arbre de travail donnait de fausses erreurs |
+| Cohérence du plan | 72 décisions, 32 risques, techniques, critères, crates et designs, recoupés par script | aucun identifiant orphelin ; la stack existe aux versions déclarées sur le registre public |
+| Décisions du mainteneur | DEC-069 à DEC-072 | Unreal est le minimum : critères C-10 et C-11 ; les techniques les plus récentes ; rien de ce que Trillion3D tient d'Unreal n'entre ; les maths sont communes (`t3dd_math`) |
+
+### Relecture de conformité des revues, et questionnaire
+
+Le mainteneur a demandé de relire les changements avant leur commit. Quatre agents de
+conformité ont relu le diff par lot : socle, plan, specs, études.
+
+| Lot | Écarts trouvés | Suite |
+|-----|----------------|-------|
+| Outillage | le contrôle des fichiers interdits ne voyait plus rien dans un dossier nommé `target` ; la porte se contournait encore par `tools/crates.tsv` ; le code hors de `crates/` échappait au vocabulaire et au contrôle d'`unsafe` | corrigé : seul le dossier de build de la racine est écarté, la liste des crates dispensées de la porte est figée dans le script, tout le code du dépôt est contrôlé ; douze cas de violation essayés sur une copie |
+| Specs | deux passages suivaient le code d'Unreal pas à pas, dont un rapportait deux de ses commentaires ; dix écarts majeurs (limites du backend Metal d'Unreal écrites comme limites de la plateforme, exigences qui imposaient un mécanisme, valeurs par défaut sans origine) | corrigé dans 24 specs par deux agents lecteurs, chaque valeur par défaut revérifiée dans le code et dans la configuration |
+| Études | trois passages rangeaient parmi ce qui est du mainteneur, ou « se transpose tel quel », ce que l'étude dit repris d'Unreal ; une même origine dite différemment d'une étude à l'autre | corrigé dans les 9 études : chaque élément est rangé dans une de trois classes (établi venir d'Unreal, origine à établir, du mainteneur) |
+| Règles et plan | critères C-10 et C-11 mesurés à des chantiers différents selon le document ; une fusion sans le mainteneur dans le déroulé d'un chantier ; des lots de P0 qui partageaient des fichiers ; des faits de plateforme écrits sans réserve | corrigé ; P0 se fait en quatre lots, l'un après l'autre |
+
+Le mainteneur a répondu à huit questions : DEC-073 à DEC-077, et la confirmation de
+DEC-069 (le double est une cible) et de DEC-070 (tous les designs).
+
+Ce contrôle a une limite : les corrections ont été vérifiées par des contrôles ciblés,
+passage par passage, et par les contrôles automatiques. Elles n'ont pas été relues une
+seconde fois en entier par un agent de conformité.
+
+Ce que cette relecture **n'est pas** : une relecture humaine, ni un contrôle exhaustif.
+Une affirmation non contrôlée n'est pas une affirmation confirmée. Chaque chantier
+commence toujours par relire ses specs.
+
+Lectures à compléter avant leur chantier, listées en section 15 des specs concernées :
+
+| Spec | Ce qui manque | Avant |
+|------|---------------|-------|
+| `interface-en-jeu.md` | saisie de texte, menus, glisser-déposer, arbres, styles, écritures complexes, accessibilité | les designs de P3b |
+| `editeur.md` | panneaux ancrables et leurs points d'accroche, arbre de scène, manipulateurs, vues multiples, raccourcis ; puis éditeurs spécialisés et extensibilité | P3b ; puis P8 |
+| `ombres-ciel-et-image.md` | la spec entière | les designs de P3c |
+| `animation.md` | cinématique inverse, reciblage, visages : lus en surface | le design de P6b |
+| `physique.md` | ce qui est propre à Jolt : formes, capacités, détection continue, couches | le design de P5, dans la documentation de Jolt |
+| `assets-registre-et-cook.md` | sortie du cook par type d'asset, navigateur d'assets, surveillance de fichiers sur macOS | les designs de P4 |
+| `monde.md` | constructeurs de niveaux de détail lointains | le design de P6 |
+
+Manques trouvés par la troisième revue, annoncés depuis en section 15 des specs :
+
+| Spec ou source | Ce qui manque | Avant |
+|----------------|---------------|-------|
+| `core-modele-objet.md`, avec les deux specs d'assets | versions d'un document et leur migration, compositions réutilisables, identités stables | le design `scene.md`, en P1 |
+| `pilotage-et-automatisation.md` | profils nommés, hiérarchie des fichiers de configuration, bornes et description d'un réglage | le design `reglages.md`, en P1 |
+| documentation Apple | niveaux de cœurs performance et efficacité, classes de qualité de service : Unreal ne les utilise pas sur macOS, rien à y lire | le design `ordonnanceur.md`, en P1 |
+| `shaders-et-pipelines.md` | spécialisation tardive et ubershaders, nombre de pipelines d'une scène type | les designs de P2 |
+| `renderer-shading-et-eclairage.md` | l'éclairage groupé par grille, les contraintes du G-buffer sur GPU à tuiles | le design `eclairage.md`, en P3 |
+| `interface-en-jeu.md` | contraintes de mise en page, primitives visuelles, animations d'interface, capture de la souris et curseur pour une vue 3D | les designs de P3b |
+| `editeur.md` | création, suppression et parentage d'entités avec leur annulation, dessin de l'éditeur dans la vue 3D, catalogue de l'inspecteur, document de scène, mode sans fenêtre | les designs de P3b |
+| `trillion3d-interface.md` | états de survol, d'appui et de focus par composant, icônes, courbes d'animation, captures de référence | les designs de P3b |
+| aucune spec | structure physique d'un squelette, mouvement de personnage, données de collision cuites, édition d'un monde plus grand que ce qui est chargé | les designs de P5, P6 et P6b |
+| aucune spec | ce qu'est un jeu livré : empaquetage, signature, symboles, démarrage | le design `application-native.md`, en P7 |
+| `reseau.md` | poignée de main et vie d'une connexion, appels distants, lien entre pertinence et zones du monde | le design de P9 |
+| `physique.md`, `reseau.md` | réplication et prédiction de la physique : aucune des deux specs ne les porte | le design de P5 (resimulation), puis celui de P9 (réplication) |
+| `illumination-globale.md` | rééchantillonnage par réservoirs, éclairage à nombreuses lumières, débruitage des reflets : lus en survol | les designs de P10 |
+| `trillion3d-export-web.md` | schémas champ par champ du niveau et des fichiers de tables, un exemple complet | le design de P8b |
 
 ## Designs
 
-Trente-deux designs à produire.
+Trente-sept designs à produire.
 
 | Design | Chantier | Statut | Crates qu'il débloque |
 |--------|:---:|:---:|-----------------------|
 | `workspace.md` | P0 | — | `t3dd_profiling` (dispensée de la porte, DEC-013) |
-| `core.md` | P1 | — | `t3dd_base`, `t3dd_alloc`, `t3dd_engine` |
+| `core.md` | P1 | — | `t3dd_base`, `t3dd_math`, `t3dd_alloc`, `t3dd_engine` |
 | `ordonnanceur.md` | P1 | — | `t3dd_topology`, `t3dd_tasks` |
 | `ecs.md` | P1 | — | `t3dd_ecs`, `t3dd_ecs_macros`, `t3dd_reflect`, `t3dd_reflect_macros` |
+| `scene.md` | P1 | — | `t3dd_scene` |
 | `frame.md` | P1 | — | `t3dd_frame` |
 | `commandes.md` | P1 | — | `t3dd_command`, `t3dd_command_macros`, `t3dd_cli`, `t3dd_mcp`, `t3dd_utcp` |
 | `reglages.md` | P1 | — | `t3dd_settings` |
@@ -67,16 +153,20 @@ Trente-deux designs à produire.
 | `eclairage.md` | P3 | — | `t3dd_material`, `t3dd_lighting` |
 | `upscaling.md` | P3 | — | `t3dd_upscale` |
 | `niveaux-de-rendu.md` | P3 | — | `t3dd_render_levels` |
+| `interface-de-jeu.md` | P3b | — | `t3dd_ui` |
+| `editeur.md` | P3b | — | `t3dd_editor` |
+| `ombres.md` | P3c | — | `t3dd_shadows` |
+| `ciel-et-atmosphere.md` | P3c | — | `t3dd_sky` |
+| `image-finale.md` | P3c | — | `t3dd_final_image` |
 | `assets.md` | P4 | — | `t3dd_asset`, `t3dd_import`, `t3dd_cook` |
 | `io-et-streaming.md` | P4 | — | `t3dd_io`, `t3dd_streaming` |
 | `physique.md` | P5 | — | `t3dd_physics` |
 | `monde.md` | P6 | — | `t3dd_world` |
 | `animation.md` | P6b | — | `t3dd_animation` |
 | `audio.md` | P6b | — | `t3dd_audio` |
-| `interface-de-jeu.md` | P6b | — | `t3dd_ui` |
 | `code-de-jeu.md` | P7 | — | `t3dd_game`, `t3dd_hot_reload`, `t3dd_wasm_host` |
 | `application-native.md` | P7 | — | `t3dd_bundle` |
-| `editeur.md` | P8 | — | `t3dd_editor` |
+| `editeur-complet.md` | P8 | — | `t3dd_editor_tools` |
 | `mode-play.md` | P8 | — | `t3dd_editor_protocol`, `t3dd_player` |
 | `export-web.md` | P8b | — | `t3dd_export_web` |
 | `reseau.md` | P9 | — | `t3dd_net`, `t3dd_replication` |
@@ -86,7 +176,7 @@ Trente-deux designs à produire.
 | `texturing-virtuel.md` | P10 | — | `t3dd_virtual_texture` |
 
 Chaque crate a un chantier et un design : le contrôle de conformité refuse tout code
-dans une crate dont le design n'est pas validé.
+dans une crate dont le design n'est pas validé. Soixante-deux crates, toutes vides.
 
 ## Critères
 
@@ -103,30 +193,48 @@ Aucun critère n'a encore été mesuré.
 | C-7 latence | non mesuré | — |
 | C-8 couverture de commande | non mesuré | — |
 | C-9 couverture des réglages | non mesuré | — |
+| C-10 avance sur Unreal (plancher : plus que lui ; cible : le double) | non mesuré | — |
+| C-11 qualité d'image (mesuré en P3c, P6 et P10) | non mesuré | — |
 | C-S1 1 M d'instances | non mesuré | — |
 | C-S2 chargement du niveau | non mesuré | — |
 
 ## Vérifications de la préparation
 
-Relevées le 2026-11-16 sur la machine de référence.
+Relevées le 2026-11-16 sur la machine de référence, après la relecture de conformité.
 
 | Vérification | Résultat |
 |--------------|----------|
-| `cargo check --workspace --all-targets` | passe (56 crates vides) |
+| `cargo check --workspace --all-targets` | passe (62 crates vides) |
 | `cargo fmt --all --check` | passe |
 | `cargo clippy --workspace --all-targets`, avertissements refusés | passe |
-| `tools/check-conformite.sh` | 0 erreur ; sept contrôles, dont les noms d'Unreal et le code propre |
-| Contrôle des licences (`cargo deny`) | **non exécuté** : l'outil n'est pas installé sur la machine ; aucune dépendance externe n'est encore utilisée |
-| CI | **jamais exécutée** : GitHub Actions est retenu (DEC-043), le dépôt distant n'existe pas encore |
-| Git | premier commit fait ; dépôt privé `Trillion3D-Desktop` sur GitHub (DEC-043, DEC-044) |
+| `cargo test --workspace` | passe (aucun test : les crates sont vides) |
+| `tools/check-conformite.sh` | 0 erreur ; sept contrôles, dont les noms d'Unreal et le code propre ; douze cas de violation essayés sur une copie après durcissement |
+| Générateurs | `tools/gen-index-specs.sh` et `tools/gen-carte-crates.sh` relancés : 27 specs, 417 défauts relevés, 62 crates |
+| Contrôle des licences (`cargo deny`) | **non exécuté en local** : l'outil n'est pas installé sur la machine. La CI l'a exécuté. Aucune dépendance externe n'est encore utilisée par une crate ; la stack a été résolue à part (table ci-dessus). |
+| CI | **exécutée une fois, avec succès**, sur le premier commit (`6f639ff`). Elle repassera sur le commit des revues de préparation, une fois demandé et poussé par le mainteneur. |
+| Git | premier commit fait et poussé ; dépôt privé `Trillion3D-Desktop` sur GitHub (DEC-043, DEC-044) |
 
 ## En attente du mainteneur
 
-- Lancer P0.
-- Dans Trillion3D : terminer la correction de ce qu'il tient d'Unreal, puis le signaler
-  pour que les études de rendu soient relues (T3D-11).
-- Renommer le dossier local en `Trillion3D-Desktop`, s'il le souhaite.
-- Plus tard : la question O-3, à trancher en arrivant à P6b.
+- Demander le commit des changements des revues de préparation, s'il n'est pas fait
+  (`git status`), puis lancer P0.
+- Confirmer ou corriger cinq choix faits par un agent en son absence :
+  - la section « Dans l'éditeur » des designs est exigée dès P3c, premier chantier après
+    P3b, et non à partir de P4 comme l'écrivait DEC-063 avant que P3c existe ;
+  - la règle des bancs préparatoires, qui dit qui mesure avant la porte d'un design
+    (`docs/regles/03-techniques-de-pointe.md`, « Mesurer avant la porte ») ;
+  - deux lectures inscrites dans DEC-069 : « plus belle » se mesure par l'écart à une
+    image de référence, et la cible du double se lit sur la moyenne ;
+  - un design amendé est signalé par un avertissement qui ne bloque pas (R-29) ;
+  - deux sujets ajoutés au périmètre de P8 sans décision : l'ouverture de l'éditeur aux
+    extensions, et le travail à plusieurs sur un projet versionné.
+- Pendant P0 : dire comment une branche de lot passe la CI avant sa fusion (tâche 9).
+- Plus tard : la mesure d'écart et la mesure de stabilité de l'image (O-18), à la porte
+  de `image-finale.md` ; la référence, le rendu hors temps réel d'Unreal, s'essaie en P2.
+- Dans Trillion3D : terminer la correction et le renommage de ce qu'il tient d'Unreal,
+  puis le signaler pour que les études soient remises à jour (T3D-11).
+- Plus tard : la question O-3, à trancher en arrivant à P6b ; la question O-17 (audio),
+  à la porte du design `audio.md`.
 
 ## Journal
 
@@ -143,4 +251,10 @@ Relevées le 2026-11-16 sur la machine de référence.
 | 2026-11-16 | Décisions du mainteneur : éditeur bâti sur notre système d'interface, egui retiré (DEC-040) ; la vue 3D ne perd rien dans l'éditeur (DEC-039) ; logique de jeu compilée en WebAssembly pour le web (DEC-041) ; licence de Trillion3D non bloquante (DEC-038) ; « cook » gardé (DEC-035). |
 | 2026-11-16 | Questionnaires : toutes les questions ouvertes sont tranchées sauf O-3 (DEC-043 à DEC-056). Agents architecte, implémenteur et conformité sur le modèle le plus capable. |
 | 2026-11-16 | Décisions du mainteneur : du Rust propre, aucun `unsafe` hors crates-frontière autorisées (DEC-042), avec contrôle automatique ; Trillion3D sert au web et donne des notions, le natif vise plus haut et ne se bride qu'à l'export (DEC-057). Trois études de plus : particules, terrain et végétation, séquenceur et navigation. |
-| 2026-11-16 | Le moteur s'appelle Trillion3D Desktop, préfixe `t3dd_` (DEC-058). Documentation de développement en français et provisoire ; documentation d'utilisation en anglais, dans `docs/manual/` (DEC-059). Choix de préparation confirmés en bloc. Premier commit et dépôt privé. La préparation s'arrête ici, à la demande du mainteneur. |
+| 2026-11-16 | Le moteur s'appelle Trillion3D Desktop, préfixe `t3dd_` (DEC-058). Documentation de développement en français et provisoire ; documentation d'utilisation en anglais, dans `docs/manual/` (DEC-059). Choix de préparation confirmés en bloc. Premier commit et dépôt privé. |
+| 2026-11-16 | Seconde revue de préparation. Relecture par agents des 27 specs face au source d'Unreal et des 9 études face au source de Trillion3D ; résolution de la stack ; contrôle de l'outillage. Specs corrigées, études reprises. |
+| 2026-11-16 | Décisions du mainteneur, par questionnaire : Trillion3D est une cible d'export, nos noms l'emportent (DEC-060, remplace DEC-054) ; refus de MPL-2.0 et de CDLA-Permissive-2.0 (DEC-061) ; lots en arbres de travail séparés, commits sur la branche du lot (DEC-062) ; premier éditeur après P3, chantier P3b (DEC-063) ; audio tranché en P6b (DEC-064, O-17) ; image complète après le premier éditeur, chantier P3c (DEC-065) ; format de scène en P1 (DEC-066) ; code livré non lisible (DEC-067) ; lancer Unreal est permis pour comprendre (DEC-068). Quinze chantiers, trente-sept designs, soixante et une crates. |
+| 2026-11-16 | Troisième revue de préparation, indépendante. Six agents lecteurs relisent les 27 specs face au source d'Unreal et les 9 études face au source de Trillion3D ; le socle, les briefs et l'outillage sont relus et recoupés. Corrections : 26 specs, 9 études, briefs P0, P1, P2, P3, P3c, P6b, P8b et P10, règles, gabarits, contrôle de conformité. |
+| 2026-11-16 | Décisions du mainteneur : Unreal est le minimum à faire, toujours plus d'images par seconde que lui pour une image plus belle, avec le double pour cible (DEC-069, critères C-10 et C-11) ; toutes les techniques les plus récentes, état de l'art à chaque design (DEC-070) ; on ne copie pas, y compris à travers le code de Trillion3D (DEC-071) ; les maths sont communes, crate `t3dd_math`, la bibliothèque de maths de Trillion3D candidate (DEC-072). Quinze chantiers, trente-sept designs, soixante-deux crates. |
+| 2026-11-16 | Relecture de conformité des changements des revues, à la demande du mainteneur : 6 écarts bloquants, 34 majeurs, une soixantaine de mineurs, dans l'outillage, les specs, les études, les règles et le plan. Tous corrigés : contrôle de conformité réécrit et essayé sur douze cas, 24 specs et 9 études reprises par des agents lecteurs, règles, gabarits, consignes et briefs alignés. |
+| 2026-11-16 | Questionnaire au mainteneur, huit réponses : une origine non établie est un indice permis (DEC-073) ; la qualité d'image se mesure en P3c, P6 et P10 (DEC-074), face au rendu hors temps réel d'Unreal (DEC-075) ; l'allocateur de test passe par une bibliothèque, à défaut par une crate-frontière dédiée (DEC-076) ; l'export web lance le compilateur de Trillion3D comme un programme séparé (DEC-077) ; le double d'Unreal est confirmé comme cible, l'état de l'art vaut pour tous les designs. P0 se fait en quatre lots, l'un après l'autre. |

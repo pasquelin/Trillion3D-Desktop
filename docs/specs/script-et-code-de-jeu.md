@@ -7,7 +7,7 @@
 | **Version UE lue** | 5.8 |
 | **Date** | 2026-11-16 |
 | **Modules UE parcourus** | Core, CoreUObject, Engine, BlueprintRuntime, Projects, UMG, KismetCompiler, Kismet, UnrealEd ; en survol : plugins Python Script, Modular Gameplay (descripteurs) |
-| **Design associé** | `docs/design/script-et-code-de-jeu.md` |
+| **Design associé** | `docs/design/code-de-jeu.md` (fondé sur cette spec) ; `docs/design/application-native.md` attendu par le brief P7, **sans base de lecture ici** (voir section 15) |
 
 ## 1. Périmètre
 
@@ -194,7 +194,7 @@ Ce que les autres systèmes attendent : que le script **ne s'exécute que sur le
 
 ## 9. Cas limites et pièges
 
-- **CL-1 Les garde-fous disparaissent en livraison.** La limite de boucles, la limite de récursion, le plafond de temps et le suivi de pile n'existent que dans les builds de développement ou d'éditeur. Dans un build livré, une boucle infinie ou une récursion non bornée ne déclenche aucune protection : le jeu bloque ou déborde la pile.
+- **CL-1 Les garde-fous disparaissent en livraison et en test.** La limite de boucles, la limite de récursion, le plafond de temps et le suivi de pile n'existent que dans les builds de développement et d'éditeur : l'interrupteur qui les compile est actif hors des builds de livraison et de test, ou dans l'éditeur. Ils sont donc absents du build de livraison **et** du build de test, qui est la configuration d'essai proche de la livraison. Dans un build livré, une boucle infinie ou une récursion non bornée ne déclenche aucune protection : le jeu bloque ou déborde la pile.
 - **CL-2 La limite de boucles est un budget par frame.** Le compteur est remis à zéro au début du tick du monde (et de certains widgets), pas par entrée de script : un million de sauts cumulés sur **tous** les Blueprints de la frame suffisent à lever l'exception. Un jeu qui accumule du script peut déclencher une fausse alerte « boucle folle ».
 - **CL-3 La limite de récursion est de 120 appels** de script imbriqués. Au dépassement, l'exécution est arrêtée.
 - **CL-4 Accès à rien silencieux.** Un appel sur une référence nulle ne fait pas échouer : il rend zéro. Une chaîne de calculs continue avec des zéros. L'avertissement est journalisé, mais le jeu a déjà pris une valeur par défaut.
@@ -239,7 +239,7 @@ Constats de lecture, pas mesures.
 | Id | Défaut | Mécanisme en cause | Conséquence | Réf. D1–D16 | Gravité |
 |----|--------|--------------------|-------------|:---:|:---:|
 | `SCR-F1` | Interpréteur à code d'octets, par construction plus lent que du code compilé | Une instruction = un appel indirect ; opérandes relus dans le flux ; variables par objets de propriété ; appels natifs par souche générée avec copie des arguments ; appel virtuel par nom | Coût par instruction et par appel natif sans commune mesure avec du code natif ; la logique de jeu en script est un goulot dès qu'elle est fréquente | D9 | haute |
-| `SCR-F2` | Aucune protection contre boucles et récursions dans un build livré | Limite de boucles, limite de récursion, plafond de temps et suivi de pile compilés seulement en développement et dans l'éditeur | Un script en boucle infinie fige le jeu livré ; une récursion infinie fait déborder la pile | D9 | haute |
+| `SCR-F2` | Aucune protection contre boucles et récursions dans un build livré ni de test | Limite de boucles, limite de récursion, plafond de temps et suivi de pile compilés seulement en développement et dans l'éditeur (absents aussi du build de test) | Un script en boucle infinie fige le jeu livré ; une récursion infinie fait déborder la pile | D9 | haute |
 | `SCR-F3` | Pas d'isolation de la logique de jeu | Le script et le natif tournent dans le processus du jeu avec tous les droits : commandes de console, quitter, lancer une adresse, écrire des fichiers via les bibliothèques exposées ; en mode Play, dans l'éditeur | Un contenu non fiable (mod) a les pleins pouvoirs ; une erreur native emporte le jeu, et en mode Play dans l'éditeur, l'éditeur | D9, D11 | haute |
 | `SCR-F4` | Exécution du script limitée au thread de jeu | Machine liée à ce thread, gardes sur les appels hors thread, diffusion des exceptions sur ce thread seulement | Toute la logique de jeu écrite en script est sérialisée sur un seul thread | D2 | haute |
 | `SCR-F5` | Cadre persistant par instance alloué sur le tas, initialisé propriété par propriété, parcouru par le GC | Un bloc par instance et par niveau de hiérarchie ; remontée de la chaîne à chaque appel | Allocations à la création des objets, mémoire proportionnelle au nombre d'instances, coût de GC | D1, D4 | moyenne |
@@ -274,7 +274,7 @@ Constats de lecture, pas mesures.
 - **Le gestionnaire de minuteries.** Poignées à génération (une poignée périmée est inoffensive), index par objet pour tout annuler, nombre d'appels calculé en rattrapage, option « au plus une fois par frame », statuts explicites (en attente, actif, en pause, en exécution), traçage des sources en développement, gardes de temps.
 - **Les sous-systèmes.** Services à durée de vie liée à une portée, créés automatiquement, avec dépendances explicites et filtre de création par contexte.
 - **Le débogage de la logique visuelle.** Points d'arrêt, pas à pas, valeurs observées, trace des dernières exécutions, saut vers le nœud fautif depuis l'erreur.
-- **Garde-fous de développement.** Limite de boucles, de récursion, plafond de temps, suivi de pile : une exigence, quitte à ne pas la limiter au développement.
+- **Garde-fous de développement.** Limite de boucles, de récursion, plafond de temps, suivi de pile : leur effet est une exigence (EX-18), quitte à ne pas la limiter au développement.
 - **Les erreurs qui disent où.** Chaque erreur d'accès nomme la propriété et la classe en cause ; un plafond par objet évite l'inondation du journal.
 - **L'itération sans redémarrage en Blueprint.** La modification d'une logique prend effet dans un jeu en cours, dans le même processus.
 - **Le compilateur qui signale ce qui ne marchera jamais** (événement de tick interdit par la classe parente) et propose les remèdes.
@@ -302,9 +302,9 @@ Chaque exigence est un besoin que Blueprint ou le code de jeu natif couvre aujou
 - **EX-13 Cadre de jeu.** Un découpage des responsabilités (session, règles, état partagé, joueur, personnage) que la logique de jeu étend sans réécrire le moteur.
 - **EX-14 Enregistrement du code de jeu.** Un projet déclare ses unités de code, leur phase de chargement et leurs plateformes ; le moteur les découvre sans parcours coûteux au démarrage.
 - **EX-15 Frontière moteur / jeu.** La frontière doit être explicite : ce que le jeu peut appeler, ce qu'il peut redéfinir, ce qui lui est interdit.
-- **EX-16 Itération.** Le temps entre une modification de logique et son effet en jeu en cours doit être de l'ordre de la seconde pour la logique fréquemment retouchée, et défini et borné pour toute autre ; un changement de disposition de données a un comportement documenté.
+- **EX-16 Itération.** Le temps entre une modification de logique et son effet en jeu en cours doit être défini et borné, avec un seuil proposé par le design pour la logique fréquemment retouchée (le critère de build incrémental C-1, moins de 5 s, en est le plancher) ; aucun chiffre de ce que fait Unreal n'a été lu pour le code natif ; un changement de disposition de données a un comportement documenté.
 - **EX-17 Débogage.** Points d'arrêt, pas à pas, inspection de variables, trace des appels et des erreurs, avec saut vers la source fautive ; le jeu en pause ne doit pas corrompre l'état.
-- **EX-18 Erreurs d'exécution.** Une erreur de logique de jeu doit être détectée, signalée avec sa source et son contexte, et **bornée dans ses effets** : plafond de boucles, de récursion et de temps **y compris en build livré**.
+- **EX-18 Erreurs d'exécution.** Une erreur de logique de jeu doit être détectée, signalée avec sa source et son contexte, et **bornée dans ses effets**. Résultat à garantir : une logique de jeu qui ne rend pas la main (boucle sans fin, récursion sans fin, calcul démesuré) est détectée et contenue, **y compris dans un jeu livré** ; le moyen appartient au design.
 - **EX-19 Isolation.** Une erreur de logique de jeu ne doit pas pouvoir emporter l'éditeur ; un contenu non fiable (mod) doit s'exécuter avec des droits restreints, déclarés et révocables.
 - **EX-20 Parallélisme.** La logique de jeu ne doit pas imposer un thread unique : le contrat de partage des données entre logiques parallèles doit être explicite.
 - **EX-21 Coût sur le chemin chaud.** Pas d'allocation par appel de logique, pas de recherche par nom répétée sur le chemin chaud, coût nul pour une logique sans événement en attente (D4, D16).
@@ -332,6 +332,7 @@ Chaque exigence est un besoin que Blueprint ou le code de jeu natif couvre aujou
 - **Non lu** : le moteur de machine virtuelle Verse (absent de l'arbre lu ; seul son compilateur est présent) [à vérifier : rôle de Verse par rapport à Blueprint dans 5.8] ; le code généré des souches natives (produit par l'outil d'en-têtes, non présent) ; le détail des nœuds de graphe et des nœuds de message d'interface ; le mécanisme de réinstanciation (coût exact) ; l'animation pilotée par Blueprint et le mécanisme d'exécution hors thread de jeu ; Gameplay Ability System, StateTree, Mass, Enhanced Input ; le plugin d'API distante (existence seulement).
 - **Incertitudes** : valeur par défaut du réglage activant le cadre persistant [à vérifier] ; effet exact de la journalisation d'« accès à rien » dans un build livré [à vérifier] ; fréquence de rejeu du script de construction dans l'éditeur [à vérifier] ; cache des liaisons de propriété d'interface [à vérifier] ; sûreté de l'exécution hors thread de jeu des fonctions déclarées « sûres » [à vérifier].
 - **Dépend d'autres specs** : modèle objet et réflexion (`core-modele-objet`) pour les objets de jeu et le GC, build et rechargement à chaud (`modules-et-build`), tâches et threads (`core-taches-threads`), boucle de frame (`core-boucle-de-frame`), éditeur (`editeur`), pilotage (`pilotage-et-automatisation`).
+- **Deux designs attendus, un seul fondé sur la lecture** : le brief du chantier P7 attend `code-de-jeu.md` et `application-native.md`. Cette spec ne fonde que le premier. Rien n'a été lu sur ce qu'est un jeu livré : empaquetage, cuisson de livraison, signature, retrait des symboles, profils de build et de configuration, démarrage de l'application et réglages d'un jeu livré. `application-native.md` n'a donc aucune base de lecture d'Unreal ; une lecture dédiée est à faire avant ce design.
 - **Mods et contenu non fiable** : aucun mécanisme d'isolation n'a été trouvé dans les modules lus ; c'est une absence constatée, pas une affirmation sur tout le moteur [à vérifier pour Verse].
 
 ## 16. Actions et états pilotables

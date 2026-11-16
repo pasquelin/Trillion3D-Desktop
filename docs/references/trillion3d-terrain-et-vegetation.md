@@ -3,9 +3,10 @@
 > **Notions, pas plafond (DEC-057).** Cette étude décrit Trillion3D, la cible de l'export web. Le moteur natif n'est pas tenu par elle : il vise plus haut, et on ne bride qu'à l'export. Les exigences `EX-#` sont des propositions de l'agent lecteur, à peser dans les designs (`docs/regles/11-trillion3d.md`).
 
 > **État lu le 2026-11-16.** Le mainteneur corrige en ce moment ce que Trillion3D tenait d'un moteur
-> tiers pris pour référence : des noms, des valeurs par défaut, des architectures (DEC-037). Ces
-> points ne se reprennent pas ; la section 8 les distingue de ce que le mainteneur a réglé, mesuré ou
-> corrigé lui-même. Relire Trillion3D et remettre cette étude à jour avant de s'en servir
+> tiers pris pour référence : des noms, des valeurs par défaut, des architectures (DEC-037). Ce que
+> le code ou les audits disent venir d'Unreal ne se reprend pas ; la section 8 le distingue de ce que
+> le mainteneur a réglé, mesuré ou corrigé lui-même (des notions à peser) et de ce dont l'origine
+> n'est pas établie (des indices, à mesurer). Relire Trillion3D et remettre cette étude à jour avant de s'en servir
 > (`docs/regles/11-trillion3d.md`, T3D-11).
 
 Étude de référence pour le terrain, la végétation et le monde découpé de Trillion3D Desktop. Source : le moteur
@@ -35,8 +36,8 @@ mesures indépendantes.
 | Herbe sur un terrain, là où une couche est peinte, par variétés | moteur, partie `grass` | exécution, sur le processeur |
 | Copies d'un modèle compilé (`object.instances`) : nombre aléatoire, fondu, mise à l'échelle par la densité | moteur, module `foliage` | exécution, coupe par copie sur le GPU |
 | Végétation lointaine voxélisée en briques de 4³ ; constructeur HLOD `instanced` | compilateur | compilation (étude géométrie et LOD) |
-| Mode Paysage : sculpture, peinture, splines, import et export de cartes de hauteurs | éditeur | document |
-| Mode Feuillage : peinture d'instances, volumes procéduraux, herbe par couche | éditeur | document |
+| Mode Paysage : sculpture, peinture, splines, import et export de cartes de hauteurs (le mode, son nom et ses réglages viennent d'Unreal : 8.2) | éditeur | document |
+| Mode Feuillage : peinture d'instances, volumes procéduraux, herbe par couche (le mode et ses outils viennent d'Unreal : 8.2) | éditeur | document |
 | Couches de dispersion (« scatter ») : règles, masque, graine | éditeur, héritage d'ADS | recalculées à l'exécution |
 
 AI Desktop Studio (ADS) est l'ancien éditeur de bureau du même mainteneur ; l'éditeur web a repris son modèle de
@@ -443,7 +444,7 @@ recoupent que le composant qui porte les quads (`846fadbf05`). Le banc exact de 
 ### D-2. Sauts de niveau (popping)
 Un changement dont les pages ne sont pas résidentes montre un trou ou le mauvais niveau. **Correction** : l'ancien niveau reste dessiné
 jusqu'à ce que toutes les pages du nouveau le soient, aucun autre changement ne démarre entre-temps, le niveau plus fin est gardé d'avance,
-le niveau est choisi sous le pixel avec 10 % d'hystérésis. La même marge a été reprise pour le niveau de détail des ombres sous pression :
+le niveau est choisi sous le pixel avec 10 % d'hystérésis (origine à établir, 8.3). La même marge a été réutilisée par le mainteneur pour le niveau de détail des ombres sous pression :
 sans elle, chaque page d'ombre était redessinée à chaque franchissement de marche (`3617c9eee8`). Aucun fondu entre niveaux n'a été lu : c'est
 la règle sous le pixel qui évite le saut.
 
@@ -560,15 +561,18 @@ l'impact d'un rayon ne nomme ni le terrain ni son quad.
 
 ## 8. Origine des choix
 
-Règle (DEC-037) : ce que le mainteneur a réglé, mesuré ou corrigé se **reprend** ; ce que Trillion3D a pris du moteur tiers pris pour référence **ne se reprend
-pas**. Le code l'avoue : des commentaires et des commits disent « comme la référence ». Ce classement est celui de l'étude, fait à partir de ces aveux ; seul le
-mainteneur peut le confirmer.
+Règle (DEC-037, DEC-071, `docs/regles/11-trillion3d.md`) : chaque élément tombe dans une de trois classes. (1) Ce que le code, un commit ou un audit dit venir d'Unreal **ne se reprend pas**
+(8.2). (2) Ce dont rien ne dit l'origine est un **indice permis**, point de départ possible, à mesurer avant tout usage (T3D-9) (8.3). (3) Ce que le mainteneur a réglé, mesuré ou
+corrigé est une **notion à peser** dans le design (T3D-2) (8.1). Le code l'avoue : des commentaires et des commits disent « comme la référence ». Ce classement est celui de l'étude,
+fait à partir de ces aveux ; seul le mainteneur peut le confirmer.
 
-### 8.1 À reprendre : réglé, mesuré ou corrigé par le mainteneur
+### 8.1 Notions du mainteneur : réglé, mesuré ou corrigé par lui (à peser)
+
+ADS est une autre application du mainteneur : ce qu'il en vient (la dispersion, la forme des calques de relief) est rangé ici, comme sa charte visuelle dans l'étude de l'interface ; rien dans le code lu ne l'attribue à un tiers.
 
 | Élément | Preuve |
 |---|---|
-| Niveau choisi sous `pixelError`, hystérésis de 10 %, niveau par vue, un maillage au niveau le plus fin demandé | `lod.ts`, commits du 2026-11-10 |
+| Niveau choisi sous `pixelError`, niveau par vue, un maillage au niveau le plus fin demandé (la marge de 10 % est en 8.3) | `lod.ts`, commits du 2026-11-10 |
 | Changement de niveau différé jusqu'à la résidence des pages ; deux niveaux par côté pendant un changement ; niveau plus fin gardé d'avance | `switching.ts`, `seats.ts` |
 | Jointure au bit près, coin en normale de niveau 0, réeffondrement après écriture | `363e9dfea1` |
 | Construction par tranches de 2 ms, plus proche d'abord, plus grossier en premier, jamais une image bloquée | `builds.ts` |
@@ -577,31 +581,54 @@ mainteneur peut le confirmer.
 | Herbe : une pièce par variété et composant, copies d'avant gardées dessinées, 64 pièces regardées par image, zéro allocation | `grassField.ts`, mesures |
 | Un seul centre pour fondu, coupe et ombres d'une copie ; variantes de programme par monde, un monde sans copie inchangé | `ae181b7ecb`, `4f0bd0b084` |
 | Fenêtre de calme de 0,5 s qui remet une géométrie dynamique en statique | `aef7b9d7e1` |
-| Cellules de 32 m ; réécriture des cellules touchées ; flottants empaquetés ; éclaircissement par pas premier ; plafond de 5 000 | éditeur, audit de végétation |
+| Cellules de 32 m ; réécriture des cellules touchées ; flottants empaquetés ; éclaircissement par pas premier (le plafond de 5 000 placements est une limite du navigateur : D-14, EX-16, il reste à l'export, T3D-3) | éditeur, audit de végétation |
 | Dispersion d'ADS : hachage par cellule, plancher d'espacement, masque de 256 × 256 | éditeur |
 | Une image de poids par terrain enregistrée en fin de trait ; module éteint = scène sans paysage, document intact | éditeur |
 | Correction de `lockXZ` (« fait ce qu'il dit ») là où la référence retombe sur un autre mode | `audit-vegetation.md` |
 
-### 8.2 À ne pas reprendre : pris du moteur tiers de référence
+### 8.2 Ce qui vient d'Unreal : ne se reprend pas
+
+DEC-071 : rien de ce que Trillion3D tient d'Unreal n'entre dans Trillion3D Desktop, ni par ses noms, ni par ses
+valeurs, ni par son architecture, ni par son code. Cette section ne rassemble que ce dont un commentaire, un commit ou un audit établit l'origine ; une origine « à établir » n'est
+pas traitée comme venue d'Unreal : elle est en 8.3. « On ne copie pas : on s'inspire et on fait mieux » (DEC-069 : Unreal est le minimum à dépasser). Le « moteur tiers
+de référence » des lignes ci-dessous est Unreal.
 
 | Élément | Aveu dans le code | Traitement |
 |---|---|---|
-| Composants de 2ⁿ quads, liste de niveaux `2^L`, effondrement de l'arête fine sur la grille grossière | documentation du terrain : « l'effondrement de la référence » | principe à concevoir de nouveau ; le natif a mieux (maillages shaders, clusters) |
-| Modes de mélange `weight`, `height`, `alpha`, formule du mélange par hauteur, couche dominante, poids minimal | commit `3318ea89bf` : « comme le mélange de couches de la référence » | nom et mécanisme non repris |
-| Grains 16 à 256, jamais de rééchantillonnage | « comme les tailles de composant de la référence » | non repris |
-| Herbe par type et par variété : champs, densité par 100 m², grille jitterée ou Halton, bandes de garde 1,3 et 1,4, plage de densité permise, bornes, ordre des tirages | `grassOptions.ts`, `f6e6dc2f21` | nom, champs, bornes, ordre non repris ; les mesures de coût restent |
-| Nombre aléatoire par copie, fondu début-fin, centre de boîte comme point de mesure, invalidation du cache d'ombres, groupes de fondu | `24dac0fb9a`, `354684714a` | architecture non reprise ; les corrections du mainteneur (un seul centre, variantes par monde) sont reprises comme exigences |
-| Qualité du feuillage 0, 0,4, 0,8 et plafond [0, 1] | `foliageOptions.ts` : « les valeurs de la référence » | non reprises : à mesurer (DEC-037) |
-| Valeurs par défaut du feuillage : densité 100, rayon 0, pente (0, 45), altitude ± 262 144 cm, poids 0,5, échelle de collision 0,9, 10 tracés, seuil hors-sol 5 cm, 3 pas, 3 graines, 1 m, tuile 100 m, graine 42, pinceau 2,5 m et 0,5 | `foliageDefaults.ts` : « les valeurs habituelles, centimètres lus comme mètres ÷ 100 » | non reprises |
-| Mode Feuillage, ses onze outils, filtres, volumes procéduraux et bloquants, simulation d'écosystème, palette, type partagé | `audit-vegetation.md`, ligne à ligne « l'éditeur de référence » | comportement à concevoir ; les mots ne passent pas (T3D-13) |
-| Outils du mode Paysage et leurs défauts (seuil 64, 28 passes, pluie 128, charge 0,3, 75 passes, largeur 20 m, côtés 0,4…) | `audit-paysage.md` : « valeurs par défaut de l'éditeur de référence, converties en mètres » | défauts non repris, à mesurer ; la liste d'outils peut guider le périmètre sans copier |
-| Informations de couche (dureté, matière physique, poids minimal) | `landscape.ts` | nom et idée du tiers : à concevoir |
-| Le mot « landscape » (module, blocs, actions) | éditeur | `ReliefLayer` est l'héritage d'ADS, mais le mot vient du tiers (T3D-13) |
+| Composants de 2ⁿ quads, liste de niveaux `2^L`, effondrement de l'arête fine sur la grille grossière | documentation du terrain : « l'effondrement de la référence » | ne se reprend pas : principe à concevoir de nouveau ; le natif a mieux (maillages shaders, clusters) |
+| Modes de mélange `weight`, `height`, `alpha`, formule du mélange par hauteur, couche dominante, poids minimal | commit `3318ea89bf` : « comme le mélange de couches de la référence » | ne se reprend pas : ni le nom ni le mécanisme |
+| Grains 16 à 256, jamais de rééchantillonnage | « comme les tailles de composant de la référence » | ne se reprend pas |
+| Herbe par type et par variété : champs, densité par 100 m², grille jitterée ou Halton, bandes de garde 1,3 et 1,4, plage de densité permise, bornes, ordre des tirages | `grassOptions.ts`, `f6e6dc2f21` | ni le nom, ni les champs, ni les bornes, ni l'ordre ne se reprennent ; les mesures de coût, elles, sont du mainteneur |
+| Nombre aléatoire par copie, fondu début-fin, centre de boîte comme point de mesure, invalidation du cache d'ombres, groupes de fondu | `24dac0fb9a`, `354684714a` | l'architecture ne se reprend pas ; les corrections du mainteneur (un seul centre, variantes par monde, 8.1) sont des notions à peser (EX-12, EX-13) |
+| Qualité du feuillage 0, 0,4, 0,8 et plafond [0, 1] | `foliageOptions.ts` : « les valeurs de la référence » | ne se reprennent pas ; la valeur de Desktop se mesure (DEC-037) |
+| Valeurs par défaut du feuillage : densité 100, rayon 0, pente (0, 45), altitude ± 262 144 cm, poids 0,5, échelle de collision 0,9, 10 tracés, seuil hors-sol 5 cm, 3 pas, 3 graines, 1 m, tuile 100 m, graine 42, pinceau 2,5 m et 0,5 | `foliageDefaults.ts` : « les valeurs habituelles, centimètres lus comme mètres ÷ 100 » | ne se reprennent pas |
+| Mode Feuillage, ses onze outils, filtres, volumes procéduraux et bloquants, simulation d'écosystème, palette, type partagé | `audit-vegetation.md`, ligne à ligne « l'éditeur de référence » | ne se reprend pas ; le comportement se conçoit de nouveau, les mots ne passent pas (T3D-10) |
+| Outils du mode Paysage et leurs défauts (seuil 64, 28 passes, pluie 128, charge 0,3, 75 passes, largeur 20 m, côtés 0,4…) | `audit-paysage.md` : « valeurs par défaut de l'éditeur de référence, converties en mètres » | les défauts ne se reprennent pas ; la valeur de Desktop se mesure ; la liste d'outils peut guider le périmètre sans copier |
+| Informations de couche (dureté, matière physique, poids minimal) | `landscape.ts` | ne se reprend pas : à concevoir de nouveau |
+| **Valeurs par défaut des champs du type de feuillage** (section 5.5) | commentaire du fichier des défauts : « les valeurs habituelles du feuillage, centimètres lus comme mètres ÷ 100 » ; l'audit de l'éditeur compare le mode Feuillage à « l'éditeur de référence » | ne se reprennent pas (elles sont dans la ligne des valeurs ci-dessus) |
+| `painting.density`, `painting.radius`, `painting.scaling` (`uniform`, `free`, `lockXY`, `lockXZ`, `lockYZ`), `instance.cullDistance` | le commentaire du fichier des défauts écrit le nom d'origine du champ, avec sa majuscule, à côté de sa valeur | **noms établis du tiers** : ne se reprennent pas ; défauts 100, 0, `uniform`, (0, 0) idem |
+| Champs de la **variété d'herbe** (section 5.7) : `density`, `useGrid`, `placementJitter`, `startCullDistance`, `endCullDistance`, `allowedDensityRange`, `scaling`, `scaleX/Y/Z`, `randomRotation`, `alignToSurface`, `castShadow`, `enableDensityScaling` | aveu direct dans le commentaire des options d'herbe : la variété est celle de la référence, ses défauts sont ceux de la référence, ses bandes de garde 1,3 et 1,4 sont « les bandes de garde de la référence », son verrou d'axes vient du mode de verrouillage de la référence | ne se reprennent pas |
+| `instance.enableDensityScaling` | la mise à l'échelle suit le groupe de qualité `foliage`, dont le commentaire dit qu'il reprend celui de la référence | ne se reprend pas |
+| Le mot « landscape » (mode, module, blocs du document, actions) et les réglages du mode | `audit-paysage.md` compare « le mode Landscape de l'éditeur de référence » fonction par fonction, dossier du source d'Unreal à l'appui ; `ReliefLayer` est l'héritage d'ADS (8.1), mais le mot et le mode viennent du tiers | ne se reprend pas (T3D-10) ; Desktop nomme son terrain lui-même |
 
-### 8.3 Origine incertaine [à vérifier]
+### 8.3 Origine à établir : des indices permis (T3D-9) [à vérifier]
 
-Herbe de l'éditeur (4 cellules par image, pas de 8 m, portée 200 m : sans mention de provenance, sans doute de l'éditeur) ; marges de 10 % (posées « comme la référence », reprises par les ombres) ; budget de 2 ms du
-fil principal ; 16 bits du champ de hauteurs (« le maximum de Jolt, et celui de la référence » : double provenance).
+Rien, ni commentaire ni commit ni audit, n'attribue ces éléments à Unreal ; ils ne sont pas non plus établis du mainteneur. Ce sont des **indices**, points de départ possibles, à
+mesurer sur la machine de référence avant tout usage ; ils ne se traitent pas comme venus d'Unreal.
+
+- Herbe de l'éditeur : 4 cellules par image, pas de 8 m, portée 200 m (sans mention de provenance, sans doute de l'éditeur).
+- Marge de 10 % du niveau de détail d'un terrain (hystérésis) : relu dans `lod.ts` et la documentation du moteur, rien ne la rapporte à Unreal ; le mainteneur l'a réutilisée pour le niveau de
+  détail des ombres sous pression (commit `3617c9eee8`, qui la présente comme la marge qu'un niveau de terrain garde). Un indice, que D-2 mentionne et qu'EX-2 reprend comme tel.
+- Budget de 2 ms du fil principal.
+- 16 bits du champ de hauteurs : « le maximum de Jolt, et celui de la référence » : double provenance, la contrainte venant de la bibliothèque de physique.
+- Noms de champs du type de feuillage hors ceux de 8.2 : `painting.scaleX/Y/Z`, `painting.densityAdjustmentFactor` ; `placement.zOffset`, `alignToNormal`, `alignMaxAngle`, `randomYaw`,
+  `randomPitchAngle`, `groundSlopeAngle`, `height`, `landscapeLayers`, `exclusionLandscapeLayers`, `minimumLayerWeight`, `collisionWithWorld`, `collisionScale`, `averageNormal`,
+  `averageNormalSingleComponent`, `averageNormalSampleCount` ; les champs `procedural.*` (`collisionRadius`, `shadeRadius`, `numSteps`, `seedsPerStep`, `initialSeedDensity`,
+  `averageSpreadDistance`, `spreadVariance`, `distributionSeed`, `maxInitialSeedOffset`, `canGrowInShade`, `spawnsInShade`, `maxInitialAge`, `maxAge`, `overlapPriority`, `proceduralScale`,
+  `scaleCurve`, `densityFalloff`). Aucun commentaire ne les attribue, alors que leurs **valeurs par défaut** sont des valeurs du tiers (8.2) : les noms sont des indices, les défauts ne se
+  reprennent pas. L'audit de l'éditeur rapporte la simulation d'écosystème à celle de l'éditeur de référence : le comportement est en 8.2, seuls les noms sont ici.
+- Champs des règles d'une dispersion (section 5.6) : `density`, `spacing`, `minScale`, `maxScale`, `randomRotation`, `randomTilt`, `slopeAlign`, `altitudeMin/Max`, `slopeMin/Max`,
+  `waterDistance`, `roadDistance`, graine. Aucun aveu ; la dispersion est celle d'ADS (8.1), noms génériques, propres à l'éditeur selon toute apparence. Valeurs : indices à mesurer.
 
 ## 9. Web ou natif
 
@@ -613,46 +640,46 @@ fil principal ; 16 bits du champ de hauteurs (« le maximum de Jolt, et celui de
 | Pages servies par adresses d'objets : 500 `Blob` par seconde, des minutes de fil principal (D-4) | Aucune adresse, lecture directe |
 | Herbe générée sur le processeur, cellule par cellule | Génération sur le GPU d'après le poids de la couche (« manque » nommé par le mainteneur) |
 | Collision par worker et mots emballés (34 Mo pour 64 composants) | Une seule représentation en mémoire partagée |
-| Jolt en WebAssembly : 16 bits, plage finie, version à épingler (D-8) | Jolt natif : quantification choisie, fils |
+| Jolt en WebAssembly : 16 bits, plage finie | Jolt natif : quantification choisie, fils. L'erreur de D-8 est celle de la bibliothèque, pas du navigateur : elle concerne le natif s'il emploie la même bibliothèque (T3D-4) |
 | Neuf tampons de stockage par étage non garantis : variante de repli de la coupe des ombres | Limites plus larges, plus de variante de repli |
 | Un seul appareil WebGPU par monde, pas de seconde file | Plusieurs files GPU : construire pendant le dessin |
 
 Ce que le natif ne change pas : la règle de niveau sous le pixel, la jointure au bit près, le changement de niveau différé jusqu'à la résidence, la remontée des corps après
 une écriture, les bandes de garde de l'herbe, les difficultés de cycle de vie.
 
-## 10. Ce que Trillion3D Desktop doit reprendre
+## 10. Propositions et questions pour Trillion3D Desktop
 
-Ces exigences s'ajoutent à celles des études géométrie et LOD et niveaux de rendu. Elles ne disent pas comment faire.
+Ces exigences s'ajoutent à celles des études géométrie et LOD et niveaux de rendu. Elles ne disent pas comment faire. Ce sont des propositions de l'agent lecteur, que le design pèse ; les valeurs de Trillion3D d'origine à établir sont des indices, à mesurer en natif (T3D-9) ; ce que le mainteneur a réglé est une notion à peser (T3D-2) ; rien de la section 8.2 n'est demandé.
 
 ### 10.1 Exigences
 
 | Id | Exigence |
 |---|---|
-| EX-1 | Un terrain est découpé en parties chargeables séparément, dessinables à plusieurs niveaux de détail, avec écritures par région sans reconstruction totale. |
-| EX-2 | Le niveau de détail d'un terrain se choisit sur l'erreur en pixels (`pixelError`, 1), par vue, avec une hystérésis mesurée, jamais sur une distance seule. |
-| EX-3 | Deux parties de niveaux différents ne laissent aucune fissure ni couture d'ombrage, y compris pendant un changement de niveau et après une écriture au bord ; un test couvre chaque combinaison de niveaux (D-1). |
-| EX-4 | Un changement de niveau ne montre jamais un trou ni l'absence de la partie : l'ancien reste dessiné jusqu'à la résidence du nouveau (D-2). |
-| EX-5 | La construction d'un terrain ne bloque jamais une image : tranche de temps bornée, ordre (invisible d'abord, plus proche d'abord), convergence après un saut de caméra. |
-| EX-6 | Le coût d'une écriture de hauteurs, de poids, de trous ou de décalages est proportionnel à la région écrite (référence : 21 × 21 en 0,06 ms côté données). |
-| EX-7 | Les couches de matière : au moins 16, mélange par poids, par hauteur (avec une hauteur par couche) et par alpha ; la normalisation est décidée et testée. |
-| EX-8 | La collision d'un terrain se met à jour sur place ; une écriture qui élève le sol remonte les corps et le personnage au-dessus, ne réveille que ceux-ci, n'en laisse traverser aucun ; test de non-régression sur pente de 0,3 (D-7 à D-9). |
-| EX-9 | Un trou est ignoré par les rayons, les roues, le personnage et les contacts, mais rencontré par les lancers de formes ; la friction d'une roue vient du quad touché (D-10). |
-| EX-10 | Matière physique par couche et par composant ; une requête de surface dit la couche, son poids et la matière, et rien hors du terrain. |
-| EX-11 | Le streaming d'un terrain et celui du monde découpé partagent un mécanisme de sources, avec une marge de déchargement. |
-| EX-12 | Une copie de végétation a un nombre aléatoire stable, un fondu et un point de mesure unique pour la coupe, le fondu et les ombres de toutes ses parties (D-12). |
-| EX-13 | Un monde sans végétation ne paie rien en programmes ni en enregistrements ; aucune variante ne retient une image. |
-| EX-14 | L'herbe pousse par pièces autour de l'œil avec bandes de garde, garde l'ancienne pièce dessinée jusqu'à ce que la neuve soit prête, n'alloue rien à l'arrêt ni en mouvement (D-11). |
-| EX-15 | L'herbe repousse après une écriture du terrain, des poids ou des trous, sans jamais montrer une image sans herbe. |
-| EX-16 | La végétation posée se compte en millions d'instances dessinables ; le plafond de 5 000 de l'éditeur est une limite web, pas une exigence ; la mémoire d'une instance est comptée. |
-| EX-17 | Un groupe de qualité du feuillage existe, mesuré par la machine ; ses valeurs sont à mesurer, pas à reprendre (DEC-037). |
-| EX-18 | Le placement est déterministe : même graine, même forêt ; hachage par cellule pour qu'un voisin reconstruit ne décale rien ; éclaircissement réparti sur toute la cellule (D-15, D-16). |
-| EX-19 | Chaque difficulté D-1 à D-16 a son test ou son banc. |
-| EX-20 | Le placement gère règles (pente, altitude, couche, poids), filtres (collision avec le monde, normale moyenne), sélection d'instances, remplissage de surface, volumes procéduraux simulés et volumes bloquants. |
-| EX-21 | Toute action de terrain et de végétation est une commande enregistrée, pilotable par terminal, MCP et UTCP, avec le vocabulaire de T3D-7 (47 `terrain.` et 28 `foliage.` aujourd'hui). |
-| EX-22 | Les valeurs mesurées de l'éditeur sont des réglages déclarés : cellule de 32 m, plafond de placements, cellules par image, pas de déplacement de l'œil, plancher d'espacement de dispersion (0,1 m). |
-| EX-23 | Éteindre le terrain ou le feuillage ne touche pas le document ; le retour est intact ; une bascule pendant un chargement en vol ne laisse rien derrière (D-17). |
-| EX-24 | Le document garde le relief (base, retouches par bloc, masques) séparé de la végétation, chaque instance sous un format compact (44 octets aujourd'hui), ouvrable par une scène plus ancienne. |
-| EX-25 | L'export web (T3D-8) dit ce qu'il perdrait : plus de quatre couches de sol, trous, décalages. |
+| EX-1 | Proposition : un terrain est découpé en parties chargeables séparément, dessinables à plusieurs niveaux de détail, avec écritures par région sans reconstruction totale. |
+| EX-2 | Proposition : le niveau de détail d'un terrain se choisit sur l'erreur en pixels, par vue, avec une hystérésis mesurée, jamais sur une distance seule. Dans Trillion3D : erreur de 1 pixel, hystérésis de 10 % ; indices, à mesurer en natif (T3D-9). |
+| EX-3 | Proposition : deux parties de niveaux différents ne laissent aucune fissure ni couture d'ombrage, y compris pendant un changement de niveau et après une écriture au bord ; un test couvre chaque combinaison de niveaux (D-1). |
+| EX-4 | Proposition : un changement de niveau ne montre jamais un trou ni l'absence de la partie : l'ancien reste dessiné jusqu'à la résidence du nouveau (D-2). |
+| EX-5 | Proposition : la construction d'un terrain ne bloque jamais une image ; à peser : tranche de temps bornée, ordre (invisible d'abord, plus proche d'abord), convergence après un saut de caméra. Les 2 ms de Trillion3D tiennent au fil principal du navigateur (section 9). |
+| EX-6 | Proposition : le coût d'une écriture de hauteurs, de poids, de trous ou de décalages est proportionnel à la région écrite. Dans Trillion3D : 21 × 21 en 0,06 ms côté données ; indice, à mesurer en natif (T3D-9). |
+| EX-7 | À peser : le besoin de mélanger des couches de matière sur un terrain, avec une normalisation décidée et testée. La forme (modes de mélange, formule par hauteur, couche dominante) et le nombre de couches de Trillion3D (16 ; 4 dans l'éditeur) sont rapportés au moteur tiers (8.2) et ne se reprennent pas ; le nombre de couches est la question Q-5. |
+| EX-8 | Proposition : la collision d'un terrain se met à jour sur place ; une écriture qui élève le sol remonte les corps et le personnage au-dessus, ne réveille que ceux-ci, n'en laisse traverser aucun ; test de non-régression sur une pente (0,3 dans Trillion3D) (D-7 à D-9). |
+| EX-9 | Proposition : un trou est ignoré par les rayons, les roues, le personnage et les contacts, mais rencontré par les lancers de formes ; la friction d'une roue vient du quad touché (D-10). |
+| EX-10 | À peser : une matière physique par couche et par composant ; une requête de surface dit la couche, son poids et la matière, et rien hors du terrain. Les informations de couche de Trillion3D sont de nom et d'idée du tiers (8.2) : ne se reprennent pas, à concevoir de nouveau. |
+| EX-11 | À peser : le streaming d'un terrain et celui du monde découpé partagent un mécanisme de sources, avec une marge de déchargement. |
+| EX-12 | Proposition : une copie de végétation a un nombre aléatoire stable et un point de mesure unique pour la coupe, le fondu et les ombres de toutes ses parties (D-12). Le fondu début-fin et le groupe de fondu sont du tiers (8.2) et ne se reprennent pas ; les corrections du mainteneur (un seul centre de mesure) sont des notions à peser. |
+| EX-13 | Proposition : un monde sans végétation ne paie rien en programmes ni en enregistrements ; aucune variante ne retient une image. |
+| EX-14 | Proposition : l'herbe pousse par pièces autour de l'œil avec bandes de garde, garde l'ancienne pièce dessinée jusqu'à ce que la neuve soit prête, n'alloue rien à l'arrêt ni en mouvement (D-11). Champs, bornes et ordre des tirages de Trillion3D sont du tiers (8.2) et ne se reprennent pas ; ses mesures de coût sont du mainteneur : des notions à peser. |
+| EX-15 | Proposition : l'herbe repousse après une écriture du terrain, des poids ou des trous, sans jamais montrer une image sans herbe. |
+| EX-16 | À peser : la végétation posée se compte en millions d'instances dessinables ; le plafond de 5 000 de l'éditeur est une limite du navigateur : à l'export web, il se réduit à ce que le web tient (T3D-3), et le moteur natif ne l'a pas ; la mémoire d'une instance est comptée. |
+| EX-17 | À peser : le design décide seul s'il y a un groupe de qualité du feuillage et quelle forme il prend, mesuré par la machine. Celui de Trillion3D, ses valeurs et son plafond sont repris d'Unreal (étude des niveaux de rendu, 8.2) : ils ne se reprennent pas (DEC-037) ; la valeur de Desktop se mesure. |
+| EX-18 | Proposition : le placement est déterministe (même graine, même forêt) ; à peser : un hachage par cellule pour qu'un voisin reconstruit ne décale rien, un éclaircissement réparti sur toute la cellule (D-15, D-16). |
+| EX-19 | Proposition : chaque difficulté du journal qui concerne le natif (T3D-4) a son test ou son banc : D-1 à D-3, D-6 à D-12 et D-15 à D-19 (D-19 : ouvert à la date de lecture). D-4 (pages servies par adresses d'objets), D-5 (bloc réécrit pendant sa coupe, côté éditeur), D-13 (coût des ombres de placements en objets JavaScript) et D-14 (mémoire des placements dans le navigateur) sont propres au navigateur : sans objet en natif, aucun test du natif. D-8 (erreur de la bibliothèque de physique) n'est pas propre au navigateur : elle a son test. Dans D-13, la partie « dents d'ombre » du terrain (biais de réception) n'est pas propre au web : à garder comme cas de test `[à vérifier]`. |
+| EX-20 | À peser : le besoin de peupler une surface par des règles (pente, altitude, couche, poids), des filtres, une sélection d'instances, un remplissage de surface et des zones bloquantes. Le mode Feuillage, ses outils, ses volumes procéduraux et sa simulation d'écosystème sont rapportés au tiers (8.2) : le comportement se conçoit de nouveau, la forme de Trillion3D ne se reprend pas. |
+| EX-21 | Proposition : toute action de terrain et de végétation est une commande enregistrée, pilotable par terminal, MCP et UTCP (règle n°3, `docs/regles/09-tout-pilotable.md`). Trillion3D en compte 47 `terrain.` et 28 `foliage.` ; Desktop nomme ses actions lui-même, la correspondance relève de l'export. |
+| EX-22 | Proposition : les valeurs de comportement sont des réglages déclarés, avec un défaut. Dans l'éditeur de Trillion3D : cellule de 32 m, cellules par image, pas de déplacement de l'œil, plancher d'espacement de dispersion de 0,1 m ; des valeurs du mainteneur ou d'origine à établir, à mesurer en natif (T3D-9) ; le plafond de placements est une limite du navigateur (EX-16). |
+| EX-23 | Proposition : éteindre le terrain ou le feuillage ne touche pas le document ; le retour est intact ; une bascule pendant un chargement en vol ne laisse rien derrière (D-17). |
+| EX-24 | Proposition : le document garde le relief (base, retouches par bloc, masques) séparé de la végétation, chaque instance sous un format compact, ouvrable par une scène plus ancienne. Dans Trillion3D : 44 octets par instance ; indice. |
+| EX-25 | Proposition : l'export web (T3D-8) dit ce qu'il perdrait : plus de quatre couches de sol, trous, décalages. |
 
 ### 10.2 Questions
 
@@ -677,9 +704,10 @@ Ces exigences s'ajoutent à celles des études géométrie et LOD et niveaux de 
 
 ### 11.1 Limites
 
+- **Aucune spec de lecture d'Unreal n'existe** pour le terrain ni pour la végétation (ni pour les particules, la navigation, le séquenceur) : la barre à dépasser n'y est pas encore établie. Le mainteneur tranche la place de ces systèmes avec la question O-3 (DEC-051).
 - **Rien n'a été exécuté.** Toutes les durées et tailles viennent de la documentation et des messages de commit de Trillion3D, avec leur contexte (Node,
   Chrome sans tête, M2 Max, WebGPU). Les chiffres marqués « calcul de l'étude » sont de simples produits.
-- **Âge du code** : le terrain a une semaine, l'herbe six jours, le module `foliage` quelques heures ; les chiffres peuvent changer.
+- **Âge du code** : le terrain a une semaine, l'herbe six jours, le module `foliage` quelques heures ; les chiffres peuvent changer. Le moteur de terrain de Trillion3D était très récent à la lecture : ses mesures (section 4) et ses valeurs sont des indices, pas des références établies.
 - **Documentation en retard sur le code** : les audits de l'éditeur parlent d'un tampon d'instances absent et de trous impossibles. L'éditeur utilise toujours des
   placements chargés un à un [à vérifier : une recherche n'a trouvé aucun usage de `object.instances` dans l'éditeur, pas une lecture exhaustive].
 - **Non lus** : les shaders de la coupe et de l'ombre par copie ; le code de physique natif ligne à ligne (terrain, roues, personnage) ; les exemples du site ; les

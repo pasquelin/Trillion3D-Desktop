@@ -10,6 +10,11 @@ sur chaque système, et de le montrer par une mesure. Un design qui aboutit à l
 solution qu'Unreal, même sans ses défauts, n'a pas rempli son rôle : il doit dire ce
 qu'il gagne, et comment on le constatera.
 
+**Unreal est le minimum à faire (DEC-069).** Ce qu'il atteint est le niveau le plus bas
+admis : le moteur doit rendre plus d'images par seconde que lui, pour une image plus
+belle (critères C-10 et C-11, `05-criteres-chiffres.md`). On s'inspire de ce qu'on a lu
+pour faire mieux ; on ne copie pas, et rien dans le code ne renvoie à lui.
+
 ## Table de référence
 
 | # | À éviter | À la place |
@@ -69,19 +74,19 @@ chantiers suivants.
 
 | # | Chantier principal | Aussi concerné |
 |---|--------------------|----------------|
-| D1 | P1 (ECS) | P8, P9 |
+| D1 | P1 (ECS) | P3b, P8, P9 |
 | D2 | P1 (ordonnanceur) | P5, P7 |
 | D3 | P1 (pipelining de frames) | P2, P3 |
 | D4 | P1 (mémoire) | tous |
-| D5 | P1 (réflexion à la compilation) | P7, P8 |
-| D6 | P2 (pipelines, cache) | P3, P4 |
-| D7 | P3 | P10 |
-| D8 | P2 (render graph) | P3, P10 |
+| D5 | P1 (réflexion à la compilation) | P3b, P7, P8 |
+| D6 | P2 (pipelines, cache) | P3, P3c, P4 |
+| D7 | P3 | P3b (interface), P3c, P10 |
+| D8 | P2 (render graph) | P3, P3c, P10 |
 | D9 | P7 | P8 |
 | D10 | P0 (itération), P4 (cook), P7 (hot reload) | P8 |
-| D11 | P8 | — |
+| D11 | P8 (mode Play) | — |
 | D12 | P6 (monde), P9 (réseau) | P1 (prévu dès l'ECS) |
 | D13 | P4 | P6 |
 | D14 | P0 | tous |
 | D15 | P2 (présentation, latence) | P1, P3 |
-| D16 | P1 (détection de changement), P8 (éditeur) | P2, P3 |
+| D16 | P1 (détection de changement), P3b (interface et éditeur) | P2, P3, P3c, P8 |

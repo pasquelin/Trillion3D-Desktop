@@ -14,8 +14,6 @@ rust-version = "1.99"
 publish = false
 
 # --- Lints ------------------------------------------------------------------
-# docs/regles/07-conventions-rust.md. Une crate qui a besoin d'`unsafe` l'autorise
-# en tête de crate, avec un renvoi à son design.
 # Code propre (DEC-042, docs/regles/07-conventions-rust.md) : aucun `unsafe`, rien qui
 # contourne le compilateur. Seules les crates-frontière inscrites par le mainteneur dans
 # tools/frontieres-autorisees.txt portent leur propre table de lints.
@@ -50,10 +48,11 @@ serde = { version = "1", features = ["derive"] }
 # Profilage (P0)
 tracy-client = { version = "0.19", default-features = false }
 # Surface de commande (P1, règle n°3)
+# Pas de crate UTCP : `rs-utcp` tire une dépendance sous MPL-2.0, refusée (DEC-061).
+# Le manuel UTCP est généré directement à partir du registre de commandes.
 clap = { version = "4", features = ["derive"] }
 schemars = "1"
 rmcp = "3"
-rs-utcp = "0.3"
 # Plateforme et GPU (P2)
 winit = "0.30"
 gilrs = "0.11"
@@ -71,13 +70,19 @@ basis-universal = "0.3"
 joltc-sys = "0.3"
 # Code de jeu isolé (P7)
 wasmtime = "50"
-# Éditeur (P8)
+# Éditeur (P3b, P8)
 muda = "0.21"
 rfd = "0.18"
-# Réseau (P9)
-quinn = "0.11"
-# Audio (P6b)
-kira = "0.12"
+# Réseau (P9). Options par défaut coupées : `platform-verifier` tire une dépendance sous
+# CDLA-Permissive-2.0, refusée (DEC-061). Le design P9 choisit le runtime et la
+# cryptographie parmi les options restantes.
+quinn = { version = "0.11", default-features = false }
+# Audio (P6b). EN SUSPENS (DEC-064, question O-17) : kira dépend obligatoirement de
+# `triple_buffer`, sous MPL-2.0, refusée (DEC-061). Options par défaut coupées : ses
+# décodeurs et l'option temps réel de sa couche de sortie tirent aussi du MPL-2.0.
+# Le contrôle des licences échouera à sa première utilisation tant que le mainteneur
+# n'a pas tranché entre une exception nommée et un mixage écrit sur cpal.
+kira = { version = "0.12", default-features = false }
 # Backend de compatibilité / web uniquement, jamais comme socle
 wgpu = "30"
 
@@ -95,11 +100,15 @@ opt-level = 3
 debug = false
 
 # release : imposé par le brief (T-BUILD-1). Ne pas modifier sans décision du mainteneur.
+# `strip` : le code livré n'est pas lisible, les symboles sont retirés (DEC-067). Le
+# profil d'un jeu livré appartient au projet du jeu : `application-native.md` (P7) le fixe
+# de la même façon. Le profil `profiling` garde ses symboles, pour Tracy.
 [profile.release]
 opt-level = 3
 lto = "fat"
 codegen-units = 1
 panic = "abort"
+strip = "symbols"
 
 # profiling : release avec symboles, pour Tracy et les bancs instrumentés.
 [profile.profiling]

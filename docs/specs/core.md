@@ -9,7 +9,7 @@
 | **Version UE lue** | 5.8 |
 | **Date** | 2026-11-16 |
 | **Rôle de ce fichier** | Point d'entrée des specs de P1. Le brief demande `docs/specs/core.md` ; le périmètre étant trop large pour une seule lecture, il est réparti en cinq specs. |
-| **Design associé** | `docs/design/core.md` et ses quatre compagnons (`docs/plan/P1-coeur.md`) |
+| **Design associé** | `docs/design/core.md` et ses six compagnons (`docs/plan/P1-coeur.md`) |
 
 ## Les cinq specs de P1
 
@@ -18,8 +18,8 @@
 | [`core-memoire-conteneurs`](core-memoire-conteneurs.md) | allocateurs, mémoire plateforme, suivi mémoire, conteneurs | `core.md` |
 | [`core-taches-threads`](core-taches-threads.md) | TaskGraph, système de tâches, threads nommés, affinité, synchronisation | `ordonnanceur.md` |
 | [`core-boucle-de-frame`](core-boucle-de-frame.md) | phases d'une frame, tick, pas de temps, couplage jeu ↔ rendu, cadence | `frame.md` |
-| [`core-modele-objet`](core-modele-objet.md) | objets, ramasse-miettes, réflexion, acteurs et composants, Mass | `ecs.md` |
-| [`pilotage-et-automatisation`](pilotage-et-automatisation.md) | console, ligne de commande, scripts, API distantes, MCP dans Unreal | `commandes.md` |
+| [`core-modele-objet`](core-modele-objet.md) | objets, ramasse-miettes, réflexion, acteurs et composants, Mass | `ecs.md`, `scene.md` |
+| [`pilotage-et-automatisation`](pilotage-et-automatisation.md) | console, ligne de commande, scripts, API distantes, MCP dans Unreal | `commandes.md`, `reglages.md` |
 
 Ce fichier ne remplace aucune d'elles : il les rassemble. Tout constat se lit dans la
 spec d'origine, avec son mécanisme et sa conséquence.
@@ -46,7 +46,6 @@ Rassemblés mécaniquement depuis les tables « Défauts identifiés » des cinq
 | Id | Défaut | Réf. | Spec |
 |----|--------|:---:|------|
 | `MEM-F1` | Allocateur général par défaut, y compris pour les données de frame hors rendu | D4 | `core-memoire-conteneurs` |
-| `MEM-F2` | Rétrécissement automatique par défaut | D4 | `core-memoire-conteneurs` |
 | `MEM-F11` | Grandes allocations sans cache sur Mac | D4 | `core-memoire-conteneurs` |
 | `TSK-F1` | Une allocation par tâche (bloc de 256 octets en pool à cache par thread, sinon allocateur général), plus allocations pour listes au-delà d'un élément | D4 | `core-taches-threads` |
 | `TSK-F3` | Threads nommés hors ordonnanceur avec files et boucles propres | D2 | `core-taches-threads` |
@@ -56,7 +55,6 @@ Rassemblés mécaniquement depuis les tables « Défauts identifiés » des cinq
 | `TSK-F7` | Nombre de workers plafonné à 4 en jeu sur macOS | D2 | `core-taches-threads` |
 | `FRM-F1` | Frame séquentielle sur un thread de jeu principal | D2 | `core-boucle-de-frame` |
 | `FRM-F2` | Parallélisme opt-in par fonction, une tâche par fonction | D2, D4 | `core-boucle-de-frame` |
-| `FRM-F3` | Rendu synchronisé par jalons, avance d'une frame | D3, D15 | `core-boucle-de-frame` |
 | `FRM-F4` | Travail identique refait à chaque frame quand rien ne change | D16 | `core-boucle-de-frame` |
 | `OBJ-F1` | Graphe de pointeurs avec libération par atteignabilité | D1 | `core-modele-objet` |
 | `OBJ-F2` | Le GC refait tout à chaque cycle | D16 | `core-modele-objet` |
@@ -103,7 +101,9 @@ Chaque spec pose ses questions en section 14. Les plus structurantes :
 - la forme de la déclaration d'une commande, et le lien entre commandes, command buffers
   de l'ECS et transactions ;
 - ce que l'ECS prévoit dès maintenant pour la réplication et les positions en grande
-  précision.
+  précision ;
+- le document de scène : ce que l'éditeur ouvre et enregistre, ce que le jeu charge, et
+  son lien avec l'ECS, les commandes et l'annulation (DEC-066, design `scene.md`).
 
 ## Limites
 

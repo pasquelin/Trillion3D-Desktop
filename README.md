@@ -3,14 +3,16 @@
 Moteur de jeu en Rust, conçu pour être plus rapide, plus fluide et à plus faible latence
 qu'Unreal Engine. Le source d'Unreal 5.8 est une base d'étude et un point de comparaison :
 on le lit pour comprendre comment mieux faire, on ne fait jamais pareil, et rien dans le
-moteur ne porte un de ses noms. Trillion3D, le moteur web du mainteneur, est la cible de
-l'export web et une source de notions : le moteur natif vise bien plus haut.
+moteur ne porte un de ses noms. Ce qu'Unreal atteint est le minimum : le moteur doit
+rendre plus d'images par seconde que lui, pour une image plus belle. Trillion3D, le moteur
+web du mainteneur, est la cible de l'export web, comme le serait une autre plateforme, et
+une source de notions : le moteur natif vise bien plus haut et garde ses propres noms.
 
 ## État
 
-**Préparation terminée, aucun chantier commencé.** Le dépôt contient les règles, le plan,
-27 specs de lecture d'Unreal, 9 études de Trillion3D et un workspace de 56 crates vides. Il ne contient encore
-aucune logique. Détail : [`docs/plan/ETAT.md`](docs/plan/ETAT.md).
+**Préparation terminée et relue, aucun chantier commencé.** Le dépôt contient les règles,
+le plan en quinze chantiers, 27 specs de lecture d'Unreal, 9 études de Trillion3D et un
+workspace de 62 crates vides. Il ne contient encore aucune logique. Détail : [`docs/plan/ETAT.md`](docs/plan/ETAT.md).
 
 ## Quatre règles
 
@@ -23,6 +25,9 @@ aucune logique. Détail : [`docs/plan/ETAT.md`](docs/plan/ETAT.md).
 
 Et une contrainte de langage : tout s'écrit en Rust, y compris les jeux. Ni Blueprint, ni
 script visuel, ni C++. Seuls les shaders peuvent s'écrire en Slang.
+
+Un jeu est livré en code machine, sans source ni script ; le moteur reste en dépôt
+privé. L'éditeur naît dès que le renderer existe, et grandit avec le moteur.
 
 ## Par où commencer
 
@@ -37,7 +42,7 @@ script visuel, ni C++. Seuls les shaders peuvent s'écrire en Slang.
 ```
 AGENTS.md, CLAUDE.md     règles pour les agents
 Cargo.toml               workspace : profils, lints, stack imposée
-crates/                  56 crates vides, préfixe t3dd_
+crates/                  62 crates vides, préfixe t3dd_
 docs/
   00-brief.md            le brief d'origine : document d'autorité
   regles/                les règles, numérotées

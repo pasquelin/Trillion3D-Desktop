@@ -24,6 +24,10 @@ une interface sûre ; à défaut, il demande une crate-frontière, qui n'envelop
 et que le mainteneur autorise dans `tools/frontieres-autorisees.txt`. La logique de
 `t3dd_physics` reste en Rust sûr.
 
+## Dans l'éditeur (DEC-063)
+
+Le premier éditeur existe depuis P3b : ce chantier y livre son panneau. Ici : les lignes d'inspecteur d'un corps et de ses formes, l'affichage de débogage dans la vue 3D, la simulation en pause et pas à pas. Chaque design le décrit dans sa section « Dans l'éditeur », et chaque action du panneau est une commande (règle n°3).
+
 ## Défauts visés
 
 | Défaut | Ce que P5 doit montrer |
@@ -46,8 +50,9 @@ et que le mainteneur autorise dans `tools/frontieres-autorisees.txt`. La logique
 |---------|------|----------|
 | C-4 scaling 1→8 cœurs | `bench/physique-scaling` | avec la charge physique |
 | CMP-1 objets dynamiques | `bench/cmp-objets-dynamiques` | désormais avec une vraie physique |
+| C-10 avance sur Unreal | `bench/cmp-objets-dynamiques` | plancher : plus d'images par seconde qu'Unreal ; cible : le double. Lu face au C-11 de P3c : ce chantier ne change pas l'image (DEC-074) |
 | C-5 scène immobile | `bench/scene-immobile-cpu` | corps endormis |
-| C-1, C-2, C-6, C-8 | — | toujours mesurés |
+| C-1, C-2, C-6, C-8, C-9 | — | toujours mesurés |
 
 Exemple : `examples/p5-physique` — un empilement et des requêtes de scène, par commandes.
 
@@ -69,7 +74,13 @@ design reprend ce contrat, pas l'implémentation. Points à traiter explicitemen
   introduire ;
 - les requêtes de scène depuis plusieurs threads et leurs verrous ;
 - le coût des composants de mouvement, qui interrogent la scène à chaque frame ;
-- le déterminisme et le retour en arrière, dont P9 aura besoin.
+- le déterminisme et le retour en arrière, dont P9 aura besoin ;
+- ce que la spec ne couvre pas, parce qu'elle décrit le contrat d'un moteur physique vu à
+  travers Chaos : les types de formes de Jolt et leur partage, les capacités fixes à
+  réserver (corps, contacts), la détection continue des collisions, son contrôleur de
+  personnage, et la correspondance entre nos couches de collision et celles que Jolt
+  impose. Ces points se lisent dans la documentation de Jolt, pas dans le source
+  d'Unreal.
 
 Voir `docs/specs/physique.md` pour le détail.
 

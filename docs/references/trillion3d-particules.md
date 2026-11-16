@@ -3,8 +3,8 @@
 > **Notions, pas plafond (DEC-057).** Cette étude décrit Trillion3D, la cible de l'export web. Le moteur natif n'est pas tenu par elle : il vise plus haut, et on ne bride qu'à l'export. Les exigences `EX-#` sont des propositions de l'agent lecteur, à peser dans les designs (`docs/regles/11-trillion3d.md`).
 
 > **État lu le 2026-11-16.** Le mainteneur corrige en ce moment ce que Trillion3D tenait d'un moteur
-> tiers : des noms, des valeurs par défaut, des architectures (DEC-037). Ces points ne se reprennent
-> pas. Relire Trillion3D et remettre cette étude à jour avant de s'en servir
+> tiers : des noms, des valeurs par défaut, des architectures (DEC-037). Ce que les documents ou le code
+> rapportent à ce moteur ne se reprend pas ; ce dont l'origine n'est pas établie est un indice, à mesurer. Relire Trillion3D et remettre cette étude à jour avant de s'en servir
 > (`docs/regles/11-trillion3d.md`, T3D-11).
 
 Étude de référence pour le futur design des particules de Trillion3D Desktop. Sources : le moteur
@@ -48,7 +48,7 @@ de la graine du pool (`modules/particles/gpu/spawnWgsl.ts`).
 
 | Étage | Où |
 |---|---|
-| Comptage des naissances, du temps, découpage en pas | processeur, fil principal (`sdk-core/src/modules/particles/`, `poolStep.ts`) |
+| Comptage des naissances, du temps, découpage en pas | processeur, fil principal (`sdk-core/src/modules/particles/` pour l'émetteur ; `sdk-browser/src/modules/particles/gpu/poolStep.ts` pour le pas) |
 | Naissance, mouvement, forces, collision, mort | GPU, une passe de calcul chronométrée sous une étiquette à elle |
 | Tri des particules d'un pool | GPU, passes de calcul (`poolSort.ts`) |
 | Dessin | GPU, un dessin instancié par pool (`webgpuParticleDraw.ts`) |
@@ -295,7 +295,7 @@ arènes** (viewport de l'éditeur, WebGPU, 1 600 × 1 000, Mac Apple, temps GPU 
 
 L'audit concluait : le coût suit le **nombre de pools** bien plus que le nombre de particules. Le 2026-11-12
 le moteur a regroupé les pools en arènes : **ces chiffres par pool ne sont plus ceux du moteur**, et l'écart
-« 0,08 ms par pool au-delà d'une douzaine » est de la même époque. Aucune mesure d'après les arènes n'a été
+« 0,08 ms par pool au-delà d'une douzaine » est de la même époque. Tous les chiffres de ce tableau précèdent les arènes. Aucune mesure d'après les arènes n'a été
 trouvée, et le dossier de bancs du moteur (`bench/`) ne contient **aucun banc de particules** : les preuves
 sont des tests GPU (8.8).
 
@@ -447,7 +447,7 @@ rafale sur tous les émetteurs ou un seul, position, destruction).
 ## 8. Journal des difficultés
 
 Sources : messages de commits du moteur et de l'éditeur, tests, commentaires, deux documents d'écart. Les
-identifiants D-# sont ceux de cette étude ; chacun doit devenir un cas de test ou un banc de Trillion3D Desktop (T3D-4).
+identifiants D-# sont ceux de cette étude ; chaque difficulté qui concerne aussi le natif devient un cas de test ou un banc de Trillion3D Desktop (T3D-4). Celles que la section 10 range comme propres au navigateur (D-18 à D-21) sont sans objet en natif : aucun test du natif ne les couvre, et l'export n'a rien à y faire.
 
 ### 8.1 Justesse numérique
 
@@ -539,7 +539,7 @@ suivi** : il repoussait la particule le long de la normale « dans le mauvais se
 
 **D-17. Le vortex tournait la position seule, après la collision.** Il tourne aussi la vitesse, avant.
 
-### 8.5 Mémoire, allocations (propres au navigateur)
+### 8.5 Mémoire, allocations (D-18 à D-21 propres au navigateur ; D-22 à D-26 concernent aussi le natif)
 
 **D-18. Un dessin allouait** (2026-11-12) : « 48 octets par dessin avant ». Causes : distance à l'œil
 recalculée, matrice lue comme nombres de types différents, `set` d'un tableau typé qui alloue, mot de ton
@@ -577,7 +577,7 @@ des essais précédents demandaient une image pour rien, ou la demandaient puis 
 dessin et le tampon dessous **après la fermeture de leur session** ; remplacées par une vue unique tenue
 pendant que les mots vivent.
 
-**D-26. Le coût suivait le nombre de pools** (audit du 2026-11-10 : 128 pools de 64 particules = + 10 ms
+**D-26. Le coût suivait le nombre de pools** (audit du 2026-11-10, avant les arènes : 128 pools de 64 particules = + 10 ms
 contre + 1 ms pour un pool de 100 000). Réponse : les arènes (2026-11-12), preuve bit pour bit. L'écart
 « plusieurs émetteurs dans un pool » reste noté « en partie fait » côté éditeur.
 
@@ -627,7 +627,7 @@ d'instance, de format, de champs et d'actions.
 
 ## 9. Origine des choix
 
-### 9.1 Réglé, mesuré ou corrigé par le mainteneur (à reprendre)
+### 9.1 Réglé, mesuré ou corrigé par le mainteneur (notions à peser, T3D-2)
 
 | Choix | Preuve |
 |---|---|
@@ -642,7 +642,13 @@ d'instance, de format, de champs et d'actions.
 | Boucle d'émetteur côté éditeur ; un pool par émetteur pour toute sa vie (D-28) | éditeur |
 | Vecteur de mouvement absent assumé : l'historique suit la scène (D-11) | commits du 2026-11-13 |
 
-### 9.2 Repris d'un moteur tiers pris pour référence (ne se reprend pas)
+### 9.2 Ce qui vient d'Unreal : ne se reprend pas
+
+Ce qui suit est repris d'Unreal, le « moteur tiers » que les documents de Trillion3D citent. DEC-071 : rien de
+ce que Trillion3D tient d'Unreal n'entre dans Trillion3D Desktop, ni par ses noms, ni par ses valeurs, ni par son
+architecture, ni par son code ; « on ne copie pas : on s'inspire et on fait mieux » (DEC-069 : Unreal est le
+minimum à dépasser). Cette section ne range que ce dont un commentaire, un commit ou un audit établit l'origine : une origine
+« à établir » (9.3) n'est pas traitée comme venue d'Unreal, c'est un indice permis, à mesurer avant tout usage (T3D-9).
 
 Le moteur écrit « comme le fait » ce moteur tiers pour presque chaque mécanisme. Ces reprises sont en cours
 de correction (DEC-037).
@@ -656,7 +662,7 @@ de correction (DEC-037).
 | Culling : distance, durée hors vue, trois réactions | rapportés à la scalabilité du tiers ; les réactions portent ses noms dans les commentaires | défaut `asleepAndClear` copié |
 | Part de débit par niveau ; rafale arrondie bas, une au moins | rapportée au facteur de débit par niveau du tiers | défaut 1 |
 | Horloge d'effet : pause, échelle, avance, redémarrage, préchauffage | rapportée aux fonctions équivalentes du tiers | |
-| **Pas de 1/15 s, 64 pas par image** | le code dit que c'est le pas de préchauffage du tiers et sa recherche étalée | **valeur d'origine tierce** |
+| **Pas de 1/15 s, 64 pas par image** | le code dit que c'est le pas de préchauffage du tiers et sa recherche étalée ; le pas maximal d'un visionneur de l'éditeur est dit « le pas des pools du moteur » | **valeur d'origine tierce**, dans le moteur comme dans l'éditeur |
 | **Table de courbes à 128 échantillons** | « cuite comme le fait » le tiers | **valeur d'origine tierce** |
 | **Collision par profondeur : test amélioré, bornes 5 m (500 cm), restitution 0,5, échelle et biais de rayon, réponses** | rapportés aux particules GPU du tiers ; D-16 écarte volontairement une branche | **valeurs par défaut d'origine tierce** |
 | Réallocation sur place d'un pool | rapportée à celle du tiers | mécanisme |
@@ -667,18 +673,20 @@ de correction (DEC-037).
 Fait de lecture : le test de l'éditeur interdit toute citation d'Unreal dans ses sources (« référence de
 conception, jamais quelque chose qu'il cite ») ; **le moteur, lui, cite son origine presque partout**.
 
-### 9.3 Valeurs d'origine non établie (à mesurer)
+### 9.3 Origine à établir : des indices permis (T3D-9)
 
-Demi-largeur 0,1 m, vie 1 s, vitesse 1 m/s, couleur [1, 0,8, 0,5, 1] ; 1 024 rangs de tri ; 1 024 membres
-d'arène, fenêtre de 32 octets ; marge ×1,15 et plancher 16 de la capacité automatique ; marge de retrait
-0,1 s ; pas de visionneur 1/15 s (égal au pas tiers).
+Rien, ni commentaire ni commit ni audit, ne dit d'où viennent ces valeurs : elles ne sont ni établies du tiers (9.2) ni établies du mainteneur (9.1). Ce sont des **indices**, points
+de départ possibles, à mesurer sur la machine de référence avant tout usage ; elles ne se traitent pas comme venues d'Unreal.
+
+Demi-largeur 0,1 m, vie 1 s, vitesse 1 m/s, couleur [1, 0,8, 0,5, 1] ; 1 024 rangs de tri ; 1 024 membres d'arène, fenêtre de 32 octets ; marge ×1,15 et plancher 16 de la capacité
+automatique ; marge de retrait 0,1 s.
 
 ## 10. Web ou natif
 
 | Constat | Tient au navigateur ? | Ce qu'un moteur natif fait de mieux |
 |---|---|---|
 | Aucun worker, comptage sur le fil principal | oui | comptage et chargement sur un thread dédié |
-| Nombres boxés, formes d'objet, `set` qui alloue (D-18 à D-21) | **entièrement** | en Rust ces difficultés n'existent pas ; elles deviennent des tests de zéro allocation, pas des règles d'écriture |
+| Nombres boxés, formes d'objet, `set` qui alloue (D-18 à D-21) | **entièrement** | sans objet en natif : ces difficultés n'existent pas en Rust, et aucun test du natif ne les couvre ; la règle générale « zéro allocation dans un système chaud, prouvée par un test » du projet reste, mais elle ne vient pas d'elles |
 | Une file, une passe de calcul | WebGPU | plusieurs files : la simulation en parallèle de l'image précédente |
 | Liaison de stockage bornée (128 Mio par défaut) bornant l'arène | oui | adressage par pointeur GPU, grands tampons : capacités non bornées à ~2 millions |
 | Expédition indirecte, quatre expéditions par manche | WebGPU le permet | enchaînement GPU natif, sans plan en passes |
@@ -692,56 +700,77 @@ d'arène, fenêtre de 32 octets ; marge ×1,15 et plancher 16 de la capacité au
 La séparation limite/choix n'est pas dite dans les documents pour l'éclairage et le vecteur de mouvement
 `[à vérifier]`. Ces jugements sont ceux de l'étude, pas des mesures.
 
-## 11. Ce que Trillion3D Desktop doit reprendre
+## 11. Propositions et questions pour Trillion3D Desktop
 
-Les défauts de Trillion3D Desktop viennent de Trillion3D (T3D-3) **sauf** ceux de la section 9.2.
+Les valeurs de Trillion3D dont l'origine n'est pas établie (9.3) sont des indices pour les défauts de Trillion3D Desktop, à mesurer (T3D-9) ; ce que le mainteneur a réglé (9.1) est une notion à peser (T3D-2) ; les valeurs de la section 9.2 ne se reprennent pas.
 
 ### 11.1 Exigences
 
-- **EX-1.** Aucun travail processeur par particule : le processeur compte des naissances et du temps ; une
-  graine et une horloge donnent un effet identique (rejeu), vérifié par un test de redémarrage et d'avance.
-- **EX-2.** Un effet peut être avancé, sauté, redémarré, mis en pause et ralenti sans que des particules
-  d'avant le saut survivent ; un saut coûte au plus la plus longue durée de vie (D-5, D-6).
-- **EX-3.** Une traînée se pose à sa vitesse terminale théorique quelles que soient la précision et la
-  cadence (D-1 à D-3), avec un banc de précision contre le calcul exact.
-- **EX-4.** Un émetteur qui bouge répartit ses naissances sur le chemin parcouru et prête une vitesse
-  mesurée sur les secondes de l'image ; un déplacement « téléporté » ne répartit rien et ne prête rien ; un
-  pool inactif suit son émetteur (D-7).
-- **EX-5.** Les positions d'un pool monde restent justes très loin de l'origine (D-4).
-- **EX-6.** Les pools se simulent **par lots** : le coût par image ne suit pas le nombre de pools (D-26) ; une
-  image qui ne change rien n'alloue rien, prouvé par test.
-- **EX-7.** Le dessin offre : disque face caméra, sprite aligné sur la vitesse avec étirement, planche
-  d'images avec mélange, ruban, maillage, douceur devant la profondeur, mélanges additif et prémultiplié,
-  trois passes de composition ; un pool dessiné deux fois lit ses propres mots (D-12).
-- **EX-8.** Tri entre pools (priorité, distance, indice, rang) et dans un pool (profondeur de vue, distance à
-  l'œil) ; ruban trié par naissance.
-- **EX-9.** Formes de naissance : point, boîte, sphère, cylindre, disque et anneau, maillage pondéré par
-  l'aire, avec surface et décalage.
-- **EX-10.** Forces : accélération, traînée, vent, bruit sans divergence, attracteur (décroissance, rayon de
-  mort), vortex (tourne la vitesse avant la collision, D-17), volume qui tue avec inversion, courbe de
-  vitesse.
-- **EX-11.** La collision lit ce qui est réellement dessiné (la taille dessinée, pas l'allouée, D-15), refuse
-  un plan aux voisins trop éloignés en profondeur et ne traite jamais le ciel comme une surface.
-- **EX-12.** Un effet culled peut (a) ne rien émettre et rendre sa mémoire, (b) ne rien émettre et laisser
-  vivre ses particules, (c) se figer, puis repartir proprement ; un effet culled dès sa création n'obtient
-  jamais d'état.
-- **EX-13.** Une part de débit par niveau de qualité et par émetteur, refus par nom d'une part invalide
-  (T3D-5 ; EX-18 de l'étude des niveaux de rendu).
-- **EX-14.** Le module de particules s'éteint par monde : rien ne se simule, se dessine ou se compile ; les
-  émetteurs restent déclarés et repartent de leur début au rallumage.
-- **EX-15.** Un compte des vivantes se lit sans bloquer une image.
-- **EX-16.** Le lissage temporel ne change pas l'aspect d'un effet quand la caméra démarre ou s'arrête (D-11).
-- **EX-17.** Tout champ s'édite à chaud ; les champs lus une fois à l'ajout sont dits ; un objet imbriqué
-  est copié, pas lu par référence (D-21) ; toute valeur invalide est refusée par un nom d'erreur (D-22).
-- **EX-18.** Le format de système de particules (émetteurs, modules, paramètres, liens) est exportable vers
-  Trillion3D ; le sous-ensemble exportable est défini et une commande dit ce qu'un export perdrait (T3D-8).
-- **EX-19.** Tout est pilotable : les actions de la section 7 existent sous les mêmes noms et arguments
-  (T3D-7), chaque édition est un pas d'historique, l'aperçu est pilotable.
-- **EX-20.** Chaque difficulté D-1 à D-25 devient un cas de test ou un banc (T3D-4) ; la méthode des preuves
-  GPU de Trillion3D (32 bits à 10 km, lots bit pour bit, octet pour octet, mutants vus rouges) fait modèle.
-- **EX-21.** Un tampon rendu n'est jamais détruit sous une image encore ouverte (D-24).
-- **EX-22.** Un banc de temps GPU des particules existe, avec machine, commande et commit : Trillion3D n'en a
-  aucun et ses chiffres d'avant les arènes sont périmés.
+Les exigences sont des propositions de l'agent lecteur, que le design pèse. Les valeurs de Trillion3D d'origine à établir sont des
+indices, à mesurer en natif (T3D-9). Trillion3D Desktop nomme ses propres notions : la correspondance avec les
+noms de Trillion3D relève de l'export. Rien de la section 9.2 n'est demandé ici.
+
+- **EX-1.** Proposition : aucun travail processeur par particule ; le processeur compte des naissances et du
+  temps ; une graine et une horloge donnent un effet identique (rejeu), vérifié par un test de redémarrage et
+  d'avance.
+- **EX-2.** Proposition : un effet peut être avancé, sauté, redémarré, mis en pause et ralenti sans que des
+  particules d'avant le saut survivent ; à peser : qu'un saut coûte au plus la plus longue durée de vie
+  (D-5, D-6).
+- **EX-3.** Proposition : une traînée se pose à sa vitesse terminale théorique quelles que soient la précision
+  et la cadence (D-1 à D-3), avec un banc de précision contre le calcul exact.
+- **EX-4.** Proposition : un émetteur qui bouge répartit ses naissances sur le chemin parcouru et prête une
+  vitesse mesurée sur les secondes de l'image ; un déplacement « téléporté » ne répartit rien et ne prête rien ;
+  un pool inactif suit son émetteur (D-7).
+- **EX-5.** Proposition : les positions d'un pool monde restent justes très loin de l'origine (D-4) ; la
+  distance et la tolérance sont à mesurer (Trillion3D l'éprouve à 10 km : une notion du mainteneur à peser).
+- **EX-6.** À peser : simuler les pools **par lots**, pour que le coût par image ne suive pas le nombre de pools
+  (D-26) ; une image qui ne change rien n'alloue rien, prouvé par test. Les arènes de Trillion3D sont une
+  réponse parmi d'autres, du mainteneur : une notion à peser ; les 1 024 membres sont un indice à mesurer (9.3).
+- **EX-7.** À peser : le besoin de dessin que couvre Trillion3D (disque face caméra, sprite aligné sur la
+  vitesse avec étirement, planche d'images, ruban, maillage, douceur devant la profondeur, mélanges additif et
+  prémultiplié, passes de composition). Les trois rendus, les modes de planche et les trois passes sont rapportés
+  au moteur tiers (9.2) : leur découpage ne se reprend pas. Proposition : un pool dessiné deux fois lit ses
+  propres mots (D-12).
+- **EX-8.** À peser : un tri entre pools et dans un pool, et un ruban trié par naissance. Le jeu de critères
+  de Trillion3D (priorité, distance, indice, rang) est rapporté au tiers (9.2) ; les 1 024 rangs sont d'origine
+  non établie (9.3).
+- **EX-9.** À peser : l'éventail de formes de naissance que couvre Trillion3D (point, boîte, sphère, cylindre,
+  disque et anneau, maillage pondéré par l'aire, surface, décalage) ; la liste et les noms sont à décider.
+- **EX-10.** À peser : l'éventail de forces que couvre Trillion3D (accélération, traînée, vent, bruit sans
+  divergence, attracteur, vortex, volume qui tue, courbe de vitesse). Proposition : le vortex tourne la
+  vitesse avant la collision (D-17).
+- **EX-11.** Proposition : la collision lit ce qui est réellement dessiné (la taille dessinée, pas l'allouée,
+  D-15), refuse un plan aux voisins trop éloignés en profondeur et ne traite jamais le ciel comme une surface.
+  Dans Trillion3D : bornes 5 m, restitution 0,5, échelle et biais de rayon, valeurs d'origine tierce (9.2) : elles
+  ne se reprennent pas ; la valeur de Desktop se mesure.
+- **EX-12.** À peser : qu'un effet hors vue puisse (a) ne rien émettre et rendre sa mémoire, (b) ne rien émettre
+  et laisser vivre ses particules, (c) se figer, puis repartir proprement ; un effet culled dès sa création
+  n'obtient jamais d'état. Les trois réactions et leur défaut sont d'origine tierce (9.2) : leurs noms et leur
+  défaut ne se reprennent pas.
+- **EX-13.** À peser : une part de débit par niveau de qualité et par émetteur, avec refus par nom d'une part
+  invalide (T3D-5 ; EX-18 de l'étude des niveaux de rendu). Le mécanisme est rapporté au tiers (9.2) ; le défaut
+  1 est d'origine tierce (9.2) : il ne se reprend pas (Q-16).
+- **EX-14.** Proposition : le module de particules s'éteint par monde, rien ne se simule, se dessine ou se
+  compile ; les émetteurs restent déclarés et repartent de leur début au rallumage.
+- **EX-15.** Proposition : un compte des vivantes se lit sans bloquer une image.
+- **EX-16.** Proposition : le lissage temporel ne change pas l'aspect d'un effet quand la caméra démarre ou
+  s'arrête (D-11).
+- **EX-17.** Proposition : tout champ s'édite à chaud ; les champs lus une fois à l'ajout sont dits ; toute valeur
+  invalide est refusée par un nom d'erreur (D-22). La copie des objets imbriqués (D-21) est sans objet en natif.
+- **EX-18.** Proposition : le format de système de particules (émetteurs, modules, paramètres, liens) est
+  exportable vers Trillion3D, cible d'export ; le sous-ensemble exportable est défini et une commande dit ce
+  qu'un export perdrait (T3D-8).
+- **EX-19.** Proposition : tout est pilotable (règle n°3, `docs/regles/09-tout-pilotable.md`) : les actions de la section 7 trouvent leur équivalent
+  dans Trillion3D Desktop, chaque édition est un pas d'historique, l'aperçu est pilotable. Desktop nomme ses
+  modules, actions et arguments lui-même ; la correspondance avec les noms de Trillion3D (dix-huit modules,
+  actions de système de particules) relève de l'export, pas d'un calque des noms.
+- **EX-20.** Proposition : chaque difficulté qui concerne le natif (T3D-4) devient un cas de test ou un banc : D-1 à D-17 et D-22 à D-32. D-18 à D-21 (nombres boxés, formes d'objet, `set` qui alloue, spécification relue) sont propres au navigateur (section 10) : sans objet en natif, aucun test du natif. D-24 et D-25 (tampons détruits sous une image ouverte, liaisons survivant à leur session) touchent une durée de vie GPU qui peut exister en natif : à confirmer par le design `[à vérifier]`. La méthode
+  des preuves GPU de Trillion3D (32 bits à 10 km, lots bit pour bit, octet pour octet, mutants vus rouges) peut
+  servir de modèle.
+- **EX-21.** Proposition : un tampon rendu n'est jamais détruit sous une image encore ouverte (D-24) ; à peser
+  si la difficulté tient au navigateur seul (section 10).
+- **EX-22.** Proposition : un banc de temps GPU des particules existe, avec machine, commande et commit ;
+  Trillion3D n'en a aucun et ses chiffres d'avant les arènes sont périmés.
 
 ### 11.2 Questions
 
@@ -760,11 +789,13 @@ Les défauts de Trillion3D Desktop viennent de Trillion3D (T3D-3) **sauf** ceux 
 - **Q-8.** Un tri total plutôt que 1 024 rangs par pool et l'origine entre pools ? Quelle transparence
   indépendante de l'ordre ?
 - **Q-9.** Quelles valeurs par défaut : gravité 9,8 ou 9,81 (deux dans Trillion3D), taille, vie, vitesse,
-  douceur, restitution, bornes de profondeur ? Celles d'origine tierce sont à mesurer.
+  douceur, restitution, bornes de profondeur ? Celles d'origine tierce ne se reprennent pas ; Desktop mesure les siennes.
 - **Q-10.** Courbes cuites à 128 échantillons (tiers) ou lues par clés ? Combien de clés, quelle
   interpolation ?
-- **Q-11.** Le découpage en dix-huit modules de l'éditeur (hérité du tiers) est-il conservé pour l'interface
-  (T3D-6, T3D-7) alors que DEC-037 écarte ce qui vient du tiers ?
+- **Q-11.** Close. Le découpage en dix-huit modules de l'éditeur vient du tiers (9.2) : il ne se reprend pas
+  (DEC-037, DEC-071). T3D-6 ne demande que l'aspect et le comportement de l'éditeur, et T3D-7 ne demande plus aucun
+  alignement de noms : Desktop découpe et nomme ses modules lui-même, et la correspondance avec les dix-huit
+  modules de Trillion3D relève de l'export (EX-19).
 - **Q-12.** Quel sous-ensemble exportable vers le web, si le natif offre plus (cylindre, disque, maillage,
   planche, courbes à plusieurs clés) ?
 - **Q-13.** Offrir dans l'éditeur ce que le moteur de Trillion3D a déjà et que son éditeur n'offre pas :
@@ -792,6 +823,7 @@ Les défauts de Trillion3D Desktop viennent de Trillion3D (T3D-3) **sauf** ceux 
   2026-11-15, une trentaine en entier ; vingt-six côté éditeur, cinq en entier) ; des fusions peuvent masquer
   l'ordre exact de quelques corrections.
 - Le jugement natif (section 10) est celui de l'étude.
+- **Aucune spec de lecture d'Unreal n'existe** pour les particules (ni pour la navigation, le séquenceur, le terrain, la végétation) : la barre à dépasser n'y est pas encore établie. Le mainteneur tranche la place de ces systèmes avec la question O-3 (DEC-051).
 - Non lus : `graphify-out`, la copie du moteur compilée dans l'éditeur, `node_modules`.
 
 ### 12.2 Sources lues

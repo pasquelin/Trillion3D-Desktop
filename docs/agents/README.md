@@ -38,12 +38,13 @@ implémenteur et conformité sur le modèle le plus capable (DEC-046).
 
 | Étape | Qui | Entrée | Sortie | Parallèle ? |
 |-------|-----|--------|--------|:---:|
-| 1. Relire les specs du chantier, lever les `[à vérifier]` décisifs | lecteur-spec | specs, trace locale | specs amendées | oui, une spec par agent |
+| 1. Relire les specs du chantier, compléter les lectures listées dans `ETAT.md`, lever les `[à vérifier]` décisifs | lecteur-spec | specs, trace locale | specs amendées | oui, une spec par agent |
 | 2. Rédiger les designs | architecte | specs, règles, brief du chantier | `docs/design/*.md`, statut `BROUILLON` | oui, un design par agent |
 | 3. Relire | conformité | designs | remarques, puis statut `SOUMIS` | oui |
 | 4. **STOP-design** | mainteneur | designs soumis | bloc « Validation » rempli | — |
-| 5. Implémenter | implémenteur | design `VALIDÉ`, un lot | code, tests, exemple | oui, un lot par agent |
+| 5. Implémenter | implémenteur | design `VALIDÉ`, un lot | code, tests, exemple, committés sur la branche du lot | oui, un lot par agent, chacun dans son arbre de travail |
 | 6. Relire le code | conformité | branche du lot | remarques | oui |
+| 6 bis. Fusionner | **à la demande du mainteneur** | lots relus | `main` à jour | un lot à la fois |
 | 7. Mesurer | mesures | code fusionné | bancs, résultats JSON | non : une mesure à la fois sur la machine |
 | 8. Rapport | mesures | résultats | `docs/rapports/RAPPORT-P#.md` | — |
 | 9. **STOP-chantier** | mainteneur | rapport | accord pour le chantier suivant | — |
@@ -52,10 +53,22 @@ implémenteur et conformité sur le modèle le plus capable (DEC-046).
 
 - **Un fichier, un propriétaire.** Deux agents ne modifient jamais le même fichier en même
   temps. Le design fixe les fichiers de chaque lot (section « Découpage en lots »).
-- **Un lot, une branche**, de préférence dans un arbre de travail git séparé.
+- **Un lot, un arbre de travail git, une branche** (DEC-062). L'implémenteur committe sur
+  la branche de son lot ; il ne touche ni à `main`, ni au dossier principal du dépôt. Avec
+  Claude Code, le sous-agent `implementeur` se lance avec l'isolation par arbre de
+  travail. Sans cela, les contrôles du workspace d'un agent échouent sur le code en cours
+  d'un autre.
+- **Un arbre part du dernier commit de `main`.** Le design validé, et tout ce dont un lot
+  dépend, doit y être committé avant le lancement des lots : c'est une demande à faire au
+  mainteneur. De même, un lot qui dépend d'un autre attend sa fusion.
+- **Chaque arbre a son dossier de build** : le premier build d'un lot est un build à
+  froid. P0 mesure ce coût et dit s'il faut un cache partagé.
+- **La fusion vers `main` attend le mainteneur** : relecture de conformité, contrôles
+  repassés sur `main` après fusion, puis mise à jour de `ETAT.md` par un seul agent.
 - **Les mesures ne se parallélisent pas** : deux bancs simultanés sur la même machine se
   faussent l'un l'autre.
-- **`docs/plan/ETAT.md` est modifié par un seul agent à la fois**, à la fin de son étape.
+- **`docs/plan/ETAT.md` est modifié par un seul agent à la fois**, à la fin de son étape,
+  et jamais dans un arbre de lot : l'implémenteur rend sa mise à jour dans son message.
 - Un agent qui a besoin d'un changement dans le lot d'un autre le demande ; il ne le fait
   pas.
 
@@ -71,11 +84,18 @@ implémenteur et conformité sur le modèle le plus capable (DEC-046).
 - Écrire une valeur en dur : toute valeur de comportement est un réglage.
 - Écrire `unsafe` hors d'une crate-frontière autorisée, contourner le compilateur, ou
   écrire dans `tools/frontieres-autorisees.txt`.
-- Modifier Trillion3D, ou laisser une limite du web brider le moteur natif.
-- Ajouter une dépendance sans l'avoir inscrite dans un design.
+- Modifier Trillion3D, laisser une limite du web brider le moteur natif, ou reprendre un
+  nom de Trillion3D parce qu'il existe là-bas : le moteur a ses noms (DEC-060).
+- Ajouter une dépendance sans l'avoir inscrite dans un design, ou une dépendance dont la
+  licence n'est pas dans la liste blanche de `deny.toml` (DEC-061).
 - Ajouter une action sans la commande correspondante.
 - Publier un chiffre sans banc, sans commande et sans commit.
+- Committer ailleurs que sur la branche de son lot ; committer sur `main` ou fusionner
+  sans demande explicite du mainteneur.
 - Pousser vers un remote, ou réécrire l'historique, sans demande explicite du mainteneur.
+- Lancer Unreal pendant qu'un banc tourne, ou rapporter dans le dépôt un nom, une capture
+  ou un fichier d'Unreal. Seule exception : les images de nos scènes de comparaison
+  rendues par Unreal, publiées par les bancs `cmp-*` et les rapports.
 
 ## Rendre la main
 
@@ -86,7 +106,9 @@ Tout agent termine par un message court :
 - les contrôles lancés et leur résultat (`tools/check-conformite.sh`, `cargo check`,
   tests) ;
 - les écarts, doutes et questions pour le mainteneur ;
-- la mise à jour faite dans `docs/plan/ETAT.md`.
+- la mise à jour de `docs/plan/ETAT.md` : faite, pour l'agent qui en a la charge à la fin
+  de son étape ; proposée dans le message, pour un implémenteur, qui ne modifie jamais ce
+  fichier dans son arbre de lot.
 
 ## Consignes de lancement
 
@@ -118,9 +140,21 @@ Textes à donner tels quels à un agent. Remplacer ce qui est entre chevrons.
 
 > Tu es implémenteur sur le projet Trillion3D Desktop. Lis `AGENTS.md`, `docs/plan/ETAT.md` et
 > `docs/agents/implementeur.md`. Le design `docs/design/<systeme>.md` est `VALIDÉ`.
+> Tu travailles dans ton arbre de travail git, sur la branche `lot/<P#>-<systeme>-<L#>`,
+> et tu y committes ; jamais sur `main`, aucun push.
 > Implémente le lot <L#> : uniquement les fichiers que ce lot possède. Tu peux lire le
 > source Unreal pour comprendre, jamais pour faire pareil, et aucun de ses noms n'entre
 > dans le code. Si le design est incomplet ou faux, arrête-toi et dis-le.
+
+### Implémenter une tâche de P0
+
+> Tu es implémenteur sur le projet Trillion3D Desktop. Lis `AGENTS.md`, `docs/plan/ETAT.md`,
+> `docs/plan/P0-squelette.md` et `docs/agents/implementeur.md`. P0 est dispensé de la porte
+> « design validé » (DEC-013) : ton guide est le brief. Tu travailles dans ton arbre de
+> travail git, sur la branche que nomme la table « Ordre et fichiers » du brief (`lot/P0-<nom>`), et tu y committes ; jamais sur `main`,
+> aucun push. Réalise la tâche <n> : uniquement dans `t3dd_profiling`, dans l'outillage
+> hors de `crates/`, ou dans la configuration du workspace, selon la tâche. Consigne tes
+> choix et tes chiffres pour `docs/design/workspace.md`.
 
 ### Mesurer et rapporter
 

@@ -33,6 +33,36 @@
 >   egui et egui_dock sortent de la stack.
 > - **DEC-029** — Règle n°4 : tout est réglable, rien n'est en dur
 >   (`docs/regles/10-tout-reglable.md`).
+> - **DEC-060** — Trillion3D est une cible d'export, comme le serait une autre
+>   plateforme : nos noms l'emportent partout, la correspondance se fait à l'export.
+> - **DEC-061** — Licences : en plus de GPL et LGPL, MPL-2.0 et CDLA-Permissive-2.0 sont
+>   refusées. Seules les licences permissives de `deny.toml` sont admises.
+> - **DEC-062** — Chaque lot d'implémentation a son arbre de travail git et sa branche ;
+>   l'implémenteur y committe, jamais sur `main`.
+> - **DEC-064** — Audio : kira ou mixage maison, tranché en P6b ; kira tire une dépendance
+>   sous une licence refusée par DEC-061.
+> - **DEC-063, DEC-065** — Deux chantiers s'insèrent après P3 : P3b, un premier éditeur
+>   avec le socle d'interface, puis P3c, l'image complète (ombres classiques, ciel,
+>   post-traitement, transparence). P8 devient l'éditeur complet et le mode Play.
+> - **DEC-066** — Le format de scène se conçoit en P1, avec l'ECS.
+> - **DEC-067** — Le code livré n'est pas lisible : exécutable natif sans symboles, moteur
+>   en dépôt privé.
+> - **DEC-068** — Lancer Unreal sur la machine de référence est permis pour comprendre un
+>   fonctionnement d'ensemble.
+> - **DEC-069** — Unreal est le minimum à faire : toujours plus d'images par seconde que
+>   lui, pour une image bien plus belle. Deux critères s'ajoutent, C-10 (plancher : plus
+>   qu'Unreal ; cible : le double) et C-11 (qualité d'image, mesurée).
+> - **DEC-070** — Toutes les techniques les plus récentes : la liste ci-dessous est un
+>   plancher ; chaque design fait l'état de l'art à sa date.
+> - **DEC-071** — On ne copie pas, on s'inspire et on fait mieux, y compris à travers
+>   Trillion3D : rien de ce qu'il tient d'Unreal n'entre, ni nom, ni valeur, ni code.
+> - **DEC-072** — Les maths sont communes, dans une seule crate ; la bibliothèque de maths
+>   de Trillion3D est candidate aux côtés de glam, par la mesure.
+> - **DEC-073 à DEC-077** — Réponses du mainteneur au questionnaire du 2026-11-16 : une
+>   origine non établie est un indice permis ; la qualité d'image se mesure en P3c, P6 et
+>   P10, face au rendu hors temps réel d'Unreal ; l'allocateur de test passe par une
+>   bibliothèque, à défaut par une crate-frontière dédiée ; l'export web lance le
+>   compilateur de Trillion3D comme un programme séparé.
 
 ## Rôle et objectif
 

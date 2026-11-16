@@ -74,8 +74,9 @@ le design du chantier indiqué, documentation Apple à jour à l'appui.
 | Liaison rapide en dev (mold) | éditeur de liens Apple récent ou lld ; à mesurer | P0 |
 | Cranelift en dev | disponibilité sur `aarch64-apple-darwin` et canal requis | P0 |
 | Ray queries matérielles | API présente, pas d'accélération dédiée sur M2 ; le repli logiciel est le chemin réaliste | P10 |
+| GPU à tuiles | cibles sans mémoire, shaders de tuile, passes fusionnées : à exploiter (T-GPU-8) | P2 |
 | Variable rate shading | mécanisme Metal différent | P3 |
-| Atomics 64 bits en compute | présents à partir de la génération de GPU du M2 d'après la lecture d'Unreal, absents du M1 : le plancher « apple-m1+ » du brief et la géométrie virtualisée sont en tension | P10 |
+| Atomics 64 bits en compute | présents à partir de la génération de GPU du M2 d'après la lecture d'Unreal, absents du M1 : le plancher « apple-m1+ » du brief et la géométrie virtualisée sont en tension. Dans Unreal la condition porte aussi sur le système : macOS 15 au minimum | P10 |
 
 ## Ce que la lecture d'Unreal dit de cette plateforme
 
@@ -92,8 +93,20 @@ comparaison : sur Mac, Unreal n'utilise pas tout ce que le brief vise.
   (`specs/presentation-et-latence.md`).
 - Sur macOS, un jeu est plafonné à quatre workers par défaut, sans distinction entre
   cœurs performance et efficacité (`specs/core-taches-threads.md`).
-- La géométrie virtualisée d'Unreal exige sur Mac la génération de GPU du M2 au minimum
-  (`specs/geometrie-virtualisee.md`).
+- La géométrie virtualisée d'Unreal, et avec elle ses ombres virtuelles, exigent sur Mac
+  la génération de GPU du M2 et macOS 15 au minimum (`specs/geometrie-virtualisee.md`,
+  `specs/ombres-virtuelles.md`).
+- Sur Mac, Unreal n'active le ray tracing qu'au niveau de shader le plus récent de
+  Metal, donc avec la génération de GPU du M2 et macOS 15 au minimum, comme pour la
+  géométrie virtualisée et les ombres virtuelles ; un M1 n'en a pas. Le source ne dit
+  rien d'une accélération matérielle dédiée (`specs/illumination-globale.md`).
+- Le backend Mac d'Unreal ne se déclare pas « GPU à tuiles » et ne tire pas parti de
+  cette architecture des GPU Apple (`specs/rhi.md`, `specs/render-graph.md`) : c'est un
+  terrain où le moteur peut faire nettement mieux (T-GPU-8).
+- D'après la lecture, sans essai `[à vérifier]`, le backend Metal d'Unreal ne prend pas
+  en charge les ressources réservées : ses tampons de pages y sont des allocations
+  ordinaires (`specs/geometrie-virtualisee.md`). Ce que Metal offre se vérifie dans la
+  documentation Apple.
 
 Conséquence pour la comparaison : un écart mesuré ici entre le moteur et Unreal ne se
 transpose pas à une plateforme où le backend d'Unreal est complet.

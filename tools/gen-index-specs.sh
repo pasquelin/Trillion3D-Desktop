@@ -19,12 +19,12 @@ ordre=(
     pilotage-et-automatisation
     rhi render-graph shaders-et-pipelines presentation-et-latence
     renderer-scene-et-culling renderer-shading-et-eclairage upscaling-temporel
+    interface-en-jeu editeur
     assets-registre-et-cook assets-chargement-et-streaming
     physique
     monde
-    animation audio interface-en-jeu
+    animation audio
     script-et-code-de-jeu
-    editeur
     reseau
     geometrie-virtualisee ombres-virtuelles illumination-globale texturing-virtuel
 )
@@ -70,12 +70,29 @@ cat <<'EOF'
 Elles ont été rédigées le 2026-11-16, pendant la préparation du dépôt (DEC-003), par des
 agents lecteurs sur le modèle Sonnet (DEC-006), un agent par spec, à partir du source
 d'Unreal 5.8. Les huit specs de P1 et P2 ont reçu une seconde passe de lecture pour lever
-les lacunes de la première. Les trois specs de P6b ont été ajoutées après la décision
-DEC-022.
+les lacunes de la première. Les specs de l'animation, de l'audio et de l'interface ont été
+ajoutées après la décision DEC-022.
 
-Toutes sont au statut **BROUILLON** : elles ont passé le contrôle automatique
-(`tools/check-conformite.sh`) mais aucune relecture humaine. Chaque chantier commence par
-relire les siennes.
+Une relecture du 2026-11-16 a contrôlé un peu plus de deux cents de leurs affirmations
+dans le source : six étaient fausses, une quinzaine imprécises. Elles sont corrigées,
+avec les défauts et les exigences qui s'appuyaient dessus, et les termes internes
+d'Unreal qui s'y étaient glissés ont été remplacés par des descriptions neutres. C'est un
+contrôle par échantillon : cinq à huit affirmations par spec, les défauts graves et les
+chiffres d'abord.
+
+Une relecture indépendante, le même jour, en a contrôlé 96 autres : une fausse, neuf
+imprécises, et des manques que la section 15 de chaque spec annonce depuis. Une relecture
+de conformité des corrections a ensuite fait reformuler les passages qui suivaient le
+source de trop près, et dire pour chaque valeur par défaut si elle vient du code ou de la
+configuration livrée.
+
+Toutes restent au statut **BROUILLON** : elles ont passé le contrôle automatique
+(`tools/check-conformite.sh`) et cette relecture par agents, mais aucune relecture
+humaine. Chaque chantier commence par relire les siennes.
+
+Les specs `interface-en-jeu` et `editeur` servent le chantier P3b (DEC-063) ; `editeur`
+sert aussi P8. Le chantier P3c n'a pas encore de spec : `ombres-ciel-et-image` est à
+écrire à son début (DEC-065).
 
 ## Index
 
@@ -149,8 +166,12 @@ points du brief. Ils sont légitimes : le design de leur système doit y répond
   est mesuré. Les valeurs citées sont des valeurs par défaut ou des seuils lus dans le
   source.
 - **Elles sont incomplètes là où elles le disent.** La section 15 de chaque spec liste ce
-  qui n'a pas été lu. Un `[à vérifier]` signale une affirmation non confirmée. La seconde
-  passe a corrigé plusieurs affirmations de la première : il en reste probablement.
+  qui n'a pas été lu. Un `[à vérifier]` signale une affirmation non confirmée. Chaque
+  passe a corrigé des affirmations de la précédente : il en reste probablement, et une
+  affirmation non contrôlée n'est pas une affirmation confirmée.
+- **Les specs de l'interface et de l'éditeur sont les plus incomplètes.** Leur section 15
+  liste ce qui reste à lire avant les designs de P3b : saisie de texte, menus,
+  glisser-déposer, arbres, panneaux ancrables, arbre de scène, gizmos, vues multiples.
 - **Une décision de design ne repose jamais sur un `[à vérifier]`.** L'architecte fait
   lever le doute d'abord (`docs/plan/carte-lecture-ue.md`, « Compléter une lecture »).
 - **Les specs des chantiers lointains vieilliront** si Unreal ou le brief changent d'ici
@@ -183,7 +204,7 @@ cat <<'EOF'
 | **Version UE lue** | 5.8 |
 | **Date** | 2026-11-16 |
 | **Rôle de ce fichier** | Point d'entrée des specs de P1. Le brief demande `docs/specs/core.md` ; le périmètre étant trop large pour une seule lecture, il est réparti en cinq specs. |
-| **Design associé** | `docs/design/core.md` et ses quatre compagnons (`docs/plan/P1-coeur.md`) |
+| **Design associé** | `docs/design/core.md` et ses six compagnons (`docs/plan/P1-coeur.md`) |
 
 ## Les cinq specs de P1
 
@@ -192,8 +213,8 @@ cat <<'EOF'
 | [`core-memoire-conteneurs`](core-memoire-conteneurs.md) | allocateurs, mémoire plateforme, suivi mémoire, conteneurs | `core.md` |
 | [`core-taches-threads`](core-taches-threads.md) | TaskGraph, système de tâches, threads nommés, affinité, synchronisation | `ordonnanceur.md` |
 | [`core-boucle-de-frame`](core-boucle-de-frame.md) | phases d'une frame, tick, pas de temps, couplage jeu ↔ rendu, cadence | `frame.md` |
-| [`core-modele-objet`](core-modele-objet.md) | objets, ramasse-miettes, réflexion, acteurs et composants, Mass | `ecs.md` |
-| [`pilotage-et-automatisation`](pilotage-et-automatisation.md) | console, ligne de commande, scripts, API distantes, MCP dans Unreal | `commandes.md` |
+| [`core-modele-objet`](core-modele-objet.md) | objets, ramasse-miettes, réflexion, acteurs et composants, Mass | `ecs.md`, `scene.md` |
+| [`pilotage-et-automatisation`](pilotage-et-automatisation.md) | console, ligne de commande, scripts, API distantes, MCP dans Unreal | `commandes.md`, `reglages.md` |
 
 Ce fichier ne remplace aucune d'elles : il les rassemble. Tout constat se lit dans la
 spec d'origine, avec son mécanisme et sa conséquence.
@@ -260,7 +281,9 @@ Chaque spec pose ses questions en section 14. Les plus structurantes :
 - la forme de la déclaration d'une commande, et le lien entre commandes, command buffers
   de l'ECS et transactions ;
 - ce que l'ECS prévoit dès maintenant pour la réplication et les positions en grande
-  précision.
+  précision ;
+- le document de scène : ce que l'éditeur ouvre et enregistre, ce que le jeu charge, et
+  son lien avec l'ECS, les commandes et l'annulation (DEC-066, design `scene.md`).
 
 ## Limites
 

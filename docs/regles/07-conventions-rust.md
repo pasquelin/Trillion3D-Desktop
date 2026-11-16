@@ -24,11 +24,12 @@
 | Règle | Sert |
 |-------|------|
 | Petites crates, une responsabilité chacune. Préfixe `t3dd_`. | D14 |
-| Dépendances acycliques, en couches (`docs/architecture/crates.md`). Une crate ne dépend que de couches inférieures. | D14 |
+| Dépendances acycliques, en couches (`docs/architecture/crates.md`). Une crate ne dépend que de crates de sa couche ou d'une couche inférieure, sans cycle. | D14 |
 | Pas de génériques dans les API publiques entre crates, sauf justification dans le design. Préférer types concrets, traits objets aux frontières froides, fonctions non génériques qui délèguent. | D14 |
 | Les macros procédurales vivent dans des crates `*_macros` séparées et légères. | D14, D5 |
 | Code propre à une plateforme isolé par `cfg(target_os)` dans des modules dédiés, jamais dispersé. | — |
 | Versions de dépendances uniquement dans `[workspace.dependencies]`. | stack |
+| Les maths viennent de `t3dd_math`, et de là seulement : aucune autre crate ne dépend d'une bibliothèque de maths ni de SIMD portable (`glam`, `wide`) (DEC-072). De même, chaque besoin commun a une seule crate du socle qui le porte ; on ne le réécrit pas ailleurs. | D14 |
 | Chaque crate déclare son chantier et son design dans `[package.metadata.t3dd]`. | règle n°1 |
 
 ## Données et mémoire
@@ -96,7 +97,8 @@ chaud. C'est la seule exception, et elle est encadrée.
 | Règle |
 |-------|
 | Chercher d'abord une bibliothèque tierce qui offre déjà une interface sûre : la meilleure frontière est celle qu'on n'écrit pas. |
-| Une crate-frontière ne fait qu'une chose : envelopper une bibliothèque non Rust et offrir une interface sûre. Aucune logique du moteur n'y vit. |
+| Une crate-frontière ne fait qu'une chose : envelopper une bibliothèque non Rust ou un appel au système, et offrir une interface sûre. Aucune logique du moteur n'y vit. |
+| Un seul autre cas est admis (DEC-076) : un point que Rust lui-même marque `unsafe` sans appel à du code étranger, comme l'allocateur de test qui compte les allocations. Le design cherche d'abord une bibliothèque éprouvée qui le fait ; s'il n'en trouve pas de convenable, il demande une crate-frontière dédiée à ce seul point. |
 | Elle est inscrite dans `tools/frontieres-autorisees.txt`. **Seul le mainteneur écrit dans ce fichier.** Le contrôle automatique refuse `unsafe` dans toute autre crate. |
 | Le design la demande, section « Frontières non Rust » : quelle bibliothèque, pourquoi aucune interface sûre existante ne convient, quels appels. |
 | Chaque bloc `unsafe` porte un commentaire `// SAFETY:` qui énonce l'invariant, et ne contient qu'une opération. |
@@ -135,8 +137,13 @@ chaud. C'est la seule exception, et elle est encadrée.
 
 ## Commits et branches
 
-- Un lot de design = une branche = une suite de commits cohérente.
+- Un lot de design = un arbre de travail git = une branche = une suite de commits
+  cohérente (DEC-062). L'implémenteur committe sur la branche de son lot, dans son arbre.
+  Il ne committe jamais sur `main` et ne pousse rien.
 - Message : `P#(crate): résumé à l'impératif`, en anglais. Exemple :
   `P1(ecs): add archetype storage`.
 - Deux lots ne modifient jamais le même fichier (section « Découpage en lots » du design).
-- Rien n'est fusionné sans passer `tools/check-conformite.sh` et la CI.
+- Rien n'est fusionné sans passer `tools/check-conformite.sh` et les contrôles de
+  `AGENTS.md`, ni sans demande du mainteneur. La CI ne tourne que sur `main` et sur une
+  demande de fusion : comment une branche de lot y passe avant sa fusion se règle en P0
+  (tâche 9).

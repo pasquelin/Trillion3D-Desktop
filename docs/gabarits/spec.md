@@ -6,6 +6,8 @@ Rappels impératifs :
 - mots propres, aucun extrait de C++, aucun nom de fichier, de classe ou de fonction UE ;
 - noms publics de systèmes et de fonctionnalités autorisés (TaskGraph, RDG, Nanite…) ;
 - toute affirmation non vérifiée dans le source porte [à vérifier] ;
+- une valeur par défaut dit d'où elle vient : code ou configuration ;
+- ce qui a été vu en lançant Unreal s'écrit « constat d'observation », en mots propres ;
 - la spec décrit et critique ; elle ne conçoit pas. Les solutions vont dans le design.
 Supprimer ce commentaire une fois la spec rédigée.
 -->

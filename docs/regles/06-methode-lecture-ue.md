@@ -13,6 +13,25 @@ Le chemin local du source UE n'est pas versionné. Il est écrit dans
 La carte « chantier → modules à lire » est dans `docs/plan/carte-lecture-ue.md`.
 Elle reste au niveau des modules : aucun nom de fichier.
 
+## Lancer Unreal pour comprendre (DEC-068)
+
+Lire reste la méthode. Quand la lecture ne suffit pas à saisir un fonctionnement
+d'ensemble — l'enchaînement d'un outil de l'éditeur, le comportement visible d'un système,
+ce qu'un réglage change à l'écran — un agent peut **ouvrir et exécuter Unreal** sur la
+machine de référence. Le mainteneur l'autorise : c'est permis quand il faut vraiment
+comprendre.
+
+| Règle | Détail |
+|-------|--------|
+| En dernier recours | On lance Unreal quand une question précise n'a pas de réponse dans le source. La question s'écrit avant, dans la trace locale. |
+| Observer, pas emporter | Aucune capture, aucun asset, aucun fichier d'Unreal n'entre dans le dépôt. Seule exception : les images de nos scènes de comparaison rendues par Unreal, que les bancs `cmp-*` et les rapports publient côte à côte avec les nôtres (`05-criteres-chiffres.md`) ; ce sont des rendus de nos scènes, pas des captures de son éditeur ni de son contenu. Ce qu'on a compris s'écrit dans la spec, en mots propres, comme **constat d'observation**, distinct d'un constat de lecture. |
+| Mêmes interdits | Nos noms, jamais pareil : un nom de panneau, de menu ou d'outil vu à l'écran ne passe pas plus dans le moteur qu'un nom lu dans le source. |
+| Rien n'est modifié | Un projet d'essai, s'il en faut un, vit hors du dépôt et hors du dossier d'Unreal. On ne touche ni à son installation ni à son source. |
+| Jamais pendant un banc | Unreal ouvert fausse toute mesure. Un seul banc à la fois, et rien d'autre sur la machine. |
+| Pas une mesure | Observer n'est pas mesurer. La comparaison chiffrée suit le protocole des bancs `cmp-*` (DEC-050). |
+
+L'emplacement de l'application est celui du source, noté dans `.ue-ref/chemins.md`.
+
 ## Ordre de lecture
 
 1. **En-têtes publics et points d'entrée d'abord.** La boucle de frame, l'initialisation

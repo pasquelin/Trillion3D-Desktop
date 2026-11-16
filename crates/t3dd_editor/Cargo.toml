@@ -1,6 +1,6 @@
 [package]
 name = "t3dd_editor"
-description = "Editor built on t3dd_ui: on-demand redraw, transactions, every action a command."
+description = "First editor built on t3dd_ui: 3D view, scene tree, inspector, undo, on-demand redraw, every action a command."
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -9,7 +9,7 @@ publish.workspace = true
 # Porte de validation : tools/check-conformite.sh refuse tout code dans cette
 # crate tant que son design ne porte pas « Statut : VALIDÉ ».
 [package.metadata.t3dd]
-chantier = "P8"
+chantier = "P3b"
 couche = 5
 design = "docs/design/editeur.md"
 

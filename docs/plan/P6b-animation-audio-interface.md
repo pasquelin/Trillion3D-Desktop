@@ -1,13 +1,13 @@
-# P6b — Animation, audio, interface en jeu
+# P6b — Animation, audio, interface des jeux
 
 | | |
 |---|---|
 | **But** | Des personnages animés, du son et une interface de jeu, pour que le premier vrai jeu d'exemple (P7) ait les trois. |
-| **Specs d'entrée** | `animation.md`, `audio.md`, `interface-en-jeu.md` |
+| **Specs d'entrée** | `animation.md`, `audio.md` ; pour les lots d'interface : `interface-en-jeu.md` |
 | **Références Trillion3D** | `trillion3d-interface.md` (§8, interface en jeu), `trillion3d-export-web.md` (son, séquenceur, ce que le web accepte) |
-| **Designs à produire** | `animation.md`, `audio.md`, `interface-de-jeu.md` |
+| **Designs à produire** | `animation.md`, `audio.md` ; `interface-de-jeu.md` est validé depuis P3b : ce chantier en livre les lots propres aux jeux |
 | **Porte** | **STOP-design** après chaque design. |
-| **Dépend de** | P6 validé ; s'appuie sur P1 (ECS, tâches, réglages), P3 (rendu), P4 (assets), P5 (physique, pour le ragdoll) |
+| **Dépend de** | P6 validé ; s'appuie sur P1 (ECS, tâches, réglages), P3 (rendu), P3b (socle d'interface, éditeur), P4 (assets), P5 (physique, pour le ragdoll) |
 
 ## Pourquoi ce chantier
 
@@ -21,17 +21,36 @@ Le brief ne donnait aucun chantier à ces trois sujets, alors qu'il en citait de
 |--------|---------|-------|
 | `animation.md` | Squelettes, clips et leur compression, évaluation de pose en parallèle, mélange, machines d'état décrites en données, événements d'animation, cinématique inverse, reciblage entre squelettes, animation procédurale, ragdoll couplé à la physique, visages, skinning calculé sur GPU, vecteurs de mouvement | `t3dd_animation` |
 | `audio.md` | Lecture de sons et de musiques, mixage par bus, spatialisation 3D, streaming des fichiers longs, thread dédié à faible latence, contrat entre le jeu et l'audio | `t3dd_audio` |
-| `interface-de-jeu.md` | Le système d'interface du moteur, pour les jeux (menus, HUD) et pour l'éditeur (DEC-040) : modèle d'éléments dans l'ECS, mise en page, texte dans toutes les écritures, dessin par le moteur, couche gardée en mémoire, entrées et focus, liaison avec le jeu, interface placée dans le monde, conversion vers le web à l'export | `t3dd_ui` |
+| `interface-de-jeu.md` (validé en P3b) | Les lots propres aux jeux, que P3b a laissés : menus et HUD d'un jeu, liaison avec le code de jeu, interface placée dans le monde, modèle convertible vers le web à l'export. Si ces lots demandent de modifier le design, c'est par amendement validé. | `t3dd_ui` |
 
 ## Périmètres fixés par le mainteneur
 
 | Sujet | Périmètre | Décision |
 |-------|-----------|----------|
-| Audio | **Essentiel** : lecture, mixage par bus, son spatialisé en 3D, streaming, thread dédié à faible latence, en Rust avec kira. Pas d'acoustique calculée depuis la géométrie, pas de moteur audio propriétaire. | DEC-023 |
+| Audio | **Essentiel** : lecture, mixage par bus, son spatialisé en 3D, streaming, thread dédié à faible latence, en Rust (avec kira selon DEC-023 : ce choix est remis en jeu par DEC-064, voir plus bas). Pas d'acoustique calculée depuis la géométrie, pas de moteur audio propriétaire. | DEC-023 |
 | Animation | **Complet et avancé** : squelettes, skinning GPU, mélange, machines d'état en données, événements, cinématique inverse, reciblage, animation procédurale, ragdoll, visages. | DEC-024 |
 | Interface en jeu | **Le plus performant et le moins gourmand sur un ordinateur.** Le web ne contraint pas ce choix : la conversion se fait à l'export. | DEC-025 |
 
-### Interface en jeu : ce que « le plus performant » impose
+### Audio : kira ou mixage maison (DEC-064, question O-17)
+
+Le brief et DEC-023 imposaient kira. Le mainteneur refuse les licences MPL-2.0
+(DEC-061), et kira dépend obligatoirement de `triple_buffer`, sous MPL-2.0 ; ses
+décodeurs par défaut et l'option temps réel de sa couche de sortie en tirent aussi.
+`audio.md` instruit donc les deux voies, sur les versions du moment, et le mainteneur
+tranche à la porte du design :
+
+| Voie | Ce qu'elle demande | Ce qu'elle coûte |
+|------|--------------------|------------------|
+| Une exception nommée pour `triple_buffer` | une décision du mainteneur, inscrite dans `deny.toml` ; les décodeurs de kira restent coupés et sont remplacés par des décodeurs sous licence admise | une licence MPL-2.0 dans le moteur, limitée à une petite crate |
+| Un mixage écrit sur `cpal` | lecture, bus, spatialisation, streaming et thread à faible latence écrits par nous | plus de travail ; aucune dépendance refusée ; le thread et les buffers sont les nôtres, ce que T-LAT-7 demande de toute façon |
+
+Dans les deux cas le design vérifie les licences de toute la chaîne, décodeurs compris.
+Si les dépendances de kira ont changé d'ici là, la question se repose.
+
+### Interface des jeux : ce que « le plus performant » impose
+
+Le socle a été conçu et mesuré en P3b (DEC-063) ; le raisonnement qui suit y a été
+tranché. Il est gardé ici pour mémoire : les lots de jeu tiennent les mêmes garanties.
 
 Le critère du mainteneur écarte deux familles de solutions.
 
@@ -47,15 +66,18 @@ moteur, en très peu de lots ; une interface immobile ne coûte rien. Le design 
 **prouver par des mesures**, pas le supposer, et dire ce qu'il gagne face aux deux autres
 approches.
 
-**Ce système sert aussi l'éditeur (DEC-040).** L'éditeur de P8 est bâti dessus. Le socle
-livré ici doit donc porter ce dont un éditeur a besoin : texte dans les quinze langues de
-Trillion3D, dont une écrite de droite à gauche ; des milliers d'éléments sans coût au
-repos ; une couche d'interface gardée en mémoire et composée avec la vue 3D sans copie.
-Les composants propres à l'éditeur se construisent en P8.
+**Ce système sert aussi l'éditeur (DEC-040).** Le premier éditeur est bâti dessus depuis
+P3b : le socle porte déjà le texte dans les quinze langues, des milliers d'éléments sans
+coût au repos, et une couche d'interface composée avec la vue 3D sans copie.
 
 Le modèle d'éléments de Trillion3D (treize types, mise en page par un solveur pur,
-liaisons avec le jeu) sert de point de départ au vocabulaire : il rend l'export web
-direct. Il n'impose pas l'implémentation.
+liaisons avec le jeu) est une notion à lire, et la cible de la conversion à l'export. Les
+noms des éléments sont à nous (DEC-060) : l'export tient la correspondance. Il n'impose
+ni vocabulaire ni implémentation.
+
+## Dans l'éditeur (DEC-063)
+
+Le premier éditeur existe depuis P3b : ce chantier y livre son panneau. Ici : l'aperçu et l'édition des machines d'état d'animation, le mixage par bus et l'écoute dans la vue 3D, l'édition d'une interface de jeu. Chaque design le décrit dans sa section « Dans l'éditeur », et chaque action du panneau est une commande (règle n°3).
 
 ## Défauts visés
 
@@ -83,9 +105,9 @@ Le brief classe T-RND-12 et T-LAT-7 en SHOULD. Ils deviennent le cœur de ce cha
 |---------|------|----------|
 | Coût par personnage animé | `bench/animation-foule` | CPU et GPU, en fonction du nombre de personnages ; chiffre publié |
 | Retard événement → son | `bench/audio-latence` | de la commande de jeu à l'échantillon remis au périphérique ; chiffre publié |
-| C-5 interface immobile | `bench/interface-au-repos` | une interface affichée, rien ne change |
-| Coût d'un changement local d'interface | `bench/interface-charge` | un texte change parmi N éléments |
-| C-2, C-6, C-8, C-9 | — | toujours mesurés |
+| C-5 interface immobile | `bench/interface-au-repos` | banc de P3b, remesuré avec une interface de jeu |
+| Coût d'un changement local d'interface | `bench/interface-charge` | banc de P3b, remesuré avec des valeurs liées au jeu |
+| C-1, C-2, C-6, C-8, C-9 | — | toujours mesurés |
 
 Exemple : `examples/p6b-personnage` — un personnage animé qui marche, des sons
 spatialisés, un menu et un HUD, le tout piloté par commandes.
@@ -116,8 +138,10 @@ d'interface.
   interdit et ce que T-LAT-7 doit corriger.
 - Le rendu audio d'Unreal lance ses tâches sur le pool partagé du jeu et les attend ; un
   décodage en retard fait manquer le bloc à toutes les voix.
-- Le « thread audio » est désactivé par défaut : la logique de voix et l'occlusion
-  tournent dans la frame de jeu.
+- Le « thread audio » d'Unreal est actif par défaut dans un jeu et coupé dans l'éditeur :
+  la configuration livrée l'active, le code seul le laisse coupé (`specs/audio.md`). Ce
+  n'est pas un thread dédié mais une chaîne de tâches sur le pool partagé : la comparaison
+  se fait contre cet Unreal-là.
 - Au repos, le rendu audio se réveille des dizaines de fois par seconde.
 - La spec pose la question de rendre dans le rappel du périphérique plutôt que dans un
   thread séparé : au design de trancher, mesure à l'appui.
@@ -137,7 +161,7 @@ d'interface.
 - Plusieurs chemins de skinning coexistent, et l'animation de foule est séparée de
   celle des personnages principaux.
 
-**Interface en jeu** (`interface-en-jeu.md`)
+**Interface des jeux** (`interface-en-jeu.md`, déjà traitée par le socle de P3b)
 
 - En jeu, l'interface d'Unreal refait tout à chaque frame, même écran immobile : calcul
   des tailles, dessin, test de pointeur, sommets, envoi au GPU. Le mécanisme qui
@@ -158,14 +182,17 @@ place en arrivant à ce chantier**, études en main.
 
 ## Déroulé
 
-1. Relire les trois specs et les références ; lever les `[à vérifier]` décisifs.
-2. Rédiger les trois designs, relecture de conformité, **STOP-design** pour chacun.
+1. Relire les specs et les références ; lever les `[à vérifier]` décisifs. La spec
+   `animation.md` n'a lu qu'en surface la cinématique inverse, le reciblage et les
+   visages, que DEC-024 demande : sa section 15 dit quoi compléter.
+2. Rédiger les deux designs, relecture de conformité, **STOP-design** pour chacun.
 3. Après validation : implémenter par lots, mesurer.
 4. `docs/rapports/RAPPORT-P6b.md`, puis **STOP-chantier**.
 
 ## Terminé quand
 
-- [ ] Les trois designs portent `Statut : VALIDÉ`.
-- [ ] Les quatre bancs publient leurs chiffres ; l'interface immobile est mesurée.
+- [ ] Les deux designs portent `Statut : VALIDÉ` ; l'audio est tranché (O-17).
+- [ ] Les lots de jeu de l'interface sont livrés.
+- [ ] Les quatre bancs publient leurs chiffres ; l'interface immobile est remesurée.
 - [ ] L'exemple tourne et se pilote par commandes.
 - [ ] Le rapport est déposé.

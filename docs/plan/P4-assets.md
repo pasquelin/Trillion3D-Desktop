@@ -7,7 +7,7 @@
 | **Références Trillion3D** | `trillion3d-geometrie-et-lod.md` (compilateur, format, cache, pages), `trillion3d-export-web.md` (formats que le web accepte) |
 | **Designs à produire** | `assets.md`, `io-et-streaming.md` |
 | **Porte** | **STOP-design** après chaque design. |
-| **Dépend de** | P3 validé |
+| **Dépend de** | P3c validé ; s'appuie sur P1 (document de scène), P3 (rendu), P3b (éditeur) |
 
 ## Designs et crates
 
@@ -21,10 +21,22 @@
 Le compilateur d'assets de Trillion3D est en Rust, déterministe, à cache adressé par
 contenu : ces idées valent pour le natif, et `assets.md` dit ce qu'il en retient. Ce
 n'est pas un plafond : le pipeline natif vise plus haut (`docs/regles/11-trillion3d.md`).
+Son code ne s'importe pas tel quel : le simplificateur de maillages et la forme de la
+hiérarchie de clusters de sa crate de géométrie sont repris d'Unreal et se reconçoivent
+(DEC-071).
 
 Ce compilateur sert surtout à l'export web (P8b) : c'est lui qui prépare les assets du
-jeu exporté (T3D-14). Pour cela, le cook conserve les sources triangulées, car la
-géométrie préparée pour Trillion3D Desktop ne s'importe pas telle quelle dans Trillion3D.
+jeu exporté (T3D-14), et l'export le lance comme un programme séparé (DEC-077). Pour
+qu'il ait de quoi travailler, le cook conserve les sources triangulées : la géométrie
+préparée pour Trillion3D Desktop ne s'importe pas telle quelle dans Trillion3D.
+
+## Dans l'éditeur (DEC-063)
+
+Le premier éditeur existe depuis P3b : ce chantier y livre son panneau. Ici : le navigateur d'assets, l'import par glisser-déposer, l'état du cook et du streaming, les dépendances d'un asset. Chaque design le décrit dans sa section « Dans l'éditeur », et chaque action du panneau est une commande (règle n°3).
+
+`io-et-streaming.md` et `assets.md` raccordent aussi le socle d'interface au pipeline : en P3b, `t3dd_ui` chargeait ses polices et ses images sans lui. Si ce raccord change `t3dd_ui`, il passe par un amendement validé de `interface-de-jeu.md`.
+
+Le format cuit d'une scène se conçoit ici, à partir du document de scène de P1 (`scene.md`, DEC-066).
 
 ## Défauts visés
 
@@ -54,7 +66,8 @@ interface.
 | Durée d'un recook après modification d'un asset | `bench/cook-incremental` | chiffre publié ; seuil proposé dans `assets.md` |
 | C-3 zéro compilation de pipeline | `bench/chargement-niveau` | après la fin du chargement |
 | CMP-3, premier volet | `bench/cmp-traversee` | la traversée complète vient en P6 |
-| C-1, C-2, C-6, C-8 | — | toujours mesurés |
+| C-10 avance sur Unreal | `bench/cmp-traversee` | plancher : plus d'images par seconde qu'Unreal ; cible : le double. Lu face au C-11 de P3c : ce chantier ne change pas l'image (DEC-074) |
+| C-1, C-2, C-6, C-8, C-9 | — | toujours mesurés |
 
 Exemple : `examples/p4-assets` — importer, cuire, charger, modifier et recharger à chaud
 un asset, le tout par commandes.

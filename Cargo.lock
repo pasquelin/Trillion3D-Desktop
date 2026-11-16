@@ -59,11 +59,19 @@ name = "t3dd_editor_protocol"
 version = "0.0.0"
 
 [[package]]
+name = "t3dd_editor_tools"
+version = "0.0.0"
+
+[[package]]
 name = "t3dd_engine"
 version = "0.0.0"
 
 [[package]]
 name = "t3dd_export_web"
+version = "0.0.0"
+
+[[package]]
+name = "t3dd_final_image"
 version = "0.0.0"
 
 [[package]]
@@ -123,6 +131,10 @@ name = "t3dd_material"
 version = "0.0.0"
 
 [[package]]
+name = "t3dd_math"
+version = "0.0.0"
+
+[[package]]
 name = "t3dd_mcp"
 version = "0.0.0"
 
@@ -175,11 +187,23 @@ name = "t3dd_replication"
 version = "0.0.0"
 
 [[package]]
+name = "t3dd_scene"
+version = "0.0.0"
+
+[[package]]
 name = "t3dd_settings"
 version = "0.0.0"
 
 [[package]]
 name = "t3dd_shader"
+version = "0.0.0"
+
+[[package]]
+name = "t3dd_shadows"
+version = "0.0.0"
+
+[[package]]
+name = "t3dd_sky"
 version = "0.0.0"
 
 [[package]]

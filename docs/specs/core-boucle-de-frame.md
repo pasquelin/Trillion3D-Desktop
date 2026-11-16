@@ -7,7 +7,7 @@
 | **Version UE lue** | 5.8 |
 | **Date** | 2026-11-16 |
 | **Modules UE parcourus** | Launch, Engine, Core, RenderCore, PhysicsCore, Chaos (solveur : lecture ponctuelle) |
-| **Design associé** | `docs/design/core-boucle-de-frame.md` |
+| **Design associé** | `docs/design/frame.md` |
 
 ## 1. Périmètre
 
@@ -37,8 +37,8 @@ La boucle de frame :
 | Render Thread | thread de rendu | consomme une file de commandes ; construit la frame de rendu |
 | RHI Thread | thread RHI | traduit les commandes de rendu vers l'API graphique ; optionnel |
 | Tick | fonction appelée une fois par frame | enregistrée dans un gestionnaire, pas simplement appelée |
-| Tick Group | groupe de tick | six groupes ordonnés, voir section 4 |
-| Tick Prerequisite | prérequis de tick | dépendance entre deux fonctions de tick |
+| Tick Group | groupe de tick | sept groupes ordonnés plus un pseudo-groupe pour les fonctions créées en cours de tick, voir sections 4 et 6 |
+| Ordre explicite entre ticks | prérequis de tick | dépendance entre deux fonctions de tick |
 | Time Dilation | dilatation du temps | multiplicateur du temps de jeu par monde |
 | Timer Manager | gestionnaire de minuteries | tas de minuteries par monde |
 | Latent Actions | actions latentes | actions différées de scripts visuels, avancées une fois par frame |
@@ -76,9 +76,9 @@ Premier flux : une frame de jeu ordinaire sur un poste de bureau, fenêtre au pr
 16. Éventuel déplacement d'origine du monde ; tick du système de navigation.
 17. Si le monde n'est pas en pause : réinitialisation des traces asynchrones, délégués « avant tick des acteurs », tick des séquences cinématiques en premier.
 18. Pour chaque collection de niveaux contenant des niveaux : démarrage du gestionnaire de tick, puis exécution des groupes dans cet ordre : avant physique, démarrage de la physique, pendant la physique, fin de la physique, après la physique. Chaque groupe est une barrière : on attend la fin de ses fonctions avant le suivant, sauf « pendant la physique » où l'on ne fait que vider ce qui est prêt.
-19. Après chaque groupe bloquant, les fonctions de tick créées en cours de tick (nouveaux acteurs) sont lancées dans le même passage, jusqu'à 100 itérations ; au-delà, elles sont abandonnées avec une erreur (« création récursive folle »).
+19. Après chaque groupe bloquant, les fonctions de tick créées en cours de tick (nouveaux acteurs) sont lancées dans le même passage, jusqu'à 100 itérations ; au-delà, elles sont abandonnées avec une erreur (erreur de journal signalant une création récursive anormale).
 20. Sur la première collection seulement : actions latentes restantes, puis minuteries (jamais en pause), puis objets « tickables » du monde. Démarrage anticipé des mises à jour de fin de frame si ce mode est actif. Mise à jour des caméras des joueurs locaux, puis de l'état de streaming de niveaux.
-21. Groupes « après mise à jour » et « dernier démotable », puis fin du gestionnaire de tick.
+21. Groupes « après mise à jour » et groupe final (le plus tardif, où peut atterrir au plus loin une fonction repoussée), puis fin du gestionnaire de tick.
 22. Délégués « après tick des acteurs », traces asynchrones terminées, tick réseau sortant (avec le delta non dilaté), mise à jour du vent, tick du système d'effets (hors pause).
 23. Étape du ramasse-miettes conditionnel (voir section 6) ; délégués de fin de tick du monde.
 
@@ -118,8 +118,8 @@ Second flux, « rien ne change » : un monde sans mouvement, caméra immobile, f
 
 **Fonctions de tick.**
 - Enregistrement : une fonction de tick est un descripteur possédé par son objet, enregistré auprès d'un niveau. Par défaut, un acteur n'a pas de tick (opt-in), un composant non plus ; les acteurs ticquent par défaut dans le groupe « avant physique », les composants dans « pendant la physique ».
-- Groupes, dans l'ordre : avant physique, démarrage de la physique, pendant la physique, fin de la physique, après la physique, après mise à jour, dernier démotable, plus un pseudo-groupe « nouvellement créé ». Une fonction a un groupe de début et un groupe de fin (où elle doit être terminée) ; le thread de jeu bloque en fin de groupe de fin.
-- Prérequis : une fonction peut exiger la fin d'autres fonctions. Une fonction dont un prérequis est plus tardif est repoussée au groupe suivant, au plus jusqu'au dernier démotable. Les prérequis garantis par l'ordre des groupes sont ignorés (optimisation active par défaut), sauf ceux du groupe « pendant la physique », qui n'a pas de barrière dure.
+- Groupes, dans l'ordre : avant physique, démarrage de la physique, pendant la physique, fin de la physique, après la physique, après mise à jour, groupe final (le plus tardif), plus un pseudo-groupe réservé aux fonctions créées en cours de tick. Une fonction a un groupe de début et un groupe de fin (où elle doit être terminée) ; le thread de jeu bloque en fin de groupe de fin.
+- Prérequis : une fonction peut exiger la fin d'autres fonctions. Une fonction dont un prérequis est plus tardif est repoussée au groupe suivant, au plus jusqu'au groupe final. Les prérequis garantis par l'ordre des groupes sont ignorés (optimisation active par défaut), sauf ceux du groupe « pendant la physique », qui n'a pas de barrière dure.
 - Intervalle : une fonction avec un intervalle > 0 sort de la liste « active » et entre dans une liste triée « en refroidissement » ; chaque frame, on soustrait le delta du premier élément, on en réactive autant que nécessaire, avec crédit du dépassement. Une fonction à intervalle ticque au plus une fois par frame même si le delta est plus grand que l'intervalle.
 - Parallélisme : chaque fonction qui ticque devient une tâche du système de tâches (une tâche par fonction ; le regroupement en lots est désactivé par défaut). Les fonctions marquées « sur tout thread » s'exécutent en parallèle du thread de jeu et entre elles ; les autres sont lancées sur le thread de jeu. Les fonctions « haute priorité » sont lancées en tête de groupe. Ce mode parallèle se coupe sur serveur dédié, sur moins de trois cœurs, ou si le multithreading est indisponible : tout passe alors sur le thread de jeu. L'attente de fin de groupe peut, selon un réglage (désactivé par défaut), faire travailler le thread de jeu sur d'autres tâches au lieu de dormir. La mise en file des tâches se fait sur le thread de jeu par défaut ; une mise en file concurrente et un envoi asynchrone existent mais sont désactivés par défaut.
 - Pause : en pause, aucun groupe n'est exécuté. Un chemin séparé exécute, synchrone sur le thread de jeu, uniquement les fonctions marquées « tick même en pause », sans groupe, sans prérequis, sans création d'acteurs.
@@ -133,7 +133,7 @@ Second flux, « rien ne change » : un monde sans mouvement, caméra immobile, f
 **Limiteur et pacing.** Calculé en tête de frame : attente = pas cible − temps déjà écoulé. Cadence cible = réglage global de plafond, sinon cadence fixe, sinon limite issue du lissage ; nulle = illimité (valeur par défaut). Sur bureau : si l'attente dépasse 5 ms, sommeil de (attente − 2 ms), puis boucle de cession de quantum jusqu'à l'échéance, sans boucle d'attente active pure. Sur serveur dédié : sommeil direct. Un module externe de gestion de cadence (fournisseur de synchronisation d'affichage, par exemple) peut prendre la main. Sous Windows, le démarrage règle la granularité du minuteur système à 1 ms. Sous macOS, aucun réglage équivalent n'existe : le sommeil passe par l'appel POSIX à la microseconde, et une durée nulle équivaut à céder le quantum. Conséquence lue : la marge de 2 ms réservée avant l'échéance est consommée par une boucle de cessions de quantum, donc une attente quasi active de jusqu'à 2 ms par frame cadencée ; la précision du sommeil, elle, dépend de l'ordonnanceur du système et n'est pas bornée par le code. L'attente est comptée comme temps mort du thread de jeu. La synchronisation verticale est un réglage séparé, désactivée par défaut (valeur de base 0 aussi pour l'éditeur) ; aucune surcharge de plateforme Mac n'a été trouvée dans la configuration.
 
 **Couplage jeu / rendu / RHI.** En fin de frame, le thread de jeu appelle la synchronisation de fin de frame : il insère un jalon dans la file du thread de rendu, puis un second jalon selon le mode, puis attend les jalons trop anciens. Règles lues :
-- Toujours, le thread de jeu ne dépasse pas d'une frame le thread de rendu (jalon N−1). Un réglage (activé par défaut) autorise ce retard d'une frame ; le désactiver force l'attente complète du rendu de la frame courante.
+- Par défaut, le thread de jeu a le droit d'avoir une frame d'avance sur le thread de rendu : il n'attend que le jalon de rendu de la frame N−1, donc simulation de la frame N+1 et préparation de rendu de la frame N se recouvrent. Un réglage (activé par défaut) autorise ce retard d'une frame ; le désactiver force l'attente complète du rendu de la frame courante, sans recouvrement.
 - Mode par défaut (zéro ou négatif) : synchronisation avec le thread RHI avec chevauchement de 2 frames (le thread de jeu attend le jalon RHI de la frame N−2) ; chaque unité négative ajoute une frame de chevauchement.
 - Mode 1 : synchronisation avec le RHI de la frame N−1.
 - Mode 2 : synchronisation avec le retournement de la chaîne d'échange (latence minimale) ; repli sur le mode RHI si la synchronisation verticale est coupée ; plateformes qui le supportent seulement ; le chemin Metal gère l'accès à la présentation selon que le RHI tourne sur un thread séparé, mais le support du mode chaîne d'échange sur Metal n'a pas été confirmé `[à vérifier]`.
@@ -142,7 +142,7 @@ Second flux, « rien ne change » : un monde sans mouvement, caméra immobile, f
 
 **Mises à jour de fin de frame.** Tout composant dont l'état de rendu a changé se marque pour mise à jour de fin de frame. En fin de tick, les composants marqués sont traités en parallèle (boucle parallèle) : chacun émet ses commandes de rendu dans des listes par tâche, assemblées et soumises au thread de rendu. Trois modes : tout sur le thread de jeu ; boucle parallèle sur le thread de jeu (défaut) ; tâche asynchrone lancée avant le tick de fenêtre et terminée juste avant le dessin, pour recouvrir tick de fenêtre et réseau. Certains composants ont une synchronisation préalable (tissu, par exemple) qui peut bloquer. Cas particulier : composants à traiter seulement sur le thread de jeu. Si un composant est modifié alors qu'une mise à jour asynchrone est en vol, c'est une erreur fatale (condition de concurrence).
 
-**Ramasse-miettes.** Évalué dans le tick de chaque monde, via un contrôle conditionnel exécuté une fois par frame : si un monde a commencé le jeu, un compteur de temps avance ; lorsqu'il dépasse l'intervalle (60 s par défaut), un cycle d'analyse d'accessibilité démarre ; s'il est en cours, il avance par tranches de temps limité à chaque frame ; la purge se déroule de même en incrémental. Peut être mis en pause (utilisé pendant les chargements) ; saute les cycles pendant le chargement asynchrone sauf réglage contraire. Le coût par frame est un budget de temps, sans garantie de borne stricte `[à vérifier]`. Cycles complets forcés lors des changements de carte.
+**Ramasse-miettes.** Évalué dans le tick de chaque monde, via un contrôle conditionnel exécuté une fois par frame : si un monde a commencé le jeu, un compteur de temps avance ; lorsqu'il dépasse l'intervalle (60 s par défaut dans le code, 61,1 s dans la configuration de base), un cycle d'analyse d'accessibilité démarre ; s'il est en cours, il avance par tranches de temps limité à chaque frame ; la purge se déroule de même en incrémental. Peut être mis en pause (utilisé pendant les chargements) ; saute les cycles pendant le chargement asynchrone sauf réglage contraire. Le coût par frame est un budget de temps, sans garantie de borne stricte `[à vérifier]`. Cycles complets forcés lors des changements de carte.
 
 **Mondes multiples.** Le moteur de jeu tient une liste de contextes de mondes. À chaque frame, tous les mondes qui doivent ticquer le font, séquentiellement sur le thread de jeu, dans l'ordre de la liste ; un monde global « courant » est positionné avant chaque tick puis restauré. Les mondes ne ticquent pas en parallèle. Les minuteries ont un gestionnaire par monde.
 
@@ -162,7 +162,7 @@ Second flux, « rien ne change » : un monde sans mouvement, caméra immobile, f
 - INV-2 : les groupes de tick s'exécutent dans l'ordre fixe ; un groupe ne démarre qu'après la barrière du précédent (hors « pendant la physique »).
 - INV-3 : un prérequis ne peut pas être plus tardif que sa fonction ; sinon la fonction est repoussée, jamais exécutée avant.
 - INV-4 : une fonction à intervalle ticque au plus une fois par frame.
-- INV-5 : le thread de jeu ne dépasse jamais d'une frame le thread de rendu.
+- INV-5 : avec le réglage par défaut, le thread de jeu ne dépasse jamais d'une frame le thread de rendu ; sans ce réglage, il n'a aucune avance et attend la fin du rendu de la frame courante.
 - INV-6 : les commandes de rendu d'une frame sont soumises dans l'ordre d'émission de la frame.
 - INV-7 : aucun désenregistrement de tick n'est sûr pendant un passage de groupes.
 - INV-8 : en pause, le temps de jeu n'avance pas, les minuteries ne tournent pas, les groupes ne tournent pas ; le temps réel et les entrées continuent.
@@ -198,7 +198,7 @@ Second flux, « rien ne change » : un monde sans mouvement, caméra immobile, f
 | tick de l'interface séquentiel avant le dessin | thread | chaque frame | nombre de widgets |
 | attente de cadence sur macOS | thread, travail inutile | si plafond actif | cadence demandée |
 | diffusion de délégués de frame | indirection | début, fin, avant/après tick | abonnés |
-| ramasse-miettes incrémental | travail différé | toutes les ~60 s en cycle, tranches par frame | taille du tas d'objets |
+| ramasse-miettes incrémental | travail différé | toutes les ~60 s en cycle (61,1 s dans la configuration de base), tranches par frame | taille du tas d'objets |
 | copie de l'état de jeu vers le rendu | allocation | par composant modifié | composants modifiés |
 | physique : poussée d'état et recopie des résultats | indirection | par frame de monde simulé | corps actifs |
 
@@ -208,7 +208,7 @@ Second flux, « rien ne change » : un monde sans mouvement, caméra immobile, f
 |----|--------|--------------------|-------------|:---:|:---:|
 | `FRM-F1` | Frame séquentielle sur un thread de jeu principal | pompe, interface, tick des mondes dans l'ordre de la liste, ramasse-miettes, dessin, tous sur le thread de jeu ; parallélisme limité aux tâches de tick qui l'ont déclaré, derrière des barrières de groupe | le débit de la frame est borné par le thread de jeu ; peu de scalabilité au-delà de quelques cœurs | D2 | haute |
 | `FRM-F2` | Parallélisme opt-in par fonction, une tâche par fonction | indicateur « sur tout thread » facultatif et non vérifié ; regroupement de fonctions désactivé par défaut ; barrière par groupe | surcoût linéaire en nombre de fonctions ; la majorité du code reste sur le thread de jeu ; courses possibles non détectées par le gestionnaire (la tâche de tick n'ajoute aucune étiquette de thread ni vérification d'accès ; seules des assertions locales à certains composants, et un chronométrage de lenteur, existent) | D2, D4 | haute |
-| `FRM-F3` | Rendu synchronisé par jalons, avance d'une frame | le thread de jeu attend le thread de rendu N−1 et le RHI N−2 (défaut) ; le dessin et la remise du travail se font en fin de tick du jeu ; pas de simulation N+1 pendant la préparation N | latence de frame et irrégularité (les attentes se répercutent sur le pas de temps) ; pipelining limité à une ou deux frames et non au sens d'une étape distincte | D3, D15 | haute |
+| `FRM-F3` | Recouvrement jeu, rendu et RHI de profondeur réglable, lié par des jalons d'attente | par défaut le thread de jeu peut avoir une frame d'avance sur le rendu puis attend le jalon RHI de la frame N−2 : le recouvrement existe, mais sa profondeur se règle en nombre de frames de chevauchement (une frame d'avance sur le rendu et 2 frames avec le RHI par défaut, voir la section 6), mais elle est assurée par des attentes bloquantes en fin de frame ; le dessin et la remise du travail se font en fin de tick du jeu ; la cadence de simulation reste celle du rendu (pas de simulation découplée, pas de pas fixe pour le gameplay) | toute attente sur un jalon se répercute sur le pas de temps de la frame suivante, donc irrégularité ; latence d'entrée de plusieurs frames (voir FRM-F11) ; impossible de faire tourner la simulation à sa propre cadence ou d'étaler le surcoût d'une frame lente | D3, D15 | moyenne |
 | `FRM-F4` | Travail identique refait à chaque frame quand rien ne change | tick de tout ce qui est actif, évaluation des minuteries et du ramasse-miettes, dessin complet de chaque fenêtre, synchronisation de fin de frame, aucun test d'invariance | coût CPU et GPU constant en scène immobile ; consommation et chaleur | D16 | haute |
 | `FRM-F5` | Pas de temps variable, plafond large (0,4 s), sans interpolation de rendu | delta réel ; plafond de jeu désactivé, bornes de monde à 0,4 s ; état rendu = dernier état simulé | frames irrégulières → mouvement irrégulier ; un pas de gameplay jusqu'à 0,4 s ; physique qui ralentit en frame longue ; rejeu non reproductible hors pas fixe | D15 | moyenne |
 | `FRM-F6` | Attente de cadence peu précise | sommeil puis cession de quantum ; dépend de la granularité du minuteur système ; frame dormie avant le travail (au lieu de pacer à la présentation) | gigue de cadence, latence d'entrée ajoutée à l'attente | D15 | moyenne |
@@ -225,7 +225,7 @@ Second flux, « rien ne change » : un monde sans mouvement, caméra immobile, f
 
 - Le temps de jeu rattrapé par minuterie bouclante dans la même frame : un seul retard de frame peut déclencher plusieurs appels en rafale.
 - Une frame de rendu non suspendue par un monde immobile : aucune distinction entre « contenu inchangé » et « contenu changé ».
-- Barrières de groupe obligatoires entre toutes les fonctions : l'ordre réel nécessaire est celui des dépendances, pas celui de six groupes.
+- Barrières de groupe obligatoires entre toutes les fonctions : l'ordre réel nécessaire est celui des dépendances, pas celui de sept groupes.
 - Un seul delta global puis dilatation par monde, avec bornes par monde et plafond de jeu appliqué seulement sous conditions de réseau.
 - Un monde « courant » global positionné à la main pendant la boucle.
 - Chemin de pause séparé, aux capacités réduites.
@@ -286,6 +286,7 @@ Second flux, « rien ne change » : un monde sans mouvement, caméra immobile, f
 - Implémentation du dessin d'une vue (construction des vues, culling, soumission) et du thread de rendu : renvoyées à `render-graph` et `presentation-et-latence`.
 - Détail du solveur physique, de l'interpolation asynchrone et du modèle de rejeu : seulement leur couplage temporel a été lu.
 - Bornes strictes du ramasse-miettes incrémental, égalité d'échéance des minuteries, mode éditeur de redessin à la demande : non lus.
+- Ce qui traverse la frontière jeu → rendu (ce que le thread de jeu transmet de l'état de la scène au rendu, et sous quelle forme) n'est décrit ici qu'en une ligne, à l'étape de mise à jour de fin de frame : la lecture complète est dans `renderer-scene-et-culling.md`.
 - Les tâches elles-mêmes : `core-taches-threads`. Modèle objet et ramasse-miettes : `core-modele-objet`. Réseau, audio, interface, cinématique, streaming : non spécifiés ici.
 - Les réglages « par défaut » sont ceux du code et de la configuration de base du moteur ; la configuration d'un projet peut les modifier. La configuration de base contient deux jeux de bornes de lissage (22-62 et 5-120) selon la section qui les porte ; le second n'a pas été rattaché à un type de moteur précis `[à vérifier]`.
 

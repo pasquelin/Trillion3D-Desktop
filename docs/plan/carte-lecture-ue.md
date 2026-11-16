@@ -21,15 +21,16 @@
 | P3 | `renderer-scene-et-culling` | Renderer (visibilité, GPU Scene, culling d'instances, commandes de dessin de mesh, HZB), Engine (représentants de rendu, données d'instance) |
 | P3 | `renderer-shading-et-eclairage` | Renderer (renderer différé, passe de base, grille de lumières, shading Nanite, Substrate et MegaLights en survol), Engine (matériaux au runtime) |
 | P3 | `upscaling-temporel` | Renderer (TSR, interface d'upscaler tiers, vecteurs de mouvement), Engine (résolution dynamique) |
+| P3b | `interface-en-jeu` | UMG, Slate, SlateCore, SlateRHIRenderer, Engine (viewport de jeu, widget placé dans le monde) ; à compléter : saisie de texte et méthodes de saisie, menus, glisser-déposer, arbres, styles |
+| P3b, P8 | `editeur` | UnrealEd (moteur d'éditeur, transactions, mode Play), LevelEditor, PropertyEditor, Slate, SlateCore, SlateRHIRenderer ; à compléter pour P3b : ancrage des panneaux, arbre de scène, manipulateurs, vues ; pour P8 : éditeurs d'assets, extensibilité |
+| P3c | `ombres-ciel-et-image` (à écrire) | Renderer (ombres projetées et leur cache, atmosphère du ciel, brouillard de hauteur et volumétrique, nuages volumétriques, translucidité, chaîne de post-traitement : exposition, tons, bloom), Engine (composants de lumière, de ciel et de volume de post-traitement) |
 | P4 | `assets-registre-et-cook` | AssetRegistry, CoreUObject (sauvegarde de paquets), DerivedDataCache, cooker de UnrealEd, IoStore, PakFile, TargetPlatform |
 | P4 | `assets-chargement-et-streaming` | CoreUObject (chargement asynchrone), Core (répartiteur d'I/O), PakFile, Engine (streaming de textures et de meshes) |
 | P5 | `physique` | PhysicsCore, Engine (moteur physique, collisions), Chaos (interfaces, cadre d'exécution), ChaosSolverEngine |
 | P6 | `monde` | Engine (World Partition, HLOD, instances de niveau, streaming de niveaux), Core (Large World Coordinates), Renderer en survol |
 | P6b | `animation` | Engine (animation, mesh squelettique), AnimGraphRuntime, AnimationCore, Renderer (skinning, cache de skinning sur GPU), greffons d'animation en survol, ragdoll du moteur physique |
 | P6b | `audio` | AudioMixer, AudioMixerCore, Engine (périphérique audio, composants, sons actifs), backends audio Apple, SignalProcessing en survol |
-| P6b | `interface-en-jeu` | UMG, Slate, SlateCore, SlateRHIRenderer, Engine (viewport de jeu, widget placé dans le monde) |
 | P7 | `script-et-code-de-jeu` | CoreUObject (machine de script), Engine (classes Blueprint, actions différées, cadre de jeu, sous-systèmes), BlueprintRuntime, compilateur Blueprint en survol, Projects |
-| P8 | `editeur` | UnrealEd (moteur d'éditeur, mode Play, transactions), LevelEditor, PropertyEditor, Slate, SlateCore, SlateRHIRenderer |
 | P9 | `reseau` | Engine (pilote réseau, canaux, réplication), Net Core, Iris, Replication Graph, Network Prediction, mouvement de personnage |
 | P10 | `geometrie-virtualisee` | NaniteBuilder, NaniteUtilities, Engine (Nanite), Renderer (Nanite) |
 | P10 | `ombres-virtuelles` | Renderer (Virtual Shadow Maps, ombres) |
@@ -49,6 +50,13 @@ P8b (export web) n'a pas de spec d'Unreal : sa référence est Trillion3D.
 Trillion3D se lit aussi : c'est la cible de l'export web et une source de notions. Ses études
 sont dans `docs/references/` ; `docs/regles/11-trillion3d.md` dit quel design
 lit laquelle.
+
+## Observer Unreal en marche
+
+Lire reste la méthode. Quand la lecture ne suffit pas à saisir un fonctionnement
+d'ensemble, lancer Unreal sur la machine de référence est permis (DEC-068) ; les règles
+sont dans `docs/regles/06-methode-lecture-ue.md`. Ce qu'on y observe entre dans la spec
+comme constat d'observation, en mots propres.
 
 ## Compléter une lecture
 

@@ -19,6 +19,7 @@ Quatre interdits absolus :
 2. Faire entrer dans le dépôt du code, des commentaires, des noms de fichiers internes
    ou des structures de classes d'Unreal.
 3. Écrire du code d'un sous-système avant que son design soit validé par le mainteneur.
+   Seul le chantier P0, qui n'a pas de design à valider, en est dispensé (DEC-013).
 4. Donner à quoi que ce soit dans le moteur un nom venu d'Unreal, ou y faire référence à
    Unreal : fonctions, variables, types, fichiers, crates, commandes, messages
    (DEC-018).
@@ -41,7 +42,7 @@ Chaque sous-système passe par ces cinq étapes, dans cet ordre, sans en sauter.
 
 Règles de passage :
 
-- Pas de design sans spec relue. Pas de code sans design `VALIDÉ`.
+- Pas de design sans spec relue. Pas de code sans design `VALIDÉ`, hors P0 (DEC-013).
 - Un agent ne remplit jamais le bloc « Validation » et ne change jamais un statut en
   `VALIDÉ`. Il s'arrête et rend la main.
 - On n'enchaîne jamais deux chantiers sans validation du rapport du précédent.
@@ -78,7 +79,7 @@ Conséquences pratiques :
 | `docs/rapports/`, fiches et résultats de `bench/` : la comparaison | oui, comme point de comparaison chiffré |
 | `docs/regles/`, `docs/plan/`, `docs/agents/`, `AGENTS.md`, `README.md` : l'organisation de l'étude | oui |
 | `docs/design/` | seulement pour dire ce que le design évite ou dépasse ; jamais comme vocabulaire du système conçu |
-| `docs/references/` : l'étude de Trillion3D | non : ces documents décrivent notre propre moteur web ; ils citent librement les noms de Trillion3D |
+| `docs/references/` : l'étude de Trillion3D | seulement pour signaler ce que Trillion3D tient d'Unreal, et qui ne se reprend pas (T3D-10) ; ces documents décrivent notre propre moteur web et citent librement ses noms |
 | `crates/`, `examples/`, code des bancs : **le moteur** | **jamais** |
 | `docs/manual/` : la documentation d'utilisation | **jamais** |
 
@@ -124,8 +125,14 @@ Lire donne des obligations :
    tête d'un agent, et le design continue de s'appuyer sur un document, pas sur un
    souvenir de code.
 
-La porte de validation ne change pas : lire est libre, **coder attend toujours un design
-validé**.
+**Lancer Unreal est permis aussi (DEC-068).** Quand la lecture du source ne suffit pas à
+saisir un fonctionnement d'ensemble, un agent peut ouvrir et exécuter Unreal sur la
+machine de référence pour l'observer. Les quatre obligations ci-dessus valent de la même
+façon : on observe, on referme, on ne fait jamais pareil, on n'emprunte aucun nom, et ce
+qu'on a appris va dans la spec. Modalités : `docs/regles/06-methode-lecture-ue.md`.
+
+La porte de validation ne change pas : lire et observer sont libres, **coder attend
+toujours un design validé**.
 
 ## 5. Contenu obligatoire d'une spec
 
@@ -182,7 +189,8 @@ Un design est validé quand son bloc « Validation » porte la ligne
 - aucun extrait C++ ni chemin UE dans `docs/` ;
 - aucun nom d'Unreal dans le code du moteur ni dans ses noms de fichiers ;
 - aucune crate ne contient de code tant que le design dont elle dépend n'est pas `VALIDÉ` ;
-- les licences GPL et LGPL sont refusées (`cargo deny`, configuration `deny.toml`).
+- toute licence absente de la liste blanche est refusée : GPL, LGPL, mais aussi MPL et
+  CDLA (DEC-061 ; `cargo deny`, configuration `deny.toml`).
 
 La vérification automatique ne remplace pas la relecture : elle attrape les fautes
 grossières, pas une traduction déguisée. L'agent de conformité relit chaque spec et

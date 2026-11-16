@@ -12,45 +12,62 @@
 Elles ont été rédigées le 2026-11-16, pendant la préparation du dépôt (DEC-003), par des
 agents lecteurs sur le modèle Sonnet (DEC-006), un agent par spec, à partir du source
 d'Unreal 5.8. Les huit specs de P1 et P2 ont reçu une seconde passe de lecture pour lever
-les lacunes de la première. Les trois specs de P6b ont été ajoutées après la décision
-DEC-022.
+les lacunes de la première. Les specs de l'animation, de l'audio et de l'interface ont été
+ajoutées après la décision DEC-022.
 
-Toutes sont au statut **BROUILLON** : elles ont passé le contrôle automatique
-(`tools/check-conformite.sh`) mais aucune relecture humaine. Chaque chantier commence par
-relire les siennes.
+Une relecture du 2026-11-16 a contrôlé un peu plus de deux cents de leurs affirmations
+dans le source : six étaient fausses, une quinzaine imprécises. Elles sont corrigées,
+avec les défauts et les exigences qui s'appuyaient dessus, et les termes internes
+d'Unreal qui s'y étaient glissés ont été remplacés par des descriptions neutres. C'est un
+contrôle par échantillon : cinq à huit affirmations par spec, les défauts graves et les
+chiffres d'abord.
+
+Une relecture indépendante, le même jour, en a contrôlé 96 autres : une fausse, neuf
+imprécises, et des manques que la section 15 de chaque spec annonce depuis. Une relecture
+de conformité des corrections a ensuite fait reformuler les passages qui suivaient le
+source de trop près, et dire pour chaque valeur par défaut si elle vient du code ou de la
+configuration livrée.
+
+Toutes restent au statut **BROUILLON** : elles ont passé le contrôle automatique
+(`tools/check-conformite.sh`) et cette relecture par agents, mais aucune relecture
+humaine. Chaque chantier commence par relire les siennes.
+
+Les specs `interface-en-jeu` et `editeur` servent le chantier P3b (DEC-063) ; `editeur`
+sert aussi P8. Le chantier P3c n'a pas encore de spec : `ombres-ciel-et-image` est à
+écrire à son début (DEC-065).
 
 ## Index
 
 | Spec | Chantier | Préfixe | Défauts | dont graves | Exigences | Questions | `[à vérifier]` | Mots |
 |------|:---:|:---:|:---:|:---:|:---:|:---:|:---:|:---:|
-| [`modules-et-build`](modules-et-build.md) | P0 | `BLD-F#` | 11 | 4 | 12 | 8 | 9 | 4705 |
-| [`core-memoire-conteneurs`](core-memoire-conteneurs.md) | P1 | `MEM-F#` | 14 | 3 | 16 | 10 | 5 | 7329 |
-| [`core-taches-threads`](core-taches-threads.md) | P1 | `TSK-F#` | 20 | 6 | 17 | 13 | 3 | 9974 |
-| [`core-boucle-de-frame`](core-boucle-de-frame.md) | P1 | `FRM-F#` | 14 | 4 | 14 | 10 | 7 | 8037 |
-| [`core-modele-objet`](core-modele-objet.md) | P1 | `OBJ-F#` | 24 | 9 | 20 | 14 | 7 | 11040 |
-| [`pilotage-et-automatisation`](pilotage-et-automatisation.md) | P1 | `AUT-F#` | 18 | 7 | 15 | 12 | 8 | 8720 |
-| [`rhi`](rhi.md) | P2 | `RHI-F#` | 20 | 4 | 18 | 12 | 0 | 9404 |
-| [`render-graph`](render-graph.md) | P2 | `RDG-F#` | 18 | 6 | 15 | 13 | 2 | 9259 |
-| [`shaders-et-pipelines`](shaders-et-pipelines.md) | P2 | `SHD-F#` | 19 | 6 | 19 | 10 | 2 | 8424 |
-| [`presentation-et-latence`](presentation-et-latence.md) | P2 | `LAT-F#` | 17 | 4 | 15 | 12 | 0 | 8570 |
-| [`renderer-scene-et-culling`](renderer-scene-et-culling.md) | P3 | `SCN-F#` | 12 | 4 | 13 | 11 | 6 | 7023 |
-| [`renderer-shading-et-eclairage`](renderer-shading-et-eclairage.md) | P3 | `SHG-F#` | 14 | 4 | 14 | 10 | 2 | 8606 |
-| [`upscaling-temporel`](upscaling-temporel.md) | P3 | `TSR-F#` | 11 | 5 | 18 | 12 | 4 | 7933 |
-| [`assets-registre-et-cook`](assets-registre-et-cook.md) | P4 | `AST-F#` | 13 | 6 | 22 | 12 | 9 | 7865 |
-| [`assets-chargement-et-streaming`](assets-chargement-et-streaming.md) | P4 | `STR-F#` | 16 | 7 | 12 | 10 | 4 | 8171 |
-| [`physique`](physique.md) | P5 | `PHY-F#` | 16 | 6 | 20 | 14 | 6 | 8280 |
-| [`monde`](monde.md) | P6 | `WLD-F#` | 14 | 4 | 23 | 15 | 5 | 7873 |
-| [`animation`](animation.md) | P6b | `ANI-F#` | 16 | 4 | 22 | 15 | 13 | 9717 |
-| [`audio`](audio.md) | P6b | `AUD-F#` | 16 | 7 | 17 | 12 | 11 | 7497 |
-| [`interface-en-jeu`](interface-en-jeu.md) | P6b | `GUI-F#` | 15 | 5 | 15 | 12 | 7 | 8249 |
-| [`script-et-code-de-jeu`](script-et-code-de-jeu.md) | P7 | `SCR-F#` | 14 | 6 | 22 | 12 | 12 | 8591 |
-| [`editeur`](editeur.md) | P8 | `EDT-F#` | 17 | 8 | 14 | 15 | 7 | 7067 |
-| [`reseau`](reseau.md) | P9 | `NET-F#` | 14 | 5 | 21 | 14 | 3 | 7434 |
-| [`geometrie-virtualisee`](geometrie-virtualisee.md) | P10 | `NAN-F#` | 11 | 4 | 15 | 15 | 6 | 8117 |
-| [`ombres-virtuelles`](ombres-virtuelles.md) | P10 | `VSM-F#` | 12 | 4 | 13 | 12 | 5 | 7967 |
-| [`illumination-globale`](illumination-globale.md) | P10 | `LUM-F#` | 15 | 6 | 15 | 12 | 3 | 7194 |
-| [`texturing-virtuel`](texturing-virtuel.md) | P10 | `VTX-F#` | 14 | 3 | 14 | 12 | 3 | 8356 |
-| **Total : 27 specs** | | | **415** | **141** | | | | **221402** |
+| [`modules-et-build`](modules-et-build.md) | P0 | `BLD-F#` | 11 | 4 | 12 | 8 | 9 | 4862 |
+| [`core-memoire-conteneurs`](core-memoire-conteneurs.md) | P1 | `MEM-F#` | 14 | 2 | 16 | 10 | 5 | 7714 |
+| [`core-taches-threads`](core-taches-threads.md) | P1 | `TSK-F#` | 20 | 6 | 17 | 13 | 5 | 10487 |
+| [`core-boucle-de-frame`](core-boucle-de-frame.md) | P1 | `FRM-F#` | 14 | 3 | 14 | 10 | 7 | 8279 |
+| [`core-modele-objet`](core-modele-objet.md) | P1 | `OBJ-F#` | 24 | 9 | 20 | 14 | 14 | 11394 |
+| [`pilotage-et-automatisation`](pilotage-et-automatisation.md) | P1 | `AUT-F#` | 18 | 7 | 15 | 12 | 8 | 8888 |
+| [`rhi`](rhi.md) | P2 | `RHI-F#` | 22 | 4 | 18 | 12 | 18 | 11896 |
+| [`render-graph`](render-graph.md) | P2 | `RDG-F#` | 18 | 6 | 15 | 13 | 5 | 9518 |
+| [`shaders-et-pipelines`](shaders-et-pipelines.md) | P2 | `SHD-F#` | 19 | 6 | 19 | 10 | 5 | 8863 |
+| [`presentation-et-latence`](presentation-et-latence.md) | P2 | `LAT-F#` | 17 | 3 | 15 | 12 | 0 | 8695 |
+| [`renderer-scene-et-culling`](renderer-scene-et-culling.md) | P3 | `SCN-F#` | 12 | 4 | 13 | 11 | 7 | 7289 |
+| [`renderer-shading-et-eclairage`](renderer-shading-et-eclairage.md) | P3 | `SHG-F#` | 14 | 4 | 14 | 10 | 2 | 8856 |
+| [`upscaling-temporel`](upscaling-temporel.md) | P3 | `TSR-F#` | 11 | 4 | 18 | 12 | 7 | 8150 |
+| [`interface-en-jeu`](interface-en-jeu.md) | P3b | `GUI-F#` | 15 | 5 | 16 | 13 | 10 | 8720 |
+| [`editeur`](editeur.md) | P3b | `EDT-F#` | 17 | 8 | 14 | 15 | 8 | 7534 |
+| [`assets-registre-et-cook`](assets-registre-et-cook.md) | P4 | `AST-F#` | 13 | 6 | 22 | 12 | 9 | 8185 |
+| [`assets-chargement-et-streaming`](assets-chargement-et-streaming.md) | P4 | `STR-F#` | 16 | 7 | 12 | 10 | 3 | 8217 |
+| [`physique`](physique.md) | P5 | `PHY-F#` | 16 | 6 | 20 | 14 | 7 | 9062 |
+| [`monde`](monde.md) | P6 | `WLD-F#` | 14 | 4 | 23 | 15 | 5 | 8107 |
+| [`animation`](animation.md) | P6b | `ANI-F#` | 16 | 4 | 22 | 15 | 15 | 10237 |
+| [`audio`](audio.md) | P6b | `AUD-F#` | 16 | 6 | 17 | 12 | 13 | 8298 |
+| [`script-et-code-de-jeu`](script-et-code-de-jeu.md) | P7 | `SCR-F#` | 14 | 6 | 22 | 12 | 12 | 8795 |
+| [`reseau`](reseau.md) | P9 | `NET-F#` | 14 | 5 | 21 | 14 | 9 | 8186 |
+| [`geometrie-virtualisee`](geometrie-virtualisee.md) | P10 | `NAN-F#` | 11 | 4 | 15 | 15 | 10 | 8602 |
+| [`ombres-virtuelles`](ombres-virtuelles.md) | P10 | `VSM-F#` | 12 | 4 | 13 | 12 | 3 | 8360 |
+| [`illumination-globale`](illumination-globale.md) | P10 | `LUM-F#` | 15 | 6 | 15 | 12 | 7 | 7532 |
+| [`texturing-virtuel`](texturing-virtuel.md) | P10 | `VTX-F#` | 14 | 3 | 14 | 12 | 4 | 8506 |
+| **Total : 27 specs** | | | **417** | **136** | | | | **233232** |
 
 `core.md` est le chapeau des specs de P1 : le brief impose ce nom. Il renvoie aux cinq
 specs du chantier et en rassemble les défauts graves.
@@ -69,16 +86,16 @@ concernées. Un défaut de spec peut citer plusieurs références.
 | D5 | 11 | 6 |
 | D6 | 24 | 10 |
 | D7 | 19 | 8 |
-| D8 | 13 | 3 |
+| D8 | 14 | 3 |
 | D9 | 7 | 3 |
 | D10 | 23 | 9 |
 | D11 | 4 | 2 |
 | D12 | 12 | 4 |
 | D13 | 18 | 8 |
 | D14 | 7 | 2 |
-| D15 | 37 | 11 |
-| D16 | 62 | 23 |
-| hors liste | 117 | |
+| D15 | 36 | 10 |
+| D16 | 63 | 23 |
+| hors liste | 118 | |
 
 Les défauts « hors liste » sont des constats de lecture qui ne relèvent d'aucun des seize
 points du brief. Ils sont légitimes : le design de leur système doit y répondre aussi.
@@ -101,8 +118,12 @@ points du brief. Ils sont légitimes : le design de leur système doit y répond
   est mesuré. Les valeurs citées sont des valeurs par défaut ou des seuils lus dans le
   source.
 - **Elles sont incomplètes là où elles le disent.** La section 15 de chaque spec liste ce
-  qui n'a pas été lu. Un `[à vérifier]` signale une affirmation non confirmée. La seconde
-  passe a corrigé plusieurs affirmations de la première : il en reste probablement.
+  qui n'a pas été lu. Un `[à vérifier]` signale une affirmation non confirmée. Chaque
+  passe a corrigé des affirmations de la précédente : il en reste probablement, et une
+  affirmation non contrôlée n'est pas une affirmation confirmée.
+- **Les specs de l'interface et de l'éditeur sont les plus incomplètes.** Leur section 15
+  liste ce qui reste à lire avant les designs de P3b : saisie de texte, menus,
+  glisser-déposer, arbres, panneaux ancrables, arbre de scène, gizmos, vues multiples.
 - **Une décision de design ne repose jamais sur un `[à vérifier]`.** L'architecte fait
   lever le doute d'abord (`docs/plan/carte-lecture-ue.md`, « Compléter une lecture »).
 - **Les specs des chantiers lointains vieilliront** si Unreal ou le brief changent d'ici

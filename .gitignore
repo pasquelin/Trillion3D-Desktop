@@ -2,6 +2,10 @@
 /target/
 **/*.rs.bk
 
+# Arbres de travail des lots (DEC-062) : chacun a sa branche et son dossier de build
+/.claude/worktrees/
+/.worktrees/
+
 # Référence Unreal : chemins et traces de lecture locaux, jamais versionnés
 # (docs/regles/01-lire-specifier-concevoir.md, §3)
 /.ue-ref/

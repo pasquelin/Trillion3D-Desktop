@@ -2,14 +2,16 @@
 
 | | |
 |---|---|
-| **Chantier** | P8 |
+| **Chantier** | P3b |
 | **Statut** | BROUILLON |
 | **Version UE lue** | 5.8 |
 | **Date** | 2026-11-16 |
 | **Modules UE parcourus** | UnrealEd, LevelEditor, PropertyEditor, EditorFramework, ContentBrowser, ContentBrowserData, Slate, SlateCore, SlateRHIRenderer, CoreUObject, Core, Engine (clients de vue), Launch, InteractiveToolsFramework, TypedElementFramework, TypedElementRuntime, SourceControl, DirectoryWatcher ; plugins expérimentaux d'automatisation (présence et esprit seulement) |
-| **Design associé** | `docs/design/editeur.md` |
+| **Design associé** | `docs/design/editeur.md` (P3b) ; `docs/design/editeur-complet.md` et `docs/design/mode-play.md` (P8) |
 
 ## 1. Périmètre
+
+Le premier éditeur est conçu en P3b ; l'éditeur complet et le mode Play le sont en P8.
 
 Cette spec décrit l'éditeur d'Unreal tel qu'il se comporte : sa place dans le process, la boucle d'une frame d'éditeur, le cadre d'interface Slate (mise à jour, invalidation, dessin, composition de la vue 3D), l'édition de propriétés pilotée par la réflexion, le système de transactions (annuler et rétablir), la sélection, les outils, modes et manipulateurs, les commandes d'interface et raccourcis, le mode Play (dans l'éditeur, nouvelle fenêtre, nouveau process, plusieurs clients), et, au niveau du rôle seulement, les éditeurs d'assets, le navigateur de contenu, la sauvegarde, le contrôle de source, le réimport automatique et le rechargement des assets.
 
@@ -41,7 +43,7 @@ Le reste du moteur dépend de l'éditeur par des crochets de modification (avant
 | Minuterie active | demande d'un widget d'être appelé à chaque frame | empêche Slate de dormir |
 | Viewport | surface de rendu 3D dans l'interface | une cible de rendu séparée, affichée comme une image |
 | Temps réel | un viewport est redessiné à chaque frame | sinon redessin sur demande |
-| Hit proxy | identifiant de pick rendu dans une passe dédiée | picking par tampon d'identifiants |
+| (pas de terme public) | identifiant de pick : identifiant d'objet écrit dans une passe de rendu dédiée, relu pour savoir ce qui est sous le curseur | picking par tampon d'identifiants |
 | Détails (panneau) | grille de propriétés d'un ou plusieurs objets | générée depuis la réflexion |
 | Personnalisation | surcharge de la mise en page d'une classe ou d'un type | enregistrée par module |
 | Transaction | groupe de modifications annulables en bloc | pile globale unique avec budget mémoire |
@@ -53,7 +55,7 @@ Le reste du moteur dépend de l'éditeur par des crochets de modification (avant
 | Navigateur de contenu | vue de l'arbre d'assets et de dossiers | sources de données composables |
 | Réimport automatique | réimport d'un asset quand son fichier source change | repose sur la surveillance de dossiers |
 | Contrôle de source | extraction, état, soumission des fichiers | fournisseurs externes |
-| Éléments typés (Typed Elements) | handles génériques pour sélection et commandes sur « des choses » | acteur, composant, autres |
+| Élément sélectionnable générique | référence uniforme vers une chose sélectionnable ou commandable, quelle que soit sa nature | acteur, composant, autres |
 
 ## 4. Flux de bout en bout
 
@@ -77,9 +79,9 @@ Le reste du moteur dépend de l'éditeur par des crochets de modification (avant
 
 **Flux C : éditeur ouvert, rien ne change.**
 1. Chaque frame du moteur : le tick d'éditeur tourne quand même : minuteries, chargement asynchrone, objets tickables, registre d'assets, surveillance de dossiers, contrôle de source, mise à jour des captures de réflexion, tick du monde d'édition en mode « temps seulement » si aucun viewport n'est temps réel.
-2. Chaque client de vue visible est tické. Un viewport non temps réel est redessiné seulement s'il a été invalidé, et au plus un viewport non temps réel par frame est redessiné.
+2. Chaque client de vue visible est tické. Un viewport non temps réel est redessiné seulement s'il a été invalidé. La limite « au plus un viewport non temps réel redessiné par frame » ne vaut que pour les vues de niveau : la vue de niveau qui a le focus d'édition est toujours traitée d'abord, puis les autres vues de niveau ne sont redessinées que si aucune vue non temps réel de niveau ne l'a déjà été dans cette frame ; les vues qui ne sont pas des vues de niveau (autres éditeurs) échappent à cette limite.
 3. Ensuite Slate : si aucune minuterie active n'est en attente et si l'utilisateur est inactif, Slate « dort » : aucun parcours, aucun dessin d'interface. Un seul viewport temps réel ou un seul widget animé réveille tout : alors tout l'arbre de chaque fenêtre est préparé (mise en page), parcouru et dessiné, puis les éléments sont groupés et envoyés au thread de rendu.
-4. Hors premier plan, la cadence tombe à 3 images par seconde (sauf compilation, chargement ou export en cours).
+4. Hors premier plan, la cadence tombe à 3 images par seconde, mais seulement si le réglage de limitation du processeur en arrière-plan est actif ; sauf compilation, chargement ou export en cours. Ce réglage est actif dans le code et aucune configuration livrée avec le moteur ne le change ; en revanche plusieurs modèles de projet livrés pour les médias et le divertissement (production virtuelle, cinéma, design animé) le désactivent : un projet créé depuis l'un d'eux n'a donc pas cette limitation. Même désactivé, la limitation s'applique quand toutes les fenêtres sont masquées.
 
 **Flux D : sélectionner dans la vue 3D.** Au clic, si la carte d'identifiants du viewport n'est pas à jour, une passe de rendu dédiée dessine la scène en identifiants, la copie vers une texture lisible par le CPU, puis le thread de jeu attend la fin de toutes les commandes de rendu et relit l'image. Elle reste en cache tant que le viewport n'est pas invalidé. Le pick lit une petite zone autour du curseur et prend l'élément de plus haute priorité.
 
@@ -145,7 +147,7 @@ Contrat attendu des autres systèmes : tout objet éditable expose des crochets 
 - CL-8 : annulation « expirée ». Des changements d'outils temporaires ne s'appliquent plus ; l'annulation saute les transactions entièrement expirées jusqu'à en trouver une utile.
 - CL-9 : sauvegarde déclenchée par le Play. Pour tout mode qui passe par un autre process, toutes les cartes et tous les contenus sales doivent être sauvegardés (invite modale), puis la carte non enregistrée est rechargée. Piège : Play impossible sans écrire sur disque.
 - CL-10 : point d'arrêt pendant un Play dans l'éditeur. Une boucle de tick imbriquée tourne dans la boucle englobante ; l'éditeur peut ouvrir de nouvelles fenêtres de viewport pendant ce temps. Le code de tick doit supporter la ré-entrée.
-- CL-11 : éditeur non au premier plan. Cadence réduite à 3 par seconde et viewports rendus non temps réel ; exceptions : chargement, compilation d'assets, calcul d'éclairage ou export.
+- CL-11 : éditeur non au premier plan, réglage de limitation en arrière-plan actif (défaut du code, désactivé par certains modèles de projet livrés). Cadence réduite à 3 par seconde et viewports rendus non temps réel ; réglage désactivé : la cadence n'est pas réduite ; exceptions : chargement, compilation d'assets, calcul d'éclairage ou export.
 - CL-12 : rechargement d'un paquet qui contient le monde courant. Le monde est déchargé, rechargé à la fin ; la sélection est vidée ; tous les composants sont désenregistrés puis réenregistrés.
 - CL-13 : un réimport automatique concerne un asset sale. Une invite apparaît (par défaut activée) ; sinon l'asset est écrasé et sauvegardé automatiquement.
 - CL-14 : mode réactif de l'interface. Pendant une interaction (glissement, menu), les tâches coûteuses sont suspendues, mais un viewport explicitement invalidé est quand même redessiné, pour que l'utilisateur voie l'effet d'une case cochée dans un menu.
@@ -183,7 +185,7 @@ Constats de lecture, pas mesures.
 | EDT-F4 | Les panneaux de détails sondent l'état de leurs objets à chaque tick | Validation de chaque nœud racine à chaque tick pour détecter des changements externes ; régénération de l'arbre sur changement | Coût continu proportionnel aux panneaux ouverts, même sans modification | D16 | moyenne |
 | EDT-F5 | Le tick d'éditeur travaille même sans rien à faire | Monde d'édition tické en « temps seulement », registre, surveillance, contrôle de source, objets tickables, captures de réflexion, calcul de vue des viewports non dessinés | Éditeur ouvert au repos : activité CPU non nulle à chaque frame | D16 | moyenne |
 | EDT-F6 | L'édition de propriétés transite par le texte | Valeur exportée et réimportée en chaîne ; changement détecté par comparaison de chaînes ; propagation aux instances par égalité de chaînes ; arbre de propriétés bâti par parcours de réflexion à chaque régénération | Coût d'allocation par édition, imprécision numérique, propagation fragile, impossibilité d'être typé ou binaire | D5 | haute |
-| EDT-F7 | Les transactions enregistrent l'état complet des objets par sérialisation réflexive | Copie complète à la modification, deuxième copie à la fermeture, copie comparable, échange à l'annulation ; Modify spéculatif sur toute la sélection au début d'un glissement | Mémoire et temps proportionnels à la taille des objets et de la sélection ; budget dépassable ; annulation lente sur gros objets | D5 | haute |
+| EDT-F7 | Les transactions enregistrent l'état complet des objets par sérialisation réflexive | Copie complète à la modification, deuxième copie à la fermeture, copie comparable, échange à l'annulation ; enregistrement préventif de l'état de toute la sélection au début d'un glissement, avant qu'on sache si elle changera | Mémoire et temps proportionnels à la taille des objets et de la sélection ; budget dépassable ; annulation lente sur gros objets | D5 | haute |
 | EDT-F8 | L'annulation dépend du modèle objet à ramasse-miettes | Enregistrements par objets vivants (références visitées par le GC) ; résurrection par bascule de drapeaux de « mort » ; marquage « annulable » obligatoire ; sélection elle-même objet transactionnel ; paquets de Play à purger | Corriger un bug d'annulation exige de raisonner sur la durée de vie GC ; objets de Play dans l'historique réinitialisent tout | D1 | haute |
 | EDT-F9 | De nombreuses opérations vident silencieusement l'historique | Appels de réinitialisation depuis chargement de carte, suppression d'assets, rechargement, constructions, réimports | Perte de l'historique sans consentement ; l'utilisateur ne sait pas ce qui est annulable | hors liste | moyenne |
 | EDT-F10 | Démarrer un Play copie tout le monde et finit par un ramasse-miettes forcé | Duplication du graphe d'objets, renommages, initialisation ; fin : GC synchrone, balayage des fuites avec chaîne de références | Latence de démarrage et d'arrêt proportionnelle à la taille du niveau ; fuites tolérées par renommage | D1 | haute |
@@ -215,7 +217,7 @@ Constats de lecture, pas mesures.
 - L'ordre garanti des notifications (composants avant propriétaires), les notifications avant et après, les changements interactifs avec instantanés intermédiaires, la mémorisation des objets avant les notifications.
 - L'ensemble de sélection générique (handles typés) : la même sélection pour acteurs, composants et autres éléments, avec options (cachés, groupes, enfants), lots et notification unique en fin de lot.
 - Le redessin sur invalidation pour les viewports non temps réel, la pile de surcharges de temps réel nommées avec message affiché, l'exigence qu'un viewport temps réel passe par une minuterie active.
-- Le sommeil de Slate quand tout est inactif, la baisse de cadence hors premier plan avec exceptions, le « mode réactif » qui suspend les tâches coûteuses pendant les interactions.
+- Le sommeil de Slate quand tout est inactif, la baisse de cadence hors premier plan (réglage, actif par défaut dans le code, désactivé par certains modèles de projet) avec exceptions, le « mode réactif » qui suspend les tâches coûteuses pendant les interactions.
 - La personnalisation de panneaux par classe et par type de propriété, l'édition multi-objets, la remise à la valeur par défaut, les conditions d'édition, la recherche et les filtres, les catégories et leur persistance.
 - Le Play : copie des réglages, barrière d'annulation, report de la sélection, autorisateurs, recompilation avant jeu, plusieurs clients et serveur intégré, jonction tardive, mémorisation de la position des fenêtres, simulation dans le monde d'édition avec éjection.
 - La sauvegarde automatique avec fichier de restauration, conditions de non-interruption (menus, glisser-déposer, tâches lentes, Play, compilations) et offre de restauration.
@@ -263,8 +265,18 @@ Constats de lecture, pas mesures.
 ## 15. Limites de cette spec
 
 - Non lus : docking et gestion des onglets, disposition persistée, fenêtre principale ; éditeurs d'assets spécialisés ; World Partition et instances de niveau côté éditeur ; pipeline d'import ; vignettes en détail ; accessibilité et saisie de texte.
+- Non lus ou peu lus, et dont les designs de P3b auront besoin : la relecture de début de chantier doit les lire d'abord.
+  - panneaux ancrables et disposition persistée ;
+  - arbre de scène (hiérarchie des objets de la scène) ;
+  - manipulateurs : accrochage, espaces de coordonnées, sélection du manipulateur ;
+  - navigation de caméra et vues multiples ;
+  - éditeurs d'assets spécialisés ;
+  - navigateur de contenu ;
+  - raccourcis et leurs contextes ;
+  - extensibilité (ajout de panneaux, menus, outils par des modules) ;
+  - manques non annoncés jusqu'ici : les opérations structurelles sur la scène (créer, supprimer, parenter, dupliquer, copier-coller, déposer un asset dans la vue) et leur annulation ; le dessin propre à l'éditeur dans la vue 3D (contour de sélection, grille, icônes, tracé des manipulateurs) ; le routage des entrées de l'interface vers la vue 3D ; le catalogue des types de propriétés et des métadonnées de l'inspecteur (plages, unités, catégories, conditions d'édition, tableaux, structures, valeurs mixtes en édition multiple) ; le document de scène (ouvrir, enregistrer, état modifié, restauration) ; ce qui tourne sans interface en mode sans fenêtre.
 - `[à vérifier]` : valeur par défaut du temps réel des viewports de niveau (réglage persisté par viewport, non relu jusqu'à la valeur).
-- `[à vérifier]` : plafond de cadence d'un éditeur inactif au premier plan (seule la baisse hors premier plan à 3 images par seconde est lue).
+- `[à vérifier]` : plafond de cadence d'un éditeur inactif au premier plan (seule la baisse hors premier plan à 3 images par seconde, sous réglage actif, est lue).
 - `[à vérifier]` : activation de l'invalidation globale par configuration de plateforme ou de projet ; aucune surcharge trouvée dans les configurations de base, mais d'autres couches peuvent l'activer.
 - `[à vérifier]` : la fenêtre d'historique d'annulation (module séparé) ; seule son existence est constatée.
 - `[à vérifier]` : coût réel de la relecture du pick ; seul le mécanisme (attente de toutes les commandes de rendu) est lu.
@@ -283,6 +295,7 @@ Règle : `docs/regles/09-tout-pilotable.md`. Inventaire de ce qu'UE permet de d�
 | Ouvrir, fermer, annuler une transaction nommée | action | code seulement ; script Python (portée) `[à vérifier]` | partiel | pas de commande publique par nom |
 | Lire l'historique (titres, taille, barrière) | lecture | panneau d'historique, code | non | pas de commande de lecture |
 | Taille maximale de l'historique | réglage | configuration utilisateur | partiel | pas de commande à chaud |
+| Limitation du processeur hors premier plan (activer, désactiver) | réglage | paramètres de performance de l'éditeur, fichier de configuration du projet | partiel | actif par défaut dans le code ; désactivé par certains modèles de projet ; pas de commande à chaud lue `[à vérifier]` |
 | Modifier la valeur d'une propriété d'objet | action | panneau de détails, scripts (Python ou Blueprint), code, console pour certains champs | partiel | sémantique par texte ; pas de commande générique typée |
 | Lire une propriété d'objet | lecture | panneau, script, code | partiel | |
 | Sélectionner, désélectionner, inverser, par classe, par contenu | action | menus, raccourcis, console texte (familles acteur et sélection), scripts (sous-système d'acteurs) | partiel | |

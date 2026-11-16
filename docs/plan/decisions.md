@@ -22,7 +22,7 @@ Toutes datées du 2026-11-16.
 | **DEC-044** | Le dépôt est privé ; il pourra devenir public plus tard. | Rien n'est poussé sans demande explicite. La licence du moteur se choisira à l'ouverture. Ferme O-11. |
 | **DEC-045** | Compilateur Rust en version stable ; P0 mesure ce que la version expérimentale ferait gagner, et le mainteneur décide sur ces chiffres. | `rust-toolchain.toml`, P0. Ferme O-9. |
 | **DEC-053** | Les jeux créés avec le moteur vivent dans des dépôts séparés ; ce dépôt ne garde que de petits exemples. | P7. Ferme O-12. |
-| **DEC-058** | **Le moteur s'appelle Trillion3D Desktop** ; ses crates portent le préfixe `t3dd_`. « Trillion3D » seul désigne le moteur web et son éditeur. | Remplace DEC-008. Dépôt distant : `Trillion3D-Desktop`. Le dossier local garde son ancien nom tant que le mainteneur ne le renomme pas. |
+| **DEC-058** | **Le moteur s'appelle Trillion3D Desktop** ; ses crates portent le préfixe `t3dd_`. « Trillion3D » seul désigne le moteur web et son éditeur. | Remplace DEC-008. Dépôt distant : `Trillion3D-Desktop`. Le dossier local porte le même nom. |
 | **DEC-059** | **Langues.** La documentation de développement (règles, plan, specs, études, designs, rapports) reste en français, telle quelle : elle est provisoire et sera supprimée quand le travail sera fait. La documentation d'utilisation s'écrit en anglais ; elle sera traduite plus tard, en une session dédiée. Le code reste en anglais. | Remplace DEC-007. `docs/manual/` ; `docs/regles/07-conventions-rust.md`. |
 
 ### Unreal : une référence, jamais un modèle
@@ -61,12 +61,12 @@ Toutes datées du 2026-11-16.
 
 | Id | Décision | Effet |
 |----|----------|-------|
-| **DEC-022** | **Un chantier « animation, audio, interface en jeu »**, entre P6 et P7. | Chantier P6b. |
-| **DEC-023** | **Audio : l'essentiel.** Lecture, mixage par bus, son spatialisé en 3D, streaming, thread dédié à faible latence, en Rust avec kira. | P6b, `audio.md`. |
+| **DEC-022** | **Un chantier « animation, audio, interface en jeu »**, entre P6 et P7. | Chantier P6b. Le socle d'interface est remonté en P3b par DEC-063 ; P6b en livre les lots propres aux jeux. |
+| **DEC-023** | **Audio : l'essentiel.** Lecture, mixage par bus, son spatialisé en 3D, streaming, thread dédié à faible latence, en Rust avec kira. | P6b, `audio.md`. Le périmètre tient ; le choix de kira est remis en question par DEC-061 et se tranche en P6b (DEC-064, O-17). |
 | **DEC-024** | **Animation : complète et avancée.** Squelettes, skinning GPU, mélange, machines d'état en données, événements, cinématique inverse, reciblage, animation procédurale, ragdoll, visages. | P6b, `animation.md`. |
-| **DEC-025** | **Interface en jeu : le plus performant et le moins gourmand sur un ordinateur.** Le web ne contraint pas ce choix. | P6b, `interface-de-jeu.md`. |
-| **DEC-040** | **L'éditeur est bâti sur notre système d'interface**, le même que celui des jeux (`t3dd_ui`), et non sur egui. egui et egui_dock sortent de la stack. | Amende le brief. P6b livre le socle ; P8 construit dessus les composants de l'éditeur. |
-| **DEC-039** | **L'éditeur ne coûte rien au rendu 3D.** La vue 3D au centre de l'application garde la performance qu'elle aurait sans l'éditeur autour. | P8 : `bench/editeur-vue-3d`. |
+| **DEC-025** | **Interface en jeu : le plus performant et le moins gourmand sur un ordinateur.** Le web ne contraint pas ce choix. | `interface-de-jeu.md`, en P3b pour le socle (DEC-063), en P6b pour les lots propres aux jeux. |
+| **DEC-040** | **L'éditeur est bâti sur notre système d'interface**, le même que celui des jeux (`t3dd_ui`), et non sur egui. egui et egui_dock sortent de la stack. | Amende le brief. Le socle et le premier éditeur sont livrés en P3b ; P8 achève l'éditeur (DEC-063). |
+| **DEC-039** | **L'éditeur ne coûte rien au rendu 3D.** La vue 3D au centre de l'application garde la performance qu'elle aurait sans l'éditeur autour. | P3b, remesuré en P8 : `bench/editeur-vue-3d`. |
 | **DEC-051** | Particules, navigation et IA, séquenceur, terrain, végétation : Trillion3D est étudié d'abord ; leur place dans le plan se décide à l'arrivée au chantier P6b. | Études dans `docs/references/`. Voir O-3. |
 | **DEC-020** | **Deux exports.** Un jeu s'exporte en application native ; l'export vers le web est prévu, par Trillion3D. | Native : P7. Web : chantier P8b. |
 | **DEC-021** | **Le build d'un jeu passe par l'outillage Rust** : une commande produit l'application, sans système de build externe. | P7, design `application-native.md`. |
@@ -77,8 +77,7 @@ Toutes datées du 2026-11-16.
 |----|----------|-------|
 | **DEC-057** | **Trillion3D sert au web et donne des notions.** Le moteur natif doit être bien plus puissant, et faire mieux qu'Unreal dans tous les cas. On ne bride qu'à l'export, selon ce que le moteur web sait faire. | Précise DEC-028. `docs/regles/11-trillion3d.md`. |
 | **DEC-028** | Les difficultés que le mainteneur a rencontrées dans Trillion3D (LOD, HLOD, optimisation des triangles, reflets, lumière indirecte) et ce qu'il y a réglé servent de notions ; Trillion3D Desktop gère des niveaux de rendu comme lui. | Études dans `docs/references/` ; design `niveaux-de-rendu.md`. Lu à la lumière de DEC-057 : des notions, pas un plafond. |
-| **DEC-019** | **L'interface suit le style de Trillion3D.** | `docs/references/trillion3d-interface.md` ; P8. |
-| **DEC-054** | Les deux éditeurs partagent la même convention de nommage, et le même nom et les mêmes arguments quand une action existe des deux côtés ; une table de correspondance est tenue à jour. | P1, `commandes.md`. Ferme O-16. |
+| **DEC-019** | **L'interface suit le style de Trillion3D.** | `docs/references/trillion3d-interface.md` ; P3b, P8. Le style, pas les noms : panneaux, modes et outils portent des noms à nous (DEC-060). |
 | **DEC-041** | **Pour le web, la logique de jeu en Rust est compilée en WebAssembly**, pas traduite en TypeScript. | P7 : l'interface entre le jeu et le moteur existe des deux côtés. P8b. |
 | **DEC-055** | L'ajout nécessaire à Trillion3D (chargeur de module WebAssembly, liste des appels du jeu au moteur) est décrit dès P7 ; le mainteneur le réalise dans Trillion3D. | Livrable de P7 : `docs/references/demande-trillion3d-module-de-jeu.md`. Ferme O-15. |
 | **DEC-038** | **La licence de Trillion3D ne bloque rien** : le mainteneur en est le propriétaire. | À revoir seulement si Trillion3D Desktop est diffusé à des tiers, ou si Trillion3D reçoit du code d'autres auteurs. |
@@ -93,13 +92,59 @@ Proposées pendant la préparation, confirmées en bloc par le mainteneur.
 | **DEC-012** | Le socle de commande (registre, terminal, MCP, UTCP) est conçu en P1, dans `docs/design/commandes.md`. | Chaque système doit pouvoir y enregistrer ses actions dès sa première version. |
 | **DEC-013** | Les crates de P0 sont dispensées de la porte « design validé » ; toutes les autres y sont soumises. | Le brief fait de P0 une création directe suivie d'un STOP. |
 | **DEC-014** | Les rapports vont dans `docs/rapports/RAPPORT-Px.md`. | Le brief ne fixe pas l'emplacement. |
-| **DEC-015** | Découpage en crates de `docs/architecture/crates.md` : provisoire, chaque design peut l'amender. | Le squelette devait exister avant les designs. |
+| **DEC-015** | Découpage en crates de `docs/architecture/crates.md` : provisoire, chaque design peut l'amender. Cela vaut aussi pour les cinq crates et les cinq noms de designs posés le 2026-11-16 pour porter DEC-063, DEC-065 et DEC-066 : `t3dd_scene`, `t3dd_shadows`, `t3dd_sky`, `t3dd_final_image`, `t3dd_editor_tools`. | Le squelette devait exister avant les designs. |
 | **DEC-016** | wasmtime reste dans la stack comme cible possible pour du code de jeu Rust isolé ; le design P7 tranche entre natif rechargé à chaud, WASM, ou les deux. | DEC-010 exclut le script visuel, pas la compilation de Rust vers WASM. |
 | **DEC-030** | L'interface en jeu est un système à nous, en mode retenu : éléments dans l'ECS, dessin par le renderer du moteur, rien de recalculé ni de redessiné quand rien ne change. Crate `t3dd_ui`. | Lecture de DEC-025 faite en préparation, confortée par DEC-040. Le design doit le prouver par des mesures. |
 | **DEC-032** | L'export web est le chantier P8b, après l'éditeur. | Il a besoin des assets, du monde, de l'interface, du code de jeu et de l'application native. |
 | **DEC-033** | Le build d'une application native est conçu en P7 : design `application-native.md`, crate `t3dd_bundle`. | C'est en P7 qu'apparaît le premier vrai jeu. |
 | **DEC-034** | Le registre de réglages est conçu en P1 (`reglages.md`, `t3dd_settings`) ; les niveaux de rendu en P3 (`niveaux-de-rendu.md`, `t3dd_render_levels`). | Chaque système déclare ses réglages dès sa première version ; un niveau de rendu est un jeu nommé de valeurs de réglages. |
 | **DEC-036** | Les études de Trillion3D vivent dans `docs/references/` ; son chemin local est dans `.ue-ref/chemins.md`, non versionné. | Aucun chemin personnel dans le dépôt. |
+
+### Seconde revue de préparation (2026-11-16)
+
+Décisions prises après la relecture complète des specs, des études et du socle. Elles
+amendent le brief et les règles aux endroits cités.
+
+| Id | Décision | Effet |
+|----|----------|-------|
+| **DEC-060** | **Trillion3D est une cible d'export, pas une source de noms.** C'est une plateforme de sortie, comme le serait une console : on prévoit l'export vers elle, rien de plus. Nos noms l'emportent partout (DEC-018) ; la correspondance entre une action de Trillion3D Desktop et son équivalent Trillion3D se fait **à l'export**, dans une table tenue par `export-web.md`. | Remplace DEC-054 et l'esprit de T3D-7 : plus d'alignement de noms dans le moteur. `docs/regles/11-trillion3d.md` (T3D-7 réécrit), `commandes.md`, `export-web.md`. |
+| **DEC-061** | **Licences : refus de MPL-2.0 et CDLA-Permissive-2.0.** La liste blanche de `deny.toml` ne change pas : seules les licences permissives franches sont admises. Chaque dépendance qui en tire une est traitée au cas par cas dans le design qui l'introduit. | Effets immédiats : `rs-utcp` (tire `rhai`/`smartstring`, MPL) sort de la stack, le manuel UTCP est généré directement ; `quinn` reste en coupant l'option `platform-verifier` ; `kira` est à trancher en P6b (DEC-064). `Cargo.toml`, `04-stack-imposee.md`, `09-tout-pilotable.md`. |
+| **DEC-062** | **Lots d'implémentation en arbres de travail séparés.** Chaque lot a son arbre git et sa branche ; un agent peut committer sur **sa** branche de lot. Jamais sur `main`, jamais de push, jamais de fusion sans demande du mainteneur. | Lève le blocage « clippy/tests partagés » du travail en parallèle. `docs/agents/README.md`, `implementeur.md`, `CLAUDE.md`, `AGENTS.md`. |
+| **DEC-063** | **Un premier éditeur après P3, chantier P3b.** Le socle d'interface `t3dd_ui` remonte de P6b à P3b ; P3b livre la vue 3D, l'arbre de scène, l'inspecteur et l'annulation. Chaque chantier suivant arrive avec son panneau. **P8 devient l'éditeur complet et le mode Play.** | Chantier P3b, brief `P3b-premier-editeur.md` : designs `interface-de-jeu.md` (`t3dd_ui`) et `editeur.md` (`t3dd_editor`). P6b garde l'animation, l'audio et les lots de jeu de l'interface. P8 : designs `editeur-complet.md` (`t3dd_editor_tools`) et `mode-play.md`. À partir de P4, chaque design a une section « Dans l'éditeur » ; depuis la création de P3c par DEC-065, c'est P3c, premier chantier après P3b, qui ouvre cette obligation. |
+| **DEC-064** | **Audio : kira ou mixage maison, tranché en P6b.** kira dépend obligatoirement de `triple_buffer` (MPL, refusée par DEC-061). `audio.md` instruit les deux voies — exception nommée pour cette crate, ou audio écrit sur `cpal` (permissive) — avec leurs coûts, et le mainteneur tranche à la porte. | Amende DEC-023. Question ouverte O-17. `P6b`, `audio.md`, `risques.md`. |
+| **DEC-065** | **Un chantier « image complète » après le premier éditeur, P3c.** Ombres classiques (cascades, projection), ciel et atmosphère, nuages et brouillard, post-traitement (exposition, tonemapping, bloom), transparence : aucune spec ni aucun design ne les couvre. P3c les porte, avec sa propre spec `ombres-ciel-et-image.md`. | Chantier P3c, après P3b, brief `P3c-image-complete.md` : designs `ombres.md` (`t3dd_shadows`), `ciel-et-atmosphere.md` (`t3dd_sky`), `image-finale.md` (`t3dd_final_image`). Jusqu'à P3c, la comparaison avec Unreal se fait sans ombres ni ciel des deux côtés (`05-criteres-chiffres.md`). |
+| **DEC-066** | **Le format de scène est conçu en P1, avec l'ECS.** Le document que l'éditeur ouvre et enregistre, et que le jeu charge, se conçoit avec l'ECS, la réflexion et les commandes dont il dépend (annulation, rejeu). Le format cuit suit en P4. | Septième design de P1 : `scene.md`, crate `t3dd_scene`, rédigé après `ecs.md`. `P1-coeur.md` ; `assets.md` (format cuit, P4) ; `export-web.md` (conversion vers Trillion3D). |
+| **DEC-067** | **Le code livré n'est pas lisible.** Un jeu est livré en exécutable natif, sans interpréteur ni script (déjà le cas, P7) : du code machine, bien plus coûteux à lire qu'un script ou qu'un bytecode interprété. Le build de livraison **retire les symboles** ; l'export web est du WebAssembly. Le moteur reste en dépôt privé (DEC-044). | `application-native.md` (profils de livraison, retrait des symboles), profil release de `Cargo.toml`, `P7`. |
+| **DEC-068** | **Lancer Unreal est permis pour comprendre.** Un agent peut ouvrir et exécuter Unreal sur la machine de référence pour en saisir le fonctionnement d'ensemble, quand la lecture du source ne suffit pas. Lecture et exécution seulement : rien n'en sort, aucun nom, aucune structure (règle n°1). | `docs/regles/06-methode-lecture-ue.md`. |
+
+### Troisième revue de préparation (2026-11-16)
+
+Décisions prises par le mainteneur après la relecture indépendante de toute la
+préparation. Elles amendent le brief et les règles aux endroits cités.
+
+| Id | Décision | Effet |
+|----|----------|-------|
+| **DEC-069** | **Unreal est le minimum à faire : toujours plus d'images par seconde que lui, pour une image bien plus belle.** Unreal reste un point de comparaison, jamais un lien dans le code. L'exemple donné par le mainteneur : « quand lui est à 60 images par seconde, nous devons réussir à être à 120 ». | Deux critères s'ajoutent. **C-10** : sur chaque scène de comparaison, plus d'images par seconde qu'Unreal, en moyenne comme sur le 1 % le plus lent ; le plancher est « strictement plus », la cible est le double. **C-11** : une image plus belle et plus juste que celle d'Unreal, mesurée face à une image de référence. La vitesse ne se compare qu'à qualité d'image égale ou supérieure : gagner des images par seconde en rendant moins bien n'est pas recevable. `05-criteres-chiffres.md`, gabarits de design, de banc et de rapport, briefs P2, P3, P3c et P10. Confirmé par le mainteneur le 2026-11-16 (questionnaire) : le double est une cible publiée à chaque rapport, pas un seuil qui ferait échouer un chantier. Deux lectures d'agent restent à confirmer : « plus belle » se mesure par l'écart à une image de référence (le goût, lui, se juge sur les captures côte à côte), et la cible du double se lit sur la moyenne, le 1 % le plus lent étant publié à côté. Calendrier et référence : DEC-074, DEC-075. Question ouverte O-18 pour la mesure de l'image. |
+| **DEC-070** | **Toutes les techniques les plus récentes.** La liste du brief est un plancher, pas un plafond. | Chaque design fait l'état de l'art à sa date, sources citées, et retient toute technique plus récente qui gagne en images par seconde ou en qualité d'image sur la machine de référence, mesure à l'appui. Des techniques s'ajoutent à la liste, dont l'exploitation de l'architecture à tuiles des GPU Apple, que le backend Mac d'Unreal laisse de côté. `03-techniques-de-pointe.md`, gabarit de design, `docs/agents/architecte.md`. Confirmé par le mainteneur le 2026-11-16 (questionnaire) : tous les designs y sont tenus, pas seulement ceux du rendu. Le choix des six techniques ajoutées et leur niveau sont une proposition d'agent, que chaque design confirme ou écarte par la mesure. |
+| **DEC-071** | **On ne copie pas : on s'inspire et on fait mieux — y compris à travers le code de Trillion3D.** Rien de ce que Trillion3D tient d'Unreal n'entre dans Trillion3D Desktop : ni nom, ni valeur, ni architecture, ni code. | Précise DEC-037 et amende T3D-14 : le code Rust de Trillion3D ne se reprend que pour ce qui est du mainteneur ; une crate dont une partie est reprise d'Unreal ne s'importe pas telle quelle, la partie reprise se reconçoit. C'est le cas du simplificateur et de la forme de la hiérarchie de clusters de sa crate de géométrie, que l'étude signale comme repris. Précise T3D-5 : des niveaux de rendu, on garde le mécanisme ; l'échelle, les noms et le découpage en groupes, que l'étude dit venir d'Unreal, ne se reprennent pas. *Précision du 2026-11-16, après relecture de l'étude : l'échelle, les groupes et leurs valeurs sont établis venir d'Unreal ; l'origine des cinq étiquettes n'a pas pu l'être. Le moteur a de toute façon ses noms (DEC-060).* `11-trillion3d.md`, `trillion3d-geometrie-et-lod.md`, `trillion3d-niveaux-de-rendu.md`, P3, P4, P10. |
+| **DEC-072** | **Les maths sont communes, et tout ce qui est commun a une place prévue.** Une seule crate, `t3dd_math`, porte les maths de tout le moteur ; aucune autre crate ne dépend directement d'une bibliothèque de maths. La bibliothèque de maths de Trillion3D est candidate, pour éviter de refaire ce qui existe. | Crate `t3dd_math` ajoutée au socle (couche 0, chantier P1, design `core.md`). `core.md` mesure la bibliothèque de Trillion3D face à `glam` sur la machine de référence et retient chacune là où elle gagne. Constat de lecture du 2026-11-16 : cette bibliothèque est écrite pour donner les mêmes résultats au bit près que ses jumeaux du moteur web ; elle calcule en scalaire, surtout en `f64`, sans voie SIMD en natif, et ne contient aucun `unsafe`. Elle est donc d'abord indiquée là où l'identité des résultats compte (préparation des assets, export web) ; les boucles chaudes du natif se décident sur la mesure. `core.md` dit aussi où vit chaque besoin commun du socle (`P1-coeur.md`, « Le socle commun »). `04-stack-imposee.md`, `07-conventions-rust.md`, `tools/crates.tsv`. |
+
+### Questionnaire du 2026-11-16
+
+Réponses du mainteneur aux questions laissées par la relecture de conformité des
+changements des deuxième et troisième revues.
+
+| Id | Décision | Effet |
+|----|----------|-------|
+| **DEC-073** | **Une origine non établie est un indice permis.** Quand une étude de Trillion3D ne peut pas dire si un nom, une valeur ou une architecture vient d'Unreal, le moteur natif peut s'en servir comme point de départ, à mesurer avant tout usage. | Confirme la règle 11 (T3D-9) contre les formulations plus strictes de plusieurs études, de la consigne de l'architecte et de R-24, qui sont alignées. Ce qu'une étude **établit** venir d'Unreal reste jamais repris (DEC-071). Chaque étude range chaque élément dans une de trois classes : établi venir d'Unreal, origine à établir, du mainteneur. |
+| **DEC-074** | **La qualité d'image se mesure en P3c, P6 et P10.** | C-11 commence avec l'image complète. En P3, le rapport publie les captures côte à côte et écrit C-11 « non mesuré ». En P4 et P5, qui ne changent pas l'image, C-10 se lit face au dernier C-11 mesuré. P6 le remesure : les niveaux de détail lointains changent l'image. `05-criteres-chiffres.md`, briefs P2 à P6 et P10, gabarits de banc et de rapport, `docs/agents/mesures.md`. |
+| **DEC-075** | **L'image de référence est le rendu hors temps réel d'Unreal lui-même.** Le biais joue contre le moteur : si le moteur gagne, c'est incontestable. | Ferme la première moitié de O-18. P2 essaie ce rendu sur la machine de référence ; s'il n'y tourne pas, le mainteneur choisit une autre référence. Le rendu de référence du moteur (T-RND-18) vérifie nos rendus temps réel, il ne juge pas la comparaison. Restent à `image-finale.md` : la mesure d'écart et la mesure de stabilité. |
+| **DEC-076** | **Allocateur de test : une bibliothèque d'abord.** Compter les allocations par frame (C-2) demande un trait que Rust marque `unsafe`. Le design cherche une bibliothèque éprouvée ; s'il n'en trouve pas de convenable, il demande une crate-frontière dédiée, que le mainteneur inscrit lui-même. | Élargit la définition d'une crate-frontière à ce seul cas (`07-conventions-rust.md`). `P1-coeur.md`, `core.md`. |
+| **DEC-077** | **L'export web lance le compilateur d'assets de Trillion3D comme un programme séparé.** Rien de ce compilateur n'est lié ni copié dans ce dépôt. | Le compilateur contient un simplificateur de maillages que l'étude dit repris d'Unreal : il reste chez Trillion3D. T3D-14, `P8b-export-web.md`, `P4-assets.md`, `export-web.md`. Sans effet sur DEC-072 : la bibliothèque de maths de Trillion3D, qui est du mainteneur et où la lecture n'a rien trouvé d'Unreal, reste candidate. |
+
+Sur la licence d'Unreal, le mainteneur a répondu que la question ne se pose pas : on ne
+copie pas, on fait mieux. Les agents n'y reviennent pas ; la règle n°1 et le contrôle de
+conformité tiennent cette position (R-1).
 
 ## Décisions de préparation
 
@@ -112,15 +157,22 @@ Aucune en attente : toutes ont été confirmées ou remplacées par le mainteneu
 | DEC-011 | L'agent qui implémente ne lit pas le source Unreal. | DEC-017 : tout agent peut le lire, pour comprendre et faire mieux. |
 | DEC-007 | Documentation en français ; code et commits en anglais. | DEC-059 : la documentation de développement reste en français et provisoire ; la documentation d'utilisation s'écrit en anglais. |
 | DEC-008 | Nom de travail « rust3D », préfixe `r3d_`. | DEC-058 : le moteur s'appelle Trillion3D Desktop, préfixe `t3dd_`. |
+| DEC-054 | Les deux éditeurs partagent la même convention de nommage, et le même nom et les mêmes arguments quand une action existe des deux côtés. Fermait O-16. | DEC-060 : Trillion3D est une cible d'export ; nos noms l'emportent, et la correspondance des actions se fait à l'export. |
 
 ## Questions ouvertes
 
 | Id | Question | Bloque | Proposition |
 |----|----------|:---:|-------------|
 | **O-3** | Particules, navigation et IA, séquenceur, terrain, végétation : dans quel chantier ? | à trancher en arrivant à P6b | Études de Trillion3D en main (DEC-051), choisir entre un chantier dédié avant P7, une répartition dans les chantiers existants, ou un chantier après P10. |
+| **O-17** | Audio : garder kira par une exception nommée pour `triple_buffer` (MPL-2.0), ou écrire le mixage sur `cpal` ? | à trancher à la porte du design `audio.md`, en P6b | `audio.md` instruit les deux voies, sur les versions du moment, avec leurs coûts (DEC-064). Les dépendances de kira auront peut-être changé d'ici là. |
+| **O-18** | Qualité d'image (C-11) : quelle mesure d'écart, quelle mesure de stabilité ? Et quelle référence si le rendu hors temps réel d'Unreal ne tourne pas sur la machine de référence ? | à la porte de `image-finale.md`, en P3c ; la référence s'essaie en P2 | Le principe est fixé par DEC-069, le calendrier par DEC-074, la référence par DEC-075 : chaque moteur est comparé au rendu hors temps réel d'Unreal, et l'écart du moteur doit être plus faible que celui d'Unreal. Restent à choisir par la mesure : la mesure d'écart perceptuel et la mesure de stabilité d'une image à l'autre, que `image-finale.md` arrête. |
+
+La question que posait l'étude de géométrie de Trillion3D — quelle part de ses crates
+reprendre telle quelle — est close par DEC-071.
 
 Les questions O-1, O-2, O-4 à O-16 sont closes : chacune est devenue une décision
-ci-dessus. Les numéros ne sont pas réutilisés.
+ci-dessus (O-16 avait été fermée par DEC-054, remplacée depuis par DEC-060). Les numéros
+ne sont pas réutilisés.
 
 ## Comment ajouter une décision
 

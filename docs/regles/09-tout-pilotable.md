@@ -51,8 +51,9 @@ Identifiants stables `PIL-1` à `PIL-12`, à citer dans les designs et les rappo
   **P1**, dans `docs/design/commandes.md`, avec sa propre porte STOP. Il doit exister
   avant tout autre système, puisque chacun y enregistre ses actions.
 - Chaque chantier suivant ajoute ses commandes et vérifie la parité.
-- **P8** (éditeur) s'appuie dessus : le protocole éditeur ↔ process de jeu et le système
-  d'annulation transportent des commandes.
+- **P3b** (premier éditeur) et **P8** (éditeur complet, mode Play) s'appuient dessus :
+  le système d'annulation, puis le protocole éditeur ↔ process de jeu, transportent des
+  commandes.
 - La spec de référence côté Unreal est `docs/specs/pilotage-et-automatisation.md` : elle
   décrit ce qu'UE expose à la console, aux scripts et aux API distantes, et ses trous.
 
@@ -85,7 +86,8 @@ documentation à jour à l'appui :
 - le SDK MCP retenu et les transports (stdio, HTTP) ;
 - la relation entre commandes, command buffers de l'ECS et transactions de l'éditeur ;
 - le modèle de permissions et l'authentification distante ;
-- les licences des dépendances ajoutées (ni GPL ni LGPL).
+- les licences des dépendances ajoutées : seules celles de la liste blanche de `deny.toml`
+  (ni GPL, ni LGPL, ni MPL, ni CDLA : DEC-061).
 
 ## Ajouts à la stack
 
@@ -94,5 +96,5 @@ Dépendances introduites par cette règle, à confirmer dans le design :
 | Besoin | Piste | Remarque |
 |--------|-------|----------|
 | Serveur MCP | SDK Rust officiel du protocole | licence et version à vérifier |
-| Manuel UTCP | spécification UTCP ; implémentation Rust si elle existe, sinon génération directe du manuel | licence et version à vérifier |
+| Manuel UTCP | spécification UTCP ; génération directe du manuel à partir du registre | la crate `rs-utcp` est écartée : elle tire une dépendance sous licence MPL-2.0, refusée par DEC-061 |
 | Terminal | analyse d'arguments dérivée de la déclaration de commande | pas de seconde définition des arguments |

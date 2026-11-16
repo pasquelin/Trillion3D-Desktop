@@ -7,12 +7,19 @@ Rappels impératifs :
 - tout ce qu'il nomme porte un nom à nous : aucun nom venu d'Unreal pour un système, un
   type ou une commande du moteur ;
 - il fait mieux qu'Unreal et dit comment on le mesurera : « pareil » n'est pas recevable ;
+- Unreal est le minimum (DEC-069) : un design qui touche à l'image ou au temps de frame
+  dit ce qu'il apporte aux critères C-10 (plus d'images par seconde) et C-11 (une image
+  plus belle) ;
+- il fait l'état de l'art à sa date, sources citées (DEC-070) ;
 - il fait mieux qu'Unreal dans tous les cas ; Trillion3D lui donne des notions, jamais un
-  plafond, et une limite du web ne bride jamais le natif ;
+  plafond ni des noms, et une limite du web ne bride jamais le natif ;
 - il déclare tous ses réglages : aucune valeur en dur ;
 - esquisses de signatures Rust autorisées, jamais de C++ ;
 - les sections « Défauts évités », « Techniques appliquées », « Surface de commande »
-  et « Alternatives rejetées » sont obligatoires ;
+  et « Alternatives rejetées » sont obligatoires ; à partir de P3c, « Dans l'éditeur »
+  aussi ;
+- chaque dépendance a sa licence contrôlée sur toute sa chaîne : seules les licences de
+  la liste blanche de `deny.toml` sont admises ;
 - le bloc « Validation » reste vide : seul le mainteneur le remplit.
 Supprimer ce commentaire une fois le design rédigé.
 -->
@@ -32,7 +39,10 @@ Ce que ce système doit faire dans ce chantier. Ce qu'il ne fera pas, et où ce 
 traité.
 
 **En quoi ce système fait mieux qu'Unreal.** Une à cinq affirmations mesurables, chacune
-reliée à un critère, un banc ou un test. C'est la raison d'être du design.
+reliée à un critère, un banc ou un test. C'est la raison d'être du design. Unreal est le
+minimum à faire (DEC-069) : un design qui touche à l'image ou au temps de frame dit ce
+qu'il apporte à C-10 (plus d'images par seconde qu'Unreal, cible : le double) et à C-11
+(une image plus belle), et par quel banc on le verra.
 
 | Ce que le système fait mieux | Par rapport à quel constat de spec | Mesure qui le montrera |
 |------------------------------|-------------------------------------|------------------------|
@@ -109,6 +119,17 @@ Identifiants de `docs/regles/03-techniques-de-pointe.md`.
 Toute technique MUST du chantier non appliquée dans la première version est un écart :
 elle figure en section 13.
 
+### État de l'art
+
+Règle : `docs/regles/03-techniques-de-pointe.md`, « État de l'art à chaque design »
+(DEC-070). Ce qui existe de plus récent que la liste des techniques, à la date du design,
+et ce que le design en fait. Les sources sont citées. Si le système n'est pas concerné,
+écrire « sans objet » et la raison.
+
+| Technique récente | Source et date | Gain attendu ici (images par seconde, qualité d'image) | Retenue ? | Mesure qui le justifie ou banc qui le montrera |
+|-------------------|----------------|----------------------------------------------------------|:---:|---------------------------------------------------|
+| | | | oui · plus tard (quand) · non (pourquoi) | |
+
 ### Notions tirées de Trillion3D
 
 Règle : `docs/regles/11-trillion3d.md`. À remplir si le design a des études dans
@@ -154,10 +175,31 @@ Constantes gardées en dur, et pourquoi chacune ne peut pas être un réglage :
 |-----------|--------|--------|
 | | | |
 
+### Dans l'éditeur
+
+Décision : DEC-063. Le premier éditeur existe depuis P3b ; chaque système y arrive avec
+son panneau. À remplir à partir de P3c, le premier chantier qui suit P3b ; avant, ou si
+le système n'a rien à montrer,
+écrire « sans objet » et la raison. Les noms des panneaux, des modes et des outils sont
+à nous.
+
+| Ce que le système montre | Forme | Crate où ce code vit | Lot qui le livre | Commandes appelées |
+|--------------------------|-------|----------------------|------------------|--------------------|
+| | panneau · lignes d'inspecteur · outil de la vue 3D · vue de diagnostic | | | |
+
+Rien n'est accessible uniquement par ce panneau : il n'appelle que des commandes de la
+table ci-dessus.
+
 ## 10. Stack et dépendances
 
 Dépendances utilisées, versions, licences. Tout écart à la stack imposée
 (`docs/regles/04-stack-imposee.md`) porte une **justification chiffrée**.
+
+La licence se contrôle sur toute la chaîne, avec les options retenues (DEC-061) :
+
+| Dépendance | Version | Options activées | Licence | Licences tirées par sa chaîne | Verdict |
+|------------|---------|------------------|---------|-------------------------------|---------|
+| | | | | toutes dans la liste blanche · sinon lesquelles | admise · demande au mainteneur |
 
 ### Frontières non Rust
 
@@ -199,7 +241,9 @@ Lots d'implémentation indépendants autant que possible, pour des agents en par
 |-----|---------|-------------------|-----------|----------------|
 | L1 | | | | |
 
-Deux lots ne possèdent jamais le même fichier.
+Deux lots ne possèdent jamais le même fichier. Chaque lot vit dans son arbre de travail
+git, sur sa branche (DEC-062) : la colonne « Dépend de » dit quels lots doivent être
+fusionnés avant qu'un autre parte.
 
 ## 15. Amendements
 
