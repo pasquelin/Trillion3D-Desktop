@@ -21,41 +21,53 @@ const PROBE_TARGET_KINDS: [&str; 6] = ["lib", "rlib", "dylib", "cdylib", "static
 pub(super) struct Modification {
     /// The crate.
     pub(super) crate_name: String,
-    /// Its manifest, relative to the workspace root.
-    pub(super) manifest: PathBuf,
+    /// Its index among the members of the workspace.
+    pub(super) member: usize,
     /// The source file that receives the probe function, relative to the workspace root.
     pub(super) file: PathBuf,
-    /// The workspace members that depend on the crate; empty for a leaf crate.
-    pub(super) dependents: Vec<String>,
+    /// The indices of the members that depend on the crate, directly or not, sorted;
+    /// empty for a leaf crate.
+    pub(super) dependents: Vec<usize>,
 }
 
 impl Modification {
-    /// Chooses the file to modify, and refuses a crate that is not a leaf unless asked.
+    /// Chooses the file to modify. Refuses a crate that is not a leaf unless asked, and a
+    /// crate the measured build would not build: a plain `cargo build` builds the default
+    /// members only. Arguments for the measured build may build others; whether they do is
+    /// checked after the first build.
     pub(super) fn plan(workspace: &Workspace, options: &Options) -> Result<Self> {
         let name = &options.modified_crate;
         let (index, member) = workspace
             .member(name)
             .ok_or_else(|| Error::UnknownCrate { name: name.clone() })?;
-        let dependents: Vec<String> = workspace
-            .dependents_of(index)
-            .into_iter()
-            .map(str::to_owned)
-            .collect();
+        if options.cargo_arguments.is_empty() && !workspace.is_default_member(name) {
+            return Err(Error::NotADefaultMember { name: name.clone() });
+        }
+        let dependents = workspace.dependents_of(index);
         if !dependents.is_empty() && !options.allow_dependents {
             return Err(Error::NotALeaf {
                 name: name.clone(),
-                dependents,
+                dependents: names(workspace, &dependents),
             });
         }
         let source =
             probe_file(member).ok_or_else(|| Error::NoModifiableTarget { name: name.clone() })?;
         Ok(Self {
             crate_name: name.clone(),
-            manifest: in_workspace(&workspace.root, &member.manifest)?,
+            member: index,
             file: in_workspace(&workspace.root, source)?,
             dependents,
         })
     }
+}
+
+/// The names of the members at `indices`.
+pub(super) fn names(workspace: &Workspace, indices: &[usize]) -> Vec<String> {
+    indices
+        .iter()
+        .filter_map(|&index| workspace.members().get(index))
+        .map(|member| member.name.clone())
+        .collect()
 }
 
 /// The root source file of the target of a crate that can hold the probe function.
@@ -81,9 +93,11 @@ fn in_workspace(root: &Path, path: &Path) -> Result<PathBuf> {
 
 /// The source text of the probe function whose body returns `value`.
 ///
-/// It is public and documented, so that it raises no warning in a crate that refuses
+/// It is public and documented, so that it raises no warning in a library that refuses
 /// them, and it is called by nothing: only its own crate is rebuilt for it, and whatever
-/// depends on that crate.
+/// depends on that crate. In a binary, a public item nothing calls falls under the lint
+/// `dead_code_pub_in_binary`, which the compiler allows by default (Rust 1.97 and later):
+/// a binary crate that turns that lint on warns about the probe.
 fn probe_source(value: usize) -> String {
     format!(
         "\n/// Build-time measurement probe: it exists only in the measured copy of the \
@@ -101,8 +115,8 @@ pub(super) struct Probe {
 
 impl Probe {
     /// Reads the file of the copy that will hold the probe function.
-    pub(super) fn open(root: &Path, layout: &Layout, modification: &Modification) -> Result<Self> {
-        let file = root.join(&layout.snapshot).join(&modification.file);
+    pub(super) fn open(layout: &Layout, modification: &Modification) -> Result<Self> {
+        let file = layout.path(&layout.snapshot).join(&modification.file);
         let original = fs::read_to_string(&file).map_err(Error::io("read", &file))?;
         Ok(Self { file, original })
     }
@@ -119,6 +133,7 @@ mod tests {
     use super::*;
     use crate::build_time::Measure;
     use crate::build_time::fixture::{fixture, options};
+    use crate::test_support::package_manifest;
     use crate::workspace::Target;
 
     fn member_with(kinds: &[&str]) -> Member {
@@ -168,9 +183,15 @@ mod tests {
 
         let modification = Modification::plan(&workspace, &options)?;
         assert_eq!(modification.crate_name, "leaf");
-        assert_eq!(modification.manifest, Path::new("crates/leaf/Cargo.toml"));
         assert_eq!(modification.file, Path::new("crates/leaf/src/lib.rs"));
         assert!(modification.dependents.is_empty());
+        assert_eq!(
+            workspace
+                .members()
+                .get(modification.member)
+                .map(|m| m.name.as_str()),
+            Some("leaf")
+        );
 
         options.modified_crate = "app".to_owned();
         assert_eq!(
@@ -183,6 +204,18 @@ mod tests {
             Modification::plan(&workspace, &options),
             Err(Error::UnknownCrate { .. })
         ));
+
+        // A member a plain build leaves out is refused, unless the build is told more.
+        options.modified_crate = "tool".to_owned();
+        assert!(matches!(
+            Modification::plan(&workspace, &options),
+            Err(Error::NotADefaultMember { .. })
+        ));
+        options.cargo_arguments = vec!["--package".to_owned(), "tool".to_owned()];
+        assert_eq!(
+            Modification::plan(&workspace, &options)?.file,
+            Path::new("tool/src/lib.rs")
+        );
         Ok(())
     }
 
@@ -201,10 +234,8 @@ mod tests {
             other => panic!("expected a refusal, got {other:?}"),
         }
         options.allow_dependents = true;
-        assert_eq!(
-            Modification::plan(&workspace, &options)?.dependents,
-            ["app", "leaf"]
-        );
+        let modification = Modification::plan(&workspace, &options)?;
+        assert_eq!(names(&workspace, &modification.dependents), ["app", "leaf"]);
         Ok(())
     }
 
@@ -213,8 +244,7 @@ mod tests {
         let directory = fixture("probe-macro")?;
         directory.write(
             "crates/macros/Cargo.toml",
-            "[package]\nname = \"macros\"\nversion = \"0.0.0\"\nedition = \"2024\"\n\
-             [lib]\nproc-macro = true\n",
+            &package_manifest("macros", "[lib]\nproc-macro = true\n"),
         )?;
         directory.write("crates/macros/src/lib.rs", "//! Macros.\n")?;
         let workspace = Workspace::load(directory.path())?;

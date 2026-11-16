@@ -5,8 +5,8 @@
 //! command is recorded by the measure itself; everything else is gathered here.
 
 use std::env;
+use std::fs;
 use std::path::{Path, PathBuf};
-use std::process::Command;
 use std::thread;
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -17,24 +17,28 @@ use crate::process;
 /// Environment variables that change what a build does or how long it takes. Those that
 /// are set are written in the result, so that a run can be replayed in the same
 /// conditions. The list holds what Cargo and the compiler read, what selects the system
-/// linker and its libraries, and what selects the C compiler of a build script. A measure
-/// that comes to rely on another variable adds it here.
-const RECORDED_VARIABLES: [&str; 20] = [
+/// linker and its libraries, what selects the C compiler of a build script, and what
+/// shares the jobs of a build with another build tool. `CI` is there because Cargo turns
+/// incremental compilation off by default when it is set (Cargo 1.99): a build timed with
+/// it is not the build a developer types. A measure that comes to rely on another
+/// variable adds it here.
+const RECORDED_VARIABLES: [&str; 21] = [
     "AR",
-    "CARGO_BUILD_BUILD_DIR",
-    "CARGO_BUILD_JOBS",
-    "CARGO_BUILD_RUSTC_WRAPPER",
-    "CARGO_BUILD_RUSTFLAGS",
-    "CARGO_BUILD_TARGET",
     "CARGO_ENCODED_RUSTFLAGS",
+    "CARGO_HOME",
     "CARGO_INCREMENTAL",
+    "CARGO_LOG",
+    "CARGO_MAKEFLAGS",
     "CC",
     "CFLAGS",
+    "CI",
     "CXX",
     "CXXFLAGS",
     "DEVELOPER_DIR",
     "MACOSX_DEPLOYMENT_TARGET",
+    "MAKEFLAGS",
     "RUSTC",
+    "RUSTC_BOOTSTRAP",
     "RUSTC_WORKSPACE_WRAPPER",
     "RUSTC_WRAPPER",
     "RUSTFLAGS",
@@ -42,17 +46,16 @@ const RECORDED_VARIABLES: [&str; 20] = [
     "SDKROOT",
 ];
 
-/// Prefixes of the families of variables recorded like the ones above: the overrides of
-/// a profile, the settings of one target (its linker, its compiler flags), and the
-/// features of Cargo that are not stable yet.
-const RECORDED_VARIABLE_PREFIXES: [&str; 3] =
-    ["CARGO_PROFILE_", "CARGO_TARGET_", "CARGO_UNSTABLE_"];
-
-/// Variable that names the compiler Cargo runs, when it is not the one on the path.
-const COMPILER_VARIABLE: &str = "RUSTC";
-
-/// Name under which the compiler is looked up otherwise.
-const COMPILER_PROGRAM: &str = "rustc";
+/// Prefixes of the families of variables recorded like the ones above: every setting of
+/// the `build` table of Cargo (its compiler, its wrappers, its jobs, its directories), the
+/// overrides of a profile, the settings of one target (its linker, its compiler flags),
+/// and the features of Cargo that are not stable yet.
+const RECORDED_VARIABLE_PREFIXES: [&str; 4] = [
+    "CARGO_BUILD_",
+    "CARGO_PROFILE_",
+    "CARGO_TARGET_",
+    "CARGO_UNSTABLE_",
+];
 
 /// Directory, in the workspace root and in each directory above it, where Cargo looks
 /// for configuration. In the home directory, it is also the default home of Cargo.
@@ -68,16 +71,26 @@ const CARGO_HOME_VARIABLE: &str = "CARGO_HOME";
 /// part of it.
 const CARGO_HOME_LABEL: &str = "<cargo home>";
 
+/// Name of the fingerprint written for each configuration file: the 64-bit FNV-1a hash
+/// of its content. It tells two contents apart; it protects nothing, and needs not to.
+const FINGERPRINT_ALGORITHM: &str = "fnv1a-64";
+
+/// Starting value of an FNV-1a 64-bit hash, fixed by its definition.
+const FINGERPRINT_OFFSET_BASIS: u64 = 0xcbf2_9ce4_8422_2325;
+
+/// Multiplier of an FNV-1a 64-bit hash, fixed by its definition.
+const FINGERPRINT_PRIME: u64 = 0x0100_0000_01b3;
+
 /// Where and when a measure ran.
 #[derive(Debug)]
 pub struct Provenance {
     date: String,
     commit: String,
-    tree_dirty: bool,
+    tree_changes: Vec<String>,
     machine: Machine,
     toolchain: Toolchain,
     environment: Vec<(String, String)>,
-    configuration_files: Vec<String>,
+    configuration_files: Vec<ConfigurationFile>,
 }
 
 impl Provenance {
@@ -86,52 +99,118 @@ impl Provenance {
         let elapsed = SystemTime::now()
             .duration_since(UNIX_EPOCH)
             .map_err(|_| Error::ClockBeforeEpoch)?;
-        let commit = process::capture(git(root).args(["rev-parse", "HEAD"]))?;
+        let repository = Repository::of(root)?;
         Ok(Self {
             date: utc_date(elapsed.as_secs()),
-            commit: commit.trim().to_owned(),
-            tree_dirty: !tree_changes(root)?.is_empty(),
+            tree_changes: tree_changes(root)?,
+            configuration_files: configuration_files(root, cargo_home().as_deref(), &repository)?,
+            commit: repository.commit,
             machine: Machine::describe(),
             toolchain: Toolchain::describe(root)?,
             environment: recorded_environment(),
-            configuration_files: configuration_files(root, cargo_home().as_deref()),
         })
     }
 
     /// The members the provenance adds to the result of a measure, in order.
-    pub fn to_json(&self) -> Vec<(String, Value)> {
-        let environment = self
-            .environment
+    pub fn to_json(&self) -> [(&'static str, Value); 7] {
+        let environment = Value::object(
+            self.environment
+                .iter()
+                .map(|(name, value)| (name.as_str(), Value::string(value.as_str()))),
+        );
+        let files = self
+            .configuration_files
             .iter()
-            .map(|(name, value)| (name.clone(), Value::string(value.as_str())))
+            .map(ConfigurationFile::to_json)
             .collect();
-        vec![
-            ("date".to_owned(), Value::string(self.date.as_str())),
-            ("commit".to_owned(), Value::string(self.commit.as_str())),
-            ("tree_dirty".to_owned(), Value::Bool(self.tree_dirty)),
-            ("machine".to_owned(), self.machine.to_json()),
-            ("toolchain".to_owned(), self.toolchain.to_json()),
-            ("environment".to_owned(), Value::Object(environment)),
+        [
+            ("date", Value::string(self.date.as_str())),
+            ("commit", Value::string(self.commit.as_str())),
             (
-                "cargo_configuration_files".to_owned(),
-                Value::strings(self.configuration_files.iter().map(String::as_str)),
+                "tree_changes",
+                Value::strings(self.tree_changes.iter().map(String::as_str)),
             ),
+            ("machine", self.machine.to_json()),
+            ("toolchain", self.toolchain.to_json()),
+            ("environment", environment),
+            ("cargo_configuration_files", Value::Array(files)),
         ]
     }
 }
 
-/// A git command that acts on the repository of `root`.
-pub fn git(root: &Path) -> Command {
-    let mut command = Command::new("git");
-    command.arg("-C").arg(root);
-    command
+/// The repository that holds the workspace, at the commit of its working tree.
+struct Repository {
+    /// The top directory of the working tree.
+    top: PathBuf,
+    /// The commit checked out.
+    commit: String,
 }
 
-/// What differs between the working tree and its commit, one line a file, in the stable
-/// format of git; empty when nothing does. A file git does not track yet counts, whatever
-/// the configuration of git says about showing such files.
-pub fn tree_changes(root: &Path) -> Result<String> {
-    process::capture(git(root).args(["status", "--porcelain", "--untracked-files=normal"]))
+impl Repository {
+    fn of(root: &Path) -> Result<Self> {
+        let answer =
+            process::capture(process::git(root).args(["rev-parse", "--show-toplevel", "HEAD"]))?;
+        let mut lines = answer.lines().map(str::trim);
+        let (Some(top), Some(commit)) = (lines.next(), lines.next()) else {
+            return Err(Error::UnexpectedShape {
+                origin: "the answer of `git rev-parse`".to_owned(),
+                expected: "line for the top directory and line for the commit".to_owned(),
+            });
+        };
+        Ok(Self {
+            top: PathBuf::from(top),
+            commit: commit.to_owned(),
+        })
+    }
+
+    /// Which of `files` the commit holds, given relative to the top directory.
+    fn committed(&self, files: &[PathBuf]) -> Result<Vec<PathBuf>> {
+        if files.is_empty() {
+            return Ok(Vec::new());
+        }
+        let listing = process::capture(
+            process::git(&self.top)
+                .args(["ls-tree", "-r", "-z", "--name-only", "HEAD", "--"])
+                .args(files),
+        )?;
+        Ok(listing
+            .split('\0')
+            .filter(|path| !path.is_empty())
+            .map(PathBuf::from)
+            .collect())
+    }
+}
+
+/// The paths that differ between the working tree and its commit, in the stable format of
+/// git; empty when nothing does. A file git does not track yet counts, whatever the
+/// configuration of git says about showing such files; a directory it does not track at
+/// all is one path, ending with a slash.
+pub fn tree_changes(root: &Path) -> Result<Vec<String>> {
+    let status = process::capture(process::git(root).args([
+        "status",
+        "--porcelain=v1",
+        "-z",
+        "--untracked-files=normal",
+    ]))?;
+    Ok(changed_paths(&status))
+}
+
+/// Reads the paths of `git status --porcelain=v1 -z`: each entry is two letters of state,
+/// a space and a path; a renamed or copied file is followed by the path it came from,
+/// which is not recorded.
+fn changed_paths(status: &str) -> Vec<String> {
+    /// Letters of state, then a space, before the path of an entry.
+    const STATE_WIDTH: usize = 3;
+    let mut paths = Vec::new();
+    let mut entries = status.split('\0').filter(|entry| !entry.is_empty());
+    while let Some(entry) = entries.next() {
+        let (state, path) = entry.split_at_checked(STATE_WIDTH).unwrap_or((entry, ""));
+        if state.contains(['R', 'C']) {
+            entries.next();
+        }
+        paths.push(path.to_owned());
+    }
+    paths
 }
 
 /// The machine a measure ran on. A fact the system does not give is left unknown rather
@@ -171,48 +250,179 @@ impl Machine {
                 "system_version",
                 Value::optional_string(platform.system_version.as_deref()),
             ),
+            (
+                "power_source",
+                Value::optional_string(platform.power_source.as_deref()),
+            ),
+            (
+                "low_power_mode",
+                platform.low_power_mode.map_or(Value::Null, Value::Bool),
+            ),
+            (
+                "energy_mode_setting",
+                Value::optional_string(platform.energy_mode_setting.as_deref()),
+            ),
         ])
     }
 }
 
 /// What only the system can tell about the machine.
-#[derive(Debug, Default)]
+#[derive(Debug, Default, PartialEq)]
 struct PlatformFacts {
     model: Option<String>,
     chip: Option<String>,
     memory_bytes: Option<u64>,
     system_version: Option<String>,
+    /// What powers the machine: `mains`, `battery`, or the name the system gives.
+    power_source: Option<String>,
+    /// Whether the system runs in its low-power mode, which slows a build.
+    low_power_mode: Option<bool>,
+    /// The setting that selects the energy mode, as the system prints it.
+    energy_mode_setting: Option<String>,
 }
 
 #[cfg(target_os = "macos")]
 mod platform {
-    //! The reference machine runs macOS: the facts come from the system's own tools.
+    //! The reference machine runs macOS: the facts come from the system's own tools. Each
+    //! line they print names its fact, so a fact the system does not give stays unknown.
+    //! The thermal state is not recorded: on the reference machine, the power tool only
+    //! says that no thermal warning was recorded, which tells nothing reliable.
 
     use std::process::Command;
 
     use super::PlatformFacts;
     use crate::process;
 
+    /// Names asked from the kernel: the model of the machine, its processor, its memory.
+    const KERNEL_STATE_NAMES: [&str; 3] = ["hw.model", "machdep.cpu.brand_string", "hw.memsize"];
+
+    /// What separates a name from its value in the answer of the kernel.
+    const KERNEL_STATE_SEPARATOR: &str = ": ";
+
+    /// What separates a field from its value in the description of the system version.
+    const SYSTEM_VERSION_SEPARATOR: char = ':';
+
+    /// The power tool, and what it is asked: where the power comes from, then the
+    /// settings in use.
+    const POWER_TOOL: &str = "pmset";
+    const POWER_SOURCE_QUERY: [&str; 2] = ["-g", "batt"];
+    const POWER_SETTINGS_QUERY: [&str; 1] = ["-g"];
+
+    /// The power sources the power tool names, and how a result names them.
+    const POWER_SOURCES: [(&str, &str); 2] = [("AC Power", "mains"), ("Battery Power", "battery")];
+
+    /// The settings that select the energy mode, by the release of the system that prints
+    /// them, and the value of each that means the low-power mode.
+    const ENERGY_MODE_SETTINGS: [(&str, &str); 2] = [("powermode", "1"), ("lowpowermode", "1")];
+
     pub(super) fn facts() -> PlatformFacts {
-        let version = system_version("-productVersion");
-        let build = system_version("-buildVersion");
+        let kernel = process::lenient_output(Command::new("sysctl").args(KERNEL_STATE_NAMES))
+            .unwrap_or_default();
+        let version = process::lenient_output(&mut Command::new("sw_vers")).unwrap_or_default();
+        let source = process::first_line(Command::new(POWER_TOOL).args(POWER_SOURCE_QUERY));
+        let settings = process::lenient_output(Command::new(POWER_TOOL).args(POWER_SETTINGS_QUERY))
+            .unwrap_or_default();
+        read_facts(&kernel, &version, source.as_deref(), &settings)
+    }
+
+    /// The facts the answers of the system tools give.
+    pub(super) fn read_facts(
+        kernel: &str,
+        version: &str,
+        source: Option<&str>,
+        settings: &str,
+    ) -> PlatformFacts {
+        let state = |name: &str| {
+            kernel.lines().find_map(|line| {
+                let (found, value) = line.split_once(KERNEL_STATE_SEPARATOR)?;
+                (found == name).then(|| value.trim().to_owned())
+            })
+        };
+        let field = |name: &str| {
+            version.lines().find_map(|line| {
+                let (found, value) = line.split_once(SYSTEM_VERSION_SEPARATOR)?;
+                (found.trim() == name).then(|| value.trim().to_owned())
+            })
+        };
+        let energy_mode = settings.lines().find_map(|line| {
+            let mut words = line.split_whitespace();
+            let name = words.next()?;
+            let value = words.next()?;
+            ENERGY_MODE_SETTINGS
+                .iter()
+                .find(|(setting, _)| *setting == name)
+                .map(|(_, low)| (format!("{name} {value}"), value == *low))
+        });
+        let [model, chip, memory] = KERNEL_STATE_NAMES;
         PlatformFacts {
-            model: kernel_state("hw.model"),
-            chip: kernel_state("machdep.cpu.brand_string"),
-            memory_bytes: kernel_state("hw.memsize").and_then(|bytes| bytes.parse().ok()),
-            system_version: match (version, build) {
+            model: state(model),
+            chip: state(chip),
+            memory_bytes: state(memory).and_then(|bytes| bytes.parse().ok()),
+            system_version: match (field("ProductVersion"), field("BuildVersion")) {
                 (Some(version), Some(build)) => Some(format!("{version} ({build})")),
                 (version, _) => version,
             },
+            power_source: source.and_then(power_source),
+            low_power_mode: energy_mode.as_ref().map(|(_, low)| *low),
+            energy_mode_setting: energy_mode.map(|(setting, _)| setting),
         }
     }
 
-    fn kernel_state(name: &str) -> Option<String> {
-        process::first_line(Command::new("sysctl").args(["-n", name]))
+    /// The source named in `Now drawing from 'AC Power'`.
+    fn power_source(line: &str) -> Option<String> {
+        let (_, rest) = line.split_once('\'')?;
+        let (name, _) = rest.split_once('\'')?;
+        let known = POWER_SOURCES.iter().find(|(printed, _)| *printed == name);
+        Some(known.map_or(name, |(_, recorded)| recorded).to_owned())
     }
 
-    fn system_version(field: &str) -> Option<String> {
-        process::first_line(Command::new("sw_vers").arg(field))
+    #[cfg(test)]
+    mod tests {
+        use super::*;
+
+        #[test]
+        fn reads_each_fact_by_its_name() {
+            let facts = read_facts(
+                "hw.model: Mac14,6\nmachdep.cpu.brand_string: Apple M2 Max\n\
+                 hw.memsize: 103079215104\n",
+                "ProductName:\t\tmacOS\nProductVersion:\t\t27.0\nBuildVersion:\t\t26A428\n",
+                Some("Now drawing from 'AC Power'"),
+                "System-wide power settings:\nCurrently in use:\n standby 1\n powermode 2\n",
+            );
+            assert_eq!(
+                facts,
+                PlatformFacts {
+                    model: Some("Mac14,6".to_owned()),
+                    chip: Some("Apple M2 Max".to_owned()),
+                    memory_bytes: Some(103_079_215_104),
+                    system_version: Some("27.0 (26A428)".to_owned()),
+                    power_source: Some("mains".to_owned()),
+                    low_power_mode: Some(false),
+                    energy_mode_setting: Some("powermode 2".to_owned()),
+                }
+            );
+        }
+
+        #[test]
+        fn leaves_unknown_what_the_system_does_not_say() {
+            // The kernel lacks the processor name; the power tool is absent.
+            let facts = read_facts("hw.model: Mac14,6\nhw.memsize: x\n", "", None, "");
+            assert_eq!(
+                facts,
+                PlatformFacts {
+                    model: Some("Mac14,6".to_owned()),
+                    ..PlatformFacts::default()
+                }
+            );
+            let on_battery = read_facts(
+                "",
+                "",
+                Some("Now drawing from 'Battery Power'"),
+                " lowpowermode 1\n",
+            );
+            assert_eq!(on_battery.power_source.as_deref(), Some("battery"));
+            assert_eq!(on_battery.low_power_mode, Some(true));
+        }
     }
 }
 
@@ -242,10 +452,7 @@ impl Toolchain {
     /// selects is the one that builds it.
     fn describe(root: &Path) -> Result<Self> {
         let cargo = process::capture(process::cargo().arg("--version").current_dir(root))?;
-        let compiler_program =
-            env::var_os(COMPILER_VARIABLE).unwrap_or_else(|| COMPILER_PROGRAM.into());
-        let compiler =
-            process::capture(Command::new(compiler_program).arg("-vV").current_dir(root))?;
+        let compiler = process::capture(process::compiler().arg("-vV").current_dir(root))?;
         let field = |name: &str| {
             compiler
                 .lines()
@@ -308,18 +515,54 @@ fn cargo_home() -> Option<PathBuf> {
         .or_else(|| env::home_dir().map(|home| home.join(CONFIGURATION_DIRECTORY)))
 }
 
+/// A configuration file Cargo reads for a build of the workspace.
+#[derive(Debug, PartialEq)]
+struct ConfigurationFile {
+    /// Where it is, relative to the workspace root, or under the home of Cargo.
+    label: String,
+    /// Whether the commit holds it: a file outside the commit can change without the
+    /// commit changing.
+    in_commit: bool,
+    /// The fingerprint of its content, so that a replay can tell whether it changed. The
+    /// content itself is never recorded.
+    fingerprint: String,
+}
+
+impl ConfigurationFile {
+    fn to_json(&self) -> Value {
+        Value::object([
+            ("path", Value::string(self.label.as_str())),
+            ("in_commit", Value::Bool(self.in_commit)),
+            ("fingerprint", Value::string(self.fingerprint.as_str())),
+        ])
+    }
+}
+
+/// The fingerprint of a content, named after its algorithm.
+fn fingerprint(content: &[u8]) -> String {
+    let hash = content.iter().fold(FINGERPRINT_OFFSET_BASIS, |hash, byte| {
+        (hash ^ u64::from(*byte)).wrapping_mul(FINGERPRINT_PRIME)
+    });
+    format!("{FINGERPRINT_ALGORITHM}:{hash:016x}")
+}
+
 /// The configuration files Cargo merges for a build started at `root`: those of `root`
 /// and of every directory above it, then the one of the home of Cargo.
 ///
 /// They are written relative to `root`: a configuration file above the root is outside
-/// the commit, and a build in a working tree nested in another checkout merges both.
-fn configuration_files(root: &Path, cargo_home: Option<&Path>) -> Vec<String> {
-    let mut files = Vec::new();
-    // Lists the configuration files of `directory`, each written after `prefix`.
+/// the workspace, and a build in a working tree nested in another checkout merges both.
+fn configuration_files(
+    root: &Path,
+    cargo_home: Option<&Path>,
+    repository: &Repository,
+) -> Result<Vec<ConfigurationFile>> {
+    // Each file found, with its label.
+    let mut found: Vec<(String, PathBuf)> = Vec::new();
     let mut list = |directory: &Path, prefix: &str| {
         for name in CONFIGURATION_FILES {
-            if directory.join(name).is_file() {
-                files.push(format!("{prefix}/{name}"));
+            let file = directory.join(name);
+            if file.is_file() {
+                found.push((format!("{prefix}/{name}"), file));
             }
         }
     };
@@ -339,7 +582,34 @@ fn configuration_files(root: &Path, cargo_home: Option<&Path>) -> Vec<String> {
     if let Some(home) = cargo_home.filter(|_| !home_is_above) {
         list(home, CARGO_HOME_LABEL);
     }
-    files
+
+    // Where each file lies in the working tree, if it does: git names the top of the tree
+    // resolved, and so the files are compared. Then one question to git for all of them.
+    let inside: Vec<Option<PathBuf>> = found
+        .iter()
+        .map(|(_, file)| {
+            let resolved = fs::canonicalize(file).map_err(Error::io("resolve", file))?;
+            Ok(resolved
+                .strip_prefix(&repository.top)
+                .ok()
+                .map(Path::to_path_buf))
+        })
+        .collect::<Result<_>>()?;
+    let asked: Vec<PathBuf> = inside.iter().flatten().cloned().collect();
+    let committed = repository.committed(&asked)?;
+    found
+        .into_iter()
+        .zip(inside)
+        .map(|((label, file), relative)| {
+            let content = fs::read(&file).map_err(Error::io("read", &file))?;
+            let in_commit = relative.is_some_and(|relative| committed.contains(&relative));
+            Ok(ConfigurationFile {
+                label,
+                in_commit,
+                fingerprint: fingerprint(&content),
+            })
+        })
+        .collect()
 }
 
 /// Seconds in a day.
@@ -407,6 +677,7 @@ fn calendar_date(days: u64) -> (u64, u64, u64) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::test_support::{self, TemporaryDirectory};
 
     #[test]
     fn writes_dates_across_leap_years_and_centuries() {
@@ -423,11 +694,42 @@ mod tests {
 
     #[test]
     fn records_only_the_variables_that_weigh_on_a_build() {
-        assert!(is_recorded("RUSTFLAGS"));
-        assert!(is_recorded("CARGO_PROFILE_DEV_OPT_LEVEL"));
-        assert!(is_recorded("CARGO_TARGET_AARCH64_APPLE_DARWIN_LINKER"));
+        for recorded in [
+            "RUSTFLAGS",
+            "CARGO_PROFILE_DEV_OPT_LEVEL",
+            "CARGO_TARGET_AARCH64_APPLE_DARWIN_LINKER",
+            "CARGO_BUILD_RUSTC",
+            "CARGO_BUILD_INCREMENTAL",
+            "CARGO_BUILD_RUSTC_WORKSPACE_WRAPPER",
+            "CARGO_BUILD_DEP_INFO_BASEDIR",
+            "CARGO_HOME",
+            "RUSTC_BOOTSTRAP",
+            "CARGO_LOG",
+            "CARGO_MAKEFLAGS",
+            "MAKEFLAGS",
+            "CI",
+        ] {
+            assert!(is_recorded(recorded), "{recorded}");
+        }
         assert!(!is_recorded("CARGO_PKG_NAME"));
         assert!(!is_recorded("HOME"));
+    }
+
+    #[test]
+    fn reads_the_paths_that_differ_from_the_commit() {
+        let status = " M crates/a/src/lib.rs\0R  new.rs\0old.rs\0?? results/\0A  added.rs\0";
+        assert_eq!(
+            changed_paths(status),
+            ["crates/a/src/lib.rs", "new.rs", "results/", "added.rs"]
+        );
+        assert!(changed_paths("").is_empty());
+    }
+
+    #[test]
+    fn fingerprints_a_content_with_its_algorithm() {
+        assert_eq!(fingerprint(b""), "fnv1a-64:cbf29ce484222325");
+        assert_eq!(fingerprint(b"a"), "fnv1a-64:af63dc4c8601ec8c");
+        assert_ne!(fingerprint(b"jobs = 1"), fingerprint(b"jobs = 2"));
     }
 
     #[test]
@@ -444,14 +746,15 @@ mod tests {
         assert!(provenance.toolchain.compiler.starts_with("rustc "));
         assert!(provenance.toolchain.cargo.starts_with("cargo "));
         assert!(provenance.toolchain.host.is_some());
-        let json = Value::Object(provenance.to_json());
+        let json = Value::object(provenance.to_json());
         for member in [
             "date",
             "commit",
-            "tree_dirty",
+            "tree_changes",
             "machine",
             "toolchain",
             "environment",
+            "cargo_configuration_files",
         ] {
             assert!(json.get(member).is_some(), "no `{member}`");
         }
@@ -460,29 +763,45 @@ mod tests {
 
     #[test]
     fn lists_the_configuration_of_the_root_and_of_what_is_above() -> Result<()> {
-        let directory = crate::test_support::TemporaryDirectory::create("configuration")?;
-        directory.write(".cargo/config.toml", "")?;
+        let directory = TemporaryDirectory::create("configuration")?;
+        directory.write(".cargo/config.toml", "a")?;
+        test_support::commit(&directory)?;
         directory.write("nested/root/.cargo/config.toml", "")?;
         directory.write("elsewhere/home/config", "")?;
         let root = directory.path().join("nested/root");
-        let above = [".cargo/config.toml", "../../.cargo/config.toml"].map(str::to_owned);
+        let repository = Repository::of(&root)?;
+        let file = |label: &str, in_commit: bool, content: &[u8]| ConfigurationFile {
+            label: label.to_owned(),
+            in_commit,
+            fingerprint: fingerprint(content),
+        };
+        let above = [
+            file(".cargo/config.toml", false, b""),
+            file("../../.cargo/config.toml", true, b"a"),
+        ];
 
         // A home of Cargo that is not above the root comes last.
-        let files = configuration_files(&root, Some(&directory.path().join("elsewhere/home")));
+        let home = directory.path().join("elsewhere/home");
+        let files = configuration_files(&root, Some(&home), &repository)?;
         assert_eq!(files.get(..above.len()), Some(&above[..]));
-        assert_eq!(
-            files.last().map(String::as_str),
-            Some("<cargo home>/config")
-        );
+        assert_eq!(files.last(), Some(&file("<cargo home>/config", false, b"")));
 
         // A home of Cargo above the root is listed once, at its place and under its name.
-        let files = configuration_files(&root, Some(&directory.path().join(".cargo")));
-        let expected = [".cargo/config.toml", "<cargo home>/config.toml"].map(str::to_owned);
+        let home = directory.path().join(".cargo");
+        let files = configuration_files(&root, Some(&home), &repository)?;
+        let expected = [
+            file(".cargo/config.toml", false, b""),
+            file("<cargo home>/config.toml", true, b"a"),
+        ];
         assert_eq!(files.get(..expected.len()), Some(&expected[..]));
-        assert!(!files.iter().any(|file| file == "../../.cargo/config.toml"));
+        assert!(
+            !files
+                .iter()
+                .any(|file| file.label == "../../.cargo/config.toml")
+        );
 
         // No home of Cargo: only what is above the root.
-        let files = configuration_files(&root, None);
+        let files = configuration_files(&root, None, &repository)?;
         assert_eq!(files.get(..above.len()), Some(&above[..]));
         Ok(())
     }

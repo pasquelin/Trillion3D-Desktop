@@ -9,8 +9,10 @@
 //! output. Progress and errors go to standard error. The exit status is 0 on success, 1
 //! on failure and 2 on a command line that is not understood.
 //!
-//! The tool has no dependency: it is a member of the workspace it measures, and whatever
-//! it pulled in would weigh on every build it times.
+//! The tool has no dependency. It is a member of the workspace, though not a default one:
+//! a plain `cargo build`, the build it times, leaves it out. But whatever it depended on
+//! would enter the lock file of the workspace, be downloaded with it, and be compiled by
+//! every build of the whole workspace, the continuous integration's included.
 
 mod build_time;
 mod cli;
@@ -29,7 +31,7 @@ use std::path::PathBuf;
 use std::process::ExitCode;
 
 use crate::cli::Invocation;
-use crate::error::{Error, Result};
+use crate::error::{EXIT_FAILURE, Error, Result};
 use crate::workspace::Workspace;
 
 fn main() -> ExitCode {
@@ -72,15 +74,16 @@ fn run() -> Result<ExitCode> {
             Ok(if report.violations.is_empty() {
                 ExitCode::SUCCESS
             } else {
-                ExitCode::FAILURE
+                ExitCode::from(EXIT_FAILURE)
             })
         }
         Invocation::BuildTime(options) => {
-            let result = build_time::run(&options, &current_directory()?, &mut io::stderr())?;
-            // A result written to a file is not printed too: one place holds it.
-            if options.output.is_none() {
-                print(&result.to_pretty_string())?;
-            }
+            build_time::run(
+                &options,
+                &current_directory()?,
+                &mut io::stdout(),
+                &mut io::stderr(),
+            )?;
             Ok(ExitCode::SUCCESS)
         }
     }

@@ -8,8 +8,8 @@
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
-use crate::error::{Error, Result};
-use crate::json::{self, Value};
+use crate::error::Result;
+use crate::json::{Shape, Value};
 use crate::process;
 
 /// Version of the description format asked from Cargo. An identifier of that format: the
@@ -27,7 +27,7 @@ const LAYER_KEY: &str = "couche";
 const METADATA_ORIGIN: &str = "the workspace description printed by `cargo metadata`";
 
 /// How a crate uses a dependency it declares.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub enum DependencyKind {
     /// Linked into the crate.
     Normal,
@@ -66,6 +66,17 @@ pub struct Target {
     pub source: PathBuf,
 }
 
+/// The layer a manifest declares, as the manifest writes it. A value that is not a layer
+/// number is kept, so that the check of the layers can name the crate that writes it,
+/// and a command that does not use layers is not stopped by it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum DeclaredLayer {
+    /// A layer number.
+    Number(u32),
+    /// Anything else, written as JSON.
+    Malformed(String),
+}
+
 /// A crate of the workspace.
 #[derive(Debug)]
 pub struct Member {
@@ -74,7 +85,7 @@ pub struct Member {
     /// Its manifest.
     pub manifest: PathBuf,
     /// The layer its manifest declares, when it declares one.
-    pub declared_layer: Option<u32>,
+    pub declared_layer: Option<DeclaredLayer>,
     /// What it builds.
     pub targets: Vec<Target>,
     /// The dependencies it declares on crates that live at a path.
@@ -89,7 +100,7 @@ impl Member {
 }
 
 /// A dependency between two members, by their indices in [`Workspace::members`].
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub struct Edge {
     /// The member that declares the dependency.
     pub from: usize,
@@ -106,11 +117,32 @@ pub struct Workspace {
     pub root: PathBuf,
     /// Directory where Cargo puts what it builds.
     pub target_directory: PathBuf,
-    /// The members, sorted by name.
-    pub members: Vec<Member>,
+    /// The members, sorted by name: lookups by name rely on it.
+    members: Vec<Member>,
+    /// Names of the members a plain `cargo build` builds, sorted.
+    default_members: Vec<String>,
 }
 
 impl Workspace {
+    /// A workspace of `members`, of which those named in `default_members` are built by a
+    /// plain `cargo build`.
+    pub fn new(
+        root: PathBuf,
+        target_directory: PathBuf,
+        mut members: Vec<Member>,
+        mut default_members: Vec<String>,
+    ) -> Self {
+        // Cargo refuses two members of the same name: no order between equals to keep.
+        members.sort_unstable_by(|left, right| left.name.cmp(&right.name));
+        default_members.sort_unstable();
+        Self {
+            root,
+            target_directory,
+            members,
+            default_members,
+        }
+    }
+
     /// Asks Cargo for the workspace that contains `directory`.
     ///
     /// Cargo resolves nothing for this: no dependency is downloaded and the lock file is
@@ -130,35 +162,64 @@ impl Workspace {
 
     /// Reads the description Cargo printed.
     pub fn from_metadata(text: &str) -> Result<Self> {
-        let document = json::parse(text).map_err(|source| Error::Json {
-            origin: METADATA_ORIGIN.to_owned(),
-            source,
-        })?;
-        let mut members = array(&document, "packages")?
+        let document = METADATA.parse(text)?;
+        let packages = METADATA.array(&document, "packages")?;
+        let mut names_by_id = BTreeMap::new();
+        for package in packages {
+            names_by_id.insert(
+                METADATA.string(package, "id")?,
+                METADATA.string(package, "name")?,
+            );
+        }
+        let default_members = METADATA
+            .strings(&document, "workspace_default_members")?
+            .into_iter()
+            .map(|id| {
+                names_by_id
+                    .get(id)
+                    .map(|name| (*name).to_owned())
+                    .ok_or_else(|| METADATA.error("package for each default member"))
+            })
+            .collect::<Result<Vec<String>>>()?;
+        let members = packages
             .iter()
             .map(member)
             .collect::<Result<Vec<Member>>>()?;
-        // Cargo refuses two members of the same name: no order between equals to keep.
-        members.sort_unstable_by(|left, right| left.name.cmp(&right.name));
-        Ok(Self {
-            root: PathBuf::from(string(&document, "workspace_root")?),
-            target_directory: PathBuf::from(string(&document, "target_directory")?),
+        Ok(Self::new(
+            PathBuf::from(METADATA.string(&document, "workspace_root")?),
+            PathBuf::from(METADATA.string(&document, "target_directory")?),
             members,
-        })
+            default_members,
+        ))
+    }
+
+    /// The members, sorted by name.
+    pub fn members(&self) -> &[Member] {
+        &self.members
     }
 
     /// The member named `name`, with its index.
     pub fn member(&self, name: &str) -> Option<(usize, &Member)> {
-        self.members
+        let index = self
+            .members
             .binary_search_by(|member| member.name.as_str().cmp(name))
-            .ok()
-            .map(|index| (index, &self.members[index]))
+            .ok()?;
+        self.members.get(index).map(|member| (index, member))
     }
 
-    /// The dependencies members declare on one another, of every kind.
+    /// Whether a plain `cargo build` builds the member named `name`.
+    pub fn is_default_member(&self, name: &str) -> bool {
+        self.default_members
+            .binary_search_by(|member| member.as_str().cmp(name))
+            .is_ok()
+    }
+
+    /// The dependencies members declare on one another, of every kind, each once.
     ///
     /// A dependency is matched by the directory it points to, not by its name: a crate of
-    /// the registry that bears the name of a member is not that member.
+    /// the registry that bears the name of a member is not that member. A dependency
+    /// declared twice with the same kind, such as once for every platform and once for
+    /// one, is one edge.
     pub fn edges(&self) -> Vec<Edge> {
         let by_directory: BTreeMap<&Path, usize> = self
             .members
@@ -183,52 +244,64 @@ impl Workspace {
                 }
             }
         }
+        edges.sort_unstable();
+        edges.dedup();
         edges
     }
 
-    /// Names of the members that declare a dependency on the member at `index`, sorted:
-    /// the members are, and each is named once.
-    pub fn dependents_of(&self, index: usize) -> Vec<&str> {
-        let Some(target) = self.members.get(index).map(Member::directory) else {
-            return Vec::new();
-        };
-        self.members
+    /// Indices of the members that depend on the member at `index`, directly or through
+    /// other members, sorted: every member a change to it can make Cargo rebuild.
+    pub fn dependents_of(&self, index: usize) -> Vec<usize> {
+        let mut dependents_by_member = vec![Vec::new(); self.members.len()];
+        for edge in self.edges() {
+            if let Some(dependents) = dependents_by_member.get_mut(edge.to) {
+                dependents.push(edge.from);
+            }
+        }
+        let mut reached = vec![false; self.members.len()];
+        let mut pending = vec![index];
+        while let Some(member) = pending.pop() {
+            for &dependent in dependents_by_member.get(member).into_iter().flatten() {
+                if let Some(seen) = reached.get_mut(dependent)
+                    && !*seen
+                {
+                    *seen = true;
+                    pending.push(dependent);
+                }
+            }
+        }
+        reached
             .iter()
             .enumerate()
-            .filter(|&(from, member)| {
-                from != index
-                    && member
-                        .path_dependencies
-                        .iter()
-                        .any(|dependency| dependency.directory == target)
-            })
-            .map(|(_, member)| member.name.as_str())
+            .filter(|&(member, &seen)| seen && member != index)
+            .map(|(member, _)| member)
             .collect()
     }
 }
+
+/// Reads the description Cargo prints of a workspace.
+const METADATA: Shape<'static> = Shape::of(METADATA_ORIGIN);
 
 fn member(package: &Value) -> Result<Member> {
     let declared_layer = package
         .get("metadata")
         .and_then(|metadata| metadata.get(PROJECT_METADATA_TABLE))
         .and_then(|table| table.get(LAYER_KEY))
-        .map(|layer| {
-            layer.as_u32().ok_or_else(|| {
-                shape(&format!(
-                    "whole number in `package.metadata.{PROJECT_METADATA_TABLE}.{LAYER_KEY}`"
-                ))
-            })
-        })
-        .transpose()?;
+        .map(|layer| match layer.as_u32() {
+            Some(number) => DeclaredLayer::Number(number),
+            None => DeclaredLayer::Malformed(layer.to_pretty_string().trim_end().to_owned()),
+        });
     Ok(Member {
-        name: string(package, "name")?.to_owned(),
-        manifest: PathBuf::from(string(package, "manifest_path")?),
+        name: METADATA.string(package, "name")?.to_owned(),
+        manifest: PathBuf::from(METADATA.string(package, "manifest_path")?),
         declared_layer,
-        targets: array(package, "targets")?
+        targets: METADATA
+            .array(package, "targets")?
             .iter()
             .map(target)
             .collect::<Result<_>>()?,
-        path_dependencies: array(package, "dependencies")?
+        path_dependencies: METADATA
+            .array(package, "dependencies")?
             .iter()
             .filter_map(|dependency| path_dependency(dependency).transpose())
             .collect::<Result<_>>()?,
@@ -236,17 +309,13 @@ fn member(package: &Value) -> Result<Member> {
 }
 
 fn target(target: &Value) -> Result<Target> {
-    let kinds = array(target, "kind")?
-        .iter()
-        .map(|kind| {
-            kind.as_str()
-                .map(str::to_owned)
-                .ok_or_else(|| shape("string in `kind`"))
-        })
-        .collect::<Result<_>>()?;
     Ok(Target {
-        kinds,
-        source: PathBuf::from(string(target, "src_path")?),
+        kinds: METADATA
+            .strings(target, "kind")?
+            .into_iter()
+            .map(str::to_owned)
+            .collect(),
+        source: PathBuf::from(METADATA.string(target, "src_path")?),
     })
 }
 
@@ -264,7 +333,7 @@ fn path_dependency(dependency: &Value) -> Result<Option<PathDependency>> {
         None => DependencyKind::Normal,
         Some(Some("build")) => DependencyKind::Build,
         Some(Some("dev")) => DependencyKind::Development,
-        Some(_) => return Err(shape("known dependency kind in `kind`")),
+        Some(_) => return Err(METADATA.error("known dependency kind in `kind`")),
     };
     Ok(Some(PathDependency {
         directory: PathBuf::from(directory),
@@ -272,48 +341,31 @@ fn path_dependency(dependency: &Value) -> Result<Option<PathDependency>> {
     }))
 }
 
-fn string<'a>(value: &'a Value, key: &str) -> Result<&'a str> {
-    value
-        .get(key)
-        .and_then(Value::as_str)
-        .ok_or_else(|| shape(&format!("string `{key}`")))
-}
-
-fn array<'a>(value: &'a Value, key: &str) -> Result<&'a [Value]> {
-    value
-        .get(key)
-        .and_then(Value::as_array)
-        .ok_or_else(|| shape(&format!("array `{key}`")))
-}
-
-fn shape(expected: &str) -> Error {
-    Error::UnexpectedShape {
-        origin: METADATA_ORIGIN.to_owned(),
-        expected: expected.to_owned(),
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::error::Error;
 
     const DESCRIPTION: &str = r#"{
         "packages": [
             {
                 "name": "top",
+                "id": "path+file:///w/crates/top#0.0.0",
                 "manifest_path": "/w/crates/top/Cargo.toml",
                 "dependencies": [
                     {"name": "base", "kind": null, "path": "/w/crates/base"},
                     {"name": "renamed", "kind": "dev", "path": "/w/crates/base"},
                     {"name": "helper", "kind": "build", "path": "/w/tool"},
                     {"name": "base", "kind": null},
-                    {"name": "elsewhere", "kind": null, "path": "/other/elsewhere"}
+                    {"name": "elsewhere", "kind": null, "path": "/other/elsewhere"},
+                    {"name": "base", "kind": null, "path": "/w/crates/base", "target": "cfg(unix)"}
                 ],
                 "targets": [{"kind": ["bin"], "src_path": "/w/crates/top/src/main.rs"}],
                 "metadata": {"t3dd": {"chantier": "P1", "couche": 5}}
             },
             {
                 "name": "base",
+                "id": "path+file:///w/crates/base#0.0.0",
                 "manifest_path": "/w/crates/base/Cargo.toml",
                 "dependencies": [],
                 "targets": [{"kind": ["lib"], "src_path": "/w/crates/base/src/lib.rs"}],
@@ -321,11 +373,16 @@ mod tests {
             },
             {
                 "name": "tool",
+                "id": "path+file:///w/tool#0.0.0",
                 "manifest_path": "/w/tool/Cargo.toml",
-                "dependencies": [],
+                "dependencies": [{"name": "top", "kind": null, "path": "/w/crates/top"}],
                 "targets": [],
                 "metadata": null
             }
+        ],
+        "workspace_default_members": [
+            "path+file:///w/crates/top#0.0.0",
+            "path+file:///w/crates/base#0.0.0"
         ],
         "workspace_root": "/w",
         "target_directory": "/w/target"
@@ -336,12 +393,20 @@ mod tests {
         let workspace = Workspace::from_metadata(DESCRIPTION)?;
         assert_eq!(workspace.root, Path::new("/w"));
         assert_eq!(workspace.target_directory, Path::new("/w/target"));
-        let names: Vec<&str> = workspace.members.iter().map(|m| m.name.as_str()).collect();
+        let members = workspace.members();
+        let names: Vec<&str> = members.iter().map(|m| m.name.as_str()).collect();
         assert_eq!(names, ["base", "tool", "top"]);
-        let layers: Vec<Option<u32>> = workspace.members.iter().map(|m| m.declared_layer).collect();
-        assert_eq!(layers, [Some(0), None, Some(5)]);
-        let targets: Vec<Vec<(&[String], &Path)>> = workspace
-            .members
+        let layers: Vec<Option<DeclaredLayer>> =
+            members.iter().map(|m| m.declared_layer.clone()).collect();
+        assert_eq!(
+            layers,
+            [
+                Some(DeclaredLayer::Number(0)),
+                None,
+                Some(DeclaredLayer::Number(5))
+            ]
+        );
+        let targets: Vec<Vec<(&[String], &Path)>> = members
             .iter()
             .map(|member| {
                 let targets = member.targets.iter();
@@ -365,44 +430,64 @@ mod tests {
             ]
         );
         // The registry crate named like a member and the crate outside the workspace are
-        // not edges; the renamed dependency is one.
+        // not edges; the renamed dependency is one; the dependency declared again for one
+        // platform is the same edge.
+        let edge = |from, to, kind| Edge { from, to, kind };
         assert_eq!(
             workspace.edges(),
             [
-                Edge {
-                    from: 2,
-                    to: 0,
-                    kind: DependencyKind::Normal
-                },
-                Edge {
-                    from: 2,
-                    to: 0,
-                    kind: DependencyKind::Development
-                },
-                Edge {
-                    from: 2,
-                    to: 1,
-                    kind: DependencyKind::Build
-                },
+                edge(1, 2, DependencyKind::Normal),
+                edge(2, 0, DependencyKind::Normal),
+                edge(2, 0, DependencyKind::Development),
+                edge(2, 1, DependencyKind::Build),
             ]
         );
-        assert_eq!(workspace.dependents_of(0), ["top"]);
-        assert!(workspace.dependents_of(2).is_empty());
+        // `tool` depends on `top`, which depends on `base`: both depend on `base`. `top`
+        // also depends on `tool`, for its build script: each depends on the other.
+        assert_eq!(workspace.dependents_of(0), [1, 2]);
+        assert_eq!(workspace.dependents_of(2), [1]);
+        assert_eq!(workspace.dependents_of(1), [2]);
         assert_eq!(workspace.member("tool").map(|(index, _)| index), Some(1));
         assert!(workspace.member("absent").is_none());
         Ok(())
     }
 
     #[test]
+    fn knows_which_members_a_plain_build_covers() -> Result<()> {
+        let workspace = Workspace::from_metadata(DESCRIPTION)?;
+        assert!(workspace.is_default_member("base"));
+        assert!(workspace.is_default_member("top"));
+        assert!(!workspace.is_default_member("tool"));
+        assert!(!workspace.is_default_member("absent"));
+        Ok(())
+    }
+
+    #[test]
+    fn keeps_a_layer_that_is_not_a_number_as_it_is_written() -> Result<()> {
+        let layer_as_text = DESCRIPTION.replace("\"couche\": 0", "\"couche\": \"0\"");
+        let workspace = Workspace::from_metadata(&layer_as_text)?;
+        let base = workspace
+            .member("base")
+            .map(|(_, member)| &member.declared_layer);
+        assert_eq!(
+            base,
+            Some(&Some(DeclaredLayer::Malformed("\"0\"".to_owned())))
+        );
+        Ok(())
+    }
+
+    #[test]
     fn refuses_a_description_with_another_shape() {
-        let no_root = r#"{"packages": [], "target_directory": "/w/target"}"#;
+        let no_root = r#"{"packages": [], "workspace_default_members": [],
+                          "target_directory": "/w/target"}"#;
         assert!(matches!(
             Workspace::from_metadata(no_root),
             Err(Error::UnexpectedShape { .. })
         ));
-        let layer_as_text = DESCRIPTION.replace("\"couche\": 0", "\"couche\": \"0\"");
+        let unknown_default = r#"{"packages": [], "workspace_default_members": ["x"],
+                                  "workspace_root": "/w", "target_directory": "/w/target"}"#;
         assert!(matches!(
-            Workspace::from_metadata(&layer_as_text),
+            Workspace::from_metadata(unknown_default),
             Err(Error::UnexpectedShape { .. })
         ));
         assert!(matches!(

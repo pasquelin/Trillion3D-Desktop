@@ -16,7 +16,7 @@ use std::path::Path;
 
 use crate::error::{Error, Result};
 use crate::json::Value;
-use crate::workspace::{DependencyKind, Edge, Workspace};
+use crate::workspace::{DeclaredLayer, DependencyKind, Edge, Workspace};
 
 /// Directory, under the workspace root, that holds the layered crates of the engine.
 /// A member that lives elsewhere (tooling, examples, benchmarks) has no layer: it may
@@ -83,6 +83,13 @@ pub enum Violation {
         /// The layer under which the map lists it, if it does.
         map: Option<u32>,
     },
+    /// The manifest of a crate declares a layer that is not a layer number.
+    MalformedLayer {
+        /// The crate.
+        name: String,
+        /// What its manifest writes, as JSON.
+        written: String,
+    },
     /// The map lists a crate the table does not know.
     MapNamesUnknownCrate {
         /// The name in the map.
@@ -125,6 +132,7 @@ impl Violation {
             Self::MissingFromWorkspace { .. } => "missing-from-workspace",
             Self::ManifestDisagrees { .. } => "manifest-disagrees",
             Self::MapDisagrees { .. } => "map-disagrees",
+            Self::MalformedLayer { .. } => "malformed-layer",
             Self::MapNamesUnknownCrate { .. } => "map-names-unknown-crate",
             Self::UpwardDependency { .. } => "upward-dependency",
             Self::EngineDependsOnTooling { .. } => "engine-depends-on-tooling",
@@ -171,6 +179,11 @@ impl fmt::Display for Violation {
                 }
                 write!(formatter, ": regenerate the map from the table")
             }
+            Self::MalformedLayer { name, written } => write!(
+                formatter,
+                "the manifest of `{name}` declares the layer {written}, which is not a layer \
+                 number"
+            ),
             Self::MapNamesUnknownCrate { name } => write!(
                 formatter,
                 "`{LAYER_MAP}` lists `{name}`, which `{LAYER_TABLE}` does not: regenerate the \
@@ -268,7 +281,7 @@ fn parse_table(text: &str, path: &Path) -> Result<Layers> {
             continue;
         }
         let error = declaration(path, index);
-        let column = |number: usize| line.split('\t').nth(number);
+        let column = |number: usize| line.split('\t').nth(number).map(str::trim);
         let (Some(name), Some(layer)) = (column(TABLE_NAME_COLUMN), column(TABLE_LAYER_COLUMN))
         else {
             return Err(error(
@@ -345,21 +358,35 @@ enum Placement {
 /// Compares the workspace with the declarations. Reads nothing: everything is given.
 fn inspect(workspace: &Workspace, table: &Layers, map: &Layers) -> Report {
     let engine_directory = workspace.root.join(ENGINE_DIRECTORY);
+    let members = workspace.members();
     let mut violations = Vec::new();
 
     // Where each member stands, by its index; and the names of the crates of the engine,
     // sorted because the members are, to find the lines of the table no crate answers.
-    let mut placements = Vec::with_capacity(workspace.members.len());
-    let mut engine_names = Vec::with_capacity(workspace.members.len());
-    for member in &workspace.members {
+    let mut placements = Vec::with_capacity(members.len());
+    let mut engine_names = Vec::with_capacity(members.len());
+    for member in members {
+        let declared = match &member.declared_layer {
+            None => None,
+            Some(DeclaredLayer::Number(layer)) => Some(*layer),
+            Some(DeclaredLayer::Malformed(written)) => {
+                violations.push(Violation::MalformedLayer {
+                    name: member.name.clone(),
+                    written: written.clone(),
+                });
+                None
+            }
+        };
         let placement = if !member.directory().starts_with(&engine_directory) {
             Placement::Outside
         } else if let Some(&expected) = table.get(&member.name) {
-            if member.declared_layer != Some(expected) {
+            // A malformed declaration is already reported, under its own name.
+            let malformed = matches!(member.declared_layer, Some(DeclaredLayer::Malformed(_)));
+            if declared != Some(expected) && !malformed {
                 violations.push(Violation::ManifestDisagrees {
                     name: member.name.clone(),
                     table: expected,
-                    manifest: member.declared_layer,
+                    manifest: declared,
                 });
             }
             let listed = map.get(&member.name).copied();
@@ -394,7 +421,7 @@ fn inspect(workspace: &Workspace, table: &Layers, map: &Layers) -> Report {
 
     // The indices of the edges are those of the members: `Workspace::edges` numbers them.
     let edges = workspace.edges();
-    let name_of = |index: usize| workspace.members[index].name.clone();
+    let name_of = |index: usize| members[index].name.clone();
     for edge in &edges {
         match (placements[edge.from], placements[edge.to]) {
             (Placement::Layer(from_layer), Placement::Layer(to_layer)) if to_layer > from_layer => {
@@ -406,27 +433,28 @@ fn inspect(workspace: &Workspace, table: &Layers, map: &Layers) -> Report {
                     kind: edge.kind,
                 });
             }
-            (Placement::Layer(_), Placement::Outside) => {
+            // A crate of the engine, listed or not, never depends on what lives outside.
+            (Placement::Layer(_) | Placement::Unlisted, Placement::Outside) => {
                 violations.push(Violation::EngineDependsOnTooling {
                     from: name_of(edge.from),
                     to: name_of(edge.to),
                     kind: edge.kind,
                 });
             }
-            // A crate without a line in the table is already reported: its edges cannot
-            // be judged.
+            // An edge from or to a crate without a line in the table cannot be judged by
+            // layer: the crate is already reported.
             _ => {}
         }
     }
 
-    for cycle in find_cycles(workspace.members.len(), &edges) {
+    for cycle in find_cycles(members.len(), &edges) {
         violations.push(Violation::Cycle {
             path: cycle.into_iter().map(name_of).collect(),
         });
     }
 
     Report {
-        members: workspace.members.len(),
+        members: members.len(),
         engine_crates: engine_names.len(),
         dependencies: edges.len(),
         violations,
@@ -507,7 +535,7 @@ mod tests {
     use std::path::PathBuf;
 
     use super::*;
-    use crate::test_support::TemporaryDirectory;
+    use crate::test_support::{TemporaryDirectory, package_manifest};
     use crate::workspace::{Member, PathDependency};
 
     const ROOT: &str = "/w";
@@ -520,7 +548,7 @@ mod tests {
                 .join(directory)
                 .join(name)
                 .join("Cargo.toml"),
-            declared_layer: layer,
+            declared_layer: layer.map(DeclaredLayer::Number),
             targets: Vec::new(),
             path_dependencies: uses
                 .iter()
@@ -532,12 +560,21 @@ mod tests {
         }
     }
 
-    fn workspace(mut members: Vec<Member>) -> Workspace {
-        members.sort_by(|left, right| left.name.cmp(&right.name));
-        Workspace {
-            root: PathBuf::from(ROOT),
-            target_directory: Path::new(ROOT).join("target"),
+    fn workspace(members: Vec<Member>) -> Workspace {
+        let names = members.iter().map(|member| member.name.clone()).collect();
+        Workspace::new(
+            PathBuf::from(ROOT),
+            Path::new(ROOT).join("target"),
             members,
+            names,
+        )
+    }
+
+    fn edge(from: usize, to: usize) -> Edge {
+        Edge {
+            from,
+            to,
+            kind: DependencyKind::Normal,
         }
     }
 
@@ -641,6 +678,43 @@ mod tests {
     }
 
     #[test]
+    fn reports_both_faults_of_an_unlisted_crate_that_depends_on_tooling() {
+        let workspace = workspace(vec![
+            member("crates", "new", Some(0), &[("", "tool")]),
+            member("", "tool", None, &[]),
+        ]);
+        assert_eq!(
+            violations(&workspace, &[]),
+            [
+                Violation::MissingFromTable {
+                    name: "new".to_owned()
+                },
+                Violation::EngineDependsOnTooling {
+                    from: "new".to_owned(),
+                    to: "tool".to_owned(),
+                    kind: DependencyKind::Normal,
+                },
+            ]
+        );
+    }
+
+    #[test]
+    fn names_the_crate_whose_layer_is_not_a_number() {
+        let mut odd = member("crates", "odd", None, &[]);
+        odd.declared_layer = Some(DeclaredLayer::Malformed("\"2\"".to_owned()));
+        let found = violations(&workspace(vec![odd]), &[("odd", 2)]);
+        assert_eq!(
+            found,
+            [Violation::MalformedLayer {
+                name: "odd".to_owned(),
+                written: "\"2\"".to_owned()
+            }]
+        );
+        let message = found.first().map(ToString::to_string).unwrap_or_default();
+        assert!(message.contains("`odd`"), "{message}");
+    }
+
+    #[test]
     fn refuses_declarations_that_disagree() {
         let workspace = workspace(vec![
             member("crates", "raised", Some(4), &[]),
@@ -692,6 +766,12 @@ mod tests {
             parse_table(text, path)?,
             layers(&[("t3dd_a", 0), ("t3dd_b", 3)])
         );
+        // Lines ended the Windows way, and a layer followed by an empty column.
+        let text = "t3dd_a\tP1\t0\r\nt3dd_b\tP2\t3\t\r\n";
+        assert_eq!(
+            parse_table(text, path)?,
+            layers(&[("t3dd_a", 0), ("t3dd_b", 3)])
+        );
         for malformed in [
             "t3dd_a\tP1\n",
             "t3dd_a\tP1\tzero\n",
@@ -706,6 +786,28 @@ mod tests {
     }
 
     #[test]
+    fn says_where_a_declaration_cannot_be_read() {
+        let error = |result: Result<Layers>| match result {
+            Err(Error::Declaration { path, line, .. }) => Some((path, line)),
+            _ => None,
+        };
+        assert_eq!(
+            error(parse_table(
+                "# header\nt3dd_a\tP1\t0\n\nt3dd_b\tP1\tx\n",
+                Path::new("crates.tsv")
+            )),
+            Some((PathBuf::from("crates.tsv"), 4))
+        );
+        assert_eq!(
+            error(parse_map(
+                "# Map\n### Couche 0 — Socle\n| `t3dd_a | P1 |\n",
+                Path::new("crates.md")
+            )),
+            Some((PathBuf::from("crates.md"), 3))
+        );
+    }
+
+    #[test]
     fn reads_the_map_of_the_crates() -> Result<()> {
         let path = Path::new("crates.md");
         let text = "## Les couches\n\n| 0 | Socle | … |\n\n### Couche 0 — Socle\n\n\
@@ -714,6 +816,10 @@ mod tests {
                     ## Par chantier\n\n| P1 | `t3dd_a` |\n| `not_a_layer_row` | x |\n";
         assert_eq!(
             parse_map(text, path)?,
+            layers(&[("t3dd_a", 0), ("t3dd_b", 3)])
+        );
+        assert_eq!(
+            parse_map(&text.replace('\n', "\r\n"), path)?,
             layers(&[("t3dd_a", 0), ("t3dd_b", 3)])
         );
         for malformed in [
@@ -727,6 +833,26 @@ mod tests {
             );
         }
         Ok(())
+    }
+
+    #[test]
+    fn finds_every_cycle_through_a_shared_node() {
+        // 0 -> 1 -> 0 and 0 -> 2 -> 0.
+        let edges = [edge(0, 1), edge(1, 0), edge(0, 2), edge(2, 0)];
+        assert_eq!(find_cycles(3, &edges), [vec![0, 1], vec![0, 2]]);
+    }
+
+    #[test]
+    fn finds_a_cycle_entered_from_outside_it() {
+        // 0 leads into the circle 1 -> 2 -> 1, and is not part of it.
+        let edges = [edge(0, 1), edge(1, 2), edge(2, 1)];
+        assert_eq!(find_cycles(3, &edges), [vec![1, 2]]);
+    }
+
+    #[test]
+    fn finds_no_cycle_among_nodes_without_edges() {
+        assert!(find_cycles(4, &[]).is_empty());
+        assert!(find_cycles(0, &[]).is_empty());
     }
 
     #[test]
@@ -763,14 +889,13 @@ mod tests {
     #[test]
     fn reports_the_violations_of_a_workspace_on_disk() -> Result<()> {
         let directory = TemporaryDirectory::create("crate-graph")?;
-        let crate_manifest = |name: &str, layer: Option<u32>, dependencies: &str| {
-            let metadata = layer
-                .map(|layer| format!("[package.metadata.t3dd]\ncouche = {layer}\n"))
-                .unwrap_or_default();
-            format!(
-                "[package]\nname = \"{name}\"\nversion = \"0.0.0\"\nedition = \"2024\"\n\
-                 {metadata}{dependencies}"
-            )
+        let crate_manifest = |name: &str, layer: &str, dependencies: &str| {
+            let metadata = if layer.is_empty() {
+                String::new()
+            } else {
+                format!("[package.metadata.t3dd]\ncouche = {layer}\n")
+            };
+            package_manifest(name, &format!("{metadata}{dependencies}"))
         };
         directory.write(
             "Cargo.toml",
@@ -780,20 +905,21 @@ mod tests {
             "crates/low/Cargo.toml",
             &crate_manifest(
                 "low",
-                Some(0),
-                "[dependencies]\nhigh = { path = \"../high\" }\n",
+                "0",
+                "[dependencies]\nhigh = { path = \"../high\" }\n\
+                 [target.'cfg(unix)'.dependencies]\nhigh = { path = \"../high\" }\n",
             ),
         )?;
         directory.write(
             "crates/high/Cargo.toml",
             &crate_manifest(
                 "high",
-                Some(1),
+                "1",
                 "[dev-dependencies]\nrenamed = { path = \"../low\", package = \"low\" }\n\
                  [build-dependencies]\ntool = { path = \"../../tool\" }\n",
             ),
         )?;
-        directory.write("tool/Cargo.toml", &crate_manifest("tool", None, ""))?;
+        directory.write("tool/Cargo.toml", &crate_manifest("tool", "", ""))?;
         for source in [
             "crates/low/src/lib.rs",
             "crates/high/src/lib.rs",
@@ -828,9 +954,23 @@ mod tests {
                 },
             ]
         );
+        // The dependency declared for every platform and again for one is counted once.
+        assert_eq!(report.dependencies, 3);
         assert_eq!(
             report.to_json().get("layered_and_acyclic"),
             Some(&Value::Bool(false))
+        );
+
+        // A layer written as text is named with its crate.
+        directory.write("crates/low/Cargo.toml", &crate_manifest("low", "\"0\"", ""))?;
+        let report = verify(&Workspace::load(directory.path())?)?;
+        assert!(
+            report.violations.contains(&Violation::MalformedLayer {
+                name: "low".to_owned(),
+                written: "\"0\"".to_owned()
+            }),
+            "{:?}",
+            report.violations
         );
         Ok(())
     }

@@ -1,5 +1,7 @@
-//! The command line of the tool: what it accepts, and its help.
+//! The command line of the tool: what it accepts, its help, and the command line that
+//! asks for a measure again. Every name a user types is written once, here.
 
+use std::ffi::OsStr;
 use std::num::NonZeroUsize;
 use std::path::PathBuf;
 use std::slice;
@@ -9,28 +11,56 @@ use crate::build_time::{
     Options,
 };
 use crate::error::{Error, Result};
+use crate::process;
+
+/// What follows `cargo` to call the tool: the alias the Cargo configuration of the
+/// workspace declares.
+pub const TOOL_ALIAS: &str = "xtask";
 
 /// Name of the command that verifies the crate graph.
-const CRATE_GRAPH_COMMAND: &str = "crate-graph";
+pub const CRATE_GRAPH_COMMAND: &str = "crate-graph";
 
 /// Name of the command that measures the build time. The name of a measure follows it.
-const BUILD_TIME_COMMAND: &str = "build-time";
+pub const BUILD_TIME_COMMAND: &str = "build-time";
 
 /// Name of the command that prints the help.
-const HELP_COMMAND: &str = "help";
+pub const HELP_COMMAND: &str = "help";
 
-/// The options that ask for the help, wherever they are written.
+/// The options that ask for the help, as the first argument or in the place of an option.
 const HELP_OPTIONS: [&str; 2] = ["--help", "-h"];
 
 /// What separates the options of the tool from the arguments passed on to Cargo.
 const CARGO_ARGUMENTS_SEPARATOR: &str = "--";
 
-/// The default number of trials, checked when the tool is compiled: a default of zero
-/// does not build.
-const DEFAULT_TRIAL_COUNT: NonZeroUsize = match NonZeroUsize::new(DEFAULT_TRIALS) {
-    Some(trials) => trials,
-    None => panic!("the default number of trials must be at least 1"),
-};
+/// What separates the name of an option from its value when both are one argument.
+const INLINE_VALUE_SEPARATOR: char = '=';
+
+/// What starts an option, and what a value given as the next argument may not start with.
+const OPTION_PREFIX: char = '-';
+
+/// Option that sets the number of trials.
+pub const TRIALS_OPTION: &str = "--trials";
+
+/// Option that sets the Cargo profile of the measured build.
+pub const PROFILE_OPTION: &str = "--profile";
+
+/// Option that names the crate the incremental measure modifies.
+pub const MODIFIED_CRATE_OPTION: &str = "--modified-crate";
+
+/// Option that accepts a modified crate other crates depend on.
+pub const ALLOW_DEPENDENTS_OPTION: &str = "--allow-dependents";
+
+/// Option that sets where a measure works.
+pub const BUILD_DIR_OPTION: &str = "--build-dir";
+
+/// Option that keeps the directory of a measure when it ends.
+pub const KEEP_BUILD_DIR_OPTION: &str = "--keep-build-dir";
+
+/// Option that writes the result to a file.
+pub const OUTPUT_OPTION: &str = "--output";
+
+/// Width of the column of option names in the help.
+const HELP_OPTION_COLUMN: usize = 25;
 
 /// What the tool is asked to do.
 #[derive(Debug)]
@@ -45,37 +75,71 @@ pub enum Invocation {
 
 /// The help of the tool.
 pub fn usage() -> String {
+    let option = |name: String, text: &str| format!("  {name:<HELP_OPTION_COLUMN$}{text}\n");
+    let continued = |text: &str| format!("  {:<HELP_OPTION_COLUMN$}{text}\n", "");
+    let options = [
+        option(
+            format!("{TRIALS_OPTION} <N>"),
+            &format!("number of timed builds [default: {DEFAULT_TRIALS}]"),
+        ),
+        option(
+            format!("{PROFILE_OPTION} <NAME>"),
+            &format!("Cargo profile of the measured build [default: {DEFAULT_PROFILE}]"),
+        ),
+        option(
+            format!("{MODIFIED_CRATE_OPTION} <NAME>"),
+            "crate changed before each incremental trial",
+        ),
+        continued(&format!("[default: {DEFAULT_MODIFIED_CRATE}]")),
+        option(
+            ALLOW_DEPENDENTS_OPTION.to_owned(),
+            "accept a modified crate that other crates depend on",
+        ),
+        option(
+            format!("{BUILD_DIR_OPTION} <DIR>"),
+            "where the measure copies and builds the workspace",
+        ),
+        continued(&format!(
+            "[default: <target directory>/{DEFAULT_BUILD_SUBDIRECTORY}]"
+        )),
+        option(
+            KEEP_BUILD_DIR_OPTION.to_owned(),
+            "keep the directory of the measure when it ends",
+        ),
+        option(
+            format!("{OUTPUT_OPTION} <FILE>"),
+            "write the result to a file instead of standard output",
+        ),
+    ]
+    .concat();
     format!(
         "Workspace tooling. Every command runs without interaction and answers in JSON on\n\
          standard output; progress and errors go to standard error.\n\
          \n\
          Usage:\n\
-         \x20 cargo xtask {BUILD_TIME_COMMAND} <{measures}> [options] [-- <cargo build arguments>]\n\
-         \x20 cargo xtask {CRATE_GRAPH_COMMAND}\n\
-         \x20 cargo xtask {HELP_COMMAND}\n\
+         \x20 cargo {TOOL_ALIAS} {BUILD_TIME_COMMAND} <{measures}> [options] [{CARGO_ARGUMENTS_SEPARATOR} <cargo build arguments>]\n\
+         \x20 cargo {TOOL_ALIAS} {CRATE_GRAPH_COMMAND}\n\
+         \x20 cargo {TOOL_ALIAS} {HELP_COMMAND}\n\
          \n\
          {BUILD_TIME_COMMAND}: times `cargo build` on a copy of the workspace, never on the\n\
          working tree, and reports the median of the trials.\n\
-         \x20 cold           each trial starts from an empty build directory\n\
-         \x20 incremental    each trial follows a one-line change in a leaf crate\n\
-         \x20 no-change      each trial follows a build, with nothing changed\n\
+         \x20 {cold:<15}each trial starts from an empty build directory\n\
+         \x20 {incremental:<15}each trial follows a one-line change in a leaf crate\n\
+         \x20 {no_change:<15}each trial follows a build, with nothing changed\n\
          \n\
          Options of {BUILD_TIME_COMMAND}:\n\
-         \x20 --trials <N>             number of timed builds [default: {DEFAULT_TRIALS}]\n\
-         \x20 --profile <NAME>         Cargo profile of the measured build [default: {DEFAULT_PROFILE}]\n\
-         \x20 --modified-crate <NAME>  crate changed before each incremental trial\n\
-         \x20                          [default: {DEFAULT_MODIFIED_CRATE}]\n\
-         \x20 --allow-dependents       accept a modified crate that other crates depend on\n\
-         \x20 --build-dir <DIR>        where the measure copies and builds the workspace\n\
-         \x20                          [default: <target directory>/{DEFAULT_BUILD_SUBDIRECTORY}]\n\
-         \x20 --keep-build-dir         keep the directory of the measure when it ends\n\
-         \x20 --output <FILE>          write the result to a file instead of standard output\n\
+         {options}\
+         \n\
+         A value that starts with `{OPTION_PREFIX}` is written `<option>{INLINE_VALUE_SEPARATOR}<value>`.\n\
          \n\
          {CRATE_GRAPH_COMMAND}: fails if a crate depends on a higher layer, if crates depend on one\n\
          another in a circle, or if the declarations of the layers disagree.\n\
          \n\
          Exit status: 0 on success, 1 on failure, 2 on a command line that is not understood.\n",
         measures = measure_names("|"),
+        cold = Measure::Cold.name(),
+        incremental = Measure::Incremental.name(),
+        no_change = Measure::NoChange.name(),
     )
 }
 
@@ -84,42 +148,55 @@ fn measure_names(separator: &str) -> String {
     Measure::ALL.map(Measure::name).join(separator)
 }
 
+/// Whether an argument asks for the help.
+fn is_help(argument: &str) -> bool {
+    HELP_OPTIONS.contains(&argument)
+}
+
+/// The advice that ends a refused command line.
+fn see_help() -> String {
+    format!("Run `cargo {TOOL_ALIAS} {HELP_COMMAND}`")
+}
+
 /// Reads the arguments of the tool, without the name of the program.
+///
+/// The help is asked for by the first argument, or by a help option where an option of a
+/// known command may stand; anywhere else, it is an argument like another.
 pub fn parse(arguments: &[String]) -> Result<Invocation> {
-    // Asking for help wins over the rest of the line, up to what is passed on to Cargo.
-    let asks_for_help = arguments
-        .iter()
-        .take_while(|argument| *argument != CARGO_ARGUMENTS_SEPARATOR)
-        .any(|argument| HELP_OPTIONS.contains(&argument.as_str()));
-    if asks_for_help {
-        return Ok(Invocation::Help);
-    }
     let mut arguments = arguments.iter();
     match arguments.next().map(String::as_str) {
-        None => Err(Error::Usage(format!(
-            "no command given. Run `cargo xtask {HELP_COMMAND}`"
-        ))),
-        Some(HELP_COMMAND) => Ok(Invocation::Help),
-        Some(CRATE_GRAPH_COMMAND) => match arguments.next() {
+        None => Err(Error::Usage(format!("no command given. {}", see_help()))),
+        Some(first) if first == HELP_COMMAND || is_help(first) => match arguments.next() {
+            None => Ok(Invocation::Help),
+            Some(extra) => Err(Error::Usage(format!(
+                "`{first}` takes no argument, and `{extra}` was given"
+            ))),
+        },
+        Some(CRATE_GRAPH_COMMAND) => match arguments.next().map(String::as_str) {
             None => Ok(Invocation::CrateGraph),
+            Some(help) if is_help(help) => Ok(Invocation::Help),
             Some(extra) => Err(Error::Usage(format!(
                 "`{CRATE_GRAPH_COMMAND}` takes no argument, and `{extra}` was given"
             ))),
         },
-        Some(BUILD_TIME_COMMAND) => build_time(arguments).map(Invocation::BuildTime),
+        Some(BUILD_TIME_COMMAND) => build_time(arguments),
         Some(other) => Err(Error::Usage(format!(
-            "unknown command `{other}`. Run `cargo xtask {HELP_COMMAND}`"
+            "unknown command `{other}`. {}",
+            see_help()
         ))),
     }
 }
 
-fn build_time(mut arguments: slice::Iter<'_, String>) -> Result<Options> {
+fn build_time(mut arguments: slice::Iter<'_, String>) -> Result<Invocation> {
     let name = arguments.next().ok_or_else(|| {
         Error::Usage(format!(
             "`{BUILD_TIME_COMMAND}` needs the name of a measure: {}",
             measure_names(", ")
         ))
     })?;
+    if is_help(name) {
+        return Ok(Invocation::Help);
+    }
     let measure = Measure::ALL
         .into_iter()
         .find(|measure| measure.name() == name)
@@ -143,29 +220,34 @@ fn build_time(mut arguments: slice::Iter<'_, String>) -> Result<Options> {
             cargo_arguments = arguments.by_ref().cloned().collect();
             break;
         }
+        if is_help(argument) {
+            return Ok(Invocation::Help);
+        }
+        if !argument.starts_with(OPTION_PREFIX) {
+            return Err(Error::Usage(format!(
+                "unexpected argument `{argument}` for `{BUILD_TIME_COMMAND} {name}`. Arguments \
+                 for the measured build go after `{CARGO_ARGUMENTS_SEPARATOR}`"
+            )));
+        }
         // An option is written `--name value` or `--name=value`.
-        let (name, inline) = match argument.split_once('=') {
-            Some((name, value)) => (name, Some(value)),
+        let (option, inline) = match argument.split_once(INLINE_VALUE_SEPARATOR) {
+            Some((option, value)) => (option, Some(value)),
             None => (argument.as_str(), None),
         };
-        let mut value = || match inline {
-            Some(value) => Ok(value.to_owned()),
-            None => arguments
-                .next()
-                .cloned()
-                .ok_or_else(|| Error::Usage(format!("`{name}` needs a value"))),
-        };
-        match name {
-            "--trials" => set(&mut trials, name, parse_trials(&value()?)?)?,
-            "--profile" => set(&mut profile, name, value()?)?,
-            "--modified-crate" => set(&mut modified_crate, name, value()?)?,
-            "--build-dir" => set(&mut build_directory, name, PathBuf::from(value()?))?,
-            "--output" => set(&mut output, name, PathBuf::from(value()?))?,
-            "--allow-dependents" => set(&mut allow_dependents, name, flag(name, inline)?)?,
-            "--keep-build-dir" => set(&mut keep_build_directory, name, flag(name, inline)?)?,
+        let mut value = || value_of(option, inline, &mut arguments);
+        match option {
+            TRIALS_OPTION => set(&mut trials, option, parse_trials(&value()?)?)?,
+            PROFILE_OPTION => set(&mut profile, option, value()?)?,
+            MODIFIED_CRATE_OPTION => set(&mut modified_crate, option, value()?)?,
+            BUILD_DIR_OPTION => set(&mut build_directory, option, PathBuf::from(value()?))?,
+            OUTPUT_OPTION => set(&mut output, option, PathBuf::from(value()?))?,
+            ALLOW_DEPENDENTS_OPTION => set(&mut allow_dependents, option, flag(option, inline)?)?,
+            KEEP_BUILD_DIR_OPTION => {
+                set(&mut keep_build_directory, option, flag(option, inline)?)?;
+            }
             _ => {
                 return Err(Error::Usage(format!(
-                    "unknown option `{name}` for `{BUILD_TIME_COMMAND}`. Arguments for the \
+                    "unknown option `{option}` for `{BUILD_TIME_COMMAND}`. Arguments for the \
                      measured build go after `{CARGO_ARGUMENTS_SEPARATOR}`"
                 )));
             }
@@ -173,21 +255,21 @@ fn build_time(mut arguments: slice::Iter<'_, String>) -> Result<Options> {
     }
 
     if measure != Measure::Incremental {
-        for (given, name) in [
-            (modified_crate.is_some(), "--modified-crate"),
-            (allow_dependents.is_some(), "--allow-dependents"),
+        for (given, option) in [
+            (modified_crate.is_some(), MODIFIED_CRATE_OPTION),
+            (allow_dependents.is_some(), ALLOW_DEPENDENTS_OPTION),
         ] {
             if given {
                 return Err(Error::Usage(format!(
-                    "`{name}` only applies to `{BUILD_TIME_COMMAND} {}`",
+                    "`{option}` only applies to `{BUILD_TIME_COMMAND} {}`",
                     Measure::Incremental.name()
                 )));
             }
         }
     }
-    Ok(Options {
+    Ok(Invocation::BuildTime(Options {
         measure,
-        trials: trials.unwrap_or(DEFAULT_TRIAL_COUNT),
+        trials: trials.unwrap_or(DEFAULT_TRIALS),
         profile: profile.unwrap_or_else(|| DEFAULT_PROFILE.to_owned()),
         modified_crate: modified_crate.unwrap_or_else(|| DEFAULT_MODIFIED_CRATE.to_owned()),
         allow_dependents: allow_dependents.unwrap_or(false),
@@ -195,31 +277,104 @@ fn build_time(mut arguments: slice::Iter<'_, String>) -> Result<Options> {
         keep_build_directory: keep_build_directory.unwrap_or(false),
         output,
         cargo_arguments,
-    })
+    }))
+}
+
+/// The value of `option`: the one written after it with `=`, or the next argument.
+///
+/// A value is never empty. The next argument is not taken as the value when it starts like
+/// an option: `--output --release` is a forgotten value, not a file named `--release`.
+fn value_of(
+    option: &str,
+    inline: Option<&str>,
+    arguments: &mut slice::Iter<'_, String>,
+) -> Result<String> {
+    let value = match inline {
+        Some(value) => value,
+        None => match arguments.next() {
+            None => return Err(Error::Usage(format!("`{option}` needs a value"))),
+            Some(next) if next.starts_with(OPTION_PREFIX) => {
+                return Err(Error::Usage(format!(
+                    "`{option}` needs a value, and `{next}` is not taken as one: write \
+                     `{option}{INLINE_VALUE_SEPARATOR}{next}` for a value that starts with \
+                     `{OPTION_PREFIX}`"
+                )));
+            }
+            Some(next) => next.as_str(),
+        },
+    };
+    if value.is_empty() {
+        return Err(Error::Usage(format!(
+            "`{option}` needs a value that is not empty"
+        )));
+    }
+    Ok(value.to_owned())
 }
 
 /// Records the value of an option, which may be given once.
-fn set<T>(slot: &mut Option<T>, name: &str, value: T) -> Result<()> {
+fn set<T>(slot: &mut Option<T>, option: &str, value: T) -> Result<()> {
     if slot.replace(value).is_some() {
-        return Err(Error::Usage(format!("`{name}` is given twice")));
+        return Err(Error::Usage(format!("`{option}` is given twice")));
     }
     Ok(())
 }
 
 /// The value of an option that takes none: it is on as soon as it is written.
-fn flag(name: &str, inline: Option<&str>) -> Result<bool> {
+fn flag(option: &str, inline: Option<&str>) -> Result<bool> {
     match inline {
         None => Ok(true),
-        Some(_) => Err(Error::Usage(format!("`{name}` takes no value"))),
+        Some(_) => Err(Error::Usage(format!("`{option}` takes no value"))),
     }
 }
 
 fn parse_trials(text: &str) -> Result<NonZeroUsize> {
     text.parse().map_err(|_| {
         Error::Usage(format!(
-            "--trials must be a whole number, at least 1: `{text}` is not"
+            "{TRIALS_OPTION} must be a whole number, at least 1: `{text}` is not"
         ))
     })
+}
+
+/// The command that asks for the measure `options` describe, from the workspace root,
+/// every option spelled out: a replay does not depend on the defaults of the day.
+///
+/// The output file is left out: it does not change what is measured, and a replay that
+/// wrote to it would overwrite the result it replays.
+pub fn replay_command(options: &Options) -> String {
+    let trials = options.trials.to_string();
+    let mut words = vec![
+        TOOL_ALIAS,
+        BUILD_TIME_COMMAND,
+        options.measure.name(),
+        TRIALS_OPTION,
+        trials.as_str(),
+        PROFILE_OPTION,
+        options.profile.as_str(),
+    ];
+    if options.measure == Measure::Incremental {
+        words.extend([MODIFIED_CRATE_OPTION, options.modified_crate.as_str()]);
+        if options.allow_dependents {
+            words.push(ALLOW_DEPENDENTS_OPTION);
+        }
+    }
+    let build_directory = options
+        .build_directory
+        .as_ref()
+        .map(|path| path.to_string_lossy());
+    if let Some(directory) = &build_directory {
+        words.extend([BUILD_DIR_OPTION, directory.as_ref()]);
+    }
+    if options.keep_build_directory {
+        words.push(KEEP_BUILD_DIR_OPTION);
+    }
+    if !options.cargo_arguments.is_empty() {
+        words.push(CARGO_ARGUMENTS_SEPARATOR);
+        words.extend(options.cargo_arguments.iter().map(String::as_str));
+    }
+    process::command_line(
+        process::CARGO_PROGRAM.as_ref(),
+        words.into_iter().map(OsStr::new),
+    )
 }
 
 #[cfg(test)]
@@ -230,8 +385,8 @@ mod tests {
         line.split_whitespace().map(str::to_owned).collect()
     }
 
-    fn options(line: &str) -> Result<Options> {
-        match parse(&words(line))? {
+    fn options_of(arguments: &[String]) -> Result<Options> {
+        match parse(arguments)? {
             Invocation::BuildTime(options) => Ok(options),
             other => Err(Error::Usage(format!(
                 "expected a build-time invocation, got {other:?}"
@@ -239,15 +394,43 @@ mod tests {
         }
     }
 
-    fn is_usage_error(line: &str) -> bool {
-        matches!(parse(&words(line)), Err(Error::Usage(_)))
+    fn options(line: &str) -> Result<Options> {
+        options_of(&words(line))
+    }
+
+    fn is_usage_error(arguments: &[String]) -> bool {
+        matches!(parse(arguments), Err(Error::Usage(_)))
+    }
+
+    /// Splits a line the way a POSIX shell does, for the words `process::command_line`
+    /// writes: plain words, and single-quoted text with `'\''` for a quote.
+    fn shell_words(line: &str) -> Vec<String> {
+        let mut words = Vec::new();
+        let mut word = None::<String>;
+        let mut quoted = false;
+        let mut characters = line.chars();
+        while let Some(character) = characters.next() {
+            match (character, quoted) {
+                ('\'', _) => {
+                    quoted = !quoted;
+                    word.get_or_insert_with(String::new);
+                }
+                ('\\', false) => word
+                    .get_or_insert_with(String::new)
+                    .extend(characters.next()),
+                (' ', false) => words.extend(word.take()),
+                (character, _) => word.get_or_insert_with(String::new).push(character),
+            }
+        }
+        words.extend(word);
+        words
     }
 
     #[test]
     fn applies_the_defaults() -> Result<()> {
         let options = options("build-time cold")?;
         assert_eq!(options.measure, Measure::Cold);
-        assert_eq!(options.trials.get(), DEFAULT_TRIALS);
+        assert_eq!(options.trials, DEFAULT_TRIALS);
         assert_eq!(options.profile, DEFAULT_PROFILE);
         assert_eq!(options.modified_crate, DEFAULT_MODIFIED_CRATE);
         assert_eq!(options.build_directory, None);
@@ -259,19 +442,23 @@ mod tests {
 
     #[test]
     fn reads_every_option_in_both_spellings() -> Result<()> {
-        let options = options(
+        let given = options(
             "build-time incremental --trials 3 --profile=release --modified-crate t3dd_base \
              --allow-dependents --build-dir=/tmp/b --keep-build-dir --output out.json \
              -- --config a=1 --trials",
         )?;
-        assert_eq!(options.measure, Measure::Incremental);
-        assert_eq!(options.trials.get(), 3);
-        assert_eq!(options.profile, "release");
-        assert_eq!(options.modified_crate, "t3dd_base");
-        assert_eq!(options.build_directory, Some(PathBuf::from("/tmp/b")));
-        assert_eq!(options.output, Some(PathBuf::from("out.json")));
-        assert!(options.allow_dependents && options.keep_build_directory);
-        assert_eq!(options.cargo_arguments, ["--config", "a=1", "--trials"]);
+        assert_eq!(given.measure, Measure::Incremental);
+        assert_eq!(given.trials.get(), 3);
+        assert_eq!(given.profile, "release");
+        assert_eq!(given.modified_crate, "t3dd_base");
+        assert_eq!(given.build_directory, Some(PathBuf::from("/tmp/b")));
+        assert_eq!(given.output, Some(PathBuf::from("out.json")));
+        assert!(given.allow_dependents && given.keep_build_directory);
+        assert_eq!(given.cargo_arguments, ["--config", "a=1", "--trials"]);
+        // A value that starts like an option is given after `=`.
+        let dashed = options("build-time cold --output=--out.json --build-dir=-b")?;
+        assert_eq!(dashed.output, Some(PathBuf::from("--out.json")));
+        assert_eq!(dashed.build_directory, Some(PathBuf::from("-b")));
         Ok(())
     }
 
@@ -287,6 +474,7 @@ mod tests {
             "-h",
             "build-time --help",
             "build-time cold -h",
+            "build-time cold --trials 2 --help",
             "crate-graph --help",
         ] {
             assert!(matches!(parse(&words(help))?, Invocation::Help), "{help}");
@@ -303,9 +491,13 @@ mod tests {
         for line in [
             "",
             "measure",
+            "bogus --help",
+            "help build-time",
+            "--help extra",
             "crate-graph now",
             "build-time",
             "build-time warm",
+            "build-time warm --help",
             "build-time cold --trials",
             "build-time cold --trials 0",
             "build-time cold --trials -1",
@@ -316,16 +508,52 @@ mod tests {
             "build-time cold --keep-build-dir=yes",
             "build-time cold --modified-crate t3dd_base",
             "build-time no-change --allow-dependents",
+            // A value that is missing is not taken from what follows.
+            "build-time cold --output -- --release",
+            "build-time cold --profile --keep-build-dir",
+            "build-time cold --output -h",
+            "build-time cold --build-dir --trials 2",
+            // A value is never empty.
+            "build-time cold --output=",
+            "build-time cold --profile=",
+            "build-time cold --build-dir=",
+            "build-time incremental --modified-crate=",
         ] {
-            assert!(is_usage_error(line), "`{line}` should be refused");
+            assert!(is_usage_error(&words(line)), "`{line}` should be refused");
+        }
+        let empty = ["build-time", "cold", "--output", ""].map(str::to_owned);
+        assert!(is_usage_error(&empty));
+    }
+
+    #[test]
+    fn reports_a_stray_word_as_an_unexpected_argument() {
+        match parse(&words("build-time cold extra")) {
+            Err(Error::Usage(message)) => {
+                assert!(
+                    message.starts_with("unexpected argument `extra`"),
+                    "{message}"
+                );
+            }
+            other => panic!("expected a refusal, got {other:?}"),
         }
     }
 
     #[test]
-    fn documents_every_measure_and_default() {
+    fn documents_every_option_measure_and_default() {
         let usage = usage();
         for measure in Measure::ALL {
             assert!(usage.contains(measure.name()), "{}", measure.name());
+        }
+        for option in [
+            TRIALS_OPTION,
+            PROFILE_OPTION,
+            MODIFIED_CRATE_OPTION,
+            ALLOW_DEPENDENTS_OPTION,
+            BUILD_DIR_OPTION,
+            KEEP_BUILD_DIR_OPTION,
+            OUTPUT_OPTION,
+        ] {
+            assert!(usage.contains(option), "{option}");
         }
         for default in [
             DEFAULT_PROFILE,
@@ -335,5 +563,30 @@ mod tests {
             assert!(usage.contains(default), "{default}");
         }
         assert!(usage.contains(&format!("[default: {DEFAULT_TRIALS}]")));
+    }
+
+    #[test]
+    fn the_replay_command_asks_for_the_same_measure() -> Result<()> {
+        for line in [
+            "build-time cold",
+            "build-time no-change --trials 7 --profile release --keep-build-dir",
+            "build-time incremental --modified-crate t3dd_base --allow-dependents \
+             --build-dir measures --output result.json -- --package t3dd_base --config a=1",
+        ] {
+            let mut asked = options(line)?;
+            asked.build_directory = Some(PathBuf::from("target/it's measured"));
+            let replay = replay_command(&asked);
+            let words = shell_words(&replay);
+            assert_eq!(
+                words.get(..2),
+                Some(&[process::CARGO_PROGRAM.to_owned(), TOOL_ALIAS.to_owned()][..]),
+                "{replay}"
+            );
+            let replayed = options_of(words.get(2..).unwrap_or_default())?;
+            // Everything but the output file comes back.
+            asked.output = None;
+            assert_eq!(replayed, asked, "{replay}");
+        }
+        Ok(())
     }
 }

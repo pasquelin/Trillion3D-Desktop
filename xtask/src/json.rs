@@ -4,8 +4,10 @@
 //! the little it needs of the format lives here. A number keeps the text that spells it:
 //! nothing is rounded on the way in or on the way out.
 
-use std::fmt;
+use std::fmt::{self, Write as _};
 use std::time::Duration;
+
+use crate::error::{Error, Result as ToolResult};
 
 /// Deepest nesting of arrays and objects the reader accepts.
 ///
@@ -19,11 +21,8 @@ const INDENT: &str = "  ";
 /// Number of hexadecimal digits in a `\u` escape, fixed by the JSON grammar.
 const UNICODE_ESCAPE_DIGITS: usize = 4;
 
-/// Radix of the digits of a `\u` escape.
+/// Radix of the digits of a `\u` escape, fixed by the JSON grammar.
 const HEX_RADIX: u32 = 16;
-
-/// Number of bits one hexadecimal digit spells.
-const BITS_PER_HEX_DIGIT: usize = 4;
 
 /// A JSON value.
 #[derive(Debug, PartialEq)]
@@ -73,7 +72,7 @@ impl Value {
     }
 
     /// An object built from its members, in order.
-    pub fn object<const N: usize>(members: [(&str, Value); N]) -> Self {
+    pub fn object<'a>(members: impl IntoIterator<Item = (&'a str, Value)>) -> Self {
         Self::Object(
             members
                 .into_iter()
@@ -188,6 +187,71 @@ pub fn quote(text: &str) -> String {
     quoted
 }
 
+/// Reads a document whose shape is known, naming the document in every error: what is
+/// missing, or of another type, is reported against where the document came from.
+#[derive(Clone, Copy)]
+pub struct Shape<'o> {
+    origin: &'o str,
+}
+
+impl<'o> Shape<'o> {
+    /// The shape of the document that came from `origin`, as a message names it.
+    pub const fn of(origin: &'o str) -> Self {
+        Self { origin }
+    }
+
+    /// Reads the document.
+    pub fn parse(self, text: &str) -> ToolResult<Value> {
+        parse(text).map_err(|source| Error::Json {
+            origin: self.origin.to_owned(),
+            source,
+        })
+    }
+
+    /// The error for a document that lacks `expected`.
+    pub fn error(self, expected: &str) -> Error {
+        Error::UnexpectedShape {
+            origin: self.origin.to_owned(),
+            expected: expected.to_owned(),
+        }
+    }
+
+    /// The member `key` of an object, of any type.
+    pub fn field<'a>(self, value: &'a Value, key: &str) -> ToolResult<&'a Value> {
+        value
+            .get(key)
+            .ok_or_else(|| self.error(&format!("member `{key}`")))
+    }
+
+    /// The member `key` of an object, a string.
+    pub fn string<'a>(self, value: &'a Value, key: &str) -> ToolResult<&'a str> {
+        value
+            .get(key)
+            .and_then(Value::as_str)
+            .ok_or_else(|| self.error(&format!("string `{key}`")))
+    }
+
+    /// The member `key` of an object, an array.
+    pub fn array<'a>(self, value: &'a Value, key: &str) -> ToolResult<&'a [Value]> {
+        value
+            .get(key)
+            .and_then(Value::as_array)
+            .ok_or_else(|| self.error(&format!("array `{key}`")))
+    }
+
+    /// The member `key` of an object, an array of strings.
+    pub fn strings<'a>(self, value: &'a Value, key: &str) -> ToolResult<Vec<&'a str>> {
+        self.array(value, key)?
+            .iter()
+            .map(|element| {
+                element
+                    .as_str()
+                    .ok_or_else(|| self.error(&format!("string in `{key}`")))
+            })
+            .collect()
+    }
+}
+
 fn indent(text: &mut String, level: usize) {
     for _ in 0..level {
         text.push_str(INDENT);
@@ -204,16 +268,9 @@ fn write_string(string: &str, text: &mut String) {
             '\r' => text.push_str("\\r"),
             '\t' => text.push_str("\\t"),
             control if control.is_control() => {
-                // Written digit by digit, most significant first: no text is formatted
-                // aside. A control character fits in one UTF-16 unit.
-                let code = u32::from(control);
-                text.push_str("\\u");
-                text.extend((0..UNICODE_ESCAPE_DIGITS).rev().filter_map(|digit| {
-                    char::from_digit(
-                        (code >> (digit * BITS_PER_HEX_DIGIT)) % HEX_RADIX,
-                        HEX_RADIX,
-                    )
-                }));
+                // A control character fits in one UTF-16 unit: four hexadecimal digits.
+                // Writing into a string cannot fail.
+                let _ = write!(text, "\\u{:04x}", u32::from(control));
             }
             plain => text.push(plain),
         }
@@ -609,6 +666,45 @@ mod tests {
         assert_eq!(kind_of(&deep), Some(ParseErrorKind::TooDeep));
         let allowed = format!("{}{}", "[".repeat(MAX_DEPTH), "]".repeat(MAX_DEPTH));
         assert_eq!(kind_of(&allowed), None);
+        // Objects count as arrays do.
+        let deep_objects = "{\"a\":".repeat(MAX_DEPTH + 1);
+        assert_eq!(kind_of(&deep_objects), Some(ParseErrorKind::TooDeep));
+        let allowed_objects = format!("{}1{}", "{\"a\":".repeat(MAX_DEPTH), "}".repeat(MAX_DEPTH));
+        assert_eq!(kind_of(&allowed_objects), None);
+    }
+
+    #[test]
+    fn keeps_the_spelling_of_every_number_the_grammar_allows() -> Result<(), ParseError> {
+        for number in ["-0", "1E+2", "0.5e-3", "-12.25E7", "0"] {
+            assert_eq!(parse(number)?, Value::Number(number.to_owned()), "{number}");
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn reads_every_escape_in_values_and_keys() -> Result<(), ParseError> {
+        assert_eq!(parse(r#""\b\f""#)?.as_str(), Some("\u{8}\u{c}"));
+        let value = parse(r#"{"a\tb\u00e9": 1}"#)?;
+        assert_eq!(
+            value.get("a\tb\u{e9}"),
+            Some(&Value::Number("1".to_owned()))
+        );
+        // A high surrogate must be followed by a low one, not by any unit.
+        assert_eq!(
+            kind_of(r#""\ud83d\u0041""#),
+            Some(ParseErrorKind::InvalidEscape)
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn writes_control_characters_as_escapes_and_reads_them_back() -> Result<(), ParseError> {
+        for text in ["\u{7f}", "\u{85}", "a\u{0}b"] {
+            let written = quote(text);
+            assert!(written.contains("\\u00"), "{written}");
+            assert_eq!(parse(&written)?.as_str(), Some(text));
+        }
+        Ok(())
     }
 
     #[test]

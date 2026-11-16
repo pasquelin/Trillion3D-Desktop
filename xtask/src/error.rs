@@ -5,13 +5,14 @@ use std::io;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
+use crate::cli::{ALLOW_DEPENDENTS_OPTION, BUILD_DIR_OPTION, MODIFIED_CRATE_OPTION};
 use crate::json;
 
 /// Result of an operation of the tool.
 pub type Result<T> = std::result::Result<T, Error>;
 
 /// Exit status of a command that ran and failed, or that found a violation.
-const EXIT_FAILURE: u8 = 1;
+pub const EXIT_FAILURE: u8 = 1;
 
 /// Exit status of a command line the tool does not understand.
 const EXIT_USAGE: u8 = 2;
@@ -43,8 +44,8 @@ pub enum Error {
         command: String,
         /// Its exit status, absent when a signal ended it.
         code: Option<i32>,
-        /// What it wrote on its error stream, when that stream was captured.
-        stderr: String,
+        /// What explains the failure.
+        output: FailureOutput,
     },
     /// An external program printed text that is not UTF-8.
     NotUtf8 {
@@ -86,6 +87,12 @@ pub enum Error {
         /// The workspace members that depend on it.
         dependents: Vec<String>,
     },
+    /// The crate to modify is not built by a plain `cargo build`, and no argument for the
+    /// measured build was given that would build it.
+    NotADefaultMember {
+        /// The crate to modify.
+        name: String,
+    },
     /// The crate to modify has no library or binary target to hold the modification.
     NoModifiableTarget {
         /// The crate to modify.
@@ -95,6 +102,19 @@ pub enum Error {
     ForeignDirectory {
         /// The directory the measure refuses to take over.
         path: PathBuf,
+    },
+    /// Another run holds the build directory.
+    BuildDirectoryInUse {
+        /// The lock file that run holds.
+        lock: PathBuf,
+    },
+    /// The build directory lies where git tracks or lists files: a measure would delete
+    /// or leave out sources.
+    BuildDirectoryHoldsSources {
+        /// The build directory, relative to the workspace root.
+        directory: PathBuf,
+        /// One of the files git lists under it.
+        file: String,
     },
     /// The working tree holds something a snapshot cannot carry.
     UnsupportedEntry {
@@ -115,6 +135,20 @@ pub enum Error {
     },
     /// The system clock is set before 1970: no date can be written in the result.
     ClockBeforeEpoch,
+}
+
+/// What a command that failed left to explain its failure.
+#[derive(Debug)]
+pub enum FailureOutput {
+    /// Its error stream, captured whole.
+    Captured(String),
+    /// The log its error stream went to, with the last lines of it.
+    Log {
+        /// The log file.
+        path: PathBuf,
+        /// Its last lines.
+        last_lines: String,
+    },
 }
 
 impl Error {
@@ -156,17 +190,27 @@ impl fmt::Display for Error {
             Self::CommandFailed {
                 command,
                 code,
-                stderr,
+                output,
             } => {
                 match code {
                     Some(code) => write!(formatter, "`{command}` failed with status {code}")?,
                     None => write!(formatter, "`{command}` was ended by a signal")?,
                 }
-                let stderr = stderr.trim();
-                if stderr.is_empty() {
+                let explanation = match output {
+                    FailureOutput::Captured(stderr) => stderr.trim(),
+                    FailureOutput::Log { path, last_lines } => {
+                        write!(formatter, ". Its log is `{}`", path.display())?;
+                        if last_lines.trim().is_empty() {
+                            return Ok(());
+                        }
+                        write!(formatter, "; it ends with")?;
+                        last_lines.trim_end()
+                    }
+                };
+                if explanation.is_empty() {
                     Ok(())
                 } else {
-                    write!(formatter, ":\n{stderr}")
+                    write!(formatter, ":\n{explanation}")
                 }
             }
             Self::NotUtf8 { origin } => write!(formatter, "{origin} is not UTF-8 text"),
@@ -186,20 +230,39 @@ impl fmt::Display for Error {
             Self::NotALeaf { name, dependents } => write!(
                 formatter,
                 "`{name}` is not a leaf crate: {} depend(s) on it. Name a leaf crate with \
-                 --modified-crate, or pass --allow-dependents to measure the rebuild of its \
-                 dependents too",
+                 {MODIFIED_CRATE_OPTION}, or pass {ALLOW_DEPENDENTS_OPTION} to measure the \
+                 rebuild of its dependents too",
                 dependents.join(", ")
+            ),
+            Self::NotADefaultMember { name } => write!(
+                formatter,
+                "`{name}` is not built by a plain `cargo build`: it is not a default member of \
+                 the workspace. Name a crate the measured build covers with \
+                 {MODIFIED_CRATE_OPTION}"
             ),
             Self::NoModifiableTarget { name } => write!(
                 formatter,
                 "`{name}` has no library or binary target to modify: name another crate with \
-                 --modified-crate"
+                 {MODIFIED_CRATE_OPTION}"
             ),
             Self::ForeignDirectory { path } => write!(
                 formatter,
                 "refusing to take over `{}`: it holds files and no measure created it. Remove \
-                 it, or choose another --build-dir",
+                 it, or choose another {BUILD_DIR_OPTION}",
                 path.display()
+            ),
+            Self::BuildDirectoryInUse { lock } => write!(
+                formatter,
+                "another measure is running in the same build directory: it holds `{}`. Wait \
+                 for it to end, or choose another {BUILD_DIR_OPTION}",
+                lock.display()
+            ),
+            Self::BuildDirectoryHoldsSources { directory, file } => write!(
+                formatter,
+                "refusing `{}` as the build directory: git tracks or lists files under it, \
+                 such as `{file}`, and a measure deletes what it creates there. Choose another \
+                 {BUILD_DIR_OPTION}",
+                directory.display()
             ),
             Self::UnsupportedEntry { path } => write!(
                 formatter,
