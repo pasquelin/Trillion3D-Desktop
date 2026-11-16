@@ -1,0 +1,287 @@
+//! Sink of an instrumented build: every event goes to the Tracy client.
+//!
+//! The client library starts its client by itself when the program is loaded, before
+//! `main`. `Client::start()` only returns a handle to it: calling it on every event costs
+//! nothing and cannot fail.
+
+use std::thread;
+use std::time::Duration;
+
+use tracy_client::{
+    Client, GpuContext, GpuContextCreationError, GpuContextType, Span, SpanLocation,
+};
+
+use crate::gpu::{GpuApi, GpuClock, GpuTimelineError};
+use crate::timestamp_ring::TimestampRing;
+
+/// Depth of the call stack captured when a zone opens: none. Capturing one costs far more
+/// than the zone itself, and reading it needs client options this crate leaves off.
+const NO_CALL_STACK: u16 = 0;
+
+/// True on the systems where the client library never stops its client: Apple's. There
+/// the client lives on the heap and is never destroyed, so nothing sends what it still
+/// holds when the process ends: the limit the manual of Tracy states in its section
+/// "Apple woes". Everywhere else the client is a static object: it is destroyed at the
+/// end of the process, which waits for its sending thread, and that thread sends what
+/// remains before it returns.
+const CLIENT_IS_NEVER_STOPPED: bool = cfg!(target_vendor = "apple");
+
+/// How long the sending thread of the client sleeps when it finds nothing to send, before
+/// it looks again. Fixed by the client library, as read in the release
+/// [`TRACY_RELEASE`](crate::TRACY_RELEASE) names: not a setting, and to be read again
+/// when that release changes.
+const CLIENT_POLL_PERIOD: Duration = Duration::from_millis(10);
+
+/// Polling periods the last events are given to leave: one for the sleep the sending
+/// thread may have just begun, one for the pass in which it collects and sends them.
+///
+/// Not a setting: the number follows from the loop of the sending thread, which sleeps
+/// once, then makes one pass that sends. It changes only if that loop does.
+const POLL_PERIODS_FOR_LAST_EVENTS: u32 = 2;
+
+/// How long [`let_last_events_leave`] waits when a profiler is connected.
+const LAST_EVENTS_WAIT: Duration = CLIENT_POLL_PERIOD.saturating_mul(POLL_PERIODS_FOR_LAST_EVENTS);
+
+#[derive(Clone, Copy)]
+pub struct ZoneSite {
+    location: &'static SpanLocation,
+}
+
+pub struct CpuZone {
+    /// Closes the zone when dropped.
+    _span: Span,
+}
+
+impl CpuZone {
+    #[inline]
+    pub fn enter(site: ZoneSite) -> Self {
+        Self {
+            _span: Client::start().span(site.location, NO_CALL_STACK),
+        }
+    }
+}
+
+#[inline]
+pub fn mark_frame() {
+    Client::start().frame_mark();
+}
+
+pub fn name_current_thread(name: &str) {
+    // The client copies the name and keeps the copy until the process ends: one call per
+    // thread, not one per task. It turns the name into a C string and panics when the name
+    // contains a NUL: cutting the name at its first NUL keeps it from panicking.
+    let visible = name
+        .split_once('\0')
+        .map_or(name, |(before_nul, _)| before_nul);
+    Client::start().set_thread_name(visible);
+}
+
+#[inline]
+pub fn is_profiler_connected() -> bool {
+    Client::is_connected()
+}
+
+pub fn let_last_events_leave() {
+    // The wait covers the last sleep of the sending thread, and nothing more. It does not
+    // cover a sending that runs late: a profiler that connected late, or a large backlog.
+    // Nor does it cover the names first seen at the very end, which the profiler asks the
+    // living client for (zone locations, thread and plot names), and which a client that
+    // is gone no longer answers.
+    if let Some(wait) = last_events_wait(CLIENT_IS_NEVER_STOPPED, Client::is_connected) {
+        thread::sleep(wait);
+    }
+}
+
+/// How long to wait for the last events to leave, if at all. Decides, and does nothing.
+///
+/// Waiting is due only where the client is never stopped, and only while a profiler is
+/// connected: with none, the client sends nothing. `profiler_connected` is asked only when
+/// the answer matters.
+fn last_events_wait(
+    client_is_never_stopped: bool,
+    profiler_connected: impl FnOnce() -> bool,
+) -> Option<Duration> {
+    (client_is_never_stopped && profiler_connected()).then_some(LAST_EVENTS_WAIT)
+}
+
+/// Number of a pending GPU timestamp, as the capture protocol identifies it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct TimestampSlot(u16);
+
+pub struct GpuTimeline {
+    context: GpuContext,
+    ring: TimestampRing,
+}
+
+impl GpuTimeline {
+    pub fn new(name: &str, api: GpuApi, clock: GpuClock) -> Result<Self, GpuTimelineError> {
+        let created = Client::start().new_gpu_context(
+            Some(name),
+            context_type(api),
+            clock.now_ticks,
+            clock.nanoseconds_per_tick,
+        );
+        match created {
+            Ok(context) => Ok(Self {
+                context,
+                ring: TimestampRing::new(),
+            }),
+            Err(GpuContextCreationError::TooManyContextsCreated) => {
+                Err(GpuTimelineError::TooManyTimelines)
+            }
+        }
+    }
+
+    #[inline]
+    pub fn begin_zone(&mut self, site: ZoneSite) -> Option<TimestampSlot> {
+        let slot = self.ring.begin_zone()?;
+        self.context.begin_span(site.location, slot);
+        Some(TimestampSlot(slot))
+    }
+
+    #[inline]
+    pub fn end_zone(&mut self) -> Option<TimestampSlot> {
+        let slot = self.ring.end_zone()?;
+        self.context.end_span(slot);
+        Some(TimestampSlot(slot))
+    }
+
+    #[inline]
+    pub fn resolve(&mut self, slot: TimestampSlot, gpu_ticks: i64) -> Result<(), GpuTimelineError> {
+        self.ring.resolve(slot.0)?;
+        self.context.upload_gpu_timestamp(slot.0, gpu_ticks);
+        Ok(())
+    }
+
+    #[inline]
+    pub fn resynchronize(&mut self, gpu_ticks: i64) {
+        self.context.sync_gpu_time(gpu_ticks);
+    }
+}
+
+/// The label the profiler shows next to the name of a timeline.
+///
+/// The client library does not offer the Metal label yet, and the profiler refuses a
+/// timeline without a label. Until it does, a Metal timeline carries the label of the
+/// other explicit interface whose zones the profiler lays out the same way; its name
+/// tells it apart.
+const fn context_type(api: GpuApi) -> GpuContextType {
+    match api {
+        GpuApi::Metal | GpuApi::Vulkan => GpuContextType::Vulkan,
+        GpuApi::Direct3D12 => GpuContextType::Direct3D12,
+    }
+}
+
+/// What the exported macros expand to in this build.
+pub mod macro_support {
+    /// The two macros of the client library the exported macros expand to, and nothing
+    /// else of it: the client is reached through this crate only.
+    pub use tracy_client::{plot_name, span_location};
+
+    use super::{Client, ZoneSite};
+
+    /// Wraps the static location the client library built for a call site.
+    #[inline]
+    #[must_use]
+    pub fn zone_site(location: &'static tracy_client::SpanLocation) -> crate::ZoneSite {
+        crate::ZoneSite {
+            site: ZoneSite { location },
+        }
+    }
+
+    /// Adds a point to `plot`.
+    #[inline]
+    pub fn record_plot(plot: tracy_client::PlotName, value: f64) {
+        Client::start().plot(plot, value);
+    }
+}
+
+/// Declares a zone site: a static location, built on first use, kept for the whole run.
+#[doc(hidden)]
+#[macro_export]
+macro_rules! __t3dd_zone_site {
+    ($name:literal) => {
+        $crate::macro_support::zone_site($crate::macro_support::span_location!($name))
+    };
+}
+
+/// Records a plot point under a static, NUL-terminated name.
+#[doc(hidden)]
+#[macro_export]
+macro_rules! __t3dd_record_plot {
+    ($name:literal, $value:expr) => {
+        $crate::macro_support::record_plot($crate::macro_support::plot_name!($name), $value)
+    };
+}
+
+#[cfg(test)]
+mod tests {
+    use std::cell::Cell;
+    use std::time::Instant;
+
+    use super::{Client, LAST_EVENTS_WAIT, last_events_wait, let_last_events_leave};
+
+    /// Calls made in a row. On a busy machine one call that returned at once cannot be
+    /// told from one that waited: a wait is too short. This many waits cannot be missed.
+    const CALLS: u32 = 200;
+
+    #[test]
+    fn only_a_client_never_stopped_with_a_profiler_connected_is_waited_for() {
+        // (client never stopped, profiler connected, wait expected)
+        let cases = [
+            (false, false, None),
+            (false, true, None),
+            (true, false, None),
+            (true, true, Some(LAST_EVENTS_WAIT)),
+        ];
+        for (client_is_never_stopped, profiler_connected, expected) in cases {
+            assert_eq!(
+                last_events_wait(client_is_never_stopped, || profiler_connected),
+                expected,
+                "client never stopped: {client_is_never_stopped}, profiler connected: \
+                 {profiler_connected}",
+            );
+        }
+    }
+
+    #[test]
+    fn the_connection_is_not_read_where_the_client_stops_by_itself() {
+        let asked = Cell::new(false);
+        let wait = last_events_wait(false, || {
+            asked.set(true);
+            true
+        });
+        assert_eq!(wait, None);
+        assert!(
+            !asked.get(),
+            "the connection was read where no wait can be due"
+        );
+    }
+
+    /// The decision is checked above, on every system. This checks how the real client is
+    /// wired to it: on the systems where the client is never stopped, a wrong reading of
+    /// the connection would make every call wait.
+    #[test]
+    fn nothing_is_waited_for_when_no_profiler_listens() {
+        // A profiler left waiting for the first port of the client connects to this very
+        // test when it starts. The waits are then due, and nothing can be concluded: the
+        // test returns before them, or after them if the profiler came during the calls.
+        if Client::is_connected() {
+            return;
+        }
+        let start = Instant::now();
+        for _ in 0..CALLS {
+            let_last_events_leave();
+        }
+        let elapsed = start.elapsed();
+
+        if Client::is_connected() {
+            return;
+        }
+        assert!(
+            elapsed < LAST_EVENTS_WAIT * CALLS,
+            "with no profiler connected, {CALLS} calls took {elapsed:?}: as long as \
+             {CALLS} waits of {LAST_EVENTS_WAIT:?}",
+        );
+    }
+}
