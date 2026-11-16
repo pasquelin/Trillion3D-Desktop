@@ -19,12 +19,20 @@ use t3dd_profiling::{
 const EXAMPLE: &str = env!("CARGO_BIN_EXE_p0-profilage");
 
 /// Exit status of a command line the example does not understand.
+// Restates `EXIT_USAGE` of src/main.rs: an integration test cannot import from a binary.
 const EXIT_USAGE: i32 = 2;
 
 /// A frame duration no run of these tests may wait out: far longer than a process takes
 /// to start and to end on the slowest machine, so that a run which waited it out cannot
 /// pass for a slow one.
 const LONG_FRAME: Duration = Duration::from_secs(30);
+
+/// The wait for a profiler an instrumented run is given, and waits out whole when none
+/// comes: short, so that the test stays quick.
+const SHORT_PROFILER_WAIT: Duration = Duration::from_millis(300);
+/// The wait for a profiler a run without instrumentation is given, and must not wait at
+/// all: long, so that a run which waited cannot pass for one on a slow machine.
+const LONG_PROFILER_WAIT: Duration = Duration::from_secs(30);
 
 type TestResult = Result<(), Box<dyn Error>>;
 
@@ -123,9 +131,9 @@ fn a_run_waits_for_a_profiler_only_when_one_can_come() -> TestResult {
     // one. Without instrumentation no profiler can come and the run must not wait at
     // all: the allowance is long, so that waiting cannot pass for a slow machine.
     let allowance = if INSTRUMENTED {
-        Duration::from_millis(300)
+        SHORT_PROFILER_WAIT
     } else {
-        Duration::from_secs(30)
+        LONG_PROFILER_WAIT
     };
     let start = Instant::now();
     let output = run_example(&[
