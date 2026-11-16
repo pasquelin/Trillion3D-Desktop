@@ -1,21 +1,25 @@
-# cargo-deny — licences et sources des dépendances.
-# Brief : toute dépendance GPL ou LGPL est interdite (docs/regles/04-stack-imposee.md).
+# cargo-deny: licences, sources, bans and advisories of the dependencies.
+# Checked with cargo-deny 0.21.0, the version the CI installs.
+# Brief: no GPL or LGPL dependency (docs/regles/04-stack-imposee.md).
 #
-# Fonctionnement par liste blanche : une licence absente de `allow` fait échouer le
-# contrôle. GPL, LGPL et AGPL n'y figurent pas et n'y figureront pas.
+# The licences work as an allow list: a licence missing from `allow` fails the check.
+# GPL, LGPL and AGPL are not in it and never will be.
 #
-# DEC-061 : le mainteneur refuse aussi MPL-2.0 et CDLA-Permissive-2.0. Elles ne figurent
-# pas dans `allow` et n'y entrent que par une nouvelle décision du mainteneur.
-# Seul le mainteneur allonge cette liste ; le design qui en a besoin le lui demande.
+# DEC-061: the maintainer also refuses MPL-2.0 and CDLA-Permissive-2.0. They are not in
+# `allow`, and enter it only by a new decision of the maintainer.
+# Only the maintainer lengthens this list; the design that needs a licence asks for it.
 #
-# Une licence « au choix » (OR) passe si l'une de ses branches est admise : c'est le cas
-# de `ittapi` (GPL-2.0-only OR BSD-3-Clause, tiré par wasmtime) et de `r-efi`.
+# A licence "of choice" (OR) passes if one of its branches is allowed: so do `ittapi`
+# (GPL-2.0-only OR BSD-3-Clause, pulled by wasmtime) and `r-efi`.
 
 [graph]
 all-features = true
 
 [licenses]
 confidence-threshold = 0.9
+# The list is written for the whole imposed stack, ahead of the crates that will use it:
+# a licence no dependency carries yet is expected, not a fault.
+unused-allowed-license = "allow"
 allow = [
     "MIT",
     "Apache-2.0",
@@ -29,13 +33,17 @@ allow = [
     "Unicode-3.0",
 ]
 
-# Les crates du workspace ne sont pas publiées et n'ont pas encore de licence déclarée.
+# The crates of the workspace are not published and declare no licence yet.
 [licenses.private]
 ignore = true
 
 [bans]
 multiple-versions = "warn"
 wildcards = "deny"
+# A crate of the workspace names another by its path, without a version: allowed for
+# unpublished crates only (`publish = false`). A registry dependency still needs a
+# version, and a git source still has to be known (`[sources]`).
+allow-wildcard-paths = true
 
 [sources]
 unknown-registry = "deny"
