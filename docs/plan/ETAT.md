@@ -1,8 +1,9 @@
 # État du projet
 
 > À lire avant toute action. À mettre à jour à la fin de chaque étape, par un seul agent à
-> la fois. Dernière mise à jour : 2026-11-17 (P0 : lot 1 fusionné dans `main` et poussé, lot 2
-> en relecture complète ; relecture complète de chaque livraison, DEC-078 ; agent conducteur autonome, DEC-079 ;
+> la fois. Dernière mise à jour : 2026-11-17 (P0 : lot 1 fusionné, lot 2 en relecture complète,
+> lot 4 lancé ; branche `develop` pour le développement, `main` pour la CI, DEC-089 ;
+> en l'absence du mainteneur, pas de question, DEC-090 ; relecture complète de chaque livraison, DEC-078 ; agent conducteur autonome, DEC-079 ;
 > performances prioritaires dans la relecture, DEC-080 ; interface de l'éditeur reprise de
 > l'éditeur web, DEC-081 ; lot suivant lancé pendant la relecture du précédent, DEC-082 ;
 > `unsafe` seulement si l'on ne peut pas faire autrement, après recherche sur le web,
@@ -11,25 +12,30 @@
 
 ## Où on en est
 
-**P0 est lancé par le mainteneur, le 2026-11-16. Son premier lot est fusionné dans
-`main` ; le second est livré sur sa branche et passe sa relecture complète.**
+**P0 est lancé par le mainteneur, le 2026-11-16. Son premier lot est fusionné ; le
+second est livré sur sa branche et passe sa relecture complète ; le quatrième (CI) est
+lancé en parallèle.**
+
+**Le développement se fait sur la branche `develop` depuis le 2026-11-17 (DEC-089).**
+`main` est la branche de la CI : elle n'avance qu'à la fin d'un chantier, juste avant la
+porte, quand `develop` y est fusionnée et poussée.
 
 P0 se fait en quatre lots, l'un après l'autre (`docs/plan/P0-squelette.md`, « Ordre et
 fichiers »). Chaque lot livré passe par la relecture complète (DEC-078), où les
 performances sont prioritaires (DEC-080), puis par la conformité et les contrôles.
-L'agent qui conduit le chantier le fusionne alors dans `main`, sans attendre de demande
-(DEC-079), puis pousse `main` (DEC-085). Un lot qui ne dépend pas du code du précédent
+L'agent qui conduit le chantier le fusionne alors dans `develop`, sans attendre de demande
+(DEC-079), puis pousse `develop` (DEC-085, DEC-089). Un lot qui ne dépend pas du code du précédent
 démarre pendant sa relecture (DEC-082) ; les lots se fusionnent dans l'ordre. Les designs
 de P1 ne démarrent qu'après la validation de P0.
 
 | Lot | Branche | Tâches | État |
 |:---:|---------|--------|------|
-| 1 | `lot/P0-profilage` | 1, 2, 10 | **fusionné dans `main`** le 2026-11-17 (commit `f829e93`), après trois tours de relecture complète, la conformité et les contrôles |
+| 1 | `lot/P0-profilage` | 1, 2, 10 | **fusionné** le 2026-11-17 (commit `f829e93`, dans `main` avant DEC-089 ; `develop` en part), après trois tours de relecture complète, la conformité et les contrôles |
 | 2 | `lot/P0-outillage` | 3, 7 | livré sur sa branche (parti de `main` au commit `99ff66f`) ; relecture complète en cours : premier tour trié, corrections chez un implémenteur |
-| 3 | `lot/P0-mesures` | 4, 5, 6, 8, 11 | attend la fusion du lot 2 |
-| 4 | `lot/P0-ci` | 9 | attend la fusion du lot 3 |
+| 3 | `lot/P0-mesures` | 4, 5, 6, 8, 11 | attend la fusion du lot 2, dont il utilise l'outil, et une machine où plus rien ne compile ; son état de l'art est fait (recherche sur le web du 2026-11-17) |
+| 4 | `lot/P0-ci` | 9 | en cours, lancé pendant la relecture du lot 2 (DEC-082) pour laisser la machine au lot 3 ; se fusionne après le lot 3 |
 
-Un arbre de travail part du dernier commit de `main` (DEC-062) : ce qui n'y est pas
+Un arbre de travail part du dernier commit de `develop` (DEC-062, DEC-089) : ce qui n'y est pas
 committé n'existe pas pour lui. À la fusion du lot 2, l'agent qui conduit le chantier
 réconcilie la liste des membres du workspace et `Cargo.lock`, que les lots 1 et 2
 modifient tous les deux (DEC-082).
@@ -41,13 +47,13 @@ frame, nom de thread ; coût nul sans la feature `instrumentation`, prouvé par
 `tests/zero_cost.rs`) et l'exemple `examples/p0-profilage`. Aucun `unsafe`, aucune crate
 inscrite dans `tools/frontieres-autorisees.txt`.
 
-| Contrôle sur `main` après la fusion | Résultat |
+| Contrôle après la fusion du lot 1 | Résultat |
 |-------------------------------------|----------|
 | `cargo fmt --all --check` | passe |
 | `cargo clippy --workspace --all-targets`, sans et avec `--features p0-profilage/instrumentation` | passe, aucun avertissement |
 | `cargo test --workspace` | passe, 41 tests |
 | `cargo test --workspace --features p0-profilage/instrumentation` | passe, 45 tests, dont l'échange initial avec un profileur |
-| `tools/check-conformite.sh` | 0 erreur, 0 avertissement ; licences non contrôlées en local (`cargo-deny` absent), vérifiées à la main par la conformité : 50 paquets, tous en liste blanche |
+| `tools/check-conformite.sh` | 0 erreur, 0 avertissement ; licences vérifiées à la main par la conformité (50 paquets, tous en liste blanche), puis par `cargo-deny` 0.21.0, installé le 2026-11-17 : le contrôle passe |
 | Captures sans fenêtre avec `tracy-capture` 0.14.1 | 19 traces sur 19 complètes (autant de zones « frame » que de frames jouées) : 13 avant les retouches de la conformité, 6 sur le dernier commit du lot |
 
 Limite de la relecture : le plafond de trois tours a été atteint. Les corrections du
@@ -70,7 +76,7 @@ de plus ; elles ont passé les contrôles et les captures ci-dessus.
 
 Pour le lot 4 (CI) : lancer aussi `cargo clippy` et `cargo test` avec
 `--features p0-profilage/instrumentation`, sans quoi le build instrumenté n'est jamais
-compilé ni testé en CI ; installer `cargo-deny`.
+compilé ni testé en CI. `cargo-deny` est installé sur la machine (0.21.0).
 
 ## Portes
 
@@ -271,8 +277,10 @@ Relevées le 2026-11-16 sur la machine de référence, après la relecture de co
 
 ## En attente du mainteneur
 
-Rien ici ne bloque P0 : l'agent qui conduit le chantier committe, fusionne, pousse `main`
-et enchaîne les lots jusqu'à STOP-P0 (DEC-079, DEC-085). Les lectures et les choix
+Rien ici ne bloque P0 : l'agent qui conduit le chantier committe, fusionne, pousse
+`develop` et enchaîne les lots jusqu'à STOP-P0 (DEC-079, DEC-085, DEC-089). Le mainteneur
+s'est absenté dans la nuit du 2026-11-17, jusqu'au matin : aucune question ne lui est posée d'ici là, les
+choix faits sont listés plus bas (DEC-090). Les lectures et les choix
 d'agent qui attendaient ont été tranchés par le second questionnaire du 2026-11-16
 (DEC-084 à DEC-088). Une question nouvelle lui est posée par un questionnaire (DEC-088).
 
@@ -283,7 +291,6 @@ d'agent qui attendaient ont été tranchés par le second questionnaire du 2026-
   dans `docs/manual/profiling.md`. Tracy 0.14.1 est installé (voir le journal) ; un
   agent a prouvé la connexion par des captures sans fenêtre, il ne juge pas de
   l'affichage.
-- Pendant P0 : dire comment une branche de lot passe la CI avant sa fusion (tâche 9).
 - À la porte de chaque chantier : relire les crates-frontière que l'agent a inscrites
   (DEC-086) ; le rapport les cite, avec leur dossier. Aucune pour l'instant.
 - Plus tard : la mesure d'écart et la mesure de stabilité de l'image (O-18), à la porte
@@ -292,6 +299,18 @@ d'agent qui attendaient ont été tranchés par le second questionnaire du 2026-
   puis le signaler pour que les études soient remises à jour (T3D-11).
 - Plus tard : la question O-3, à trancher en arrivant à P6b ; la question O-17 (audio),
   à la porte du design `audio.md`.
+
+## Choix faits en l'absence du mainteneur
+
+À relire par lui (DEC-090). Chacun dit d'où vient la réponse.
+
+| Date | Choix | D'où vient la réponse |
+|------|-------|-----------------------|
+| 2026-11-17 | Un `cargo build` sans option à la racine ne construit que les crates du moteur (`default-members = ["crates/*"]`) : ni `xtask`, ni l'exemple. Les commandes avec `--workspace` et `cargo run -p …` couvrent tout. | Critère C-1 (`05-criteres-chiffres.md`) : il chronomètre `cargo build` ; l'outil de mesure ne doit pas se chronométrer lui-même. Pratique courante des workspaces Cargo. |
+| 2026-11-17 | L'outil `xtask` reste sans dépendance (JSON lu et écrit à la main). | Brief P0, tâche 3 ; ses dépendances entreraient dans le `Cargo.lock` du workspace et dans tout build `--workspace`. |
+| 2026-11-17 | Le lot 4 (CI) démarre pendant la relecture du lot 2 et se fusionne à son rang, après le lot 3. Ses étapes qui utilisent `xtask` sont écrites d'après l'interface du lot 2 et vérifiées à la fusion. | DEC-082 ; `bench/README.md` : une mesure se fait seule sur la machine, donc tout ce qui compile passe avant le lot 3. |
+| 2026-11-17 | `cargo-deny` 0.21.0 installé sur la machine de référence. | Brief P0, tâche 9. |
+| 2026-11-17 | Deux mesures lancées en même temps dans le même dossier de build sont refusées par un verrou ; le verrou « un seul banc sur la machine » reste une consigne, à faire tenir par l'outillage des bancs. | `bench/README.md` (« un seul banc à la fois ») ; noté pour le lot 3. |
 
 ## Journal
 
@@ -325,3 +344,4 @@ d'agent qui attendaient ont été tranchés par le second questionnaire du 2026-
 | 2026-11-16 | Recherche sur le web pour le client Tracy (DEC-083), deux questions. Dernières millisecondes perdues à la sortie sous macOS : limite connue et documentée par Tracy (manuel, « Apple woes »), non corrigée en 0.15.0 ; aucune solution sans `unsafe`, et l'arrêt propre par `unsafe` pose des conditions qu'une interface sûre ne garantit pas — le lot 1 livre donc une courte attente à la sortie, sans `unsafe`. Verrou pris par chaque événement GPU : c'est aussi ce que fait le backend Metal de Tracy ; les fonctions sans verrou sont déconseillées par Tracy hors API à un seul fil — pas d'`unsafe` non plus. Le dossier complet, avec ses sources, ira dans `docs/design/workspace.md`. |
 | 2026-11-17 | Lot 1 de P0 fusionné dans `main` (commit `f829e93`) et `main` poussé (DEC-085). Relecture complète en trois tours, plafond atteint : treize corrections au premier, six au deuxième, six au troisième ; puis conformité sans écart bloquant, quatre retouches mineures. Contrôles repassés sur `main`, sans et avec l'instrumentation ; 19 captures sans fenêtre complètes sur 19, dont 6 sur le dernier commit. Le lot 2 (`lot/P0-outillage`, outil de mesure du temps de build et graphe des crates) est livré sur sa branche et passe son premier tour de relecture, en quatre zones. |
 | 2026-11-17 | La CI a passé sur le push du lot 1 : format, conformité, build et tests sous macOS, Ubuntu et Windows (sans l'instrumentation, que la CI ne compile pas encore : lot 4). Page de manuel `docs/manual/profiling.md` ajoutée à la demande du mainteneur : voir un run dans Tracy, pas à pas. Lot 2, premier tour de relecture trié : 33 corrections renvoyées à un implémenteur, 22 cas rares notés. |
+| 2026-11-17 | Décisions du mainteneur : une branche `develop` pour le développement, `main` pour la CI, qui n'avance qu'à la fin d'un chantier, avant la porte ; `develop` poussée après chaque lot (DEC-089). En son absence, aucune question : un doute se tranche par les specs, sinon par la pratique des autres applications 3D, et le choix se consigne (DEC-090). Il s'absente jusqu'au matin. Règles, consignes et commandes alignées. Lot 4 (`lot/P0-ci`) lancé pendant la relecture du lot 2 (DEC-082). Recherche sur le web de l'état de l'art du build Rust sous macOS pour le lot 3 : éditeurs de liens, Cranelift, niveaux de CPU, toolchain, profil release, cache entre arbres de travail. |

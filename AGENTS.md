@@ -32,6 +32,11 @@ Avant d'agir, lis aussi `docs/plan/ETAT.md` : il dit où en est le projet.
 
 Un agent s'arrête à chaque porte et rend la main. Seul le mainteneur la franchit.
 
+Quand le mainteneur dit qu'il s'absente, l'agent ne pose pas de question et ne s'arrête
+pas pour un doute (DEC-090) : il cherche dans les specs, à défaut il regarde comment font
+les autres applications 3D, il choisit et il consigne son choix dans `docs/plan/ETAT.md`
+et dans le rapport. Les portes restent au mainteneur, absent ou non.
+
 | Porte | Quand | Condition pour continuer |
 |-------|-------|--------------------------|
 | STOP-P0 | fin de P0 | accord du mainteneur sur `docs/rapports/RAPPORT-P0.md` |
@@ -137,9 +142,11 @@ lance, jamais l'auteur.
 Les performances y sont prioritaires (DEC-080) : un défaut de performance relevé se
 corrige avant de rendre, il ne part pas dans une note.
 
-Un lot relu — relecture complète, conformité, contrôles — est fusionné dans `main` par
-l'agent qui conduit le chantier, sans attendre de demande (DEC-079), puis `main` est
-poussé (DEC-085).
+Un lot relu — relecture complète, conformité, contrôles — est fusionné dans `develop` par
+l'agent qui conduit le chantier, sans attendre de demande (DEC-079), puis `develop` est
+poussé (DEC-085, DEC-089). `main` est la branche de la CI : à la fin de chaque chantier,
+avant la porte, l'agent y fusionne `develop` et pousse `main` ; il regarde la CI, corrige
+si elle échoue, et écrit le résultat dans le rapport (DEC-089).
 
 Détail : `docs/agents/README.md`, « La relecture complète d'une livraison ».
 
@@ -190,10 +197,12 @@ vient d'un banc de `bench/`, avec la machine, la commande et le commit.
 - Rendre une livraison de code sans sa relecture complète, ou relire soi-même le code
   qu'on a écrit (DEC-078).
 - Committer ailleurs que sur la branche de son lot, dans son arbre de travail (DEC-062).
-  Seul l'agent qui conduit le chantier committe sur `main` et y fusionne un lot (DEC-079).
+  Seul l'agent qui conduit le chantier committe sur `develop` et y fusionne un lot
+  (DEC-079, DEC-089) ; jamais un implémenteur, ni sur `develop` ni sur `main`.
 - Fusionner un lot qui n'a pas passé sa relecture complète, la conformité et les
   contrôles.
-- Pousser autre chose que `main` après un lot relu et fusionné (DEC-085), pousser en
-  force, ou réécrire l'historique.
+- Pousser autre chose que `develop` après un lot relu et fusionné (DEC-085, DEC-089), ou
+  `main` à la fin d'un chantier ; pousser une branche de lot, pousser en force, ou
+  réécrire l'historique.
 - Lancer un sous-agent sur le modèle de la session principale, ou sans nommer son modèle
   (DEC-084).

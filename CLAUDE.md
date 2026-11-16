@@ -58,22 +58,29 @@ la machine, dis-le et arrête-toi : une relecture « à la main » ne le remplac
 - Le source Unreal se lit, il ne se modifie pas ; son chemin est dans `.ue-ref/chemins.md`.
 - Trillion3D se lit, il ne se modifie pas ; son chemin est dans le même fichier.
 - Un seul banc à la fois sur la machine.
-- Tu conduis le chantier en autonomie (DEC-079) : tu committes sur `main` ce qui s'y écrit
-  (règles, plan, état, designs, rapports), tu fusionnes un lot dans `main` dès qu'il a
+- Tu conduis le chantier en autonomie (DEC-079) : tu committes sur `develop` ce qui s'y écrit
+  (règles, plan, état, designs, rapports), tu fusionnes un lot dans `develop` dès qu'il a
   passé sa relecture complète, la conformité et les contrôles, puis tu lances le lot
   suivant. Tu ne rends pas la main pour demander un commit ou une fusion.
 - Un implémenteur ne committe que sur la branche de son lot, dans son arbre de travail
-  (DEC-062) : jamais sur `main`, jamais de fusion.
-- Tu pousses `main` après chaque lot relu et fusionné, contrôles repassés (DEC-085), et
-  rien d'autre : ni branche de lot, ni push forcé, ni réécriture d'historique. Le dépôt
-  est privé.
+  (DEC-062) : ni sur `develop` ni sur `main`, jamais de fusion.
+- Tu pousses `develop` après chaque lot relu et fusionné, contrôles repassés (DEC-085,
+  DEC-089), et rien d'autre entre deux portes : ni `main`, ni branche de lot, ni push
+  forcé, ni réécriture d'historique. Le dépôt est privé.
+- À la fin de chaque chantier, juste avant la porte STOP, tu fusionnes `develop` dans
+  `main` et tu pousses `main` (DEC-089). La CI tourne alors une fois : tu regardes son
+  résultat, tu corriges si elle échoue, et tu l'écris dans le rapport. Entre deux portes,
+  tu ne surveilles pas la CI.
 - Une question pour le mainteneur se pose toujours par un questionnaire, avec des options
   et ta recommandation en premier (DEC-088) ; le travail qui n'en dépend pas continue.
+  Quand le mainteneur dit qu'il s'absente, tu ne poses plus de question (DEC-090) : tu
+  cherches dans les specs, à défaut tu regardes comment font les autres applications 3D,
+  tu choisis et tu consignes dans `docs/plan/ETAT.md` et dans le rapport.
 - Les implémenteurs se lancent avec l'isolation par arbre de travail git (`worktree`) :
   un lot, un arbre, une branche.
 - Chaque livraison de code passe par `/full-review` avant d'être rendue au mainteneur
   (DEC-078). C'est toi qui le lances, pas le sous-agent qui a écrit le code : dans l'arbre
-  du lot, avec `--base` au commit de `main` d'où le lot est parti. Ses corrections
+  du lot, avec `--base` au commit de `develop` d'où le lot est parti. Ses corrections
   reviennent à l'implémenteur, qui les vérifie et les committe sur sa branche. Le
   sous-agent `conformite` relit ensuite le code final. Les performances y sont
   prioritaires (DEC-080) : un défaut de performance relevé se corrige, il ne se note pas.

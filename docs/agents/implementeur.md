@@ -55,10 +55,11 @@ uns sur le code en cours des autres.
 - Tu **committes sur ta branche**, par petits commits cohérents, avec le format de message
   des conventions (`P1(ecs): add archetype storage`). Tu ne committes que là : sur la
   branche de ton lot.
-- Tu ne committes jamais sur `main`. Tu ne fusionnes rien. Tu ne pousses rien. Tu ne
-  réécris pas l'historique. La fusion vers `main` attend la relecture complète et la
-  relecture de conformité ; c'est l'agent qui t'a lancé qui la fait (DEC-079).
-- Ton arbre part du dernier commit de `main` : ce qui n'y est pas committé n'existe pas
+- Tu ne committes jamais sur `develop` ni sur `main`. Tu ne fusionnes rien. Tu ne pousses
+  rien. Tu ne réécris pas l'historique. La fusion vers `develop` attend la relecture
+  complète et la relecture de conformité ; c'est l'agent qui t'a lancé qui la fait
+  (DEC-079, DEC-089).
+- Ton arbre part du dernier commit de `develop` : ce qui n'y est pas committé n'existe pas
   pour toi. Si le design validé ou un fichier dont tu dépends manque, arrête-toi et
   dis-le.
 - `docs/plan/ETAT.md` ne se modifie pas dans un arbre de lot : deux lots le changeraient

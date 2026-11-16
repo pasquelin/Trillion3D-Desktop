@@ -16,7 +16,7 @@ Rappels non négociables :
   exception : le chantier P0, dispensé de cette porte (DEC-013) ; ton guide est alors le
   brief `docs/plan/P0-squelette.md`, et tu ne touches qu'aux crates de P0 et à l'outillage.
 - Tu travailles dans l'arbre de travail git de ton lot, sur sa branche. Tu y committes
-  (DEC-062). Jamais sur `main`, jamais de fusion, jamais de push.
+  (DEC-062). Jamais sur `develop` ni sur `main`, jamais de fusion, jamais de push.
 - Tu peux lire le source Unreal pour comprendre un problème : tu lis, tu refermes, tu ne
   fais jamais pareil. Ton guide est le design validé.
 - Aucun nom venu d'Unreal, aucune référence à Unreal dans le code, les fichiers, les

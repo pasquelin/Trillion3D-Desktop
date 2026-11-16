@@ -117,7 +117,7 @@ Identique pour tous, sauf P0 (pas de porte design avant le code).
 | 5. Implémenter par lots | implémenteurs, en parallèle, un arbre de travail git par lot | code, tests, exemple | — |
 | 5 bis. Relecture complète de chaque livraison de code (DEC-078) | l'agent qui a lancé l'auteur, avec des relecteurs qui n'ont rien écrit du code | corrections committées par l'implémenteur sur la branche du lot, compte rendu | — |
 | 6. Relire le code final | conformité | liste des écarts, lot par lot | — |
-| 6 bis. Fusionner chaque lot relu | l'agent qui conduit le chantier, sans attendre de demande (DEC-079) | lots fusionnés dans `main`, contrôles repassés sur `main` | — |
+| 6 bis. Fusionner chaque lot relu | l'agent qui conduit le chantier, sans attendre de demande (DEC-079) | lots fusionnés dans `develop`, contrôles repassés sur `develop` (DEC-089) | — |
 | 7. Mesurer | mesures, un banc à la fois | résultats JSON | — |
 | 8. Rapporter | mesures | `RAPPORT-P#.md` | — |
 | 9. Valider | **mainteneur** | accord | **STOP-chantier** |
@@ -130,7 +130,7 @@ Détail des rôles et consignes de lancement : `docs/agents/README.md`.
 |---------|:---:|-----------|
 | Relecture de plusieurs specs | oui | une spec par agent |
 | Rédaction de plusieurs designs d'un chantier | oui | un design par agent ; valider d'abord ceux dont les autres dépendent |
-| Implémentation de plusieurs lots | oui | lots disjoints en fichiers ; un lot = un arbre de travail git = une branche, sur laquelle l'implémenteur committe (DEC-062) ; la fusion vers `main` attend le mainteneur |
+| Implémentation de plusieurs lots | oui | lots disjoints en fichiers ; un lot = un arbre de travail git = une branche, sur laquelle l'implémenteur committe (DEC-062) ; la fusion vers `develop` attend les relectures, pas le mainteneur (DEC-079, DEC-089) |
 | Bancs | **non** | un seul à la fois sur la machine |
 | Deux chantiers | **non** | interdit par le brief |
 

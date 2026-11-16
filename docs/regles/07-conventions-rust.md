@@ -168,7 +168,7 @@ l'agent qui conduit le chantier qui tranche, en inscrivant ou non la crate-front
 
 - Un lot de design = un arbre de travail git = une branche = une suite de commits
   cohérente (DEC-062). L'implémenteur committe sur la branche de son lot, dans son arbre.
-  Il ne committe jamais sur `main` et ne pousse rien.
+  Il ne committe jamais sur `develop` ni sur `main`, et ne pousse rien.
 - Message : `P#(crate): résumé à l'impératif`, en anglais. Exemple :
   `P1(ecs): add archetype storage`.
 - Deux lots ne modifient jamais le même fichier (section « Découpage en lots » du design).
@@ -177,7 +177,9 @@ l'agent qui conduit le chantier qui tranche, en inscrivant ou non la crate-front
   sur la branche du lot.
 - Rien n'est fusionné sans relecture complète, sans relecture de conformité, ni sans
   passer `tools/check-conformite.sh` et les contrôles de `AGENTS.md`. Un lot relu est
-  fusionné par l'agent qui conduit le chantier, sans attendre de demande (DEC-079), qui
-  pousse ensuite `main` (DEC-085) : `main` seulement, jamais en force, jamais une branche
-  de lot. La CI ne tourne que sur `main` et sur une demande de fusion : comment une
-  branche de lot y passe avant sa fusion se règle en P0 (tâche 9).
+  fusionné par l'agent qui conduit le chantier, sans attendre de demande (DEC-079), dans
+  `develop` ; il pousse ensuite `develop` (DEC-085, DEC-089), jamais en force, jamais une
+  branche de lot. `main` est la branche de la CI : elle n'avance qu'à la fin de chaque
+  chantier, avant la porte, quand l'agent y fusionne `develop` et pousse `main`. La CI
+  tourne alors une fois ; l'agent regarde son résultat, corrige si elle échoue, et l'écrit
+  dans le rapport (DEC-089).
