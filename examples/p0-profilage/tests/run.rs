@@ -6,21 +6,25 @@
 
 use std::error::Error;
 use std::io;
-use std::net::{Ipv4Addr, TcpListener};
+use std::net::TcpListener;
 use std::process::{Command, Output};
 use std::sync::{Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
 
-use t3dd_profiling::{INSTRUMENTED, TRACY_PROTOCOL_VERSION, TRACY_RELEASE};
+use t3dd_profiling::{
+    INSTRUMENTED, TRACY_ADDRESS, TRACY_PORT_VARIABLE, TRACY_PROTOCOL_VERSION, TRACY_RELEASE,
+};
 
 /// The example, built by Cargo for these tests.
 const EXAMPLE: &str = env!("CARGO_BIN_EXE_p0-profilage");
 
-/// Environment variable that sets the port of the embedded profiler client.
-const PROFILER_PORT_VARIABLE: &str = "TRACY_PORT";
-
 /// Exit status of a command line the example does not understand.
 const EXIT_USAGE: i32 = 2;
+
+/// A frame duration no run of these tests may wait out: far longer than a process takes
+/// to start and to end on the slowest machine, so that a run which waited it out cannot
+/// pass for a slow one.
+const LONG_FRAME: Duration = Duration::from_secs(30);
 
 type TestResult = Result<(), Box<dyn Error>>;
 
@@ -36,19 +40,21 @@ fn one_run_at_a_time() -> MutexGuard<'static, ()> {
         .unwrap_or_else(PoisonError::into_inner)
 }
 
-/// A loopback port nothing listens on. Each run gets its own, away from the default port
-/// a profiler session on this machine may be watching.
+/// A port nothing listens on, at the address of the profiler client. Each run gets its
+/// own, away from the ports a profiler session on this machine may be watching.
 fn free_port() -> io::Result<u16> {
-    Ok(TcpListener::bind((Ipv4Addr::LOCALHOST, 0))?
-        .local_addr()?
-        .port())
+    Ok(TcpListener::bind((TRACY_ADDRESS, 0))?.local_addr()?.port())
+}
+
+/// The example, with its profiler client told to listen on `port`.
+fn example_command(port: u16) -> Command {
+    let mut command = Command::new(EXAMPLE);
+    command.env(TRACY_PORT_VARIABLE, port.to_string());
+    command
 }
 
 fn run_example(arguments: &[&str]) -> io::Result<Output> {
-    Command::new(EXAMPLE)
-        .args(arguments)
-        .env(PROFILER_PORT_VARIABLE, free_port()?.to_string())
-        .output()
+    example_command(free_port()?).args(arguments).output()
 }
 
 #[test]
@@ -83,9 +89,30 @@ fn a_run_prints_its_result_as_one_line_of_json() -> TestResult {
 #[test]
 fn a_run_without_frames_ends_at_once() -> TestResult {
     let _exclusive = one_run_at_a_time();
-    let output = run_example(&["--frames", "0", "--workers", "0"])?;
+    // The main loop is done as soon as it starts, while a worker rests a whole frame
+    // duration after its first job: the run must not wait for that rest. Which path ends
+    // it depends on the race between the threads: a worker either finds the main loop
+    // already done, or is woken out of its rest. The unit tests of the example hold a
+    // worker at rest first, to check the wake-up on its own.
+    let start = Instant::now();
+    let output = run_example(&[
+        "--frames",
+        "0",
+        "--workers",
+        "2",
+        "--work-steps",
+        "10",
+        "--frame-micros",
+        &LONG_FRAME.as_micros().to_string(),
+    ])?;
+    let elapsed = start.elapsed();
+
     assert!(output.status.success(), "{:?}", output.status);
     assert!(String::from_utf8(output.stdout)?.contains("\"frames\":0"));
+    assert!(
+        elapsed < LONG_FRAME,
+        "the run took {elapsed:?}: it waited out the rest of a worker, {LONG_FRAME:?}",
+    );
     Ok(())
 }
 
@@ -166,15 +193,16 @@ fn a_command_line_that_is_not_understood_is_refused() -> TestResult {
 /// Plays the part of a profiler in front of an instrumented example.
 #[cfg(feature = "instrumentation")]
 mod profiler_link {
-    use std::io::{self, Read, Write};
-    use std::net::{Ipv4Addr, TcpStream};
-    use std::process::{Command, Stdio};
+    use std::error::Error;
+    use std::io::{self, BufRead, BufReader, Read, Write};
+    use std::net::TcpStream;
+    use std::process::{Child, ExitStatus, Stdio};
     use std::thread;
     use std::time::{Duration, Instant};
 
-    use t3dd_profiling::TRACY_PROTOCOL_VERSION;
+    use t3dd_profiling::{TRACY_ADDRESS, TRACY_PROTOCOL_VERSION};
 
-    use super::{EXAMPLE, PROFILER_PORT_VARIABLE, TestResult, free_port, one_run_at_a_time};
+    use super::{TestResult, example_command, free_port, one_run_at_a_time};
 
     /// What a profiler sends first, followed by its protocol version; then the two answers
     /// of the client this test expects. All three are fixed by the Tracy protocol.
@@ -183,23 +211,50 @@ mod profiler_link {
     const HANDSHAKE_PROTOCOL_MISMATCH: u8 = 2;
 
     /// How long the example waits for this test to connect: ample for a process to start
-    /// and for its client to listen, and the longest this test can last if it fails.
+    /// and for its client to listen.
     const PROFILER_ALLOWANCE: Duration = Duration::from_secs(10);
 
-    /// Pause between two attempts to reach the client while the example starts.
-    const CONNECT_PAUSE: Duration = Duration::from_millis(10);
+    /// The frames the example runs once it has seen the profiler: twenty of ten
+    /// milliseconds, a fifth of a second.
+    ///
+    /// The client counts a profiler as connected just before it sends its welcome. A run
+    /// that ended in that instant would end the process with the welcome unsent: this one
+    /// lasts far longer than the client takes to go from one statement to the next, and
+    /// stays short for a test.
+    const WATCHED_FRAMES: &str = "20";
+    const WATCHED_FRAME_MICROS: &str = "10000";
+
+    /// How long the example may take to end once it has printed its result and both links
+    /// are closed. On some systems the client holds the process until the profiler has
+    /// answered it or gone: it notices a closed link at once, and this bounds the test if
+    /// it does not.
+    const EXIT_ALLOWANCE: Duration = Duration::from_secs(10);
+
+    /// Pause between two attempts to reach the client while the example starts, and
+    /// between two looks at whether the example has ended.
+    const POLL_PAUSE: Duration = Duration::from_millis(10);
 
     /// Longest wait for the answer of the client, which itself gives a profiler two
     /// seconds to speak.
     const ANSWER_TIMEOUT: Duration = Duration::from_secs(2);
 
+    /// What the client and the example said to this test.
+    struct Exchange {
+        /// Answer of the client to a profiler of another protocol.
+        refusal: u8,
+        /// Answer of the client to a profiler of the documented protocol.
+        welcome: u8,
+        /// The line the example printed when its frames were done.
+        result: String,
+    }
+
     fn connect(port: u16) -> io::Result<TcpStream> {
         let start = Instant::now();
         loop {
-            match TcpStream::connect((Ipv4Addr::LOCALHOST, port)) {
+            match TcpStream::connect((TRACY_ADDRESS, port)) {
                 Ok(link) => return Ok(link),
                 Err(error) if start.elapsed() >= PROFILER_ALLOWANCE => return Err(error),
-                Err(_) => thread::sleep(CONNECT_PAUSE),
+                Err(_) => thread::sleep(POLL_PAUSE),
             }
         }
     }
@@ -217,34 +272,79 @@ mod profiler_link {
         Ok((status[0], link))
     }
 
+    /// Greets the client of `example` as two profilers, then reads the result the example
+    /// prints. Both links are closed when this returns, whatever it returns.
+    fn play_profiler(port: u16, example: &mut Child) -> Result<Exchange, Box<dyn Error>> {
+        // The refusal comes first: a client records one capture, for one profiler, and
+        // turns every later one away once it has welcomed the first.
+        let (refusal, refused_link) = greet(port, TRACY_PROTOCOL_VERSION + 1)?;
+        drop(refused_link);
+        // This link stays open until the example has printed its result: the example runs
+        // its frames as soon as it sees the profiler, and reports whether one was still
+        // there at the end.
+        let (welcome, _welcomed_link) = greet(port, TRACY_PROTOCOL_VERSION)?;
+
+        let printed = example
+            .stdout
+            .as_mut()
+            .ok_or("the example was started without a pipe to read its result from")?;
+        let mut result = String::new();
+        BufReader::new(printed).read_line(&mut result)?;
+        Ok(Exchange {
+            refusal,
+            welcome,
+            result,
+        })
+    }
+
+    /// Waits for `example` to end, for `allowance` at the longest. Past it the example is
+    /// killed and reaped, and that is an error.
+    fn end_within(example: &mut Child, allowance: Duration) -> Result<ExitStatus, Box<dyn Error>> {
+        let start = Instant::now();
+        loop {
+            if let Some(status) = example.try_wait()? {
+                return Ok(status);
+            }
+            if start.elapsed() >= allowance {
+                example.kill()?;
+                example.wait()?;
+                return Err(format!(
+                    "the example had not ended {allowance:?} after the profiler left: killed"
+                )
+                .into());
+            }
+            thread::sleep(POLL_PAUSE);
+        }
+    }
+
     #[test]
     fn the_embedded_client_welcomes_a_profiler_of_the_documented_protocol() -> TestResult {
         let _exclusive = one_run_at_a_time();
         let port = free_port()?;
         let allowance = PROFILER_ALLOWANCE.as_millis().to_string();
-        let example = Command::new(EXAMPLE)
-            .args(["--frames", "3", "--frame-micros", "0", "--workers", "0"])
-            .args(["--wait-for-profiler-ms", &allowance])
-            .env(PROFILER_PORT_VARIABLE, port.to_string())
+        let mut example = example_command(port)
+            .args(["--frames", WATCHED_FRAMES])
+            .args(["--frame-micros", WATCHED_FRAME_MICROS])
+            .args(["--workers", "0", "--wait-for-profiler-ms", &allowance])
             .stdout(Stdio::piped())
             .stderr(Stdio::null())
             .spawn()?;
 
-        // The refusal comes first: a client records one capture, for one profiler, and
-        // turns every later one away once it has welcomed the first.
-        let other_protocol = greet(port, TRACY_PROTOCOL_VERSION + 1);
-        let documented_protocol = greet(port, TRACY_PROTOCOL_VERSION);
-        // Both links stay open until the example has ended: it runs its frames as soon as
-        // it sees the profiler, and reports whether one was still there at the end.
-        let output = example.wait_with_output()?;
+        let exchange = play_profiler(port, &mut example);
+        // Whatever was exchanged, the example is waited for, and not for ever: no test
+        // leaves a process behind, nor hangs on one.
+        let status = end_within(&mut example, EXIT_ALLOWANCE);
 
-        let (refusal, _refused_link) = other_protocol?;
-        let (welcome, _welcomed_link) = documented_protocol?;
-        assert_eq!(refusal, HANDSHAKE_PROTOCOL_MISMATCH);
-        assert_eq!(welcome, HANDSHAKE_WELCOME);
-        assert!(output.status.success(), "{:?}", output.status);
-        let result = String::from_utf8(output.stdout)?;
-        assert!(result.contains("\"profiler_connected\":true"), "{result}");
+        let exchange = exchange?;
+        let status = status?;
+        assert_eq!(exchange.refusal, HANDSHAKE_PROTOCOL_MISMATCH);
+        assert_eq!(exchange.welcome, HANDSHAKE_WELCOME);
+        assert!(status.success(), "{status:?}");
+        assert!(
+            exchange.result.contains("\"profiler_connected\":true"),
+            "{}",
+            exchange.result
+        );
         Ok(())
     }
 }
