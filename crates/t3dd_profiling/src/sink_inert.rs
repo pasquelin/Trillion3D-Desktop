@@ -4,6 +4,8 @@
 //! always inlined. The assertions at the end of this file hold the first half of that
 //! claim at compile time.
 
+use crate::gpu::{GpuApi, GpuClock, GpuTimelineError};
+
 #[derive(Clone, Copy)]
 pub struct ZoneSite;
 
@@ -25,6 +27,45 @@ pub const fn name_current_thread(_name: &str) {}
 #[inline(always)]
 pub const fn is_profiler_connected() -> bool {
     false
+}
+
+/// No value of this type exists: without instrumentation no GPU timestamp is ever pending.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum TimestampSlot {}
+
+pub struct GpuTimeline;
+
+impl GpuTimeline {
+    #[inline(always)]
+    pub const fn new(
+        _name: &str,
+        _api: GpuApi,
+        _clock: GpuClock,
+    ) -> Result<Self, GpuTimelineError> {
+        Ok(Self)
+    }
+
+    #[inline(always)]
+    pub const fn begin_zone(&mut self, _site: ZoneSite) -> Option<TimestampSlot> {
+        None
+    }
+
+    #[inline(always)]
+    pub const fn end_zone(&mut self) -> Option<TimestampSlot> {
+        None
+    }
+
+    #[inline(always)]
+    pub const fn resolve(
+        &mut self,
+        slot: TimestampSlot,
+        _gpu_ticks: i64,
+    ) -> Result<(), GpuTimelineError> {
+        match slot {}
+    }
+
+    #[inline(always)]
+    pub const fn resynchronize(&mut self, _gpu_ticks: i64) {}
 }
 
 /// What the exported macros expand to in this build.
@@ -69,4 +110,6 @@ const _: () = {
 
     assert!(size_of::<crate::ZoneSite>() == 0);
     assert!(size_of::<crate::CpuZone>() == 0 && !needs_drop::<crate::CpuZone>());
+    assert!(size_of::<crate::GpuTimeline>() == 0 && !needs_drop::<crate::GpuTimeline>());
+    assert!(size_of::<Option<crate::GpuTimestampSlot>>() == 0);
 };

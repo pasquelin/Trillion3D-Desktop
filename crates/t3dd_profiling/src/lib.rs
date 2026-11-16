@@ -1,5 +1,5 @@
-//! Instrumentation of the engine for the Tracy profiler: CPU zones, plots, thread names
-//! and the frame mark.
+//! Instrumentation of the engine for the Tracy profiler: CPU zones, plots, thread names,
+//! the frame mark, and the interface of timestamped GPU zones.
 //!
 //! Work package P0. Choices recorded in `docs/design/workspace.md`.
 //!
@@ -35,6 +35,7 @@
 //! | Mark the end of a frame | [`mark_frame`] |
 //! | Draw a value over time | [`plot!`] |
 //! | Name a thread in the capture | [`name_current_thread`] |
+//! | Time a pass on the GPU | [`GpuTimeline`], with [`zone_site!`] |
 //! | Know whether someone is watching | [`is_profiler_connected`], [`INSTRUMENTED`] |
 //!
 //! ```
@@ -49,10 +50,13 @@
 //! ```
 
 mod cpu;
+mod gpu;
 #[cfg(not(feature = "instrumentation"))]
 mod sink_inert;
 #[cfg(feature = "instrumentation")]
 mod sink_tracy;
+#[cfg(any(test, feature = "instrumentation"))]
+mod timestamp_ring;
 
 #[cfg(not(feature = "instrumentation"))]
 use sink_inert as sink;
@@ -60,6 +64,7 @@ use sink_inert as sink;
 use sink_tracy as sink;
 
 pub use cpu::{CpuZone, ZoneSite, is_profiler_connected, mark_frame, name_current_thread};
+pub use gpu::{GpuApi, GpuClock, GpuTimeline, GpuTimelineError, GpuTimestampSlot};
 
 /// What the exported macros expand to. Not part of the interface: it differs between the
 /// two builds, and only the macros of this crate may name it.
@@ -86,13 +91,14 @@ pub const TRACY_PROTOCOL_VERSION: u32 = 82;
 /// Declares an instrumented place in the code and returns its [`ZoneSite`].
 ///
 /// The site records the given name with the file, the line and the function of the macro
-/// call. It is built once and reused on every pass. [`cpu_zone!`] declares its own site.
+/// call. It is built once and reused on every pass. [`cpu_zone!`] declares its own site;
+/// call this macro directly for GPU zones ([`GpuTimeline::begin_zone`]).
 ///
 /// The name is a string literal: zone names are static, so that opening a zone neither
 /// allocates nor copies text.
 ///
 /// ```
-/// let site: t3dd_profiling::ZoneSite = t3dd_profiling::zone_site!("simulate");
+/// let site: t3dd_profiling::ZoneSite = t3dd_profiling::zone_site!("shadow pass");
 /// # let _ = site;
 /// ```
 #[macro_export]
