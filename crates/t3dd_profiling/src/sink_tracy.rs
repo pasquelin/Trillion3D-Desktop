@@ -20,9 +20,10 @@ const NO_CALL_STACK: u16 = 0;
 
 /// True on the systems where the client library never stops its client: Apple's. There
 /// the client lives on the heap and is never destroyed, so nothing sends what it still
-/// holds when the process ends. Everywhere else the client is a static object: it is
-/// destroyed at the end of the process, which waits for its sending thread, and that
-/// thread sends what remains before it returns.
+/// holds when the process ends: the limit the manual of Tracy states in its section
+/// "Apple woes". Everywhere else the client is a static object: it is destroyed at the
+/// end of the process, which waits for its sending thread, and that thread sends what
+/// remains before it returns.
 const CLIENT_IS_NEVER_STOPPED: bool = cfg!(target_vendor = "apple");
 
 /// How long the sending thread of the client sleeps when it finds nothing to send, before

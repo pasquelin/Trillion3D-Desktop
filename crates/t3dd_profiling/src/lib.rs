@@ -40,13 +40,17 @@
 //! environment variable named by [`TRACY_PORT_VARIABLE`].
 //!
 //! A capture holds what the profiler received while the program ran. On Apple systems the
-//! client library never stops its client, and two things follow.
+//! client library never stops its client. The limit is a known one: the manual of Tracy
+//! states it in its section "Apple woes", where it says that the `TRACY_NO_EXIT` mode is
+//! not supported and that "profiling is interrupted when the application exits", which
+//! "will result in missing zones". Neither the `TRACY_NO_EXIT` variable nor the
+//! `flush-on-exit` option of the client library changes it: both only act when the client
+//! is stopped, which never happens there. Two things follow.
 //!
-//! - Nothing holds a program back once it is done, not even the `TRACY_NO_EXIT` variable
-//!   of Tracy: a short program waits for the profiler itself before it records, with
-//!   [`is_profiler_connected`]. A profiler started before the program is not to be
-//!   counted on: the command-line capture tool of this release gives up at once when
-//!   nothing listens yet, as seen on macOS.
+//! - Nothing holds a program back once it is done: a short program waits for the profiler
+//!   itself before it records, with [`is_profiler_connected`]. A profiler started before
+//!   the program is not to be counted on: the command-line capture tool of this release
+//!   gives up at once when nothing listens yet, as seen on macOS.
 //! - Nothing sends what the client still holds when the process ends. Its sending thread
 //!   looks for events at a fixed period when it has none to send: what is emitted within
 //!   its last period may not leave, and the capture then lacks the end of the last frame.

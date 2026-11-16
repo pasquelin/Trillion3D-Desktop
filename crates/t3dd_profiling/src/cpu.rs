@@ -90,13 +90,19 @@ pub fn is_profiler_connected() -> bool {
 /// process ends. Never call it in a frame: it may put the calling thread to sleep.
 ///
 /// This is a wait, not a guarantee. On Apple systems the client library never stops its
-/// client: when the process ends, nothing sends what the client still holds. And the
-/// sending thread of the client, when it finds nothing to send, sleeps a fixed period
-/// before it looks again: what is emitted during its last sleep is lost, which takes the
-/// end of the last frame out of the capture. This function waits two of those periods,
-/// time for that thread to come round and send. Nothing tells it that the events have
-/// left: a machine busy enough can still lose them. A clean stop of the client will
-/// replace this wait once the client can be stopped from here.
+/// client: when the process ends, nothing sends what the client still holds. The manual
+/// of Tracy states that limit in its section "Apple woes": "profiling is interrupted when
+/// the application exits", which "will result in missing zones". Neither the
+/// `TRACY_NO_EXIT` variable nor the `flush-on-exit` option of the client library changes
+/// it: both only act when the client is stopped, which never happens there.
+///
+/// What is lost is what the client had not sent yet. Its sending thread, when it finds
+/// nothing to send, sleeps a fixed period before it looks again: what is emitted during
+/// its last sleep never leaves, which takes the end of the last frame out of the capture.
+/// This function waits two of those periods, time for that thread to come round and send.
+/// Nothing tells it that the events have left: a machine busy enough can still lose them.
+/// A clean stop of the client will replace this wait once the client can be stopped from
+/// here.
 ///
 /// It returns at once when there is nothing to wait for: when no profiler is connected,
 /// since the client then sends nothing; on the systems where the client stops by itself
