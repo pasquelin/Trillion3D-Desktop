@@ -267,28 +267,45 @@ fn parse_table(text: &str, path: &Path) -> Result<Layers> {
         if line.trim().is_empty() || line.starts_with(TABLE_COMMENT) {
             continue;
         }
-        let declaration = |reason: String| Error::Declaration {
-            path: path.to_path_buf(),
-            line: index + 1,
-            reason,
-        };
-        let columns: Vec<&str> = line.split('\t').collect();
-        let (Some(name), Some(layer)) = (
-            columns.get(TABLE_NAME_COLUMN),
-            columns.get(TABLE_LAYER_COLUMN),
-        ) else {
-            return Err(declaration(
+        let error = declaration(path, index);
+        let column = |number: usize| line.split('\t').nth(number);
+        let (Some(name), Some(layer)) = (column(TABLE_NAME_COLUMN), column(TABLE_LAYER_COLUMN))
+        else {
+            return Err(error(
                 "too few columns for a crate and its layer".to_owned(),
             ));
         };
-        let layer = layer
-            .parse()
-            .map_err(|_| declaration(format!("`{layer}` is not a layer number")))?;
-        if layers.insert((*name).to_owned(), layer).is_some() {
-            return Err(declaration(format!("`{name}` is listed twice")));
-        }
+        insert_once(&mut layers, name, parse_layer(layer, &error)?, &error)?;
     }
     Ok(layers)
+}
+
+/// The error for the line at `index`, counted from zero, of the declaration file at `path`.
+fn declaration(path: &Path, index: usize) -> impl Fn(String) -> Error {
+    move |reason| Error::Declaration {
+        path: path.to_path_buf(),
+        line: index + 1,
+        reason,
+    }
+}
+
+/// Reads a layer number.
+fn parse_layer(text: &str, error: &impl Fn(String) -> Error) -> Result<u32> {
+    text.parse()
+        .map_err(|_| error(format!("`{text}` is not a layer number")))
+}
+
+/// Records the layer of a crate, which the file must name only once.
+fn insert_once(
+    layers: &mut Layers,
+    name: &str,
+    layer: u32,
+    error: &impl Fn(String) -> Error,
+) -> Result<()> {
+    match layers.insert(name.to_owned(), layer) {
+        None => Ok(()),
+        Some(_) => Err(error(format!("`{name}` is listed twice"))),
+    }
 }
 
 /// Reads the map of the crates: the layer under which it lists each crate.
@@ -296,31 +313,33 @@ fn parse_map(text: &str, path: &Path) -> Result<Layers> {
     let mut layers = Layers::new();
     let mut section = None;
     for (index, line) in text.lines().enumerate() {
-        let declaration = |reason: String| Error::Declaration {
-            path: path.to_path_buf(),
-            line: index + 1,
-            reason,
-        };
+        let error = declaration(path, index);
         if let Some(heading) = line.strip_prefix(MAP_LAYER_HEADING) {
             let number = heading.split_whitespace().next().unwrap_or_default();
-            let layer: u32 = number
-                .parse()
-                .map_err(|_| declaration(format!("`{number}` is not a layer number")))?;
-            section = Some(layer);
+            section = Some(parse_layer(number, &error)?);
         } else if line.starts_with(MAP_HEADING) {
             section = None;
         } else if let (Some(layer), Some(row)) = (section, line.strip_prefix(MAP_CRATE_ROW)) {
             let Some((name, _)) = row.split_once('`') else {
-                return Err(declaration(
+                return Err(error(
                     "a crate name is not closed by a backquote".to_owned(),
                 ));
             };
-            if layers.insert(name.to_owned(), layer).is_some() {
-                return Err(declaration(format!("`{name}` is listed twice")));
-            }
+            insert_once(&mut layers, name, layer, &error)?;
         }
     }
     Ok(layers)
+}
+
+/// Where a member of the workspace stands with respect to the layers.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Placement {
+    /// It lives outside the engine directory: it has no layer.
+    Outside,
+    /// A crate of the engine the table does not list: its layer is unknown.
+    Unlisted,
+    /// A crate of the engine, in the layer the table gives it.
+    Layer(u32),
 }
 
 /// Compares the workspace with the declarations. Reads nothing: everything is given.
@@ -328,72 +347,57 @@ fn inspect(workspace: &Workspace, table: &Layers, map: &Layers) -> Report {
     let engine_directory = workspace.root.join(ENGINE_DIRECTORY);
     let mut violations = Vec::new();
 
-    // The layer of each member: the one the table gives to a crate of the engine, none
-    // for a member that lives outside the engine.
-    let mut is_engine = Vec::with_capacity(workspace.members.len());
-    let mut layers = Vec::with_capacity(workspace.members.len());
+    // Where each member stands, by its index; and the names of the crates of the engine,
+    // sorted because the members are, to find the lines of the table no crate answers.
+    let mut placements = Vec::with_capacity(workspace.members.len());
+    let mut engine_names = Vec::with_capacity(workspace.members.len());
     for member in &workspace.members {
-        let engine = member.directory().starts_with(&engine_directory);
-        let layer = if engine {
-            table.get(&member.name).copied()
-        } else {
-            None
-        };
-        if engine {
-            match layer {
-                None => violations.push(Violation::MissingFromTable {
+        let placement = if !member.directory().starts_with(&engine_directory) {
+            Placement::Outside
+        } else if let Some(&expected) = table.get(&member.name) {
+            if member.declared_layer != Some(expected) {
+                violations.push(Violation::ManifestDisagrees {
                     name: member.name.clone(),
-                }),
-                Some(expected) => {
-                    if member.declared_layer != Some(expected) {
-                        violations.push(Violation::ManifestDisagrees {
-                            name: member.name.clone(),
-                            table: expected,
-                            manifest: member.declared_layer,
-                        });
-                    }
-                    let listed = map.get(&member.name).copied();
-                    if listed != Some(expected) {
-                        violations.push(Violation::MapDisagrees {
-                            name: member.name.clone(),
-                            table: expected,
-                            map: listed,
-                        });
-                    }
-                }
+                    table: expected,
+                    manifest: member.declared_layer,
+                });
             }
+            let listed = map.get(&member.name).copied();
+            if listed != Some(expected) {
+                violations.push(Violation::MapDisagrees {
+                    name: member.name.clone(),
+                    table: expected,
+                    map: listed,
+                });
+            }
+            Placement::Layer(expected)
+        } else {
+            violations.push(Violation::MissingFromTable {
+                name: member.name.clone(),
+            });
+            Placement::Unlisted
+        };
+        if placement != Placement::Outside {
+            engine_names.push(member.name.as_str());
         }
-        is_engine.push(engine);
-        layers.push(layer);
+        placements.push(placement);
     }
-    let engine_crates = is_engine.iter().filter(|engine| **engine).count();
 
-    let in_engine = |name: &str| {
-        workspace
-            .member(name)
-            .is_some_and(|(index, _)| is_engine.get(index) == Some(&true))
-    };
-    for name in table.keys().filter(|name| !in_engine(name)) {
-        violations.push(Violation::MissingFromWorkspace { name: name.clone() });
+    for name in table.keys() {
+        if engine_names.binary_search(&name.as_str()).is_err() {
+            violations.push(Violation::MissingFromWorkspace { name: name.clone() });
+        }
     }
     for name in map.keys().filter(|name| !table.contains_key(*name)) {
         violations.push(Violation::MapNamesUnknownCrate { name: name.clone() });
     }
 
+    // The indices of the edges are those of the members: `Workspace::edges` numbers them.
     let edges = workspace.edges();
-    let name_of = |index: usize| {
-        workspace
-            .members
-            .get(index)
-            .map(|member| member.name.clone())
-            .unwrap_or_default()
-    };
+    let name_of = |index: usize| workspace.members[index].name.clone();
     for edge in &edges {
-        let from_layer = layers.get(edge.from).copied().flatten();
-        let to_layer = layers.get(edge.to).copied().flatten();
-        let to_engine = is_engine.get(edge.to) == Some(&true);
-        match (from_layer, to_layer) {
-            (Some(from_layer), Some(to_layer)) if to_layer > from_layer => {
+        match (placements[edge.from], placements[edge.to]) {
+            (Placement::Layer(from_layer), Placement::Layer(to_layer)) if to_layer > from_layer => {
                 violations.push(Violation::UpwardDependency {
                     from: name_of(edge.from),
                     from_layer,
@@ -402,7 +406,7 @@ fn inspect(workspace: &Workspace, table: &Layers, map: &Layers) -> Report {
                     kind: edge.kind,
                 });
             }
-            (Some(_), None) if !to_engine => {
+            (Placement::Layer(_), Placement::Outside) => {
                 violations.push(Violation::EngineDependsOnTooling {
                     from: name_of(edge.from),
                     to: name_of(edge.to),
@@ -423,7 +427,7 @@ fn inspect(workspace: &Workspace, table: &Layers, map: &Layers) -> Report {
 
     Report {
         members: workspace.members.len(),
-        engine_crates,
+        engine_crates: engine_names.len(),
         dependencies: edges.len(),
         violations,
     }
@@ -444,13 +448,11 @@ enum Visit {
 /// each as the nodes it goes through, in order.
 ///
 /// A depth-first search that keeps its own stack: the depth of the graph does not bound
-/// what it can walk.
+/// what it can walk. Every edge must join two of the `count` nodes.
 fn find_cycles(count: usize, edges: &[Edge]) -> Vec<Vec<usize>> {
     let mut successors = vec![Vec::new(); count];
     for edge in edges {
-        if let Some(list) = successors.get_mut(edge.from) {
-            list.push(edge.to);
-        }
+        successors[edge.from].push(edge.to);
     }
     for list in &mut successors {
         list.sort_unstable();
@@ -459,50 +461,45 @@ fn find_cycles(count: usize, edges: &[Edge]) -> Vec<Vec<usize>> {
 
     let mut cycles = Vec::new();
     let mut state = vec![Visit::Unseen; count];
+    // The path being explored: each of its nodes, with the next of its successors to try.
+    let mut path: Vec<(usize, usize)> = Vec::new();
     for start in 0..count {
-        if state.get(start) != Some(&Visit::Unseen) {
+        if state[start] != Visit::Unseen {
             continue;
         }
-        // The path being explored, and for each of its nodes the next successor to try.
-        let mut path = vec![start];
-        let mut next = vec![0_usize];
-        set(&mut state, start, Visit::OnPath);
-        while let (Some(&node), Some(cursor)) = (path.last(), next.last_mut()) {
-            let successor = successors
-                .get(node)
-                .and_then(|list| list.get(*cursor))
-                .copied();
+        state[start] = Visit::OnPath;
+        path.push((start, 0));
+        while let Some((node, cursor)) = path.last_mut() {
+            let node = *node;
+            let successor = successors[node].get(*cursor).copied();
             *cursor += 1;
-            match successor {
-                None => {
-                    set(&mut state, node, Visit::Done);
-                    path.pop();
-                    next.pop();
+            let Some(successor) = successor else {
+                state[node] = Visit::Done;
+                path.pop();
+                continue;
+            };
+            match state[successor] {
+                Visit::Unseen => {
+                    state[successor] = Visit::OnPath;
+                    path.push((successor, 0));
                 }
-                Some(successor) => match state.get(successor) {
-                    Some(Visit::Unseen) => {
-                        set(&mut state, successor, Visit::OnPath);
-                        path.push(successor);
-                        next.push(0);
+                Visit::OnPath => {
+                    if let Some(opening) =
+                        path.iter().position(|&(on_path, _)| on_path == successor)
+                    {
+                        cycles.push(
+                            path[opening..]
+                                .iter()
+                                .map(|&(on_path, _)| on_path)
+                                .collect(),
+                        );
                     }
-                    Some(Visit::OnPath) => {
-                        let opening = path.iter().position(|&on_path| on_path == successor);
-                        if let Some(circle) = opening.and_then(|opening| path.get(opening..)) {
-                            cycles.push(circle.to_vec());
-                        }
-                    }
-                    Some(Visit::Done) | None => {}
-                },
+                }
+                Visit::Done => {}
             }
         }
     }
     cycles
-}
-
-fn set(state: &mut [Visit], node: usize, visit: Visit) {
-    if let Some(slot) = state.get_mut(node) {
-        *slot = visit;
-    }
 }
 
 #[cfg(test)]

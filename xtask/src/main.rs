@@ -25,6 +25,7 @@ mod workspace;
 
 use std::env;
 use std::io::{self, Write};
+use std::path::PathBuf;
 use std::process::ExitCode;
 
 use crate::cli::Invocation;
@@ -54,7 +55,6 @@ fn run() -> Result<ExitCode> {
             })
         })
         .collect::<Result<Vec<String>>>()?;
-    let start = env::current_dir().map_err(Error::io("read", "the current directory"))?;
 
     match cli::parse(&arguments)? {
         Invocation::Help => {
@@ -62,10 +62,11 @@ fn run() -> Result<ExitCode> {
             Ok(ExitCode::SUCCESS)
         }
         Invocation::CrateGraph => {
-            let report = crate_graph::verify(&Workspace::load(&start)?)?;
+            let report = crate_graph::verify(&Workspace::load(&current_directory()?)?)?;
             print(&report.to_json().to_pretty_string())?;
+            let mut stderr = io::stderr().lock();
             for violation in &report.violations {
-                writeln!(io::stderr(), "crate-graph: {violation}")
+                writeln!(stderr, "crate-graph: {violation}")
                     .map_err(Error::io("write", "standard error"))?;
             }
             Ok(if report.violations.is_empty() {
@@ -75,7 +76,7 @@ fn run() -> Result<ExitCode> {
             })
         }
         Invocation::BuildTime(options) => {
-            let result = build_time::run(&options, &start, &mut io::stderr())?;
+            let result = build_time::run(&options, &current_directory()?, &mut io::stderr())?;
             // A result written to a file is not printed too: one place holds it.
             if options.output.is_none() {
                 print(&result.to_pretty_string())?;
@@ -83,6 +84,11 @@ fn run() -> Result<ExitCode> {
             Ok(ExitCode::SUCCESS)
         }
     }
+}
+
+/// The directory the tool was started from, where a command looks for the workspace.
+fn current_directory() -> Result<PathBuf> {
+    env::current_dir().map_err(Error::io("read", "the current directory"))
 }
 
 /// Writes the answer of a command on standard output.

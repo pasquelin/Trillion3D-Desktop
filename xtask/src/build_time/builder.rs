@@ -40,24 +40,31 @@ pub(super) struct Builder<'a> {
 }
 
 impl Builder<'_> {
+    /// A Cargo command on the copy, run from the workspace root and reading nothing:
+    /// `leading` (the subcommand and its first options), then the manifest of the copy.
+    fn cargo(&self, leading: &[&str]) -> Command {
+        let mut command = process::cargo();
+        command
+            .args(leading)
+            .arg("--manifest-path")
+            .arg(&self.layout.manifest)
+            .current_dir(self.root)
+            .stdin(Stdio::null());
+        command
+    }
+
     /// The measured command: the build of the copy, with the profile of the measure, its
     /// own target directory, and the directory of intermediate files pinned to it.
     fn command(&self) -> Result<Command> {
         let target = text_of(&self.layout.target)?;
-        let mut command = process::cargo();
+        let mut command = self.cargo(&["build", "--profile", &self.options.profile]);
         command
-            .arg("build")
-            .args(["--profile", &self.options.profile])
-            .arg("--manifest-path")
-            .arg(&self.layout.manifest)
             .args(["--target-dir", target])
             .args([
                 "--config",
                 &format!("{BUILD_DIRECTORY_KEY}={}", json::quote(target)),
             ])
-            .args(&self.options.cargo_arguments)
-            .current_dir(self.root)
-            .stdin(Stdio::null());
+            .args(&self.options.cargo_arguments);
         Ok(command)
     }
 
@@ -126,14 +133,8 @@ impl Builder<'_> {
 
     /// Downloads what the workspace depends on, so that no trial waits for the network.
     pub(super) fn fetch(&self, step: &str) -> Result<()> {
-        let mut command = process::cargo();
-        command
-            .arg("fetch")
-            .arg("--manifest-path")
-            .arg(&self.layout.manifest)
-            .current_dir(self.root)
-            .stdin(Stdio::null())
-            .stdout(Stdio::null());
+        let mut command = self.cargo(&["fetch"]);
+        command.stdout(Stdio::null());
         self.run(step, command).map(|_| ())
     }
 

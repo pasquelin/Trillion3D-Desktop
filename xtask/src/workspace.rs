@@ -138,7 +138,8 @@ impl Workspace {
             .iter()
             .map(member)
             .collect::<Result<Vec<Member>>>()?;
-        members.sort_by(|left, right| left.name.cmp(&right.name));
+        // Cargo refuses two members of the same name: no order between equals to keep.
+        members.sort_unstable_by(|left, right| left.name.cmp(&right.name));
         Ok(Self {
             root: PathBuf::from(string(&document, "workspace_root")?),
             target_directory: PathBuf::from(string(&document, "target_directory")?),
@@ -149,9 +150,9 @@ impl Workspace {
     /// The member named `name`, with its index.
     pub fn member(&self, name: &str) -> Option<(usize, &Member)> {
         self.members
-            .iter()
-            .enumerate()
-            .find(|(_, member)| member.name == name)
+            .binary_search_by(|member| member.name.as_str().cmp(name))
+            .ok()
+            .map(|index| (index, &self.members[index]))
     }
 
     /// The dependencies members declare on one another, of every kind.
@@ -165,7 +166,12 @@ impl Workspace {
             .enumerate()
             .map(|(index, member)| (member.directory(), index))
             .collect();
-        let mut edges = Vec::new();
+        let declared = self
+            .members
+            .iter()
+            .map(|member| member.path_dependencies.len())
+            .sum();
+        let mut edges = Vec::with_capacity(declared);
         for (from, member) in self.members.iter().enumerate() {
             for dependency in &member.path_dependencies {
                 if let Some(&to) = by_directory.get(dependency.directory.as_path()) {
@@ -180,34 +186,40 @@ impl Workspace {
         edges
     }
 
-    /// Names of the members that declare a dependency on the member at `index`, sorted.
+    /// Names of the members that declare a dependency on the member at `index`, sorted:
+    /// the members are, and each is named once.
     pub fn dependents_of(&self, index: usize) -> Vec<&str> {
-        let mut dependents: Vec<&str> = self
-            .edges()
+        let Some(target) = self.members.get(index).map(Member::directory) else {
+            return Vec::new();
+        };
+        self.members
             .iter()
-            .filter(|edge| edge.to == index && edge.from != index)
-            .filter_map(|edge| self.members.get(edge.from))
-            .map(|member| member.name.as_str())
-            .collect();
-        dependents.sort_unstable();
-        dependents.dedup();
-        dependents
+            .enumerate()
+            .filter(|&(from, member)| {
+                from != index
+                    && member
+                        .path_dependencies
+                        .iter()
+                        .any(|dependency| dependency.directory == target)
+            })
+            .map(|(_, member)| member.name.as_str())
+            .collect()
     }
 }
 
 fn member(package: &Value) -> Result<Member> {
-    let declared_layer = match package
+    let declared_layer = package
         .get("metadata")
         .and_then(|metadata| metadata.get(PROJECT_METADATA_TABLE))
         .and_then(|table| table.get(LAYER_KEY))
-    {
-        None => None,
-        Some(layer) => Some(layer.as_u32().ok_or_else(|| {
-            shape(&format!(
-                "whole number in `package.metadata.{PROJECT_METADATA_TABLE}.{LAYER_KEY}`"
-            ))
-        })?),
-    };
+        .map(|layer| {
+            layer.as_u32().ok_or_else(|| {
+                shape(&format!(
+                    "whole number in `package.metadata.{PROJECT_METADATA_TABLE}.{LAYER_KEY}`"
+                ))
+            })
+        })
+        .transpose()?;
     Ok(Member {
         name: string(package, "name")?.to_owned(),
         manifest: PathBuf::from(string(package, "manifest_path")?),
@@ -243,14 +255,16 @@ fn path_dependency(dependency: &Value) -> Result<Option<PathDependency>> {
     let Some(directory) = dependency.get("path").and_then(Value::as_str) else {
         return Ok(None);
     };
-    let kind = match dependency.get("kind") {
+    // Cargo writes `null`, or nothing, for a normal dependency.
+    let kind = match dependency
+        .get("kind")
+        .filter(|kind| !kind.is_null())
+        .map(Value::as_str)
+    {
         None => DependencyKind::Normal,
-        Some(kind) if kind.is_null() => DependencyKind::Normal,
-        Some(kind) => match kind.as_str() {
-            Some("build") => DependencyKind::Build,
-            Some("dev") => DependencyKind::Development,
-            _ => return Err(shape("known dependency kind in `kind`")),
-        },
+        Some(Some("build")) => DependencyKind::Build,
+        Some(Some("dev")) => DependencyKind::Development,
+        Some(_) => return Err(shape("known dependency kind in `kind`")),
     };
     Ok(Some(PathDependency {
         directory: PathBuf::from(directory),

@@ -19,6 +19,13 @@ const MARKER_FILE: &str = ".xtask-build-time";
 const MARKER_TEXT: &str = "Created by `cargo xtask build-time`. This directory is deleted \
                            when the measure starts again.\n";
 
+/// File that tells git to ignore the directory of a measure, wherever it is placed: git
+/// neither walks it when the workspace is copied nor counts it as a change of the tree.
+const IGNORE_FILE: &str = ".gitignore";
+
+/// What the ignore file says: everything in the directory, itself included.
+const IGNORE_TEXT: &str = "*\n";
+
 /// Directory, in the directory of a measure, of the copy of the workspace.
 const SNAPSHOT_DIRECTORY: &str = "workspace";
 
@@ -114,7 +121,8 @@ impl Layout {
         })
     }
 
-    /// Makes the directory of the measure exist and hold nothing but its marker.
+    /// Makes the directory of the measure exist and hold nothing but its marker and the
+    /// file that has git ignore it.
     ///
     /// What a previous run left there is deleted. A directory that is not empty and does
     /// not hold the marker was not created by a measure: it is left alone, and the
@@ -135,6 +143,8 @@ impl Layout {
         }
         let logs = root.join(&self.logs);
         fs::create_dir_all(&logs).map_err(Error::io("create directory", &logs))?;
+        let ignore = directory.join(IGNORE_FILE);
+        fs::write(&ignore, IGNORE_TEXT).map_err(Error::io("write", &ignore))?;
         fs::write(&marker, MARKER_TEXT).map_err(Error::io("write", &marker))
     }
 
@@ -160,7 +170,8 @@ impl Layout {
             .filter(|path| !path.is_empty())
             .map(Path::new)
         {
-            // A build directory placed in the tree and not ignored would copy itself.
+            // A build directory placed in the tree copies nothing of itself. Git ignores
+            // what a measure created; this also leaves out what it did not create.
             if relative.starts_with(&self.build) {
                 continue;
             }
@@ -178,9 +189,10 @@ impl Layout {
             }
             let destination = destination_root.join(relative);
             if let Some(parent) = destination.parent()
-                && created.insert(parent.to_path_buf())
+                && !created.contains(parent)
             {
                 fs::create_dir_all(parent).map_err(Error::io("create directory", parent))?;
+                created.insert(parent.to_path_buf());
             }
             fs::copy(&source, &destination).map_err(Error::io("copy", &source))?;
             copied += 1;
@@ -265,6 +277,9 @@ mod tests {
         // A directory that does not exist is created, with its marker.
         layout.claim(root)?;
         assert!(measure.join(MARKER_FILE).is_file());
+        let ignore = measure.join(IGNORE_FILE);
+        let ignore = fs::read_to_string(&ignore).map_err(Error::io("read", &ignore))?;
+        assert_eq!(ignore, IGNORE_TEXT);
         assert!(root.join(&layout.logs).is_dir());
 
         // What a previous run left is deleted.

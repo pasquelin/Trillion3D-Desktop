@@ -47,8 +47,21 @@ pub fn capture(command: &mut Command) -> Result<String> {
 /// The first line a command prints, for a fact that is recorded when it can be read and
 /// left unknown otherwise: `None` when the command is absent, fails or prints nothing.
 pub fn first_line(command: &mut Command) -> Option<String> {
-    let output = capture(command).ok()?;
-    let line = output.lines().next()?.trim();
+    // No error is built here, unlike `capture`: a failure only makes the fact unknown, so
+    // the error stream is not even read.
+    let output = command
+        .stdin(Stdio::null())
+        .stderr(Stdio::null())
+        .output()
+        .ok()?;
+    if !output.status.success() {
+        return None;
+    }
+    let line = std::str::from_utf8(&output.stdout)
+        .ok()?
+        .lines()
+        .next()?
+        .trim();
     (!line.is_empty()).then(|| line.to_owned())
 }
 
@@ -64,25 +77,47 @@ pub fn describe(command: &Command) -> String {
 
 /// A program and its arguments as one would type them in a shell.
 pub fn command_line<'a>(program: &OsStr, arguments: impl IntoIterator<Item = &'a OsStr>) -> String {
-    let mut line = quote(&program.to_string_lossy());
+    let mut line = String::new();
+    quote_into(&program.to_string_lossy(), &mut line);
     for argument in arguments {
         line.push(' ');
-        line.push_str(&quote(&argument.to_string_lossy()));
+        quote_into(&argument.to_string_lossy(), &mut line);
     }
     line
 }
 
-/// Quotes one argument for a POSIX shell, when it needs it.
+/// Quotes one argument for a POSIX shell, when it needs it. The tool itself quotes whole
+/// command lines; the tests check single words.
+#[cfg(test)]
 pub fn quote(argument: &str) -> String {
+    let mut quoted = String::new();
+    quote_into(argument, &mut quoted);
+    quoted
+}
+
+/// Punctuation a POSIX shell takes literally outside quotes, besides ASCII letters and
+/// digits.
+const SHELL_PLAIN_PUNCTUATION: &str = "_-./=:,@+";
+
+/// Appends one argument to `line`, quoted for a POSIX shell when it needs it.
+fn quote_into(argument: &str, line: &mut String) {
     let plain = !argument.is_empty()
-        && argument
-            .chars()
-            .all(|character| character.is_ascii_alphanumeric() || "_-./=:,@+".contains(character));
+        && argument.chars().all(|character| {
+            character.is_ascii_alphanumeric() || SHELL_PLAIN_PUNCTUATION.contains(character)
+        });
     if plain {
-        argument.to_owned()
-    } else {
-        format!("'{}'", argument.replace('\'', "'\\''"))
+        line.push_str(argument);
+        return;
     }
+    line.push('\'');
+    for (index, piece) in argument.split('\'').enumerate() {
+        if index > 0 {
+            // A quote closes the quoted text, is written escaped, and reopens it.
+            line.push_str("'\\''");
+        }
+        line.push_str(piece);
+    }
+    line.push('\'');
 }
 
 #[cfg(test)]

@@ -2,7 +2,7 @@
 
 use std::fmt;
 use std::io;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
 use crate::json;
@@ -127,11 +127,13 @@ impl Error {
     }
 
     /// Wraps a file-system error with what was being done, and on which path.
-    pub fn io(action: &'static str, path: impl Into<PathBuf>) -> impl FnOnce(io::Error) -> Self {
-        let path = path.into();
+    ///
+    /// The path is copied only when an error occurs: the operations that succeed, such as
+    /// each file of a snapshot, pay nothing for it.
+    pub fn io(action: &'static str, path: impl AsRef<Path>) -> impl FnOnce(io::Error) -> Self {
         move |source| Self::Io {
             action,
-            path,
+            path: path.as_ref().to_path_buf(),
             source,
         }
     }

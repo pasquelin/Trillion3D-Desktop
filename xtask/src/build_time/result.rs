@@ -1,14 +1,14 @@
 //! The result of a measure: its statistics, and the JSON document that carries them with
 //! everything needed to replay the measure.
 
+use std::ffi::OsStr;
 use std::path::Path;
 use std::time::Duration;
 
-use super::Options;
 use super::builder::Builder;
-use super::layout::{Layout, text_of};
+use super::layout::text_of;
 use super::probe::Modification;
-use crate::error::Result;
+use crate::error::{Error, Result};
 use crate::json::Value;
 use crate::process;
 use crate::provenance::Provenance;
@@ -16,9 +16,10 @@ use crate::provenance::Provenance;
 /// Identifier and version of the result format. A program that reads a result checks it.
 const RESULT_FORMAT: &str = "t3dd.build-time.v1";
 
-/// How the tool is called from the workspace root, through the alias declared in the
-/// Cargo configuration of the workspace. Starts the replay command written in a result.
-const TOOL_INVOCATION: &str = "cargo xtask build-time";
+/// What follows `cargo` to call the tool from the workspace root, through the alias
+/// declared in the Cargo configuration of the workspace. Starts the replay command
+/// written in a result.
+const TOOL_ARGUMENTS: [&str; 2] = ["xtask", "build-time"];
 
 /// What the paths of a result are relative to, said in the result itself.
 const PATH_ANCHOR: &str = "workspace root";
@@ -42,8 +43,8 @@ pub(super) struct Outcome {
 }
 
 /// The statistics of the trials of a measure.
-#[derive(Debug, PartialEq, Eq)]
-pub(super) struct Summary {
+#[derive(Debug)]
+struct Summary {
     /// The median: the middle trial, or the mean of the two middle ones.
     median: Duration,
     /// The shortest trial.
@@ -54,18 +55,15 @@ pub(super) struct Summary {
 
 impl Summary {
     /// The statistics of `trials`; `None` when there is none.
-    pub(super) fn of(trials: &[Trial]) -> Option<Self> {
+    fn of(trials: &[Trial]) -> Option<Self> {
         let mut durations: Vec<Duration> = trials.iter().map(|trial| trial.duration).collect();
         durations.sort_unstable();
-        let middle = durations.len() / 2;
-        let upper = *durations.get(middle)?;
-        let median = if durations.len() % 2 == 1 {
-            upper
-        } else {
-            (*durations.get(middle.checked_sub(1)?)? + upper) / 2
-        };
+        let count = durations.len();
+        // Of an odd number, the two middle trials are the same one, and their mean is it.
+        let upper = *durations.get(count / 2)?;
+        let lower = *durations.get(count.checked_sub(1)? / 2)?;
         Some(Self {
-            median,
+            median: (lower + upper) / 2,
             min: *durations.first()?,
             max: *durations.last()?,
         })
@@ -74,11 +72,7 @@ impl Summary {
 
 /// Everything the result of a measure is written from.
 pub(super) struct ResultDocument<'a> {
-    /// What the measure was asked to do.
-    pub(super) options: &'a Options,
-    /// Where it worked.
-    pub(super) layout: &'a Layout,
-    /// What ran its builds.
+    /// What ran its builds: what the measure was asked to do, and where it worked.
     pub(super) builder: &'a Builder<'a>,
     /// Where and when it ran.
     pub(super) provenance: &'a Provenance,
@@ -90,51 +84,47 @@ pub(super) struct ResultDocument<'a> {
     pub(super) members: usize,
     /// What the measure observed.
     pub(super) outcome: &'a Outcome,
-    /// The statistics of its trials.
-    pub(super) summary: &'a Summary,
 }
 
 impl ResultDocument<'_> {
     /// The command that replays the measure from the workspace root, every option
     /// spelled out: a replay does not depend on the defaults of the day.
     fn replay_command(&self) -> Result<String> {
-        let options = self.options;
-        let mut words = vec![
-            options.measure.name().to_owned(),
-            "--trials".to_owned(),
-            options.trials.to_string(),
-            "--profile".to_owned(),
-            options.profile.clone(),
-        ];
+        let options = self.builder.options;
+        let trials = options.trials.to_string();
+        let mut words: Vec<&str> = TOOL_ARGUMENTS.to_vec();
+        words.extend([
+            options.measure.name(),
+            "--trials",
+            trials.as_str(),
+            "--profile",
+            options.profile.as_str(),
+        ]);
         if let Some(modification) = self.modification {
-            words.extend([
-                "--modified-crate".to_owned(),
-                modification.crate_name.clone(),
-            ]);
+            words.extend(["--modified-crate", modification.crate_name.as_str()]);
             if options.allow_dependents {
-                words.push("--allow-dependents".to_owned());
+                words.push("--allow-dependents");
             }
         }
-        words.extend([
-            "--build-dir".to_owned(),
-            text_of(&self.layout.build)?.to_owned(),
-        ]);
+        words.extend(["--build-dir", text_of(&self.builder.layout.build)?]);
         if options.keep_build_directory {
-            words.push("--keep-build-dir".to_owned());
+            words.push("--keep-build-dir");
         }
         if let Some(output) = self.output {
-            words.extend(["--output".to_owned(), text_of(output)?.to_owned()]);
+            words.extend(["--output", text_of(output)?]);
         }
         if !options.cargo_arguments.is_empty() {
-            words.push("--".to_owned());
-            words.extend(options.cargo_arguments.iter().cloned());
+            words.push("--");
+            words.extend(options.cargo_arguments.iter().map(String::as_str));
         }
-        let words: Vec<String> = words.iter().map(|word| process::quote(word)).collect();
-        Ok(format!("{TOOL_INVOCATION} {}", words.join(" ")))
+        Ok(process::command_line(
+            process::CARGO_PROGRAM.as_ref(),
+            words.into_iter().map(OsStr::new),
+        ))
     }
 
     fn parameters(&self) -> Result<Value> {
-        let options = self.options;
+        let options = self.builder.options;
         let mut parameters = vec![
             ("trials".to_owned(), Value::count(options.trials.get())),
             (
@@ -161,7 +151,7 @@ impl ResultDocument<'_> {
         parameters.extend([
             (
                 "build_directory".to_owned(),
-                Value::string(text_of(&self.layout.build)?),
+                Value::string(text_of(&self.builder.layout.build)?),
             ),
             (
                 "cargo_arguments".to_owned(),
@@ -173,6 +163,11 @@ impl ResultDocument<'_> {
 
     /// The result, as a JSON document.
     pub(super) fn to_json(&self) -> Result<Value> {
+        // The number of trials is never zero: a measure always has a trial to summarize.
+        let summary = Summary::of(&self.outcome.trials).ok_or_else(|| Error::UnexpectedWork {
+            build: "measure".to_owned(),
+            detail: "it timed no build".to_owned(),
+        })?;
         let trials = self
             .outcome
             .trials
@@ -195,7 +190,7 @@ impl ResultDocument<'_> {
             ("format".to_owned(), Value::string(RESULT_FORMAT)),
             (
                 "measure".to_owned(),
-                Value::string(self.options.measure.name()),
+                Value::string(self.builder.options.measure.name()),
             ),
             ("command".to_owned(), Value::string(self.replay_command()?)),
             (
@@ -212,9 +207,9 @@ impl ResultDocument<'_> {
             (
                 "seconds".to_owned(),
                 Value::object([
-                    ("median", Value::seconds(self.summary.median)),
-                    ("min", Value::seconds(self.summary.min)),
-                    ("max", Value::seconds(self.summary.max)),
+                    ("median", Value::seconds(summary.median)),
+                    ("min", Value::seconds(summary.min)),
+                    ("max", Value::seconds(summary.max)),
                 ]),
             ),
         ]);

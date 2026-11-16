@@ -138,29 +138,23 @@ pub fn tree_changes(root: &Path) -> Result<String> {
 /// than guessed.
 #[derive(Debug)]
 struct Machine {
-    model: Option<String>,
-    chip: Option<String>,
-    memory_bytes: Option<u64>,
-    system_version: Option<String>,
+    platform: PlatformFacts,
     logical_cpus: Option<usize>,
 }
 
 impl Machine {
     fn describe() -> Self {
-        let facts = platform::facts();
         Self {
-            model: facts.model,
-            chip: facts.chip,
-            memory_bytes: facts.memory_bytes,
-            system_version: facts.system_version,
+            platform: platform::facts(),
             logical_cpus: thread::available_parallelism().ok().map(usize::from),
         }
     }
 
     fn to_json(&self) -> Value {
+        let platform = &self.platform;
         Value::object([
-            ("model", Value::optional_string(self.model.as_deref())),
-            ("chip", Value::optional_string(self.chip.as_deref())),
+            ("model", Value::optional_string(platform.model.as_deref())),
+            ("chip", Value::optional_string(platform.chip.as_deref())),
             ("architecture", Value::string(env::consts::ARCH)),
             (
                 "logical_cpus",
@@ -168,13 +162,14 @@ impl Machine {
             ),
             (
                 "memory_bytes",
-                self.memory_bytes
+                platform
+                    .memory_bytes
                     .map_or(Value::Null, |bytes| Value::Number(bytes.to_string())),
             ),
             ("system", Value::string(env::consts::OS)),
             (
                 "system_version",
-                Value::optional_string(self.system_version.as_deref()),
+                Value::optional_string(platform.system_version.as_deref()),
             ),
         ])
     }
@@ -320,27 +315,29 @@ fn cargo_home() -> Option<PathBuf> {
 /// the commit, and a build in a working tree nested in another checkout merges both.
 fn configuration_files(root: &Path, cargo_home: Option<&Path>) -> Vec<String> {
     let mut files = Vec::new();
+    // Lists the configuration files of `directory`, each written after `prefix`.
+    let mut list = |directory: &Path, prefix: &str| {
+        for name in CONFIGURATION_FILES {
+            if directory.join(name).is_file() {
+                files.push(format!("{prefix}/{name}"));
+            }
+        }
+    };
     let mut home_is_above = false;
     for (depth, directory) in root.ancestors().enumerate() {
         let directory = directory.join(CONFIGURATION_DIRECTORY);
-        let is_home = cargo_home == Some(directory.as_path());
-        home_is_above |= is_home;
-        for name in CONFIGURATION_FILES {
-            if directory.join(name).is_file() {
-                files.push(if is_home {
-                    format!("{CARGO_HOME_LABEL}/{name}")
-                } else {
-                    format!("{}{CONFIGURATION_DIRECTORY}/{name}", "../".repeat(depth))
-                });
-            }
+        if cargo_home == Some(directory.as_path()) {
+            home_is_above = true;
+            list(&directory, CARGO_HOME_LABEL);
+        } else {
+            list(
+                &directory,
+                &format!("{}{CONFIGURATION_DIRECTORY}", "../".repeat(depth)),
+            );
         }
     }
     if let Some(home) = cargo_home.filter(|_| !home_is_above) {
-        for name in CONFIGURATION_FILES {
-            if home.join(name).is_file() {
-                files.push(format!("{CARGO_HOME_LABEL}/{name}"));
-            }
-        }
+        list(home, CARGO_HOME_LABEL);
     }
     files
 }

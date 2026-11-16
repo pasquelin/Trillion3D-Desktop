@@ -49,7 +49,7 @@ use std::time::Duration;
 use self::builder::{Builder, Watch};
 use self::layout::Layout;
 use self::probe::{Modification, Probe};
-use self::result::{Outcome, ResultDocument, Summary, Trial};
+use self::result::{Outcome, ResultDocument, Trial};
 use crate::error::{Error, Result};
 use crate::json::Value;
 use crate::provenance::Provenance;
@@ -157,19 +157,13 @@ pub fn run(options: &Options, start: &Path, progress: &mut dyn Write) -> Result<
         Protocol::Incremental(modification) => incremental(&builder, modification, progress)?,
     };
 
-    // The number of trials is never zero, so there is always a trial to summarize.
-    let summary = Summary::of(&outcome.trials)
-        .ok_or_else(|| Error::Usage("--trials must be at least 1".to_owned()))?;
     let result = ResultDocument {
-        options,
-        layout: &layout,
         builder: &builder,
         provenance: &provenance,
         modification: protocol.modification(),
         output: output.as_deref(),
         members: workspace.members.len(),
         outcome: &outcome,
-        summary: &summary,
     }
     .to_json()?;
 
@@ -203,17 +197,17 @@ fn announce(progress: &mut dyn Write, line: fmt::Arguments<'_>) -> Result<()> {
     writeln!(progress, "build-time: {line}").map_err(Error::io("write", "the progress stream"))
 }
 
-fn announce_trial(
-    progress: &mut dyn Write,
-    index: usize,
-    count: NonZeroUsize,
-    duration: Duration,
-) -> Result<()> {
+/// Times trial number `index` of a measure, under its own log, and announces how long it
+/// took. What prepares the trial and what inspects it afterwards stay outside.
+fn timed_trial(builder: &Builder<'_>, progress: &mut dyn Write, index: usize) -> Result<Duration> {
+    let duration = builder.timed_build(&format!("trial-{index}"))?;
     let (seconds, milliseconds) = (duration.as_secs(), duration.subsec_millis());
+    let count = builder.options.trials;
     announce(
         progress,
         format_args!("trial {index}/{count}: {seconds}.{milliseconds:03} s"),
-    )
+    )?;
+    Ok(duration)
 }
 
 /// What a measure does, decided before anything is created.
@@ -251,8 +245,7 @@ fn cold(builder: &Builder<'_>, progress: &mut dyn Write) -> Result<Outcome> {
     let mut trials = Vec::new();
     for index in 1..=builder.options.trials.get() {
         builder.empty_target()?;
-        let duration = builder.timed_build(&format!("trial-{index}"))?;
-        announce_trial(progress, index, builder.options.trials, duration)?;
+        let duration = timed_trial(builder, progress, index)?;
         trials.push(Trial {
             duration,
             rebuilt: None,
@@ -274,10 +267,9 @@ fn no_change(builder: &Builder<'_>, progress: &mut dyn Write) -> Result<Outcome>
     let mut watch = Watch::start(&units);
     let mut trials = Vec::new();
     for index in 1..=builder.options.trials.get() {
-        let duration = builder.timed_build(&format!("trial-{index}"))?;
+        let duration = timed_trial(builder, progress, index)?;
         let rebuilt = watch.rebuilt_since_last_look();
         let rebuilt = watch.labels(&rebuilt);
-        announce_trial(progress, index, builder.options.trials, duration)?;
         if !rebuilt.is_empty() {
             let rebuilt = rebuilt.join(", ");
             announce(
@@ -362,10 +354,9 @@ fn incremental(
     let mut trials = Vec::new();
     for index in 1..=builder.options.trials.get() {
         probe.set(index)?;
-        let duration = builder.timed_build(&format!("trial-{index}"))?;
+        let duration = timed_trial(builder, progress, index)?;
         let rebuilt = watch.rebuilt_since_last_look();
         require_rebuilt(&format!("trial {index}"), &rebuilt)?;
-        announce_trial(progress, index, builder.options.trials, duration)?;
         trials.push(Trial {
             duration,
             rebuilt: Some(watch.labels(&rebuilt)),

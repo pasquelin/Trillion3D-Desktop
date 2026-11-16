@@ -19,6 +19,12 @@ const INDENT: &str = "  ";
 /// Number of hexadecimal digits in a `\u` escape, fixed by the JSON grammar.
 const UNICODE_ESCAPE_DIGITS: usize = 4;
 
+/// Radix of the digits of a `\u` escape.
+const HEX_RADIX: u32 = 16;
+
+/// Number of bits one hexadecimal digit spells.
+const BITS_PER_HEX_DIGIT: usize = 4;
+
 /// A JSON value.
 #[derive(Debug, PartialEq)]
 pub enum Value {
@@ -131,7 +137,6 @@ impl Value {
             Self::Bool(false) => text.push_str("false"),
             Self::Number(number) => text.push_str(number),
             Self::String(string) => write_string(string, text),
-            Self::Array(elements) if elements.is_empty() => text.push_str("[]"),
             Self::Array(elements) if elements.iter().all(Self::is_scalar) => {
                 text.push('[');
                 for (index, element) in elements.iter().enumerate() {
@@ -199,7 +204,16 @@ fn write_string(string: &str, text: &mut String) {
             '\r' => text.push_str("\\r"),
             '\t' => text.push_str("\\t"),
             control if control.is_control() => {
-                text.push_str(&format!("\\u{:04x}", u32::from(control)));
+                // Written digit by digit, most significant first: no text is formatted
+                // aside. A control character fits in one UTF-16 unit.
+                let code = u32::from(control);
+                text.push_str("\\u");
+                text.extend((0..UNICODE_ESCAPE_DIGITS).rev().filter_map(|digit| {
+                    char::from_digit(
+                        (code >> (digit * BITS_PER_HEX_DIGIT)) % HEX_RADIX,
+                        HEX_RADIX,
+                    )
+                }));
             }
             plain => text.push(plain),
         }
@@ -434,7 +448,7 @@ impl Reader<'_> {
         let unit = digits
             .filter(|digits| digits.iter().all(u8::is_ascii_hexdigit))
             .and_then(|digits| std::str::from_utf8(digits).ok())
-            .and_then(|digits| u16::from_str_radix(digits, 16).ok());
+            .and_then(|digits| u16::from_str_radix(digits, HEX_RADIX).ok());
         match unit {
             Some(unit) => {
                 self.position = end;

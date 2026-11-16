@@ -25,6 +25,13 @@ const HELP_OPTIONS: [&str; 2] = ["--help", "-h"];
 /// What separates the options of the tool from the arguments passed on to Cargo.
 const CARGO_ARGUMENTS_SEPARATOR: &str = "--";
 
+/// The default number of trials, checked when the tool is compiled: a default of zero
+/// does not build.
+const DEFAULT_TRIAL_COUNT: NonZeroUsize = match NonZeroUsize::new(DEFAULT_TRIALS) {
+    Some(trials) => trials,
+    None => panic!("the default number of trials must be at least 1"),
+};
+
 /// What the tool is asked to do.
 #[derive(Debug)]
 pub enum Invocation {
@@ -38,7 +45,6 @@ pub enum Invocation {
 
 /// The help of the tool.
 pub fn usage() -> String {
-    let measures: Vec<&str> = Measure::ALL.iter().map(|measure| measure.name()).collect();
     format!(
         "Workspace tooling. Every command runs without interaction and answers in JSON on\n\
          standard output; progress and errors go to standard error.\n\
@@ -46,7 +52,7 @@ pub fn usage() -> String {
          Usage:\n\
          \x20 cargo xtask {BUILD_TIME_COMMAND} <{measures}> [options] [-- <cargo build arguments>]\n\
          \x20 cargo xtask {CRATE_GRAPH_COMMAND}\n\
-         \x20 cargo xtask help\n\
+         \x20 cargo xtask {HELP_COMMAND}\n\
          \n\
          {BUILD_TIME_COMMAND}: times `cargo build` on a copy of the workspace, never on the\n\
          working tree, and reports the median of the trials.\n\
@@ -69,8 +75,13 @@ pub fn usage() -> String {
          another in a circle, or if the declarations of the layers disagree.\n\
          \n\
          Exit status: 0 on success, 1 on failure, 2 on a command line that is not understood.\n",
-        measures = measures.join("|"),
+        measures = measure_names("|"),
     )
+}
+
+/// The names of every measure, in the order of the help, joined by `separator`.
+fn measure_names(separator: &str) -> String {
+    Measure::ALL.map(Measure::name).join(separator)
 }
 
 /// Reads the arguments of the tool, without the name of the program.
@@ -85,9 +96,9 @@ pub fn parse(arguments: &[String]) -> Result<Invocation> {
     }
     let mut arguments = arguments.iter();
     match arguments.next().map(String::as_str) {
-        None => Err(Error::Usage(
-            "no command given. Run `cargo xtask help`".to_owned(),
-        )),
+        None => Err(Error::Usage(format!(
+            "no command given. Run `cargo xtask {HELP_COMMAND}`"
+        ))),
         Some(HELP_COMMAND) => Ok(Invocation::Help),
         Some(CRATE_GRAPH_COMMAND) => match arguments.next() {
             None => Ok(Invocation::CrateGraph),
@@ -97,17 +108,16 @@ pub fn parse(arguments: &[String]) -> Result<Invocation> {
         },
         Some(BUILD_TIME_COMMAND) => build_time(arguments).map(Invocation::BuildTime),
         Some(other) => Err(Error::Usage(format!(
-            "unknown command `{other}`. Run `cargo xtask help`"
+            "unknown command `{other}`. Run `cargo xtask {HELP_COMMAND}`"
         ))),
     }
 }
 
 fn build_time(mut arguments: slice::Iter<'_, String>) -> Result<Options> {
-    let measures: Vec<&str> = Measure::ALL.iter().map(|measure| measure.name()).collect();
     let name = arguments.next().ok_or_else(|| {
         Error::Usage(format!(
             "`{BUILD_TIME_COMMAND}` needs the name of a measure: {}",
-            measures.join(", ")
+            measure_names(", ")
         ))
     })?;
     let measure = Measure::ALL
@@ -116,7 +126,7 @@ fn build_time(mut arguments: slice::Iter<'_, String>) -> Result<Options> {
         .ok_or_else(|| {
             Error::Usage(format!(
                 "unknown measure `{name}`: choose among {}",
-                measures.join(", ")
+                measure_names(", ")
             ))
         })?;
 
@@ -175,13 +185,9 @@ fn build_time(mut arguments: slice::Iter<'_, String>) -> Result<Options> {
             }
         }
     }
-    let trials = match trials {
-        Some(trials) => trials,
-        None => parse_trials(&DEFAULT_TRIALS.to_string())?,
-    };
     Ok(Options {
         measure,
-        trials,
+        trials: trials.unwrap_or(DEFAULT_TRIAL_COUNT),
         profile: profile.unwrap_or_else(|| DEFAULT_PROFILE.to_owned()),
         modified_crate: modified_crate.unwrap_or_else(|| DEFAULT_MODIFIED_CRATE.to_owned()),
         allow_dependents: allow_dependents.unwrap_or(false),

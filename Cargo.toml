@@ -6,6 +6,10 @@
 [workspace]
 resolver = "3"
 members = ["crates/*", "xtask"]
+# A plain `cargo build` builds the engine, not its tooling: the build-time measure times
+# that command, and must not time the build of the tool that runs it. Commands given
+# `--workspace` still cover `xtask`.
+default-members = ["crates/*"]
 
 [workspace.package]
 version = "0.0.0"
