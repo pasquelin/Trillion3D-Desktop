@@ -68,8 +68,8 @@ pub fn mark_frame() {
 
 pub fn name_current_thread(name: &str) {
     // The client copies the name and keeps the copy until the process ends: one call per
-    // thread, not one per task. It reads the name as a C string: it would stop at a NUL,
-    // and refuses a name that contains one.
+    // thread, not one per task. It turns the name into a C string and panics when the name
+    // contains a NUL: cutting the name at its first NUL keeps it from panicking.
     let visible = name
         .split_once('\0')
         .map_or(name, |(before_nul, _)| before_nul);
@@ -174,7 +174,9 @@ const fn context_type(api: GpuApi) -> GpuContextType {
 
 /// What the exported macros expand to in this build.
 pub mod macro_support {
-    pub use tracy_client;
+    /// The two macros of the client library the exported macros expand to, and nothing
+    /// else of it: the client is reached through this crate only.
+    pub use tracy_client::{plot_name, span_location};
 
     use super::{Client, ZoneSite};
 
@@ -199,7 +201,7 @@ pub mod macro_support {
 #[macro_export]
 macro_rules! __t3dd_zone_site {
     ($name:literal) => {
-        $crate::macro_support::zone_site($crate::macro_support::tracy_client::span_location!($name))
+        $crate::macro_support::zone_site($crate::macro_support::span_location!($name))
     };
 }
 
@@ -208,10 +210,7 @@ macro_rules! __t3dd_zone_site {
 #[macro_export]
 macro_rules! __t3dd_record_plot {
     ($name:literal, $value:expr) => {
-        $crate::macro_support::record_plot(
-            $crate::macro_support::tracy_client::plot_name!($name),
-            $value,
-        )
+        $crate::macro_support::record_plot($crate::macro_support::plot_name!($name), $value)
     };
 }
 
