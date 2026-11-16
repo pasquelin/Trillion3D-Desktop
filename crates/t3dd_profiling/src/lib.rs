@@ -9,7 +9,9 @@
 //!
 //! - **Off**: every function, macro and type of this crate compiles to nothing. Guards are
 //!   zero-sized and have no destructor, entry points are empty and always inlined, and the
-//!   Tracy client is not even built.
+//!   Tracy client is not even built. `tests/zero_cost.rs` proves it: a program that calls
+//!   the whole interface builds to the same executable, byte for byte, as the same program
+//!   with the calls removed.
 //! - **On**: events go to the Tracy client compiled into the executable. The client starts
 //!   with the process and records from the first instruction; what it records is kept in
 //!   memory until a profiler connects and reads it. An instrumented build is a profiling

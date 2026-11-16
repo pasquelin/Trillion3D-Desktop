@@ -17,7 +17,10 @@
 //!    the CPU clock do not drift apart in the capture.
 //!
 //! Without instrumentation a slot cannot exist: `begin_zone` and `end_zone` always return
-//! `None`, and what a backend does with a slot under `if let Some(slot)` is dead code.
+//! `None`. A backend that handles each slot under its own `if let Some(slot)` leaves
+//! nothing in the executable, which `tests/zero_cost.rs` proves. Gathering the slots in a
+//! collection first and iterating over it does leave code behind: the compiler does not
+//! always remove a loop over a collection it could know to be empty.
 
 use std::error::Error;
 use std::fmt;

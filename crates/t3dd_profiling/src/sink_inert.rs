@@ -2,7 +2,7 @@
 //!
 //! Every type here is zero-sized and has no destructor; every function is empty and
 //! always inlined. The assertions at the end of this file hold the first half of that
-//! claim at compile time.
+//! claim at compile time; `tests/zero_cost.rs` checks the result on built executables.
 
 use crate::gpu::{GpuApi, GpuClock, GpuTimelineError};
 
