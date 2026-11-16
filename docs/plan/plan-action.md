@@ -115,8 +115,9 @@ Identique pour tous, sauf P0 (pas de porte design avant le code).
 | 3. Relire | conformité | designs `SOUMIS` | — |
 | 4. Valider | **mainteneur** | designs `VALIDÉ` | **STOP-design** |
 | 5. Implémenter par lots | implémenteurs, en parallèle, un arbre de travail git par lot | code, tests, exemple | — |
-| 6. Relire le code | conformité | liste des écarts, lot par lot | — |
-| 6 bis. Fusionner | à la demande du **mainteneur** | lots fusionnés dans `main`, contrôles repassés sur `main` | — |
+| 5 bis. Relecture complète de chaque livraison de code (DEC-078) | l'agent qui a lancé l'auteur, avec des relecteurs qui n'ont rien écrit du code | corrections committées par l'implémenteur sur la branche du lot, compte rendu | — |
+| 6. Relire le code final | conformité | liste des écarts, lot par lot | — |
+| 6 bis. Fusionner chaque lot relu | l'agent qui conduit le chantier, sans attendre de demande (DEC-079) | lots fusionnés dans `main`, contrôles repassés sur `main` | — |
 | 7. Mesurer | mesures, un banc à la fois | résultats JSON | — |
 | 8. Rapporter | mesures | `RAPPORT-P#.md` | — |
 | 9. Valider | **mainteneur** | accord | **STOP-chantier** |

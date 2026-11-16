@@ -17,7 +17,12 @@
 | **API graphique** | Metal ; le système annonce Metal 4 |
 | **Ligne de cache** | 128 octets |
 | **Page mémoire** | 16 Kio |
-| **Outils** | Xcode 27.2 ; Rust stable 1.99.1 (`aarch64-apple-darwin`) |
+| **Outils** | Xcode 27.2 ; Rust stable 1.99.1 (`aarch64-apple-darwin`) ; Tracy 0.14.1, protocole 82 : interface (`tracy-profiler`), capture sans fenêtre (`tracy-capture`), export CSV (`tracy-csvexport`) |
+
+Tracy est compilé depuis sa source, à la version que `tracy-client` embarque : l'interface
+et le programme instrumenté ne se connectent que s'ils parlent le même protocole. Quand
+la version de `tracy-client` change, Tracy se recompile à la version correspondante ;
+celle d'un gestionnaire de paquets, toujours la dernière, ne convient pas forcément.
 
 Valeurs relevées sur la machine le 2026-11-16. Un rapport qui mesure sur une autre
 configuration (autre OS, autre écran, batterie) le dit explicitement.

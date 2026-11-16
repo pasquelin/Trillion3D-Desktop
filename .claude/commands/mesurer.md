@@ -9,6 +9,10 @@ Confie le travail au sous-agent `mesures` : lancer les bancs du chantier sur la 
 référence, **un à la fois**, puis rédiger `docs/rapports/RAPPORT-<P#>.md` selon
 `docs/gabarits/rapport.md`.
 
+Le code des bancs est une livraison : fais-le passer par `/full-review` (DEC-078) avant de
+rendre le rapport. Si la relecture corrige un banc, fais-le relancer et remplacer ses
+chiffres.
+
 Vérifie ensuite que chaque chiffre du rapport renvoie à un fichier de résultat, une
 commande et un commit, et que chaque critère a un verdict : tenu, manqué, non mesuré ou
 sans objet.

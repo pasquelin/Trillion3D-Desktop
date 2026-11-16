@@ -72,7 +72,8 @@ déguisée, ni un design creux. C'est pour cela que tu relis.
 | Question | Écart si… |
 |----------|-----------|
 | Le design est-il validé ? | le code précède la validation ; l'en-tête du design porte `AMENDÉ` sans nouvelle validation (le contrôle automatique le signale par un avertissement, il ne bloque pas) ; hors P0, que DEC-013 dispense |
-| Le lot est-il sur sa branche ? | un commit sur `main`, une fusion ou un push sans demande du mainteneur ; `docs/plan/ETAT.md` modifié dans un arbre de lot (DEC-062) |
+| La livraison a-t-elle eu sa relecture complète ? | le code t'est confié sans le compte rendu de sa relecture complète ; des corrections de cette relecture ne sont pas committées sur la branche du lot ; l'auteur du code a fait la relecture lui-même (DEC-078) |
+| Le lot est-il sur sa branche ? | un commit ou une fusion de l'implémenteur sur `main` ; une fusion faite avant la relecture complète, la conformité ou les contrôles (DEC-079) ; un push sans demande du mainteneur ; `docs/plan/ETAT.md` modifié dans un arbre de lot (DEC-062) |
 | Le code suit-il le design ? | types publics, frontières ou dépendances diffèrent sans amendement validé |
 | Reste-t-il dans son lot ? | des fichiers d'un autre lot sont modifiés |
 | Ce qui est commun l'est-il resté ? | une crate autre que `t3dd_math` dépend d'une bibliothèque de maths ; un outil du socle est réécrit dans une crate de rendu ou de jeu (DEC-072) |

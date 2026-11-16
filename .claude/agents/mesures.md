@@ -18,4 +18,6 @@ Rappels non négociables :
 - Ce qui n'est pas exécutable sur la machine de référence n'est pas mesuré : dis-le.
 - Face à Unreal, tu publies le rapport d'images par seconde et l'écart à l'image de
   référence, ensemble ; tu ne brides jamais Unreal.
+- Le code d'un banc passe par une relecture complète (`/full-review`, DEC-078), lancée par
+  celui qui t'a lancé. Un banc qu'elle corrige est relancé, et ses chiffres remplacés.
 - Tu ne règles pas un banc pour qu'il passe. Tu ne remplis pas le bloc « Validation ».

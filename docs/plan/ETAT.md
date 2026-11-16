@@ -1,27 +1,39 @@
 # État du projet
 
 > À lire avant toute action. À mettre à jour à la fin de chaque étape, par un seul agent à
-> la fois. Dernière mise à jour : 2026-11-16 (relecture de conformité des revues, questionnaire du
-> mainteneur).
+> la fois. Dernière mise à jour : 2026-11-16 (lancement de P0, lot 1 en cours ; relecture
+> complète de chaque livraison, DEC-078 ; agent conducteur autonome, DEC-079 ;
+> performances prioritaires dans la relecture, DEC-080).
 
 ## Où on en est
 
-**La préparation est terminée et relue. Aucun chantier n'a commencé.**
+**P0 est lancé par le mainteneur, le 2026-11-16. Son premier lot est en cours.**
 
-Prochaine action possible : **P0**, dès que le mainteneur le lance
-(`docs/plan/P0-squelette.md`). Les designs de P1 ne démarrent qu'après la validation de
-P0.
+P0 se fait en quatre lots, l'un après l'autre (`docs/plan/P0-squelette.md`, « Ordre et
+fichiers »). Chaque lot livré passe par la relecture complète (DEC-078), où les
+performances sont prioritaires (DEC-080), puis par la conformité et les contrôles.
+L'agent qui conduit le chantier le fusionne alors dans `main`, sans attendre de demande
+(DEC-079), et le lot suivant part du `main` qui le contient. Rien n'est poussé sans
+demande du mainteneur. Les designs de P1 ne démarrent qu'après la validation de P0.
 
-P0 part d'un `main` propre : les arbres de travail des lots partent du dernier commit de
-`main` (DEC-062), et ce qui n'y est pas committé n'existe pas pour eux. Tant que
-`git status` montre des changements non committés sur `main`, le commit des revues de
-préparation reste à demander par le mainteneur, et P0 ne part pas.
+| Lot | Branche | Tâches | État |
+|:---:|---------|--------|------|
+| 1 | `lot/P0-profilage` | 1, 2, 10 | en cours, parti de `main` au commit `95a9133` |
+| 2 | `lot/P0-outillage` | 3, 7 | attend la fusion du lot 1 |
+| 3 | `lot/P0-mesures` | 4, 5, 6, 8, 11 | attend la fusion du lot 2 |
+| 4 | `lot/P0-ci` | 9 | attend la fusion du lot 3 |
+
+Un arbre de travail part du dernier commit de `main` (DEC-062) : ce qui n'y est pas
+committé n'existe pas pour lui. Le lot 1 est parti de `main` au commit `95a9133`. Depuis,
+`main` a reçu un commit de règles : la relecture complète, le mandat d'autonomie et la
+priorité aux performances (DEC-078 à DEC-080). Le lot 1 n'en dépend pas ; sa fusion les
+rejoint.
 
 ## Portes
 
 | Porte | État | Ouverte par |
 |-------|------|-------------|
-| Lancement de P0 | **en attente du mainteneur** | — |
+| Lancement de P0 | **franchie** le 2026-11-16 | le mainteneur |
 | STOP-P0 | fermée | rapport P0 à produire |
 | STOP-design P1 | fermée | sept designs à produire |
 | toutes les suivantes | fermées | — |
@@ -32,7 +44,7 @@ Légende : `—` pas commencé · `B` brouillon · `S` soumis · `V` validé · 
 
 | # | Chantier | Specs | Références Trillion3D | Designs | Validation designs | Code | Mesures | Rapport | Validation chantier |
 |:---:|----------|:---:|:---:|:---:|:---:|:---:|:---:|:---:|:---:|
-| P0 | Squelette | B (1) | — | — | sans objet | squelette vide livré | — | — | — |
+| P0 | Squelette | B (1) | — | — | sans objet | lot 1 sur 4 en cours | — | — | — |
 | P1 | Cœur | B (5) | 2 | — (0/7) | — | — | — | — | — |
 | P2 | Couche GPU et présentation | B (4) | — | — (0/4) | — | — | — | — | — |
 | P3 | Renderer et niveaux de rendu | B (3) | 3 | — (0/4) | — | — | — | — | — |
@@ -216,8 +228,17 @@ Relevées le 2026-11-16 sur la machine de référence, après la relecture de co
 
 ## En attente du mainteneur
 
-- Demander le commit des changements des revues de préparation, s'il n'est pas fait
-  (`git status`), puis lancer P0.
+Rien ici ne bloque P0 : l'agent qui conduit le chantier committe, fusionne et enchaîne
+les lots jusqu'à STOP-P0 (DEC-079).
+
+- Confirmer ou corriger deux lectures du mandat d'autonomie (DEC-079) : il ne couvre pas
+  le push vers un remote ; les portes STOP — valider un design, accorder un rapport de
+  chantier — restent au mainteneur.
+- Pousser `main` quand il le veut : la CI ne tourne qu'après un push.
+- Quand il le veut, une fois le lot 1 fusionné : ouvrir `tracy-profiler`, lancer
+  l'exemple, et constater que les zones et le marqueur de frame s'affichent. Tracy 0.14.1
+  est installé (voir le journal) ; un agent prouve la connexion par une capture sans
+  fenêtre, il ne juge pas de l'affichage.
 - Confirmer ou corriger cinq choix faits par un agent en son absence :
   - la section « Dans l'éditeur » des designs est exigée dès P3c, premier chantier après
     P3b, et non à partir de P4 comme l'écrivait DEC-063 avant que P3c existe ;
@@ -258,3 +279,6 @@ Relevées le 2026-11-16 sur la machine de référence, après la relecture de co
 | 2026-11-16 | Décisions du mainteneur : Unreal est le minimum à faire, toujours plus d'images par seconde que lui pour une image plus belle, avec le double pour cible (DEC-069, critères C-10 et C-11) ; toutes les techniques les plus récentes, état de l'art à chaque design (DEC-070) ; on ne copie pas, y compris à travers le code de Trillion3D (DEC-071) ; les maths sont communes, crate `t3dd_math`, la bibliothèque de maths de Trillion3D candidate (DEC-072). Quinze chantiers, trente-sept designs, soixante-deux crates. |
 | 2026-11-16 | Relecture de conformité des changements des revues, à la demande du mainteneur : 6 écarts bloquants, 34 majeurs, une soixantaine de mineurs, dans l'outillage, les specs, les études, les règles et le plan. Tous corrigés : contrôle de conformité réécrit et essayé sur douze cas, 24 specs et 9 études reprises par des agents lecteurs, règles, gabarits, consignes et briefs alignés. |
 | 2026-11-16 | Questionnaire au mainteneur, huit réponses : une origine non établie est un indice permis (DEC-073) ; la qualité d'image se mesure en P3c, P6 et P10 (DEC-074), face au rendu hors temps réel d'Unreal (DEC-075) ; l'allocateur de test passe par une bibliothèque, à défaut par une crate-frontière dédiée (DEC-076) ; l'export web lance le compilateur de Trillion3D comme un programme séparé (DEC-077) ; le double d'Unreal est confirmé comme cible, l'état de l'art vaut pour tous les designs. P0 se fait en quatre lots, l'un après l'autre. |
+| 2026-11-16 | Le mainteneur lance P0. Lot 1, `lot/P0-profilage` (Tracy et exemple), confié à un implémenteur dans son arbre de travail, parti de `main` au commit `95a9133`. Décision du mainteneur : chaque livraison de code passe par une relecture complète avant d'être rendue (DEC-078) ; règles, consignes des rôles et commandes alignées. |
+| 2026-11-16 | Tracy installé sur la machine de référence, à la demande du mainteneur : version 0.14.1, protocole 82, compilée depuis sa source officielle au tag `v0.14.1`. C'est la version que `tracy-client` 0.19.0 embarque (par `tracy-client-sys` 0.30.1), la plus récente du registre public. Le gestionnaire de paquets de la machine ne propose que Tracy 0.15.0, protocole 83, qui refuse ce client. Vérifié : les trois programmes se lancent, la fenêtre de l'interface s'ouvre. Non vérifié : une connexion avec l'exemple, qui attend la livraison du lot 1. `docs/regles/08-machine-de-reference.md`. |
+| 2026-11-16 | Décisions du mainteneur pendant le lot 1 : l'agent qui conduit le chantier est autonome — il committe sur `main`, fusionne les lots relus et enchaîne, sans rendre la main pour le demander (DEC-079, qui amende DEC-062) ; dans la relecture complète, les performances sont prioritaires, un défaut de performance se corrige (DEC-080). Règles, consignes et commandes alignées, puis committées sur `main` avec celles de DEC-078. Rien n'est poussé. |

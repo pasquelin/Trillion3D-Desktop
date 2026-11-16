@@ -143,7 +143,12 @@ chaud. C'est la seule exception, et elle est encadrée.
 - Message : `P#(crate): résumé à l'impératif`, en anglais. Exemple :
   `P1(ecs): add archetype storage`.
 - Deux lots ne modifient jamais le même fichier (section « Découpage en lots » du design).
-- Rien n'est fusionné sans passer `tools/check-conformite.sh` et les contrôles de
-  `AGENTS.md`, ni sans demande du mainteneur. La CI ne tourne que sur `main` et sur une
+- Une livraison de code passe par une relecture complète avant d'être rendue (DEC-078,
+  `docs/agents/README.md`). Ses corrections reviennent à l'implémenteur, qui les committe
+  sur la branche du lot.
+- Rien n'est fusionné sans relecture complète, sans relecture de conformité, ni sans
+  passer `tools/check-conformite.sh` et les contrôles de `AGENTS.md`. Un lot relu est
+  fusionné par l'agent qui conduit le chantier, sans attendre de demande (DEC-079) ; rien
+  n'est poussé sans demande du mainteneur. La CI ne tourne que sur `main` et sur une
   demande de fusion : comment une branche de lot y passe avant sa fusion se règle en P0
   (tâche 9).

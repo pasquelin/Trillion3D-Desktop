@@ -38,7 +38,7 @@ Chaque sous-système passe par ces cinq étapes, dans cet ordre, sans en sauter.
 | 2 | Spécifier | `docs/specs/<systeme>.md` | lecteur-spec | relecture de conformité |
 | 3 | Concevoir | `docs/design/<systeme>.md` | architecte | relecture de conformité |
 | 4 | **STOP** | bloc « Validation » du design rempli | **mainteneur uniquement** | statut `VALIDÉ` |
-| 5 | Implémenter puis mesurer | code, tests, exemple, bancs, `docs/rapports/RAPPORT-Px.md` | implémenteur, mesures | critères chiffrés |
+| 5 | Implémenter puis mesurer | code, tests, exemple, bancs, `docs/rapports/RAPPORT-Px.md` | implémenteur, mesures | relecture complète du code (DEC-078), relecture de conformité, critères chiffrés |
 
 Règles de passage :
 

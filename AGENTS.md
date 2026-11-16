@@ -124,6 +124,23 @@ tools/check-conformite.sh                 # règles du projet
 
 Tout doit passer avant de rendre la main.
 
+## Livraison
+
+Chaque livraison de code — un lot, un banc, un outil — passe par une **relecture
+complète** avant d'être rendue au mainteneur (DEC-078). Des agents qui n'en ont rien écrit
+la nettoient, y cherchent les bugs et les ressources jamais rendues ; les défauts réels
+sont corrigés, puis les corrections sont relues à leur tour. Elle précède la relecture de
+conformité et ne la remplace pas. C'est l'agent qui a lancé l'auteur du code qui la
+lance, jamais l'auteur.
+
+Les performances y sont prioritaires (DEC-080) : un défaut de performance relevé se
+corrige avant de rendre, il ne part pas dans une note.
+
+Un lot relu — relecture complète, conformité, contrôles — est fusionné dans `main` par
+l'agent qui conduit le chantier, sans attendre de demande (DEC-079).
+
+Détail : `docs/agents/README.md`, « La relecture complète d'une livraison ».
+
 ## Règles de code, en bref
 
 Détail : `docs/regles/07-conventions-rust.md`.
@@ -162,6 +179,10 @@ vient d'un banc de `bench/`, avec la machine, la commande et le commit.
 - Écrire dans `tools/frontieres-autorisees.txt`.
 - Modifier Trillion3D depuis ce dépôt.
 - Publier un chiffre non reproductible, ou présenter comme mesuré ce qui ne l'est pas.
-- Committer ailleurs que sur la branche de son lot, dans son arbre de travail (DEC-062) ;
-  committer sur `main` ou fusionner sans demande explicite.
+- Rendre une livraison de code sans sa relecture complète, ou relire soi-même le code
+  qu'on a écrit (DEC-078).
+- Committer ailleurs que sur la branche de son lot, dans son arbre de travail (DEC-062).
+  Seul l'agent qui conduit le chantier committe sur `main` et y fusionne un lot (DEC-079).
+- Fusionner un lot qui n'a pas passé sa relecture complète, la conformité et les
+  contrôles.
 - Pousser vers un remote ou réécrire l'historique sans demande explicite.

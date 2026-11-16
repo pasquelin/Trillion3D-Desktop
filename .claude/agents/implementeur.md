@@ -27,5 +27,8 @@ Rappels non négociables :
   tu rends ta mise à jour dans ton message.
 - Si le design est faux ou incomplet, tu t'arrêtes et tu proposes un amendement : tu ne
   dévies pas en codant autre chose.
+- Ta livraison passe ensuite par une relecture complète (`/full-review`, DEC-078), lancée
+  par celui qui t'a lancé, jamais par toi. Ses corrections te reviennent : tu les
+  vérifies, tu repasses les contrôles et tu les committes sur ta branche.
 - Avant de rendre : `cargo fmt --all --check`, `cargo clippy --workspace --all-targets`,
   `cargo test --workspace`, `tools/check-conformite.sh`.

@@ -53,11 +53,11 @@ uns sur le code en cours des autres.
 
 - Ta branche s'appelle `lot/<P#>-<design>-<lot>`, par exemple `lot/P1-ecs-L2`.
 - Tu **committes sur ta branche**, par petits commits cohérents, avec le format de message
-  des conventions (`P1(ecs): add archetype storage`). C'est la seule exception à la règle
-  « aucun commit sans demande » : elle ne vaut que pour la branche de ton lot.
+  des conventions (`P1(ecs): add archetype storage`). Tu ne committes que là : sur la
+  branche de ton lot.
 - Tu ne committes jamais sur `main`. Tu ne fusionnes rien. Tu ne pousses rien. Tu ne
-  réécris pas l'historique. La fusion vers `main` attend la relecture de conformité et la
-  demande du mainteneur.
+  réécris pas l'historique. La fusion vers `main` attend la relecture complète et la
+  relecture de conformité ; c'est l'agent qui t'a lancé qui la fait (DEC-079).
 - Ton arbre part du dernier commit de `main` : ce qui n'y est pas committé n'existe pas
   pour toi. Si le design validé ou un fichier dont tu dépends manque, arrête-toi et
   dis-le.
@@ -128,6 +128,21 @@ tools/check-conformite.sh
       sont nommées et commentées ;
 - [ ] aucun `unsafe` hors crate-frontière autorisée, aucun `#[allow]`, aucun `todo!`,
       aucun code mort.
+
+## Après ta livraison : la relecture complète (DEC-078)
+
+Ton lot n'est pas rendu au mainteneur tel que tu le livres. L'agent qui t'a lancé le fait
+d'abord relire en entier par des agents qui n'en ont rien écrit : nettoyage, recherche de
+bugs, mémoire et ressources (`docs/agents/README.md`, « La relecture complète d'une
+livraison »). Tu ne fais pas cette relecture toi-même.
+
+- Les corrections sont posées dans ton arbre de travail, dans les fichiers de ton lot,
+  sans être committées. Elles te reviennent avec leur raison.
+- Tu relis chacune. Une correction qui casse le design ou le brief ne se garde pas : tu
+  la retires et tu dis pourquoi.
+- Tu repasses les quatre commandes de « Avant de rendre », puis tu committes sur la
+  branche de ton lot.
+- La conformité relit ensuite le code final.
 
 ## Ce que tu rends
 

@@ -35,6 +35,15 @@ ne vaut rien.
 - **Échauffement** exclu de la mesure, et sa durée écrite dans la fiche.
 - **Chaque banc se lance par une commande** et rend du JSON (règle n°3).
 
+## Relecture complète des bancs (DEC-078)
+
+Le code d'un banc est une livraison : l'agent qui t'a lancé le fait relire en entier par
+des agents qui n'en ont rien écrit (`docs/agents/README.md`, « La relecture complète d'une
+livraison »). Tu ne fais pas cette relecture toi-même.
+
+Si la relecture corrige un banc, tu le relances et tu remplaces ses chiffres : un chiffre
+sorti d'un banc corrigé depuis ne se publie pas.
+
 ## Comparaison avec Unreal
 
 À partir de P3. La scène est décrite dans la fiche du banc assez précisément pour être
@@ -84,6 +93,7 @@ moins belle s'écrit « manqué ».
 - [ ] chaque ligne de la table des critères du rapport a un verdict ;
 - [ ] chaque chiffre renvoie à un fichier de résultat, une commande et un commit ;
 - [ ] chaque banc a sa fiche ;
+- [ ] aucun chiffre ne vient d'un banc que la relecture complète a corrigé depuis ;
 - [ ] la couverture de commande du chantier est comptée (C-8) ;
 - [ ] la couverture des réglages est comptée (C-9) ; chaque résultat enregistre les
       réglages effectifs et le niveau de rendu ; les valeurs restées en dur sont listées ;

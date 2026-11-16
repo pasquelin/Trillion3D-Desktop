@@ -36,6 +36,10 @@ Définies dans `.claude/commands/`.
 | `/mesurer P#` | lance les bancs et rédige le rapport |
 | `/conformite [fichier]` | contrôle de conformité |
 
+`/full-review`, la relecture complète d'une livraison (DEC-078), n'est pas dans ce dépôt :
+c'est un skill du poste du mainteneur (`~/.claude/skills/full-review/`). S'il manque sur
+la machine, dis-le et arrête-toi : une relecture « à la main » ne le remplace pas.
+
 ### Rappels
 
 - Avant toute chose : lire `docs/plan/ETAT.md`.
@@ -43,11 +47,21 @@ Définies dans `.claude/commands/`.
 - Le source Unreal se lit, il ne se modifie pas ; son chemin est dans `.ue-ref/chemins.md`.
 - Trillion3D se lit, il ne se modifie pas ; son chemin est dans le même fichier.
 - Un seul banc à la fois sur la machine.
-- Aucun commit, aucun push sans demande explicite du mainteneur. Le dépôt est privé.
-  Une seule exception (DEC-062) : un implémenteur committe sur la branche de son lot, dans
-  son arbre de travail. Jamais sur `main`, jamais de push, jamais de fusion sans demande.
+- Tu conduis le chantier en autonomie (DEC-079) : tu committes sur `main` ce qui s'y écrit
+  (règles, plan, état, designs, rapports), tu fusionnes un lot dans `main` dès qu'il a
+  passé sa relecture complète, la conformité et les contrôles, puis tu lances le lot
+  suivant. Tu ne rends pas la main pour demander un commit ou une fusion.
+- Un implémenteur ne committe que sur la branche de son lot, dans son arbre de travail
+  (DEC-062) : jamais sur `main`, jamais de fusion.
+- Aucun push vers un remote sans demande explicite du mainteneur. Le dépôt est privé.
 - Les implémenteurs se lancent avec l'isolation par arbre de travail git (`worktree`) :
   un lot, un arbre, une branche.
+- Chaque livraison de code passe par `/full-review` avant d'être rendue au mainteneur
+  (DEC-078). C'est toi qui le lances, pas le sous-agent qui a écrit le code : dans l'arbre
+  du lot, avec `--base` au commit de `main` d'où le lot est parti. Ses corrections
+  reviennent à l'implémenteur, qui les vérifie et les committe sur sa branche. Le
+  sous-agent `conformite` relit ensuite le code final. Les performances y sont
+  prioritaires (DEC-080) : un défaut de performance relevé se corrige, il ne se note pas.
 - Le source Unreal se lit ; l'application Unreal peut aussi être lancée sur la machine
   quand la lecture ne suffit pas à comprendre (DEC-068). Jamais pendant un banc.
 - Aucun `unsafe` hors d'une crate-frontière autorisée ; tu n'écris jamais dans

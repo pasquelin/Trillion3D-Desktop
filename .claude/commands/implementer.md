@@ -10,17 +10,25 @@ Design et lot : $ARGUMENTS
    avant validation. Seule exception : `workspace` (P0), dispensé par DEC-013 ; le lot est
    alors une tâche numérotée de `docs/plan/P0-squelette.md`.
 2. Vérifie que le design et ce dont le lot dépend sont committés sur `main` : l'arbre de
-   travail du lot part de là. Sinon, arrête-toi et demande le commit au mainteneur.
+   travail du lot part de là. Sinon, committe-les toi-même (DEC-079), sans toucher au bloc
+   « Validation ».
    Confie le lot au sous-agent `implementeur`, lancé avec l'isolation par arbre de
    travail git (DEC-062), avec la liste des fichiers que le lot possède d'après la
    section « Découpage en lots ». Il committe sur la branche de son lot, jamais sur
    `main`.
-3. Quand il a fini, confie la relecture au sous-agent `conformite`.
-4. Lance `cargo fmt --all --check`, `cargo clippy --workspace --all-targets`,
+3. Quand il a fini, lance `/full-review` dans l'arbre du lot, avec `--base` au commit de
+   `main` d'où le lot est parti (DEC-078). C'est toi qui le lances, jamais
+   l'implémenteur. Les performances y sont prioritaires (DEC-080) : un défaut de
+   performance relevé se corrige. Renvoie ses corrections à l'implémenteur, qui les
+   vérifie et les committe sur sa branche.
+4. Confie ensuite la relecture du code final au sous-agent `conformite`.
+5. Lance `cargo fmt --all --check`, `cargo clippy --workspace --all-targets`,
    `cargo test --workspace` et `tools/check-conformite.sh` dans l'arbre du lot.
-5. Mets `docs/plan/ETAT.md` à jour dans le dossier principal et rends compte : la branche
-   du lot et ses commits, fichiers touchés, tests, écarts au design relevés sans être
-   appliqués. Ne fusionne pas la branche dans `main` : le mainteneur le demande.
+6. Si tout passe, fusionne la branche du lot dans `main` (DEC-079), repasse les contrôles
+   sur `main`, mets `docs/plan/ETAT.md` à jour dans le dossier principal et committe.
+   Rends compte : la branche du lot et ses commits, fichiers touchés, tests, compte rendu
+   de la relecture complète, écarts au design relevés sans être appliqués. Ne pousse
+   rien.
 
 L'implémenteur peut lire le source Unreal pour comprendre, jamais pour faire pareil, et
 aucun nom d'Unreal n'entre dans le code. Si le design est faux ou incomplet, on s'arrête
