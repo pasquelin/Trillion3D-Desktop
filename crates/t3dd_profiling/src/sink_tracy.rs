@@ -4,6 +4,9 @@
 //! `main`. `Client::start()` only returns a handle to it: calling it on every event costs
 //! nothing and cannot fail.
 
+use std::thread;
+use std::time::Duration;
+
 use tracy_client::{
     Client, GpuContext, GpuContextCreationError, GpuContextType, Span, SpanLocation,
 };
@@ -14,6 +17,26 @@ use crate::timestamp_ring::TimestampRing;
 /// Depth of the call stack captured when a zone opens: none. Capturing one costs far more
 /// than the zone itself, and reading it needs client options this crate leaves off.
 const NO_CALL_STACK: u16 = 0;
+
+/// True on the systems where the client library never stops its client: Apple's. There
+/// the client lives on the heap and is never destroyed, so nothing sends what it still
+/// holds when the process ends. Everywhere else the client is a static object: it is
+/// destroyed at the end of the process, which waits for its sending thread, and that
+/// thread sends what remains before it returns.
+const CLIENT_IS_NEVER_STOPPED: bool = cfg!(target_vendor = "apple");
+
+/// How long the sending thread of the client sleeps when it finds nothing to send, before
+/// it looks again. Fixed by the client library, as read in the release
+/// [`TRACY_RELEASE`](crate::TRACY_RELEASE) names: not a setting, and to be read again
+/// when that release changes.
+const CLIENT_POLL_PERIOD: Duration = Duration::from_millis(10);
+
+/// Polling periods the last events are given to leave: one for the sleep the sending
+/// thread may have just begun, one for the pass in which it collects and sends them.
+const POLL_PERIODS_FOR_LAST_EVENTS: u32 = 2;
+
+/// How long [`let_last_events_leave`] waits when a profiler is connected.
+const LAST_EVENTS_WAIT: Duration = CLIENT_POLL_PERIOD.saturating_mul(POLL_PERIODS_FOR_LAST_EVENTS);
 
 #[derive(Clone, Copy)]
 pub struct ZoneSite {
@@ -52,6 +75,13 @@ pub fn name_current_thread(name: &str) {
 #[inline]
 pub fn is_profiler_connected() -> bool {
     Client::is_connected()
+}
+
+pub fn let_last_events_leave() {
+    // With no profiler connected the client sends nothing: there is nothing to wait for.
+    if CLIENT_IS_NEVER_STOPPED && Client::is_connected() {
+        thread::sleep(LAST_EVENTS_WAIT);
+    }
 }
 
 /// Number of a pending GPU timestamp, as the capture protocol identifies it.
@@ -163,4 +193,35 @@ macro_rules! __t3dd_record_plot {
             $value,
         )
     };
+}
+
+#[cfg(test)]
+mod tests {
+    use std::time::Instant;
+
+    use super::{Client, LAST_EVENTS_WAIT, let_last_events_leave};
+
+    /// Calls made in a row. On a busy machine one call that returned at once cannot be
+    /// told from one that waited: a wait is too short. This many waits cannot be missed.
+    const CALLS: u32 = 200;
+
+    #[test]
+    fn nothing_is_waited_for_when_no_profiler_listens() {
+        let start = Instant::now();
+        for _ in 0..CALLS {
+            let_last_events_leave();
+        }
+        let elapsed = start.elapsed();
+
+        // A profiler left waiting for the first port of the client connects to this very
+        // test when it starts. The waits are then due, and nothing can be concluded.
+        if Client::is_connected() {
+            return;
+        }
+        assert!(
+            elapsed < LAST_EVENTS_WAIT * CALLS,
+            "with no profiler connected, {CALLS} calls took {elapsed:?}: as long as \
+             {CALLS} waits of {LAST_EVENTS_WAIT:?}",
+        );
+    }
 }

@@ -84,9 +84,35 @@ pub fn is_profiler_connected() -> bool {
     sink::is_profiler_connected()
 }
 
+/// Gives the profiler client time to send the last events, before the process ends.
+///
+/// Call it once, when everything there was to record has been recorded, just before the
+/// process ends. Never call it in a frame: it may put the calling thread to sleep.
+///
+/// This is a wait, not a guarantee. On Apple systems the client library never stops its
+/// client: when the process ends, nothing sends what the client still holds. And the
+/// sending thread of the client, when it finds nothing to send, sleeps a fixed period
+/// before it looks again: what is emitted during its last sleep is lost, which takes the
+/// end of the last frame out of the capture. This function waits two of those periods,
+/// time for that thread to come round and send. Nothing tells it that the events have
+/// left: a machine busy enough can still lose them. A clean stop of the client will
+/// replace this wait once the client can be stopped from here.
+///
+/// It returns at once when there is nothing to wait for: when no profiler is connected,
+/// since the client then sends nothing; on the systems where the client stops by itself
+/// at the end of the process and sends what remains; and without instrumentation, where
+/// it is nothing at all.
+#[inline(always)]
+pub fn let_last_events_leave() {
+    sink::let_last_events_leave();
+}
+
 #[cfg(test)]
 mod tests {
-    use crate::{INSTRUMENTED, cpu_zone, is_profiler_connected, mark_frame, name_current_thread};
+    use crate::{
+        INSTRUMENTED, cpu_zone, is_profiler_connected, let_last_events_leave, mark_frame,
+        name_current_thread,
+    };
 
     /// Nothing can be observed from inside the process: this checks that every entry point
     /// can be called, in the build under test, without a profiler attached.
@@ -102,6 +128,7 @@ mod tests {
             }
             mark_frame();
         }
+        let_last_events_leave();
     }
 
     #[test]

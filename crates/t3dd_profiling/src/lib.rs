@@ -19,7 +19,9 @@
 //!   for its clock, as it does on the reference machine, it holds the program there for
 //!   200 ms, the time it takes to calibrate that counter. What the client records is kept
 //!   in memory until a profiler connects and reads it. An instrumented build is a
-//!   profiling build: left running with no profiler, its capture keeps growing.
+//!   profiling build: left running with no profiler, its capture keeps growing. And on
+//!   Apple systems the client is never stopped: what a program emits just before it ends
+//!   may never be sent, unless it calls [`let_last_events_leave`] first.
 //!
 //! A binary forwards the setting with a feature of its own, and instrumented builds use
 //! the `profiling` Cargo profile, which keeps the symbols the profiler needs.
@@ -37,10 +39,18 @@
 //! one port higher, and nothing says so. To give a program a port of its own, set the
 //! environment variable named by [`TRACY_PORT_VARIABLE`].
 //!
-//! A capture holds what the profiler received while the program ran. On macOS nothing
-//! holds a program back once it is done, not even the `TRACY_NO_EXIT` variable of Tracy:
-//! a short program either finds the profiler already waiting for it, or waits for the
-//! profiler itself, with [`is_profiler_connected`].
+//! A capture holds what the profiler received while the program ran. On Apple systems the
+//! client library never stops its client, and two things follow.
+//!
+//! - Nothing holds a program back once it is done, not even the `TRACY_NO_EXIT` variable
+//!   of Tracy: a short program waits for the profiler itself before it records, with
+//!   [`is_profiler_connected`]. A profiler started before the program is not to be
+//!   counted on: the command-line capture tool of this release gives up at once when
+//!   nothing listens yet, as seen on macOS.
+//! - Nothing sends what the client still holds when the process ends. Its sending thread
+//!   looks for events at a fixed period when it has none to send: what is emitted within
+//!   its last period may not leave, and the capture then lacks the end of the last frame.
+//!   A program calls [`let_last_events_leave`] once, just before it ends.
 //!
 //! # Interface
 //!
@@ -52,6 +62,7 @@
 //! | Name a thread in the capture | [`name_current_thread`] |
 //! | Time a pass on the GPU | [`GpuTimeline`], with [`zone_site!`] |
 //! | Know whether someone is watching | [`is_profiler_connected`], [`INSTRUMENTED`] |
+//! | Let the last events reach the profiler | [`let_last_events_leave`] |
 //!
 //! ```
 //! use t3dd_profiling::{cpu_zone, mark_frame, name_current_thread, plot};
@@ -62,6 +73,7 @@
 //!     plot!("frame index", f64::from(frame));
 //!     mark_frame();
 //! }
+//! t3dd_profiling::let_last_events_leave();
 //! ```
 
 use std::net::Ipv4Addr;
@@ -80,7 +92,10 @@ use sink_inert as sink;
 #[cfg(feature = "instrumentation")]
 use sink_tracy as sink;
 
-pub use cpu::{CpuZone, ZoneSite, is_profiler_connected, mark_frame, name_current_thread};
+pub use cpu::{
+    CpuZone, ZoneSite, is_profiler_connected, let_last_events_leave, mark_frame,
+    name_current_thread,
+};
 pub use gpu::{GpuApi, GpuClock, GpuTimeline, GpuTimelineError, GpuTimestampSlot};
 
 /// What the exported macros expand to. Not part of the interface: it differs between the

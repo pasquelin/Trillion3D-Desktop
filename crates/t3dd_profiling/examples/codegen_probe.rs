@@ -14,8 +14,8 @@ use std::hint::black_box;
 use std::process::ExitCode;
 
 use t3dd_profiling::{
-    GpuApi, GpuClock, GpuTimeline, GpuTimelineError, cpu_zone, is_profiler_connected, mark_frame,
-    name_current_thread, plot, zone_site,
+    GpuApi, GpuClock, GpuTimeline, GpuTimelineError, cpu_zone, is_profiler_connected,
+    let_last_events_leave, mark_frame, name_current_thread, plot, zone_site,
 };
 
 /// Which loop this build contains.
@@ -88,6 +88,7 @@ fn instrumented_frames(frames: u32, seed: u64) -> Result<u64, GpuTimelineError> 
     if is_profiler_connected() {
         name_current_thread("probe, watched");
     }
+    let_last_events_leave();
     Ok(state)
 }
 

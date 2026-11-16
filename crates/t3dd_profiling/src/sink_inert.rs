@@ -29,6 +29,9 @@ pub const fn is_profiler_connected() -> bool {
     false
 }
 
+#[inline(always)]
+pub const fn let_last_events_leave() {}
+
 /// No value of this type exists: without instrumentation no GPU timestamp is ever pending.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum TimestampSlot {}
