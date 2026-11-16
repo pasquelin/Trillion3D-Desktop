@@ -15,19 +15,7 @@ use crate::sink;
 /// it is free, and it may be stored and shared between threads.
 #[derive(Clone, Copy)]
 pub struct ZoneSite {
-    site: sink::ZoneSite,
-}
-
-impl ZoneSite {
-    #[inline(always)]
-    pub(crate) const fn from_sink(site: sink::ZoneSite) -> Self {
-        Self { site }
-    }
-
-    #[inline(always)]
-    pub(crate) const fn into_sink(self) -> sink::ZoneSite {
-        self.site
-    }
+    pub(crate) site: sink::ZoneSite,
 }
 
 /// An open CPU zone. The zone closes when this guard is dropped.
@@ -53,7 +41,7 @@ impl CpuZone {
     #[inline(always)]
     pub fn enter(site: ZoneSite) -> Self {
         Self {
-            _zone: sink::CpuZone::enter(site.into_sink()),
+            _zone: sink::CpuZone::enter(site.site),
             _thread_bound: PhantomData,
         }
     }

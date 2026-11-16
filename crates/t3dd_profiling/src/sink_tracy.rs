@@ -9,7 +9,7 @@ use tracy_client::{
 };
 
 use crate::gpu::{GpuApi, GpuClock, GpuTimelineError};
-use crate::timestamp_ring::{OutOfOrder, TimestampRing};
+use crate::timestamp_ring::TimestampRing;
 
 /// Depth of the call stack captured when a zone opens: none. Capturing one costs far more
 /// than the zone itself, and reading it needs client options this crate leaves off.
@@ -42,10 +42,9 @@ pub fn mark_frame() {
 pub fn name_current_thread(name: &str) {
     // The client reads the name as a C string: it would stop at a NUL, and refuses a name
     // that contains one.
-    let visible = match name.split_once('\0') {
-        Some((before_nul, _)) => before_nul,
-        None => name,
-    };
+    let visible = name
+        .split_once('\0')
+        .map_or(name, |(before_nul, _)| before_nul);
     Client::start().set_thread_name(visible);
 }
 
@@ -98,13 +97,9 @@ impl GpuTimeline {
 
     #[inline]
     pub fn resolve(&mut self, slot: TimestampSlot, gpu_ticks: i64) -> Result<(), GpuTimelineError> {
-        match self.ring.resolve(slot.0) {
-            Ok(()) => {
-                self.context.upload_gpu_timestamp(slot.0, gpu_ticks);
-                Ok(())
-            }
-            Err(OutOfOrder) => Err(GpuTimelineError::TimestampOutOfOrder),
-        }
+        self.ring.resolve(slot.0)?;
+        self.context.upload_gpu_timestamp(slot.0, gpu_ticks);
+        Ok(())
     }
 
     #[inline]
@@ -136,7 +131,9 @@ pub mod macro_support {
     #[inline]
     #[must_use]
     pub fn zone_site(location: &'static tracy_client::SpanLocation) -> crate::ZoneSite {
-        crate::ZoneSite::from_sink(ZoneSite { location })
+        crate::ZoneSite {
+            site: ZoneSite { location },
+        }
     }
 
     /// Adds a point to `plot`.

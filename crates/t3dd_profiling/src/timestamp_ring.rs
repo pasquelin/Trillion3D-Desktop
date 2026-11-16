@@ -7,16 +7,14 @@
 //!
 //! Only compiled with instrumentation, and for the tests of this crate.
 
+use crate::gpu::GpuTimelineError;
+
 /// Number of distinct slots: the capture protocol identifies a pending GPU timestamp with
 /// a 16-bit number. Fixed by the protocol, not a setting.
 const SLOT_COUNT: u32 = 1 << u16::BITS;
 
 /// Slots one zone needs: one for its beginning, one for its end. Fixed by what a zone is.
 const SLOTS_PER_ZONE: u32 = 2;
-
-/// A timestamp was offered for a slot that is not the oldest unresolved one.
-#[derive(Debug, PartialEq, Eq)]
-pub struct OutOfOrder;
 
 /// Slot bookkeeping of one GPU timeline.
 pub struct TimestampRing {
@@ -74,9 +72,11 @@ impl TimestampRing {
     }
 
     /// Gives `slot` back once its timestamp is known.
-    pub fn resolve(&mut self, slot: u16) -> Result<(), OutOfOrder> {
+    ///
+    /// Refused, with nothing changed, when `slot` is not the oldest unresolved one.
+    pub fn resolve(&mut self, slot: u16) -> Result<(), GpuTimelineError> {
         if self.unresolved == 0 || slot != self.oldest_slot {
-            return Err(OutOfOrder);
+            return Err(GpuTimelineError::TimestampOutOfOrder);
         }
         self.oldest_slot = self.oldest_slot.wrapping_add(1);
         self.unresolved -= 1;
@@ -93,7 +93,8 @@ impl TimestampRing {
 
 #[cfg(test)]
 mod tests {
-    use super::{OutOfOrder, SLOT_COUNT, SLOTS_PER_ZONE, TimestampRing};
+    use super::{SLOT_COUNT, SLOTS_PER_ZONE, TimestampRing};
+    use crate::gpu::GpuTimelineError::TimestampOutOfOrder;
 
     /// Most zones that can be open at once: each holds two of the slots.
     const MOST_OPEN_ZONES: u32 = SLOT_COUNT / SLOTS_PER_ZONE;
@@ -112,11 +113,11 @@ mod tests {
         let mut ring = TimestampRing::new();
         assert_eq!(ring.begin_zone(), Some(0));
         assert_eq!(ring.end_zone(), Some(1));
-        assert_eq!(ring.resolve(1), Err(OutOfOrder));
+        assert_eq!(ring.resolve(1), Err(TimestampOutOfOrder));
         assert_eq!(ring.resolve(0), Ok(()));
-        assert_eq!(ring.resolve(0), Err(OutOfOrder));
+        assert_eq!(ring.resolve(0), Err(TimestampOutOfOrder));
         assert_eq!(ring.resolve(1), Ok(()));
-        assert_eq!(ring.resolve(2), Err(OutOfOrder));
+        assert_eq!(ring.resolve(2), Err(TimestampOutOfOrder));
     }
 
     #[test]

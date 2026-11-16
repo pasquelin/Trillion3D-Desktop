@@ -76,7 +76,7 @@ pub mod macro_support {
     #[inline(always)]
     #[must_use]
     pub const fn zone_site() -> crate::ZoneSite {
-        crate::ZoneSite::from_sink(ZoneSite)
+        crate::ZoneSite { site: ZoneSite }
     }
 
     /// Never called: `plot!` guards it with a constant that is false in this build. It

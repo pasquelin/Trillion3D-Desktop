@@ -136,7 +136,7 @@ impl GpuTimeline {
     #[must_use = "the GPU must sample its clock for the returned slot"]
     pub fn begin_zone(&mut self, site: ZoneSite) -> Option<GpuTimestampSlot> {
         self.timeline
-            .begin_zone(site.into_sink())
+            .begin_zone(site.site)
             .map(|slot| GpuTimestampSlot { slot })
     }
 
