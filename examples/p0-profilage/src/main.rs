@@ -6,7 +6,7 @@
 //!
 //! The example runs from a terminal, without interaction, and prints one line of JSON on
 //! its standard output when it ends. Every value of a run is an option with a default:
-//! `p0-profilage --help` lists them.
+//! `cargo run -p p0-profilage -- --help` lists them.
 //!
 //! ```text
 //! cargo run -p p0-profilage --profile profiling --features instrumentation
