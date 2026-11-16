@@ -13,9 +13,10 @@
 //!   the whole interface builds to the same executable, byte for byte, as the same program
 //!   with the calls removed.
 //! - **On**: events go to the Tracy client compiled into the executable. The client starts
-//!   with the process and records from the first instruction; what it records is kept in
-//!   memory until a profiler connects and reads it. An instrumented build is a profiling
-//!   build: left running with no profiler, its capture keeps growing.
+//!   by itself: with the process or, on Apple systems, at the first call that reaches it.
+//!   What it records is kept in memory until a profiler connects and reads it. An
+//!   instrumented build is a profiling build: left running with no profiler, its capture
+//!   keeps growing.
 //!
 //! A binary forwards the setting with a feature of its own, and instrumented builds use
 //! the `profiling` Cargo profile, which keeps the symbols the profiler needs.
@@ -23,11 +24,15 @@
 //! # Which profiler to open
 //!
 //! An instrumented executable embeds the client of Tracy [`TRACY_RELEASE`] and speaks
-//! version [`TRACY_PROTOCOL_VERSION`] of its network protocol: a profiler of another
-//! release refuses the connection. The client listens on the loopback interface only, on
+//! version [`TRACY_PROTOCOL_VERSION`] of its network protocol: a profiler that speaks
+//! another version is turned away. The client listens on the loopback interface only, on
 //! port 8086 unless the environment variable `TRACY_PORT` says otherwise, and does not
-//! announce itself: in the profiler, connect to `127.0.0.1` by hand. Setting
-//! `TRACY_NO_EXIT=1` keeps a finished program alive until a profiler has read its capture.
+//! announce itself: in the profiler, connect to `127.0.0.1` by hand.
+//!
+//! A capture holds what the profiler received while the program ran. On macOS nothing
+//! holds a program back once it is done, not even the `TRACY_NO_EXIT` variable of Tracy:
+//! a short program either finds the profiler already waiting for it, or waits for the
+//! profiler itself, with [`is_profiler_connected`].
 //!
 //! # Interface
 //!
