@@ -49,8 +49,11 @@
 //!
 //! - Nothing holds a program back once it is done: a short program waits for the profiler
 //!   itself before it records, with [`is_profiler_connected`]. A profiler started before
-//!   the program is not to be counted on: the command-line capture tool of this release
-//!   gives up at once when nothing listens yet, as seen on macOS.
+//!   the program is not to be counted on: on macOS, the command-line capture tool of
+//!   Tracy 0.14.1 was seen to give up when started before the program, with exit
+//!   status 3 and the message "The client you are trying to connect to has disconnected
+//!   during the initial connection handshake". Its source retries a connection without
+//!   limit: this is an observation on that system, not the general behaviour of the tool.
 //! - Nothing sends what the client still holds when the process ends. Its sending thread
 //!   looks for events at a fixed period when it has none to send: what is emitted within
 //!   its last period may not leave, and the capture then lacks the end of the last frame.
