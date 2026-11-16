@@ -17,11 +17,13 @@
 //! A capture holds what the profiler received while the program ran: nothing keeps the
 //! program alive once its last frame is done, and the profiler must find the example
 //! listening. The example is started first, told to wait for the profiler with
-//! `--wait-for-profiler-ms`; once it has printed its first line, the profiler is
-//! connected, or the capture started, within that time. Where the profiler connects is
-//! said by `--help`, and by that first line.
+//! `--wait-for-profiler-ms`; shortly after it has printed its first line, the profiler is
+//! connected, or the capture started, within that time. A capture tool that gives up is
+//! started again: the example waits until that time is over. Where the profiler connects
+//! is said by `--help`, and by that first line.
 
 use std::env;
+use std::env::consts::EXE_SUFFIX;
 use std::fmt;
 use std::hint::black_box;
 use std::io;
@@ -49,6 +51,11 @@ const HELP_OPTION: &str = "--help";
 
 /// Name of the command-line capture tool of Tracy, for the command `--help` shows.
 const CAPTURE_TOOL: &str = "tracy-capture";
+
+/// The Cargo feature that records, and the Cargo profile that keeps the symbols the
+/// profiler needs, for the messages that say how to build an instrumented run.
+const INSTRUMENTATION_FEATURE: &str = "instrumentation";
+const PROFILING_PROFILE: &str = "profiling";
 
 /// Exit status of a run that could not start a worker thread.
 const EXIT_RUN_FAILED: u8 = 1;
@@ -231,17 +238,24 @@ Options, where <n> is a whole number:
 Result: one line of JSON on the standard output. Exit status {EXIT_USAGE} for a command
 line that is not understood, {EXIT_RUN_FAILED} for a run that could not start.
 
-To see the run in Tracy, build with `--features instrumentation` and use the profiler
-of Tracy {TRACY_RELEASE} (protocol {TRACY_PROTOCOL_VERSION}). The run listens on:
+To see the run in Tracy, build with `--features {INSTRUMENTATION_FEATURE}` and use the
+profiler of Tracy {TRACY_RELEASE} (protocol {TRACY_PROTOCOL_VERSION}). The run listens on:
   {address}
 Set {TRACY_PORT_VARIABLE} to give it a port of its own.
 
 The capture holds what the profiler received while the program ran, and the profiler
-must find the run listening: the command-line capture tool gives up at once when it
-does not. Start the run first, with `{WAIT_FOR_PROFILER_OPTION}`; once it has printed its
-first line, connect the profiler or start the capture, within that time:
-  {TRACY_PORT_VARIABLE}=<port> {PROGRAM} {WAIT_FOR_PROFILER_OPTION} <n> &
-  {CAPTURE_TOOL} -o <file> -a {TRACY_ADDRESS} -p <port> -f"
+must find the run listening. Two steps, in two terminals:
+
+1. Start the run, told to wait for the profiler up to <n> milliseconds, with Cargo:
+     {TRACY_PORT_VARIABLE}=<port> cargo run -p {PROGRAM} --profile {PROFILING_PROFILE} \\
+       --features {INSTRUMENTATION_FEATURE} -- {WAIT_FOR_PROFILER_OPTION} <n>
+   or with the executable Cargo built, target/{PROFILING_PROFILE}/{PROGRAM}{EXE_SUFFIX},
+   given the same variable and option.
+2. Shortly after the run has printed its first line, connect the profiler or start the
+   capture, within those <n> milliseconds:
+     {CAPTURE_TOOL} -o <file> -a {TRACY_ADDRESS} -p <port> -f
+   If the capture tool gives up, start it again: the run waits until those <n>
+   milliseconds are over."
     )
 }
 
@@ -483,15 +497,11 @@ fn main() -> ExitCode {
     } else {
         eprintln!(
             "{PROGRAM}: instrumentation off, nothing is recorded. Build with \
-             `--features instrumentation` to record."
+             `--features {INSTRUMENTATION_FEATURE}` to record."
         );
     }
 
-    let outcome = run(settings);
-    // Every event of the run has been emitted: before the process ends, the profiler
-    // client is given the time to send the last of them.
-    let_last_events_leave();
-    match outcome {
+    let status = match run(settings) {
         Ok(()) => {
             println!("{}", summary(settings));
             ExitCode::SUCCESS
@@ -500,7 +510,12 @@ fn main() -> ExitCode {
             eprintln!("{PROGRAM}: {error}");
             ExitCode::from(EXIT_RUN_FAILED)
         }
-    }
+    };
+    // Every event of the run has been emitted, and the result is out without waiting:
+    // before the process ends, the profiler client is given the time to send the last
+    // events.
+    let_last_events_leave();
+    status
 }
 
 #[cfg(test)]
@@ -695,7 +710,7 @@ mod tests {
     fn the_run_says_where_a_profiler_finds_it() {
         let searched = profiler_address(None);
         assert!(
-            searched.starts_with(&TRACY_ADDRESS.to_string()),
+            searched.starts_with(&format!("{TRACY_ADDRESS}, ")),
             "{searched}"
         );
         assert!(
