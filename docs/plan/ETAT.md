@@ -1,8 +1,8 @@
 # État du projet
 
 > À lire avant toute action. À mettre à jour à la fin de chaque étape, par un seul agent à
-> la fois. Dernière mise à jour : 2026-11-16 (lancement de P0, lot 1 en cours ; relecture
-> complète de chaque livraison, DEC-078 ; agent conducteur autonome, DEC-079 ;
+> la fois. Dernière mise à jour : 2026-11-17 (P0 : lot 1 fusionné dans `main` et poussé, lot 2
+> en relecture complète ; relecture complète de chaque livraison, DEC-078 ; agent conducteur autonome, DEC-079 ;
 > performances prioritaires dans la relecture, DEC-080 ; interface de l'éditeur reprise de
 > l'éditeur web, DEC-081 ; lot suivant lancé pendant la relecture du précédent, DEC-082 ;
 > `unsafe` seulement si l'on ne peut pas faire autrement, après recherche sur le web,
@@ -11,27 +11,66 @@
 
 ## Où on en est
 
-**P0 est lancé par le mainteneur, le 2026-11-16. Son premier lot est en cours.**
+**P0 est lancé par le mainteneur, le 2026-11-16. Son premier lot est fusionné dans
+`main` ; le second est livré sur sa branche et passe sa relecture complète.**
 
 P0 se fait en quatre lots, l'un après l'autre (`docs/plan/P0-squelette.md`, « Ordre et
 fichiers »). Chaque lot livré passe par la relecture complète (DEC-078), où les
 performances sont prioritaires (DEC-080), puis par la conformité et les contrôles.
 L'agent qui conduit le chantier le fusionne alors dans `main`, sans attendre de demande
-(DEC-079), et le lot suivant part du `main` qui le contient. Rien n'est poussé sans
-demande du mainteneur. Les designs de P1 ne démarrent qu'après la validation de P0.
+(DEC-079), puis pousse `main` (DEC-085). Un lot qui ne dépend pas du code du précédent
+démarre pendant sa relecture (DEC-082) ; les lots se fusionnent dans l'ordre. Les designs
+de P1 ne démarrent qu'après la validation de P0.
 
 | Lot | Branche | Tâches | État |
 |:---:|---------|--------|------|
-| 1 | `lot/P0-profilage` | 1, 2, 10 | livré sur sa branche ; relecture complète en cours : premier tour trié, corrections chez l'implémenteur |
-| 2 | `lot/P0-outillage` | 3, 7 | en cours, lancé pendant la relecture du lot 1 (DEC-082) |
+| 1 | `lot/P0-profilage` | 1, 2, 10 | **fusionné dans `main`** le 2026-11-17 (commit `f829e93`), après trois tours de relecture complète, la conformité et les contrôles |
+| 2 | `lot/P0-outillage` | 3, 7 | livré sur sa branche (parti de `main` au commit `99ff66f`) ; relecture complète en cours, premier tour |
 | 3 | `lot/P0-mesures` | 4, 5, 6, 8, 11 | attend la fusion du lot 2 |
 | 4 | `lot/P0-ci` | 9 | attend la fusion du lot 3 |
 
 Un arbre de travail part du dernier commit de `main` (DEC-062) : ce qui n'y est pas
-committé n'existe pas pour lui. Le lot 1 est parti de `main` au commit `95a9133`. Depuis,
-`main` a reçu un commit de règles : la relecture complète, le mandat d'autonomie et la
-priorité aux performances (DEC-078 à DEC-080). Le lot 1 n'en dépend pas ; sa fusion les
-rejoint.
+committé n'existe pas pour lui. À la fusion du lot 2, l'agent qui conduit le chantier
+réconcilie la liste des membres du workspace et `Cargo.lock`, que les lots 1 et 2
+modifient tous les deux (DEC-082).
+
+### Lot 1 : ce qui est livré, et ce qui reste à écrire ailleurs
+
+Livré : la crate `t3dd_profiling` (zones CPU, timelines GPU, tracés, marque de fin de
+frame, nom de thread ; coût nul sans la feature `instrumentation`, prouvé par
+`tests/zero_cost.rs`) et l'exemple `examples/p0-profilage`. Aucun `unsafe`, aucune crate
+inscrite dans `tools/frontieres-autorisees.txt`.
+
+| Contrôle sur `main` après la fusion | Résultat |
+|-------------------------------------|----------|
+| `cargo fmt --all --check` | passe |
+| `cargo clippy --workspace --all-targets`, sans et avec `--features p0-profilage/instrumentation` | passe, aucun avertissement |
+| `cargo test --workspace` | passe, 41 tests |
+| `cargo test --workspace --features p0-profilage/instrumentation` | passe, 45 tests, dont l'échange initial avec un profileur |
+| `tools/check-conformite.sh` | 0 erreur, 0 avertissement ; licences non contrôlées en local (`cargo-deny` absent), vérifiées à la main par la conformité : 50 paquets, tous en liste blanche |
+| Captures sans fenêtre avec `tracy-capture` 0.14.1 | 19 traces sur 19 complètes (autant de zones « frame » que de frames jouées) : 13 avant les retouches de la conformité, 6 sur le dernier commit du lot |
+
+Limite de la relecture : le plafond de trois tours a été atteint. Les corrections du
+troisième tour et les quatre retouches de la conformité n'ont pas été relues par un tour
+de plus ; elles ont passé les contrôles et les captures ci-dessus.
+
+À écrire dans `docs/design/workspace.md`, à la fin de P0 (relevé par la conformité) :
+
+- le dossier DEC-083 de l'arrêt propre du client Tracy et du verrou des événements GPU,
+  avec ses sources ;
+- les threads que Tracy crée hors de l'ordonnanceur en build instrumenté ;
+- les verrous pris sur le chemin d'une frame en build instrumenté (un par marque de
+  frame, quatre par zone GPU), à déclarer comme exception de l'instrumentation ;
+- l'option `ondemand` coupée : sans profileur connecté, la mémoire d'un build
+  instrumenté croît sans limite ;
+- les 200 ms de calibration au démarrage d'un programme instrumenté ;
+- une timeline Metal porte l'étiquette Vulkan dans le profileur ;
+- la citation de `tracy-client` et de `tracy-client-sys` (C++ et `unsafe` chez eux) ;
+- la méthode de capture : l'exemple d'abord, l'outil de capture ensuite.
+
+Pour le lot 4 (CI) : lancer aussi `cargo clippy` et `cargo test` avec
+`--features p0-profilage/instrumentation`, sans quoi le build instrumenté n'est jamais
+compilé ni testé en CI ; installer `cargo-deny`.
 
 ## Portes
 
@@ -48,7 +87,7 @@ Légende : `—` pas commencé · `B` brouillon · `S` soumis · `V` validé · 
 
 | # | Chantier | Specs | Références Trillion3D | Designs | Validation designs | Code | Mesures | Rapport | Validation chantier |
 |:---:|----------|:---:|:---:|:---:|:---:|:---:|:---:|:---:|:---:|
-| P0 | Squelette | B (1) | — | — | sans objet | lot 1 sur 4 en cours | — | — | — |
+| P0 | Squelette | B (1) | — | — | sans objet | lot 1 sur 4 fusionné ; lot 2 en relecture | — | — | — |
 | P1 | Cœur | B (5) | 2 | — (0/7) | — | — | — | — | — |
 | P2 | Couche GPU et présentation | B (4) | — | — (0/4) | — | — | — | — | — |
 | P3 | Renderer et niveaux de rendu | B (3) | 3 | — (0/4) | — | — | — | — | — |
@@ -237,10 +276,12 @@ et enchaîne les lots jusqu'à STOP-P0 (DEC-079, DEC-085). Les lectures et les c
 d'agent qui attendaient ont été tranchés par le second questionnaire du 2026-11-16
 (DEC-084 à DEC-088). Une question nouvelle lui est posée par un questionnaire (DEC-088).
 
-- Quand il le veut, une fois le lot 1 fusionné : ouvrir `tracy-profiler`, lancer
-  l'exemple, et constater que les zones et le marqueur de frame s'affichent. Tracy 0.14.1
-  est installé (voir le journal) ; un agent prouve la connexion par une capture sans
-  fenêtre, il ne juge pas de l'affichage.
+- Quand il le veut, le lot 1 étant fusionné : ouvrir `tracy-profiler`, lancer l'exemple
+  (`cargo run -p p0-profilage --profile profiling --features instrumentation --
+  --wait-for-profiler-ms 20000`), connecter le profileur, et constater que les zones et
+  le marqueur de frame s'affichent. Tracy 0.14.1 est installé (voir le journal) ; un
+  agent a prouvé la connexion par des captures sans fenêtre, il ne juge pas de
+  l'affichage.
 - Pendant P0 : dire comment une branche de lot passe la CI avant sa fusion (tâche 9).
 - À la porte de chaque chantier : relire les crates-frontière que l'agent a inscrites
   (DEC-086) ; le rapport les cite, avec leur dossier. Aucune pour l'instant.
@@ -281,3 +322,4 @@ d'agent qui attendaient ont été tranchés par le second questionnaire du 2026-
 | 2026-11-16 | Décision du mainteneur : `unsafe` peut être utilisé à la seule condition qu'on ne puisse pas faire autrement, justifié, et toujours après avoir vérifié sur le web si une solution existe sans lui (DEC-083). Inscrite dans `07-conventions-rust.md` (« Avant tout `unsafe` »), le gabarit de design, `AGENTS.md`, `CLAUDE.md` et les briefs des agents. |
 | 2026-11-16 | Second questionnaire au mainteneur, quinze réponses. Décisions : les sous-agents suivent les règles de modèles de l'éditeur web — `opus` pour le code et ses relectures, `sonnet` pour la recherche, le travail mécanique et les textes, jamais le modèle de la session principale (DEC-084) ; `main` est poussé après chaque lot fusionné (DEC-085) ; l'agent qui conduit le chantier inscrit lui-même une crate-frontière, dossier fait, et un gain de vitesse peut justifier un `unsafe` en dernier recours (DEC-086) ; un design amendé non revalidé bloque le code (DEC-087). Confirmations : portes STOP, libellés de l'éditeur, section « Dans l'éditeur » dès P3c, bancs préparatoires, lectures de DEC-069, périmètre de P8 (DEC-088). |
 | 2026-11-16 | Recherche sur le web pour le client Tracy (DEC-083), deux questions. Dernières millisecondes perdues à la sortie sous macOS : limite connue et documentée par Tracy (manuel, « Apple woes »), non corrigée en 0.15.0 ; aucune solution sans `unsafe`, et l'arrêt propre par `unsafe` pose des conditions qu'une interface sûre ne garantit pas — le lot 1 livre donc une courte attente à la sortie, sans `unsafe`. Verrou pris par chaque événement GPU : c'est aussi ce que fait le backend Metal de Tracy ; les fonctions sans verrou sont déconseillées par Tracy hors API à un seul fil — pas d'`unsafe` non plus. Le dossier complet, avec ses sources, ira dans `docs/design/workspace.md`. |
+| 2026-11-17 | Lot 1 de P0 fusionné dans `main` (commit `f829e93`) et `main` poussé (DEC-085). Relecture complète en trois tours, plafond atteint : treize corrections au premier, six au deuxième, six au troisième ; puis conformité sans écart bloquant, quatre retouches mineures. Contrôles repassés sur `main`, sans et avec l'instrumentation ; 19 captures sans fenêtre complètes sur 19, dont 6 sur le dernier commit. Le lot 2 (`lot/P0-outillage`, outil de mesure du temps de build et graphe des crates) est livré sur sa branche et passe son premier tour de relecture, en quatre zones. |

@@ -1,6 +1,7 @@
 # Exemples
 
-Un exemple exécutable par chantier. Aucun n'existe encore : chaque chantier livre le sien.
+Un exemple exécutable par chantier : chaque chantier livre le sien. Le premier existe,
+`p0-profilage` ; `cargo run -p p0-profilage -- --help` liste ses options.
 
 ## Règles
 
