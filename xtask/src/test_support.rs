@@ -40,6 +40,12 @@ impl TemporaryDirectory {
         }
         fs::write(&path, content).map_err(Error::io("write", &path))
     }
+
+    /// Reads a file under the directory.
+    pub fn read(&self, relative: &str) -> Result<String> {
+        let path = self.path.join(relative);
+        fs::read_to_string(&path).map_err(Error::io("read", &path))
+    }
 }
 
 impl Drop for TemporaryDirectory {

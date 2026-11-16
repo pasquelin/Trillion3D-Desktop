@@ -74,6 +74,47 @@ pub enum Error {
         /// What is wrong with it.
         reason: String,
     },
+    /// The named crate is not a member of the workspace.
+    UnknownCrate {
+        /// The name that was asked for.
+        name: String,
+    },
+    /// The crate to modify has dependents, and the measure was asked for a leaf crate.
+    NotALeaf {
+        /// The crate to modify.
+        name: String,
+        /// The workspace members that depend on it.
+        dependents: Vec<String>,
+    },
+    /// The crate to modify has no library or binary target to hold the modification.
+    NoModifiableTarget {
+        /// The crate to modify.
+        name: String,
+    },
+    /// A directory stands where a measure wants its own, and no measure created it.
+    ForeignDirectory {
+        /// The directory the measure refuses to take over.
+        path: PathBuf,
+    },
+    /// The working tree holds something a snapshot cannot carry.
+    UnsupportedEntry {
+        /// The entry, relative to the workspace root.
+        path: PathBuf,
+    },
+    /// A file of a workspace member lies outside the workspace root.
+    OutsideWorkspace {
+        /// The file.
+        path: PathBuf,
+    },
+    /// A measured build did not do the work its measure is about.
+    UnexpectedWork {
+        /// The build concerned: "priming build", "trial 2".
+        build: String,
+        /// What was expected, and what happened instead.
+        detail: String,
+    },
+    /// The system clock is set before 1970: no date can be written in the result.
+    ClockBeforeEpoch,
 }
 
 impl Error {
@@ -137,6 +178,46 @@ impl fmt::Display for Error {
             Self::Declaration { path, line, reason } => {
                 write!(formatter, "{}:{line}: {reason}", path.display())
             }
+            Self::UnknownCrate { name } => {
+                write!(formatter, "`{name}` is not a member of the workspace")
+            }
+            Self::NotALeaf { name, dependents } => write!(
+                formatter,
+                "`{name}` is not a leaf crate: {} depend(s) on it. Name a leaf crate with \
+                 --modified-crate, or pass --allow-dependents to measure the rebuild of its \
+                 dependents too",
+                dependents.join(", ")
+            ),
+            Self::NoModifiableTarget { name } => write!(
+                formatter,
+                "`{name}` has no library or binary target to modify: name another crate with \
+                 --modified-crate"
+            ),
+            Self::ForeignDirectory { path } => write!(
+                formatter,
+                "refusing to take over `{}`: it holds files and no measure created it. Remove \
+                 it, or choose another --build-dir",
+                path.display()
+            ),
+            Self::UnsupportedEntry { path } => write!(
+                formatter,
+                "`{}` is neither a regular file nor absent: a snapshot of the working tree \
+                 carries regular files only",
+                path.display()
+            ),
+            Self::OutsideWorkspace { path } => write!(
+                formatter,
+                "`{}` lies outside the workspace root: a measure copies and builds what lies \
+                 under the root",
+                path.display()
+            ),
+            Self::UnexpectedWork { build, detail } => {
+                write!(
+                    formatter,
+                    "the {build} did not do the expected work: {detail}"
+                )
+            }
+            Self::ClockBeforeEpoch => write!(formatter, "the system clock is set before 1970"),
         }
     }
 }

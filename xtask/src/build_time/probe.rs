@@ -1,0 +1,229 @@
+//! The change the incremental measure makes: a probe function added to a crate of the
+//! copy, whose one-line body changes before each trial.
+
+use std::fs;
+use std::path::{Path, PathBuf};
+
+use super::Options;
+use super::layout::Layout;
+use crate::error::{Error, Result};
+use crate::workspace::{Member, Workspace};
+
+/// Name of the function the incremental measure adds to the modified crate.
+const PROBE_FUNCTION: &str = "xtask_build_time_probe";
+
+/// Kinds of Cargo target that can hold the probe function, in order of preference.
+/// A procedural-macro crate cannot: it exports nothing but its macros.
+const PROBE_TARGET_KINDS: [&str; 6] = ["lib", "rlib", "dylib", "cdylib", "staticlib", "bin"];
+
+/// Which crate the incremental measure modifies, and where.
+#[derive(Debug)]
+pub(super) struct Modification {
+    /// The crate.
+    pub(super) crate_name: String,
+    /// Its manifest, relative to the workspace root.
+    pub(super) manifest: PathBuf,
+    /// The source file that receives the probe function, relative to the workspace root.
+    pub(super) file: PathBuf,
+    /// The workspace members that depend on the crate; empty for a leaf crate.
+    pub(super) dependents: Vec<String>,
+}
+
+impl Modification {
+    /// Chooses the file to modify, and refuses a crate that is not a leaf unless asked.
+    pub(super) fn plan(workspace: &Workspace, options: &Options) -> Result<Self> {
+        let name = &options.modified_crate;
+        let (index, member) = workspace
+            .member(name)
+            .ok_or_else(|| Error::UnknownCrate { name: name.clone() })?;
+        let dependents: Vec<String> = workspace
+            .dependents_of(index)
+            .into_iter()
+            .map(str::to_owned)
+            .collect();
+        if !dependents.is_empty() && !options.allow_dependents {
+            return Err(Error::NotALeaf {
+                name: name.clone(),
+                dependents,
+            });
+        }
+        let source =
+            probe_file(member).ok_or_else(|| Error::NoModifiableTarget { name: name.clone() })?;
+        Ok(Self {
+            crate_name: name.clone(),
+            manifest: in_workspace(&workspace.root, &member.manifest)?,
+            file: in_workspace(&workspace.root, source)?,
+            dependents,
+        })
+    }
+}
+
+/// The root source file of the target of a crate that can hold the probe function.
+fn probe_file(member: &Member) -> Option<&Path> {
+    PROBE_TARGET_KINDS.iter().find_map(|wanted| {
+        member
+            .targets
+            .iter()
+            .find(|target| target.kinds.iter().any(|kind| kind == wanted))
+            .map(|target| target.source.as_path())
+    })
+}
+
+/// A path of the workspace, relative to its root. Both come from the same description
+/// of the workspace by Cargo, which names them alike.
+fn in_workspace(root: &Path, path: &Path) -> Result<PathBuf> {
+    path.strip_prefix(root)
+        .map(Path::to_path_buf)
+        .map_err(|_| Error::OutsideWorkspace {
+            path: path.to_path_buf(),
+        })
+}
+
+/// The source text of the probe function whose body returns `value`.
+///
+/// It is public and documented, so that it raises no warning in a crate that refuses
+/// them, and it is called by nothing: only its own crate is rebuilt for it, and whatever
+/// depends on that crate.
+fn probe_source(value: usize) -> String {
+    format!(
+        "\n/// Build-time measurement probe: it exists only in the measured copy of the \
+         workspace.\npub fn {PROBE_FUNCTION}() -> usize {{\n    {value}\n}}\n"
+    )
+}
+
+/// The probe function, in the copy of the modified crate.
+pub(super) struct Probe {
+    /// The file that holds it, in the copy.
+    file: PathBuf,
+    /// What the file held before the measure.
+    original: String,
+}
+
+impl Probe {
+    /// Reads the file of the copy that will hold the probe function.
+    pub(super) fn open(root: &Path, layout: &Layout, modification: &Modification) -> Result<Self> {
+        let file = root.join(&layout.snapshot).join(&modification.file);
+        let original = fs::read_to_string(&file).map_err(Error::io("read", &file))?;
+        Ok(Self { file, original })
+    }
+
+    /// Writes the file with a probe function that returns `value`.
+    pub(super) fn set(&self, value: usize) -> Result<()> {
+        let text = format!("{}{}", self.original, probe_source(value));
+        fs::write(&self.file, text).map_err(Error::io("write", &self.file))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::build_time::Measure;
+    use crate::build_time::fixture::{fixture, options};
+    use crate::workspace::Target;
+
+    fn member_with(kinds: &[&str]) -> Member {
+        Member {
+            name: "sample".to_owned(),
+            manifest: PathBuf::from("/w/sample/Cargo.toml"),
+            declared_layer: None,
+            targets: kinds
+                .iter()
+                .map(|kind| Target {
+                    kinds: vec![(*kind).to_owned()],
+                    source: PathBuf::from(format!("/w/sample/src/{kind}.rs")),
+                })
+                .collect(),
+            path_dependencies: Vec::new(),
+        }
+    }
+
+    #[test]
+    fn prefers_the_library_and_refuses_a_procedural_macro() {
+        let both = member_with(&["bin", "example", "lib"]);
+        assert_eq!(probe_file(&both), Some(Path::new("/w/sample/src/lib.rs")));
+        let binary = member_with(&["test", "bin"]);
+        assert_eq!(probe_file(&binary), Some(Path::new("/w/sample/src/bin.rs")));
+        assert_eq!(probe_file(&member_with(&["proc-macro"])), None);
+        assert_eq!(probe_file(&member_with(&[])), None);
+    }
+
+    #[test]
+    fn changes_one_line_between_two_trials() {
+        let (first, second) = (probe_source(1), probe_source(2));
+        let differing: Vec<(&str, &str)> = first
+            .lines()
+            .zip(second.lines())
+            .filter(|(first, second)| first != second)
+            .collect();
+        assert_eq!(differing, [("    1", "    2")]);
+        assert_eq!(first.lines().count(), second.lines().count());
+        assert!(first.contains(&format!("pub fn {PROBE_FUNCTION}() -> usize {{")));
+    }
+
+    #[test]
+    fn plans_the_modification_of_a_leaf_crate() -> Result<()> {
+        let directory = fixture("probe-plan")?;
+        let workspace = Workspace::load(directory.path())?;
+        let mut options = options(Measure::Incremental);
+
+        let modification = Modification::plan(&workspace, &options)?;
+        assert_eq!(modification.crate_name, "leaf");
+        assert_eq!(modification.manifest, Path::new("crates/leaf/Cargo.toml"));
+        assert_eq!(modification.file, Path::new("crates/leaf/src/lib.rs"));
+        assert!(modification.dependents.is_empty());
+
+        options.modified_crate = "app".to_owned();
+        assert_eq!(
+            Modification::plan(&workspace, &options)?.file,
+            Path::new("app/src/main.rs")
+        );
+
+        options.modified_crate = "absent".to_owned();
+        assert!(matches!(
+            Modification::plan(&workspace, &options),
+            Err(Error::UnknownCrate { .. })
+        ));
+        Ok(())
+    }
+
+    #[test]
+    fn refuses_a_crate_with_dependents_unless_asked() -> Result<()> {
+        let directory = fixture("probe-dependents")?;
+        let workspace = Workspace::load(directory.path())?;
+        let mut options = options(Measure::Incremental);
+        options.modified_crate = "base".to_owned();
+
+        match Modification::plan(&workspace, &options) {
+            Err(Error::NotALeaf { name, dependents }) => {
+                assert_eq!(name, "base");
+                assert_eq!(dependents, ["app", "leaf"]);
+            }
+            other => panic!("expected a refusal, got {other:?}"),
+        }
+        options.allow_dependents = true;
+        assert_eq!(
+            Modification::plan(&workspace, &options)?.dependents,
+            ["app", "leaf"]
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn refuses_a_crate_that_cannot_hold_the_probe() -> Result<()> {
+        let directory = fixture("probe-macro")?;
+        directory.write(
+            "crates/macros/Cargo.toml",
+            "[package]\nname = \"macros\"\nversion = \"0.0.0\"\nedition = \"2024\"\n\
+             [lib]\nproc-macro = true\n",
+        )?;
+        directory.write("crates/macros/src/lib.rs", "//! Macros.\n")?;
+        let workspace = Workspace::load(directory.path())?;
+        let mut options = options(Measure::Incremental);
+        options.modified_crate = "macros".to_owned();
+        assert!(matches!(
+            Modification::plan(&workspace, &options),
+            Err(Error::NoModifiableTarget { .. })
+        ));
+        Ok(())
+    }
+}

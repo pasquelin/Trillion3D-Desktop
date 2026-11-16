@@ -44,6 +44,14 @@ pub fn capture(command: &mut Command) -> Result<String> {
     })
 }
 
+/// The first line a command prints, for a fact that is recorded when it can be read and
+/// left unknown otherwise: `None` when the command is absent, fails or prints nothing.
+pub fn first_line(command: &mut Command) -> Option<String> {
+    let output = capture(command).ok()?;
+    let line = output.lines().next()?.trim();
+    (!line.is_empty()).then(|| line.to_owned())
+}
+
 /// The program a command runs, for a message.
 pub fn program_of(command: &Command) -> String {
     command.get_program().to_string_lossy().into_owned()
@@ -102,6 +110,7 @@ mod tests {
     fn reports_a_program_that_does_not_exist() {
         let mut command = Command::new("xtask-test-no-such-program");
         assert!(matches!(capture(&mut command), Err(Error::Spawn { .. })));
+        assert_eq!(first_line(&mut command), None);
     }
 
     #[test]

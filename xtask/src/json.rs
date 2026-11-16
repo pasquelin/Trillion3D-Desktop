@@ -5,6 +5,7 @@
 //! nothing is rounded on the way in or on the way out.
 
 use std::fmt;
+use std::time::Duration;
 
 /// Deepest nesting of arrays and objects the reader accepts.
 ///
@@ -41,9 +42,28 @@ impl Value {
         Self::String(text.into())
     }
 
+    /// A string value, or `null` when the text is unknown.
+    pub fn optional_string(text: Option<&str>) -> Self {
+        text.map_or(Self::Null, Self::string)
+    }
+
     /// A whole, non-negative number.
     pub fn count(number: usize) -> Self {
         Self::Number(number.to_string())
+    }
+
+    /// A duration in seconds, written to the microsecond.
+    pub fn seconds(duration: Duration) -> Self {
+        Self::Number(format!(
+            "{}.{:06}",
+            duration.as_secs(),
+            duration.subsec_micros()
+        ))
+    }
+
+    /// An array of strings.
+    pub fn strings<'a>(texts: impl IntoIterator<Item = &'a str>) -> Self {
+        Self::Array(texts.into_iter().map(Self::string).collect())
     }
 
     /// An object built from its members, in order.
@@ -153,6 +173,14 @@ impl Value {
     fn is_scalar(&self) -> bool {
         !matches!(self, Self::Array(_) | Self::Object(_))
     }
+}
+
+/// A text as a quoted JSON string. The escapes are also those of a TOML basic string:
+/// the same text is one in both formats.
+pub fn quote(text: &str) -> String {
+    let mut quoted = String::new();
+    write_string(text, &mut quoted);
+    quoted
 }
 
 fn indent(text: &mut String, level: usize) {
@@ -577,18 +605,18 @@ mod tests {
                 Value::string("a \"quoted\" line\nwith a tab\t, a bell \u{7} and é"),
             ),
             ("count", Value::count(12)),
+            ("seconds", Value::seconds(Duration::new(3, 1_500_000))),
             ("flags", Value::Array(vec![Value::Bool(true), Value::Null])),
-            (
-                "names",
-                Value::Array(vec![Value::string("a"), Value::string("b")]),
-            ),
+            ("names", Value::strings(["a", "b"])),
             (
                 "nested",
                 Value::Array(vec![Value::object([("k", Value::Array(Vec::new()))])]),
             ),
+            ("unknown", Value::optional_string(None)),
             ("empty", Value::Object(Vec::new())),
         ]);
         let text = value.to_pretty_string();
+        assert!(text.contains("\"seconds\": 3.001500"), "{text}");
         assert!(text.contains("\"names\": [\"a\", \"b\"]"), "{text}");
         assert!(text.contains("\\u0007"), "{text}");
         assert!(text.ends_with("}\n"), "{text}");

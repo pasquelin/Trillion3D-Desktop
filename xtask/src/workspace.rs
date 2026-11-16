@@ -1,5 +1,5 @@
-//! The workspace as Cargo describes it: its members, and the dependencies they declare on
-//! one another.
+//! The workspace as Cargo describes it: its members, their targets, and the dependencies
+//! they declare on one another.
 //!
 //! Cargo is the authority on manifests. The tool asks it rather than reading them itself:
 //! renamed dependencies, dependencies inherited from the workspace table and dependencies
@@ -57,6 +57,15 @@ pub struct PathDependency {
     pub kind: DependencyKind,
 }
 
+/// Something a member builds: a library, a binary, an example.
+#[derive(Debug)]
+pub struct Target {
+    /// The kinds Cargo gives it: `lib`, `bin`, `proc-macro`…
+    pub kinds: Vec<String>,
+    /// Its root source file.
+    pub source: PathBuf,
+}
+
 /// A crate of the workspace.
 #[derive(Debug)]
 pub struct Member {
@@ -66,6 +75,8 @@ pub struct Member {
     pub manifest: PathBuf,
     /// The layer its manifest declares, when it declares one.
     pub declared_layer: Option<u32>,
+    /// What it builds.
+    pub targets: Vec<Target>,
     /// The dependencies it declares on crates that live at a path.
     pub path_dependencies: Vec<PathDependency>,
 }
@@ -93,6 +104,8 @@ pub struct Edge {
 pub struct Workspace {
     /// Directory of the root manifest.
     pub root: PathBuf,
+    /// Directory where Cargo puts what it builds.
+    pub target_directory: PathBuf,
     /// The members, sorted by name.
     pub members: Vec<Member>,
 }
@@ -128,6 +141,7 @@ impl Workspace {
         members.sort_by(|left, right| left.name.cmp(&right.name));
         Ok(Self {
             root: PathBuf::from(string(&document, "workspace_root")?),
+            target_directory: PathBuf::from(string(&document, "target_directory")?),
             members,
         })
     }
@@ -165,6 +179,20 @@ impl Workspace {
         }
         edges
     }
+
+    /// Names of the members that declare a dependency on the member at `index`, sorted.
+    pub fn dependents_of(&self, index: usize) -> Vec<&str> {
+        let mut dependents: Vec<&str> = self
+            .edges()
+            .iter()
+            .filter(|edge| edge.to == index && edge.from != index)
+            .filter_map(|edge| self.members.get(edge.from))
+            .map(|member| member.name.as_str())
+            .collect();
+        dependents.sort_unstable();
+        dependents.dedup();
+        dependents
+    }
 }
 
 fn member(package: &Value) -> Result<Member> {
@@ -184,10 +212,29 @@ fn member(package: &Value) -> Result<Member> {
         name: string(package, "name")?.to_owned(),
         manifest: PathBuf::from(string(package, "manifest_path")?),
         declared_layer,
+        targets: array(package, "targets")?
+            .iter()
+            .map(target)
+            .collect::<Result<_>>()?,
         path_dependencies: array(package, "dependencies")?
             .iter()
             .filter_map(|dependency| path_dependency(dependency).transpose())
             .collect::<Result<_>>()?,
+    })
+}
+
+fn target(target: &Value) -> Result<Target> {
+    let kinds = array(target, "kind")?
+        .iter()
+        .map(|kind| {
+            kind.as_str()
+                .map(str::to_owned)
+                .ok_or_else(|| shape("string in `kind`"))
+        })
+        .collect::<Result<_>>()?;
+    Ok(Target {
+        kinds,
+        source: PathBuf::from(string(target, "src_path")?),
     })
 }
 
@@ -274,10 +321,35 @@ mod tests {
     fn reads_members_layers_and_edges() -> Result<()> {
         let workspace = Workspace::from_metadata(DESCRIPTION)?;
         assert_eq!(workspace.root, Path::new("/w"));
+        assert_eq!(workspace.target_directory, Path::new("/w/target"));
         let names: Vec<&str> = workspace.members.iter().map(|m| m.name.as_str()).collect();
         assert_eq!(names, ["base", "tool", "top"]);
         let layers: Vec<Option<u32>> = workspace.members.iter().map(|m| m.declared_layer).collect();
         assert_eq!(layers, [Some(0), None, Some(5)]);
+        let targets: Vec<Vec<(&[String], &Path)>> = workspace
+            .members
+            .iter()
+            .map(|member| {
+                let targets = member.targets.iter();
+                targets
+                    .map(|target| (target.kinds.as_slice(), target.source.as_path()))
+                    .collect()
+            })
+            .collect();
+        assert_eq!(
+            targets,
+            [
+                vec![(
+                    &["lib".to_owned()][..],
+                    Path::new("/w/crates/base/src/lib.rs")
+                )],
+                Vec::new(),
+                vec![(
+                    &["bin".to_owned()][..],
+                    Path::new("/w/crates/top/src/main.rs")
+                )],
+            ]
+        );
         // The registry crate named like a member and the crate outside the workspace are
         // not edges; the renamed dependency is one.
         assert_eq!(
@@ -300,6 +372,8 @@ mod tests {
                 },
             ]
         );
+        assert_eq!(workspace.dependents_of(0), ["top"]);
+        assert!(workspace.dependents_of(2).is_empty());
         assert_eq!(workspace.member("tool").map(|(index, _)| index), Some(1));
         assert!(workspace.member("absent").is_none());
         Ok(())

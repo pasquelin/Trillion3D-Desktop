@@ -1,14 +1,14 @@
 [package]
 name = "xtask"
-description = "Workspace tooling: crate-graph verification."
+description = "Workspace tooling: build-time measurement and crate-graph verification."
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
 publish.workspace = true
 
 # Tooling outside `crates/`: it sits above every layer of the engine and has no design
-# gate (work package P0). It declares no dependency on purpose: it is built in every
-# working tree, and whatever it pulled in would weigh on every build of the workspace.
+# gate (work package P0). It declares no dependency on purpose: it is a member of the
+# workspace it measures, and whatever it pulled in would weigh on every build it times.
 [package.metadata.t3dd]
 chantier = "P0"
 design = "docs/design/workspace.md"

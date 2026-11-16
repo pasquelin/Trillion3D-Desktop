@@ -524,6 +524,7 @@ mod tests {
                 .join(name)
                 .join("Cargo.toml"),
             declared_layer: layer,
+            targets: Vec::new(),
             path_dependencies: uses
                 .iter()
                 .map(|(directory, name)| PathDependency {
@@ -538,6 +539,7 @@ mod tests {
         members.sort_by(|left, right| left.name.cmp(&right.name));
         Workspace {
             root: PathBuf::from(ROOT),
+            target_directory: Path::new(ROOT).join("target"),
             members,
         }
     }
