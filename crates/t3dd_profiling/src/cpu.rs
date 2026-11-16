@@ -101,6 +101,10 @@ pub fn is_profiler_connected() -> bool {
 /// its last sleep never leaves, which takes the end of the last frame out of the capture.
 /// This function waits two of those periods, time for that thread to come round and send.
 /// Nothing tells it that the events have left: a machine busy enough can still lose them.
+/// Nor does the wait cover a sending that runs late, when the profiler connected late or
+/// the client holds a large backlog. And the names first seen at the very end (zone
+/// locations, thread and plot names) are asked for by the profiler to the living client,
+/// which no longer answers once it is gone.
 /// A clean stop of the client will replace this wait once the client can be stopped from
 /// here.
 ///

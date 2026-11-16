@@ -34,6 +34,9 @@ const CLIENT_POLL_PERIOD: Duration = Duration::from_millis(10);
 
 /// Polling periods the last events are given to leave: one for the sleep the sending
 /// thread may have just begun, one for the pass in which it collects and sends them.
+///
+/// Not a setting: the number follows from the loop of the sending thread, which sleeps
+/// once, then makes one pass that sends. It changes only if that loop does.
 const POLL_PERIODS_FOR_LAST_EVENTS: u32 = 2;
 
 /// How long [`let_last_events_leave`] waits when a profiler is connected.
@@ -79,10 +82,26 @@ pub fn is_profiler_connected() -> bool {
 }
 
 pub fn let_last_events_leave() {
-    // With no profiler connected the client sends nothing: there is nothing to wait for.
-    if CLIENT_IS_NEVER_STOPPED && Client::is_connected() {
-        thread::sleep(LAST_EVENTS_WAIT);
+    // The wait covers the last sleep of the sending thread, and nothing more. It does not
+    // cover a sending that runs late: a profiler that connected late, or a large backlog.
+    // Nor does it cover the names first seen at the very end, which the profiler asks the
+    // living client for (zone locations, thread and plot names), and which a client that
+    // is gone no longer answers.
+    if let Some(wait) = last_events_wait(CLIENT_IS_NEVER_STOPPED, Client::is_connected) {
+        thread::sleep(wait);
     }
+}
+
+/// How long to wait for the last events to leave, if at all. Decides, and does nothing.
+///
+/// Waiting is due only where the client is never stopped, and only while a profiler is
+/// connected: with none, the client sends nothing. `profiler_connected` is asked only when
+/// the answer matters.
+fn last_events_wait(
+    client_is_never_stopped: bool,
+    profiler_connected: impl FnOnce() -> bool,
+) -> Option<Duration> {
+    (client_is_never_stopped && profiler_connected()).then_some(LAST_EVENTS_WAIT)
 }
 
 /// Number of a pending GPU timestamp, as the capture protocol identifies it.
@@ -198,24 +217,65 @@ macro_rules! __t3dd_record_plot {
 
 #[cfg(test)]
 mod tests {
+    use std::cell::Cell;
     use std::time::Instant;
 
-    use super::{Client, LAST_EVENTS_WAIT, let_last_events_leave};
+    use super::{Client, LAST_EVENTS_WAIT, last_events_wait, let_last_events_leave};
 
     /// Calls made in a row. On a busy machine one call that returned at once cannot be
     /// told from one that waited: a wait is too short. This many waits cannot be missed.
     const CALLS: u32 = 200;
 
     #[test]
+    fn only_a_client_never_stopped_with_a_profiler_connected_is_waited_for() {
+        // (client never stopped, profiler connected, wait expected)
+        let cases = [
+            (false, false, None),
+            (false, true, None),
+            (true, false, None),
+            (true, true, Some(LAST_EVENTS_WAIT)),
+        ];
+        for (client_is_never_stopped, profiler_connected, expected) in cases {
+            assert_eq!(
+                last_events_wait(client_is_never_stopped, || profiler_connected),
+                expected,
+                "client never stopped: {client_is_never_stopped}, profiler connected: \
+                 {profiler_connected}",
+            );
+        }
+    }
+
+    #[test]
+    fn the_connection_is_not_read_where_the_client_stops_by_itself() {
+        let asked = Cell::new(false);
+        let wait = last_events_wait(false, || {
+            asked.set(true);
+            true
+        });
+        assert_eq!(wait, None);
+        assert!(
+            !asked.get(),
+            "the connection was read where no wait can be due"
+        );
+    }
+
+    /// The decision is checked above, on every system. This checks how the real client is
+    /// wired to it: on the systems where the client is never stopped, a wrong reading of
+    /// the connection would make every call wait.
+    #[test]
     fn nothing_is_waited_for_when_no_profiler_listens() {
+        // A profiler left waiting for the first port of the client connects to this very
+        // test when it starts. The waits are then due, and nothing can be concluded: the
+        // test returns before them, or after them if the profiler came during the calls.
+        if Client::is_connected() {
+            return;
+        }
         let start = Instant::now();
         for _ in 0..CALLS {
             let_last_events_leave();
         }
         let elapsed = start.elapsed();
 
-        // A profiler left waiting for the first port of the client connects to this very
-        // test when it starts. The waits are then due, and nothing can be concluded.
         if Client::is_connected() {
             return;
         }
