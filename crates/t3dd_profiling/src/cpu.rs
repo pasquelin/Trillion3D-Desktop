@@ -28,6 +28,9 @@ pub struct ZoneSite {
 /// fn requires_send<T: Send>(_: T) {}
 /// requires_send(t3dd_profiling::cpu_zone!("stays on its thread"));
 /// ```
+// Only a nightly toolchain checks the error code named above: on a stable one this example
+// passes on any error. What holds the claim on every toolchain is the unit test
+// `a_zone_guard_cannot_be_sent_to_another_thread`, at the end of this file.
 #[must_use = "a zone closes as soon as its guard is dropped: bind it to a named variable"]
 pub struct CpuZone {
     _zone: sink::CpuZone,

@@ -682,7 +682,10 @@ mod tests {
     #[test]
     fn the_run_says_where_a_profiler_finds_it() {
         let searched = profiler_address(None);
-        assert!(searched.starts_with(TRACY_ADDRESS), "{searched}");
+        assert!(
+            searched.starts_with(&TRACY_ADDRESS.to_string()),
+            "{searched}"
+        );
         assert!(
             searched.contains(&format!("from {TRACY_FIRST_PORT} up")),
             "{searched}"

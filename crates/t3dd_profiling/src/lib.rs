@@ -15,10 +15,11 @@
 //! - **On**: events go to the Tracy client compiled into the executable. The client starts
 //!   by itself when the program is loaded, before `main`, on every system: nothing has to
 //!   be called to start it, and no call of this crate pays for its threads or its socket.
-//!   The program pays at its start instead: on x86 and on Apple processors the client
-//!   holds it there for 200 ms, the time it takes to calibrate its clock. What the client
-//!   records is kept in memory until a profiler connects and reads it. An instrumented
-//!   build is a profiling build: left running with no profiler, its capture keeps growing.
+//!   The program pays at its start instead: wherever the client reads a hardware counter
+//!   for its clock, as it does on the reference machine, it holds the program there for
+//!   200 ms, the time it takes to calibrate that counter. What the client records is kept
+//!   in memory until a profiler connects and reads it. An instrumented build is a
+//!   profiling build: left running with no profiler, its capture keeps growing.
 //!
 //! A binary forwards the setting with a feature of its own, and instrumented builds use
 //! the `profiling` Cargo profile, which keeps the symbols the profiler needs.
@@ -63,6 +64,8 @@
 //! }
 //! ```
 
+use std::net::Ipv4Addr;
+
 mod cpu;
 mod gpu;
 #[cfg(not(feature = "instrumentation"))]
@@ -105,11 +108,12 @@ pub const TRACY_RELEASE: &str = "0.14.1";
 /// client itself.
 pub const TRACY_PROTOCOL_VERSION: u32 = 82;
 
-/// Address the client of an instrumented executable listens on: the loopback interface.
+/// Address the client of an instrumented executable listens on: the loopback interface,
+/// in IPv4 only.
 ///
 /// Fixed by the `only-localhost` option this crate builds the client library with, not a
 /// setting: the capture protocol has no authentication.
-pub const TRACY_ADDRESS: &str = "127.0.0.1";
+pub const TRACY_ADDRESS: Ipv4Addr = Ipv4Addr::LOCALHOST;
 
 /// First port the client of an instrumented executable tries to listen on.
 ///
@@ -132,10 +136,12 @@ pub const TRACY_PORT_VARIABLE: &str = "TRACY_PORT";
 /// call this macro directly for GPU zones ([`GpuTimeline::begin_zone`]).
 ///
 /// The name is a string literal: zone names are static, so that a zone copies no text.
-/// The first pass through a site builds it, which allocates once; after it, opening a
-/// zone there only queues an event for the client. That queue is the client's: the first
-/// zone or plot of a thread sets up the thread's end of it, once, and it takes memory as
-/// it fills.
+///
+/// With instrumentation, the first pass through a site builds it, which allocates once;
+/// after it, opening a zone there only queues an event for the client. That queue is the
+/// client's: the first zone or plot of a thread sets up the thread's end of it, once, and
+/// it takes memory as it fills. Without instrumentation there is no site to build and no
+/// event to queue.
 ///
 /// ```
 /// let site: t3dd_profiling::ZoneSite = t3dd_profiling::zone_site!("shadow pass");
