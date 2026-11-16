@@ -276,9 +276,9 @@ mod profiler_link {
     /// prints. Both links are closed when this returns, whatever it returns.
     fn play_profiler(port: u16, example: &mut Child) -> Result<Exchange, Box<dyn Error>> {
         // The refusal comes first: a client records one capture, for one profiler, and
-        // turns every later one away once it has welcomed the first.
-        let (refusal, refused_link) = greet(port, TRACY_PROTOCOL_VERSION + 1)?;
-        drop(refused_link);
+        // turns every later one away once it has welcomed the first. The refused link is
+        // not bound to a name: it closes at the end of this statement.
+        let (refusal, _) = greet(port, TRACY_PROTOCOL_VERSION + 1)?;
         // This link stays open until the example has printed its result: the example runs
         // its frames as soon as it sees the profiler, and reports whether one was still
         // there at the end.
@@ -331,8 +331,9 @@ mod profiler_link {
             .spawn()?;
 
         let exchange = play_profiler(port, &mut example);
-        // Whatever was exchanged, the example is waited for, and not for ever: no test
-        // leaves a process behind, nor hangs on one.
+        // Whatever was exchanged, the example is waited for until a deadline, then killed:
+        // no test leaves a process behind. Reading its result, above, has no deadline of
+        // its own: what ends it is the example, whose waits all end by themselves.
         let status = end_within(&mut example, EXIT_ALLOWANCE);
 
         let exchange = exchange?;

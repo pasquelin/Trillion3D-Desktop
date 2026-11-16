@@ -15,10 +15,11 @@
 //! Without `--features instrumentation` the same loop runs and nothing is recorded.
 //!
 //! A capture holds what the profiler received while the program ran: nothing keeps the
-//! program alive once its last frame is done. Either the profiler is already waiting for
-//! the example when it starts, or the example is told to wait for it with
-//! `--wait-for-profiler-ms`. Where the profiler connects is said by `--help`, and by the
-//! example itself when it starts.
+//! program alive once its last frame is done, and the profiler must find the example
+//! listening. The example is started first, told to wait for the profiler with
+//! `--wait-for-profiler-ms`; once it has printed its first line, the profiler is
+//! connected, or the capture started, within that time. Where the profiler connects is
+//! said by `--help`, and by that first line.
 
 use std::env;
 use std::fmt;
@@ -32,8 +33,8 @@ use std::time::{Duration, Instant};
 
 use t3dd_profiling::{
     INSTRUMENTED, TRACY_ADDRESS, TRACY_FIRST_PORT, TRACY_PORT_ATTEMPTS, TRACY_PORT_VARIABLE,
-    TRACY_PROTOCOL_VERSION, TRACY_RELEASE, cpu_zone, is_profiler_connected, mark_frame,
-    name_current_thread, plot,
+    TRACY_PROTOCOL_VERSION, TRACY_RELEASE, cpu_zone, is_profiler_connected, let_last_events_leave,
+    mark_frame, name_current_thread, plot,
 };
 
 /// Name of this program in its messages and in its result.
@@ -45,6 +46,9 @@ const WORKERS_OPTION: &str = "--workers";
 const WORK_STEPS_OPTION: &str = "--work-steps";
 const WAIT_FOR_PROFILER_OPTION: &str = "--wait-for-profiler-ms";
 const HELP_OPTION: &str = "--help";
+
+/// Name of the command-line capture tool of Tracy, for the command `--help` shows.
+const CAPTURE_TOOL: &str = "tracy-capture";
 
 /// Exit status of a run that could not start a worker thread.
 const EXIT_RUN_FAILED: u8 = 1;
@@ -215,6 +219,7 @@ fn help() -> String {
         ),
     ]
     .concat();
+    let address = profiler_address(None);
     format!(
         "{PROGRAM}: a frame loop whose zones, plot, thread names and frame marks show in Tracy.
 
@@ -226,13 +231,17 @@ Options, where <n> is a whole number:
 Result: one line of JSON on the standard output. Exit status {EXIT_USAGE} for a command
 line that is not understood, {EXIT_RUN_FAILED} for a run that could not start.
 
-To see the run in Tracy, build with `--features instrumentation` and open the profiler
-of Tracy {TRACY_RELEASE} (protocol {TRACY_PROTOCOL_VERSION}).
-Connect it to {TRACY_ADDRESS}. The run listens on the first free port of the
-{TRACY_PORT_ATTEMPTS} from {TRACY_FIRST_PORT} up; set {TRACY_PORT_VARIABLE} to give it a port of its own.
-The capture holds what the profiler received while the program ran: have the profiler
-waiting before the run starts, or give the run `{WAIT_FOR_PROFILER_OPTION}` and connect
-within that time."
+To see the run in Tracy, build with `--features instrumentation` and use the profiler
+of Tracy {TRACY_RELEASE} (protocol {TRACY_PROTOCOL_VERSION}). The run listens on:
+  {address}
+Set {TRACY_PORT_VARIABLE} to give it a port of its own.
+
+The capture holds what the profiler received while the program ran, and the profiler
+must find the run listening: the command-line capture tool gives up at once when it
+does not. Start the run first, with `{WAIT_FOR_PROFILER_OPTION}`; once it has printed its
+first line, connect the profiler or start the capture, within that time:
+  {TRACY_PORT_VARIABLE}=<port> {PROGRAM} {WAIT_FOR_PROFILER_OPTION} <n> &
+  {CAPTURE_TOOL} -o <file> -a {TRACY_ADDRESS} -p <port> -f"
     )
 }
 
@@ -249,7 +258,6 @@ fn busy_work(steps: u32) {
 /// Deadlines are counted from one another, not from the moment a turn happens to end: a
 /// wait that ends late shortens the turn that follows instead of delaying every turn
 /// after it.
-#[derive(Clone, Copy, Debug)]
 struct Cadence {
     period: Duration,
     deadline: Instant,
@@ -479,7 +487,11 @@ fn main() -> ExitCode {
         );
     }
 
-    match run(settings) {
+    let outcome = run(settings);
+    // Every event of the run has been emitted: before the process ends, the profiler
+    // client is given the time to send the last of them.
+    let_last_events_leave();
+    match outcome {
         Ok(()) => {
             println!("{}", summary(settings));
             ExitCode::SUCCESS
