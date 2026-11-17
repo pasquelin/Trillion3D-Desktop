@@ -22,9 +22,10 @@ pub const BUDGET_F6_BYTES: u64 = 150 * 1024;
 const F6_TOML_EDIT: &str = "serde_json+toml_edit";
 const F6_TOML_EDIT_NO_SIMD: &str = "serde_json+toml_edit-no-simd";
 /// The base of F6 the rule 2 reads, the letter of the demand (against `serde_json` alone), and
-/// the one published beside it without a verdict (README of the bench, F6).
-const F6_JUDGED_BASE: &str = "without_common_std";
-const F6_INFORMATION_BASE: &str = "with_common_std";
+/// the one published beside it without a verdict (README of the bench, F6): the names F6 writes
+/// its two builds of each set under.
+pub const F6_JUDGED_BASE: &str = "without_common_std";
+pub const F6_INFORMATION_BASE: &str = "with_common_std";
 
 /// Adds the cases of `next`, a later run of the same build, to `base`: case by case, their
 /// samples and their passes per sample. A missing case is a failure, not a skip.

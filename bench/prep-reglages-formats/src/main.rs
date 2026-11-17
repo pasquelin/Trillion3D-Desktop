@@ -134,8 +134,8 @@ const SIZE_SETS: [(&str, &str); 8] = [
 /// The two builds of each set of F6: with the common part of the standard library, and
 /// without it: the option each adds to the set.
 const BASES: [(&str, Option<&str>); 2] = [
-    ("with_common_std", Some(COMMON_STD)),
-    ("without_common_std", None),
+    (summary::F6_INFORMATION_BASE, Some(COMMON_STD)),
+    (summary::F6_JUDGED_BASE, None),
 ];
 
 /// The release profile of `work/Cargo.toml` and `minimal/Cargo.toml`, given again by

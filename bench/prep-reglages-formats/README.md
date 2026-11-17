@@ -56,10 +56,11 @@ Versions épinglées (`=`) dans `work/Cargo.toml` et `minimal/Cargo.toml`, figé
 `Cargo.lock`. Chaînes tirées : `toml_parser` 1.1.5, `toml_writer` 1.2.0, `toml_datetime`
 1.1.3, `winnow` 1.0.5 (`toml_edit`, `toml`), et avec `simd` `memchr` 2.8.3 (Unlicense OR MIT ;
 déjà tiré par `serde_json` seulement : le `winnow` de `kdl` est pris sans `simd`, donc sans
-`memchr`) ; `winnow` 0.7.15 et `miette` 7.6.0 (`kdl`) ; `serde_core` 1.0.229. Les versions communes sont celles de `prep-scene-formats` (comparées
-aux `Cargo.lock` de sa branche). `tools/check.sh bench` passe `cargo deny check bans licenses
-sources` avec le `deny.toml` du dépôt : `bans ok, licenses ok, sources ok`, avec
-l'avertissement attendu (deux versions de `winnow`).
+`memchr`) ; `winnow` 0.7.15 et `miette` 7.6.0 (`kdl`) ; `serde_core` 1.0.229. Les versions
+communes sont celles de `prep-scene-formats` (comparées aux `Cargo.lock` de sa branche).
+`tools/check.sh bench` passe `cargo deny check bans licenses sources` avec le `deny.toml` du
+dépôt : `bans ok, licenses ok, sources ok`, avec l'avertissement attendu (deux versions de
+`winnow`).
 
 ## La chaîne réelle : `toml_parser` avec `simd` (amendement de la demande, 2026-11-17)
 
@@ -228,11 +229,11 @@ p95 de F1 à 1 000 et 10 000 clés face au budget ; F4 (une ligne changée, la n
 double à part, ses valeurs ont le bon genre —, position de chaque valeur fautive sur sa ligne,
 doublons gardés en silence) ; pour la règle 2, les octets ajoutés par `toml_edit` (F6, sans la
 base commune, avec leur verdict, et la taille des sections ; sur la base commune à côté, sans
-verdict) et la
-médiane de F3 face à 1 ms, avec le nombre de clés du fichier (le verdict est `null` s'il ne
-vaut pas 200, le nombre de la demande) ; pour la règle 3, les comparaisons `toml_edit` contre
-`toml` en F1 ; enfin, sans verdict, les mêmes chiffres de `toml_edit` sans `simd` (F1 et F3 du
-build `no-simd`, F6 de `serde_json+toml_edit-no-simd`, `toml_edit_without_simd_no_verdict`).
+verdict) et la médiane de F3 face à 1 ms, avec le nombre de clés du fichier (le verdict est
+`null` s'il ne vaut pas 200, le nombre de la demande) ; pour la règle 3, les comparaisons
+`toml_edit` contre `toml` en F1 ; enfin, sans verdict, les mêmes chiffres de `toml_edit`
+sans `simd` (F1 et F3 du build `no-simd`, F6 de `serde_json+toml_edit-no-simd`,
+`toml_edit_without_simd_no_verdict`).
 Les budgets y sont écrits tels que la demande les donne :
 ce ne sont pas des réglages du banc. L'architecte lit ces chiffres avec la règle de bruit.
 
