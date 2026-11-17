@@ -5,11 +5,13 @@
 # moves once per work package: at its end, before the STOP gate, the agent leading it
 # merges `develop` into `main` and pushes, and the result of this run goes into the
 # report. Between two gates nobody watches the CI. A lot branch never goes through it:
-# its checks are the commands of AGENTS.md, run in the lot's worktree before its merge.
+# it passes `tools/check.sh` in its worktree before its merge.
 #
-# What it checks: conformity, licences and sources, the crate graph, format, lints,
-# compilation (with and without the profiler, and in the release profile), tests, and
-# that the build-time tool works end to end on the three systems.
+# What it checks: the steps of `tools/check.sh` (format, lints, tests and documentation
+# with and without every feature, conformity, licences and sources, bans, advisories,
+# the crate graph, the release profile), called one by one so that the command lines
+# live in one place; and that the build-time tool works end to end on the three
+# systems.
 #
 # What it does not do: measure performance. No duration it prints is a measure; the
 # benches run on the reference machine (docs/regles/08-machine-de-reference.md).
@@ -36,11 +38,23 @@ permissions:
 env:
   CARGO_TERM_COLOR: always
   # Warnings are refused by Cargo itself (`build.warnings`, stable since Cargo 1.97), for
-  # every compiler it drives on the workspace's own crates: rustc, clippy and rustdoc.
-  # Unlike RUSTFLAGS, it does not replace the `rustflags` of .cargo/config.toml (the CPU
-  # level stays applied), and it does not change what is compiled, so it does not
-  # invalidate the build cache.
+  # every compiler it drives on the workspace's own crates: rustc, clippy, and rustdoc
+  # in the `doc` step. Unlike RUSTFLAGS, it does not replace the `rustflags` of
+  # .cargo/config.toml (the CPU level stays applied), and it does not change what is
+  # compiled, so it does not invalidate the build cache. `tools/check.sh` sets it too;
+  # here it also covers the build-time tool.
   CARGO_BUILD_WARNINGS: deny
+  # Pinned, and written only here: a new release of cargo-deny may read deny.toml
+  # differently. Raise it on purpose, after checking deny.toml with the new version.
+  # tools/check-conformite.sh reads it from this line to say what to install.
+  CARGO_DENY_VERSION: 0.21.0
+  # Time limits of the jobs, in minutes, named here and given to each job by a YAML
+  # alias (the `timeout-minutes` of a job cannot read `env`). Generous on purpose: they
+  # only stop a job that would otherwise wait until GitHub's default of 360 minutes, a
+  # test waiting forever or a dialog box of the profiler client on Windows.
+  TIMEOUT_QUICK_MINUTES: &quick-timeout 20
+  TIMEOUT_TOOLS_MINUTES: &tools-timeout 45
+  TIMEOUT_BUILD_MINUTES: &build-timeout 120
 
 # One shell on the three systems. On Windows the default would be PowerShell, where a
 # step of several lines only fails on its last command; bash stops at the first failure.
@@ -52,10 +66,7 @@ jobs:
   conformity:
     name: Conformity, licences, crate graph
     runs-on: ubuntu-latest
-    env:
-      # Pinned: a new release of cargo-deny may read deny.toml differently. Raise it on
-      # purpose, after checking deny.toml with the new version.
-      CARGO_DENY_VERSION: 0.21.0
+    timeout-minutes: *tools-timeout
     steps:
       - uses: actions/checkout@v7
       # With no argument, rustup installs the toolchain rust-toolchain.toml names, with
@@ -64,33 +75,61 @@ jobs:
       - &toolchain
         name: Toolchain of rust-toolchain.toml
         run: rustup toolchain install --no-self-update --profile minimal
-      # Keeps the build of the crate-graph tool between runs.
-      - uses: Swatinem/rust-cache@v2
-      - name: Install cargo-deny
+      # The CI runs once per work package, and GitHub drops a cache unused for a week:
+      # the cache only serves the reruns of the same week. Saved on a push only, so a
+      # pull request does not fill the space of `main`. Here it keeps the cargo-deny
+      # binary (`cache-bin`); it does not keep the build of `xtask`, since the action
+      # leaves the workspace's own crates out of the cache.
+      - &cache
+        uses: Swatinem/rust-cache@v2
+        with:
+          save-if: ${{ github.event_name == 'push' }}
+      - &install-deny
+        name: Install cargo-deny
         run: cargo install cargo-deny --version "$CARGO_DENY_VERSION" --locked
-      # Rules 1 to 3 of the project; also runs `cargo deny check licenses sources`.
-      - name: Conformity check
-        run: tools/check-conformite.sh
-      # The rest of deny.toml: wildcards, duplicate versions, and the advisory database.
-      - name: Bans and advisories
-        run: cargo deny check bans advisories
+      # Rules 1 to 3 of the project; also runs `cargo deny check licenses sources`, and
+      # fails if cargo-deny is missing.
+      - name: Conformity
+        run: tools/check.sh conformity
+      # deny.toml without the live data: licences, sources, wildcards, duplicates.
+      - name: Licences, sources, bans
+        run: tools/check.sh deny
       # Fails if a crate depends on a higher layer, or if crates depend on one another
       # in a circle.
       - name: Crate graph
-        run: cargo xtask crate-graph
+        run: tools/check.sh crate-graph
+
+  # Security advisories and yanked releases read live data, the advisory database and
+  # the registry: this job can turn red without any commit. It is a job of its own so
+  # that it hides nothing of the rest. When it is red: update the dependency it names,
+  # or, if the advisory does not apply, add an entry to `[advisories] ignore` in
+  # deny.toml with the reason written next to it.
+  advisories:
+    name: Advisories and yanked releases (live data)
+    runs-on: ubuntu-latest
+    timeout-minutes: *tools-timeout
+    steps:
+      - uses: actions/checkout@v7
+      - *toolchain
+      - *cache
+      - *install-deny
+      - name: Advisories and yanked releases
+        run: tools/check.sh advisories
 
   format:
     name: Format
     runs-on: ubuntu-latest
+    timeout-minutes: *quick-timeout
     steps:
       - uses: actions/checkout@v7
       - *toolchain
       - name: Format
-        run: cargo fmt --all --check
+        run: tools/check.sh fmt
 
   build:
-    name: Build and tests (${{ matrix.os }})
+    name: Lints, tests, documentation (${{ matrix.os }})
     runs-on: ${{ matrix.os }}
+    timeout-minutes: *build-timeout
     strategy:
       fail-fast: false
       matrix:
@@ -100,25 +139,36 @@ jobs:
     steps:
       - uses: actions/checkout@v7
       - *toolchain
-      - uses: Swatinem/rust-cache@v2
+      - *cache
       - name: Clippy
-        run: cargo clippy --workspace --all-targets
-      # With every feature on: today, the `instrumentation` feature of t3dd_profiling,
-      # relayed by the example, which compiles the profiler client (C++, built by its
-      # crate) and the code that feeds it. A feature off by default is otherwise never
-      # compiled nor tested here; deny.toml reads the graph the same way.
+        run: tools/check.sh clippy
+      # Every feature on: today, the `instrumentation` feature of t3dd_profiling, relayed
+      # by the example, which compiles the profiler client (C++, built by its crate) and
+      # the code that feeds it. A feature off by default is otherwise never compiled nor
+      # tested here; deny.toml reads the graph the same way.
+      #
+      # The rule that lets every feature build on every system: a feature is additive
+      # and compiles on the three systems. What belongs to one platform goes through
+      # `cfg`, not through a feature.
       - name: Clippy, all features
-        run: cargo clippy --workspace --all-targets --all-features
-      - name: Build
-        run: cargo build --workspace --all-targets
+        run: tools/check.sh clippy-all-features
       - name: Tests
-        run: cargo test --workspace
+        run: tools/check.sh test
       - name: Tests, all features
-        run: cargo test --workspace --all-features
+        run: tools/check.sh test-all-features
+        env:
+          # At start-up the profiler client checks that the processor has an invariant
+          # time-stamp counter, and stops the program if it cannot see one (with a dialog
+          # box on Windows). The virtual machines of GitHub may hide it; the tests check
+          # the instrumentation, not the timer, so the check is skipped here only.
+          TRACY_NO_INVARIANT_CHECK: "1"
+      - name: Documentation
+        run: tools/check.sh doc
 
   release:
     name: Release profile (${{ matrix.os }})
     runs-on: ${{ matrix.os }}
+    timeout-minutes: *build-timeout
     strategy:
       fail-fast: false
       matrix:
@@ -126,17 +176,16 @@ jobs:
     steps:
       - uses: actions/checkout@v7
       - *toolchain
-      # Its own job, in parallel with the dev build: the release profile shares no
-      # artifact with it, and its own cache keeps it out of theirs.
-      - uses: Swatinem/rust-cache@v2
-      # Proves that the release profile Cargo.toml imposes compiles. Its duration is not
-      # a measure.
+      # Its own job, in parallel with the dev build, without a cache: the release profile
+      # shares no artifact with the other jobs, and a rerun is rare enough. Proves that
+      # the release profile Cargo.toml imposes compiles. Its duration is not a measure.
       - name: Build, release profile
-        run: cargo build --workspace --release
+        run: tools/check.sh release
 
   build-time:
     name: Build-time tool, end to end (${{ matrix.os }})
     runs-on: ${{ matrix.os }}
+    timeout-minutes: *build-timeout
     strategy:
       fail-fast: false
       matrix:
@@ -150,24 +199,44 @@ jobs:
       # THESE ARE NOT MEASURES. The CI publishes no performance figure: a shared runner,
       # one trial (enough to prove the tool works, nothing to measure with), no warm-up,
       # no isolation. The JSON files are kept as artifacts of the run to show that the
-      # tool goes from end to end and writes its result; the figures of criterion C-1
+      # tool goes from end to end and writes its result; their names say it, since the
+      # name of the archive is lost once it is extracted. The figures of criterion C-1
       # come from the reference machine (bench/README.md).
       #
       # The measures work and write outside the checkout: their files neither mark the
-      # tree as changed for the next measure, nor lengthen the paths of the copy.
+      # tree as changed for the next measure, nor lengthen the paths of the copy. The
+      # three always run; the step fails at the end if one of them failed.
       - name: Build-time tool, one trial per measure (not a measure)
+        id: measures
         run: |
+          failed=""
           for measure in cold incremental no-change; do
             cargo xtask build-time "$measure" \
               --trials 1 \
               --build-dir "$RUNNER_TEMP/build-time" \
-              --output "$RUNNER_TEMP/build-time-results/$measure.json"
+              --output "$RUNNER_TEMP/build-time-results/$measure.not-a-measure.json" \
+              || failed="$failed $measure"
           done
+          if [ -n "$failed" ]; then
+            echo "::error::the build-time tool failed for:$failed (its logs are kept as an artifact)"
+            exit 1
+          fi
+      # Whatever exists, even after a failure: a missing file is an error only when every
+      # measure passed.
       - name: Keep the JSON files (not measures)
+        if: ${{ !cancelled() }}
         uses: actions/upload-artifact@v7
         with:
           name: build-time-not-a-measure-${{ matrix.os }}
           path: ${{ runner.temp }}/build-time-results/
-          if-no-files-found: error
+          if-no-files-found: ${{ steps.measures.outcome == 'success' && 'error' || 'warn' }}
+      # A failed measure deletes what it built and keeps what each build printed.
+      - name: Keep the logs of the failed measures
+        if: ${{ failure() && steps.measures.outcome == 'failure' }}
+        uses: actions/upload-artifact@v7
+        with:
+          name: build-time-logs-${{ matrix.os }}
+          path: ${{ runner.temp }}/build-time/*/logs/
+          if-no-files-found: warn
 
   # Added by P1: the parity test of the command surfaces (criterion C-8).
