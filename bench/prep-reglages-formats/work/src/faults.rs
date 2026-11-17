@@ -3,29 +3,37 @@
 //! gives it and whether the reader has the value's position, so that the engine's reader can
 //! name its line (EX-18) and convert nothing in silence (`AUT-F21`).
 
-use crate::data::Format;
+use crate::data::{FORMAT_KEY, FORMAT_VALUE, Format, Val};
 use crate::tally::{Lines, Position, ROOT, Scalar, Sink, extend};
 use serde_json::{Value, json};
 
-/// The settings of the small file, their kind as the engine's reader expects it, and their
-/// value in each format.
-const SCHEMA: [(&str, &str); 4] = [
-    ("render.quality.level", "integer"),
-    ("render.shadow.bias", "float"),
-    ("audio.master.enabled", "boolean"),
-    ("ui.font.name", "text"),
+/// The keys of the settings of the small file.
+const KEYS: [&str; 4] = [
+    "render.quality.level",
+    "render.shadow.bias",
+    "audio.master.enabled",
+    "ui.font.name",
 ];
 /// The line of the first setting, the same in every format (see [`file`]).
 const FIRST_LINE: usize = 4;
 
-/// The values of a sound file, in `format`.
-fn sound(format: Format) -> [String; 4] {
-    let enabled = if format == Format::Kdl {
-        "#true"
-    } else {
-        "true"
-    };
-    ["3".into(), "0.5".into(), enabled.into(), "\"sans\"".into()]
+/// The values of a sound file, one per key of [`KEYS`]: their kind is the one the engine's
+/// reader expects.
+fn sound() -> [Val; 4] {
+    [
+        Val::Int(3),
+        Val::Float(0.5),
+        Val::Bool(true),
+        Val::Text("sans".into()),
+    ]
+}
+
+/// The settings of a sound file in `format`, as (key, value text).
+fn sound_entries(format: Format) -> Vec<(&'static str, String)> {
+    KEYS.iter()
+        .zip(sound())
+        .map(|(k, v)| (*k, v.text(format)))
+        .collect()
 }
 
 /// A faulty file: the setting changed, the text that replaces its value (or the value of a
@@ -83,7 +91,7 @@ fn file(format: Format, entries: &[(&str, String)]) -> String {
     match format {
         Format::Toml => {
             lines.extend([
-                "format = \"t3dd.settings.v1\"".into(),
+                format!("{FORMAT_KEY} = \"{FORMAT_VALUE}\""),
                 String::new(),
                 "[values]".into(),
             ]);
@@ -91,7 +99,7 @@ fn file(format: Format, entries: &[(&str, String)]) -> String {
         }
         Format::Kdl => {
             lines.extend([
-                "format \"t3dd.settings.v1\"".into(),
+                format!("{FORMAT_KEY} \"{FORMAT_VALUE}\""),
                 String::new(),
                 "values {".into(),
             ]);
@@ -101,7 +109,7 @@ fn file(format: Format, entries: &[(&str, String)]) -> String {
         Format::Json | Format::Ron => {
             lines.extend([
                 "{".into(),
-                "    \"format\": \"t3dd.settings.v1\",".into(),
+                format!("    \"{FORMAT_KEY}\": \"{FORMAT_VALUE}\","),
                 "    \"values\": {".into(),
             ]);
             let last = entries.len().saturating_sub(1);
@@ -124,14 +132,9 @@ fn file(format: Format, entries: &[(&str, String)]) -> String {
 
 /// The faulty file of `fault` in `format`, and the line of the fault.
 fn faulty(fault: &Fault, format: Format) -> (String, usize) {
-    let values = sound(format);
-    let mut entries: Vec<(&str, String)> = SCHEMA
-        .iter()
-        .zip(values)
-        .map(|((k, _), v)| (*k, v))
-        .collect();
+    let mut entries = sound_entries(format);
     let line = if fault.duplicate {
-        entries.push((SCHEMA[fault.setting].0, fault.value.into()));
+        entries.push((KEYS[fault.setting], fault.value.into()));
         FIRST_LINE + entries.len() - 1
     } else {
         entries[fault.setting].1 = fault.value.into();
@@ -244,7 +247,8 @@ pub fn record() -> Value {
     for (candidate, format, check) in candidates() {
         for fault in &FAULTS {
             let (text, fault_line) = faulty(fault, format);
-            let (key, expected) = SCHEMA[fault.setting];
+            let key = KEYS[fault.setting];
+            let expected = sound()[fault.setting].scalar().kind();
             let mut seen = Seen::default();
             let mut entry = json!({
                 "candidate": candidate,
@@ -310,14 +314,8 @@ mod tests {
     #[test]
     fn the_sound_file_reads_in_every_format() {
         for (candidate, format, check) in candidates() {
-            let values = sound(format);
-            let entries: Vec<(&str, String)> = SCHEMA
-                .iter()
-                .zip(values)
-                .map(|((k, _), v)| (*k, v))
-                .collect();
             let mut tally = Tally::default();
-            let read = check(&file(format, &entries), &mut tally);
+            let read = check(&file(format, &sound_entries(format)), &mut tally);
             assert!(matches!(read, Ok(Ok(()))), "{candidate}");
             assert_eq!(tally.values, 5, "{candidate}");
         }
@@ -329,7 +327,7 @@ mod tests {
             for format in Format::ALL {
                 let (text, line) = faulty(fault, format);
                 let at = text.lines().nth(line - 1).unwrap_or("");
-                assert!(at.contains(SCHEMA[fault.setting].0), "{format:?}: {at}");
+                assert!(at.contains(KEYS[fault.setting]), "{format:?}: {at}");
                 assert!(at.contains(fault.value), "{format:?}: {at}");
             }
         }

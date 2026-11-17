@@ -30,36 +30,23 @@ const MARK: i64 = 0;
 /// One candidate: the extension of its file, and what it does with the text.
 type Candidate = (&'static str, fn(&str) -> Result<String, String>);
 
-// Each candidate, or none when its option is off.
-#[cfg(feature = "json")]
-const JSON: Option<Candidate> = Some(("json", with_json::read_write));
-#[cfg(not(feature = "json"))]
-const JSON: Option<Candidate> = None;
-#[cfg(feature = "toml-edit")]
-const TOML_EDIT: Option<Candidate> = Some(("toml", with_toml_edit::read_write));
-#[cfg(not(feature = "toml-edit"))]
-const TOML_EDIT: Option<Candidate> = None;
-#[cfg(feature = "toml")]
-const TOML: Option<Candidate> = Some(("toml", with_toml::read_write));
-#[cfg(not(feature = "toml"))]
-const TOML: Option<Candidate> = None;
-#[cfg(feature = "ron")]
-const RON: Option<Candidate> = Some(("ron", with_ron::read_write));
-#[cfg(not(feature = "ron"))]
-const RON: Option<Candidate> = None;
-#[cfg(feature = "kdl")]
-const KDL: Option<Candidate> = Some(("kdl", with_kdl::read_write));
-#[cfg(not(feature = "kdl"))]
-const KDL: Option<Candidate> = None;
-
-/// The candidates of this build.
-fn candidates() -> impl Iterator<Item = Candidate> {
-    [JSON, TOML_EDIT, TOML, RON, KDL].into_iter().flatten()
-}
+/// The candidates of this build: each one whose option is on.
+const CANDIDATES: &[Candidate] = &[
+    #[cfg(feature = "json")]
+    ("json", with_json::read_write),
+    #[cfg(feature = "toml-edit")]
+    ("toml", with_toml_edit::read_write),
+    #[cfg(feature = "toml")]
+    ("toml", with_toml::read_write),
+    #[cfg(feature = "ron")]
+    ("ron", with_ron::read_write),
+    #[cfg(feature = "kdl")]
+    ("kdl", with_kdl::read_write),
+];
 
 fn run(folder: &Path) -> Result<(), String> {
     let mut out = std::io::stdout().lock();
-    for (extension, read_write) in candidates() {
+    for &(extension, read_write) in CANDIDATES {
         let path = folder.join(format!("user.{extension}"));
         let text =
             std::fs::read_to_string(&path).map_err(|e| format!("{}: {e}", path.display()))?;

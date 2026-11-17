@@ -82,11 +82,11 @@ pub fn quantile(sorted: &[f64], q: f64) -> f64 {
 
 /// Median, p95, quartiles and interquartile range of `samples`; null when there are none.
 pub fn statistics(samples: &[f64]) -> Value {
-    let mut sorted = samples.to_vec();
-    sorted.sort_by(f64::total_cmp);
-    if sorted.is_empty() {
+    if samples.is_empty() {
         return Value::Null;
     }
+    let mut sorted = samples.to_vec();
+    sorted.sort_by(f64::total_cmp);
     let (q1, median, q3) = (
         quantile(&sorted, 0.25),
         quantile(&sorted, 0.5),
@@ -236,12 +236,14 @@ fn faults_hold(faults: &Value, candidate: &str) -> Value {
 }
 
 /// The figures each rule of decision of the demand reads, for `toml_edit` and for kdl with its
-/// positions. The bench does not decide: the architect reads them, with the noise rule.
+/// positions, from the merged builds, the records of F7, the sizes of F6 and the comparisons
+/// of [`compare`]. The bench does not decide: the architect reads them, with the noise rule.
 pub fn rules(
     base: Option<&Value>,
     span: Option<&Value>,
     faults: &[(String, Value)],
     sizes: &Value,
+    comparisons: &[Value],
 ) -> Value {
     let faults_of = |build: &str| {
         faults
@@ -267,23 +269,19 @@ pub fn rules(
             "f7": faults_hold(&faults_of(build), name),
         })
     };
-    let size_of = |set: &str| {
-        sizes
-            .as_array()
-            .into_iter()
-            .flatten()
-            .find(|s| s["set"] == set)
-            .and_then(|s| s["bytes"].as_u64())
-    };
-    let added = match (size_of("serde_json+toml_edit"), size_of("serde_json")) {
-        (Some(with), Some(alone)) => Some(with as i64 - alone as i64),
-        _ => None,
-    };
-    let ratio_to_toml: Vec<Value> = base
-        .map(|r| compare("base", r))
-        .unwrap_or_default()
+    let added = sizes
+        .as_array()
         .into_iter()
-        .filter(|c| c["part"] == "F1" && c["b"].as_str().is_some_and(|b| b.ends_with("/toml")))
+        .flatten()
+        .find(|s| s["set"] == "serde_json+toml_edit")
+        .and_then(|s| s["bytes_added_to_serde_json_alone"].as_i64());
+    let ratio_to_toml: Vec<&Value> = comparisons
+        .iter()
+        .filter(|c| {
+            c["build"] == "base"
+                && c["part"] == "F1"
+                && c["b"].as_str().is_some_and(|b| b.ends_with("/toml"))
+        })
         .collect();
     json!({
         "rule_1_files_of_the_author": {
@@ -377,8 +375,8 @@ mod tests {
             { "candidate": "toml_edit", "way": "plain (not timed)", "lines_changed": 2, "holds_the_new_value": true },
         ]});
         summarise(&mut base);
-        let sizes = json!([{ "set": "serde_json", "bytes": 1000 }, { "set": "serde_json+toml_edit", "bytes": 1000 + 200 * 1024 }]);
-        let r = rules(Some(&base), None, &[], &sizes);
+        let sizes = json!([{ "set": "serde_json+toml_edit", "bytes_added_to_serde_json_alone": 200 * 1024 }]);
+        let r = rules(Some(&base), None, &[], &sizes, &[]);
         let te = &r["rule_1_files_of_the_author"]["toml_edit"];
         assert_eq!(te["f1_budget"][0]["median_within_budget"], true);
         assert_eq!(te["f1_budget"][1]["median_within_budget"], false);

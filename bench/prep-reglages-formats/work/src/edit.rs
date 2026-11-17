@@ -3,6 +3,7 @@
 //! form of a file.
 
 use crate::data::{Format, Load, Node, Val, write};
+use crate::read::Reader;
 use crate::tally::{ROOT, Tally, entry_hash, extend};
 use serde_json::{Value, json};
 
@@ -111,21 +112,34 @@ pub const KINDS: [(&str, IsKind); 4] = [
     ("text", |v| matches!(v, Val::Text(_))),
 ];
 
+/// A `toml_edit` document of `text`, to edit.
+pub fn toml_edit_parse(text: &str) -> Result<toml_edit::DocumentMut, String> {
+    text.parse()
+        .map_err(|e: toml_edit::TomlError| e.to_string())
+}
+
 /// One edit, from the text: parse, change, write. The kept form.
 pub fn toml_edit_from_text(text: &str, key: &str, value: &Val) -> Result<String, String> {
-    let mut doc: toml_edit::DocumentMut = text
-        .parse()
-        .map_err(|e: toml_edit::TomlError| e.to_string())?;
+    let mut doc = toml_edit_parse(text)?;
     toml_edit_set(&mut doc, key, value)?;
     Ok(doc.to_string())
 }
 
+/// A `kdl` document of `text`, to edit.
+pub fn kdl_parse(text: &str) -> Result<kdl::KdlDocument, String> {
+    kdl::KdlDocument::parse_v2(text).map_err(|e| crate::read::kdl_error_text(&e))
+}
+
 /// One edit, from the text: parse, change, write. The kept form.
 pub fn kdl_from_text(text: &str, key: &str, value: &Val) -> Result<String, String> {
-    let mut doc = kdl::KdlDocument::parse_v2(text).map_err(|e| crate::read::kdl_error_text(&e))?;
+    let mut doc = kdl_parse(text)?;
     kdl_set(&mut doc, key, value)?;
     Ok(doc.to_string())
 }
+
+/// One way of editing, checked: the candidate, the way, the text before, the reader of the
+/// candidate, and the text written.
+type Form<'a> = (&'a str, &'a str, &'a str, Reader, Result<String, String>);
 
 /// What each way of editing does to the file, for each kind of value: lines changed (the
 /// demand: one), and whether the text written reads back to the file with that one value
@@ -138,52 +152,46 @@ pub fn checks(load: &Load) -> Result<Value, String> {
         let (key, old) = first_of_kind(load, like).ok_or_else(|| format!("no {kind} value"))?;
         let new = old.changed();
         let expected = tally_after(load, &key, &old, &new);
-        let mut forms: Vec<(&str, &str, &str, Result<String, String>)> = vec![
+        let plain_toml = toml_edit_parse(&toml).map(|mut doc| {
+            toml_edit_set_plainly(&mut doc, &key, &new);
+            doc.to_string()
+        });
+        let plain_kdl = kdl_parse(&kdl_text).and_then(|mut doc| {
+            kdl_set_plainly(&mut doc, &key, &new)?;
+            Ok(doc.to_string())
+        });
+        let forms: [Form<'_>; 4] = [
             (
                 "toml_edit",
                 "kept decor",
                 &toml,
+                crate::read::toml_edit,
                 toml_edit_from_text(&toml, &key, &new),
             ),
             (
                 crate::read::KDL,
                 "value_repr written again",
                 &kdl_text,
+                crate::read::kdl,
                 kdl_from_text(&kdl_text, &key, &new),
             ),
+            (
+                "toml_edit",
+                "plain assignment (not timed)",
+                &toml,
+                crate::read::toml_edit,
+                plain_toml,
+            ),
+            (
+                crate::read::KDL,
+                "set_value alone (not timed)",
+                &kdl_text,
+                crate::read::kdl,
+                plain_kdl,
+            ),
         ];
-        let plain_toml = toml
-            .parse::<toml_edit::DocumentMut>()
-            .map_err(|e| e.to_string())
-            .map(|mut doc| {
-                toml_edit_set_plainly(&mut doc, &key, &new);
-                doc.to_string()
-            });
-        forms.push((
-            "toml_edit",
-            "plain assignment (not timed)",
-            &toml,
-            plain_toml,
-        ));
-        let plain_kdl = kdl::KdlDocument::parse_v2(&kdl_text)
-            .map_err(|e| crate::read::kdl_error_text(&e))
-            .and_then(|mut doc| {
-                kdl_set_plainly(&mut doc, &key, &new)?;
-                Ok(doc.to_string())
-            });
-        forms.push((
-            crate::read::KDL,
-            "set_value alone (not timed)",
-            &kdl_text,
-            plain_kdl,
-        ));
-        for (candidate, way, before, after) in forms {
+        for (candidate, way, before, reader, after) in forms {
             let after = after?;
-            let reader: crate::read::Reader = if candidate == "toml_edit" {
-                crate::read::toml_edit
-            } else {
-                crate::read::kdl
-            };
             let mut tally = Tally::default();
             let read = reader(&after, &mut tally);
             out.push(json!({

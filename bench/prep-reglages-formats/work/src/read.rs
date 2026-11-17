@@ -160,14 +160,10 @@ pub fn toml_serde(text: &str, sink: &mut dyn Sink) -> Result<(), String> {
 fn toml_table(table: &toml::Table, path: u64, sink: &mut dyn Sink) -> Result<(), String> {
     for (key, value) in table {
         let here = extend(path, key);
-        let scalar = match value {
-            toml::Value::Table(t) => {
-                toml_table(t, here, sink)?;
-                continue;
-            }
-            other => toml_scalar(other)?,
-        };
-        sink.value(here, scalar, None);
+        match value {
+            toml::Value::Table(t) => toml_table(t, here, sink)?,
+            other => sink.value(here, toml_scalar(other)?, None),
+        }
     }
     Ok(())
 }
@@ -197,14 +193,10 @@ fn json_map(
 ) -> Result<(), String> {
     for (key, value) in map {
         let here = extend(path, key);
-        let scalar = match value {
-            serde_json::Value::Object(m) => {
-                json_map(m, here, sink)?;
-                continue;
-            }
-            other => json_scalar(other)?,
-        };
-        sink.value(here, scalar, None);
+        match value {
+            serde_json::Value::Object(m) => json_map(m, here, sink)?,
+            other => sink.value(here, json_scalar(other)?, None),
+        }
     }
     Ok(())
 }

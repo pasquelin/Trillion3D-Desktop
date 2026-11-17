@@ -4,8 +4,7 @@
 //! The draws are fixed by the commit, not settings: two measures of the same commit read the
 //! same files. The bounds below are the protocol, written once.
 
-use crate::tally::{Position, ROOT, Scalar, Sink, Tally, extend};
-use std::fmt::Write as _;
+use crate::tally::{Position, ROOT, SPLITMIX_GAMMA, Scalar, Sink, Tally, extend, finalise};
 
 // --- Protocol ---------------------------------------------------------------------------
 /// The format line at the head of every settings file (design `reglages.md` §3.11).
@@ -67,11 +66,8 @@ impl Rng {
 
     /// The next 64 bits.
     pub fn next(&mut self) -> u64 {
-        self.0 = self.0.wrapping_add(0x9e37_79b9_7f4a_7c15);
-        let mut z = self.0;
-        z = (z ^ (z >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
-        z = (z ^ (z >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
-        z ^ (z >> 31)
+        self.0 = self.0.wrapping_add(SPLITMIX_GAMMA);
+        finalise(self.0)
     }
 
     /// A whole number in [0, n).
@@ -316,11 +312,9 @@ pub fn flat(seed: u64, keys: usize, name: &str) -> Load {
 /// with an `extends` key; the selectors take the profiles in turn.
 pub fn profiles(seed: u64, profiles: usize, keys: usize) -> Load {
     let mut rng = Rng::new(seed, "profiles");
-    let mut selectors: Vec<Item> = SELECTORS.iter().map(|s| Item::branch(*s, vec![])).collect();
+    let mut by_selector: Vec<Vec<Item>> = vec![Vec::new(); SELECTORS.len()];
     for p in 0..profiles {
-        let Node::Branch(of_selector) = &mut selectors[p % SELECTORS.len()].node else {
-            continue;
-        };
+        let of_selector = &mut by_selector[p % SELECTORS.len()];
         let extends = of_selector
             .last()
             .map_or_else(|| BASE_PROFILE.to_owned(), |i| i.key.clone());
@@ -328,7 +322,12 @@ pub fn profiles(seed: u64, profiles: usize, keys: usize) -> Load {
         items.extend(settings(&mut rng, keys, true));
         of_selector.push(Item::branch(format!("p{p}"), items));
     }
-    selectors.retain(|s| matches!(&s.node, Node::Branch(i) if !i.is_empty()));
+    let selectors = SELECTORS
+        .iter()
+        .zip(by_selector)
+        .filter(|(_, items)| !items.is_empty())
+        .map(|(s, items)| Item::branch(*s, items))
+        .collect();
     Load {
         name: "profiles".into(),
         root: vec![format_item(), Item::branch("profiles", selectors)],
@@ -441,7 +440,7 @@ pub fn write(load: &Load, format: Format) -> Written {
 
 /// TOML: the values of a table under its header, then its tables, each under its own header
 /// (`[profiles.quality.p0]`); a table with no values of its own has no header.
-fn toml(out: &mut Out, items: &[Item], path: u64, header: &mut Vec<String>) {
+fn toml<'a>(out: &mut Out, items: &'a [Item], path: u64, header: &mut Vec<&'a str>) {
     let leaves = items.iter().any(|i| matches!(i.node, Node::Leaf(_)));
     if leaves && !header.is_empty() {
         out.line("");
@@ -459,7 +458,7 @@ fn toml(out: &mut Out, items: &[Item], path: u64, header: &mut Vec<String>) {
     }
     for item in items {
         if let Node::Branch(children) = &item.node {
-            header.push(item.key.clone());
+            header.push(&item.key);
             toml(out, children, extend(path, &item.key), header);
             header.pop();
         }
@@ -510,8 +509,7 @@ fn nested(out: &mut Out, items: &[Item], path: u64, depth: usize, format: Format
             out.line(&format!("{pad}// {c}"));
         }
         let here = extend(path, &item.key);
-        let mut prefix = String::new();
-        let _ = write!(prefix, "{pad}\"{}\": ", item.key);
+        let prefix = format!("{pad}\"{}\": ", item.key);
         match &item.node {
             Node::Leaf(v) => out.value(here, &prefix, v, format, comma),
             Node::Branch(children) => {

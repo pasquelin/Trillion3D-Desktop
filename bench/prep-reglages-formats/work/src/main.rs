@@ -151,6 +151,15 @@ fn text_of(texts: &[(Format, Written)], format: Format) -> Result<&Written, Stri
         .ok_or_else(|| format!("no text in {}", format.name()))
 }
 
+/// A load in the result: its name, its count of values and its bytes in each format.
+fn load_sizes(load: &Load, texts: &[(Format, Written)]) -> Value {
+    let bytes: serde_json::Map<String, Value> = texts
+        .iter()
+        .map(|(f, w)| (f.name().to_owned(), json!(w.text.len())))
+        .collect();
+    json!({ "name": load.name, "values": load.values(), "bytes": bytes })
+}
+
 fn measure(s: &Settings) -> Result<Value, String> {
     let flats: Vec<Load> = s
         .flat_sizes
@@ -163,8 +172,17 @@ fn measure(s: &Settings) -> Result<Value, String> {
 
     let flat_texts: Vec<Vec<(Format, Written)>> = flats.iter().map(texts).collect();
     let profile_texts = texts(&profile_load);
-    let edit_toml = write_text(&edit_load, Format::Toml).text;
-    let edit_kdl = write_text(&edit_load, Format::Kdl).text;
+    let edit_texts = texts(&edit_load);
+    let edit_toml = text_of(&edit_texts, Format::Toml)?.text.as_str();
+    let edit_kdl = text_of(&edit_texts, Format::Kdl)?.text.as_str();
+    let mut sizes: Vec<Value> = flats
+        .iter()
+        .zip(&flat_texts)
+        .map(|(load, its_texts)| load_sizes(load, its_texts))
+        .collect();
+    sizes.push(load_sizes(&profile_load, &profile_texts));
+    sizes.push(load_sizes(&user_load, &texts(&user_load)));
+    sizes.push(load_sizes(&edit_load, &edit_texts));
 
     let mut cases: Vec<Timed> = Vec::new();
     let readers = read::candidates();
@@ -234,17 +252,13 @@ fn measure(s: &Settings) -> Result<Value, String> {
     let (key, old) =
         edit::first_of_kind(&edit_load, edit::KINDS[0].1).ok_or("no integer to edit")?;
     let new = old.changed();
-    cases.extend(edits(&edit_load, &edit_toml, &edit_kdl, &key, [old, new])?);
+    cases.extend(edits(&edit_load, edit_toml, edit_kdl, &key, [old, new])?);
 
     let samples = timing::measure(&mut cases, s.protocol)?;
     drop(cases);
     Ok(json!({
         "build": describe(),
-        "loads": flats.iter().chain([&profile_load, &user_load, &edit_load]).map(|l| {
-            json!({ "name": l.name, "values": l.values(), "bytes": Format::ALL.iter().map(|&f| {
-                (f.name().to_owned(), json!(write_text(l, f).text.len()))
-            }).collect::<serde_json::Map<_, _>>() })
-        }).collect::<Vec<_>>(),
+        "loads": sizes,
         "written": writers_seen,
         "edit_checks": edit_checks,
         "cases": samples,
@@ -292,11 +306,8 @@ fn edits<'a>(
             Err(format!("{name}: wrote {len} bytes, not {expected}"))
         }
     };
-    let mut kept_toml: toml_edit::DocumentMut = toml
-        .parse()
-        .map_err(|e: toml_edit::TomlError| e.to_string())?;
-    let mut kept_kdl =
-        kdl::KdlDocument::parse_v2(kdl_text).map_err(|e| read::kdl_error_text(&e))?;
+    let mut kept_toml = edit::toml_edit_parse(toml)?;
+    let mut kept_kdl = edit::kdl_parse(kdl_text)?;
     let (v1, v2, v3, v4) = (values.clone(), values.clone(), values.clone(), values);
     let (mut s1, mut s2, mut s3, mut s4) = (0usize, 0usize, 0usize, 0usize);
     Ok(vec![

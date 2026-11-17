@@ -59,12 +59,19 @@ pub fn extend(path: u64, segment: &str) -> u64 {
     h
 }
 
-/// The finaliser of SplitMix64 over two words.
-fn mix(a: u64, b: u64) -> u64 {
-    let mut z = a.wrapping_mul(0x9e37_79b9_7f4a_7c15) ^ b;
+/// The step of SplitMix64.
+pub const SPLITMIX_GAMMA: u64 = 0x9e37_79b9_7f4a_7c15;
+
+/// The finaliser of SplitMix64.
+pub fn finalise(mut z: u64) -> u64 {
     z = (z ^ (z >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
     z = (z ^ (z >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
     z ^ (z >> 31)
+}
+
+/// The finaliser of SplitMix64 over two words.
+fn mix(a: u64, b: u64) -> u64 {
+    finalise(a.wrapping_mul(SPLITMIX_GAMMA) ^ b)
 }
 
 /// The hash of one value at one path: its kind and its bits, never a conversion.
@@ -95,7 +102,7 @@ pub struct Tally {
 
 impl Tally {
     /// Adds a position to the sums.
-    pub fn add_position(&mut self, at: Position) {
+    fn add_position(&mut self, at: Position) {
         self.positioned += 1;
         self.positions = self
             .positions

@@ -463,8 +463,8 @@ fn remove_left_runs(scratch: &Path) -> Result<Vec<String>, Stop> {
     for entry in entries.flatten() {
         let name = entry.file_name().to_string_lossy().into_owned();
         if name.starts_with("run-") {
-            std::fs::remove_dir_all(entry.path())
-                .map_err(|e| Stop::Failed(format!("{}: {e}", entry.path().display())))?;
+            let path = entry.path();
+            std::fs::remove_dir_all(&path).map_err(failed_at(&path))?;
             removed.push(name);
         }
     }
@@ -498,6 +498,21 @@ fn with_mark(text: &str, mark: u64) -> Option<String> {
     let start = text.find("const MARK: i64 = ")? + "const MARK: i64 = ".len();
     let end = start + text[start..].find(';')?;
     Some(format!("{}{mark}{}", &text[..start], &text[end..]))
+}
+
+/// The failure of a file operation on `path`.
+fn failed_at(path: &Path) -> impl FnOnce(std::io::Error) -> Stop + '_ {
+    move |e| Stop::Failed(format!("{}: {e}", path.display()))
+}
+
+/// `text` read as JSON.
+fn parsed(text: &str) -> Result<Value, Stop> {
+    serde_json::from_str(text).map_err(|e| Stop::Failed(e.to_string()))
+}
+
+/// The JSON file at `path`.
+fn read_json(path: &Path) -> Result<Value, Stop> {
+    parsed(&std::fs::read_to_string(path).map_err(failed_at(path))?)
 }
 
 /// One build, timed: its wall time in seconds, and its log.
@@ -543,15 +558,16 @@ impl PrepReglagesFormats {
     /// user file in each format.
     fn sizes(&self, loads: &Path) -> Result<Value, Stop> {
         let copy = self.minimal_copy()?;
+        let f6 = self.run_folder()?.join("f6");
         let mut out = Vec::new();
         for (set, features) in SIZE_SETS {
             eprintln!("prep-reglages-formats: F6, release build of {set}");
-            let target = self.run_folder()?.join("f6").join(set);
+            let target = f6.join(set);
             let args = minimal_build_args(features, true, &target);
             timed_build(&copy, &args)?;
             let program = target.join("release").join(MINIMAL_PROGRAM);
             let bytes = std::fs::metadata(&program)
-                .map_err(|e| Stop::Failed(format!("{}: {e}", program.display())))?
+                .map_err(failed_at(&program))?
                 .len();
             let printed = output_of(MINIMAL_PROGRAM, Command::new(&program).arg(loads))
                 .map_err(Stop::Failed)?;
@@ -563,14 +579,15 @@ impl PrepReglagesFormats {
                 "build": format!("(cd <minimal copy> && cargo {})", command_line(&args)),
             }));
         }
-        let alone = out
+        if let Some(alone) = out
             .iter()
             .find(|s| s["set"] == "serde_json")
             .and_then(|s| s["bytes"].as_u64())
-            .unwrap_or_default();
-        for s in &mut out {
-            if let Some(bytes) = s["bytes"].as_u64() {
-                s["bytes_added_to_serde_json_alone"] = json!(bytes as i64 - alone as i64);
+        {
+            for s in &mut out {
+                if let Some(bytes) = s["bytes"].as_u64() {
+                    s["bytes_added_to_serde_json_alone"] = json!(bytes as i64 - alone as i64);
+                }
             }
         }
         Ok(json!(out))
@@ -581,10 +598,12 @@ impl PrepReglagesFormats {
     fn build_times(&self, context: &Context) -> Result<Value, Stop> {
         let p = self.params()?;
         let copy = self.minimal_copy()?;
+        // The kept build times of each set, in ms.
         let mut cold: Vec<Vec<f64>> = vec![Vec::new(); BUILD_SETS.len()];
         let mut incremental: Vec<Vec<f64>> = vec![Vec::new(); BUILD_SETS.len()];
         let mut crates: Vec<usize> = vec![0; BUILD_SETS.len()];
         let mut order: Vec<usize> = (0..BUILD_SETS.len()).collect();
+        let f5 = self.run_folder()?.join("f5");
         let mut draw = Order(p.seed ^ 0xf5);
         let mut mark = 0u64;
         let rounds = p.build_warmup + p.build_samples;
@@ -595,10 +614,9 @@ impl PrepReglagesFormats {
             }
             for &k in &order {
                 let (set, features, file) = BUILD_SETS[k];
-                let target = self.run_folder()?.join("f5").join(set);
+                let target = f5.join(set);
                 if target.exists() {
-                    std::fs::remove_dir_all(&target)
-                        .map_err(|e| Stop::Failed(format!("{}: {e}", target.display())))?;
+                    std::fs::remove_dir_all(&target).map_err(failed_at(&target))?;
                 }
                 let args = minimal_build_args(features, false, &target);
                 let (seconds, log) = timed_build(&copy, &args)?;
@@ -610,17 +628,15 @@ impl PrepReglagesFormats {
                 }
                 let keep = round >= p.build_warmup;
                 if keep {
-                    cold[k].push(seconds);
+                    cold[k].push(seconds * 1e3);
                     crates[k] = built.len();
                 }
                 mark += 1;
                 let path = copy.join(file);
-                let text = std::fs::read_to_string(&path)
-                    .map_err(|e| Stop::Failed(format!("{}: {e}", path.display())))?;
+                let text = std::fs::read_to_string(&path).map_err(failed_at(&path))?;
                 let changed = with_mark(&text, mark)
                     .ok_or_else(|| Stop::Failed(format!("{file}: no MARK")))?;
-                std::fs::write(&path, changed)
-                    .map_err(|e| Stop::Failed(format!("{}: {e}", path.display())))?;
+                std::fs::write(&path, changed).map_err(failed_at(&path))?;
                 let (seconds, log) = timed_build(&copy, &args)?;
                 if compiled(&log) != [MINIMAL_PROGRAM] {
                     return Err(Stop::Failed(format!(
@@ -628,7 +644,7 @@ impl PrepReglagesFormats {
                     )));
                 }
                 if keep {
-                    incremental[k].push(seconds);
+                    incremental[k].push(seconds * 1e3);
                 }
             }
         }
@@ -637,16 +653,15 @@ impl PrepReglagesFormats {
             .iter()
             .enumerate()
             .map(|(k, (set, features, file))| {
-                let ms = |s: &[f64]| s.iter().map(|x| x * 1e3).collect::<Vec<f64>>();
                 json!({
                     "set": set,
                     "features": features,
                     "changed_file": file,
                     "crates_compiled_cold": crates[k],
-                    "cold_ms": summary::statistics(&ms(&cold[k])),
-                    "incremental_ms": summary::statistics(&ms(&incremental[k])),
-                    "cold_samples_ms": ms(&cold[k]),
-                    "incremental_samples_ms": ms(&incremental[k]),
+                    "cold_ms": summary::statistics(&cold[k]),
+                    "incremental_ms": summary::statistics(&incremental[k]),
+                    "cold_samples_ms": cold[k],
+                    "incremental_samples_ms": incremental[k],
                     "build": format!(
                         "(cd <minimal copy> && cargo {})",
                         command_line(&minimal_build_args(features, false, Path::new("<target>")))
@@ -673,8 +688,7 @@ fn resolved_versions(folder: &Path) -> Result<Value, Stop> {
         &["metadata", "--format-version", "1", "--locked"],
     )
     .map_err(Stop::Failed)?;
-    let metadata: Value =
-        serde_json::from_str(&metadata).map_err(|e| Stop::Failed(e.to_string()))?;
+    let metadata = parsed(&metadata)?;
     let wanted = [
         "toml_edit",
         "toml",
@@ -748,19 +762,18 @@ impl Bench for PrepReglagesFormats {
         let p = self.params()?;
         // The scratch folder: its run folder, removed at the end whatever happens; the run
         // folders an interrupted run left, removed first.
-        std::fs::create_dir_all(&p.scratch)
-            .map_err(|e| Stop::Failed(format!("{}: {e}", p.scratch.display())))?;
+        std::fs::create_dir_all(&p.scratch).map_err(failed_at(&p.scratch))?;
         let removed = remove_left_runs(&p.scratch)?;
         let folder = p.scratch.join(format!("run-{}", std::process::id()));
-        std::fs::create_dir_all(&folder)
-            .map_err(|e| Stop::Failed(format!("{}: {e}", folder.display())))?;
+        std::fs::create_dir_all(&folder).map_err(failed_at(&folder))?;
         self.removed_left_runs = removed;
         self.run_folder = Some(RunFolder(folder));
 
         let work = root.join(WORK);
+        let minimal = root.join(MINIMAL);
         let mut versions = Map::new();
         versions.insert("work".into(), resolved_versions(&work)?);
-        versions.insert("minimal".into(), resolved_versions(&root.join(MINIMAL))?);
+        versions.insert("minimal".into(), resolved_versions(&minimal)?);
         self.versions = Value::Object(versions);
         let toolchain = text_in(&work, "rustc", &["-vV"]).map_err(Stop::Failed)?;
 
@@ -778,8 +791,7 @@ impl Bench for PrepReglagesFormats {
             let log = context.raw.join(format!("build-{}.log", variant.name));
             let mut text = output.stdout;
             text.extend(output.stderr);
-            std::fs::write(&log, &text)
-                .map_err(|e| Stop::Failed(format!("{}: {e}", log.display())))?;
+            std::fs::write(&log, &text).map_err(failed_at(&log))?;
             if !output.status.success() {
                 return Err(Stop::Failed(format!(
                     "the build of {} failed; its log: {}",
@@ -792,8 +804,7 @@ impl Bench for PrepReglagesFormats {
                 Command::new(work_program(root, variant)).arg("describe"),
             )
             .map_err(Stop::Failed)?;
-            let compiled: Value =
-                serde_json::from_str(&described).map_err(|e| Stop::Failed(e.to_string()))?;
+            let compiled = parsed(&described)?;
             if !built_as_asked(variant, &compiled) {
                 return Err(Stop::Failed(format!(
                     "the build {} is not the one asked for (level {CPU}, options '{}', no debug \
@@ -805,14 +816,13 @@ impl Bench for PrepReglagesFormats {
 
         // The minimal program, copied with the files of the root that set its toolchain and
         // its level; its dependencies fetched now, so that no build of F5 reaches the network.
-        text_in(&root.join(MINIMAL), "cargo", &["fetch", "--locked"]).map_err(Stop::Failed)?;
+        text_in(&minimal, "cargo", &["fetch", "--locked"]).map_err(Stop::Failed)?;
         let copy = self.minimal_copy()?;
-        let source = root.join(MINIMAL);
         for file in ["Cargo.toml", "Cargo.lock"] {
-            copy_file(&source.join(file), &copy.join(file))?;
+            copy_file(&minimal.join(file), &copy.join(file))?;
         }
-        let sources = std::fs::read_dir(source.join("src"))
-            .map_err(|e| Stop::Failed(format!("{}: {e}", source.display())))?;
+        let sources_folder = minimal.join("src");
+        let sources = std::fs::read_dir(&sources_folder).map_err(failed_at(&sources_folder))?;
         for entry in sources.flatten() {
             copy_file(&entry.path(), &copy.join("src").join(entry.file_name()))?;
         }
@@ -832,8 +842,7 @@ impl Bench for PrepReglagesFormats {
         });
 
         let loads = self.run_folder()?.join("loads");
-        std::fs::create_dir_all(&loads)
-            .map_err(|e| Stop::Failed(format!("{}: {e}", loads.display())))?;
+        std::fs::create_dir_all(&loads).map_err(failed_at(&loads))?;
         let written = output_of(
             PROGRAM,
             Command::new(work_program(root, &VARIANTS[0]))
@@ -841,7 +850,7 @@ impl Bench for PrepReglagesFormats {
                 .arg(&loads),
         )
         .map_err(Stop::Failed)?;
-        self.loads = serde_json::from_str(&written).map_err(|e| Stop::Failed(e.to_string()))?;
+        self.loads = parsed(&written)?;
         self.sizes = self.sizes(&loads)?;
         Ok(())
     }
@@ -882,10 +891,7 @@ impl Bench for PrepReglagesFormats {
         }
         let mut merged: Vec<Option<Value>> = vec![None; VARIANTS.len()];
         for (k, output) in outputs {
-            let read = std::fs::read_to_string(&output)
-                .map_err(|e| Stop::Failed(format!("{}: {e}", output.display())))?;
-            let mut result: Value =
-                serde_json::from_str(&read).map_err(|e| Stop::Failed(e.to_string()))?;
+            let mut result = read_json(&output)?;
             match &mut merged[k] {
                 Some(base) => summary::merge_run(base, &result).map_err(Stop::Failed)?,
                 None => {
@@ -908,11 +914,7 @@ impl Bench for PrepReglagesFormats {
                     .arg(&output),
             )
             .map_err(Stop::Failed)?;
-            let read = std::fs::read_to_string(&output)
-                .map_err(|e| Stop::Failed(format!("{}: {e}", output.display())))?;
-            let record: Value =
-                serde_json::from_str(&read).map_err(|e| Stop::Failed(e.to_string()))?;
-            faults.push((variant.name.to_owned(), record));
+            faults.push((variant.name.to_owned(), read_json(&output)?));
         }
 
         let build_times = self.build_times(context)?;
@@ -923,7 +925,13 @@ impl Bench for PrepReglagesFormats {
             .filter_map(|(v, r)| r.as_ref().map(|r| summary::compare(v.name, r)))
             .flatten()
             .collect();
-        let rules = summary::rules(merged[0].as_ref(), merged[1].as_ref(), &faults, &self.sizes);
+        let rules = summary::rules(
+            merged[0].as_ref(),
+            merged[1].as_ref(),
+            &faults,
+            &self.sizes,
+            &comparisons,
+        );
         let builds: Vec<Value> = VARIANTS
             .iter()
             .zip(merged)
@@ -959,8 +967,7 @@ impl Bench for PrepReglagesFormats {
 /// Copies `from` to `to`, making its folder.
 fn copy_file(from: &Path, to: &Path) -> Result<(), Stop> {
     if let Some(parent) = to.parent() {
-        std::fs::create_dir_all(parent)
-            .map_err(|e| Stop::Failed(format!("{}: {e}", parent.display())))?;
+        std::fs::create_dir_all(parent).map_err(failed_at(parent))?;
     }
     std::fs::copy(from, to)
         .map(|_| ())
