@@ -35,7 +35,7 @@ mod part_g;
 mod platform;
 mod pools;
 
-use harness::{Params, Record, interleave};
+use harness::{Job, Params, Record, interleave};
 use serde_json::{Value, json};
 use std::hint::black_box;
 use std::path::PathBuf;
@@ -281,13 +281,8 @@ fn run(started: Startup) -> Result<(), String> {
         // A process of its own, before any other thread is made: whether `quanta` starts one.
         records.extend(part_d::monotony(&p)?);
     } else {
-        // The bytes the slices of B are copied from: made once, lent to every case.
-        let source = if has("B") {
-            part_b::source(&p)?
-        } else {
-            Vec::new()
-        };
-        let mut group = |label: &str, cases| -> Result<(), String> {
+        // Any lifetime of the cases: what one group borrows is not held through the next.
+        let mut group = |label: &str, cases: Vec<(Record, Job<'_>)>| -> Result<(), String> {
             records.extend(interleave(timing.rounds, order_seed, label, cases)?);
             Ok(())
         };
@@ -295,6 +290,9 @@ fn run(started: Startup) -> Result<(), String> {
             group("part A", part_a::cases(&p, &parts, &timing)?)?;
         }
         if has("B") {
+            // The bytes the slices of B are copied from: made once, lent to every case of B,
+            // freed before the parts that follow.
+            let source = part_b::source(&p)?;
             group("part B", part_b::cases(&p, &timing, &source, counting)?)?;
         }
         if has("C") {

@@ -428,9 +428,13 @@ impl Outcome {
                 "reset": if self.shared_reset { "shared, by one thread" } else { "per thread" },
                 "counter": global::COUNTER,
                 "candidate": candidate,
-                "frames_per_reset_sample": frames.per_sample_made(),
             }));
         }
+        // The frames of a round are split between the rounds: so may be those of a sample.
+        record.note(json!({
+            "round": round,
+            "frames_per_reset_sample": frames.per_sample_made(),
+        }));
     }
 }
 

@@ -94,7 +94,7 @@ relevé de l'empreinte au plein (voir A3).
 |---|--------|-------------|
 | A1 | par thread, des lots de 1 000 allocations de 16, 64, 256 ou 1 024 octets (chacune touchée par une écriture), puis leur libération en ordre inverse (`reverse`) ou dans l'ordre (`same`) | lots répétés pendant au moins 10 ms ; ns par paire allocation + libération |
 | A2 | 1 et 4 paires producteur → consommateur : le producteur alloue (mêmes tailles que A1), passe le bloc par une `ArrayQueue` bornée (1 024 places) **à lui**, le consommateur le libère ; 2 et 8 threads | temps du consommateur pour recevoir et libérer 10 000 blocs, ÷ 10 000 ; 3 échantillons d'échauffement écartés |
-| A3 | par thread, un `Vec<u8>` qui croît par ajouts de 4 Kio jusqu'à 256 Kio, 4 Mio et 64 Mio, puis est libéré ; et une allocation par cycle, de 120 puis de 136 Kio en alternance, chacune remplie (autour du seuil de 128 Kio, `MEM-F11`) ; 1 000 cycles par thread sur tous les lancements, 3 cycles d'échauffement par tour | un cycle d'un thread, en µs ; quand tous les tampons d'un cycle sont pleins, le thread 0 relève l'empreinte entre deux barrières qu'aucun temps ne compte (les threads s'attendent donc à chaque cycle : ils ne sont pas indépendants) ; cette empreinte au plein s'écrit comme une croissance sur le relevé que fait le thread 0 à la fin de l'échauffement, entre deux barrières aussi, une fois les threads et ce qu'ils gardent hors du cycle faits (leur tampon d'ajout, de `A3_PUSH_BYTES` octets, et en A4 la capacité gardée de l'échauffement) ; l'empreinte et la mémoire résidente après chaque tour, comme des croissances sur le relevé d'avant le tour |
+| A3 | par thread, un `Vec<u8>` qui croît par ajouts de 4 Kio jusqu'à 256 Kio, 4 Mio et 64 Mio, puis est libéré ; et une allocation par cycle, de 120 puis de 136 Kio en alternance, chacune remplie (autour du seuil de 128 Kio, `MEM-F11`) ; 1 000 cycles par thread sur tous les lancements, 3 cycles d'échauffement par tour | un cycle d'un thread, en µs ; quand tous les tampons d'un cycle sont pleins, le thread 0 relève l'empreinte entre deux barrières qu'aucun temps ne compte (les threads s'attendent donc à chaque cycle : ils ne sont pas indépendants) ; cette empreinte au plein s'écrit comme une croissance sur le relevé que fait le thread 0 au cycle 0 du tour, avant l'échauffement, entre deux barrières aussi, une fois les threads et leur tampon d'ajout (`A3_PUSH_BYTES` octets) faits et avant tout tampon de cycle  : en A3, ce que le cycle plein ajoute à l'empreinte d'avant le premier cycle, mémoire que l'allocateur garde de l'échauffement comprise (il peut aussi y reprendre ce qu'il garde des cas lancés avant dans le même processus, voir « Pièges connus ») ; en A4, la capacité que les threads gardent, plein compris ; l'empreinte et la mémoire résidente après chaque tour, comme des croissances sur le relevé d'avant le tour |
 | A4 | A3 en gardant la capacité (`clear()`) : le témoin « rien ne se rend » | idem |
 | A5 | dans un processus neuf : allouer 1 Gio en blocs de 64 Kio, chacun rempli, tout libérer, puis relever l'empreinte (`phys_footprint`, par `libproc`) et la mémoire résidente (`memory-stats`) à 0, 10, 100 ms, 1 s, 1,5 s et 5 s après la libération, et la mémoire que macOS y tient pour reprenable
 (`Reclaimable`, avec `Dirty` et `(Swapped)`, par `/usr/bin/footprint`, voir « Q-A4 ») avant
@@ -388,7 +388,8 @@ threads.
   `EXTRA_CFLAGS`, `EXTRA_LDFLAGS`, `CPATH`, `C_INCLUDE_PATH`, `CPLUS_INCLUDE_PATH`,
   `LIBRARY_PATH`, `CMAKE`, les `TARGET_*` de `cc` (`TARGET_CC`, `TARGET_CXX`,
   `TARGET_CFLAGS`, `TARGET_CXXFLAGS`, `TARGET_AR`, `TARGET_ARFLAGS`, `TARGET_RANLIB`,
-  `TARGET_CXXSTDLIB`), `CRATE_CC_NO_DEFAULTS`, `LIBCLANG_PATH` de `bindgen`, et toute
+  `TARGET_CXXSTDLIB`), `CRATE_CC_NO_DEFAULTS`, `LIBCLANG_PATH`, `LIBCLANG_STATIC_PATH`, `CLANG_PATH` et
+  `LLVM_CONFIG_PATH` de `bindgen` (lues par `clang-sys`), et toute
   `CC_*`, `CXX_*`, `CFLAGS_*`, `CXXFLAGS_*`, `AR_*`, `ARFLAGS_*`, `RANLIB_*`, `CXXSTDLIB*`,
   `BINDGEN_*` (dont `BINDGEN_EXTRA_CLANG_ARGS` et ses formes par cible), `HOST_*`,
   `CMAKE_*`, `JEMALLOC_*`, `AARCH64_APPLE_DARWIN_*`) ; les options lues par un allocateur en marche
@@ -605,7 +606,7 @@ pression mémoire peut pousser le système à reprendre plus vite).
 |----------|-------|-------------------|
 | `ns_per_pair` | ns | A1 : durée des lots ÷ paires allocation + libération ; A2 : durée du consommateur ÷ blocs reçus et libérés |
 | `us_per_cycle` | µs | A3, A4 : remplissage + libération (ou `clear`) d'un cycle d'un thread, sans le relevé de l'empreinte |
-| `footprint_growth_at_full_mib` | Mio | A3, A4 : empreinte du processus quand tous les tampons d'un cycle sont pleins, moins celle que relève le thread 0 à la fin de l'échauffement du tour (threads et tampons d'ajout faits) |
+| `footprint_growth_at_full_mib` | Mio | A3, A4 : empreinte du processus quand tous les tampons d'un cycle sont pleins, moins celle que relève le thread 0 au cycle 0 du tour, avant l'échauffement (threads et tampons d'ajout faits, aucun tampon de cycle)  ; en A3, ce qu'un cycle plein coûte à l'empreinte, ce que l'allocateur garde de l'échauffement compris ; en A4, la capacité gardée |
 | `footprint_kept_after_mib`, `resident_kept_after_mib` | Mio | A3, A4 : après un tour, moins avant lui (les valeurs absolues sont dans les notes du cas) |
 | `returned_mib_footprint_at_<t>ms`, `returned_mib_resident_at_<t>ms` | Mio | A5 : pic − relevé à l'instant t |
 | `returned_share_footprint_at_<t>ms`, `returned_share_resident_at_<t>ms` | part | A5 : (pic − relevé) ÷ (pic − avant l'allocation) |
@@ -681,9 +682,11 @@ qu'il reprend sans l'écrire ni la compresser.
   d'un processus est le total de sa mémoire Dirty »), `(Swapped)` en est la part compressée ou
   sortie sur disque. Sans `-w`, la sortie texte n'a pas la colonne `(Swapped)` ; le JSON ne
   s'écrit que dans un fichier (essayé sur `/dev/stdout` : vide). Le JSON donne, pour le
-  processus (`processes[]`, par son numéro), le total de chaque colonne (`categories.total` :
-  `dirty`, `swapped`, `clean`, `reclaimable`, `wired`), le total d'empreinte (`footprint`) et le
-  `phys_footprint` que l'outil lit lui-même (`auxiliary`), en unités de `bytes per unit` (1).
+  processus (`processes[]`, par son numéro), chaque colonne par catégorie de mémoire
+  (`categories`, chacune avec `dirty`, `swapped`, `clean`, `reclaimable`, `wired`), le total
+  d'empreinte (`footprint`) et le `phys_footprint` que l'outil lit lui-même (`auxiliary`), en
+  unités de `bytes per unit` (1). Le banc fait le total d'une colonne en additionnant ses
+  catégories ; une catégorie `total`, que l'outil n'écrit que par moments, est laissée de côté.
   Le banc garde `Reclaimable`, `Dirty`, `Swapped` et le total d'empreinte, et vérifie à chaque
   relevé que ce total égale `phys_footprint` (`footprint_by_tool_less_phys_footprint_*_bytes`,
   0 attendu). Deux relevés par processus : avant l'allocation (avant même le relevé `before`,
@@ -909,3 +912,28 @@ réponse, chacune avec la résolution de ses deux grandeurs ; un histogramme vid
 `result.q_a4` dit « sans objet » dans les deux modes. La machine n'était pas au repos (charge
 de 405 % au départ, les bancs et contrôles d'autres lots à côté) : aucun chiffre n'est une
 mesure. Puis l'essai restreint de Q-A4 (voir « Q-A4 : la règle de la demande »).
+
+Relancé le même jour après les corrections de la troisième relecture complète, sur l'arbre de
+travail non committé, avec les mêmes réglages réduits, sauf A1, A3 et A4 à 1, 8 et 12 threads,
+A3 et A4 jusqu'à 64 Mio (`grow-67108864`) sur 4 cycles, B à 4 frames en groupes de 2, C et F à
+N = 1 024 et 65 536, G à 1 et 8 écrivains : les huit builds se construisent ; les 50 lancements
+tournent, aucun n'échoue ; 613 comparaisons, aucune sans réponse ; `footprint` est lu dans
+chacun des 10 processus de A5 de mimalloc 3 (écart de 0 octet avec `phys_footprint`) ;
+`result.q_a4` dit « sans objet » dans les deux modes, le mode `active` jugé. La machine n'était
+pas au repos (les bancs et contrôles d'autres lots à côté) : aucun chiffre n'est une mesure.
+
+`footprint_growth_at_full_mib` part maintenant du relevé fait au cycle 0, avant l'échauffement
+(il partait de la fin de l'échauffement) : en A3, c'est ce qu'un cycle plein ajoute à
+l'empreinte, ce que l'allocateur a gardé des cycles d'échauffement compris ; en A4, c'est la
+capacité que les threads gardent. À cet essai, en A3 `grow-67108864`, médianes sur 4 cycles,
+**pas des mesures** :
+
+| Threads | mimalloc 3 | système |
+|--------:|-----------:|--------:|
+| 1 | 0,75 Mio | 132,1 Mio |
+| 8 | 568,0 Mio | 832,8 Mio |
+| 12 | 1 277,7 Mio | 1 338,5 Mio |
+
+Ces valeurs dépendent aussi des cas lancés avant dans le même processus (l'ordre est tiré) : à
+1 thread, mimalloc 3 remplit ses 64 Mio dans de la mémoire qu'il gardait déjà d'un cas
+précédent, d'où presque rien d'ajouté (voir « Pièges connus »).

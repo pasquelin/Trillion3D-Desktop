@@ -2,8 +2,7 @@
 //! start of `main`).
 
 use crate::harness::{Job, Params, Record, difference_mib, mib, on_threads, sample, split, warm};
-use crate::platform::Memory;
-use crate::platform::{Kinds, footprint, kinds, memory};
+use crate::platform::{Kinds, Memory, footprint, kinds, memory};
 use crate::{Timing, global};
 use crossbeam_queue::ArrayQueue;
 use serde_json::{Value, json};
@@ -257,9 +256,10 @@ fn fill(buffer: &mut Vec<u8>, bytes: usize, chunk: &[u8]) {
 /// are synchronized at every cycle: once every buffer of a cycle is full, thread 0 reads the
 /// footprint between two barriers that no time counts, so that the reading sees every buffer
 /// full. A sample is one cycle of one thread, in µs. The footprint at full is written as a
-/// growth over thread 0's reading at the end of the warm-up, between two barriers too, once the
-/// threads and what they hold besides the cycle (their chunk, and in A4 the capacity kept) are
-/// made; the memory kept after the round, over the reading before it.
+/// growth over thread 0's reading at cycle 0, before the warm-up, between two barriers too, once
+/// the threads and their chunk are made and before any buffer of a cycle: in A3, what a full
+/// cycle adds; in A4, the capacity kept. The memory kept after the round, over the reading
+/// before it.
 fn a3<'a>(target: Target, keep: bool, threads: usize, c: Cycles, t: &'a Timing) -> Job<'a> {
     Box::new(move |record, round| {
         let cycles = split(c.per_run, t.rounds, round);
@@ -271,7 +271,7 @@ fn a3<'a>(target: Target, keep: bool, threads: usize, c: Cycles, t: &'a Timing) 
             let mut full = Vec::with_capacity(if k == 0 { cycles } else { 0 });
             let mut base = None;
             for cycle in 0..c.warmup + cycles {
-                if cycle == c.warmup {
+                if cycle == 0 {
                     barrier.wait();
                     if k == 0 {
                         base = footprint();

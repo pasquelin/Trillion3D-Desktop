@@ -26,7 +26,9 @@
 //! - it merges the samples of every launch of a build, computes their statistics, and the
 //!   comparisons the demand's questions read.
 
-use bench_runner::{Bench, Context, Stop, command_line, output_of, setting_text, text_in};
+use bench_runner::{
+    Bench, Context, Stop, command_line, hide_personal, output_of, setting_text, text_in,
+};
 use serde_json::{Map, Value, json};
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -197,7 +199,7 @@ const RECORDED_VARIABLES: [&str; 8] = [
 
 /// Beyond `xtask`'s lists: what else changes the build of a C allocator, or an allocator while
 /// it runs (its options read from the environment, a library put before it). Refused.
-const ALLOCATOR_CHANGING_VARIABLES: [&str; 25] = [
+const ALLOCATOR_CHANGING_VARIABLES: [&str; 28] = [
     "CPPFLAGS",
     "LDFLAGS",
     "ARFLAGS",
@@ -220,6 +222,9 @@ const ALLOCATOR_CHANGING_VARIABLES: [&str; 25] = [
     "CRATE_CC_NO_DEFAULTS",
     // Read by `bindgen` (through `clang-sys`) for the bindings of `libproc`.
     "LIBCLANG_PATH",
+    "LIBCLANG_STATIC_PATH",
+    "CLANG_PATH",
+    "LLVM_CONFIG_PATH",
     "MALLOC_CONF",
     "_RJEM_MALLOC_CONF",
     "DYLD_INSERT_LIBRARIES",
@@ -737,6 +742,12 @@ fn check_floors(p: &Params, trial: bool) -> Result<(), Stop> {
             .iter()
             .any(|v| parts.iter().any(|part| p.runs(v, part)))
     };
+    // B's frames: `B_FRAMES` in the builds that do not count, `B_COUNT_FRAMES` in those that do.
+    let runs_b = |counting: bool| {
+        p.variants
+            .iter()
+            .any(|v| v.counting == counting && p.runs(v, "B"))
+    };
     let least_samples = if trial {
         LEAST_TRIAL_SAMPLES
     } else {
@@ -767,51 +778,51 @@ fn check_floors(p: &Params, trial: bool) -> Result<(), Stop> {
     // one to each; the processes, at least one to each launch.
     let runs = p.whole("runs");
     let runs_rounds = runs * p.whole("rounds");
-    for (variable, key, least, parts) in [
+    for (variable, key, least, concerned) in [
         (
             "T3DD_PREP_MEMOIRE_SAMPLES",
             "samples_total",
             runs_rounds,
-            SAMPLED_PARTS,
+            runs_any(SAMPLED_PARTS),
         ),
         (
             "T3DD_PREP_MEMOIRE_A3_CYCLES",
             "a3_cycles",
             runs_rounds,
-            &["A3", "A4"][..],
+            runs_any(&["A3", "A4"]),
         ),
         (
             "T3DD_PREP_MEMOIRE_B_FRAMES",
             "b_frames",
             runs_rounds,
-            &["B"][..],
+            runs_b(false),
         ),
         (
             "T3DD_PREP_MEMOIRE_B_COUNT_FRAMES",
             "b_count_frames",
             runs_rounds,
-            &["B"][..],
+            runs_b(true),
         ),
         (
             "T3DD_PREP_MEMOIRE_A5_PROCESSES",
             "a5_processes",
             runs,
-            &["A5", "A6"][..],
+            runs_any(&["A5", "A6"]),
         ),
         (
             "T3DD_PREP_MEMOIRE_D1_MONOTONY_PROCESSES",
             "d1_monotony_processes",
             runs,
-            &["D1"][..],
+            runs_any(&["D1"]),
         ),
         (
             "T3DD_PREP_MEMOIRE_D1_MONOTONY_CALLS",
             "d1_monotony_calls",
             p.whole("d1_monotony_processes") * p.whole("d1_monotony_threads"),
-            &["D1"][..],
+            runs_any(&["D1"]),
         ),
     ] {
-        if runs_any(parts) && p.whole(key) < least {
+        if concerned && p.whole(key) < least {
             return Err(Stop::Usage(format!(
                 "{variable} must be at least {least} (RUNS × ROUNDS, RUNS, or PROCESSES × \
                  THREADS): each launch, round, process and thread takes a share"
@@ -1365,7 +1376,7 @@ impl Bench for PrepMemoire {
         // A measure with a launch missing is not a result: what merged is kept beside the raw
         // outputs, and the run fails (its result then says only why).
         let partial = context.raw.join(PARTIAL_RESULT);
-        std::fs::write(&partial, result.to_string() + "\n")
+        std::fs::write(&partial, hide_personal(&result.to_string()) + "\n")
             .map_err(|e| Stop::Failed(format!("{}: {e}", partial.display())))?;
         let labels: Vec<String> = failed
             .iter()
@@ -2055,7 +2066,7 @@ const READINGS: &[Reading] = &[
 ];
 
 /// The footprints of A3 and A4, read the same way in both.
-const A_FOOTPRINT_QUESTION: &str = "A3, A4: footprint over the reading before the round";
+const A_FOOTPRINT_QUESTION: &str = "A3, A4: footprint at full over the reading before the first cycle; kept, over the reading before the round";
 const A_FOOTPRINT: &[&str] = &[
     "footprint_growth_at_full_mib",
     "footprint_kept_after_mib",
@@ -2239,8 +2250,10 @@ fn reusable_rule(cases: &[&Merged], p: &Params) -> Value {
         "at_ms": last,
         "freed_mib": freed_mib,
         "rows": rows,
-        "why_no_row": if rows.is_empty() {
+        "why_no_ruling": if rows.is_empty() {
             json!(format!("{Q_A4_VARIANT} ran no A5"))
+        } else if !rows.iter().any(|r| r["ruled"] == json!(true)) {
+            json!(format!("the mode {Q_A4_MODE} did not run: no row is ruled"))
         } else {
             Value::Null
         },
@@ -2358,6 +2371,22 @@ mod tests {
         };
         assert!(a1_over("A1").is_ok());
         assert!(a1_over("A1,D1").is_err());
+        // B's frames: those of the builds that count only where one runs B, and the others'
+        // only where a build that does not count runs it.
+        let b_in = |variants: &str, variable: &str| {
+            read_params(
+                &lookup(&[
+                    ("T3DD_PREP_MEMOIRE_VARIANTS", variants),
+                    ("T3DD_PREP_MEMOIRE_PARTS", "B"),
+                    (variable, "1"),
+                ]),
+                false,
+            )
+        };
+        assert!(b_in("mimalloc3", "T3DD_PREP_MEMOIRE_B_COUNT_FRAMES").is_ok());
+        assert!(b_in("mimalloc3", "T3DD_PREP_MEMOIRE_B_FRAMES").is_err());
+        assert!(b_in("count-cap", "T3DD_PREP_MEMOIRE_B_FRAMES").is_ok());
+        assert!(b_in("count-cap", "T3DD_PREP_MEMOIRE_B_COUNT_FRAMES").is_err());
         // Two sizes in turn: read in their order, equal ones kept.
         for (given, read) in [
             ("139264,122880", [139_264, 122_880]),
@@ -2537,6 +2566,7 @@ mod tests {
                 ("CXXSTDLIB", "c++"),
                 ("BINDGEN_EXTRA_CLANG_ARGS", "-I/x"),
                 ("LIBCLANG_PATH", "/lib"),
+                ("LLVM_CONFIG_PATH", "/bin/llvm-config"),
             ])),
             Err(vec![
                 "AARCH64_APPLE_DARWIN_CC".to_owned(),
@@ -2546,6 +2576,7 @@ mod tests {
                 "CPATH".to_owned(),
                 "CXXSTDLIB".to_owned(),
                 "LIBCLANG_PATH".to_owned(),
+                "LLVM_CONFIG_PATH".to_owned(),
                 "MIMALLOC_PURGE_DELAY".to_owned(),
                 "MallocNanoZone".to_owned(),
                 "RANLIB_aarch64-apple-darwin".to_owned(),
@@ -2762,6 +2793,11 @@ mod tests {
         assert_eq!(rule["at_ms"], json!(5000));
         assert_eq!(rule["rows"][0]["verdict"], json!("reusable stays"));
         assert_eq!(rule["rows"][0]["ruled"], json!(true));
+        assert!(rule["why_no_ruling"].is_null());
+        // The mode the rule reads did not run: said.
+        let rule_idle = reusable_rule(&refs[1..], &p);
+        assert!(rule_idle["why_no_ruling"].is_string());
+        assert!(reusable_rule(&[], &p)["why_no_ruling"].is_string());
         assert_eq!(
             rule["rows"][1]["verdict"],
             json!("the question goes up to the maintainer")

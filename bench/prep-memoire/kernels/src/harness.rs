@@ -244,10 +244,14 @@ impl Record {
     }
 
     /// The resolution of the metric `name`, in its unit: the step of the clock divided by the
-    /// operations one timing holds. The command writes no ratio for a median at or below it.
+    /// operations one timing holds; the largest given over the rounds, the coarsest sample's.
+    /// The command writes no ratio for a median at or below it.
     pub fn resolution(&mut self, name: &str, value: f64) {
         if let Some(metric) = self.metrics.get_mut(name) {
-            metric["resolution"] = json!(value);
+            let coarsest = metric["resolution"]
+                .as_f64()
+                .map_or(value, |kept| kept.max(value));
+            metric["resolution"] = json!(coarsest);
         }
     }
 
@@ -399,7 +403,7 @@ impl Default for Histogram {
 /// bucket (one ns wide) is its own value; a wider one, its middle. The command reads the
 /// buckets of the output the same way.
 pub fn bucket_value(lower: u64, upper: u64) -> f64 {
-    if upper - lower == 1 {
+    if upper.saturating_sub(lower) == 1 {
         lower as f64
     } else {
         (lower + upper) as f64 / 2.0
@@ -466,6 +470,17 @@ mod tests {
         // An exact bucket is its own value; a wider one, its middle.
         assert_eq!(h.quantile(0.0), Some(5.0));
         assert_eq!(bucket_value(1024, 1040), 1032.0);
+    }
+
+    #[test]
+    fn a_resolution_keeps_the_coarsest_round() {
+        let mut r = Record::new("X", "x", json!({}));
+        r.samples("m", "ns", &[1.0]);
+        r.resolution("m", 4.0);
+        r.resolution("m", 2.0);
+        assert_eq!(r.metrics["m"]["resolution"], json!(4.0));
+        r.resolution("m", 8.0);
+        assert_eq!(r.metrics["m"]["resolution"], json!(8.0));
     }
 
     #[test]

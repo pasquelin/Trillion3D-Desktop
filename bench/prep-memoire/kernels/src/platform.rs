@@ -12,7 +12,7 @@ use libproc::proc_pid::pidinfo;
 use libproc::task_info::TaskAllInfo;
 use serde_json::{Value, json};
 use std::path::Path;
-use std::process::Command;
+use std::process::{Command, Stdio};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 /// The memory of the process at one moment, in bytes; `None` where a reading failed.
@@ -95,6 +95,8 @@ pub fn kinds(file: &Path) -> Result<Kinds, String> {
     let out = Command::new("/usr/bin/footprint")
         .args(["--pid", &pid.to_string(), "-f", "bytes", "-w", "--json"])
         .arg(file)
+        // Its text is not read (the JSON is in `file`); its errors are.
+        .stdout(Stdio::null())
         .output()
         .map_err(|e| format!("footprint: {e}"))?;
     if !out.status.success() {
