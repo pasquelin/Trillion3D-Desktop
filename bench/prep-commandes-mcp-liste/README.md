@@ -46,10 +46,30 @@ plusieurs centaines d'outils, faut-il servir des pages pré-sérialisées sous `
   chemins. Il sépare ce que coûte `rmcp` de ce que coûte la sérialisation elle-même. Pour
   `tools/call`, il répond comme `bytes`.
 
-Les deux serveurs à nous **contrôlent ce que `rmcp` contrôle** d'une requête sans session : la
-version du protocole dans `_meta` ; en HTTP, l'en-tête `MCP-Protocol-Version` (le même que
-`_meta`), `Mcp-Method` égal à la méthode du corps, `Mcp-Name` égal à l'outil appelé ; et le nom
-de l'outil d'écho.
+**Ce que chacun contrôle d'une requête sans session.** `rmcp` 3.10.0 (son service HTTP,
+`tower.rs`, et son traitement des messages) et les deux serveurs à nous font les contrôles
+suivants à chaque requête :
+
+| Contrôle | `rmcp` | `bytes` et `serialize` |
+|----------|--------|------------------------|
+| HTTP : `Host`, une autorité dont l'hôte est dans la liste des hôtes locaux (`localhost`, `127.0.0.1`, `::1`, tout port) ; refus 400 ou 403 | oui (la liste de sa configuration par défaut) | oui, la même liste, lue dans la configuration de `rmcp` au démarrage ; lu sur place, sans allocation (`rmcp` en fait plusieurs) |
+| HTTP : méthode `POST` (405) | oui | oui |
+| HTTP : `Accept` nomme `application/json` et `text/event-stream`, par des plages de poids non nul (406) | oui | oui, sans allocation |
+| HTTP : `Content-Type` `application/json`, paramètres à part (415) | oui | oui, sans allocation |
+| HTTP : `Origin` | non en pratique : la liste des origines est vide et non contrôlée, et le client n'en envoie pas | non |
+| HTTP : taille du corps au plus 4 Mio | oui | non (les requêtes du banc font moins de 1 Kio) |
+| version du protocole dans `_meta` | oui (en HTTP, exigée dès que `MCP-Protocol-Version` annonce `2026-07-28`) | oui, égale à `2026-07-28` |
+| HTTP : `MCP-Protocol-Version` | une version connue, la même que `_meta` | égal à `2026-07-28` |
+| HTTP : `Mcp-Method` présent et égal à la méthode du corps | oui | oui |
+| HTTP : `Mcp-Name` présent et égal à l'outil appelé | oui, en clair ou en Base64 | oui, en clair seulement |
+| HTTP : `Mcp-Param-*` | pour les arguments annotés dans le schéma de l'outil (l'outil d'écho n'en a aucun) | non |
+| le nom de l'outil d'écho | oui | oui |
+
+Les témoins restent un peu plus stricts sur `Mcp-Name` (pas de Base64) et
+`MCP-Protocol-Version` (une seule version), sans effet sur le banc : le client envoie toujours
+ces en-têtes, en clair et à `2026-07-28`, la forme que les deux côtés acceptent. Le test
+`our_servers_check_the_transport_as_rmcp_does` vérifie les contrôles de `Host`, de la méthode,
+d'`Accept` et de `Content-Type` des témoins.
 
 Les réponses sont **comparées** après coup : pour chaque transport, catalogue et type de
 requête, les premières réponses chronométrées de `rmcp` (toutes les pages du premier parcours
@@ -100,7 +120,10 @@ session `2025-11-25`.
   contrôlés par `describe` : le build chronométré et le build qui compte les allocations.
 - **Séries** : pour chaque transport et chaque catalogue, `rmcp` et les deux témoins (chaque
   serveur ouvre l'ordre à son tour d'un lancement à l'autre, A, B, C puis B, C, A… ; l'ordre
-  des transports et des catalogues tourne de même) ; pour
+  des transports et des catalogues tourne de même). Chaque serveur n'ouvre l'ordre le même
+  nombre de fois que si `T3DD_PREP_MCP_LISTE_RUNS` est un multiple du nombre de serveurs (3 par
+  défaut) : sinon les premiers de `T3DD_PREP_MCP_LISTE_SERVERS` l'ouvrent une fois de plus (à
+  `RUNS=2`, `serialize` ne l'ouvre jamais), et la commande l'écrit en avertissement ; pour
   chacun, un serveur paginé (`page`, `cursor`, `call`) puis un serveur à page entière
   (`full`), chacun dans son processus ; `T3DD_PREP_MCP_LISTE_WARMUP` échantillons (50) avant
   chaque série de chaque lancement, puis les échantillons chronométrés, l'un après l'autre sur
@@ -134,12 +157,18 @@ du design) ; le parcours, 21 pages (2 000 outils et l'outil d'écho).
 Ce que le résultat en écrit (`result.rules`) :
 
 - `list_time` : pour chaque transport (les deux, quels que soient les réglages) et pour `page`
-  puis `cursor` à 2 000 outils, le temps serveur de `rmcp` (p50, p99, max) et son aller-retour,
-  le temps serveur de `bytes` et de `serialize`, la limite, `rmcp_over_the_limit_at_p99`, la
-  comparaison de `rmcp` au plan B par la règle de bruit (`rmcp_against_plan_b`, sur les
-  médianes) et `takes_plan_b` pour ce cas ; un cas qui manque d'une série qu'il lit est `not
-  measured`. `takes_plan_b` de la règle : `true` dès qu'un cas le prend, sinon `not measured`
-  dès qu'un cas l'est, sinon `false`. `full_published` : la réponse unique, sans seuil ;
+  puis `cursor` à 2 000 outils, la taille de page et le nombre de requêtes par échantillon de
+  la série de `rmcp` (`page_size`, `requests_per_sample`), le temps serveur de `rmcp` (p50,
+  p99, max) et son aller-retour, le temps serveur de `bytes` et de `serialize`, la limite,
+  `rmcp_over_the_limit_at_p99`, la comparaison de `rmcp` au plan B par la règle de bruit
+  (`rmcp_against_plan_b`, sur les médianes : `rmcp faster`, `plan B faster`, `in the noise`
+  ou `not measured`) et `takes_plan_b` pour ce cas. Sous la limite, le cas est `false` sans
+  lire le plan B. Un cas est `not measured` quand la série de `rmcp` manque ou n'est pas servie
+  comme la règle le demande (des pages de 100 outils, et 21 requêtes par parcours pour
+  `cursor`) — avec `T3DD_PREP_MCP_LISTE_PAGE_SIZE` autre que 100, la règle ne rend donc aucun
+  verdict — ou, au-delà de la limite, quand la série du plan B manque ou est servie autrement.
+  `takes_plan_b` de la règle : `true` dès qu'un cas le prend, sinon `not measured` dès qu'un
+  cas l'est, sinon `false`. `full_published` : la réponse unique, sans seuil ;
 - `allocation_growth` : publication sans verdict : par transport, type de requête et
   catalogue, le nombre et les octets alloués par requête de chaque serveur (moyenne et
   médiane) ;
@@ -161,7 +190,7 @@ Ce que le résultat en écrit (`result.rules`) :
 | `T3DD_PREP_MCP_LISTE_PAGE_SIZE` | `100` | outils par page de `page` et `cursor` (`mcp.list_page_size` du design ; la demande le garde à 100) |
 | `T3DD_PREP_MCP_LISTE_TTL_MS` | `3600000` | `ttlMs` d'une liste (le design : long) |
 | `T3DD_PREP_MCP_LISTE_ARGUMENTS_BYTES` | `200` | arguments de `tools/call`, sérialisés |
-| `T3DD_PREP_MCP_LISTE_RUNS` | `3` | lancements du build chronométré |
+| `T3DD_PREP_MCP_LISTE_RUNS` | `3` | lancements du build chronométré ; un multiple du nombre de serveurs pour que chacun ouvre l'ordre autant de fois (sinon, un avertissement) |
 | `T3DD_PREP_MCP_LISTE_ALLOC_REQUESTS` | `200` | échantillons par série du build qui compte |
 | `T3DD_PREP_MCP_LISTE_SEED` | `20261117` | graine du catalogue |
 | `T3DD_PREP_COMMANDES_TMPDIR` | `$TMPDIR`, sinon `/tmp` | dossier des relevés des serveurs en entrée-sortie standard, hors du dépôt, retiré à la fin |
@@ -182,7 +211,9 @@ L'enveloppe de `bench/shared/`, puis `result` : `toolchain`, `resolved_versions`
 `tokio`, `hyper`, `hyper-util`, `serde`, `serde_json`, `http`, `http-body`, `http-body-util`,
 `bytes`, `tower-service`, `stats_alloc`, avec leur licence), `builds`, `describe`,
 `noise_rule`, `runs`, `counting_runs`, `rules`, `series`, `counting_series`, `raw_samples`.
-Chaque lancement écrit aussi `answers_compared` dans son JSON brut.
+Chaque lancement écrit aussi `answers_compared` dans son JSON brut : les réponses comparées
+(transport, catalogue, témoin, réponse), toutes identiques à celles de `rmcp`, puisqu'un écart
+arrête le banc.
 
 ## Durée
 

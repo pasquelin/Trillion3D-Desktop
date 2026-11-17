@@ -68,6 +68,12 @@ const PAGE_P99_NS: f64 = 2_000_000.0;
 const WALK_P99_NS: f64 = 20_000_000.0;
 /// The catalogue the rule reads.
 const RULE_TOOLS: u64 = 2000;
+/// The tools of one page the rule reads (`mcp.list_page_size` of the design): a series served
+/// otherwise answers a question the demand does not ask, and its case is not measured.
+const RULE_PAGE_SIZE: u64 = 100;
+/// The requests of the walk the rule reads: the catalogue's tools and the echo tool, by pages of
+/// [`RULE_PAGE_SIZE`] (21 pages).
+const RULE_WALK_PAGES: u64 = (RULE_TOOLS + 1).div_ceil(RULE_PAGE_SIZE);
 /// The transports the rule reads: each of the two, whatever the settings.
 const RULE_TRANSPORTS: [&str; 2] = ["stdio", "http"];
 /// The result of `prep-commandes-socket`, for the cost of `tools/call` beside it.
@@ -122,6 +128,9 @@ fn read_params(root: &Path, trial: bool) -> Result<Params, Stop> {
             "T3DD_PREP_MCP_LISTE_SERVERS: rmcp and at least one witness".into(),
         ));
     }
+    if let Some(warning) = order_warning(runs, servers.len()) {
+        eprintln!("prep-commandes-mcp-liste: {warning}");
+    }
     Ok(Params {
         servers,
         transports: list_setting(
@@ -152,6 +161,21 @@ fn read_params(root: &Path, trial: bool) -> Result<Params, Stop> {
         seed: whole_setting("T3DD_PREP_MCP_LISTE_SEED", 20_261_117, 0)?,
         temporary: common::temporary_folder(root)?,
         recorded: common::build_environment()?,
+    })
+}
+
+/// The warning when the servers do not each open the order of a group as many times: the
+/// measured program turns the order by one server from a run to the next, so only a number of
+/// runs that is a multiple of the number of servers gives each server the same share.
+fn order_warning(runs: u64, servers: usize) -> Option<String> {
+    let servers = servers as u64;
+    (servers > 0 && !runs.is_multiple_of(servers)).then(|| {
+        format!(
+            "T3DD_PREP_MCP_LISTE_RUNS = {runs} is not a multiple of the {servers} servers: they \
+             do not all open the order of a group as many times (the first {} of \
+             T3DD_PREP_MCP_LISTE_SERVERS open it once more)",
+            runs % servers
+        )
     })
 }
 
@@ -313,12 +337,33 @@ fn id(transport: &str, mode: &str, tools: u64, kind: &str) -> String {
     format!("{transport}/{mode}/{tools}/{kind}")
 }
 
-/// `tools/list` in a catalogue of 2 000 tools, on each transport: `rmcp`'s server time at the
-/// 99th percentile, one page against 2 ms, the walk by the cursor against 20 ms; past it, plan B
-/// if its pages do better than `rmcp` beyond the noise (DEC-103, on the medians) in that same
-/// case. A case that lacks a series it reads is `not measured`; plan B is taken by one case,
-/// otherwise the rule is `not measured` if one case is, `false` else. The one answer of 2 000
-/// tools (`full`) is published without a threshold, with the witnesses.
+/// Whether the series `id` is served as the rule asks: pages of [`RULE_PAGE_SIZE`] tools and,
+/// for the walk, [`RULE_WALK_PAGES`] requests per sample.
+fn as_the_rule_asks(series: &[Value], id: &str, kind: &str) -> bool {
+    let info = &common::series_of(series, id)["info"];
+    let requests = if kind == "cursor" { RULE_WALK_PAGES } else { 1 };
+    info["page_size"].as_u64() == Some(RULE_PAGE_SIZE)
+        && info["requests_per_sample"].as_u64() == Some(requests)
+}
+
+/// `rmcp` against the plan B by the noise rule, on the medians, said by their names.
+fn rmcp_against_plan_b(rmcp: &Value, plan_b: &Value) -> &'static str {
+    match common::noise_verdict(rmcp, plan_b) {
+        "a faster" => "rmcp faster",
+        "b faster" => "plan B faster",
+        other => other,
+    }
+}
+
+/// `tools/list` in a catalogue of 2 000 tools, pages of 100 tools, on each transport: `rmcp`'s
+/// server time at the 99th percentile, one page against 2 ms, the walk by the cursor (21 pages)
+/// against 20 ms; past it, plan B if its pages do better than `rmcp` beyond the noise (DEC-103,
+/// on the medians) in that same case; under it, `rmcp` keeps the case whatever plan B does
+/// (plan B not read). A case is `not measured` when the series of `rmcp` lacks, when it is
+/// served otherwise than the rule asks (pages of another size, another number of pages to the
+/// walk) or, past the limit, when the series of plan B lacks or is served otherwise; plan B is
+/// taken by one case, otherwise the rule is `not measured` if one case is, `false` else. The one
+/// answer of 2 000 tools (`full`) is published without a threshold, with the witnesses.
 fn list_rule(series: &[Value]) -> Value {
     let mut cases = Vec::new();
     let mut decided: Vec<Option<bool>> = Vec::new();
@@ -327,11 +372,19 @@ fn list_rule(series: &[Value]) -> Value {
             let server =
                 |mode: &str| metric(series, &id(transport, mode, RULE_TOOLS, kind), "server_ns");
             let rmcp_id = id(transport, "rmcp", RULE_TOOLS, kind);
+            let plan_b_id = id(transport, "bytes", RULE_TOOLS, kind);
             let (rmcp, plan_b) = (metric(series, &rmcp_id, "server_ns"), server("bytes"));
-            let over = rmcp["p99"].as_f64().map(|v| v > limit);
-            let gap = common::noise_verdict(rmcp, plan_b);
+            let over = rmcp["p99"]
+                .as_f64()
+                .filter(|_| as_the_rule_asks(series, &rmcp_id, kind))
+                .map(|v| v > limit);
+            let gap = if as_the_rule_asks(series, &plan_b_id, kind) {
+                rmcp_against_plan_b(rmcp, plan_b)
+            } else {
+                "not measured"
+            };
             let plan_b_better = match gap {
-                "b faster" => Some(true),
+                "plan B faster" => Some(true),
                 "not measured" => None,
                 _ => Some(false),
             };
@@ -340,10 +393,13 @@ fn list_rule(series: &[Value]) -> Value {
                 other => other,
             };
             decided.push(takes);
+            let info = &common::series_of(series, &rmcp_id)["info"];
             cases.push(json!({
                 "transport": transport,
                 "kind": kind,
                 "series": &rmcp_id,
+                "page_size": info["page_size"],
+                "requests_per_sample": info["requests_per_sample"],
                 "limit_ns": limit,
                 "rmcp_server_ns": spread(rmcp),
                 "rmcp_round_trip_ns": spread(metric(series, &rmcp_id, "round_trip_ns")),
@@ -371,7 +427,7 @@ fn list_rule(series: &[Value]) -> Value {
         })
         .collect();
     json!({
-        "rule": "pre-serialized pages (plan B) if, in a catalogue of 2 000 tools, rmcp serves one page of 100 tools in more than 2 ms at the 99th percentile, or the whole walk by the cursor in more than 20 ms at the 99th percentile, on one of the transports (server time), and if plan B does better than rmcp beyond the noise in that same case; a case that lacks a series it reads is not measured; the one answer of 2 000 tools is published without a threshold",
+        "rule": "pre-serialized pages (plan B) if, in a catalogue of 2 000 tools, rmcp serves one page of 100 tools in more than 2 ms at the 99th percentile, or the whole walk by the cursor in more than 20 ms at the 99th percentile, on one of the transports (server time), and if plan B does better than rmcp beyond the noise in that same case; under the limit, rmcp keeps the case without plan B being read; a case is not measured when rmcp's series lacks or is not served by pages of 100 tools (21 pages to the walk), or, past the limit, when plan B's series lacks or is served otherwise; the one answer of 2 000 tools is published without a threshold",
         "cases": cases,
         "full_published": full,
         "takes_plan_b": takes,
@@ -504,8 +560,11 @@ mod tests {
         );
     }
 
+    /// A series served as the rule asks.
     fn server(id: &str, p50: f64, iqr: f64, p99: f64) -> Value {
-        json!({ "id": id, "metrics": { "server_ns": { "p50": p50, "iqr": iqr, "p99": p99 } } })
+        let requests = if id.ends_with("/cursor") { 21 } else { 1 };
+        json!({ "id": id, "info": { "page_size": 100, "requests_per_sample": requests },
+                "metrics": { "server_ns": { "p50": p50, "iqr": iqr, "p99": p99 } } })
     }
 
     /// Every case of the rule, `rmcp` at `rmcp_p99` for one page, under its limits otherwise,
@@ -534,6 +593,74 @@ mod tests {
             }
         }
         all
+    }
+
+    #[test]
+    fn the_walk_of_the_rule_has_21_pages() {
+        assert_eq!(RULE_WALK_PAGES, 21);
+    }
+
+    #[test]
+    fn a_case_served_otherwise_than_the_rule_asks_is_not_measured() {
+        let case = |rule: &Value, transport: &str, kind: &str| {
+            rule["cases"]
+                .as_array()
+                .and_then(|c| {
+                    c.iter()
+                        .find(|c| c["transport"] == transport && c["kind"] == kind)
+                })
+                .map(|c| c["takes_plan_b"].clone())
+        };
+        // Pages of 50 tools, rmcp past the limit and plan B faster: no verdict.
+        let mut halves = cases(3_000_000.0, 1.0);
+        for s in &mut halves {
+            s["info"]["page_size"] = json!(50);
+        }
+        let rule = list_rule(&halves);
+        assert_eq!(rule["takes_plan_b"], "not measured");
+        assert_eq!(case(&rule, "http", "page"), Some(json!("not measured")));
+        // A walk of 20 requests: the walk not measured, the page still read.
+        let mut short = cases(3_000_000.0, 1.0);
+        for s in short
+            .iter_mut()
+            .filter(|s| s["id"] == id("stdio", "rmcp", RULE_TOOLS, "cursor"))
+        {
+            s["info"]["requests_per_sample"] = json!(20);
+        }
+        let rule = list_rule(&short);
+        assert_eq!(case(&rule, "stdio", "cursor"), Some(json!("not measured")));
+        assert_eq!(case(&rule, "http", "page"), Some(json!(true)));
+        assert_eq!(rule["takes_plan_b"], true);
+        // Past the limit, plan B served otherwise: not measured.
+        let mut other_plan_b = cases(3_000_000.0, 1.0);
+        for s in other_plan_b
+            .iter_mut()
+            .filter(|s| s["id"] == id("http", "bytes", RULE_TOOLS, "page"))
+        {
+            s["info"]["page_size"] = json!(50);
+        }
+        let rule = list_rule(&other_plan_b);
+        assert_eq!(case(&rule, "http", "page"), Some(json!("not measured")));
+    }
+
+    #[test]
+    fn rmcp_and_plan_b_are_named_in_their_comparison() {
+        let s = |p50: f64| json!({ "p50": p50, "iqr": 1.0 });
+        assert_eq!(rmcp_against_plan_b(&s(10.0), &s(20.0)), "rmcp faster");
+        assert_eq!(rmcp_against_plan_b(&s(20.0), &s(10.0)), "plan B faster");
+        assert_eq!(rmcp_against_plan_b(&s(10.0), &s(11.0)), "in the noise");
+        assert_eq!(rmcp_against_plan_b(&s(10.0), &Value::Null), "not measured");
+        let rule = list_rule(&cases(3_000_000.0, 1.0));
+        assert_eq!(rule["cases"][2]["rmcp_against_plan_b"], "plan B faster");
+    }
+
+    #[test]
+    fn the_order_warns_when_the_runs_do_not_share_it_evenly() {
+        assert!(order_warning(3, 3).is_none());
+        assert!(order_warning(6, 3).is_none());
+        assert!(order_warning(2, 3).is_some_and(|w| w.contains("the first 2 of")));
+        assert!(order_warning(4, 2).is_none());
+        assert!(order_warning(3, 2).is_some());
     }
 
     #[test]

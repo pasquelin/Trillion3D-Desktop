@@ -339,27 +339,31 @@ fn result_of(bytes: &[u8]) -> Value {
 }
 
 /// The answers of each witness compared with those of `rmcp`, answer by answer: their
-/// `result` must be the same JSON value, and a witness must have every answer `rmcp` has.
+/// `result` must be the same JSON value, and a witness must have every answer `rmcp` has; the
+/// answers compared (a difference fails the run). The results of `rmcp` are read once, for
+/// every witness.
 fn compare(transport: &str, tools: u64, answers: &[(&str, Answers)]) -> Result<Vec<Value>, String> {
     let Some((_, ours)) = answers.iter().find(|(mode, _)| *mode == "rmcp") else {
         return Err(format!("{transport}/{tools}: no answer of rmcp to compare"));
     };
+    let ours: Vec<(&str, Value)> = ours
+        .iter()
+        .map(|(kind, answer)| (kind.as_str(), result_of(answer)))
+        .collect();
     let mut out = Vec::new();
     for (witness, theirs) in answers.iter().filter(|(mode, _)| *mode != "rmcp") {
-        for (kind, answer) in ours {
-            let result = result_of(answer);
+        for (kind, result) in &ours {
             let same = theirs
                 .iter()
                 .find(|(k, _)| k == kind)
-                .is_some_and(|(_, other)| result != Value::Null && result == result_of(other));
+                .is_some_and(|(_, other)| *result != Value::Null && *result == result_of(other));
             if !same {
                 return Err(format!(
                     "{transport}/{tools}/{kind}: rmcp and {witness} gave different answers"
                 ));
             }
             out.push(
-                json!({ "transport": transport, "tools": tools, "witness": witness,
-                             "answer": kind, "same_result": same }),
+                json!({ "transport": transport, "tools": tools, "witness": witness, "answer": kind }),
             );
         }
     }

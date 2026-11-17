@@ -35,6 +35,7 @@ use rmcp::model::{
 };
 use rmcp::service::RequestContext;
 use rmcp::transport::StreamableHttpService;
+use rmcp::transport::common::http_header::{EVENT_STREAM_MIME_TYPE, JSON_MIME_TYPE};
 use rmcp::transport::streamable_http_server::StreamableHttpServerConfig;
 use rmcp::transport::streamable_http_server::session::never::NeverSessionManager;
 use rmcp::{ErrorData, RoleServer, ServerHandler, ServiceExt};
@@ -43,7 +44,7 @@ use serde_json::{Value, json};
 use std::borrow::Cow;
 use std::collections::{HashMap, VecDeque};
 use std::convert::Infallible;
-use std::io::Write as _;
+use std::io::Write;
 use std::pin::Pin;
 use std::sync::{Arc, Mutex, PoisonError};
 use std::task::{Context, Poll};
@@ -227,42 +228,46 @@ enum Lists {
     },
 }
 
-/// Our servers, without `rmcp`: the witnesses `bytes` and `serialize`. Each checks what
-/// `rmcp` checks of a request: the version of the protocol in its metadata (and, over HTTP, in
-/// its header), the method and the tool's name against their headers, the tool's name.
+/// Our servers, without `rmcp`: the witnesses `bytes` and `serialize`. Each checks of a request
+/// what `rmcp` checks (over HTTP, [`transport_checked`] first): the version of the protocol in
+/// its metadata (and, over HTTP, in its header), the method and the tool's name against their
+/// headers, the tool's name.
 pub struct Plain {
     lists: Lists,
 }
 
 impl Plain {
-    pub fn new(mode: Mode, tools: Vec<Tool>, page: usize, ttl_ms: u64) -> Result<Self, String> {
-        let lists = match mode {
-            Mode::Serialize => Lists::Serialize {
+    /// `bytes`, the plan B: every page serialized once, here.
+    pub fn bytes(tools: &[Tool], page: usize, ttl_ms: u64) -> Result<Self, String> {
+        let mut first = None;
+        let mut by_cursor = HashMap::new();
+        for (cursor, mut text) in catalog::serialized_pages(tools, page, ttl_ms)? {
+            text.push(b'}');
+            let text = Bytes::from(text);
+            match cursor {
+                None => first = Some(text),
+                Some(cursor) => {
+                    by_cursor.insert(cursor, text);
+                }
+            }
+        }
+        Ok(Self {
+            lists: Lists::Bytes {
+                first: first.ok_or("no first page")?,
+                by_cursor,
+            },
+        })
+    }
+
+    /// `serialize`: the page serialized at each request.
+    pub fn serialize(tools: Vec<Tool>, page: usize, ttl_ms: u64) -> Self {
+        Self {
+            lists: Lists::Serialize {
                 tools,
                 page,
                 ttl_ms,
             },
-            Mode::Rmcp => return Err("rmcp is not one of our servers".into()),
-            Mode::Bytes => {
-                let mut first = None;
-                let mut by_cursor = HashMap::new();
-                for (cursor, mut text) in catalog::serialized_pages(&tools, page, ttl_ms)? {
-                    text.push(b'}');
-                    let text = Bytes::from(text);
-                    match cursor {
-                        None => first = Some(text),
-                        Some(cursor) => {
-                            by_cursor.insert(cursor, text);
-                        }
-                    }
-                }
-                Lists::Bytes {
-                    first: first.ok_or("no first page")?,
-                    by_cursor,
-                }
-            }
-        };
-        Ok(Self { lists })
+        }
     }
 
     /// The answer to `request`; `headers`, over HTTP.
@@ -335,6 +340,12 @@ fn checked(rpc: &Rpc, headers: Option<&Headers>) -> Result<(), &'static str> {
         return Err("Mcp-Name does not match the request's tool");
     }
     Ok(())
+}
+
+/// The head of an answer of JSON-RPC to `id`, up to its `result` (a page of `bytes` follows).
+fn write_answer_head(out: &mut impl Write, id: &Value) {
+    // Into a buffer in memory: nothing to fail.
+    let _ = write!(out, "{{\"jsonrpc\":\"2.0\",\"id\":{id},\"result\":");
 }
 
 /// An answer of JSON-RPC to `id`, serialized in a buffer of its own.
@@ -460,20 +471,23 @@ pub fn serve_stdio(
         written: 0,
     };
     runtime()?.block_on(async {
-        if mode == Mode::Rmcp {
-            let handler = Catalogue {
-                tools: Arc::new(tools),
-                page,
-                ttl_ms,
-            };
-            let running = handler
-                .serve((reader, writer))
-                .await
-                .map_err(|e| format!("serve: {e}"))?;
-            running.waiting().await.map_err(|e| format!("serve: {e}"))?;
-            return Ok(());
-        }
-        let plain = Plain::new(mode, tools, page, ttl_ms)?;
+        let plain = match mode {
+            Mode::Rmcp => {
+                let handler = Catalogue {
+                    tools: Arc::new(tools),
+                    page,
+                    ttl_ms,
+                };
+                let running = handler
+                    .serve((reader, writer))
+                    .await
+                    .map_err(|e| format!("serve: {e}"))?;
+                running.waiting().await.map_err(|e| format!("serve: {e}"))?;
+                return Ok(());
+            }
+            Mode::Bytes => Plain::bytes(&tools, page, ttl_ms)?,
+            Mode::Serialize => Plain::serialize(tools, page, ttl_ms),
+        };
         let mut reader = tokio::io::BufReader::new(reader);
         let (mut line, mut kept) = (Vec::new(), Vec::new());
         loop {
@@ -488,7 +502,7 @@ pub fn serve_stdio(
             let answer = match plain.answer(&line, None) {
                 Reply::Page { id, page } => {
                     kept.clear();
-                    let _ = write!(kept, "{{\"jsonrpc\":\"2.0\",\"id\":{id},\"result\":");
+                    write_answer_head(&mut kept, &id);
                     kept.extend_from_slice(page);
                     kept.push(b'\n');
                     writer.write_all(&kept).await
@@ -587,10 +601,10 @@ impl Drop for TimedBody {
 
 type Answer = Response<BoxBody<Bytes, Infallible>>;
 
-/// The server over HTTP: `rmcp`'s service, or one of ours.
+/// The server over HTTP: `rmcp`'s service, or one of ours with the hosts it lets in.
 enum Served {
     Rmcp(StreamableHttpService<Catalogue, NeverSessionManager>),
-    Plain(Plain),
+    Plain(Plain, Vec<AllowedHost>),
 }
 
 struct Http {
@@ -601,6 +615,209 @@ struct Http {
 /// The value of a header, as bytes.
 fn header_bytes<'a>(head: &'a http::HeaderMap, name: &str) -> Option<&'a [u8]> {
     head.get(name).map(header::HeaderValue::as_bytes)
+}
+
+/// A host a request may name in its `Host` header, read once from the list `rmcp`'s service is
+/// configured with (`allowed_hosts`): its name in lower case without brackets, and its port if
+/// the entry gives one (none: any port).
+struct AllowedHost {
+    name: String,
+    port: Option<u16>,
+}
+
+impl AllowedHost {
+    /// The hosts of `rmcp`'s list, read as `rmcp` reads them: an authority, or else a name alone.
+    fn read(list: &[String]) -> Vec<Self> {
+        list.iter()
+            .map(|entry| entry.trim())
+            .filter(|entry| !entry.is_empty())
+            .map(|entry| match http::uri::Authority::try_from(entry) {
+                Ok(authority) => Self {
+                    name: bare_host(authority.host()).to_ascii_lowercase(),
+                    port: authority.port_u16(),
+                },
+                Err(_) => Self {
+                    name: bare_host(entry).to_ascii_lowercase(),
+                    port: None,
+                },
+            })
+            .collect()
+    }
+}
+
+/// A host without the brackets of an address of IPv6.
+fn bare_host(host: &str) -> &str {
+    host.trim_matches('[').trim_matches(']')
+}
+
+/// The host (without brackets) and the port of the authority `text` of a `Host` header, read in
+/// place; `None` when it is not one: an empty host, a character an authority does not have, a
+/// port that is not a number of 16 bits.
+fn host_and_port(text: &str) -> Option<(&str, Option<u16>)> {
+    let (host, rest, bracketed) = match text.strip_prefix('[') {
+        Some(inner) => {
+            let (host, rest) = inner.split_once(']')?;
+            (host, rest, true)
+        }
+        None => match text.rfind(':') {
+            Some(at) => (&text[..at], &text[at..], false),
+            None => (text, "", false),
+        },
+    };
+    let port = match rest.strip_prefix(':') {
+        Some(digits) if !digits.is_empty() && digits.bytes().all(|b| b.is_ascii_digit()) => {
+            Some(digits.parse::<u16>().ok()?)
+        }
+        None if rest.is_empty() => None,
+        _ => return None,
+    };
+    let allowed = |b: u8| {
+        b.is_ascii_alphanumeric() || b"-._~!$&'()*+,;=%".contains(&b) || (bracketed && b == b':')
+    };
+    (!host.is_empty() && host.bytes().all(allowed)).then_some((host, port))
+}
+
+/// The parts of a header's value between `delimiter`s outside its quoted strings (a quoted pair
+/// does not end a string), read in place.
+fn unquoted_parts(value: &str, delimiter: u8) -> impl Iterator<Item = &str> {
+    let bytes = value.as_bytes();
+    let (mut start, mut at, mut quoted, mut done) = (0, 0, false, false);
+    std::iter::from_fn(move || {
+        if done {
+            return None;
+        }
+        while at < bytes.len() {
+            let b = bytes[at];
+            at += 1;
+            if quoted && b == b'\\' {
+                at += 1;
+            } else if b == b'"' {
+                quoted = !quoted;
+            } else if !quoted && b == delimiter {
+                let part = value.get(start..at - 1);
+                start = at;
+                return part;
+            }
+        }
+        done = true;
+        value.get(start..)
+    })
+}
+
+/// Whether the weight `q` of a media range is zero (`0`, `0.`, up to three zeros after the
+/// point); a weight out of its grammar is not.
+fn weight_is_zero(q: &str) -> bool {
+    let (whole, fraction) = q.split_once('.').unwrap_or((q, ""));
+    whole == "0" && fraction.len() <= 3 && fraction.bytes().all(|d| d == b'0')
+}
+
+/// Whether the `Accept` headers name both JSON and the event stream, by a range whose weight is
+/// not zero.
+fn accepts_json_and_stream(head: &http::HeaderMap) -> bool {
+    let (mut json, mut stream) = (false, false);
+    let values = head.get_all(header::ACCEPT).into_iter();
+    for value in values.filter_map(|v| v.to_str().ok()) {
+        for range in unquoted_parts(value, b',') {
+            let mut parts = unquoted_parts(range, b';');
+            let essence = parts.next().unwrap_or_default().trim();
+            let weighed_out = parts.any(|parameter| {
+                parameter.split_once('=').is_some_and(|(name, q)| {
+                    name.trim().eq_ignore_ascii_case("q") && weight_is_zero(q.trim())
+                })
+            });
+            if !weighed_out {
+                json |= essence.eq_ignore_ascii_case(JSON_MIME_TYPE);
+                stream |= essence.eq_ignore_ascii_case(EVENT_STREAM_MIME_TYPE);
+            }
+        }
+    }
+    json && stream
+}
+
+/// What `rmcp`'s service checks of an HTTP request before it reads its body, checked by our
+/// servers in the same order, without allocation: the `Host` header, an authority whose host is
+/// in `hosts` (400 if it is not an authority, 403 if it is not let in); the method `POST` (405);
+/// `Accept` naming JSON and the event stream (406); `Content-Type` of JSON, its parameters aside
+/// (415). The status and the reason of the first that fails.
+fn transport_checked(
+    method: &http::Method,
+    head: &http::HeaderMap,
+    hosts: &[AllowedHost],
+) -> Result<(), (http::StatusCode, &'static str)> {
+    let host = head
+        .get(header::HOST)
+        .and_then(|h| h.to_str().ok())
+        .and_then(host_and_port)
+        .ok_or((
+            http::StatusCode::BAD_REQUEST,
+            "Bad Request: invalid Host header",
+        ))?;
+    let let_in = hosts.is_empty()
+        || hosts.iter().any(|allowed| {
+            allowed.name.eq_ignore_ascii_case(host.0)
+                && allowed.port.is_none_or(|port| host.1 == Some(port))
+        });
+    if !let_in {
+        return Err((
+            http::StatusCode::FORBIDDEN,
+            "Forbidden: Host header is not allowed",
+        ));
+    }
+    if *method != http::Method::POST {
+        return Err((http::StatusCode::METHOD_NOT_ALLOWED, "Method Not Allowed"));
+    }
+    if !accepts_json_and_stream(head) {
+        return Err((
+            http::StatusCode::NOT_ACCEPTABLE,
+            "Not Acceptable: the client must accept JSON and the event stream",
+        ));
+    }
+    let json = head
+        .get(header::CONTENT_TYPE)
+        .and_then(|v| v.to_str().ok())
+        .is_some_and(|v| {
+            let essence = v.split_once(';').map_or(v, |(essence, _)| essence);
+            essence.trim().eq_ignore_ascii_case(JSON_MIME_TYPE)
+        });
+    if !json {
+        return Err((
+            http::StatusCode::UNSUPPORTED_MEDIA_TYPE,
+            "Unsupported Media Type: Content-Type must be JSON",
+        ));
+    }
+    Ok(())
+}
+
+/// The answer of one of our servers to a request whose transport is checked.
+async fn plain_answer(
+    plain: &Plain,
+    headers: &http::HeaderMap,
+    body: hyper::body::Incoming,
+) -> Answer {
+    let body = body
+        .collect()
+        .await
+        .map(|c| c.to_bytes())
+        .unwrap_or_default();
+    let headers = Headers {
+        protocol: header_bytes(headers, "mcp-protocol-version"),
+        method: header_bytes(headers, "mcp-method"),
+        name: header_bytes(headers, "mcp-name"),
+    };
+    let body = match plain.answer(&body, Some(&headers)) {
+        Reply::Page { id, page } => {
+            let mut head = Vec::new();
+            write_answer_head(&mut head, &id);
+            Parts(VecDeque::from([Bytes::from(head), page.clone()])).boxed()
+        }
+        Reply::Whole(whole) => http_body_util::Full::new(Bytes::from(whole)).boxed(),
+    };
+    let mut response = Response::new(body);
+    response.headers_mut().insert(
+        header::CONTENT_TYPE,
+        header::HeaderValue::from_static(JSON_MIME_TYPE),
+    );
+    response
 }
 
 async fn handle(
@@ -620,31 +837,18 @@ async fn handle(
             let mut service = rmcp.clone();
             service.call(request).await?
         }
-        Served::Plain(plain) => {
+        Served::Plain(plain, hosts) => {
             let (head, body) = request.into_parts();
-            let body = body
-                .collect()
-                .await
-                .map(|c| c.to_bytes())
-                .unwrap_or_default();
-            let headers = Headers {
-                protocol: header_bytes(&head.headers, "mcp-protocol-version"),
-                method: header_bytes(&head.headers, "mcp-method"),
-                name: header_bytes(&head.headers, "mcp-name"),
-            };
-            let body = match plain.answer(&body, Some(&headers)) {
-                Reply::Page { id, page } => {
-                    let head = format!("{{\"jsonrpc\":\"2.0\",\"id\":{id},\"result\":");
-                    Parts(VecDeque::from([Bytes::from(head), page.clone()])).boxed()
+            match transport_checked(&head.method, &head.headers, hosts) {
+                Ok(()) => plain_answer(plain, &head.headers, body).await,
+                Err((status, reason)) => {
+                    let mut refused = Response::new(
+                        http_body_util::Full::new(Bytes::from_static(reason.as_bytes())).boxed(),
+                    );
+                    *refused.status_mut() = status;
+                    refused
                 }
-                Reply::Whole(whole) => http_body_util::Full::new(Bytes::from(whole)).boxed(),
-            };
-            let mut response = Response::new(body);
-            response.headers_mut().insert(
-                header::CONTENT_TYPE,
-                header::HeaderValue::from_static("application/json"),
-            );
-            response
+            }
         }
     };
     let (head, body) = response.into_parts();
@@ -669,19 +873,22 @@ pub fn serve_http(
         .with_json_response(true)
         .with_sse_keep_alive(None);
     runtime()?.block_on(async move {
-        let served = if mode == Mode::Rmcp {
-            let handler = Catalogue {
-                tools: Arc::new(tools),
-                page,
-                ttl_ms,
-            };
-            Served::Rmcp(StreamableHttpService::new(
-                move || Ok(handler.clone()),
-                Arc::new(NeverSessionManager::default()),
-                config,
-            ))
-        } else {
-            Served::Plain(Plain::new(mode, tools, page, ttl_ms)?)
+        let hosts = AllowedHost::read(&config.allowed_hosts);
+        let served = match mode {
+            Mode::Rmcp => {
+                let handler = Catalogue {
+                    tools: Arc::new(tools),
+                    page,
+                    ttl_ms,
+                };
+                Served::Rmcp(StreamableHttpService::new(
+                    move || Ok(handler.clone()),
+                    Arc::new(NeverSessionManager::default()),
+                    config,
+                ))
+            }
+            Mode::Bytes => Served::Plain(Plain::bytes(&tools, page, ttl_ms)?, hosts),
+            Mode::Serialize => Served::Plain(Plain::serialize(tools, page, ttl_ms), hosts),
         };
         let http = Arc::new(Http {
             served,
@@ -718,7 +925,8 @@ mod tests {
     fn joined(reply: Reply) -> Value {
         let all = match reply {
             Reply::Page { id, page } => {
-                let mut all = format!("{{\"jsonrpc\":\"2.0\",\"id\":{id},\"result\":").into_bytes();
+                let mut all = Vec::new();
+                write_answer_head(&mut all, &id);
                 all.extend_from_slice(page);
                 all
             }
@@ -727,18 +935,25 @@ mod tests {
         serde_json::from_slice(&all).unwrap_or(Value::Null)
     }
 
-    const META: &str = r#""_meta":{"io.modelcontextprotocol/protocolVersion":"2026-07-28"}"#;
+    /// The metadata of a request, at the version of the protocol of the bench.
+    fn meta() -> String {
+        format!(
+            r#""_meta":{{"io.modelcontextprotocol/protocolVersion":"{}"}}"#,
+            catalog::PROTOCOL
+        )
+    }
 
     #[test]
     fn our_servers_answer_a_page_and_a_call_alike() {
         let tools = catalog::catalogue(30, 1);
         let mut pages = Vec::new();
-        for mode in [Mode::Bytes, Mode::Serialize] {
-            let plain = Plain::new(mode, tools.clone(), 10, 1);
-            assert!(plain.is_ok());
-            let Ok(plain) = plain else { return };
+        let bytes = Plain::bytes(&tools, 10, 1);
+        assert!(bytes.is_ok());
+        let Ok(bytes) = bytes else { return };
+        let meta = meta();
+        for plain in [bytes, Plain::serialize(tools, 10, 1)] {
             let list = format!(
-                r#"{{"jsonrpc":"2.0","id":7,"method":"tools/list","params":{{"cursor":"10",{META}}}}}"#
+                r#"{{"jsonrpc":"2.0","id":7,"method":"tools/list","params":{{"cursor":"10",{meta}}}}}"#
             );
             let page = joined(plain.answer(list.as_bytes(), None));
             assert_eq!(page["id"], 7);
@@ -746,7 +961,7 @@ mod tests {
             assert_eq!(page["result"]["nextCursor"], "20");
             pages.push(page);
             let call = format!(
-                r#"{{"jsonrpc":"2.0","id":"x","method":"tools/call","params":{{"name":"bench.echo","arguments":{{"a":1}},{META}}}}}"#
+                r#"{{"jsonrpc":"2.0","id":"x","method":"tools/call","params":{{"name":"bench.echo","arguments":{{"a":1}},{meta}}}}}"#
             );
             let answer = joined(plain.answer(call.as_bytes(), None));
             assert_eq!(answer["result"]["structuredContent"]["a"], 1);
@@ -762,7 +977,7 @@ mod tests {
             assert!(no_meta.get("error").is_some(), "the metadata is checked");
             let unknown = joined(
                 plain.answer(
-                    format!(r#"{{"jsonrpc":"2.0","id":1,"method":"nope","params":{{{META}}}}}"#)
+                    format!(r#"{{"jsonrpc":"2.0","id":1,"method":"nope","params":{{{meta}}}}}"#)
                         .as_bytes(),
                     None,
                 ),
@@ -770,5 +985,95 @@ mod tests {
             assert!(unknown.get("error").is_some());
         }
         assert_eq!(pages[0], pages[1]);
+    }
+
+    #[test]
+    fn our_servers_check_the_transport_as_rmcp_does() {
+        let hosts = AllowedHost::read(&StreamableHttpServerConfig::default().allowed_hosts);
+        let request = |pairs: &[(header::HeaderName, &str)]| {
+            let mut head = http::HeaderMap::new();
+            for (name, value) in pairs {
+                if let Ok(value) = header::HeaderValue::from_str(value) {
+                    head.append(name.clone(), value);
+                }
+            }
+            head
+        };
+        let status = |method: http::Method, head: &http::HeaderMap| {
+            transport_checked(&method, head, &hosts).map_err(|(status, _)| status.as_u16())
+        };
+        let with = |host: &str, accept: &str, content: &str| {
+            request(&[
+                (header::HOST, host),
+                (header::ACCEPT, accept),
+                (header::CONTENT_TYPE, content),
+            ])
+        };
+        let (accept, json) = ("application/json, text/event-stream", "application/json");
+        // What the client of the bench sends.
+        assert_eq!(
+            status(http::Method::POST, &with("127.0.0.1:54321", accept, json)),
+            Ok(())
+        );
+        assert_eq!(
+            status(http::Method::POST, &with("[::1]:80", accept, json)),
+            Ok(())
+        );
+        assert_eq!(
+            status(http::Method::POST, &with("LocalHost", accept, json)),
+            Ok(())
+        );
+        let charset = "application/json; charset=utf-8";
+        assert_eq!(
+            status(http::Method::POST, &with("localhost", accept, charset)),
+            Ok(())
+        );
+        // The host.
+        assert_eq!(
+            status(http::Method::POST, &with("example.com", accept, json)),
+            Err(403)
+        );
+        assert_eq!(
+            status(http::Method::POST, &with("127.0.0.1:x", accept, json)),
+            Err(400)
+        );
+        assert_eq!(
+            status(http::Method::POST, &with("a b", accept, json)),
+            Err(400)
+        );
+        let no_host = request(&[(header::ACCEPT, accept), (header::CONTENT_TYPE, json)]);
+        assert_eq!(status(http::Method::POST, &no_host), Err(400));
+        // The method.
+        assert_eq!(
+            status(http::Method::GET, &with("localhost", accept, json)),
+            Err(405)
+        );
+        // Accept: both, by ranges whose weight is not zero, in one header or two.
+        let only_json = with("localhost", "application/json", json);
+        assert_eq!(status(http::Method::POST, &only_json), Err(406));
+        let zero = with(
+            "localhost",
+            "application/json, text/event-stream;q=0.000",
+            json,
+        );
+        assert_eq!(status(http::Method::POST, &zero), Err(406));
+        let weighed = with(
+            "localhost",
+            r#"application/json;q=0.5, text/event-stream;p="a,b""#,
+            json,
+        );
+        assert_eq!(status(http::Method::POST, &weighed), Ok(()));
+        let two = request(&[
+            (header::HOST, "localhost"),
+            (header::ACCEPT, "application/json"),
+            (header::ACCEPT, "text/event-stream"),
+            (header::CONTENT_TYPE, json),
+        ]);
+        assert_eq!(status(http::Method::POST, &two), Ok(()));
+        // Content-Type.
+        let text = with("localhost", accept, "text/plain");
+        assert_eq!(status(http::Method::POST, &text), Err(415));
+        let none = request(&[(header::HOST, "localhost"), (header::ACCEPT, accept)]);
+        assert_eq!(status(http::Method::POST, &none), Err(415));
     }
 }
