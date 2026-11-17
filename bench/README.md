@@ -20,6 +20,9 @@ Détail : `docs/regles/05-criteres-chiffres.md` et `docs/regles/08-machine-de-re
 - Profil release au niveau de CPU de la machine ; médiane de plusieurs exécutions ;
   échauffement exclu.
 - Les sorties brutes volumineuses vont dans `bench/resultats/brut/`, ignoré par git.
+- La partie « machine » d'un banc (verrou, refus, attente d'une machine calme, conditions
+  avant et après, un seul JSON) est écrite une fois, dans `bench/shared/` : un nouveau
+  banc s'en sert au lieu de la refaire (sa fiche dit comment).
 
 ## Bancs prévus
 

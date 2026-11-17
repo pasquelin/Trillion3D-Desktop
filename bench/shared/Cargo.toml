@@ -1,0 +1,36 @@
+# The machine side of a preparatory bench, shared by every bench that runs alone on the
+# reference machine: lock, refusals, wait for a quiet machine, conditions before and
+# after, personal paths hidden, one JSON result. How a bench uses it: README.md.
+#
+# A project of its own, outside the engine's workspace (its own `[workspace]` table):
+# its dependencies enter neither the engine's Cargo.lock nor its crate checks.
+
+[package]
+name = "bench-runner"
+version = "0.0.0"
+edition = "2024"
+rust-version = "1.99"
+publish = false
+
+[workspace]
+
+[dependencies]
+serde_json = "=1.0.154"
+
+# The lints of the engine's workspace (root Cargo.toml), restated: a project outside the
+# workspace does not inherit them.
+[lints.rust]
+unsafe_code = "forbid"
+missing_docs = "warn"
+unused_must_use = "deny"
+
+[lints.clippy]
+all = { level = "warn", priority = -1 }
+dbg_macro = "deny"
+todo = "warn"
+unwrap_used = "warn"
+expect_used = "warn"
+allow_attributes_without_reason = "deny"
+mem_forget = "deny"
+undocumented_unsafe_blocks = "deny"
+multiple_unsafe_ops_per_block = "deny"
