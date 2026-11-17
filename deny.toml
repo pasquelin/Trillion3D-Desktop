@@ -41,11 +41,13 @@ ignore = true
 multiple-versions = "warn"
 wildcards = "deny"
 # An unpublished crate (`publish = false`) may name a dependency by its path, without a
-# version. What this lets through: cargo-deny does not check a path dependency at all,
-# even one that points to a folder outside the repository. That refusal is not made
-# here; it belongs to the crate-graph check (`cargo xtask crate-graph`). A registry
-# dependency still needs a version, and a git source still has to be known
-# (`[sources]`).
+# version. What gets through here: the check of the sources does not look at a path
+# dependency, and the check of the licences skips an unpublished crate wherever it
+# lives (`[licenses.private]`). A path dependency on an unpublished crate outside the
+# repository would therefore pass here unchecked. That refusal is made by
+# `cargo xtask crate-graph`, which refuses any path dependency on a package that is not
+# a member of the workspace, `[patch]` and `[replace]` included. A registry dependency
+# still needs a version, and a git source still has to be known (`[sources]`).
 allow-wildcard-paths = true
 
 [sources]
