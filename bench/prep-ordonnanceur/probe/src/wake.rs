@@ -1,0 +1,543 @@
+//! Part B: what waking a sleeping thread costs, on the waker's side and until the woken
+//! thread runs; and B4, the calibration of a wake that the design does at start-up.
+//!
+//! Every candidate has a safe interface:
+//! - `std-park`: `std::thread::park` and `Thread::unpark`;
+//! - `parker`: `crossbeam_utils::sync::Parker` (a lock and a condition variable: the negative
+//!   witness);
+//! - `spin`: a pure busy wait on an atomic value with `std::hint::spin_loop` (the floor, at a
+//!   full core).
+//!
+//! The sleeper says it is about to sleep, then sleeps; the waker sees it, waits the asked
+//! time (asleep that long), then reads the clock, wakes it and reads the clock again (the
+//! cost of the call); the sleeper reads the clock as soon as it runs (the latency, on the
+//! one clock of the process). The waker waits the last part of the asked time spinning, so
+//! that it is running, not waking itself, when it wakes the other.
+
+use crate::args::Args;
+use crate::platform::{self, Class};
+use crate::stats::{allocations, now_ns, summary_u64};
+use crossbeam_utils::sync::{Parker, Unparker};
+use serde_json::{Value, json};
+use std::hint::spin_loop;
+use std::sync::OnceLock;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::thread::Thread;
+use std::time::{Duration, Instant};
+
+/// The class pairs of the demand: waker, then sleeper. Frame: interactive; service: utility.
+const PAIRS: [(&str, Class, Class); 3] = [
+    ("frame-frame", Class::Interactive, Class::Interactive),
+    ("frame-service", Class::Interactive, Class::Utility),
+    ("service-frame", Class::Utility, Class::Interactive),
+];
+
+const PRIMITIVES: [&str; 3] = ["std-park", "parker", "spin"];
+
+/// The two ways of waking several sleepers.
+const POLICIES: [&str; 2] = ["burst", "chain"];
+
+/// How the sleeper sleeps and the waker wakes it.
+enum Sleep {
+    Park,
+    Parker(Parker),
+    Spin,
+}
+
+/// How the waker reaches the sleeper.
+enum Wake {
+    Thread(Thread),
+    Parker(Unparker),
+    Nothing,
+}
+
+impl Wake {
+    fn wake(&self) {
+        match self {
+            Wake::Thread(t) => t.unpark(),
+            Wake::Parker(u) => u.unpark(),
+            Wake::Nothing => {}
+        }
+    }
+}
+
+/// The meeting point of one sleeper and its waker: round numbers and the wake time.
+#[derive(Default)]
+struct Slot {
+    asleep: AtomicU64,
+    go: AtomicU64,
+    woke_ns: AtomicU64,
+    done: AtomicU64,
+}
+
+impl Slot {
+    fn sleep_until_go(&self, round: u64, how: &Sleep) {
+        self.asleep.store(round, Ordering::Release);
+        match how {
+            Sleep::Park => {
+                while self.go.load(Ordering::Acquire) < round {
+                    std::thread::park();
+                }
+            }
+            Sleep::Parker(parker) => {
+                while self.go.load(Ordering::Acquire) < round {
+                    parker.park();
+                }
+            }
+            Sleep::Spin => {
+                while self.go.load(Ordering::Acquire) < round {
+                    spin_loop();
+                }
+            }
+        }
+        self.woke_ns.store(now_ns(), Ordering::Release);
+    }
+}
+
+fn spin_until(value: &AtomicU64, round: u64) {
+    while value.load(Ordering::Acquire) < round {
+        spin_loop();
+    }
+}
+
+/// Waits `asleep` from `since`: sleeping all but the last `spin_tail`, spinning that.
+fn wait_from(since: Instant, asleep: Duration, spin_tail: Duration) {
+    if asleep > spin_tail {
+        std::thread::sleep(asleep - spin_tail);
+    }
+    while since.elapsed() < asleep {
+        spin_loop();
+    }
+}
+
+pub fn run(args: &mut Args) -> Result<Value, String> {
+    let primitives: Vec<String> = args.list("primitives")?;
+    let pairs: Vec<String> = args.list("pairs")?;
+    let sleeps_us: Vec<u64> = args.list("sleeps-us")?;
+    let wakes: Vec<u64> = args.list("wakes")?;
+    let warmups: Vec<u64> = args.list("warmup-wakes")?;
+    if sleeps_us.len() != wakes.len() || warmups.len() != wakes.len() {
+        return Err("--sleeps-us, --wakes and --warmup-wakes must have as many items".into());
+    }
+    if warmups.contains(&0) {
+        return Err("--warmup-wakes: at least one wake of warm-up each".into());
+    }
+    let spin_tail = Duration::from_micros(args.value("waker-spin-us")?);
+    let burst_sizes: Vec<usize> = args.list("burst-sizes")?;
+    let burst_rounds: u64 = args.value("burst-rounds")?;
+    let burst_sleep = Duration::from_micros(args.value("burst-sleep-us")?);
+    let burst_warmup: u64 = args.value("burst-warmup-rounds")?;
+    if burst_warmup == 0 {
+        return Err("--burst-warmup-rounds: at least one".into());
+    }
+    for p in &primitives {
+        if !PRIMITIVES.contains(&p.as_str()) {
+            return Err(format!("unknown primitive '{p}'"));
+        }
+    }
+    let chosen_pairs = pairs
+        .iter()
+        .map(|name| {
+            PAIRS
+                .iter()
+                .find(|(n, _, _)| n == name)
+                .copied()
+                .ok_or_else(|| format!("unknown pair '{name}'"))
+        })
+        .collect::<Result<Vec<_>, _>>()?;
+
+    let mut cases = Vec::new();
+    for &(pair, waker_class, sleeper_class) in &chosen_pairs {
+        for ((&sleep_us, &count), &warmup) in sleeps_us.iter().zip(&wakes).zip(&warmups) {
+            for primitive in &primitives {
+                let asleep = Duration::from_micros(sleep_us);
+                let case = one_pair(
+                    primitive,
+                    (waker_class, sleeper_class),
+                    asleep,
+                    warmup,
+                    count,
+                    spin_tail,
+                );
+                cases.push(json!({
+                    "primitive": primitive,
+                    "pair": pair,
+                    "asleep_us": sleep_us,
+                    "warmup_wakes": warmup,
+                    "wakes": count,
+                    "result": case,
+                }));
+            }
+        }
+    }
+    let mut bursts = Vec::new();
+    for &k in &burst_sizes {
+        for policy in POLICIES {
+            let result = burst(
+                k,
+                policy == "chain",
+                burst_sleep,
+                burst_warmup,
+                burst_rounds,
+                spin_tail,
+            );
+            bursts.push(json!({
+                "primitive": "std-park",
+                "sleepers": k,
+                "policy": policy,
+                "asleep_us": burst_sleep.as_micros() as u64,
+                "warmup_rounds": burst_warmup,
+                "rounds": burst_rounds,
+                "result": result,
+            }));
+        }
+    }
+    Ok(json!({
+        "waker_spin_tail_us": spin_tail.as_micros() as u64,
+        "clock_overhead_ns": crate::stats::clock_overhead(10_000),
+        "cases": cases,
+        "bursts": bursts,
+    }))
+}
+
+/// One waker, one sleeper: `warmup` wakes not kept, then `count` kept.
+fn one_pair(
+    primitive: &str,
+    (waker_class, sleeper_class): (Class, Class),
+    asleep: Duration,
+    warmup: u64,
+    count: u64,
+    spin_tail: Duration,
+) -> Value {
+    let slot = Slot::default();
+    // Set by the waker once it has counted the allocations: the sleeper reads its class
+    // again only then, so that nothing it allocates falls in the counted window.
+    let counted = std::sync::atomic::AtomicBool::new(false);
+    let total = warmup + count;
+    let (sleep, parker_waker) = match primitive {
+        "parker" => {
+            let parker = Parker::new();
+            let unparker = parker.unparker().clone();
+            (Sleep::Parker(parker), Some(unparker))
+        }
+        "spin" => (Sleep::Spin, None),
+        _ => (Sleep::Park, None),
+    };
+    std::thread::scope(|scope| {
+        let (slot, counted) = (&slot, &counted);
+        let sleeper = scope.spawn(move || {
+            let posed = platform::pose(sleeper_class);
+            let read = platform::read_class();
+            for round in 1..=total {
+                slot.sleep_until_go(round, &sleep);
+                slot.done.store(round, Ordering::Release);
+            }
+            while !counted.load(Ordering::Acquire) {
+                std::thread::yield_now();
+            }
+            json!({ "posed": posed, "class_read": [read, platform::read_class()] })
+        });
+        let wake = match (primitive, parker_waker) {
+            ("spin", _) => Wake::Nothing,
+            (_, Some(unparker)) => Wake::Parker(unparker),
+            _ => Wake::Thread(sleeper.thread().clone()),
+        };
+        let waker = scope.spawn(move || {
+            let posed = platform::pose(waker_class);
+            let read = platform::read_class();
+            let capacity = usize::try_from(count).unwrap_or(0);
+            let (mut calls, mut latencies) =
+                (Vec::with_capacity(capacity), Vec::with_capacity(capacity));
+            let mut allocations_kept = 0;
+            for round in 1..=total {
+                if round == warmup + 1 {
+                    allocations_kept = allocations();
+                }
+                spin_until(&slot.asleep, round);
+                wait_from(Instant::now(), asleep, spin_tail);
+                let start = now_ns();
+                slot.go.store(round, Ordering::Release);
+                wake.wake();
+                let called = now_ns();
+                spin_until(&slot.done, round);
+                if round > warmup {
+                    calls.push(called - start);
+                    latencies.push(slot.woke_ns.load(Ordering::Acquire).saturating_sub(start));
+                }
+            }
+            let allocated = allocations() - allocations_kept;
+            counted.store(true, Ordering::Release);
+            json!({
+                "posed": posed,
+                "class_read": [read, platform::read_class()],
+                "call_ns": summary_u64(&calls),
+                "latency_ns": summary_u64(&latencies),
+                "allocations_per_wake": allocated as f64 / count.max(1) as f64,
+            })
+        });
+        let sleeper = sleeper.join().unwrap_or(Value::Null);
+        let mut waker = waker.join().unwrap_or(Value::Null);
+        waker["sleeper"] = sleeper;
+        waker
+    })
+}
+
+/// One waker, `k` sleepers, all interactive, with `std::thread::park`: woken all at once by
+/// the waker (`burst`), or the first by the waker and each by the one before (`chain`). The
+/// time kept is from the waker's first call until the last sleeper runs.
+fn burst(
+    k: usize,
+    chain: bool,
+    asleep: Duration,
+    warmup: u64,
+    rounds: u64,
+    spin_tail: Duration,
+) -> Value {
+    let slots: Vec<Slot> = (0..k).map(|_| Slot::default()).collect();
+    let threads: OnceLock<Vec<Thread>> = OnceLock::new();
+    let total = warmup + rounds;
+    std::thread::scope(|scope| {
+        let (slots, threads) = (&slots, &threads);
+        let handles: Vec<_> = (0..k)
+            .map(|i| {
+                scope.spawn(move || {
+                    let _posed = platform::pose(Class::Interactive);
+                    let read = platform::read_class();
+                    let all = loop {
+                        if let Some(all) = threads.get() {
+                            break all;
+                        }
+                        spin_loop();
+                    };
+                    for round in 1..=total {
+                        slots[i].sleep_until_go(round, &Sleep::Park);
+                        if chain && i + 1 < k {
+                            slots[i + 1].go.store(round, Ordering::Release);
+                            all[i + 1].unpark();
+                        }
+                        slots[i].done.store(round, Ordering::Release);
+                    }
+                    read
+                })
+            })
+            .collect();
+        let _set = threads.set(handles.iter().map(|h| h.thread().clone()).collect());
+        let waker = scope.spawn(move || {
+            let _posed = platform::pose(Class::Interactive);
+            let all = threads.get().cloned().unwrap_or_default();
+            let capacity = usize::try_from(rounds).unwrap_or(0);
+            let (mut calls, mut all_running) =
+                (Vec::with_capacity(capacity), Vec::with_capacity(capacity));
+            let mut allocations_kept = 0;
+            for round in 1..=total {
+                if round == warmup + 1 {
+                    allocations_kept = allocations();
+                }
+                for slot in slots {
+                    spin_until(&slot.asleep, round);
+                }
+                wait_from(Instant::now(), asleep, spin_tail);
+                let start = now_ns();
+                if chain {
+                    slots[0].go.store(round, Ordering::Release);
+                    all[0].unpark();
+                } else {
+                    for (slot, thread) in slots.iter().zip(&all) {
+                        slot.go.store(round, Ordering::Release);
+                        thread.unpark();
+                    }
+                }
+                let called = now_ns();
+                for slot in slots {
+                    spin_until(&slot.done, round);
+                }
+                if round > warmup {
+                    let last = slots
+                        .iter()
+                        .map(|s| s.woke_ns.load(Ordering::Acquire))
+                        .max()
+                        .unwrap_or(start);
+                    calls.push(called - start);
+                    all_running.push(last.saturating_sub(start));
+                }
+            }
+            let allocated = allocations() - allocations_kept;
+            json!({
+                "waker_calls_ns": summary_u64(&calls),
+                "all_running_ns": summary_u64(&all_running),
+                "allocations_per_round": allocated as f64 / rounds.max(1) as f64,
+                "waker_class_read": platform::read_class(),
+            })
+        });
+        let classes: Vec<&str> = handles
+            .into_iter()
+            .map(|h| h.join().unwrap_or("?"))
+            .collect();
+        let mut result = waker.join().unwrap_or(Value::Null);
+        result["sleeper_classes_read"] = json!(classes);
+        result
+    })
+}
+
+/// B4, one start of the process: two fresh interactive threads wake each other by
+/// `park`/`unpark`, for each count of round trips asked; the value the design would keep.
+pub fn calibrate(args: &mut Args) -> Result<Value, String> {
+    let round_trips: Vec<u64> = args.list("round-trips")?;
+    let spread_factor: f64 = args.value("spread-factor")?;
+    let fallback_percentile: f64 = args.value("fallback-percentile")?;
+    let frame_rate: f64 = args.value("frame-rate")?;
+    let denominator: f64 = args.value("spin-fraction-denominator")?;
+    let cap_ns = 1e9 / frame_rate / denominator;
+    let mut results = Vec::new();
+    for &r in &round_trips {
+        let started = Instant::now();
+        let mut wakes = ping_pong(r);
+        let duration_ms = started.elapsed().as_secs_f64() * 1e3;
+        let figures = summary_u64(&wakes);
+        wakes.sort_unstable();
+        let as_real: Vec<f64> = wakes.iter().map(|w| *w as f64).collect();
+        let median = crate::stats::quantile(&as_real, 0.5);
+        let p90 = crate::stats::quantile(&as_real, 0.9);
+        let fallback = crate::stats::quantile(&as_real, fallback_percentile / 100.0);
+        let used_fallback = p90 > spread_factor * median;
+        let value = if used_fallback { fallback } else { median };
+        results.push(json!({
+            "round_trips": r,
+            "duration_ms": duration_ms,
+            "wake_latency_ns": figures,
+            "median_ns": median,
+            "p90_ns": p90,
+            "fallback_percentile_ns": fallback,
+            "used_fallback": used_fallback,
+            "value_ns": value,
+            "cap_ns": cap_ns,
+            "capped_value_ns": value.min(cap_ns),
+        }));
+    }
+    Ok(json!({
+        "spread_factor": spread_factor,
+        "fallback_percentile": fallback_percentile,
+        "frame_rate": frame_rate,
+        "spin_fraction_denominator": denominator,
+        "calibrations": results,
+    }))
+}
+
+/// Two fresh interactive threads, `round_trips` round trips: the latency of each wake.
+fn ping_pong(round_trips: u64) -> Vec<u64> {
+    let sequence = AtomicU64::new(0);
+    let sent = AtomicU64::new(0);
+    let players: [OnceLock<Thread>; 2] = [OnceLock::new(), OnceLock::new()];
+    std::thread::scope(|scope| {
+        let handles: Vec<_> = (0..2)
+            .map(|me| {
+                let (sequence, sent, players) = (&sequence, &sent, &players);
+                scope.spawn(move || {
+                    let _posed = platform::pose(Class::Interactive);
+                    let _set = players[me].set(std::thread::current());
+                    let other = loop {
+                        if let Some(other) = players[1 - me].get() {
+                            break other;
+                        }
+                        spin_loop();
+                    };
+                    let mut latencies =
+                        Vec::with_capacity(usize::try_from(round_trips).unwrap_or(0));
+                    let receive = |number: u64, latencies: &mut Vec<u64>| {
+                        while sequence.load(Ordering::Acquire) < number {
+                            std::thread::park();
+                        }
+                        latencies.push(now_ns().saturating_sub(sent.load(Ordering::Acquire)));
+                    };
+                    let send = |number: u64| {
+                        sent.store(now_ns(), Ordering::Release);
+                        sequence.store(number, Ordering::Release);
+                        other.unpark();
+                    };
+                    for step in 0..round_trips {
+                        if me == 1 {
+                            receive(2 * step + 1, &mut latencies);
+                            send(2 * step + 2);
+                        } else {
+                            send(2 * step + 1);
+                            receive(2 * step + 2, &mut latencies);
+                        }
+                    }
+                    latencies
+                })
+            })
+            .collect();
+        handles
+            .into_iter()
+            .flat_map(|h| h.join().unwrap_or_default())
+            .collect()
+    })
+}
+
+/// The load of B4 on a busy machine: threads that spin, of no class asked, for `seconds`
+/// (the bench's command stops it sooner).
+pub fn burn(args: &mut Args) -> Result<Value, String> {
+    let threads: usize = args.value("threads")?;
+    let seconds: u64 = args.value("seconds")?;
+    let until = Duration::from_secs(seconds);
+    std::thread::scope(|scope| {
+        for _ in 0..threads {
+            scope.spawn(move || {
+                let start = Instant::now();
+                let mut x = std::hint::black_box(0.5_f64);
+                while start.elapsed() < until {
+                    for _ in 0..1024 {
+                        x = x.mul_add(0.999_999, 1e-6);
+                    }
+                    x = std::hint::black_box(x);
+                }
+            });
+        }
+    });
+    Ok(json!({ "threads": threads, "seconds": seconds }))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn every_primitive_wakes_its_sleeper() {
+        for primitive in PRIMITIVES {
+            let result = one_pair(
+                primitive,
+                (Class::Interactive, Class::Interactive),
+                Duration::from_micros(50),
+                2,
+                20,
+                Duration::from_micros(1000),
+            );
+            assert_eq!(result["latency_ns"]["count"], 20, "{primitive}");
+            assert_eq!(result["call_ns"]["count"], 20, "{primitive}");
+        }
+    }
+
+    #[test]
+    fn bursts_wake_every_sleeper_both_ways() {
+        for chain in [false, true] {
+            let result = burst(
+                3,
+                chain,
+                Duration::from_micros(50),
+                2,
+                10,
+                Duration::from_micros(1000),
+            );
+            assert_eq!(result["all_running_ns"]["count"], 10);
+            assert_eq!(
+                result["sleeper_classes_read"].as_array().map(Vec::len),
+                Some(3)
+            );
+        }
+    }
+
+    #[test]
+    fn a_ping_pong_records_every_wake() {
+        assert_eq!(ping_pong(50).len(), 100);
+    }
+}

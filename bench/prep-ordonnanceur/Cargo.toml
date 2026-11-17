@@ -1,0 +1,38 @@
+# The command of the preparatory bench `prep-ordonnanceur` (README.md): it builds the measured
+# program (`probe/`) at the level of the reference machine, runs it part by part on a quiet
+# machine through the machine side shared by the benches (`bench/shared/`), times the builds
+# of the witness of part F (`weight/`), and applies the demand's rules to what was measured.
+#
+# A project of its own, outside the engine's workspace (its own `[workspace]` table).
+
+[package]
+name = "prep-ordonnanceur"
+version = "0.0.0"
+edition = "2024"
+rust-version = "1.99"
+publish = false
+
+[workspace]
+# The measured program and the witness are projects of their own, built by this command.
+exclude = ["probe", "weight"]
+
+[dependencies]
+bench-runner = { path = "../shared" }
+serde_json = "=1.0.154"
+
+# The lints of the engine's workspace (root Cargo.toml), restated.
+[lints.rust]
+unsafe_code = "forbid"
+missing_docs = "warn"
+unused_must_use = "deny"
+
+[lints.clippy]
+all = { level = "warn", priority = -1 }
+dbg_macro = "deny"
+todo = "warn"
+unwrap_used = "warn"
+expect_used = "warn"
+allow_attributes_without_reason = "deny"
+mem_forget = "deny"
+undocumented_unsafe_blocks = "deny"
+multiple_unsafe_ops_per_block = "deny"

@@ -1,0 +1,866 @@
+//! The command of the preparatory bench `prep-ordonnanceur`: the libraries and platform calls
+//! that `docs/design/ordonnanceur.md` relies on, measured on the reference machine (README.md
+//! of the bench, the demand `docs/plan/P1-bancs-preparatoires/ordonnanceur.md`).
+//!
+//! From the root of the repository:
+//!
+//! ```text
+//! cargo run --manifest-path bench/prep-ordonnanceur/Cargo.toml --target-dir target/bench/prep-ordonnanceur -- [--trial] [--output <file>]
+//! ```
+//!
+//! The machine side (lock, refusals, pause, wait, conditions, result file) is `bench-runner`'s.
+//! This command does what is the bench's own:
+//!
+//! - it reads and checks every setting before anything is built (`params.rs`);
+//! - it builds the measured program (`probe/`) once, at the level of the reference machine,
+//!   with the release profile of the engine given by `--config`, and checks what it was built
+//!   for; it refuses an environment that would change a build behind that;
+//! - it reads the low power mode: off for a measure of every part but E2, on for E2 (the
+//!   maintainer switches it himself, between two commands: README.md, « Partie E »);
+//! - it runs the parts asked, in order, each by one or more launches of the probe, the
+//!   conditions of the machine read before each; A5 launches the probe under `taskpolicy`;
+//! - part F copies the witness (`weight/`) under the root's `target/` and times its builds;
+//! - it applies the demand's rules to what was measured (`rules.rs`).
+
+mod params;
+mod rules;
+mod weight;
+
+use bench_runner::{Bench, Context, Stop, command_line, output_of, text_in};
+use params::Params;
+use serde_json::{Map, Value, json};
+use std::path::{Path, PathBuf};
+use std::process::{Command, ExitCode};
+use std::time::{Duration, Instant};
+
+/// The folder of the measured program, relative to the root, and its build folder.
+const PROBE: &str = "bench/prep-ordonnanceur/probe";
+const PROBE_TO_ROOT: &str = "../../..";
+const PROBE_BUILD: &str = "target/bench/prep-ordonnanceur-probe";
+const PROBE_PROGRAM: &str = "prep-ordonnanceur-probe";
+/// The level of the reference machine (the demand: `-C target-cpu=apple-m2`).
+const PROBE_CPU: &str = "apple-m2";
+
+/// The release profile of the engine (root Cargo.toml), given again by `--config`: a
+/// configuration file of Cargo would change it otherwise (the same list as `prep-maths`).
+pub const PINNED_PROFILE: [&str; 7] = [
+    "profile.release.opt-level=3",
+    "profile.release.lto=\"fat\"",
+    "profile.release.codegen-units=1",
+    "profile.release.panic=\"abort\"",
+    "profile.release.debug-assertions=false",
+    "profile.release.overflow-checks=false",
+    "profile.release.incremental=false",
+];
+
+/// The programs the bench runs and measures, as `ps` names them.
+const MEASURED_PROGRAMS: &[&str] = &[PROBE_PROGRAM, "prep-ordonnanceur-weight"];
+
+// The three lists below come from `xtask/src/provenance.rs`, as in `prep-maths`: a test
+// (`the_variable_lists_follow_xtask`) reads that file and fails when the two part.
+
+/// Variables that change a build behind the `--config` and the profile the bench gives.
+const BUILD_CHANGING_VARIABLES: [&str; 7] = [
+    "RUSTFLAGS",
+    "CARGO_ENCODED_RUSTFLAGS",
+    "RUSTC",
+    "RUSTC_WRAPPER",
+    "RUSTC_WORKSPACE_WRAPPER",
+    "RUSTC_BOOTSTRAP",
+    "CARGO_INCREMENTAL",
+];
+const BUILD_CHANGING_PREFIXES: [&str; 4] = [
+    "CARGO_BUILD_",
+    "CARGO_PROFILE_",
+    "CARGO_TARGET_",
+    "CARGO_UNSTABLE_",
+];
+/// Variables recorded with a build, when set.
+const RECORDED_VARIABLES: [&str; 6] = [
+    "CARGO_HOME",
+    "DEVELOPER_DIR",
+    "MACOSX_DEPLOYMENT_TARGET",
+    "SDKROOT",
+    "RUSTUP_TOOLCHAIN",
+    "CI",
+];
+
+/// The packages whose resolved versions the result writes.
+const WANTED: [&str; 13] = [
+    "gdt-cpus",
+    "objc2-foundation",
+    "objc2",
+    "sysctl",
+    "rayon-core",
+    "chili",
+    "crossbeam-deque",
+    "crossbeam-queue",
+    "crossbeam-utils",
+    "crossbeam-epoch",
+    "stats_alloc",
+    "serde_json",
+    "libc",
+];
+
+#[derive(Default)]
+struct PrepOrdonnanceur {
+    params: Option<Params>,
+    recorded: Map<String, Value>,
+    versions: Value,
+    toolchain: Value,
+    energy_at_build: Value,
+}
+
+fn main() -> ExitCode {
+    bench_runner::main(&mut PrepOrdonnanceur::default())
+}
+
+/// The command of a measure, from the root of the repository.
+const LAUNCH: &str = "cargo run --manifest-path bench/prep-ordonnanceur/Cargo.toml --target-dir target/bench/prep-ordonnanceur --";
+/// The command of the second half of part E, the low power mode on: E2 alone, and its own
+/// result beside the main one.
+const LOW_POWER_LAUNCH: &str = "T3DD_PREP_ORDONNANCEUR_PARTS=E2 cargo run --manifest-path bench/prep-ordonnanceur/Cargo.toml --target-dir target/bench/prep-ordonnanceur --";
+const LOW_POWER_OUTPUT: &str = "bench/resultats/P1/prep-ordonnanceur-basse-consommation.json";
+
+impl PrepOrdonnanceur {
+    /// Whether this run is the second half of part E (the settings are read before the
+    /// machine side asks for the result file and the command).
+    fn low_power_command(&self) -> bool {
+        self.params.as_ref().is_some_and(|p| p.has_part("E2"))
+    }
+
+    fn params(&self) -> Result<&Params, Stop> {
+        self.params
+            .as_ref()
+            .ok_or_else(|| Stop::Failed("the settings were not read".into()))
+    }
+}
+
+/// The environment of the builds: refused when it would change a build, recorded otherwise.
+fn build_environment() -> Result<Map<String, Value>, Stop> {
+    let variables = std::env::vars_os().filter_map(|(name, value)| {
+        Some((
+            name.into_string().ok()?,
+            value.to_string_lossy().into_owned(),
+        ))
+    });
+    sort_environment(variables).map_err(|changing| {
+        Stop::Usage(format!(
+            "these variables would change the builds behind the bench's level and profile; unset \
+             them: {}",
+            changing.join(", ")
+        ))
+    })
+}
+
+/// The variables to record, or the names of those that would change a build, sorted.
+fn sort_environment(
+    variables: impl IntoIterator<Item = (String, String)>,
+) -> Result<Map<String, Value>, Vec<String>> {
+    let mut changing = Vec::new();
+    let mut recorded = Map::new();
+    for (name, value) in variables {
+        if BUILD_CHANGING_VARIABLES.contains(&name.as_str())
+            || BUILD_CHANGING_PREFIXES.iter().any(|p| name.starts_with(p))
+        {
+            changing.push(name);
+        } else if RECORDED_VARIABLES.contains(&name.as_str()) {
+            recorded.insert(name, json!(value));
+        }
+    }
+    if changing.is_empty() {
+        Ok(recorded)
+    } else {
+        changing.sort();
+        Err(changing)
+    }
+}
+
+/// The arguments of the build of the probe, run in its folder.
+fn probe_build_args() -> Vec<String> {
+    let mut args = vec![
+        "build".to_owned(),
+        "--release".to_owned(),
+        "--locked".to_owned(),
+        "--target-dir".to_owned(),
+        format!("{PROBE_TO_ROOT}/{PROBE_BUILD}"),
+        "--config".to_owned(),
+        format!("target.aarch64-apple-darwin.rustflags=[\"-C\",\"target-cpu={PROBE_CPU}\"]"),
+    ];
+    for setting in PINNED_PROFILE {
+        args.extend(["--config".to_owned(), setting.to_owned()]);
+    }
+    args
+}
+
+/// The build of the probe, as a line that runs again from the root of the repository.
+fn replay_probe_build() -> String {
+    let mut words = vec!["cargo".to_owned()];
+    words.extend(probe_build_args());
+    format!("(cd {PROBE} && {})", command_line(&words))
+}
+
+fn probe_program(root: &Path) -> PathBuf {
+    root.join(PROBE_BUILD).join("release").join(PROBE_PROGRAM)
+}
+
+/// Whether the probe was built as asked: the extensions of the M2, no debug assertions.
+fn built_as_asked(compiled: &Value) -> bool {
+    compiled["target_features"]["bf16"] == json!(true)
+        && compiled["target_features"]["i8mm"] == json!(true)
+        && compiled["debug_assertions"] == json!(false)
+}
+
+/// The resolved versions and licences of `WANTED` in the project of `folder`.
+fn versions_in(folder: &Path) -> Result<Vec<Value>, Stop> {
+    let metadata = text_in(
+        folder,
+        "cargo",
+        &["metadata", "--format-version", "1", "--locked"],
+    )
+    .map_err(Stop::Failed)?;
+    let metadata: Value =
+        serde_json::from_str(&metadata).map_err(|e| Stop::Failed(e.to_string()))?;
+    let mut versions: Vec<Value> = metadata["packages"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter(|p| p["name"].as_str().is_some_and(|n| WANTED.contains(&n)))
+        .map(|p| json!({ "name": p["name"], "version": p["version"], "license": p["license"] }))
+        .collect();
+    versions.sort_by_key(|v| v.to_string());
+    Ok(versions)
+}
+
+/// One launch of the probe: `part` with `args`, under `prefix` (`taskpolicy …`) when given;
+/// its JSON, kept in the raw folder as `<label>.json`.
+fn probe(
+    context: &Context,
+    label: &str,
+    part: &str,
+    args: &[(&str, String)],
+    prefix: &[&str],
+) -> Result<Value, Stop> {
+    let output = context.raw.join(format!("{label}.json"));
+    let program = probe_program(&context.root);
+    let mut command = match prefix.split_first() {
+        Some((first, rest)) => {
+            let mut c = Command::new(first);
+            c.args(rest).arg(&program);
+            c
+        }
+        None => Command::new(&program),
+    };
+    command.arg(part).arg("--output").arg(&output);
+    for (name, value) in args {
+        command.arg(format!("--{name}")).arg(value);
+    }
+    let status = command
+        .status()
+        .map_err(|e| Stop::Failed(format!("{PROBE_PROGRAM}: {e}")))?;
+    if !status.success() {
+        return Err(Stop::Failed(format!(
+            "the probe failed on {label} ({status})"
+        )));
+    }
+    let read = std::fs::read_to_string(&output)
+        .map_err(|e| Stop::Failed(format!("{}: {e}", output.display())))?;
+    serde_json::from_str(&read).map_err(|e| Stop::Failed(format!("{label}: {e}")))
+}
+
+/// The settings of the probe's part A, but the modes, the thread counts, the mixes, the
+/// kernel and the calibration.
+fn placement_args(p: &Params) -> Vec<(&'static str, String)> {
+    let t = |n: &str| p.text(n).to_owned();
+    vec![
+        ("mix-frame-threads", t("A_MIX_FRAME_THREADS")),
+        ("mix-service-threads", t("A_MIX_SERVICE_THREADS")),
+        ("warmup-ms", t("A_WARMUP_MS")),
+        ("measure-ms", t("A_MEASURE_MS")),
+        ("slice-us", t("A_SLICE_US")),
+        ("chunk", t("A_CHUNK")),
+        ("interrupt-factor", t("A_INTERRUPT_FACTOR")),
+        ("pause-ms", t("A_PAUSE_MS")),
+        ("calibration-ms", t("A_CALIBRATION_MS")),
+        ("least-separation", t("A_LEAST_SEPARATION")),
+    ]
+}
+
+/// The mixes of part A: frame threads alone just before each mix, so that each mix is read
+/// against the run next to it.
+const MIX_ORDER: &str = "frame-alone,mix-utility,frame-alone,mix-background";
+
+/// The kernel and the two reference speeds of a part A result, as the probe's `--kernel` and
+/// `--references` take them: those of its operative calibration.
+fn references_of(a: &Value) -> Option<(String, String)> {
+    if a["method_operative"] != json!(true) {
+        return None;
+    }
+    let calibration = a["calibrations"]
+        .as_array()?
+        .iter()
+        .find(|c| c["operative"] == json!(true))?;
+    let figures = &calibration["figures"];
+    let p = figures["performance_reference"]["iterations_per_second"]["p50"].as_f64()?;
+    let e = figures["efficiency_reference"]["iterations_per_second"]["p50"].as_f64()?;
+    Some((a["kernel_used"].as_str()?.to_owned(), format!("{p},{e}")))
+}
+
+/// The `taskpolicy` options of a bridle of A5.
+fn bridle(name: &str) -> &'static [&'static str] {
+    match name {
+        "background" => &["taskpolicy", "-b"],
+        _ => &["taskpolicy", "-c", "utility"],
+    }
+}
+
+impl PrepOrdonnanceur {
+    fn part_a(&self, context: &Context, p: &Params) -> Result<Value, Stop> {
+        let mut args = placement_args(p);
+        args.extend([
+            ("modes", p.text("A_MODES").to_owned()),
+            ("threads", p.text("A_THREADS").to_owned()),
+            ("mixes", MIX_ORDER.to_owned()),
+            ("calibrate", "yes".to_owned()),
+            ("kernel", p.text("A_KERNEL").to_owned()),
+            (
+                "saturation-threads",
+                p.text("A_SATURATION_THREADS").to_owned(),
+            ),
+        ]);
+        probe(context, "a-placement", "placement", &args, &[])
+    }
+
+    fn part_a5(&self, context: &Context, p: &Params, a: &Value) -> Result<Value, Stop> {
+        let Some((kernel, references)) = references_of(a) else {
+            return Ok(json!({
+                "not_measured": "part A found no reference speeds (method not operative): A5 has none to class its slices"
+            }));
+        };
+        let mut runs = Vec::new();
+        for name in p.names("A5_BRIDLES") {
+            let prefix = bridle(name);
+            let mut args = placement_args(p);
+            args.extend([
+                ("modes", String::new()),
+                ("threads", String::new()),
+                ("mixes", "mix-utility".to_owned()),
+                ("calibrate", "no".to_owned()),
+                ("kernel", kernel.clone()),
+                ("saturation-threads", "0".to_owned()),
+                ("references", references.clone()),
+            ]);
+            let result = probe(context, &format!("a5-{name}"), "placement", &args, prefix)?;
+            runs.push(json!({
+                "bridle": name,
+                "command_prefix": prefix.join(" "),
+                "result": result,
+            }));
+        }
+        Ok(json!({ "kernel": kernel, "references": references, "runs": runs }))
+    }
+
+    fn part_b(&self, context: &Context, p: &Params) -> Result<Value, Stop> {
+        let t = |n: &str| p.text(n).to_owned();
+        let args = [
+            ("primitives", t("B_PRIMITIVES")),
+            ("pairs", t("B_PAIRS")),
+            ("sleeps-us", t("B_SLEEPS_US")),
+            ("wakes", t("B_WAKES")),
+            ("warmup-wakes", t("B_WARMUP_WAKES")),
+            ("waker-spin-us", t("B_WAKER_SPIN_US")),
+            ("burst-sizes", t("B_BURST_SIZES")),
+            ("burst-rounds", t("B_BURST_ROUNDS")),
+            ("burst-warmup-rounds", t("B_BURST_WARMUP_ROUNDS")),
+            ("burst-sleep-us", t("B_BURST_SLEEP_US")),
+        ];
+        probe(context, "b-wake", "wake", &args, &[])
+    }
+
+    fn part_b4(&self, context: &Context, p: &Params) -> Result<Value, Stop> {
+        let t = |n: &str| p.text(n).to_owned();
+        let args = [
+            ("round-trips", t("B4_ROUND_TRIPS")),
+            ("spread-factor", t("B4_SPREAD_FACTOR")),
+            ("fallback-percentile", t("B4_FALLBACK_PERCENTILE")),
+            ("frame-rate", t("FRAME_RATE")),
+            ("spin-fraction-denominator", t("SPIN_FRACTION_DENOMINATOR")),
+        ];
+        let starts = p.whole("B4_STARTS");
+        let mut calm = Vec::new();
+        for start in 0..starts {
+            calm.push(probe(
+                context,
+                &format!("b4-calm-{start}"),
+                "calibrate",
+                &args,
+                &[],
+            )?);
+        }
+        let conditions_before_load = context.machine.conditions();
+        let threads = p.whole("B4_LOAD_THREADS");
+        // The load runs until stopped; its own limit only bounds a load left behind by a
+        // command stopped meanwhile.
+        let mut load = Command::new(probe_program(&context.root))
+            .arg("burn")
+            .arg("--output")
+            .arg(context.raw.join("b4-load.json"))
+            .args(["--threads", &threads.to_string()])
+            .args(["--seconds", p.text("B4_LOAD_LIMIT_S")])
+            .spawn()
+            .map_err(|e| Stop::Failed(format!("{PROBE_PROGRAM} burn: {e}")))?;
+        std::thread::sleep(Duration::from_millis(p.whole("B4_LOAD_SETTLE_MS")));
+        let mut loaded = Vec::new();
+        let mut failure = None;
+        for start in 0..starts {
+            match probe(
+                context,
+                &format!("b4-loaded-{start}"),
+                "calibrate",
+                &args,
+                &[],
+            ) {
+                Ok(v) => loaded.push(v),
+                Err(stop) => {
+                    failure = Some(stop);
+                    break;
+                }
+            }
+        }
+        let conditions_under_load = context.machine.conditions();
+        let stopped = load.kill().and_then(|()| load.wait());
+        if let Some(stop) = failure {
+            return Err(stop);
+        }
+        stopped.map_err(|e| Stop::Failed(format!("the load of B4 could not be stopped: {e}")))?;
+        Ok(json!({
+            "starts_per_machine_state": starts,
+            "load": {
+                "threads": threads,
+                "class": "none asked",
+                "settle_ms": p.whole("B4_LOAD_SETTLE_MS"),
+                "conditions_before": conditions_before_load,
+                "conditions_under_load": conditions_under_load,
+            },
+            "calm": calm,
+            "loaded": loaded,
+        }))
+    }
+
+    fn part_c(&self, context: &Context, p: &Params) -> Result<Value, Stop> {
+        let t = |n: &str| p.text(n).to_owned();
+        let args = [
+            ("sizes", t("C_SIZES")),
+            ("frames", t("C_FRAMES")),
+            ("warmup-frames", t("C_WARMUP_FRAMES")),
+            ("stealers", t("C_STEALERS")),
+            ("producers", t("C_PRODUCERS")),
+            ("consumers", t("C_CONSUMERS")),
+            ("items", t("C_ITEMS")),
+            ("capacity", t("C_CAPACITY")),
+        ];
+        probe(context, "c-queues", "queues", &args, &[])
+    }
+
+    fn part_d(&self, context: &Context, p: &Params) -> Result<Value, Stop> {
+        let t = |n: &str| p.text(n).to_owned();
+        let shape = p.wholes("D_SHAPE");
+        let at = |i: usize| shape.get(i).copied().unwrap_or(0).to_string();
+        let args = [
+            ("threads", t("D_THREADS")),
+            ("candidates", t("D_CANDIDATES")),
+            ("loads", t("D_LOADS")),
+            ("chunks", t("D_CHUNKS")),
+            ("chunk-len", at(0)),
+            ("fmas", at(1)),
+            ("leaf-chunks", at(2)),
+            ("chains", at(3)),
+            ("chain-len", at(4)),
+            ("frames", t("D_FRAMES")),
+            ("warmup-frames", t("D_WARMUP_FRAMES")),
+            ("pause-ms", t("D_PAUSE_MS")),
+        ];
+        probe(context, "d-pools", "pools", &args, &[])
+    }
+
+    fn part_e(&self, context: &Context, p: &Params, costs: bool) -> Result<Value, Stop> {
+        let reads = p.wholes("E_READS");
+        let args = [
+            ("reads", reads.first().copied().unwrap_or(1).to_string()),
+            (
+                "warmup-reads",
+                reads.get(1).copied().unwrap_or(0).to_string(),
+            ),
+            ("costs", if costs { "yes" } else { "no" }.to_owned()),
+        ];
+        let label = if costs { "e-topology" } else { "e2-topology" };
+        probe(context, label, "topology", &args, &[])
+    }
+
+    /// E2: with the low power mode on, what the topology reads, and part A at one thread
+    /// count, against this run's calibration and, when the main result is found, against its
+    /// reference speeds.
+    fn part_e2(&self, context: &Context, p: &Params) -> Result<Value, Stop> {
+        let topology = self.part_e(context, p, false)?;
+        let main_path = context.root.join(p.text("E2_MAIN_RESULT"));
+        let main: Option<Value> = std::fs::read_to_string(&main_path)
+            .ok()
+            .and_then(|t| serde_json::from_str(&t).ok());
+        let main_references = main
+            .as_ref()
+            .and_then(|m| references_of(&m["result"]["parts"]["A"]["result"]));
+        let mut args = placement_args(p);
+        args.extend([
+            ("modes", p.text("A_MODES").to_owned()),
+            ("threads", p.text("E2_A_THREADS").to_owned()),
+            ("mixes", String::new()),
+            ("calibrate", "yes".to_owned()),
+            (
+                "saturation-threads",
+                p.text("A_SATURATION_THREADS").to_owned(),
+            ),
+        ]);
+        // The kernel of the main result, when found, so that the two read the same speeds.
+        match &main_references {
+            Some((kernel, references)) => {
+                args.push(("kernel", kernel.clone()));
+                args.push(("references", references.clone()));
+            }
+            None => args.push(("kernel", p.text("A_KERNEL").to_owned())),
+        }
+        let placement = probe(context, "e2-placement", "placement", &args, &[])?;
+        let main_values = main
+            .as_ref()
+            .map(|m| m["result"]["parts"]["E"]["result"]["values"].clone());
+        Ok(json!({
+            "main_result": p.text("E2_MAIN_RESULT"),
+            "main_result_found": main.is_some(),
+            "main_result_commit": main.as_ref().map(|m| m["commit"].clone()),
+            "main_values": main_values,
+            "topology": topology,
+            "placement": placement,
+        }))
+    }
+}
+
+/// The energy state as the probe reads it, kept as `energy-<when>.json`.
+fn energy(context: &Context, when: &str) -> Result<Value, Stop> {
+    probe(context, &format!("energy-{when}"), "energy", &[], &[])
+}
+
+impl Bench for PrepOrdonnanceur {
+    fn name(&self) -> &'static str {
+        "prep-ordonnanceur"
+    }
+
+    fn default_output(&self) -> &'static str {
+        if self.low_power_command() {
+            LOW_POWER_OUTPUT
+        } else {
+            "bench/resultats/P1/prep-ordonnanceur.json"
+        }
+    }
+
+    fn launch(&self) -> &'static str {
+        if self.low_power_command() {
+            LOW_POWER_LAUNCH
+        } else {
+            LAUNCH
+        }
+    }
+
+    fn manifest_dir(&self) -> &'static str {
+        env!("CARGO_MANIFEST_DIR")
+    }
+
+    fn programs(&self) -> &'static [&'static str] {
+        MEASURED_PROGRAMS
+    }
+
+    fn settings(&mut self, _root: &Path, trial: bool) -> Result<Value, Stop> {
+        let p = params::read(trial)?;
+        self.recorded = build_environment()?;
+        let mut written = p.to_json();
+        written["build_environment"] = json!(self.recorded);
+        self.params = Some(p);
+        Ok(written)
+    }
+
+    fn build(&mut self, context: &Context) -> Result<(), Stop> {
+        let root = &context.root;
+        let folder = root.join(PROBE);
+        let mut versions = json!({ "probe": versions_in(&folder)? });
+        self.toolchain = json!({
+            "rustc": text_in(&folder, "rustc", &["-vV"]).map_err(Stop::Failed)?,
+            "cargo": text_in(&folder, "cargo", &["-V"]).map_err(Stop::Failed)?,
+        });
+        eprintln!("prep-ordonnanceur: building the probe");
+        let output = Command::new("cargo")
+            .args(probe_build_args())
+            .current_dir(&folder)
+            .output()
+            .map_err(|e| Stop::Failed(format!("cargo: {e}")))?;
+        let log = context.raw.join("build-probe.log");
+        let mut text = output.stdout;
+        text.extend(output.stderr);
+        std::fs::write(&log, &text).map_err(|e| Stop::Failed(format!("{}: {e}", log.display())))?;
+        if !output.status.success() {
+            return Err(Stop::Failed(format!(
+                "the build of the probe failed; its log: {}",
+                log.display()
+            )));
+        }
+        let described = output_of(
+            PROBE_PROGRAM,
+            Command::new(probe_program(root)).arg("--describe"),
+        )
+        .map_err(Stop::Failed)?;
+        let compiled: Value =
+            serde_json::from_str(&described).map_err(|e| Stop::Failed(e.to_string()))?;
+        if !built_as_asked(&compiled) {
+            return Err(Stop::Failed(format!(
+                "the probe is not built as asked (level {PROBE_CPU}, no debug assertions): \
+                 {compiled}"
+            )));
+        }
+        if self.params()?.has_part("F") {
+            let witness = root.join(weight::WITNESS);
+            versions["weight"] = json!(versions_in(&witness)?);
+            text_in(&witness, "cargo", &["fetch", "--locked"]).map_err(Stop::Failed)?;
+        }
+        self.versions = versions;
+
+        let state = energy(context, "build")?;
+        let low_power = state["low_power_mode"] == json!(true);
+        let wants_low_power = self.params()?.has_part("E2");
+        if low_power != wants_low_power {
+            let message = if wants_low_power {
+                "E2 measures with the low power mode on, and it is off: switch it on (System \
+                 Settings, Battery, Low Power Mode: Always), then launch again; switch it off \
+                 afterwards (README.md, « Partie E »)"
+            } else {
+                "the low power mode is on: every part but E2 measures with it off (System \
+                 Settings, Battery, Low Power Mode: Never); switch it off, then launch again"
+            };
+            if !context.trial {
+                return Err(Stop::Refused(message.to_owned()));
+            }
+            eprintln!("prep-ordonnanceur: trial: {message}");
+        }
+        self.energy_at_build = state;
+        Ok(())
+    }
+
+    fn run(&mut self, context: &Context) -> Result<Value, Stop> {
+        let p = self.params()?;
+        let energy_at_start = energy(context, "start")?;
+        let pause = Duration::from_secs(p.whole("PAUSE_BETWEEN_PARTS_S"));
+        let mut parts = Map::new();
+        let mut first = true;
+        for part in p.names("PARTS") {
+            if !first {
+                std::thread::sleep(pause);
+            }
+            first = false;
+            eprintln!("prep-ordonnanceur: part {part}");
+            let conditions_before = context.machine.conditions();
+            let started = Instant::now();
+            let result = match part {
+                "A" => self.part_a(context, p)?,
+                "A5" => {
+                    let a = parts
+                        .get("A")
+                        .map(|v| v["result"].clone())
+                        .unwrap_or(Value::Null);
+                    self.part_a5(context, p, &a)?
+                }
+                "B" => self.part_b(context, p)?,
+                "B4" => self.part_b4(context, p)?,
+                "C" => self.part_c(context, p)?,
+                "D" => self.part_d(context, p)?,
+                "E" => self.part_e(context, p, true)?,
+                "E2" => self.part_e2(context, p)?,
+                "F" => weight::run(context, p)?,
+                other => return Err(Stop::Failed(format!("unknown part {other}"))),
+            };
+            parts.insert(
+                part.to_owned(),
+                json!({
+                    "conditions_before": conditions_before,
+                    "seconds": started.elapsed().as_secs_f64(),
+                    "result": result,
+                }),
+            );
+        }
+        let energy_at_end = energy(context, "end")?;
+        if energy_at_end["low_power_mode"] != energy_at_start["low_power_mode"] && !context.trial {
+            return Err(Stop::Failed(
+                "the low power mode changed during the run: its figures mix two states".into(),
+            ));
+        }
+        let parts = Value::Object(parts);
+        let verdicts = rules::decide(&parts, p);
+        Ok(json!({
+            "probe_build": replay_probe_build(),
+            "toolchain": self.toolchain,
+            "resolved_versions": self.versions,
+            "energy": {
+                "at_build": self.energy_at_build,
+                "at_start": energy_at_start,
+                "at_end": energy_at_end,
+            },
+            "noise_rule": rules::NOISE_RULE,
+            "verdicts": verdicts,
+            "parts": parts,
+        }))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_environment_is_refused_or_recorded() {
+        let vars = |list: &[(&str, &str)]| -> Vec<(String, String)> {
+            list.iter()
+                .map(|(n, v)| ((*n).to_owned(), (*v).to_owned()))
+                .collect()
+        };
+        assert!(sort_environment(vars(&[("SDKROOT", "/sdk"), ("PATH", "/bin")])).is_ok());
+        assert_eq!(
+            sort_environment(vars(&[
+                ("RUSTFLAGS", ""),
+                ("CARGO_PROFILE_DEV_OPT_LEVEL", "0")
+            ])),
+            Err(vec![
+                "CARGO_PROFILE_DEV_OPT_LEVEL".to_owned(),
+                "RUSTFLAGS".to_owned()
+            ])
+        );
+    }
+
+    /// What `xtask/src/provenance.rs` records and this bench neither refuses nor records: the
+    /// C tools of a build script and their flags, the jobs shared with another build tool, and
+    /// Cargo's own log. Neither the probe nor the witness builds C.
+    const LEFT_OUT_OF_XTASK: [&str; 8] = [
+        "AR",
+        "CC",
+        "CFLAGS",
+        "CXX",
+        "CXXFLAGS",
+        "MAKEFLAGS",
+        "CARGO_MAKEFLAGS",
+        "CARGO_LOG",
+    ];
+
+    /// The lists of variables, read against those of `xtask/src/provenance.rs`, as in
+    /// `prep-maths`.
+    #[test]
+    fn the_variable_lists_follow_xtask() {
+        let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../xtask/src/provenance.rs");
+        let source = std::fs::read_to_string(&path);
+        assert!(source.is_ok(), "{}", path.display());
+        let source = source.unwrap_or_default();
+        let prefixes = bench_runner::listed_in_source(&source, "RECORDED_VARIABLE_PREFIXES");
+        assert_eq!(
+            prefixes,
+            Some(BUILD_CHANGING_PREFIXES.map(str::to_owned).to_vec())
+        );
+        let theirs = bench_runner::listed_in_source(&source, "RECORDED_VARIABLES");
+        assert!(theirs.as_ref().is_some_and(|l| l.len() > 10), "{theirs:?}");
+        let theirs = theirs.unwrap_or_default();
+        let ours: Vec<&str> = BUILD_CHANGING_VARIABLES
+            .iter()
+            .chain(&RECORDED_VARIABLES)
+            .copied()
+            .collect();
+        for name in &ours {
+            assert!(theirs.iter().any(|t| t == name), "{name} is not in xtask");
+        }
+        for name in &theirs {
+            assert!(
+                ours.contains(&name.as_str()) || LEFT_OUT_OF_XTASK.contains(&name.as_str()),
+                "{name}: refuse it, record it, or leave it out with a reason"
+            );
+        }
+    }
+
+    /// The release profile pinned by `--config` is the one of the probe's manifest, and of the
+    /// root's (T-BUILD-1).
+    #[test]
+    fn the_pinned_profile_is_the_one_of_the_probe() {
+        for manifest in [
+            include_str!("../probe/Cargo.toml"),
+            include_str!("../weight/Cargo.toml"),
+        ] {
+            let release = manifest
+                .split("[profile.release]")
+                .nth(1)
+                .and_then(|rest| rest.split("\n[").next())
+                .unwrap_or("");
+            let written: Vec<(&str, &str)> = release
+                .lines()
+                .map(|l| l.split('#').next().unwrap_or("").trim())
+                .filter(|l| !l.is_empty())
+                .filter_map(|l| l.split_once(" = "))
+                .collect();
+            assert!(written.len() >= 4, "{written:?}");
+            for (key, value) in written {
+                if key == "strip" {
+                    continue;
+                }
+                let pinned = PINNED_PROFILE
+                    .iter()
+                    .find_map(|s| s.strip_prefix(&format!("profile.release.{key}=")));
+                assert_eq!(pinned, Some(value), "{key}");
+            }
+        }
+    }
+
+    #[test]
+    fn the_way_back_to_the_root_matches_the_folder_of_the_probe() {
+        assert_eq!(
+            PROBE_TO_ROOT.split('/').count(),
+            Path::new(PROBE).components().count()
+        );
+    }
+
+    #[test]
+    fn the_low_power_command_replays_its_part() {
+        assert!(LOW_POWER_LAUNCH.ends_with(LAUNCH));
+        assert!(LOW_POWER_LAUNCH.starts_with(&format!("{}PARTS=E2 ", params::PREFIX)));
+    }
+
+    #[test]
+    fn a_build_is_checked_against_what_was_asked() {
+        let compiled = |m2: bool, debug: bool| json!({ "target_features": { "bf16": m2, "i8mm": m2 }, "debug_assertions": debug });
+        assert!(built_as_asked(&compiled(true, false)));
+        assert!(!built_as_asked(&compiled(false, false)));
+        assert!(!built_as_asked(&compiled(true, true)));
+        assert!(!built_as_asked(&json!({})));
+    }
+
+    #[test]
+    fn references_need_an_operative_calibration() {
+        let a = |operative: bool| {
+            json!({
+                "method_operative": operative,
+                "kernel_used": "throughput",
+                "calibrations": [
+                    { "operative": false, "figures": {} },
+                    { "operative": operative, "figures": {
+                        "performance_reference": { "iterations_per_second": { "p50": 3.0 } },
+                        "efficiency_reference": { "iterations_per_second": { "p50": 1.5 } },
+                    }},
+                ],
+            })
+        };
+        assert_eq!(
+            references_of(&a(true)),
+            Some(("throughput".to_owned(), "3,1.5".to_owned()))
+        );
+        assert_eq!(references_of(&a(false)), None);
+        assert_eq!(references_of(&Value::Null), None);
+    }
+}

@@ -1,0 +1,614 @@
+//! Part D: two task libraries, their speed and their allocations, against one thread alone.
+//!
+//! The data are plain arrays of `f32` cut in chunks; no ECS. Every candidate runs the same
+//! loads, split the same way (a binary tree of `join` down to a leaf of chunks):
+//! - D1 "wide loop": every element through a chain of multiply-adds;
+//! - D2 "frame graph": D1, then two independent passes that read its result;
+//! - D3 "small tasks": empty tasks in chains (each task of a chain depends on the one before);
+//! - D4 "rest between frames": D2 with a pause between frames, the workers falling asleep;
+//!   also the time from the start of a frame until the asked number of threads work.
+//!
+//! Fairness: each candidate runs with the same number of computing threads, every one of them
+//! made from (or being) a fresh driver thread posed interactive, inheriting its class or not
+//! the same way (the class of each is read back and published). With `rayon-core`, the frame
+//! loop runs inside one `install`, on a worker of the pool (its threads are made by the bench,
+//! through `spawn_handler`); with `chili`, on the driver, which is one of the pool's threads
+//! (`chili` counts the calling thread in its thread count, and makes one more thread of its
+//! own for its heartbeat).
+
+use crate::args::Args;
+use crate::platform::{self, Class};
+use crate::stats::{allocations, now_ns, summary};
+use serde_json::{Value, json};
+use std::cell::Cell;
+use std::hint::black_box;
+use std::num::NonZero;
+use std::sync::atomic::{AtomicI64, AtomicU64, AtomicUsize, Ordering};
+use std::time::{Duration, Instant};
+
+/// The loads, by name.
+const LOADS: [&str; 4] = ["D1", "D2", "D3", "D4"];
+/// The candidates, by name. `rayon-core-scope` runs D3 only, as chains of `spawn` in a
+/// `scope` (each task spawns the next); the others run D3 as chains of `join`.
+const CANDIDATES: [&str; 4] = ["sequential", "rayon-core", "rayon-core-scope", "chili"];
+
+/// The most threads whose class is read back in one pool.
+const SLOTS: usize = 256;
+
+/// The shape of the loads.
+#[derive(Clone, Copy)]
+struct Shape {
+    chunk_len: usize,
+    chunks: usize,
+    fmas: u32,
+    leaf_chunks: usize,
+    chains: usize,
+    chain_len: usize,
+    pause: Duration,
+    frames: usize,
+    warmup: usize,
+}
+
+/// What the leaves record, when asked: the threads that work in a frame (D4), the class of
+/// each thread (once per pool). Atomics and thread-local cells, no allocation.
+static FRAME: AtomicU64 = AtomicU64::new(0);
+static ARRIVED: AtomicUsize = AtomicUsize::new(0);
+static TARGET: AtomicUsize = AtomicUsize::new(0);
+static RAMP_END_NS: AtomicU64 = AtomicU64::new(0);
+static NEXT_SLOT: AtomicUsize = AtomicUsize::new(0);
+static GENERATION: AtomicU64 = AtomicU64::new(0);
+static CLASS_OF_SLOT: [AtomicI64; SLOTS] = [const { AtomicI64::new(i64::MIN) }; SLOTS];
+
+thread_local! {
+    static SEEN_FRAME: Cell<u64> = const { Cell::new(0) };
+    static SLOT: Cell<(u64, usize)> = const { Cell::new((0, usize::MAX)) };
+}
+
+/// What a leaf does besides its work.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Watch {
+    Nothing,
+    /// Count the threads that work in this frame (D4).
+    Arrivals,
+    /// Read the class of the thread (once per pool, outside the measure).
+    Classes,
+}
+
+fn note(watch: Watch) {
+    match watch {
+        Watch::Nothing => {}
+        Watch::Arrivals => {
+            let frame = FRAME.load(Ordering::Relaxed);
+            if SEEN_FRAME.get() != frame {
+                SEEN_FRAME.set(frame);
+                let arrived = ARRIVED.fetch_add(1, Ordering::AcqRel) + 1;
+                if arrived == TARGET.load(Ordering::Relaxed) {
+                    RAMP_END_NS.store(now_ns(), Ordering::Release);
+                }
+            }
+        }
+        Watch::Classes => {
+            let generation = GENERATION.load(Ordering::Relaxed);
+            let (seen, mut slot) = SLOT.get();
+            if seen != generation {
+                slot = NEXT_SLOT.fetch_add(1, Ordering::Relaxed);
+                SLOT.set((generation, slot));
+            }
+            if let Some(cell) = CLASS_OF_SLOT.get(slot) {
+                cell.store(platform::read_class_raw() as i64, Ordering::Relaxed);
+            }
+        }
+    }
+}
+
+/// The leaf: every element through `fmas` dependent multiply-adds.
+fn kernel(src: &[f32], dst: &mut [f32], fmas: u32, (m, k): (f32, f32), watch: Watch) {
+    note(watch);
+    for (s, d) in src.iter().zip(dst.iter_mut()) {
+        let mut v = *s;
+        for _ in 0..fmas {
+            v = v.mul_add(m, k);
+        }
+        *d = v;
+    }
+}
+
+/// Where a slice of whole chunks is cut in two halves of whole chunks.
+fn middle(len: usize, shape: &Shape) -> usize {
+    (len / shape.chunk_len / 2) * shape.chunk_len
+}
+
+fn is_leaf(len: usize, shape: &Shape) -> bool {
+    len / shape.chunk_len <= shape.leaf_chunks
+}
+
+/// The three pairs of constants of the passes of D1 and D2.
+const PASS_1: (f32, f32) = (0.999_9, 0.000_1);
+const PASS_2: (f32, f32) = (1.000_1, -0.000_1);
+const PASS_3: (f32, f32) = (0.5, 0.25);
+
+/// The arrays a frame reads and writes.
+struct Data {
+    input: Vec<f32>,
+    first: Vec<f32>,
+    second: Vec<f32>,
+    third: Vec<f32>,
+}
+
+impl Data {
+    fn new(shape: &Shape) -> Data {
+        let len = shape.chunk_len * shape.chunks;
+        Data {
+            input: (0..len).map(|i| (i % 1000) as f32 * 0.001).collect(),
+            first: vec![0.0; len],
+            second: vec![0.0; len],
+            third: vec![0.0; len],
+        }
+    }
+}
+
+// ---- sequential ----
+
+fn seq_frame(load: &str, data: &mut Data, shape: &Shape) {
+    match load {
+        "D1" => kernel(
+            &data.input,
+            &mut data.first,
+            shape.fmas,
+            PASS_1,
+            Watch::Nothing,
+        ),
+        "D3" => {
+            for _ in 0..shape.chains * shape.chain_len {
+                black_box(());
+            }
+        }
+        _ => {
+            kernel(
+                &data.input,
+                &mut data.first,
+                shape.fmas,
+                PASS_1,
+                Watch::Nothing,
+            );
+            kernel(
+                &data.first,
+                &mut data.second,
+                shape.fmas,
+                PASS_2,
+                Watch::Nothing,
+            );
+            kernel(
+                &data.first,
+                &mut data.third,
+                shape.fmas,
+                PASS_3,
+                Watch::Nothing,
+            );
+        }
+    }
+}
+
+// ---- rayon-core ----
+
+fn rayon_map(src: &[f32], dst: &mut [f32], shape: &Shape, pass: (f32, f32), watch: Watch) {
+    if is_leaf(src.len(), shape) {
+        kernel(src, dst, shape.fmas, pass, watch);
+        return;
+    }
+    let mid = middle(src.len(), shape);
+    let (s1, s2) = src.split_at(mid);
+    let (d1, d2) = dst.split_at_mut(mid);
+    rayon_core::join(
+        || rayon_map(s1, d1, shape, pass, watch),
+        || rayon_map(s2, d2, shape, pass, watch),
+    );
+}
+
+fn rayon_chain(left: usize) {
+    if left == 0 {
+        return;
+    }
+    rayon_core::join(|| black_box(()), || rayon_chain(left - 1));
+}
+
+fn rayon_chains(chains: usize, len: usize) {
+    if chains == 1 {
+        rayon_chain(len);
+        return;
+    }
+    let half = chains / 2;
+    rayon_core::join(
+        || rayon_chains(half, len),
+        || rayon_chains(chains - half, len),
+    );
+}
+
+fn rayon_link<'s>(scope: &rayon_core::Scope<'s>, left: usize) {
+    black_box(());
+    if left > 1 {
+        scope.spawn(move |s| rayon_link(s, left - 1));
+    }
+}
+
+fn rayon_frame(load: &str, data: &mut Data, shape: &Shape, watch: Watch, scoped: bool) {
+    match load {
+        "D1" => rayon_map(&data.input, &mut data.first, shape, PASS_1, watch),
+        "D3" if scoped => rayon_core::scope(|s| {
+            for _ in 0..shape.chains {
+                s.spawn(|s| rayon_link(s, shape.chain_len));
+            }
+        }),
+        "D3" => rayon_chains(shape.chains, shape.chain_len),
+        _ => {
+            rayon_map(&data.input, &mut data.first, shape, PASS_1, watch);
+            let (first, second, third) = (&data.first, &mut data.second, &mut data.third);
+            rayon_core::join(
+                || rayon_map(first, second, shape, PASS_2, watch),
+                || rayon_map(first, third, shape, PASS_3, watch),
+            );
+        }
+    }
+}
+
+// ---- chili ----
+
+fn chili_map(
+    scope: &mut chili::Scope<'_>,
+    src: &[f32],
+    dst: &mut [f32],
+    shape: &Shape,
+    pass: (f32, f32),
+    watch: Watch,
+) {
+    if is_leaf(src.len(), shape) {
+        kernel(src, dst, shape.fmas, pass, watch);
+        return;
+    }
+    let mid = middle(src.len(), shape);
+    let (s1, s2) = src.split_at(mid);
+    let (d1, d2) = dst.split_at_mut(mid);
+    scope.join(
+        |s| chili_map(s, s1, d1, shape, pass, watch),
+        |s| chili_map(s, s2, d2, shape, pass, watch),
+    );
+}
+
+fn chili_chain(scope: &mut chili::Scope<'_>, left: usize) {
+    if left == 0 {
+        return;
+    }
+    scope.join(|_| black_box(()), |s| chili_chain(s, left - 1));
+}
+
+fn chili_chains(scope: &mut chili::Scope<'_>, chains: usize, len: usize) {
+    if chains == 1 {
+        chili_chain(scope, len);
+        return;
+    }
+    let half = chains / 2;
+    scope.join(
+        |s| chili_chains(s, half, len),
+        |s| chili_chains(s, chains - half, len),
+    );
+}
+
+fn chili_frame(
+    scope: &mut chili::Scope<'_>,
+    load: &str,
+    data: &mut Data,
+    shape: &Shape,
+    watch: Watch,
+) {
+    match load {
+        "D1" => chili_map(scope, &data.input, &mut data.first, shape, PASS_1, watch),
+        "D3" => chili_chains(scope, shape.chains, shape.chain_len),
+        _ => {
+            chili_map(scope, &data.input, &mut data.first, shape, PASS_1, watch);
+            let (first, second, third) = (&data.first, &mut data.second, &mut data.third);
+            scope.join(
+                |s| chili_map(s, first, second, shape, PASS_2, watch),
+                |s| chili_map(s, first, third, shape, PASS_3, watch),
+            );
+        }
+    }
+}
+
+// ---- the frames ----
+
+/// What the frames of one load measured.
+struct Frames {
+    frame_ns: Vec<f64>,
+    allocations: Vec<f64>,
+    ramp_ns: Vec<f64>,
+    ramp_not_reached: usize,
+}
+
+/// Runs `warmup` then `frames` frames of `load` through `frame`, keeping the frames after the
+/// warm-up. D4 waits `pause` between frames and watches the arrivals of `ramp_target` threads.
+fn frames(load: &str, shape: &Shape, ramp_target: usize, frame: &mut dyn FnMut(Watch)) -> Frames {
+    let rest = load == "D4";
+    let mut out = Frames {
+        frame_ns: Vec::with_capacity(shape.frames),
+        allocations: Vec::with_capacity(shape.frames),
+        ramp_ns: Vec::with_capacity(shape.frames),
+        ramp_not_reached: 0,
+    };
+    let watch = if rest {
+        Watch::Arrivals
+    } else {
+        Watch::Nothing
+    };
+    TARGET.store(ramp_target, Ordering::Relaxed);
+    for index in 0..shape.warmup + shape.frames {
+        if rest {
+            std::thread::sleep(shape.pause);
+            FRAME.fetch_add(1, Ordering::Relaxed);
+            ARRIVED.store(0, Ordering::Relaxed);
+            RAMP_END_NS.store(0, Ordering::Relaxed);
+        }
+        let before = allocations();
+        let start_ns = now_ns();
+        let start = Instant::now();
+        frame(watch);
+        let took = start.elapsed().as_nanos() as f64;
+        let after = allocations();
+        if index >= shape.warmup {
+            out.frame_ns.push(took);
+            out.allocations.push((after - before) as f64);
+            if rest {
+                match RAMP_END_NS.load(Ordering::Acquire) {
+                    0 => out.ramp_not_reached += 1,
+                    end => out.ramp_ns.push(end.saturating_sub(start_ns) as f64),
+                }
+            }
+        }
+    }
+    out
+}
+
+impl Frames {
+    fn into_json(mut self, load: &str, ramp_target: usize) -> Value {
+        let steady_allocating = self.allocations.iter().filter(|a| **a > 0.0).count();
+        let mut result = json!({
+            "load": load,
+            "frame_ns": summary(&mut self.frame_ns),
+            "allocations_per_frame": summary(&mut self.allocations),
+            "frames_with_allocations": steady_allocating,
+        });
+        if load == "D4" {
+            result["ramp_target_threads"] = json!(ramp_target);
+            result["ramp_ns"] = summary(&mut self.ramp_ns);
+            result["ramp_not_reached"] = json!(self.ramp_not_reached);
+        }
+        result
+    }
+}
+
+/// The classes read back by the leaves of one pass, once per pool, and the number of threads
+/// seen.
+fn classes_seen() -> Value {
+    let seen = NEXT_SLOT.load(Ordering::Relaxed).min(SLOTS);
+    let mut names: Vec<&str> = CLASS_OF_SLOT[..seen]
+        .iter()
+        .map(|c| match c.load(Ordering::Relaxed) {
+            0x21 => "interactive",
+            0x19 => "user-initiated",
+            0x11 => "utility",
+            0x09 => "background",
+            -1 => "default",
+            _ => "other",
+        })
+        .collect();
+    names.sort_unstable();
+    json!({ "threads_seen": seen, "classes": names })
+}
+
+fn reset_classes() {
+    GENERATION.fetch_add(1, Ordering::Relaxed);
+    NEXT_SLOT.store(0, Ordering::Relaxed);
+    for c in &CLASS_OF_SLOT {
+        c.store(i64::MIN, Ordering::Relaxed);
+    }
+}
+
+/// One candidate at `threads` threads, every asked load, on a fresh interactive driver.
+fn candidate(name: &str, threads: usize, loads: &[String], shape: &Shape) -> Result<Value, String> {
+    let ramp_target = threads.min(8);
+    std::thread::scope(|scope| {
+        scope
+            .spawn(move || -> Result<Value, String> {
+                let posed = platform::pose(Class::Interactive);
+                let driver_class = platform::read_class();
+                let mut data = Data::new(shape);
+                let mut results = Vec::new();
+                let mut classes = Value::Null;
+                match name {
+                    "sequential" => {
+                        for load in loads {
+                            let f =
+                                frames(load, shape, 1, &mut |_| seq_frame(load, &mut data, shape));
+                            results.push(f.into_json(load, 1));
+                        }
+                    }
+                    "rayon-core" | "rayon-core-scope" => {
+                        let scoped = name == "rayon-core-scope";
+                        let mut made = Vec::new();
+                        let pool = rayon_core::ThreadPoolBuilder::new()
+                            .num_threads(threads)
+                            .spawn_handler(|thread| {
+                                made.push(std::thread::Builder::new().spawn(move || thread.run())?);
+                                Ok(())
+                            })
+                            .build()
+                            .map_err(|e| e.to_string())?;
+                        pool.install(|| {
+                            reset_classes();
+                            rayon_frame("D1", &mut data, shape, Watch::Classes, false);
+                            classes = classes_seen();
+                            for load in loads {
+                                if scoped && load != "D3" {
+                                    continue;
+                                }
+                                let f = frames(load, shape, ramp_target, &mut |watch| {
+                                    rayon_frame(load, &mut data, shape, watch, scoped);
+                                });
+                                results.push(f.into_json(load, ramp_target));
+                            }
+                        });
+                        drop(pool);
+                        for handle in made {
+                            handle
+                                .join()
+                                .map_err(|_| "a thread of rayon-core panicked".to_owned())?;
+                        }
+                    }
+                    _ => {
+                        let count = NonZero::new(threads).ok_or("threads must be positive")?;
+                        let config = chili::Config {
+                            thread_count: Some(count),
+                            ..chili::Config::default()
+                        };
+                        let pool = chili::ThreadPool::with_config(config);
+                        let mut s = pool.scope();
+                        reset_classes();
+                        chili_frame(&mut s, "D1", &mut data, shape, Watch::Classes);
+                        classes = classes_seen();
+                        for load in loads {
+                            let f = frames(load, shape, ramp_target, &mut |watch| {
+                                chili_frame(&mut s, load, &mut data, shape, watch);
+                            });
+                            results.push(f.into_json(load, ramp_target));
+                        }
+                        drop(s);
+                        drop(pool);
+                    }
+                }
+                black_box(&data.second);
+                black_box(&data.third);
+                Ok(json!({
+                    "candidate": name,
+                    "threads": threads,
+                    "driver_posed": posed,
+                    "driver_class_read": driver_class,
+                    "pool_classes_read": classes,
+                    "loads": results,
+                }))
+            })
+            .join()
+            .map_err(|_| format!("{name} at {threads} threads panicked"))?
+    })
+}
+
+pub fn run(args: &mut Args) -> Result<Value, String> {
+    let threads: Vec<usize> = args.list("threads")?;
+    let loads: Vec<String> = args.list("loads")?;
+    let candidates: Vec<String> = args.list("candidates")?;
+    let shape = Shape {
+        chunk_len: args.value("chunk-len")?,
+        chunks: args.value("chunks")?,
+        fmas: args.value("fmas")?,
+        leaf_chunks: args.value("leaf-chunks")?,
+        chains: args.value("chains")?,
+        chain_len: args.value("chain-len")?,
+        pause: Duration::from_millis(args.value("pause-ms")?),
+        frames: args.value("frames")?,
+        warmup: args.value("warmup-frames")?,
+    };
+    if shape.chunk_len == 0 || shape.chunks == 0 || shape.leaf_chunks == 0 || shape.chains == 0 {
+        return Err("chunk-len, chunks, leaf-chunks and chains must be positive".into());
+    }
+    for load in &loads {
+        if !LOADS.contains(&load.as_str()) {
+            return Err(format!("unknown load '{load}'"));
+        }
+    }
+    for c in &candidates {
+        if !CANDIDATES.contains(&c.as_str()) {
+            return Err(format!("unknown candidate '{c}'"));
+        }
+    }
+    let heartbeat = chili::Config::default().heartbeat_interval;
+    let mut runs = Vec::new();
+    for c in &candidates {
+        let counts: &[usize] = if c == "sequential" { &[1] } else { &threads };
+        for &t in counts {
+            runs.push(candidate(c, t, &loads, &shape)?);
+        }
+    }
+    Ok(json!({
+        "elements_per_chunk": shape.chunk_len,
+        "chunks": shape.chunks,
+        "multiply_adds_per_element": shape.fmas,
+        "chunks_per_leaf": shape.leaf_chunks,
+        "chains": shape.chains,
+        "tasks_per_chain": shape.chain_len,
+        "pause_between_frames_ms_d4": shape.pause.as_millis() as u64,
+        "frames": shape.frames,
+        "warmup_frames": shape.warmup,
+        "chili_heartbeat_interval_us": heartbeat.as_micros() as u64,
+        "runs": runs,
+    }))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn small() -> Shape {
+        Shape {
+            chunk_len: 16,
+            chunks: 32,
+            fmas: 4,
+            leaf_chunks: 1,
+            chains: 3,
+            chain_len: 4,
+            pause: Duration::from_millis(1),
+            frames: 3,
+            warmup: 1,
+        }
+    }
+
+    #[test]
+    fn every_candidate_computes_the_sequential_result() {
+        let shape = small();
+        let mut expected = Data::new(&shape);
+        seq_frame("D2", &mut expected, &shape);
+        let mut data = Data::new(&shape);
+        let pool = rayon_core::ThreadPoolBuilder::new().num_threads(3).build();
+        assert!(pool.is_ok());
+        if let Ok(pool) = pool {
+            pool.install(|| rayon_frame("D2", &mut data, &shape, Watch::Nothing, false));
+        }
+        assert_eq!(data.second, expected.second);
+        assert_eq!(data.third, expected.third);
+        let mut data = Data::new(&shape);
+        let pool = chili::ThreadPool::with_config(chili::Config {
+            thread_count: NonZero::new(3),
+            ..chili::Config::default()
+        });
+        let mut s = pool.scope();
+        chili_frame(&mut s, "D2", &mut data, &shape, Watch::Nothing);
+        assert_eq!(data.second, expected.second);
+        assert_eq!(data.third, expected.third);
+    }
+
+    #[test]
+    fn halves_are_whole_chunks() {
+        let shape = small();
+        assert_eq!(middle(32 * 16, &shape), 16 * 16);
+        assert_eq!(middle(3 * 16, &shape), 16);
+        assert!(is_leaf(16, &shape));
+        assert!(!is_leaf(32, &shape));
+    }
+
+    #[test]
+    fn each_candidate_runs_every_load() {
+        let shape = small();
+        let loads: Vec<String> = LOADS.iter().map(|l| (*l).to_owned()).collect();
+        for c in CANDIDATES {
+            let result = candidate(c, 2, &loads, &shape);
+            assert!(result.is_ok(), "{c}");
+        }
+    }
+}
