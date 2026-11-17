@@ -586,6 +586,11 @@ r="$(lines_matching "$lowered_lints" '#' "$(files_matching -E '(^|/)\.cargo/conf
 # is one key whose name holds a dot, not the table `[lints.rust]`, and `['package']` or
 # `["p\u0061ckage"]` is `[package]`; this reading does not decode them. A bare name
 # holds only `A-Za-z0-9_-`.
+# Limits of this line-by-line reading, left to a true TOML reader (tooling lot LT): a
+# workspace declared only by a `[workspace.lints]` header or a root key `workspace…` is
+# not taken for a workspace of the project's own; a header or key written inside a
+# multi-line string is read as TOML; a byte order mark before `[package]` hides the
+# package.
 blank_or_comment='^[[:space:]]*(#.*)?$'
 # A quoted part of a name, in double quotes (with escapes) or single quotes; and the
 # bare `workspace.` or `lints.` before the name that counts.
@@ -608,7 +613,8 @@ manifest_lints_fault() {
             table="${BASH_REMATCH[1]//[[:space:]]/}"
             # Tried on a header only. An element of an array that holds a comma outside
             # quotes is not taken for a header (a name never does); an element alone, such
-            # as `[1]`, still is, until a true TOML reader replaces this one.
+            # as `[1]`, still is, until a true TOML reader replaces this one, so a quoted
+            # element alone on its line of a multi-line array (`["a"]`) is refused.
             if [[ $line =~ $quoted_header ]]; then
                 error "$1: a table name in quotes: write the table or key name without quotes"
                 return 0
@@ -660,7 +666,7 @@ manifest_lints_fault() {
 # quoted key at the root, each of which only its own pattern refuses. Accepted: a virtual
 # manifest with the workspace's lints; a member with target tables, whose names need
 # quotes, one of them holding a `]` that must not end the header (else its line would
-# fall into the `[lints]` before it).
+# fall into the `[lints]` before it), another a comma.
 if probe_folder="$(mktemp -d "${temporary_folder%/}/t3dd-conformity.XXXXXX")"; then
     printf '%s\n' 'package.name = "probe"' '[workspace]' '[workspace.lints.rust]' 'unsafe_code = "forbid"' \
         > "$probe_folder/not-inherited.toml"
@@ -673,7 +679,7 @@ if probe_folder="$(mktemp -d "${temporary_folder%/}/t3dd-conformity.XXXXXX")"; t
     printf '%s\n' '[workspace]' '[workspace.lints.rust]' 'unsafe_code = "forbid"' \
         > "$probe_folder/virtual.toml"
     printf '%s\n' '[package]' 'name = "probe"' '[lints]' 'workspace = true' \
-        "[target.'cfg(feature = \"]\")'.dependencies]" "[target.'cfg(unix)'.dependencies]" \
+        "[target.'cfg(feature = \"]\")'.dependencies]" "[target.'cfg(any(unix, windows))'.dependencies]" \
         > "$probe_folder/target-table.toml"
     for probe in not-inherited:refused quoted-table:refused quoted-after-prefix:refused quoted-key:refused \
         virtual:accepted target-table:accepted; do
