@@ -9,12 +9,15 @@ moteur et n'entre dans aucune crate.
 |---|---|
 | **Critères couverts** | aucun critère chiffré ; questions Q-M1 à Q-M6 de `core.md` (`[à mesurer : banc préparatoire prep-maths]`) |
 | **Chantier d'introduction** | P1 |
-| **Commande** | depuis la racine du dépôt : `cargo run --manifest-path bench/prep-maths/Cargo.toml --target-dir target/bench/prep-maths --` ; sur une machine qui travaille à côté (DEC-103), voir « Mesurer tout de suite sur une machine chargée » |
-| **Sortie** | `bench/resultats/P1/prep-maths.json` ; sorties brutes (logs des builds, un JSON par lancement) dans `bench/resultats/brut/prep-maths/<date>/`, ignoré par git |
-| **Durée** | estimée, pas encore mesurée : 1 à 3 min de builds, 1 min de pause, l'attente réglée (0 à 10 min), puis 16 à 21 min de mesure et environ 2,6 min de génération des données, estimées sur une seule lecture (voir « Durée ») |
+| **Commande** | depuis la racine du dépôt : `cargo run --manifest-path bench/prep-maths/Cargo.toml --target-dir target/bench/prep-maths --` ; sur une machine qui travaille à côté (DEC-103), voir « Mesurer tout de suite sur une machine chargée » ; la rotation d'une série par `wide` seule (DEC-123) : voir « La rotation d'une série par `wide`, mesurée seule » |
+| **Sortie** | `bench/resultats/P1/prep-maths.json` ; pour la rotation seule, `bench/resultats/P1/prep-maths-rotation.json` ; sorties brutes (logs des builds, un JSON par lancement) dans `bench/resultats/brut/prep-maths/<date>/`, ignoré par git |
+| **Durée** | mesurée, mesure complète sur 59 cas pour `apple-m2` (sans les formes `wide` de M4-rotate) : 802,8 s de mesure (environ 13,4 min) et 93,8 s de builds, de pause et d'attente ; estimée, pour les 63 cas : environ 14,1 min de mesure (voir « Durée ») ; la rotation seule, environ 1 min de mesure, estimée (voir sa section) |
 
-**Résultats : pas encore mesurés.** Aucun chiffre de ce banc n'est publié avant la mesure
-réelle, lancée après la relecture complète du code (DEC-078).
+**Résultats : le résultat complet est publié**, dans `bench/resultats/P1/prep-maths.json` :
+commit `0d8b7af`, le 2026-11-17 à 12:50:03 UTC, machine au repos selon le banc
+(`machine_at_rest` vrai), mesuré en mode DEC-103 (refus des compilateurs levé, sans
+attente). `bench/resultats/P1/prep-maths-rotation.json` (DEC-123, les formes `wide` de
+M4-rotate) n'est pas encore mesuré.
 
 ## Ce que le banc mesure
 
@@ -39,7 +42,8 @@ machine que la machine de référence.
 
 Les versions sont celles de la demande, toutes résolues et compilées avec la toolchain
 1.99.1 ; elles sont épinglées (`=`) dans `kernels/Cargo.toml` et figées par
-`kernels/Cargo.lock`.
+`kernels/Cargo.lock`. Les séries publiées ont été prises en 1.99.1 ; la toolchain est
+1.100.0 depuis (DEC-118). On les reproduit au commit des résultats (`0d8b7af`).
 
 ## Charge
 
@@ -96,10 +100,11 @@ sur 10 000 quaternions, à la graine par défaut, et le borne entre 140 et 160 p
 quaternion ; il se lance par `cargo test --manifest-path
 bench/prep-maths/kernels/Cargo.toml the_keep_rate`. Les deux
 précisions lisent donc le même quaternion à 1e-9 près. Seule exception, **M4-rotate en
-`f64`** : ses deux formes lisent le quaternion renormalisé en `f64` (`unit64`). Pour faire
-tourner un vecteur, glam (`DQuat * DVec3`) suppose un quaternion unitaire et
-`quaternion::rotate` ne le suppose pas. Les deux écartent donc de (|q|² − 1)·v, et
-l'exactitude en `f64` mesurerait cet écart d'unité, des millions d'ULP, au lieu du calcul.
+`f64`** : ses formes (glam, Trillion3D, et `wide` depuis DEC-123) lisent le quaternion
+renormalisé en `f64` (`unit64`). Pour faire tourner un vecteur, glam (`DQuat * DVec3`)
+suppose un quaternion unitaire et `quaternion::rotate` ne le suppose pas. Les deux écartent
+donc de (|q|² − 1)·v, et l'exactitude en `f64` mesurerait cet écart d'unité, des millions
+d'ULP, au lieu du calcul.
 Un test vérifie qu'après renormalisation les deux formes s'accordent à 1e-14 près en
 relatif. M3, M4-slerp et M10 lisent le quaternion tiré tel quel : les deux bibliothèques y
 traitent l'écart de la même façon. Au-delà de 100 000 tirages pour un quaternion, le
@@ -138,8 +143,9 @@ La table de couverture (DEC-102) est aussi dans le JSON, champ `result.coverage`
   Comme le veut la demande, toute fonction qui écrit une telle boucle porte le préfixe
   `reference_` dans `kernels/src/cases.rs`. Les formes par structure de tableaux de `wide`
   et `ultraviolet` y sont comprises (`reference_affine_soa`, `reference_cull_soa`,
-  `reference_normalize_soa`). Une seule fonction de boucle n'a pas ce préfixe : `ray_t3d`,
-  qui appelle pour chaque boîte le test offert par la bibliothèque (`ray_box::ray_aabb`).
+  `reference_normalize_soa`, `reference_rotate_soa`). Une seule fonction de boucle n'a pas
+  ce préfixe : `ray_t3d`, qui appelle pour chaque boîte le test offert par la bibliothèque
+  (`ray_box::ray_aabb`).
   Ces noms n'apparaissent pas dans les résultats ; seuls les noms des formes y sont
   écrits, et ils n'ont pas changé.
 - « Absente » : la case est retirée, sans maths écrites par le banc pour la combler ; la
@@ -164,8 +170,8 @@ absente dans deux cas :
 | M2 | f64 | offerte : `DMat4 * DMat4` | offerte : `multiply_matrix4::<f64>` ; offerte, par lot : `multiply_matrix4_batch` (forme à part) | absente, non demandée | absente, non demandée |
 | M3 | f32 | offerte : `Affine3A::from_scale_rotation_translation` | écrite, 8 l. : `rotation::rotation_matrix` (générique), chaque colonne multipliée par son échelle, la translation écrite (`compose_trs` est en `f64` seulement) | absente, non demandée | absente, non demandée |
 | M3 | f64 | offerte : `DAffine3::from_scale_rotation_translation` | offerte : `compose_trs` | absente, non demandée | absente, non demandée |
-| M4-rotate | f32 | offerte : `Quat * Vec3A` | écrite, 3 l. : la formule de `quaternion::rotate` avec `vec3::cross`, `vecn::scale`, `vecn::add`, génériques | absente, non demandée | offerte : `Rotor3x8 * Vec3x8` (pour information) |
-| M4-rotate | f64 | offerte : `DQuat * DVec3` | offerte : `quaternion::rotate` | absente, non demandée | absente, non demandée |
+| M4-rotate | f32 | offerte : `Quat * Vec3A` | écrite, 3 l. : la formule de `quaternion::rotate` avec `vec3::cross`, `vecn::scale`, `vecn::add`, génériques | écrite, 11 l. : `f32x4`, `f32x8`, la même méthode, opération pour opération (DEC-123) | offerte : `Rotor3x8 * Vec3x8` (pour information) |
+| M4-rotate | f64 | offerte : `DQuat * DVec3` | offerte : `quaternion::rotate` | écrite, 11 l. : `f64x2`, `f64x4`, idem (DEC-123) | absente, non demandée |
 | M4-slerp | f32 | offerte : `Quat::slerp` | absente : écrit en `f32`, le slerp emploierait l'arc cosinus et le sinus de la plateforme à la place de ceux de la bibliothèque (fdlibm, en `f64` seulement, sous `slerp_arc` et `slerp_weights`) | absente, non demandée | absente : offerte (le trait `Slerp` de `Rotor3x8`), non mesurée car non demandée |
 | M4-slerp | f64 | offerte : `DQuat::slerp` | écrite, 2 l. : `slerp_arc`, `slerp_weights`, `vecn::weighted_sum` | absente, non demandée | absente, non demandée |
 | M5 | f32 | écrite, 5 l. : centre et demi-étendue, `Mat3A::abs` | écrite, 5 l. : la même méthode, `vecn::weighted_sum` des colonnes et de leurs valeurs absolues (`box_transform` est en `f64` seulement) | écrite, 11 l. : `f32x4`, quatre boîtes | absente, non demandée |
@@ -206,8 +212,8 @@ avec la référence (`agreeing_share`) mesure aussi cet ordre, pas seulement la 
 
 **Largeurs de `wide`.** Celles de la demande : `f32x4` et `f32x8`, `f64x2` et `f64x4` en M1 ;
 `f32x4` en M5 et M6 (quatre boîtes par rayon) ; `f32x4` et `f32x8` en M7 ; `f64x4` vers
-`f32x4` en M9. Là où la demande ne précise pas (M8), les deux largeurs de chaque précision
-sont mesurées.
+`f32x4` en M9. Là où la demande ne précise pas (M8, et M4-rotate, ajoutée par DEC-123), les
+deux largeurs de chaque précision sont mesurées.
 
 ## Exactitude
 
@@ -353,10 +359,11 @@ affines de glam.
   résultat dit `in the noise`, et le design applique sa règle de repli (DEC-103). Le banc
   calcule, pour chaque question, les comparaisons qu'elle lit (champ `result.comparisons`),
   **toujours entre cas de la même boucle et de la même précision** : Q-M1 chaque forme glam
-  face à chaque forme de Trillion3D ; Q-M3 `wide` face à glam ; Q-M4 `ultraviolet` face à
+  face à chaque forme de Trillion3D ; Q-M3 `wide` face à glam ; `DEC-123`, en M4-rotate
+  seulement, chaque forme `wide` face à la méthode de Trillion3D ; Q-M4 `ultraviolet` face à
   `wide` ; Q-M5 un même cas glam avec et sans SIMD ; Q-M6 un même cas `f32` à `apple-m2` et
   `apple-m1`. Il donne les médianes, leur rapport et le verdict de bruit ; il n'applique pas
-  les seuils de décision (10 %, 1,5 fois) : c'est le design qui les lit.
+  les seuils de décision (le seuil de 10 % ; celui de 1,5 fois est tombé avec DEC-123) : c'est le design qui les lit.
 - **Cadre de mesure : diffère de la demande.** La demande nomme `criterion` 0.8.2 ou `divan`
   0.1.21. Le banc a son propre chronométrage : `calibrate` et `measure` dans
   `kernels/src/main.rs`, les statistiques par `summarise` et `quantile` dans `src/main.rs`.
@@ -396,7 +403,8 @@ affines de glam.
   qu'écrire `sortie[i] = f(entrée[i])` dans ce tampon (ou appeler la fonction de lot de la
   candidate sur des tampons déjà alloués). Les vecteurs constants d'une boucle par
   structure de tableaux sont construits avant elle (constantes `HALF_X4`, `ZERO_X4`,
-  `RAY_LIMIT_X4`, plans et matrices répliqués à la construction du cas).
+  `RAY_LIMIT_X4`, plans et matrices répliqués, le `2` de la rotation, à la construction du
+  cas).
 - **Rien d'éliminé par le compilateur, sans fausser la boucle.** La barrière
   (`std::hint::black_box`) est posée une fois par passe, pas par élément : les entrées sont
   relues à travers elle au début de la passe, le tampon de sortie lui est passé à la fin.
@@ -432,6 +440,13 @@ Vérifié le 2026-11-17, de nouveau après le troisième tour de relecture, sur 
   fonction par élément elle-même, que le compilateur n'intègre pas dans la boucle malgré
   `#[inline(always)]` (Rust stable ne permet pas de l'imposer au point d'appel) : un appel
   direct par élément, **pour les deux candidates de la comparaison**, à égalité.
+
+M4-rotate `wide` (`f32x4`, `f32x8`, `f64x2`, `f64x4`, DEC-123), vérifié le 2026-11-17 de la
+même façon sur le code de ce lot (build à part, hors de `target/`) : **aucun appel** dans les
+quatre fonctions `run`, ni direct ni indirect ; le `2` est chargé une fois avant la boucle ;
+par paquet, 18 multiplications et 12 additions ou soustractions (le double pour les largeurs
+de deux registres), sans multiplication-addition fusionnée : les opérations de la méthode,
+ni plus ni moins.
 
 ## Accès à la bibliothèque de Trillion3D
 
@@ -524,6 +539,7 @@ résultat (`environment`), les valeurs effectives aussi (`bench_settings`, `sett
 | `T3DD_PREP_MATHS_WARMUP_MS` | `300` | échauffement de chaque cas et taille dans chaque lancement, en ms ; au moins 1 |
 | `T3DD_PREP_MATHS_SEED` | `20261117` | graine des données et de l'ordre des échantillons |
 | `T3DD_PREP_MATHS_VARIANTS` | les trois | variantes à construire et à lancer |
+| `T3DD_PREP_MATHS_LOOPS` | les douze | boucles à mesurer, par nom (`M1`, `M4-rotate`…), séparées par des virgules, dans l'ordre de la demande quel que soit l'ordre donné ; un nom inconnu est refusé. Une partie des boucles écrit par défaut dans son propre fichier, jamais dans `prep-maths.json` : `prep-maths-rotation.json` pour `M4-rotate` seule, `prep-maths-partial.json` pour toute autre partie |
 | `T3DD_TRILLION3D_MOTOR` | `Trillion3D-Motor` à côté de la copie principale | dépôt de Trillion3D |
 | `T3DD_BENCH_*` | voir `bench/shared/README.md` | verrou, refus, pause, attente, relevés |
 
@@ -535,6 +551,56 @@ vm.loadavg`) n'y existent pas.
 Options de la commande : `--trial` (essai à blanc, voir `bench/shared/README.md` ; sans
 `--output`, il écrit `trial.json` dans le dossier brut de son lancement) et
 `--output <fichier>`.
+
+## La rotation d'une série par `wide`, mesurée seule (DEC-123)
+
+DEC-123 ajoute à M4-rotate une forme par structure de tableaux avec `wide`, et demande de la
+mesurer seule, sans reprendre les onze autres boucles.
+
+**Ce qui s'ajoute.** Quatre cas de M4-rotate, `wide`, écrits par le banc
+(`reference_rotate_soa`, 11 lignes) : `f32x4 SoA` et `f32x8 SoA` en `f32`, `f64x2 SoA` et
+`f64x4 SoA` en `f64` (la demande ne fixe pas de largeur : les deux de chaque précision). Ils
+font **la méthode de Trillion3D, opération pour opération et dans le même ordre** :
+`t = (u × v)·2`, puis `(v + t·w) + u × t`. Un test
+(`the_wide_rotations_are_the_method_of_trillion3d_bit_for_bit`) vérifie que leurs sorties
+sont, au bit près, celles de la méthode élément par élément (écrite en `f32`, offerte en
+`f64`) : seule la disposition change, pas le calcul. Mêmes données que les autres formes de
+M4-rotate (en `f64`, le quaternion renormalisé, comme glam et Trillion3D) ; les quaternions
+et les vecteurs en deux tableaux, sans bourrage (28 octets lus par élément en `f32`, comme
+Trillion3D ; glam en lit 32) ; même contrôle de sortie, même exactitude (face à Trillion3D
+`f64`, et face à glam de même précision, comme toute forme SoA) ; mêmes tailles ; les cas de
+M4-rotate alternés échantillon par échantillon, dans un ordre mélangé à chaque tour.
+
+**Ce qui se compare.** Pour chaque forme `wide` et chaque taille : face à la méthode de
+Trillion3D (`"question": "DEC-123"`, la plus rapide des formes admises) et face à glam
+(`Q-M3`), avec la règle du bruit du banc ; `ultraviolet`, mesuré aussi pour information,
+face à `wide` (`Q-M4`). Le banc ne tranche pas : la plus rapide hors du bruit est retenue par
+le design (`core.md` §3.11.3).
+
+**La commande.** Depuis la racine, sur un commit, l'arbre propre :
+
+```
+T3DD_PREP_MATHS_LOOPS=M4-rotate T3DD_PREP_MATHS_VARIANTS=apple-m2 \
+  cargo run --manifest-path bench/prep-maths/Cargo.toml --target-dir target/bench/prep-maths --
+```
+
+Sur une machine qui travaille à côté (DEC-103), ajouter devant
+`T3DD_BENCH_ALLOW_COMPILERS=1 T3DD_BENCH_WAIT_LIMIT_SECONDS=0` (voir la section suivante).
+Le résultat va dans `bench/resultats/P1/prep-maths-rotation.json` (le fichier par défaut
+de `M4-rotate` seule) ; `prep-maths.json` n'est pas touché. Seule la variante `apple-m2`
+est construite et lancée : les comparaisons lues sont toutes dans la même variante. Les
+autres réglages gardent leurs défauts (quatre tailles, 21 échantillons sur 3 lancements,
+20 ms, 300 ms d'échauffement, graine `20261117`).
+
+**Durée, estimée sur la mesure complète.** Par lancement, 9 cas chronométrés (glam,
+Trillion3D, `ultraviolet` et les deux `wide` en `f32` ; glam, Trillion3D et les deux `wide`
+en `f64`) à quatre tailles, soit 36 couples cas-taille, donc 108 couples sur les trois
+lancements. La mesure complète a pris 802,8 s pour 1 380 couples (115 cas à quatre tailles,
+trois tours), soit environ 0,58 s par couple, génération des données et exactitude
+comprises : **environ 1 minute** (63 s) pour les 108 couples, estimée, et plutôt moins,
+puisque la rotation seule ne génère que 1,1 million de quaternions par lancement. Avant : un
+seul build (20 s à 1 min), 60 s de pause et l'attente réglée (0 avec
+`T3DD_BENCH_WAIT_LIMIT_SECONDS=0`). **Au total, environ 2,5 à 3 minutes**, plus l'attente.
 
 ## Mesurer tout de suite sur une machine chargée (DEC-103)
 
@@ -584,7 +650,10 @@ Sans objet : un banc préparatoire compare des bibliothèques tierces.
 
 ## Format du résultat
 
-Un seul JSON, `bench/resultats/P1/prep-maths.json` :
+Un seul JSON, `bench/resultats/P1/prep-maths.json` (ou, pour une partie des boucles, le
+fichier de cette partie, au même format, voir `T3DD_PREP_MATHS_LOOPS` : les boucles
+mesurées y sont écrites, `bench_settings.loops` et `params.loops` de chaque variante, et
+la table de couverture ne porte que sur elles) :
 
 - l'enveloppe de `bench/shared/` : banc, essai ou non, machine au repos ou non et pourquoi,
   date, commit (lu au départ, relu à la fin), changements de l'arbre au départ et à la fin,
@@ -614,20 +683,30 @@ tranche pas.
 
 ## Durée
 
-Estimée sur la construction du banc, pas mesurée. Par lancement : 59 cas chronométrés pour
-`apple-m2`, 24 pour `apple-m2-glam-scalar`, 32 pour `apple-m1` (comptés dans l'essai à
-blanc), à quatre tailles, soit 460 couples cas-taille par tour des trois variantes. Chaque
+**Mesurée** (commit `0d8b7af`, le 2026-11-17, `bench/resultats/P1/prep-maths.json`, champs
+`seconds`) : 802,8 s pour la mesure (`run`, environ 13,4 min, génération des données et
+exactitude comprises) et 93,8 s pour les builds, la pause et l'attente
+(`build_cooldown_and_wait`). Cette mesure a porté sur 59 cas pour `apple-m2` (sans les
+formes `wide` de M4-rotate), 24 pour `apple-m2-glam-scalar` et 32 pour `apple-m1`, soit 460
+couples cas-taille par tour. **Estimée** pour les 63 cas d'aujourd'hui (484 couples par
+tour) : à environ 0,58 s par couple et par tour, environ 845 s, soit 14,1 minutes de
+mesure. L'ancienne estimation, de 17 à 22 minutes, était trop haute.
+
+Le décompte, par lancement : 63 cas chronométrés pour
+`apple-m2`, 24 pour `apple-m2-glam-scalar`, 34 pour `apple-m1` (59 et 32 comptés dans l'essai
+à blanc, plus les quatre formes `wide` de M4-rotate ajoutées par DEC-123, dont deux en `f32`),
+à quatre tailles, soit 484 couples cas-taille par tour des trois variantes. Chaque
 couple prend environ 0,3 s d'échauffement et 7 échantillons d'au moins 20 ms précédés d'une
 passe non chronométrée (davantage quand une passe est longue, à N = 1 048 576). Trois
-tours : 16 à 21 minutes de mesure.
+tours.
 
 **Génération des données**, refaite dans chacun des neuf lancements (un processus
-chacun). **Estimation, non mesurée** : environ 17,5 s par lancement pour les quatre tailles,
-dont 16,5 s à N = 1 048 576, soit environ 2,6 minutes sur les neuf lancements. Ce chiffre
+chacun). **Estimation, non mesurée à part** (elle est comprise dans les 802,8 s) : environ
+17,5 s par lancement pour les quatre tailles, dont 16,5 s à N = 1 048 576, soit environ 2,6 minutes sur les neuf lancements. Ce chiffre
 vient d'une seule lecture, le 2026-11-17, sur une machine occupée par d'autres
 compilations, par un test temporaire qui n'est pas dans le dépôt (la construction de
 toutes les boucles à chaque taille, en `release`). Il n'a ni commande ni commit qui le
-rejouent : les champs `seconds` de la vraie mesure le confirmeront ou non.
+rejouent : les champs `seconds` ne séparent pas cette part du reste.
 
 Presque tout ce temps va aux quaternions : environ 10 millions par lancement à la plus
 grande taille (M2, M3, M4, M5, M10, M11). Ce nombre est un compte des tirages du code. Le
@@ -639,8 +718,8 @@ n'est pas fait. Les données d'une taille sont bien le début de celles d'une pl
 qu'environ 1 s par lancement : la part des trois petites tailles.
 
 S'y ajoutent l'exactitude, au premier lancement de chaque variante, et, avant tout cela,
-1 à 3 minutes de builds, 60 s de pause et l'attente réglée. La durée réelle sera écrite ici
-(champs `seconds` du résultat).
+1 à 3 minutes de builds, 60 s de pause et l'attente réglée. La durée réelle de ces builds,
+de la pause et de l'attente est `build_cooldown_and_wait` (voir plus haut).
 
 ## Pièges connus
 
@@ -654,6 +733,10 @@ S'y ajoutent l'exactitude, au premier lancement de chaque variante, et, avant to
   non chronométrée y pèsent davantage, également pour toutes les candidates.
 - Les formes SoA traitent 4 ou 8 éléments par itération, ce qui n'a de sens qu'à N
   multiple de 8 : la commande refuse une autre taille.
+- Les mesures partielles : deux mesures partielles successives hors M4-rotate visent le même
+  `prep-maths-partial.json` (la seconde est refusée : passer `--output`) ; un `--output` vers
+  `prep-maths.json` avec une partie des boucles écrirait un résultat partiel (il porte
+  `loops`) sous le nom du complet, ce qu'il ne faut pas faire.
 
 ## Essai à blanc
 
@@ -672,3 +755,16 @@ brut de son lancement, et un autre, lancé pendant qu'un programme nommé
 la fin. La machine n'était pas au repos (des compilateurs tournaient) : aucun de ses
 chiffres n'est une mesure, aucun
 n'est publié.
+
+Le 2026-11-17, sur la machine de référence, sur le code du lot de la rotation par `wide`
+(DEC-123) avant son commit, avec `T3DD_PREP_MATHS_LOOPS=M4-rotate`,
+`T3DD_PREP_MATHS_VARIANTS=apple-m2`, `T3DD_PREP_MATHS_SIZES=16,1024`, 3 échantillons sur
+3 lancements, 1 ms par échantillon, 2 ms d'échauffement, sortie dans le dossier brut. Il a
+montré que seule M4-rotate est construite et mesurée (`loops` dans le résultat) ; que les
+neuf cas passent leur contrôle de résultat, sans bourrage ; que les quatre formes `wide` ont
+leurs deux mesures d'exactitude sans erreur, celles en `f64` identiques au bit près à
+Trillion3D, celles en `f32` avec la même part identique à la référence que la méthode de
+Trillion3D écrite en `f32` ; que les comparaisons `DEC-123`, `Q-M3` et `Q-M4` sortent ; et
+que le résultat est écrit dans le dossier brut, `prep-maths.json` intact. Les compilations
+d'autres sessions tournaient (charge d'environ 1 100 %) : aucun de ses chiffres n'est une
+mesure, aucun n'est publié.
