@@ -355,7 +355,7 @@ l'interface se résolvent alors par nom.
 
 Pour dire `module_absent` sans lier le module, chaque exécutable porte l'annuaire de
 **tous** les modules du moteur : pour chacun, son nom et les domaines qu'il possède en plus
-de son nom. Forme minimale : `&'static [ModuleEntry { name: &'static str, extra_domains:
+de son nom. Forme minimale : `&'static [KnownModule { name: &'static str, extra_domains:
 &'static [&'static str] }]`, environ soixante entrées ; quelques dizaines d'octets par
 entrée, moins de 4 Kio en tout. Il est tiré du catalogue des modules de `core.md`
 (`t3dd.modules.v1`, qui voyage avec l'outil `t3dd`) et écrit, comme donnée constante, dans
@@ -513,13 +513,18 @@ est `persist`.
 **`persist` : une copie gardée, toujours.** Une commande n'écrit un fichier que par
 `PersistCtx::replace_file(path, bytes)` de `t3dd_command` : le contenu va dans un fichier
 temporaire du même dossier, puis remplace le fichier par un renommage (rien n'est jamais à
-moitié écrit) ; si un fichier existait, sa version précédente est d'abord copiée dans la
-**réserve de copies** (`persist.backup_dir`, dossier de cache de l'utilisateur, hors du
+moitié écrit) ; si un fichier existait, sa version précédente est d'abord gardée dans la
+**réserve de copies** — par un **lien dur** quand la réserve est sur le même système de
+fichiers et que celui-ci les admet (aucun octet copié, même pour un gros fichier : l'ancien
+contenu reste sous le lien quand le renommage remplace le nom), par une copie sinon ; jamais
+zéro copie gardée — (`persist.backup_dir`, dossier de cache de l'utilisateur, hors du
 projet et de tout exécutable), qui en garde `persist.backups_kept` par chemin. Le résultat
 nomme la copie gardée ; `backup.list {path?}` les liste, `backup.restore {path, copy?}`
 remet une copie (elle-même `persist` : la version qu'elle remplace est gardée à son tour).
-C'est le choix de `reglages.md` (`0ccf7b2` : `setting.file.restore`, copie toujours gardée),
-étendu à tout fichier écrit par une commande. L'outil `t3dd` lie `t3dd_command` : ses
+C'est **le seul mécanisme de copie de secours du moteur** (DEC-072) : `reglages.md` et
+`scene.md` passent par lui, avec ces réglages et ces commandes communs, et ne gardent que ce
+qui leur est propre (ce que déclenche la remise d'un fichier de réglages ; la remise d'une
+copie dans un document ouvert, `scene.reload {backup}`). L'outil `t3dd` lie `t3dd_command` : ses
 écritures (`utcp.export_manual`, `project.module.generate`, `session.export_script` avec
 `path`) suivent la même règle. Test `persist_keeps_backup`.
 
@@ -664,7 +669,10 @@ travail tourne sur l'ordonnanceur du moteur (§5), jamais sur un thread à lui.
   application que le travail passe à « fini » et que l'enveloppe part, avec le pas
   d'application. Une application longue se découpe en suites successives, une par
   frontière, sous le budget de la frontière : le pas d'annulation reste un seul pas (même
-  portée, §3.8.1).
+  portée, §3.8.1). Une suite interne porte une valeur possédée de taille fixe (un tampon
+  d'octets, par exemple) **par déplacement**, rangée dans l'entrée de la file : ni copie
+  des octets ni allocation dans la file ; le tampon revient à son producteur pour être
+  recyclé.
 
 #### 3.7.2 Lots
 
@@ -783,11 +791,14 @@ pub trait UndoEntry: Send {
     fn label(&self) -> CommandName;
     fn bytes(&self) -> usize;                                         // counted against history bounds
     fn keys(&self) -> &[ChangeKey];                                   // what it touched, for selective undo
-    fn revert(&self, target: &mut dyn DocumentAccess, ctx: &mut UndoCtx<'_>) -> Result<(), CommandError>;
-    fn reapply(&self, target: &mut dyn DocumentAccess, ctx: &mut UndoCtx<'_>) -> Result<(), CommandError>;
+    fn revert(&self, target: &mut dyn DocumentAccess, ctx: &mut UndoCtx<'_>) -> Result<UndoProgress, CommandError>;
+    fn reapply(&self, target: &mut dyn DocumentAccess, ctx: &mut UndoCtx<'_>) -> Result<UndoProgress, CommandError>;
     fn absorb(&mut self, next: &dyn UndoEntry) -> bool;               // gesture coalescing, in place
 }
 pub struct ChangeKey { pub object: StableId, pub component: u32, pub field: u32 }
+/// `Continue`: the entry did one slice under the boundary budget; the history carries on at the
+/// next boundary as an internal continuation (§3.7.1), still one step.
+pub enum UndoProgress { Done, Continue }
 
 /// The document side, implemented by the module that owns the document kind (scene.md…).
 pub trait DocumentAccess {
@@ -810,7 +821,8 @@ pub struct NoDocuments; // impl StepSink: records nothing; used when no module p
 | identité d'un pas | l'appel, le lot ou le geste (§3.8.1), jamais le contenu ; dans un geste, `absorb` remplace en place la nouvelle valeur d'un même champ (un glisser reste un pas de quelques dizaines d'octets) |
 | annuler un pas précis | `history.undo {document, step}` défait ce pas **si aucun pas plus récent n'a touché les mêmes clés** (`keys`) ; sinon `history.step_conflict` liste les pas en cause, et `cascade: true` les défait aussi, du plus récent au plus ancien. Un agent annule ainsi **son** pas (son numéro est dans l'enveloppe) sans défaire ce qu'une personne a fait entre-temps |
 | refaire | `history.redo {document}` refait le dernier pas défait ; une nouvelle édition vide ce qui pouvait être refait |
-| bornes annoncées | `history.max_steps` et `history.max_bytes` par document (réglages, §9.4) ; au-delà, les plus anciens pas partent, la commande qui l'a causé le dit dans ses avertissements (`history.trimmed`) et le sujet `history.trimmed` est émis ; un pas plus gros que la borne à lui seul est gardé seul, et c'est dit |
+| défaire une très grosse édition | `revert` ou `reapply` peut répondre `Continue` : l'historique continue le même pas par une suite interne à la frontière suivante (§3.7.1), tranche par tranche sous le budget ; le pas reste un pas ; le document est « en cours » jusqu'à la fin, et les commandes qui le nomment attendent dans la file, dans leur ordre |
+| bornes annoncées | `history.max_steps` et `history.max_bytes` par document, et `history.max_total_bytes` pour tous les historiques du processus, dérivée de `memory.allowed_bytes` (réglages, §9.4) ; au-dessus de la borne totale, le nœud S5 (vidage des caches) de chaque piste ramène les historiques des documents qu'elle tient sous leur part, les pas les plus anciens d'abord, la réserve de `history.clear` la première ; au-delà, les plus anciens pas partent, la commande qui l'a causé le dit dans ses avertissements (`history.trimmed`) et le sujet `history.trimmed` est émis ; un pas plus gros que la borne à lui seul est gardé seul, et c'est dit |
 | propre ou modifié | un document est propre quand le pas courant **est** le pas de l'enregistrement (identité du pas, pas un compteur) : défaire jusqu'à l'état enregistré le rend propre |
 | plusieurs documents dans un lot | un lot (ou un geste) qui touche deux documents de la même piste d'édition pousse un pas dans chacun, avec la même identité de groupe (`StepGroup::Batch`) ; `history.undo {document, group}` défait le groupe dans tous ses documents, en une commande ; `history.list` montre le groupe (EX-7 de l'étude) |
 | vider l'historique | `history.clear` retire les pas de la vue et les garde dans la **réserve** du document (le dernier vidage seulement) ; `history.restore {document}` les remet sous les pas faits depuis. La réserve compte dans `history.max_bytes` et part la première quand la borne est atteinte (annoncé par `history.trimmed`), et à la fermeture du document. Classe `control`, annulation `recoverable` : rien n'est perdu par la commande elle-même |
@@ -878,7 +890,7 @@ d'identifiants** propre au relevé des appels, jamais d'un compteur partagé par
 processus ni de l'horloge :
 
 - **la graine** est la part de session, un entier de 64 bits écrit en 16 chiffres
-  hexadécimaux. L'hôte la fixe au démarrage : le réglage `ids.session_seed` (`core.md`) s'il
+  hexadécimaux. L'hôte la fixe au démarrage : le réglage `id.session_seed` (`core.md`) s'il
   est donné, sinon l'entropie du système ;
 - **le compteur** est le rang de la création parmi les objets créés **par des commandes**
   dans cette source, à partir d'une valeur de départ ;
@@ -1307,7 +1319,7 @@ pub trait WorldAccess: WorldRead + Send {
 /// The work of the two boundary nodes of a track's step graph (§5). The nodes themselves are
 /// built by t3dd_frame (frame.md §3.7), which depends on t3dd_tasks, t3dd_ecs and this crate;
 /// this crate names none of their types: no FrameTask, no StorageShare, no Arc.
-/// `TickIndex`, `TrackId`, `Nanos`: socle types (t3dd_base, core.md; TrackId moves there, §13).
+/// `TickIndex`, `TrackId(u16)`, `Nanos`: socle types (t3dd_base, core.md).
 pub struct BoundaryInput<'w> { pub world: &'w mut dyn WorldAccess, pub steps: &'w mut dyn StepSink,
                                pub tick: TickIndex, pub track: TrackId, pub budget: BoundaryBudget }
 /// Node 1 ("boundary and clock", exclusive), after `World::drain_sent_commands`: envelopes left
@@ -1336,8 +1348,8 @@ pub trait CommandPort: Send + Sync {
 /// Implemented by t3dd_link with the form kept in §3.1.1; lock-free, never allocates.
 pub trait OutboundWaker: Send + Sync { fn wake(&self); }
 
-// t3dd_link — host side (a module: core.md's EngineModule) and client side
-pub static LINK_MODULE: ModuleDescriptor; // name "link"; declare: link.* ; start: endpoint ; stop: close
+// t3dd_link — host side (a module: core.md's ModuleDefinition) and client side
+pub static LINK_MODULE: PresentModule; // name "link", switch_needs_admin; declare: link.* ; start: endpoint ; stop: close
 pub struct LinkClient; // blocking client for t3dd and tests; implements CommandPort
 impl LinkClient { pub fn attach(announcement: &HostAnnouncement, token: &SessionToken) -> Result<Self, LinkError>; }
 
@@ -1788,14 +1800,14 @@ colonne de gauche remplacent ceux, provisoires, de `core.md` §9 (correspondance
 |---------------------|-----------------|----------|
 | `module.list`, `module.describe` (état, raison, mémoire de ses étiquettes, systèmes, `requires`), `module.enable`, `module.disable` (portée `admin` en plus pour un module qui la déclare, comme `link`), `module.list_changes` (ce qui l'a allumé ou éteint : défaut du projet, commande et son invocation, besoin d'une scène) ; sujets `module.started`, `module.stopped` | `t3dd_module` (`core.md`), à son étape `declare` | `enable` : `control` ; `disable` : `control` (rend des données d'exécution qui se reconstruisent ; aucune donnée du projet perdue) ; un module qui ne peut pas changer d'état à chaud le dit (`unavailable`, raison) |
 | `journal.read`, `journal.clear`, `journal.channel.list` ; sujets `journal.record`, `journal.cleared` | la façade `t3dd_engine` (`t3dd_journal` est en couche 0 et ne peut pas dépendre de ce registre) | `journal.clear` : **demandé à `core.md` en `control`** : il pose une marque de lecture et n'efface rien, les enregistrements partent par la rotation normale de l'anneau ; `journal.read {from_start: true}` relit ce qui reste (§3.4.1) ; l'abonnement passe par `event.subscribe {topics: ["journal.record"]}`, pas par une commande à part ; le niveau d'un canal est un réglage (`journal.level.<canal>`), donc `setting.set` |
-| `memory.status`, `memory.info` (allocateur), `memory.trim`, `memory.tag.list`, `memory.arena.list`, `memory.pool.list`, `memory.pressure.get`, `memory.pressure.simulate` ; sujets `memory.trimmed`, `memory.pressure.changed` | la façade `t3dd_engine` | `trim` : `control` ; `pressure.simulate` : `control` |
-| `error.list`, `name.status` | la façade `t3dd_engine` | — |
+| `memory.status`, `memory.info` (allocateur), `memory.trim`, `memory.tag.list`, `memory.arena.list`, `memory.pool.list`, `memory.pressure.get`, `memory.pressure.simulate` (alias déclaré de `setting.fact.simulate`, §3.5.3) ; sujets `memory.trimmed`, `memory.pressure.changed` | la façade `t3dd_engine` | `trim` : `control` ; `pressure.simulate` : `control` |
+| `error.list`, `name.status`, `name.get` (lire un nom sans l'interner) | la façade `t3dd_engine` (`core.md` §9) | — |
 | `engine.info`, `engine.stop` ; sujet `engine.stopping` | la façade `t3dd_engine` | `stop` : `control` (arrêt propre, ordre inverse) |
 | `profiling.status` | la façade `t3dd_engine` (`t3dd_profiling`, couche 0) | reçu de P0 |
 | `project.create`, `project.module.add`, `project.module.remove`, `project.module.suggest` (modules pris inutiles, modules manquants), `project.module.generate` (écrit la liste des modules du jeu), `project.module.check` (la liste correspond au manifeste ; l'annuaire n'est pas périmé ; un domaine par module), `project.module.export_catalog`, `project.module.check_presence` (un exécutable ne contient que les modules choisis) ; sujets `project.created`, `project.module.changed` | **l'outil `t3dd`** : ces commandes travaillent sur les fichiers d'un projet, avec ou sans hôte, dans le dépôt d'un jeu comme dans celui du moteur ; leur logique est spécifiée par `core.md` | `add`, `remove`, `generate`, `create`, `export_catalog` : `persist`, par `replace_file` (§3.4.1) ; `check`, `check_presence`, `suggest` : `control`, parce qu'elles lancent `cargo` (§3.4) ; logique dans `t3dd_project` (`core.md`, lot L8) |
-| `task.*` (`task.thread.list`, `task.worker.list`…) et les codes du domaine `task` (`task.access_conflict`, `task.graph_cycle`…) | `t3dd_tasks` lui-même (`ordonnanceur.md`) : il dépend de `t3dd_command` et de ses macros, sans cycle puisque `t3dd_command` ne dépend pas de lui | ses codes entrent dans la liste fermée par sa déclaration |
+| `task.*` (`task.thread.list`, `task.worker.list`, `task.topology.get`, `task.topology.reread` en `control`…) et les codes du domaine `task` (`task.access_conflict`, `task.graph_cycle`…) | `t3dd_tasks` lui-même (`ordonnanceur.md`) : il dépend de `t3dd_command` et de ses macros, sans cycle puisque `t3dd_command` ne dépend pas de lui | ses codes entrent dans la liste fermée par sa déclaration |
 | `entity.*`, `component.*`, `world.*` (dont `world.event.list`, `world.event.read`, `world.event.add`), `system.*` | `ecs.md` (`15dd586`) | noms vérifiés contre §9.3 : conformes (`list`, `read`, `add` sont dans la liste ; `event` est un sous-domaine de `world`) |
-| `scene.*` | le **module** `scene` (`t3dd_scene`), sous réserve de la réponse du mainteneur à la question 1 de `scene.md` (tour d'accord final, point 11) ; s'il reste au socle, rien ne change ici que la colonne « socle ou module » | ses pas d'annulation passent par l'historique générique (§3.8.2) |
+| `scene.*` (dont `scene.reload`, `scene.document.set`, `scene.projection.set` : verbes `reload` et `set` de §9.3, conformes) | le **module** `scene` (`t3dd_scene`), sous réserve de la réponse du mainteneur à la question 1 de `scene.md` (tour d'accord final, point 11) ; s'il reste au socle, rien ne change ici que la colonne « socle ou module » | ses pas d'annulation passent par l'historique générique (§3.8.2) |
 | `frame.status`, `frame.pause`, `frame.resume`, `frame.step`, `frame.wait`, `frame.history.read`, `frame.track.list`, `frame.track.describe`, `frame.idle.check` | `t3dd_frame` (`frame.md` §9) | la cadence du pas n'est pas une commande : c'est le réglage `frame.sim.rate_hz` (`setting.set`) |
 | `setting.*` (dont `setting.file.reload`, `setting.file.restore`, `setting.file.list`, `setting.profile.create`, `set`, `clear`, `remove`, `setting.platform.create`, `remove`, `setting.platform.match.set`, `setting.platform.match.clear`, `setting.platform.order.set`), `scene.setting.*` ; sujet `setting.changed` | `t3dd_settings` (`reglages.md` `0ccf7b2`), domaine `setting` du socle ; `scene.setting.*` dans le domaine `scene` | §3.11 ; les réglages globaux ont `scope = global` ; noms vérifiés contre §9.3 : conformes (le verbe `restore` est ajouté à la liste, deux sous-domaines sont admis) |
 | `dev.*` | `xtask`, par le lot d'outillage de `core.md` (amendement de `workspace.md`) | §3.14 ; propres au dépôt du moteur |
@@ -1811,7 +1823,7 @@ colonne de gauche remplacent ceux, provisoires, de `core.md` §9 (correspondance
   `name`, `engine`, `profiling`, `task` (possédé par `t3dd_tasks`), `entity`, `component`,
   `world`, `system`, `history` et `backup` (possédés par `t3dd_command`), `frame`,
   `setting` (possédé par `t3dd_settings`), `id` (au singulier : le réglage de `core.md`
-  `ids.session_seed` devient `id.session_seed`, demandé en §13). Le domaine `scene`
+  est `id.session_seed`). Le domaine `scene`
   appartient au module `scene` (sous réserve de la réponse du mainteneur, ci-dessus).
   Domaines de l'outil `t3dd` : `project`, `host`, `mcp`, `utcp`, `http`, `cli` (`cli` ne
   porte que des réglages : un domaine peut n'avoir que des réglages). Domaine de
@@ -1826,7 +1838,9 @@ colonne de gauche remplacent ceux, provisoires, de `core.md` §9 (correspondance
   collection), `open`, `close`, `save`, `save_as`, `run`, `stop`, `pause`, `resume`,
   `step`, `wait`, `cancel`, `enable`, `disable`, `export`, `import`, `generate` (écrire un
   fichier dérivé), `reload` (relire depuis le disque et appliquer), `undo` (défaire un pas
-  d'annulation), `redo` (le refaire), `restore` (remettre ce qui a été gardé : une copie,
+  d'annulation), `redo` (le refaire), `reread` (relire un fait du système qui n'est pas un
+  fichier, comme la topologie des cœurs : `task.topology.reread`), `restore` (remettre ce
+  qui a été gardé : une copie,
   une réserve), `call` (exécuter une commande désignée par son nom : la méta-commande
   `command.call`), `launch` (lancer un processus), `diff`, `migrate`,
   `validate`, `check`, `measure`, `trim` (rendre de la
@@ -1880,6 +1894,7 @@ n'est `simulation` (aucun ne change le résultat d'une simulation).
 | `gesture.max_open` | entier | 8, `machine = none` ; `reasoning` : une personne tient un geste à la fois ; marge pour l'interface et quelques agents | 1 à 256 | gestes par piste | `global` ; projet ; `author` | `next_boundary` | — |
 | `history.max_steps` | entier | 1 000, `machine = none` ; `reasoning` (la vraie borne est en octets ; repris de `scene.md`) | 1 à 1 000 000 | pas par document | `global` ; projet, utilisateur, session ; `author` | `next_boundary` | — |
 | `history.max_bytes` | entier | 64 Mio, `machine = none` ; `to_measure: bench/scene-document` (repris de `scene.md`) | 1 Mio à 16 Gio | octets par document | `global` ; projet, utilisateur, session ; `author` | `next_boundary` | — |
+| `history.max_total_bytes` | entier | `derived(history_total_bytes, reads = ["memory.allowed_bytes"])` : un huitième de la mémoire permise au processus ; `reasoning` (l'historique ne doit pas prendre la place du monde sur une petite machine) ; `to_measure: bench/scene-document` | 4 Mio à la mémoire permise | octets, tous documents | `global` ; projet, plateforme, utilisateur ; `author` | `next_boundary` | — |
 | `session.calls_capacity` | entier | 4 096, `machine = none` ; `reasoning` | 0 à 1 048 576 | appels par piste | `global` ; projet, utilisateur ; `author` | `reload(resource("call_record"))` : l'anneau est alloué au premier appel | — |
 | `session.calls_file` | chemin ou vide | vide, `machine = none` ; `reasoning` (pas de copie sur disque sans demande) | — | — | `global` ; utilisateur, session ; `author` | `next_boundary` | — |
 | `session.args_log_bytes` | entier | 4 Mio, `machine = none` ; `reasoning` : 4 096 appels de 1 Kio, autant que `session.calls_capacity` | 0 à 1 Gio | octets par source | `global` ; projet, utilisateur ; `author` | `reload(resource("args_log"))` : l'anneau est alloué au premier appel de la source | — |
@@ -2139,7 +2154,7 @@ Relu le 2026-11-17 dans sa seconde passe (sa table « Accord avec `commandes.md`
 `core.md` a repris les dix points demandés par la passe précédente de ce design — surfaces
 en outils et `link` seul module, noms et sujets, classes d'effet, outillage des modules
 dans l'outil `t3dd` (logique dans `t3dd_project`), métadonnées (`extra-domains`, état
-initial par profil) et annuaire, `IdSource` et `ids.session_seed`, `UtcTime`, journal
+initial par profil) et annuaire, `IdSource` et `id.session_seed`, `UtcTime`, journal
 (numéro au rangement, lecture sans verrou partagé avec la frame, crochet du service),
 `ErrorCode` et message sans allocation, comptage par thread (`allocation-counter`),
 `ModuleDeclarations::commands`. Le seul point qu'il laissait ouvert, **où vivent les
@@ -2229,7 +2244,6 @@ listées plus bas (« Demandes aux autres designs »).
 | le domaine `scene` au module `scene` (§9.2, §9.3) | une **réponse du mainteneur** : question 1 de `scene.md` |
 | un système ne peut pas écrire un réglage (§4, §3.5.3) | une **réponse du mainteneur** : question 6 de `reglages.md` ; ce design applique déjà le refus |
 | les nœuds de la frontière construits par `t3dd_frame`, la table d'attente des enveloppes par piste | le texte de `frame.md` §3.7 (demande ci-dessous) |
-| `TrackId` au socle ; `journal.clear` en `control` ; `id.session_seed` ; la métadonnée « bascule réservée à `admin` » ; L0 et lot d'outillage | le texte de `core.md` (demandes ci-dessous) |
 | `WorldRead` sur la vue du nœud de lecture ; la ressource `BoundaryReads` | le texte d'`ecs.md` (demande ci-dessous) |
 
 ### Demandes aux autres designs, à la suite de cette passe
@@ -2238,15 +2252,23 @@ listées plus bas (« Demandes aux autres designs »).
 |--------|---------|----------|
 | `frame.md` (`425f3ad`, §3.7) | `t3dd_frame` construit les deux nœuds de la frontière : le nœud exclusif « frontière et horloge » appelle `World::drain_sent_commands` puis `t3dd_command::apply_surface_writes` ; le nœud parallèle « lectures de la frontière » tient la `StorageShare` et appelle `boundary_read_count` (plan) et `play_boundary_reads` (exécution, avec l'échéance du budget) ; les types de ces nœuds sont à lui | sans boucle entre crates (§4) : `t3dd_command` ne nomme ni `FrameTask` ni `StorageShare` |
 | `frame.md` | une table d'attente des enveloppes par piste, réservée à la création de la piste (capacité `command.inbound_capacity`) | sortie pleine (§5) : c'est `t3dd_command` qui la tient, mais sa réservation suit la vie de la piste |
-| `core.md` (`1d68a3f`) | `TrackId` défini au socle (`t3dd_base`, avec `TickIndex`), `frame.md` gardant son sens et son allocation ; à défaut, `t3dd_command` prend le `u16` que `TrackId` enveloppe | `BoundaryInput` nomme la piste sans dépendre de `t3dd_frame` |
-| `core.md` | `journal.clear` en `control` : une marque de lecture, rien d'effacé | §3.4.1 : aucune commande `destroy` en P1 |
-| `core.md` | `ids.session_seed` devient `id.session_seed` | domaine au singulier (§9.3) |
-| `core.md` | une métadonnée de module, « allumer ou éteindre exige `admin` », que `link` déclare | §3.5.1, étape 4 ; §9.1 |
-| `core.md`, lot L0 | la ligne `t3dd_link` de `tools/crates.tsv`, la carte régénérée, et une section « Commands » de `[workspace.dependencies]` du `Cargo.toml` racine avec les versions de §10 | un seul propriétaire par fichier (§14) |
-| `core.md`, lot d'outillage | dans `xtask/**` : les commandes `dev.*` déclarées avec la macro, `cargo xtask catalog` et `cargo xtask call`, le portage de `bench/temps-de-build/measure.sh` (DEC-100) en `dev.build_time.run_series`, avec `bench/temps-de-build/**` ; dans `tools/check.sh` : l'étape `command-parity` ; la page `docs/manual/workspace-tools.md` mise à jour | `xtask/**` et `tools/check.sh` sont à lui seul (§14) |
+| `core.md` | `TrackId(u16)` défini au socle (`t3dd_base`, avec `TickIndex`) — **accepté** (`core.md` `ee9006c`) | `BoundaryInput` nomme la piste sans dépendre de `t3dd_frame` |
+| `core.md` | `journal.clear` en `control` : une marque de lecture, rien d'effacé — **accepté** | §3.4.1 : aucune commande `destroy` en P1 |
+| `core.md` | le domaine `id` au singulier : `id.session_seed` — **accepté** | domaine au singulier (§9.3) |
+| `core.md` | une métadonnée de module, « allumer ou éteindre exige `admin` », que `link` déclare — **accepté** : clé de manifeste `switch-scope = "admin"`, champ `switch_needs_admin` | §3.5.1, étape 4 ; §9.1 |
+| `core.md`, lot L0 | la ligne `t3dd_link` de `tools/crates.tsv`, la carte régénérée, et une section « Commands » de `[workspace.dependencies]` du `Cargo.toml` racine avec les versions de §10 — **accepté** | un seul propriétaire par fichier (§14) |
+| `core.md`, lot d'outillage | dans `xtask/**` : les commandes `dev.*` déclarées avec la macro, `cargo xtask catalog` et `cargo xtask call`, le portage de `bench/temps-de-build/measure.sh` (DEC-100) en `dev.build_time.run_series`, avec `bench/temps-de-build/**` ; dans `tools/check.sh` : l'étape `command-parity` ; la page `docs/manual/workspace-tools.md` mise à jour — **accepté** (son lot LT) | `xtask/**` et `tools/check.sh` sont à lui seul (§14) |
 | `ecs.md` (`15dd586`, §3.16) | `World` implémente `WorldRead` et `WorldAccess` ; la vue que le nœud de lecture construit sur sa `StorageShare` implémente `WorldRead` ; la ressource `BoundaryReads` (table de lectures, état de chaque lecture en mot atomique) est rangée dans le monde de chaque piste | §4, §5 |
 | `reglages.md` (`0ccf7b2`) | rien à changer : ses noms suivent la grammaire avec les deux ajouts de §9.3 (verbe `restore`, deux sous-domaines) ; pour information, `backup.restore` étend sa règle de copie gardée à tout fichier écrit par une commande | §3.4.1 |
 | `scene.md` (`35b7bf8`) | rien à changer : §3.15 reprend son texte ; `EditCtx::with_module_state` remplace `module_state` (fermeture) | §3.8.1 |
+
+**Les trois demandes de `scene.md` (`379ff38`, §13).**
+
+| # | Demande | Réponse |
+|:---:|---------|---------|
+| a | un pas d'annulation peut répondre « à suivre » pour défaire une très grosse édition en plusieurs fois | **accepté** : `UndoProgress::Continue`, suite interne à la frontière suivante, un seul pas (§3.8.2) |
+| b | une borne totale de l'historique dérivée de `memory.allowed_bytes` | **accepté** : `history.max_total_bytes`, tenue par le nœud S5 de chaque piste (§3.8.2, §9.4) |
+| c | une suite interne porte un tampon par déplacement, sans copie ni allocation | **accepté** : valeur possédée de taille fixe rangée dans l'entrée de la file (§3.7.1) |
 
 ### Questions pour le mainteneur
 
