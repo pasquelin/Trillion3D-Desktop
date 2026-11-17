@@ -19,6 +19,16 @@
 compléter ; puis les sept designs, leur relecture de conformité, et l'arrêt à chaque
 porte STOP-design. Aucun code de P1 avant qu'un design porte `Statut : VALIDÉ`.
 
+Où en est P1, le 2026-11-17 :
+
+| Étape | État |
+|-------|------|
+| 1. Relire les specs | faites et committées : `core-memoire-conteneurs`, `core-boucle-de-frame`, `core-taches-threads` (topologie et qualité de service de macOS, relues sur la machine), `pilotage-et-automatisation` (profils nommés, couches de configuration, bornes), `modules-et-build`, `reseau`, `monde` ; en cours : `core-modele-objet` et les deux specs d'assets, pour `scene.md`. Le brief de P1 est corrigé là où il disait plus que les specs. Reste : une relecture de conformité de ces amendements |
+| 2. Rédiger les designs | en cours d'écriture, statut BROUILLON : `core.md`, `commandes.md` (les autres en dépendent). Ensuite : `ordonnanceur.md`, `ecs.md`, `frame.md`, `reglages.md`, puis `scene.md` après `ecs.md`. Des bancs préparatoires sont attendus avant la porte (les maths : `glam` face à la bibliothèque de Trillion3D ; l'allocateur ; la topologie) : un agent de mesures les écrit dans `bench/`, à la demande de l'architecte |
+| 3. Conformité de chaque design | à faire |
+| 4. STOP-design | à venir : statut SOUMIS, arrêt |
+| À part | DEC-098 : `tools/check-conformite.sh` traduit en anglais, branche `lot/P1-conformity-script-en`, en cours ; puis relecture complète, conformité, fusion |
+
 Ce que P0 laisse : ses quatre lots et un lot de correction dans `develop` et dans `main`,
 CI verte (exécution 44014129258) ; le design `docs/design/workspace.md`, statut
 BROUILLON ; le rapport `docs/rapports/RAPPORT-P0.md`, dont le bloc « Validation » reste
