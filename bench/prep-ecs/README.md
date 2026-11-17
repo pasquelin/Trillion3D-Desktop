@@ -528,19 +528,19 @@ plus fort (A1 à 4 000 000 d'entités, dix mondes à la fois). La durée réelle
 
 ## Essai à blanc
 
-Le 2026-11-17, sur la machine de référence, sur le code de ce lot avant son commit, en deux
-essais (`--trial`, sortie dans le dossier brut, résultat non committé) :
+Le 2026-11-17, sur la machine de référence, sur le commit `481bf90` (sortie `trial.json`
+dans le dossier brut, non committée), toutes les parties, à tailles réduites :
+`T3DD_PREP_ECS_SAMPLES=1`, `RUNS=1`, `SIZES=10000`, 20 000 entités pour B, E, A6, A7 et A8,
+`C_SIZES=4096`, `F_SIZES=20000`, `A5_CHURN=1000`, 1 ms par échantillon et d'échauffement,
+`A8_SAMPLES=1`, partie D réduite (`D_STRUCTS=10`, `D_ENUMS=4`, `D_REPEATS=1`). Il a montré
+que les trois variantes se construisent avec le profil redit, ont le niveau et les options
+demandés, sans assertion de débogage ; que chaque cas de chaque candidate passe son
+contrôle (208 cas) ; que les lancements A7 à 1, 2, 4, 6 et 8 threads, les cinq processus de
+A8, le compte des allocations et les quatre options de la partie D tournent (graphe relevé :
+`serde` tire `syn` 3, `bevy_reflect` `syn` 2 et 3 et `unsynn`, `facet` `unsynn` seul) ; que
+le JSON a tous ses champs et chaque question sa table. Durée : 1 min 38 s, surtout les
+builds. Un premier essai, sur le code avant ses dernières retouches, avait tourné de même
+sans la partie D (198 cas).
 
-1. toutes les parties sauf D, à tailles réduites (`T3DD_PREP_ECS_SAMPLES=1`, `RUNS=1`,
-   `SIZES=10000`, 20 000 entités pour B, E, A6, A7 et A8, `C_SIZES=4096`, `F_SIZES=20000`,
-   `A5_CHURN=1000`, 1 ms par échantillon et d'échauffement) : les trois variantes se
-   construisent avec le profil redit, ont le niveau et les options demandés, tournent ;
-   chaque cas de chaque candidate passe son contrôle (198 cas) ; les lancements A7 à 1, 2,
-   4, 6 et 8 threads, les cinq processus de A8 et le compte des allocations tournent ; le
-   JSON a tous ses champs et chaque question sa table ; environ 2 minutes, surtout les
-   builds ;
-2. la partie D seule, réduite (`T3DD_PREP_ECS_D_STRUCTS=10`, `D_ENUMS=4`, `D_REPEATS=1`) :
-   voir le compte rendu de l'agent.
-
-La machine n'était pas au repos (d'autres sessions compilaient) : aucun chiffre de ces
-essais n'est une mesure, aucun n'est publié.
+La machine n'était pas au repos (d'autres sessions compilaient, charge de 485 % à la fin) :
+aucun chiffre de ces essais n'est une mesure, aucun n'est publié.
