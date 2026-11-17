@@ -92,7 +92,10 @@ wgpu = "30"
 
 # --- Profiles ---------------------------------------------------------------
 # dev: fast iteration. Criterion C-1: incremental build of a leaf crate under 5 s.
-# Settings to be refined in P0 by measurement (dynamic linking, Cranelift, linker).
+# Measured in P0 (bench/temps-de-build/README.md): full debug information instead of line
+# tables costs the example a little (1.4 % cold, 4 ms incremental) and buys nothing the
+# skeleton needs, so the profile stays as prepared. To be measured again in P1, on code
+# that gives debug information weight.
 [profile.dev]
 opt-level = 1
 debug = "line-tables-only"
@@ -107,6 +110,8 @@ debug = false
 # maintainer. `strip`: shipped code is not readable, the symbols are removed (DEC-067).
 # The profile of a shipped game belongs to the game's project: `application-native.md`
 # (P7) sets it the same way. The `profiling` profile keeps its symbols, for Tracy.
+# Checked in P0 on the example (bench/temps-de-build/README.md): no symbol of the engine
+# is left in a release executable, a profiling one keeps them all.
 [profile.release]
 opt-level = 3
 lto = "fat"
