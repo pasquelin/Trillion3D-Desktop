@@ -73,7 +73,7 @@ const CARGO_HOME_LABEL: &str = "<cargo home>";
 
 /// What stands for the home directory of the user in a result: results are committed, and
 /// the name of the user is not part of them.
-pub const HOME_LABEL: &str = "<home>";
+const HOME_LABEL: &str = "<home>";
 
 /// What a result records for `CARGO_HOME` when it names the default place, the
 /// configuration directory of the home directory.
@@ -510,7 +510,7 @@ impl Toolchain {
 /// written as a label. `CARGO_HOME` at its default place, which the Cargo of rustup always
 /// sets, is only said to be the default.
 fn recorded_environment(home: Option<&Path>) -> Vec<(String, String)> {
-    let default_cargo_home = home.map(|home| home.join(CONFIGURATION_DIRECTORY));
+    let cargo_home_default = home.map(default_cargo_home);
     let mut environment: Vec<(String, String)> = env::vars_os()
         .filter_map(|(name, value)| {
             let name = name.to_string_lossy().into_owned();
@@ -518,7 +518,7 @@ fn recorded_environment(home: Option<&Path>) -> Vec<(String, String)> {
                 return None;
             }
             let value = if name == CARGO_HOME_VARIABLE
-                && default_cargo_home.as_deref() == Some(Path::new(&value))
+                && cargo_home_default.as_deref() == Some(Path::new(&value))
             {
                 DEFAULT_CARGO_HOME_VALUE.to_owned()
             } else {
@@ -570,7 +570,13 @@ fn is_recorded(name: &str) -> bool {
 fn cargo_home() -> Option<PathBuf> {
     env::var_os(CARGO_HOME_VARIABLE)
         .map(PathBuf::from)
-        .or_else(|| env::home_dir().map(|home| home.join(CONFIGURATION_DIRECTORY)))
+        .or_else(|| env::home_dir().as_deref().map(default_cargo_home))
+}
+
+/// Where Cargo makes its home when its variable is not set: the configuration directory
+/// of the home directory `home`.
+fn default_cargo_home(home: &Path) -> PathBuf {
+    home.join(CONFIGURATION_DIRECTORY)
 }
 
 /// A configuration file Cargo reads for a build of the workspace.
@@ -641,8 +647,8 @@ fn configuration_files(
         list(home, CARGO_HOME_LABEL);
     }
 
-    // Where each file lies in the working tree, if it does: git names the top of the tree
-    // resolved, and so the files are compared. Then one question to git for all of them.
+    // Where each file lies in the working tree, if it does: each file is resolved, and
+    // compared with the resolved top of the tree. Then one question to git for all of them.
     let inside: Vec<Option<PathBuf>> = found
         .iter()
         .map(|(_, file)| {

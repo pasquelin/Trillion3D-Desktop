@@ -306,7 +306,6 @@ impl Layout {
             Some(directory) => start.join(directory),
             None => workspace.target_directory.join(DEFAULT_BUILD_SUBDIRECTORY),
         };
-        // Only a directory the tool creates, or finds empty, receives its ignore file.
         let fresh = matches!(Occupant::of(&given)?, Occupant::Absent | Occupant::Empty);
         fs::create_dir_all(&given).map_err(Error::io("create directory", &given))?;
         let resolved_build = fs::canonicalize(&given).map_err(Error::io("resolve", &given))?;
@@ -626,12 +625,9 @@ mod tests {
         assert!(!outside.path().join(IGNORE_FILE).exists());
 
         // A directory the measure creates gets one.
-        let created = outside.path().join("new");
-        options.build_directory = Some(created.clone());
+        options.build_directory = Some(outside.path().join("new"));
         Layout::locate(&workspace, root, &options)?;
-        let ignore = created.join(IGNORE_FILE);
-        let ignore = fs::read_to_string(&ignore).map_err(Error::io("read", &ignore))?;
-        assert_eq!(ignore, IGNORE_TEXT);
+        assert_eq!(outside.read(&format!("new/{IGNORE_FILE}"))?, IGNORE_TEXT);
         Ok(())
     }
 

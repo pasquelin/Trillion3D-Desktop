@@ -583,14 +583,17 @@ mod tests {
     #[test]
     fn finds_the_member_of_each_unit() -> Result<()> {
         let directory = TemporaryDirectory::create("members-of-units")?;
-        // Two members whose manifests end alike: `core` and `x/core`.
-        for manifest in ["root/core/Cargo.toml", "root/x/core/Cargo.toml"] {
+        // Two members whose manifests end alike, `core` and `x/core`, their copies, and a
+        // manifest of neither.
+        for manifest in [
+            "root/core/Cargo.toml",
+            "root/x/core/Cargo.toml",
+            "snap/core/Cargo.toml",
+            "snap/x/core/Cargo.toml",
+            "elsewhere/core/Cargo.toml",
+        ] {
             directory.write(manifest, "")?;
         }
-        for manifest in ["snap/core/Cargo.toml", "snap/x/core/Cargo.toml"] {
-            directory.write(manifest, "")?;
-        }
-        directory.write("elsewhere/core/Cargo.toml", "")?;
         let root = directory.path().join("root");
         let member = |name: &str, manifest: &str| crate::workspace::Member {
             name: name.to_owned(),

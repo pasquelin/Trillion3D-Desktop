@@ -274,13 +274,12 @@ impl Workspace {
             .collect();
         let reached = self.reached(&defaults, Direction::TowardsDependencies);
         (0..self.members.len())
-            .filter(|&member| reached[member] || defaults.binary_search(&member).is_ok())
+            .filter(|&member| reached[member])
             .collect()
     }
 
     /// Which members the dependencies a build compiles lead to from `starts`, by index,
-    /// following them in `direction`. A start is reached only if a dependency leads back
-    /// to it.
+    /// following them in `direction`. The starts themselves count as reached.
     fn reached(&self, starts: &[usize], direction: Direction) -> Vec<bool> {
         let mut next = vec![Vec::new(); self.members.len()];
         for edge in self.edges() {
@@ -294,6 +293,9 @@ impl Workspace {
             next[from].push(to);
         }
         let mut reached = vec![false; self.members.len()];
+        for &start in starts {
+            reached[start] = true;
+        }
         let mut pending = starts.to_vec();
         while let Some(member) = pending.pop() {
             for &following in &next[member] {

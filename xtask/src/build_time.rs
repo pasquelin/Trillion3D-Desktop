@@ -109,7 +109,7 @@ impl Measure {
 }
 
 /// What a measure is asked to do.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, PartialEq, Eq)]
 pub struct Options {
     /// Which measure.
     pub measure: Measure,
@@ -309,36 +309,30 @@ fn measure(
     announce(progress, format_args!("priming build (not timed)"))?;
     let units = builder.priming_build()?;
     let owners = builder::members_of_units(&units, &layout.path(&layout.snapshot), workspace)?;
-    let members_built = owners.iter().flatten().collect::<BTreeSet<_>>().len();
+    let built: BTreeSet<usize> = owners.iter().flatten().copied().collect();
     let mut watch = Watch::start(&units);
-    let mut dependents_built = Vec::new();
-    let trials = match protocol {
-        Protocol::Cold => cold(builder, units.len(), &mut watch, progress)?,
-        Protocol::NoChange => no_change(builder, &mut watch, progress)?,
+    let (trials, dependents_built) = match protocol {
+        Protocol::Cold => (
+            cold(builder, units.len(), &mut watch, progress)?,
+            Vec::new(),
+        ),
+        Protocol::NoChange => (no_change(builder, &mut watch, progress)?, Vec::new()),
         Protocol::Incremental(modification) => {
-            // A dependent the build does not cover is never rebuilt: it is neither allowed
-            // nor published.
-            dependents_built = modification
+            // A dependent the build does not cover is never rebuilt: it is not published.
+            let dependents_built = modification
                 .dependents
                 .iter()
                 .copied()
-                .filter(|dependent| owners.contains(&Some(*dependent)))
+                .filter(|dependent| built.contains(dependent))
                 .collect();
-            incremental(
-                builder,
-                modification,
-                &units,
-                &owners,
-                &dependents_built,
-                &mut watch,
-                progress,
-            )?
+            let trials = incremental(builder, modification, &units, &owners, &mut watch, progress)?;
+            (trials, dependents_built)
         }
     };
     Ok(Outcome {
         trials,
         units: units.len(),
-        members_built,
+        members_built: built.len(),
         dependents_built,
     })
 }
@@ -447,15 +441,13 @@ fn no_change(
 /// trial changes the body of the probe and times a build.
 ///
 /// Every build that follows a change must compile the modified crate, and nothing but it
-/// and, when allowed, the members that depend on it and that the build covers (`owners`
-/// gives the member of each unit, `dependents` those members): a build that does otherwise
-/// times something else, and the measure stops.
+/// and, when allowed, the members that depend on it: a build that does otherwise times
+/// something else, and the measure stops.
 fn incremental(
     builder: &Builder<'_>,
     modification: &Modification,
     units: &[Unit],
     owners: &[Option<usize>],
-    dependents: &[usize],
     watch: &mut Watch<'_>,
     progress: &mut dyn Write,
 ) -> Result<Trials> {
@@ -472,7 +464,8 @@ fn incremental(
         .enumerate()
         .filter(|(_, owner)| {
             owner.is_some_and(|member| {
-                member == modification.member || dependents.binary_search(&member).is_ok()
+                member == modification.member
+                    || modification.dependents.binary_search(&member).is_ok()
             })
         })
         .map(|(index, _)| index)
@@ -578,6 +571,10 @@ mod tests {
 
     fn workspace_count<'a>(result: &'a Value, key: &str) -> Option<&'a Value> {
         result.get("workspace")?.get(key)
+    }
+
+    fn parameter<'a>(result: &'a Value, key: &str) -> Option<&'a Value> {
+        result.get("parameters")?.get(key)
     }
 
     /// A member of each trial.
@@ -762,15 +759,16 @@ mod tests {
         let result = measure(&directory, &options)?;
 
         assert_eq!(rebuilt(&result), [Some(vec!["leaf"]), Some(vec!["leaf"])]);
-        let parameters = result.get("parameters");
-        let parameter = |key: &str| parameters.and_then(|parameters| parameters.get(key));
-        assert_eq!(parameter("modified_crate"), Some(&Value::string("leaf")));
         assert_eq!(
-            parameter("modified_file"),
+            parameter(&result, "modified_crate"),
+            Some(&Value::string("leaf"))
+        );
+        assert_eq!(
+            parameter(&result, "modified_file"),
             Some(&Value::string(native("crates/leaf/src/lib.rs")))
         );
         assert_eq!(
-            parameter("modified_crate_dependents"),
+            parameter(&result, "modified_crate_dependents"),
             Some(&Value::Array(Vec::new()))
         );
         assert_eq!(
@@ -842,18 +840,18 @@ mod tests {
         options.allow_dependents = true;
         let result = measure(&directory, &options)?;
         assert_eq!(rebuilt(&result), [Some(vec!["leaf", "tool"])]);
-        let dependents = result
-            .get("parameters")
-            .and_then(|parameters| parameters.get("modified_crate_dependents"));
-        assert_eq!(dependents, Some(&Value::strings(["tool"])));
+        assert_eq!(
+            parameter(&result, "modified_crate_dependents"),
+            Some(&Value::strings(["tool"]))
+        );
 
         // A build that leaves `tool` out does not publish it as a dependent.
         options.cargo_arguments = vec!["--package".to_owned(), "leaf".to_owned()];
         let result = measure(&directory, &options)?;
-        let dependents = result
-            .get("parameters")
-            .and_then(|parameters| parameters.get("modified_crate_dependents"));
-        assert_eq!(dependents, Some(&Value::Array(Vec::new())));
+        assert_eq!(
+            parameter(&result, "modified_crate_dependents"),
+            Some(&Value::Array(Vec::new()))
+        );
         Ok(())
     }
 
