@@ -100,7 +100,7 @@ les renvoie à `reglages.md`, qui conçoit l'ordre de nos sources à partir de R
 | `EX-9` local par défaut ; distant authentifié à portées ; aucune restriction par case à cocher ; pas d'identité déclarée | §3.9 : jeton toujours exigé (constante, pas un réglage), portées par surface, identité tirée du transport |
 | `EX-10` événements abonnables numérotés sur tous les transports | §3.7.3 |
 | `EX-11` suite enregistrée rejouable, arrêt sur erreur, export d'une session | §3.8.2 |
-| `EX-12` liste, schémas et documentation par commande, outillage compris | `command.list`, `command.search`, `command.describe`, `command.catalog` ; outillage fédéré (§3.14) |
+| `EX-12` liste, schémas et documentation par commande, outillage compris | `command.list`, `command.search`, `command.describe`, `command.get_catalog` ; outillage fédéré (§3.14) |
 | `EX-13` aucun coût sur le chemin chaud pour un client connecté | §5, §6 ; test d'allocation C-2 avec commandes en vol |
 | `EX-14` test de parité des surfaces | §12, `parity_*` |
 | `EX-15` code de sortie du terminal qui reflète le résultat | §3.12.1, table des statuts de sortie |
@@ -149,9 +149,9 @@ Questions de la spec :
                                                                      │ socket locale, fil `t3dd.link.v1`
  ════════════════════════════════════════════════════════════════════╪══════════════
                        processus hôte (exemple, éditeur, jeu)         ▼
-                         t3dd_link (point d'entrée, 1 thread dédié, s'il est allumé)
+                         t3dd_link (point d'entrée, s'il est allumé ; forme en §3.1.1)
                                    │ file sans verrou (entrée)   ▲ file sans verrou (sortie)
-                                   ▼                             │ + octet de réveil
+                                   ▼                             │ + réveil sans verrou
  interface, code de jeu ──▶ t3dd_command : registre figé, catalogue en cache, porte unique,
    (appel interne)          frontière de frame, travaux de fond, anneaux d'événements, journal
                                    │ contexte par classe d'effet
@@ -175,12 +175,40 @@ Un agent qui veut un hôte sans fenêtre lance `t3dd mcp --launch <hôte> [optio
 démarre l'hôte en enfant, sans fenêtre, et relaie. Un agent qui veut l'éditeur ouvert
 lance `t3dd mcp --attach` : l'outil trouve l'hôte par son fichier d'annonce (§3.9.1).
 
+#### 3.1.1 Le point d'entrée de l'hôte : la forme la plus légère qui tient les budgets
+
+Le module `link` est pris par défaut : ce qu'il lie entre dans chaque jeu par défaut. Or
+l'outil `t3dd` existe justement pour sortir les protocoles de l'hôte ; l'hôte n'a plus à
+servir qu'**un petit nombre fixe de connexions** (l'outil `t3dd` qui relaie les agents, et
+au plus quelques appels directs d'un terminal), sur une socket locale, avec un seul
+format de message. Un exécuteur asynchrone n'y est donc pas acquis. Trois formes sont
+pesées, et **la mesure tranche** :
+
+| Forme | Threads dans l'hôte, module allumé | Réveil côté frame (une fois par frontière au plus, s'il y a une réponse) | Ce qu'elle lie dans le jeu | Identité du pair (macOS, Linux) | Windows (spécifié) |
+|-------|------------------------------------|--------------------------------------------------------------------------|----------------------------|---------------------------------|--------------------|
+| **A. Bibliothèque standard seule** : sockets bloquantes | un thread qui attend les connexions, un lecteur bloqué en lecture par connexion, un seul écrivain pour toutes les connexions (endormi, réveillé par la frame) ; avec `link.max_connections` = 2 : 4 threads, tous endormis au repos | `std::thread::Thread::unpark` sur l'écrivain. Lu dans le source de la bibliothèque standard de la toolchain 1.99.1 (commit `58cf8f9c35`, `library/std/src/sys/sync/thread_parking/`) : un échange atomique, puis un seul appel au système **si et seulement si** l'écrivain dort — sémaphore de libdispatch sous macOS (`darwin.rs`), `futex` sous Linux et sous Windows hors Windows 7 (`futex.rs`, `WakeByAddressSingle`). Aucun verrou, aucune allocation. Le `Thread` est cloné une fois à la mise en place, jamais dans la frame | rien de plus que `std` ; `nix` pour l'identité du pair | `UnixStream::peer_cred` de `std` est **instable** (`peer_credentials_unix_socket`, lu au même commit) ; `nix` 0.32.0 (MIT, interface sûre) le donne : `getpeereid` sous macOS (options `socket`, `user`), `SO_PEERCRED` sous Linux | `std` n'a ni tube nommé ni socket de domaine Unix stable sous Windows : boucle locale TCP avec le jeton seul (aucune identité du pair), ou forme B |
+| **B. `mio` seul** (1.2.5, `os-poll`, `net`, `os-ext`) | un thread, toutes les connexions | `mio::Waker::wake` : un appel au système (`kevent` avec `EVFILT_USER` sous macOS, `eventfd` sous Linux), sans verrou de notre côté | `mio` (+ `libc`), `nix` pour l'identité du pair | `nix`, comme A | `mio` a un tube nommé à interface sûre (`os-ext`) |
+| **C. `tokio` `current_thread`** (le premier brouillon) | un thread | octet écrit dans une socket de réveil non bloquante | `tokio` (`rt`, `net`, `io-util`, `time`, `sync`) et `mio` | `tokio::net::UnixStream::peer_cred` | tube nommé de `tokio` |
+
+**Règle de décision** : la forme la plus légère — A, puis B, puis C — qui tient les budgets
+de §6 (aller-retour d'un appel `immediate` ≤ 100 µs au p50 et ≤ 500 µs au p99 ; réveil côté
+frame ≤ 5 µs au p99, sans verrou ni allocation), le poids de build et la taille de
+l'exécutable d'un jeu qui prend `link` départageant ce qui est dans le bruit
+`[à mesurer : bancs préparatoires prep-commandes-reveil, prep-commandes-socket,
+prep-commandes-compilation]`. Recommandation avant mesure : **A**. Elle n'ajoute aucune
+bibliothèque d'exécution au jeu, son réveil est le plus simple, et ses threads de plus
+sont endormis, donc sans coût CPU ; leur pile se règle petite. Le reste du design ne
+dépend pas de la forme : la frame ne voit que deux files sans verrou et une fonction de
+réveil (§5). Sous Windows, la forme A passe par la boucle locale TCP avec le jeton, ce qui
+reste conforme à EX-9 (jeton toujours exigé), mais sans contrôle du pair ; si le
+mainteneur veut ce contrôle sous Windows aussi, B s'y applique seule.
+
 ### 3.2 Module au choix ou socle (DEC-101)
 
 | Partie | Socle ou module | Actif par défaut dans un nouveau projet | Ce qu'elle coûte éteinte ou absente |
 |--------|-----------------|------------------------------------------|-------------------------------------|
 | `t3dd_command`, `t3dd_command_macros` | **socle**, toujours présent : c'est par là que l'interface, le code de jeu, les outils et les autres modules agissent ; chaque module y inscrit ses commandes | — (toujours là) | Sans aucune commande : une lecture atomique par frontière de frame ; le catalogue (données statiques du binaire, plus ses octets sérialisés, construits au démarrage) ; le journal et les anneaux d'événements ne sont alloués qu'au premier usage |
-| `t3dd_link` (point d'entrée externe de l'hôte) | **module au choix**, identifiant `link` | **pris** par défaut ; **allumé** au lancement d'un hôte de développement (éditeur, exemples, `--dev`), **éteint** au lancement d'un jeu livré, qui ne l'allume que par une option de lancement explicite (`--link`) ou son réglage | Éteint : aucun thread, aucune socket, aucun fichier d'annonce, aucune mémoire hors du code. Absent : non lié (preuve par le contrôle de `core.md`). Poids dans l'exécutable : `[à mesurer : p1-simulation avec et sans le module, en P1 ; bench/build-application en P7]` |
+| `t3dd_link` (point d'entrée externe de l'hôte) | **module au choix**, identifiant `link`, hôtes `game`, `editor`, `server` ; il implémente le contrat de module de `core.md` : `declare` inscrit ses commandes `link.*`, `start` ouvre la socket et crée ses threads, `stop` les rend | **pris** par défaut ; **allumé** au lancement d'un hôte de développement (éditeur, exemples, `--dev`), **éteint** au lancement d'un jeu livré, qui ne l'allume que par une option de lancement explicite (`--link`) ou son réglage | Éteint : aucun thread, aucune socket, aucun fichier d'annonce, aucune mémoire hors du code. Absent : non lié (preuve par le contrôle de présence de `core.md`). Poids dans l'exécutable selon la forme retenue (§3.1.1) : `[à mesurer : banc préparatoire prep-commandes-compilation ; p1-simulation avec et sans le module en P1 ; bench/build-application en P7]` |
 | `t3dd_cli`, `t3dd_mcp`, `t3dd_utcp` | **outils**, ni socle ni module d'un jeu : ils vivent dans le programme `t3dd`, jamais dans un hôte | sans objet | sans objet : **un jeu livré n'embarque jamais le serveur MCP** |
 
 Pourquoi `link` est pris par défaut : un jeu doit rester pilotable pour ses tests, sa CI et
@@ -189,23 +217,50 @@ impossible) ; éteint, il ne coûte rien ; l'auteur le retire s'il veut un exéc
 qui ne peut pas l'être. Ce choix est une question au mainteneur (§13, question 2).
 
 **Les commandes d'un module suivent son état.** Chaque commande appartient à un module
-(ou au socle), par le **domaine** de son nom : le manifeste d'un module (données, `core.md`)
-déclare les domaines qu'il possède, et chaque domaine appartient à un seul module.
+(ou au socle), par le **domaine** de son nom. Règle : le domaine d'une commande d'un
+module **est le nom du module** (`sky.*` pour le module `sky`) ; un module peut posséder
+d'autres domaines s'il les déclare dans ses métadonnées (clé `domains`, `core.md`) ; un
+domaine appartient à un seul module ou au socle, vérifié au gel du registre et par
+`project.module.check`. Les domaines du socle sont fixés en §9.3.
 
 | État du module | Dans le registre et les trois surfaces | Ce que reçoit l'appelant |
 |----------------|-----------------------------------------|--------------------------|
-| absent du projet | **n'existe pas** : ni dans le registre, ni dans le terminal, ni dans MCP, ni dans le manuel UTCP | `module_absent` : « les commandes `gi.*` viennent du module `gi`, que ce projet ne prend pas ; ajoutez-le aux modules du projet puis reconstruisez ». Le registre le sait sans lier le module : il ne garde que l'**annuaire des modules du moteur** (identifiants et domaines possédés, quelques kilo-octets de données, `core.md`), pas leurs commandes |
+| absent du projet | **n'existe pas** : ni dans le registre, ni dans le terminal, ni dans MCP, ni dans le manuel UTCP | `module_absent` : « les commandes `gi.*` viennent du module `gi`, que ce projet ne prend pas ; ajoutez-le aux modules du projet (`project.module.add`) puis reconstruisez ». Le registre le sait sans lier le module : il ne garde que l'**annuaire des modules du moteur** (§3.2.1), pas leurs commandes |
 | pris, éteint | existe, listé, avec son module et l'état `module_off` dans sa disponibilité | `module_off` : « le module `gi` est éteint ; `module.enable {"name":"gi"}` l'allume ». Exception déclarée par commande (`when_module_off = allow`) : les lectures qui ne touchent que la configuration du module |
 | pris, allumé | existe, disponible selon ses autres conditions | le résultat |
 
 Un nom inconnu dont le domaine n'appartient à aucun module reçoit `unknown_command`, avec
 les noms proches. Allumer ou éteindre un module ne change pas le catalogue (ses commandes
 existent dans les deux cas) : la liste MCP reste stable et se met en cache ; seul l'état de
-disponibilité change, et l'événement `module.changed` le dit.
+disponibilité change, et les événements `module.started` et `module.stopped` le disent.
 
 Les commandes des modules (`module.list`, `module.describe`, `module.enable`,
-`module.disable`, `module.history`) sont déclarées par la façade de `core.md` avec ce
-mécanisme ; ce design en fixe la forme en §9.2.
+`module.disable`, `module.list_changes`) sont déclarées par `t3dd_module` (`core.md`) avec
+ce mécanisme ; ce design en fixe la forme en §9.2.
+
+**Le gel du registre et l'allumage pendant le jeu sont compatibles.** Au démarrage, la
+façade fait passer **tous** les modules présents par leur étape `declare` (`core.md` §3.7),
+allumés ou éteints : leurs commandes entrent au registre, qui est figé avant la première
+frame. `start` et `stop` à la demande ne changent que l'état lu par la porte (§3.5.1,
+contrôle 3) : ni le catalogue, ni son empreinte, ni les identifiants internes des
+commandes ne bougent. Le rechargement à chaud de P7 devra, lui, refaire un registre :
+nouvel appel des `declare` concernés, nouveau gel, nouveau catalogue et nouvelle empreinte,
+échange à une frontière de frame, appels en cours finis sur l'ancien registre, événement
+`command.catalog_changed` et notification MCP de liste changée ; les `CommandRef` de
+l'interface se résolvent alors par nom.
+
+#### 3.2.1 L'annuaire des modules du moteur
+
+Pour dire `module_absent` sans lier le module, chaque exécutable porte l'annuaire de
+**tous** les modules du moteur : pour chacun, son nom et les domaines qu'il possède en plus
+de son nom. Forme minimale : `&'static [ModuleEntry { name: &'static str, extra_domains:
+&'static [&'static str] }]`, environ soixante entrées ; quelques dizaines d'octets par
+entrée, moins de 4 Kio en tout. Il est tiré du catalogue des modules de `core.md`
+(`t3dd.modules.v1`, qui voyage avec l'outil `t3dd`) et écrit, comme donnée constante, dans
+le fichier que `project.module.generate` produit pour le jeu ; la façade le passe au
+registre (`RegistryBuilder::new`). Un module du moteur plus récent que l'annuaire du jeu
+n'est pas reconnu : son domaine rend `unknown_command`, et `project.module.check` signale
+l'annuaire périmé.
 
 ### 3.3 La déclaration d'une commande
 
@@ -228,6 +283,7 @@ réflexion à l'exécution, appel par appel.
 | `requires` | capacités de l'hôte (`gpu`, `window`, `editor`, `document_open`…) | §3.13 |
 | `when_module_off` | `refuse` (défaut) ou `allow` | §3.2 |
 | `idempotent` | vrai si rappeler avec les mêmes arguments ne change rien de plus | test : appel double dans l'hôte de test |
+| `alloc_free` | vrai si le gestionnaire et son résultat n'allouent rien sur la frame | test `boundary_allocates_nothing` (§6) |
 | `since`, `deprecated` | niveau d'API d'apparition ; remplaçant et échéance | §3.5.3 |
 
 Esquisse d'usage (signatures seulement) :
@@ -339,7 +395,7 @@ Format `t3dd.result.v1`, identique sur toutes les surfaces :
 |-------|------|
 | `status` | `done` (effet appliqué), `unchanged` (rien à faire : l'état valait déjà la cible ; aucun pas, aucun événement), `failed`, `pending` (travail de fond lancé, ou application différée au-delà de l'attente demandée) |
 | `result` | valeur typée selon le schéma de résultat ; pour une écriture : **l'état effectif après application**, relu, jamais la valeur demandée |
-| `error` | `{code, message, field?, hint_command?, retryable, details}` |
+| `error` | `{code, message, hint?, field?, hint_command?, retryable, details}` |
 | `invocation` | numéro d'appel de la session ; `request_key` rendue si fournie |
 | `applied_at_frame` | indice de la frame dont la frontière a appliqué la commande |
 | `undo` | `{document, step}` si un pas a été poussé ; `null` sinon, et `undoable: false` |
@@ -350,9 +406,12 @@ Format `t3dd.result.v1`, identique sur toutes les surfaces :
 
 #### 3.5.3 Codes d'erreur stables, noms stables
 
-Les codes sont des chaînes en `snake_case`, dans une liste fermée et versionnée :
-généraux (possédés par `t3dd_command`) et propres à un domaine, préfixés
-(`scene.version_too_new`). Codes généraux :
+Un code est l'`ErrorCode` de `core.md` : texte pointé en minuscules, `domaine.raison`, la
+raison en `snake_case` (`scene.version_too_new`, `alloc.pool_full`), déclaré par la macro
+`error_code!` à l'étape `declare` du module qui le possède ; une liste fermée et
+versionnée, lisible par `error.list`. Les codes généraux sont possédés par `t3dd_command`
+dans le domaine `command` (`command.module_absent`) ; ce document les cite sans leur
+préfixe. Seul `link.interrupted` appartient au module `link`. Codes généraux :
 
 | Code | Quand |
 |------|-------|
@@ -369,9 +428,23 @@ généraux (possédés par `t3dd_command`) et propres à un domaine, préfixés
 | `busy` | file d'entrée pleine ; `retryable: true`, délai conseillé |
 | `timeout`, `cancelled` | attente bornée dépassée (le travail continue : `pending`) ; annulation prise en compte |
 | `limit_exceeded` | taille de message, nombre d'éléments, budget |
-| `link_interrupted` | le lien avec l'hôte est tombé pendant un appel qui écrit : rappeler avec la même clé de requête |
+| `link.interrupted` | le lien avec l'hôte est tombé pendant un appel qui écrit : rappeler avec la même clé de requête |
 | `io_failed` | erreur d'entrée-sortie, avec sa cause |
 | `internal` | défaut du moteur ; un rapport est écrit au journal |
+
+**Correspondance avec `EngineError` de `core.md`, sans allocation sur la frame.** Une
+erreur de commande est un `CommandError { code: ErrorCode, message: MessageText, hint:
+Option<MessageText>, field: Option<FieldPath>, hint_command: Option<CommandId>,
+retryable: bool, details: Option<DetailsRef> }`. `code` passe tel quel (`&'static str`,
+rien à copier). `MessageText` est soit un texte statique, soit un texte statique et
+quelques arguments de taille fixe (entiers, noms internés, chemin de champ borné) :
+**le formatage se fait à la sérialisation**, sur le thread du point d'entrée, comme le
+journal de `core.md` formate à la lecture. Une erreur rendue à la frontière de frame
+n'alloue donc rien. `EngineError { code, message, hint }` se convertit en `CommandError`
+par `From` hors de la frame ; une erreur qui arrive avec un message déjà construit (une
+erreur d'entrée-sortie, en tâche de fond) garde son texte. `hint` (une phrase) et
+`hint_command` (la commande à appeler, structurée) coexistent : l'un pour lire, l'autre
+pour qu'un agent l'appelle sans analyser de texte.
 
 Un code ne change jamais de sens ; un code retiré n'est jamais réutilisé. Un nom de
 commande ne change pas : un renommage garde l'ancien nom comme alias déclaré
@@ -453,8 +526,8 @@ d'après la commande la plus extérieure. L'identité d'un pas est celle de l'**
 numéro d'invocation), d'un **lot** ou d'un **geste**, jamais une clé tirée du contenu :
 deux appels successifs d'un agent sur les mêmes objets font deux pas. C'est la difficulté
 relevée dans Trillion3D (étude §4.6, fusion par identifiant de contenu) ; le test
-`two_calls_same_objects_two_steps` la couvre (T3D-4). Un geste (`gesture.begin`,
-`gesture.end`) regroupe explicitement plusieurs appels d'une interface (un glisser) en un
+`two_calls_same_objects_two_steps` la couvre (T3D-4). Un geste (`gesture.open`,
+`gesture.close`) regroupe explicitement plusieurs appels d'une interface (un glisser) en un
 pas ; un agent n'en a que s'il en ouvre un. Une commande sans effet rend `unchanged` et ne
 pousse rien.
 
@@ -474,18 +547,19 @@ pub trait StepSink {
 `EditCtx` porte la `StepScope` et le `&mut dyn StepSink` ; la forme d'une `UndoEntry` et
 la pile par document sont à `scene.md`.
 
-#### 3.8.2 Journal et scripts
+#### 3.8.2 Relevé des appels et scripts
 
 Chaque commande appliquée, quelle qu'en soit l'origine (interface comprise), entre au
-**journal de session** : nom, arguments validés, statut, frame d'application, identifiants
-créés. Le journal est un anneau (`session.journal_capacity`), alloué au premier appel, et,
-si le réglage le demande, recopié en continu dans un fichier par le thread du point
-d'entrée ou une tâche de fond (jamais par la frame).
+**relevé des appels** de la session : nom, arguments validés, statut, frame
+d'application, identifiants créés. Ce relevé est typé et rejouable ; il est distinct du
+journal du moteur de `core.md` (`journal.*`, messages de diagnostic). C'est un anneau
+(`session.calls_capacity`), alloué au premier appel, et, si le réglage le demande, recopié
+en continu dans un fichier par une tâche de fond (jamais par la frame).
 
 Un **script** (`t3dd.script.v1`, JSON Lines) est une suite d'appels : un en-tête (niveau
 d'API, empreinte du catalogue, modules présents, graine d'identifiants, document de
 départ), puis une ligne par appel, avec sa frame relative facultative et un résultat
-attendu facultatif. `session.export_script` écrit le journal en script ; `script.run` le
+attendu facultatif. `session.export_script` écrit le relevé en script ; `script.run` le
 rejoue, frame par frame si les frames sont données, avec arrêt sur erreur au choix, et rend
 un rapport : résultats, écarts aux résultats attendus, statut d'ensemble. Un script qui
 nomme une commande d'un module absent échoue à la validation (`script.validate`), avant
@@ -493,12 +567,28 @@ toute exécution.
 
 #### 3.8.3 Identités dans un script rejoué
 
-Les objets créés par commande reçoivent un **identifiant stable** tiré d'une source
-déterministe : la graine de la session (inscrite dans l'en-tête du script) et le rang de la
-création dans la session, jamais un compteur du processus ni l'horloge. Rejouer le script
-depuis le même document redonne les mêmes identifiants, quel que soit ce que le processus
-a fait avant (il a pu créer et détruire d'autres objets). Un script peut aussi imposer
-l'identifiant d'un objet qu'il crée ; un identifiant déjà pris rend `id_conflict`.
+Les objets créés par commande reçoivent un **identifiant stable** (`StableId` de
+`core.md` : 64 bits de part de session, 64 bits de compteur) tiré d'une **source
+d'identifiants** propre au relevé des appels, jamais d'un compteur partagé par tout le
+processus ni de l'horloge :
+
+- **la graine** est la part de session, un entier de 64 bits écrit en 16 chiffres
+  hexadécimaux. L'hôte la fixe au démarrage : le réglage `ids.session_seed` (`core.md`) s'il
+  est donné, sinon l'entropie du système ;
+- **le compteur** est le rang de la création parmi les objets créés **par des commandes**
+  dans cette source, à partir d'une valeur de départ ;
+- l'en-tête d'un script exporté porte la graine et la valeur de départ du compteur ;
+  `script.run` installe **une source à lui**, avec cette graine et ce départ, pour la
+  durée du script, puis rend la source de la session. Ce que le processus a créé avant, ou
+  crée à côté (systèmes, chargement), passe par d'autres sources et ne décale rien.
+
+Ce qui doit être identique au rejeu pour redonner les mêmes identifiants : la graine, le
+départ du compteur, le document de départ, et la suite des commandes qui créent. Un
+script peut aussi imposer l'identifiant d'un objet qu'il crée ; un identifiant déjà pris
+(par exemple en rejouant deux fois le même script dans le même document) rend
+`id_conflict`, jamais un doublon. Le type `StableId` et la source (`IdSource { seed, next }`,
+état sauvegardable et restaurable) vivent dans le socle (`t3dd_base`) ; **quelle** source
+sert pour les objets d'un document est l'affaire de `scene.md`.
 
 Les commandes acceptent une **référence d'objet** (`ObjectRef`) : identifiant stable,
 chemin dans le document, ou poignée de session générationnelle (valide le temps du
@@ -513,7 +603,7 @@ et la source d'identifiants sont à `scene.md` et `core.md` (§13).
 | Transport | Où | Par défaut | Identité de l'appelant |
 |-----------|----|------------|------------------------|
 | appel interne | l'interface, le code de jeu, les tests | toujours | « interne » ; portées complètes, confirmation selon la politique de l'interface |
-| socket locale de l'hôte | macOS, Linux : socket de domaine Unix dans un dossier propre à l'utilisateur (droits 0700, socket 0600), plus un fichier d'annonce (hôte, projet, processus, socket, version du fil) ; Windows : tube nommé réservé à l'utilisateur (spécifié, non mesuré) | allumée selon le module `link` (§3.2) | l'utilisateur du pair, vérifié par l'identifiant du processus pair que donne le système (`peer_cred` de `tokio`), refusé s'il diffère du nôtre ; plus le jeton de session |
+| socket locale de l'hôte | macOS, Linux : socket de domaine Unix dans un dossier propre à l'utilisateur (droits 0700, socket 0600), plus un fichier d'annonce (hôte, projet, processus, socket, version du fil) ; Windows : selon la forme (§3.1.1), tube nommé réservé à l'utilisateur ou boucle locale TCP (spécifié, non mesuré) | allumée selon le module `link` (§3.2) | l'utilisateur du pair, lu au système et refusé s'il diffère du nôtre : `getpeereid` sous macOS, `SO_PEERCRED` sous Linux, par `nix` (forme A ou B) ou par `tokio` (forme C) ; plus le jeton de session ; au plus `link.max_connections` connexions |
 | entrée-sortie standard de l'outil `t3dd` | MCP lancé par un agent | à la demande de l'agent | le processus qui a lancé l'outil |
 | HTTP de l'outil `t3dd` | `127.0.0.1` littéral, port choisi au lancement et écrit dans le fichier d'annonce | **éteint** ; `t3dd serve --http` | jeton porteur obligatoire ; en-tête `Host` restreint à la boucle locale (contre la réassociation DNS) ; toute requête qui porte une `Origin` de navigateur hors de la liste est refusée (liste vide par défaut) |
 | accès hors de la machine | — | **refusé au démarrage en P1** | conçu : TLS obligatoire, jeton à portées et à durée bornée ; livré quand un chantier en aura besoin |
@@ -548,7 +638,7 @@ l'acceptation revient avec l'appel rejoué.
 #### 3.9.3 Rejeu sûr après une coupure
 
 Le relais `t3dd` ne rejoue de lui-même que les appels `observe`. Un appel qui écrit, coupé
-par la chute du lien, rend `link_interrupted`. Tout appel peut porter une **clé de
+par la chute du lien, rend `link.interrupted`. Tout appel peut porter une **clé de
 requête** ; l'hôte garde les `link.request_keys_kept` dernières clés avec leur résultat :
 rappeler avec la même clé rend le résultat déjà obtenu au lieu de réexécuter. Trillion3D
 demande à l'agent de vérifier l'état à la main (étude §6.3) ; ici, rappeler est sûr.
@@ -600,7 +690,7 @@ un appel répond comment lancer ou rejoindre un hôte.
 | 1 | `failed` : la commande a échoué |
 | 2 | ligne de commande non comprise : `unknown_command`, `invalid_arguments` |
 | 3 | refusé : `permission_denied`, `needs_confirmation`, `unavailable`, `unsupported_in_mode`, `module_off`, `module_absent` |
-| 4 | lien : aucun hôte, `link_interrupted`, `timeout` du transport |
+| 4 | lien : aucun hôte, `link.interrupted`, `timeout` du transport |
 | 5 | partiel : lot ou script sans arrêt sur erreur, au moins un appel en échec |
 
 Les statuts 0, 1 et 2 gardent le sens qu'ils avaient dans l'outillage de P0
@@ -647,8 +737,8 @@ Les statuts 0, 1 et 2 gardent le sens qu'ils avaient dans l'outillage de P0
   avant 1.2). Le manuel déclare `"utcp_version": "1.1.0"` et `manual_version` = le niveau
   d'API du catalogue. La spécification est encore marquée « brouillon » sur son site.
 - Le manuel est **généré du catalogue**, par une fonction pure ; aucune crate UTCP tierce
-  (`rs-utcp` refusée, DEC-061) ; il se lit par `utcp.manual`, s'écrit par
-  `utcp.write_manual`, se sert en `GET /utcp` quand HTTP est allumé.
+  (`rs-utcp` refusée, DEC-061) ; il se lit par `utcp.get_manual`, s'écrit par
+  `utcp.export_manual`, se sert en `GET /utcp` quand HTTP est allumé.
 - Chaque outil : `name`, `description`, `inputs`, `outputs` (l'enveloppe), `tags` (domaine,
   classe d'effet, module), `average_response_size` (mesuré par l'hôte de test), et un
   `tool_call_template` :
@@ -702,7 +792,7 @@ réflexion), déclare ses commandes avec la même macro, dans le domaine `dev`, 
 |---------------------------------|----------|--------|
 | `cargo xtask build-time <cold\|incremental\|no-change>` | `dev.build_time.measure` ; résultat `t3dd.build-time.v1` inchangé | `persist` (écrit dans son dossier de build et sa sortie) |
 | `cargo xtask crate-graph` | `dev.crate_graph.check` ; chaque violation garde son identifiant stable | `observe` |
-| `bench/temps-de-build/measure.sh` (portée en Rust, DEC-100) | `dev.bench.build_time_series` ; ses trois seuils deviennent des réglages | `persist` |
+| `bench/temps-de-build/measure.sh` (portée en Rust, DEC-100) | `dev.build_time.run_series` ; ses trois seuils deviennent des réglages | `persist` |
 | `tools/check.sh <étape>` | `dev.check.run {steps}` ; enveloppe par étape (le script reste en bash jusqu'à son portage) | `observe` |
 | état de l'instrumentation | `profiling.status` (compilée ou non, profileur connecté, port, version du protocole), déclarée par la façade de `core.md` pour `t3dd_profiling` (couche 0) | `observe` |
 
@@ -765,12 +855,12 @@ pub trait CommandPort: Send + Sync {
     fn subscribe(&self, topics: &[TopicName], sink: Box<dyn EventSink>) -> Result<SubscriptionId, CommandError>;
 }
 
-// t3dd_link — host side and client side
-pub struct LinkEndpoint; // owns the dedicated thread while on
-impl LinkEndpoint {
-    pub fn start(registry: &Registry, settings: &LinkSettings, threads: &dyn DedicatedThreads) -> Result<Self, LinkError>;
-    pub fn stop(self);
-}
+/// The only thing the frame calls to tell the endpoint that envelopes wait (§5).
+/// Implemented by t3dd_link with the form kept in §3.1.1; lock-free, never allocates.
+pub trait OutboundWaker: Send + Sync { fn wake(&self); }
+
+// t3dd_link — host side (a module: core.md's EngineModule) and client side
+pub static LINK_MODULE: ModuleDescriptor; // name "link"; declare: link.* ; start: endpoint ; stop: close
 pub struct LinkClient; // blocking client for t3dd and tests; implements CommandPort
 impl LinkClient { pub fn attach(announcement: &HostAnnouncement, token: &SessionToken) -> Result<Self, LinkError>; }
 
@@ -790,15 +880,15 @@ jeu (D1).
 | commandes `immediate` (catalogue, description, recherche, journal, état des modules, lecture d'événements) | le thread de l'appelant : thread du point d'entrée, ou thread de l'interface | tout de suite ; elles ne lisent que des données figées ou lisibles sans verrou |
 | commandes `frame_boundary` | la **frontière de commandes**, un point de synchronisation au début de chaque pas de simulation, avant les systèmes (proposé à `frame.md`) | dans l'ordre total (frame, numéro d'arrivée) ; les lectures de la frontière peuvent tourner en parallèle sur les workers (accès en lecture déclaré), les écritures ensuite, l'une après l'autre |
 | commandes `background` | tâches de l'ordonnanceur (`BackgroundRunner`) | dès que l'ordonnanceur les prend ; jamais dans la frame |
-| point d'entrée `link` | **un thread dédié**, `t3dd-link`, créé par l'ordonnanceur (thread dédié listé ici, `07-conventions-rust.md`), classe de qualité de service « utilitaire » sous macOS | seulement si le module `link` est allumé ; au repos, il dort dans l'attente du système, zéro CPU |
+| point d'entrée `link` | **threads dédiés** `t3dd-link-*`, créés par l'ordonnanceur (threads dédiés listés ici, `07-conventions-rust.md`), qualité de service « utilitaire » sous macOS : selon la forme de §3.1.1, un thread (B, C) ou un thread d'accueil, un lecteur par connexion et un écrivain (A, au plus 2 + `link.max_connections`) | seulement si le module `link` est allumé ; au repos, ils dorment dans une attente du système, zéro CPU |
 | outil `t3dd` | un autre processus | — |
 
-**Le thread du point d'entrée** fait tourner un runtime `tokio` à un seul thread
-(`current_thread`, options `rt`, `net`, `io-util`, `time`, `sync`). Il ne fait ni entrée
-standard, ni fichiers par `tokio`, ni résolution de noms : aucun thread de blocage n'est
-jamais créé. Il lit les messages de la socket, désérialise et valide les arguments
-(allocations permises : ce n'est pas la frame), pose l'appel prêt dans la **file d'entrée**,
-reçoit les résultats par la **file de sortie**, et les sérialise.
+**Les threads du point d'entrée** lisent les messages de la socket, désérialisent et
+valident les arguments (allocations permises : ce n'est pas la frame), posent l'appel prêt
+dans la **file d'entrée**, reçoivent les résultats par la **file de sortie**, et les
+sérialisent. Ils ne font ni lecture de l'entrée standard, ni fichiers, ni résolution de
+noms. Forme C seulement : le runtime `tokio` est `current_thread` et ne crée jamais de
+thread de blocage.
 
 **Frame ↔ point d'entrée, sans verrou ni attente** :
 
@@ -807,11 +897,11 @@ reçoit les résultats par la **file de sortie**, et les sérialise.
    conseillé — jamais d'attente du producteur ;
 2. frontière : une lecture atomique de « file vide ? » ; vide, elle ne fait rien d'autre ;
 3. sortie : la frontière pose les enveloppes dans une file bornée sans verrou, puis, **une
-   fois par frontière au plus et seulement si elle a posé quelque chose**, écrit un octet
-   non bloquant dans une socket de réveil que le runtime du point d'entrée surveille
-   (`WouldBlock` ignoré : un réveil est déjà en attente). Ni `Notify` ni canal de `tokio`
-   côté frame : ils prennent un verrou interne ou peuvent allouer
-   `[à mesurer : banc préparatoire prep-commandes-reveil]` ;
+   fois par frontière au plus et seulement si elle a posé quelque chose**, appelle
+   `OutboundWaker::wake` : `Thread::unpark` de l'écrivain (forme A), `mio::Waker::wake`
+   (forme B), ou un octet non bloquant dans une socket de réveil (forme C, `WouldBlock`
+   ignoré). Jamais `Notify` ni un canal de `tokio` côté frame : ils prennent un verrou
+   interne ou peuvent allouer `[à mesurer : banc préparatoire prep-commandes-reveil]` ;
 4. réveil de la boucle en pause : quand la boucle dort (pause, scène immobile), le point
    d'entrée appelle la poignée de réveil de `frame.md` après avoir posé un appel.
 
@@ -836,9 +926,10 @@ frontière voient l'état stable de fin du pas N.
 | file d'entrée, file de sortie | anneaux de capacité fixe, alloués au démarrage du point d'entrée (ou de l'interface) | session | oui : écriture et lecture sans allocation |
 | appel venu d'une surface : arguments typés | alloués par le thread du point d'entrée ; la boîte traverse la file, revient avec le résultat et est libérée par le point d'entrée | un appel | la frame ne fait ni allocation ni libération pour router |
 | appel interne d'un système (`CommandSender`) | aréna de frame (`core.md`) | jusqu'à la frontière | oui : zéro allocation du tas |
-| résultat typé | alloué par le gestionnaire s'il le faut (par exemple une liste) | un appel | dépend de la commande ; une commande qui lit sans allouer est la règle pour `frame.*`, `job.status`, `module.list` (test d'allocation) |
+| résultat typé | alloué par le gestionnaire s'il le faut (par exemple une liste) | un appel | dépend de la commande : une commande déclarée `alloc_free` n'alloue rien (test) ; les autres sont comptées à part (ci-dessous) |
+| erreur rendue à la frontière | texte statique et arguments de taille fixe, formatés à la sérialisation (§3.5.3) | un appel | aucune allocation |
 | anneaux d'événements | un par sujet, alloué au premier abonné, enregistrements de taille fixe | tant qu'un abonné existe, plus la rétention | écriture sans allocation |
-| journal de session | anneau alloué au premier appel | session | une écriture d'enregistrement fixe par commande appliquée |
+| relevé des appels | anneau alloué au premier appel | session | une écriture d'enregistrement fixe par commande appliquée |
 | table des travaux, clés de requête gardées | tables de capacité fixe (réglages) | session | non |
 
 **Budgets proposés** (à confirmer par `bench/commandes-latence`, banc annoncé) :
@@ -856,6 +947,27 @@ frontière voient l'état stable de fin du pas N.
 | appel initial MCP en mode `search` | ≤ 8 Kio |
 | mémoire au repos, module `link` éteint | aucune allocation du module |
 
+**Ce que le test C-2 compte quand la frontière applique des commandes.** Rien n'est
+retranché, rien n'est compté deux fois :
+
+1. **C-2 au sens de `core.md` §12** : frames en régime établi, point d'entrée allumé mais
+   sans appel. Fenêtre ouverte du début à la fin de la frame : 0 allocation exigée. Les
+   threads du point d'entrée, endormis, n'allouent rien ; s'ils allouaient, le compteur
+   global le verrait et le test échouerait.
+2. **`boundary_allocates_nothing`** (ce design) : des frames dont la frontière applique des
+   commandes déclarées `alloc_free` (par exemple `frame.step`, `frame.pause`,
+   `job.status`, `module.describe` à résultat de taille fixe), venues d'un système et d'une
+   surface. La fenêtre compte **par thread** : les threads du graphe de frame doivent
+   rester à 0 ; les allocations des threads du point d'entrée (lecture du JSON, boîte de
+   l'appel, sérialisation) sont **relevées et publiées à part**, par appel, jamais
+   ajoutées ni ôtées du compte de la frame. L'allocateur de comptage de `core.md` doit
+   donc savoir compter par thread (§13).
+3. **Une commande qui n'est pas `alloc_free`** (une liste, une création d'entités) alloue
+   par nature. Une frontière qui en applique une n'est pas une frame en régime établi :
+   le test la compte à part, nomme la commande et son nombre d'allocations, et le banc
+   `bench/commandes-latence` les publie. La déclaration `alloc_free` est vérifiée par le
+   test (une commande qui la porte et alloue fait échouer le test).
+
 **Quand rien ne change** : aucune commande, aucun abonné, point d'entrée éteint : rien
 n'est construit, rien n'est sérialisé, aucun thread ne tourne. Le catalogue n'est jamais
 reconstruit à une demande : un compteur `catalog_builds` le prouve (test).
@@ -865,7 +977,7 @@ reconstruit à une demande : un compteur `catalog_builds` le prouve (test).
 | # | S'applique ? | Réponse du design | Vérification |
 |---|:---:|---|---|
 | D1 | oui | Le registre est fait de données statiques, adressées par index (`CommandId`) ; travaux et abonnements par poignées générationnelles ; références d'objets par identifiant stable ou poignée (§3.8.3) ; aucun `Rc`/`Arc` dans les données de jeu (seulement dans l'outil `t3dd` et le point d'entrée). | Relecture ; `stale_reference` testé sur une poignée périmée |
-| D2 | oui | Les commandes s'appliquent à un point de synchronisation du graphe de frame ; les lectures de la frontière tournent en parallèle ; les travaux longs vont à l'ordonnanceur ; le seul thread hors ordonnanceur est `t3dd-link`, listé ici et créé par l'ordonnanceur. | Test `no_link_thread_when_off` ; compte des threads de l'hôte avec le module allumé = sans lui + 1 |
+| D2 | oui | Les commandes s'appliquent à un point de synchronisation du graphe de frame ; les lectures de la frontière tournent en parallèle ; les travaux longs vont à l'ordonnanceur ; les seuls threads hors du graphe de frame sont ceux du point d'entrée (`t3dd-link-*`), listés ici, en nombre borné (§3.1.1), créés par l'ordonnanceur. | Test `no_link_thread_when_off` ; compte des threads de l'hôte, module allumé : celui de la forme retenue (§12) |
 | D3 | oui | La frontière précède la simulation du pas N+1 et n'attend ni le rendu ni le GPU. | Relecture de l'intégration dans `frame.md` ; banc `bench/commandes-latence` |
 | D4 | oui | Routage sans allocation côté frame (§6) ; appels internes dans l'aréna de frame ; anneaux préalloués. | Test d'allocation C-2 avec commandes en vol (`boundary_allocates_nothing`) |
 | D5 | oui | Déclarations par macros dérivées à la compilation ; schémas écrits une fois depuis les descripteurs statiques de la réflexion ; aucune recherche par nom ni réflexion à l'appel (index). | Compteur `catalog_builds` ; relecture des macros |
@@ -877,7 +989,7 @@ reconstruit à une demande : un compteur `catalog_builds` le prouve (test).
 | D11 | oui | Les protocoles publics vivent dans l'outil `t3dd`, hors de l'hôte ; un message malformé rend une erreur, jamais un arrêt de l'hôte. | Test `malformed_wire_never_panics` (entrées aléatoires) ; test de coupure du relais pendant un appel |
 | D12 | non | Sans objet pour le registre : les commandes sont locales à une machine ; la réplication n'est pas une commande (`reseau.md`). Les arguments de position utilisent les positions `f64` de `t3dd_math`. | — |
 | D13 | oui | Aucune entrée-sortie dans la frame : le journal sur fichier, les écritures et les lectures de fichiers passent en tâche de fond ou sur le thread du point d'entrée. | Relecture ; banc `bench/commandes-latence` (aucune frontière au-delà du budget) |
-| D14 | oui | Les crates du moteur ne dépendent que de `t3dd_command` (léger : `serde`, `serde_json`, réflexion) ; `tokio`, `rmcp`, `hyper`, `clap` ne compilent que pour `t3dd_link` et l'outil ; génériques limités à des fonctions en ligne qui délèguent. | C-1 avec du vrai code ; `[à mesurer : banc préparatoire prep-commandes-compilation]` |
+| D14 | oui | Les crates du moteur ne dépendent que de `t3dd_command` (léger : `serde`, `serde_json`, réflexion) ; `rmcp`, `hyper`, `clap` ne compilent que pour l'outil `t3dd` ; le jeu qui prend `link` ne lie que la forme retenue en §3.1.1 (la bibliothèque standard et `nix`, `mio`, ou `tokio`) ; génériques limités à des fonctions en ligne qui délèguent. | C-1 avec du vrai code ; `[à mesurer : banc préparatoire prep-commandes-compilation]` |
 | D15 | oui | Budget par frontière ; une commande lente est signalée et doit passer en tâche de fond ; aucune attente bloquante. | Banc `bench/commandes-latence` : temps de frontière p99 sous rafale de 1 000 appels |
 | D16 | oui | Sans client : aucun thread, aucune socket, une lecture atomique par frontière ; sans abonné : aucun événement construit ; catalogue jamais reconstruit à la demande ; boucle en pause endormie jusqu'à un appel. | Test `no_link_thread_when_off` ; banc, scénario « au repos » ; C-5 de `p1-simulation` avec et sans module `link` |
 
@@ -929,7 +1041,7 @@ Défauts locaux relevés par la spec :
 | `T-CPU-3` mimalloc, arènas de frame, pools | MUST | oui (usage) | appels internes dans l'aréna de frame ; tables de capacité fixe | mesurable |
 | `T-CPU-8` changements différés appliqués en lot | SHOULD | oui | la frontière de commandes est un point de synchronisation ; les changements de structure passent par les tampons de l'ECS | mesurable |
 | `T-CPU-1` SoA, alignement, faux partage | MUST | oui (ce qui le concerne) | têtes et queues des files sur des lignes de 128 octets distinctes | mesurable |
-| `T-CPU-4` ordonnanceur conscient de la topologie | MUST | oui (usage) | le thread `t3dd-link` en qualité de service « utilitaire », pour qu'il ne prenne pas un cœur performance au repos | adaptée |
+| `T-CPU-4` ordonnanceur conscient de la topologie | MUST | oui (usage) | les threads `t3dd-link-*` en qualité de service « utilitaire », pour qu'ils ne prennent pas un cœur performance au repos | adaptée |
 | `T-REG-1`, `T-REG-3` registre et couverture des réglages | MUST | fournis à `reglages.md` | §3.11 | mesurable |
 | `T-CPU-2`, `T-CPU-6`, `T-CPU-7` | — | sans objet | aucune boucle de calcul, aucun pas de simulation, aucun gros tas | — |
 
@@ -995,29 +1107,30 @@ par la frontière (§5).
 | `command.list` | `domain?`, `module?`, `effect?`, `available_only?`, `cursor?`, `limit?` | page de l'index : nom, `summary`, classe, phase, module, disponibilité | `observe` | non | — |
 | `command.search` | `query`, `limit?` | noms classés, avec `summary` | `observe` | non | — |
 | `command.describe` | `name` | descripteur complet : schémas, détails, exemples, erreurs, classe, phase, annulation, capacités, module, disponibilité | `observe` | non | — |
-| `command.catalog` | `format: index\|full`, `fingerprint_only?` | catalogue et empreinte, niveau d'API, modules présents | `observe` | non | — |
+| `command.get_catalog` | `format: index\|full`, `fingerprint_only?` | catalogue et empreinte, niveau d'API, modules présents | `observe` | non | — |
 | `command.call` | `name`, `args`, `dry_run?`, `wait_ms?`, `request_key?` | l'enveloppe de la commande appelée (méta-outil du mode `search`) | celui de la commande appelée | selon elle | ceux de la commande |
 | `command.batch` | `steps`, `atomic?`, `stop_on_error?`, `dry_run?`, `return?` | enveloppe par pas demandé, statut d'ensemble | la plus forte des classes des pas | selon les pas | ceux des pas |
 | `job.list` | `state?`, `cursor?` | travaux en cours et fins gardées | `observe` | non | — |
 | `job.status` | `id` | état, progression, résultat si fini | `observe` | non | — |
 | `job.wait` | `id`, `wait_ms?` | comme `job.status`, après attente bornée | `observe` | non | — |
 | `job.cancel` | `id` | `stopped` vrai ou faux, ce qui reste écrit | `control` | non | `job.finished` |
-| `event.topics` | — | sujets, schémas des charges, abonnés | `observe` | non | — |
+| `event.list_topics` | — | sujets, schémas des charges, abonnés | `observe` | non | — |
 | `event.read` | `topics`, `after?`, `limit?`, `wait_ms?` | événements, dernier numéro, trous signalés | `observe` | non | — |
 | `event.subscribe` / `event.unsubscribe` | `topics` / `subscription` | identifiant d'abonnement (lié à la connexion) | `control` | non | — |
 | `session.info` | — | hôte (genre, projet, version, build, mode, capacités), transport, portées, versions de protocole, niveau d'API, empreinte du catalogue | `observe` | non | — |
-| `session.journal` | `from?`, `limit?` | appels appliqués | `observe` | non | — |
+| `session.list_calls` | `from?`, `limit?` | appels appliqués | `observe` | non | — |
 | `session.export_script` | `from?`, `to?`, `path?` | script, ou chemin écrit | `observe` sans `path`, `persist` avec | non | — |
 | `script.validate` | `path` ou `steps` | erreurs par ligne : nom, module absent, arguments | `observe` | non | — |
 | `script.run` | `path` ou `steps`, `stop_on_error?`, `timing: recorded\|asap`, `dry_run?` | rapport : résultats, écarts aux attendus, statut | la plus forte des classes du script | selon le script | ceux des appels, `job.*` |
-| `gesture.begin` / `gesture.end` | `label` / `id` | identifiant de geste | `control` | non | — |
+| `gesture.open` / `gesture.close` | `label` / `id` | identifiant de geste | `control` | non | — |
 | `confirmation.list` | — | confirmations en attente : jeton, commande, plan | `observe` | non | — |
 | `confirmation.approve` / `confirmation.reject` | `token` | résultat de la commande confirmée, ou refus | portée `approve` (jamais MCP ni HTTP) | selon la commande | `confirmation.resolved` |
-| `link.status` | — | point d'entrée allumé ou non, socket, connexions, portées par transport | `observe` | non | — |
-| `link.disconnect` | `connection` | — | `control`, portée `admin` | non | `link.disconnected` |
-| `utcp.manual` | `templates?` | manuel UTCP 1.1 | `observe` | non | — |
-| `utcp.write_manual` | `path`, `templates?` | chemin écrit | `persist` | non | — |
-| `mcp.client_config` | `client?` | ligne de configuration à donner à un client MCP (commande `t3dd mcp --attach` ou `--launch`) | `observe` | non | — |
+| `link.status` | — | point d'entrée allumé ou non, forme, socket, connexions, portées par transport | `observe` | non | — |
+| `link.connection.list` | — | connexions : transport, pair, portées, appels en cours | `observe` | non | — |
+| `link.connection.close` | `connection` | — | `control`, portée `admin` | non | `link.disconnected` |
+| `utcp.get_manual` | `templates?` | manuel UTCP 1.1 | `observe` | non | — |
+| `utcp.export_manual` | `path`, `templates?` | chemin écrit | `persist` | non | — |
+| `mcp.get_client_config` | `client?` | ligne de configuration à donner à un client MCP (commande `t3dd mcp --attach` ou `--launch`) | `observe` | non | — |
 
 Les commandes `link.*` appartiennent au module `link` (`link.status` se déclare
 `when_module_off = allow` : un point d'entrée éteint se lit par l'appel interne) ;
@@ -1032,35 +1145,52 @@ Sujets d'événements de ce design : `command.catalog_changed {fingerprint}`,
 ### 9.2 Commandes que d'autres designs déclarent avec ce mécanisme
 
 Ce design n'en est pas le propriétaire ; il les cite pour que rien ne manque (`EX-2`,
-surface minimale du brief).
+surface minimale du brief), dans leur **forme définitive** selon §9.3. Les noms de la
+colonne de gauche remplacent ceux, provisoires, de `core.md` §9 (correspondance en §13).
 
-| Commandes | Propriétaire | Remarque |
-|-----------|--------------|----------|
-| `module.list`, `module.describe`, `module.enable`, `module.disable`, `module.history` (état absent, pris éteint, allumé ; ce qui l'a allumé ou éteint : défaut du projet, commande et son invocation, besoin d'une scène) ; sujet `module.changed` | façade de `core.md` (DEC-101) | `enable`/`disable` : classe `control` ; un module qui ne peut pas changer d'état à chaud le dit (`unavailable`, raison) |
-| `log.read`, `log.set_level` ; sujet `log.entry` | `core.md` (journal de `t3dd_base`), déclarées par la façade | `t3dd_base` est en couche 0 : il ne peut pas dépendre de ce registre |
-| `memory.counters`, `memory.arenas`, `profiling.status` | `core.md`, déclarées par la façade | brief de P1, « Surface de commande minimale » ; reçu de P0 |
-| `engine.info`, `engine.shutdown` | façade de `core.md` | `shutdown` : `control` |
-| `task.workers`, `task.graph` | `ordonnanceur.md` | état des workers |
-| `entity.*`, `component.*`, `world.query`, `system.*` | `ecs.md` | — |
+| Commandes et sujets | Qui les déclare | Remarque |
+|---------------------|-----------------|----------|
+| `module.list`, `module.describe` (état, raison, mémoire de ses étiquettes, systèmes, `requires`), `module.enable`, `module.disable`, `module.list_changes` (ce qui l'a allumé ou éteint : défaut du projet, commande et son invocation, besoin d'une scène) ; sujets `module.started`, `module.stopped` | `t3dd_module` (`core.md`), à son étape `declare` | `enable` : `control` ; `disable` : `control` (rend des données d'exécution qui se reconstruisent ; aucune donnée du projet perdue) ; un module qui ne peut pas changer d'état à chaud le dit (`unavailable`, raison) |
+| `journal.read`, `journal.clear`, `journal.channel.list` ; sujets `journal.record`, `journal.cleared` | la façade `t3dd_engine` (`t3dd_journal` est en couche 0 et ne peut pas dépendre de ce registre) | `journal.clear` : `destroy` (l'historique effacé ne revient pas) ; l'abonnement passe par `event.subscribe {topics: ["journal.record"]}`, pas par une commande à part ; le niveau d'un canal est un réglage (`journal.level.<canal>`), donc `setting.set` |
+| `memory.status`, `memory.info` (allocateur), `memory.trim`, `memory.tag.list`, `memory.arena.list`, `memory.pool.list`, `memory.pressure.get`, `memory.pressure.simulate` ; sujets `memory.trimmed`, `memory.pressure.changed` | la façade `t3dd_engine` | `trim` : `control` ; `pressure.simulate` : `control` |
+| `error.list`, `name.status` | la façade `t3dd_engine` | — |
+| `engine.info`, `engine.stop` ; sujet `engine.stopping` | la façade `t3dd_engine` | `stop` : `control` (arrêt propre, ordre inverse) |
+| `profiling.status` | la façade `t3dd_engine` (`t3dd_profiling`, couche 0) | reçu de P0 |
+| `project.create`, `project.module.add`, `project.module.remove`, `project.module.suggest` (modules pris inutiles, modules manquants), `project.module.generate` (écrit la liste des modules du jeu), `project.module.check` (la liste correspond au manifeste ; l'annuaire n'est pas périmé ; un domaine par module), `project.module.export_catalog`, `project.module.check_presence` (un exécutable ne contient que les modules choisis) ; sujets `project.created`, `project.module.changed` | **l'outil `t3dd`** : ces commandes travaillent sur les fichiers d'un projet, avec ou sans hôte, dans le dépôt d'un jeu comme dans celui du moteur ; leur logique est spécifiée par `core.md` | `add`, `remove`, `generate`, `create`, `export_catalog` : `persist` ; `check`, `check_presence`, `suggest` : `observe` |
+| `task.worker.list`, `task.graph.get` | `ordonnanceur.md` | état des workers |
+| `entity.*`, `component.*`, `world.*`, `system.*` | `ecs.md` | — |
 | `scene.*`, `history.*` | `scene.md` | annulation par document |
 | `frame.step`, `frame.pause`, `frame.resume`, `frame.set_fixed_step` | `frame.md` | — |
 | `setting.*` ; sujet `setting.changed` | `reglages.md` | §3.11 |
-| `dev.*` | `xtask` (amendement de `workspace.md`) | §3.14 |
+| `dev.*` | `xtask` (amendement de `workspace.md`) | §3.14 ; propres au dépôt du moteur |
 
 ### 9.3 Grammaire des noms (pour tous les designs)
 
-- `domaine.verbe` ou `domaine.verbe_objet`, éventuellement un sous-domaine
-  (`dev.build_time.measure`) ; minuscules ASCII, chiffres, `_` ; segments séparés par `.` ;
-  64 caractères au plus.
-- Un domaine appartient à un seul module (ou au socle), déclaré dans le manifeste du
-  module (`core.md`).
-- Verbes admis, chacun avec un seul sens : `get` (un élément), `list` (énumérer, paginé),
-  `search`, `describe` (métadonnées et schéma), `read` (contenu ou flux), `set` (poser une
-  valeur), `create`, `destroy`, `add`, `remove` (appartenance à une collection), `open`,
-  `close`, `save`, `save_as`, `run`, `stop`, `pause`, `resume`, `step`, `wait`, `cancel`,
-  `enable`, `disable`, `export`, `import`, `diff`, `migrate`, `validate`, `check`,
-  `measure`, `subscribe`, `unsubscribe`, `approve`, `reject`, `status`, `info`. Une forme
-  au pluriel n'existe pas : une commande prend un ou plusieurs éléments.
+- `domaine.verbe`, `domaine.verbe_objet`, ou `domaine.sous_domaine.verbe[_objet]` ;
+  minuscules ASCII, chiffres, `_` ; segments séparés par `.` ; 64 caractères au plus.
+- **Domaine au singulier.** Un domaine appartient à un seul module ou au socle (§3.2). Le
+  domaine d'un module est son nom. Domaines du socle : `command`, `job`, `event`,
+  `session`, `script`, `gesture`, `confirmation`, `module`, `journal`, `memory`, `error`,
+  `name`, `engine`, `profiling`, `task`, `entity`, `component`, `world`, `system`, `scene`,
+  `history`, `frame`, `setting`. Domaines de l'outil `t3dd` : `project`, `mcp`, `utcp`.
+  Domaine de l'outillage du dépôt : `dev`.
+- **Sous-domaine ou verbe et objet** : un sous-domaine quand l'objet est une collection
+  ou une chose qui a plusieurs verbes (`memory.pressure.get`, `memory.pressure.simulate` ;
+  `project.module.add`, `project.module.remove`) ; sinon le verbe et l'objet en un segment
+  (`event.list_topics`, `session.export_script`).
+- **Verbes admis**, chacun avec un seul sens : `get` (un élément), `list` (énumérer,
+  paginé), `search`, `describe` (métadonnées et schéma), `read` (contenu ou flux), `set`
+  (poser une valeur), `create`, `destroy`, `add`, `remove` (appartenance à une
+  collection), `open`, `close`, `save`, `save_as`, `run`, `stop`, `pause`, `resume`,
+  `step`, `wait`, `cancel`, `enable`, `disable`, `export`, `import`, `generate` (écrire un
+  fichier dérivé), `diff`, `migrate`, `validate`, `check`, `measure`, `trim` (rendre de la
+  mémoire gardée), `clear` (vider), `simulate`, `suggest`, `subscribe`, `unsubscribe`,
+  `approve`, `reject`, `status`, `info`. La liste ne s'allonge que par amendement de ce
+  design. Une forme au pluriel n'existe pas : une commande prend un ou plusieurs éléments.
+- **Sujets d'événements** : `domaine[.sous_domaine].evenement`, l'événement étant un
+  participe passé (`module.started`, `memory.trimmed`) ou un nom (`job.progress`,
+  `journal.record`).
+- **Codes d'erreur** : `domaine.raison` (§3.5.3).
 - Aucun nom ne reprend le vocabulaire d'Unreal ni celui que Trillion3D en tient
   (T3D-10) ; le contrôle du vocabulaire s'applique aux noms de commandes.
 
@@ -1078,11 +1208,12 @@ design en fixe la liste et les défauts.
 | `job.finished_kept` | entier | 20 : indice Trillion3D | 0 à 4 096 | travaux | moteur | immédiat | — |
 | `event.ring_capacity` | entier | 1 024 enregistrements par sujet : quelques secondes d'événements fréquents ; à mesurer | 64 à 1 048 576 | enregistrements | moteur | au prochain abonnement | — |
 | `event.max_subscriptions` | entier | 64 | 1 à 4 096 | abonnements | moteur | immédiat | — |
-| `session.journal_capacity` | entier | 4 096 appels | 0 à 1 048 576 | appels | moteur, projet | rechargement | — |
-| `session.journal_file` | chemin ou vide | vide (pas de copie sur disque) | — | — | utilisateur, session | immédiat | — |
+| `session.calls_capacity` | entier | 4 096 appels | 0 à 1 048 576 | appels | moteur, projet | rechargement | — |
+| `session.calls_file` | chemin ou vide | vide (pas de copie sur disque) | — | — | utilisateur, session | immédiat | — |
 | `link.enabled` | booléen | vrai pour un hôte de développement, faux pour un jeu livré (§3.2) | — | — | projet, plateforme, session | immédiat | — |
 | `link.socket_dir` | chemin | dossier d'exécution propre à l'utilisateur (`$TMPDIR` sous macOS, `$XDG_RUNTIME_DIR` sous Linux) | — | — | utilisateur | redémarrage du point d'entrée | — |
-| `link.max_connections` | entier | 16 | 1 à 1 024 | connexions | moteur | immédiat (nouvelles connexions) | — |
+| `link.max_connections` | entier | 4 : l'outil `t3dd`, qui rassemble les agents, plus trois appels directs d'un terminal ; au-delà, `busy` | 1 à 64 | connexions | moteur | immédiat (nouvelles connexions) | — |
+| `link.thread_stack_bytes` | entier | 128 Kio, à mesurer (le plus haut niveau de pile relevé, doublé) | 16 Kio à 8 Mio | octets | moteur | redémarrage du point d'entrée | — |
 | `link.max_message_bytes` | entier | 64 Mio : indice Trillion3D (images, fichiers) | 64 Kio à 1 Gio | octets | moteur | immédiat | — |
 | `link.call_timeout_ms` | entier | 60 000 : indice Trillion3D | 1 000 à 3 600 000 | ms | outil `t3dd`, session | immédiat | — |
 | `link.request_keys_kept` | entier | 256 | 0 à 65 536 | clés | moteur | immédiat | — |
@@ -1101,7 +1232,7 @@ design en fixe la liste et les défauts.
 | `cli.output` | choix | `auto` (JSON hors terminal, humain sinon) | `auto`, `json`, `human` | — | utilisateur, session | immédiat | — |
 | `cli.color` | choix | `auto` | `auto`, `always`, `never` | — | utilisateur, session | immédiat | — |
 | `script.stop_on_error` | booléen | vrai | — | — | session | immédiat | — |
-| `catalog.cache_dir` | chemin | dossier de cache de l'utilisateur | — | — | utilisateur | immédiat | — |
+| `command.catalog_cache_dir` | chemin | dossier de cache de l'utilisateur | — | — | utilisateur | immédiat | — |
 
 Constantes gardées en dur, et pourquoi chacune ne peut pas être un réglage :
 
@@ -1117,6 +1248,7 @@ Constantes gardées en dur, et pourquoi chacune ne peut pas être un réglage :
 | grammaire des noms, longueur maximale 64, liste des verbes | — | contrat de nommage, vérifié par test ; la changer est un amendement |
 | liste des codes d'erreur généraux | §3.5.3 | contrat stable ; un code ne change jamais de sens |
 | préfixe de longueur des messages du fil | 4 octets | invariant de format |
+| forme du point d'entrée (§3.1.1) | celle que la mesure retient | un choix de construction, pas de fonctionnement : garder les trois formes pour les choisir par réglage ferait peser les trois dans chaque jeu, contre le but même du choix |
 
 ### Dans l'éditeur
 
@@ -1140,7 +1272,9 @@ LGPL-2.1-or-later, déjà cité par `deny.toml`).
 |------------|---------|------------------|---------|-------------------------------|---------|--------------|
 | `serde` | 1.0.229 | `derive` | MIT OR Apache-2.0 | toutes dans la liste blanche | admise | `t3dd_command` et tout le reste |
 | `serde_json` | 1.0.154 | `preserve_order` | MIT OR Apache-2.0 | idem | admise | idem |
-| `tokio` | 1.54.1 | sans défaut ; `rt`, `net`, `io-util`, `time`, `sync` ; `io-std` dans l'outil seulement | MIT | idem | admise | `t3dd_link`, outil `t3dd` |
+| `tokio` | 1.54.1 | sans défaut ; `rt`, `net`, `io-util`, `time`, `sync` ; `io-std` dans l'outil seulement | MIT | idem | admise | outil `t3dd` ; `t3dd_link` seulement si la forme C est retenue (§3.1.1) |
+| `mio` | 1.2.5 | sans défaut ; `os-poll`, `net`, `os-ext` | MIT | `libc` : MIT OR Apache-2.0 ; `cargo deny` : ok | admise | `t3dd_link` si la forme B est retenue |
+| `nix` | 0.32.0 (2026-11-17) | sans défaut ; `socket`, `user` | MIT | `bitflags`, `cfg-if`, `libc`, `memoffset` : MIT ou MIT OR Apache-2.0 ; `cargo deny` : ok | admise | `t3dd_link`, formes A et B : identité du pair sous macOS et Linux |
 | `rmcp` | 3.10.0 (2026-11-12) | sans défaut ; `server`, `transport-io`, `transport-streamable-http-server` | Apache-2.0 | idem (`schemars`, `uuid`, `sha2`, `chrono`, `tokio-util`…) | admise | `t3dd_mcp` |
 | `hyper` | 1.12.0 | sans défaut ; `server`, `http1` | MIT | idem | admise | `t3dd_cli` (serveur HTTP de l'outil) |
 | `hyper-util` | 0.1.21 | sans défaut ; `tokio`, `server`, `http1` | MIT | idem | admise | idem |
@@ -1163,8 +1297,9 @@ de la réflexion, et le design le dira.
 l'entrée et la sortie standard (`rmcp` lit l'entrée standard par `tokio`, qui la lit par un
 thread de blocage hors de Linux : source de `rmcp` 3.10.0 lu le 2026-11-17 ;
 `max_blocking_threads` = 2). C'est un outil, pas le moteur : la règle « pas de thread
-hors de l'ordonnanceur » ne s'y applique pas. Dans l'hôte, `tokio` ne tourne que sur le
-thread `t3dd-link`, sans thread de blocage (§5) ; `rmcp` n'y est jamais lié.
+hors de l'ordonnanceur » ne s'y applique pas. **Dans l'hôte, aucun exécuteur asynchrone
+n'est acquis** : la forme du point d'entrée se tranche par la mesure (§3.1.1), la
+bibliothèque standard seule en premier ; `rmcp`, `hyper` et `clap` n'y sont jamais liés.
 
 **Pas de crate UTCP** (DEC-061) : `rs-utcp` 0.3.2 tire une dépendance sous MPL-2.0 ; la
 bibliothèque de référence Python est elle aussi sous MPL-2.0 ; la documentation de l'API
@@ -1175,10 +1310,11 @@ manuel est écrit de notre main à partir des pages de la spécification.
 ### Frontières non Rust
 
 Aucune. Tout tient en Rust sûr. Les appels au système passent par des bibliothèques à
-interface sûre : la socket locale et l'identifiant du pair par `tokio` (`peer_cred`), le
-hasard par `getrandom`, la qualité de service du thread par l'interface que fournira
+interface sûre : la socket locale par la bibliothèque standard (ou `mio`, ou `tokio`,
+selon §3.1.1), l'identifiant du pair par `nix` (`getpeereid`, `SO_PEERCRED`) ou `tokio`, le
+réveil par `Thread::unpark` (son source a été lu, §3.1.1), le hasard par `getrandom`, la qualité de service du thread par l'interface que fournira
 `ordonnanceur.md`. Les bibliothèques tierces qui contiennent du `unsafe` : `tokio`,
-`hyper`, `mio` (largement éprouvées, sous audit et fuzzing continus de l'écosystème),
+`hyper`, `mio`, `nix` (largement éprouvées, sous audit et fuzzing continus de l'écosystème),
 `serde_json` (éprouvée), `rmcp` (une occurrence relevée dans son source ; SDK officiel,
 suites de conformité en CI), `getrandom` (éprouvée, interface sûre).
 
@@ -1191,13 +1327,16 @@ suites de conformité en CI), `getrandom` (éprouvée, interface sûre).
 | Collecte automatique des commandes par sections de l'éditeur de liens ou code avant `main` (`inventory`, `linkme`) | aucune liste à tenir | ordre d'inscription non déterministe ou propre à la plateforme ; code avant `main` ; une commande d'un module absent pourrait réapparaître ; l'inscription explicite par module suit DEC-101 |
 | Une commande par réglage | chaque réglage serait un outil MCP | des milliers d'outils (la spec en compte environ 11 000 côté Unreal) ; commandes génériques `setting.*` à schéma par réglage |
 | Exposer tout le catalogue en outils MCP par défaut | natif pour les clients | le contexte d'un agent sature (Trillion3D : 630 Ko) ; `all` reste un réglage |
+| `tokio` d'office dans l'hôte (le premier brouillon) | un seul thread pour toutes les connexions ; même code que l'outil | `tokio` et `mio` liés dans chaque jeu qui prend `link`, pris par défaut, alors que l'hôte ne sert que quelques connexions d'un seul format ; gardé comme forme C, retenu seulement si les formes A et B ne tiennent pas les budgets (§3.1.1) |
+| `mio` d'office dans l'hôte | un thread, toutes les connexions, réveil natif | plus lourd que la bibliothèque standard sans gain démontré ; forme B, départagée par la mesure |
+| Un thread par connexion pour écrire (forme A) | aucun écrivain partagé | un thread de plus par connexion pour rien : un seul écrivain, avec un délai d'écriture borné, sert toutes les connexions, et un client lent est coupé au lieu de bloquer les autres |
 | Réveil par `tokio::sync::Notify` ou un canal de `tokio` depuis la frame | une ligne de code | verrou interne ou allocation possible sur le chemin de la frame |
 | Sonder la file de sortie à cadence fixe | aucun réveil à faire | coût au repos et latence ajoutée ; contraire à D16 |
 | Fusionner les pas d'annulation par identifiant de contenu | regroupe les glissers sans geste | fond deux appels d'agent en un pas (étude §4.6) |
 | Un langage de script (boucles, conditions) | scripts plus puissants | un interpréteur (D9) ; les lots avec références couvrent le besoin d'un agent |
 | Essai à blanc par copie complète du monde | universel sans travail par commande | coût proportionnel au monde ; le plan par commande est imposé par la macro |
 | Codes d'erreur numériques | compacts | illisibles pour un agent, collisions entre domaines ; chaînes préfixées par domaine |
-| Socket TCP de boucle locale pour l'hôte | identique sur les trois systèmes | toute application locale l'atteint, navigateur compris ; la socket de domaine Unix est réservée à l'utilisateur par le système de fichiers |
+| Socket TCP de boucle locale pour l'hôte sous macOS et Linux | identique sur les trois systèmes | toute application locale l'atteint, navigateur compris ; la socket de domaine Unix est réservée à l'utilisateur par le système de fichiers. Gardée seulement sous Windows en forme A, avec le jeton |
 | Garder `xtask` sans dépendance, avec un catalogue écrit à la main | aucune dépendance | une surface écrite à la main (PIL-2) ; DEC-100 veut le banc porté avec le registre |
 | Gabarit UTCP de type `mcp` (le client UTCP passe par notre serveur MCP) | un seul serveur | contraire au principe d'UTCP (appel direct) ; garde les gabarits `cli` et `http` |
 
@@ -1206,11 +1345,12 @@ suites de conformité en CI), `getrandom` (éprouvée, interface sûre).
 | Critère | Comment il est mesuré | Banc ou test | Seuil |
 |---------|-----------------------|--------------|-------|
 | C-8 couverture de commande | pour **trois compositions** de modules (tous les modules du moteur ; le socle seul ; un sous-ensemble tiré d'une graine écrite dans le test) : chaque commande présente est dans l'arbre du terminal, dans `tools/list` en mode `all` (schémas identiques au catalogue, indices cohérents avec la classe) et dans le manuel UTCP ; aucune commande d'un module absent n'y est ; chaque domaine d'un module absent rend `module_absent` sur les trois surfaces ; chaque liaison d'interface résout une commande présente ; les commandes fédérées de `xtask` sont présentes | tests `parity_terminal`, `parity_mcp_schemas`, `parity_utcp`, `parity_absent_modules`, `parity_ui_bindings` ; étape `command-parity` de `tools/check.sh` | 100 % |
-| C-2 zéro allocation | frontière avec et sans commandes en vol (`frame.step`, `job.status`, `module.list` venues d'une surface et d'un système), allocateur de test de `core.md` | `boundary_allocates_nothing` | 0 |
+| C-2 zéro allocation | (1) frames en régime établi, point d'entrée allumé sans appel : test C-2 de `core.md` ; (2) frontière qui applique des commandes `alloc_free` venues d'une surface et d'un système, compte par thread ; les commandes qui allouent, comptées et publiées à part (§6) | `bench/alloc-frame` (`core.md`) ; `boundary_allocates_nothing` | 0 sur les threads du graphe de frame |
 | C-5 scène immobile (contribution) | `p1-simulation` en pause, avec et sans module `link` allumé, sans client | `bench/scene-immobile-cpu` | écart dans le bruit du banc ; ≤ 50 ns par frontière (`bench/commandes-latence`) |
 | Coût, latence, réveil | budgets de §6 : frontière vide, routage, réveil, `describe`, gel du catalogue, allers-retours `immediate` et `frame_boundary`, rafale de 1 000 appels | `bench/commandes-latence` (annoncé, après implémentation) | budgets §6 |
-| Threads | hôte avec module `link` éteint : aucun thread de plus ; allumé : un seul | `no_link_thread_when_off`, `one_link_thread_when_on` | exact |
-| Module pris, éteint : ne coûte rien (DEC-101) | `link` éteint : aucune allocation du module, aucun thread, aucune socket ; poids de `p1-simulation` avec et sans le module | tests ci-dessus ; mesure de taille dans le rapport de P1 ; `bench/build-application` en P7 | rien éteint ; poids publié |
+| Threads | hôte avec module `link` éteint : aucun thread de plus ; allumé : ceux de la forme retenue, pas un de plus (A : 2 + connexions ouvertes ; B, C : 1) | `no_link_thread_when_off`, `link_threads_match_form` | exact |
+| Module pris, éteint : ne coûte rien (DEC-101) | `link` éteint : aucune allocation du module, aucun thread, aucune socket ; poids de `p1-simulation` avec et sans le module ; présence vérifiée par `project.module.check_presence` | tests ci-dessus ; mesure de taille dans le rapport de P1 ; `bench/build-application` en P7 | rien éteint ; poids publié |
+| Forme du point d'entrée | bancs préparatoires (réveil, socket, compilation et taille) sur les trois formes | `prep-commandes-reveil`, `prep-commandes-socket`, `prep-commandes-compilation` | la plus légère qui tient les budgets de §6 |
 
 Tests unitaires et d'intégration prévus, outre la table : `call_never_panics` et
 `malformed_wire_never_panics` (entrées aléatoires), `every_outcome_has_declared_code`,
@@ -1235,10 +1375,10 @@ de démonstration le rejoue deux fois avec les mêmes identifiants.
 
 | Écart | Coût | Raison |
 |-------|------|--------|
-| Une crate ajoutée : `t3dd_link` (couche 5) | une crate de plus au squelette (DEC-015 le permet) | le point d'entrée de l'hôte et son client ne doivent tirer ni `clap` ni `rmcp`, et l'hôte ne doit pas dépendre du terminal ; sans elle, chaque hôte lierait la pile MCP |
+| Une crate ajoutée : `t3dd_link` (couche 5, un module : `link`) | une crate de plus au squelette (DEC-015 le permet) | le point d'entrée de l'hôte et son client ne doivent tirer ni `clap` ni `rmcp`, et l'hôte ne doit pas dépendre du terminal ; sans elle, chaque hôte lierait la pile MCP |
 | `schemars` non retenue pour nos crates | §10 | une seule réflexion |
 | Accès hors de la machine non livré en P1 | aucun usage en P1 | PIL-9 est tenu en le refusant tant que TLS et les jetons à portées n'existent pas |
-| La ligne de commande de `cargo xtask` change | les documents et la CI qui l'appellent | amendement de `workspace.md`, lot d'outillage de P1 |
+| La ligne de commande de `cargo xtask` change ; les commandes de modules que `core.md` plaçait dans `cargo xtask` passent à l'outil `t3dd` (`project.module.*`) | les documents et la CI qui l'appellent | un vrai jeu vit hors du dépôt du moteur, où `cargo xtask` n'existe pas ; amendement de `workspace.md`, lot d'outillage de P1 |
 | Le schéma du manuel UTCP est écrit par nous | il peut s'écarter de la spécification | la spécification n'en publie pas ; question 1 |
 
 ### Risques
@@ -1249,46 +1389,96 @@ de démonstration le rejoue deux fois avec les mêmes identifiants.
   reste généré, donc il suit une nouvelle version par un changement de la génération.
 - Ce design dépend de cinq designs écrits en même temps (attentes ci-dessous) : un
   désaccord se règle par amendement avant validation.
-- Windows (tube nommé, qualité de service) et Linux : spécifiés, vérifiés seulement par la
-  CI.
+- Windows (tube nommé ou TCP selon la forme, qualité de service) et Linux : spécifiés,
+  vérifiés seulement par la CI.
+- La forme A crée un lecteur par connexion : si un usage demande beaucoup de connexions
+  directes, les threads croissent ; `link.max_connections` le borne, et l'outil `t3dd`
+  rassemble les agents sur une seule connexion.
 
 ### Attendu de `core.md`
 
-1. **Types d'erreur** qui exposent un code machine stable (`&'static str`), pour la
-   correspondance avec nos codes généraux.
-2. **Identifiants** : poignée générationnelle (index, génération) avec une forme textuelle
-   stable ; identifiant stable de 128 bits ; compteur monotone de session ; la source
-   d'identifiants à graine si elle vit dans le socle (sinon `scene.md`).
-3. **Temps** : indice de frame, horloge monotone pour l'horodatage du journal, heure UTC
-   pour l'audit.
-4. **Journal du moteur** : anneau numéroté lisible depuis un autre thread sans verrou
-   (`log.read` après un numéro), filtre par niveau, crochet d'émission vers le sujet
-   `log.entry` sans coût sans abonné ; les commandes `log.*` déclarées par la façade.
-5. **Mémoire** : aréna de frame pour `CommandSender` ; allocateur de test qui compte, pour
-   `boundary_allocates_nothing` ; une **file bornée sans verrou** à plusieurs producteurs
-   et un consommateur, et un **anneau** à enregistrements de taille fixe, dans le socle
-   (conteneurs propres au moteur).
-6. **Hachage par contenu** stable pour l'empreinte du catalogue.
-7. **Modules (DEC-101)** : l'**annuaire des modules du moteur** (identifiants, domaines de
-   commandes possédés, données de quelques kilo-octets, présent dans tout exécutable) ;
-   l'ensemble des modules présents du projet ; l'état de chaque module (absent, pris
-   éteint, allumé), lisible sans verrou à chaque appel ; l'historique de ce qui l'a allumé
-   ou éteint (défaut du projet, commande et invocation, besoin d'une scène) ; le sujet
-   `module.changed` ; les commandes `module.*` de §9.2 ; un domaine possédé par un seul
-   module, vérifié au gel du registre.
-8. **Façade** : appelle `add_set` pour le socle puis pour chaque module **présent**, dans
-   l'ordre de démarrage tiré du graphe des modules présents ; gèle le registre avant la
-   première frame ; fournit le `BackgroundRunner` (sur l'ordonnanceur) ; démarre
-   `LinkEndpoint` selon `link.enabled` et le profil de l'hôte (développement, jeu livré,
-   sans fenêtre) ; annonce les capacités de l'hôte ; déclare les commandes du socle
-   (`log.*`, `memory.*`, `profiling.status`, `engine.*`).
-9. Le **jeu de modules actifs par défaut** d'un nouveau projet comprend `link`, éteint au
-   lancement d'un jeu livré (§3.2, question 2).
+Mise en accord faite le 2026-11-17 sur le brouillon de `core.md` (§3.2 à §3.10, §4, §9).
+
+1. **Erreurs.** `ErrorCode` (texte pointé, `domaine.raison`) et `EngineError { code,
+   message, hint }` conviennent : ce design en fait sa forme de code (§3.5.3). Ce qu'il
+   faut en plus : un message qui **n'alloue pas** quand une erreur naît à la frontière de
+   frame — un texte statique avec quelques arguments de taille fixe, formaté à la
+   lecture, comme le journal (`MessageText`, §3.5.3) — et la conversion `From<EngineError>`
+   vers `CommandError`. Les codes généraux des commandes vivent dans le domaine `command`.
+2. **Identifiants.** `RawHandle` et `StableId(u128)` (64 bits de session, 64 bits de
+   compteur) conviennent. Ce qu'il faut : (a) la part de session **donnée au démarrage**
+   par un réglage `ids.session_seed` (entier de 64 bits, 16 chiffres hexadécimaux), à
+   défaut l'entropie du système ; (b) une **source d'identifiants instanciable**,
+   `IdSource { seed: u64, next: u64 }`, dans `t3dd_base`, dont l'état se lit et se
+   restaure, et dont on peut créer plusieurs instances (celle du relevé des appels, celle
+   d'un script en cours, d'autres pour le chargement) : un compteur unique pour tout le
+   processus ne permet pas le rejeu (§3.8.3) ; (c) une forme textuelle de `StableId`
+   stable entre versions.
+3. **Temps.** Les temps monotones en nanosecondes conviennent pour tout ce qui ordonne.
+   Ce qu'il faut en plus, **dans le socle** (`t3dd_base`) : `UtcTime(i64)`, nanosecondes
+   depuis l'époque Unix, en temps universel, et `UtcClock::now()` sur
+   `std::time::SystemTime`. Usage : l'horodatage d'audit d'un appel externe, l'en-tête d'un
+   script, le relevé des appels. Jamais pour ordonner (l'heure du système peut reculer),
+   jamais lu dans une frame.
+4. **Journal.** La forme de `core.md` §3.5 (enregistrements de 128 octets, file bornée sans
+   verrou, service qui vide dans un historique borné, formatage à la lecture) **suffit**,
+   avec trois précisions : (a) un **numéro de séquence** croissant posé à chaque
+   enregistrement quand le service le range, pour que `journal.read {since}` reprenne sans
+   doublon ni trou caché ; (b) la lecture (`t3dd_journal::read`) appelable depuis un
+   thread du point d'entrée, sans jamais prendre un verrou que la frame prend (un verrou
+   entre le service et le lecteur est admis : aucun des deux n'est la frame) ; (c) un
+   **crochet** appelé par le service à chaque lot rangé, pour émettre le sujet
+   `journal.record` quand il a un abonné, et les pertes par écrasement, pour émettre
+   `event.gap`. Le coût reste chez le service, jamais chez celui qui écrit. Le retard
+   d'un événement de journal est celui du service (`journal.drain_interval_ms`, 100 ms).
+5. **Mémoire.** L'aréna de frame (`FrameScratch`) pour `CommandSender` ; `BoundedQueue`
+   pour les files d'entrée et de sortie ; un anneau à enregistrements de taille fixe pour
+   les sujets d'événements et le relevé des appels (dans `t3dd_collections`) ; et un
+   **allocateur de comptage qui compte par thread** (ou qui filtre par ensemble de
+   threads), pour que `boundary_allocates_nothing` sépare les threads du graphe de frame
+   des threads du point d'entrée (§6).
+6. **Empreinte de contenu** : `ContentHash` (BLAKE3) pour l'empreinte du catalogue ; ce
+   design en est un premier utilisateur, en P1.
+7. **Modules (DEC-101).** Le mécanisme de `core.md` §3.6 et §3.7 convient. Ce qu'il faut
+   en plus : (a) une clé `domains` facultative dans `[package.metadata.t3dd.module]`
+   (domaines de commandes et de réglages possédés en plus du nom du module) ; (b)
+   l'**annuaire des modules du moteur** (§3.2.1 : nom et domaines de chaque module, moins
+   de 4 Kio), écrit comme donnée constante dans la liste que `project.module.generate`
+   produit pour le jeu, et passé par la façade au registre ; (c) l'état d'un module lisible
+   **sans verrou** à chaque appel (une valeur atomique par module) ; (d) l'historique de ce
+   qui l'a allumé ou éteint ; (e) un état initial qui dépend du profil de lancement, pour
+   `link` : allumé pour un hôte de développement, éteint pour un jeu livré
+   (`initial-state` par hôte, ou un défaut de `module.link.initial_state` qui dépend du
+   profil).
+8. **Façade et modules.** Tous les modules présents passent par `declare` avant le gel du
+   registre, allumés ou éteints (§3.2) ; la façade appelle `add_set` pour le socle et
+   chaque module présent dans l'ordre de démarrage ; elle fournit le `BackgroundRunner`,
+   annonce les capacités de l'hôte (`gpu`, `window`, `editor`…) et déclare les commandes
+   de la couche 0 (§9.2). `link` démarre et s'arrête comme tout module (`start`, `stop`).
+9. **Le jeu de modules actifs par défaut** d'un nouveau projet comprend `link`
+   (`active-by-default = true`), éteint au lancement d'un jeu livré (§3.2, question 2).
+
+### Ce que `core.md` doit changer pour s'aligner
+
+| Point | Ce que `core.md` écrit aujourd'hui | Ce qu'il doit écrire |
+|-------|------------------------------------|----------------------|
+| Surfaces | §3.2 : `t3dd_cli`, `t3dd_mcp`, `t3dd_utcp` proposés comme modules | ce sont des **outils** du programme `t3dd` (hôte « outil »), jamais dans un jeu ; le seul module est `link` (`t3dd_link`, couche 5), pris par défaut, éteint au lancement d'un jeu livré |
+| Noms des commandes | §9 : noms provisoires | ceux de §9.2 de ce design : `journal.channels` → `journal.channel.list` ; `journal.subscribe` → supprimée (`event.subscribe` sur le sujet `journal.record`) ; `memory.tags`, `memory.arenas`, `memory.pools` → `memory.tag.list`, `memory.arena.list`, `memory.pool.list` ; `memory.allocator` → `memory.info` ; `memory.pressure` → `memory.pressure.get` ; `memory.pressure.simulate` gardé ; `names.stats` → `name.status` ; `errors.list` → `error.list` ; `engine.shutdown` → `engine.stop` ; `module.state` → `module.describe` ; ajout de `module.list_changes` ; `project.modules.add`, `remove`, `audit` → `project.module.add`, `project.module.remove`, `project.module.suggest` ; inchangés : `journal.read`, `journal.clear`, `memory.status`, `memory.trim`, `engine.info`, `module.list`, `module.enable`, `module.disable`, `project.create` |
+| Sujets d'événements | `memory.pressure_changed`, `project.modules_changed` | `memory.pressure.changed`, `project.module.changed` ; inchangés : `memory.trimmed`, `module.started`, `module.stopped`, `journal.cleared`, `journal.record`, `engine.stopping`, `project.created` |
+| Classes d'effet | colonne « Destructrice ? » | la classe de §3.4 pour chaque commande : `journal.clear` → `destroy` ; `module.disable`, `engine.stop`, `memory.trim`, `memory.pressure.simulate` → `control` ; `project.module.remove` → `persist` (le manifeste se récupère par le contrôle de version) |
+| Outillage des modules | `cargo xtask modules generate \| check \| catalog`, `cargo xtask module-presence` | commandes de l'outil `t3dd`, utilisables dans le dépôt d'un jeu : `project.module.generate`, `project.module.check`, `project.module.export_catalog`, `project.module.check_presence` ; `cargo xtask` ne garde que `dev.*` |
+| Métadonnées d'un module | `name`, `requires`, `provides`, `hosts`… | ajouter `domains` (facultatif) et un état initial par profil de lancement |
+| `StableId` | 64 bits d'entropie au démarrage + compteur | part de session donnée par `ids.session_seed` ; `IdSource` instanciable et restaurable (point 2) |
+| Temps | monotone seulement | ajouter `UtcTime` et `UtcClock` (point 3) |
+| Journal | §3.5 | numéro de séquence au rangement, lecture depuis un autre thread, crochet du service (point 4) |
+| `EngineError` | `message: Box<str>` | message sans allocation quand l'erreur naît à la frontière de frame (point 1) |
+| Allocateur de comptage | fenêtre globale | compte par thread, ou filtre par ensemble de threads (point 5) |
 
 ### Attendu des autres designs de P1
 
-- `ordonnanceur.md` : une interface de **thread dédié** avec sa qualité de service, pour
-  `t3dd-link` ; un lancement de tâche de fond annulable, pour `BackgroundRunner`.
+- `ordonnanceur.md` : une interface de **thread dédié** avec sa qualité de service et la
+  taille de sa pile, pour les threads `t3dd-link-*` (créés au démarrage du module et à
+  l'arrivée d'une connexion en forme A) ; un lancement de tâche de fond annulable, pour `BackgroundRunner`.
 - `frame.md` : la **frontière de commandes** au début de chaque pas, avant les systèmes ;
   une frontière « commandes seules » en pause ; une **poignée de réveil** appelable d'un
   autre thread sans verrou ; l'indice de frame.
@@ -1302,28 +1492,51 @@ de démonstration le rejoue deux fois avec les mêmes identifiants.
 
 ### Questions pour le mainteneur
 
-Formulées comme des choix, la recommandation en premier.
+Formulées comme des choix, la recommandation en premier, avec ce que le choix change pour
+l'auteur d'un jeu.
 
-1. **Vérifier l'interopérabilité MCP et UTCP avec les outils de référence, qui ne sont pas
-   en Rust** (suite de conformité MCP en TypeScript, bibliothèque UTCP de référence en
-   Python sous MPL-2.0) :
+1. **Vérifier que nos serveurs MCP et UTCP s'entendent avec les outils de référence**,
+   qui ne sont pas en Rust (suite de conformité MCP en TypeScript, bibliothèque UTCP de
+   référence en Python sous MPL-2.0) :
    (a) **recommandé** — un agent les lance hors du dépôt, contre l'outil `t3dd`, à chaque
    porte de chantier, et le rapport publie le résultat ; rien n'entre dans le dépôt ;
    (b) les lancer dans la CI comme outils externes ;
    (c) s'en tenir à nos tests en Rust (schémas écrits par nous).
+   *Pour l'auteur d'un jeu :* plus on vérifie avec les outils de référence, plus il est
+   sûr que son assistant IA, quel qu'il soit, sait piloter le moteur ; rien ne change dans
+   son jeu.
 2. **Le module `link` dans un jeu livré** :
    (a) **recommandé** — pris par défaut dans un nouveau projet, éteint au lancement d'un
    jeu livré, allumé par une option de lancement explicite, local seulement ;
    (b) non pris par défaut : l'auteur l'ajoute pour piloter son jeu ;
    (c) pris et allumé par défaut.
-3. **Ce que voit un agent MCP au premier appel** :
-   (a) **recommandé** — mode `search` : méta-outils et liste épinglée, moins de 8 Kio ;
-   (b) tout le catalogue en outils natifs.
-4. **Confirmation des commandes destructrices venues d'un agent** :
-   (a) **recommandé** — une personne confirme (dans le client MCP par une saisie, dans
-   l'éditeur ou par `t3dd confirm`) ; un hôte de CI l'accorde à son lancement par
-   `--grant` ;
-   (b) l'agent confirme lui-même par un drapeau de l'appel.
+   *Pour l'auteur d'un jeu :* avec (a), il peut faire tester et piloter son jeu livré par
+   un script ou une IA en ajoutant une option au lancement, sans que ses joueurs en
+   paient le moindre coût ; avec (b), son jeu est un peu plus léger mais il doit penser à
+   ajouter ce module pour ses tests ; avec (c), le jeu s'ouvre au pilotage dès qu'il est
+   lancé.
+3. **Ce que voit un assistant IA quand il se connecte** :
+   (a) **recommandé** — une recherche dans le catalogue et une courte liste d'outils
+   épinglés, moins de 8 Kio ;
+   (b) tout le catalogue d'un coup.
+   *Pour l'auteur d'un jeu :* avec (a), son assistant reste rapide et précis même quand le
+   moteur a des centaines de commandes ; avec (b), certains assistants voient tout tout de
+   suite, mais remplissent leur mémoire de travail et se trompent plus souvent.
+4. **Une commande qui efface pour de bon, demandée par une IA** :
+   (a) **recommandé** — une personne confirme (dans l'assistant, dans l'éditeur ou au
+   terminal) ; un lancement de test automatique peut l'autoriser d'avance ;
+   (b) l'IA confirme elle-même.
+   *Pour l'auteur d'un jeu :* avec (a), une IA ne peut pas supprimer son travail sans
+   qu'il ait dit oui ; avec (b), l'IA va plus vite mais peut détruire sans demander.
+5. **La forme du point d'entrée de l'hôte** (§3.1.1) se tranche par la mesure, pas par
+   une question ; une seule chose est demandée : sous Windows, la forme la plus légère
+   n'a pas de contrôle de l'utilisateur à l'autre bout de la connexion (le jeton reste
+   exigé) :
+   (a) **recommandé** — l'accepter sous Windows, tant que Windows n'est pas mesuré ;
+   (b) exiger ce contrôle partout, quitte à lier `mio` dans les jeux Windows.
+   *Pour l'auteur d'un jeu :* avec (a), un jeu Windows est un peu plus léger et le
+   pilotage reste protégé par un secret que seul l'utilisateur peut lire ; avec (b), il
+   est protégé deux fois.
 
 ### Ce qui n'a pas pu être vérifié
 
@@ -1333,8 +1546,11 @@ Formulées comme des choix, la recommandation en premier.
   du serveur HTTP, transport standard) ; la façon dont un outil émet une progression et
   dont l'extension des travaux se branche est à confirmer au premier lot de `t3dd_mcp`.
 - Les chiffres de §6 sont des budgets proposés, non mesurés.
-- Que `tokio::net::UnixStream::peer_cred` rende l'identifiant d'utilisateur du pair sous
-  macOS 27 : documenté par `tokio`, non essayé.
+- Que `nix::unistd::getpeereid` (ou `peer_cred` de `tokio`) rende l'identifiant
+  d'utilisateur du pair sous macOS 27 : documenté, non essayé.
+- Le source de `Thread::unpark` a été lu au commit de la toolchain 1.99.1 ; son coût réel
+  n'est pas mesuré (banc `prep-commandes-reveil`). Le tube nommé de `mio` sous Windows
+  n'a pas été lu.
 
 ## 14. Découpage en lots
 
@@ -1348,12 +1564,12 @@ seulement par lui ; `Cargo.lock` et la liste des membres se raccordent à la fus
 |-----|---------|-------------------|-----------|----------------|
 | L1 | `t3dd_command` : déclarations, registre et gel, annuaire de modules, catalogue et cache, porte, enveloppe et codes, rédacteur de schémas, frontière et files, travaux, événements, journal et scripts, lots, essai à blanc, contextes par classe ; les versions de toutes les dépendances du design | `crates/t3dd_command/**` ; les lignes ajoutées à `[workspace.dependencies]` du `Cargo.toml` racine | designs dépendants validés ; crates de `core.md` (`t3dd_base`, `t3dd_alloc`) et `t3dd_reflect` fusionnées | tests du registre, C-2 sur la frontière, `call_never_panics`, `replay_twice_same_results_and_ids` avec un monde factice |
 | L2 | `t3dd_command_macros` : `#[command_set]`, `#[command]`, `#[plan]`, `#[command_args]`, `#[command_result]`, `#[event_topic]` ; diagnostics de compilation (plan manquant, nom hors grammaire) | `crates/t3dd_command_macros/**` | L1 | tests de compilation réussie et refusée ; `names_follow_grammar` |
-| L3 | `t3dd_link` : point d'entrée (thread dédié, socket locale, pair, jeton, fichier d'annonce, octet de réveil), fil `t3dd.link.v1`, client | `crates/t3dd_link/**` | L1, L2 | `no_link_thread_when_off`, `one_link_thread_when_on`, `link_rejects_*`, `malformed_wire_never_panics`, `retry_with_same_key_does_not_reapply` |
+| L3 | `t3dd_link` : le module `link` (`declare`, `start`, `stop`), point d'entrée dans la forme retenue par les bancs (§3.1.1 : threads, socket locale, pair, jeton, fichier d'annonce, réveil), fil `t3dd.link.v1`, client | `crates/t3dd_link/**` | L1, L2 ; résultats des bancs préparatoires ; `t3dd_module` fusionnée | `no_link_thread_when_off`, `link_threads_match_form`, `link_rejects_*`, `malformed_wire_never_panics`, `retry_with_same_key_does_not_reapply` |
 | L4 | `t3dd_mcp` : serveur sur `rmcp`, modes d'exposition, schémas, résultats, progression, travaux, confirmation par saisie | `crates/t3dd_mcp/**` | L1, L2 | `parity_mcp_schemas`, `mcp_search_mode_under_8k`, test d'intégration en entrée-sortie standard |
 | L5 | `t3dd_utcp` : manuel 1.1, notre schéma du manuel, gabarits `cli`, `http`, `sse` | `crates/t3dd_utcp/**` | L1, L2 | `utcp_manual_conforms`, `parity_utcp` |
 | L6 | `t3dd_cli` : terminal, programme `t3dd`, serveur HTTP de l'outil, relais `--attach` et `--launch`, fédération des fournisseurs externes, `confirm`, tests de parité, page de manuel `docs/manual/commands.md` | `crates/t3dd_cli/**`, `docs/manual/commands.md` | L3, L4, L5 | C-8 sur trois compositions, `http_rejects_*` |
 | L7 | outillage : `xtask` déclare `dev.*` et devient fournisseur ; portage de `bench/temps-de-build/measure.sh` (DEC-100) ; étape `command-parity` de `tools/check.sh` | `xtask/**`, `bench/temps-de-build/**`, `tools/check.sh`, `docs/manual/workspace-tools.md` | L1, L2 ; **amendement validé de `workspace.md`** | commandes `dev.*` fédérées, présentes dans la parité |
-| L8 | commandes du socle et intégration dans l'hôte : la façade inscrit les ensembles, démarre `link`, déclare `log.*`, `memory.*`, `profiling.status`, `module.*`, `engine.*` | fichiers de `t3dd_engine` que `core.md` attribue à ce lot | L1, L2, L3 ; lots de `core.md` | commandes présentes et testées dans `p1-simulation` |
+| L8 | commandes du socle et intégration dans l'hôte : la façade inscrit les ensembles et passe l'annuaire des modules ; `journal.*`, `memory.*`, `error.list`, `name.status`, `engine.*`, `profiling.status` déclarées par la façade ; `module.*` par `t3dd_module` ; les commandes `project.*` de l'outil `t3dd` | fichiers de `t3dd_engine` et de `t3dd_module` que `core.md` attribue à ce lot ; le module `project` de `t3dd_cli` (si `core.md` ne demande pas une crate à part) | L1, L2, L3, L6 ; lots de `core.md` | commandes présentes et testées dans `p1-simulation` ; `project.module.check_presence` sur `p1-simulation` |
 | L9 | banc `bench/commandes-latence` (fiche, commande, résultats), par un agent de mesures | `bench/commandes-latence/**` | L6, L8 | budgets de §6 mesurés et publiés |
 
 L2 peut démarrer pendant la relecture de L1 sur l'interface publiée de L1 (DEC-082) ; L4
