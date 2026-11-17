@@ -25,7 +25,7 @@ use crate::process;
 const RECORDED_VARIABLES: [&str; 21] = [
     "AR",
     "CARGO_ENCODED_RUSTFLAGS",
-    "CARGO_HOME",
+    CARGO_HOME_VARIABLE,
     "CARGO_INCREMENTAL",
     "CARGO_LOG",
     "CARGO_MAKEFLAGS",
@@ -164,7 +164,7 @@ impl Repository {
     }
 
     /// Which of `files` the commit holds, given relative to the top directory.
-    fn committed(&self, files: &[PathBuf]) -> Result<Vec<PathBuf>> {
+    fn committed(&self, files: &[&Path]) -> Result<Vec<PathBuf>> {
         if files.is_empty() {
             return Ok(Vec::new());
         }
@@ -300,7 +300,7 @@ mod platform {
     const KERNEL_STATE_SEPARATOR: &str = ": ";
 
     /// What separates a field from its value in the description of the system version.
-    const SYSTEM_VERSION_SEPARATOR: char = ':';
+    const SYSTEM_VERSION_SEPARATOR: &str = ":";
 
     /// The power tool, and what it is asked: where the power comes from, then the
     /// settings in use.
@@ -332,18 +332,8 @@ mod platform {
         source: Option<&str>,
         settings: &str,
     ) -> PlatformFacts {
-        let state = |name: &str| {
-            kernel.lines().find_map(|line| {
-                let (found, value) = line.split_once(KERNEL_STATE_SEPARATOR)?;
-                (found == name).then(|| value.trim().to_owned())
-            })
-        };
-        let field = |name: &str| {
-            version.lines().find_map(|line| {
-                let (found, value) = line.split_once(SYSTEM_VERSION_SEPARATOR)?;
-                (found.trim() == name).then(|| value.trim().to_owned())
-            })
-        };
+        let state = |name: &str| named(kernel, KERNEL_STATE_SEPARATOR, name);
+        let field = |name: &str| named(version, SYSTEM_VERSION_SEPARATOR, name);
         let energy_mode = settings.lines().find_map(|line| {
             let mut words = line.split_whitespace();
             let name = words.next()?;
@@ -366,6 +356,14 @@ mod platform {
             low_power_mode: energy_mode.as_ref().map(|(_, low)| *low),
             energy_mode_setting: energy_mode.map(|(setting, _)| setting),
         }
+    }
+
+    /// The value of the first line of `text` that names `name` before `separator`.
+    fn named(text: &str, separator: &str, name: &str) -> Option<String> {
+        text.lines().find_map(|line| {
+            let (found, value) = line.split_once(separator)?;
+            (found.trim() == name).then(|| value.trim().to_owned())
+        })
     }
 
     /// The source named in `Now drawing from 'AC Power'`.
@@ -595,7 +593,7 @@ fn configuration_files(
                 .map(Path::to_path_buf))
         })
         .collect::<Result<_>>()?;
-    let asked: Vec<PathBuf> = inside.iter().flatten().cloned().collect();
+    let asked: Vec<&Path> = inside.iter().flatten().map(PathBuf::as_path).collect();
     let committed = repository.committed(&asked)?;
     found
         .into_iter()

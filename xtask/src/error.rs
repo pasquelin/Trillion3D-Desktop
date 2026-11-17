@@ -151,6 +151,31 @@ pub enum FailureOutput {
     },
 }
 
+/// Writes what follows the status in the message of a failed command: nothing when the
+/// command left nothing to read.
+impl fmt::Display for FailureOutput {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Captured(stderr) => {
+                let stderr = stderr.trim();
+                if stderr.is_empty() {
+                    Ok(())
+                } else {
+                    write!(formatter, ":\n{stderr}")
+                }
+            }
+            Self::Log { path, last_lines } => {
+                write!(formatter, ". Its log is `{}`", path.display())?;
+                if last_lines.trim().is_empty() {
+                    Ok(())
+                } else {
+                    write!(formatter, "; it ends with:\n{}", last_lines.trim_end())
+                }
+            }
+        }
+    }
+}
+
 impl Error {
     /// The exit status that reports this error to the calling shell.
     pub fn exit_code(&self) -> ExitCode {
@@ -196,22 +221,7 @@ impl fmt::Display for Error {
                     Some(code) => write!(formatter, "`{command}` failed with status {code}")?,
                     None => write!(formatter, "`{command}` was ended by a signal")?,
                 }
-                let explanation = match output {
-                    FailureOutput::Captured(stderr) => stderr.trim(),
-                    FailureOutput::Log { path, last_lines } => {
-                        write!(formatter, ". Its log is `{}`", path.display())?;
-                        if last_lines.trim().is_empty() {
-                            return Ok(());
-                        }
-                        write!(formatter, "; it ends with")?;
-                        last_lines.trim_end()
-                    }
-                };
-                if explanation.is_empty() {
-                    Ok(())
-                } else {
-                    write!(formatter, ":\n{explanation}")
-                }
+                write!(formatter, "{output}")
             }
             Self::NotUtf8 { origin } => write!(formatter, "{origin} is not UTF-8 text"),
             Self::Json { origin, source } => write!(formatter, "cannot read {origin}: {source}"),

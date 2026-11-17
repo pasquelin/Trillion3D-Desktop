@@ -1,9 +1,10 @@
 //! Where a measure works: its directories, the copy of the workspace it builds, the lock
 //! that keeps two runs apart, and the file its result goes to.
 
+use std::collections::BTreeSet;
 use std::ffi::OsString;
 use std::fs::{self, File, OpenOptions, TryLockError};
-use std::io;
+use std::io::{self, Write};
 use std::path::{Component, Path, PathBuf};
 use std::process as system_process;
 
@@ -50,6 +51,16 @@ const LOG_DIRECTORY: &str = "logs";
 
 /// Root manifest of a workspace.
 const ROOT_MANIFEST: &str = "Cargo.toml";
+
+/// The git command that lists, NUL-separated, every file git tracks or would track: what
+/// a copy of the workspace holds, and what a build directory must not hold.
+const LIST_WORKSPACE_FILES: [&str; 5] = [
+    "ls-files",
+    "--cached",
+    "--others",
+    "--exclude-standard",
+    "-z",
+];
 
 /// The text of a path, which results and command lines carry as text.
 pub(super) fn text_of(path: &Path) -> Result<&str> {
@@ -125,7 +136,7 @@ fn remove_marker_last(directory: &Path) -> Result<()> {
 }
 
 /// Deletes a directory and what it holds, when it exists.
-fn remove_if_present(directory: &Path) -> Result<()> {
+pub(super) fn remove_if_present(directory: &Path) -> Result<()> {
     match fs::remove_dir_all(directory) {
         Err(error) if error.kind() != io::ErrorKind::NotFound => {
             Err(Error::io("delete", directory)(error))
@@ -256,13 +267,7 @@ impl Layout {
         if build.is_relative() {
             let listing = process::capture(
                 process::git(&root)
-                    .args([
-                        "ls-files",
-                        "--cached",
-                        "--others",
-                        "--exclude-standard",
-                        "-z",
-                    ])
+                    .args(LIST_WORKSPACE_FILES)
                     .arg("--")
                     .arg(&build),
             )?;
@@ -279,7 +284,9 @@ impl Layout {
             .create_new(true)
             .open(&ignore)
         {
-            Ok(_) => fs::write(&ignore, IGNORE_TEXT).map_err(Error::io("write", &ignore))?,
+            Ok(mut file) => file
+                .write_all(IGNORE_TEXT.as_bytes())
+                .map_err(Error::io("write", &ignore))?,
             // An ignore file already there is kept: it is the user's, or a previous run's.
             Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {}
             Err(error) => return Err(Error::io("create", &ignore)(error)),
@@ -363,9 +370,9 @@ impl Layout {
 
     /// The name under which the directory of the measure is deleted.
     fn deletion_path(&self) -> PathBuf {
-        let mut name = OsString::from(self.measure.file_name().unwrap_or_default());
-        name.push(DELETION_SUFFIX);
-        self.path(&self.measure).with_file_name(name)
+        let mut path = self.path(&self.measure).into_os_string();
+        path.push(DELETION_SUFFIX);
+        path.into()
     }
 
     /// Makes the directory of the measure exist and hold nothing but its marker and the
@@ -422,15 +429,9 @@ impl Layout {
     /// wrote. The copy is what the measure builds and modifies; the working tree is only
     /// read.
     pub(super) fn snapshot(&self) -> Result<usize> {
-        let listing = process::capture(process::git(&self.root).args([
-            "ls-files",
-            "--cached",
-            "--others",
-            "--exclude-standard",
-            "-z",
-        ]))?;
+        let listing = process::capture(process::git(&self.root).args(LIST_WORKSPACE_FILES))?;
         let destination_root = self.path(&self.snapshot);
-        let mut created = std::collections::BTreeSet::new();
+        let mut created = BTreeSet::new();
         let mut copied = 0;
         for relative in listing
             .split('\0')

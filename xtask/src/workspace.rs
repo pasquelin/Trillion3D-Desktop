@@ -164,12 +164,13 @@ impl Workspace {
     pub fn from_metadata(text: &str) -> Result<Self> {
         let document = METADATA.parse(text)?;
         let packages = METADATA.array(&document, "packages")?;
+        let members = packages
+            .iter()
+            .map(member)
+            .collect::<Result<Vec<Member>>>()?;
         let mut names_by_id = BTreeMap::new();
-        for package in packages {
-            names_by_id.insert(
-                METADATA.string(package, "id")?,
-                METADATA.string(package, "name")?,
-            );
+        for (package, member) in packages.iter().zip(&members) {
+            names_by_id.insert(METADATA.string(package, "id")?, member.name.as_str());
         }
         let default_members = METADATA
             .strings(&document, "workspace_default_members")?
@@ -181,10 +182,6 @@ impl Workspace {
                     .ok_or_else(|| METADATA.error("package for each default member"))
             })
             .collect::<Result<Vec<String>>>()?;
-        let members = packages
-            .iter()
-            .map(member)
-            .collect::<Result<Vec<Member>>>()?;
         Ok(Self::new(
             PathBuf::from(METADATA.string(&document, "workspace_root")?),
             PathBuf::from(METADATA.string(&document, "target_directory")?),

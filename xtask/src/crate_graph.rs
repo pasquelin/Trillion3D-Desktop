@@ -366,22 +366,21 @@ fn inspect(workspace: &Workspace, table: &Layers, map: &Layers) -> Report {
     let mut placements = Vec::with_capacity(members.len());
     let mut engine_names = Vec::with_capacity(members.len());
     for member in members {
-        let declared = match &member.declared_layer {
-            None => None,
-            Some(DeclaredLayer::Number(layer)) => Some(*layer),
+        let (declared, malformed) = match &member.declared_layer {
+            None => (None, false),
+            Some(DeclaredLayer::Number(layer)) => (Some(*layer), false),
             Some(DeclaredLayer::Malformed(written)) => {
                 violations.push(Violation::MalformedLayer {
                     name: member.name.clone(),
                     written: written.clone(),
                 });
-                None
+                (None, true)
             }
         };
         let placement = if !member.directory().starts_with(&engine_directory) {
             Placement::Outside
         } else if let Some(&expected) = table.get(&member.name) {
             // A malformed declaration is already reported, under its own name.
-            let malformed = matches!(member.declared_layer, Some(DeclaredLayer::Malformed(_)));
             if declared != Some(expected) && !malformed {
                 violations.push(Violation::ManifestDisagrees {
                     name: member.name.clone(),
@@ -441,8 +440,8 @@ fn inspect(workspace: &Workspace, table: &Layers, map: &Layers) -> Report {
                     kind: edge.kind,
                 });
             }
-            // An edge from or to a crate without a line in the table cannot be judged by
-            // layer: the crate is already reported.
+            // Anything else is allowed, or cannot be judged by layer: a crate without a line
+            // in the table is already reported.
             _ => {}
         }
     }
@@ -858,13 +857,7 @@ mod tests {
     #[test]
     fn finds_no_cycle_in_a_deep_chain() {
         let count = 10_000;
-        let edges: Vec<Edge> = (1..count)
-            .map(|node| Edge {
-                from: node - 1,
-                to: node,
-                kind: DependencyKind::Normal,
-            })
-            .collect();
+        let edges: Vec<Edge> = (1..count).map(|node| edge(node - 1, node)).collect();
         assert!(find_cycles(count, &edges).is_empty());
     }
 
@@ -889,12 +882,10 @@ mod tests {
     #[test]
     fn reports_the_violations_of_a_workspace_on_disk() -> Result<()> {
         let directory = TemporaryDirectory::create("crate-graph")?;
-        let crate_manifest = |name: &str, layer: &str, dependencies: &str| {
-            let metadata = if layer.is_empty() {
-                String::new()
-            } else {
-                format!("[package.metadata.t3dd]\ncouche = {layer}\n")
-            };
+        let crate_manifest = |name: &str, layer: Option<&str>, dependencies: &str| {
+            let metadata = layer
+                .map(|layer| format!("[package.metadata.t3dd]\ncouche = {layer}\n"))
+                .unwrap_or_default();
             package_manifest(name, &format!("{metadata}{dependencies}"))
         };
         directory.write(
@@ -905,7 +896,7 @@ mod tests {
             "crates/low/Cargo.toml",
             &crate_manifest(
                 "low",
-                "0",
+                Some("0"),
                 "[dependencies]\nhigh = { path = \"../high\" }\n\
                  [target.'cfg(unix)'.dependencies]\nhigh = { path = \"../high\" }\n",
             ),
@@ -914,12 +905,12 @@ mod tests {
             "crates/high/Cargo.toml",
             &crate_manifest(
                 "high",
-                "1",
+                Some("1"),
                 "[dev-dependencies]\nrenamed = { path = \"../low\", package = \"low\" }\n\
                  [build-dependencies]\ntool = { path = \"../../tool\" }\n",
             ),
         )?;
-        directory.write("tool/Cargo.toml", &crate_manifest("tool", "", ""))?;
+        directory.write("tool/Cargo.toml", &crate_manifest("tool", None, ""))?;
         for source in [
             "crates/low/src/lib.rs",
             "crates/high/src/lib.rs",
@@ -962,7 +953,10 @@ mod tests {
         );
 
         // A layer written as text is named with its crate.
-        directory.write("crates/low/Cargo.toml", &crate_manifest("low", "\"0\"", ""))?;
+        directory.write(
+            "crates/low/Cargo.toml",
+            &crate_manifest("low", Some("\"0\""), ""),
+        )?;
         let report = verify(&Workspace::load(directory.path())?)?;
         assert!(
             report.violations.contains(&Violation::MalformedLayer {

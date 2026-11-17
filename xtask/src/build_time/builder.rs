@@ -8,7 +8,7 @@ use std::process::{Command, Stdio};
 use std::time::{Duration, Instant, SystemTime};
 
 use super::Options;
-use super::layout::{Layout, text_of};
+use super::layout::{Layout, remove_if_present, text_of};
 use crate::error::{Error, FailureOutput, Result};
 use crate::json::{self, Shape, Value};
 use crate::process;
@@ -58,25 +58,18 @@ pub(super) struct Builder<'a> {
 }
 
 impl Builder<'_> {
-    /// A Cargo command on the copy, run from the workspace root and reading nothing:
-    /// `leading` (the subcommand and its first options), then the manifest of the copy.
-    fn cargo(&self, leading: &[&str]) -> Command {
+    /// The measured command: the build of the copy, run from the workspace root and
+    /// reading nothing, with the profile of the measure, its own target directory, and the
+    /// directory of intermediate files pinned to it.
+    fn command(&self) -> Result<Command> {
+        let target = text_of(&self.layout.target)?;
         let mut command = process::cargo();
         command
-            .args(leading)
+            .args(["build", "--profile", &self.options.profile])
             .arg("--manifest-path")
             .arg(&self.layout.manifest)
             .current_dir(self.layout.root())
-            .stdin(Stdio::null());
-        command
-    }
-
-    /// The measured command: the build of the copy, with the profile of the measure, its
-    /// own target directory, and the directory of intermediate files pinned to it.
-    fn command(&self) -> Result<Command> {
-        let target = text_of(&self.layout.target)?;
-        let mut command = self.cargo(&["build", "--profile", &self.options.profile]);
-        command
+            .stdin(Stdio::null())
             .args(["--target-dir", target])
             .args([
                 "--config",
@@ -169,13 +162,7 @@ impl Builder<'_> {
 
     /// Empties the target directory of the measure.
     pub(super) fn empty_target(&self) -> Result<()> {
-        let target = self.layout.path(&self.layout.target);
-        match fs::remove_dir_all(&target) {
-            Err(error) if error.kind() != io::ErrorKind::NotFound => {
-                Err(Error::io("delete", &target)(error))
-            }
-            _ => Ok(()),
-        }
+        remove_if_present(&self.layout.path(&self.layout.target))
     }
 }
 
@@ -183,19 +170,22 @@ impl Builder<'_> {
 fn last_lines(path: &Path, count: usize) -> io::Result<String> {
     let mut file = File::open(path)?;
     let mut start = file.metadata()?.len();
-    let mut tail: Vec<u8> = Vec::new();
+    // The pieces read, the last of the file first, and the line breaks they hold.
+    let mut chunks: Vec<Vec<u8>> = Vec::new();
+    let mut line_breaks = 0;
     // One line more than asked is enough to know where the first one asked starts; a
     // final line break does not start a line.
-    while start > 0 && tail.iter().filter(|&&byte| byte == b'\n').count() <= count {
+    while start > 0 && line_breaks <= count {
         let chunk_start = start.saturating_sub(LOG_READ_CHUNK);
         let length = usize::try_from(start - chunk_start).map_err(io::Error::other)?;
         let mut chunk = vec![0; length];
         file.seek(SeekFrom::Start(chunk_start))?;
         file.read_exact(&mut chunk)?;
-        chunk.extend_from_slice(&tail);
-        tail = chunk;
+        line_breaks += chunk.iter().filter(|&&byte| byte == b'\n').count();
+        chunks.push(chunk);
         start = chunk_start;
     }
+    let tail: Vec<u8> = chunks.into_iter().rev().flatten().collect();
     let text = String::from_utf8_lossy(&tail);
     let lines: Vec<&str> = text.trim_end().lines().collect();
     Ok(lines
@@ -240,8 +230,13 @@ fn units_of(messages: &str) -> Result<Vec<Unit>> {
             .and_then(|profile| profile.get("test"))
             == Some(&Value::Bool(true));
         let build_script = kinds.contains(&BUILD_SCRIPT_KIND);
+        let label = if build_script {
+            build_script_label(&manifest)
+        } else {
+            label(package, name, &kinds, test)
+        };
         units.push(Unit {
-            label: label(&manifest, package, name, &kinds, test),
+            label,
             manifest,
             build_script,
             files,
@@ -250,18 +245,20 @@ fn units_of(messages: &str) -> Result<Vec<Unit>> {
     Ok(units)
 }
 
-/// The label of a unit: the name of its target; the version of its package when it does
-/// not live at a path, since two versions can be built at once; and, in parentheses, the
-/// kind of target when it is not a library, and whether it is a test. Every build script
-/// is named alike: the directory of its package names it instead.
-fn label(manifest: &Path, package: &str, name: &str, kinds: &[&str], test: bool) -> String {
-    if kinds.contains(&BUILD_SCRIPT_KIND) {
-        let directory = manifest
-            .parent()
-            .and_then(Path::file_name)
-            .unwrap_or_default();
-        return format!("{} (build script)", directory.to_string_lossy());
-    }
+/// The label of a build script. Every build script is named alike: the directory of its
+/// package names it instead.
+fn build_script_label(manifest: &Path) -> String {
+    let directory = manifest
+        .parent()
+        .and_then(Path::file_name)
+        .unwrap_or_default();
+    format!("{} (build script)", directory.to_string_lossy())
+}
+
+/// The label of any other unit: the name of its target; the version of its package when
+/// it does not live at a path, since two versions can be built at once; and, in
+/// parentheses, the kind of target when it is not a library, and whether it is a test.
+fn label(package: &str, name: &str, kinds: &[&str], test: bool) -> String {
     let mut label = name.to_owned();
     if !package.starts_with(PATH_PACKAGE_PREFIX)
         && let Some(version) = version_of(package)
@@ -304,34 +301,41 @@ pub(super) fn members_of_units(
     workspace: &Workspace,
 ) -> Result<Vec<Option<usize>>> {
     let resolved_snapshot = fs::canonicalize(snapshot).map_err(Error::io("resolve", snapshot))?;
-    let manifests: Vec<(usize, &Path)> = workspace
+    // Each member: its index, its manifest relative to the root, and the copy of that
+    // manifest as the tool names it and resolved.
+    let manifests: Vec<(usize, &Path, PathBuf, PathBuf)> = workspace
         .members()
         .iter()
         .enumerate()
         .filter_map(|(index, member)| {
             let relative = member.manifest.strip_prefix(&workspace.root).ok()?;
-            Some((index, relative))
+            Some((
+                index,
+                relative,
+                snapshot.join(relative),
+                resolved_snapshot.join(relative),
+            ))
         })
         .collect();
-    units
-        .iter()
-        .map(|unit| {
-            for &(index, relative) in &manifests {
-                if unit.manifest == snapshot.join(relative) {
-                    return Ok(Some(index));
-                }
-            }
-            for &(index, relative) in &manifests {
-                if unit.manifest.ends_with(relative)
-                    && fs::canonicalize(&unit.manifest)
-                        .is_ok_and(|resolved| resolved == resolved_snapshot.join(relative))
+    let member_of = |unit: &Unit| {
+        manifests
+            .iter()
+            .find(|(_, _, copy, _)| unit.manifest == *copy)
+            .or_else(|| {
+                if !manifests
+                    .iter()
+                    .any(|(_, relative, ..)| unit.manifest.ends_with(relative))
                 {
-                    return Ok(Some(index));
+                    return None;
                 }
-            }
-            Ok(None)
-        })
-        .collect()
+                let resolved = fs::canonicalize(&unit.manifest).ok()?;
+                manifests.iter().find(|(_, relative, _, resolved_copy)| {
+                    unit.manifest.ends_with(relative) && resolved == *resolved_copy
+                })
+            })
+            .map(|&(index, ..)| index)
+    };
+    Ok(units.iter().map(member_of).collect())
 }
 
 /// What tells one version of a file from the next: when it was written, and its size.

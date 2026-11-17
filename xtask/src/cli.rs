@@ -59,8 +59,8 @@ pub const KEEP_BUILD_DIR_OPTION: &str = "--keep-build-dir";
 /// Option that writes the result to a file.
 pub const OUTPUT_OPTION: &str = "--output";
 
-/// Width of the column of option names in the help.
-const HELP_OPTION_COLUMN: usize = 25;
+/// Width of the column of measure and option names in the help.
+const HELP_NAME_COLUMN: usize = 25;
 
 /// What the tool is asked to do.
 #[derive(Debug)]
@@ -75,39 +75,44 @@ pub enum Invocation {
 
 /// The help of the tool.
 pub fn usage() -> String {
-    let option = |name: String, text: &str| format!("  {name:<HELP_OPTION_COLUMN$}{text}\n");
-    let continued = |text: &str| format!("  {:<HELP_OPTION_COLUMN$}{text}\n", "");
+    // One row of the help: a name in its column, then what it does. A row with no name
+    // continues the one above.
+    let row = |name: &str, text: &str| format!("  {name:<HELP_NAME_COLUMN$}{text}\n");
+    let measures_help = Measure::ALL
+        .map(|measure| row(measure.name(), measure_summary(measure)))
+        .concat();
     let options = [
-        option(
-            format!("{TRIALS_OPTION} <N>"),
+        row(
+            &format!("{TRIALS_OPTION} <N>"),
             &format!("number of timed builds [default: {DEFAULT_TRIALS}]"),
         ),
-        option(
-            format!("{PROFILE_OPTION} <NAME>"),
+        row(
+            &format!("{PROFILE_OPTION} <NAME>"),
             &format!("Cargo profile of the measured build [default: {DEFAULT_PROFILE}]"),
         ),
-        option(
-            format!("{MODIFIED_CRATE_OPTION} <NAME>"),
+        row(
+            &format!("{MODIFIED_CRATE_OPTION} <NAME>"),
             "crate changed before each incremental trial",
         ),
-        continued(&format!("[default: {DEFAULT_MODIFIED_CRATE}]")),
-        option(
-            ALLOW_DEPENDENTS_OPTION.to_owned(),
+        row("", &format!("[default: {DEFAULT_MODIFIED_CRATE}]")),
+        row(
+            ALLOW_DEPENDENTS_OPTION,
             "accept a modified crate that other crates depend on",
         ),
-        option(
-            format!("{BUILD_DIR_OPTION} <DIR>"),
+        row(
+            &format!("{BUILD_DIR_OPTION} <DIR>"),
             "where the measure copies and builds the workspace",
         ),
-        continued(&format!(
-            "[default: <target directory>/{DEFAULT_BUILD_SUBDIRECTORY}]"
-        )),
-        option(
-            KEEP_BUILD_DIR_OPTION.to_owned(),
+        row(
+            "",
+            &format!("[default: <target directory>/{DEFAULT_BUILD_SUBDIRECTORY}]"),
+        ),
+        row(
+            KEEP_BUILD_DIR_OPTION,
             "keep the directory of the measure when it ends",
         ),
-        option(
-            format!("{OUTPUT_OPTION} <FILE>"),
+        row(
+            &format!("{OUTPUT_OPTION} <FILE>"),
             "write the result to a file instead of standard output",
         ),
     ]
@@ -123,9 +128,7 @@ pub fn usage() -> String {
          \n\
          {BUILD_TIME_COMMAND}: times `cargo build` on a copy of the workspace, never on the\n\
          working tree, and reports the median of the trials.\n\
-         \x20 {cold:<15}each trial starts from an empty build directory\n\
-         \x20 {incremental:<15}each trial follows a one-line change in a leaf crate\n\
-         \x20 {no_change:<15}each trial follows a build, with nothing changed\n\
+         {measures_help}\
          \n\
          Options of {BUILD_TIME_COMMAND}:\n\
          {options}\
@@ -137,10 +140,16 @@ pub fn usage() -> String {
          \n\
          Exit status: 0 on success, 1 on failure, 2 on a command line that is not understood.\n",
         measures = measure_names("|"),
-        cold = Measure::Cold.name(),
-        incremental = Measure::Incremental.name(),
-        no_change = Measure::NoChange.name(),
     )
+}
+
+/// What a measure does, for the help.
+fn measure_summary(measure: Measure) -> &'static str {
+    match measure {
+        Measure::Cold => "each trial starts from an empty build directory",
+        Measure::Incremental => "each trial follows a one-line change in a leaf crate",
+        Measure::NoChange => "each trial follows a build, with nothing changed",
+    }
 }
 
 /// The names of every measure, in the order of the help, joined by `separator`.
@@ -156,6 +165,11 @@ fn is_help(argument: &str) -> bool {
 /// The advice that ends a refused command line.
 fn see_help() -> String {
     format!("Run `cargo {TOOL_ALIAS} {HELP_COMMAND}`")
+}
+
+/// The advice that ends a refused argument of `build-time`.
+fn cargo_arguments_hint() -> String {
+    format!("Arguments for the measured build go after `{CARGO_ARGUMENTS_SEPARATOR}`")
 }
 
 /// Reads the arguments of the tool, without the name of the program.
@@ -225,8 +239,8 @@ fn build_time(mut arguments: slice::Iter<'_, String>) -> Result<Invocation> {
         }
         if !argument.starts_with(OPTION_PREFIX) {
             return Err(Error::Usage(format!(
-                "unexpected argument `{argument}` for `{BUILD_TIME_COMMAND} {name}`. Arguments \
-                 for the measured build go after `{CARGO_ARGUMENTS_SEPARATOR}`"
+                "unexpected argument `{argument}` for `{BUILD_TIME_COMMAND} {name}`. {}",
+                cargo_arguments_hint()
             )));
         }
         // An option is written `--name value` or `--name=value`.
@@ -236,9 +250,9 @@ fn build_time(mut arguments: slice::Iter<'_, String>) -> Result<Invocation> {
         };
         let mut value = || value_of(option, inline, &mut arguments);
         match option {
-            TRIALS_OPTION => set(&mut trials, option, parse_trials(&value()?)?)?,
-            PROFILE_OPTION => set(&mut profile, option, value()?)?,
-            MODIFIED_CRATE_OPTION => set(&mut modified_crate, option, value()?)?,
+            TRIALS_OPTION => set(&mut trials, option, parse_trials(value()?)?)?,
+            PROFILE_OPTION => set(&mut profile, option, value()?.to_owned())?,
+            MODIFIED_CRATE_OPTION => set(&mut modified_crate, option, value()?.to_owned())?,
             BUILD_DIR_OPTION => set(&mut build_directory, option, PathBuf::from(value()?))?,
             OUTPUT_OPTION => set(&mut output, option, PathBuf::from(value()?))?,
             ALLOW_DEPENDENTS_OPTION => set(&mut allow_dependents, option, flag(option, inline)?)?,
@@ -247,8 +261,8 @@ fn build_time(mut arguments: slice::Iter<'_, String>) -> Result<Invocation> {
             }
             _ => {
                 return Err(Error::Usage(format!(
-                    "unknown option `{option}` for `{BUILD_TIME_COMMAND}`. Arguments for the \
-                     measured build go after `{CARGO_ARGUMENTS_SEPARATOR}`"
+                    "unknown option `{option}` for `{BUILD_TIME_COMMAND}`. {}",
+                    cargo_arguments_hint()
                 )));
             }
         }
@@ -284,11 +298,11 @@ fn build_time(mut arguments: slice::Iter<'_, String>) -> Result<Invocation> {
 ///
 /// A value is never empty. The next argument is not taken as the value when it starts like
 /// an option: `--output --release` is a forgotten value, not a file named `--release`.
-fn value_of(
+fn value_of<'a>(
     option: &str,
-    inline: Option<&str>,
-    arguments: &mut slice::Iter<'_, String>,
-) -> Result<String> {
+    inline: Option<&'a str>,
+    arguments: &mut slice::Iter<'a, String>,
+) -> Result<&'a str> {
     let value = match inline {
         Some(value) => value,
         None => match arguments.next() {
@@ -308,7 +322,7 @@ fn value_of(
             "`{option}` needs a value that is not empty"
         )));
     }
-    Ok(value.to_owned())
+    Ok(value)
 }
 
 /// Records the value of an option, which may be given once.

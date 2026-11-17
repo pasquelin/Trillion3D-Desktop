@@ -24,8 +24,6 @@ const PATH_ANCHOR: &str = "workspace root";
 pub(super) struct Trial {
     /// How long the build took.
     pub(super) duration: Duration,
-    /// How many units it compiled.
-    pub(super) compiled: usize,
     /// The units it compiled, named; `None` for a cold build, which compiles them all.
     pub(super) rebuilt: Option<Vec<String>>,
 }
@@ -61,7 +59,7 @@ pub(super) struct Outcome {
 }
 
 /// The statistics of the trials of a measure.
-#[derive(Debug, PartialEq)]
+#[derive(Debug)]
 struct Summary {
     /// The median: the middle trial, or the mean of the two middle ones.
     median: Duration,
@@ -154,9 +152,10 @@ impl ResultDocument<'_> {
             .0
             .iter()
             .map(|trial| {
+                let compiled = trial.rebuilt.as_ref().map_or(outcome.units, Vec::len);
                 let mut members = vec![
                     ("seconds", Value::seconds(trial.duration)),
-                    ("compiled_units", Value::count(trial.compiled)),
+                    ("compiled_units", Value::count(compiled)),
                 ];
                 if let Some(rebuilt) = &trial.rebuilt {
                     members.push((
@@ -213,17 +212,18 @@ impl ResultDocument<'_> {
 mod tests {
     use super::*;
 
-    fn summary_of(milliseconds: &[u64]) -> Result<(Duration, Duration, Duration)> {
-        let count = NonZeroUsize::new(milliseconds.len()).unwrap_or(NonZeroUsize::MIN);
-        let trials = Trials::run(count, |index| {
-            Ok(Trial {
-                duration: Duration::from_millis(milliseconds.get(index - 1).copied().unwrap_or(0)),
-                compiled: 0,
-                rebuilt: None,
-            })
-        })?;
+    fn summary_of(milliseconds: &[u64]) -> (Duration, Duration, Duration) {
+        let trials = Trials(
+            milliseconds
+                .iter()
+                .map(|&duration| Trial {
+                    duration: Duration::from_millis(duration),
+                    rebuilt: None,
+                })
+                .collect(),
+        );
         let summary = Summary::of(&trials);
-        Ok((summary.median, summary.min, summary.max))
+        (summary.median, summary.min, summary.max)
     }
 
     fn milliseconds(median: u64, min: u64, max: u64) -> (Duration, Duration, Duration) {
@@ -235,40 +235,37 @@ mod tests {
     }
 
     #[test]
-    fn takes_the_middle_trial_of_an_odd_number() -> Result<()> {
+    fn takes_the_middle_trial_of_an_odd_number() {
         assert_eq!(
-            summary_of(&[500, 100, 900, 300, 200])?,
+            summary_of(&[500, 100, 900, 300, 200]),
             milliseconds(300, 100, 900)
         );
-        assert_eq!(summary_of(&[40])?, milliseconds(40, 40, 40));
-        Ok(())
+        assert_eq!(summary_of(&[40]), milliseconds(40, 40, 40));
     }
 
     #[test]
-    fn takes_the_mean_of_the_two_middle_trials_of_an_even_number() -> Result<()> {
+    fn takes_the_mean_of_the_two_middle_trials_of_an_even_number() {
         assert_eq!(
-            summary_of(&[400, 100, 300, 200])?,
+            summary_of(&[400, 100, 300, 200]),
             milliseconds(250, 100, 400)
         );
         assert_eq!(
-            summary_of(&[7, 4])?,
+            summary_of(&[7, 4]),
             (
                 Duration::from_micros(5_500),
                 Duration::from_millis(4),
                 Duration::from_millis(7),
             )
         );
-        Ok(())
     }
 
     #[test]
-    fn never_reports_the_best_trial_as_the_result() -> Result<()> {
+    fn never_reports_the_best_trial_as_the_result() {
         // One fast trial among slow ones does not pull the median down.
         assert_eq!(
-            summary_of(&[900, 900, 10, 900, 900])?,
+            summary_of(&[900, 900, 10, 900, 900]),
             milliseconds(900, 10, 900)
         );
-        Ok(())
     }
 
     #[test]
@@ -281,7 +278,6 @@ mod tests {
             }
             Ok(Trial {
                 duration: Duration::ZERO,
-                compiled: 0,
                 rebuilt: None,
             })
         });

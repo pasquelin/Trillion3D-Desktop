@@ -49,7 +49,6 @@ use std::fmt;
 use std::io::Write;
 use std::num::NonZeroUsize;
 use std::path::{Path, PathBuf};
-use std::time::Duration;
 
 use self::builder::{Builder, Unit, Watch};
 use self::layout::{Layout, Output};
@@ -168,21 +167,23 @@ pub fn run(
         layout: &layout,
         options,
     };
-    let outcome = match measure(&builder, &workspace, &protocol, progress) {
-        Ok(outcome) => outcome,
+    let measured = measure(&builder, &workspace, &protocol, progress).and_then(|outcome| {
+        ResultDocument {
+            builder: &builder,
+            workspace: &workspace,
+            provenance: &provenance,
+            modification: protocol.modification(),
+            outcome: &outcome,
+        }
+        .to_json()
+    });
+    let result = match measured {
+        Ok(result) => result,
         Err(error) => {
             abandon(&layout, options, progress);
             return Err(error);
         }
     };
-    let result = ResultDocument {
-        builder: &builder,
-        workspace: &workspace,
-        provenance: &provenance,
-        modification: protocol.modification(),
-        outcome: &outcome,
-    }
-    .to_json()?;
     let published = publish(&result, output.as_ref(), answer, progress);
     if !options.keep_build_directory
         && let Err(error) = layout.release()
@@ -254,26 +255,6 @@ fn announce(progress: &mut dyn Write, line: fmt::Arguments<'_>) -> Result<()> {
     writeln!(progress, "build-time: {line}").map_err(Error::io("write", "the progress stream"))
 }
 
-/// Announces the duration of trial `index`, once the trial has been checked: a trial
-/// that is refused shows no figure.
-fn announce_trial(
-    progress: &mut dyn Write,
-    index: usize,
-    count: NonZeroUsize,
-    duration: Duration,
-) -> Result<()> {
-    let (seconds, milliseconds) = (duration.as_secs(), duration.subsec_millis());
-    announce(
-        progress,
-        format_args!("trial {index}/{count}: {seconds}.{milliseconds:03} s"),
-    )
-}
-
-/// The name of the log of trial `index`.
-fn trial_step(index: usize) -> String {
-    format!("trial-{index}")
-}
-
 /// The error for a build that did work its measure does not allow.
 fn unexpected(build: &str, detail: String) -> Error {
     Error::UnexpectedWork {
@@ -331,20 +312,45 @@ fn measure(
     let members_built = owners.iter().flatten().collect::<BTreeSet<_>>().len();
     let mut watch = Watch::start(&units);
     let trials = match protocol {
-        Protocol::Cold => cold(builder, &units, &mut watch, progress)?,
+        Protocol::Cold => cold(builder, units.len(), &mut watch, progress)?,
         Protocol::NoChange => no_change(builder, &mut watch, progress)?,
-        Protocol::Incremental(modification) => incremental(
-            builder,
-            modification,
-            (&units, &owners),
-            &mut watch,
-            progress,
-        )?,
+        Protocol::Incremental(modification) => {
+            incremental(builder, modification, &units, &owners, &mut watch, progress)?
+        }
     };
     Ok(Outcome {
         trials,
         units: units.len(),
         members_built,
+    })
+}
+
+/// Runs the timed trials of a measure. Before each trial, `prepare` sets the copy up,
+/// untimed; after it, `check` refuses a trial that compiled what its measure does not
+/// allow, and gives the units the result names (`None` to name none). Only a trial that
+/// passes its check is announced with its figure.
+fn run_trials<'w>(
+    builder: &Builder<'_>,
+    watch: &mut Watch<'w>,
+    progress: &mut dyn Write,
+    mut prepare: impl FnMut(usize, &mut Watch<'w>) -> Result<()>,
+    check: impl Fn(&str, &Watch<'w>, &BTreeSet<usize>) -> Result<Option<Vec<String>>>,
+) -> Result<Trials> {
+    let count = builder.options.trials;
+    Trials::run(count, |index| {
+        prepare(index, &mut *watch)?;
+        let duration = builder.timed_build(&format!("trial-{index}"))?;
+        let rebuilt = watch.rebuilt_since_last_look();
+        let named = check(&format!("trial {index}"), &*watch, &rebuilt)?;
+        let (seconds, milliseconds) = (duration.as_secs(), duration.subsec_millis());
+        announce(
+            progress,
+            format_args!("trial {index}/{count}: {seconds}.{milliseconds:03} s"),
+        )?;
+        Ok(Trial {
+            duration,
+            rebuilt: named,
+        })
     })
 }
 
@@ -355,39 +361,37 @@ fn measure(
 /// dependencies are downloaded, and the system has read the sources once.
 fn cold(
     builder: &Builder<'_>,
-    units: &[Unit],
+    units: usize,
     watch: &mut Watch<'_>,
     progress: &mut dyn Write,
 ) -> Result<Trials> {
-    let count = builder.options.trials;
-    Trials::run(count, |index| {
-        builder.empty_target()?;
-        // Every file of every unit is gone: the next look tells which came back.
-        watch.rebuilt_since_last_look();
-        let duration = builder.timed_build(&trial_step(index))?;
-        let rebuilt = watch.rebuilt_since_last_look();
-        if rebuilt.len() != units.len() {
-            let missing: BTreeSet<usize> = (0..units.len())
-                .filter(|unit| !rebuilt.contains(unit))
-                .collect();
-            return Err(unexpected(
-                &format!("trial {index}"),
+    run_trials(
+        builder,
+        watch,
+        progress,
+        |_, watch| {
+            builder.empty_target()?;
+            // Every file of every unit is gone: the next look tells which came back.
+            watch.rebuilt_since_last_look();
+            Ok(())
+        },
+        |build, watch, rebuilt| {
+            if rebuilt.len() == units {
+                return Ok(None);
+            }
+            let missing: BTreeSet<usize> =
+                (0..units).filter(|unit| !rebuilt.contains(unit)).collect();
+            Err(unexpected(
+                build,
                 format!(
-                    "a cold build compiles every unit, and it compiled {} of {}: {} were not \
-                     compiled",
+                    "a cold build compiles every unit, and it compiled {} of {units}: {} were \
+                     not compiled",
                     rebuilt.len(),
-                    units.len(),
                     watch.labels(&missing).join(", ")
                 ),
-            ));
-        }
-        announce_trial(progress, index, count, duration)?;
-        Ok(Trial {
-            duration,
-            compiled: rebuilt.len(),
-            rebuilt: None,
-        })
-    })
+            ))
+        },
+    )
 }
 
 /// The no-change measure: each trial times a build, which must compile nothing.
@@ -396,26 +400,24 @@ fn no_change(
     watch: &mut Watch<'_>,
     progress: &mut dyn Write,
 ) -> Result<Trials> {
-    let count = builder.options.trials;
-    Trials::run(count, |index| {
-        let duration = builder.timed_build(&trial_step(index))?;
-        let rebuilt = watch.rebuilt_since_last_look();
-        if !rebuilt.is_empty() {
-            return Err(unexpected(
-                &format!("trial {index}"),
+    run_trials(
+        builder,
+        watch,
+        progress,
+        |_, _| Ok(()),
+        |build, watch, rebuilt| {
+            if rebuilt.is_empty() {
+                return Ok(Some(Vec::new()));
+            }
+            Err(unexpected(
+                build,
                 format!(
                     "nothing changed, yet it compiled {}",
-                    watch.labels(&rebuilt).join(", ")
+                    watch.labels(rebuilt).join(", ")
                 ),
-            ));
-        }
-        announce_trial(progress, index, count, duration)?;
-        Ok(Trial {
-            duration,
-            compiled: 0,
-            rebuilt: Some(Vec::new()),
-        })
-    })
+            ))
+        },
+    )
 }
 
 /// The incremental measure: one untimed build that adds the probe function, then each
@@ -427,25 +429,30 @@ fn no_change(
 fn incremental(
     builder: &Builder<'_>,
     modification: &Modification,
-    (units, owners): (&[Unit], &[Option<usize>]),
+    units: &[Unit],
+    owners: &[Option<usize>],
     watch: &mut Watch<'_>,
     progress: &mut dyn Write,
 ) -> Result<Trials> {
-    let owned_by = |accept: &dyn Fn(usize) -> bool| -> BTreeSet<usize> {
-        owners
-            .iter()
-            .enumerate()
-            .filter(|(_, owner)| owner.is_some_and(accept))
-            .map(|(unit, _)| unit)
-            .collect()
-    };
-    let modified: BTreeSet<usize> = owned_by(&|member| member == modification.member)
-        .into_iter()
-        .filter(|&unit| units.get(unit).is_some_and(|unit| !unit.build_script))
+    // `owners` has one entry per unit, in the same order.
+    let modified: BTreeSet<usize> = owners
+        .iter()
+        .zip(units)
+        .enumerate()
+        .filter(|(_, (owner, unit))| **owner == Some(modification.member) && !unit.build_script)
+        .map(|(index, _)| index)
         .collect();
-    let allowed = owned_by(&|member| {
-        member == modification.member || modification.dependents.binary_search(&member).is_ok()
-    });
+    let allowed: BTreeSet<usize> = owners
+        .iter()
+        .enumerate()
+        .filter(|(_, owner)| {
+            owner.is_some_and(|member| {
+                member == modification.member
+                    || modification.dependents.binary_search(&member).is_ok()
+            })
+        })
+        .map(|(index, _)| index)
+        .collect();
     if modified.is_empty() {
         return Err(unexpected(
             "priming build",
@@ -467,8 +474,8 @@ fn incremental(
                 ),
             ));
         }
-        let others: BTreeSet<usize> = rebuilt.difference(&allowed).copied().collect();
-        if !others.is_empty() {
+        if !rebuilt.is_subset(&allowed) {
+            let others: BTreeSet<usize> = rebuilt.difference(&allowed).copied().collect();
             return Err(unexpected(
                 build,
                 format!(
@@ -492,19 +499,16 @@ fn incremental(
     let rebuilt = watch.rebuilt_since_last_look();
     check("build that adds the probe function", watch, &rebuilt)?;
 
-    let count = builder.options.trials;
-    Trials::run(count, |index| {
-        probe.set(index)?;
-        let duration = builder.timed_build(&trial_step(index))?;
-        let rebuilt = watch.rebuilt_since_last_look();
-        check(&format!("trial {index}"), watch, &rebuilt)?;
-        announce_trial(progress, index, count, duration)?;
-        Ok(Trial {
-            duration,
-            compiled: rebuilt.len(),
-            rebuilt: Some(watch.labels(&rebuilt)),
-        })
-    })
+    run_trials(
+        builder,
+        watch,
+        progress,
+        |index, _| probe.set(index),
+        |build, watch, rebuilt| {
+            check(build, watch, rebuilt)?;
+            Ok(Some(watch.labels(rebuilt)))
+        },
+    )
 }
 
 #[cfg(test)]

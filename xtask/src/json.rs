@@ -268,9 +268,9 @@ fn write_string(string: &str, text: &mut String) {
             '\r' => text.push_str("\\r"),
             '\t' => text.push_str("\\t"),
             control if control.is_control() => {
-                // A control character fits in one UTF-16 unit: four hexadecimal digits.
-                // Writing into a string cannot fail.
-                let _ = write!(text, "\\u{:04x}", u32::from(control));
+                // A control character fits in one UTF-16 unit, one `\u` escape. Writing
+                // into a string cannot fail.
+                let _ = write!(text, "\\u{:0UNICODE_ESCAPE_DIGITS$x}", u32::from(control));
             }
             plain => text.push(plain),
         }

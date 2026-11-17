@@ -92,12 +92,7 @@ pub fn capture(command: &mut Command) -> Result<String> {
 // it describes.
 #[cfg(any(target_os = "macos", test))]
 pub fn lenient_output(command: &mut Command) -> Option<String> {
-    let output = command
-        .stdin(Stdio::null())
-        .stderr(Stdio::null())
-        .output()
-        .ok()?;
-    String::from_utf8(output.stdout).ok()
+    String::from_utf8(quiet_output(command)?.stdout).ok()
 }
 
 /// The first line a command prints, for a fact that is recorded when it can be read and
@@ -106,13 +101,7 @@ pub fn lenient_output(command: &mut Command) -> Option<String> {
 // it describes.
 #[cfg(any(target_os = "macos", test))]
 pub fn first_line(command: &mut Command) -> Option<String> {
-    // No error is built here, unlike `capture`: a failure only makes the fact unknown, so
-    // the error stream is not even read.
-    let output = command
-        .stdin(Stdio::null())
-        .stderr(Stdio::null())
-        .output()
-        .ok()?;
+    let output = quiet_output(command)?;
     if !output.status.success() {
         return None;
     }
@@ -124,10 +113,26 @@ pub fn first_line(command: &mut Command) -> Option<String> {
     (!line.is_empty()).then(|| line.to_owned())
 }
 
-/// The error for a command that could not be started.
-pub fn spawn_error(command: &Command) -> impl FnOnce(std::io::Error) -> Error {
-    let program = command.get_program().to_string_lossy().into_owned();
-    move |source| Error::Spawn { program, source }
+/// Runs a command that reads a fact, to its end: `None` when it cannot be started.
+///
+/// No error is built here, unlike `capture`: a failure only makes the fact unknown, so
+/// the error stream is not even read.
+#[cfg(any(target_os = "macos", test))]
+fn quiet_output(command: &mut Command) -> Option<std::process::Output> {
+    command
+        .stdin(Stdio::null())
+        .stderr(Stdio::null())
+        .output()
+        .ok()
+}
+
+/// The error for a command that could not be started. The name of the program is only
+/// written out when the error happens.
+pub fn spawn_error(command: &Command) -> impl FnOnce(std::io::Error) -> Error + '_ {
+    move |source| Error::Spawn {
+        program: command.get_program().to_string_lossy().into_owned(),
+        source,
+    }
 }
 
 /// The error for a command that ran and ended with `status`, a failure, leaving `output`
