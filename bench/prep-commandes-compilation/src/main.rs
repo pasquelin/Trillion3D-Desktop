@@ -22,11 +22,13 @@
 //! |----------|---------|---------|
 //! | `T3DD_PREP_COMPILATION_LEAVES` | all of them | the leaves, by name without `leaf-` |
 //! | `T3DD_PREP_COMPILATION_TRIALS` | 5 | trials of each build |
-//! | `T3DD_PREP_COMPILATION_RELEASE_LEAVES` | `h-a,h-b,h-c,witness` | leaves also built in release and weighed |
+//! | `T3DD_PREP_COMPILATION_RELEASE_LEAVES` | `h-a,h-b,h-c,witness` | leaves also built in release and weighed; empty (`""`): none |
 //! | `T3DD_PREP_COMMANDES_TMPDIR` | `$TMPDIR` | folder of the copies and their build folders, outside the repository |
 
 use bench_runner::{Bench, Context, Stop, text_in, whole_setting};
-use prep_commandes_common::{self as common, MACHINE_CPU, PINNED_RELEASE, Scratch, list_setting};
+use prep_commandes_common::{
+    self as common, EmptyList, MACHINE_CPU, PINNED_RELEASE, Scratch, list_setting,
+};
 use serde_json::{Map, Value, json};
 use std::io::Write as _;
 use std::path::{Path, PathBuf};
@@ -117,11 +119,17 @@ fn main() -> ExitCode {
 }
 
 fn read_params(root: &Path) -> Result<Params, Stop> {
-    let leaves = list_setting("T3DD_PREP_COMPILATION_LEAVES", &LEAVES.join(","), &LEAVES)?;
+    let leaves = list_setting(
+        "T3DD_PREP_COMPILATION_LEAVES",
+        &LEAVES.join(","),
+        &LEAVES,
+        EmptyList::Refused,
+    )?;
     let release_leaves = list_setting(
         "T3DD_PREP_COMPILATION_RELEASE_LEAVES",
         "h-a,h-b,h-c,witness",
         &LEAVES,
+        EmptyList::Allowed,
     )?;
     Ok(Params {
         leaves,
@@ -356,6 +364,7 @@ impl Bench for PrepCommandesCompilation {
         self.versions = common::resolved_versions(
             &context.root,
             &manifest,
+            "",
             &[
                 "serde",
                 "serde_json",

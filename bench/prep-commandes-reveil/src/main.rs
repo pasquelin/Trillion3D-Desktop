@@ -45,7 +45,8 @@
 
 use bench_runner::{Bench, Context, Stop, setting_text, whole_setting};
 use prep_commandes_common::{
-    self as common, Build, Scratch, choice_setting, joined, list_setting, metric, numbers_setting,
+    self as common, Build, EmptyList, Scratch, choice_setting, joined, list_setting, metric,
+    numbers_setting,
 };
 use serde_json::{Map, Value, json};
 use std::path::{Path, PathBuf};
@@ -178,27 +179,39 @@ fn read_params(root: &Path, trial: bool) -> Result<Params, Stop> {
         ));
     }
     let max_connections = whole_setting("T3DD_PREP_REVEIL_MAX_CONNECTIONS", 4, 1)?;
-    let rest_connections = numbers_setting("T3DD_PREP_REVEIL_REST_CONNECTIONS", "0,2", 0)?;
+    let rest_connections = numbers_setting(
+        "T3DD_PREP_REVEIL_REST_CONNECTIONS",
+        "0,2",
+        0,
+        EmptyList::Refused,
+    )?;
     if rest_connections.iter().any(|c| *c > max_connections) {
         return Err(Stop::Usage(
             "T3DD_PREP_REVEIL_REST_CONNECTIONS: more than T3DD_PREP_REVEIL_MAX_CONNECTIONS".into(),
         ));
     }
     let temporary = common::temporary_folder(root)?;
-    common::socket_room(&temporary, SOCKET_NAME_BYTES)?;
+    common::socket_room(&temporary, "reveil", SOCKET_NAME_BYTES)?;
     Ok(Params {
         candidates: list_setting(
             "T3DD_PREP_REVEIL_CANDIDATES",
             &CANDIDATES.join(","),
             &CANDIDATES,
+            EmptyList::Refused,
         )?,
-        rates: numbers_setting("T3DD_PREP_REVEIL_RATES", "60,120,1000", 1)?,
+        rates: numbers_setting(
+            "T3DD_PREP_REVEIL_RATES",
+            "60,120,1000",
+            1,
+            EmptyList::Refused,
+        )?,
         wakes,
         warmup: whole_setting("T3DD_PREP_REVEIL_WARMUP", 100, 1)?,
         loads: list_setting(
             "T3DD_PREP_REVEIL_LOADS",
             "idle,saturated",
             &["idle", "saturated"],
+            EmptyList::Refused,
         )?,
         load_threads,
         waker_class: choice_setting("T3DD_PREP_REVEIL_WAKER_CLASS", "critical", &common::CLASSES)?,
@@ -224,6 +237,7 @@ fn read_params(root: &Path, trial: bool) -> Result<Params, Stop> {
             "T3DD_PREP_REVEIL_REST_FORMS",
             "a,b,c,t",
             &["a", "b", "c", "t"],
+            EmptyList::Refused,
         )?,
         rest_connections,
         rest_seconds: whole_setting("T3DD_PREP_REVEIL_REST_SECONDS", 60, 1)?,
@@ -361,6 +375,7 @@ impl Bench for PrepCommandesReveil {
         self.versions = common::resolved_versions(
             &context.root,
             TIMED.manifest,
+            TIMED.features,
             &[
                 "tokio",
                 "mio",
@@ -370,7 +385,7 @@ impl Bench for PrepCommandesReveil {
                 "serde_json",
             ],
         )?;
-        self.builds = vec![TIMED.run(context, false)?, COUNTING.run(context, true)?];
+        self.builds = vec![TIMED.run(context)?, COUNTING.run(context)?];
         Ok(())
     }
 

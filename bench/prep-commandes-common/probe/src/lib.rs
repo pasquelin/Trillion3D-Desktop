@@ -249,8 +249,10 @@ fn compute_until(stop: &AtomicBool, seed: u64) -> u64 {
     x
 }
 
-/// The thread classes of `ordonnanceur.md`, each posed by one level of `gdt-cpus` (its table
-/// §3.4), or `unset`: the thread keeps the class it was born with.
+/// Five of the six thread classes of `ordonnanceur.md`, each posed by one level of `gdt-cpus`
+/// (its table §3.4), or `unset`: the thread keeps the class it was born with. The sixth,
+/// `FixedRealtime`, is left out: it takes the thread out of the classes for good, and the
+/// design never makes it a default.
 pub const CLASSES: [&str; 6] = ["critical", "prompt", "standard", "economy", "idle", "unset"];
 
 /// Whether `name` is a class this module poses.
@@ -430,6 +432,13 @@ pub fn allocations() -> Option<Allocations> {
     counting::now()
 }
 
+/// Readings of the clock by which [`describe`] finds its resolution: enough steps to see the
+/// smallest. Not a setting: it describes the clock, no figure of a bench depends on it.
+const CLOCK_RESOLUTION_TRIES: u32 = 1000;
+/// Pairs of readings by which [`describe`] finds the cost of reading the clock, a median. Not a
+/// setting, for the same reason.
+const CLOCK_READ_TRIES: u32 = 10_000;
+
 /// What a measured program says of itself: its build, the clock it reads, the machine's
 /// logical cores.
 pub fn describe() -> Value {
@@ -441,8 +450,8 @@ pub fn describe() -> Value {
             "bf16": cfg!(target_feature = "bf16"),
             "i8mm": cfg!(target_feature = "i8mm"),
         },
-        "clock_resolution_ns": clock_resolution_ns(1000),
-        "clock_read_ns": clock_read_ns(10_000),
+        "clock_resolution_ns": clock_resolution_ns(CLOCK_RESOLUTION_TRIES),
+        "clock_read_ns": clock_read_ns(CLOCK_READ_TRIES),
         "logical_cores": logical_cores(),
         "pid": std::process::id(),
     })

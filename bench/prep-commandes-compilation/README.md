@@ -100,7 +100,7 @@ Ce que le résultat en écrit (`result.rules`) :
 |---------|--------|------|
 | `T3DD_PREP_COMPILATION_LEAVES` | les 17 feuilles | feuilles mesurées, par leur nom sans `leaf-` |
 | `T3DD_PREP_COMPILATION_TRIALS` | `5` | essais de chaque build |
-| `T3DD_PREP_COMPILATION_RELEASE_LEAVES` | `h-a,h-b,h-c,witness` | feuilles construites aussi en `release` et pesées |
+| `T3DD_PREP_COMPILATION_RELEASE_LEAVES` | `h-a,h-b,h-c,witness` | feuilles construites aussi en `release` et pesées ; vide (`""`) : aucune |
 | `T3DD_PREP_COMMANDES_TMPDIR` | `$TMPDIR`, sinon `/tmp` | dossier des copies et de leurs builds, hors du dépôt, retiré à la fin |
 | `T3DD_BENCH_*` | voir `bench/shared/README.md` | verrou, refus, pause, attente, relevés |
 

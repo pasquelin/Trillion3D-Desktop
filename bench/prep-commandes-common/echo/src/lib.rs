@@ -3,14 +3,15 @@
 //!
 //! The wire: a message is its length (4 bytes, little endian), then that many bytes; the server
 //! sends it back as it came. With the feature `report`, a message of length 0 is answered by the
-//! resources the server process has used so far (four `u64`, little endian: user and system CPU
-//! time in ns, voluntary and involuntary context switches).
+//! resources the server process has used so far (five `u64`, little endian: user and system CPU
+//! time in ns, voluntary and involuntary context switches, and the wakes of the server's wait
+//! for events, counted by form B only and `u64::MAX` in the others).
 //!
 //! The forms, each in its module, each compiled only with its feature:
 //! - A (`form-a`): the standard library; blocking sockets; a thread that accepts, one reader
 //!   thread per connection, one writer thread for every connection, asleep in `park` and woken
-//!   by `Thread::unpark`; the reader hands each message to the writer through a queue
-//!   (`std::sync::mpsc`), as the design hands it through the frame;
+//!   by `Thread::unpark`; the reader hands each message to the writer through a bounded queue
+//!   (`std::sync::mpsc::sync_channel`), as the design hands it through the frame;
 //! - B (`form-b`): `mio` alone, one thread, every connection in one `Poll`;
 //! - C (`form-c`): `tokio` `current_thread`, one thread, a task per connection.
 //!
@@ -34,8 +35,17 @@ mod form_c;
 
 /// Bytes of the length that prefixes a message.
 pub const HEADER: usize = 4;
-/// Bytes of the answer to a message of length 0 under `report`: four `u64`.
-pub const REPORT_BYTES: usize = 32;
+/// The values of the answer to a message of length 0 under `report`.
+pub const REPORT_VALUES: usize = 5;
+/// Bytes of the answer to a message of length 0 under `report`: five `u64`.
+pub const REPORT_BYTES: usize = 8 * REPORT_VALUES;
+/// Bytes of the answer to a message of length 0, its header included: the report under
+/// `report`, the empty message itself otherwise.
+const EMPTY_ANSWER_BYTES: usize = if cfg!(feature = "report") {
+    HEADER + REPORT_BYTES
+} else {
+    HEADER
+};
 
 /// Default of `--max-connections`: `link.max_connections` of the design (§9.4).
 pub const DEFAULT_MAX_CONNECTIONS: usize = 4;
@@ -158,20 +168,53 @@ pub fn frame_length(header: [u8; HEADER]) -> usize {
     u32::from_le_bytes(header) as usize
 }
 
-/// Puts the answer to a message of length 0 in `frame` (its header included), when the build
-/// reports; leaves it as it is otherwise.
-pub fn answer_empty(frame: &mut Vec<u8>) {
+/// Puts the answer to a message of length 0 at the head of `buffer`, in place of the message's
+/// header, and moves the bytes read after that header (`have` bytes read in all, the header
+/// among them) to follow the answer. `buffer` grows when it lacks room and never shrinks: the
+/// round trips after a report find it as large as before. `poll_wakes`: the wakes of the
+/// server's wait for events, when its form counts them. Returns the answer's length, its
+/// header included.
+pub fn answer_empty(buffer: &mut Vec<u8>, have: usize, poll_wakes: Option<u64>) -> usize {
+    let answer = empty_answer(poll_wakes);
+    if answer.len() == HEADER {
+        return HEADER;
+    }
+    let room = have - HEADER + answer.len();
+    if buffer.len() < room {
+        buffer.resize(room, 0);
+    }
+    buffer.copy_within(HEADER..have, answer.len());
+    buffer[..answer.len()].copy_from_slice(&answer);
+    answer.len()
+}
+
+/// The answer to a message of length 0, its header included, in a fixed array: under
+/// `report`, the resources of the process and `poll_wakes` (`u64::MAX` when not counted);
+/// otherwise the empty message.
+fn empty_answer(poll_wakes: Option<u64>) -> [u8; EMPTY_ANSWER_BYTES] {
     #[cfg(feature = "report")]
     {
+        let mut answer = [0u8; EMPTY_ANSWER_BYTES];
         let used = usage();
-        frame.clear();
-        frame.extend_from_slice(&(REPORT_BYTES as u32).to_le_bytes());
-        for value in used {
-            frame.extend_from_slice(&value.to_le_bytes());
+        let values = [
+            used[0],
+            used[1],
+            used[2],
+            used[3],
+            poll_wakes.unwrap_or(u64::MAX),
+        ];
+        answer[..HEADER].copy_from_slice(&(REPORT_BYTES as u32).to_le_bytes());
+        for (k, value) in values.iter().enumerate() {
+            let at = HEADER + 8 * k;
+            answer[at..at + 8].copy_from_slice(&value.to_le_bytes());
         }
+        answer
     }
     #[cfg(not(feature = "report"))]
-    let _ = frame;
+    {
+        let _ = poll_wakes;
+        [0u8; EMPTY_ANSWER_BYTES]
+    }
 }
 
 /// The resources of the process: user and system time in ns, voluntary and involuntary
@@ -270,7 +313,7 @@ pub fn announce(endpoint: &Endpoint) {
     let _ = out.flush();
 }
 
-/// A blocking stream of the client.
+/// A blocking stream: the client's, and the one form A serves on the host's side.
 pub enum ClientStream {
     /// Unix domain.
     Unix(UnixStream),
@@ -288,6 +331,14 @@ impl ClientStream {
                 stream.set_nodelay(true)?;
                 Self::Tcp(stream)
             }
+        })
+    }
+
+    /// A second handle on the same socket.
+    pub fn try_clone(&self) -> io::Result<Self> {
+        Ok(match self {
+            Self::Unix(s) => Self::Unix(s.try_clone()?),
+            Self::Tcp(s) => Self::Tcp(s.try_clone()?),
         })
     }
 }
@@ -367,14 +418,15 @@ impl Client {
         self.received.get(..self.sent.len()) == Some(&self.sent[..])
     }
 
-    /// The resources of the server process (`report`): a message of length 0.
-    pub fn report(&mut self) -> io::Result<[u64; 4]> {
+    /// The resources of the server process, and the wakes of its wait for events (`report`):
+    /// a message of length 0.
+    pub fn report(&mut self) -> io::Result<[u64; REPORT_VALUES]> {
         self.stream.write_all(&0u32.to_le_bytes())?;
         let length = self.read_answer()?;
         if length != REPORT_BYTES {
             return Err(io::Error::other("the server does not report"));
         }
-        let mut values = [0u64; 4];
+        let mut values = [0u64; REPORT_VALUES];
         for (k, value) in values.iter_mut().enumerate() {
             let at = HEADER + 8 * k;
             let mut bytes = [0u8; 8];
@@ -433,6 +485,28 @@ mod tests {
         assert!(host_config(words(&["--bad", "1"]), |_| {}).is_err());
     }
 
+    /// The answer to an empty message takes its place, keeps what follows, and never shrinks
+    /// the buffer.
+    #[test]
+    fn an_empty_message_is_answered_in_place() {
+        let mut buffer = vec![0u8; 64];
+        buffer[HEADER..HEADER + 3].copy_from_slice(&[7, 8, 9]);
+        let answer = answer_empty(&mut buffer, HEADER + 3, Some(5));
+        assert_eq!(buffer.len(), 64);
+        assert_eq!(answer, EMPTY_ANSWER_BYTES);
+        assert_eq!(&buffer[answer..answer + 3], &[7, 8, 9]);
+        if cfg!(feature = "report") {
+            let mut header = [0u8; HEADER];
+            header.copy_from_slice(&buffer[..HEADER]);
+            assert_eq!(frame_length(header), REPORT_BYTES);
+            let last = HEADER + REPORT_BYTES - 8;
+            assert_eq!(buffer[last..last + 8], 5u64.to_le_bytes());
+        }
+        let mut small = vec![0u8; HEADER];
+        assert_eq!(answer_empty(&mut small, HEADER, None), EMPTY_ANSWER_BYTES);
+        assert_eq!(small.len(), EMPTY_ANSWER_BYTES);
+    }
+
     static PORT: AtomicU32 = AtomicU32::new(0);
 
     fn note_ready(endpoint: &Endpoint) {
@@ -471,9 +545,13 @@ mod tests {
         }
         let report = client.report();
         if cfg!(feature = "report") {
-            assert!(report.is_ok_and(|r| r[0] > 0), "{form:?}");
-            client.set_message(3, 3);
-            assert!(client.round_trip().is_ok() && client.answer_matches());
+            // Only form B counts the wakes of its wait.
+            let counted = |wakes: u64| (wakes != u64::MAX) == (form == Form::B);
+            assert!(report.is_ok_and(|r| r[0] > 0 && counted(r[4])), "{form:?}");
+            for size in [3, 1 << 20] {
+                client.set_message(size, size as u64);
+                assert!(client.round_trip().is_ok() && client.answer_matches());
+            }
         }
     }
 

@@ -1,6 +1,10 @@
 //! Form C: `tokio` with its `current_thread` runtime: the calling thread runs the runtime, a
 //! task accepts, one task per connection reads a whole message and writes it back. The buffer
-//! of a connection grows to its largest message, once.
+//! of a connection grows to its largest message, once, and never shrinks.
+//!
+//! `tokio` registers each socket for reading and writing at once: that is its own way, the form
+//! as its users write it, and it is left so (form B, written by hand, waits to write only when
+//! a write would block).
 
 use crate::{Config, Endpoint, HEADER, answer_empty, frame_length};
 use std::io;
@@ -12,8 +16,9 @@ use tokio::net::{TcpListener, UnixListener};
 
 pub fn serve(config: &Config) -> io::Result<()> {
     (config.on_thread_start)("runtime");
+    // The sockets alone: no timer is used, and an enabled one is looked at on every wait.
     let runtime = tokio::runtime::Builder::new_current_thread()
-        .enable_all()
+        .enable_io()
         .build()?;
     let active = Arc::new(AtomicUsize::new(0));
     let (max_connections, max_frame) = (config.max_connections, config.max_frame_bytes);
@@ -66,16 +71,18 @@ async fn echo<S: AsyncRead + AsyncWrite + Unpin>(
         if length > max_frame {
             break;
         }
-        frame.clear();
-        frame.extend_from_slice(&header);
-        frame.resize(HEADER + length, 0);
-        if stream.read_exact(&mut frame[HEADER..]).await.is_err() {
+        let mut size = HEADER + length;
+        if frame.len() < size {
+            frame.resize(size, 0);
+        }
+        frame[..HEADER].copy_from_slice(&header);
+        if stream.read_exact(&mut frame[HEADER..size]).await.is_err() {
             break;
         }
         if length == 0 {
-            answer_empty(&mut frame);
+            size = answer_empty(&mut frame, HEADER, None);
         }
-        if stream.write_all(&frame).await.is_err() {
+        if stream.write_all(&frame[..size]).await.is_err() {
             break;
         }
     }

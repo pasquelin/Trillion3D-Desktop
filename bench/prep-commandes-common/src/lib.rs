@@ -26,11 +26,20 @@ pub const PINNED_RELEASE: [&str; 7] = [
     "profile.release.incremental=false",
 ];
 
+/// The `--config` value that builds for the aarch64 target of macOS at the CPU level `cpu`
+/// (the floor of `.cargo/config.toml` is overridden: the last `rustflags` given wins).
+pub fn target_cpu_config(cpu: &str) -> String {
+    format!("target.aarch64-apple-darwin.rustflags=[\"-C\",\"target-cpu={cpu}\"]")
+}
+
+/// The feature of a measured program that counts its allocations (`prep-commandes-probe`).
+const COUNT_ALLOCATIONS: &str = "count-allocations";
+
 // The three lists below come from `xtask/src/provenance.rs`, as in `bench/prep-maths`: a test
 // (`the_variable_lists_follow_xtask`) reads that file and fails when they part.
 
 /// Variables that change a build behind the `--config` and the profile a bench gives: refused.
-pub const BUILD_CHANGING_VARIABLES: [&str; 7] = [
+const BUILD_CHANGING_VARIABLES: [&str; 7] = [
     "RUSTFLAGS",
     "CARGO_ENCODED_RUSTFLAGS",
     "RUSTC",
@@ -40,14 +49,14 @@ pub const BUILD_CHANGING_VARIABLES: [&str; 7] = [
     "CARGO_INCREMENTAL",
 ];
 /// Prefixes of the variables that change a build: refused.
-pub const BUILD_CHANGING_PREFIXES: [&str; 4] = [
+const BUILD_CHANGING_PREFIXES: [&str; 4] = [
     "CARGO_BUILD_",
     "CARGO_PROFILE_",
     "CARGO_TARGET_",
     "CARGO_UNSTABLE_",
 ];
 /// Variables recorded with a build, when set.
-pub const RECORDED_VARIABLES: [&str; 6] = [
+const RECORDED_VARIABLES: [&str; 6] = [
     "CARGO_HOME",
     "DEVELOPER_DIR",
     "MACOSX_DEPLOYMENT_TARGET",
@@ -74,7 +83,7 @@ pub fn build_environment() -> Result<Map<String, Value>, Stop> {
 }
 
 /// The variables to record, or the names of those that would change a build, sorted.
-pub fn sort_environment(
+fn sort_environment(
     variables: impl IntoIterator<Item = (String, String)>,
 ) -> Result<Map<String, Value>, Vec<String>> {
     let mut changing = Vec::new();
@@ -125,9 +134,7 @@ impl Build {
         ]
         .map(str::to_owned)
         .into();
-        args.push(format!(
-            "target.aarch64-apple-darwin.rustflags=[\"-C\",\"target-cpu={MACHINE_CPU}\"]"
-        ));
+        args.push(target_cpu_config(MACHINE_CPU));
         for setting in PINNED_RELEASE {
             args.extend(["--config".to_owned(), setting.to_owned()]);
         }
@@ -138,7 +145,7 @@ impl Build {
     }
 
     /// The build as a line that runs again from the root.
-    pub fn replay(&self) -> String {
+    fn replay(&self) -> String {
         let mut words = vec!["cargo".to_owned()];
         words.extend(self.args());
         command_line(&words)
@@ -149,10 +156,18 @@ impl Build {
         root.join(self.folder).join("release").join(self.program)
     }
 
+    /// Whether this build counts the allocations: its features name `count-allocations`.
+    fn counts_allocations(&self) -> bool {
+        self.features
+            .split(',')
+            .any(|f| f.trim() == COUNT_ALLOCATIONS)
+    }
+
     /// Builds, its log in the raw folder; then checks, from what the program says of itself
     /// (`describe`), that it has the level of the machine, no debug assertions, and counts the
-    /// allocations when `counts` says so.
-    pub fn run(&self, context: &Context, counts: bool) -> Result<Value, Stop> {
+    /// allocations when its features say so.
+    pub fn run(&self, context: &Context) -> Result<Value, Stop> {
+        let counts = self.counts_allocations();
         eprintln!("building {}", self.name);
         let output = Command::new("cargo")
             .args(self.args())
@@ -191,7 +206,7 @@ impl Build {
 
 /// Whether a program says it was built at the machine's level (the extensions of the M2,
 /// `bf16` and `i8mm`), without debug assertions, counting the allocations as asked.
-pub fn built_as_asked(described: &Value, counts: bool) -> bool {
+fn built_as_asked(described: &Value, counts: bool) -> bool {
     let features = &described["target_features"];
     features["bf16"] == json!(true)
         && features["i8mm"] == json!(true)
@@ -207,21 +222,26 @@ pub fn toolchain(folder: &Path) -> Result<Value, Stop> {
     }))
 }
 
-/// The resolved version and licence of the packages named, in the graph of `manifest`.
-pub fn resolved_versions(root: &Path, manifest: &str, names: &[&str]) -> Result<Value, Stop> {
-    let metadata = text_in(
-        root,
-        "cargo",
-        &[
-            "metadata",
-            "--format-version",
-            "1",
-            "--locked",
-            "--manifest-path",
-            manifest,
-        ],
-    )
-    .map_err(Stop::Failed)?;
+/// The resolved version and licence of the packages named, in the graph of `manifest` with
+/// `features` (separated by commas; empty for the default ones alone).
+pub fn resolved_versions(
+    root: &Path,
+    manifest: &str,
+    features: &str,
+    names: &[&str],
+) -> Result<Value, Stop> {
+    let mut args = vec![
+        "metadata",
+        "--format-version",
+        "1",
+        "--locked",
+        "--manifest-path",
+        manifest,
+    ];
+    if !features.is_empty() {
+        args.extend(["--features", features]);
+    }
+    let metadata = text_in(root, "cargo", &args).map_err(Stop::Failed)?;
     let metadata: Value =
         serde_json::from_str(&metadata).map_err(|e| Stop::Failed(e.to_string()))?;
     let mut versions: Vec<Value> = metadata["packages"]
@@ -237,12 +257,13 @@ pub fn resolved_versions(root: &Path, manifest: &str, names: &[&str]) -> Result<
 
 /// The setting of the folder of the temporary files (sockets, copies of projects, build
 /// folders of the compilation bench).
-pub const TEMPORARY_FOLDER_SETTING: &str = "T3DD_PREP_COMMANDES_TMPDIR";
+const TEMPORARY_FOLDER_SETTING: &str = "T3DD_PREP_COMMANDES_TMPDIR";
 
 /// The folder `T3DD_PREP_COMMANDES_TMPDIR` names, or `$TMPDIR`, or `/tmp`: absolute, existing,
 /// and outside the repository at `root`.
 pub fn temporary_folder(root: &Path) -> Result<PathBuf, Stop> {
-    let given = match setting_text(TEMPORARY_FOLDER_SETTING)? {
+    // Set but empty, it is left out, as `TMPDIR` is.
+    let given = match setting_text(TEMPORARY_FOLDER_SETTING)?.filter(|p| !p.is_empty()) {
         Some(path) => PathBuf::from(path),
         None => std::env::var_os("TMPDIR")
             .filter(|t| !t.is_empty())
@@ -274,7 +295,7 @@ pub struct Scratch {
 impl Scratch {
     /// Creates `t3dd-<bench>-<process>` in `folder`; refused if it exists.
     pub fn create(folder: &Path, bench: &str) -> Result<Self, Stop> {
-        let path = folder.join(format!("t3dd-{bench}-{}", std::process::id()));
+        let path = folder.join(scratch_name(bench));
         std::fs::create_dir(&path).map_err(|e| Stop::Failed(format!("{}: {e}", path.display())))?;
         Ok(Self { path })
     }
@@ -285,6 +306,12 @@ impl Scratch {
     }
 }
 
+/// The name of the folder of this run's temporary files for `bench`: one place, for
+/// [`Scratch::create`] and [`socket_room`].
+fn scratch_name(bench: &str) -> String {
+    format!("t3dd-{bench}-{}", std::process::id())
+}
+
 impl Drop for Scratch {
     fn drop(&mut self) {
         let _ = std::fs::remove_dir_all(&self.path);
@@ -293,29 +320,31 @@ impl Drop for Scratch {
 
 /// The longest path of a socket of the Unix domain under macOS (`sun_path`, 104 bytes with its
 /// final zero, `sys/un.h` of the SDK).
-pub const UNIX_SOCKET_PATH_BYTES: usize = 103;
+const UNIX_SOCKET_PATH_BYTES: usize = 103;
 
-/// Refuses a folder where a socket named with `longest_name` bytes would not fit.
-pub fn socket_room(folder: &Path, longest_name: usize) -> Result<(), Stop> {
-    let length = folder.as_os_str().len() + 1 + longest_name;
+/// Refuses a temporary folder where a socket named with `longest_name` bytes, in the folder
+/// [`Scratch::create`] makes there for `bench`, would not fit.
+pub fn socket_room(folder: &Path, bench: &str, longest_name: usize) -> Result<(), Stop> {
+    let length = socket_path_bytes(folder, bench, longest_name);
     if length > UNIX_SOCKET_PATH_BYTES {
         return Err(Stop::Usage(format!(
             "the sockets in {} would be {length} bytes long, past {UNIX_SOCKET_PATH_BYTES}; set \
              {TEMPORARY_FOLDER_SETTING} to a shorter folder",
-            folder.display()
+            folder.join(scratch_name(bench)).display()
         )));
     }
     Ok(())
 }
 
+/// The bytes of the path of a socket named with `longest_name` bytes in the scratch folder of
+/// `bench` inside `folder`.
+fn socket_path_bytes(folder: &Path, bench: &str, longest_name: usize) -> usize {
+    folder.join(scratch_name(bench)).as_os_str().len() + 1 + longest_name
+}
+
 /// Runs a measured program with `args`, its output and errors in `log`; reads the JSON it
 /// writes to `output`.
-pub fn run_program(
-    program: &Path,
-    args: &[String],
-    output: &Path,
-    log: &Path,
-) -> Result<Value, Stop> {
+fn run_program(program: &Path, args: &[String], output: &Path, log: &Path) -> Result<Value, Stop> {
     let log_file =
         std::fs::File::create(log).map_err(|e| Stop::Failed(format!("{}: {e}", log.display())))?;
     let errors = log_file
@@ -414,8 +443,9 @@ pub fn metric<'a>(series: &'a [Value], id: &str, metric: &str) -> &'a Value {
         .map_or(&ABSENT, |s| &s["metrics"][metric])
 }
 
-/// The items in the order of run `run`: A, B, C, then B, C, A… so that none always follows the
-/// same one.
+/// The items in the order of run `run`: A, B, C, then B, C, A… so that each opens the order in
+/// turn and takes every place. A turn keeps each item's predecessor, except for the item that
+/// opens: B always follows A, unless B opens.
 pub fn rotated<T: Clone>(items: &[T], run: usize) -> Vec<T> {
     // No item, no turn of the closure: `n` is never zero where it divides.
     let n = items.len();
@@ -431,7 +461,7 @@ pub fn share_of_run(total: u64, runs: u64, run: u64) -> u64 {
 /// The series of several runs merged by their identifier: samples put end to end, counters
 /// summed, the description of the first run kept, the number of runs counted. The runs are
 /// taken whole: their samples move into the merge instead of being copied.
-pub fn merge_runs(runs: Vec<Value>) -> Result<Vec<Value>, String> {
+fn merge_runs(runs: Vec<Value>) -> Result<Vec<Value>, String> {
     let mut merged: Vec<Value> = Vec::new();
     for mut run in runs {
         let Some(Value::Array(all)) = run.get_mut("series").map(Value::take) else {
@@ -527,7 +557,7 @@ pub fn summary(values: &mut [f64]) -> Value {
 }
 
 /// The `q` quantile of sorted values, interpolated between the two nearest ranks.
-pub fn quantile(sorted: &[f64], q: f64) -> f64 {
+fn quantile(sorted: &[f64], q: f64) -> f64 {
     if sorted.is_empty() {
         return f64::NAN;
     }
@@ -573,10 +603,48 @@ pub fn step_ns(rate_hz: u64) -> f64 {
     1e9 / rate_hz.max(1) as f64
 }
 
+/// Whether a list setting may be empty (set to `""`): what turns a part of a bench off.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum EmptyList {
+    /// An empty list is refused.
+    Refused,
+    /// An empty list is read as no value.
+    Allowed,
+}
+
+/// The values of a list setting set to `text`, or the error that refuses it, when empty.
+fn empty_list<T>(name: &str, text: &str, empty: EmptyList) -> Option<Result<Vec<T>, Stop>> {
+    if !text.trim().is_empty() {
+        return None;
+    }
+    Some(match empty {
+        EmptyList::Allowed => Ok(Vec::new()),
+        EmptyList::Refused => Err(Stop::Usage(format!("{name}: an empty list is refused"))),
+    })
+}
+
 /// A list setting: values separated by commas, each one of `allowed` (when not empty), none
-/// repeated.
-pub fn list_setting(name: &str, default: &str, allowed: &[&str]) -> Result<Vec<String>, Stop> {
+/// repeated; empty when `empty` allows it.
+pub fn list_setting(
+    name: &str,
+    default: &str,
+    allowed: &[&str],
+    empty: EmptyList,
+) -> Result<Vec<String>, Stop> {
     let text = setting_text(name)?.unwrap_or_else(|| default.to_owned());
+    list_from(name, &text, allowed, empty)
+}
+
+/// [`list_setting`], read from `text`.
+fn list_from(
+    name: &str,
+    text: &str,
+    allowed: &[&str],
+    empty: EmptyList,
+) -> Result<Vec<String>, Stop> {
+    if let Some(values) = empty_list(name, text, empty) {
+        return values;
+    }
     let mut values: Vec<String> = Vec::new();
     for value in text.split(',').map(str::trim) {
         if value.is_empty() || (!allowed.is_empty() && !allowed.contains(&value)) {
@@ -592,9 +660,23 @@ pub fn list_setting(name: &str, default: &str, allowed: &[&str]) -> Result<Vec<S
     Ok(values)
 }
 
-/// A setting of whole numbers separated by commas, each at least `least`, sorted, none repeated.
-pub fn numbers_setting(name: &str, default: &str, least: u64) -> Result<Vec<u64>, Stop> {
+/// A setting of whole numbers separated by commas, each at least `least`, sorted, none
+/// repeated; empty when `empty` allows it.
+pub fn numbers_setting(
+    name: &str,
+    default: &str,
+    least: u64,
+    empty: EmptyList,
+) -> Result<Vec<u64>, Stop> {
     let text = setting_text(name)?.unwrap_or_else(|| default.to_owned());
+    numbers_from(name, &text, least, empty)
+}
+
+/// [`numbers_setting`], read from `text`.
+fn numbers_from(name: &str, text: &str, least: u64, empty: EmptyList) -> Result<Vec<u64>, Stop> {
+    if let Some(values) = empty_list(name, text, empty) {
+        return values;
+    }
     let mut values = Vec::new();
     for value in text.split(',').map(str::trim) {
         let number: u64 = value
@@ -716,6 +798,12 @@ mod tests {
         );
         assert!(line.contains("target-cpu=apple-m2"));
         assert!(line.ends_with("--features count-allocations"));
+        assert!(build.counts_allocations());
+        let plain = Build {
+            features: "",
+            ..build
+        };
+        assert!(!plain.counts_allocations());
         assert_eq!(
             build.args().iter().filter(|a| *a == "--config").count(),
             1 + PINNED_RELEASE.len()
@@ -813,7 +901,7 @@ mod tests {
             .filter_map(|l| l.split_once(" = "))
             .collect();
         assert!(written.len() >= 4, "{written:?}");
-        for (key, value) in written {
+        for &(key, value) in &written {
             if key == "strip" {
                 continue;
             }
@@ -822,5 +910,70 @@ mod tests {
                 .find_map(|s| s.strip_prefix(&format!("profile.release.{key}=")));
             assert_eq!(pinned, Some(value), "{key}");
         }
+        // The other way: a key pinned here and not written in the root profile is Cargo's
+        // default there, so the pin must be that default (a key taken out of the root profile
+        // falls back to the default, and the pin would then part from the engine).
+        for setting in PINNED_RELEASE {
+            let pin = setting
+                .strip_prefix("profile.release.")
+                .and_then(|s| s.split_once('='));
+            assert!(pin.is_some(), "{setting}");
+            let Some((key, value)) = pin else { continue };
+            if written.iter().any(|(k, _)| *k == key) {
+                continue;
+            }
+            let default = CARGO_RELEASE_DEFAULTS
+                .iter()
+                .find_map(|(k, v)| (*k == key).then_some(*v));
+            assert_eq!(
+                default,
+                Some(value),
+                "{key} is pinned, not in the root profile"
+            );
+        }
+    }
+
+    /// Cargo's defaults of the release profile (the Cargo book, « Profiles », release), written
+    /// as the pins are.
+    const CARGO_RELEASE_DEFAULTS: [(&str, &str); 7] = [
+        ("opt-level", "3"),
+        ("lto", "false"),
+        ("codegen-units", "16"),
+        ("panic", "\"unwind\""),
+        ("debug-assertions", "false"),
+        ("overflow-checks", "false"),
+        ("incremental", "false"),
+    ];
+
+    #[test]
+    fn a_socket_path_counts_the_folder_of_the_run() {
+        let folder = Path::new("/tmp");
+        let run_folder = format!("t3dd-socket-{}", std::process::id());
+        assert_eq!(
+            socket_path_bytes(folder, "socket", 17),
+            "/tmp/".len() + run_folder.len() + 1 + 17
+        );
+        assert!(socket_room(folder, "socket", 17).is_ok());
+        assert!(socket_room(folder, "socket", UNIX_SOCKET_PATH_BYTES).is_err());
+    }
+
+    #[test]
+    fn an_empty_list_is_read_where_it_is_allowed() {
+        assert_eq!(
+            numbers_from("N", "", 1, EmptyList::Allowed).ok(),
+            Some(Vec::new())
+        );
+        assert!(numbers_from("N", " ", 1, EmptyList::Refused).is_err());
+        assert_eq!(
+            numbers_from("N", "4, 1,4", 1, EmptyList::Refused).ok(),
+            Some(vec![1, 4])
+        );
+        assert!(numbers_from("N", "1,", 1, EmptyList::Allowed).is_err());
+        assert_eq!(
+            list_from("L", "", &["a"], EmptyList::Allowed).ok(),
+            Some(Vec::new())
+        );
+        assert!(list_from("L", "", &["a"], EmptyList::Refused).is_err());
+        assert!(list_from("L", "a,b", &["a"], EmptyList::Allowed).is_err());
     }
 }

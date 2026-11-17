@@ -13,7 +13,7 @@
 
 mod relay;
 
-use prep_commandes_echo::{Client, Config, Endpoint, Form, announce, serve};
+use prep_commandes_echo::{Client, Config, Endpoint, Form, REPORT_VALUES, announce, serve};
 use prep_commandes_probe::{Args, Load, Series, Spawned, Usage, nanos, set_class, write_output};
 use serde_json::json;
 use std::process::ExitCode;
@@ -77,6 +77,22 @@ fn server(args: &Args) -> Result<(), String> {
 /// The round trips of a series, and its counters.
 type Measured = (Vec<u64>, Vec<(&'static str, u64)>);
 
+/// Where run `run` of `runs` starts a list of `len` items: the starts spread evenly over the
+/// list (0, 6, 12 for 18 series and three runs), so that the items open the runs in turn and a
+/// drift of the machine falls on every one.
+fn start_of_run(len: usize, run: usize, runs: usize) -> usize {
+    if len == 0 {
+        return 0;
+    }
+    run * len / runs.max(1) % len
+}
+
+/// The items in the order of run `run` of `runs`, from [`start_of_run`] round to the start.
+fn in_turn<T>(items: &[T], run: usize, runs: usize) -> impl Iterator<Item = &T> {
+    let start = start_of_run(items.len(), run, runs);
+    items[start..].iter().chain(&items[..start])
+}
+
 /// What a run measures, read from its command line.
 struct Plan {
     output: String,
@@ -99,7 +115,9 @@ struct Plan {
     check_every: u64,
     seed: u64,
     run: usize,
+    runs: usize,
     connect_tries: u64,
+    connect_pause: Duration,
 }
 
 /// One series: what it is, and how many round trips each client times.
@@ -146,7 +164,9 @@ impl Plan {
             check_every: args.number::<u64>("check-every")?.max(1),
             seed: args.number("seed")?,
             run: args.number("run")?,
+            runs: args.number("runs")?,
             connect_tries: args.number("connect-tries")?,
+            connect_pause: Duration::from_millis(args.number("connect-pause-ms")?),
         })
     }
 
@@ -177,19 +197,19 @@ impl Plan {
         cases
     }
 
-    fn run(&self) -> Result<(), String> {
-        let mut groups: Vec<(&str, &str)> = self
-            .forms
-            .iter()
+    /// The groups of this run in their order: the forms in turn from one run to the next
+    /// (A B C, B C A, C A B for three runs), and the transports in turn within each form.
+    fn groups(&self) -> Vec<(&str, &str)> {
+        in_turn(&self.forms, self.run, self.runs)
             .flat_map(|form| {
-                self.transports
-                    .iter()
+                in_turn(&self.transports, self.run, self.runs)
                     .map(move |transport| (form.as_str(), transport.as_str()))
             })
-            .collect();
-        // The groups take turns from one run to the next, as the series of a group do.
-        let count = groups.len().max(1);
-        groups.rotate_left(self.run % count);
+            .collect()
+    }
+
+    fn run(&self) -> Result<(), String> {
+        let groups = self.groups();
         let mut series = Vec::new();
         let mut log = Vec::new();
         for (form, transport) in groups {
@@ -259,11 +279,9 @@ impl Plan {
             .as_ref()
             .map(|r| Endpoint::parse(&r.ready))
             .transpose()?;
-        let mut cases = self.cases();
-        let count = cases.len().max(1);
-        cases.rotate_left(self.run % count);
+        let cases = self.cases();
         let mut out = Vec::new();
-        for case in cases {
+        for case in in_turn(&cases, self.run, self.runs) {
             let target = if case.hops == 2 {
                 relayed.as_ref().ok_or("no relay")?
             } else {
@@ -274,7 +292,7 @@ impl Plan {
             } else {
                 None
             };
-            let measured = self.series(&case, target);
+            let measured = self.series(case, target);
             if let Some(load) = load {
                 load.stop()?;
             }
@@ -320,14 +338,15 @@ impl Plan {
                 }
                 Err(e) => last = e.to_string(),
             }
-            thread::sleep(Duration::from_millis(2));
+            thread::sleep(self.connect_pause);
         }
         Err(format!("{endpoint}: {last}"))
     }
 
     /// The round trips of one series, every client together; and the counters: round trips,
-    /// answers that differ, the server's resources over the timed round trips (read by the
-    /// first client, through its own connection, between barriers that every client passes).
+    /// answers that differ, the server's resources over the timed round trips and the wakes of
+    /// its wait for events when its form counts them (read by the first client, through its own
+    /// connection, between barriers that every client passes).
     fn series(&self, case: &Case, target: &Endpoint) -> Result<Measured, String> {
         let mut clients = Vec::with_capacity(case.clients);
         for k in 0..case.clients {
@@ -344,11 +363,10 @@ impl Plan {
                 .map(|(k, mut client)| {
                     let barrier = &barrier;
                     scope.spawn(move || {
-                        // Every client passes the three barriers, even after an error: none
+                        // Every client passes the four barriers, even after an error: none
                         // waits for a client that left.
                         let mut samples = Vec::with_capacity(timed as usize);
                         let mut differ = 0u64;
-                        let mut used = None;
                         let mut failed = (0..warmup)
                             .try_for_each(|_| client.round_trip())
                             .err()
@@ -376,12 +394,18 @@ impl Plan {
                             }
                         }
                         barrier.wait();
+                        let mut used = None;
+                        if let Some(before) = before.filter(|_| failed.is_none()) {
+                            match client.report() {
+                                Ok(after) => used = Some(server_use(&before, &after)),
+                                Err(e) => failed = Some(e.to_string()),
+                            }
+                        }
+                        // The server's resources are read before any client closes its
+                        // connection: a closing wakes the server too.
+                        barrier.wait();
                         if let Some(e) = failed {
                             return Err(e);
-                        }
-                        if let Some(before) = before {
-                            let after = client.report().map_err(|e| e.to_string())?;
-                            used = Some(Usage::from_array(after).since(&Usage::from_array(before)));
                         }
                         Ok::<_, String>((samples, differ, used))
                     })
@@ -391,27 +415,37 @@ impl Plan {
         });
         let mut samples = Vec::with_capacity(case.clients * timed as usize);
         let mut differ = 0;
-        let mut used = Usage::default();
+        let (mut used, mut poll_wakes) = (Usage::default(), None);
         for outcome in outcomes {
             let (s, d, u) = outcome.map_err(|_| "a client panicked")??;
             samples.extend(s);
             differ += d;
-            if let Some(u) = u {
-                used = u;
+            if let Some((u, wakes)) = u {
+                (used, poll_wakes) = (u, wakes);
             }
         }
-        Ok((
-            samples,
-            vec![
-                ("round_trips", case.clients as u64 * timed),
-                ("answers_differing", differ),
-                ("server_user_ns", used.user_ns),
-                ("server_system_ns", used.system_ns),
-                ("server_voluntary_switches", used.voluntary_switches),
-                ("server_involuntary_switches", used.involuntary_switches),
-            ],
-        ))
+        let mut counters = vec![
+            ("round_trips", case.clients as u64 * timed),
+            ("answers_differing", differ),
+            ("server_user_ns", used.user_ns),
+            ("server_system_ns", used.system_ns),
+            ("server_voluntary_switches", used.voluntary_switches),
+            ("server_involuntary_switches", used.involuntary_switches),
+        ];
+        if let Some(wakes) = poll_wakes {
+            counters.push(("server_poll_wakes", wakes));
+        }
+        Ok((samples, counters))
     }
+}
+
+/// What the server used between two reports: its resources, and the wakes of its wait for
+/// events when its form counts them (form B).
+fn server_use(before: &[u64; REPORT_VALUES], after: &[u64; REPORT_VALUES]) -> (Usage, Option<u64>) {
+    let usage = |r: &[u64; REPORT_VALUES]| Usage::from_array([r[0], r[1], r[2], r[3]]);
+    let counted = before[4] != u64::MAX && after[4] != u64::MAX;
+    let wakes = counted.then(|| after[4].saturating_sub(before[4]));
+    (usage(after).since(&usage(before)), wakes)
 }
 
 #[cfg(test)]
@@ -474,8 +508,12 @@ mod tests {
             "1",
             "--run",
             "0",
+            "--runs",
+            "3",
             "--connect-tries",
             "3",
+            "--connect-pause-ms",
+            "2",
         ];
         let plan = Args::parse(words.iter().map(|w| (*w).to_owned())).and_then(|a| Plan::read(&a));
         assert!(plan.is_ok());
@@ -487,5 +525,34 @@ mod tests {
                 .last()
                 .is_some_and(|c| c.saturated && c.round_trips == 5)
         );
+    }
+
+    /// Each form opens one run in three, and the series start at places spread over the list.
+    #[test]
+    fn the_runs_turn_the_forms_the_transports_and_the_series() {
+        let forms = ["a", "b", "c"];
+        let firsts: Vec<_> = (0..3)
+            .filter_map(|run| in_turn(&forms, run, 3).next().copied())
+            .collect();
+        assert_eq!(firsts, ["a", "b", "c"]);
+        assert_eq!(
+            in_turn(&forms, 2, 3).copied().collect::<Vec<_>>(),
+            ["c", "a", "b"]
+        );
+        let starts: Vec<_> = (0..3).map(|run| start_of_run(18, run, 3)).collect();
+        assert_eq!(starts, [0, 6, 12]);
+        assert_eq!(start_of_run(0, 1, 3), 0);
+        assert_eq!(in_turn::<u8>(&[], 1, 3).count(), 0);
+    }
+
+    #[test]
+    fn the_wakes_are_read_only_where_counted() {
+        let before = [1, 1, 1, 1, 10];
+        let after = [3, 4, 5, 6, 25];
+        let (used, wakes) = server_use(&before, &after);
+        assert_eq!(used, Usage::from_array([2, 3, 4, 5]));
+        assert_eq!(wakes, Some(15));
+        let (_, none) = server_use(&[0, 0, 0, 0, u64::MAX], &[1, 1, 1, 1, u64::MAX]);
+        assert_eq!(none, None);
     }
 }

@@ -32,7 +32,7 @@
 
 use bench_runner::{Bench, Context, Stop, whole_setting};
 use prep_commandes_common::{
-    self as common, Build, Scratch, joined, list_setting, metric, numbers_setting,
+    self as common, Build, EmptyList, Scratch, joined, list_setting, metric, numbers_setting,
 };
 use serde_json::{Map, Value, json};
 use std::path::{Path, PathBuf};
@@ -107,12 +107,19 @@ fn read_params(root: &Path, trial: bool) -> Result<Params, Stop> {
             "T3DD_PREP_MCP_LISTE_TRANSPORTS",
             "stdio,http",
             &["stdio", "http"],
+            EmptyList::Refused,
         )?,
-        tools: numbers_setting("T3DD_PREP_MCP_LISTE_TOOLS", "50,500,2000", 1)?,
+        tools: numbers_setting(
+            "T3DD_PREP_MCP_LISTE_TOOLS",
+            "50,500,2000",
+            1,
+            EmptyList::Refused,
+        )?,
         kinds: list_setting(
             "T3DD_PREP_MCP_LISTE_KINDS",
             "page,cursor,full,call",
             &["page", "cursor", "full", "call"],
+            EmptyList::Refused,
         )?,
         requests,
         warmup: whole_setting("T3DD_PREP_MCP_LISTE_WARMUP", 50, 0)?,
@@ -204,6 +211,7 @@ impl Bench for PrepCommandesMcpListe {
         self.versions = common::resolved_versions(
             &context.root,
             TIMED.manifest,
+            TIMED.features,
             &[
                 "rmcp",
                 "tokio",
@@ -219,7 +227,7 @@ impl Bench for PrepCommandesMcpListe {
                 "stats_alloc",
             ],
         )?;
-        self.builds = vec![TIMED.run(context, false)?, COUNTING.run(context, true)?];
+        self.builds = vec![TIMED.run(context)?, COUNTING.run(context)?];
         Ok(())
     }
 

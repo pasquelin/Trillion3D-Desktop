@@ -25,7 +25,7 @@
 //! | `T3DD_PREP_SOCKET_WARMUP` | 200 | round trips per client before each series of each run, not timed |
 //! | `T3DD_PREP_SOCKET_CLIENTS` | `1,4` | clients at once |
 //! | `T3DD_PREP_SOCKET_HOPS` | `1,2` | 1: client to host; 2: through the relay |
-//! | `T3DD_PREP_SOCKET_SATURATED_SIZES` | `256,4096` | sizes of the « saturated cores » variant (one client, one hop) |
+//! | `T3DD_PREP_SOCKET_SATURATED_SIZES` | `256,4096` | sizes of the « saturated cores » variant (one client, one hop); empty (`""`): no such variant |
 //! | `T3DD_PREP_SOCKET_SATURATED_ROUND_TRIPS` | 10000 | its round trips per series |
 //! | `T3DD_PREP_SOCKET_LOAD_THREADS` | `auto` | load threads of that variant; `auto`: the logical cores |
 //! | `T3DD_PREP_SOCKET_SERVER_CLASS` | `economy` | class of the server's threads (`link.thread_class`) |
@@ -34,7 +34,8 @@
 //! | `T3DD_PREP_SOCKET_MAX_FRAME_BYTES` | 67108864 | largest message the server takes |
 //! | `T3DD_PREP_SOCKET_READ_BUFFER_BYTES` | 65536 | first buffer of a connection of form B |
 //! | `T3DD_PREP_SOCKET_CHECK_EVERY` | 1 | one answer in N compared byte for byte, after its clock |
-//! | `T3DD_PREP_SOCKET_CONNECT_TRIES` | 1000 | tries to connect, 2 ms apart, while a closed connection is still counted |
+//! | `T3DD_PREP_SOCKET_CONNECT_TRIES` | 1000 | tries to connect, while a closed connection is still counted |
+//! | `T3DD_PREP_SOCKET_CONNECT_PAUSE_MS` | 2 | pause between two tries to connect, in ms |
 //! | `T3DD_PREP_SOCKET_RUNS` | 3 | runs of the measured program |
 //! | `T3DD_PREP_SOCKET_SEED` | 20261117 | seed of the messages |
 //! | `T3DD_PREP_COMMANDES_TMPDIR` | `$TMPDIR` | folder of the sockets, outside the repository |
@@ -42,7 +43,8 @@
 
 use bench_runner::{Bench, Context, Stop, setting_text, whole_setting};
 use prep_commandes_common::{
-    self as common, Build, Scratch, choice_setting, joined, list_setting, metric, numbers_setting,
+    self as common, Build, EmptyList, Scratch, choice_setting, joined, list_setting, metric,
+    numbers_setting,
 };
 use serde_json::{Map, Value, json};
 use std::path::{Path, PathBuf};
@@ -69,9 +71,20 @@ const RELAY_HOP_64K_NS: f64 = 2_000_000.0;
 /// The longest name of a socket in the folder of the run: `h` or `r`, a process number (at most
 /// 10 digits), a form, `.sock`.
 const SOCKET_NAME_BYTES: usize = 1 + 10 + 1 + 5;
+/// The name of the bench in the folder of the run (`common::Scratch`).
+const SCRATCH_NAME: &str = "socket";
 /// The two sizes rules (b) and (c) read.
 const SMALL: u64 = 256;
 const MEDIUM: u64 = 65_536;
+/// The clients rule (a) reads: one, then four (`link.max_connections`).
+const BUDGET_CLIENTS: [u64; 2] = [1, 4];
+/// The transport the verdicts (a) and (c) read.
+const VERDICT_TRANSPORT: &str = "unix";
+/// The demand on the transport read (bench 2, « Transport lu par les verdicts »), in the result.
+const TRANSPORT_READ: &str = "the verdicts (a) and (c) read the socket of the Unix domain, the \
+                              host's under macOS and Linux in the design; the TCP series are \
+                              published beside, without a verdict (they inform on Windows, not \
+                              measured here); the verdict (b) compares the two transports";
 
 /// The settings of the bench, as read.
 struct Params {
@@ -92,6 +105,7 @@ struct Params {
     read_buffer_bytes: u64,
     check_every: u64,
     connect_tries: u64,
+    connect_pause_ms: u64,
     runs: u64,
     seed: u64,
     rate_hz: u64,
@@ -127,20 +141,31 @@ fn read_params(root: &Path, trial: bool) -> Result<Params, Stop> {
         ),
     };
     let max_connections = whole_setting("T3DD_PREP_SOCKET_MAX_CONNECTIONS", 4, 1)?;
-    let clients = numbers_setting("T3DD_PREP_SOCKET_CLIENTS", "1,4", 1)?;
+    let clients = numbers_setting("T3DD_PREP_SOCKET_CLIENTS", "1,4", 1, EmptyList::Refused)?;
     if clients.iter().any(|c| *c > max_connections) {
         return Err(Stop::Usage(
             "T3DD_PREP_SOCKET_CLIENTS: more clients than T3DD_PREP_SOCKET_MAX_CONNECTIONS".into(),
         ));
     }
-    let hops = numbers_setting("T3DD_PREP_SOCKET_HOPS", "1,2", 1)?;
+    let hops = numbers_setting("T3DD_PREP_SOCKET_HOPS", "1,2", 1, EmptyList::Refused)?;
     if hops.iter().any(|h| *h > 2) {
         return Err(Stop::Usage("T3DD_PREP_SOCKET_HOPS: 1, 2 or both".into()));
     }
     let max_frame_bytes =
         whole_setting("T3DD_PREP_SOCKET_MAX_FRAME_BYTES", 64 << 20, 32)?.min(u64::from(u32::MAX));
-    let sizes = numbers_setting("T3DD_PREP_SOCKET_SIZES", "256,4096,65536,4194304", 1)?;
-    let saturated_sizes = numbers_setting("T3DD_PREP_SOCKET_SATURATED_SIZES", "256,4096", 1)?;
+    let sizes = numbers_setting(
+        "T3DD_PREP_SOCKET_SIZES",
+        "256,4096,65536,4194304",
+        1,
+        EmptyList::Refused,
+    )?;
+    // Empty: no « saturated cores » variant.
+    let saturated_sizes = numbers_setting(
+        "T3DD_PREP_SOCKET_SATURATED_SIZES",
+        "256,4096",
+        1,
+        EmptyList::Allowed,
+    )?;
     if sizes
         .iter()
         .chain(&saturated_sizes)
@@ -160,10 +185,20 @@ fn read_params(root: &Path, trial: bool) -> Result<Params, Stop> {
         ));
     }
     let temporary = common::temporary_folder(root)?;
-    common::socket_room(&temporary, SOCKET_NAME_BYTES)?;
+    common::socket_room(&temporary, SCRATCH_NAME, SOCKET_NAME_BYTES)?;
     Ok(Params {
-        forms: list_setting("T3DD_PREP_SOCKET_FORMS", "a,b,c", &["a", "b", "c"])?,
-        transports: list_setting("T3DD_PREP_SOCKET_TRANSPORTS", "unix,tcp", &["unix", "tcp"])?,
+        forms: list_setting(
+            "T3DD_PREP_SOCKET_FORMS",
+            "a,b,c",
+            &["a", "b", "c"],
+            EmptyList::Refused,
+        )?,
+        transports: list_setting(
+            "T3DD_PREP_SOCKET_TRANSPORTS",
+            "unix,tcp",
+            &["unix", "tcp"],
+            EmptyList::Refused,
+        )?,
         sizes,
         round_trips,
         warmup: whole_setting("T3DD_PREP_SOCKET_WARMUP", 200, 0)?,
@@ -179,6 +214,7 @@ fn read_params(root: &Path, trial: bool) -> Result<Params, Stop> {
         read_buffer_bytes: whole_setting("T3DD_PREP_SOCKET_READ_BUFFER_BYTES", 64 << 10, 4)?,
         check_every: whole_setting("T3DD_PREP_SOCKET_CHECK_EVERY", 1, 1)?,
         connect_tries: whole_setting("T3DD_PREP_SOCKET_CONNECT_TRIES", 1000, 1)?,
+        connect_pause_ms: whole_setting("T3DD_PREP_SOCKET_CONNECT_PAUSE_MS", 2, 0)?,
         runs,
         seed: whole_setting("T3DD_PREP_SOCKET_SEED", 20_261_117, 0)?,
         rate_hz: whole_setting(common::SIM_RATE_SETTING, common::DEFAULT_SIM_RATE_HZ, 1)?,
@@ -236,6 +272,7 @@ impl Bench for PrepCommandesSocket {
             "read_buffer_bytes": p.read_buffer_bytes,
             "check_every": p.check_every,
             "connect_tries": p.connect_tries,
+            "connect_pause_ms": p.connect_pause_ms,
             "runs": p.runs,
             "seed": p.seed,
             "sim_rate_hz": p.rate_hz,
@@ -251,15 +288,16 @@ impl Bench for PrepCommandesSocket {
         self.versions = common::resolved_versions(
             &context.root,
             TIMED.manifest,
+            TIMED.features,
             &["tokio", "mio", "nix", "gdt-cpus", "serde_json"],
         )?;
-        self.build = TIMED.run(context, false)?;
+        self.build = TIMED.run(context)?;
         Ok(())
     }
 
     fn run(&mut self, context: &Context) -> Result<Value, Stop> {
         let p = self.params()?;
-        let scratch = Scratch::create(&p.temporary, "socket")?;
+        let scratch = Scratch::create(&p.temporary, SCRATCH_NAME)?;
         let program = TIMED.program_path(&context.root);
         let load_threads = p
             .load_threads
@@ -303,7 +341,9 @@ impl Bench for PrepCommandesSocket {
             pair("check-every", p.check_every.to_string());
             pair("seed", p.seed.to_string());
             pair("run", run.to_string());
+            pair("runs", p.runs.to_string());
             pair("connect-tries", p.connect_tries.to_string());
+            pair("connect-pause-ms", p.connect_pause_ms.to_string());
             args
         };
         let runs = common::run_and_merge(context, "timed", &program, p.runs, &args_of)?;
@@ -348,6 +388,8 @@ fn with_switches_per_round_trip(mut series: Value) -> Value {
             "voluntary_switches": per("server_voluntary_switches"),
             "involuntary_switches": per("server_involuntary_switches"),
             "cpu_ns": per("server_user_ns").zip(per("server_system_ns")).map(|(u, s)| u + s),
+            // Counted by form B only (`null` in A and C): the wakes of its wait for events.
+            "poll_wakes": per("server_poll_wakes"),
         });
         series["server_per_round_trip"] = per_round_trip;
     }
@@ -363,58 +405,95 @@ fn p50_p99(series: &[Value], id: &str) -> Option<(f64, f64)> {
     Some((m["p50"].as_f64()?, m["p99"].as_f64()?))
 }
 
-/// (a) For each form: does it hold the budget for 256 bytes, one client then four, one hop, on
-/// each transport; and under saturated cores, a 99th percentile under one step?
+/// The verdict of a rule over the series it reads, each `Some(held)` when measured: false as
+/// soon as one measured does not hold, otherwise `not measured` as soon as one is missing,
+/// otherwise true.
+fn verdict(checks: &[Option<bool>]) -> Value {
+    if checks.contains(&Some(false)) {
+        json!(false)
+    } else if checks.contains(&None) {
+        json!("not measured")
+    } else {
+        json!(true)
+    }
+}
+
+/// The 50th and 99th percentiles of series `key`, or `not measured`.
+fn published(series: &[Value], key: &str) -> Value {
+    match p50_p99(series, key) {
+        Some((p50, p99)) => json!({ "series": key, "p50_ns": p50, "p99_ns": p99 }),
+        None => json!({ "series": key, "verdict": "not measured" }),
+    }
+}
+
+/// (a) For each form, on the Unix domain: does it hold the budget for 256 bytes, one client then
+/// four, one hop; and under saturated cores, a 99th percentile under one step? The series the
+/// verdict reads are those of the demand, whatever the settings: one missing is `not
+/// measured`. The other series of 256 bytes at one hop (TCP, other numbers of clients) are
+/// published without a verdict.
 fn forms_rule(series: &[Value], p: &Params, step: f64) -> Value {
     let mut out = Vec::new();
     for form in &p.forms {
         let mut budget = Vec::new();
-        let mut holds = true;
+        let mut held = Vec::new();
+        for clients in BUDGET_CLIENTS {
+            let key = id("idle", form, VERDICT_TRANSPORT, 1, clients, SMALL);
+            let mut entry = published(series, &key);
+            let holds = p50_p99(series, &key)
+                .map(|(p50, p99)| p50 <= BUDGET_P50_NS && p99 <= BUDGET_P99_NS);
+            if let Some(holds) = holds {
+                entry["holds"] = json!(holds);
+            }
+            held.push(holds);
+            budget.push(entry);
+        }
+        let mut others = Vec::new();
         for transport in &p.transports {
             for &clients in &p.clients {
-                let key = id("idle", form, transport, 1, clients, SMALL);
-                let verdict = match p50_p99(series, &key) {
-                    Some((p50, p99)) => {
-                        let ok = p50 <= BUDGET_P50_NS && p99 <= BUDGET_P99_NS;
-                        // The host's socket under macOS is the rule's: the Unix domain.
-                        if transport == "unix" {
-                            holds &= ok;
-                        }
-                        json!({ "series": key, "p50_ns": p50, "p99_ns": p99, "holds": ok })
-                    }
-                    None => json!({ "series": key, "verdict": "not measured" }),
-                };
-                budget.push(verdict);
+                if transport == VERDICT_TRANSPORT && BUDGET_CLIENTS.contains(&clients) {
+                    continue;
+                }
+                others.push(published(
+                    series,
+                    &id("idle", form, transport, 1, clients, SMALL),
+                ));
             }
         }
-        let mut saturated = Vec::new();
-        let mut kept = true;
-        for transport in &p.transports {
-            let key = id("saturated", form, transport, 1, 1, SMALL);
-            let m = metric(series, &key, "round_trip_ns");
-            saturated.push(match (m["p50"].as_f64(), m["p99"].as_f64()) {
-                (Some(p50), Some(p99)) => {
-                    let ok = p99 < step;
-                    if transport == "unix" {
-                        kept &= ok;
-                    }
-                    json!({ "series": key, "p50_ns": p50, "p99_ns": p99, "max_ns": m["max"],
-                            "under_one_step": ok })
-                }
-                _ => json!({ "series": key, "verdict": "not measured" }),
-            });
+        let saturated_key = id("saturated", form, VERDICT_TRANSPORT, 1, 1, SMALL);
+        let mut saturated = published(series, &saturated_key);
+        let m = metric(series, &saturated_key, "round_trip_ns");
+        let under = m["p99"].as_f64().map(|p99| p99 < step);
+        if let Some(under) = under {
+            saturated["max_ns"] = m["max"].clone();
+            saturated["under_one_step"] = json!(under);
         }
+        let saturated_others: Vec<Value> = p
+            .transports
+            .iter()
+            .filter(|t| *t != VERDICT_TRANSPORT)
+            .map(|transport| {
+                let key = id("saturated", form, transport, 1, 1, SMALL);
+                let mut entry = published(series, &key);
+                if entry.get("p99_ns").is_some() {
+                    entry["max_ns"] = metric(series, &key, "round_trip_ns")["max"].clone();
+                }
+                entry
+            })
+            .collect();
         out.push(json!({
             "form": form,
-            "budget_256_bytes": budget,
-            "holds_the_budget_on_unix": holds,
-            "saturated_256_bytes": saturated,
+            "budget_256_bytes_on_unix": budget,
+            "holds_the_budget_on_unix": verdict(&held),
+            "published_256_bytes": others,
+            "saturated_256_bytes_on_unix": saturated,
             "step_ns": step,
-            "kept_under_saturated_cores_on_unix": kept,
+            "kept_under_saturated_cores_on_unix": verdict(&[under]),
+            "saturated_256_bytes_published": saturated_others,
         }));
     }
     json!({
-        "rule": "a form holds if, for 256 bytes, one client then 4, one hop, its round trip is at most 100 µs at the 50th percentile and 500 µs at the 99th (on the Unix domain, the host's socket under macOS; TCP published); under saturated cores, a form whose 99th percentile at 256 bytes (Unix domain; TCP published) is not under one step (1 / frame.sim.rate_hz) is set aside",
+        "rule": "a form holds if, for 256 bytes, one client then 4, one hop, its round trip is at most 100 µs at the 50th percentile and 500 µs at the 99th; under saturated cores, a form whose 99th percentile at 256 bytes is not under one step (1 / frame.sim.rate_hz) is set aside",
+        "transport_read": TRANSPORT_READ,
         "forms": out,
     })
 }
@@ -456,52 +535,57 @@ fn unix_or_tcp(series: &[Value], p: &Params) -> Value {
     })
 }
 
-/// (c) For each form and transport: the hop the relay adds (99th percentile of two hops less
-/// that of one), one client; kept if at most 200 µs at 256 bytes and 2 ms at 64 KiB.
+/// The hop the relay adds for `form` on `transport` at `size`, one client: the 50th and 99th
+/// percentiles of two hops less those of one.
+fn added_hop(series: &[Value], form: &str, transport: &str, size: u64) -> Option<(f64, f64)> {
+    let (p50_1, p99_1) = p50_p99(series, &id("idle", form, transport, 1, 1, size))?;
+    let (p50_2, p99_2) = p50_p99(series, &id("idle", form, transport, 2, 1, size))?;
+    Some((p50_2 - p50_1, p99_2 - p99_1))
+}
+
+/// (c) For each form, on the Unix domain: the hop the relay adds (99th percentile of two hops
+/// less that of one), one client; kept if at most 200 µs at 256 bytes and 2 ms at 64 KiB. The
+/// sizes the verdict reads are those of the demand, whatever the settings: one missing is `not
+/// measured`. The other sizes, and TCP, are published without a verdict.
 fn relay_rule(series: &[Value], p: &Params) -> Value {
     let mut out = Vec::new();
     for form in &p.forms {
-        for transport in &p.transports {
-            let mut sizes = Vec::new();
-            let mut kept = true;
-            for &size in &p.sizes {
-                let one = p50_p99(series, &id("idle", form, transport, 1, 1, size));
-                let two = p50_p99(series, &id("idle", form, transport, 2, 1, size));
-                let limit = match size {
-                    SMALL => Some(RELAY_HOP_256_NS),
-                    MEDIUM => Some(RELAY_HOP_64K_NS),
-                    _ => None,
-                };
-                match one.zip(two) {
-                    Some(((p50_1, p99_1), (p50_2, p99_2))) => {
-                        let hop = p99_2 - p99_1;
-                        if let Some(limit) = limit {
-                            kept &= hop <= limit;
-                        }
-                        sizes.push(json!({
-                            "bytes": size,
-                            "added_p50_ns": p50_2 - p50_1,
-                            "added_p99_ns": hop,
-                            "limit_p99_ns": limit,
-                        }));
-                    }
-                    None => {
-                        if limit.is_some() {
-                            kept = false;
-                        }
-                        sizes.push(json!({ "bytes": size, "verdict": "not measured" }));
-                    }
-                }
-            }
-            out.push(
-                json!({ "form": form, "transport": transport, "sizes": sizes,
-                             "relay_kept": kept }),
-            );
+        let mut on_unix = Vec::new();
+        let mut kept = Vec::new();
+        for (size, limit) in [(SMALL, RELAY_HOP_256_NS), (MEDIUM, RELAY_HOP_64K_NS)] {
+            let hop = added_hop(series, form, VERDICT_TRANSPORT, size);
+            kept.push(hop.map(|(_, p99)| p99 <= limit));
+            on_unix.push(match hop {
+                Some((p50, p99)) => json!({ "bytes": size, "added_p50_ns": p50,
+                    "added_p99_ns": p99, "limit_p99_ns": limit, "within_limit": p99 <= limit }),
+                None => json!({ "bytes": size, "limit_p99_ns": limit, "verdict": "not measured" }),
+            });
         }
+        let mut others = Vec::new();
+        for transport in &p.transports {
+            for &size in &p.sizes {
+                if transport == VERDICT_TRANSPORT && (size == SMALL || size == MEDIUM) {
+                    continue;
+                }
+                others.push(match added_hop(series, form, transport, size) {
+                    Some((p50, p99)) => json!({ "transport": transport, "bytes": size,
+                        "added_p50_ns": p50, "added_p99_ns": p99 }),
+                    None => json!({ "transport": transport, "bytes": size,
+                        "verdict": "not measured" }),
+                });
+            }
+        }
+        out.push(json!({
+            "form": form,
+            "on_unix": on_unix,
+            "relay_kept_on_unix": verdict(&kept),
+            "published": others,
+        }));
     }
     json!({
         "rule": "the relay is kept if the hop it adds (99th percentile of two hops less that of one, one client) costs at most 200 µs for 256 bytes and 2 ms for 64 KiB; otherwise the design is amended",
-        "per_form_and_transport": out,
+        "transport_read": TRANSPORT_READ,
+        "forms": out,
     })
 }
 
@@ -561,6 +645,7 @@ mod tests {
             read_buffer_bytes: 16,
             check_every: 1,
             connect_tries: 1,
+            connect_pause_ms: 2,
             runs: 1,
             seed: 0,
             rate_hz: 120,
@@ -585,7 +670,7 @@ mod tests {
     }
 
     #[test]
-    fn the_relay_is_read_on_the_added_99th_percentile() {
+    fn the_relay_is_read_on_the_added_99th_percentile_on_unix() {
         let p = params();
         let list = vec![
             series("idle/a/unix/1hop/1c/256", 1.0, 10_000.0),
@@ -594,20 +679,32 @@ mod tests {
             series("idle/a/unix/2hop/1c/65536", 1.0, 2_000_000.0),
         ];
         let rule = relay_rule(&list, &p);
-        assert_eq!(rule["per_form_and_transport"][0]["relay_kept"], true);
+        let form = &rule["forms"][0];
+        assert_eq!(form["relay_kept_on_unix"], true);
+        // TCP was not measured: published as such, and no verdict on it.
+        assert_eq!(form["published"][0]["transport"], "tcp");
+        assert_eq!(form["published"][0]["verdict"], "not measured");
+        assert!(form["published"][0].get("within_limit").is_none());
         let mut slow = list.clone();
         slow[1] = series("idle/a/unix/2hop/1c/256", 1.0, 210_001.0);
-        let rule = relay_rule(&slow, &p);
-        assert_eq!(rule["per_form_and_transport"][0]["relay_kept"], false);
-        // TCP was not measured: not kept on what is not known.
-        assert_eq!(rule["per_form_and_transport"][1]["relay_kept"], false);
+        assert_eq!(
+            relay_rule(&slow, &p)["forms"][0]["relay_kept_on_unix"],
+            false
+        );
+        // 64 KiB not measured (sizes set to 4096): never read as kept.
+        let mut other = params();
+        other.sizes = vec![4096];
+        let rule = relay_rule(&list[..2], &other);
+        assert_eq!(rule["forms"][0]["relay_kept_on_unix"], "not measured");
     }
 
     #[test]
     fn a_form_holds_on_the_unix_domain_and_under_one_step() {
-        let p = params();
+        let mut p = params();
+        p.clients = vec![1, 4];
         let list = vec![
             series("idle/a/unix/1hop/1c/256", 100_000.0, 500_000.0),
+            series("idle/a/unix/1hop/4c/256", 90_000.0, 400_000.0),
             series("idle/a/tcp/1hop/1c/256", 200_000.0, 900_000.0),
             series("saturated/a/unix/1hop/1c/256", 1.0, 8_000_000.0),
             // TCP over one step: published, not read by the rule.
@@ -616,7 +713,37 @@ mod tests {
         let rule = forms_rule(&list, &p, common::step_ns(120));
         let form = &rule["forms"][0];
         assert_eq!(form["holds_the_budget_on_unix"], true);
-        assert_eq!(form["budget_256_bytes"][1]["holds"], false);
+        assert_eq!(form["budget_256_bytes_on_unix"][1]["holds"], true);
+        // TCP is published without a verdict.
+        assert_eq!(
+            form["published_256_bytes"][0]["series"],
+            "idle/a/tcp/1hop/1c/256"
+        );
+        assert!(form["published_256_bytes"][0].get("holds").is_none());
         assert_eq!(form["kept_under_saturated_cores_on_unix"], true);
+        assert!(
+            form["saturated_256_bytes_published"][0]
+                .get("under_one_step")
+                .is_none()
+        );
+    }
+
+    /// The series the demand asks for are read whatever the settings: one missing gives `not
+    /// measured`, never « holds ».
+    #[test]
+    fn a_series_of_the_demand_missing_is_not_measured() {
+        let p = params();
+        let unix_one = series("idle/a/unix/1hop/1c/256", 1.0, 1.0);
+        let rule = forms_rule(std::slice::from_ref(&unix_one), &p, common::step_ns(120));
+        let form = &rule["forms"][0];
+        assert_eq!(form["holds_the_budget_on_unix"], "not measured");
+        assert_eq!(
+            form["budget_256_bytes_on_unix"][1]["verdict"],
+            "not measured"
+        );
+        assert_eq!(form["kept_under_saturated_cores_on_unix"], "not measured");
+        let over = series("idle/a/unix/1hop/1c/256", 1.0, 600_000.0);
+        let rule = forms_rule(&[over], &p, common::step_ns(120));
+        assert_eq!(rule["forms"][0]["holds_the_budget_on_unix"], false);
     }
 }

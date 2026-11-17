@@ -1,7 +1,8 @@
 //! The relay of the `t3dd` tool: a second process between the client and the host, under
 //! `tokio` `current_thread` as the tool is. For each client it opens one connection to the host;
 //! it reads a whole message from the client, writes it to the host, reads the whole answer and
-//! writes it back. The buffer of a connection grows to its largest message, once.
+//! writes it back. The buffer of a connection grows to its largest message, once, and never
+//! shrinks.
 
 use prep_commandes_echo::{Endpoint, HEADER, announce, frame_length};
 use prep_commandes_probe::{Args, set_class};
@@ -58,16 +59,18 @@ async fn serve(listen: Endpoint, host: Endpoint) -> std::io::Result<()> {
     }
 }
 
-/// Reads a whole message from `from` into `frame`, its header included; false at the end.
-async fn read_frame<S: AsyncRead + Unpin>(from: &mut S, frame: &mut Vec<u8>) -> bool {
+/// Reads a whole message from `from` at the head of `frame`, its header included, `frame`
+/// grown when it lacks room; its length, header included, or `None` at the end.
+async fn read_frame<S: AsyncRead + Unpin>(from: &mut S, frame: &mut Vec<u8>) -> Option<usize> {
     let mut header = [0u8; HEADER];
-    if from.read_exact(&mut header).await.is_err() {
-        return false;
+    from.read_exact(&mut header).await.ok()?;
+    let size = HEADER + frame_length(header);
+    if frame.len() < size {
+        frame.resize(size, 0);
     }
-    frame.clear();
-    frame.extend_from_slice(&header);
-    frame.resize(HEADER + frame_length(header), 0);
-    from.read_exact(&mut frame[HEADER..]).await.is_ok()
+    frame[..HEADER].copy_from_slice(&header);
+    from.read_exact(&mut frame[HEADER..size]).await.ok()?;
+    Some(size)
 }
 
 async fn relay<C, H>(mut client: C, mut host: H)
@@ -76,9 +79,18 @@ where
     H: AsyncRead + AsyncWrite + Unpin,
 {
     let mut frame = Vec::new();
-    while read_frame(&mut client, &mut frame).await
-        && host.write_all(&frame).await.is_ok()
-        && read_frame(&mut host, &mut frame).await
-        && client.write_all(&frame).await.is_ok()
-    {}
+    loop {
+        let Some(size) = read_frame(&mut client, &mut frame).await else {
+            return;
+        };
+        if host.write_all(&frame[..size]).await.is_err() {
+            return;
+        }
+        let Some(size) = read_frame(&mut host, &mut frame).await else {
+            return;
+        };
+        if client.write_all(&frame[..size]).await.is_err() {
+            return;
+        }
+    }
 }

@@ -35,9 +35,9 @@ règle commune, chaque forme A, B, C tient-elle le budget d'aller-retour du desi
 | un processus intermédiaire qui relaie, sous `tokio`, comme l'outil `t3dd` | un relais `tokio` `current_thread` dans un troisième processus, qui écoute sur le même transport et ouvre une connexion vers l'hôte par client ; il lit un message entier, l'écrit à l'hôte, lit la réponse entière, la renvoie |
 | aller-retour p50, p99, max ; 256 o, 4 Kio, 64 Kio, 4 Mio ; 10 000 allers-retours par taille | oui, et aussi q1, q3, écart interquartile, 99,9e centile, moyenne ; 10 000 allers-retours **par client** et par série, répartis sur les lancements |
 | un client, puis 4 clients simultanés | oui ; à 4 clients, les échantillons des 4 sont réunis (40 000 par série) |
-| écart « deux sauts » moins « un saut » | oui, au 50e et au 99e centile, pour chaque forme, transport et taille, un client (`rules.c_relay`) ; les séries à 4 clients à deux sauts sont publiées aussi |
+| écart « deux sauts » moins « un saut » | oui, au 50e et au 99e centile, pour chaque forme, transport et taille, un client (`rules.c_relay` : le verdict sur le domaine Unix, le reste publié) ; les séries à 4 clients à deux sauts sont publiées aussi |
 | variante « cœurs saturés », 256 o et 4 Kio, un client, chaque forme : p50, p99, max | oui, sur les deux transports ; les threads de charge (autant que de cœurs logiques lus sur la machine, classe par défaut, boucle de calcul sans mémoire partagée) tournent dans le processus du client, démarrés avant la série et arrêtés après |
-| changements de contexte du processus serveur par aller-retour | oui, pour **toutes** les séries : le premier client demande au serveur ses ressources (`getrusage` : temps CPU, changements de contexte volontaires et forcés) juste avant et juste après les allers-retours chronométrés (`server_per_round_trip`) ; à deux sauts, ce sont celles de l'hôte |
+| changements de contexte du processus serveur par aller-retour | oui, pour **toutes** les séries : le premier client demande au serveur ses ressources (`getrusage` : temps CPU, changements de contexte volontaires et forcés) juste avant et juste après les allers-retours chronométrés (`server_per_round_trip`) ; à deux sauts, ce sont celles de l'hôte. En forme B, s'y ajoutent les réveils de son attente (`poll_wakes` : retours de `Poll::poll`), qui montrent qu'elle ne se réveille pas pour rien ; `null` en A et C, qui ne les comptent pas |
 
 **Ce qui n'est pas mesuré** : Windows (la demande l'écarte), le jeton de session et le
 fichier d'annonce (aucune logique du moteur), le chiffrement. Le relais n'est mesuré qu'avec
@@ -57,9 +57,13 @@ entrée-sortie standard ou HTTP, ce que mesure `prep-commandes-mcp-liste`.
   lecture de l'horloge (une sur `T3DD_PREP_SOCKET_CHECK_EVERY`) ; une seule réponse
   différente fait échouer le banc.
 - **Ordre** : un groupe = une forme sur un transport (son serveur, son relais) ; dans un
-  groupe, les séries (taille, clients, sauts, puis la variante saturée) ; d'un lancement à
-  l'autre, l'ordre des groupes et des séries tourne (A, B, C, puis B, C, A…), pour qu'une
-  dérive de la machine se répartisse sur toutes les formes.
+  groupe, les séries (taille, clients, sauts, puis la variante saturée). D'un lancement à
+  l'autre, les formes tournent (A B C, puis B C A, puis C A B pour trois lancements : chaque
+  forme ouvre un lancement), et les transports tournent aussi dans chaque forme ; dans un
+  groupe, la liste des séries commence à une place répartie sur la liste (pour 18 séries et
+  trois lancements : à la 1re, à la 7e, à la 13e). Une dérive de la machine se répartit ainsi
+  sur toutes les formes et sur toutes les tailles. L'ordre suivi est écrit dans la sortie de
+  chaque lancement (`groups`, dans le dossier brut).
 - **Échauffement** : `T3DD_PREP_SOCKET_WARMUP` allers-retours par client avant chaque série
   de chaque lancement (200 par défaut), non chronométrés ; plus un aller-retour d'un octet à
   la connexion.
@@ -80,6 +84,13 @@ une forme qui ne le tient pas est écartée.
 pour 256 octets et ≤ 2 ms pour 64 Kio** ; au-delà, le design est amendé : MCP et HTTP
 tournent dans l'hôte.
 
+Transport lu par les verdicts, tel que la demande l'écrit (banc 2, « Transport lu par les
+verdicts », et « Réponses à l'auteur des bancs », point 4) : « Les verdicts (a) et (c) lisent
+la **socket de domaine Unix**, celle de l'hôte sous macOS et Linux dans le design ; les séries
+TCP sont publiées à côté, sans verdict : elles renseignent sur Windows (où l'hôte écoute en
+TCP), qui n'est pas mesuré ici. Le verdict (b) compare les deux transports, par
+définition. »
+
 Règle commune de la demande : la plus légère — A, puis B, puis C — qui tient les budgets ;
 la taille de l'exécutable, puis le build à froid (`prep-commandes-compilation`), départagent
 ce qui est dans le bruit (DEC-103 : un écart qui ne dépasse pas deux fois le plus grand écart
@@ -87,15 +98,22 @@ interquartile).
 
 Ce que le résultat en écrit (`result.rules`), sans trancher à la place du design :
 
-- `a_forms` : pour chaque forme, chaque série de 256 o à un saut (Unix et TCP, 1 et 4
-  clients) avec p50, p99 et « tient » ; `holds_the_budget_on_unix` ne lit que le domaine
-  Unix, la socket de l'hôte sous macOS dans le design (TCP est publié) ; la variante saturée
-  avec p50, p99, max, et `kept_under_saturated_cores_on_unix` (même lecture) ;
+- `a_forms` : pour chaque forme, les séries que la demande fait lire, quels que soient les
+  réglages — domaine Unix, un saut, 256 o, un client puis quatre (`budget_256_bytes_on_unix`,
+  p50, p99 et « tient ») —, et le verdict `holds_the_budget_on_unix` ; la variante saturée
+  Unix à 256 o (`saturated_256_bytes_on_unix`, p50, p99, max, « sous un pas ») et
+  `kept_under_saturated_cores_on_unix`. Un verdict vaut `false` dès qu'une série lue ne tient
+  pas, sinon `not measured` dès qu'il en manque une (une liste réglée sans 256, sans 4 clients,
+  `TRANSPORTS=tcp`, `HOPS=2`…), sinon `true`. Les autres séries de 256 o à un saut (TCP,
+  d'autres nombres de clients) et la variante saturée en TCP sont publiées sans verdict
+  (`published_256_bytes`, `saturated_256_bytes_published`) ;
 - `b_unix_or_tcp` : pour chaque forme, la part dont TCP est plus rapide au p99 à 256 o et à
   64 Kio, et le choix ;
-- `c_relay` : pour chaque forme et transport, le saut ajouté au p50 et au p99 à chaque
-  taille, la limite de la règle à 256 o et 64 Kio, et « gardé » ; une taille non mesurée
-  n'est jamais lue comme tenue ;
+- `c_relay` : pour chaque forme, sur le domaine Unix, le saut ajouté au p50 et au p99 à
+  256 o et 64 Kio, quels que soient les réglages, avec la limite de la règle
+  (`on_unix`), et le verdict `relay_kept_on_unix` (même lecture : une taille non mesurée
+  donne `not measured`, jamais « gardé ») ; les autres tailles et TCP sont publiés sans
+  verdict (`published`) ;
 - `form_comparisons` : les formes deux à deux, série par série, par la règle de bruit, pour
   la règle commune.
 
@@ -113,7 +131,7 @@ avant le verrou et le build, écrits dans le résultat (`bench_settings`, `envir
 | `T3DD_PREP_SOCKET_WARMUP` | `200` | allers-retours non chronométrés par client, avant chaque série de chaque lancement |
 | `T3DD_PREP_SOCKET_CLIENTS` | `1,4` | clients simultanés ; au plus `T3DD_PREP_SOCKET_MAX_CONNECTIONS` |
 | `T3DD_PREP_SOCKET_HOPS` | `1,2` | un saut, deux sauts (relais) |
-| `T3DD_PREP_SOCKET_SATURATED_SIZES` | `256,4096` | tailles de la variante « cœurs saturés » (un client, un saut) |
+| `T3DD_PREP_SOCKET_SATURATED_SIZES` | `256,4096` | tailles de la variante « cœurs saturés » (un client, un saut) ; vide (`""`) : pas de variante saturée (son verdict dit alors `not measured`) ; les autres listes refusent d'être vides |
 | `T3DD_PREP_SOCKET_SATURATED_ROUND_TRIPS` | `10000` | ses allers-retours par série |
 | `T3DD_PREP_SOCKET_LOAD_THREADS` | `auto` | threads de charge ; `auto` : les cœurs logiques lus sur la machine |
 | `T3DD_PREP_SOCKET_SERVER_CLASS` | `economy` | classe des threads du serveur (`link.thread_class` du design) |
@@ -122,10 +140,11 @@ avant le verrou et le build, écrits dans le résultat (`bench_settings`, `envir
 | `T3DD_PREP_SOCKET_MAX_FRAME_BYTES` | `67108864` | plus grand message accepté |
 | `T3DD_PREP_SOCKET_READ_BUFFER_BYTES` | `65536` | premier tampon d'une connexion de la forme B |
 | `T3DD_PREP_SOCKET_CHECK_EVERY` | `1` | une réponse sur N comparée octet par octet |
-| `T3DD_PREP_SOCKET_CONNECT_TRIES` | `1000` | essais de connexion, à 2 ms d'écart, tant que le serveur compte encore une connexion fermée |
+| `T3DD_PREP_SOCKET_CONNECT_TRIES` | `1000` | essais de connexion, tant que le serveur compte encore une connexion fermée |
+| `T3DD_PREP_SOCKET_CONNECT_PAUSE_MS` | `2` | pause entre deux essais de connexion, en ms |
 | `T3DD_PREP_SOCKET_RUNS` | `3` | lancements du programme mesuré |
 | `T3DD_PREP_SOCKET_SEED` | `20261117` | graine des octets des messages |
-| `T3DD_PREP_COMMANDES_TMPDIR` | `$TMPDIR`, sinon `/tmp` | dossier des sockets ; refusé dans le dépôt, ou si le chemin d'une socket dépasse 103 octets |
+| `T3DD_PREP_COMMANDES_TMPDIR` | `$TMPDIR`, sinon `/tmp` | dossier des sockets (vide : comme absent) ; refusé dans le dépôt, ou si le chemin d'une socket, dossier du lancement `t3dd-socket-<processus>` compris, dépasse 103 octets |
 | `T3DD_PREP_COMMANDES_SIM_RATE_HZ` | `120` | `frame.sim.rate_hz` (DEC-116) : la durée d'un pas est le seuil de la variante saturée |
 | `T3DD_BENCH_*` | voir `bench/shared/README.md` | verrou, refus, pause, attente, relevés |
 
@@ -137,7 +156,7 @@ Options de la commande : `--trial` (essai à blanc) et `--output <fichier>`.
 |----------|-------|------------|
 | `series[].metrics.round_trip_ns` | ns | `count`, `min`, `q1`, `p50`, `q3`, `iqr`, `p99`, `p999`, `max`, `mean` des allers-retours d'une série, tous clients et tous lancements réunis ; centiles interpolés entre les rangs voisins |
 | `series[].counters` | nombre, ns | allers-retours, réponses différentes (toujours 0 dans un résultat écrit), temps CPU et changements de contexte du serveur pendant les allers-retours chronométrés (sommés sur les lancements) |
-| `series[].server_per_round_trip` | nombre, ns | changements de contexte volontaires et forcés, temps CPU du serveur, divisés par les allers-retours |
+| `series[].server_per_round_trip` | nombre, ns | changements de contexte volontaires et forcés, temps CPU du serveur, et en forme B réveils de son attente (`poll_wakes`, `null` en A et C), divisés par les allers-retours |
 | `rules.*` | — | voir « Règles de décision » |
 
 ## Format du résultat
@@ -168,8 +187,10 @@ résultat et `result.runs[].seconds` donneront la durée réelle. Pour une mesur
   elle occupe tous les cœurs logiques de la machine, comme le demande la demande, et le
   serveur (classe `economy`) doit trouver sa place parmi eux.
 - **Lecture des ressources du serveur** : par un message de longueur 0 sur la connexion du
-  premier client, entre deux barrières que tous les clients passent ; cette lecture ne tombe
-  dans aucun aller-retour chronométré.
+  premier client, avant et après les allers-retours chronométrés, chaque fois entre deux
+  barrières que tous les clients passent (quatre en tout) ; cette lecture ne tombe dans aucun
+  aller-retour chronométré, et aucun client ne ferme sa connexion avant la seconde (une
+  fermeture réveille aussi le serveur). Elle ne rétrécit pas le tampon de la connexion.
 - **Classe des threads** : `gdt-cpus` rend ce qu'il a appliqué ; la classe n'est pas relue
   par le système (l'ordonnanceur la relit par `objc2-foundation`, que ce banc ne prend pas).
 - **Le contrôle de conformité** refuse le suffixe `_unchecked` et prend `&'static mut` pour
