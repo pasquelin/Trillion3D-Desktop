@@ -12,8 +12,10 @@
 //! for room of an item that met a full queue. C1 takes its frames in full packets: its times
 //! per push, per pop and per steal are sums over a packet, divided by their count; the frames
 //! after the last full packet run and are not kept. Each steal is timed alone, by its own pair
-//! of reads of the clock: the cost of two reads, published beside, is subtracted from the
-//! steals by the bench's command before it draws the threshold of the steal.
+//! of reads of the clock; a frame's pushes share one pair, and its pops another. The cost of a
+//! pair is measured in each thread that times, at its class, in the form it times with, before
+//! the start, and published beside: the bench's command subtracts it before it draws the
+//! thresholds.
 //!
 //! The series (C1 at each size, C2 and C3 at each count of producers) run in an order drawn from
 //! the seed the bench's command gives.
@@ -21,7 +23,7 @@
 use crate::args::Args;
 use crate::order;
 use crate::platform::{self, Class};
-use crate::stats::{Histogram, allocations, summary};
+use crate::stats::{CLOCK_OVERHEAD_READS, Histogram, allocations, clock_overhead, summary};
 use crossbeam_deque::{Injector, Steal, Worker};
 use crossbeam_queue::ArrayQueue;
 use serde_json::{Value, json};
@@ -95,7 +97,6 @@ pub fn run(args: &mut Args) -> Result<Value, String> {
         }
     }
     Ok(json!({
-        "clock_overhead_ns": crate::stats::clock_overhead(),
         "order_seed": seed,
         "order": ran,
         "c1_packet_items": packet_items,
@@ -130,6 +131,17 @@ const NOT_KEPT: u64 = u64::MAX;
 
 /// The outcomes of a steal, as C1 counts them: success, empty, retry.
 const OUTCOMES: usize = 3;
+
+/// The gaps (ns) of [`CLOCK_OVERHEAD_READS`] pairs of reads of the clock in the form that times
+/// each steal of C1 (`start.elapsed()`), on the calling thread.
+fn steal_clock_gaps() -> Vec<f64> {
+    let mut gaps = Vec::with_capacity(CLOCK_OVERHEAD_READS);
+    for _ in 0..CLOCK_OVERHEAD_READS {
+        let start = Instant::now();
+        gaps.push(start.elapsed().as_nanos() as f64);
+    }
+    gaps
+}
 
 /// Nanoseconds and count of the timings of one packet.
 #[derive(Clone, Copy, Default)]
@@ -184,6 +196,9 @@ fn worker_and_stealers(
             .map(|stealer| {
                 scope.spawn(move || {
                     let _posed = platform::pose(Class::Interactive);
+                    // The cost of the pair of reads around each steal, here, before the start.
+                    let clock = steal_clock_gaps();
+                    let class = platform::read_class();
                     // The time per steal of each packet, by outcome; at most one per packet.
                     let mut per_steal: [Vec<f64>; OUTCOMES] =
                         std::array::from_fn(|_| Vec::with_capacity(packets));
@@ -228,12 +243,15 @@ fn worker_and_stealers(
                         }
                     }
                     flush(&mut sums, &mut per_steal);
-                    (per_steal, attempts, stolen, platform::read_class())
+                    (per_steal, attempts, stolen, class, clock)
                 })
             })
             .collect();
         let owner = scope.spawn(move || {
             let _posed = platform::pose(Class::Interactive);
+            // The cost of the pair of reads around the pushes and around the pops of a frame
+            // (`end.duration_since(start)`, their form), here, before the start.
+            let clock = clock_overhead();
             let class = platform::read_class();
             let kept = usize::try_from(frames_kept).unwrap_or(0);
             let (mut pushes, mut pops, mut allocated) = (
@@ -243,6 +261,8 @@ fn worker_and_stealers(
             );
             let (mut push_sum, mut pop_sum) = (Sum::default(), Sum::default());
             let mut popped_total = 0_u64;
+            // The frames kept that timed a pop, and the items they popped.
+            let (mut pop_frames_kept, mut popped_kept) = (0_u64, 0_u64);
             barrier.wait();
             for frame in 0..warmup + frames {
                 let keep = frame >= warmup && frame - warmup < frames_kept;
@@ -273,6 +293,8 @@ fn worker_and_stealers(
                     // The stealers may have taken every item: no pop, nothing to time.
                     if popped > 0 {
                         pop_sum.add(done.duration_since(pushed).as_nanos() as u64, popped);
+                        pop_frames_kept += 1;
+                        popped_kept += popped;
                     }
                     allocated.push((after - before) as f64);
                     if (frame - warmup + 1).is_multiple_of(frames_per_packet) {
@@ -286,8 +308,11 @@ fn worker_and_stealers(
             let total_allocated: f64 = allocated.iter().sum();
             let result = json!({
                 "owner_class_read": class,
+                "owner_clock_overhead_ns": clock,
                 "push_ns_per_item": summary(&mut pushes),
                 "pop_ns_per_item": summary(&mut pops),
+                "pop_frames_kept": pop_frames_kept,
+                "popped_kept": popped_kept,
                 "allocations_steady": {
                     "total": total_allocated,
                     "frames_with_allocations": frames_allocating,
@@ -302,8 +327,10 @@ fn worker_and_stealers(
         let mut attempts = [0_u64; OUTCOMES];
         let mut stolen = 0;
         let mut classes = Vec::new();
+        let mut steal_clock = Vec::with_capacity(stealers * CLOCK_OVERHEAD_READS);
         for thief in thieves {
-            if let Ok((values, attempted, count, class)) = thief.join() {
+            if let Ok((values, attempted, count, class, clock)) = thief.join() {
+                steal_clock.extend(clock);
                 for (all, theirs) in per_steal.iter_mut().zip(values) {
                     all.extend(theirs);
                 }
@@ -323,9 +350,10 @@ fn worker_and_stealers(
         result["stealers"] = json!(stealers);
         result["frames_per_packet"] = json!(frames_per_packet);
         result["timing"] = json!(
-            "per full packet of frames: the sum of the packet's timings divided by their count (per stealer for the steals); the statistics are over the packets; each steal carries one pair of reads of the clock (clock_overhead_ns), included here"
+            "per full packet of frames: the sum of the packet's timings divided by their count (per stealer for the steals); the statistics are over the packets; the cost of the clock is included here: one pair of reads per steal (steal_clock_overhead_ns, measured in every stealer), one per frame for the pushes and one per frame that popped for the pops (owner_clock_overhead_ns, measured in the owner)"
         );
         result["stealer_classes_read"] = json!(classes);
+        result["steal_clock_overhead_ns"] = summary(&mut steal_clock);
         result["steal_success_ns"] = summary(success);
         result["steal_empty_ns"] = summary(empty);
         result["steal_retry_ns"] = summary(retry);
@@ -490,6 +518,23 @@ mod tests {
         assert_eq!(result["frames_kept"], 20);
         assert_eq!(result["frames_not_kept_after_the_last_full_packet"], 2);
         assert_eq!(result["allocations_steady"]["per_frame"]["count"], 20);
+        // The cost of the clock, measured in each of the 2 stealers and in the owner.
+        assert_eq!(
+            result["steal_clock_overhead_ns"]["count"],
+            2 * CLOCK_OVERHEAD_READS
+        );
+        assert_eq!(
+            result["owner_clock_overhead_ns"]["count"],
+            CLOCK_OVERHEAD_READS
+        );
+        assert_eq!(
+            result["stealer_classes_read"].as_array().map(Vec::len),
+            Some(2)
+        );
+        // The pops kept: at most one timed frame per frame kept, at most n items each.
+        let frames = result["pop_frames_kept"].as_u64().unwrap_or(u64::MAX);
+        let popped = result["popped_kept"].as_u64().unwrap_or(u64::MAX);
+        assert!(frames <= 20 && popped <= 20 * 64 && popped >= frames);
     }
 
     #[test]

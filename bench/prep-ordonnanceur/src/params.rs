@@ -414,10 +414,12 @@ fn coherent(p: &Params) -> Result<(), Stop> {
             "{PREFIX}D_SHAPE: five numbers are expected (elements per chunk, multiply-adds per element, chunks per leaf, chains, tasks per chain)"
         )));
     }
-    // Every size of C1 keeps at least one full packet of frames: the smallest size has the
-    // longest packet.
-    let packet_items = p.whole("C_PACKET_ITEMS");
-    if let Some(least) = p.wholes("C_SIZES").into_iter().min() {
+    // When C runs, every size of C1 keeps at least one full packet of frames: the smallest size
+    // has the longest packet.
+    if p.has_part("C")
+        && let Some(least) = p.wholes("C_SIZES").into_iter().min()
+    {
+        let packet_items = p.whole("C_PACKET_ITEMS");
         let packet_frames = packet_items.div_ceil(least);
         if p.whole("C_FRAMES") < packet_frames {
             return Err(Stop::Usage(format!(
@@ -548,6 +550,8 @@ mod tests {
         // 1 000 items a packet: 32 frames at 32 items, more than 31.
         assert!(usage(with(&[("C_FRAMES", "31")], true)));
         assert!(with(&[("C_FRAMES", "32")], true).is_ok());
+        // Without part C, its frames are not checked.
+        assert!(with(&[("PARTS", "A,B"), ("C_FRAMES", "31")], true).is_ok());
         assert!(usage(with(
             &[("B4_LOAD_LIMIT_S", "1"), ("B4_LOAD_SETTLE_MS", "1000")],
             false

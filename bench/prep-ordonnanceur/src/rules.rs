@@ -792,23 +792,47 @@ fn queues(c: &Value) -> Value {
         .flatten()
         .map(|x| json!({ "producers": x["producers"], "allocations_per_1000_items": x["allocations_per_1000_items"] }))
         .collect();
-    // Each steal is timed alone: its pair of reads of the clock, whose mean the probe measured in
-    // the same run, is taken off before the threshold is drawn. A push or a pop shares its pair
-    // with the whole frame: nothing is taken off.
-    let clock_mean = c["clock_overhead_ns"]["mean"].as_f64();
+    // Each figure of C1 carries the cost of its reads of the clock, whose mean the probe measured
+    // in the thread that timed it, at its class and in its form, before the start; it is taken
+    // off before the thresholds are drawn. A steal carries one pair; a frame's pushes share one
+    // (start to pushed), so a push carries its mean ÷ n; a frame's pops share one (pushed to
+    // done), so a pop carries its mean ÷ the items popped per frame that popped.
+    let less = |value: Option<f64>, clock: Option<f64>| value.zip(clock).map(|(v, k)| v - k);
     let thresholds: Vec<Value> = c1
         .iter()
         .map(|x| {
+            let owner_clock = x["owner_clock_overhead_ns"]["mean"].as_f64();
+            let steal_clock = x["steal_clock_overhead_ns"]["mean"].as_f64();
+            let popped_per_frame = x["popped_kept"]
+                .as_f64()
+                .zip(x["pop_frames_kept"].as_f64().filter(|f| *f > 0.0))
+                .map(|(items, frames)| items / frames);
+            let push_clock = owner_clock
+                .zip(x["items_per_frame"].as_f64())
+                .map(|(k, n)| k / n);
+            let pop_clock = owner_clock.zip(popped_per_frame).map(|(k, p)| k / p);
             let push = x["push_ns_per_item"]["p50"].as_f64();
             let pop = x["pop_ns_per_item"]["p50"].as_f64();
             let steal = x["steal_success_ns"]["p50"].as_f64();
-            let steal_less_clock = steal.zip(clock_mean).map(|(s, k)| s - k);
+            let push_less_clock = less(push, push_clock);
+            let pop_less_clock = less(pop, pop_clock);
+            let both = push.zip(pop).map(|(a, b)| a + b);
+            let both_less_clock = push_less_clock.zip(pop_less_clock).map(|(a, b)| a + b);
+            let steal_less_clock = less(steal, steal_clock);
             json!({
                 "items_per_frame": x["items_per_frame"],
-                "push_plus_pop_p50_ns": push.zip(pop).map(|(a, b)| a + b),
+                "owner_clock_overhead_mean_ns": owner_clock,
+                "steal_clock_overhead_mean_ns": steal_clock,
+                "push_p50_ns": push,
+                "push_p50_less_the_clock_ns": push_less_clock,
+                "pop_p50_ns": pop,
+                "pop_p50_less_the_clock_ns": pop_less_clock,
+                "push_plus_pop_p50_ns": both,
+                "push_plus_pop_p50_less_the_clock_ns": both_less_clock,
                 "steal_success_p50_ns": steal,
                 "steal_success_p50_less_the_clock_ns": steal_less_clock,
-                "engine_queue_at_most_push_plus_pop_ns": push.zip(pop).map(|(a, b)| (a + b) * QUEUE_THRESHOLD),
+                "engine_queue_at_most_push_plus_pop_ns": both_less_clock.map(|s| s * QUEUE_THRESHOLD),
+                "engine_queue_at_most_push_plus_pop_ns_with_the_clock": both.map(|s| s * QUEUE_THRESHOLD),
                 "engine_queue_at_most_steal_ns": steal_less_clock.map(|s| s * QUEUE_THRESHOLD),
                 "engine_queue_at_most_steal_ns_with_the_clock": steal.map(|s| s * QUEUE_THRESHOLD),
             })
@@ -828,11 +852,10 @@ fn queues(c: &Value) -> Value {
         "c2_allocates_for_every_producer_count": c2_allocates,
         "c1_steady_allocations": by_items,
         "c2_allocations": c2_by_producers,
-        "clock_overhead_mean_ns": clock_mean,
         "thresholds_for_bench_ordonnanceur": thresholds,
         "c3": bounded_queue(c),
         "rule": format!(
-            "C1 allocates if at least one allocation falls on the frames kept at {sizes} items (the other sizes published without a verdict); the design keeps its own queues if C1 allocates and C2 does for every producer count; the thresholds are {} of C1's, per item and per steal, each read per full packet of frames; the steal's, its p50 less the mean cost of its pair of reads of the clock (the threshold with that cost published beside)",
+            "C1 allocates if at least one allocation falls on the frames kept at {sizes} items (the other sizes published without a verdict); the design keeps its own queues if C1 allocates and C2 does for every producer count; the thresholds are {} of C1's, per item and per steal, each read per full packet of frames, less the mean cost of the reads of the clock each carries, measured in the threads that timed (the thresholds with that cost published beside)",
             percent(QUEUE_THRESHOLD)
         ),
     })
@@ -1317,19 +1340,36 @@ mod tests {
         // 64 does not allocate, 1000 does: the rule holds.
         let mut at_1000 = c1(1000, 3);
         at_1000["steal_success_ns"] = json!({ "p50": 116.5 });
+        at_1000["steal_clock_overhead_ns"] = json!({ "mean": 16.5 });
+        // The owner's pair: 20 ns, shared by 1 000 pushes, and by 500 pops a frame that popped.
+        at_1000["owner_clock_overhead_ns"] = json!({ "mean": 20.0 });
+        at_1000["push_ns_per_item"] = json!({ "p50": 3.02 });
+        at_1000["pop_ns_per_item"] = json!({ "p50": 2.04 });
+        at_1000["pop_frames_kept"] = json!(10);
+        at_1000["popped_kept"] = json!(5_000);
         let c = json!({ "c1_worker_and_stealers": [c1(32, 0), c1(64, 0), c1(200, 0), at_1000],
-            "c2_injector": c2, "c3_array_queue": { "runs": [c3(12, 30_000.0), c3(16, 100.0)] },
-            "clock_overhead_ns": { "mean": 16.5 } });
+            "c2_injector": c2, "c3_array_queue": { "runs": [c3(12, 30_000.0), c3(16, 100.0)] } });
         let v = queues(&c);
         assert_eq!(v["c1_allocates_in_steady_state_where_it_must_grow"], true);
-        // The steal's threshold: 110 % of its p50 less the mean cost of the clock.
-        let steal = &v["thresholds_for_bench_ordonnanceur"][3];
-        assert_eq!(steal["steal_success_p50_less_the_clock_ns"], 100.0);
-        assert!(
-            steal["engine_queue_at_most_steal_ns"]
-                .as_f64()
-                .is_some_and(|t| (t - 110.0).abs() < 1e-9)
-        );
+        let near = |value: &Value, expected: f64| {
+            value.as_f64().is_some_and(|t| (t - expected).abs() < 1e-9)
+        };
+        // The steal's threshold: 110 % of its p50 less the mean cost of its pair of reads.
+        let at = &v["thresholds_for_bench_ordonnanceur"][3];
+        assert_eq!(at["steal_success_p50_less_the_clock_ns"], 100.0);
+        assert!(near(&at["engine_queue_at_most_steal_ns"], 110.0));
+        assert!(near(
+            &at["engine_queue_at_most_steal_ns_with_the_clock"],
+            128.15
+        ));
+        // The push's: its p50 less 20 ÷ 1 000; the pop's: its p50 less 20 ÷ 500.
+        assert!(near(&at["push_p50_less_the_clock_ns"], 3.0));
+        assert!(near(&at["pop_p50_less_the_clock_ns"], 2.0));
+        assert!(near(&at["engine_queue_at_most_push_plus_pop_ns"], 5.5));
+        assert!(near(
+            &at["engine_queue_at_most_push_plus_pop_ns_with_the_clock"],
+            5.566
+        ));
         assert!(
             v["verdict"]
                 .as_str()

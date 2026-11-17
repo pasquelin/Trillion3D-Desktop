@@ -24,7 +24,8 @@
 //!
 //! The series of the modes run in an order drawn from the seed the command gives. When asked,
 //! each mix runs next to a run of its frame threads alone (`frame-alone`), which the rule reads
-//! it against; whether that run comes before or after the mix is drawn from the same seed.
+//! it against; whether that run comes before or after the mix is drawn, once per mix, from a
+//! sequence of its own derived from the same seed.
 
 use crate::args::Args;
 use crate::order;
@@ -40,6 +41,16 @@ use std::time::{Duration, Instant};
 const MIXES: [&str; 2] = ["mix-utility", "mix-background"];
 /// The run of the frame threads alone next to a mix, against which the mix is read.
 const FRAME_ALONE: &str = "frame-alone";
+/// What the seed of the order is mixed with (exclusive or) to seed the sides of the frame-alone
+/// runs: a sequence apart from the shuffle of the modes. Any number but zero would do; part of
+/// what the order is, not a setting (README.md, « Ce qui n'est pas un réglage »).
+const SIDES_SEED: u64 = 0x5DE5_0FA1_0E5E_5EED;
+
+/// Whether the next frame-alone run comes after its mix: the next draw of the sequence of the
+/// sides (seeded by the seed of the order mixed with [`SIDES_SEED`]), its top bit.
+fn frame_alone_after(sides: &mut u64) -> bool {
+    order::next(sides) >> 63 == 1
+}
 
 /// What each thread computes.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -280,13 +291,12 @@ pub fn run(args: &mut Args) -> Result<Value, String> {
         let group = run_group(&[("thread", mode, n)], shape);
         runs.push(describe(mode.name(), n, &group, &references, &shape));
     }
-    // The side of each mix's frame-alone run, drawn from the seed: the two places of each mix
-    // in one shuffle; in a shuffle, the orders of disjoint pairs are independent, each as likely.
-    let mut places: Vec<usize> = (0..2 * mixes.len()).collect();
-    order::shuffle(&mut places, seed);
+    // The side of each mix's frame-alone run: one draw per mix, only when that run is asked,
+    // from a sequence of its own, apart from the order of the modes.
+    let mut sides = seed ^ SIDES_SEED;
     let mut mix_order = Vec::new();
-    for (index, mix) in mixes.iter().enumerate() {
-        let alone_after = places[2 * index] < places[2 * index + 1];
+    for mix in &mixes {
+        let alone_after = beside_mixes && frame_alone_after(&mut sides);
         let service = match mix.as_str() {
             "mix-utility" => Class::Utility,
             _ => Class::Background,
@@ -319,7 +329,7 @@ pub fn run(args: &mut Args) -> Result<Value, String> {
         "throughput_lanes": LANES,
         "chain": { "multiplier": CHAIN_MULTIPLIER, "addend": CHAIN_ADDEND, "start": CHAIN_START },
         "order_seed": seed,
-        "order": "the series of the modes in the order they ran (drawn from the seed), then the mixes in the order asked, each with its frame-alone run (beside) before or after it, the side drawn from the seed",
+        "order": "the series of the modes in the order they ran (drawn from the seed), then the mixes in the order asked, each with its frame-alone run (beside) before or after it, the side drawn once per mix from a sequence of its own derived from the seed",
         "mix_order": mix_order,
         "method_operative": true,
         "references": references.iter().map(|r| json!({
@@ -677,6 +687,24 @@ fn describe(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_side_of_a_frame_alone_run_is_apart_from_the_order_of_the_modes() {
+        // Over many seeds, the first mix's frame-alone run comes after it about half the time,
+        // whichever mode the shuffle of 40 series puts first.
+        let mut after = [[0_u32; 2]; 2];
+        for seed in 0..4_000_u64 {
+            let mut series: Vec<u32> = (0..40).collect();
+            order::shuffle(&mut series, seed);
+            let mut sides = seed ^ SIDES_SEED;
+            let side = usize::from(frame_alone_after(&mut sides));
+            after[(series[0] % 2) as usize][side] += 1;
+        }
+        for [before, later] in after {
+            let share = f64::from(later) / f64::from(before + later);
+            assert!((0.45..0.55).contains(&share), "{share}");
+        }
+    }
 
     #[test]
     fn the_nearer_reference_classes_a_slice() {

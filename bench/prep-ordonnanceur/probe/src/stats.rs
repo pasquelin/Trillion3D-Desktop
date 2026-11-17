@@ -180,12 +180,13 @@ impl Histogram {
 
 /// The pairs of reads of [`clock_overhead`]: enough for its p99 to be read. Part of what the
 /// figure is, not a setting (README.md, « Ce qui n'est pas un réglage »).
-const CLOCK_OVERHEAD_READS: usize = 10_000;
+pub const CLOCK_OVERHEAD_READS: usize = 10_000;
 
-/// The cost of reading the clock twice in a row (ns, the [`summary`] of
-/// [`CLOCK_OVERHEAD_READS`] pairs): what each timing taken around one operation carries on top
-/// of it. Published; the bench's command subtracts its mean from the steals of C1 alone, timed
-/// one by one, before it draws their threshold (README.md, « Partie C »).
+/// The cost of reading the clock twice in a row on the calling thread (ns, the [`summary`] of
+/// [`CLOCK_OVERHEAD_READS`] pairs, in the form `end.duration_since(start)`): what each timing
+/// taken around one operation carries on top of it. Published; for C1 the owner measures it in
+/// its own thread, and the bench's command subtracts its mean from the pushes and the pops
+/// before it draws their threshold (README.md, « Partie C »).
 pub fn clock_overhead() -> Value {
     let mut gaps: Vec<f64> = Vec::with_capacity(CLOCK_OVERHEAD_READS);
     for _ in 0..CLOCK_OVERHEAD_READS {
