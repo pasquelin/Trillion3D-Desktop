@@ -1,7 +1,9 @@
 # Demande de bancs préparatoires — design `docs/design/commandes.md` (P1)
 
-Demandeur : architecte de `docs/design/commandes.md` (statut BROUILLON), 2026-11-17 ;
-quatrième version, alignée sur la quatrième passe du design (relecture de conformité).
+Demandeur : architecte de `docs/design/commandes.md` (statut SOUMIS), 2026-11-17 ;
+cinquième version : réponses aux quatre questions de l'auteur des bancs (nombre de réveils
+du banc 1, règle et témoin du banc 3, classes des threads, transport lu par le banc 2),
+reprises dans « Réponses à l'auteur des bancs » en fin de demande.
 
 **Ce que ces bancs tranchent, et la règle de chaque choix** (chaque ligne est reprise au §12
 du design, table « Choix tranchés par un banc préparatoire ») :
@@ -13,7 +15,7 @@ du design, table « Choix tranchés par un banc préparatoire ») :
 | tenue quand les cœurs sont occupés | 1, 2 (variante « cœurs saturés ») | une forme dont le p99 dépasse la durée d'un pas à la cadence par défaut (`1 / frame.sim.rate_hz`, 8,3 ms à 120 pas par seconde, DEC-116) est écartée |
 | socket de domaine Unix ou TCP en boucle locale (macOS, Linux) | 2 (b) | domaine Unix, sauf si TCP est plus rapide de 20 % ou plus au p99 pour 256 octets et 64 Kio |
 | relais MCP/HTTP dans un processus à part | 2 (c) | gardé si le saut ajouté coûte ≤ 200 µs au p99 pour 256 octets et ≤ 2 ms pour 64 Kio ; sinon le design est amendé |
-| liste MCP servie par `rmcp` ou pré-sérialisée | 3 | pré-sérialisée si `tools/list` de 2 000 outils dépasse 2 ms au p99, ou si ses allocations croissent plus de deux fois plus vite que le témoin |
+| liste MCP servie par `rmcp` ou pré-sérialisée | 3 | pré-sérialisée si, dans un catalogue de 2 000 outils, `rmcp` sert une page de 100 outils en plus de 2 ms au p99, ou le parcours complet par curseur en plus de 20 ms au p99, sur l'un des transports, **et** si les pages pré-sérialisées font mieux au-delà du bruit ; les allocations sont publiées, sans seuil |
 | raison de l'écart « pas de `schemars` dans nos crates » | 4 (a) | justifié aussi par la compilation si `schemars` ajoute ≥ 1,0 s au build à froid ou ≥ 10 % à l'incrémental d'une crate de 50 types ; sinon par l'unicité de la réflexion seule |
 
 Sous Windows, les trois formes passent par la boucle locale TCP avec le jeton (le design,
@@ -85,13 +87,28 @@ attente**. Quel moyen, pour chacune des trois formes de point d'entrée ?
 - Côté réveilleur : durée de l'appel (p50, p99, max, en ns), nombre d'allocations par
   appel, et si un verrou est pris (lecture du source de la version épinglée + mesure de la
   contention avec 8 threads réveilleurs).
-- Latence du réveil à l'exécution de la tâche réveillée (p50, p99, en µs), 100 000 réveils,
-  à 60, 120 et 1 000 réveils par seconde.
+- Latence du réveil à l'exécution de la tâche réveillée (p50, p99, en µs), **10 000
+  réveils chronométrés par série** (une série : une candidate, une cadence, une charge ;
+  tous lancements réunis), à 60, 120 et 1 000 réveils par seconde. 120 est la cadence par
+  défaut d'un nouveau jeu (DEC-116) ; 1 000 la borne haute de `frame.sim.rate_hz` ; 60 reste,
+  parce qu'un jeu peut la prendre et que c'est la cadence la plus lente, donc le sommeil le
+  plus profond entre deux réveils, le cas le moins favorable à la latence. **La règle lit le
+  p99** ; le 99,9e centile et le max sont publiés sans seuil. Avec 10 000 échantillons, le
+  p99 repose sur les 100 plus lents, et l'intervalle de confiance à 95 % de son rang va à
+  peu près du 98,8e au 99,2e centile : assez pour la règle. (« 100 000 réveils » dans la
+  version précédente était ambigu ; ce nombre n'est pas demandé par série.) La série
+  de contention garde ses 100 000 appels par réveilleur : elle ne dépend d'aucune cadence.
 - Variante « cœurs saturés » : la même mesure pendant que des threads de charge (autant
   que de cœurs logiques lus sur la machine, priorité normale, boucle de calcul sans
-  mémoire partagée) occupent tous les cœurs ; le thread du point d'entrée est dans la
-  classe `economy` du design `ordonnanceur.md` (celle que le design donne aux threads du
-  point d'entrée). Publier la latence de réveil p50, p99, max.
+  mémoire partagée) occupent tous les cœurs. Publier la latence de réveil p50, p99, max.
+- **Classes des threads, dans toutes les séries** (cœurs libres et saturés) : le réveillé et
+  les threads des formes au repos dans la classe `economy` d'`ordonnanceur.md`, celle que le
+  design donne toujours au point d'entrée (`link.thread_class`) ; le réveilleur dans la
+  classe `critical`, celle des workers de frame qui exécutent la frontière et appellent le
+  réveil. Si une candidate ne tient pas sa latence sur cœurs libres en `economy`, la même
+  série est refaite avec le réveillé en `standard` et publiée à côté, sans changer le
+  verdict : elle dit si la classe en est la cause (le design changerait alors
+  `link.thread_class`, par amendement).
 - Coût au repos : CPU consommé par le point d'entrée sans aucun travail pendant 60 s
   (temps CPU du processus), et nombre de threads du processus pour chaque forme (A : le
   thread d'accueil, un lecteur par connexion, l'écrivain ; B et C : un seul ; le runtime
@@ -133,6 +150,12 @@ saut ». Variante « cœurs saturés » (comme au banc 1) pour 256 octets et 4 K
 pour chaque forme : publier p50, p99, max, et le nombre de changements de contexte du
 processus serveur par aller-retour s'il se relève (outil du système).
 
+**Transport lu par les verdicts.** Les verdicts (a) et (c) lisent la **socket de domaine
+Unix**, celle de l'hôte sous macOS et Linux dans le design ; les séries TCP sont publiées
+à côté, sans verdict : elles renseignent sur Windows (où l'hôte écoute en TCP), qui n'est
+pas mesuré ici. Le verdict (b) compare les deux transports, par définition. Les threads du
+serveur sont dans la classe `economy` (`link.thread_class`) dans toutes les séries.
+
 **Seuil de décision.** (a) Pour chaque forme : tient-elle ≤ 100 µs au p50 et ≤ 500 µs au
 p99 pour 256 octets, un client puis 4 ? La forme se choisit ensuite par la règle commune.
 Variante « cœurs saturés » : chaque forme doit garder un p99 inférieur à la durée d'un
@@ -153,8 +176,12 @@ Pour un catalogue de plusieurs centaines d'outils, faut-il servir des pages
 pré-sérialisées sous `rmcp`, ou `rmcp` suffit-il ?
 
 **Candidates.** Un serveur `rmcp` dont `list_tools` rend une liste déjà construite
-(clonée d'une liste en mémoire) ; contre une réponse pré-sérialisée en octets servie par
-`hyper` sur le même chemin HTTP (témoin de ce qu'on gagnerait). Catalogues synthétiques de
+(clonée d'une liste en mémoire) ; contre **le plan B lui-même** : des pages pré-sérialisées
+en octets, servies sur le même chemin (c'est ce qu'on gagnerait). Un second témoin,
+**« sérialisé à la requête »**, est publié sans seuil : un serveur à nous, sans `rmcp`, qui
+sérialise la page demandée à chaque requête, par `serde_json`, depuis les mêmes types, dans
+un tampon neuf par réponse, et l'envoie sur le même chemin. Il sépare ce que coûte `rmcp` de
+ce que coûte la sérialisation elle-même, que tout serveur sans plan B paierait. Catalogues synthétiques de
 50, 500 et 2 000 outils, schémas d'entrée et de sortie réalistes (environ 1,5 Kio par
 outil, objets imbriqués, énumérations, bornes). Transports : entrée-sortie standard et
 HTTP en flux (`hyper` 1.12.0), version de protocole `2026-07-28`, sans session.
@@ -164,11 +191,29 @@ temps serveur (p50, p99), allocations par requête, octets envoyés. Pour `tools
 outil d'écho à 200 octets d'arguments : aller-retour (p50, p99) par transport, allocations
 côté serveur par appel.
 
-**Seuil de décision.** Si `tools/list` de 2 000 outils prend plus de 2 ms au p99, ou si
-ses allocations croissent avec le nombre d'outils plus de 2 fois plus vite que le témoin
-pré-sérialisé, la crate MCP sert des pages pré-sérialisées (plan B, écrit au design).
-Sinon, `rmcp` sert la liste lui-même. Le surcoût de `tools/call` par rapport au banc 2 est
-publié, sans seuil : il entre dans le budget de latence du design.
+**Ce que la règle lit.** Le serveur MCP du design ne rend jamais le catalogue en une
+réponse : en mode `all`, il le pagine (`mcp.list_page_size`, 100 outils par défaut). La
+règle lit donc ce qu'un client reçoit vraiment, dans un catalogue de 2 000 outils : **une
+page de 100 outils**, et **le parcours complet par curseur** (21 pages, la première liste
+d'un client en mode `all`). Le temps lu est le **temps serveur, au p99**, sur chacun des deux
+transports. La réponse unique de 2 000 outils est publiée sans seuil.
+
+**Seuil de décision.** La crate MCP sert des pages pré-sérialisées (plan B, écrit au design)
+si, sur l'un des transports, `rmcp` dépasse **2 ms au p99 pour une page** ou **20 ms au p99
+pour le parcours**, **et** si le plan B fait mieux que `rmcp` au-delà du bruit (DEC-103) sur
+ce même cas. Sinon, `rmcp` sert la liste lui-même. Pourquoi ces seuils : l'outil `t3dd` sert
+tous ses agents sur un seul thread (`current_thread`) ; une page doit le tenir à peine plus
+longtemps qu'un aller-retour d'appel, et le parcours, fait une fois par client puis gardé
+`mcp.list_ttl_ms`, ne doit pas retenir les autres agents plus d'une vingtaine de
+millisecondes.
+
+Les allocations sont **publiées sans seuil**, pour `rmcp` et pour les deux témoins (nombre et
+octets par requête, à 50, 500 et 2 000 outils) : l'ancienne règle (« croissent plus de deux
+fois plus vite que le témoin pré-sérialisé ») comparait `rmcp` à une copie d'octets dont les
+allocations ne dépendent pas du nombre d'outils, et menait au plan B quoi qu'il arrive ; elle
+est retirée. Le serveur MCP vit dans l'outil `t3dd`, jamais dans la frame : ses allocations
+ne comptent que par le temps, que la règle lit déjà. Le surcoût de `tools/call` par rapport
+au banc 2 est publié, sans seuil : il entre dans le budget de latence du design.
 
 ---
 
@@ -213,3 +258,17 @@ dira. C et D sont publiés pour D14 et DEC-102, sans seuil : cette pile ne compi
 `t3dd`, jamais pour un jeu. H-A, H-B, H-C : publiés, et utilisés par la règle commune pour
 départager deux formes qui tiennent toutes deux les budgets de latence (la plus légère
 en taille d'exécutable, puis en build à froid).
+
+---
+
+## Réponses à l'auteur des bancs (2026-11-17)
+
+Questions posées à la relecture des quatre bancs (arbre `lot/P1-prep-commandes`). Ce que
+chaque banc doit changer est dit ici ; le reste de la demande l'écrit déjà.
+
+| # | Question | Réponse de l'architecte | Ce que le banc change |
+|:---:|----------|-------------------------|-----------------------|
+| 1 | `prep-commandes-reveil` : « 100 000 réveils », par cadence, candidate et charge (environ 9 h) ? | non : **10 000 réveils chronométrés par série** (candidate, cadence, charge), tous lancements réunis ; la règle lit le **p99** à chaque cadence ; 99,9e centile et max publiés sans seuil ; cadences 60, 120 et 1 000 gardées (banc 1) | défaut de `T3DD_PREP_REVEIL_WAKES` à `10000` ; la fiche cite la demande nouvelle et la durée (environ 1 h 20) ; ajouter la série de contrôle en `standard` pour une candidate qui ne tient pas sa latence en `economy` sur cœurs libres, publiée sans changer le verdict (réglage du banc, avec un défaut) |
+| 2 | `prep-commandes-mcp-liste` : la règle lit une réponse de 2 000 outils, et la règle d'allocations mène au plan B quoi qu'il arrive | la règle est réécrite (banc 3) : elle lit **une page de 100 outils** et **le parcours par curseur** dans un catalogue de 2 000, temps serveur au p99 (2 ms et 20 ms), plan B seulement s'il fait mieux au-delà du bruit ; la règle d'allocations est retirée, les allocations publiées sans seuil ; un témoin « sérialisé à la requête » s'ajoute, publié | `rules.list_time` lit `page` et `cursor` à 2 000 outils (plus `full`) et la comparaison au plan B par la règle de bruit ; `rules.allocation_growth` devient une publication sans verdict ; `plan_b_pre_serialized_pages` ne dépend plus que du temps ; nouveau témoin `serialize` (`serde_json` à chaque requête, tampon neuf par réponse, mêmes types, mêmes transports), dont les réponses sont comparées comme celles du témoin `bytes` ; `T3DD_PREP_MCP_LISTE_PAGE_SIZE` reste à 100 (= `mcp.list_page_size` du design) |
+| 3 | classe `economy` du point d'entrée même sur cœurs libres, réveilleur en `critical` | **acceptées** : le design donne `economy` au point d'entrée en toute circonstance, et le réveil est appelé par la frontière, qui tourne sur un worker de frame (`critical`, `ordonnanceur.md`) ; la demande l'écrit (banc 1) | rien, sauf la série de contrôle en `standard` du point 1 ; la fiche retire « choix faits sans la demande » pour ces deux classes |
+| 4 | `prep-commandes-socket` : verdicts lus sur la socket de domaine Unix, TCP publié | **accepté**, pour (a) et (c) ; (b) compare les deux transports ; TCP renseigne sur Windows, non mesuré (banc 2) | rien ; la fiche cite la demande au lieu d'une lecture choisie |

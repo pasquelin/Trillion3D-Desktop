@@ -1323,7 +1323,9 @@ Les statuts 0, 1 et 2 gardent le sens qu'ils avaient dans l'outillage de P0
   (`session.info`, `command.list`, `event.read`, `job.wait`, et les commandes que le
   projet épingle), soit un appel initial de moins de 8 Kio quel que soit le catalogue ;
   `domains` : les outils natifs des domaines choisis ; `all` : tout le catalogue en outils
-  natifs, paginé, ordre déterministe (le nom), `ttlMs` long et `cacheScope: private`.
+  natifs, paginé (`mcp.list_page_size` outils par page), ordre déterministe (le nom),
+  `ttlMs` long et `cacheScope: private`. Le serveur ne rend jamais le catalogue entier en
+  une réponse.
 - Nom d'outil = nom de commande (le point est admis par `2026-07-28`) ; `title` ;
   description = `summary`, `details`, classe d'effet et annulation ; `inputSchema` et
   `outputSchema` du catalogue. `outputSchema` décrit l'enveloppe entière, de sorte que
@@ -1341,9 +1343,12 @@ Les statuts 0, 1 et 2 gardent le sens qu'ils avaient dans l'outillage de P0
   l'effet par une lecture ; une commande `destroy` demande une personne ».
 - Plan B si `rmcp` sérialise trop lentement une grande liste : pages pré-sérialisées
   servies sous lui `[à mesurer : banc préparatoire prep-commandes-mcp-liste,
-  `docs/plan/P1-bancs-preparatoires/commandes.md`]`. Règle : le plan B est pris si
-  `tools/list` de 2 000 outils dépasse 2 ms au p99, ou si ses allocations croissent plus de
-  deux fois plus vite que celles du témoin pré-sérialisé.
+  `docs/plan/P1-bancs-preparatoires/commandes.md`]`. Règle : dans un catalogue de 2 000
+  outils, le plan B est pris si `rmcp` dépasse, en temps serveur au p99 sur l'un des
+  transports, 2 ms pour une page de 100 outils ou 20 ms pour le parcours complet par
+  curseur, et si le plan B fait mieux au-delà du bruit. L'outil sert tous ses agents sur un
+  seul thread : une page ou un parcours trop longs retiennent les autres. Les allocations
+  sont publiées sans seuil : le serveur vit dans l'outil, jamais dans la frame.
 
 #### 3.12.3 UTCP (`t3dd_utcp`)
 
@@ -2144,6 +2149,7 @@ n'est `simulation` (aucun ne change le résultat d'une simulation).
 | `mcp.exposure` | choix | `search`, `machine = none` ; `reasoning` (§3.12.2 : appel initial borné quel que soit le catalogue) | `search`, `domains`, `all` | — | `global` ; utilisateur, projet ; `author` | `next_boundary` (liste suivante) | — |
 | `mcp.pinned` | liste de noms | `session.info`, `command.list`, `command.search`, `command.describe`, `command.call`, `event.read`, `job.wait`, `machine = none` ; `reasoning` (§3.12.2 : les méta-outils du mode `search` et les lectures qui orientent un agent) | noms du catalogue | — | `global` ; utilisateur, projet ; `author` | `next_boundary` | — |
 | `mcp.domains` | liste | vide, `machine = none` ; `reasoning` : le mode par défaut, `search`, n'en a pas besoin | domaines du catalogue | — | `global` ; utilisateur, projet ; `author` | `next_boundary` | — |
+| `mcp.list_page_size` | entier | 100, `machine = none` ; `reasoning` : la même page que `command.list_limit` ; environ 160 Kio de schémas à 1,6 Kio par outil, une réponse qui ne retient pas le thread unique de l'outil ; `to_measure: prep-commandes-mcp-liste` (règle lue sur une page de cette taille) | 1 à 1 000 | outils par page | `global` ; utilisateur, projet ; `author` | `next_boundary` (liste suivante) | — |
 | `mcp.list_ttl_ms` | entier | 3 600 000, `machine = none` ; `reasoning` (le catalogue ne change qu'au rechargement à chaud, qui notifie) | 0 à 86 400 000 | ms | `global` ; utilisateur ; `author` | `next_boundary` | — |
 | `mcp.text_mirror` | choix | `json`, `machine = none` ; `standard: MCP 2026-07-28, « Structured Content »` | `json`, `summary`, `none` | — | `global` ; utilisateur ; `author` | `next_boundary` | — |
 | `utcp.templates` | ensemble | `cli`, plus `http` quand HTTP est allumé, `machine = none` ; `standard: utcp 1.2.0` (HTTP en clair seulement vers une boucle locale littérale) et `reasoning` (`cli` marche sans serveur) | `cli`, `http`, `sse` | — | `global` ; utilisateur ; `author` | `reload(host)` de l'outil | — |
@@ -2335,7 +2341,7 @@ demande complète (candidates, conditions, seuils) est versée à
 | tenue sur cœurs occupés (§5) | variante « cœurs saturés » des bancs 1 et 2 | une forme dont le p99 dépasse la durée d'un pas à la cadence par défaut d'un nouveau jeu, `1 / frame.sim.rate_hz`, soit 8,3 ms à 120 pas par seconde (DEC-116), quand tous les cœurs sont occupés est écartée |
 | socket de domaine Unix ou TCP en boucle locale (macOS, Linux) | `prep-commandes-socket` (b) | domaine Unix, sauf si TCP est plus rapide de 20 % ou plus au p99 pour 256 octets et 64 Kio |
 | relais dans un processus à part (§3.1) | `prep-commandes-socket` (c) | gardé si le saut ajouté coûte ≤ 200 µs au p99 pour 256 octets et ≤ 2 ms pour 64 Kio ; sinon amendement : MCP et HTTP dans l'hôte |
-| liste MCP servie par `rmcp` ou pré-sérialisée (§3.12.2) | `prep-commandes-mcp-liste` | pré-sérialisée si `tools/list` de 2 000 outils dépasse 2 ms au p99 ou si ses allocations croissent plus de deux fois plus vite que le témoin |
+| liste MCP servie par `rmcp` ou pré-sérialisée (§3.12.2) | `prep-commandes-mcp-liste` | pré-sérialisée si, dans un catalogue de 2 000 outils, `rmcp` dépasse au p99 (temps serveur, l'un des transports) 2 ms pour une page de 100 outils ou 20 ms pour le parcours par curseur, et si le plan B fait mieux au-delà du bruit ; allocations publiées sans seuil |
 | `persist.sync` : `full` ou `once` (§3.4.1) | `prep-scene-formats`, Q-SC6 (`docs/plan/P1-bancs-preparatoires/scene.md`) | règle 6 : `full` si 16 fichiers de 1 Mio tiennent en 200 ms ; sinon `once` s'il fait mieux au-delà du bruit, et `rustix` entre ; sinon `full` |
 | raison de l'écart `schemars` (§3.3.1, §10) | `prep-commandes-compilation` (a) | justifié aussi par la compilation si `schemars` ajoute ≥ 1,0 s au build à froid ou ≥ 10 % à l'incrémental d'une crate de 50 types ; sinon par l'unicité de la réflexion seule |
 
