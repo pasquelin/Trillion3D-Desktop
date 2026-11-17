@@ -211,7 +211,8 @@ La licence se contrôle sur toute la chaîne, avec les options retenues (DEC-061
 ### Frontières non Rust
 
 Règle : `docs/regles/07-conventions-rust.md`, « Code propre ». Aucun `unsafe` hors d'une
-crate-frontière autorisée par le mainteneur. Si ce système appelle du code qui n'est pas
+crate-frontière inscrite dans `tools/frontieres-autorisees.txt` par l'agent qui conduit le
+chantier, une fois le dossier fait (DEC-086). Si ce système appelle du code qui n'est pas
 du Rust, la demande se fait ici ; sinon écrire « aucune ».
 
 `unsafe` n'est admis que si l'on ne peut pas faire autrement (DEC-083). Chaque demande
