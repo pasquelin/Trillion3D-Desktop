@@ -170,13 +170,15 @@ La demande compare le programme avec `serde_json` et `toml_edit` au programme av
 que `serde_json` n'emploie jamais : l'écriture d'un flottant en texte (`Display` de `f64`, par
 `toml_writer`), la lecture d'un flottant (`str::parse`), et une table de hachage à graine
 aléatoire (celle d'`IndexMap`) ; `serde_json` a son propre écrivain de flottants (`zmij`), son
-propre lecteur et des `BTreeMap`. Vus à l'essai à blanc (pas une mesure : le cinquième essai,
-sur le commit `5e65120`, l'arbre propre, lancé depuis la racine par
+propre lecteur et des `BTreeMap`. Vus à l'essai à blanc (pas une mesure : le sixième essai,
+en Rust 1.100.0, sur le commit `284034a`, l'arbre propre, lancé depuis la racine par
 `cargo run --manifest-path bench/prep-reglages-formats/Cargo.toml --target-dir
 target/bench/prep-reglages-formats -- --trial --output <fichier>`), ces morceaux pèsent
-33 200 o dans le fichier du programme avec `serde_json` seul (38 699 o de sections) ; avec eux
-dans la base, ce que `toml_edit` ajoute baisse de 35 293 o en taille des sections, et de
-16 672 o en taille du fichier (une page de 16 Kio, plus 288 o de la fin du fichier). Sans la
+49 712 o dans le fichier du programme avec `serde_json` seul (39 753 o de sections) ; avec eux
+dans la base, ce que `toml_edit` ajoute baisse de 37 133 o en taille des sections, et de
+33 200 o en taille du fichier (deux pages de 16 Kio, plus 432 o de la fin du fichier). En
+1.99.1, le cinquième essai (commit `5e65120`) donnait 33 200 o, 38 699 o, 35 293 o et
+16 672 o : la toolchain change ces tailles, la mesure les reprendra. Sans la
 base, ils sont comptés contre `toml_edit` alors qu'un jeu qui lit des réglages, ou fait quoi
 que ce soit avec des flottants et des tables, les a déjà : un jeu livré n'est pas `serde_json`
 seul.
@@ -498,5 +500,12 @@ a montré le verdict de la règle 2 rendu sur le chiffre sans la base commune, e
 la base commune publié à côté, sans verdict. Un cinquième essai, après les corrections du
 troisième tour, sur le commit `5e65120` et l'arbre propre (mêmes défauts, la machine pas au
 repos, environ 2 min), a redonné les mêmes tailles de F6 que les deux précédents, et les mêmes
-chiffres de la règle 2 que le quatrième. Les tailles de ces essais ne sont pas publiées ici,
-hors celles de la base commune (voir « F6 : la base commune ») : ce ne sont pas des mesures.
+chiffres de la règle 2 que le quatrième. Ces cinq essais tournaient en Rust 1.99.1. Un
+sixième, après la mise à jour du lot en Rust 1.100.0 (DEC-118) et les corrections de la
+conformité, sur le commit `284034a` et l'arbre propre (mêmes défauts, la machine pas au
+repos, environ 2 min 30 s), a montré les trois builds du programme mesuré et la copie du
+programme minimal construits en 1.100.0 (`result.toolchain`), les huit ensembles de F6 avec
+et sans la base commune au niveau `apple-m1`, le verdict de la règle 2 rendu sur le chiffre
+sans la base commune et l'autre publié sans verdict, aucun problème d'intégrité ni aucun
+fichier du dépôt changé. Les tailles de ces essais ne sont pas publiées ici, hors celles de
+la base commune (voir « F6 : la base commune ») : ce ne sont pas des mesures.
