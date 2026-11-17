@@ -1,0 +1,1177 @@
+# Design — Le workspace : build, outillage, profilage
+
+| | |
+|---|---|
+| **Chantier** | P0 |
+| **Statut** | BROUILLON |
+| **Date** | 2026-11-17 (troisième passe, après les mesures du lot 3 et la relecture de conformité du design) |
+| **Specs d'entrée** | `docs/specs/modules-et-build.md` |
+| **Crates concernées** | `t3dd_profiling` (couche 0) ; hors des couches : l'outil `xtask` et l'exemple `examples/p0-profilage` |
+| **Designs dont celui-ci dépend** | aucun |
+
+Ce design est celui de P0. P0 est dispensé de la porte « design validé avant code »
+(DEC-013) : le code existe déjà, livré en quatre lots. Ce document ne conçoit donc rien de
+neuf. Il **consigne** les choix faits, les alternatives rejetées et les réponses aux
+défauts. Il est remis avec le rapport du chantier (`docs/plan/P0-squelette.md`,
+« Déroulé », point 3). Ce qui demande un accord du mainteneur y est écrit comme une
+demande, jamais comme acquis (§13).
+
+**Aucun chiffre de durée ni de gain n'est écrit sans le nom de son fichier de résultat.**
+Chaque médiane recopiée a été relue dans le fichier lui-même (`seconds.median`). La fiche
+du banc, `bench/temps-de-build/README.md`, donne pour chaque série sa commande, son commit
+et ses conditions ; ce design n'en reprend que les chiffres qui décident.
+
+Sources : le code livré, lu le 2026-11-17 sur `develop` (lot 1, commit `f829e93` ; lot 2,
+`7c38233` ; lot 4, `7962888`) et sur la branche du lot 3 (`lot/P0-mesures`, commit
+`3bb4349`, en relecture) ; deux recherches sur le web faites pour le chantier (client
+Tracy et `unsafe`, le 2026-11-16 ; état de l'art du build Rust sous macOS, le
+2026-11-17) ; `docs/plan/ETAT.md`.
+
+## 1. Objectifs et non-objectifs
+
+P0 livre un workspace où l'on itère vite, instrumenté dès le premier commit, dont le temps
+de build est mesuré :
+
+- la crate `t3dd_profiling` : zones CPU, tracés, noms de threads, marque de fin de frame,
+  et l'interface des zones GPU horodatées, pour le profileur Tracy ; coût nul quand
+  l'instrumentation est coupée à la compilation ;
+- l'exemple `examples/p0-profilage`, qui montre ces zones dans Tracy ;
+- l'outil `xtask` : mesure du temps de build et vérification du graphe des crates ;
+- un script unique de contrôles, `tools/check.sh`, que la CI appelle étape par étape ;
+- la CI et le contrôle des licences (`deny.toml`) ;
+- les choix d'itération en dev, de niveau de CPU, de toolchain et de profil release,
+  chacun avec sa mesure (§3.5), et le banc `bench/temps-de-build/`.
+
+Non-objectifs, et où ils sont traités :
+
+| Ce que P0 ne fait pas | Où |
+|-----------------------|-----|
+| Rechargement à chaud du code Rust. P0 ne le prépare pas : aucun contrat de cycle de vie, aucune bibliothèque rechargeable. | P7, `code-de-jeu.md` |
+| Le cas difficile du rechargement : **un type change de disposition en mémoire** pendant que le programme tourne. Il est nommé ici, comme le demande le brief ; il n'est pas résolu. | P7, `code-de-jeu.md` (EX-8) |
+| Ordre de démarrage tiré du graphe ; hôte et phase déclarés par données | à confier à P1 (§13, « À inscrire au brief de P1 ») |
+| Registres de commandes et de réglages, auxquels l'outillage de P0 se rattachera | P1, `commandes.md`, `reglages.md` |
+| Zones GPU branchées sur Metal | P2, `gpu.md` |
+| Sélection du niveau de CPU au lancement | P7, `application-native.md` (écart, §13) |
+| PGO et BOLT (T-BUILD-3) | P3 et après |
+
+**En quoi ce système fait mieux qu'Unreal.** Le workspace ne touche pas à l'image : C-11
+est sans objet. Il touche au temps de frame par deux voies, le profil release (T-BUILD-1)
+et le niveau de CPU (T-BUILD-2) ; leur effet sur C-10 se verra à partir de P3, sur les
+bancs `cmp-*`.
+
+**Aucune mesure comparative avec Unreal n'existe en P0.** La spec ne publie aucune durée
+de build : ses coûts sont des constats de lecture (`modules-et-build.md`, §10 et §15).
+Le brief de P7 mesure le délai d'itération sur le banc `iteration-code-de-jeu`, mais ne
+prévoit pas de le comparer à Unreal : aucune comparaison chiffrée de la boucle
+d'itération n'est donc prévue au plan. Les lignes ci-dessous comparent à des mécanismes
+constatés dans la spec, pas à des chiffres.
+
+| Ce que le système fait mieux | Par rapport à quel constat de spec | Ce qui le montre |
+|------------------------------|-------------------------------------|------------------|
+| Aucun cycle entre crates, quelle que soit la sorte de dépendance, sans liste d'exceptions | `BLD-F4`, CL-1 : cycles « historiques » tolérés | `cargo xtask crate-graph` et son test sur le vrai workspace |
+| Les règles du build sont des données, analysées sans exécuter de code | `BLD-F9` : règles en code compilé à chaque build | `crate-graph` lit `cargo metadata --no-deps`, qui n'exécute aucun script de build |
+| L'itération locale est le critère | `BLD-F5`, CL-8 : le défaut favorise le build complet distribué | C-1 publié à chaque chantier ; en P0, 0,103 s sur le squelette (`bench/resultats/P0/build-time-moteur-incremental.json`), ligne de base sans valeur de preuve pour un moteur |
+| Aucune étape de génération de code séparée | `BLD-F2` | revue : aucune crate du dépôt n'a de script de build |
+| Une mesure de build rejouable, dans un seul format lisible par machine, avec sa provenance | spec §16 : sorties d'analyse de formats hétérogènes | format `t3dd.build-time.v1` (§3.4) |
+
+## 2. Exigences reprises des specs
+
+| Exigence | Source | Prise en compte |
+|----------|--------|-----------------|
+| `EX-1` petits modules acycliques, vérifiés au build | spec, §14 | §3.3 : `crate-graph`, six couches ; vérifié par `tools/check.sh crate-graph` avant chaque fusion et en CI. |
+| `EX-2` dépendances publiques et privées distinguées ; API peu génériques | spec | En partie. L'API de `t3dd_profiling` n'a aucun générique (§4). La distinction publique / privée n'est pas vérifiée en P0 : à confier à P1 (§13). |
+| `EX-3` hôte, phase de chargement, plateformes déclarés par données | spec | En partie : chaque crate déclare son chantier, sa couche et son design (`[package.metadata.t3dd]`). Rien ne se charge à l'exécution en P0. Hôte et phase : à confier à P1 (§13). |
+| `EX-4` ordre de démarrage tiré du graphe ; arrêt inverse | spec | Tout est lié statiquement en P0. Seule exception, hors de notre code : le client Tracy démarre avant `main` dans un build instrumenté (§5). À confier à P1 (§13). |
+| `EX-5` liaison dynamique en dev, statique en livraison | spec | Non tenue en P0 : rien n'est activé, faute de code à lier (§3.5). Le mécanisme et sa commande de mesure sont écrits pour P1. |
+| `EX-6` modifier un module feuille ne recompile que lui et ses dépendants par l'API | spec | En partie. Cargo relance le compilateur sur toutes les crates qui dépendent d'une crate modifiée ; l'incrémental limite le travail sans le borner à l'API. Pour une crate feuille, c'est tenu : la mesure incrémentale échoue si un essai recompile autre chose (§3.4). |
+| `EX-7` pas de génération de code séparée et bloquante | spec | Tenue : les macros procédurales s'exécutent pendant la compilation (D5). |
+| `EX-8` itération à chaud sous macOS ; comportement défini quand un type change de disposition | spec | Renvoi : P7. P0 mesure la boucle « modifier, compiler, relancer » (C-1), que P7 devra battre. |
+| `EX-9` un rappel de cycle de vie identique dans tous les scénarios | spec | Renvoi : P1 (démarrage) et P7 (rechargement). P0 ne crée aucun rappel. |
+| `EX-10` froid, incrémental, socle, sans changement : mesurés et publiés à chaque chantier, seuils fixés par le design | spec | §3.4 et §12. P0 publie le froid, l'incrémental et le « sans changement ». La mesure « socle » n'est pas faite en P0. Seuil de l'incrémental : C-1, < 5 s. Les autres seuils se fixent en P1, sur du code (§13). |
+| `EX-11` cache partageable et exécution distribuable sans changer les règles | spec | Possible par configuration (`build.rustc-wrapper`), sans toucher aux manifestes. Aucun cache retenu en P0 ; décision avant P2 (§3.5). |
+| `EX-12` définitions déclaratives, analysables sans exécuter de code | spec | Tenue pour nos crates. Limite : le script de build d'une dépendance tierce (`tracy-client-sys`) est du code, exécuté au build, jamais à l'analyse. |
+
+Questions de la spec :
+
+| Question | Réponse |
+|----------|---------|
+| `Q-1` granularité d'un module | Pas de réponse chiffrée sur des crates vides. Une crate se scinde quand ses dépendants font dépasser C-1 ; arrêté à partir de P1. |
+| `Q-2` propagation d'un changement du socle | Mesurée par la mesure « socle » à partir de P1 ; en P0, aucune crate ne dépend d'une autre. |
+| `Q-3` modules rechargeables, migration d'état | P7, `code-de-jeu.md`. |
+| `Q-4` greffon ajouté ou retiré sans recompiler | Sans objet en P0. P7. |
+| `Q-5` ordre relatif des greffons | P1, puis P7. |
+| `Q-6` cache et reproductibilité | `Cargo.lock` versionné ; preuve de coût nul construite en `--locked` ; toolchain épinglée à 1.99.1 ; provenance complète dans chaque résultat. Cache : aucun en P0. |
+| `Q-7` budget de démarrage dû aux modules | Rien ne se charge. Seul coût connu : 200 ms de calibration du client Tracy dans un build instrumenté (§5). Budget fixé en P1. |
+| `Q-8` binaire modulaire pour l'éditeur, monolithique pour le jeu ? | Un seul modèle de liaison : statique. Une liaison dynamique en dev n'entre que sur un gain mesuré (EX-5) ; rien ne l'a justifiée en P0. |
+
+## 3. Architecture
+
+### 3.1 Vue d'ensemble
+
+```text
+workspace (Cargo, resolver 3, édition 2024)
+├── crates/                 62 crates du moteur, six couches (tools/crates.tsv fait autorité)
+│   └── t3dd_profiling      couche 0, seule crate de P0 ; les 61 autres restent vides
+├── examples/p0-profilage   exemple de P0, hors couches
+├── xtask                   outillage du workspace, hors couches, sans dépendance
+├── tools/check.sh          tous les contrôles d'un lot, une étape par contrôle
+├── .github/workflows/ci.yml  appelle tools/check.sh étape par étape
+├── deny.toml               licences, sources, interdits, avis de sécurité
+├── Cargo.toml              membres, lints, stack centralisée, profils
+├── .cargo/config.toml      niveau de CPU, alias `xtask`
+├── rust-toolchain.toml     toolchain épinglée et composants
+└── bench/temps-de-build    fiche et commande du banc ; résultats dans bench/resultats/P0/
+```
+
+Membres : `crates/*`, `examples/p0-profilage`, `xtask`. Membres par défaut : `crates/*`
+seulement. Un `cargo build` sans option construit donc le moteur, ni l'outil ni
+l'exemple : c'est la commande que C-1 chronomètre, et l'outil ne doit pas se
+chronométrer lui-même. Les commandes avec `--workspace` et `cargo run -p …` couvrent tout.
+
+### 3.2 `t3dd_profiling` : l'instrumentation
+
+Une seule option de compilation, la feature Cargo `instrumentation`, coupée par défaut.
+
+- **Coupée** : chaque fonction, macro et type se compile en rien. Les gardes sont de
+  taille nulle et sans destructeur ; les points d'entrée sont vides et toujours mis en
+  ligne ; le client Tracy n'est même pas compilé. `tests/zero_cost.rs` le prouve : un
+  programme qui appelle toute l'interface donne, octet pour octet, le même exécutable que
+  le même programme sans les appels, en profil `dev` et en profil `release`. Un programme
+  témoin, qui ajoute une opération par frame, doit différer : la comparaison sait donc
+  distinguer deux programmes. **La preuve se fait informations de débogage coupées**
+  (`--config profile.<profil>.debug=false` dans le test) : ces informations décrivent le
+  texte source, qui diffère entre les variantes par construction. Le vrai profil `dev`
+  garde ses tables de lignes ; la preuve porte sur le code et les données, pas sur elles.
+- **Active** : les événements vont au client Tracy compilé dans l'exécutable
+  (`tracy-client` 0.19.0, qui embarque Tracy 0.14.1, protocole 82). Options du client :
+  `enable` et `only-localhost` seulement. Tout le reste est coupé : annonce sur le réseau,
+  échantillonnage des piles, traçage du système, gestionnaire de plantage, mode
+  `ondemand`.
+
+Deux implémentations, choisies à la compilation : `sink_inert` et `sink_tracy`. Les
+modules `cpu` et `gpu` sont les mêmes dans les deux builds : ils délèguent. Un binaire
+relaie l'option par une feature à lui. Les builds instrumentés utilisent le profil
+`profiling`, qui garde les symboles.
+
+**Zones GPU : ce qui est livré, et ce qui attend P2 (tâche 2).**
+
+| Livré en P0 | Attend P2 |
+|-------------|-----------|
+| L'interface : `GpuTimeline` (une par file de commandes), `begin_zone`, `end_zone`, `resolve`, `resynchronize`, `GpuClock`, `GpuTimestampSlot`, `GpuTimelineError` | Tout ce que fait un backend : lire l'horloge du GPU, l'échantillonner dans le flux de commandes, relire les instants (`gpu.md`) |
+| La tenue des numéros de requête (`TimestampRing`) : quelques compteurs, ni allocation ni verrou | Le branchement sur Metal (`t3dd_gpu_metal`) |
+| Des tests avec une horloge inventée | Une capture réelle de zones GPU dans Tracy |
+
+Le contrat avec le backend : il ne doit **jamais attendre** le GPU. Il rend chaque instant
+quand le GPU a exécuté les commandes, le plus ancien d'abord. Sans instrumentation,
+`begin_zone` et `end_zone` rendent toujours `None` : un backend qui traite chaque numéro
+sous son propre `if let Some(slot)` ne laisse rien dans l'exécutable.
+
+La bibliothèque cliente n'offre pas encore l'étiquette Metal : une timeline Metal porte
+l'étiquette Vulkan dans le profileur, et son nom la distingue. C'est le ticket #134 de
+`rust_tracy_client`, ouvert (https://github.com/nagisa/rust_tracy_client/issues/134) ;
+Tracy lui-même a cette étiquette.
+
+### 3.3 `xtask crate-graph` : les couches et les cycles
+
+- **Trois déclarations de la couche d'une crate** : la table `tools/crates.tsv`, qui fait
+  autorité ; le manifeste de la crate ; la carte générée `docs/architecture/crates.md`.
+  Les trois doivent concorder, pour qu'aucune ne puisse être pliée.
+- **Toutes les sortes de dépendances sont suivies** : normales, de script de build, de
+  développement. Cargo accepte un cycle qui passe par une dépendance de développement ;
+  l'outil le refuse.
+- **Le moteur ne dépend jamais de ce qui vit hors de `crates/`** (outillage, exemples,
+  bancs). Ce qui vit hors de `crates/` n'a pas de couche et peut dépendre du moteur.
+- **Recherche des cycles itérative** : la profondeur du graphe ne borne pas la pile du
+  programme.
+- **Le test porte sur le vrai workspace**, en plus des workspaces d'essai.
+- **Chemin hors du workspace.** Une crate prise d'un chemin hors du workspace échapperait
+  aux couches et au contrôle des licences. L'agent qui conduit le chantier a vérifié, le
+  2026-11-17, avec `cargo-deny` 0.21.0 et le `deny.toml` du dépôt, ce que `cargo-deny`
+  en voit. Premier essai : un membre dépend par chemin de deux crates hors du workspace,
+  l'une publiable, l'autre `publish = false`. Second essai : un vrai `[patch.crates-io]`
+  vers un chemin ; son paquet sort de `Cargo.lock` sans ligne `source`, et
+  `cargo metadata --no-deps` le montre comme une crate de registre. Constat : le contrôle
+  `sources` ne regarde pas une dépendance par chemin, et le contrôle des licences saute
+  une crate `publish = false`. `crate-graph` ferme ce trou par deux contrôles : un membre
+  ne dépend d'un chemin que là où vit un autre membre ; tout paquet que `Cargo.lock`
+  liste sans source doit être un membre. Le second attrape `[patch]` et `[replace]`.
+  Limite : la clé `paths` de la configuration de Cargo n'est vue ni par l'un ni par
+  l'autre.
+- **La carte est lue par ses titres en français** (`### Couche N`), dans une
+  documentation provisoire (DEC-059). Si la carte est traduite, le générateur
+  `tools/gen-carte-crates.sh` et la constante de l'outil changent dans le même commit. Si
+  l'un change sans l'autre, la vérification échoue bruyamment : la carte ne liste plus
+  aucune crate. Si la carte disparaît, la vérification garde la table et les manifestes.
+
+### 3.4 `xtask build-time` : la mesure du temps de build
+
+Trois mesures, une commande chacune : `cold` (dossier de build vide), `incremental` (une
+ligne modifiée dans une crate feuille), `no-change` (rien de changé). Chaque mesure fait
+des essais chronométrés et publie leur médiane, leurs extrêmes et chaque essai.
+
+**Le protocole.**
+
+1. Tout ce qui peut refuser la mesure est vérifié avant le premier build.
+2. **L'arbre de travail n'est jamais écrit.** La mesure copie le workspace tel que git le
+   voit (fichiers suivis et fichiers que git suivrait), puis construit et modifie la
+   copie.
+3. **Le dossier de la mesure** (par défaut `<dossier de build>/xtask/build-time`) porte
+   un fichier marqueur : seul un dossier marqué, ou vide, est repris. Un `.gitignore` y
+   est écrit. Il est renommé avant d'être effacé : un effacement interrompu laisse un
+   dossier que le passage suivant retire.
+4. **Un verrou**, tenu pendant toute la mesure, refuse deux mesures dans le même dossier.
+   « Un seul banc à la fois sur la machine » reste une consigne.
+5. **La commande chronométrée est le build qu'on tape**, pointé sur la copie et lancé
+   depuis sa racine : `cargo build --profile <profil> --manifest-path <copie>/Cargo.toml
+   --target-dir <cible> --config build.build-dir=<cible> [arguments après --]`. Le
+   dossier des fichiers intermédiaires est épinglé au même endroit : un `build-dir`
+   configuré ailleurs ne peut pas réchauffer un build froid. Aucun message lisible par
+   machine n'est demandé : il coûterait du temps.
+6. **L'horloge n'entoure que `cargo`.** Copie, vidage, modification et inspection se font
+   hors du chronomètre.
+7. **Aucun build caché.** Un build d'amorçage, annoncé et non chronométré, liste les
+   unités. La mesure incrémentale fait aussi un build de sonde non chronométré : chaque
+   essai mesure ensuite le même changement, une ligne du corps d'une fonction.
+8. **Un essai mesure ce que sa mesure dit, ou rien n'est publié.** Un essai froid compile
+   toutes les unités ; un essai sans changement, aucune ; un essai incrémental, la crate
+   modifiée et, si c'est permis, ses dépendants. Ce qu'un essai a compilé se lit sur les
+   fichiers que Cargo a annoncés pour chaque unité (date et taille), après le build.
+
+Deux angles morts du contrôle par les dates de fichiers, écrits dans le code. Un script
+de build relancé qui ne réécrit pas sa bibliothèque ne se voit pas. Une unité recompilée
+plus vite que la précision des dates de fichiers, en fichiers de même taille, non plus.
+
+**La mesure incrémentale.**
+
+- La crate modifiée par défaut est `t3dd_engine`, la façade, en couche 5 : aucune crate du
+  moteur n'en dépend. La mesure refuse de tourner si une crate vient à en dépendre, sauf
+  `--allow-dependents`.
+- La sonde est une fonction `xtask_build_time_probe`, ajoutée à la bibliothèque de la
+  crate (à défaut, à son binaire).
+- **Aucune édition de liens dans la charge par défaut** : les membres par défaut sont des
+  bibliothèques. Le lot 3 a donc mesuré deux charges (§3.5) : « moteur », celle que C-1
+  chronomètre, et « exemple », qui relie un vrai exécutable.
+- **La mesure « socle » d'EX-10** : `--modified-crate t3dd_base --allow-dependents`. Non
+  faite en P0 (§12).
+
+**Le format `t3dd.build-time.v1`.** Un document JSON par mesure.
+
+| Champ | Contenu |
+|-------|---------|
+| `format`, `measure` | identifiant et version du format ; `cold`, `incremental` ou `no-change` |
+| `command`, `measured_command`, `paths_relative_to` | la commande qui rejoue la mesure ; la commande chronométrée ; `workspace root` |
+| `date`, `commit`, `tree_changes` | date UTC ; commit ; chemins qui diffèrent du commit, chacun avec l'empreinte de son contenu |
+| `machine` | modèle, puce, architecture, processeurs, mémoire, système, source d'énergie, mode basse consommation, mode d'énergie |
+| `toolchain` | Cargo, compilateur, hôte, LLVM ; première ligne de version de l'éditeur de liens et du compilateur C |
+| `environment` | les variables qui pèsent sur le build et qui sont posées |
+| `cargo_configuration_files` | les fichiers de configuration que Cargo fusionne, avec leur empreinte, et si le commit les contient |
+| `parameters` | essais, profil, crate et fichier modifiés, dépendants recompilés, `allow_dependents`, `keep_build_directory`, dossier de build, arguments de Cargo |
+| `workspace` | membres au total, membres construits, unités |
+| `trials` | secondes et unités compilées de chaque essai, avec leurs noms sauf pour un essai froid |
+| `thermal_state` | ce que le système écrit de l'état thermique, avant et après les essais |
+| `seconds` | `median`, `min`, `max` |
+
+- **La médiane** : l'essai du milieu, ou la moyenne des deux du milieu pour un nombre pair.
+- **Les durées** sont tronquées à la microseconde.
+- **Politique de version.** Un programme qui lit un résultat vérifie sa version. Le format
+  a reçu des champs pendant P0, avant toute publication. `v1` est figé par les premiers
+  résultats publiés, ceux du lot 3 : désormais, un champ ajouté ou un sens changé fait
+  passer à `v2`.
+
+**La provenance.** Ni le contenu des fichiers de configuration (seulement leur empreinte),
+ni les variables hors de la liste, ni le nom de l'utilisateur ne sont enregistrés.
+
+- **Étiquettes.** Dans le résultat, le dossier personnel s'écrit `<home>` et le dossier de
+  Cargo `<cargo home>`. Quand `CARGO_HOME` désigne sa place par défaut, sa valeur s'écrit
+  `<default>`. Limite, déduite du code et non essayée : seul le texte exact du dossier
+  personnel est remplacé ; une autre casse ou un lien symbolique passe.
+- **Empreintes** : FNV-1a sur 64 bits. Elles distinguent deux contenus ; elles ne
+  protègent rien.
+- **Variables enregistrées** : celles que lisent Cargo et le compilateur ; celles qui
+  choisissent l'éditeur de liens du système, le SDK et le compilateur C ; celles qui
+  partagent les tâches avec un autre outil ; les familles `CARGO_BUILD_`,
+  `CARGO_PROFILE_`, `CARGO_TARGET_`, `CARGO_UNSTABLE_`. `CI` en fait partie : depuis
+  Cargo 1.99, elle coupe l'incrémental par défaut
+  (https://github.com/rust-lang/rust/blob/master/RELEASES.md).
+- **Conditions** : une machine hors secteur ou en mode basse consommation est signalée
+  avant la mesure, qui continue.
+
+Ce que le résultat n'enregistre pas (la fiche le note à la main) : le SDK utilisé quand
+`SDKROOT` n'est pas posé, la version de Xcode, les autres programmes qui tournent
+(relevés par la commande du banc, `*.conditions.txt`), l'arbre parent dont Cargo lit la
+configuration. L'état thermique ne donne que des niveaux d'alerte, ni température ni
+fréquence.
+
+**Pièges du protocole** (fiche du banc, « Pièges connus ») :
+
+- **Un arbre de travail rangé dans le dépôt principal** (`.claude/worktrees/…`) lit aussi
+  le `.cargo/config.toml` du dépôt principal : Cargo remonte les dossiers parents. Les
+  résultats du lot 3 listent deux fichiers de configuration, et le compilateur a reçu
+  deux fois `-C target-cpu=apple-m1`, sans effet
+  (`bench/resultats/P0/configuration-heritee.txt`). Une configuration différente sur la
+  branche du dépôt principal se mélangerait à celle du lot.
+- **`RUSTFLAGS`** remplace les options de `.cargo/config.toml` : une variante passe par
+  `--config`, dont les tableaux s'ajoutent (le dernier `-C target-cpu` l'emporte).
+- **Un résultat écrit dans l'arbre** fausse la mesure suivante : la commande du banc
+  refuse un dossier de résultats dans le workspace.
+- **Une machine qui n'est pas au repos** : voir §3.5, « Ce que valent ces chiffres ».
+
+**Plateformes.** Seul macOS renseigne la machine ; ailleurs ces champs valent `null`. La
+commande de rejeu est écrite pour un shell POSIX. Sous Linux et Windows, seule la CI fait
+tourner l'outil, sans que rien n'y vaille mesure.
+
+**Sans dépendance.** L'outil lit et écrit le JSON à la main et lit sa ligne de commande à
+la main. Toute dépendance entrerait dans `Cargo.lock` et serait compilée par tout build
+`--workspace`, CI comprise (§11).
+
+**La commande du banc**, `bench/temps-de-build/measure.sh`, enveloppe `cargo xtask
+build-time` : elle refuse de partir si un `rustc` ou un `cargo` tourne, ou si l'arbre a
+des changements ; elle relève les conditions avant et après ; elle attend, jusqu'à 10
+minutes, qu'aucun processus ne dépasse 1,5 cœur. Elle n'est entrée dans le dépôt
+qu'après la plupart des séries (§3.5).
+
+### 3.5 Les choix de build du lot 3
+
+Tâches 4, 5, 6, 8 et 11 du brief. Pour chaque choix : la décision, sa raison, les
+chiffres qui décident, ce qui se remesure en P1. Le détail des séries est dans la fiche,
+à la section nommée. Les fichiers cités sont sous `bench/resultats/P0/`.
+
+**Ce que valent ces chiffres.**
+
+- **Un squelette, pas un moteur.** 61 crates vides, `t3dd_profiling` et un petit exemple.
+  Un écart mesuré ici ne se transpose pas à un moteur complet. Chaque choix ci-dessous se
+  remesure en P1.
+- **Une machine qui n'était pas au repos** (fiche, « Conditions réelles de cette nuit ») :
+  secteur, mode haute performance, aucune alerte thermique, mais d'autres programmes et
+  d'autres agents au travail. Une première série `nightly-exemple-cold-temoin-native`,
+  lancée juste après deux processus à environ trois cœurs chacun, a été écartée et
+  refaite ; son relevé et son résultat ont été écrasés par la reprise.
+- **Des conditions qui ne sont pas les mêmes pour toutes les séries.** La règle d'attente
+  d'une machine calme n'existe qu'à partir des séries « reprise ». Les séries publiées de
+  C-1, les séries `*-final`, `exemple-cold-cc-o0` et son témoin l'ont eue ; la plupart
+  des variantes de la configuration d'origine (commit `ff7bc3c`) non. Dans une même paire
+  comparée, la condition est la même, sauf `nightly-exemple-cold-cranelift-native`
+  (sans attente) face à son témoin refait (avec). La commande du banc est maintenant
+  versionnée (`bench/temps-de-build/measure.sh`, sur la branche du lot 3).
+- **Le bruit, mesuré par des séries identiques** (fiche, « Le bruit ») :
+  - build à froid de l'exemple : jusqu'à **8,4 %**. Deux séries identiques (commit
+    `68e1c23`, même nightly, `-Zthreads=8`, à une minute d'écart) donnent 4,214 s
+    (3,907 – 4,571 s, soit 17 % d'étendue interne) et 3,888 s (3,794 – 4,054 s)
+    (`variantes/nightly-exemple-cold-threads8-final.json`,
+    `variantes/nightly-exemple-cold-threads8-final-reprise.json`) ;
+  - build incrémental de l'exemple : jusqu'à 4,5 % entre séries nightly identiques
+    (`variantes/nightly-exemple-incremental-temoin-native.json`, `…-native-reprise.json`) ;
+  - charge « moteur », tous builds sous la seconde : **14 à 33 %**. Le build à froid,
+    sans aucun changement qui le touche, a donné 0,476 s (`variantes/moteur-cold-temoin.json`,
+    commit `ff7bc3c`), 0,492 s avec `SDKROOT` 26.5 (`variantes/moteur-cold-sdk26-temoin.json`,
+    même commit) et 0,636 s (`build-time-moteur-cold.json`, commit `1703784`).
+- **Règle de lecture de ce design** : un écart plus petit que la dispersion observée entre
+  séries identiques s'écrit « dans le bruit ». Rien ne se conclut sur la charge « moteur ».
+
+**C-1 et les chiffres publiés** (commit `1703784`, profil dev, plancher `apple-m1`,
+attente d'une machine calme ; fiche, « Résultats publiés ») :
+
+| Charge | Mesure | Médiane | Plus court – plus long | Fichier |
+|--------|--------|--------:|------------------------|---------|
+| moteur | froid | 0,636 s | 0,621 – 0,652 s | `bench/resultats/P0/build-time-moteur-cold.json` |
+| moteur | **incrémental (C-1)** | **0,103 s** | 0,099 – 0,106 s | `bench/resultats/P0/build-time-moteur-incremental.json` |
+| moteur | sans changement | 0,059 s | 0,058 – 0,063 s | `bench/resultats/P0/build-time-moteur-no-change.json` |
+| exemple | froid | 4,048 s | 4,002 – 4,149 s | `bench/resultats/P0/build-time-exemple-cold.json` |
+| exemple | incrémental | 0,161 s | 0,156 – 0,167 s | `bench/resultats/P0/build-time-exemple-incremental.json` |
+| exemple | sans changement | 0,027 s | 0,026 – 0,029 s | `bench/resultats/P0/build-time-exemple-no-change.json` |
+
+« Moteur » : `cargo build` sans argument, 62 crates, aucun exécutable lié. « Exemple » :
+`-- --package p0-profilage --features instrumentation`, l'exemple modifié en
+incrémental, un exécutable lié, le client C++ de Tracy compilé. **C-1 est tenu**, 0,103 s
+pour un seuil de 5 s, sur un squelette : une ligne de base. À remesurer en P1 et à chaque
+chantier.
+
+**Éditeur de liens en dev (tâche 4 ; fiche, « Éditeur de liens »).**
+
+- **Décision : l'éditeur de liens d'Apple, par défaut, rien à configurer.**
+- **Raison** : lld, livré avec la toolchain, ne lit pas le SDK de Xcode 27.2
+  (`lieurs.txt`). Les autres options n'existent pas ici : l'ancien mode de l'éditeur
+  d'Apple a disparu de Xcode 27.2 (`-ld_classic` est ignoré avec un avertissement) ;
+  mold n'existe pas sous macOS ; les autres façons d'appeler lld échouent ou demandent
+  des options instables (`lieurs.txt`).
+- **Chiffres**, avec le SDK 26.5, face à un témoin du même SDK, charge « exemple » :
+  - incrémental : 0,142 s (0,141 – 0,145) contre 0,157 s (0,154 – 0,159), 15 ms de moins ;
+    étendues disjointes, écart au-delà du bruit
+    (`variantes/exemple-incremental-sdk26-rust-lld.json`,
+    `variantes/exemple-incremental-sdk26-temoin.json`) ;
+  - froid : 5,432 s (5,360 – 5,554) contre 5,304 s (5,290 – 5,346), +2,4 % ; étendues
+    disjointes, mais écart sous la dispersion observée : dans le bruit
+    (`variantes/exemple-cold-sdk26-rust-lld.json`, `variantes/exemple-cold-sdk26-temoin.json`).
+- Un gain de 15 ms ne vaut pas de construire avec un SDK en retard. **À remesurer en
+  P1**, quand un exécutable liera le moteur, et à chaque nouvelle toolchain.
+
+**Backend Cranelift (tâches 4 et 6 ; fiche, « Backend Cranelift »).**
+
+- **Décision : pas de Cranelift.**
+- **Raison**, qui ne repose sur aucun gain à froid : il demande la nightly (DEC-045) ; il
+  refuse le plancher de CPU (`apple-m1`, `apple-m2`, `generic` : seul `native` passe) ;
+  il avertit d'un mélange d'ABI (`cranelift.txt`) ; et il ne gagne rien de lisible en
+  incrémental.
+- **Chiffres** (Cranelift et témoin LLVM, tous deux en `native`, nightly) :
+  - exemple, froid, configuration finale : 3,607 s (3,483 – 3,767) contre 3,964 s
+    (3,901 – 4,067), −9,0 % (`variantes/nightly-exemple-cold-cranelift-native-final.json`,
+    `variantes/nightly-exemple-cold-temoin-native-final.json`). Étendues disjointes, mais
+    **série unique, sans reprise, à peine au-dessus des 8,4 % observés entre deux séries
+    identiques : gain non établi** ;
+  - exemple, incrémental, configuration d'origine : 0,166 s puis 0,163 s contre 0,173 s
+    puis 0,165 s, étendues qui se recouvrent : dans le bruit
+    (`variantes/nightly-exemple-incremental-cranelift-native.json`, sa reprise, et leurs
+    témoins `…-temoin-native*.json`) ;
+  - moteur, incrémental, la charge de C-1 : 0,106 s (0,094 – 0,129) contre 0,086 s
+    (0,083 – 0,087), Cranelift plus lent ; étendues disjointes, mais dans une charge où
+    rien ne se lit (`variantes/nightly-moteur-incremental-cranelift-native.json`,
+    `variantes/nightly-moteur-incremental-temoin-native.json`).
+- **À remesurer en P1**, sur du code où la génération de code pèse.
+
+**Liaison dynamique (tâche 4, EX-5 ; fiche, « Liaison dynamique »).**
+
+- **Décision : rien d'activé.**
+- **Raison** : aucune crate du moteur n'a de code à lier. Seule la bibliothèque standard
+  liée dynamiquement dans l'exemple (`-C prefer-dynamic`) se mesurait. À froid, 5,463 s
+  (5,429 – 5,530) contre 5,385 s (5,332 – 5,406), +1,4 % : étendues disjointes, écart
+  dans le bruit. En incrémental, 0,156 s (0,156 – 0,167) contre 0,157 s (0,152 – 0,158) :
+  étendues qui se recouvrent (`variantes/exemple-cold-prefer-dynamic.json`,
+  `variantes/exemple-incremental-prefer-dynamic.json`, et leurs témoins
+  `variantes/exemple-cold-temoin.json`, `variantes/exemple-incremental-temoin.json`). L'exécutable ne tourne pas lancé seul : il ne trouve
+  pas la bibliothèque standard (`liaison-dynamique.txt`).
+- **Non mesuré** : la liaison dynamique des crates du moteur. La fiche décrit le mécanisme
+  à essayer en P1 (une crate `dylib` qui réexporte la façade, activée par une feature de
+  développement, jamais dans un build livré) et sa commande de mesure.
+
+**Profil dev (tâche 4 ; fiche, « Profil dev »).**
+
+- **Décision** : `debug = "line-tables-only"` reste. **Seul changement de valeur du profil
+  dev** : `cc`, `shlex` et `find-msvc-tools`, qui ne font que piloter un script de build,
+  passent à `opt-level = 0` (commit `68e1c23`).
+- **Chiffres** :
+  - `cc` et ses deux dépendances au niveau 0, exemple, froid : 3,828 s (3,804 – 3,912)
+    contre 5,402 s (5,357 – 5,567), −29,1 % ; étendues disjointes, bien au-delà du bruit
+    (`variantes/exemple-cold-cc-o0.json`, `variantes/exemple-cold-temoin-2.json`).
+    L'incrémental ne bouge pas ;
+  - la même intention par `[profile.dev.build-override]` : 5,624 s (5,362 – 5,649) contre
+    5,402 s, étendues qui se recouvrent, aucun gain, car la table
+    `[profile.dev.package."*"]` l'emporte sur elle
+    (`variantes/exemple-cold-build-override-o0.json`) ;
+  - informations de débogage complètes : à froid 5,462 s (5,422 – 5,479) contre 5,385 s
+    (5,332 – 5,406), étendues disjointes ; en incrémental 0,161 s (0,157 – 0,163) contre
+    0,157 s (0,152 – 0,158), étendues qui se recouvrent ; les deux écarts sont dans le
+    bruit (`variantes/exemple-cold-debug-full.json`,
+    `variantes/exemple-incremental-debug-full.json`, mêmes témoins que ci-dessus) ;
+- **À remesurer en P1**, quand les macros procédurales amèneront `syn`, `quote` et
+  `proc-macro2`, compilées elles aussi pour le build. Non mesurés en P0 :
+  `split-debuginfo`, `codegen-units`, le niveau d'optimisation de nos crates.
+
+**Niveaux de CPU (tâche 5, T-BUILD-2 ; fiche, « Niveaux de CPU »).**
+
+- **Décision** : seul le plancher `apple-m1` est activé. Un banc se construit au niveau de
+  la machine par `--config 'target.aarch64-apple-darwin.rustflags=["-C","target-cpu=apple-m2"]'`
+  et un dossier de build à lui ; jamais par `RUSTFLAGS`.
+- **Faits** : `apple-m2` ajoute `bf16`, `bti` et `i8mm` à `apple-m1` ; `native` vaut
+  `apple-m2` sur la machine (`niveaux-cpu.txt`). Les deux builds release coûtent autant :
+  5,475 s (5,450 – 5,503) et 5,481 s (5,413 – 5,621), étendues qui se recouvrent
+  (`variantes/exemple-release-cold-apple-m1.json`, `variantes/exemple-release-cold-apple-m2.json`).
+  Le gain d'exécution de `apple-m2` n'est pas mesuré.
+- **`is_aarch64_feature_detected!` répond juste sous macOS** : compilé au plancher, un
+  programme d'essai répond vrai pour `i8mm`, `bf16` et `bti`, et `sysctl` le confirme
+  (`niveaux-cpu.txt`). La documentation de la macro n'est pas à jour pour macOS.
+- **Le mécanisme de sélection au lancement n'est pas livré** : écart à T-BUILD-2 (§13).
+  Recommandation du lot 3, à trancher en P7 : sur Apple, un exécutable au plancher et des
+  noyaux choisis à l'exécution ; sur x86-64, un exécutable par niveau et un lanceur.
+  x86-64-v3 : décrit, non exécutable ici.
+
+**Toolchain (tâche 6, DEC-045 ; fiche, « Toolchain »).**
+
+- **Décision : épinglée à 1.99.1** (`rust-toolchain.toml`). Cargo 1.100 change la
+  disposition de son dossier de build, et les tests de l'outil de mesure n'ont tourné
+  qu'avec 1.99. L'épinglage avance quand ils passent avec la nouvelle disposition, et les
+  chiffres de temps de build se refont alors.
+- **Ce que la nightly ferait gagner** (`nightly-2026-11-16`) :
+  - la nightly seule, configuration finale : 3,948 s puis 4,043 s à froid, contre la série
+    stable publiée, 4,048 s ; étendues qui se recouvrent, dans le bruit
+    (`variantes/nightly-exemple-cold-temoin-final.json`, sa reprise,
+    `build-time-exemple-cold.json`). **Ces séries ne se comparent pas directement** : la
+    nightly a tourné sur le commit `68e1c23`, la série stable sur `1703784`, à un autre
+    moment de la nuit ; entre les deux commits, seul un commentaire change ;
+  - frontal parallèle (`-Zthreads=8`), configuration finale : aucun gain lisible
+    (4,214 s puis 3,888 s contre 3,948 s puis 4,043 s, étendues qui se recouvrent ;
+    `variantes/nightly-exemple-cold-threads8-final.json`, sa reprise) ;
+  - frontal parallèle, configuration d'origine (commit `ff7bc3c`) : 5,308 s
+    (5,173 – 5,377) contre 5,586 s (5,331 – 5,607), −5,0 %, étendues qui se recouvrent ;
+    puis 5,153 s (5,101 – 5,165) contre 5,574 s (5,422 – 5,772), −7,6 %, étendues
+    disjointes (`variantes/nightly-exemple-cold-threads8.json`, sa reprise, contre
+    `variantes/nightly-exemple-cold-temoin.json` et sa reprise). Les deux écarts sont
+    sous les 8,4 % observés entre séries identiques : gain non établi ;
+  - frontal parallèle, charge « moteur » : plus lent dans les quatre paires, dans une
+    charge où rien ne se lit (`variantes/nightly-moteur-*-threads8*.json`) ;
+  - Cranelift : voir plus haut.
+- **Bilan** : sur le squelette, la nightly ne gagne rien de lisible. Le canal reste stable
+  (DEC-045) ; le mainteneur décide sur ces chiffres. **À remesurer en P1**. Non mesurés,
+  faute de travail à faire sur le squelette : `-Zshare-generics`, `-Zembed-metadata=no`,
+  `feature-unification = "workspace"`, et les autres options instables de la fiche.
+
+**Profil release (tâche 8, T-BUILD-1, DEC-067 ; fiche, « Profil release »).**
+
+- **Le profil imposé compile.** Exemple : 5,475 s à froid
+  (`variantes/exemple-release-cold-apple-m1.json`), 2,112 s (2,040 – 2,176) après une
+  ligne changée (`variantes/exemple-release-incremental-apple-m1.json`). Le profil
+  `profiling`, qui en hérite, n'a pas été chronométré.
+- **Symboles** (`symboles-release-profiling.txt`) : en release, aucun symbole du moteur ni
+  de l'exemple ; restent des fonctions du système importées et quatre symboles du client
+  C++ de Tracy. Le profil `profiling` garde ses symboles ; ses tables de lignes restent
+  dans les fichiers objets du dossier de build : déplacé sans lui, un exécutable
+  `profiling` perd ses numéros de ligne, pas ses noms de fonctions.
+- **Écart à DEC-067** : l'exécutable release garde 68 chemins de fichiers source, dont 3
+  sous le dossier personnel de qui l'a construit (même fichier). Voir §13.
+- **Non vérifié** : que les zones Tracy aient besoin des symboles du profil `profiling`.
+  Les zones portent leur propre fichier et leur ligne, et l'échantillonnage des piles est
+  coupé.
+
+**Arbres de travail et cache (tâche 11, DEC-062 ; fiche, « Arbres de travail »).**
+
+- **Décision : pas de cache de build partagé entre arbres pour l'instant.**
+- **Chiffres** : le premier build d'un arbre neuf est approché par la mesure à froid,
+  faite dans une copie à un chemin fixe, registre de Cargo chaud. C'est une
+  approximation : 0,636 s pour la charge « moteur », 4,048 s pour la charge « exemple »
+  (`build-time-moteur-cold.json`, `build-time-exemple-cold.json`). Il n'y a rien à
+  amortir.
+- **Raison** : un dossier de build partagé sérialiserait les builds des lots qui tournent
+  en parallèle ; `sccache` ne met en cache ni les crates compilées en incrémental ni
+  celles qui passent par l'éditeur de liens (§8).
+- **Non mesuré** : `sccache`, un dossier de build partagé, le clonage APFS. **La question
+  se repose en P1**, avec les premières dépendances externes, et se tranche chiffres à
+  l'appui **avant P2**, où arrivent les grosses dépendances.
+
+### 3.6 Contrôles et CI
+
+- **Un seul script, `tools/check.sh`**, déroule tous les contrôles d'un lot. Étapes par
+  défaut : `fmt`, `clippy`, `clippy-all-features`, `test`, `test-all-features`, `doc`,
+  `conformity`, `deny`, `crate-graph`, `release`. Étapes lancées seulement quand on les
+  nomme : `advisories` (données vivantes) et `build-time-tool` (trois builds, occupe la
+  machine). Une étape qui échoue n'arrête pas les autres ; le statut final est 0, 1 ou 2.
+- **Avertissements refusés par Cargo**, `CARGO_BUILD_WARNINGS=deny` (stable depuis Cargo
+  1.97), et non plus par `RUSTFLAGS`, qui remplaçait les options de `.cargo/config.toml`.
+- **La CI appelle le même script**, étape par étape. Elle suit `rust-toolchain.toml`,
+  `.cargo/config.toml` et les profils sans les surcharger. Seule exception :
+  l'installation de `cargo-deny` abaisse le profil release, pour cet outil seulement.
+- **Quand la CI tourne (DEC-089)** : sur un push de `main` et sur une demande de fusion,
+  nulle part ailleurs. Les contrôles d'un lot doivent donc refuser ce que la CI refusera.
+  Trois différences restent : `advisories`, `build-time-tool`, et Linux et Windows.
+- **Six jobs** : conformité, licences et graphe ; avis de sécurité, à part, car il peut
+  rougir sans commit ; format ; lints, tests et documentation ; profil release ; outil de
+  mesure de bout en bout. Les trois derniers tournent sur macOS, Linux et Windows :
+  douze exécutions par push.
+- **Build instrumenté compilé en CI** (`--all-features`). La seule feature d'aujourd'hui
+  compile sur les trois systèmes ; le script dit quoi changer le jour où une feature sera
+  liée à une plateforme.
+- **L'outil de mesure tourne en CI**, un essai par mesure. Aucun de ses chiffres n'est une
+  mesure : les fichiers s'appellent `<mesure>.not-a-measure.json`, gardés 7 jours.
+- **`cargo-deny`** est installé par `cargo install`, version 0.21.0 écrite une seule fois
+  dans `ci.yml`.
+- **`.gitattributes`** (`* text=auto eol=lf`) : un script extrait avec des fins de ligne
+  Windows ne se lance pas.
+- **`deny.toml`** : liste blanche inchangée (DEC-061) ; `all-features = true` ;
+  `unused-allowed-license = "allow"`, car la liste vaut pour toute la stack ;
+  `allow-wildcard-paths = true` : une crate non publiée peut nommer une dépendance par son
+  chemin sans version. Ce que cela laisse passer est refusé par `crate-graph` (§3.3).
+- **Coût d'une CI de dépôt privé : non mesuré.** Une minute sur macOS décompte dix
+  minutes du forfait, une minute sur Windows deux
+  (https://docs.github.com/en/billing/managing-billing-for-github-actions/about-billing-for-github-actions).
+  La CI de P0 a trois jobs macOS et trois jobs Windows par push.
+
+## 4. API publique
+
+`t3dd_profiling`, esquisse. Aucun générique dans l'API (D14).
+
+```rust
+// Macros: one static site per call site; the name is a string literal.
+macro_rules! cpu_zone { ($name:literal) => { /* -> CpuZone */ } }
+macro_rules! zone_site { ($name:literal) => { /* -> ZoneSite */ } }
+macro_rules! plot { ($name:literal, $value:expr) => { /* value evaluated only when instrumented */ } }
+
+pub struct ZoneSite;                 // Copy, Send, Sync
+pub struct CpuZone;                  // closes on drop; not Send
+impl CpuZone { pub fn enter(site: ZoneSite) -> Self; }
+
+pub fn mark_frame();
+pub fn name_current_thread(name: &str);
+pub fn is_profiler_connected() -> bool;
+pub fn let_last_events_leave();      // never in a frame: may sleep
+
+pub const INSTRUMENTED: bool;
+pub const TRACY_RELEASE: &str;       // "0.14.1"
+pub const TRACY_PROTOCOL_VERSION: u32; // 82
+pub const TRACY_ADDRESS: Ipv4Addr;   // loopback
+pub const TRACY_FIRST_PORT: u16;
+pub const TRACY_PORT_ATTEMPTS: u16;
+pub const TRACY_PORT_VARIABLE: &str;
+
+pub enum GpuApi { Metal, Vulkan, Direct3D12 }
+pub struct GpuClock { pub now_ticks: i64, pub nanoseconds_per_tick: f32 }
+pub struct GpuTimestampSlot;         // opaque
+pub enum GpuTimelineError { TooManyTimelines, TimestampOutOfOrder }
+
+pub struct GpuTimeline;              // one per command queue, owned by the backend
+impl GpuTimeline {
+    pub fn new(name: &str, api: GpuApi, clock: GpuClock) -> Result<Self, GpuTimelineError>;
+    pub fn begin_zone(&mut self, site: ZoneSite) -> Option<GpuTimestampSlot>;
+    pub fn end_zone(&mut self) -> Option<GpuTimestampSlot>;
+    pub fn resolve(&mut self, slot: GpuTimestampSlot, gpu_ticks: i64) -> Result<(), GpuTimelineError>;
+    pub fn resynchronize(&mut self, gpu_ticks: i64);
+}
+```
+
+L'outil et l'exemple n'ont pas d'API Rust publique : leur interface est la ligne de
+commande (§9).
+
+## 5. Modèle d'exécution
+
+**Build sans instrumentation** : rien ne s'exécute.
+
+**Build instrumenté.**
+
+- Chaque appel s'exécute sur le thread qui l'appelle. Une zone se ferme sur le thread qui
+  l'a ouverte : le garde ne peut pas changer de thread, dans les deux builds (vérifié à la
+  compilation par un test).
+- Une `GpuTimeline` appartient au backend qui la tient (`&mut self`) : ni partage, ni
+  verrou de notre côté.
+- **Le client Tracy démarre de lui-même**, avant `main`, hors de l'ordonnanceur. Aucun
+  appel de la crate ne paie son démarrage.
+- **200 ms de calibration au démarrage.** Là où le client lit un compteur matériel pour
+  son horloge, comme sur la machine de référence, il retient le programme 200 ms pour le
+  calibrer. Valeur lue dans le source du client (`tracy-client-sys` 0.30.1) : une
+  constante du client, pas une mesure.
+- **Fin du programme sous macOS** : le client n'est jamais arrêté, et ce qu'il tient
+  encore n'est pas envoyé. `let_last_events_leave()` attend deux périodes du thread
+  d'envoi (2 × 10 ms) quand un profileur est connecté, et rend la main sinon. C'est une
+  attente, pas une garantie (§10). Elle ne s'appelle jamais dans une frame.
+
+**Exceptions demandées pour les seuls builds instrumentés.** `07-conventions-rust.md`,
+« Concurrence », n'admet un thread hors de l'ordonnanceur que s'il est « listé dans un
+design validé », et ne prévoit aucune exception à « pas de mutex sur le chemin d'une
+frame ». Ce design n'a pas de porte de design (DEC-013) : **rien ici n'est acquis**. Les
+quatre exceptions suivantes sont demandées au mainteneur (§13, questions) :
+
+| Exception demandée | Ce qu'elle est | Coût |
+|--------------------|----------------|------|
+| Trois threads créés par le client Tracy | Thread d'envoi ; thread de compression des images de frame ; thread de résolution des symboles, présent sous macOS. Lu dans le source du client 0.30.1 ; leurs fonctions de lancement figurent dans l'exécutable release instrumenté (`bench/resultats/P0/symboles-release-profiling.txt`). Non comptés à l'exécution. | Trois threads de plus, en build instrumenté seulement |
+| Verrous du client sur le chemin d'une frame | Un par marque de fin de frame ; quatre par zone GPU (début, fin, et leurs deux instants). Les zones CPU et les tracés n'en prennent pas. Aucun moyen sûr de s'en passer (§10). | **Non mesuré en P0.** Se mesure en P2, avec de vraies zones GPU |
+| Le client Tracy hors de l'ordonnanceur | Il démarre avant `main` et vit sa vie ; l'ordonnanceur n'existe pas encore (P1) | Les 200 ms de calibration au démarrage |
+| Les threads de travail de l'exemple | `examples/p0-profilage` lance des threads nommés (2 par défaut, option `--workers`) à côté de sa boucle. Ils montrent plusieurs threads nommés côte à côte dans Tracy. L'ordonnanceur du moteur n'existe pas encore ; les conventions s'appliquent pourtant aux exemples. | Aucun pour le moteur : l'exemple n'est pas du moteur |
+
+La recommandation : les admettre **pour les seuls builds instrumentés, jamais dans un
+build publié ni dans un build qui produit un chiffre publié** (§13).
+
+**L'exemple** : méthode de capture. L'exemple d'abord, avec `--wait-for-profiler-ms` ; le
+profileur ou l'outil de capture ensuite, dans ce délai. Sous macOS, `tracy-capture`
+0.14.1 lancé avant le programme abandonne (statut 3) : une observation sur ce système,
+pas le comportement général de l'outil. Avec cette méthode, 19 captures sans fenêtre sur
+19 ont été complètes (`docs/plan/ETAT.md`, contrôles du lot 1 ; les captures ne sont pas
+versionnées). Pas à pas : `docs/manual/profiling.md`.
+
+**L'outil `xtask`** est séquentiel : un build à la fois, lancé comme processus enfant.
+
+## 6. Mémoire
+
+- **Sans instrumentation** : rien. Types de taille nulle, aucun destructeur, aucune
+  allocation (`tests/zero_cost.rs`).
+- **Instrumenté** :
+  - chaque site de zone est construit au premier passage, ce qui alloue une fois ;
+  - la file du client : la première zone ou le premier tracé d'un thread installe sa
+    part, une fois ; elle prend de la mémoire en se remplissant ;
+  - `name_current_thread` : le client garde chaque nom jusqu'à la fin du processus ; à
+    appeler une fois par thread ;
+  - chaque `GpuTimeline` tient 128 Kio, alloués par la bibliothèque cliente pour une liste
+    à elle (65 536 numéros de deux octets), dont la crate ne se sert pas ;
+  - `TimestampRing` : quelques compteurs, aucune allocation ;
+  - **sans profileur connecté, la mémoire croît sans limite** : l'option `ondemand` est
+    coupée, et le client garde tout jusqu'à ce qu'un profileur le lise.
+- **`xtask`** : hors de toute frame. Le nombre d'essais demandé ne réserve pas de mémoire
+  d'avance : un nombre énorme tapé par erreur ne fait pas échouer l'outil faute de
+  mémoire ; les essais s'enchaînent jusqu'au premier qui échoue.
+
+## 7. Défauts évités
+
+| # | S'applique ? | Réponse du design | Vérification |
+|---|:---:|---|---|
+| D1 | non | Sans objet : aucune donnée de jeu. Le marqueur `PhantomData<Rc<()>>` du garde de zone ne porte rien ; il interdit d'envoyer le garde à un autre thread. | — |
+| D2 | oui, en partie | Aucun thread de notre code dans la crate. Les threads du client Tracy et ceux de l'exemple sont des **exceptions demandées**, pour les builds instrumentés seulement (§5). | Lecture du source du client ; test `a_zone_guard_cannot_be_sent_to_another_thread` ; décision du mainteneur attendue |
+| D3 | non | Sans objet : aucune boucle de frame du moteur en P0. | — |
+| D4 | oui | Instrumentation coupée : zéro allocation, zéro instruction. Instrumentée : allocations déclarées (§6). | `tests/zero_cost.rs` : exécutables identiques octet pour octet, en `dev` et en `release`, informations de débogage coupées |
+| D5 | oui | Aucune étape de génération de code avant la compilation ; aucune crate du dépôt n'a de script de build. | Revue ; `crate-graph` suit les dépendances de script de build |
+| D6 | non | Sans objet : aucun pipeline en P0. | — |
+| D7 | non | Sans objet : aucun rendu. | — |
+| D8 | non | Sans objet : aucune synchronisation GPU. L'interface des zones GPU n'attend jamais le GPU. | — |
+| D9 | non | Sans objet : aucune logique de jeu. | — |
+| D10 | oui | La boucle « modifier, compiler, relancer » est chiffrée ; les choix d'itération en dev se sont faits sur ces chiffres (§3.5). Le rechargement à chaud vient en P7. | C-1 : 0,103 s (`bench/resultats/P0/build-time-moteur-incremental.json`) ; à remesurer en P1 |
+| D11 | non | Sans objet : pas d'éditeur. | — |
+| D12 | non | Sans objet : pas de monde ni de réseau. | — |
+| D13 | non | Sans objet : aucun chargement. `let_last_events_leave` est interdite dans une frame. | Revue |
+| D14 | oui | Petites crates en six couches, graphe vérifié ; API sans générique ; outillage hors des membres par défaut et sans dépendance ; build incrémental mesuré sous le seuil. | `tools/check.sh crate-graph` ; C-1 tenu sur le squelette |
+| D15 | oui, en partie | En build instrumenté : verrous par marque de frame et par zone GPU, 200 ms au démarrage ; exceptions demandées (§5). Sans instrumentation, aucun de ces coûts. | `tests/zero_cost.rs` pour le build sans instrumentation ; coût du build instrumenté non mesuré, en P2 |
+| D16 | oui | Le build sans changement est mesuré : un essai qui recompile quoi que ce soit fait échouer la mesure. Un build instrumenté enregistre même sans profileur (`ondemand` coupé, §6). | `cargo xtask build-time no-change` |
+
+Défauts locaux relevés par la spec :
+
+| Défaut de spec | Réponse du design | Vérification |
+|----------------|-------------------|--------------|
+| `BLD-F1` tout se recompile quand le socle change | Rust n'inclut pas de texte, mais Cargo relance le compilateur sur toutes les crates dépendantes. Réponse : petites crates, pas de générique dans une API publique, mesure « socle » publiée à chaque chantier. | Mesure « socle », à partir de P1 ; non faite en P0 |
+| `BLD-F2` génération de code séparée et bloquante | Aucune : macros procédurales pendant la compilation, dans des crates `*_macros`. | Revue ; unités listées par l'outil de mesure |
+| `BLD-F3` concaténation de fichiers pour amortir les en-têtes | Sans objet en Rust : l'unité est la crate. | La mesure incrémentale refuse un essai qui recompile autre chose que la crate modifiée |
+| `BLD-F4` cycles tolérés par liste d'exceptions | Aucun cycle toléré, toutes sortes de dépendances comprises. | `crate-graph` et son test sur le vrai workspace |
+| `BLD-F5` le défaut favorise le build complet distribué | L'itération locale est le critère : C-1 en dev, publié à chaque chantier. Le seul changement de profil dev gagne à froid sans toucher l'incrémental. | C-1 et §3.5 ; à remesurer en P1 |
+| `BLD-F6` rechargement à chaud fragile | P0 ne prépare pas de rechargement à chaud, donc ne pose aucun contrat variable. | Renvoi : `code-de-jeu.md` |
+| `BLD-F7` itération à chaud limitée à Windows | P0 mesure sous macOS la boucle de référence ; P7 la remplace. | C-1 ; banc `iteration-code-de-jeu` en P7 |
+| `BLD-F8` changement de disposition d'un type | Nommé (§1), non résolu en P0. | Renvoi : `code-de-jeu.md` |
+| `BLD-F9` règles de build en code arbitraire | Les règles sont des données, lues par `cargo metadata --no-deps` sans rien exécuter. Limite : le script de build d'une dépendance tierce. | `crate-graph` ; revue |
+| `BLD-F10` chargement séquentiel et listes écrites à la main | Rien ne se charge : liaison statique. L'ordre de démarrage tiré du graphe est à confier à P1. | Renvoi : brief de P1 (§13) |
+| `BLD-F11` éditeur modulaire, comportement différent du jeu livré | Un seul modèle de liaison, statique ; rien de dynamique activé en P0. | §3.5 ; à remesurer en P1 |
+
+## 8. Techniques appliquées
+
+| Technique | Niveau | Appliquée ici ? | Comment | Statut sur la machine de référence |
+|-----------|:---:|:---:|---------|------------------------------------|
+| `T-BUILD-1` profil release `lto = "fat"`, `codegen-units = 1`, `panic = "abort"`, `opt-level = 3` | MUST | oui | Profil `release`, plus `strip = "symbols"` (DEC-067). Il compile (`bench/resultats/P0/variantes/exemple-release-cold-apple-m1.json`). Aucun symbole du moteur ne reste ; 68 chemins de sources restent (écart, §13). | mesurable |
+| `T-BUILD-2` builds par niveau de CPU, sélection au lancement | MUST | en partie | Plancher `apple-m1` activé ; build au niveau `apple-m2` produit et chronométré. **Sélection au lancement non livrée** : écart, P7 (§13). x86-64-v3 : décrit. | mesurable pour Apple ; spécifiée seulement pour x86-64-v3 |
+| `T-BUILD-3` PGO puis BOLT | SHOULD | plus tard (P3 et après) | Demande des scènes de banc. | mesurable pour PGO ; spécifiée seulement pour BOLT |
+| Instrumentation Tracy CPU, coût nul coupée (brief) | — | oui | §3.2 | mesurable |
+| Tracy GPU (brief, tâche 2) | — | interface oui, branchement en P2 | §3.2 | mesurable en P2 |
+| `T-PIL-1` registre de commandes unique | MUST (P1) | plus tard (P1) | L'outillage de P0 se lance du terminal, sans interaction. | mesurable |
+| `T-REG-1` registre de réglages unique | MUST (P1) | plus tard (P1) | Toutes les options de P0 ont un défaut (§9). | mesurable |
+
+T-BUILD-2, MUST de P0, n'est livrée qu'en partie : c'est un écart, déclaré en §13.
+
+### État de l'art
+
+Recherches du 2026-11-16 (client Tracy) et du 2026-11-17 (build Rust sous macOS), puis
+mesures du lot 3 (§3.5). Rien ne touche à l'image. Un chiffre l'est sur le squelette : il
+ne se transpose pas à un moteur.
+
+| Technique récente | Source et date | Gain attendu ici | Retenue ? | Mesure qui le justifie |
+|-------------------|----------------|------------------|:---:|------------------------|
+| Éditeur de liens d'Apple actuel | https://chromium.googlesource.com/chromium/src.git/+/main/docs/apple_platform_linkers.md ; https://bevy.org/learn/quick-start/getting-started/setup/ (sans date) : plus rapide que lld en local sous macOS | temps de lien en dev | oui : le défaut | §3.5 ; à remesurer en P1 |
+| lld livré avec la toolchain | https://doc.rust-lang.org/nightly/rustc/codegen-options/index.html | 15 ms en incrémental sur l'exemple, avec un SDK ancien | non : ne lit pas le SDK courant | `bench/resultats/P0/lieurs.txt`, `bench/resultats/P0/variantes/exemple-incremental-sdk26-*.json` |
+| mold, sold, wild | https://github.com/bluewhalesystems/sold (archivé le 2024-11-25) ; wild : https://phoronix.com/news/wild-linker-0.9 (mai 2026) | aucun ici | non : mold et sold indisponibles ; le format Mach-O de wild **non vérifié** (source non relue en entier) | — |
+| Backend Cranelift | https://raw.githubusercontent.com/rust-lang/rustc_codegen_cranelift/main/Readme.md (sans date) ; https://doc.rust-lang.org/cargo/guide/build-performance.html | gain à froid non établi ; rien en incrémental | non : nightly, plancher de CPU refusé | `bench/resultats/P0/cranelift.txt` et les séries de §3.5 |
+| Frontal parallèle (`-Zthreads`), `-Zshare-generics`, `-Zembed-metadata=no` | guide de performance de Cargo ; https://doc.rust-lang.org/nightly/cargo/CHANGELOG.html | aucun gain lisible sur le squelette | non : nightly | `bench/resultats/P0/variantes/nightly-*-threads8*.json` ; à remesurer en P1 |
+| « Relink, don't rebuild » ; backend TPDE | https://goals.rust-lang.org/2026/roadmap-fast-builds.html | moins de recompilation des dépendants ; génération de code plus rapide | non pour l'instant : nightly ; état de TPDE non vérifié | à revoir à chaque chantier |
+| `build.build-dir` (stable 1.91) ; nouvelle disposition du dossier de build (1.100) | CHANGELOG de Cargo | dossiers intermédiaires séparés | oui pour `build.build-dir` : l'outil l'épingle ; 1.100 attendra (§3.5) | protocole de §3.4 |
+| `build.warnings` (stable 1.97) | CHANGELOG de Cargo | garde les options de `.cargo/config.toml` en CI | oui (lot 4) | CI de fin de chantier |
+| sccache ; cache entre workspaces de Cargo | https://raw.githubusercontent.com/mozilla/sccache/main/docs/Rust.md ; https://goals.rust-lang.org/2026/cargo-cross-workspace-cache.html | premier build d'un arbre neuf | non pour l'instant : rien à amortir | non mesuré ; question reposée en P1 |
+| Noyaux choisis à l'exécution derrière `is_aarch64_feature_detected!` | https://doc.rust-lang.org/std/arch/macro.is_aarch64_feature_detected.html, contredite sous macOS par l'essai du lot 3 | `bf16`, `i8mm` dans un exécutable au plancher | recommandé pour Apple, P7 | `bench/resultats/P0/niveaux-cpu.txt` |
+| Option de profil `trim-paths` | CHANGELOG de Cargo : stable annoncée en 1.101 | aucun gain de vitesse ; tiendrait DEC-067 | à décider (§13) | `bench/resultats/P0/symboles-release-profiling.txt` |
+| Outils de mesure de build : hyperfine, `cargo --timings`, `-Zbuild-analysis` | guide de performance de Cargo | expliquer où va le temps | `--timings` comme diagnostic seulement (§11) | `bench/resultats/P0/timings-exemple-cold.txt` |
+| Tracy 0.15.0 (protocole 83) | https://github.com/wolfpld/tracy/blob/v0.15.0/NEWS | aucun sur la limite de sortie sous Apple | non : `tracy-client` 0.19.0 embarque 0.14.1 | à revoir quand la bibliothèque cliente change |
+| Interface GPU manuelle de `tracy-client` (demande de fusion #153, fusionnée le 2026-01-04) | https://github.com/nagisa/rust_tracy_client/pull/153 | évite le verrou et le comptage de références côté Rust | oui : `sink_tracy` s'en sert | lecture du code |
+
+### Notions tirées de Trillion3D
+
+Sans objet : `docs/regles/11-trillion3d.md` n'attache aucune étude à ce design.
+
+### Export web
+
+| Fonction du système | À l'export web | Ce que fait l'export |
+|---------------------|:---:|----------------------|
+| Instrumentation Tracy | perdue | l'export construit sans la feature `instrumentation` |
+| Outillage, contrôles, CI | sans objet | outils de développement, jamais exportés |
+| Profils et niveaux de CPU | sans objet | l'export vise WebAssembly ; ses profils se fixent dans `export-web.md` (P8b) |
+
+## 9. Surface de commande
+
+Le registre de commandes n'existe pas encore (P1, `commandes.md`). Tout ce que P0 livre se
+lance depuis le terminal, sans interaction, écrit sa progression et ses erreurs sur la
+sortie d'erreur, et sort avec un statut stable : 0 succès, 1 échec, 2 ligne de commande
+non comprise. Les mesures de `xtask`, sa vérification du graphe et l'exemple répondent en
+JSON ; **les scripts de contrôle et les aides répondent en texte** (écart à PIL-6, §13).
+
+| Commande ou requête | Arguments | Résultat | Effet | Destructrice ? | Événements émis |
+|---------------------|-----------|----------|-------|:---:|-----------------|
+| `cargo xtask build-time <cold\|incremental\|no-change>` | `--trials`, `--profile`, `--modified-crate`, `--allow-dependents`, `--build-dir`, `--keep-build-dir`, `--output`, arguments de Cargo après `--` | JSON `t3dd.build-time.v1` | copie le workspace et le construit dans son dossier | non : n'efface que son propre dossier, reconnu à son marqueur | progression sur la sortie d'erreur |
+| `cargo xtask crate-graph` | — | JSON ; chaque violation a un identifiant stable | aucun | non | violations sur la sortie d'erreur |
+| `cargo xtask help` | — | texte | aucun | non | — |
+| `bench/temps-de-build/measure.sh` | dossier de résultats, nom, mesure, options de l'outil | JSON de l'outil, relevé des conditions en texte | vérifie la machine, puis lance une mesure | non | — |
+| `tools/check.sh [étape…]` | noms d'étapes ; `--help` ; `--cargo-deny-install` | texte | lance les contrôles | non | — |
+| `tools/check-conformite.sh` | — | texte | aucun | non | — |
+| `cargo run -p p0-profilage -- [options]` | `--frames`, `--frame-micros`, `--workers`, `--work-steps`, `--wait-for-profiler-ms`, `--help` | une ligne JSON | joue une boucle de frames instrumentée | non | — |
+
+Ce qui n'est pas encore exposé, et remonte à P1 :
+
+- **L'état de l'instrumentation** (compilée ou non, profileur connecté, port d'écoute) :
+  pas encore exposé. Il ne se lit que dans le code et dans la première ligne de l'exemple.
+  Il deviendra une requête du registre.
+- Le démarrage du client Tracy n'est pas une action : il démarre de lui-même.
+- Rattachement en P1 (PIL-1 à PIL-7) : chaque commande ci-dessus devient une commande du
+  registre, décrite par schéma. Reportés à ce moment : un identifiant stable par erreur,
+  émis en JSON ; des champs structurés dans chaque violation ; un délai maximal sur un
+  build mesuré ; des événements (PIL-12) à la place des lignes de progression ; une
+  sortie JSON pour les contrôles.
+
+### Réglages
+
+Le registre de réglages n'existe pas encore (P1, `reglages.md`). En P0, chaque valeur de
+comportement est une option avec son défaut, ou une valeur de configuration du build.
+
+| Réglage | Type | Défaut, et d'où il vient | Bornes | Unité | Portée | Prise d'effet | Valeur par niveau de rendu |
+|---------|------|--------------------------|--------|-------|--------|:---:|----------------------------|
+| feature `instrumentation` | booléen | coupée : coût nul par défaut (brief) | — | — | build | build | — |
+| options du client Tracy | liste | `enable`, `only-localhost` : le protocole de capture n'a pas d'authentification | options de `tracy-client` | — | build | build | — |
+| `TRACY_PORT` | entier | premier port libre à partir de 8086 : défaut du client | port TCP | — | session | démarrage | — |
+| `--trials` | entier | 5 : C-1 se définit sur la médiane de 5 essais | ≥ 1 | essais | session | immédiat | — |
+| `--profile` | texte | `dev` : C-1 se mesure en profil dev | profils du workspace | — | session | immédiat | — |
+| `--modified-crate` | texte | `t3dd_engine` : façade dont rien ne dépend | membre par défaut, feuille sauf `--allow-dependents` | — | session | immédiat | — |
+| `--allow-dependents` | booléen | non : C-1 porte sur une crate feuille | — | — | session | immédiat | — |
+| `--build-dir` | chemin | `<dossier de build>/xtask/build-time` | vide ou marqué | — | session | immédiat | — |
+| `--keep-build-dir` | booléen | non | — | — | session | immédiat | — |
+| `--output` | chemin | sortie standard | — | — | session | immédiat | — |
+| attente d'une machine calme (`measure.sh`) | durée, seuil | 10 minutes au plus, aucun processus au-dessus de 1,5 cœur : valeurs nommées en tête du script, avec leur raison | — | min, cœurs | session | immédiat | — |
+| options de l'exemple | entiers | 300 frames de 16 667 µs (cinq secondes à 60 Hz), 2 threads de travail, 200 000 additions, aucune attente du profileur | 0 à `u32::MAX` | frames, µs, threads, additions, ms | session | immédiat | — |
+| `T3DD_BUILD_TIME_TOOL_DIR` | chemin | `$TMPDIR/t3dd-build-time-tool` | — | — | session | immédiat | — |
+| `CARGO_BUILD_WARNINGS` | texte | `deny`, posé par `tools/check.sh` | valeurs de Cargo | — | session | build | — |
+| `CARGO_PROFILE_RELEASE_LTO`, `CARGO_PROFILE_RELEASE_CODEGEN_UNITS` | texte, entier | `off` et 16, posés par `ci.yml` pour la seule installation de `cargo-deny` : sa LTO complète serait lente à chaque passage sans cache | valeurs de Cargo | — | CI | build | — |
+| `CARGO_DENY_VERSION` | texte | `0.21.0` : version vérifiée avec `deny.toml` | — | — | projet | CI | — |
+| profil `dev` | table | `opt-level = 1`, tables de lignes, incrémental ; dépendances en `opt-level = 3` sans débogage : préparation (DEC-002), gardés sur la mesure (§3.5) | valeurs de Cargo | — | projet | build | — |
+| `opt-level` de `cc`, `shlex`, `find-msvc-tools` en dev | entier | 0 : mesure (§3.5) ; à remesurer en P1 | 0 à 3 | — | projet | build | — |
+| profils `release` et `profiling` | table | T-BUILD-1, DEC-067 ; `profiling` hérite du release et garde symboles et tables de lignes | valeurs de Cargo | — | projet | build | — |
+| niveau de CPU | texte | `apple-m1` : plancher du brief (T-BUILD-2) | niveaux de LLVM | — | plateforme | build | — |
+| toolchain | texte | `1.99.1` : version de la machine ; 1.100 attend les tests de l'outil (§3.5) | versions stables | — | projet | build | — |
+| éditeur de liens en dev | choix | celui d'Apple, par défaut : mesure (§3.5) | — | — | plateforme | build | — |
+| réglages de `deny.toml` | table | liste blanche (DEC-061) ; seuil de confiance 0,9 ; versions multiples : avertissement ; jokers refusés sauf chemins ; versions retirées refusées | — | — | projet | CI | — |
+| délais des jobs de CI | entiers | 45, 20 et 120 minutes : n'arrêtent qu'un job bloqué | — | min | projet | CI | — |
+| rétention des fichiers de CI | entier | 7 jours | — | jours | projet | CI | — |
+
+Constantes gardées en dur, et pourquoi chacune ne peut pas être un réglage :
+
+| Constante | Valeur | Raison |
+|-----------|--------|--------|
+| `TRACY_RELEASE`, `TRACY_PROTOCOL_VERSION` | `0.14.1`, 82 | fixées par la version verrouillée du client ; le protocole est vérifié contre le client par un test |
+| `TRACY_ADDRESS`, `TRACY_FIRST_PORT`, `TRACY_PORT_ATTEMPTS`, `TRACY_PORT_VARIABLE` | boucle locale, 8086, 20, `TRACY_PORT` | fixées par le client et par `only-localhost` |
+| période du thread d'envoi ; périodes attendues à la sortie | 10 ms ; 2 | lues dans le client ; le nombre découle de sa boucle |
+| profondeur de pile capturée par zone | 0 | l'échantillonnage des piles est coupé |
+| numéros de requête GPU ; numéros par zone | 65 536 ; 2 | fixés par le protocole (16 bits) et par ce qu'est une zone |
+| pause entre deux regards sur la connexion, dans l'exemple | 10 ms | ne borne que le retard à remarquer un profileur |
+| format du résultat | `t3dd.build-time.v1` | identifiant de format |
+| profondeur maximale du lecteur JSON | 64 | borne la récursion contre un document malformé |
+| lignes de journal montrées par une erreur ; taille des blocs de lecture | 20 ; 8 Kio | présentation ; le journal complet reste sur disque. Candidats au registre en P1 |
+| constantes FNV-1a, de calendrier, de colonnes d'aide | — | définitions et présentation |
+
+### Dans l'éditeur
+
+Sans objet : P0 précède le premier éditeur (P3b, DEC-063).
+
+## 10. Stack et dépendances
+
+| Dépendance | Version | Options activées | Licence | Licences tirées par sa chaîne | Verdict |
+|------------|---------|------------------|---------|-------------------------------|---------|
+| `tracy-client` | 0.19.0 | `enable`, `only-localhost` ; options par défaut coupées | MIT/Apache-2.0 | toutes dans la liste blanche : `cargo-deny` 0.21.0, `all-features = true` ; 50 paquets tiers dans `Cargo.lock` | admise |
+| `tracy-client-sys` | 0.30.1 (Tracy 0.14.1) | par `tracy-client` | (MIT OR Apache-2.0) AND BSD-3-Clause | idem ; construite par `cc` | admise |
+| `xtask` | — | aucune dépendance | — | — | — |
+
+Seule dépendance externe du chantier, et seulement avec la feature `instrumentation`.
+
+### Frontières non Rust
+
+**Aucune crate-frontière demandée.** Aucune crate du dépôt ne contient d'`unsafe`. Le
+dossier DEC-083 des deux questions où un `unsafe` aurait pu servir suit ; il dit pourquoi
+aucun n'a été écrit.
+
+| Crate-frontière demandée | Bibliothèque enveloppée | Recherche sur le web d'une solution sans `unsafe` (sources, date) | Pourquoi aucune piste trouvée ne convient | Appels enveloppés |
+|--------------------------|-------------------------|---------------------------------------------------------------------|--------------------------------------------|-------------------|
+| aucune | — | les deux questions ci-dessous (2026-11-16) | — | — |
+
+**Question 1 : envoyer les derniers événements à la sortie, sous macOS.**
+
+- *Recherche* (2026-11-16) :
+  - versions de `tracy-client` et `tracy-client-sys` (https://crates.io/crates/tracy-client,
+    https://crates.io/crates/tracy-client-sys) ;
+  - branche principale de `rust_tracy_client`, et sa demande de fusion #171
+    (https://github.com/nagisa/rust_tracy_client/pull/171) ;
+  - ticket #78, « le client n'appelle jamais l'arrêt du profileur »
+    (https://github.com/nagisa/rust_tracy_client/issues/78) ; retrait d'un arrêt sûr en
+    2022 (https://github.com/nagisa/rust_tracy_client/commit/13b335a71) ;
+  - manuel de Tracy, section « Apple woes », aux versions 0.14.1 et 0.15.0
+    (https://github.com/wolfpld/tracy/blob/v0.15.0/manual/tracy.tex) ; tickets #8, #157 et
+    #998 de Tracy (https://github.com/wolfpld/tracy/issues/8,
+    https://github.com/wolfpld/tracy/issues/157, https://github.com/wolfpld/tracy/issues/998) ;
+  - autres crates : `tracy_full` (https://github.com/SparkyPotato/tracy_full),
+    `tracy-gizmos` (https://github.com/den-mentiei/tracy-gizmos), `tracing-tracy`
+    (https://crates.io/crates/tracing-tracy), `profiling`
+    (https://crates.io/crates/profiling), `tracy-rs` (https://crates.io/crates/tracy-rs).
+- *Ce qui a été trouvé* : la limite est connue et documentée par Tracy (« profiling is
+  interrupted when the application exits »). Elle n'est corrigée ni en 0.15.0 ni sur la
+  branche principale, lue le 2026-11-16 à son dernier commit, du 2026-11-14. L'API sûre de
+  `tracy-client` n'offre ni arrêt ni vidage. L'option `flush-on-exit` n'agit que si le
+  client est arrêté, ce qui n'arrive jamais sous Apple. Le seul arrêt propre passe par
+  l'option `manual-lifetime` et une fonction `unsafe`.
+- *Pourquoi rien ne convient* :
+  - `tracy_full` n'offre l'arrêt qu'en `unsafe` ;
+  - `tracy-gizmos` a un arrêt sûr, mais embarque Tracy 0.10.0, n'a pas d'API GPU, n'a pas
+    bougé depuis 2024 et compilerait sa propre copie du client ;
+  - `tracing-tracy` et `profiling` ne font que relayer `tracy-client` ;
+  - `tracy-rs` est sous MPL-2.0, refusée (DEC-061).
+  L'arrêt par `unsafe` pose des conditions qu'une interface sûre ne garantit pas : plus
+  aucun appel Tracy après l'arrêt, depuis aucun thread ; démarrage et arrêt sur le même
+  thread, selon le mainteneur de la crate (constat de sa part, non documenté par Tracy).
+- *Ce qui est livré, sans `unsafe`* : la courte attente `let_last_events_leave()` (§5).
+  Elle ne garantit rien, et ne couvre ni un envoi en retard ni les noms que le profileur
+  demande au client vivant. Un `unsafe` apporterait un arrêt propre qui vide la file.
+  L'agent qui conduisait le chantier a choisi de s'en passer (DEC-086) ; le mainteneur
+  relit ce choix à la porte.
+
+**Question 2 : zones GPU sans verrou.**
+
+- *Recherche* (2026-11-16) :
+  - source de `tracy-client` 0.19.0 et de `tracy-client-sys` 0.30.1 ;
+  - demandes de fusion #41 (API GPU sûre, https://github.com/nagisa/rust_tracy_client/pull/41)
+    et #153 (API manuelle) ; ticket #134 (étiquette Metal) ;
+  - manuel de Tracy, API C (https://github.com/wolfpld/tracy/blob/v0.15.0/manual/tracy.tex) ;
+  - backend Metal de Tracy
+    (https://github.com/wolfpld/tracy/blob/v0.14.1/public/tracy/TracyMetal.hmm) ;
+  - `tracy_full` (https://github.com/SparkyPotato/tracy_full), `wgpu-profiler`
+    (https://crates.io/crates/wgpu-profiler).
+- *Ce qui a été trouvé* : chaque événement GPU passe par une file sérielle protégée par un
+  verrou, dans le client. Les fonctions sans verrou existent en C, mais ne sont exposées
+  qu'en `unsafe` par `tracy-client-sys`, et le manuel de Tracy les réserve aux API
+  graphiques à un seul thread. Le backend Metal de Tracy passe lui-même par la file
+  sérielle.
+- *Pourquoi les autres crates ne conviennent pas* : le module GPU de `tracy_full` appelle
+  les mêmes fonctions à verrou, et il est lié à wgpu ; `wgpu-profiler` passe par l'API
+  GPU de `tracy-client`, avec son verrou côté Rust en plus, et il est lié à wgpu. Le
+  moteur a sa propre couche GPU (DEC-027) : ni l'une ni l'autre ne s'y branche.
+- *Ce qui est livré, sans `unsafe`* : l'API manuelle de `GpuContext` (#153), qui évite le
+  verrou et le comptage de références côté Rust. Restent le verrou du client, quatre fois
+  par zone, et les 128 Kio par timeline (§6) : exception demandée (§5).
+
+**Bibliothèques tierces qui contiennent du `unsafe` et du C++.** `tracy-client` et
+`tracy-client-sys` (liaisons et client Tracy en C++, compilé par `cc`). Ce qui les rend
+dignes de confiance : ce sont les liaisons tenues à jour du profileur imposé par le brief,
+sous licences admises, à versions verrouillées dans `Cargo.lock`. Elles ne sont compilées
+qu'avec la feature `instrumentation`, et seules deux options sont actives. Aucun `unsafe`
+chez nous.
+
+## 11. Alternatives rejetées
+
+| Alternative | Pourquoi elle était envisageable | Pourquoi elle est rejetée |
+|-------------|----------------------------------|---------------------------|
+| `serde_json` et `clap` dans `xtask` | éprouvées | elles entreraient dans `Cargo.lock` et dans tout build `--workspace` ; le peu de JSON utile tient dans un module |
+| hyperfine pour chronométrer | échauffement et statistiques | un outil de plus ; il ne sait pas dire si un essai a recompilé ce qu'il devait ; pas de provenance |
+| `cargo build --timings` comme mesure | rapport par unité | ni essais ni médiane ; reste un diagnostic |
+| Mesurer dans l'arbre de travail | pas de copie | risque d'y laisser la sonde ; le dossier de build du développeur fausserait le froid |
+| Messages JSON de Cargo pendant l'essai chronométré | savoir directement ce qui a été recompilé | ils coûtent du temps : l'essai ne serait plus le build qu'on tape |
+| `xtask` membre par défaut | `cargo build` le construirait | C-1 chronométrerait l'outil qui mesure |
+| Vérifier le graphe par `cargo-deny` seul | déjà installé | il ne connaît pas nos couches et ne voit pas une dépendance par chemin |
+| Tolérer une liste de cycles, comme Unreal | souplesse | c'est le défaut `BLD-F4` |
+| Arrêter le client Tracy par `unsafe` | vide la file à la sortie sous macOS | `unsafe` évitable (DEC-083) ; conditions qu'une interface sûre ne garantit pas |
+| `tracy-gizmos` à la place de `tracy-client` | arrêt sûr | Tracy 0.10.0, pas d'API GPU, plus maintenu |
+| Option `ondemand` du client | mémoire bornée sans profileur | une capture perdrait le démarrage ; piste d'option de build pour P1 (§13) |
+| `RUSTFLAGS="-D warnings"` en CI | la forme courante | remplace les options de `.cargo/config.toml` |
+| Action tierce pour installer `cargo-deny` | plus rapide | une dépendance de plus dans la CI |
+| CI à chaque branche de lot | voir Linux et Windows plus tôt | DEC-089 : la CI tourne une fois par chantier |
+| Backend Cranelift en dev | gain à froid annoncé | nightly, plancher de CPU refusé, mélange d'ABI, rien en incrémental ; gain à froid non établi (§3.5) |
+| lld livré avec la toolchain | 15 ms en incrémental sur l'exemple | ne lit pas le SDK courant (§3.5) |
+| Bibliothèque standard liée dynamiquement | moins de lien annoncé | aucun gain lisible ; l'exécutable ne tourne pas seul (§3.5) |
+| Frontal parallèle (`-Zthreads=8`) | gain annoncé à froid | nightly ; aucun gain lisible (§3.5) |
+| Un exécutable par niveau de CPU sur Apple | le mécanisme du brief | double les builds release pour trois fonctions ; la détection à l'exécution marche (§3.5). Recommandation, à trancher en P7 |
+| Cache de build partagé entre arbres | éviter de tout recompiler dans un arbre neuf | rien à amortir ; un dossier partagé sérialise les builds des lots (§3.5) |
+
+## 12. Plan de tests et de mesures
+
+Le banc : `bench/temps-de-build/`, fiche `bench/temps-de-build/README.md`, commande
+`bench/temps-de-build/measure.sh`.
+
+| Critère | Comment il est mesuré | Banc ou test | Seuil |
+|---------|-----------------------|--------------|-------|
+| `C-1` build incrémental d'une crate feuille, profil dev | `cargo xtask build-time incremental`, médiane de 5 essais | `bench/temps-de-build/` | < 5 s. **Tenu** : 0,103 s (`bench/resultats/P0/build-time-moteur-incremental.json`). Ligne de base ; à remesurer en P1 |
+| Build à froid | `cargo xtask build-time cold` | idem | aucun seuil en P0 : fixé en P1, sur du code. 0,636 s (`bench/resultats/P0/build-time-moteur-cold.json`) |
+| Build sans changement | `cargo xtask build-time no-change` ; échoue si un essai recompile | idem | aucun seuil en P0 : fixé en P1. 0,059 s (`bench/resultats/P0/build-time-moteur-no-change.json`) |
+| Changement du socle (EX-10) | `--modified-crate t3dd_base --allow-dependents` | idem | **non mesuré en P0** : la mesure n'a pas été demandée au lot 3. Sur le squelette, aucune crate ne dépend d'une autre : elle ne mesurerait que `t3dd_base` vide. Première mesure et seuil en P1 |
+| Choix du lot 3 | variantes face à leur témoin | `bench/resultats/P0/variantes/` et les constats de `bench/resultats/P0/` | sans seuil : chaque choix porte ses chiffres (§3.5) |
+
+Tests livrés :
+
+- `t3dd_profiling` : `tests/zero_cost.rs` (exécutables identiques sans instrumentation, en
+  `dev` et en `release`, informations de débogage coupées ; sous macOS seulement, où deux
+  builds du même programme donnent le même fichier) ; tests unitaires de l'interface CPU,
+  des zones GPU, des numéros de requête, de l'attente à la sortie, du garde qui ne change
+  pas de thread.
+- `examples/p0-profilage` : ligne de commande et sortie JSON ; en build instrumenté, un
+  échange initial joué contre le client pour vérifier le protocole 82.
+- `xtask` : lecteur JSON, ligne de commande, protocole de mesure sur des workspaces
+  d'essai, `crate-graph` sur des workspaces d'essai et sur le vrai workspace, provenance.
+- CI : tout ce qui précède sur trois systèmes, avec et sans toutes les features.
+
+Test d'allocation : sans objet (aucun système chaud) ; la preuve de coût nul en tient lieu
+pour l'instrumentation.
+
+## 13. Écarts, risques, questions ouvertes
+
+**Écarts au brief ou aux règles.**
+
+- **T-BUILD-2 (MUST) livrée en partie** : pas de sélection du niveau de CPU au lancement.
+  Elle se tranche et se livre en P7 (`application-native.md`), qui produit l'exécutable
+  livré. Coût en P0 : aucun, rien n'est livré.
+- **DEC-067 n'est pas entièrement tenue** : l'exécutable release garde 68 chemins de
+  fichiers source, dont 3 sous le dossier personnel de qui l'a construit
+  (`bench/resultats/P0/symboles-release-profiling.txt`). Le nom de l'utilisateur partirait
+  avec un build livré. L'obstacle n'est pas le profil release imposé. Le remplacement des
+  préfixes de chemins est une option du compilateur, pas une clé de profil : posée dans la
+  configuration, elle s'appliquerait à tous les profils. Le bon endroit est la commande de
+  livraison, en P7. L'option de profil `trim-paths`, annoncée stable en Cargo 1.101, serait
+  l'autre voie ; elle toucherait le profil release, donc demande le mainteneur.
+- **Exceptions de l'instrumentation demandées, non acquises** (§5) : threads hors de
+  l'ordonnanceur, verrous sur le chemin d'une frame, client hors de l'ordonnanceur,
+  threads de l'exemple. Plus, sans règle qui l'interdise : allocations et enregistrement
+  sans profileur dans un build instrumenté (§6).
+- **Mesures faites sur une machine qui n'était pas au repos**, contre `bench/README.md`
+  (« rien d'autre »), et sous des conditions qui ne sont pas les mêmes pour toutes les
+  séries (§3.5).
+- **La mesure « socle » d'EX-10 n'est pas faite en P0** (§12).
+- **PIL-6 en partie** : les scripts de contrôle répondent en texte, pas en JSON (§9).
+- **Règle n°3 et C-9** : pas de registre de commandes ni de réglages ; rattachement en P1.
+- **Lots qui partagent des fichiers** : `.cargo/config.toml` est touché par L2 (l'alias)
+  et par L3 ; `Cargo.toml` par L1, L2 et L3 (membres, profils, commentaires). Le tableau
+  du brief avait déjà ce chevauchement ; les lots se sont suivis dans le temps, et l'agent
+  qui conduit le chantier a raccordé ces fichiers à chaque fusion (DEC-082).
+- **`tools/check-conformite.sh` est écrit en français** (identifiants, commentaires,
+  messages), contre `07-conventions-rust.md` ; son en-tête dit encore « autorisées par le
+  mainteneur », dépassé par DEC-086 (`ETAT.md`, « En attente du mainteneur »).
+
+**Choix faits en l'absence du mainteneur (DEC-090)**, repris tels quels de
+`docs/plan/ETAT.md` :
+
+| Date | Choix | D'où vient la réponse |
+|------|-------|-----------------------|
+| 2026-11-17 | Un `cargo build` sans option à la racine ne construit que les crates du moteur (`default-members = ["crates/*"]`) : ni `xtask`, ni l'exemple. Les commandes avec `--workspace` et `cargo run -p …` couvrent tout. | Critère C-1 (`05-criteres-chiffres.md`) : il chronomètre `cargo build` ; l'outil de mesure ne doit pas se chronométrer lui-même. Pratique courante des workspaces Cargo. |
+| 2026-11-17 | L'outil `xtask` reste sans dépendance (JSON lu et écrit à la main). | Brief P0, tâche 3 ; ses dépendances entreraient dans le `Cargo.lock` du workspace et dans tout build `--workspace`. |
+| 2026-11-17 | Le lot 4 (CI) démarre pendant la relecture du lot 2 et se fusionne à son rang, après le lot 3. Ses étapes qui utilisent `xtask` sont écrites d'après l'interface du lot 2 et vérifiées à la fusion. | DEC-082 ; `bench/README.md` : une mesure se fait seule sur la machine, donc tout ce qui compile passe avant le lot 3. |
+| 2026-11-17 | `cargo-deny` 0.21.0 installé sur la machine de référence. | Brief P0, tâche 9. |
+| 2026-11-17 | Deux mesures lancées en même temps dans le même dossier de build sont refusées par un verrou ; le verrou « un seul banc sur la machine » reste une consigne, à faire tenir par l'outillage des bancs. | `bench/README.md` (« un seul banc à la fois ») ; noté pour le lot 3. |
+| 2026-11-17 | Un seul script, `tools/check.sh`, déroule tous les contrôles d'un lot, avertissements refusés ; la CI appelle le même script. Les contrôles d'`AGENTS.md` y renverront à la fusion du lot 4. | DEC-089 : la CI ne tourne qu'à la porte, donc ce qu'elle refuse doit être refusé avant la fusion d'un lot. Pratique courante : une seule source pour les contrôles locaux et ceux de la CI. |
+| 2026-11-17 | La CI installe `cargo-deny` par `cargo install` à version épinglée, sans action tierce de plus. Elle contrôle aussi les avis de sécurité et les versions retirées, dans un job à part : un avis publié entre deux portes peut la faire échouer sans aucun commit. | Brief P0, tâche 9 ; DEC-061. Pratique courante des dépôts Rust pour les avis de sécurité. |
+| 2026-11-17 | La CI refuse les avertissements par le réglage `build.warnings` de Cargo, et non plus par `RUSTFLAGS`, qui remplaçait les options de `.cargo/config.toml` (le niveau de CPU `apple-m1` n'était pas appliqué). Elle compile aussi le build instrumenté (`--all-features`) et la documentation. | Brief P0, tâche 9 ; notes de version de Cargo 1.97. |
+| 2026-11-17 | Le lot 4 possède, en plus de `ci.yml` et `deny.toml`, `tools/check.sh` et la section « Licences » de `tools/check-conformite.sh`. | Mêmes raisons ; le brief ne donnait que les deux premiers fichiers. |
+| 2026-11-17 | Le lot 4 (CI) se fusionne juste après le lot 2, avant les mesures du lot 3, et non à son rang. | `bench/README.md` : une mesure se fait seule sur la machine, donc tout ce qui compile passe avant. Les fichiers des lots 3 et 4 ne se croisent pas, et le lot 3 reçoit ainsi le script de contrôles unique. |
+| 2026-11-17 | L'outil de mesure du temps de build tourne de bout en bout par une étape de `tools/check.sh` lancée seulement quand on la nomme (`build-time-tool`), que la CI appelle ; ses résultats s'appellent `<mesure>.not-a-measure.json` et la CI les garde 7 jours. | Relecture de conformité du lot 4 : ce que la CI refuse doit pouvoir être refusé avant la fusion d'un lot (DEC-089) ; `08-machine-de-reference.md` : rien de ce que la CI chronomètre n'est une mesure. |
+| 2026-11-17 | La règle « une feature Cargo compile sur les trois systèmes » n'est pas écrite : c'est une règle nouvelle, laissée au mainteneur. La CI et `tools/check.sh` construisent avec `--all-features` parce que la seule feature d'aujourd'hui, `instrumentation`, le permet ; le script dit quoi changer le jour où une feature sera liée à une plateforme. | `04-stack-imposee.md` isole les SDK propriétaires « derrière une option de compilation », sans dire laquelle. |
+| 2026-11-17 | `cargo xtask crate-graph` refuse tout paquet pris par un chemin hors du workspace : une dépendance déclarée par un membre, mais aussi un `[patch]` ou un `[replace]`, lus dans `Cargo.lock`. | DEC-061 et DEC-077. Vérifié sur un workspace d'essai avec `cargo-deny` 0.21.0 : son contrôle des sources ne regarde pas une dépendance par chemin, et son contrôle des licences saute une crate `publish = false` où qu'elle vive. |
+| 2026-11-17 | Un résultat de mesure enregistre en plus l'empreinte de chaque fichier modifié, l'état thermique avant et après, l'éditeur de liens et le compilateur C. Le dossier personnel n'y paraît jamais (`<home>`). | `05-criteres-chiffres.md`, « Conditions », et « ne jamais publier un chiffre non reproductible » ; relecture de conformité du lot 2. |
+| 2026-11-17 | Le lot 3 possède, en plus des fichiers du brief, la fiche du banc `bench/temps-de-build/README.md`, et traduit en anglais les commentaires français des trois fichiers de configuration. | `bench/README.md` : un banc a sa fiche ; `07-conventions-rust.md` : commentaires en anglais. |
+| 2026-11-17 | Pour chiffrer ce que la version expérimentale ferait gagner (tâche 6), le lot 3 installe une nightly datée par rustup, hors de `rust-toolchain.toml`. | Brief P0, tâche 6 ; DEC-045 : le canal reste stable, le mainteneur décide sur les chiffres. |
+| 2026-11-17 | La liaison dynamique des crates du moteur n'est mesurée que dans ce que le squelette permet : aucune crate du moteur n'a encore de code à lier. Le lot 3 décrit le mécanisme et la commande à relancer en P1. | Brief P0, tâche 4 : « chaque choix porte son chiffre » ; un chiffre sur des crates vides ne dirait rien. Pratique des autres moteurs : liaison statique par défaut, liaison dynamique en option de développement. |
+| 2026-11-17 | Deux charges de mesure : « moteur » (`cargo build` simple, ce que C-1 chronomètre, sans édition de liens) et « exemple » (l'exemple instrumenté, seul exécutable du dépôt qui lie du code). En incrémental, la crate modifiée de la charge « exemple » est l'exemple lui-même. | `05-criteres-chiffres.md`, C-1 ; un éditeur de liens ou un backend ne se compare que là où quelque chose se lie. |
+| 2026-11-17 | Les crates `cc`, `shlex` et `find-msvc-tools`, qui ne servent qu'aux scripts de build, passent à `opt-level = 0` en dev. C'est le seul changement de valeur du lot 3. | Mesure : −29 % sur le build à froid de l'exemple (`bench/resultats/P0/variantes/exemple-cold-cc-o0.json` contre `exemple-cold-temoin-2.json`). |
+| 2026-11-17 | Éditeur de liens d'Apple par défaut ; pas de Cranelift ; aucune liaison dynamique activée ; `debug = "line-tables-only"` gardé. | Mesures du lot 3 (`bench/temps-de-build/README.md`) : `lld` ne lit pas le SDK de macOS 27 ; Cranelift demande la nightly (DEC-045), refuse le plancher `apple-m1` et ne gagne rien en incrémental ; les autres écarts sont dans le bruit. Pratique des autres moteurs en Rust sous macOS : éditeur de liens du système. |
+| 2026-11-17 | Le mécanisme de sélection du niveau de CPU au lancement n'est pas livré en P0 : seul le plancher `apple-m1` est activé, et la recette d'un build au niveau de la machine est écrite. Recommandation du lot 3, à trancher en P7 : sur Apple, un seul exécutable au plancher et des noyaux choisis à l'exécution ; sur x86-64, un exécutable par niveau et un lanceur. | Brief P0, tâche 5 : « décrire le mécanisme de sélection ». Vérifié sur la machine : la détection à l'exécution répond juste sous macOS. C'est un écart à T-BUILD-2, déclaré dans le design. |
+| 2026-11-17 | La toolchain est épinglée à 1.99.1, la version de la machine de référence, et non à la stable du jour (1.100.0, sortie le 2026-11-12). | Brief P0, tâche 6. Cargo 1.100 change la disposition de son dossier de build, et les tests de l'outil de mesure n'ont tourné qu'avec 1.99 ; l'épinglage avance quand ils passent avec la nouvelle disposition, et les chiffres se refont alors. |
+| 2026-11-17 | Pas de cache de build partagé entre arbres de travail pour l'instant. | Mesure du lot 3 : le premier build d'un arbre neuf coûte moins d'une seconde pour le moteur, quatre pour l'exemple. La question se repose en P1 et se tranche avant P2, à l'arrivée des grosses dépendances. |
+
+**Propositions de règles de ce design.** DEC-090 permet de trancher un doute, pas d'écrire
+une règle : ces deux propositions attendent le mainteneur.
+
+1. **Aucun chiffre publié, critère ou banc, ne vient d'un build instrumenté.** Le profil
+   `profiling` sert à comprendre, pas à publier. Raison : la règle « coût nul quand
+   l'instrumentation est désactivée », et les coûts de §5 et §6.
+2. **Aucune de nos crates n'a de script de build sans justification dans son design**
+   (EX-12, `BLD-F9`). Aucun contrôle automatique ne le ferait tenir aujourd'hui ; il
+   pourrait s'ajouter à `crate-graph`.
+
+**Risques.**
+
+- **Les chiffres de P0 ne disent rien d'un moteur** : chaque choix de §3.5 se remesure en
+  P1, et se change par amendement s'il ne tient plus.
+- **La mesure par défaut ne lie aucun exécutable** : C-1, tel que défini, ne voit pas
+  l'éditeur de liens. À partir de P1, le rapport publie aussi une charge qui relie un
+  exécutable du moteur.
+- **Le bruit** : 8,4 % entre deux séries identiques sur l'exemple, 14 à 33 % sur la charge
+  « moteur » (§3.5). Pour lire un écart de quelques pour cent en P1, il faut une machine
+  au repos, des reprises, et un témoin de la même session.
+- **Un arbre de travail lit la configuration de Cargo du dépôt principal** (§3.4). Remède
+  possible : ranger les arbres hors du dépôt principal.
+- **La clé `paths` de Cargo** échappe à `crate-graph` et à `cargo-deny`.
+- **La preuve de coût nul ne tourne que sous macOS.**
+- **Un build instrumenté laissé sans profileur grossit sans limite.** Piste pour P1 : une
+  option de build « enregistrer seulement quand un profileur est connecté ».
+- **Le profil `profiling` hérite de la LTO complète** : non chronométré, mais le release
+  dont il hérite coûte 2,112 s après une seule ligne changée
+  (`bench/resultats/P0/variantes/exemple-release-incremental-apple-m1.json`).
+- **La toolchain est épinglée** : passer à 1.100 demande que les tests de l'outil passent
+  avec la nouvelle disposition, puis de refaire les chiffres.
+- **Coût de la CI** : non mesuré (§3.6).
+- **Version de Tracy** : le profileur de la machine doit rester à la version du client
+  embarqué (0.14.1) ; à recompiler quand `tracy-client` passera à 0.15.0.
+
+**À inscrire au brief de P1** (pour le rapport de chantier). `docs/plan/P1-coeur.md` ne
+prend en entrée ni `modules-et-build.md` ni ce design, et ne confie à `core.md` aucun des
+points suivants :
+
+- prendre `docs/specs/modules-et-build.md` et ce design en entrée ;
+- l'ordre de démarrage tiré du graphe et l'arrêt inverse (EX-4, `BLD-F10`) ; l'hôte, la
+  phase et les plateformes déclarés par données (EX-3) ; les dépendances publiques et
+  privées (EX-2) ;
+- la première mesure « socle » et les seuils du froid, du socle et du « sans changement »
+  (EX-10) ;
+- une charge de mesure qui relie un exécutable du moteur ;
+- la décision du cache de build partagé, chiffres à l'appui, avant P2 (EX-11) ;
+- les mesures à refaire : éditeur de liens, Cranelift, liaison dynamique des crates du
+  moteur, profil dev (dont le niveau des crates de macros), frontal parallèle, gain
+  d'exécution de `apple-m2`, coût d'un build `profiling` ;
+- l'exposition par commande de l'outillage de P0 et de l'état de l'instrumentation ; le
+  passage de ses options au registre de réglages ;
+- si le mainteneur l'accepte, le contrôle « pas de script de build » dans `crate-graph`.
+
+Et plus loin : le coût des verrous du client Tracy, avec de vraies zones GPU (P2) ; la
+sélection du niveau de CPU et les chemins de sources dans le build livré (P7).
+
+**Questions pour le mainteneur** (aucune posée pendant son absence ; à la porte) :
+
+1. **Les exceptions de l'instrumentation** (§5) : les trois threads du client Tracy ; ses
+   verrous sur le chemin d'une frame, un par marque de fin de frame et quatre par zone
+   GPU, coût en temps non mesuré en P0 (mesure en P2) ; le client hors de
+   l'ordonnanceur ; les threads de travail de l'exemple. **Recommandation** : les admettre
+   pour les seuls builds instrumentés, jamais dans un build publié ni dans un build qui
+   produit un chiffre publié.
+2. **Les deux propositions de règles** ci-dessus.
+3. **DEC-067** : corriger les chemins de sources par le remplacement des préfixes dans la
+   commande de livraison de P7, ou par `trim-paths` dans le profil release quand il sera
+   stable ?
+4. **T-BUILD-2** : accepter que la sélection au lancement soit livrée en P7, avec la
+   recommandation du lot 3 comme point de départ.
+5. **DEC-045** : la nightly ne gagne rien de lisible sur le squelette (§3.5) ; le canal
+   reste stable en attendant.
+6. **`tools/check-conformite.sh`** en français : le traduire en un commit dédié, ou
+   l'admettre ?
+7. **Une feature compile sur les trois systèmes** : l'écrire comme règle, ou isoler un SDK
+   propriétaire par un `cfg` de plateforme ?
+
+## 14. Découpage en lots
+
+P0 n'a pas eu de design avant le code : le tableau « Ordre et fichiers » du brief en a
+tenu lieu.
+
+| Lot | Contenu | Fichiers possédés | Dépend de | Critère de fin |
+|-----|---------|-------------------|-----------|----------------|
+| L1 `lot/P0-profilage` | tâches 1, 2, 10 : `t3dd_profiling`, exemple | `crates/t3dd_profiling/`, `examples/p0-profilage/`, l'inscription de l'exemple dans les membres, `Cargo.lock` | — | fusionné le 2026-11-17 (`f829e93`) |
+| L2 `lot/P0-outillage` | tâches 3, 7 : `xtask` | `xtask/`, son inscription dans les membres, `default-members`, l'alias de `.cargo/config.toml`, `Cargo.lock` | — (démarré pendant la relecture de L1, DEC-082) | fusionné le 2026-11-17 (`7c38233`) |
+| L4 `lot/P0-ci` | tâche 9 : CI et licences | `.github/workflows/ci.yml`, `deny.toml`, `tools/check.sh`, section « Licences » de `tools/check-conformite.sh`, `.gitattributes` | L2 pour ses étapes `xtask` | fusionné le 2026-11-17 (`7962888`) |
+| L3 `lot/P0-mesures` | tâches 4, 5, 6, 8, 11 : mesures et choix | profils et commentaires de `Cargo.toml`, `.cargo/config.toml`, `rust-toolchain.toml`, `bench/temps-de-build/` (fiche et `measure.sh`), `bench/resultats/P0/` | L2 et L4 fusionnés ; machine où rien d'autre ne compile | livré le 2026-11-17 (dernier commit `3bb4349`), fusion après relecture |
+
+Fichiers partagés entre lots : `Cargo.toml` (L1, L2, L3), `Cargo.lock` (L1, L2) et
+`.cargo/config.toml` (L2, L3). Les lots se sont suivis ; l'agent qui conduit le chantier
+a raccordé ces fichiers à chaque fusion (écart déclaré en §13).
+
+## 15. Amendements
+
+Aucun. Les passes du 2026-11-17 ne sont pas des amendements : le design n'est pas validé.
+Si la relecture du lot 3 fait refaire une série, ses chiffres se reportent ici avant la
+porte.
+
+## 16. Validation
+
+> Réservé au mainteneur. Un agent ne remplit jamais ce bloc.
+
+- Statut :
+- Date :
+- Décision et remarques :
