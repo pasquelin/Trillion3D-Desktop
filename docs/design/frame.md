@@ -4,10 +4,10 @@
 |---|---|
 | **Chantier** | P1 |
 | **Statut** | BROUILLON |
-| **Date** | 2026-11-17 (seconde passe : DEC-105, contestations de l'agent qui conduit le chantier ; puis tour d'accord final entre les sept designs de P1 : lot de service, registre des réglages, prise d'effet d'une cadence, table des réglages à la forme de `reglages.md` §3.3 ; puis alignement sur `ecs.md` `5734fe3`, `ordonnanceur.md` `13a337d` et `scene.md` `35b7bf8`, et reprise des écarts de la relecture de conformité ; les choix marqués `[à mesurer : …]` attendent un banc ; aucun point n'attend plus l'accord d'un autre design) |
+| **Date** | 2026-11-17 (seconde passe : DEC-105, contestations de l'agent qui conduit le chantier ; puis tour d'accord final entre les sept designs de P1 : lot de service, registre des réglages, prise d'effet d'une cadence, table des réglages à la forme de `reglages.md` §3.3 ; puis alignement sur `ecs.md` `5734fe3`, `ordonnanceur.md` `13a337d` et `scene.md` `35b7bf8`, et reprise des écarts de la relecture de conformité ; clôture sur `ecs.md` `15dd586` (noms, part du stockage, commutateurs, journal) et `reglages.md` `0ccf7b2` (naissance d'une piste) ; demande de bancs : `docs/plan/P1-bancs-preparatoires/frame.md` ; les choix marqués `[à mesurer : …]` attendent un banc ; aucun point n'attend plus l'accord d'un autre design) |
 | **Specs d'entrée** | `docs/specs/core-boucle-de-frame.md` ; à connaître : `docs/specs/presentation-et-latence.md` (ce que P2 reprend), `docs/specs/core-taches-threads.md` (6.9), `docs/specs/pilotage-et-automatisation.md` |
 | **Crates concernées** | `t3dd_frame` |
-| **Designs dont celui-ci dépend** | `core.md` (BROUILLON, `1d68a3f`), `commandes.md` (BROUILLON, `391a616`), `ordonnanceur.md` (BROUILLON, `13a337d`), `ecs.md` (BROUILLON, `5734fe3`), `reglages.md` (BROUILLON, `13e9e7f`) ; en aval : `scene.md` (P1, seconde passe, `35b7bf8`), `presentation.md`, `gpu.md`, `render-graph.md` (P2), `renderer.md` (P3) |
+| **Designs dont celui-ci dépend** | `core.md` (BROUILLON, `1d68a3f`), `commandes.md` (BROUILLON, `391a616`), `ordonnanceur.md` (BROUILLON, `13a337d`), `ecs.md` (BROUILLON, `15dd586`), `reglages.md` (BROUILLON, `0ccf7b2`) ; en aval : `scene.md` (P1, seconde passe, `35b7bf8`), `presentation.md`, `gpu.md`, `render-graph.md` (P2), `renderer.md` (P3) |
 
 Sources de ce design, lues le 2026-11-17 : la spec ci-dessus en entier, sans s'appuyer sur ce
 qu'elle marque `[à vérifier]` ; `docs/plan/P1-coeur.md` ; les décisions DEC-083, DEC-086,
@@ -332,7 +332,10 @@ vers un récepteur qui attend prend un verrou (`SyncWaker`, lu dans le même sou
 des pas. Apple conseille d'attendre un signal plutôt que de tourner ou de céder le cœur (une
 cession « peut durer jusqu'à 10 ms », présentation technique 110147, §8). Défaut : l'attente sur
 sémaphore seule ; une marge de boucle active ne s'ajoute que si la mesure la justifie
-`[à mesurer : prep-frame-attente, Q-W1]`.
+`[à mesurer : prep-frame-attente, Q-W1]`. Règle de Q-W1 (`docs/plan/P1-bancs-preparatoires/frame.md`) :
+l'attente sur sémaphore seule reste le défaut si son retard p99 est ≤ 250 µs (p99,9 ≤ 1 ms) sans
+dérive ; sinon on ajoute la plus petite marge active qui ramène le p99 sous 50 µs, à condition
+qu'elle coûte ≤ 2 % d'un cœur à 120 Hz.
 
 **Réveillé seulement quand il le faut.** Chaque lot en vol porte un drapeau « prévenir à la
 fin », posé par le conducteur quand la fin de ce lot change ce qu'il ferait avant sa prochaine
@@ -405,8 +408,10 @@ Accord donné par l'agent qui conduit le chantier aux trois designs (R1), **rete
 allocation, l'entrée rendue même en cas de faute) :
 
 1. le monde part et revient comme **entrée possédée** du lot ;
-2. les nœuds de systèmes tiennent la **possession partagée du stockage** (`WorldCells`), prise une
-   fois à leur construction (forme B de `ecs.md`) : ils ne passent pas par l'entrée ;
+2. les nœuds de systèmes tiennent la **possession partagée du stockage** : une `StorageShare`
+   (opaque, sans `Clone`), prise par `World::share_storage()` à la construction du graphe, au nœud
+   S6 du lot de service, donc hors d'un pas (forme B de `ecs.md` `15dd586`) ; ils ne passent pas
+   par l'entrée ; les parts sont rendues quand le graphe est retiré, et `world.status` les compte ;
 3. l'ordonnanceur offre un **nœud exclusif** : une barrière dans le graphe, dont la tâche reçoit
    l'entrée en exclusif (`&mut`) pendant qu'aucun autre nœud du graphe ne tourne ;
 4. un pas est **un seul graphe** ; un lot de n pas le réarme sans repasser par le conducteur.
@@ -416,8 +421,8 @@ accès) :
 
 | # | Nœud | Genre | Ce qu'il fait | Fourni par |
 |---|------|-------|---------------|------------|
-| 1 | **frontière et horloge ▪** | exclusif | (a) les commandes envoyées par les systèmes au pas k-1, dans l'ordre de leur clé, toutes ; (b) les commandes des surfaces qui écrivent, par ordre d'arrivée, sous le budget `command.boundary_budget_permille` (millièmes du pas nominal, défaut 30, `commandes.md`), celles d'un script à leur pas daté ; (c) la version de réglages déposée pour ce pas, déjà résolue (`reglages.md` §3.9 : écritures de champs, aucune résolution) ; (d) en P2, les entrées datées de ce pas ; (e) les éditions de scène des commandes `scene.*` de la piste d'édition de leur document, par le `&mut World` que porte `EditCtx`, et les paquets de projection venus d'une autre piste, arrivés dans la file datée comme suites internes (`commandes.md` §3.7.1) et relevés, sous le budget des commandes ; le reste attend le nœud S4 (`scene.md` `35b7bf8`, §3.15). Un `SpawnBatch` sous `ecs.apply.batch_budget_fraction` du pas reste offert par `ecs.md` ; la scène ne l'emploie pas ; (f) écrit `SimClock` et la base de versions du pas. Si une pause est appliquée, il rend `ExclusiveOutcome::EndRun` : l'exécution finit tout de suite, sans jouer le pas, et l'entrée revient avec `RunOutcome::Ended { node, steps_completed }` | ce design |
-| 2 | lectures de la frontière | parallèle, lecture de tout le monde par `WorldCells` | les commandes de lecture en `frame_boundary` ; elles voient l'état **après** les écritures du nœud 1, celui que verront les systèmes ; plan = nombre de lectures en attente, nul le plus souvent (fini sur place) | `commandes.md` (gestionnaires), ce design (place) |
+| 1 | **frontière et horloge ▪** | exclusif | (a) les commandes envoyées par les systèmes au pas k-1, dans l'ordre de leur clé, toutes ; (b) les commandes des surfaces qui écrivent, par ordre d'arrivée, sous le budget `command.boundary_budget_permille` (millièmes du pas nominal, défaut 30, `commandes.md`), celles d'un script à leur pas daté ; (c) la version de réglages déposée pour ce pas, déjà résolue (`reglages.md` §3.9 : écritures de champs, aucune résolution) ; (d) en P2, les entrées datées de ce pas ; (e) les éditions de scène des commandes `scene.*` de la piste d'édition de leur document, par le `&mut World` que porte `EditCtx`, et les paquets de projection venus d'une autre piste, arrivés dans la file datée comme suites internes (`commandes.md` §3.7.1) et relevés, sous le budget des commandes ; le reste attend le nœud S4 (`scene.md` `35b7bf8`, §3.15). Un `CreationBatch` (`World::apply_creation_batch`) sous `ecs.apply.batch_budget_fraction` du pas reste offert par `ecs.md` ; la scène ne l'emploie pas ; (f) écrit `SimClock` et la base de versions du pas. Si une pause est appliquée, il rend `ExclusiveOutcome::EndRun` : l'exécution finit tout de suite, sans jouer le pas, et l'entrée revient avec `RunOutcome::Ended { node, steps_completed }` | ce design |
+| 2 | lectures de la frontière | parallèle, lecture de tout le monde par sa `StorageShare` | les commandes de lecture en `frame_boundary` ; elles voient l'état **après** les écritures du nœud 1, celui que verront les systèmes ; plan = nombre de lectures en attente, nul le plus souvent (fini sur place) | `commandes.md` (gestionnaires), ce design (place) |
 | 3 | systèmes de simulation | parallèle | phase `simulate` | `ecs.md` (nœuds, accès), compilés par `ordonnanceur.md` |
 | 4 | **plan d'application ▪** | exclusif | plan des changements différés (`World::apply_deferred`, phase 1) | `ecs.md` |
 | 5 | un nœud par magasin | parallèle | données des changements (phase 2) | `ecs.md` |
@@ -533,12 +538,12 @@ pour que l'ordre soit le même à chaque partie et que le relevé le reproduise)
 
 | # | Nœud | Genre | Ce qu'il fait | Budget |
 |---|------|-------|---------------|--------|
-| S1 | **registre des réglages ▪** | exclusif ; seulement dans le lot de la piste principale, quand des entrées attendent | l'unique écrivain du registre (`reglages.md` §3.10, point 12 du tour d'accord) : le registre et les entrées partent dans l'entrée possédée du lot ; validation, résolution, version v ; v est déposée dans la file datée de chaque piste, au premier pas qu'elle n'a pas commencé ; elle s'applique à l'étape 1c (§3.7) | ≤ 1 µs par réglage scalaire changé (`reglages.md`) ; hors du budget de la piste quand aucune autre tâche n'attend |
+| S1 | **registre des réglages ▪** | exclusif ; seulement dans le lot de la piste principale, quand des entrées attendent | l'écrivain des **valeurs** du registre (`reglages.md` §3.10, point 12 du tour d'accord ; la naissance et le retrait d'une piste sont écrits par S2, ci-dessous) : le registre et les entrées partent dans l'entrée possédée du lot ; validation, résolution, version v ; v est déposée dans la file datée de chaque piste, au premier pas qu'elle n'a pas commencé ; elle s'applique à l'étape 1c (§3.7) | ≤ 1 µs par réglage scalaire changé (`reglages.md`) ; hors du budget de la piste quand aucune autre tâche n'attend |
 | S2 | **commandes globales ▪** | exclusif ; lot de la piste principale | les commandes de portée globale acceptées à la frontière de la piste principale (`commandes.md` §3.15), qui touchent plusieurs mondes, les modules ou les pistes : **création et retrait de pistes** (ci-dessous) ; leur réponse part ensuite. S2 n'écrit **jamais** un document de scène : une commande globale qui en concerne un (fermeture du projet, fichier changé sur le disque) dépose une demande que le S4 de la piste d'édition exécute (`scene.md` §3.15) | sous le budget du lot |
 | S3 | **modules ▪** | exclusif | `stop`, puis `install` d'un module allumé (la part de `start` qui pose dans le monde ce que `prepare` a construit en travail de fond, point 3 du tour d'accord), puis `settings_changed` des modules dont un ensemble a changé, chacun avec son `ServiceContext` | sous le budget du lot ; un module qui ne tient pas reste `pending` et continue au service suivant |
 | S4 | **projection de scène ▪** | exclusif | `apply_pending(track, &mut World, budget)` de `t3dd_scene` (`scene.md` `35b7bf8`, §3.11), et rien d'autre : **aucune session de scène n'est prêtée** au lot, tout l'état de la scène propre à la piste vit dans son monde (une ressource), ce qui laisse deux lots de service de deux pistes tourner ensemble sans partager quoi que ce soit ; la scène y réserve aussi les handles d'un chargement (`World::reserve_entities`) avant son travail de fond, et y exécute les demandes déposées par S2 ; seulement si la scène a annoncé du travail pour cette piste (une lecture atomique sinon) ; une tranche de groupes entiers | `ecs.apply.batch_budget_fraction` × pas nominal (`ecs.md`, 0,125), borné par ce qui reste du budget du lot ; mode `at_once` : ci-dessous |
 | S5 | vidage des caches | parallèle, un nœud par magasin | `World::trim` (`ecs.md`), `trim` des modules servis, `release_capacity` des emplacements de la piste | ce qui reste du budget ; un `trim` inachevé reprend au service suivant, magasin par magasin |
-| S6 | **installation ▪** | exclusif | le graphe recompilé de la piste (échange de pointeur) ; redimensionnement de l'anneau ou de l'historique si demandé | — |
+| S6 | **installation ▪** | exclusif | le graphe recompilé de la piste (échange de pointeur), après que ses nœuds ont pris leur `StorageShare` par `World::share_storage()` (jamais dans un pas : `EcsError::ShareInStep`) ; les parts de l'ancien graphe sont rendues avec lui ; redimensionnement de l'anneau ou de l'historique si demandé | — |
 
 Un nœud sans travail a un plan nul et ne coûte qu'un appel. **Pourquoi cet ordre** : les réglages
 d'abord, pour que l'installation et la projection voient les valeurs de la version qu'ils
@@ -552,7 +557,15 @@ inscrire sont connus.
 travail de fond qui décode et prépare ; à sa fin, une commande globale « piste nouvelle pour ce
 document » passe au nœud S2 : un monde neuf est créé (`World::new`, `ecs.md`), la piste est
 ajoutée à la table du conducteur au retour du lot (la table grandit, §3.4), **en pause**, et sa
-projection initiale arrive par S4 aux points de service suivants. La relancer est l'affaire de
+projection initiale arrive par S4 aux points de service suivants. **Ses réglages naissent au même
+nœud** : après avoir créé le monde, S2 appelle `track_born(track)` sur le registre des réglages,
+qui est dans l'entrée possédée du lot (S2 est exclusif) ; le registre résout les réglages
+`scope = track` de cette piste et rend leurs copies publiées, insérées dans le monde avant son pas
+0. S1 ne peut pas le faire : il passe avant S2 et ne sait pas si la commande qui crée la piste va
+réussir. Au retrait d'une piste, S2 appelle le pendant (`track_removed(track)`), qui retire ses
+valeurs du registre. La règle « un seul écrivain » se lit donc ainsi : le registre n'est écrit que
+par des nœuds exclusifs du lot de service de la piste principale, l'un après l'autre — S1 pour les
+valeurs, S2 pour la naissance et le retrait d'une piste. La relancer est l'affaire de
 `scene.md` : le réglage `scene.load.resume` (`at_end` par défaut, ou `never`) ; une piste d'édition
 n'est jamais relancée. À la fermeture d'un document qui l'a créée, une commande globale
 retire la piste : son lot de pas n'est plus relancé ; au retour de son monde, S2 l'arrête (les
@@ -612,7 +625,9 @@ lot sont comptées (`frame.image_skipped`).
 ### 3.9 Publication par pas et interpolation
 
 **Ce que la simulation publie.** Au nœud 9 de chaque pas, les tâches d'extraction lisent les
-lignes de `GlobalPlacement` **marquées pendant ce pas** (marques de ligne de `ecs.md`) et écrivent,
+lignes **marquées pendant ce pas** (marques de ligne de `ecs.md`), par le filtre
+`AnyRowsChanged<(GlobalPlacement, LatePresented, CpuInterpolated)>` que `ecs.md` fournit (§3.7,
+`15dd586`), et écrivent,
 dans la case de chacun de leurs blocs (sortie rangée par bloc, §3.6), des enregistrements de 64
 octets, alignés sur 16 ; le bilan échange ensuite chaque case contre une voie de l'emplacement :
 
@@ -654,7 +669,10 @@ de l'état et le pas du dernier état compris) :
 | 10⁶ | 152 Mio | **18 Gio/s** | 64 Mio par pas | 3,8 Gio/s |
 
 Le temps se lit en divisant par le débit mémoire du processeur, que le banc préparatoire mesure
-`[à mesurer : prep-frame-attente, partie D]`. Même sans ce chiffre, la décision se prend
+`[à mesurer : prep-frame-attente, Q-W7]`. Règle de Q-W7 : le temps de la voie « processeur à
+chaque image » à 10⁶ entités est publié ; si la publication à 10⁶ entités ne tient pas sous
+1,5 ms sur les workers de frame, le design le dit avant la porte et propose l'amendement
+« colonnes à double tampon » (§11). Même sans ce chiffre, la décision se prend
 maintenant : la voie « processeur à chaque image » fait parcourir à 10⁶ entités 18 Gio par
 seconde de mémoire pour un résultat que la carte graphique obtient en lisant deux états de plus
 dans une passe qui lit déjà les transformations.
@@ -754,7 +772,7 @@ actif, aucune commande n'a été appliquée, et `frame.idle.sleep` est vrai. « 
 se lit par `World::written_in(step: VersionRange, executed: &NodeSet) -> bool` de `ecs.md` (§3.6,
 `5734fe3`), que le nœud de bilan appelle avec la plage de versions du pas et les nœuds exécutés :
 O(types écrits par les nœuds exécutés), sans compteur partagé pendant les tâches. La version d'un
-type n'est écrite que si une ligne a vraiment changé (une lecture à travers `Mut`,
+type n'est écrite que si une ligne a vraiment changé (une lecture à travers `TrackedMut`,
 `set_if_changed` d'une valeur égale, une tranche récrite avec les mêmes valeurs n'écrivent rien) et
 `SimClock` n'est pas comptée : un système « réactif » qui tourne sans rien changer n'empêche donc
 pas la piste de s'endormir.
@@ -817,7 +835,9 @@ repos (§3.8).
 
 Les seuils en **comptes** valent sur toute machine (DEC-105) ; celui en temps CPU vaut sur la machine
 de référence, et se vérifie contre le coût d'un réveil mesuré `[à mesurer : prep-frame-attente,
-Q-W5]`, puis par `bench/scene-immobile-cpu`.
+Q-W5]`, puis par `bench/scene-immobile-cpu`. Règle de Q-W5 : si le réveil mesuré rend le seuil
+en temps intenable au nombre de réveils permis, ce seuil en temps est revu au rapport de P1 ; les
+seuils en comptes ne bougent pas.
 
 **La boucle le dit.** `frame.status` rend, par piste, l'état, depuis quel pas, la prochaine échéance
 et ce qui l'a posée, **les systèmes qui gardent la piste éveillée**, les pas sautés ; pour le
@@ -893,8 +913,10 @@ l'interpolateur du processeur suit, §3.9). Basculer un commutateur ne déplace 
 système les bascule par une écriture ; un agent ou un terminal par les commandes de l'ECS,
 sans commande de plus ici : `component.enable` / `component.disable` (`type` = `LatePresented` ou
 `CpuInterpolated`, `entity` ou un filtre `with`) pour changer l'ensemble, `entity.list` avec
-`with` et `enabled` pour le lire, `component.describe` pour le décrire. Une ligne dont l'un de ces
-commutateurs bascule est publiée au pas, même immobile, avec un bit d'entrée ou de sortie
+`with` et `enabled` pour le lire, `component.describe` pour le décrire. Basculer l'un de ces commutateurs
+marque la ligne à la version du nœud, et un basculement qui ne change rien ne marque rien
+(confirmé par `ecs.md` §3.5, §3.7, `15dd586`) : une ligne qui bascule est donc publiée au pas par
+le filtre de l'extraction (§3.9), même immobile, avec un bit d'entrée ou de sortie
 d'ensemble dans les drapeaux de son enregistrement ; l'étage de sortie tient ses ensembles à jour
 à partir de ces seuls enregistrements, en temps proportionnel aux bascules. `frame.status` donne
 la taille de chaque ensemble. Défaut d'un projet : la caméra active porte `LatePresented`.
@@ -1104,7 +1126,7 @@ réveil, service sans module à installer ; 0 verrou ; aucune I/O.
 | frontière vide (nœud 1) | une lecture « file vide ? », une lecture « réglages changés ? », `drain_sent_commands` sur des cases vides, écriture de `SimClock` | ≤ 200 ns de travail, plus le passage du nœud exclusif par l'ordonnanceur `[à mesurer : bench/ordonnanceur]` |
 | point de service vide | quelques lectures atomiques chez le conducteur | ≤ 100 ns |
 | lancement d'un lot | remise à l'ordonnanceur (aucun plan évalué : la racine est exclusive) | ≤ 1 µs côté conducteur |
-| fin d'un lot | une poussée ; un `unpark` seulement si demandé | ≤ 200 ns sans réveil ; avec réveil `[à mesurer : prep-frame-attente, Q-W3]` |
+| fin d'un lot | une poussée ; un `unpark` seulement si demandé | ≤ 200 ns sans réveil ; avec réveil `[à mesurer : prep-frame-attente, Q-W3]` : `unpark` reste si sa latence p99 est ≤ 50 µs et son coût côté réveilleur ≤ 1 µs, sinon on réduit encore les réveils demandés |
 | cycle du conducteur sans rien à lancer | lire l'heure, regarder la file, se rendormir | ≤ 2 µs |
 | pas où rien ne change, sommeil coupé | réveil, lancement, graphe dont les systèmes sont sautés, bilan | ≤ 25 µs de CPU, tous threads |
 | pas où rien ne change, sommeil permis | rien : le pas n'est pas joué | 0 |
@@ -1407,7 +1429,7 @@ celles qu'apportent `ecs.md` et `ordonnanceur.md` pour leurs emprunts vérifiés
 | coût de la boucle | §6 | `bench/frame-pipeline` | seuils de §6 |
 | publication et interpolation processeur | 10³, 10⁵, 10⁶ entités en mouvement ; 1 et tous les workers de frame | `bench/frame-pipeline` | publication 10⁶ ≤ 1,5 ms ; interpolation processeur proportionnelle à l'ensemble inscrit ; publié avec le débit mémoire de `prep-frame-attente` D |
 | extraction sur écriture par tranche | un système qui écrit `Placement` par tranches, 10 % des valeurs changent | test `publish_copies_only_moved` | 10 % des entités publiées, pas 100 % |
-| attente du conducteur | méthodes, réveils, coût d'un processus qui dort, débit mémoire | banc préparatoire `bench/prep-frame-attente` | Q-W1 à Q-W7 |
+| attente du conducteur | méthodes, réveils, coût d'un processus qui dort, débit mémoire | banc préparatoire `bench/prep-frame-attente`, demandé par `docs/plan/P1-bancs-preparatoires/frame.md` | Q-W1 à Q-W7 et leurs règles de décision, écrites dans la demande et reprises là où elles décident (§3.5, §3.9, §3.10, §6) |
 | rejeu exact | 10 000 pas avec un script, en temps réel à 120 images puis au plus vite, sans sortie, un worker, sommeil coupé | test `replay_is_exact_across_rates` | empreintes identiques tous les 100 pas |
 | l'échelle ne change pas la simulation | 1 000 pas à l'échelle 0,25, 1 et 8 | `time_scale_does_not_change_results` | identiques |
 | le sommeil est juste | `frame.idle.verify` sur 10⁴ pas | `skipped_ticks_change_nothing` | aucune écriture |
@@ -1466,7 +1488,7 @@ d'essai, les réglages de projet de l'exemple et un script de rejeu.
 | # | Attente | Réponse |
 |---|---------|---------|
 | 1 | phases et points d'application | **accepté** : phases `boundary`, `simulate`, `react`, `publish` ; points d'application après `simulate` et après `react` (§3.7) |
-| 2 | base des versions par frame, versions par frame | **accepté, en pas** : la base appartient à la piste et avance, à chaque pas, du nombre de nœuds et de points d'application du graphe du pas ; elle est dans l'entrée du lot. la rétention du journal de structure est `ecs.log.retained_ticks`, en pas, défaut 128 (`ecs.md` §9) : pris acte ; `ecs.md` a refusé, avec raison, le défaut `auto` = 2 × `max_pending_ticks` que ce design proposait, parce que la scène et le réseau lisent aussi ce journal et que la fenêtre est celle du lecteur le plus lent |
+| 2 | base des versions par frame, versions par frame | **accepté, en pas** : la base appartient à la piste et avance, à chaque pas, du nombre de nœuds et de points d'application du graphe du pas ; elle est dans l'entrée du lot. la rétention du journal de structure est `ecs.log.retained_ticks` = `auto` = 2 × `frame.sim.max_backlog_ticks` (`ecs.md` §9, `15dd586`), un segment par pas, jamais coupé dans un pas, sous le plafond `ecs.log.max_bytes`, dérivé de `memory.allowed_bytes` : pris acte |
 | 3 | propagation, extraction, qui garde le précédent | **accepté et fermé** : propagation en phase `react` par `set_if_changed`, extraction en `publish`, lecture des marques réelles ; personne ne garde le précédent dans le monde (§3.9) |
 | 4 | ressource d'horloge ; placement affine (l'interpolateur reçoit les deux formes) | **accepté** : `SimClock` déclarée `changes_every_step` ; le placement affine se publie en position, rotation, échelle, et une ligne cisaillée par sa décomposition polaire avec le bit « cisaillé » ; la forme matrice exacte est à P3 (§3.9) — **fermé** |
 | 5 | `DeferredWriter` porte les commandes ; « par voie » devient « par bloc, dans l'ordre des blocs » | **accepté et fermé** : §3.7 décrit les voies par participant et les cases par bloc rangées dans le monde, sans tri ni fusion, non touchées par le point d'application, lues par `World::drain_sent_commands` au nœud 1 du pas suivant |
@@ -1484,7 +1506,7 @@ le compte par tranche ; `DeferredWriter` porte les commandes ; la propagation é
 
 | # | Attente | Réponse |
 |---|---------|---------|
-| 1 | lot possédé ; la suite des barrières d'un pas | **accepté** ; la suite est **confirmée et complétée** en §3.7 (lecture partagée de la frontière, phase `react` et son point d'application, échange des sorties rangées au bilan). Forme du port : une référence `&'static` demande une donnée statique (un seul moteur par processus) ou une fuite volontaire, interdite (`07-conventions-rust.md`) ; le port est inscrit une fois comme possession partagée d'infrastructure, `Scheduler::register_port(Arc<dyn CompletionPort>) -> PortId`, comme `WorldCells` (tranché, point 9) |
+| 1 | lot possédé ; la suite des barrières d'un pas | **accepté** ; la suite est **confirmée et complétée** en §3.7 (lecture partagée de la frontière, phase `react` et son point d'application, échange des sorties rangées au bilan). Forme du port : une référence `&'static` demande une donnée statique (un seul moteur par processus) ou une fuite volontaire, interdite (`07-conventions-rust.md`) ; le port est inscrit une fois comme possession partagée d'infrastructure, `Scheduler::register_port(Arc<dyn CompletionPort>) -> PortId`, comme la part du stockage de `ecs.md` (tranché, point 9) |
 | 2 | le conducteur n'est pas un worker | accepté |
 | 3 | classe `Critical` | accepté |
 | 4 | bilan par le nœud de bilan, en `&mut` | accepté : c'est le nœud 10 |
@@ -1599,7 +1621,6 @@ Recommandation en premier ; pour chacune, ce que le choix change pour l'auteur d
 - La chaîne de latence de §3.12 : des sommes de termes ; aucune n'est mesurée ; la part d'Unreal
   vient de la lecture de la spec, non mesurée non plus.
 - Le nœud exclusif, le réarmement, la fin anticipée et l'enchaînement sans sommeil : leur faisabilité est montrée par les essais de `ordonnanceur.md` (`r1-essai`, `chain-essai`, `13a337d`), pas par un essai de ce design ; leurs coûts, dont celui d'un pas vide, ne sont mesurés par aucun banc.
-- Que basculer un commutateur marque la ligne pour l'extraction (§3.12) : écrit par `ecs.md` comme une écriture déclarée sur le composant, à confirmer par lui.
 - L'interpolation dans le nuanceur et la reconstruction des positions hautes et basses sur la carte
   graphique : conçues, non essayées (P3). Les parties haute et basse sont une technique publiée
   (§8), lue à travers sa copie archivée et des résumés, pas en entier ; l'interpolation par la
