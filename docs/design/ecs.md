@@ -830,7 +830,11 @@ ni la taille des blocs, ni les clés de type, ni les adresses.
    que l'appel de son plan. Le plan d'un nœud de magasin rend un bloc et, comme estimation de son
    coût, le **nombre de déplacements** (`WorkPlan { blocks: 1, rows: Some(déplacements) }`,
    accepté par `ordonnanceur.md` `13a337d`) : c'est l'ordonnanceur, seul à découper (A5), qui
-   décide de réveiller des workers ou d'enchaîner les petits nœuds sur le même worker. La
+   décide de réveiller des workers ou d'enchaîner les petits nœuds sur le même worker. Sa règle
+   (`ordonnanceur.md` `0430d6e`, §3.20) : un nœud d'un seul bloc **n'est jamais coupé** ; des
+   nœuds prêts ensemble sont enchaînés sans réveil tant que leur coût estimé (déplacements ×
+   coût par ligne qu'il apprend sur cette machine) reste sous `tasks.wake_worth_ratio` fois le
+   coût d'un réveil étalonné, et répartis au-delà. La
    première écriture de ce design avait un seuil à lui (`ecs.apply.parallel_min_moves`, 1 024
    « à mesurer ») ; il est retiré : un nombre mesuré sur une seule machine n'aurait rien dit des
    autres (DEC-105).
@@ -854,10 +858,11 @@ possession partagée de `WorldCells` (§3.9), `&mut World` ne donne pas `Arc::ge
 méthodes prennent en exclusif, sans attente, chaque cellule qu'elles touchent (un magasin, une
 voie, la table des entités) — ce qui réussit toujours à une barrière, puisque aucun autre
 nœud ne tourne ; sinon elles rendent `EcsError::Busy`, un défaut d'ordonnancement nommé, jamais
-une course. **Restent au point de service du conducteur**, entre deux lots (`frame.md` §3.8) :
-l'allumage et l'extinction d'un module (ils changent le graphe), l'étape `trim`, la création
-et la destruction d'un monde, l'installation d'un graphe recompilé, le regel du registre des
-types (P7).
+une course. **Restent au lot de service**, entre deux lots de pas, sur les workers et jamais
+sur le conducteur (`frame.md` §3.8, nœuds S1 à S6) : la création et la destruction d'un monde
+(S2), l'allumage et l'extinction d'un module (S3 ; ils changent le graphe), `World::trim` (S5),
+l'installation d'un graphe recompilé, avec la prise et le rendu des `StorageShare` (S6), le
+regel du registre des types (P7).
 
 **Accès immédiat.** Dans un nœud exclusif — la barrière de frontière (commandes), un système
 `exclusive`, le chargement — `World::create_now`, `insert_now`, `destroy_now` changent la structure
@@ -1234,10 +1239,14 @@ mais ce point de croisement dépend du rapport entre le coût d'un accès au has
 parcours linéaire, qui change d'une machine à l'autre ; un seul banc, sur une seule machine,
 ne peut pas dire qu'il vaut ailleurs (DEC-105). Donc :
 
-- **étalonnage au démarrage**, hors frame (comme `ordonnanceur.md` étalonne son réveil) : sur une
-  hiérarchie synthétique de quelques milliers de nœuds, le monde mesure le coût par nœud des deux
-  formes, `c_sales` et `c_niveaux` ; il le refait à chaque relecture de la topologie qui change
-  un fait (`task.topology.changed`). Coût : de l'ordre d'une milliseconde, une fois ;
+- **étalonnage au démarrage**, hors frame, **à côté** de celui de l'ordonnanceur (lui mesure un
+  réveil, celui-ci un coût de calcul par nœud) : sur une hiérarchie synthétique de quelques
+  milliers de nœuds, le monde mesure le coût par nœud des deux formes, `c_sales` et `c_niveaux`.
+  La mesure est une tâche de fond posée avec `TaskTraits { family: Some(Family::Frame) }`
+  (`ordonnanceur.md` `0430d6e`, §13 point 16) : seuls les workers de frame la prennent, entre
+  deux exécutions, donc elle mesure **là où la propagation tourne** — sur une machine à deux
+  niveaux de cœurs, un cœur lent donnerait un choix faux. Elle se fait avant le premier lot, et
+  à chaque `task.topology.changed`. Coût : de l'ordre d'une milliseconde, une fois ;
 - **à chaque pas**, avec `d` nœuds à recalculer et `n` nœuds attachés en tout : par niveaux si
   `n × c_niveaux < ecs.spatial.level_pass_margin × d × c_sales`, sinon par arbres sales ;
 - les deux formes font **les mêmes opérations sur chaque nœud** : le choix ne change pas le
@@ -1433,18 +1442,33 @@ lisible d'une entité (EX-14) ; la fusion de deux versions (Q-20).
 
 ### 3.16 Les commandes et l'accès au monde
 
-**`WorldAccess`.** Le trait est défini par `commandes.md` dans `t3dd_command` (la crate des
-commandes ne dépend pas du monde, §3.1) ; `t3dd_ecs` l'implémente pour `World`. Ce que le
-monde y met : une conversion vers `&World` et `&mut World` (par `Any`), pour que les
-commandes `entity.*`, `component.*`, `world.*`, `system.*` de ce design reçoivent le vrai
-type ; les lectures par la réflexion pour les commandes d'autres domaines. `&World` est
-`Sync` (tous les magasins le sont) : les commandes de lecture tournent **en parallèle** dans le
-nœud de lecture de la frontière (nœud 2 de `frame.md` §3.7, qui tient `WorldCells` et emprunte en
-partagé, sans attente) ; les écritures prennent `&mut World` dans le nœud 1, l'une après l'autre.
-L'accès à une ressource par son type passe par une **fermeture** (`with_resource`,
-`with_resource_mut`), et non par une référence rendue : une ressource vit dans une cellule à
-emprunt contrôlé que les nœuds tiennent aussi, et la garde d'emprunt doit vivre le temps de
-l'accès (§13, réponse à `commandes.md`).
+**`WorldRead` et `WorldAccess`** (`commandes.md` `1a9ad54`, §4). Les deux traits sont définis
+par `commandes.md` dans `t3dd_command` (la crate des commandes ne dépend pas du monde, §3.1) :
+`WorldRead` (`with_resource`, `as_any`) pour lire, `WorldAccess: WorldRead`
+(`with_resource_mut`, `as_any_mut`) pour écrire. Ce design les implémente ainsi :
+
+- **`World` implémente les deux.** `as_any` rend `&World`, `as_any_mut` `&mut World` : les
+  commandes `entity.*`, `component.*`, `world.*`, `system.*` de ce design reçoivent le vrai
+  type ; les autres domaines lisent par la réflexion. Les écritures prennent `&mut World` dans
+  le nœud 1 de la frontière, l'une après l'autre ;
+- **la vue du nœud de lecture implémente `WorldRead`.** Le nœud 2 de la frontière (« lectures
+  de la frontière », construit par `t3dd_frame`) tient une `StorageShare` depuis sa
+  construction (§3.9) ; dans chaque tâche, il bâtit dessus une `StorageReadView`, qui emprunte
+  en partagé, à la demande et sans attente, les magasins et ressources que la lecture touche, et
+  les rend à sa fin. Son `as_any` rend la vue elle-même, dont les méthodes de lecture
+  (`entity.get`, `component.get`, `world.*` en lecture) sont celles de `World` en lecture.
+  Plusieurs lectures tournent ainsi **en parallèle**, sans `&World` partagé entre tâches ;
+- **l'accès à une ressource passe par une fermeture** (`with_resource`, `with_resource_mut`), et
+  non par une référence rendue : une ressource vit dans une cellule à emprunt contrôlé que les
+  nœuds tiennent aussi, et la garde d'emprunt doit vivre le temps de l'accès ;
+- **la table des lectures de la frontière est une ressource du monde de chaque piste.** Son type,
+  `BoundaryReads`, est à `t3dd_command`, qui ne connaît pas l'ECS ; ce design l'enveloppe dans
+  une ressource du socle (`BoundaryReadsResource`), créée avec chaque monde, que `with_resource`
+  trouve par le `TypeId` de `BoundaryReads`. Le nœud 1 y range les lectures du pas (`&mut`) ; le
+  nœud 2 la lit en partagé, et l'état de chaque lecture y est un mot atomique que les tâches de
+  lecture posent sans prise exclusive. Ce n'est pas une donnée de jeu : aucun système ne la
+  déclare, et ses changements ne réveillent personne (sa version de type n'avance que par le
+  nœud 1).
 
 **Classes d'effet.** Les commandes de ce design agissent sur le **monde vivant** : leur
 classe est `control` (`commandes.md` §3.4 : « monde vivant en jeu ») ou `observe`. Modifier
@@ -1553,7 +1577,8 @@ impl CreationBatch {
     pub fn use_reserved(&mut self, section: SectionId, handles: &[EntityHandle]);
     pub fn group(&mut self, spans: &[(SectionId, u32, u32)]);   // never cut; applied in this order
 }
-pub struct ResourceDecl { pub desc: &'static TypeDesc, pub changes_every_step: bool, /* … */ }
+pub struct ResourceDecl { pub desc: &'static TypeDesc, pub changes_every_step: bool,
+                          pub trim: Option<fn(&mut dyn std::any::Any, &mut TrimReport)>, /* … */ }
 pub struct ComponentSet { pub module: &'static str, pub components: &'static [&'static ComponentDecl],
                           pub resources: &'static [&'static ResourceDecl], pub events: &'static [&'static EventDecl] }
 
@@ -1562,7 +1587,7 @@ pub struct World { /* the one Arc<WorldCells> (never public) + what only the own
 impl World {
     pub fn new(types: &FrozenTypes, rules: &EcsRules) -> Result<Self, EcsError>;   // rules: settings + topology facts
     pub fn share_storage(&self) -> Result<StorageShare, EcsError>;   // out of a step only (ShareInStep otherwise)
-    // exclusive access: an exclusive node, a test, or the conductor's service point
+    // exclusive access: an exclusive node of a step or of the service batch, or a test
     pub fn create_now(&mut self, values: &mut dyn ComponentBundle) -> Result<EntityHandle, EcsError>;
     pub fn destroy_now(&mut self, entity: EntityHandle) -> Result<(), EcsError>;
     pub fn insert_reflected(&mut self, entity: EntityHandle, key: ComponentKey, value: &dyn Reflect) -> Result<(), EcsError>;
@@ -1575,7 +1600,7 @@ impl World {
     pub fn written_in(&self, step: VersionRange, executed: &NodeSet) -> bool;   // bilan: O(types written), no shared counter
     pub fn drain_sent_commands(&mut self, sink: &mut dyn SentCommandSink);       // boundary of step k+1, key order
     pub fn status(&self) -> WorldStatus;
-    pub fn trim(&mut self, scope: TrimScope, report: &mut TrimReport); // conductor's service point only
+    pub fn trim(&mut self, scope: TrimScope, report: &mut TrimReport); // service batch, node S5; calls ResourceDecl::trim
     // without a scheduler (tests, tools): the same nodes, one after the other, on this thread
     pub fn run_system_alone(&mut self, system: &SystemDecl) -> Result<RunReport, EcsError>;
     pub fn apply_deferred_now(&mut self) -> Result<ApplyReport, EcsError>;
@@ -1583,6 +1608,13 @@ impl World {
 /// The nodes this design gives to the step graph (ordonnanceur.md: FrameTask; exclusive nodes per R1).
 pub fn apply_nodes(world: &World, point: ApplyPoint) -> ApplyNodes;   // AfterSimulate | AfterReact: plan ▪, stores, entities ▪
 impl t3dd_settings::SettingsPublisher for World { /* step 1c: field_mut writes, type version, old texts moved out */ }
+impl t3dd_command::WorldRead for World { /* with_resource, as_any (&World) */ }
+impl t3dd_command::WorldAccess for World { /* with_resource_mut, as_any_mut (&mut World) */ }
+/// What the boundary read node builds on its StorageShare, inside one task: shared, checked borrows.
+pub struct StorageReadView<'s> { /* &'s StorageShare, borrows taken on demand, released at drop */ }
+impl t3dd_command::WorldRead for StorageReadView<'_> { /* with_resource, as_any (the view) */ }
+/// The table of boundary reads of a track (commandes.md), kept as a resource of its world.
+pub struct BoundaryReadsResource(pub t3dd_command::BoundaryReads);
 pub enum EcsError { Stale, Reserved, ShareInStep, NoComponent, UnknownType, ModuleAbsent { module: &'static str }, Reflect(ReflectError),
                     IdentityTaken { existing: EntityHandle }, NotCopyable, Full, Busy,
                     AccessConflict { system: &'static str, other: &'static str } }
@@ -1713,9 +1745,19 @@ compile et exécute. Un système déclare sa phase (`#[system(phase = "react")]`
 | 9 | publication (`frame.md`) | non | ses tâches lisent les lignes de `GlobalPlacement` marquées pendant le pas, bloc par bloc (`Query` filtrée par changement), et écrivent dans le `BlockOutput` du nœud de publication ; le monde ne leur fournit que la lecture | magasins lus en partagé |
 | 10 | **bilan** (`frame.md`) | oui | `World::written_in` (§3.6), plus proche échéance de la file des `WakeAt`, systèmes « à chaque pas » actifs | `&mut World` (lecture) |
 
-**Au point de service du conducteur**, entre deux lots (`frame.md` §3.8) : allumage et extinction
-d'un module (le graphe change), `trim` du monde (blocs de réserve, voies au-delà du plus haut
-niveau), création et destruction d'un monde, installation d'un graphe recompilé.
+**Au lot de service**, entre deux lots de pas (`frame.md` §3.8) : création et destruction d'un
+monde (S2), allumage et extinction d'un module (S3), `World::trim` (S5, ci-dessous), installation
+d'un graphe recompilé et prise des `StorageShare` (S6).
+
+**Ce que vide `World::trim`** (nœud S5, en parallèle avec `RunningModule::trim`, qui ne reçoit
+plus le monde : `core.md` `ee9006c`). Tout ce que le monde garde de capacité au-delà de son
+besoin : blocs de réserve au-delà de `ecs.chunk.spare_per_column`, pages vides du magasin par
+clé, voies différées, files d'événements, listes du plan et segments du journal au-delà de leur
+plus haut niveau récent ; et **ce qu'un module garde dans le monde** : une ressource peut
+déclarer sa fonction de vidage (`ResourceDecl::trim`), que `World::trim` appelle avec la
+ressource en `&mut` — c'est ainsi qu'un module vide ses caches rangés dans le monde, puisque
+son propre `trim` ne le voit plus. Sous un budget en fraction du pas (`frame.service.budget` de
+`frame.md`) : un magasin à la fois, et ce qui reste continue au lot de service suivant.
 
 **Sans ordonnanceur** (tests, outils) : `World::run_system_alone` et `World::apply_deferred_now`
 exécutent les mêmes nœuds l'un après l'autre sur le thread appelant ; par l'invariance (§3.8),
@@ -2433,6 +2475,7 @@ de `ordonnanceur.md`, `frame.md` et `reglages.md`.
 | … : valeurs supposées (M4) | `parallel_min_moves` retiré (l'ordonnanceur décide sur `WorkPlan`) ; propagation choisie par coûts étalonnés au démarrage ; repli de cache en constante nommée | §3.5, §3.8, §3.12, §9 |
 | … : noms | identifiants repris d'une autre bibliothèque renommés (table ci-dessous) ; « (Actor) » retiré | partout |
 | … : mineurs | tests nommés ; C-10 au plan de mesures ; question 4 selon DEC-083 et DEC-086 ; `serde` à l'exécution ; `syn` avec `full` ; alignement par `CacheAligned` ; tailles recalculées ; contradictions levées ; `reserve_entities` sur une tranche fournie ; `shipyard` aux alternatives ; commutateur qui marque la ligne | §3.3, §3.5, §3.6, §3.10, §10, §11, §12, §13 |
+| Tour de clôture | `WorldRead` et `WorldAccess` par `World`, `StorageReadView`, `BoundaryReadsResource` ; règle d'étalement de l'ordonnanceur pour les nœuds de magasin ; étalonnage de la propagation sur des workers de frame ; `World::trim` au nœud S5 avec `ResourceDecl::trim` ; lot de service au lieu du « point de service du conducteur » | §3.8, §3.12, §3.16, §4, §5, §13 |
 
 **Noms à nous** (relecture de conformité, tranché par l'agent qui conduit le chantier : un terme
 générique du métier reste permis — `World`, `Entity`, `Component`, `Resource`, `Query`,
@@ -2578,6 +2621,7 @@ Ses réponses au tour d'accord (`13a337d`, §13, points 10 à 13), dont ce desig
 |---------|---------|
 | La réflexion porte la documentation, les bornes, les unités, les motifs | **acceptée** ; aucune dérivation `serde` sur les types de commandes : `serde_json` lit par `ReflectSeed` et écrit par `ReflectSer`, les deux dans `t3dd_reflect`, option `serde` (§3.14, tour d'accord point 6) |
 | Le monde implémente `WorldAccess` ; lectures parallèles à la frontière | **acceptée pour `as_any` et `as_any_mut`** (le monde lui-même, que le gestionnaire convertit en `World`). **Refusée telle qu'écrite pour `resource` et `resource_mut`**, avec la raison : une ressource vit dans une cellule à emprunt contrôlé de `WorldCells`, que les nœuds tiennent aussi ; même `&mut World` ne donne pas de référence nue sans garde d'emprunt, et une garde ne peut pas être rendue derrière `&dyn Any` sans allocation. Forme que ce design implémente : `with_resource(&self, id, f: &mut dyn FnMut(&dyn Any)) -> bool` et `with_resource_mut(&mut self, id, f: &mut dyn FnMut(&mut dyn Any)) -> bool` (une fermeture, ni allocation ni attente) ; **repris** par `commandes.md` (`391a616`) |
+| (tour de clôture, `1a9ad54`) `World` implémente `WorldRead` et `WorldAccess` ; la vue du nœud de lecture sur sa `StorageShare` implémente `WorldRead` ; une ressource `BoundaryReads` par monde | **acceptée** (§3.16, §4) : `StorageReadView` pour la vue ; `BoundaryReadsResource`, ressource du socle créée avec chaque monde, qui enveloppe le type de `t3dd_command` |
 | `CommandSender` | **devient** `DeferredWriter::send` (tour d'accord, point 5 ; §3.8) |
 | (troisième passe) la valeur de départ d'un type et `field_mut` par rang pour tout type d'argument | **donnés** : `TypeDesc::default_value`, exigée pour un type d'argument et refusée à l'enregistrement de la commande sinon ; `field_mut` dans le trait `Reflect` pour tout type dérivé et tout type fourni (§3.14) |
 | `applied_at_frame` et l'indice de pas (`frame.md` §3.7) | sans objet ici |
@@ -2592,7 +2636,10 @@ des allocations par thread. Qui assemble les nœuds de `StartOutput` en graphe :
 `ordonnanceur.md` compile. **`Mat3` : acceptée** (`core.md` `1d68a3f`) : `Mat3` (`f32`, colonnes
 `x_axis`, `y_axis`, `z_axis`, `from_cols_array`, `to_cols_array`) et
 `WorldPosition::offset_linear(linear, local)`, que la propagation emploie (§3.12) pour
-`global.position = parent.position + parent.linear × local.position`, en `f64`.
+`global.position = parent.position + parent.linear × local.position`, en `f64`. Tour de clôture (`ee9006c`) : `World::trim` est appelé au nœud S5 du lot de service, à côté de
+`RunningModule::trim`, qui ne reçoit plus le monde ; ce qu'un module garde dans le monde est vidé
+par `World::trim`, par la fonction de vidage que sa ressource déclare (§5). `TrackId` vit dans
+`t3dd_base` : ce design ne le nomme pas (un monde ne connaît pas sa piste).
 
 ### Ce que ce design fournit à `scene.md`, et ce qu'il lui laisse
 
