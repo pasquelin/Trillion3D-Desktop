@@ -16,14 +16,16 @@
 //! fastest level of cores, the page, the number of the fastest cores); builds the loads
 //! (`loops/`) once per variant, each in a build folder of its own, the CPU level given by
 //! `--config` and the release profile restated by `--config`, and checks that each build is
-//! the one asked for; prepares part D (`derive/`, copied outside the tree, its dependencies
-//! fetched); then runs every launch of every run, the launches of a run in an order rotated at
-//! each run, with the conditions of the machine read after each; counts the allocations of A4
-//! and A5 once; times part D; puts the samples of every launch together and computes, for each
-//! question, the figures its rule reads.
+//! the one asked for; prepares part D (`derive/`, copied under `target/`, outside the
+//! workspace, its dependencies fetched); then runs every launch of every run, the launches of a
+//! run in an order drawn from the seed (the launches of A8 in rounds of every candidate), with
+//! the conditions of the machine read after each; counts the allocations of A4 and A5 once;
+//! times part D; puts the samples of every launch together and computes, for each question,
+//! the figures its rule reads. When anything fails, what passed is put together and written in
+//! the raw folder (`partial-summary.json`) before the run stops on the error.
 //!
 //! Settings, besides those of `bench-runner` (each an environment variable; a list is written
-//! with commas):
+//! with commas, and a list of numbers is read sorted, each value once):
 //!
 //! | Variable | Default | Meaning |
 //! |----------|---------|---------|
@@ -39,6 +41,7 @@
 //! | `T3DD_PREP_ECS_PAGE_BYTES` | read on the machine | the memory page |
 //! | `T3DD_PREP_ECS_FAST_CORES` | read on the machine | cores of the fastest level |
 //! | `T3DD_PREP_ECS_CHUNK_FRACTION` | 0.5 | fraction of the L1 cache a chunk targets, outside B1 |
+//! | `T3DD_PREP_ECS_CHUNK_CEILING_BYTES` | 1048576 | the most a chunk targets (the page is the least) |
 //! | `T3DD_PREP_ECS_MIN_ROWS` | 64 | least rows of a chunk |
 //! | `T3DD_PREP_ECS_MAX_ROWS` | 16384 | most rows of a chunk |
 //! | `T3DD_PREP_ECS_SPARE_PER_COLUMN` | 1 | empty chunks a column keeps |
@@ -54,13 +57,15 @@
 //! | `T3DD_PREP_ECS_A8_SAMPLES` | 10 | launches per candidate in A8 over all runs; at least 10 for a measure |
 //! | `T3DD_PREP_ECS_B2_FRACTIONS` | `0.01,0.1,1` | rows really changed in B2 |
 //! | `T3DD_PREP_ECS_C_SIZES` | `65536,1048576` | positions of C |
+//! | `T3DD_PREP_ECS_C2_POINT` | `100,-200,300` | the point of C2 (three coordinates, in order) |
+//! | `T3DD_PREP_ECS_C2_RADIUS` | 800 | the distance under which C2 counts a position |
 //! | `T3DD_PREP_ECS_E_THREADS` | the fastest cores | threads of E |
 //! | `T3DD_PREP_ECS_E_FRACTIONS` | the smallest and largest of B1 | chunk sizes of E |
 //! | `T3DD_PREP_ECS_E_BATCHES` | `1,2,4,8,16` | least chunks per batch of E |
 //! | `T3DD_PREP_ECS_F_SIZES` | `1000000,4000000` | rows of F |
 //! | `T3DD_PREP_ECS_F_THREADS` | the fastest cores | threads of F (besides one) |
 //! | `T3DD_PREP_ECS_F_FRACTIONS` | the smallest and largest of B1 | chunk sizes of F |
-//! | `T3DD_PREP_ECS_F_EXPONENT` | 6 | decimal exponents of the values of F, in `[-x, x)` |
+//! | `T3DD_PREP_ECS_F_EXPONENT` | 6 | decimal exponents of the values of F, in `[-x, x)`; at most 11 |
 //! | `T3DD_PREP_ECS_ALLOCATION_WARMUP` | 3 | passes before the allocations of A4 and A5 are counted |
 //! | `T3DD_PREP_ECS_ALLOCATION_PASSES` | 3 | passes over which they are counted |
 //! | `T3DD_PREP_ECS_D_STRUCTS` | 150 | structures of part D |
@@ -111,13 +116,15 @@ const MEMORY_CANDIDATES: [&str; 5] = ["t0", "t1", "t1b", "bevy_ecs", "hecs"];
 
 const LEAST_SAMPLES: u64 = 10;
 const LEAST_TRIAL_SAMPLES: u64 = 1;
-/// The most a chunk targets, and its least (the page), as the design's rule writes them.
-const CHUNK_CEILING_BYTES: u64 = 1 << 20;
+/// The most decimal exponent of the values of F whose exact sum the 128 bits of its
+/// accumulator hold at 4 000 000 rows and more (the spread of magnitudes, the 24 bits of a
+/// mantissa and the count of values: 12 would need 126 bits).
+const F_EXPONENT_MOST: f64 = 11.0;
 /// Thread counts of A7 when the fastest level has enough cores (the demand's list).
 const A7_THREADS: [u64; 5] = [1, 2, 4, 6, 8];
 
 /// The release profile of `loops/Cargo.toml`, given again by `--config` (see prep-maths).
-const PINNED_PROFILE: [&str; 7] = [
+const PINNED_PROFILE: [&str; 8] = [
     "profile.release.opt-level=3",
     "profile.release.lto=\"fat\"",
     "profile.release.codegen-units=1",
@@ -125,6 +132,7 @@ const PINNED_PROFILE: [&str; 7] = [
     "profile.release.debug-assertions=false",
     "profile.release.overflow-checks=false",
     "profile.release.incremental=false",
+    "profile.release.strip=\"symbols\"",
 ];
 
 // The three lists below come from `xtask/src/provenance.rs`, as in prep-maths: a test reads
@@ -162,25 +170,36 @@ fn list_setting<T: std::str::FromStr>(name: &str, default: &str) -> Result<Vec<T
         .map_err(|_| Stop::Usage(format!("{name}: cannot read '{text}'")))
 }
 
-/// A list setting of whole numbers.
+/// A list setting of whole numbers, sorted, each value once (a value given twice would make
+/// two cases of the same name).
 fn wholes_setting(name: &str, default: &str, least: u64) -> Result<Vec<u64>, Stop> {
-    let list: Vec<u64> = list_setting(name, default)?;
+    let mut list: Vec<u64> = list_setting(name, default)?;
     if list.iter().any(|&x| x < least) {
         return Err(Stop::Usage(format!(
             "{name}: every value must be at least {least}"
         )));
     }
+    list.sort_unstable();
+    list.dedup();
     Ok(list)
 }
 
-/// A list setting of numbers, each in `[low, high]`.
-fn reals_setting(name: &str, default: &str, low: f64, high: f64) -> Result<Vec<f64>, Stop> {
+/// A list setting of numbers in their order, each in `[low, high]`.
+fn reals_in_order(name: &str, default: &str, low: f64, high: f64) -> Result<Vec<f64>, Stop> {
     let list: Vec<f64> = list_setting(name, default)?;
     if list.iter().any(|x| !(low..=high).contains(x)) {
         return Err(Stop::Usage(format!(
             "{name}: every value must be in [{low}, {high}]"
         )));
     }
+    Ok(list)
+}
+
+/// A list setting of numbers, each in `[low, high]`, sorted, each value once.
+fn reals_setting(name: &str, default: &str, low: f64, high: f64) -> Result<Vec<f64>, Stop> {
+    let mut list = reals_in_order(name, default, low, high)?;
+    list.sort_by(f64::total_cmp);
+    list.dedup();
     Ok(list)
 }
 
@@ -234,8 +253,8 @@ fn read_fast_cores() -> Option<u64> {
 }
 
 /// The target size of a chunk for `fraction` of the cache: the largest power of two not above
-/// it, bounded by the page and 1 MiB.
-fn target_bytes(fraction: f64, l1d: u64, page: u64) -> u64 {
+/// it, bounded by the page and `ceiling` (as the design's rule writes them).
+fn target_bytes(fraction: f64, l1d: u64, page: u64, ceiling: u64) -> u64 {
     // Truncated on purpose: the bytes that fit.
     let wanted = (fraction * l1d as f64) as u64;
     let power = if wanted == 0 {
@@ -243,7 +262,7 @@ fn target_bytes(fraction: f64, l1d: u64, page: u64) -> u64 {
     } else {
         1u64 << (63 - wanted.leading_zeros())
     };
-    power.clamp(page.min(CHUNK_CEILING_BYTES), CHUNK_CEILING_BYTES)
+    power.clamp(page.min(ceiling), ceiling)
 }
 
 /// The settings of the bench, as read.
@@ -313,22 +332,27 @@ fn read_params(trial: bool) -> Result<Params, Stop> {
     let fast = fast_cores.0;
 
     let chunk_fraction = real_setting("T3DD_PREP_ECS_CHUNK_FRACTION", 0.5, 0.001, 64.0)?;
-    let min_rows = whole_setting("T3DD_PREP_ECS_MIN_ROWS", 64, 1)?;
-    let max_rows = whole_setting("T3DD_PREP_ECS_MAX_ROWS", 16384, 1)?;
-    if min_rows > max_rows {
+    let chunk_ceiling = whole_setting("T3DD_PREP_ECS_CHUNK_CEILING_BYTES", 1 << 20, 1)?;
+    if !chunk_ceiling.is_power_of_two() {
         return Err(Stop::Usage(
-            "T3DD_PREP_ECS_MIN_ROWS must not exceed T3DD_PREP_ECS_MAX_ROWS".into(),
+            "T3DD_PREP_ECS_CHUNK_CEILING_BYTES must be a power of two".into(),
         ));
     }
-    let mut fractions = reals_setting(
+    let min_rows = whole_setting("T3DD_PREP_ECS_MIN_ROWS", 64, 1)?;
+    let max_rows = whole_setting("T3DD_PREP_ECS_MAX_ROWS", 16384, 1)?;
+    // A chunk holds a power of two of rows: the least is raised to one.
+    if min_rows.next_power_of_two() > max_rows {
+        return Err(Stop::Usage(
+            "T3DD_PREP_ECS_MIN_ROWS, raised to a power of two, must not exceed T3DD_PREP_ECS_MAX_ROWS".into(),
+        ));
+    }
+    let fractions = reals_setting(
         "T3DD_PREP_ECS_B1_FRACTIONS",
         "0.125,0.25,0.5,1,2",
         0.001,
         64.0,
     )?;
-    fractions.sort_by(f64::total_cmp);
-    fractions.dedup();
-    let target = |f: f64| target_bytes(f, l1d.0, page.0);
+    let target = |f: f64| target_bytes(f, l1d.0, page.0, chunk_ceiling);
     let label = |f: f64| format!("{f}xL1={}B", target(f));
     let mut b1: Vec<(String, Option<f64>, Option<u64>)> = fractions
         .iter()
@@ -353,6 +377,12 @@ fn read_params(trial: bool) -> Result<Params, Stop> {
         .map(|k| k.to_string())
         .collect();
     let a7_threads = wholes_setting("T3DD_PREP_ECS_A7_THREADS", &default_threads.join(","), 1)?;
+    let c2_point = reals_in_order("T3DD_PREP_ECS_C2_POINT", "100,-200,300", -1e9, 1e9)?;
+    if c2_point.len() != 3 {
+        return Err(Stop::Usage(
+            "T3DD_PREP_ECS_C2_POINT: three coordinates are required".into(),
+        ));
+    }
     let loads = json!({
         "sizes": wholes_setting("T3DD_PREP_ECS_SIZES", "10000,100000,1000000,4000000", 16)?,
         "sample_ms": whole_setting("T3DD_PREP_ECS_SAMPLE_MS", 20, 1)?,
@@ -360,6 +390,7 @@ fn read_params(trial: bool) -> Result<Params, Stop> {
         "seed": whole_setting("T3DD_PREP_ECS_SEED", 20_261_117, 0)?,
         "chunk": {
             "fraction": chunk_fraction,
+            "ceiling_bytes": chunk_ceiling,
             "target_bytes": target(chunk_fraction),
             "min_rows": min_rows,
             "max_rows": max_rows,
@@ -376,13 +407,15 @@ fn read_params(trial: bool) -> Result<Params, Stop> {
         "a8_n": whole_setting("T3DD_PREP_ECS_A8_ENTITIES", 1_000_000, 1)?,
         "b2_fractions": reals_setting("T3DD_PREP_ECS_B2_FRACTIONS", "0.01,0.1,1", 0.0, 1.0)?,
         "c_sizes": wholes_setting("T3DD_PREP_ECS_C_SIZES", "65536,1048576", 16)?,
+        "c2_point": c2_point,
+        "c2_radius": real_setting("T3DD_PREP_ECS_C2_RADIUS", 800.0, 0.001, 1e9)?,
         "e_threads": whole_setting("T3DD_PREP_ECS_E_THREADS", fast, 1)?,
         "e_chunks": chunk_list(&e_fractions),
         "e_batches": wholes_setting("T3DD_PREP_ECS_E_BATCHES", "1,2,4,8,16", 1)?,
         "f_sizes": wholes_setting("T3DD_PREP_ECS_F_SIZES", "1000000,4000000", 16)?,
         "f_threads": whole_setting("T3DD_PREP_ECS_F_THREADS", fast, 1)?,
         "f_chunks": chunk_list(&f_fractions),
-        "f_exponent": real_setting("T3DD_PREP_ECS_F_EXPONENT", 6.0, 0.0, 30.0)?,
+        "f_exponent": real_setting("T3DD_PREP_ECS_F_EXPONENT", 6.0, 0.0, F_EXPONENT_MOST)?,
     });
     Ok(Params {
         parts,
@@ -490,10 +523,42 @@ fn built_as_asked(variant: &Variant, cpu: &str, compiled: &Value) -> bool {
         && compiled["debug_assertions"] == json!(false)
 }
 
-/// The order of the launches in run `run`: rotated by one at each run.
-fn rotated<T: Clone>(list: &[T], run: usize) -> Vec<T> {
-    let n = list.len();
-    (0..n).map(|k| list[(k + run) % n].clone()).collect()
+/// `list` in an order drawn from `seed` (Fisher-Yates on SplitMix64, as the loads draw).
+fn shuffled<T>(mut list: Vec<T>, seed: u64) -> Vec<T> {
+    let mut state = seed;
+    let mut next = || {
+        state = state.wrapping_add(0x9e37_79b9_7f4a_7c15);
+        let mut z = state;
+        z = (z ^ (z >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
+        z = (z ^ (z >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
+        z ^ (z >> 31)
+    };
+    for k in (1..list.len()).rev() {
+        // The rank below `k + 1` by multiplication: no division.
+        let j = ((u128::from(next()) * (k as u128 + 1)) >> 64) as usize;
+        list.swap(k, j);
+    }
+    list
+}
+
+/// The launches of run `run`: each timed launch, and each round of A8 (one launch of every
+/// candidate, in an order drawn too), in an order drawn from `seed` and the run.
+fn launches_of_run(timed: &[Launch], memory_rounds: u64, seed: u64, run: u64) -> Vec<Launch> {
+    let mut slots: Vec<Vec<Launch>> = timed.iter().map(|l| vec![l.clone()]).collect();
+    for round in 0..memory_rounds {
+        let candidates = MEMORY_CANDIDATES
+            .iter()
+            .map(|&candidate| Launch::Memory { candidate, round })
+            .collect();
+        slots.push(shuffled(
+            candidates,
+            seed ^ run.rotate_left(32) ^ (round + 1),
+        ));
+    }
+    shuffled(slots, seed ^ run.rotate_left(32))
+        .into_iter()
+        .flatten()
+        .collect()
 }
 
 /// The samples of run `run` of `total` split over `runs`.
@@ -508,8 +573,8 @@ enum Launch {
     Main,
     /// A7 at this number of threads.
     Parallel(u64),
-    /// A8 for this candidate.
-    Memory(&'static str),
+    /// A8 for this candidate, in this round of the run.
+    Memory { candidate: &'static str, round: u64 },
 }
 
 #[derive(Default)]
@@ -546,7 +611,8 @@ impl PrepEcs {
         Ok(v)
     }
 
-    /// Runs one launch of `variant` with `params`; its output read back.
+    /// Runs one launch of `variant` with `params`; its output read back, also when a case
+    /// failed its check (exit status 1: the output says which, `check_failed`).
     fn launch(
         &self,
         context: &Context,
@@ -567,7 +633,8 @@ impl PrepEcs {
             .arg(&output)
             .status()
             .map_err(|e| Stop::Failed(format!("prep-ecs-loops: {e}")))?;
-        if !status.success() {
+        // 1: a case failed its check, the output written; any other failure wrote nothing.
+        if !status.success() && status.code() != Some(1) {
             return Err(Stop::Failed(format!(
                 "the launch {name} failed ({status}); its output: {}",
                 output.display()
@@ -638,7 +705,12 @@ impl Bench for PrepEcs {
             "facet",
         ];
         let mut versions: Vec<Value> = Vec::new();
-        for folder in [&loops, &root.join(derive::PROJECT)] {
+        let derive_folder = root.join(derive::PROJECT);
+        let mut folders = vec![&loops];
+        if self.params()?.wants("D") {
+            folders.push(&derive_folder);
+        }
+        for folder in folders {
             let meta = text_in(
                 folder,
                 "cargo",
@@ -706,11 +778,89 @@ impl Bench for PrepEcs {
     }
 
     fn run(&mut self, context: &Context) -> Result<Value, Stop> {
+        let mut gathered = Gathered::default();
+        let outcome = self.gather(context, &mut gathered);
+        stats::summarise(&mut gathered.merged);
         let p = self.params()?;
-        let mut launches: Vec<Launch> = Vec::new();
+        if let Err(stop) = outcome {
+            // What passed, put together, kept beside the raw outputs; nothing is published as
+            // a result.
+            let path = context.raw.join("partial-summary.json");
+            let message = match &stop {
+                Stop::Usage(m) | Stop::Refused(m) | Stop::Load(m) | Stop::Failed(m) => m.clone(),
+            };
+            let partial = json!({
+                "error": message,
+                "runs": gathered.log,
+                "memory": gathered.memory,
+                "allocations": gathered.allocations,
+                "part_d": gathered.part_d,
+                "cases": gathered.merged,
+            });
+            let kept = serde_json::to_string_pretty(&partial)
+                .map_err(|e| e.to_string())
+                .and_then(|t| std::fs::write(&path, t + "\n").map_err(|e| e.to_string()));
+            let fate = match kept {
+                Ok(()) => format!("what passed is in {}", path.display()),
+                Err(e) => format!("what passed could not be kept ({e})"),
+            };
+            return Err(match stop {
+                Stop::Failed(m) => Stop::Failed(format!("{m}; {fate}")),
+                other => other,
+            });
+        }
+        let fractions: Vec<(String, Option<f64>)> =
+            p.b1.iter().map(|(l, f, _)| (l.clone(), *f)).collect();
+        let questions = stats::questions(
+            &gathered.merged,
+            &fractions,
+            &gathered.memory,
+            &gathered.part_d,
+        );
+        Ok(json!({
+            "toolchain": self.toolchain,
+            "resolved_versions": self.versions,
+            "builds": self.builds,
+            "machine_facts_for_the_rules": {
+                "l1d_bytes": { "value": p.l1d.0, "found": p.l1d.1, "key": "hw.perflevel0.l1dcachesize (fastest level), else hw.l1dcachesize, else Linux sysfs" },
+                "page_bytes": { "value": p.page.0, "found": p.page.1 },
+                "fast_cores": { "value": p.fast_cores.0, "found": p.fast_cores.1, "key": "hw.perflevel0.physicalcpu, else the available parallelism" },
+                "chunk_sizes": p.b1.iter().map(|(l, f, t)| json!({ "label": l, "fraction_of_l1d": f, "target_bytes": t })).collect::<Vec<_>>(),
+            },
+            "protocol_of_the_inputs": gathered.protocol,
+            "absent": gathered.absent,
+            "noise_rule": "a gap between two medians is read only past twice the larger interquartile range of the two; otherwise: in the noise. Against a threshold (a factor of the other), the other's median and interquartile range are scaled by the factor; a difference of medians takes the larger interquartile range of its terms",
+            "runs": gathered.log,
+            "questions": questions,
+            "allocations": gathered.allocations,
+            "memory": gathered.memory,
+            "part_d": gathered.part_d,
+            "cases": gathered.merged,
+        }))
+    }
+}
+
+/// What the launches gave so far.
+#[derive(Default)]
+struct Gathered {
+    merged: Vec<Value>,
+    absent: Value,
+    protocol: Value,
+    memory: Vec<Value>,
+    log: Vec<Value>,
+    allocations: Value,
+    part_d: Value,
+}
+
+impl PrepEcs {
+    /// Runs every launch of every run, the count of the allocations and part D, into
+    /// `gathered`; stops at the first failure, what passed kept there.
+    fn gather(&self, context: &Context, gathered: &mut Gathered) -> Result<(), Stop> {
+        let p = self.params()?;
+        let mut timed: Vec<Launch> = Vec::new();
         let main_parts: Vec<&str> = MAIN_PARTS.iter().copied().filter(|m| p.wants(m)).collect();
         if !main_parts.is_empty() {
-            launches.push(Launch::Main);
+            timed.push(Launch::Main);
         }
         if p.wants("A7") {
             for k in p.loads["a7_threads"]
@@ -719,16 +869,9 @@ impl Bench for PrepEcs {
                 .flatten()
                 .filter_map(Value::as_u64)
             {
-                launches.push(Launch::Parallel(k));
+                timed.push(Launch::Parallel(k));
             }
         }
-        if p.wants("A8") {
-            launches.extend(MEMORY_CANDIDATES.iter().map(|c| Launch::Memory(c)));
-        }
-        let mut merged: Vec<Value> = Vec::new();
-        let (mut absent, mut protocol) = (Value::Null, Value::Null);
-        let mut memory: Vec<Value> = Vec::new();
-        let mut log = Vec::new();
         let base = |samples: u64, order_seed: u64| {
             let mut v = p.loads.clone();
             v["samples"] = json!(samples);
@@ -738,59 +881,51 @@ impl Bench for PrepEcs {
         let seed = p.loads["seed"].as_u64().unwrap_or(0);
         for run in 0..p.runs {
             let samples = samples_of_run(p.samples, p.runs, run);
-            let memory_launches = samples_of_run(p.a8_samples, p.runs, run);
+            let memory_rounds = if p.wants("A8") {
+                samples_of_run(p.a8_samples, p.runs, run)
+            } else {
+                0
+            };
             let order_seed = seed.wrapping_add(run);
-            for launch in rotated(&launches, run as usize) {
-                let (variant, name, params, repeats) = match &launch {
+            for launch in launches_of_run(&timed, memory_rounds, order_seed, run) {
+                let (variant, name, params) = match &launch {
                     Launch::Main => {
                         let mut v = base(samples, order_seed);
                         v["mode"] = json!("timed");
                         v["parts"] = json!(main_parts);
-                        (&MAIN, format!("main-run{run}"), v, 1)
+                        (&MAIN, format!("main-run{run}"), v)
                     }
                     Launch::Parallel(k) => {
                         let mut v = base(samples, order_seed);
                         v["mode"] = json!("timed");
                         v["parts"] = json!(["A7"]);
                         v["threads"] = json!(k);
-                        (&MULTI_THREADED, format!("a7-{k}-threads-run{run}"), v, 1)
+                        (&MULTI_THREADED, format!("a7-{k}-threads-run{run}"), v)
                     }
-                    Launch::Memory(candidate) => {
+                    Launch::Memory { candidate, round } => {
                         let mut v = base(1, order_seed);
                         v["mode"] = json!("memory");
                         v["memory"] = json!({ "candidate": candidate, "n": p.loads["a8_n"] });
-                        (
-                            &MAIN,
-                            format!("a8-{candidate}-run{run}"),
-                            v,
-                            memory_launches,
-                        )
+                        (&MAIN, format!("a8-{candidate}-run{run}-{round}"), v)
                     }
                 };
-                for repeat in 0..repeats {
-                    let name = if repeats > 1 {
-                        format!("{name}-{repeat}")
-                    } else {
-                        name.clone()
-                    };
-                    let out = self.launch(context, variant, &name, &params)?;
-                    match &launch {
-                        Launch::Memory(_) => memory.push(out["memory"].clone()),
-                        _ => {
-                            stats::merge(&mut merged, &out).map_err(Stop::Failed)?;
-                            if absent.is_null() {
-                                absent = out["absent"].clone();
-                                protocol = out["protocol"].clone();
-                            }
+                let out = self.launch(context, variant, &name, &params)?;
+                gathered.log.push(json!({ "run": run, "launch": name, "conditions_after": context.machine.conditions() }));
+                match &launch {
+                    Launch::Memory { .. } => gathered.memory.push(out["memory"].clone()),
+                    _ => {
+                        if gathered.absent.is_null() {
+                            gathered.absent = out["absent"].clone();
+                            gathered.protocol = out["protocol"].clone();
                         }
+                        stats::merge(&mut gathered.merged, &out)
+                            .map_err(|e| Stop::Failed(format!("launch {name}: {e}")))?;
                     }
-                    log.push(json!({ "run": run, "launch": name, "conditions_after": context.machine.conditions() }));
                 }
             }
         }
-        stats::summarise(&mut merged);
 
-        let allocations = if p.wants("A4") || p.wants("A5") {
+        if p.wants("A4") || p.wants("A5") {
             let mut v = base(1, seed);
             v["mode"] = json!("allocations");
             v["parts"] = json!(
@@ -802,44 +937,29 @@ impl Bench for PrepEcs {
             v["allocation_warmup_passes"] = json!(p.allocation.0);
             v["allocation_passes"] = json!(p.allocation.1);
             let out = self.launch(context, &COUNTING, "allocations", &v)?;
-            log.push(json!({ "launch": "allocations", "conditions_after": context.machine.conditions() }));
-            out["cases"].clone()
-        } else {
-            Value::Null
-        };
+            gathered.log.push(json!({ "launch": "allocations", "conditions_after": context.machine.conditions() }));
+            gathered.allocations = out["cases"].clone();
+            let failed: Vec<String> = out["cases"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter(|c| !c["check_failed"].is_null())
+                .map(|c| format!("{}: {}", c["id"], c["check_failed"]))
+                .collect();
+            if !failed.is_empty() {
+                return Err(Stop::Failed(format!(
+                    "the count of the allocations: {}",
+                    failed.join("; ")
+                )));
+            }
+        }
 
-        let part_d = if p.wants("D") {
+        if p.wants("D") {
             let before = context.machine.conditions();
-            let d = derive::run(&context.root, &context.raw, &p.derive)?;
-            log.push(json!({ "launch": "part D", "conditions_before": before, "conditions_after": context.machine.conditions() }));
-            d
-        } else {
-            Value::Null
-        };
-
-        let fractions: Vec<(String, Option<f64>)> =
-            p.b1.iter().map(|(l, f, _)| (l.clone(), *f)).collect();
-        let questions = stats::questions(&merged, &fractions, &memory, &part_d);
-        Ok(json!({
-            "toolchain": self.toolchain,
-            "resolved_versions": self.versions,
-            "builds": self.builds,
-            "machine_facts_for_the_rules": {
-                "l1d_bytes": { "value": p.l1d.0, "found": p.l1d.1, "key": "hw.perflevel0.l1dcachesize (fastest level), else hw.l1dcachesize, else Linux sysfs" },
-                "page_bytes": { "value": p.page.0, "found": p.page.1 },
-                "fast_cores": { "value": p.fast_cores.0, "found": p.fast_cores.1, "key": "hw.perflevel0.physicalcpu, else the available parallelism" },
-                "chunk_sizes": p.b1.iter().map(|(l, f, t)| json!({ "label": l, "fraction_of_l1d": f, "target_bytes": t })).collect::<Vec<_>>(),
-            },
-            "protocol_of_the_inputs": protocol,
-            "absent": absent,
-            "noise_rule": "a gap between two medians is read only past twice the larger interquartile range of the two; otherwise: in the noise",
-            "runs": log,
-            "questions": questions,
-            "allocations": allocations,
-            "memory": memory,
-            "part_d": part_d,
-            "cases": merged,
-        }))
+            gathered.part_d = derive::run(&context.root, &context.raw, &p.derive)?;
+            gathered.log.push(json!({ "launch": "part D", "conditions_before": before, "conditions_after": context.machine.conditions() }));
+        }
+        Ok(())
     }
 }
 
@@ -849,18 +969,45 @@ mod tests {
 
     #[test]
     fn a_chunk_target_is_a_power_of_two_between_the_page_and_one_mebibyte() {
-        assert_eq!(target_bytes(0.5, 128 * 1024, 16 * 1024), 64 * 1024);
-        assert_eq!(target_bytes(0.125, 128 * 1024, 16 * 1024), 16 * 1024);
-        assert_eq!(target_bytes(0.125, 32 * 1024, 16 * 1024), 16 * 1024);
-        assert_eq!(target_bytes(0.5, 48 * 1024, 4 * 1024), 16 * 1024);
-        assert_eq!(target_bytes(64.0, 128 * 1024, 16 * 1024), 1 << 20);
+        let mib = 1 << 20;
+        assert_eq!(target_bytes(0.5, 128 * 1024, 16 * 1024, mib), 64 * 1024);
+        assert_eq!(target_bytes(0.125, 128 * 1024, 16 * 1024, mib), 16 * 1024);
+        assert_eq!(target_bytes(0.125, 32 * 1024, 16 * 1024, mib), 16 * 1024);
+        assert_eq!(target_bytes(0.5, 48 * 1024, 4 * 1024, mib), 16 * 1024);
+        assert_eq!(target_bytes(64.0, 128 * 1024, 16 * 1024, mib), mib);
+        assert_eq!(target_bytes(64.0, 128 * 1024, 16 * 1024, 1 << 18), 1 << 18);
     }
 
     #[test]
-    fn launches_take_turns() {
-        assert_eq!(rotated(&[1, 2, 3], 0), vec![1, 2, 3]);
-        assert_eq!(rotated(&[1, 2, 3], 1), vec![2, 3, 1]);
-        assert_eq!(rotated::<u8>(&[], 1), Vec::<u8>::new());
+    fn launches_are_drawn_and_a8_goes_by_rounds() {
+        let mut drawn = shuffled((0..10).collect::<Vec<u32>>(), 7);
+        assert_eq!(drawn, shuffled((0..10).collect::<Vec<u32>>(), 7));
+        assert_ne!(drawn, shuffled((0..10).collect::<Vec<u32>>(), 8));
+        drawn.sort_unstable();
+        assert_eq!(drawn, (0..10).collect::<Vec<u32>>());
+        assert!(shuffled(Vec::<u8>::new(), 1).is_empty());
+        let timed = [Launch::Main, Launch::Parallel(1), Launch::Parallel(2)];
+        let run = launches_of_run(&timed, 2, 5, 0);
+        assert_eq!(run.len(), 3 + 2 * MEMORY_CANDIDATES.len());
+        assert_ne!(run, launches_of_run(&timed, 2, 5, 1));
+        // The launches of A8 come in rounds: every candidate once before any twice.
+        let memory: Vec<&Launch> = run
+            .iter()
+            .filter(|l| matches!(l, Launch::Memory { .. }))
+            .collect();
+        for round in memory.chunks(MEMORY_CANDIDATES.len()) {
+            let mut seen: Vec<(&str, u64)> = round
+                .iter()
+                .filter_map(|l| match l {
+                    Launch::Memory { candidate, round } => Some((*candidate, *round)),
+                    _ => None,
+                })
+                .collect();
+            assert!(seen.windows(2).all(|w| w[0].1 == w[1].1), "{seen:?}");
+            seen.sort_unstable();
+            seen.dedup();
+            assert_eq!(seen.len(), MEMORY_CANDIDATES.len());
+        }
         assert_eq!((0..3).map(|r| samples_of_run(21, 3, r)).sum::<u64>(), 21);
         assert_eq!(
             (0..3).map(|r| samples_of_run(10, 3, r)).collect::<Vec<_>>(),
@@ -915,9 +1062,6 @@ mod tests {
             .collect();
         assert!(written.len() >= 4, "{written:?}");
         for (key, value) in written {
-            if key == "strip" {
-                continue;
-            }
             let pinned = PINNED_PROFILE
                 .iter()
                 .find_map(|s| s.strip_prefix(&format!("profile.release.{key}=")));

@@ -88,7 +88,11 @@ impl ChunkRule {
             return CONTIGUOUS_SHIFT;
         };
         let fit = target.checked_div(row_bytes).unwrap_or(self.max_rows);
-        let rows = fit.clamp(self.min_rows.max(1), self.max_rows.max(1));
+        let most = self.max_rows.max(1);
+        // The least raised to a power of two first, so that the bound holds after the rounding
+        // down below (100 rows at least gives chunks of 128, not 64); never above the most.
+        let least = self.min_rows.max(1).next_power_of_two().min(most);
+        let rows = fit.clamp(least, most);
         // The largest power of two not above `rows`.
         usize::BITS - 1 - rows.leading_zeros()
     }
@@ -526,6 +530,18 @@ impl World {
             .collect()
     }
 
+    /// The one archetype that holds every type of `bits`; refused when there are none or
+    /// several (a load written for one archetype would leave the others out).
+    pub fn single_archetype(&self, bits: u128) -> Result<usize, String> {
+        match self.matching(bits)[..] {
+            [a] => Ok(a),
+            ref other => Err(format!(
+                "{} archetypes hold the types of the load, one expected",
+                other.len()
+            )),
+        }
+    }
+
     fn archetype_of(&mut self, bits: u128) -> usize {
         if let Some(&a) = self.by_bits.get(&bits) {
             return a;
@@ -738,16 +754,18 @@ pub fn position_differs(a: &Position, b: &Position) -> bool {
     (a.x != b.x) | (a.y != b.y) | (a.z != b.z)
 }
 
-/// The same for a pose.
+/// The same for a pose, on the bits of each field: a field copied unchanged has the same bits,
+/// which the compiler sees (a comparison of floats would not let it drop the comparison of a
+/// rotation with itself: `x != x` holds for a NaN).
 #[inline(always)]
 pub fn pose_differs(a: &PoseF64, b: &PoseF64) -> bool {
-    (a.position[0] != b.position[0])
-        | (a.position[1] != b.position[1])
-        | (a.position[2] != b.position[2])
-        | (a.rotation[0] != b.rotation[0])
-        | (a.rotation[1] != b.rotation[1])
-        | (a.rotation[2] != b.rotation[2])
-        | (a.rotation[3] != b.rotation[3])
+    (a.position[0].to_bits() != b.position[0].to_bits())
+        | (a.position[1].to_bits() != b.position[1].to_bits())
+        | (a.position[2].to_bits() != b.position[2].to_bits())
+        | (a.rotation[0].to_bits() != b.rotation[0].to_bits())
+        | (a.rotation[1].to_bits() != b.rotation[1].to_bits())
+        | (a.rotation[2].to_bits() != b.rotation[2].to_bits())
+        | (a.rotation[3].to_bits() != b.rotation[3].to_bits())
 }
 
 /// `p += v * dt` over a chunk, each row marked at `offset` when its value changed, by a
@@ -996,6 +1014,11 @@ mod tests {
         assert_eq!(1 << rule(Some(1024)).shift(24), 32); // 42 fit
         assert_eq!(1 << rule(Some(1 << 30)).shift(4), 1 << 14);
         assert_eq!(rule(None).shift(24), CONTIGUOUS_SHIFT);
+        let at_least_100 = ChunkRule {
+            min_rows: 100,
+            ..rule(Some(64))
+        };
+        assert_eq!(1 << at_least_100.shift(24), 128);
     }
 
     #[test]

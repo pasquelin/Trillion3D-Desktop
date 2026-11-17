@@ -50,14 +50,14 @@ pub fn t1(
     Ok((w, handles))
 }
 
-struct BevyTagged<'a> {
+struct BevyTagged<'a, H> {
     world: &'a mut bevy_ecs::world::World,
     p: Position,
     v: Velocity,
-    h: Health,
+    h: H,
 }
 
-impl TagVisitor for BevyTagged<'_> {
+impl<H: bevy_ecs::component::Component> TagVisitor for BevyTagged<'_, H> {
     type Out = bevy_ecs::entity::Entity;
     fn visit<T: Tag>(self, tag: T) -> Self::Out {
         self.world.spawn((self.p, self.v, self.h, tag)).id()
@@ -69,20 +69,30 @@ pub fn bevy(
     pop: &Population,
     shape: Shape,
 ) -> Result<(bevy_ecs::world::World, Vec<bevy_ecs::entity::Entity>), String> {
+    bevy_with(pop, shape, |h| h)
+}
+
+/// The world of `bevy_ecs`, the health of each entity given as `health` makes it (the same
+/// value in another type: A6's type with a summary tick).
+pub fn bevy_with<H: bevy_ecs::component::Component>(
+    pop: &Population,
+    shape: Shape,
+    health: impl Fn(Health) -> H,
+) -> Result<(bevy_ecs::world::World, Vec<bevy_ecs::entity::Entity>), String> {
     let mut w = bevy_ecs::world::World::new();
     let mut entities = Vec::with_capacity(pop.len());
     for i in 0..pop.len() {
-        let (p, v, h) = (pop.positions[i], pop.velocities[i], pop.healths[i]);
+        let (p, v) = (pop.positions[i], pop.velocities[i]);
         let e = match shape {
             Shape::Moving => w.spawn((p, v)).id(),
-            Shape::Living => w.spawn((p, v, h)).id(),
+            Shape::Living => w.spawn((p, v, health(pop.healths[i]))).id(),
             Shape::Tagged => with_tag(
                 pop.tags[i],
                 BevyTagged {
                     world: &mut w,
                     p,
                     v,
-                    h,
+                    h: health(pop.healths[i]),
                 },
             )
             .ok_or("a tag past 64")?,
@@ -90,6 +100,25 @@ pub fn bevy(
         entities.push(e);
     }
     Ok((w, entities))
+}
+
+/// The world of `bevy_ecs` of living entities, made by `World::spawn_batch` (its columns
+/// reserved once, exactly: A8).
+pub fn bevy_batch(pop: &Population) -> (bevy_ecs::world::World, Vec<bevy_ecs::entity::Entity>) {
+    let mut w = bevy_ecs::world::World::new();
+    let entities = w
+        .spawn_batch((0..pop.len()).map(|i| (pop.positions[i], pop.velocities[i], pop.healths[i])))
+        .collect();
+    (w, entities)
+}
+
+/// The world of `hecs` of living entities, made by `World::spawn_batch` (A8).
+pub fn hecs_batch(pop: &Population) -> (hecs::World, Vec<hecs::Entity>) {
+    let mut w = hecs::World::new();
+    let entities = w
+        .spawn_batch((0..pop.len()).map(|i| (pop.positions[i], pop.velocities[i], pop.healths[i])))
+        .collect();
+    (w, entities)
 }
 
 struct HecsTagged<'a> {

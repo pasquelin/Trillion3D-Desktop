@@ -5,7 +5,7 @@
 
 use crate::components::step_of_pass;
 use crate::data::Population;
-use crate::kernel::{Case, Metric, simple};
+use crate::kernel::{Case, Metric, sampled_ranks, simple};
 use glam::{DVec3, Vec3};
 use serde_json::json;
 use std::hint::black_box;
@@ -94,9 +94,42 @@ impl Positions {
     }
 }
 
-/// The point of C2, and the squared distance under which a position counts.
-const C2_POINT: [f64; 3] = [100.0, -200.0, 300.0];
-const C2_RADIUS_SQUARED: f64 = 800.0 * 800.0;
+/// The point of C2, and the distance under which a position counts (settings of the command).
+#[derive(Clone, Copy, Debug)]
+pub struct Near {
+    pub point: [f64; 3],
+    pub radius: f64,
+}
+
+impl Near {
+    fn radius_squared(self) -> f64 {
+        self.radius * self.radius
+    }
+
+    /// The positions of `pop` near the point, counted from the drawn positions directly, in
+    /// the precision of `layout`: what C2 must find, known without its loops.
+    fn expected(self, pop: &Population, layout: Layout) -> usize {
+        let [cx, cy, cz] = self.point;
+        let r2 = self.radius_squared();
+        pop.positions
+            .iter()
+            .filter(|p| {
+                if layout == Layout::SingleF32 {
+                    // Narrowed on purpose: the comparison in single precision.
+                    let (dx, dy, dz) = (p.x - cx as f32, p.y - cy as f32, p.z - cz as f32);
+                    dx * dx + dy * dy + dz * dz < r2 as f32
+                } else {
+                    let (dx, dy, dz) = (
+                        f64::from(p.x) - cx,
+                        f64::from(p.y) - cy,
+                        f64::from(p.z) - cz,
+                    );
+                    dx * dx + dy * dy + dz * dz < r2
+                }
+            })
+            .count()
+    }
+}
 
 fn integrate(s: &mut Positions, layout: Layout, dt: f32) {
     match layout {
@@ -127,13 +160,13 @@ fn integrate(s: &mut Positions, layout: Layout, dt: f32) {
     }
 }
 
-fn count_near(s: &Positions, layout: Layout) -> usize {
-    let c = DVec3::from_array(C2_POINT);
+fn count_near(s: &Positions, layout: Layout, near: Near) -> usize {
+    let (c, r2) = (DVec3::from_array(near.point), near.radius_squared());
     match layout {
         Layout::OneColumn => s
             .one
             .iter()
-            .filter(|p| (**p - c).length_squared() < C2_RADIUS_SQUARED)
+            .filter(|p| (**p - c).length_squared() < r2)
             .count(),
         Layout::ThreeColumns => {
             s.x.iter()
@@ -141,13 +174,13 @@ fn count_near(s: &Positions, layout: Layout) -> usize {
                 .zip(&s.z)
                 .filter(|((x, y), z)| {
                     let (dx, dy, dz) = (**x - c.x, **y - c.y, **z - c.z);
-                    dx * dx + dy * dy + dz * dz < C2_RADIUS_SQUARED
+                    dx * dx + dy * dy + dz * dz < r2
                 })
                 .count()
         }
         Layout::SingleF32 => {
             // Narrowed on purpose: the comparison in single precision.
-            let (c, r) = (c.as_vec3(), C2_RADIUS_SQUARED as f32);
+            let (c, r) = (c.as_vec3(), r2 as f32);
             s.single
                 .iter()
                 .filter(|p| (**p - c).length_squared() < r)
@@ -186,16 +219,16 @@ fn extract(s: &mut Positions, layout: Layout) {
     }
 }
 
-/// The cases of loop `op` (`C1`, `C2` or `C3`) at `n` positions.
-pub fn cases(op: &'static str, n: usize, seed: u64) -> Result<Vec<Case>, String> {
+/// The cases of loop `op` (`C1`, `C2` or `C3`) at `n` positions; `near`, the point and the
+/// distance of C2.
+pub fn cases(op: &'static str, n: usize, seed: u64, near: Near) -> Result<Vec<Case>, String> {
     let pop = Population::draw(n, seed, "C");
     let mut cases = Vec::new();
     for layout in Layout::ALL {
         let state = Positions::new(&pop, layout, op == "C3");
         let kernel = match op {
             "C1" => {
-                let start: Vec<(usize, DVec3, Vec3)> = (0..n)
-                    .step_by((n / 64).max(1))
+                let start: Vec<(usize, DVec3, Vec3)> = sampled_ranks(n)
                     .filter_map(|i| Some((i, state.at(layout, i)?, *state.velocities.get(i)?)))
                     .collect();
                 simple(
@@ -232,12 +265,12 @@ pub fn cases(op: &'static str, n: usize, seed: u64) -> Result<Vec<Case>, String>
                 )
             }
             "C2" => {
-                let expected = count_near(&state, layout);
+                let expected = near.expected(&pop, layout);
                 simple(
                     state,
                     Metric::new("pass", "position", n),
                     move |s, _| {
-                        s.count = black_box(count_near(black_box(&*s), layout));
+                        s.count = black_box(count_near(black_box(&*s), layout, near));
                         true
                     },
                     move |s, _| {
@@ -275,7 +308,12 @@ pub fn cases(op: &'static str, n: usize, seed: u64) -> Result<Vec<Case>, String>
             candidate: "glam",
             form: layout.name().to_owned(),
             how: "reference loop with glam 0.34.3 types (or plain f64 for the three columns)",
-            config: json!({ "layout": layout.name(), "velocity": "glam::Vec3, single precision" }),
+            config: json!({
+                "layout": layout.name(),
+                "velocity": "glam::Vec3, single precision",
+                "c2_point": near.point,
+                "c2_radius": near.radius,
+            }),
             kernel,
         });
     }
@@ -290,7 +328,11 @@ mod tests {
     #[test]
     fn every_loop_and_layout_checks() {
         for op in ["C1", "C2", "C3"] {
-            let cases = cases(op, 640, 3);
+            let near = Near {
+                point: [100.0, -200.0, 300.0],
+                radius: 800.0,
+            };
+            let cases = cases(op, 640, 3, near);
             assert!(cases.is_ok());
             for mut case in cases.unwrap_or_default() {
                 let mut times = [Duration::ZERO];

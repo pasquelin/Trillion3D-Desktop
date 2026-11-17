@@ -41,16 +41,23 @@ pub trait Kernel {
     }
 }
 
-/// Times `passes` calls of `pass` as one metric, the pass number given to each.
-pub fn timed_whole(times: &mut [Duration], passes: u64, done: &mut u64, mut pass: impl FnMut(u64)) {
+/// Times `passes` calls of `pass` as one metric.
+pub fn timed_passes(times: &mut [Duration], passes: u64, mut pass: impl FnMut()) {
     let start = Instant::now();
     for _ in 0..passes {
-        pass(*done);
-        *done += 1;
+        pass();
     }
     if let Some(t) = times.first_mut() {
         *t += start.elapsed();
     }
+}
+
+/// Times `passes` calls of `pass` as one metric, the pass number given to each.
+pub fn timed_whole(times: &mut [Duration], passes: u64, done: &mut u64, mut pass: impl FnMut(u64)) {
+    timed_passes(times, passes, || {
+        pass(*done);
+        *done += 1;
+    });
 }
 
 /// A load timed whole, one metric: `pass` runs a pass with the step of its rank; `check` is
@@ -125,6 +132,36 @@ pub struct Case {
     pub kernel: Box<dyn Kernel>,
 }
 
+/// What the cases of one group share: the part, the load, the size and the configuration.
+pub struct GroupFields {
+    pub part: &'static str,
+    pub op: &'static str,
+    pub n: usize,
+    pub config: Value,
+}
+
+impl GroupFields {
+    /// A case of the group.
+    pub fn case(
+        &self,
+        candidate: &'static str,
+        form: String,
+        how: &'static str,
+        kernel: Box<dyn Kernel>,
+    ) -> Case {
+        Case {
+            part: self.part,
+            op: self.op,
+            n: self.n,
+            candidate,
+            form,
+            how,
+            config: self.config.clone(),
+            kernel,
+        }
+    }
+}
+
 impl Case {
     pub fn id(&self) -> String {
         format!(
@@ -155,17 +192,23 @@ pub struct IntegrationCheck {
     sampled: Vec<(usize, Position, Velocity)>,
 }
 
-/// Entities replayed by an integration check.
+/// Entities replayed by a check, about: enough to cover every chunk of the smaller worlds and
+/// the two ends of every world, few enough for a replay of every pass to stay short.
 const CHECKED_ENTITIES: usize = 64;
+
+/// The ranks a check reads among `n` entities: about [`CHECKED_ENTITIES`], evenly spread, the
+/// last one always among them, none twice.
+pub fn sampled_ranks(n: usize) -> impl Iterator<Item = usize> {
+    let step = (n / CHECKED_ENTITIES).max(1);
+    (0..n)
+        .step_by(step)
+        .chain(n.checked_sub(1).filter(|last| last % step != 0))
+}
 
 impl IntegrationCheck {
     pub fn new(positions: &[Position], velocities: &[Velocity]) -> IntegrationCheck {
-        let n = positions.len();
-        let step = (n / CHECKED_ENTITIES).max(1);
         IntegrationCheck {
-            sampled: (0..n)
-                .step_by(step)
-                .chain(n.checked_sub(1))
+            sampled: sampled_ranks(positions.len())
                 .map(|i| (i, positions[i], velocities[i]))
                 .collect(),
         }
@@ -228,5 +271,18 @@ mod tests {
         assert!(check.verify(3, |_| Some(after(3))).is_ok());
         assert!(check.verify(3, |_| Some(after(2))).is_err());
         assert!(check.verify(3, |_| None).is_err());
+    }
+
+    #[test]
+    fn the_sampled_ranks_end_on_the_last_once() {
+        let ranks: Vec<usize> = sampled_ranks(130).collect();
+        assert_eq!(
+            (ranks.len(), ranks.first(), ranks.last()),
+            (66, Some(&0), Some(&129))
+        );
+        assert!(ranks.windows(2).all(|w| w[0] < w[1]));
+        assert_eq!(sampled_ranks(129).last(), Some(128));
+        assert_eq!(sampled_ranks(129).filter(|&r| r == 128).count(), 1);
+        assert_eq!(sampled_ranks(0).count(), 0);
     }
 }

@@ -319,8 +319,9 @@ fn groups(p: &Value) -> Result<Vec<Group>, String> {
             "B1" => {
                 let n = whole(&p["b_n"], "b_n")?;
                 let fraction = real(&p["a4_fraction"], "a4_fraction")?;
+                let b1_sizes = chunk_sizes(p, "b1_chunks")?;
                 for op in ["A1", "A2", "A3", "A4"] {
-                    let sizes = chunk_sizes(p, "b1_chunks")?;
+                    let sizes = b1_sizes.clone();
                     out.push((
                         format!("B1 {op} n={n}"),
                         Box::new(move || part_b::chunk_size_cases(op, n, seed, &sizes, fraction)),
@@ -338,11 +339,17 @@ fn groups(p: &Value) -> Result<Vec<Group>, String> {
             }
             "C" => {
                 let c_sizes = wholes(&p["c_sizes"], "c_sizes")?;
+                let point = reals(&p["c2_point"], "c2_point")?;
+                let near = part_c::Near {
+                    point: <[f64; 3]>::try_from(point.as_slice())
+                        .map_err(|_| "c2_point: three coordinates are required")?,
+                    radius: real(&p["c2_radius"], "c2_radius")?,
+                };
                 for op in ["C1", "C2", "C3"] {
                     for &n in &c_sizes {
                         out.push((
                             format!("{op} n={n}"),
-                            Box::new(move || part_c::cases(op, n, seed)),
+                            Box::new(move || part_c::cases(op, n, seed, near)),
                         ));
                     }
                 }
@@ -362,23 +369,28 @@ fn groups(p: &Value) -> Result<Vec<Group>, String> {
                 }
             }
             "F" => {
-                let threads = whole(&p["f_threads"], "f_threads")?;
+                // One thread, then the threads asked (once when they are one).
+                let mut threads = vec![1, whole(&p["f_threads"], "f_threads")?];
+                threads.dedup();
                 let exponent = real(&p["f_exponent"], "f_exponent")?;
-                let sizes_f = chunk_sizes(p, "f_chunks")?;
-                let rows: Vec<(usize, String)> = sizes_f
-                    .iter()
-                    .map(|s| (1usize << s.rule.shift(size_of::<f32>()), s.label.clone()))
-                    .collect();
+                // A bare column of `f32`, not an archetype: the target size in rows of 4 bytes,
+                // the bounds of an archetype's rows left out (the label says the bytes used).
+                let rows: Vec<(usize, String)> = chunk_sizes(p, "f_chunks")?
+                    .into_iter()
+                    .map(|s| {
+                        let bytes = s.rule.target_bytes.ok_or("f_chunks: a size is required")?;
+                        Ok(((bytes / size_of::<f32>()).max(1), s.label))
+                    })
+                    .collect::<Result<_, String>>()?;
                 for n in wholes(&p["f_sizes"], "f_sizes")? {
-                    let rows = rows.clone();
+                    let (rows, threads) = (rows.clone(), threads.clone());
                     out.push((
                         format!("F n={n}"),
                         Box::new(move || {
                             let mut cases = Vec::new();
                             for (r, label) in &rows {
-                                for t in [1, threads] {
-                                    cases.extend(part_f::cases(n, seed, exponent, *r, label, t)?);
-                                }
+                                cases
+                                    .extend(part_f::cases(n, seed, exponent, *r, label, &threads)?);
                             }
                             Ok(cases)
                         }),
@@ -391,34 +403,52 @@ fn groups(p: &Value) -> Result<Vec<Group>, String> {
     Ok(out)
 }
 
-/// Passes per sample. The warm-up runs batches of passes, doubling, each batch cut so that it
-/// ends near the end of the warm-up at the pace measured so far: the warm-up lasts its setting
-/// plus at most one pass. A sample then runs as many passes as fill its least duration at the
-/// warm-up's pace.
+/// Passes per sample. The warm-up runs a first, cold pass, then batches of passes, doubling,
+/// each batch cut so that it ends near the end of the warm-up at the pace measured so far on
+/// the wall clock: the warm-up lasts its setting plus at most one pass. A sample then runs as
+/// many passes as make its timed part (the sum of its metrics: what the clock reads) last its
+/// least duration, at the timed pace of the passes after the cold one; the wall pace stands in
+/// when nothing was timed.
 fn calibrate(kernel: &mut dyn kernel::Kernel, warmup: Duration, sample: Duration) -> u64 {
-    let mut scratch = vec![Duration::ZERO; kernel.metrics().len()];
+    let mut timed = vec![Duration::ZERO; kernel.metrics().len()];
     let start = Instant::now();
+    kernel.run(1, &mut timed);
+    let cold = start.elapsed();
+    timed.fill(Duration::ZERO);
     let (mut done, mut batch) = (0u64, 1u64);
     loop {
-        kernel.run(batch, &mut scratch);
-        done += batch;
         let elapsed = start.elapsed();
-        if elapsed >= warmup {
+        if elapsed >= warmup && done > 0 {
             break;
         }
-        let per_pass = elapsed.as_secs_f64() / done as f64;
+        // The wall pace of the passes after the cold one (the cold one while it is alone).
+        let pace = if done > 0 {
+            elapsed.saturating_sub(cold).as_secs_f64() / done as f64
+        } else {
+            cold.as_secs_f64()
+        };
         let room = warmup.saturating_sub(elapsed).as_secs_f64();
         // Truncated on purpose: the whole passes that fit; `as` saturates.
-        let fits = if per_pass > 0.0 {
-            (room / per_pass) as u64
+        let fits = if pace > 0.0 {
+            (room / pace) as u64
         } else {
             u64::MAX
         };
-        batch = batch.saturating_mul(2).min(fits).max(1);
+        batch = if done > 0 { batch.saturating_mul(2) } else { 1 }
+            .min(fits)
+            .max(1);
+        kernel.run(batch, &mut timed);
+        done += batch;
     }
-    let per_pass = start.elapsed().as_secs_f64() / done as f64;
-    // Rounded up on purpose (a sample lasts at least its setting), at least one pass.
-    (sample.as_secs_f64() / per_pass).ceil().max(1.0) as u64
+    let timed_pace = timed.iter().sum::<Duration>().as_secs_f64() / done as f64;
+    let pace = if timed_pace > 0.0 {
+        timed_pace
+    } else {
+        start.elapsed().saturating_sub(cold).as_secs_f64() / done as f64
+    };
+    // Rounded up on purpose (a sample's timed part lasts at least its setting), at least one
+    // pass; `as` saturates when a pass is too short for the clock.
+    (sample.as_secs_f64() / pace).ceil().max(1.0) as u64
 }
 
 /// Measures one group: every case calibrated, then sampled in shuffled rounds.
@@ -498,11 +528,6 @@ const ABSENT: &[(&str, &str, &str)] = &[
         "A6",
         "t1b",
         "the same marks as T1; the reader takes the store shared once",
-    ),
-    (
-        "A7",
-        "hecs on persistent workers",
-        "a `'static` task cannot hold a batch of `iter_batched` (it borrows the query), and two tasks each taking the query for writing on one archetype conflict: in safe Rust, hecs is traversed in parallel in a scope only (measured so)",
     ),
     (
         "all",
@@ -594,6 +619,8 @@ mod tests {
             "b1_chunks": [{ "label": "x", "target_bytes": 512 }, { "label": "none", "target_bytes": null }],
             "b2_fractions": [0.1],
             "c_sizes": [128],
+            "c2_point": [100.0, -200.0, 300.0],
+            "c2_radius": 800.0,
             "e_threads": 2,
             "e_chunks": [{ "label": "x", "target_bytes": 512 }],
             "e_batches": [1, 2],

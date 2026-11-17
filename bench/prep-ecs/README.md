@@ -11,7 +11,7 @@ référence** écrites dans le banc (prototypes de mesure), en Rust sûr.
 | **Critères couverts** | aucun critère chiffré ; questions Q-ECS1 à Q-ECS11 de `ecs.md` (`[à mesurer : banc préparatoire prep-ecs, Q-ECS…]`) |
 | **Chantier d'introduction** | P1 |
 | **Commande** | depuis la racine du dépôt : `cargo run --manifest-path bench/prep-ecs/Cargo.toml --target-dir target/bench/prep-ecs --` ; sur une machine qui travaille à côté (DEC-103), voir « Mesurer tout de suite sur une machine chargée » |
-| **Sortie** | `bench/resultats/P1/prep-ecs.json` ; sorties brutes (logs des builds, paramètres et JSON de chaque lancement, logs de la partie D) dans `bench/resultats/brut/prep-ecs/<date>/`, ignoré par git |
+| **Sortie** | `bench/resultats/P1/prep-ecs.json` ; sorties brutes (logs des builds, paramètres et JSON de chaque lancement, logs de la partie D, et après un échec `partial-summary.json`, ce qui a passé) dans `bench/resultats/brut/prep-ecs/<date>/`, ignoré par git |
 | **Durée** | estimée, pas mesurée : 30 à 45 minutes (voir « Durée ») |
 
 **Résultats : pas encore mesurés.** Aucun chiffre de ce banc n'est publié avant la mesure
@@ -77,14 +77,24 @@ elle demande donc quelque chose hors de Cargo. Le résultat le dit (`result.abse
 Outils du banc : `glam` 0.34.3 (partie C, `features = ["std", "f64"]`), `memory-stats`
 1.2.0 (A8), `stats_alloc` 0.1.10 (compte des allocations, build `count-allocations`
 seulement), `serde_json` 1.0.154 ; `atomic_refcell` sert aussi aux tampons par worker de
-la partie F. Partie D : `serde` 1.0.229 (`derive`), `bevy_reflect` 0.20.1
-(`default-features = false`, `std`), `facet` 0.46.5 (options par défaut, dont `doc`, qui
-garde dans sa description les commentaires de documentation de chaque type et de chaque
-champ ; dernière version stable : les suivantes sont des `0.50.0-rc`). Toutes épinglées
-(`=`), figées par les `Cargo.lock` committés. **Licences** : `cargo deny check bans licenses sources` avec le `deny.toml` du
-dépôt (`cargo-deny` 0.21.0), **toutes options activées** (`--all-features`), sur les trois
-projets le 2026-11-17 : `bans ok, licenses ok, sources ok`. `tools/check.sh bench` refait
-le contrôle avec les options par défaut.
+la partie F ; `bevy_tasks` sert aussi au réservoir à part de la forme `iter-batched-pool` de
+`hecs` en A7. Partie D : `serde` 1.0.229 (`derive`), `bevy_reflect` 0.20.1
+(`default-features = false`, `std`), `facet` 0.46.5 (`default-features = false`, `std`,
+comme `bevy_reflect` : sans `helpful-derive` ni `doc`, qui garderait dans sa description
+les commentaires de documentation de chaque type et de chaque champ ; dernière version
+stable : les suivantes sont des `0.50.0-rc`). Toutes épinglées (`=`), figées par les
+`Cargo.lock` committés (celui de `derive/` refait sans options par défaut de `facet` :
+`strsim`, que tirait `helpful-derive`, en est sorti ; rien d'autre n'a changé). **Licences** : `cargo deny check bans licenses sources` avec le
+`deny.toml` du dépôt (`cargo-deny` 0.21.0), **toutes options activées**
+(`--all-features`), sur les trois projets le 2026-11-17 : `bans ok, licenses ok, sources
+ok`. `tools/check.sh bench` refait le contrôle avec les options par défaut.
+
+**Ce que `tools/check.sh bench` ne vérifie pas** : il passe `clippy` et les tests sur les
+options par défaut de chaque projet ; il ne construit ni les variantes `bevy-multi-threaded`
+et `count-allocations` de `loops/`, ni les options `serde`, `reflect` et `facet` de
+`derive/`. Seul l'essai à blanc les construit toutes ; avant chaque commit du banc, lancer
+aussi `cargo clippy --all-targets --features <variante> -- -D warnings` dans `loops/` pour
+chaque variante, et dans `derive/` pour chaque option.
 
 ## Les témoins
 
@@ -105,15 +115,20 @@ pour tout le banc.
   n'ont pas de colonne. Sans taille visée (B1, « sans blocs »), une colonne est un seul
   `Vec` qui grandit.
 - **T1-B** (`loops/src/t1b.rs`) : le monde de T1 converti, chaque magasin derrière un
-  `AtomicRefCell` pris en partagé par chaque tâche, chaque bloc derrière le sien, pris en
-  exclusif (écrit) ou en partagé (lu) par `try_borrow…` : un conflit est une erreur rendue,
-  jamais une attente. Tâches `'static` sur des **workers persistants** (`loops/src/pool.rs` :
-  créés une fois, chacun nourri par sa file d'une tâche ; une tâche partagée par un `Arc`
-  cloné à chaque envoi, sans allocation), monde partagé par un seul `Arc`.
+  `AtomicRefCell` pris en partagé **une fois par tâche**, avant ses blocs, chaque bloc
+  derrière le sien, pris en exclusif (écrit) ou en partagé (lu) par `try_borrow…` : un
+  conflit est une erreur rendue, jamais une attente. Chaque cellule de bloc est seule sur sa
+  ligne de cache (128 octets, `pool::CacheLine`) : deux workers qui prennent deux blocs
+  voisins n'écrivent jamais la même ligne. Les versions de la colonne et du magasin sont
+  posées une fois par passe, après elle, par celui qui l'a lancée. Tâches `'static` sur des
+  **workers persistants** (`loops/src/pool.rs` : créés une fois, chacun nourri par sa file
+  d'une tâche ; une tâche partagée par un `Arc` cloné à chaque envoi, sans allocation),
+  monde partagé par un seul `Arc`.
 - **T0** : un `Vec<T>` par type, un seul archétype, aucune table, aucun bloc.
 
 Le parallélisme de T1 et T0 en A7 passe par `std::thread::scope` (la demande), sur des
-plages contiguës de blocs (T1) ou de lignes (T0).
+plages contiguës de blocs (T1) ou de lignes (T0) : sur k threads, k − 1 threads créés à
+chaque passe et la dernière plage sur le thread appelant (à k = 1, aucun thread créé).
 
 ## Charge
 
@@ -129,11 +144,32 @@ Formes d'entités : « mobiles » (`Position`, `Velocity` : A1, A7, B1 A1), « v
 
 Données pseudo-aléatoires (SplitMix64, graine `20261117` par défaut, un flux par charge),
 générées avant toute mesure ; **toutes les candidates reçoivent les mêmes valeurs dans le
-même ordre de création**. Coordonnées de position de magnitude dans [1, 1000), vitesse
-dans [1, 10), signe tiré (aucun `-0.0` : une ligne qui récrit sa valeur la garde au bit
-près). Le pas `dt` = 1/60, **de signe alterné d'une passe à l'autre** : les positions
+même ordre de création**. Coordonnées de position de magnitude dans [1, 1000], vitesse
+dans [1, 10], bornes comprises (l'arrondi en `f32` peut donner la borne haute), signe tiré
+(aucun `-0.0` : une ligne qui récrit sa valeur la garde au bit près). Le pas `dt` = 1/60, **de signe alterné d'une passe à l'autre** : les positions
 restent près de leur départ quel que soit le nombre de passes, et une ligne mobile change
 toujours de valeur.
+
+### Constantes de la charge
+
+Ce qui reste écrit dans le code et ne se règle pas, voulu, chacune avec sa raison :
+
+| Constante | Valeur | Raison |
+|-----------|--------|--------|
+| `POSITION_RANGE`, `VELOCITY_RANGE` (`loops/src/data.rs`) | magnitudes [1, 1000] et [1, 10], signe tiré | loin de zéro : aucun `-0.0`, aucune vitesse nulle hors de B2 (une ligne mobile change toujours) ; publiées dans `protocol_of_the_inputs` |
+| `HEALTH_RANGE` (`data.rs`) | [1, 100] | une santé positive, que l'écrivain de A6 augmente de 1 ; publiée de même |
+| `STEP` (`loops/src/components.rs`) | 1/60, signe alterné | le pas d'une image à 60 Hz ; l'alternance garde les positions près de leur départ ; publié de même |
+| `TAGS` (`components.rs`) | 64 | les 64 étiquettes de la demande |
+| `mass_of` (`loops/src/part_a.rs`) | 1 à 7 | une valeur de `Mass` qui ne compte pas : seule sa présence est contrôlée |
+| `CHECKED_ENTITIES` (`loops/src/kernel.rs`) | 64, et la dernière | assez pour toucher chaque bloc des petits mondes et les deux bouts de chaque monde, assez peu pour que le rejeu de chaque passe reste court ; hors de la mesure |
+| `A7_THREADS` (`src/main.rs`) | 1, 2, 4, 6, 8 | la liste de la demande (son défaut, réglable par `T3DD_PREP_ECS_A7_THREADS`) |
+| `F_EXPONENT_MOST` (`src/main.rs`) | 11 | la borne de `T3DD_PREP_ECS_F_EXPONENT` que tient la somme exacte sur 128 bits |
+| `pool::CacheLine` (`loops/src/pool.rs`) | 128 octets | la ligne de cache de la machine de référence (la plus grande de ses niveaux) |
+| `REBASE_SPAN` (`loops/src/t1.rs`) | 2³¹ versions | la moitié de l'étendue d'une marque de 32 bits |
+
+Le point et la distance de C2, la taille visée au plus par un bloc deviennent des réglages
+(`T3DD_PREP_ECS_C2_POINT`, `T3DD_PREP_ECS_C2_RADIUS`, `T3DD_PREP_ECS_CHUNK_CEILING_BYTES`) ;
+ceux de C sont aussi dans la `config` de chaque cas.
 
 ### Partie A — stockage et parcours (un thread, sauf A7)
 
@@ -144,11 +180,11 @@ N ∈ {10 000, 100 000, 1 000 000, 4 000 000} pour A1 à A5.
 | A1 | `p += v * dt`, un archétype | T0 tranches ; T1 `slices-raw` (bloc marqué d'un coup), `slices-tracked` (tranche suivie), `rows` (ligne par ligne, marquée seulement si écrite) ; T1-B `slices-raw` (emprunts compris) ; `bevy_ecs` `rows` (`QueryState::iter_mut`, chaque ligne marquée par `Mut`), `slices` (`contiguous_iter_mut`, toutes les lignes marquées) ; `hecs` `rows` (`PreparedQuery::query_mut`, `&mut World`), `rows-shared` (`PreparedQuery::query` sur `&World` : la forme de la bascule), `slices-shared` (colonnes de chaque archétype par `Archetype::get` sur `&World`) | ns par entité |
 | A2 | la même, 64 archétypes | les mêmes | ns par entité |
 | A3 | lire `Health` de N handles dans un ordre mélangé (le même pour tous), entités comme A2 | T1 `get` (table des entités → colonne du magasin → bloc → ligne) ; T1-B (bloc emprunté en partagé à chaque lecture) ; T0 index ; `bevy_ecs` `Query::get` ; `hecs` `view` (`PreparedQuery::view_mut`) et `view-shared` (`World::view`, la forme de la bascule) | ns par lecture |
-| A4 | ajouter puis retirer `Mass` à 10 % des entités (tirées une fois), par la file différée de chaque candidate appliquée en une fois | T1 `DeferredQueue` ; `bevy_ecs` `Commands` sur un `CommandQueue`, `CommandQueue::apply` ; `hecs` `CommandBuffer`, `run_on` | ns par changement (ajout ou retrait) ; allocations par passe |
+| A4 | ajouter puis retirer `Mass` à 10 % des entités (tirées une fois), par la file différée de chaque candidate appliquée en une fois | T1 `DeferredQueue` ; `bevy_ecs` `commands` (`Commands` sur un `CommandQueue`, une commande par entité, `CommandQueue::apply`) et `commands-batch` (les ajouts par un seul `Commands::insert_batch`, qui prend sa liste par valeur : la liste est copiée à chaque passe, une allocation comptée ; les retraits par entité) ; `hecs` `CommandBuffer`, `run_on` | ns par changement (ajout ou retrait) ; allocations par passe |
 | A5 | créer 100 000 entités puis en détruire 100 000 tirées au hasard parmi les vivantes, en régime établi (la population revient à N) | T1 `spawn` un par un (il n'a pas de création par lot) ; `bevy_ecs` et `hecs` `one-by-one` et `batch` (`spawn_batch`) ; `despawn` par entité partout | ns par création, ns par destruction (chronométrées à part) ; allocations par passe |
-| A6 | 1 000 000 d'entités ; un écrivain (non chronométré) change `Health` sur 1 % des lignes (tirées une fois) ou sur 0 % ; le lecteur (chronométré) trouve les lignes changées depuis son dernier passage, les copie dans un tampon et les somme | T1 (versions du magasin, puis des colonnes, des blocs, puis marques de ligne) ; `bevy_ecs` `Changed<Health>` ; `bevy_ecs` `summary_tick` (requête contiguë sur `Ref<T>`, table sautée par son résumé) ; `hecs` `ChangeTracker` | ns par entité du monde ; le JSON donne aussi ns par passe |
-| A7 | A1 à 1 000 000 et 4 000 000 sur k threads, k ∈ {1, 2, 4, 6, 8} (autre machine : jusqu'au nombre de cœurs du niveau le plus rapide, lu) | T0 et T1 `scope` ; T1-B `workers` et `workers-borrows-only` (emprunts seuls) ; `hecs` `iter_batched` dans `std::thread::scope` (paquets de la taille d'un bloc de T1) ; `bevy_ecs` `par_iter_mut` et `contiguous_par_iter_mut` sur son `ComputeTaskPool` réglé à k ; deux témoins de surcoût : `scope-empty` (le scope de k threads qui ne font rien) et `workers-empty` (un envoi aux workers qui ne font rien) | ns par entité ; accélération et efficacité calculées par rapport à k = 1 |
-| A8 | 1 000 000 d'entités vivantes | T0, T1, T1-B, `bevy_ecs`, `hecs`, chacune dans **un processus neuf** | octets résidents par entité (`memory-stats`, différence avant et après la création, les entrées déjà tirées ; le `Vec` des handles que garde le banc est compté) |
+| A6 | 1 000 000 d'entités ; un écrivain (non chronométré) change `Health` sur 1 % des lignes (tirées une fois) ou sur 0 % ; le lecteur (chronométré) trouve les lignes changées depuis son dernier passage, les copie dans un tampon et les somme | T1 (versions du magasin, puis des colonnes, des blocs, puis marques de ligne) ; `bevy_ecs` `Changed<Health>` ; `bevy_ecs` `summary_tick` (requête contiguë sur `Ref<T>`, table sautée par son résumé) ; `hecs` `ChangeTracker` | ns par entité du monde (`reader`) ; à 0 %, aussi `writer-alone` (les mêmes passes de l'écrivain seul, voir « Chronométrage partiel ») ; le JSON donne aussi ns par passe |
+| A7 | A1 à 1 000 000 et 4 000 000 sur k threads, k ∈ {1, 2, 4, 6, 8} (autre machine : jusqu'au nombre de cœurs du niveau le plus rapide, lu) | T0 et T1 `scope` (k − 1 threads créés, la dernière plage sur le thread appelant) ; T1-B `workers` et `workers-borrows-only` (emprunts seuls, magasins pris dans chaque tâche) ; `hecs` `iter-batched-scope` (`iter_batched`, un paquet par thread fait de blocs entiers de T1, dans `std::thread::scope`, le dernier sur le thread appelant) et `iter-batched-pool` (les mêmes paquets, chacun une tâche sur un réservoir de threads persistants à lui, `bevy_tasks::TaskPool` réglé à k : la forme de la bascule sur des workers) ; `bevy_ecs` `par_iter_mut` et `contiguous_par_iter_mut` sur son `ComputeTaskPool` réglé à k ; deux témoins de surcoût : `scope-empty` (le scope de k − 1 threads qui ne font rien) et `workers-empty` (un envoi aux workers qui ne font rien) | ns par entité ; accélération et efficacité (accélération ÷ k) de chaque forme par rapport à la même forme à k = 1 (`questions.Q-ECS1.a7_scaling`) |
+| A8 | 1 000 000 d'entités vivantes | T0 (copie exacte des `Vec` tirés), T1, T1-B (création une par une, blocs de capacité fixe), `bevy_ecs`, `hecs` (`World::spawn_batch` : colonnes réservées une fois, exactement), chacune dans **un processus neuf** | octets résidents par entité (`memory-stats`, différence avant et après la création, les entrées déjà tirées ; le `Vec` des handles que garde le banc est compté) |
 
 ### Partie B — taille de bloc et marquage
 
@@ -162,7 +198,8 @@ T1-B, pour Q-ECS10), A2, A3, A4. Le résultat publie le cache lu et chaque taill
 256 Kio. Aucune seconde machine n'est mesurée.
 
 **B2**, T1 à la taille par défaut (`T3DD_PREP_ECS_CHUNK_FRACTION`, ½ comme le défaut proposé
-du design ; si B1 en retient une autre, relancer B2 avec ce réglage), 1 000 000 d'entités,
+du design ; si B1 en retient une autre, relancer B2 avec ce réglage : voir « Pièges
+connus »), 1 000 000 d'entités,
 une fraction des lignes **réellement** modifiées (vitesse non nulle, réparties dans tous les
 blocs ; les autres récrivent la même valeur) à 1 %, 10 % et 100 % :
 
@@ -172,7 +209,7 @@ blocs ; les autres récrivent la même valeur) à 1 %, 10 % et 100 % :
 | `raw-slice` | la boucle par tranche, le bloc marqué en une fois |
 | `tracked-slice` | la boucle compare ancienne et nouvelle valeur (champ par champ, sans branche) et pose la marque par une sélection sans branche |
 | `rows` | ligne par ligne, une ligne écrite et marquée seulement si sa valeur change |
-| `enabled-runs` | sous un commutateur (un bit par ligne, allumé pour les lignes mobiles), une tranche suivie par suite de lignes allumées (mots de 64 bits, comptage des zéros) |
+| `enabled-runs` | sous un commutateur (un bit par ligne, allumé **exactement** pour les lignes mobiles : le meilleur cas de la forme, dit dans `how` et `config.toggles`), une tranche suivie par suite de lignes allumées (mots de 64 bits, comptage des zéros) |
 | `pose-unmarked`, `pose-raw-slice`, `pose-tracked-slice` | les mêmes sur `PoseF64` (`f64` × 3 et un quaternion) |
 
 Pour chaque forme : (a) le temps de l'écrivain, (b) celui d'un **lecteur aval** qui saute
@@ -188,7 +225,7 @@ N ∈ {65 536, 1 048 576}, un thread, vitesse `glam::Vec3` en `f32` :
 | # | Boucle | Formes |
 |---|--------|--------|
 | C1 | `p += v * dt` | `dvec3-one-column` (`glam::DVec3`), `f64-three-columns`, `vec3-f32` |
-| C2 | distance au carré à un point fixe, comptage sous un seuil | mêmes formes |
+| C2 | distance au carré à un point, comptage sous un seuil (point et distance réglés : `T3DD_PREP_ECS_C2_POINT`, `T3DD_PREP_ECS_C2_RADIUS`, publiés dans `config`) | mêmes formes |
 | C3 | copie de la position dans un tampon contigu de `f64` | mêmes formes |
 
 ### Partie D — coût de compilation d'une dérivation de réflexion
@@ -212,8 +249,12 @@ Profil dev **du workspace du moteur**, redit dans `derive/Cargo.toml` (`opt-leve
 débogage) ; la copie, sous la racine du dépôt, reçoit aussi le niveau de CPU plancher de
 `.cargo/config.toml` (`apple-m1`), comme un build dev du moteur, et pareil pour chaque
 option. Médiane de 5, comme `bench/temps-de-build/`. Publiés : médiane et écart
-interquartile de chaque build, temps par type de chaque dérivation au-dessus du témoin
-(`(froid médian − froid médian sans dérivation) ÷ 200`), et le graphe de chaque option par
+interquartile de chaque build, temps par type de chaque dérivation au-dessus du témoin, à
+froid (`(froid médian − froid médian sans dérivation) ÷ nombre de types`, 200 par défaut :
+surtout la compilation des dépendances, payée une fois) et en incrémental (`(incrémental
+médian − incrémental médian sans dérivation) ÷ nombre de types` : le coût qui croît avec
+chaque type, **le chiffre que lit le budget du Q-ECS8** ; le choix final revient à
+l'architecte), et le graphe de chaque option par
 `cargo tree -e normal,build` : versions majeures de `syn` (vu à l'essai : `serde` tire
 `syn` 3, `bevy_reflect` tire `syn` 2 **et** 3 et `unsynn`, `facet` tire `unsynn`), présence
 d'`unsynn`, nombre de crates. Les conditions de la machine sont relevées juste avant et
@@ -236,16 +277,24 @@ demande dit « T1 » : le stockage et la boucle sont ceux de T1, les cellules en
 - Deux sondes, en plages contiguës : `borrows-only` (le même ordonnancement et les mêmes
   emprunts, sans la boucle) et `claims-only` (l'ordonnancement seul) : pour Q-ECS10, le
   coût des emprunts se lit net de l'ordonnancement.
-- La référence d'efficacité : T1 sur un thread, sans cellule (`1-thread@…`), à la même
-  taille de bloc. Efficacité = (temps sur un thread) ÷ (k × temps sur k threads).
+- Chaque tâche prend les magasins une fois, avant ses lots ; les versions de la colonne et
+  du magasin sont posées une fois après la passe. Le vol se fait par l'avant, sur le curseur
+  du propriétaire du lot : un choix d'ordonnanceur (celui de `ordonnanceur.md` peut voler par
+  l'arrière), le même pour les deux répartitions.
+- La référence d'efficacité : **le même ordonnanceur sur un seul worker** (plages contiguës,
+  le même lot minimal `m`, son envoi et ses emprunts payés comme sur k), à la même taille de
+  bloc ; c'est elle que lit le Q-ECS5. Efficacité = (temps sur un worker) ÷ (k × temps sur
+  k workers). L'efficacité par rapport à T1 sur un thread, sans cellule (`1-thread@…`), est
+  publiée à côté.
 
 ### Partie F — somme de flottants indépendante de la taille des blocs
 
 Une colonne `f32` de 1 000 000 et 4 000 000 lignes (signe tiré, exposant décimal tiré dans
 [−6, 6)), sur un thread et sur 8 (autre machine : le nombre de cœurs du niveau le plus
-rapide), aux deux tailles de bloc extrêmes de B1, rapportées à des lignes de 4 octets puis
-bornées par `max_rows` (sur la machine de référence : 4 096 et 16 384 lignes — la plus
-grande, 256 Kio, donnerait 65 536 lignes, au-delà de la borne de 16 384 du design).
+rapide), aux deux tailles de bloc extrêmes de B1, rapportées à des lignes de 4 octets, sans
+les bornes `min_rows` et `max_rows` des archétypes (une colonne nue n'en est pas un :
+l'étiquette dit les octets réellement pris) : sur la machine de référence, 4 096 et 65 536
+lignes (16 et 256 Kio).
 
 - (a) `a-sequential` : ligne après ligne par bloc, puis les blocs dans l'ordre ;
 - (b) `b-pairwise-simple` : par paires alignées sur le rang de ligne, par moitiés
@@ -298,18 +347,29 @@ sans connaître les blocs.
 - **Lancements.** Chaque tour (`T3DD_PREP_ECS_RUNS`, 3 par défaut) fait : un lancement
   `main`, un lancement A7 par nombre de threads (le réservoir de `bevy_ecs` est global et
   ne se règle qu'une fois par processus), et pour A8 des lancements d'un processus neuf par
-  candidate (10 par candidate en tout, répartis entre les tours). L'ordre des lancements
-  est **décalé d'un cran à chaque tour**. Les conditions de la machine sont relevées après
-  chaque lancement (`result.runs`). Puis, une fois, le compte des allocations (build
-  `count-allocations`), puis la partie D.
+  candidate (10 par candidate en tout, répartis entre les tours), **par manches** : une
+  manche lance chaque candidate une fois (t0, t1, …, puis t0, t1, …). L'ordre d'un tour —
+  les lancements chronométrés et les manches de A8 — et l'ordre des candidates dans chaque
+  manche sont **tirés de la graine d'ordre** du tour (la graine plus le numéro du tour).
+  Les conditions de la machine sont relevées après chaque lancement (`result.runs`). Puis,
+  une fois, le compte des allocations (build `count-allocations`), puis la partie D.
+- **Un échec.** Un lancement qui échoue, un cas qui rate son contrôle (sortie 1 : sa sortie
+  est lue et le nom du cas dit), un compte d'allocations ou une partie D qui échoue arrêtent
+  la mesure : la commande sort en erreur et rien n'est publié comme résultat valide. Avant,
+  elle met ensemble ce qui a passé (cas fusionnés et leurs statistiques, A8, journal des
+  lancements) et l'écrit dans le dossier brut, `partial-summary.json`.
 - **Groupes et alternance.** Dans un lancement, un groupe est une charge à une taille ;
   toutes ses candidates et formes sont construites ensemble, sur les mêmes entrées, puis
   échauffées et calibrées une à une, puis échantillonnées par tours : un échantillon de
   chaque cas par tour, dans un ordre mélangé à chaque tour, **chaque échantillon précédé
   d'une passe non chronométrée** de son cas. Le groupe est rendu avant le suivant.
-- **Échauffement.** Par cas, dans chaque lancement : des lots de passes doublés, coupés
-  pour finir près de `T3DD_PREP_ECS_WARMUP_MS` (300 ms par défaut) ; le rythme mesuré fixe
-  le nombre de passes d'un échantillon (au moins `T3DD_PREP_ECS_SAMPLE_MS`, 20 ms).
+- **Échauffement.** Par cas, dans chaque lancement : une première passe, froide, puis des
+  lots de passes doublés, coupés pour finir près de `T3DD_PREP_ECS_WARMUP_MS` (300 ms par
+  défaut) au rythme de l'horloge murale. Le nombre de passes d'un échantillon sort du rythme
+  **chronométré** des passes qui suivent la froide (la somme des métriques d'une passe : ce
+  que lit l'horloge), pour que la partie chronométrée d'un échantillon dure au moins
+  `T3DD_PREP_ECS_SAMPLE_MS` (20 ms) ; le rythme mural ne sert que si rien n'a été
+  chronométré.
 - **Échantillons.** `T3DD_PREP_ECS_SAMPLES` (21 par défaut, au moins 10 pour une mesure),
   répartis entre les tours ; un échantillon = temps de ses passes ÷ (passes × unités par
   passe). Statistique : médiane, quartiles, écart interquartile de tous les échantillons de
@@ -325,10 +385,14 @@ sans connaître les blocs.
 - **Chronométrage partiel.** A5 chronomètre création et destruction à part dans la même
   passe ; A6 ne chronomètre que le lecteur, l'écrivain ne l'est pas — **sauf à 0 %** : les
   passes sont alors chronométrées d'un bloc, chacune avec son écrivain qui n'écrit rien mais
-  avance la version (T1 : `next_version`, `bevy_ecs` : `World::clear_trackers`), pour que le
-  lecteur, de l'ordre de la microseconde, ne soit pas noyé dans la résolution de l'horloge
-  (41,7 ns sur cette machine) ; B2 chronomètre écrivain, lecteur et leur somme dans la même
-  passe.
+  avance la version (T1 : `next_version`, `bevy_ecs` : `World::clear_trackers`, `hecs` :
+  rien), pour qu'un lecteur qui saute tout (quelques nanosecondes pour T1 et `summary-tick`)
+  ne soit pas noyé dans la résolution de l'horloge (41,7 ns sur cette machine) ; les
+  lecteurs qui comparent chaque ligne (`Changed<Health>`, `ChangeTracker`) prennent, eux, de
+  l'ordre de la milliseconde. Ce bloc contient donc l'écrivain vide : une seconde métrique,
+  `writer-alone`, chronomètre les mêmes passes de l'écrivain seul, et le Q-ECS4 publie le
+  lecteur net de l'écrivain à côté du bloc. B2 chronomètre écrivain, lecteur et leur somme
+  dans la même passe.
 - **Équité.** Mêmes entrées, même ordre de création, même arithmétique dans le même ordre
   d'opérations (`Position::integrated`, sans contraction en FMA) pour toutes les
   candidates, mêmes handles dans le même ordre mélangé, mêmes entités changées ; chaque
@@ -348,21 +412,29 @@ sans connaître les blocs.
   identiques au bit près. Lectures : la somme identique au bit près à celle calculée
   directement. A4 : après les ajouts, exactement les entités choisies portent `Mass`, plus
   aucune après les retraits. A5 : la population revenue à N, chaque handle vivant valide.
-  A6 et B2 : le lecteur trouve exactement les lignes écrites. C : rejeu, comptage ou copie
-  vérifiés. E : rejeu. F : résultat identique au bit près au calcul direct.
+  A6 et B2 : le lecteur trouve exactement les lignes écrites. C : rejeu, copie vérifiée,
+  comptage de C2 comparé à celui calculé directement sur les positions tirées, sans les
+  boucles mesurées. E : rejeu ; les sondes, qui n'écrivent rien, et les témoins de surcoût de
+  A7 ne contrôlent que la réponse de chaque passe (un emprunt refusé, un worker perdu : la
+  passe échoue). F : résultat identique au bit près au calcul direct.
 - **Un thread sur un cœur performance : non garanti**, et **aucune qualité de service**
   « interactive pour l'utilisateur » en A7 : la demander exige un appel au système
   (`pthread_set_qos_class_self_np`), donc du code `unsafe` ou une dépendance qui le cache,
   ce que la demande n'admet pas. Les threads gardent la classe par défaut ; sur une machine
   chargée, un échantillon peut tomber sur un cœur efficacité. Les charges relevées entre les
   lancements disent dans quelle mesure c'était possible.
-- **A7, nombre de threads.** `std::thread::scope` (T0, T1, `hecs`) crée k threads à chaque
-  passe : leur coût est mesuré à part (`scope-empty`). Les workers de T1-B sont créés une
-  fois (`workers-empty` mesure un envoi à vide). Le réservoir de `bevy_ecs` est réglé à k
-  (`TaskPoolBuilder::num_threads`) ; sa portée fait aussi travailler le thread appelant
-  pendant qu'il attend (`bevy_tasks` 0.20.1, `scope`), et à k = 1 `bevy_ecs` parcourt en
-  série sur le thread appelant (son `par_iter` le fait sous 2 threads de réservoir) : la
-  fiche le dit, le banc ne le corrige pas.
+- **A7, nombre de threads.** Sur k threads, chaque forme calcule sur k threads au plus.
+  `std::thread::scope` (T0, T1, `hecs` `iter-batched-scope`) crée k − 1 threads à chaque
+  passe et fait la dernière part sur le thread appelant (à k = 1, aucun thread créé) : leur
+  coût est mesuré à part (`scope-empty`, k − 1 threads vides). Les k workers de T1-B sont
+  créés une fois, le thread appelant attend (`workers-empty` mesure un envoi à vide) : **à
+  k = 1, T1-B contient donc un envoi** à un worker, que les autres formes n'ont pas. Le
+  réservoir de `bevy_ecs` est réglé à k (`TaskPoolBuilder::num_threads`) ; son `par_iter`
+  coupe la requête en k paquets, que prennent ses k threads et le thread appelant, qui
+  travaille pendant qu'il attend (`bevy_tasks` 0.20.1, `scope`) : k paquets, donc k cœurs au
+  plus, pas k + 1 ; à k = 1, il parcourt en série sur le thread appelant (son `par_iter` le
+  fait sous 2 threads de réservoir). La forme `iter-batched-pool` de `hecs` passe par le même
+  mécanisme sur son réservoir à lui. La fiche le dit, le banc ne le corrige pas.
 
 ### Code généré
 
@@ -394,7 +466,9 @@ symboles (`--config profile.release.strip=false`) :
 Le banc ne fait tourner aucun code du moteur : aucun réglage du moteur ne s'applique, et
 aucun niveau de rendu. Ses propres réglages, chacun avec un défaut, tous lus et vérifiés
 avant le verrou et le premier build ; les valeurs effectives sont écrites dans le résultat
-(`bench_settings`), les variables `T3DD_*` posées aussi (`environment`) :
+(`bench_settings`), les variables `T3DD_*` posées aussi (`environment`). Une liste de nombres
+est lue triée, chaque valeur une fois (une valeur répétée ferait deux cas du même nom), sauf
+le point de C2, lu dans son ordre :
 
 | Réglage | Défaut | Rôle |
 |---------|--------|------|
@@ -410,7 +484,8 @@ avant le verrou et le premier build ; les valeurs effectives sont écrites dans 
 | `T3DD_PREP_ECS_PAGE_BYTES` | lue sur la machine | page mémoire (borne basse d'un bloc) |
 | `T3DD_PREP_ECS_FAST_CORES` | lu sur la machine | cœurs du niveau le plus rapide |
 | `T3DD_PREP_ECS_CHUNK_FRACTION` | 0.5 | fraction du cache visée par un bloc hors de B1 (défaut proposé du design) |
-| `T3DD_PREP_ECS_MIN_ROWS` | 64 | lignes au moins par bloc (`ecs.chunk.min_rows`) |
+| `T3DD_PREP_ECS_CHUNK_CEILING_BYTES` | 1048576 | taille visée au plus par un bloc, une puissance de deux (la page est la borne basse ; règle du design) |
+| `T3DD_PREP_ECS_MIN_ROWS` | 64 | lignes au moins par bloc (`ecs.chunk.min_rows`), portée à la puissance de deux supérieure, qui ne doit pas dépasser `MAX_ROWS` |
 | `T3DD_PREP_ECS_MAX_ROWS` | 16384 | lignes au plus par bloc (`ecs.chunk.max_rows`) |
 | `T3DD_PREP_ECS_SPARE_PER_COLUMN` | 1 | blocs vides gardés par colonne (`ecs.chunk.spare_per_column`) |
 | `T3DD_PREP_ECS_B1_FRACTIONS` | `0.125,0.25,0.5,1,2` | fractions de B1 (la colonne sans blocs s'y ajoute) |
@@ -425,13 +500,15 @@ avant le verrou et le premier build ; les valeurs effectives sont écrites dans 
 | `T3DD_PREP_ECS_A8_SAMPLES` | 10 | processus par candidate en A8 sur tous les tours ; au moins 10 hors essai |
 | `T3DD_PREP_ECS_B2_FRACTIONS` | `0.01,0.1,1` | lignes réellement changées en B2 |
 | `T3DD_PREP_ECS_C_SIZES` | `65536,1048576` | positions de C |
+| `T3DD_PREP_ECS_C2_POINT` | `100,-200,300` | le point de C2, trois coordonnées |
+| `T3DD_PREP_ECS_C2_RADIUS` | 800 | la distance sous laquelle C2 compte une position |
 | `T3DD_PREP_ECS_E_THREADS` | cœurs rapides | threads de E |
 | `T3DD_PREP_ECS_E_FRACTIONS` | la plus petite et la plus grande de B1 | tailles de bloc de E |
 | `T3DD_PREP_ECS_E_BATCHES` | `1,2,4,8,16` | blocs au moins par lot en E |
 | `T3DD_PREP_ECS_F_SIZES` | `1000000,4000000` | lignes de F |
-| `T3DD_PREP_ECS_F_THREADS` | cœurs rapides | threads de F (en plus d'un) |
+| `T3DD_PREP_ECS_F_THREADS` | cœurs rapides | threads de F (en plus d'un ; à 1, un seul cas par somme) |
 | `T3DD_PREP_ECS_F_FRACTIONS` | la plus petite et la plus grande de B1 | tailles de bloc de F |
-| `T3DD_PREP_ECS_F_EXPONENT` | 6 | exposants décimaux des valeurs de F, dans [−x, x) |
+| `T3DD_PREP_ECS_F_EXPONENT` | 6 | exposants décimaux des valeurs de F, dans [−x, x) ; au plus 11 (au-delà, la somme exacte ne tient plus dans ses 128 bits à 4 000 000 de lignes) |
 | `T3DD_PREP_ECS_ALLOCATION_WARMUP` | 3 | passes avant le compte des allocations de A4 et A5 |
 | `T3DD_PREP_ECS_ALLOCATION_PASSES` | 3 | passes comptées |
 | `T3DD_PREP_ECS_D_STRUCTS` | 150 | structures de D |
@@ -466,7 +543,8 @@ programme `prep-ecs-loops` laissé par un lancement interrompu, fait toujours re
 | `memory[].bytes_per_entity` | octets | A8, un processus par valeur |
 | `part_d.options[].cold_seconds`, `incremental_seconds` | s | médiane et quartiles de 5 builds |
 | `part_d.options[].cold_seconds_per_type_over_none` | s | (froid médian − froid médian du témoin) ÷ nombre de types |
-| `questions` | — | pour chaque Q-ECS, les chiffres que lit sa règle, rapports de médianes et verdict de bruit |
+| `part_d.options[].incremental_seconds_per_type_over_none` | s | (incrémental médian − incrémental médian du témoin) ÷ nombre de types : le budget du Q-ECS8 |
+| `questions` | — | pour chaque Q-ECS, les chiffres que lit sa règle, rapports de médianes et verdict de bruit de **chaque** comparaison qu'elle lit (contre un seuil : la médiane et l'écart interquartile de l'autre multipliés par le facteur du seuil ; pour une différence de médianes, le plus grand écart interquartile de ses termes) |
 
 ## Comparaison avec Unreal
 
@@ -493,7 +571,7 @@ métriques, faits). Chemins personnels écrits `<home>`, nom d'utilisateur `<use
 | A4, A5, A6 | T0 | un seul archétype, ni structure, ni handles, ni détection de changement |
 | A4, A5 | T1-B | les changements de structure prennent le magasin en exclusif et atteignent ses blocs par `get_mut`, sans opération atomique : le code de T1 |
 | A6 | T1-B | les mêmes marques que T1 ; le lecteur prend le magasin en partagé une fois |
-| A7 | `hecs` sur workers persistants | une tâche `'static` ne peut pas tenir un paquet de `iter_batched` (il emprunte la requête), et deux tâches qui prennent chacune la requête en écriture sur le même archétype entrent en conflit : en Rust sûr, `hecs` ne se parcourt en parallèle que dans une portée ; la forme de la bascule est donc mesurée par `iter_batched` dans `std::thread::scope` et par les requêtes sur `&World` en A1 à A3 |
+| A7 | `hecs` sur **nos** workers (`loops/src/pool.rs`) | une tâche `'static` ne peut pas tenir un paquet de `iter_batched` (il emprunte la requête) ; la forme de la bascule sur des workers persistants est mesurée sur un réservoir à portée (`iter-batched-pool`, `bevy_tasks::TaskPool` à part), et par les requêtes sur `&World` en A1 à A3 |
 | C | `bevy_ecs`, `hecs`, témoins | la partie C compare des dispositions de données, pas des bibliothèques d'ECS |
 
 ## Seuils
@@ -503,18 +581,18 @@ haut ; le banc donne les chiffres, les rapports et le verdict de bruit.
 
 ## Durée
 
-Estimée sur la construction du banc, **pas mesurée**. Par lancement `main`, 290 cas
-(A1 et A2 : 10 formes ; A3 : 6 ; A4 : 3 ; A5 : 5, chacune à 4 tailles ; A6 : 8 ; B1 : 30 ;
-B2 : 24 ; C : 18 ; E : 42 ; F : 32), chacun environ 0,3 s d'échauffement et 7 échantillons
-d'au moins 20 ms : 3 à 4 minutes, plus la construction des mondes (jusqu'à 4 000 000
-d'entités, une par une pour `bevy_ecs` et `hecs` à cause des étiquettes) : 1 à 2 minutes. A7 : 18 cas par
-nombre de threads, cinq lancements, 1 à 2 minutes par tour. A8 : 50 processus d'environ 1
-s. Allocations : moins d'une minute. Soit 20 à 30 minutes pour trois tours. S'y ajoutent
-les trois builds en LTO complète (environ 2 minutes à l'essai), 60 s de pause, l'attente
-réglée, et la partie D : 4 options × 5 × (froid + incrémental), soit environ 5 à 10
-minutes selon la charge. **Au total : 30 à 45 minutes.** Mémoire : jusqu'à 1 à 2 Gio au
-plus fort (A1 à 4 000 000 d'entités, dix mondes à la fois). La durée réelle sera dans
-`seconds` du résultat.
+Estimée sur la construction du banc, **pas mesurée**. Par lancement `main`, 304 cas (A1
+et A2 : 10 formes ; A3 : 6 ; A4 : 4 ; A5 : 5, chacune à 4 tailles ; A6 : 8 ; B1 : 30 ;
+B2 : 24 ; C : 18 ; E : 52 ; F : 32), chacun environ 0,3 s d'échauffement et 7 échantillons
+dont la partie chronométrée dure au moins 20 ms : 3 à 4 minutes, plus la construction des
+mondes (jusqu'à 4 000 000 d'entités, une par une pour `bevy_ecs` et `hecs` à cause des
+étiquettes) : 1 à 2 minutes. A7 : 20 cas par nombre de threads, cinq lancements, 1 à 2
+minutes par tour. A8 : 50 processus d'environ 1 s. Allocations : moins d'une minute. Soit
+20 à 30 minutes pour trois tours. S'y ajoutent les trois builds en LTO complète (environ 2
+minutes à l'essai), la pause après les builds (60 s), l'attente réglée, et la partie D :
+4 options × 5 × (froid + incrémental), soit environ 5 à 10 minutes selon la charge. **Au
+total : 30 à 45 minutes.** Mémoire : jusqu'à 1 à 2 Gio au plus fort (A1 à 4 000 000
+d'entités, dix mondes à la fois). La durée réelle sera dans `seconds` du résultat.
 
 ## Pièges connus
 
@@ -523,12 +601,21 @@ plus fort (A1 à 4 000 000 d'entités, dix mondes à la fois). La durée réelle
   juste après elle.
 - A7 et E sur une machine chargée : un thread posé sur un cœur efficacité ralentit toute la
   passe ; l'efficacité en souffre plus que les temps sur un thread.
-- `bevy_ecs` parcourt en série à k = 1 et fait travailler le thread appelant en plus de son
-  réservoir à k ≥ 2 (voir « Protocole »).
-- A6 à 0 % : un temps de l'ordre de la microseconde par passe ; voir « Chronométrage
-  partiel ».
+- `bevy_ecs` parcourt en série à k = 1 ; à k ≥ 2, son thread appelant prend des paquets avec
+  son réservoir, k paquets en tout, donc k cœurs au plus ; T1-B contient un envoi même à
+  k = 1 (voir « Protocole »).
+- A6 à 0 % : quelques nanosecondes par passe pour T1 et `summary-tick`, de l'ordre de la
+  milliseconde pour `Changed<Health>` et `ChangeTracker` ; le bloc chronométré contient
+  l'écrivain vide, mesuré seul à côté (`writer-alone`) ; voir « Chronométrage partiel ».
 - B2 se mesure à la taille de bloc par défaut ; si Q-ECS2 en retient une autre, relancer B2
-  à celle-là (`T3DD_PREP_ECS_PARTS=B2 T3DD_PREP_ECS_CHUNK_FRACTION=…`).
+  à celle-là, dans un résultat à part (la commande refuse d'écrire sur un résultat qui
+  existe), et le rapport le dit :
+
+  ```
+  T3DD_PREP_ECS_PARTS=B2 T3DD_PREP_ECS_CHUNK_FRACTION=… \
+    cargo run --manifest-path bench/prep-ecs/Cargo.toml --target-dir target/bench/prep-ecs \
+    -- --output bench/resultats/P1/prep-ecs-b2.json
+  ```
 
 ## Essai à blanc
 

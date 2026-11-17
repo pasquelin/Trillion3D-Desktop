@@ -3,9 +3,11 @@
 //! the same order of operations, the same handles in the same shuffled order, the same
 //! entities changed.
 
-use crate::components::{Health, HealthSummarised, Mass, Position, Velocity};
-use crate::data::{Population, Rng};
-use crate::kernel::{Case, IntegrationCheck, Kernel, Metric, Written, timed_whole};
+use crate::components::{Health, HealthSummarised, Mass, Position, Velocity, step_of_pass};
+use crate::data::{Population, Rng, rank_of};
+use crate::kernel::{
+    Case, GroupFields, IntegrationCheck, Kernel, Metric, Written, timed_passes, timed_whole,
+};
 use crate::t1::{self, ChunkRule, Handle};
 use crate::t1b::{self, CellWorld};
 use crate::worlds::{self, Shape};
@@ -15,22 +17,25 @@ use std::time::{Duration, Instant};
 
 // --- Integration: `p += v * dt` (A1, A2, B1) -------------------------------------------------
 
-/// An integration load: `step` runs one pass with the given step; `position_of` reads the
-/// position of the entity of rank `i` for the check.
-struct Integrate<S, F, G> {
+/// Reads the position of the entity of rank `i` in a state, for a check.
+type PositionOf<S> = Box<dyn Fn(&S, usize) -> Option<Position>>;
+
+/// A pass load of `n` entities: `step` runs one pass with the given step and says whether it
+/// did its work (a refused borrow, a dead worker: false). With a check, a few entities are
+/// replayed and read back; without one (a pass that writes nothing: the probes and the
+/// overheads), only the passes' own answers are checked.
+struct Integrate<S, F> {
     state: S,
     step: F,
-    position_of: G,
     n: usize,
     passes: u64,
-    check: IntegrationCheck,
+    check: Option<(IntegrationCheck, PositionOf<S>)>,
     failed: bool,
 }
 
-impl<S, F, G> Kernel for Integrate<S, F, G>
+impl<S, F> Kernel for Integrate<S, F>
 where
     F: FnMut(&mut S, f32) -> bool,
-    G: Fn(&S, usize) -> Option<Position>,
 {
     fn metrics(&self) -> Vec<Metric> {
         vec![Metric::new("pass", "entity", self.n)]
@@ -39,7 +44,7 @@ where
     fn run(&mut self, passes: u64, times: &mut [Duration]) {
         let (state, step, failed) = (&mut self.state, &mut self.step, &mut self.failed);
         timed_whole(times, passes, &mut self.passes, |pass| {
-            *failed |= !step(state, crate::components::step_of_pass(pass));
+            *failed |= !step(state, step_of_pass(pass));
         });
     }
 
@@ -47,11 +52,16 @@ where
         if self.failed {
             return Err("a pass failed".into());
         }
-        let (state, position_of) = (&self.state, &self.position_of);
-        self.check.verify(self.passes, |i| position_of(state, i))
+        match &self.check {
+            Some((check, position_of)) => {
+                check.verify(self.passes, |i| position_of(&self.state, i))
+            }
+            None => Ok(()),
+        }
     }
 }
 
+/// An integration load, its positions checked by replay.
 pub(crate) fn integrate_kernel<S: 'static>(
     state: S,
     pop: &Population,
@@ -61,10 +71,29 @@ pub(crate) fn integrate_kernel<S: 'static>(
     Box::new(Integrate {
         state,
         step,
-        position_of,
         n: pop.len(),
         passes: 0,
-        check: IntegrationCheck::new(&pop.positions, &pop.velocities),
+        check: Some((
+            IntegrationCheck::new(&pop.positions, &pop.velocities),
+            Box::new(position_of),
+        )),
+        failed: false,
+    })
+}
+
+/// A pass load that writes nothing to read back (a probe, an overhead), divided by the same
+/// `n` entities: only each pass's own answer is checked.
+pub(crate) fn pass_kernel<S: 'static>(
+    state: S,
+    n: usize,
+    step: impl FnMut(&mut S, f32) -> bool + 'static,
+) -> Box<dyn Kernel> {
+    Box::new(Integrate {
+        state,
+        step,
+        n,
+        passes: 0,
+        check: None,
         failed: false,
     })
 }
@@ -134,17 +163,15 @@ pub fn integration_cases(
 ) -> Result<Vec<Case>, String> {
     let n = pop.len();
     let bits = t1::bit(t1::POSITION) | t1::bit(t1::VELOCITY);
-    let config = json!({ "shape": shape.name(), "chunk": label });
-    let mut cases = Vec::new();
-    let case = |candidate: &'static str, form: &str, how: &'static str, kernel| Case {
+    let group = GroupFields {
         part,
         op,
         n,
-        candidate,
-        form: labelled(form, label),
-        how,
-        config: config.clone(),
-        kernel,
+        config: json!({ "shape": shape.name(), "chunk": label }),
+    };
+    let mut cases = Vec::new();
+    let case = |candidate: &'static str, form: &str, how: &'static str, kernel: Box<dyn Kernel>| {
+        group.case(candidate, labelled(form, label), how, kernel)
     };
     if forms.t0 {
         let t0 = worlds::t0(pop, shape);
@@ -209,9 +236,14 @@ pub fn integration_cases(
                 pop,
                 |s: &mut (CellWorld, Vec<usize>, Vec<usize>, Vec<Handle>, u64), dt| {
                     s.4 += 1;
+                    // The stores taken once per pass, as a task takes them once.
+                    let Ok(stores) = s.0.integration_stores() else {
+                        return false;
+                    };
                     s.1.iter()
                         .zip(&s.2)
-                        .all(|(&a, &c)| t1b::integrate_range(&s.0, a, 0..c, dt, s.4, false).is_ok())
+                        .all(|(&a, &c)| stores.integrate_range(a, 0..c, dt, s.4, false).is_ok())
+                        && stores.mark_written(&s.1, s.4).is_ok()
                 },
                 |s, i| t1b_position(&s.0, *s.3.get(i)?),
             ),
@@ -275,9 +307,8 @@ fn library_integration(
                 bevy_state(pop, shape)?,
                 pop,
                 |s: &mut BevyIntegrate, dt| {
-                    for (mut p, v) in s.1.iter_mut(&mut s.0) {
-                        *p = p.integrated(v, dt);
-                    }
+                    s.1.iter_mut(&mut s.0)
+                        .for_each(|(mut p, v)| *p = p.integrated(v, dt));
                     true
                 },
                 bevy_position,
@@ -313,9 +344,8 @@ fn library_integration(
                 hecs_state(pop, shape)?,
                 pop,
                 |s: &mut HecsIntegrate, dt| {
-                    for (p, v) in s.1.query_mut(&mut s.0) {
-                        *p = p.integrated(v, dt);
-                    }
+                    s.1.query_mut(&mut s.0)
+                        .for_each(|(p, v)| *p = p.integrated(v, dt));
                     true
                 },
                 hecs_position,
@@ -329,10 +359,9 @@ fn library_integration(
                 hecs_state(pop, shape)?,
                 pop,
                 |s: &mut HecsIntegrate, dt| {
-                    let mut borrowed = s.1.query(&s.0);
-                    for (p, v) in borrowed.iter() {
-                        *p = p.integrated(v, dt);
-                    }
+                    s.1.query(&s.0)
+                        .iter()
+                        .for_each(|(p, v)| *p = p.integrated(v, dt));
                     true
                 },
                 hecs_position,
@@ -382,8 +411,7 @@ impl<S, F: FnMut(&mut S) -> Option<f32>> Kernel for Reads<S, F> {
 
     fn run(&mut self, passes: u64, times: &mut [Duration]) {
         let (state, step, last) = (&mut self.state, &mut self.step, &mut self.last);
-        let mut done = 0;
-        timed_whole(times, passes, &mut done, |_| {
+        timed_passes(times, passes, || {
             *last = black_box(step(state));
         });
     }
@@ -423,16 +451,14 @@ pub fn read_cases(
     let n = pop.len();
     let order = Rng::new(seed, "A3 order").permutation(n);
     let expected = order.iter().fold(0.0f32, |s, &i| s + pop.healths[i].0);
-    let config = json!({ "shape": Shape::Tagged.name(), "order": "shuffled", "chunk": label });
-    let case = |candidate: &'static str, form: &str, how: &'static str, kernel| Case {
+    let group = GroupFields {
         part,
         op: "A3",
         n,
-        candidate,
-        form: labelled(form, label),
-        how,
-        config: config.clone(),
-        kernel,
+        config: json!({ "shape": Shape::Tagged.name(), "order": "shuffled", "chunk": label }),
+    };
+    let case = |candidate: &'static str, form: &str, how: &'static str, kernel: Box<dyn Kernel>| {
+        group.case(candidate, labelled(form, label), how, kernel)
     };
     let mut cases = Vec::new();
     {
@@ -581,8 +607,7 @@ impl<S, F: FnMut(&mut S, bool) -> bool, H: Fn(&mut S) -> usize> Kernel for Chang
 
     fn run(&mut self, passes: u64, times: &mut [Duration]) {
         let (state, pass, failed) = (&mut self.state, &mut self.pass, &mut self.failed);
-        let mut done = 0;
-        timed_whole(times, passes, &mut done, |_| {
+        timed_passes(times, passes, || {
             *failed |= !(pass(state, true) && pass(state, false));
         });
     }
@@ -641,16 +666,14 @@ pub fn change_cases(
     // Rounded to the nearest whole entity: the count the load announces.
     let count = (n as f64 * fraction).round() as usize;
     let picked = Rng::new(seed, "A4 picked").pick(n, count);
-    let config = json!({ "shape": Shape::Living.name(), "fraction": fraction, "changed_entities": count, "chunk": label });
-    let case = |candidate: &'static str, form: &str, how: &'static str, kernel| Case {
+    let group = GroupFields {
         part,
         op: "A4",
         n,
-        candidate,
-        form: labelled(form, label),
-        how,
-        config: config.clone(),
-        kernel,
+        config: json!({ "shape": Shape::Living.name(), "fraction": fraction, "changed_entities": count, "chunk": label }),
+    };
+    let case = |candidate: &'static str, form: &str, how: &'static str, kernel: Box<dyn Kernel>| {
+        group.case(candidate, labelled(form, label), how, kernel)
     };
     let mut cases = Vec::new();
     {
@@ -710,6 +733,36 @@ pub fn change_cases(
                 },
             ),
         ));
+        let (w, entities) = worlds::bevy(pop, Shape::Living)?;
+        let es: Vec<_> = picked.iter().map(|&i| (entities[i], mass_of(i))).collect();
+        cases.push(case(
+            "bevy_ecs",
+            "commands-batch",
+            "its command queue: the additions by one `Commands::insert_batch` (which takes its list by value: the list is copied at each pass, an allocation counted), the removals by `remove` per entity; applied by `CommandQueue::apply`",
+            changes(
+                (w, es, bevy_ecs::world::CommandQueue::default()),
+                count,
+                |s: &mut (bevy_ecs::world::World, Vec<(bevy_ecs::entity::Entity, Mass)>, bevy_ecs::world::CommandQueue), add| {
+                    let (w, es, q) = (&mut s.0, &s.1, &mut s.2);
+                    {
+                        let mut commands = bevy_ecs::system::Commands::new(q, w);
+                        if add {
+                            commands.insert_batch(es.clone());
+                        } else {
+                            for &(e, _) in es {
+                                commands.entity(e).remove::<Mass>();
+                            }
+                        }
+                    }
+                    q.apply(w);
+                    true
+                },
+                |s| {
+                    let mut q = s.0.query::<&Mass>();
+                    q.iter(&s.0).count()
+                },
+            ),
+        ));
         let (w, entities) = worlds::hecs(pop, Shape::Living)?;
         let es: Vec<_> = picked.iter().map(|&i| (entities[i], mass_of(i))).collect();
         cases.push(case(
@@ -751,12 +804,6 @@ struct Lifecycle<S, C, D, L> {
     picks: Vec<u64>,
     base: usize,
     failed: bool,
-}
-
-/// The rank in `0..len` given by a drawn number (by multiplication, as [`Rng::below`]).
-#[inline(always)]
-pub fn rank_of(draw: u64, len: usize) -> usize {
-    ((u128::from(draw) * len as u128) >> 64) as usize
 }
 
 impl<S, C, D, L> Kernel for Lifecycle<S, C, D, L>
@@ -811,20 +858,17 @@ pub fn lifecycle_cases(
     let fresh = Population::draw(churn, seed, "A5 fresh");
     let mut rng = Rng::new(seed, "A5 picks");
     let picks: Vec<u64> = (0..churn).map(|_| rng.next_u64()).collect();
-    let config = json!({ "shape": Shape::Living.name(), "created_and_destroyed_per_pass": churn });
-    let mut cases = Vec::new();
-    let mut case = |candidate: &'static str, form: &str, how: &'static str, kernel| {
-        cases.push(Case {
-            part: "A",
-            op: "A5",
-            n,
-            candidate,
-            form: form.to_owned(),
-            how,
-            config: config.clone(),
-            kernel,
-        });
+    let group = GroupFields {
+        part: "A",
+        op: "A5",
+        n,
+        config: json!({ "shape": Shape::Living.name(), "created_and_destroyed_per_pass": churn }),
     };
+    let mut cases = Vec::new();
+    let mut case =
+        |candidate: &'static str, form: &str, how: &'static str, kernel: Box<dyn Kernel>| {
+            cases.push(group.case(candidate, form.to_owned(), how, kernel));
+        };
     {
         let (w, handles) = worlds::t1(pop, Shape::Living, rule)?;
         case(
@@ -1000,7 +1044,8 @@ fn boxed_lifecycle<S: 'static>(
 /// A load of change detection: an untimed writer changes `Health` on the rows it was given
 /// (none at 0 %), then the timed reader finds the rows changed since its last pass, copies
 /// them into a buffer and sums them. With nothing to write, the passes are timed back to back,
-/// each one advancing the version (or tick) the writer would have taken.
+/// each one advancing the version (or tick) the writer would have taken; a second metric then
+/// times the same passes of that writer alone, which the reader's block contains.
 struct ChangeRead<S, W, R> {
     state: S,
     write: W,
@@ -1014,19 +1059,33 @@ struct ChangeRead<S, W, R> {
 
 impl<S, W: FnMut(&mut S), R: FnMut(&mut S) -> (usize, f32)> Kernel for ChangeRead<S, W, R> {
     fn metrics(&self) -> Vec<Metric> {
-        vec![Metric::new("reader", "entity in the world", self.n)]
+        let reader = Metric::new("reader", "entity in the world", self.n);
+        if self.writes == 0 {
+            vec![
+                reader,
+                Metric::new("writer-alone", "entity in the world", self.n),
+            ]
+        } else {
+            vec![reader]
+        }
     }
 
     fn run(&mut self, passes: u64, times: &mut [Duration]) {
-        let Some(t) = times.first_mut() else { return };
         if self.writes == 0 {
+            let [t, alone, ..] = times else { return };
             let start = Instant::now();
             for _ in 0..passes {
                 (self.write)(&mut self.state);
                 self.last = black_box((self.read)(&mut self.state));
             }
             *t += start.elapsed();
+            let start = Instant::now();
+            for _ in 0..passes {
+                (self.write)(black_box(&mut self.state));
+            }
+            *alone += start.elapsed();
         } else {
+            let Some(t) = times.first_mut() else { return };
             for _ in 0..passes {
                 (self.write)(&mut self.state);
                 let start = Instant::now();
@@ -1100,20 +1159,22 @@ pub fn change_detection_cases(
     // Rounded to the nearest whole entity: the count the load announces.
     let writes = (n as f64 * fraction).round() as usize;
     let picked = Rng::new(seed, "A6 written").pick(n, writes);
-    let config = json!({ "shape": Shape::Living.name(), "fraction_written": fraction, "rows_written": writes });
-    let mut cases = Vec::new();
-    let mut case = |candidate: &'static str, form: &str, how: &'static str, kernel| {
-        cases.push(Case {
-            part: "A",
-            op: "A6",
-            n,
-            candidate,
-            form: format!("{form}@{}%", fraction * 100.0),
-            how,
-            config: config.clone(),
-            kernel,
-        });
+    let group = GroupFields {
+        part: "A",
+        op: "A6",
+        n,
+        config: json!({ "shape": Shape::Living.name(), "fraction_written": fraction, "rows_written": writes }),
     };
+    let mut cases = Vec::new();
+    let mut case =
+        |candidate: &'static str, form: &str, how: &'static str, kernel: Box<dyn Kernel>| {
+            cases.push(group.case(
+                candidate,
+                format!("{form}@{}%", fraction * 100.0),
+                how,
+                kernel,
+            ));
+        };
     {
         let (w, handles) = worlds::t1(pop, Shape::Living, rule)?;
         let hs: Vec<Handle> = picked.iter().map(|&i| handles[i]).collect();
@@ -1180,18 +1241,7 @@ pub fn change_detection_cases(
     }
     {
         // The same population, its health in the type with a summary tick.
-        let mut w = bevy_ecs::world::World::new();
-        let mut entities = Vec::with_capacity(n);
-        for i in 0..n {
-            entities.push(
-                w.spawn((
-                    pop.positions[i],
-                    pop.velocities[i],
-                    HealthSummarised(pop.healths[i].0),
-                ))
-                .id(),
-            );
-        }
+        let (mut w, entities) = worlds::bevy_with(pop, Shape::Living, |h| HealthSummarised(h.0))?;
         let es: Vec<_> = picked.iter().map(|&i| entities[i]).collect();
         let state = w.query::<bevy_ecs::change_detection::Ref<HealthSummarised>>();
         case(
@@ -1299,8 +1349,8 @@ pub fn memory(candidate: &str, n: usize, seed: u64, rule: ChunkRule) -> Result<V
             let (w, handles) = worlds::t1(&pop, Shape::Living, rule)?;
             resident_with(&(CellWorld::from_world(w), handles))?
         }
-        "bevy_ecs" => resident_with(&worlds::bevy(&pop, Shape::Living)?)?,
-        "hecs" => resident_with(&worlds::hecs(&pop, Shape::Living)?)?,
+        "bevy_ecs" => resident_with(&worlds::bevy_batch(&pop))?,
+        "hecs" => resident_with(&worlds::hecs_batch(&pop))?,
         other => return Err(format!("A8: unknown candidate '{other}'")),
     };
     Ok(json!({
@@ -1310,6 +1360,11 @@ pub fn memory(candidate: &str, n: usize, seed: u64, rule: ChunkRule) -> Result<V
         "resident_after": after,
         "bytes_per_entity": (after as f64 - before as f64) / n as f64,
         "handles_included": "the Vec of the handles the bench keeps (8 bytes per entity for bevy_ecs, hecs, T1 and T1-B; none for T0) is counted",
+        "filled": match candidate {
+            "bevy_ecs" | "hecs" => "World::spawn_batch: the columns reserved once, exactly",
+            "t0" => "the drawn Vecs copied, exactly",
+            _ => "spawn per entity, the chunks of a fixed capacity",
+        },
     }))
 }
 
@@ -1374,7 +1429,7 @@ mod tests {
         assert_eq!(reads.len(), 6);
         run_and_check(&mut reads, 2);
         let mut changes = change_cases("A", &pop, 0.1, 2, rule(), "", true).unwrap_or_default();
-        assert_eq!(changes.len(), 3);
+        assert_eq!(changes.len(), 4);
         run_and_check(&mut changes, 2);
         let living = Population::draw(400, 2, "l");
         let mut lives = lifecycle_cases(&living, 150, 2, rule()).unwrap_or_default();

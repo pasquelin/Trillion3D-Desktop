@@ -15,7 +15,7 @@
 
 use crate::data::mixed_floats;
 use crate::kernel::{Case, Kernel, Metric};
-use crate::pool::{Pool, Task};
+use crate::pool::{CacheLine, Pool, Task};
 use atomic_refcell::AtomicRefCell;
 use serde_json::{Value, json};
 use std::hint::black_box;
@@ -98,7 +98,7 @@ fn sequential_f64(values: &[f32]) -> f64 {
 
 /// The exact sum of `values`, rounded once to `f64`: every value as a whole number of the
 /// smallest unit among them, added in 128 bits. `None` if their range of magnitudes does not
-/// fit (it does for the data of the bench, checked).
+/// fit (it does for the data of the bench: the command bounds the decimal exponents of F).
 pub fn exact_sum(values: &[f32]) -> Option<f64> {
     let parts = |x: f32| -> (i64, i32) {
         let bits = x.to_bits();
@@ -111,12 +111,20 @@ pub fn exact_sum(values: &[f32]) -> Option<f64> {
         };
         (if bits >> 31 == 1 { -mantissa } else { mantissa }, power)
     };
-    let least = values
+    let Some(least) = values
         .iter()
         .filter(|x| **x != 0.0)
         .map(|&x| parts(x).1)
-        .min()?;
-    let most = values.iter().map(|&x| parts(x).1).max()?;
+        .min()
+    else {
+        // No value but zeros (or none at all): the sum is zero, exactly.
+        return Some(0.0);
+    };
+    let most = values
+        .iter()
+        .filter(|x| **x != 0.0)
+        .map(|&x| parts(x).1)
+        .max()?;
     // 24 bits of mantissa, the spread of powers, and room for the count of values.
     if (most - least) + 24 + 64 - (values.len() as u64).leading_zeros() as i32 >= 126 {
         return None;
@@ -132,12 +140,17 @@ pub fn exact_sum(values: &[f32]) -> Option<f64> {
     Some(total as f64 * 2f64.powi(least))
 }
 
-/// What a sum's work is: the column, its chunks, the slots of the chunks' results.
+/// The two buffers of the sum by levels, one pair per worker, each pair on its own line of
+/// cache (each level rewrites the lengths of its buffers).
+type Scratch = CacheLine<AtomicRefCell<(Vec<f32>, Vec<f32>)>>;
+
+/// What a sum's work is: the column, its chunks (shared by every sum and number of threads at
+/// one chunk size), the slots of the chunks' results.
 struct Column {
-    chunks: Vec<Vec<f32>>,
+    chunks: Arc<Vec<Vec<f32>>>,
     rows_per_chunk: usize,
     slots: Vec<AtomicU64>,
-    scratch: Vec<AtomicRefCell<(Vec<f32>, Vec<f32>)>>,
+    scratch: Vec<Scratch>,
     sum: Sum,
 }
 
@@ -280,57 +293,67 @@ fn expected(values: &[f32], rows: usize, sum: Sum) -> f64 {
     }
 }
 
-/// The cases of F for `n` rows at one chunk size (`rows` per chunk) and one number of threads
-/// (1: no workers).
+/// The cases of F for `n` rows at one chunk size (`rows` per chunk), at each number of threads
+/// of `threads` (1: no workers); the column drawn and cut once, shared by every case.
 pub fn cases(
     n: usize,
     seed: u64,
     exponent: f64,
     rows: usize,
     label: &str,
-    threads: usize,
+    threads: &[usize],
 ) -> Result<Vec<Case>, String> {
     let values = mixed_floats(n, seed, exponent);
-    let exact = exact_sum(&values);
+    let exact = exact_sum(&values).ok_or(
+        "F: the magnitudes of the column span more than the exact sum holds; lower the exponent",
+    )?;
     let rows = rows.max(1);
+    let chunks: Arc<Vec<Vec<f32>>> = Arc::new(values.chunks(rows).map(<[f32]>::to_vec).collect());
     let mut cases = Vec::new();
-    for sum in Sum::ALL {
-        let column = Arc::new(Column {
-            chunks: values.chunks(rows).map(<[f32]>::to_vec).collect(),
-            rows_per_chunk: rows,
-            slots: (0..n.div_ceil(rows)).map(|_| AtomicU64::new(0)).collect(),
-            scratch: (0..threads)
-                .map(|_| AtomicRefCell::new((Vec::with_capacity(rows), Vec::with_capacity(rows))))
-                .collect(),
-            sum,
-        });
-        let pool = if threads > 1 {
-            let task: Arc<dyn Task> = Arc::new(Workers {
-                column: Arc::clone(&column),
+    for &threads in threads {
+        for sum in Sum::ALL {
+            let column = Arc::new(Column {
+                chunks: Arc::clone(&chunks),
+                rows_per_chunk: rows,
+                slots: (0..chunks.len()).map(|_| AtomicU64::new(0)).collect(),
+                scratch: (0..threads)
+                    .map(|_| {
+                        CacheLine(AtomicRefCell::new((
+                            Vec::with_capacity(rows),
+                            Vec::with_capacity(rows),
+                        )))
+                    })
+                    .collect(),
+                sum,
             });
-            Some((Pool::new(threads)?, task))
-        } else {
-            None
-        };
-        cases.push(Case {
-            part: "F",
-            op: "F",
-            n,
-            candidate: "safe-rust",
-            form: format!("{}@{threads}-threads@{label}", sum.name()),
-            how: "reference loop: the chunks of a column of f32, each chunk's result in its slot, the slots combined in order",
-            config: json!({ "sum": sum.name(), "threads": threads, "rows_per_chunk": rows, "chunk": label }),
-            kernel: Box::new(SumKernel {
-                column,
-                pool,
-                nodes: Vec::with_capacity(n.div_ceil(rows)),
-                scratch: (Vec::with_capacity(rows), Vec::with_capacity(rows)),
+            let pool = if threads > 1 {
+                let task: Arc<dyn Task> = Arc::new(Workers {
+                    column: Arc::clone(&column),
+                });
+                Some((Pool::new(threads)?, task))
+            } else {
+                None
+            };
+            cases.push(Case {
+                part: "F",
+                op: "F",
                 n,
-                expected: expected(&values, rows, sum),
-                exact,
-                last: None,
-            }),
-        });
+                candidate: "safe-rust",
+                form: format!("{}@{threads}-threads@{label}", sum.name()),
+                how: "reference loop: the chunks of a column of f32, each chunk's result in its slot, the slots combined in order",
+                config: json!({ "sum": sum.name(), "threads": threads, "rows_per_chunk": rows, "chunk": label }),
+                kernel: Box::new(SumKernel {
+                    column,
+                    pool,
+                    nodes: Vec::with_capacity(n.div_ceil(rows)),
+                    scratch: (Vec::with_capacity(rows), Vec::with_capacity(rows)),
+                    n,
+                    expected: expected(&values, rows, sum),
+                    exact: Some(exact),
+                    last: None,
+                }),
+            });
+        }
     }
     Ok(cases)
 }
@@ -351,7 +374,8 @@ mod tests {
         for rows in [64, 1024, 4096] {
             for threads in [1, 3] {
                 for sum in [Sum::PairwiseSimple, Sum::PairwiseLevels] {
-                    let mut cases = cases(10_000, 9, 6.0, rows, "t", threads).unwrap_or_default();
+                    let mut cases =
+                        cases(10_000, 9, 6.0, rows, "t", &[threads]).unwrap_or_default();
                     let case = cases.iter_mut().find(|c| c.form.starts_with(sum.name()));
                     assert!(case.is_some());
                     let Some(case) = case else { return };
@@ -375,16 +399,23 @@ mod tests {
             Some(f64::from(0.1f32) + f64::from(0.2f32))
         );
         assert_eq!(exact_sum(&[f32::MAX, f32::MIN_POSITIVE]), None);
+        assert_eq!(exact_sum(&[0.0, -0.0]), Some(0.0));
+        assert_eq!(exact_sum(&[]), Some(0.0));
     }
 
     #[test]
     fn every_sum_checks() {
-        for threads in [1, 4] {
-            for mut case in cases(5000, 1, 6.0, 256, "t", threads).unwrap_or_default() {
-                let mut times = [Duration::ZERO];
-                case.kernel.run(2, &mut times);
-                assert!(case.kernel.check().is_ok(), "{}", case.id());
-            }
+        let cases = cases(5000, 1, 6.0, 256, "t", &[1, 4]).unwrap_or_default();
+        assert_eq!(cases.len(), 2 * Sum::ALL.len());
+        for mut case in cases {
+            let mut times = [Duration::ZERO];
+            case.kernel.run(2, &mut times);
+            assert!(case.kernel.check().is_ok(), "{}", case.id());
         }
+        assert!(cases_of_too_wide_a_column_are_refused());
+    }
+
+    fn cases_of_too_wide_a_column_are_refused() -> bool {
+        cases(5000, 1, 30.0, 256, "t", &[1]).is_err()
     }
 }

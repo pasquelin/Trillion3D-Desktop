@@ -28,7 +28,9 @@ facet = ["dep:facet"]
 [dependencies]
 serde = { version = "=1.0.229", optional = true, features = ["derive"] }
 bevy_reflect = { version = "=0.20.1", optional = true, default-features = false, features = ["std"] }
-facet = { version = "=0.46.5", optional = true }
+# Without its default options (`helpful-derive`, `doc`: the documentation of every type and
+# field kept in its description), as bevy_reflect builds without its own (`std` only).
+facet = { version = "=0.46.5", optional = true, default-features = false, features = ["std"] }
 
 # The dev profile of the engine's workspace (root Cargo.toml), restated: the profiles of the
 # root do not apply to a project outside the workspace. The overrides of the root for `cc`,

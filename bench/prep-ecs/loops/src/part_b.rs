@@ -4,7 +4,7 @@
 
 use crate::components::{PoseF64, Position, Velocity, step_of_pass};
 use crate::data::Population;
-use crate::kernel::{Case, IntegrationCheck, Kernel, Metric};
+use crate::kernel::{Case, IntegrationCheck, Kernel, Metric, sampled_ranks};
 use crate::part_a::{self, Forms, T1Form, t1_position};
 use crate::t1::{self, ChunkRule, Handle};
 use crate::worlds::Shape;
@@ -13,6 +13,7 @@ use std::hint::black_box;
 use std::time::{Duration, Instant};
 
 /// One chunk size of B1: its label and its rule.
+#[derive(Clone)]
 pub struct ChunkSize {
     pub label: String,
     pub rule: ChunkRule,
@@ -168,11 +169,12 @@ fn next_clear(words: &[u64], from: usize, len: usize) -> usize {
 }
 
 /// The world of B2 and what its writers need.
-struct Written {
+struct MarkedWorld {
     world: t1::World,
     archetype: usize,
     handles: Vec<Handle>,
-    /// The toggles of each chunk, one bit per row, set for the moving rows (`EnabledRuns`).
+    /// The toggles of each chunk, one bit per row (`EnabledRuns`), on exactly for the moving
+    /// rows: the best case of the form, whose runs hold no row that keeps its value.
     enabled: Vec<Vec<u64>>,
     since: u64,
     out_positions: Vec<Position>,
@@ -180,7 +182,7 @@ struct Written {
 }
 
 /// Writes positions with `form`; false when a part is missing.
-fn write(s: &mut Written, form: Writing, dt: f32) -> Option<()> {
+fn write(s: &mut MarkedWorld, form: Writing, dt: f32) -> Option<()> {
     let a = [s.archetype];
     match form {
         Writing::Unmarked => t1::integrate_unmarked(&mut s.world, &a, dt),
@@ -194,7 +196,7 @@ fn write(s: &mut Written, form: Writing, dt: f32) -> Option<()> {
     }
 }
 
-fn write_runs(s: &mut Written, dt: f32) -> Option<()> {
+fn write_runs(s: &mut MarkedWorld, dt: f32) -> Option<()> {
     let version = s.world.next_version();
     let (ps, vs) = s.world.pair_mut::<Position, Velocity>()?;
     let (cp, cv) = (ps.column_index(s.archetype)?, vs.column_index(s.archetype)?);
@@ -228,7 +230,7 @@ fn write_runs(s: &mut Written, dt: f32) -> Option<()> {
     Some(())
 }
 
-fn write_poses(s: &mut Written, form: Writing, dt: f64) -> Option<()> {
+fn write_poses(s: &mut MarkedWorld, form: Writing, dt: f64) -> Option<()> {
     let version = s.world.next_version();
     let (ps, vs) = s.world.pair_mut::<PoseF64, Velocity>()?;
     let (cp, cv) = (ps.column_index(s.archetype)?, vs.column_index(s.archetype)?);
@@ -267,7 +269,7 @@ fn write_poses(s: &mut Written, form: Writing, dt: f64) -> Option<()> {
 }
 
 /// The downstream reader: the rows marked since its last pass, copied into a buffer.
-fn read(s: &mut Written, pose: bool) -> usize {
+fn read(s: &mut MarkedWorld, pose: bool) -> usize {
     let since = s.since;
     let found = if pose {
         s.out_poses.clear();
@@ -286,7 +288,7 @@ fn read(s: &mut Written, pose: bool) -> usize {
 
 /// A load of B2: the writer, then the downstream reader, timed apart and together.
 struct WriterReader {
-    state: Written,
+    state: MarkedWorld,
     form: Writing,
     n: usize,
     moving: usize,
@@ -407,10 +409,7 @@ pub fn marking_cases(
             handles.push(h.ok_or("the witness refused an entity")?);
         }
         let key = if form.pose() { t1::POSE } else { t1::POSITION };
-        let archetype = *world
-            .matching(t1::bit(key) | t1::bit(t1::VELOCITY))
-            .first()
-            .ok_or("no archetype")?;
+        let archetype = world.single_archetype(t1::bit(key) | t1::bit(t1::VELOCITY))?;
         let enabled = if form == Writing::EnabledRuns {
             let vs = world.store::<Velocity>().ok_or("no velocities")?;
             let column = vs
@@ -434,35 +433,36 @@ pub fn marking_cases(
             Vec::new()
         };
         let since = world.version;
-        let step = (n / 64).max(1);
-        let poses = (0..n)
-            .step_by(step)
+        let poses = sampled_ranks(n)
             .map(|i| (i, start_pose(pop.positions[i]), pop.velocities[i]))
             .collect();
-        let rows_per_chunk = 1usize
-            << rule.shift(
-                if form.pose() {
-                    size_of::<PoseF64>()
-                } else {
-                    size_of::<Position>()
-                } + size_of::<Velocity>(),
-            );
+        // The rows per chunk of the column built (its rule applied to its row of data).
+        let rows_per_chunk = world
+            .store::<Velocity>()
+            .and_then(|vs| vs.columns.get(vs.column_index(archetype)?))
+            .map(t1::Column::rows_per_chunk)
+            .ok_or("no column")?;
         cases.push(Case {
             part: "B2",
             op: "B2",
             n,
             candidate: "t1",
             form: format!("{}@{}%", form.name(), fraction * 100.0),
-            how: "reference loops over the chunks of the witness; the reader skips store, column and chunk by their versions, then reads the row marks",
+            how: if form == Writing::EnabledRuns {
+                "reference loops over the chunks of the witness, a tracked slice per run of rows switched on, the toggles on exactly for the moving rows (the best case of the form); the reader skips store, column and chunk by their versions, then reads the row marks"
+            } else {
+                "reference loops over the chunks of the witness; the reader skips store, column and chunk by their versions, then reads the row marks"
+            },
             config: json!({
                 "writing": form.name(),
+                "toggles": if form == Writing::EnabledRuns { json!("on exactly for the moving rows: the best case") } else { Value::Null },
                 "fraction_really_changed": fraction,
                 "rows_really_changed": moving,
                 "rows_per_chunk": rows_per_chunk,
                 "component": if form.pose() { "PoseF64: [f64; 3] and [f32; 4], 40 bytes" } else { "Position: 3 × f32, 12 bytes" },
             }),
             kernel: Box::new(WriterReader {
-                state: Written {
+                state: MarkedWorld {
                     world,
                     archetype,
                     handles,

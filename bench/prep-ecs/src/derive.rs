@@ -1,5 +1,5 @@
 //! Part D: what a derivation of reflection costs to compile. The crate `derive/` (200 types by
-//! default) is copied outside the repository's tree, once per option (none, `serde`,
+//! default) is copied under `target/`, outside the workspace, once per option (none, `serde`,
 //! `bevy_reflect`, `facet`), and built in the dev profile of the engine: a cold build of the
 //! crate and its dependencies (its build folder removed), then an incremental build after one
 //! type changed (the name of one field). The options take turns from one repeat to the next.
@@ -130,13 +130,24 @@ fn timed_build(folder: &Path, feature: &str, log: &Path) -> Result<f64, Stop> {
     let seconds = start.elapsed().as_secs_f64();
     let mut text = output.stdout;
     text.extend(output.stderr);
-    let _ = std::fs::write(log, &text);
+    let written = std::fs::write(log, &text);
     if !output.status.success() {
-        return Err(Stop::Failed(format!(
-            "part D: a build failed; its log: {}",
-            log.display()
-        )));
+        return Err(Stop::Failed(match written {
+            Ok(()) => format!("part D: a build failed; its log: {}", log.display()),
+            // The log could not be kept: the end of what the build said, in the message.
+            Err(e) => {
+                let said = String::from_utf8_lossy(&text);
+                let tail: Vec<&str> = said.lines().rev().take(20).collect();
+                let tail: Vec<&str> = tail.into_iter().rev().collect();
+                format!(
+                    "part D: a build failed; its log could not be written ({}: {e}); it ended with:\n{}",
+                    log.display(),
+                    tail.join("\n")
+                )
+            }
+        }));
     }
+    written.map_err(|e| Stop::Failed(format!("{}: {e}", log.display())))?;
     Ok(seconds)
 }
 
@@ -230,14 +241,21 @@ pub fn run(root: &Path, raw: &Path, settings: &Settings) -> Result<Value, Stop> 
             "graph": syn_versions(&folder, feature)?,
         }));
     }
-    // The time per type of each derivation: the median cold build less the witness's, over the
-    // number of types.
-    let witness = out
-        .first()
-        .and_then(|w| w["cold_seconds"]["median"].as_f64());
-    for o in &mut out {
-        if let (Some(w), Some(c)) = (witness, o["cold_seconds"]["median"].as_f64()) {
-            o["cold_seconds_per_type_over_none"] = json!((c - w) / types as f64);
+    // The time per type of each derivation: the median build less the witness's, over the
+    // number of types; cold (mostly the dependencies, compiled once) and incremental (what
+    // grows with each type: the budget of Q-ECS8).
+    for (build, key) in [
+        ("cold_seconds", "cold_seconds_per_type_over_none"),
+        (
+            "incremental_seconds",
+            "incremental_seconds_per_type_over_none",
+        ),
+    ] {
+        let witness = out.first().and_then(|w| w[build]["median"].as_f64());
+        for o in &mut out {
+            if let (Some(w), Some(t)) = (witness, o[build]["median"].as_f64()) {
+                o[key] = json!((t - w) / types as f64);
+            }
         }
     }
     Ok(json!({
