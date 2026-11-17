@@ -1007,8 +1007,14 @@ version que la reprise laissera, et dit ce qu'elle a trouvé, au niveau du docum
 |----------------------------|------------------------|---------------------|----------------|
 | rien pour aucun fichier du document | les fichiers | normalement | — |
 | une écriture coupée qui se **terminera** (temporaires synchronisés et intacts) | les versions nouvelles, que la reprise mettra en place | **éditable** : le prochain `scene.save` passe par le mécanisme, qui termine d'abord l'écriture coupée (`persist.write_interrupted` dans sa réponse) | avertissement et événement `scene.save_interrupted {document, batch, tranches, outcome: "completes"}` |
-| une écriture coupée qui **reviendra** (un temporaire absent ou abîmé, ou `persist.sync = none`) | les versions précédentes, que la reprise remettra | **éditable**, pour la même raison | `scene.save_interrupted {…, outcome: "rolls_back"}` : les éditions du dernier enregistrement sont perdues, et la réponse le dit |
+| une écriture coupée qui **reviendra** (un temporaire absent ou abîmé, ou temporaires non synchronisés : `persist.sync = none`, quand la fiche de reprise a survécu) | les versions précédentes, que la reprise remettra | **éditable**, pour la même raison | `scene.save_interrupted {…, outcome: "rolls_back"}` : les éditions du dernier enregistrement sont perdues, et la réponse le dit |
 | un fichier qui n'a ni l'empreinte ancienne ni la nouvelle (changé par un autre outil depuis : l'état `persist.write_torn` du mécanisme) | les fichiers tels qu'ils sont | **en lecture seule** : écrire par-dessus mélangerait trois versions | `scene.save_torn {document, batch, tranches}` ; on en sort par `persist.pending.resume {batch, accept: true}` (garder le disque tel qu'il est) puis `scene.reload`, ou par `scene.reload {backup: n}` (remettre dans le document la version gardée de chaque tranche) |
+
+**Avec `persist.sync = none`**, la promesse est celle de `commandes.md` §3.4.1, et la même ici :
+après une coupure de courant, **rien n'est promis**, ni le contenu ni la détection ; quand la fiche
+de reprise a survécu, l'écriture coupée est signalée (`scene.save_interrupted`), et ramenée à la
+version gardée si celle-ci est intacte. Quand la fiche n'a pas survécu, une tranche vide ou tronquée
+se voit comme une erreur de lecture (`scene.parse_failed`), rien de plus.
 
 Pourquoi deux codes de la scène en plus de ceux du mécanisme : `persist.write_interrupted` et
 `persist.write_resumed` parlent **d'une écriture**, au moment où elle est reprise ; les codes de la
@@ -1022,8 +1028,8 @@ Tests : ceux du mécanisme (`persist_cut_before_first_rename_keeps_old`,
 `commandes.md` §3.4.1) ; et ceux qui éprouvent la scène, par le point d'échec de test du mécanisme :
 `scene_open_after_cut_reads_what_resume_leaves` (coupure entre deux renommages : l'ouverture lit
 les versions nouvelles, n'écrit rien, dit `scene.save_interrupted`, et le `scene.save` suivant
-termine puis enregistre) ; `scene_open_after_unsynced_cut_reads_previous` (`none` : versions
-précédentes, `outcome: "rolls_back"`) ; `scene_torn_opens_read_only` (lecture seule, puis sortie
+termine puis enregistre) ; `scene_open_after_unsynced_cut_reads_previous` (`none`, la fiche
+de reprise ayant survécu : versions précédentes, `outcome: "rolls_back"`) ; `scene_torn_opens_read_only` (lecture seule, puis sortie
 par `persist.pending.resume {accept}` et par `scene.reload {backup: 1}`) ;
 `scene_save_is_one_batch` (toutes les tranches d'un enregistrement dans un seul lot, la racine en
 dernier).
@@ -1059,7 +1065,7 @@ l'option `overwrite` passe outre, explicitement, l'autre version allant dans la 
 document a des changements non enregistrés (`scene.unsaved_changes`, avec `scene.changes.clear`,
 classe `destroy`, pour qui veut les abandonner) : elle ne perd donc rien. Le fichier est relu par un
 travail de fond, comme une ouverture ; puis, au nœud S4 de la piste d'édition, le nouveau document
-remplace l'ancien : l'**historique est vidé** (`history.cleared` ; ses pas parlent d'un état qui
+remplace l'ancien : l'**historique est vidé** (`history.changed` ; ses pas parlent d'un état qui
 n'existe plus), la révision avance, et la **projection** suit par la différence entre l'ancien et le
 nouveau document, calculée par identité dans le travail de fond (seuls les objets changés sont
 touchés dans chaque monde cible, par groupes, comme un chargement).
@@ -1068,11 +1074,14 @@ touchés dans chaque monde cible, par groupes, comme un chargement).
 une **identité de document neuve** et des identités d'objets neuves, références internes remappées
 (une copie). Le fichier d'origine **n'est pas touché** : ni effacé, ni modifié ; les liens des autres
 documents vers lui restent valides. Avec `switch` (vrai par défaut), la session continue sur le
-nouveau fichier ; sinon, sur l'ancien. Ce n'est jamais un déplacement : **déplacer ou renommer** le
-fichier d'un document en gardant son identité est `scene.document.set {document, path}` (classe
-`persist` : renommages des fichiers, rien n'est perdu, l'index suit). **Supprimer** un fichier de
-scène n'est pas une commande de ce design : c'est une opération sur les fichiers du projet, avec
-corbeille, à `assets.md` (P4) ; en P1, le système de fichiers et le contrôle de version.
+nouveau fichier ; sinon, sur l'ancien. Ce n'est jamais un déplacement. **Déplacer, renommer et supprimer** un fichier de scène ne sont pas
+des commandes de P1 : ce sont des opérations sur les fichiers du projet, qui vont ensemble à
+`assets.md` (P4), avec corbeille et reprise ; en P1, le système de fichiers et le contrôle de
+version. Un fichier de scène déplacé ou renommé hors du moteur est **retrouvé par son identité** :
+l'index des documents (§3.10) le relit au prochain `scene.document.list {refresh}` ou à la
+prochaine résolution d'un lien qui échoue ; l'indication de chemin des liens qui le visent est
+rafraîchie au prochain enregistrement des documents qui les portent ; s'il n'est plus sous
+`scene.index.roots`, le lien rend `scene.document_not_found`, avec l'identité cherchée.
 
 ### 3.14 Les éditions et l'annulation
 
@@ -1162,13 +1171,22 @@ propre.
 
 | Action | Classe | Pourquoi |
 |--------|--------|----------|
-| `scene.save`, `scene.save_as`, `scene.migrate`, `scene.document.set` | `persist` | elles écrivent hors du processus, par `replace_files`, qui garde la version précédente dans la réserve commune (`commandes.md` §3.4.1) ; `backup.restore` remet un fichier, `scene.reload {backup}` une copie dans le document ouvert : récupérables |
-| `scene.changes.clear` (oublier les changements non enregistrés), `history.clear` | `destroy` | perte voulue de ce qui n'est écrit nulle part |
+| `scene.save`, `scene.save_as`, `scene.migrate` | `persist` | elles écrivent hors du processus, par `replace_files`, qui garde la version précédente dans la réserve commune (`commandes.md` §3.4.1) ; `backup.restore` remet un fichier, `scene.reload {backup}` une copie dans le document ouvert : récupérables |
+| `scene.changes.clear` (oublier les changements non enregistrés) | `destroy` | perte voulue de ce qui n'est écrit nulle part ; la seule commande `destroy` de ce design (ci-dessous) |
+| `history.clear` | `control` (`commandes.md` §3.8.2) | il ne perd rien : les pas retirés vont dans la réserve du document, d'où `history.restore` les remet |
 | `scene.open`, `scene.close`, `scene.create`, `scene.reload`, `scene.projection.*` | `control` | état de session ; `scene.reload` est refusée si le document a des changements non enregistrés, donc ne perd rien |
 | les lectures | `observe` | — |
 
 Tout le reste (créer, retirer, changer, surcharger, instancier, inclure, réglages de scène,
 identités) est `edit` : un pas par appel.
+
+**Pourquoi `scene.changes.clear` reste `destroy`**, alors que `commandes.md` n'en a aucune en P1 :
+ce qu'elle abandonne ne peut pas aller dans la réserve de `history.clear`, parce que
+`history.restore` y remet des pas **faits**, sous les pas faits depuis, alors que les pas abandonnés
+sont **défaits** (les remettre ainsi ferait défaire plus tard ce qui n'est plus appliqué), et parce
+que le pas de l'enregistrement peut être déjà sorti de l'historique sous sa borne, auquel cas le
+chemin du document actuel à son état enregistré n'existe plus en pas. Avant de l'appeler, l'essai à
+blanc dit ce qui sera perdu, et `scene.save_as {path, switch: false}` en garde une copie.
 
 **Où vit l'historique.** Les règles ci-dessus ne sont pas propres aux scènes : les matières (P3),
 les interfaces (P3b) et les autres documents à venir auront chacun leur historique (étude de
@@ -1704,11 +1722,10 @@ identifiants créés et les avertissements.
 | `scene.create` | `path?`, `layout?` | document neuf, vide, non enregistré : poignée, identité | `control` | non | `scene.opened` |
 | `scene.open` | `path` ou `document_key`, `mode` (`edit`, `play`), `into` (`new_track`, une piste, ou rien), `read_only?`, `types?` (lecture sélective), `wait_ms?` | travail de fond ; à la fin : poignée, identité, révision, nombre d'objets et d'entités, erreurs et blocs gardés | `control` | non | `job.progress`, `scene.opened` (édition) ou `scene.loaded` (jeu), `scene.load_failed`, `scene.module_missing` |
 | `scene.close` | `document`, `remove_entities?` | document fermé ; entités retirées ou laissées | `control` ; refusé si des changements ne sont pas enregistrés (`scene.unsaved_changes`, avec la commande qui enregistre) | non | `scene.closed` |
-| `scene.changes.clear` | `document` | document relu depuis son fichier (travail de fond, remplacement au nœud S4), historique vidé | `destroy` | **oui** | `scene.changed`, `history.cleared` |
-| `scene.reload` | `document`, `backup?` (rang d'une copie dans la réserve commune de `commandes.md` §3.4.1) | document relu depuis son fichier, ou depuis la copie `backup` ; refusé si des changements ne sont pas enregistrés (`scene.unsaved_changes`, avec `scene.changes.clear` dans `hint_command`) ; historique vidé ; projection mise à jour par différence (§3.13) | `control` | non | `scene.reloaded`, `history.cleared`, `scene.projected` |
+| `scene.changes.clear` | `document` | document relu depuis son fichier (travail de fond, remplacement au nœud S4), historique vidé | `destroy` | **oui** | `scene.changed`, `history.changed` |
+| `scene.reload` | `document`, `backup?` (rang d'une copie dans la réserve commune de `commandes.md` §3.4.1) | document relu depuis son fichier, ou depuis la copie `backup` ; refusé si des changements ne sont pas enregistrés (`scene.unsaved_changes`, avec `scene.changes.clear` dans `hint_command`) ; historique vidé ; projection mise à jour par différence (§3.13) | `control` | non | `scene.reloaded`, `history.changed`, `scene.projected` |
 | `scene.save` | `document`, `overwrite?` | fichiers écrits, octets, révision enregistrée, copies gardées (une par tranche remplacée) ; `unchanged` si propre ; termine d'abord, par le mécanisme commun, une écriture coupée de ses fichiers (`persist.write_interrupted`, §3.13) | `persist` (travail de fond si gros ; toutes les tranches par un seul `replace_files`, qui garde la version précédente) | non | `scene.saved` |
 | `scene.save_as` | `document`, `path`, `switch?` (vrai par défaut) | chemin, identité neuve ; le fichier d'origine n'est pas touché | `persist` | non | `scene.saved` |
-| `scene.document.set` | `document`, `path` | déplace ou renomme les fichiers du document en gardant son identité ; l'index suit | `persist` (rien n'est perdu : un renommage) | non | `scene.saved` |
 | `scene.list` | `mode?`, `track?` | documents ouverts et scènes chargées : poignée, identité, chemin, mode, révision, propre ou non, cibles, piste d'édition, édition longue en cours, enregistrement interrompu ou mélangé | `observe` | non | — |
 | `scene.describe` | `document` ou `path` | en-tête, format, disposition, types utilisés (versions lues, version du code, pas en attente), modules absents, blocs gardés, inclusions, compositions, réglages, erreurs, tailles | `observe` | non | — |
 | `scene.status` | — | chargements et enregistrements en cours (progression, budgets consommés), mémoire par document, taille des historiques | `observe` | non | — |
@@ -1751,13 +1768,13 @@ identifiants créés et les avertissements.
 | `history.get` | `document`, `step` | détail du pas : changements, clés | `observe` | non | — |
 | `history.undo` | `document`, `step?`, `cascade?` | pas défaits, révision | `edit` | non | `history.changed`, `scene.changed` |
 | `history.redo` | `document` | pas refait, révision | `edit` | non | `history.changed`, `scene.changed` |
-| `history.clear` | `document` | historique vidé | `destroy` | **oui** | `history.cleared` |
+| `history.clear` | `document` | pas mis dans la réserve du document (`commandes.md` §3.8.2) | `control`, récupérable | non | `history.changed` |
+| `history.restore` | `document` | pas de la réserve remis sous les pas faits depuis | `control` | non | `history.changed` |
 
 **Sujets d'événements** : `scene.opened`, `scene.loaded`, `scene.load_failed`, `scene.closed`,
 `scene.reloaded`, `scene.saved`, `scene.changed {document, revision, step, counts}` (un par pas,
 pas un par objet), `scene.projected {document, world, revision}`, `scene.catalog_grown`, et les
-signalements ci-dessous marqués « événement » ; `history.changed`, `history.trimmed`,
-`history.cleared` (de `t3dd_command`). Sans abonné, aucun ne coûte rien (`commandes.md` §3.7.3).
+signalements ci-dessous marqués « événement » ; `history.changed`, `history.trimmed` (de `t3dd_command`). Sans abonné, aucun ne coûte rien (`commandes.md` §3.7.3).
 
 **Signalements : chacun a son canal** (rien ne se perd en silence, PIL-12). Un signalement d'une
 ouverture qui **réussit** part deux fois : comme **avertissement** dans la réponse de la commande
@@ -1799,8 +1816,8 @@ Le test `signals_have_a_channel` parcourt cette table : chaque code est émis pa
 cas construit.
 
 **Verbes** : tous dans la grammaire de `commandes.md` §9.3 (`reload` y est ; `apply`, `move` et
-`restore` n'y sont pas, d'où `scene.projection.set`, `scene.document.set {path}` et
-`scene.reload {backup}`) ; aucun verbe nouveau n'est demandé : charger et décharger passent par
+`restore` n'y sont pas pour la scène, d'où `scene.projection.set` et `scene.reload {backup}` ;
+déplacer un fichier n'est pas une commande de P1) ; aucun verbe nouveau n'est demandé : charger et décharger passent par
 `open` et `close` avec un mode, dupliquer par `create {copy_of}`, renommer et changer de parent par
 `set`.
 
@@ -2000,7 +2017,7 @@ vectorisées) : bibliothèque éprouvée, sous `regex` et une grande part de l'�
 | Un enregistrement ordonné par `F_BARRIERFSYNC` (barrière sans vidange) | l'ancienne ou la nouvelle tranche, pour moins cher que `full` | rien n'est durable quand la commande répond : une coupure juste après « enregistré » perd le travail ; et aucune interface sûre ne l'offre (`rustix` 1.1.6 n'a que `fcntl_fullfsync`) : il faudrait un `unsafe`, que rien ne justifie (DEC-083) ; elle s'ajoutera comme valeur `ordered` si une interface sûre existe (§3.13) |
 | Un « document actif » de la session, valeur par défaut de l'argument `document` | un argument de moins à écrire | un état caché, que deux clients se disputeraient ; il faudrait des commandes pour le poser et le lire ; à la place, le seul document ouvert sur la piste, sinon une erreur qui liste les documents (§9) |
 | Copie de secours par copie d'octets | marche partout | double les écritures d'un enregistrement ; le lien (`hard_link`) ne copie rien, et la copie ne sert que si le dossier des copies est sur un autre volume (§3.13) |
-| `scene.save_as` qui déplace le fichier en gardant l'identité | un seul geste pour « renommer » | l'ancien fichier serait soit gardé (deux fichiers de même identité), soit effacé (une suppression sans corbeille) ; déplacer est `scene.document.set {path}`, copier est `scene.save_as` (§3.13) |
+| `scene.save_as` qui déplace le fichier en gardant l'identité | un seul geste pour « renommer » | l'ancien fichier serait soit gardé (deux fichiers de même identité), soit effacé (une suppression sans corbeille) ; copier est `scene.save_as` ; déplacer, renommer et supprimer vont ensemble à P4 (§3.13) |
 | Un plafond fixe du nombre de documents ouverts | une table de taille connue | un niveau qui instancie des centaines de compositions le dépasse ; la place réservée double, et seule une borne de sûreté reste (§3.10) |
 | Une édition longue faite d'un bloc dans la frontière, au prix d'une frontière longue sur la piste d'édition | plus simple ; la piste d'édition ne simule pas | la frontière de cette piste sert aussi les autres commandes de tous les clients, et la piste d'édition peut être celle d'un jeu (`into` une piste qui joue) : découpée, aucune frontière ne dépasse son budget (§3.14) |
 | Lire les valeurs par un adaptateur `serde` (un `Deserializer` par table de composant) | les outils de `serde` | une couche de traduction de plus, et une dépendance ; `toml_parser` donne déjà des événements avec leurs empans, que `ReflectReader` prend tels quels (§3.4) |
@@ -2146,7 +2163,7 @@ interquartile des deux mesures s'écrit « dans le bruit » et ne tranche rien.
    **≤ 200 ms** pour 16 fichiers de 1 Mio (Q-SC6) ; sinon `once`, s'il fait mieux que `full`
    au-delà du bruit, et `rustix` entre alors dans les dépendances de `t3dd_command` (pour les seules
    plateformes Apple) ; sinon `full`, et `rustix` n'entre pas. Le coût de la synchronisation des
-   dossiers est publié ; elle est faite dans tous les cas.
+   dossiers est publié ; elle est faite avec `full` et `once`, sous macOS et Linux.
 7. **Vectorisation (T-CPU-2).** L'option `simd` de `toml_parser` est retenue si elle lit plus vite
    au-delà du bruit à 10⁶ objets (Q-SC1) ; le découpage par `memchr::memmem` est retenu si le
    découpage pèse plus de 5 % du temps de lecture parallèle et que `memmem` le fait plus vite au-delà
@@ -2162,14 +2179,14 @@ interquartile des deux mesures s'écrit « dans le bruit » et ne tranche rien.
 | B1 le « document actif » sans commande ; « la commande qui recharge » absente | la notion est **retirée** : sans `document`, le seul document ouvert en édition sur la piste, sinon `scene.document_required` avec la liste ; `scene.reload {document, backup?}` (classe `control`, refusée s'il y a des changements non enregistrés ; historique vidé ; projection mise à jour par différence, au nœud S4) | §3.8, §3.13, §9 |
 | M1 le critère de fin sans test | `save_reload_gives_same_world` (lot L7) : empreinte `content` d'`ecs.md`, édition puis rechargement en édition et en jeu, `stable_ids = keep` et `sync = full` fixés par le test | §12, §14 |
 | M2 l'enregistrement interrompu | promesses par valeur de `scene.save.sync` et par système (macOS, Linux, Windows, sources citées, Linux et Windows conçus sans être mesurés) ; enregistrement en cinq temps avec **fichier de reprise** : une coupure est détectée et complétée, un mélange est dit et ouvert en lecture seule ; ménage des fichiers temporaires au prochain enregistrement ; quatre tests par injection de faute ; `F_BARRIERFSYNC` pesée et écartée | §3.13, §11, §12 |
-| M3 `persist` sans copie ; `save_as` ; contradiction sur `migrate` | **copies de secours** par lien avant tout remplacement (`scene.backup.copies` ≥ 1, `scene.backup.list`, `scene.reload {backup}`), comme `reglages.md` ; `save_as` écrit une copie à identité neuve sans toucher l'original, déplacer est `scene.document.set {path}` ; supprimer un fichier est à P4 ; `drop_retired` et `drop_unknown_fields` restent `persist`, récupérables ; plus de « pas annulable » pour `migrate` | §3.5, §3.6, §3.13, §3.14, §9 |
+| M3 `persist` sans copie ; `save_as` ; contradiction sur `migrate` | **copies de secours** par lien avant tout remplacement (`scene.backup.copies` ≥ 1, `scene.backup.list`, `scene.reload {backup}`), comme `reglages.md` ; `save_as` écrit une copie à identité neuve sans toucher l'original ; déplacer, renommer et supprimer un fichier sont à P4 (la commande de déplacement d'abord écrite ici a été retirée à la seconde lecture de conformité) ; `drop_retired` et `drop_unknown_fields` restent `persist`, récupérables ; plus de « pas annulable » pour `migrate` | §3.5, §3.6, §3.13, §3.14, §9 |
 | M4 signalements sans canal | table « Signalements » : chaque code avec son canal (avertissement de la réponse, événement, erreur) ; test `signals_have_a_channel` | §9 |
 | M5 du O(n) dans la frontière | éditions longues **découpées** en suites internes sous le budget de la frontière, un seul pas ; taille estimée par le nombre de descendants ; relectures du disque en travail de fond ; **réservation par tranches** au nœud S4 ; B6 jusqu'à 10⁶ objets | §3.11, §3.12, §3.14, §6, §12 |
 | M6 la demande du banc préparatoire | la table « question → mesure → règle » de Q-SC1 à Q-SC7 et les sept règles sont dans le design ; la demande complète est `docs/plan/P1-bancs-preparatoires/scene.md` | §12 |
 | M7 256 documents | `scene.documents.capacity` (1 024, place réservée, puis doublement) et `scene.documents.limit` (borne de sûreté, erreur nommée) | §3.10, §9 |
 | M8 enregistrement et fusion face à Unreal | B11 (enregistrement, `bench/cmp-scene-files`, à garantie égale) ; B12 (fusion, par construction, sur la spec : format binaire par défaut, fichier qui change de chemin au renommage) | §12 |
 | M9 T-CPU-2 | option `simd` de `toml_parser` et découpage par `memchr::memmem`, pesés par Q-SC1 et Q-SC2, règle 7 ; écart déclaré | §8, §12, §13 |
-| M10 lots non disjoints | lot **L0** squelette (manifeste, `lib.rs`, `state.rs`) ; dossiers transférés à leur lot dès L0 fusionné ; tests par lot ; module `index` dans §3.1 ; manifeste et `main.rs` de l'exemple : deux inscriptions raccordées à la fusion (DEC-082) ; ordre réécrit | §3.1, §14 |
+| M10 lots non disjoints | lot **L0** squelette (manifeste, `lib.rs`, `state.rs`) ; dossiers transférés à leur lot dès L0 fusionné ; tests par lot ; module `index` dans §3.1 ; manifeste et `main.rs` de l'exemple : deux lignes demandées au lot qui possède l'exemple ; ordre réécrit | §3.1, §14 |
 | M11 zéro allocation trop large | promesse restreinte et testée : 0 au repos et pendant un geste (une et deux cibles, paquets dans des tampons recyclés) ; **une** allocation par pas nouveau, la boîte du pas de `commandes.md` | §6, §7, §12 |
 | M12 questions de l'étude | `Q-3`, `Q-4`, `Q-10` de `trillion3d-actions-et-mcp.md` | §2 |
 | mineurs | identifiants d'exemple tirés (bit de poids fort à 0) ; `plan` en `pub(crate)`, `resolve_ref` et `resolved_form` passent par le monde ; `scene.projection.set` au lieu d'`apply` ; provenances (`max_concurrent` 2 avec sa raison, `max_depth` à mesurer, `gesture_wait_ms` à mesurer, taille de page d'instantané et de bloc d'arène déclarées) ; petite machine (`memory.allowed_bytes`, `memory.pressure`) ; chiffres marqués ; fusion « le plus souvent », marquée ; tests nommés ; chaîne de `rustix` complète, dépendance Apple seule ; suppression et déplacement d'un fichier de scène | §2, §3.4, §3.8, §3.13, §4, §6, §9, §10, §12 |
@@ -2323,6 +2340,15 @@ point ouvert que ce design avait écrit est repris par le mécanisme commun
 propre à la scène et `scene.save.sync` sont retirés ; la scène garde ce qu'elle voit à l'ouverture
 (`scene.save_interrupted`, `scene.save_torn`, §3.13). Aucun point ouvert ne reste.
 
+**Seconde lecture de conformité (`cc0070f`).** `history.clear` suit `commandes.md` §3.8.2
+(`control`, réserve, `history.restore`) ; `scene.changes.clear` reste `destroy`, la seule de ce
+design, pour la raison écrite en §3.14 (`commandes.md` dira qu'elle existe) ; la commande qui
+déplaçait les fichiers d'un document est retirée, déplacer, renommer et supprimer allant ensemble à
+P4, et un fichier déplacé hors du moteur est retrouvé par son identité (§3.13) ; la promesse de
+`persist.sync = none` et la synchronisation des dossiers (`full` et `once`, macOS et Linux) disent
+la même chose que `commandes.md` §3.4.1 (§3.13, règle 6) ; les deux lignes de l'exemple sont une
+demande au lot qui le possède (§14).
+
 ### `[à accorder]` qui restent : aucun
 
 Il ne reste aucun point à accorder avec un autre design de P1. Ce qui attend encore attend une
@@ -2460,8 +2486,8 @@ touche `lib.rs` ni `state.rs`. Les tests d'intégration sont un fichier par lot 
 | L3 compositions | instances, surcharges, variantes, inclusions, cycles, résolution, forme résolue, croissance du catalogue | `src/compose/**`, `tests/compose.rs` | L2 | tests « compositions », `catalog_grows_past_capacity` |
 | L4 projection et chargement | cibles, cartes, projection initiale et incrémentale, réservation par tranches, groupes, travaux de fond en pas, nœud S4 (`apply_pending`), paquets vers les autres pistes par suite interne et leurs tampons recyclés, catalogue, création et relance d'une piste, annulation d'un chargement, mode jeu, retrait, estimation de la pointe | `src/project/**`, `src/load/**`, `tests/project.rs` | L2 (L3 pour les instances) ; lot de `ecs.md` des lots de création (`CreationBatch`, `reserve_entities`) ; travaux de fond de `ordonnanceur.md` ; lot de service de `frame.md` ; suites internes de `commandes.md` | tests « projection », `replay_two_tracks_same_documents_and_worlds`, `reserve_in_slices_under_budget` ; C-2 au repos |
 | L5 éditions et pas d'annulation | `Edit`, `plan`, `ChangeSet`, inverses, `UndoEntry` de scène, `DocumentAccess` de scène, révisions et attentes, gestes, annulation précise d'un pas de scène, éditions longues découpées, arène des pas ; la pile générique est livrée par `commandes.md` (point 10), pas par ce lot | `src/edit/**`, `tests/edit.rs` | L2, L4 (projection) ; lot de `commandes.md` qui livre l'historique générique (`UndoEntry`, `StepSink`, `HistoryStore`) | tests « annulation et clients », `long_edit_is_sliced`, `gesture_edit_allocates_nothing`, `field_edit_allocates_one_step_box`, test de propriété |
-| L6 enregistrement | instantanés par page, sérialisation en tâches, écriture des tranches par un seul `replace_files` (`commandes.md` §3.4.1), lecture de `persist::pending_write` à l'ouverture, tranches, `save_as`, `scene.document.set`, relecture (`reload`, `changes.clear`), fichier changé sur le disque | `src/save/**`, `tests/save.rs` | L1, L2, L4 (remplacement au nœud S4) ; lot L1 de `commandes.md` (`replace_files`, `pending_write`, point d'échec de test) | B7 ; tests d'aller-retour ; les quatre tests `scene_*` de §3.13 ; `reload_refuses_unsaved_and_clears_history`, `save_as_leaves_original_untouched` |
-| L7 commandes, réglages, module, exemple | commandes de §9, sujets, signalements et leurs canaux, réglages déclarés, descripteur de module, scène de l'exemple et son script, test de fin | `src/commands/**`, `src/settings/**`, `src/module.rs`, `tests/end_to_end.rs`, `examples/p1-simulation/scenes/**`, `examples/p1-simulation/src/scene_demo/**`, `docs/manual/scene-format.md` (référence du format, en anglais) ; dans le manifeste et le `main.rs` de l'exemple, seulement la dépendance à `t3dd_scene` et l'appel de `scene_demo` : deux inscriptions au même endroit que les autres designs, que l'agent qui conduit le chantier raccorde à la fusion (DEC-082) | L3, L4, L5, L6 ; `reglages.md` et `commandes.md` livrés ; l'exemple créé par le premier lot de P1 qui le touche | parité (C-8), couverture (C-9), `signals_have_a_channel`, `document_required_when_ambiguous`, **`save_reload_gives_same_world`** (critère de fin de P1, §12) |
+| L6 enregistrement | instantanés par page, sérialisation en tâches, écriture des tranches par un seul `replace_files` (`commandes.md` §3.4.1), lecture de `persist::pending_write` à l'ouverture, tranches, `save_as`, relecture (`reload`, `changes.clear`), fichier changé sur le disque | `src/save/**`, `tests/save.rs` | L1, L2, L4 (remplacement au nœud S4) ; lot L1 de `commandes.md` (`replace_files`, `pending_write`, point d'échec de test) | B7 ; tests d'aller-retour ; les quatre tests `scene_*` de §3.13 ; `reload_refuses_unsaved_and_clears_history`, `save_as_leaves_original_untouched` |
+| L7 commandes, réglages, module, exemple | commandes de §9, sujets, signalements et leurs canaux, réglages déclarés, descripteur de module, scène de l'exemple et son script, test de fin | `src/commands/**`, `src/settings/**`, `src/module.rs`, `tests/end_to_end.rs`, `examples/p1-simulation/scenes/**`, `examples/p1-simulation/src/scene_demo/**`, `docs/manual/scene-format.md` (référence du format, en anglais) ; le manifeste et le `main.rs` de l'exemple ne sont **pas** à L7 : L7 **demande** au lot qui possède l'exemple (fixé par l'agent qui conduit le chantier dans l'ordre des lots, après la porte) deux lignes, la dépendance à `t3dd_scene` et l'appel de `scene_demo` | L3, L4, L5, L6 ; `reglages.md` et `commandes.md` livrés ; l'exemple créé par le premier lot de P1 qui le touche | parité (C-8), couverture (C-9), `signals_have_a_channel`, `document_required_when_ambiguous`, **`save_reload_gives_same_world`** (critère de fin de P1, §12) |
 | L8 comparaison | `scene.diff`, `scene.projection.diff`, `scene.validate` | `src/diff/**`, `tests/diff.rs` | L2, L3 | tests de diff |
 | L9 bancs annoncés | `bench/scene-document` (fiche, commande, résultats), par un agent de mesures ; `bench/cmp-scene-files` dès que les scènes de comparaison de P3 existent (sinon au chantier P3, et le rapport de P1 le dit) | `bench/scene-document/**`, `bench/cmp-scene-files/**` | L7 | B1 à B8 et B10 publiés ; B9 et B11 publiés ou reportés, dit |
 

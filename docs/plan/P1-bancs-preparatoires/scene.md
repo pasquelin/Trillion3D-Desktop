@@ -159,8 +159,8 @@ fait la somme de contrôle, appelé par `&mut dyn`. Il publie l'écart avec la l
    en **≤ 200 ms** pour 16 fichiers de 1 Mio ; sinon `once` (ii), s'il fait mieux que `full`
    au-delà du bruit, et `rustix` entre alors dans les dépendances de `t3dd_command`, pour les
    seules plateformes Apple ; sinon `full`, et `rustix` n'entre pas. Le coût de la
-   synchronisation des dossiers (iv) est publié ; elle est faite dans tous les cas. La
-   durabilité d'un renommage n'est promise qu'avec la documentation d'Apple.
+   synchronisation des dossiers (iv) est publié ; elle est faite avec `full` et `once`, sous
+   macOS et Linux. La durabilité d'un renommage n'est promise qu'avec la documentation d'Apple.
 7. **Vectorisation.** L'option `simd` de `toml_parser` est retenue si elle lit plus vite au-delà
    du bruit à 10⁶ objets (Q-SC1) ; le découpage par `memchr::memmem` est retenu si le découpage
    pèse plus de 5 % du temps de lecture parallèle et que `memmem` le fait plus vite au-delà du
