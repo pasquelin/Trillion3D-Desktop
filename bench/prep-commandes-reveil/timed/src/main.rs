@@ -19,7 +19,7 @@ mod wake;
 use prep_commandes_probe::{
     Allocations, Args, Load, Series, allocations, nanos, set_class, write_output,
 };
-use serde_json::json;
+use serde_json::{Value, json};
 use std::process::ExitCode;
 use std::sync::Barrier;
 use std::thread::{self, JoinHandle};
@@ -377,7 +377,7 @@ struct Paced {
     /// The allocations before the first timed wake and after the last.
     counted: Option<(Allocations, Allocations)>,
     /// The waker's class, as `gdt-cpus` says it applied it.
-    class: serde_json::Value,
+    class: Value,
 }
 
 /// What one waker of a contention series measured.
@@ -389,7 +389,7 @@ struct Contended {
     /// Calls refused.
     refused: u64,
     /// The waker's class, as `gdt-cpus` says it applied it.
-    class: serde_json::Value,
+    class: Value,
 }
 
 /// The series with the allocations of the whole process between two reads of the counting

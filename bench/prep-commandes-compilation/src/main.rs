@@ -69,6 +69,10 @@ const ECHO_FOLDER: &str = "bench/prep-commandes-common/echo";
 /// repository gives it (a copy outside the repository does not read that file).
 const DEV_CPU: &str = "apple-m1";
 
+/// The host-side leaves, by the form of the entry point they build: the leaves that use the
+/// echo server.
+const HOST_FORMS: [(&str, &str); 3] = [("A", "h-a"), ("B", "h-b"), ("C", "h-c")];
+
 /// The leaves that may be built in release and weighed: the host-side executables and the
 /// witness.
 const WEIGHED_LEAVES: [&str; 4] = ["h-a", "h-b", "h-c", "witness"];
@@ -212,7 +216,7 @@ fn build_args(copy: &Path, target: &Path, leaf: &str, release: bool) -> Vec<Stri
     } else {
         PINNED_DEV.to_vec()
     };
-    if !release && leaf.starts_with("h-") {
+    if !release && HOST_FORMS.iter().any(|(_, host)| *host == leaf) {
         profile.extend(ECHO_DEV);
     }
     for setting in profile {
@@ -558,9 +562,9 @@ fn sizes(trials: &[Trial]) -> Vec<u64> {
 /// The size of the release executable, when every trial weighed it the same; `None` otherwise.
 fn one_size(trials: &[Trial]) -> Option<u64> {
     let all = sizes(trials);
-    (all.len() == trials.len() && all.windows(2).all(|w| w[0] == w[1]))
-        .then(|| all.first().copied())
-        .flatten()
+    all.first()
+        .copied()
+        .filter(|&first| all.len() == trials.len() && all.iter().all(|&s| s == first))
 }
 
 /// A leaf's trials: each build's seconds and packages, and their statistics; the executable's
@@ -683,10 +687,9 @@ fn schemars_rule(measured: &[(String, Vec<Trial>)]) -> Value {
 fn host_forms(measured: &[(String, Vec<Trial>)]) -> Value {
     let witness = trials_of(measured, "witness").and_then(one_size);
     let median = |trials: &[Trial], pick: fn(&Trial) -> Option<f64>| {
-        let values = seconds(trials, pick);
-        stats(&values)["p50"].as_f64()
+        stats(&seconds(trials, pick))["p50"].as_f64()
     };
-    let mut forms: Vec<Value> = [("A", "h-a"), ("B", "h-b"), ("C", "h-c")]
+    let mut forms: Vec<Value> = HOST_FORMS
         .iter()
         .filter_map(|(form, leaf)| {
             let trials = trials_of(measured, leaf)?;
@@ -732,6 +735,7 @@ mod tests {
         }
         assert_eq!(manifest.matches("\"leaf-").count(), LEAVES.len());
         assert!(WEIGHED_LEAVES.iter().all(|l| LEAVES.contains(l)));
+        assert!(HOST_FORMS.iter().all(|(_, l)| WEIGHED_LEAVES.contains(l)));
     }
 
     #[test]

@@ -326,7 +326,8 @@ fn list_rule(series: &[Value]) -> Value {
         for (kind, limit) in [("page", PAGE_P99_NS), ("cursor", WALK_P99_NS)] {
             let server =
                 |mode: &str| metric(series, &id(transport, mode, RULE_TOOLS, kind), "server_ns");
-            let (rmcp, plan_b) = (server("rmcp"), server("bytes"));
+            let rmcp_id = id(transport, "rmcp", RULE_TOOLS, kind);
+            let (rmcp, plan_b) = (metric(series, &rmcp_id, "server_ns"), server("bytes"));
             let over = rmcp["p99"].as_f64().map(|v| v > limit);
             let gap = common::noise_verdict(rmcp, plan_b);
             let plan_b_better = match gap {
@@ -342,10 +343,10 @@ fn list_rule(series: &[Value]) -> Value {
             cases.push(json!({
                 "transport": transport,
                 "kind": kind,
-                "series": id(transport, "rmcp", RULE_TOOLS, kind),
+                "series": &rmcp_id,
                 "limit_ns": limit,
                 "rmcp_server_ns": spread(rmcp),
-                "rmcp_round_trip_ns": spread(metric(series, &id(transport, "rmcp", RULE_TOOLS, kind), "round_trip_ns")),
+                "rmcp_round_trip_ns": spread(metric(series, &rmcp_id, "round_trip_ns")),
                 "bytes_server_ns": spread(plan_b),
                 "serialize_server_ns": spread(server("serialize")),
                 "rmcp_over_the_limit_at_p99": over,
@@ -405,22 +406,23 @@ fn allocations_published(counted: &[Value], p: &Params) -> Value {
     })
 }
 
-/// `tools/call` of the echo tool: round trip, server time and allocations, `rmcp` and witness,
-/// by transport; beside it, when `prep-commandes-socket` has a result, the round trip of 256
-/// bytes over its socket (form C, `tokio` as here; TCP for HTTP, Unix for standard I/O as the
-/// closest), without a threshold.
+/// `tools/call` of the echo tool: round trip, server time and allocations of `rmcp`, the round
+/// trip of each witness, by transport; beside it, when `prep-commandes-socket` has a result, the
+/// round trip of 256 bytes over its socket (form C, `tokio` as here; TCP for HTTP, Unix for
+/// standard I/O as the closest), without a threshold.
 fn call_costs(series: &[Value], counted: &[Value], p: &Params, socket: Option<&Value>) -> Value {
+    const RULE: &str = "published without a threshold: it enters the latency budget of the design";
+    if !p.kinds.iter().any(|k| k == "call") {
+        return json!({
+            "rule": RULE,
+            "series": "not measured: T3DD_PREP_MCP_LISTE_KINDS has no call",
+        });
+    }
     let socket_series_list = socket.map(|s| {
         s["result"]["series"]
             .as_array()
             .map_or(&[][..], Vec::as_slice)
     });
-    if !p.kinds.iter().any(|k| k == "call") {
-        return json!({
-            "rule": "published without a threshold: it enters the latency budget of the design",
-            "series": "not measured: T3DD_PREP_MCP_LISTE_KINDS has no call",
-        });
-    }
     let mut out = Vec::new();
     for transport in &p.transports {
         for &n in &p.tools {
@@ -465,7 +467,7 @@ fn call_costs(series: &[Value], counted: &[Value], p: &Params, socket: Option<&V
         }
     }
     json!({
-        "rule": "published without a threshold: it enters the latency budget of the design",
+        "rule": RULE,
         "series": out,
     })
 }

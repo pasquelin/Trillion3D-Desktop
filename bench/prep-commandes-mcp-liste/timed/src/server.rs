@@ -1,4 +1,4 @@
-//! The two servers, each over standard input and output and over HTTP in streams:
+//! The three servers, each over standard input and output and over HTTP in streams:
 //!
 //! - `rmcp`: a `ServerHandler` whose `list_tools` gives a page of a list already built (cloned
 //!   from the catalogue in memory), and whose `call_tool` answers the echo tool; over HTTP, the
@@ -751,7 +751,7 @@ mod tests {
             let answer = joined(plain.answer(call.as_bytes(), None));
             assert_eq!(answer["result"]["structuredContent"]["a"], 1);
             let headers = Headers {
-                protocol: Some(b"2026-07-28"),
+                protocol: Some(catalog::PROTOCOL.as_bytes()),
                 method: Some(b"tools/call"),
                 name: None,
             };

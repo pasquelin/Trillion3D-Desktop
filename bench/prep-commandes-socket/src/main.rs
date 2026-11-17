@@ -426,6 +426,15 @@ fn published(series: &[Value], key: &str) -> Value {
     }
 }
 
+/// [`published`], with the maximum when measured: a series of the « saturated cores » variant.
+fn published_with_max(series: &[Value], key: &str) -> Value {
+    let mut entry = published(series, key);
+    if entry.get("p99_ns").is_some() {
+        entry["max_ns"] = metric(series, key, "round_trip_ns")["max"].clone();
+    }
+    entry
+}
+
 /// (a) For each form, on the Unix domain: does it hold the budget for 256 bytes, one client then
 /// four, one hop; and under saturated cores, a 99th percentile under one step? The series the
 /// verdict reads are those of the demand, whatever the settings: one missing is `not
@@ -459,12 +468,12 @@ fn forms_rule(series: &[Value], p: &Params, step: f64) -> Value {
                 ));
             }
         }
-        let saturated_key = id("saturated", form, VERDICT_TRANSPORT, 1, 1, SMALL);
-        let mut saturated = published(series, &saturated_key);
-        let m = metric(series, &saturated_key, "round_trip_ns");
-        let under = m["p99"].as_f64().map(|p99| p99 < step);
+        let mut saturated = published_with_max(
+            series,
+            &id("saturated", form, VERDICT_TRANSPORT, 1, 1, SMALL),
+        );
+        let under = saturated["p99_ns"].as_f64().map(|p99| p99 < step);
         if let Some(under) = under {
-            saturated["max_ns"] = m["max"].clone();
             saturated["under_one_step"] = json!(under);
         }
         let saturated_others: Vec<Value> = p
@@ -472,12 +481,7 @@ fn forms_rule(series: &[Value], p: &Params, step: f64) -> Value {
             .iter()
             .filter(|t| *t != VERDICT_TRANSPORT)
             .map(|transport| {
-                let key = id("saturated", form, transport, 1, 1, SMALL);
-                let mut entry = published(series, &key);
-                if entry.get("p99_ns").is_some() {
-                    entry["max_ns"] = metric(series, &key, "round_trip_ns")["max"].clone();
-                }
-                entry
+                published_with_max(series, &id("saturated", form, transport, 1, 1, SMALL))
             })
             .collect();
         out.push(json!({

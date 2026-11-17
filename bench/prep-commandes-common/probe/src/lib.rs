@@ -182,9 +182,7 @@ impl Spawned {
             }
         }
     }
-}
 
-impl Spawned {
     /// Starts this program again with `args`, its input and its output in pipes, given back;
     /// without waiting for a line (a server over standard input and output).
     pub fn piped(

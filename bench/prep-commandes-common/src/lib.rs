@@ -27,13 +27,9 @@ pub const PINNED_RELEASE: [&str; 7] = [
 ];
 
 /// The `--config` value that builds for the aarch64 target of macOS at the CPU level `cpu`
-/// (the floor of `.cargo/config.toml` is overridden: the last `rustflags` given wins).
-pub fn target_cpu_config(cpu: &str) -> String {
-    target_flags_config(cpu, &[])
-}
-
-/// [`target_cpu_config`], with more flags of `rustc` after the level (in the same list: one
-/// list of `rustflags` is read, the last given).
+/// (the floor of `.cargo/config.toml` is overridden: the last `rustflags` given wins), with
+/// `more` flags of `rustc` after the level (in the same list: one list of `rustflags` is read,
+/// the last given).
 pub fn target_flags_config(cpu: &str, more: &[&str]) -> String {
     let mut flags = vec!["\"-C\"".to_owned(), format!("\"target-cpu={cpu}\"")];
     flags.extend(more.iter().map(|f| format!("\"{f}\"")));
@@ -145,7 +141,7 @@ impl Build {
         ]
         .map(str::to_owned)
         .into();
-        args.push(target_cpu_config(MACHINE_CPU));
+        args.push(target_flags_config(MACHINE_CPU, &[]));
         for setting in PINNED_RELEASE {
             args.extend(["--config".to_owned(), setting.to_owned()]);
         }

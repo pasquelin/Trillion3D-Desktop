@@ -161,6 +161,13 @@ struct Params {
     recorded: Map<String, Value>,
 }
 
+impl Params {
+    /// Whether the series under `load` (`idle`, `saturated`) are measured.
+    fn measures(&self, load: &str) -> bool {
+        self.loads.iter().any(|l| l == load)
+    }
+}
+
 #[derive(Default)]
 struct PrepCommandesReveil {
     params: Option<Params>,
@@ -456,6 +463,7 @@ impl Bench for PrepCommandesReveil {
         let idle_only = ["idle".to_owned()];
         let (mut control, mut control_runs) = (Vec::new(), Vec::new());
         for (candidate, rates) in control_needed(&series, p) {
+            // Always there: without a control class, none is needed.
             let Some(class) = p.control_class.as_deref() else {
                 break;
             };
@@ -583,19 +591,17 @@ fn samples_of(merged: &Value, metric: &str) -> Vec<f64> {
 /// run; the voluntary switches per second, likewise.
 fn rest_summary(merged: &Value) -> Value {
     let (cpu, wall) = (samples_of(merged, "cpu_ns"), samples_of(merged, "wall_ns"));
-    let per_second = |values: &[f64]| -> Vec<f64> {
+    // Each run's value over its own wall time, in ns.
+    let per_wall_ns = |values: &[f64], scale: f64| -> Vec<f64> {
         values
             .iter()
             .zip(&wall)
-            .map(|(v, w)| if *w > 0.0 { v / w } else { f64::NAN })
+            .map(|(v, w)| if *w > 0.0 { v / w * scale } else { f64::NAN })
             .collect()
     };
-    let mut shares = per_second(&cpu);
+    let mut shares = per_wall_ns(&cpu, 1.0);
     let by_run = shares.clone();
-    let mut switches: Vec<f64> = per_second(&samples_of(merged, "voluntary_switches"))
-        .iter()
-        .map(|s| s * 1e9)
-        .collect();
+    let mut switches = per_wall_ns(&samples_of(merged, "voluntary_switches"), 1e9);
     let threads: Vec<u64> = samples_of(merged, "threads_of_process")
         .iter()
         .map(|t| *t as u64)
@@ -620,19 +626,16 @@ fn rest_summary(merged: &Value) -> Value {
 fn shares_under_one_step(merged: &[Value], resolution: Option<f64>) -> Map<String, Value> {
     merged
         .iter()
-        .filter(|s| {
-            s["id"]
-                .as_str()
-                .is_some_and(|id| id.starts_with("contention/"))
-        })
         .filter_map(|s| {
-            let id = s["id"].as_str()?.to_owned();
+            let id = s["id"]
+                .as_str()
+                .filter(|id| id.starts_with("contention/"))?;
             let mut blocks = samples_of(s, "block_ns");
             blocks.extend(samples_of(s, "refused_block_ns"));
             let share = resolution.filter(|_| !blocks.is_empty()).map(|step| {
                 blocks.iter().filter(|b| **b < step).count() as f64 / blocks.len() as f64
             });
-            Some((id, json!(share)))
+            Some((id.to_owned(), json!(share)))
         })
         .collect()
 }
@@ -701,7 +704,7 @@ fn control_needed(series: &[Value], p: &Params) -> Vec<(String, Vec<u64>)> {
         .control_class
         .as_ref()
         .is_some_and(|c| *c != p.endpoint_class)
-        && p.loads.iter().any(|l| l == "idle");
+        && p.measures("idle");
     if !wanted {
         return Vec::new();
     }
@@ -788,7 +791,7 @@ fn contention_of(read: &Read, p: &Params, candidate: &str) -> Value {
 /// seen); under saturated cores, a 99th percentile past one step, or a wake unseen, sets it
 /// aside (`null`: saturated cores not measured). The control series published beside.
 fn candidates_rule(read: &Read, p: &Params, step: f64) -> Vec<Value> {
-    let saturated_measured = p.loads.iter().any(|l| l == "saturated");
+    let saturated_measured = p.measures("saturated");
     let mut out = Vec::new();
     for candidate in &p.candidates {
         let mut rates = Vec::new();
@@ -852,7 +855,7 @@ fn form_of(candidate: &str) -> &'static str {
 /// when not measured); and its cost at rest. T: not kept if its cost at rest (the median of its
 /// runs) passes 0.1 % of one core.
 fn forms_rule(candidates: &[Value], rest: &[Value], p: &Params) -> Value {
-    let saturated_measured = p.loads.iter().any(|l| l == "saturated");
+    let saturated_measured = p.measures("saturated");
     let mut forms = Vec::new();
     for (form, name) in [("A", "a"), ("B", "b"), ("C", "c")] {
         let holds: Vec<&Value> = candidates
