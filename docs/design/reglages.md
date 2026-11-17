@@ -477,7 +477,7 @@ trois ou plus), jamais « performance » et « efficacité » comme deux cases f
 | `cpu.available_total` | entier : somme des `available` | idem | oui |
 | `cpu.cache_line_bytes`, `memory.page_bytes` | entiers | `t3dd_alloc` (une seule lecture, `core.md` §6.3) | non |
 | `memory.total_bytes` | entier : mémoire physique de la machine | `t3dd_alloc` (`read_machine_memory_facts`, `core.md` §3.7) | non |
-| `memory.allowed_bytes` | entier : mémoire que **le processus** a le droit d'utiliser : la plus petite de la mémoire physique et d'une limite posée au processus (limite de mémoire du groupe de contrôle sous Linux, limite d'un objet de tâche sous Windows ; sous macOS, aucune limite par processus n'est exposée : la mémoire physique) ; **c'est ce fait, jamais `memory.total_bytes`, que lit une règle « par Gio »** | `t3dd_alloc`, demandé à `core.md` (§13) | oui (une limite de conteneur peut changer) |
+| `memory.allowed_bytes` | entier : mémoire que **le processus** a le droit d'utiliser : la plus petite de la mémoire physique et d'une limite posée au processus (limite de mémoire du groupe de contrôle sous Linux, limite d'un objet de tâche sous Windows, non lue en P1 faute d'interface sûre : la mémoire physique, et `memory.status` le dit ; sous macOS, aucune limite par processus n'est exposée : la mémoire physique) ; **c'est ce fait, jamais `memory.total_bytes`, que lit une règle « par Gio »** | `t3dd_alloc` (accordé, `core.md` `ee9006c` §6.3), relu à l'intervalle de la pression | oui (une limite de conteneur peut changer) |
 | `memory.pressure` | choix (`normal`, `warning`, `critical`) : la pression mémoire que le système annonce | `t3dd_alloc` (la lecture de `core.md` §6.4 : `pressure()`, événement `memory.pressure.changed`), relu à son intervalle `memory.pressure.poll_interval_ms` | oui |
 | `power.low_power_mode`, `power.thermal_state` | booléen, choix (`nominal`, `fair`, `serious`, `critical`) | `t3dd_topology` | oui |
 | `host.kind`, `host.profile` | choix | façade | non |
@@ -709,8 +709,9 @@ protéger.
 
 | Moment | Qui | Ce qui se passe |
 |--------|-----|-----------------|
-| un monde naît (sa piste aussi), ou un module démarre | le lot de service, qui tient le monde (`frame.md` §3.8) : nœud S2 pour un monde qui naît (création de la piste), nœud S3 pour un module qui démarre (`install`) ; les valeurs résolues pour la piste sortent du nœud S1, qui les précède | la façade insère dans le monde les copies publiées des ensembles du module, faites des valeurs résolues pour cette piste |
-| un module s'arrête, ou un monde meurt | idem | les copies sont retirées ; leurs textes repartent en tâche de fond |
+| un monde naît (sa piste aussi) | le nœud S2 du lot de service (`frame.md` `f7c95d5` §3.8), exclusif, qui tient le registre dans l'entrée possédée du lot : après avoir créé le monde, il appelle `track_born(track, scene)` | le registre résout les réglages `scope = track` de la piste (sa scène, ses entrées de session) et rend leurs copies publiées, que la façade insère dans le monde avant son pas 0. S1 ne le peut pas : il passe avant S2 et ne sait pas si la commande qui crée la piste réussira |
+| un module démarre | le nœud S3 du lot de service (`install`) | la façade insère dans chaque monde les copies publiées des ensembles du module, faites des valeurs résolues pour sa piste |
+| un module s'arrête, ou un monde meurt | S3 pour un module ; S2 pour un monde, qui appelle `track_removed(track)` sur le registre | les copies sont retirées ; le registre retire les entrées et les valeurs de la piste ; leurs textes repartent en tâche de fond |
 | une version de réglages v est prête (§3.10) | le **nœud de frontière** du pas suivant de la piste, sur un worker, qui tient le monde en exclusif (`frame.md` §3.7, étape 1c) | il applique à **ses** copies les champs changés que porte v pour cette piste : écriture des champs, marque de version de la ressource (qui réveille les systèmes réactifs), bits des champs changés. Rien d'autre : aucune résolution, aucune recherche |
 
 Dans ce design, « étape 1c » désigne le point (c) du nœud « frontière et horloge » du graphe
@@ -754,16 +755,21 @@ rechargement de **module** qu'on veut appliquer tout de suite s'applique en éte
 rallumant le module (`module.disable`, `module.enable`, `core.md` §3.7) quand le module le
 permet.
 
-**Un seul écrivain, sans verrou, sous la direction R1** (le monde part dans un lot
-possédé ; la frontière de commandes est un nœud exclusif du graphe du pas ; le conducteur
-ne tient le monde qu'entre deux lots). Les réglages sont **globaux à l'hôte** : ils ne
+**Un seul écrivain à la fois, sans verrou, sous la direction R1.** Le registre n'est écrit
+que par des nœuds exclusifs du lot de service de la piste principale, l'un après l'autre :
+S1 pour les valeurs, S2 pour la naissance et le retrait d'une piste (`track_born`,
+`track_removed`, `frame.md` `f7c95d5` §3.8) ; le registre est dans l'entrée possédée du
+lot, que le conducteur lui donne quand des entrées de réglages attendent ou qu'une piste
+naît ou se retire. Direction R1 : le monde part dans un lot possédé, la frontière de
+commandes est un nœud exclusif du graphe du pas, le conducteur ne tient le monde qu'entre
+deux lots. Les réglages sont **globaux à l'hôte** : ils ne
 peuvent pas s'écrire à la frontière d'une piste, puisque deux pistes peuvent passer leur
 frontière au même instant. Leur chemin :
 
 | # | Où | Thread | Ce qui se fait |
 |---|----|--------|----------------|
 | 1 | une commande `setting.*` arrive (surface, interface), ou une source préparée (fichier relu, scène chargée), ou un fait nouveau | thread du point d'entrée, de l'interface ou de la tâche de fond qui a préparé | une commande `setting.*` qui touche le registre est `scope = global` (`commandes.md` §3.15) : elle est **acceptée à la frontière de la piste principale**, où elle prend son pas et son rang dans l'ordre total ; une source préparée ou un fait nouveau entre dans la même file, au même endroit. Les arguments sont déjà désérialisés et validés pour leur forme, hors de toute frame |
-| 2 | le **lot de service** qui suit ce lot de la piste principale (`frame.md` §3.8), quand des entrées attendent et que le registre est rentré | un worker, dans le nœud exclusif **S1** « registre des réglages » de ce lot (accord final, point 2 : le conducteur ne fait que décider) | le registre (possédé) entre dans l'entrée possédée du lot avec le lot d'entrées ; le nœud S1 est **la tâche de réglages**, seul code qui écrit le registre : il n'y en a jamais deux en même temps, parce qu'il n'y a qu'un registre |
+| 2 | le **lot de service** qui suit ce lot de la piste principale (`frame.md` §3.8), quand des entrées attendent et que le registre est rentré | un worker, dans le nœud exclusif **S1** « registre des réglages » de ce lot (accord final, point 2 : le conducteur ne fait que décider) | le registre (possédé) entre dans l'entrée possédée du lot avec le lot d'entrées ; le nœud S1 est **la tâche de réglages**, qui écrit les valeurs : il n'y en a jamais deux en même temps, parce qu'il n'y a qu'un registre |
 | 3 | la tâche de réglages (nœud S1) | un worker de service | pour chaque entrée, dans l'ordre d'arrivée : validation complète (§3.8), pose dans la source, résolution du seul réglage, comparaison ; puis, s'il y a des changements, une **version** v : pour chaque piste vivante, un tampon de champs changés (valeurs globales et valeurs de cette piste), pris dans une réserve recyclée, **déposé par S1 dans la file datée de la piste**, au premier pas qu'elle n'a pas encore commencé (`frame.md` §3.8) ; les enveloppes de réponse ; les événements |
 | 4 | nœud S3 (modules) du même lot de service, puis retour du lot | un worker de service, puis le conducteur | `settings_changed` des modules dont un ensemble a changé tourne au **nœud S3** du lot (`frame.md` `b388049` §3.8 : S1 registre des réglages, S3 modules), après S1, avec son `ServiceContext` (`core.md` §3.7 : jamais sur le thread du conducteur) ; au retour du lot, le registre rentre ; le conducteur ne fait que décider de lancer le lot et de rendre ses sorties, il n'écrit pas le registre et n'appelle aucun module ; les rechargements de module demandés passent au lot de service suivant ; les réponses partent |
 | 5 | frontière du pas suivant de chaque piste | le nœud de frontière, sur un worker, monde en exclusif | **étape 1c** : application de v à ses copies publiées (§3.9) ; le tampon vidé retourne à la réserve |
@@ -920,9 +926,9 @@ jamais un document de scène lui-même.
   (`setting.module_absent_kept`), et reprend effet si le module est ajouté.
 - **Quand la table entre dans le registre, et à quel pas elle vaut.**
   - un monde qui **naît** de son document (chargement ou création de la piste) : la table,
-    lue et validée par la tâche de fond du chargement, est donnée à `track_born` par le
-    nœud S1 du lot de service qui crée la piste, avant le nœud S2 qui crée le monde
-    (`frame.md` §3.8) ; les copies
+    lue et validée par la tâche de fond du chargement, est portée par la commande qui crée la piste
+    et donnée à `track_born(track, scene)` par le nœud S2 du lot de service, après qu'il a créé
+    le monde (`frame.md` `f7c95d5` §3.8) ; les copies
     publiées du monde en sont faites avant son premier pas : elle vaut **dès le pas 0** ;
   - une table qui **change dans un document ouvert** (`scene.setting.set`, appliquée à la
     frontière de sa piste, ou document racine relu) : la scène en remet la nouvelle version
@@ -965,8 +971,8 @@ jamais un fichier (D13).
 `setting.project.set`, `setting.save`…) est une commande de classe `persist` (`commandes.md`
 §3.4) : la valeur est posée dans la source par la tâche de réglages, puis le fichier est écrit par
 une tâche de fond, dans un fichier temporaire renommé ensuite, la version précédente
-gardée en copie (`settings.backup_copies`, au moins une, nommée avec
-`settings.backup_suffix` ; `setting.file.restore` la remet). Les fichiers de l'auteur sont **édités** par
+gardée par le mécanisme commun de `commandes.md` §3.4.1 (`PersistCtx::replace_file` :
+lien dur ou copie, jamais zéro ; `backup.list`, `backup.restore`). Les fichiers de l'auteur sont **édités** par
 `toml_edit`, qui garde ses commentaires et son ordre ; si le fichier a changé sur le
 disque depuis sa lecture (empreinte de contenu), l'écriture est refusée par
 `command.conflict`, avec la commande qui le relit.
@@ -1099,7 +1105,7 @@ par défaut) ; un défaut dont l'`origin` ne dit pas la vérité.
 **DEC-105 dans C-9, sans exception.** Le test `every_setting_states_machine_dependence`
 parcourt la table figée des déclarations (`SettingSetDecl`) de **toutes** les crates du
 moteur, des trois compositions de modules, **y compris l'ensemble `EngineCoreSettings` que
-la façade déclare pour les crates de couche 0** (`memory.*`, `journal.*`, `names.*`, `ids.*`,
+la façade déclare pour les crates de couche 0** (`memory.*`, `journal.*`, `name.*`, `id.*`,
 `module.*`, `engine.*`) et les réglages à clé développés au gel : il **échoue** pour tout
 réglage qui n'a ni `machine = none` ni défaut `derived(…)`, en nommant le réglage, sa crate
 et l'ensemble qui le déclare. La macro le refuse déjà à la compilation ; le test le vérifie
@@ -1187,7 +1193,7 @@ pub struct FactView<'f>;   // what a derived rule reads; test builds check it re
 // building, before the first frame (the façade)
 pub struct SettingsBuilder;
 impl SettingsBuilder {
-    pub fn new(directory: &'static [ModuleEntry], host: HostKind, profile: HostProfile) -> Self;
+    pub fn new(directory: &'static [KnownModule], host: HostKind, profile: HostProfile) -> Self;
     pub fn add_set(&mut self, module: ModuleName, set: &'static SettingSetDecl) -> Result<(), SettingsError>;
     pub fn add_facts(&mut self, facts: FactSet);
     pub fn add_source_file(&mut self, parsed: ParsedSettingsFile);       // parsed by a background task
@@ -1200,8 +1206,10 @@ pub struct SettingsRegistry;
 impl SettingsRegistry {
     pub fn current(&self, set: &'static SettingSetDecl, track: Option<TrackId>) -> &dyn SettingSetValue; // start, commands
     pub fn schema(&self) -> &SchemaBytes;                                                                // built once
+    /// Called by node S2 of the service batch, after it created the world (frame.md §3.8).
     pub fn track_born(&mut self, track: TrackId, scene: Option<PreparedSource>) -> TrackSnapshot;       // its copies
-    pub fn track_died(&mut self, track: TrackId);
+    /// Called by node S2 when it removes the track.
+    pub fn track_removed(&mut self, track: TrackId);
     /// The settings service task: applies a batch in order, returns the version and the replies.
     pub fn apply_batch(&mut self, batch: &mut SettingsBatch, out: &mut VersionOut) -> Option<SettingsVersion>;
 }
@@ -1413,11 +1421,11 @@ après la pose par la tâche de réglages. Toutes rendent l'enveloppe
 | `setting.pending.list` | — | réglages en attente de rechargement, leur cible, la valeur qui tourne et celle qui attend | `observe` | non | — |
 | `setting.set` | `name` (`nom@piste` admis pour un réglage `track`), `value` (ou `"auto"` pour un défaut dérivé), `dry_run?` | état effectif relu, numéro de version ; avertissements | `control` : source session | non | `setting.changed` si la valeur effective change |
 | `setting.clear` | `names` ou `prefix` ou `all`, `dry_run?` | réglages retirés de la session, valeurs qui reparaissent | `control` | non | `setting.changed` |
-| `setting.user.set`, `setting.user.clear` | comme `setting.set`, `setting.clear` | état relu ; fichier utilisateur réécrit en tâche de fond | `persist` (copie précédente gardée) | non (récupérable : copie gardée, toujours) | `setting.changed`, `setting.file.changed` |
-| `setting.project.set`, `setting.project.clear` | idem ; `select` pour un choix de profil | état relu ; `settings/project.toml` édité en gardant sa forme | `persist` | non (récupérable : copie gardée, toujours) | idem |
-| `setting.platform.set`, `setting.platform.clear` | `platform`, puis idem ; `limit {min?, max?}` pour une limite | idem, sur le fichier de la plateforme | `persist` | non (récupérable : copie gardée, toujours) | idem |
-| `setting.save` | `names` ou `prefix` ou `all`, `to: user\|project\|platform`, `platform?`, `keep_in_session?` | valeurs déplacées de la session vers le fichier visé | `persist` | non (récupérable : copie gardée, toujours) | `setting.file.changed` |
-| `setting.export` | `path?`, `include: effective\|explicit`, `with_provenance?` | ensemble des valeurs (REG-10), ou chemin écrit | `observe` sans `path`, `persist` avec | non (récupérable : copie gardée, toujours) | — |
+| `setting.user.set`, `setting.user.clear` | comme `setting.set`, `setting.clear` | état relu ; fichier utilisateur réécrit en tâche de fond | `persist` (copie précédente gardée) | non (récupérable : copie gardée par `replace_file`, toujours) | `setting.changed`, `setting.file.changed` |
+| `setting.project.set`, `setting.project.clear` | idem ; `select` pour un choix de profil | état relu ; `settings/project.toml` édité en gardant sa forme | `persist` | non (récupérable : copie gardée par `replace_file`, toujours) | idem |
+| `setting.platform.set`, `setting.platform.clear` | `platform`, puis idem ; `limit {min?, max?}` pour une limite | idem, sur le fichier de la plateforme | `persist` | non (récupérable : copie gardée par `replace_file`, toujours) | idem |
+| `setting.save` | `names` ou `prefix` ou `all`, `to: user\|project\|platform`, `platform?`, `keep_in_session?` | valeurs déplacées de la session vers le fichier visé | `persist` | non (récupérable : copie gardée par `replace_file`, toujours) | `setting.file.changed` |
+| `setting.export` | `path?`, `include: effective\|explicit`, `with_provenance?` | ensemble des valeurs (REG-10), ou chemin écrit | `observe` sans `path`, `persist` avec | non (récupérable : copie gardée par `replace_file`, toujours) | — |
 | `setting.import` | `path` ou `values` | valeurs posées dans la session, refus ligne par ligne | `control` | non | `setting.changed` |
 | `setting.diff` | `a`, `b` : chacun un export, un fichier ou une source | réglages qui diffèrent, avec les deux valeurs | `observe` | non | — |
 | `setting.selector.list` | — | sélecteurs, leurs profils, le profil actif, la source du choix, les groupes qui s'écartent du profil global | `observe` | non | — |
@@ -1425,25 +1433,24 @@ après la pose par la tâche de réglages. Toutes rendent l'enveloppe
 | `setting.profile.describe` | `selector`, `profile` | valeurs posées (chaîne de parents résolue), groupe, fichier et lignes | `observe` | non | — |
 | `setting.profile.diff` | `selector`, `a`, `b` | réglages qui diffèrent entre deux profils (comparer deux niveaux, EX-20) | `observe` | non | — |
 | `setting.profile.check` | — | chevauchements, cycles, parents absents, profondeur, écritures hors groupe, profils du projet qui remplacent ceux du moteur | `observe` | non | — |
-| `setting.profile.create` | `selector`, `profile`, `file?` (par défaut `settings/profiles/<sélecteur>.toml` du projet), `extends?`, `after?`, `values?` (nom → valeur), `dry_run?` | profil écrit dans le fichier, en gardant sa forme ; chaque valeur validée par la fonction de §3.8 (type, bornes, groupe du sélecteur) ; résultat de `setting.profile.check` sur l'ensemble ; réglages changés si le profil est choisi | `persist` | non (récupérable : copie gardée, toujours) | `setting.file.changed`, `setting.changed` |
-| `setting.profile.set` | `selector`, `profile`, `values?`, `extends?` (`null` retire le parent), `after?` (liste complète), `dry_run?` | idem, sur un profil existant ; un profil livré par le moteur ou un module n'est jamais modifié : la commande écrit dans le projet un profil de même nom, qui le remplace (avertissement `setting.profile_replaced`, §3.5) | `persist` | non (récupérable : copie gardée, toujours) | idem |
-| `setting.profile.clear` | `selector`, `profile`, `names` ou `all`, `dry_run?` | valeurs retirées du profil ; ce qui reparaît dans chaque piste | `persist` | non (récupérable : copie gardée, toujours) | idem |
-| `setting.profile.remove` | `selector`, `profile`, `dry_run?` | profil retiré de son fichier ; refusé tant qu'une source le choisit ou qu'un autre profil l'étend (`setting.profile_in_use`, avec la liste) | `persist` | non (récupérable : copie gardée, toujours) | idem |
+| `setting.profile.create` | `selector`, `profile`, `file?` (par défaut `settings/profiles/<sélecteur>.toml` du projet), `extends?`, `after?`, `values?` (nom → valeur), `dry_run?` | profil écrit dans le fichier, en gardant sa forme ; chaque valeur validée par la fonction de §3.8 (type, bornes, groupe du sélecteur) ; résultat de `setting.profile.check` sur l'ensemble ; réglages changés si le profil est choisi | `persist` | non (récupérable : copie gardée par `replace_file`, toujours) | `setting.file.changed`, `setting.changed` |
+| `setting.profile.set` | `selector`, `profile`, `values?`, `extends?` (`null` retire le parent), `after?` (liste complète), `dry_run?` | idem, sur un profil existant ; un profil livré par le moteur ou un module n'est jamais modifié : la commande écrit dans le projet un profil de même nom, qui le remplace (avertissement `setting.profile_replaced`, §3.5) | `persist` | non (récupérable : copie gardée par `replace_file`, toujours) | idem |
+| `setting.profile.clear` | `selector`, `profile`, `names` ou `all`, `dry_run?` | valeurs retirées du profil ; ce qui reparaît dans chaque piste | `persist` | non (récupérable : copie gardée par `replace_file`, toujours) | idem |
+| `setting.profile.remove` | `selector`, `profile`, `dry_run?` | profil retiré de son fichier ; refusé tant qu'une source le choisit ou qu'un autre profil l'étend (`setting.profile_in_use`, avec la liste) | `persist` | non (récupérable : copie gardée par `replace_file`, toujours) | idem |
 | `setting.platform.list` | — | fichiers de plateforme dans l'ordre du projet, résultat de leurs conditions et la raison, limites | `observe` | non | — |
-| `setting.platform.create` | `platform`, `match?` (fait → valeur, ou `{min?, max?}`), `position?` (`first`, `last` par défaut, `before: <nom>`, `after: <nom>`), `dry_run?` | `settings/platforms/<nom>.toml` créé, le nom inscrit dans `[platforms] order` de `settings/project.toml` ; conditions validées (fait connu, type du fait) ; résultat des conditions sur la machine courante | `persist` | non (récupérable : copie gardée, toujours) | `setting.file.changed`, `setting.changed` si elle s'applique |
-| `setting.platform.remove` | `platform`, `dry_run?` | fichier retiré (gardé en copie) et nom retiré de l'ordre ; réglages changés | `persist` | non (récupérable : copie gardée, toujours) | idem |
-| `setting.platform.match.set` | `platform`, `conditions` (fait → valeur ou `{min?, max?}`), `dry_run?` | conditions posées dans `[match]` ; une condition qui ne porte que sur un nom rend l'avertissement `setting.platform_matches_by_name_only` ; résultat sur la machine courante et sur les machines synthétiques | `persist` | non (récupérable : copie gardée, toujours) | idem |
-| `setting.platform.match.clear` | `platform`, `facts` ou `all`, `dry_run?` | conditions retirées ; un fichier sans condition s'applique partout, et la réponse le dit | `persist` | non (récupérable : copie gardée, toujours) | idem |
-| `setting.platform.order.set` | `order` (liste complète des plateformes), `dry_run?` | `[platforms] order` réécrite ; refusé si un nom n'a pas de fichier (`setting.platform_unknown`) ou si un fichier existant manque à la liste (`setting.platform_not_listed`) ; réglages changés | `persist` | non (récupérable : copie gardée, toujours) | idem |
+| `setting.platform.create` | `platform`, `match?` (fait → valeur, ou `{min?, max?}`), `position?` (`first`, `last` par défaut, `before: <nom>`, `after: <nom>`), `dry_run?` | `settings/platforms/<nom>.toml` créé, le nom inscrit dans `[platforms] order` de `settings/project.toml` ; conditions validées (fait connu, type du fait) ; résultat des conditions sur la machine courante | `persist` | non (récupérable : copie gardée par `replace_file`, toujours) | `setting.file.changed`, `setting.changed` si elle s'applique |
+| `setting.platform.remove` | `platform`, `dry_run?` | fichier retiré (sa dernière version gardée dans la réserve de copies commune) et nom retiré de l'ordre ; réglages changés | `persist` | non (récupérable : copie gardée par `replace_file`, toujours) | idem |
+| `setting.platform.match.set` | `platform`, `conditions` (fait → valeur ou `{min?, max?}`), `dry_run?` | conditions posées dans `[match]` ; une condition qui ne porte que sur un nom rend l'avertissement `setting.platform_matches_by_name_only` ; résultat sur la machine courante et sur les machines synthétiques | `persist` | non (récupérable : copie gardée par `replace_file`, toujours) | idem |
+| `setting.platform.match.clear` | `platform`, `facts` ou `all`, `dry_run?` | conditions retirées ; un fichier sans condition s'applique partout, et la réponse le dit | `persist` | non (récupérable : copie gardée par `replace_file`, toujours) | idem |
+| `setting.platform.order.set` | `order` (liste complète des plateformes), `dry_run?` | `[platforms] order` réécrite ; refusé si un nom n'a pas de fichier (`setting.platform_unknown`) ou si un fichier existant manque à la liste (`setting.platform_not_listed`) ; réglages changés | `persist` | non (récupérable : copie gardée par `replace_file`, toujours) | idem |
 | `setting.fact.list` | — | faits (niveaux de cœurs, quel qu'en soit le nombre, cœurs disponibles, énergie…), leur valeur, leur fournisseur, s'ils changent en marche, simulés ou non | `observe` | non | — |
 | `setting.machine.check` | `machines?` (par défaut la table synthétique de §3.6), `prefix?` | pour chaque machine : fichiers de plateforme qui s'appliquent, valeurs effectives, défauts dérivés, valeurs ramenées par une limite, erreurs | `observe` | non | — |
 | `setting.fact.simulate` | `facts` | faits remplacés pour la session (développement seulement) ; réglages changés | `control` | non | `setting.fact.changed`, `setting.changed` |
 | `setting.fact.clear` | `names?` | faits réels rendus | `control` | non | idem |
-| `setting.file.list` | — | fichiers lus : source, chemin, format, empreinte, état, erreurs, lignes gardées d'un module absent, copies gardées (date, empreinte) | `observe` | non | — |
-| `setting.file.restore` | `path`, `copy?` (1 = la plus récente), `dry_run?` | le fichier remis dans l'état d'une copie gardée ; le fichier courant devient à son tour une copie ; réglages changés | `persist` | non (récupérable : copie gardée, toujours) | `setting.file.changed`, `setting.changed` |
+| `setting.file.list` | — | fichiers lus : source, chemin, format, empreinte, état, erreurs, lignes gardées d'un module absent, et si le fichier a changé sur le disque depuis sa lecture (empreinte) ; les copies gardées se listent par `backup.list` de `commandes.md` | `observe` | non | — |
 | `setting.file.check` | `path?` | erreurs et avertissements avec ligne et colonne ; valeurs du projet masquées sur chaque plateforme | `observe` | non | — |
 | `setting.file.reload` | `path?` (tous si absent) | sources relues ; réglages changés | `control` | non | `setting.file.changed`, `setting.changed` |
-| `setting.file.migrate` | `path`, `dry_run?` | fichier réécrit : noms renommés, format monté ; rapport gardé, renommé, abandonné, **avec la valeur de chaque ligne abandonnée** | `persist` | non (récupérable : copie gardée, toujours) ; les lignes abandonnées restent aussi dans le rapport | `setting.file.changed` |
+| `setting.file.migrate` | `path`, `dry_run?` | fichier réécrit : noms renommés, format monté ; rapport gardé, renommé, abandonné, **avec la valeur de chaque ligne abandonnée** | `persist` | non (récupérable : copie gardée par `replace_file`, toujours) ; les lignes abandonnées restent aussi dans le rapport | `setting.file.changed` |
 | `setting.coverage.check` | — | rapport C-9 : réglages incomplets, `to_measure` restants | `observe` | non | — |
 | `project.build_setting.set` (outil `t3dd`, domaine `project`) | `name`, `value`, `project` | configuration du build du projet écrite (option ou `[env]`, §3.13) ; un nouveau build est nécessaire | `persist` | non | — |
 | `project.build_setting.list` (outil `t3dd`) | `project` | réglages de build, valeur configurée, valeur du dernier build | `observe` | non | — |
@@ -1459,12 +1466,21 @@ blanc, éditent le fichier en gardant sa forme (§3.11) et passent par la même 
 
 **Destructrice ? Pourquoi « non » pour les commandes qui retirent des lignes.** Une
 commande `persist` qui retire une ligne, un profil ou un fichier (`*.clear`, `*.remove`,
-`setting.file.migrate`) garde **toujours** la version précédente du fichier : le réglage
-`settings.backup_copies` vaut au moins 1 (§9, « Réglages »), et `setting.file.restore` la
-remet. Ce qui est retiré se récupère donc par une commande, sans outil de versions : c'est
-la classe `persist` de `commandes.md` §3.4 (« récupérable : corbeille ou copie »), et non
-`destroy` (« écrasement sans copie ») ; PIL-9 est tenu par la copie forcée, que la borne
-basse du réglage garantit. `setting.file.migrate` met en plus, dans son rapport, la valeur de chaque ligne
+`setting.file.migrate`) écrit par `PersistCtx::replace_file`, **le seul mécanisme de copie
+de secours du moteur** (`commandes.md` §3.4.1, DEC-072) : la version précédente du fichier
+est **toujours** gardée (un lien dur quand le système de fichiers le permet, une copie
+sinon ; jamais zéro copie), dans la réserve commune (`persist.backup_dir`,
+`persist.backups_kept`), et `backup.restore` la remet. Ce design n'a ni réglage ni commande
+de copie à lui. Ce qui est retiré se récupère donc par une commande, sans outil de
+versions : c'est la classe `persist` de `commandes.md` §3.4 (« récupérable : corbeille ou
+copie »), et non `destroy` (« écrasement sans copie »).
+
+**Ce que déclenche la remise d'un fichier de réglages** (ce qui est propre à ce design) :
+une fois `backup.restore` fait sur un fichier que le registre a lu, ce fichier est relu en
+tâche de fond et échangé par la tâche de réglages comme par `setting.file.reload` (§3.10) :
+seuls les réglages dont l'entrée change sont recalculés, `setting.file.changed` et
+`setting.changed` partent. Comment le registre apprend la remise est un point ouvert (§13) ;
+en attendant, le repli de §13 s'applique. `setting.file.migrate` met en plus, dans son rapport, la valeur de chaque ligne
 abandonnée.
 
 Commandes déclarées par d'autres designs avec ce mécanisme : `scene.setting.set`,
@@ -1490,7 +1506,7 @@ Codes d'erreur du domaine `setting` (liste fermée, `commandes.md` §3.5.3) : `u
 `text_too_long`, `list_too_long`, `not_per_track`, `unknown_track`, `profile_unknown`, `profile_cycle`, `profile_too_deep`,
 `profile_overlap`, `profile_outside_group`, `profile_exists`, `profile_in_use`,
 `platform_not_listed`, `platform_unknown`, `platform_exists`, `fact_unknown`,
-`file_invalid`, `file_version_too_new`, `backup_unknown`. Avertissements typés : `masked`, `clamped`, `module_off`,
+`file_invalid`, `file_version_too_new`. Avertissements typés : `masked`, `clamped`, `module_off`,
 `pending_reload`, `lost_at_close`, `module_absent_kept`, `profile_replaced`,
 `derived_out_of_bounds`, `platform_matches_by_name_only`.
 
@@ -1504,8 +1520,6 @@ mais il se lit, et sa commande d'écriture existe dans l'outil `t3dd`.
 | `settings.strict_files` | booléen | faux ; `reasoning:` un jeu ne doit pas refuser de démarrer pour une ligne fausse, la CI doit la refuser (elle le pose à vrai par `--set`) ; `machine = none` : une politique, pas une capacité | — | — | `global`, `group = none` ; projet, session ; auteur | `reload(resource("settings_files"))` : au prochain chargement des fichiers | — |
 | `settings.user_file` | chemin | `derived(user_config_dir, reads = ["os"])` ; `standard:` le dossier de configuration de l'utilisateur que chaque système définit (macOS : `Application Support` ; Windows : dossier connu `%APPDATA%` ; Linux : `$XDG_CONFIG_HOME` de la spécification XDG Base Directory), §3.11 | longueur ≤ `settings.max_text_bytes` | — | `global`, `group = none` ; projet, session ; auteur | `reload(host)` | — |
 | `settings.user_save_delay_ms` | entier | 500 ; `reasoning:` un curseur qu'on fait glisser écrit à chaque frame ; une demi-seconde sans écriture marque la fin du geste, et une fermeture brutale juste après ne perd que ce geste ; `to_measure: bench/reglages, scénario « rafale »` (nombre d'écritures de fichier pour un glissé de 2 s) ; `machine = none` : le rythme d'un geste humain, pas une capacité | 0 à 60 000 | ms | `global`, `group = none` ; projet, utilisateur, session ; joueur | immédiat | — |
-| `settings.backup_copies` | entier | 1 ; `reasoning:` une copie suffit à défaire la dernière écriture, ce qui fait de toute commande `persist` de ce design une commande récupérable (`commandes.md` §3.4) ; **jamais 0** : sans copie, retirer une ligne serait un écrasement sans copie, donc destructeur (§9) ; 16 au plus : un historique plus long est l'affaire de l'outil de versions ; `machine = none` | **1** à 16 | copies | `global`, `group = none` ; projet, utilisateur ; auteur | immédiat | — |
-| `settings.backup_suffix` | texte | `".backup"` ; `reasoning:` un nom qui dit ce que c'est, et qu'aucun lecteur ne prend pour un fichier de réglages (qui finit en `.toml`) ; les copies se nomment `<fichier><suffixe>.<n>`, `n` = 1 pour la plus récente ; `machine = none` | longueur 1 à 32, lettres, chiffres, `.`, `_`, `-` | — | `global`, `group = none` ; projet ; auteur | immédiat | — |
 | `settings.unreadable_user_file_suffix` | texte | `".unreadable"` ; `reasoning:` un fichier utilisateur illisible est mis de côté sous son nom suivi de ce suffixe et de la date (§3.11) : jamais relu, jamais effacé, et son nom dit pourquoi ; `machine = none` | longueur 1 à 32, mêmes caractères | — | `global`, `group = none` ; projet ; auteur | immédiat | — |
 | `settings.max_text_bytes` | entier | 4 096 ; `standard:` la longueur de chemin la plus grande des systèmes visés (`PATH_MAX` de Linux, 4 096 octets) ; un texte de réglage plus long n'est pas un réglage mais une donnée ; `machine = none` | 16 à 1 048 576 | octets | `global`, `group = none` ; projet ; auteur | immédiat | — |
 | `settings.max_list_items` | entier | 1 024 ; `reasoning:` une liste de réglage s'écrit à la main ou se choisit dans un formulaire (canaux, chemins, valeurs admises) ; au-delà de mille éléments, c'est une donnée (un fichier de données ou un asset), pas un réglage ; la borne protège la tâche de réglages d'une liste démesurée lue dans un fichier ; `machine = none` | 1 à 1 048 576 | éléments | `global`, `group = none` ; projet ; auteur | immédiat | — |
@@ -1766,7 +1780,7 @@ utilisateur, relance et retrouve la valeur.
    valeurs passées aux crates de couche 0, `start` des modules, conducteur. Avant le gel,
    le socle tourne sur les défauts déclarés et les règles dérivées.
 2. **Réglages de couche 0.** La façade déclare un ensemble (`EngineCoreSettings`, domaines
-   `memory`, `journal`, `names`, `ids`, `module`, `engine`) pour `t3dd_alloc`,
+   `memory`, `journal`, `name`, `id`, `module`, `engine`) pour `t3dd_alloc`,
    `t3dd_journal`, `t3dd_collections` et `t3dd_base`, et leur passe des valeurs ordinaires
    au démarrage et à chaque version.
 3. **`settings_changed`.** Un appel facultatif de `RunningModule`, au nœud S3 (modules) du
@@ -1781,7 +1795,9 @@ utilisateur, relance et retrouve la valeur.
 5. **Copies publiées.** Au `start` d'un module et à la naissance d'un monde, au point de
    service de la piste, la façade insère dans le monde les copies publiées des ensembles
    du module ; elle les retire au `stop` et à la mort du monde.
-6. **Faits du socle** (§3.6) : `os`, `os.version`, `arch`, `memory.total_bytes`,
+6. **Faits du socle** (§3.6) — **accepté en entier** par `core.md` (`ee9006c`, §6.3, §6.4,
+   §13), avec un écart qu'il dit : sous Windows, la limite d'objet de tâche n'est pas lue en
+   P1 (aucune interface sûre), la mémoire permise y vaut la physique. Le contrat : `os`, `os.version`, `arch`, `memory.total_bytes`,
    `memory.page_bytes`, `cpu.cache_line_bytes`, `host.*` ; les niveaux de cœurs et
    l'énergie viennent de `t3dd_topology`. La façade pousse un fait qui change.
    **Deux faits mémoire de plus, demandés à `t3dd_alloc`** (DEC-105 : la mémoire comme le
@@ -1808,17 +1824,20 @@ utilisateur, relance et retrouve la valeur.
    écrit ; chaque réglage nomme au moins une autre source ; (b) les prises d'effet
    « démarrage » et « création du pool » deviennent `reload(host)` et
    `reload(resource("<pool>"))`, avec leur raison ; (c) `module.<nom>.initial_state` et
-   `journal.level.<canal>` sont des réglages à clé (§3.3) ; (d) `ids.session_seed` :
+   `journal.level.<canal>` sont des réglages à clé (§3.3) ; (d) `id.session_seed` :
    source session seulement, `reload(host)`, `simulation` ; (e) `math.deterministic` :
    réglage de build, option `deterministic` de `t3dd_math` (§3.13) ; (f) un `writer` pour
    chacun ; (g) **DEC-105** : `memory.arena.initial_bytes` (« 1 Mio par worker »),
-   `memory.pool.default_block_bytes` (« 4 pages »), `journal.thread_ring_records`,
-   `journal.max_writer_threads` (« 64 ») et `memory.cache_line_check` reçoivent soit une
+   `memory.pool.default_block_bytes` (« 4 pages »), `journal.thread_ring_records`
+   et `journal.max_writer_threads` (« 64 ») reçoivent soit une
    règle dérivée (de la page, des caches, du nombre de cœurs disponibles), soit
    `machine = none` avec une raison qui ne tient pas à la machine de référence.
 9. **Annuaire des modules** : le même que pour les commandes, pour répondre
    `command.module_absent` à un réglage d'un module absent.
-10. **Allocateur de comptage par thread** : déjà demandé par `commandes.md` ; ce design
+10. **Le lot d'outillage LT** (`core.md` `ee9006c` §14), seul propriétaire de `xtask/**` et de
+    `tools/check.sh`, porte ce qui était le lot L5 de ce design (§14) : `dev.hardcoded.check`
+    et les étapes `hardcoded` et `settings-coverage` (accordé : il les a inscrites).
+11. **Allocateur de comptage par thread** : déjà demandé par `commandes.md` ; ce design
     s'en sert pour `step_1c_allocates_nothing` et `settings_task_allocates_nothing_in_steady_state`.
 
 ### Attendu de `commandes.md`
@@ -1889,9 +1908,13 @@ utilisateur, relance et retrouve la valeur.
    ci-dessus).
 5. **Commandes doublons** : une commande `frame.set_fixed_step` doublerait `setting.set` :
    la supprimer, ou n'en faire qu'un alias qui écrit la source session par `setting.set`.
-6. **Les nœuds du lot de service** où passent la naissance et la mort d'un monde (S2,
-   après la résolution de la nouvelle piste par S1, `track_born`) et le démarrage, l'arrêt
-   et le rechargement d'un module (S3) : la façade y insère et y retire les copies publiées.
+6. **Les nœuds du lot de service** où passent la naissance et le retrait d'un monde et le
+   démarrage, l'arrêt et le rechargement d'un module (accordé, `f7c95d5` §3.8) : S2, après
+   avoir créé le monde, appelle `track_born(track, scene)` sur le registre et insère les
+   copies publiées qu'il rend, avant le pas 0 ; au retrait, S2 appelle `track_removed(track)` ;
+   S3 insère et retire les copies d'un module qui démarre ou s'arrête. Le second argument de
+   `track_born` est la table de réglages de la scène, préparée par le chargement et portée
+   par la commande qui crée la piste.
 
 ### Attendu de `ordonnanceur.md`
 
@@ -1931,6 +1954,16 @@ Le nombre, les noms, les groupes et les valeurs des niveaux ; le sélecteur glob
 **règle dérivée** pour une machine inconnue ; la mesure de la machine et son fait ;
 l'adaptation en cours de jeu ; les profils livrés avec le moteur ; leur correspondance à
 l'export.
+
+### Points ouverts, à traiter par amendement après la porte
+
+Besoins apparus au tour de clôture ; ils ne sont pas demandés aux autres designs avant la
+porte. Pour chacun, le repli que ce design applique en attendant.
+
+| Point | Envers | Repli appliqué en attendant |
+|-------|--------|-----------------------------|
+| Le registre doit apprendre qu'un fichier de réglages qu'il a lu vient d'être remis par `backup.restore` (§9) : un événement `backup.restored {path}`, ou un appel au domaine propriétaire du chemin | `commandes.md` §3.4.1 (aucun événement à la remise dans `1a9ad54`) | la remise ne relit rien côté réglages : `setting.file.list` et `setting.file.check` montrent que le fichier a changé sur le disque (empreinte) ; `setting.file.reload {path}` le relit et applique ; d'ici là, toute écriture par commande sur ce fichier est refusée par `command.conflict`, avec la commande qui le relit (§3.11). Rien n'est écrasé ni perdu en silence ; l'effet de la remise attend seulement un appel de plus |
+| `frame.md` (`f7c95d5` §3.8) écrit `track_born(track)` ; ce design a besoin du second argument, la table de réglages de la scène préparée par le chargement, portée par la commande qui crée la piste | `frame.md` | l'API de ce design garde `track_born(track, scene: Option<PreparedSource>)` ; si la commande de S2 ne porte pas la table, S2 appelle `track_born(track, None)` et la scène remet sa table comme source préparée dans la file des réglages : elle vaut alors à l'étape 1c du premier pas de la piste qui suit le lot de service suivant, au lieu du pas 0 ; la piste naît en pause (`frame.md` §3.8), donc aucun pas de jeu ne tourne sans elle |
 
 ### Questions pour le mainteneur
 
@@ -2031,7 +2064,7 @@ s'ajoute par un correctif de L1, jamais par L3 ou L4. Le manifeste de
 | L2 | `t3dd_settings_macros` : `Settings`, `SettingChoice`, réglages à clé, défauts dérivés, `machine`, `scope`, `simulation`, diagnostics | `crates/t3dd_settings_macros/**` | L1 (interface publiée, DEC-082) ; `t3dd_reflect_macros` | tests de compilation réussie et refusée (dont un défaut fixe sans `machine = none`, une source scène sans `scope = track`, un type à mutabilité intérieure) ; `default_exists_once` |
 | L3 | fichiers : syntaxe par `toml_edit` et sens par le lecteur de valeurs de la réflexion, écriture, édition qui garde la forme, fichier utilisateur, migration, ligne de commande (`--set`, `nom@piste`, `--fact`), table du jeu livré (forme d'échange) | `crates/t3dd_settings/src/file/**`, `crates/t3dd_settings/tests/files_*` | L1 ; lecteur de valeurs de `t3dd_reflect` fusionné ; résultat du banc préparatoire | `parse_never_panics`, `reader_error_has_line_and_column`, `edit_keeps_comments_and_order`, `unknown_name_in_file_reported_with_line`, `user_file_migration_reports_kept_renamed_dropped` |
 | L4 | commandes `setting.*` (`scope = global`), `setting.machine.check`, sujets, codes, schéma, test `settings_coverage`, page de manuel générée `docs/manual/settings.md` | `crates/t3dd_settings/src/commands/**`, `crates/t3dd_settings/tests/commands_*`, `docs/manual/settings.md` | L1, L2 ; `t3dd_command` et `t3dd_command_macros` fusionnées, avec la phase « service » | C-9 sur `p1-simulation` ; `schema_matches_validation` ; `system_cannot_send_setting_command`, `untyped_setting_command_from_system_refused` |
-| L5 | `dev.hardcoded.check` dans `xtask`, étapes `hardcoded` et `settings-coverage` de `tools/check.sh` | `xtask/src/hardcoded/**` ; les deux étapes ajoutées à `tools/check.sh` | lot outillage de `commandes.md` (L7) fusionné ; amendement validé de `workspace.md` | taux de fausses alertes publié sur le code de P1 ; échantillons positifs et négatifs testés |
+| L5 | **pas un lot de ce design : une demande au lot d'outillage LT de `core.md`** (`ee9006c` §14), seul propriétaire de `xtask/**` et de `tools/check.sh`, qui l'a inscrite : `dev.hardcoded.check` (contrôle des valeurs en dur, §3.15, déclarée avec la macro des commandes), et les étapes `hardcoded` et `settings-coverage` de `tools/check.sh` | aucun fichier : ce design n'écrit ni dans `xtask/**` ni dans `tools/check.sh` ; il fournit la spécification du contrôle (§3.15) et les échantillons positifs et négatifs à tester | L4 (pour `settings-coverage`) ; amendement validé de `workspace.md` | ceux que LT tient pour cette demande : taux de fausses alertes publié sur le code de P1 ; échantillons positifs et négatifs testés ; les deux étapes présentes dans `tools/check.sh --help` et dans la CI |
 | L6 | intégration : façade (gel avant les services du socle, faits du socle et de la topologie, ligne de commande, ensemble de couche 0), file des réglages et tâche de réglages (nœud S1), `settings_changed` (nœud S3), copies publiées à la naissance d'un monde et au démarrage d'un module, application des versions à l'étape 1c, copie à l'extraction du rendu, relevé des pas d'application, fichiers de réglages de `p1-simulation` | fichiers de `t3dd_engine`, `t3dd_module` et `t3dd_frame` que `core.md` et `frame.md` attribuent à ce lot ; `examples/p1-simulation/settings/**` | L1 à L4 ; lots de `core.md`, `ecs.md`, `frame.md`, `ordonnanceur.md` | `declared_default_is_running_value`, `tracks_apply_version_concurrently`, `version_applied_at_recorded_tick_on_replay`, `render_slot_keeps_its_settings`, `no_work_when_nothing_changes` sur `p1-simulation` |
 | L7 | banc `bench/reglages` (fiche, commande, résultats), par un agent de mesures | `bench/reglages/**` | L6 | budgets de §6 et §12 mesurés et publiés |
 
