@@ -25,8 +25,9 @@ pub(super) struct Modification {
     pub(super) member: usize,
     /// The source file that receives the probe function, relative to the workspace root.
     pub(super) file: PathBuf,
-    /// The indices of the members that depend on the crate, directly or not, sorted;
-    /// empty for a leaf crate.
+    /// The indices of the members that depend on the crate, directly or not, other than
+    /// for development, sorted; without arguments for the build, only those a plain build
+    /// compiles. Empty for a leaf crate.
     pub(super) dependents: Vec<usize>,
 }
 
@@ -43,7 +44,13 @@ impl Modification {
         if options.cargo_arguments.is_empty() && !workspace.is_default_member(name) {
             return Err(Error::NotADefaultMember { name: name.clone() });
         }
-        let dependents = workspace.dependents_of(index);
+        let mut dependents = workspace.dependents_of(index);
+        // Without arguments for the build, a dependent a plain build does not compile is
+        // no dependent of the measure. With some, the build says which it compiles.
+        if options.cargo_arguments.is_empty() {
+            let built = workspace.members_built_by_default();
+            dependents.retain(|dependent| built.binary_search(dependent).is_ok());
+        }
         if !dependents.is_empty() && !options.allow_dependents {
             return Err(Error::NotALeaf {
                 name: name.clone(),

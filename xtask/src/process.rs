@@ -25,9 +25,27 @@ const COMPILER_PROGRAM: &str = "rustc";
 const GIT_PROGRAM: &str = "git";
 
 /// Variables through which a caller of the tool, such as a git hook, can point git at
-/// another repository than the one of the directory it is given. They are removed from
-/// every git command the tool runs.
-const GIT_REDIRECTING_VARIABLES: [&str; 3] = ["GIT_DIR", "GIT_INDEX_FILE", "GIT_WORK_TREE"];
+/// another repository than the one of the directory it is given, or change how git reads
+/// it. They are removed from every git command the tool runs. The list is the one
+/// `git rev-parse --local-env-vars` prints (git 2.54): the variables local to a
+/// repository, which git itself clears when it moves to another one.
+const GIT_REDIRECTING_VARIABLES: [&str; 15] = [
+    "GIT_ALTERNATE_OBJECT_DIRECTORIES",
+    "GIT_CONFIG",
+    "GIT_CONFIG_PARAMETERS",
+    "GIT_CONFIG_COUNT",
+    "GIT_OBJECT_DIRECTORY",
+    "GIT_DIR",
+    "GIT_WORK_TREE",
+    "GIT_IMPLICIT_WORK_TREE",
+    "GIT_GRAFT_FILE",
+    "GIT_INDEX_FILE",
+    "GIT_NO_REPLACE_OBJECTS",
+    "GIT_REPLACE_REF_BASE",
+    "GIT_PREFIX",
+    "GIT_SHALLOW_FILE",
+    "GIT_COMMON_DIR",
+];
 
 /// Punctuation a POSIX shell takes literally outside quotes, besides ASCII letters and
 /// digits.
@@ -85,12 +103,10 @@ pub fn capture(command: &mut Command) -> Result<String> {
 }
 
 /// What a command printed on its standard output, whether it succeeded or not, for facts
-/// that are recorded when they can be read: `None` when the command cannot be started or
-/// prints text that is not UTF-8. A program that reports several facts and fails on one
-/// of them still gives the others.
-// Only the description of the machine reads facts this way, and only on the system
-// it describes.
-#[cfg(any(target_os = "macos", test))]
+/// that are read when they can be: `None` when the command cannot be started or prints
+/// text that is not UTF-8. A program that reports several facts and fails on one of them
+/// still gives the others; a program whose status is part of its answer, such as
+/// `git check-ignore`, still gives what it printed.
 pub fn lenient_output(command: &mut Command) -> Option<String> {
     String::from_utf8(quiet_output(command)?.stdout).ok()
 }
@@ -117,7 +133,6 @@ pub fn first_line(command: &mut Command) -> Option<String> {
 ///
 /// No error is built here, unlike `capture`: a failure only makes the fact unknown, so
 /// the error stream is not even read.
-#[cfg(any(target_os = "macos", test))]
 fn quiet_output(command: &mut Command) -> Option<std::process::Output> {
     command
         .stdin(Stdio::null())

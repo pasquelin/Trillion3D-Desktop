@@ -6,6 +6,7 @@ use std::num::NonZeroUsize;
 use super::{DEFAULT_PROFILE, Measure, Options};
 use crate::error::Result;
 use crate::test_support::{TemporaryDirectory, commit, package_manifest};
+use crate::workspace::Workspace;
 
 /// What the library of the fixture crate `leaf` holds.
 pub(super) const LEAF_SOURCE: &str =
@@ -47,6 +48,19 @@ pub(super) fn fixture(label: &str) -> Result<TemporaryDirectory> {
     directory.write("tool/src/lib.rs", "//! Tool.\n")?;
     commit(&directory)?;
     Ok(directory)
+}
+
+/// A workspace that exists only as its description: enough to place a layout. Its
+/// directory is a repository, as every workspace a measure runs on.
+pub(super) fn described(directory: &TemporaryDirectory) -> Result<Workspace> {
+    directory.write("README", "")?;
+    commit(directory)?;
+    Ok(Workspace::new(
+        directory.path().to_path_buf(),
+        directory.path().join("target"),
+        Vec::new(),
+        Vec::new(),
+    ))
 }
 
 /// The options of a measure of the fixture: one trial, the leaf crate `leaf`, the

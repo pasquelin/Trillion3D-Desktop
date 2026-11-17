@@ -11,7 +11,7 @@ use std::thread;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use crate::error::{Error, Result};
-use crate::json::Value;
+use crate::json::{Shape, Value};
 use crate::process;
 
 /// Environment variables that change what a build does or how long it takes. Those that
@@ -71,6 +71,17 @@ const CARGO_HOME_VARIABLE: &str = "CARGO_HOME";
 /// part of it.
 const CARGO_HOME_LABEL: &str = "<cargo home>";
 
+/// What stands for the home directory of the user in a result: results are committed, and
+/// the name of the user is not part of them.
+pub const HOME_LABEL: &str = "<home>";
+
+/// What a result records for `CARGO_HOME` when it names the default place, the
+/// configuration directory of the home directory.
+const DEFAULT_CARGO_HOME_VALUE: &str = "<default>";
+
+/// Reads the answer of `git rev-parse`.
+const GIT_ANSWER: Shape<'static> = Shape::of("the answer of `git rev-parse`");
+
 /// Name of the fingerprint written for each configuration file: the 64-bit FNV-1a hash
 /// of its content. It tells two contents apart; it protects nothing, and needs not to.
 const FINGERPRINT_ALGORITHM: &str = "fnv1a-64";
@@ -107,7 +118,7 @@ impl Provenance {
             commit: repository.commit,
             machine: Machine::describe(),
             toolchain: Toolchain::describe(root)?,
-            environment: recorded_environment(),
+            environment: recorded_environment(env::home_dir().as_deref()),
         })
     }
 
@@ -140,8 +151,11 @@ impl Provenance {
 
 /// The repository that holds the workspace, at the commit of its working tree.
 struct Repository {
-    /// The top directory of the working tree.
+    /// The top directory of the working tree, as git names it: where git runs.
     top: PathBuf,
+    /// The same directory resolved, as paths are compared: git and the system may spell
+    /// it differently, on Windows in particular.
+    resolved_top: PathBuf,
     /// The commit checked out.
     commit: String,
 }
@@ -152,13 +166,12 @@ impl Repository {
             process::capture(process::git(root).args(["rev-parse", "--show-toplevel", "HEAD"]))?;
         let mut lines = answer.lines().map(str::trim);
         let (Some(top), Some(commit)) = (lines.next(), lines.next()) else {
-            return Err(Error::UnexpectedShape {
-                origin: "the answer of `git rev-parse`".to_owned(),
-                expected: "line for the top directory and line for the commit".to_owned(),
-            });
+            return Err(GIT_ANSWER.error("line for the commit, after the top directory"));
         };
+        let top = PathBuf::from(top);
         Ok(Self {
-            top: PathBuf::from(top),
+            resolved_top: fs::canonicalize(&top).map_err(Error::io("resolve", &top))?,
+            top,
             commit: commit.to_owned(),
         })
     }
@@ -168,10 +181,17 @@ impl Repository {
         if files.is_empty() {
             return Ok(Vec::new());
         }
+        // Git spells paths with forward slashes, on every system.
+        let spelled = files.iter().map(|file| {
+            file.components()
+                .map(|part| part.as_os_str().to_string_lossy())
+                .collect::<Vec<_>>()
+                .join("/")
+        });
         let listing = process::capture(
             process::git(&self.top)
                 .args(["ls-tree", "-r", "-z", "--name-only", "HEAD", "--"])
-                .args(files),
+                .args(spelled),
         )?;
         Ok(listing
             .split('\0')
@@ -385,7 +405,10 @@ mod platform {
                  hw.memsize: 103079215104\n",
                 "ProductName:\t\tmacOS\nProductVersion:\t\t27.0\nBuildVersion:\t\t26A428\n",
                 Some("Now drawing from 'AC Power'"),
-                "System-wide power settings:\nCurrently in use:\n standby 1\n powermode 2\n",
+                "System-wide power settings:\nCurrently in use:\n standby              1\n \
+                 Sleep On Power Button 1\n hibernatefile        /var/vm/sleepimage\n \
+                 sleep                0 (sleep prevented by powerd)\n \
+                 powermode            2\n womp                 1\n",
             );
             assert_eq!(
                 facts,
@@ -483,19 +506,56 @@ impl Toolchain {
     }
 }
 
-/// The recorded variables that are set, sorted by name.
-fn recorded_environment() -> Vec<(String, String)> {
+/// The recorded variables that are set, sorted by name, with the home directory `home`
+/// written as a label. `CARGO_HOME` at its default place, which the Cargo of rustup always
+/// sets, is only said to be the default.
+fn recorded_environment(home: Option<&Path>) -> Vec<(String, String)> {
+    let default_cargo_home = home.map(|home| home.join(CONFIGURATION_DIRECTORY));
     let mut environment: Vec<(String, String)> = env::vars_os()
-        .map(|(name, value)| {
-            (
-                name.to_string_lossy().into_owned(),
-                value.to_string_lossy().into_owned(),
-            )
+        .filter_map(|(name, value)| {
+            let name = name.to_string_lossy().into_owned();
+            if !is_recorded(&name) {
+                return None;
+            }
+            let value = if name == CARGO_HOME_VARIABLE
+                && default_cargo_home.as_deref() == Some(Path::new(&value))
+            {
+                DEFAULT_CARGO_HOME_VALUE.to_owned()
+            } else {
+                without_home(&value.to_string_lossy(), home)
+            };
+            Some((name, value))
         })
-        .filter(|(name, _)| is_recorded(name))
         .collect();
     environment.sort();
     environment
+}
+
+/// `text` with every mention of the home directory `home` written as [`HOME_LABEL`]: the
+/// home itself, ended by the end of a path (`/Users/ann` is not mentioned in
+/// `/Users/anne`). A home that is the root of the file system, or none, leaves the text
+/// as it is.
+pub fn without_home(text: &str, home: Option<&Path>) -> String {
+    let Some(home) = home
+        .filter(|home| home.parent().is_some())
+        .and_then(Path::to_str)
+    else {
+        return text.to_owned();
+    };
+    let mut written = String::with_capacity(text.len());
+    let mut rest = text;
+    while let Some(position) = rest.find(home) {
+        let after = &rest[position + home.len()..];
+        let ends_a_path = after
+            .chars()
+            .next()
+            .is_none_or(|next| !(next.is_alphanumeric() || "_-.".contains(next)));
+        written.push_str(&rest[..position]);
+        written.push_str(if ends_a_path { HOME_LABEL } else { home });
+        rest = after;
+    }
+    written.push_str(rest);
+    written
 }
 
 fn is_recorded(name: &str) -> bool {
@@ -588,7 +648,7 @@ fn configuration_files(
         .map(|(_, file)| {
             let resolved = fs::canonicalize(file).map_err(Error::io("resolve", file))?;
             Ok(resolved
-                .strip_prefix(&repository.top)
+                .strip_prefix(&repository.resolved_top)
                 .ok()
                 .map(Path::to_path_buf))
         })
@@ -714,11 +774,31 @@ mod tests {
     }
 
     #[test]
+    fn writes_no_home_directory() {
+        let home = Some(Path::new("/Users/ann"));
+        assert_eq!(
+            without_home("-L /Users/ann/lib:/Users/anne/lib /Users/ann", home),
+            "-L <home>/lib:/Users/anne/lib <home>"
+        );
+        assert_eq!(without_home("/opt/x", home), "/opt/x");
+        assert_eq!(without_home("/a/b", Some(Path::new("/"))), "/a/b");
+        assert_eq!(without_home("/a/b", None), "/a/b");
+    }
+
+    #[test]
     fn reads_the_paths_that_differ_from_the_commit() {
-        let status = " M crates/a/src/lib.rs\0R  new.rs\0old.rs\0?? results/\0A  added.rs\0";
+        let status = " M crates/a/src/lib.rs\0R  new.rs\0old.rs\0?? results/\0A  added.rs\0\
+                      C  copy.rs\0origin.rs\0?? with space.txt\0";
         assert_eq!(
             changed_paths(status),
-            ["crates/a/src/lib.rs", "new.rs", "results/", "added.rs"]
+            [
+                "crates/a/src/lib.rs",
+                "new.rs",
+                "results/",
+                "added.rs",
+                "copy.rs",
+                "with space.txt"
+            ]
         );
         assert!(changed_paths("").is_empty());
     }
@@ -801,6 +881,15 @@ mod tests {
         // No home of Cargo: only what is above the root.
         let files = configuration_files(&root, None, &repository)?;
         assert_eq!(files.get(..above.len()), Some(&above[..]));
+
+        // A file the commit holds, changed in the tree: still in the commit, with the
+        // fingerprint of what the build reads.
+        directory.write(".cargo/config.toml", "b")?;
+        let files = configuration_files(&root, None, &repository)?;
+        assert_eq!(
+            files.get(1),
+            Some(&file("../../.cargo/config.toml", true, b"b"))
+        );
         Ok(())
     }
 }

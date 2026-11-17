@@ -110,6 +110,15 @@ pub struct Edge {
     pub kind: DependencyKind,
 }
 
+/// Which way [`Workspace::reached`] follows dependencies.
+#[derive(Clone, Copy)]
+enum Direction {
+    /// From a member to the members it depends on.
+    TowardsDependencies,
+    /// From a member to the members that depend on it.
+    TowardsDependents,
+}
+
 /// The workspace, as Cargo describes it.
 #[derive(Debug)]
 pub struct Workspace {
@@ -247,32 +256,54 @@ impl Workspace {
     }
 
     /// Indices of the members that depend on the member at `index`, directly or through
-    /// other members, sorted: every member a change to it can make Cargo rebuild.
+    /// other members, sorted: every member a change to it can make a build compile again.
+    /// Development dependencies are not followed: a build compiles them only for tests,
+    /// examples and benchmarks.
     pub fn dependents_of(&self, index: usize) -> Vec<usize> {
-        let mut dependents_by_member = vec![Vec::new(); self.members.len()];
+        let reached = self.reached(&[index], Direction::TowardsDependents);
+        (0..self.members.len())
+            .filter(|&member| reached[member] && member != index)
+            .collect()
+    }
+
+    /// Indices of the members a plain `cargo build` compiles, sorted: the default members,
+    /// and the members they depend on, directly or not, other than for development.
+    pub fn members_built_by_default(&self) -> Vec<usize> {
+        let defaults: Vec<usize> = (0..self.members.len())
+            .filter(|&index| self.is_default_member(&self.members[index].name))
+            .collect();
+        let reached = self.reached(&defaults, Direction::TowardsDependencies);
+        (0..self.members.len())
+            .filter(|&member| reached[member] || defaults.binary_search(&member).is_ok())
+            .collect()
+    }
+
+    /// Which members the dependencies a build compiles lead to from `starts`, by index,
+    /// following them in `direction`. A start is reached only if a dependency leads back
+    /// to it.
+    fn reached(&self, starts: &[usize], direction: Direction) -> Vec<bool> {
+        let mut next = vec![Vec::new(); self.members.len()];
         for edge in self.edges() {
-            if let Some(dependents) = dependents_by_member.get_mut(edge.to) {
-                dependents.push(edge.from);
+            if edge.kind == DependencyKind::Development {
+                continue;
             }
+            let (from, to) = match direction {
+                Direction::TowardsDependencies => (edge.from, edge.to),
+                Direction::TowardsDependents => (edge.to, edge.from),
+            };
+            next[from].push(to);
         }
         let mut reached = vec![false; self.members.len()];
-        let mut pending = vec![index];
+        let mut pending = starts.to_vec();
         while let Some(member) = pending.pop() {
-            for &dependent in dependents_by_member.get(member).into_iter().flatten() {
-                if let Some(seen) = reached.get_mut(dependent)
-                    && !*seen
-                {
-                    *seen = true;
-                    pending.push(dependent);
+            for &following in &next[member] {
+                if !reached[following] {
+                    reached[following] = true;
+                    pending.push(following);
                 }
             }
         }
         reached
-            .iter()
-            .enumerate()
-            .filter(|&(member, &seen)| seen && member != index)
-            .map(|(member, _)| member)
-            .collect()
     }
 }
 
@@ -456,6 +487,32 @@ mod tests {
         assert!(workspace.is_default_member("top"));
         assert!(!workspace.is_default_member("tool"));
         assert!(!workspace.is_default_member("absent"));
+        // `tool` is not a default member, but `top` needs it for its build script.
+        assert_eq!(workspace.members_built_by_default(), [0, 1, 2]);
+        Ok(())
+    }
+
+    #[test]
+    fn follows_no_development_dependency() -> Result<()> {
+        // `tool` depends on nothing any more; `top` only uses `base` for its tests, and
+        // nothing a plain build compiles needs `tool`.
+        let description = DESCRIPTION
+            .replace(
+                r#"{"name": "top", "kind": null, "path": "/w/crates/top"}"#,
+                "",
+            )
+            .replace(
+                r#"{"name": "base", "kind": null, "path": "/w/crates/base"},"#,
+                "",
+            )
+            .replace(
+                r#"{"name": "base", "kind": null, "path": "/w/crates/base", "target": "cfg(unix)"}"#,
+                r#"{"name": "other", "kind": null}"#,
+            )
+            .replace(r#""kind": "build", "path": "/w/tool""#, r#""kind": null"#);
+        let workspace = Workspace::from_metadata(&description)?;
+        assert!(workspace.dependents_of(0).is_empty());
+        assert_eq!(workspace.members_built_by_default(), [0, 2]);
         Ok(())
     }
 

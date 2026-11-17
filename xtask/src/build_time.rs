@@ -53,7 +53,7 @@ use std::path::{Path, PathBuf};
 use self::builder::{Builder, Unit, Watch};
 use self::layout::{Layout, Output};
 use self::probe::{Modification, Probe};
-use self::result::{Outcome, ResultDocument, Trial, Trials};
+use self::result::{Compiled, Outcome, ResultDocument, Trial, Trials};
 use crate::cli::MODIFIED_CRATE_OPTION;
 use crate::error::{Error, Result};
 use crate::json::Value;
@@ -311,46 +311,61 @@ fn measure(
     let owners = builder::members_of_units(&units, &layout.path(&layout.snapshot), workspace)?;
     let members_built = owners.iter().flatten().collect::<BTreeSet<_>>().len();
     let mut watch = Watch::start(&units);
+    let mut dependents_built = Vec::new();
     let trials = match protocol {
         Protocol::Cold => cold(builder, units.len(), &mut watch, progress)?,
         Protocol::NoChange => no_change(builder, &mut watch, progress)?,
         Protocol::Incremental(modification) => {
-            incremental(builder, modification, &units, &owners, &mut watch, progress)?
+            // A dependent the build does not cover is never rebuilt: it is neither allowed
+            // nor published.
+            dependents_built = modification
+                .dependents
+                .iter()
+                .copied()
+                .filter(|dependent| owners.contains(&Some(*dependent)))
+                .collect();
+            incremental(
+                builder,
+                modification,
+                &units,
+                &owners,
+                &dependents_built,
+                &mut watch,
+                progress,
+            )?
         }
     };
     Ok(Outcome {
         trials,
         units: units.len(),
         members_built,
+        dependents_built,
     })
 }
 
 /// Runs the timed trials of a measure. Before each trial, `prepare` sets the copy up,
 /// untimed; after it, `check` refuses a trial that compiled what its measure does not
-/// allow, and gives the units the result names (`None` to name none). Only a trial that
-/// passes its check is announced with its figure.
+/// allow, and says what the result records of what it compiled. Only a trial that passes
+/// its check is announced with its figure.
 fn run_trials<'w>(
     builder: &Builder<'_>,
     watch: &mut Watch<'w>,
     progress: &mut dyn Write,
     mut prepare: impl FnMut(usize, &mut Watch<'w>) -> Result<()>,
-    check: impl Fn(&str, &Watch<'w>, &BTreeSet<usize>) -> Result<Option<Vec<String>>>,
+    check: impl Fn(&str, &Watch<'w>, &BTreeSet<usize>) -> Result<Compiled>,
 ) -> Result<Trials> {
     let count = builder.options.trials;
     Trials::run(count, |index| {
         prepare(index, &mut *watch)?;
         let duration = builder.timed_build(&format!("trial-{index}"))?;
         let rebuilt = watch.rebuilt_since_last_look();
-        let named = check(&format!("trial {index}"), &*watch, &rebuilt)?;
+        let compiled = check(&format!("trial {index}"), &*watch, &rebuilt)?;
         let (seconds, milliseconds) = (duration.as_secs(), duration.subsec_millis());
         announce(
             progress,
             format_args!("trial {index}/{count}: {seconds}.{milliseconds:03} s"),
         )?;
-        Ok(Trial {
-            duration,
-            rebuilt: named,
-        })
+        Ok(Trial { duration, compiled })
     })
 }
 
@@ -372,26 +387,34 @@ fn cold(
         |_, watch| {
             builder.empty_target()?;
             // Every file of every unit is gone: the next look tells which came back.
-            watch.rebuilt_since_last_look();
+            watch.forget_files();
             Ok(())
         },
-        |build, watch, rebuilt| {
-            if rebuilt.len() == units {
-                return Ok(None);
-            }
-            let missing: BTreeSet<usize> =
-                (0..units).filter(|unit| !rebuilt.contains(unit)).collect();
-            Err(unexpected(
-                build,
-                format!(
-                    "a cold build compiles every unit, and it compiled {} of {units}: {} were \
-                     not compiled",
-                    rebuilt.len(),
-                    watch.labels(&missing).join(", ")
-                ),
-            ))
-        },
+        |build, watch, rebuilt| check_cold(build, units, rebuilt, |missing| watch.labels(missing)),
     )
+}
+
+/// Checks a cold trial that compiled the units `rebuilt` of a build of `units` units:
+/// it must have compiled every one. `labels` names the units it did not compile.
+fn check_cold(
+    build: &str,
+    units: usize,
+    rebuilt: &BTreeSet<usize>,
+    labels: impl Fn(&BTreeSet<usize>) -> Vec<String>,
+) -> Result<Compiled> {
+    let missing: BTreeSet<usize> = (0..units).filter(|unit| !rebuilt.contains(unit)).collect();
+    if missing.is_empty() {
+        return Ok(Compiled::Every);
+    }
+    Err(unexpected(
+        build,
+        format!(
+            "a cold build compiles every unit, and it compiled {} of {units}: {} were not \
+             compiled",
+            units - missing.len(),
+            labels(&missing).join(", ")
+        ),
+    ))
 }
 
 /// The no-change measure: each trial times a build, which must compile nothing.
@@ -407,7 +430,7 @@ fn no_change(
         |_, _| Ok(()),
         |build, watch, rebuilt| {
             if rebuilt.is_empty() {
-                return Ok(Some(Vec::new()));
+                return Ok(Compiled::Named(Vec::new()));
             }
             Err(unexpected(
                 build,
@@ -424,13 +447,15 @@ fn no_change(
 /// trial changes the body of the probe and times a build.
 ///
 /// Every build that follows a change must compile the modified crate, and nothing but it
-/// and, when allowed, the members that depend on it: a build that does otherwise times
-/// something else, and the measure stops.
+/// and, when allowed, the members that depend on it and that the build covers (`owners`
+/// gives the member of each unit, `dependents` those members): a build that does otherwise
+/// times something else, and the measure stops.
 fn incremental(
     builder: &Builder<'_>,
     modification: &Modification,
     units: &[Unit],
     owners: &[Option<usize>],
+    dependents: &[usize],
     watch: &mut Watch<'_>,
     progress: &mut dyn Write,
 ) -> Result<Trials> {
@@ -447,8 +472,7 @@ fn incremental(
         .enumerate()
         .filter(|(_, owner)| {
             owner.is_some_and(|member| {
-                member == modification.member
-                    || modification.dependents.binary_search(&member).is_ok()
+                member == modification.member || dependents.binary_search(&member).is_ok()
             })
         })
         .map(|(index, _)| index)
@@ -506,16 +530,17 @@ fn incremental(
         |index, _| probe.set(index),
         |build, watch, rebuilt| {
             check(build, watch, rebuilt)?;
-            Ok(Some(watch.labels(rebuilt)))
+            Ok(Compiled::Named(watch.labels(rebuilt)))
         },
     )
 }
 
 #[cfg(test)]
 mod tests {
+    use std::env;
     use std::path::MAIN_SEPARATOR_STR;
 
-    use super::fixture::{LEAF_SOURCE, fixture, options};
+    use super::fixture::{LEAF_SOURCE, described, fixture, options};
     use super::*;
     use crate::error::FailureOutput;
     use crate::json;
@@ -535,6 +560,11 @@ mod tests {
     ) -> (Result<Value>, String) {
         let (mut answer, mut progress) = (Vec::new(), Vec::new());
         let result = run(options, directory.path(), &mut answer, &mut progress);
+        // A result never shows the home directory of whoever ran it.
+        if let (Ok(result), Some(home)) = (&result, env::home_dir()) {
+            let text = result.to_pretty_string();
+            assert!(!text.contains(&*home.to_string_lossy()), "{text}");
+        }
         (result, String::from_utf8_lossy(&answer).into_owned())
     }
 
@@ -665,8 +695,11 @@ mod tests {
         assert_eq!(
             text(&result, "command"),
             format!(
-                "cargo xtask build-time no-change --trials 2 --profile dev --build-dir {}",
-                process::quote(&native("target/xtask/build-time")),
+                "cargo xtask build-time no-change --trials=2 --profile=dev {}",
+                process::quote(&format!(
+                    "--build-dir={}",
+                    native("target/xtask/build-time")
+                )),
             )
         );
         let manifest = native("target/xtask/build-time/no-change/workspace/Cargo.toml");
@@ -743,9 +776,12 @@ mod tests {
         assert_eq!(
             text(&result, "command"),
             format!(
-                "cargo xtask build-time incremental --trials 2 --profile dev --modified-crate \
-                 leaf --build-dir {} --keep-build-dir",
-                process::quote(&native("target/xtask/build-time"))
+                "cargo xtask build-time incremental --trials=2 --profile=dev \
+                 --modified-crate=leaf {} --keep-build-dir",
+                process::quote(&format!(
+                    "--build-dir={}",
+                    native("target/xtask/build-time")
+                ))
             )
         );
 
@@ -775,7 +811,69 @@ mod tests {
         options.allow_dependents = true;
         let result = measure(&directory, &options)?;
         assert_eq!(rebuilt(&result), [Some(vec!["app (bin)", "base", "leaf"])]);
-        assert!(text(&result, "command").contains("--modified-crate base --allow-dependents"));
+        assert!(text(&result, "command").contains("--modified-crate=base --allow-dependents"));
+        Ok(())
+    }
+
+    #[test]
+    fn counts_as_dependents_only_the_members_the_build_compiles() -> Result<()> {
+        let directory = fixture("dependents-built")?;
+        // `tool`, which a plain build leaves out, depends on `leaf`.
+        directory.write(
+            "tool/Cargo.toml",
+            &test_support::package_manifest(
+                "tool",
+                "[dependencies]\nleaf = { path = \"../crates/leaf\" }\n",
+            ),
+        )?;
+        test_support::commit(&directory)?;
+
+        // A plain build does not compile `tool`: `leaf` is still a leaf.
+        let result = measure(&directory, &options(Measure::Incremental))?;
+        assert_eq!(rebuilt(&result), [Some(vec!["leaf"])]);
+
+        // A build of the whole workspace compiles it: it is a dependent, rebuilt.
+        let mut options = options(Measure::Incremental);
+        options.cargo_arguments = vec!["--workspace".to_owned()];
+        assert!(matches!(
+            measure(&directory, &options),
+            Err(Error::NotALeaf { .. })
+        ));
+        options.allow_dependents = true;
+        let result = measure(&directory, &options)?;
+        assert_eq!(rebuilt(&result), [Some(vec!["leaf", "tool"])]);
+        let dependents = result
+            .get("parameters")
+            .and_then(|parameters| parameters.get("modified_crate_dependents"));
+        assert_eq!(dependents, Some(&Value::strings(["tool"])));
+
+        // A build that leaves `tool` out does not publish it as a dependent.
+        options.cargo_arguments = vec!["--package".to_owned(), "leaf".to_owned()];
+        let result = measure(&directory, &options)?;
+        let dependents = result
+            .get("parameters")
+            .and_then(|parameters| parameters.get("modified_crate_dependents"));
+        assert_eq!(dependents, Some(&Value::Array(Vec::new())));
+        Ok(())
+    }
+
+    #[test]
+    fn a_cold_trial_must_compile_every_unit() -> Result<()> {
+        let labels = |units: &BTreeSet<usize>| units.iter().map(usize::to_string).collect();
+        let every: BTreeSet<usize> = (0..3).collect();
+        assert!(matches!(
+            check_cold("trial 1", 3, &every, labels),
+            Ok(Compiled::Every)
+        ));
+        let some: BTreeSet<usize> = [0, 2].into();
+        match check_cold("trial 2", 3, &some, labels) {
+            Err(Error::UnexpectedWork { build, detail }) => {
+                assert_eq!(build, "trial 2");
+                assert!(detail.contains("compiled 2 of 3: 1 were not"), "{detail}");
+            }
+            other => panic!("expected a refusal, got {other:?}"),
+        }
+        assert!(check_cold("trial 3", 3, &BTreeSet::new(), labels).is_err());
         Ok(())
     }
 
@@ -916,18 +1014,9 @@ mod tests {
     fn a_result_that_cannot_be_written_is_printed() -> Result<()> {
         let directory = TemporaryDirectory::create("publish")?;
         let result = Value::object([("measure", Value::string("cold"))]);
-        let output = {
-            let workspace = Workspace::new(
-                directory.path().to_path_buf(),
-                directory.path().join("target"),
-                Vec::new(),
-                Vec::new(),
-            );
-            directory.write("README", "")?;
-            test_support::commit(&directory)?;
-            let layout = Layout::locate(&workspace, directory.path(), &options(Measure::Cold))?;
-            layout.locate_output(directory.path(), Path::new("gone/result.json"))?
-        };
+        let workspace = described(&directory)?;
+        let layout = Layout::locate(&workspace, directory.path(), &options(Measure::Cold))?;
+        let output = layout.locate_output(directory.path(), Path::new("gone/result.json"))?;
         // The directory of the file was never prepared: the write fails.
         let (mut answer, mut progress) = (Vec::new(), Vec::new());
         assert!(matches!(

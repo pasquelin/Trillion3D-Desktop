@@ -10,7 +10,7 @@ use crate::build_time::{
     DEFAULT_BUILD_SUBDIRECTORY, DEFAULT_MODIFIED_CRATE, DEFAULT_PROFILE, DEFAULT_TRIALS, Measure,
     Options,
 };
-use crate::error::{Error, Result};
+use crate::error::{EXIT_FAILURE, EXIT_USAGE, Error, Result};
 use crate::process;
 
 /// What follows `cargo` to call the tool: the alias the Cargo configuration of the
@@ -138,7 +138,7 @@ pub fn usage() -> String {
          {CRATE_GRAPH_COMMAND}: fails if a crate depends on a higher layer, if crates depend on one\n\
          another in a circle, or if the declarations of the layers disagree.\n\
          \n\
-         Exit status: 0 on success, 1 on failure, 2 on a command line that is not understood.\n",
+         Exit status: 0 on success, {EXIT_FAILURE} on failure, {EXIT_USAGE} on a command line that is not understood.\n",
         measures = measure_names("|"),
     )
 }
@@ -350,44 +350,39 @@ fn parse_trials(text: &str) -> Result<NonZeroUsize> {
 }
 
 /// The command that asks for the measure `options` describe, from the workspace root,
-/// every option spelled out: a replay does not depend on the defaults of the day.
+/// every option spelled out: a replay does not depend on the defaults of the day. The
+/// build directory is `build_directory`, as seen from the root, whatever `options` say.
 ///
-/// The output file is left out: it does not change what is measured, and a replay that
-/// wrote to it would overwrite the result it replays.
-pub fn replay_command(options: &Options) -> String {
-    let trials = options.trials.to_string();
+/// Every option that takes a value is written as one word, `--name=value`: a value that
+/// starts like an option is read back as a value. The output file is left out: it does
+/// not change what is measured, and a replay that wrote to it would overwrite the result
+/// it replays.
+pub fn replay_command(options: &Options, build_directory: &str) -> String {
+    let valued = |option: &str, value: &str| format!("{option}{INLINE_VALUE_SEPARATOR}{value}");
     let mut words = vec![
-        TOOL_ALIAS,
-        BUILD_TIME_COMMAND,
-        options.measure.name(),
-        TRIALS_OPTION,
-        trials.as_str(),
-        PROFILE_OPTION,
-        options.profile.as_str(),
+        TOOL_ALIAS.to_owned(),
+        BUILD_TIME_COMMAND.to_owned(),
+        options.measure.name().to_owned(),
+        valued(TRIALS_OPTION, &options.trials.to_string()),
+        valued(PROFILE_OPTION, &options.profile),
     ];
     if options.measure == Measure::Incremental {
-        words.extend([MODIFIED_CRATE_OPTION, options.modified_crate.as_str()]);
+        words.push(valued(MODIFIED_CRATE_OPTION, &options.modified_crate));
         if options.allow_dependents {
-            words.push(ALLOW_DEPENDENTS_OPTION);
+            words.push(ALLOW_DEPENDENTS_OPTION.to_owned());
         }
     }
-    let build_directory = options
-        .build_directory
-        .as_ref()
-        .map(|path| path.to_string_lossy());
-    if let Some(directory) = &build_directory {
-        words.extend([BUILD_DIR_OPTION, directory.as_ref()]);
-    }
+    words.push(valued(BUILD_DIR_OPTION, build_directory));
     if options.keep_build_directory {
-        words.push(KEEP_BUILD_DIR_OPTION);
+        words.push(KEEP_BUILD_DIR_OPTION.to_owned());
     }
     if !options.cargo_arguments.is_empty() {
-        words.push(CARGO_ARGUMENTS_SEPARATOR);
-        words.extend(options.cargo_arguments.iter().map(String::as_str));
+        words.push(CARGO_ARGUMENTS_SEPARATOR.to_owned());
+        words.extend(options.cargo_arguments.iter().cloned());
     }
     process::command_line(
         process::CARGO_PROGRAM.as_ref(),
-        words.into_iter().map(OsStr::new),
+        words.iter().map(OsStr::new),
     )
 }
 
@@ -588,18 +583,20 @@ mod tests {
              --build-dir measures --output result.json -- --package t3dd_base --config a=1",
         ] {
             let mut asked = options(line)?;
-            asked.build_directory = Some(PathBuf::from("target/it's measured"));
-            let replay = replay_command(&asked);
-            let words = shell_words(&replay);
-            assert_eq!(
-                words.get(..2),
-                Some(&[process::CARGO_PROGRAM.to_owned(), TOOL_ALIAS.to_owned()][..]),
-                "{replay}"
-            );
-            let replayed = options_of(words.get(2..).unwrap_or_default())?;
-            // Everything but the output file comes back.
-            asked.output = None;
-            assert_eq!(replayed, asked, "{replay}");
+            for build_directory in ["target/it's measured", "-m", "--m"] {
+                asked.build_directory = Some(PathBuf::from(build_directory));
+                let replay = replay_command(&asked, build_directory);
+                let words = shell_words(&replay);
+                assert_eq!(
+                    words.get(..2),
+                    Some(&[process::CARGO_PROGRAM.to_owned(), TOOL_ALIAS.to_owned()][..]),
+                    "{replay}"
+                );
+                let replayed = options_of(words.get(2..).unwrap_or_default())?;
+                // Everything but the output file comes back.
+                asked.output = None;
+                assert_eq!(replayed, asked, "{replay}");
+            }
         }
         Ok(())
     }

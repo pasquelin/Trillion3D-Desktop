@@ -6,8 +6,8 @@
 //!   circle.
 //!
 //! Every command runs from a terminal without interaction and answers in JSON on standard
-//! output. Progress and errors go to standard error. The exit status is 0 on success, 1
-//! on failure and 2 on a command line that is not understood.
+//! output. Progress and errors go to standard error. The exit statuses are those
+//! `error.rs` declares, which the help lists.
 //!
 //! The tool has no dependency. It is a member of the workspace, though not a default one:
 //! a plain `cargo build`, the build it times, leaves it out. But whatever it depended on

@@ -9,7 +9,7 @@ use std::path::{Component, Path, PathBuf};
 use std::process as system_process;
 
 use super::{DEFAULT_BUILD_SUBDIRECTORY, Options};
-use crate::cli::{BUILD_DIR_OPTION, OUTPUT_OPTION};
+use crate::cli::{BUILD_DIR_OPTION, BUILD_TIME_COMMAND, OUTPUT_OPTION, TOOL_ALIAS};
 use crate::error::{Error, Result};
 use crate::process;
 use crate::workspace::Workspace;
@@ -19,11 +19,16 @@ use crate::workspace::Workspace;
 const MARKER_FILE: &str = ".xtask-build-time";
 
 /// What the marker file says to whoever opens it.
-const MARKER_TEXT: &str = "Created by `cargo xtask build-time`. This directory is deleted \
-                           when the measure starts again.\n";
+fn marker_text() -> String {
+    format!(
+        "Created by `cargo {TOOL_ALIAS} {BUILD_TIME_COMMAND}`. This directory is deleted when \
+         the measure starts again.\n"
+    )
+}
 
-/// File that tells git to ignore the build directory, wherever it is placed: git neither
-/// walks it when the workspace is copied nor counts it as a change of the tree.
+/// File that tells git to ignore a build directory the tool creates, or finds empty: git
+/// neither walks it when the workspace is copied nor counts it as a change of the tree.
+/// It is written into no other directory.
 const IGNORE_FILE: &str = ".gitignore";
 
 /// What the ignore file says: everything in the directory, itself included.
@@ -53,7 +58,7 @@ const LOG_DIRECTORY: &str = "logs";
 const ROOT_MANIFEST: &str = "Cargo.toml";
 
 /// The git command that lists, NUL-separated, every file git tracks or would track: what
-/// a copy of the workspace holds, and what a build directory must not hold.
+/// a copy of the workspace holds.
 const LIST_WORKSPACE_FILES: [&str; 5] = [
     "ls-files",
     "--cached",
@@ -70,8 +75,9 @@ pub(super) fn text_of(path: &Path) -> Result<&str> {
 }
 
 /// `path` resolved: the longest part of it that exists, with symbolic links and `..`
-/// resolved, followed by the rest, which must be plain names.
-fn resolve(path: &Path) -> Result<PathBuf> {
+/// resolved, followed by the rest, which must be plain names. The error says why it
+/// cannot be, after the path.
+fn resolve(path: &Path) -> std::result::Result<PathBuf, &'static str> {
     for existing in path.ancestors() {
         let Ok(resolved) = fs::canonicalize(existing) else {
             continue;
@@ -81,17 +87,11 @@ fn resolve(path: &Path) -> Result<PathBuf> {
             .components()
             .all(|component| matches!(component, Component::Normal(_)))
         {
-            return Err(Error::Usage(format!(
-                "`{}` goes through `..` below a directory that does not exist",
-                path.display()
-            )));
+            return Err("goes through `..` below a directory that does not exist");
         }
         return Ok(resolved.join(rest));
     }
-    Err(Error::Usage(format!(
-        "`{}` is not under a directory that exists",
-        path.display()
-    )))
+    Err("is not under a directory that exists")
 }
 
 /// `path` as results and command lines write it: relative to the workspace root when it
@@ -126,23 +126,74 @@ fn remove_marker_last(directory: &Path) -> Result<()> {
         }
     }
     let marker = directory.join(MARKER_FILE);
-    match fs::remove_file(&marker) {
-        Err(error) if error.kind() != io::ErrorKind::NotFound => {
-            return Err(Error::io("delete", &marker)(error));
-        }
-        _ => {}
-    }
+    unless_missing(fs::remove_file(&marker), &marker)?;
     fs::remove_dir(directory).map_err(Error::io("delete", directory))
 }
 
 /// Deletes a directory and what it holds, when it exists.
 pub(super) fn remove_if_present(directory: &Path) -> Result<()> {
-    match fs::remove_dir_all(directory) {
+    unless_missing(fs::remove_dir_all(directory), directory)
+}
+
+/// The outcome of deleting `path`: a path that was already missing is deleted too.
+fn unless_missing(deleted: io::Result<()>, path: &Path) -> Result<()> {
+    match deleted {
         Err(error) if error.kind() != io::ErrorKind::NotFound => {
-            Err(Error::io("delete", directory)(error))
+            Err(Error::io("delete", path)(error))
         }
         _ => Ok(()),
     }
+}
+
+/// Checks a build directory that already held something. Outside any git work tree, it
+/// needs nothing. Inside one, git must neither track nor list any file there, and must
+/// already ignore what a measure writes there: a measure deletes what it creates, and its
+/// copy of the workspace leaves out the build directory. Git is asked about the directory
+/// itself, whichever repository it belongs to.
+fn check_existing(directory: &Path, shown: &Path, options: &Options) -> Result<()> {
+    let inside_work_tree = process::lenient_output(
+        process::git(directory).args(["rev-parse", "--is-inside-work-tree"]),
+    )
+    .is_some_and(|answer| answer.trim() == "true");
+    if !inside_work_tree {
+        return Ok(());
+    }
+    // The first file git lists among `listing`, as a refusal.
+    let refuse_listed = |listing: &[&str]| -> Result<()> {
+        let files = process::capture(process::git(directory).args(listing))?;
+        match files.split('\0').find(|file| !file.is_empty()) {
+            Some(file) => Err(Error::BuildDirectoryHoldsSources {
+                directory: shown.to_path_buf(),
+                file: file.to_owned(),
+            }),
+            None => Ok(()),
+        }
+    };
+    refuse_listed(&["ls-files", "--cached", "-z"])?;
+    let measure = options.measure.name();
+    let written = [
+        LOCK_FILE.to_owned(),
+        format!("{measure}/{MARKER_FILE}"),
+        format!("{measure}{DELETION_SUFFIX}/{MARKER_FILE}"),
+    ];
+    let ignored = process::lenient_output(
+        process::git(directory)
+            .args(["check-ignore", "--"])
+            .args(&written),
+    )
+    .unwrap_or_default();
+    // One path a line: `-z` is for paths read from the standard input only.
+    let ignored: Vec<&str> = ignored.lines().collect();
+    if let Some(file) = written
+        .iter()
+        .find(|file| !ignored.contains(&file.as_str()))
+    {
+        return Err(Error::BuildDirectoryNotIgnored {
+            directory: shown.to_path_buf(),
+            file: file.clone(),
+        });
+    }
+    refuse_listed(&["ls-files", "--others", "--exclude-standard", "-z"])
 }
 
 /// What stands where a measure wants a directory of its own.
@@ -245,9 +296,9 @@ impl Layout {
     /// Decides where the measure works, and makes the build directory exist, ignored by
     /// git.
     ///
-    /// A build directory under which git tracks or lists files is refused: what a measure
-    /// creates there is deleted when it ends, and a copy of the workspace would leave out
-    /// what lies there.
+    /// A directory the tool creates, or finds empty, receives the ignore file. Any other
+    /// one is checked: in a git work tree, it is refused when git tracks or lists files
+    /// there, or does not ignore what a measure writes there.
     pub(super) fn locate(workspace: &Workspace, start: &Path, options: &Options) -> Result<Self> {
         let root = workspace.root.clone();
         let resolved_root = fs::canonicalize(&root).map_err(Error::io("resolve", &root))?;
@@ -255,6 +306,8 @@ impl Layout {
             Some(directory) => start.join(directory),
             None => workspace.target_directory.join(DEFAULT_BUILD_SUBDIRECTORY),
         };
+        // Only a directory the tool creates, or finds empty, receives its ignore file.
+        let fresh = matches!(Occupant::of(&given)?, Occupant::Absent | Occupant::Empty);
         fs::create_dir_all(&given).map_err(Error::io("create directory", &given))?;
         let resolved_build = fs::canonicalize(&given).map_err(Error::io("resolve", &given))?;
         let build = shown(&resolved_root, &given, &resolved_build);
@@ -264,32 +317,17 @@ impl Layout {
             )));
         }
         text_of(&build)?;
-        if build.is_relative() {
-            let listing = process::capture(
-                process::git(&root)
-                    .args(LIST_WORKSPACE_FILES)
-                    .arg("--")
-                    .arg(&build),
-            )?;
-            if let Some(file) = listing.split('\0').find(|file| !file.is_empty()) {
-                return Err(Error::BuildDirectoryHoldsSources {
-                    directory: build,
-                    file: file.to_owned(),
-                });
-            }
-        }
-        let ignore = resolved_build.join(IGNORE_FILE);
-        match OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .open(&ignore)
-        {
-            Ok(mut file) => file
-                .write_all(IGNORE_TEXT.as_bytes())
-                .map_err(Error::io("write", &ignore))?,
-            // An ignore file already there is kept: it is the user's, or a previous run's.
-            Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {}
-            Err(error) => return Err(Error::io("create", &ignore)(error)),
+        if fresh {
+            let ignore = resolved_build.join(IGNORE_FILE);
+            let mut file = OpenOptions::new()
+                .write(true)
+                .create_new(true)
+                .open(&ignore)
+                .map_err(Error::io("create", &ignore))?;
+            file.write_all(IGNORE_TEXT.as_bytes())
+                .map_err(Error::io("write", &ignore))?;
+        } else {
+            check_existing(&resolved_build, &build, options)?;
         }
 
         let measure = build.join(options.measure.name());
@@ -333,7 +371,10 @@ impl Layout {
         if output.as_os_str().is_empty() || file.file_name().is_none() {
             return refuse("does not name a file");
         }
-        let resolved = resolve(&file)?;
+        let resolved = match resolve(&file) {
+            Ok(resolved) => resolved,
+            Err(reason) => return refuse(reason),
+        };
         if resolved.is_dir() {
             return refuse("is a directory: name a file");
         }
@@ -397,7 +438,7 @@ impl Layout {
         }
         fs::create_dir_all(&directory).map_err(Error::io("create directory", &directory))?;
         let marker = directory.join(MARKER_FILE);
-        fs::write(&marker, MARKER_TEXT).map_err(Error::io("write", &marker))?;
+        fs::write(&marker, marker_text()).map_err(Error::io("write", &marker))?;
         let logs = self.path(&self.logs);
         fs::create_dir_all(&logs).map_err(Error::io("create directory", &logs))
     }
@@ -468,21 +509,8 @@ impl Layout {
 mod tests {
     use super::*;
     use crate::build_time::Measure;
-    use crate::build_time::fixture::{fixture, options};
+    use crate::build_time::fixture::{described, fixture, options};
     use crate::test_support::{self, TemporaryDirectory};
-
-    /// A workspace that exists only as its description: enough to place a layout. Its
-    /// directory is a repository, as every workspace a measure runs on.
-    fn described(directory: &TemporaryDirectory) -> Result<Workspace> {
-        directory.write("README", "")?;
-        test_support::commit(directory)?;
-        Ok(Workspace::new(
-            directory.path().to_path_buf(),
-            directory.path().join("target"),
-            Vec::new(),
-            Vec::new(),
-        ))
-    }
 
     #[test]
     fn places_a_measure_under_the_target_directory_by_default() -> Result<()> {
@@ -547,20 +575,63 @@ mod tests {
         match Layout::locate(&workspace, root, &options) {
             Err(Error::BuildDirectoryHoldsSources { directory, file }) => {
                 assert_eq!(directory, Path::new("crates"));
-                assert!(file.starts_with("crates/"), "{file}");
+                assert!(file.starts_with("base/"), "{file}");
             }
             other => panic!("expected a refusal, got {other:?}"),
         }
         // Nothing was written among the sources.
         assert!(!root.join("crates").join(IGNORE_FILE).exists());
 
-        // A file git would list, not yet tracked, is refused too.
+        // A file git would list, not yet tracked, is refused too, even where git ignores
+        // what a measure writes.
+        directory.write(
+            "notes/.gitignore",
+            "/.xtask-build-time.lock\n/cold/\n/cold.deleting/\n",
+        )?;
         directory.write("notes/draft.txt", "")?;
         options.build_directory = Some(PathBuf::from("notes"));
         assert!(matches!(
             Layout::locate(&workspace, root, &options),
             Err(Error::BuildDirectoryHoldsSources { .. })
         ));
+        Ok(())
+    }
+
+    #[test]
+    fn writes_its_ignore_file_only_where_it_may() -> Result<()> {
+        let directory = fixture("layout-ignore")?;
+        let root = directory.path();
+        let workspace = Workspace::load(root)?;
+        let mut options = options(Measure::Cold);
+
+        // An ignore file that leaves the lock file of a measure visible is refused, and
+        // the message says what to do.
+        directory.write("partial/.gitignore", "/cold/\n")?;
+        options.build_directory = Some(PathBuf::from("partial"));
+        match Layout::locate(&workspace, root, &options) {
+            Err(error @ Error::BuildDirectoryNotIgnored { .. }) => {
+                let message = error.to_string();
+                assert!(message.contains(LOCK_FILE), "{message}");
+                assert!(message.contains("holds `*`"), "{message}");
+            }
+            other => panic!("expected a refusal, got {other:?}"),
+        }
+        assert_eq!(directory.read("partial/.gitignore")?, "/cold/\n");
+
+        // A directory outside any work tree that holds something gets no ignore file.
+        let outside = TemporaryDirectory::create("layout-ignore-outside")?;
+        outside.write("kept.txt", "")?;
+        options.build_directory = Some(outside.path().to_path_buf());
+        Layout::locate(&workspace, root, &options)?;
+        assert!(!outside.path().join(IGNORE_FILE).exists());
+
+        // A directory the measure creates gets one.
+        let created = outside.path().join("new");
+        options.build_directory = Some(created.clone());
+        Layout::locate(&workspace, root, &options)?;
+        let ignore = created.join(IGNORE_FILE);
+        let ignore = fs::read_to_string(&ignore).map_err(Error::io("read", &ignore))?;
+        assert_eq!(ignore, IGNORE_TEXT);
         Ok(())
     }
 

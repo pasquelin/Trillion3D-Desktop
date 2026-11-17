@@ -1,7 +1,9 @@
 //! The result of a measure: its statistics, and the JSON document that carries them with
 //! everything needed to replay the measure.
 
+use std::env;
 use std::num::NonZeroUsize;
+use std::path::Path;
 use std::time::Duration;
 
 use super::builder::Builder;
@@ -10,7 +12,7 @@ use super::probe::{Modification, names};
 use crate::cli;
 use crate::error::Result;
 use crate::json::Value;
-use crate::provenance::Provenance;
+use crate::provenance::{Provenance, without_home};
 use crate::workspace::Workspace;
 
 /// Identifier and version of the result format. A program that reads a result checks it.
@@ -19,13 +21,22 @@ const RESULT_FORMAT: &str = "t3dd.build-time.v1";
 /// What the paths of a result are relative to, said in the result itself.
 const PATH_ANCHOR: &str = "workspace root";
 
+/// What a trial compiled.
+#[derive(Debug)]
+pub(super) enum Compiled {
+    /// Every unit of the build, as a cold trial must: they are counted, not named.
+    Every,
+    /// These units, named.
+    Named(Vec<String>),
+}
+
 /// One timed build.
 #[derive(Debug)]
 pub(super) struct Trial {
     /// How long the build took.
     pub(super) duration: Duration,
-    /// The units it compiled, named; `None` for a cold build, which compiles them all.
-    pub(super) rebuilt: Option<Vec<String>>,
+    /// What it compiled.
+    pub(super) compiled: Compiled,
 }
 
 /// The timed builds of a measure, in order. There is always at least one: a measure runs
@@ -35,11 +46,14 @@ pub(super) struct Trials(Vec<Trial>);
 
 impl Trials {
     /// Runs `count` trials, numbered from one, and stops at the first that fails.
+    ///
+    /// Nothing is reserved from `count`, a value the user typed: a typo there stops at
+    /// the first trial that fails, not at an allocation.
     pub(super) fn run(
         count: NonZeroUsize,
         mut trial: impl FnMut(usize) -> Result<Trial>,
     ) -> Result<Self> {
-        let mut trials = Vec::with_capacity(count.get());
+        let mut trials = Vec::new();
         for index in 1..=count.get() {
             trials.push(trial(index)?);
         }
@@ -56,6 +70,10 @@ pub(super) struct Outcome {
     pub(super) units: usize,
     /// Number of members of the workspace a full build covers.
     pub(super) members_built: usize,
+    /// Indices of the members that depend on the modified crate and that the build
+    /// covers, sorted: the dependents an incremental trial may compile. Empty for the
+    /// other measures.
+    pub(super) dependents_built: Vec<usize>,
 }
 
 /// The statistics of the trials of a measure.
@@ -102,22 +120,23 @@ pub(super) struct ResultDocument<'a> {
 
 impl ResultDocument<'_> {
     /// The command that replays the measure from the workspace root.
-    fn replay_command(&self) -> Result<String> {
-        let mut options = self.builder.options.clone();
+    fn replay_command(&self, home: Option<&Path>) -> Result<String> {
         // From the root, the build directory is the one the measure used, as it is shown.
         let build = text_of(&self.builder.layout.build)?;
-        options.build_directory = Some(build.into());
-        Ok(cli::replay_command(&options))
+        Ok(without_home(
+            &cli::replay_command(self.builder.options, build),
+            home,
+        ))
     }
 
-    fn parameters(&self) -> Result<Value> {
+    fn parameters(&self, home: Option<&Path>) -> Result<Value> {
         let options = self.builder.options;
         let mut parameters = vec![
             ("trials", Value::count(options.trials.get())),
             ("profile", Value::string(options.profile.as_str())),
         ];
         if let Some(modification) = self.modification {
-            let dependents = names(self.workspace, &modification.dependents);
+            let dependents = names(self.workspace, &self.outcome.dependents_built);
             parameters.extend([
                 (
                     "modified_crate",
@@ -133,7 +152,7 @@ impl ResultDocument<'_> {
         parameters.extend([
             (
                 "build_directory",
-                Value::string(text_of(&self.builder.layout.build)?),
+                Value::string(without_home(text_of(&self.builder.layout.build)?, home)),
             ),
             (
                 "cargo_arguments",
@@ -143,8 +162,12 @@ impl ResultDocument<'_> {
         Ok(Value::object(parameters))
     }
 
-    /// The result, as a JSON document.
+    /// The result, as a JSON document. The home directory of the user is written as a
+    /// label wherever a path would show it: a build directory placed there is replayed
+    /// once the label is replaced.
     pub(super) fn to_json(&self) -> Result<Value> {
+        let home = env::home_dir();
+        let home = home.as_deref();
         let outcome = self.outcome;
         let summary = Summary::of(&outcome.trials);
         let trials = outcome
@@ -152,15 +175,18 @@ impl ResultDocument<'_> {
             .0
             .iter()
             .map(|trial| {
-                let compiled = trial.rebuilt.as_ref().map_or(outcome.units, Vec::len);
+                let count = match &trial.compiled {
+                    Compiled::Every => outcome.units,
+                    Compiled::Named(units) => units.len(),
+                };
                 let mut members = vec![
                     ("seconds", Value::seconds(trial.duration)),
-                    ("compiled_units", Value::count(compiled)),
+                    ("compiled_units", Value::count(count)),
                 ];
-                if let Some(rebuilt) = &trial.rebuilt {
+                if let Compiled::Named(units) = &trial.compiled {
                     members.push((
                         "rebuilt_units",
-                        Value::strings(rebuilt.iter().map(String::as_str)),
+                        Value::strings(units.iter().map(String::as_str)),
                     ));
                 }
                 Value::object(members)
@@ -173,16 +199,16 @@ impl ResultDocument<'_> {
                 "measure",
                 Value::string(self.builder.options.measure.name()),
             ),
-            ("command", Value::string(self.replay_command()?)),
+            ("command", Value::string(self.replay_command(home)?)),
             (
                 "measured_command",
-                Value::string(self.builder.command_line()?),
+                Value::string(without_home(&self.builder.command_line()?, home)),
             ),
             ("paths_relative_to", Value::string(PATH_ANCHOR)),
         ];
         result.extend(self.provenance.to_json());
         result.extend([
-            ("parameters", self.parameters()?),
+            ("parameters", self.parameters(home)?),
             (
                 "workspace",
                 Value::object([
@@ -218,7 +244,7 @@ mod tests {
                 .iter()
                 .map(|&duration| Trial {
                     duration: Duration::from_millis(duration),
-                    rebuilt: None,
+                    compiled: Compiled::Every,
                 })
                 .collect(),
         );
@@ -278,7 +304,7 @@ mod tests {
             }
             Ok(Trial {
                 duration: Duration::ZERO,
-                rebuilt: None,
+                compiled: Compiled::Every,
             })
         });
         assert!(trials.is_err());

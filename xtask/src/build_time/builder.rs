@@ -27,6 +27,12 @@ const ARTIFACT_MESSAGE: &str = "compiler-artifact";
 /// Kind of Cargo target of a build script.
 const BUILD_SCRIPT_KIND: &str = "custom-build";
 
+/// What a label says of a test.
+const TEST_QUALIFIER: &str = "test";
+
+/// What a label says of a build script.
+const BUILD_SCRIPT_QUALIFIER: &str = "build script";
+
 /// Kinds of Cargo target that are a library: a unit of one is named by its crate alone.
 const LIBRARY_KINDS: [&str; 6] = ["lib", "rlib", "dylib", "cdylib", "staticlib", "proc-macro"];
 
@@ -36,7 +42,7 @@ const LIBRARY_KINDS: [&str; 6] = ["lib", "rlib", "dylib", "cdylib", "staticlib",
 const PATH_PACKAGE_PREFIX: &str = "path+";
 
 /// Reads the messages a build prints.
-const MESSAGES: Shape<'static> = Shape::of("the messages printed by `cargo build`");
+const MESSAGES: Shape<'static> = Shape::of("a message printed by `cargo build`");
 
 /// Name of the log of the build that lists the units of a measure.
 const PRIMING_STEP: &str = "priming";
@@ -149,13 +155,13 @@ impl Builder<'_> {
         let text = fs::read_to_string(&messages_path).map_err(Error::io("read", &messages_path))?;
         let units = units_of(&text)?;
         if units.is_empty() {
-            return Err(Error::UnexpectedWork {
-                build: "priming build".to_owned(),
-                detail: format!(
+            return Err(super::unexpected(
+                "priming build",
+                format!(
                     "it built nothing. The measured command is `{}`",
                     self.command_line()?
                 ),
-            });
+            ));
         }
         Ok(units)
     }
@@ -197,7 +203,9 @@ fn last_lines(path: &Path, count: usize) -> io::Result<String> {
 /// One thing a build compiles: a library, a binary, a test, a build script.
 #[derive(Debug)]
 pub(super) struct Unit {
-    /// What names it in a result, alone among the units of a build.
+    /// What names it in a result. Labels may repeat, for a package built both for the
+    /// machine that builds and for the target, or with two sets of features: units are
+    /// told apart by their index.
     pub(super) label: String,
     /// The manifest of its package.
     pub(super) manifest: PathBuf,
@@ -231,9 +239,20 @@ fn units_of(messages: &str) -> Result<Vec<Unit>> {
             == Some(&Value::Bool(true));
         let build_script = kinds.contains(&BUILD_SCRIPT_KIND);
         let label = if build_script {
-            build_script_label(&manifest)
+            // Every build script is named alike: its package names it instead.
+            let package_name = package_name(package)
+                .ok_or_else(|| MESSAGES.error("package name in `package_id`"))?;
+            label(package, package_name, &[BUILD_SCRIPT_QUALIFIER])
         } else {
-            label(package, name, &kinds, test)
+            let mut qualifiers: Vec<&str> = Vec::new();
+            if !kinds.iter().any(|kind| LIBRARY_KINDS.contains(kind)) {
+                qualifiers.extend(&kinds);
+            }
+            // A test target already says it is a test.
+            if test && !qualifiers.contains(&TEST_QUALIFIER) {
+                qualifiers.push(TEST_QUALIFIER);
+            }
+            label(package, name, &qualifiers)
         };
         units.push(Unit {
             label,
@@ -245,20 +264,11 @@ fn units_of(messages: &str) -> Result<Vec<Unit>> {
     Ok(units)
 }
 
-/// The label of a build script. Every build script is named alike: the directory of its
-/// package names it instead.
-fn build_script_label(manifest: &Path) -> String {
-    let directory = manifest
-        .parent()
-        .and_then(Path::file_name)
-        .unwrap_or_default();
-    format!("{} (build script)", directory.to_string_lossy())
-}
-
-/// The label of any other unit: the name of its target; the version of its package when
-/// it does not live at a path, since two versions can be built at once; and, in
-/// parentheses, the kind of target when it is not a library, and whether it is a test.
-fn label(package: &str, name: &str, kinds: &[&str], test: bool) -> String {
+/// The label of a unit: `name`; the version of its package when it does not live at a
+/// path, since two versions can be built at once; and the `qualifiers`, in parentheses:
+/// the kind of target when it is not a library, whether it is a test, or that it is a
+/// build script.
+fn label(package: &str, name: &str, qualifiers: &[&str]) -> String {
     let mut label = name.to_owned();
     if !package.starts_with(PATH_PACKAGE_PREFIX)
         && let Some(version) = version_of(package)
@@ -266,17 +276,25 @@ fn label(package: &str, name: &str, kinds: &[&str], test: bool) -> String {
         label.push(' ');
         label.push_str(version);
     }
-    let mut qualifiers: Vec<&str> = Vec::new();
-    if !kinds.iter().any(|kind| LIBRARY_KINDS.contains(kind)) {
-        qualifiers.extend(kinds);
-    }
-    if test {
-        qualifiers.push("test");
-    }
     if !qualifiers.is_empty() {
         label.push_str(&format!(" ({})", qualifiers.join(", ")));
     }
     label
+}
+
+/// The name in the identifier of a package: `…#name@1.2.3`, or, when the name is the last
+/// part of the location, as in `path+file:///w/base#1.2.3`, that part.
+fn package_name(package: &str) -> Option<&str> {
+    let (location, fragment) = package.rsplit_once('#')?;
+    if let Some((name, _)) = fragment.rsplit_once('@') {
+        return Some(name);
+    }
+    let location = location.split_once('?').map_or(location, |(path, _)| path);
+    location
+        .trim_end_matches('/')
+        .rsplit('/')
+        .next()
+        .filter(|name| !name.is_empty())
 }
 
 /// The version in the identifier of a package: `…#name@1.2.3` or `…#1.2.3`.
@@ -318,22 +336,25 @@ pub(super) fn members_of_units(
         })
         .collect();
     let member_of = |unit: &Unit| {
-        manifests
+        // The members whose manifest the unit's ends like: one test per member.
+        let candidates: Vec<&(usize, &Path, PathBuf, PathBuf)> = manifests
+            .iter()
+            .filter(|(_, relative, ..)| unit.manifest.ends_with(relative))
+            .collect();
+        if let Some(&&(index, ..)) = candidates
             .iter()
             .find(|(_, _, copy, _)| unit.manifest == *copy)
-            .or_else(|| {
-                if !manifests
-                    .iter()
-                    .any(|(_, relative, ..)| unit.manifest.ends_with(relative))
-                {
-                    return None;
-                }
-                let resolved = fs::canonicalize(&unit.manifest).ok()?;
-                manifests.iter().find(|(_, relative, _, resolved_copy)| {
-                    unit.manifest.ends_with(relative) && resolved == *resolved_copy
-                })
-            })
-            .map(|&(index, ..)| index)
+        {
+            return Some(index);
+        }
+        if candidates.is_empty() {
+            return None;
+        }
+        let resolved = fs::canonicalize(&unit.manifest).ok()?;
+        candidates
+            .iter()
+            .find(|(.., resolved_copy)| resolved == *resolved_copy)
+            .map(|&&(index, ..)| index)
     };
     Ok(units.iter().map(member_of).collect())
 }
@@ -375,6 +396,14 @@ impl<'a> Watch<'a> {
             .iter()
             .map(|unit| unit.files.iter().map(stamp).collect())
             .collect()
+    }
+
+    /// Takes every file as absent, without looking: for the moment the target directory
+    /// has been emptied.
+    pub(super) fn forget_files(&mut self) {
+        for stamps in &mut self.stamps {
+            stamps.fill(None);
+        }
     }
 
     /// Looks again, and returns the indices of the units rewritten since the last look.
@@ -450,13 +479,13 @@ mod tests {
                 Path::new("/t/libalpha.rmeta")
             ]
         );
-        assert_eq!(native.label, "native-0.1.0 (build script)");
+        assert_eq!(native.label, "native 0.1.0 (build script)");
         assert!(native.build_script);
         Ok(())
     }
 
     #[test]
-    fn gives_each_unit_its_own_label() -> Result<()> {
+    fn names_a_unit_by_its_target_and_qualifiers() -> Result<()> {
         let leaf = "path+file:///w/crates/leaf#0.0.0";
         let old = "registry+https://github.com/rust-lang/crates.io-index#dep@1.0.0";
         let new = "registry+https://github.com/rust-lang/crates.io-index#dep@2.1.0";
@@ -467,6 +496,22 @@ mod tests {
             artifact(leaf, "leaf", "bin", true),
             artifact(old, "dep", "lib", false),
             artifact(new, "dep", "lib", false),
+            // An integration test says once that it is a test.
+            artifact(leaf, "flow", "test", true),
+            // Build scripts are named by their package, wherever it lives.
+            artifact(leaf, "build-script-build", "custom-build", false),
+            artifact(
+                "path+file:///w/a/core#alpha@0.1.0",
+                "build-script-build",
+                "custom-build",
+                false,
+            ),
+            artifact(
+                "path+file:///w/b/core#beta@0.1.0",
+                "build-script-build",
+                "custom-build",
+                false,
+            ),
         ]
         .join("\n");
         let labels: Vec<String> = units_of(&messages)?
@@ -481,7 +526,11 @@ mod tests {
                 "leaf (test)",
                 "leaf (bin, test)",
                 "dep 1.0.0",
-                "dep 2.1.0"
+                "dep 2.1.0",
+                "flow (test)",
+                "leaf (build script)",
+                "alpha (build script)",
+                "beta (build script)",
             ]
         );
         Ok(())
@@ -518,8 +567,76 @@ mod tests {
         assert_eq!(read(1)?, "line 4999");
         directory.write("log", "only\n")?;
         assert_eq!(read(FAILED_BUILD_LOG_LINES)?, "only");
+        // No line break at the end.
+        directory.write("log", "first\nsecond")?;
+        assert_eq!(read(1)?, "second");
+        // A character of two bytes across the boundary of two pieces read.
+        let piece = usize::try_from(LOG_READ_CHUNK).unwrap_or_default();
+        let before = "x".repeat(piece);
+        directory.write("log", &format!("{before}\né{}\n", "y".repeat(piece - 2)))?;
+        assert_eq!(read(1)?, format!("é{}", "y".repeat(piece - 2)));
         directory.write("log", "")?;
         assert_eq!(read(FAILED_BUILD_LOG_LINES)?, "");
+        Ok(())
+    }
+
+    #[test]
+    fn finds_the_member_of_each_unit() -> Result<()> {
+        let directory = TemporaryDirectory::create("members-of-units")?;
+        // Two members whose manifests end alike: `core` and `x/core`.
+        for manifest in ["root/core/Cargo.toml", "root/x/core/Cargo.toml"] {
+            directory.write(manifest, "")?;
+        }
+        for manifest in ["snap/core/Cargo.toml", "snap/x/core/Cargo.toml"] {
+            directory.write(manifest, "")?;
+        }
+        directory.write("elsewhere/core/Cargo.toml", "")?;
+        let root = directory.path().join("root");
+        let member = |name: &str, manifest: &str| crate::workspace::Member {
+            name: name.to_owned(),
+            manifest: root.join(manifest),
+            declared_layer: None,
+            targets: Vec::new(),
+            path_dependencies: Vec::new(),
+        };
+        let workspace = Workspace::new(
+            root.clone(),
+            root.join("target"),
+            vec![
+                member("core", "core/Cargo.toml"),
+                member("xcore", "x/core/Cargo.toml"),
+            ],
+            Vec::new(),
+        );
+        let unit = |manifest: PathBuf| Unit {
+            label: String::new(),
+            manifest,
+            build_script: false,
+            files: Vec::new(),
+        };
+        let snapshot = directory.path().join("snap");
+        // Cargo may name the copy through another path than the tool: here, a link, where
+        // the system has them.
+        #[cfg(unix)]
+        let through_link = {
+            let link = directory.path().join("link");
+            std::os::unix::fs::symlink(&snapshot, &link).map_err(Error::io("link", &link))?;
+            vec![(unit(link.join("x/core/Cargo.toml")), Some(1))]
+        };
+        #[cfg(not(unix))]
+        let through_link = Vec::new();
+        let (units, expected): (Vec<Unit>, Vec<Option<usize>>) = [
+            (unit(snapshot.join("x/core/Cargo.toml")), Some(1)),
+            (unit(snapshot.join("core/Cargo.toml")), Some(0)),
+            (
+                unit(directory.path().join("elsewhere/core/Cargo.toml")),
+                None,
+            ),
+        ]
+        .into_iter()
+        .chain(through_link)
+        .unzip();
+        assert_eq!(members_of_units(&units, &snapshot, &workspace)?, expected);
         Ok(())
     }
 

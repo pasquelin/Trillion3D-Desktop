@@ -15,7 +15,7 @@ pub type Result<T> = std::result::Result<T, Error>;
 pub const EXIT_FAILURE: u8 = 1;
 
 /// Exit status of a command line the tool does not understand.
-const EXIT_USAGE: u8 = 2;
+pub const EXIT_USAGE: u8 = 2;
 
 /// Everything that can make a command of the tool fail.
 #[derive(Debug)]
@@ -111,9 +111,17 @@ pub enum Error {
     /// The build directory lies where git tracks or lists files: a measure would delete
     /// or leave out sources.
     BuildDirectoryHoldsSources {
-        /// The build directory, relative to the workspace root.
+        /// The build directory, as the measure shows it.
         directory: PathBuf,
         /// One of the files git lists under it.
+        file: String,
+    },
+    /// The build directory lies in a git work tree that does not ignore what a measure
+    /// writes there.
+    BuildDirectoryNotIgnored {
+        /// The build directory, as the measure shows it.
+        directory: PathBuf,
+        /// A file a measure writes there, which git would list.
         file: String,
     },
     /// The working tree holds something a snapshot cannot carry.
@@ -267,6 +275,13 @@ impl fmt::Display for Error {
                  for it to end, or choose another {BUILD_DIR_OPTION}",
                 lock.display()
             ),
+            Self::BuildDirectoryNotIgnored { directory, file } => write!(
+                formatter,
+                "git does not ignore `{file}` in the build directory `{}`, where a measure \
+                 writes it: add there a `.gitignore` that holds `*`, or empty the directory \
+                 and let the measure create its own, or choose another {BUILD_DIR_OPTION}",
+                directory.display()
+            ),
             Self::BuildDirectoryHoldsSources { directory, file } => write!(
                 formatter,
                 "refusing `{}` as the build directory: git tracks or lists files under it, \
@@ -304,5 +319,46 @@ impl std::error::Error for Error {
             Self::Json { source, .. } => Some(source),
             _ => None,
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn failed(output: FailureOutput) -> String {
+        Error::CommandFailed {
+            command: "cargo build".to_owned(),
+            code: Some(EXIT_USAGE.into()),
+            output,
+        }
+        .to_string()
+    }
+
+    #[test]
+    fn says_what_a_failed_command_left_to_read() {
+        assert_eq!(
+            failed(FailureOutput::Captured("  error: no\n".to_owned())),
+            "`cargo build` failed with status 2:\nerror: no"
+        );
+        assert_eq!(
+            failed(FailureOutput::Captured(" \n".to_owned())),
+            "`cargo build` failed with status 2"
+        );
+        assert_eq!(
+            failed(FailureOutput::Log {
+                path: PathBuf::from("logs/trial-1.log"),
+                last_lines: "error: no\n".to_owned(),
+            }),
+            "`cargo build` failed with status 2. Its log is `logs/trial-1.log`; it ends \
+             with:\nerror: no"
+        );
+        assert_eq!(
+            failed(FailureOutput::Log {
+                path: PathBuf::from("logs/trial-1.log"),
+                last_lines: String::new(),
+            }),
+            "`cargo build` failed with status 2. Its log is `logs/trial-1.log`"
+        );
     }
 }
