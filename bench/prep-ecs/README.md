@@ -729,26 +729,28 @@ d'entités, dix mondes à la fois). La durée réelle sera dans `seconds` du ré
 
 ## Essai à blanc
 
-Le 2026-11-17, sur la machine de référence, sur le commit `aeb9843` (sortie hors du dépôt,
-non committée), toutes les parties, à tailles réduites : `T3DD_PREP_ECS_SAMPLES=1`,
-`RUNS=1`, `SIZES=10000`, 20 000 entités pour B, E, A6, A7 et A8, `C_SIZES=4096`,
-`F_SIZES=20000`, `A5_CHURN=1000`, 1 ms par échantillon et d'échauffement, `A8_SAMPLES=1`,
-partie D réduite (`D_STRUCTS=10`, `D_ENUMS=4`, `D_REPEATS=1`). Il a montré que les trois
-variantes se construisent avec le profil redit, ont le niveau et les options demandés, sans
-assertion de débogage ; que chaque cas de chaque candidate passe son contrôle (224 cas :
-174 dans `main`, 10 par nombre de threads en A7, à 1, 2, 4, 6 et 8) ; que les lancements
-d'un tour sortent dans un ordre tiré, ceux de A8 en une manche des cinq candidates ; que le
-compte des allocations et les quatre options de la partie D tournent (`facet` dérive sans
-ses options par défaut ; graphe relevé : `serde` tire `syn` 3, `bevy_reflect` `syn` 2 et 3
-et `unsynn`, `facet` `unsynn` seul) ; que le JSON a tous ses champs et chaque question sa
-table. Il a montré aussi les corrections de la troisième relecture : en A8, T1-B garde ses
-archétypes à côté de ses cellules et se lit à 74,5 octets par entité, contre 72,9 pour T1
-(avant, ces listes étaient rendues avant la lecture de la mémoire) ; `commands-batch`, lu par
-son petit itérateur, toujours sans allocation par passe ; `result.absent` nomme « `hecs`, on
-our workers » en A7. Ces deux nombres d'octets viennent d'un essai à 20 000 entités, un
-processus chacun, sur une machine chargée : ils montrent que la lecture tourne, ce ne sont
-pas des mesures. Durée : 1 min 42 s, dont 1 min 10 s de builds. Les essais précédents, sur
-`2af6d15`, `c07be57`, `481bf90` et avant, avaient tourné de même (224, 224, 208 et 198 cas).
+Le 2026-11-18, sur la machine de référence, en Rust 1.100.0, sur le commit `06579f5` (sortie
+hors du dépôt, non committée), toutes les parties, à tailles réduites :
+`T3DD_PREP_ECS_SAMPLES=1`, `RUNS=1`, `SIZES=10000`, 20 000 entités pour B, E, A6, A7 et A8,
+`C_SIZES=4096`, `F_SIZES=20000`, `A5_CHURN=1000`, 1 ms par échantillon et d'échauffement,
+`A8_SAMPLES=1`, partie D réduite (`D_STRUCTS=10`, `D_ENUMS=4`, `D_REPEATS=1`). Il a montré
+que les trois variantes se construisent en 1.100.0 avec le profil redit, ont le niveau et les
+options demandés, sans assertion de débogage ; que chaque cas de chaque candidate passe son
+contrôle (224 cas : 174 dans `main`, 10 par nombre de threads en A7, à 1, 2, 4, 6 et 8) ; que
+les lancements d'un tour sortent dans un ordre tiré, ceux de A8 en une manche des cinq
+candidates ; que le compte des allocations et les quatre options de la partie D tournent ;
+que le JSON a tous ses champs et chaque question sa table. Il a montré aussi la qualité de
+service de A7 : **dans les cinq lancements de A7, chaque thread de chaque candidate et de
+chaque témoin a relu la classe interactive** (`every_a7_thread_read_the_class_asked` vrai,
+aucune pose refusée ni dégradée) : le thread appelant de chaque lancement, les k workers de
+T1-B et de `workers-empty`, les k threads du réservoir de `bevy_ecs` et de celui de `hecs`
+`iter-batched-pool`, et chaque thread créé par les formes `scope` pendant l'échauffement. Le
+thread du lancement `main`, où rien n'est posé, a relu lui aussi la classe interactive : un
+programme lancé depuis un terminal la reçoit du système. Durée : 2 min 22 s, dont 1 min 51 s
+de builds. Les essais précédents, en Rust 1.99.1, sur `aeb9843`, `2af6d15`, `c07be57`,
+`481bf90` et avant, avaient tourné de même (224, 224, 224, 208 et 198 cas). Licences :
+`cargo deny check bans licenses sources --all-features` sur les trois projets, le 2026-11-18,
+`bans ok, licenses ok, sources ok`.
 
 La machine n'était pas au repos (d'autres sessions compilaient et faisaient leurs essais) :
 aucun chiffre de ces essais n'est une mesure, aucun n'est publié.

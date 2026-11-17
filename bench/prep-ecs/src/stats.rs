@@ -1043,7 +1043,7 @@ pub fn thread_classes(cases: &[Value], runs: &[Value]) -> Value {
         })
         .collect();
     json!({
-        "rule": "the demand: A7 in the class of service « interactive for the user » if the frame allows it without unsafe; every thread that computes poses it at its start and reads it back",
+        "rule": "the demand: A7 in the class of service « interactive for the user » if the frame allows it in safe Rust on our side; every thread that computes poses it at its start and reads it back",
         "every_a7_thread_read_the_class_asked": every && !by_case.is_empty(),
         "calling_thread_by_launch": calling,
         "by_case": by_case,
