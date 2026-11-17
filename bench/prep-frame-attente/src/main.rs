@@ -544,7 +544,7 @@ impl Bench for PrepFrame {
             "resolved_versions": self.versions,
             "build": replay_build(),
             "compiled": self.compiled,
-            "noise_rule": "a gap between two medians is read only past twice the larger interquartile range of the two; otherwise: in the noise",
+            "noise_rule": rules::noise_rule(),
             "questions": questions,
             "a": a,
             "b": b,

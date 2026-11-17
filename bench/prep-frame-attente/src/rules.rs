@@ -29,6 +29,14 @@ const B1_COST_AWAKE_NS: f64 = 50.0;
 /// Q-W4: the noise rule of the demand (DEC-103): a gap is read only past this many times the
 /// larger interquartile range of the two.
 const NOISE_IQRS: f64 = 2.0;
+
+/// The noise rule as the result publishes it (`result.noise_rule`), its factor `NOISE_IQRS`:
+/// the timed program reads it between two medians, Q-W4 between the means less the clock.
+pub fn noise_rule() -> String {
+    format!(
+        "a gap is read only past {NOISE_IQRS} times the larger interquartile range of the two; otherwise: in the noise. The timed program (the drift of part A, the threads of part D): between two medians; Q-W4: between the means less the clock"
+    )
+}
 /// Q-W5: the time threshold of C-5 (`frame.md` §3.10): 1 ms of CPU per second.
 const C5_CPU_NS_PER_SECOND: f64 = 1_000_000.0;
 /// Q-W7: the publication of 10⁶ entities on the frame workers.
@@ -371,7 +379,7 @@ fn q_w4(b: &Value) -> Value {
     }
     json!({
         "rule": "witnesses: B1 must be at least as fast on the waker's side; if B2 were faster and lock-free in the measured case, the design reconsiders (it is not, from the source)",
-        "note": "the clock of the machine ticks every clock_tick_ns (41.7 ns at 24 MHz): a single call is timed to the tick, the medians of the cheap calls move by whole ticks; the verdict reads the means, less the mean of an empty pair of clock reads, and says 'below the clock's resolution' when both are at or under zero, or when neither median moves and the means part by one tick at most; then 'in the noise' (DEC-103) when the means part by at most twice the larger of the two interquartile ranges; otherwise the lower mean",
+        "note": format!("the clock of the machine ticks every clock_tick_ns (41.7 ns at 24 MHz): a single call is timed to the tick, the medians of the cheap calls move by whole ticks; the verdict reads the means, less the mean of an empty pair of clock reads, and says 'below the clock's resolution' when both are at or under zero, or when neither median moves and the means part by one tick at most; then 'in the noise' (DEC-103) when the means part by at most {NOISE_IQRS} times the larger of the two interquartile ranges; otherwise the lower mean"),
         "clock_tick_ns": tick,
         "comparisons": out,
     })
@@ -791,5 +799,17 @@ mod tests {
         );
         assert_eq!(means_verdict((10.0, 0.0), (60.0, 0.0), tick), "B1 cheaper");
         assert_eq!(means_verdict((60.0, 0.0), (10.0, 0.0), None), "B1 dearer");
+    }
+
+    #[test]
+    fn the_noise_rule_says_what_q_w4_reads_and_its_factor() {
+        let factor = format!("past {NOISE_IQRS} times");
+        let rule = noise_rule();
+        assert!(rule.contains(&factor) && rule.contains("Q-W4: between the means less the clock"));
+        let note = q_w4(&json!({ "result": { "series": [] } }))["note"].clone();
+        assert!(
+            note.as_str()
+                .is_some_and(|n| n.contains(&format!("at most {NOISE_IQRS} times")))
+        );
     }
 }

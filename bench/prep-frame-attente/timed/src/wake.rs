@@ -91,8 +91,8 @@ struct Seen {
     latencies: Vec<u64>,
     /// Returns from the wait with no wake issued.
     spurious: u64,
-    /// Wakes found issued before the conductor began to wait (asleep only): not a wake of a
-    /// sleeping thread, left out of the latencies.
+    /// Wakes found issued before the conductor began to wait (asleep only, past the warm-up):
+    /// not a wake of a sleeping thread, left out of the latencies.
     issued_before_waiting: u64,
 }
 
@@ -143,7 +143,8 @@ fn conduct(
             continue;
         }
         if shared.issued.0.load(Ordering::Acquire) > i {
-            seen.issued_before_waiting += 1;
+            // Counted as the latencies are: the warm-up left out.
+            seen.issued_before_waiting += u64::from(i >= warmup);
             take(false)?;
             continue;
         }
@@ -504,6 +505,35 @@ mod tests {
                 seen.issued_before_waiting
             );
         }
+    }
+
+    #[test]
+    fn a_wake_found_issued_in_the_warm_up_is_not_counted() {
+        // Two wakes issued and given before the conductor starts, the first in the warm-up.
+        let shared = Shared {
+            issued: Line(AtomicU64::new(2)),
+            ready: Line(AtomicU64::new(u64::MAX)),
+            sent_at: Line(AtomicU64::new(0)),
+            base: Instant::now(),
+        };
+        let pair = (Mutex::new(false), Condvar::new());
+        let (sender, receiver) = sync_channel::<()>(2);
+        for _ in 0..2 {
+            assert!(sender.try_send(()).is_ok());
+        }
+        let mut seen = Seen::default();
+        let done = conduct(
+            Mechanism::Channel,
+            false,
+            (2, 1),
+            &shared,
+            (&pair, &receiver),
+            Duration::from_millis(100),
+            &mut seen,
+        );
+        assert!(done.is_ok(), "{done:?}");
+        assert_eq!(seen.issued_before_waiting, 1);
+        assert!(seen.latencies.is_empty());
     }
 
     #[test]
