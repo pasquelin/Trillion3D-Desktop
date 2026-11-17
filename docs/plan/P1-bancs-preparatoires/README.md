@@ -11,10 +11,11 @@ design : c'est elle que le mainteneur lit pour savoir ce que la mesure tranchera
 
 | Fichier | Design | Bancs demandés |
 |---------|--------|----------------|
+| `ecs.md` | `docs/design/ecs.md` | `bench/prep-ecs/` |
 | `frame.md` | `docs/design/frame.md` | `bench/prep-frame-attente/` |
 | `reglages.md` | `docs/design/reglages.md` | `bench/prep-reglages-formats/` |
 
-Les demandes des cinq autres designs (`core.md`, `commandes.md`, `ecs.md`, `ordonnanceur.md`,
+Les demandes des quatre autres designs (`core.md`, `commandes.md`, `ordonnanceur.md`,
 `scene.md`) y entrent quand leur design a passé sa relecture de conformité.
 
 Une demande n'est pas un résultat : aucun chiffre n'y est mesuré. Quand un banc est écrit, sa
