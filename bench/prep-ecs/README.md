@@ -638,7 +638,7 @@ d'entités, dix mondes à la fois). La durée réelle sera dans `seconds` du ré
 
 ## Essai à blanc
 
-Le 2026-11-17, sur la machine de référence, sur le commit `2af6d15` (sortie hors du dépôt,
+Le 2026-11-17, sur la machine de référence, sur le commit `aeb9843` (sortie hors du dépôt,
 non committée), toutes les parties, à tailles réduites : `T3DD_PREP_ECS_SAMPLES=1`,
 `RUNS=1`, `SIZES=10000`, 20 000 entités pour B, E, A6, A7 et A8, `C_SIZES=4096`,
 `F_SIZES=20000`, `A5_CHURN=1000`, 1 ms par échantillon et d'échauffement, `A8_SAMPLES=1`,
@@ -650,13 +650,14 @@ d'un tour sortent dans un ordre tiré, ceux de A8 en une manche des cinq candida
 compte des allocations et les quatre options de la partie D tournent (`facet` dérive sans
 ses options par défaut ; graphe relevé : `serde` tire `syn` 3, `bevy_reflect` `syn` 2 et 3
 et `unsynn`, `facet` `unsynn` seul) ; que le JSON a tous ses champs et chaque question sa
-table. Il a montré aussi les corrections de la deuxième relecture : le Q-ECS5 lu sur sa
-référence commune (une ligne par lot minimal, la valeur par rapport au worker de son propre
-lot à côté), les sondes de E sans efficacité, `a7_scaling` sans les témoins de surcoût,
-`result.absent` avec `hecs` sur nos workers en A7, `commands-batch` sans allocation par
-passe (0, contre une à chaque passe avant), T1 et T1-B remplis après leur réserve en A8.
-Durée : 1 min 43 s, dont 1 min 11 s de builds. Les essais précédents, sur `c07be57`,
-`481bf90` et avant, avaient tourné de même (224, 208 et 198 cas).
+table. Il a montré aussi les corrections de la troisième relecture : en A8, T1-B garde ses
+archétypes à côté de ses cellules et se lit à 74,5 octets par entité, contre 72,9 pour T1
+(avant, ces listes étaient rendues avant la lecture de la mémoire) ; `commands-batch`, lu par
+son petit itérateur, toujours sans allocation par passe ; `result.absent` nomme « `hecs`, on
+our workers » en A7. Ces deux nombres d'octets viennent d'un essai à 20 000 entités, un
+processus chacun, sur une machine chargée : ils montrent que la lecture tourne, ce ne sont
+pas des mesures. Durée : 1 min 42 s, dont 1 min 10 s de builds. Les essais précédents, sur
+`2af6d15`, `c07be57`, `481bf90` et avant, avaient tourné de même (224, 224, 208 et 198 cas).
 
 La machine n'était pas au repos (d'autres sessions compilaient et faisaient leurs essais) :
 aucun chiffre de ces essais n'est une mesure, aucun n'est publié.
