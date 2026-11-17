@@ -33,7 +33,9 @@ rustflags = ["-C", "target-cpu=apple-m1"]
 #   links, and gains nothing worth an older SDK. mold does not exist on macOS. The
 #   linker of development builds on Linux and Windows is not measured: the reference
 #   machine is a Mac (docs/regles/08-machine-de-reference.md).
-# - Cranelift backend: nightly only, so not here (DEC-045).
+# - Cranelift backend: nightly only, so not here while the stable channel is the default
+#   in force; the maintainer decides on the figures of a nightly at the gate of P0
+#   (DEC-045).
 # - Dynamic linking of the engine's crates: no crate of the engine has code to link yet;
 #   the mechanism to try in P1 is written in bench/temps-de-build/README.md.
 

@@ -1,7 +1,9 @@
 # Toolchain of the project.
 #
-# The channel stays stable (DEC-045), pinned to an exact version so that every build of
-# the project, on every machine and in CI, uses the same compiler and the same Cargo.
+# The stable channel is the default in force, pinned to an exact version so that every
+# build of the project, on every machine and in CI, uses the same compiler and the same
+# Cargo. The maintainer decides on the figures of a nightly toolchain at the gate of P0
+# (DEC-045).
 #
 # Why 1.99.1 and not 1.100.0, released on 2026-11-12: Cargo 1.100 changes the layout of
 # its build directory. The build-time measure (`cargo xtask build-time`) points Cargo's

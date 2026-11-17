@@ -93,9 +93,9 @@ wgpu = "30"
 # --- Profiles ---------------------------------------------------------------
 # dev: fast iteration. Criterion C-1: incremental build of a leaf crate under 5 s.
 # Measured in P0 (bench/temps-de-build/README.md): full debug information instead of line
-# tables gives the example no measurable gain, its difference staying within the noise,
-# so the profile stays as prepared. To be measured again in P1, on code that gives debug
-# information weight.
+# tables costs the example nothing readable, its difference staying within the noise. The
+# profile stays as prepared because no figure asks for a change. To be measured again in
+# P1, on code that gives debug information weight.
 [profile.dev]
 opt-level = 1
 debug = "line-tables-only"
@@ -130,8 +130,9 @@ opt-level = 0
 # The profile of a shipped game belongs to the game's project: `application-native.md`
 # (P7) sets it the same way.
 # Checked in P0 on the example (bench/resultats/P0/symboles-release-profiling.txt): no
-# symbol of the engine is left in a release executable; a profiling one keeps a symbol
-# table, 997 defined symbols after the link-time optimisation.
+# symbol of the engine is left in a release executable, but paths of source files are,
+# 68 of them, 3 under the home directory (bench/temps-de-build/README.md, DEC-067); a
+# profiling one keeps a symbol table, 997 defined symbols after the link-time optimisation.
 [profile.release]
 opt-level = 3
 lto = "fat"
