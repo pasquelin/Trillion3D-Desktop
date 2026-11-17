@@ -13,7 +13,8 @@ il ne contient aucune logique du moteur et n'entre dans aucune crate.
 | **Commande** | depuis la racine du dépôt : `cargo run --manifest-path bench/prep-scene-formats/Cargo.toml --target-dir target/bench/prep-scene-formats --` ; sur une machine qui travaille à côté (DEC-103), voir « Mesurer tout de suite sur une machine chargée » |
 | **Sortie** | `bench/resultats/P1/prep-scene-formats.json` ; sorties brutes (logs des builds, un JSON par partie et par lancement, un par relevé de mémoire, le journal des parties) dans `bench/resultats/brut/prep-scene-formats/<date>/`, ignoré par git, écrites au fur et à mesure |
 | **Durée** | estimée, pas mesurée : 1 à 2 min de builds, 1 min de pause, l'attente réglée (0 à 10 min), puis 65 à 90 min de mesure (voir « Durée ») |
-| **Mémoire** | environ 25 Gio au plus haut (l'arbre de `toml` à 10⁶ objets) ; la machine de référence en a 96 |
+| **Mémoire** | estimée, pas mesurée : environ 25 Gio au plus haut (l'arbre de `toml` à 10⁶ objets), tirés de lectures faites à la main à 10⁵ objets, extrapolées, sur une machine chargée ; le pic réel sera publié dans le résultat ; la machine de référence a 96 Gio |
+| **Seuils** | voir « Règles de décision » |
 
 **Résultats : pas encore mesurés.** Aucun chiffre de ce banc n'est publié avant la mesure
 réelle, lancée après la relecture complète du code (DEC-078).
@@ -165,7 +166,7 @@ Chaque partie tourne dans le programme mesuré (`work/`), lancé par la commande
 
 | Id | Ce que le banc fait | Écart à la demande |
 |----|---------------------|--------------------|
-| **Q-SC1** | lecture sur un thread, aux trois tailles : temps par passe, Mo/s (10⁶ octets par seconde) et ns par objet, pour les huit lectures ci-dessus ; les quatre lectures `toml_parser` **avec et sans `simd`** (deux builds, lancés à tour de rôle avec exactement la même liste de cas, voir « Protocole ») ; les quatre autres lectures dans le build `base`, dans un lancement à elles | lectures `whole` et `blocks` ajoutées (voir plus haut) ; `kdl` n'est pas lu à une taille dont la mémoire prévue passe 8 Gio (voir Q-SC3) |
+| **Q-SC1** | lecture sur un thread, aux trois tailles : temps par passe, Mo/s (10⁶ octets par seconde) et ns par objet, pour les huit lectures ci-dessus ; les quatre lectures `toml_parser` **avec et sans `simd`** (deux builds, lancés à tour de rôle avec exactement la même liste de cas, voir « Protocole ») ; les quatre autres lectures dans le build `base`, dans un lancement à elles | lectures `whole` et `blocks` ajoutées (voir plus haut) ; `kdl` n'est pas lu à une taille dont la mémoire prévue passe 8 Gio (voir Q-SC3) ; la prévision de mémoire de `kdl` à 10⁶ ajoute à son pic propre les octets des autres formes, que la lecture tient à côté (`alongside`, `src/main.rs:1003-1031`), alors que la demande compare la mémoire de `kdl` seule au seuil de 8 Gio ; `serde_json` est pris avec `float_roundtrip` alors que la demande dit « défaut » (voir « Équité ») |
 | **Q-SC2** | à la plus grande taille : le découpage seul, par une boucle sur les lignes et par `memchr::memmem` (`\n[[object]]`), commentaires rattachés au bloc suivant ; puis la lecture par tranches de `chunk` ∈ {64 Kio, 256 Kio, 1 Mio, 4 Mio} sur 1, 2, 4, 6 et 8 threads (`std::thread::scope`, chaque tranche prise par le prochain thread libre, un compteur atomique, aucun verrou), `toml_parser` en événements de valeur, et JSON Lines par `serde_json` pour comparer. Les deux lectures parallèles font le même travail : la passe trouve ses tranches sur un thread, chacune par une recherche qui part `chunk` octets après son début (pour TOML, le bloc suivant par `memmem`, commentaires compris, ce qui donne les mêmes tranches que le découpage complet, test `probing_gives_the_slices_of_the_whole_cut` ; pour JSON Lines, la fin de ligne suivante), puis lit l'en-tête, crée les threads et lit les tranches. Le découpage complet n'est donc pas dans la passe ; il est mesuré seul (`cut/*`). La part du découpage (`share_of_cut_by_*`) : le temps du découpage nommé, rapporté à la passe qui découperait d'abord tout le fichier par lui, soit la passe plus ce découpage (les recherches par tranche y restent comptées, ce qui baisse un peu la part) | la lecture parallèle se fait dans la forme du moteur (événements de valeur). La demande décrit « découpage puis lecture » ; la passe trouve ses tranches par sonde, sans découpage complet, et JSON Lines fait le même travail (une sonde par tranche, vers la fin de ligne suivante), si bien que les deux passes se comparent à travail égal. Pour la règle 2, le temps TOML à lire est `reading_aid.rule_2.toml_best_plus_cut_by_memmem_seconds` (la meilleure passe à 8 threads plus la médiane de `cut/memmem`, soit découpage puis lecture comme la demande les décrit, un peu majoré par les sondes) ; la passe seule (`toml_best_seconds_on_most_threads`) est écrite à côté, face à `jsonl_best_seconds_on_most_threads` |
 | **Q-SC3** | à la plus grande taille : la mémoire de pointe de chaque lecture de Q-SC1, par le relevé du processus (`/usr/bin/time -l` : `peak memory footprint` et `maximum resident set size`), une lecture par processus, médiane de 3 lancements, chaque lancement vérifié venir du build `base` ; puis la même chose pour le fichier chargé et non lu (référence par forme). Publié : la mémoire ajoutée par la lecture, rapportée à la taille du fichier, seule et avec le texte du fichier | relevé du processus (la demande le permet) plutôt que le compteur de `divan` : un compteur d'allocations demanderait un allocateur global, donc un `unsafe impl`. Pics relevés dans le build `base` seulement : l'option `simd` change la façon dont le lexeur cherche les octets, pas ce qu'il alloue (la même liste de jetons, les mêmes textes) ; la demande veut la mémoire « de toutes les candidates de Q-SC1 », le banc ne la relève pas pour `simd` |
 | **Q-SC4** | ns par valeur `f32` et `f64` pour `{}`, `{:?}`, `ryu`, `zmij`, sur deux jeux de 2²⁰ valeurs (valeurs de scène : `f32` une fois sur deux une composante de rotation dans [-1, 1), sinon une échelle dans [0,1, 10) ; `f64` une composante de position dans [-5000, 5000) ; et motifs de bits quelconques finis) ; exactitude sur 10⁷ valeurs par type (valeurs spéciales, puis 70 % de motifs quelconques, NaN et infinis compris, 20 % de sous-normales, 10 % de valeurs de scène) écrites puis relues par `str::parse` du même type, au bit près ; NaN relus NaN et charges perdues comptés ; textes qui ne sont pas un flottant TOML tel quel comptés (`1` pour 1.0, `NaN`). Puis le fichier TOML entier de la plus grande taille écrit par chaque formateur, Mo/s ; chaque fichier relu par `toml_parser` contre la somme attendue | `{:?}` ajouté : `{}` écrit `1` pour 1.0, que TOML lit comme un entier ; l'écrivain par `{}` ajoute alors `.0` (ce que l'écrivain canonique devrait faire) |
@@ -399,6 +400,20 @@ résultat mis de côté (`failed.json`, écrit par `bench/shared/`) ne porte que
 d'arrêt, qui nomme les parties faites et les résultats (« none » quand il n'y en a pas), et
 ce fichier. Les chemins sous le dossier personnel sont écrits `<home>`.
 
+## Métriques
+
+| Métrique | Unité | Définition exacte |
+|----------|-------|-------------------|
+| débit de lecture | Mo/s | octets du fichier ÷ temps de la passe, 1 Mo = 10⁶ octets ; médiane des échantillons |
+| coût par objet | ns par objet | temps de la passe ÷ nombre d'objets du fichier |
+| coût par valeur | ns par valeur | temps d'écriture d'un flottant `f32` ou `f64` par un formateur, sur un jeu de 2²⁰ valeurs |
+| mémoire de pointe | octets | `peak memory footprint` du processus (`/usr/bin/time -l`), médiane de 3 lancements ; publiée aussi comme mémoire ajoutée par la lecture, rapportée à la taille du fichier (rapport sans unité), seule et avec le texte du fichier |
+| durée d'un enregistrement | ms par enregistrement | durée totale de l'enregistrement de N fichiers (Q-SC6) pour une configuration, médiane de 11 échantillons après un tour d'échauffement, avec quartiles et p95 |
+| essais en conflit | nombre sur 1 000, et intervalle de Wilson à 95 % | essais où `git merge-file` laisse au moins un bloc en conflit (Q-SC5) |
+| taille d'un fichier | octets | taille brute de chaque forme à chaque taille (Q-SC7) |
+
+Seuils : voir « Règles de décision ».
+
 ## Comparaison avec Unreal
 
 Sans objet : un banc préparatoire compare des bibliothèques tierces.
@@ -418,7 +433,7 @@ ajoutée aux lectures faites à la main avant elle.
 |--------|------------|
 | builds, pause, attente | 1 à 2 min, 60 s, 0 à 10 min |
 | génération des fichiers (10⁴ à 10⁶, quatre formes) | moins d'une minute |
-| mémoire de `kdl` (10⁴, 10⁵ ; 10⁶ prévu au-delà de 8 Gio, non lu) | environ 1 min |
+| mémoire de `kdl` (10⁴, 10⁵ ; 10⁶ probablement non lu : la prévision du banc en décidera) | environ 1 min |
 | Q-SC3 à 10⁶ (sept lectures et quatre références, trois fois) | 2 à 3 min |
 | Q-SC1 (deux builds, trois tailles, 15 échantillons, neuf lancements) | 35 à 45 min |
 | Q-SC2 (deux découpages, 40 lectures parallèles) | 15 à 20 min |

@@ -763,7 +763,7 @@ pub fn summarise(raw: &Map<String, Value>, generated: &Value, largest: u64) -> V
             "q_sc7".into(),
             json!({
                 "bytes_per_form": generated["sizes"].as_array().into_iter().flatten().map(|s| json!({ "objects": s["objects"], "bytes": s["bytes"] })).collect::<Vec<_>>(),
-                "compressed": "not measured: no zstd at level 3 in safe Rust without a new licence (README.md, « Q-SC7 »)",
+                "compressed": "not measured: no zstd at level 3 in safe Rust without a new licence (README.md, « Candidates », paragraph « Compression (Q-SC7) »)",
             }),
         );
     }
