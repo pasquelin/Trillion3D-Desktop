@@ -23,6 +23,9 @@ pub const OPTIONS: [(&str, &str); 4] = [
     ("facet", "facet"),
 ];
 
+/// The last lines of a failed build's output put in the error when its log cannot be written.
+const LOG_TAIL_LINES: usize = 20;
+
 /// The scalar fields of a structure, in order.
 const FIELDS: [(&str, &str); 5] = [
     ("a", "f32"),
@@ -137,8 +140,8 @@ fn timed_build(folder: &Path, feature: &str, log: &Path) -> Result<f64, Stop> {
             // The log could not be kept: the end of what the build said, in the message.
             Err(e) => {
                 let said = String::from_utf8_lossy(&text);
-                let tail: Vec<&str> = said.lines().rev().take(20).collect();
-                let tail: Vec<&str> = tail.into_iter().rev().collect();
+                let lines: Vec<&str> = said.lines().collect();
+                let tail = &lines[lines.len().saturating_sub(LOG_TAIL_LINES)..];
                 format!(
                     "part D: a build failed; its log could not be written ({}: {e}); it ended with:\n{}",
                     log.display(),

@@ -412,10 +412,10 @@ mod tests {
             case.kernel.run(2, &mut times);
             assert!(case.kernel.check().is_ok(), "{}", case.id());
         }
-        assert!(cases_of_too_wide_a_column_are_refused());
     }
 
-    fn cases_of_too_wide_a_column_are_refused() -> bool {
-        cases(5000, 1, 30.0, 256, "t", &[1]).is_err()
+    #[test]
+    fn the_cases_of_too_wide_a_column_are_refused() {
+        assert!(cases(5000, 1, 30.0, 256, "t", &[1]).is_err());
     }
 }

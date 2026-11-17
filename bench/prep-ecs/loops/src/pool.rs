@@ -3,7 +3,7 @@
 //! worker through one `Arc`; dispatching it clones that `Arc` (an atomic increment, no
 //! allocation), each worker runs it with its rank, and the caller waits for every worker.
 
-use std::ops::{Deref, DerefMut};
+use std::ops::Deref;
 use std::sync::Arc;
 use std::sync::mpsc::{Receiver, SyncSender, sync_channel};
 use std::thread::JoinHandle;
@@ -11,19 +11,12 @@ use std::thread::JoinHandle;
 /// A value alone on its line of cache (128 bytes on the reference machine, the larger of the
 /// lines of its levels): two values written by two workers never share a line.
 #[repr(align(128))]
-#[derive(Default)]
 pub struct CacheLine<T>(pub T);
 
 impl<T> Deref for CacheLine<T> {
     type Target = T;
     fn deref(&self) -> &T {
         &self.0
-    }
-}
-
-impl<T> DerefMut for CacheLine<T> {
-    fn deref_mut(&mut self) -> &mut T {
-        &mut self.0
     }
 }
 

@@ -327,11 +327,11 @@ mod tests {
 
     #[test]
     fn every_loop_and_layout_checks() {
+        let near = Near {
+            point: [100.0, -200.0, 300.0],
+            radius: 800.0,
+        };
         for op in ["C1", "C2", "C3"] {
-            let near = Near {
-                point: [100.0, -200.0, 300.0],
-                radius: 800.0,
-            };
             let cases = cases(op, 640, 3, near);
             assert!(cases.is_ok());
             for mut case in cases.unwrap_or_default() {

@@ -781,13 +781,12 @@ impl Bench for PrepEcs {
         let mut gathered = Gathered::default();
         let outcome = self.gather(context, &mut gathered);
         stats::summarise(&mut gathered.merged);
-        let p = self.params()?;
         if let Err(stop) = outcome {
             // What passed, put together, kept beside the raw outputs; nothing is published as
             // a result.
             let path = context.raw.join("partial-summary.json");
-            let message = match &stop {
-                Stop::Usage(m) | Stop::Refused(m) | Stop::Load(m) | Stop::Failed(m) => m.clone(),
+            let message: &str = match &stop {
+                Stop::Usage(m) | Stop::Refused(m) | Stop::Load(m) | Stop::Failed(m) => m,
             };
             let partial = json!({
                 "error": message,
@@ -809,6 +808,7 @@ impl Bench for PrepEcs {
                 other => other,
             });
         }
+        let p = self.params()?;
         let fractions: Vec<(String, Option<f64>)> =
             p.b1.iter().map(|(l, f, _)| (l.clone(), *f)).collect();
         let questions = stats::questions(

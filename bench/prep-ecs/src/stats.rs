@@ -467,7 +467,6 @@ fn q_ecs3(c: &Cases) -> Value {
 /// 1 000 000 entities) and, at each other fraction written, against `bevy_ecs` with its
 /// summary tick.
 fn q_ecs4(c: &Cases) -> Value {
-    let per_pass = |s: Stat, n: f64| s.scaled(n);
     let mut rows = Vec::new();
     for case in c.of("A", "A6", None) {
         let (Some(s), Some(n)) = (stat(case, "reader"), case["n"].as_f64()) else {
@@ -480,7 +479,7 @@ fn q_ecs4(c: &Cases) -> Value {
             "ns_per_entity": s.json(),
             "ns_per_pass": s.median * n,
             "iqr_ns_per_pass": s.iqr * n,
-            "writer_alone_ns_per_pass": alone.map(|a| per_pass(a, n).json()),
+            "writer_alone_ns_per_pass": alone.map(|a| a.scaled(n).json()),
         }));
     }
     let pick = |candidate: &str, form: &str, f: f64| {
@@ -494,10 +493,11 @@ fn q_ecs4(c: &Cases) -> Value {
     // the same less the writer alone; each against the threshold of the demand at this size.
     let at_zero = pick("t1", "versions", 0.0).and_then(|x| {
         let n = x["n"].as_f64()?;
-        let block = per_pass(stat(x, "reader")?, n);
+        // Per pass: the statistic per entity times the world's entities.
+        let block = stat(x, "reader")?.scaled(n);
         // 1 µs for 1 000 000 entities, in ns per pass at `n`.
         let threshold = Stat::exact(1e3 * n / 1e6);
-        let reader = stat(x, "writer-alone").map(|a| block.minus(per_pass(a, n)));
+        let reader = stat(x, "writer-alone").map(|a| block.minus(a.scaled(n)));
         Some(json!({
             "n": n,
             "threshold_ns_per_pass": threshold.median,
@@ -583,6 +583,14 @@ fn q_ecs5_6(c: &Cases) -> Value {
             .collect();
         batches.sort_unstable();
         batches.dedup();
+        // The same scheduler on one worker at least batch `m`; at k = 1, the case `s` itself.
+        let one_worker = |m: u64, s: Stat| {
+            if k > 1 {
+                scheduler("contiguous", "loop", 1, m)
+            } else {
+                Some(s)
+            }
+        };
         let kf = k as f64;
         let mut spreads = Map::new();
         for (name, spread, probe) in [
@@ -595,11 +603,7 @@ fn q_ecs5_6(c: &Cases) -> Value {
                 .iter()
                 .filter_map(|&m| {
                     let s = scheduler(spread, probe, k, m)?;
-                    let one = if k > 1 {
-                        scheduler("contiguous", "loop", 1, m)
-                    } else {
-                        Some(s)
-                    };
+                    let one = one_worker(m, s);
                     Some(json!({
                         "least_chunks_per_batch": m,
                         "stat": s.json(),
@@ -615,12 +619,7 @@ fn q_ecs5_6(c: &Cases) -> Value {
             .iter()
             .filter_map(|&m| {
                 let s = scheduler("contiguous", "loop", k, m)?;
-                let one = if k > 1 {
-                    scheduler("contiguous", "loop", 1, m)
-                } else {
-                    Some(s)
-                };
-                Some((m, s, one))
+                Some((m, s, one_worker(m, s)))
             })
             .collect();
         // Q-ECS5: the efficiency of each least batch against 90 % of that of the largest; on

@@ -186,21 +186,12 @@ impl IntegrationStores<'_> {
         self.positions.version.fetch_max(version, Ordering::Relaxed);
         Ok(())
     }
-
-    /// The number of chunks of the column of `archetype` in the store of `Position`.
-    pub fn chunk_count(&self, archetype: usize) -> Result<usize, Refused> {
-        Ok(self
-            .positions
-            .column(archetype)
-            .ok_or(Refused::Missing)?
-            .chunks
-            .len())
-    }
 }
 
 /// The number of chunks of the column of `archetype` in the store of `Position`.
 pub fn chunk_count(world: &CellWorld, archetype: usize) -> Result<usize, Refused> {
-    world.integration_stores()?.chunk_count(archetype)
+    let ps = world.store::<Position>()?;
+    Ok(ps.column(archetype).ok_or(Refused::Missing)?.chunks.len())
 }
 
 /// The sum of `Health` read through `handles`, in their order; each read takes its chunk
