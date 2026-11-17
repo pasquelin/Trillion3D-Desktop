@@ -3,7 +3,7 @@
 //! The thresholds are the demand's, not settings of the bench: changing one changes the
 //! question, not the measure. A rule whose figures are missing says "not measured".
 
-use crate::params::Params;
+use crate::params::{LOADS, PAIRS, Params};
 use serde_json::{Value, json};
 
 /// DEC-103, written in every result.
@@ -40,10 +40,6 @@ pub fn quantile(sorted: &[f64], q: f64) -> f64 {
     // Whole numbers between 0 and the last rank: nothing is dropped.
     let (low, high) = (at.floor() as usize, at.ceil() as usize);
     sorted[low] + (sorted[high] - sorted[low]) * (at - at.floor())
-}
-
-fn num(v: &Value) -> Option<f64> {
-    v.as_f64()
 }
 
 /// Whether `a` and `b` are apart by more than twice the larger of their interquartile ranges.
@@ -108,9 +104,9 @@ fn frame_class(a: &Value) -> Value {
     let figures = |run: &Value| {
         let role = &run["roles"]["thread"];
         (
-            num(&role["classification"][0]["performance_share"]),
-            num(&role["pooled_iterations_per_second"]["p10"]),
-            num(&role["pooled_iterations_per_second"]["iqr"]),
+            role["classification"][0]["performance_share"].as_f64(),
+            role["pooled_iterations_per_second"]["p10"].as_f64(),
+            role["pooled_iterations_per_second"]["iqr"].as_f64(),
         )
     };
     let (Some(share_i), Some(p10_i), Some(iqr_i)) = figures(interactive) else {
@@ -154,8 +150,8 @@ fn service_class(a: &Value) -> Value {
     };
     let frame = |run: &Value| {
         (
-            num(&run["roles"]["frame"]["pooled_iterations_per_second"]["p50"]),
-            num(&run["roles"]["frame"]["pooled_iterations_per_second"]["iqr"]),
+            run["roles"]["frame"]["pooled_iterations_per_second"]["p50"].as_f64(),
+            run["roles"]["frame"]["pooled_iterations_per_second"]["iqr"].as_f64(),
         )
     };
     let (Some(m_alone), Some(i_alone)) = frame(alone) else {
@@ -167,7 +163,7 @@ fn service_class(a: &Value) -> Value {
     let slowdown = 1.0 - m_with / m_alone;
     let beyond = past_noise(m_alone, m_with, i_alone, i_with);
     let background = pair("mix-background").map(|(alone_b, with_b)| {
-        let progress = num(&with_b["roles"]["service"]["least_slices_per_second"]);
+        let progress = with_b["roles"]["service"]["least_slices_per_second"].as_f64();
         let (m_a, _) = frame(alone_b);
         let (m_b, _) = frame(with_b);
         json!({
@@ -189,7 +185,7 @@ fn service_class(a: &Value) -> Value {
         "neither condition holds (the frame slows by more than 3 % with utility service threads, and background service threads do not progress): the rule gives no answer; fallback, utility".to_owned()
     };
     let orientation = run_of(a, "utility", 4).map(|run| {
-        let share = num(&run["roles"]["thread"]["classification"][0]["performance_share"]);
+        let share = run["roles"]["thread"]["classification"][0]["performance_share"].as_f64();
         let efficiency = share.map(|s| 1.0 - s);
         json!({
             "efficiency_share_at_4_threads": efficiency,
@@ -261,12 +257,17 @@ fn cases<'a>(b: &'a Value, primitive: &'a str, pair: &'a str) -> impl Iterator<I
         .filter(move |c| c["primitive"] == primitive && c["pair"] == pair)
 }
 
+/// The case of part B of `std-park` frame to frame, asleep `asleep_us`.
+fn park_frame_case(b: &Value, asleep_us: u64) -> Option<&Value> {
+    cases(b, "std-park", "frame-frame").find(|c| c["asleep_us"].as_u64() == Some(asleep_us))
+}
+
 fn spin(b: &Value, p: &Params) -> Value {
     if b.is_null() {
         return not_measured("part B did not run");
     }
-    let park: Vec<&Value> = ["frame-frame", "frame-service", "service-frame"]
-        .iter()
+    let park: Vec<&Value> = PAIRS
+        .into_iter()
         .flat_map(|pair| cases(b, "std-park", pair))
         .collect();
     if park.is_empty() {
@@ -274,20 +275,21 @@ fn spin(b: &Value, p: &Params) -> Value {
     }
     let worst_call_p99 = park
         .iter()
-        .filter_map(|c| num(&c["result"]["call_ns"]["p99"]))
+        .filter_map(|c| c["result"]["call_ns"]["p99"].as_f64())
         .fold(0.0, f64::max);
-    let allocating = park
-        .iter()
-        .any(|c| num(&c["result"]["allocations_per_wake"]).is_none_or(|a| a > 0.0));
+    let allocating = park.iter().any(|c| {
+        c["result"]["allocations_per_wake"]
+            .as_f64()
+            .is_none_or(|a| a > 0.0)
+    });
     let primitive = if worst_call_p99 <= WAKE_CALL_P99_NS && !allocating {
         "B1 (std::thread::park): it holds 5 µs at p99 on the waker's side, without allocation"
     } else {
         "B1 exceeds 5 µs at p99 or allocates: the design says so and the question becomes a boundary-crate case (DEC-083); nothing is decided here"
     };
     let cap_ns = 1e9 / p.real("FRAME_RATE") / p.real("SPIN_FRACTION_DENOMINATOR");
-    let frame_p99 = cases(b, "std-park", "frame-frame")
-        .find(|c| c["asleep_us"].as_u64() == Some(REFERENCE_SLEEP_US))
-        .and_then(|c| num(&c["result"]["latency_ns"]["p99"]));
+    let frame_p99 = park_frame_case(b, REFERENCE_SLEEP_US)
+        .and_then(|c| c["result"]["latency_ns"]["p99"].as_f64());
     let cap = match frame_p99 {
         Some(p99) if cap_ns > p99 => {
             json!({ "verdict": "the cap (1/256 of the frame period at 120 per second) is above the p99 of a wake: 1/256 stays", "cap_ns": cap_ns, "wake_latency_p99_ns": p99 })
@@ -298,7 +300,7 @@ fn spin(b: &Value, p: &Params) -> Value {
         None => not_measured("no std-park frame-frame case asleep 1 ms"),
     };
     let service_p50 = cases(b, "std-park", "frame-service")
-        .filter_map(|c| num(&c["result"]["latency_ns"]["p50"]))
+        .filter_map(|c| c["result"]["latency_ns"]["p50"].as_f64())
         .fold(f64::NAN, f64::max);
     let service = if service_p50.is_nan() {
         not_measured("no std-park frame-service case")
@@ -326,7 +328,7 @@ fn wake_policy(b: &Value) -> Value {
     let (Some(burst), Some(chain)) = (find("burst"), find("chain")) else {
         return not_measured("part B has no burst of 7 sleepers");
     };
-    let figure = |x: &Value, key: &str| num(&x["result"]["all_running_ns"][key]);
+    let figure = |x: &Value, key: &str| x["result"]["all_running_ns"][key].as_f64();
     let (Some(mb), Some(ib), Some(mc), Some(ic)) = (
         figure(burst, "p50"),
         figure(burst, "iqr"),
@@ -356,9 +358,8 @@ fn calibration(b4: &Value, b: &Value) -> Value {
     let Some(calm) = b4["calm"].as_array() else {
         return not_measured("B4 did not run");
     };
-    let b1 = cases(b, "std-park", "frame-frame")
-        .find(|c| c["asleep_us"].as_u64() == Some(REFERENCE_SLEEP_US))
-        .and_then(|c| num(&c["result"]["latency_ns"]["p50"]));
+    let b1 = park_frame_case(b, REFERENCE_SLEEP_US)
+        .and_then(|c| c["result"]["latency_ns"]["p50"].as_f64());
     let per_round_trips = |starts: &[Value], index: usize| {
         let values: Vec<&Value> = starts
             .iter()
@@ -373,22 +374,29 @@ fn calibration(b4: &Value, b: &Value) -> Value {
             values
                 .iter()
                 .filter(|v| {
-                    num(&v["value_ns"]).is_some_and(|x| (x - m).abs() <= CALIBRATION_GAP * m)
-                        && num(&v["duration_ms"]).is_some_and(|d| d < CALIBRATION_MS)
+                    v["value_ns"]
+                        .as_f64()
+                        .is_some_and(|x| (x - m).abs() <= CALIBRATION_GAP * m)
+                        && v["duration_ms"]
+                            .as_f64()
+                            .is_some_and(|d| d < CALIBRATION_MS)
                 })
                 .count()
         });
         let mut durations: Vec<f64> = values
             .iter()
-            .filter_map(|v| num(&v["duration_ms"]))
+            .filter_map(|v| v["duration_ms"].as_f64())
             .collect();
         durations.sort_by(f64::total_cmp);
-        let mut found: Vec<f64> = values.iter().filter_map(|v| num(&v["value_ns"])).collect();
+        let mut found: Vec<f64> = values
+            .iter()
+            .filter_map(|v| v["value_ns"].as_f64())
+            .collect();
         found.sort_by(f64::total_cmp);
         let p10_gap = b1.map(|m| {
             values
                 .iter()
-                .filter_map(|v| num(&v["fallback_percentile_ns"]))
+                .filter_map(|v| v["fallback_percentile_ns"].as_f64())
                 .map(|x| x - m)
                 .collect::<Vec<_>>()
         });
@@ -408,7 +416,8 @@ fn calibration(b4: &Value, b: &Value) -> Value {
         .as_array()
         .map(|l| json!([per_round_trips(l, 0), per_round_trips(l, 1)]));
     let holds = |x: &Value| {
-        num(&x["share_within_30_percent_of_b1_and_under_20_ms"])
+        x["share_within_30_percent_of_b1_and_under_20_ms"]
+            .as_f64()
             .is_some_and(|s| s >= CALIBRATION_SHARE)
     };
     let verdict = if b1.is_none() {
@@ -454,9 +463,11 @@ fn queues(c: &Value) -> Value {
     let c2 = c["c2_injector"].as_array();
     let c2_allocates = c2.is_some_and(|runs| {
         !runs.is_empty()
-            && runs
-                .iter()
-                .all(|x| num(&x["allocations_per_1000_items"]).is_some_and(|a| a > 0.0))
+            && runs.iter().all(|x| {
+                x["allocations_per_1000_items"]
+                    .as_f64()
+                    .is_some_and(|a| a > 0.0)
+            })
     });
     let own_queues = c1_large && c1_allocates && c2_allocates;
     let by_items: Vec<Value> = c1
@@ -477,9 +488,9 @@ fn queues(c: &Value) -> Value {
     let thresholds: Vec<Value> = c1
         .iter()
         .map(|x| {
-            let push = num(&x["push_ns_per_item"]["p50"]);
-            let pop = num(&x["pop_ns_per_item"]["p50"]);
-            let steal = num(&x["steal_success_ns"]["p50"]);
+            let push = x["push_ns_per_item"]["p50"].as_f64();
+            let pop = x["pop_ns_per_item"]["p50"].as_f64();
+            let steal = x["steal_success_ns"]["p50"].as_f64();
             json!({
                 "items_per_frame": x["items_per_frame"],
                 "push_plus_pop_p50_ns": push.zip(pop).map(|(a, b)| a + b),
@@ -495,9 +506,9 @@ fn queues(c: &Value) -> Value {
             .max_by_key(|x| x["producers"].as_u64().unwrap_or(0))
     });
     let c3 = most.map(|x| {
-        let worst = num(&x["push_ns"]["p999"])
+        let worst = x["push_ns"]["p999"].as_f64()
             .unwrap_or(0.0)
-            .max(num(&x["pop_item_ns"]["p999"]).unwrap_or(0.0));
+            .max(x["pop_item_ns"]["p999"].as_f64().unwrap_or(0.0));
         json!({
             "producers": x["producers"],
             "worst_p999_ns_of_push_and_pop": worst,
@@ -523,38 +534,39 @@ fn queues(c: &Value) -> Value {
     })
 }
 
+/// The figures of `load` in a part D run.
+fn load_of<'a>(run: &'a Value, load: &str) -> Option<&'a Value> {
+    run["loads"].as_array()?.iter().find(|l| l["load"] == load)
+}
+
 fn speed_bar(d: &Value) -> Value {
     let Some(runs) = d["runs"].as_array() else {
         return not_measured("part D did not run");
     };
-    let load_of = |run: &Value, load: &str| -> Option<Value> {
-        run["loads"]
-            .as_array()?
-            .iter()
-            .find(|l| l["load"] == load)
-            .cloned()
-    };
-    let sequential = runs.iter().find(|r| r["candidate"] == "sequential");
+    let (sequential, parallel): (Vec<&Value>, Vec<&Value>) =
+        runs.iter().partition(|r| r["candidate"] == "sequential");
+    let sequential = sequential.first().copied();
+    let mut counts: Vec<u64> = parallel
+        .iter()
+        .filter_map(|r| r["threads"].as_u64())
+        .collect();
+    counts.sort_unstable();
+    counts.dedup();
     let mut bars = Vec::new();
-    for load in ["D1", "D2", "D3", "D4"] {
-        let mut counts: Vec<u64> = runs
-            .iter()
-            .filter(|r| r["candidate"] != "sequential")
-            .filter_map(|r| r["threads"].as_u64())
-            .collect();
-        counts.sort_unstable();
-        counts.dedup();
-        for t in counts {
-            let entries: Vec<(String, f64, f64, f64)> = runs
+    for load in LOADS {
+        for &t in &counts {
+            let entries: Vec<(String, f64, f64, f64)> = parallel
                 .iter()
-                .filter(|r| r["candidate"] != "sequential" && r["threads"].as_u64() == Some(t))
+                .filter(|r| r["threads"].as_u64() == Some(t))
                 .filter_map(|r| {
                     let l = load_of(r, load)?;
                     Some((
                         r["candidate"].as_str()?.to_owned(),
-                        num(&l["frame_ns"]["p50"])?,
-                        num(&l["frame_ns"]["p99"])?,
-                        num(&l["allocations_per_frame"]["mean"]).unwrap_or(f64::NAN),
+                        l["frame_ns"]["p50"].as_f64()?,
+                        l["frame_ns"]["p99"].as_f64()?,
+                        l["allocations_per_frame"]["mean"]
+                            .as_f64()
+                            .unwrap_or(f64::NAN),
                     ))
                 })
                 .collect();
@@ -572,21 +584,19 @@ fn speed_bar(d: &Value) -> Value {
             }));
         }
     }
-    let efficiency: Vec<Value> = runs
+    let efficiency: Vec<Value> = parallel
         .iter()
-        .filter(|r| r["threads"].as_u64() == Some(AT_THREADS) && r["candidate"] != "sequential")
-        .flat_map(|r| {
-            ["D1", "D2", "D3", "D4"]
-                .into_iter()
-                .filter_map(move |load| {
-                    let own = num(&load_of(r, load)?["frame_ns"]["p50"])?;
-                    let alone = num(&load_of(sequential?, load)?["frame_ns"]["p50"])?;
-                    Some(json!({
-                        "candidate": r["candidate"],
-                        "load": load,
-                        "efficiency_at_8_threads": alone / own / AT_THREADS as f64,
-                    }))
-                })
+        .filter(|r| r["threads"].as_u64() == Some(AT_THREADS))
+        .flat_map(|&r| {
+            LOADS.into_iter().filter_map(move |load| {
+                let own = load_of(r, load)?["frame_ns"]["p50"].as_f64()?;
+                let alone = load_of(sequential?, load)?["frame_ns"]["p50"].as_f64()?;
+                Some(json!({
+                    "candidate": r["candidate"],
+                    "load": load,
+                    "efficiency_at_8_threads": alone / own / AT_THREADS as f64,
+                }))
+            })
         })
         .collect();
     json!({
@@ -601,8 +611,8 @@ fn reread(e: &Value) -> Value {
     if costs.is_null() {
         return not_measured("part E did not run");
     }
-    let full = num(&costs["full_reread"]["microseconds"]["p99"]);
-    let key = num(&costs["sysctl_perflevel0_logicalcpu"]["microseconds"]["p99"]);
+    let full = costs["full_reread"]["microseconds"]["p99"].as_f64();
+    let key = costs["sysctl_perflevel0_logicalcpu"]["microseconds"]["p99"].as_f64();
     let verdict = match (full, key) {
         (Some(f), _) if f <= REREAD_P99_US => "2000 ms, the full reading",
         (_, Some(k)) if k <= REREAD_P99_US => {
@@ -630,19 +640,16 @@ fn low_power(e2: &Value) -> Value {
         "hw.perflevel0.logicalcpu_max",
         "hw.perflevel1.logicalcpu",
     ];
-    let mut changed = false;
     let compared: Vec<Value> = keys
         .iter()
-        .map(|k| {
-            changed |= !before.is_null() && before[k] != now[k];
-            json!({ "key": k, "main": before[k], "low_power": now[k] })
-        })
+        .map(|k| json!({ "key": k, "main": before[k], "low_power": now[k] }))
         .collect();
     let active = (
         &before["energy"]["active_processors"],
         &now["energy"]["active_processors"],
     );
-    changed |= !before.is_null() && active.0 != active.1;
+    let changed =
+        !before.is_null() && (keys.iter().any(|k| before[k] != now[k]) || active.0 != active.1);
     json!({
         "verdict": if before.is_null() {
             "the main result was not found: the values are published without comparison"
@@ -665,7 +672,7 @@ fn weight(f: &Value) -> Value {
         variants
             .iter()
             .find(|v| v["variant"].as_str().is_some_and(|n| n.starts_with(name)))
-            .and_then(|v| num(&v["cold_build_seconds"]["p50"]))
+            .and_then(|v| v["cold_build_seconds"]["p50"].as_f64())
     };
     let added = cold("c-").zip(cold("a-")).map(|(c, a)| c - a);
     json!({

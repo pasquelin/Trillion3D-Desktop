@@ -9,13 +9,11 @@
 //! turns from one repetition to the next. Then one release build of each, for its size. The
 //! sources of the dependencies were fetched before the measure; the builds run `--offline`.
 
-use crate::PINNED_PROFILE;
 use crate::params::Params;
+use crate::{cargo_build, failed, pinned_profile_args};
 use bench_runner::{Context, Stop};
 use serde_json::{Value, json};
 use std::path::{Path, PathBuf};
-use std::process::Command;
-use std::time::Instant;
 
 /// The witness, relative to the root.
 pub const WITNESS: &str = "bench/prep-ordonnanceur/weight";
@@ -36,10 +34,6 @@ const VARIANTS: [(&str, &str); 3] = [
 ];
 /// What an incremental build follows: a line added to `src/main.rs`.
 const EDIT: &str = "\n// An edit, for the incremental build of part F.\n";
-
-fn failed(path: &Path, error: impl std::fmt::Display) -> Stop {
-    Stop::Failed(format!("{}: {error}", path.display()))
-}
 
 /// A fresh copy of the witness in `to`.
 fn copy_witness(root: &Path, to: &Path) -> Result<(), Stop> {
@@ -63,9 +57,7 @@ fn build_args(folder: &Path, features: &str, release: bool) -> Vec<String> {
     ];
     if release {
         args.push("--release".to_owned());
-        for setting in PINNED_PROFILE {
-            args.extend(["--config".to_owned(), setting.to_owned()]);
-        }
+        args.extend(pinned_profile_args());
     } else {
         args.push("--timings".to_owned());
     }
@@ -77,23 +69,8 @@ fn build_args(folder: &Path, features: &str, release: bool) -> Vec<String> {
 
 /// One build, timed from the start of Cargo to its end; its output kept in `log`.
 fn build(folder: &Path, features: &str, release: bool, log: &Path) -> Result<f64, Stop> {
-    let started = Instant::now();
-    let output = Command::new("cargo")
-        .args(build_args(folder, features, release))
-        .current_dir(folder)
-        .output()
-        .map_err(|e| Stop::Failed(format!("cargo: {e}")))?;
-    let seconds = started.elapsed().as_secs_f64();
-    let mut text = output.stdout;
-    text.extend(output.stderr);
-    std::fs::write(log, &text).map_err(|e| failed(log, e))?;
-    if !output.status.success() {
-        return Err(Stop::Failed(format!(
-            "a build of part F failed; its log: {}",
-            log.display()
-        )));
-    }
-    Ok(seconds)
+    let args = build_args(folder, features, release);
+    cargo_build(folder, &args, log, "a build of part F")
 }
 
 fn statistics(values: &[f64]) -> Value {

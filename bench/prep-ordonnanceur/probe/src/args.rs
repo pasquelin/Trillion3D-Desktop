@@ -56,16 +56,14 @@ impl Args {
     /// The setting `name`, a list separated by commas, each item read as a `T`.
     pub fn list<T: FromStr>(&mut self, name: &str) -> Result<Vec<T>, String> {
         let text = self.text(name)?;
-        if text.is_empty() {
-            return Ok(Vec::new());
-        }
-        text.split(',')
-            .map(|item| {
-                item.trim()
-                    .parse()
-                    .map_err(|_| format!("--{name}: cannot read '{item}'"))
-            })
-            .collect()
+        split_list(name, &text)
+    }
+
+    /// The setting `name` as [`Args::list`] reads it, or `None` when not given.
+    pub fn optional_list<T: FromStr>(&mut self, name: &str) -> Result<Option<Vec<T>>, String> {
+        self.optional(name)
+            .map(|text| split_list(name, &text))
+            .transpose()
     }
 
     /// The setting `name`, `yes` or `no`.
@@ -86,6 +84,20 @@ impl Args {
         left.sort();
         Err(format!("settings given and not read: {}", left.join(", ")))
     }
+}
+
+/// `text`, the value of `--name`, split at its commas, each item read as a `T`; empty, no item.
+fn split_list<T: FromStr>(name: &str, text: &str) -> Result<Vec<T>, String> {
+    if text.is_empty() {
+        return Ok(Vec::new());
+    }
+    text.split(',')
+        .map(|item| {
+            item.trim()
+                .parse()
+                .map_err(|_| format!("--{name}: cannot read '{item}'"))
+        })
+        .collect()
 }
 
 #[cfg(test)]

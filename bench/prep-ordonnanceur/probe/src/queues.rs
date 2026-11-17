@@ -159,7 +159,7 @@ fn worker_and_stealers(n: u64, frames: u64, warmup: u64, stealers: usize) -> Val
             stop.store(true, Ordering::Release);
             let frames_allocating = allocated.iter().filter(|a| **a > 0.0).count();
             let total_allocated: f64 = allocated.iter().sum();
-            json!({
+            let result = json!({
                 "owner_class_read": class,
                 "push_ns_per_item": summary(&mut pushes),
                 "pop_ns_per_item": summary(&mut pops),
@@ -169,9 +169,10 @@ fn worker_and_stealers(n: u64, frames: u64, warmup: u64, stealers: usize) -> Val
                     "per_frame": summary(&mut allocated),
                 },
                 "popped_by_owner": popped_total,
-            })
+            });
+            (result, popped_total)
         });
-        let mut result = owner.join().unwrap_or(Value::Null);
+        let (mut result, popped) = owner.join().unwrap_or((Value::Null, 0));
         let (mut success, mut empty, mut retry) =
             (Histogram::new(), Histogram::new(), Histogram::new());
         let mut stolen = 0;
@@ -185,7 +186,6 @@ fn worker_and_stealers(n: u64, frames: u64, warmup: u64, stealers: usize) -> Val
                 classes.push(class);
             }
         }
-        let popped = result["popped_by_owner"].as_u64().unwrap_or(0);
         result["items_per_frame"] = json!(n);
         result["frames"] = json!(frames);
         result["warmup_frames"] = json!(warmup);
@@ -228,9 +228,8 @@ fn shared_queue(
     let ready = Barrier::new(producers + consumers + 1);
     let go = AtomicBool::new(false);
     let share = items / producers as u64;
-    let before = AtomicU64::new(0);
     std::thread::scope(|scope| {
-        let (consumed, ready, go, before) = (&consumed, &ready, &go, &before);
+        let (consumed, ready, go) = (&consumed, &ready, &go);
         let makers: Vec<_> = (0..producers)
             .map(|k| {
                 let count = share + u64::from(k == 0) * (items % producers as u64);
@@ -283,7 +282,7 @@ fn shared_queue(
         let (mut got, mut empty, mut retry) =
             (Histogram::new(), Histogram::new(), Histogram::new());
         ready.wait();
-        before.store(allocations(), Ordering::Relaxed);
+        let before = allocations();
         let started = Instant::now();
         go.store(true, Ordering::Release);
         let mut refused = 0;
@@ -303,7 +302,7 @@ fn shared_queue(
         let seconds = started.elapsed().as_secs_f64();
         // Every histogram was made before `ready`: none is counted. The joins and merges
         // after allocate nothing.
-        let allocated = allocations() - before.load(Ordering::Relaxed);
+        let allocated = allocations() - before;
         json!({
             "producers": producers,
             "consumers": consumers,

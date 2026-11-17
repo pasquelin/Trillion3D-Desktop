@@ -178,7 +178,7 @@ impl Histogram {
     }
 }
 
-/// The cost of reading the clock twice in a row (ns, median of `reads`): what each timing
+/// The cost of reading the clock twice in a row (ns, the [`summary`] of `reads`): what each timing
 /// taken around one operation carries on top of it. Published, never subtracted.
 pub fn clock_overhead(reads: usize) -> Value {
     let mut gaps: Vec<f64> = Vec::with_capacity(reads);

@@ -20,9 +20,9 @@ pub enum Kind {
     Real(f64, f64),
     /// Names separated by commas, each among these; at least one.
     Names(&'static [&'static str]),
-    /// A whole number, or `auto`: the logical processors given to the process
+    /// A whole number at least this, or `auto`: the logical processors given to the process
     /// (`available_parallelism`).
-    WholeOrAuto,
+    WholeOrAuto(u64),
     /// A path, relative to the root of the repository or absolute.
     Path,
 }
@@ -52,6 +52,10 @@ pub const MODES: [&str; 8] = [
 /// The ways A5 bridles the process (`taskpolicy`): background (`-b`), utility clamp
 /// (`-c utility`).
 pub const BRIDLES: [&str; 2] = ["background", "utility"];
+/// The pairs of part B, waker then sleeper.
+pub const PAIRS: [&str; 3] = ["frame-frame", "frame-service", "service-frame"];
+/// The loads of part D.
+pub const LOADS: [&str; 4] = ["D1", "D2", "D3", "D4"];
 
 const SETTINGS: [Setting; 56] = [
     s(
@@ -85,7 +89,7 @@ const SETTINGS: [Setting; 56] = [
         "auto",
         Kind::Names(&["auto", "chain", "throughput"]),
     ),
-    s("A_SATURATION_THREADS", "auto", "auto", Kind::WholeOrAuto),
+    s("A_SATURATION_THREADS", "auto", "auto", Kind::WholeOrAuto(0)),
     s(
         "A5_BRIDLES",
         "background,utility",
@@ -104,7 +108,7 @@ const SETTINGS: [Setting; 56] = [
         "B_PAIRS",
         "frame-frame,frame-service,service-frame",
         "frame-frame,frame-service,service-frame",
-        Kind::Names(&["frame-frame", "frame-service", "service-frame"]),
+        Kind::Names(&PAIRS),
     ),
     s(
         "B_SLEEPS_US",
@@ -129,7 +133,7 @@ const SETTINGS: [Setting; 56] = [
     s("B4_ROUND_TRIPS", "200,400", "200,400", Kind::Wholes(1)),
     s("B4_SPREAD_FACTOR", "4", "4", Kind::Real(1.0, 1e6)),
     s("B4_FALLBACK_PERCENTILE", "10", "10", Kind::Real(0.0, 100.0)),
-    s("B4_LOAD_THREADS", "auto", "auto", Kind::WholeOrAuto),
+    s("B4_LOAD_THREADS", "auto", "auto", Kind::WholeOrAuto(1)),
     s("B4_LOAD_SETTLE_MS", "1000", "100", Kind::Whole(0)),
     s("B4_LOAD_LIMIT_S", "600", "60", Kind::Whole(1)),
     s("FRAME_RATE", "120", "120", Kind::Real(1.0, 1e4)),
@@ -161,12 +165,7 @@ const SETTINGS: [Setting; 56] = [
         "sequential,rayon-core,rayon-core-scope,chili",
         Kind::Names(&["sequential", "rayon-core", "rayon-core-scope", "chili"]),
     ),
-    s(
-        "D_LOADS",
-        "D1,D2,D3,D4",
-        "D1,D2,D3,D4",
-        Kind::Names(&["D1", "D2", "D3", "D4"]),
-    ),
+    s("D_LOADS", "D1,D2,D3,D4", "D1,D2,D3,D4", Kind::Names(&LOADS)),
     s("D_CHUNKS", "1024", "64", Kind::Whole(1)),
     s("D_SHAPE", "256,16,1,8,25", "256,16,1,8,25", Kind::Wholes(1)),
     s("D_FRAMES", "1000", "20", Kind::Whole(1)),
@@ -230,11 +229,7 @@ impl Params {
 
     /// The names of `name`.
     pub fn names(&self, name: &str) -> Vec<&str> {
-        self.text(name)
-            .split(',')
-            .map(str::trim)
-            .filter(|n| !n.is_empty())
-            .collect()
+        split_names(self.text(name)).collect()
     }
 
     pub fn has_part(&self, part: &str) -> bool {
@@ -254,7 +249,12 @@ impl Params {
 
 /// Reads every setting from the environment.
 pub fn read(trial: bool) -> Result<Params, Stop> {
-    read_in(trial, &|name| setting_text(name))
+    read_in(trial, &setting_text)
+}
+
+/// The names of a list separated by commas, trimmed, the empty ones left out.
+fn split_names(text: &str) -> impl Iterator<Item = &str> {
+    text.split(',').map(str::trim).filter(|n| !n.is_empty())
 }
 
 /// [`read`], from `lookup`.
@@ -296,11 +296,7 @@ fn check(variable: &str, kind: Kind, text: &str) -> Result<String, Stop> {
         Ok(value)
     };
     let names = |known: &[&str]| -> Result<String, Stop> {
-        let list: Vec<&str> = text
-            .split(',')
-            .map(str::trim)
-            .filter(|n| !n.is_empty())
-            .collect();
+        let list: Vec<&str> = split_names(text).collect();
         if list.is_empty() {
             return Err(bad("at least one name is expected".into()));
         }
@@ -333,12 +329,12 @@ fn check(variable: &str, kind: Kind, text: &str) -> Result<String, Stop> {
             Ok(value.to_string())
         }
         Kind::Names(known) => names(known),
-        Kind::WholeOrAuto => {
+        Kind::WholeOrAuto(least) => {
             if text == "auto" {
                 let threads = std::thread::available_parallelism().map_or(1, |n| n.get());
                 return Ok(threads.to_string());
             }
-            Ok(whole(text, 0)?.to_string())
+            Ok(whole(text, least)?.to_string())
         }
         Kind::Path => {
             if text.is_empty() {
@@ -360,11 +356,6 @@ fn coherent(p: &Params) -> Result<(), Stop> {
     if parts.contains(&"A5") && !parts.contains(&"A") {
         return Err(Stop::Usage(format!(
             "{PREFIX}PARTS: A5 needs A in the same run (its reference speeds)"
-        )));
-    }
-    if p.whole("B4_LOAD_THREADS") == 0 {
-        return Err(Stop::Usage(format!(
-            "{PREFIX}B4_LOAD_THREADS must be at least 1"
         )));
     }
     if p.names("A_KERNEL").len() != 1 {
@@ -429,6 +420,8 @@ mod tests {
         assert!(usage(with(&[("B_WAKES", "1,2")], false)));
         assert!(usage(with(&[("A_LEAST_SEPARATION", "0.5")], false)));
         assert!(usage(with(&[("D_SHAPE", "1,2")], false)));
+        assert!(usage(with(&[("B4_LOAD_THREADS", "0")], false)));
+        assert!(with(&[("A_SATURATION_THREADS", "0")], false).is_ok());
         assert!(with(&[("PARTS", "E2")], false).is_ok());
         assert!(
             with(&[("B4_LOAD_THREADS", "3")], false).is_ok_and(|p| p.whole("B4_LOAD_THREADS") == 3)

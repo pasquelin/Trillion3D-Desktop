@@ -43,7 +43,7 @@ const PROBE_CPU: &str = "apple-m2";
 
 /// The release profile of the engine (root Cargo.toml), given again by `--config`: a
 /// configuration file of Cargo would change it otherwise (the same list as `prep-maths`).
-pub const PINNED_PROFILE: [&str; 7] = [
+const PINNED_PROFILE: [&str; 7] = [
     "profile.release.opt-level=3",
     "profile.release.lto=\"fat\"",
     "profile.release.codegen-units=1",
@@ -52,6 +52,40 @@ pub const PINNED_PROFILE: [&str; 7] = [
     "profile.release.overflow-checks=false",
     "profile.release.incremental=false",
 ];
+
+/// [`PINNED_PROFILE`] as the arguments of a Cargo build.
+fn pinned_profile_args() -> impl Iterator<Item = String> {
+    PINNED_PROFILE
+        .into_iter()
+        .flat_map(|setting| ["--config".to_owned(), setting.to_owned()])
+}
+
+/// Runs the Cargo build `args` in `folder`, its output kept in `log`; the seconds it took,
+/// from the start of Cargo to its end. `what` names the build in an error.
+fn cargo_build(folder: &Path, args: &[String], log: &Path, what: &str) -> Result<f64, Stop> {
+    let started = Instant::now();
+    let output = Command::new("cargo")
+        .args(args)
+        .current_dir(folder)
+        .output()
+        .map_err(|e| Stop::Failed(format!("cargo: {e}")))?;
+    let seconds = started.elapsed().as_secs_f64();
+    let mut text = output.stdout;
+    text.extend(output.stderr);
+    std::fs::write(log, &text).map_err(|e| failed(log, e))?;
+    if !output.status.success() {
+        return Err(Stop::Failed(format!(
+            "{what} failed; its log: {}",
+            log.display()
+        )));
+    }
+    Ok(seconds)
+}
+
+/// A failure on `path`.
+fn failed(path: &Path, error: impl std::fmt::Display) -> Stop {
+    Stop::Failed(format!("{}: {error}", path.display()))
+}
 
 /// The programs the bench runs and measures, as `ps` names them.
 const MEASURED_PROGRAMS: &[&str] = &[PROBE_PROGRAM, "prep-ordonnanceur-weight"];
@@ -187,9 +221,7 @@ fn probe_build_args() -> Vec<String> {
         "--config".to_owned(),
         format!("target.aarch64-apple-darwin.rustflags=[\"-C\",\"target-cpu={PROBE_CPU}\"]"),
     ];
-    for setting in PINNED_PROFILE {
-        args.extend(["--config".to_owned(), setting.to_owned()]);
-    }
+    args.extend(pinned_profile_args());
     args
 }
 
@@ -228,7 +260,7 @@ fn versions_in(folder: &Path) -> Result<Vec<Value>, Stop> {
         .filter(|p| p["name"].as_str().is_some_and(|n| WANTED.contains(&n)))
         .map(|p| json!({ "name": p["name"], "version": p["version"], "license": p["license"] }))
         .collect();
-    versions.sort_by_key(|v| v.to_string());
+    versions.sort_by_cached_key(Value::to_string);
     Ok(versions)
 }
 
@@ -263,27 +295,36 @@ fn probe(
             "the probe failed on {label} ({status})"
         )));
     }
-    let read = std::fs::read_to_string(&output)
-        .map_err(|e| Stop::Failed(format!("{}: {e}", output.display())))?;
+    let read = std::fs::read_to_string(&output).map_err(|e| failed(&output, e))?;
     serde_json::from_str(&read).map_err(|e| Stop::Failed(format!("{label}: {e}")))
+}
+
+/// The probe's options `(option, setting)`, each given the text of its setting.
+fn forwarded(p: &Params, pairs: &[(&'static str, &str)]) -> Vec<(&'static str, String)> {
+    pairs
+        .iter()
+        .map(|&(option, setting)| (option, p.text(setting).to_owned()))
+        .collect()
 }
 
 /// The settings of the probe's part A, but the modes, the thread counts, the mixes, the
 /// kernel and the calibration.
 fn placement_args(p: &Params) -> Vec<(&'static str, String)> {
-    let t = |n: &str| p.text(n).to_owned();
-    vec![
-        ("mix-frame-threads", t("A_MIX_FRAME_THREADS")),
-        ("mix-service-threads", t("A_MIX_SERVICE_THREADS")),
-        ("warmup-ms", t("A_WARMUP_MS")),
-        ("measure-ms", t("A_MEASURE_MS")),
-        ("slice-us", t("A_SLICE_US")),
-        ("chunk", t("A_CHUNK")),
-        ("interrupt-factor", t("A_INTERRUPT_FACTOR")),
-        ("pause-ms", t("A_PAUSE_MS")),
-        ("calibration-ms", t("A_CALIBRATION_MS")),
-        ("least-separation", t("A_LEAST_SEPARATION")),
-    ]
+    forwarded(
+        p,
+        &[
+            ("mix-frame-threads", "A_MIX_FRAME_THREADS"),
+            ("mix-service-threads", "A_MIX_SERVICE_THREADS"),
+            ("warmup-ms", "A_WARMUP_MS"),
+            ("measure-ms", "A_MEASURE_MS"),
+            ("slice-us", "A_SLICE_US"),
+            ("chunk", "A_CHUNK"),
+            ("interrupt-factor", "A_INTERRUPT_FACTOR"),
+            ("pause-ms", "A_PAUSE_MS"),
+            ("calibration-ms", "A_CALIBRATION_MS"),
+            ("least-separation", "A_LEAST_SEPARATION"),
+        ],
+    )
 }
 
 /// The mixes of part A: frame threads alone just before each mix, so that each mix is read
@@ -317,16 +358,18 @@ fn bridle(name: &str) -> &'static [&'static str] {
 impl PrepOrdonnanceur {
     fn part_a(&self, context: &Context, p: &Params) -> Result<Value, Stop> {
         let mut args = placement_args(p);
+        args.extend(forwarded(
+            p,
+            &[
+                ("modes", "A_MODES"),
+                ("threads", "A_THREADS"),
+                ("kernel", "A_KERNEL"),
+                ("saturation-threads", "A_SATURATION_THREADS"),
+            ],
+        ));
         args.extend([
-            ("modes", p.text("A_MODES").to_owned()),
-            ("threads", p.text("A_THREADS").to_owned()),
             ("mixes", MIX_ORDER.to_owned()),
             ("calibrate", "yes".to_owned()),
-            ("kernel", p.text("A_KERNEL").to_owned()),
-            (
-                "saturation-threads",
-                p.text("A_SATURATION_THREADS").to_owned(),
-            ),
         ]);
         probe(context, "a-placement", "placement", &args, &[])
     }
@@ -361,31 +404,35 @@ impl PrepOrdonnanceur {
     }
 
     fn part_b(&self, context: &Context, p: &Params) -> Result<Value, Stop> {
-        let t = |n: &str| p.text(n).to_owned();
-        let args = [
-            ("primitives", t("B_PRIMITIVES")),
-            ("pairs", t("B_PAIRS")),
-            ("sleeps-us", t("B_SLEEPS_US")),
-            ("wakes", t("B_WAKES")),
-            ("warmup-wakes", t("B_WARMUP_WAKES")),
-            ("waker-spin-us", t("B_WAKER_SPIN_US")),
-            ("burst-sizes", t("B_BURST_SIZES")),
-            ("burst-rounds", t("B_BURST_ROUNDS")),
-            ("burst-warmup-rounds", t("B_BURST_WARMUP_ROUNDS")),
-            ("burst-sleep-us", t("B_BURST_SLEEP_US")),
-        ];
+        let args = forwarded(
+            p,
+            &[
+                ("primitives", "B_PRIMITIVES"),
+                ("pairs", "B_PAIRS"),
+                ("sleeps-us", "B_SLEEPS_US"),
+                ("wakes", "B_WAKES"),
+                ("warmup-wakes", "B_WARMUP_WAKES"),
+                ("waker-spin-us", "B_WAKER_SPIN_US"),
+                ("burst-sizes", "B_BURST_SIZES"),
+                ("burst-rounds", "B_BURST_ROUNDS"),
+                ("burst-warmup-rounds", "B_BURST_WARMUP_ROUNDS"),
+                ("burst-sleep-us", "B_BURST_SLEEP_US"),
+            ],
+        );
         probe(context, "b-wake", "wake", &args, &[])
     }
 
     fn part_b4(&self, context: &Context, p: &Params) -> Result<Value, Stop> {
-        let t = |n: &str| p.text(n).to_owned();
-        let args = [
-            ("round-trips", t("B4_ROUND_TRIPS")),
-            ("spread-factor", t("B4_SPREAD_FACTOR")),
-            ("fallback-percentile", t("B4_FALLBACK_PERCENTILE")),
-            ("frame-rate", t("FRAME_RATE")),
-            ("spin-fraction-denominator", t("SPIN_FRACTION_DENOMINATOR")),
-        ];
+        let args = forwarded(
+            p,
+            &[
+                ("round-trips", "B4_ROUND_TRIPS"),
+                ("spread-factor", "B4_SPREAD_FACTOR"),
+                ("fallback-percentile", "B4_FALLBACK_PERCENTILE"),
+                ("frame-rate", "FRAME_RATE"),
+                ("spin-fraction-denominator", "SPIN_FRACTION_DENOMINATOR"),
+            ],
+        );
         let starts = p.whole("B4_STARTS");
         let mut calm = Vec::new();
         for start in 0..starts {
@@ -448,38 +495,43 @@ impl PrepOrdonnanceur {
     }
 
     fn part_c(&self, context: &Context, p: &Params) -> Result<Value, Stop> {
-        let t = |n: &str| p.text(n).to_owned();
-        let args = [
-            ("sizes", t("C_SIZES")),
-            ("frames", t("C_FRAMES")),
-            ("warmup-frames", t("C_WARMUP_FRAMES")),
-            ("stealers", t("C_STEALERS")),
-            ("producers", t("C_PRODUCERS")),
-            ("consumers", t("C_CONSUMERS")),
-            ("items", t("C_ITEMS")),
-            ("capacity", t("C_CAPACITY")),
-        ];
+        let args = forwarded(
+            p,
+            &[
+                ("sizes", "C_SIZES"),
+                ("frames", "C_FRAMES"),
+                ("warmup-frames", "C_WARMUP_FRAMES"),
+                ("stealers", "C_STEALERS"),
+                ("producers", "C_PRODUCERS"),
+                ("consumers", "C_CONSUMERS"),
+                ("items", "C_ITEMS"),
+                ("capacity", "C_CAPACITY"),
+            ],
+        );
         probe(context, "c-queues", "queues", &args, &[])
     }
 
     fn part_d(&self, context: &Context, p: &Params) -> Result<Value, Stop> {
-        let t = |n: &str| p.text(n).to_owned();
-        let shape = p.wholes("D_SHAPE");
-        let at = |i: usize| shape.get(i).copied().unwrap_or(0).to_string();
-        let args = [
-            ("threads", t("D_THREADS")),
-            ("candidates", t("D_CANDIDATES")),
-            ("loads", t("D_LOADS")),
-            ("chunks", t("D_CHUNKS")),
-            ("chunk-len", at(0)),
-            ("fmas", at(1)),
-            ("leaf-chunks", at(2)),
-            ("chains", at(3)),
-            ("chain-len", at(4)),
-            ("frames", t("D_FRAMES")),
-            ("warmup-frames", t("D_WARMUP_FRAMES")),
-            ("pause-ms", t("D_PAUSE_MS")),
-        ];
+        let mut args = forwarded(
+            p,
+            &[
+                ("threads", "D_THREADS"),
+                ("candidates", "D_CANDIDATES"),
+                ("loads", "D_LOADS"),
+                ("chunks", "D_CHUNKS"),
+                ("frames", "D_FRAMES"),
+                ("warmup-frames", "D_WARMUP_FRAMES"),
+                ("pause-ms", "D_PAUSE_MS"),
+            ],
+        );
+        // The five numbers of the shape, in their order (checked when read).
+        let shape = ["chunk-len", "fmas", "leaf-chunks", "chains", "chain-len"];
+        args.extend(
+            shape
+                .into_iter()
+                .zip(p.wholes("D_SHAPE"))
+                .map(|(option, value)| (option, value.to_string())),
+        );
         probe(context, "d-pools", "pools", &args, &[])
     }
 
@@ -510,16 +562,15 @@ impl PrepOrdonnanceur {
             .as_ref()
             .and_then(|m| references_of(&m["result"]["parts"]["A"]["result"]));
         let mut args = placement_args(p);
-        args.extend([
-            ("modes", p.text("A_MODES").to_owned()),
-            ("threads", p.text("E2_A_THREADS").to_owned()),
-            ("mixes", String::new()),
-            ("calibrate", "yes".to_owned()),
-            (
-                "saturation-threads",
-                p.text("A_SATURATION_THREADS").to_owned(),
-            ),
-        ]);
+        args.extend(forwarded(
+            p,
+            &[
+                ("modes", "A_MODES"),
+                ("threads", "E2_A_THREADS"),
+                ("saturation-threads", "A_SATURATION_THREADS"),
+            ],
+        ));
+        args.extend([("mixes", String::new()), ("calibrate", "yes".to_owned())]);
         // The kernel of the main result, when found, so that the two read the same speeds.
         match &main_references {
             Some((kernel, references)) => {
@@ -595,21 +646,12 @@ impl Bench for PrepOrdonnanceur {
             "cargo": text_in(&folder, "cargo", &["-V"]).map_err(Stop::Failed)?,
         });
         eprintln!("prep-ordonnanceur: building the probe");
-        let output = Command::new("cargo")
-            .args(probe_build_args())
-            .current_dir(&folder)
-            .output()
-            .map_err(|e| Stop::Failed(format!("cargo: {e}")))?;
-        let log = context.raw.join("build-probe.log");
-        let mut text = output.stdout;
-        text.extend(output.stderr);
-        std::fs::write(&log, &text).map_err(|e| Stop::Failed(format!("{}: {e}", log.display())))?;
-        if !output.status.success() {
-            return Err(Stop::Failed(format!(
-                "the build of the probe failed; its log: {}",
-                log.display()
-            )));
-        }
+        cargo_build(
+            &folder,
+            &probe_build_args(),
+            &context.raw.join("build-probe.log"),
+            "the build of the probe",
+        )?;
         let described = output_of(
             PROBE_PROGRAM,
             Command::new(probe_program(root)).arg("--describe"),
@@ -656,23 +698,20 @@ impl Bench for PrepOrdonnanceur {
         let energy_at_start = energy(context, "start")?;
         let pause = Duration::from_secs(p.whole("PAUSE_BETWEEN_PARTS_S"));
         let mut parts = Map::new();
-        let mut first = true;
-        for part in p.names("PARTS") {
-            if !first {
+        // What A5 reads when part A gave nothing.
+        let no_result = Value::Null;
+        for (index, part) in p.names("PARTS").into_iter().enumerate() {
+            if index > 0 {
                 std::thread::sleep(pause);
             }
-            first = false;
             eprintln!("prep-ordonnanceur: part {part}");
             let conditions_before = context.machine.conditions();
             let started = Instant::now();
             let result = match part {
                 "A" => self.part_a(context, p)?,
                 "A5" => {
-                    let a = parts
-                        .get("A")
-                        .map(|v| v["result"].clone())
-                        .unwrap_or(Value::Null);
-                    self.part_a5(context, p, &a)?
+                    let a = parts.get("A").map_or(&no_result, |v| &v["result"]);
+                    self.part_a5(context, p, a)?
                 }
                 "B" => self.part_b(context, p)?,
                 "B4" => self.part_b4(context, p)?,

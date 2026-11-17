@@ -16,12 +16,12 @@
 
 use crate::args::Args;
 use crate::platform::{self, Class};
-use crate::stats::{allocations, now_ns, summary_u64};
+use crate::stats::{allocations, clock_overhead, now_ns, quantile, summary, summary_u64};
 use crossbeam_utils::sync::{Parker, Unparker};
 use serde_json::{Value, json};
 use std::hint::spin_loop;
 use std::sync::OnceLock;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::thread::Thread;
 use std::time::{Duration, Instant};
 
@@ -34,8 +34,8 @@ const PAIRS: [(&str, Class, Class); 3] = [
 
 const PRIMITIVES: [&str; 3] = ["std-park", "parker", "spin"];
 
-/// The two ways of waking several sleepers.
-const POLICIES: [&str; 2] = ["burst", "chain"];
+/// The two ways of waking several sleepers: by name, and whether each sleeper wakes the next.
+const POLICIES: [(&str, bool); 2] = [("burst", false), ("chain", true)];
 
 /// How the sleeper sleeps and the waker wakes it.
 enum Sleep {
@@ -172,15 +172,8 @@ pub fn run(args: &mut Args) -> Result<Value, String> {
     }
     let mut bursts = Vec::new();
     for &k in &burst_sizes {
-        for policy in POLICIES {
-            let result = burst(
-                k,
-                policy == "chain",
-                burst_sleep,
-                burst_warmup,
-                burst_rounds,
-                spin_tail,
-            );
+        for (policy, chain) in POLICIES {
+            let result = burst(k, chain, burst_sleep, burst_warmup, burst_rounds, spin_tail);
             bursts.push(json!({
                 "primitive": "std-park",
                 "sleepers": k,
@@ -194,7 +187,7 @@ pub fn run(args: &mut Args) -> Result<Value, String> {
     }
     Ok(json!({
         "waker_spin_tail_us": spin_tail.as_micros() as u64,
-        "clock_overhead_ns": crate::stats::clock_overhead(10_000),
+        "clock_overhead_ns": clock_overhead(10_000),
         "cases": cases,
         "bursts": bursts,
     }))
@@ -212,7 +205,7 @@ fn one_pair(
     let slot = Slot::default();
     // Set by the waker once it has counted the allocations: the sleeper reads its class
     // again only then, so that nothing it allocates falls in the counted window.
-    let counted = std::sync::atomic::AtomicBool::new(false);
+    let counted = AtomicBool::new(false);
     let total = warmup + count;
     let (sleep, parker_waker) = match primitive {
         "parker" => {
@@ -324,7 +317,7 @@ fn burst(
         let _set = threads.set(handles.iter().map(|h| h.thread().clone()).collect());
         let waker = scope.spawn(move || {
             let _posed = platform::pose(Class::Interactive);
-            let all = threads.get().cloned().unwrap_or_default();
+            let all = threads.get().map_or(&[][..], Vec::as_slice);
             let capacity = usize::try_from(rounds).unwrap_or(0);
             let (mut calls, mut all_running) =
                 (Vec::with_capacity(capacity), Vec::with_capacity(capacity));
@@ -342,7 +335,7 @@ fn burst(
                     slots[0].go.store(round, Ordering::Release);
                     all[0].unpark();
                 } else {
-                    for (slot, thread) in slots.iter().zip(&all) {
+                    for (slot, thread) in slots.iter().zip(all) {
                         slot.go.store(round, Ordering::Release);
                         thread.unpark();
                     }
@@ -391,14 +384,14 @@ pub fn calibrate(args: &mut Args) -> Result<Value, String> {
     let mut results = Vec::new();
     for &r in &round_trips {
         let started = Instant::now();
-        let mut wakes = ping_pong(r);
+        let wakes = ping_pong(r);
         let duration_ms = started.elapsed().as_secs_f64() * 1e3;
-        let figures = summary_u64(&wakes);
-        wakes.sort_unstable();
-        let as_real: Vec<f64> = wakes.iter().map(|w| *w as f64).collect();
-        let median = crate::stats::quantile(&as_real, 0.5);
-        let p90 = crate::stats::quantile(&as_real, 0.9);
-        let fallback = crate::stats::quantile(&as_real, fallback_percentile / 100.0);
+        let mut as_real: Vec<f64> = wakes.iter().map(|w| *w as f64).collect();
+        // Sorts `as_real`, which the quantiles below read.
+        let figures = summary(&mut as_real);
+        let median = quantile(&as_real, 0.5);
+        let p90 = quantile(&as_real, 0.9);
+        let fallback = quantile(&as_real, fallback_percentile / 100.0);
         let used_fallback = p90 > spread_factor * median;
         let value = if used_fallback { fallback } else { median };
         results.push(json!({

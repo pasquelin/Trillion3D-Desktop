@@ -316,24 +316,15 @@ fn chili_frame(
 
 // ---- the frames ----
 
-/// What the frames of one load measured.
-struct Frames {
-    frame_ns: Vec<f64>,
-    allocations: Vec<f64>,
-    ramp_ns: Vec<f64>,
-    ramp_not_reached: usize,
-}
-
 /// Runs `warmup` then `frames` frames of `load` through `frame`, keeping the frames after the
-/// warm-up. D4 waits `pause` between frames and watches the arrivals of `ramp_target` threads.
-fn frames(load: &str, shape: &Shape, ramp_target: usize, frame: &mut dyn FnMut(Watch)) -> Frames {
+/// warm-up, and what they measured. D4 waits `pause` between frames and watches the arrivals
+/// of `ramp_target` threads.
+fn frames(load: &str, shape: &Shape, ramp_target: usize, frame: &mut dyn FnMut(Watch)) -> Value {
     let rest = load == "D4";
-    let mut out = Frames {
-        frame_ns: Vec::with_capacity(shape.frames),
-        allocations: Vec::with_capacity(shape.frames),
-        ramp_ns: Vec::with_capacity(shape.frames),
-        ramp_not_reached: 0,
-    };
+    let mut frame_ns = Vec::with_capacity(shape.frames);
+    let mut allocated = Vec::with_capacity(shape.frames);
+    let mut ramp_ns = Vec::with_capacity(shape.frames);
+    let mut ramp_not_reached = 0_usize;
     let watch = if rest {
         Watch::Arrivals
     } else {
@@ -354,35 +345,29 @@ fn frames(load: &str, shape: &Shape, ramp_target: usize, frame: &mut dyn FnMut(W
         let took = start.elapsed().as_nanos() as f64;
         let after = allocations();
         if index >= shape.warmup {
-            out.frame_ns.push(took);
-            out.allocations.push((after - before) as f64);
+            frame_ns.push(took);
+            allocated.push((after - before) as f64);
             if rest {
                 match RAMP_END_NS.load(Ordering::Acquire) {
-                    0 => out.ramp_not_reached += 1,
-                    end => out.ramp_ns.push(end.saturating_sub(start_ns) as f64),
+                    0 => ramp_not_reached += 1,
+                    end => ramp_ns.push(end.saturating_sub(start_ns) as f64),
                 }
             }
         }
     }
-    out
-}
-
-impl Frames {
-    fn into_json(mut self, load: &str, ramp_target: usize) -> Value {
-        let steady_allocating = self.allocations.iter().filter(|a| **a > 0.0).count();
-        let mut result = json!({
-            "load": load,
-            "frame_ns": summary(&mut self.frame_ns),
-            "allocations_per_frame": summary(&mut self.allocations),
-            "frames_with_allocations": steady_allocating,
-        });
-        if load == "D4" {
-            result["ramp_target_threads"] = json!(ramp_target);
-            result["ramp_ns"] = summary(&mut self.ramp_ns);
-            result["ramp_not_reached"] = json!(self.ramp_not_reached);
-        }
-        result
+    let frames_allocating = allocated.iter().filter(|a| **a > 0.0).count();
+    let mut result = json!({
+        "load": load,
+        "frame_ns": summary(&mut frame_ns),
+        "allocations_per_frame": summary(&mut allocated),
+        "frames_with_allocations": frames_allocating,
+    });
+    if rest {
+        result["ramp_target_threads"] = json!(ramp_target);
+        result["ramp_ns"] = summary(&mut ramp_ns);
+        result["ramp_not_reached"] = json!(ramp_not_reached);
     }
+    result
 }
 
 /// The classes read back by the leaves of one pass, once per pool, and the number of threads
@@ -426,9 +411,9 @@ fn candidate(name: &str, threads: usize, loads: &[String], shape: &Shape) -> Res
                 match name {
                     "sequential" => {
                         for load in loads {
-                            let f =
-                                frames(load, shape, 1, &mut |_| seq_frame(load, &mut data, shape));
-                            results.push(f.into_json(load, 1));
+                            results.push(frames(load, shape, 1, &mut |_| {
+                                seq_frame(load, &mut data, shape);
+                            }));
                         }
                     }
                     "rayon-core" | "rayon-core-scope" => {
@@ -450,10 +435,9 @@ fn candidate(name: &str, threads: usize, loads: &[String], shape: &Shape) -> Res
                                 if scoped && load != "D3" {
                                     continue;
                                 }
-                                let f = frames(load, shape, ramp_target, &mut |watch| {
+                                results.push(frames(load, shape, ramp_target, &mut |watch| {
                                     rayon_frame(load, &mut data, shape, watch, scoped);
-                                });
-                                results.push(f.into_json(load, ramp_target));
+                                }));
                             }
                         });
                         drop(pool);
@@ -475,10 +459,9 @@ fn candidate(name: &str, threads: usize, loads: &[String], shape: &Shape) -> Res
                         chili_frame(&mut s, "D1", &mut data, shape, Watch::Classes);
                         classes = classes_seen();
                         for load in loads {
-                            let f = frames(load, shape, ramp_target, &mut |watch| {
+                            results.push(frames(load, shape, ramp_target, &mut |watch| {
                                 chili_frame(&mut s, load, &mut data, shape, watch);
-                            });
-                            results.push(f.into_json(load, ramp_target));
+                            }));
                         }
                         drop(s);
                         drop(pool);

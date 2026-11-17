@@ -118,7 +118,7 @@ pub fn run(args: &mut Args) -> Result<Value, String> {
     let frame_threads: usize = args.value("mix-frame-threads")?;
     let service_threads: usize = args.value("mix-service-threads")?;
     let asked_kernel = Kernel::named(&args.text("kernel")?)?;
-    let shape = Shape {
+    let mut shape = Shape {
         kernel: asked_kernel.unwrap_or(Kernel::Chain),
         warmup: Duration::from_millis(args.value("warmup-ms")?),
         measure: Duration::from_millis(args.value("measure-ms")?),
@@ -134,26 +134,16 @@ pub fn run(args: &mut Args) -> Result<Value, String> {
     let calibration_ms: u64 = args.value("calibration-ms")?;
     let least_separation: f64 = args.value("least-separation")?;
     let saturation_threads: usize = args.value("saturation-threads")?;
-    let given = match args.optional("references") {
+    let given = match args.optional_list::<f64>("references")?.as_deref() {
         None => None,
-        Some(text) => {
-            let pair: Vec<f64> = text
-                .split(',')
-                .map(|v| v.trim().parse::<f64>())
-                .collect::<Result<_, _>>()
-                .map_err(|_| format!("--references: cannot read '{text}'"))?;
-            match pair.as_slice() {
-                [p, e] => Some(References {
-                    performance: *p,
-                    efficiency: *e,
-                    source: "given by the bench's command",
-                }),
-                _ => return Err("--references needs two speeds: performance,efficiency".into()),
-            }
-        }
+        Some(&[performance, efficiency]) => Some(References {
+            performance,
+            efficiency,
+            source: "given by the bench's command",
+        }),
+        Some(_) => return Err("--references needs two speeds: performance,efficiency".into()),
     };
 
-    let mut shape = shape;
     let mut calibrations = Vec::new();
     let mut references: Vec<References> = Vec::new();
     if calibrate {
@@ -246,18 +236,8 @@ pub fn run(args: &mut Args) -> Result<Value, String> {
         };
         std::thread::sleep(pause);
         let group = run_group(&groups, shape);
-        runs.push(describe(
-            mix,
-            frame_threads
-                + if mix == "frame-alone" {
-                    0
-                } else {
-                    service_threads
-                },
-            &group,
-            &references,
-            &shape,
-        ));
+        let asked: usize = groups.iter().map(|(_, _, n)| n).sum();
+        runs.push(describe(mix, asked, &group, &references, &shape));
     }
     Ok(json!({
         "calibrations": calibrations,
@@ -316,9 +296,9 @@ fn calibrate_saturated(shape: Shape, threads: usize) -> (Value, f64, f64) {
     let mut rates = uninterrupted_rates(&group, &shape);
     rates.sort_by(f64::total_cmp);
     let cut = two_groups(&rates);
-    let (mut slower, mut faster) = (rates[..cut].to_vec(), rates[cut..].to_vec());
     let share = cut as f64 / rates.len().max(1) as f64;
-    let (slow, fast) = (summary(&mut slower), summary(&mut faster));
+    let (slower, faster) = rates.split_at_mut(cut);
+    let (slow, fast) = (summary(slower), summary(faster));
     let p = fast["p50"].as_f64().unwrap_or(f64::NAN);
     let e = slow["p50"].as_f64().unwrap_or(f64::NAN);
     let figures = json!({
@@ -474,6 +454,29 @@ fn uninterrupted_rates(group: &[ThreadRun], shape: &Shape) -> Vec<f64> {
         .collect()
 }
 
+/// The kind of each uninterrupted slice by `references`, in order: performance or not.
+fn classify<'a>(
+    slices: impl Iterator<Item = &'a (u64, u64)>,
+    references: &References,
+    shape: &Shape,
+) -> Vec<bool> {
+    slices
+        .filter(|s| !interrupted(**s, shape))
+        .map(|s| references.is_performance(rate(*s)))
+        .collect()
+}
+
+/// The slices classed performance, and their share of the classed ones (none: null).
+fn performance_share(kinds: &[bool]) -> (usize, Value) {
+    let performance = kinds.iter().filter(|p| **p).count();
+    let share = if kinds.is_empty() {
+        Value::Null
+    } else {
+        json!(performance as f64 / kinds.len() as f64)
+    };
+    (performance, share)
+}
+
 /// What one thread measured, against each set of references.
 fn thread_figures(thread: &ThreadRun, references: &[References], shape: &Shape) -> Value {
     let mut rates: Vec<f64> = thread.slices.iter().map(|s| rate(*s)).collect();
@@ -485,19 +488,14 @@ fn thread_figures(thread: &ThreadRun, references: &[References], shape: &Shape) 
     let classed: Vec<Value> = references
         .iter()
         .map(|r| {
-            let kinds: Vec<bool> = thread
-                .slices
-                .iter()
-                .filter(|s| !interrupted(**s, shape))
-                .map(|s| r.is_performance(rate(*s)))
-                .collect();
-            let performance = kinds.iter().filter(|p| **p).count();
+            let kinds = classify(thread.slices.iter(), r, shape);
+            let (performance, share) = performance_share(&kinds);
             let migrations = kinds.windows(2).filter(|w| w[0] != w[1]).count();
             json!({
                 "references": r.source,
                 "classed_slices": kinds.len(),
                 "performance_slices": performance,
-                "performance_share": if kinds.is_empty() { Value::Null } else { json!(performance as f64 / kinds.len() as f64) },
+                "performance_share": share,
                 "apparent_migrations": migrations,
             })
         })
@@ -551,21 +549,18 @@ fn describe(
             .iter()
             .map(|t| t.slices.len() as f64 / shape.measure.as_secs_f64())
             .fold(f64::INFINITY, f64::min);
+        let pooled_summary = summary(&mut pooled);
+        let pooled_median = pooled_summary["p50"].as_f64();
         let shares: Vec<Value> = references
             .iter()
             .map(|r| {
-                let kinds: Vec<bool> = members
-                    .iter()
-                    .flat_map(|t| t.slices.iter())
-                    .filter(|s| !interrupted(**s, shape))
-                    .map(|s| r.is_performance(rate(*s)))
-                    .collect();
-                let performance = kinds.iter().filter(|p| **p).count();
+                let kinds = classify(members.iter().flat_map(|t| t.slices.iter()), r, shape);
+                let (_, share) = performance_share(&kinds);
                 json!({
                     "references": r.source,
                     "classed_slices": kinds.len(),
-                    "performance_share": if kinds.is_empty() { Value::Null } else { json!(performance as f64 / kinds.len() as f64) },
-                    "pooled_median_is_performance": summary(&mut pooled.clone())["p50"].as_f64().map(|m| r.is_performance(m)),
+                    "performance_share": share,
+                    "pooled_median_is_performance": pooled_median.map(|m| r.is_performance(m)),
                 })
             })
             .collect();
@@ -574,7 +569,7 @@ fn describe(
             role.to_owned(),
             json!({
                 "threads": members.len(),
-                "pooled_iterations_per_second": summary(&mut pooled),
+                "pooled_iterations_per_second": pooled_summary,
                 "thread_p10_iterations_per_second": summary(&mut thread_p10),
                 "thread_p50_iterations_per_second": summary(&mut thread_p50),
                 "least_slices_per_second": least_progress,
