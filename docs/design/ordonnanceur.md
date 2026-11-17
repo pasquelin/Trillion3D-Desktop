@@ -525,8 +525,10 @@ Le même `GraphSpec` donne toujours le même graphe.
    de systèmes, et une piste dont les pas ne changent rien s'endort au lieu de lancer des
    lots vides) ;
 2. **un nœud devient prêt** quand son dernier prédécesseur finit, et c'est le worker qui a
-   fini ce prédécesseur qui le traite aussitôt, dans l'ordre des rangs : il évalue le
-   **plan** d'un nœud parallèle ; un plan nul finit le nœud **sur place** (ni file, ni
+   fini ce prédécesseur qui le traite aussitôt, dans l'ordre des rangs : si le nœud porte un
+   indicateur de présence de module (`ModulePresence`, ci-dessous) qui dit « absent », le
+   nœud finit sur place sans plan ni tâche ; sinon il évalue le **plan** d'un nœud
+   parallèle ; un plan nul finit le nœud **sur place** (ni file, ni
    réveil), et ses suivants sont traités de même, par une pile de nœuds finis réservée à la
    compilation (sa taille est le nombre de nœuds ; aucune récursion, aucune allocation) ; le
    **premier** nœud prêt qui a du travail — un nœud exclusif, ou la plage d'un nœud
@@ -723,21 +725,54 @@ un accès.
   le graphe de pas, et lie le graphe de service ; le conducteur installe le graphe de service
   au retour du lot. **Le pas suivant ne joue donc jamais un nœud d'un module arrêté**, et
   n'oublie jamais un nœud d'un module installé.
-- **Un nœud dont la cible a disparu a un plan nul et ne prend aucun accès.** Dans le lot de
-  service en vol, le graphe de service garde encore, au nœud S5, le nœud d'un module que le S3
-  du même lot vient d'arrêter : ce nœud tient depuis sa liaison l'indicateur de présence de
-  son module (une valeur atomique que l'hôte des modules pose à « absent » dans `stop`), son
-  plan le lit et rend 0 ; aucune tâche n'est posée, donc aucun emprunt n'est pris. **Un
-  magasin, lui, ne disparaît pas d'un monde en marche** : d'après `ecs.md` (`0da3e15`, §3.2,
+- **Tout nœud d'un module absent a un plan nul et ne prend aucun accès — nœuds de pas
+  compris.** C'est ce qui tient la règle précédente même quand le nouveau graphe ne s'installe
+  pas : si, au point de service où S3 vient d'arrêter un module, la liaison ou l'installation
+  du graphe de pas est refusée à S6 (`BindRefused`, `task.inbox_too_small`), l'ancien graphe
+  sert jusqu'au service suivant, mais ses nœuds du module arrêté ne font rien. De même, dans
+  le lot de service en vol, le nœud S5 d'un module que le S3 du même lot vient d'arrêter.
+  **L'indicateur de présence, une seule forme** :
+  - **ce que c'est** : `ModulePresence`, un type de `t3dd_tasks` qui ne sait rien des
+    modules — une valeur atomique booléenne partagée (une possession partagée
+    d'infrastructure, comme le port de fin : son compte ne bouge qu'à la création et à la
+    compilation d'un graphe). Fonctions : `ModulePresence::new_absent() -> ModulePresence`,
+    `set_present(&self)`, `set_absent(&self)`, `is_present(&self) -> bool` ; `Clone` copie la
+    poignée, pas la valeur ;
+  - **qui le crée** : l'hôte des modules (`core.md`, `t3dd_module`), **une fois par module**,
+    à son étape `declare`, à « absent » ; il le garde toute la vie du moteur ;
+  - **qui le pose** : le nœud S3, et lui seul — à « présent » quand `install` du module a
+    réussi, à « absent » au début de `stop`, avant que `stop` ne rende quoi que ce soit ;
+    aucun pas de la piste ne tourne à ce moment (son monde est dans le lot de service), et le
+    lot de service en vol voit la nouvelle valeur aux nœuds qui suivent S3 ;
+  - **qui le tient** : chaque nœud d'un module, dès sa compilation : `NodeSpec::presence`
+    reçoit une copie de la poignée du module qui fournit le nœud (aucune pour un nœud du
+    socle) ;
+  - **ce que lit l'ordonnanceur, pas le nœud** : au moment où un nœud devient prêt (étape 2
+    de §3.7), le worker lit `is_present()` **avant** d'appeler le plan ; « absent » finit le
+    nœud sur place, comme un plan nul : le plan n'est pas appelé, aucune tâche n'est posée,
+    aucun emprunt n'est pris ; un nœud exclusif d'un module absent est sauté de même. Le nœud
+    n'a rien à écrire pour cela ;
+  - **son coût** : une lecture atomique relâchée par nœud de module et par exécution, sur une
+    ligne qui n'est écrite qu'à S3 ; rien pour un nœud du socle.
+  **Un magasin, lui, ne disparaît pas d'un monde en marche** : d'après `ecs.md` (`0da3e15`, §3.2,
   §3.4), les types d'un module sont déclarés à `declare`, qu'il soit allumé ou non, et restent
   au registre gelé ; arrêter un module vide ses magasins `runtime` sans les retirer. La règle
   ne vaut donc, en P1, que pour les modules ; elle vaudra pour un magasin le jour où le
   registre se regèle en marche (P7, rechargement du code).
-- Tests : `module_change_waits_for_graphs` (un module allumé pendant que ses graphes
-  compilent : rien ne bouge avant qu'ils soient prêts ; au point de service suivant, S3, S6
-  et le conducteur agissent ensemble ; aucun pas ne joue un nœud du module arrêté, aucun pas
-  n'en oublie un du module installé) ; `stopped_module_node_plans_nothing` (le nœud S5 d'un
-  module arrêté par le S3 du même lot a un plan nul et ne prend aucun emprunt).
+- Tests. **Ici, lot L3, avec des faux** (un graphe dont des nœuds portent un
+  `ModulePresence`, sans module ni conducteur réels) : `absent_node_plans_nothing` (indicateur
+  à « absent » : le plan n'est jamais appelé, aucune tâche, aucun emprunt, un nœud exclusif
+  sauté, les suivants libérés ; remis à « présent », le nœud tourne de nouveau) et
+  `refused_bind_keeps_absent_nodes_idle` (une liaison refusée après la pose à « absent » :
+  l'ancien graphe tourne 10³ pas sans exécuter aucun nœud marqué absent). **Au lot L3 de
+  `frame.md`**, qui a S3, S6, le conducteur et l'hôte des modules, et qui porte déjà
+  `stopped_module_runs_no_node` : `module_change_waits_for_graphs` (un module allumé pendant
+  que ses graphes compilent : rien ne bouge avant qu'ils soient prêts ; au point de service
+  suivant, S3, S6 et le conducteur agissent ensemble ; aucun pas ne joue un nœud du module
+  arrêté, aucun pas n'en oublie un du module installé ; une liaison refusée à S6 après
+  l'arrêt : le pas suivant ne joue aucun nœud du module) et
+  `stopped_module_node_plans_nothing` (le nœud S5 d'un module arrêté par le S3 du même lot a
+  un plan nul et ne prend aucun emprunt).
 
 **Le mécanisme sans verrou de l'emplacement, et le retrait de l'ancien graphe.**
 
@@ -1473,7 +1508,15 @@ pub trait ExclusiveTask: Send + Sync + 'static {
 }
 pub struct GraphSpec { pub nodes: Vec<NodeSpec> }
 pub struct NodeSpec { pub name: &'static str, pub module: ModuleName, pub band: Band, pub affinity: Option<AttachedId>,
-                      pub access: AccessSet, pub order: Vec<OrderConstraint>, pub kind: NodeKind }
+                      pub access: AccessSet, pub order: Vec<OrderConstraint>, pub kind: NodeKind,
+                      pub presence: Option<ModulePresence> }   // None: an engine-core node; Some: read before the plan
+#[derive(Clone)] pub struct ModulePresence { /* shared AtomicBool: infrastructure, not game data */ }
+impl ModulePresence {
+    pub fn new_absent() -> Self;          // by the module host, once per module, at declare
+    pub fn set_present(&self);            // node S3, after the module's install succeeded
+    pub fn set_absent(&self);             // node S3, at the start of the module's stop
+    pub fn is_present(&self) -> bool;     // read by the worker before a node's plan: one relaxed load
+}
 pub enum NodeKind { Parallel(Box<dyn FrameTask>), Exclusive(Box<dyn ExclusiveTask>), Milestone }
 pub struct AccessSet { /* reads, writes: BitSet of AccessKey (the world's keys, ecs.md §3.4) */ }
 pub struct NodeRank(pub u32);                                               // stable while the spec is unchanged
@@ -2007,7 +2050,8 @@ Bibliothèques retenues qui contiennent du `unsafe` :
 | table des graphes et port | 20 000 pistes créées et retirées (deux graphes chacune) : la table grandit par segments hors exécution, reprend les emplacements, refuse au-delà de `tasks.graphs.limit` ; le compte de l'`Arc` du port inchangé pendant 1 000 frames | test | exact ; 0 allocation pendant les frames |
 | débordements | files globales réduites à 4 emplacements par un réglage de test : une tâche de frame posée par un participant s'exécute sur place ; une tâche de fond posée par un worker de frame est refusée à l'appelant, jamais exécutée sur place ; le conducteur reçoit `RunRefused` avec son entrée ; un nœud lié ne perd aucun lot sur 10⁵ exécutions, boîte à la taille juste ; l'installation refuse une boîte trop petite | tests `frame_overflow_runs_inline`, `background_never_runs_on_frame_worker`, `overflow_never_runs_on_conductor`, `bound_batch_never_lost` | exact |
 | installation d'un graphe | 10⁴ installations pendant que d'autres pistes tournent : chaque tâche voit un graphe complet ; l'ancien est libéré par une tâche de service, jamais par un worker ; compte inchangé sur 1 000 frames sans installation ; le graphe de service d'une piste remplacé par le conducteur entre deux lots, jamais `task.graph_busy` ; une piste qui naît a ses deux graphes liés et installés avant son premier lot ; un graphe non lié ne s'installe pas (refus du compilateur) ; une liaison refusée rend le graphe | tests `graph_reinstall_under_load`, `graph_count_steady`, `service_graph_replaced_between_lots`, `unbound_graph_cannot_be_installed`, `bind_refused_returns_graph` (sous `loom` pour le cache et la liste de retraits) | exact |
-| changer le jeu de modules | un module allumé puis éteint pendant que d'autres pistes tournent : rien ne bouge avant que ses graphes soient compilés ; S3, S6 et le conducteur agissent au même point de service ; aucun pas ne joue un nœud d'un module arrêté ; le nœud S5 d'un module arrêté par le S3 du même lot a un plan nul et ne prend aucun emprunt | tests `module_change_waits_for_graphs`, `stopped_module_node_plans_nothing` | exact |
+| module absent (ce design, avec des faux) | nœuds marqués par un `ModulePresence` à « absent » : plan jamais appelé, aucune tâche, aucun emprunt, nœud exclusif sauté ; après une liaison refusée, l'ancien graphe ne joue aucun nœud marqué absent | tests `absent_node_plans_nothing`, `refused_bind_keeps_absent_nodes_idle` (lot L3 de ce design) | exact |
+| changer le jeu de modules (avec S3, S6, le conducteur, l'hôte des modules) | rien ne bouge avant que les graphes soient compilés ; S3, S6 et le conducteur agissent au même point de service ; aucun pas ne joue un nœud d'un module arrêté, liaison refusée comprise ; le nœud S5 d'un module arrêté par le S3 du même lot a un plan nul | tests `module_change_waits_for_graphs`, `stopped_module_node_plans_nothing` : **rattachés au lot L3 de `frame.md`**, fusionné après les lots de ce design | exact |
 | réveiller ou garder | cent nœuds de magasin d'une ligne : aucun réveil ; huit nœuds de 10⁵ déplacements : au moins deux participants | tests `light_nodes_stay_on_one_worker`, `heavy_nodes_spread` | exact |
 | barrière | surcoût d'une barrière **précédée de travail parallèle** sur la machine de référence | `bench/ordonnanceur`, « barrière » | ≤ 5 µs p50, ≤ 30 µs p99 |
 | pas vide | graphe du pas de `frame.md` (cinq nœuds exclusifs, nœuds parallèles à plan nul), lots de 1 à 64 pas, à 1, 2, 4, 8, 12 participants : CPU de tous les threads par pas (temps processeur du processus, lu par le côté machine commun des bancs, `bench/shared`), réveils par lot, dépôts en file par pas ; avec l'enchaînement, puis en le coupant (`tasks.chain_exclusive = off`, réglage de banc) pour chiffrer ce qu'il gagne | `bench/ordonnanceur`, « pas vide » | ≤ 25 µs de CPU par pas (seuil de `frame.md`) ; un réveil par lot |
@@ -2476,6 +2520,22 @@ puisqu'un magasin ne disparaît pas d'un monde en marche (`ecs.md` `0da3e15`, §
 `service_graph_replaced_between_lots` (avec la naissance d'une piste),
 `module_change_waits_for_graphs`, `stopped_module_node_plans_nothing`.
 
+**Dernière lecture de conformité (`1773564`).** (1) La règle du plan nul vaut pour **tout**
+nœud d'un module absent, nœuds de pas compris : une liaison ou une installation refusée à S6
+après un arrêt par S3 laisse l'ancien graphe, dont les nœuds du module arrêté ne font rien
+(§3.7). (2) Une seule forme pour l'indicateur : `ModulePresence`, créé par l'hôte des modules
+à `declare`, posé par S3 seul, porté par `NodeSpec::presence`, lu par l'ordonnanceur avant le
+plan, une lecture (§3.7, §4). (3) Les tests qui demandent S3, S6, le conducteur et l'hôte des
+modules sont rattachés au lot L3 de `frame.md` ; ce design garde, avec des faux,
+`absent_node_plans_nothing` et `refused_bind_keeps_absent_nodes_idle` (§12, §14).
+
+**Point ouvert : le vidage d'un module au nœud S5.** Un nœud parallèle ne touche jamais
+l'entrée d'une exécution (§3.8) ; or la valeur `RunningModule` dont `trim(&mut self)` a
+besoin est dans l'entrée du lot de service (`ServiceBundle::served`, `frame.md`). Ce design
+ne permet donc pas, tel quel, qu'un nœud **parallèle** de S5 vide un module. Repli : le
+vidage des modules se fait dans un **nœud exclusif**, qui a l'entrée en `&mut` et appelle
+`trim` module après module ; le vidage des magasins reste parallèle, un nœud par magasin.
+
 **Ce qui n'a pas pu être vérifié.**
 
 - L'effet réel des classes sur le placement, sous charge et à vide ; le coût d'un réveil ;
@@ -2507,7 +2567,7 @@ puisqu'un magasin ne disparaît pas d'un monde en marche (`ecs.md` `0da3e15`, §
 | L0 dépendances | dans `[workspace.dependencies]` (section « Scheduler »), **exactement** les clés que ce design ajoute : `gdt-cpus` 0.2606.1, `objc2` 0.6.5, `objc2-foundation` 0.3.2, `atomic_refcell` 0.1.14 (qu'`ecs.md` reprend), avec les options de §10. `loom` 0.7.3, `crossbeam-queue` 0.3.14, `sysctl` 0.7.1 et `allocation-counter` 0.8.1 sont déjà déclarées par la section « Foundation » de `core.md` (son L0), aux mêmes versions : les deux crates les reprennent par `workspace = true`, sans les redéclarer (une clé écrite deux fois rendrait le `Cargo.toml` racine illisible) ; les manifestes des deux crates (dépendances déclarées pour tous les lots) | la section « Scheduler » de `[workspace.dependencies]` du `Cargo.toml` racine ; `crates/t3dd_topology/Cargo.toml` ; `crates/t3dd_tasks/Cargo.toml` | design validé ; L0 de `core.md` ; fait par l'agent qui conduit le chantier ou un implémenteur | `tools/check.sh` passe ; `cargo deny` passe |
 | L1 topologie | `read_topology` (unités permises, quota, masque, capacités, maximum), `from_description`, `plan_workers`, `read_energy_state`, `ThreadClass`, `apply_class_to_current_thread`, `current_thread_class` ; macOS mesuré, Linux et Windows compilés | `crates/t3dd_topology/src/**`, `crates/t3dd_topology/tests/**` | L0 ; L1 de `core.md` (`t3dd_base`) ; réponses de `prep-ordonnanceur` A et E | test de la règle sur la table de §3.3 et sur topologies tirées au hasard ; « classe relue » ; relevé de la machine identique à §3.3 |
 | L2 noyau d'exécution | file fixe, files globales, masques, participants, ordre de prise, vol, sommeil et réveil, étalonnage de la rotation, gardien du temps, tâches à charge fixe et en boîte, threads attachés et dédiés (occupation déclarée), arène de tâche, `WorkerLocal`, compteurs, familles qui suivent la topologie (§3.15), budgets de lot et de pas ; `lib.rs` déclare tous les modules de la crate, et crée vides les fichiers des lots L3 à L5, qui leur appartiennent ensuite | `crates/t3dd_tasks/src/lib.rs`, `src/queue/**`, `src/participant/**`, `src/sleep.rs`, `src/threads.rs`, `src/fixed.rs`, `src/local.rs`, `src/counters.rs`, `crates/t3dd_tasks/tests/l2_*.rs` | L0, L1 ; L3, L4, L5 de `core.md` (`t3dd_alloc`, `t3dd_collections`, `t3dd_journal`) ; réponses de `prep-ordonnanceur` B et C | file fixe : chaque tâche exécutée une fois sous 8 voleurs, essais sous vérificateur de modèle ; aucun réveil perdu ; 0 allocation en régime établi |
-| L3 graphe | compilation (barrières, rangs), liaison (`CompiledGraph::bind`, `BoundGraph`, `BindRefused`), arêtes depuis les accès, réduction, tableaux plats, plages coupées à la demande, nœuds exclusifs, entrée possédée, ports inscrits une fois, tâche de départ, plans par le worker qui libère et plage de nœuds à planifier, enchaînement par l'emplacement de suite, réarmement des pas, fin anticipée (`EndRun`), base de versions, `finish` des nœuds parallèles, imbrication, jalons, `run_graph_after`, table qui grandit par segments, installation au point de service, attente coopérative, `BlockOutput`, ordre mélangé | `crates/t3dd_tasks/src/graph/**`, `src/wait.rs`, `src/output.rs`, `crates/t3dd_tasks/tests/l3_*.rs` | L2 | tests du graphe, des nœuds exclusifs, du réarmement, de la fin anticipée, de l'enchaînement, de la base de versions, de la table et du port, et « mêmes résultats » de §12 ; tests de compilation qui doivent échouer (E0597, E0382) ; suite jouée à 1, 2, 3, 64 et 256 participants |
+| L3 graphe | compilation (barrières, rangs), liaison (`CompiledGraph::bind`, `BoundGraph`, `BindRefused`), `ModulePresence` et le saut des nœuds d'un module absent, arêtes depuis les accès, réduction, tableaux plats, plages coupées à la demande, nœuds exclusifs, entrée possédée, ports inscrits une fois, tâche de départ, plans par le worker qui libère et plage de nœuds à planifier, enchaînement par l'emplacement de suite, réarmement des pas, fin anticipée (`EndRun`), base de versions, `finish` des nœuds parallèles, imbrication, jalons, `run_graph_after`, table qui grandit par segments, installation au point de service, attente coopérative, `BlockOutput`, ordre mélangé | `crates/t3dd_tasks/src/graph/**`, `src/wait.rs`, `src/output.rs`, `crates/t3dd_tasks/tests/l3_*.rs` | L2 | tests du graphe, des nœuds exclusifs, du réarmement, de la fin anticipée, de l'enchaînement, de la base de versions, de la table et du port, de la liaison, `absent_node_plans_nothing` et `refused_bind_keeps_absent_nodes_idle` (avec des faux), et « mêmes résultats » de §12 ; `module_change_waits_for_graphs` et `stopped_module_node_plans_nothing` ne sont **pas** ici : ils demandent S3, S6, le conducteur et l'hôte des modules, et vivent au lot L3 de `frame.md` ; tests de compilation qui doivent échouer (E0597, E0382) ; suite jouée à 1, 2, 3, 64 et 256 participants |
 | L4 voies, minuteurs, travaux de fond | voies (séquenceur, limiteur, prérequis), minuteurs, tâches de service, `JobRunner` (pas reprenables, `should_yield`, annulation, rangement à la famille de service après dépassements), tâches bloquantes plafonnées, `worker_counts` | `crates/t3dd_tasks/src/lane.rs`, `src/timer.rs`, `src/job.rs`, `crates/t3dd_tasks/tests/l4_*.rs` | L2 ; L1 de `commandes.md` (`BackgroundRunner`) | tests de voies, de minuteurs (0 réveil sans minuteur), de travaux annulés |
 | L5 commandes, diagnostics, sonde | commandes `task.*`, sujets, codes d'erreur, durée par nœud, zones de profilage, feature `allocation-probe` | `crates/t3dd_tasks/src/commands.rs`, `src/diagnostics.rs`, `src/probe.rs`, `crates/t3dd_tasks/tests/l5_*.rs` | L3, L4 ; L1 et L2 de `commandes.md` ; mécanisme de `reglages.md` | commandes présentes dans la parité ; sonde : une allocation volontaire dans une tâche est nommée |
 | L6 banc annoncé | `bench/ordonnanceur` : fiche, commande, résultats, dans le harnais de `prep-ordonnanceur` D | `bench/ordonnanceur/**` | L5 ; `bench/prep-ordonnanceur` mesuré ; un agent de mesures | budgets de §5 mesurés et publiés ; barre de D comparée |
