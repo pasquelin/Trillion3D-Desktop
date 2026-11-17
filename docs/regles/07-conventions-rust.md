@@ -31,6 +31,8 @@
 | Versions de dépendances uniquement dans `[workspace.dependencies]`. | stack |
 | Les maths viennent de `t3dd_math`, et de là seulement : aucune autre crate ne dépend d'une bibliothèque de maths ni de SIMD portable (`glam`, `wide`) (DEC-072). De même, chaque besoin commun a une seule crate du socle qui le porte ; on ne le réécrit pas ailleurs. | D14 |
 | Chaque crate déclare son chantier et son design dans `[package.metadata.t3dd]`. | règle n°1 |
+| Aucune de nos crates n'a de script de build, sauf justification écrite dans son design (DEC-094). Le contrôle automatique entre dans `cargo xtask crate-graph` en P1. | D5, D14 |
+| Toute feature Cargo compile sur les trois systèmes. Un SDK propre à une plateforme s'isole par un `cfg` de plateforme, pas par une feature (DEC-099). | D14 |
 
 ## Données et mémoire
 
@@ -48,9 +50,10 @@
 | Règle | Sert |
 |-------|------|
 | Un système déclare ses accès en lecture et en écriture ; l'ordonnanceur en déduit le parallélisme. Parallèle par défaut. | D2 |
-| Pas de mutex sur le chemin d'une frame. Échanges entre threads par files sans verrou. | T-CPU-5 |
+| Pas de mutex sur le chemin d'une frame. Échanges entre threads par files sans verrou. Seule exception (DEC-093) : dans un build instrumenté, les verrous que prend le client du profileur. | T-CPU-5 |
 | Aucune attente bloquante dans une frame : ni I/O, ni compilation, ni lecture GPU. | D13, T-LAT-6 |
-| Pas de thread créé hors de l'ordonnanceur du moteur, sauf threads dédiés listés dans un design validé. Les bibliothèques tierces utilisent l'ordonnanceur du moteur. | D2 |
+| Pas de thread créé hors de l'ordonnanceur du moteur, sauf threads dédiés listés dans un design validé. Les bibliothèques tierces utilisent l'ordonnanceur du moteur. Exception (DEC-093) : dans un build instrumenté, le client du profileur et ses threads ; et les threads de travail de l'exemple de P0, écrit avant l'ordonnanceur. | D2 |
+| Les exceptions de l'instrumentation ne valent que pour un build instrumenté : jamais pour un build publié, ni pour un build qui produit un chiffre publié (DEC-093). | D2, T-CPU-5 |
 
 ## Travail inutile
 
@@ -148,6 +151,7 @@ l'agent qui conduit le chantier qui tranche, en inscrivant ou non la crate-front
 | Chaque système, chaque passe de rendu, chaque tâche longue ouvre une zone Tracy. | brief |
 | Les compteurs exigés par les critères (allocations par frame, compilations de pipeline) sont exposés par commande. | C-2, C-3 |
 | L'instrumentation coûte zéro quand elle est désactivée à la compilation. | — |
+| Un chiffre d'exécution publié se mesure sur un build sans instrumentation (DEC-094). | `05-criteres-chiffres.md` |
 
 ## Tests, exemples, bancs
 

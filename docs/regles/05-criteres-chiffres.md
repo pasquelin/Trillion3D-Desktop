@@ -84,6 +84,11 @@ détail lointains changent l'image, et en P10.
    est écrit « sans objet ».
 7. **Régression.** Un critère tenu à un chantier reste mesuré aux suivants. Une
    régression est un écart à déclarer dans le rapport.
+8. **Sans instrumentation.** Un chiffre d'exécution publié — critère, comparaison,
+   banc — se mesure sur un build compilé sans l'instrumentation (DEC-094) : le client du
+   profileur crée des threads et prend des verrous que le moteur n'a pas autrement
+   (DEC-093). Le temps de build d'une cible instrumentée reste une mesure de build, et
+   sa fiche le dit.
 
 ## Quel chantier mesure quoi
 

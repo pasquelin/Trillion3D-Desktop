@@ -25,6 +25,20 @@ design tranche entre natif rechargé à chaud, WASM, ou les deux selon le contex
 La spec n'est donc pas lue pour reproduire Blueprint, mais pour inventorier les besoins
 qu'il couvre et que l'approche tout-Rust doit couvrir autrement.
 
+## Reçu de P0
+
+Deux décisions du mainteneur à la porte de P0, que `application-native.md` porte :
+
+- **Les chemins de fichiers sources du build livré (DEC-095).** L'exécutable `release` de
+  P0 garde 68 chemins de fichiers sources, dont 3 sous le dossier personnel de qui l'a
+  construit (`bench/resultats/P0/symboles-release-profiling.txt`) : DEC-067 n'est pas
+  entièrement tenue. La commande de livraison remplace les préfixes de chemins, ou le
+  profil prend l'option `trim-paths` de Cargo si elle est stable.
+- **La sélection du niveau de CPU au lancement (DEC-096, T-BUILD-2).** P0 n'active que le
+  plancher `apple-m1`. Piste de départ : sur Apple, un seul exécutable au plancher et des
+  noyaux de calcul choisis à l'exécution ; sur x86-64, un exécutable par niveau et un
+  lanceur (`bench/temps-de-build/README.md`, « Niveaux de CPU »).
+
 ## Designs et crates
 
 | Design | Contenu | Crates |

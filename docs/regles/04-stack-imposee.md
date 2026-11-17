@@ -18,6 +18,10 @@ moteur (DEC-010).
 - Les bibliothèques tierces imposées par le brief restent ce qu'elles sont (Jolt,
   meshoptimizer, Slang, mimalloc, Tracy sont écrits en C ou C++) : on les utilise par
   bindings, on n'écrit pas de C++ nous-mêmes.
+- Les scripts de lancement du dépôt sont en bash : `tools/check.sh`,
+  `tools/check-conformite.sh`, `bench/temps-de-build/measure.sh`. Ils sont admis jusqu'au
+  portage de la logique du banc dans `cargo xtask`, en P1 (DEC-100). Aucun autre outil
+  ne s'écrit hors de Rust.
 
 ## Dépendances imposées
 
@@ -161,6 +165,8 @@ résolution change avec le temps.
 
 DLSS, XeSS, Reflex, Anti-Lag 2, DirectStorage, Aftermath, FMOD et Wwise ont leurs propres
 licences. Aucune n'est GPL, mais chacune pose des conditions de redistribution : le design
-qui en intègre une cite sa licence et isole le SDK derrière une option de compilation.
+qui en intègre une cite sa licence et isole le SDK par un `cfg` de plateforme, pas par
+une feature Cargo : toute feature compile sur les trois systèmes (DEC-099). Il dit aussi
+comment le code compile sur une machine qui n'a pas le SDK.
 Aucun de ces SDK n'est utilisable sur la machine de référence, à l'exception des
 frameworks Apple (MetalFX, Metal IO), fournis par le système.

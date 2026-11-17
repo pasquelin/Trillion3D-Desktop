@@ -363,63 +363,22 @@ Relevées le 2026-11-16 sur la machine de référence, après la relecture de co
 ## En attente du mainteneur
 
 Rien ici ne bloque les designs de P1. Le mainteneur s'était absenté dans la nuit du
-2026-11-17 ; il est revenu au matin et a ouvert la porte STOP-P0 (DEC-091). Les choix
-faits en son absence sont listés plus bas (DEC-090) et restent à relire par lui. Les lectures et les choix
-d'agent qui attendaient ont été tranchés par le second questionnaire du 2026-11-16
-(DEC-084 à DEC-088). Une question nouvelle lui est posée par un questionnaire (DEC-088).
+2026-11-17 ; il est revenu au matin, a ouvert la porte STOP-P0 (DEC-091) et a tranché les
+neuf questions du design de P0 (DEC-092 à DEC-100). Une question nouvelle lui est posée
+par un questionnaire (DEC-088).
 
-- Quand il le veut, le lot 1 étant fusionné : ouvrir `tracy-profiler`, lancer l'exemple
+- Remplir le bloc « Validation » de `docs/rapports/RAPPORT-P0.md` : son accord est donné
+  et consigné (DEC-091), mais un agent n'écrit pas dans ce bloc.
+- Relire la table « Choix faits en l'absence du mainteneur », plus bas (27 lignes,
+  DEC-090) : tout choix peut être renversé.
+- Quand il le veut : ouvrir `tracy-profiler`, lancer l'exemple
   (`cargo run -p p0-profilage --profile profiling --features instrumentation --
   --wait-for-profiler-ms 20000`), connecter le profileur, et constater que les zones et
   le marqueur de frame s'affichent. La marche à suivre, avec ce qu'on doit voir, est
   dans `docs/manual/profiling.md`. Tracy 0.14.1 est installé (voir le journal) ; un
   agent a prouvé la connexion par des captures sans fenêtre, il ne juge pas de
   l'affichage.
-- À la porte de P0, **quatre exceptions demandées pour les seuls builds instrumentés**
-  (`docs/design/workspace.md`, §5 et §13). `07-conventions-rust.md` n'admet un thread hors
-  de l'ordonnanceur que « listé dans un design validé », et ne prévoit aucune exception à
-  « pas de mutex sur le chemin d'une frame » ; le design de P0 n'a pas de porte de design
-  (DEC-013), donc rien n'est acquis : les trois threads que crée le client Tracy ; ses
-  verrous sur le chemin d'une frame (un par marque de fin de frame, quatre par zone GPU,
-  coût en temps non mesuré en P0) ; le client hors de l'ordonnanceur ; les threads de
-  travail de l'exemple. Recommandation : les admettre pour les builds instrumentés, jamais
-  dans un build publié ni dans un banc qui publie un chiffre.
-- À la porte de P0, **deux règles proposées par le design**, qu'un agent ne peut pas
-  écrire seul : les chiffres publiés d'allocations (C-2) et de comparaison (C-10) viennent
-  toujours de builds sans instrumentation ; aucune de nos crates n'a de script de build
-  sans justification dans son design (EX-12, BLD-F9).
-- À la porte de P0, relevé par les mesures du lot 3 : **l'exécutable `release` garde 68
-  chemins de fichiers sources**, dont 3 sous le dossier personnel de qui l'a construit
-  (`bench/resultats/P0/symboles-release-profiling.txt`). Aucun symbole du moteur n'y
-  reste, mais DEC-067 (code livré non lisible) n'est pas entièrement tenu, et le nom de
-  l'utilisateur partirait avec un build livré. Le profil `release` est imposé : la
-  correction (remplacer les préfixes de chemins au build, ou l'option `trim-paths`
-  annoncée stable en Rust 1.101) est à décider, pour le design `application-native.md` (P7).
-- À la porte de P0 : la décision DEC-045 sur la version expérimentale, sur les chiffres du
-  lot 3. Sur le squelette, elle ne gagne rien qui se lise : ni seule, ni avec le frontal
-  parallèle, ni avec Cranelift (−9 % à froid sur la configuration finale, dans le bruit ;
-  une perte en incrémental sur la charge du moteur, sur une seule paire de séries ; et il
-  refuse le plancher de CPU). Le canal stable est le défaut en vigueur, pas une décision
-  prise. Et la sélection du niveau de CPU au lancement, renvoyée à P7 (écart à T-BUILD-2).
-- À la porte de P0, relevé par la conformité du lot 3 : **la commande du banc est un
-  script bash** (`bench/temps-de-build/measure.sh` : verrou, attente d'une machine calme,
-  relevé des conditions), alors que DEC-010 dit que les outils s'écrivent en Rust. Il y a
-  un précédent, `tools/check.sh`. Ses conditions et ses réglages ne sortent qu'en texte, à
-  côté du JSON de l'outil (PIL-6, REG-10). Recommandation : porter cette logique dans
-  `cargo xtask build-time` en P1, quand le registre de commandes et de réglages existe ;
-  d'ici là, l'admettre comme l'est `tools/check.sh`.
-- À la porte de P0, deux points relevés par la conformité du lot 4 : `tools/check-conformite.sh`
-  est écrit en français depuis la préparation (identifiants, commentaires, messages), ce
-  que `07-conventions-rust.md` ne permet pas pour du code, et son en-tête dit encore
-  « autorisées par le mainteneur » (dépassé par DEC-086) : le traduire en un commit dédié,
-  ou l'admettre ; et l'option de compilation qui isole un SDK propriétaire
-  (`04-stack-imposee.md`) : une feature Cargo, ou un `cfg` de plateforme ?
-- Pour le brief de P1, relevé par la conformité du lot de correction : l'outil de mesure
-  laisse la couleur de ses builds à l'environnement. Quand elle est forcée
-  (`CARGO_TERM_COLOR=always`, le cas de la CI), le message d'erreur d'un build qui échoue
-  reprend les dernières lignes du journal avec leurs séquences de couleur. Imposer la
-  couleur des builds mesurés toucherait l'outil qui chronomètre : à trancher au design,
-  avant de reprendre les mesures en P1.
+- À la porte de chaque design de P1 : le bloc « Validation » du design (STOP-design).
 - À la porte de chaque chantier : relire les crates-frontière que l'agent a inscrites
   (DEC-086) ; le rapport les cite, avec leur dossier. Aucune pour l'instant.
 - Plus tard : la mesure d'écart et la mesure de stabilité de l'image (O-18), à la porte
@@ -428,6 +387,15 @@ d'agent qui attendaient ont été tranchés par le second questionnaire du 2026-
   puis le signaler pour que les études soient remises à jour (T3D-11).
 - Plus tard : la question O-3, à trancher en arrivant à P6b ; la question O-17 (audio),
   à la porte du design `audio.md`.
+
+Ce que les décisions du 2026-11-17 laissent à faire, sans attendre le mainteneur :
+
+| Décision | À faire | Où |
+|----------|---------|----|
+| DEC-098 | traduire `tools/check-conformite.sh` en anglais, dans un commit qui ne fait que cela, relu comme une livraison de code | un lot à part, pendant les designs de P1 |
+| DEC-094, DEC-100 | le contrôle « pas de script de build » dans `crate-graph` ; la commande du banc portée en Rust | lot d'outillage de P1, après amendement de `docs/design/workspace.md` |
+| DEC-097 | remesurer la version expérimentale du compilateur avec du vrai code | rapport de P1 |
+| DEC-095, DEC-096 | chemins de sources du build livré ; sélection du niveau de CPU au lancement | design `application-native.md`, en P7 |
 
 ## Choix faits en l'absence du mainteneur
 
@@ -502,3 +470,4 @@ d'agent qui attendaient ont été tranchés par le second questionnaire du 2026-
 | 2026-11-17 | Lot de correction `lot/P0-test-couleur` fusionné dans `develop` (commit `044d406`) : le test de la mesure à froid de `xtask` passe `--color never` au build qu'il lit. Relecture complète en un tour (le nettoyage ramène la correction de 72 lignes à trois ; aucun défaut réel), conformité sans écart. `tools/check.sh` repasse en entier sur `develop`, puis ses tests et sa documentation avec `CARGO_TERM_COLOR=always`. L'outil de mesure est inchangé. |
 | 2026-11-17 | `develop` fusionnée une seconde fois dans `main` (commit `c544f6e`), `main` poussée. CI de fin de chantier, second passage (exécution 44014129258) : **elle passe**, douze jobs sur douze, sur macOS, Ubuntu et Windows ; le build instrumenté y est testé et la documentation construite sous Linux et Windows pour la première fois. Résultat écrit dans le rapport. **Arrêt à la porte STOP-P0** : le rapport, le design (BROUILLON) et les choix faits en l'absence du mainteneur l'attendent. |
 | 2026-11-17 | Retour du mainteneur. Questionnaire à la porte STOP-P0 : accord sur le rapport de P0 et lancement de P1 (DEC-091) ; les séries de C-1 ne sont pas reprises (DEC-092). P1 démarre par la relecture de ses specs. |
+| 2026-11-17 | Second et troisième questionnaires au mainteneur : les huit autres questions du design de P0 sont tranchées (DEC-093 à DEC-100). Exceptions de l'instrumentation admises pour les builds instrumentés ; deux règles écrites (chiffres publiés sans instrumentation, pas de script de build sans justification) ; chemins de sources et niveau de CPU renvoyés à P7 ; canal stable, version expérimentale remesurée en P1 ; `tools/check-conformite.sh` à traduire ; SDK de plateforme isolé par `cfg`, toute feature compile partout ; commande du banc à porter en Rust en P1. Règles, briefs de P1 et de P7 mis à jour. |

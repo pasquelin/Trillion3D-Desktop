@@ -1207,6 +1207,22 @@ sélection du niveau de CPU et les chemins de sources dans le build livré (P7).
 
 **Questions pour le mainteneur** (aucune posée pendant son absence ; à la porte) :
 
+**Réponses du mainteneur, le 2026-11-17**, par questionnaire (`docs/plan/decisions.md`) ;
+le texte des questions est laissé tel qu'il a été posé :
+
+| Question | Réponse | Décision |
+|:--------:|---------|----------|
+| 1 | exceptions admises, pour les seuls builds instrumentés | DEC-093 |
+| 2 | les deux règles sont écrites | DEC-094 |
+| 3 | correction en P7, à la livraison | DEC-095 |
+| 4 | sélection du niveau de CPU livrée en P7 | DEC-096 |
+| 5 | canal stable ; version expérimentale remesurée en P1 | DEC-097 |
+| 6 | le script se traduit en anglais, dans un commit dédié | DEC-098 |
+| 7 | `cfg` de plateforme pour un SDK ; toute feature compile sur les trois systèmes | DEC-099 |
+| 8 | logique du banc portée en Rust en P1 ; scripts admis d'ici là | DEC-100 |
+| 9 | écart accepté : les séries ne sont pas reprises | DEC-092 |
+
+
 1. **Les exceptions de l'instrumentation** (§5) : les trois threads du client Tracy ; ses
    verrous sur le chemin d'une frame, un par marque de fin de frame et quatre par zone
    GPU, coût en temps non mesuré en P0 (mesure en P2) ; le client hors de

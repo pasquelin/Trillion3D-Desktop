@@ -38,9 +38,12 @@ accord du mainteneur, DEC-091). Chaque point nomme le design de P1 qui le porte.
 | Une charge de mesure qui relie un exécutable du moteur : C-1 ne voit pas l'éditeur de liens aujourd'hui | rapport de P1, avec l'exemple `p1-simulation` |
 | C-1 refait avec du vrai code, sur une machine au repos (DEC-092) | rapport de P1 |
 | La décision du cache de build partagé entre arbres de travail, chiffres à l'appui, avant P2 (EX-11) | rapport de P1 |
+| La version expérimentale du compilateur remesurée avec du vrai code : le mainteneur redécide sur ces chiffres (DEC-097) | rapport de P1 |
+| `tools/check-conformite.sh` traduit en anglais, dans un commit qui ne fait que cela (DEC-098) | un lot à part, relu comme toute livraison de code ; il n'attend aucun design |
+| Les exceptions de l'instrumentation sont admises pour les builds instrumentés (DEC-093) : `ordonnanceur.md` et `frame.md` les prennent comme un fait, et disent ce que le client du profileur devient avec l'ordonnanceur | `ordonnanceur.md`, `frame.md` |
 | Les mesures à refaire avec du code : éditeur de liens, Cranelift, liaison dynamique des crates du moteur, profil dev (dont le niveau des crates de macros), frontal parallèle, gain d'exécution de `apple-m2`, coût d'un build `profiling` | rapport de P1 |
-| L'outillage de P0 (`cargo xtask build-time`, `crate-graph`, les contrôles) et l'état de l'instrumentation exposés par commande ; ses options passées au registre de réglages ; la logique de la commande du banc portée en Rust, si le mainteneur le retient | `commandes.md`, `reglages.md` |
-| Le contrôle « aucune de nos crates n'a de script de build sans justification dans son design », si le mainteneur accepte la règle | `core.md`, puis `crate-graph` |
+| L'outillage de P0 (`cargo xtask build-time`, `crate-graph`, les contrôles) et l'état de l'instrumentation exposés par commande ; ses options passées au registre de réglages ; la logique de la commande du banc (`bench/temps-de-build/measure.sh`) portée en Rust dans `cargo xtask` (DEC-100) | `commandes.md`, `reglages.md` ; amendement de `docs/design/workspace.md`, lot d'outillage de P1 |
+| Le contrôle « aucune de nos crates n'a de script de build sans justification dans son design » (règle écrite, DEC-094) | `core.md`, puis `crate-graph` |
 | La clé `paths` de la configuration de Cargo, que `crate-graph` ne voit pas | amendement de `docs/design/workspace.md`, lot d'outillage de P1 |
 | Dans un résultat de mesure, le champ `toolchain.linker` ne reflète pas un éditeur de liens passé par `-C linker=` ; la couleur des builds mesurés est laissée à l'environnement | amendement de `docs/design/workspace.md`, lot d'outillage de P1 ; les mesures se reprennent après |
 | Une option « enregistrer seulement quand un profileur est connecté » pour un build instrumenté | `core.md` ou amendement de `docs/design/workspace.md` |
