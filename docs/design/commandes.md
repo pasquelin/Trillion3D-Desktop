@@ -614,7 +614,7 @@ est `persist`.
 Une commande n'écrit des fichiers que par `PersistCtx::replace_files(files)` de
 `t3dd_command` ; `PersistCtx::replace_file(path, bytes)` en est le cas à un fichier. Six
 temps, sur une tâche déclarée bloquante, jamais dans la frame. « Synchroniser » veut dire,
-ici et plus bas, avec `full` ou `once` ; avec `none`, rien ne l'est.
+ici et plus bas, avec `full` ; avec `none`, rien ne l'est.
 
 1. **temporaires** : chaque fichier s'écrit sous `.<nom>.<n>.t3dd-writing` dans son propre
    dossier (`n` : un numéro tiré pour le lot), son empreinte (`ContentHash`) calculée en
@@ -630,7 +630,7 @@ ici et plus bas, avec `full` ou `once` ; avec `none`, rien ne l'est.
 3. **fiche de reprise** : dans le sous-dossier `pending/` de la réserve, un fichier par lot :
    pour chaque fichier, son chemin, son temporaire, sa copie gardée, l'empreinte de
    l'ancienne version (ou « absent ») et celle de la nouvelle, et si les temporaires ont été
-   synchronisés ; la fiche est synchronisée à son tour (avec `once`, c'est la barrière) ;
+   synchronisés ; la fiche est synchronisée à son tour ;
 4. **dossiers, avant le premier renommage** (macOS, Linux) : les dossiers des temporaires, la
    réserve et `pending/` sont synchronisés. La page `fsync(2)` de Linux le demande : l'entrée
    de dossier d'un fichier neuf n'est durable qu'après un `fsync` du dossier. Sans cela, une
@@ -666,15 +666,24 @@ ne fait que s'en servir :
 | `persist.sync` | Ce qui est fait | macOS (APFS) | Linux | Windows |
 |----------------|-----------------|--------------|-------|---------|
 | `full` | `sync_all` sur chaque temporaire, chaque copie faite par copie, la fiche ; puis, avant le premier renommage, `sync_all` des dossiers des temporaires, de la réserve et de `pending/` ; après les renommages, des dossiers d'arrivée | chaque fichier est l'ancienne ou la nouvelle version, complète ; une écriture coupée se **termine** ou **revient** (reprise, ci-dessous) ; que `sync_all` d'un dossier rende ses entrées durables sous APFS, et donc la fiche, les copies et les renommages après une coupure : `[à vérifier : documentation d'Apple]` | les mêmes : la fiche, les copies gardées et les temporaires sont durables, entrées de dossier comprises, avant le premier renommage, et les renommages le sont quand la commande répond (`fsync` du fichier puis du dossier, `fsync(2)`) | chaque fichier est l'ancienne ou la nouvelle version `[à vérifier : remplacement atomique de MoveFileExW, documentation de Microsoft]` ; aucune synchronisation de dossier n'existe : les entrées de la fiche et des copies ne sont pas promises durables, donc ni la reprise après une coupure ni la durabilité des renommages ne sont promises ; après un arrêt du processus seul, la reprise vaut |
-| `once` | plateformes Apple : `fsync` simple sur chaque temporaire (`rustix::fs::fsync`), puis **un** `sync_all` sur la fiche, qui fait barrière (`fcntl(2)`) ; le reste comme `full` ; ailleurs, `once` vaut `full` | les mêmes que `full`, pour **une** vidange du disque par lot au lieu d'une par fichier | = `full` | = `full` |
 | `none` | aucune synchronisation, ni de fichier ni de dossier | Avec `none`, après un arrêt du processus seul, une écriture coupée se termine ou revient ; après une coupure de courant ou un arrêt du système, rien n'est promis, ni le contenu ni la détection : si la fiche de reprise a survécu, l'écriture coupée est signalée, et ramenée à la version gardée si celle-ci est intacte. Réservé aux essais et aux bancs | idem | idem |
 
-Le défaut, et le choix entre `full` et `once`, sont tranchés par la question **Q-SC6** du banc
-préparatoire `prep-scene-formats` (`docs/plan/P1-bancs-preparatoires/scene.md`, règle 6) :
-`full` si l'écriture de 16 fichiers de 1 Mio tient en 200 ms au plus ; sinon `once`, si elle
-fait mieux que `full` au-delà du bruit, et `rustix` entre alors dans les dépendances (§10) ;
-sinon `full`. La synchronisation des dossiers est faite avec `full` et `once`, sous macOS et
-Linux. Linux et Windows
+**Le défaut est `full`, mesuré** (banc préparatoire `prep-scene-formats`, question **Q-SC6**,
+règle 6 de `docs/plan/P1-bancs-preparatoires/scene.md` ; `bench/resultats/P1/prep-scene-formats.json`,
+commit `6515a8d`, DEC-124, machine de référence au repos) : 16 fichiers de 1 Mio s'écrivent
+avec `full` en **77,2 ms** (médiane de 11 ; écart interquartile 6,6 ms ; p95 82,3 ms), sous le
+seuil de 200 ms. La règle retient donc `full`, et **`rustix` n'entre pas** dans les
+dépendances (§10). La mesure publiait aussi, pour mémoire, un `fsync` simple par fichier puis
+une seule vidange (12,1 ms, six fois plus rapide) : sans `rustix`, aucune interface sûre ne
+l'offre sur une plateforme Apple, où `sync_all` et `sync_data` font tous deux `F_FULLFSYNC` ;
+cette valeur (`once`) quitte donc le réglage (§11). Pour une grosse scène, 256 fichiers de
+1 Mio prennent 1,29 s avec `full`, en tâche de fond, jamais dans la frame.
+
+**Ce que coûte la synchronisation des dossiers**, mesurée par le même banc (`full` avec et
+sans `sync_all` du dossier, médianes) : **dans le bruit** pour 16 fichiers (1 Mio : 80,0 contre
+77,2 ms ; 64 Kio : 74,0 contre 72,3 ms) et pour 256 fichiers (1 292,8 contre 1 291,7 ms ;
+1 233,1 contre 1 233,3 ms) ; **+4,8 ms pour un seul fichier** (1 Mio : 9,9 contre 5,1 ms ;
+64 Kio : 9,9 contre 5,1 ms). Elle est faite avec `full`, sous macOS et Linux. Linux et Windows
 sont **conçus sans être mesurés**.
 
 **La reprise d'une écriture coupée.** Au premier usage du mécanisme dans un processus, le
@@ -689,7 +698,7 @@ renommé a besoin de son temporaire pour se terminer :
 
 | Ce que la fiche et le disque disent | Ce qui est fait | Comment c'est dit |
 |-------------------------------------|-----------------|-------------------|
-| temporaires synchronisés (`full`, `once`), et chaque fichier pas encore renommé a son temporaire, présent avec l'empreinte nouvelle | l'écriture est **terminée** : pour chaque fichier pas encore renommé, sa copie gardée est faite d'abord si elle manque (elle est prise sur le fichier d'arrivée, intact), puis le renommage ; synchronisation des dossiers ; fiche retirée. Les copies des fichiers déjà renommés ne sont pas lues | sujet `persist.write_resumed {batch, files, outcome: "completed"}` ; avertissement `persist.write_interrupted` dans l'enveloppe de la commande qui l'a déclenchée |
+| temporaires synchronisés (`full`), et chaque fichier pas encore renommé a son temporaire, présent avec l'empreinte nouvelle | l'écriture est **terminée** : pour chaque fichier pas encore renommé, sa copie gardée est faite d'abord si elle manque (elle est prise sur le fichier d'arrivée, intact), puis le renommage ; synchronisation des dossiers ; fiche retirée. Les copies des fichiers déjà renommés ne sont pas lues | sujet `persist.write_resumed {batch, files, outcome: "completed"}` ; avertissement `persist.write_interrupted` dans l'enveloppe de la commande qui l'a déclenchée |
 | un fichier pas encore renommé dont le temporaire est absent ou abîmé, ou temporaires non synchronisés (`none`) ; et chaque fichier **déjà renommé** a sa copie gardée, présente avec l'empreinte ancienne | l'écriture **revient** : chaque fichier déjà renommé reprend sa version précédente depuis sa copie (un fichier que la fiche dit « absent » avant le lot est retiré) ; un fichier pas encore renommé est déjà revenu, et sa copie, présente ou non, ne sert pas ; les temporaires restants et la fiche sont retirés. C'est le cas d'une coupure entre les temps 3 et 4 : fiche présente, un temporaire et une copie disparus, aucun renommage ; tout revient, rien n'est abîmé | `persist.write_resumed {…, outcome: "rolled_back"}` ; même avertissement |
 | un fichier qui n'a ni l'empreinte ancienne ni la nouvelle (changé par un autre outil depuis, ou abîmé par une coupure avec `none`) ; ou un fichier **déjà renommé** dont la copie gardée est **absente** ou **abîmée**, quand l'écriture ne peut pas se terminer | rien n'est touché ; la fiche reste | code `persist.write_torn` : la commande échoue, avec `backup.restore` et `persist.pending.resume {batch, accept: true}` (garder le disque tel qu'il est, explicitement) dans `hint_command` |
 
@@ -2158,7 +2167,7 @@ n'est `simulation` (aucun ne change le résultat d'une simulation).
 | `session.calls_file` | chemin ou vide | vide, `machine = none` ; `reasoning` (pas de copie sur disque sans demande) | — | — | `global` ; utilisateur, session ; `author` | `next_boundary` | — |
 | `session.args_log_bytes` | entier | 4 Mio, `machine = none` ; `reasoning` : 4 096 appels de 1 Kio, autant que `session.calls_capacity` | 0 à 1 Gio | octets par source | `global` ; projet, utilisateur ; `author` | `reload(resource("args_log"))` : l'anneau est alloué au premier appel de la source | — |
 | `persist.backups_kept` | entier | 5, `machine = none` ; `reasoning` : de quoi revenir sur quelques écritures successives d'un même fichier | 1 à 100 (jamais zéro copie gardée) | copies par chemin | `global` ; projet, utilisateur ; `author` | `next_boundary` | — |
-| `persist.sync` | choix | `full`, `machine = none` ; `to_measure: prep-scene-formats, Q-SC6, règle 6` (`docs/plan/P1-bancs-preparatoires/scene.md`) : `full` ou `once` | `full`, `once`, `none` (essais et bancs) | — | `global` ; projet, plateforme, session ; `author` | `next_boundary` (écritures suivantes) | — |
+| `persist.sync` | choix | `full`, `machine = none` ; `measure: bench/resultats/P1/prep-scene-formats.json` (Q-SC6, règle 6 : 16 fichiers de 1 Mio en 77,2 ms, EIQ 6,6 ms, sous 200 ms ; §3.4.1) | `full`, `none` (essais et bancs) | — | `global` ; projet, plateforme, session ; `author` | `next_boundary` (écritures suivantes) | — |
 | `persist.backup_dir` | chemin | `derived(user_data_dir, reads = ["os.user_data_dir"])`, puis `t3dd/backup` : `$XDG_DATA_HOME` sous Linux, `~/Library/Application Support` sous macOS, `%LOCALAPPDATA%` sous Windows ; un dossier de données, jamais un cache (§3.4.1) ; `fact: os.user_data_dir` | — | — | `global` ; utilisateur ; `author` | `next_boundary` | — |
 | `link.socket_dir` | chemin | `derived(user_runtime_dir, reads = ["os.user_runtime_dir"])`, puis `t3dd/` : `$TMPDIR` sous macOS, `$XDG_RUNTIME_DIR` sous Linux, `%LOCALAPPDATA%` sous Windows ; repli et vérifications en §3.9.1 ; `fact: os.user_runtime_dir` | — | — | `global` ; utilisateur ; `author` | `reload(module)` | — |
 | `link.max_connections` | entier | 4, `machine = none` ; `reasoning` (l'outil `t3dd`, qui rassemble les agents, plus trois appels directs) ; au-delà, `busy` | 1 à 64 | connexions | `global` ; projet, utilisateur, session ; `author` | `next_boundary` (connexions suivantes) | — |
@@ -2251,7 +2260,6 @@ LGPL-2.1-or-later, déjà cité par `deny.toml`).
 | `hyper-util` | 0.1.21 | sans défaut ; `tokio`, `server`, `http1` | MIT | idem | admise | idem |
 | `clap` | 4.6.8 | sans défaut ; `std`, `help`, `usage`, `error-context`, `suggestions` (construction dynamique, pas de `derive`) | MIT OR Apache-2.0 | idem | admise | `t3dd_cli` |
 | `getrandom` | 0.4.3 (déjà dans l'arbre par `uuid` ; clé déclarée une seule fois dans `[workspace.dependencies]`, par la section « Foundation » de `core.md`, et reprise ici par `workspace = true`) | défaut | MIT OR Apache-2.0 | idem | admise | `t3dd_link` (jeton) |
-| `rustix` (**seulement si la règle 6 retient `once`**) | 1.1.6 (2026-10-27) | sans défaut ; `std`, `fs` ; dépendance des seules plateformes Apple (`once` vaut `full` ailleurs) | Apache-2.0 WITH LLVM-exception OR Apache-2.0 OR MIT | sur Apple : `libc`, `errno`, `bitflags` : MIT OR Apache-2.0 (vérifié par `scene.md`, `67355ac` §10) | admise | `t3dd_command` : `rustix::fs::fsync`, un `fsync` simple que la bibliothèque standard n'offre pas sur une plateforme Apple (`sync_all` et `sync_data` y font `F_FULLFSYNC`) ; interface sûre, bibliothèque éprouvée et largement tirée par l'écosystème : son `unsafe` n'est pas le nôtre |
 | `jsonschema` | 0.61.2 | **sans défaut** (les options par défaut tirent la résolution HTTP et `rustls`) | MIT | idem | admise, **dépendance de test seulement** | tests de `t3dd_command`, `t3dd_mcp`, `t3dd_utcp` |
 | `schemars` | 1.2.3 | — | MIT | — | **non utilisée par nos crates** (écart, ci-dessous) ; présente par `rmcp` | — |
 
@@ -2317,6 +2325,7 @@ suites de conformité en CI), `getrandom` (éprouvée, interface sûre). Un tube
 | Codes d'erreur numériques | compacts | illisibles pour un agent, collisions entre domaines ; chaînes préfixées par domaine |
 | Socket TCP de boucle locale pour l'hôte sous macOS et Linux | identique sur les trois systèmes | toute application locale l'atteint, navigateur compris ; la socket de domaine Unix, dans un dossier en 0700, n'est atteinte que par l'utilisateur (la protection vient du dossier, §3.9.1). Gardée sous Windows, pour les trois formes, avec le jeton |
 | Tube nommé sous Windows | une connexion locale propre au système | sa sécurité par défaut donne la lecture à Everyone ; le réserver à l'utilisateur demande un appel non sûr (§3.9.1, DEC-083) |
+| `persist.sync = once` : un `fsync` simple par fichier, puis une seule vidange du disque par lot | six fois plus rapide que `full` pour 16 fichiers de 1 Mio (12,1 contre 77,2 ms, `prep-scene-formats`) | `full` tient déjà son seuil (règle 6) ; sur une plateforme Apple, la bibliothèque standard n'offre pas de `fsync` simple, et il faudrait `rustix`, une dépendance de plus pour un gain dont le défaut n'a pas besoin. Repris par amendement si un usage mesuré le demande |
 | Garder `xtask` sans dépendance, avec un catalogue écrit à la main | aucune dépendance | une surface écrite à la main (PIL-2) ; DEC-100 veut le banc porté avec le registre |
 | Gabarit UTCP de type `mcp` (le client UTCP passe par notre serveur MCP) | un seul serveur | contraire au principe d'UTCP (appel direct) ; garde les gabarits `cli` et `http` |
 
@@ -2381,7 +2390,7 @@ demande complète (candidates, conditions, seuils) est versée à
 | socket de domaine Unix ou TCP en boucle locale (macOS, Linux) | `prep-commandes-socket` (b) | domaine Unix, sauf si TCP est plus rapide de 20 % ou plus au p99 pour 256 octets et 64 Kio |
 | relais dans un processus à part (§3.1) | `prep-commandes-socket` (c) | gardé si le saut ajouté coûte ≤ 200 µs au p99 pour 256 octets et ≤ 2 ms pour 64 Kio ; sinon amendement : MCP et HTTP dans l'hôte |
 | liste MCP servie par `rmcp` ou pré-sérialisée (§3.12.2) | `prep-commandes-mcp-liste` | pré-sérialisée si, dans un catalogue de 2 000 outils, `rmcp` dépasse au p99 (temps serveur, l'un des transports) 2 ms pour une page de 100 outils ou 20 ms pour le parcours par curseur, et si le plan B fait mieux au-delà du bruit ; allocations publiées sans seuil |
-| `persist.sync` : `full` ou `once` (§3.4.1) | `prep-scene-formats`, Q-SC6 (`docs/plan/P1-bancs-preparatoires/scene.md`) | règle 6 : `full` si 16 fichiers de 1 Mio tiennent en 200 ms ; sinon `once` s'il fait mieux au-delà du bruit, et `rustix` entre ; sinon `full` |
+| `persist.sync` (§3.4.1) | `prep-scene-formats`, Q-SC6 (`docs/plan/P1-bancs-preparatoires/scene.md`) | **tranché** (`bench/resultats/P1/prep-scene-formats.json`, `6515a8d`, DEC-124) : `full`, 16 fichiers de 1 Mio en 77,2 ms (EIQ 6,6), sous 200 ms ; `rustix` n'entre pas ; synchronisation des dossiers dans le bruit à 16 et 256 fichiers, +4,8 ms pour un fichier |
 | raison de l'écart `schemars` (§3.3.1, §10) | `prep-commandes-compilation` (a) | justifié aussi par la compilation si `schemars` ajoute ≥ 1,0 s au build à froid ou ≥ 10 % à l'incrémental d'une crate de 50 types ; sinon par l'unicité de la réflexion seule |
 
 L'exemple `examples/p1-simulation` se lance sans fenêtre, se pilote entièrement par
@@ -2408,6 +2417,7 @@ aucun `[à mesurer]` n'est levé ici.
 | Demandes D2 et D4 de `workspace.md` §15.16 (amendement du lot d'outillage LT) | tests de parité et `dev_federation` marqués `#[ignore = "run by the command-parity step"]`, lancés par l'étape `command-parity` ; domaines du socle, de l'outil et `dev` publiés comme constantes de `t3dd_command`, lues par `dev.crate_graph.check` | §9.3, §12, §14 (`commandes-L1`, `L6`, `L7`) |
 | `docs/plan/P1-lots.md` §4, points 27 et 33 | `commandes-L7` attend `core-LT3` (LT en six passes) ; `commandes-L2` attend `core-L0b` (`syn`) ; le nom `CommandCoreSettings`, ses deux points d'entrée et les trois fichiers de `commandes-L8` sont écrits dans `core.md` : demandes passées à « fait » | §13 (demandes à `core.md`), §14 |
 | Lecture de conformité courte (trois mineurs) | `core-L0` et `core-L0b` nommés seuls auteurs de `[workspace.dependencies]` ; la capacité de l'anneau des deux réglages chemins devient la constante `PATH_SETTING_SLOTS` (4, la dernière valeur l'emporte) ; une parenthèse fermée | §4 (`apply_settings`), §9.4 (constantes), §13 |
+| Résultats de `prep-scene-formats` (`bench/resultats/P1/prep-scene-formats.json`, `6515a8d`, DEC-124), demande de `scene.md` §13 | `persist.sync` : défaut `full`, origine la mesure (16 fichiers de 1 Mio en 77,2 ms, EIQ 6,6, sous 200 ms), plus `[à mesurer]` ; `rustix` sort des dépendances, et `once` du réglage ; coût de la synchronisation des dossiers publié (dans le bruit à 16 et 256 fichiers, +4,8 ms pour un fichier) | §3.4.1, §9.4, §10, §11, §12, §13 (ce qui n'a pas pu être vérifié) |
 | `scene.md` Q1 et `reglages.md` Q6, conseil suivi (DEC-108) | le module `scene` et le refus d'une écriture de réglage par un système ne sont plus « sous réserve » | §9.2, §9.3, §13 (ce qui reste à accorder, réponses à `scene.md`) |
 
 ### Écarts
@@ -2719,8 +2729,7 @@ Deux réponses attendues par ce design étaient posées ailleurs : le module `sc
 - Écriture de fichiers (§3.4.1) : la durabilité d'un renommage sous macOS quand la commande
   répond (documentation d'Apple non trouvée) ; le remplacement atomique de `MoveFileExW` et
   l'absence de synchronisation de dossier sous Windows (documentation de Microsoft non lue sur
-  ce point) ; le coût de `full` et de `once` (Q-SC6, non mesuré) ; `rustix::fs::fsync` n'a pas
-  été essayé ; le verrou de `File::try_lock` n'a été essayé que sous macOS, et le fait qu'un
+  ce point) ; le verrou de `File::try_lock` n'a été essayé que sous macOS, et le fait qu'un
   verrou soit rendu à la mort du processus n'a pas été essayé (documenté pour `flock`) ; un
   lien dur suivi d'un renommage sur APFS n'a pas été essayé.
 - Que `sync_all` d'un dossier rende ses entrées durables sous APFS : aucune documentation
