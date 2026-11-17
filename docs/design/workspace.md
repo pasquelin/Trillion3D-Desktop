@@ -2,12 +2,12 @@
 
 | | |
 |---|---|
-| **Chantier** | P0 |
-| **Statut** | BROUILLON |
-| **Date** | 2026-11-17 (quatrième passe : séries publiées de C-1 reprises, bruit recalculé ; complété à la fusion du lot 3 par l'agent qui conduit le chantier ; passage à 1.100.0, DEC-118) |
-| **Specs d'entrée** | `docs/specs/modules-et-build.md` |
-| **Crates concernées** | `t3dd_profiling` (couche 0) ; hors des couches : l'outil `xtask` et l'exemple `examples/p0-profilage` |
-| **Designs dont celui-ci dépend** | aucun |
+| **Chantier** | P0 ; amendement 1 (§15) : P1, lot d'outillage LT de `core.md` |
+| **Statut** | SOUMIS |
+| **Date** | 2026-11-17 (quatrième passe : séries publiées de C-1 reprises, bruit recalculé ; complété à la fusion du lot 3 par l'agent qui conduit le chantier ; passage à 1.100.0, DEC-118) ; 2026-11-17, amendement 1 : le lot d'outillage LT de P1 (§15) |
+| **Specs d'entrée** | `docs/specs/modules-et-build.md` ; pour l'amendement 1, aussi `docs/specs/pilotage-et-automatisation.md` (par `commandes.md` et `reglages.md`) |
+| **Crates concernées** | `t3dd_profiling` (couche 0) ; hors des couches : l'outil `xtask`, l'exemple `examples/p0-profilage` et, par l'amendement 1, la bibliothèque des bancs `bench-runner` (`bench/shared`) |
+| **Designs dont celui-ci dépend** | P0 : aucun. Amendement 1 : `core.md` (§3.6, §3.11.4, §12, §14), `commandes.md` (§3.4, §3.12.1, §3.14, §12, §13), `reglages.md` (§3.15, §9, §12, §14), tous `SOUMIS` |
 
 Ce design est celui de P0. P0 est dispensé de la porte « design validé avant code »
 (DEC-013) : le code existe déjà, livré en quatre lots. Ce document ne conçoit donc rien de
@@ -15,6 +15,12 @@ neuf. Il **consigne** les choix faits, les alternatives rejetées et les répons
 défauts. Il est remis avec le rapport du chantier (`docs/plan/P0-squelette.md`,
 « Déroulé », point 3). Ce qui demande un accord du mainteneur y est écrit comme une
 demande, jamais comme acquis (§13).
+
+**Amendement 1 (P1).** Le §15 porte un amendement écrit en P1 : il **conçoit** le lot
+d'outillage LT de `core.md` (§14 de `core.md`), qui ne peut partir qu'après sa validation.
+Il ne relève pas de la dispense de DEC-013 : il passe la porte STOP-design avec `core.md`.
+Là où il change un choix de P0 (outil sans dépendance, commande du banc en bash, JSON écrit
+à la main, statuts de sortie), le texte de P0 est gardé comme historique et renvoie au §15.
 
 **Aucun chiffre de durée ni de gain n'est écrit sans le nom de son fichier de résultat.**
 Chaque médiane recopiée a été relue dans le fichier lui-même (`seconds.median`). La fiche
@@ -325,7 +331,9 @@ tourner l'outil, sans que rien n'y vaille mesure.
 
 **Sans dépendance.** L'outil lit et écrit le JSON à la main et lit sa ligne de commande à
 la main. Toute dépendance entrerait dans `Cargo.lock` et serait compilée par tout build
-`--workspace`, CI comprise (§11).
+`--workspace`, CI comprise (§11). *Changé par l'amendement 1 (§15.1) : en P1, `xtask`
+dépend de `t3dd_command`, de `bench-runner` et des analyseurs du registre ; le format passe
+à `t3dd.build-time.v2` (§15.5).*
 
 **La commande du banc**, `bench/temps-de-build/measure.sh`, lance une série de `cargo
 xtask build-time` :
@@ -639,7 +647,8 @@ une série parmi d'autres, pas un état stable. À remesurer en P1 et à chaque 
   douze exécutions par push.
 - **Build instrumenté compilé en CI** (`--all-features`). La seule feature d'aujourd'hui
   compile sur les trois systèmes ; le script dit quoi changer le jour où une feature sera
-  liée à une plateforme.
+  liée à une plateforme. *Remplacé par l'amendement 1 (§15.3) : la liste des features se
+  calcule par système, depuis les marques des manifestes (DEC-117).*
 - **L'outil de mesure tourne en CI**, un essai par mesure. Aucun de ses chiffres n'est une
   mesure : les fichiers s'appellent `<mesure>.not-a-measure.json`, gardés 7 jours.
 - **`cargo-deny`** est installé par `cargo install`, version 0.21.0 écrite une seule fois
@@ -675,6 +684,8 @@ pub fn is_profiler_connected() -> bool;
 pub fn let_last_events_leave();      // never in a frame: may sleep
 
 pub const INSTRUMENTED: bool;
+pub enum InstrumentationMode { Off, Full, OnDemand } // amendment 1 (§15.9)
+pub const INSTRUMENTATION_MODE: InstrumentationMode;
 pub const TRACY_RELEASE: &str;       // "0.14.1"
 pub const TRACY_PROTOCOL_VERSION: u32; // 82
 pub const TRACY_ADDRESS: Ipv4Addr;   // loopback
@@ -859,6 +870,8 @@ lance depuis le terminal, sans interaction, écrit sa progression et ses erreurs
 sortie d'erreur, et sort avec un statut stable : 0 succès, 1 échec, 2 ligne de commande
 non comprise. Les mesures de `xtask`, sa vérification du graphe et l'exemple répondent en
 JSON ; **les scripts de contrôle et les aides répondent en texte** (écart à PIL-6, §13).
+*L'amendement 1 (§15.8, §15.12) remplace cette surface en P1 : commandes `dev.*` du
+registre, enveloppe JSON, statuts de `commandes.md` §3.12.1.*
 
 | Commande ou requête | Arguments | Résultat | Effet | Destructrice ? | Événements émis |
 |---------------------|-----------|----------|-------|:---:|-----------------|
@@ -1280,6 +1293,29 @@ le texte des questions est laissé tel qu'il a été posé :
 9. **Reprendre les séries publiées** avec la version finale de la commande du banc, ou
    accepter l'écart déclaré plus haut ?
 
+### Questions de l'amendement 1 (lot LT de P1)
+
+Posées au mainteneur à la porte de ce design, avec `core.md`. Chacune porte la
+recommandation de l'architecte ; rien n'est acquis avant sa réponse.
+
+| # | Question | Recommandation | Où |
+|:--:|----------|----------------|-----|
+| A1 | **Lecture de DEC-100 après le portage du banc.** DEC-100 n'admet les trois scripts bash que « jusqu'au portage du banc dans `cargo xtask` ». Le portage fait, que deviennent `tools/check-conformite.sh` et `tools/check.sh` ? | `tools/check-conformite.sh` se porte en Rust dans LT (`dev.conformity.check`) : ses reports sont des problèmes d'analyse que le bash tient mal. `tools/check.sh` reste en bash, **réduit à une liste d'étapes qui n'appellent que `cargo` et `cargo xtask call`**, sans logique : toute sa logique actuelle (projets de `bench/`, outil de mesure de bout en bout, choix des features) passe en Rust. C'est la commande que `AGENTS.md`, la CI et les relectures nomment ; `dev.check.run` la rejoint au registre. Le porter entièrement se reposerait en P2 | §15.7, §15.8 |
+| A2 | **La section « Licences » du contrôle de conformité** (lot de la CI de P0, clos) : la porter, ou la retirer ? | La retirer : elle refait l'étape `deny` de `tools/check.sh`, que la CI lance déjà dans le même job. Une seule voie pour les licences | §15.7 |
+| A3 | **Fichiers du lot LT** : `core.md` §14 ne lui donne pas `.github/workflows/ci.yml` (nouvelles étapes, listes de features par système), `bench/shared/**` (§15.5), la ligne `members` du `Cargo.toml` racine (« seul L0 touche le `Cargo.toml` racine »), ni le test qui compare ses listes à `xtask` dans chaque projet de `bench/` | Les lui donner, par un amendement de `core.md` §14 que son architecte écrit : ces fichiers n'ont plus de propriétaire (lots de P0 et bancs fusionnés), et rien d'autre ne les touche pendant LT | §14, §15.5 |
+| A4 | **`bench-runner` entre dans le workspace**, membre hors couches comme `xtask`, pour être l'endroit unique de la partie « machine » des bancs et des listes de variables de build | Oui : sinon la même logique vit deux fois (`xtask` et `bench/shared`), ou un banc compile tout `xtask` | §15.5, §15.13 |
+| A5 | **« Chaque entrée de `[workspace.dependencies]` est citée par un design »** : un chantier dont aucun design n'est écrit (P2 à P10) n'a pas de design qui cite sa pile | Admettre la citation par la table de `docs/regles/04-stack-imposee.md` tant qu'aucun design du chantier de la ligne n'est `VALIDÉ` ; ensuite, seule une section 10 de design compte | §15.2 |
+| A6 | **Le suffixe `_unchecked`** : refuser seulement une fonction de chez nous qui porte ce nom, et admettre l'appel d'une fonction sûre d'une bibliothèque qui le porte (`toml_parser::Raw::new_unchecked`) | Oui : un appel `unsafe` est déjà refusé par `unsafe_code = "forbid"` ; le nom seul, chez un tiers, ne dit rien | §15.7 |
+| A7 | **Un seul jeu de statuts de sortie** : celui de `commandes.md` §3.12.1 pour tout l'outillage (`xtask`, `bench-runner`, la série) ; la charge illisible (4 de `bench-runner`, 4 de `measure.sh`) devient un refus (3, code `load_unreadable`) ; l'échec du masquage (5 de `measure.sh`) disparaît | Oui | §15.5 |
+| A8 | **Cache de build partagé entre arbres de travail** : le protocole et la règle de décision du §15.11 ; la décision elle-même au rapport de P1, avant P2 | Accepter le protocole ; trancher sur les chiffres du rapport | §15.11 |
+| A9 | **Étape `module-presence` en local** : profil `dev` seulement (quatre builds de `p1-simulation`), le profil `release` en CI seulement | Oui : la marque de construction ne dépend pas du profil (`core.md` §3.2) ; la CI couvre le profil livré | §15.8 |
+
+Lecture à confirmer par l'architecte de `core.md` (pas une question au mainteneur) :
+`dev.math_usage.measure` compte, par crate, les éléments de `t3dd_math` qu'elle nomme, et
+liste les éléments publics de `t3dd_math` que personne ne nomme (§3.11.4 : « une méthode
+n'existe chez nous que quand une crate en a besoin »). `core.md` n'en dit que « appels par
+crate » (§9).
+
 ## 14. Découpage en lots
 
 P0 n'a pas eu de design avant le code : le tableau « Ordre et fichiers » du brief en a
@@ -1296,11 +1332,666 @@ Fichiers partagés entre lots : `Cargo.toml` (L1, L2, L3), `Cargo.lock` (L1, L2)
 `.cargo/config.toml` (L2, L3). Les lots se sont suivis ; l'agent qui conduit le chantier
 a raccordé ces fichiers à chaque fusion (écart déclaré en §13).
 
+### Le lot LT de P1 (amendement 1), en six passes
+
+LT est **un** lot de `core.md` (§14), avec un seul propriétaire. Il est trop gros pour une
+seule livraison relue : il se livre en **six passes**, chacune sur sa branche, partie de
+`develop` après la fusion de la précédente, relue (DEC-078, DEC-121), contrôlée et fusionnée
+avant que la suivante parte ; **jamais deux passes en même temps** (`core.md` §14). Les
+fichiers propres à une passe sont des fichiers neufs à elle (colonne « fichiers neufs ») ;
+les fichiers communs (`tools/check.sh`, `xtask/src/main.rs`, `.github/workflows/ci.yml`,
+`docs/manual/workspace-tools.md`) ne sont jamais ouverts par deux passes à la fois, puisque
+les passes se suivent. Aucun autre lot de P1 n'y touche (`core.md` §14).
+
+| Passe | Contenu | Fichiers neufs ou propres à la passe | Fichiers communs touchés | Dépend de | Critère de fin |
+|-------|---------|--------------------------------------|--------------------------|-----------|----------------|
+| LT1 graphe et features | §15.2 (contrôles de `core.md` §3.6, dépendances refusées ou réservées, entrées de `[workspace.dependencies]` citées, clé `paths`) ; §15.3 (marques de features, listes par système) ; §15.9 (`instrumentation-on-demand`) | `xtask/src/crate_graph/**` (le module actuel scindé), `xtask/src/features.rs`, `crates/t3dd_profiling/**` | `tools/check.sh` (listes de features), `ci.yml` (commentaires et étapes de features), `xtask/src/main.rs`, la page de manuel | ce design et `core.md` validés ; L0 de `core.md` (ses clés de manifeste et la section « Foundation ») | tests du §15.2, du §15.3 et du §15.9 ; `tools/check.sh` passe ; CI des trois systèmes à la fin du chantier |
+| LT2 série et bancs | §15.5 (`bench-runner` dans le workspace, listes uniques, statuts, format v2, série en Rust, mode `fresh-tree`) ; §15.6 (étape `bench` en Rust, manifestes des bancs) ; suppression de `bench/temps-de-build/measure.sh` | `xtask/src/build_time/series.rs`, `xtask/src/bench_projects.rs`, `bench/shared/**`, `bench/temps-de-build/**`, le test de listes de chaque projet de `bench/` | `xtask/src/build_time/**`, `xtask/src/provenance.rs`, `xtask/src/process.rs`, `tools/check.sh`, la ligne `members` du `Cargo.toml` racine (question A3), la page de manuel | LT1 ; `serde_json` déclaré par L0 de `core.md` (section « Commands ») | tests du §15.5 et du §15.6 ; une série d'essai de chaque mesure jouée de bout en bout (pas une mesure) ; `tools/check.sh bench` passe |
+| LT3 commandes `dev.*` | §15.8 (macro de `commandes.md`, `catalog`, `call`, chaque outil devenu commande, JSON par `serde_json`, `dev.check.run`, `dev.math_api.check`, `dev.math_usage.measure`, étapes `command-parity` et `math-api`) | `xtask/src/commands/**` | `xtask/src/main.rs`, `xtask/src/cli.rs` et `xtask/src/json.rs` (retirés), `tools/check.sh`, `ci.yml`, la page de manuel | LT2 ; L1 et L2 de `commandes.md` (`t3dd_command`, `t3dd_command_macros`) | `cargo xtask catalog` valide contre le schéma `t3dd.catalog.v1` ; tests du §15.8 ; le test de fédération de `commandes.md` (son L7) passe une fois ce lot-là fusionné |
+| LT4 conformité en Rust | §15.7 : `dev.conformity.check`, ses reports, le corpus de cas versionné ; suppression de `tools/check-conformite.sh` après la preuve d'égalité | `xtask/src/conformity/**`, `xtask/tests/conformity/**` | `tools/check.sh` (étape `conformity`), la page de manuel | LT3 ; `toml_parser` et `syn` déclarés dans `[workspace.dependencies]` (L0 de `reglages.md` ou de `scene.md`) ; réponses A1, A2, A6 | égalité des verdicts avec le script sur le corpus et sur le dépôt, aux changements voulus près (listés) ; chaque report d'`ETAT.md` couvert par un cas |
+| LT5 réglages | §15.4 : `dev.hardcoded.check` et l'étape `hardcoded`, bloquante ; l'étape `settings-coverage` ; réglages `dev.*` passés au registre | `xtask/src/hardcoded/**`, `xtask/src/settings.rs` | `tools/check.sh`, `ci.yml`, la page de manuel | LT4 ; L1 à L4 de `reglages.md` | échantillons de `reglages.md` testés ; taux de fausses alertes publié sur le code de P1 ; les deux étapes dans `--help` et dans la CI |
+| LT6 modules | §15.8 : l'étape `module-presence` (`t3dd project.module.check` et `check_presence` sur `p1-simulation`) | `xtask/src/module_presence.rs` | `tools/check.sh`, `ci.yml`, la page de manuel | LT5 ; L7 et L8 de `core.md` ; `t3dd_cli` (`commandes.md`) | les cas du §12 de `core.md` (« module non choisi ») passent ; un binaire à marque fausse est refusé |
+
+L'ordre suit les dépendances : LT1 et LT2 n'attendent aucun code de P1 hors L0 ; LT3
+attend le registre de commandes ; LT5 celui des réglages ; LT6 l'exemple et l'outil `t3dd`.
+Si `reglages.md` livre avant `commandes.md`, LT4 et LT5 ne s'échangent pas : LT5 déclare
+ses commandes avec la macro de LT3.
+
 ## 15. Amendements
 
-Aucun. Les passes du 2026-11-17 ne sont pas des amendements : le design n'est pas validé.
-Si la relecture du lot 3 fait refaire une série, ses chiffres se reportent ici avant la
-porte.
+Les passes de P0 du 2026-11-17 ne sont pas des amendements : le design n'a jamais été
+validé (DEC-013). L'amendement 1 ci-dessous n'est donc pas écrit sur un design validé : il
+ne fait pas passer le statut à `AMENDÉ`, il fait passer le design à `SOUMIS`, et le
+mainteneur le valide avec `core.md`, dont il est la condition (`core.md` §14, ligne LT).
+
+### Amendement 1 — le lot d'outillage LT de P1 (2026-11-17)
+
+**Pourquoi.** `core.md` §14 fait de LT **le seul lot qui écrit `xtask/**` et
+`tools/check.sh`** ; les autres designs de P1 lui inscrivent des demandes. LT ne part
+qu'après « un amendement validé de `docs/design/workspace.md` ». Cet amendement dit, pour
+chaque demande, ce que l'outillage fait, où, par quelle commande (règle n°3), avec quels
+réglages (règle n°4), comment il se teste, et ce qui reste ouvert (questions A1 à A9, §13).
+Il ne contient pas de code. Il ne cite que des mesures déjà publiées ; aucun chiffre neuf.
+
+**Les demandes reçues**, et où elles sont traitées :
+
+| Demande | D'où | Ici |
+|---------|------|-----|
+| contrôles de `core.md` §3.6 dans `dev.crate_graph.check` : socle → module, `requires`, domaines, `public-deps`, script de build (DEC-094), hôtes, marques `only_in`, `default-only-in`, marques de features ; dépendance refusée vers `trillion3d-math` ; `glam`, `wide`, `ultraviolet` réservées à `t3dd_math` | `core.md` §3.6, §3.11.4, §14 | §15.2 |
+| chaque entrée de `[workspace.dependencies]` citée par un design (le lint `unused_workspace_dependencies` est coupé) | lot `P1-toolchain-1-100`, `ETAT.md` | §15.2 |
+| la clé `paths` de la configuration de Cargo ; `toolchain.linker` qui ignore `-C linker=` ; couleur des builds mesurés laissée à l'environnement | `P1-coeur.md`, « Reçu de P0 » | §15.2, §15.5 |
+| features propres à une plateforme ; `--all-features` dans `tools/check.sh` et la CI | DEC-117, `core.md` §3.6, §14 | §15.3 |
+| `dev.hardcoded.check`, étapes `hardcoded` (bloquante) et `settings-coverage` | `reglages.md` §3.15, §12, L5 ; DEC-108 (Q5) | §15.4 |
+| `measure.sh` porté en Rust en `dev.build_time.run_series` ; `bench-runner` ; un seul jeu de statuts ; listes de variables de build mises en commun | DEC-100, `commandes.md` §3.14, `ETAT.md` | §15.5 |
+| l'étape `bench` de `tools/check.sh` ; `[lints.cargo] unused_dependencies = "deny"` dans les manifestes des bancs | lot `P1-prep-maths`, lot `P1-toolchain-1-100` | §15.6 |
+| `tools/check-conformite.sh` (hors « Licences ») et ses reports | `core.md` §14 ; lots `P1-conformity-script-fixes`, `P1-conformity-quoted-names` | §15.7 |
+| commandes `dev.*`, `cargo xtask catalog`, `cargo xtask call`, étape `command-parity`, `dev.math_api.check`, `dev.math_usage.measure`, étape `project.module.*` sur `p1-simulation`, page de manuel | `commandes.md` §3.14, §13 ; `core.md` §3.6, §9, §12 | §15.8 |
+| feature `instrumentation-on-demand` de `t3dd_profiling` | `core.md` §13 ; « Reçu de P0 » | §15.9 |
+| Rust 1.100 ; reprise des chiffres de C-1 | DEC-118, DEC-092 | §15.10 |
+| cache de build partagé entre arbres, à trancher avant P2 | §3.5, EX-11, « Reçu de P0 » | §15.11 |
+
+#### 15.1 Ce qui change dans les choix de P0
+
+| Choix de P0 | Devient | Pourquoi |
+|-------------|---------|----------|
+| `xtask` sans dépendance, JSON et ligne de commande écrits à la main (§3.4, §11) | `xtask` dépend de `t3dd_command` (et de sa macro), de `serde_json` (par lui), de `bench-runner`, puis de `syn` (LT4, LT5), `toml_parser` (LT4) et `t3dd_settings` (LT5). Le module `json.rs` et le lecteur de ligne de commande `cli.rs` disparaissent : une seule implantation du JSON dans le workspace, une seule lecture des arguments (celle des commandes) | `commandes.md` §3.14 (fournisseur externe déclaré avec la macro) ; DEC-100 (banc porté avec le registre) ; DEC-072 (ce qui est commun vit à un seul endroit). Le coût que P0 voulait éviter reste hors de C-1 : `xtask` n'est pas membre par défaut, `cargo build` ne le construit pas ; un build `--workspace` compile déjà `t3dd_command`, `serde_json` et `syn` pour le moteur |
+| ligne de commande `cargo xtask build-time …`, `cargo xtask crate-graph` | `cargo xtask catalog`, `cargo xtask call <nom> --args '<json>'`, `cargo xtask help` ; pour une personne, `t3dd dev …` (fédération, `commandes.md` §3.14). Pendant LT1 et LT2, avant le registre, les anciennes formes restent ; LT3 les retire | `commandes.md` §3.14, §13 |
+| statuts 0, 1, 2 pour `xtask` ; 0 à 5 pour `measure.sh` ; 0 à 4 pour `bench-runner` | un seul jeu : celui de `commandes.md` §3.12.1 (question A7) | « Un seul jeu de statuts de sortie au portage en Rust » (`ETAT.md`) |
+| `bench/temps-de-build/measure.sh` en bash | `dev.build_time.run_series`, en Rust ; le script est retiré | DEC-100 |
+| `tools/check-conformite.sh` en bash | `dev.conformity.check`, en Rust (question A1) | §15.7 |
+| `tools/check.sh` porte de la logique (projets de `bench/`, outil de mesure de bout en bout) | une liste d'étapes qui n'appellent que `cargo` et `cargo xtask call` (question A1) | DEC-100 ; une seule logique, en Rust, testée |
+| `t3dd.build-time.v1` | `t3dd.build-time.v2` (§15.5) ; les résultats v1 publiés restent tels quels, jamais convertis | le sens de `toolchain.linker` change ; politique de version du §3.4 |
+
+**Risque accepté.** Un outil de contrôle qui dépend du moteur ne se compile pas quand le
+moteur ne compile pas : les étapes `crate-graph`, `conformity`, `hardcoded` échouent alors
+avec l'erreur de compilation. Ce n'est pas un trou : l'étape `clippy` échoue en même temps
+et dit pourquoi, et rien ne se fusionne sans toutes les étapes.
+
+#### 15.2 `dev.crate_graph.check` : les contrôles ajoutés
+
+**Ce qui est fait, et où.** Le module `xtask/src/crate_graph.rs` (1 277 lignes) est scindé
+en `xtask/src/crate_graph/` : la lecture (`cargo metadata --no-deps`, `Cargo.lock`, la
+table `tools/crates.tsv`, la carte), un fichier par famille de contrôles, et le rapport.
+Chaque violation garde un **identifiant stable** (`commandes.md` §3.14) et reçoit des
+champs structurés (crate, dépendance, clé, fichier) : le report de P0 « des champs
+structurés dans chaque violation » (§9) est tenu.
+
+| Contrôle | Données lues | Refuse | Identifiant |
+|----------|--------------|--------|-------------|
+| socle → module | `kind` de `[package.metadata.t3dd]` et le graphe des dépendances normales | une crate `kind = "socle"` qui dépend d'une crate `kind = "module"` | `socle-depends-on-module` |
+| `requires` | `[package.metadata.t3dd.module] requires`, dépendances Cargo | un `requires` absent des dépendances Cargo, ou qui nomme un module inconnu | `requires-not-a-dependency`, `requires-unknown-module` |
+| domaines | `name` et `extra-domains` de chaque module ; domaines du socle (liste de `commandes.md`, lue dans le catalogue des domaines du socle quand il existe, à défaut un réglage, plus bas) | un domaine possédé deux fois | `domain-owned-twice` |
+| `public-deps` (EX-2) | `public-deps` et dépendances Cargo | une dépendance publique déclarée qui n'est pas une dépendance | `public-dep-not-a-dependency` |
+| script de build (DEC-094) | champ `build` de la cible `custom-build` dans `cargo metadata`, clé `build-script = "<design>#<section>"` | une de nos crates (membre) qui a un script de build sans la clé ; une clé dont le fichier ou la section n'existe pas (titre de section lu dans le fichier) | `build-script-unjustified`, `justification-not-found` |
+| hôtes | `kind = "tool"`, `hosts` ; graphe résolu d'un jeu du workspace (`cargo metadata` de `examples/p1-simulation`, **sans** `--no-deps`, `--filter-platform` par système) | une crate d'outil, ou un module d'hôte « éditeur » seulement, dans le graphe d'un jeu | `tool-in-game`, `editor-module-in-game` |
+| marques `only_in` | marques de `p1-simulation` (clé de son manifeste, `core.md` §3.2), `requires` | un module `development` requis par un module `test` ou `all` ; un module `test` requis par un module `all` | `only-in-widens` |
+| `default-only-in` | la clé | une valeur hors de `all`, `test`, `development` | `default-only-in-invalid` |
+| marques de features (DEC-117) | `[package.metadata.t3dd.platform-features]` | §15.3 | §15.3 |
+| dépendance refusée | dépendances de **tous** les membres, toutes sortes | toute dépendance vers une crate de la liste refusée (`trillion3d-math` par défaut) | `refused-dependency` |
+| dépendance réservée | idem | `glam`, `wide`, `ultraviolet` ailleurs que dans `t3dd_math` (DEC-072) | `reserved-dependency` |
+| entrée de `[workspace.dependencies]` citée | le `Cargo.toml` racine ; la section « 10. Stack et dépendances » de chaque design de `docs/design/` (première colonne de ses tables, nom entre accents graves) ; les tables de `docs/regles/04-stack-imposee.md` et leur colonne « Chantier » ; le statut de chaque design | une entrée citée par aucun design, ni par la table de la pile d'un chantier dont aucun design n'est `VALIDÉ` (question A5) | `workspace-dependency-uncited` |
+| clé `paths` de Cargo | les fichiers de configuration que Cargo fusionne pour la racine, trouvés comme l'outil de mesure les trouve déjà (`cargo_configuration_files`, §3.4), plus `CARGO_HOME/config.toml` | une clé `paths` dans l'un d'eux | `cargo-paths-override` |
+
+Ce que la nouvelle famille « citée par un design » ne fait pas : elle ne compare pas la
+version de l'entrée à celle du design (la résolution de L0 le fait, `core.md` §14) ; elle
+lit du texte de documentation, provisoire et en français (DEC-059) : le titre « 10. Stack
+et dépendances » est une constante de l'outil, comme le titre de la carte (§3.3), et la
+même règle vaut : si les designs sont traduits, la constante change dans le même commit, et
+sinon le contrôle échoue bruyamment (aucun design lu).
+
+Limite de la clé `paths` : une valeur passée par `--config` sur la ligne de commande d'un
+build ne se voit pas ; elle ne vit pas dans le dépôt.
+
+**Commande.** `dev.crate_graph.check` (`control` : lance `cargo metadata`). Étape
+`crate-graph` de `tools/check.sh`, inchangée de nom.
+
+**Réglages** (projet seulement : aucune source de session, pour qu'une fusion ne passe pas
+par une valeur tapée ; table complète au §15.12) : `dev.crate_graph.refused_dependencies`
+(`["trillion3d-math"]`), `dev.crate_graph.reserved_dependencies`
+(`{ glam, wide, ultraviolet → t3dd_math }`), `dev.crate_graph.socle_domains` (repli tant
+que `commandes.md` ne publie pas la liste), `dev.crate_graph.game_workspaces`
+(`["examples/p1-simulation"]`).
+
+**Tests.** Pour chaque identifiant, un workspace d'essai qui le déclenche et un voisin qui
+passe (outillage d'essai existant, `xtask/src/test_support.rs`) ; le test sur le vrai
+workspace (§3.3) passe. Pour la citation : un design d'essai qui cite, un qui ne cite pas,
+une ligne de pile d'un chantier validé que plus rien ne cite.
+
+#### 15.3 Les features propres à une plateforme (DEC-117)
+
+**La marque.** Celle de `core.md` §3.6 :
+`[package.metadata.t3dd.platform-features] <feature> = { platforms = ["macos"], design = "<design>#<section>" }`.
+`platforms` prend ses valeurs dans `macos`, `linux`, `windows` (les trois systèmes de la
+CI ; constante de structure, une valeur de plus serait une plateforme de plus pour tout le
+projet).
+
+**Le contrôle** (dans `dev.crate_graph.check`) refuse : une marque qui nomme une feature
+que la crate n'a pas (`platform-feature-unknown`) ; une plateforme hors de la liste
+(`platform-unknown`) ; un renvoi `design` dont le fichier ou la section manque
+(`justification-not-found`) ; **une feature qui active une feature marquée sans être
+marquée elle-même, sur les mêmes plateformes ou moins** (`platform-feature-leaks`) — sans
+ce dernier, une feature « portable » tirerait une feature d'un seul système, et la règle
+de DEC-117 se contournerait.
+
+**Ce que deviennent `--all-features`.** Une commande nouvelle,
+`dev.features.list { platform }` (`control` : lance `cargo metadata`), rend la liste des
+features du workspace permises sur un système : toutes, sauf celles marquées pour d'autres
+systèmes, sous la forme que Cargo prend avec `--workspace`
+(`--features <paquet>/<feature>,…`). Les étapes `clippy-all-features`,
+`test-all-features` et `doc` de `tools/check.sh` passent cette liste au lieu de
+`--all-features`, pour le système où elles tournent ; leurs noms ne changent pas (la CI
+les appelle par leur nom). Tant qu'aucune feature n'est marquée — c'est le cas en P1,
+`core.md` §10 —, la liste vaut `--all-features` sur les trois systèmes : rien ne change
+dans ce qui est compilé. Une feature non marquée est donc construite et testée sur les trois
+systèmes de la CI, comme DEC-117 le veut.
+
+`deny.toml` garde `all-features = true` : les licences se contrôlent sur tout ce qui peut
+entrer dans un build, quel que soit le système.
+
+**Réglages.** Aucun : la marque est une donnée du manifeste, et la liste se calcule.
+
+**Tests.** Workspace d'essai : une feature marquée `macos` absente de la liste `linux` et
+présente dans la liste `macos` ; chaque refus ci-dessus ; sur le vrai workspace, la liste
+égale `--all-features` (test qui échouera, volontairement, le jour où une feature sera
+marquée : il nomme ce qu'il faut relire).
+
+#### 15.4 Les valeurs en dur et la couverture des réglages
+
+**`dev.hardcoded.check`** fait exactement ce que `reglages.md` §3.15 spécifie ; ce design
+n'en change rien, il dit où et comment il tourne.
+
+- **Où** : `xtask/src/hardcoded/` ; analyse par `syn` (options `full`, `visit`, version de
+  `reglages.md` §10), fichier par fichier, en parallèle sur les cœurs de la machine
+  (threads de la bibliothèque standard, hors de toute frame : l'outil n'est pas le moteur).
+- **Ce qu'il lit** : les fichiers `.rs` sous `dev.hardcoded.paths` (défaut
+  `crates/*/src`), hors `#[cfg(test)]` (module et élément) ; `tests/`, bancs et exemples
+  sont hors du défaut.
+- **Ce qu'il rend** : une enveloppe dont chaque refus porte le fichier, la ligne, la
+  colonne, le littéral et la raison (identifiant stable : `literal-in-expression`,
+  `literal-array-length`, `fixed-constant-without-kind`) ; le nombre de fichiers lus.
+- **Bloquant dès son entrée** (DEC-108, Q5 ; lecture de l'architecte de `reglages.md` à
+  confirmer, `ETAT.md`) : un refus fait sortir la commande en 1 et échouer l'étape
+  `hardcoded`, que la CI lance. Aucune période d'avertissement.
+- **Ce qui le lève** : une constante nommée et justifiée (`Fixed (<sorte>):`), ou la liste
+  `dev.hardcoded.allowed_literals` — un réglage de source « projet » seulement, donc chaque
+  ajout est un commit relu.
+- **Tests** : les échantillons positifs et négatifs que fournit `reglages.md` (§14, L5),
+  versionnés sous `xtask/tests/hardcoded/` ; un fichier qui ne s'analyse pas fait échouer
+  (jamais « rien trouvé » sur un fichier illisible) ; le taux de fausses alertes sur le
+  code de P1 est publié au rapport de P1 (`[à mesurer]` de `reglages.md`).
+
+**L'étape `settings-coverage`** lance ce que `reglages.md` a écrit (son L4) : le test
+`settings_coverage` (marqué `#[ignore = "run by the settings-coverage step"]` pour ne pas
+tourner deux fois dans l'étape `test` ; l'étape le lance avec `--ignored` sur sa seule
+cible), puis `setting.coverage.check` par l'outil `t3dd` sur `p1-simulation` sans fenêtre,
+dont le rapport va dans le dossier brut (`bench/resultats/brut/settings-coverage/<date>/`,
+ignoré par git) pour que le rapport de chantier le recopie. Seuil : 100 % (C-9).
+
+**Réglages de l'outillage au registre.** À LT5, les options de `xtask` deviennent des
+réglages déclarés avec la macro de `reglages.md`, domaine `dev`, portée `global`, résolus
+par `t3dd_settings` avec le dépôt du moteur comme projet (`settings/project.toml` à la
+racine, `reglages.md` §9) ; les arguments d'une commande sont la source « session ». Avant
+LT5, ce sont des arguments avec leur défaut, comme en P0.
+
+#### 15.5 La commande du banc en Rust : `dev.build_time.run_series`
+
+**Ce qui est fait.** La logique de `bench/temps-de-build/measure.sh` (352 lignes) passe en
+Rust ; le script est retiré au même commit que la fiche du banc change sa commande.
+
+**S'appuyer sur `bench-runner` ou l'absorber : il devient l'endroit unique** (question A4).
+
+- `bench/shared` (`bench-runner`) fait déjà, en Rust, presque tout ce que fait le script :
+  verrou de la machine, refus (compilateur, Cargo, autre banc, arbre modifié), attente
+  d'une machine calme, conditions avant et après, masquage du dossier personnel et du nom
+  d'utilisateur, un seul JSON jamais écrasé. Le réécrire dans `xtask` en ferait deux.
+- Il **entre dans le workspace**, membre hors couches comme `xtask` (sa table
+  `[workspace]` et son `Cargo.lock` partent ; ses lints deviennent `workspace = true` ; sa
+  version de `serde_json` devient celle du workspace). Il n'est pas membre par défaut :
+  `cargo build`, donc C-1, ne le construit pas. Les projets de `bench/`, hors du workspace,
+  gardent leur dépendance par chemin (`../shared`) : Cargo résout les champs hérités d'un
+  paquet pris par chemin dans son propre workspace `[à vérifier sur la machine au début de
+  LT2 : un projet de banc construit avec `--locked` après le changement]`.
+- Il expose, en plus de `main(&mut dyn Bench)`, ses pièces comme fonctions : prendre et
+  rendre les verrous, faire les refus, attendre le calme, relever les conditions, masquer.
+  `xtask` s'en sert sans passer par `Bench`, parce que la série chronomètre elle-même ses
+  builds (`dev.build_time.measure`) au lieu de lancer un programme.
+- Il s'exclut lui-même des refus : le processus qui lance la série (et ses parents,
+  `cargo` compris) n'est jamais « un autre banc » ni « un compilateur qui tourne » — c'est
+  déjà sa règle pour ses lanceurs.
+- Le dossier verrou de `measure.sh` (`/tmp/t3dd-build-time-bench.lock`), que
+  `bench-runner` tient pour exclure le script, n'a plus de raison d'être une fois le script
+  retiré : LT2 le retire, et seul reste le verrou par fichier du système.
+
+**Les listes de variables de build, mises en commun.** Les variables qui changent ou
+situent un build (`xtask/src/provenance.rs`), celles qui redirigeraient git et la
+ponctuation qu'un shell prend telle quelle (`xtask/src/process.rs`) vivent une seule fois,
+dans `bench-runner`, en constantes publiques documentées. `xtask` et chaque banc les
+prennent de là. Les tests qui comparaient des copies au texte de `xtask`
+(`the_lists_shared_with_xtask_are_the_same`, `the_variable_lists_follow_xtask` dans
+`prep-maths`, et leurs pareils dans les autres projets de `bench/`) sont retirés avec les
+copies. Ce qu'un banc écartait volontairement (`LEFT_OUT_OF_XTASK`) devient une liste à
+part, nommée, avec sa raison, dans `bench-runner`.
+
+**La série.** `dev.build_time.run_series` (`persist` : écrit les fichiers du banc par
+`replace_file`, `commandes.md` §3.4.1) prend : un nom de série, la mesure (`cold`,
+`incremental`, `no-change`, `fresh-tree`, ce dernier au §15.11), les arguments de
+`dev.build_time.measure` (essais, profil, crate modifiée, dépendants permis, arguments de
+Cargo) et un dossier de résultats. Dans l'ordre :
+
+1. lit ses arguments et ses réglages ; refuse (2) ce qu'il ne comprend pas, avant tout
+   verrou ;
+2. refuse (3) un fichier de la série qui existe déjà, et un dossier de résultats que git
+   verrait (ni ignoré ni hors du dépôt) : la mesure copie l'arbre tel que git le voit
+   (§3.4), un résultat non ignoré serait copié dans la mesure suivante. Par défaut :
+   `bench/resultats/brut/temps-de-build/<date>/`, ignoré ; un résultat publié y est pris et
+   versé dans `bench/resultats/P1/` par un commit ;
+3. prend les verrous et fait les refus de `bench-runner` (dont l'arbre modifié) ;
+4. attend une machine calme (pas de pause de refroidissement : aucun build ne précède
+   l'attente, le build d'amorçage est dans la mesure) puis refait les refus ;
+5. relève les conditions, lance `dev.build_time.measure` dans le même processus, relève les
+   conditions ;
+6. relit le commit, l'arbre et les programmes ; un écart range le résultat en échec
+   (règle de `bench-runner`) ;
+7. écrit **un** fichier : l'enveloppe de résultat de `bench-runner`, qui reçoit un champ
+   `format` (`t3dd.bench-run.v1`) et porte, dans son résultat, le document
+   `t3dd.build-time.v2` de la mesure ; plus le journal de la mesure, masqué. Le relevé
+   `<nom>.conditions.txt` disparaît : les conditions sont dans l'enveloppe, en JSON
+   (report PIL-6 de P0).
+
+Le masquage du dossier de résultats (le script l'écrivait `<results folder>`) n'a plus
+d'objet : le dossier est sous la racine du dépôt et s'écrit relatif à elle, comme dans
+`bench-runner`.
+
+**Un seul jeu de statuts de sortie** (question A7), celui de `commandes.md` §3.12.1, pour
+`xtask`, `bench-runner` et la série : 0 fait ; 1 échec (dont la mesure qui échoue et un
+résultat rangé en échec) ; 2 ligne de commande ou réglage incompris, ou un chemin
+(dossier personnel, nom d'utilisateur) qui ne se masque pas (non UTF-8, retour à la ligne) ;
+3 refusé (verrou, compilateur, arbre, fichier existant, dossier vu par git, **charge
+illisible**, code `load_unreadable`) ; 4 et 5 réservés aux sens de `commandes.md` et jamais
+pris par l'outillage. Le statut 5 de `measure.sh` (masquage qui échoue en cours de route)
+n'existe plus : le masquage d'une chaîne en Rust ne peut pas échouer à mi-fichier, et
+l'impossible se refuse au point 1. Le commentaire du statut 5 du script, reporté par la
+conformité, part avec lui.
+
+**Le format `t3dd.build-time.v2`.** Les champs de v1 (§3.4), plus deux changements qui
+répondent au « Reçu de P0 » :
+
+| Champ | v1 | v2 |
+|-------|----|----|
+| `toolchain.linker` | première ligne de version de l'éditeur de liens du système | celle de l'éditeur de liens **effectif** : `-C linker=` trouvé dans les options du compilateur que Cargo recevra (fichiers de configuration, `--config`, `RUSTFLAGS`, `CARGO_ENCODED_RUSTFLAGS`), ou `target.<cible>.linker`, ou `CARGO_TARGET_<CIBLE>_LINKER` ; à défaut, celui du système ; plus `toolchain.linker_source`, qui dit d'où il vient |
+| couleur | laissée à l'environnement | `parameters.cargo_color` : la couleur passée au build chronométré (`--color`), réglage `dev.build_time.cargo_color`, défaut `never` (ce que voit un build sans terminal ; et la CI, qui pose `CARGO_TERM_COLOR=always`, ne change plus ce qui est chronométré) |
+| mesure | `cold`, `incremental`, `no-change` | plus `fresh-tree` (§15.11), et `parameters.seed` |
+
+Les six séries publiées de P0 restent en v1 ; un lecteur vérifie la version (§3.4).
+
+**Commande et étapes.** `dev.build_time.measure` (P0, devenue commande) et
+`dev.build_time.run_series`. L'étape `build-time-tool` de `tools/check.sh` lance trois
+`cargo xtask call dev.build_time.measure` d'un essai (« pas une mesure »), comme en P0.
+
+**Réglages** : ceux de `bench-runner` (§15.12), sous le domaine `dev.bench`, avec les
+défauts et les raisons de sa fiche (400 %, 600 s, 10 s, `rustc,cargo,clippy-driver`, 7,
+pression thermique 0) ; `dev.build_time.cargo_color` ; `dev.build_time.results_dir` ;
+`dev.build_time.trial_timeout_seconds` (défaut 0, aucun délai : un build tué ne donne aucun
+chiffre, et la CI a ses propres délais de job ; report de P0, §9). Pour les bancs hors du
+workspace, `bench-runner` garde ses variables `T3DD_BENCH_*` comme moyen de les poser : ce
+sont les mêmes réglages, mêmes noms de fond et mêmes défauts, lus par son `main` ; la série
+les reçoit du registre.
+
+**Tests.** Les tests de `bench-runner` passent dans le workspace ; une série d'essai de bout
+en bout sur un workspace d'essai, avec un faux `cargo` qui enregistre ce qu'il reçoit
+(statut, fichiers, journal, commande reçue) : la méthode de comparaison de P0 (§13,
+« Des séries publiées sorties d'une version du banc retouchée depuis »), **versionnée**
+cette fois (`xtask/tests/series/`) ; chaque statut de sortie provoqué une fois ; la
+résolution de l'éditeur de liens sur chaque source ; une série qui trouve un dossier de
+résultats vu par git est refusée sans rien écrire.
+
+**Ce qui reste ouvert** : rien qui demande le mainteneur au-delà d'A4 et A7. Les chiffres de
+C-1 se refont avec cette commande (§15.10).
+
+#### 15.6 L'étape `bench` et les manifestes des bancs
+
+**L'étape `bench`**, écrite en avance par le lot `prep-maths`, passe en Rust :
+`dev.bench.check` (`control`), dans `xtask/src/bench_projects.rs`. Même comportement que la
+fonction `bench_projects` de `tools/check.sh` (format, lints `--no-deps --all-targets`
+avertissements refusés, tests, licences avec le `deny.toml` de la racine), mêmes
+conditions : lancée seulement quand on la nomme, jamais par la CI ; un projet sans le lien
+local vers la bibliothèque de maths de Trillion3D est rendu « non vérifié », ne compte pas
+comme vérifié et ne fait pas échouer ; toute autre lecture des dépendances qui échoue fait
+échouer. Ce qui change : la réponse est une enveloppe (projets vérifiés, non vérifiés,
+échoués, avec la raison) ; `bench/shared`, devenu membre du workspace, n'y est plus vérifié
+à part ; la liste des exclusions de licence est un réglage
+(`dev.bench.licence_exclusions`, défaut `["trillion3d-math"]`, projet seulement).
+
+**`[lints.cargo] unused_dependencies = "deny"` dans les manifestes des bancs.** Un projet
+de `bench/` est hors du workspace et n'hérite pas de ses lints. `dev.bench.check` lit chaque
+manifeste (`toml_parser` dès LT4 ; avant, la lecture de manifeste de l'outil) et refuse un
+projet dont la table `[lints.cargo]` ne porte pas `unused_dependencies = "deny"`
+(`bench-lint-missing`), ou dont `[lints.rust]` et `[lints.clippy]` sont moins stricts que
+`[workspace.lints]` de la racine, lint par lint (`bench-lint-weaker`). Le lint lui-même ne
+s'exerce que quand Cargo compile toutes les cibles hors tests (§13, journal du 2026-11-17) :
+l'étape le fait, par `clippy --all-targets`.
+
+**Tests** : un projet d'essai par refus ; un projet sans lien « non vérifié » ; un projet à
+dépendances illisibles qui échoue.
+
+#### 15.7 Le contrôle de conformité : porté en Rust, avec tous ses reports
+
+**Il se porte** (question A1), en `dev.conformity.check` (`observe` : il ne lit que des
+fichiers et `git ls-files`), dans `xtask/src/conformity/`. Pourquoi :
+
+- **DEC-100** n'admet le bash que jusqu'au portage du banc, que LT fait ;
+- **les reports sont des problèmes d'analyse**, que des motifs sur des lignes tiennent mal :
+  un nom de clé entre guillemets, un en-tête dans un texte sur plusieurs lignes, une marque
+  d'ordre des octets, un `&'static mut` pris pour un `static mut`, un `#[expect]` dont la
+  raison est sur une autre ligne. Avec `toml_parser` (le même analyseur que `scene.md` et
+  `reglages.md`, qui rend clés, valeurs et commentaires avec leur empan) et `syn` (déjà pris
+  pour les valeurs en dur), chacun devient exact ;
+- **sa réponse devient une enveloppe** (écart PIL-6 de P0) et il tourne sous Windows sans
+  Git Bash ;
+- il garde ce qui fait sa valeur : il ne compile rien, il lit tout le dépôt.
+
+Ce qui ne change pas : ses sections 1 à 7 et leur sens (provenance, langages,
+documentation, structure, porte de validation, vocabulaire, code propre), la liste figée des
+crates dispensées de la porte (que seul le mainteneur étend), le refus d'un design `AMENDÉ`
+(DEC-087). **La section 8, « Licences », n'est pas portée** (question A2) : l'étape `deny`
+la fait déjà.
+
+**Le seul code qui nomme le moteur étudié** (DEC-119, point 1) : les motifs de recherche du
+vocabulaire vivent dans **un** fichier, `xtask/src/conformity/vocabulary_patterns.rs`, seul
+exempté du contrôle de vocabulaire, par son chemin exact ; ses messages et les commentaires
+qui expliquent un motif y restent. Aucun autre fichier de `xtask` n'est exempté.
+
+**Les reports, un par un** (`ETAT.md`, lots `P1-conformity-script-fixes`,
+`P1-conformity-quoted-names`, `P1-prep-*`, `P1-toolchain-1-100`) :
+
+| Report | Ce que fait le contrôle en Rust |
+|--------|---------------------------------|
+| un `Cargo.toml` ou un `.cargo/config` dont le nom ne diffère que par la casse | les noms de fichiers de manifeste et de configuration sont comparés sans la casse |
+| les variantes d'un nom refusé relevées par le lot (pluriel, suffixe collé) | le vocabulaire compare des mots : un identifiant est découpé (casse, `_`, chiffres) et chaque mot est ramené à sa forme de base avant la comparaison ; une fausse alerte se lève par la liste admise (réglage, projet seulement) |
+| `include!` et `#[path]` vers un fichier non `.rs` | `syn` trouve `include!`, `include_str!`, `include_bytes!` et `#[path = …]` ; un `include!` ou un `#[path]` qui vise un fichier non `.rs` est refusé ; le fichier visé par un `include!` est contrôlé comme du code |
+| les liens symboliques non lus | un lien symbolique suivi par git (`git ls-files -s`, mode 120000) est refusé ; un lien non suivi (celui que la commande de `prep-maths` crée) n'est ni lu ni refusé, comme aujourd'hui |
+| le nom d'une crate (`name = "…"`, `tools/crates.tsv`) jamais passé au contrôle des noms | les noms de paquet des manifestes et la première colonne de la table passent au vocabulaire |
+| les étapes de shader `mesh` et `task` | un fichier `.mesh` ou `.task` est refusé seulement si sa première ligne utile est une directive de version de langage de shader : ces extensions nomment aussi des données |
+| la liste des langages généraux (`py`, `js`…) ; étendre aux langages de script courants, ou renommer le contrôle | la liste s'étend aux langages de script courants (Python, JavaScript et TypeScript sous leurs extensions, Ruby, Perl, Lua, PHP, PowerShell, fichiers de commandes Windows, shell) ; les scripts bash admis (`tools/check.sh` seul après LT, question A1) sont nommés dans une liste d'exceptions (réglage, projet seulement) ; le contrôle garde son nom, « Langages » |
+| le contrôle des chemins locaux (non fait : il se déclencherait sur des données d'essai de `xtask`) | refuse dans tout fichier suivi un chemin sous le dossier personnel d'un utilisateur, sous macOS, Linux ou Windows (les trois formes du motif que le script a déjà dans sa section 3) ; les données d'essai écrivent `<home>` ou un nom inventé déclaré dans une liste de fichiers d'essai admis (réglage, projet seulement) |
+| le nom de composant refusé relevé dans `core.md` | ajouté aux motifs (il n'est pas recopié ici) |
+| refuser un `#[expect(…)]` sans `reason` | `syn` lit chaque `#[allow]`, `#[expect]` (et leurs formes `cfg_attr`) et refuse celui sans `reason = "…"`, dans tout le Rust du dépôt, bancs compris ; le lint `clippy::allow_attributes_without_reason`, déjà refusé dans le workspace, reste la première barrière `[à vérifier : s'il couvre `expect` en 1.100 ; sa documentation ne le dit pas]` |
+| accepter `lints = { workspace = true }` et `lints.workspace = true` à la racine d'un manifeste | lu par `toml_parser` : toutes les formes TOML d'une même clé sont la même clé |
+| un workspace déclaré seulement par `[workspace.lints]` ou par une clé `workspace…` à la racine | une table `workspace` sous toute forme fait d'un manifeste une racine de workspace |
+| un en-tête écrit dans un texte sur plusieurs lignes | ce qui est dans un texte n'est pas un en-tête : l'analyseur le sait |
+| une marque d'ordre des octets en tête de manifeste | lue et signalée (`bom-in-manifest`) : Cargo la tolère, nos contrôles ne doivent pas en dépendre |
+| le suffixe `_unchecked` sur une fonction sûre d'une bibliothèque | refusé seulement sur une fonction **définie chez nous** ; l'appel d'une fonction tierce admis (question A6) |
+| `&'static mut` pris pour un `static mut` | `syn` distingue l'élément `static mut` (refusé) du type `&'static mut` (admis) ; l'alias de `prep-ecs` peut partir |
+| `[lints.cargo] unused_dependencies = "deny"` dans les bancs | §15.6 |
+
+**Preuve qu'il ne laisse rien passer de ce que le script refusait.** Avant de retirer le
+script, LT4 versionne un **corpus de cas** (`xtask/tests/conformity/`), reconstruit depuis
+les cas rejoués par les lots du script (88, puis 204, puis ceux du lot des noms entre
+guillemets : leurs scripts n'étaient pas versionnés), plus un cas par report. Le script et
+l'outil tournent sur le corpus et sur le dépôt ; leurs verdicts doivent être égaux, à la
+liste près des changements voulus (chaque report ci-dessus), écrite dans le test. Le script
+est retiré au commit qui fait passer l'étape `conformity` à l'outil.
+
+**Réglages** (projet seulement) : `dev.conformity.allowed_words` (fausses alertes du
+vocabulaire), `dev.conformity.admitted_scripts` (`["tools/check.sh"]`),
+`dev.conformity.fixture_files` (données d'essai admises pour les chemins locaux),
+`dev.conformity.script_extensions`. La liste des motifs refusés et la liste des crates
+dispensées de la porte ne sont **pas** des réglages : ce sont des règles du mainteneur
+(DEC-013, DEC-018), écrites dans le code, changées par un commit relu.
+
+**Tests** : le corpus ; chaque section sur un dépôt d'essai ; le vrai dépôt passe.
+
+**Ce qui reste ouvert** : A1, A2, A6.
+
+#### 15.8 Les commandes `dev.*`, `catalog`, `call`, et les étapes de `tools/check.sh`
+
+**La fédération** (`commandes.md` §3.14). `xtask` déclare ses commandes avec la macro de
+`t3dd_command`, dans le domaine `dev` ; `cargo xtask catalog` écrit le catalogue
+`t3dd.catalog.v1` sur la sortie standard ; `cargo xtask call <nom> --args '<json>'` exécute
+et écrit l'enveloppe ; l'outil `t3dd` les fédère (son L7, `dev_federation.rs`). `xtask` ne
+prend ni `tokio`, ni `rmcp`, ni `clap`. La progression d'une commande longue devient des
+événements déclarés (`dev.build_time.trial_done`, `dev.bench.waiting`), rendus en lignes
+sur la sortie d'erreur par `cargo xtask call` (report PIL-12 de P0).
+
+**Les commandes**, toutes dans `xtask/src/commands/` (classes selon `commandes.md` §3.4 : ce
+qui lance `cargo` est `control`) — table complète au §15.12 : `dev.crate_graph.check`,
+`dev.features.list`, `dev.build_time.measure`, `dev.build_time.run_series`,
+`dev.bench.check`, `dev.check.run`, `dev.conformity.check`, `dev.hardcoded.check`,
+`dev.math_api.check`, `dev.math_usage.measure`.
+
+- **`dev.check.run { steps }`** lance `tools/check.sh <étapes>` et rend une enveloppe par
+  étape (nom, statut, durée, fin du journal) ; `tools/check.sh` reste la seule liste des
+  étapes (question A1).
+- **`dev.math_api.check`** (`observe`) : `syn` lit le source de `t3dd_math` et refuse toute
+  signature publique (fonction, champ public, type d'un élément public, réexport) qui nomme
+  `glam::`, `wide::` ou `ultraviolet::` ; étape `math-api`, par défaut. Limite écrite par
+  `core.md` §3.11.4 : c'est une lecture du texte (un alias de type local qui cache le chemin
+  est suivi dans le fichier, pas au-delà).
+- **`dev.math_usage.measure`** (`observe`) : par crate du moteur, les éléments de
+  `t3dd_math` qu'elle nomme ; les éléments publics de `t3dd_math` que personne ne nomme
+  (lecture à confirmer, §13). Pas d'étape : un relevé pour le rapport, sans seuil.
+
+**Les étapes de `tools/check.sh` après LT** (chaque étape demandée présente dans `--help` et
+dans la CI, critère de `core.md` §14) :
+
+| Étape | Défaut ou nommée | Ce qu'elle lance | Job de la CI |
+|-------|:---:|------------------|--------------|
+| `fmt`, `clippy`, `test`, `release` | défaut | inchangées | inchangés |
+| `clippy-all-features`, `test-all-features`, `doc` | défaut | la liste de `dev.features.list` pour ce système (§15.3) | lints, tests, documentation (trois systèmes) |
+| `conformity` | défaut | `dev.conformity.check` | conformité, licences et graphe |
+| `deny` | défaut | inchangée | idem |
+| `crate-graph` | défaut | `dev.crate_graph.check` | idem |
+| `math-api` | défaut | `dev.math_api.check` | idem |
+| `hardcoded` | défaut | `dev.hardcoded.check` | idem |
+| `command-parity` | défaut | les tests de parité de `commandes.md` §12 (`parity_*`, `parity_terminal_to_catalog`, `dev_federation`), marqués `#[ignore = "run by the command-parity step"]` et lancés avec `--ignored` sur leurs seules cibles | lints, tests, documentation (trois systèmes : les modules présents dépendent du système) |
+| `settings-coverage` | défaut | §15.4 | idem |
+| `module-presence` | défaut | §15.8, plus bas | un job à lui, trois systèmes |
+| `advisories`, `build-time-tool` | nommée | inchangées (la seconde par `dev.build_time.measure`) | inchangés |
+| `bench` | nommée, jamais en CI | `dev.bench.check` | — |
+
+**L'étape `module-presence`** (`xtask/src/module_presence.rs`, LT6) : sur
+`examples/p1-simulation`, lance `t3dd project.module.check`, puis construit l'exemple dans
+les trois sorties (développement : `t3dd-development` ; « test » : `t3dd-test` ;
+« production » : aucune des deux) et une quatrième fois **sans un module**, et passe chaque
+binaire à `t3dd project.module.check_presence` (`core.md` §3.6, §12). Elle échoue si un cas
+du §12 de `core.md` échoue, et sur un binaire à marque fausse construit exprès (test). Le
+module retiré : réglage `dev.module_presence.left_out_module`, défaut `auto` = le dernier,
+dans l'ordre du tri, des modules présents qu'aucun autre ne requiert. Les profils :
+`dev.module_presence.profiles`, défaut `["dev"]` ; la CI passe `["dev", "release"]`
+(question A9). Le contrôle second par la table des symboles (`core.md` §12) est un relevé du
+rapport de P1, pas un contrôle de l'étape. L'outil `t3dd` se lance par `cargo run --locked`
+sur son paquet ; l'étape ne suppose aucun `t3dd` installé.
+
+**La page `docs/manual/workspace-tools.md`** est réécrite à chaque passe qui change une
+commande ou une étape (en anglais, documentation d'utilisation).
+
+**Tests** : le catalogue valide contre le schéma ; `call` sur chaque commande avec des
+arguments faux rend 2 et une enveloppe `invalid_arguments` ; chaque étape nouvelle échoue
+sur un cas fautif posé exprès (workspace d'essai) ; `tools/check.sh --help` liste toutes
+les étapes du tableau.
+
+#### 15.9 L'enregistrement à la demande du profileur
+
+**Ce qui est fait** (`crates/t3dd_profiling/`, P0, dispensée de la porte ; LT1). Une feature
+`instrumentation-on-demand` qui implique `instrumentation` et active l'option `ondemand` du
+client Tracy (`tracy-client`, option de la crate). Le client n'enregistre alors qu'à partir
+de la connexion d'un profileur : sans profileur, la mémoire ne croît plus sans limite
+(risque du §6 et du §13 de P0) ; en échange, une capture perd tout ce qui précède la
+connexion (démarrage compris). Rien d'autre ne change : mêmes modules `cpu` et `gpu`, même
+interface, même `sink_tracy`.
+
+- **Coupée par défaut**, comme `instrumentation` ; le coût nul sans instrumentation
+  (`tests/zero_cost.rs`) ne bouge pas.
+- **Additivité de Cargo** : si une crate du build active `instrumentation-on-demand`, tout
+  le processus enregistre à la demande ; c'est écrit dans la documentation de la feature.
+- **Recommandation** (`core.md` §13) : la prendre pour les sessions longues (éditeur, jeu
+  lancé à la main) ; garder l'enregistrement complet pour une capture qui part du démarrage
+  (bancs instrumentés, exemple de P0). Les exceptions de DEC-093 valent pour elle.
+- **Compile sur les trois systèmes** (DEC-099) : non marquée propre à une plateforme.
+- **Surface de commande** : `profiling.status` (déclarée par la façade de `core.md`,
+  `commandes.md` §3.14) rend en plus le mode, `full` ou `on_demand` ; la constante
+  `INSTRUMENTATION_MODE` de la crate le porte.
+- **Réglage** : la feature elle-même (build).
+- **Tests** : la feature compile et ses tests passent sur les trois systèmes (étapes
+  `*-all-features`) ; sous macOS, l'exemple de P0 construit avec la feature, 10 000 frames
+  sans profileur : la mémoire résidente à la fin ne dépasse pas celle d'après l'échauffement
+  de plus que la marge du test, alors que le même lancement sans la feature la dépasse (le
+  test témoin prouve que la comparaison sait distinguer) ; une capture avec `tracy-capture`
+  lancée après le démarrage reçoit des zones.
+- **Ouvert** : rien pour le mainteneur. Le coût du mode à la demande sur une frame n'est pas
+  mesuré (même chemin que l'enregistrement complet, un test de connexion de plus côté
+  client) ; il se mesure en P2 avec les verrous des zones GPU (DEC-093).
+
+#### 15.10 Rust 1.100, et la reprise des chiffres de C-1
+
+**État** : fait. Le lot `lot/P1-toolchain-1-100` est fusionné (`51d4770`) :
+`rust-toolchain.toml` épingle 1.100.0 ; l'outil de mesure n'a rien eu à changer ; les lints
+de Cargo sont stables, `unused_dependencies` refusé, `unused_workspace_dependencies` permis
+et compensé par §15.2 ; `lld` lie avec le SDK de macOS 27 (essai, pas une mesure,
+`bench/resultats/P1/lieurs-1.100.txt`).
+
+**La reprise de C-1** (DEC-092, DEC-118, EX-10 ; rapport de P1) se fait avec
+`dev.build_time.run_series` (§15.5), donc après LT2, sur du vrai code (après L7 de
+`core.md`), une série à la fois, machine au repos si possible et le résultat le dit sinon
+(DEC-103). Séries, profil dev, plancher `apple-m1`, 5 essais :
+
+| Charge | Mesure | Ce qu'elle remplace ou ajoute |
+|--------|--------|-------------------------------|
+| moteur (`cargo build`) | froid, incrémental (`t3dd_engine`), sans changement | les trois séries « moteur » de P0 (v1) |
+| socle (EX-10) | incrémental, `--modified-crate t3dd_base --allow-dependents` | première mesure « socle » |
+| `p1-simulation`, exécutable lié | froid, incrémental (l'exemple, puis `t3dd_engine` avec dépendants) | la charge « exemple » de P0 ; « une charge qui relie un exécutable du moteur » (« Reçu de P0 ») |
+
+Ensuite, avec les mêmes commandes, les mesures à refaire du « Reçu de P0 » : `lld` face à
+l'éditeur d'Apple, Cranelift et la version expérimentale (DEC-097), liaison dynamique des
+crates du moteur, profil dev (niveau des crates de macros), frontal parallèle, coût d'un
+build `profiling`. Les seuils du froid, du socle et du « sans changement » sont proposés au
+mainteneur par le rapport (DEC-111). Rien de cela n'est écrit dans LT : LT livre les outils,
+l'agent de mesures fait les séries.
+
+#### 15.11 Le cache de build partagé entre arbres de travail (avant P2)
+
+**Ce qui est déjà su** (§3.5) : en P0, rien à amortir (moins d'une seconde pour le moteur,
+4,454 s pour l'exemple) ; un dossier de build partagé sérialiserait les lots parallèles ;
+`sccache` ne met en cache ni les crates en incrémental ni celles qui passent par l'éditeur
+de liens. La question revient avec les dépendances de P1 (`serde_json`, `syn`, `mimalloc`,
+`glam`, `wide`…) et se tranche **avant P2**, qui amène les grosses.
+
+**Ce que LT livre pour la trancher : la mesure `fresh-tree`** de
+`dev.build_time.measure`. Chaque essai construit une copie neuve du workspace **à un chemin
+neuf** (le premier build d'un arbre de travail neuf, et non plus une copie au chemin fixe),
+après une préparation non chronométrée choisie par `seed` :
+
+| `seed` | Préparation | Ce qu'on mesure |
+|--------|-------------|-----------------|
+| `none` | rien | le témoin : un arbre neuf, dossier de build vide |
+| `clone:<dossier>` | le dossier de build d'un arbre déjà construit, copié dans la copie neuve par clonage du système de fichiers (APFS) | un arbre neuf qui part d'un dossier cloné `[à vérifier : que `std::fs::copy` clone sous APFS sur la machine, sans `unsafe` ; sinon la commande `cp -c` du système]` |
+| `wrapper` | un premier build non chronométré dans une autre copie avec `build.rustc-wrapper` posé (par les arguments de Cargo, `sccache` installé hors du dépôt), cache conservé | un arbre neuf servi par le cache |
+
+`parameters.seed` l'enregistre. Le dossier de build partagé n'est pas une option mesurée :
+il sérialise par construction les lots qui compilent en même temps (verrou de Cargo sur le
+dossier), ce que DEC-082 et DEC-106 font arriver.
+
+**Le protocole** (rapport de P1, agent de mesures) : pour les charges « moteur »,
+`p1-simulation` et « tout le workspace, toutes features permises » ; chaque `seed`, une série
+de 5 ; plus, pour chaque option retenue, la série incrémentale de C-1 avec l'option posée
+(une option qui ralentit C-1 au-delà du bruit est écartée).
+
+**La règle de décision proposée** (question A8) : on prend l'option la moins chère à tenir
+qui rend le premier build d'un arbre neuf plus rapide que le témoin **hors du bruit** (règle
+de DEC-103 : écart au-delà de deux fois le plus grand écart interquartile), sans ralentir C-1
+au-delà du bruit ; « moins chère » : rien à installer d'abord (le clonage), puis un outil
+tiers hors du dépôt (`sccache`, Apache-2.0 `[à vérifier à la mesure]`). Si aucune ne gagne
+hors du bruit : pas de cache. La décision va au mainteneur avec les chiffres, au rapport de
+P1.
+
+#### 15.12 Surface de commande et réglages de l'amendement
+
+| Commande | Arguments | Résultat | Classe | Destructrice ? | Événements |
+|----------|-----------|----------|--------|:---:|------------|
+| `dev.crate_graph.check` | — | violations, chacune avec identifiant et champs | `control` | non | — |
+| `dev.features.list` | `platform` (défaut : le système courant) | features permises, forme `--features` | `control` | non | — |
+| `dev.build_time.measure` | `mode`, `trials`, `profile`, `modified_crate`, `allow_dependents`, `build_dir`, `keep_build_dir`, `seed`, `cargo_args` | `t3dd.build-time.v2` | `control` | non : n'efface que son dossier marqué (§3.4) | `dev.build_time.trial_done` |
+| `dev.build_time.run_series` | `name`, `results_dir`, et ceux de `measure` | fichiers de la série (§15.5) | `persist` | non : refuse un fichier existant | `dev.bench.waiting`, `dev.build_time.trial_done` |
+| `dev.bench.check` | `projects` (défaut : tous) | vérifiés, non vérifiés, échoués | `control` | non | — |
+| `dev.check.run` | `steps` (défaut : les étapes par défaut) | une enveloppe par étape | `control` | non | `dev.check.step_done` |
+| `dev.conformity.check` | `sections` (défaut : toutes) | erreurs et avertissements, chacun avec identifiant, fichier, ligne | `observe` | non | — |
+| `dev.hardcoded.check` | — | refus (§15.4) | `observe` | non | — |
+| `dev.math_api.check` | — | signatures fautives | `observe` | non | — |
+| `dev.math_usage.measure` | — | éléments nommés par crate ; éléments que personne ne nomme | `observe` | non | — |
+
+Ce qui ne peut pas être exposé : rien. Les points d'entrée de processus (`cargo xtask
+catalog`, `cargo xtask call`, `tools/check.sh`) sont ceux que `commandes.md` §3.12.1 admet.
+
+| Réglage | Type | Défaut, et d'où il vient | Bornes | Unité | Sources | Prise d'effet |
+|---------|------|--------------------------|--------|-------|---------|:---:|
+| `dev.crate_graph.refused_dependencies` | liste de noms | `["trillion3d-math"]` : `core.md` §3.11.4 (DEC-122) | 64 | — | défaut, projet | prochain lancement |
+| `dev.crate_graph.reserved_dependencies` | table nom → crate | `glam`, `wide`, `ultraviolet` → `t3dd_math` : DEC-072, `core.md` §3.11.4 | 64 | — | défaut, projet | idem |
+| `dev.crate_graph.socle_domains` | liste | vide : repli, la liste vient de `commandes.md` quand elle existe | 256 | — | défaut, projet | idem |
+| `dev.crate_graph.game_workspaces` | liste de chemins | `["examples/p1-simulation"]` : seul jeu du workspace en P1 | 64 | — | défaut, projet | idem |
+| `dev.hardcoded.paths`, `dev.hardcoded.allowed_literals` | listes | ceux de `reglages.md` §9 | idem | — | défaut, projet | idem |
+| `dev.conformity.allowed_words`, `dev.conformity.admitted_scripts`, `dev.conformity.fixture_files`, `dev.conformity.script_extensions` | listes | vide ; `["tools/check.sh"]` (question A1) ; les données d'essai de `xtask` qui en ont besoin ; la liste du §15.7 | 256 | — | défaut, projet | idem |
+| `dev.bench.load_limit_percent` | entier | 400 : raison écrite dans la fiche de `bench-runner` (quatre cœurs sur la machine de référence) ; exemple de la machine de référence, à réviser selon DEC-105 si un banc tourne ailleurs | ≥ 1 | % d'un cœur | défaut, projet, session | immédiat |
+| `dev.bench.wait_limit_seconds` | entier | 600 : fiche de `bench-runner` | ≥ 0 | s | idem | immédiat |
+| `dev.bench.poll_seconds` | entier | 10 : idem | ≥ 1 | s | idem | immédiat |
+| `dev.bench.allow_compilers` | booléen | non : DEC-103 permet de lever le refus, écrit dans le résultat | — | — | idem | immédiat |
+| `dev.bench.compilers`, `dev.bench.tools` | listes | `rustc,cargo,clippy-driver` ; `xtask` (après LT2 : les autres bancs, la série s'excluant elle-même) | 32 | — | idem | immédiat |
+| `dev.bench.listed_processes` | entier | 7 : fiche de `bench-runner` | 1 à 64 | — | idem | immédiat |
+| `dev.bench.thermal_pressure_limit` | entier | 0, nominale : idem | 0 à 4 | niveau | idem | immédiat |
+| `dev.bench.licence_exclusions` | liste | `["trillion3d-math"]` : `bench/prep-maths/README.md` | 16 | — | défaut, projet | prochain lancement |
+| `dev.build_time.cargo_color` | choix | `never` : §15.5 | `never`, `always`, `auto` | — | défaut, projet, session | immédiat |
+| `dev.build_time.results_dir` | chemin | `bench/resultats/brut/temps-de-build/<date>/` : ignoré par git (§15.5) | hors de ce que git voit | — | idem | immédiat |
+| `dev.build_time.trial_timeout_seconds` | entier | 0, aucun délai : §15.5 | ≥ 0 | s | idem | immédiat |
+| `dev.module_presence.left_out_module` | texte | `auto` : §15.8 | un module présent | — | idem | immédiat |
+| `dev.module_presence.profiles` | liste | `["dev"]` ; la CI passe `["dev", "release"]` (question A9) | profils du workspace | — | idem | immédiat |
+| feature `instrumentation-on-demand` | booléen | coupée : coût nul par défaut | — | — | build | build |
+
+Aucun réglage de l'outillage ne dépend du matériel par une règle : ce ne sont pas des
+réglages du moteur, et la limite de charge, qui en dépend, est dite exemple de la machine de
+référence (DEC-105). Toutes les sources « session » sont des arguments de commande.
+
+#### 15.13 Défauts, état de l'art, alternatives
+
+**Défauts que l'amendement touche** (les autres lignes du §7 ne changent pas) :
+
+| # | Réponse | Vérification |
+|---|---------|--------------|
+| D5 | le contrôle « pas de script de build sans justification » devient automatique | `build-script-unjustified` (§15.2) |
+| D10 | la boucle d'itération se remesure sur du vrai code avec la même commande partout ; le premier build d'un arbre neuf est mesuré pour la première fois | §15.10, §15.11 |
+| D14 | le graphe refuse les dépendances que les designs interdisent ; chaque entrée de la pile est citée | §15.2 |
+| D16 | rien ne change pour le « sans changement » ; `instrumentation-on-demand` n'enregistre rien sans profileur | §15.5, §15.9 |
+
+**État de l'art.** Lints de Cargo stables en 1.100 (CHANGELOG de Cargo,
+https://doc.rust-lang.org/nightly/cargo/CHANGELOG.html), pris (§15.6) ; `cargo metadata
+--filter-platform` (documentation de Cargo), pris pour le graphe résolu par système
+(§15.2) ; analyse de source par `syn` et `toml_parser` plutôt que par motifs, pris
+(§15.7) ; cache entre workspaces de Cargo (https://goals.rust-lang.org/2026/cargo-cross-workspace-cache.html)
+et `sccache` (https://raw.githubusercontent.com/mozilla/sccache/main/docs/Rust.md) : mesurés
+avant P2 (§15.11), le premier n'étant pas stable ; option `ondemand` du client Tracy, prise
+(§15.9).
+
+**Alternatives rejetées.**
+
+| Alternative | Pourquoi elle était envisageable | Pourquoi elle est rejetée |
+|-------------|----------------------------------|---------------------------|
+| Réécrire dans `xtask` la partie « machine » de `bench-runner` | `xtask` resterait sans lien avec `bench/` | la même logique deux fois, avec des listes recopiées et un test d'égalité : ce que l'`ETAT.md` demande de supprimer |
+| `xtask` dépend de `bench/shared` resté hors du workspace | aucun changement de membres | un paquet à `[workspace]` propre sous la racine, pris par un membre : deux racines de workspace pour Cargo, et `crate-graph` refuse un chemin hors des membres (§3.3) |
+| Une bibliothèque dans `xtask` que les bancs prennent | un seul paquet | chaque banc compilerait `t3dd_command`, `syn` et le reste de l'outil |
+| Garder `measure.sh` et seulement corriger ses statuts | moins de travail | DEC-100 ; deux protocoles de banc ; conditions en texte |
+| Garder `tools/check-conformite.sh` en bash, corrigé report par report | aucun portage | chaque report est un cas d'analyse que des motifs ne tiennent qu'à moitié (trois lots de correction, des régressions entre eux) ; DEC-100 |
+| Porter aussi toute la logique de `tools/check.sh` dans `xtask` | plus aucun bash | le script n'aurait plus de logique après LT (question A1) ; le porter changerait la commande que `AGENTS.md`, la CI et les relectures nomment, pour rien de vérifiable en plus |
+| Le contrôle des valeurs en dur en avertissement d'abord | moins de fausses alertes bloquantes | DEC-108 (Q5) ; une fausse alerte se lève par une constante nommée ou la liste admise |
+| `--all-features` gardé, et un `cfg` dans le code pour chaque feature d'un seul système | rien à calculer | DEC-117 veut l'exclusion par la CI et `tools/check.sh` ; une feature compilée vide sur un système cacherait qu'elle n'y est pas testée |
+| Un dossier de build partagé entre arbres | le cache le plus simple | sérialise les lots parallèles (§15.11) |
+
+#### 15.14 Ce que l'amendement ne fait pas
+
+- Il n'écrit ni code ni mesure ; il ne fixe aucun seuil de temps de build (DEC-111).
+- Il ne change pas `t3dd.build-time.v1` ni les résultats publiés de P0.
+- Il ne change ni `docs/regles/04-stack-imposee.md` (paragraphe « Langage » : les scripts
+  admis), ni `bench/README.md`, ni `AGENTS.md` : l'agent qui conduit le chantier les
+  raccorde à la fusion de LT2 et de LT4, selon la réponse à A1.
+- Il ne donne pas à LT de fichier hors de ceux de `core.md` §14 sans l'amendement de
+  `core.md` demandé en A3.
 
 ## 16. Validation
 
