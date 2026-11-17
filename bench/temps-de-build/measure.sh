@@ -13,8 +13,9 @@
 #                           that use the processor most;
 #   <name>.log              what the tool printed.
 # The home directory is written `<home>`, the user's name `<user>` and the results folder
-# `<results folder>` in all three files' text this script writes and in what it prints;
-# the tool hides the home directory in its result.
+# `<results folder>` in the conditions, in the log and in the lines of the log it prints;
+# the tool hides the home directory in its result. The messages of a refusal, on the
+# error stream, hide the home directory and the user's name only, not the results folder.
 #
 # Before the series, it waits for the machine to calm down: the total load of the other
 # programs (the sum of their `%cpu`, as `ps` reports it on macOS: a share of one core,
@@ -29,9 +30,12 @@
 # commit), when the results folder is inside the workspace (a result written there would
 # be a change of the tree for the next measure, and would be copied with the workspace),
 # or when a file of the series already exists. The compiler and the tree are checked
-# again after the wait. A refused run leaves no file and no folder behind. Exit status 2 for a command line or a setting that is not
-# understood, or a results folder that cannot be created; 4 when the load of the machine
-# cannot be read; otherwise the exit status of the measure.
+# again after the wait. A refused run leaves no file and no folder behind. Exit status 2
+# for a command line or a setting that is not understood, or a results folder that cannot
+# be created; 4 when the load of the machine cannot be read before the series; otherwise
+# the exit status of the measure. The loads written in the conditions before and after the
+# series are read in a subshell: one that cannot be read leaves its message in the
+# conditions, and does not stop the measure.
 #
 # Settings, each an environment variable, a whole number read in base 10; unset, it
 # takes its default; set but empty, it is refused:
