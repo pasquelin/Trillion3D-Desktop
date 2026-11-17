@@ -14,7 +14,7 @@ default-members = ["crates/*"]
 [workspace.package]
 version = "0.0.0"
 edition = "2024"
-rust-version = "1.99"
+rust-version = "1.100"
 publish = false
 
 # --- Lints ------------------------------------------------------------------
@@ -36,6 +36,19 @@ allow_attributes_without_reason = "deny"
 mem_forget = "deny"
 undocumented_unsafe_blocks = "deny"
 multiple_unsafe_ops_per_block = "deny"
+
+# Lints of Cargo itself (stable since Cargo 1.100, per Cargo's changelog).
+[workspace.lints.cargo]
+# `[workspace.dependencies]` below is, by rule, the one place where the imposed stack
+# and its versions are declared, before any crate uses them: its header says it is a
+# starting point, and docs/regles/04-stack-imposee.md gives the starting list of the
+# stack. The first lot of a design (L0 of docs/design/core.md) declares the dependencies
+# of all its lots, and the work package that first needs a crate inherits it. Entries
+# not yet inherited are the expected state, not a mistake; the other lints of Cargo stay
+# at their default level. The cost: an abandoned entry is no longer reported. It is made
+# up for by a check asked of the tooling lot (LT): each entry of
+# `[workspace.dependencies]` must be cited by a design.
+unused_workspace_dependencies = "allow"
 
 # --- Imposed stack ----------------------------------------------------------
 # docs/regles/04-stack-imposee.md. Versions read on crates.io on 2026-11-16: a starting

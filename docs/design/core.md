@@ -97,7 +97,7 @@ sur les bancs `cmp-*` à partir de P3 ; en P1 il se montre par les critères ci-
 | `Q-3` suivi par étiquette en finale : granularité, coût ? | Par étiquette déclarée par un module, au grain du bloc (arène, pool, tampon), pas de l'objet ; coût nul sur le chemin chaud (§6.5). |
 | `Q-4` indépendance des conteneurs vis-à-vis de l'allocateur global ? | Les conteneurs durables utilisent l'allocateur global ; les données de tâche, une arène. Les collections de `t3dd_collections` acceptent une arène (`allocator-api2`, déjà pris par hashbrown et bumpalo). |
 | `Q-5` format des noms internés, casse ? | `NameId` sur 32 bits ; une seule table, **sensible à la casse** ; aucun double exemplaire. Là où une insensibilité à la casse sert (saisie au terminal), la surface normalise avant d'interner (`commandes.md`). |
-| `Q-6` decommit « réutilisable » ou ferme sur Apple ? | « Réutilisable » (le défaut de mimalloc), sauf si, 5 s après une libération, l'empreinte garde plus de 10 % de ce que le résident a rendu : la question d'une crate-frontière qui règle mimalloc remonte alors au mainteneur `[à mesurer : banc préparatoire prep-memoire, Q-A4]`. |
+| `Q-6` decommit « réutilisable » ou ferme sur Apple ? | « Réutilisable » (le défaut de mimalloc), si macOS tient pour **reprenable** ce qu'il retire de l'empreinte. Sur macOS, « réutilisable » (`madvise(MADV_FREE_REUSABLE)`, source de mimalloc 3) doit faire baisser l'empreinte (`phys_footprint` : ce que le système compte au processus) sans faire baisser le résident — attendu, à confirmer par A5 ; la règle se lit donc sur ce qui a quitté l'empreinte en restant résident (G = empreinte rendue − résident rendu, 5 s après une libération, mimalloc 3 en activité) : « réutilisable » reste si la hausse de la mémoire reprenable du processus (colonne `Reclaimable` de `/usr/bin/footprint`) en couvre au moins 90 % ; sinon la question d'une crate-frontière qui règle mimalloc remonte au mainteneur ; G sous 10 % de la mémoire libérée : sans objet `[à mesurer : banc préparatoire prep-memoire, Q-A4]`. Conséquence pour `memory.status` (§6.4) : sous macOS, la mesure qui compte est l'empreinte, le résident n'est qu'une information. |
 | `Q-7` plafond des index de conteneurs ? | `u32` pour un handle (4 milliards d'emplacements par pool) ; `usize` partout ailleurs, conversions vérifiées (`try_from`). |
 | `Q-8` durée de vie des données de frame partagées entre threads ? | Ni marque LIFO à la main, ni comptage de références. Une donnée de travail est une référence de l'arène de tâche : le compilateur refuse qu'elle survive à la tâche (§6.1, essai compilé). Le partage entre tâches d'une même étape n'est exprimable en Rust sûr que par une portée de l'ordonnanceur ; sinon, ce qui passe d'une tâche à une autre, ou d'un étage de la frame en vol à un autre, vit dans un `FrameBuffer<T>` possédé par son producteur ou par l'emplacement de frame. |
 | `Q-9` indices stables ou contiguïté pour la table par défaut ? | La contiguïté (`FastMap`) ; quand il faut des indices stables, `Pool<T>`. |
@@ -746,7 +746,12 @@ aussi un travail du lot de service.
    système : table de `reglages.md` §3.6), sans `unsafe` ni dépendance ; un dossier que le
    système ne donne pas est un fait **absent**, jamais deviné.
 2. La façade déclare l'ensemble `EngineCoreSettings` (domaines `memory`, `journal`, `name`,
-   `id`, `module`, `engine` : au singulier, grammaire de `commandes.md` §9.3) pour les crates de couche 0 ; le journal et la mémoire tournent
+   `id`, `module`, `engine` : au singulier, grammaire de `commandes.md` §9.3) pour les crates de couche 0,
+   et, à côté, l'ensemble `CommandCoreSettings` : les réglages de `commandes.md` §9.4 des
+   domaines `command`, `job`, `event`, `session`, `script`, `gesture`, `confirmation`,
+   `history` et `persist`, pour `t3dd_command`, qui les reçoit en valeurs ordinaires
+   (`CommandSettingsValues`, passée à `RegistryBuilder::new` à sa construction ; §9, « Les
+   réglages de `t3dd_command` ») ; le journal et la mémoire tournent
    d'abord sur les **défauts déclarés** (et les règles `derived`).
 3. `declare` de chaque module présent, dans l'ordre du tri : pur et bref, il n'a besoin
    d'aucun worker.
@@ -901,7 +906,8 @@ en `f32` — et ces méthodes sont réécrites chez nous (§3.11.4, « Les méth
 est le dessous de tout le reste, slerp compris ; `wide` porte les séries de M1 (`f32`, `f64`),
 M5 `f32`, M6 `f32`, M7 `f32`, M8 (`f32`, `f64`) et M9, plus rapide que glam hors du bruit à toutes
 les tailles mesurées (Q-M3, DEC-123) ; `ultraviolet` est écarté (Q-M4). La série de rotations
-attend sa forme `wide` (`[à mesurer : prep-maths, rotation wide (DEC-123)]`, §3.11.3).
+prend elle aussi `wide` (`f32x4`, `f64x2`), mesurée plus rapide hors du bruit que la méthode
+réécrite et que glam (`bench/resultats/P1/prep-maths-rotation.json`, §3.11.3).
 
 #### 3.11.1 Capable : les besoins, et ce que chaque candidate offre
 
@@ -958,8 +964,8 @@ calcul, la forme la plus rapide mesurée :
 | types de base, projections, entiers, décompositions ; transformer des points (M1), produit de matrices (M2), composer une matrice (M3), slerp (M4-slerp), boîte transformée (M5), interpolation de transformations (M10), inverse (M11), en `f32` et en `f64` ; rayon contre boîte (M6) et normalisation (M8) en `f64` ; position relative à la caméra (M9) — en opération isolée, et en série là où aucune forme `wide` ne gagne (ligne des séries, plus bas) | glam, derrière nos enveloppes (§3.11.4, R2) | Q-M1 : glam plus rapide d'au moins 10 % hors du bruit ; dans le bruit (M1 `f64`, M9), glam par repli ; seule candidate qui couvre M4-slerp `f32`, M10 `f32` et M11 |
 | rotation d'un vecteur par un quaternion (M4-rotate, `f32` et `f64`) ; rayon contre boîte (M6), sphère contre frustum (M7) et normalisation (M8) en `f32`, opération isolée | la **méthode** de Trillion3D, **réécrite** dans `t3dd_math` sous nos noms (DEC-122 ; pas une copie de son code), sur nos types stockés (`Vec3`, `Quat`, `Ray`, `Aabb`, `Sphere`, `Frustum`, et `WorldPosition::offset_rotated` pour la rotation en `f64`) | Q-M1 et DEC-122 : Trillion3D plus rapide d'au moins 10 %, **hors du bruit** aux deux tailles pour chacun (§3.11.3) |
 | séries (`lanes`) de M1 (`f32`, `f64`), M5 `f32`, M6 `f32`, M7 `f32`, M8 (`f32`, `f64`) et M9 | `wide` 1.7, disposition SoA, cachée par nos types | Q-M3 et DEC-123 : plus rapide que glam en AoS **hors du bruit**, aux quatre tailles mesurées pour chacune (§3.11.3) |
-| série de rotations (M4-rotate) | d'ici la mesure : la méthode de Trillion3D réécrite chez nous, appliquée élément par élément | `[à mesurer : prep-maths, rotation wide (DEC-123)]` : une forme SoA `wide` face à elle ; la plus rapide hors du bruit gagne (§3.11.3) |
-| autres séries (M2, M3, M4-slerp, M10, M11 ; M5 et M6 en `f64`) | glam en AoS | aucune forme `wide` mesurée (non demandée) |
+| série de rotations (M4-rotate, `f32` et `f64`) | `wide`, disposition SoA : `f32x4` en `f32`, `f64x2` en `f64` | DEC-123 : la plus rapide hors du bruit, face à la méthode réécrite (1,82 à 2,03 fois en `f32`, 1,32 à 1,36 fois en `f64`) et face à glam (3,73 à 4,11 ; 1,78 à 1,87), aux quatre tailles (§3.11.3) |
+| autres séries (M2, M3, M4-slerp, M10, M11 ; M5 et M6 en `f64`) | glam en AoS **d'ici leur mesure** | aucune forme `wide` mesurée ; DEC-123 veut `wide` partout où il gagne : chacune se mesure en `wide` à `bench/maths-enveloppe` (L9), même règle (plus rapide que glam hors du bruit, DEC-103) |
 | égalité au bit près avec le web | **aucune voie dans le cœur** ; traitée à l'export (`export-web.md`, P8b) | DEC-122 ; Q-M2 gardée comme information (§3.11.3) |
 | volumes et intersections hors M6 et M7, couleurs, bruit, formats GPU, quaternion double | chez nous, sur les types ci-dessus | aucune candidate ne les offre (inchangé) |
 
@@ -976,8 +982,8 @@ Les questions du banc préparatoire `prep-maths` (demande versée à
 | Question | Règle de décision | Réponse de la mesure (`bench/resultats/P1/prep-maths.json`) |
 |----------|-------------------|------|
 | sous chaque famille de boucles chaudes (M1 à M11), quelle candidate ? | **parmi les candidates qui couvrent la famille** (§3.11.1) : la plus rapide si elle l'est d'au moins 10 % hors du bruit ; dans le bruit, celle qui couvre le plus de besoins (glam). Si c'est Trillion3D, hors du bruit, sa **méthode** est **réécrite** dans `t3dd_math`, sous nos noms et sur nos types (DEC-122) ; son code n'entre pas | **Q-M1, tranchée** (table « Q-M1 » ci-dessous) : **glam** pour M1 `f32`, M2, M3, M4-slerp, M5, M6 `f64`, M8 `f64`, M10, M11 ; **dans le bruit, donc glam** par repli, pour M1 `f64` et M9 ; **méthode de Trillion3D réécrite** (DEC-122), hors du bruit, pour M4-rotate (`f32` et `f64`), M6 `f32`, M7 `f32` et M8 `f32` |
-| Trillion3D est-il indispensable là où l'identité avec le web compte ? | **n'est plus un critère du cœur** (DEC-122) ; l'identité avec le web se traite à l'export (`export-web.md`, P8b) | **information seulement** (table « Q-M2 ») : glam `f64` identique au bit près pour M1, M2, M3, M6 et M9 ; pas pour M4-rotate, M4-slerp, M5, M8 et M10 ; sans objet pour M7 et M11. Rien n'en découle dans le cœur |
-| une voie SoA par `wide` dans les lots (T-CPU-2) ? | pour une boucle, dès que `wide` est plus rapide que glam AoS **hors du bruit** (DEC-123, qui remplace le seuil de 1,5 fois de la demande) ; les lots existent de toute façon (seule candidate qui couvre AVX2 et les tranches) | **Q-M3, tranchée** (table « Q-M3 ») : **lots SoA `wide`** pour M1 `f32` et `f64`, M5 `f32`, M6 `f32`, M7 `f32`, M8 `f32` et `f64`, M9 — hors du bruit aux quatre tailles mesurées pour chacune. Rotation en série : `[à mesurer : prep-maths, rotation wide (DEC-123)]` |
+| Trillion3D est-il indispensable là où l'identité avec le web compte ? | **n'est plus un critère du cœur** (DEC-122) ; l'identité avec le web se traite à l'export (`export-web.md`, P8b) | **information seulement** (table « Q-M2 ») : glam `f64` identique au bit près à la bibliothèque du moteur web compilée en natif sur la machine de référence pour M1, M2, M3, M6 et M9 (la cible WebAssembly reste à vérifier à l'export) ; pas pour M4-rotate, M4-slerp, M5, M8 et M10 ; sans objet pour M7 et M11. Rien n'en découle dans le cœur |
+| une voie SoA par `wide` dans les lots (T-CPU-2) ? | pour une boucle, dès que `wide` est plus rapide que glam AoS **hors du bruit** (DEC-123, qui remplace le seuil de 1,5 fois de la demande) ; les lots existent de toute façon (seule candidate qui couvre AVX2 et les tranches) | **Q-M3, tranchée** (table « Q-M3 ») : **lots SoA `wide`** pour M1 `f32` et `f64`, M5 `f32`, M6 `f32`, M7 `f32`, M8 `f32` et `f64`, M9 — hors du bruit aux quatre tailles mesurées pour chacune ; et, mesurée à part (DEC-123), la rotation en série M4-rotate (`f32x4`, `f64x2`) |
 | `ultraviolet` plutôt que `wide` direct ? | seulement s'il est au moins 10 % plus rapide **et** qu'il couvre ce que les lots demandent ; il tire `wide` 0.7 : deux versions de `wide` dans l'arbre, à peser | **Q-M4, tranchée** : `ultraviolet` **n'entre pas** ; il n'est jamais plus rapide que `wide` direct (table « Q-M4 ») |
 
 ##### Résultats de `prep-maths`
@@ -1061,13 +1067,14 @@ de 4,92 % contre 5,55 % (M4-rotate) et de 42,2 % contre 33,9 % (M8), erreur rela
 et M7 pour les deux.
 
 **Vérification de DEC-122, point 2** (« seulement si son avantage est hors du bruit »). Pour
-les cinq familles où Trillion3D est devant, l'écart des médianes (calculé ici) dépasse le seuil
+les cinq familles où Trillion3D est devant — quatre méthodes, la rotation comptant pour deux
+familles (`f32` et `f64`) — l'écart des médianes (calculé ici) dépasse le seuil
 du bruit du banc aux deux tailles, et le banc donne le verdict `b faster` à chacune :
 M4-rotate `f32` 1,199 ; 1,185 contre 0,092 ; 0,090 — M4-rotate `f64` 0,569 ; 0,583 contre
 0,133 ; 0,081 — M6 `f32` 0,651 ; 0,652 contre 0,094 ; 0,048 — M7 `f32` 0,946 ; 0,918 contre
 0,111 ; 0,049 — M8 `f32` 0,195 ; 0,202 contre 0,044 ; 0,037. Le verdict est le même à N = 16 et
-à N = 1 048 576. Aucun de ces cinq avantages n'est dans le bruit : les cinq méthodes sont
-réécrites. Pour M6, M7 et M8 en `f32`, cela vaut pour l'opération **isolée** ; **en série**, la
+à N = 1 048 576. Aucun de ces cinq avantages n'est dans le bruit : les quatre méthodes sont
+réécrites (cinq familles). Pour M6, M7 et M8 en `f32`, cela vaut pour l'opération **isolée** ; **en série**, la
 forme la plus rapide mesurée est le lot `wide` (Q-M3), plus rapide aussi que la méthode de
 Trillion3D (médianes à N = 1 024 : 0,614 contre 1,098 ; 0,970 contre 1,327 ; 0,283 contre
 0,723 ; comparaison lue ici, que le banc ne fait pas).
@@ -1076,9 +1083,9 @@ Trillion3D (médianes à N = 1 024 : 0,614 contre 1,098 ; 0,970 contre 1,327 ; 0
 sur les 1 048 576 éléments de la plus grande taille (variante `apple-m2` ; les mêmes chiffres
 dans les trois variantes). L'égalité au bit près avec le web n'est plus un critère du cœur :
 ces chiffres ne décident rien ici ; ils servent à l'export (`export-web.md`, P8b), qui saura
-d'avance quels calculs du cœur diffèrent de ceux du web.
+d'avance quels calculs du cœur diffèrent. « Identique » veut dire ici : identique à la bibliothèque du moteur web compilée en natif sur la machine de référence ; l'identité avec la cible WebAssembly reste à vérifier à l'export.
 
-| Boucle | Part identique au bit près | ULP max | Erreur relative max | glam `f64` identique au web ? |
+| Boucle | Part identique au bit près | ULP max | Erreur relative max | glam `f64` identique à la bibliothèque du moteur web (natif, machine de référence) ? |
 |--------|---------------------------|---------|---------------------|-------------------------------|
 | M1 | 100 % | 0 | 0 | oui, sur cette machine |
 | M2 | 100 % | 0 | 0 | oui, sur cette machine |
@@ -1124,13 +1131,41 @@ servent AVX2) ; sur la machine de référence, `f32x4` est nettement devant `f32
 reste sur glam, ou sur la méthode réécrite (Q-M1). Nos types cachent la forme par paquets au
 reste du moteur (DEC-123, §3.11.4).
 
-**Rotation d'une série de vecteurs** `[à mesurer : prep-maths, rotation wide (DEC-123)]`.
-Aucune forme `wide` n'en a été mesurée ; la plus rapide mesurée était celle d'`ultraviolet`,
-écarté (« Information hors des règles », plus bas). Une forme SoA `wide` s'ajoute au banc des
-maths et se mesure seule sur la machine, face à la méthode de Trillion3D réécrite chez nous
-(et à glam). **Règle : la plus rapide hors du bruit gagne** (règle du bruit de DEC-103). D'ici
-là, la série de rotations prend la méthode réécrite, élément par élément. DEC-123 ne dit pas
-le cas « dans le bruit » : en attendant le mainteneur, la méthode réécrite, déjà retenue, reste.
+**Rotation d'une série de vecteurs (DEC-123), mesurée.** Source :
+`bench/resultats/P1/prep-maths-rotation.json`, mesuré le 2026-11-17 (départ
+`2026-11-17T16:33:09Z`), commit `7cc865a5885ddb73d46d7d968e6f786667fb4229`, `rustc 1.100.0
+(0ef1bc386 2026-11-09)`, variante `apple-m2` seule, boucle M4-rotate seule ; même commande que
+le banc des maths, avec `T3DD_PREP_MATHS_LOOPS=M4-rotate` et `T3DD_PREP_MATHS_VARIANTS=apple-m2`
+(et, comme la première mesure, `T3DD_BENCH_ALLOW_COMPILERS=1`, `T3DD_BENCH_WAIT_LIMIT_SECONDS=0`).
+Le résultat se dit au repos (`machine_at_rest: true`) : charge par `ps` 80 % avant, 111 % après,
+moyennes de charge 3,41 / 8,00 / 7,18 avant et 3,87 / 7,35 / 6,99 après, pression thermique 0 ;
+machine virtuelle et serveur de fenêtres actifs (environ 21 % chacun au départ). 54,1 s de
+mesure. **Règle : la plus rapide hors du bruit gagne** (DEC-103). Médianes en ns par élément,
+N = 16 ; 1 024 ; 65 536 ; 1 048 576 ; rapports calculés par le banc.
+
+| Précision | `wide` retenu | Face à la méthode réécrite (comparaison « DEC-123 ») | Face à glam (« Q-M3 ») | Verdict |
+|-----------|---------------|------------------------------------------------------|------------------------|---------|
+| `f32` | `f32x4` : 0,602 ; 0,581 ; 0,577 ; 0,638 | méthode 1,199 ; 1,167 ; 1,172 ; 1,160 — rapport 1,991 ; 2,010 ; 2,029 ; 1,818 — seuil 0,048 ; 0,035 ; 0,048 ; 0,065 | glam `Quat * Vec3A` 2,374 ; 2,385 ; 2,369 ; 2,377 — rapport 3,941 ; 4,108 ; 4,102 ; 3,727 — seuil 0,090 ; 0,038 ; 0,069 ; 0,148 | `wide` plus rapide hors du bruit aux quatre tailles, face aux deux |
+| `f64` | `f64x2` : 1,167 ; 1,164 ; 1,181 ; 1,204 | méthode 1,584 ; 1,564 ; 1,562 ; 1,584 — rapport 1,357 ; 1,344 ; 1,323 ; 1,316 — seuil 0,034 ; 0,052 ; 0,074 ; 0,070 | glam `DQuat * DVec3` 2,178 ; 2,159 ; 2,146 ; 2,144 — rapport 1,866 ; 1,855 ; 1,817 ; 1,780 — seuil 0,076 ; 0,080 ; 0,061 ; 0,148 | `wide` plus rapide hors du bruit aux quatre tailles, face aux deux |
+
+**Largeur.** Le banc ne compare pas les largeurs entre elles ; lues ici avec la même règle sur
+les médianes et IQR du résultat (calcul de l'architecte) : `f32x4` est devant `f32x8` hors du
+bruit à N = 16 et 65 536 (écarts 0,052 et 0,026 pour des seuils de 0,025 et 0,022), dans le
+bruit à 1 024 et 1 048 576 ; `f64x2` est devant `f64x4` hors du bruit à N = 16 et 1 024 (0,086 et
+0,034 pour 0,028 et 0,031), dans le bruit à 65 536 et 1 048 576. La plus large n'est jamais
+devant : `f32x4` et `f64x2` sont retenues sur la machine de référence ; la largeur reste un
+choix de L2 par cible (AVX2). `f32x8` et `f64x4` battent aussi la méthode réécrite et glam hors
+du bruit aux quatre tailles. **Exactitude** : les formes `wide` `f64` rendent 100 % des
+résultats de la méthode réécrite au bit près (même formule) ; en `f32`, la part identique au
+résultat `f64` arrondi est la même que celle de la méthode (4,92 %), erreur relative maximale
+4,7·10⁻⁷. **Rappel, information** : `ultraviolet` (`Rotor3x8`), écarté, est plus lent que
+`wide` `f32x4` hors du bruit aux quatre tailles (0,839 ; 0,804 ; 0,799 ; 0,798). Les
+comparaisons Q-M1 de cette mesure redisent celles de la première (méthode devant glam hors du
+bruit, rapports 0,488 à 0,505 en `f32`, 0,725 à 0,739 en `f64`).
+
+**Décision** : la rotation **en série** prend `wide` (`f32x4`, `f64x2`) ; la rotation
+**isolée** reste la méthode réécrite (Q-M1). Le cas « dans le bruit » ne se présente pas : la
+lecture provisoire qui le couvrait tombe.
 
 **Q-M4** — `ultraviolet` face à `wide` direct, N = 1 024 ; 65 536 ; 1 048 576. M1 `f32` :
 `Mat3x8 * Vec3x8 + Vec3x8` 0,421 ; 0,419 ; 0,422 contre `wide` `f32x4` 0,340 ; 0,343 ; 0,345
@@ -1196,7 +1231,10 @@ enveloppes (`Vec3A`, `Affine`…) dont la conversion depuis un type stocké est 
 bibliothèque ne touche que `t3dd_math`, la vitesse est celle de la bibliothèque si la mise en
 ligne tient, et nos formats ne dépendent pas d'une disposition étrangère. L'API grandit à la
 demande : une méthode n'existe chez nous que quand une crate en a besoin (pas de recopie
-des centaines de méthodes de glam).
+des centaines de méthodes de glam). `dev.math_usage.measure` le suit : par crate du moteur,
+les éléments publics de `t3dd_math` (types, fonctions, méthodes, constantes) qu'elle nomme,
+et les éléments publics que personne ne nomme — candidats au retrait. C'est une lecture du
+texte, comme `dev.math_api.check` ; un relevé pour le rapport, sans seuil ni étape.
 
 **Comment se vérifie le « sans coût ».** Banc annoncé `bench/maths-enveloppe` (code du
 moteur, mesuré après l'implémentation) : les boucles M1 à M11 écrites avec nos types et
@@ -1245,8 +1283,8 @@ méthode est **réécrite** dans `t3dd_math` :
 
 | Calcul | Méthode mesurée (forme de Trillion3D, pour mémoire) | Ce que nous écrivons | Où elle sert |
 |--------|------------------------------------------------------|----------------------|--------------|
-| M4-rotate `f64` | rotation d'un vecteur par un quaternion par deux produits vectoriels, en scalaire sur trois composantes | la même méthode, chez nous, en `f64` | `WorldPosition::offset_rotated` (§4) et toute rotation `f64` |
-| M4-rotate `f32` | la même méthode, en `f32` scalaire (non par les types SIMD de glam) | la même, en `f32` | la rotation d'un `Vec3` par un `Quat` (types stockés), isolée ; en série aussi, jusqu'à la mesure de la forme `wide` (`[à mesurer : prep-maths, rotation wide (DEC-123)]`, §3.11.3) |
+| M4-rotate `f64` | rotation d'un vecteur par un quaternion par deux produits vectoriels, en scalaire sur trois composantes | la même méthode, chez nous, en `f64` | `WorldPosition::offset_rotated` (§4) et toute rotation `f64` isolée ; en série : le lot `wide` (`f64x2`), DEC-123, §3.11.3 |
+| M4-rotate `f32` | la même méthode, en `f32` scalaire (non par les types SIMD de glam) | la même, en `f32` | la rotation d'un `Vec3` par un `Quat` (types stockés), isolée ; en série : le lot `wide` (`f32x4`), DEC-123, §3.11.3 |
 | M6 `f32` | test rayon contre boîte par dalles, en scalaire, axes l'un après l'autre | la même, **branche de l'inverse infini comprise** (§3.11.3, « Ce que la mesure ne tranche pas proprement », point 1) | `Ray` contre `Aabb`, isolé ; en série : le lot `wide` |
 | M7 `f32` | marge d'une sphère contre six plans par produits scalaires sommés dans l'ordre, en scalaire | la même | `Sphere` contre `Frustum`, isolé ; en série : le lot `wide` |
 | M8 `f32` | normalisation par division de chaque composante par la longueur, en scalaire | la même | normalisation d'un `Vec3` isolé ; en série : le lot `wide` |
@@ -1931,7 +1969,7 @@ déclare** : la façade pour `journal.*`, `memory.*`, `error.*`, `name.*`, `engi
 | `error.list` | `observe` | `domain` (option) | codes d'erreur et leur description, par domaine, version de la liste | aucun | — |
 | `name.status` | `observe` | — | nombre de noms internés, octets, fragments | aucun | — |
 | `name.get` | `observe` | `ids` (identifiants) ou `texts` (textes), l'un des deux | pour chaque identifiant, son texte ; pour chaque texte, son identifiant ou `interned: false` | aucun : ne fait **jamais** entrer un nom (PIL-4) | — |
-| `profiling.status` | `observe` | — | instrumentation compilée ou non, profileur connecté, port, version du protocole (reçu de P0) | aucun | — |
+| `profiling.status` | `observe` | — | instrumentation compilée ou non ; `mode` (`off`, `full`, `on_demand`), lu dans `t3dd_profiling::INSTRUMENTATION_MODE` (`workspace.md`, demande D3) ; profileur connecté, port, version du protocole (reçu de P0) | aucun | — |
 | `engine.info` | `observe` | — | version, hôte, profil de lancement, capacités, plateforme, build (instrumenté ou non), allocateur, modules présents, graine de session | aucun | — |
 | `engine.stop` | `control` | `dry_run` | rapport d'arrêt | arrêt dans l'ordre inverse du tri | `engine.stopping`, `module.stopped` |
 | `module.list` | `observe` | — | chaque module de l'annuaire : absent, éteint, allumé ; domaines ; `requires` | aucun ; lecture sans verrou | — |
@@ -1950,7 +1988,7 @@ déclare** : la façade pour `journal.*`, `memory.*`, `error.*`, `name.*`, `engi
 | `project.module.check` | `control` (lance `cargo`, `commandes.md` §3.4) | jeu visé | écarts entre la liste et le graphe | aucun | — |
 | `project.module.export_catalog` | `persist` | — | catalogue `t3dd.modules.v1` écrit | tiré des manifestes du dépôt du moteur | — |
 | `project.module.check_presence` | `control` (lance `cargo`, `commandes.md` §3.4) | binaire (chemin) | marque de construction lue dans le binaire ; modules présents, absents, intrus ; textes des commandes présents ou non (`t3dd-test`) ; empreinte du graphe recalculée pour les options et la cible de la marque (§3.6, §12) | aucun | — |
-| `dev.math_api.check`, `dev.math_usage.measure` | `observe` | — | signatures fautives ; appels par crate | aucun (§3.11.4) ; fournisseur `xtask` | — |
+| `dev.math_api.check`, `dev.math_usage.measure` | `observe` | — | signatures fautives ; pour `dev.math_usage.measure` : par crate du moteur, les éléments publics de `t3dd_math` qu'elle nomme, et les éléments publics que personne ne nomme (§3.11.4) | aucun (§3.11.4) ; fournisseur `xtask` | — |
 
 **Écrire un fichier garde la copie précédente** (règle de `commandes.md` `1a9ad54`, §3.4.1) :
 `project.create`, `project.module.add`, `project.module.remove`, `project.module.set`, `project.module.generate` et
@@ -1973,6 +2011,20 @@ portée « moteur » est le défaut que tout réglage a ; chaque réglage nomme 
 source ; un réglage « à clé » (`<canal>`, `<nom>`) se déclare une fois pour toutes ses clés.
 Ces réglages forment l'ensemble `EngineCoreSettings` que la façade déclare pour les crates de
 couche 0 (§3.7) ; c'est la façade qui leur passe des valeurs ordinaires.
+
+**Les réglages de `t3dd_command`** (proposition de l'agent qui conduit, acceptée). `t3dd_settings`
+dépend de `t3dd_command` : `t3dd_command` ne peut donc pas déclarer ses réglages par le
+mécanisme de `reglages.md` sans cycle. La façade (`t3dd_engine`, lot L7) les déclare — tels que
+`commandes.md` §9.4 les définit : noms de leurs domaines (`command`, `job`, `event`, `session`,
+`script`, `gesture`, `confirmation`, `history`, `persist`), défauts, bornes, portée, prise
+d'effet — dans l'ensemble **`CommandCoreSettings`**, à côté d'`EngineCoreSettings`. Deux points
+d'entrée dans `t3dd_command`, définis par `commandes.md` §4 : la structure de valeurs
+ordinaires **`CommandSettingsValues`**, passée à `RegistryBuilder::new` à la construction du
+registre ; et **`Registry::apply_settings`**, que la façade appelle depuis son
+`settings_changed`, au nœud S3 du lot de service, avec les valeurs de la nouvelle version et
+l'ensemble des champs changés (la prise d'effet `next_boundary` vaut à la frontière suivante).
+`t3dd_command` ne dépend jamais de `t3dd_settings` ; `t3dd_link` et l'outil `t3dd` déclarent
+les leurs eux-mêmes (`commandes.md` §9.4).
 
 **La cadence du monde (DEC-116).** Le monde d'un nouveau jeu avance 120 fois par seconde
 (défaut de `frame.md`, réglable). Aucun défaut de ce design n'est exprimé à 60 Hz, en nombre
@@ -2082,7 +2134,7 @@ candidates conditionnelles des maths et des tests (`ultraviolet`, `half`, `loom`
 | Dépendance | Version | Options activées | Licence | Licences tirées par sa chaîne | Verdict |
 |------------|---------|------------------|---------|-------------------------------|---------|
 | `glam` (imposée) | 0.34.3 | `default-features = false`, `std`, `f64`, `i32`, `u32` | MIT OR Apache-2.0 | aucune autre dépendance | admise ; **retenue par `prep-maths`** sous tous les calculs sauf les quatre méthodes réécrites et les séries `wide` (§3.11.2, §3.11.3, DEC-122, DEC-123) |
-| `wide` (imposée) | 1.7.1 | `default-features = false`, `std` | Zlib OR Apache-2.0 OR MIT | `safe_arch`, `bytemuck` : liste blanche | admise ; **retenue par Q-M3 et DEC-123** pour les séries SoA de M1 (`f32`, `f64`), M5 `f32`, M6 `f32`, M7 `f32`, M8 (`f32`, `f64`) et M9 ; la rotation en série selon sa mesure à venir |
+| `wide` (imposée) | 1.7.1 | `default-features = false`, `std` | Zlib OR Apache-2.0 OR MIT | `safe_arch`, `bytemuck` : liste blanche | admise ; **retenue par Q-M3 et DEC-123** pour les séries SoA de M1 (`f32`, `f64`), M5 `f32`, M6 `f32`, M7 `f32`, M8 (`f32`, `f64`), M9 et la rotation M4-rotate (`f32`, `f64`) |
 | `mimalloc` (imposée) | 0.1.52 (mimalloc 3.3.2) | `default-features = false`, `extended` | MIT | `libmimalloc-sys` (MIT, script de build : C compilé par `cc`), `cty` : liste blanche | admise ; version 2 ou 3 selon Q-A2 |
 | `bumpalo` (imposée) | 3.20.4 | `default-features = false`, `collections`, `allocator-api2` | MIT OR Apache-2.0 | `allocator-api2` 0.2.21 | admise |
 | `slotmap` | 1.1.1 | défaut | Zlib | `version_check` (script de build) | conditionnelle : seulement si Q-C1 la retient |
@@ -2252,8 +2304,8 @@ Bibliothèques retenues qui contiennent du `unsafe` :
 
 | Critère | Comment il est mesuré | Banc ou test | Seuil |
 |---------|-----------------------|--------------|-------|
-| `C-2`, garde globale | allocateur de comptage de tout le processus (`stats_alloc` ou `cap`, Q-E1) installé dans le binaire de test (`counting`), fenêtre ouverte du début à la fin d'une frame de `p1-simulation` après échauffement (`AllocationWindow`), services de fond coupés par réglage pour ce test seulement | `bench/alloc-frame` (test bloquant + banc) | 0 allocation |
-| `C-2`, par thread | binaire de test à part avec `allocation-counter` : l'ordonnanceur enveloppe chaque tâche de la frame dans une portée de comptage (sonde du mode de test) ; les threads hors de la frame (point d'entrée de `commandes.md`, services) ne sont pas comptés. Il nomme la tâche fautive et sert le test `boundary_allocates_nothing` de `commandes.md` | test bloquant | 0 allocation par tâche de la frame |
+| `C-2`, garde globale | allocateur de comptage de tout le processus (`stats_alloc` ou `cap`, Q-E1) installé dans le binaire de test (`counting`), fenêtre ouverte du début à la fin d'une frame de `p1-simulation` après échauffement (`AllocationWindow`), services de fond coupés par réglage pour ce test seulement | test bloquant dans le workspace : `examples/p1-simulation/tests/alloc_frame.rs` (L7), passé par `tools/check.sh` ; banc `bench/alloc-frame` (L9) pour la publication | 0 allocation |
+| `C-2`, par thread | binaire de test à part avec `allocation-counter` : l'ordonnanceur enveloppe chaque tâche de la frame dans une portée de comptage (sonde du mode de test) ; les threads hors de la frame (point d'entrée de `commandes.md`, services) ne sont pas comptés. Il nomme la tâche fautive et sert le test `boundary_allocates_nothing` de `commandes.md` | test bloquant : `examples/p1-simulation/tests/alloc_per_task.rs` (L7) | 0 allocation par tâche de la frame |
 | allocations des services, rien de caché | services **allumés** (pression, vidage du journal, minuteurs), 60 s de `p1-simulation` : allocations par seconde hors du graphe de frame, **par service** (la file de service, en mode diagnostic sur un seul thread, relève le compteur avant et après chaque tâche de service) et **par thread** (nom du thread de service sur lequel elles tombent) | `bench/alloc-frame`, publié à chaque rapport | publié ; aucune n'est sur un worker du graphe de frame |
 | coût nul des compteurs | le même test compte les opérations sur les compteurs d'étiquette pendant la frame | test | 0 |
 | journal sans allocation | 10⁶ écritures depuis autant de threads que la machine a de cœurs (12 sur la machine de référence) dans la fenêtre | test | 0 allocation, aucune perte sous la capacité |
@@ -2274,9 +2326,9 @@ Bibliothèques retenues qui contiennent du `unsafe` :
 | ordre de démarrage | modules témoins avec `requires` ; ordre relevé sur 100 lancements, avec des `prepare` de durées tirées au hasard ; démarrage qui échoue au milieu | test | même ordre à chaque lancement : rang puis nom ; arrêt dans l'ordre inverse du tri ; mêmes registres et même monde quel que soit l'ordre des fins de `prepare` ; échec : arrêt de ceux déjà démarrés |
 | budget de démarrage (`modules-et-build` Q-7) | durée des étapes `declare`, `prepare` et `install` sur `p1-simulation` ; durée de chaque `install` face à sa fraction de pas | banc annoncé `bench/demarrage` (une ligne JSON de l'exemple suffit en P1) | **sur la machine de référence seulement** : 20 ms proposés ; ailleurs, publié sans seuil (la durée dépend de la machine, DEC-105) |
 | enveloppes des maths sans coût | les boucles M1 à M11 avec nos types et avec glam directement ; code machine de fonctions témoins | banc annoncé `bench/maths-enveloppe` ; test | dans le bruit ; même nombre d'instructions |
-| méthodes réécrites pour la vitesse (Q-M1, DEC-122) | M4-rotate (`f32`, `f64`), M6, M7 et M8 en `f32` : notre fonction, sur nos types, face à glam directement et face à la forme que `prep-maths` a mesurée ; M6 avec sa branche de l'inverse infini (§3.11.3, « Ce que la mesure ne tranche pas proprement », point 1) | `bench/maths-enveloppe` | publié, sans seuil nouveau : le mainteneur dira s'il en veut un (§3.11.3, « Ce que la mesure ne tranche pas proprement », point 1) |
+| méthodes réécrites pour la vitesse (Q-M1, DEC-122) | M4-rotate (`f32`, `f64`), M6, M7 et M8 en `f32` : notre fonction, sur nos types, face à glam directement et face à la forme que `prep-maths` a mesurée ; M6 avec sa branche de l'inverse infini (§3.11.3, « Ce que la mesure ne tranche pas proprement », point 1) | `bench/maths-enveloppe` (L9) | chaque méthode réécrite n'est gardée que si ce banc la mesure **plus rapide que glam hors du bruit** (DEC-103) ; sinon, glam (DEC-122, « sinon, glam ») : la règle de Q-M1, pas un seuil nouveau |
 | EX-10 | `dev.build_time.measure` : froid, incrémental (`t3dd_engine`), socle (`t3dd_base`, dépendants permis), sans changement ; plus une charge qui relie `p1-simulation` ; toolchain 1.100 (DEC-118) | outillage de P0, rapport de P1 | **aucun seuil promis avant la mesure** (DEC-111) : objectif, le plus rapide possible ; C-1 (5 s en incrémental) reste le critère du brief ; les autres seuils (socle, sans changement, froid) sont proposés au mainteneur par le rapport de P1, après la première mesure sur du vrai code |
-| maths | banc préparatoire, **mesuré** : `bench/resultats/P1/prep-maths.json`, commit `0d8b7af`, toolchain 1.99.1, 2026-11-17 | `bench/prep-maths` | règles de §3.11 ; réponses de Q-M1 à Q-M6 en §3.11.3 |
+| maths | banc préparatoire, **mesuré** : `bench/resultats/P1/prep-maths.json`, commit `0d8b7af`, toolchain 1.99.1, 2026-11-17 ; rotation `wide` (DEC-123) : `bench/resultats/P1/prep-maths-rotation.json`, commit `7cc865a`, Rust 1.100.0 | `bench/prep-maths` | règles de §3.11 ; réponses de Q-M1 à Q-M6 en §3.11.3 |
 | mémoire | banc préparatoire | `bench/prep-memoire` | règles de §6, §3.5 et §10 |
 
 **Bancs préparatoires demandés** (écrits par un agent de mesures, aucune logique du moteur,
@@ -2287,15 +2339,15 @@ règle en une phrase :
 
 | Question | Ce qu'elle tranche | Règle de décision |
 |----------|--------------------|-------------------|
-| Q-M1 | le dessous de chaque famille de boucles des maths (§3.11.3) | parmi les candidates qui couvrent la famille, la plus rapide si elle l'est d'au moins 10 % hors du bruit ; dans le bruit, glam |
-| Q-M2 | rien dans le cœur (DEC-122) : information pour l'export | part de résultats de glam `f64` identiques au bit près à ceux du moteur web, publiée pour `export-web.md` |
-| Q-M3 | une voie SoA par `wide` | pour une boucle, dès que `wide` est plus rapide que glam en AoS hors du bruit (DEC-123) ; la rotation en série se mesure à part, la plus rapide hors du bruit gagne |
+| Q-M1 | le dessous de chaque famille de boucles des maths (§3.11.3) | parmi les candidates qui couvrent la famille, la plus rapide hors du bruit (DEC-122, DEC-103), des deux côtés ; dans le bruit, glam |
+| Q-M2 | rien dans le cœur (DEC-122) : information pour l'export | part de résultats de glam `f64` identiques au bit près à la bibliothèque du moteur web compilée en natif sur la machine de référence, publiée pour `export-web.md` ; l'identité avec la cible WebAssembly reste à vérifier à l'export |
+| Q-M3 | une voie SoA par `wide` | pour une boucle, dès que `wide` est plus rapide que glam en AoS hors du bruit (DEC-123) ; la rotation en série, mesurée à part (`prep-maths-rotation.json`) : `wide` plus rapide hors du bruit que la méthode réécrite et que glam |
 | Q-M4 | `ultraviolet` ou `wide` direct | `ultraviolet` seulement s'il est au moins 10 % plus rapide que `wide` direct et couvre ce que les lots demandent |
 | Q-M5, Q-M6 | rien : information (voie NEON de glam ; niveau de CPU pour P7) | — |
 | Q-A1 | mimalloc ou l'allocateur du système | mimalloc reste, sauf si l'allocateur du système est dans le bruit ou plus rapide sur A1 à A3 à 8 threads et rend la mémoire au moins aussi vite : la question remonte alors au mainteneur |
 | Q-A2 | mimalloc 3 ou 2 | la 3, sauf si la 2 est au moins 10 % plus rapide sur A1 et A2 à 8 threads sans rendre la mémoire moins vite |
 | Q-A3 | forcer le retour au système (crate-frontière) | non si mimalloc 3 rend au moins 90 % de la mémoire libérée dans son délai de purge ; sinon la question remonte au mainteneur |
-| Q-A4 | rendre la mémoire en « réutilisable » ou fermement (`Q-6` de la spec) | « réutilisable », sauf si 5 s après la libération l'empreinte garde plus de 10 % de ce que le résident a rendu : la question remonte au mainteneur |
+| Q-A4 | rendre la mémoire en « réutilisable » ou fermement (`Q-6` de la spec) | « réutilisable », si la hausse de la mémoire reprenable (`Reclaimable` de `footprint`) couvre au moins 90 % de ce qui a quitté l'empreinte en restant résident, 5 s après la libération, mimalloc 3 en activité ; sinon la question remonte au mainteneur ; sans objet si cette part est sous 10 % de la mémoire libérée |
 | Q-B1 | l'arène de tâche | bumpalo, sauf si une autre est au moins 20 % plus rapide par allocation et n'alloue rien dans le tas global en régime établi |
 | Q-B2, Q-B3 | rien : information (coût des arènes partagées que le design n'offre pas ; arène face à un tampon typé gardé) | — |
 | Q-C1 | le pool chez nous ou sur `slotmap` | chez nous si le témoin sûr est à 10 % près de `slotmap` en lecture et en parcours ; sinon `slotmap` dessous |
@@ -2316,7 +2368,7 @@ nous, hors du bruit, pour M4-rotate (`f32`, `f64`) et pour M6, M7 et M8 en `f32`
 `wide` pour M1 (`f32`, `f64`), M5 `f32`, M6 `f32`, M7 `f32`, M8 (`f32`, `f64`) et M9, hors du
 bruit aux quatre tailles ; `ultraviolet` écarté ; Q-M2 gardée comme information pour l'export ;
 voie NEON de glam gagnante sur certaines boucles et perdante sur d'autres ; `apple-m2` dans le
-bruit face à `apple-m1`. Reste à mesurer : la rotation en série par `wide` (DEC-123).
+bruit face à `apple-m1`. Rotation en série, mesurée à part (`bench/resultats/P1/prep-maths-rotation.json`) : `wide` (`f32x4`, `f64x2`).
 
 Tests unitaires : handles (génération retirée au bout du compteur, forme textuelle
 aller-retour), pools par blocs (aucun déplacement à la croissance, générations gardées à la
@@ -2326,9 +2378,10 @@ plages disjointes de `split`, unicité sur 10⁷), `SequencedRing` (lecteurs con
 voient jamais un enregistrement à moitié écrit), journal (perte comptée quand un anneau est
 plein), tri des modules (départage déterministe, domaines en double refusés).
 
-Exemple : `examples/p1-simulation`, partagé par les designs de P1 ; ce design y apporte
+Exemple : `examples/p1-simulation`, partagé par les designs de P1 ; ce design le crée et en
+possède le manifeste, `main.rs`, le `README.md` et les tests C-2 (lot L7, §14), et y apporte
 l'installation de l'allocateur, la liste générée des modules, `memory.*`, `journal.*` et
-`module.*`.
+`module.*`. Les bancs de ce §12 sont au lot L9.
 
 ## 13. Écarts, risques, questions ouvertes
 
@@ -2354,10 +2407,18 @@ résultats de ses bancs préparatoires (DEC-107), et ses `[à mesurer]` restent 
 | DEC-118 : Rust 1.100 | L0 refait la résolution et `cargo-deny` avec 1.100 | §10, §12, §14 (L0) |
 | demande de `reglages.md` (§3.6) : quatre faits « dossiers de l'utilisateur » | la façade les lit et les fournit avec les faits `os.*` | §3.7 (étape 1), §3.9, §13 (attentes de `reglages.md`) |
 | `scene.md` Q1 → DEC-108 : module `scene` au choix, pris par défaut | la réserve tombe | §3.2, §13 (attentes de `scene.md`) |
-| Résultats de `prep-maths` (`bench/resultats/P1/prep-maths.json`, commit `0d8b7af`, 2026-11-17 ; au repos au sens du banc, lancé dans le mode de DEC-103) | les `[à mesurer : prep-maths …]` tranchés par les règles de la demande : glam sous la plupart des familles ; Trillion3D plus rapide hors du bruit pour M4-rotate (`f32`, `f64`) et M6, M7, M8 en `f32` (Q-M1) ; lots `wide` pour M6, M7, M8 en `f32` (Q-M3) ; `ultraviolet` écarté (Q-M4) ; M1 `f32` et M9 (Q-M3) et la vitesse de la méthode réécrite de M6 laissés au mainteneur | §3.11 (en tête, 3.11.2, 3.11.3), §10, §12, §14 (L2) |
-| DEC-122 (remplace DEC-109) : calcul par calcul, la forme la plus rapide mesurée ; rien n'est versé de la bibliothèque de Trillion3D ; l'égalité avec le web passe à l'export | glam en général, `wide` pour les séries M6, M7, M8 `f32` ; la **méthode** de Trillion3D réécrite sous nos noms pour M4-rotate (`f32`, `f64`), M6, M7, M8 `f32` isolés, chaque avantage vérifié hors du bruit ; plus de « verser », plus de voie exacte (`exact`), plus de test de valeurs de référence du web ; `scalar::acos` et `scalar::trig` (fdlibm) n'entrent pas, slerp et M10 sur glam ; Q-M2 gardée comme information ; exigence à `export-web.md` ; la question de licence de fdlibm tombe | §3.11 (en tête, 3.11.1, 3.11.2, 3.11.3, 3.11.4), §4 (`exact` retiré), §8 (notions de Trillion3D, export web), §10, §11, §12, §13 (exigence à `export-web.md`), §14 (L2) |
-| DEC-123 (précise DEC-122) : `wide` partout où il est plus rapide que glam hors du bruit ; la rotation en série par `wide` se mesure | le seuil de 1,5 fois tombe ; séries `wide` pour M1 (`f32`, `f64`), M5 `f32`, M6 `f32`, M7 `f32`, M8 (`f32`, `f64`) et M9, chacune hors du bruit aux quatre tailles mesurées ; les deux lectures sur M1 `f32` (`Affine3A`) et M9 (« toutes les tailles ») tombent ; `[à mesurer : prep-maths, rotation wide (DEC-123)]`, la plus rapide hors du bruit gagne, d'ici là la méthode réécrite | §3.11 (en tête, 3.11.2, 3.11.3, 3.11.4), §10, §12, §14 (L2) |
+| Résultats de `prep-maths` (`bench/resultats/P1/prep-maths.json`, commit `0d8b7af`, 2026-11-17 ; au repos au sens du banc, lancé dans le mode de DEC-103) | les `[à mesurer : prep-maths …]` tranchés par les règles de la demande : glam sous la plupart des familles ; Trillion3D plus rapide hors du bruit pour M4-rotate (`f32`, `f64`) et M6, M7, M8 en `f32` (Q-M1) ; lots `wide` pour M6, M7, M8 en `f32` (Q-M3) ; `ultraviolet` écarté (Q-M4) ; M1 `f32` et M9 (Q-M3) et la vitesse de la méthode réécrite de M6 laissés au mainteneur (précisé par DEC-123, ligne suivante) | §3.11 (en tête, 3.11.2, 3.11.3), §10, §12, §14 (L2) |
+| DEC-122 (remplace DEC-109) : calcul par calcul, la forme la plus rapide mesurée ; rien n'est versé de la bibliothèque de Trillion3D ; l'égalité avec le web passe à l'export | glam en général, `wide` pour les séries M6, M7, M8 `f32` ; la **méthode** de Trillion3D réécrite sous nos noms pour M4-rotate (`f32`, `f64`), M6, M7, M8 `f32` isolés, chaque avantage vérifié hors du bruit ; plus de « verser », plus de voie exacte (`exact`), plus de test de valeurs de référence du web ; `scalar::acos` et `scalar::trig` (fdlibm) n'entrent pas, slerp et M10 sur glam ; Q-M2 gardée comme information ; exigence à `export-web.md` ; la question de licence de fdlibm tombe (précisé par DEC-123, ligne suivante) | §3.11 (en tête, 3.11.1, 3.11.2, 3.11.3, 3.11.4), §4 (`exact` retiré), §8 (notions de Trillion3D, export web), §10, §11, §12, §13 (exigence à `export-web.md`), §14 (L2) |
+| DEC-123 (précise DEC-122) : `wide` partout où il est plus rapide que glam hors du bruit ; la rotation en série par `wide` se mesure | le seuil de 1,5 fois tombe ; séries `wide` pour M1 (`f32`, `f64`), M5 `f32`, M6 `f32`, M7 `f32`, M8 (`f32`, `f64`) et M9, chacune hors du bruit aux quatre tailles mesurées ; les deux lectures sur M1 `f32` (`Affine3A`) et M9 (« toutes les tailles ») tombent ; la rotation en série par `wide` à mesurer, la plus rapide hors du bruit gagne (mesurée depuis : ligne « Rotation `wide` de DEC-123 mesurée ») | §3.11 (en tête, 3.11.2, 3.11.3, 3.11.4), §10, §12, §14 (L2) |
 | Demande du mainteneur (2026-11-17) : le contrôle de conformité au lot d'outillage | LT possède aussi `tools/check-conformite.sh` (hors de sa section « Licences », qui reste au lot de la CI de P0) et reçoit les reports inscrits pour ce contrôle dans `docs/plan/ETAT.md` (lots `P1-conformity-script-fixes` et `P1-conformity-quoted-names`) | §14 (LT) |
+| Relecture du banc `prep-memoire` : la règle de Q-A4 ne pouvait pas se calculer sous macOS (avec « réutilisable », le résident ne rend rien) | Q-A4 se lit sur ce qui quitte l'empreinte en restant résident, et sur la part que macOS en tient pour reprenable (`Reclaimable` de `/usr/bin/footprint`, relevé à ajouter au banc) ; seuils : 90 % reprenable, sans objet sous 10 % ; `memory.status` sous macOS compte l'empreinte | §2 (`Q-6`), §12 (Q-A4) ; demande du banc (`docs/plan/P1-bancs-preparatoires/core.md`, Q-A4) |
+| Rotation `wide` de DEC-123 mesurée (`bench/resultats/P1/prep-maths-rotation.json`, commit `7cc865a`, Rust 1.100.0, au repos selon le banc) | la rotation en série prend `wide` : `f32x4` (1,82 à 2,03 fois la méthode réécrite, 3,73 à 4,11 fois glam) et `f64x2` (1,32 à 1,36 ; 1,78 à 1,87), hors du bruit aux quatre tailles ; la rotation isolée reste la méthode réécrite ; la lecture « dans le bruit, la méthode réécrite reste » tombe, sans objet | §3.11 (en tête, 3.11.2, 3.11.3, 3.11.4), §10, §12, §14 (L2) |
+| Demande de l'architecte de `workspace.md` (amendement pour LT, sa question A3) | LT possède aussi `.github/workflows/ci.yml`, `bench/shared/**`, la ligne `members` du `Cargo.toml` racine (raccordée à la fusion, DEC-082) et les tests de listes de variables des bancs ; LT se livre en six passes LT1 à LT6 avec leurs attentes ; `dev.math_usage.measure` défini (éléments publics de `t3dd_math` nommés par crate, et ceux que personne ne nomme) ; deux points signalés : `bench/shared` tenu aussi par les lots de bancs en cours, et la section « Licences » de `tools/check-conformite.sh` que LT4 supprime | §3.11.4, §9, §14 (LT et texte qui suit) |
+| Plan des lots de P1 (`docs/plan/P1-lots.md` §3.3, §4), décisions de l'agent qui conduit | L0 inscrit les six crates de P1 absentes de `tools/crates.tsv` (dont `t3dd_settings_macros`) et attend `core.md` et `commandes.md` validés (#1, #3) ; **L0b** nouveau : seul auteur avec L0 de `[workspace.dependencies]` pour P1, clés des cinq autres designs, après les sept validations, sans bloquer L1 (#13) ; L1 nomme `TickIndex` et `TrackId` (#4) ; L5 « réveil armé » (#22) ; L6 attend `ordonnanceur-L4`, `ecs-L6`, `frame-L3`, `commandes-L2`, `reglages-L2` et prend `module_change_waits_for_graphs`, `stopped_module_node_plans_nothing` (#5) ; L7 crée l'ordonnanceur et attache le conducteur (#23), possède `examples/p1-simulation` (manifeste, `main.rs`, `README.md`, entrée `members`, tests C-2 `tests/alloc_frame.rs` et `tests/alloc_per_task.rs`) et crée vides les fichiers des autres lots, table au §14 (#14, #18) ; L8 ne dépend plus de l'outil `t3dd` (#6) ; **L9** nouveau : les quatre bancs (#14) ; réglages de `t3dd_command` déclarés par la façade (#20, acceptée) | §3.7, §9, §12, §14 |
+| Alignement de `commandes.md` (#20, son §4, §9.4, §14) | l'ensemble déclaré par la façade pour `t3dd_command` s'appelle `CommandCoreSettings` (domaines `command`, `job`, `event`, `session`, `script`, `gesture`, `confirmation`, `history`, `persist`) ; ses deux points d'entrée : `CommandSettingsValues` passée à `RegistryBuilder::new`, `Registry::apply_settings` appelée depuis `settings_changed` au nœud S3 ; L7 crée vides aussi les trois fichiers de `commandes-L8` dans l'exemple (`tests/commands_end_to_end.rs`, `tests/shipped_outputs.rs`, `scripts/commandes-demo.jsonl`) | §3.7, §9, §14 |
+| Demandes de `workspace.md` (amendement LT, §15.16) D3 et D5 | `profiling.status` rend `mode` (`off`, `full`, `on_demand`), lu dans `t3dd_profiling::INSTRUMENTATION_MODE` (§9, L7) ; LT possède aussi `tools/conformity/**`, les quatre scripts `tools/gen-carte-crates.sh`, `gen-index-specs.sh`, `gen-squelette.sh`, `normaliser-etudes.sh` (retirés), tout `tools/check-conformite.sh` section « Licences » comprise (sous réserve de A2), et, dans les bancs qui recopient les listes, les copies, `LEFT_OUT_OF_XTASK` et leur `Cargo.lock` | §9, §14 (L7, LT) |
+| Points restants du plan des lots (`docs/plan/P1-lots.md` §4, n° 25, 31, 35) | L7 attend `commandes-L3` (le manifeste de l'exemple nomme `t3dd_link`) ; L6 dépend de `reglages-L1` et reprend les demandes de `reglages.md` §14 (`settings_changed` au nœud S3, copies publiées, annuaire des modules) ; L7 reprend les siennes (faits, ligne de commande, les deux ensembles de la façade, gel, registre au conducteur, profil de lancement) ; fichiers neufs de l'exemple complétés : `tests/frame_transitions.rs` (`frame-L7`), `tests/settings_integration.rs`, `settings/platforms/*.toml` et le script de démonstration des réglages (`reglages-L6`) | §14 (L6, L7, fichiers de l'exemple) |
+| Lecture de conformité (diff `7616056..db22750`, « à reprendre ») | `bench/shared` et « Licences » : règle de `workspace.md` §15.5 et question A2 ; méthodes réécrites gardées seulement si `bench/maths-enveloppe` les mesure plus rapides que glam hors du bruit, sinon glam ; Q-M2 : « identique à la bibliothèque du moteur web compilée en natif sur la machine de référence », la cible WebAssembly à vérifier à l'export ; « cinq familles, quatre méthodes » ; séries sans forme `wide` mesurées à `bench/maths-enveloppe` ; lots de `commandes.md` nommés ; LT4 ajoute `tools/conformity` à `members` ; `prep-maths-rotation.json` cité au §12 ; règle de Q-M1 au §12 alignée sur DEC-122 | §3.11.2, §3.11.3, §12, §13, §14 (L2, LT) ; demande du banc (`docs/plan/P1-bancs-preparatoires/core.md`, Q-M1, Q-A4) |
 | demandes de `commandes.md` à la même date (DEC-110, DEC-113, son §13) | `project.module.list`, `describe`, `set` ; clé `default-only-in` ; les explications des commandes rattachées à `t3dd-test`, et dites par `check_presence` ; classes de `suggest`, `check`, `check_presence` : `control`, puisqu'elles lancent `cargo`, un processus qui écrit sur le disque (décision de l'agent qui conduit) | §3.2, §3.6, §9 |
 
 **Écarts au brief.**
@@ -2445,8 +2506,9 @@ contrôles de §3.6 dans `dev.crate_graph.check` ; `dev.math_api.check` et
 **Exigence pour `export-web.md` (P8b), DEC-122.** Le cœur ne garantit pas l'égalité au bit
 près de ses maths avec celles du moteur web : il prend la forme la plus rapide mesurée. L'export
 web dit, calcul par calcul, s'il convertit, recalcule ou vérifie, et avec quelle tolérance ; il
-part des chiffres de Q-M2 (§3.11.3) : sur la machine de référence, glam `f64` est identique au
-web pour M1, M2, M3, M6 et M9, et ne l'est pas pour M4-rotate, M4-slerp, M5, M8 et M10. Ce
+part des chiffres de Q-M2 (§3.11.3) : glam `f64` est identique à la bibliothèque du moteur web compilée en natif sur la machine de référence pour M1, M2, M3, M6
+et M9, et ne l'est pas pour M4-rotate, M4-slerp, M5, M8 et M10 ; l'identité avec la cible
+WebAssembly reste à vérifier à l'export. Ce
 que le cook (P4) en attend se dit dans `export-web.md`, pas ici.
 
 **Risques.**
@@ -2588,31 +2650,77 @@ du système égale mimalloc (Q-A1), garder ou non la dépendance imposée.
 
 | Lot | Contenu | Fichiers possédés | Dépend de | Critère de fin |
 |-----|---------|-------------------|-----------|----------------|
-| L0 inscription | les quatre crates nouvelles, et `t3dd_link` (demande de `commandes.md` `1a9ad54`), inscrites au découpage ; les dépendances de ce design et celles de `commandes.md` (versions de son §10) déclarées pour le workspace | `tools/crates.tsv` (les cinq lignes), `docs/architecture/crates.md` (régénéré par `tools/gen-carte-crates.sh`), les sections « Foundation » et « Commands » de `[workspace.dependencies]` du `Cargo.toml` racine | design validé ; le lot `lot/P1-toolchain-1-100` fusionné (DEC-118) ; fait par l'agent qui conduit le chantier ou un implémenteur, avant les autres | résolution et `cargo-deny` refaits avec Rust 1.100, versions de §10 corrigées si la résolution change ; `tools/check.sh` passe |
-| L1 base | handles et leur forme textuelle, `StableId`, `IdSource`, temps et `UtcClock`, erreurs, `EncodedArgs` et `ErrorMessage` | `crates/t3dd_base/**` | L0 | tests de §12 propres à la crate ; **aucune dépendance** |
-| L2 maths | nos types (stockés et enveloppes sur glam), projections, volumes et intersections, couleurs, suites, séries (`wide` pour M1 `f32` et `f64`, M5 `f32`, M6 `f32`, M7 `f32`, M8 `f32` et `f64`, M9, DEC-123 ; glam AoS ailleurs ; la rotation en série sur la méthode réécrite jusqu'à la mesure de sa forme `wide`) ; **les quatre méthodes réécrites** (DEC-122, §3.11.4, « Les méthodes réécrites ») : rotation par un quaternion (`f32`, `f64`), test rayon contre boîte, marge sphère contre frustum et normalisation en `f32`, écrites chez nous sous nos noms, sur nos types, sans code de Trillion3D ; slerp et interpolation sur glam ; ni voie exacte ni valeurs de référence du web ; rien d'`ultraviolet` | `crates/t3dd_math/**` | L0 ; réponses de `prep-maths` (reçues, §3.11.3) ; pour la série de rotations, la mesure `[à mesurer : prep-maths, rotation wide (DEC-123)]`, sans laquelle elle part sur la méthode réécrite | règles de §3.11 ; tests d'exactitude propres à nos fonctions ; `bench/maths-enveloppe` dans le bruit pour les enveloppes, et la vitesse des méthodes réécrites publiée (§12) ; la relecture de conformité vérifie qu'aucune méthode réécrite ne reprend un code, un nom ou un commentaire de Trillion3D, ni rien qu'elle tiendrait d'Unreal (DEC-071) ; aucune dépendance vers `trillion3d-math` |
+| L0 inscription | les quatre crates nouvelles de ce design, `t3dd_link` (demande de `commandes.md` `1a9ad54`) et `t3dd_settings_macros` (`reglages.md`), inscrites au découpage : ce sont les six crates de P1 absentes de `tools/crates.tsv` (relevé du 2026-11-17 : `t3dd_collections`, `t3dd_journal`, `t3dd_module`, `t3dd_project`, `t3dd_link`, `t3dd_settings_macros`) ; dans `[workspace.dependencies]`, les clés de ce design et de `commandes.md` (versions de leurs §10), `serde` comprise, en **remplaçant** celles déjà présentes (`serde`, `clap`, `rmcp`, `schemars`) | `tools/crates.tsv` (les six lignes), `docs/architecture/crates.md` (régénéré par `tools/gen-carte-crates.sh`), les sections « Foundation » et « Commands » de `[workspace.dependencies]` du `Cargo.toml` racine | `core.md` **et** `commandes.md` validés ; le lot `lot/P1-toolchain-1-100` fusionné (DEC-118) ; fait par un implémenteur, avant les autres | résolution et `cargo-deny` refaits avec Rust 1.100, versions de §10 corrigées si la résolution change ; `tools/check.sh` passe |
+| L0b dépendances de P1 | **seul auteur, pour P1, de ce qui reste de `[workspace.dependencies]`** : les clés de `ordonnanceur.md`, `ecs.md`, `frame.md`, `reglages.md` et `scene.md` (leurs §10), une seule fois chacune — `syn`, `quote`, `proc-macro2`, `toml_edit`, `atomic_refcell`… comprises, et les épinglages que `scene.md` demande (`toml_parser`, `toml_writer` sur les versions que tire `toml_edit`) ; aucun autre lot, ni l'agent qui conduit, n'écrit dans cette table pendant P1 | une section par design de `[workspace.dependencies]` du `Cargo.toml` racine (« Scheduler », « ECS », « Frame », « Settings », « Scene ») | L0 ; **les sept designs de P1 validés** | résolution et `cargo-deny` refaits ; aucune clé écrite deux fois ; `tools/check.sh` passe |
+| L1 base | handles et leur forme textuelle, `StableId`, `IdSource`, temps et `UtcClock`, `TickIndex`, `TrackId`, erreurs, `EncodedArgs` et `ErrorMessage` | `crates/t3dd_base/**` | L0 | tests de §12 propres à la crate ; **aucune dépendance** |
+| L2 maths | nos types (stockés et enveloppes sur glam), projections, volumes et intersections, couleurs, suites, séries (`wide` pour M1 `f32` et `f64`, M5 `f32`, M6 `f32`, M7 `f32`, M8 `f32` et `f64`, M9, DEC-123 ; glam AoS ailleurs ; et la rotation M4-rotate en série, `f32x4` et `f64x2`, mesurée par `prep-maths-rotation.json`) ; **les quatre méthodes réécrites** (DEC-122, §3.11.4, « Les méthodes réécrites ») : rotation par un quaternion (`f32`, `f64`), test rayon contre boîte, marge sphère contre frustum et normalisation en `f32`, écrites chez nous sous nos noms, sur nos types, sans code de Trillion3D ; slerp et interpolation sur glam ; ni voie exacte ni valeurs de référence du web ; rien d'`ultraviolet` | `crates/t3dd_math/**` | L0 ; réponses de `prep-maths` (reçues, §3.11.3) | règles de §3.11 ; tests d'exactitude propres à nos fonctions ; `bench/maths-enveloppe` dans le bruit pour les enveloppes, et chaque méthode réécrite gardée seulement si `bench/maths-enveloppe` (L9) la mesure plus rapide que glam hors du bruit (DEC-103), sinon glam (DEC-122 ; §12) ; la relecture de conformité vérifie qu'aucune méthode réécrite ne reprend un code, un nom ou un commentaire de Trillion3D, ni rien qu'elle tiendrait d'Unreal (DEC-071) ; aucune dépendance vers `trillion3d-math` |
 | L3 mémoire | allocateur global, `WorkerArena` et `TaskScratch`, `FrameBuffer`, `Pool` par blocs, étiquettes, lectures de la machine (§6.3), pression et sa simulation, option `counting` | `crates/t3dd_alloc/**` | L1 ; réponses de `prep-memoire` | tests de §12 propres à la crate ; test de compilation qui doit échouer (E0521) ; lectures testées sur la CI des trois systèmes |
 | L4 collections | la crate entière, manifeste compris : `FastMap`, noms internés et `find_name`, `BoundedQueue`, `SpscRing`, `SequencedRing`, `InlineVec`, `BitSet`, `ContentHash` | `crates/t3dd_collections/**` | L0, L1, L3 | tests ; lecteurs concurrents et test `loom` de `SequencedRing` ; zéro allocation des files |
-| L5 journal | la crate entière, manifeste compris : `journal!`, anneaux par thread, service, historique numéroté, lecture, réveil au repos | `crates/t3dd_journal/**` | L4 | test « journal sans allocation » ; `bench/journal` |
-| L6 modules | la crate entière, manifeste compris : `PresentModule`, `KnownModule`, `ModuleDefinition`, déclarations, tri, démarrage en parallèle à sorties privées, allumage, état et historique | `crates/t3dd_module/**` | L1, L4 ; designs `ordonnanceur.md`, `ecs.md`, `frame.md`, `commandes.md`, `reglages.md` validés et leurs crates livrées | tests d'ordre (100 lancements), d'échec, de module éteint |
-| L7 façade | `t3dd_engine`, graine de session, faits de la machine poussés au registre (dont les quatre dossiers de l'utilisateur, absents quand le système n'en donne pas), commandes de ce design, branchement de `p1-simulation` sur l'allocateur, la liste des modules et la marque | `crates/t3dd_engine/**`, `examples/p1-simulation/src/engine_modules.rs` (généré) | L5, L6, L8 ; l'exemple créé par le design qui le porte | C-2 (les deux tests) sur `p1-simulation` ; `project.module.check_presence` ; taille de l'annuaire relevée |
-| L8 projet | la crate entière, manifeste compris : logique des commandes `project.*` de l'outil `t3dd` (liste et description des modules pour la fenêtre de l'éditeur, ajout, retrait avec `cascade`, marque `only_in` à trois valeurs et marque par défaut d'un module, options `t3dd-development` et `t3dd-test`, génération et vérification de la liste, marque de construction, catalogue enrichi, preuve de présence, suggestions dont les modules par défaut absents) | `crates/t3dd_project/**` | L0, L1, L4 ; l'outil `t3dd` (`commandes.md`) pour s'y brancher | tests sur un jeu d'essai avec et sans un module, dans les trois sorties (développement, « test », « production ») ; chaque action de la fenêtre des modules (§9 « Dans l'éditeur ») jouée par sa commande |
-| LT outillage | **le seul lot qui écrit `xtask/**` et `tools/check.sh`** (tranché avec `commandes.md`) ; il reçoit des autres designs des **demandes**, qu'il implémente : de ce design, les contrôles de §3.6 dans `dev.crate_graph.check` (dont les marques `only_in` et la dépendance refusée vers `trillion3d-math`), le **contrôle des features propres à une plateforme** (DEC-117 : la marque du manifeste lue, la feature activée seulement sur ses plateformes dans `tools/check.sh` et la CI, toute autre feature construite sur les trois systèmes), `dev.math_api.check`, `dev.math_usage.measure`, la feature `instrumentation-on-demand` de `t3dd_profiling`, et l'étape qui lance `t3dd project.module.check` et `check_presence` sur `p1-simulation` ; de `commandes.md` (`1a9ad54`, §13) : les commandes `dev.*` déclarées avec sa macro, `cargo xtask catalog` et `cargo xtask call`, le portage de `bench/temps-de-build/measure.sh` (DEC-100) en `dev.build_time.run_series`, l'étape `command-parity`, la page `docs/manual/workspace-tools.md` mise à jour ; de `reglages.md` (son L5) : `dev.hardcoded.check` et les étapes `hardcoded` et `settings-coverage` ; les reports inscrits pour le contrôle de conformité dans `docs/plan/ETAT.md` (lots `P1-conformity-script-fixes` et `P1-conformity-quoted-names`) ; de tout autre design, ce qu'il y inscrit de la même façon | `xtask/**`, `tools/check.sh`, `tools/check-conformite.sh` (hors de sa section « Licences », qui reste au lot de la CI de P0), `crates/t3dd_profiling/**`, `bench/temps-de-build/**`, `docs/manual/workspace-tools.md` | amendement validé de `docs/design/workspace.md` ; L0 ; pour chaque demande, le lot qui fournit ce qu'elle appelle (L7 et L8 pour l'étape `project.module.*`, L1 et L2 de `commandes.md` pour les commandes `dev.*`) | contrôles de §12 ; chaque étape demandée présente dans `tools/check.sh --help` et dans la CI |
+| L5 journal | la crate entière, manifeste compris : `journal!`, anneaux par thread, service, historique numéroté, lecture, réveil armé (§3.5) | `crates/t3dd_journal/**` | L4 | test « journal sans allocation » ; le banc `bench/journal` est à L9 |
+| L6 modules | la crate entière, manifeste compris : `PresentModule`, `KnownModule`, `ModuleDefinition`, déclarations, tri, démarrage en parallèle à sorties privées, allumage, état et historique ; les tests `module_change_waits_for_graphs` et `stopped_module_node_plans_nothing` (repris d'`ordonnanceur.md` et de `frame-L3` : `t3dd_module` dépend de `t3dd_frame`, pas l'inverse) ; ce que `reglages.md` §14 demande à ce lot : `settings_changed` des modules au nœud S3, seulement pour les ensembles changés, et au `start` avec tous les champs marqués ; copies publiées insérées au `start` d'un module et retirées à son `stop` ; annuaire des modules pour `command.module_absent` | `crates/t3dd_module/**` | L1, L4 ; `reglages-L1` ; `ordonnanceur-L4`, `ecs-L6`, `frame-L3`, `commandes-L2`, `reglages-L2` | tests d'ordre (100 lancements), d'échec, de module éteint ; `module_change_waits_for_graphs`, `stopped_module_node_plans_nothing` |
+| L7 façade | `t3dd_engine`, graine de session, faits de la machine poussés au registre (dont les quatre dossiers de l'utilisateur, absents quand le système n'en donne pas), ce que `reglages.md` §14 demande à ce lot : lecture des faits du socle et de la topologie, ligne de commande (`--set`, `--settings-file`, `--fact`), les deux ensembles de la façade `EngineCoreSettings` et `CommandCoreSettings` (§9 ; `CommandSettingsValues` à la construction, `Registry::apply_settings` depuis `settings_changed`), lecture des fichiers et gel avant les services du socle, registre passé au conducteur, profil de lancement ; **création de l'ordonnanceur et attache du conducteur** (`ordonnanceur.md` §14), commandes de ce design (dont `profiling.status` et son champ `mode`, §9) ; **l'exemple `examples/p1-simulation`** : il le crée, le branche sur l'allocateur, la liste des modules et la marque, et crée vides les fichiers des autres lots (table ci-dessous) ; la partie « test bloquant » de C-2 | `crates/t3dd_engine/**` ; `examples/p1-simulation/Cargo.toml` (toutes les dépendances de l'exemple déclarées d'emblée ; une dépendance qui manque s'ajoute par un correctif de L7, jamais par un autre lot), `src/main.rs`, `README.md`, `src/engine_modules.rs` (généré), `tests/alloc_frame.rs`, `tests/alloc_per_task.rs` ; l'entrée de l'exemple dans la ligne `members` du `Cargo.toml` racine ; les coquilles des autres lots jusqu'à sa fusion | L5, L6, L8 ; `commandes-L3` (le manifeste de l'exemple nomme `t3dd_link`) ; `ordonnanceur-L5` (sonde d'allocation, pour C-2 par tâche) ; `frame-L3` | C-2, les deux tests (`tests/alloc_frame.rs`, `tests/alloc_per_task.rs`), sur `p1-simulation` ; `project.module.check_presence` ; taille de l'annuaire relevée |
+| L8 projet | la crate entière, manifeste compris : logique des commandes `project.*` de l'outil `t3dd` (liste et description des modules pour la fenêtre de l'éditeur, ajout, retrait avec `cascade`, marque `only_in` à trois valeurs et marque par défaut d'un module, options `t3dd-development` et `t3dd-test`, génération et vérification de la liste, marque de construction, catalogue enrichi, preuve de présence, suggestions dont les modules par défaut absents) | `crates/t3dd_project/**` | L0, L1, L4 (pas l'outil `t3dd` : c'est lui qui se branche sur cette crate, `commandes-L6`) | tests sur un jeu d'essai avec et sans un module, dans les trois sorties (développement, « test », « production ») ; chaque action de la fenêtre des modules (§9 « Dans l'éditeur ») jouée par sa commande |
+| L9 bancs | les quatre bancs de ce design, par un agent de mesures : `bench/alloc-frame` (C-2 publié, en plus des tests bloquants de L7), `bench/journal`, `bench/maths-enveloppe` (enveloppes et méthodes réécrites, §3.11.4), `bench/demarrage` | `bench/alloc-frame/**`, `bench/journal/**`, `bench/maths-enveloppe/**`, `bench/demarrage/**` | L7 ; `frame-L7` (régime établi de l'exemple) | chiffres et seuils de §12 publiés, avec la machine, la commande et le commit |
+| LT outillage | **le seul lot qui écrit `xtask/**` et `tools/check.sh`** (tranché avec `commandes.md`) ; il reçoit des autres designs des **demandes**, qu'il implémente : de ce design, les contrôles de §3.6 dans `dev.crate_graph.check` (dont les marques `only_in` et la dépendance refusée vers `trillion3d-math`), le **contrôle des features propres à une plateforme** (DEC-117 : la marque du manifeste lue, la feature activée seulement sur ses plateformes dans `tools/check.sh` et la CI, toute autre feature construite sur les trois systèmes), `dev.math_api.check`, `dev.math_usage.measure`, la feature `instrumentation-on-demand` de `t3dd_profiling`, et l'étape qui lance `t3dd project.module.check` et `check_presence` sur `p1-simulation` ; de `commandes.md` (`1a9ad54`, §13) : les commandes `dev.*` déclarées avec sa macro, `cargo xtask catalog` et `cargo xtask call`, le portage de `bench/temps-de-build/measure.sh` (DEC-100) en `dev.build_time.run_series`, l'étape `command-parity`, la page `docs/manual/workspace-tools.md` mise à jour ; de `reglages.md` (son L5) : `dev.hardcoded.check` et les étapes `hardcoded` et `settings-coverage` ; les reports inscrits pour le contrôle de conformité dans `docs/plan/ETAT.md` (lots `P1-conformity-script-fixes` et `P1-conformity-quoted-names`) ; de tout autre design, ce qu'il y inscrit de la même façon | `xtask/**`, `tools/check.sh`, tout `tools/check-conformite.sh`, section « Licences » comprise (sous réserve de la question A2 de `workspace.md`), `tools/conformity/**`, `tools/gen-carte-crates.sh`, `tools/gen-index-specs.sh`, `tools/gen-squelette.sh`, `tools/normaliser-etudes.sh` (retirés par LT), `crates/t3dd_profiling/**`, `bench/temps-de-build/**`, `docs/manual/workspace-tools.md`, `.github/workflows/ci.yml`, `bench/shared/**`, la ligne `members` du `Cargo.toml` racine (raccordée à la fusion par l'agent qui conduit le chantier, DEC-082), et, dans les projets de `bench/` qui recopient les listes de variables, les copies, `LEFT_OUT_OF_XTASK`, les tests de listes (`the_lists_shared_with_xtask_are_the_same`, `the_variable_lists_follow_xtask` et leurs pareils, dans `bench/*/src/main.rs`) et leur `Cargo.lock`, retirés ou raccordés par LT (`workspace.md` §15.5, demande D5) | amendement validé de `docs/design/workspace.md` ; L0 ; pour chaque demande, le lot qui fournit ce qu'elle appelle (L7 et L8 pour l'étape `project.module.*`, L1 et L2 de `commandes.md` pour les commandes `dev.*`) ; passe par passe, les attentes de `workspace.md` §14 (ci-dessous) | contrôles de §12 ; chaque étape demandée présente dans `tools/check.sh --help` et dans la CI ; ceux de chaque passe (`workspace.md` §14) |
 
-L1 et L2 partent en parallèle ; L3 attend L1 ; L4 attend L3 ; L5 attend L4 ; L8 attend L4.
-L6 et L7 attendent les autres designs de P1. **LT se livre en passes successives, jamais en
-parallèle avec lui-même** : une passe par groupe de demandes dont les dépendances sont
-fusionnées (d'abord les contrôles de §3.6, celui des features propres à une plateforme et la fédération `dev.*`, ensuite les étapes de
-`reglages.md`, enfin l'étape `project.module.*`), chacune partie de `develop` après la fusion
-de la précédente, sur sa propre branche.
+**Les fichiers de l'exemple que L7 crée vides** (une fonction d'entrée vide et un commentaire
+de module, appelés par `main.rs` avec une signature que fixe la façade) ; chacun appartient,
+dès la fusion de L7, au lot nommé, et L7 n'y touche plus :
+
+| Fichier | Lot propriétaire |
+|---------|------------------|
+| `examples/p1-simulation/src/world_demo/mod.rs` | `ecs-L8` |
+| `examples/p1-simulation/src/scene_demo/mod.rs` | `scene-L7` |
+| `examples/p1-simulation/scenes/` (dossier, porté par un fichier vide `scenes/.gitkeep`) | `scene-L7` |
+| `examples/p1-simulation/src/output_stage.rs` | `frame-L7` |
+| `examples/p1-simulation/settings/project.toml` | `reglages-L6` |
+| `examples/p1-simulation/tests/commands_end_to_end.rs` | `commandes-L8` |
+| `examples/p1-simulation/tests/shipped_outputs.rs` | `commandes-L8` |
+| `examples/p1-simulation/scripts/commandes-demo.jsonl` | `commandes-L8` |
+
+D'autres lots créent eux-mêmes des fichiers neufs dans l'exemple, que L7 ne touche pas :
+`frame-L7` (`scripts/frame-replay.jsonl`, `tests/replay.rs`, `tests/frame_transitions.rs`) ;
+`reglages-L6` (`tests/settings_integration.rs`, et, s'il en a, les fichiers
+`settings/platforms/*.toml` et le script de démonstration des réglages ; tout `settings/**`
+de l'exemple est à `reglages-L6`). `ecs-L8`, `frame-L7`,
+`scene-L7`, `reglages-L6` et `commandes-L8` attendent la fusion de L7.
+
+L0b ne bloque pas L1 : L1 à L4 et L8 ne prennent que des clés de L0 ; tout lot qui emploie
+une clé de L0b l'attend (les lots des cinq autres designs, `commandes-L2` pour `syn`, `quote`,
+`proc-macro2`, et LT4 pour `toml_parser` et `syn`). L1 et L2 partent en parallèle ; L3 attend L1 ; L4 attend L3 ; L5 attend L4 ; L8 attend L4.
+L6 et L7 attendent les autres designs de P1. **LT se livre en six passes, LT1 à LT6, jamais en
+parallèle avec lui-même** (détail, fichiers et critères : `docs/design/workspace.md` §14),
+chacune partie de `develop` après la fusion de la précédente, sur sa propre branche, relue,
+contrôlée et fusionnée avant que la suivante parte :
+
+| Passe | Contenu | Attend |
+|-------|---------|--------|
+| LT1 graphe et features | contrôles de §3.6, features propres à une plateforme (DEC-117), `instrumentation-on-demand` | ce design et `workspace.md` validés ; L0 |
+| LT2 série et bancs | `bench-runner` (`bench/shared`) membre du workspace, listes de variables uniques, `dev.build_time.run_series` (fin de `measure.sh`), étape `bench` en Rust ; la ligne `members` et les tests de listes des bancs | LT1 ; `serde_json` déclaré par L0 (section « Commands ») |
+| LT3 commandes `dev.*` | macro de `commandes.md`, `catalog`, `call`, `dev.math_api.check`, `dev.math_usage.measure`, étapes `command-parity` et `math-api` | LT2 ; `commandes-L1`, `commandes-L2` |
+| LT4 conformité en Rust | `dev.conformity.check` (paquet `tools/conformity`, et son entrée dans la ligne `members` du `Cargo.toml` racine), ses reports (`ETAT.md`), corpus de cas | LT3 ; `toml_parser` et `syn` déclarés (L0b) ; réponses A1, A2, A6 de `workspace.md` |
+| LT5 réglages | `dev.hardcoded.check`, étapes `hardcoded` et `settings-coverage` | LT4 ; L1 à L4 de `reglages.md` |
+| LT6 modules | étape `module-presence` (`project.module.check`, `check_presence` sur `p1-simulation`) | LT5 ; L7 et L8 de ce design ; `commandes-L6` (`t3dd_cli`) |
+
+**`bench/shared/**` et les copies des listes dans les bancs** (règle de `workspace.md`
+§15.5) : jusqu'à LT2, seuls les lots des bancs préparatoires de P1 y écrivent ; LT2 attend la
+fusion de **tous** les bancs préparatoires de P1 ; ensuite, LT seul. **La section « Licences »
+de `tools/check-conformite.sh`** suit la question A2 de `workspace.md` : LT4 retire tout le
+script ; si A2 est acceptée, la section disparaît (l'étape `deny` de `tools/check.sh` la
+couvre) ; sinon, elle passe dans `tools/conformity`.
 
 **Aucun fichier n'appartient à deux lots.** L0 ne crée aucun fichier sous `crates/` : chaque
 crate nouvelle naît entière, manifeste et `src/lib.rs` compris, dans le lot qui la possède
 (L4, L5, L6, L8) ; tant qu'elle n'existe pas, sa ligne de `tools/crates.tsv` est seule, ce que
 les contrôles admettent (ils vérifient les crates présentes contre la table, pas l'inverse,
-`tools/check-conformite.sh`, étape 4). Parmi les lots de ce design, seul L0 touche le
-`Cargo.toml` racine (le motif `crates/*` des membres prend chaque crate à sa naissance) ; les
-sections d'autres designs (« Scheduler » d'`ordonnanceur.md`…) sont à leur L0 ; `Cargo.lock` est raccordé par l'agent qui conduit le chantier à chaque fusion
+`tools/check-conformite.sh`, étape 4). Parmi les lots de ce design, quatre touchent le
+`Cargo.toml` racine, chacun sa partie et jamais deux à la fois : L0 les sections
+« Foundation » et « Commands », L0b les sections des cinq autres designs (seul auteur de
+`[workspace.dependencies]` pour P1 avec L0 : aucun autre lot, ni l'agent qui conduit, n'y
+écrit) ; L7, LT2 et LT4 la ligne `members`, chacun **son entrée** (l'exemple,
+`bench/shared`, `tools/conformity`),
+raccordée à la fusion par l'agent qui conduit le chantier (DEC-082) ; le motif `crates/*`
+des membres prend chaque crate à sa naissance ; `Cargo.lock` est raccordé par l'agent qui conduit le chantier à chaque fusion
 (DEC-082). Les autres designs n'écrivent ni `xtask/**` ni `tools/check.sh` : ils y inscrivent
 des demandes au lot LT.
 

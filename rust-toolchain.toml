@@ -5,14 +5,14 @@
 # Cargo. The maintainer decides on the figures of a nightly toolchain at the gate of P0
 # (DEC-045).
 #
-# Why 1.99.1 and not 1.100.0, released on 2026-11-12: Cargo 1.100 changes the layout of
-# its build directory. The build-time measure (`cargo xtask build-time`) points Cargo's
-# build directory at its own and tells what a build compiled from the files Cargo
-# reports; its tests run with Cargo 1.99 only. It did measure, in P0, with a nightly
-# Cargo that has the new layout, but that is no check. The pin moves once its tests pass
-# with the new layout, and the build-time figures are retaken.
+# 1.100.0, the latest stable release (2026-11-12), chosen by the maintainer (DEC-118).
+# Cargo 1.100 changes the layout of its build directory. The build-time measure
+# (`cargo xtask build-time`) relies on no layout: it pins Cargo's build directory to its
+# own and tells what a build compiled from the files Cargo reports in its JSON messages;
+# its tests pass with this Cargo. The build-time figures published in P0 were taken with
+# 1.99.1 and are to be retaken with this toolchain.
 # What a nightly toolchain would gain is measured in `bench/temps-de-build/README.md`;
 # no nightly is ever written here.
 [toolchain]
-channel = "1.99.1"
+channel = "1.100.0"
 components = ["rustfmt", "clippy", "llvm-tools"]
