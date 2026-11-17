@@ -17,20 +17,24 @@
 # the tool hides the home directory in its result.
 #
 # Before the series, it waits for the machine to calm down: the total load of the other
-# programs (the sum of their `%cpu`, as `ps` reports it, a share of one core averaged
-# over the last moments) must fall under a limit. Past a longest wait, the series starts
-# all the same, and its conditions say that the machine was not quiet, and by how much.
+# programs (the sum of their `%cpu`, as `ps` reports it on macOS: a share of one core,
+# a decaying average over up to a minute, so behind the machine) must fall under a
+# limit. Past a longest wait, the series starts all the same, and its conditions say
+# that the machine was not quiet, and by how much.
 #
-# Refuses to start (exit status 3) when a compiler or Cargo is running, when the working
-# tree has changes (a measure is taken on a commit), when the results folder is inside the
-# workspace (a result written there would be a change of the tree for the next measure,
-# and would be copied with the workspace), or when a file of the series already exists.
-# The compiler and the tree are checked again after the wait. A refused run leaves no
-# file and no folder behind. Exit status 2 for a command line or a setting that is not
+# One series at a time on the machine: the script holds a lock for all its run, a
+# folder in /tmp holding its process number, removed when it ends, interrupted or not.
+# Refuses to start (exit status 3) when the lock is held, when a compiler, Cargo or the
+# build-time tool is running, when the working tree has changes (a measure is taken on a
+# commit), when the results folder is inside the workspace (a result written there would
+# be a change of the tree for the next measure, and would be copied with the workspace),
+# or when a file of the series already exists. The compiler and the tree are checked
+# again after the wait. A refused run leaves no file and no folder behind. Exit status 2 for a command line or a setting that is not
 # understood, or a results folder that cannot be created; 4 when the load of the machine
 # cannot be read; otherwise the exit status of the measure.
 #
-# Settings, each an environment variable, a whole number:
+# Settings, each an environment variable, a whole number read in base 10; unset, it
+# takes its default; set but empty, it is refused:
 #   T3DD_BENCH_LOAD_LIMIT_PERCENT   total load of the other programs under which the
 #                                   series starts, in percent of one core [default: 400]
 #   T3DD_BENCH_WAIT_LIMIT_SECONDS   longest wait for that [default: 600]
@@ -58,6 +62,14 @@ readonly DEFAULT_WAIT_LIMIT_SECONDS=600
 # Default pause between two looks at the load, while waiting.
 readonly DEFAULT_POLL_SECONDS=10
 
+# The lock of the bench: one folder for the whole machine, in the temporary folder shared
+# by every user (the one of `TMPDIR` is a user's own). Created at once or not at all.
+readonly LOCK_FOLDER=/tmp/t3dd-build-time-bench.lock
+
+# Processes that make a measure refuse to start: a compiler, Cargo, or the build-time
+# tool itself, which replaces `cargo xtask` and runs while no Cargo does.
+readonly BUSY_PROCESSES='rustc|cargo|xtask'
+
 # Number of processes written in the conditions, the busiest first. It changes what is
 # written, not what is measured.
 readonly LISTED_PROCESSES=7
@@ -69,18 +81,18 @@ usage() {
   sed -n '/^# Written for/q;2,$s/^# \{0,1\}//p' "$0"
 }
 
-# A setting: the variable `$1` when it is set, else the default `$2`. A value that is not
-# a whole number is refused.
+# A setting: the variable `$1` when it is set, else the default `$2`. A value set but
+# empty, or that is not a whole number, is refused; leading zeros are read in base 10.
 setting() {
   local value
-  eval "value=\${$1:-$2}"
+  eval "value=\${$1-$2}"
   case "$value" in
     ''|*[!0-9]*)
       echo "measure.sh: $1 must be a whole number, not '$value'" >&2
       exit 2
       ;;
   esac
-  echo "$value"
+  echo $((10#$value))
 }
 
 if [ $# -lt 3 ]; then
@@ -99,6 +111,25 @@ if [ "$poll" -eq 0 ]; then
   echo "measure.sh: T3DD_BENCH_POLL_SECONDS must be at least 1" >&2
   exit 2
 fi
+
+# Takes the lock of the bench, or refuses: another series runs, or waits to run.
+if ! mkdir "$LOCK_FOLDER" 2>/dev/null; then
+  holder="$(cat "$LOCK_FOLDER/pid" 2>/dev/null)"
+  if [ -n "$holder" ] && ps -p "$holder" >/dev/null 2>&1; then
+    echo "measure.sh: another series holds the lock of the bench ($LOCK_FOLDER), process $holder" >&2
+  else
+    echo "measure.sh: the lock of the bench ($LOCK_FOLDER) was left by an interrupted run" \
+      "(process ${holder:-unknown}, no longer running); once sure no measure.sh runs," \
+      "remove it with: rm -r $LOCK_FOLDER" >&2
+  fi
+  exit 3
+fi
+# Removed when the script ends, whatever ends it but a kill that cannot be caught.
+trap 'rm -rf "$LOCK_FOLDER"' EXIT
+trap 'exit 129' HUP
+trap 'exit 130' INT
+trap 'exit 143' TERM
+echo "$$" > "$LOCK_FOLDER/pid"
 
 root="$(cd -P "$(dirname "$0")/../.." && pwd -P)" || exit 2
 results_given="$1"
@@ -175,8 +206,8 @@ done
 
 # Refuses a measure that would not run alone, or not on a commit.
 refuse_unless_alone() {
-  if pgrep -x 'rustc|cargo' >/dev/null; then
-    echo "measure.sh: a compiler or Cargo is running; a measure runs alone" >&2
+  if pgrep -x "$BUSY_PROCESSES" >/dev/null; then
+    echo "measure.sh: a compiler, Cargo or the build-time tool is running; a measure runs alone" >&2
     exit 3
   fi
   if [ -n "$(git -C "$root" status --porcelain)" ]; then
