@@ -49,8 +49,8 @@ squelette, son chiffre est trivial. La charge « exemple » est la seule du dép
 ## Protocole
 
 - **Build** : profil dev (release là où c'est dit), niveau de CPU `apple-m1` (plancher de
-  `.cargo/config.toml`) sauf variante, toolchain épinglée 1.99.1 au moment des séries (1.100.0 depuis, DEC-118) sauf la série
-  nightly.
+  `.cargo/config.toml`) sauf variante, toolchain épinglée sauf la série nightly : 1.99.1
+  au moment des séries (1.100.0 depuis, DEC-118).
 - **Répétitions** : 5 essais par série ; la médiane est publiée, avec le plus court et le
   plus long essai. Jamais le meilleur essai.
 - **Échauffement** : un build non chronométré avant les essais de chaque série (l'outil
