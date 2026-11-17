@@ -55,8 +55,8 @@ typage implicite est le défaut que le design évite, `AUT-F21`).
 Versions épinglées (`=`) dans `work/Cargo.toml` et `minimal/Cargo.toml`, figées par leurs
 `Cargo.lock`. Chaînes tirées : `toml_parser` 1.1.5, `toml_writer` 1.2.0, `toml_datetime`
 1.1.3, `winnow` 1.0.5 (`toml_edit`, `toml`), et avec `simd` `memchr` 2.8.3 (Unlicense OR MIT ;
-déjà tiré par `serde_json` et par le `winnow` de `kdl`) ; `winnow` 0.7.15 et `miette` 7.6.0 (`kdl`) ;
-`serde_core` 1.0.229. Les versions communes sont celles de `prep-scene-formats` (comparées
+déjà tiré par `serde_json` seulement : le `winnow` de `kdl` est pris sans `simd`, donc sans
+`memchr`) ; `winnow` 0.7.15 et `miette` 7.6.0 (`kdl`) ; `serde_core` 1.0.229. Les versions communes sont celles de `prep-scene-formats` (comparées
 aux `Cargo.lock` de sa branche). `tools/check.sh bench` passe `cargo deny check bans licenses
 sources` avec le `deny.toml` du dépôt : `bans ok, licenses ok, sources ok`, avec
 l'avertissement attendu (deux versions de `winnow`).
@@ -158,29 +158,36 @@ désavantagée.
 | **F3** | écriture complète de C3 depuis la table (les items de la charge) : chaque candidate construit **son** document (`DocumentMut` et ses tables pour `toml_edit` ; `toml::Table` puis `toml::to_string` ; `serde_json::Map` puis `to_string_pretty` ; `ron::Value` puis `to_string_pretty` ; `KdlDocument` de nœuds, mis en forme par `autoformat`, sans quoi `kdl` écrit sans indentation) puis le texte. Chaque texte est relu une fois, hors mesure, par la lecture de la même candidate, et doit redonner la table ; chaque passe vérifie sa longueur. Les huit premières lignes de chaque texte sont dans le résultat (`written`) | aucun |
 | **F4** | sur C4, `toml_edit` contre `kdl` : **depuis le texte** (analyse, changement, écriture) et **sur un document gardé** entre les passes (changement, écriture) ; un entier change d'une valeur à l'autre à chaque passe, chaque passe vérifie la longueur écrite. `toml_edit` : la valeur remplacée, sa décoration (espaces, commentaire de fin de ligne) prise à l'ancienne valeur (`mem::take`, sans copie) et gardée ; `kdl` : la valeur remplacée et le texte que `kdl` garde pour elle (`value_repr`) réécrit à sa place (sans nouvelle chaîne), un texte entre guillemets gardé entre guillemets (`\` et `"` échappés) — l'affichage de `kdl` écrirait sinon `abcx` pour `"abc"` changé, une forme que l'auteur n'a pas écrite, quand `toml_edit` garde les guillemets. **Contrôle, hors mesure**, pour un entier, un flottant, un booléen et un texte : lignes changées (attendu : une, sans ligne ajoutée ni retirée), cette ligne est-elle l'ancienne avec la nouvelle valeur écrite à la place de l'ancienne, dans la forme du fichier (`value_written_in_place`), et le texte écrit relu redonne le fichier avec cette seule valeur changée. Deux façons naïves sont relevées sans être chronométrées : `doc[table][clé] = value(v)` pour `toml_edit`, `set_value` seul pour `kdl` (qui garde l'ancien texte et ne change donc rien au fichier) | les deux formes chronométrées ; la demande ne dit pas si l'analyse est comptée |
 | **F5** | build `dev` à froid et incrémental du programme minimal (`minimal/`, sans son option `common-std`), lu C3, par ensemble de candidates : aucune, `serde_json`, `toml_edit` (avec `simd`), `toml_edit` sans `simd` (pour information), `toml` (avec `simd`), `ron`, `kdl`, `kdl` avec `span`. À froid : un dossier de build vide (les sources des dépendances déjà dans le cache de Cargo, jamais téléchargées : `--frozen`). Incrémental : juste après, la ligne `MARK` du fichier de la candidate changée, puis `cargo build`. Temps du processus `cargo build` entier. Chaque build est contrôlé par ses lignes `Compiling` : le froid compile le programme, l'incrémental ne compile que lui. Le niveau de CPU effectif (`apple-m1`, lu dans le `.cargo/config.toml` de la racine) est écrit dans le résultat (`f5_build_times.cpu`) | aucun ; « aucune candidate » ajouté pour situer le coût du programme seul |
-| **F6** | taille du programme minimal en `release`, construit **deux fois** par ensemble, avec et sans la **base commune de la bibliothèque standard** (voir plus bas) : `serde_json` seul, `serde_json` + `toml_edit` (avec `simd`), `serde_json` + `kdl` (les trois de la demande), puis, pour information, `serde_json` + `toml_edit` sans `simd`, + `kdl` avec `span`, + `toml` (avec `simd`), + `ron`, et aucune. Les seize builds se font dans **un seul dossier de build** (les dépendances communes ne se compilent qu'une fois) ; la taille est lue juste après chaque build. Le programme lit et écrit C3 avec chaque candidate liée (`serde_json` toujours : le jeu le lie de toute façon), et le banc le lance une fois pour vérifier qu'il tourne. Publiés, pour chaque build : la taille du fichier, la taille de ses sections (`size -m`, segment par segment, au octet près), et ce que l'une et l'autre ajoutent à `serde_json` seul, sur la même base ; le niveau de CPU effectif (`f6_sizes.cpu`, `apple-m1`) | une taille ne varie pas d'un build à l'autre : un build par ensemble et par base, pas 30 ; **la règle 2 lit le chiffre sur la base commune** (voir plus bas), le chiffre à la lettre de la demande est publié à côté |
+| **F6** | taille du programme minimal en `release`, construit **deux fois** par ensemble, avec et sans la **base commune de la bibliothèque standard** (voir plus bas) : `serde_json` seul, `serde_json` + `toml_edit` (avec `simd`), `serde_json` + `kdl` (les trois de la demande), puis, pour information, `serde_json` + `toml_edit` sans `simd`, + `kdl` avec `span`, + `toml` (avec `simd`), + `ron`, et aucune. Les seize builds se font dans **un seul dossier de build** (les dépendances communes ne se compilent qu'une fois) ; la taille est lue juste après chaque build. Le programme lit et écrit C3 avec chaque candidate liée (`serde_json` toujours : le jeu le lie de toute façon), et le banc le lance une fois pour vérifier qu'il tourne. Publiés, pour chaque build : la taille du fichier, la taille de ses sections (`size -m`, segment par segment, au octet près), et ce que l'une et l'autre ajoutent à `serde_json` seul, sur la même base ; le niveau de CPU effectif (`f6_sizes.cpu`, `apple-m1`) | une taille ne varie pas d'un build à l'autre : un build par ensemble et par base, pas 30 ; **la règle 2 lit le chiffre sans la base commune**, à la lettre de la demande ; le chiffre sur la base commune est publié à côté, sans verdict (voir plus bas) |
 | **F7** | relevé, pas un chiffre (`work/src/faults.rs`) : un petit fichier de quatre réglages (un entier, un flottant, un booléen, un texte), dans chaque format, et six fautes : clé en double ; `abc` **sans guillemets** pour un entier ; `"abc"` pour un entier ; `2.7` pour un entier ; `"On"` pour un booléen ; guillemet non fermé. Pour une erreur de syntaxe : le message, la ligne et la colonne que la candidate donne, et si c'est la ligne de la faute. Pour un fichier lu : le genre que la candidate donne à la valeur fautive (un lecteur strict refuse alors), sa position quand elle en a une, si c'est la ligne de la faute, et si une clé en double a été gardée en silence. Un fichier lu dont le parcours refuse une valeur (une unité, un nul) est noté `walk_refused`. Le message d'une erreur de `kdl` réunit, pour chaque diagnostic, son message, son étiquette et son aide. Une position de `serde_json` en colonne 0 (après un saut de ligne lu, il désigne le début de la ligne suivante) est ramenée au saut de ligne lui-même : la ligne d'avant, la colonne qui suit son dernier octet ; le message garde la position brute | `abc` pris sous ses deux formes : sans guillemets, c'est une erreur de syntaxe en TOML, JSON et RON, mais un texte valide en KDL 2 |
 
-### F6 : la base commune de la bibliothèque standard (écart à la lettre de la demande)
+### F6 : la base commune de la bibliothèque standard (un chiffre d'information, sans verdict)
 
 La demande compare le programme avec `serde_json` et `toml_edit` au programme avec
 `serde_json` **seul**. Or `toml_edit` fait entrer trois morceaux de la bibliothèque standard
 que `serde_json` n'emploie jamais : l'écriture d'un flottant en texte (`Display` de `f64`, par
 `toml_writer`), la lecture d'un flottant (`str::parse`), et une table de hachage à graine
 aléatoire (celle d'`IndexMap`) ; `serde_json` a son propre écrivain de flottants (`zmij`), son
-propre lecteur et des `BTreeMap`. Ces morceaux pèsent, selon la relecture du code, de l'ordre
-de 20 à 30 Kio (une estimation, pas une mesure), comptés contre `toml_edit` alors qu'un jeu
-qui lit des réglages, ou fait quoi que ce soit avec des flottants et des tables, les a déjà :
-un jeu livré n'est pas `serde_json` seul.
+propre lecteur et des `BTreeMap`. Vus à l'essai à blanc (pas une mesure), ces morceaux pèsent
+environ 32 Kio dans le fichier du programme avec `serde_json` seul (environ 38 Kio de
+sections) ; avec eux dans la base, ce que `toml_edit` ajoute baisse d'environ 34,5 Kio en
+taille des sections, et de 16 Kio (une page) en taille du fichier. Sans la base, ils sont
+comptés contre `toml_edit` alors qu'un jeu qui lit des réglages, ou fait quoi que ce soit
+avec des flottants et des tables, les a déjà : un jeu livré n'est pas `serde_json` seul.
 
 Le programme minimal a donc une option `common-std` : avant les candidates, il lit un flottant
 depuis le texte du fichier de l'utilisateur, l'écrit en texte, et compte les mots du fichier
 dans une `HashMap` à graine aléatoire, le tout écrit sur la sortie (rien que l'optimiseur
 retire). F6 construit chaque ensemble avec et sans elle, « aucune » compris, et publie les deux
-chiffres (`with_common_std`, `without_common_std`). **La règle 2 lit le chiffre sur la base
-commune** ; le chiffre sans elle, à la lettre de la demande, est publié à côté
-(`rules.rule_2_user_file_of_a_shipped_game.f6_without_common_std`), et le rapport le reprend.
-F5 se construit sans cette option.
+chiffres (`with_common_std`, `without_common_std`). **La règle 2 lit le chiffre sans la base
+commune**, à la lettre de la demande (« par rapport à `serde_json` seul ») : c'est la décision
+du mainteneur (2026-11-17), le verdict est dans
+`rules.rule_2_user_file_of_a_shipped_game.f6_judged_without_common_std` (`within_budget`).
+Le chiffre sur la base commune est publié à côté, **sans verdict**, comme la variante sans
+`simd` (`rules.rule_2_user_file_of_a_shipped_game.f6_with_common_std_no_verdict`) ; il existe
+parce qu'un jeu contient déjà ces morceaux de la bibliothèque standard. Le verdict ne le lit
+pas : s'il faut le lire, c'est à l'auteur de la demande d'amender la règle 2. Le rapport
+reprend les deux chiffres. F5 se construit sans cette option.
 
 **La finesse de la lecture.** La taille du fichier (`bytes`, ce que la demande nomme) avance,
 pour son code et ses données, par pages de 16 Kio : l'éditeur de liens d'Apple aligne chaque
@@ -219,8 +226,9 @@ p95 de F1 à 1 000 et 10 000 clés face au budget ; F4 (une ligne changée, la n
 écrite à la place de l'ancienne dans la forme du fichier, et relue, pour chaque genre) ; F7
 (erreurs de syntaxe sur leur ligne, genre distingué pour chaque valeur fautive lue — la clé en
 double à part, ses valeurs ont le bon genre —, position de chaque valeur fautive sur sa ligne,
-doublons gardés en silence) ; pour la règle 2, les octets ajoutés par `toml_edit` (F6, sur la
-base commune ; la taille des sections et les chiffres sans la base commune à côté) et la
+doublons gardés en silence) ; pour la règle 2, les octets ajoutés par `toml_edit` (F6, sans la
+base commune, avec leur verdict, et la taille des sections ; sur la base commune à côté, sans
+verdict) et la
 médiane de F3 face à 1 ms, avec le nombre de clés du fichier (le verdict est `null` s'il ne
 vaut pas 200, le nombre de la demande) ; pour la règle 3, les comparaisons `toml_edit` contre
 `toml` en F1 ; enfin, sans verdict, les mêmes chiffres de `toml_edit` sans `simd` (F1 et F3 du
@@ -438,8 +446,9 @@ Soit environ 25 minutes, plus l'attente. La durée réelle sera écrite (champs 
   exemple). L'ensemble « aucune » situe ce que coûte le programme seul.
 - **F6** mesure au niveau plancher `apple-m1`, comme un jeu livré par le dépôt aujourd'hui ;
   un autre niveau changerait un peu les tailles. La taille du fichier avance par pages de
-  16 Kio (voir « F6 : la base commune ») ; la règle 2 la lit sur la base commune de la
-  bibliothèque standard, un écart à la lettre de la demande que le rapport doit dire.
+  16 Kio (voir « F6 : la base commune ») ; la règle 2 la lit sans la base commune de la
+  bibliothèque standard, à la lettre de la demande ; le chiffre sur la base commune, sans
+  verdict, le rapport doit le dire à côté.
 - **`kdl` sans guillemets** : KDL 2 lit `abc` comme un texte, et une clé en double comme deux
   nœuds (le relevé le montre) ; c'est le lecteur de valeurs qui doit refuser.
 - **Linux et Windows** ne sont pas mesurés (non exécutables ici).
@@ -471,5 +480,9 @@ distingué pour chaque valeur fautive lue ; les conditions relevées après le t
 dossier `t3dd-prep-reglages-formats` vidé à la fin. Un troisième essai, après l'ajout de la
 chaîne avec `simd` (mêmes défauts, la machine pas au repos, environ 2 min 30 s), a montré les
 trois builds du programme mesuré, chacun avec l'option `simd` du `toml_parser` comme demandé
-(`describe`), les huit ensembles de F5 et les seize builds de F6. Les tailles de ces essais ne
-sont pas publiées ici : ce ne sont pas des mesures.
+(`describe`), les huit ensembles de F5 et les seize builds de F6. Un quatrième essai, après
+les corrections du deuxième tour (mêmes défauts, la machine pas au repos, environ 2 min 20 s),
+a montré le verdict de la règle 2 rendu sur le chiffre sans la base commune, et le chiffre sur
+la base commune publié à côté, sans verdict. Les tailles de ces essais ne sont pas publiées
+ici, hors l'ordre de grandeur de la base commune (voir « F6 : la base commune ») : ce ne sont
+pas des mesures.

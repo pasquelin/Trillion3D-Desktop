@@ -138,10 +138,13 @@ pub struct Lines {
 impl Lines {
     /// The lines of `text`.
     pub fn new(text: &str) -> Lines {
-        // `match_indices` on a char looks for it with `memchr`, many bytes at a time.
-        let starts = std::iter::once(0)
-            .chain(text.match_indices('\n').map(|(i, _)| i + 1))
-            .collect();
+        // The line ends counted first, so that the table is reserved once, to its exact
+        // length (the compiler counts many bytes at a time); `match_indices` on a char then
+        // finds them with `memchr`. A `\n` byte is always a line end in UTF-8.
+        let ends = text.bytes().filter(|&b| b == b'\n').count();
+        let mut starts = Vec::with_capacity(ends + 1);
+        starts.push(0);
+        starts.extend(text.match_indices('\n').map(|(i, _)| i + 1));
         Lines { starts }
     }
 

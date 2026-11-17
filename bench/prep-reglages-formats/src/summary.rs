@@ -21,6 +21,10 @@ pub const BUDGET_F6_BYTES: u64 = 150 * 1024;
 /// links), and the one published beside it without a verdict.
 const F6_TOML_EDIT: &str = "serde_json+toml_edit";
 const F6_TOML_EDIT_NO_SIMD: &str = "serde_json+toml_edit-no-simd";
+/// The base of F6 the rule 2 reads, the letter of the demand (against `serde_json` alone), and
+/// the one published beside it without a verdict (README of the bench, F6).
+const F6_JUDGED_BASE: &str = "without_common_std";
+const F6_INFORMATION_BASE: &str = "with_common_std";
 
 /// Adds the cases of `next`, a later run of the same build, to `base`: case by case, their
 /// samples and their passes per sample. A missing case is a failure, not a skip.
@@ -282,8 +286,8 @@ pub fn rules(
             "f7": faults_hold(&faults_of(build), name),
         })
     };
-    // F6 on the common part of the standard library (README of the bench); the figures without
-    // it beside.
+    // F6 against `serde_json` alone, the letter of the demand; the figures on the common part
+    // of the standard library beside, without a verdict (README of the bench).
     let of_set = |set: &str, base: &str, field: &str| {
         sizes["sets"]
             .as_array()
@@ -298,11 +302,10 @@ pub fn rules(
             "section_bytes_added_by_toml_edit": of_set(set, base, "section_bytes_added_to_serde_json_alone"),
         })
     };
-    let added = of_set(
-        F6_TOML_EDIT,
-        "with_common_std",
-        "bytes_added_to_serde_json_alone",
-    );
+    let mut f6_judged = added_by(F6_TOML_EDIT, F6_JUDGED_BASE);
+    let added = f6_judged["bytes_added_by_toml_edit"].as_i64();
+    f6_judged["budget_bytes"] = json!(BUDGET_F6_BYTES);
+    f6_judged["within_budget"] = json!(added.map(|a| a <= BUDGET_F6_BYTES as i64));
     let f3_of = |result: Option<&Value>| {
         result.map_or(Value::Null, |r| {
             let id = r["cases"]
@@ -338,12 +341,8 @@ pub fn rules(
             "kdl_with_positions": candidate(span, "kdl-span", "kdl-span"),
         },
         "rule_2_user_file_of_a_shipped_game": {
-            "f6_read_on": "with_common_std",
-            "f6_bytes_added_by_toml_edit": added,
-            "f6_budget_bytes": BUDGET_F6_BYTES,
-            "f6_within_budget": added.map(|a| a <= BUDGET_F6_BYTES as i64),
-            "f6_section_bytes_added_by_toml_edit": of_set(F6_TOML_EDIT, "with_common_std", "section_bytes_added_to_serde_json_alone"),
-            "f6_without_common_std": added_by(F6_TOML_EDIT, "without_common_std"),
+            "f6_judged_without_common_std": f6_judged,
+            "f6_with_common_std_no_verdict": added_by(F6_TOML_EDIT, F6_INFORMATION_BASE),
             "f3_toml_edit": f3,
         },
         "rule_3_toml_edit_against_toml_in_f1": ratio_to_toml,
@@ -353,8 +352,8 @@ pub fn rules(
             "build": "no-simd",
             "f1": no_verdict(f1(no_simd, KEPT)),
             "f3": no_verdict(f3_of(no_simd)),
-            "f6_with_common_std": added_by(F6_TOML_EDIT_NO_SIMD, "with_common_std"),
-            "f6_without_common_std": added_by(F6_TOML_EDIT_NO_SIMD, "without_common_std"),
+            "f6_without_common_std": added_by(F6_TOML_EDIT_NO_SIMD, F6_JUDGED_BASE),
+            "f6_with_common_std": added_by(F6_TOML_EDIT_NO_SIMD, F6_INFORMATION_BASE),
         },
     })
 }
@@ -458,11 +457,12 @@ mod tests {
         assert_eq!(te["f1_budget"][1]["median_within_budget"], false);
         assert_eq!(te["f4"]["one_line_changed_for_every_kind"], true);
         let r2 = &r["rule_2_user_file_of_a_shipped_game"];
-        assert_eq!(r2["f6_within_budget"], true);
-        assert_eq!(
-            r2["f6_without_common_std"]["bytes_added_by_toml_edit"],
-            160 * 1024
-        );
+        let judged = &r2["f6_judged_without_common_std"];
+        assert_eq!(judged["bytes_added_by_toml_edit"], 160 * 1024);
+        assert_eq!(judged["within_budget"], false);
+        let information = &r2["f6_with_common_std_no_verdict"];
+        assert_eq!(information["bytes_added_by_toml_edit"], 140 * 1024);
+        assert!(information.get("within_budget").is_none());
         assert_eq!(r2["f3_toml_edit"]["median_within_budget"], true);
         let no_simd = &r["toml_edit_without_simd_no_verdict"];
         assert_eq!(no_simd["f1"][0]["median_ns"], 1.5e6);
