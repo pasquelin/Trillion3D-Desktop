@@ -35,7 +35,7 @@
 use serde_json::{Value, json};
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
-use std::process::{Command, ExitCode};
+use std::process::{Child, Command, ExitCode, Stdio};
 use std::time::{Duration, Instant};
 use std::{env, fs, thread};
 
@@ -77,7 +77,12 @@ enum Stop {
 const LOCK: &str = "/tmp/t3dd-bench.lock";
 
 /// The lock of the build-time bench of P0, which runs on the same machine.
-const OTHER_LOCKS: [&str; 1] = ["/tmp/t3dd-build-time-bench.lock"];
+const BUILD_TIME_LOCK: &str = "/tmp/t3dd-build-time-bench.lock";
+
+/// The results of the benches, relative to the root of the repository.
+const RESULTS: &str = "bench/resultats";
+/// Their raw outputs, under [`RESULTS`], ignored by git.
+const RAW: &str = "brut";
 
 /// Programs that make a run refuse to start: a compiler, Cargo, or the build-time tool.
 const BUSY: [&str; 4] = ["rustc", "cargo", "clippy-driver", "xtask"];
@@ -153,14 +158,13 @@ fn drive(bench: &mut dyn Bench) -> Result<(), Stop> {
     check_output(&root, &output, trial)?;
 
     let _lock = Lock::take()?;
-    let ancestors = ancestors();
-    refuse_unless_alone(&root, trial, &ancestors)?;
+    let listing = processes()
+        .map_err(|e| Stop::Load(format!("cannot read the processes of the machine: {e}")))?;
+    let ancestors = ancestors(&listing);
+    refuse_unless_alone(&root, trial, &busy(&listing, &ancestors))?;
 
     let stamp = text("date", &["-u", "+%Y%m%dT%H%M%SZ"]).map_err(Stop::Failed)?;
-    let raw = root
-        .join("bench/resultats/brut")
-        .join(bench.name())
-        .join(&stamp);
+    let raw = root.join(RESULTS).join(RAW).join(bench.name()).join(&stamp);
     fs::create_dir_all(&raw).map_err(|e| Stop::Failed(format!("{}: {e}", raw.display())))?;
     let context = Context {
         root: root.clone(),
@@ -171,16 +175,19 @@ fn drive(bench: &mut dyn Bench) -> Result<(), Stop> {
     bench.build(&context).map_err(Stop::Failed)?;
 
     let wait = wait_for_quiet(&settings, trial)?;
-    refuse_unless_alone(&root, trial, &ancestors)?;
+    let (before, busy_before) = conditions(&ancestors);
+    refuse_unless_alone(&root, trial, &busy_before)?;
 
-    let busy_before = busy(&ancestors);
-    let before = conditions();
     let date = text("date", &["-u", "+%Y-%m-%dT%H:%M:%SZ"]).map_err(Stop::Failed)?;
     let measured = Instant::now();
     let result = bench.run(&context);
     let run_seconds = measured.elapsed().as_secs_f64();
-    let after = conditions();
-    let busy_after = busy(&ancestors);
+    let (after, busy_after) = conditions(&ancestors);
+    // The bench's result moves into the envelope; a failure keeps its message for the end.
+    let (result, error) = match result {
+        Ok(value) => (value, None),
+        Err(message) => (json!({ "error": &message }), Some(message)),
+    };
 
     let t3dd: serde_json::Map<String, Value> = env::vars()
         .filter(|(name, _)| name.starts_with("T3DD_"))
@@ -204,12 +211,12 @@ fn drive(bench: &mut dyn Bench) -> Result<(), Stop> {
         "conditions": { "before": before, "after": after },
         "compiler_or_cargo_running": { "before": busy_before, "after": busy_after },
         "seconds": { "build_and_wait": measured.duration_since(started).as_secs_f64(), "run": run_seconds },
-        "result": match &result { Ok(value) => value.clone(), Err(message) => json!({ "error": message }) },
+        "result": result,
     });
     let written = hide_personal(
         &serde_json::to_string_pretty(&envelope).map_err(|e| Stop::Failed(e.to_string()))?,
     );
-    let target = if result.is_ok() {
+    let target = if error.is_none() {
         output
     } else {
         context.raw.join("failed.json")
@@ -220,17 +227,12 @@ fn drive(bench: &mut dyn Bench) -> Result<(), Stop> {
     }
     fs::write(&target, written + "\n")
         .map_err(|e| Stop::Failed(format!("{}: {e}", target.display())))?;
-    eprintln!(
-        "{}: wrote {}",
-        bench.name(),
-        hide_personal(&target.display().to_string())
-    );
-    result.map(|_| ()).map_err(|m| {
-        Stop::Failed(format!(
-            "{m} (what was read: {})",
-            hide_personal(&target.display().to_string())
-        ))
-    })
+    let shown = hide_personal(&target.display().to_string());
+    eprintln!("{}: wrote {shown}", bench.name());
+    match error {
+        None => Ok(()),
+        Some(message) => Err(Stop::Failed(format!("{message} (what was read: {shown})"))),
+    }
 }
 
 /// A measure goes anywhere but over an existing file; a trial nowhere under `bench/resultats/`
@@ -242,8 +244,8 @@ fn check_output(root: &Path, output: &Path, trial: bool) -> Result<(), Stop> {
             output.display()
         )));
     }
-    let results = root.join("bench/resultats");
-    if trial && output.starts_with(&results) && !output.starts_with(results.join("brut")) {
+    let results = root.join(RESULTS);
+    if trial && output.starts_with(&results) && !output.starts_with(results.join(RAW)) {
         return Err(Stop::Refused(format!(
             "a trial is not a measure: write it outside bench/resultats/ or in bench/resultats/brut/, not {}",
             output.display()
@@ -258,21 +260,15 @@ struct Lock;
 
 impl Lock {
     fn take() -> Result<Self, Stop> {
-        for other in OTHER_LOCKS {
-            if Path::new(other).exists() {
-                return Err(Stop::Refused(format!(
-                    "the build-time bench holds its lock ({other})"
-                )));
-            }
+        if Path::new(BUILD_TIME_LOCK).exists() {
+            return Err(Stop::Refused(format!(
+                "the build-time bench holds its lock ({BUILD_TIME_LOCK})"
+            )));
         }
         if let Err(error) = fs::create_dir(LOCK) {
             let holder = fs::read_to_string(Path::new(LOCK).join("pid")).unwrap_or_default();
             let holder = holder.trim();
-            let alive = !holder.is_empty()
-                && Command::new("ps")
-                    .args(["-p", holder])
-                    .output()
-                    .is_ok_and(|o| o.status.success());
+            let alive = !holder.is_empty() && text("ps", &["-p", holder]).is_ok();
             return Err(Stop::Refused(if alive {
                 format!("another bench holds the lock of the machine ({LOCK}), process {holder}")
             } else {
@@ -296,28 +292,46 @@ impl Drop for Lock {
     }
 }
 
-/// Every process as `ps` lists it: number, parent, name of its program.
-fn processes() -> Vec<(u32, u32, String)> {
-    let listing = text("ps", &["-Ao", "pid=,ppid=,comm="]).unwrap_or_default();
+/// One process as `ps` lists it.
+struct Process {
+    pid: u32,
+    ppid: u32,
+    /// Its `%cpu`: a decaying average over up to a minute, in percent of one core.
+    cpu: f64,
+    program: String,
+}
+
+/// Every process, from one `ps` read in the C locale: the load, the busy programs and the
+/// busiest ones all come from the same listing.
+fn processes() -> Result<Vec<Process>, String> {
+    let listing = text_env("ps", &["-Ao", "pid=,ppid=,%cpu=,comm="], ("LC_ALL", "C"))?;
     listing
         .lines()
-        .filter_map(|line| {
+        .filter(|line| !line.trim().is_empty())
+        .map(|line| {
             let mut fields = line.split_whitespace();
-            let pid = fields.next()?.parse().ok()?;
-            let ppid = fields.next()?.parse().ok()?;
+            let (Some(Ok(pid)), Some(Ok(ppid)), Some(Ok(cpu))) = (
+                fields.next().map(str::parse::<u32>),
+                fields.next().map(str::parse::<u32>),
+                fields.next().map(str::parse::<f64>),
+            ) else {
+                return Err(format!("cannot read the processes (read '{line}')"));
+            };
             let program = fields.collect::<Vec<_>>().join(" ");
-            Some((pid, ppid, program))
+            Ok(Process {
+                pid,
+                ppid,
+                cpu,
+                program,
+            })
         })
         .collect()
 }
 
 /// This process and the ones that launched it: the `cargo run` of the bench is not a build
 /// that would disturb it.
-fn ancestors() -> HashSet<u32> {
-    let parents: HashMap<u32, u32> = processes()
-        .into_iter()
-        .map(|(pid, ppid, _)| (pid, ppid))
-        .collect();
+fn ancestors(listing: &[Process]) -> HashSet<u32> {
+    let parents: HashMap<u32, u32> = listing.iter().map(|p| (p.pid, p.ppid)).collect();
     let mut chain = HashSet::new();
     let mut pid = std::process::id();
     while pid > 1 && chain.insert(pid) {
@@ -327,14 +341,14 @@ fn ancestors() -> HashSet<u32> {
 }
 
 /// The compilers, Cargo and build-time tools running, launchers of this run excepted.
-fn busy(ancestors: &HashSet<u32>) -> Vec<String> {
-    processes()
-        .into_iter()
-        .filter(|(pid, _, program)| {
-            let name = program.rsplit('/').next().unwrap_or(program);
-            !ancestors.contains(pid) && BUSY.contains(&name)
+fn busy(listing: &[Process], ancestors: &HashSet<u32>) -> Vec<String> {
+    listing
+        .iter()
+        .filter(|p| {
+            let name = p.program.rsplit('/').next().unwrap_or(&p.program);
+            !ancestors.contains(&p.pid) && BUSY.contains(&name)
         })
-        .map(|(pid, _, program)| format!("{pid} {program}"))
+        .map(|p| format!("{} {}", p.pid, p.program))
         .collect()
 }
 
@@ -342,17 +356,20 @@ fn tree_changes(root: &Path) -> String {
     text_in(root, "git", &["status", "--porcelain"]).unwrap_or_else(|e| e)
 }
 
-/// A measure refuses; a trial goes on, and its result lists what ran.
-fn refuse_unless_alone(root: &Path, trial: bool, ancestors: &HashSet<u32>) -> Result<(), Stop> {
-    let running = busy(ancestors);
-    if !trial && !running.is_empty() {
+/// A measure refuses when `running` is not empty or the tree has changes; a trial goes on, and
+/// its result lists what ran.
+fn refuse_unless_alone(root: &Path, trial: bool, running: &[String]) -> Result<(), Stop> {
+    if trial {
+        return Ok(());
+    }
+    if !running.is_empty() {
         return Err(Stop::Refused(format!(
             "a compiler, Cargo or the build-time tool is running; a bench runs alone: {}",
             running.join(", ")
         )));
     }
     let changes = tree_changes(root);
-    if !trial && !changes.is_empty() {
+    if !changes.is_empty() {
         return Err(Stop::Refused(format!(
             "the working tree has changes; a measure is taken on a commit:\n{changes}"
         )));
@@ -360,33 +377,21 @@ fn refuse_unless_alone(root: &Path, trial: bool, ancestors: &HashSet<u32>) -> Re
     Ok(())
 }
 
-/// The total load of the other programs, in percent of one core: the sum of their `%cpu`, as
-/// `ps` gives it on macOS (a decaying average over up to a minute, behind the machine), read in
-/// the C locale.
-fn total_load() -> Result<u64, Stop> {
-    let output = Command::new("ps")
-        .args(["-Ao", "pid=,%cpu="])
-        .env("LC_ALL", "C")
-        .output()
-        .map_err(|e| Stop::Load(format!("cannot read the load of the machine: {e}")))?;
+/// The total load of the other programs in `listing`, in percent of one core: the sum of their
+/// `%cpu`, as `ps` gives it on macOS (a decaying average over up to a minute, behind the
+/// machine).
+fn load(listing: &[Process]) -> u64 {
     let me = std::process::id();
-    let mut sum = 0.0;
-    for line in String::from_utf8_lossy(&output.stdout).lines() {
-        let mut fields = line.split_whitespace();
-        let (Some(pid), Some(cpu)) = (fields.next(), fields.next()) else {
-            continue;
-        };
-        let (Ok(pid), Ok(cpu)) = (pid.parse::<u32>(), cpu.parse::<f64>()) else {
-            return Err(Stop::Load(format!(
-                "cannot read the load of the machine (read '{line}')"
-            )));
-        };
-        if pid != me {
-            sum += cpu;
-        }
-    }
+    let sum: f64 = listing.iter().filter(|p| p.pid != me).map(|p| p.cpu).sum();
     // A sum of non-negative shares, truncated to a whole percent as the limit is written.
-    Ok(sum as u64)
+    sum as u64
+}
+
+/// [`load`], read now.
+fn total_load() -> Result<u64, Stop> {
+    processes()
+        .map(|listing| load(&listing))
+        .map_err(|e| Stop::Load(format!("cannot read the load of the machine: {e}")))
 }
 
 /// Waits for the load under its limit, at most the longest wait; a trial does not wait.
@@ -402,37 +407,58 @@ fn wait_for_quiet(settings: &Settings, trial: bool) -> Result<Value, Stop> {
         "waited_seconds": waited,
         "load_percent_at_start": load,
         "quiet": load < settings.load_limit,
-        "skipped_for_a_trial": trial,
     }))
 }
 
-/// The conditions of the machine: load, power, energy mode, thermal notes, busiest programs.
-fn conditions() -> Value {
+/// The conditions of the machine (load, power, energy mode, thermal notes, busiest programs),
+/// and the compilers, Cargo and build-time tools running, launchers of this run excepted. The
+/// readings are started together, so that they take the time of one.
+fn conditions(ancestors: &HashSet<u32>) -> (Value, Vec<String>) {
+    let pmset = |args: &[&str]| start("pmset", Command::new("pmset").args(args));
+    let (energy, power, thermal) = (
+        pmset(&["-g"]),
+        pmset(&["-g", "batt"]),
+        pmset(&["-g", "therm"]),
+    );
+    let listing = processes();
     let lines = |result: Result<String, String>| -> Value {
         match result {
             Ok(out) => out.lines().map(str::to_owned).collect(),
             Err(error) => json!({ "error": error }),
         }
     };
-    let energy = text("pmset", &["-g"]).map(|all| {
+    let energy = collect("pmset", energy).map(|all| {
         all.lines()
             .filter(|line| line.to_lowercase().contains("powermode"))
             .collect::<Vec<_>>()
             .join("\n")
     });
-    let busiest = text_env("ps", &["-Ao", "%cpu,comm", "-r"], ("LC_ALL", "C")).map(|all| {
-        all.lines()
-            .take(LISTED_PROCESSES + 1)
-            .collect::<Vec<_>>()
-            .join("\n")
-    });
-    json!({
-        "load_percent": total_load().ok(),
-        "power": lines(text("pmset", &["-g", "batt"])),
+    let (load_percent, busiest, running) = match &listing {
+        Ok(all) => {
+            let mut sorted: Vec<&Process> = all.iter().collect();
+            sorted.sort_by(|a, b| b.cpu.total_cmp(&a.cpu));
+            let busiest: Value = sorted
+                .iter()
+                .take(LISTED_PROCESSES)
+                .map(|p| format!("{:.1} {}", p.cpu, p.program))
+                .collect();
+            (json!(load(all)), busiest, busy(all, ancestors))
+        }
+        // Unread, the programs running are not known to be none: a measure refuses.
+        Err(error) => (
+            Value::Null,
+            json!({ "error": error }),
+            vec![format!("unknown: {error}")],
+        ),
+    };
+    let conditions = json!({
+        "load_percent": load_percent,
+        "power": lines(collect("pmset", power)),
         "energy_mode": lines(energy),
-        "thermal": lines(text("pmset", &["-g", "therm"])),
-        "busiest_processes": lines(busiest),
-    })
+        "thermal": lines(collect("pmset", thermal)),
+        "busiest_processes": busiest,
+    });
+    (conditions, running)
 }
 
 fn machine() -> Value {
@@ -450,23 +476,42 @@ fn machine() -> Value {
 
 /// What `program` prints, trimmed; its error, when it cannot run or fails.
 pub fn text(program: &str, args: &[&str]) -> Result<String, String> {
-    finish(program, Command::new(program).args(args))
+    collect(program, start(program, Command::new(program).args(args)))
 }
 
 /// [`text`], run in `folder`.
 pub fn text_in(folder: &Path, program: &str, args: &[&str]) -> Result<String, String> {
-    finish(
+    collect(
         program,
-        Command::new(program).args(args).current_dir(folder),
+        start(
+            program,
+            Command::new(program).args(args).current_dir(folder),
+        ),
     )
 }
 
 fn text_env(program: &str, args: &[&str], (key, value): (&str, &str)) -> Result<String, String> {
-    finish(program, Command::new(program).args(args).env(key, value))
+    collect(
+        program,
+        start(program, Command::new(program).args(args).env(key, value)),
+    )
 }
 
-fn finish(program: &str, command: &mut Command) -> Result<String, String> {
-    let output = command.output().map_err(|e| format!("{program}: {e}"))?;
+/// `command` started with its output captured, for [`collect`]: several can run together.
+fn start(program: &str, command: &mut Command) -> Result<Child, String> {
+    command
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .map_err(|e| format!("{program}: {e}"))
+}
+
+/// What a started `program` prints, trimmed; its error, when it cannot run or fails.
+fn collect(program: &str, child: Result<Child, String>) -> Result<String, String> {
+    let output = child?
+        .wait_with_output()
+        .map_err(|e| format!("{program}: {e}"))?;
     if !output.status.success() {
         return Err(format!(
             "{program}: {}: {}",

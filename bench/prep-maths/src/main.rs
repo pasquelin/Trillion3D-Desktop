@@ -197,19 +197,18 @@ impl Bench for PrepMaths {
     fn build(&mut self, context: &Context) -> Result<(), String> {
         let root = &context.root;
         self.locate(root)?;
-        self.commit = text_in(&self.motor, "git", &["rev-parse", "HEAD"])?;
-        let changes = text_in(
-            &self.motor,
-            "git",
-            &["status", "--porcelain", "--", PACKAGE],
-        )?;
+        // One reading gives the commit (its first line), the changes and the state kept.
+        self.package_state = self.state()?;
+        let mut lines = self.package_state.lines();
+        self.commit = lines.next().unwrap_or_default().to_owned();
+        let changes: Vec<&str> = lines.filter(|line| !line.starts_with("!!")).collect();
         self.package_clean = changes.is_empty();
         if !self.package_clean && !context.trial {
             return Err(format!(
-                "the maths package of Trillion3D has changes; a measure reads a commit:\n{changes}"
+                "the maths package of Trillion3D has changes; a measure reads a commit:\n{}",
+                changes.join("\n")
             ));
         }
-        self.package_state = self.state()?;
         self.link(root)?;
 
         let chosen = std::env::var("T3DD_PREP_MATHS_VARIANTS").unwrap_or_default();
@@ -224,18 +223,10 @@ impl Bench for PrepMaths {
         }
 
         let dir = kernels(root);
-        let manifest = dir.join("Cargo.toml").display().to_string();
         let metadata = text_in(
             &dir,
             "cargo",
-            &[
-                "metadata",
-                "--format-version",
-                "1",
-                "--locked",
-                "--manifest-path",
-                &manifest,
-            ],
+            &["metadata", "--format-version", "1", "--locked"],
         )?;
         let metadata: Value = serde_json::from_str(&metadata).map_err(|e| e.to_string())?;
         let wanted = [
@@ -286,7 +277,7 @@ impl Bench for PrepMaths {
 
     fn run(&mut self, context: &Context) -> Result<Value, String> {
         let root = &context.root;
-        let mut runs = Vec::new();
+        let mut outputs = Vec::new();
         for &variant in &self.variants {
             let program = build_dir(root, variant).join("release/prep-maths-kernels");
             let output = context.raw.join(format!("{}.json", variant.name));
@@ -306,9 +297,6 @@ impl Bench for PrepMaths {
             let status = command
                 .status()
                 .map_err(|e| format!("{}: {e}", program.display()))?;
-            let read = std::fs::read_to_string(&output)
-                .map_err(|e| format!("{}: {e}", output.display()))?;
-            let result: Value = serde_json::from_str(&read).map_err(|e| e.to_string())?;
             if !status.success() {
                 return Err(format!(
                     "the loops of {} failed ({status}); their output: {}",
@@ -316,21 +304,35 @@ impl Bench for PrepMaths {
                     output.display()
                 ));
             }
-            runs.push((variant, result));
+            outputs.push((variant, output));
         }
         self.unchanged("during the run")?;
 
-        let coverage = runs
-            .first()
-            .map(|(_, r)| r["coverage"].clone())
-            .unwrap_or(Value::Null);
+        // The outputs are read once every variant has run: nothing but the loops runs between
+        // two of them.
+        let mut runs = Vec::new();
+        for (variant, output) in outputs {
+            let read = std::fs::read_to_string(&output)
+                .map_err(|e| format!("{}: {e}", output.display()))?;
+            let result: Value = serde_json::from_str(&read).map_err(|e| e.to_string())?;
+            runs.push((variant, result));
+        }
+        // The coverage table is the same in every variant: kept once, from the first.
+        let mut coverage = Value::Null;
+        for (_, result) in &mut runs {
+            let removed = result
+                .as_object_mut()
+                .and_then(|fields| fields.remove("coverage"));
+            if coverage.is_null()
+                && let Some(table) = removed
+            {
+                coverage = table;
+            }
+        }
         let comparisons = compare(&runs);
         let variants: Vec<Value> = runs
             .into_iter()
-            .map(|(v, mut result)| {
-                if let Some(fields) = result.as_object_mut() {
-                    fields.remove("coverage");
-                }
+            .map(|(v, result)| {
                 json!({
                     "name": v.name,
                     "cpu": v.cpu,
@@ -398,25 +400,16 @@ fn compare(runs: &[(&Variant, Value)]) -> Vec<Value> {
         for b in &timed {
             let same_op = a.field("op") == b.field("op");
             let same_precision = same_op && a.field("precision") == b.field("precision");
-            let both_in = |v: &str| a.variant == v && b.variant == v;
-            let question = match (a.field("candidate"), b.field("candidate")) {
-                ("glam", "trillion3d-math") if same_op && both_in("apple-m2") => "Q-M1",
-                ("wide", "glam") if same_precision && both_in("apple-m2") => "Q-M3",
-                ("ultraviolet", "wide") if same_precision && both_in("apple-m2") => "Q-M4",
-                ("glam", "glam")
-                    if a.field("id") == b.field("id")
-                        && a.variant == "apple-m2"
-                        && b.variant == "apple-m2-glam-scalar" =>
-                {
-                    "Q-M5"
-                }
-                (_, _)
-                    if a.field("id") == b.field("id")
-                        && a.variant == "apple-m2"
-                        && b.variant == "apple-m1" =>
-                {
-                    "Q-M6"
-                }
+            let same_id = a.field("id") == b.field("id");
+            let question = match (
+                (a.variant, b.variant),
+                (a.field("candidate"), b.field("candidate")),
+            ) {
+                (("apple-m2", "apple-m2"), ("glam", "trillion3d-math")) if same_op => "Q-M1",
+                (("apple-m2", "apple-m2"), ("wide", "glam")) if same_precision => "Q-M3",
+                (("apple-m2", "apple-m2"), ("ultraviolet", "wide")) if same_precision => "Q-M4",
+                (("apple-m2", "apple-m2-glam-scalar"), ("glam", "glam")) if same_id => "Q-M5",
+                (("apple-m2", "apple-m1"), _) if same_id => "Q-M6",
                 _ => continue,
             };
             out.extend(pairs(question, a, b));
@@ -437,9 +430,10 @@ fn at_size<'a>(case: &'a Value, n: &Value) -> Option<&'a Value> {
 fn pairs(question: &str, a: &Timed, b: &Timed) -> Vec<Value> {
     let mut out = Vec::new();
     for at in a.case["timings"].as_array().into_iter().flatten() {
-        let (sa, Some(sb)) = (&at["ns_per_element"], at_size(b.case, &at["n"])) else {
+        let Some(sb) = at_size(b.case, &at["n"]) else {
             continue;
         };
+        let sa = &at["ns_per_element"];
         let (Some(ma), Some(mb), Some(ia), Some(ib)) = (
             sa["median"].as_f64(),
             sb["median"].as_f64(),

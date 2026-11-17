@@ -4,7 +4,7 @@
 //! and an error measured between them comes from the arithmetic alone. The draws of a loop are
 //! made element after element, so the inputs of a size are the first ones of a larger size.
 
-use glam::{DAffine3, DQuat, DVec3};
+use glam::{DAffine3, DMat4, DQuat, DVec3};
 
 /// SplitMix64: the generator of the inputs, nothing else.
 pub struct Rng(u64);
@@ -28,7 +28,7 @@ impl Rng {
     }
 
     /// Uniform in `[0, 1)`, 53 bits.
-    pub fn unit(&mut self) -> f64 {
+    fn unit(&mut self) -> f64 {
         (self.next() >> 11) as f64 / (1u64 << 53) as f64
     }
 
@@ -85,15 +85,10 @@ impl Rng {
     pub fn aabb(&mut self) -> [[f64; 3]; 2] {
         let centre = self.point(100.0);
         let half = [0; 3].map(|_| self.range(0.1, 10.0));
-        [0, 1].map(|side| {
-            core::array::from_fn(|a| {
-                single(if side == 0 {
-                    centre[a] - half[a]
-                } else {
-                    centre[a] + half[a]
-                })
-            })
-        })
+        [
+            core::array::from_fn(|a| single(centre[a] - half[a])),
+            core::array::from_fn(|a| single(centre[a] + half[a])),
+        ]
     }
 }
 
@@ -113,15 +108,9 @@ impl Affine {
         core::array::from_fn(|c| [self.0[3 * c], self.0[3 * c + 1], self.0[3 * c + 2]])
     }
 
-    /// The column-major 4×4 matrix, last row `0, 0, 0, 1`.
+    /// The column-major 4×4 matrix, last row `0, 0, 0, 1` (a copy of the numbers, no arithmetic).
     pub fn matrix16(&self) -> [f64; 16] {
-        let c = self.columns();
-        let mut m = [0.0; 16];
-        for (k, column) in c.iter().enumerate() {
-            m[4 * k..4 * k + 3].copy_from_slice(column);
-        }
-        m[15] = 1.0;
-        m
+        DMat4::from(DAffine3::from_cols_array(&self.0)).to_cols_array()
     }
 }
 
@@ -151,8 +140,10 @@ impl Rng {
         let origin = self.point(100.0);
         let direction = loop {
             let d = DVec3::from_array([0; 3].map(|_| self.range_f64(-1.0, 1.0)));
-            if d.length() >= 0.1 && (d / d.length()).to_array().iter().all(|v| v.abs() >= 0.05) {
-                break d / d.length();
+            let length = d.length();
+            let unit = d / length;
+            if length >= 0.1 && unit.to_array().iter().all(|v| v.abs() >= 0.05) {
+                break unit;
             }
         };
         let across = direction.any_orthonormal_vector();

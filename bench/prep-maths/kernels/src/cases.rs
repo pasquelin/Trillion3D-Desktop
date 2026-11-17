@@ -8,6 +8,7 @@
 
 use crate::data::{Affine, RAY_LIMIT, RayBoxes, Rng, Trs, frustum};
 use crate::kernel::{Affine16, Kernel, Lanes, Mask, Soa, affine_view, batch, map, plain_view};
+use Provided::{Offered, Reference};
 use glam::{Affine3A, DAffine3, DMat4, DQuat, DVec3, Mat4, Quat, Vec3, Vec3A, Vec4};
 use std::ops::{Add, Mul};
 use trillion3d_math::geometry::{box_transform, ray_box};
@@ -220,14 +221,13 @@ fn m1(n: usize, seed: u64) -> Vec<Case> {
     let points: Vec<[f64; 3]> = (0..n).map(|_| rng.point(100.0)).collect();
     let (g32, g64, m16, cols) = (a32(&m), a64(&m), m.matrix16(), m.columns());
     let g4 = Mat4::from(g32);
-    let single = cols.map(|c| c.map(|v| v as f32));
+    let single = cols.map(f32s);
     let uv = |c: [f32; 3]| ultraviolet::Vec3x8::splat(ultraviolet::Vec3::new(c[0], c[1], c[2]));
     let (uv_linear, uv_t) = (
         ultraviolet::Mat3x8::new(uv(single[0]), uv(single[1]), uv(single[2])),
         uv(single[3]),
     );
     let (f32_, f64_) = (("M1", "f32"), ("M1", "f64"));
-    use Provided::{Offered, Reference};
     vec![
         case(
             f32_,
@@ -320,7 +320,6 @@ fn m2(n: usize, seed: u64) -> Vec<Case> {
     };
     let (a, b) = (flat(|p| &p.0), flat(|p| &p.1));
     let (f32_, f64_) = (("M2", "f32"), ("M2", "f64"));
-    use Provided::Offered;
     vec![
         case(
             f32_,
@@ -381,7 +380,6 @@ fn m2(n: usize, seed: u64) -> Vec<Case> {
 fn m3(n: usize, seed: u64) -> Vec<Case> {
     let mut rng = Rng::new(seed, "M3");
     let trs: Vec<Trs> = (0..n).map(|_| rng.trs()).collect();
-    use Provided::Offered;
     vec![
         case(
             ("M3", "f32"),
@@ -429,7 +427,6 @@ fn m4_rotate(n: usize, seed: u64) -> Vec<Case> {
         .zip(soa(&vectors, u8x))
         .map(|(r, v)| (r, uv3(v)))
         .collect();
-    use Provided::Offered;
     vec![
         case(
             ("M4-rotate", "f32"),
@@ -487,7 +484,6 @@ fn m4_slerp(n: usize, seed: u64) -> Vec<Case> {
             )
         })
         .collect();
-    use Provided::{Offered, Reference};
     vec![
         case(
             ("M4-slerp", "f32"),
@@ -561,25 +557,26 @@ fn reference_box_soa((lo, hi, c): &BoxesSoa) -> Soa<f32x4, 6> {
 fn m5(n: usize, seed: u64) -> Vec<Case> {
     let mut rng = Rng::new(seed, "M5");
     let input: Vec<([[f64; 3]; 2], Affine)> = (0..n).map(|_| (rng.aabb(), rng.affine())).collect();
-    let boxes: Vec<f64> = input.iter().flat_map(|(b, _)| b.concat()).collect();
+    let boxes: Vec<f64> = input
+        .iter()
+        .flat_map(|(b, _)| b.iter().flatten().copied())
+        .collect();
     let mats: Vec<f64> = input.iter().flat_map(|(_, m)| m.matrix16()).collect();
     let soa_input: Vec<BoxesSoa> = input
         .as_chunks::<4>()
         .0
         .iter()
         .map(|g| {
+            let cols = g.each_ref().map(|(_, m)| m.columns());
             let lane = |f: &dyn Fn(usize) -> f64| x4(core::array::from_fn(f));
             let side = |s: usize| core::array::from_fn(|a| lane(&|l| g[l].0[s][a]));
             (
                 side(0),
                 side(1),
-                core::array::from_fn(|k| {
-                    core::array::from_fn(|r| lane(&|l| g[l].1.columns()[k][r]))
-                }),
+                core::array::from_fn(|k| core::array::from_fn(|r| lane(&|l| cols[l][k][r]))),
             )
         })
         .collect();
-    use Provided::{Offered, Reference};
     vec![
         case(
             ("M5", "f32"),
@@ -681,7 +678,6 @@ fn m6(n: usize, seed: u64) -> Vec<Case> {
     let wide_input = all(&rays, |r| {
         (f32s(r.origin), f32s(r.inverse), side(r, 0), side(r, 1))
     });
-    use Provided::{Offered, Reference};
     vec![
         case(
             ("M6", "f32"),
@@ -761,20 +757,6 @@ fn m7(n: usize, seed: u64) -> Vec<Case> {
         .map(|s| (uv3([s[0], s[1], s[2]]), s[3]))
         .collect();
     let with_w = |s: &[f64; 4]| [s[0], s[1], s[2], 1.0];
-    use Provided::Reference;
-    let mut f64_reference = case(
-        ("M7", "f64"),
-        T3D,
-        "vecn::dot, fold of the least margin",
-        Reference(4),
-        map(spheres.clone(), move |s| {
-            planes
-                .iter()
-                .fold(f64::INFINITY, |m, p| m.min(vecn::dot(*p, with_w(s)) + s[3]))
-                >= 0.0
-        }),
-    );
-    f64_reference.reference_only = true;
     vec![
         case(
             ("M7", "f32"),
@@ -811,7 +793,7 @@ fn m7(n: usize, seed: u64) -> Vec<Case> {
             Reference(6),
             cull_soa::<_, 4>(
                 soa(&spheres, x4),
-                planes.map(|p| p.map(|v| f32x4::splat(v as f32))),
+                planes.map(|p| f32s(p).map(f32x4::splat)),
                 f32x4::min,
                 |m| m.simd_ge(f32x4::ZERO).to_bitmask(),
             ),
@@ -823,7 +805,7 @@ fn m7(n: usize, seed: u64) -> Vec<Case> {
             Reference(6),
             cull_soa::<_, 8>(
                 soa(&spheres, x8),
-                planes.map(|p| p.map(|v| f32x8::splat(v as f32))),
+                planes.map(|p| f32s(p).map(f32x8::splat)),
                 f32x8::min,
                 |m| m.simd_ge(f32x8::ZERO).to_bitmask(),
             ),
@@ -842,7 +824,21 @@ fn m7(n: usize, seed: u64) -> Vec<Case> {
                 Mask::<8>(least.cmp_ge(ultraviolet::f32x8::ZERO).move_mask() as u32)
             }),
         ),
-        f64_reference,
+        Case {
+            reference_only: true,
+            ..case(
+                ("M7", "f64"),
+                T3D,
+                "vecn::dot, fold of the least margin",
+                Reference(4),
+                map(spheres, move |s| {
+                    planes
+                        .iter()
+                        .fold(f64::INFINITY, |m, p| m.min(vecn::dot(*p, with_w(s)) + s[3]))
+                        >= 0.0
+                }),
+            )
+        },
     ]
 }
 
@@ -851,7 +847,6 @@ fn m7(n: usize, seed: u64) -> Vec<Case> {
 fn m8(n: usize, seed: u64) -> Vec<Case> {
     let mut rng = Rng::new(seed, "M8");
     let vectors: Vec<[f64; 3]> = (0..n).map(|_| rng.vector()).collect();
-    use Provided::{Offered, Reference};
     vec![
         case(
             ("M8", "f32"),
@@ -903,9 +898,8 @@ fn m9(n: usize, seed: u64) -> Vec<Case> {
     let mut rng = Rng::new(seed, "M9");
     let camera = [0; 3].map(|_| rng.range_f64(-1.0e7, 1.0e7));
     let positions: Vec<[f64; 3]> = (0..n).map(|_| rng.world_position(camera)).collect();
-    let (g_camera, w_camera) = (DVec3::from_array(camera), camera.map(f64x4::splat));
+    let (g_camera, w_camera) = (dv3(&camera), camera.map(f64x4::splat));
     let p = ("M9", "f64-to-f32");
-    use Provided::{Offered, Reference};
     vec![
         case(
             p,
@@ -946,7 +940,6 @@ fn m10(n: usize, seed: u64) -> Vec<Case> {
         .collect();
     let g32 = |x: &Trs| (v3a(&x.t), q32(&x.r), v3a(&x.s));
     let g64 = |x: &Trs| (dv3(&x.t), q64(&x.r), dv3(&x.s));
-    use Provided::Reference;
     vec![
         case(
             ("M10", "f32"),
@@ -1002,7 +995,6 @@ fn m10(n: usize, seed: u64) -> Vec<Case> {
 fn m11(n: usize, seed: u64) -> Vec<Case> {
     let mut rng = Rng::new(seed, "M11");
     let mats: Vec<Affine> = (0..n).map(|_| rng.affine()).collect();
-    use Provided::Offered;
     vec![
         case(
             ("M11", "f32"),

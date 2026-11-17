@@ -65,18 +65,27 @@ impl<I, O: Flat, F: Fn(&I) -> O> Kernel for Map<I, O, F> {
 
     fn values(&self) -> Vec<f64> {
         let mut values = Vec::new();
-        for out in &self.output {
+        let mut outputs = self.output.iter();
+        if let Some(first) = outputs.next() {
+            first.flat(&mut values);
+            values.reserve(values.len() * outputs.len());
+        }
+        for out in outputs {
             out.flat(&mut values);
         }
         values
     }
 
     fn check(&self) -> bool {
-        let mut expected = Vec::new();
-        for item in &self.input {
+        // Element by element, through two small buffers: nothing of the loop's size is built.
+        let (mut expected, mut found) = (Vec::new(), Vec::new());
+        self.input.iter().zip(&self.output).all(|(item, out)| {
+            expected.clear();
+            found.clear();
             (self.f)(item).flat(&mut expected);
-        }
-        same_bits(&expected, &self.values())
+            out.flat(&mut found);
+            same_bits(&expected, &found)
+        })
     }
 }
 
@@ -117,12 +126,15 @@ impl<I, F: Fn(&I, &mut [f64])> Kernel for Batch<I, F> {
     }
 
     fn check(&self) -> bool {
+        // The whole buffer, not only its view: the same check, and the cells the view leaves
+        // out are compared too.
         let mut expected = vec![0.0; self.output.len()];
         (self.f)(&self.input, &mut expected);
-        same_bits(&(self.view)(&expected), &self.values())
+        same_bits(&expected, &self.output)
     }
 }
 
+/// Whether `a` and `b` hold the same numbers, bit for bit.
 fn same_bits(a: &[f64], b: &[f64]) -> bool {
     a.len() == b.len() && a.iter().zip(b).all(|(x, y)| x.to_bits() == y.to_bits())
 }
@@ -220,26 +232,29 @@ impl Flat for glam::DMat4 {
 
 /// The lanes of a SIMD vector, in order.
 pub trait Lanes {
+    /// One number per lane.
+    type Array: AsRef<[f64]>;
     /// Every lane, widened to `f64`.
-    fn lanes(&self) -> Vec<f64>;
+    fn lanes(&self) -> Self::Array;
 }
 
 macro_rules! lanes {
-    ($($ty:ty),*) => {
+    ($($ty:ty => $count:literal),*) => {
         $(impl Lanes for $ty {
-            fn lanes(&self) -> Vec<f64> {
-                self.to_array().into_iter().map(f64::from).collect()
+            type Array = [f64; $count];
+            fn lanes(&self) -> [f64; $count] {
+                self.to_array().map(f64::from)
             }
         })*
     };
 }
 
 lanes!(
-    wide::f32x4,
-    wide::f32x8,
-    wide::f64x2,
-    wide::f64x4,
-    ultraviolet::f32x8
+    wide::f32x4 => 4,
+    wide::f32x8 => 8,
+    wide::f64x2 => 2,
+    wide::f64x4 => 4,
+    ultraviolet::f32x8 => 8
 );
 
 /// `K` numbers of `L` elements laid out by structure of arrays: written element by element,
@@ -249,9 +264,9 @@ pub struct Soa<V, const K: usize>(pub [V; K]);
 impl<V: Lanes, const K: usize> Flat for Soa<V, K> {
     fn flat(&self, out: &mut Vec<f64>) {
         let columns = self.0.each_ref().map(Lanes::lanes);
-        for lane in 0..columns[0].len() {
+        for lane in 0..columns[0].as_ref().len() {
             for column in &columns {
-                out.push(column[lane]);
+                out.push(column.as_ref()[lane]);
             }
         }
     }

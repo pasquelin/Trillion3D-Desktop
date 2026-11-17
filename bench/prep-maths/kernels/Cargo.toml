@@ -1,6 +1,6 @@
 # The timed loops of the preparatory bench `prep-maths`, built once per CPU level and per
 # set of options by the bench's command (`bench/prep-maths/`, README.md there). Launched
-# alone, it measures one build: `--help`.
+# alone, it measures one build: its usage is at the head of src/main.rs.
 #
 # A project of its own, outside the engine's workspace (its own `[workspace]` table): the
 # candidates enter neither the engine's Cargo.lock nor its crate checks.

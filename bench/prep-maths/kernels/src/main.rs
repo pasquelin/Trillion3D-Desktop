@@ -156,26 +156,61 @@ fn timed_here(case: &Case, timed: &str) -> bool {
 
 /// What the bench learns of one case over every size.
 struct Record {
+    id: String,
+    op: &'static str,
+    precision: &'static str,
+    candidate: &'static str,
+    reference_only: bool,
     meta: Value,
     timings: Vec<Value>,
     exactness: Vec<Value>,
     check_failed: Vec<usize>,
 }
 
+impl Record {
+    fn new(case: &Case, timed: &str) -> Self {
+        Record {
+            id: case.id(),
+            op: case.op,
+            precision: case.precision,
+            candidate: case.candidate,
+            reference_only: case.reference_only,
+            meta: meta(case, timed),
+            timings: Vec::new(),
+            exactness: Vec::new(),
+            check_failed: Vec::new(),
+        }
+    }
+}
+
 fn run() -> Result<bool, String> {
     let p = params()?;
     let largest = p.sizes.iter().copied().max().unwrap_or(0);
-    let mut records: Vec<(String, Record)> = Vec::new();
+    let mut records: Vec<Record> = Vec::new();
     for (name, build) in LOOPS {
+        // A loop's builder gives the same cases in the same order at every size: the records
+        // of the loop are those of its first size, read by index afterwards.
+        let first = records.len();
         for &n in &p.sizes {
             eprintln!("prep-maths-kernels {}: {name}, n = {n}", p.variant);
             let mut cases = build(n, p.seed);
+            if records.len() == first {
+                records.extend(cases.iter().map(|case| Record::new(case, &p.timed)));
+            }
+            let loop_records = &mut records[first..];
+            if loop_records.len() != cases.len()
+                || loop_records.iter().zip(&cases).any(|(r, c)| r.id != c.id())
+            {
+                return Err(format!(
+                    "{name}: the cases at n = {n} differ from the first size"
+                ));
+            }
             let timed: Vec<usize> = (0..cases.len())
                 .filter(|&i| timed_here(&cases[i], &p.timed))
                 .collect();
-            let timings = measure(&mut cases, &timed, n, &p);
-            for (i, case) in cases.iter_mut().enumerate() {
-                if !timed.contains(&i) {
+            let mut timings = measure(&mut cases, &timed, n, &p);
+            for (case, timing) in cases.iter_mut().zip(&timings) {
+                if timing.is_none() {
                     case.kernel.run(1);
                 }
             }
@@ -185,27 +220,13 @@ fn run() -> Result<bool, String> {
             } else {
                 vec![Vec::new(); cases.len()]
             };
-            for ((i, case), exact) in cases.iter().enumerate().zip(exactness) {
-                let id = case.id();
-                let at = match records.iter().position(|(known, _)| *known == id) {
-                    Some(at) => at,
-                    None => {
-                        records.push((
-                            id.clone(),
-                            Record {
-                                meta: meta(case, &p.timed),
-                                timings: Vec::new(),
-                                exactness: Vec::new(),
-                                check_failed: Vec::new(),
-                            },
-                        ));
-                        records.len() - 1
-                    }
-                };
-                let record = &mut records[at].1;
-                if let Some(t) = timed.iter().position(|&j| j == i) {
-                    record.timings.push(timings[t].clone());
-                }
+            for (((case, record), exact), timing) in cases
+                .iter()
+                .zip(loop_records.iter_mut())
+                .zip(exactness)
+                .zip(timings.iter_mut())
+            {
+                record.timings.extend(timing.take());
                 record.exactness.extend(exact);
                 if !case.kernel.check() {
                     record.check_failed.push(n);
@@ -213,7 +234,7 @@ fn run() -> Result<bool, String> {
             }
         }
     }
-    let passed = records.iter().all(|(_, r)| r.check_failed.is_empty());
+    let passed = records.iter().all(|r| r.check_failed.is_empty());
     let result = json!({
         "variant": p.variant,
         "trial": p.trial,
@@ -228,9 +249,9 @@ fn run() -> Result<bool, String> {
             "exactness_measured_at": largest,
         },
         "coverage": coverage(&records),
-        "cases": records.into_iter().map(|(id, r)| {
+        "cases": records.into_iter().map(|r| {
             let mut out = r.meta;
-            out["id"] = json!(id);
+            out["id"] = json!(r.id);
             out["timings"] = json!(r.timings);
             out["exactness"] = json!(r.exactness);
             out["check_failed"] = json!(r.check_failed);
@@ -265,21 +286,20 @@ fn meta(case: &Case, timed: &str) -> Value {
 }
 
 /// For each loop, precision and candidate: the forms the bench measures, or why there is none.
-fn coverage(records: &[(String, Record)]) -> Vec<Value> {
+fn coverage(records: &[Record]) -> Vec<Value> {
     let mut table = Vec::new();
     for (op, _) in LOOPS {
         for &precision in precisions(op) {
             for candidate in CANDIDATES {
                 let forms: Vec<Value> = records
                     .iter()
-                    .map(|(_, r)| &r.meta)
-                    .filter(|m| {
-                        m["op"] == op
-                            && m["precision"] == precision
-                            && m["candidate"] == candidate
-                            && m["reference_only"] == false
+                    .filter(|r| {
+                        r.op == op
+                            && r.precision == precision
+                            && r.candidate == candidate
+                            && !r.reference_only
                     })
-                    .map(|m| json!({ "form": m["form"], "provided": m["provided"] }))
+                    .map(|r| json!({ "form": r.meta["form"], "provided": r.meta["provided"] }))
                     .collect();
                 let mut cell = json!({ "op": op, "precision": precision, "candidate": candidate });
                 if forms.is_empty() {
@@ -326,7 +346,8 @@ fn calibrate(kernel: &mut dyn kernel::Kernel, warmup: Duration, sample: Duration
     (sample.as_secs_f64() / per_pass).ceil().max(1.0) as u64
 }
 
-fn measure(cases: &mut [Case], timed: &[usize], n: usize, p: &Params) -> Vec<Value> {
+/// The timings of the cases `timed`, indexed by case: `None` for a case not timed here.
+fn measure(cases: &mut [Case], timed: &[usize], n: usize, p: &Params) -> Vec<Option<Value>> {
     let (warmup, sample) = (
         Duration::from_millis(p.warmup_ms),
         Duration::from_millis(p.sample_ms),
@@ -335,7 +356,10 @@ fn measure(cases: &mut [Case], timed: &[usize], n: usize, p: &Params) -> Vec<Val
         .iter()
         .map(|&i| calibrate(cases[i].kernel.as_mut(), warmup, sample))
         .collect();
-    let mut samples = vec![Vec::with_capacity(p.samples); timed.len()];
+    let mut samples: Vec<Vec<f64>> = timed
+        .iter()
+        .map(|_| Vec::with_capacity(p.samples))
+        .collect();
     for round in 0..p.samples {
         for j in 0..timed.len() {
             let k = (j + round) % timed.len();
@@ -345,21 +369,19 @@ fn measure(cases: &mut [Case], timed: &[usize], n: usize, p: &Params) -> Vec<Val
             samples[k].push(elapsed / (passes[k] as f64 * n as f64));
         }
     }
-    samples
-        .into_iter()
-        .zip(passes)
-        .map(|(mut s, passes)| {
-            let raw = s.clone();
-            s.sort_by(f64::total_cmp);
-            let (q1, median, q3) = (quantile(&s, 0.25), quantile(&s, 0.5), quantile(&s, 0.75));
-            json!({
-                "n": n,
-                "passes_per_sample": passes,
-                "ns_per_element": { "median": median, "q1": q1, "q3": q3, "iqr": q3 - q1 },
-                "samples_ns_per_element": raw,
-            })
-        })
-        .collect()
+    let mut timings = vec![None; cases.len()];
+    for ((&i, mut s), passes) in timed.iter().zip(samples).zip(passes) {
+        let raw = s.clone();
+        s.sort_by(f64::total_cmp);
+        let (q1, median, q3) = (quantile(&s, 0.25), quantile(&s, 0.5), quantile(&s, 0.75));
+        timings[i] = Some(json!({
+            "n": n,
+            "passes_per_sample": passes,
+            "ns_per_element": { "median": median, "q1": q1, "q3": q3, "iqr": q3 - q1 },
+            "samples_ns_per_element": raw,
+        }));
+    }
+    timings
 }
 
 /// The `q` quantile of sorted values, interpolated between the two nearest ranks.
