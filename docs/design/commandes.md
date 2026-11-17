@@ -682,7 +682,7 @@ cette valeur (`once`) quitte donc le réglage (§11). Pour une grosse scène, 25
 **Ce que coûte la synchronisation des dossiers**, mesurée par le même banc (`full` avec et
 sans `sync_all` du dossier, médianes) : **dans le bruit** pour 16 fichiers (1 Mio : 80,0 contre
 77,2 ms ; 64 Kio : 74,0 contre 72,3 ms) et pour 256 fichiers (1 292,8 contre 1 291,7 ms ;
-1 233,1 contre 1 233,3 ms) ; **+4,8 ms pour un seul fichier** (1 Mio : 9,9 contre 5,1 ms ;
+1 233,1 contre 1 233,3 ms) ; **+4,9 ms pour un seul fichier** (1 Mio : 9,9 contre 5,1 ms ;
 64 Kio : 9,9 contre 5,1 ms). Elle est faite avec `full`, sous macOS et Linux. Linux et Windows
 sont **conçus sans être mesurés**.
 
@@ -2390,7 +2390,7 @@ demande complète (candidates, conditions, seuils) est versée à
 | socket de domaine Unix ou TCP en boucle locale (macOS, Linux) | `prep-commandes-socket` (b) | domaine Unix, sauf si TCP est plus rapide de 20 % ou plus au p99 pour 256 octets et 64 Kio |
 | relais dans un processus à part (§3.1) | `prep-commandes-socket` (c) | gardé si le saut ajouté coûte ≤ 200 µs au p99 pour 256 octets et ≤ 2 ms pour 64 Kio ; sinon amendement : MCP et HTTP dans l'hôte |
 | liste MCP servie par `rmcp` ou pré-sérialisée (§3.12.2) | `prep-commandes-mcp-liste` | pré-sérialisée si, dans un catalogue de 2 000 outils, `rmcp` dépasse au p99 (temps serveur, l'un des transports) 2 ms pour une page de 100 outils ou 20 ms pour le parcours par curseur, et si le plan B fait mieux au-delà du bruit ; allocations publiées sans seuil |
-| `persist.sync` (§3.4.1) | `prep-scene-formats`, Q-SC6 (`docs/plan/P1-bancs-preparatoires/scene.md`) | **tranché** (`bench/resultats/P1/prep-scene-formats.json`, `6515a8d`, DEC-124) : `full`, 16 fichiers de 1 Mio en 77,2 ms (EIQ 6,6), sous 200 ms ; `rustix` n'entre pas ; synchronisation des dossiers dans le bruit à 16 et 256 fichiers, +4,8 ms pour un fichier |
+| `persist.sync` (§3.4.1) | `prep-scene-formats`, Q-SC6 (`docs/plan/P1-bancs-preparatoires/scene.md`) | **tranché** (`bench/resultats/P1/prep-scene-formats.json`, `6515a8d`, DEC-124) : `full`, 16 fichiers de 1 Mio en 77,2 ms (EIQ 6,6), sous 200 ms ; `rustix` n'entre pas ; synchronisation des dossiers dans le bruit à 16 et 256 fichiers, +4,9 ms pour un fichier |
 | raison de l'écart `schemars` (§3.3.1, §10) | `prep-commandes-compilation` (a) | justifié aussi par la compilation si `schemars` ajoute ≥ 1,0 s au build à froid ou ≥ 10 % à l'incrémental d'une crate de 50 types ; sinon par l'unicité de la réflexion seule |
 
 L'exemple `examples/p1-simulation` se lance sans fenêtre, se pilote entièrement par
@@ -2417,7 +2417,7 @@ aucun `[à mesurer]` n'est levé ici.
 | Demandes D2 et D4 de `workspace.md` §15.16 (amendement du lot d'outillage LT) | tests de parité et `dev_federation` marqués `#[ignore = "run by the command-parity step"]`, lancés par l'étape `command-parity` ; domaines du socle, de l'outil et `dev` publiés comme constantes de `t3dd_command`, lues par `dev.crate_graph.check` | §9.3, §12, §14 (`commandes-L1`, `L6`, `L7`) |
 | `docs/plan/P1-lots.md` §4, points 27 et 33 | `commandes-L7` attend `core-LT3` (LT en six passes) ; `commandes-L2` attend `core-L0b` (`syn`) ; le nom `CommandCoreSettings`, ses deux points d'entrée et les trois fichiers de `commandes-L8` sont écrits dans `core.md` : demandes passées à « fait » | §13 (demandes à `core.md`), §14 |
 | Lecture de conformité courte (trois mineurs) | `core-L0` et `core-L0b` nommés seuls auteurs de `[workspace.dependencies]` ; la capacité de l'anneau des deux réglages chemins devient la constante `PATH_SETTING_SLOTS` (4, la dernière valeur l'emporte) ; une parenthèse fermée | §4 (`apply_settings`), §9.4 (constantes), §13 |
-| Résultats de `prep-scene-formats` (`bench/resultats/P1/prep-scene-formats.json`, `6515a8d`, DEC-124), demande de `scene.md` §13 | `persist.sync` : défaut `full`, origine la mesure (16 fichiers de 1 Mio en 77,2 ms, EIQ 6,6, sous 200 ms), plus `[à mesurer]` ; `rustix` sort des dépendances, et `once` du réglage ; coût de la synchronisation des dossiers publié (dans le bruit à 16 et 256 fichiers, +4,8 ms pour un fichier) | §3.4.1, §9.4, §10, §11, §12, §13 (ce qui n'a pas pu être vérifié) |
+| Résultats de `prep-scene-formats` (`bench/resultats/P1/prep-scene-formats.json`, `6515a8d`, DEC-124), demande de `scene.md` §13 | `persist.sync` : défaut `full`, origine la mesure (16 fichiers de 1 Mio en 77,2 ms, EIQ 6,6, sous 200 ms), plus `[à mesurer]` ; `rustix` sort des dépendances, et `once` du réglage ; coût de la synchronisation des dossiers publié (dans le bruit à 16 et 256 fichiers, +4,9 ms pour un fichier) | §3.4.1, §9.4, §10, §11, §12, §13 (ce qui n'a pas pu être vérifié) |
 | `scene.md` Q1 et `reglages.md` Q6, conseil suivi (DEC-108) | le module `scene` et le refus d'une écriture de réglage par un système ne sont plus « sous réserve » | §9.2, §9.3, §13 (ce qui reste à accorder, réponses à `scene.md`) |
 
 ### Écarts
