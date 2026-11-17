@@ -257,8 +257,9 @@ impl Workspace {
 
     /// The dependencies members declare on a path where no member lives, of every kind,
     /// each with the index of the member that declares it. Such a dependency is not an
-    /// edge between members, and no check of licences looks at a crate that comes from a
-    /// path.
+    /// edge between members, and `cargo deny` does not stop it: its check of sources does
+    /// not look at a dependency on a path, and its check of licences skips a crate marked
+    /// `publish = false`.
     pub fn foreign_path_dependencies(&self) -> Vec<(usize, &PathDependency)> {
         let directories: BTreeSet<&Path> = self.members.iter().map(Member::directory).collect();
         self.members

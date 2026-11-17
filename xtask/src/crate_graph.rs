@@ -9,9 +9,19 @@
 //! The dependencies are the ones Cargo reports, of every kind: a test that reaches up a
 //! layer couples the two crates as surely as the library does.
 //!
-//! A member may depend on a path only where another member lives. A crate taken from any
-//! other path escapes the layers and the check of licences, which looks at the crates of
-//! registries only: such a dependency is reported, of whatever kind.
+//! A crate taken from a path outside the workspace escapes the layers, and `cargo deny`
+//! does not stop it: its check of sources does not look at a dependency on a path, and
+//! its check of licences skips a crate marked `publish = false`, as the configuration of
+//! this repository asks. Two checks stand in for it here:
+//!
+//! - a member may depend on a path only where another member lives, whatever the kind of
+//!   the dependency;
+//! - every package the lock file lists without a source, that is, taken from a path, must
+//!   be a member: this also catches a crate a `[patch]` or a `[replace]` takes from a
+//!   path, which the manifests of the members name as a crate of a registry.
+//!
+//! Not seen: a crate replaced through the `paths` key of the configuration of Cargo,
+//! which appears in neither.
 
 use std::collections::BTreeMap;
 use std::fmt;
@@ -39,6 +49,21 @@ const TABLE_LAYER_COLUMN: usize = 2;
 
 /// First character of a comment line of the table.
 const TABLE_COMMENT: char = '#';
+
+/// The lock file of the workspace, under its root: it lists every package a build uses.
+const LOCK_FILE: &str = "Cargo.lock";
+
+/// What starts a package in the lock file.
+const LOCK_PACKAGE_HEADER: &str = "[[package]]";
+
+/// What starts any table of the lock file.
+const LOCK_TABLE_START: char = '[';
+
+/// What separates a key from its value in the lock file.
+const LOCK_KEY_SEPARATOR: char = '=';
+
+/// What encloses a text value in the lock file.
+const LOCK_QUOTE: char = '"';
 
 /// The generated map of the crates, under the workspace root.
 const LAYER_MAP: &str = "docs/architecture/crates.md";
@@ -130,6 +155,13 @@ pub enum Violation {
         /// How the dependency is used.
         kind: DependencyKind,
     },
+    /// The lock file lists a package taken from a path that is not a member.
+    PathPackageOutsideWorkspace {
+        /// The name of the package.
+        name: String,
+        /// Its version.
+        version: String,
+    },
     /// Crates depend on one another in a circle.
     Cycle {
         /// The crates of the circle, each depending on the next, the last on the first.
@@ -150,6 +182,7 @@ impl Violation {
             Self::UpwardDependency { .. } => "upward-dependency",
             Self::EngineDependsOnTooling { .. } => "engine-depends-on-tooling",
             Self::PathOutsideWorkspace { .. } => "path-outside-workspace",
+            Self::PathPackageOutsideWorkspace { .. } => "path-package-outside-workspace",
             Self::Cycle { .. } => "cycle",
         }
     }
@@ -228,6 +261,12 @@ impl fmt::Display for Violation {
                 path.display(),
                 kind.label()
             ),
+            Self::PathPackageOutsideWorkspace { name, version } => write!(
+                formatter,
+                "`{LOCK_FILE}` lists `{name}` {version}, taken from a path outside the \
+                 workspace by a dependency, a `[patch]` or a `[replace]`: make it a member, or \
+                 take the crate from a registry"
+            ),
             Self::Cycle { path } => {
                 write!(formatter, "dependency cycle: ")?;
                 for name in path {
@@ -287,11 +326,93 @@ pub fn verify(workspace: &Workspace) -> Result<Report> {
     let table = fs::read_to_string(&table_path).map_err(Error::io("read", &table_path))?;
     let map_path = workspace.root.join(LAYER_MAP);
     let map = fs::read_to_string(&map_path).map_err(Error::io("read", &map_path))?;
+    // Without a lock file, the packages taken from a path cannot be checked: that is an
+    // error, not a success.
+    let lock_path = workspace.root.join(LOCK_FILE);
+    let lock = fs::read_to_string(&lock_path).map_err(Error::io("read", &lock_path))?;
     Ok(inspect(
         workspace,
-        &parse_table(&table, &table_path)?,
-        &parse_map(&map, &map_path)?,
+        &Declarations {
+            table: parse_table(&table, &table_path)?,
+            map: parse_map(&map, &map_path)?,
+            locked: parse_lock(&lock, &lock_path)?,
+        },
     ))
+}
+
+/// What the files of the workspace declare: the layers in the table and in the map, and
+/// the packages in the lock file.
+struct Declarations {
+    table: Layers,
+    map: Layers,
+    locked: Vec<LockedPackage>,
+}
+
+/// A package the lock file lists.
+#[derive(Debug, PartialEq)]
+struct LockedPackage {
+    name: String,
+    version: String,
+    /// Whether the lock file gives it a source: a registry or a repository. A package
+    /// without one is taken from a path.
+    has_source: bool,
+}
+
+/// Reads the packages of the lock file: the name, the version and whether there is a
+/// source, in each `[[package]]` table. Any other table ends a package.
+fn parse_lock(text: &str, path: &Path) -> Result<Vec<LockedPackage>> {
+    // The package being read: the line of its header, its name, version and source.
+    type Open = (usize, Option<String>, Option<String>, bool);
+    let close = |open: Open| -> Result<LockedPackage> {
+        let (index, name, version, has_source) = open;
+        match (name, version) {
+            (Some(name), Some(version)) => Ok(LockedPackage {
+                name,
+                version,
+                has_source,
+            }),
+            _ => Err(declaration(path, index)(
+                "a package without a name or a version".to_owned(),
+            )),
+        }
+    };
+    let mut packages = Vec::new();
+    let mut open: Option<Open> = None;
+    for (index, line) in text.lines().enumerate() {
+        let line = line.trim();
+        if line.starts_with(LOCK_TABLE_START) {
+            if let Some(package) = open.take() {
+                packages.push(close(package)?);
+            }
+            if line == LOCK_PACKAGE_HEADER {
+                open = Some((index, None, None, false));
+            }
+            continue;
+        }
+        let Some((_, name, version, has_source)) = open.as_mut() else {
+            continue;
+        };
+        let Some((key, value)) = line.split_once(LOCK_KEY_SEPARATOR) else {
+            continue;
+        };
+        let text_value = || {
+            value
+                .trim()
+                .strip_prefix(LOCK_QUOTE)
+                .and_then(|value| value.strip_suffix(LOCK_QUOTE))
+                .map(str::to_owned)
+        };
+        match key.trim() {
+            "name" => *name = text_value(),
+            "version" => *version = text_value(),
+            "source" => *has_source = true,
+            _ => {}
+        }
+    }
+    if let Some(package) = open {
+        packages.push(close(package)?);
+    }
+    Ok(packages)
 }
 
 /// Reads the table of crates: the layer of each crate it lists.
@@ -377,7 +498,8 @@ enum Placement {
 }
 
 /// Compares the workspace with the declarations. Reads nothing: everything is given.
-fn inspect(workspace: &Workspace, table: &Layers, map: &Layers) -> Report {
+fn inspect(workspace: &Workspace, declarations: &Declarations) -> Report {
+    let (table, map) = (&declarations.table, &declarations.map);
     let engine_directory = workspace.root.join(ENGINE_DIRECTORY);
     let members = workspace.members();
     let mut violations = Vec::new();
@@ -480,6 +602,15 @@ fn inspect(workspace: &Workspace, table: &Layers, map: &Layers) -> Report {
         });
     }
 
+    for package in &declarations.locked {
+        if !package.has_source && workspace.member(&package.name).is_none() {
+            violations.push(Violation::PathPackageOutsideWorkspace {
+                name: package.name.clone(),
+                version: package.version.clone(),
+            });
+        }
+    }
+
     for cycle in find_cycles(members.len(), &edges) {
         violations.push(Violation::Cycle {
             path: cycle.into_iter().map(name_of).collect(),
@@ -568,6 +699,7 @@ mod tests {
     use std::path::PathBuf;
 
     use super::*;
+    use crate::process;
     use crate::test_support::{TemporaryDirectory, package_manifest};
     use crate::workspace::{Member, PathDependency};
 
@@ -618,9 +750,18 @@ mod tests {
             .collect()
     }
 
+    /// The declarations of `table` and `map`, with an empty lock file.
+    fn declarations(table: Layers, map: Layers) -> Declarations {
+        Declarations {
+            table,
+            map,
+            locked: Vec::new(),
+        }
+    }
+
     fn violations(workspace: &Workspace, declared: &[(&str, u32)]) -> Vec<Violation> {
         let declared = layers(declared);
-        inspect(workspace, &declared, &declared).violations
+        inspect(workspace, &declarations(declared.clone(), declared)).violations
     }
 
     #[test]
@@ -636,11 +777,8 @@ mod tests {
             ),
             member("", "tool", None, &[("crates", "top")]),
         ]);
-        let report = inspect(
-            &workspace,
-            &layers(&[("base", 0), ("also_base", 0), ("top", 5)]),
-            &layers(&[("base", 0), ("also_base", 0), ("top", 5)]),
-        );
+        let declared = layers(&[("base", 0), ("also_base", 0), ("top", 5)]);
+        let report = inspect(&workspace, &declarations(declared.clone(), declared));
         assert_eq!(report.violations, []);
         assert_eq!(
             (report.members, report.engine_crates, report.dependencies),
@@ -764,6 +902,95 @@ mod tests {
         assert!(message.contains("`base`") && message.contains("/elsewhere/normal"));
     }
 
+    /// A lock file of a workspace of one member, `base`, that uses a crate of a registry,
+    /// a crate of a repository, and a crate a `[patch]` takes from a path.
+    const LOCK: &str = r#"# This file is automatically @generated by Cargo.
+version = 4
+
+[[package]]
+name = "base"
+version = "0.1.0"
+dependencies = [
+ "from_git",
+ "patched",
+ "serde",
+]
+
+[[package]]
+name = "from_git"
+version = "0.2.0"
+source = "git+https://example.invalid/from_git#0123456789abcdef"
+
+[[package]]
+name = "patched"
+version = "1.0.0"
+
+[[package]]
+name = "serde"
+version = "1.0.219"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "0000"
+
+[[patch.unused]]
+name = "unused"
+version = "3.0.0"
+"#;
+
+    #[test]
+    fn reads_the_packages_of_the_lock_file() -> Result<()> {
+        let locked = parse_lock(LOCK, Path::new(LOCK_FILE))?;
+        let read: Vec<(&str, &str, bool)> = locked
+            .iter()
+            .map(|package| {
+                (
+                    package.name.as_str(),
+                    package.version.as_str(),
+                    package.has_source,
+                )
+            })
+            .collect();
+        assert_eq!(
+            read,
+            [
+                ("base", "0.1.0", false),
+                ("from_git", "0.2.0", true),
+                ("patched", "1.0.0", false),
+                ("serde", "1.0.219", true),
+            ]
+        );
+        assert!(matches!(
+            parse_lock("[[package]]\nname = \"lonely\"\n", Path::new(LOCK_FILE)),
+            Err(Error::Declaration { line: 1, .. })
+        ));
+        Ok(())
+    }
+
+    #[test]
+    fn refuses_a_package_a_patch_takes_from_a_path() -> Result<()> {
+        let workspace = workspace(vec![member("crates", "base", Some(0), &[])]);
+        let declared = layers(&[("base", 0)]);
+        let report = inspect(
+            &workspace,
+            &Declarations {
+                table: declared.clone(),
+                map: declared,
+                locked: parse_lock(LOCK, Path::new(LOCK_FILE))?,
+            },
+        );
+        // The member, the crate of the registry and the crate of the repository pass.
+        assert_eq!(
+            report.violations,
+            [Violation::PathPackageOutsideWorkspace {
+                name: "patched".to_owned(),
+                version: "1.0.0".to_owned(),
+            }]
+        );
+        let message = report.violations[0].to_string();
+        assert!(message.contains("`patched` 1.0.0"), "{message}");
+        assert!(message.contains("[patch]"), "{message}");
+        Ok(())
+    }
+
     #[test]
     fn names_the_crate_whose_layer_is_not_a_number() {
         let mut odd = member("crates", "odd", None, &[]);
@@ -791,7 +1018,7 @@ mod tests {
         let table = layers(&[("raised", 1), ("silent", 2), ("gone", 3), ("tool", 5)]);
         let map = layers(&[("raised", 1), ("silent", 3), ("stale", 0)]);
         assert_eq!(
-            inspect(&workspace, &table, &map).violations,
+            inspect(&workspace, &declarations(table, map)).violations,
             [
                 Violation::ManifestDisagrees {
                     name: "raised".to_owned(),
@@ -992,7 +1219,18 @@ mod tests {
             "### Couche 0 — Socle\n| `low` |\n### Couche 1 — Cœur\n| `high` |\n",
         )?;
 
-        let report = verify(&Workspace::load(directory.path())?)?;
+        // Without a lock file, the check cannot be made: an error, not a success.
+        let workspace = Workspace::load(directory.path())?;
+        match verify(&workspace) {
+            Err(Error::Io { path, .. }) => assert!(path.ends_with(LOCK_FILE)),
+            other => panic!("expected the lock file to be missing, got {other:?}"),
+        }
+        process::capture(
+            process::cargo()
+                .args(["generate-lockfile", "--offline"])
+                .current_dir(directory.path()),
+        )?;
+        let report = verify(&workspace)?;
         assert_eq!(
             report.violations,
             [

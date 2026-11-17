@@ -3,7 +3,7 @@
 //! - `build-time` measures how long the workspace takes to build: from an empty build
 //!   directory, after a one-line change in a leaf crate, and when nothing changed.
 //! - `crate-graph` verifies that the crates form layers, that nothing depends in a
-//!   circle, and that no crate depends on a path where no member of the workspace lives.
+//!   circle, and that the workspace takes no crate from a path where no member lives.
 //!
 //! Every command runs from a terminal without interaction. The measures and the check
 //! answer in JSON on standard output, the help in text. Progress and errors go to
