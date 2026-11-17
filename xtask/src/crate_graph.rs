@@ -8,11 +8,15 @@
 //!
 //! The dependencies are the ones Cargo reports, of every kind: a test that reaches up a
 //! layer couples the two crates as surely as the library does.
+//!
+//! A member may depend on a path only where another member lives. A crate taken from any
+//! other path escapes the layers and the check of licences, which looks at the crates of
+//! registries only: such a dependency is reported, of whatever kind.
 
 use std::collections::BTreeMap;
 use std::fmt;
 use std::fs;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use crate::error::{Error, Result};
 use crate::json::Value;
@@ -117,6 +121,15 @@ pub enum Violation {
         /// How the dependency is used.
         kind: DependencyKind,
     },
+    /// A member depends on a path where no member of the workspace lives.
+    PathOutsideWorkspace {
+        /// The member that declares the dependency.
+        from: String,
+        /// The path it declares, relative to the workspace root when it lies under it.
+        path: PathBuf,
+        /// How the dependency is used.
+        kind: DependencyKind,
+    },
     /// Crates depend on one another in a circle.
     Cycle {
         /// The crates of the circle, each depending on the next, the last on the first.
@@ -136,6 +149,7 @@ impl Violation {
             Self::MapNamesUnknownCrate { .. } => "map-names-unknown-crate",
             Self::UpwardDependency { .. } => "upward-dependency",
             Self::EngineDependsOnTooling { .. } => "engine-depends-on-tooling",
+            Self::PathOutsideWorkspace { .. } => "path-outside-workspace",
             Self::Cycle { .. } => "cycle",
         }
     }
@@ -205,6 +219,13 @@ impl fmt::Display for Violation {
                 formatter,
                 "`{from}`, a crate of the engine, depends on `{to}`, which lives outside \
                  `{ENGINE_DIRECTORY}/` ({} dependency)",
+                kind.label()
+            ),
+            Self::PathOutsideWorkspace { from, path, kind } => write!(
+                formatter,
+                "`{from}` depends on the path `{}`, where no member of the workspace lives \
+                 ({} dependency): make it a member, or take the crate from a registry",
+                path.display(),
                 kind.label()
             ),
             Self::Cycle { path } => {
@@ -445,6 +466,18 @@ fn inspect(workspace: &Workspace, table: &Layers, map: &Layers) -> Report {
             // in the table is already reported.
             _ => {}
         }
+    }
+
+    for (from, dependency) in workspace.foreign_path_dependencies() {
+        let path = &dependency.directory;
+        violations.push(Violation::PathOutsideWorkspace {
+            from: name_of(from),
+            path: path
+                .strip_prefix(&workspace.root)
+                .unwrap_or(path)
+                .to_path_buf(),
+            kind: dependency.kind,
+        });
     }
 
     for cycle in find_cycles(members.len(), &edges) {
@@ -696,6 +729,39 @@ mod tests {
                 },
             ]
         );
+    }
+
+    #[test]
+    fn refuses_a_dependency_on_a_path_outside_the_workspace() {
+        let mut base = member("crates", "base", Some(0), &[("crates", "core")]);
+        for (place, kind) in [
+            ("/elsewhere/normal", DependencyKind::Normal),
+            ("/w/vendor/build", DependencyKind::Build),
+            ("/elsewhere/dev", DependencyKind::Development),
+        ] {
+            base.path_dependencies.push(PathDependency {
+                directory: PathBuf::from(place),
+                kind,
+            });
+        }
+        let workspace = workspace(vec![base, member("crates", "core", Some(0), &[])]);
+        let outside = |path: &str, kind| Violation::PathOutsideWorkspace {
+            from: "base".to_owned(),
+            path: PathBuf::from(path),
+            kind,
+        };
+        // Each kind is reported; the dependency on the member `core` is not.
+        let found = violations(&workspace, &[("base", 0), ("core", 0)]);
+        assert_eq!(
+            found,
+            [
+                outside("/elsewhere/normal", DependencyKind::Normal),
+                outside("vendor/build", DependencyKind::Build),
+                outside("/elsewhere/dev", DependencyKind::Development),
+            ]
+        );
+        let message = found.first().map(ToString::to_string).unwrap_or_default();
+        assert!(message.contains("`base`") && message.contains("/elsewhere/normal"));
     }
 
     #[test]

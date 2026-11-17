@@ -136,7 +136,8 @@ pub fn usage() -> String {
          A value that starts with `{OPTION_PREFIX}` is written `<option>{INLINE_VALUE_SEPARATOR}<value>`.\n\
          \n\
          {CRATE_GRAPH_COMMAND}: fails if a crate depends on a higher layer, if crates depend on one\n\
-         another in a circle, or if the declarations of the layers disagree.\n\
+         another in a circle, if the declarations of the layers disagree, or if a crate depends\n\
+         on a path where no member of the workspace lives.\n\
          \n\
          Exit status: 0 on success, {EXIT_FAILURE} on failure, {EXIT_USAGE} on a command line that is not understood.\n",
         measures = measure_names("|"),

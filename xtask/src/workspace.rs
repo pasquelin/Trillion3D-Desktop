@@ -5,7 +5,7 @@
 //! renamed dependencies, dependencies inherited from the workspace table and dependencies
 //! declared for one platform only all come out resolved.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
 use crate::error::Result;
@@ -255,6 +255,25 @@ impl Workspace {
         edges
     }
 
+    /// The dependencies members declare on a path where no member lives, of every kind,
+    /// each with the index of the member that declares it. Such a dependency is not an
+    /// edge between members, and no check of licences looks at a crate that comes from a
+    /// path.
+    pub fn foreign_path_dependencies(&self) -> Vec<(usize, &PathDependency)> {
+        let directories: BTreeSet<&Path> = self.members.iter().map(Member::directory).collect();
+        self.members
+            .iter()
+            .enumerate()
+            .flat_map(|(from, member)| {
+                member
+                    .path_dependencies
+                    .iter()
+                    .map(move |dependency| (from, dependency))
+            })
+            .filter(|(_, dependency)| !directories.contains(dependency.directory.as_path()))
+            .collect()
+    }
+
     /// Indices of the members that depend on the member at `index`, directly or through
     /// other members, sorted: every member a change to it can make a build compile again.
     /// Development dependencies are not followed: a build compiles them only for tests,
@@ -460,7 +479,8 @@ mod tests {
             ]
         );
         // The registry crate named like a member and the crate outside the workspace are
-        // not edges; the renamed dependency is one; the dependency declared again for one
+        // not edges (the second is reported apart, below); the renamed dependency is one;
+        // the dependency declared again for one
         // platform is the same edge.
         let edge = |from, to, kind| Edge { from, to, kind };
         assert_eq!(
@@ -477,6 +497,12 @@ mod tests {
         assert_eq!(workspace.dependents_of(0), [1, 2]);
         assert_eq!(workspace.dependents_of(2), [1]);
         assert_eq!(workspace.dependents_of(1), [2]);
+        let foreign: Vec<(usize, &Path)> = workspace
+            .foreign_path_dependencies()
+            .into_iter()
+            .map(|(from, dependency)| (from, dependency.directory.as_path()))
+            .collect();
+        assert_eq!(foreign, [(2, Path::new("/other/elsewhere"))]);
         assert_eq!(workspace.member("tool").map(|(index, _)| index), Some(1));
         assert!(workspace.member("absent").is_none());
         Ok(())
