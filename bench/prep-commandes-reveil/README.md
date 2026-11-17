@@ -292,3 +292,16 @@ les changements de contexte forcés de chaque lancement ; qu'aucune série n'a d
 d'un lancement à l'autre (`info_by_run` absent) ; que les règles sortent. La machine n'était
 pas au repos et le banc n'était pas au premier plan : aucun chiffre n'est une mesure, aucun
 n'est publié.
+
+Refait le même jour sur le commit `2b6618a` (le réveilleur dort d'abord jusqu'à la frontière
+et n'attend le réveil précédent que s'il ne l'a pas vu à la frontière), machine très occupée
+(charge 527 % au départ, 562 % après), depuis une session d'agent, mêmes réglages sauf
+`T3DD_PREP_REVEIL_REST_RUNS=3`. Chaque réveil chronométré est vu, avec sa latence (200 sur 200
+dans chaque série) ; sur cœurs libres, **aucun réveil en retard hors T** (T : 18 sur 200 à 120
+par seconde, 172 à 1 000) ; sur cœurs saturés, de 41 à 114 en retard hors T ; les repos de A à
+2 clients, en trois lancements, n'ont pas d'`info_by_run` (les classes rangées par rôle). Un
+second lancement, `T3DD_PREP_REVEIL_LOADS=saturated` (charge 428 % au départ, 589 % après) :
+chaque réveil vu, de 78 à 152 en retard hors T ; `candidates_that_hold`,
+`has_a_candidate_that_holds` et `candidates_that_hold_under_saturated_cores` disent
+`not measured` pour A, B et C. Ce ne sont pas des mesures : la machine n'était pas au repos,
+le banc n'était pas au premier plan.

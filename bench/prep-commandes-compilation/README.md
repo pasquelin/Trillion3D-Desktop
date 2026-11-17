@@ -215,3 +215,10 @@ le refusait) et a construit en `release` et pesé les seules feuilles pesables m
 le témoin 285 920, l'écart 84 320) ; avec deux essais, sous le minimum de trois, la règle (a)
 dit `not measured` sur ses deux lectures ; aucun build n'a attendu le verrou de Cargo. Ce n'est
 pas une mesure : la machine n'était pas au repos.
+
+Refait le même jour sur le commit `2b6618a`, mêmes réglages (charge 595 % au départ) : le banc
+a dit au départ que `T3DD_PREP_COMPILATION_TRIALS = 2` est sous
+`T3DD_PREP_COMPILATION_RULE_MIN_TRIALS = 3` et que la règle (a) ne peut dire que
+`not measured`, puis a fait tous ses builds (49 s) ; la règle (a) a dit `not measured`
+(`justified_by_the_build_too` à `null`) ; aucun build n'a attendu le verrou de Cargo. Ce n'est
+pas une mesure.
