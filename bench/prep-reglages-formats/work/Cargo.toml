@@ -16,6 +16,12 @@ publish = false
 [workspace]
 
 [features]
+# The parser of TOML with its `simd` option, as the engine links it (`scene.md` takes it, and
+# Cargo unifies the options of the shared `toml_parser`): the main measure. On by default, so
+# that the checks of bench/ see every candidate; the bench builds with `--no-default-features`
+# and names it, or leaves it out for the variant without it.
+default = ["simd"]
+simd = ["dep:toml_parser", "toml_parser/simd"]
 # kdl with the positions of its nodes and entries, in a build of its own: features unify
 # across a build, so the build with it has no kdl without positions.
 kdl-span = ["kdl/span"]
@@ -23,6 +29,9 @@ kdl-span = ["kdl/span"]
 [dependencies]
 # The candidate kept by the design: parse and display, without serde.
 toml_edit = { version = "=0.25.19", default-features = false, features = ["parse", "display"] }
+# Named only to turn on its `simd` option (winnow's, which takes memchr): the chain the engine
+# links; `toml_edit` and `toml` both take it.
+toml_parser = { version = "=1.1.5", default-features = false, optional = true }
 # Witness: the reading through serde that the design no longer uses.
 toml = { version = "=1.2.1", default-features = false, features = ["std", "parse", "serde", "display"] }
 serde_json = "=1.0.154"

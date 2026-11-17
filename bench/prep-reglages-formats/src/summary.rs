@@ -17,6 +17,10 @@ pub const BUDGET_F3_NS: f64 = 1e6;
 pub const BUDGET_F3_KEYS: u64 = 200;
 /// F6: at most 150 KiB added to the program by `toml_edit`, against `serde_json` alone.
 pub const BUDGET_F6_BYTES: u64 = 150 * 1024;
+/// The sets of F6 the rule 2 reads (`toml_edit` with the parser's `simd`, the chain the engine
+/// links), and the one published beside it without a verdict.
+const F6_TOML_EDIT: &str = "serde_json+toml_edit";
+const F6_TOML_EDIT_NO_SIMD: &str = "serde_json+toml_edit-no-simd";
 
 /// Adds the cases of `next`, a later run of the same build, to `base`: case by case, their
 /// samples and their passes per sample. A missing case is a failure, not a skip.
@@ -248,8 +252,7 @@ fn faults_hold(faults: &Value, candidate: &str) -> Value {
 /// [`compare`] and the keys of the user file of F3. The bench does not decide: the architect
 /// reads them, with the noise rule.
 pub fn rules(
-    base: Option<&Value>,
-    span: Option<&Value>,
+    [base, span, no_simd]: [Option<&Value>; 3],
     faults: &[(String, Value)],
     sizes: &Value,
     comparisons: &[Value],
@@ -281,23 +284,38 @@ pub fn rules(
     };
     // F6 on the common part of the standard library (README of the bench); the figures without
     // it beside.
-    let toml_edit_set = sizes["sets"]
-        .as_array()
-        .into_iter()
-        .flatten()
-        .find(|s| s["set"] == "serde_json+toml_edit");
-    let of_set = |base: &str, field: &str| toml_edit_set.and_then(|s| s[base][field].as_i64());
-    let added = of_set("with_common_std", "bytes_added_to_serde_json_alone");
-    let mut f3 = base.map_or(Value::Null, |r| {
-        let id = r["cases"]
+    let of_set = |set: &str, base: &str, field: &str| {
+        sizes["sets"]
             .as_array()
             .into_iter()
             .flatten()
-            .find(|c| c["part"] == "F3" && c["candidate"] == KEPT)
-            .and_then(|c| c["id"].as_str())
-            .unwrap_or("");
-        against(r, id, BUDGET_F3_NS)
-    });
+            .find(|s| s["set"] == set)
+            .and_then(|s| s[base][field].as_i64())
+    };
+    let added_by = |set: &str, base: &str| {
+        json!({
+            "bytes_added_by_toml_edit": of_set(set, base, "bytes_added_to_serde_json_alone"),
+            "section_bytes_added_by_toml_edit": of_set(set, base, "section_bytes_added_to_serde_json_alone"),
+        })
+    };
+    let added = of_set(
+        F6_TOML_EDIT,
+        "with_common_std",
+        "bytes_added_to_serde_json_alone",
+    );
+    let f3_of = |result: Option<&Value>| {
+        result.map_or(Value::Null, |r| {
+            let id = r["cases"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .find(|c| c["part"] == "F3" && c["candidate"] == KEPT)
+                .and_then(|c| c["id"].as_str())
+                .unwrap_or("");
+            against(r, id, BUDGET_F3_NS)
+        })
+    };
+    let mut f3 = f3_of(base);
     if f3.is_object() {
         f3["user_keys"] = json!(user_keys);
         f3["budget_keys"] = json!(BUDGET_F3_KEYS);
@@ -324,15 +342,35 @@ pub fn rules(
             "f6_bytes_added_by_toml_edit": added,
             "f6_budget_bytes": BUDGET_F6_BYTES,
             "f6_within_budget": added.map(|a| a <= BUDGET_F6_BYTES as i64),
-            "f6_section_bytes_added_by_toml_edit": of_set("with_common_std", "section_bytes_added_to_serde_json_alone"),
-            "f6_without_common_std": {
-                "bytes_added_by_toml_edit": of_set("without_common_std", "bytes_added_to_serde_json_alone"),
-                "section_bytes_added_by_toml_edit": of_set("without_common_std", "section_bytes_added_to_serde_json_alone"),
-            },
+            "f6_section_bytes_added_by_toml_edit": of_set(F6_TOML_EDIT, "with_common_std", "section_bytes_added_to_serde_json_alone"),
+            "f6_without_common_std": added_by(F6_TOML_EDIT, "without_common_std"),
             "f3_toml_edit": f3,
         },
         "rule_3_toml_edit_against_toml_in_f1": ratio_to_toml,
+        // The demand: the variant without the parser's `simd` is published beside, and no rule
+        // reads it.
+        "toml_edit_without_simd_no_verdict": {
+            "build": "no-simd",
+            "f1": no_verdict(f1(no_simd, KEPT)),
+            "f3": no_verdict(f3_of(no_simd)),
+            "f6_with_common_std": added_by(F6_TOML_EDIT_NO_SIMD, "with_common_std"),
+            "f6_without_common_std": added_by(F6_TOML_EDIT_NO_SIMD, "without_common_std"),
+        },
     })
+}
+
+/// `figures` without their verdict against a budget: for a variant no rule reads.
+fn no_verdict(mut figures: Value) -> Value {
+    let without = |one: &mut Value| {
+        if let Some(fields) = one.as_object_mut() {
+            fields.remove("median_within_budget");
+        }
+    };
+    match figures.as_array_mut() {
+        Some(all) => all.iter_mut().for_each(without),
+        None => without(&mut figures),
+    }
+    figures
 }
 
 #[cfg(test)]
@@ -408,7 +446,13 @@ mod tests {
             "with_common_std": { "bytes_added_to_serde_json_alone": 140 * 1024 },
             "without_common_std": { "bytes_added_to_serde_json_alone": 160 * 1024 },
         }]});
-        let r = rules(Some(&base), None, &[], &sizes, &[], BUDGET_F3_KEYS);
+        let r = rules(
+            [Some(&base), None, Some(&base)],
+            &[],
+            &sizes,
+            &[],
+            BUDGET_F3_KEYS,
+        );
         let te = &r["rule_1_files_of_the_author"]["toml_edit"];
         assert_eq!(te["f1_budget"][0]["median_within_budget"], true);
         assert_eq!(te["f1_budget"][1]["median_within_budget"], false);
@@ -420,7 +464,11 @@ mod tests {
             160 * 1024
         );
         assert_eq!(r2["f3_toml_edit"]["median_within_budget"], true);
-        let other = rules(Some(&base), None, &[], &sizes, &[], 30);
+        let no_simd = &r["toml_edit_without_simd_no_verdict"];
+        assert_eq!(no_simd["f1"][0]["median_ns"], 1.5e6);
+        assert!(no_simd["f1"][0].get("median_within_budget").is_none());
+        assert!(no_simd["f3"].get("median_within_budget").is_none());
+        let other = rules([Some(&base), None, None], &[], &sizes, &[], 30);
         let f3 = &other["rule_2_user_file_of_a_shipped_game"]["f3_toml_edit"];
         assert_eq!(f3["median_within_budget"], Value::Null);
         assert_eq!(f3["user_keys"], 30);

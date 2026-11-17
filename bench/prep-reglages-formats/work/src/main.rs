@@ -8,8 +8,8 @@
 //! prep-reglages-formats-work faults <output>
 //! ```
 //!
-//! - `describe` prints what the build was compiled for (the `span` option of kdl, debug
-//!   assertions, the extensions of the processor);
+//! - `describe` prints what the build was compiled for (the `span` option of kdl, the `simd`
+//!   option of the parser of TOML, debug assertions, the extensions of the processor);
 //! - `loads` writes the user file (C3) in each format into `<folder>`, for the minimal programs
 //!   of F5 and F6;
 //! - `measure` times F1 to F4, with the checks of F3 and F4, and writes them as JSON;
@@ -84,6 +84,7 @@ fn read_settings(text: &str) -> Result<Settings, String> {
 fn describe() -> Value {
     json!({
         "kdl_span": cfg!(feature = "kdl-span"),
+        "toml_parser_simd": cfg!(feature = "simd"),
         "debug_assertions": cfg!(debug_assertions),
         "target_features": {
             "neon": cfg!(target_feature = "neon"),

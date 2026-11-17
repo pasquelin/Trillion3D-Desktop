@@ -11,8 +11,9 @@
 //! This command does what is the bench's own:
 //!
 //! - it reads and checks every setting before anything is built;
-//! - it builds the measured program (`work/`) twice, without and with the `span` option of kdl,
-//!   at the level of the reference machine, the release profile restated by `--config`, and
+//! - it builds the measured program (`work/`) three times: without and with the `span` option
+//!   of kdl, the parser of TOML with its `simd` option (the chain the engine links), then
+//!   without that option, for information; at the level of the reference machine, the release profile restated by `--config`, and
 //!   checks each build;
 //! - it copies the minimal program (`minimal/`) into a scratch folder outside the repository,
 //!   with the toolchain file and the Cargo configuration of the root, and builds it there in
@@ -58,16 +59,25 @@ struct Variant {
     features: &'static str,
 }
 
-const VARIANTS: [Variant; 2] = [
-    // Every candidate, kdl without its positions.
+/// The option of the parser of TOML the engine links (`toml_parser/simd`): on in the main
+/// measure, off in the variant published beside it without a verdict.
+const SIMD: &str = "simd";
+
+const VARIANTS: [Variant; 3] = [
+    // Every candidate, kdl without its positions, the parser of TOML with `simd`.
     Variant {
         name: "base",
-        features: "",
+        features: "simd",
     },
     // kdl with its positions, `toml_edit` beside it.
     Variant {
         name: "kdl-span",
-        features: "kdl-span",
+        features: "simd,kdl-span",
+    },
+    // Every candidate, the parser of TOML without `simd`: for information, no rule reads it.
+    Variant {
+        name: "no-simd",
+        features: "",
     },
 ];
 
@@ -95,23 +105,28 @@ const COMMON_STD: &str = "common-std";
 
 /// The sets of candidates of F5, each with the file of the minimal program that holds its
 /// `MARK`, the line an incremental build changes.
-const BUILD_SETS: [(&str, &str, &str); 7] = [
+/// `toml_edit` and `toml` with the parser's `simd`, the chain the engine links; `toml_edit`
+/// also without it, for information.
+const BUILD_SETS: [(&str, &str, &str); 8] = [
     ("none", "", "src/main.rs"),
     ("serde_json", "json", "src/with_json.rs"),
-    ("toml_edit", "toml-edit", "src/with_toml_edit.rs"),
-    ("toml", "toml", "src/with_toml.rs"),
+    ("toml_edit", "toml-edit,simd", "src/with_toml_edit.rs"),
+    ("toml_edit-no-simd", "toml-edit", "src/with_toml_edit.rs"),
+    ("toml", "toml,simd", "src/with_toml.rs"),
     ("ron", "ron", "src/with_ron.rs"),
     ("kdl", "kdl", "src/with_kdl.rs"),
     ("kdl-span", "kdl-span", "src/with_kdl.rs"),
 ];
 /// The sets of candidates of F6: `serde_json` alone, then with each candidate (the first three
-/// are the demand's; the others are written for information).
-const SIZE_SETS: [(&str, &str); 7] = [
+/// are the demand's; the others are written for information, `toml_edit` without the parser's
+/// `simd` among them).
+const SIZE_SETS: [(&str, &str); 8] = [
     ("serde_json", "json"),
-    ("serde_json+toml_edit", "json,toml-edit"),
+    ("serde_json+toml_edit", "json,toml-edit,simd"),
     ("serde_json+kdl", "json,kdl"),
+    ("serde_json+toml_edit-no-simd", "json,toml-edit"),
     ("serde_json+kdl-span", "json,kdl-span"),
-    ("serde_json+toml", "json,toml"),
+    ("serde_json+toml", "json,toml,simd"),
     ("serde_json+ron", "json,ron"),
     ("none", ""),
 ];
@@ -408,6 +423,7 @@ fn work_build_args(variant: &Variant) -> Vec<String> {
         "build",
         "--release",
         "--locked",
+        "--no-default-features",
         "--target-dir",
         &format!("{WORK_TO_ROOT}/{BUILD_FOLDER}/{}", variant.name),
         "--config",
@@ -460,15 +476,18 @@ fn work_program(root: &Path, variant: &Variant) -> PathBuf {
 }
 
 /// Whether the build of `variant` is the one asked for: the extensions of the level of the
-/// reference machine, the `span` option of kdl as asked, no debug assertions.
+/// reference machine, the `span` option of kdl and the `simd` option of the parser of TOML as
+/// asked, no debug assertions.
 fn built_as_asked(variant: &Variant, compiled: &Value) -> bool {
+    let has = |option: &str| variant.features.split(',').any(|f| f == option);
     compiled["target_features"]["bf16"] == json!(true)
         && compiled["target_features"]["i8mm"] == json!(true)
-        && compiled["kdl_span"] == json!(!variant.features.is_empty())
+        && compiled["kdl_span"] == json!(has("kdl-span"))
+        && compiled["toml_parser_simd"] == json!(has(SIMD))
         && compiled["debug_assertions"] == json!(false)
 }
 
-/// The order of the builds in run `run`: A, B, then B, A…
+/// The order of the builds in run `run`: A, B, C, then B, C, A…
 fn variant_order(count: usize, run: usize) -> impl Iterator<Item = usize> {
     (0..count).map(move |k| (k + run) % count)
 }
@@ -1041,8 +1060,7 @@ impl Bench for PrepReglagesFormats {
             .flatten()
             .collect();
         let rules = summary::rules(
-            merged[0].as_ref(),
-            merged[1].as_ref(),
+            [merged[0].as_ref(), merged[1].as_ref(), merged[2].as_ref()],
             &faults,
             &self.sizes,
             &comparisons,
@@ -1223,20 +1241,30 @@ mod tests {
 
     #[test]
     fn a_build_is_checked_against_what_was_asked() {
-        let compiled = |m2: bool, span: bool, debug: bool| {
+        let compiled = |m2: bool, span: bool, simd: bool, debug: bool| {
             json!({
                 "target_features": { "bf16": m2, "i8mm": m2 },
                 "kdl_span": span,
+                "toml_parser_simd": simd,
                 "debug_assertions": debug,
             })
         };
-        let (base, span) = (&VARIANTS[0], &VARIANTS[1]);
-        assert!(built_as_asked(base, &compiled(true, false, false)));
-        assert!(built_as_asked(span, &compiled(true, true, false)));
-        assert!(!built_as_asked(base, &compiled(true, true, false)));
-        assert!(!built_as_asked(span, &compiled(true, false, false)));
-        assert!(!built_as_asked(base, &compiled(false, false, false)));
-        assert!(!built_as_asked(base, &compiled(true, false, true)));
+        let (base, span, no_simd) = (&VARIANTS[0], &VARIANTS[1], &VARIANTS[2]);
+        assert!(built_as_asked(base, &compiled(true, false, true, false)));
+        assert!(built_as_asked(span, &compiled(true, true, true, false)));
+        assert!(built_as_asked(
+            no_simd,
+            &compiled(true, false, false, false)
+        ));
+        assert!(!built_as_asked(base, &compiled(true, true, true, false)));
+        assert!(!built_as_asked(base, &compiled(true, false, false, false)));
+        assert!(!built_as_asked(
+            no_simd,
+            &compiled(true, false, true, false)
+        ));
+        assert!(!built_as_asked(span, &compiled(true, false, true, false)));
+        assert!(!built_as_asked(base, &compiled(false, false, true, false)));
+        assert!(!built_as_asked(base, &compiled(true, false, true, true)));
         assert!(!built_as_asked(base, &json!({})));
     }
 
@@ -1327,7 +1355,8 @@ mod tests {
         assert!(line.contains(
             "--config 'target.aarch64-apple-darwin.rustflags=[\"-C\",\"target-cpu=apple-m2\"]'"
         ));
-        assert!(line.ends_with("--features kdl-span"));
+        assert!(line.ends_with("--features simd,kdl-span"));
+        assert!(line.contains("--no-default-features"));
         let dev = minimal_build_args("json", false, Path::new("/t"));
         assert_eq!(
             dev.iter().filter(|a| *a == "--config").count(),

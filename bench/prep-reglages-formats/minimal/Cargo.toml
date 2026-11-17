@@ -18,7 +18,7 @@ publish = false
 [features]
 # Every candidate by default, so that the checks of bench/ (default options) see all the code;
 # the bench builds with `--no-default-features` and the options of one set.
-default = ["common-std", "json", "toml-edit", "toml", "ron", "kdl-span"]
+default = ["common-std", "simd", "json", "toml-edit", "toml", "ron", "kdl-span"]
 # What any reader of a settings file takes from the standard library (src/main.rs,
 # `common_std`): F6 builds every set with it and without it.
 common-std = []
@@ -28,6 +28,9 @@ toml = ["dep:toml"]
 ron = ["dep:ron"]
 kdl = ["dep:kdl"]
 kdl-span = ["kdl", "kdl/span"]
+# The parser of TOML with its `simd` option, as the engine links it (`scene.md` takes it):
+# the sets of `toml_edit` and `toml` of the main measure have it, the variant without it not.
+simd = ["dep:toml_parser", "toml_parser/simd"]
 
 [dependencies]
 serde_json = { version = "=1.0.154", optional = true }
@@ -35,6 +38,8 @@ toml_edit = { version = "=0.25.19", default-features = false, features = ["parse
 toml = { version = "=1.2.1", default-features = false, features = ["std", "parse", "serde", "display"], optional = true }
 ron = { version = "=0.12.3", optional = true }
 kdl = { version = "=6.7.1", default-features = false, optional = true }
+# Named only to turn on its `simd` option.
+toml_parser = { version = "=1.1.5", default-features = false, optional = true }
 
 # The profiles of the engine (root Cargo.toml), restated: the profiles of the root do not
 # apply to a project outside the workspace. The overrides of the root for `cc`,

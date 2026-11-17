@@ -12,7 +12,7 @@ aucune logique du moteur et n'entre dans aucune crate.
 | **Chantier d'introduction** | P1 |
 | **Commande** | depuis la racine du dépôt : `cargo run --manifest-path bench/prep-reglages-formats/Cargo.toml --target-dir target/bench/prep-reglages-formats --` ; sur une machine qui travaille à côté (DEC-103), voir « Mesurer tout de suite sur une machine chargée » |
 | **Sortie** | `bench/resultats/P1/prep-reglages-formats.json` ; sorties brutes (logs des builds, un JSON par lancement du programme mesuré, les relevés de F7) dans `bench/resultats/brut/prep-reglages-formats/<date>/`, ignoré par git |
-| **Durée** | estimée, pas mesurée : environ 20 min, plus l'attente réglée (0 à 10 min) ; voir « Durée » |
+| **Durée** | estimée, pas mesurée : environ 25 min, plus l'attente réglée (0 à 10 min) ; voir « Durée » |
 
 **Résultats : pas encore mesurés.** Aucun chiffre de ce banc n'est publié avant la mesure
 réelle, lancée après la relecture complète du code (DEC-078).
@@ -45,8 +45,8 @@ typage implicite est le défaut que le design évite, `AUT-F21`).
 
 | Candidate | Version résolue | Options | Licence | Rôle |
 |-----------|-----------------|---------|---------|------|
-| `toml_edit` | 0.25.19+spec-1.1.0 | `default-features = false`, `parse`, `display` (**sans** `serde`) | MIT OR Apache-2.0 | la candidate retenue par le design |
-| `toml` | 1.2.1+spec-1.1.0 | `default-features = false`, `std`, `parse`, `serde`, `display` | MIT OR Apache-2.0 | témoin : la lecture par `serde` |
+| `toml_edit` | 0.25.19+spec-1.1.0 | `default-features = false`, `parse`, `display` (**sans** `serde`) ; **et `toml_parser` avec son option `simd`** (donc `winnow/simd` et `memchr`), la chaîne réelle de `t3dd_settings` ; puis, pour information, sans `simd` | MIT OR Apache-2.0 | la candidate retenue par le design |
+| `toml` | 1.2.1+spec-1.1.0 | `default-features = false`, `std`, `parse`, `serde`, `display` ; `toml_parser` avec `simd`, comme `toml_edit` (il tire le même) | MIT OR Apache-2.0 | témoin : la lecture par `serde` |
 | `serde_json` | 1.0.154 | défaut | MIT OR Apache-2.0 | témoin : déjà lié par `t3dd_command` |
 | `ron` | 0.12.3 | défaut | MIT OR Apache-2.0 | écartée sur le papier, mesurée pour chiffrer l'écart |
 | `kdl` | 6.7.1 | `default-features = false`, puis avec `span` (un build à part, voir « Protocole ») | Apache-2.0 | candidate qui garde la forme et les positions |
@@ -54,11 +54,29 @@ typage implicite est le défaut que le design évite, `AUT-F21`).
 
 Versions épinglées (`=`) dans `work/Cargo.toml` et `minimal/Cargo.toml`, figées par leurs
 `Cargo.lock`. Chaînes tirées : `toml_parser` 1.1.5, `toml_writer` 1.2.0, `toml_datetime`
-1.1.3, `winnow` 1.0.5 (`toml_edit`, `toml`) ; `winnow` 0.7.15 et `miette` 7.6.0 (`kdl`) ;
+1.1.3, `winnow` 1.0.5 (`toml_edit`, `toml`), et avec `simd` `memchr` 2.8.3 (Unlicense OR MIT ;
+déjà tiré par `serde_json` et par le `winnow` de `kdl`) ; `winnow` 0.7.15 et `miette` 7.6.0 (`kdl`) ;
 `serde_core` 1.0.229. Les versions communes sont celles de `prep-scene-formats` (comparées
 aux `Cargo.lock` de sa branche). `tools/check.sh bench` passe `cargo deny check bans licenses
 sources` avec le `deny.toml` du dépôt : `bans ok, licenses ok, sources ok`, avec
 l'avertissement attendu (deux versions de `winnow`).
+
+## La chaîne réelle : `toml_parser` avec `simd` (amendement de la demande, 2026-11-17)
+
+La demande amendée fait mesurer **la chaîne que `t3dd_settings` liera** : `toml_edit` avec
+l'option `simd` de `toml_parser` (donc `winnow/simd` et `memchr`), puisque `scene.md` la prend
+et que Cargo unit les options du `toml_parser` partagé. `work/` et `minimal/` ont une option
+`simd` (`toml_parser/simd`, le paquet nommé pour cela seul), active par défaut pour les
+contrôles de `bench/` ; le banc construit toujours avec `--no-default-features` et la nomme ou
+non. **La mesure principale a `simd`** : le build `base` et le build `kdl-span` de F1 à F4,
+les ensembles `toml_edit` et `toml` de F5, `serde_json` + `toml_edit` et `serde_json` + `toml`
+de F6. C'est sur elle que se lisent les règles (F5 et F6 compris). **La variante sans `simd`**
+est mesurée à côté et publiée **sans verdict** : un troisième build du programme mesuré
+(`no-simd`, les mêmes candidates que `base` : celles qui ne tirent pas `toml_parser`, `kdl`,
+`serde_json`, `ron`, y servent de témoin du bruit entre les deux builds), l'ensemble
+`toml_edit-no-simd` de F5 et `serde_json+toml_edit-no-simd` de F6 ; `result.rules.
+toml_edit_without_simd_no_verdict` en reprend les chiffres, sans les lire contre un seuil.
+`kdl` n'est pas touché : il tire un autre `winnow` (0.7).
 
 ## Charges
 
@@ -135,12 +153,12 @@ désavantagée.
 
 | Id | Ce que le banc fait | Écart à la demande |
 |----|---------------------|--------------------|
-| **F1** | lecture de C1 à chaque taille, par les cinq lectures ci-dessus (`kdl` sans `span` dans le build `base`, avec `span` dans le build `kdl-span`), temps par passe et par valeur | `kdl` mesuré aussi sans `span` (la demande nomme les deux options) |
+| **F1** | lecture de C1 à chaque taille, par les cinq lectures ci-dessus (`kdl` sans `span` dans le build `base`, avec `span` dans le build `kdl-span` ; les cinq encore dans le build `no-simd`, pour information), temps par passe et par valeur | `kdl` mesuré aussi sans `span` (la demande nomme les deux options) |
 | **F2** | lecture de C2 par les mêmes lectures : un parcours de toutes les tables de profils, chaque valeur avec le chemin `profiles.<sélecteur>.<nom>.<clé>` | aucun |
 | **F3** | écriture complète de C3 depuis la table (les items de la charge) : chaque candidate construit **son** document (`DocumentMut` et ses tables pour `toml_edit` ; `toml::Table` puis `toml::to_string` ; `serde_json::Map` puis `to_string_pretty` ; `ron::Value` puis `to_string_pretty` ; `KdlDocument` de nœuds, mis en forme par `autoformat`, sans quoi `kdl` écrit sans indentation) puis le texte. Chaque texte est relu une fois, hors mesure, par la lecture de la même candidate, et doit redonner la table ; chaque passe vérifie sa longueur. Les huit premières lignes de chaque texte sont dans le résultat (`written`) | aucun |
 | **F4** | sur C4, `toml_edit` contre `kdl` : **depuis le texte** (analyse, changement, écriture) et **sur un document gardé** entre les passes (changement, écriture) ; un entier change d'une valeur à l'autre à chaque passe, chaque passe vérifie la longueur écrite. `toml_edit` : la valeur remplacée, sa décoration (espaces, commentaire de fin de ligne) prise à l'ancienne valeur (`mem::take`, sans copie) et gardée ; `kdl` : la valeur remplacée et le texte que `kdl` garde pour elle (`value_repr`) réécrit à sa place (sans nouvelle chaîne), un texte entre guillemets gardé entre guillemets (`\` et `"` échappés) — l'affichage de `kdl` écrirait sinon `abcx` pour `"abc"` changé, une forme que l'auteur n'a pas écrite, quand `toml_edit` garde les guillemets. **Contrôle, hors mesure**, pour un entier, un flottant, un booléen et un texte : lignes changées (attendu : une, sans ligne ajoutée ni retirée), cette ligne est-elle l'ancienne avec la nouvelle valeur écrite à la place de l'ancienne, dans la forme du fichier (`value_written_in_place`), et le texte écrit relu redonne le fichier avec cette seule valeur changée. Deux façons naïves sont relevées sans être chronométrées : `doc[table][clé] = value(v)` pour `toml_edit`, `set_value` seul pour `kdl` (qui garde l'ancien texte et ne change donc rien au fichier) | les deux formes chronométrées ; la demande ne dit pas si l'analyse est comptée |
-| **F5** | build `dev` à froid et incrémental du programme minimal (`minimal/`, sans son option `common-std`), lu C3, par ensemble de candidates : aucune, `serde_json`, `toml_edit`, `toml`, `ron`, `kdl`, `kdl` avec `span`. À froid : un dossier de build vide (les sources des dépendances déjà dans le cache de Cargo, jamais téléchargées : `--frozen`). Incrémental : juste après, la ligne `MARK` du fichier de la candidate changée, puis `cargo build`. Temps du processus `cargo build` entier. Chaque build est contrôlé par ses lignes `Compiling` : le froid compile le programme, l'incrémental ne compile que lui. Le niveau de CPU effectif (`apple-m1`, lu dans le `.cargo/config.toml` de la racine) est écrit dans le résultat (`f5_build_times.cpu`) | aucun ; « aucune candidate » ajouté pour situer le coût du programme seul |
-| **F6** | taille du programme minimal en `release`, construit **deux fois** par ensemble, avec et sans la **base commune de la bibliothèque standard** (voir plus bas) : `serde_json` seul, `serde_json` + `toml_edit`, `serde_json` + `kdl` (les trois de la demande), puis, pour information, `serde_json` + `kdl` avec `span`, + `toml`, + `ron`, et aucune. Les quatorze builds se font dans **un seul dossier de build** (les dépendances communes ne se compilent qu'une fois) ; la taille est lue juste après chaque build. Le programme lit et écrit C3 avec chaque candidate liée (`serde_json` toujours : le jeu le lie de toute façon), et le banc le lance une fois pour vérifier qu'il tourne. Publiés, pour chaque build : la taille du fichier, la taille de ses sections (`size -m`, segment par segment, au octet près), et ce que l'une et l'autre ajoutent à `serde_json` seul, sur la même base ; le niveau de CPU effectif (`f6_sizes.cpu`, `apple-m1`) | une taille ne varie pas d'un build à l'autre : un build par ensemble et par base, pas 30 ; **la règle 2 lit le chiffre sur la base commune** (voir plus bas), le chiffre à la lettre de la demande est publié à côté |
+| **F5** | build `dev` à froid et incrémental du programme minimal (`minimal/`, sans son option `common-std`), lu C3, par ensemble de candidates : aucune, `serde_json`, `toml_edit` (avec `simd`), `toml_edit` sans `simd` (pour information), `toml` (avec `simd`), `ron`, `kdl`, `kdl` avec `span`. À froid : un dossier de build vide (les sources des dépendances déjà dans le cache de Cargo, jamais téléchargées : `--frozen`). Incrémental : juste après, la ligne `MARK` du fichier de la candidate changée, puis `cargo build`. Temps du processus `cargo build` entier. Chaque build est contrôlé par ses lignes `Compiling` : le froid compile le programme, l'incrémental ne compile que lui. Le niveau de CPU effectif (`apple-m1`, lu dans le `.cargo/config.toml` de la racine) est écrit dans le résultat (`f5_build_times.cpu`) | aucun ; « aucune candidate » ajouté pour situer le coût du programme seul |
+| **F6** | taille du programme minimal en `release`, construit **deux fois** par ensemble, avec et sans la **base commune de la bibliothèque standard** (voir plus bas) : `serde_json` seul, `serde_json` + `toml_edit` (avec `simd`), `serde_json` + `kdl` (les trois de la demande), puis, pour information, `serde_json` + `toml_edit` sans `simd`, + `kdl` avec `span`, + `toml` (avec `simd`), + `ron`, et aucune. Les seize builds se font dans **un seul dossier de build** (les dépendances communes ne se compilent qu'une fois) ; la taille est lue juste après chaque build. Le programme lit et écrit C3 avec chaque candidate liée (`serde_json` toujours : le jeu le lie de toute façon), et le banc le lance une fois pour vérifier qu'il tourne. Publiés, pour chaque build : la taille du fichier, la taille de ses sections (`size -m`, segment par segment, au octet près), et ce que l'une et l'autre ajoutent à `serde_json` seul, sur la même base ; le niveau de CPU effectif (`f6_sizes.cpu`, `apple-m1`) | une taille ne varie pas d'un build à l'autre : un build par ensemble et par base, pas 30 ; **la règle 2 lit le chiffre sur la base commune** (voir plus bas), le chiffre à la lettre de la demande est publié à côté |
 | **F7** | relevé, pas un chiffre (`work/src/faults.rs`) : un petit fichier de quatre réglages (un entier, un flottant, un booléen, un texte), dans chaque format, et six fautes : clé en double ; `abc` **sans guillemets** pour un entier ; `"abc"` pour un entier ; `2.7` pour un entier ; `"On"` pour un booléen ; guillemet non fermé. Pour une erreur de syntaxe : le message, la ligne et la colonne que la candidate donne, et si c'est la ligne de la faute. Pour un fichier lu : le genre que la candidate donne à la valeur fautive (un lecteur strict refuse alors), sa position quand elle en a une, si c'est la ligne de la faute, et si une clé en double a été gardée en silence. Un fichier lu dont le parcours refuse une valeur (une unité, un nul) est noté `walk_refused`. Le message d'une erreur de `kdl` réunit, pour chaque diagnostic, son message, son étiquette et son aide. Une position de `serde_json` en colonne 0 (après un saut de ligne lu, il désigne le début de la ligne suivante) est ramenée au saut de ligne lui-même : la ligne d'avant, la colonne qui suit son dernier octet ; le message garde la position brute | `abc` pris sous ses deux formes : sans guillemets, c'est une erreur de syntaxe en TOML, JSON et RON, mais un texte valide en KDL 2 |
 
 ### F6 : la base commune de la bibliothèque standard (écart à la lettre de la demande)
@@ -174,6 +192,9 @@ demande.
 
 ## Règles de décision, recopiées de la demande
 
+La demande (amendée le 2026-11-17) les lit **sur la chaîne avec `simd`** ; la variante sans
+`simd` est publiée sans verdict (voir « La chaîne réelle »).
+
 1. Format des fichiers écrits par l'auteur (projet, plateformes, profils) : **TOML par
    `toml_edit`**, sauf si F4 montre que `toml_edit` touche plus d'une ligne pour une clé
    changée, si F7 montre qu'il ne rend pas la position d'une valeur, ou si F1 dépasse le
@@ -200,7 +221,9 @@ doublons gardés en silence) ; pour la règle 2, les octets ajoutés par `toml_e
 base commune ; la taille des sections et les chiffres sans la base commune à côté) et la
 médiane de F3 face à 1 ms, avec le nombre de clés du fichier (le verdict est `null` s'il ne
 vaut pas 200, le nombre de la demande) ; pour la règle 3, les comparaisons `toml_edit` contre
-`toml` en F1. Les budgets y sont écrits tels que la demande les donne :
+`toml` en F1 ; enfin, sans verdict, les mêmes chiffres de `toml_edit` sans `simd` (F1 et F3 du
+build `no-simd`, F6 de `serde_json+toml_edit-no-simd`, `toml_edit_without_simd_no_verdict`).
+Les budgets y sont écrits tels que la demande les donne :
 ce ne sont pas des réglages du banc. L'architecte lit ces chiffres avec la règle de bruit.
 
 ## Protocole
@@ -221,12 +244,14 @@ ce ne sont pas des réglages du banc. L'architecte lit ces chiffres avec la règ
   clés redites à chaque build par `--config` (toutes, `strip = "symbols"` compris : F6 lit
   une taille, que `strip` change), comme `prep-maths` ; niveau
   `apple-m2` par `--config 'target.aarch64-apple-darwin.rustflags=[…"target-cpu=apple-m2"]'`,
-  jamais `RUSTFLAGS`. Sans instrumentation (DEC-094). **Deux builds**, chacun dans son dossier
-  (`target/bench/prep-reglages-formats-work/<build>`) : `base`, et `kdl-span` (l'option `span`
-  de `kdl` change ses types et s'unifie dans un build : il n'y a pas de `kdl` sans positions
-  dans le second). Le build `kdl-span` chronomètre `toml_edit` à côté de `kdl`, pour que les
-  deux se comparent dans un même processus ; les témoins ne tournent que dans `base`. Chaque
-  build dit pour quoi il a été compilé (`describe` : option `span`, extensions de l'M2, aucune
+  jamais `RUSTFLAGS`. Sans instrumentation (DEC-094). **Trois builds**, chacun dans son dossier
+  (`target/bench/prep-reglages-formats-work/<build>`), tous avec `--no-default-features` :
+  `base` (`simd`), `kdl-span` (`simd`, `kdl-span` : l'option `span` de `kdl` change ses types
+  et s'unifie dans un build : il n'y a pas de `kdl` sans positions dans le second) et
+  `no-simd` (aucune option, pour information). Le build `kdl-span` chronomètre `toml_edit` à
+  côté de `kdl`, pour que les deux se comparent dans un même processus ; les témoins ne
+  tournent que dans `base` et `no-simd`. Chaque build dit pour quoi il a été compilé
+  (`describe` : option `span`, option `simd` du `toml_parser`, extensions de l'M2, aucune
   assertion de débogage), et la commande le vérifie.
 - **Build du programme minimal (F5, F6).** Dans le dossier de travail, hors du dépôt : la
   commande y copie `minimal/` avec le `rust-toolchain.toml` et le `.cargo/config.toml` de la
@@ -265,7 +290,8 @@ ce ne sont pas des réglages du banc. L'architecte lit ces chiffres avec la règ
   précédé d'une passe non chronométrée. Les `…_WARMUP_SAMPLES` (5) premiers tours de chaque
   lancement sont l'échauffement, non gardés. **30 échantillons gardés** par cas
   (`…_SAMPLES`, au moins 10 pour une mesure), répartis sur `…_RUNS` (3) lancements de chaque
-  build, les deux builds à tour de rôle (`base`, `kdl-span`, puis `kdl-span`, `base`…) ; les
+  build, les trois builds à tour de rôle (`base`, `kdl-span`, `no-simd`, puis `kdl-span`,
+  `no-simd`, `base`…) ; les
   conditions de la machine sont relevées après chaque lancement (`result.runs`).
 - **Échantillons de F5.** `…_BUILD_WARMUP` (5) tours d'échauffement non gardés, puis
   `…_BUILD_SAMPLES` (30) tours gardés ; à chaque tour, chaque ensemble à froid puis en
@@ -383,13 +409,13 @@ Estimée sur la construction du banc et sur l'essai à blanc, pas mesurée :
 
 | Partie | Estimation |
 |--------|------------|
-| builds du programme mesuré (deux, LTO complète) et les quatorze builds `release` de F6, dans un seul dossier | 1 à 3 min |
+| builds du programme mesuré (trois, LTO complète) et les seize builds `release` de F6, dans un seul dossier | 2 à 4 min |
 | pause, attente | 60 s, 0 à 10 min |
-| F1 à F4 (trois lancements de chaque build, 15 tours chacun) | 2 à 3 min ; `kdl` en fait la plus grande part (une passe de C2 dure de l'ordre de 0,1 s) |
+| F1 à F4 (trois lancements de chaque build, 15 tours chacun) | 3 à 5 min ; `kdl` en fait la plus grande part (une passe de C2 dure de l'ordre de 0,1 s) |
 | F7 | quelques secondes |
-| F5 (35 tours de sept builds à froid et sept incrémentaux) | environ 15 min ; un tour a duré de l'ordre de 25 s à l'essai, sur une machine occupée |
+| F5 (35 tours de huit builds à froid et huit incrémentaux) | environ 17 min ; un tour a duré de l'ordre de 25 s à l'essai, sur une machine occupée |
 
-Soit environ 20 minutes, plus l'attente. La durée réelle sera écrite (champs `seconds`).
+Soit environ 25 minutes, plus l'attente. La durée réelle sera écrite (champs `seconds`).
 
 ## Limites et pièges connus
 
@@ -440,5 +466,8 @@ contrôle `value_written_in_place` vrai pour les formes gardées de `toml_edit` 
 les quatre genres (un texte reste entre guillemets), faux pour `set_value` seul ; la position
 de `serde_json` pour le guillemet non fermé ramenée sur la ligne de la faute ; le genre
 distingué pour chaque valeur fautive lue ; les conditions relevées après le tour de F5 ; le
-dossier `t3dd-prep-reglages-formats` vidé à la fin. Ses tailles ne sont pas publiées ici : ce
-n'est pas une mesure.
+dossier `t3dd-prep-reglages-formats` vidé à la fin. Un troisième essai, après l'ajout de la
+chaîne avec `simd` (mêmes défauts, la machine pas au repos, environ 2 min 30 s), a montré les
+trois builds du programme mesuré, chacun avec l'option `simd` du `toml_parser` comme demandé
+(`describe`), les huit ensembles de F5 et les seize builds de F6. Les tailles de ces essais ne
+sont pas publiées ici : ce ne sont pas des mesures.
