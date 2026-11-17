@@ -404,6 +404,9 @@ par un questionnaire (DEC-088).
   (`core.md` §3.2) ; les fondus de l'interpolation laissés en pas, donc deux fois plus courts
   à 120 (`frame.md`) ; la durée de rattrapage de 67 ms, reprise de Trillion3D, d'origine non
   établie (`frame.md` §9).
+- Rotation en série (DEC-123) : si la forme `wide` et la méthode de Trillion3D réécrite
+  tombent dans le bruit l'une de l'autre, la méthode réécrite, déjà retenue, reste (lecture
+  de l'architecte de `core.md`).
 - **Relectures complètes dans Claude Code** (DEC-121) : pour chaque livraison de code
   (passage à Rust 1.100, chaque banc préparatoire, puis chaque lot), l'agent qui conduit
   lui donne le texte à coller dans Claude Code.
