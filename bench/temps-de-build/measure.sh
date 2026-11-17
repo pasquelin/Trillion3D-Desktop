@@ -294,13 +294,12 @@ mkdir -p "$results_folder" || exit 2
 # run again under the same name.
 stop_unless_hidden() {
   [ "$1" -eq 0 ] && return 0
-  local shown="<results folder>/${3##*/}"
+  local state=incomplete
   if [ "${5:-}" = remove ]; then
     rm -f "$3"
-    echo "measure.sh: hiding the paths in the $2 failed: $shown is removed$4" >&2
-  else
-    echo "measure.sh: hiding the paths in the $2 failed: $shown is incomplete$4" >&2
+    state=removed
   fi
+  echo "measure.sh: hiding the paths in the $2 failed: <results folder>/${3##*/} is $state$4" >&2
   exit 5
 }
 

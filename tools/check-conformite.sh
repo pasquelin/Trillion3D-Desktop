@@ -82,7 +82,7 @@ files_matching() {
 # it cannot read, and a search that cannot run would pass for a search that finds
 # nothing.
 valid_pattern() {
-    printf '' | grep -E -- "$1" > /dev/null 2>&1
+    grep -E -- "$1" < /dev/null > /dev/null 2>&1
     [ "$?" -lt 2 ] && return 0
     error "a pattern of this script is not a valid extended regular expression: $1"
     return 1
@@ -115,9 +115,10 @@ title "2. Languages: Rust, and Slang for shaders"
 # language allowed besides Rust (docs/regles/04-stack-imposee.md, "Langage"). C and C++
 # are refused by check 1 already.
 before=$errors
-valid_pattern "\\.($other_language_extensions)\$" \
+other_language_files="\\.($other_language_extensions)\$"
+valid_pattern "$other_language_files" \
     && errors_from "source file in a language other than Rust or Slang (docs/regles/04-stack-imposee.md, \"Langage\"): " \
-        "$(files_matching -iE "\\.($other_language_extensions)\$")"
+        "$(files_matching -iE "$other_language_files")"
 [ "$errors" -eq "$before" ] && printf 'ok\n'
 
 # ---------------------------------------------------------------------------
