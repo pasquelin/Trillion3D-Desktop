@@ -4,10 +4,10 @@
 |---|---|
 | **Chantier** | P1 |
 | **Statut** | BROUILLON |
-| **Date** | 2026-11-17 (première passe ; les choix marqués `[à mesurer : banc préparatoire prep-scene-formats, Q-SC…]` attendent le banc demandé, ceux marqués `[à mesurer : bench/scene-document, …]` le banc annoncé, ceux marqués `[à accorder avec …]` l'accord avec les designs écrits en même temps) |
+| **Date** | 2026-11-17 (seconde passe, après le tour d'accord final des sept designs : ce qui a changé est listé en §13 ; les choix marqués `[à mesurer : banc préparatoire prep-scene-formats, Q-SC…]` attendent le banc demandé, ceux marqués `[à mesurer : bench/…]` les bancs annoncés ; aucun point ne reste à accorder avec un autre design, §13) |
 | **Specs d'entrée** | `docs/specs/core-modele-objet.md` (4.7 à 4.10, S12 à S16, §7, CL-21 à CL-35, `OBJ-F25` à `OBJ-F37`, EX-21 à EX-31, Q-15 à Q-22) ; `docs/specs/pilotage-et-automatisation.md` (EX-8, EX-10, EX-11, Q-3, Q-5, Q-10, Q-12) ; à connaître : `assets-registre-et-cook.md`, `assets-chargement-et-streaming.md`, `monde.md` ; étude `docs/references/trillion3d-actions-et-mcp.md` (§3.4, §4, §5) |
 | **Crates concernées** | `t3dd_scene` |
-| **Designs dont celui-ci dépend** | `ecs.md` (sa base : §3.15), `core.md`, `commandes.md`, `reglages.md`, `frame.md`, `ordonnanceur.md`, tous en BROUILLON sur `develop` le 2026-11-17 ; ce que ce design attend de chacun et lui fournit est en §13 |
+| **Designs dont celui-ci dépend** | `ecs.md` (sa base : §3.15 ; seconde passe `dca7ceb`), `core.md` (`428e254`), `commandes.md` (`1125d30`), `reglages.md` (`89b2829`), `frame.md` (`55080b6`), `ordonnanceur.md` (`7a8bf74`), tous en BROUILLON sur `develop` le 2026-11-17, et les treize points tranchés par l'agent qui conduit le chantier au tour d'accord final ; ce que ce design attend de chacun et lui fournit est en §13 |
 
 Sources de ce design, lues le 2026-11-17 : les specs et l'étude ci-dessus ; `docs/plan/P1-coeur.md`
 en entier ; les décisions DEC-060, DEC-063, DEC-066, DEC-083, DEC-086, DEC-091 à DEC-105 ; les six
@@ -17,7 +17,10 @@ publiques citées là où elles servent (§8). Un essai compilé hors du dépôt
 fichier : la forme de §3.4 est du TOML 1.1 valide, lu en entier par `toml` ; chaque bloc qui
 commence par `[[object]]` se lit **seul**, sans le reste du fichier ; l'analyseur à événements
 de `toml_parser` rend clés, valeurs et commentaires avec leur empan, sans construire d'arbre.
-Aucune vitesse n'a été mesurée : tout chiffre de vitesse est une proposition, marquée. Rien ici
+La seconde passe a ajouté deux lectures : le source de la bibliothèque standard au commit de la
+toolchain du dépôt (1.99.1, `58cf8f9c35b3`), pour la durabilité d'un enregistrement (§3.13), et
+la résolution des dépendances de `toml_edit` 0.25.19, construit sur le même `toml_parser` 1.1.5
+(§3.4). Aucune vitesse n'a été mesurée : tout chiffre de vitesse est une proposition, marquée. Rien ici
 ne vient du source d'Unreal : les constats sur Unreal sont ceux de la spec, et aucun choix ne
 repose sur ce qu'elle marque `[à vérifier]` (la détection d'identifiants en double, ce que son
 éditeur montre d'une surcharge sans cible, l'usage du suivi par état de modification) : ce
@@ -74,6 +77,8 @@ perdu.
 | **Une annulation qui coûte ce que coûte la modification** : un champ changé enregistre l'ancienne et la nouvelle valeur du champ, pas une copie de l'objet ; un agent annule **son** pas, pas celui d'une personne | `OBJ-F36` : copie sérialisée complète de l'objet par transaction ; une seule pile | `bench/scene-document` (banc annoncé), B5 : ≤ 64 octets plus deux fois la taille du champ par pas ; test `selective_undo_refuses_on_overlap` |
 | **Moins de mémoire par objet en édition** : un objet placé avec une référence de maillage, document et projection compris, pèse au moins cinq fois moins que la somme des membres d'un objet de jeu et de son composant de maillage dans l'éditeur d'Unreal (3 168 octets, relevé de la spec) | spec §7 (tailles relevées en éditeur) ; `OBJ-F14` | `bench/scene-document`, B4 : ≤ 600 octets par objet `[à mesurer : bench/scene-document, B4]` |
 | **Un chargement qui ne bloque jamais une frame** : lecture et décodage en tâches de service, application par tranches bornées **en durée** (pas en nombre d'objets), aucune collecte globale au retrait | `OBJ-F37`, CL-33, CL-34, `STR-F2` à `STR-F4` : mise en place par paquets de 10 composants avec échéance vérifiée entre paquets, collecte complète à chaque niveau retiré, chargement bloquant courant | `bench/scene-document`, B2 : part de la frame prise par l'application ≤ budget + coût d'un groupe, au p99 ; test `unload_touches_only_its_entities` |
+| **Une scène s'ouvre plus vite que dans Unreal**, en édition comme en jeu, à contenu égal ; plancher : strictement plus vite ; cible : deux fois plus vite | spec 4.10 et §10 : mise en place sur le thread de jeu, par nombre d'objets ; chaque objet créé un à un, avec ses composants et ses index | banc annoncé `bench/cmp-scene-open`, sur les scènes de comparaison de P3 (DEC-050) : temps de l'ordre d'ouverture à la scène complète et interactive, des deux côtés (§12, B9) |
+| **Ajouter un champ à un composant ne coûte qu'un geste** à l'auteur d'un jeu, et ses scènes restent exactes : le défaut est pris pour les documents anciens, signalé, puis écrit au prochain enregistrement | `OBJ-F25`, `OBJ-F26` : défaut qui suit en silence, migration écrite à la main | test `additive_field_filled_then_graved` (§3.5) |
 | **Des migrations déclarées, rejouables et testées une à une**, dont l'état se lit sans lire le code ; un document plus récent que le moteur s'ouvre en lecture partielle au lieu d'être refusé en entier | `OBJ-F26`, `OBJ-F27` : conversions écrites à la main dans la lecture de chaque classe, refus du document entier | test `every_migration_step_has_a_fixture` ; commande `scene.migration.list` |
 
 ## 2. Exigences reprises des specs
@@ -132,7 +137,7 @@ Les autres exigences (déclaration, surfaces, sécurité, réglages) sont à `co
 | `assets-registre-et-cook` EX-13 : cook déterministe | la forme résolue d'un document est canonique et déterministe (§3.17) |
 | `assets-registre-et-cook` EX-17 : collision d'identifiants détectée à la création | un identifiant en double dans un document ou entre deux documents est signalé dès l'ouverture, avec les deux emplacements (§3.8) |
 | `assets-registre-et-cook` Q-6, Q-7 : données dérivées de l'éditeur, format de développement distinct | le format source se lit en flux, sans copie optimisée à côté ; le format livré est celui de P4, tiré de la forme résolue (§3.17) |
-| `assets-chargement-et-streaming` EX-1, EX-6, Q-3 : ne jamais bloquer au-delà du budget, budget exprimé comment | §3.12 : budget en durée par point de service, lectures en tâches de service |
+| `assets-chargement-et-streaming` EX-1, EX-6, Q-3 : ne jamais bloquer au-delà du budget, budget exprimé comment | §3.12 : budget en fraction du pas, par lot de service ; lectures en tâches de service, décodage en travaux de fond en pas |
 | `assets-chargement-et-streaming` EX-2, Q-10 : lire sans désérialiser ; part évolutive du format | en source, chaque bloc porte ses noms et sa version (la part évolutive) ; la lecture sans désérialisation est celle du cuit (P4) |
 | `assets-chargement-et-streaming` EX-7, EX-10, EX-12 : déchargement déterministe, aucune allocation par objet, annulation qui libère tout | §3.12 : retrait des seules entités de la scène ; colonnes typées, pas d'allocation par objet ; `job.cancel` défait ce qui est appliqué |
 | `monde` EX-2 : un descripteur léger par objet sans le charger | lecture sélective : seuls les types demandés sont décodés, les autres blocs sautés (§3.10) |
@@ -152,13 +157,16 @@ Les autres exigences (déclaration, surfaces, sécurité, réglages) sont à `co
 
 ### Ce que les autres designs attendent de celui-ci
 
+La réponse point par point est en §13 (« Réponses aux attendus
+des autres designs »).
+
 | Attendu | Réponse |
 |---------|---------|
-| `commandes.md` §3.8.1, §13 : `StepSink` et `UndoEntry`, l'édition pure qui sert le plan d'un essai à blanc, la forme textuelle d'`ObjectRef`, la source d'identifiants, `history.*` | §3.14, §3.8, §4, §9 |
+| `commandes.md` §3.8.1, §3.15, §13 : `StepSink` et `UndoEntry`, l'édition pure qui sert le plan d'un essai à blanc, la forme textuelle d'`ObjectRef`, la source d'identifiants d'un document, l'historique propre à la piste qui tient le document ; la ligne « document de scène » de son §3.15 | §3.14, §3.8, §3.15, §4, §9 |
 | `core.md` §3.9 : état restaurable de la source d'identifiants ; ce qui est gardé d'un composant d'un module absent | §3.8, §3.6 |
-| `ecs.md` §3.15 : format, versions, migration, inconnues, défauts, compositions, identités, liens, annulation, projection, calendrier de chargement, chemin lisible, fusion | §3.3 à §3.14 |
-| `reglages.md` §13 : source « scène », `scene.setting.*`, rien de perdu | §3.16 |
-| `frame.md` §13 : le chargement crée sa piste ; une projection volumineuse passe par le point de service | §3.11, §3.12 |
+| `ecs.md` §3.15 : format, versions, migration, inconnues, défauts, compositions, identités, liens, annulation, projection, calendrier de chargement, chemin lisible, fusion ; le lecteur à événements `ReflectReader` et son réceptacle des champs inconnus ; la forme de réservation des handles ; quelle commande crée un monde et sa piste | §3.3 à §3.15 |
+| `reglages.md` §13 : source « scène » par monde, `scope = track` seulement ; `scene.setting.*` ; rien de perdu ; un lecteur de valeurs commun | §3.16, §3.4 |
+| `frame.md` §3.4, §3.8, §13 : une piste naît avec son monde, en pause ; quand la relancer ; le nœud S4 du lot de service ; le mode `at_once` ; un écrivain par document | §3.11, §3.12, §3.15 |
 
 ## 3. Architecture
 
@@ -167,16 +175,23 @@ Les autres exigences (déclaration, surfaces, sécurité, réglages) sont à `co
 ```text
 couche 0  t3dd_base (StableId, IdSource), t3dd_alloc, t3dd_collections (FastMap, ContentHash, NameId),
           t3dd_journal
-couche 1  t3dd_reflect, t3dd_ecs (World, SpawnBatch, StableIdentity, Name, ChildOf, Placement),
-          t3dd_tasks, t3dd_command (StepSink, gestes), t3dd_settings, t3dd_frame, t3dd_module
+couche 1  t3dd_reflect (lecteur à événements ReflectReader et parcours d'écriture, sans serde),
+          t3dd_ecs (World, SpawnBatch, StableIdentity, Name, ChildOf, Placement),
+          t3dd_tasks, t3dd_command (StepSink, gestes, historique générique), t3dd_settings,
+          t3dd_frame, t3dd_module
           t3dd_scene   le document de scène, module « scene »
-                       ← base, alloc, collections, journal, reflect, ecs, tasks, command,
-                         settings, frame, module ; toml_parser (lecture) ; zmij si Q-SC4 le retient
+                       ← base, alloc, collections, journal, reflect (sans serde), ecs, tasks,
+                         command, settings, frame, module ;
+                         toml_parser (lecture), toml_writer (clés et textes),
+                         zmij si Q-SC4 le retient, rustix si la règle 6 retient `once`
 ```
 
 Une seule crate, `t3dd_scene`, sans script de build (DEC-094), sans macro procédurale à elle :
-les composants sont décrits par `t3dd_reflect` et les migrations se déclarent par une macro
-déclarative (§3.5). Ses modules internes suivent les lots (§14) : `format` (lecture, écriture,
+les composants sont décrits par `t3dd_reflect`, lus par son lecteur à événements
+(`ReflectReader`) et écrits par son parcours (`Reflect::visit`) ; point 6 du tour d'accord, §3.4.
+`t3dd_scene` ne dépend pas de `serde` ; les migrations se déclarent par une macro déclarative (§3.5).
+L'historique d'annulation n'est pas à elle : la pile générique vit dans `t3dd_command` (point
+10), `t3dd_scene` en fournit les pas (§3.14). Ses modules internes suivent les lots (§14) : `format` (lecture, écriture,
 forme canonique), `migrate`, `document`, `identity`, `compose`, `project`, `load`, `save`,
 `edit`, `diff`, `commands`, `settings`.
 
@@ -186,8 +201,9 @@ commandes `scene.*` à vivre dans deux domaines.
 
 ### 3.2 Module au choix ou socle (DEC-101)
 
-**Le document de scène est un module, pas le socle.** C'est un écart à `core.md` §3.2, qui
-range `t3dd_scene` dans le socle ; il est demandé par amendement (§13). La raison : le socle est
+**Le document de scène est un module, pas le socle**, sous réserve de la réponse du mainteneur
+(question 1 de §13 ; point 11 du tour d'accord : les sept designs l'écrivent ainsi ; `core.md`
+§3.2 l'a accepté sous la même réserve, `1d68a3f`). La raison : le socle est
 ce sans quoi « un projet n'a ni monde, ni boucle, ni pilotage ». Un projet sans document de
 scène a tout cela : il crée ses entités par code ou par commandes `entity.*`, et, à partir de P4,
 il charge des scènes **cuites** par le chargeur d'assets, qui ne dépend que du monde
@@ -196,19 +212,20 @@ annulation et ses commandes d'édition ne servent qu'à qui **édite** ou lit de
 
 | | |
 |---|---|
-| Identifiant du module | `scene` ; domaines possédés : `scene` (et `history` si l'historique reste chez lui, §3.14 et §13) |
+| Identifiant du module | `scene` ; domaine possédé : `scene`. Le domaine `history` est au socle (`t3dd_command`, point 10 du tour d'accord) ; sans le module, il n'a simplement aucun document de scène à servir |
 | Hôtes | `editor`, `tool`, `game` |
 | Actif par défaut dans un nouveau projet | **oui** : chaque projet édite et charge ses scènes en développement ; l'exemple `p1-simulation` en dépend |
 | État initial | allumé en développement ; dans un jeu livré, voir ci-dessous |
 | Dépend de | le socle seul |
 | Ce qui se passe quand le projet ne le prend pas | ses commandes n'existent pas (`module_absent` : « les commandes `scene.*` viennent du module `scene` ») ; un `ObjectRef` en forme de chemin rend `module_absent`, les deux autres formes marchent (index du monde) ; la source « scène » des réglages reste vide ; les scènes cuites (P4) se chargent quand même |
 | Pris mais éteint | aucun document ouvert, aucune tâche, aucune mémoire hors du code ; ses commandes rendent `module_off`. L'éteindre est refusé tant qu'un document a des changements non enregistrés (`unavailable`, avec la commande qui enregistre) ; les entités déjà projetées restent dans le monde : elles appartiennent au monde |
-| Pris, allumé, sans commande | **rien** : aucun système dans le graphe de frame, aucune tâche, aucune lecture à chaque frame. Le module ne travaille qu'à la réception d'une commande, au point de service quand une projection attend, et dans ses tâches de chargement et d'enregistrement |
+| Pris, allumé, sans commande | **rien** : aucun système dans le graphe de frame, aucune tâche, aucune lecture à chaque frame. Le module ne travaille qu'à la réception d'une commande, dans le lot de service d'une piste quand une projection attend (§3.15), et dans ses travaux de chargement et d'enregistrement |
 
 **Un jeu livré.** À partir de P4, ses scènes sont cuites : il n'a pas besoin du module, et le
-profil de livraison de P7 ne devrait pas le lier. Ce qui permet à un module d'être pris en
-développement et absent du jeu livré (un module « de développement ») est un mécanisme de
-`core.md` et d'`application-native.md` `[à accorder avec core.md et application-native.md]`.
+profil de livraison de P7 ne devrait pas le lier. Le moyen est celui de `core.md` §3.2 :
+`project.module.add {"name": "scene", "only_in": "development"}` le range dans l'option
+`t3dd-development` du jeu, qu'une livraison n'active jamais (la commande de livraison est à
+`application-native.md`, P7) ; ce design n'en dépend pas en P1.
 Un jeu qui charge des niveaux écrits par ses joueurs en source (mods) le prend dans son profil de
 livraison. Avant P4, aucun jeu n'est livré.
 
@@ -221,7 +238,7 @@ test :
 | Garantie | Ce qui la tient | Test |
 |----------|-----------------|------|
 | Le monde se refait à l'identique depuis le document | la projection est une fonction du document (§3.11) | `reproject_gives_same_content` : projeter, vider le monde, reprojeter ; empreintes `content` de `ecs.md` égales |
-| La simulation n'écrit jamais le document | le document n'a qu'un chemin d'écriture : les commandes `scene.*` (§3.14) ; aucun système n'y a accès | lecture de code ; test `systems_cannot_reach_document` (le type du document n'est ni une ressource ni un composant) |
+| La simulation n'écrit jamais le document | le document n'a qu'un chemin d'écriture : les commandes `scene.*` (§3.14) ; aucun système n'y a accès | lecture de code ; test `systems_cannot_reach_document` : le document est rangé dans le monde de sa piste d'édition comme une ressource **privée** du module (§3.15) ; son type n'est pas exporté, donc aucun système d'un autre module ne peut déclarer d'accès à lui, et le module `scene` ne déclare aucun système |
 | Tout l'état écrit par l'auteur se lit sans faire tourner le monde | les lectures `scene.*` lisent le document | `scene_reads_without_world` (hôte outil, aucune piste) |
 | Enregistrer écrit le document, pas le monde | `scene.save` sérialise le document ; ce qui vient du monde y entre seulement par `scene.world.import` (§3.11) | `simulation_changes_not_saved` |
 
@@ -230,7 +247,7 @@ test :
 
 | Situation | Ouverture | Ce qui vit en mémoire | Ce qui n'y vit pas |
 |-----------|-----------|------------------------|--------------------|
-| L'éditeur, un outil, un agent qui édite | `scene.open {mode: "edit"}` | le **document** (enregistrements, colonnes typées, blocs inconnus, surcharges, commentaires), son historique, une carte de projection par monde (8 octets par objet et par monde) ; le monde projeté | le texte du fichier |
+| L'éditeur, un outil, un agent qui édite | `scene.open {mode: "edit"}` | le **document** (enregistrements, colonnes typées, blocs inconnus, surcharges, commentaires) et son historique, dans le monde de sa **piste d'édition** (§3.15) ; une carte de projection dans chaque monde cible (8 octets par objet et par monde) ; les mondes projetés | le texte du fichier |
 | Un jeu en développement (l'exemple, une partie lancée par l'outil) | `scene.open {mode: "play"}` | **rien du document** une fois chargé : le décodage remplit directement les lots de création de l'ECS ; il reste un petit état de scène chargée (identifiant, nombre d'entités, réglages de scène, erreurs) | le document, l'historique, les blocs inconnus (signalés, puis oubliés : rien ne sera réécrit) |
 | Un jeu livré (P7, scènes cuites de P4) | chargeur de `assets.md` | le monde seul | le module `scene` |
 
@@ -314,7 +331,7 @@ respecte le schéma, et le remet dans cette forme au prochain enregistrement) :
 | Textes : chaînes TOML échappées ; un texte qui contient des fins de ligne en chaîne multiligne | lisible, comparable ligne à ligne |
 | Identifiants, références d'entité : texte `"<16 hex>-<16 hex>"` (§3.8) ; lien vers un objet d'un autre document : `{ document = "…", object = "…" }` | lisible, cherchable, trié |
 | Énumérations : une variante sans donnée en texte (`"dynamic"`) ; avec données, en table en ligne (`{ capsule = { radius = 0.4, height = 1.8 } }`) | un nom, pas un rang : réordonner les variantes ne change pas le sens |
-| `Option` : la clé absente signifie « aucune valeur » ; toute autre clé est écrite, même égale au défaut (§3.7) | TOML n'a pas de valeur nulle ; l'absence d'un champ non optionnel est une erreur nommée, pas un défaut silencieux |
+| `Option` : la clé absente signifie « aucune valeur » ; toute autre clé est écrite, même égale au défaut (§3.7) | TOML n'a pas de valeur nulle ; l'absence d'un champ non optionnel reçoit le défaut **en le disant** (`scene.field_filled`, §3.5), puis la valeur est écrite au prochain enregistrement |
 | Extension `.scene.toml` ; encodage UTF-8, fins de ligne `\n` | un seul format sur les trois systèmes |
 
 **Les commentaires sont gardés.** Un commentaire est rattaché à l'élément qui le suit (objet,
@@ -338,14 +355,42 @@ un enregistrement ne réécrit que les tranches modifiées. Un fichier par objet
 fichiers) est écarté (§11). Changer le nombre de tranches réécrit toutes les tranches : c'est une
 commande explicite, jamais un effet de bord.
 
-**La lecture** (§3.12) : `toml_parser` émet des événements (ouverture de table, clé, valeur,
-commentaire, chacun avec son empan) ; un lecteur conduit par la réflexion les range directement
-dans les colonnes du document (édition) ou dans les lots de création de l'ECS (jeu), sans arbre
-intermédiaire. Le fichier est d'abord découpé en blocs (les lignes qui commencent par
-`[[object]]`, avec les commentaires qui les précèdent), puis les blocs sont lus par tranches en
-tâches parallèles. Si la vitesse de `toml_parser` ne tient pas son seuil, un lecteur de la seule
-forme canonique s'ajoute, écrit chez nous, et `toml_parser` reste le lecteur de tout fichier qui
-n'est pas canonique (règle 1 de la demande de banc).
+**La lecture : un seul lecteur de valeurs, une couche de syntaxe à elle** (§3.12 ; point 6 du
+tour d'accord). Trois étages, dont un seul est propre à la scène :
+
+| Étage | Qui le fournit | Ce qu'il fait |
+|-------|----------------|---------------|
+| analyseur de base | `toml_parser` 1.1.5, **le même** que celui sur lequel `toml_edit` 0.25.19 est construit (vérifié par la résolution de ses dépendances le 2026-11-17) : la scène et les réglages lisent donc le TOML avec un seul analyseur, aux mêmes règles et aux mêmes positions d'erreur | événements (ouverture de table, clé, valeur, commentaire), chacun avec son empan, sans arbre |
+| couche de syntaxe | **la scène** : un lecteur de blocs (`[[object]]`, `[object."<type>@<version>"]`, surcharges) qui traduit les événements de `toml_parser` en **événements de valeur** de `t3dd_reflect` (`ValueEvent` : table, clé, liste, scalaire avec son genre et son empan), **une table de composant** à la fois | découpe en blocs, rattache les commentaires, reconnaît les en-têtes, décode les scalaires (`toml_parser` les décode), pousse les événements de chaque table de composant au lecteur de valeurs |
+| lecteur de valeurs | **`ReflectReader`** de `t3dd_reflect` (`ecs.md` §3.14), un lecteur à événements **sans `serde`** : le même que celui des réglages (nourri par l'arbre de `toml_edit`) et des commandes (nourri par `serde_json` au travers d'un adaptateur) | construit la valeur depuis le défaut du type, la remplit champ par champ en une passe, vérifie genres et bornes, rend les erreurs avec le chemin du champ, la plage et l'empan ; un champ inconnu est rendu au **réceptacle** de la scène (mode « garder ») avec son chemin et l'empan de toute sa valeur (§3.6) |
+
+**Pourquoi la scène ne lit pas par `toml_edit` comme les réglages.** `toml_edit` bâtit un
+document qui garde toute la forme : c'est ce qu'il faut pour un fichier de réglages, petit, écrit à
+la main, où une écriture ne doit changer qu'une ligne. Pour une scène, ce document coûterait
+plusieurs fois la taille du fichier en mémoire (10⁶ objets : des centaines de mégaoctets de texte)
+`[à mesurer : banc préparatoire prep-scene-formats, Q-SC3]`, et la scène n'en a pas besoin : son
+écrivain est canonique, il réécrit, il ne retouche pas. Deux couches au-dessus du même
+analyseur, donc, chacune à la taille de son fichier.
+
+**Les champs inconnus gardés tels quels.** Quand `ReflectReader` rencontre un champ inconnu en mode
+« garder », il saute sa valeur et rend au réceptacle de la scène (`UnknownSink`) le chemin du champ
+et l'**empan de toute la valeur** ; la scène découpe ce texte dans son tampon et le garde, l'écrivain
+le remet à l'identique (accepté par `ecs.md` §13, `5734fe3`).
+
+**Les blocs anciens** passent d'abord par un arbre de valeurs (`BlockValue`, §3.5), y subissent
+leurs pas de migration, puis sont présentés au même `ReflectReader` par un parcours de cet arbre qui
+émet les mêmes événements (les empans d'origine sont gardés pour les erreurs). Seuls les blocs à
+migrer paient cet arbre.
+
+**Pourquoi des événements et pas `serde`.** `toml_parser` pousse des événements avec leurs empans,
+sans arbre ni `serde` ; les donner directement à `ReflectReader` évite une couche de traduction et
+toute dépendance de la scène à `serde` (tranché par `ecs.md` §3.14 après le tour d'accord).
+
+**En parallèle.** Le fichier est d'abord découpé en blocs (les lignes qui commencent par
+`[[object]]`, avec les commentaires qui les précèdent), puis les blocs sont lus en travaux de fond
+découpés en pas (§3.12). Si la vitesse de `toml_parser` ne tient pas son seuil, un lecteur de la
+seule forme canonique s'ajoute, écrit chez nous, et `toml_parser` reste le lecteur de tout fichier
+qui n'est pas canonique (règle 1 de la demande de banc).
 
 **Une erreur se lit** : fichier, ligne, colonne (calculées depuis l'empan, seulement quand il y a
 une erreur), identifiant de l'objet s'il est connu, type et champ, code stable et raison ; un
@@ -353,8 +398,12 @@ marqueur de conflit de fusion laissé dans le fichier (`<<<<<<<`) a son propre m
 dans un bloc n'empêche pas les autres de se lire (§3.12).
 
 **L'écriture** est canonique et déterministe : mêmes données, mêmes octets, quel que soit l'ordre
-des éditions, la machine ou le nombre de workers. Elle se fait en tâches de service sur un
-instantané (§3.13).
+des éditions, la machine ou le nombre de workers. Les valeurs passent par **le parcours de la
+réflexion** de `t3dd_reflect` (`Reflect::visit`, champ par champ dans l'ordre de déclaration, avec
+les noms stables), vers un visiteur de la scène (`ValueVisitor`) qui pose la forme canonique (un champ par ligne, un élément de liste composée par ligne,
+nombres de §3.4) ; les clés et les textes sont échappés par `toml_writer` 1.2.0, celui que
+`toml` et `toml_edit` emploient (même échappement que les réglages). Elle se fait en travaux de
+fond sur un instantané (§3.13).
 
 ### 3.5 Versions et migration
 
@@ -363,7 +412,7 @@ instantané (§3.13).
 | Version | Où | Qui la pose | Ce qu'elle couvre |
 |---------|----|-------------|-------------------|
 | du **format** | `format = "t3dd.scene.v1"` en tête | ce design | la grammaire du fichier : clés de l'en-tête, forme des blocs, des surcharges, des inclusions |
-| du **type** | `@N` sur chaque bloc de composant | l'auteur du type (`#[reflect(version = N)]`, `ecs.md` §3.14) | la forme et le sens des champs d'un type ; l'empreinte de forme de `ecs.md` refuse à la compilation une forme changée sans version changée |
+| du **type** | `@N` sur chaque bloc de composant | l'auteur du type (`#[reflect(version = N)]`, `ecs.md` §3.14) | le **sens** des champs d'un type et le **genre** des champs existants ; un champ ajouté ou retiré ne la change pas (ci-dessous, « Ce qui demande une version ») |
 
 **Une migration est une suite de pas déclarés.** Un pas monte un type de la version `n` à `n + 1`.
 Il est déclaré par le module qui possède le type, à son étape `declare`, comme une donnée
@@ -417,6 +466,43 @@ bloc l'est, et il n'est jamais détruit.
 documents (classe `persist`), et rend par document les pas appliqués, les blocs gardés et ce qui
 reste à faire ; l'essai à blanc rend ce plan sans rien écrire.
 
+**Ce qui demande une version, et ce qui n'en demande pas.** L'auteur d'un jeu ajoute des champs à
+ses composants plusieurs fois par jour en mettant son jeu au point. Lui demander à chaque fois une
+version, un pas et son exemple serait le prix de la règle des valeurs gravées (§3.7) ; ce design
+le retire, sans retirer la règle : **seul ce que la lecture ne peut pas deviner demande une
+version**.
+
+| Changement d'un type | Version et pas ? | Ce que fait la lecture d'un bloc ancien | Signalé | Gestes de l'auteur (première passe → maintenant) |
+|----------------------|:---:|------------------------------------------|---------|-------------------------------|
+| **ajouter un champ** (avec son défaut, comme tout champ) | non | le champ absent reçoit le **défaut actuel du type**, le bloc est noté « rempli » ; l'enregistrement suivant **écrit** la valeur : elle est alors gravée | `scene.field_filled` (type, champ, valeur prise, nombre de blocs), une fois par document ; `scene.describe` le liste tant que le document n'est pas enregistré | 4 (champ, version, pas, exemple) → **1** (le champ) |
+| ajouter un champ `Option` | non | absent = aucune valeur, comme toujours | — | 4 → **1** |
+| **retirer un champ** | non | l'ancienne valeur devient un champ inconnu, gardé tel quel et réécrit (§3.6) ; elle ne se perd que par `scene.migrate {drop_unknown_fields}` | `scene.field_unknown` | 3 → **1** (plus 1, facultatif, pour effacer) |
+| ajouter une variante d'énumération | non | rien | — | 4 → **1** |
+| renommer un champ, un type, une variante | non | l'alias (`#[reflect(alias)]`) le résout | renommage en attente (`scene.describe`) | 3 → **2** (le nom, l'alias) |
+| changer le **genre** d'un champ existant (`f32` devient une énumération), son **unité**, son **sens** ; répartir un composant | **oui** : version et pas, avec son exemple | les pas de migration | pas en attente | 4 → **4**, et c'est voulu : le moteur ne peut pas deviner la conversion |
+
+**Ce que cela garantit encore.** Une valeur que le document a écrite ne change jamais par un
+défaut (EX-24 tient). La seule fenêtre où un défaut agit encore sur un document est celle qui va
+de l'ajout du champ au premier enregistrement du document par un moteur qui le connaît : si
+l'auteur change le défaut **pendant** cette fenêtre, un document pas encore réenregistré prend le
+nouveau défaut. Ce n'est jamais silencieux : chaque ouverture le dit (`scene.field_filled`, avec la
+valeur prise). Et la fenêtre se ferme par un geste : `scene.migrate {grave_filled: true}` sur le
+projet écrit toutes les valeurs remplies ; `scene.validate {deny: ["filled"]}` la fait exiger par
+la vérification du projet avant une livraison, et le cook de P4 grave de toute façon (le format cuit
+porte toutes les valeurs, §3.17).
+
+**Ce que cela demande à `ecs.md`, et sa réponse.** Son contrôle de compilation (« une empreinte de forme qui
+change sans que la version change est refusée », son §3.14) se resserre sur ce qui est dangereux :
+il refuse un champ **existant** (par son nom ou un alias) dont le **genre** change sans que la
+version change ; un champ ajouté ou retiré passe sans version. **Accepté** (`ecs.md` §3.14 et §13,
+`5734fe3`).
+
+Pourquoi pas les deux autres formes proposées : un pas **écrit par l'outil** à partir de la
+différence de forme écrirait du Rust dans le code de l'auteur et monterait une version à chaque
+champ (des centaines de versions et de pas par type en un projet) ; un état « en mise au point »
+pendant lequel le défaut est pris, refusé à la livraison, ne fait que **reporter** les quatre
+gestes au moment de livrer, où ils s'accumulent. Les deux sont en §11.
+
 ### 3.6 Ce que le code ne connaît pas
 
 | Donnée | Gardée | Projetée | Éditable | Signalée |
@@ -425,7 +511,7 @@ reste à faire ; l'essai à blanc rend ce plan sans rien écrire.
 | composant d'un module **inconnu de l'annuaire** (moteur plus récent, module d'un tiers) | idem | non | non | `scene.type_unknown` |
 | type **retiré** par un module présent (déclaré retiré, ou simplement absent) | idem | non | non | `scene.type_retired`, avec la raison si le module l'a déclarée ; `scene.migrate {drop_retired}` le retire, comme un pas annulable |
 | **champ inconnu** d'un type connu | la ligne, rattachée au bloc, réécrite après les champs connus dans son ordre d'origine | le reste du composant oui | le reste oui | `scene.field_unknown` |
-| **valeur invalide** (hors bornes, mauvais genre, champ obligatoire absent) | le bloc tel quel | non (le composant n'est pas projeté, l'objet l'est) | en remplaçant la valeur par commande | `scene.value_invalid` (fichier, ligne, champ, plage admise) |
+| **valeur invalide** (hors bornes, mauvais genre ; un champ absent, lui, est rempli par son défaut, §3.5) | le bloc tel quel | non (le composant n'est pas projeté, l'objet l'est) | en remplaçant la valeur par commande | `scene.value_invalid` (fichier, ligne, champ, plage admise) |
 | réglage de scène d'un module absent | la ligne de la table | non | non | `scene.setting_unknown` (§3.16) |
 
 **Quand le module revient** (le projet le reprend et reconstruit) : à la prochaine ouverture,
@@ -447,8 +533,8 @@ un composant (`scene.component.add` sans valeur) ; ensuite la valeur est celle d
 | Ce qui change | Effet sur les documents existants | Ce que voit l'auteur |
 |---------------|-----------------------------------|----------------------|
 | le défaut d'un champ dans le code | **aucun** : la valeur écrite reste | rien à voir : le sens n'a pas changé (EX-24) |
-| un champ ajouté au type | le module monte la version du type et déclare, dans le pas, la valeur que reçoivent les documents anciens (souvent le nouveau défaut, mais écrite) | `scene.describe` : pas en attente ; le diff de l'enregistrement suivant montre le champ ajouté |
-| un champ retiré | pas de migration « retirer » (gardé comme inconnu si le pas le demande) | idem |
+| un champ ajouté au type | les documents anciens reçoivent le défaut à la lecture, puis il est écrit au prochain enregistrement : gravé dès lors (§3.5, « Ce qui demande une version ») | `scene.field_filled` à chaque ouverture tant que le document n'est pas réenregistré ; le diff de l'enregistrement suivant montre le champ ajouté |
+| un champ retiré | l'ancienne valeur est gardée comme champ inconnu, réécrite telle quelle | `scene.field_unknown` |
 
 Pourquoi : Unreal, Godot et USD n'écrivent que ce qui diffère d'un défaut ou d'une valeur de
 repli ; un changement de défaut change alors en silence tous les documents où la valeur n'était
@@ -464,8 +550,8 @@ champs n'ajoute aucune ligne de diff aux enregistrements suivants.
 
 **L'identité d'un objet est un `StableId` de 128 bits** (`core.md` §3.3), écrite dans son bloc.
 Elle ne dépend ni du nom, ni du parent, ni du fichier, ni de la tranche. Deux familles, que l'on
-distingue par un bit `[à accorder avec core.md : le bit de poids fort de la part de session vaut 0
-pour une graine tirée]` :
+distingue par un bit (le bit de poids fort de la part de session vaut 0 pour une graine tirée ;
+tranché au point 13 du tour d'accord, `core.md` l'écrit) :
 
 | Famille | Forme | Qui la crée | Quand |
 |---------|-------|-------------|-------|
@@ -481,8 +567,7 @@ une chance sur 2⁶³ de tirer la même graine (et une collision serait détect�
 passe par l'horloge.
 
 **État restaurable, rejeu identique.** Le module ne garde aucune source à lui : il prend
-celle que le contexte de commande lui donne (`[à accorder avec commandes.md : EditCtx donne
-&mut IdSource]`). Un pas d'annulation garde les identifiants qu'il a tirés ; **refaire** les
+celle que le contexte de commande lui donne (`EditCtx`, accepté par `commandes.md` §3.8.1). Un pas d'annulation garde les identifiants qu'il a tirés ; **refaire** les
 réutilise au lieu d'en tirer de neufs. Rejouer un script depuis le même document, avec sa graine
 et son rang de départ, redonne les mêmes identifiants (`frame.md` §3.11).
 
@@ -490,7 +575,7 @@ et son rang de départ, redonne les mêmes identifiants (`frame.md` §3.11).
 
 | Forme | Exemple | Sens |
 |-------|---------|------|
-| identifiant stable | `9f2c4a1b7e3d5f60-000000000000002a` | 16 chiffres hexadécimaux minuscules, un tiret, 16 chiffres : 33 caractères, triables comme du texte `[à accorder avec core.md : forme textuelle de StableId]` |
+| identifiant stable | `9f2c4a1b7e3d5f60-000000000000002a` | 16 chiffres hexadécimaux minuscules, un tiret, 16 chiffres : 33 caractères, triables comme du texte (point 13 du tour d'accord) |
 | chemin | `/Level/Props/Crate` | depuis la racine du document visé (argument `document`, ou le document actif de la session) ; segments séparés par `/` ; `\/` et `\\` échappent un `/` et un `\` dans un nom |
 | poignée de session | `17v3` | `EntityRef` de `ecs.md` ; valable le temps du processus ; périmée, rend `stale_reference` |
 
@@ -524,8 +609,8 @@ l'identifiant, l'ordre reste total et identique partout.
 de l'objet pour un objet propre au document, l'identité dérivée pour un objet d'instance. Si un
 monde reçoit une identité déjà présente (deux copies d'un document chargées ensemble),
 la projection ne remplace rien : elle donne à la seconde entité l'identité dérivée de
-(chargement, objet) et le signale (`scene.identity_collision`) `[à accorder avec ecs.md : l'index
-rend une erreur au lieu de remplacer]`. L'identité réseau (P9) dérive de `StableIdentity`, donc
+(chargement, objet) et le signale (`scene.identity_collision`) : l'index rend une erreur au lieu de
+remplacer (`IdentityTaken`, `ecs.md` §3.3). L'identité réseau (P9) dérive de `StableIdentity`, donc
 la même sur toutes les machines (`ecs.md` §3.13).
 
 ### 3.9 Les compositions
@@ -615,7 +700,8 @@ est essayée, et l'en-tête du fichier doit porter la bonne identité. Renommer 
 fichier ne casse donc aucun lien (EX-29) et ne laisse aucun objet de redirection (contraire de
 `OBJ-F29`, `AST-F6`) ; les indications périmées sont rafraîchies au prochain enregistrement du
 document qui les porte. En P4, le registre d'assets remplace cet index derrière la même interface
-(`DocumentResolver`) `[à accorder avec assets.md]`.
+(`DocumentResolver`) : une exigence transmise à `assets.md` (P4, §13 « Attendu des designs à
+venir »), qui n'existe pas encore.
 
 **Trois sortes de liens.**
 
@@ -623,7 +709,7 @@ document qui les porte. En P4, le registre d'assets remplace cet index derrière
 |------|------|------------|
 | `[[include]]` | le document en **inclut** un autre : ses objets font partie du même monde, sans transformation ni surcharge ; chacun garde son fichier, son historique, ses auteurs | les objets des deux documents dans le même monde ; les réglages de scène sont ceux du document racine seul (§3.16) |
 | `instance_of` | composition (§3.9) | expansion avec identités dérivées |
-| champ de lien vers un objet d'un autre document | une donnée de jeu (une porte qui mène au point d'arrivée d'une autre scène) : `ObjectLink { document, object }`, valeur de 32 octets `[à accorder avec ecs.md : type du socle]` | résolu quand le document visé est chargé (`world.find_stable`) ; sinon état « non chargé » explicite (EX-9 de `core-modele-objet`) |
+| champ de lien vers un objet d'un autre document | une donnée de jeu (une porte qui mène au point d'arrivée d'une autre scène) : `ObjectLink { document, object }`, valeur de 32 octets, type de `t3dd_ecs` (module `identity`, genre de réflexion `object_link`, `ecs.md` §3.3) | résolu quand le document visé est chargé (`world.find_stable`) ; sinon état « non chargé » explicite (EX-9 de `core-modele-objet`) |
 
 **Les grands mondes** (`monde.md`, P6) : ce design ne conçoit pas les cellules ; il leur prépare
 quatre choses.
@@ -654,15 +740,37 @@ Chacune a sa carte ; aucune ne connaît les autres.
 
 1. résoudre les compositions et les inclusions (§3.9, §3.10) en une suite d'enregistrements à
    plat : identité, parent, rang d'ordre, nom, valeurs des composants connus et valides ;
-2. réserver d'un coup les `EntityRef` de tous les objets (`ecs.md` §3.3 : un handle réservé est
-   utilisable tout de suite), ce qui permet de remplir les champs `entity_ref` et `ChildOf` vers
+2. réserver d'un coup les `EntityRef` de tous les objets, par `World::reserve_entities(n)`
+   (`ecs.md` §3.3), dans le nœud exclusif de la scène du lot de service de la piste cible (S4 de
+   `frame.md` §3.8), le seul endroit où le chargeur tient le monde ; les handles sont de vrais
+   `EntityRef`, connus d'avance, dans un ordre qui ne dépend que de la table (le même à chaque
+   partie), ce qui permet de remplir **hors de la frame** les champs `entity_ref` et `ChildOf` vers
    n'importe quel objet, avant ou après lui ;
 3. ranger les enregistrements par archétype, en **groupes** : un objet et son sous-arbre, ou un
    ensemble déclaré, jamais coupés ; parents avant enfants (profondeur croissante) ;
 4. remplir les colonnes des `SpawnBatch` depuis les colonnes typées du document (une copie par
    colonne, pas par valeur) ;
-5. appliquer au **point de service** de la piste (`frame.md` §3.8), sous le budget
-   `ecs.apply.batch_budget_us`, groupe par groupe (§3.12).
+5. appliquer dans le **lot de service** de la piste cible, au nœud S4 « projection de scène »
+   (`frame.md` §3.8 ; point 2 du tour d'accord) : `apply_pending(track, &mut World, budget)`,
+   sous `ecs.apply.batch_budget_fraction` du pas nominal (0,125, `ecs.md`), borné par ce qui reste
+   du budget du lot (`frame.service.budget_fraction`, un quart du pas), groupe par groupe (§3.12).
+
+**Pourquoi réserver d'avance, et pas des références notées dans le lot.** `ecs.md` offre deux formes
+(§13, `5734fe3`) ; ce design prend la **réservation** (`reserve_entities`), pas les références
+locales (`SpawnBatch::set_local_ref`). Ce qu'elles coûtent, et où :
+
+| Forme | Coût sur la piste (dans le budget du nœud S4, donc dans la frame) | Coût ailleurs |
+|-------|-------------------------------------------------------------------|---------------|
+| réservation (retenue) | une écriture de 12 octets par entité, une fois, au nœud S4 | un aller et retour de plus entre le lot de service et le travail de fond, **une fois par chargement** : la latence d'un lot de service de la piste (au plus un pas nominal), sans travail ajouté |
+| références locales | une **écriture réfléchie par référence notée**, à l'application : au moins une par objet qui a un parent (`ChildOf`), plus une par champ `entity_ref` ; pour 10⁶ objets, au moins 10⁶ écritures de plus dans les tranches budgétées | aucun aller et retour |
+
+Le travail ajouté par les références locales tombe dans les tranches que la piste paie à chaque pas
+(D13 : la frame d'abord) ; celui de la réservation est un délai, pas un travail, et ne se paie
+qu'une fois. Le délai est compté dans B9 (ouvrir face à Unreal) : un pas de 16,7 ms sur un
+chargement de 10⁶ objets est sous le pour-cent `[à mesurer : bench/cmp-scene-open, B9]`. Un
+chargement annulé rend ses réservations restantes (génération avancée, `ecs.md` §3.3). Une édition
+qui crée des objets à la frontière réserve dans la même frontière, sans aller et retour ; une piste
+qui reçoit un **paquet** (§3.15) réserve elle-même, à sa frontière ou à son nœud S4.
 
 Chaque entité reçoit : les composants `authored` connus de l'objet ; `StableIdentity` ; `Name`
 si l'objet a un nom ; `ChildOf` si l'objet a un parent ; son `Placement` (le monde calcule
@@ -679,11 +787,13 @@ dérivée qu'elle vise ; une source de composition changée, les seules entités
 touchés, dans chaque instance. Coût : O(changements), jamais O(document) (Trillion3D compare
 toutes les entrées de sa projection à chaque synchronisation, étude §5).
 
-Une projection petite (≤ `scene.edit.inline_projection_max_changes`) se fait **dans la même
-frontière** que la commande, par le monde que porte `EditCtx` ; une plus grosse part au point de
-service, sous budget. Le document, lui, est à jour dès la frontière : une lecture `scene.*` voit
-toujours la dernière révision. L'événement `scene.projected {document, world, revision}` dit
-quand le monde la reflète.
+**Où et quand chaque monde reçoit sa projection** (détail en §3.15) : le monde de la **piste
+d'édition** du document la reçoit dans la frontière même de la commande, tant que le budget de
+la frontière le permet, et le reste dans le lot de service suivant de cette piste ; chaque **autre
+monde cible** la reçoit sous forme d'un **paquet de changements** déposé dans sa file, appliqué à
+sa propre frontière (ou à son lot de service s'il est gros). Le document, lui, est à jour dès la
+frontière de la piste d'édition : une lecture `scene.*` voit toujours la dernière révision.
+L'événement `scene.projected {document, world, revision}` dit quand un monde la reflète.
 
 **Du monde vers le document : jamais implicitement.**
 
@@ -703,31 +813,82 @@ leurs champs `saved` (`ecs.md` §3.15) : ce qui est `runtime` ou `derived` n'y e
 
 | Étape | Où | Coût | Ce qui ne peut pas arriver |
 |-------|----|------|----------------------------|
-| 1. `scene.open` accepté à la frontière ; un travail de fond démarre (`commandes.md` §3.7.1) | frontière | une file de travail | — |
-| 2. lire le fichier (ou les tranches) | tâche de service **déclarée bloquante** (`ordonnanceur.md` §3.10, plafond `tasks.service.max_blocking`) ; P4 la remplace par des lectures asynchrones | taille du fichier | aucune lecture sur une bande de frame |
-| 3. découper en blocs | tâche de service | une recherche de motif sur le texte | — |
-| 4. décoder les blocs par tranches de `scene.load.chunk_bytes`, migrer, valider | **tâches de service en parallèle**, chacune avec son tampon possédé | O(octets) `[à mesurer : banc préparatoire prep-scene-formats, Q-SC1, Q-SC2]` | aucun verrou partagé : chaque tâche rend ses résultats par sa file de fin |
-| 5. ouvrir les compositions et les inclusions (récursivement, une fois chacune), détecter les cycles, résoudre | tâches de service | O(liens + objets des sources) | — |
-| 6. bâtir le document (édition) ; préparer les lots de création, groupes et réservations | tâches de service | une copie des valeurs | — |
-| 7. appliquer au monde | **point de service** de la piste, sous budget de durée, un groupe entier ou rien | O(entités du groupe) par tranche | jamais plus d'un groupe au-delà du budget |
-| 8. fin | frontière suivante | — | `scene.loaded` (ou `scene.opened`), résultat du travail |
+| 1. `scene.open` est une commande de portée globale (`commandes.md` §3.15) : acceptée à la frontière de la piste principale, exécutée dans le lot de service qui suit ; elle inscrit le document au catalogue (§3.15) et lance un travail de fond (`commandes.md` §3.7.1) | lot de service de la piste principale | une entrée de catalogue, un travail | — |
+| 2. lire le fichier (ou les tranches) | tâche **déclarée bloquante**, famille de service seulement (`ordonnanceur.md` §3.10, plafond `tasks.service.max_blocking`) ; P4 la remplace par des lectures asynchrones | taille du fichier | aucune lecture de fichier sur un worker de frame |
+| 3. découper en blocs | travail de fond en pas | une recherche de motif sur le texte | — |
+| 4. décoder les blocs, migrer, valider | **travail de fond en pas**, sur tous les workers qui en prennent (ci-dessous), une tranche de `scene.load.chunk_bytes` par travail, chacun avec son tampon possédé | O(octets) `[à mesurer : banc préparatoire prep-scene-formats, Q-SC1, Q-SC2]` | aucun verrou partagé : chaque travail rend ses résultats par sa fin |
+| 5. ouvrir les compositions et les inclusions (récursivement, une fois chacune), détecter les cycles, résoudre | travail de fond en pas | O(liens + objets des sources) | — |
+| 6. bâtir le document (édition) ; compter les objets et ranger les groupes | travail de fond en pas | une copie des valeurs | — |
+| 7. fin du travail de fond : suite interne de `scene.open` (commande globale) au nœud S2 du lot de service de la piste principale (`commandes.md` §3.7.1) ; S2 crée la piste si `into: new_track` (**en pause**, `frame.md` §3.8) et pose le chargement prêt dans son monde neuf ; pour une piste existante, il le dépose dans la file datée de cette piste (suite interne `scene.projection.apply`), que sa frontière range dans sa ressource ; puis le nœud S4 de la piste cible réserve les handles (§3.11, étape 2) | S2 de la piste principale ; frontière et S4 de la piste cible | une entrée de file ; 12 octets par entité | aucun travail réfléchi dans la frame |
+| 8. remplir les colonnes des lots de création avec les handles réservés | travail de fond en pas | une copie par colonne | — |
+| 9. installer le document dans le monde de sa piste d'édition (§3.15) et appliquer la projection | **lot de service** de la piste, nœud S4, sous `ecs.apply.batch_budget_fraction` du pas nominal, borné par ce qui reste du lot ; un groupe entier ou rien ; ce qui reste continue au lot de service suivant | O(entités du groupe) par lot | jamais plus d'un groupe au-delà du budget |
+| 10. fin : reprendre la piste créée selon `scene.load.resume` (ci-dessous) | lot de service, puis la réponse | — | `scene.loaded` (ou `scene.opened`), résultat du travail |
 
-**Rien ne bloque une frame** (D13, T-LAT-6) : les étapes 2 à 6 tournent hors de la frame ; la frame
-ne voit que les tranches de l'étape 7, bornées en **durée**, contrôlées entre deux groupes (un
-groupe est petit : un objet et son sous-arbre). Unreal borne la mise en place par un nombre
-d'objets entre deux contrôles d'échéance : un objet lourd dépasse (CL-34).
+Le nœud 1(e) de la frontière de `frame.md` §3.7 (« un `SpawnBatch` de chargement sous son
+budget ») n'est pas employé par la scène : tout ce qu'elle applique en volume passe par le lot de
+service (point 2 du tour d'accord).
+
+**Rien ne bloque une frame** (D13, T-LAT-6) : les étapes 2 à 6 et 8 tournent hors de toute étape ;
+une piste ne voit que les nœuds S4 des étapes 7 et 9, bornés en **durée**, contrôlés entre deux
+groupes (un groupe est petit : un objet et son sous-arbre). Unreal borne la mise en place par un
+nombre d'objets entre deux contrôles d'échéance : un objet lourd dépasse (CL-34).
+
+**Des travaux de fond écrits en pas, pour que toute la machine charge** (`ordonnanceur.md` §3.13,
+seconde passe). Quand aucune étape ne tourne (un écran de chargement), les workers de frame
+prennent aussi le travail de fond ; pendant le jeu, ils ne le prennent qu'entre deux étapes. Pour
+être pris ainsi, chaque travail de décodage, de résolution et de préparation respecte trois
+règles :
+
+1. il est **écrit en pas** : chaque appel traite des blocs **un par un** et rend `Continue` dès que
+   `should_yield()` le demande, sinon `Done` à la fin de sa tranche ; un bloc n'est jamais coupé ;
+2. la durée d'un pas est bornée par `tasks.background_step_budget_fraction` (`ordonnanceur.md`
+   §3.13 : un seizième de la période d'image visée, 1,04 ms à 60 images par seconde) : le test de
+   `should_yield()` se fait **à chaque objet**, entre deux blocs (la règle de `ordonnanceur.md` :
+   « au moins à chaque objet ou à chaque millier d'octets »), et un bloc se décode en quelques
+   microsecondes `[à mesurer : banc préparatoire prep-scene-formats, Q-SC1]` ; un bloc plus gros
+   que `scene.load.large_block_bytes` (une longue liste dans un composant) est décodé à part, par
+   un travail de la seule famille de service, pour qu'aucun pas ne dépasse son budget ;
+3. il ne fait **aucune entrée-sortie** : la lecture des fichiers (étape 2) est un autre travail,
+   déclaré bloquant, qui ne tourne que sur la famille de service ;
+4. il est **reprenable** (un curseur dans ses propres données : tranche, rang du bloc), **possède**
+   ses entrées et ses sorties, ne touche à aucun monde, lit `is_cancelled()` entre deux pas ; sa
+   fin revient dans la piste cible comme une **suite interne** déposée dans sa file datée
+   (`commandes.md` §3.7.1), que la frontière reçoit et laisse au nœud S4. Un travail qui dépasse
+   son budget trois fois de suite est rangé à la famille de service jusqu'à sa fin
+   (`ordonnanceur.md` §3.13) : c'est compté, et B10 le surveille.
 
 **Ce qu'on voit pendant le chargement** (`scene.load.reveal`) :
 
 | Mode | Effet | Pour |
 |------|-------|------|
-| `progressive` (défaut) | les groupes apparaissent dans le monde au fil des points de service, parents d'abord ; chaque groupe est entier ; la ressource d'état de la scène dit « en chargement » jusqu'à la fin | un monde ouvert, un chargement pendant le jeu |
-| `at_once` | tout est décodé et préparé hors de la frame, puis appliqué en **une** fois, au-delà du budget (une frame longue, mesurée et annoncée) | un écran de chargement, où une frame longue ne se voit pas |
+| `progressive` (défaut) | les groupes apparaissent dans le monde au fil des lots de service, parents d'abord ; chaque groupe est entier ; la ressource d'état de la scène dit « en chargement » jusqu'à la fin | un monde ouvert, un chargement pendant le jeu |
+| `at_once` | tout est décodé et préparé hors de toute étape, puis appliqué dans **un seul** lot de service, au-delà de son budget ; **seulement pour une piste en pause** (`frame.md` §3.8) : demandé pour une piste qui joue, le chargement passe en `progressive` et la réponse le dit (`scene.reveal_downgraded`) | un écran de chargement |
 
-**Annuler** (`job.cancel` sur le travail du chargement) : les tâches s'arrêtent au bloc suivant ;
-ce qui est déjà appliqué est retiré du monde, par tranches sous budget ; le monde revient à son
-état d'avant. Le résultat le dit (`stopped`, entités retirées). Un document ouvert en édition et
-annulé n'est pas ouvert.
+**Quand une piste créée pour le document se met à jouer** (`scene.load.resume`, demandé par
+`frame.md` §3.8 : la piste naît en pause et c'est la scène qui la relance). Défaut `at_end` : la
+scène la relance (`frame.resume`) au lot de service qui applique le dernier groupe, jamais avant :
+un monde qui simulerait avec la moitié de ses objets jouerait une autre partie (un objet qui tombe
+parce que son sol n'est pas encore là). `never` : la piste reste en pause et l'appelant la relance
+(un aperçu figé, un outil). Une **piste d'édition** créée pour le document n'est jamais relancée :
+un monde d'édition n'avance pas (`frame.md` §3.4) ; `scene.load.resume` ne s'applique qu'à une
+cible de jeu.
+
+**Ce que fait `at_once` aux autres pendant ce lot long** (`frame.md` §3.8). Seule la piste qu'on
+charge attend, et elle est de toute façon en pause : la durée du lot est relevée
+(`frame.service.overrun`). Les
+**autres pistes** continuent leurs lots sur les autres workers (le lot de service n'occupe que les
+workers de ses nœuds, un par magasin au plus pour l'application de l'ECS) ; sur une machine à peu de
+cœurs, leurs pas peuvent prendre du retard, compté comme tout retard. L'**étage d'images**
+continue de présenter avec les emplacements déjà publiés ; l'interpolation de la piste chargée
+reste sur son dernier pas, et les images sans nouveauté de cette piste sont comptées
+(`frame.image_skipped`, `frame.md` §3.8). Conséquence pour l'auteur d'un jeu : un écran de
+chargement **animé** vit dans une autre piste (ou dans l'interface, à partir de P3b), pas dans la
+piste qu'on charge ; c'est ce que dit la documentation d'utilisation du réglage.
+
+**Annuler** (`job.cancel` sur le travail du chargement) : les travaux s'arrêtent au pas suivant ;
+ce qui est déjà appliqué est retiré du monde, par lots de service sous budget ; le monde revient à
+son état d'avant. Le résultat le dit (`stopped`, entités retirées). Un document ouvert en édition
+et annulé n'est pas ouvert.
 
 **Les erreurs** : en **édition**, un document abîmé s'ouvre toujours (c'est pour le réparer) :
 chaque bloc fautif est gardé tel quel et listé ; en **jeu**, `scene.load.on_error` décide : `fail`
@@ -737,36 +898,78 @@ signalé). Au plus `scene.load.max_reported_errors` erreurs détaillées, puis u
 
 **Un million d'entités.** Ordre de grandeur, à confirmer : un fichier de quelques centaines de
 mégaoctets `[à mesurer : banc préparatoire prep-scene-formats, Q-SC7]` ; décodage proportionnel
-aux octets, réparti sur les workers de service ; application par l'ECS en parallèle par magasin
-(`ecs.md` §3.8). Seuils proposés en §12 (B1, B2). La mémoire de pointe d'une ouverture en jeu est
-d'environ deux fois les valeurs (les lots, puis le monde) le temps de l'application ; le texte du
-fichier est rendu dès le décodage de sa tranche.
+aux octets, réparti sur les workers qui prennent le travail de fond ; application par l'ECS en
+parallèle par magasin (`ecs.md` §3.8). Seuils proposés en §12 (B1, B2, B9). La mémoire de pointe
+d'une ouverture en jeu est d'environ deux fois les valeurs (les lots, puis le monde) le temps de
+l'application ; le texte du fichier est rendu dès le décodage de sa tranche.
 
 **Rien ne suppose le nombre de cœurs** (DEC-105). Le travail est découpé en **octets**, pas en
-nombre de workers : un fichier donne `taille / chunk_bytes` tâches, que la famille de service
-prend à mesure, quel que soit son nombre de workers et même s'il change pendant le chargement.
+nombre de workers : un fichier donne `taille / chunk_bytes` travaux, que les workers prennent à
+mesure, quel que soit leur nombre, et même s'il change pendant le chargement.
 
 | Machine | Ce que donne la règle |
 |---------|-----------------------|
-| un cœur, un worker de service | les tâches passent l'une après l'autre ; le chargement dure plus, la frame n'est bloquée par aucun verrou ni aucune attente (elle partage le cœur avec le service, comme le système le décide) |
-| deux à quatre cœurs | parallélisme limité par les workers de service |
-| la machine de référence (exemple, pas un défaut) | les workers de service de `ordonnanceur.md` ; les cœurs performance restent à la frame |
-| 32 à 64 cœurs et plus | autant de tâches que de tranches (un fichier de 256 Mio en tranches de 1 Mio : 256 tâches) ; l'étape séquentielle restante est le plan d'application de l'ECS, O(objets), que `ecs.md` découpe par archétype s'il devient le goulot (son §13) |
+| un cœur | un worker de frame et la famille de service se partagent le cœur ; sur un écran de chargement, le worker de frame prend les pas de chargement ; pendant le jeu, ils passent entre deux étapes ; aucune frame n'attend un verrou |
+| deux à quatre cœurs | sur un écran de chargement, tous les workers chargent ; pendant le jeu, la famille de service seule, plus les creux entre étapes |
+| la machine de référence (exemple, pas un défaut) | sur un écran de chargement, les douze workers chargent (huit de frame, quatre de service : `ordonnanceur.md` §3.13) ; pendant le jeu, les quatre de service et les creux |
+| 32 à 64 cœurs et plus | autant de travaux que de tranches (un fichier de 256 Mio en tranches de 1 Mio : 256 travaux) ; l'étape séquentielle restante est le plan d'application de l'ECS, O(objets), que `ecs.md` découpe par archétype s'il devient le goulot (son §13) |
+
+**Relire le texte à chaque lancement ?** Jusqu'à P4, chaque lancement d'un jeu en développement
+relit et décode le texte de ses scènes. Un **cache local de la forme décodée**, hors du dépôt,
+adressé par l'empreinte du fichier, a été pesé :
+
+| | |
+|---|---|
+| Ce qu'il rendrait | le décodage du texte remplacé par la lecture d'une forme binaire en colonnes ; sur 10⁶ objets, le décodage est l'essentiel du temps d'ouverture en jeu `[à mesurer : bench/scene-document, B1]` ; le reste (lire le fichier pour en calculer l'empreinte, appliquer au monde) demeure |
+| Sa clé | l'empreinte du fichier (`ContentHash`, déjà calculée pour détecter un fichier changé, §3.13), plus les empreintes de forme et les versions des types utilisés, plus la version du format : un type changé ou un moteur différent ne relit jamais un cache périmé |
+| Ce qu'il coûterait en P1 | un format binaire en colonnes, son écrivain et son lecteur, ses règles d'éviction et de taille sur le disque ; c'est, à la compression près, le format cuit de P4 (§3.17) et le cache local de son cook (`assets-registre-et-cook` EX-10) ; l'écrire en P1, c'est l'écrire deux fois |
+| Ce qu'il change en P1 | peu : les scènes de P1 (l'exemple, les tests, les bancs) comptent de 10³ à 10⁵ objets ; le seuil proposé pour 10⁵ objets en jeu est 0,5 s (§12, B1) |
+
+**Décision** : ne pas l'écrire en P1 ; **P4 le fournit**, par le cache local de son cook, adressé
+par la même clé, et `scene.open {mode: "play"}` dans un hôte de développement le consultera d'abord.
+Ce que P1 prépare : la clé (définie ici) et la forme résolue (§3.17). Si `bench/scene-document`
+montre qu'une scène de 10⁵ objets dépasse son seuil en P1, la question se repose avant P4.
 
 **Décharger** (`scene.close` en mode jeu, ou retrait d'une cible) : le module connaît les
 entités de la scène (sa carte ou la liste rendue par le chargement) ; il les détruit par
-tranches au point de service. Aucune collecte globale, aucun parcours du monde (contraire de
+tranches dans le lot de service de la piste. Aucune collecte globale, aucun parcours du monde (contraire de
 `OBJ-F37`, CL-33).
 
 ### 3.13 L'enregistrement
 
 | Étape | Où | Ce qui se passe |
 |-------|----|-----------------|
-| 1. `scene.save` | frontière | rien à faire si la révision est celle du dernier enregistrement : `unchanged`, aucun fichier touché. Sinon : les **tranches sales** (celles qui contiennent un objet modifié, ou l'en-tête) sont listées |
-| 2. instantané | frontière, sous `scene.save.snapshot_budget_us`, en une ou plusieurs frontières | chaque page d'objets d'une tranche sale est **copiée** (enregistrements et valeurs, en binaire, par colonnes) dans un tampon possédé, remis à une tâche de service. Une édition qui touche une page pas encore copiée la copie d'abord : l'instantané est l'état au moment de `scene.save`, sans verrou et sans arrêter l'édition |
-| 3. sérialiser | tâches de service, une par tranche | écrivain canonique ; texte en mémoire |
-| 4. écrire | tâche de service bloquante | pour chaque tranche : fichier temporaire à côté, rendu durable selon `scene.save.sync`, puis renommé sur l'ancien. Un arrêt brutal laisse l'ancien fichier ou le nouveau, jamais un mélange `[à mesurer : banc préparatoire prep-scene-formats, Q-SC6, règle 6]` |
-| 5. fin | frontière | révision enregistrée, document propre si aucune édition n'a eu lieu entre-temps ; `scene.saved {document, revision, files, bytes}` |
+| 1. `scene.save` | frontière de la **piste d'édition** du document (§3.15) | rien à faire si la révision est celle du dernier enregistrement : `unchanged`, aucun fichier touché. Sinon : les **tranches sales** (celles qui contiennent un objet modifié, ou l'en-tête) sont listées |
+| 2. instantané | frontière de la piste d'édition, sous `scene.save.snapshot_budget_fraction` du pas nominal ; ce qui reste, au nœud S4 des lots de service suivants de la piste | chaque page d'objets d'une tranche sale est **copiée** (enregistrements et valeurs, en binaire, par colonnes) dans un tampon possédé, remis à un travail de fond. Une édition qui touche une page pas encore copiée la copie d'abord : l'instantané est l'état au moment de `scene.save`, sans verrou et sans arrêter l'édition |
+| 3. sérialiser | travail de fond en pas, un par tranche (§3.12) | écrivain canonique ; texte en mémoire |
+| 4. écrire | tâche déclarée bloquante, famille de service | pour chaque tranche : fichier temporaire à côté, rendu durable selon `scene.save.sync`, puis renommé sur l'ancien ; puis le dossier est synchronisé |
+| 5. fin | suite interne du travail (`commandes.md` §3.7.1), appliquée à la frontière de la piste d'édition | révision enregistrée, document propre si aucune édition n'a eu lieu entre-temps ; `scene.saved {document, revision, files, bytes}` |
+
+**Ce que fait une synchronisation sous macOS** (lu le 2026-11-17 dans le source de la bibliothèque
+standard au commit de la toolchain du dépôt, 1.99.1, `58cf8f9c35b3`, fichier
+`library/std/src/sys/fs/unix.rs` ; et dans la page de manuel `fcntl(2)` de la machine) :
+
+| Appel | Sous macOS | Ce que dit le système |
+|-------|-----------|-----------------------|
+| `File::sync_all` | `fcntl(fd, F_FULLFSYNC)` (sur toute plateforme Apple ; `fsync` ailleurs) | « fait ce que fait `fsync`, puis demande au disque d'écrire sur le support permanent tout ce qu'il garde en tampon » ; comme elle **vide toute la file du disque** et fait **barrière**, « les données passées par `fsync` sur le même disque auparavant sont garanties durables quand l'appel revient » ; disponible sur APFS |
+| `File::sync_data` | **la même chose** : `F_FULLFSYNC` (la bibliothèque standard n'offre pas de synchronisation plus légère sur une plateforme Apple) | — |
+| `fsync` seul (la page `fsync(2)`) | les données quittent la machine pour le disque, mais le disque peut les garder en tampon et les écrire dans le désordre : après une coupure, « seulement une partie, ou rien » | — |
+
+D'où les trois valeurs de `scene.save.sync` :
+
+| Valeur | Ce qui est fait | Ce que cela garantit | Coût |
+|--------|-----------------|----------------------|------|
+| `full` | `sync_all` sur chaque fichier temporaire avant son renommage | chaque tranche est sur le support avant d'en remplacer l'ancienne | une vidange complète du disque par tranche `[à mesurer : banc préparatoire prep-scene-formats, Q-SC6]` |
+| `once` | `fsync` simple sur chaque fichier temporaire (`rustix::fs::fsync`, interface sûre), puis **un seul** `sync_all` sur le dernier, avant tous les renommages | la même chose, par la barrière que décrit la page de manuel : une seule vidange pour toutes les tranches | une vidange par enregistrement ; une dépendance de plus (`rustix`), seulement si la règle 6 la retient |
+| `none` | aucune synchronisation | un arrêt brutal du système peut perdre l'enregistrement (jamais mélanger deux versions d'une tranche, puisque le renommage reste) | aucun |
+
+Dans tous les cas, le renommage est fait **après** la synchronisation du fichier temporaire : un
+arrêt laisse l'ancienne tranche ou la nouvelle, jamais un fichier à moitié écrit. Ce qui reste
+`[à vérifier]` : qu'un `sync_all` sur le **dossier**, après les renommages, rende les renommages
+eux-mêmes durables sur APFS (la page de manuel parle des données d'un fichier, pas des entrées de
+dossier). Un banc ne peut pas le prouver (il faudrait couper le courant) : Q-SC6 en mesure le
+coût, la garantie se cherche dans la documentation d'Apple, et sans elle le design ne la promet
+pas.
 
 **Un fichier changé par quelqu'un d'autre.** À l'ouverture, le module garde l'empreinte
 (`ContentHash`) de chaque fichier lu ; avant d'écrire, il la compare à celle du fichier sur le
@@ -850,23 +1053,124 @@ identités) est `edit` : un pas par appel.
 
 **Où vit l'historique.** Les règles ci-dessus ne sont pas propres aux scènes : les matières (P3),
 les interfaces (P3b) et les autres documents à venir auront chacun leur historique (étude de
-Trillion3D, §4.2). Ce design propose donc que **la pile par document soit générique** (des pas
-`UndoEntry` en objets de trait, une pile par `DocumentId`, les commandes `history.*`), et qu'elle
-vive dans le socle, avec `StepSink`, dans `t3dd_command` (domaine `history`, déjà rangé dans le
-socle par `commandes.md` §9.3) ; `t3dd_scene` en fournit les pas de scène
-`[à accorder avec commandes.md]`. À défaut, elle vit dans `t3dd_scene`, qui possède alors le
-domaine `history` (§3.2).
+Trillion3D, §4.2). **La pile par document est donc générique et vit au socle**, dans
+`t3dd_command`, avec `StepSink` et les commandes `history.*` (point 10 du tour d'accord) ;
+`t3dd_scene` en fournit les pas (`UndoEntry` de scène, §4). Physiquement, la pile d'un document
+de scène est rangée **avec lui**, dans le monde de sa piste d'édition (§3.15) : la frontière de
+cette piste est son seul écrivain, comme le dit la ligne « historique d'annulation d'un
+document » de `commandes.md` §3.15.
 
 **Rejeu identique.** Les pas sont déterministes : même document de départ, mêmes commandes, mêmes
 identifiants tirés, mêmes numéros de pas, mêmes octets enregistrés (test
 `replay_gives_same_file`).
 
-### 3.15 Plusieurs clients à la fois
+### 3.15 Un document, un écrivain ; plusieurs clients, plusieurs pistes
 
-Une personne dans l'éditeur, un ou plusieurs agents par MCP : toutes les commandes passent par la
-même porte et sont appliquées dans **un ordre total**, à la frontière (`commandes.md` §5). Chaque
-commande voit l'état laissé par la précédente : il n'y a jamais de lecture d'un état à moitié
-écrit.
+**Le problème.** Un document a plusieurs mondes cibles, donc plusieurs pistes (édition, aperçu,
+partie en cours) ; leurs lots tournent en parallèle, chacun avec sa frontière (`commandes.md`
+§3.15, `frame.md` §3.4). Deux commandes sur le même document peuvent arriver au même instant sur
+deux frontières. Aucun verrou n'est permis. La réponse suit celle du registre des réglages
+(`reglages.md` §3.10 : un écrivain, des paquets déposés dans la file de chaque piste, le pas
+d'application relevé pour le rejeu), dans le cadre de `commandes.md` §3.15.
+
+**Où vit le document : dans le monde de sa piste d'édition.** Chaque document ouvert en édition a
+**une** piste d'édition, choisie à l'ouverture (`into`) : son monde porte le document, son
+historique, sa carte de projection et sa boîte de paquets sortants, dans une **ressource privée
+du module** (`EditedDocuments` ; son type n'est pas exporté, aucun système ne peut la déclarer).
+Le document voyage donc avec ce monde, comme entrée possédée de ses lots (R1, point 1 du tour
+d'accord) : il est tenu en `&mut` par celui qui tient ce monde en exclusif, et par personne
+d'autre. Son **seul écrivain** est, à chaque instant, soit le nœud de frontière de cette piste
+(commandes), soit le nœud S4 « projection de scène » du lot de service de cette piste (`frame.md`
+§3.8 : installation, projection en attente, suite d'un instantané d'enregistrement). Les deux ne
+coexistent jamais : un monde est dans un lot à la fois.
+
+**La ligne « document de scène » de `commandes.md` §3.15, définitive** (ce texte fait foi) :
+
+| Donnée | Qui l'écrit | Comment c'est sans verrou |
+|--------|-------------|---------------------------|
+| document de scène ouvert en édition, son historique, ses révisions | la **frontière de sa piste d'édition** (toute commande qui nomme le document, `scope = track` sur cette piste), ou le **nœud S4 du lot de service de cette même piste** (installation, projection en attente, suite d'un instantané) ; **jamais** la tâche des commandes globales (S2) : une commande globale qui concerne un document ouvert (fermer un document à la fermeture du projet, recharger un fichier changé sur le disque) dépose une demande que le S4 de la piste d'édition exécute | le document vit dans le monde de sa piste d'édition (ressource privée du module) : il a l'écrivain de ce monde, par possession (R1) |
+
+**Comment les commandes atteignent la ressource.** `WorldAccess` ne rend pas de référence nue sur
+une ressource : l'accès passe par une fermeture (`with_resource`, `with_resource_mut`, `ecs.md`
+§3.16 ; `EditCtx` s'y aligne). Une édition se fait donc en trois temps, sans allocation : (1) dans
+la fermeture sur `EditedDocuments`, `plan`, application au document, pas d'annulation, et les
+opérations de projection écrites dans un **tampon de projection** que la ressource garde, qui est
+**sorti** de la ressource à la fin de la fermeture (`std::mem::take` d'un `Vec` dont la capacité
+est gardée) ; (2) hors de la fermeture, ces opérations sont appliquées au monde ; (3) une seconde
+fermeture remet le tampon vidé à sa place. Le monde et le document ne sont jamais empruntés en
+même temps, et aucun tampon n'est réalloué en régime établi.
+
+| Donnée | Où elle vit | Son seul écrivain | Comment c'est sans verrou |
+|--------|-------------|-------------------|---------------------------|
+| document, historique, révisions | ressource privée du monde de la piste d'édition | la frontière de cette piste, ou le nœud S4 de son lot de service | possession du monde (R1) |
+| carte de projection d'un monde cible, état de la scène chargée | ressource privée de **ce** monde | la frontière ou le nœud S4 de cette piste | idem |
+| paquets de changements vers un autre monde | boîte sortante (dans le monde de la piste d'édition), puis **file d'entrée datée de la piste cible**, comme suite interne d'une commande (`commandes.md` §3.7.1) | produits par la frontière de la piste d'édition ; consommés par la frontière de la piste cible | la file d'entrée de `commandes.md` §3.15 : plusieurs producteurs, un consommateur |
+| travail en attente d'une piste (chargement prêt, reste d'un paquet, suite d'un instantané) | ressource privée du monde de cette piste | posé par sa frontière (qui reçoit la suite interne de fin d'un travail de fond), consommé par son nœud S4 | possession du monde ; un drapeau atomique par piste dit au conducteur qu'un S4 est à demander |
+| catalogue des documents ouverts (identité → piste d'édition, chemin, état) et index des documents | état du module, hors de tout monde, prêté au lot de service de la piste principale comme un module (`frame.md` §3.8) | le nœud S2 (commandes globales) du lot de service de la piste principale | un écrivain ; ses lecteurs sont les commandes globales, au même nœud ; capacité réservée à l'allumage du module (`scene.documents.max_open`) |
+| fichiers | le disque | les travaux d'écriture de §3.13, un par tranche | un fichier par tâche |
+
+**À quelle frontière une commande prend son rang.**
+
+| Commande | Portée (`commandes.md` §3.15) | Où elle prend son rang | Où elle s'exécute |
+|----------|-------------------------------|------------------------|-------------------|
+| toute commande qui nomme un document ouvert en édition : `scene.*` d'édition et de lecture, `history.*` | `track`, la piste **d'édition du document** | la frontière de cette piste : `(piste d'édition, pas, rang)` ; toutes les commandes sur un même document, de tous les clients, passent par cette seule file : **ordre total par document** | la même frontière (écritures au nœud 1, lectures au nœud 2 de `frame.md` §3.7) |
+| `scene.open`, `scene.create`, `scene.list`, `scene.document.*`, `scene.migrate`, `scene.validate` et `scene.diff` sur des chemins | `global` | la frontière de la piste principale | le lot de service qui suit (`commandes.md` §3.15) ; un travail de fond pour le lourd |
+| `scene.close` d'une scène chargée en jeu, `scene.projection.*` | `track`, la piste du monde visé | sa frontière | sa frontière, puis son lot de service |
+
+**Comment une commande arrive à la bonne piste.** Par l'enveloppe, comme toute commande
+`scope = track` (`commandes.md` §3.15, « Nommer sa piste ») : elle porte `track`, la piste
+principale par défaut. Trois règles suffisent, sans rien demander de plus au point d'entrée :
+
+1. un document s'ouvre par défaut dans la **piste principale** (`into` absent) : le cas courant —
+   un éditeur, un agent, un document — ne nomme jamais de piste ;
+2. `scene.open` rend la piste d'édition du document, et `scene.list` la donne pour chaque document
+   ouvert : un client qui a ouvert ailleurs sait où envoyer ;
+3. une commande qui nomme un document dont la piste d'édition n'est pas celle de l'enveloppe rend
+   `scene.wrong_track`, avec la bonne piste dans `hint_command` ; un document fermé, ou dont la
+   piste d'édition a changé entre-temps, rend la même erreur : jamais une écriture au mauvais
+   endroit, et le client renvoie sans rien perdre.
+
+Un **routage automatique** (le point d'entrée lit la piste d'édition dans une table publiée par le
+module) est écarté pour P1 (§11) : il ferait lire au point d'entrée un état propre à un module, et
+ne retire qu'un renvoi dans le cas rare d'un document ouvert hors de la piste principale.
+
+**Comment chaque monde cible reçoit sa projection, et à quel pas.**
+
+| Monde | Quand | Comment |
+|-------|-------|---------|
+| celui de la **piste d'édition** | au pas où la commande est appliquée | dans la même frontière, après la commande, tant que le budget de la frontière (`command.boundary_budget_permille`) n'est pas dépassé, changement par changement, l'échéance vérifiée entre deux changements ; ce qui reste passe au lot de service qui suit ce pas. C'est ce que devient « la projection petite dans la même frontière » : une borne en durée, et non plus en nombre de changements |
+| un **autre monde cible** (aperçu, partie en cours avec `scene.play.live_edit`) | au **premier pas que sa piste n'a pas encore commencé** quand le paquet est déposé | la frontière de la piste d'édition produit, pour chaque cible, un **paquet** : le `ChangeSet` de la révision, valeurs encodées, possédé, marqué `(document, révision)` ; elle le dépose dans la **file d'entrée datée de la piste cible** comme une **suite interne** (`commandes.md` §3.7.1 : un appel de `scene.projection.apply`, qui n'est pas offert aux clients) ; la frontière de la cible l'applique au nœud 1, sous le budget des commandes, et laisse le reste à son nœud S4 ; les paquets d'un document s'appliquent dans l'ordre des révisions (une seule piste les produit, une seule file les reçoit). File pleine : le paquet attend dans la boîte sortante, la cible prend du retard et le dit (`scene.projection.list`) ; au-delà de `scene.projection.outbox_max_bytes`, la cible est reprojetée depuis un instantané |
+| un monde cible **ajouté** (`scene.projection.add`) | quand sa projection initiale est prête | le nœud S4 de la piste d'édition prend un instantané du document (comme §3.13), un travail de fond prépare les lots de création, le lot de service de la cible les applique ; les paquets de révision postérieure à l'instantané suivent |
+
+**Ce que lit un `scene.*` venu d'une autre piste** : rien d'une autre piste. Toute lecture qui nomme
+un document passe par sa piste d'édition, au nœud de lecture partagé de sa frontière ; elle voit le
+document **après** les écritures de ce pas. Le monde d'une autre piste se lit, lui, par `entity.*`
+et `component.*` sur cette piste (la projection, pas le document).
+
+**Le rejeu redonne le même document et les mêmes mondes.**
+
+1. Chaque commande sur un document est relevée par sa piste d'édition avec `(pas, rang)`
+   (`commandes.md` §3.8.2) ; rejouées à leur pas, elles redonnent le même document, les mêmes
+   identifiants tirés (§3.8), les mêmes numéros de pas d'annulation, donc les mêmes paquets.
+2. Chaque paquet arrive dans la piste cible comme une **suite interne**, donc comme un appel : le
+   relevé des appels de la cible l'inscrit avec `(piste, pas, rang)` (`commandes.md` §3.8.3), comme
+   toute commande. Le rejeu remet chaque appel dans la file de sa piste, à son pas (`frame.md`
+   §3.11) : le paquet est appliqué à ce pas, ni avant ni après ; si la piste d'édition rejouée ne
+   l'a pas encore produit à cet instant, la cible l'attend à ce pas, comme elle attend un appel du
+   script. Rien de propre à la scène n'est ajouté au rejeu ; ce que le nœud S4 applique ensuite
+   suit l'ordre des groupes, le même à chaque partie, et son pas est relevé avec la tranche.
+3. Les commandes globales (`scene.open`…) ont leur pas et leur rang dans l'ordre de la piste
+   principale ; la fin d'un chargement arrive dans la piste cible comme une suite interne, relevée
+   avec son pas comme un paquet ; l'installation du document au nœud S4 suit.
+
+Test `replay_two_tracks_same_documents_and_worlds` : un document projeté dans deux mondes, des
+commandes de deux clients, rejoué au plus vite sur un worker ; empreintes du document et des deux
+mondes égales à chaque pas relevé.
+
+**Plusieurs clients sur le même document.** Une personne dans l'éditeur, un ou plusieurs agents
+par MCP : toutes leurs commandes sur un document passent par la file de sa piste d'édition et
+sont appliquées dans **un ordre total**. Chaque commande voit l'état laissé par la précédente :
+il n'y a jamais de lecture d'un état à moitié écrit.
 
 **Une révision par document, une par objet.** Le document a une révision (`Revision`, entier
 croissant à chaque pas, à chaque annulation et à chaque réfection) ; chaque objet garde la
@@ -881,31 +1185,46 @@ révision de sa dernière modification. Toute commande d'édition accepte, au ch
 C'est la forme des requêtes conditionnelles de HTTP (§8). Les lectures rendent toujours la
 révision du document et celle de chaque objet rendu.
 
-**Une personne au milieu d'un geste.** Une commande d'un autre appelant qui touche des objets
-qu'un geste ouvert est en train de modifier attend la fin du geste, au plus
-`scene.edit.gesture_wait_ms` (elle rend `pending` si l'appelant n'attend pas) ; au-delà, elle rend
-`conflict` (« une modification en cours touche ces objets »). Une commande qui touche d'autres
-objets passe tout de suite : son pas se range avant celui du geste, et les deux se défont
+**Une personne au milieu d'un geste.** Les gestes ouverts sont propres à la piste (`commandes.md`
+§3.15) ; ceux d'un document sont donc tous dans sa piste d'édition. Une commande d'un autre
+appelant qui touche des objets qu'un geste ouvert est en train de modifier attend la fin du geste,
+au plus `scene.edit.gesture_wait_ms` (elle rend `pending` si l'appelant n'attend pas) ; au-delà,
+elle rend `conflict` (« une modification en cours touche ces objets »). Une commande qui touche
+d'autres objets passe tout de suite : son pas se range avant celui du geste, et les deux se défont
 indépendamment (clés disjointes). La règle porte sur les objets, pas sur qui appelle.
 
 **Ce que l'appelant reçoit**, en plus de l'enveloppe de `commandes.md` : la révision après la
 commande, le numéro du pas, les identifiants créés, et les avertissements (historique coupé,
 références devenues pendantes, surcharges devenues orphelines).
 
+**Une piste naît avec son monde** (`frame.md` §3.4 et §3.8, `ecs.md` §13). C'est
+`scene.open {into: "new_track"}` qui la demande : à la fin du travail de fond, une commande
+globale « piste nouvelle pour ce document » passe au nœud S2 du lot de service de la piste
+principale, qui crée un monde neuf (`World::new`) et la piste, **en pause** ; la projection
+initiale arrive ensuite par S4 ; la scène la relance selon `scene.load.resume` (§3.12). Fermer le
+document (`scene.close`) retire la piste s'il l'a créée et que rien d'autre ne s'y trouve : une
+commande globale au nœud S2, au retour du monde (`frame.md` §3.8). Ni `world.create` ni
+`frame.track.create` n'existent : une piste naît avec le monde que crée la commande qui en a
+besoin.
+
 ### 3.16 Les réglages de scène
 
-La source « scène » de `reglages.md` (rang 4) est la table `[settings]` du **document racine**
-d'une piste (celui qu'on a ouvert ou chargé, pas ceux qu'il inclut ou instancie) :
-`[settings.values]` (valeurs directes) et `[settings.select]` (choix de profils), mêmes clés et même
-sens que les sections `[values]` et `[select]` du format `t3dd.settings.v1`.
+La source « scène » de `reglages.md` (rang 4) est **par monde** : c'est la table `[settings]` du
+**document racine de chaque monde** (celui qu'on a ouvert ou chargé dans la piste, pas ceux qu'il
+inclut ou instancie) : `[settings.values]` (valeurs directes) et `[settings.select]` (choix de
+profils), mêmes clés et même sens que les sections `[values]` et `[select]` du format
+`t3dd.settings.v1`. Elle ne porte que des réglages `scope = track` (`reglages.md` §3.4).
 
 | Règle | |
 |-------|---|
-| un document inclus ou instancié qui porte des réglages | ses réglages ne sont pas appliqués ; `scene.settings_ignored` le dit une fois (REG-14 : rien sans effet en silence) ; ils redeviennent actifs s'il est ouvert comme racine |
-| au chargement | la table est validée par le registre de réglages (bornes, types, écrivain `author`) ; une valeur refusée est gardée telle quelle et signalée avec son fichier et sa ligne |
-| un réglage d'un module absent | gardé tel quel, signalé (`scene.setting_unknown`, avec le module) (`reglages.md`, attendu 3 ; EX-18 de `pilotage`) |
-| prise d'effet | la table validée est échangée à la frontière (`reglages.md` §3.4) |
-| commandes | `scene.setting.set`, `scene.setting.clear`, `scene.setting.list` : classe `edit`, un pas par appel |
+| un réglage global dans la table d'une scène | `scene.setting.set` le refuse (`setting.source_not_allowed`, code de `reglages.md`) ; trouvé dans un fichier, il est **gardé** tel quel et signalé, jamais appliqué |
+| un document inclus ou instancié qui porte des réglages | ses réglages ne sont pas appliqués ; `scene.settings_ignored` le dit une fois (REG-14 : rien sans effet en silence) ; ils redeviennent actifs s'il est ouvert comme racine d'un monde |
+| au chargement | la table est lue par le **même lecteur de valeurs** que les fichiers de réglages (`ReflectReader`, §3.4), avec la position de chaque entrée (document, ligne, colonne), puis remise comme une source préparée (`reglages.md` §3.11) ; une valeur refusée est gardée telle quelle dans le document et signalée avec sa position, une erreur par entrée |
+| un monde qui **naît** de son document (`into: new_track`, ou ouverture dans une piste vide) | la table, validée par le travail de fond du chargement, est donnée à la naissance de la piste par le nœud des réglages du lot de service qui l'installe : elle vaut **dès le pas 0** (`reglages.md` §3.11) |
+| un document ouvert dans une piste qui joue déjà | la version qui en sort vaut à l'étape 1c du premier pas de cette piste pas encore commencé, relevé pour le rejeu |
+| un réglage d'un module absent | gardé tel quel, signalé (`setting.module_absent_kept`, `reglages.md` §3.11), reprend effet si le module est ajouté (EX-18 de `pilotage`) |
+| prise d'effet | au pas où la piste applique la version (`reglages.md` §3.10, étape 1c), relevé pour le rejeu |
+| commandes | `scene.setting.set`, `scene.setting.clear`, `scene.setting.list` : classe `edit`, un pas par appel, à la frontière de la piste d'édition (§3.15) ; la nouvelle table part ensuite, comme une source préparée, vers la tâche de réglages |
 
 ### 3.17 Ce que ce design laisse au format cuit, et ce qu'il lui garantit
 
@@ -945,21 +1264,40 @@ pub enum ProjectionTarget { NewTrack { name: NameId }, Track(TrackId), None }
 pub struct OpenRequest { pub source: DocumentSource, pub mode: OpenMode, pub target: ProjectionTarget,
                          pub read_only: bool, pub types: Option<TypeFilter> }   // types: selective decode (§3.10)
 
-/// All open documents, loaded scenes, the document index and running jobs of one host.
-pub struct SceneSession { /* documents, projections, index, jobs, settings */ }
-impl SceneSession {
-    pub fn open(&mut self, request: OpenRequest, jobs: &dyn BackgroundRunner) -> Result<LoadTicket, SceneError>;
-    /// Called at the track's service point (frame.md §3.8): apply queued projection work.
-    pub fn apply_pending(&mut self, track: TrackId, world: &mut World, budget: NanoDuration) -> ApplyProgress;
-    pub fn plan(&self, document: DocumentId, edit: &Edit) -> Result<ChangeSet, SceneError>;      // pure: dry run
-    pub fn apply(&mut self, document: DocumentId, edit: &Edit, ctx: &mut EditCtx<'_>)
-        -> Result<EditOutcome, SceneError>;                                                      // one step, projects
-    pub fn save(&mut self, document: DocumentId, options: SaveOptions, ctx: &mut PersistCtx<'_>)
-        -> Result<SaveTicket, SceneError>;
-    pub fn resolve_ref(&self, reference: &ObjectRef, document: Option<DocumentId>) -> Result<ResolvedObject, SceneError>;
-    pub fn resolved_form(&self, document: DocumentId, out: &mut dyn ResolvedSink) -> Result<ResolveReport, SceneError>; // §3.17
-    pub fn close(&mut self, document: DocumentId) -> Result<(), SceneError>;
+/// Global state of the module, outside any world: catalog of open documents (document -> edit
+/// track), document index, running jobs. Lent like a module to node S2 of the main track's
+/// service batch only (frame.md §3.8): one writer, no other reader.
+pub struct SceneCatalog { /* catalog, index, jobs; capacity reserved when the module is enabled */ }
+impl SceneCatalog {
+    pub fn open(&mut self, request: OpenRequest, jobs: &dyn BackgroundRunner) -> Result<LoadTicket, SceneError>; // global
 }
+
+/// Private resource of a world (type not exported: no system can declare access to it).
+/// In the edit track's world: the documents edited there, their histories, outboxes.
+/// In any target world: its projection maps, loaded-scene records, and the receiving end of the
+/// track's scene inbox (bounded queue: ready loads and projection packets, many producers).
+struct EditedDocuments { /* documents, histories (t3dd_command generic store), maps, outboxes, inbox, projection buffer */ }
+
+/// Node S4 "scene projection" of a track's service batch (frame.md §3.8): exclusive, world in &mut.
+/// No lent session: everything per track lives in the world, so two tracks' batches never share state.
+/// Reserves entity handles for a ready load, installs documents, applies whole groups under budget.
+pub fn apply_pending(track: TrackId, world: &mut World, budget: StepBudget) -> ApplyProgress;
+/// Read by the conductor before scheduling S4: one atomic load, set by the inbox's producers.
+pub fn has_pending(track: TrackId, flags: &PendingFlags) -> bool;
+
+/// Command handlers reach EditedDocuments through WorldAccess::with_resource_mut (ecs.md §3.16):
+/// closure 1 edits the document and fills the projection buffer, taken out with its capacity;
+/// the buffer is applied to the world outside the closure; closure 2 puts the buffer back.
+pub fn plan(documents: &EditedDocuments, document: DocumentId, edit: &Edit) -> Result<ChangeSet, SceneError>; // pure
+pub fn apply(world: &mut dyn WorldAccess, document: DocumentId, edit: &Edit, ctx: &mut EditCtx<'_>)
+    -> Result<EditOutcome, SceneError>;                       // one step; projects into this world; queues packets
+pub struct ProjectionPacket { pub document: DocumentKey, pub revision: Revision, pub changes: EncodedChangeSet }
+pub fn save(world: &mut dyn WorldAccess, document: DocumentId, options: SaveOptions, ctx: &mut PersistCtx<'_>)
+    -> Result<SaveTicket, SceneError>;                        // snapshot under budget, then background work
+pub fn resolve_ref(documents: &EditedDocuments, reference: &ObjectRef) -> Result<ResolvedObject, SceneError>;
+pub fn resolved_form(documents: &EditedDocuments, document: DocumentId, out: &mut dyn ResolvedSink)
+    -> Result<ResolveReport, SceneError>;                     // §3.17
+pub fn scan_types(file: &[u8]) -> Result<TypesUsed, SceneError>;   // block headers only, for project.module.suggest
 
 pub enum Edit {
     CreateObjects { parent: Option<ObjectRef>, after: Option<ObjectRef>, objects: EditValues, copy_of: Option<ObjectRefs> },
@@ -980,6 +1318,9 @@ pub enum Edit {
 pub struct ChangeSet { /* ordered changes with their keys (object, type, field); counts per kind */ }
 
 /// Where decoded records go: the document (edit mode) or the ECS spawn batches (play mode).
+/// Component values are built by t3dd_reflect's ReflectReader, fed with value events that the
+/// scene's syntax layer translates from toml_parser events (one component table at a time, §3.4).
+/// Unknown fields come back through UnknownSink with the span of their whole value.
 pub trait RecordSink {
     fn object(&mut self, head: &ObjectHead<'_>) -> Result<(), SceneError>;
     fn component(&mut self, key: ComponentKey, value: &dyn Reflect) -> Result<(), SceneError>;
@@ -996,7 +1337,7 @@ pub enum ValueOp { RenameField { from: &'static str, to: &'static str }, RemoveF
                    AddField { name: &'static str, value: &'static str }, ScaleNumber { field: &'static str, factor: f64 },
                    RenameVariant { field: &'static str, from: &'static str, to: &'static str } }
 
-// ---- forms given to commandes.md (to be agreed: they may live in t3dd_command, §3.14) ----
+// ---- forms given to commandes.md: the generic history lives in t3dd_command (§3.14) ----
 /// One undo step of one document kind. Object-safe: the history store is generic.
 pub trait UndoEntry: Send {
     fn label(&self) -> CommandName;
@@ -1012,7 +1353,7 @@ impl ObjectRef { pub fn parse(text: &str) -> Result<Self, SceneError>; pub fn wr
 
 pub enum SceneError { FormatTooNew, ParseFailed(SourceSpot), TypeVersionTooNew(SourceSpot), MigrationMissing(SourceSpot),
                       CompositionCycle, DocumentNotFound, ObjectIdDuplicate, DocumentIdDuplicate, AmbiguousPath,
-                      ReadOnly, UnsavedChanges, FileChangedOnDisk, Conflict(ConflictReport), DepthExceeded,
+                      ReadOnly, UnsavedChanges, FileChangedOnDisk, Conflict(ConflictReport), DepthExceeded, WrongTrack(TrackId),
                       Reflect(ReflectError), Ecs(EcsError) }
 pub struct SourceSpot { pub file: ProjectPath, pub line: u32, pub column: u32, pub object: Option<StableId> }
 ```
@@ -1021,20 +1362,23 @@ pub struct SourceSpot { pub file: ProjectPath, pub line: u32, pub column: u32, p
 
 | Travail | Où | Quand | Synchronisation |
 |---------|----|-------|-----------------|
-| commande `scene.*` de lecture | frontière de commandes (`commandes.md` §5), en parallèle des autres lectures | début du pas | `&SceneSession` |
-| commande `scene.*` d'édition : plan, application au document, pas, petite projection | frontière, l'une après l'autre | début du pas | `&mut SceneSession` et le monde de `EditCtx` |
-| essai à blanc | frontière | — | `&SceneSession` (le plan est pur) |
-| lecture d'un fichier, écriture d'un fichier | tâche de service déclarée bloquante | après `scene.open`, pendant `scene.save` | tampons possédés ; fin rendue par la file de fin du travail |
-| découpage, décodage, migration, validation, résolution, préparation des lots, sérialisation | tâches de service, en parallèle | pendant un chargement ou un enregistrement | chaque tâche possède ses entrées et ses sorties (`'static`, `ordonnanceur.md` §3.9) ; aucun verrou |
-| application d'une projection volumineuse, retrait d'une scène | point de service de la piste (`frame.md` §3.8) | entre deux pas, sous budget | `&mut World` tenu par le conducteur `[à accorder avec frame.md : un crochet de service pour la scène]` |
-| instantané pour l'enregistrement | frontière, sous budget | après `scene.save` | `&SceneSession` ; copie avant écriture des pages non copiées |
-| index des documents | tâche de service | au démarrage du module, puis sur commande | résultat échangé à la frontière |
+| commande `scene.*` de lecture sur un document | nœud de lecture partagé de la frontière de sa **piste d'édition** (`frame.md` §3.7, nœud 2) | début du pas de cette piste | lecture du monde de cette piste, donc de sa ressource privée |
+| commande `scene.*` d'édition : plan, application au document, pas, projection dans ce monde | nœud exclusif de frontière de la piste d'édition (nœud 1), l'une après l'autre | début du pas | `&mut World` de cette piste, par `WorldAccess` (R1) |
+| essai à blanc | idem, nœud de lecture | — | lecture seule ; le plan est pur |
+| paquets de projection vers un autre monde | produits par la frontière de la piste d'édition, appliqués par la frontière de la piste cible | premier pas que la cible n'a pas commencé | file datée de la piste cible, un consommateur (§3.15) |
+| commandes globales (`scene.open`, `scene.list`, `scene.document.*`…) ; création et retrait d'une piste pour un document | lot de service de la piste principale, nœud S2 (commandes globales) | après le lot où elles sont acceptées | le catalogue, prêté au seul S2 : un écrivain |
+| lecture et écriture d'un fichier | tâche déclarée bloquante, famille de service seulement | après `scene.open`, pendant `scene.save` | tampons possédés ; fin rendue par la fin du travail |
+| découpage, décodage, migration, validation, résolution, préparation des lots, sérialisation | **travaux de fond en pas** (`ordonnanceur.md` §3.13) : famille de service, et workers de frame quand aucune étape ne tourne | pendant un chargement ou un enregistrement | chaque travail possède ses entrées et ses sorties (`'static`) ; `should_yield()` entre deux blocs ; aucun verrou |
+| réservation des handles d'un chargement, installation d'un document, application d'une projection volumineuse ou d'un paquet en retard, retrait d'une scène, suite d'un instantané | nœud S4 « projection de scène » du **lot de service** de la piste (`frame.md` §3.8), demandé seulement si la boîte de la piste n'est pas vide (une lecture atomique) | entre deux lots de pas, sous `ecs.apply.batch_budget_fraction` du pas nominal, borné par ce qui reste de `frame.service.budget_fraction` | `&mut World`, entrée possédée du lot ; tout l'état par piste est dans ce monde |
+| instantané pour l'enregistrement | frontière de la piste d'édition, sous `scene.save.snapshot_budget_fraction`, puis nœud S4 des lots de service | après `scene.save` | copie avant écriture des pages non copiées |
+| index des documents | travail de fond | au démarrage du module, puis sur commande | résultat remis au catalogue par une suite interne, au nœud S2 de la piste principale |
 | module allumé sans commande | **rien** | — | — |
 
 **Place dans le pipelining (D3).** Le module n'a **aucun système** dans le graphe de simulation :
-il n'ajoute rien à l'étage N+1, rien à la préparation du rendu N, rien au GPU N-1. Son travail
-au fil des frames se réduit aux tranches d'application au point de service, bornées en durée, et
-aux commandes de la frontière.
+il n'ajoute rien à l'étage N+1, rien à la préparation du rendu N, rien au GPU N-1. Son travail au
+fil des frames se réduit aux commandes de la frontière et aux nœuds de lots de service, bornés en
+durée ; le conducteur ne fait rien pour lui, sinon constater qu'un lot de service est demandé
+(point 2 du tour d'accord).
 
 ## 6. Mémoire
 
@@ -1044,15 +1388,15 @@ aux commandes de la frontière.
 |--------|-------------|--------|
 | enregistrements d'objets | un tableau dense d'`ObjectRecord` indexé par `ObjectSlot` (handle générationnel du document) : identité (16), parent (4), nom (`NameId`, 4), clé d'ordre (8 en ligne, plus longue dans une arène), révision (8), tranche et drapeaux (4), liste des composants (4 couples type-ligne en ligne, au-delà dans une arène) | ≈ 80 octets `[à mesurer : bench/scene-document, B4]` |
 | index identité → objet | `FastMap<StableId, ObjectSlot>` (`core.md`) | ≈ 32 octets par objet |
-| valeurs des composants | **une colonne typée par type de composant** (`Vec<T>` derrière une colonne effacée fournie par l'ECS, `[à accorder avec ecs.md]`), avec l'objet propriétaire de chaque ligne | la taille du type, plus 4 octets |
+| valeurs des composants | **une colonne typée par type de composant** (`DetachedColumn` de `ecs.md` §3.8 : `Vec<T>` derrière une colonne effacée, qui copie ses lignes vers celles d'un `SpawnBatch`), avec l'objet propriétaire de chaque ligne | la taille du type, plus 4 octets |
 | blocs gardés (inconnus, trop récents, invalides), commentaires | le texte d'origine dans une arène par document, des plages par objet | rare ; proportionnel à ce qui est gardé |
 | surcharges | par instance, triées par cible ; valeurs encodées dans une arène | proportionnel aux surcharges |
 | historique | arène d'octets par document, bornée par `history.max_bytes` | borné |
 | carte de projection | un `EntityRef` par objet et par cible | 8 octets par objet et par cible |
 
 Aucun `Rc` ni `Arc` : les objets se désignent par `ObjectSlot` et `StableId`, les entités par
-`EntityRef` ; le document appartient à la session du module, qui le prête à la frontière et au
-point de service. Les tâches de service reçoivent des **copies possédées** (instantanés, tampons
+`EntityRef` ; le document appartient au monde de sa piste d'édition (ressource privée, §3.15), et
+n'est tenu que par qui tient ce monde : la frontière ou le nœud S4 de son lot de service. Les travaux de fond reçoivent des **copies possédées** (instantanés, tampons
 de décodage), jamais une référence au document.
 
 **Le chargement** : le texte d'une tranche est rendu dès qu'elle est décodée ; les tampons de
@@ -1067,7 +1411,7 @@ prep-scene-formats, Q-SC3 pour la part du lecteur]`.
 |--------|-------------|
 | frame sans commande `scene.*`, documents ouverts ou non | **0** (aucun système, aucune lecture) ; test `idle_scene_allocates_nothing` sous l'allocateur de comptage de `core.md` |
 | une édition à la frontière | 0 en régime établi pour un champ changé (arène de l'historique réservée par blocs, tables du document à capacité gardée) ; une création d'objets fait grandir les tables par doublement, compté et visible (`scene.status`) |
-| tranche d'application au point de service | celles de l'ECS (`SpawnBatch` : 0 tant qu'un bloc a de la place, `ecs.md` §3.11) |
+| tranche d'application dans un lot de service | celles de l'ECS (`SpawnBatch` : 0 tant qu'un bloc a de la place, `ecs.md` §3.11) |
 | tâches de service | permises (hors frame), réutilisées d'un travail à l'autre |
 
 **Quand rien ne change** : rien. Pas de sondage du disque, pas de comparaison périodique entre
@@ -1080,7 +1424,7 @@ document et monde, pas de minuterie ; l'index des documents ne se relit que sur 
 |---|:---:|---|---|
 | D1 | oui | Le document est un ensemble de tableaux indexés par handles générationnels (`ObjectSlot`) et par identités (`StableId`), sans `Rc`, `Arc` ni pointeur ; aucune collecte : un objet retiré l'est par la commande qui le retire, ses entités par la projection ; décharger une scène ne parcourt pas le monde | relecture du code (aucun `Rc`, `Arc`) ; test `unload_touches_only_its_entities` (compte des entités visitées) |
 | D2 | oui | Lecture, décodage, migration, résolution et sérialisation en tâches de service parallèles, découpées en octets ; aucun thread à soi ; aucun verrou partagé | test `load_same_document_1_and_n_workers` (même document, même empreinte du monde) ; `bench/scene-document` B1 à 1, 2, 4, 8 workers |
-| D3 | oui | Aucun système de scène dans le graphe de simulation ; seules des tranches bornées au point de service, entre deux pas ; aucune attente entre étages | `bench/scene-document` B2 (part de la frame) ; C-5 (`frame.md`) |
+| D3 | oui | Aucun système de scène dans le graphe de simulation ; seuls des nœuds de lot de service bornés en fraction du pas, entre deux lots de pas ; aucune attente entre étages | `bench/scene-document` B2 (part de la frame) ; C-5 (`frame.md`) |
 | D4 | oui | Aucune allocation quand aucune commande ne touche une scène ; éditions sans allocation en régime établi ; colonnes typées, pas d'allocation par valeur ni par objet | tests `idle_scene_allocates_nothing`, `field_edit_allocates_nothing` (allocateur de comptage de `core.md`) |
 | D5 | oui | Lecture et écriture conduites par la réflexion statique de `ecs.md` : **aucune ligne de code par composant** ; migrations déclarées en données | test `new_component_round_trips_without_scene_code` (un type de test dérivé, jamais nommé dans `t3dd_scene`, s'écrit et se relit) |
 | D6 | non | sans objet : aucun shader, aucun pipeline | — |
@@ -1131,7 +1475,7 @@ Défauts locaux relevés par les specs (ceux du modèle objet en mémoire, `OBJ-
 | `T-CPU-5` files sans verrou | MUST | oui | résultats des tâches par les files de fin ; aucun verrou entre la frame et les tâches | mesurable |
 | `T-CPU-6` pas fixe | MUST | sans objet | le module n'a pas de système à pas fixe | — |
 | `T-CPU-7` grandes pages | SHOULD | non | aucune grande table chaude parcourue à chaque frame | spécifiée seulement |
-| `T-CPU-8` changements différés en lot | SHOULD | oui | la projection passe par `SpawnBatch` et par les changements de l'ECS au point de service | mesurable |
+| `T-CPU-8` changements différés en lot | SHOULD | oui | la projection passe par `SpawnBatch` et par les changements de l'ECS dans le lot de service | mesurable |
 | `T-LAT-6` rien de bloquant dans une frame | MUST | oui | lecture, écriture, décodage, sérialisation hors frame ; tranches bornées | mesurable |
 | `T-PIL-1` registre unique | MUST | oui | toutes les commandes de §9 déclarées par le mécanisme de `commandes.md` | mesurable |
 | `T-PIL-2` sans fenêtre | MUST | oui | tout le module tourne dans un hôte sans fenêtre, et dans l'outil `t3dd` | mesurable |
@@ -1198,9 +1542,16 @@ ne change : sa contribution à C-10 est nulle, ce que montre C-5 (`bench/scene-i
 
 ## 9. Surface de commande
 
-Noms selon la grammaire de `commandes.md` §9.3. Domaine `scene` (module `scene`) ; domaine
-`history` (socle si la pile générique est acceptée, §3.14). Toutes rendent l'enveloppe
-`t3dd.result.v1`. Arguments communs à toute commande d'édition : `document` (poignée, identité ou
+Noms selon la grammaire de `commandes.md` §9.3. Domaine `scene` (module `scene`) ; les
+commandes `history.*` sont déclarées par `t3dd_command` (socle, point 10 du tour d'accord), avec
+les verbes `undo` et `redo` retenus ; elles sont listées ici parce que ce design en fixe le sens pour
+un document de scène. **Portée** (`commandes.md` §3.15) : toute commande qui nomme un document
+ouvert en édition est `scope = track`, sur la **piste d'édition** du document, que l'enveloppe nomme
+(`track`, la piste principale par défaut ; §3.15) ;
+`scene.open`, `scene.create`, `scene.list`, `scene.status`, `scene.document.*`, `scene.migration.list`
+et `scene.migrate`, `scene.validate`, `scene.diff` sur des chemins sont `scope = global` ;
+`scene.projection.*` et `scene.close` d'une scène chargée en jeu visent la piste du monde nommé.
+Toutes rendent l'enveloppe `t3dd.result.v1`. Arguments communs à toute commande d'édition : `document` (poignée, identité ou
 chemin ; le document actif à défaut), `expect_revision?`, `expect_objects?`, `dry_run`. Un objet
 se désigne par un `ObjectRef` (§3.8). Les résultats d'édition rendent `revision`, `step`, les
 identifiants créés et les avertissements.
@@ -1216,8 +1567,8 @@ identifiants créés et les avertissements.
 | `scene.list` | `mode?` | documents ouverts et scènes chargées : poignée, identité, chemin, mode, révision, propre ou non, cibles, piste | `observe` | non | — |
 | `scene.describe` | `document` ou `path` | en-tête, format, disposition, types utilisés (versions lues, version du code, pas en attente), modules absents, blocs gardés, inclusions, compositions, réglages, erreurs, tailles | `observe` | non | — |
 | `scene.status` | — | chargements et enregistrements en cours (progression, budgets consommés), mémoire par document, taille des historiques | `observe` | non | — |
-| `scene.validate` | `path` ou `document` | erreurs et avertissements par fichier, ligne, colonne ; rien n'est projeté | `observe` | non | — |
-| `scene.migrate` | `paths` ou `documents`, `drop_retired?` | par document : pas appliqués, blocs gardés, fichiers écrits | `persist` | non | `scene.saved` |
+| `scene.validate` | `path` ou `document`, `deny?` (sortes de remarques qui font échouer : `filled`, `unknown`, `orphaned`…) | erreurs et avertissements par fichier, ligne, colonne ; rien n'est projeté | `observe` | non | — |
+| `scene.migrate` | `paths` ou `documents`, `grave_filled?`, `drop_retired?`, `drop_unknown_fields?` | par document : pas appliqués, blocs gardés, fichiers écrits | `persist` | non | `scene.saved` |
 | `scene.migration.list` | `type?`, `module?` | pas déclarés : type, versions, résumé, forme | `observe` | non | — |
 | `scene.diff` | `a`, `b` (chemin, document, ou `document@révision`), `limit?` | différences par identité : objets ajoutés, retirés, changés ; champs avant et après ; surcharges | `observe` | non | — |
 | `scene.layout.set` | `document`, `layout` (`single`, `sharded`), `shards?` | disposition retenue, appliquée au prochain enregistrement | `edit` | non | `scene.changed` |
@@ -1248,9 +1599,10 @@ identifiants créés et les avertissements.
 | `scene.projection.add` / `scene.projection.remove` | `document`, `into` | cible ajoutée (travail de fond) ou retirée (entités retirées) | `control` | non | `scene.projected` |
 | `scene.projection.list` | `document?` | cibles, révision projetée, travail en attente | `observe` | non | — |
 | `scene.projection.diff` | `document`, `world`, `types?` | champs `authored` qui diffèrent entre le document et le monde | `observe` | non | — |
+| `scene.projection.apply` (suite interne) | un paquet (§3.15) ou la fin d'un chargement, produits par le moteur | révision appliquée, reste laissé au nœud S4 | `control` | non | `scene.projected` |
 | `scene.document.list` | `roots?`, `refresh?` | index des documents du projet : identité, chemin, doublons | `observe` | non | — |
 | `scene.document.check` | — | identités de documents en double, liens qui ne se résolvent pas, cycles | `observe` | non | — |
-| `history.list` | `document`, `limit?`, `cursor?` | pas : numéro, commande, révision, octets, objets touchés ; pas refaisables ; pas retirés par la borne | `observe` | non | — |
+| `history.list` (déclarée par `t3dd_command`) | `document`, `limit?`, `cursor?` | pas : numéro, commande, révision, octets, objets touchés ; pas refaisables ; pas retirés par la borne | `observe` | non | — |
 | `history.get` | `document`, `step` | détail du pas : changements, clés | `observe` | non | — |
 | `history.undo` | `document`, `step?`, `cascade?` | pas défaits, révision | `edit` | non | `history.changed`, `scene.changed` |
 | `history.redo` | `document` | pas refait, révision | `edit` | non | `history.changed`, `scene.changed` |
@@ -1260,6 +1612,7 @@ identifiants créés et les avertissements.
 `scene.saved`, `scene.changed {document, revision, step, counts}` (un par pas, pas un par objet),
 `scene.projected {document, world, revision}`, `scene.module_missing`, `scene.overrides_orphaned`,
 `scene.reference_dangling`, `scene.document_id_duplicate`, `scene.settings_ignored`,
+`scene.field_filled`, `scene.field_unknown`, `scene.identity_collision`,
 `history.changed`, `history.trimmed`, `history.cleared`. Sans abonné, aucun ne coûte rien
 (`commandes.md` §3.7.3).
 
@@ -1267,43 +1620,68 @@ identifiants créés et les avertissements.
 `scene.type_version_too_new`, `scene.migration_missing`, `scene.composition_cycle`,
 `scene.document_not_found`, `scene.object_id_duplicate`, `scene.document_id_duplicate`,
 `scene.ambiguous_path`, `scene.read_only`, `scene.unsaved_changes`, `scene.file_changed_on_disk`,
-`scene.depth_exceeded`, `history.step_conflict` ; plus les codes généraux (`conflict`,
-`not_found`, `stale_reference`, `id_conflict`, `invalid_arguments`).
+`scene.depth_exceeded`, `scene.wrong_track` (avec la bonne piste dans `hint_command`), `history.step_conflict` ; plus les codes généraux (`conflict`,
+`not_found`, `stale_reference`, `id_conflict`, `invalid_arguments`). Avertissements (dans la
+réponse, la commande réussit) : `scene.reveal_downgraded` (`at_once` demandé pour une piste qui
+joue), `history.trimmed`, `setting.module_absent_kept`.
 
-**Verbes demandés** à la grammaire de `commandes.md` §9.3 : `undo` et `redo` (pour `history.*`) ;
-aucun autre : charger et décharger passent par `open` et `close` avec un mode, dupliquer par
-`create {copy_of}`, renommer et changer de parent par `set` `[à accorder avec commandes.md]`.
+**Verbes** : `undo` et `redo` sont retenus (point 10 du tour d'accord) ; aucun autre n'est
+demandé : charger et décharger passent par `open` et `close` avec un mode, dupliquer par
+`create {copy_of}`, renommer et changer de parent par `set`.
 
-Ce qui ne peut pas être exposé : rien. L'outil de fusion à trois voies n'existe pas en P1 (§1).
+Ce qui ne peut pas être exposé : rien d'une action. `scene.projection.apply` n'est pas offerte
+aux clients : son argument est un paquet que seul le moteur produit (`commandes.md` §3.7.1, suite
+interne) ; elle est inscrite au relevé des appels et un script la rejoue. Ce qu'elle fait se
+demande par `scene.projection.add` et `scene.play.live_edit`. L'outil de fusion à trois voies
+n'existe pas en P1 (§1).
 
 ### Réglages
 
-Déclarés par le mécanisme de `reglages.md` une fois validé.
+Déclarés par le mécanisme de `reglages.md` une fois validé, à la forme de son §3.3 (point 8 du
+tour d'accord) : la colonne « Défaut » commence par `machine = none` (la bonne valeur ne dépend pas
+de la machine, et la raison en est donnée) ou par `derived(règle, reads = [faits])` (une règle sur
+les faits de la machine, jamais un nombre relevé ici). Aucun budget n'est une durée fixe : un
+budget qui dépend de la cadence s'écrit en fraction du pas nominal de la piste. La portée se lit
+« sources ; écrivain » ; tous ces réglages sont `writer = author` et `scope = global`, sauf
+`scene.load.reveal` et `scene.load.resume` (`scope = track` : chaque monde choisit).
 
 | Réglage | Type | Défaut, et d'où il vient | Bornes | Unité | Portée | Prise d'effet | Valeur par niveau de rendu |
 |---------|------|--------------------------|--------|-------|--------|:---:|----------------------------|
-| `scene.load.chunk_bytes` | entier | 1 Mio, à mesurer (`prep-scene-formats` Q-SC2, règle 3) | 64 Kio à 64 Mio | octets | moteur, projet | rechargement (prochain chargement) | — |
-| `scene.load.reveal` | choix : `progressive`, `at_once` | `progressive` : aucune frame longue sans écran de chargement (§3.12) | — | — | projet, session | rechargement | — |
-| `scene.load.on_error` | choix : `fail`, `continue` | `fail` : une partie ne démarre pas sur un monde à moitié lu (mode jeu ; l'édition ouvre toujours) | — | — | projet, session | rechargement | — |
-| `scene.load.max_reported_errors` | entier | 1 000 : assez pour réparer, borne la taille d'une réponse | 1 à 10⁶ | erreurs | moteur, session | immédiat | — |
-| `scene.load.max_concurrent` | entier ou `auto` | `auto` : le nombre de workers de service, suivi en marche (DEC-105) | 1 à 1 024 | chargements | moteur, projet | immédiat | — |
-| `scene.edit.inline_projection_max_changes` | entier | 4 096, à mesurer (`bench/scene-document` B6) : au-delà, la projection passe au point de service | 0 à 10⁷ | changements | moteur | immédiat | — |
-| `scene.edit.gesture_wait_ms` | entier | 3 000 : valeur de Trillion3D (étude §4.4), du mainteneur (T3D-9) | 0 à 60 000 | ms | moteur, session | immédiat | — |
-| `scene.save.snapshot_budget_us` | entier | 1 000, à mesurer (`bench/scene-document` B7) | 100 à 10⁶ | µs | moteur, projet | immédiat | — |
-| `scene.save.sync` | choix : `full`, `once`, `none` | `full`, à mesurer (`prep-scene-formats` Q-SC6, règle 6) | — | — | moteur, projet | immédiat | — |
-| `scene.file.shard_warn_bytes` | entier | 8 Mio : au-delà, un fichier se lit et se compare mal dans un éditeur de texte (proposition) | 64 Kio à 1 Gio | octets | projet | immédiat | — |
-| `scene.file.default_shard_count` | entier (puissance de deux) | 256, à confirmer par Q-SC7 (tranches de l'ordre du mégaoctet pour 10⁶ objets) | 2 à 65 536 | tranches | projet | à la commande `scene.layout.set` | — |
-| `scene.names.auto_unique` | booléen | vrai : un chemin créé par commande désigne un seul objet | — | — | projet, session | immédiat | — |
-| `scene.composition.max_depth` | entier | 32 : aucune scène connue n'imbrique plus ; borne une résolution fautive | 1 à 1 024 | niveaux | projet | rechargement | — |
-| `scene.index.roots` | liste de chemins | `["scenes"]` : le dossier des scènes d'un projet neuf | — | — | projet | immédiat (`scene.document.list {refresh}`) | — |
-| `scene.play.stable_ids` | choix : `keep`, `drop` | `keep` : identité réseau, sauvegardes et liens entre scènes en ont besoin ; `drop` économise 16 octets et une entrée d'index par entité | — | — | projet | rechargement | — |
-| `scene.play.live_edit` | booléen | faux : une partie en cours ne reçoit pas les éditions | — | — | session | immédiat | — |
-| `scene.diff.max_entries` | entier | 10 000 : une réponse lisible ; au-delà, un compte et un curseur | 10 à 10⁷ | entrées | session | immédiat | — |
-| `history.max_steps` | entier | 1 000 : la borne réelle est en octets ; 1 000 pas d'un champ pèsent quelques centaines de Kio | 1 à 10⁶ | pas | utilisateur, session | immédiat | — |
-| `history.max_bytes` | entier | 64 Mio, à mesurer (`bench/scene-document` B5) | 1 Mio à 16 Gio | octets | utilisateur, session | immédiat | — |
+| `scene.load.chunk_bytes` | entier | `machine = none` : 1 Mio, `to_measure` (`prep-scene-formats` Q-SC2, règle 3). Ne dépend pas de la machine : c'est le grain auquel un fichier se partage entre travaux ; le nombre de travaux suit la taille du fichier, et une machine qui a plus de workers en prend plus à la fois, sans que la valeur change | 64 Kio à 64 Mio | octets | moteur, projet ; auteur | prochain chargement | — |
+| `scene.load.large_block_bytes` | entier | `machine = none` : 64 Kio, `to_measure` (Q-SC1). Un bloc plus gros est décodé par la famille de service seule (§3.12) ; c'est une taille de texte, pas une grandeur du matériel : si un pas déborde quand même sur une machine lente, c'est compté et nommé (`task.step_overran`), jamais une faute | 4 Kio à 64 Mio | octets | moteur, projet ; auteur | prochain chargement | — |
+| `scene.load.reveal` | choix : `progressive`, `at_once` | `machine = none` : `progressive` : aucune frame longue sans écran de chargement (§3.12) | — | — | projet, scène, session ; auteur | prochain chargement | — |
+| `scene.load.resume` | choix : `at_end`, `never` | `machine = none` : `at_end` : une piste créée pour un document de jeu ne se met à jouer qu'avec tous ses objets (§3.12) ; sans effet pour une piste d'édition | — | — | projet, scène, session ; auteur | prochain chargement | — |
+| `scene.load.on_error` | choix : `fail`, `continue` | `machine = none` : `fail` : une partie ne démarre pas sur un monde à moitié lu (mode jeu ; l'édition ouvre toujours) | — | — | projet, session ; auteur | prochain chargement | — |
+| `scene.load.max_reported_errors` | entier | `machine = none` : 1 000 : assez pour réparer, borne la taille d'une réponse | 1 à 10⁶ | erreurs | moteur, session ; auteur | immédiat | — |
+| `scene.load.max_concurrent` | entier ou `auto` | `derived(concurrent_loads, reads = ["cpu.available_total"])` : un chargement par quatre unités disponibles, au moins un ; au-delà, des chargements simultanés se partagent les mêmes workers sans finir plus tôt, et chacun garde ses tampons. Un cœur : 1 ; la machine de référence : 3 ; 64 cœurs : 16 ; suit les changements en marche | 1 à 1 024 | chargements | moteur, projet ; auteur | immédiat | — |
+| `scene.documents.max_open` | entier | `machine = none` : 256 : capacité du catalogue des documents ouverts (§3.15), réservée à l'allumage du module, quelques kilo-octets ; un projet n'édite pas plus de documents à la fois | 1 à 65 536 | documents | moteur, projet ; auteur | prochain allumage du module | — |
+| `scene.projection.outbox_max_bytes` | entier | `machine = none` : 64 Mio : au-delà, reprojeter la cible depuis un instantané coûte moins que lui envoyer les paquets en retard ; une affaire de taille de document, pas de machine ; `to_measure` (`bench/scene-document` B6) | 1 Mio à 4 Gio | octets par cible | moteur, projet ; auteur | immédiat | — |
+| `scene.edit.gesture_wait_ms` | entier | `machine = none` : 3 000 : valeur de Trillion3D (étude §4.4), du mainteneur (T3D-9) ; un délai à l'échelle d'un geste humain, pas de la machine | 0 à 60 000 | ms | moteur, session ; auteur | immédiat | — |
+| `scene.save.snapshot_budget_fraction` | réel | `machine = none` : 0,03 du pas nominal de la piste d'édition (à 60 pas par seconde, 0,5 ms ; à 240, 0,13 ms), dans le budget de la frontière de `commandes.md` ; `to_measure` (`bench/scene-document` B7) ; le reste passe aux lots de service | 0,001 à 0,5 | fraction du pas | moteur, projet ; auteur | immédiat | — |
+| `scene.save.sync` | choix : `full`, `once`, `none` | `machine = none` : `full`, `to_measure` (`prep-scene-formats` Q-SC6, règle 6) : un choix de sûreté, le même sur tout disque | — | — | moteur, projet ; auteur | immédiat | — |
+| `scene.file.shard_warn_bytes` | entier | `machine = none` : 8 Mio : au-delà, un fichier se lit et se compare mal dans un éditeur de texte et dans git ; une affaire d'outils, pas de machine | 64 Kio à 1 Gio | octets | projet ; auteur | immédiat | — |
+| `scene.file.default_shard_count` | entier (puissance de deux) | `machine = none` : 256, à confirmer par Q-SC7 (tranches de l'ordre du mégaoctet pour 10⁶ objets) ; une disposition de fichiers du projet, identique pour tous ceux qui le partagent | 2 à 65 536 | tranches | projet ; auteur | à la commande `scene.layout.set` | — |
+| `scene.names.auto_unique` | booléen | `machine = none` : vrai : un chemin créé par commande désigne un seul objet | — | — | projet, session ; auteur | immédiat | — |
+| `scene.composition.max_depth` | entier | `machine = none` : 32 : aucune scène connue n'imbrique plus ; borne une résolution fautive | 1 à 1 024 | niveaux | projet ; auteur | prochain chargement | — |
+| `scene.index.roots` | liste de chemins | `machine = none` : `["scenes"]` : le dossier des scènes d'un projet neuf | — | — | projet ; auteur | immédiat (`scene.document.list {refresh}`) | — |
+| `scene.play.stable_ids` | choix : `keep`, `drop` | `machine = none` : `keep` : identité réseau, sauvegardes et liens entre scènes en ont besoin ; `drop` économise 16 octets et une entrée d'index par entité | — | — | projet ; auteur | prochain chargement | — |
+| `scene.play.live_edit` | booléen | `machine = none` : faux : une partie en cours ne reçoit pas les éditions | — | — | session ; auteur | immédiat | — |
+| `scene.diff.max_entries` | entier | `machine = none` : 10 000 : une réponse lisible ; au-delà, un compte et un curseur | 10 à 10⁷ | entrées | session ; auteur | immédiat | — |
 
-Aucun défaut ne dépend du matériel, sauf `scene.load.max_concurrent`, qui est une règle (`auto`)
-et suit le nombre de workers de service (DEC-105).
+Les bornes de l'historique (`history.max_steps`, 1 000 ; `history.max_bytes`, 64 Mio) sont des
+réglages de la pile générique, déclarés par `t3dd_command` avec leurs défauts (`commandes.md` §9.4,
+point 10 du tour d'accord). **`history.max_bytes` ne dépend pas de la mémoire de la machine**
+(`machine = none`, comme `commandes.md` l'écrit) ; ce design retire la règle dérivée de sa
+première version : la même scène, éditée par deux personnes sur deux machines, garderait des
+historiques de longueurs différentes, et un pas plus gros que la borne (retirer 10⁶ objets, de
+l'ordre de 150 Mio) est de toute façon gardé seul, et c'est dit (`commandes.md` §3.8.2). Le
+chiffre se mesure par `bench/scene-document` (B5).
+
+`scene.edit.inline_projection_max_changes` de la première passe est **retiré** : la projection
+dans le monde de la piste d'édition est bornée par le budget de la frontière, en durée (§3.15).
+La référence à `ecs.apply.batch_budget_us` aussi : l'application en volume suit
+`ecs.apply.batch_budget_fraction` (0,125 du pas nominal) au nœud S4, borné par ce qui reste de
+`frame.service.budget_fraction`.
 
 Constantes gardées en dur :
 
@@ -1311,11 +1689,11 @@ Constantes gardées en dur :
 |-----------|--------|--------|
 | identifiant du format | `t3dd.scene.v1` | identifiant de format |
 | extension | `.scene.toml` | identifiant de format |
-| forme textuelle d'un identifiant | 16 chiffres hexadécimaux, tiret, 16 chiffres | format (à accorder avec `core.md`) |
+| forme textuelle d'un identifiant | 16 chiffres hexadécimaux, tiret, 16 chiffres | format (point 13 du tour d'accord) |
 | séparateur de version d'un bloc | `@` | format |
 | alphabet des clés d'ordre | `0-9A-Za-z` | format : une clé écrite doit se comparer pareil sur toutes les versions du moteur |
 | fonction de répartition en tranches | mélange fixe des 128 bits de l'identifiant | format : un fichier ne doit jamais changer de tranche d'une version à l'autre |
-| bit de la famille d'identité | bit de poids fort de la part de session | format (à accorder avec `core.md`) |
+| bit de la famille d'identité | bit de poids fort de la part de session | format (point 13 du tour d'accord) |
 
 ### Dans l'éditeur
 
@@ -1344,7 +1722,13 @@ citées, et essayé pour TOML).
 | Rust sûr | `forbid(unsafe_code)` sans son option `unsafe`, **non activée** ; `winnow` en contient (47 occurrences, lu) | `unsafe` éprouvé | — | aucun `unsafe` dans `kdl` (lu par `reglages.md`) | sûr | — |
 | vitesse de lecture et d'écriture | `[à mesurer : prep-scene-formats, Q-SC1 à Q-SC4]` | idem | idem | idem | — | — |
 
-**Choix** : TOML 1.1, lu par `toml_parser` (événements), écrit par notre écrivain canonique. JSON
+**Choix** : TOML 1.1, lu par `toml_parser` (événements) et `ReflectReader` de `t3dd_reflect`
+(événements de valeur, sans `serde`), écrit par le parcours de `t3dd_reflect` (`Reflect::visit`) et
+notre forme canonique, clés et textes échappés par `toml_writer`.
+C'est le **même analyseur de base** que celui des réglages (`toml_edit` 0.25.19 est construit sur
+`toml_parser` 1.1.5 et `toml_writer` 1.2.0), avec une couche de syntaxe à chacun (§3.4). Contrat
+commun avec `reglages.md` §3.11 : mêmes versions de `toml_parser`, `toml_writer` et `winnow`,
+épinglées ensemble dans `[workspace.dependencies]` et montées ensemble dans un seul lot. JSON
 Lines est la seconde candidate, seulement si la règle 2 de la demande de banc le désigne.
 **Réversible** : le format ne vit que dans le module `format` de `t3dd_scene`, derrière
 `RecordSink` (lecture) et l'écrivain (écriture) ; le reste du moteur ne voit que le document, les
@@ -1358,12 +1742,16 @@ l'exécutable.
 
 La licence se contrôle sur toute la chaîne, avec les options retenues (DEC-061). Résolution faite le
 2026-11-17 hors du dépôt, `cargo-deny` 0.21.0 avec le `deny.toml` du dépôt : `bans ok, licenses
-ok, sources ok`.
+ok, sources ok` (refaite à la seconde passe avec `toml_edit`, `toml_writer` et `rustix` : toujours
+`ok`). `t3dd_scene` ne dépend pas de `serde` : son lecteur de valeurs est `ReflectReader`, sans
+`serde` (`ecs.md` §3.14) ; `t3dd_reflect` ne prend son option `serde` que pour les commandes (JSON).
 
 | Dépendance | Version | Options activées | Licence | Licences tirées par sa chaîne | Verdict |
 |------------|---------|------------------|---------|-------------------------------|---------|
-| `toml_parser` | 1.1.5+spec-1.1.0 (publiée le 2026-10-09) | sans défaut ; `std` | MIT OR Apache-2.0 | `winnow` 1.0.5 : MIT | admise ; déjà dans la chaîne de `toml` (`reglages.md`) |
+| `toml_parser` | 1.1.5+spec-1.1.0 (publiée le 2026-10-09) | sans défaut ; `std` | MIT OR Apache-2.0 | `winnow` 1.0.5 : MIT | admise ; déjà dans la chaîne de `toml_edit` (`reglages.md`) |
+| `toml_writer` | 1.2.0+spec-1.1.0 (publiée le 2026-11-04) | défaut | MIT OR Apache-2.0 | aucune dépendance ; `forbid(unsafe_code)` (lu dans son source) | admise ; déjà dans la chaîne de `toml_edit` |
 | `zmij` (si Q-SC4) | 1.0.23 (publiée le 2026-07-13) | défaut | MIT | aucune dépendance | admise ; déjà dans la chaîne de `serde_json` |
+| `rustix` (si la règle 6 retient `once`) | 1.1.6 (publiée le 2026-10-27) | sans défaut ; `std`, `fs` | Apache-2.0 WITH LLVM-exception OR Apache-2.0 OR MIT | `libc` 0.2.191 : MIT OR Apache-2.0 ; `errno` 0.3.15 : MIT OR Apache-2.0 ; `bitflags` : MIT OR Apache-2.0 | admise ; seulement pour `fsync` simple et `fcntl_fullfsync`, deux fonctions à interface sûre |
 
 Dépendances du moteur reprises : `t3dd_base`, `t3dd_alloc`, `t3dd_collections` (dont BLAKE3 pour les
 identités dérivées et les empreintes), `t3dd_journal`, `t3dd_reflect`, `t3dd_ecs`, `t3dd_tasks`,
@@ -1376,7 +1764,13 @@ crate-frontière. Bibliothèques tierces qui contiennent du `unsafe` : `winnow` 
 analyseur éprouvé, utilisé par Cargo lui-même au travers de `toml` ; `zmij` (72 occurrences, des
 écritures dans un tampon), utilisé par `serde_json`, dont il est le formateur par défaut ; `blake3`
 (par `t3dd_collections`, voir `core.md`). Le `unsafe` de `toml_parser` n'existe que sous son option
-`unsafe`, que ce design n'active pas.
+`unsafe`, que ce design n'active pas ; `toml_writer` n'en a aucun. `rustix`, s'il est retenu,
+enveloppe les appels au système derrière une interface sûre (`rustix::fs::fsync`,
+`rustix::fs::fcntl_fullfsync`) ; c'est une bibliothèque éprouvée, tirée par une grande part de
+l'écosystème, et son `unsafe` n'est pas le nôtre (`07-conventions-rust.md`) : aucune
+crate-frontière n'est demandée pour elle. La recherche d'une solution sans `unsafe` (DEC-083) est
+faite : la bibliothèque standard n'offre pas de `fsync` simple sur une plateforme Apple (`sync_all`
+et `sync_data` font tous deux `F_FULLFSYNC`, §3.13), et `rustix` l'offre sous une interface sûre.
 
 ## 11. Alternatives rejetées
 
@@ -1411,6 +1805,17 @@ analyseur éprouvé, utilisé par Cargo lui-même au travers de `toml` ; `zmij` 
 | Chargement découpé par nombre d'objets (Unreal) | simple | un objet lourd dépasse l'échéance (CL-34) ; ici, durée |
 | Application au fil du décodage (sans attendre la fin) | premier objet visible plus tôt | une erreur tardive laisserait un monde à moitié chargé ; l'application après décodage permet `on_error = fail` sans rien défaire |
 | Le document partagé avec les tâches d'enregistrement par `Arc` (copie à l'écriture) | instantané gratuit | des `Arc` dans le document ; la copie avant écriture par page, bornée par budget, donne le même résultat en Rust simple |
+| Le document derrière un verrou, partagé par les frontières de toutes les pistes qui le projettent | une commande s'appliquerait à la frontière de n'importe quelle piste | aucun verrou n'est permis sur le chemin d'un pas ; deux frontières qui tournent en même temps se disputeraient le document ; l'ordre des commandes dépendrait de l'instant (§3.15) |
+| Le document tenu par le seul lot de service (comme le registre des réglages) | un écrivain unique, hors de toute piste | chaque édition attendrait le lot de service suivant de la piste principale : un glisser à chaque image ne suit plus la main ; le document a, lui, une piste naturelle (celle où on l'édite), et `commandes.md` §3.15 l'y range déjà |
+| Projeter dans tous les mondes cibles dans la même frontière | tous les mondes à jour au même instant | une frontière ne tient que le monde de sa piste (R1) ; écrire dans un autre monde demanderait de le tenir aussi |
+| Pour un champ ajouté : un pas de migration écrit par l'outil à partir de la différence de forme | aucun geste à la main pour le pas | l'outil écrirait du Rust dans le code de l'auteur et monterait une version à chaque champ : des centaines de versions et de pas par type en un projet, pour un cas que la lecture sait traiter seule (§3.5) |
+| Pour un champ ajouté : un état « en mise au point » du type, où le défaut est pris, refusé à la livraison | rien à faire pendant la mise au point | ne fait que **reporter** les gestes (version, pas, exemple) au moment de livrer, où ils s'accumulent ; la règle retenue garde les mêmes garanties sans ces gestes (§3.5) |
+| Un cache local de la forme décodée dès P1 | ouverture en jeu plus rapide avant P4 | c'est le format cuit et le cache du cook de P4 écrits deux fois ; les scènes de P1 restent petites (§3.12) |
+| Références entre objets notées dans le lot de création (`SpawnBatch::set_local_ref`), au lieu de handles réservés d'avance | aucun aller et retour entre le lot de service et le travail de fond | une écriture réfléchie par référence, à l'application : au moins une par objet qui a un parent, payée dans les tranches budgétées de la piste ; la réservation ne coûte qu'un délai, une fois par chargement (§3.11) |
+| Routage automatique d'une commande vers la piste d'édition de son document, par une table publiée lue au point d'entrée | le client n'a jamais à nommer une piste | le point d'entrée lirait un état propre à un module ; le cas qu'il sert (un document ouvert hors de la piste principale) se règle par un renvoi nommé (`scene.wrong_track`) ; reconsidéré si un outil en a besoin |
+| Une « session de scène » prêtée par la façade au nœud S4, comme un module | un seul objet à prêter | deux pistes servies en même temps la voudraient toutes deux : il faudrait un verrou ou un prêt en série ; tout l'état par piste vit dans le monde de la piste, et l'état global (catalogue) n'est prêté qu'au S2 de la piste principale |
+| Des réglages de l'historique qui suivent la mémoire de la machine | plus d'annulation sur une grosse machine | la même scène garderait des historiques de longueurs différentes sur deux postes ; un pas plus gros que la borne est gardé seul de toute façon (§9) |
+| Lire les valeurs par un adaptateur `serde` (un `Deserializer` par table de composant) | les outils de `serde` | une couche de traduction de plus, et une dépendance ; `toml_parser` donne déjà des événements avec leurs empans, que `ReflectReader` prend tels quels (§3.4) |
 
 ## 12. Plan de tests et de mesures
 
@@ -1421,13 +1826,15 @@ analyseur éprouvé, utilisé par Cargo lui-même au travers de `toml` ; `zmij` 
 | C-8 couverture de commande | parité de `commandes.md` | test de parité | 100 % |
 | C-9 couverture des réglages | test de `reglages.md` | test de couverture | 100 % |
 | B1 ouverture | `scene.open` d'un document de 10⁴, 10⁵, 10⁶ objets (quatre composants en moyenne), en édition et en jeu, à 1, 2, 4, 8 workers de service | `bench/scene-document` (banc annoncé) | proposés : 10⁵ objets en jeu ≤ 0,5 s, en édition ≤ 1 s ; 10⁶ en jeu ≤ 3 s, en édition ≤ 6 s, sur la machine de référence `[à mesurer : bench/scene-document, B1]` |
-| B2 la frame pendant un chargement | part de chaque frame prise par les tranches d'application, en mode `progressive` | `bench/scene-document` | p99 ≤ `ecs.apply.batch_budget_us` + coût d'un groupe ; aucune frame sans retour du conducteur au-delà |
+| B2 la frame pendant un chargement | part de chaque frame prise par les tranches d'application, en mode `progressive` | `bench/scene-document` | p99 de la durée du nœud S4 ≤ `ecs.apply.batch_budget_fraction` du pas + coût d'un groupe ; les pas de la piste retardés (`frame.service.deferred_ticks`) publiés ; temps de la réservation des handles et délai de l'aller et retour (§3.11) publiés |
 | B3 compositions | 1 000 instances d'une source de 100 objets ; profondeur 4 ; mémoire du document et temps de projection | `bench/scene-document` | mémoire du document O(source + surcharges) : ≤ 1,1 fois celle d'un document sans instance de même source |
 | B4 mémoire par objet | objet placé avec une référence de maillage et un nom : document, carte, entité | `bench/scene-document` | ≤ 600 octets en édition (≥ 5 fois moins que 3 168) ; ≤ 300 en jeu |
 | B5 un pas d'annulation | octets d'un pas : un champ ; une création ; un retrait de 10⁴ objets ; un glisser de 1 200 frames | `bench/scene-document` | champ : ≤ 64 octets + deux fois la taille du champ ; glisser : la même chose qu'un champ |
-| B6 une édition | latence frontière : plan + application + pas + projection, pour 1, 100, 10⁴ objets | `bench/scene-document` | 1 champ ≤ 5 µs hors transport `[à mesurer]` ; 10⁴ champs ≤ 10 ms |
-| B7 enregistrement | scène de 10⁶ objets en 256 tranches, un objet changé ; tout changé ; part prise à la frontière | `bench/scene-document` | un objet : une tranche écrite, ≤ 50 ms de bout en bout, frontière ≤ `scene.save.snapshot_budget_us` |
+| B6 une édition | latence frontière : plan + application + pas + projection, pour 1, 100, 10⁴ objets ; et, avec une seconde cible, le pas où le paquet est appliqué dans l'autre piste | `bench/scene-document` | 1 champ ≤ 5 µs hors transport `[à mesurer]` ; 10⁴ champs ≤ 10 ms ; le paquet appliqué au premier pas pas encore commencé de la cible |
+| B7 enregistrement | scène de 10⁶ objets en 256 tranches, un objet changé ; tout changé ; part prise à la frontière | `bench/scene-document` | un objet : une tranche écrite, ≤ 50 ms de bout en bout, frontière ≤ `scene.save.snapshot_budget_fraction` du pas |
 | B8 rien ne change | compteurs du module sur 10⁴ frames | `bench/scene-document`, test | 0 tâche, 0 allocation, 0 lecture du disque |
+| B9 ouverture face à Unreal (règle 2) | la même scène de comparaison des deux côtés (les scènes `cmp-*` de P3, DEC-050 : un agent les prépare, le mainteneur lance Unreal) : temps de l'ordre d'ouverture à la scène complète et interactive, en édition (le niveau ouvert dans l'éditeur d'Unreal ; `scene.open {mode: "edit"}` ici) et en jeu (chargement du niveau jusqu'à la première image complète ; `scene.open {mode: "play"}`), médiane de 5 ouvertures, cache du système vidé, même machine | banc annoncé `bench/cmp-scene-open`, mesuré en P3 avec les scènes de comparaison, puis en P4 avec le format cuit | plancher : strictement plus rapide qu'Unreal, en édition et en jeu ; cible : deux fois plus rapide ; publié avec la mémoire par objet (B4) des deux côtés |
+| B10 travail de fond en pas | sur un écran de chargement, puis pendant un rythme de 60 images par seconde : durée de chaque pas de décodage, retard du début d'étape, temps total de chargement à 1 travailleur et avec tous | `bench/scene-document` (avec la partie « fond » de `bench/ordonnanceur`) | aucun pas au-delà de `tasks.background_step_budget_fraction` de la période d'image hors des blocs déclarés gros ; aucun travail rangé à la famille de service pour trois dépassements ; temps de chargement sur écran de chargement au moins divisé par deux face à la seule famille de service (seuil de `ordonnanceur.md` §3.13) |
 
 **Tests unitaires et d'intégration** (dans la crate) :
 
@@ -1452,6 +1859,13 @@ analyseur éprouvé, utilisé par Cargo lui-même au travers de `toml` ; `zmij` 
   `history_trim_is_announced`, `undo_to_saved_is_clean`, `stale_edit_is_refused`,
   `agent_waits_for_gesture_on_same_objects` ;
 - réflexion : `new_component_round_trips_without_scene_code` ;
+- seconde passe : `additive_field_filled_then_graved` (un champ ajouté sans version : rempli,
+  signalé, écrit au prochain enregistrement, puis lu sans signalement) ;
+  `kind_change_without_version_refused` (le contrôle resserré, côté `ecs.md`) ;
+  `replay_two_tracks_same_documents_and_worlds` (§3.15) ; `wrong_track_refused` (une commande sur
+  un document arrivée à une autre piste rend `scene.wrong_track`, sans rien écrire) ;
+  `at_once_stops_only_its_track` (une autre piste avance pendant le lot long) ;
+  `decode_steps_yield_between_blocks` ;
 - un test de propriété : une suite aléatoire de commandes d'édition, puis toutes défaites, redonne
   le document de départ octet pour octet ; refaites, le document d'arrivée.
 
@@ -1466,25 +1880,46 @@ tâche, ni mémoire (étiquette `scene` à zéro). Son poids dans l'exécutable 
 (`p1-simulation` en P1, `bench/build-application` en P7).
 
 **Banc préparatoire demandé** : `bench/prep-scene-formats` (Q-SC1 à Q-SC7, règles de décision écrites
-d'avance), demande remise à l'agent qui conduit le chantier. **Banc annoncé** : `bench/scene-document`
-(B1 à B8), lot L9.
+d'avance), demande remise à l'agent qui conduit le chantier. **Bancs annoncés** : `bench/scene-document`
+(B1 à B8, B10), lot L9 ; `bench/cmp-scene-open` (B9), avec les scènes de comparaison de P3.
 
 ## 13. Écarts, risques, questions ouvertes
+
+### Seconde passe (2026-11-17) : ce qui a changé, et où
+
+Après le tour d'accord final des sept designs (treize points tranchés par l'agent qui conduit le
+chantier), sa relecture de la première passe, puis les réponses des autres designs reçues pendant
+la passe, lues sur `develop` : `core.md` `1d68a3f`, `reglages.md` `41e2b07` et `13e9e7f`,
+`commandes.md` `391a616`, `frame.md` `104e545`, `ecs.md` `5734fe3`, `ordonnanceur.md` `13a337d`.
+
+| Point | Ce qui a changé | Où |
+|-------|-----------------|-----|
+| A1 module ; historique au socle ; `undo`, `redo` | module « sous réserve de la réponse » (question 1) ; la pile générique vit dans `t3dd_command` (`commandes.md` §3.8.2), ce design fournit les pas de scène et ne possède plus le domaine `history` ; verbes retenus ; le moyen d'un module présent en développement et absent du jeu livré est celui de `core.md` §3.2 (`only_in = development`) | §3.1, §3.2, §3.14, §4, §9, §14 |
+| A2 R1 et lot de service | l'application en volume est le **nœud S4 « projection de scène »** du lot de service de chaque piste (`frame.md` §3.8) : `apply_pending(track, &mut World, budget)`, sous `ecs.apply.batch_budget_fraction` du pas, borné par ce qui reste du lot ; sans session prêtée : tout l'état par piste vit dans le monde ; le nœud 1(e) de la frontière n'est pas employé ; `at_once` n'est permis que pour une piste en pause, et ce qu'il fait aux autres pistes et à l'étage d'images est écrit ; une piste créée pour un document naît en pause au nœud S2, la scène la relance (`scene.load.resume`) | §3.11, §3.12, §3.15, §4, §5, §9 |
+| A3 un seul lecteur de valeurs | **`ReflectReader`** de `t3dd_reflect`, lecteur à événements sans `serde` : la couche de syntaxe de la scène lui passe les événements de `toml_parser` ; l'écriture passe par `Reflect::visit` ; `t3dd_scene` ne dépend plus de `serde` ; même analyseur de base que les réglages (`toml_edit` est bâti sur `toml_parser`), versions épinglées ensemble ; deux couches pour la taille des fichiers | §3.1, §3.4, §4, §10, §11 |
+| A4 réglages à la forme de `reglages.md` §3.3 | `machine = none` avec sa raison, ou `derived(…)` ; budgets en fraction du pas ; `scene.edit.inline_projection_max_changes` retiré ; **`history.max_bytes` ne dépend pas de la mémoire** (`machine = none`, défaut de `commandes.md`) ; `scene.load.max_concurrent` dérivé des unités disponibles ; ajoutés : `scene.load.resume`, `scene.projection.outbox_max_bytes` | §9 |
+| A5 les cœurs | les travaux de décodage, de résolution et de préparation sont **écrits en pas**, reprenables, sans entrée-sortie, `should_yield()` à chaque objet, sous `tasks.background_step_budget_fraction` (`ordonnanceur.md` §3.13) : les workers de frame les prennent entre deux exécutions ; gros blocs à la famille de service | §3.12, §5 |
+| B1 un document, plusieurs pistes | le document vit dans le **monde de sa piste d'édition** (ressource privée) ; ligne définitive de `commandes.md` §3.15 écrite ; la commande nomme sa piste dans l'enveloppe (piste principale par défaut, `scene.wrong_track` sinon) ; les autres mondes reçoivent des **paquets** comme **suites internes** dans leur file datée, ce qui les inscrit au relevé des appels et les rejoue à leur pas ; accès à la ressource par fermeture (`with_resource_mut`), en trois temps sans allocation | §3.11, §3.15, §4, §5, §9, §11 |
+| B2 ajouter un champ | un champ ajouté ou retiré ne demande pas de version : défaut pris à la lecture, signalé, gravé au prochain enregistrement ; seule une conversion que la lecture ne peut pas deviner demande une version et un pas ; gestes comptés ; le contrôle de `ecs.md` est resserré (accepté) | §3.5, §3.7, §1, §11 |
+| B3 relire le texte ; ouvrir mieux qu'Unreal | cache local pesé : attendu de P4 (le cook), clé définie ici ; banc annoncé `bench/cmp-scene-open` (B9) : plancher strictement plus rapide qu'Unreal, cible le double | §3.12, §12, §1 |
+| B4 durabilité sous macOS | lue dans le source de la bibliothèque standard (1.99.1) : `sync_all` et `sync_data` font `F_FULLFSYNC` ; page `fcntl(2)` : vidange complète du disque et barrière ; trois valeurs de `scene.save.sync`, dont `once` par `rustix` ; la durabilité d'un renommage reste à vérifier dans la documentation d'Apple | §3.13, §10 |
+| réservation des handles (`ecs.md` §13) | **réservation d'avance** (`World::reserve_entities` au nœud S4), pas les références locales : le travail réfléchi reste hors de la frame, l'aller et retour n'est qu'un délai, une fois par chargement | §3.11, §3.12, §11 |
 
 ### Écarts au brief et aux règles
 
 | Écart | Coût | Raison |
 |-------|------|--------|
-| `t3dd_scene` n'est pas dans le socle mais un **module** (`scene`), contre `core.md` §3.2 et le domaine `scene` rangé au socle par `commandes.md` §9.3 | deux amendements ; un `ObjectRef` en chemin rend `module_absent` dans un projet sans le module | DEC-101 : un projet a monde, boucle et pilotage sans lui ; un jeu livré lira des scènes cuites (§3.2) |
-| La pile d'historique proposée **dans le socle** (`t3dd_command`), générique, et non dans `t3dd_scene` | un lot qui écrit dans une crate de `commandes.md` (§14, L5) | toutes les sortes de documents auront un historique (DEC-072 : un besoin commun vit au socle) |
-| Deux verbes de plus pour la grammaire des commandes : `undo`, `redo` | amendement de `commandes.md` §9.3 | aucun verbe admis ne dit « défaire » ni « refaire » |
-| Une dépendance directe : `toml_parser` | aucune crate de plus dans le graphe (déjà sous `toml`) | lecture en flux d'un format standard |
+| `t3dd_scene` n'est pas dans le socle mais un **module** (`scene`), contre la première version de `core.md` §3.2 ; proposé au mainteneur (question 1), accepté sous réserve par `core.md` et `commandes.md` | un `ObjectRef` en chemin rend `module_absent` dans un projet sans le module | DEC-101 : un projet a monde, boucle et pilotage sans lui ; un jeu livré lira des scènes cuites (§3.2) |
+| Un champ ajouté ou retiré ne demande pas de version de type (§3.5) | une fenêtre où un défaut agit encore, dite et fermable par un geste | l'itération rapide de l'auteur d'un jeu (D10), sans retirer les valeurs gravées ; question 7 au mainteneur |
+| Dépendances directes : `toml_parser`, `toml_writer` ; `zmij` et `rustix` selon la mesure | aucune crate de plus dans le graphe pour les deux premières (déjà sous `toml_edit`) ; `rustix` en est une, s'il est retenu | lecture en flux d'un format standard ; un `fsync` simple sous macOS, que la bibliothèque standard n'offre pas |
 
 ### Risques
 
-- **La vitesse de lecture de `toml_parser`** sur une grosse scène. Moyen de le lever : le banc
-  préparatoire Q-SC1 avant la porte ; l'issue est écrite (règles 1 et 2) ; au pire, un lecteur de la
-  forme canonique écrit chez nous, qui reste du TOML.
+- **La vitesse de lecture de `toml_parser`** sur une grosse scène, et le coût de la traduction de
+  ses événements en événements de valeur pour `ReflectReader` (un appel indirect par champ,
+  `ecs.md` §3.14). Moyen de le lever : le banc préparatoire Q-SC1 avant la porte,
+  `bench/scene-document` B1 après ; l'issue est écrite (règles 1 et 2) ; au pire, un lecteur de la
+  forme canonique écrit chez nous, qui reste du TOML et pousse les mêmes événements au même lecteur.
 - **Les conflits de fusion réels** : deux auteurs qui changent deux champs voisins du même composant
   peuvent avoir un conflit textuel (lignes voisines). Q-SC5 le mesure ; l'outil de fusion par champ
   est à P8.
@@ -1492,138 +1927,104 @@ d'avance), demande remise à l'agent qui conduit le chantier. **Banc annoncé** 
   éditeur de texte. Moyen : l'avertissement de `scene.file.shard_warn_bytes` et la commande
   `scene.layout.set`.
 - **La mémoire de pointe du chargement en jeu** (deux fois les valeurs). Moyen : B2 la publie ; si
-  elle gêne, l'application par archétype au fil de la préparation se conçoit par amendement (elle
-  libère les lots plus tôt).
+  elle gêne, l'application par archétype au fil de la préparation se conçoit par amendement.
 - **Le coût des identités dérivées** pour des instances très nombreuses (une empreinte par objet à
   chaque projection). Moyen : B3 ; si elle pèse, un cache des identités dérivées par instance
   (16 octets par objet dérivé).
-- **Six designs écrits en même temps** : les points `[à accorder avec …]` se règlent par l'agent qui
-  conduit le chantier, avant la conformité.
+- **Un monde cible en retard** (file pleine, piste cible lente) : la piste d'édition garde les
+  paquets dans sa boîte sortante ; au-delà de `scene.projection.outbox_max_bytes`, la cible est
+  **reprojetée** depuis un instantané, et c'est dit (`scene.projection.list`, `scene.projected`).
+- **Le délai de la réservation** (un lot de service de la piste cible entre la fin du décodage et
+  le remplissage des lots) : B2 et B9 le publient ; s'il pesait sur l'ouverture face à Unreal, la
+  réservation se ferait par tranches, la première dès les premiers blocs décodés.
+- **La fenêtre où un défaut agit encore** sur un champ ajouté (§3.5). Moyen : le signalement à
+  chaque ouverture, `scene.migrate {grave_filled}`, et `scene.validate {deny: ["filled"]}` avant une
+  livraison.
 
-### Attendu de `ecs.md`
+### Réponses aux attendus des autres designs
 
-1. **Une colonne typée par type de composant, hors archétype**, pour le document : créée depuis la
-   déclaration du composant (comme `erased` crée un magasin), avec pousser une valeur depuis
-   `&dyn Reflect`, lire et écrire une ligne par la réflexion, retirer par échange, copier des lignes
-   vers une autre colonne et **vers les colonnes d'un `SpawnBatch`**. C'est ce qui évite une allocation
-   par valeur dans le document et une conversion par valeur à la projection.
-2. **`SpawnBatch`** : accepter des **handles déjà réservés** (réservation en bloc de N handles), et
-   des **groupes** qui ne se coupent pas (un objet et son sous-arbre), en plus de l'entité.
-3. Une **référence pendante** : un `EntityRef` sentinelle qui rend toujours `Stale`, pour un champ
-   `entity_ref` non optionnel dont la cible manque.
-4. Des **alias sur les variantes d'énumération** dans la réflexion, comme sur les champs et les types.
-5. Un type du socle **`ObjectLink { document: StableId, object: StableId }`** (genre de valeur décrit
-   par la réflexion), pour qu'un composant de jeu désigne un objet d'un autre document sans dépendre du
-   module `scene`.
-6. L'**index des identités stables** rend une erreur quand une identité est déjà présente, au lieu de
-   la remplacer (§3.8).
-7. Les composants de rôle `authored` se **copient** (une ligne vers une autre colonne, pour
-   l'instantané d'enregistrement et la projection) : `Clone` exigé par la dérivation pour ce rôle, ou
-   une copie par la réflexion.
-8. Confirmer : `insert_reflected` marque la ligne changée pour la détection de changement ; le **nom
-   stable** d'un type commence par le nom de son module (`physics.rigid_body`), ce que §3.6 utilise
-   pour nommer un module absent sans autre table.
+**`commandes.md`** (`391a616`)
 
-### Ce que ce design fournit à `ecs.md`
+| Attente | Réponse |
+|---------|---------|
+| §3.15 : la ligne « document de scène », écrite par `scene.md` | **écrite, définitive** (§3.15) : la frontière de la piste d'édition, ou le nœud S4 du lot de service de cette piste ; jamais la tâche des commandes globales, qui dépose une demande |
+| §3.8.2 : `UndoEntry`, `ChangeKey`, `DocumentAccess`, `StepSink`, `NoDocuments` | **pris** (§3.14, §4) ; la scène implémente `DocumentAccess` (révision, `check_expectations`) |
+| §3.8.1 : `EditCtx` donne la source d'identifiants, l'état du module (une ressource du monde), le geste ouvert | **pris** (§3.8, §3.15) ; l'état du module s'atteint par fermeture (`with_resource_mut`, `ecs.md` §3.16), en trois temps sans allocation |
+| §3.7.1 : la suite interne d'un travail de fond | **prise** pour la fin d'un chargement et, en plus, pour les **paquets de projection** vers une autre piste (§3.15) : ils entrent au relevé des appels et le rejeu les remet à leur pas |
+| §3.15 « Nommer sa piste » : `track` dans l'enveloppe | **pris** : c'est le routage de la scène (§3.15) ; le routage automatique demandé à la première passe est **retiré** (§11) |
+| §9.4 : `history.max_steps` 1 000, `history.max_bytes` 64 Mio, `machine = none` | **acceptés** ; la proposition dérivée de la mémoire est retirée (§9) |
+| §3.8.4 : formes textuelles d'`ObjectRef` | inchangées (§3.8) |
 
-La politique des défauts (gravés), le format, les versions, la migration, ce qui est fait des
-données inconnues, les compositions, la source des identités d'un document, les liens entre
-documents, l'annulation, la projection, le calendrier de chargement au-delà de `SpawnBatch`, le
-chemin lisible (calculé), la fusion : tout ce que son §3.15 lui laisse.
+**`reglages.md`** (`41e2b07`, `13e9e7f`)
 
-### Attendu de `core.md`
+| Attente | Réponse |
+|---------|---------|
+| §3.11 : la source « scène » réservée au document racine d'une piste ; une erreur par entrée, avec sa position | **acceptée** (§3.16) |
+| §3.11 : la table vaut dès le pas 0 pour un monde qui naît de son document ; sinon à l'étape 1c du premier pas pas encore commencé | **acceptée** (§3.16) |
+| §3.11 : `setting.module_absent_kept` pour l'entrée d'un module absent | **pris** (§3.16, §9) |
+| §3.11 : même version de TOML, mêmes versions de `toml_parser`, `toml_writer`, `winnow` épinglées ensemble ; `ReflectReader` commun | **accepté** (§3.4, §10) |
+| §3.11 : `scene.*` déclarés par la macro, `history.*` dans `t3dd_command` | **accepté** (§9) |
 
-1. **Forme textuelle de `StableId`** : 16 chiffres hexadécimaux minuscules, un tiret, 16 chiffres
-   (§3.8), stable entre versions (déjà demandée par `commandes.md`).
-2. Le **bit de poids fort de la part de session** vaut 0 pour toute graine tirée ou fixée, pour que
-   les identités dérivées (bit à 1) ne puissent jamais égaler une identité tirée.
-3. **`t3dd_scene` sort du socle** (§3.2 de `core.md`) : `kind = "module"`, nom `scene`, hôtes
-   `editor`, `tool`, `game`, actif par défaut ; et un moyen pour un module d'être pris en
-   développement et absent d'un jeu livré `[avec application-native.md]`.
-4. Pour `project.module.suggest` : une fonction de `t3dd_scene`, `scan_types(path) -> TypesUsed`, lit
-   les seuls en-têtes de blocs d'un fichier (sans décoder les valeurs) et rend les types et modules
-   utilisés ; l'outil `t3dd` la lie.
-5. `ContentHash` sur une suite d'octets donnée par morceaux (pour dériver une identité d'une chaîne
-   d'identifiants sans allocation).
+**`frame.md`** (`104e545`)
 
-### Ce que ce design fournit à `core.md`
+| Attente | Réponse |
+|---------|---------|
+| §3.8 : nœud S4 `apply_pending(track, &mut World, budget)`, après les modules, avant le vidage des caches ; budget `ecs.apply.batch_budget_fraction`, borné par le lot | **accepté** (§3.11, §4, §5) ; **sans session prêtée** : `frame.md` écrivait « la session de scène prêtée par la façade » ; deux lots de service de deux pistes la voudraient en même temps, donc tout l'état par piste vit dans le monde, et S4 ne reçoit que le monde. À relire par la conformité, comme `frame.md` §3.8 l'annonce |
+| §3.8 : piste créée en pause au nœud S2 ; c'est la scène qui la relance | **pris** : `scene.load.resume` (`at_end` par défaut, ou `never`) ; une piste d'édition n'est jamais relancée (§3.12) |
+| §3.8 : `at_once` seulement pour une piste en pause | **pris** : demandé pour une piste qui joue, le chargement passe en `progressive`, avertissement `scene.reveal_downgraded` (§3.12, §9) |
+| §3.8 : retrait d'une piste à la fermeture, par S2, au retour de son monde | **pris** (§3.15) |
+| §3.8 : « qui tient le document entre les lots de ces pistes est à `scene.md` » | **répondu** (§3.15) : le monde de la piste d'édition |
 
-L'état restaurable de la source d'identifiants (aucune source propre : celle du contexte de
-commande ; les pas gardent leurs identifiants tirés) ; ce qui est gardé d'un composant d'un module
-absent (§3.6) ; l'événement `scene.module_missing`.
+**`ecs.md`** (`5734fe3`)
 
-### Attendu de `commandes.md`
+| Attente | Réponse |
+|---------|---------|
+| §13 : réserver les handles, deux formes au choix | **réservation d'avance** (`reserve_entities` au nœud S4), raisons et coûts en §3.11 ; les références locales sont écartées (§11) |
+| §3.14 : `ReflectReader`, événements de `toml_parser`, sans `serde` ; champs inconnus rendus avec l'empan de toute la valeur | **pris** (§3.4, §4) |
+| §3.16 : accès à une ressource par fermeture | **pris** (§3.15, §4) |
+| §3.15 : `DetachedColumn`, `SpawnBatch` à sections et groupes, `EntityRef::DANGLING`, `ObjectLink` (module `identity`), index qui refuse (`IdentityTaken`), `Clone` des composants `authored`, `type_by_name`, `read_reflected` par emprunt | **pris** (§3.6, §3.8, §3.10, §6) |
+| §3.14 : contrôle de version resserré sur le genre d'un champ existant | **pris** (§3.5) |
+| `ecs.apply.batch_budget_fraction` au lieu d'une durée | **pris** (§3.11, §9, §12) |
 
-1. **`StepSink` et `UndoEntry`** sous la forme du §4 ; la **pile par document générique** et les
-   commandes `history.*` dans `t3dd_command` (§3.14), ou dans `t3dd_scene` à défaut.
-2. Le **domaine `scene`** passe du socle au module `scene` (§9.3 de `commandes.md`).
-3. Les verbes **`undo`** et **`redo`**.
-4. **`EditCtx`** donne : la source d'identifiants du contexte (`&mut IdSource` : celle de la session ou
-   celle du script rejoué) ; l'état de la session de scène du module (comment une commande atteint
-   l'état de son module) ; le monde de la piste visée ; le geste ouvert sur un document, s'il y en a
-   un.
-5. Une commande `background` dont la fin passe par la frontière (et par le point de service) avant
-   de rendre son résultat (`scene.open` : le décodage en fond, l'application en frames).
-6. Un `StepSink` vide quand aucun module ne fournit de documents, pour que `BoundaryInput` se
-   construise toujours.
-7. Les arguments communs d'édition `expect_revision` et `expect_objects` : propres à `scene.*`, ou
-   généraux pour toute commande `edit` (proposé : généraux).
+**`core.md`** (`1d68a3f`) : `only_in = development` (§3.2 de `core.md`), `scan_types` lié par
+`t3dd_project` (son §3.10), `ContentHasher` par morceaux (son §3.4) — **pris** (§3.2, §3.8, §4).
+Une précision : `scan_types` prend les **octets** d'un fichier, pas son chemin ; `t3dd_project` lit
+le fichier (une entrée-sortie reste chez celui qui l'ordonne), la scène ne lit que des en-têtes.
+La demande d'une table d'emplacements publiée est **retirée** : le routage automatique qui
+l'employait est écarté (§11).
 
-### Ce que ce design fournit à `commandes.md`
+**`ordonnanceur.md`** (`13a337d`) : travaux en pas reprenables, `should_yield()` à chaque objet,
+`tasks.background_step_budget_fraction`, `is_cancelled()` entre deux pas, tâches bloquantes à la
+famille de service, `worker_counts()` pour `scene.load.max_concurrent`, rangement à la famille de
+service après trois dépassements — **pris** (§3.12, §9, §12).
 
-`UndoEntry` et la pile par document ; l'édition pure qui sert le plan d'un essai à blanc ; les formes
-textuelles d'`ObjectRef` ; la règle de la source d'identifiants ; les commandes `scene.*` et
-`history.*`.
+### `[à accorder]` qui restent : aucun
 
-### Attendu de `frame.md`
+Il ne reste aucun point à accorder avec un autre design de P1. Ce qui attend encore attend une
+**mesure** ou le **mainteneur** :
 
-1. Un **crochet de service** pour la scène (par la façade, comme `ServiceHooks`) : au point de service
-   d'une piste, appeler `SceneSession::apply_pending(track, &mut World, budget)` quand la scène a
-   annoncé du travail (une lecture atomique sinon).
-2. **Créer une piste** avec un monde neuf à l'ouverture d'un document (`into: new_track`), et la
-   retirer à sa fermeture si elle a été créée pour lui.
-3. Confirmer : la frontière de commandes donne `&mut World` de la piste à `EditCtx` ; une édition faite
-   au pas k est visible des systèmes du pas k.
-
-### Ce que ce design fournit à `frame.md`
-
-La place du chargement (tâches de service, application au point de service), sa part dans C-5 (nulle
-quand rien ne change), le document de départ d'un rejeu.
-
-### Attendu de `ordonnanceur.md`
-
-1. Des tâches de service `'static` qui possèdent leurs tampons et rendent leurs résultats par une
-   file de fin ; des tâches déclarées bloquantes (lecture et écriture de fichiers).
-2. L'**annulation** d'un travail de fond : un drapeau lu entre deux blocs.
-3. Le nombre de workers de service lisible (pour `scene.load.max_concurrent = auto`) et l'événement
-   qui dit qu'il change.
-
-### Ce que ce design fournit à `ordonnanceur.md`
-
-Une charge de service réaliste (décodage, sérialisation) pour ses bancs.
-
-### Attendu de `reglages.md`
-
-1. Valider une table de réglages venue d'un document (`[settings.values]`, `[settings.select]`) et
-   rendre, par entrée, une erreur avec sa provenance (document, ligne) ; garder les entrées d'un module
-   absent.
-2. Échanger la source « scène » à la frontière quand le document racine d'une piste change.
-3. Déclarer les réglages de §9 (`scene.*`, `history.*`).
-
-### Ce que ce design fournit à `reglages.md`
-
-La source « scène » (§3.16), les commandes `scene.setting.*`, la règle des documents inclus.
+| Point | Ce qu'il attend |
+|-------|-----------------|
+| le format de lecture (TOML ou JSON Lines), le lecteur (`toml_parser` ou le nôtre), le formateur des flottants, le grain des tranches, la fusion, la taille des tranches, la synchronisation (`full` ou `once`) | une **mesure** : banc préparatoire `prep-scene-formats`, Q-SC1 à Q-SC7, règles 1 à 6 de la demande |
+| les vitesses (ouverture, édition, enregistrement, mémoire par objet, compositions, travail en pas) et le délai de la réservation | une **mesure** : `bench/scene-document`, B1 à B8 et B10 |
+| ouvrir plus vite qu'Unreal | une **mesure** : `bench/cmp-scene-open`, B9, sur les scènes de comparaison de P3 |
+| le module au choix plutôt qu'au socle | le **mainteneur** : question 1 |
+| les autres choix par défaut (valeurs gravées, apparition progressive, annulation d'un pas précis, dernière écriture qui gagne, une seule tranche par défaut, champ ajouté sans version) | le **mainteneur** : questions 2 à 7 |
+| la durabilité d'un renommage sur APFS après synchronisation du dossier | la **documentation d'Apple** (aucun banc ne la prouve) |
 
 ### Attendu des designs à venir
 
 - `assets.md` (P4) : consommer la forme résolue (§3.17) ; remplacer l'index des documents par le
-  registre d'assets derrière `DocumentResolver` ; le chargeur cuit ne dépend que du monde.
+  registre d'assets derrière `DocumentResolver` ; fournir le **cache local de la forme décodée** par
+  le cache de son cook, sous la clé de §3.12 ; le chargeur cuit ne dépend que du monde.
 - `io-et-streaming.md` (P4) : lectures asynchrones derrière la même interface de lecture.
 - `monde.md` (P6) : lecture sélective, tranches, document partiel (§3.10).
 - `editeur.md` (P3b) : panneaux sur les commandes de §9.
-- `application-native.md` (P7) : un jeu livré sans le module `scene`.
+- `application-native.md` (P7) : un jeu livré sans le module `scene` (`only_in = development`).
 - `editeur-complet.md` (P8) : outil de fusion par champ, pilote de fusion pour git.
 - `export-web.md` (P8b) : conversion depuis la forme résolue.
+- Les scènes de comparaison de P3 (DEC-050) : une scène de comparaison sert aussi
+  `bench/cmp-scene-open`.
 
 ### Questions pour le mainteneur
 
@@ -1644,8 +2045,10 @@ Recommandation en premier ; pour chacune, ce que le choix change pour l'auteur d
    sans qu'il le voie.
    *Pour l'auteur d'un jeu :* avec (a), une scène ouverte dans un an est celle qu'il a laissée.
 3. **Quand le jeu charge une grande scène, par défaut :**
-   (a) **recommandé** — les objets apparaissent petit à petit, sans à-coup ; (b) tout d'un coup, avec
-   une image figée le temps de l'installer (adapté à un écran de chargement).
+   (a) **recommandé** — les objets apparaissent petit à petit, sans à-coup ; (b) tout d'un coup : la
+   partie du jeu qui charge attend le temps de l'installer, le reste continue (adapté à un écran de
+   chargement, qui doit alors vivre à part pour rester animé ; possible seulement quand cette
+   partie du jeu est en pause, sinon le moteur charge petit à petit et le dit).
    *Pour l'auteur d'un jeu :* il peut choisir l'autre par un réglage ; la question porte sur le
    défaut d'un nouveau projet.
 4. **Annuler quand une personne et une IA travaillent sur la même scène :**
@@ -1655,9 +2058,9 @@ Recommandation en premier ; pour chacune, ce que le choix change pour l'auteur d
    *Pour l'auteur d'un jeu :* avec (a), son assistant IA ne peut pas défaire son travail en défaisant
    le sien.
 5. **Deux personnes ou agents qui modifient en même temps :**
-   (a) **recommandé** — la dernière modification d'un même champ l'emporte, et celui qui veut être
-   sûr de partir du bon état le demande (la commande est alors refusée si la scène a changé entre-
-   temps) ; (b) exiger ce contrôle de toute IA.
+   (a) **recommandé** — la dernière modification d'un même réglage d'un même objet l'emporte, et
+   celui qui veut être sûr de partir du bon état le demande (la commande est alors refusée si la
+   scène a changé entre-temps) ; (b) exiger ce contrôle de toute IA.
    *Pour l'auteur d'un jeu :* avec (a), les outils restent simples ; (b) protège plus mais oblige
    chaque IA à relire avant chaque modification.
 6. **Les très grandes scènes :**
@@ -1667,40 +2070,58 @@ Recommandation en premier ; pour chacune, ce que le choix change pour l'auteur d
    *Pour l'auteur d'un jeu :* avec (a), rien ne bouge dans son dépôt sans qu'il l'ait demandé ; avec
    (b), il n'a rien à faire, mais un enregistrement peut un jour réécrire toute la scène en
    centaines de fichiers.
+7. **Quand l'auteur ajoute une propriété à un de ses objets de jeu** (un nouveau champ à un
+   composant), que deviennent ses scènes déjà écrites ?
+   (a) **recommandé** — elles prennent la valeur par défaut de la nouvelle propriété, le moteur le dit
+   à chaque ouverture, et la valeur est écrite dans la scène au prochain enregistrement ; il n'a rien
+   d'autre à faire ; seul un changement que le moteur ne peut pas deviner (une propriété qui change de
+   nature ou de sens) lui demande d'écrire une conversion ;
+   (b) chaque ajout lui demande de déclarer une nouvelle version et d'écrire la conversion, même
+   quand c'est « prendre le défaut ».
+   *Pour l'auteur d'un jeu :* avec (a), ajouter une propriété est un seul geste, et ses scènes restent
+   exactes ; avec (b), quatre gestes à chaque fois, pour une garantie à peine plus forte (si l'on
+   change le défaut d'une propriété qu'on vient d'ajouter avant d'avoir réenregistré ses scènes,
+   celles-ci prennent le nouveau défaut, en le disant).
 
 ### Ce qui n'a pas pu être vérifié
 
-- **Aucune vitesse** : ni lecture, ni écriture, ni projection ; tout chiffre de vitesse est une
-  proposition ou un seuil, en attente du banc préparatoire et du banc annoncé.
+- **Aucune vitesse** : ni lecture, ni écriture, ni projection, ni ouverture face à Unreal ; tout
+  chiffre de vitesse est une proposition ou un seuil, en attente du banc préparatoire et des bancs
+  annoncés.
 - **La fusion par git** de la forme canonique n'est pas essayée : Q-SC5 la mesure.
-- **Ce que garantit une synchronisation de fichier sur le volume de la machine** (si
-  `File::sync_all` sur macOS vide le cache du disque, et ce qu'une synchronisation fait des écritures
-  d'autres fichiers) : la documentation de la bibliothèque standard ne le dit pas `[à vérifier : dans
-  le source de la bibliothèque standard et la documentation d'Apple]` ; Q-SC6 en mesure le coût.
+- **La durabilité d'un renommage** sur APFS après la synchronisation du dossier : la page de manuel
+  `fcntl(2)` parle des données d'un fichier ; la documentation d'Apple n'a pas été trouvée sur ce
+  point `[à vérifier : documentation d'Apple]`. Ce que font `sync_all` et `sync_data` sous macOS, lui,
+  est lu dans le source (§3.13).
 - **Le décodage des valeurs scalaires** par `toml_parser` (son décodeur de chaînes et de nombres) n'a
-  été lu que par sa documentation ; l'essai n'a relevé que les événements et leurs empans.
+  été lu que par sa documentation ; l'essai n'a relevé que les événements et leurs empans. La
+  traduction en flux des événements de `toml_parser` en événements de valeur n'a pas été essayée.
+- **La forme finale de `ReflectReader`** et de son réceptacle : lue dans `ecs.md` §3.14,
+  pas essayée par ce design.
 - **Unity** : la perte de surcharges quand la cible est renommée ou déplacée dans la source n'est
   rapportée que par une source tierce ; le design n'en dépend pas.
 - **Les tailles d'un objet de jeu dans un jeu Unreal cuit** (spec, `[à vérifier]`) : la comparaison de
-  B4 porte sur l'éditeur, comme le relevé de la spec.
+  B4 porte sur l'éditeur, comme le relevé de la spec ; B9 mesurera l'ouverture en jeu des deux côtés.
 
 ## 14. Découpage en lots
 
 Avant le premier lot, l'agent qui conduit le chantier ajoute à `[workspace.dependencies]` du
-`Cargo.toml` racine `toml_parser` (1.1.5, sans défaut, `std`) et, si Q-SC4 le retient, `zmij`
-(1.0.23) ; `Cargo.lock` se raccorde à la fusion (DEC-082).
+`Cargo.toml` racine `toml_parser` (1.1.5, sans défaut, `std`) et `toml_writer` (1.2.0), épinglés
+avec les versions que `t3dd_settings` tire par `toml_edit` (contrat de `reglages.md` §3.11) ; si
+Q-SC4 le retient, `zmij` (1.0.23) ; si la règle 6 retient `once`, `rustix` (1.1.6, sans défaut,
+`std`, `fs`) ; `Cargo.lock` se raccorde à la fusion (DEC-082).
 
 | Lot | Contenu | Fichiers possédés | Dépend de | Critère de fin |
 |-----|---------|-------------------|-----------|----------------|
 | L1 format et migration | `lib.rs` (déclare tous les modules de la crate, un `mod.rs` vide pour ceux des lots suivants), manifeste ; lecteur (événements, découpage en blocs, commentaires, erreurs situées), écrivain canonique, nombres, `RecordSink`, `BlockValue`, pas de migration et leur registre, exemples, `scan_types` | `crates/t3dd_scene/Cargo.toml`, `crates/t3dd_scene/src/lib.rs`, `src/format/**`, `src/migrate/**` | design validé ; lots L1 et L2 de `ecs.md` (réflexion) fusionnés | tests « format » et « migration » de §12 ; banc préparatoire mesuré |
 | L2 document et identités | `ObjectRecord`, colonnes typées, blocs gardés, commentaires, révisions ; identités tirées et dérivées, `ObjectRef`, noms et chemins, clés d'ordre ; index des documents | `src/document/**`, `src/identity/**`, `src/index/**` | L1 ; lot L3 de `ecs.md` (colonnes, `insert_reflected`) | tests « identités » et « inconnues » |
 | L3 compositions | instances, surcharges, variantes, inclusions, cycles, résolution, forme résolue | `src/compose/**` | L2 | tests « compositions » |
-| L4 projection et chargement | cibles, cartes, projection initiale et incrémentale, groupes, travail de fond, tranches au point de service, annulation d'un chargement, mode jeu, retrait | `src/project/**`, `src/load/**` | L2 (L3 pour les instances) ; lot L5 de `ecs.md` (`SpawnBatch`) ; tâches de service de `ordonnanceur.md` ; crochet de service de `frame.md` | tests « projection » ; C-2 au repos |
-| L5 éditions et historique | `Edit`, `plan`, `ChangeSet`, inverses, `UndoEntry` de scène, révisions et attentes, gestes, annulation précise ; la pile générique si elle va dans `t3dd_command` | `src/edit/**` ; et `crates/t3dd_command/src/history/**` si l'accord le prévoit (ce dossier n'appartient alors à aucun lot de `commandes.md`, dont le lot qui possède `lib.rs` crée le `mod.rs` vide) | L2 ; lots de `commandes.md` qui livrent `StepSink` | tests « annulation et clients », test de propriété |
+| L4 projection et chargement | cibles, cartes, projection initiale et incrémentale, réservation des handles, groupes, travaux de fond en pas, nœud S4 (`apply_pending`), paquets vers les autres pistes par suite interne, catalogue, création et relance d'une piste, annulation d'un chargement, mode jeu, retrait | `src/project/**`, `src/load/**` | L2 (L3 pour les instances) ; lot L5 de `ecs.md` (`SpawnBatch`, `reserve_entities`) ; travaux de fond de `ordonnanceur.md` ; lot de service de `frame.md` ; suites internes de `commandes.md` | tests « projection », `replay_two_tracks_same_documents_and_worlds` ; C-2 au repos |
+| L5 éditions et pas d'annulation | `Edit`, `plan`, `ChangeSet`, inverses, `UndoEntry` de scène, `DocumentAccess` de scène, révisions et attentes, gestes, annulation précise d'un pas de scène ; la pile générique est livrée par `commandes.md` (point 10), pas par ce lot | `src/edit/**` | L2 ; lot de `commandes.md` qui livre l'historique générique (`UndoEntry`, `StepSink`, `HistoryStore`) | tests « annulation et clients », test de propriété |
 | L6 enregistrement | instantanés par page, sérialisation en tâches, écriture sûre, tranches, `save_as`, fichier changé sur le disque | `src/save/**` | L1, L2 | B7 ; tests d'aller-retour |
-| L7 commandes, réglages, module, exemple | commandes de §9, sujets, codes, réglages déclarés, descripteur de module, crochet de service, scène de l'exemple et son script | `src/commands/**`, `src/settings/**`, `src/module.rs`, `examples/p1-simulation/scenes/**`, `examples/p1-simulation/src/scene_demo/**`, `docs/manual/scene-format.md` (référence du format, en anglais) | L3, L4, L5, L6 ; `reglages.md` et `commandes.md` livrés ; l'exemple créé par le design qui le porte | parité (C-8), couverture (C-9), critère de fin de P1 « une scène s'enregistre, se recharge et redonne le même monde » |
+| L7 commandes, réglages, module, exemple | commandes de §9, sujets, codes, réglages déclarés, descripteur de module, scène de l'exemple et son script | `src/commands/**`, `src/settings/**`, `src/module.rs`, `examples/p1-simulation/scenes/**`, `examples/p1-simulation/src/scene_demo/**`, `docs/manual/scene-format.md` (référence du format, en anglais) | L3, L4, L5, L6 ; `reglages.md` et `commandes.md` livrés ; l'exemple créé par le design qui le porte | parité (C-8), couverture (C-9), critère de fin de P1 « une scène s'enregistre, se recharge et redonne le même monde » |
 | L8 comparaison | `scene.diff`, `scene.projection.diff`, `scene.validate` | `src/diff/**` | L2, L3 | tests de diff |
-| L9 banc annoncé | `bench/scene-document` (fiche, commande, résultats), par un agent de mesures | `bench/scene-document/**` | L7 | B1 à B8 publiés |
+| L9 bancs annoncés | `bench/scene-document` (fiche, commande, résultats), par un agent de mesures ; `bench/cmp-scene-open` dès que les scènes de comparaison de P3 existent (sinon au chantier P3, et le rapport de P1 le dit) | `bench/scene-document/**`, `bench/cmp-scene-open/**` | L7 | B1 à B8 et B10 publiés ; B9 publié ou reporté, dit |
 
 L2, L6 et L8 peuvent partir en parallèle après L1 (L6 et L8 après L2) ; L3 et L5 après L2 ; L4 après
 L2 et L3 ; L7 attend L3 à L6. Aucun fichier n'appartient à deux lots : `lib.rs` est à L1, qui y
