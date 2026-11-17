@@ -165,6 +165,8 @@ Détail : `docs/regles/07-conventions-rust.md`.
 - Rien n'est recalculé quand rien ne change.
 - Toute action est une commande enregistrée.
 - Rien en dur : toute valeur de comportement est un réglage déclaré, avec un défaut.
+- Chaque fonctionnalité est un module que le projet choisit (DEC-101) : non choisi, il
+  n'est pas dans le jeu livré ; choisi mais éteint, il ne coûte rien.
 - Du Rust propre : aucun `unsafe`, rien qui contourne le compilateur. Seule exception :
   les crates-frontière inscrites dans `tools/frontieres-autorisees.txt`.
   `unsafe` n'y est admis que si l'on ne peut pas faire autrement, justifié par écrit,

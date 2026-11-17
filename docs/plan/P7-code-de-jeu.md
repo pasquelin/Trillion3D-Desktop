@@ -71,6 +71,7 @@ script, ni code intermédiaire interprété : seulement du code machine. `applic
 | Noms et descriptions des commandes et des réglages | ceux que le jeu laisse ouverts au joueur ; le reste est fermé ou retiré |
 | Chemins de la machine de build, messages de diagnostic | retirés ou neutralisés |
 | Assets | cuits, dans leurs formats d'exécution ; les sources ne sont pas livrées |
+| Modules du moteur | seulement ceux que le projet a choisis (DEC-101) : un module non choisi n'est ni compilé dans l'exécutable, ni livré avec ses données ; la taille du jeu avec et sans chaque module se publie (`bench/build-application`) |
 
 Le design dit ce que cela change à la taille et au démarrage, et comment l'auteur
 retrouve une pile lisible à partir d'un rapport de crash. Le moteur lui-même reste en

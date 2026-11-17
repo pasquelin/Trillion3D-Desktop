@@ -62,6 +62,12 @@ la tranche.
 Crates, modules, types principaux, propriété des données, flux de données sur une frame.
 Un schéma si la structure le demande. Les noms sont ceux du moteur Rust.
 
+**Module au choix ou socle (DEC-101).** Dire si ce système est un module que le projet
+choisit, ou une partie du socle toujours présente, et pourquoi. Pour un module au choix :
+ce dont il dépend, ce qui se passe quand le projet ne le prend pas (ses commandes, ses
+réglages et ses composants n'existent pas ; ce que devient une scène qui les nomme), et
+ce qu'il coûte quand il est pris mais éteint pendant le jeu : rien.
+
 ## 4. API publique
 
 Esquisses de signatures Rust des points d'entrée. Pas de génériques dans les API
@@ -231,6 +237,8 @@ citées, avec ce qui les rend dignes de confiance.
 | `C-#` | | `bench/…` | |
 
 Tests unitaires prévus, test d'allocation, exemple exécutable livré dans `examples/`.
+Pour un module au choix (DEC-101) : le test qui prouve qu'éteint il ne coûte rien, et la
+mesure de ce qu'il pèse dans un jeu livré, avec et sans lui.
 
 ## 13. Écarts, risques, questions ouvertes
 
