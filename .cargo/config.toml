@@ -1,17 +1,17 @@
-# Configuration Cargo du workspace.
+# Cargo configuration of the workspace.
 #
-# Niveaux de CPU (T-BUILD-2) : un build par niveau, sélection au lancement.
-# Ici, le plancher par cible. Le build « banc » de la machine de référence et le
-# niveau x86-64-v3 sont produits par l'outillage de P0.
+# CPU levels (T-BUILD-2): one build per level, chosen at launch.
+# Here, the floor of each target. The bench build at the level of the reference machine
+# and the x86-64-v3 level are produced by the tooling of P0.
 
 [target.aarch64-apple-darwin]
 rustflags = ["-C", "target-cpu=apple-m1"]
 
-# À trancher en P0, par la mesure (critère C-1, D14) :
-#   - éditeur de liens en dev (éditeur de liens Apple, lld ; mold sous Linux) ;
-#   - backend Cranelift en dev ;
-#   - liaison dynamique des crates du moteur en dev.
-# Ne rien activer ici sans le chiffre correspondant dans docs/rapports/RAPPORT-P0.md.
+# To be settled in P0, by measurement (criterion C-1, D14):
+#   - linker in dev (the Apple linker, lld; mold on Linux);
+#   - Cranelift backend in dev;
+#   - dynamic linking of the engine's crates in dev.
+# Nothing is turned on here without its figure in docs/rapports/RAPPORT-P0.md.
 
 # Workspace tooling (the `xtask` crate, outside `crates/`): `cargo xtask help`.
 [alias]
