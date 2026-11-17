@@ -1,0 +1,57 @@
+# The measured program of the preparatory bench `prep-commandes-reveil` (README.md of the
+# bench): the ways the frame thread wakes the thread of the host's entry point, form by form,
+# and the entry point at rest. Built in release, at the CPU level of the machine, by the
+# bench's command; built a second time with the counting allocator (feature
+# `count-allocations`), for the allocations only.
+#
+# A project of its own, outside the engine's workspace (its own `[workspace]` table).
+
+[package]
+name = "prep-commandes-reveil-timed"
+version = "0.0.0"
+edition = "2024"
+rust-version = "1.99"
+publish = false
+
+[workspace]
+
+[features]
+count-allocations = ["prep-commandes-probe/count-allocations"]
+
+# The versions and options of the demand (docs/plan/P1-bancs-preparatoires/commandes.md).
+[dependencies]
+# The three forms at rest (the cost of the entry point with no work).
+prep-commandes-echo = { path = "../../prep-commandes-common/echo" }
+prep-commandes-probe = { path = "../../prep-commandes-common/probe" }
+# B1: `mio::Waker`.
+mio = { version = "=1.2.5", default-features = false, features = ["os-poll", "net", "os-ext"] }
+# C1, C2, C3: the `current_thread` runtime, its socket, `Notify`, `mpsc`.
+tokio = { version = "=1.54.1", default-features = false, features = ["rt", "net", "io-util", "time", "sync"] }
+serde_json = "=1.0.154"
+
+# The release profile of the engine (root Cargo.toml, T-BUILD-1), restated: the profiles of
+# the root do not apply to a project outside the workspace. The bench's command gives it
+# again by `--config`.
+[profile.release]
+opt-level = 3
+lto = "fat"
+codegen-units = 1
+panic = "abort"
+strip = "symbols"
+
+# The lints of the engine's workspace (root Cargo.toml), restated.
+[lints.rust]
+unsafe_code = "forbid"
+missing_docs = "warn"
+unused_must_use = "deny"
+
+[lints.clippy]
+all = { level = "warn", priority = -1 }
+dbg_macro = "deny"
+todo = "warn"
+unwrap_used = "warn"
+expect_used = "warn"
+allow_attributes_without_reason = "deny"
+mem_forget = "deny"
+undocumented_unsafe_blocks = "deny"
+multiple_unsafe_ops_per_block = "deny"
