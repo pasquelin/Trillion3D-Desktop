@@ -140,45 +140,17 @@ pub struct Config {
 /// Serves until the process ends, or an error.
 pub fn serve(config: &Config) -> io::Result<()> {
     match config.form {
-        Form::A => serve_a(config),
-        Form::B => serve_b(config),
-        Form::C => serve_c(config),
+        #[cfg(feature = "form-a")]
+        Form::A => form_a::serve(config),
+        #[cfg(feature = "form-b")]
+        Form::B => form_b::serve(config),
+        #[cfg(feature = "form-c")]
+        Form::C => form_c::serve(config),
+        #[cfg(not(all(feature = "form-a", feature = "form-b", feature = "form-c")))]
+        form => Err(io::Error::other(format!(
+            "form {form:?} is not compiled in this build"
+        ))),
     }
-}
-
-#[cfg(not(all(feature = "form-a", feature = "form-b", feature = "form-c")))]
-fn not_compiled(form: Form) -> io::Error {
-    io::Error::other(format!("form {form:?} is not compiled in this build"))
-}
-
-#[cfg(feature = "form-a")]
-fn serve_a(config: &Config) -> io::Result<()> {
-    form_a::serve(config)
-}
-
-#[cfg(not(feature = "form-a"))]
-fn serve_a(_: &Config) -> io::Result<()> {
-    Err(not_compiled(Form::A))
-}
-
-#[cfg(feature = "form-b")]
-fn serve_b(config: &Config) -> io::Result<()> {
-    form_b::serve(config)
-}
-
-#[cfg(not(feature = "form-b"))]
-fn serve_b(_: &Config) -> io::Result<()> {
-    Err(not_compiled(Form::B))
-}
-
-#[cfg(feature = "form-c")]
-fn serve_c(config: &Config) -> io::Result<()> {
-    form_c::serve(config)
-}
-
-#[cfg(not(feature = "form-c"))]
-fn serve_c(_: &Config) -> io::Result<()> {
-    Err(not_compiled(Form::C))
 }
 
 /// The length a header announces.
@@ -524,7 +496,7 @@ mod tests {
 
     /// Every form of the build echoes over TCP: a message of each size comes back whole.
     #[test]
-    fn every_compiled_form_echoes() {
+    fn every_compiled_form_echoes_over_tcp() {
         for form in Form::compiled() {
             PORT.store(0, Ordering::SeqCst);
             let served = config(form, Endpoint::Tcp(SocketAddr::from(([127, 0, 0, 1], 0))));

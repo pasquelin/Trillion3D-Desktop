@@ -124,29 +124,14 @@ impl Plan {
     /// hold `page_size` tools (`page`, `cursor`, `call`), then one whose page holds them all
     /// (`full`). Also the first timed answer of each kind, for the comparison of the modes.
     fn group(&self, transport: &str, tools: u64, mode: &str) -> Result<Measured, String> {
-        let paged: Vec<String> = self
-            .kinds
-            .iter()
-            .filter(|k| *k != "full")
-            .cloned()
-            .collect();
+        let (full, paged): (Vec<String>, Vec<String>) =
+            self.kinds.iter().cloned().partition(|k| k == "full");
         let mut series = Vec::new();
         let mut first = Vec::new();
         let whole = tools + 1;
-        let servers: Vec<(u64, Vec<String>)> = [
-            (self.page_size, paged),
-            (
-                whole,
-                self.kinds
-                    .iter()
-                    .filter(|k| *k == "full")
-                    .cloned()
-                    .collect(),
-            ),
-        ]
-        .into_iter()
-        .filter(|(_, kinds)| !kinds.is_empty())
-        .collect();
+        let servers = [(self.page_size, paged), (whole, full)]
+            .into_iter()
+            .filter(|(_, kinds)| !kinds.is_empty());
         for (page, kinds) in servers {
             let mut link = Link::start(self, transport, mode, tools, page)?;
             let mut timed = Vec::new();
@@ -265,7 +250,7 @@ impl Plan {
                 sum_bytes += total;
                 timed.requests += 1;
                 let answer = link.answer();
-                if find(answer, b"\"error\"") {
+                if position(answer, b"\"error\"").is_some() {
                     return Err(format!(
                         "{kind}: the server answered an error: {}",
                         String::from_utf8_lossy(&answer[..answer.len().min(400)])
@@ -303,14 +288,15 @@ struct Timed {
     per_sample: usize,
 }
 
-fn find(haystack: &[u8], needle: &[u8]) -> bool {
-    haystack.windows(needle.len()).any(|w| w == needle)
+/// Where `needle` first starts in `haystack`.
+fn position(haystack: &[u8], needle: &[u8]) -> Option<usize> {
+    haystack.windows(needle.len()).position(|w| w == needle)
 }
 
 /// The cursor of the next page an answer gives, if any.
 fn next_cursor(answer: &[u8]) -> Option<String> {
     let key = b"\"nextCursor\":\"";
-    let at = answer.windows(key.len()).position(|w| w == key)? + key.len();
+    let at = position(answer, key)? + key.len();
     let end = answer[at..].iter().position(|b| *b == b'"')?;
     String::from_utf8(answer[at..at + end].to_vec()).ok()
 }
@@ -327,9 +313,13 @@ fn compare(transport: &str, tools: u64, answers: &[(&str, Answers)]) -> Result<V
             continue;
         };
         let parse = |bytes: &[u8]| -> Value {
-            serde_json::from_slice::<Value>(bytes).map_or(Value::Null, |v| v["result"].clone())
+            serde_json::from_slice::<Value>(bytes)
+                .ok()
+                .and_then(|mut v| v.get_mut("result").map(Value::take))
+                .unwrap_or(Value::Null)
         };
-        let same = parse(answer) == parse(other) && parse(answer) != Value::Null;
+        let result = parse(answer);
+        let same = result != Value::Null && result == parse(other);
         if !same {
             return Err(format!(
                 "{transport}/{tools}/{kind}: rmcp and the witness gave different answers"
@@ -559,6 +549,25 @@ impl Drop for Link {
     }
 }
 
+/// The error of an answer that ends before its body does.
+const CUT: &str = "the answer was cut";
+
+/// Reads what `stream` has next onto the end of `received`; an error (`ended`) when the
+/// stream has ended.
+fn read_more(
+    stream: &mut TcpStream,
+    chunk: &mut [u8],
+    received: &mut Vec<u8>,
+    ended: &str,
+) -> Result<(), String> {
+    let n = stream.read(chunk).map_err(|e| e.to_string())?;
+    if n == 0 {
+        return Err(ended.into());
+    }
+    received.extend_from_slice(&chunk[..n]);
+    Ok(())
+}
+
 /// Reads one HTTP/1.1 answer into `received` (its length given, or in chunks); the range of
 /// its body, its chunks put end to end.
 fn read_response(
@@ -568,14 +577,15 @@ fn read_response(
     received.clear();
     let mut chunk = [0u8; 64 * 1024];
     let head_end = loop {
-        if let Some(at) = received.windows(4).position(|w| w == b"\r\n\r\n") {
+        if let Some(at) = position(received, b"\r\n\r\n") {
             break at + 4;
         }
-        let n = stream.read(&mut chunk).map_err(|e| e.to_string())?;
-        if n == 0 {
-            return Err("the server closed the connection".into());
-        }
-        received.extend_from_slice(&chunk[..n]);
+        read_more(
+            stream,
+            &mut chunk,
+            received,
+            "the server closed the connection",
+        )?;
     };
     let head = String::from_utf8_lossy(&received[..head_end]).to_ascii_lowercase();
     if !head.starts_with("http/1.1 200") {
@@ -588,11 +598,7 @@ fn read_response(
     match length {
         Some(length) => {
             while received.len() < head_end + length {
-                let n = stream.read(&mut chunk).map_err(|e| e.to_string())?;
-                if n == 0 {
-                    return Err("the answer was cut".into());
-                }
-                received.extend_from_slice(&chunk[..n]);
+                read_more(stream, &mut chunk, received, CUT)?;
             }
             Ok(head_end..head_end + length)
         }
@@ -602,14 +608,10 @@ fn read_response(
             let mut write_at = head_end;
             loop {
                 let line_end = loop {
-                    if let Some(p) = received[read_at..].windows(2).position(|w| w == b"\r\n") {
+                    if let Some(p) = position(&received[read_at..], b"\r\n") {
                         break read_at + p;
                     }
-                    let n = stream.read(&mut chunk).map_err(|e| e.to_string())?;
-                    if n == 0 {
-                        return Err("the answer was cut".into());
-                    }
-                    received.extend_from_slice(&chunk[..n]);
+                    read_more(stream, &mut chunk, received, CUT)?;
                 };
                 let size_text = String::from_utf8_lossy(&received[read_at..line_end]).to_string();
                 let size =
@@ -617,11 +619,7 @@ fn read_response(
                         .map_err(|_| format!("a chunk size '{size_text}'"))?;
                 let data_at = line_end + 2;
                 while received.len() < data_at + size + 2 {
-                    let n = stream.read(&mut chunk).map_err(|e| e.to_string())?;
-                    if n == 0 {
-                        return Err("the answer was cut".into());
-                    }
-                    received.extend_from_slice(&chunk[..n]);
+                    read_more(stream, &mut chunk, received, CUT)?;
                 }
                 received.copy_within(data_at..data_at + size, write_at);
                 write_at += size;

@@ -188,33 +188,36 @@ pub struct Started {
     pub thread: JoinHandle<Result<Seen, String>>,
 }
 
+/// Spawns the thread of a receiver, its class posed before its body.
+fn spawn_receiver(
+    name: &str,
+    class: String,
+    body: impl FnOnce() -> Result<Seen, String> + Send + 'static,
+) -> Result<JoinHandle<Result<Seen, String>>, String> {
+    thread::Builder::new()
+        .name(name.to_owned())
+        .spawn(move || {
+            set_class(&class)?;
+            body()
+        })
+        .map_err(|e| format!("{name}: {e}"))
+}
+
 /// Starts the receiver of `candidate`, in its own thread, its class posed first.
 pub fn start(candidate: &str, shared: &Arc<Shared>, r: &Receiving) -> Result<Started, String> {
     let shared = Arc::clone(shared);
-    let (class, capacity, warmup) = (r.class.clone(), r.capacity, r.warmup);
-    let spawn = |name: &str, body: Box<dyn FnOnce() -> Result<Seen, String> + Send>| {
-        thread::Builder::new()
-            .name(name.to_owned())
-            .spawn(move || {
-                set_class(&class)?;
-                body()
-            })
-            .map_err(|e| format!("{name}: {e}"))
-    };
+    let (capacity, warmup) = (r.capacity, r.warmup);
     match candidate {
         "A1" => {
-            let thread = spawn(
-                "receiver-a1",
-                Box::new(move || {
-                    let mut seen = Seen::with(capacity, warmup);
-                    shared.set_ready();
-                    while !shared.stopped() {
-                        thread::park();
-                        seen.take(&shared);
-                    }
-                    Ok(seen)
-                }),
-            )?;
+            let thread = spawn_receiver("receiver-a1", r.class.clone(), move || {
+                let mut seen = Seen::with(capacity, warmup);
+                shared.set_ready();
+                while !shared.stopped() {
+                    thread::park();
+                    seen.take(&shared);
+                }
+                Ok(seen)
+            })?;
             let waker = Arc::new(Waker::Unpark(thread.thread().clone()));
             Ok(Started { waker, thread })
         }
@@ -223,22 +226,19 @@ pub fn start(candidate: &str, shared: &Arc<Shared>, r: &Receiving) -> Result<Sta
             let mut poll = mio::Poll::new().map_err(|e| format!("poll: {e}"))?;
             let waker =
                 mio::Waker::new(poll.registry(), WAKE).map_err(|e| format!("waker: {e}"))?;
-            let thread = spawn(
-                "receiver-b1",
-                Box::new(move || {
-                    let mut events = mio::Events::with_capacity(1);
-                    let mut seen = Seen::with(capacity, warmup);
-                    shared.set_ready();
-                    while !shared.stopped() {
-                        match poll.poll(&mut events, None) {
-                            Ok(()) => seen.take(&shared),
-                            Err(e) if e.kind() == ErrorKind::Interrupted => {}
-                            Err(e) => return Err(format!("poll: {e}")),
-                        }
+            let thread = spawn_receiver("receiver-b1", r.class.clone(), move || {
+                let mut events = mio::Events::with_capacity(1);
+                let mut seen = Seen::with(capacity, warmup);
+                shared.set_ready();
+                while !shared.stopped() {
+                    match poll.poll(&mut events, None) {
+                        Ok(()) => seen.take(&shared),
+                        Err(e) if e.kind() == ErrorKind::Interrupted => {}
+                        Err(e) => return Err(format!("poll: {e}")),
                     }
-                    Ok(seen)
-                }),
-            )?;
+                }
+                Ok(seen)
+            })?;
             Ok(Started {
                 waker: Arc::new(Waker::Mio(waker)),
                 thread,
@@ -249,34 +249,31 @@ pub fn start(candidate: &str, shared: &Arc<Shared>, r: &Receiving) -> Result<Sta
             ours.set_nonblocking(true)
                 .and_then(|()| theirs.set_nonblocking(true))
                 .map_err(|e| format!("non-blocking: {e}"))?;
-            let thread = spawn(
-                "receiver-c1",
-                Box::new(move || {
-                    runtime()?.block_on(async move {
-                        let stream = tokio::net::UnixStream::from_std(theirs)
-                            .map_err(|e| format!("register: {e}"))?;
-                        let mut seen = Seen::with(capacity, warmup);
-                        let mut sink = [0u8; 256];
-                        shared.set_ready();
-                        while !shared.stopped() {
-                            stream
-                                .readable()
-                                .await
-                                .map_err(|e| format!("readable: {e}"))?;
-                            seen.take(&shared);
-                            loop {
-                                match stream.try_read(&mut sink) {
-                                    Ok(0) => return Ok(seen),
-                                    Ok(_) => {}
-                                    Err(e) if e.kind() == ErrorKind::WouldBlock => break,
-                                    Err(e) => return Err(format!("read: {e}")),
-                                }
+            let thread = spawn_receiver("receiver-c1", r.class.clone(), move || {
+                runtime()?.block_on(async move {
+                    let stream = tokio::net::UnixStream::from_std(theirs)
+                        .map_err(|e| format!("register: {e}"))?;
+                    let mut seen = Seen::with(capacity, warmup);
+                    let mut sink = [0u8; 256];
+                    shared.set_ready();
+                    while !shared.stopped() {
+                        stream
+                            .readable()
+                            .await
+                            .map_err(|e| format!("readable: {e}"))?;
+                        seen.take(&shared);
+                        loop {
+                            match stream.try_read(&mut sink) {
+                                Ok(0) => return Ok(seen),
+                                Ok(_) => {}
+                                Err(e) if e.kind() == ErrorKind::WouldBlock => break,
+                                Err(e) => return Err(format!("read: {e}")),
                             }
                         }
-                        Ok(seen)
-                    })
-                }),
-            )?;
+                    }
+                    Ok(seen)
+                })
+            })?;
             Ok(Started {
                 waker: Arc::new(Waker::Socket(ours)),
                 thread,
@@ -285,20 +282,17 @@ pub fn start(candidate: &str, shared: &Arc<Shared>, r: &Receiving) -> Result<Sta
         "C2" => {
             let notify = Arc::new(tokio::sync::Notify::new());
             let theirs = Arc::clone(&notify);
-            let thread = spawn(
-                "receiver-c2",
-                Box::new(move || {
-                    runtime()?.block_on(async move {
-                        let mut seen = Seen::with(capacity, warmup);
-                        shared.set_ready();
-                        while !shared.stopped() {
-                            theirs.notified().await;
-                            seen.take(&shared);
-                        }
-                        Ok(seen)
-                    })
-                }),
-            )?;
+            let thread = spawn_receiver("receiver-c2", r.class.clone(), move || {
+                runtime()?.block_on(async move {
+                    let mut seen = Seen::with(capacity, warmup);
+                    shared.set_ready();
+                    while !shared.stopped() {
+                        theirs.notified().await;
+                        seen.take(&shared);
+                    }
+                    Ok(seen)
+                })
+            })?;
             Ok(Started {
                 waker: Arc::new(Waker::Notify(notify)),
                 thread,
@@ -306,23 +300,20 @@ pub fn start(candidate: &str, shared: &Arc<Shared>, r: &Receiving) -> Result<Sta
         }
         "C3" => {
             let (sender, mut receiver) = tokio::sync::mpsc::channel(r.channel_capacity.max(1));
-            let thread = spawn(
-                "receiver-c3",
-                Box::new(move || {
-                    runtime()?.block_on(async move {
-                        let mut seen = Seen::with(capacity, warmup);
-                        shared.set_ready();
-                        while !shared.stopped() {
-                            if receiver.recv().await.is_none() {
-                                break;
-                            }
-                            seen.take(&shared);
-                            while receiver.try_recv().is_ok() {}
+            let thread = spawn_receiver("receiver-c3", r.class.clone(), move || {
+                runtime()?.block_on(async move {
+                    let mut seen = Seen::with(capacity, warmup);
+                    shared.set_ready();
+                    while !shared.stopped() {
+                        if receiver.recv().await.is_none() {
+                            break;
                         }
-                        Ok(seen)
-                    })
-                }),
-            )?;
+                        seen.take(&shared);
+                        while receiver.try_recv().is_ok() {}
+                    }
+                    Ok(seen)
+                })
+            })?;
             Ok(Started {
                 waker: Arc::new(Waker::Channel(sender)),
                 thread,
@@ -330,18 +321,15 @@ pub fn start(candidate: &str, shared: &Arc<Shared>, r: &Receiving) -> Result<Sta
         }
         "T" => {
             let interval = r.poll_interval;
-            let thread = spawn(
-                "receiver-t",
-                Box::new(move || {
-                    let mut seen = Seen::with(capacity, warmup);
-                    shared.set_ready();
-                    while !shared.stopped() {
-                        thread::sleep(interval);
-                        seen.take(&shared);
-                    }
-                    Ok(seen)
-                }),
-            )?;
+            let thread = spawn_receiver("receiver-t", r.class.clone(), move || {
+                let mut seen = Seen::with(capacity, warmup);
+                shared.set_ready();
+                while !shared.stopped() {
+                    thread::sleep(interval);
+                    seen.take(&shared);
+                }
+                Ok(seen)
+            })?;
             Ok(Started {
                 waker: Arc::new(Waker::Poll),
                 thread,

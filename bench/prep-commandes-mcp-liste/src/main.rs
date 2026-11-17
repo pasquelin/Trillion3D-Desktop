@@ -389,6 +389,11 @@ fn growth_rule(counted: &[Value], p: &Params) -> Value {
 /// bytes over its socket (form C, `tokio` as here; TCP for HTTP, Unix for standard I/O as the
 /// closest), without a threshold.
 fn call_costs(series: &[Value], counted: &[Value], p: &Params, socket: Option<&Value>) -> Value {
+    let socket_series_list = socket.map(|s| {
+        s["result"]["series"]
+            .as_array()
+            .map_or(&[][..], Vec::as_slice)
+    });
     let mut out = Vec::new();
     for transport in &p.transports {
         for &n in &p.tools {
@@ -404,11 +409,10 @@ fn call_costs(series: &[Value], counted: &[Value], p: &Params, socket: Option<&V
             } else {
                 "idle/c/unix/1hop/1c/256"
             };
-            let beside = socket.map_or_else(
+            let beside = socket_series_list.map_or_else(
                 || json!("not measured: prep-commandes-socket has no result in bench/resultats/P1/"),
-                |s| {
-                    let list = s["result"]["series"].as_array().cloned().unwrap_or_default();
-                    let m = metric(&list, socket_series, "round_trip_ns");
+                |list| {
+                    let m = metric(list, socket_series, "round_trip_ns");
                     json!({ "series": socket_series, "p50": m["p50"], "p99": m["p99"],
                             "over_it_p50": rt["p50"].as_f64().zip(m["p50"].as_f64()).map(|(a, b)| a - b),
                             "over_it_p99": rt["p99"].as_f64().zip(m["p99"].as_f64()).map(|(a, b)| a - b) })

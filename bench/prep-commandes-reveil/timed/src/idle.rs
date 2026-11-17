@@ -41,6 +41,7 @@ pub fn main(args: &Args) -> Result<(), String> {
     let class = args.text("endpoint-class")?.to_owned();
     let _ = CLASS.set(class.clone());
     let path = format!("{}/i{}.sock", args.text("scratch")?, std::process::id());
+    let mut clients = Vec::new();
     if form == "t" {
         let interval = Duration::from_micros(args.number("poll-interval-us")?);
         thread::Builder::new()
@@ -78,9 +79,6 @@ pub fn main(args: &Args) -> Result<(), String> {
             }
             thread::sleep(Duration::from_millis(1));
         }
-    }
-    let mut clients = Vec::new();
-    if form != "t" {
         for k in 0..connections {
             let mut client = Client::connect(&Endpoint::Unix(path.clone().into()), 16)
                 .map_err(|e| format!("client {k}: {e}"))?;

@@ -27,11 +27,14 @@ use rmcp::model::{
     ListToolsResult, PaginatedRequestParams, ServerCapabilities, ServerConfig, Tool,
 };
 use rmcp::service::RequestContext;
+use rmcp::transport::StreamableHttpService;
+use rmcp::transport::streamable_http_server::StreamableHttpServerConfig;
+use rmcp::transport::streamable_http_server::session::never::NeverSessionManager;
 use rmcp::{ErrorData, RoleServer, ServerHandler, ServiceExt};
 use serde::Deserialize;
 use serde_json::{Value, json};
 use std::borrow::Cow;
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 use std::convert::Infallible;
 use std::pin::Pin;
 use std::sync::{Arc, Mutex, PoisonError};
@@ -369,7 +372,7 @@ pub fn serve_stdio(
 }
 
 /// A body made of parts handed one after the other, its length known: the witness's answer.
-struct Parts(std::collections::VecDeque<Bytes>);
+struct Parts(VecDeque<Bytes>);
 
 impl Body for Parts {
     type Data = Bytes;
@@ -450,10 +453,7 @@ type Answer = Response<BoxBody<Bytes, Infallible>>;
 
 struct Http {
     mode: Mode,
-    rmcp: rmcp::transport::StreamableHttpService<
-        Catalogue,
-        rmcp::transport::streamable_http_server::session::never::NeverSessionManager,
-    >,
+    rmcp: StreamableHttpService<Catalogue, NeverSessionManager>,
     witness: Witness,
     records: Arc<Records>,
 }
@@ -508,8 +508,6 @@ pub fn serve_http(
     tools: Vec<Tool>,
     (page, ttl_ms): (usize, u64),
 ) -> Result<(), String> {
-    use rmcp::transport::streamable_http_server::StreamableHttpServerConfig;
-    use rmcp::transport::streamable_http_server::session::never::NeverSessionManager;
     let witness = Witness::new(&tools, page, ttl_ms)?;
     let handler = Catalogue {
         tools: Arc::new(tools),
@@ -521,7 +519,7 @@ pub fn serve_http(
         .with_json_response(true)
         .with_sse_keep_alive(None);
     runtime()?.block_on(async move {
-        let rmcp = rmcp::transport::StreamableHttpService::new(
+        let rmcp = StreamableHttpService::new(
             move || Ok(handler.clone()),
             Arc::new(NeverSessionManager::default()),
             config,

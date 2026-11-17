@@ -124,7 +124,7 @@ impl Build {
             "--config",
         ]
         .map(str::to_owned)
-        .to_vec();
+        .into();
         args.push(format!(
             "target.aarch64-apple-darwin.rustflags=[\"-C\",\"target-cpu={MACHINE_CPU}\"]"
         ));
@@ -231,7 +231,7 @@ pub fn resolved_versions(root: &Path, manifest: &str, names: &[&str]) -> Result<
         .filter(|p| p["name"].as_str().is_some_and(|n| names.contains(&n)))
         .map(|p| json!({ "name": p["name"], "version": p["version"], "license": p["license"] }))
         .collect();
-    versions.sort_by_key(Value::to_string);
+    versions.sort_by_cached_key(Value::to_string);
     Ok(json!(versions))
 }
 
@@ -388,14 +388,14 @@ pub fn run_and_merge(
             "conditions_after": context.machine.conditions(),
         }));
     }
-    let merged = merge_runs(&outputs).map_err(Stop::Failed)?;
-    let whole = context.raw.join(format!("{label}-merged.json"));
-    std::fs::write(&whole, json!(merged).to_string())
-        .map_err(|e| Stop::Failed(format!("{}: {e}", whole.display())))?;
     let describe = outputs
-        .first()
-        .map(|o| o["describe"].clone())
-        .unwrap_or(Value::Null);
+        .first_mut()
+        .and_then(|o| o.get_mut("describe"))
+        .map_or(Value::Null, Value::take);
+    let merged = merge_runs(outputs).map_err(Stop::Failed)?;
+    let whole = context.raw.join(format!("{label}-merged.json"));
+    let text = serde_json::to_string(&merged).map_err(|e| Stop::Failed(e.to_string()))?;
+    std::fs::write(&whole, text).map_err(|e| Stop::Failed(format!("{}: {e}", whole.display())))?;
     Ok(Runs {
         merged,
         describe,
@@ -417,10 +417,9 @@ pub fn metric<'a>(series: &'a [Value], id: &str, metric: &str) -> &'a Value {
 /// The items in the order of run `run`: A, B, C, then B, C, A… so that none always follows the
 /// same one.
 pub fn rotated<T: Clone>(items: &[T], run: usize) -> Vec<T> {
+    // No item, no turn of the closure: `n` is never zero where it divides.
     let n = items.len();
-    (0..n)
-        .map(|k| items[(k + run) % n.max(1)].clone())
-        .collect()
+    (0..n).map(|k| items[(k + run) % n].clone()).collect()
 }
 
 /// The share of run `run` of `total` split over `runs`: the first runs take one more when it
@@ -430,33 +429,44 @@ pub fn share_of_run(total: u64, runs: u64, run: u64) -> u64 {
 }
 
 /// The series of several runs merged by their identifier: samples put end to end, counters
-/// summed, the description of the first run kept, the number of runs counted.
-pub fn merge_runs(runs: &[Value]) -> Result<Vec<Value>, String> {
+/// summed, the description of the first run kept, the number of runs counted. The runs are
+/// taken whole: their samples move into the merge instead of being copied.
+pub fn merge_runs(runs: Vec<Value>) -> Result<Vec<Value>, String> {
     let mut merged: Vec<Value> = Vec::new();
-    for run in runs {
-        for series in run["series"].as_array().ok_or("a run has no series")? {
-            let id = series["id"].as_str().ok_or("a series has no identifier")?;
+    for mut run in runs {
+        let Some(Value::Array(all)) = run.get_mut("series").map(Value::take) else {
+            return Err("a run has no series".to_owned());
+        };
+        for mut series in all {
+            let id = series["id"]
+                .as_str()
+                .ok_or("a series has no identifier")?
+                .to_owned();
             match merged.iter_mut().find(|m| m["id"] == id) {
                 None => {
-                    let mut first = series.clone();
-                    first["runs"] = json!(1);
-                    merged.push(first);
+                    series["runs"] = json!(1);
+                    merged.push(series);
                 }
                 Some(base) => {
                     base["runs"] = json!(base["runs"].as_u64().unwrap_or(0) + 1);
-                    let samples = series["samples"].as_object().cloned().unwrap_or_default();
+                    let samples = match series["samples"].take() {
+                        Value::Object(samples) => samples,
+                        _ => Map::new(),
+                    };
                     for (metric, values) in samples {
-                        let more = values.as_array().cloned().unwrap_or_default();
+                        let more = match values {
+                            Value::Array(more) => more,
+                            _ => Vec::new(),
+                        };
                         match base["samples"][&metric].as_array_mut() {
                             Some(list) => list.extend(more),
                             None => return Err(format!("{id}: a run lacks {metric}")),
                         }
                     }
-                    let counters = series["counters"].as_object().cloned().unwrap_or_default();
-                    for (name, value) in counters {
-                        let sum = base["counters"][&name].as_u64().unwrap_or(0)
+                    for (name, value) in series["counters"].as_object().into_iter().flatten() {
+                        let sum = base["counters"][name].as_u64().unwrap_or(0)
                             + value.as_u64().unwrap_or(0);
-                        base["counters"][&name] = json!(sum);
+                        base["counters"][name] = json!(sum);
                     }
                 }
             }
@@ -465,9 +475,17 @@ pub fn merge_runs(runs: &[Value]) -> Result<Vec<Value>, String> {
     Ok(merged)
 }
 
-/// A merged series with its samples replaced by their statistics, metric by metric.
+/// A merged series with its samples replaced by their statistics, metric by metric. The
+/// samples are read, never copied: only the other fields are.
 pub fn summarised(series: &Value) -> Value {
-    let mut out = series.clone();
+    let Some(fields) = series.as_object() else {
+        return series.clone();
+    };
+    let mut out: Map<String, Value> = fields
+        .iter()
+        .filter(|(name, _)| name.as_str() != "samples")
+        .map(|(name, value)| (name.clone(), value.clone()))
+        .collect();
     let mut metrics = Map::new();
     for (metric, values) in series["samples"].as_object().into_iter().flatten() {
         let mut numbers: Vec<f64> = values
@@ -478,15 +496,12 @@ pub fn summarised(series: &Value) -> Value {
             .collect();
         metrics.insert(metric.clone(), summary(&mut numbers));
     }
-    if let Some(fields) = out.as_object_mut() {
-        fields.remove("samples");
-        fields.insert("metrics".into(), Value::Object(metrics));
-    }
-    out
+    out.insert("metrics".into(), Value::Object(metrics));
+    Value::Object(out)
 }
 
-/// Count, extremes, mean, quartiles, interquartile range, 99th and 99.9th percentiles; `null`
-/// fields for no value.
+/// Count, extremes, mean, quartiles, interquartile range, 99th and 99.9th percentiles; the
+/// count alone (0) for no value.
 pub fn summary(values: &mut [f64]) -> Value {
     if values.is_empty() {
         return json!({ "count": 0 });
@@ -527,7 +542,8 @@ pub fn quantile(sorted: &[f64], q: f64) -> f64 {
 pub const NOISE_RULE: &str = "a gap between two medians is read only past twice the larger \
                               interquartile range of the two; otherwise: in the noise";
 
-/// `a faster`, `b faster` or `in the noise`, by [`NOISE_RULE`].
+/// `a faster`, `b faster` or `in the noise`, by [`NOISE_RULE`]; `not measured` when a median or
+/// an interquartile range is missing.
 pub fn noise_verdict(a: &Value, b: &Value) -> &'static str {
     let (Some(ma), Some(mb), Some(ia), Some(ib)) = (
         a["p50"].as_f64(),
@@ -642,7 +658,7 @@ mod tests {
             json!({ "series": [{ "id": "s", "info": { "k": 1 },
                 "samples": { "rt_ns": samples }, "counters": { "c": count } }] })
         };
-        let merged = merge_runs(&[run(json!([1, 2]), 3), run(json!([3]), 4)]);
+        let merged = merge_runs(vec![run(json!([1, 2]), 3), run(json!([3]), 4)]);
         assert!(merged.is_ok());
         let merged = merged.unwrap_or_default();
         assert_eq!(merged[0]["samples"]["rt_ns"], json!([1, 2, 3]));
@@ -653,7 +669,7 @@ mod tests {
         assert!(s.get("samples").is_none());
         let lacking = json!({ "series": [{ "id": "s", "samples": {}, "counters": {} }] });
         let other = json!({ "series": [{ "id": "s", "samples": { "x": [1] }, "counters": {} }] });
-        assert!(merge_runs(&[lacking, other]).is_err());
+        assert!(merge_runs(vec![lacking, other]).is_err());
     }
 
     #[test]

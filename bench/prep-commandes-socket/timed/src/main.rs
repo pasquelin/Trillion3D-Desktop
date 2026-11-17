@@ -103,7 +103,6 @@ struct Plan {
 }
 
 /// One series: what it is, and how many round trips each client times.
-#[derive(Clone)]
 struct Case {
     saturated: bool,
     hops: u64,
@@ -179,20 +178,21 @@ impl Plan {
     }
 
     fn run(&self) -> Result<(), String> {
-        let mut groups = Vec::new();
-        for form in &self.forms {
-            for transport in &self.transports {
-                groups.push((form.clone(), transport.clone()));
-            }
-        }
+        let mut groups: Vec<(&str, &str)> = self
+            .forms
+            .iter()
+            .flat_map(|form| {
+                self.transports
+                    .iter()
+                    .map(move |transport| (form.as_str(), transport.as_str()))
+            })
+            .collect();
         // The groups take turns from one run to the next, as the series of a group do.
         let count = groups.len().max(1);
-        let groups: Vec<_> = (0..groups.len())
-            .map(|k| groups[(k + self.run) % count].clone())
-            .collect();
+        groups.rotate_left(self.run % count);
         let mut series = Vec::new();
         let mut log = Vec::new();
-        for (form, transport) in &groups {
+        for (form, transport) in groups {
             let started = Instant::now();
             series.extend(self.group(form, transport)?);
             log.push(json!({ "form": form, "transport": transport,
@@ -208,10 +208,15 @@ impl Plan {
         )
     }
 
+    /// The file of the Unix domain socket `name`, in the folder of the run.
+    fn socket_path(&self, name: &str) -> String {
+        format!("{}/{name}.sock", self.scratch)
+    }
+
     /// Where a server or a relay listens.
     fn endpoint(&self, transport: &str, name: &str) -> Result<String, String> {
         match transport {
-            "unix" => Ok(format!("unix:{}/{name}.sock", self.scratch)),
+            "unix" => Ok(format!("unix:{}", self.socket_path(name))),
             "tcp" => Ok("tcp:127.0.0.1:0".to_owned()),
             other => Err(format!("unknown transport '{other}'")),
         }
@@ -220,12 +225,13 @@ impl Plan {
     /// Every series of one form on one transport: its server started once, its relay too.
     fn group(&self, form: &str, transport: &str) -> Result<Vec<Series>, String> {
         let pid = std::process::id();
+        let (host_name, relay_name) = (format!("h{pid}{form}"), format!("r{pid}{form}"));
         let server = Spawned::start(&[
             "server".into(),
             "--form".into(),
             form.into(),
             "--endpoint".into(),
-            self.endpoint(transport, &format!("h{pid}{form}"))?,
+            self.endpoint(transport, &host_name)?,
             "--max-connections".into(),
             self.max_connections.to_string(),
             "--max-frame-bytes".into(),
@@ -240,7 +246,7 @@ impl Plan {
             Some(Spawned::start(&[
                 "relay".into(),
                 "--listen".into(),
-                self.endpoint(transport, &format!("r{pid}{form}"))?,
+                self.endpoint(transport, &relay_name)?,
                 "--to".into(),
                 server.ready.clone(),
                 "--class".into(),
@@ -249,10 +255,10 @@ impl Plan {
         } else {
             None
         };
-        let relayed = match &relay {
-            Some(r) => Some(Endpoint::parse(&r.ready)?),
-            None => None,
-        };
+        let relayed = relay
+            .as_ref()
+            .map(|r| Endpoint::parse(&r.ready))
+            .transpose()?;
         let mut cases = self.cases();
         let count = cases.len().max(1);
         cases.rotate_left(self.run % count);
@@ -293,8 +299,8 @@ impl Plan {
         drop(relay);
         drop(server);
         // The processes are gone; their socket files stay until removed.
-        for name in [format!("h{pid}{form}"), format!("r{pid}{form}")] {
-            let _ = std::fs::remove_file(format!("{}/{name}.sock", self.scratch));
+        for name in [&host_name, &relay_name] {
+            let _ = std::fs::remove_file(self.socket_path(name));
         }
         Ok(out)
     }

@@ -28,6 +28,7 @@
 use bench_runner::{Bench, Context, Stop, text_in, whole_setting};
 use prep_commandes_common::{self as common, MACHINE_CPU, PINNED_RELEASE, Scratch, list_setting};
 use serde_json::{Map, Value, json};
+use std::io::Write as _;
 use std::path::{Path, PathBuf};
 use std::process::{Command, ExitCode, Stdio};
 use std::time::Instant;
@@ -75,6 +76,18 @@ const PINNED_DEV: [&str; 5] = [
 
 /// The symbols are removed as the release profile of the repository does.
 const RELEASE_STRIP: &str = "profile.release.strip=\"symbols\"";
+
+/// The release profile a build gives by `--config`: the engine's, and its stripping.
+fn release_profile() -> Vec<&'static str> {
+    PINNED_RELEASE
+        .iter()
+        .copied()
+        .chain([RELEASE_STRIP])
+        .collect()
+}
+
+/// The source of a leaf, in its folder: a library's or an executable's.
+const LEAF_SOURCES: [&str; 2] = ["src/lib.rs", "src/main.rs"];
 
 /// The edited line of a leaf, and what it becomes.
 const EDITED_LINE: &str = "REVISION: u32 = 0;";
@@ -152,11 +165,7 @@ fn build_args(manifest: &Path, target: &Path, leaf: &str, release: bool) -> Vec<
     ];
     let profile: Vec<&str> = if release {
         args.push("--release".into());
-        PINNED_RELEASE
-            .iter()
-            .copied()
-            .chain([RELEASE_STRIP])
-            .collect()
+        release_profile()
     } else {
         PINNED_DEV.to_vec()
     };
@@ -182,12 +191,13 @@ fn build(folder: &Path, args: &[String], log: &Path) -> Result<Built, Stop> {
         .output()
         .map_err(|e| Stop::Failed(format!("cargo: {e}")))?;
     let seconds = start.elapsed().as_secs_f64();
-    let errors = String::from_utf8_lossy(&output.stderr).to_string();
-    let mut text = format!("$ cargo {}\n", args.join(" "));
-    text.push_str(&errors);
-    let mut previous = std::fs::read_to_string(log).unwrap_or_default();
-    previous.push_str(&text);
-    std::fs::write(log, previous).map_err(|e| Stop::Failed(format!("{}: {e}", log.display())))?;
+    let errors = String::from_utf8_lossy(&output.stderr);
+    std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(log)
+        .and_then(|mut file| write!(file, "$ cargo {}\n{errors}", args.join(" ")))
+        .map_err(|e| Stop::Failed(format!("{}: {e}", log.display())))?;
     if !output.status.success() {
         return Err(Stop::Failed(format!(
             "a build failed; its log: {}",
@@ -244,7 +254,7 @@ fn trial(
     let dev_target = copy.join("target-dev");
     let args = build_args(&manifest, &dev_target, leaf, false);
     let cold = build(&copy, &args, &log)?;
-    let source = ["src/lib.rs", "src/main.rs"]
+    let source = LEAF_SOURCES
         .iter()
         .map(|s| leaf_folder(&copy, leaf).join(s))
         .find(|p| p.exists())
@@ -325,7 +335,7 @@ impl Bench for PrepCommandesCompilation {
             "dev_cpu": DEV_CPU,
             "release_cpu": MACHINE_CPU,
             "dev_profile": PINNED_DEV,
-            "release_profile": PINNED_RELEASE.iter().copied().chain([RELEASE_STRIP]).collect::<Vec<_>>(),
+            "release_profile": release_profile(),
             "temporary_folder": p.temporary.display().to_string(),
             "build_environment": p.recorded,
         });
@@ -540,8 +550,8 @@ mod tests {
     fn every_leaf_has_the_line_to_edit() {
         let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("leaves");
         for leaf in LEAVES {
-            let folder = root.join(format!("leaf-{leaf}/src"));
-            let text = ["lib.rs", "main.rs"]
+            let folder = root.join(format!("leaf-{leaf}"));
+            let text = LEAF_SOURCES
                 .iter()
                 .filter_map(|f| std::fs::read_to_string(folder.join(f)).ok())
                 .next()

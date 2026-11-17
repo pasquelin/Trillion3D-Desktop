@@ -56,7 +56,7 @@ const TIMED: Build = Build {
     program: "prep-commandes-socket-timed",
 };
 
-const MEASURED_PROGRAMS: &[&str] = &["prep-commandes-socket-timed"];
+const MEASURED_PROGRAMS: &[&str] = &[TIMED.program];
 
 /// The demand's budget of an `immediate` round trip, 256 bytes (`commandes.md` §6).
 const BUDGET_P50_NS: f64 = 100_000.0;
@@ -333,25 +333,25 @@ impl Bench for PrepCommandesSocket {
                 "c_relay": relay_rule(&series, p),
                 "form_comparisons": form_comparisons(&series, p),
             },
-            "series": series.iter().map(with_switches_per_round_trip).collect::<Vec<_>>(),
+            "series": series.into_iter().map(with_switches_per_round_trip).collect::<Vec<_>>(),
             "raw_samples": context.raw.join("timed-merged.json").display().to_string(),
         }))
     }
 }
 
 /// A series with the server's context switches per round trip, when they were read.
-fn with_switches_per_round_trip(series: &Value) -> Value {
-    let mut out = series.clone();
+fn with_switches_per_round_trip(mut series: Value) -> Value {
     let counters = &series["counters"];
     if let Some(trips) = counters["round_trips"].as_u64().filter(|t| *t > 0) {
         let per = |name: &str| counters[name].as_u64().map(|v| v as f64 / trips as f64);
-        out["server_per_round_trip"] = json!({
+        let per_round_trip = json!({
             "voluntary_switches": per("server_voluntary_switches"),
             "involuntary_switches": per("server_involuntary_switches"),
             "cpu_ns": per("server_user_ns").zip(per("server_system_ns")).map(|(u, s)| u + s),
         });
+        series["server_per_round_trip"] = per_round_trip;
     }
-    out
+    series
 }
 
 fn id(load: &str, form: &str, transport: &str, hops: u64, clients: u64, size: u64) -> String {
@@ -391,17 +391,17 @@ fn forms_rule(series: &[Value], p: &Params, step: f64) -> Value {
         let mut kept = true;
         for transport in &p.transports {
             let key = id("saturated", form, transport, 1, 1, SMALL);
-            saturated.push(match p50_p99(series, &key) {
-                Some((p50, p99)) => {
+            let m = metric(series, &key, "round_trip_ns");
+            saturated.push(match (m["p50"].as_f64(), m["p99"].as_f64()) {
+                (Some(p50), Some(p99)) => {
                     let ok = p99 < step;
                     if transport == "unix" {
                         kept &= ok;
                     }
-                    let m = metric(series, &key, "round_trip_ns");
                     json!({ "series": key, "p50_ns": p50, "p99_ns": p99, "max_ns": m["max"],
                             "under_one_step": ok })
                 }
-                None => json!({ "series": key, "verdict": "not measured" }),
+                _ => json!({ "series": key, "verdict": "not measured" }),
             });
         }
         out.push(json!({

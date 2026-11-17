@@ -82,8 +82,8 @@ const SOCKET_NAME_BYTES: usize = 1 + 10 + 5;
 
 /// Whether a candidate takes a lock on the waker's side, as read in the source of the pinned
 /// versions (README.md, « Verrou : lecture du source »), and where.
-fn lock_read_in_source(candidate: &str) -> Value {
-    let (takes, read) = match candidate {
+fn lock_read_in_source(candidate: &str) -> (bool, &'static str) {
+    match candidate {
         "A1" => (
             false,
             "std 1.99.1 (58cf8f9c35), library/std/src/sys/sync/thread_parking/darwin.rs, as read by the architect of commandes.md (§3.1.1): an atomic swap, then dispatch_semaphore_signal only if the thread sleeps; no lock (the source of the toolchain is not installed on the machine of this bench: not read again)",
@@ -105,8 +105,12 @@ fn lock_read_in_source(candidate: &str) -> Value {
             "tokio 1.54.1, src/sync/mpsc/bounded.rs:925 (try_acquire, atomic), src/sync/mpsc/chan.rs:553 (push into a list of blocks, src/sync/mpsc/block.rs:358 allocates a block when one is full), then the receiving task scheduled from outside the runtime: the mutex of the inject queue (src/runtime/scheduler/inject.rs:57)",
         ),
         _ => (false, "no wake: the waker writes a counter"),
-    };
-    json!({ "takes_a_lock": takes, "read": read })
+    }
+}
+
+/// The median, the 99th percentile and the largest value of a metric.
+fn spread(metric: &Value) -> Value {
+    json!({ "p50": metric["p50"], "p99": metric["p99"], "max": metric["max"] })
 }
 
 struct Params {
@@ -240,42 +244,60 @@ impl PrepCommandesReveil {
     }
 }
 
-/// The arguments of a `run` of the measured program.
+/// The words of a mode of the measured program: the mode, then `--name value` for each pair.
+fn mode_words<const N: usize>(mode: &str, pairs: [(&str, String); N]) -> Vec<String> {
+    let mut words = Vec::with_capacity(1 + 2 * N);
+    words.push(mode.to_owned());
+    for (name, value) in pairs {
+        words.push(format!("--{name}"));
+        words.push(value);
+    }
+    words
+}
+
+/// The arguments of the `run`s of one build of the measured program.
 struct RunArgs<'a> {
     p: &'a Params,
-    rates: Vec<u64>,
+    rates: &'a [u64],
+    loads: &'a [String],
+    /// Timed wakes over all the runs.
     wakes: u64,
-    loads: Vec<String>,
+    /// Calls of each contending waker over all the runs.
     contention_calls: u64,
+    /// The runs the wakes and the calls are split over.
+    runs: u64,
     load_threads: u64,
 }
 
 impl RunArgs<'_> {
     fn words(&self, run: u64, output: &Path) -> Vec<String> {
         let p = self.p;
-        let pairs: Vec<(&str, String)> = vec![
-            ("output", output.display().to_string()),
-            ("candidates", p.candidates.join(",")),
-            ("rates", joined(&self.rates)),
-            ("wakes", self.wakes.to_string()),
-            ("warmup", p.warmup.to_string()),
-            ("loads", self.loads.join(",")),
-            ("load-threads", self.load_threads.to_string()),
-            ("waker-class", p.waker_class.clone()),
-            ("endpoint-class", p.endpoint_class.clone()),
-            ("contention-threads", p.contention_threads.to_string()),
-            ("contention-calls", self.contention_calls.to_string()),
-            ("poll-interval-us", p.poll_interval_us.to_string()),
-            ("channel-capacity", p.channel_capacity.to_string()),
-            ("ack-timeout-ms", p.ack_timeout_ms.to_string()),
-            ("run", run.to_string()),
-        ];
-        let mut words = vec!["run".to_owned()];
-        for (name, value) in pairs {
-            words.push(format!("--{name}"));
-            words.push(value);
-        }
-        words
+        mode_words(
+            "run",
+            [
+                ("output", output.display().to_string()),
+                ("candidates", p.candidates.join(",")),
+                ("rates", joined(self.rates)),
+                (
+                    "wakes",
+                    common::share_of_run(self.wakes, self.runs, run).to_string(),
+                ),
+                ("warmup", p.warmup.to_string()),
+                ("loads", self.loads.join(",")),
+                ("load-threads", self.load_threads.to_string()),
+                ("waker-class", p.waker_class.clone()),
+                ("endpoint-class", p.endpoint_class.clone()),
+                ("contention-threads", p.contention_threads.to_string()),
+                (
+                    "contention-calls",
+                    common::share_of_run(self.contention_calls, self.runs, run).to_string(),
+                ),
+                ("poll-interval-us", p.poll_interval_us.to_string()),
+                ("channel-capacity", p.channel_capacity.to_string()),
+                ("ack-timeout-ms", p.ack_timeout_ms.to_string()),
+                ("run", run.to_string()),
+            ],
+        )
     }
 }
 
@@ -359,30 +381,26 @@ impl Bench for PrepCommandesReveil {
             .unwrap_or_else(|| std::thread::available_parallelism().map_or(1, |n| n.get() as u64));
         let timed = RunArgs {
             p,
-            rates: p.rates.clone(),
-            wakes: 0,
-            loads: p.loads.clone(),
-            contention_calls: 0,
+            rates: &p.rates,
+            loads: &p.loads,
+            wakes: p.wakes,
+            contention_calls: p.contention_calls,
+            runs: p.runs,
             load_threads,
         };
-        let args_of = |run: u64, output: &Path| {
-            RunArgs {
-                wakes: common::share_of_run(p.wakes, p.runs, run),
-                contention_calls: common::share_of_run(p.contention_calls, p.runs, run),
-                rates: timed.rates.clone(),
-                loads: timed.loads.clone(),
-                ..timed
-            }
-            .words(run, output)
-        };
         let program = TIMED.program_path(&context.root);
-        let measured = common::run_and_merge(context, "timed", &program, p.runs, &args_of)?;
+        let measured =
+            common::run_and_merge(context, "timed", &program, p.runs, &|run, output| {
+                timed.words(run, output)
+            })?;
+        let idle_only = ["idle".to_owned()];
         let counting_args = RunArgs {
             p,
-            rates: vec![p.alloc_rate],
+            rates: &[p.alloc_rate],
+            loads: &idle_only,
             wakes: p.alloc_wakes,
-            loads: vec!["idle".into()],
             contention_calls: p.alloc_contention_calls,
+            runs: 1,
             load_threads,
         };
         let counted = common::run_and_merge(
@@ -393,7 +411,7 @@ impl Bench for PrepCommandesReveil {
             &|run, output| counting_args.words(run, output),
         )?;
         let scratch = Scratch::create(&p.temporary, "reveil")?;
-        let mut rests = Vec::new();
+        let (mut rest, mut rest_runs) = (Vec::new(), Vec::new());
         for form in &p.rest_forms {
             let connections: &[u64] = if form == "t" {
                 &[0]
@@ -402,35 +420,30 @@ impl Bench for PrepCommandesReveil {
             };
             for &n in connections {
                 let label = format!("rest-{form}-{n}");
-                let words = |_: u64, output: &Path| -> Vec<String> {
-                    let mut w = vec!["idle".to_owned()];
-                    for (name, value) in [
-                        ("form", form.clone()),
-                        ("connections", n.to_string()),
-                        ("seconds", p.rest_seconds.to_string()),
-                        ("settle-seconds", p.rest_settle_seconds.to_string()),
-                        ("scratch", scratch.path().display().to_string()),
-                        ("endpoint-class", p.endpoint_class.clone()),
-                        ("poll-interval-us", p.poll_interval_us.to_string()),
-                        ("max-connections", p.max_connections.to_string()),
-                        ("output", output.display().to_string()),
-                    ] {
-                        w.push(format!("--{name}"));
-                        w.push(value);
-                    }
-                    w
+                let words = |_: u64, output: &Path| {
+                    mode_words(
+                        "idle",
+                        [
+                            ("form", form.clone()),
+                            ("connections", n.to_string()),
+                            ("seconds", p.rest_seconds.to_string()),
+                            ("settle-seconds", p.rest_settle_seconds.to_string()),
+                            ("scratch", scratch.path().display().to_string()),
+                            ("endpoint-class", p.endpoint_class.clone()),
+                            ("poll-interval-us", p.poll_interval_us.to_string()),
+                            ("max-connections", p.max_connections.to_string()),
+                            ("output", output.display().to_string()),
+                        ],
+                    )
                 };
                 let runs = common::run_and_merge(context, &label, &program, p.rest_runs, &words)?;
-                rests.push((runs.merged, runs.log));
+                rest.extend(runs.merged.iter().map(rest_summary));
+                rest_runs.push(runs.log);
             }
         }
         drop(scratch);
         let series = measured.summarised();
         let counted_series = counted.summarised();
-        let rest: Vec<Value> = rests
-            .iter()
-            .flat_map(|(merged, _)| merged.iter().map(rest_summary))
-            .collect();
         let step = common::step_ns(p.rate_hz);
         let verdicts = candidates_rule(&series, &counted_series, p, step);
         let forms = forms_rule(&verdicts, &rest, p);
@@ -443,7 +456,7 @@ impl Bench for PrepCommandesReveil {
             "noise_rule": common::NOISE_RULE,
             "runs": measured.log,
             "counting_runs": counted.log,
-            "rest_runs": rests.iter().map(|(_, log)| log.clone()).collect::<Vec<_>>(),
+            "rest_runs": rest_runs,
             "rules": {
                 "candidates": verdicts,
                 "forms": forms,
@@ -461,16 +474,18 @@ impl Bench for PrepCommandesReveil {
 fn rest_summary(merged: &Value) -> Value {
     let runs = merged["runs"].as_u64().unwrap_or(1).max(1);
     let counters = &merged["counters"];
-    let cpu = counters["cpu_ns"].as_u64().unwrap_or(0) as f64;
-    let wall = counters["wall_ns"].as_u64().unwrap_or(0) as f64;
+    let count = |name: &str| counters[name].as_u64().unwrap_or(0) as f64;
+    let wall = count("wall_ns");
+    let per_wall_ns = |value: f64| if wall > 0.0 { value / wall } else { f64::NAN };
+    let share = per_wall_ns(count("cpu_ns"));
     json!({
         "id": merged["id"],
         "info": merged["info"],
         "runs": runs,
-        "share_of_one_core": if wall > 0.0 { cpu / wall } else { f64::NAN },
-        "cpu_ns_per_second": if wall > 0.0 { cpu / wall * 1e9 } else { f64::NAN },
-        "threads_of_process_per_run": counters["threads_of_process"].as_u64().unwrap_or(0) as f64 / runs as f64,
-        "voluntary_switches_per_second": if wall > 0.0 { counters["voluntary_switches"].as_u64().unwrap_or(0) as f64 / wall * 1e9 } else { f64::NAN },
+        "share_of_one_core": share,
+        "cpu_ns_per_second": share * 1e9,
+        "threads_of_process_per_run": count("threads_of_process") / runs as f64,
+        "voluntary_switches_per_second": per_wall_ns(count("voluntary_switches")) * 1e9,
         "counters": counters,
     })
 }
@@ -480,6 +495,7 @@ fn rest_summary(merged: &Value) -> Value {
 /// published beside), its latency (p99 ≤ 100 µs at every rate, idle cores); under saturated
 /// cores, a 99th percentile past one step sets it aside.
 fn candidates_rule(series: &[Value], counted: &[Value], p: &Params, step: f64) -> Vec<Value> {
+    let saturated_measured = p.loads.iter().any(|l| l == "saturated");
     let mut out = Vec::new();
     for candidate in &p.candidates {
         let mut rates = Vec::new();
@@ -488,20 +504,18 @@ fn candidates_rule(series: &[Value], counted: &[Value], p: &Params, step: f64) -
             let idle = format!("idle/{candidate}/{rate}hz");
             let cost = metric(series, &idle, "call_ns");
             let latency = metric(series, &idle, "latency_ns");
-            let c99 = cost["p99"].as_f64();
-            let l99 = latency["p99"].as_f64();
-            cost_ok &= c99.is_some_and(|v| v <= WAKER_P99_NS);
-            latency_ok &= l99.is_some_and(|v| v <= LATENCY_P99_NS);
+            cost_ok &= cost["p99"].as_f64().is_some_and(|v| v <= WAKER_P99_NS);
+            latency_ok &= latency["p99"].as_f64().is_some_and(|v| v <= LATENCY_P99_NS);
             let saturated = format!("saturated/{candidate}/{rate}hz");
             let s = metric(series, &saturated, "latency_ns");
-            if p.loads.iter().any(|l| l == "saturated") {
+            if saturated_measured {
                 saturated_ok &= s["p99"].as_f64().is_some_and(|v| v <= step);
             }
             rates.push(json!({
                 "rate_hz": rate,
-                "call_ns": { "p50": cost["p50"], "p99": cost["p99"], "max": cost["max"] },
-                "latency_ns": { "p50": latency["p50"], "p99": latency["p99"], "max": latency["max"] },
-                "saturated_latency_ns": { "p50": s["p50"], "p99": s["p99"], "max": s["max"] },
+                "call_ns": spread(cost),
+                "latency_ns": spread(latency),
+                "saturated_latency_ns": spread(s),
             }));
         }
         let allocations: Vec<Value> = counted
@@ -514,8 +528,7 @@ fn candidates_rule(series: &[Value], counted: &[Value], p: &Params, step: f64) -
             || allocations
                 .iter()
                 .any(|a| a["allocations_all_threads"].as_u64().is_none_or(|n| n > 0));
-        let lock = lock_read_in_source(candidate);
-        let takes_lock = lock["takes_a_lock"] == json!(true);
+        let (takes_lock, read) = lock_read_in_source(candidate);
         let contention = metric(
             series,
             &format!("contention/{candidate}/{}threads", p.contention_threads),
@@ -530,8 +543,8 @@ fn candidates_rule(series: &[Value], counted: &[Value], p: &Params, step: f64) -
             "latency_p99_at_most_100_us": latency_ok,
             "allocations": allocations,
             "allocates": allocates,
-            "lock": lock,
-            "contention_call_ns": { "p50": contention["p50"], "p99": contention["p99"], "max": contention["max"] },
+            "lock": { "takes_a_lock": takes_lock, "read": read },
+            "contention_call_ns": spread(contention),
             "holds": holds,
             "saturated_p99_under_one_step": saturated_ok,
             "step_ns": step,
@@ -554,19 +567,16 @@ fn form_of(candidate: &str) -> &'static str {
 fn forms_rule(candidates: &[Value], rest: &[Value], p: &Params) -> Value {
     let mut forms = Vec::new();
     for (form, name) in [("A", "a"), ("B", "b"), ("C", "c")] {
-        let mine: Vec<&Value> = candidates.iter().filter(|c| c["form"] == form).collect();
-        let holding: Vec<&Value> = mine
+        let holds: Vec<&Value> = candidates
             .iter()
-            .filter(|c| c["holds"] == json!(true))
+            .filter(|c| c["form"] == form && c["holds"] == true)
+            .collect();
+        let saturated: Vec<&Value> = holds
+            .iter()
+            .filter(|c| c["saturated_p99_under_one_step"] == true)
             .map(|c| &c["candidate"])
             .collect();
-        let saturated: Vec<&Value> = mine
-            .iter()
-            .filter(|c| {
-                c["holds"] == json!(true) && c["saturated_p99_under_one_step"] == json!(true)
-            })
-            .map(|c| &c["candidate"])
-            .collect();
+        let holding: Vec<&Value> = holds.iter().map(|c| &c["candidate"]).collect();
         let at_rest: Vec<&Value> = rest.iter().filter(|r| r["info"]["form"] == name).collect();
         forms.push(json!({
             "form": form,
@@ -596,11 +606,11 @@ mod tests {
 
     #[test]
     fn the_locks_read_are_those_the_demand_expects() {
-        assert_eq!(lock_read_in_source("A1")["takes_a_lock"], false);
-        assert_eq!(lock_read_in_source("B1")["takes_a_lock"], false);
-        assert_eq!(lock_read_in_source("C1")["takes_a_lock"], false);
-        assert_eq!(lock_read_in_source("C2")["takes_a_lock"], true);
-        assert_eq!(lock_read_in_source("C3")["takes_a_lock"], true);
+        assert!(!lock_read_in_source("A1").0);
+        assert!(!lock_read_in_source("B1").0);
+        assert!(!lock_read_in_source("C1").0);
+        assert!(lock_read_in_source("C2").0);
+        assert!(lock_read_in_source("C3").0);
     }
 
     #[test]

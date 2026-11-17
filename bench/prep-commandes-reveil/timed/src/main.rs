@@ -16,7 +16,7 @@ mod idle;
 mod wake;
 
 use prep_commandes_probe::{
-    Args, Load, Series, allocations, logical_cores, nanos, set_class, write_output,
+    Allocations, Args, Load, Series, allocations, logical_cores, nanos, set_class, write_output,
 };
 use serde_json::json;
 use std::process::ExitCode;
@@ -244,13 +244,8 @@ impl Plan {
             .counter("unseen_wakes", lost)
             .counter("refused_wakes", refused)
             .counter("empty_returns", seen.empty);
-        if let Some((before, after)) = counted {
-            let used = after.since(&before);
-            series = series
-                .counter("allocations_all_threads", used.allocations)
-                .counter("reallocations_all_threads", used.reallocations)
-                .counter("bytes_allocated_all_threads", used.bytes)
-                .counter("counted_wakes", self.wakes);
+        if let Some(counted) = counted {
+            series = with_allocations(series, counted).counter("counted_wakes", self.wakes);
         }
         Ok(series)
     }
@@ -317,15 +312,21 @@ impl Plan {
             self.contention_calls * self.contention_threads as u64,
         )
         .counter("refused_wakes", refused);
-        if let Some((before, after)) = before.zip(after) {
-            let used = after.since(&before);
-            series = series
-                .counter("allocations_all_threads", used.allocations)
-                .counter("reallocations_all_threads", used.reallocations)
-                .counter("bytes_allocated_all_threads", used.bytes);
+        if let Some(counted) = before.zip(after) {
+            series = with_allocations(series, counted);
         }
         Ok(series)
     }
+}
+
+/// The series with the allocations of the whole process between two reads of the counting
+/// allocator.
+fn with_allocations(series: Series, (before, after): (Allocations, Allocations)) -> Series {
+    let used = after.since(&before);
+    series
+        .counter("allocations_all_threads", used.allocations)
+        .counter("reallocations_all_threads", used.reallocations)
+        .counter("bytes_allocated_all_threads", used.bytes)
 }
 
 #[cfg(test)]

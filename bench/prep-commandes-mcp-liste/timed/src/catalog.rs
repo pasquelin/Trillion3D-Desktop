@@ -214,10 +214,9 @@ pub fn serialized_pages(
     let mut at: Option<String> = None;
     loop {
         let result = page(tools, at.as_deref(), page_size, ttl_ms)?;
-        let next = result.next_cursor.clone();
         let text = serde_json::to_vec(&result).map_err(|e| e.to_string())?;
-        pages.push((at.clone(), bytes::Bytes::from(text)));
-        match next {
+        pages.push((at, bytes::Bytes::from(text)));
+        match result.next_cursor {
             Some(c) => at = Some(c),
             None => return Ok(pages),
         }

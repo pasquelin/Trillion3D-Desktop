@@ -177,11 +177,6 @@ impl Spawned {
             }
         }
     }
-
-    /// The process number of the child.
-    pub fn id(&self) -> u32 {
-        self.child.id()
-    }
 }
 
 impl Drop for Spawned {
@@ -222,11 +217,6 @@ impl Load {
             threads.push(thread);
         }
         Ok(Self { stop, threads })
-    }
-
-    /// The number of load threads.
-    pub fn count(&self) -> usize {
-        self.threads.len()
     }
 
     /// Stops the load threads and waits for them.
@@ -326,16 +316,6 @@ impl Usage {
                 .involuntary_switches
                 .saturating_sub(earlier.involuntary_switches),
         }
-    }
-
-    /// As four whole numbers, in the order of the fields.
-    pub fn to_array(&self) -> [u64; 4] {
-        [
-            self.user_ns,
-            self.system_ns,
-            self.voluntary_switches,
-            self.involuntary_switches,
-        ]
     }
 
     /// From four whole numbers, in the order of the fields.
@@ -492,7 +472,6 @@ mod tests {
         let load = Load::start(2);
         assert!(load.is_ok());
         if let Ok(load) = load {
-            assert_eq!(load.count(), 2);
             assert!(load.stop().is_ok());
         }
     }
@@ -504,10 +483,16 @@ mod tests {
         let threads = thread_count(std::process::id());
         assert!(threads.is_ok_and(|n| n >= 1));
         let a = Usage::from_array([5, 6, 7, 8]);
-        assert_eq!(a.to_array(), [5, 6, 7, 8]);
+        let fields = Usage {
+            user_ns: 5,
+            system_ns: 6,
+            voluntary_switches: 7,
+            involuntary_switches: 8,
+        };
+        assert_eq!(a, fields);
         assert_eq!(
-            a.since(&Usage::from_array([1, 1, 1, 9])).to_array(),
-            [4, 5, 6, 0]
+            a.since(&Usage::from_array([1, 1, 1, 9])),
+            Usage::from_array([4, 5, 6, 0])
         );
     }
 
