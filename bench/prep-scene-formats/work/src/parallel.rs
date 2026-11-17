@@ -1,8 +1,10 @@
 //! Q-SC2: reading in parallel. The cutting into blocks timed alone (a loop over the lines, and
 //! `memchr::memmem`), then the slices of `chunk` bytes read on 1 to 8 threads
 //! (`std::thread::scope`), by toml_parser in the value-events form and, to compare, JSON Lines
-//! by serde_json. Both parallel readings cut their text in their own pass, on one thread before
-//! the others start: toml_parser by `memmem`, JSON Lines at the line ends.
+//! by serde_json. Both parallel readings find their slices in their own pass, on one thread
+//! before the others start, by the same work: a search from `chunk` bytes past each slice's
+//! start, of the next block (`\n[[object]]` by `memmem`, its comments with it) for
+//! toml_parser, of the next line end for JSON Lines.
 
 use crate::checksum::Checksum;
 use crate::events::{self, Cut, Form};
@@ -94,13 +96,11 @@ pub fn parallel(
         for &count in threads {
             let mut workers: Vec<Vec<Token>> = vec![Vec::new(); count];
             let mut head_tokens = Vec::new();
-            let mut starts = Vec::with_capacity(blocks);
             let mut slices = Vec::new();
             let id = format!("toml_parser/value-events/parallel/{chunk}/{count}");
             let label = id.clone();
             cases.push(Timed::new(id, move || {
-                events::cut(toml.as_bytes(), Cut::Memmem, finder, &mut starts);
-                let head = events::slices(toml.len(), &starts, chunk, &mut slices);
+                let head = events::probe_slices(toml.as_bytes(), chunk, finder, &mut slices);
                 let mut sum = Checksum::default();
                 events::read_into(&toml[..head], Form::ValueEvents, &mut head_tokens, &mut sum);
                 let read = |tokens: &mut Vec<Token>, from: usize, to: usize, s: &mut Checksum| {
@@ -130,7 +130,7 @@ pub fn parallel(
         "objects": n,
         "bytes": { "toml": toml.len(), "jsonl": jsonl.len() },
         "blocks": blocks,
-        "cut_in_the_pass": "each parallel pass cuts its text first, on one thread: toml_parser by memmem (`\\n[[object]]`), JSON Lines at the line ends",
+        "slices_in_the_pass": "each parallel pass finds its slices first, on one thread, searching from chunk bytes past each slice's start: toml_parser the next block by memmem (`\\n[[object]]`, its comments with it), JSON Lines the next line end",
         "chunks": chunks,
         "threads": threads,
         "timings": timings,

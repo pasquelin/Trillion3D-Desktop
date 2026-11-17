@@ -88,10 +88,17 @@ fn sync_folder(dir: &Path) -> std::io::Result<()> {
     File::open(dir).and_then(|d| d.sync_all())
 }
 
-/// After a save, untimed: its files removed, then everything the system still holds written
-/// out (`sync`) and the folder made durable, so that the next save starts from a clean disk,
-/// whatever this one left in the caches (a `none` save leaves all of its data there).
-fn clean_up(dir: &Path, count: usize, folder_syncs: bool) -> Result<(), String> {
+/// The small file of the folder whose `sync_all` waits for the disk after each save, the
+/// folder made durable or not.
+const WITNESS: &str = "witness";
+
+/// After a save, untimed: its files removed, then the writes of everything the system still
+/// holds started (`sync`, which does not wait for them: on an Apple platform it may return
+/// before they end), the folder made durable when it can be, and last `sync_all` on the
+/// witness (`F_FULLFSYNC`, which empties the disk's queue and waits for it): the one wait that
+/// always takes place. The next save so starts from a clean disk, whatever this one left in
+/// the caches (a `none` save leaves all of its data there).
+fn clean_up(dir: &Path, count: usize, folder_syncs: bool, witness: &File) -> Result<(), String> {
     for k in 0..count {
         let path = slice(dir, k, SAVED);
         fs::remove_file(&path).map_err(|e| io(&path, e))?;
@@ -100,7 +107,7 @@ fn clean_up(dir: &Path, count: usize, folder_syncs: bool) -> Result<(), String> 
     if folder_syncs {
         sync_folder(dir).map_err(|e| io(dir, e))?;
     }
-    Ok(())
+    witness.sync_all().map_err(|e| io(&dir.join(WITNESS), e))
 }
 
 pub fn durable(
@@ -115,6 +122,9 @@ pub fn durable(
     // Whether the folder can be made durable at all: when it cannot, the ways (iv) are left
     // out and the result says why.
     let folder = sync_folder(dir);
+    let witness_path = dir.join(WITNESS);
+    let mut witness = File::create(&witness_path).map_err(|e| io(&witness_path, e))?;
+    witness.write_all(b"\n").map_err(|e| io(&witness_path, e))?;
     let ways: Vec<(&str, Way)> = WAYS
         .iter()
         .copied()
@@ -139,12 +149,14 @@ pub fn durable(
         for &k in &order {
             let (_, way, count, size, samples) = &mut configs[k];
             let ns = save(dir, *way, *count, &content[..*size])?;
-            clean_up(dir, *count, folder.is_ok())?;
+            clean_up(dir, *count, folder.is_ok(), &witness)?;
             if round >= warmup_rounds {
                 samples.push(ns);
             }
         }
     }
+    drop(witness);
+    fs::remove_file(&witness_path).map_err(|e| io(&witness_path, e))?;
     Ok(json!({
         "folder": dir.display().to_string(),
         "folder_sync": match &folder { Ok(()) => json!("ok"), Err(e) => json!(e.to_string()) },
@@ -152,7 +164,7 @@ pub fn durable(
         "warmup_rounds": warmup_rounds,
         "order_seed": order_seed,
         "content": "pseudo-random bytes, the same for every save",
-        "after_each_save": "untimed: the files removed, then sync() and the folder made durable (sync_all on it, when it can be), so that the next save starts from a clean disk",
+        "after_each_save": "untimed: the files removed, then sync() (which starts the writes, it does not wait for them), the folder made durable (sync_all on it, when it can be), and sync_all on a small witness file of the folder, the wait for the disk that always takes place, so that the next save starts from a clean disk",
         "timings": configs.iter().map(|(name, _, count, size, samples)| json!({
             "id": format!("{name}/{count}/{size}"),
             "way": name,

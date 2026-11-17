@@ -916,8 +916,12 @@ fn write_raw(context: &Context, name: &str, value: &Value) -> Result<(), String>
 }
 
 /// The stop of a run that failed, saying what was measured before it and where that is kept
-/// (the result set aside says only what stopped the run).
+/// (the result set aside says only what stopped the run). Nothing measured, nothing is written
+/// and the stop is left as it is.
 fn kept_on_failure(stop: Stop, progress: &Progress, context: &Context) -> Stop {
+    if progress.out.is_empty() && progress.log.is_empty() {
+        return stop;
+    }
     let name = "measured-before-the-failure";
     let kept = json!({ "results": progress.out, "parts": progress.log });
     let parts: Vec<String> = progress

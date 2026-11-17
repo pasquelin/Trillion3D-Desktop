@@ -448,6 +448,40 @@ pub fn slices(len: usize, starts: &[usize], chunk: usize, out: &mut Vec<(usize, 
     head_end
 }
 
+/// The slices of `cut` then `slices`, found by probing instead of cutting the whole text: from a
+/// slice's start, the search for `\n[[object]]` begins `chunk` bytes further, and the slice ends
+/// at the first block (its comments with it) that starts there or after. `(head end, slices)`.
+pub fn probe_slices(
+    text: &[u8],
+    chunk: usize,
+    finder: &memmem::Finder,
+    out: &mut Vec<(usize, usize)>,
+) -> usize {
+    out.clear();
+    let len = text.len();
+    let head_end = if text.starts_with(BLOCK_LINE) {
+        0
+    } else {
+        finder
+            .find(text)
+            .map_or(len, |found| with_comments(text, found + 1))
+    };
+    let mut from = head_end;
+    while from < len {
+        // At least one byte further: `slices` ends a slice at a later block, never its own.
+        let probe = (from + chunk.max(1)).min(len);
+        // A match at `found` in the searched text puts its `[[object]]` line at `probe + found`.
+        let end = finder
+            .find_iter(&text[probe - 1..])
+            .map(|found| with_comments(text, probe + found))
+            .find(|&start| start >= probe)
+            .unwrap_or(len);
+        out.push((from, end));
+        from = end;
+    }
+    head_end
+}
+
 /// A reader that keeps its buffers from one reading to the next.
 #[derive(Default)]
 pub struct Blocks {
@@ -531,6 +565,34 @@ mod tests {
         for w in bounds.windows(2) {
             let alone = read_whole(&text[w[0]..w[1]], Form::Direct);
             assert_eq!((alone.errors, alone.objects), (0, 1));
+        }
+    }
+
+    #[test]
+    fn probing_gives_the_slices_of_the_whole_cut() {
+        let (text, _) = file(1000);
+        let finder = finder();
+        let mut starts = Vec::new();
+        cut(text.as_bytes(), Cut::Memmem, &finder, &mut starts);
+        let (mut cut_slices, mut probed) = (Vec::new(), Vec::new());
+        // From every block on its own to a single slice, sizes that fall inside comments too.
+        for chunk in [
+            0,
+            1,
+            50,
+            333,
+            2048,
+            4096,
+            65_536,
+            text.len(),
+            text.len() + 1,
+        ] {
+            let head = slices(text.len(), &starts, chunk, &mut cut_slices);
+            assert_eq!(
+                probe_slices(text.as_bytes(), chunk, &finder, &mut probed),
+                head
+            );
+            assert_eq!(probed, cut_slices, "chunk {chunk}");
         }
     }
 

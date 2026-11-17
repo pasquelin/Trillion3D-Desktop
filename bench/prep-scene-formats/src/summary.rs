@@ -289,10 +289,9 @@ fn q_sc2(raw: &Value, comparisons: &mut Vec<Value>) -> Value {
             &b,
         ));
     }
-    // The parallel pass of toml_parser cuts by memmem in its own time (as JSON Lines cuts at
-    // the line ends in its own): the share of each cut is read against that pass, the memmem
-    // cut of the pass replaced by the cut named.
-    let memmem = by_id.get("cut/memmem").and_then(median);
+    // The parallel pass of toml_parser finds its slices by probing, not by the whole cut (as
+    // JSON Lines finds the next line end): the share of each whole cut is read against the pass
+    // that would cut first, that pass plus the cut named.
     let cut_medians =
         ["lines", "memmem"].map(|cut| (cut, by_id.get(&format!("cut/{cut}")).and_then(median)));
     let mut forms = Vec::new();
@@ -315,10 +314,7 @@ fn q_sc2(raw: &Value, comparisons: &mut Vec<Value>) -> Value {
                 });
                 if form.starts_with("toml_parser") {
                     for (cut, cut_median) in cut_medians {
-                        let share = cut_median
-                            .zip(memmem)
-                            .zip(median(s))
-                            .map(|((c, m), pass)| c / (pass - m + c));
+                        let share = cut_median.zip(median(s)).map(|(c, pass)| c / (pass + c));
                         row[format!("share_of_cut_by_{cut}")] = json!(share);
                     }
                 }
@@ -438,7 +434,6 @@ fn q_sc3(raw: &Value, kdl_by_size: &Value, generated: &Value, largest: u64) -> V
     json!({
         "measure": "peak memory footprint of the process (time -l), median of the launches; baseline: the same file loaded, not read",
         "cases": rows,
-        "kdl_by_size": kdl_by_size,
         "forms": FORMS,
     })
 }

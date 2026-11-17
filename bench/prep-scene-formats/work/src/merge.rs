@@ -330,28 +330,26 @@ fn trial(p: &Params, number: usize, dir: &Path, tallies: &mut Tallies) -> Result
     other_union.objects.extend(ours_added);
     let objects = union.objects.len() as u64;
     let (ours, theirs) = (Laid::new(&ours), Laid::new(&theirs));
-    let (union, other_union) = (Laid::new(&union), Laid::new(&other_union));
-    // The base in layout (a)+(d), kept for the neighbouring fields below.
-    let mut base_by_id = None;
+    let union = Laid::new(&union);
+    // The other union is only written in creation order: its tree, not its other orders.
+    let other_tree = Tree::of(&other_union);
+    let other_creation: Vec<usize> = (0..other_union.objects.len()).collect();
     for ((_, order, siblings), tally) in layouts().into_iter().zip(&mut tallies.layouts) {
         let mut expected = vec![union.text(order, siblings)];
         if order == Order::Creation {
-            expected.push(other_union.text(order, siblings));
+            let list = (siblings == data::Siblings::List).then_some(&other_tree);
+            expected.push(toml_text(&other_union, &other_creation, list));
         }
-        let base_text = base_laid.text(order, siblings);
         let outcome = merge_file(
             &p.git,
             dir,
             &ours.text(order, siblings),
-            &base_text,
+            &base_laid.text(order, siblings),
             &theirs.text(order, siblings),
         )?;
         tally.add(&outcome, &expected, objects);
-        if (order, siblings) == (Order::ById, data::Siblings::Key) {
-            base_by_id = Some(base_text);
-        }
     }
-    let base_by_id = base_by_id.unwrap_or_else(|| text_by_id(&base));
+    let base_by_id = base_laid.text(Order::ById, data::Siblings::Key);
     // Two neighbouring fields of the same block, layout (a), one object, nothing else.
     let target = picked[0];
     let (mut a, mut b, mut both) = (base.clone(), base.clone(), base.clone());

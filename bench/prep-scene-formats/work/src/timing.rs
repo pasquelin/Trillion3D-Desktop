@@ -40,39 +40,44 @@ impl Protocol {
     }
 }
 
-/// Passes per sample. The warm-up runs batches of passes, doubling, each batch cut to end near
-/// the end of the warm-up at the pace measured so far: it lasts its setting plus at most one
-/// pass, and at least one pass. A sample then runs as many passes as fill its least duration,
-/// at the pace of the last batch (the first, cold pass left out once a later batch ran).
+/// Passes per sample. The warm-up runs a first, cold pass, then batches of passes, doubling,
+/// each batch cut to end near the end of the warm-up at the pace measured so far: it lasts its
+/// setting plus at most one pass, and at least one pass. The pace is that of every pass after
+/// the cold one (the cold one alone while it is the only one): it sizes the batches, then a
+/// sample runs as many passes as fill its least duration at that pace.
 fn calibrate(case: &mut Timed, warmup: Duration, sample: Duration) -> Result<(u64, f64), String> {
     let start = Instant::now();
-    let (mut done, mut batch) = (0u64, 1u64);
-    let last_pace = loop {
-        let batch_start = Instant::now();
-        for _ in 0..batch {
-            (case.pass)()?;
-        }
-        let batch_pace = batch_start.elapsed().as_secs_f64() / batch as f64;
-        done += batch;
+    (case.pass)()?;
+    let cold = start.elapsed().as_secs_f64();
+    let (mut done, mut batch) = (1u64, 1u64);
+    let (pace, spent) = loop {
         let elapsed = start.elapsed();
+        let spent = elapsed.as_secs_f64();
+        let pace = if done > 1 {
+            (spent - cold) / (done - 1) as f64
+        } else {
+            spent
+        };
         if elapsed >= warmup {
-            break batch_pace;
+            break (pace, spent);
         }
-        let per_pass = elapsed.as_secs_f64() / done as f64;
         let room = warmup.saturating_sub(elapsed).as_secs_f64();
         // Truncated on purpose: the whole passes that fit; `as` saturates.
-        let fits = if per_pass > 0.0 {
-            (room / per_pass) as u64
+        let fits = if pace > 0.0 {
+            (room / pace) as u64
         } else {
             u64::MAX
         };
         batch = batch.saturating_mul(2).min(fits).max(1);
+        for _ in 0..batch {
+            (case.pass)()?;
+        }
+        done += batch;
     };
-    let spent = start.elapsed().as_secs_f64();
     // Rounded up on purpose (a sample lasts at least its setting), at least one pass; `as`
     // saturates when a pass is too short for the clock.
     Ok((
-        (sample.as_secs_f64() / last_pace).ceil().max(1.0) as u64,
+        (sample.as_secs_f64() / pace).ceil().max(1.0) as u64,
         spent * 1e3,
     ))
 }
