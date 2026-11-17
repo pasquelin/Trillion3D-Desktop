@@ -515,7 +515,7 @@ impl PrepOrdonnanceur {
         std::thread::sleep(Duration::from_millis(p.whole("B4_LOAD_SETTLE_MS")));
         // The load is watched: still running before the first loaded start and after each.
         let mut loaded = Vec::new();
-        let mut started = || -> Result<(), Stop> {
+        let mut run_loaded_starts = || -> Result<(), Stop> {
             still_running(&mut load)?;
             for start in 0..starts {
                 loaded.push(probe(
@@ -529,7 +529,7 @@ impl PrepOrdonnanceur {
             }
             Ok(())
         };
-        let outcome = started();
+        let outcome = run_loaded_starts();
         let conditions_under_load = context.machine.conditions();
         let stopped = load.kill().and_then(|()| load.wait());
         outcome?;

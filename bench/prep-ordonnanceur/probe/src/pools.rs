@@ -37,30 +37,27 @@ enum Load {
     D4,
 }
 
-/// The loads, with their names.
-const LOADS: [(Load, &str); 4] = [
-    (Load::D1, "D1"),
-    (Load::D2, "D2"),
-    (Load::D3, "D3"),
-    (Load::D4, "D4"),
-];
+/// The loads.
+const LOADS: [Load; 4] = [Load::D1, Load::D2, Load::D3, Load::D4];
 
 impl Load {
     fn named(name: &str) -> Result<Load, String> {
         LOADS
-            .iter()
-            .find(|(_, n)| *n == name)
-            .map(|(l, _)| *l)
+            .into_iter()
+            .find(|l| l.name() == name)
             .ok_or_else(|| format!("unknown load '{name}'"))
     }
 
     fn name(self) -> &'static str {
-        LOADS
-            .iter()
-            .find(|(l, _)| *l == self)
-            .map_or("?", |(_, n)| n)
+        match self {
+            Load::D1 => "D1",
+            Load::D2 => "D2",
+            Load::D3 => "D3",
+            Load::D4 => "D4",
+        }
     }
 }
+
 /// The candidates, by name. `rayon-core-scope` runs D3 only, as chains of `spawn` in a
 /// `scope` (each task spawns the next); the others run D3 as chains of `join`.
 const CANDIDATES: [&str; 4] = ["sequential", "rayon-core", "rayon-core-scope", "chili"];
@@ -520,8 +517,8 @@ fn candidate(
 
 pub fn run(args: &mut Args) -> Result<Value, String> {
     let threads: Vec<usize> = args.list("threads")?;
-    let loads: Vec<String> = args.list("loads")?;
-    let loads = loads
+    let loads = args
+        .list::<String>("loads")?
         .iter()
         .map(|l| Load::named(l))
         .collect::<Result<Vec<_>, _>>()?;
@@ -633,7 +630,7 @@ mod tests {
     #[test]
     fn each_candidate_runs_every_load() {
         let shape = small();
-        let loads: Vec<Load> = LOADS.iter().map(|(l, _)| *l).collect();
+        let loads = LOADS.to_vec();
         for c in CANDIDATES {
             let result = candidate(c, 2, &loads, &shape, 8);
             assert!(result.is_ok(), "{c}");

@@ -64,6 +64,8 @@ pub const CHAIN_SLEEPERS: u64 = 7;
 pub const C1_RULE_SIZES: [u64; 2] = [200, 1_000];
 /// The producers of C3 the rule reads.
 pub const C3_PRODUCERS: u64 = 12;
+/// The sequential witness of part D, against which the speed-ups are read.
+pub const SEQUENTIAL: &str = "sequential";
 
 /// The `q` quantile of sorted values, interpolated between the two nearest ranks.
 pub fn quantile(sorted: &[f64], q: f64) -> f64 {
@@ -409,7 +411,7 @@ fn primitive(park: &[&Value]) -> Value {
     };
     json!({
         "verdict": verdict,
-        "worst_call_p99_ns": (missing.is_empty()).then_some(worst),
+        "worst_call_p99_ns": missing.is_empty().then_some(worst),
         "allocates": allocating,
         "read": read,
         "indicative": indicative,
@@ -526,6 +528,14 @@ fn asleep(asleep_us: u64) -> String {
     format!("asleep_{asleep_us}_us")
 }
 
+/// The medians of B1 at their sleeps, each through `value`, keyed by [`asleep`].
+fn by_sleep(medians: &[(u64, Option<f64>)], value: impl Fn(f64) -> f64) -> Map<String, Value> {
+    medians
+        .iter()
+        .map(|&(sleep, median)| (asleep(sleep), json!(median.map(&value))))
+        .collect()
+}
+
 fn calibration(b4: &Value, b: &Value) -> Value {
     let Some(calm) = b4["calm"].as_array() else {
         return not_measured("B4 did not run");
@@ -535,6 +545,10 @@ fn calibration(b4: &Value, b: &Value) -> Value {
     let b1_median = b1.and_then(|l| l["p50"].as_f64());
     let b1_iqr = b1.and_then(|l| l["iqr"].as_f64());
     let side_median = latency(CALIBRATION_SIDE_SLEEP_US).and_then(|l| l["p50"].as_f64());
+    let b1_medians = [
+        (CALIBRATION_SLEEP_US, b1_median),
+        (CALIBRATION_SIDE_SLEEP_US, side_median),
+    ];
     // The calibrations of `trips` round trips of each start, found by their count.
     let per_round_trips = |starts: &[Value], trips: u64| {
         let values: Vec<&Value> = starts
@@ -582,13 +596,6 @@ fn calibration(b4: &Value, b: &Value) -> Value {
                 .map(|x| x - m)
                 .collect::<Vec<_>>()
         });
-        let mut gaps = Map::new();
-        for (sleep, m) in [
-            (CALIBRATION_SLEEP_US, b1_median),
-            (CALIBRATION_SIDE_SLEEP_US, side_median),
-        ] {
-            gaps.insert(asleep(sleep), json!(m.map(|m| median - m)));
-        }
         json!({
             "round_trips": trips,
             "starts": total,
@@ -600,7 +607,7 @@ fn calibration(b4: &Value, b: &Value) -> Value {
                 "min": found.first(),
                 "max": found.last(),
             },
-            "median_value_minus_b1_median_ns": gaps,
+            "median_value_minus_b1_median_ns": by_sleep(&b1_medians, |m| median - m),
             "duration_ms": { "p50": quantile(&durations, 0.5), "p90": quantile(&durations, 0.9), "max": durations.last() },
             "fallback_percentile_minus_b1_ns": p10_gap,
         })
@@ -640,12 +647,9 @@ fn calibration(b4: &Value, b: &Value) -> Value {
             "neither {first} nor {second} round trips hold: the design says so by amendment, with the gaps asleep {CALIBRATION_SLEEP_US} µs and {CALIBRATION_SIDE_SLEEP_US} µs"
         )
     };
-    let mut b1_medians = Map::new();
-    b1_medians.insert(asleep(CALIBRATION_SLEEP_US), json!(b1_median));
-    b1_medians.insert(asleep(CALIBRATION_SIDE_SLEEP_US), json!(side_median));
     json!({
         "verdict": verdict,
-        "b1_frame_frame_median_latency_ns": b1_medians,
+        "b1_frame_frame_median_latency_ns": by_sleep(&b1_medians, |m| m),
         "noise": {
             "calm_median_value_ns": calm_median,
             "calm_value_iqr_ns": calm_iqr,
@@ -785,7 +789,7 @@ fn speed_bar(d: &Value) -> Value {
         return not_measured("part D did not run");
     };
     let (sequential, parallel): (Vec<&Value>, Vec<&Value>) =
-        runs.iter().partition(|r| r["candidate"] == "sequential");
+        runs.iter().partition(|r| r["candidate"] == SEQUENTIAL);
     let sequential = sequential.first().copied();
     let mut counts: Vec<u64> = parallel
         .iter()

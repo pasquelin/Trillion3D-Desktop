@@ -432,6 +432,9 @@ fn read_by_the_rules() -> Vec<(&'static str, &'static str, Vec<String>)> {
         rules::CALIBRATION_SLEEP_US,
         rules::CALIBRATION_SIDE_SLEEP_US,
     ]);
+    // Several rules read the same sleep: each named once.
+    sleeps.sort_unstable();
+    sleeps.dedup();
     vec![
         (
             "A_THREADS",
@@ -451,7 +454,7 @@ fn read_by_the_rules() -> Vec<(&'static str, &'static str, Vec<String>)> {
         ("C_SIZES", "C", numbers(&rules::C1_RULE_SIZES)),
         ("C_PRODUCERS", "C", numbers(&[rules::C3_PRODUCERS])),
         ("D_THREADS", "D", numbers(&[rules::AT_THREADS])),
-        ("D_CANDIDATES", "D", names(&["sequential"])),
+        ("D_CANDIDATES", "D", names(&[rules::SEQUENTIAL])),
         ("D_LOADS", "D", names(&LOADS)),
     ]
 }
