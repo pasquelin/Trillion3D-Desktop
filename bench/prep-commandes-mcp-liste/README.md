@@ -276,3 +276,15 @@ serveur s'alignent sur les requêtes ; que les allocations des trois serveurs se
 la règle lit `page` et `cursor` sur les deux transports, compare au plan B par la règle de
 bruit, et que les coûts de `tools/call` sortent. La machine n'était pas au repos : aucun
 chiffre n'est une mesure, aucun n'est publié.
+
+Refait le même jour sur `ffcca39`, après la deuxième relecture complète, machine occupée par
+d'autres travaux (charge de 146 % au départ, pression thermique 0), mêmes réglages, `--trial`
+(7 s de mesure). La commande a averti que `RUNS=2` n'est pas un multiple des 3 serveurs ; les
+témoins ont accepté toutes les requêtes du client avec leurs nouveaux contrôles (`Host`,
+`POST`, `Accept`, `Content-Type`), et leurs réponses étaient identiques à celles de `rmcp` ; la
+règle a lu, sur les deux transports, des séries de pages de 100 outils (une requête pour
+`page`, 21 pour `cursor`), et `rmcp_against_plan_b` porte les noms `rmcp faster`, `plan B
+faster` ou `in the noise`. Un second essai, `T3DD_PREP_MCP_LISTE_PAGE_SIZE=50`,
+`T3DD_PREP_MCP_LISTE_TOOLS=2000`, `T3DD_PREP_MCP_LISTE_KINDS=page,cursor`, `RUNS=3` (sans
+avertissement), a rendu les quatre cas et la règle `not measured`. Pas des mesures : aucun
+chiffre n'est publié.
