@@ -2034,7 +2034,7 @@ le démarrage de l'ordonnanceur, l'attache du conducteur, l'exécution des graph
 4. La ligne de cache et la page lues une fois par `t3dd_alloc` et passées à
    `read_topology`.
 5. `core.md` §3.8, « Lecture d'une clé du système » : aucune crate-frontière demandée ici.
-6. `StartContext` donne l'accès à l'ordonnanceur pour les tâches propres du module ;
+6. `PrepareContext` donne l'accès à l'ordonnanceur pour les tâches propres du module ;
    `StopContext` ferme ses voies et retire ses minuteurs ; `StartOutput` porte ses nœuds
    (`ecs.md` les assemble en `GraphSpec`).
 7. **`start` en deux temps** (`core.md` `428e254`) : `prepare` des modules d'un même rang en
