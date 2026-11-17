@@ -2,7 +2,8 @@
 //! `prep-commandes-echo` on a socket of the Unix domain, its threads in the entry point's
 //! class, `connections` clients connected (one round trip each, then idle); or, for T, one
 //! thread that looks at a counter every poll interval. After a settling time, the CPU time of
-//! the process over `seconds` (`getrusage`), and its threads (`ps -M`).
+//! the process over `seconds` (`getrusage`), and its threads (`ps -M`). One value of each per
+//! run: the bench's command merges the runs into one sample each.
 //!
 //! Options: `--form <a|b|c|t> --connections <n> --seconds <s> --settle-seconds <s>
 //! --scratch <folder> --endpoint-class <class> --poll-interval-us <µs> --max-connections <n>
@@ -10,27 +11,61 @@
 
 use prep_commandes_echo::{Client, Config, Endpoint, Form, serve};
 use prep_commandes_probe::{Args, Series, Usage, nanos, set_class, thread_count, write_output};
-use serde_json::json;
-use std::sync::OnceLock;
+use serde_json::{Value, json};
+use std::hint::black_box;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::thread;
+use std::sync::{Mutex, OnceLock, PoisonError};
+use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
 static CLASS: OnceLock<String> = OnceLock::new();
+/// The classes the threads of the form posed, by role, as `gdt-cpus` says it applied them; or
+/// the first error. Written when a thread starts, never at rest.
+static POSED: Mutex<Vec<Value>> = Mutex::new(Vec::new());
+static CLASS_ERROR: OnceLock<String> = OnceLock::new();
 static READY: AtomicBool = AtomicBool::new(false);
 /// The counter T looks at; nothing writes it at rest.
 static QUEUED: AtomicU64 = AtomicU64::new(0);
 
+/// The size of the message of each client's round trip: the smallest a client sends.
+const REST_MESSAGE_BYTES: usize = 8;
+/// The longest wait for the server to listen: its start takes milliseconds; past this it is
+/// taken as never listening.
+const LISTEN_TIMEOUT: Duration = Duration::from_secs(5);
+/// The pause between two looks at whether the server listens, outside the rest measured.
+const LISTEN_LOOK: Duration = Duration::from_millis(1);
+
 fn pose_class(role: &str) {
-    if let Some(class) = CLASS.get()
-        && let Err(e) = set_class(class)
-    {
-        eprintln!("endpoint thread {role}: {e}");
+    let Some(class) = CLASS.get() else { return };
+    match set_class(class) {
+        Ok(applied) => POSED
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .push(json!({ "role": role, "applied": applied })),
+        Err(e) => {
+            let _ = CLASS_ERROR.set(format!("endpoint thread {role}: {e}"));
+        }
     }
 }
 
 fn note_ready(_: &Endpoint) {
     READY.store(true, Ordering::Release);
+}
+
+/// An error when a thread of the form could not pose its class, as a run fails then.
+fn class_posed() -> Result<(), String> {
+    CLASS_ERROR.get().map_or(Ok(()), |e| Err(e.clone()))
+}
+
+/// An error when the form's thread has ended: its own error, or that it ended.
+fn still_serving(endpoint: &mut Option<JoinHandle<Result<(), String>>>) -> Result<(), String> {
+    if endpoint.as_ref().is_some_and(JoinHandle::is_finished)
+        && let Some(thread) = endpoint.take()
+    {
+        thread.join().map_err(|_| "the endpoint panicked")??;
+        return Err("the endpoint ended".into());
+    }
+    Ok(())
 }
 
 pub fn main(args: &Args) -> Result<(), String> {
@@ -42,22 +77,20 @@ pub fn main(args: &Args) -> Result<(), String> {
     let _ = CLASS.set(class.clone());
     let path = format!("{}/i{}.sock", args.text("scratch")?, std::process::id());
     let mut clients = Vec::new();
+    let mut endpoint;
     if form == "t" {
         let interval = Duration::from_micros(args.number("poll-interval-us")?);
-        thread::Builder::new()
+        let thread = thread::Builder::new()
             .name("endpoint-t".into())
-            .spawn(move || {
+            .spawn(move || -> Result<(), String> {
                 pose_class("poll");
-                let mut last = 0;
                 loop {
                     thread::sleep(interval);
-                    let now = QUEUED.load(Ordering::Acquire);
-                    if now != last {
-                        last = now;
-                    }
+                    black_box(QUEUED.load(Ordering::Acquire));
                 }
             })
             .map_err(|e| format!("poll thread: {e}"))?;
+        endpoint = Some(thread);
     } else {
         let config = Config {
             form: Form::parse(&form)?,
@@ -68,21 +101,24 @@ pub fn main(args: &Args) -> Result<(), String> {
             on_thread_start: pose_class,
             on_ready: note_ready,
         };
-        thread::Builder::new()
+        let thread = thread::Builder::new()
             .name("endpoint".into())
-            .spawn(move || serve(&config))
+            .spawn(move || serve(&config).map_err(|e| format!("serve: {e}")))
             .map_err(|e| format!("endpoint: {e}"))?;
+        endpoint = Some(thread);
         let start = Instant::now();
         while !READY.load(Ordering::Acquire) {
-            if start.elapsed() > Duration::from_secs(5) {
+            still_serving(&mut endpoint)?;
+            if start.elapsed() > LISTEN_TIMEOUT {
                 return Err("the endpoint never listened".into());
             }
-            thread::sleep(Duration::from_millis(1));
+            thread::sleep(LISTEN_LOOK);
         }
         for k in 0..connections {
-            let mut client = Client::connect(&Endpoint::Unix(path.clone().into()), 16)
-                .map_err(|e| format!("client {k}: {e}"))?;
-            client.set_message(8, k as u64);
+            let mut client =
+                Client::connect(&Endpoint::Unix(path.clone().into()), REST_MESSAGE_BYTES)
+                    .map_err(|e| format!("client {k}: {e}"))?;
+            client.set_message(REST_MESSAGE_BYTES, k as u64);
             client
                 .round_trip()
                 .map_err(|e| format!("client {k}: {e}"))?;
@@ -90,15 +126,20 @@ pub fn main(args: &Args) -> Result<(), String> {
         }
     }
     thread::sleep(Duration::from_secs(settle));
+    class_posed()?;
+    still_serving(&mut endpoint)?;
     let before = Usage::now()?;
     let wall = Instant::now();
     thread::sleep(Duration::from_secs(seconds));
     let used = Usage::now()?.since(&before);
     let wall_ns = nanos(wall.elapsed());
     let threads = thread_count(std::process::id())?;
+    still_serving(&mut endpoint)?;
+    class_posed()?;
     drop(clients);
     let _ = std::fs::remove_file(&path);
     let cpu_ns = used.user_ns + used.system_ns;
+    let posed = std::mem::take(&mut *POSED.lock().unwrap_or_else(PoisonError::into_inner));
     let series = Series::new(format!("rest/{form}/{connections}conn"))
         .info("form", json!(form))
         .info(
@@ -106,13 +147,14 @@ pub fn main(args: &Args) -> Result<(), String> {
             json!(if form == "t" { 0 } else { connections }),
         )
         .info("endpoint_class", json!(class))
-        .counter("cpu_ns", cpu_ns)
-        .counter("user_ns", used.user_ns)
-        .counter("system_ns", used.system_ns)
-        .counter("wall_ns", wall_ns)
-        .counter("voluntary_switches", used.voluntary_switches)
-        .counter("involuntary_switches", used.involuntary_switches)
-        .counter("threads_of_process", threads);
+        .info("classes_posed", Value::Array(posed))
+        .samples("cpu_ns", &[cpu_ns])
+        .samples("user_ns", &[used.user_ns])
+        .samples("system_ns", &[used.system_ns])
+        .samples("wall_ns", &[wall_ns])
+        .samples("voluntary_switches", &[used.voluntary_switches])
+        .samples("involuntary_switches", &[used.involuntary_switches])
+        .samples("threads_of_process", &[threads]);
     write_output(
         args.text("output")?,
         &json!({

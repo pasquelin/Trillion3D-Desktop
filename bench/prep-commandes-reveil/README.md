@@ -12,7 +12,7 @@ crate.
 | **Chantier d'introduction** | P1 |
 | **Commande** | **depuis un terminal au premier plan** (voir « Pièges connus »), à la racine du dépôt : `cargo run --manifest-path bench/prep-commandes-reveil/Cargo.toml --target-dir target/bench/prep-commandes-reveil --` ; sur une machine qui travaille à côté (DEC-103) : `T3DD_BENCH_ALLOW_COMPILERS=1 T3DD_BENCH_WAIT_LIMIT_SECONDS=0` devant |
 | **Sortie** | `bench/resultats/P1/prep-commandes-reveil.json` ; sorties brutes (logs des deux builds, un JSON et un log par lancement, les séries fusionnées avec leurs échantillons) dans `bench/resultats/brut/prep-commandes-reveil/<date>/`, ignoré par git |
-| **Durée** | estimée, pas mesurée : **environ 9 h** aux défauts de la demande (100 000 réveils à 60, 120 et 1 000 par seconde, deux charges), dont 8 h 40 de réveils cadencés ; **environ 1 h 20** avec `T3DD_PREP_REVEIL_WAKES=10000` (voir « Durée ») |
+| **Durée** | estimée, pas mesurée : **environ 1 h 20** aux défauts de la demande (10 000 réveils chronométrés par série à 60, 120 et 1 000 par seconde, deux charges), dont 52 min de réveils cadencés ; plus 2 min 40 par candidate et par cadence refaites en série de contrôle (voir « Durée ») |
 
 **Résultats : pas encore mesurés.** Aucun chiffre de ce banc n'est publié avant la mesure
 réelle, lancée après la relecture complète du code (DEC-078).
@@ -36,10 +36,14 @@ chacune des trois formes de point d'entrée ?
 
 Dans les trois candidates C, le réveillé est un runtime `current_thread` (`rt`, `net`,
 `io-util`, `time`, `sync`, pilotes d'entrées-sorties et de temps allumés), qui ne crée aucun
-thread. Chaque réveillé tourne dans son propre thread, dans la classe `economy`
-d'`ordonnanceur.md` (celle que le design donne aux threads du point d'entrée), posée par
-`gdt-cpus` avant tout autre code ; le réveilleur, dans la classe `critical` (celle du
-conducteur de frame). Toutes deux sont des réglages.
+thread. **Classes des threads, comme la demande les fixe** (« Classes des threads, dans toutes
+les séries », réponse 3 de « Réponses à l'auteur des bancs ») : chaque réveillé tourne dans son
+propre thread, dans la classe `economy` d'`ordonnanceur.md` (celle que le design donne
+toujours au point d'entrée, `link.thread_class`), sur cœurs libres comme saturés, posée par
+`gdt-cpus` avant tout autre code ; le réveilleur dans la classe `critical` (celle des workers
+de frame qui exécutent la frontière et appellent le réveil). Toutes deux sont des réglages ; la
+classe que `gdt-cpus` dit avoir appliquée est écrite dans l'info de chaque série
+(`waker_class`, `receiver_class` ; `classes_posed` pour les formes au repos).
 
 ## Ce que le banc mesure, face à la demande
 
@@ -47,10 +51,11 @@ conducteur de frame). Toutes deux sont des réglages.
 |------------|---------------------|
 | côté réveilleur : durée de l'appel (p50, p99, max, en ns) | l'horloge lue juste avant et juste après l'appel, à chaque réveil cadencé (`call_ns`) ; aussi q1, q3, 99,9e centile |
 | côté réveilleur : allocations par appel | dans un **build à part** qui compte les allocations (`stats_alloc` 0.1.10 devant l'allocateur du système) : allocations de **tout le processus** pendant les réveils chronométrés (l'échauffement exclu, le réveillé déjà en place), à `T3DD_PREP_REVEIL_ALLOC_RATE` réveils par seconde, et pendant la série de contention. Le compte est global : il borne ce que fait l'appel côté réveilleur (le réveillé est compris) ; zéro le prouve nul |
-| côté réveilleur : un verrou est-il pris (lecture du source de la version épinglée + contention à 8 réveilleurs) | lecture du source, écrite dans le résultat (`rules.candidates[].lock`) et ci-dessous ; série de contention : 8 threads réveilleurs (classe du réveilleur) appellent la candidate en même temps, sans pause, sur un seul réveillé, durée de chaque appel (p50, p99, max). T n'a pas de série de contention : son « appel » n'est qu'une écriture |
-| latence du réveil à l'exécution de la tâche réveillée (p50, p99, en µs), 100 000 réveils, à 60, 120 et 1 000 réveils par seconde | oui (`latency_ns`, en ns) : du début de l'appel du réveilleur au retour du réveillé de son attente, l'horloge lue en premier ; 100 000 réveils par candidate, cadence et charge, répartis sur les lancements |
+| côté réveilleur : un verrou est-il pris (lecture du source de la version épinglée + contention à 8 réveilleurs) | lecture du source, écrite dans le résultat (`rules.candidates[].lock`) et ci-dessous ; série de contention : 8 threads réveilleurs (classe du réveilleur) appellent la candidate en même temps, sans pause, sur un seul réveillé, 100 000 appels chacun sur tous les lancements. Chacun fait d'abord `T3DD_PREP_REVEIL_WARMUP` appels non chronométrés ; puis ses appels sont chronométrés **par blocs** de `T3DD_PREP_REVEIL_CONTENTION_BLOCK` (32) : un appel seul dure à peu près un pas de l'horloge (41,67 ns), un bloc en dure une trentaine. Les blocs dont tous les appels ont été donnés (`block_ns`) sont séparés de ceux qui contiennent un refus (`refused_block_ns` : canal ou socket pleins) ; le résultat les donne par appel (p50, p99, 99,9e centile, max), et la part des blocs plus courts qu'un pas. T n'a pas de série de contention : son « appel » n'est qu'une écriture |
+| latence du réveil à l'exécution de la tâche réveillée (p50, p99, en µs), **10 000 réveils chronométrés par série** (une candidate, une cadence, une charge ; tous lancements réunis), à 60, 120 et 1 000 réveils par seconde ; la règle lit le p99, le 99,9e centile et le max publiés sans seuil | oui (`latency_ns`, en ns) : du début de l'appel du réveilleur au retour du réveillé de son attente, l'horloge lue en premier ; 10 000 réveils par série, répartis sur les lancements ; p50, p99, 99,9e centile et max dans `rules` |
+| si une candidate ne tient pas sa latence sur cœurs libres en `economy` : la même série refaite avec le réveillé en `standard`, publiée à côté, sans changer le verdict | oui : pour chaque candidate (hors T) dont la latence ne tient pas sur cœurs libres, les séries des cadences où elle ne tient pas sont refaites, mêmes réglages, réveillé dans la classe `T3DD_PREP_REVEIL_CONTROL_CLASS` (`standard`), juste après les séries chronométrées ; elles sont fusionnées à part (`control_series`, identifiant `control/<classe>/idle/<candidate>/<cadence>hz`) et publiées dans `rules.candidates[].control` ; aucun verdict ne les lit |
 | variante « cœurs saturés » : threads de charge (autant que de cœurs logiques lus sur la machine, priorité normale, boucle de calcul sans mémoire partagée), point d'entrée en classe `economy` : latence p50, p99, max | oui, même mesure (les trois cadences), threads de charge dans le même processus, classe par défaut (aucune n'est posée : c'est la « priorité normale ») |
-| coût au repos : CPU du point d'entrée sans travail pendant 60 s, et nombre de threads de chaque forme | chaque forme du serveur d'écho de `bench/prep-commandes-common/echo/` seule dans un processus (classe `economy`), sur une socket de domaine Unix, avec 0 puis 2 clients connectés (un aller-retour chacun, puis plus rien) ; T, un thread qui regarde le compteur toutes les 1 ms. Après 5 s, le temps CPU du processus sur 60 s (`getrusage`) et ses threads (`ps -M`, thread principal compris : A attend 1 + accueil + écrivain + un lecteur par connexion ; B et C, 1 + 1 ; le runtime ne doit créer aucun thread de blocage). Trois fois chaque cas, un processus chacun |
+| coût au repos : CPU du point d'entrée sans travail pendant 60 s, et nombre de threads de chaque forme | chaque forme du serveur d'écho de `bench/prep-commandes-common/echo/` seule dans un processus (classe `economy`), sur une socket de domaine Unix, avec 0 puis 2 clients connectés (un aller-retour chacun, puis plus rien) ; T, un thread qui regarde le compteur toutes les 1 ms. Après 5 s, le temps CPU du processus sur 60 s (`getrusage`) et ses threads (`ps -M`, thread principal compris : A attend 1 + accueil + écrivain + un lecteur par connexion ; B et C, 1 + 1 ; le runtime ne doit créer aucun thread de blocage). Trois fois chaque cas, un processus chacun : **la part d'un cœur de chaque lancement**, leur médiane (lue par la règle de T), leur minimum et leur maximum ; les threads de chaque lancement, et s'ils sont les mêmes à chaque fois. Un thread de la forme qui ne pose pas sa classe, ou un serveur qui s'arrête, fait échouer le lancement |
 
 **Ce qui n'est pas mesuré** : Windows ; une autre machine que la machine de référence ; le
 réveil de la boucle de jeu en pause (`frame.md`), qui est un autre chemin.
@@ -75,26 +80,41 @@ résultat écrit ce tableau ; la règle de décision le lit.
   contrôlés par ce que le programme dit de lui (`describe`) : le build chronométré, et le
   build qui compte les allocations (ses compteurs atomiques touchent chaque allocation : il
   ne sert qu'aux comptes).
-- **Un réveil cadencé** : le réveilleur dort jusqu'à l'heure du réveil (période
-  `1 / cadence`), vérifie que le réveillé a vu le réveil précédent (sinon il attend, au plus
-  `T3DD_PREP_REVEIL_ACK_TIMEOUT_MS`, et le compte : `unseen_wakes`), lit l'horloge, écrit
-  l'heure et le numéro du réveil, appelle la candidate, relit l'horloge. Le réveillé, de
-  retour de son attente, lit l'horloge, puis le numéro : un numéro nouveau donne une latence,
-  sinon c'est un retour à vide (`empty_returns`). Les valeurs partagées sont chacune seule sur
-  sa ligne de cache (128 octets). Horloge : `Instant`, résolution relevée dans `describe`
-  (41 ns sur la machine de référence).
+- **Un réveil cadencé** : un réveil par frontière de frame, à heure fixe (une frontière toutes
+  les `1 / cadence`). Le réveilleur dort jusqu'à la frontière de son réveil ; si elle est déjà
+  passée, il ne rattrape pas : il saute les frontières passées, vise la prochaine, et compte
+  le réveil en retard (`late_wakes`). Il vérifie que le réveillé a vu le réveil précédent
+  (sinon il attend, au plus `T3DD_PREP_REVEIL_ACK_TIMEOUT_MS`, et le compte : `unseen_wakes`),
+  lit l'horloge, écrit l'heure et le numéro du réveil, appelle la candidate, relit l'horloge.
+  Le réveillé, de retour de son attente, regarde d'abord s'il doit s'arrêter (le réveil qui
+  l'arrête n'est pas un réveil de la série), lit l'horloge, puis le numéro : un numéro nouveau
+  donne une latence, sinon c'est un retour à vide (`empty_returns`) ; il vide ensuite ce que
+  sa candidate a mis en file (la socket de C1, le canal de C3), et **seulement après** dit
+  qu'il a vu le réveil : le réveil suivant ne peut pas être vidé sans être vu. Les retards et
+  les réveils non vus ne comptent que les réveils chronométrés. Les valeurs partagées sont
+  chacune seule sur sa ligne de cache (128 octets). Horloge : `Instant`, résolution relevée
+  dans `describe` (41 ns sur la machine de référence).
 - **Un réveillé neuf par série** (candidate, cadence, charge), attendu prêt (runtime construit,
-  tampons faits) avant le premier réveil.
+  tampons faits) avant le premier réveil, au plus `T3DD_PREP_REVEIL_ACK_TIMEOUT_MS`. Un
+  réveillé qui s'arrête (une erreur) arrête le réveilleur aussitôt, et son erreur est rendue ;
+  la première série en échec arrête le lancement, la charge arrêtée d'abord.
 - **Échauffement** : `T3DD_PREP_REVEIL_WARMUP` réveils (100) avant chaque série de chaque
   lancement, hors des échantillons et hors du compte des allocations.
 - **Ordre** : d'un lancement à l'autre, l'ordre des candidates et des charges tourne (A1, B1,
   C1… puis B1, C1, …, A1) ; la contention vient après les séries cadencées.
 - **Répétitions** : `T3DD_PREP_REVEIL_RUNS` lancements (3) du build chronométré, un processus
-  chacun ; un lancement du build qui compte ; trois repos de 60 s par forme et par nombre de
-  clients.
+  chacun ; autant pour chaque série de contrôle ; un lancement du build qui compte ; trois
+  repos de 60 s par forme et par nombre de clients.
 - **Machine** : `bench/shared/` relève les conditions avant, après chaque lancement et après.
 
 ## Règles de décision (recopiées de la demande)
+
+La demande citée est celle de `develop`, avec ses « Réponses à l'auteur des bancs »
+(2026-11-17) : **10 000 réveils chronométrés par série** (candidate, cadence, charge), tous
+lancements réunis ; **la règle lit le p99** à chaque cadence ; le 99,9e centile et le max sont
+publiés sans seuil ; la contention garde ses 100 000 appels par réveilleur ; si une candidate
+ne tient pas sa latence sur cœurs libres en `economy`, la même série est refaite avec le
+réveillé en `standard` et publiée à côté, **sans changer le verdict**.
 
 Une candidate **tient si son coût côté réveilleur est ≤ 5 µs au p99, sans allocation ni
 verrou, et sa latence de réveil ≤ 100 µs au p99**. Une candidate qui prend un verrou côté
@@ -108,14 +128,21 @@ forme dont le p99 dépasse la durée d'un pas à la cadence par défaut** (`1 / 
 
 Ce que le résultat en écrit (`result.rules`), sans trancher à la place du design :
 
-- `candidates[]` : par cadence, l'appel (p50, p99, max), la latence (p50, p99, max), la
-  latence saturée (p50, p99, max) ; `waker_p99_at_most_5_us` et `latency_p99_at_most_100_us`
-  (**à toutes les cadences**, cœurs libres) ; les allocations comptées et `allocates` (un
-  compte absent vaut « alloue ») ; le verrou lu ; l'appel sous contention ; `holds` ;
-  `saturated_p99_under_one_step` (à toutes les cadences) ;
+- `candidates[]` : par cadence, sur cœurs libres puis saturés (`not measured` si la charge
+  n'est pas mesurée), l'appel et la latence (p50, p99, 99,9e centile, max), les réveils
+  chronométrés, les latences relevées, les réveils non vus et en retard, et
+  `every_wake_seen` ; `waker_p99_at_most_5_us` et `latency_p99_at_most_100_us` (**à toutes
+  les cadences**, cœurs libres ; **une série où un réveil n'est pas vu, ou qui a moins de
+  latences que de réveils, ne tient pas**, quels que soient ses centiles) ; les allocations
+  comptées et `allocates` (un compte absent vaut « alloue ») ; le verrou lu ; la contention
+  (par appel, blocs donnés et blocs avec un refus, part des blocs sous un pas) ; `holds` ;
+  `saturated_p99_under_one_step` (à toutes les cadences, même lecture des réveils non vus ;
+  `null` si les cœurs saturés ne sont pas mesurés) ; `control` : la série de contrôle, ou
+  pourquoi il n'y en a pas ;
 - `forms` : pour A, B, C, les candidates qui tiennent, celles qui tiennent aussi sous cœurs
-  saturés, et la forme au repos (part d'un cœur, threads, réveils volontaires par seconde) ;
-  `poll_witness` : la part d'un cœur que prend T au repos, et « jamais retenu ».
+  saturés (`not measured` sans cette charge), et la forme au repos (part d'un cœur par
+  lancement et leur médiane, threads par lancement, réveils volontaires par seconde) ;
+  `poll_witness` : la médiane de la part d'un cœur que prend T au repos, et « jamais retenu ».
 
 ## Réglages
 
@@ -123,14 +150,16 @@ Ce que le résultat en écrit (`result.rules`), sans trancher à la place du des
 |---------|--------|------|
 | `T3DD_PREP_REVEIL_CANDIDATES` | `A1,B1,C1,C2,C3,T` | candidates |
 | `T3DD_PREP_REVEIL_RATES` | `60,120,1000` | réveils par seconde |
-| `T3DD_PREP_REVEIL_WAKES` | `100000` | réveils chronométrés par candidate, cadence et charge, sur tous les lancements ; au moins 100 hors essai |
+| `T3DD_PREP_REVEIL_WAKES` | `10000` | réveils chronométrés par série (candidate, cadence, charge), sur tous les lancements ; au moins 100 hors essai |
 | `T3DD_PREP_REVEIL_WARMUP` | `100` | réveils non chronométrés avant chaque série de chaque lancement |
 | `T3DD_PREP_REVEIL_LOADS` | `idle,saturated` | cœurs libres ; tous les cœurs logiques sous un thread de charge |
 | `T3DD_PREP_REVEIL_LOAD_THREADS` | `auto` | threads de charge ; `auto` : les cœurs logiques lus sur la machine |
 | `T3DD_PREP_REVEIL_WAKER_CLASS` | `critical` | classe du réveilleur |
 | `T3DD_PREP_REVEIL_ENDPOINT_CLASS` | `economy` | classe du réveillé et des threads des formes au repos (`link.thread_class`) |
+| `T3DD_PREP_REVEIL_CONTROL_CLASS` | `standard` | classe du réveillé dans la série de contrôle ; `none` : pas de série de contrôle |
 | `T3DD_PREP_REVEIL_CONTENTION_THREADS` | `8` | réveilleurs simultanés de la série de contention ; 0 la retire |
 | `T3DD_PREP_REVEIL_CONTENTION_CALLS` | `100000` | appels de chacun, sur tous les lancements |
+| `T3DD_PREP_REVEIL_CONTENTION_BLOCK` | `32` | appels chronométrés ensemble dans la série de contention (32 appels d'environ un pas de 41,67 ns : le pas pèse au plus 3 % d'un bloc) ; 1 : chaque appel seul |
 | `T3DD_PREP_REVEIL_POLL_INTERVAL_US` | `1000` | intervalle de T, en µs |
 | `T3DD_PREP_REVEIL_CHANNEL_CAPACITY` | `1024` | borne du canal de C3 (assez grande pour que `try_send` passe par le chemin complet, sauf sous contention) |
 | `T3DD_PREP_REVEIL_ACK_TIMEOUT_MS` | `1000` | attente la plus longue du réveilleur pour que le réveillé ait vu un réveil |
@@ -154,36 +183,34 @@ Ce que le résultat en écrit (`result.rules`), sans trancher à la place du des
 |----------|-------|------------|
 | `series[].metrics.call_ns` | ns | durée de l'appel côté réveilleur : `count`, `min`, `q1`, `p50`, `q3`, `iqr`, `p99`, `p999`, `max`, `mean`, tous lancements réunis |
 | `series[].metrics.latency_ns` | ns | du début de l'appel au retour du réveillé de son attente ; mêmes statistiques |
-| `series[].counters` | nombre | réveils, réveils en retard sur leur heure (`late_wakes`), réveils non vus à temps (`unseen_wakes`), refusés (canal ou socket pleins), retours à vide |
+| `series[].counters` | nombre | réveils chronométrés, réveils en retard sur leur frontière (`late_wakes`, envoyés à la suivante), réveils non vus à temps (`unseen_wakes`), refusés (canal ou socket pleins), retours à vide ; l'échauffement exclu |
+| `series[].metrics.block_ns`, `refused_block_ns` | ns | contention : durée d'un bloc de `info.calls_per_block` appels, tous donnés ou avec un refus |
 | `counting_series[].counters.allocations_all_threads` | nombre | allocations du processus entier pendant les réveils chronométrés du build qui compte (et `bytes_allocated_all_threads`, `reallocations_all_threads`) |
-| `rest[].share_of_one_core` | part | temps CPU du processus (utilisateur et système, résolution 1 µs) ÷ durée du repos |
-| `rest[].threads_of_process_per_run` | nombre | threads du processus au repos, thread principal compris |
+| `rest[].share_of_one_core_by_run` | part | temps CPU du processus (utilisateur et système, résolution 1 µs) ÷ durée du repos, par lancement ; `share_of_one_core` : leur médiane, min, max |
+| `rest[].threads_of_process_by_run` | nombre | threads du processus au repos, thread principal compris, par lancement ; `same_threads_every_run` |
 
 ## Format du résultat
 
 L'enveloppe de `bench/shared/`, puis `result` : `toolchain`, `resolved_versions` (`tokio`,
 `mio`, `nix`, `gdt-cpus`, `stats_alloc`, `serde_json`, avec leur licence), `builds`,
-`describe`, `load_threads`, `noise_rule`, `runs`, `counting_runs`, `rest_runs` (durée et
-conditions après chaque lancement), `rules`, `series`, `counting_series`, `rest`,
-`raw_samples`.
+`describe`, `load_threads`, `noise_rule`, `runs`, `control_runs`, `counting_runs`,
+`rest_runs` (durée et conditions après chaque lancement), `rules`, `series`,
+`control_series`, `counting_series`, `rest`, `raw_samples`.
 
 ## Durée
 
-Estimée, pas mesurée. Les réveils cadencés dominent : 100 000 réveils à 60, 120 et 1 000
-par seconde prennent 1 667 + 833 + 100 = 2 600 s par candidate et par charge, soit
-6 × 2 × 2 600 s ≈ **8 h 40**. S'y ajoutent la contention (moins d'une minute), le build qui
-compte (environ 1 min), les repos (7 cas × 3 × 65 s ≈ 23 min), deux builds, la pause et
-l'attente : **environ 9 h**. Avec `T3DD_PREP_REVEIL_WAKES=10000` (le p99 repose alors sur
-10 000 réveils par série au lieu de 100 000) : 52 min de réveils, **environ 1 h 20** en tout.
-Le résultat dit les réglages pris et les durées réelles (`seconds`, `runs[].seconds`).
+Estimée, pas mesurée. Les réveils cadencés dominent : 10 000 réveils à 60, 120 et 1 000 par
+seconde prennent 167 + 83 + 10 = 260 s par candidate et par charge, soit 6 × 2 × 260 s ≈
+**52 min**. S'y ajoutent la contention (moins d'une minute), le build qui compte (environ
+1 min), les repos (7 cas × 3 × 65 s ≈ 23 min), deux builds, la pause et l'attente : **environ
+1 h 20**. Chaque série de contrôle ajoute la durée de sa série : 167 s à 60 par seconde, 83 s à
+120, 10 s à 1 000 (au plus 5 × 260 s ≈ 22 min si aucune candidate ne tient). Avec 10 000
+échantillons, le p99 repose sur les 100 plus lents (la demande : l'intervalle de confiance à
+95 % de son rang va à peu près du 98,8e au 99,2e centile). Le résultat dit les réglages pris et
+les durées réelles (`seconds`, `runs[].seconds`, `control_runs`).
 
 ## Limites et choix faits sans la demande
 
-- **Classe du réveilleur** : `critical`, celle du conducteur de frame ; la demande ne la
-  fixe pas. Réglage.
-- **Classe du point d'entrée aussi sur cœurs libres** : la demande nomme `economy` pour la
-  variante saturée ; le design la donne au point d'entrée en toute circonstance, le banc la
-  prend donc partout. Réglage.
 - **Allocations** : comptées pour tout le processus, faute d'un compteur par thread sans
   `unsafe` (un allocateur qui compte par thread s'écrirait avec `unsafe impl GlobalAlloc` ;
   la demande exige une bibliothèque éprouvée, `stats_alloc` ne compte que globalement). Le
@@ -191,8 +218,11 @@ Le résultat dit les réglages pris et les durées réelles (`seconds`, `runs[].
   et non nul pour C3 (blocs de la liste du canal, cadencé et sous contention).
 - **T** n'a pas de série de contention, et son « appel » est une écriture du compteur : son
   `call_ns` vaut la lecture de l'horloge.
-- **Classe des threads** : `gdt-cpus` rend ce qu'il a appliqué ; elle n'est pas relue par le
-  système.
+- **Classe des threads** : ce que `gdt-cpus` dit avoir appliqué est écrit dans l'info de
+  chaque série ; la classe n'est pas relue au système.
+- **Série de contrôle** : refaite pour les seules cadences où la latence ne tient pas, juste
+  après les séries chronométrées, avec autant de lancements ; jamais pour T, témoin dont la
+  latence est son intervalle de sondage.
 - **Le contrôle de conformité** refuse le suffixe `_unchecked` et prend `&'static mut` pour
   un `static mut` : aucun des deux n'est employé ; rien n'a dû être contourné.
 - Aucun `unsafe` dans le banc.
@@ -220,22 +250,30 @@ Sans objet : un banc préparatoire compare des bibliothèques tierces.
 - La machine qui travaille à côté (DEC-103) : à l'essai, sur une machine occupée, l'appel
   côté réveilleur dépassait 5 µs au p99 pour toutes les candidates ; une mesure sur machine
   calme est ce qui tranche.
-- La limitation thermique : la variante saturée occupe tous les cœurs pendant plus de 4 h
+- La limitation thermique : la variante saturée occupe tous les cœurs pendant environ 26 min
   aux défauts ; la pression thermique est relevée avant, après chaque lancement et après, et
   l'alternance des charges d'un lancement à l'autre répartit une dérive.
 
 ## Essai à blanc
 
-Le 2026-11-17, sur la machine de référence occupée par d'autres compilations, lancé depuis
-une session d'agent, sur le code de ce lot avant son commit :
-`T3DD_PREP_REVEIL_WAKES=200 T3DD_PREP_REVEIL_RATES=120,1000 T3DD_PREP_REVEIL_WARMUP=5
-T3DD_PREP_REVEIL_CONTENTION_CALLS=2000 T3DD_PREP_REVEIL_RUNS=2
+Le 2026-11-17, sur la machine de référence occupée par d'autres travaux (charge 758 % au
+départ), lancé depuis une session d'agent, sur le code corrigé après la première relecture
+complète : `T3DD_PREP_REVEIL_WAKES=200 T3DD_PREP_REVEIL_RATES=120,1000
+T3DD_PREP_REVEIL_WARMUP=5 T3DD_PREP_REVEIL_CONTENTION_CALLS=2000 T3DD_PREP_REVEIL_RUNS=2
 T3DD_PREP_REVEIL_ALLOC_WAKES=200 T3DD_PREP_REVEIL_ALLOC_CONTENTION_CALLS=500
 T3DD_PREP_REVEIL_REST_SECONDS=2 T3DD_PREP_REVEIL_REST_SETTLE_SECONDS=1
-T3DD_PREP_REVEIL_REST_RUNS=1`, `--trial` (73 s). Il a montré que les deux builds ont le
-niveau demandé et comptent ou non les allocations comme voulu ; que chaque candidate
-réveille son réveillé, sans réveil perdu ; que les allocations se comptent (nulles pour A1,
-B1, C1, C2, T ; non nulles pour C3, cadencé et sous contention) ; que les formes au repos ont les threads
-attendus (A : 3 sans client, 5 avec 2 ; B et C : 2, thread principal compris) ; que les
-règles sortent. La machine n'était pas au repos et le banc n'était pas au premier plan :
-aucun chiffre n'est une mesure, aucun n'est publié.
+T3DD_PREP_REVEIL_REST_RUNS=1`, `--trial` (66 s de mesure). Il a montré que les deux builds
+ont le niveau demandé et comptent ou non les allocations comme voulu ; que chaque candidate
+réveille son réveillé et que **chaque réveil chronométré est vu, avec sa latence** (aucun
+réveil non vu, 200 latences sur 200 dans chaque série, C1 et C3 compris, cœurs libres et
+saturés) ; que des réveils partent en retard sur leur frontière (sur cœurs libres, de 0 à 8
+sur 200 hors T, quand le réveil précédent mettait plus d'une période à être vu, sur cette
+machine occupée), et qu'ils ne partent plus en rafale ; que les séries de contrôle en
+`standard` se lancent pour les candidates dont la latence ne tient pas, et sortent à part ;
+que la contention se chronomètre par blocs de 32, refus à part (seule C3 en a) ; que les
+allocations se comptent (nulles pour A1, B1, C1, C2, T ; non nulles pour C3, cadencé et sous
+contention) et que `stats_alloc` est dans les versions relevées ; que les formes au repos ont
+les threads attendus (A : 3 sans client, 5 avec 2 ; B et C : 2, thread principal compris) et
+écrivent la classe posée par chacun ; que les classes appliquées sont écrites dans chaque
+série ; que les règles sortent. La machine n'était pas au repos et le banc n'était pas au
+premier plan : aucun chiffre n'est une mesure, aucun n'est publié.

@@ -6,24 +6,30 @@
 //! - `idle --output <file> …` (options in [`idle`]): one form of the entry point at rest, alone
 //!   in this process: its threads and the CPU time it takes.
 //!
-//! A wake, paced: the waker (the frame thread, in its class) sleeps until the wake's time,
-//! checks that the receiver saw the previous wake, reads the clock, writes the time and the
-//! wake's number, calls the candidate, reads the clock again (the cost of the call). The
-//! receiver (the entry point, in its class), back from its wait, reads the clock: the latency is
-//! the time since the waker began its call.
+//! A wake, paced: the waker (the frame thread, in its class) sleeps until the wake's slot (a
+//! frame boundary: one slot every `1 / rate`; a slot already passed is skipped, the wake goes
+//! to the next one and is counted late), checks that the receiver saw the previous wake, reads
+//! the clock, writes the time and the wake's number, calls the candidate, reads the clock again
+//! (the cost of the call). The receiver (the entry point, in its class), back from its wait,
+//! reads the clock: the latency is the time since the waker began its call.
 
 mod idle;
 mod wake;
 
 use prep_commandes_probe::{
-    Allocations, Args, Load, Series, allocations, logical_cores, nanos, set_class, write_output,
+    Allocations, Args, Load, Series, allocations, nanos, set_class, write_output,
 };
 use serde_json::json;
 use std::process::ExitCode;
-use std::sync::{Arc, Barrier};
-use std::thread;
+use std::sync::Barrier;
+use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
-use wake::{Receiving, Shared};
+use wake::{Seen, Shared, Started};
+
+/// The pause between two looks of the waker at whether the receiver saw a wake: short beside
+/// the latencies looked for, and taken only when the receiver has not seen it yet (outside the
+/// timed call).
+const SEEN_LOOK: Duration = Duration::from_micros(20);
 
 fn main() -> ExitCode {
     match run_mode() {
@@ -61,6 +67,7 @@ struct Plan {
     endpoint_class: String,
     contention_threads: usize,
     contention_calls: u64,
+    contention_block: u64,
     poll_interval: Duration,
     channel_capacity: usize,
     ack_timeout: Duration,
@@ -80,10 +87,6 @@ impl Plan {
         if loads.iter().any(|l| l != "idle" && l != "saturated") {
             return Err("--loads: idle, saturated".into());
         }
-        let load_threads = match args.text("load-threads")? {
-            "auto" => logical_cores(),
-            _ => args.number("load-threads")?,
-        };
         Ok(Self {
             output: args.text("output")?.to_owned(),
             candidates,
@@ -91,11 +94,12 @@ impl Plan {
             wakes: args.number("wakes")?,
             warmup: args.number("warmup")?,
             loads,
-            load_threads,
+            load_threads: args.number("load-threads")?,
             waker_class: args.text("waker-class")?.to_owned(),
             endpoint_class: args.text("endpoint-class")?.to_owned(),
             contention_threads: args.number("contention-threads")?,
             contention_calls: args.number("contention-calls")?,
+            contention_block: args.number::<u64>("contention-block")?.max(1),
             poll_interval: Duration::from_micros(args.number("poll-interval-us")?),
             channel_capacity: args.number("channel-capacity")?,
             ack_timeout: Duration::from_millis(args.number("ack-timeout-ms")?),
@@ -103,8 +107,8 @@ impl Plan {
         })
     }
 
-    fn receiving(&self, capacity: u64) -> Receiving {
-        Receiving {
+    fn receiving(&self, capacity: u64) -> wake::Receiving {
+        wake::Receiving {
             class: self.endpoint_class.clone(),
             capacity,
             warmup: self.warmup,
@@ -127,18 +131,17 @@ impl Plan {
             } else {
                 None
             };
-            let mut measured = Vec::new();
-            for candidate in &candidates {
+            // The first error ends the block: the load is stopped, then the error given.
+            let measured = candidates.iter().try_for_each(|candidate| {
                 for &rate in &self.rates {
-                    measured.push(self.paced(load, candidate, rate));
+                    series.push(self.paced(load, candidate, rate)?);
                 }
-            }
+                Ok::<(), String>(())
+            });
             if let Some(threads) = threads {
                 threads.stop()?;
             }
-            for one in measured {
-                series.push(one?);
-            }
+            measured?;
         }
         if self.contention_threads > 0 && self.contention_calls > 0 {
             for candidate in candidates.iter().filter(|c| *c != "T") {
@@ -154,79 +157,41 @@ impl Plan {
         )
     }
 
-    /// Waits until the receiver has seen wake `number`; false past the timeout.
-    fn wait_seen(&self, shared: &Shared, number: u64) -> bool {
-        if shared.seen() >= number {
-            return true;
-        }
+    /// Waits until the receiver has seen wake `number`: false past the timeout; an error as
+    /// soon as the receiver has ended (its own error is given by [`wake::finish`]).
+    fn wait_seen(
+        &self,
+        shared: &Shared,
+        receiver: &JoinHandle<Result<Seen, String>>,
+        number: u64,
+    ) -> Result<bool, String> {
         let start = Instant::now();
         while shared.seen() < number {
-            if start.elapsed() > self.ack_timeout {
-                return false;
+            if receiver.is_finished() {
+                return Err(format!("the receiver ended before wake {number}"));
             }
-            thread::sleep(Duration::from_micros(20));
+            if start.elapsed() > self.ack_timeout {
+                return Ok(false);
+            }
+            thread::sleep(SEEN_LOOK);
         }
-        true
+        Ok(true)
     }
 
     /// The wakes of one candidate at one rate, from a waker thread in the frame's class.
     fn paced(&self, load: &str, candidate: &str, rate: u64) -> Result<Series, String> {
         let shared = Shared::new();
         let started = wake::start(candidate, &shared, &self.receiving(self.wakes))?;
-        let waker = Arc::clone(&started.waker);
-        let total = self.wakes + self.warmup;
-        let warmup = self.warmup;
-        let period = Duration::from_secs(1) / u32::try_from(rate.max(1)).unwrap_or(u32::MAX);
-        let shared_waker = Arc::clone(&shared);
-        let class = self.waker_class.clone();
         let outcome = thread::scope(|scope| {
             scope
-                .spawn(move || -> Result<_, String> {
-                    set_class(&class)?;
-                    let mut costs = Vec::with_capacity(self.wakes as usize);
-                    let (mut late, mut lost, mut refused) = (0u64, 0u64, 0u64);
-                    let mut before = None;
-                    shared_waker.wait_ready();
-                    let start = Instant::now();
-                    for number in 1..=total {
-                        // Counted from the first timed wake: the warm-up wakes take what a
-                        // first use allocates.
-                        if number == warmup + 1 {
-                            before = allocations();
-                        }
-                        let due = start + period * u32::try_from(number).unwrap_or(u32::MAX);
-                        let now = Instant::now();
-                        if due > now {
-                            thread::sleep(due - now);
-                        } else {
-                            late += 1;
-                        }
-                        if !self.wait_seen(&shared_waker, number - 1) {
-                            lost += 1;
-                        }
-                        let begin = Instant::now();
-                        shared_waker.issue(number, begin);
-                        let given = waker.wake();
-                        let cost = nanos(begin.elapsed());
-                        if number > warmup {
-                            costs.push(cost);
-                            refused += u64::from(!given);
-                        }
-                    }
-                    if !self.wait_seen(&shared_waker, total) {
-                        lost += 1;
-                    }
-                    let after = allocations();
-                    Ok((costs, late, lost, refused, before.zip(after)))
-                })
+                .spawn(|| self.wake_paced(&shared, &started, rate))
                 .join()
         });
+        // The receiver's error first: it is the cause when the waker saw it end.
         let seen = wake::finish(started, &shared)?;
-        let (costs, late, lost, refused, counted) =
-            outcome.map_err(|_| "the waker panicked".to_owned())??;
+        let paced = outcome.map_err(|_| "the waker panicked".to_owned())??;
         let mut series = Series::new(format!("{load}/{candidate}/{rate}hz"))
             .info("candidate", json!(candidate))
-            .info("form", json!(wake::form_of(candidate)))
             .info("load", json!(load))
             .info(
                 "load_threads",
@@ -237,86 +202,194 @@ impl Plan {
                 }),
             )
             .info("rate_hz", json!(rate))
-            .samples("call_ns", &costs)
+            .info("waker_class", paced.class)
+            .info("receiver_class", seen.class)
+            .samples("call_ns", &paced.costs)
             .samples("latency_ns", &seen.latencies)
             .counter("wakes", self.wakes)
-            .counter("late_wakes", late)
-            .counter("unseen_wakes", lost)
-            .counter("refused_wakes", refused)
+            .counter("late_wakes", paced.late)
+            .counter("unseen_wakes", paced.unseen)
+            .counter("refused_wakes", paced.refused)
             .counter("empty_returns", seen.empty);
-        if let Some(counted) = counted {
+        if let Some(counted) = paced.counted {
             series = with_allocations(series, counted).counter("counted_wakes", self.wakes);
         }
         Ok(series)
     }
 
-    /// Several wakers call the candidate at once, back to back, on one receiver: what each
-    /// call costs when they contend.
+    /// The waker's side of a paced series: one wake per slot of `1 / rate`; the warm-up wakes
+    /// first, neither timed nor counted.
+    fn wake_paced(&self, shared: &Shared, started: &Started, rate: u64) -> Result<Paced, String> {
+        let class = set_class(&self.waker_class)?;
+        let mut costs = Vec::with_capacity(usize::try_from(self.wakes).unwrap_or(0));
+        let (mut late, mut unseen, mut refused) = (0u64, 0u64, 0u64);
+        let mut before = None;
+        let total = self.wakes + self.warmup;
+        let period = nanos(Duration::from_secs(1)) / rate.max(1);
+        let slot_time = |start: Instant, slot: u64| start + Duration::from_nanos(period * slot);
+        shared.wait_ready(&started.thread, self.ack_timeout)?;
+        let start = Instant::now();
+        let mut slot = 0u64;
+        for number in 1..=total {
+            let timed = number > self.warmup;
+            // Counted from the first timed wake: the warm-up wakes take what a first use
+            // allocates.
+            if number == self.warmup + 1 {
+                before = allocations();
+            }
+            slot += 1;
+            let now = Instant::now();
+            if slot_time(start, slot) <= now {
+                // Late: the slots passed are skipped, the wake goes to the next boundary.
+                late += u64::from(timed);
+                slot = nanos(now - start) / period.max(1) + 1;
+            }
+            thread::sleep(slot_time(start, slot).saturating_duration_since(Instant::now()));
+            if !self.wait_seen(shared, &started.thread, number - 1)? {
+                unseen += u64::from(number - 1 > self.warmup);
+            }
+            let begin = Instant::now();
+            shared.issue(number, begin);
+            let given = started.waker.wake();
+            let cost = nanos(begin.elapsed());
+            if timed {
+                costs.push(cost);
+                refused += u64::from(!given);
+            }
+        }
+        if !self.wait_seen(shared, &started.thread, total)? {
+            unseen += 1;
+        }
+        let after = allocations();
+        Ok(Paced {
+            costs,
+            late,
+            unseen,
+            refused,
+            counted: before.zip(after),
+            class,
+        })
+    }
+
+    /// Several wakers call the candidate at once, on one receiver: what a call costs when they
+    /// contend. Each waker makes its warm-up calls first, untimed; then its calls in blocks
+    /// timed whole (a block of calls lasts many steps of the clock, where one call may last
+    /// less than one), the blocks where every call was given apart from those with a refusal.
     fn contention(&self, candidate: &str) -> Result<Series, String> {
         let shared = Shared::new();
         let started = wake::start(candidate, &shared, &self.receiving(0))?;
-        shared.wait_ready();
+        let blocks = self.contention_calls.div_ceil(self.contention_block);
+        let block = self.contention_block;
+        let ready = shared.wait_ready(&started.thread, self.ack_timeout);
         // Every waker and this thread: the allocations are read between the barriers, once
-        // every waker has made its buffer, and once every call is made.
+        // every waker has made its buffers and its warm-up calls, and once every call is made.
         let barrier = Barrier::new(self.contention_threads + 1);
-        let (before, after, outcomes) = thread::scope(|scope| {
-            let workers: Vec<_> = (0..self.contention_threads)
-                .map(|_| {
-                    let (waker, barrier) = (Arc::clone(&started.waker), &barrier);
-                    let class = self.waker_class.clone();
-                    let calls = self.contention_calls;
-                    scope.spawn(move || -> Result<_, String> {
-                        let posed = set_class(&class);
-                        let mut costs = Vec::with_capacity(calls as usize);
-                        let mut refused = 0u64;
-                        barrier.wait();
-                        barrier.wait();
-                        for _ in 0..calls {
-                            let begin = Instant::now();
-                            let given = waker.wake();
-                            costs.push(nanos(begin.elapsed()));
-                            refused += u64::from(!given);
-                        }
-                        barrier.wait();
-                        posed?;
-                        Ok((costs, refused))
+        let measured = ready.map(|()| {
+            thread::scope(|scope| {
+                let workers: Vec<_> = (0..self.contention_threads)
+                    .map(|_| {
+                        let (waker, barrier) = (&started.waker, &barrier);
+                        scope.spawn(move || -> Result<Contended, String> {
+                            let posed = set_class(&self.waker_class);
+                            let capacity = usize::try_from(blocks).unwrap_or(0);
+                            let mut given = Vec::with_capacity(capacity);
+                            let mut mixed = Vec::with_capacity(capacity);
+                            let mut refused = 0u64;
+                            for _ in 0..self.warmup {
+                                waker.wake();
+                            }
+                            barrier.wait();
+                            barrier.wait();
+                            for _ in 0..blocks {
+                                let begin = Instant::now();
+                                let mut no = 0u64;
+                                for _ in 0..block {
+                                    no += u64::from(!waker.wake());
+                                }
+                                let ns = nanos(begin.elapsed());
+                                if no == 0 {
+                                    given.push(ns);
+                                } else {
+                                    mixed.push(ns);
+                                }
+                                refused += no;
+                            }
+                            barrier.wait();
+                            Ok(Contended {
+                                given,
+                                mixed,
+                                refused,
+                                class: posed?,
+                            })
+                        })
                     })
-                })
-                .collect();
-            barrier.wait();
-            let before = allocations();
-            barrier.wait();
-            barrier.wait();
-            let after = allocations();
-            let outcomes: Vec<_> = workers.into_iter().map(|w| w.join()).collect();
-            (before, after, outcomes)
+                    .collect();
+                barrier.wait();
+                let before = allocations();
+                barrier.wait();
+                barrier.wait();
+                let after = allocations();
+                let outcomes: Vec<_> = workers.into_iter().map(|w| w.join()).collect();
+                (before.zip(after), outcomes)
+            })
         });
-        wake::finish(started, &shared)?;
-        let mut costs = Vec::new();
-        let mut refused = 0;
+        let seen = wake::finish(started, &shared)?;
+        let (counted, outcomes) = measured?;
+        let (mut given, mut mixed, mut refused, mut classes) =
+            (Vec::new(), Vec::new(), 0, Vec::new());
         for outcome in outcomes {
-            let (c, r) = outcome.map_err(|_| "a waker panicked")??;
-            costs.extend(c);
-            refused += r;
+            let one = outcome.map_err(|_| "a waker panicked")??;
+            given.extend(one.given);
+            mixed.extend(one.mixed);
+            refused += one.refused;
+            classes.push(one.class);
         }
         let mut series = Series::new(format!(
             "contention/{candidate}/{}threads",
             self.contention_threads
         ))
         .info("candidate", json!(candidate))
-        .info("form", json!(wake::form_of(candidate)))
         .info("threads", json!(self.contention_threads))
-        .samples("call_ns", &costs)
-        .counter(
-            "calls",
-            self.contention_calls * self.contention_threads as u64,
-        )
+        .info("calls_per_block", json!(block))
+        .info("waker_classes", json!(classes))
+        .info("receiver_class", seen.class)
+        .samples("block_ns", &given)
+        .samples("refused_block_ns", &mixed)
+        .counter("calls", blocks * block * self.contention_threads as u64)
         .counter("refused_wakes", refused);
-        if let Some(counted) = before.zip(after) {
+        if let Some(counted) = counted {
             series = with_allocations(series, counted);
         }
         Ok(series)
     }
+}
+
+/// What the waker of a paced series measured.
+struct Paced {
+    /// The cost of each timed call, in ns.
+    costs: Vec<u64>,
+    /// Timed wakes whose slot had passed: sent at the next one.
+    late: u64,
+    /// Timed wakes the receiver had not seen within the timeout.
+    unseen: u64,
+    /// Timed wakes the candidate refused.
+    refused: u64,
+    /// The allocations before the first timed wake and after the last.
+    counted: Option<(Allocations, Allocations)>,
+    /// The waker's class, as `gdt-cpus` says it applied it.
+    class: serde_json::Value,
+}
+
+/// What one waker of a contention series measured.
+struct Contended {
+    /// The blocks where every call was given, in ns.
+    given: Vec<u64>,
+    /// The blocks with a refused call, in ns.
+    mixed: Vec<u64>,
+    /// Calls refused.
+    refused: u64,
+    /// The waker's class, as `gdt-cpus` says it applied it.
+    class: serde_json::Value,
 }
 
 /// The series with the allocations of the whole process between two reads of the counting
@@ -358,6 +431,8 @@ mod tests {
             "2",
             "--contention-calls",
             "50",
+            "--contention-block",
+            "8",
             "--poll-interval-us",
             "1000",
             "--channel-capacity",
@@ -375,7 +450,8 @@ mod tests {
         assert!(plan("A1,Z9", "100").is_err());
     }
 
-    /// Every candidate wakes its receiver: each wake is seen, with a latency.
+    /// Every candidate wakes its receiver: each wake is seen, with a latency, and the stop is
+    /// no empty return.
     #[test]
     fn every_candidate_wakes_its_receiver() {
         let plan = plan("A1,B1,C1,C2,C3,T", "2000");
@@ -393,8 +469,34 @@ mod tests {
                 "{candidate}"
             );
             if candidate != "T" {
-                assert!(plan.contention(candidate).is_ok(), "{candidate}");
+                assert_eq!(json["counters"]["empty_returns"], 0, "{candidate}");
+                let contended = plan.contention(candidate);
+                assert!(contended.is_ok(), "{candidate}: {:?}", contended.err());
+                let Ok(contended) = contended else { return };
+                let json = contended.to_json();
+                assert_eq!(json["counters"]["calls"], 2 * 56, "{candidate}");
+                let blocks = |m: &str| json["samples"][m].as_array().map_or(0, Vec::len);
+                assert_eq!(
+                    blocks("block_ns") + blocks("refused_block_ns"),
+                    2 * 7,
+                    "{candidate}"
+                );
             }
         }
+    }
+
+    /// A receiver that ends before it is set up stops the series at once, with an error.
+    #[test]
+    fn a_receiver_that_ends_stops_the_series() {
+        let shared = Shared::new();
+        let thread = thread::spawn(|| Err::<Seen, String>("broken".into()));
+        while !thread.is_finished() {
+            thread::sleep(SEEN_LOOK);
+        }
+        assert!(shared.wait_ready(&thread, Duration::from_secs(60)).is_err());
+        let plan = plan("A1", "100");
+        assert!(plan.is_ok());
+        let Ok(plan) = plan else { return };
+        assert!(plan.wait_seen(&shared, &thread, 1).is_err());
     }
 }

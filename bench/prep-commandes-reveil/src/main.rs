@@ -11,7 +11,9 @@
 //!
 //! The machine side is `bench-runner`'s. This command builds the measured program twice (timed;
 //! with the counting allocator), runs the timed build several times (candidates and loads in
-//! turn), the counting build once, then each form at rest; merges, and reads the demand's rules.
+//! turn); runs again, receiver in the control class, the idle series of a candidate whose
+//! latency does not hold; runs the counting build once, then each form at rest; merges, and
+//! reads the demand's rules.
 //!
 //! Settings, besides those of `bench-runner`:
 //!
@@ -19,14 +21,16 @@
 //! |----------|---------|---------|
 //! | `T3DD_PREP_REVEIL_CANDIDATES` | `A1,B1,C1,C2,C3,T` | candidates of the demand |
 //! | `T3DD_PREP_REVEIL_RATES` | `60,120,1000` | wakes per second |
-//! | `T3DD_PREP_REVEIL_WAKES` | 100000 | timed wakes per candidate, rate and load, over all the runs |
+//! | `T3DD_PREP_REVEIL_WAKES` | 10000 | timed wakes per candidate, rate and load, over all the runs |
 //! | `T3DD_PREP_REVEIL_WARMUP` | 100 | wakes before each series of each run, not timed |
 //! | `T3DD_PREP_REVEIL_LOADS` | `idle,saturated` | idle cores; every logical core under a load thread |
 //! | `T3DD_PREP_REVEIL_LOAD_THREADS` | `auto` | load threads; `auto`: the logical cores |
 //! | `T3DD_PREP_REVEIL_WAKER_CLASS` | `critical` | class of the waker (the frame thread, `ordonnanceur.md`) |
 //! | `T3DD_PREP_REVEIL_ENDPOINT_CLASS` | `economy` | class of the entry point's threads (`link.thread_class`) |
+//! | `T3DD_PREP_REVEIL_CONTROL_CLASS` | `standard` | class of the receiver in the control series; `none`: no control series |
 //! | `T3DD_PREP_REVEIL_CONTENTION_THREADS` | 8 | wakers at once, in the contention series |
 //! | `T3DD_PREP_REVEIL_CONTENTION_CALLS` | 100000 | calls of each of them, over all the runs |
+//! | `T3DD_PREP_REVEIL_CONTENTION_BLOCK` | 32 | calls timed together in the contention series |
 //! | `T3DD_PREP_REVEIL_POLL_INTERVAL_US` | 1000 | the interval of T, in µs |
 //! | `T3DD_PREP_REVEIL_CHANNEL_CAPACITY` | 1024 | the bound of C3's channel |
 //! | `T3DD_PREP_REVEIL_ACK_TIMEOUT_MS` | 1000 | longest wait of the waker for the receiver to see a wake |
@@ -45,7 +49,7 @@
 
 use bench_runner::{Bench, Context, Stop, setting_text, whole_setting};
 use prep_commandes_common::{
-    self as common, Build, EmptyList, Scratch, choice_setting, joined, list_setting, metric,
+    self as common, Build, EmptyList, Scratch, choice_setting, joined, list_setting,
     numbers_setting,
 };
 use serde_json::{Map, Value, json};
@@ -80,6 +84,11 @@ const LATENCY_P99_NS: f64 = 100_000.0;
 const POLL_REST_SHARE: f64 = 0.001;
 /// The longest name of a socket of a form at rest: `i`, a process number, `.sock`.
 const SOCKET_NAME_BYTES: usize = 1 + 10 + 5;
+/// The name of this bench in the folder of its temporary files: one place, for the room of its
+/// sockets and for the folder itself.
+const SCRATCH_NAME: &str = "reveil";
+/// The control class that turns the control series off.
+const NO_CONTROL: &str = "none";
 
 /// Whether a candidate takes a lock on the waker's side, as read in the source of the pinned
 /// versions (README.md, « Verrou : lecture du source »), and where.
@@ -109,9 +118,16 @@ fn lock_read_in_source(candidate: &str) -> (bool, &'static str) {
     }
 }
 
-/// The median, the 99th percentile and the largest value of a metric.
+/// The median, the 99th and 99.9th percentiles and the largest value of a metric: the rules read
+/// the 99th, the others are published without a threshold.
 fn spread(metric: &Value) -> Value {
-    json!({ "p50": metric["p50"], "p99": metric["p99"], "max": metric["max"] })
+    json!({ "p50": metric["p50"], "p99": metric["p99"], "p999": metric["p999"], "max": metric["max"] })
+}
+
+/// [`spread`] of a metric of blocks of `calls` calls, per call.
+fn spread_per_call(metric: &Value, calls: f64) -> Value {
+    let per = |key: &str| metric[key].as_f64().map(|v| v / calls.max(1.0));
+    json!({ "p50": per("p50"), "p99": per("p99"), "p999": per("p999"), "max": per("max") })
 }
 
 struct Params {
@@ -125,6 +141,8 @@ struct Params {
     endpoint_class: String,
     contention_threads: u64,
     contention_calls: u64,
+    contention_block: u64,
+    control_class: Option<String>,
     poll_interval_us: u64,
     channel_capacity: u64,
     ack_timeout_ms: u64,
@@ -171,7 +189,7 @@ fn read_params(root: &Path, trial: bool) -> Result<Params, Stop> {
         ),
     };
     let runs = whole_setting("T3DD_PREP_REVEIL_RUNS", 3, 1)?;
-    let wakes = whole_setting("T3DD_PREP_REVEIL_WAKES", 100_000, least)?;
+    let wakes = whole_setting("T3DD_PREP_REVEIL_WAKES", 10_000, least)?;
     let contention_calls = whole_setting("T3DD_PREP_REVEIL_CONTENTION_CALLS", 100_000, least)?;
     if runs > wakes.min(contention_calls) {
         return Err(Stop::Usage(
@@ -191,7 +209,14 @@ fn read_params(root: &Path, trial: bool) -> Result<Params, Stop> {
         ));
     }
     let temporary = common::temporary_folder(root)?;
-    common::socket_room(&temporary, "reveil", SOCKET_NAME_BYTES)?;
+    common::socket_room(&temporary, SCRATCH_NAME, SOCKET_NAME_BYTES)?;
+    let mut control_classes = common::CLASSES.to_vec();
+    control_classes.push(NO_CONTROL);
+    let control_class = choice_setting(
+        "T3DD_PREP_REVEIL_CONTROL_CLASS",
+        "standard",
+        &control_classes,
+    )?;
     Ok(Params {
         candidates: list_setting(
             "T3DD_PREP_REVEIL_CANDIDATES",
@@ -222,6 +247,8 @@ fn read_params(root: &Path, trial: bool) -> Result<Params, Stop> {
         )?,
         contention_threads: whole_setting("T3DD_PREP_REVEIL_CONTENTION_THREADS", 8, 0)?,
         contention_calls,
+        contention_block: whole_setting("T3DD_PREP_REVEIL_CONTENTION_BLOCK", 32, 1)?,
+        control_class: (control_class != NO_CONTROL).then_some(control_class),
         poll_interval_us: whole_setting("T3DD_PREP_REVEIL_POLL_INTERVAL_US", 1000, 1)?,
         channel_capacity: whole_setting("T3DD_PREP_REVEIL_CHANNEL_CAPACITY", 1024, 1)?,
         ack_timeout_ms: whole_setting("T3DD_PREP_REVEIL_ACK_TIMEOUT_MS", 1000, 1)?,
@@ -269,13 +296,19 @@ fn mode_words<const N: usize>(mode: &str, pairs: [(&str, String); N]) -> Vec<Str
     words
 }
 
-/// The arguments of the `run`s of one build of the measured program.
+/// The arguments of the `run`s of one build of the measured program: what the settings give,
+/// and what this build, or this control series, measures.
 struct RunArgs<'a> {
     p: &'a Params,
+    candidates: &'a [String],
     rates: &'a [u64],
     loads: &'a [String],
+    /// The class of the receivers.
+    endpoint_class: &'a str,
     /// Timed wakes over all the runs.
     wakes: u64,
+    /// Contending wakers; 0: no contention series.
+    contention_threads: u64,
     /// Calls of each contending waker over all the runs.
     contention_calls: u64,
     /// The runs the wakes and the calls are split over.
@@ -290,7 +323,7 @@ impl RunArgs<'_> {
             "run",
             [
                 ("output", output.display().to_string()),
-                ("candidates", p.candidates.join(",")),
+                ("candidates", self.candidates.join(",")),
                 ("rates", joined(self.rates)),
                 (
                     "wakes",
@@ -300,12 +333,13 @@ impl RunArgs<'_> {
                 ("loads", self.loads.join(",")),
                 ("load-threads", self.load_threads.to_string()),
                 ("waker-class", p.waker_class.clone()),
-                ("endpoint-class", p.endpoint_class.clone()),
-                ("contention-threads", p.contention_threads.to_string()),
+                ("endpoint-class", self.endpoint_class.to_owned()),
+                ("contention-threads", self.contention_threads.to_string()),
                 (
                     "contention-calls",
                     common::share_of_run(self.contention_calls, self.runs, run).to_string(),
                 ),
+                ("contention-block", p.contention_block.to_string()),
                 ("poll-interval-us", p.poll_interval_us.to_string()),
                 ("channel-capacity", p.channel_capacity.to_string()),
                 ("ack-timeout-ms", p.ack_timeout_ms.to_string()),
@@ -349,6 +383,8 @@ impl Bench for PrepCommandesReveil {
             "endpoint_class": p.endpoint_class,
             "contention_threads": p.contention_threads,
             "contention_calls": p.contention_calls,
+            "contention_block": p.contention_block,
+            "control_class": p.control_class.as_deref().unwrap_or(NO_CONTROL),
             "poll_interval_us": p.poll_interval_us,
             "channel_capacity": p.channel_capacity,
             "ack_timeout_ms": p.ack_timeout_ms,
@@ -374,8 +410,8 @@ impl Bench for PrepCommandesReveil {
         self.toolchain = common::toolchain(&context.root)?;
         self.versions = common::resolved_versions(
             &context.root,
-            TIMED.manifest,
-            TIMED.features,
+            COUNTING.manifest,
+            COUNTING.features,
             &[
                 "tokio",
                 "mio",
@@ -396,9 +432,12 @@ impl Bench for PrepCommandesReveil {
             .unwrap_or_else(|| std::thread::available_parallelism().map_or(1, |n| n.get() as u64));
         let timed = RunArgs {
             p,
+            candidates: &p.candidates,
             rates: &p.rates,
             loads: &p.loads,
+            endpoint_class: &p.endpoint_class,
             wakes: p.wakes,
+            contention_threads: p.contention_threads,
             contention_calls: p.contention_calls,
             runs: p.runs,
             load_threads,
@@ -408,12 +447,50 @@ impl Bench for PrepCommandesReveil {
             common::run_and_merge(context, "timed", &program, p.runs, &|run, output| {
                 timed.words(run, output)
             })?;
+        let series = measured.summarised();
+        let resolution = measured.describe["clock_resolution_ns"].as_f64();
+        let under_one_step = shares_under_one_step(&measured.merged, resolution);
+        drop(measured.merged);
+        // The control series, right after the timed ones: the same series, the receiver in the
+        // control class; published beside, the verdict unchanged.
         let idle_only = ["idle".to_owned()];
+        let (mut control, mut control_runs) = (Vec::new(), Vec::new());
+        for (candidate, rates) in control_needed(&series, p) {
+            let Some(class) = p.control_class.as_deref() else {
+                break;
+            };
+            let one = [candidate];
+            let args = RunArgs {
+                p,
+                candidates: &one,
+                rates: &rates,
+                loads: &idle_only,
+                endpoint_class: class,
+                wakes: p.wakes,
+                contention_threads: 0,
+                contention_calls: 0,
+                runs: p.runs,
+                load_threads,
+            };
+            let label = format!("control-{}", one[0]);
+            let runs = common::run_and_merge(context, &label, &program, p.runs, &|run, output| {
+                args.words(run, output)
+            })?;
+            control.extend(runs.summarised().into_iter().map(|mut s| {
+                let id = format!("control/{class}/{}", s["id"].as_str().unwrap_or(""));
+                s["id"] = json!(id);
+                s
+            }));
+            control_runs.push(runs.log);
+        }
         let counting_args = RunArgs {
             p,
+            candidates: &p.candidates,
             rates: &[p.alloc_rate],
             loads: &idle_only,
+            endpoint_class: &p.endpoint_class,
             wakes: p.alloc_wakes,
+            contention_threads: p.contention_threads,
             contention_calls: p.alloc_contention_calls,
             runs: 1,
             load_threads,
@@ -425,7 +502,7 @@ impl Bench for PrepCommandesReveil {
             1,
             &|run, output| counting_args.words(run, output),
         )?;
-        let scratch = Scratch::create(&p.temporary, "reveil")?;
+        let scratch = Scratch::create(&p.temporary, SCRATCH_NAME)?;
         let (mut rest, mut rest_runs) = (Vec::new(), Vec::new());
         for form in &p.rest_forms {
             let connections: &[u64] = if form == "t" {
@@ -457,10 +534,15 @@ impl Bench for PrepCommandesReveil {
             }
         }
         drop(scratch);
-        let series = measured.summarised();
         let counted_series = counted.summarised();
         let step = common::step_ns(p.rate_hz);
-        let verdicts = candidates_rule(&series, &counted_series, p, step);
+        let read = Read {
+            series: &series,
+            counted: &counted_series,
+            control: &control,
+            under_one_step: &under_one_step,
+        };
+        let verdicts = candidates_rule(&read, p, step);
         let forms = forms_rule(&verdicts, &rest, p);
         Ok(json!({
             "toolchain": self.toolchain,
@@ -470,6 +552,7 @@ impl Bench for PrepCommandesReveil {
             "load_threads": load_threads,
             "noise_rule": common::NOISE_RULE,
             "runs": measured.log,
+            "control_runs": control_runs,
             "counting_runs": counted.log,
             "rest_runs": rest_runs,
             "rules": {
@@ -477,6 +560,7 @@ impl Bench for PrepCommandesReveil {
                 "forms": forms,
             },
             "series": series,
+            "control_series": control,
             "counting_series": counted_series,
             "rest": rest,
             "raw_samples": context.raw.join("timed-merged.json").display().to_string(),
@@ -484,56 +568,247 @@ impl Bench for PrepCommandesReveil {
     }
 }
 
-/// A form at rest over its runs: the share of one core each run took, and their median; the
-/// threads of the process (the same in every run, or the list says otherwise).
+/// The values of `metric` in a merged series (its samples, one per run for a form at rest).
+fn samples_of(merged: &Value, metric: &str) -> Vec<f64> {
+    merged["samples"][metric]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(Value::as_f64)
+        .collect()
+}
+
+/// A form at rest over its runs: the share of one core each run took, their median, least and
+/// largest; the threads of the process in each run, and whether they were the same in every
+/// run; the voluntary switches per second, likewise.
 fn rest_summary(merged: &Value) -> Value {
-    let runs = merged["runs"].as_u64().unwrap_or(1).max(1);
-    let counters = &merged["counters"];
-    let count = |name: &str| counters[name].as_u64().unwrap_or(0) as f64;
-    let wall = count("wall_ns");
-    let per_wall_ns = |value: f64| if wall > 0.0 { value / wall } else { f64::NAN };
-    let share = per_wall_ns(count("cpu_ns"));
+    let (cpu, wall) = (samples_of(merged, "cpu_ns"), samples_of(merged, "wall_ns"));
+    let per_second = |values: &[f64]| -> Vec<f64> {
+        values
+            .iter()
+            .zip(&wall)
+            .map(|(v, w)| if *w > 0.0 { v / w } else { f64::NAN })
+            .collect()
+    };
+    let mut shares = per_second(&cpu);
+    let by_run = shares.clone();
+    let mut switches: Vec<f64> = per_second(&samples_of(merged, "voluntary_switches"))
+        .iter()
+        .map(|s| s * 1e9)
+        .collect();
+    let threads: Vec<u64> = samples_of(merged, "threads_of_process")
+        .iter()
+        .map(|t| *t as u64)
+        .collect();
+    let share = common::summary(&mut shares);
+    let switches = common::summary(&mut switches);
     json!({
         "id": merged["id"],
         "info": merged["info"],
-        "runs": runs,
-        "share_of_one_core": share,
-        "cpu_ns_per_second": share * 1e9,
-        "threads_of_process_per_run": count("threads_of_process") / runs as f64,
-        "voluntary_switches_per_second": per_wall_ns(count("voluntary_switches")) * 1e9,
-        "counters": counters,
+        "runs": merged["runs"],
+        "share_of_one_core_by_run": by_run,
+        "share_of_one_core": { "p50": share["p50"], "min": share["min"], "max": share["max"] },
+        "cpu_ns_per_second_p50": share["p50"].as_f64().map(|s| s * 1e9),
+        "threads_of_process_by_run": threads,
+        "same_threads_every_run": threads.windows(2).all(|w| w[0] == w[1]),
+        "voluntary_switches_per_second": { "p50": switches["p50"], "min": switches["min"], "max": switches["max"] },
+    })
+}
+
+/// For each contention series, the share of its blocks shorter than one step of the clock
+/// (`resolution`, from `describe`): how near the step its figures are.
+fn shares_under_one_step(merged: &[Value], resolution: Option<f64>) -> Map<String, Value> {
+    merged
+        .iter()
+        .filter(|s| {
+            s["id"]
+                .as_str()
+                .is_some_and(|id| id.starts_with("contention/"))
+        })
+        .filter_map(|s| {
+            let id = s["id"].as_str()?.to_owned();
+            let mut blocks = samples_of(s, "block_ns");
+            blocks.extend(samples_of(s, "refused_block_ns"));
+            let share = resolution.filter(|_| !blocks.is_empty()).map(|step| {
+                blocks.iter().filter(|b| **b < step).count() as f64 / blocks.len() as f64
+            });
+            Some((id, json!(share)))
+        })
+        .collect()
+}
+
+/// The series of identifier `id`, `null` when absent.
+fn series_of<'a>(series: &'a [Value], id: &str) -> &'a Value {
+    static ABSENT: Value = Value::Null;
+    series.iter().find(|s| s["id"] == id).unwrap_or(&ABSENT)
+}
+
+/// What the rules read of one paced series: its cost, its latency, and whether every timed
+/// wake was seen with a latency (none unseen, as many latencies as wakes).
+struct Paced<'a> {
+    series: &'a Value,
+}
+
+impl Paced<'_> {
+    fn metric(&self, name: &str) -> &Value {
+        &self.series["metrics"][name]
+    }
+
+    fn counter(&self, name: &str) -> Option<u64> {
+        self.series["counters"][name].as_u64()
+    }
+
+    /// Every timed wake seen within the timeout, each with a latency.
+    fn complete(&self) -> bool {
+        let wakes = self.counter("wakes");
+        self.counter("unseen_wakes") == Some(0)
+            && wakes.is_some_and(|w| w > 0)
+            && self.metric("latency_ns")["count"].as_u64() == wakes
+    }
+
+    /// The latency's 99th percentile at most `limit`, every timed wake seen.
+    fn latency_within(&self, limit: f64) -> bool {
+        self.complete()
+            && self.metric("latency_ns")["p99"]
+                .as_f64()
+                .is_some_and(|v| v <= limit)
+    }
+
+    fn json(&self) -> Value {
+        json!({
+            "call_ns": spread(self.metric("call_ns")),
+            "latency_ns": spread(self.metric("latency_ns")),
+            "timed_wakes": self.counter("wakes"),
+            "latency_samples": self.metric("latency_ns")["count"],
+            "unseen_wakes": self.counter("unseen_wakes"),
+            "late_wakes": self.counter("late_wakes"),
+            "every_wake_seen": self.complete(),
+        })
+    }
+}
+
+fn paced<'a>(series: &'a [Value], id: &str) -> Paced<'a> {
+    Paced {
+        series: series_of(series, id),
+    }
+}
+
+/// The candidates whose latency does not hold on idle cores in the entry point's class, with
+/// the rates where it does not: their control series, when there is a control class other
+/// than the entry point's and idle cores are measured. T is a witness: none for it.
+fn control_needed(series: &[Value], p: &Params) -> Vec<(String, Vec<u64>)> {
+    let wanted = p
+        .control_class
+        .as_ref()
+        .is_some_and(|c| *c != p.endpoint_class)
+        && p.loads.iter().any(|l| l == "idle");
+    if !wanted {
+        return Vec::new();
+    }
+    p.candidates
+        .iter()
+        .filter(|c| *c != "T")
+        .filter_map(|candidate| {
+            let rates: Vec<u64> = p
+                .rates
+                .iter()
+                .copied()
+                .filter(|rate| {
+                    !paced(series, &format!("idle/{candidate}/{rate}hz"))
+                        .latency_within(LATENCY_P99_NS)
+                })
+                .collect();
+            (!rates.is_empty()).then(|| (candidate.clone(), rates))
+        })
+        .collect()
+}
+
+/// What the rules read: the merged series of the timed build, of the counting build, the
+/// control series, and the share of each contention series under one step of the clock.
+struct Read<'a> {
+    series: &'a [Value],
+    counted: &'a [Value],
+    control: &'a [Value],
+    under_one_step: &'a Map<String, Value>,
+}
+
+/// The control series of `candidate`, published beside its verdict; or why there is none.
+fn control_of(read: &Read, p: &Params, candidate: &str) -> Value {
+    let Some(class) = p.control_class.as_deref() else {
+        return json!("not run: T3DD_PREP_REVEIL_CONTROL_CLASS is none");
+    };
+    let rates: Vec<Value> = p
+        .rates
+        .iter()
+        .filter_map(|rate| {
+            let id = format!("control/{class}/idle/{candidate}/{rate}hz");
+            let s = paced(read.control, &id);
+            (!s.series.is_null()).then(|| {
+                json!({
+                    "rate_hz": rate,
+                    "series": id,
+                    "reading": s.json(),
+                    "latency_p99_at_most_100_us": s.latency_within(LATENCY_P99_NS),
+                })
+            })
+        })
+        .collect();
+    if rates.is_empty() {
+        return json!(
+            "not run: the latency holds on idle cores, or the receiver is already in the control class, or idle cores are not measured"
+        );
+    }
+    json!({ "receiver_class": class, "rates": rates })
+}
+
+/// What the contention series of `candidate` gives, per call: the blocks where every call was
+/// given apart from those with a refusal; the share of blocks under one step of the clock.
+fn contention_of(read: &Read, p: &Params, candidate: &str) -> Value {
+    let id = format!("contention/{candidate}/{}threads", p.contention_threads);
+    let s = series_of(read.series, &id);
+    if s.is_null() {
+        return json!("not measured");
+    }
+    let calls = s["info"]["calls_per_block"].as_f64().unwrap_or(1.0);
+    json!({
+        "series": id,
+        "calls_per_block": s["info"]["calls_per_block"],
+        "call_ns_blocks_all_given": spread_per_call(&s["metrics"]["block_ns"], calls),
+        "call_ns_blocks_with_a_refusal": spread_per_call(&s["metrics"]["refused_block_ns"], calls),
+        "blocks_all_given": s["metrics"]["block_ns"]["count"],
+        "blocks_with_a_refusal": s["metrics"]["refused_block_ns"]["count"],
+        "refused_calls": s["counters"]["refused_wakes"],
+        "share_of_blocks_under_one_clock_step": read.under_one_step.get(&id).cloned().unwrap_or(Value::Null),
     })
 }
 
 /// For each candidate: its cost on the waker's side (p99 ≤ 5 µs at every rate, idle cores), its
 /// allocations (none, counting build), its lock (read in the source; the contention series
-/// published beside), its latency (p99 ≤ 100 µs at every rate, idle cores); under saturated
-/// cores, a 99th percentile past one step sets it aside.
-fn candidates_rule(series: &[Value], counted: &[Value], p: &Params, step: f64) -> Vec<Value> {
+/// published beside), its latency (p99 ≤ 100 µs at every rate, idle cores, every timed wake
+/// seen); under saturated cores, a 99th percentile past one step, or a wake unseen, sets it
+/// aside (`null`: saturated cores not measured). The control series published beside.
+fn candidates_rule(read: &Read, p: &Params, step: f64) -> Vec<Value> {
     let saturated_measured = p.loads.iter().any(|l| l == "saturated");
     let mut out = Vec::new();
     for candidate in &p.candidates {
         let mut rates = Vec::new();
         let (mut cost_ok, mut latency_ok, mut saturated_ok) = (true, true, true);
         for &rate in &p.rates {
-            let idle = format!("idle/{candidate}/{rate}hz");
-            let cost = metric(series, &idle, "call_ns");
-            let latency = metric(series, &idle, "latency_ns");
-            cost_ok &= cost["p99"].as_f64().is_some_and(|v| v <= WAKER_P99_NS);
-            latency_ok &= latency["p99"].as_f64().is_some_and(|v| v <= LATENCY_P99_NS);
-            let saturated = format!("saturated/{candidate}/{rate}hz");
-            let s = metric(series, &saturated, "latency_ns");
-            if saturated_measured {
-                saturated_ok &= s["p99"].as_f64().is_some_and(|v| v <= step);
-            }
+            let idle = paced(read.series, &format!("idle/{candidate}/{rate}hz"));
+            cost_ok &= idle.metric("call_ns")["p99"]
+                .as_f64()
+                .is_some_and(|v| v <= WAKER_P99_NS);
+            latency_ok &= idle.latency_within(LATENCY_P99_NS);
+            let saturated = paced(read.series, &format!("saturated/{candidate}/{rate}hz"));
+            saturated_ok &= saturated.latency_within(step);
             rates.push(json!({
                 "rate_hz": rate,
-                "call_ns": spread(cost),
-                "latency_ns": spread(latency),
-                "saturated_latency_ns": spread(s),
+                "idle": idle.json(),
+                "saturated": if saturated_measured { saturated.json() } else { json!("not measured") },
             }));
         }
-        let allocations: Vec<Value> = counted
+        let allocations: Vec<Value> = read
+            .counted
             .iter()
             .filter(|s| s["info"]["candidate"] == candidate.as_str())
             .map(|s| json!({ "series": s["id"], "allocations_all_threads": s["counters"]["allocations_all_threads"],
@@ -543,12 +818,7 @@ fn candidates_rule(series: &[Value], counted: &[Value], p: &Params, step: f64) -
             || allocations
                 .iter()
                 .any(|a| a["allocations_all_threads"].as_u64().is_none_or(|n| n > 0));
-        let (takes_lock, read) = lock_read_in_source(candidate);
-        let contention = metric(
-            series,
-            &format!("contention/{candidate}/{}threads", p.contention_threads),
-            "call_ns",
-        );
+        let (takes_lock, source) = lock_read_in_source(candidate);
         let holds = candidate != "T" && cost_ok && latency_ok && !allocates && !takes_lock;
         out.push(json!({
             "candidate": candidate,
@@ -558,11 +828,12 @@ fn candidates_rule(series: &[Value], counted: &[Value], p: &Params, step: f64) -
             "latency_p99_at_most_100_us": latency_ok,
             "allocations": allocations,
             "allocates": allocates,
-            "lock": { "takes_a_lock": takes_lock, "read": read },
-            "contention_call_ns": spread(contention),
+            "lock": { "takes_a_lock": takes_lock, "read": source },
+            "contention": contention_of(read, p, candidate),
             "holds": holds,
-            "saturated_p99_under_one_step": saturated_ok,
+            "saturated_p99_under_one_step": if saturated_measured { json!(saturated_ok) } else { Value::Null },
             "step_ns": step,
+            "control": if candidate == "T" { Value::Null } else { control_of(read, p, candidate) },
         }));
     }
     out
@@ -577,9 +848,11 @@ fn form_of(candidate: &str) -> &'static str {
     }
 }
 
-/// For each form: whether one of its candidates holds (idle cores, then saturated cores); and
-/// its cost at rest. T: not kept if its cost at rest passes 0.1 % of one core.
+/// For each form: whether one of its candidates holds (idle cores, then saturated cores, `null`
+/// when not measured); and its cost at rest. T: not kept if its cost at rest (the median of its
+/// runs) passes 0.1 % of one core.
 fn forms_rule(candidates: &[Value], rest: &[Value], p: &Params) -> Value {
+    let saturated_measured = p.loads.iter().any(|l| l == "saturated");
     let mut forms = Vec::new();
     for (form, name) in [("A", "a"), ("B", "b"), ("C", "c")] {
         let holds: Vec<&Value> = candidates
@@ -597,14 +870,14 @@ fn forms_rule(candidates: &[Value], rest: &[Value], p: &Params) -> Value {
             "form": form,
             "candidates_that_hold": holding,
             "has_a_candidate_that_holds": !holding.is_empty(),
-            "candidates_that_hold_under_saturated_cores": saturated,
+            "candidates_that_hold_under_saturated_cores": if saturated_measured { json!(saturated) } else { json!("not measured") },
             "at_rest": at_rest,
         }));
     }
     let poll = rest.iter().find(|r| r["info"]["form"] == "t");
-    let share = poll.and_then(|r| r["share_of_one_core"].as_f64());
+    let share = poll.and_then(|r| r["share_of_one_core"]["p50"].as_f64());
     json!({
-        "rule": "a candidate holds if its call costs at most 5 µs at the 99th percentile, without allocation nor lock, and wakes in at most 100 µs at the 99th percentile (every rate, idle cores); one that takes a lock is set aside whatever its time; under saturated cores, a 99th percentile of the latency past one step (1 / frame.sim.rate_hz) sets it aside; T is never kept if its cost at rest passes 0.1 % of one core",
+        "rule": "a candidate holds if its call costs at most 5 µs at the 99th percentile, without allocation nor lock, and wakes in at most 100 µs at the 99th percentile, every timed wake seen (every rate, idle cores); one that takes a lock is set aside whatever its time; under saturated cores, a 99th percentile of the latency past one step (1 / frame.sim.rate_hz), or a wake unseen, sets it aside; T is never kept if its cost at rest (median of its runs) passes 0.1 % of one core. The 99.9th percentile and the largest value are published without a threshold; the control series too, without changing a verdict",
         "forms": forms,
         "poll_witness": {
             "share_of_one_core_at_rest": share,
@@ -637,24 +910,20 @@ mod tests {
         );
     }
 
-    #[test]
-    fn a_candidate_holds_on_its_cost_its_latency_its_allocations_and_its_lock() {
-        let s = |id: &str, call: f64, latency: f64| {
-            json!({ "id": id, "metrics": {
-                "call_ns": { "p50": 1.0, "p99": call, "max": call },
-                "latency_ns": { "p50": 1.0, "p99": latency, "max": latency } } })
-        };
-        let p = Params {
+    fn params(loads: &[&str]) -> Params {
+        Params {
             candidates: vec!["A1".into(), "C2".into()],
             rates: vec![60],
             wakes: 1,
             warmup: 1,
-            loads: vec!["idle".into(), "saturated".into()],
+            loads: loads.iter().map(|l| (*l).to_owned()).collect(),
             load_threads: None,
             waker_class: "unset".into(),
-            endpoint_class: "unset".into(),
+            endpoint_class: "economy".into(),
             contention_threads: 8,
             contention_calls: 1,
+            contention_block: 1,
+            control_class: Some("standard".into()),
             poll_interval_us: 1000,
             channel_capacity: 1,
             ack_timeout_ms: 1,
@@ -671,20 +940,47 @@ mod tests {
             rate_hz: 120,
             temporary: PathBuf::from("/tmp"),
             recorded: Map::new(),
-        };
-        let series = vec![
-            s("idle/A1/60hz", 5000.0, 100_000.0),
-            s("saturated/A1/60hz", 1.0, 9_000_000.0),
-            s("idle/C2/60hz", 1.0, 1.0),
-            s("saturated/C2/60hz", 1.0, 1.0),
-        ];
-        let counted = vec![
+        }
+    }
+
+    /// A paced series: `unseen` wakes unseen out of 100, each seen one with a latency.
+    fn s(id: &str, call: f64, latency: f64, unseen: u64) -> Value {
+        json!({ "id": id,
+            "metrics": {
+                "call_ns": { "p50": 1.0, "p99": call, "max": call },
+                "latency_ns": { "count": 100 - unseen, "p50": 1.0, "p99": latency, "max": latency } },
+            "counters": { "wakes": 100, "unseen_wakes": unseen } })
+    }
+
+    fn counted() -> Vec<Value> {
+        vec![
             json!({ "id": "idle/A1/1000hz", "info": { "candidate": "A1" },
                     "counters": { "allocations_all_threads": 0 } }),
             json!({ "id": "idle/C2/1000hz", "info": { "candidate": "C2" },
                     "counters": { "allocations_all_threads": 0 } }),
+        ]
+    }
+
+    fn rule(series: &[Value], control: &[Value], p: &Params) -> Vec<Value> {
+        let read = Read {
+            series,
+            counted: &counted(),
+            control,
+            under_one_step: &Map::new(),
+        };
+        candidates_rule(&read, p, common::step_ns(120))
+    }
+
+    #[test]
+    fn a_candidate_holds_on_its_cost_its_latency_its_allocations_and_its_lock() {
+        let p = params(&["idle", "saturated"]);
+        let series = vec![
+            s("idle/A1/60hz", 5000.0, 100_000.0, 0),
+            s("saturated/A1/60hz", 1.0, 9_000_000.0, 0),
+            s("idle/C2/60hz", 1.0, 1.0, 0),
+            s("saturated/C2/60hz", 1.0, 1.0, 0),
         ];
-        let v = candidates_rule(&series, &counted, &p, common::step_ns(120));
+        let v = rule(&series, &[], &p);
         assert_eq!(v[0]["holds"], true);
         assert_eq!(v[0]["saturated_p99_under_one_step"], false);
         assert_eq!(v[1]["holds"], false, "C2 takes a lock");
@@ -695,5 +991,96 @@ mod tests {
             json!([])
         );
         assert_eq!(forms["poll_witness"]["never_kept"], true);
+    }
+
+    /// A wake unseen is no latency: the series does not hold, whatever its percentiles.
+    #[test]
+    fn a_wake_unseen_does_not_hold() {
+        let p = params(&["idle", "saturated"]);
+        let series = vec![
+            s("idle/A1/60hz", 1.0, 1.0, 1),
+            s("saturated/A1/60hz", 1.0, 1.0, 1),
+            s("idle/C2/60hz", 1.0, 1.0, 0),
+        ];
+        let v = rule(&series, &[], &p);
+        assert_eq!(v[0]["holds"], false);
+        assert_eq!(v[0]["saturated_p99_under_one_step"], false);
+        assert_eq!(v[0]["rates"][0]["idle"]["unseen_wakes"], 1);
+        assert_eq!(
+            control_needed(&series, &p),
+            vec![("A1".to_owned(), vec![60])]
+        );
+    }
+
+    /// Saturated cores not measured: no verdict on them, never « held ».
+    #[test]
+    fn saturated_cores_not_measured_give_no_verdict() {
+        let p = params(&["idle"]);
+        let v = rule(&[s("idle/A1/60hz", 1.0, 1.0, 0)], &[], &p);
+        assert_eq!(v[0]["holds"], true);
+        assert_eq!(v[0]["saturated_p99_under_one_step"], Value::Null);
+        let forms = forms_rule(&v, &[], &p);
+        assert_eq!(
+            forms["forms"][0]["candidates_that_hold_under_saturated_cores"],
+            "not measured"
+        );
+    }
+
+    /// The control series is asked for a latency that does not hold, published beside, and
+    /// changes no verdict.
+    #[test]
+    fn the_control_series_is_published_without_changing_the_verdict() {
+        let p = params(&["idle"]);
+        let series = vec![
+            s("idle/A1/60hz", 1.0, 200_000.0, 0),
+            s("idle/C2/60hz", 1.0, 1.0, 0),
+        ];
+        assert_eq!(
+            control_needed(&series, &p),
+            vec![("A1".to_owned(), vec![60])]
+        );
+        let control = vec![s("control/standard/idle/A1/60hz", 1.0, 1.0, 0)];
+        let v = rule(&series, &control, &p);
+        assert_eq!(v[0]["holds"], false);
+        assert_eq!(
+            v[0]["control"]["rates"][0]["latency_p99_at_most_100_us"],
+            true
+        );
+        assert!(v[1]["control"].is_string());
+        let off = Params {
+            control_class: None,
+            ..params(&["idle"])
+        };
+        assert!(control_needed(&series, &off).is_empty());
+        let same = Params {
+            control_class: Some("economy".into()),
+            ..params(&["idle"])
+        };
+        assert!(control_needed(&series, &same).is_empty());
+    }
+
+    #[test]
+    fn a_form_at_rest_is_read_run_by_run() {
+        let merged = json!({ "id": "rest/t/0conn", "info": { "form": "t" }, "runs": 3,
+            "samples": { "cpu_ns": [1.0, 3.0, 100.0], "wall_ns": [1000.0, 1000.0, 1000.0],
+                         "voluntary_switches": [1.0, 1.0, 1.0], "threads_of_process": [2.0, 2.0, 3.0] } });
+        let r = rest_summary(&merged);
+        assert_eq!(r["share_of_one_core"]["p50"], 0.003);
+        assert_eq!(r["share_of_one_core"]["max"], 0.1);
+        assert_eq!(r["threads_of_process_by_run"], json!([2, 2, 3]));
+        assert_eq!(r["same_threads_every_run"], false);
+        let forms = forms_rule(&[], &[r], &params(&["idle"]));
+        assert_eq!(forms["poll_witness"]["never_kept"], true);
+    }
+
+    #[test]
+    fn contention_blocks_are_read_per_call() {
+        let merged = vec![json!({ "id": "contention/A1/8threads",
+            "samples": { "block_ns": [10.0, 100.0], "refused_block_ns": [] } })];
+        let shares = shares_under_one_step(&merged, Some(41.0));
+        assert_eq!(shares["contention/A1/8threads"], 0.5);
+        let per = spread_per_call(&json!({ "p50": 64.0, "p99": 320.0 }), 32.0);
+        assert_eq!(per["p50"], 2.0);
+        assert_eq!(per["p99"], 10.0);
     }
 }
