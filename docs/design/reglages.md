@@ -1578,7 +1578,8 @@ Trois critères (DEC-102) : ce que chaque candidate sait faire face aux besoins,
 perte de forme), le sens étant donné par `ReflectReader` de `t3dd_reflect`, à qui le parcours
 de l'arbre passe chaque valeur avec sa position (§3.11) : pas de `toml`, pas de `serde` dans
 la chaîne des réglages ; même analyseur de base que la scène (`toml_parser` 1.1.5) ; KDL en seconde candidate ; JSON pour le fichier utilisateur du jeu livré si TOML y pèse
-trop. Règle de décision complète dans la demande de banc préparatoire. **Ce que changer
+trop. Règle de décision complète dans la demande de banc préparatoire
+(`docs/plan/P1-bancs-preparatoires/reglages.md`). **Ce que changer
 toucherait** : le format ne vit que dans le module `file` de `t3dd_settings` (lecture,
 écriture, édition) ; le reste du registre ne voit que des tables typées
 (`ParsedSettingsFile`) ; changer de format, c'est réécrire ce module et migrer les fichiers
