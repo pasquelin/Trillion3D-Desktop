@@ -1,8 +1,8 @@
 # État du projet
 
 > À lire avant toute action. À mettre à jour à la fin de chaque étape, par un seul agent à
-> la fois. Dernière mise à jour : 2026-11-17 (P0 : lot 1 fusionné, lot 2 en relecture complète,
-> lot 4 lancé ; branche `develop` pour le développement, `main` pour la CI, DEC-089 ;
+> la fois. Dernière mise à jour : 2026-11-17 (P0 : lot 1 fusionné, lots 2 et 4 relus,
+> leurs dernières corrections en cours ; branche `develop` pour le développement, `main` pour la CI, DEC-089 ;
 > en l'absence du mainteneur, pas de question, DEC-090 ; relecture complète de chaque livraison, DEC-078 ; agent conducteur autonome, DEC-079 ;
 > performances prioritaires dans la relecture, DEC-080 ; interface de l'éditeur reprise de
 > l'éditeur web, DEC-081 ; lot suivant lancé pendant la relecture du précédent, DEC-082 ;
@@ -13,8 +13,9 @@
 ## Où on en est
 
 **P0 est lancé par le mainteneur, le 2026-11-16. Son premier lot est fusionné ; le
-second est livré sur sa branche et passe sa relecture complète ; le quatrième (CI) est
-lancé en parallèle.**
+second (outillage) et le quatrième (CI) ont passé leurs trois tours de relecture complète
+et se fusionnent l'un après l'autre ; les mesures du troisième suivent, seules sur la
+machine.**
 
 **Le développement se fait sur la branche `develop` depuis le 2026-11-17 (DEC-089).**
 `main` est la branche de la CI : elle n'avance qu'à la fin d'un chantier, juste avant la
@@ -25,15 +26,16 @@ fichiers »). Chaque lot livré passe par la relecture complète (DEC-078), où 
 performances sont prioritaires (DEC-080), puis par la conformité et les contrôles.
 L'agent qui conduit le chantier le fusionne alors dans `develop`, sans attendre de demande
 (DEC-079), puis pousse `develop` (DEC-085, DEC-089). Un lot qui ne dépend pas du code du précédent
-démarre pendant sa relecture (DEC-082) ; les lots se fusionnent dans l'ordre. Les designs
+démarre pendant sa relecture (DEC-082). Les lots se fusionnent dans l'ordre 1, 2, 4, 3 :
+le lot 4 passe avant les mesures (voir « Choix faits en l'absence du mainteneur »). Les designs
 de P1 ne démarrent qu'après la validation de P0.
 
 | Lot | Branche | Tâches | État |
 |:---:|---------|--------|------|
 | 1 | `lot/P0-profilage` | 1, 2, 10 | **fusionné** le 2026-11-17 (commit `f829e93`, dans `main` avant DEC-089 ; `develop` en part), après trois tours de relecture complète, la conformité et les contrôles |
-| 2 | `lot/P0-outillage` | 3, 7 | livré sur sa branche (parti du commit `99ff66f`) ; relecture complète : 33 corrections du premier tour committées, second tour en cours sur ces seules corrections |
-| 3 | `lot/P0-mesures` | 4, 5, 6, 8, 11 | attend la fusion du lot 2, dont il utilise l'outil, et une machine où plus rien ne compile ; son état de l'art est fait (recherche sur le web du 2026-11-17) |
-| 4 | `lot/P0-ci` | 9 | livré sur sa branche (parti du commit `07e68f3`) ; relecture complète en cours : premier tour trié, corrections chez son implémenteur ; se fusionne après le lot 3 |
+| 2 | `lot/P0-outillage` | 3, 7 | livré sur sa branche (parti du commit `99ff66f`) ; relecture complète en trois tours, plafond atteint : 33 corrections au premier tour, 16 au second, 10 au troisième, ces dernières chez son implémenteur et non relues par un tour de plus ; puis conformité, contrôles et fusion |
+| 3 | `lot/P0-mesures` | 4, 5, 6, 8, 11 | attend la fusion des lots 2 et 4, et une machine où plus rien ne compile ; son état de l'art est fait (recherche sur le web du 2026-11-17) |
+| 4 | `lot/P0-ci` | 9 | final sur sa branche (parti du commit `07e68f3`, dernier commit `916c6d1`) ; relecture complète en trois tours (9 corrections, puis 6, puis 1), conformité sans écart bloquant, 5 retouches committées ; se fusionne juste après le lot 2, où ses étapes qui appellent `xtask` seront vérifiées |
 
 Un arbre de travail part du dernier commit de `develop` (DEC-062, DEC-089) : ce qui n'y est pas
 committé n'existe pas pour lui. À la fusion du lot 2, l'agent qui conduit le chantier
@@ -291,6 +293,12 @@ d'agent qui attendaient ont été tranchés par le second questionnaire du 2026-
   dans `docs/manual/profiling.md`. Tracy 0.14.1 est installé (voir le journal) ; un
   agent a prouvé la connexion par des captures sans fenêtre, il ne juge pas de
   l'affichage.
+- À la porte de P0, deux points relevés par la conformité du lot 4 : `tools/check-conformite.sh`
+  est écrit en français depuis la préparation (identifiants, commentaires, messages), ce
+  que `07-conventions-rust.md` ne permet pas pour du code, et son en-tête dit encore
+  « autorisées par le mainteneur » (dépassé par DEC-086) : le traduire en un commit dédié,
+  ou l'admettre ; et l'option de compilation qui isole un SDK propriétaire
+  (`04-stack-imposee.md`) : une feature Cargo, ou un `cfg` de plateforme ?
 - À la porte de chaque chantier : relire les crates-frontière que l'agent a inscrites
   (DEC-086) ; le rapport les cite, avec leur dossier. Aucune pour l'instant.
 - Plus tard : la mesure d'écart et la mesure de stabilité de l'image (O-18), à la porte
@@ -315,6 +323,9 @@ d'agent qui attendaient ont été tranchés par le second questionnaire du 2026-
 | 2026-11-17 | La CI installe `cargo-deny` par `cargo install` à version épinglée, sans action tierce de plus. Elle contrôle aussi les avis de sécurité et les versions retirées, dans un job à part : un avis publié entre deux portes peut la faire échouer sans aucun commit. | Brief P0, tâche 9 ; DEC-061. Pratique courante des dépôts Rust pour les avis de sécurité. |
 | 2026-11-17 | La CI refuse les avertissements par le réglage `build.warnings` de Cargo, et non plus par `RUSTFLAGS`, qui remplaçait les options de `.cargo/config.toml` (le niveau de CPU `apple-m1` n'était pas appliqué). Elle compile aussi le build instrumenté (`--all-features`) et la documentation. | Brief P0, tâche 9 ; notes de version de Cargo 1.97. |
 | 2026-11-17 | Le lot 4 possède, en plus de `ci.yml` et `deny.toml`, `tools/check.sh` et la section « Licences » de `tools/check-conformite.sh`. | Mêmes raisons ; le brief ne donnait que les deux premiers fichiers. |
+| 2026-11-17 | Le lot 4 (CI) se fusionne juste après le lot 2, avant les mesures du lot 3, et non à son rang. | `bench/README.md` : une mesure se fait seule sur la machine, donc tout ce qui compile passe avant. Les fichiers des lots 3 et 4 ne se croisent pas, et le lot 3 reçoit ainsi le script de contrôles unique. |
+| 2026-11-17 | L'outil de mesure du temps de build tourne de bout en bout par une étape de `tools/check.sh` lancée seulement quand on la nomme (`build-time-tool`), que la CI appelle ; ses résultats s'appellent `<mesure>.not-a-measure.json` et la CI les garde 7 jours. | Relecture de conformité du lot 4 : ce que la CI refuse doit pouvoir être refusé avant la fusion d'un lot (DEC-089) ; `08-machine-de-reference.md` : rien de ce que la CI chronomètre n'est une mesure. |
+| 2026-11-17 | La règle « une feature Cargo compile sur les trois systèmes » n'est pas écrite : c'est une règle nouvelle, laissée au mainteneur. La CI et `tools/check.sh` construisent avec `--all-features` parce que la seule feature d'aujourd'hui, `instrumentation`, le permet ; le script dit quoi changer le jour où une feature sera liée à une plateforme. | `04-stack-imposee.md` isole les SDK propriétaires « derrière une option de compilation », sans dire laquelle. |
 
 ## Journal
 
