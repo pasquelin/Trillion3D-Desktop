@@ -129,7 +129,7 @@ const PINNED_PROFILE: [&str; 7] = [
 /// The programs the bench runs and measures, as `ps` names them.
 const MEASURED_PROGRAMS: &[&str] = &["prep-maths-kernels"];
 
-// Keep the two lists below together with `xtask/src/provenance.rs`, which records the same
+// Keep the three lists below together with `xtask/src/provenance.rs`, which records the same
 // variables for the builds of the engine.
 
 /// Variables that change a build behind the `--config` and the profile the bench gives: a
@@ -222,16 +222,18 @@ impl PrepMaths {
         })
     }
 
-    /// The package read again, as read: a failure when it differs from the one read before the
-    /// build.
-    fn unchanged(&self, when: &str) -> Result<PackageState, Stop> {
+    /// The package read again: a failure when it differs from the one read before the build,
+    /// whose message gives both states (it lands in the result set aside, `failed.json`).
+    fn unchanged(&self, when: &str) -> Result<(), Stop> {
         let again = Self::package_state(&self.params()?.motor)?;
         if again != self.package {
             return Err(Stop::Failed(format!(
-                "the maths package of Trillion3D changed {when}; it is read only"
+                "the maths package of Trillion3D changed {when}; it is read only. Before the \
+                 build: tree {}, changes {:?}. Read again: tree {}, changes {:?}",
+                self.package.tree, self.package.changes, again.tree, again.changes
             )));
         }
-        Ok(again)
+        Ok(())
     }
 }
 
@@ -564,7 +566,7 @@ impl Bench for PrepMaths {
                 )));
             }
         }
-        self.unchanged("during the build").map(drop)
+        self.unchanged("during the build")
     }
 
     fn run(&mut self, context: &Context) -> Result<Value, Stop> {
@@ -621,7 +623,7 @@ impl Bench for PrepMaths {
                 outputs.push((variant, output));
             }
         }
-        let after_run = self.unchanged("during the run")?;
+        self.unchanged("during the run")?;
 
         let mut merged: Vec<(&'static Variant, Value)> = Vec::new();
         for (variant, output) in outputs {
@@ -669,11 +671,10 @@ impl Bench for PrepMaths {
                 "located_by": p.located_by,
                 "commit": self.commit,
                 "package_tree": self.package.tree,
+                // Read again after the build and after the run: a difference stops the launch
+                // (`unchanged`), its message giving both states. A result written here is one
+                // where the package stayed as read.
                 "package_changes": self.package.changes,
-                // Read again after the build and after the run (`unchanged` fails on any
-                // difference); written as read the second time.
-                "package_unchanged_after_build_and_run": after_run == self.package,
-                "package_after_run": { "tree": after_run.tree, "changes": after_run.changes },
             },
             "toolchain": self.toolchain,
             "resolved_versions": self.versions,
@@ -832,13 +833,10 @@ fn compare(runs: &[(&Variant, Value)]) -> Vec<Value> {
                     case,
                 })
         })
-        // Only what the build timed: the others are there for their exactness (the cases in
-        // double precision of `apple-m1`, those of the other libraries in
-        // `apple-m2-glam-scalar`).
-        .filter(|t| {
-            t.case["timed_in_this_build"] == json!(true)
-                && t.case["timings"].as_array().is_some_and(|a| !a.is_empty())
-        })
+        // Only what the build timed: the loops write timings only for those; the others (the
+        // cases in double precision of `apple-m1`, those of the other libraries in
+        // `apple-m2-glam-scalar`) come with an empty list, there for their exactness.
+        .filter(|t| t.case["timings"].as_array().is_some_and(|a| !a.is_empty()))
         .collect();
     let mut out = Vec::new();
     for a in &timed {
@@ -922,8 +920,11 @@ mod tests {
         })
     }
 
+    /// A case as the loops write one they did not time: computed for its exactness, with an
+    /// empty list of timings.
     fn untimed(mut case: Value) -> Value {
         case["timed_in_this_build"] = json!(false);
+        case["timings"] = json!([]);
         case
     }
 
@@ -1070,14 +1071,23 @@ mod tests {
             .nth(1)
             .and_then(|rest| rest.split("\n[").next())
             .unwrap_or("");
-        for key in ["opt-level", "lto", "codegen-units", "panic"] {
+        // Every key the manifest writes is pinned with the same value, but `strip`: it removes
+        // the symbols of the program after it is built, and changes no instruction measured.
+        let written: Vec<(&str, &str)> = release
+            .lines()
+            .map(|l| l.split('#').next().unwrap_or("").trim())
+            .filter(|l| !l.is_empty())
+            .filter_map(|l| l.split_once(" = "))
+            .collect();
+        assert!(written.len() >= 4, "{written:?}");
+        for (key, value) in written {
+            if key == "strip" {
+                continue;
+            }
             let pinned = PINNED_PROFILE
                 .iter()
                 .find_map(|s| s.strip_prefix(&format!("profile.release.{key}=")));
-            let written = release
-                .lines()
-                .find_map(|l| l.strip_prefix(&format!("{key} = ")));
-            assert!(pinned.is_some() && pinned == written, "{key}");
+            assert_eq!(pinned, Some(value), "{key}");
         }
         let args = build_args(&VARIANTS[0]);
         assert_eq!(

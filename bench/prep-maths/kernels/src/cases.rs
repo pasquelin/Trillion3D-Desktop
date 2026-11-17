@@ -3,21 +3,21 @@
 //! Where a candidate offers the operation, the loop calls it. Where it does not, the bench
 //! writes the shortest loop with the candidate's own operations (`reference_*` and the
 //! closures), and says in how many lines (`Provided::Reference`). For trillion3d-math, one rule
-//! decides a cell (README.md, coverage section): it is written when the library offers the
-//! loop's operation in some precision and offers, in this one, what it is built from (its
-//! generic vector and matrix functions; plain arithmetic, `abs`, `min` and `max` of the
-//! standard library fill in where it has no scalar helper of its own). It is absent when the
-//! library offers the operation in no precision, or when building it here would put the
-//! platform's function in place of the library's own (fdlibm's arc cosine and sine, in the
-//! slerp). For wide and ultraviolet, the cells are those the demand asks for. No maths of the
-//! bench's own fills a missing operation; the loop's `absent` table says why a cell is empty.
+//! decides a cell (README.md, coverage section): it is written when the library offers, in the
+//! cell's precision, the operations the loop is made of (its generic vector and matrix
+//! functions; plain arithmetic, `abs`, `min` and `max` of the standard library fill in where it
+//! has no scalar helper of its own). It is absent when filling it would take maths written by
+//! the bench (M11: no inverse), or putting the platform's function in place of the library's
+//! own (the `f32` slerp: fdlibm's arc cosine and sine are `f64` only). For wide and
+//! ultraviolet, the cells are those the demand asks for. The loop's `absent` table says why a
+//! cell is empty.
 //!
 //! Every candidate of a loop reads the same values: the inputs are laid out before any timing,
 //! in the candidate's types, with no padding added by a tuple of the bench (`Packed`; two
 //! arrays where a tuple would pad); the constants of a structure-of-arrays loop are built
 //! before it. A case is built only when the launch wants it (`Want`).
 
-use crate::data::{Affine, RAY_LIMIT, RayBoxes, Rng, Trs, frustum};
+use crate::data::{Affine, RAY_LIMIT, RayBoxes, Rng, Trs, frustum, unit64};
 use crate::kernel::{
     Affine16, Kernel, Lanes, Mask, Packed, Soa, Wrong, affine_view, batch, map, map2, plain_view,
 };
@@ -479,7 +479,7 @@ fn m3(n: usize, seed: u64, want: &Want) -> Vec<Case> {
             Trillion3d,
             OneByOne,
             "rotation::rotation_matrix, columns scaled, translation written",
-            Reference(5),
+            Reference(8),
             || {
                 map(
                     all(&trs, |x| (f32s(x.t), f32s(x.r), f32s(x.s))),
@@ -506,11 +506,7 @@ fn m3(n: usize, seed: u64, want: &Want) -> Vec<Case> {
             OneByOne,
             "matrix::compose_trs",
             Offered,
-            || {
-                map(trs.clone(), |x| {
-                    Affine16(matrix::compose_trs(x.t, x.r, x.s))
-                })
-            },
+            move || map(trs, |x| Affine16(matrix::compose_trs(x.t, x.r, x.s))),
         ),
     ]
 }
@@ -571,8 +567,12 @@ fn m4_rotate(n: usize, seed: u64, want: &Want) -> Vec<Case> {
                 })
             },
         ),
+        // In double precision, both forms read the quaternion renormalised (`unit64`).
         want.case(f64_, Glam, OneByOne, "DQuat * DVec3", Offered, || {
-            map(all(&pairs, |(q, v)| (q64(q), dv3(v))), |(q, v)| *q * *v)
+            map(
+                all(&pairs, |(q, v)| (q64(&unit64(*q)), dv3(v))),
+                |(q, v)| *q * *v,
+            )
         }),
         want.case(
             f64_,
@@ -580,9 +580,15 @@ fn m4_rotate(n: usize, seed: u64, want: &Want) -> Vec<Case> {
             OneByOne,
             "quaternion::rotate",
             Offered,
-            || map(pairs.clone(), |(q, v)| quaternion::rotate(*q, *v)),
+            move || map(unit_pairs(pairs), |(q, v)| quaternion::rotate(*q, *v)),
         ),
     ]
+}
+
+/// The pairs of M4-rotate with their quaternions renormalised, in place.
+fn unit_pairs(mut pairs: Vec<([f64; 4], [f64; 3])>) -> Vec<([f64; 4], [f64; 3])> {
+    pairs.iter_mut().for_each(|(q, _)| *q = unit64(*q));
+    pairs
 }
 
 /// The slerp of the library, as the animation sampler of the web engine calls it, without the
@@ -635,10 +641,10 @@ fn m4_slerp(n: usize, seed: u64, want: &Want) -> Vec<Case> {
             OneByOne,
             "slerp_arc + slerp_weights + weighted_sum",
             Reference(2),
-            || {
+            move || {
                 map2(
                     all(&input, |(a, b, _)| (*a, *b)),
-                    weights.clone(),
+                    weights,
                     reference_slerp_t3d,
                 )
             },
@@ -820,7 +826,10 @@ fn reference_slab_f64(o: DVec3, inv: DVec3, (lo, hi): (DVec3, DVec3)) -> bool {
 
 /// The slab test with trillion3d-math in `f32`: the differences through `vecn::sub`, the
 /// products, `min` and `max` of the standard library (the library has no `f32` helper for
-/// them), the axes taken in order as `ray_span` does.
+/// them), the axes taken in order as `ray_span` does. `ray_span` also has a branch for an
+/// infinite inverse (a direction parallel to an axis); it is left out here because the
+/// protocol never reaches it: no component of a drawn direction is under
+/// `RAY_COMPONENT_FLOOR` (0.05), so every inverse is finite.
 #[inline(always)]
 fn reference_slab_t3d_f32(o: [f32; 3], inv: [f32; 3], [lo, hi]: [[f32; 3]; 2]) -> bool {
     let (near, far) = (vecn::sub(lo, o), vecn::sub(hi, o));
@@ -956,7 +965,7 @@ fn m6(n: usize, seed: u64, want: &Want) -> Vec<Case> {
             OneByOne,
             "ray_box::ray_aabb",
             Offered,
-            || map(rays.clone(), ray_t3d),
+            move || map(rays, ray_t3d),
         ),
     ]
 }
@@ -1092,8 +1101,8 @@ fn m7(n: usize, seed: u64, want: &Want) -> Vec<Case> {
             Trillion3d,
             "vecn::dot, the least margin",
             Reference(3),
-            || {
-                map(spheres.clone(), move |s| {
+            move || {
+                map(spheres, move |s| {
                     let margin = |(n, d): &([f64; 4], f64)| vecn::dot(*n, *s) + d;
                     let first = margin(&planes[0]);
                     planes[1..].iter().fold(first, |m, p| m.min(margin(p))) >= 0.0
@@ -1416,6 +1425,54 @@ mod tests {
                 let wanted = case.candidate == Glam && !case.reference_only;
                 assert_eq!(case.kernel.is_some(), wanted, "{}", case.id());
             }
+        }
+        // Single precision only: no case of M9 (from f64 to f32), no reference.
+        let single = Want {
+            timed: Timed::F32,
+            everything: false,
+        };
+        for lp in &LOOPS {
+            for case in (lp.build)(16, 1, &single) {
+                let wanted = case.precision == F32 && !case.reference_only;
+                assert_eq!(case.kernel.is_some(), wanted, "{}", case.id());
+            }
+        }
+        assert!(
+            (m9(16, 1, &single))
+                .iter()
+                .all(|case| case.kernel.is_none())
+        );
+        // Everything: the case of M7 that serves only as a reference is built too.
+        let m7_cases = m7(16, 1, &EVERYTHING);
+        let reference = m7_cases.iter().find(|case| case.reference_only);
+        assert!(reference.is_some_and(|case| case.kernel.is_some()));
+        assert!(m7_cases.iter().all(|case| case.kernel.is_some()));
+    }
+
+    /// In double precision, glam and `quaternion::rotate` read the quaternion renormalised and
+    /// agree to the last bits: what the exactness of M4-rotate in `f64` measures is the
+    /// arithmetic, not the distance of a drawn quaternion to unit.
+    #[test]
+    fn m4_rotate_in_double_precision_agrees_on_a_unit_quaternion() {
+        let n = 1024;
+        let mut cases = m4_rotate(n, 1, &EVERYTHING);
+        let outputs: Vec<Vec<f64>> = cases
+            .iter_mut()
+            .filter(|case| case.precision == F64)
+            .filter_map(|case| case.kernel.as_deref_mut())
+            .map(|kernel| {
+                kernel.run(1);
+                crate::kernel::values(kernel, 3 * n)
+            })
+            .collect();
+        assert_eq!(outputs.len(), 2);
+        for (g, t) in outputs[0].chunks(3).zip(outputs[1].chunks(3)) {
+            let scale = t.iter().fold(0.0f64, |m, v| m.max(v.abs()));
+            let gap = g
+                .iter()
+                .zip(t)
+                .fold(0.0f64, |m, (a, b)| m.max((a - b).abs()));
+            assert!(gap <= 1e-14 * scale, "{g:?} {t:?}");
         }
     }
 }

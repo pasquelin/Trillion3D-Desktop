@@ -44,6 +44,7 @@
 //! | `T3DD_BENCH_COMPILERS` | `rustc,cargo,clippy-driver` | programs that stop a measure unless allowed |
 //! | `T3DD_BENCH_TOOLS` | `xtask` | programs that always stop a run: another bench |
 //! | `T3DD_BENCH_LISTED_PROCESSES` | 7 | busiest programs written in the conditions |
+//! | `T3DD_BENCH_THERMAL_PRESSURE_LIMIT` | 0 | highest thermal pressure level (`com.apple.system.thermalpressurelevel`, 0 nominal) a machine at rest may show before and after the run |
 //!
 //! Exit status: 0 measured; 1 the bench failed; 2 a command line or a setting not understood;
 //! 3 refused; 4 the load of the machine cannot be read.
@@ -146,9 +147,10 @@ const RESULTS: &str = "bench/resultats";
 const RAW: &str = "brut";
 /// The result of a trial given no `--output`, in the raw folder of its run.
 const TRIAL_OUTPUT: &str = "trial.json";
-/// The thermal pressure level of a machine that is not held back by its heat
-/// (`com.apple.system.thermalpressurelevel`): any other level, or none read, is not at rest.
-const NOMINAL_THERMAL_PRESSURE: u64 = 0;
+/// The highest thermal pressure level (`com.apple.system.thermalpressurelevel`) of a machine
+/// at rest, by default: 0, nominal, a machine not held back by its heat. A level above the
+/// setting, or none read, is not at rest.
+const DEFAULT_THERMAL_PRESSURE_LIMIT: u64 = 0;
 
 /// Variables that would point git at another repository or another index: removed from every
 /// git command. The list is the one `git rev-parse --local-env-vars` prints (git 2.54), the
@@ -201,6 +203,7 @@ struct Settings {
     compilers: Vec<String>,
     tools: Vec<String>,
     listed: usize,
+    thermal_limit: u64,
 }
 
 /// Where the settings are read: the text of a variable, `None` when it is unset. The
@@ -282,6 +285,11 @@ impl Settings {
             compilers: list_setting(lookup, "T3DD_BENCH_COMPILERS", DEFAULT_COMPILERS)?,
             tools: list_setting(lookup, "T3DD_BENCH_TOOLS", DEFAULT_TOOLS)?,
             listed: whole("T3DD_BENCH_LISTED_PROCESSES", DEFAULT_LISTED_PROCESSES, 0)? as usize,
+            thermal_limit: whole(
+                "T3DD_BENCH_THERMAL_PRESSURE_LIMIT",
+                DEFAULT_THERMAL_PRESSURE_LIMIT,
+                0,
+            )?,
         })
     }
 
@@ -295,6 +303,7 @@ impl Settings {
             "compilers": self.compilers,
             "tools": self.tools,
             "listed_processes": self.listed,
+            "thermal_pressure_limit": self.thermal_limit,
         })
     }
 }
@@ -398,6 +407,7 @@ fn drive(bench: &mut dyn Bench) -> Result<(), Stop> {
     let (not_at_rest, integrity) = verdicts(&Observed {
         trial,
         load_limit: settings.load_limit,
+        thermal_limit: settings.thermal_limit,
         wait: &wait,
         before: &before,
         after: &after,
@@ -489,6 +499,7 @@ fn drive(bench: &mut dyn Bench) -> Result<(), Stop> {
 struct Observed<'a> {
     trial: bool,
     load_limit: u64,
+    thermal_limit: u64,
     wait: &'a Wait,
     /// The conditions before and after the run ([`Machine::read`]).
     before: &'a Value,
@@ -544,10 +555,10 @@ fn verdicts(seen: &Observed) -> (Vec<String>, Vec<String>) {
     }
     for (when, conditions) in [("before", seen.before), ("after", seen.after)] {
         let level = &conditions["thermal_pressure_level"];
-        if level.as_u64() != Some(NOMINAL_THERMAL_PRESSURE) {
+        if level.as_u64().is_none_or(|l| l > seen.thermal_limit) {
             not_at_rest.push(format!(
-                "the thermal pressure {when} the run was {level}, not nominal \
-                 ({NOMINAL_THERMAL_PRESSURE})"
+                "the thermal pressure {when} the run was {level}, over the limit of {}",
+                seen.thermal_limit
             ));
         }
     }
@@ -899,7 +910,8 @@ pub struct Machine {
 
 impl Machine {
     /// The conditions of the machine now: load (by `ps`, and the averages of `vm.loadavg`),
-    /// thermal pressure, power, energy mode, busiest programs, compilers and benches running.
+    /// thermal pressure, power, energy mode, busiest programs, compilers running, and the
+    /// other benches or measured programs running.
     pub fn conditions(&self) -> Value {
         self.read().0
     }
@@ -963,7 +975,7 @@ impl Machine {
             "thermal": lines(collect("pmset", thermal)),
             "busiest_processes": busiest,
             "compilers_running": running.compilers,
-            "benches_running": running.tools,
+            "benches_or_measured_programs_running": running.tools,
         });
         (conditions, running)
     }
@@ -1108,15 +1120,14 @@ mod tests {
 
     #[test]
     fn output_needs_a_value() {
-        let words = |list: &[&str]| list.iter().map(|w| (*w).to_owned()).collect::<Vec<_>>();
-        assert!(arguments(&words(&["--output"])).is_err());
-        assert!(arguments(&words(&["--output", "--trial"])).is_err());
-        assert!(arguments(&words(&["--output", ""])).is_err());
+        assert!(arguments(&names(&["--output"])).is_err());
+        assert!(arguments(&names(&["--output", "--trial"])).is_err());
+        assert!(arguments(&names(&["--output", ""])).is_err());
         assert!(matches!(
-            arguments(&words(&["--trial", "--output", "x.json"])),
+            arguments(&names(&["--trial", "--output", "x.json"])),
             Ok((true, Some(_)))
         ));
-        assert!(arguments(&words(&["--other"])).is_err());
+        assert!(arguments(&names(&["--other"])).is_err());
     }
 
     #[test]
@@ -1213,6 +1224,7 @@ mod tests {
         let base = Observed {
             trial: false,
             load_limit: 400,
+            thermal_limit: 0,
             wait: &quiet,
             before: &rest,
             after: &rest,
@@ -1260,6 +1272,29 @@ mod tests {
             verdicts(&Observed {
                 before: &hot,
                 ..base
+            })
+            .0
+            .len(),
+            1
+        );
+        // The setting raises the limit; an unread level stays over any limit.
+        let tolerant = Observed {
+            thermal_limit: 1,
+            ..base
+        };
+        assert!(
+            verdicts(&Observed {
+                before: &hot,
+                ..tolerant
+            })
+            .0
+            .is_empty()
+        );
+        let unread_heat = json!({ "load_percent": 10, "thermal_pressure_level": null });
+        assert_eq!(
+            verdicts(&Observed {
+                before: &unread_heat,
+                ..tolerant
             })
             .0
             .len(),
@@ -1387,11 +1422,14 @@ mod tests {
             ("T3DD_BENCH_ALLOW_COMPILERS", "1"),
             ("T3DD_BENCH_POLL_SECONDS", "007"),
             ("T3DD_BENCH_TOOLS", " a , b "),
+            ("T3DD_BENCH_THERMAL_PRESSURE_LIMIT", "2"),
         ]);
-        assert!(
-            Settings::read(&set)
-                .is_ok_and(|s| s.allow_compilers && s.poll == 7 && s.tools == names(&["a", "b"]))
-        );
+        assert!(Settings::read(&set).is_ok_and(|s| s.allow_compilers
+            && s.poll == 7
+            && s.tools == names(&["a", "b"])
+            && s.thermal_limit == 2
+            && s.to_json()["thermal_pressure_limit"] == json!(2)));
+        assert!(Settings::read(&unset).is_ok_and(|s| s.thermal_limit == 0));
         let usage = |r: Result<Settings, Stop>| matches!(r, Err(Stop::Usage(_)));
         assert!(usage(Settings::read(&table(&[(
             "T3DD_BENCH_ALLOW_COMPILERS",
@@ -1472,8 +1510,5 @@ mod tests {
             "cargo run -- --trial --output /elsewhere/x.json"
         );
         assert_eq!(replay_command(launch, false, None, root, home), launch);
-        // The home folder, once hidden, leaves the line as it is.
-        let line = replay("/r/out.json");
-        assert_eq!(hide_personal(&line), line);
     }
 }

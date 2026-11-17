@@ -164,12 +164,38 @@ struct Record {
 
 fn run(p: &Params) -> Result<bool, String> {
     let largest = p.sizes.iter().copied().max().unwrap_or(0);
+    let smallest = p.sizes.iter().copied().min().unwrap_or(0);
+    // A loop's builder gives the same cases in the same order at every size: every loop is
+    // described first, at the smallest size, and its coverage checked, before any measure (a
+    // forgotten case or reason stops the launch at once, not after minutes of measures). The
+    // records of a loop are read by index afterwards.
+    let described = Want {
+        timed: p.timed,
+        everything: false,
+    };
     let mut records: Vec<Record> = Vec::new();
+    let mut spans = Vec::with_capacity(LOOPS.len());
     let mut coverage = Vec::new();
     for lp in &LOOPS {
-        // A loop's builder gives the same cases in the same order at every size: the records
-        // of the loop are those of its first size, read by index afterwards.
         let first = records.len();
+        records.extend(
+            (lp.build)(smallest, p.seed, &described)
+                .iter()
+                .map(|case| Record {
+                    id: case.id(),
+                    case_meta: meta(case, p.timed),
+                    reference_only: case.reference_only,
+                    precision: case.precision,
+                    candidate: case.candidate,
+                    timings: Vec::new(),
+                    exactness: Vec::new(),
+                    check_failed: Vec::new(),
+                }),
+        );
+        coverage.extend(loop_coverage(lp, &records[first..])?);
+        spans.push(first..records.len());
+    }
+    for (lp, span) in LOOPS.iter().zip(spans) {
         for &n in &p.sizes {
             eprintln!("prep-maths-kernels {}: {}, n = {n}", p.variant, lp.name);
             // A case not timed here is built only to serve the exactness measure.
@@ -179,22 +205,7 @@ fn run(p: &Params) -> Result<bool, String> {
                 everything: exact_here,
             };
             let mut cases = (lp.build)(n, p.seed, &want);
-            if records.len() == first {
-                records.extend(cases.iter().map(|case| Record {
-                    id: case.id(),
-                    case_meta: meta(case, p.timed),
-                    reference_only: case.reference_only,
-                    precision: case.precision,
-                    candidate: case.candidate,
-                    timings: Vec::new(),
-                    exactness: Vec::new(),
-                    check_failed: Vec::new(),
-                }));
-                // Checked before any measure: a forgotten case or reason stops the launch at
-                // once.
-                coverage.extend(loop_coverage(lp, &records[first..])?);
-            }
-            let loop_records = &mut records[first..];
+            let loop_records = &mut records[span.clone()];
             if loop_records.len() != cases.len()
                 || loop_records.iter().zip(&cases).any(|(r, c)| r.id != c.id())
             {
@@ -377,17 +388,17 @@ fn measure(cases: &mut [Case], n: usize, name: &str, p: &Params) -> Vec<Option<V
         Duration::from_millis(p.warmup_ms),
         Duration::from_millis(p.sample_ms),
     );
-    let timed: Vec<usize> = (0..cases.len())
-        .filter(|&i| p.timed.times(&cases[i]) && cases[i].kernel.is_some())
+    let count = cases.len();
+    // The timed cases that were built, with their kernels: nothing below has to fall back.
+    let mut timed: Vec<(usize, &mut dyn kernel::Kernel)> = cases
+        .iter_mut()
+        .enumerate()
+        .filter(|(_, case)| p.timed.times(case))
+        .filter_map(|(i, case)| case.kernel.as_deref_mut().map(|kernel| (i, kernel)))
         .collect();
     let passes: Vec<u64> = timed
-        .iter()
-        .map(|&i| {
-            cases[i]
-                .kernel
-                .as_deref_mut()
-                .map_or(1, |kernel| calibrate(kernel, warmup, sample))
-        })
+        .iter_mut()
+        .map(|(_, kernel)| calibrate(&mut **kernel, warmup, sample))
         .collect();
     let mut samples: Vec<Vec<f64>> = timed
         .iter()
@@ -400,9 +411,7 @@ fn measure(cases: &mut [Case], n: usize, name: &str, p: &Params) -> Vec<Option<V
             order.swap(k, shuffle.below(k + 1));
         }
         for &k in &order {
-            let Some(kernel) = cases[timed[k]].kernel.as_deref_mut() else {
-                continue;
-            };
+            let kernel = &mut *timed[k].1;
             kernel.run(1);
             let start = Instant::now();
             kernel.run(passes[k]);
@@ -410,18 +419,15 @@ fn measure(cases: &mut [Case], n: usize, name: &str, p: &Params) -> Vec<Option<V
             samples[k].push(elapsed / (passes[k] as f64 * n as f64));
         }
     }
-    let mut timings = vec![None; cases.len()];
-    for ((&i, s), passes) in timed.iter().zip(samples).zip(passes) {
-        let ((read, written), padding) = cases[i]
-            .kernel
-            .as_ref()
-            .map_or(((0, 0), 0), |k| (k.bytes(), k.padding()));
+    let mut timings = vec![None; count];
+    for (((i, kernel), s), passes) in timed.into_iter().zip(samples).zip(passes) {
+        let (read, written) = kernel.bytes();
         timings[i] = Some(json!({
             "n": n,
             "passes_per_sample": passes,
             "bytes_read_per_pass": read,
             "bytes_written_per_pass": written,
-            "padding_bytes_per_pass": padding,
+            "padding_bytes_per_pass": kernel.padding(),
             "samples_ns_per_element": s,
         }));
     }

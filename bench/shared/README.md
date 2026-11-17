@@ -53,22 +53,27 @@ Exemple complet : `bench/prep-maths/src/main.rs`.
    tentée dans le dossier brut (`unwritten.json`) ; le message d'erreur dit si elle a été
    écrite ou si le résultat est perdu.
 
-La commande écrite dans le résultat (`command`) se rejoue depuis la racine du dépôt : le
+La commande écrite dans le résultat (`command`) se lance depuis la racine du dépôt : le
 fichier de sortie y est écrit relatif à la racine quand il est dessous, à partir de
 `"$HOME"` quand il est sous le dossier personnel (masqué dans le résultat, la ligne reste
 exécutable), absolu sinon. Un chemin absolu qui contient le nom d'utilisateur reste
-masqué (`<user>`) : le masquage passe avant le rejeu.
+masqué (`<user>`) : le masquage passe avant le rejeu. Rien n'est jamais écrasé : rejouée
+telle quelle après une mesure écrite, la commande est refusée (le résultat existe déjà,
+sortie 3). Pour la rejouer, donner un autre `--output`, ou déplacer d'abord le résultat
+existant.
 
 Les conditions relevées : charge par `ps`, moyennes de charge sur 1, 5 et 15 minutes
 (`sysctl -n vm.loadavg`), niveau de pression thermique (`notifyutil -g
 com.apple.system.thermalpressurelevel` : 0 nominal ; `pmset -g therm` est gardé, mais ne dit
 rien sur cette machine), alimentation (`pmset -g batt`), mode d'énergie (`pmset -g`), les
-programmes les plus actifs, les compilateurs et les bancs qui tournent.
+programmes les plus actifs, les compilateurs qui tournent (`compilers_running`), les
+autres bancs et les programmes mesurés qui tournent (`benches_or_measured_programs_running`
+: un programme mesuré qui tourne n'est pas forcément un autre banc).
 
 `machine_at_rest` n'est vrai que si la charge était sous la limite au départ, qu'aucun
 compilateur ni Cargo n'a été vu avant ni après, que la charge d'après est sous la limite,
-et que la pression thermique était nominale (0) avant et après, lue les deux fois ; un
-essai n'est jamais au repos.
+et que la pression thermique n'a pas dépassé `T3DD_BENCH_THERMAL_PRESSURE_LIMIT` (0,
+nominale, par défaut) avant et après, lue les deux fois ; un essai n'est jamais au repos.
 
 Les sorties brutes d'un lancement vont dans `bench/resultats/brut/<banc>/<date>/`, ignoré
 par git (`Context::raw`).
@@ -88,8 +93,12 @@ par git (`Context::raw`).
   existe ; la bibliothèque refuse tant qu'il est tenu par un processus vivant, ou qu'il ne
   nomme aucun processus (le script peut être en train de le prendre). Laissé par un
   processus mort, elle le reprend et le résultat le note (`lock`). Elle le retire à la fin
-  s'il porte encore son numéro ; après un arrêt forcé, il reste, et le lancement suivant le
-  reprend (le script, lui, demande de le retirer à la main). Le seul refus du script
+  s'il porte encore son numéro. Ce retrait passe par la fin normale du programme : après
+  un Ctrl-C **ou** un arrêt forcé, le dossier reste, contrairement au verrou par fichier.
+  Le lancement suivant de la bibliothèque le reprend alors, puisque le processus qu'il
+  nomme ne tourne plus. `measure.sh`, lui, refuse de partir et donne la commande pour le
+  retirer. Aucun gestionnaire de signaux n'est posé : il demanderait une dépendance de
+  plus. Le seul refus du script
   quand un `cargo` tourne ne suffisait pas : `cargo run` se remplace par le banc, et plus
   aucun `cargo` ne tourne pendant le lancement. Pendant une mesure de P0, son outil `xtask`
   fait aussi refuser la bibliothèque (point 5).
@@ -115,6 +124,7 @@ refuser aussi.
 | `T3DD_BENCH_COMPILERS` | `rustc,cargo,clippy-driver` | programmes qui arrêtent une mesure, sauf si permis |
 | `T3DD_BENCH_TOOLS` | `xtask` | programmes qui arrêtent toujours un lancement : un autre banc |
 | `T3DD_BENCH_LISTED_PROCESSES` | 7 | programmes les plus actifs écrits dans les conditions |
+| `T3DD_BENCH_THERMAL_PRESSURE_LIMIT` | 0 | plus haut niveau de pression thermique (`com.apple.system.thermalpressurelevel`, 0 nominal) qu'une machine au repos peut montrer avant et après le lancement ; un niveau illisible n'est jamais au repos |
 
 La limite de charge, l'attente et la pause reprennent les noms et les défauts de
 `bench/temps-de-build/measure.sh` quand ils existent (la machine a 12 cœurs dont 4

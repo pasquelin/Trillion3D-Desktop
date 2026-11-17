@@ -1,9 +1,10 @@
 //! The inputs, generated once per loop and per size from a fixed seed, before any timing, and
 //! the same for every candidate. Every input is a number an `f32` holds exactly, but the world
 //! positions of M9 (double precision by purpose). The quaternions are drawn so that their `f32`
-//! rounding is unit to 1e-9 ([`Rng::unit_quaternion`]): the forms of both precisions read them
-//! as they are. The draws of a loop are made element after element, so the inputs of a size
-//! are the first ones of a larger size.
+//! rounding is unit to 1e-9 ([`Rng::unit_quaternion`]): the forms of both precisions read the
+//! same quaternion to that tolerance (the double-precision forms of M4-rotate read it
+//! renormalised, [`unit64`]). The draws of a loop are made element after element, so the
+//! inputs of a size are the first ones of a larger size.
 
 use crate::kernel::Packed;
 use glam::{DAffine3, DMat4, DQuat, DVec3};
@@ -18,7 +19,8 @@ pub const SCALE: (f64, f64) = (0.5, 2.0);
 /// Half sides of a box.
 pub const BOX_HALF_SIDE: (f64, f64) = (0.1, 10.0);
 /// A quaternion is drawn in the cube `[-1, 1]⁴` and kept when its squared length lies in this
-/// range, then normalised: uniform on the sphere, and far from zero.
+/// range, then normalised: uniform on the sphere, and far from zero, before the filter of
+/// [`QUATERNION_UNIT_TOLERANCE`], which keeps only some of them.
 pub const QUATERNION_KEPT_SQUARED_LENGTH: (f64, f64) = (0.01, 1.0);
 /// A quaternion is kept only when the sum of the squares of its `f32` rounding, in `f64`, is
 /// within this of 1.
@@ -117,14 +119,25 @@ impl Rng {
         [0; 3].map(|_| self.range((-POINT_HALF, POINT_HALF)))
     }
 
-    /// A unit quaternion `(x, y, z, w)`, uniform on the sphere, rounded to `f32`, and kept only
-    /// when its rounding is unit to [`QUATERNION_UNIT_TOLERANCE`], measured in `f64`: every form,
-    /// in either precision, reads the same values, and none of them reads a quaternion further
-    /// from unit than that. About one rounding in thirty passes; after
+    /// A unit quaternion `(x, y, z, w)`: drawn uniform on the sphere, rounded to `f32`, and kept
+    /// only when its rounding is unit to [`QUATERNION_UNIT_TOLERANCE`], measured in `f64`. The
+    /// distribution is therefore the uniform one filtered by that test, no longer exactly
+    /// uniform. Every form reads the same values to that tolerance, and none of them a
+    /// quaternion further from unit (the double-precision forms of M4-rotate read it
+    /// renormalised: [`unit64`]). See [`Rng::unit_quaternion_drawn`] for the rate; after
     /// [`QUATERNION_MOST_DRAWS`] draws the generator stops, saying so, rather than loop.
     pub fn unit_quaternion(&mut self) -> [f64; 4] {
+        self.unit_quaternion_drawn().0
+    }
+
+    /// [`Rng::unit_quaternion`], and the number of points of the cube it drew for it. Measured
+    /// by a test on 10 000 quaternions: 0.66 % of the points drawn give a quaternion kept (a
+    /// point of the cube falls in the kept shell 31 % of the times, then its rounding is unit
+    /// to the tolerance about 2 % of the times), so about 151 points per quaternion, some
+    /// 1.5 µs in a release build on the reference machine.
+    fn unit_quaternion_drawn(&mut self) -> ([f64; 4], u32) {
         let (least, most) = QUATERNION_KEPT_SQUARED_LENGTH;
-        for _ in 0..QUATERNION_MOST_DRAWS {
+        for draw in 1..=QUATERNION_MOST_DRAWS {
             let q = [0; 4].map(|_| self.range_f64((-1.0, 1.0)));
             let squared: f64 = q.iter().map(|v| v * v).sum();
             if !(least..=most).contains(&squared) {
@@ -134,7 +147,7 @@ impl Rng {
             let rounded = q.map(|v| single(v / length));
             let unit: f64 = rounded.iter().map(|v| v * v).sum();
             if (unit - 1.0).abs() <= QUATERNION_UNIT_TOLERANCE {
-                return rounded;
+                return (rounded, draw);
             }
         }
         panic!(
@@ -248,6 +261,16 @@ impl Rng {
     pub fn weight(&mut self) -> f64 {
         self.range(WEIGHT)
     }
+}
+
+/// A quaternion drawn by [`Rng::unit_quaternion`] renormalised in `f64`: what the
+/// double-precision forms of M4-rotate read. Drawn, it is unit to 1e-9, millions of ULP of an
+/// `f64`; glam (`DQuat * DVec3`) assumes a unit quaternion, `quaternion::rotate` does not, and
+/// the two differ by (|q|² − 1)·v: the exactness in `f64` would measure that gap, not the
+/// arithmetic. The other loops are left as drawn: there, both libraries treat the gap alike.
+pub fn unit64(q: [f64; 4]) -> [f64; 4] {
+    let length = q.iter().map(|v| v * v).sum::<f64>().sqrt();
+    q.map(|v| v / length)
 }
 
 /// A number rounded to the nearest `f32`, widened back.
@@ -374,6 +397,17 @@ mod tests {
             let squared: f64 = q.iter().map(|v| v * v).sum();
             assert!((squared - 1.0).abs() <= QUATERNION_UNIT_TOLERANCE);
         }
+    }
+
+    /// The rate [`Rng::unit_quaternion_drawn`] documents: 10 000 quaternions, the bench's default
+    /// seed. Measured 2026-11-17: 151.2 points per quaternion kept, 0.66 %.
+    #[test]
+    fn the_keep_rate_of_quaternions_is_the_documented_one() {
+        let mut rng = Rng::new(20_261_117, "rate");
+        let count = 10_000u32;
+        let draws: u32 = (0..count).map(|_| rng.unit_quaternion_drawn().1).sum();
+        let per_quaternion = f64::from(draws) / f64::from(count);
+        assert!((140.0..160.0).contains(&per_quaternion), "{per_quaternion}");
     }
 
     #[test]

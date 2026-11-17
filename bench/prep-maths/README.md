@@ -11,7 +11,7 @@ moteur et n'entre dans aucune crate.
 | **Chantier d'introduction** | P1 |
 | **Commande** | depuis la racine du dépôt : `cargo run --manifest-path bench/prep-maths/Cargo.toml --target-dir target/bench/prep-maths --` ; sur une machine qui travaille à côté (DEC-103), voir « Mesurer tout de suite sur une machine chargée » |
 | **Sortie** | `bench/resultats/P1/prep-maths.json` ; sorties brutes (logs des builds, un JSON par lancement) dans `bench/resultats/brut/prep-maths/<date>/`, ignoré par git |
-| **Durée** | estimée, pas encore mesurée : 1 à 3 min de builds, 1 min de pause, l'attente réglée (0 à 10 min), puis 15 à 20 min de mesure (voir « Durée ») |
+| **Durée** | estimée, pas encore mesurée : 1 à 3 min de builds, 1 min de pause, l'attente réglée (0 à 10 min), puis 16 à 21 min de mesure et environ 2,6 min de génération des données (voir « Durée ») |
 
 **Résultats : pas encore mesurés.** Aucun chiffre de ce banc n'est publié avant la mesure
 réelle, lancée après la relecture complète du code (DEC-078).
@@ -86,12 +86,20 @@ Toute entrée est un nombre qu'un `f32` représente exactement, sauf **les posit
 de M9**, en `f64` pleine précision : c'est l'objet de la boucle.
 
 Les quaternions sont tirés pour que leur arrondi en `f32` soit unitaire à 1e-9 près (la
-somme des carrés, calculée en `f64`) : un tirage qui ne l'est pas est rejeté, environ un
-sur trente. Les formes `f32` et `f64` lisent donc le **même** quaternion, tel quel :
-`glam` et Trillion3D ne traitent pas de la même façon un quaternion qui n'est pas unitaire,
-et l'exactitude mesurerait sinon cet écart d'unité, pas le calcul. Au-delà de 100 000
-tirages pour un quaternion, le générateur s'arrête en erreur plutôt que de rendre un
-quaternion hors protocole.
+somme des carrés, calculée en `f64`) : un tirage qui ne l'est pas est rejeté. Le tri est
+sévère : **0,66 % des points tirés donnent un quaternion gardé**, soit environ 151 points
+par quaternion (un point du cube tombe dans la coquille gardée 31 % du temps, puis son
+arrondi passe la tolérance environ 2 % du temps). Ce chiffre a été mesuré par un test sur
+10 000 quaternions, à la graine par défaut, le 2026-11-17 (`kernels/src/data.rs`). Les deux
+précisions lisent donc le même quaternion à 1e-9 près. Seule exception, **M4-rotate en
+`f64`** : ses deux formes lisent le quaternion renormalisé en `f64` (`unit64`). Pour faire
+tourner un vecteur, glam (`DQuat * DVec3`) suppose un quaternion unitaire et
+`quaternion::rotate` ne le suppose pas. Les deux écartent donc de (|q|² − 1)·v, et
+l'exactitude en `f64` mesurerait cet écart d'unité, des millions d'ULP, au lieu du calcul.
+Un test vérifie qu'après renormalisation les deux formes s'accordent à 1e-14 près en
+relatif. M3, M4-slerp et M10 lisent le quaternion tiré tel quel : les deux bibliothèques y
+traitent l'écart de la même façon. Au-delà de 100 000 tirages pour un quaternion, le
+générateur s'arrête en erreur plutôt que de rendre un quaternion hors protocole.
 
 Les bornes des tirages sont des constantes nommées, en tête de `kernels/src/data.rs`
 (bloc « Protocol ») ; un test vérifie que les nommer n'a pas changé un bit des tirages.
@@ -99,7 +107,7 @@ Les bornes des tirages sont des constantes nommées, en tête de `kernels/src/da
 | Donnée | Tirage |
 |--------|--------|
 | point, vecteur | cube [-100, 100]³ (vecteur : longueur au carré ≥ 1e-6) |
-| quaternion | uniforme sur la sphère unité (tiré dans [-1, 1]⁴, gardé si sa longueur au carré est dans [0,01 ; 1], normalisé), arrondi en `f32`, gardé si cet arrondi est unitaire à 1e-9 près |
+| quaternion | tiré uniforme sur la sphère unité (dans [-1, 1]⁴, gardé si sa longueur au carré est dans [0,01 ; 1], normalisé), arrondi en `f32`, gardé si cet arrondi est unitaire à 1e-9 près : la loi uniforme filtrée par ce tri, donc plus exactement uniforme |
 | matrice affine | composée en `f64` depuis une translation dans [-100, 100]³, un quaternion tiré et une échelle dans [0,5 ; 2]³, puis arrondie en `f32` : bien conditionnée |
 | boîte | centre dans [-100, 100]³, demi-côtés dans [0,1 ; 10] |
 | rayon (M6) | origine dans [-100, 100]³, direction unitaire tirée dans [-1, 1]³ (longueur ≥ 0,1), dont aucune composante n'est sous 0,05 (l'inverse reste fini pour toutes les candidates) ; longueur 1 000. Chacune de ses quatre boîtes est posée sur le rayon, à une distance de 1 à 50, décalée d'au plus la moitié de chaque demi-côté (touchée), ou à côté, écartée de deux demi-diagonales plus 1 (manquée), une chance sur deux : 51 % de touchées à l'essai à blanc |
@@ -121,13 +129,16 @@ La table de couverture (DEC-102) est aussi dans le JSON, champ `result.coverage`
 - « Absente » : la case est retirée, sans maths écrites par le banc pour la combler ; la
   raison est donnée.
 
-**Une seule règle pour `trillion3d-math`.** Une case est écrite quand la bibliothèque offre
-l'opération de la boucle dans une précision, et offre dans celle de la case ce dont elle
-est faite (ses fonctions génériques de vecteurs et de matrices) ; l'arithmétique, `abs`,
-`min` et `max` de la bibliothèque standard comblent là où elle n'a pas d'aide scalaire à
-elle. Une case est absente quand la bibliothèque n'offre l'opération dans aucune précision
-(M11), ou quand l'écrire ici mettrait la fonction de la plateforme à la place de la sienne
-(l'arc cosinus et le sinus de fdlibm, dans le slerp : M4-slerp et M10 en `f32`).
+**Une seule règle pour `trillion3d-math`.** Une case est écrite quand la bibliothèque offre,
+**dans la précision de la case**, les opérations dont la boucle est faite (ses fonctions
+génériques de vecteurs et de matrices). L'arithmétique, `abs`, `min` et `max` de la
+bibliothèque standard comblent là où elle n'a pas d'aide scalaire à elle. Une case est
+absente dans deux cas :
+
+- la combler demanderait d'écrire des maths dans le banc : M11, pas d'inverse ;
+- elle mettrait une fonction de la plateforme à la place de celle de la bibliothèque : le
+  slerp en `f32` (M4-slerp et M10), parce que l'arc cosinus et le sinus de fdlibm sont en
+  `f64` seulement.
 
 | Boucle | Type | glam | trillion3d-math | wide | ultraviolet |
 |--------|------|------|-----------------|------|-------------|
@@ -135,21 +146,21 @@ elle. Une case est absente quand la bibliothèque n'offre l'opération dans aucu
 | M1 | f64 | offerte : `DAffine3::transform_point3` | offerte : `transform_point` | écrite, 3 l. : `f64x2`, `f64x4` | absente, non demandée (`DVec3x2`, `DVec3x4` existent) |
 | M2 | f32 | offerte : `Mat4 * Mat4`, `Affine3A * Affine3A` | offerte : `multiply_matrix4::<f32>` | absente, non demandée | absente, non demandée |
 | M2 | f64 | offerte : `DMat4 * DMat4` | offerte : `multiply_matrix4::<f64>` ; offerte, par lot : `multiply_matrix4_batch` (forme à part) | absente, non demandée | absente, non demandée |
-| M3 | f32 | offerte : `Affine3A::from_scale_rotation_translation` | écrite, 5 l. : `rotation::rotation_matrix` (générique), chaque colonne multipliée par son échelle, la translation écrite (`compose_trs` est en `f64` seulement) | absente, non demandée | absente, non demandée |
+| M3 | f32 | offerte : `Affine3A::from_scale_rotation_translation` | écrite, 8 l. : `rotation::rotation_matrix` (générique), chaque colonne multipliée par son échelle, la translation écrite (`compose_trs` est en `f64` seulement) | absente, non demandée | absente, non demandée |
 | M3 | f64 | offerte : `DAffine3::from_scale_rotation_translation` | offerte : `compose_trs` | absente, non demandée | absente, non demandée |
 | M4-rotate | f32 | offerte : `Quat * Vec3A` | écrite, 3 l. : la formule de `quaternion::rotate` avec `vec3::cross`, `vecn::scale`, `vecn::add`, génériques | absente, non demandée | offerte : `Rotor3x8 * Vec3x8` (pour information) |
 | M4-rotate | f64 | offerte : `DQuat * DVec3` | offerte : `quaternion::rotate` | absente, non demandée | absente, non demandée |
-| M4-slerp | f32 | offerte : `Quat::slerp` | absente : pas de slerp tel quel, dans aucune précision ; ses éléments (`slerp_arc`, `slerp_weights`, sur l'arc cosinus et le sinus de fdlibm) sont en `f64` seulement | absente, non demandée | absente : offerte (le trait `Slerp` de `Rotor3x8`), non mesurée car non demandée |
+| M4-slerp | f32 | offerte : `Quat::slerp` | absente : écrit en `f32`, le slerp emploierait l'arc cosinus et le sinus de la plateforme à la place de ceux de la bibliothèque (fdlibm, en `f64` seulement, sous `slerp_arc` et `slerp_weights`) | absente, non demandée | absente : offerte (le trait `Slerp` de `Rotor3x8`), non mesurée car non demandée |
 | M4-slerp | f64 | offerte : `DQuat::slerp` | écrite, 2 l. : `slerp_arc`, `slerp_weights`, `vecn::weighted_sum` | absente, non demandée | absente, non demandée |
 | M5 | f32 | écrite, 5 l. : centre et demi-étendue, `Mat3A::abs` | écrite, 5 l. : la même méthode, `vecn::weighted_sum` des colonnes et de leurs valeurs absolues (`box_transform` est en `f64` seulement) | écrite, 11 l. : `f32x4`, quatre boîtes | absente, non demandée |
 | M5 | f64 | écrite, 5 l. : idem avec `DMat3::abs` | offerte, par lot : `box_transform_batch` | absente, non demandée | absente, non demandée |
-| M6 | f32 | écrite, 5 l. : `Vec3A` | écrite, 8 l. : `vecn::sub`, les produits, `min` et `max` de la bibliothèque standard, les axes dans l'ordre de `ray_span` (`ray_box` est en `f64` seulement) | écrite, 8 l. : `f32x4`, quatre boîtes par rayon | absente, non demandée |
+| M6 | f32 | écrite, 5 l. : `Vec3A` | écrite, 8 l. : `vecn::sub`, les produits, `min` et `max` de la bibliothèque standard, les axes dans l'ordre de `ray_span` (`ray_box` est en `f64` seulement) ; sans la branche de `ray_span` pour un inverse infini, que le protocole n'atteint jamais (aucune composante de direction sous 0,05) | écrite, 8 l. : `f32x4`, quatre boîtes par rayon | absente, non demandée |
 | M6 | f64 | écrite, 5 l. : `DVec3` | offerte : `ray_box::ray_aabb` | absente, non demandée | absente, non demandée |
 | M7 | f32 | écrite, 3 l. : `Vec4::dot` | écrite, 3 l. : `vecn::dot` | écrite, 6 l. : `f32x4`, `f32x8` | écrite, 5 l. : `Vec3x8::dot` |
 | M8 | f32 | offerte : `Vec3A::normalize` | écrite, 1 l. : `vec3::divide` par `vecn::length` (elle offre aussi `normalize_finite_f32`, qui rend un `Option`) | écrite, 2 l. : `f32x4`, `f32x8` | absente : offerte (`Vec3x8::normalized`), non mesurée car non demandée |
 | M8 | f64 | offerte : `DVec3::normalize` | offerte : `vec3::normalize` | écrite, 2 l. : `f64x2`, `f64x4` | absente, non demandée |
 | M9 | f64 → f32 | offerte : `(DVec3 - DVec3).as_vec3()` | écrite, 1 l. : `vecn::sub`, puis chaque axe en `f32` | écrite, 3 l. : `f64x4`, puis chaque voie en `f32` (`wide` 1.7.1 n'a pas de conversion `f64x4` → `f32x4`) | absente, non demandée |
-| M10 | f32 | écrite, 1 l. : `Vec3::lerp`, `Quat::slerp`, `Affine3A::from_scale_rotation_translation` | absente : pas de slerp en `f32` (voir M4-slerp) | absente, non demandée | absente, non demandée |
+| M10 | f32 | écrite, 1 l. : `Vec3::lerp`, `Quat::slerp`, `Affine3A::from_scale_rotation_translation` | absente : écrit en `f32`, son slerp emploierait l'arc cosinus et le sinus de la plateforme (voir M4-slerp) | absente, non demandée | absente, non demandée |
 | M10 | f64 | écrite, 1 l. : `DVec3::lerp`, `DQuat::slerp`, `DAffine3::from_…` | écrite, 5 l. : `vecn::lerp`, le slerp de M4-slerp (2 l.), `compose_trs` | absente, non demandée | absente, non demandée |
 | M11 | f32 | offerte : `Affine3A::inverse` | **absente : pas d'inverse** ; `matrix::linear` offre déterminants, cofacteur et `decompose_trs` | absente, non demandée | absente : offerte (`Mat4x8::inversed`, un inverse 4×4 général), non mesurée car non demandée |
 | M11 | f64 | offerte : `DAffine3::inverse` | **absente**, idem | absente, non demandée | absente, non demandée |
@@ -227,17 +238,27 @@ affines de glam.
   (les profils de la racine ne s'appliquent pas à un projet hors du workspace) : `opt-level
   = 3`, `lto = "fat"`, `codegen-units = 1`, `panic = "abort"`, `strip = "symbols"`
   (T-BUILD-1). Sans instrumentation (DEC-094) : aucun client de profileur n'est une
-  dépendance. **Ce profil est redit à chaque build par `--config`** (`opt-level=3`,
-  `lto="fat"`, `codegen-units=1`, `panic="abort"`, `debug-assertions=false`,
-  `overflow-checks=false`, `incremental=false`) : un fichier de configuration de Cargo
-  (`~/.cargo/config.toml`, un `.cargo/config.toml` au-dessus du dépôt) passe avant le
-  manifeste et pourrait sinon le changer sans que le résultat le dise ; `--config` passe
-  avant tous les fichiers. Un test vérifie que les quatre premières sont celles que
-  `kernels/Cargo.toml` écrit ; les trois autres, que le manifeste n'écrit pas, sont les
-  valeurs de Cargo en `release`. Ce que `--config` n'atteint pas : un profil propre à un paquet
-  nommé (`[profile.release.package.glam]`) dans un tel fichier, qui passe avant le profil
-  lui-même ; le banc ne le détecte pas. La commande elle-même se construit en profil dev :
-  elle ne mesure rien.
+  dépendance. **Les clés de ce profil sont redites à chaque build par `--config`**
+  (`opt-level=3`, `lto="fat"`, `codegen-units=1`, `panic="abort"`,
+  `debug-assertions=false`, `overflow-checks=false`, `incremental=false`). Un fichier de
+  configuration de Cargo (`~/.cargo/config.toml`, un `.cargo/config.toml` au-dessus du
+  dépôt) passe avant le manifeste, et `--config` passe avant tous les fichiers : ces clés-là
+  ne peuvent pas être changées en douce. Un test parcourt toutes les clés du
+  `[profile.release]` de `kernels/Cargo.toml` et exige chacune, avec sa valeur, dans les
+  `--config`. Seule `strip` est écartée : elle retire les symboles une fois le programme
+  construit et ne change aucune instruction mesurée. Les trois dernières clés, que le
+  manifeste n'écrit pas, sont les valeurs de Cargo en `release`.
+
+  **Ce que cela ne couvre pas.** Un tel fichier peut encore changer un build par :
+  - des `target.<cible>.rustflags`, ajoutés avant ceux du banc ;
+  - `build.rustc` ou `build.rustc-wrapper` ;
+  - un profil propre à des paquets (`[profile.release.package."*"]` ou
+    `[profile.release.package.glam]`), qui passe avant le profil lui-même.
+
+  Le banc ne détecte pas ces cas. Le 2026-11-17, aucun fichier de configuration de Cargo
+  n'existait hors du dépôt sur la machine de référence. Les variables d'environnement
+  équivalentes, elles, sont refusées (plus bas). La commande elle-même se construit en
+  profil dev : elle ne mesure rien.
 - **Trois variantes**, chacune dans son dossier de build
   (`target/bench/prep-maths-kernels/<variante>`), pour que l'une n'invalide pas l'autre et
   que les features ne s'unifient pas :
@@ -347,7 +368,7 @@ affines de glam.
 
 ### Code généré
 
-Vérifié le 2026-11-17, de nouveau après le second tour de relecture, sur un build
+Vérifié le 2026-11-17, de nouveau après le troisième tour de relecture, sur un build
 `release` à `apple-m2` gardant ses symboles (`--config profile.release.strip=false`), par
 `objdump -d` des 60 fonctions `run` des boucles :
 
@@ -392,9 +413,10 @@ Elle se lit, ne se modifie jamais, et son code n'entre pas dans le dépôt.
   **le paquet** est inchangé : l'arbre du paquet dans le commit (`HEAD:packages/math/rust`)
   et ses fichiers suivis et non suivis (les fichiers ignorés exceptés). Elle ne compare pas
   le commit du dépôt entier, qui reçoit plusieurs commits par jour sans lien avec le paquet.
-  L'état relu après la mesure est écrit tel que relu (`package_after_run`), et
-  `package_unchanged_after_build_and_run` est sa comparaison avec l'état du départ ; un
-  écart, après le build ou après la mesure, arrête le lancement en échec.
+  Un écart, après le build ou après la mesure, arrête le lancement en échec. Le message
+  donne alors les deux états, celui du départ et celui relu ; il est écrit dans le résultat
+  mis de côté (`failed.json`). Un résultat écrit normalement est donc toujours celui d'un
+  paquet resté tel que lu au départ.
 
 ### Licence
 
@@ -458,8 +480,8 @@ T3DD_BENCH_ALLOW_COMPILERS=1 T3DD_BENCH_WAIT_LIMIT_SECONDS=0 \
   après trois builds en LTO complète.
 - Le résultat le dit en tête : `"machine_at_rest": false` et la raison
   (`not_at_rest_because` : charge au départ au-dessus de la limite, compilateurs vus avant ou
-  après, charge après la mesure, pression thermique non nominale ou illisible avant ou
-  après) ; il porte la charge avant et après (par `ps`, et les
+  après, charge après la mesure, pression thermique au-dessus de
+  `T3DD_BENCH_THERMAL_PRESSURE_LIMIT`, 0 par défaut, ou illisible, avant ou après) ; il porte la charge avant et après (par `ps`, et les
   moyennes sur 1, 5 et 15 minutes de `vm.loadavg`), le niveau de pression thermique
   (`notifyutil`), les programmes les plus actifs, les compilateurs vus, et les mêmes
   relevés après chaque lancement d'une variante (`result.runs`) ; une ligne d'avertissement
@@ -495,7 +517,7 @@ Un seul JSON, `bench/resultats/P1/prep-maths.json` :
   programmes mesurés, attente faite, conditions avant et après, compilateurs vus avant et
   après, durées ;
 - `result.trillion3d` : dépôt, paquet, comment il a été trouvé, commit, arbre du paquet,
-  changements du paquet, paquet inchangé, état relu après la mesure ;
+  changements du paquet au départ (un écart ensuite arrête le lancement, voir plus haut) ;
 - `result.toolchain`, `result.resolved_versions` (nom, version, licence des candidates) ;
 - `result.coverage` (la table ci-dessus), `result.noise_rule`, `result.runs` (ordre des
   lancements et conditions après chacun), `result.comparisons` ;
@@ -521,9 +543,21 @@ Estimée sur la construction du banc, pas mesurée. Par lancement : 59 cas chron
 blanc), à quatre tailles, soit 460 couples cas-taille par tour des trois variantes. Chaque
 couple prend environ 0,3 s d'échauffement et 7 échantillons d'au moins 20 ms précédés d'une
 passe non chronométrée (davantage quand une passe est longue, à N = 1 048 576). Trois
-tours : 16 à 21 minutes, plus
-la génération des données (refaite à chaque lancement) et l'exactitude (au premier). Avant :
-1 à 3 minutes de builds, 60 s de pause, l'attente réglée. La durée réelle sera écrite ici
+tours : 16 à 21 minutes de mesure.
+
+**Génération des données**, refaite dans chacun des neuf lancements (un processus chacun) :
+environ 17,5 s par lancement. C'est la somme des quatre tailles, dont 16,5 s à N = 1 048 576.
+Le chiffre vient d'un test sur la machine de référence, en `release`, machine chargée, le
+2026-11-17 : la construction de toutes les boucles à chaque taille. Presque tout ce temps
+va aux quaternions : environ 10 millions par lancement à la plus grande taille (M2, M3,
+M4, M5, M10, M11), à environ 1,5 µs chacun du fait du tri par rejet. Total : environ
+2,6 minutes sur les neuf lancements. Générer une seule fois, à la plus grande taille, et
+prendre le début pour les petites (les données d'une taille sont bien le début de celles
+d'une plus grande : vérifié dans chaque boucle) n'économiserait qu'environ 1 s par
+lancement, la part des trois petites tailles : ce n'est pas fait.
+
+S'y ajoutent l'exactitude, au premier lancement de chaque variante, et, avant tout cela,
+1 à 3 minutes de builds, 60 s de pause et l'attente réglée. La durée réelle sera écrite ici
 (champs `seconds` du résultat).
 
 ## Pièges connus
@@ -542,16 +576,17 @@ la génération des données (refaite à chaque lancement) et l'exactitude (au p
 ## Essai à blanc
 
 Le 2026-11-17, sur la machine de référence, sur le code de ce lot avant son commit (après
-les corrections du second tour de relecture), avec `T3DD_PREP_MATHS_SIZES=16,1024`, 3
+les corrections du troisième tour de relecture), avec `T3DD_PREP_MATHS_SIZES=16,1024`, 3
 échantillons répartis sur 3 lancements par variante, 1 ms par échantillon, 2 ms
 d'échauffement, sortie hors de `bench/resultats/`. Il a montré que les trois variantes se
 construisent avec le profil redit, ont le niveau demandé, sans assertion de débogage, et
 tournent à tour de rôle ; que chaque boucle de chaque candidate passe son contrôle de
-résultat, sans bourrage ; qu'aucune mesure d'exactitude n'est en erreur ; que la table de
-couverture et les comparaisons sortent (Q-M6 en `f32` seulement) ; que l'état du paquet
-relu est écrit ; et que le JSON a tous ses champs. Un second essai, sans `--output`, a
-écrit `trial.json` dans le dossier brut de son lancement ; un troisième, lancé pendant
-qu'un programme nommé `prep-maths-kernels` tournait, a été refusé (sortie 3). Les deux
-verrous sont rendus à la fin. La machine n'était pas au repos (la charge était au-dessus
-de 600 % d'un cœur au départ du premier) : aucun de ses chiffres n'est une mesure, aucun
+résultat, sans bourrage ; qu'aucune mesure d'exactitude n'est en erreur, et qu'en M4-rotate
+`f64` glam et Trillion3D s'accordent à 9e-16 près en relatif ; que la table de couverture
+et les comparaisons sortent (Q-M6 en `f32` seulement) ; et que le JSON a tous ses champs.
+Lors du tour précédent, un essai sans `--output` avait écrit `trial.json` dans le dossier
+brut de son lancement, et un autre, lancé pendant qu'un programme nommé
+`prep-maths-kernels` tournait, avait été refusé (sortie 3). Les deux verrous sont rendus à
+la fin. La machine n'était pas au repos (des compilateurs tournaient) : aucun de ses
+chiffres n'est une mesure, aucun
 n'est publié.

@@ -105,8 +105,9 @@ build_time_tool() {
 # Trillion3D is not ours to fix. Our own path dependency, bench/shared, is checked as a
 # project of its own.
 # The one project that may lack its link to that library (the loops of prep-maths: the
-# bench command makes it) is said NOT VERIFIED, does not count as checked and does not fail
-# the step; any other failure to read the dependencies (a stale Cargo.lock…) fails it.
+# bench command makes it) has its format checked, then is said NOT VERIFIED for the rest,
+# does not count as checked and does not fail the step; any other failure to read the
+# dependencies (a stale Cargo.lock…) fails it.
 bench_projects() {
     local manifest folder exclude reading failed="" unverified=""
     require_cargo_deny || return 1
@@ -116,6 +117,10 @@ bench_projects() {
         exclude=""
         if grep -q "^$bench_licence_exclusion[[:space:]]*=" "$manifest"; then
             exclude="--exclude $bench_licence_exclusion"
+        fi
+        # The format needs no dependency: checked for every project, linked or not.
+        if ! (cd "$folder" && cargo fmt --check); then
+            failed="$failed $folder(format)"
         fi
         if ! reading="$(cd "$folder" && cargo metadata --locked --format-version 1 2>&1 >/dev/null)"; then
             if [ -n "$exclude" ] && [ ! -f "$folder/$bench_licence_exclusion/Cargo.toml" ]; then
@@ -128,7 +133,6 @@ bench_projects() {
             continue
         fi
         if ! (cd "$folder" \
-            && cargo fmt --check \
             && CARGO_BUILD_WARNINGS=warn cargo clippy --locked --no-deps --all-targets \
                 --target-dir "$root/target/bench/check" -- -D warnings \
             && CARGO_BUILD_WARNINGS=warn cargo test --locked \
