@@ -7,9 +7,9 @@
 # report. Between two gates nobody watches the CI. A lot branch never goes through it:
 # it passes `tools/check.sh` in its worktree before its merge.
 #
-# What it checks: every step of `tools/check.sh` (`tools/check.sh --help` lists them),
-# each called as a step of its own; and that the build-time tool works end to end on
-# the three systems.
+# What it checks: the steps of `tools/check.sh` it names below, each called by one job
+# only, so that the command lines live in the script; and that the build-time tool
+# works end to end on the three systems.
 #
 # What it does not do: measure performance. No duration it prints is a measure; the
 # benches run on the reference machine (docs/regles/08-machine-de-reference.md).
@@ -37,7 +37,7 @@ env:
   CARGO_TERM_COLOR: always
   # Pinned, and written only here: a new release of cargo-deny may read deny.toml
   # differently. Raise it on purpose, after checking deny.toml with the new version.
-  # tools/check-conformite.sh reads it from this line to say what to install.
+  # tools/check.sh reads it from this line to say what to install.
   CARGO_DENY_VERSION: 0.21.0
 
 # One shell on the three systems. On Windows the default would be PowerShell, where a
