@@ -1,0 +1,65 @@
+# The leaves of the preparatory bench `prep-commandes-compilation` (README.md of the bench):
+# one crate per set of dependencies the demand weighs, each built alone, in a copy of this
+# folder outside the repository, by the bench's command. One `Cargo.lock` for all: the same
+# versions in every leaf.
+#
+# A workspace of its own, outside the engine's (no `[package]`: a virtual manifest).
+
+[workspace]
+resolver = "3"
+members = [
+    "leaf-a-empty",
+    "leaf-a-types",
+    "leaf-b-empty",
+    "leaf-b-types",
+    "leaf-c",
+    "leaf-h-a",
+    "leaf-h-b",
+    "leaf-h-c",
+    "leaf-witness",
+    "leaf-d-nix",
+    "leaf-d-mio",
+    "leaf-d-tokio",
+    "leaf-d-serde-json",
+    "leaf-d-rmcp",
+    "leaf-d-hyper",
+    "leaf-d-clap",
+    "leaf-d-schemars",
+]
+
+# The profiles of the engine (root Cargo.toml), restated: the profiles of the root do not
+# apply to a project outside the workspace. The bench's command gives them again by
+# `--config`; a test compares them with the root's. The packages that only drive a build
+# script at level 0 in the root (`cc`, `find-msvc-tools`, `shlex`) are not in this graph.
+[profile.dev]
+opt-level = 1
+debug = "line-tables-only"
+incremental = true
+
+[profile.dev.package."*"]
+opt-level = 3
+debug = false
+
+[profile.release]
+opt-level = 3
+lto = "fat"
+codegen-units = 1
+panic = "abort"
+strip = "symbols"
+
+# The lints of the engine's workspace (root Cargo.toml), restated; every leaf takes them.
+[workspace.lints.rust]
+unsafe_code = "forbid"
+missing_docs = "warn"
+unused_must_use = "deny"
+
+[workspace.lints.clippy]
+all = { level = "warn", priority = -1 }
+dbg_macro = "deny"
+todo = "warn"
+unwrap_used = "warn"
+expect_used = "warn"
+allow_attributes_without_reason = "deny"
+mem_forget = "deny"
+undocumented_unsafe_blocks = "deny"
+multiple_unsafe_ops_per_block = "deny"

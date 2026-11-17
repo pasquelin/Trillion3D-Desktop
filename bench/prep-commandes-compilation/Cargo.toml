@@ -1,0 +1,39 @@
+# The command of the preparatory bench `prep-commandes-compilation` (README.md): it builds
+# each leaf (`leaves/`) in a copy outside the repository, cold, then after a one-line edit,
+# then with no change, and weighs the host-side executables; on a quiet machine, through the
+# machine side shared by the benches (`bench/shared/`).
+#
+# A project of its own, outside the engine's workspace (its own `[workspace]` table).
+
+[package]
+name = "prep-commandes-compilation"
+version = "0.0.0"
+edition = "2024"
+rust-version = "1.99"
+publish = false
+
+[workspace]
+# The leaves are a workspace of their own, built by this command.
+exclude = ["leaves"]
+
+[dependencies]
+bench-runner = { path = "../shared" }
+prep-commandes-common = { path = "../prep-commandes-common" }
+serde_json = "=1.0.154"
+
+# The lints of the engine's workspace (root Cargo.toml), restated.
+[lints.rust]
+unsafe_code = "forbid"
+missing_docs = "warn"
+unused_must_use = "deny"
+
+[lints.clippy]
+all = { level = "warn", priority = -1 }
+dbg_macro = "deny"
+todo = "warn"
+unwrap_used = "warn"
+expect_used = "warn"
+allow_attributes_without_reason = "deny"
+mem_forget = "deny"
+undocumented_unsafe_blocks = "deny"
+multiple_unsafe_ops_per_block = "deny"

@@ -1,0 +1,16 @@
+# H-C: the host-side echo server in form C (tokio current_thread).
+# A leaf of `prep-commandes-compilation` (README.md of the bench), a member of the
+# workspace of the leaves.
+
+[package]
+name = "leaf-h-c"
+version = "0.0.0"
+edition = "2024"
+rust-version = "1.99"
+publish = false
+
+[dependencies]
+prep-commandes-echo = { path = "../../../prep-commandes-common/echo", default-features = false, features = ["form-c"] }
+
+[lints]
+workspace = true

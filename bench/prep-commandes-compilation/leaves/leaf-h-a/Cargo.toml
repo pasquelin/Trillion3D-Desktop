@@ -1,0 +1,16 @@
+# H-A: the host-side echo server in form A (standard library, and nix for the peer).
+# A leaf of `prep-commandes-compilation` (README.md of the bench), a member of the
+# workspace of the leaves.
+
+[package]
+name = "leaf-h-a"
+version = "0.0.0"
+edition = "2024"
+rust-version = "1.99"
+publish = false
+
+[dependencies]
+prep-commandes-echo = { path = "../../../prep-commandes-common/echo", default-features = false, features = ["form-a"] }
+
+[lints]
+workspace = true

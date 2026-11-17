@@ -1,0 +1,13 @@
+# The witness executable: it does nothing.
+# A leaf of `prep-commandes-compilation` (README.md of the bench), a member of the
+# workspace of the leaves.
+
+[package]
+name = "leaf-witness"
+version = "0.0.0"
+edition = "2024"
+rust-version = "1.99"
+publish = false
+
+[lints]
+workspace = true

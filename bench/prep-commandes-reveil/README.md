@@ -188,7 +188,7 @@ Le résultat dit les réglages pris et les durées réelles (`seconds`, `runs[].
   `unsafe` (un allocateur qui compte par thread s'écrirait avec `unsafe impl GlobalAlloc` ;
   la demande exige une bibliothèque éprouvée, `stats_alloc` ne compte que globalement). Le
   compte borne donc l'appel côté réveilleur ; à l'essai, il est nul pour A1, B1, C1, C2 et T,
-  et non nul pour C3 (blocs de la liste du canal).
+  et non nul pour C3 (blocs de la liste du canal, cadencé et sous contention).
 - **T** n'a pas de série de contention, et son « appel » est une écriture du compteur : son
   `call_ns` vaut la lecture de l'horloge.
 - **Classe des threads** : `gdt-cpus` rend ce qu'il a appliqué ; elle n'est pas relue par le
@@ -235,7 +235,7 @@ T3DD_PREP_REVEIL_REST_SECONDS=2 T3DD_PREP_REVEIL_REST_SETTLE_SECONDS=1
 T3DD_PREP_REVEIL_REST_RUNS=1`, `--trial` (73 s). Il a montré que les deux builds ont le
 niveau demandé et comptent ou non les allocations comme voulu ; que chaque candidate
 réveille son réveillé, sans réveil perdu ; que les allocations se comptent (nulles pour A1,
-B1, C1, C2, T ; non nulles pour C3 sous contention) ; que les formes au repos ont les threads
+B1, C1, C2, T ; non nulles pour C3, cadencé et sous contention) ; que les formes au repos ont les threads
 attendus (A : 3 sans client, 5 avec 2 ; B et C : 2, thread principal compris) ; que les
 règles sortent. La machine n'était pas au repos et le banc n'était pas au premier plan :
 aucun chiffre n'est une mesure, aucun n'est publié.

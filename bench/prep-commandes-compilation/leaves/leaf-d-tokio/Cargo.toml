@@ -1,0 +1,16 @@
+# D: tokio alone, with the options of the host.
+# A leaf of `prep-commandes-compilation` (README.md of the bench), a member of the
+# workspace of the leaves.
+
+[package]
+name = "leaf-d-tokio"
+version = "0.0.0"
+edition = "2024"
+rust-version = "1.99"
+publish = false
+
+[dependencies]
+tokio = { version = "=1.54.1", default-features = false, features = ["rt", "net", "io-util", "time", "sync"] }
+
+[lints]
+workspace = true

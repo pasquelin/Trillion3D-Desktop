@@ -1,0 +1,16 @@
+# D: nix alone (socket, user).
+# A leaf of `prep-commandes-compilation` (README.md of the bench), a member of the
+# workspace of the leaves.
+
+[package]
+name = "leaf-d-nix"
+version = "0.0.0"
+edition = "2024"
+rust-version = "1.99"
+publish = false
+
+[dependencies]
+nix = { version = "=0.32.0", default-features = false, features = ["socket", "user"] }
+
+[lints]
+workspace = true
