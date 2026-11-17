@@ -13,6 +13,6 @@ rustflags = ["-C", "target-cpu=apple-m1"]
 #   - liaison dynamique des crates du moteur en dev.
 # Ne rien activer ici sans le chiffre correspondant dans docs/rapports/RAPPORT-P0.md.
 
-# Alias à ajouter en P0 avec la crate d'outillage :
-#   [alias]
-#   xtask = "run --package xtask --"
+# Workspace tooling (the `xtask` crate, outside `crates/`): `cargo xtask help`.
+[alias]
+xtask = "run --package xtask --"

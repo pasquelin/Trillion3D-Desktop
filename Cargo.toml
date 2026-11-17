@@ -5,7 +5,11 @@
 
 [workspace]
 resolver = "3"
-members = ["crates/*", "examples/p0-profilage"]
+members = ["crates/*", "examples/p0-profilage", "xtask"]
+# A plain `cargo build` builds the engine, not its tooling nor its examples: the build-time
+# measure times that command, and must not time the build of the tool that runs it.
+# Commands given `--workspace` still cover `xtask` and the examples.
+default-members = ["crates/*"]
 
 [workspace.package]
 version = "0.0.0"
