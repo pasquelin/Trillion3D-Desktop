@@ -7,11 +7,12 @@
 //! prep-maths-kernels --describe
 //! prep-maths-kernels --variant <name> --timed all|glam|f32 --sizes <n,n,…> --samples <k>
 //!                    --sample-ms <ms> --warmup-ms <ms> --seed <s> --order-seed <s>
-//!                    --output <file> [--exactness]
+//!                    --output <file> [--exactness] [--loops <name,name,…>]
 //! ```
 //!
 //! `--describe` prints what the build was compiled for. Each size is a multiple of 8 and at
-//! least 16 (the widest group of a structure-of-arrays loop is 8).
+//! least 16 (the widest group of a structure-of-arrays loop is 8). `--loops` keeps only the loops
+//! named, in the order of the demand (every loop by default); an unknown name is refused.
 //!
 //! For each loop and each size, every case is described; only the cases this build times are
 //! built (inputs laid out for their candidate), warmed up and calibrated (passes per sample).
@@ -54,6 +55,8 @@ struct Params {
     order_seed: u64,
     output: PathBuf,
     exactness: bool,
+    /// The loops this launch measures, in the order of [`LOOPS`].
+    loops: Vec<&'static model::Loop>,
 }
 
 fn number<T: std::str::FromStr>(name: &str, text: &str) -> Result<T, String> {
@@ -72,7 +75,7 @@ fn params() -> Result<Option<Params>, String> {
             "--describe" => return Ok(None),
             "--exactness" => exactness = true,
             "--variant" | "--timed" | "--sizes" | "--samples" | "--sample-ms" | "--warmup-ms"
-            | "--seed" | "--order-seed" | "--output" => {
+            | "--seed" | "--order-seed" | "--output" | "--loops" => {
                 let value = args.next().ok_or(format!("{arg} needs a value"))?;
                 given.push((arg, value));
             }
@@ -113,6 +116,10 @@ fn params() -> Result<Option<Params>, String> {
     if samples == 0 || sample_ms == 0 || warmup_ms == 0 {
         return Err("--samples, --sample-ms and --warmup-ms must be at least 1".into());
     }
+    let loops = match given.iter().find(|(k, _)| k == "--loops") {
+        None => LOOPS.iter().collect(),
+        Some((_, list)) => chosen_loops(list)?,
+    };
     Ok(Some(Params {
         variant: get("--variant")?,
         timed: Timed::parse(&timed).ok_or(format!("--timed: unknown '{timed}'"))?,
@@ -124,7 +131,24 @@ fn params() -> Result<Option<Params>, String> {
         order_seed: number("--order-seed", &get("--order-seed")?)?,
         output: get("--output")?.into(),
         exactness,
+        loops,
     }))
+}
+
+/// The loops named in `list`, separated by commas, in the order of [`LOOPS`]: an unknown name is
+/// refused, a name given twice kept once.
+fn chosen_loops(list: &str) -> Result<Vec<&'static model::Loop>, String> {
+    let names: Vec<&str> = list.split(',').map(str::trim).collect();
+    if let Some(unknown) = names
+        .iter()
+        .find(|n| !LOOPS.iter().any(|lp| lp.name == **n))
+    {
+        return Err(format!(
+            "--loops: unknown loop '{unknown}'; known: {}",
+            LOOPS.map(|lp| lp.name).join(", ")
+        ));
+    }
+    Ok(LOOPS.iter().filter(|lp| names.contains(&lp.name)).collect())
 }
 
 fn main() -> ExitCode {
@@ -174,9 +198,9 @@ fn run(p: &Params) -> Result<bool, String> {
         everything: false,
     };
     let mut records: Vec<Record> = Vec::new();
-    let mut spans = Vec::with_capacity(LOOPS.len());
+    let mut spans = Vec::with_capacity(p.loops.len());
     let mut coverage = Vec::new();
-    for lp in &LOOPS {
+    for &lp in &p.loops {
         let first = records.len();
         records.extend(
             (lp.build)(smallest, p.seed, &described)
@@ -195,7 +219,7 @@ fn run(p: &Params) -> Result<bool, String> {
         coverage.extend(loop_coverage(lp, &records[first..])?);
         spans.push(first..records.len());
     }
-    for (lp, span) in LOOPS.iter().zip(spans) {
+    for (&lp, span) in p.loops.iter().zip(spans) {
         for &n in &p.sizes {
             eprintln!("prep-maths-kernels {}: {}, n = {n}", p.variant, lp.name);
             // A case not timed here is built only to serve the exactness measure.
@@ -255,6 +279,7 @@ fn run(p: &Params) -> Result<bool, String> {
             "order_seed": p.order_seed,
             "timed": p.timed.name(),
             "exactness_measured_at": p.exactness.then_some(largest),
+            "loops": p.loops.iter().map(|lp| lp.name).collect::<Vec<_>>(),
         },
         "coverage": coverage,
         "protocol": data::protocol(),
@@ -437,4 +462,18 @@ fn measure(cases: &mut [Case], n: usize, name: &str, p: &Params) -> Vec<Option<V
         }));
     }
     timings
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn loops_are_chosen_by_name_in_the_order_of_the_demand() {
+        let names = |list| chosen_loops(list).map(|l| l.iter().map(|lp| lp.name).collect());
+        assert_eq!(names("M4-rotate"), Ok(vec!["M4-rotate"]));
+        assert_eq!(names("M8, M1,M8"), Ok(vec!["M1", "M8"]));
+        assert!(names("M4").is_err());
+        assert!(names("").is_err());
+    }
 }
