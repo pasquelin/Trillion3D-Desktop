@@ -4,7 +4,7 @@
 |---|---|
 | **Chantier** | P0 |
 | **Statut** | BROUILLON |
-| **Date** | 2026-11-17 (quatrième passe : séries publiées de C-1 reprises, bruit recalculé) |
+| **Date** | 2026-11-17 (quatrième passe : séries publiées de C-1 reprises, bruit recalculé ; complété à la fusion du lot 3 par l'agent qui conduit le chantier) |
 | **Specs d'entrée** | `docs/specs/modules-et-build.md` |
 | **Crates concernées** | `t3dd_profiling` (couche 0) ; hors des couches : l'outil `xtask` et l'exemple `examples/p0-profilage` |
 | **Designs dont celui-ci dépend** | aucun |
@@ -22,8 +22,9 @@ du banc, `bench/temps-de-build/README.md`, donne pour chaque série sa commande,
 et ses conditions ; ce design n'en reprend que les chiffres qui décident.
 
 Sources : le code livré, lu le 2026-11-17 sur `develop` (lot 1, commit `f829e93` ; lot 2,
-`7c38233` ; lot 4, `7962888`) et sur la branche du lot 3 (`lot/P0-mesures`, commit
-en relecture ; séries publiées de C-1 lancées sur le commit `25c918e`) ; deux recherches sur le web faites pour le chantier (client
+`7c38233` ; lot 4, `7962888` ; lot 3, `f6f4eeb`, dernier commit du lot `a669015` ;
+séries publiées de C-1 lancées sur le commit `25c918e`) ; deux recherches sur le web
+faites pour le chantier (client
 Tracy et `unsafe`, le 2026-11-16 ; état de l'art du build Rust sous macOS, le
 2026-11-17) ; `docs/plan/ETAT.md`.
 
@@ -329,21 +330,25 @@ la main. Toute dépendance entrerait dans `Cargo.lock` et serait compilée par t
 **La commande du banc**, `bench/temps-de-build/measure.sh`, lance une série de `cargo
 xtask build-time` :
 
-- elle refuse de partir (statut 3) si un `rustc` ou un `cargo` tourne, si l'arbre a des
-  changements, si le dossier de résultats est dans le workspace (chemins résolus), ou si
-  un fichier de la série existe déjà ;
+- elle tient un verrou pour toute la machine pendant sa série (un dossier dans `/tmp`,
+  avec le numéro du processus qui le tient, retiré à la fin, interruption comprise) :
+  « un seul banc à la fois » est tenu par l'outillage, pour les séries qu'elle lance ;
+- elle refuse de partir (statut 3) si ce verrou est pris, si un `rustc`, un `cargo` ou
+  l'outil de mesure tourne, si l'arbre a des changements, si le dossier de résultats est
+  dans le workspace (chemins résolus), ou si un fichier de la série existe déjà ;
 - elle attend que la **charge totale des autres programmes** (somme de leurs `%cpu`, lue
   par `ps` sous `LC_ALL=C`) passe sous une limite, puis refait ses refus avant de lancer ;
 - elle relève les conditions avant et après (`<nom>.conditions.txt`), dossier personnel
   et nom de l'utilisateur masqués ;
-- elle lit trois réglages dans l'environnement (§9) ;
-- dernières retouches en cours de livraison au moment de cette passe : un verrou pour
-  toute la machine, et le refus quand une mesure tourne déjà. Avec elles, « un seul banc
-  à la fois » est tenu par l'outillage, pour les séries lancées par ce script.
+- elle lit trois réglages dans l'environnement (§9), en base 10 ; une variable posée
+  mais vide est refusée.
 
-Elle a pris sa forme actuelle après la plupart des séries : son historique, en quatre
-versions, est dans la fiche (« Protocole »). Les six séries publiées de C-1 ont été
-reprises avec la version corrigée (§3.5).
+Elle a pris sa forme actuelle après la plupart des séries : son historique est dans la
+fiche (« Protocole »). Les six séries publiées de C-1 ont été reprises avec sa version
+`2f6a5f7`, qui a corrigé la règle d'attente ; le verrou, le refus de l'outil de mesure et
+la lecture des réglages sont venus après, sans reprise des séries (§3.5, et l'écart
+déclaré au §13). C'est un script bash, comme `tools/check.sh` : la question qu'il pose
+face à DEC-010 est au §13.
 
 ### 3.5 Les choix de build du lot 3
 
@@ -552,8 +557,8 @@ une série parmi d'autres, pas un état stable. À remesurer en P1 et à chaque 
     leurs témoins ; les dernières, `…-final.json`, reprises sur `25c918e`) ;
   - Cranelift : voir plus haut.
 - **Bilan** : sur le squelette, la nightly ne gagne rien de lisible : ni seule, ni avec
-  le frontal parallèle, ni avec Cranelift. Le canal reste stable
-  (DEC-045) ; le mainteneur décide sur ces chiffres. **À remesurer en P1**. Non mesurés,
+  le frontal parallèle, ni avec Cranelift. Le canal stable est le défaut en vigueur
+  (DEC-045) ; le mainteneur décide sur ces chiffres, à la porte de P0. **À remesurer en P1**. Non mesurés,
   faute de travail à faire sur le squelette : `-Zshare-generics`, `-Zembed-metadata=no`,
   `feature-unification = "workspace"`, et les autres options instables de la fiche.
 
@@ -1076,12 +1081,24 @@ pour l'instrumentation.
 - **Des séries publiées sorties d'une version du banc retouchée depuis.** La règle
   (`docs/agents/mesures.md`) : un chiffre sorti d'un banc corrigé depuis ne se publie pas.
   Les six séries de C-1 ont été reprises après la correction du second tour de relecture,
-  qui changeait la règle d'attente. Les retouches du troisième tour (verrou pour toute la
-  machine, lecture des réglages, nettoyage) ne les ont pas fait reprendre. Raison : un
-  relecteur a comparé les deux versions du script avec un faux `cargo` (mêmes refus,
-  attentes, statuts, relevé et journal pour une série lancée seule) et a vérifié qu'aucune
-  des 75 séries n'en chevauche une autre. C'est un choix de l'agent qui conduit le
-  chantier, consigné dans `docs/plan/ETAT.md`.
+  qui changeait la règle d'attente : elles sortent de la version `2f6a5f7` du script. Les
+  trois retouches suivantes (le nettoyage `e5d4741` ; le verrou, le refus de l'outil de
+  mesure et la lecture des réglages, `46754db` ; l'en-tête seul, `b9888dc`) ne les ont pas
+  fait reprendre. Raison : deux comparaisons avec un faux `cargo`, pour une série lancée
+  seule avec les réglages par défaut — le relecteur du troisième tour entre la version
+  `2f6a5f7` et le nettoyage, l'implémenteur entre la version `2f6a5f7` et la version
+  finale, sur les trois mesures — n'ont montré aucune différence (statut, sorties, relevé,
+  journal, commande reçue par `cargo`) ; et aucune des 75 séries n'en chevauche une autre.
+  Limites : la boucle d'attente n'a pas été comparée sous une charge au-dessus de la
+  limite ; les scripts de comparaison ne sont pas versionnés. Prise à la lettre, la règle
+  demande une reprise, une commande par série. C'est un choix de l'agent qui conduit le
+  chantier, consigné dans `docs/plan/ETAT.md`, à relire par le mainteneur.
+- **Les variantes sortent des premières versions du protocole.** Tous les chiffres qui
+  portent un choix du lot 3 (`cc` au niveau 0, `lld`, Cranelift, `-Zthreads=8`, release,
+  niveaux de CPU) ont été lancés sans attente, puis avec une attente sur le seul processus
+  le plus occupé ; ils n'ont pas été repris. Ce qui atténue : l'outil qui chronomètre n'a
+  pas changé de la nuit, et chaque variante a tourné à côté de son témoin, sous le même
+  protocole (fiche, « La règle et le choix »).
 - **La mesure « socle » d'EX-10 n'est pas faite en P0** (§12).
 - **PIL-6 en partie** : les scripts de contrôle répondent en texte, pas en JSON (§9).
 - **Règle n°3 et C-9** : pas de registre de commandes ni de réglages ; rattachement en P1.
@@ -1112,7 +1129,7 @@ pour l'instrumentation.
 | 2026-11-17 | La règle « une feature Cargo compile sur les trois systèmes » n'est pas écrite : c'est une règle nouvelle, laissée au mainteneur. La CI et `tools/check.sh` construisent avec `--all-features` parce que la seule feature d'aujourd'hui, `instrumentation`, le permet ; le script dit quoi changer le jour où une feature sera liée à une plateforme. | `04-stack-imposee.md` isole les SDK propriétaires « derrière une option de compilation », sans dire laquelle. |
 | 2026-11-17 | `cargo xtask crate-graph` refuse tout paquet pris par un chemin hors du workspace : une dépendance déclarée par un membre, mais aussi un `[patch]` ou un `[replace]`, lus dans `Cargo.lock`. | DEC-061 et DEC-077. Vérifié sur un workspace d'essai avec `cargo-deny` 0.21.0 : son contrôle des sources ne regarde pas une dépendance par chemin, et son contrôle des licences saute une crate `publish = false` où qu'elle vive. |
 | 2026-11-17 | Un résultat de mesure enregistre en plus l'empreinte de chaque fichier modifié, l'état thermique avant et après, l'éditeur de liens et le compilateur C. Le dossier personnel n'y paraît jamais (`<home>`). | `05-criteres-chiffres.md`, « Conditions », et « ne jamais publier un chiffre non reproductible » ; relecture de conformité du lot 2. |
-| 2026-11-17 | Le lot 3 possède, en plus des fichiers du brief, la fiche du banc `bench/temps-de-build/README.md`, et traduit en anglais les commentaires français des trois fichiers de configuration. | `bench/README.md` : un banc a sa fiche ; `07-conventions-rust.md` : commentaires en anglais. |
+| 2026-11-17 | Le lot 3 possède, en plus des fichiers du brief, la fiche du banc `bench/temps-de-build/README.md` et la commande du banc `bench/temps-de-build/measure.sh`, et traduit en anglais les commentaires français des trois fichiers de configuration. | `bench/README.md` : un banc a sa fiche ; `07-conventions-rust.md` : commentaires en anglais. |
 | 2026-11-17 | Pour chiffrer ce que la version expérimentale ferait gagner (tâche 6), le lot 3 installe une nightly datée par rustup, hors de `rust-toolchain.toml`. | Brief P0, tâche 6 ; DEC-045 : le canal reste stable, le mainteneur décide sur les chiffres. |
 | 2026-11-17 | La liaison dynamique des crates du moteur n'est mesurée que dans ce que le squelette permet : aucune crate du moteur n'a encore de code à lier. Le lot 3 décrit le mécanisme et la commande à relancer en P1. | Brief P0, tâche 4 : « chaque choix porte son chiffre » ; un chiffre sur des crates vides ne dirait rien. Pratique des autres moteurs : liaison statique par défaut, liaison dynamique en option de développement. |
 | 2026-11-17 | Deux charges de mesure : « moteur » (`cargo build` simple, ce que C-1 chronomètre, sans édition de liens) et « exemple » (l'exemple instrumenté, seul exécutable du dépôt qui lie du code). En incrémental, la crate modifiée de la charge « exemple » est l'exemple lui-même. | `05-criteres-chiffres.md`, C-1 ; un éditeur de liens ou un backend ne se compare que là où quelque chose se lie. |
@@ -1122,7 +1139,7 @@ pour l'instrumentation.
 | 2026-11-17 | La toolchain est épinglée à 1.99.1, la version de la machine de référence, et non à la stable du jour (1.100.0, sortie le 2026-11-12). | Brief P0, tâche 6. Cargo 1.100 change la disposition de son dossier de build, et les tests de l'outil de mesure n'ont tourné qu'avec 1.99 ; l'épinglage avance quand ils passent avec la nouvelle disposition, et les chiffres se refont alors. |
 | 2026-11-17 | Pas de cache de build partagé entre arbres de travail pour l'instant. | Mesure du lot 3 : le premier build d'un arbre neuf coûte moins d'une seconde pour le moteur, quatre pour l'exemple. La question se repose en P1 et se tranche avant P2, à l'arrivée des grosses dépendances. |
 | 2026-11-17 | Le verrou « un seul banc à la fois sur la machine » est tenu par la commande du banc (`bench/temps-de-build/measure.sh`), qui refuse aussi de partir quand un compilateur ou une mesure tourne, attend une machine calme et relève les conditions. Ses seuils sont des réglages : charge totale 400 %, attente 600 s. L'outil `cargo xtask build-time`, lancé directement, ne tient que le verrou de son dossier de build. | `bench/README.md` : un seul banc à la fois ; relecture complète du lot 3. La limite de 400 % est un raisonnement (quatre cœurs sur douze), pas une mesure. |
-| 2026-11-17 | Les séries publiées ont été reprises après la correction du script du banc au second tour de relecture, qui changeait la règle d'attente. Elles n'ont **pas** été reprises après les retouches du troisième tour (verrou, lecture des réglages, nettoyage). | `docs/agents/mesures.md` : « un chiffre sorti d'un banc corrigé depuis ne se publie pas ». Un relecteur a comparé les deux versions du script avec un faux `cargo` : pour une série lancée seule, mêmes refus, mêmes attentes, même relevé ; et aucune des 75 séries rangées n'en chevauche une autre. La règle prise à la lettre demanderait une reprise : une commande par série, si le mainteneur la veut. |
+| 2026-11-17 | Les séries publiées ont été reprises après la correction du script du banc au second tour de relecture, qui changeait la règle d'attente : elles sortent de sa version `2f6a5f7`, lancée sur le commit `25c918e`. Elles n'ont **pas** été reprises après les trois retouches suivantes du script : le nettoyage du troisième tour (`e5d4741`), le verrou pour toute la machine, le refus quand l'outil de mesure tourne et la lecture des réglages (`46754db`), puis l'en-tête seul (`b9888dc`). Les variantes, qui portent les choix du lot, sortent elles des premières versions du protocole (sans attente, puis attente sur le seul processus le plus occupé) et n'ont pas été reprises non plus. | `docs/agents/mesures.md` : « un chiffre sorti d'un banc corrigé depuis ne se publie pas ». Deux comparaisons avec un faux `cargo`, pour une série lancée seule avec les réglages par défaut : le relecteur du troisième tour entre la version `2f6a5f7` et le nettoyage ; l'implémenteur entre la version `2f6a5f7` et la version finale, sur les trois mesures (statut, sorties, relevé, journal, commande reçue par `cargo`) : aucune différence. Aucune des 75 séries n'en chevauche une autre. Limites : la boucle d'attente n'a pas été comparée sous une charge au-dessus de la limite, et les scripts de comparaison ne sont pas versionnés. Pour les variantes : l'outil qui chronomètre n'a pas changé, et chaque variante a tourné à côté de son témoin. La règle prise à la lettre demande une reprise : une commande par série, si le mainteneur la veut (fiche du banc, « La règle et le choix »). |
 
 **Propositions de règles de ce design.** DEC-090 permet de trancher un doute, pas d'écrire
 une règle : ces deux propositions attendent le mainteneur.
@@ -1196,11 +1213,18 @@ sélection du niveau de CPU et les chemins de sources dans le build livré (P7).
 4. **T-BUILD-2** : accepter que la sélection au lancement soit livrée en P7, avec la
    recommandation du lot 3 comme point de départ.
 5. **DEC-045** : la nightly ne gagne rien de lisible sur le squelette (§3.5) ; le canal
-   reste stable en attendant.
+   stable est le défaut en vigueur, la décision est au mainteneur.
 6. **`tools/check-conformite.sh`** en français : le traduire en un commit dédié, ou
    l'admettre ?
 7. **Une feature compile sur les trois systèmes** : l'écrire comme règle, ou isoler un SDK
    propriétaire par un `cfg` de plateforme ?
+8. **La commande du banc en bash** (`bench/temps-de-build/measure.sh`), alors que DEC-010
+   dit que les outils s'écrivent en Rust ; `tools/check.sh` est un précédent, et ses
+   conditions ne sortent qu'en texte (PIL-6). **Recommandation** : porter cette logique
+   dans `cargo xtask build-time` en P1, avec le registre de commandes et de réglages ;
+   l'admettre d'ici là.
+9. **Reprendre les séries publiées** avec la version finale de la commande du banc, ou
+   accepter l'écart déclaré plus haut ?
 
 ## 14. Découpage en lots
 
@@ -1212,7 +1236,7 @@ tenu lieu.
 | L1 `lot/P0-profilage` | tâches 1, 2, 10 : `t3dd_profiling`, exemple | `crates/t3dd_profiling/`, `examples/p0-profilage/`, l'inscription de l'exemple dans les membres, `Cargo.lock` | — | fusionné le 2026-11-17 (`f829e93`) |
 | L2 `lot/P0-outillage` | tâches 3, 7 : `xtask` | `xtask/`, son inscription dans les membres, `default-members`, l'alias de `.cargo/config.toml`, `Cargo.lock` | — (démarré pendant la relecture de L1, DEC-082) | fusionné le 2026-11-17 (`7c38233`) |
 | L4 `lot/P0-ci` | tâche 9 : CI et licences | `.github/workflows/ci.yml`, `deny.toml`, `tools/check.sh`, section « Licences » de `tools/check-conformite.sh`, `.gitattributes` | L2 pour ses étapes `xtask` | fusionné le 2026-11-17 (`7962888`) |
-| L3 `lot/P0-mesures` | tâches 4, 5, 6, 8, 11 : mesures et choix | profils et commentaires de `Cargo.toml`, `.cargo/config.toml`, `rust-toolchain.toml`, `bench/temps-de-build/` (fiche et `measure.sh`), `bench/resultats/P0/` | L2 et L4 fusionnés ; machine où rien d'autre ne compile | livré le 2026-11-17, fusion après relecture |
+| L3 `lot/P0-mesures` | tâches 4, 5, 6, 8, 11 : mesures et choix | profils et commentaires de `Cargo.toml`, `.cargo/config.toml`, `rust-toolchain.toml`, `bench/temps-de-build/` (fiche et `measure.sh`), `bench/resultats/P0/` | L2 et L4 fusionnés ; machine où rien d'autre ne compile | fusionné le 2026-11-17 (`f6f4eeb`) |
 
 Fichiers partagés entre lots : `Cargo.toml` (L1, L2, L3), `Cargo.lock` (L1, L2) et
 `.cargo/config.toml` (L2, L3). Les lots se sont suivis ; l'agent qui conduit le chantier

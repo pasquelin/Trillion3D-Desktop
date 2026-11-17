@@ -1,8 +1,8 @@
 # État du projet
 
 > À lire avant toute action. À mettre à jour à la fin de chaque étape, par un seul agent à
-> la fois. Dernière mise à jour : 2026-11-17 (P0 : lots 1, 2 et 4 fusionnés,
-> lot 3 mesuré et livré, en relecture complète ; design `workspace.md` écrit, en relecture ; branche `develop` pour le développement, `main` pour la CI, DEC-089 ;
+> la fois. Dernière mise à jour : 2026-11-17 (P0 : les quatre lots fusionnés dans
+> `develop` ; design `workspace.md` écrit, statut BROUILLON ; rapport de chantier en cours ; branche `develop` pour le développement, `main` pour la CI, DEC-089 ;
 > en l'absence du mainteneur, pas de question, DEC-090 ; relecture complète de chaque livraison, DEC-078 ; agent conducteur autonome, DEC-079 ;
 > performances prioritaires dans la relecture, DEC-080 ; interface de l'éditeur reprise de
 > l'éditeur web, DEC-081 ; lot suivant lancé pendant la relecture du précédent, DEC-082 ;
@@ -12,10 +12,10 @@
 
 ## Où on en est
 
-**P0 est lancé par le mainteneur, le 2026-11-16. Trois lots sur quatre sont fusionnés
-dans `develop` : le profilage, l'outillage et la CI. Le lot des mesures est livré sur sa
-branche et passe sa relecture complète ; le design `docs/design/workspace.md` est écrit
-(statut BROUILLON) et passe sa relecture de conformité.**
+**P0 est lancé par le mainteneur, le 2026-11-16. Ses quatre lots sont fusionnés dans
+`develop` : le profilage, l'outillage, la CI et les mesures. Le design
+`docs/design/workspace.md` est écrit (statut BROUILLON). Reste, avant la porte STOP-P0 :
+le rapport `docs/rapports/RAPPORT-P0.md`, la fusion de `develop` dans `main` et la CI.**
 
 **Le développement se fait sur la branche `develop` depuis le 2026-11-17 (DEC-089).**
 `main` est la branche de la CI : elle n'avance qu'à la fin d'un chantier, juste avant la
@@ -34,7 +34,7 @@ de P1 ne démarrent qu'après la validation de P0.
 |:---:|---------|--------|------|
 | 1 | `lot/P0-profilage` | 1, 2, 10 | **fusionné** le 2026-11-17 (commit `f829e93`, dans `main` avant DEC-089 ; `develop` en part), après trois tours de relecture complète, la conformité et les contrôles |
 | 2 | `lot/P0-outillage` | 3, 7 | **fusionné** le 2026-11-17 (commit `7c38233`), après trois tours de relecture complète, la conformité et les contrôles |
-| 3 | `lot/P0-mesures` | 4, 5, 6, 8, 11 | livré sur sa branche le 2026-11-17 (parti de `develop` au commit `b34c6ea`) : 61 résultats dans `bench/resultats/P0/`, fiche du banc `bench/temps-de-build/README.md` ; relecture complète en trois tours, plafond atteint : 19 corrections, puis 16 (dont le script du banc, après quoi les séries publiées ont été reprises), puis 10 dernières chez son implémenteur ; conformité et fusion ensuite |
+| 3 | `lot/P0-mesures` | 4, 5, 6, 8, 11 | **fusionné** le 2026-11-17 (commit `f6f4eeb`, dernier commit du lot `a669015`), après trois tours de relecture complète (19, 16, puis 10 corrections ; plafond atteint), la conformité (aucun écart bloquant, six corrections, sept remarques reprises) et les contrôles : 75 séries de mesure et 7 relevés dans `bench/resultats/P0/`, la fiche du banc `bench/temps-de-build/README.md` et sa commande `bench/temps-de-build/measure.sh` |
 | 4 | `lot/P0-ci` | 9 | **fusionné** le 2026-11-17 (commit `7962888`), juste après le lot 2, après trois tours de relecture complète, la conformité et les contrôles |
 
 Un arbre de travail part du dernier commit de `develop` (DEC-062, DEC-089) : ce qui n'y est pas
@@ -69,7 +69,7 @@ SDK de macOS 27) ; pas de Cranelift (nightly, plancher de CPU refusé, gain à f
 établi, perte en incrémental sur la charge du moteur) ; aucune liaison dynamique activée ;
 profil dev inchangé sauf les crates des scripts de build ; toolchain épinglée à 1.99.1 ;
 seul le plancher `apple-m1` activé. Détail, commandes et commits :
-`bench/temps-de-build/README.md` (dans la branche du lot jusqu'à sa fusion) et
+`bench/temps-de-build/README.md` et
 `docs/design/workspace.md`, §3.5.
 
 ### Lots 2 et 4 : ce qui est livré
@@ -99,7 +99,17 @@ Limites de la relecture, à connaître :
 - Lot 4 : la correction du troisième tour (un commentaire) et les six retouches de la
   conformité n'ont pas été relues par un tour de plus. Rien de son workflow n'a encore
   tourné sur GitHub, ni sous Linux, ni sous Windows : la CI le dira à la fin du chantier.
-- 73 cas rares sont notés dans `.claude/full-review-notes.md` (hors dépôt), non corrigés.
+- Lot 3 : plafond de trois tours atteint. Les dix corrections du troisième tour et celles
+  de la conformité (six corrections, sept remarques) n'ont pas été relues par un tour de
+  plus ; l'agent qui conduit le chantier en a relu le diff, et elles ont passé les
+  contrôles. Les séries publiées sortent de la version `2f6a5f7` de la commande du banc,
+  retouchée trois fois depuis sans reprise des séries (voir « Choix faits en l'absence du
+  mainteneur »).
+- 82 cas rares sont notés dans `.claude/full-review-notes.md` (hors dépôt), non corrigés.
+
+Contrôles sur `develop` après la fusion du lot 3 (commit `f6f4eeb`) : `tools/check.sh`
+passe en entier ; 143 tests sans l'instrumentation, 147 avec, comme avant le lot, qui
+n'ajoute aucun test.
 
 À écrire sur `develop` : la page de manuel de `cargo xtask` (`docs/manual/`), demandée par
 la conformité du lot 2 ; les fichiers de règles qui listent encore les commandes de
@@ -158,7 +168,7 @@ Légende : `—` pas commencé · `B` brouillon · `S` soumis · `V` validé · 
 
 | # | Chantier | Specs | Références Trillion3D | Designs | Validation designs | Code | Mesures | Rapport | Validation chantier |
 |:---:|----------|:---:|:---:|:---:|:---:|:---:|:---:|:---:|:---:|
-| P0 | Squelette | B (1) | — | — | sans objet | lot 1 sur 4 fusionné ; lot 2 en relecture | — | — | — |
+| P0 | Squelette | B (1) | — | 1, BROUILLON (`workspace.md`) | sans objet (DEC-013) | les 4 lots fusionnés dans `develop` | C-1 publié (`bench/resultats/P0/`) | en cours | — |
 | P1 | Cœur | B (5) | 2 | — (0/7) | — | — | — | — | — |
 | P2 | Couche GPU et présentation | B (4) | — | — (0/4) | — | — | — | — | — |
 | P3 | Renderer et niveaux de rendu | B (3) | 3 | — (0/4) | — | — | — | — | — |
@@ -306,11 +316,11 @@ dans une crate dont le design n'est pas validé. Soixante-deux crates, toutes vi
 
 ## Critères
 
-Aucun critère n'a encore été mesuré.
+Un seul critère a un relevé : C-1, sur le squelette vide de P0 (une ligne de base).
 
 | Critère | Dernier relevé | Rapport |
 |---------|----------------|---------|
-| C-1 build incrémental | non mesuré | — |
+| C-1 build incrémental | 0,110 s (seuil : 5 s), médiane de 5 essais sur le squelette, commit `25c918e` (`bench/resultats/P0/build-time-moteur-incremental.json`) ; bruit de 21 % entre séries identiques | `RAPPORT-P0.md`, en cours |
 | C-2 zéro allocation par frame | non mesuré | — |
 | C-3 zéro compilation de pipeline | non mesuré | — |
 | C-4 scaling de l'ordonnanceur | non mesuré | — |
@@ -434,7 +444,7 @@ d'agent qui attendaient ont été tranchés par le second questionnaire du 2026-
 | 2026-11-17 | La toolchain est épinglée à 1.99.1, la version de la machine de référence, et non à la stable du jour (1.100.0, sortie le 2026-11-12). | Brief P0, tâche 6. Cargo 1.100 change la disposition de son dossier de build, et les tests de l'outil de mesure n'ont tourné qu'avec 1.99 ; l'épinglage avance quand ils passent avec la nouvelle disposition, et les chiffres se refont alors. |
 | 2026-11-17 | Pas de cache de build partagé entre arbres de travail pour l'instant. | Mesure du lot 3 : le premier build d'un arbre neuf coûte moins d'une seconde pour le moteur, quatre pour l'exemple. La question se repose en P1 et se tranche avant P2, à l'arrivée des grosses dépendances. |
 | 2026-11-17 | Le verrou « un seul banc à la fois sur la machine » est tenu par la commande du banc (`bench/temps-de-build/measure.sh`), qui refuse aussi de partir quand un compilateur ou une mesure tourne, attend une machine calme et relève les conditions. Ses seuils sont des réglages : charge totale 400 %, attente 600 s. L'outil `cargo xtask build-time`, lancé directement, ne tient que le verrou de son dossier de build. | `bench/README.md` : un seul banc à la fois ; relecture complète du lot 3. La limite de 400 % est un raisonnement (quatre cœurs sur douze), pas une mesure. |
-| 2026-11-17 | Les séries publiées ont été reprises après la correction du script du banc au second tour de relecture, qui changeait la règle d'attente. Elles n'ont **pas** été reprises après les retouches du troisième tour (verrou, lecture des réglages, nettoyage). | `docs/agents/mesures.md` : « un chiffre sorti d'un banc corrigé depuis ne se publie pas ». Un relecteur a comparé les deux versions du script avec un faux `cargo` : pour une série lancée seule, mêmes refus, mêmes attentes, même relevé ; et aucune des 75 séries rangées n'en chevauche une autre. La règle prise à la lettre demanderait une reprise : une commande par série, si le mainteneur la veut. |
+| 2026-11-17 | Les séries publiées ont été reprises après la correction du script du banc au second tour de relecture, qui changeait la règle d'attente : elles sortent de sa version `2f6a5f7`, lancée sur le commit `25c918e`. Elles n'ont **pas** été reprises après les trois retouches suivantes du script : le nettoyage du troisième tour (`e5d4741`), le verrou pour toute la machine, le refus quand l'outil de mesure tourne et la lecture des réglages (`46754db`), puis l'en-tête seul (`b9888dc`). Les variantes, qui portent les choix du lot, sortent elles des premières versions du protocole (sans attente, puis attente sur le seul processus le plus occupé) et n'ont pas été reprises non plus. | `docs/agents/mesures.md` : « un chiffre sorti d'un banc corrigé depuis ne se publie pas ». Deux comparaisons avec un faux `cargo`, pour une série lancée seule avec les réglages par défaut : le relecteur du troisième tour entre la version `2f6a5f7` et le nettoyage ; l'implémenteur entre la version `2f6a5f7` et la version finale, sur les trois mesures (statut, sorties, relevé, journal, commande reçue par `cargo`) : aucune différence. Aucune des 75 séries n'en chevauche une autre. Limites : la boucle d'attente n'a pas été comparée sous une charge au-dessus de la limite, et les scripts de comparaison ne sont pas versionnés. Pour les variantes : l'outil qui chronomètre n'a pas changé, et chaque variante a tourné à côté de son témoin. La règle prise à la lettre demande une reprise : une commande par série, si le mainteneur la veut (fiche du banc, « La règle et le choix »). |
 
 ## Journal
 
@@ -470,3 +480,4 @@ d'agent qui attendaient ont été tranchés par le second questionnaire du 2026-
 | 2026-11-17 | La CI a passé sur le push du lot 1 : format, conformité, build et tests sous macOS, Ubuntu et Windows (sans l'instrumentation, que la CI ne compile pas encore : lot 4). Page de manuel `docs/manual/profiling.md` ajoutée à la demande du mainteneur : voir un run dans Tracy, pas à pas. Lot 2, premier tour de relecture trié : 33 corrections renvoyées à un implémenteur, 22 cas rares notés. |
 | 2026-11-17 | Décisions du mainteneur : une branche `develop` pour le développement, `main` pour la CI, qui n'avance qu'à la fin d'un chantier, avant la porte ; `develop` poussée après chaque lot (DEC-089). En son absence, aucune question : un doute se tranche par les specs, sinon par la pratique des autres applications 3D, et le choix se consigne (DEC-090). Il s'absente jusqu'au matin. Règles, consignes et commandes alignées. Lot 4 (`lot/P0-ci`) lancé pendant la relecture du lot 2 (DEC-082). Recherche sur le web de l'état de l'art du build Rust sous macOS pour le lot 3 : éditeurs de liens, Cranelift, niveaux de CPU, toolchain, profil release, cache entre arbres de travail. |
 | 2026-11-17 | Lots 2 et 4 de P0 fusionnés dans `develop` (commits `7c38233` et `7962888`), dans cet ordre, le lot 4 avant les mesures. Lot 2 : trois tours de relecture complète en zones (33, 16, puis 10 corrections), conformité sans écart bloquant, neuf retouches. Lot 4 : trois tours (9, 6, puis 1 correction), conformité sans écart bloquant, six retouches. Contrôles repassés sur `develop` par `tools/check.sh`, toutes étapes ; l'outil de mesure tourne de bout en bout sur le vrai workspace. Lot 3 (mesures) lancé ; première passe du design `docs/design/workspace.md` lancée en parallèle, sans compilation. |
+| 2026-11-17 | Lot 3 de P0 fusionné dans `develop` (commit `f6f4eeb`). Relecture complète en trois tours, plafond atteint : 19 corrections, puis 16 (dont neuf défauts de la commande du banc, après quoi les dix séries concernées ont été reprises), puis 10 ; conformité sans écart bloquant, six corrections et sept remarques reprises. Contrôles repassés sur `develop` par `tools/check.sh`. C-1 : 0,110 s sur le squelette. Design `docs/design/workspace.md` en quatre passes, statut BROUILLON. |
