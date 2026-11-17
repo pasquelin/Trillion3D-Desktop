@@ -198,26 +198,48 @@ document de scène, lancée, pilotée et interrogée entièrement par commandes.
 
 ## Machine de référence
 
+Faits relus sur la machine le 2026-11-17 (`docs/specs/core-taches-threads.md`, 6.9, où
+chaque fait porte sa source : en-tête du SDK, page de manuel, ou constaté) :
+
 - 8 cœurs performance et 4 cœurs efficacité : décider ce que font les cœurs efficacité.
-- macOS n'expose pas d'épinglage strict des threads sur Apple Silicon : le placement
-  passe par les classes de qualité de service `[à vérifier]`.
+  Les cœurs performance forment deux groupes de 4 qui partagent chacun un cache L2 de
+  16 Mio ; les 4 cœurs efficacité partagent un L2 de 4 Mio ; le système n'annonce aucun
+  cache de niveau 3.
+- Les valeurs de cache se lisent par niveau de cœurs : les clés non qualifiées du système
+  donnent celles du niveau efficacité, et les nombres de cœurs non qualifiés mêlent les
+  deux niveaux.
+- macOS n'expose aucun épinglage strict des threads sur Apple Silicon (lu dans les
+  en-têtes et les manuels, pas essayé) : un thread peut migrer. Les classes de qualité de
+  service sont le seul levier documenté ; elles déclarent une intention (priorité,
+  latence, énergie), jamais un cœur. Leur effet sur le choix des cœurs performance ou
+  efficacité n'est écrit nulle part : il se mesure (sept mesures listées dans la spec).
+- Fixer la priorité d'un thread par l'interface POSIX lui retire sa classe de qualité de
+  service pour de bon : c'est l'un ou l'autre, par thread.
 - Ligne de cache de 128 octets ; pages de 16 Kio ; grandes pages probablement
-  indisponibles.
+  indisponibles (non relu).
 
 ## Points d'attention tirés des specs
 
 Constats de lecture d'Unreal que le design doit dépasser, pas contourner.
 
 **Mémoire**
-- Hors du rendu, l'allocateur global sert toutes les durées de vie, y compris les données
-  qui ne vivent qu'une frame. Le rendu, lui, utilise déjà un allocateur linéaire de frame :
-  c'est la barre à dépasser.
+- L'allocateur général est le défaut pour toutes les durées de vie, y compris les données
+  qui ne vivent qu'une frame. Des allocateurs de frame existent, concentrés dans le rendu
+  (de l'ordre de 600 usages comptés dans le texte) et plus rares ailleurs (de l'ordre de
+  140 dans le module du moteur : animation, réplication, mise à jour du monde), face à
+  plusieurs milliers de tableaux alloués sur le tas. La barre à dépasser est celle du
+  rendu : une durée de vie de frame qui a son allocateur partout, pas par endroits.
 - Le sort d'un tableau réutilisé à chaque frame dépend de l'opération employée : la
   remise à zéro qui garde la capacité ne libère rien, le vidage libère tout sans
-  condition, et seuls les retraits d'éléments appliquent les seuils de rétrécissement.
+  condition, et seuls les retraits d'éléments et la réduction de taille appliquent les
+  seuils de rétrécissement.
   Rien n'empêche de choisir la mauvaise.
 - Sur Mac, une grande allocation est un couple d'appels système, sans cache.
 - Le suivi mémoire par étiquette est absent des versions finales.
+- Un bloc de mémoire entièrement libre retourne au système tout de suite. Mais le vidage
+  des caches de mémoire (ceux des threads, ceux du recyclage) n'a lieu qu'à la fin d'une
+  purge du ramasse-miettes et aux changements de niveau ; rien ne réagit à la pression
+  mémoire du système, et aucune commande ne le déclenche.
 
 **Tâches**
 - Les threads nommés ont leurs propres files, en dehors de l'ordonnanceur : deux mondes
@@ -242,12 +264,18 @@ Constats de lecture d'Unreal que le design doit dépasser, pas contourner.
   fonction de tick.
 - Unreal recouvre déjà ses étages : par défaut le jeu a une frame d'avance sur le rendu,
   et le rendu sur la soumission au GPU. `frame.md` ne peut donc pas présenter le
-  recouvrement comme son gain. Ce qui est à dépasser : une profondeur fixe liée par des
-  jalons d'attente en fin de frame, des attentes qui se répercutent sur le pas de temps,
-  une simulation dont la cadence suit celle du rendu, une latence d'entrée de plusieurs
-  frames, pas de pas fixe par défaut pour le gameplay (il existe en option globale, et la
+  recouvrement comme son gain. Ce qui est à dépasser : des étages liés par des jalons
+  d'attente bloquants en fin de frame (la profondeur, elle, se règle), des attentes qui
+  se répercutent sur le pas de temps, une simulation dont la cadence suit celle du rendu,
+  une latence d'entrée de plus d'une frame d'après la lecture (elle n'est pas mesurée),
+  pas de pas fixe par défaut pour le gameplay (il existe en option globale, et la
   physique peut tourner à pas fixe à part). Le gain se montre sur C-6 et C-7.
-- Scène immobile : tout est quand même simulé, dessiné et synchronisé.
+- Scène immobile : tout ce qui est actif est simulé, dessiné et synchronisé à chaque
+  frame. Seul l'éditeur a des vues redessinées à la demande ; le jeu n'a rien d'équivalent.
+- Le marquage du ramasse-miettes n'est pas étalé par défaut : il se fait d'un bloc dans
+  une frame, environ une fois par minute en jeu ; seule la destruction est étalée. C'est
+  un pic de frame périodique, que `frame.md` et `core.md` n'ont pas le droit d'avoir.
+- Deux échéances égales n'ont pas d'ordre garanti (minuteries, mises à jour à intervalle).
 - Bien fait chez Unreal, donc barre à dépasser : les mises à jour de fin de frame ne traitent déjà que les composants
   modifiés.
 
@@ -258,6 +286,21 @@ Constats de lecture d'Unreal que le design doit dépasser, pas contourner.
 - Bien fait chez Unreal, donc barre à dépasser : les références faibles par index et numéro de série sont déjà des
   identifiants générationnels.
 - Unreal contourne son propre modèle objet avec Mass pour le volume : c'est un aveu utile.
+
+**Réseau et monde, pour `ecs.md` (D12)**
+- L'origine déplacée change la position stockée de tout objet à chaque déplacement de
+  l'origine : `ecs.md` tranche entre une position absolue en `f64` et une position
+  relative à une origine, et dit ce que le réseau en reçoit (les machines d'une même
+  partie partagent un repère d'origine zéro).
+- La détection de ce qui a changé dans un objet répliqué se fait par marquage explicite ou
+  par sondage, avec un masque par membre. La détection de changement de l'ECS doit
+  servir aussi la réplication, sans second mécanisme (`docs/specs/reseau.md`, flux 6,
+  EX-22 à EX-28).
+
+**Modules, pour `core.md`**
+- Unreal n'a aucun graphe d'ordre de démarrage : neuf phases jouées, à gros grain, et dans une
+  phase l'ordre vient de l'écriture d'un descripteur ou d'une table de hachage. Un module
+  qui a besoin d'un autre le charge lui-même (`docs/specs/modules-et-build.md`, §4.2).
 
 ## Déroulé
 

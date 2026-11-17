@@ -5,7 +5,7 @@
 | **Chantier** | P6 |
 | **Statut** | BROUILLON |
 | **Version UE lue** | 5.8 |
-| **Date** | 2026-11-16 |
+| **Date** | 2026-11-17 |
 | **Modules UE parcourus** | Engine (World Partition, HLOD, Level Instance, Actor Partition, streaming de niveaux, ajout de niveaux au monde, enregistrement des composants), Core (mathématiques, positions de rendu en grand monde), Renderer et shaders (survol de la conversion vers l'espace de rendu), Net Core (quantification), ChaosCore (type de réel) |
 | **Design associé** | `docs/design/monde.md` |
 
@@ -112,6 +112,16 @@ Sur le thread de jeu, étape par étape, avec un budget global de 5 ms par frame
 
 La création de physique différée et le pré-enregistrement incrémental de composants existent mais sont désactivés par défaut. Un mode adaptatif ajuste le budget (entre 1 et 6 ms) selon le travail restant ; il est désactivé par défaut.
 
+### 4.4 Ce que les grandes coordonnées imposent au stockage des positions (lecture ciblée pour le modèle de données, P1)
+
+1. **Précision, par arithmétique du format.** Un réel simple a 24 bits de mantisse : l'écart entre deux valeurs voisines vaut l'unité divisée par 2 puissance 23, multipliée par la plus grande puissance de deux qui ne dépasse pas la valeur. À un million d'unités (entre 2 puissance 19 et 2 puissance 20), cet écart est d'un seizième d'unité (un huitième à partir de 2 puissance 20, soit environ 1,05 million) ; à 8 millions (entre 2 puissance 22 et 2 puissance 23), d'une demi-unité (une unité entière à partir de 2 puissance 23). Un réel double a 53 bits : la largeur du monde est bornée par une constante du code égale à 2 puissance 43 unités (environ 8,8 millions de millions), d'un bord à l'autre, soit 2 puissance 42 depuis l'origine ; à cette distance, l'écart est de 2 puissance moins 10, soit un peu moins d'un millième d'unité. La double précision tient donc la plage entière avec un pas inférieur au centième d'unité ; la simple précision ne la tient que près de l'origine. [Calcul sur le format ; l'unité de monde d'Unreal est le centimètre.]
+2. **Ce que le jeu stocke.** La position et la transformation d'un acteur ou d'un composant sont en double précision dans la mémoire du jeu ; le type de réel de la physique est aussi un double. Les valeurs de jeu en double sont la seule source de vérité (INV-11) ; le rendu n'en garde que des dérivés.
+3. **Ce que le rendu en dérive, par primitive.** À chaque changement de transformation d'une primitive, le jeu calcule, en double, la matrice qui place la primitive par rapport à une position de référence, elle-même arrondie à une tuile de 2 097 152 unités centrée sur l'origine, puis la convertit en simple précision. Il garde cette position de référence (trois réels simples) et, selon un réglage lu au démarrage, soit des couples tuile et décalage (valeur par défaut du code), soit des doubles-flottants (haut et bas) pour le GPU ; le réglage ne se modifie plus ensuite. Il calcule aussi l'inverse en double, et la matrice de l'image précédente en la bridant à la plage valable (au prix d'une vitesse fausse pour une position au bord). La vue, de son côté, prend son origine en double, la soustrait au monde avant de construire ses matrices, et sert d'origine de culling ; les valeurs qui parviennent au GPU sont donc petites. Le code vérifie, en développement, que la tuile et le décalage reproduisent la valeur d'entrée à un huitième d'unité près en simple précision, à 2 puissance moins 32 près en double.
+4. **Origine déplacée.** Le monde porte une origine entière sur trois axes (32 bits chacun). Déplacer l'origine : la scène de rendu, les maillages de navigation, tous les niveaux visibles (donc tous leurs acteurs et composants), les composants sans propriétaire et les accumulateurs de lignes de debug reçoivent le décalage ; la scène de physique, elle, n'est pas décalée en bloc : le moteur de physique par défaut déclare ne pas savoir décaler son origine, et chaque corps est replacé par la mise à jour de transformation de son composant, qui ne saute pas la mise à jour physique pendant un décalage. Le coût du déplacement croît donc aussi avec le nombre de corps, réécrits un par un sur le thread de jeu ; les niveaux cachés le reçoivent à leur ajout au monde. Les positions stockées en mémoire sont donc **relatives à l'origine courante** et changent à chaque déplacement ; la position absolue est « valeur stockée plus origine ». Le déplacement est refusé tant qu'une visibilité est en attente, il s'exécute en entier sur le thread de jeu, son coût croît avec le nombre d'objets visibles, et il est journalisé avec sa durée. Il est désactivé par défaut ; le déplacement automatique vient de la composition de mondes historique, et la partition du monde n'y fait aucune référence (le jeu peut aussi le demander par code). Les modules qui retiennent des positions (scripts de niveau, IA) sont prévenus par événement.
+5. **Navigation.** Le type de réel du maillage de navigation est un double (un interrupteur de compilation le ramènerait en simple précision, désactivé). Les sommets sont stockés en simple précision **relativement au coin minimal de leur tuile**, avec une vérification que l'écart reste sous un million d'unités : même schéma que le rendu (tuile plus décalage), ce qui garde le coût mémoire.
+6. **Réseau.** Les positions répliquées sont exprimées dans le repère de l'origine zéro commune à toutes les machines, et converties de et vers l'origine locale (voir spec `reseau`, flux 6). Le format de message n'a plus de plafond fixe.
+7. **Coût de stockage, par arithmétique.** Une position en double occupe 24 octets au lieu de 12 ; une matrice 4 sur 4 en double, 128 octets au lieu de 64. Le rendu paie en plus, par primitive dynamique, une conversion et une inversion en double à chaque changement de transformation.
+
 ## 5. Entrées, sorties, interfaces
 
 | Sens | Quoi | Avec qui | Fréquence | Remarque |
@@ -152,7 +162,7 @@ La création de physique différée et le pré-enregistrement incrémental de co
 - **Cellule chargée mais non visible.** Tous ses objets existent déjà ; l'activation ne charge plus rien, elle crée les états dérivés (physique, rendu, ticks).
 - **Après déchargement.** Les niveaux sont comptés comme « à purger » ; leur libération dépend d'un ramasse-miettes global.
 - **Par frame.** Ensembles temporaires de cellules candidates (réutilisés sans réallocation), listes triées, tableaux de priorités, copies de l'état courant pour le travail asynchrone, tables d'état de couches copiées pour le travail asynchrone.
-- **Données de rendu.** Une primitive a sa position haute (3 flottants), des matrices relatives (courante, précédente, inverses) et, selon un réglage de démarrage, soit des tuiles plus décalages, soit des doubles-flottants.
+- **Données de rendu.** Une primitive a sa position de référence (3 flottants), des matrices relatives (courante, précédente, inverses) et, selon un réglage de démarrage, soit des tuiles plus décalages, soit des doubles-flottants.
 - **Disposition.** Cellules par pointeurs et ensembles associatifs ; le chemin chaud de la mise à jour traverse des tables de hachage de pointeurs de cellules et des cellules dispersées en mémoire (indirections multiples).
 
 ## 8. Invariants
@@ -185,7 +195,7 @@ La création de physique différée et le pré-enregistrement incrémental de co
 - **CL-12** Les ramasse-miettes forcés après déchargement peuvent tomber pendant un chargement ; un niveau tout juste déchargé peut être réutilisé sans rechargement si son objet existe encore.
 - **CL-13** Ajout au monde pendant une demande de rebasing d'origine : le rebasing est refusé tant qu'une visibilité est en cours.
 - **CL-14** Précision. Une position proche d'un bord de tuile (au-delà d'un million d'unités de décalage) échoue à la validation ; le chemin « précédent » de vitesse est bridé pour éviter l'erreur au prix d'une vitesse fausse. Les valeurs relatives en simple précision ont, au bord de la plage, une résolution d'environ un huitième d'unité.
-- **CL-15** Un acteur de physique très éloigné de l'origine est en double précision, mais tout export vers un composant en simple précision (audio, navigation, scripts) peut reperdre le gain. [à vérifier pour navigation et audio]
+- **CL-15** Un acteur de physique très éloigné de l'origine est en double précision, mais tout export vers un composant en simple précision (audio, scripts) peut reperdre le gain. La navigation a été lue (voir 4.4, étape 5) : elle est en double, avec sommets locaux à la tuile. Pour l'audio, `[à vérifier]` : non lu.
 - **CL-16** HLOD obsolète : un HLOD référençant une cellule qui n'existe plus est masqué et signalé hors build final ; en livraison, il reste invisible sans avertissement.
 - **CL-17** Une cellule sans acteur, qui n'existe que pour piloter un HLOD personnalisé, est traitée comme cellule fantôme : elle est « montrée » sans niveau.
 
@@ -222,8 +232,8 @@ Constats de lecture, pas mesures. Valeurs lues comme défauts.
 | `WLD-F5` | La cellule est un niveau complet d'objets gérés, avec un objet de streaming par cellule | monde minimal par cellule, acteurs désérialisés individuellement, rattachement du streaming à l'objet monde à l'exécution | coût mémoire et de création par cellule, indirections nombreuses, réutilisation entre cellules impossible | D1, D13 | moyenne |
 | `WLD-F6` | Le quota de chargement compte des cellules, pas des octets ni du temps | limite fixe de quatre demandes simultanées côté client ; la priorité n'agit qu'à l'admission | une grosse cellule bloque la place d'une petite ; une cellule urgente n'interrompt pas une demande déjà lancée | D13 | moyenne |
 | `WLD-F7` | Travail refait chaque frame même sans changement | tri et recopie des priorités de toutes les cellules en attente ; hash de situation recalculé à chaque frame | consommation CPU non nulle pour un monde stable avec des chargements lents | D16 | basse |
-| `WLD-F8` | Le grand monde est hybride : double en jeu, mais plusieurs chemins en simple précision | position haute en 3 flottants par primitive, matrices relatives en simple précision, mode double-flottant alternatif sélectionné au démarrage, validation par assertion, matrice précédente bridée | erreurs possibles de vitesse et de position au bord de plage ; deux formats de données de primitive coexistent | D12 | moyenne |
-| `WLD-F9` | Le recentrage d'origine est un héritage non intégré à World Partition | origine en entier 32 bits, décalage de tous les niveaux visibles, de la scène, de la physique, de la navigation ; piloté par World Composition ; aucune trace dans le code de la partition | fonctionnalité non fiable pour un monde partitionné ; le grand monde repose seulement sur la double précision | D12 | moyenne |
+| `WLD-F8` | Le grand monde est hybride : double en jeu, mais plusieurs chemins en simple précision | position de référence en 3 flottants par primitive, matrices relatives en simple précision, mode double-flottant alternatif sélectionné au démarrage, validation par assertion, matrice précédente bridée | erreurs possibles de vitesse et de position au bord de plage ; deux formats de données de primitive coexistent | D12 | moyenne |
+| `WLD-F9` | Le recentrage d'origine est un héritage non intégré à World Partition | origine en entier 32 bits, décalage de tous les niveaux visibles, de la scène de rendu et de la navigation, chaque corps de physique étant replacé un par un (la scène de physique n'est pas décalée en bloc) ; piloté par World Composition ; aucune trace dans le code de la partition | fonctionnalité non fiable pour un monde partitionné ; le grand monde repose seulement sur la double précision | D12 | moyenne |
 | `WLD-F10` | Le streaming serveur est optionnel, résolu une fois, et le mode par défaut garde tout actif | serveur actif sur toutes les cellules sans couche ; décharge conditionnée à l'accusé de tous les clients ; transactions de visibilité marquées expérimentales | mémoire serveur proportionnelle au monde entier par défaut ; couplage délicat client-serveur | D12 | haute |
 | `WLD-F11` | Les HLOD sont un second monde en mémoire en plus de la cellule | HLOD gardés chargés et masqués quand la source est visible ; retard de déchargement de cinq frames pour préchauffer ; reconstruction en éditeur par hash et politiques ; obsolescence signalée hors build final seulement | mémoire et traitement supplémentaires, empilement visuel de deux représentations lors des transitions ; HLOD périmés silencieux en production | hors liste | moyenne |
 | `WLD-F12` | Deux organisations de la grille de cellules coexistent, avec trois variantes d'index par grille | organisation historique et organisation récente ; index 3D, 2D, 2D forcé ; construction au démarrage sur le thread de jeu | maintenance double ; coût au chargement du monde proportionnel au nombre de cellules | hors liste | basse |
@@ -289,6 +299,9 @@ Constats de lecture, pas mesures. Valeurs lues comme défauts.
 - **EX-21** La réplication de positions garde une précision uniforme sur toute la plage sans repasser par un recentrage ; les valeurs hors plage quantifiée ont un repli.
 - **EX-22** Aucune dépendance fonctionnelle au recentrage d'origine : si un décalage global est prévu, il est un cas explicite, non requis par la partition.
 - **EX-23** L'état complet du streaming est lisible et modifiable depuis le terminal (voir section 16) : sources, cellules, états, priorités, indicateur de performance, budgets, couches de données.
+- **EX-24** L'erreur sur la position canonique d'une entité reste sous un seuil réglable sur toute la plage du monde. Ce que le rendu, la physique ou la navigation gardent en précision réduite se déduit de la position canonique et n'en devient jamais la vérité ; leur erreur reste elle aussi sous le seuil, quelle que soit la distance à l'origine.
+- **EX-25** Une position dit sans ambiguïté si elle est absolue ou relative à une origine. Si un déplacement d'origine existe, son coût est borné et mesuré, et le streaming de cellules n'en dépend jamais.
+- **EX-26** Aucune position n'est lue ou écrite sans que son repère soit connu de qui la manipule : une conversion de repère ne se fait jamais par erreur.
 
 ### Questions pour le design
 
@@ -307,6 +320,8 @@ Constats de lecture, pas mesures. Valeurs lues comme défauts.
 - **Q-13** Comment garantir qu'aucune étape en simple précision (navigation, audio, scripts, animations) ne retire le bénéfice de la double précision ?
 - **Q-14** Faut-il conserver deux modes d'instance de niveau (intégrée et à part) ou un seul modèle de composition suffit-il ?
 - **Q-15** Comment rendre le cook de cellules incrémental sans charger chaque acteur : sur quelle empreinte de contenu ?
+- **Q-16** Comment tenir le seuil d'erreur d'EX-24 : positions absolues en double, ou positions relatives à une origine locale avec un décalage en double ? Quel coût par lecture et par écriture, quel gain pour la compacité et le SIMD ?
+- **Q-17** Qui recalcule les dérivés de rendu à un changement de transformation : un système en fin de frame sur les seules entités modifiées, ou à l'écriture ? Comment éviter que le coût croisse avec les primitives immobiles ?
 
 ## 15. Limites de cette spec
 
@@ -314,9 +329,10 @@ Constats de lecture, pas mesures. Valeurs lues comme défauts.
 - L'édition d'un monde plus grand que ce qui est chargé n'est décrite par aucune spec (modification d'un acteur dans une cellule non chargée, vue d'ensemble de l'éditeur, enregistrement par acteur) ; la spec `editeur` l'exclut aussi. Le design de P6 qui vise l'édition de tels mondes doit la faire lire d'abord.
 - L'organisation historique de la grille de cellules n'a été lue qu'en survol ; seule l'organisation récente a été suivie de bout en bout.
 - La réplication des couches de données et de la visibilité des niveaux est décrite par ses effets ; son protocole relève de la spec `reseau`.
-- La navigation et le paysage en streaming n'ont pas été lus ; le comportement de la navigation en grande distance (précision) reste `[à vérifier]`.
-- Le détail de la conversion de vue côté rendu (matrices de vue relatives, culling) n'a été lu qu'en survol ; Nanite et Lumen face au grand monde ne sont pas couverts. [à vérifier]
-- L'effet du grand monde sur la physique n'est connu que par le type de réel ; le traitement de grandes distances dans les structures d'accélération n'a pas été lu. [à vérifier]
+- Le paysage en streaming et la construction de la navigation n'ont pas été lus ; la précision de la navigation en grande distance est levée par la relecture P1 (4.4, étape 5 : double, sommets locaux à la tuile).
+- La conversion côté rendu est lue pour ce qui touche le stockage (4.4, étape 3 : matrices relatives par primitive calculées en double, origine de vue en double soustraite au monde, vérifications de tuile). Reste `[à vérifier]` : l'utilisation de ces valeurs dans le culling sur le GPU, Nanite et Lumen face au grand monde, car elles ne changent pas ce que le stockage doit porter.
+- L'effet du grand monde sur la physique n'est connu que par le type de réel ; le traitement de grandes distances dans les structures d'accélération n'a pas été lu. [à vérifier] : ne touche pas le stockage des positions (qui reste double), relève de P5.
+- Relecture P1 (2026-11-17) : ajouts 4.4, EX-24 à EX-26, Q-16 et Q-17 ; déplacement d'origine lu en entier (ce qui est décalé, refus, journal) ; audio non lu.
 - Aucune mesure : les coûts sont des constats de lecture ; les budgets cités sont des valeurs par défaut lues.
 - Le chargement asynchrone du paquet d'une cellule (désérialisation, priorités d'I/O) est renvoyé à la spec `assets-chargement-et-streaming`.
 - La question « un blocage peut-il être évité par conception ? » relève du design, pas de cette spec.
@@ -359,7 +375,7 @@ Règle : `docs/regles/09-tout-pilotable.md`. Les canaux sont ceux d'UE ; les act
 | Journal de génération du streaming | lecture | console, fichier | oui | texte, non structuré |
 | Demander un recentrage d'origine | action | code, script de jeu | partiel | hérité, lié à World Composition ; refusé pendant une visibilité en attente |
 | Lire l'origine courante du monde | lecture | code, script de jeu | partiel | |
-| Régler le mode de données de primitive en grand monde | réglage | configuration au démarrage, lecture seule | non | impose un redémarrage |
+| Régler le mode de données de primitive en grand monde | réglage | configuration au démarrage, lecture seule | non | impose un redémarrage ; défaut du code : tuile et décalage |
 | Lire le dépassement de plage de précision | événement | assertion en développement | non | aucun événement exposé |
 | Enregistrement et rejeu des sources de streaming | action | outil de rejeu de session, console | partiel | |
 
