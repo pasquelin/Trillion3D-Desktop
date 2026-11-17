@@ -15,7 +15,8 @@
 #
 # What it follows rather than restates: the toolchain and its components come from
 # rust-toolchain.toml, the compiler options from .cargo/config.toml, the profiles from
-# Cargo.toml. Nothing here overrides them.
+# Cargo.toml. Nothing here overrides them for the workspace (the cargo-deny install
+# lowers the release profile for that tool's own build only).
 
 name: ci
 
@@ -49,13 +50,14 @@ jobs:
   conformity:
     name: Conformity, licences, crate graph
     runs-on: ubuntu-latest
-    # Time limits, in minutes, written at their first use and given to the other jobs by
-    # a YAML alias. Generous on purpose: they only stop a job that would otherwise wait
+    # Time limits, in minutes: each value is written once, at its first use, and given to
+    # the other jobs by a YAML alias. Generous on purpose: they only stop a job that would otherwise wait
     # until GitHub's default of 360 minutes, a test waiting forever or a dialog box of
     # the profiler client on Windows.
     timeout-minutes: &tools-timeout 45
     steps:
-      - uses: actions/checkout@v7
+      - &checkout
+        uses: actions/checkout@v7
       # With no argument, rustup installs the toolchain rust-toolchain.toml names, with
       # its components. The minimal profile leaves out what no job uses (the local
       # documentation); the components the file lists are installed all the same.
@@ -101,7 +103,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: *tools-timeout
     steps:
-      - uses: actions/checkout@v7
+      - *checkout
       - *toolchain
       - *cache
       - *install-deny
@@ -111,9 +113,10 @@ jobs:
   format:
     name: Format
     runs-on: ubuntu-latest
+    # The only job this quick: its limit has no other user, so no alias.
     timeout-minutes: 20
     steps:
-      - uses: actions/checkout@v7
+      - *checkout
       - *toolchain
       - name: Format
         run: tools/check.sh fmt
@@ -129,7 +132,7 @@ jobs:
         # Direct3D 12 paths are compiled, not measured (DEC-047).
         os: &systems [macos-latest, ubuntu-latest, windows-latest]
     steps:
-      - uses: actions/checkout@v7
+      - *checkout
       - *toolchain
       - *cache
       - name: Clippy
@@ -164,7 +167,7 @@ jobs:
       matrix:
         os: *systems
     steps:
-      - uses: actions/checkout@v7
+      - *checkout
       - *toolchain
       # Its own job, in parallel with the dev build, without a cache: the release profile
       # shares no artifact with the other jobs, and a rerun is rare enough. Proves that
@@ -181,7 +184,7 @@ jobs:
       matrix:
         os: *systems
     steps:
-      - uses: actions/checkout@v7
+      - *checkout
       - *toolchain
       # No build cache in this job: each measure builds a copy of the workspace in its
       # own directory, so there is nothing to reuse.
@@ -211,6 +214,9 @@ jobs:
           name: build-time-not-a-measure-${{ matrix.os }}
           path: ${{ runner.temp }}/build-time/results/
           if-no-files-found: ${{ steps.measures.outcome == 'success' && 'error' || 'warn' }}
+          # Days, written once here and reused below: long enough to look at a gate's
+          # run, short enough not to keep files that are not measures.
+          retention-days: &artifact-days 7
       # A failed measure deletes what it built and keeps what each build printed.
       - name: Keep the logs of the failed measures
         if: ${{ failure() && steps.measures.outcome == 'failure' }}
@@ -219,5 +225,6 @@ jobs:
           name: build-time-logs-${{ matrix.os }}
           path: ${{ runner.temp }}/build-time/build/*/logs/
           if-no-files-found: warn
+          retention-days: *artifact-days
 
   # Added by P1: the parity test of the command surfaces (criterion C-8).
