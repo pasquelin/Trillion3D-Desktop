@@ -249,7 +249,7 @@ les champs de la dernière colonne.
 | `T3DD_BENCH_WAIT_LIMIT_SECONDS` | 600 | 600 | ne diffère pas ; une nuit de mesures n'attend pas sans fin un programme qui ne s'arrête pas | ligne `settings` du relevé |
 | `T3DD_BENCH_POLL_SECONDS` | 10 | 10 | ne diffère pas | ligne `settings` du relevé |
 | toolchain | 1.99.1 ; `nightly-2026-11-16` pour les variantes nightly | 1.99.1 (`rust-toolchain.toml` au moment des séries) | chiffrer la nightly (DEC-045) | `environment.RUSTUP_TOOLCHAIN` et `toolchain` du JSON |
-| `SDKROOT` | `…/CommandLineTools/SDKs/MacOSX26.5.sdk` pour les variantes « sdk26 » | non posé : le SDK de Xcode 27.2 | lld ne lit pas le SDK 27.2 | `environment.SDKROOT` du JSON, ligne `env` du relevé |
+| `SDKROOT` | `…/CommandLineTools/SDKs/MacOSX26.5.sdk` pour les variantes « sdk26 » | non posé : le SDK de Xcode 27.2 | lld ne lisait pas le SDK 27.2 en 1.99.1 (pour 1.100.0, essai du 2026-11-17 : design `workspace.md` §3.5) | `environment.SDKROOT` du JSON, ligne `env` du relevé |
 | `target.aarch64-apple-darwin.rustflags` | ajouts par `--config` : `linker=rust-lld`, `prefer-dynamic`, `target-cpu=apple-m2`, `target-cpu=native`, `-Z threads=8` | `["-C","target-cpu=apple-m1"]` | la variante mesurée | `parameters.cargo_arguments` et `measured_command` du JSON |
 | `profile.dev.*` | ajouts par `--config` : `debug="full"`, `codegen-backend="cranelift"`, `build-override.opt-level=0`, `package.cc`, `shlex`, `find-msvc-tools` au niveau 0 | les valeurs de `Cargo.toml` à chaque commit | la variante mesurée | `parameters.cargo_arguments` et `measured_command` du JSON |
 | `unstable.codegen-backend` | `true` pour Cranelift | non posé | nightly seulement | `parameters.cargo_arguments` du JSON |
@@ -392,10 +392,11 @@ Ce qui ne se mesure pas, et pourquoi (sorties complètes dans
   requis).
 - **mold** : n'existe pas sous macOS.
 
-**Choix : l'éditeur de liens d'Apple, par défaut, rien à configurer.** Le choix repose
-sur le refus du SDK courant par lld, pas sur un chiffre : avec un SDK plus ancien, lld
-ne change rien de lisible, les 15 ms de l'incrémental restant dans la dispersion de ce
-build. **À remesurer en P1**, quand un exécutable liera le moteur, et à chaque nouvelle
+**Choix : l'éditeur de liens d'Apple, par défaut, rien à configurer.** Le choix reposait,
+en 1.99.1, sur le refus du SDK courant par lld, pas sur un chiffre : avec un SDK plus
+ancien, lld ne changeait rien de lisible, les 15 ms de l'incrémental restant dans la
+dispersion de ce build. Pour 1.100.0, voir §3.5 du design `docs/design/workspace.md`.
+**À remesurer en P1**, quand un exécutable liera le moteur, et à chaque nouvelle
 toolchain (lld suit LLVM).
 
 ### Backend Cranelift (tâches 4 et 6)
