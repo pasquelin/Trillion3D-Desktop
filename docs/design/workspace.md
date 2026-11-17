@@ -1113,7 +1113,8 @@ pour l'instrumentation.
   qui conduit le chantier a raccordé ces fichiers à chaque fusion (DEC-082).
 - **`tools/check-conformite.sh` est écrit en français** (identifiants, commentaires,
   messages), contre `07-conventions-rust.md` ; son en-tête dit encore « autorisées par le
-  mainteneur », dépassé par DEC-086 (`ETAT.md`, « En attente du mainteneur »).
+  mainteneur », dépassé par DEC-086 (`ETAT.md`, « En attente du mainteneur »). Résolu depuis :
+  DEC-098, script traduit et en-tête corrigé, fusionné le 2026-11-17 (commit `2c570ad`).
 
 **Choix faits en l'absence du mainteneur (DEC-090)**, repris tels quels de
 `docs/plan/ETAT.md` :
