@@ -1,7 +1,7 @@
 # État du projet
 
 > À lire avant toute action. À mettre à jour à la fin de chaque étape, par un seul agent à
-> la fois. Dernière mise à jour : 2026-11-17 (**P1 : les sept designs sont soumis, porte STOP-design atteinte, l'agent attend le mainteneur** ; **P0 accepté par le mainteneur, porte STOP-P0
+> la fois. Dernière mise à jour : 2026-11-17 au soir (**P1 : le mainteneur a répondu aux 41 questions des designs (DEC-107 à DEC-121) ; il valide chaque design après ses bancs préparatoires ; conduite reprise dans OpenCode, `docs/plan/REPRISE-P1.md`** ; les sept designs sont soumis, porte STOP-design atteinte ; **P0 accepté par le mainteneur, porte STOP-P0
 > franchie, DEC-091 ; P1 lancé** : relecture des specs, puis les sept designs, chacun jusqu'à sa
 > porte STOP-design ; séries de C-1 de P0 non reprises, DEC-092 ; branche `develop` pour le développement, `main` pour la CI, DEC-089 ;
 > en l'absence du mainteneur, pas de question, DEC-090 ; relecture complète de chaque livraison, DEC-078 ; agent conducteur autonome, DEC-079 ;
@@ -28,7 +28,8 @@ Où en est P1, le 2026-11-17 :
 | 1. Relire les specs | faites et committées : `core-memoire-conteneurs`, `core-boucle-de-frame`, `core-taches-threads` (topologie et qualité de service de macOS, relues sur la machine), `pilotage-et-automatisation` (profils nommés, couches de configuration, bornes), `modules-et-build`, `reseau`, `monde` ; `core-modele-objet` (versions d'un document, compositions, identités stables, pour `scene.md`). Le brief de P1 est corrigé là où il disait plus que les specs. **Relecture de conformité des sept premières : écarts corrigés et committés**. Elle avait trouvé des passages qui rapportaient des commentaires du source d'Unreal, trois listes de membres traduites une à une, trois affirmations fausses (précision des réels simples, retour de la mémoire au système, vue d'éditeur) et des exigences qui imposaient un mécanisme ; la sous-section sur la topologie de macOS, recontrôlée sur la machine, tenait. Les architectes au travail en ont été prévenus ; quatre phrases du brief sont corrigées. **Relecture de conformité de `core-modele-objet` : écarts corrigés et committés** : commentaires et identifiants traduits retirés, deux affirmations fausses rectifiées (un domaine de version inconnu est fatal pour le descripteur d'un Actor du monde partitionné, et ce descripteur n'est pas un fichier ; la préparation asynchrone de l'état physique est éteinte par défaut), exigences ramenées à des garanties. **Second contrôle de conformité des huit specs : fait, écarts corrigés et committés**. Il avait encore trouvé des phrases reprises de commentaires, et des faits faux ou trop forts : la scène de physique n'est pas décalée en bloc quand l'origine du monde se déplace ; l'ordre des seize sources d'un réglage ; le thread de jeu sur Mac se donne une priorité et sort des classes de qualité de service ; la composition de l'en-tête d'un objet ; la clé des surcharges d'une instance de niveau. Ce qui reste incertain est marqué `[à vérifier]` dans chaque spec, avec ce qui le lèverait, et se remet aux architectes. L'historique local qui portait les versions fautives a été nettoyé avant d'être poussé, à la demande du mainteneur (DEC-104) : les specs n'y paraissent que dans leur état final. |
 | 2. Rédiger les designs | **`core.md` et `commandes.md` : seconde passe écrite et committée (BROUILLON)**, après la relecture de l'agent qui conduit, la mise en accord des deux designs et DEC-102. `core.md` : les maths passent par nos propres types, la bibliothèque reste à l'intérieur de `t3dd_math` ; une arène par tâche (prouvée en Rust sûr dans un projet d'essai : le partage d'une arène entre les tâches d'une étape ne se compile pas avec des workers persistants) ; journal à un anneau par thread écrivain ; pools par blocs ; vidage des caches par une étape du cycle de vie, sans verrou ; preuve « module non choisi » par le graphe résolu ; quatre crates proposées (`t3dd_collections`, `t3dd_journal`, `t3dd_module`, `t3dd_project`). `commandes.md` : aucun exécuteur asynchrone acquis dans l'hôte (bibliothèque standard, `mio` ou `tokio` : la plus légère qui tient les budgets) ; grammaire des noms pour tous les designs ; `project.module.*` dans l'outil `t3dd`. Un point reste à accorder : où vivent les arguments d'une commande envoyée par un système (`core.md` : un tampon de frame par worker ; `commandes.md` §6 : l'arène de frame). **Les sept designs sont en brouillon et committés** (`core.md` et `commandes.md` en troisième passe ; `ordonnanceur.md`, `reglages.md`, `frame.md`, `ecs.md` en seconde passe, après la relecture de l'agent qui conduit ; `scene.md` en première passe, relu et contesté). **Un tour d'accord final est en cours** entre les sept architectes : treize points tranchés par l'agent qui conduit, pour ne laisser de `[à accorder]` que ce qui attend une mesure ou une réponse du mainteneur. Ensuite : conformité de chaque design, bancs préparatoires un par un, statut SOUMIS. Trois sujets les traversent : DEC-105 (rien ne suppose la machine : règles au lieu de nombres, très petites et très grosses machines, suivi du matériel en marche) ; **qui tient le monde et où s'exécutent les sections exclusives d'un pas** (direction donnée : le monde part dans un lot possédé, les systèmes tiennent le stockage par une possession partagée prise à la construction de leur nœud, l'ordonnanceur offre un nœud exclusif pour la frontière de commandes, l'application des changements et le bilan ; essai compilé demandé à l'architecte de l'ordonnanceur) ; une seule description des types pour les commandes, les réglages et la scène, lue par un seul lecteur de texte. **Bancs préparatoires** : `bench/prep-maths/` en cours d'écriture (branche `lot/P1-prep-maths`, avec la partie « machine » commune aux bancs suivants) ; puis `bench/prep-memoire/` (parties A à G) et les quatre bancs de `commandes.md` (trois formes côté hôte). Chaque banc est un projet Cargo autonome hors du workspace, passe la relecture complète et la conformité, et sa mesure réelle ne se lance qu'ensuite, seule sur la machine |
 | 3. Conformité de chaque design | **faite pour les sept** (cinq sous-agents au plus à la fois, DEC-106). Chaque design a été relu par un agent de conformité qui n'en avait rien écrit, rendu « à reprendre », corrigé par son architecte, puis **relu une seconde fois sur ses corrections**. Premières lectures : un nom d'exemple venu d'Unreal et la mémoire permise au processus (`core.md`), des actions sans commande (`commandes.md`, `ecs.md`, `reglages.md`, `scene.md`), des noms repris d'une autre bibliothèque (`ecs.md`), une réallocation dans la fenêtre du test de zéro allocation (`frame.md`), des classes de threads que la bibliothèque n'offre pas sous Linux et Windows (`ordonnanceur.md`), un enregistrement interrompu ni détecté ni testé (`scene.md`). Secondes lectures et suivantes : `core.md` et `reglages.md` prêts ; `commandes.md` §3.4.1 (la copie de secours commune) repris trois fois — dossiers synchronisés avant le premier renommage, réserve dans un dossier de données et non un cache, jamais zéro copie, reprise qui n'exige une copie que pour les fichiers déjà renommés — et confirmé prêt à la quatrième lecture ; le mécanisme des graphes, écrit à trois (`ordonnanceur.md`, `frame.md`, `ecs.md`), repris jusqu'à une seule suite : un graphe est compilé hors de la frame, lié dans le lot de service où ses nœuds prennent leur part du stockage, puis installé ; une piste naît avec ses deux graphes ; un changement de modules attend ses graphes ; tout nœud d'un module absent a un plan nul. Les demandes de bancs préparatoires sont versionnées dans `docs/plan/P1-bancs-preparatoires/`. Ce qui n'a pas été relu après sa dernière retouche est listé dans « En attente du mainteneur » |
-| 4. STOP-design | **atteinte le 2026-11-17** : les sept designs portent `SOUMIS`, leur bloc « Validation » est vide ; l'agent s'arrête sur les designs et attend le mainteneur. Les bancs préparatoires et le lot de correction du script de conformité continuent : ils ne dépendent pas de la validation |
+| 4. STOP-design | **atteinte le 2026-11-17** : les sept designs portent `SOUMIS`, leur bloc « Validation » est vide. **Le mainteneur a répondu aux 41 questions** (DEC-108 à DEC-116) **et valide chaque design après ses bancs préparatoires** (DEC-107). En cours : les architectes reportent ses réponses dans les designs (qui restent `SOUMIS`) ; puis relecture de l'agent qui conduit et lecture de conformité courte. Ensuite, design par design : bancs préparatoires écrits, relus, mesurés un à un ; `[à mesurer]` amendés ; design représenté avec ses résultats ; validation par le mainteneur |
+| Bancs préparatoires | `prep-maths` **fusionné** dans `develop` (commit `ecb70d1`, contrôles et étape `bench` passés sur le commit de fusion), **mesure à lancer**. Les dix autres sont à écrire (`docs/plan/P1-bancs-preparatoires/`) ; leur relecture complète se lance dans Claude Code par le mainteneur (DEC-121) |
 | À part | DEC-098 : `tools/check-conformite.sh` traduit en anglais, **fusionné dans `develop`** (commit `2c570ad`) après une relecture complète en un tour, la conformité (conforme avec remarques) et les contrôles. Suite : un lot de correction du même script, pour les défauts qu'il avait déjà avant la traduction (lenteur ; attributs `#[expect(` et `cfg_attr(…, allow(` non vus ; filtre non ancré de la section 2 ; « ok » de la section 2 ; « lumen » dans un nom de fichier ; extensions de source non comptées ; un commentaire inexact) |
 
 Ce que P0 laisse : ses quatre lots et un lot de correction dans `develop` et dans `main`,
@@ -380,51 +381,39 @@ par un questionnaire (DEC-088).
 
 - Remplir le bloc « Validation » de `docs/rapports/RAPPORT-P0.md` : son accord est donné
   et consigné (DEC-091), mais un agent n'écrit pas dans ce bloc.
-- Relire la table « Choix faits en l'absence du mainteneur », plus bas (27 lignes,
-  DEC-090) : tout choix peut être renversé.
+- Les 27 choix faits en son absence : relus le 2026-11-17, 25 gardés, deux changés (règle
+  des features écrite, DEC-117 ; passage à Rust 1.100, DEC-118).
 - Quand il le veut : ouvrir `tracy-profiler`, lancer l'exemple
   (`cargo run -p p0-profilage --profile profiling --features instrumentation --
   --wait-for-profiler-ms 20000`), connecter le profileur, et constater que les zones et
   le marqueur de frame s'affichent. La marche à suivre, avec ce qu'on doit voir, est
-  dans `docs/manual/profiling.md`. Tracy 0.14.1 est installé (voir le journal) ; un
-  agent a prouvé la connexion par des captures sans fenêtre, il ne juge pas de
-  l'affichage.
-- Confirmer une précision de règle proposée par un agent (`docs/regles/07-conventions-rust.md`,
-  « Nos noms, partout ») : l'outil de conformité est le seul code qui nomme Unreal, parce
-  qu'il doit dire ce qu'il cherche.
-- **Porte STOP-design de P1, atteinte le 2026-11-17 : valider les sept designs**
-  (`docs/design/core.md`, `commandes.md`, `ordonnanceur.md`, `ecs.md`, `frame.md`,
-  `reglages.md`, `scene.md`, statut `SOUMIS`). Seul le mainteneur écrit `Statut : VALIDÉ`
-  dans leur bloc « Validation ». Ils lui sont présentés en mots simples, questions
-  réécrites, dans `docs/plan/P1-designs-en-mots-simples.md` ; le §13 de chaque design fait
-  foi. Questions : `core.md` neuf, `commandes.md` six, `ordonnanceur.md` quatre, `frame.md`
-  quatre, `ecs.md` cinq, `reglages.md` six, `scene.md` sept, soit 41 ; 25 changent le
-  produit, une règle du projet, un coût ou un délai (classement de la présentation, pas des
-  designs). Deux ne se posent que selon un banc (`ordonnanceur.md` Q2, `ecs.md` Q4). Avec
-  elles : l'accord du mainteneur pour basculer le mode basse consommation pendant une
-  partie du banc de l'ordonnanceur.
-- À savoir avant de valider, dit sans détour :
-  - **Les mesures préparatoires ne sont pas faites.** Onze bancs sont demandés
-    (`docs/plan/P1-bancs-preparatoires/`) ; un seul est écrit (`prep-maths`, en relecture),
-    aucun n'est mesuré. `ecs.md` (la vitesse du Rust sûr, Q-ECS1) et `scene.md`
-    (`prep-scene-formats`) écrivent que leur banc se mesure avant la porte. Au mainteneur
-    de dire s'il valide sur la règle de décision écrite, ou s'il attend la mesure.
-  - **Ce qui n'a pas été relu après sa dernière retouche** : `frame.md` (l'index des
-    segments et l'histogramme du délai, puis son alignement sur les graphes en trois temps,
-    l'indicateur de présence d'un module et l'identité réservée d'un monde) ; `ecs.md`
-    (quatre noms, la liaison, l'identité d'un monde réservée avant lui) ; `ordonnanceur.md`
-    (le plan nul étendu à tout nœud d'un module absent, l'indicateur de présence) ;
-    `core.md` (deux alignements : le vidage des modules dans un nœud exclusif, l'indicateur
-    de présence créé par l'hôte des modules) ; `scene.md` (les corrections de sa seconde
-    lecture et ses alignements sur `commandes.md`).
-  - **Points ouverts, écrits, sans tour de plus** : le lot L0 de `core.md` doit remplacer,
-    et non redéclarer, les clés que le `Cargo.toml` racine porte déjà depuis la préparation
-    (`serde`, `clap`, `rmcp`, avec des options contraires au §10 de `commandes.md`), et
-    retirer `schemars` si aucune crate ne s'en sert ; `reglages.md` doit déclarer le fait
-    `os.user_data_dir` que `commandes.md` lui demande (repli écrit : `t3dd_command` trouve
-    le dossier lui-même) ; `commandes.md` n'offre pas encore de quoi réserver la table
-    d'attente d'une piste (repli écrit dans `frame.md` §13) ; le propriétaire de
-    `examples/p1-simulation` est à fixer dans l'ordre des lots.
+  dans `docs/manual/profiling.md`.
+- **Porte STOP-design de P1 : valider les sept designs**, chacun **après ses bancs
+  préparatoires** (DEC-107). Les 41 questions sont tranchées (DEC-108 à DEC-116) ; chaque
+  design lui sera représenté avec ses résultats (`docs/plan/P1-designs-en-mots-simples.md`
+  mis à jour). Seul le mainteneur écrit `Statut : VALIDÉ`.
+- **Relectures complètes dans Claude Code** (DEC-121) : pour chaque livraison de code
+  (passage à Rust 1.100, chaque banc préparatoire, puis chaque lot), l'agent qui conduit
+  lui donne le texte à coller dans Claude Code.
+- **Mode basse consommation** : pendant la partie E de `prep-ordonnanceur`, il le bascule
+  lui-même quand l'agent le lui demande.
+- Ce qui n'a pas été relu après sa dernière retouche, dans les designs soumis :
+  `frame.md` (l'index des segments et l'histogramme du délai, puis son alignement sur les
+  graphes en trois temps, l'indicateur de présence d'un module et l'identité réservée d'un
+  monde) ; `ecs.md` (quatre noms, la liaison, l'identité d'un monde réservée avant lui) ;
+  `ordonnanceur.md` (le plan nul étendu à tout nœud d'un module absent, l'indicateur de
+  présence) ; `core.md` (deux alignements : le vidage des modules dans un nœud exclusif,
+  l'indicateur de présence créé par l'hôte des modules) ; `scene.md` (les corrections de
+  sa seconde lecture et ses alignements sur `commandes.md`). Ces passages passeront par la
+  lecture de conformité courte qui suit le report des réponses.
+- Points ouverts, écrits, à régler dans les lots : le lot L0 de `core.md` remplace, et ne
+  redéclare pas, les clés que le `Cargo.toml` racine porte déjà (`serde`, `clap`, `rmcp`,
+  options contraires au §10 de `commandes.md`), et retire `schemars` si aucune crate ne
+  s'en sert ; `reglages.md` déclare le fait `os.user_data_dir` (repli écrit : `t3dd_command`
+  trouve le dossier lui-même) ; `commandes.md` n'offre pas encore de quoi réserver la table
+  d'attente d'une piste (repli écrit dans `frame.md` §13) ; le propriétaire de
+  `examples/p1-simulation` est à fixer dans l'ordre des lots ; le vidage des modules au
+  nœud S5 se fait dans un nœud exclusif.
 - Choix faits par l'agent qui conduit pendant l'accord des designs, à relire à la porte :
   une seule copie de secours, au socle (`commandes.md` §3.4.1), que les réglages et la
   scène emploient ; `scene.changes.clear` est la seule commande `destroy` de P1, sous
@@ -437,22 +426,6 @@ par un questionnaire (DEC-088).
   jamais comme mesures. Choix d'architectes consignés au §13 de leur design : angles en
   degrés et unité déclarée par champ pour les arguments de commande ; toute écriture de
   fichier garde la version précédente.
-- Un nom venu d'Unreal est resté dans l'historique déjà en ligne : un nom de composant dans
-  un exemple de `core.md`, entré au premier brouillon (commit `d55b4a6`, poussé avec
-  `d09dc89`), trouvé par la relecture de conformité et remplacé (`ee9006c`). En vérifiant,
-  l'architecte a aussi renommé quatre types dont le nom existe dans le source d'Unreal pour
-  le même usage. Tout est corrigé vers l'avant ; l'historique en ligne n'est pas réécrit sans
-  sa décision (DEC-104 ne couvrait que ce qui n'était pas poussé). À lui de dire : laisser,
-  ou réécrire. Le contrôle automatique ne connaissait pas ce nom : il entre dans sa liste au
-  lot d'outillage.
-- Confirmer la lecture de DEC-105 par l'agent qui conduit (quatre conséquences, écrites dans
-  `docs/plan/decisions.md`), à la porte des designs ; de même celle de DEC-106 (cinq
-  sous-agents en même temps, pas cinq au total).
-- Dire s'il veut que l'audit de P0 fait par une autre session (`docs/audits/`, non committé,
-  avec une entrée dans `docs/README.md`) entre dans le dépôt : l'agent qui conduit n'y touche
-  pas. Ses deux défauts, rejoués et confirmés, sont pris dans le lot
-  `lot/P1-conformity-script-fixes` ; sa proposition d'enregistrement à la demande pour le
-  profileur était déjà prévue pour le lot d'outillage de P1.
 - À la porte de chaque chantier : relire les crates-frontière que l'agent a inscrites
   (DEC-086) ; le rapport les cite, avec leur dossier. Aucune pour l'instant.
 - Plus tard : la mesure d'écart et la mesure de stabilité de l'image (O-18), à la porte
@@ -470,6 +443,11 @@ Ce que les décisions du 2026-11-17 laissent à faire, sans attendre le maintene
 | DEC-094, DEC-100 | le contrôle « pas de script de build » dans `crate-graph` ; la commande du banc portée en Rust | lot d'outillage de P1, après amendement de `docs/design/workspace.md` |
 | lot `P1-prep-maths` | l'étape `bench` de `tools/check.sh`, écrite en avance, revient au lot LT ; `bench/shared` (`bench-runner` : état de la machine, verrou, attente du calme, conditions, masquage) recouvre le portage de `measure.sh` en Rust (DEC-100) : LT s'appuie sur lui ou l'absorbe ; `bench_projects` entre dans ce portage | lot d'outillage LT de `core.md` |
 | DEC-097 | remesurer la version expérimentale du compilateur avec du vrai code | rapport de P1 |
+| lot `P1-conformity-script-fixes` | reportés au contrôle de conformité : un `Cargo.toml` ou un `.cargo/config` dont le nom ne diffère que par la casse ; `lumens_gi` et ses voisins ; `include!` et `#[path]` vers un fichier non `.rs` ; les liens symboliques non lus ; le nom d'une crate (`name = "…"`, `tools/crates.tsv`) jamais passé au contrôle des noms ; les étapes de shader `mesh` et `task` ; la liste des langages généraux (`py`, `js`…) ; le contrôle des chemins locaux ; le nom de composant venu d'Unreal trouvé dans `core.md`, à ajouter à la liste du script | lot d'outillage LT de `core.md` |
+| DEC-117, DEC-108 | le contrôle « une feature compile partout, sauf celle marquée propre à une plateforme » ; le contrôle des valeurs en dur, bloquant (`reglages.md` Q5) | lot d'outillage LT |
+| DEC-118 | Rust 1.100 : `rust-toolchain.toml`, `cargo xtask build-time` adapté, ses tests ; chiffres de C-1 refaits | lot `lot/P1-toolchain-1-100`, après les deux lots en cours, jamais pendant une mesure |
+| DEC-109 | si `prep-maths` retient la bibliothèque de maths de Trillion3D, elle est versée dans `t3dd_math` | `core.md` §3.11, après la mesure |
+| DEC-110, DEC-113, DEC-116 | exigences pour les designs à venir : la fenêtre des modules (`editeur.md`, P3b) ; les sorties « test » et « production » (`application-native.md`, P7) ; la cadence adaptée au web (`export-web.md`, P8b) | briefs de P3b, P7, P8b, à l'ouverture de leur chantier |
 | DEC-105 | chaque design de P1 dit ce que ses règles donnent sur une très petite et une très grosse machine ; aucun défaut dépendant du matériel n'est un nombre mesuré ici ; `reglages.md` propose le moyen de le faire tenir par la macro et par C-9 | secondes passes des designs de P1, en cours |
 | DEC-095, DEC-096 | chemins de sources du build livré ; sélection du niveau de CPU au lancement | design `application-native.md`, en P7 |
 
@@ -565,3 +543,5 @@ Ce que les décisions du 2026-11-17 laissent à faire, sans attendre le maintene
 | 2026-11-17 | Relecture de conformité des sept designs, un agent par design, cinq sous-agents au plus à la fois : tous rendus « à reprendre », tous corrigés par leur architecte et recommittés (BROUILLON). Bloquants trouvés et levés : des actions sans commande dans `reglages.md`, `commandes.md`, `ecs.md` et `scene.md` (règle n°3) ; un nom de composant venu d'Unreal dans un exemple de `core.md`, déjà en ligne depuis le premier brouillon. Tranché par l'agent qui conduit : les noms repris tels quels d'une autre bibliothèque dans `ecs.md` prennent des noms à nous ; les essais compilés ne sont cités que comme preuve de faisabilité, jamais comme mesure, et leurs sources n'entrent pas dans le dépôt ; `xtask/**` et `tools/check.sh` ont un seul propriétaire, le lot d'outillage de `core.md` ; les demandes de bancs préparatoires entrent dans `docs/plan/P1-bancs-preparatoires/` ; à la naissance d'une piste, c'est le nœud des commandes globales qui fait résoudre ses réglages ; une seule copie de secours au socle pour toute écriture de fichier. Tour de clôture lancé, le dernier |
 | 2026-11-17 | Lot `lot/P1-conformity-script-fixes` livré (trois commits, base `d09dc89`) : le contrôle de conformité environ trois fois plus rapide (mesure de l'auteur, machine occupée), ses brèches fermées, et les trois défauts de l'audit de P0 corrigés (`allow` dans un `cfg_attr`, lints du workspace hérités par chaque manifeste, masquage des chemins de `measure.sh`). Non fait, reporté au lot d'outillage : le contrôle des chemins locaux, qui se déclencherait sur des données d'essai de `xtask`. Relecture complète en cours (nettoyage fait, recherche de défauts lancée) ; le mainteneur veut relancer un audit après sa fusion, à faire sur `develop`. Banc `prep-maths` : corrections du second tour rendues (`c022207`, `67ee291`, contrôles passés, essai à blanc seulement) ; troisième et dernier tour ouvert sur les seules corrections, nettoyage des trois zones fait |
 | 2026-11-17 | **Porte STOP-design de P1 atteinte : les sept designs passent à `SOUMIS`.** Avant cela, seconde lecture de conformité de chaque design sur ses corrections, puis une troisième et une quatrième sur les deux passages qui bougeaient encore : la copie de secours commune (`commandes.md` §3.4.1, reprise trois fois, confirmée prête) et le mécanisme des graphes (`ordonnanceur.md`, `frame.md`, `ecs.md`, ramené à une seule suite : compilé, lié, installé). Noms encore changés : `SystemNeed`, `write_queued_now`, `ValueToSerde`, `ParentLink`. La dernière lecture rendait « prêt à soumettre » avec quatre points ; trois sont corrigés sans nouvelle lecture (identité d'un monde réservée avant lui, plan nul pour tout nœud d'un module absent, tests rattachés au bon lot), le quatrième est devenu la forme retenue (le vidage des modules dans un nœud exclusif). Ce qui n'a pas été relu après sa dernière retouche, les points ouverts et l'état des mesures préparatoires (aucune faite) sont dans « En attente du mainteneur ». Présentation en mots simples : `docs/plan/P1-designs-en-mots-simples.md`. L'agent s'arrête sur les designs ; les bancs préparatoires et le lot de correction du script de conformité continuent |
+| 2026-11-17 | Réponses du mainteneur, par questionnaire, aux 41 questions des sept designs, aux lectures à confirmer et aux 27 choix faits en son absence : DEC-107 à DEC-119. Il valide chaque design après ses bancs préparatoires. Écarts au conseil : la bibliothèque de maths de Trillion3D versée dans le dépôt si elle gagne ; une fenêtre de l'éditeur pour choisir les modules ; aucun temps de compilation promis avant mesure ; la lumière indirecte active par défaut ; deux sorties « test » et « production » du jeu livré ; une bibliothèque éprouvée pour le stockage de l'ECS au-delà de 10 % de retard ; 120 pas par seconde, cadence adaptée à l'export web. Règles écrites : possession partagée d'infrastructure, features propres à une plateforme, l'outil de conformité seul à nommer Unreal. Audit de P0 de l'autre session supprimé à sa demande. |
+| 2026-11-17 | Conduite de P1 reprise dans OpenCode (`docs/plan/REPRISE-P1.md`), session principale sur Opus 5.5. Deux réponses du mainteneur : les sous-agents de code tournent sur Opus 5.5 (DEC-120) ; la relecture complète, qui ne tourne que dans Claude Code, y est lancée par le mainteneur sur un texte que l'agent lui donne (DEC-121). Lot `lot/P1-prep-maths` fusionné dans `develop` (commit `ecb70d1`) avec les phrases de documentation de sa conformité (`d02b84a`) ; `tools/check.sh` et `tools/check.sh bench` passent sur le commit du lot et sur celui de la fusion, dans des arbres propres ; `develop` poussée (`94137df`). Les architectes reportent les réponses dans les sept designs ; le lot `lot/P1-conformity-script-fixes` finit ses dernières retouches. |
