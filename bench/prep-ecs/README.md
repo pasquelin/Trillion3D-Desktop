@@ -438,8 +438,9 @@ sans connaître les blocs.
 
 ### Code généré
 
-Relevé le 2026-11-17 par `objdump -d` d'un build `release` à `apple-m2` gardant ses
-symboles (`--config profile.release.strip=false`) :
+Relevé le 2026-11-17 sur le commit `c07be57`, par `objdump -d` d'un build `release` à
+`apple-m2` de la variante `bevy-multi-threaded` (qui contient toutes les boucles) gardant
+ses symboles (`--config profile.release.strip=false`) :
 
 - `t1::integrate_chunk` (la tranche brute) : **vectorisée** (`fmul.4s`, `fadd.4s`).
 - `t1::integrate_chunk_tracked` (tranche suivie, `Position`, `f32` × 3) : **vectorisée**
@@ -449,15 +450,23 @@ symboles (`--config profile.release.strip=false`) :
   s'arrête au premier champ différent), la boucle restait scalaire. La forme mesurée est la
   forme vectorisée.
 - `t1::integrate_pose_chunk_tracked` (`PoseF64`, `f64` × 3 et quaternion `f32` × 4) :
-  **non vectorisée d'une ligne à l'autre** ; seules les opérations d'une ligne passent par
-  des registres de 2 `f64` (`fmul.2d`, `fcmeq.2d`). La même pose sans marques
-  (`integrate_pose_chunk`) est vectorisée (`ld3.4s`, `fcvtl`, `fmul.2d`).
+  **vectorisée d'une ligne à l'autre** depuis que `t1::pose_differs` compare les motifs de
+  bits (`to_bits()`) : la rotation recopiée n'est plus comparée à elle-même (une
+  comparaison de flottants `x != x` restait, vraie pour un NaN, et gardait la boucle
+  scalaire). Huit lignes par tour : vitesses par `ld3.4s`, élargies par `fcvtl`/`fcvtl2`,
+  `fmul.2d`, `fadd.2d`, comparaison par `cmeq.2d`, marques posées par `bit.16b` ; les
+  positions, de pas 40 octets, se chargent voie par voie (`ld1.d`). La même pose sans
+  marques (`integrate_pose_chunk`) l'est aussi (`ld3.4s`, `fcvtl`, `fmul.2d`).
 - `t1::integrate_chunk_rows` (ligne par ligne) : scalaire, une branche par ligne.
 - `part_f::pair_level` (addition de voisins, (b) par niveaux) : **vectorisée** par un
   chargement désentrelacé puis une addition verticale (`ld2.4s` puis `fadd.4s`) ;
   **l'addition par paires `faddp` n'apparaît pas** : le compilateur obtient le même
   résultat, au bit près, par l'autre forme. La somme en suite `f32` (a) reste scalaire
   (l'ordre des additions l'impose).
+- `hecs` en A7, le paquet parcouru par `for_each`, dans les deux formes (`iter-batched-scope`
+  sur un thread de la portée, `iter-batched-pool` dans la tâche du réservoir) :
+  **vectorisé**, quatre lignes de `Position` et `Velocity` par tour (`ldp q`, `fmul.4s`,
+  `fadd.4s`, `stp q`), la fin du paquet ligne par ligne.
 
 À refaire sur le commit mesuré : le code peut changer d'un commit à l'autre.
 
@@ -619,19 +628,20 @@ d'entités, dix mondes à la fois). La durée réelle sera dans `seconds` du ré
 
 ## Essai à blanc
 
-Le 2026-11-17, sur la machine de référence, sur le commit `481bf90` (sortie `trial.json`
-dans le dossier brut, non committée), toutes les parties, à tailles réduites :
-`T3DD_PREP_ECS_SAMPLES=1`, `RUNS=1`, `SIZES=10000`, 20 000 entités pour B, E, A6, A7 et A8,
-`C_SIZES=4096`, `F_SIZES=20000`, `A5_CHURN=1000`, 1 ms par échantillon et d'échauffement,
-`A8_SAMPLES=1`, partie D réduite (`D_STRUCTS=10`, `D_ENUMS=4`, `D_REPEATS=1`). Il a montré
-que les trois variantes se construisent avec le profil redit, ont le niveau et les options
-demandés, sans assertion de débogage ; que chaque cas de chaque candidate passe son
-contrôle (208 cas) ; que les lancements A7 à 1, 2, 4, 6 et 8 threads, les cinq processus de
-A8, le compte des allocations et les quatre options de la partie D tournent (graphe relevé :
-`serde` tire `syn` 3, `bevy_reflect` `syn` 2 et 3 et `unsynn`, `facet` `unsynn` seul) ; que
-le JSON a tous ses champs et chaque question sa table. Durée : 1 min 38 s, surtout les
-builds. Un premier essai, sur le code avant ses dernières retouches, avait tourné de même
-sans la partie D (198 cas).
+Le 2026-11-17, sur la machine de référence, sur le commit `c07be57` (sortie hors du dépôt,
+non committée), toutes les parties, à tailles réduites : `T3DD_PREP_ECS_SAMPLES=1`,
+`RUNS=1`, `SIZES=10000`, 20 000 entités pour B, E, A6, A7 et A8, `C_SIZES=4096`,
+`F_SIZES=20000`, `A5_CHURN=1000`, 1 ms par échantillon et d'échauffement, `A8_SAMPLES=1`,
+partie D réduite (`D_STRUCTS=10`, `D_ENUMS=4`, `D_REPEATS=1`). Il a montré que les trois
+variantes se construisent avec le profil redit, ont le niveau et les options demandés, sans
+assertion de débogage ; que chaque cas de chaque candidate passe son contrôle (224 cas :
+174 dans `main`, 10 par nombre de threads en A7, à 1, 2, 4, 6 et 8) ; que les lancements
+d'un tour sortent dans un ordre tiré, ceux de A8 en une manche des cinq candidates ; que le
+compte des allocations et les quatre options de la partie D tournent (`facet` dérive sans
+ses options par défaut ; graphe relevé : `serde` tire `syn` 3, `bevy_reflect` `syn` 2 et 3
+et `unsynn`, `facet` `unsynn` seul) ; que le JSON a tous ses champs et chaque question sa
+table. Durée : 1 min 44 s, dont 1 min 13 s de builds. Les essais précédents, sur `481bf90`
+et avant, avaient tourné de même (208 et 198 cas).
 
-La machine n'était pas au repos (d'autres sessions compilaient, charge de 485 % à la fin) :
+La machine n'était pas au repos (d'autres sessions compilaient et faisaient leurs essais) :
 aucun chiffre de ces essais n'est une mesure, aucun n'est publié.
