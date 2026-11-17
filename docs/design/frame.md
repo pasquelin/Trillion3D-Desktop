@@ -400,7 +400,12 @@ libre ──(lot de pas)──► en écriture ──(lot rendu)──► publi�
 - la **seule contre-pression** : un lot de n pas n'est lancé que si les pas publiés non pris plus
   n restent sous `max_pending_ticks` (n est réduit pour tenir) ; un emplacement ne porte donc
   jamais plus de `max_pending_ticks` pas, et l'index des segments de chaque emplacement est
-  réservé pour ce nombre, à la création de l'anneau (aucune constante, aucune croissance en
+  réservé pour ce nombre, à la création de l'anneau. **La limite effective est plafonnée à la
+  capacité réservée** : `max_pending_ticks`, et les deux réglages dont son défaut `auto` dérive
+  (`max_backlog_ticks`, `max_ticks_per_job`), prennent effet par le même rechargement de
+  l'anneau (`reload(resource("frame_slots"))`, au point de service de la piste) ; jusque-là, la
+  limite reste celle de l'anneau en place, et `frame.status` montre la valeur demandée et la
+  valeur effective (test `segment_index_never_grows`). Aucune constante, aucune croissance en
   marche) ; au-delà de `max_backlog_ticks` de retard, le temps est abandonné ;
   compté, journalisé, émis (`frame.time_dropped`, cause « sortie en retard ») ;
 - le lot de **service** d'une piste suspend les pas de **cette** piste seulement, pour au plus
@@ -495,9 +500,11 @@ types de tâche de l'ordonnanceur ni la part du stockage (`commandes.md` `1a9ad5
 boucle entre crates). Le nœud 1 est une tâche exclusive de ce design qui appelle, dans l'ordre,
 `World::drain_sent_commands` puis `apply_surface_writes` ; le nœud 2 est une tâche parallèle de ce
 design qui tient sa `StorageShare` et appelle `boundary_read_count` puis `play_boundary_reads`.
-**Chaque piste réserve sa table d'attente des enveloppes** (sortie pleine, `commandes.md` §5), de
-capacité `command.inbound_capacity`, à sa naissance au nœud S2, et la rend à son retrait : c'est
-`t3dd_command` qui la tient, sa vie suit celle de la piste. L'événement d'une commande appliquée
+**Chaque piste a sa table d'attente des enveloppes** (sortie pleine, `commandes.md` §5), de
+capacité `command.inbound_capacity`, tenue par `t3dd_command`, rendue au retrait de la piste. Ce
+que le design applique : elle est réservée à la **première frontière** de la piste, hors régime et
+comptée par C-2, faute d'une fonction de `t3dd_command` qui permette de la réserver au nœud S2
+(point ouvert, §13). L'événement d'une commande appliquée
 est `command.applied {invocation, name, status, track, tick}`.
 
 **Le budget ne vaut que pour les commandes des surfaces.** Une commande envoyée par un système au
@@ -746,9 +753,14 @@ extrapolé) et le compte (`frame.interpolation.starved`), et D augmente de
 **Le centile en temps constant, sans allocation.** Les retards des pas de la fenêtre sont gardés
 dans un anneau de `delay_window_ticks` valeurs, réservé quand le réglage prend effet, et comptés
 dans un histogramme fixe de 64 classes en progression géométrique, d'un 256ᵉ de pas à 4 pas (une
-classe couvre environ 12 % de sa valeur) ; au-delà, la dernière classe. Chaque pas ajoute une
-valeur et retire la plus ancienne (deux incréments) ; le centile se lit en parcourant au plus 64
-compteurs, et D prend la borne haute de la classe trouvée, ce qui l'arrondit vers le haut. Coût :
+classe couvre environ 12 % de sa valeur), plus une **dernière classe ouverte** pour tout retard
+au-delà de 4 pas. Chaque pas ajoute une valeur et retire la plus ancienne (deux incréments) ; le
+centile se lit en parcourant au plus 65 compteurs. S'il tombe dans une classe fermée, D prend sa
+borne haute, ce qui l'arrondit vers le haut ; s'il tombe dans la classe ouverte, D prend la
+**valeur brute** la plus grande parmi les retards de cette classe encore dans la fenêtre, tenue
+par une file monotone (pas, valeur) réservée pour `delay_window_ticks` entrées : chaque valeur y
+entre et en sort une fois, coût constant amorti. Aucun retard n'est donc ramené à 4 pas, et D
+n'est jamais sous-estimé, même sur une petite machine où un pas met plus de 4 pas à être pris. Coût :
 constant, quelle que soit la fenêtre ; zéro allocation ; fait par le nœud exclusif du lot d'image
 qui prend les emplacements, jamais par le conducteur.
 
@@ -1137,7 +1149,7 @@ a que des passages de propriété.
 | interpolation processeur | `RetainedVec` en SoA, plus un `FastMap` entité → rang pour l'ensemble inscrit | sortie | idem |
 | historique des images | un `SequencedRing` par étage de sortie, réservé une fois pour `span × frame.history.image_rate_ceiling_hz` enregistrements (16 000 par défaut) | session | une écriture par image ; **jamais redimensionné quand la cadence des images change** : à une cadence plus basse, l'anneau couvre plus que `span`, et au-delà du plafond, un peu moins, sans allouer |
 | historique des pas | un `SequencedRing` par piste, `span × frame.sim.rate_hz` enregistrements | piste | une écriture par pas ; refait seulement quand la cadence de **simulation** de la piste change (réglage `simulation`, rare, appliqué au service) : événement hors régime, compté par C-2 comme la croissance de la table des pistes, et hors de la fenêtre du test de C-2 |
-| retards de la mesure de D | anneau de `delay_window_ticks` valeurs et histogramme de 64 classes (§3.9) | étage de sortie | réservés quand le réglage prend effet ; aucune allocation par image |
+| retards de la mesure de D | anneau de `delay_window_ticks` valeurs, histogramme de 64 classes fermées et une ouverte, file monotone de la classe ouverte (`delay_window_ticks` entrées) (§3.9) | étage de sortie | réservés quand le réglage prend effet ; aucune allocation par image |
 
 **Budget en régime établi** : 0 allocation du tas (C-2), y compris en pause, pas-à-pas, sommeil,
 réveil, service sans module à installer ; 0 verrou ; aucune I/O.
@@ -1301,8 +1313,8 @@ raison, ou `build`.
 |---------|------|------------------------------|--------|-------|--------------------|:---:|:---:|:---:|
 | `frame.sim.rate_hz` | entier | 60 ; `machine = none` (choix de gameplay) ; `trillion3d:` export web §4.4, d'origine non établie (DEC-073) ; `to_measure: bench/latence-entree` (P2, C-7) ; en attente de la question 1 au mainteneur ; **`simulation`** | 1 à 1 000 | Hz | projet, scène, session ; author | `track` | `next_boundary` : appliqué à l'étape 1c du pas k, **la nouvelle cadence vaut à partir du pas k+1** (§3.3) | — |
 | `frame.sim.step_mode` | choix | `fixed` ; `machine = none` ; `reasoning:` rejeu exact (EX-11) ; **`simulation`** | `fixed`, `variable` | — | projet, session ; author | `track` | `next_boundary`, même règle que la cadence | — |
-| `frame.sim.max_ticks_per_job` | entier | 4 ; `machine = none` ; `trillion3d:` rattrapage de 4 pas, `to_measure: bench/frame-pipeline` | 1 à 64 | pas | projet, session ; author | `track` | `next_boundary` | — |
-| `frame.sim.max_backlog_ticks` | entier ou `auto` | `auto` = 2 × `max_ticks_per_job` ; `machine = none` ; `reasoning:` deux lots de rattrapage | 1 à 4 096 | pas | projet, session ; author | `track` | `next_boundary` | — |
+| `frame.sim.max_ticks_per_job` | entier | 4 ; `machine = none` ; `trillion3d:` rattrapage de 4 pas, `to_measure: bench/frame-pipeline` | 1 à 64 | pas | projet, session ; author | `track` | `reload(resource("frame_slots"), reason = "max_pending_ticks derives from it and sizes the segment index")` | — |
+| `frame.sim.max_backlog_ticks` | entier ou `auto` | `auto` = 2 × `max_ticks_per_job` ; `machine = none` ; `reasoning:` deux lots de rattrapage | 1 à 4 096 | pas | projet, session ; author | `track` | `reload(resource("frame_slots"), reason = "max_pending_ticks derives from it and sizes the segment index")` | — |
 | `frame.sim.variable.max_step_ticks` | entier ou `auto` | `auto` = `max_ticks_per_job` ; `machine = none` ; `reasoning:` jamais plus qu'un lot de rattrapage ; **`simulation`** | 1 à 64 | pas nominaux | projet ; author | `track` | `next_boundary` | — |
 | `frame.sim.variable.min_step_fraction` | entier | 64 ; `machine = none` ; `reasoning:` en mode variable, un pas par image : à 60 Hz nominaux, 1/64 de pas vaut 0,26 ms, soit 3 840 images par seconde ; la borne ne coupe donc aucune image réelle et ne sert qu'à refuser un pas de durée quasi nulle, où `SimStep.seconds` en `f32` perdrait sa précision relative ; **`simulation`** | 1 à 4 096 | diviseur | projet ; author | `track` | `next_boundary` | — |
 | `frame.time_scale` | réel | 1,0 ; `machine = none` ; `reasoning:` vitesse normale (ne change que l'heure de départ des pas) | 0,001 à 64 | — | scène, session ; author | `track` | `next_boundary` (nouvelle ancre réelle au retour du lot) | — |
@@ -1346,7 +1358,7 @@ Constantes gardées en dur :
 | nanosecondes par seconde | 10⁹ | constante physique |
 | taille et disposition d'un enregistrement de transformation | 64 octets, alignés sur 16 | format lu par la carte graphique (P3) |
 | format d'un enregistrement de l'historique | `t3dd.frame.record.v1` | identifiant de format |
-| classes de l'histogramme de D | 64, d'un 256ᵉ de pas à 4 pas, en progression géométrique | résolution de la mesure (environ 12 % par classe), sans effet sur le comportement puisque D est arrondi vers le haut et suivi d'une marge réglable ; un tableau de taille fixe qui garde le centile en temps constant |
+| classes de l'histogramme de D | 64 classes fermées, d'un 256ᵉ de pas à 4 pas, en progression géométrique, plus une classe ouverte au-delà | résolution de la mesure (environ 12 % par classe) : dans les classes fermées, D est arrondi vers le haut et suivi d'une marge réglable ; dans la classe ouverte, D prend la valeur brute mesurée (§3.9), donc aucune valeur n'est tronquée ; ce nombre ne règle que la précision de l'arrondi, pas la plage, et garde le centile en temps constant |
 
 ### Dans l'éditeur
 
@@ -1468,6 +1480,7 @@ celles qu'apportent `ecs.md` et `ordonnanceur.md` pour leurs emprunts vérifiés
 | présentation tardive et ensembles | basculer `LatePresented` et `CpuInterpolated` par `component.enable` / `component.disable`, lire par `entity.list` ; une entité immobile qui entre dans un ensemble est publiée | test `display_sets_follow_toggles` (lot L4) | l'ensemble de l'étage de sortie égale celui du monde après chaque pas |
 | deux échéances au même pas (CL-11) | deux systèmes posent `WakeAt` au même pas, dans les deux ordres | test `equal_wake_at_order_is_fixed` (lot L5) | même ordre, même monde |
 | contre-pression | sortie calée 5 puis 20 pas | `output_stall_bounded` | 5 : rien perdu ; 20 : abandon compté |
+| index des segments sans croissance | sortie calée ; `frame.sim.max_ticks_per_job`, `max_backlog_ticks` et `max_pending_ticks` relevés en marche, avant et après le point de service | test `segment_index_never_grows` (lot L1) | aucun emplacement ne porte plus de pas que sa capacité réservée ; 0 allocation avant le rechargement ; la nouvelle limite vaut après lui |
 | C-8, C-9 | chaque commande de §9 appelée par le terminal, MCP et UTCP (harnais de `commandes.md`) ; chaque réglage de §9 déclaré, lu, changé, relu, refusé hors bornes (harnais de `reglages.md`) | tests `frame_commands_reachable` et `frame_settings_declared` (lot L6) | 100 % |
 
 Exemple : `examples/p1-simulation`. Ce design y apporte la piste principale, l'étage de sortie
@@ -1668,7 +1681,7 @@ manifeste.
 | Lot | Contenu | Fichiers possédés | Dépend de | Critère de fin |
 |-----|---------|-------------------|-----------|----------------|
 | L0 squelette | modules déclarés, manifeste | `crates/t3dd_frame/Cargo.toml`, `crates/t3dd_frame/src/lib.rs` | design validé ; `t3dd_base`, `t3dd_alloc`, `t3dd_collections` fusionnées | `tools/check.sh` passe |
-| L1 temps et pistes | `SimInstant`, `SimClock`, `SimStep`, ancres (dû au début de l'intervalle), modes, échelle, pause, rattrapage, abandon, file datée, table des pistes qui grandit | `src/clock/**`, `src/track/**` | L0 | ancre exacte, rattrapage, abandon, reprise sans rafale, `time_scale_does_not_change_results`, `tracks_grow_without_restart` (monde factice) |
+| L1 temps et pistes | `SimInstant`, `SimClock`, `SimStep`, ancres (dû au début de l'intervalle), modes, échelle, pause, rattrapage, abandon, file datée, table des pistes qui grandit | `src/clock/**`, `src/track/**` | L0 | ancre exacte, rattrapage, abandon, reprise sans rafale, `segment_index_never_grows`, `time_scale_does_not_change_results`, `tracks_grow_without_restart` (monde factice) |
 | L2 conducteur | cycle, `ConductorWaiter`, `ParkWaiter`, `WakeHandle`, port, lots, anneau, contre-pression, constat du service | `src/conductor/**`, `src/ring/**` | L1 ; `t3dd_tasks` fusionnée avec le nœud exclusif | `tracks_run_concurrently`, `output_stall_bounded`, `refused_run_is_retried`, C-2 sur les passages |
 | L3 graphe du pas et service | gabarit du pas, nœuds 1, 2, 9, 10, réarmement, graphe et lot de service, budget | `src/step/**`, `src/service/**` | L2 ; `t3dd_ecs` fusionnée (nœuds de systèmes, d'application) | `step_order_is_fixed`, `system_commands_order_is_total`, `service_does_not_stop_other_tracks`, `service_respects_budget`, `disabled_module_has_no_node` |
 | L4 publication et interpolation | voies, enregistrement de 64 octets, canaux, interpolation processeur, D, mode `auto`, verrouillage, présentation tardive (interface) | `src/publish/**`, `src/interp/**`, `src/cadence/**` | L0 ; `t3dd_ecs`, `t3dd_math` fusionnées | `interpolation_*`, `publish_copies_only_moved`, `display_sets_follow_toggles` |
