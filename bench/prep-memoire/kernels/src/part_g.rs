@@ -13,6 +13,7 @@ use crossbeam_queue::ArrayQueue;
 use serde_json::json;
 use std::hint::{black_box, spin_loop};
 use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
 /// A record of the engine's log format: 128 bytes (`core.md` §3.5). A constant of the load, not
@@ -41,10 +42,11 @@ pub fn cases(p: &Params) -> Result<Vec<(Record, Job<'static>)>, String> {
             let params = json!({ "writers": writers });
             let shared = candidate == "crossbeam-shared-queue";
             let job: Job<'static> = Box::new(move |record, _round| {
+                let writers = writers.max(1);
                 let w = if shared {
-                    shared_queue(writers.max(1), window)?
+                    shared_queue(writers, window)?
                 } else {
-                    rings(writers.max(1), window)?
+                    rings(writers, window)?
                 };
                 w.write(record);
                 Ok(())
@@ -68,6 +70,7 @@ pub fn cases(p: &Params) -> Result<Vec<(Record, Job<'static>)>, String> {
 }
 
 /// What one window gave.
+#[derive(Default)]
 struct Outcome {
     writes: Histogram,
     pushes: u64,
@@ -125,15 +128,13 @@ fn rings(writers: usize, window: Window) -> Result<Outcome, String> {
     let (producers, consumers): (Vec<_>, Vec<_>) = (0..writers)
         .map(|_| rtrb::RingBuffer::<Entry>::new(window.per_writer))
         .unzip();
-    let producers: Vec<_> = producers.into_iter().map(std::sync::Mutex::new).collect();
-    let consumers = std::sync::Mutex::new(consumers);
+    let producers: Vec<_> = producers.into_iter().map(Mutex::new).collect();
+    let consumers = Mutex::new(consumers);
     let done = AtomicUsize::new(0);
     let results = on_threads(writers + 1, |k, barrier| {
         barrier.wait();
         if k == writers {
-            let mut consumers = consumers
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            let mut consumers = consumers.lock().unwrap_or_else(PoisonError::into_inner);
             let start = Instant::now();
             let mut read = 0u64;
             let mut sum = 0u64;
@@ -157,9 +158,7 @@ fn rings(writers: usize, window: Window) -> Result<Outcome, String> {
             black_box(sum);
             return (Histogram::new(), 0, 0, read, start.elapsed());
         }
-        let mut producer = producers[k]
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let mut producer = producers[k].lock().unwrap_or_else(PoisonError::into_inner);
         let (h, pushes, lost) = write_for(window, k, |entry| producer.push(entry).is_err());
         done.fetch_add(1, Ordering::Release);
         (h, pushes, lost, 0, Duration::ZERO)
@@ -202,13 +201,7 @@ fn shared_queue(writers: usize, window: Window) -> Result<Outcome, String> {
 }
 
 fn gather(results: Vec<(Histogram, u64, u64, u64, Duration)>) -> Outcome {
-    let mut outcome = Outcome {
-        writes: Histogram::new(),
-        pushes: 0,
-        lost: 0,
-        read: 0,
-        read_time: Duration::ZERO,
-    };
+    let mut outcome = Outcome::default();
     for (h, pushes, lost, read, time) in results {
         outcome.writes.merge(&h);
         outcome.pushes += pushes;

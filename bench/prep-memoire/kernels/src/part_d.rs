@@ -58,12 +58,13 @@ pub fn clock_cases<'a>(timing: &'a Timing) -> Vec<(Record, Job<'a>)> {
 pub fn monotony(p: &Params) -> Result<Vec<Record>, String> {
     let calls = p.whole("d1_monotony_calls")?;
     let threads = p.size("d1_monotony_threads")?.max(1);
+    let per_thread = calls / threads as u64;
+    let made = per_thread * threads as u64;
     let threads_before = platform::threads();
     black_box(quanta::Instant::now());
     let threads_after_first = platform::threads();
     let mut out = Vec::new();
     for clock in ["std", "quanta"] {
-        let per_thread = calls / threads as u64;
         let start = Instant::now();
         let results = on_threads(threads, |_, barrier| {
             barrier.wait();
@@ -98,10 +99,9 @@ pub fn monotony(p: &Params) -> Result<Vec<Record>, String> {
         record.samples(
             "ns_per_call_all_threads",
             "ns",
-            &[elapsed.as_nanos() as f64 * threads as f64
-                / (per_thread * threads as u64).max(1) as f64],
+            &[elapsed.as_nanos() as f64 * threads as f64 / made.max(1) as f64],
         );
-        record.note(json!({ "calls": per_thread * threads as u64 }));
+        record.note(json!({ "calls": made }));
         if clock == "quanta" {
             record.note(json!({
                 "threads_before_first_call": threads_before,

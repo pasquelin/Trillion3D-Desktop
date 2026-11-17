@@ -91,32 +91,27 @@ pub fn cases<'a>(p: &Params, timing: &'a Timing) -> Result<Vec<(Record, Job<'a>)
         let wide = Rc::new(draw_keys(n, &mut rng, key32));
         for candidate in CANDIDATES {
             let params = json!({ "count": n, "key": "u64" });
-            let keys = small.clone();
-            let case: Job<'a> = match candidate {
-                "hashbrown-foldhash" => job::<u64, hashbrown::HashMap<u64, u64>>(keys, timing),
-                "std-siphash" => job::<u64, std::collections::HashMap<u64, u64>>(keys, timing),
-                _ => job::<u64, hashbrown::HashMap<u64, u64, rustc_hash::FxBuildHasher>>(
-                    keys, timing,
-                ),
-            };
+            let case = candidate_job(candidate, small.clone(), timing);
             out.push((Record::new("F", candidate, params), case));
             let params = json!({ "count": n, "key": "32 bytes" });
-            let keys = wide.clone();
-            let case: Job<'a> = match candidate {
-                "hashbrown-foldhash" => {
-                    job::<[u8; 32], hashbrown::HashMap<[u8; 32], u64>>(keys, timing)
-                }
-                "std-siphash" => {
-                    job::<[u8; 32], std::collections::HashMap<[u8; 32], u64>>(keys, timing)
-                }
-                _ => job::<[u8; 32], hashbrown::HashMap<[u8; 32], u64, rustc_hash::FxBuildHasher>>(
-                    keys, timing,
-                ),
-            };
+            let case = candidate_job(candidate, wide.clone(), timing);
             out.push((Record::new("F", candidate, params), case));
         }
     }
     Ok(out)
+}
+
+/// The job of `candidate` on keys of type `K`.
+fn candidate_job<'a, K: Hash + Eq + Copy + 'a>(
+    candidate: &str,
+    keys: Rc<Keys<K>>,
+    timing: &'a Timing,
+) -> Job<'a> {
+    match candidate {
+        "hashbrown-foldhash" => job::<K, hashbrown::HashMap<K, u64>>(keys, timing),
+        "std-siphash" => job::<K, std::collections::HashMap<K, u64>>(keys, timing),
+        _ => job::<K, hashbrown::HashMap<K, u64, rustc_hash::FxBuildHasher>>(keys, timing),
+    }
 }
 
 fn job<'a, K: Hash + Eq + Copy + 'a, T: Table<K> + 'a>(
@@ -130,6 +125,7 @@ fn job<'a, K: Hash + Eq + Copy + 'a, T: Table<K> + 'a>(
             sequence::<K, T>(&keys)?;
         }
         let mut per_op: Vec<Vec<f64>> = vec![Vec::with_capacity(samples); OPERATIONS.len()];
+        let n = keys.present.len().max(1) as f64;
         for _ in 0..samples {
             let mut total = [Duration::ZERO; OPERATIONS.len()];
             let mut reps = 0u32;
@@ -140,7 +136,6 @@ fn job<'a, K: Hash + Eq + Copy + 'a, T: Table<K> + 'a>(
                 }
                 reps += 1;
             }
-            let n = keys.present.len().max(1) as f64;
             for (list, d) in per_op.iter_mut().zip(total) {
                 list.push(d.as_nanos() as f64 / (f64::from(reps) * n));
             }

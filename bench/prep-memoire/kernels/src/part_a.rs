@@ -1,8 +1,8 @@
 //! Part A: the global allocator of this build, under the loads A1 to A5 (A6 is read at the
 //! start of `main`).
 
-use crate::harness::{Job, Params, Record, mib, on_threads, sample, split, warm};
-use crate::platform::{Memory, memory};
+use crate::harness::{Job, Params, Record, mib, mib_or_nan, on_threads, sample, split, warm};
+use crate::platform::memory;
 use crate::{Timing, global};
 use crossbeam_queue::ArrayQueue;
 use serde_json::{Value, json};
@@ -273,7 +273,7 @@ fn a3<'a>(target: Target, keep: bool, threads: usize, c: Cycles, t: &'a Timing) 
                 let filled = start.elapsed();
                 let recording = cycle >= c.warmup;
                 if k == 0 && recording {
-                    full.push(memory().footprint.map_or(f64::NAN, mib));
+                    full.push(mib_or_nan(memory().footprint));
                 }
                 let release = Instant::now();
                 if keep {
@@ -293,13 +293,8 @@ fn a3<'a>(target: Target, keep: bool, threads: usize, c: Cycles, t: &'a Timing) 
         let (times, full): (Vec<_>, Vec<_>) = per_thread.into_iter().unzip();
         record.samples("us_per_cycle", "us", &times.concat());
         record.samples("footprint_at_full_mib", "MiB", &full.concat());
-        let read = |m: Memory, f: fn(&Memory) -> Option<u64>| f(&m).map_or(f64::NAN, mib);
-        record.samples(
-            "footprint_after_mib",
-            "MiB",
-            &[read(after, |m| m.footprint)],
-        );
-        record.samples("resident_after_mib", "MiB", &[read(after, |m| m.resident)]);
+        record.samples("footprint_after_mib", "MiB", &[mib_or_nan(after.footprint)]);
+        record.samples("resident_after_mib", "MiB", &[mib_or_nan(after.resident)]);
         record
             .note(json!({ "round": round, "before": before.to_json(), "after": after.to_json() }));
         Ok(())
@@ -382,6 +377,10 @@ pub fn a5(r: &Release) -> Record {
             _ => f64::NAN,
         }
     };
+    let back = |peak: Option<u64>, now: Option<u64>| match (peak, now) {
+        (Some(p), Some(n)) => mib(p) - mib(n),
+        _ => f64::NAN,
+    };
     let mut readings = Vec::new();
     for (ms, read_at, now) in &series {
         let returned_footprint = share(peak.footprint, before.footprint, now.footprint);
@@ -392,10 +391,6 @@ pub fn a5(r: &Release) -> Record {
                 let resident_back = (rp - rnow) as f64;
                 (resident_back - (fp as f64 - fnow as f64)) / resident_back
             }
-            _ => f64::NAN,
-        };
-        let back = |peak: Option<u64>, now: Option<u64>| match (peak, now) {
-            (Some(p), Some(n)) => mib(p) - mib(n),
             _ => f64::NAN,
         };
         record.samples(

@@ -7,6 +7,7 @@ use crate::pools::{BlockPool, FlatPool, Handle};
 use crate::{Timing, with_words};
 use serde_json::json;
 use std::hint::black_box;
+use std::rc::Rc;
 use std::time::{Duration, Instant};
 
 /// What the bench asks of a pool.
@@ -186,17 +187,18 @@ struct Orders {
 /// The cases of part C, as one group.
 pub fn cases<'a>(p: &Params, timing: &'a Timing) -> Result<Vec<(Record, Job<'a>)>, String> {
     let counts = p.sizes("c_counts")?;
+    let sizes = p.sizes("c_sizes")?;
     let block_bytes = p.size("c_block_bytes")?;
     let reserved = counts.iter().copied().max().unwrap_or(0);
     let seed = p.whole("seed")?;
     let mut out: Vec<(Record, Job<'a>)> = Vec::new();
     for &n in &counts {
         let mut rng = Rng::new(seed, &format!("part C orders {n}"));
-        let orders = std::rc::Rc::new(Orders {
+        let orders = Rc::new(Orders {
             get: rng.permutation(n),
             remove: rng.permutation(n),
         });
-        for &bytes in &p.sizes("c_sizes")? {
+        for &bytes in &sizes {
             for candidate in CANDIDATES {
                 let params = json!({ "count": n, "bytes": bytes });
                 let shape = Shape {
@@ -245,7 +247,7 @@ struct Shape {
 
 fn job<'a, const W: usize, P: Pool<Obj<W>> + 'a>(
     shape: Shape,
-    orders: std::rc::Rc<Orders>,
+    orders: Rc<Orders>,
     t: &'a Timing,
 ) -> Job<'a> {
     Box::new(move |record, round| {
@@ -264,6 +266,17 @@ fn job<'a, const W: usize, P: Pool<Obj<W>> + 'a>(
             Vec::with_capacity(samples),
             Vec::with_capacity(samples),
         );
+        // The operations of one sequence, by step of [`OPERATIONS`].
+        let half = (shape.n / 2).max(1) as f64;
+        let per = [
+            shape.n.max(1) as f64,
+            half * 2.0,
+            half,
+            half,
+            half,
+            half,
+            half,
+        ];
         for _ in 0..samples {
             // A sample: whole sequences, each on a fresh pool, until `sample` has passed.
             let mut total = [Duration::ZERO; OPERATIONS.len()];
@@ -279,16 +292,6 @@ fn job<'a, const W: usize, P: Pool<Obj<W>> + 'a>(
                 reps += 1;
             }
             answered.push(stale_answered as f64);
-            let half = (shape.n / 2).max(1) as f64;
-            let per = [
-                shape.n.max(1) as f64,
-                half * 2.0,
-                half,
-                half,
-                half,
-                half,
-                half,
-            ];
             for ((list, d), count) in per_op.iter_mut().zip(total).zip(per) {
                 list.push(d.as_nanos() as f64 / (f64::from(reps) * count));
             }

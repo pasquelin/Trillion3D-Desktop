@@ -3,6 +3,7 @@
 //! group, and the histogram of single timings.
 
 use serde_json::{Map, Value, json};
+use std::fmt::Write;
 use std::hint::black_box;
 use std::sync::Barrier;
 use std::time::{Duration, Instant};
@@ -36,11 +37,16 @@ impl Params {
         usize::try_from(self.whole(key)?).map_err(|_| format!("setting '{key}' too large"))
     }
 
-    pub fn sizes(&self, key: &str) -> Result<Vec<usize>, String> {
+    fn list(&self, key: &str) -> Result<&[Value], String> {
         self.values
             .get(key)
             .and_then(Value::as_array)
-            .ok_or_else(|| format!("setting '{key}' missing or not a list"))?
+            .map(Vec::as_slice)
+            .ok_or_else(|| format!("setting '{key}' missing or not a list"))
+    }
+
+    pub fn sizes(&self, key: &str) -> Result<Vec<usize>, String> {
+        self.list(key)?
             .iter()
             .map(|v| {
                 v.as_u64()
@@ -51,10 +57,7 @@ impl Params {
     }
 
     pub fn names(&self, key: &str) -> Result<Vec<String>, String> {
-        self.values
-            .get(key)
-            .and_then(Value::as_array)
-            .ok_or_else(|| format!("setting '{key}' missing or not a list"))?
+        self.list(key)?
             .iter()
             .map(|v| {
                 v.as_str()
@@ -183,7 +186,8 @@ impl Record {
         let mut id = format!("{part}/{candidate}");
         if let Some(map) = params.as_object() {
             for (key, value) in map {
-                id.push_str(&format!("/{key}={value}"));
+                // Writing into a String cannot fail.
+                let _ = write!(id, "/{key}={value}");
             }
         }
         Self {
@@ -196,24 +200,24 @@ impl Record {
         }
     }
 
+    /// The list `kind` of the metric `name`, made empty in `unit` at its first use.
+    fn metric(&mut self, name: &str, unit: &str, kind: &str) -> Option<&mut Vec<Value>> {
+        self.metrics
+            .entry(name.to_owned())
+            .or_insert_with(|| json!({ "unit": unit, kind: [] }))[kind]
+            .as_array_mut()
+    }
+
     /// Appends samples to the metric `name`, in `unit`.
     pub fn samples(&mut self, name: &str, unit: &str, values: &[f64]) {
-        let entry = self
-            .metrics
-            .entry(name.to_owned())
-            .or_insert_with(|| json!({ "unit": unit, "samples": [] }));
-        if let Some(list) = entry["samples"].as_array_mut() {
+        if let Some(list) = self.metric(name, unit, "samples") {
             list.extend(values.iter().map(|v| json!(v)));
         }
     }
 
     /// Adds the counts of `histogram` to the metric `name`, in nanoseconds.
     pub fn histogram(&mut self, name: &str, histogram: &Histogram) {
-        let entry = self
-            .metrics
-            .entry(name.to_owned())
-            .or_insert_with(|| json!({ "unit": "ns", "histogram": [] }));
-        if let Some(list) = entry["histogram"].as_array_mut() {
+        if let Some(list) = self.metric(name, "ns", "histogram") {
             list.extend(histogram.buckets());
         }
     }
@@ -246,9 +250,8 @@ pub fn interleave(
     rounds: usize,
     order_seed: u64,
     label: &str,
-    cases: Vec<(Record, Job<'_>)>,
+    mut cases: Vec<(Record, Job<'_>)>,
 ) -> Result<Vec<Record>, String> {
-    let mut cases = cases;
     let mut shuffle = Rng::new(order_seed, label);
     for round in 0..rounds {
         for k in shuffle.permutation(cases.len()) {
@@ -267,10 +270,10 @@ pub struct Histogram {
     counts: Vec<u64>,
 }
 
-const EXACT_BELOW: u64 = 1024;
 const EXACT_BITS: u32 = 10;
-const SUB_BUCKETS: u64 = 64;
+const EXACT_BELOW: u64 = 1 << EXACT_BITS;
 const SUB_BITS: u32 = 6;
+const SUB_BUCKETS: u64 = 1 << SUB_BITS;
 /// The largest power of two recorded; longer durations fall in the last bucket.
 const HIGHEST_BIT: u32 = 40;
 
@@ -344,6 +347,11 @@ impl Default for Histogram {
 /// Mebibytes, for the readings of memory.
 pub fn mib(bytes: u64) -> f64 {
     bytes as f64 / (1024.0 * 1024.0)
+}
+
+/// [`mib`] of a reading, NaN where the reading failed.
+pub fn mib_or_nan(bytes: Option<u64>) -> f64 {
+    bytes.map_or(f64::NAN, mib)
 }
 
 #[cfg(test)]

@@ -5,7 +5,7 @@
 //! and close it, as a frame of the engine would.
 
 use crate::global::{self, Count};
-use crate::harness::{Job, Params, Record, mib, split};
+use crate::harness::{Job, Params, Record, mib_or_nan, split};
 use crate::platform::memory;
 use crate::{Timing, with_words};
 use serde_json::json;
@@ -70,10 +70,11 @@ pub fn cases<'a>(
         })?,
         warmup: p.size("b_warmup_frames")?,
     };
+    let (sizes, thread_counts) = (p.sizes("b_sizes")?, p.sizes("b_threads")?);
     let mut out: Vec<(Record, Job<'a>)> = Vec::new();
     for &objects in &p.sizes("b_counts")? {
-        for &bytes in &p.sizes("b_sizes")? {
-            for &threads in &p.sizes("b_threads")? {
+        for &bytes in &sizes {
+            for &threads in &thread_counts {
                 for candidate in CANDIDATES {
                     let params = json!({ "objects": objects, "bytes": bytes, "threads": threads });
                     let plan = Plan {
@@ -133,7 +134,7 @@ fn job<'a, const W: usize>(
             "bumpalo-herd" => run.drive(
                 bumpalo_herd::Herd::new(),
                 true,
-                (0..threads).map(|_| ()).collect(),
+                vec![(); threads],
                 |herd, (), plan| {
                     let member = herd.get();
                     let start = Instant::now();
@@ -172,7 +173,7 @@ fn job<'a, const W: usize>(
             "bump-scope-pool" => run.drive(
                 bump_scope::BumpPool::<bump_scope::alloc::Global>::new(),
                 true,
-                (0..threads).map(|_| ()).collect(),
+                vec![(); threads],
                 |pool, (), plan| {
                     let bump = pool.get();
                     let start = Instant::now();
@@ -191,7 +192,7 @@ fn job<'a, const W: usize>(
             "blink-alloc" => run.drive(
                 blink_alloc::SyncBlinkAlloc::new(),
                 true,
-                (0..threads).map(|_| ()).collect(),
+                vec![(); threads],
                 |shared, (), plan| {
                     let blink = blink_alloc::Blink::new_in(shared.local());
                     let start = Instant::now();
@@ -339,14 +340,13 @@ impl Run<'_> {
         &self,
         shared: S,
         shared_reset: bool,
-        workers: Vec<W>,
+        mut workers: Vec<W>,
         alloc: impl Fn(&S, &mut W, &Plan) -> Spent + Sync,
         reset_shared: impl Fn(&mut S) + Sync,
         reset_worker: impl Fn(&mut W) + Sync,
     ) -> Result<Outcome, String> {
         let before = memory();
         let shared = RwLock::new(shared);
-        let mut workers = workers;
         let barrier = Barrier::new(self.threads);
         let total = self.frames.warmup + self.frames.per_run;
         let per_thread: Vec<ThreadOut> = std::thread::scope(|scope| {
@@ -384,10 +384,10 @@ impl Run<'_> {
                                 (spent, start.elapsed())
                             });
                             barrier.wait();
-                            let process = match (k, global::process_count(), process_before) {
-                                (0, Some(now), Some(then)) => Some(now.since(&then)),
-                                _ => None,
-                            };
+                            // Only thread 0 took a count before the frame: only it reads again.
+                            let process = process_before.and_then(|then| {
+                                global::process_count().map(|now| now.since(&then))
+                            });
                             if frame < self.frames.warmup {
                                 continue;
                             }
@@ -444,12 +444,8 @@ impl Run<'_> {
                 }
             }
         }
-        let delta = |a: Option<u64>, b: Option<u64>| match (a, b) {
-            (Some(a), Some(b)) => mib(a) - mib(b),
-            _ => f64::NAN,
-        };
-        outcome.footprint_kept_mib = delta(after.footprint, before.footprint);
-        outcome.resident_kept_mib = delta(after.resident, before.resident);
+        outcome.footprint_kept_mib = mib_or_nan(after.footprint) - mib_or_nan(before.footprint);
+        outcome.resident_kept_mib = mib_or_nan(after.resident) - mib_or_nan(before.resident);
         drop(workers);
         drop(shared);
         Ok(outcome)

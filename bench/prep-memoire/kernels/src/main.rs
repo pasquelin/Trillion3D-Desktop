@@ -129,7 +129,7 @@ impl Startup {
             global::ALLOCATOR,
             json!({ "first_small_bytes": FIRST_SMALL_BYTES, "first_large_bytes": FIRST_LARGE_BYTES }),
         );
-        let mib = |m: Option<u64>| m.map_or(f64::NAN, harness::mib);
+        let mib = harness::mib_or_nan;
         r.samples(
             "first_small_allocation_us",
             "us",
@@ -200,11 +200,11 @@ fn run(started: Startup) -> Result<(), String> {
         _ => return Err("the parameters are not a JSON object".into()),
     };
     let p = Params::new(values);
-    if p.text("allocator")? != global::ALLOCATOR {
+    let allocator = p.text("allocator")?;
+    if allocator != global::ALLOCATOR {
         return Err(format!(
-            "this build runs {}, the parameters are for {}",
-            global::ALLOCATOR,
-            p.text("allocator")?
+            "this build runs {}, the parameters are for {allocator}",
+            global::ALLOCATOR
         ));
     }
     let parts = p.names("parts")?;

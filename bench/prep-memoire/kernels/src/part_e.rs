@@ -10,7 +10,7 @@ use crate::global::{self, Count};
 use crate::harness::{Params, Record};
 use serde_json::json;
 use std::hint::{black_box, spin_loop};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
 /// What the known work does, counted by the bench itself.
 #[derive(Default, Clone, Copy)]
@@ -80,11 +80,18 @@ fn count_once(
     )
 }
 
+/// Records the verdict for one count: whether it is exact, as a sample, and the detail, as a note.
+fn record_verdict(record: &mut Record, known: Known, count: Option<Count>) {
+    let (exact, detail) = verdict(known, count);
+    record.samples("exact", "boolean", &[f64::from(u8::from(exact))]);
+    record.note(detail);
+}
+
 /// The verdicts for one count: each field the library gives against the known work, under the
-/// definition the library documents (see README.md, part E).
-fn verdict(known: Known, count: Option<Count>) -> serde_json::Value {
+/// definition the library documents (see README.md, part E); whether all of them hold.
+fn verdict(known: Known, count: Option<Count>) -> (bool, serde_json::Value) {
     let Some(c) = count else {
-        return json!({ "counted": null });
+        return (false, json!({ "counted": null }));
     };
     let name = global::COUNTER.unwrap_or("");
     let exact = match name {
@@ -105,7 +112,7 @@ fn verdict(known: Known, count: Option<Count>) -> serde_json::Value {
         }
         _ => false,
     };
-    json!({
+    let detail = json!({
         "counted": c.to_json(),
         "known": {
             "allocations": known.allocations,
@@ -116,7 +123,8 @@ fn verdict(known: Known, count: Option<Count>) -> serde_json::Value {
             "grown_bytes": known.grown_bytes,
         },
         "exact": exact,
-    })
+    });
+    (exact, detail)
 }
 
 /// Part E's exactness, alone and among `others` busy threads.
@@ -132,21 +140,12 @@ pub fn exactness(p: &Params) -> Result<Vec<Record>, String> {
 
     let mut alone = Record::new("E-exact", counter, json!({ "other_threads": 0 }));
     let (known, count) = count_once(blocks, grow_bytes, &mut holder);
-    let v = verdict(known, count);
-    alone.samples(
-        "exact",
-        "boolean",
-        &[f64::from(u8::from(v["exact"] == true))],
-    );
-    alone.note(v);
+    record_verdict(&mut alone, known, count);
 
     let mut crowded = Record::new("E-exact", counter, json!({ "other_threads": others }));
     let stop = AtomicBool::new(false);
-    let started = std::sync::atomic::AtomicUsize::new(0);
-    let mut result = None;
-    let holder_ref = &mut holder;
-    let result_ref = &mut result;
-    std::thread::scope(|scope| {
+    let started = AtomicUsize::new(0);
+    let (known, count) = std::thread::scope(|scope| {
         let mut handles = Vec::with_capacity(others);
         for _ in 0..others {
             handles.push(scope.spawn(|| {
@@ -161,20 +160,13 @@ pub fn exactness(p: &Params) -> Result<Vec<Record>, String> {
         while started.load(Ordering::SeqCst) < others {
             spin_loop();
         }
-        *result_ref = Some(count_once(blocks, grow_bytes, holder_ref));
+        let counted = count_once(blocks, grow_bytes, &mut holder);
         stop.store(true, Ordering::SeqCst);
         for h in handles {
             let _ = h.join();
         }
+        counted
     });
-    if let Some((known, count)) = result {
-        let v = verdict(known, count);
-        crowded.samples(
-            "exact",
-            "boolean",
-            &[f64::from(u8::from(v["exact"] == true))],
-        );
-        crowded.note(v);
-    }
+    record_verdict(&mut crowded, known, count);
     Ok(vec![alone, crowded])
 }

@@ -38,8 +38,13 @@ candidates, ni l'allocateur du système réglé autrement que par défaut.
 ### Candidates
 
 Versions de la demande, épinglées (`=`) dans `kernels/Cargo.toml` et figées par
-`kernels/Cargo.lock` ; licences contrôlées par `cargo deny` avec le `deny.toml` de la racine
-(licences, interdits et sources : ok). Les versions et licences résolues sont écrites dans
+`kernels/Cargo.lock` ; licences contrôlées par `cargo deny` avec le `deny.toml` de la racine,
+toutes features comprises (licences, interdits et sources : ok). `cargo deny` lit la
+licence que déclare chaque crate, pas celle du code C qu'elle embarque et compile. Celle-ci,
+relue pour ce banc, est dans la liste blanche : MIT pour mimalloc 2 et 3 et BSD-2-Clause
+pour jemalloc (fichiers de licence de la copie embarquée) ; MIT pour snmalloc, dont la
+crate est publiée depuis le dépôt même de la bibliothèque (sa copie embarquée n'a pas de
+fichier de licence). Les versions et licences résolues sont écrites dans
 le résultat (`result.resolved_versions`).
 
 | Partie | Candidate | Version | Options |
@@ -69,9 +74,8 @@ le résultat (`result.resolved_versions`).
 | relevés | `memory-stats` | 1.2.0 | défaut ; mémoire résidente (`resident_size`) |
 
 Témoins écrits par le banc (boucles de référence, aucune logique du moteur) : les deux
-pools de la partie C (`kernels/src/pools.rs`, chacun une centaine de lignes avec ses tests,
-au-delà de la « quarantaine de lignes » de la demande : la demande ne fixe que leur forme),
-le tas (`heap-box`) et la capacité gardée (`kept-capacity`) de la partie B.
+pools de la partie C (`kernels/src/pools.rs`, voir « Ce qui manque, ou diffère de la
+demande »), le tas (`heap-box`) et la capacité gardée (`kept-capacity`) de la partie B.
 
 ## Charge, partie par partie
 
@@ -255,7 +259,8 @@ du lecteur.
 - **Build.** Profil `release` du moteur redit dans `kernels/Cargo.toml` et redit à chaque
   build par `--config` (`opt-level=3`, `lto="fat"`, `codegen-units=1`, `panic="abort"`,
   `debug-assertions=false`, `overflow-checks=false`, `incremental=false`) ; un test exige
-  chaque clé du manifeste dans ces `--config`. Niveau de CPU `apple-m2` par `--config
+  chaque clé du manifeste dans ces `--config`, sauf `strip`, écartée comme dans `prep-maths`
+  (elle ne change aucune instruction mesurée). Niveau de CPU `apple-m2` par `--config
   'target.aarch64-apple-darwin.rustflags=["-C","target-cpu=apple-m2"]'`, comme
   `prep-maths`. Sans instrumentation (DEC-094). Ce que ces `--config` ne couvrent pas (un
   fichier de configuration de Cargo hors du dépôt qui ajouterait des `rustflags`, changerait
@@ -506,9 +511,9 @@ Recopiées de la demande ; le banc donne les chiffres, le design applique la rè
   près d'un million par build (1 000 cycles × 25 threads-cas × 4 tailles × 2 charges). Ils
   sont dans les JSON de chaque lancement, dans le dossier brut ; le résultat porte leurs
   statistiques et leur nombre.
-- **Témoins de la partie C** : plus longs que la « quarantaine de lignes » annoncée, parce
-  qu'ils offrent aussi le parcours, la capacité et les tests ; leur forme est celle de la
-  demande.
+- **Témoins de la partie C** : une centaine de lignes chacun, plus que la « quarantaine de
+  lignes » annoncée, parce qu'ils offrent aussi le parcours, la capacité et les tests ; leur
+  forme est celle de la demande.
 
 ## Comparaison avec Unreal
 
@@ -571,8 +576,8 @@ Estimée sur la construction du banc et l'essai à blanc, **pas mesurée** ; les
   dans un processus qui a déjà travaillé. Seuls A5 et A6 partent d'un processus neuf.
 - Les échantillons très courts (A1 à 16 octets, D1) : le pas d'un échantillon est de
   1 000 opérations ; la lecture de l'horloge y pèse à égalité pour toutes les candidates.
-- G : chaque écriture porte deux lectures de l'horloge (`clock_pair_ns`, à lire en regard)
-  ; un écart entre les candidates se lit au-delà de ce coût.
+- G : chaque écriture porte deux lectures de l'horloge (`clock_pair_ns`, à lire en
+  regard) ; un écart entre les candidates se lit au-delà de ce coût.
 
 ## Essai à blanc
 

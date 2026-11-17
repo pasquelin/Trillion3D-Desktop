@@ -207,11 +207,11 @@ const ALLOCATOR_CHANGING_PREFIXES: [&str; 11] = [
 struct Setting {
     variable: &'static str,
     key: &'static str,
-    default: Default,
+    default: SettingDefault,
     least: u64,
 }
 
-enum Default {
+enum SettingDefault {
     Whole(u64),
     List(&'static [u64]),
     Text(&'static str),
@@ -221,8 +221,17 @@ const fn whole(variable: &'static str, key: &'static str, default: u64, least: u
     Setting {
         variable,
         key,
-        default: Default::Whole(default),
+        default: SettingDefault::Whole(default),
         least,
+    }
+}
+
+const fn text(variable: &'static str, key: &'static str, default: &'static str) -> Setting {
+    Setting {
+        variable,
+        key,
+        default: SettingDefault::Text(default),
+        least: 0,
     }
 }
 
@@ -235,7 +244,7 @@ const fn list(
     Setting {
         variable,
         key,
-        default: Default::List(default),
+        default: SettingDefault::List(default),
         least,
     }
 }
@@ -250,7 +259,7 @@ const OBJECT_SIZES: [u64; 6] = [16, 32, 64, 128, 256, 512];
 /// Every setting of the bench but the lists of names (`T3DD_PREP_MEMOIRE_VARIANTS`,
 /// `T3DD_PREP_MEMOIRE_PARTS`, `T3DD_PREP_MEMOIRE_A5_MODES`). The whole numbers marked « over
 /// all runs » are split between the launches of a build; the others hold in each launch.
-const SETTINGS: [Setting; 49] = [
+const SETTINGS: [Setting; 50] = [
     whole("T3DD_PREP_MEMOIRE_RUNS", "runs", 3, 1),
     // Over all runs; per case, and per thread for a threaded load. Its least is checked apart
     // (10 for a measure).
@@ -442,29 +451,31 @@ const SETTINGS: [Setting; 49] = [
         4096,
         1,
     ),
+    // The one text: the name of the pressure reading of D2.
+    text(
+        "T3DD_PREP_MEMOIRE_D2_SYSCTL_NAME",
+        "d2_sysctl_name",
+        "kern.memorystatus_vm_pressure_level",
+    ),
 ];
-
-/// The one setting that is a text: the name of the pressure reading of D2.
-const TEXT_SETTINGS: [Setting; 1] = [Setting {
-    variable: "T3DD_PREP_MEMOIRE_D2_SYSCTL_NAME",
-    key: "d2_sysctl_name",
-    default: Default::Text("kern.memorystatus_vm_pressure_level"),
-    least: 0,
-}];
 
 /// The settings of the bench, as read.
 struct Params {
-    /// Every setting of [`SETTINGS`] and [`TEXT_SETTINGS`] by key.
+    /// Every setting of [`SETTINGS`] by key.
     values: Map<String, Value>,
     variants: Vec<&'static Variant>,
     parts: Vec<&'static str>,
     a5_modes: Vec<&'static str>,
-    recorded: Map<String, Value>,
+}
+
+/// The whole number `key` of the settings read, 0 when it is not one.
+fn whole_in(values: &Map<String, Value>, key: &str) -> u64 {
+    values.get(key).and_then(Value::as_u64).unwrap_or(0)
 }
 
 impl Params {
     fn whole(&self, key: &str) -> u64 {
-        self.values.get(key).and_then(Value::as_u64).unwrap_or(0)
+        whole_in(&self.values, key)
     }
     fn has(&self, part: &str) -> bool {
         self.parts.contains(&part)
@@ -512,18 +523,18 @@ fn read_setting(
         Ok(n)
     };
     Ok(match (&s.default, given) {
-        (Default::Whole(d), None) => json!(d),
-        (Default::Whole(_), Some(text)) => json!(number(&text)?),
-        (Default::List(d), None) => json!(d),
-        (Default::List(_), Some(text)) => {
+        (SettingDefault::Whole(d), None) => json!(d),
+        (SettingDefault::Whole(_), Some(text)) => json!(number(&text)?),
+        (SettingDefault::List(d), None) => json!(d),
+        (SettingDefault::List(_), Some(text)) => {
             let mut items: Vec<u64> = text.split(',').map(number).collect::<Result<_, _>>()?;
             items.sort_unstable();
             items.dedup();
             json!(items)
         }
-        (Default::Text(d), None) => json!(d),
-        (Default::Text(_), Some(text)) if !text.trim().is_empty() => json!(text.trim()),
-        (Default::Text(_), Some(_)) => {
+        (SettingDefault::Text(d), None) => json!(d),
+        (SettingDefault::Text(_), Some(text)) if !text.trim().is_empty() => json!(text.trim()),
+        (SettingDefault::Text(_), Some(_)) => {
             return Err(Stop::Usage(format!("{} is empty", s.variable)));
         }
     })
@@ -563,10 +574,10 @@ fn read_params(
     trial: bool,
 ) -> Result<Params, Stop> {
     let mut values = Map::new();
-    for s in SETTINGS.iter().chain(&TEXT_SETTINGS) {
+    for s in &SETTINGS {
         values.insert(s.key.to_owned(), read_setting(lookup, s)?);
     }
-    let get = |key: &str| values.get(key).and_then(Value::as_u64).unwrap_or(0);
+    let get = |key: &str| whole_in(&values, key);
     let least_samples = if trial {
         LEAST_TRIAL_SAMPLES
     } else {
@@ -589,13 +600,11 @@ fn read_params(
         ));
     }
     for key in ["b_sizes", "c_sizes"] {
-        let sizes = values
+        if values
             .get(key)
             .and_then(Value::as_array)
-            .cloned()
-            .unwrap_or_default();
-        if sizes
-            .iter()
+            .into_iter()
+            .flatten()
             .any(|s| !OBJECT_SIZES.contains(&s.as_u64().unwrap_or(0)))
         {
             return Err(Stop::Usage(format!(
@@ -628,7 +637,6 @@ fn read_params(
             .collect(),
         parts: read_names(lookup, "T3DD_PREP_MEMOIRE_PARTS", &ALL_PARTS)?,
         a5_modes: read_names(lookup, "T3DD_PREP_MEMOIRE_A5_MODES", &A5_MODES)?,
-        recorded: Map::new(),
     })
 }
 
@@ -742,13 +750,14 @@ fn launch_params(p: &Params, variant: &Variant, run: u64, parts: &[&str], a5_mod
     values.insert("allocator".into(), json!(variant.name));
     values.insert("parts".into(), json!(parts));
     values.insert("samples".into(), json!(share("samples_total")));
-    values.insert("a3_cycles".into(), json!(share("a3_cycles")));
-    values.insert("b_frames".into(), json!(share("b_frames")));
-    values.insert("b_count_frames".into(), json!(share("b_count_frames")));
-    values.insert(
-        "d1_monotony_calls".into(),
-        json!(share("d1_monotony_calls")),
-    );
+    for key in [
+        "a3_cycles",
+        "b_frames",
+        "b_count_frames",
+        "d1_monotony_calls",
+    ] {
+        values.insert(key.into(), json!(share(key)));
+    }
     let threads = if variant.counting {
         "counting_threads"
     } else {
@@ -785,8 +794,8 @@ impl Bench for PrepMemoire {
     }
 
     fn settings(&mut self, _root: &Path, trial: bool) -> Result<Value, Stop> {
-        let mut p = read_params(&setting_text, trial)?;
-        p.recorded = build_environment()?;
+        let p = read_params(&setting_text, trial)?;
+        let recorded = build_environment()?;
         let mut written = p.values.clone();
         written.insert(
             "variants".into(),
@@ -795,10 +804,7 @@ impl Bench for PrepMemoire {
         written.insert("parts".into(), json!(p.parts));
         written.insert("a5_modes".into(), json!(p.a5_modes));
         written.insert("cpu".into(), json!(CPU));
-        written.insert(
-            "build_environment".into(),
-            Value::Object(p.recorded.clone()),
-        );
+        written.insert("build_environment".into(), Value::Object(recorded));
         self.params = Some(p);
         Ok(Value::Object(written))
     }
@@ -855,7 +861,7 @@ impl Bench for PrepMemoire {
             .filter(|p| p["name"].as_str().is_some_and(|n| wanted.contains(&n)))
             .map(|p| json!({ "name": p["name"], "version": p["version"], "license": p["license"] }))
             .collect();
-        versions.sort_by_key(|v| v.to_string());
+        versions.sort_by_cached_key(Value::to_string);
         self.versions = json!(versions);
         self.toolchain = json!({
             "rustc": text_in(&kernels, "rustc", &["-vV"]).map_err(Stop::Failed)?,
@@ -1083,6 +1089,11 @@ impl Merged {
         Ok(())
     }
 
+    /// The names of its metrics: those of samples, then those of histograms.
+    fn metric_names(&self) -> impl Iterator<Item = &String> {
+        self.samples.keys().chain(self.histograms.keys())
+    }
+
     /// The statistics of `metric`, from its samples or its histogram.
     fn stats(&self, metric: &str) -> Option<Stats> {
         if let Some(values) = self.samples.get(metric) {
@@ -1093,7 +1104,7 @@ impl Merged {
 
     fn summary(&self) -> Value {
         let mut metrics = Map::new();
-        for name in self.samples.keys().chain(self.histograms.keys()) {
+        for name in self.metric_names() {
             let mut m = self.stats(name).map_or(json!({}), |s| s.to_json());
             m["unit"] = json!(self.units.get(name));
             m["source"] = json!(if self.samples.contains_key(name) {
@@ -1589,7 +1600,7 @@ fn readings(cases: &[&Merged]) -> Vec<Value> {
                 .filter(|c| c.part == *part)
                 .filter_map(|c| {
                     let mut picked = Map::new();
-                    for name in c.samples.keys().chain(c.histograms.keys()) {
+                    for name in c.metric_names() {
                         if !metrics.is_empty() && !metrics.contains(&name.as_str()) {
                             continue;
                         }
@@ -1900,7 +1911,7 @@ mod tests {
     #[test]
     fn every_setting_is_in_the_sheet() {
         let sheet = include_str!("../README.md");
-        for s in SETTINGS.iter().chain(&TEXT_SETTINGS) {
+        for s in &SETTINGS {
             assert!(sheet.contains(s.variable), "{}", s.variable);
         }
         for name in [

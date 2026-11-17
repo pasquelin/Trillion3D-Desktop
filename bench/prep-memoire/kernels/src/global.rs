@@ -30,11 +30,8 @@ use serde_json::{Value, json};
 ))]
 compile_error!("one global allocator per build: choose one feature at most");
 
-#[cfg(feature = "mimalloc3")]
-#[global_allocator]
-static GLOBAL: mimalloc::MiMalloc = mimalloc::MiMalloc;
-
-#[cfg(feature = "mimalloc2")]
+/// mimalloc 3 or 2: the same crate, the version chosen by its feature.
+#[cfg(any(feature = "mimalloc3", feature = "mimalloc2"))]
 #[global_allocator]
 static GLOBAL: mimalloc::MiMalloc = mimalloc::MiMalloc;
 
@@ -203,16 +200,11 @@ pub fn thread_count<R>(work: impl FnOnce() -> R) -> (R, Option<Count>) {
                 }),
             ),
             // `measure` runs its closure once: never reached.
-            None => unreachable_result(),
+            None => std::process::abort(),
         }
     }
     #[cfg(not(feature = "count-allocation-counter"))]
     {
         (work(), None)
     }
-}
-
-#[cfg(feature = "count-allocation-counter")]
-fn unreachable_result<R>() -> R {
-    std::process::abort()
 }
