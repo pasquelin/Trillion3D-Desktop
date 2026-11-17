@@ -130,8 +130,9 @@ retenu (`kernel_used`). Si aucune ne sépare, la partie A s'arrête et le dit (�
 inopérante »), et le repli s'applique. `T3DD_PREP_ORDONNANCEUR_A_KERNEL=chain` et
 `T3DD_PREP_ORDONNANCEUR_A_SATURATION_THREADS=0` rendent la première méthode seule. Les
 chiffres d'essai à blanc qui ont fait choisir cet ordre (rapport de 1,00 entre les deux
-threads seuls, de 3,8 à 4,0 tous cœurs occupés) sont **indicatifs** : des essais sur machine
-chargée, pas des mesures.
+threads seuls, de 3,8 à 4,0 tous cœurs occupés, pris en 1.99.1 ; à l'essai du 2026-11-18 en
+1.100.0 : 0,98 et 0,97 seuls, 4,02 tous cœurs occupés) sont **indicatifs** : des essais sur
+machine chargée, pas des mesures.
 
 **Charges.** N threads identiques, N ∈ {1, 4, 8, 12, 16}, 10 s de mesure après 2 s
 d'échauffement, une pause d'une seconde entre deux séries, pour chaque mode ; les séries
@@ -349,8 +350,8 @@ durent moins d'un pas de l'horloge (41,67 ns), est mesurée **par paquets** de f
   à `done`). Le coût d'une paire (10 000 paires) est mesuré dans chaque voleur et dans le
   propriétaire, à leur classe et sous la même forme de chronométrage que ce qu'ils mesurent,
   avant la barrière de départ (`steal_clock_overhead_ns`, `owner_clock_overhead_ns` ; la
-  classe relue, `stealer_classes_read`, `owner_class_read`) : de 16 à 18 ns à l'essai,
-  indicatif, environ 5 % d'un vol, du même ordre que la marge de 10 % de la règle. La
+  classe relue, `stealer_classes_read`, `owner_class_read`) : de 16 à 19 ns aux essais
+  (1.99.1 et 1.100.0), indicatif, environ 5 % d'un vol, du même ordre que la marge de 10 % de la règle. La
   commande en retranche la moyenne du p50 des vols réussis, la moyenne ÷ n du p50 de la
   poussée par élément, et la moyenne ÷ le nombre d'éléments retirés par frame qui en a
   retiré (`popped_kept` ÷ `pop_frames_kept`) du p50 du retrait, avant d'en tirer les seuils ;
@@ -445,8 +446,8 @@ lectures dont une règle lit la queue (la relecture complète et
 `hw.perflevel0.logicalcpu`, dont la règle lit le p99) et celles que le design ne fait qu'une
 fois, au démarrage (`detect()`, `available_parallelism()`, toutes les clés). Les autres (la
 relecture de classe, l'état thermique, le mode basse consommation, `activeProcessorCount`)
-durent moins d'un pas de l'horloge ou à peine plus (p50 de 42 ns à l'essai, indicatif, pour
-les trois premières) : elles sont chronométrées **par paquets** de `E_BATCH_READS` appels
+durent moins d'un pas de l'horloge ou à peine plus (un pas : 42 ns ; à l'essai du 2026-11-18,
+en 1.100.0, par paquets, p50 de 34 à 36 ns par lecture pour les trois premières, indicatif) : elles sont chronométrées **par paquets** de `E_BATCH_READS` appels
 (100 par défaut : environ 100 pas de l'horloge par échantillon pour une lecture d'un pas,
 assez pour que le pas pèse 1 % ; publié dans chaque entrée, `reads_per_timing`), le temps du
 paquet divisé par son nombre d'appels : **leurs centiles sont ceux de moyennes** sur un
@@ -775,19 +776,20 @@ qu'indicatif, et la règle de la primitive le dit sans trancher. Un essai n'éta
 repos, Q-S9 y sort « non mesuré », sa lecture publiée à côté
 (`calm_machine.reading_on_this_machine`).
 
-Dernier essai à blanc, indicatif et pas une mesure : le 2026-11-17, sur le commit `6bffb2f`,
-machine chargée par d'autres sessions (406 % au départ) ; 61 s en tout, dont 52 s de
-programme mesuré, builds de la partie F compris. Les huit threads de C1 ont relu la classe
-interactive. C1, p50 par paquet plein, en ns, avec puis sans le coût de l'horloge (la
-moyenne mesurée dans les voleurs pour le vol, dans le propriétaire pour la poussée et le
-retrait) :
+Dernier essai à blanc, indicatif et pas une mesure : le 2026-11-18, sur le commit `af0400f`,
+toolchain 1.100.0 ; machine chargée par d'autres sessions (385 % au départ, un compilateur
+d'une autre session en marche) ; 53 s de lancement, builds de la partie F compris. Q-S9 sort
+« non mesuré » (essai, compilateur), sa lecture publiée à côté. Les huit threads de C1 (le
+propriétaire et sept voleurs) ont relu la classe interactive. C1, p50 par paquet plein, en
+ns, avec puis sans le coût de l'horloge (la moyenne mesurée dans les voleurs pour le vol,
+dans le propriétaire pour la poussée et le retrait) :
 
 | n | horloge, voleurs | horloge, propriétaire | vol réussi | sans | poussée | sans | retrait | sans |
 |---|------------------|-----------------------|------------|------|---------|------|---------|------|
-| 32 | 17,21 | 16,45 | 365,72 | 348,50 | 129,60 | 129,08 | 210,36 | 209,24 |
-| 64 | 17,30 | 16,48 | 367,28 | 349,97 | 110,96 | 110,71 | 192,44 | 191,85 |
-| 200 | 17,75 | 16,51 | 387,95 | 370,21 | 136,17 | 136,08 | 192,75 | 192,53 |
-| 1 000 | 17,24 | 16,36 | 365,89 | 348,65 | 138,06 | 138,05 | 221,12 | 221,06 |
+| 32 | 18,51 | 16,60 | 571,00 | 552,50 | 107,50 | 106,98 | 159,09 | 158,23 |
+| 64 | 18,24 | 16,43 | 609,79 | 591,56 | 105,49 | 105,23 | 148,55 | 148,12 |
+| 200 | 17,84 | 16,58 | 424,60 | 406,76 | 174,50 | 174,42 | 273,05 | 272,74 |
+| 1 000 | 18,09 | 16,49 | 393,28 | 375,18 | 157,44 | 157,42 | 256,46 | 256,41 |
 
 ## Écarts à la demande, en un coup d'œil
 
