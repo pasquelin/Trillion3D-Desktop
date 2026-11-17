@@ -101,7 +101,7 @@ Questions de la spec :
 | `Q-3` modules rechargeables, migration d'état | P7, `code-de-jeu.md`. |
 | `Q-4` greffon ajouté ou retiré sans recompiler | Sans objet en P0. P7. |
 | `Q-5` ordre relatif des greffons | P1, puis P7. |
-| `Q-6` cache et reproductibilité | `Cargo.lock` versionné ; preuve de coût nul construite en `--locked` ; toolchain épinglée à 1.99.1 ; provenance complète dans chaque résultat. Cache : aucun en P0. |
+| `Q-6` cache et reproductibilité | `Cargo.lock` versionné ; preuve de coût nul construite en `--locked` ; toolchain épinglée à 1.100.0 (DEC-118) ; provenance complète dans chaque résultat. Cache : aucun en P0. |
 | `Q-7` budget de démarrage dû aux modules | Rien ne se charge. Seul coût connu : 200 ms de calibration du client Tracy dans un build instrumenté (§5). Budget fixé en P1. |
 | `Q-8` binaire modulaire pour l'éditeur, monolithique pour le jeu ? | Un seul modèle de liaison : statique. Une liaison dynamique en dev n'entre que sur un gain mesuré (EX-5) ; rien ne l'a justifiée en P0. |
 
@@ -534,10 +534,12 @@ une série parmi d'autres, pas un état stable. À remesurer en P1 et à chaque 
 
 **Toolchain (tâche 6, DEC-045 ; fiche, « Toolchain »).**
 
-- **Décision : épinglée à 1.99.1** (`rust-toolchain.toml`). Cargo 1.100 change la
-  disposition de son dossier de build, et les tests de l'outil de mesure n'ont tourné
-  qu'avec 1.99. L'épinglage avance quand ils passent avec la nouvelle disposition, et les
-  chiffres de temps de build se refont alors.
+- **Décision : épinglée à 1.100.0** (`rust-toolchain.toml`, DEC-118), la stable du
+  2026-11-12. P0 l'avait épinglée à 1.99.1 parce que Cargo 1.100 change la disposition de
+  son dossier de build ; l'outil de mesure n'avait rien à adapter : il suit les fichiers
+  que lui annoncent les messages JSON de Cargo, pas les chemins du dossier, et ses tests
+  passent en 1.100.0. Les chiffres de temps de build de ce §3.5 ont été pris en 1.99.1 ;
+  ceux de C-1 se refont en P1 avec 1.100.0.
 - **Ce que la nightly ferait gagner** (`nightly-2026-11-16`) :
   - la nightly seule, configuration finale : à froid 3,948 s (3,912 – 4,013) puis
     4,043 s (3,991 – 4,098), contre la série stable publiée, 4,454 s (4,381 – 4,611) :
@@ -824,7 +826,7 @@ ne se transpose pas à un moteur.
 | Backend Cranelift | https://raw.githubusercontent.com/rust-lang/rustc_codegen_cranelift/main/Readme.md (sans date) ; https://doc.rust-lang.org/cargo/guide/build-performance.html | gain à froid non établi ; rien en incrémental | non : nightly, plancher de CPU refusé | `bench/resultats/P0/cranelift.txt` et les séries de §3.5 |
 | Frontal parallèle (`-Zthreads`), `-Zshare-generics`, `-Zembed-metadata=no` | guide de performance de Cargo ; https://doc.rust-lang.org/nightly/cargo/CHANGELOG.html | aucun gain lisible sur le squelette | non : nightly | `bench/resultats/P0/variantes/nightly-*-threads8*.json` ; à remesurer en P1 |
 | « Relink, don't rebuild » ; backend TPDE | https://goals.rust-lang.org/2026/roadmap-fast-builds.html | moins de recompilation des dépendants ; génération de code plus rapide | non pour l'instant : nightly ; état de TPDE non vérifié | à revoir à chaque chantier |
-| `build.build-dir` (stable 1.91) ; nouvelle disposition du dossier de build (1.100) | CHANGELOG de Cargo | dossiers intermédiaires séparés | oui pour `build.build-dir` : l'outil l'épingle ; 1.100 attendra (§3.5) | protocole de §3.4 |
+| `build.build-dir` (stable 1.91) ; nouvelle disposition du dossier de build (1.100) | CHANGELOG de Cargo | dossiers intermédiaires séparés | oui pour `build.build-dir` : l'outil l'épingle ; 1.100 prise (DEC-118), l'outil suit les messages JSON de Cargo (§3.5) | protocole de §3.4 |
 | `build.warnings` (stable 1.97) | CHANGELOG de Cargo | garde les options de `.cargo/config.toml` en CI | oui (lot 4) | CI de fin de chantier |
 | sccache ; cache entre workspaces de Cargo | https://raw.githubusercontent.com/mozilla/sccache/main/docs/Rust.md ; https://goals.rust-lang.org/2026/cargo-cross-workspace-cache.html | premier build d'un arbre neuf | non pour l'instant : rien à amortir | non mesuré ; question reposée en P1 |
 | Noyaux choisis à l'exécution derrière `is_aarch64_feature_detected!` | https://doc.rust-lang.org/std/arch/macro.is_aarch64_feature_detected.html, contredite sous macOS par l'essai du lot 3 | `bf16`, `i8mm` dans un exécutable au plancher | recommandé pour Apple, P7 | `bench/resultats/P0/niveaux-cpu.txt` |
@@ -904,7 +906,7 @@ comportement est une option avec son défaut, ou une valeur de configuration du 
 | `opt-level` de `cc`, `shlex`, `find-msvc-tools` en dev | entier | 0 : mesure (§3.5) ; à remesurer en P1 | 0 à 3 | — | projet | build | — |
 | profils `release` et `profiling` | table | T-BUILD-1, DEC-067 ; `profiling` hérite du release et garde symboles et tables de lignes | valeurs de Cargo | — | projet | build | — |
 | niveau de CPU | texte | `apple-m1` : plancher du brief (T-BUILD-2) | niveaux de LLVM | — | plateforme | build | — |
-| toolchain | texte | `1.99.1` : version de la machine ; 1.100 attend les tests de l'outil (§3.5) | versions stables | — | projet | build | — |
+| toolchain | texte | `1.100.0` : DEC-118 ; les chiffres de P0 ont été pris en 1.99.1 (§3.5) | versions stables | — | projet | build | — |
 | éditeur de liens en dev | choix | celui d'Apple, par défaut : mesure (§3.5) | — | — | plateforme | build | — |
 | réglages de `deny.toml` | table | liste blanche (DEC-061) ; seuil de confiance 0,9 ; versions multiples : avertissement ; jokers refusés sauf chemins ; versions retirées refusées | — | — | projet | CI | — |
 | délais des jobs de CI | entiers | 45, 20 et 120 minutes : n'arrêtent qu'un job bloqué | — | min | projet | CI | — |
@@ -1155,6 +1157,7 @@ pour l'instrumentation.
 | 2026-11-17 | Éditeur de liens d'Apple par défaut ; pas de Cranelift ; aucune liaison dynamique activée ; `debug = "line-tables-only"` gardé. | Mesures du lot 3 (`bench/temps-de-build/README.md`) : `lld` ne lit pas le SDK de macOS 27 ; Cranelift demande la nightly (DEC-045), refuse le plancher `apple-m1` et ne gagne rien en incrémental ; les autres écarts sont dans le bruit. Pratique des autres moteurs en Rust sous macOS : éditeur de liens du système. |
 | 2026-11-17 | Le mécanisme de sélection du niveau de CPU au lancement n'est pas livré en P0 : seul le plancher `apple-m1` est activé, et la recette d'un build au niveau de la machine est écrite. Recommandation du lot 3, à trancher en P7 : sur Apple, un seul exécutable au plancher et des noyaux choisis à l'exécution ; sur x86-64, un exécutable par niveau et un lanceur. | Brief P0, tâche 5 : « décrire le mécanisme de sélection ». Vérifié sur la machine : la détection à l'exécution répond juste sous macOS. C'est un écart à T-BUILD-2, déclaré dans le design. |
 | 2026-11-17 | La toolchain est épinglée à 1.99.1, la version de la machine de référence, et non à la stable du jour (1.100.0, sortie le 2026-11-12). | Brief P0, tâche 6. Cargo 1.100 change la disposition de son dossier de build, et les tests de l'outil de mesure n'ont tourné qu'avec 1.99 ; l'épinglage avance quand ils passent avec la nouvelle disposition, et les chiffres se refont alors. |
+| 2026-11-17 | La toolchain passe à 1.100.0 (DEC-118) ; la ligne précédente est remplacée. L'outil de mesure n'avait rien à adapter à la nouvelle disposition du dossier de build : il suit les fichiers que lui annoncent les messages JSON de Cargo, pas les chemins du dossier, et ses tests passent en 1.100.0. Les chiffres de P0 restent ceux de 1.99.1 ; ceux de C-1 se refont en P1. | DEC-118 ; lot `P1-toolchain-1-100` et sa relecture complète. Cargo 1.100 rend stables ses propres lints : `unused_workspace_dependencies` est permis dans le workspace, la pile imposée y étant déclarée avant usage (`04-stack-imposee.md`) ; `unused_dependencies` est refusé, dans le workspace par `build.warnings`, dans les projets de `bench/` par leur table `[lints.cargo]`. |
 | 2026-11-17 | Pas de cache de build partagé entre arbres de travail pour l'instant. | Mesure du lot 3 : le premier build d'un arbre neuf coûte moins d'une seconde pour le moteur, quatre pour l'exemple. La question se repose en P1 et se tranche avant P2, à l'arrivée des grosses dépendances. |
 | 2026-11-17 | Le verrou « un seul banc à la fois sur la machine » est tenu par la commande du banc (`bench/temps-de-build/measure.sh`), qui refuse aussi de partir quand un compilateur ou une mesure tourne, attend une machine calme et relève les conditions. Ses seuils sont des réglages : charge totale 400 %, attente 600 s. L'outil `cargo xtask build-time`, lancé directement, ne tient que le verrou de son dossier de build. | `bench/README.md` : un seul banc à la fois ; relecture complète du lot 3. La limite de 400 % est un raisonnement (quatre cœurs sur douze), pas une mesure. |
 | 2026-11-17 | Les séries publiées ont été reprises après la correction du script du banc au second tour de relecture, qui changeait la règle d'attente : elles sortent de sa version `2f6a5f7`, lancée sur le commit `25c918e`. Elles n'ont **pas** été reprises après les trois retouches suivantes du script : le nettoyage du troisième tour (`e5d4741`), le verrou pour toute la machine, le refus quand l'outil de mesure tourne et la lecture des réglages (`46754db`), puis l'en-tête seul (`b9888dc`). Les variantes, qui portent les choix du lot, sortent elles des premières versions du protocole (sans attente, puis attente sur le seul processus le plus occupé) et n'ont pas été reprises non plus. | `docs/agents/mesures.md` : « un chiffre sorti d'un banc corrigé depuis ne se publie pas ». Deux comparaisons avec un faux `cargo`, pour une série lancée seule avec les réglages par défaut : le relecteur du troisième tour entre la version `2f6a5f7` et le nettoyage ; l'implémenteur entre la version `2f6a5f7` et la version finale, sur les trois mesures (statut, sorties, relevé, journal, commande reçue par `cargo`) : aucune différence. Aucune des 75 séries n'en chevauche une autre. Limites : la boucle d'attente n'a pas été comparée sous une charge au-dessus de la limite, et les scripts de comparaison ne sont pas versionnés. Pour les variantes : l'outil qui chronomètre n'a pas changé, et chaque variante a tourné à côté de son témoin. La règle prise à la lettre demande une reprise : une commande par série, si le mainteneur la veut (fiche du banc, « La règle et le choix »). |
@@ -1192,8 +1195,8 @@ une règle : ces deux propositions attendent le mainteneur.
 - **Le profil `profiling` hérite de la LTO complète** : non chronométré, mais le release
   dont il hérite coûte 2,112 s après une seule ligne changée
   (`bench/resultats/P0/variantes/exemple-release-incremental-apple-m1.json`).
-- **La toolchain est épinglée** : passer à 1.100 demande que les tests de l'outil passent
-  avec la nouvelle disposition, puis de refaire les chiffres.
+- **La toolchain a changé depuis les chiffres de P0** : ils ont été pris en 1.99.1, la
+  toolchain est 1.100.0 (DEC-118) ; ceux de C-1 se refont en P1.
 - **Coût de la CI** : non mesuré (§3.6).
 - **Version de Tracy** : le profileur de la machine doit rester à la version du client
   embarqué (0.14.1) ; à recompiler quand `tracy-client` passera à 0.15.0.

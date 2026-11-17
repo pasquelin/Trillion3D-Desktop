@@ -35,3 +35,8 @@ allow_attributes_without_reason = "deny"
 mem_forget = "deny"
 undocumented_unsafe_blocks = "deny"
 multiple_unsafe_ops_per_block = "deny"
+
+# A dependency declared and never used is refused, as `build.warnings` refuses it in the
+# workspace: the bench step of tools/check.sh refuses the warnings of rustc and clippy only.
+[lints.cargo]
+unused_dependencies = "deny"

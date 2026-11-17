@@ -49,7 +49,8 @@ squelette, son chiffre est trivial. La charge « exemple » est la seule du dép
 ## Protocole
 
 - **Build** : profil dev (release là où c'est dit), niveau de CPU `apple-m1` (plancher de
-  `.cargo/config.toml`) sauf variante, toolchain épinglée 1.99.1 sauf la série nightly.
+  `.cargo/config.toml`) sauf variante, toolchain épinglée 1.99.1 au moment des séries (1.100.0 depuis, DEC-118) sauf la série
+  nightly.
 - **Répétitions** : 5 essais par série ; la médiane est publiée, avec le plus court et le
   plus long essai. Jamais le meilleur essai.
 - **Échauffement** : un build non chronométré avant les essais de chaque série (l'outil
@@ -247,7 +248,7 @@ les champs de la dernière colonne.
 | `T3DD_BENCH_LOAD_LIMIT_PERCENT` | 400 | 400 | ne diffère pas ; le défaut : quatre cœurs, au-delà les autres programmes prennent des cœurs performance (8 sur 12) | ligne `settings` du relevé ; absente des relevés antérieurs à `2f6a5f7` |
 | `T3DD_BENCH_WAIT_LIMIT_SECONDS` | 600 | 600 | ne diffère pas ; une nuit de mesures n'attend pas sans fin un programme qui ne s'arrête pas | ligne `settings` du relevé |
 | `T3DD_BENCH_POLL_SECONDS` | 10 | 10 | ne diffère pas | ligne `settings` du relevé |
-| toolchain | 1.99.1 ; `nightly-2026-11-16` pour les variantes nightly | 1.99.1 (`rust-toolchain.toml`) | chiffrer la nightly (DEC-045) | `environment.RUSTUP_TOOLCHAIN` et `toolchain` du JSON |
+| toolchain | 1.99.1 ; `nightly-2026-11-16` pour les variantes nightly | 1.99.1 (`rust-toolchain.toml` au moment des séries) | chiffrer la nightly (DEC-045) | `environment.RUSTUP_TOOLCHAIN` et `toolchain` du JSON |
 | `SDKROOT` | `…/CommandLineTools/SDKs/MacOSX26.5.sdk` pour les variantes « sdk26 » | non posé : le SDK de Xcode 27.2 | lld ne lit pas le SDK 27.2 | `environment.SDKROOT` du JSON, ligne `env` du relevé |
 | `target.aarch64-apple-darwin.rustflags` | ajouts par `--config` : `linker=rust-lld`, `prefer-dynamic`, `target-cpu=apple-m2`, `target-cpu=native`, `-Z threads=8` | `["-C","target-cpu=apple-m1"]` | la variante mesurée | `parameters.cargo_arguments` et `measured_command` du JSON |
 | `profile.dev.*` | ajouts par `--config` : `debug="full"`, `codegen-backend="cranelift"`, `build-override.opt-level=0`, `package.cc`, `shlex`, `find-msvc-tools` au niveau 0 | les valeurs de `Cargo.toml` à chaque commit | la variante mesurée | `parameters.cargo_arguments` et `measured_command` du JSON |
@@ -624,9 +625,11 @@ numéros de ligne, pas ses noms de fonctions.
 
 ### Toolchain (tâche 6)
 
-`rust-toolchain.toml` épingle `channel = "1.99.1"`, mêmes composants. Dans l'arbre :
-`rustc 1.99.1 (58cf8f9c3 2026-10-13)`, `cargo 1.99.1 (5f94df478 2026-08-27)`, et
-`tools/check.sh` passe en entier. La 1.100.0 n'est pas prise : voir « Pièges connus ».
+Les chiffres publiés ici ont été pris en 1.99.1 : `rust-toolchain.toml` épinglait alors
+`channel = "1.99.1"` (`rustc 1.99.1 (58cf8f9c3 2026-10-13)`,
+`cargo 1.99.1 (5f94df478 2026-08-27)`). La toolchain est maintenant 1.100.0, mêmes
+composants (DEC-118) ; les chiffres de C-1 se refont en P1 avec elle. L'outil de mesure
+n'avait rien à adapter : voir « Pièges connus ».
 
 Ce que la nightly ferait gagner (`nightly-2026-11-16`, rustc 1.102.0-nightly). Chaque
 écart est lu face à la plus grande dispersion de son build : 16,4 % pour le build à
@@ -751,11 +754,11 @@ intervalle, d'après `git log`), la machine et la toolchain de
 - **La variable `CI`** : depuis Cargo 1.99, l'incrémental est coupé par défaut quand
   elle est posée. Une mesure lancée avec elle ne chronomètre pas le build d'un
   développeur. L'outil l'enregistre ; elle n'était pas posée cette nuit.
-- **Cargo 1.100** change la disposition du dossier de build. La toolchain est épinglée à
-  1.99.1 pour cette raison : l'outil de mesure n'a été testé qu'avec la 1.99. La nightly
-  1.102, qui a la nouvelle disposition, a fait tourner l'outil sans erreur à froid et en
-  incrémental (la mesure sans changement n'y a pas été lancée), ce qui ne remplace pas
-  ses tests.
+- **La disposition du dossier de build** change avec Cargo 1.100. L'outil de mesure n'en
+  dépend pas : il suit les fichiers que lui annoncent les messages JSON de Cargo, pas les
+  chemins du dossier. Il n'a donc rien eu à adapter au passage à 1.100.0 (DEC-118), et
+  ses tests passent avec elle. Un outil qui lirait le dossier lui-même casserait à
+  chaque changement de disposition.
 - **Un résultat écrit dans l'arbre** est un changement d'arbre pour la mesure suivante,
   et il est copié avec le workspace : `measure.sh` refuse un dossier de résultats dans le
   workspace ; on committe ensuite.
