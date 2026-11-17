@@ -1,0 +1,10 @@
+date_utc: 2026-11-17T02:06:45Z
+commit: 381df686224e120b5e252494210a4300b49555b7, tree changes: 0
+machine: Mac14,6, macOS 27.0 (26A428), Xcode 27.2
+rustc: rustc 1.99.1 (58cf8f9c3 2026-10-13)
+
+$ ls ../../../.cargo/config.toml (the main checkout, seen from this worktree)
+../../../.cargo/config.toml
+
+$ cargo build -v -p t3dd_engine --target-dir <scratch>/cfg | grep 'crate-name t3dd_engine' | tr ' ' '\n' | grep -c target-cpu
+2

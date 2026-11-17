@@ -1,0 +1,29 @@
+date_utc: 2026-11-17T02:06:32Z
+commit: 381df686224e120b5e252494210a4300b49555b7, tree changes: 0
+machine: Mac14,6, macOS 27.0 (26A428), Xcode 27.2
+rustc: rustc 1.99.1 (58cf8f9c3 2026-10-13)
+
+$ cargo build -q -p p0-profilage --features instrumentation --target-dir <scratch>/dyn --config target.aarch64-apple-darwin.rustflags=["-C","prefer-dynamic"]
+[exit status: 0]
+
+$ stat -f %z <scratch>/dyn/debug/p0-profilage
+293200
+
+$ otool -L <scratch>/dyn/debug/p0-profilage
+<scratch>/dyn/debug/p0-profilage:
+	@rpath/libstd-c8df3f17af30326b.dylib (compatibility version 0.0.0, current version 0.0.0)
+	/usr/lib/libc++.1.dylib (compatibility version 1.0.0, current version 2200.32.0)
+	/usr/lib/libSystem.B.dylib (compatibility version 1.0.0, current version 1359.40.3)
+[exit status: 0]
+
+$ <scratch>/dyn/debug/p0-profilage --frames 5 --frame-micros 1000
+dyld[74815]: Library not loaded: @rpath/libstd-c8df3f17af30326b.dylib
+  Referenced from: <2B484943-96BB-398E-B401-60BB652CAB7A> <scratch>/dyn/debug/p0-profilage
+  Reason: no LC_RPATH's found
+<scratch>/constats.sh: line 17: 74815 Abort trap: 6           "$@" 2>&1
+[exit status: 134]
+
+$ cargo run -q -p p0-profilage --features instrumentation --target-dir <scratch>/dyn --config target.aarch64-apple-darwin.rustflags=["-C","prefer-dynamic"] -- --frames 5 --frame-micros 1000
+p0-profilage: instrumentation on. Open the profiler of Tracy 0.14.1 (protocol 82) and connect it to 127.0.0.1, on the first free port of the 20 from 8086 up.
+{"example":"p0-profilage","instrumentation":true,"tracy_release":"0.14.1","tracy_protocol":82,"profiler_connected":false,"frames":5,"frame_micros":1000,"workers":2,"work_steps":200000,"wait_for_profiler_ms":0}
+[exit status: 0]

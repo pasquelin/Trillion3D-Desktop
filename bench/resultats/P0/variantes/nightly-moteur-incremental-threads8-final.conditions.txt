@@ -1,0 +1,37 @@
+waited for a quieter machine: 0 s (busiest process then at 79 %, threshold 150 %)
+date_utc: 2026-11-17T02:05:14Z
+commit: 381df686224e120b5e252494210a4300b49555b7
+env: RUSTUP_TOOLCHAIN=nightly-2026-11-16 SDKROOT= CI=
+command: bench/temps-de-build/measure.sh <results folder> nightly-moteur-incremental-threads8-final incremental -- --config target.aarch64-apple-darwin.rustflags=["-Z","threads=8"]
+-- pmset -g batt
+Now drawing from 'AC Power'
+ -InternalBattery-0 (id=22610019)	80%; AC attached; not charging present: true
+-- pmset -g | grep powermode
+ powermode            2
+-- pmset -g therm (before)
+Note: No thermal warning level has been recorded
+Note: No performance warning level has been recorded
+Note: No CPU power status has been recorded
+-- ps -Ao %cpu,comm -r | head -8 (before)
+ %CPU COMM
+ 71.7 /Applications/Warp.app/Contents/MacOS/stable
+ 64.9 /Applications/WebStorm.app/Contents/MacOS/webstorm
+ 52.9 /System/Library/Frameworks/CoreServices.framework/Versions/A/Frameworks/FSEvents.framework/Versions/A/Support/fseventsd
+ 44.2 /System/Applications/Mail.app/Contents/MacOS/Mail
+ 35.4 /sbin/launchd
+ 26.9 /System/Library/PrivateFrameworks/ContactsDonation.framework/Versions/A/Support/contactsdonationagent
+ 17.2 /System/Library/Frameworks/Virtualization.framework/Versions/A/XPCServices/com.apple.Virtualization.VirtualMachine.xpc/Contents/MacOS/com.apple.Virtualization.VirtualMachine
+-- exit status: 0, wall time of the whole measure: 1 s
+-- pmset -g therm (after)
+Note: No thermal warning level has been recorded
+Note: No performance warning level has been recorded
+Note: No CPU power status has been recorded
+-- ps -Ao %cpu,comm -r | head -8 (after)
+ %CPU COMM
+158.8 /Applications/WebStorm.app/Contents/MacOS/webstorm
+ 92.7 /System/Library/Frameworks/CoreServices.framework/Versions/A/Frameworks/FSEvents.framework/Versions/A/Support/fseventsd
+ 62.4 /System/Library/Frameworks/Virtualization.framework/Versions/A/XPCServices/com.apple.Virtualization.VirtualMachine.xpc/Contents/MacOS/com.apple.Virtualization.VirtualMachine
+ 57.9 /Applications/Warp.app/Contents/MacOS/stable
+ 15.1 <home>/.local/bin/claude
+  8.5 /System/Library/PrivateFrameworks/SkyLight.framework/Resources/WindowServer
+  7.5 /System/Library/CoreServices/Finder.app/Contents/MacOS/Finder
