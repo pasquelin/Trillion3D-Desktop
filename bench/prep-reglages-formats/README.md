@@ -15,7 +15,8 @@ aucune logique du moteur et n'entre dans aucune crate.
 | **Durée** | estimée, pas mesurée : environ 25 min, plus l'attente réglée (0 à 10 min) ; voir « Durée » |
 
 **Résultats : pas encore mesurés.** Aucun chiffre de ce banc n'est publié avant la mesure
-réelle, lancée après la relecture complète du code (DEC-078).
+réelle, lancée après la relecture complète du code (DEC-078), hors les tailles d'essai de la
+base commune de F6 (voir « F6 : la base commune »), qui ne sont pas des mesures.
 
 ## La question tranchée
 
@@ -50,7 +51,7 @@ typage implicite est le défaut que le design évite, `AUT-F21`).
 | `serde_json` | 1.0.154 | défaut | MIT OR Apache-2.0 | témoin : déjà lié par `t3dd_command` |
 | `ron` | 0.12.3 | défaut | MIT OR Apache-2.0 | écartée sur le papier, mesurée pour chiffrer l'écart |
 | `kdl` | 6.7.1 | `default-features = false`, puis avec `span` (un build à part, voir « Protocole ») | Apache-2.0 | candidate qui garde la forme et les positions |
-| `serde` | 1.0.229 | `derive` | MIT OR Apache-2.0 | commune ; épinglée par le programme mesuré, qui n'en dérive rien (les témoins lisent dans des tables) |
+| `serde` | 1.0.229 | celles que `ron` lui donne (`std`, `alloc`) ; plus déclarée par le banc | MIT OR Apache-2.0 | commune, tirée par `ron` (`toml` et `serde_json` tirent `serde_core`) ; aucun fichier n'en dérive rien (les témoins lisent dans des tables). La demande l'épingle avec `derive` pour figer la version de la chaîne : `Cargo.lock` le fait, et la version reste celle de la demande. Elle n'est plus nommée dans `work/Cargo.toml`, où rien ne l'employait ; `derive` n'est donc plus demandé, ce qui ne change rien de mesuré (`ron` tire `serde_derive` de lui-même) |
 
 Versions épinglées (`=`) dans `work/Cargo.toml` et `minimal/Cargo.toml`, figées par leurs
 `Cargo.lock`. Chaînes tirées : `toml_parser` 1.1.5, `toml_writer` 1.2.0, `toml_datetime`
@@ -156,7 +157,7 @@ désavantagée.
 |----|---------------------|--------------------|
 | **F1** | lecture de C1 à chaque taille, par les cinq lectures ci-dessus (`kdl` sans `span` dans le build `base`, avec `span` dans le build `kdl-span` ; les cinq encore dans le build `no-simd`, pour information), temps par passe et par valeur | `kdl` mesuré aussi sans `span` (la demande nomme les deux options) |
 | **F2** | lecture de C2 par les mêmes lectures : un parcours de toutes les tables de profils, chaque valeur avec le chemin `profiles.<sélecteur>.<nom>.<clé>` | aucun |
-| **F3** | écriture complète de C3 depuis la table (les items de la charge) : chaque candidate construit **son** document (`DocumentMut` et ses tables pour `toml_edit` ; `toml::Table` puis `toml::to_string` ; `serde_json::Map` puis `to_string_pretty` ; `ron::Value` puis `to_string_pretty` ; `KdlDocument` de nœuds, mis en forme par `autoformat`, sans quoi `kdl` écrit sans indentation) puis le texte. Chaque texte est relu une fois, hors mesure, par la lecture de la même candidate, et doit redonner la table ; chaque passe vérifie sa longueur. Les huit premières lignes de chaque texte sont dans le résultat (`written`) | aucun |
+| **F3** | écriture complète de C3 depuis la table (les items de la charge) : chaque candidate construit **son** document (`DocumentMut` et ses tables pour `toml_edit` ; `toml::Table` puis `toml::to_string` ; `serde_json::Map` puis `to_string_pretty` ; `ron::Value` puis `to_string_pretty` ; `KdlDocument` de nœuds, mis en forme par `autoformat`, sans quoi `kdl` écrit sans indentation) puis le texte. Chaque texte est relu une fois, hors mesure, par la lecture de la même candidate, et doit redonner la table ; chaque passe vérifie sa longueur. Les huit premières lignes de chaque texte sont dans le résultat (`written`) | C3 a 200 clés dans `[values]` (la demande dit « 200 clés »), plus sa table `[meta]` (2 clés), sa table `[select]` (3 clés) et sa clé `format` : 206 clés écrites en tout (`work/src/data.rs`, `user`) |
 | **F4** | sur C4, `toml_edit` contre `kdl` : **depuis le texte** (analyse, changement, écriture) et **sur un document gardé** entre les passes (changement, écriture) ; un entier change d'une valeur à l'autre à chaque passe, chaque passe vérifie la longueur écrite. `toml_edit` : la valeur remplacée, sa décoration (espaces, commentaire de fin de ligne) prise à l'ancienne valeur (`mem::take`, sans copie) et gardée ; `kdl` : la valeur remplacée et le texte que `kdl` garde pour elle (`value_repr`) réécrit à sa place (sans nouvelle chaîne), un texte entre guillemets gardé entre guillemets (`\` et `"` échappés) — l'affichage de `kdl` écrirait sinon `abcx` pour `"abc"` changé, une forme que l'auteur n'a pas écrite, quand `toml_edit` garde les guillemets. **Contrôle, hors mesure**, pour un entier, un flottant, un booléen et un texte : lignes changées (attendu : une, sans ligne ajoutée ni retirée), cette ligne est-elle l'ancienne avec la nouvelle valeur écrite à la place de l'ancienne, dans la forme du fichier (`value_written_in_place`), et le texte écrit relu redonne le fichier avec cette seule valeur changée. Deux façons naïves sont relevées sans être chronométrées : `doc[table][clé] = value(v)` pour `toml_edit`, `set_value` seul pour `kdl` (qui garde l'ancien texte et ne change donc rien au fichier) | les deux formes chronométrées ; la demande ne dit pas si l'analyse est comptée |
 | **F5** | build `dev` à froid et incrémental du programme minimal (`minimal/`, sans son option `common-std`), lu C3, par ensemble de candidates : aucune, `serde_json`, `toml_edit` (avec `simd`), `toml_edit` sans `simd` (pour information), `toml` (avec `simd`), `ron`, `kdl`, `kdl` avec `span`. À froid : un dossier de build vide (les sources des dépendances déjà dans le cache de Cargo, jamais téléchargées : `--frozen`). Incrémental : juste après, la ligne `MARK` du fichier de la candidate changée, puis `cargo build`. Temps du processus `cargo build` entier. Chaque build est contrôlé par ses lignes `Compiling` : le froid compile le programme, l'incrémental ne compile que lui. Le niveau de CPU effectif (`apple-m1`, lu dans le `.cargo/config.toml` de la racine) est écrit dans le résultat (`f5_build_times.cpu`) | aucun ; « aucune candidate » ajouté pour situer le coût du programme seul |
 | **F6** | taille du programme minimal en `release`, construit **deux fois** par ensemble, avec et sans la **base commune de la bibliothèque standard** (voir plus bas) : `serde_json` seul, `serde_json` + `toml_edit` (avec `simd`), `serde_json` + `kdl` (les trois de la demande), puis, pour information, `serde_json` + `toml_edit` sans `simd`, + `kdl` avec `span`, + `toml` (avec `simd`), + `ron`, et aucune. Les seize builds se font dans **un seul dossier de build** (les dépendances communes ne se compilent qu'une fois) ; la taille est lue juste après chaque build. Le programme lit et écrit C3 avec chaque candidate liée (`serde_json` toujours : le jeu le lie de toute façon), et le banc le lance une fois pour vérifier qu'il tourne. Publiés, pour chaque build : la taille du fichier, la taille de ses sections (`size -m`, segment par segment, au octet près), et ce que l'une et l'autre ajoutent à `serde_json` seul, sur la même base ; le niveau de CPU effectif (`f6_sizes.cpu`, `apple-m1`) | une taille ne varie pas d'un build à l'autre : un build par ensemble et par base, pas 30 ; **la règle 2 lit le chiffre sans la base commune**, à la lettre de la demande ; le chiffre sur la base commune est publié à côté, sans verdict (voir plus bas) |
@@ -270,7 +271,8 @@ ce ne sont pas des réglages du banc. L'architecte lit ces chiffres avec la règ
   assertion de débogage), et la commande le vérifie.
 - **Build du programme minimal (F5, F6).** Dans le dossier de travail, hors du dépôt : la
   commande y copie `minimal/` avec le `rust-toolchain.toml` et le `.cargo/config.toml` de la
-  racine, pour qu'il se construise comme le moteur (toolchain 1.99.1, niveau plancher
+  racine, pour qu'il se construise comme le moteur (toolchain 1.100.0, DEC-118 ; la demande
+  dit encore 1.99.1, l. 14 : un écart à la demande ; niveau plancher
   `apple-m1` du fichier de la racine) ; elle vérifie que `rustc -vV` y est celui du dépôt.
   Profils de la racine redits dans `minimal/Cargo.toml` : `[profile.dev]` (`opt-level = 1`,
   `debug = "line-tables-only"`, `incremental = true`), `[profile.dev.package."*"]`
@@ -323,6 +325,11 @@ ce ne sont pas des réglages du banc. L'architecte lit ces chiffres avec la règ
 - **Machine.** Conditions relevées avant, après chaque lancement du programme mesuré, après
   chaque tour de F5, et à la fin. Mesure lancée même si la machine travaille à côté
   (DEC-103) : le résultat dit alors `"machine_at_rest": false` et pourquoi.
+- **Relevés de la machine** : ceux de `bench/shared/` (sa fiche, « Les conditions
+  relevées »), sans rien d'ajouté : alimentation sur secteur (`pmset -g batt`), mode
+  d'énergie (`pmset -g`), état thermique (niveau de pression thermique), charge, compilateurs
+  et autres bancs qui tournent.
+- **Affichage** : sans objet (rien n'est affiché, aucune image n'est rendue).
 
 ## Réglages
 

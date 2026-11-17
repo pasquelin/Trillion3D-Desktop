@@ -10,7 +10,7 @@
 name = "prep-reglages-formats-minimal"
 version = "0.0.0"
 edition = "2024"
-rust-version = "1.99"
+rust-version = "1.100"
 publish = false
 
 [workspace]
@@ -38,7 +38,8 @@ toml_edit = { version = "=0.25.19", default-features = false, features = ["parse
 toml = { version = "=1.2.1", default-features = false, features = ["std", "parse", "serde", "display"], optional = true }
 ron = { version = "=0.12.3", optional = true }
 kdl = { version = "=6.7.1", default-features = false, optional = true }
-# Named only to turn on its `simd` option.
+# Named only to turn on its `simd` option. No source file names it, and Cargo does not count it
+# unused ([lints.cargo]): `toml_edit` and `toml`, which read through it, use it.
 toml_parser = { version = "=1.1.5", default-features = false, optional = true }
 
 # The profiles of the engine (root Cargo.toml), restated: the profiles of the root do not
@@ -77,3 +78,9 @@ allow_attributes_without_reason = "deny"
 mem_forget = "deny"
 undocumented_unsafe_blocks = "deny"
 multiple_unsafe_ops_per_block = "deny"
+
+# A dependency declared in [dependencies] and never used is refused when Cargo compiles every
+# non-test target of this project (the bench step of tools/check.sh, clippy --all-targets,
+# does), as in bench/shared/Cargo.toml.
+[lints.cargo]
+unused_dependencies = "deny"
