@@ -568,13 +568,34 @@ mod tests {
         }
     }
 
+    /// Probing `text` by `chunk` gives the head and the slices of the whole cut.
+    fn probe_as_cut(text: &[u8], chunk: usize) {
+        let finder = finder();
+        let mut starts = Vec::new();
+        cut(text, Cut::Memmem, &finder, &mut starts);
+        let (mut cut_slices, mut probed) = (Vec::new(), Vec::new());
+        let head = slices(text.len(), &starts, chunk, &mut cut_slices);
+        assert_eq!(
+            probe_slices(text, chunk, &finder, &mut probed),
+            head,
+            "chunk {chunk}"
+        );
+        assert_eq!(probed, cut_slices, "chunk {chunk}");
+    }
+
     #[test]
     fn probing_gives_the_slices_of_the_whole_cut() {
         let (text, _) = file(1000);
-        let finder = finder();
+        let text = text.as_bytes();
         let mut starts = Vec::new();
-        cut(text.as_bytes(), Cut::Memmem, &finder, &mut starts);
-        let (mut cut_slices, mut probed) = (Vec::new(), Vec::new());
+        cut(text, Cut::Memmem, &finder(), &mut starts);
+        // The first block after the first that starts with its comment: a slice of this many
+        // bytes probes one byte into that comment.
+        let commented = starts[1..]
+            .iter()
+            .find(|&&s| text[s] == b'#')
+            .map(|&s| s + 1 - starts[0]);
+        assert!(commented.is_some());
         // From every block on its own to a single slice, sizes that fall inside comments too.
         for chunk in [
             0,
@@ -586,13 +607,23 @@ mod tests {
             65_536,
             text.len(),
             text.len() + 1,
-        ] {
-            let head = slices(text.len(), &starts, chunk, &mut cut_slices);
-            assert_eq!(
-                probe_slices(text.as_bytes(), chunk, &finder, &mut probed),
-                head
-            );
-            assert_eq!(probed, cut_slices, "chunk {chunk}");
+        ]
+        .into_iter()
+        .chain(commented)
+        {
+            probe_as_cut(text, chunk);
+        }
+        // A text that starts with a block (no head), an empty text, a head without a block.
+        let first_bare = starts
+            .iter()
+            .copied()
+            .find(|&s| text[s..].starts_with(BLOCK_LINE));
+        assert!(first_bare.is_some_and(|s| s > 0) && starts[0] > 0);
+        let others: [&[u8]; 3] = [&text[first_bare.unwrap_or(0)..], b"", &text[..starts[0]]];
+        for other in others {
+            for chunk in [0, 1, 333, 4096, other.len() + 1] {
+                probe_as_cut(other, chunk);
+            }
         }
     }
 

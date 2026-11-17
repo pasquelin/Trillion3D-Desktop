@@ -916,28 +916,32 @@ fn write_raw(context: &Context, name: &str, value: &Value) -> Result<(), String>
 }
 
 /// The stop of a run that failed, saying what was measured before it and where that is kept
-/// (the result set aside says only what stopped the run). Nothing measured, nothing is written
-/// and the stop is left as it is.
+/// (the result set aside says only what stopped the run). No raw result (the part `generate`,
+/// logged, measures nothing), nothing is written and the stop is left as it is.
 fn kept_on_failure(stop: Stop, progress: &Progress, context: &Context) -> Stop {
-    if progress.out.is_empty() && progress.log.is_empty() {
+    if progress.out.is_empty() {
         return stop;
     }
     let name = "measured-before-the-failure";
     let kept = json!({ "results": progress.out, "parts": progress.log });
-    let parts: Vec<String> = progress
-        .log
-        .iter()
-        .map(|entry| entry["part"].as_str().unwrap_or("?").to_owned())
-        .collect();
+    let listed = |names: Vec<&str>| {
+        if names.is_empty() {
+            "none".to_owned()
+        } else {
+            names.join(", ")
+        }
+    };
     let fate = match write_raw(context, name, &kept) {
         Ok(()) => format!(
             "measured before the failure (parts done: {}; results: {}), kept in {}",
-            if parts.is_empty() {
-                "none".to_owned()
-            } else {
-                parts.join(", ")
-            },
-            progress.out.keys().cloned().collect::<Vec<_>>().join(", "),
+            listed(
+                progress
+                    .log
+                    .iter()
+                    .map(|entry| entry["part"].as_str().unwrap_or("?"))
+                    .collect()
+            ),
+            listed(progress.out.keys().map(String::as_str).collect()),
             context.raw.join(format!("{name}.json")).display()
         ),
         Err(e) => format!("what was measured before the failure could not be kept: {e}"),

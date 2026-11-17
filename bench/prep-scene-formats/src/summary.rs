@@ -646,6 +646,9 @@ fn reading_aid(results: &Map<String, Value>, comparisons: &[Value], largest: u64
             .filter_map(|t| median(&t["ns_per_pass"]))
             .reduce(f64::min)
     };
+    let toml_best = best_parallel("toml_parser/value-events");
+    // The demand's pass cuts, then reads: the best probing pass plus the whole cut by memmem.
+    let cut_by_memmem = median(&sc2["cut"]["memmem"]);
     let sc6 = items(&result("q_sc6")["cases"]);
     let rule6_config = format!("/{RULE6_FILES}/{RULE6_BYTES}");
     let full_16 = find(sc6, "case", &format!("full{rule6_config}")).map(|c| c["ms"].clone());
@@ -692,8 +695,9 @@ fn reading_aid(results: &Map<String, Value>, comparisons: &[Value], largest: u64
             "seconds_on_8_threads": RULE2_SECONDS,
             "jsonl_against_best_toml_one_thread": verdicts_at_largest("Q-SC1 rule 2"),
             "threads_measured": most,
-            "parallel_pass": "the cut included, in both forms",
-            "toml_best_seconds_on_most_threads": best_parallel("toml_parser/value-events").map(|ns| ns * 1e-9),
+            "parallel_pass": "slices found by probing, no whole cut, in both forms; the whole cut timed alone in cut/*",
+            "toml_best_seconds_on_most_threads": toml_best.map(|ns| ns * 1e-9),
+            "toml_best_plus_cut_by_memmem_seconds": toml_best.zip(cut_by_memmem).map(|(pass, cut)| (pass + cut) * 1e-9),
             "jsonl_best_seconds_on_most_threads": best_parallel("serde_json/jsonl").map(|ns| ns * 1e-9),
         },
         "rule_3": sc2["rule_3_inputs"],

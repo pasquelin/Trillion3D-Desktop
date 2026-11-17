@@ -86,11 +86,6 @@ fn toml_text(scene: &Scene, indices: &[usize], list: Option<&Tree>) -> String {
     out
 }
 
-/// A scene in layout (a)+(d), by identifier with an order key per child: no tree needed.
-fn text_by_id(scene: &Scene) -> String {
-    toml_text(scene, &scene.by_id(), None)
-}
-
 /// The configuration files git reads, set aside for every merge: the system's and the user's
 /// (an option there, `merge.conflictStyle` for one, would change what is counted).
 const GIT_NO_SYSTEM_CONFIG: (&str, &str) = ("GIT_CONFIG_NOSYSTEM", "1");
@@ -334,21 +329,28 @@ fn trial(p: &Params, number: usize, dir: &Path, tallies: &mut Tallies) -> Result
     // The other union is only written in creation order: its tree, not its other orders.
     let other_tree = Tree::of(&other_union);
     let other_creation: Vec<usize> = (0..other_union.objects.len()).collect();
+    // The base in layout (a)+(d), kept from the loop for the neighbouring fields.
+    let mut base_by_id = None;
     for ((_, order, siblings), tally) in layouts().into_iter().zip(&mut tallies.layouts) {
         let mut expected = vec![union.text(order, siblings)];
         if order == Order::Creation {
             let list = (siblings == data::Siblings::List).then_some(&other_tree);
             expected.push(toml_text(&other_union, &other_creation, list));
         }
+        let base_text = base_laid.text(order, siblings);
         let outcome = merge_file(
             &p.git,
             dir,
             &ours.text(order, siblings),
-            &base_laid.text(order, siblings),
+            &base_text,
             &theirs.text(order, siblings),
         )?;
         tally.add(&outcome, &expected, objects);
+        if order == Order::ById && siblings == data::Siblings::Key {
+            base_by_id = Some(base_text);
+        }
     }
+    let base_by_id = base_by_id.unwrap_or_else(|| base_laid.text(Order::ById, data::Siblings::Key));
     // Two neighbouring fields of the same block, layout (a), one object, nothing else.
     let target = picked[0];
     let (mut a, mut b, mut both) = (base.clone(), base.clone(), base.clone());
@@ -356,14 +358,11 @@ fn trial(p: &Params, number: usize, dir: &Path, tallies: &mut Tallies) -> Result
     change(&mut b.objects[target], "rotation", &mut rng);
     both.objects[target].position = a.objects[target].position;
     both.objects[target].rotation = b.objects[target].rotation;
-    let outcome = merge_file(
-        &p.git,
-        dir,
-        &text_by_id(&a),
-        &base_laid.text(Order::ById, data::Siblings::Key),
-        &text_by_id(&b),
-    )?;
-    let expected = [text_by_id(&both)];
+    // The same objects as the base, the same identifiers: the base's order by identifier is
+    // theirs (test `the_base_order_by_id_writes_the_changed_scenes_as_their_own`).
+    let by_id = |scene: &Scene| toml_text(scene, &base_laid.by_id, None);
+    let outcome = merge_file(&p.git, dir, &by_id(&a), &base_by_id, &by_id(&b))?;
+    let expected = [by_id(&both)];
     tallies
         .neighbours
         .add(&outcome, &expected, base.objects.len() as u64);
@@ -457,5 +456,30 @@ mod tests {
         assert!(low < 0.5 && high > 0.5 && low > 0.39 && high < 0.61);
         assert!(wilson(0, 1000).0 < 1e-12);
         assert!(wilson(1000, 1000).1 >= 0.999);
+    }
+
+    /// Fields changed, identifiers kept: the base's order by identifier writes the changed
+    /// scene byte for byte as its own sort does.
+    #[test]
+    fn the_base_order_by_id_writes_the_changed_scenes_as_their_own() {
+        let base = data::generate(500, 11);
+        let base_laid = Laid::new(&base);
+        let mut rng = Rng::new(11, "changed fields");
+        let mut changed = base.clone();
+        for i in (0..changed.objects.len()).step_by(7) {
+            for field in CHANGED_FIELDS {
+                change(&mut changed.objects[i], field, &mut rng);
+            }
+        }
+        for scene in [&base, &changed] {
+            assert_eq!(
+                toml_text(scene, &base_laid.by_id, None),
+                toml_text(scene, &scene.by_id(), None)
+            );
+        }
+        assert_eq!(
+            base_laid.text(Order::ById, data::Siblings::Key),
+            toml_text(&base, &base.by_id(), None)
+        );
     }
 }
