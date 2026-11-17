@@ -15,7 +15,7 @@
 - Résultat principal : C-1 est tenu, 0,110 s pour un seuil de 5 s. C'est une ligne de base sur un squelette vide, pas une preuve. Le bruit mesuré est fort (21 à 34 % entre séries identiques pour les builds du moteur) et la machine n'était pas au repos.
 - Un seul gain du lot dépasse le bruit : les crates des scripts de build compilées sans optimisation (−29 % sur le build à froid de l'exemple).
 - Les relectures complètes ont atteint le plafond de trois tours sur les quatre lots. Les dernières corrections de chaque lot n'ont pas été relues par un tour de plus (section 6).
-- CI de fin de chantier : le premier passage a échoué sur un test de `xtask`, sur les trois systèmes ; le test est corrigé par un lot de correction (section 2). Second passage : [à compléter : CI de fin de chantier]
+- CI de fin de chantier : le premier passage a échoué sur un test de `xtask`, sur les trois systèmes ; le test est corrigé par un lot de correction (section 2). Au second passage, **la CI passe**, douze jobs sur douze (exécution 44014129258, commit `c544f6e`).
 - À faire par le mainteneur : constater l'affichage dans Tracy, et trancher les décisions de la section 9.
 
 ## 2. Ce qui est fait
@@ -24,7 +24,7 @@
 |-----|------|--------|-------|---------|
 | 1 `lot/P0-profilage` (tâches 1, 2, 10), fusionné `f829e93` | terminé ; zones GPU : interface seulement, branchement en P2 | `t3dd_profiling` | 41 tests, dont `tests/zero_cost.rs` (instrumentation coupée : exécutables identiques octet pour octet) | `examples/p0-profilage` |
 | 2 `lot/P0-outillage` (tâches 3, 7), fusionné `7c38233` | terminé | `xtask` (hors de `crates/`, sans dépendance) | 102 tests | — |
-| 4 `lot/P0-ci` (tâche 9), fusionné `7962888` | terminé ; le workflow n'a pas encore tourné sur GitHub depuis DEC-089 | aucune | — | — |
+| 4 `lot/P0-ci` (tâche 9), fusionné `7962888` | terminé ; le workflow a tourné deux fois sur GitHub, à la fin du chantier (voir « CI de fin de chantier ») | aucune | — | — |
 | 3 `lot/P0-mesures` (tâches 4, 5, 6, 8, 11), fusionné `f6f4eeb` | terminé, avec les écarts de la section 6 | aucune ; profils, `.cargo/config.toml`, `rust-toolchain.toml` | aucun test ajouté | — |
 | correction `lot/P0-test-couleur`, fusionné `044d406` | terminé | `xtask` : trois lignes dans un test, l'outil est inchangé | aucun test ajouté ; toujours 102 | — |
 
@@ -37,7 +37,8 @@ Contrôles sur `develop`, lancés par l'agent qui conduit le chantier : `tools/c
 - Premier passage (exécution 44011310719, commit `4f6499e`, le 2026-11-17 de 03:35 à 03:38 UTC) : **échec**. Neuf jobs sur douze passent : format ; conformité, licences et graphe de crates ; avis de sécurité ; profil release sur macOS, Ubuntu et Windows ; outil de mesure de bout en bout sur les trois. Les trois jobs « lints, tests, documentation » passent leurs lints, sans et avec toutes les features, puis échouent à l'étape des tests sur un seul test, `build_time::tests::cold_measure_compiles_every_unit_at_each_trial`, le même sur les trois systèmes. Les étapes suivantes de ces jobs (tests avec toutes les features, documentation) n'ont donc pas tourné.
 - Cause : le test cherchait le texte nu `Compiling <nom>` dans le journal d'un build mesuré. La CI pose `CARGO_TERM_COLOR=always` ; le journal portait des séquences de couleur. Les contrôles locaux ne posent pas cette variable : ils passaient. L'outil lui-même ne lit jamais ce texte ; seul le test était en cause.
 - Correction : le lot `lot/P0-test-couleur`. Le test passe `--color never` au build qu'il lit ; il ne dépend plus de l'environnement de qui le lance. Un tour de relecture complète, propre, a ramené une première correction de 72 lignes à trois ; conformité sans écart. L'outil de mesure n'est pas touché : les séries publiées n'en sont pas affectées.
-- Second passage : [à compléter : CI de fin de chantier]
+- Second passage (exécution 44014129258, commit `c544f6e`, le 2026-11-17 de 04:00 à 04:02 UTC) : **la CI passe**, douze jobs sur douze. Tests sans l'instrumentation : 143 sous macOS, 137 sous Ubuntu, 136 sous Windows ; avec toutes les features, sans `xtask` : 45, 43 et 43. L'écart vient de tests propres à macOS : la preuve de coût nul (2 tests) et une partie de ceux de `xtask` (102, 98 et 97). C'est la première fois que le build instrumenté est testé et que la documentation est construite sous Linux et sous Windows.
+- Durée et coût : deux à trois minutes d'horloge par passage. Durées des jobs du second passage, additionnées : 169 s sur macOS, 226 s sur Windows, 216 s sur Ubuntu (`gh run view 44014129258 --json jobs`). GitHub compte chaque job à la minute entamée : 4 minutes sur macOS, 5 sur Windows, 7 sur Ubuntu, soit environ 57 minutes de forfait avec les coefficients cités au design (§3.6). C'est une estimation : la facturation elle-même n'a pas été lue.
 
 « Terminé quand » du brief (`docs/plan/P0-squelette.md`), ligne par ligne :
 
@@ -49,9 +50,9 @@ Contrôles sur `develop`, lancés par l'agent qui conduit le chantier : `tools/c
 | Le test du graphe de crates passe | tenu : `cargo xtask crate-graph`, étape de `tools/check.sh` |
 | `docs/design/workspace.md` et `docs/rapports/RAPPORT-P0.md` sont déposés | tenu : le design est en BROUILLON, 1 257 lignes (écart 11) |
 | `tools/check.sh` passe | tenu sur `develop` après la fusion du lot 3 |
-| La CI passe sur `main` à la fin du chantier | premier passage en échec, corrigé ; second passage : [à compléter : CI de fin de chantier] |
+| La CI passe sur `main` à la fin du chantier | tenu au second passage (exécution 44014129258) ; le premier avait échoué sur un test, corrigé depuis |
 | Les choix du lot 3 (éditeur de liens, niveaux de CPU, profils, tâches 8 et 11) sont faits, chacun avec sa mesure | tenu en partie : éditeur de liens choisi sur un refus de lld, pas sur un chiffre ; niveaux de CPU : sélection au lancement non livrée (écart 1) ; profil release : pas de dispersion mesurée (écart 14) |
-| La CI fait tourner l'outil de mesure de bout en bout sans rien publier, et construit le profil release ; `cargo deny` tourne en local ; une branche de lot passe `tools/check.sh` avant sa fusion | écrit et vérifié en local (`tools/check.sh build-time-tool`, `advisories`, etc.) ; passage sur GitHub : [à compléter : CI de fin de chantier] |
+| La CI fait tourner l'outil de mesure de bout en bout sans rien publier, et construit le profil release ; `cargo deny` tourne en local ; une branche de lot passe `tools/check.sh` avant sa fusion | tenu : vérifié en local (`tools/check.sh build-time-tool`, `advisories`) ; sur GitHub, l'outil de mesure tourne de bout en bout et le profil release compile sur macOS, Ubuntu et Windows, aux deux passages de la CI |
 
 Tâches du brief, une à une :
 
@@ -59,7 +60,7 @@ Tâches du brief, une à une :
 |---|-------|------|
 | 1 | Tracy CPU | fait, coût nul prouvé par `tests/zero_cost.rs` (macOS seulement) |
 | 2 | Tracy GPU | interface définie ; branchement sur Metal en P2 |
-| 3 | Mesure du temps de build | faite ; la tâche de CI qui l'exerce sans publier de chiffre est faite, non encore passée sur GitHub |
+| 3 | Mesure du temps de build | faite ; la tâche de CI qui l'exerce sans publier de chiffre passe sur les trois systèmes |
 | 4 | Itération en dev | éditeur de liens, Cranelift, profil dev mesurés ; liaison dynamique non mesurée (écart 4) |
 | 5 | Niveaux de CPU | plancher `apple-m1` activé ; build au niveau de la machine décrit et chronométré ; sélection au lancement non livrée (écart 1) |
 | 6 | Toolchain | épinglée à 1.99.1 ; ce que la nightly gagnerait est chiffré : rien de lisible |
@@ -214,13 +215,13 @@ Le design : écrit en quatre passes, relu par l'agent conducteur à chacune ; la
 
 | Élément | État | Pour le mesurer |
 |---------|------|-----------------|
-| Linux et Windows | seule la CI les voit, une fois, à la fin du chantier. Le workflow (macOS, Ubuntu, Windows) n'a pas tourné depuis DEC-089 ; après la fusion du lot 1 seule, une exécution avait passé sur les trois systèmes, sans l'instrumentation. Résultat : [à compléter : CI de fin de chantier] | une machine de chaque système |
+| Linux et Windows | seule la CI les voit, une fois, à la fin du chantier. Le workflow (macOS, Ubuntu, Windows) n'a pas tourné depuis DEC-089 ; après la fusion du lot 1 seule, une exécution avait passé sur les trois systèmes, sans l'instrumentation. Résultat à la fin du chantier : la CI passe sur les trois systèmes au second passage, build instrumenté et documentation compris (section 2) | une machine de chaque système |
 | Éditeurs de liens de Linux et de Windows | non mesurés ; mold n'existe pas sous macOS | machines Linux et Windows |
 | x86-64-v3 | décrit, non mesuré | une machine x86-64, ou compilation croisée sans exécution |
 | Vulkan, D3D12, DLSS, Reflex, DirectStorage, io_uring | sans objet en P0 : aucune couche GPU | — |
 | Zones GPU de Tracy sur Metal | interface définie, non branchée | P2 |
 | Preuve de coût nul de l'instrumentation | ne tourne que sous macOS | une CI Linux et Windows |
-| Coût d'une CI de dépôt privé | non mesuré ; douze jobs par passage, dont trois sur macOS et trois sur Windows | relevé à la première CI de fin de chantier |
+| Coût d'une CI de dépôt privé | estimé, non lu : douze jobs par passage, dont trois sur macOS et trois sur Windows ; environ 57 minutes de forfait par passage d'après les durées des jobs (section 2) | lire la facturation du compte |
 | Affichage dans la fenêtre de Tracy | non constaté par un agent | le mainteneur (section 9) |
 | Captures Tracy | 19 captures sans fenêtre sur 19 complètes (autant de zones « frame » que de frames jouées), avec `tracy-capture` 0.14.1 : 13 avant les retouches de la conformité, 6 sur le dernier commit du lot 1. Les fichiers de capture ne sont pas versionnés. Cela prouve la connexion, pas l'affichage. | — |
 | `sccache`, dossier de build partagé, clonage APFS | non mesurés : rien à amortir | P1, avant P2 |

@@ -1,8 +1,9 @@
 # État du projet
 
 > À lire avant toute action. À mettre à jour à la fin de chaque étape, par un seul agent à
-> la fois. Dernière mise à jour : 2026-11-17 (P0 : les quatre lots fusionnés dans
-> `develop` ; design `workspace.md` écrit, statut BROUILLON ; rapport de chantier déposé ; branche `develop` pour le développement, `main` pour la CI, DEC-089 ;
+> la fois. Dernière mise à jour : 2026-11-17 (**P0 terminé, à la porte STOP-P0** : les
+> quatre lots et un lot de correction fusionnés, CI verte sur `main`, design `workspace.md` en
+> BROUILLON, rapport `RAPPORT-P0.md` déposé : tout attend le mainteneur ; branche `develop` pour le développement, `main` pour la CI, DEC-089 ;
 > en l'absence du mainteneur, pas de question, DEC-090 ; relecture complète de chaque livraison, DEC-078 ; agent conducteur autonome, DEC-079 ;
 > performances prioritaires dans la relecture, DEC-080 ; interface de l'éditeur reprise de
 > l'éditeur web, DEC-081 ; lot suivant lancé pendant la relecture du précédent, DEC-082 ;
@@ -12,14 +13,18 @@
 
 ## Où on en est
 
-**P0 est lancé par le mainteneur, le 2026-11-16. Ses quatre lots sont fusionnés dans
-`develop` : le profilage, l'outillage, la CI et les mesures. Le design
-`docs/design/workspace.md` est écrit (statut BROUILLON). Reste, avant la porte STOP-P0 :
-une CI verte sur `main`. `develop` est fusionnée dans `main` (commit `4f6499e`) et le
-rapport `docs/rapports/RAPPORT-P0.md` est déposé ; **le premier passage de la CI a échoué**
-(exécution 44011310719 : un test de `xtask`, sur les trois systèmes) ; sa correction, le
-lot `lot/P0-test-couleur`, est relue et fusionnée dans `develop` (commit `044d406`), et
-`develop` repart dans `main` pour un second passage.**
+**P0 est lancé par le mainteneur, le 2026-11-16, et terminé le 2026-11-17 : l'agent qui
+conduit le chantier est arrêté à la porte STOP-P0.** Ses quatre lots sont fusionnés dans
+`develop` (le profilage, l'outillage, la CI, les mesures), plus un lot de correction.
+`develop` est fusionnée dans `main` et la CI de fin de chantier passe, à son second
+passage (exécution 44014129258, commit `c544f6e`) ; le premier avait échoué sur un test de
+`xtask`, corrigé par le lot `lot/P0-test-couleur`. Le design `docs/design/workspace.md`
+est écrit, statut BROUILLON. Le rapport `docs/rapports/RAPPORT-P0.md` est déposé.
+
+**Ce qui attend le mainteneur** : son accord sur le rapport (porte STOP-P0) ; les neuf
+questions du design (§13), reprises dans le rapport (section 9) ; l'affichage à constater
+dans Tracy ; la table « Choix faits en l'absence du mainteneur », plus bas. Rien de P1 ne
+démarre avant.
 
 **Le développement se fait sur la branche `develop` depuis le 2026-11-17 (DEC-089).**
 `main` est la branche de la CI : elle n'avance qu'à la fin d'un chantier, juste avant la
@@ -163,7 +168,7 @@ et `cargo test` sur le build instrumenté, sans quoi il n'est jamais compilé ni
 | Porte | État | Ouverte par |
 |-------|------|-------------|
 | Lancement de P0 | **franchie** le 2026-11-16 | le mainteneur |
-| STOP-P0 | fermée | l'accord du mainteneur sur `docs/rapports/RAPPORT-P0.md` |
+| STOP-P0 | **atteinte** le 2026-11-17, fermée | l'accord du mainteneur sur `docs/rapports/RAPPORT-P0.md` |
 | STOP-design P1 | fermée | sept designs à produire |
 | toutes les suivantes | fermées | — |
 
@@ -173,7 +178,7 @@ Légende : `—` pas commencé · `B` brouillon · `S` soumis · `V` validé · 
 
 | # | Chantier | Specs | Références Trillion3D | Designs | Validation designs | Code | Mesures | Rapport | Validation chantier |
 |:---:|----------|:---:|:---:|:---:|:---:|:---:|:---:|:---:|:---:|
-| P0 | Squelette | B (1) | — | 1, BROUILLON (`workspace.md`) | sans objet (DEC-013) | les 4 lots fusionnés dans `develop` | C-1 publié (`bench/resultats/P0/`) | déposé (`RAPPORT-P0.md`) | — |
+| P0 | Squelette | B (1) | — | 1, BROUILLON (`workspace.md`) | sans objet (DEC-013) | les 4 lots fusionnés dans `develop` | C-1 publié (`bench/resultats/P0/`) | déposé (`RAPPORT-P0.md`) | attend le mainteneur (STOP-P0) |
 | P1 | Cœur | B (5) | 2 | — (0/7) | — | — | — | — | — |
 | P2 | Couche GPU et présentation | B (4) | — | — (0/4) | — | — | — | — | — |
 | P3 | Renderer et niveaux de rendu | B (3) | 3 | — (0/4) | — | — | — | — | — |
@@ -496,3 +501,4 @@ d'agent qui attendaient ont été tranchés par le second questionnaire du 2026-
 | 2026-11-17 | Lot 3 de P0 fusionné dans `develop` (commit `f6f4eeb`). Relecture complète en trois tours, plafond atteint : 19 corrections, puis 16 (dont neuf défauts de la commande du banc, après quoi les dix séries concernées ont été reprises), puis 10 ; conformité sans écart bloquant, six corrections et sept remarques reprises. Contrôles repassés sur `develop` par `tools/check.sh`. C-1 : 0,110 s sur le squelette. Design `docs/design/workspace.md` en quatre passes, statut BROUILLON. |
 | 2026-11-17 | Rapport `docs/rapports/RAPPORT-P0.md` déposé. `develop` fusionnée dans `main` (commit `4f6499e`) et `main` poussée. CI de fin de chantier, exécution 44011310719 : **échec**. Neuf jobs sur douze passent (format ; conformité, licences et graphe ; avis de sécurité ; profil release et outil de mesure de bout en bout sur macOS, Ubuntu et Windows). Les trois jobs « lints, tests, documentation » échouent à l'étape des tests, sur un seul test de `xtask` : il cherche un texte nu dans le journal du build mesuré, alors que la CI active la couleur de Cargo (`CARGO_TERM_COLOR=always`), ce que les contrôles locaux ne font pas. Reproduit sur la machine de référence avec cette variable ; le reste de la suite y passe. |
 | 2026-11-17 | Lot de correction `lot/P0-test-couleur` fusionné dans `develop` (commit `044d406`) : le test de la mesure à froid de `xtask` passe `--color never` au build qu'il lit. Relecture complète en un tour (le nettoyage ramène la correction de 72 lignes à trois ; aucun défaut réel), conformité sans écart. `tools/check.sh` repasse en entier sur `develop`, puis ses tests et sa documentation avec `CARGO_TERM_COLOR=always`. L'outil de mesure est inchangé. |
+| 2026-11-17 | `develop` fusionnée une seconde fois dans `main` (commit `c544f6e`), `main` poussée. CI de fin de chantier, second passage (exécution 44014129258) : **elle passe**, douze jobs sur douze, sur macOS, Ubuntu et Windows ; le build instrumenté y est testé et la documentation construite sous Linux et Windows pour la première fois. Résultat écrit dans le rapport. **Arrêt à la porte STOP-P0** : le rapport, le design (BROUILLON) et les choix faits en l'absence du mainteneur l'attendent. |
