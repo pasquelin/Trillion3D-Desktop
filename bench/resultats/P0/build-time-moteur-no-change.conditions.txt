@@ -1,6 +1,6 @@
-waited for a quieter machine: 0 s (top process then at 125 %)
-date_utc: 2026-11-17T01:32:01Z
-commit: fb2c882dd4b8c6b417ac583ccaf1bfe26cc75e51
+waited for a quieter machine: 10 s (top process then at 134 %)
+date_utc: 2026-11-17T01:45:01Z
+commit: 170378407831edd2904f0c0cc758d4b74e71fc4f
 env: RUSTUP_TOOLCHAIN= SDKROOT= CI=
 command: cargo xtask build-time no-change 
 -- pmset -g batt
@@ -14,13 +14,13 @@ Note: No performance warning level has been recorded
 Note: No CPU power status has been recorded
 -- ps -Ao %cpu,comm -r | head -8 (before)
  %CPU COMM
-137.9 /Applications/Warp.app/Contents/MacOS/stable
-117.2 node
- 99.4 grep
- 97.6 grep
- 83.1 /System/Library/Frameworks/CoreServices.framework/Versions/A/Frameworks/FSEvents.framework/Versions/A/Support/fseventsd
- 22.2 /Applications/WebStorm.app/Contents/MacOS/webstorm
- 18.6 /System/Library/PrivateFrameworks/SkyLight.framework/Resources/WindowServer
+173.6 /opt/homebrew/Cellar/node/26.9.0/bin/node
+106.3 /opt/homebrew/Cellar/node/26.9.0/bin/node
+ 82.0 /opt/homebrew/Cellar/node/26.9.0/bin/node
+ 38.1 /System/Library/Frameworks/Virtualization.framework/Versions/A/XPCServices/com.apple.Virtualization.VirtualMachine.xpc/Contents/MacOS/com.apple.Virtualization.VirtualMachine
+ 26.3 /opt/homebrew/Cellar/node/26.9.0/bin/node
+ 17.3 /System/Library/PrivateFrameworks/SkyLight.framework/Resources/WindowServer
+ 15.9 /System/Library/CoreServices/loginwindow.app/Contents/MacOS/loginwindow
 -- exit status: 0, wall time of the whole measure: 1 s
 -- pmset -g therm (after)
 Note: No thermal warning level has been recorded
@@ -28,10 +28,10 @@ Note: No performance warning level has been recorded
 Note: No CPU power status has been recorded
 -- ps -Ao %cpu,comm -r | head -8 (after)
  %CPU COMM
-124.3 /System/Library/Frameworks/CoreServices.framework/Versions/A/Frameworks/FSEvents.framework/Versions/A/Support/fseventsd
-121.0 node
- 91.8 grep
- 88.0 /Applications/WebStorm.app/Contents/MacOS/webstorm
- 60.8 /Applications/Warp.app/Contents/MacOS/stable
- 26.7 /System/Library/Frameworks/Virtualization.framework/Versions/A/XPCServices/com.apple.Virtualization.VirtualMachine.xpc/Contents/MacOS/com.apple.Virtualization.VirtualMachine
- 14.9 /System/Library/CoreServices/Finder.app/Contents/MacOS/Finder
+146.2 (node)
+144.2 /opt/homebrew/Cellar/node/26.9.0/bin/node
+132.7 /System/Library/Frameworks/CoreServices.framework/Versions/A/Frameworks/FSEvents.framework/Versions/A/Support/fseventsd
+117.4 /opt/homebrew/Cellar/node/26.9.0/bin/node
+107.4 /opt/homebrew/Cellar/node/26.9.0/bin/node
+ 56.1 /Applications/Warp.app/Contents/MacOS/stable
+ 30.2 /Applications/Docker.app/Contents/MacOS/Docker Desktop.app/Contents/Frameworks/Docker Desktop Helper (Renderer).app/Contents/MacOS/Docker Desktop Helper (Renderer)

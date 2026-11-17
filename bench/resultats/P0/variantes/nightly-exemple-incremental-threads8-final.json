@@ -1,0 +1,98 @@
+{
+  "format": "t3dd.build-time.v1",
+  "measure": "incremental",
+  "command": "cargo xtask build-time incremental --trials=5 --profile=dev --modified-crate=p0-profilage --build-dir=target/xtask/build-time -- --package p0-profilage --features instrumentation --config 'target.aarch64-apple-darwin.rustflags=[\"-Z\",\"threads=8\"]'",
+  "measured_command": "cargo build --profile dev --manifest-path target/xtask/build-time/incremental/workspace/Cargo.toml --target-dir target/xtask/build-time/incremental/target --config 'build.build-dir=\"target/xtask/build-time/incremental/target\"' --package p0-profilage --features instrumentation --config 'target.aarch64-apple-darwin.rustflags=[\"-Z\",\"threads=8\"]'",
+  "paths_relative_to": "workspace root",
+  "date": "2026-11-17T01:40:59Z",
+  "commit": "68e1c233e2b3316db0b09270cccfd92dbf63172e",
+  "tree_changes": [],
+  "machine": {
+    "model": "Mac14,6",
+    "chip": "Apple M2 Max",
+    "architecture": "aarch64",
+    "logical_cpus": 12,
+    "memory_bytes": 103079215104,
+    "system": "macos",
+    "system_version": "27.0 (26A428)",
+    "power_source": "mains",
+    "low_power_mode": false,
+    "energy_mode_setting": "powermode 2"
+  },
+  "toolchain": {
+    "cargo": "cargo 1.102.0-nightly (ede6cefea 2026-11-11)",
+    "compiler": "rustc 1.102.0-nightly (5f4effd57 2026-11-13)",
+    "host": "aarch64-apple-darwin",
+    "llvm": "23.1.5",
+    "linker": "@(#)PROGRAM:ld PROJECT:ld-27106.1",
+    "c_compiler": "Apple clang version 21.0.0 (clang-2100.4.1.1)"
+  },
+  "environment": {
+    "CARGO_HOME": "<default>",
+    "RUSTUP_TOOLCHAIN": "nightly-2026-11-16-aarch64-apple-darwin"
+  },
+  "cargo_configuration_files": [
+    {
+      "path": ".cargo/config.toml",
+      "in_commit": true,
+      "fingerprint": "fnv1a-64:4cde1515d11a7714"
+    },
+    {
+      "path": "../../../.cargo/config.toml",
+      "in_commit": false,
+      "fingerprint": "fnv1a-64:eae7a35c79257cbb"
+    }
+  ],
+  "parameters": {
+    "trials": 5,
+    "profile": "dev",
+    "modified_crate": "p0-profilage",
+    "modified_file": "examples/p0-profilage/src/main.rs",
+    "modified_crate_dependents": [],
+    "allow_dependents": false,
+    "keep_build_directory": false,
+    "build_directory": "target/xtask/build-time",
+    "cargo_arguments": ["--package", "p0-profilage", "--features", "instrumentation", "--config", "target.aarch64-apple-darwin.rustflags=[\"-Z\",\"threads=8\"]"]
+  },
+  "workspace": {
+    "members_total": 64,
+    "members_built": 2,
+    "units": 9
+  },
+  "trials": [
+    {
+      "seconds": 0.164907,
+      "compiled_units": 1,
+      "rebuilt_units": ["p0-profilage (bin)"]
+    },
+    {
+      "seconds": 0.166264,
+      "compiled_units": 1,
+      "rebuilt_units": ["p0-profilage (bin)"]
+    },
+    {
+      "seconds": 0.163892,
+      "compiled_units": 1,
+      "rebuilt_units": ["p0-profilage (bin)"]
+    },
+    {
+      "seconds": 0.170326,
+      "compiled_units": 1,
+      "rebuilt_units": ["p0-profilage (bin)"]
+    },
+    {
+      "seconds": 0.163119,
+      "compiled_units": 1,
+      "rebuilt_units": ["p0-profilage (bin)"]
+    }
+  ],
+  "thermal_state": {
+    "before_trials": ["Note: No thermal warning level has been recorded", "Note: No performance warning level has been recorded", "Note: No CPU power status has been recorded"],
+    "after_trials": ["Note: No thermal warning level has been recorded", "Note: No performance warning level has been recorded", "Note: No CPU power status has been recorded"]
+  },
+  "seconds": {
+    "median": 0.164907,
+    "min": 0.163119,
+    "max": 0.170326
+  }
+}

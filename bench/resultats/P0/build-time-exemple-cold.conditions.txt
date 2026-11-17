@@ -1,6 +1,6 @@
-waited for a quieter machine: 0 s (top process then at 123 %)
-date_utc: 2026-11-17T01:32:02Z
-commit: fb2c882dd4b8c6b417ac583ccaf1bfe26cc75e51
+waited for a quieter machine: 20 s (top process then at 126 %)
+date_utc: 2026-11-17T01:45:23Z
+commit: 170378407831edd2904f0c0cc758d4b74e71fc4f
 env: RUSTUP_TOOLCHAIN= SDKROOT= CI=
 command: cargo xtask build-time cold -- --package p0-profilage --features instrumentation
 -- pmset -g batt
@@ -14,24 +14,24 @@ Note: No performance warning level has been recorded
 Note: No CPU power status has been recorded
 -- ps -Ao %cpu,comm -r | head -8 (before)
  %CPU COMM
-123.1 /Applications/WebStorm.app/Contents/MacOS/webstorm
-120.0 node
-107.0 /System/Library/Frameworks/CoreServices.framework/Versions/A/Frameworks/FSEvents.framework/Versions/A/Support/fseventsd
- 96.9 grep
- 76.8 /Applications/Warp.app/Contents/MacOS/stable
- 22.3 /System/Library/Frameworks/Virtualization.framework/Versions/A/XPCServices/com.apple.Virtualization.VirtualMachine.xpc/Contents/MacOS/com.apple.Virtualization.VirtualMachine
- 13.0 /System/Library/CoreServices/Finder.app/Contents/MacOS/Finder
--- exit status: 0, wall time of the whole measure: 34 s
+126.3 node
+ 17.4 /System/Library/Frameworks/Virtualization.framework/Versions/A/XPCServices/com.apple.Virtualization.VirtualMachine.xpc/Contents/MacOS/com.apple.Virtualization.VirtualMachine
+ 11.8 /Applications/Warp.app/Contents/MacOS/stable
+  9.6 /System/Library/PrivateFrameworks/SkyLight.framework/Resources/WindowServer
+  5.9 <home>/.local/bin/claude
+  5.5 /System/Library/ExtensionKit/Extensions/WallpaperSonomaExtension.appex/Contents/MacOS/WallpaperSonomaExtension
+  2.8 /System/Library/Frameworks/VideoToolbox.framework/Versions/A/XPCServices/VTDecoderXPCService.xpc/Contents/MacOS/VTDecoderXPCService
+-- exit status: 0, wall time of the whole measure: 25 s
 -- pmset -g therm (after)
 Note: No thermal warning level has been recorded
 Note: No performance warning level has been recorded
 Note: No CPU power status has been recorded
 -- ps -Ao %cpu,comm -r | head -8 (after)
  %CPU COMM
- 97.9 grep
- 97.0 /System/Library/Frameworks/CoreServices.framework/Versions/A/Frameworks/Metadata.framework/Versions/A/Support/corespotlightd
-  9.8 /System/Library/Frameworks/CoreServices.framework/Versions/A/Frameworks/FSEvents.framework/Versions/A/Support/fseventsd
-  9.5 /Applications/Warp.app/Contents/MacOS/stable
-  9.1 <home>/.local/bin/claude
-  8.6 /System/Library/Frameworks/Virtualization.framework/Versions/A/XPCServices/com.apple.Virtualization.VirtualMachine.xpc/Contents/MacOS/com.apple.Virtualization.VirtualMachine
-  7.9 /System/Library/PrivateFrameworks/SkyLight.framework/Resources/WindowServer
+293.8 node
+ 83.7 grep
+ 43.6 /System/Library/Frameworks/CoreServices.framework/Versions/A/Frameworks/FSEvents.framework/Versions/A/Support/fseventsd
+ 17.3 /Applications/Warp.app/Contents/MacOS/stable
+ 12.2 /System/Library/Frameworks/Virtualization.framework/Versions/A/XPCServices/com.apple.Virtualization.VirtualMachine.xpc/Contents/MacOS/com.apple.Virtualization.VirtualMachine
+  9.4 /System/Library/PrivateFrameworks/SkyLight.framework/Resources/WindowServer
+  7.2 /System/Library/Frameworks/CoreServices.framework/Versions/A/Frameworks/Metadata.framework/Versions/A/Support/mds_stores

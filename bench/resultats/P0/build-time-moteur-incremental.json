@@ -4,8 +4,8 @@
   "command": "cargo xtask build-time incremental --trials=5 --profile=dev --modified-crate=t3dd_engine --build-dir=target/xtask/build-time",
   "measured_command": "cargo build --profile dev --manifest-path target/xtask/build-time/incremental/workspace/Cargo.toml --target-dir target/xtask/build-time/incremental/target --config 'build.build-dir=\"target/xtask/build-time/incremental/target\"'",
   "paths_relative_to": "workspace root",
-  "date": "2026-11-17T01:31:59Z",
-  "commit": "fb2c882dd4b8c6b417ac583ccaf1bfe26cc75e51",
+  "date": "2026-11-17T01:44:49Z",
+  "commit": "170378407831edd2904f0c0cc758d4b74e71fc4f",
   "tree_changes": [],
   "machine": {
     "model": "Mac14,6",
@@ -61,27 +61,27 @@
   },
   "trials": [
     {
-      "seconds": 0.097816,
+      "seconds": 0.104289,
       "compiled_units": 1,
       "rebuilt_units": ["t3dd_engine"]
     },
     {
-      "seconds": 0.094470,
+      "seconds": 0.099223,
       "compiled_units": 1,
       "rebuilt_units": ["t3dd_engine"]
     },
     {
-      "seconds": 0.095671,
+      "seconds": 0.105923,
       "compiled_units": 1,
       "rebuilt_units": ["t3dd_engine"]
     },
     {
-      "seconds": 0.098032,
+      "seconds": 0.100594,
       "compiled_units": 1,
       "rebuilt_units": ["t3dd_engine"]
     },
     {
-      "seconds": 0.105796,
+      "seconds": 0.103050,
       "compiled_units": 1,
       "rebuilt_units": ["t3dd_engine"]
     }
@@ -91,8 +91,8 @@
     "after_trials": ["Note: No thermal warning level has been recorded", "Note: No performance warning level has been recorded", "Note: No CPU power status has been recorded"]
   },
   "seconds": {
-    "median": 0.097816,
-    "min": 0.094470,
-    "max": 0.105796
+    "median": 0.103050,
+    "min": 0.099223,
+    "max": 0.105923
   }
 }
