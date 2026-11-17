@@ -223,13 +223,17 @@ Sans objet : un banc préparatoire compare des bibliothèques tierces.
 
 ## Essai à blanc
 
-Le 2026-11-17, sur la machine de référence occupée par d'autres compilations, sur le commit
-`9335cd2` de ce lot, arbre propre (un premier essai, avant le commit, avait précédé la
-dernière retouche des règles) : `T3DD_PREP_SOCKET_ROUND_TRIPS=60`,
-`T3DD_PREP_SOCKET_SATURATED_ROUND_TRIPS=30`, `T3DD_PREP_SOCKET_WARMUP=5`,
-`T3DD_PREP_SOCKET_SIZES=256,65536`, `T3DD_PREP_SOCKET_RUNS=2`, `--trial`. Il a montré que le
-programme se construit au niveau demandé, que les trois formes servent sur les deux
+Le 2026-11-17, sur la machine de référence occupée par d'autres travaux (charge de 982 % d'un
+cœur au départ), sur le commit `48eafc7` de ce lot, arbre propre :
+`T3DD_PREP_SOCKET_ROUND_TRIPS=60`, `T3DD_PREP_SOCKET_SATURATED_ROUND_TRIPS=30`,
+`T3DD_PREP_SOCKET_WARMUP=5`, `T3DD_PREP_SOCKET_SIZES=256,65536`, `T3DD_PREP_SOCKET_RUNS=3`,
+`T3DD_BENCH_COOLDOWN_SECONDS=0`, `--trial`, sortie hors de `bench/resultats/`. Il a montré
+que le programme se construit au niveau demandé, que les trois formes servent sur les deux
 transports, avec et sans relais, à un et quatre clients, que toutes les réponses sont
-identiques au message, que les ressources du serveur se lisent, que les règles (a), (b), (c)
-et les comparaisons sortent, et que le dossier temporaire est retiré. La machine n'était pas
-au repos : aucun chiffre n'est une mesure, aucun n'est publié.
+identiques au message, que les ressources du serveur et les réveils de la forme B se lisent
+(`null` en A et C), que les règles (a), (b), (c) et les comparaisons sortent, sans verdict sur
+TCP en (a) et (c), et que le dossier temporaire est retiré. L'ordre des groupes a tourné
+comme dit plus haut : A B C au premier lancement, B C A au deuxième, C A B au troisième, les
+transports inversés au troisième ; les séries de chaque groupe ont commencé à la 1re, à la 4e
+et à la 7e des dix. La machine n'était pas au repos : aucun chiffre n'est une mesure, aucun
+n'est publié.
