@@ -608,7 +608,12 @@ une série parmi d'autres, pas un état stable. À remesurer en P1 et à chaque 
   l'installation de `cargo-deny` abaisse le profil release, pour cet outil seulement.
 - **Quand la CI tourne (DEC-089)** : sur un push de `main` et sur une demande de fusion,
   nulle part ailleurs. Les contrôles d'un lot doivent donc refuser ce que la CI refusera.
-  Trois différences restent : `advisories`, `build-time-tool`, et Linux et Windows.
+  Quatre différences restent : `advisories`, `build-time-tool`, Linux et Windows, et
+  l'environnement de la CI, qui pose `CARGO_TERM_COLOR=always` (l'usage des workflows
+  Rust sur GitHub) quand les contrôles locaux ne posent rien. Cette dernière a coûté le
+  premier passage de la CI de fin de chantier : un test de `xtask` cherchait un texte nu
+  dans le journal d'un build que la CI colore. Il fixe depuis la couleur du build qu'il
+  lit ; un test ne dépend pas de l'environnement de qui le lance.
 - **Six jobs** : conformité, licences et graphe ; avis de sécurité, à part, car il peut
   rougir sans commit ; format ; lints, tests et documentation ; profil release ; outil de
   mesure de bout en bout. Les trois derniers tournent sur macOS, Linux et Windows :

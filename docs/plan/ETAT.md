@@ -15,8 +15,11 @@
 **P0 est lancé par le mainteneur, le 2026-11-16. Ses quatre lots sont fusionnés dans
 `develop` : le profilage, l'outillage, la CI et les mesures. Le design
 `docs/design/workspace.md` est écrit (statut BROUILLON). Reste, avant la porte STOP-P0 :
-la fusion de `develop` dans `main` et la CI, dont le résultat s'écrit dans le rapport
-`docs/rapports/RAPPORT-P0.md`, déposé.**
+une CI verte sur `main`. `develop` est fusionnée dans `main` (commit `4f6499e`) et le
+rapport `docs/rapports/RAPPORT-P0.md` est déposé ; **le premier passage de la CI a échoué**
+(exécution 44011310719 : un test de `xtask`, sur les trois systèmes) ; sa correction, le
+lot `lot/P0-test-couleur`, est relue et fusionnée dans `develop` (commit `044d406`), et
+`develop` repart dans `main` pour un second passage.**
 
 **Le développement se fait sur la branche `develop` depuis le 2026-11-17 (DEC-089).**
 `main` est la branche de la CI : elle n'avance qu'à la fin d'un chantier, juste avant la
@@ -37,6 +40,7 @@ de P1 ne démarrent qu'après la validation de P0.
 | 2 | `lot/P0-outillage` | 3, 7 | **fusionné** le 2026-11-17 (commit `7c38233`), après trois tours de relecture complète, la conformité et les contrôles |
 | 3 | `lot/P0-mesures` | 4, 5, 6, 8, 11 | **fusionné** le 2026-11-17 (commit `f6f4eeb`, dernier commit du lot `a669015`), après trois tours de relecture complète (19, 16, puis 10 corrections ; plafond atteint), la conformité (aucun écart bloquant, six corrections, sept remarques reprises) et les contrôles : 75 séries de mesure et 7 relevés dans `bench/resultats/P0/`, la fiche du banc `bench/temps-de-build/README.md` et sa commande `bench/temps-de-build/measure.sh` |
 | 4 | `lot/P0-ci` | 9 | **fusionné** le 2026-11-17 (commit `7962888`), juste après le lot 2, après trois tours de relecture complète, la conformité et les contrôles |
+| — | `lot/P0-test-couleur` | correction de la CI | **fusionné** le 2026-11-17 (commit `044d406`) : trois lignes dans un test de `xtask`, l'outil de mesure inchangé ; un tour de relecture complète sans défaut réel, conformité sans écart, contrôles |
 
 Un arbre de travail part du dernier commit de `develop` (DEC-062, DEC-089) : ce qui n'y est pas
 committé n'existe pas pour lui. À la fusion du lot 2, la liste des membres du workspace
@@ -106,7 +110,8 @@ Limites de la relecture, à connaître :
   contrôles. Les séries publiées sortent de la version `2f6a5f7` de la commande du banc,
   retouchée trois fois depuis sans reprise des séries (voir « Choix faits en l'absence du
   mainteneur »).
-- 82 cas rares sont notés dans `.claude/full-review-notes.md` (hors dépôt), non corrigés.
+- Lot de correction `lot/P0-test-couleur` : un tour, arrêt sur un tour propre.
+- 84 cas rares sont notés dans `.claude/full-review-notes.md` (hors dépôt), non corrigés.
 
 Contrôles sur `develop` après la fusion du lot 3 (commit `f6f4eeb`) : `tools/check.sh`
 passe en entier ; 143 tests sans l'instrumentation, 147 avec, comme avant le lot, qui
@@ -405,6 +410,12 @@ d'agent qui attendaient ont été tranchés par le second questionnaire du 2026-
   « autorisées par le mainteneur » (dépassé par DEC-086) : le traduire en un commit dédié,
   ou l'admettre ; et l'option de compilation qui isole un SDK propriétaire
   (`04-stack-imposee.md`) : une feature Cargo, ou un `cfg` de plateforme ?
+- Pour le brief de P1, relevé par la conformité du lot de correction : l'outil de mesure
+  laisse la couleur de ses builds à l'environnement. Quand elle est forcée
+  (`CARGO_TERM_COLOR=always`, le cas de la CI), le message d'erreur d'un build qui échoue
+  reprend les dernières lignes du journal avec leurs séquences de couleur. Imposer la
+  couleur des builds mesurés toucherait l'outil qui chronomètre : à trancher au design,
+  avant de reprendre les mesures en P1.
 - À la porte de chaque chantier : relire les crates-frontière que l'agent a inscrites
   (DEC-086) ; le rapport les cite, avec leur dossier. Aucune pour l'instant.
 - Plus tard : la mesure d'écart et la mesure de stabilité de l'image (O-18), à la porte
@@ -445,6 +456,8 @@ d'agent qui attendaient ont été tranchés par le second questionnaire du 2026-
 | 2026-11-17 | Pas de cache de build partagé entre arbres de travail pour l'instant. | Mesure du lot 3 : le premier build d'un arbre neuf coûte moins d'une seconde pour le moteur, quatre pour l'exemple. La question se repose en P1 et se tranche avant P2, à l'arrivée des grosses dépendances. |
 | 2026-11-17 | Le verrou « un seul banc à la fois sur la machine » est tenu par la commande du banc (`bench/temps-de-build/measure.sh`), qui refuse aussi de partir quand un compilateur ou une mesure tourne, attend une machine calme et relève les conditions. Ses seuils sont des réglages : charge totale 400 %, attente 600 s. L'outil `cargo xtask build-time`, lancé directement, ne tient que le verrou de son dossier de build. | `bench/README.md` : un seul banc à la fois ; relecture complète du lot 3. La limite de 400 % est un raisonnement (quatre cœurs sur douze), pas une mesure. |
 | 2026-11-17 | Les séries publiées ont été reprises après la correction du script du banc au second tour de relecture, qui changeait la règle d'attente : elles sortent de sa version `2f6a5f7`, lancée sur le commit `25c918e`. Elles n'ont **pas** été reprises après les trois retouches suivantes du script : le nettoyage du troisième tour (`e5d4741`), le verrou pour toute la machine, le refus quand l'outil de mesure tourne et la lecture des réglages (`46754db`), puis l'en-tête seul (`b9888dc`). Les variantes, qui portent les choix du lot, sortent elles des premières versions du protocole (sans attente, puis attente sur le seul processus le plus occupé) et n'ont pas été reprises non plus. | `docs/agents/mesures.md` : « un chiffre sorti d'un banc corrigé depuis ne se publie pas ». Deux comparaisons avec un faux `cargo`, pour une série lancée seule avec les réglages par défaut : le relecteur du troisième tour entre la version `2f6a5f7` et le nettoyage ; l'implémenteur entre la version `2f6a5f7` et la version finale, sur les trois mesures (statut, sorties, relevé, journal, commande reçue par `cargo`) : aucune différence. Aucune des 75 séries n'en chevauche une autre. Limites : la boucle d'attente n'a pas été comparée sous une charge au-dessus de la limite, et les scripts de comparaison ne sont pas versionnés. Pour les variantes : l'outil qui chronomètre n'a pas changé, et chaque variante a tourné à côté de son témoin. La règle prise à la lettre demande une reprise : une commande par série, si le mainteneur la veut (fiche du banc, « La règle et le choix »). |
+| 2026-11-17 | La CI de fin de chantier a échoué à son premier passage ; sa correction passe par un lot de correction (`lot/P0-test-couleur`) : un implémenteur, la relecture complète, la conformité, les contrôles, la fusion dans `develop`, puis `develop` dans `main` une seconde fois. Seul le test est corrigé : l'outil de mesure n'est pas touché. | DEC-078 : toute livraison de code est relue, même petite ; DEC-089 : l'agent corrige si la CI échoue. L'outil ne lit jamais le texte du journal de Cargo, seul le test le faisait ; toucher à l'outil obligerait à reprendre les séries publiées. |
+| 2026-11-17 | La CI garde `CARGO_TERM_COLOR=always`, que les contrôles locaux ne posent pas. La différence est écrite au design (§3.6) ; le test fautif fixe lui-même la couleur du build qu'il lit. | Pratique des autres projets : les workflows Rust sur GitHub posent cette variable, parce que la CI n'a pas de terminal ; en local, Cargo choisit seul. Un test ne dépend pas de l'environnement de qui le lance. Limite : si le `--color never` du test est retiré, seuls la CI ou un poste réglé de même le verront. |
 
 ## Journal
 
@@ -481,3 +494,5 @@ d'agent qui attendaient ont été tranchés par le second questionnaire du 2026-
 | 2026-11-17 | Décisions du mainteneur : une branche `develop` pour le développement, `main` pour la CI, qui n'avance qu'à la fin d'un chantier, avant la porte ; `develop` poussée après chaque lot (DEC-089). En son absence, aucune question : un doute se tranche par les specs, sinon par la pratique des autres applications 3D, et le choix se consigne (DEC-090). Il s'absente jusqu'au matin. Règles, consignes et commandes alignées. Lot 4 (`lot/P0-ci`) lancé pendant la relecture du lot 2 (DEC-082). Recherche sur le web de l'état de l'art du build Rust sous macOS pour le lot 3 : éditeurs de liens, Cranelift, niveaux de CPU, toolchain, profil release, cache entre arbres de travail. |
 | 2026-11-17 | Lots 2 et 4 de P0 fusionnés dans `develop` (commits `7c38233` et `7962888`), dans cet ordre, le lot 4 avant les mesures. Lot 2 : trois tours de relecture complète en zones (33, 16, puis 10 corrections), conformité sans écart bloquant, neuf retouches. Lot 4 : trois tours (9, 6, puis 1 correction), conformité sans écart bloquant, six retouches. Contrôles repassés sur `develop` par `tools/check.sh`, toutes étapes ; l'outil de mesure tourne de bout en bout sur le vrai workspace. Lot 3 (mesures) lancé ; première passe du design `docs/design/workspace.md` lancée en parallèle, sans compilation. |
 | 2026-11-17 | Lot 3 de P0 fusionné dans `develop` (commit `f6f4eeb`). Relecture complète en trois tours, plafond atteint : 19 corrections, puis 16 (dont neuf défauts de la commande du banc, après quoi les dix séries concernées ont été reprises), puis 10 ; conformité sans écart bloquant, six corrections et sept remarques reprises. Contrôles repassés sur `develop` par `tools/check.sh`. C-1 : 0,110 s sur le squelette. Design `docs/design/workspace.md` en quatre passes, statut BROUILLON. |
+| 2026-11-17 | Rapport `docs/rapports/RAPPORT-P0.md` déposé. `develop` fusionnée dans `main` (commit `4f6499e`) et `main` poussée. CI de fin de chantier, exécution 44011310719 : **échec**. Neuf jobs sur douze passent (format ; conformité, licences et graphe ; avis de sécurité ; profil release et outil de mesure de bout en bout sur macOS, Ubuntu et Windows). Les trois jobs « lints, tests, documentation » échouent à l'étape des tests, sur un seul test de `xtask` : il cherche un texte nu dans le journal du build mesuré, alors que la CI active la couleur de Cargo (`CARGO_TERM_COLOR=always`), ce que les contrôles locaux ne font pas. Reproduit sur la machine de référence avec cette variable ; le reste de la suite y passe. |
+| 2026-11-17 | Lot de correction `lot/P0-test-couleur` fusionné dans `develop` (commit `044d406`) : le test de la mesure à froid de `xtask` passe `--color never` au build qu'il lit. Relecture complète en un tour (le nettoyage ramène la correction de 72 lignes à trois ; aucun défaut réel), conformité sans écart. `tools/check.sh` repasse en entier sur `develop`, puis ses tests et sa documentation avec `CARGO_TERM_COLOR=always`. L'outil de mesure est inchangé. |

@@ -661,6 +661,9 @@ mod tests {
         let directory = fixture("cold")?;
         let mut options = two_trials(Measure::Cold);
         options.keep_build_directory = true;
+        // The log read below is plain text wherever the test runs: on the command line,
+        // the color setting wins over the one the environment may ask for.
+        options.cargo_arguments = vec!["--color".to_owned(), "never".to_owned()];
         let result = measure(&directory, &options)?;
 
         assert_eq!(text(&result, "format"), "t3dd.build-time.v1");
