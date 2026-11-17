@@ -27,7 +27,7 @@ use Layout::{OneByOne, Soa as SoaLayout};
 use Precision::{F32, F64, F64ToF32};
 use Provided::{Offered, OfferedBatch, Reference};
 use glam::{Affine3A, DAffine3, DMat4, DQuat, DVec3, Mat4, Quat, Vec3, Vec3A, Vec4};
-use std::ops::{Add, Div, Mul};
+use std::ops::{Add, Div, Mul, Sub};
 use trillion3d_math::geometry::{box_transform, ray_box};
 use trillion3d_math::matrix::rotation;
 use trillion3d_math::{matrix, quaternion, vector::vec3, vector::vecn};
@@ -90,11 +90,7 @@ pub const LOOPS: [Loop; 12] = [
         decides: false,
         precisions: BOTH,
         build: m4_rotate,
-        absent: &[
-            (F32, Wide, NOT_ASKED_WIDE),
-            (F64, Wide, NOT_ASKED_WIDE),
-            (F64, Ultraviolet, NOT_ASKED_UV),
-        ],
+        absent: &[(F64, Ultraviolet, NOT_ASKED_UV)],
     },
     Loop {
         name: "M4-slerp",
@@ -522,6 +518,35 @@ fn reference_rotate_t3d_f32((q, v): &([f32; 4], [f32; 3])) -> [f32; 3] {
     vecn::add(vecn::add(*v, vecn::scale(t, q[3])), vec3::cross(u, t))
 }
 
+/// The same method by structure of arrays (DEC-123), each operation in the same order as
+/// `quaternion::rotate`: `t = (u × v)·2`, then `(v + t·w) + u × t`. The quaternions and the
+/// vectors are read from two arrays; `two` is built before the loop.
+fn reference_rotate_soa<V>(quats: Vec<[V; 4]>, vectors: Vec<[V; 3]>, two: V) -> Box<dyn Kernel>
+where
+    V: Copy
+        + Add<Output = V>
+        + Sub<Output = V>
+        + Mul<Output = V>
+        + Lanes
+        + Wrong
+        + Packed
+        + 'static,
+{
+    map2(quats, vectors, move |[x, y, z, w]: &[V; 4], v: &[V; 3]| {
+        let cross = |a: [V; 3], b: [V; 3]| {
+            [
+                a[1] * b[2] - a[2] * b[1],
+                a[2] * b[0] - a[0] * b[2],
+                a[0] * b[1] - a[1] * b[0],
+            ]
+        };
+        let u = [*x, *y, *z];
+        let t = cross(u, *v).map(|c| c * two);
+        let ut = cross(u, t);
+        Soa::<V, 3>(core::array::from_fn(|a| v[a] + t[a] * *w + ut[a]))
+    })
+}
+
 fn m4_rotate(n: usize, seed: u64, want: &Want) -> Vec<Case> {
     let mut rng = Rng::new(seed, "M4-rotate");
     let pairs: Vec<([f64; 4], [f64; 3])> = (0..n)
@@ -552,8 +577,7 @@ fn m4_rotate(n: usize, seed: u64, want: &Want) -> Vec<Case> {
             "Rotor3x8 * Vec3x8",
             Offered,
             || {
-                let quats: Vec<[f64; 4]> = all(&pairs, |p| p.0);
-                let vectors: Vec<[f64; 3]> = all(&pairs, |p| p.1);
+                let (quats, vectors) = split_pairs(&pairs);
                 let rotors = soa(&quats, uv_f32x8_of)
                     .into_iter()
                     .map(ultraviolet::Rotor3x8::from_quaternion_array);
@@ -567,7 +591,23 @@ fn m4_rotate(n: usize, seed: u64, want: &Want) -> Vec<Case> {
                 })
             },
         ),
-        // In double precision, both forms read the quaternion renormalised (`unit64`).
+        want.case(f32_, Wide, SoaLayout, "f32x4 SoA", Reference(11), || {
+            let (quats, vectors) = split_pairs(&pairs);
+            reference_rotate_soa(
+                soa(&quats, f32x4_of),
+                soa(&vectors, f32x4_of),
+                f32x4::splat(2.0),
+            )
+        }),
+        want.case(f32_, Wide, SoaLayout, "f32x8 SoA", Reference(11), || {
+            let (quats, vectors) = split_pairs(&pairs);
+            reference_rotate_soa(
+                soa(&quats, f32x8_of),
+                soa(&vectors, f32x8_of),
+                f32x8::splat(2.0),
+            )
+        }),
+        // In double precision, every form reads the quaternion renormalised (`unit64`).
         want.case(f64_, Glam, OneByOne, "DQuat * DVec3", Offered, || {
             map(
                 all(&pairs, |(q, v)| (q64(&unit64(*q)), dv3(v))),
@@ -580,9 +620,34 @@ fn m4_rotate(n: usize, seed: u64, want: &Want) -> Vec<Case> {
             OneByOne,
             "quaternion::rotate",
             Offered,
-            move || map(unit_pairs(pairs), |(q, v)| quaternion::rotate(*q, *v)),
+            || {
+                map(unit_pairs(pairs.clone()), |(q, v)| {
+                    quaternion::rotate(*q, *v)
+                })
+            },
         ),
+        want.case(f64_, Wide, SoaLayout, "f64x2 SoA", Reference(11), || {
+            let (quats, vectors) = split_pairs(&unit_pairs(pairs.clone()));
+            reference_rotate_soa(
+                soa(&quats, f64x2_of),
+                soa(&vectors, f64x2_of),
+                f64x2::splat(2.0),
+            )
+        }),
+        want.case(f64_, Wide, SoaLayout, "f64x4 SoA", Reference(11), || {
+            let (quats, vectors) = split_pairs(&unit_pairs(pairs.clone()));
+            reference_rotate_soa(
+                soa(&quats, f64x4_of),
+                soa(&vectors, f64x4_of),
+                f64x4::splat(2.0),
+            )
+        }),
     ]
+}
+
+/// The quaternions and the vectors of the pairs of M4-rotate, in two arrays.
+fn split_pairs(pairs: &[([f64; 4], [f64; 3])]) -> (Vec<[f64; 4]>, Vec<[f64; 3]>) {
+    (all(pairs, |p| p.0), all(pairs, |p| p.1))
 }
 
 /// The pairs of M4-rotate with their quaternions renormalised, in place.
@@ -1451,6 +1516,41 @@ mod tests {
         assert!(m7_cases.iter().all(|case| case.kernel.is_some()));
     }
 
+    /// The forms of M4-rotate by structure of arrays (DEC-123) do the work of the method of
+    /// trillion3d-math, operation for operation: their outputs are, bit for bit, those of the
+    /// same method element by element (written in `f32`, offered in `f64`).
+    #[test]
+    fn the_wide_rotations_are_the_method_of_trillion3d_bit_for_bit() {
+        let n = 1024;
+        let mut cases = m4_rotate(n, 1, &EVERYTHING);
+        for case in &mut cases {
+            if let Some(kernel) = case.kernel.as_deref_mut() {
+                kernel.run(1);
+            }
+        }
+        let output = |precision, candidate, form: Option<&str>| {
+            let case = cases.iter().find(|c| {
+                c.precision == precision
+                    && c.candidate == candidate
+                    && form.is_none_or(|f| c.form == f)
+            });
+            case.and_then(|c| c.kernel.as_deref())
+                .map(|k| crate::kernel::values(k, 3 * n))
+                .unwrap_or_default()
+        };
+        for (precision, forms) in [
+            (F32, ["f32x4 SoA", "f32x8 SoA"]),
+            (F64, ["f64x2 SoA", "f64x4 SoA"]),
+        ] {
+            let method = output(precision, Trillion3d, None);
+            assert_eq!(method.len(), 3 * n);
+            for form in forms {
+                let found = output(precision, Wide, Some(form));
+                assert!(crate::kernel::same_bits(&found, &method), "{form}");
+            }
+        }
+    }
+
     /// In double precision, glam and `quaternion::rotate` read the quaternion renormalised and
     /// agree to the last bits: what the exactness of M4-rotate in `f64` measures is the
     /// arithmetic, not the distance of a drawn quaternion to unit.
@@ -1460,7 +1560,7 @@ mod tests {
         let mut cases = m4_rotate(n, 1, &EVERYTHING);
         let outputs: Vec<Vec<f64>> = cases
             .iter_mut()
-            .filter(|case| case.precision == F64)
+            .filter(|case| case.precision == F64 && case.layout == OneByOne)
             .filter_map(|case| case.kernel.as_deref_mut())
             .map(|kernel| {
                 kernel.run(1);
