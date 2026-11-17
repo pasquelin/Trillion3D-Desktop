@@ -448,7 +448,9 @@ fn server_use(before: &[u64; REPORT_VALUES], after: &[u64; REPORT_VALUES]) -> (U
     let (first, second) = (before[REPORT_POLL_WAKES], after[REPORT_POLL_WAKES]);
     let counted = first != u64::MAX && second != u64::MAX;
     // Each report counts the wake that read it: the first one's is before the timed round
-    // trips, the second one's after them, and is taken off.
+    // trips, the second one's after them, and is taken off. When the second report is read in
+    // the same wake as the last round trip (the client sent it before the server waited
+    // again), that wake was one of the round trips': one is then missed, never more.
     let wakes = counted.then(|| second.saturating_sub(first).saturating_sub(1));
     (usage(after).since(&usage(before)), wakes)
 }
