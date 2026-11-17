@@ -150,8 +150,9 @@ d'échauffement, une pause d'une seconde entre deux séries, pour chaque mode ; 
 Puis le mélange « moteur » : 8 interactifs + 4 utilitaires, puis 8 interactifs + 4
 arrière-plan, chacun à côté d'une série de ses 8 threads interactifs seuls (`frame-alone`),
 contre laquelle il se lit. De quel côté passe cette série, avant ou après son mélange, est
-tiré de la graine `ORDER_SEED`, pour chaque mélange : aucun mélange ne passe toujours juste
-après sa série « seuls ». La série « seuls » dit à côté de quel mélange elle a tourné
+tiré une fois par mélange d'une suite à part, dérivée de la graine `ORDER_SEED` (et non de
+celle qui mélange les modes) : aucun mélange ne passe toujours juste après sa série
+« seuls ». La série « seuls » dit à côté de quel mélange elle a tourné
 (`beside`) et de quel côté (`side`) ; l'ordre des mélanges et de leurs séries est publié
 (`mix_order`).
 
@@ -331,16 +332,22 @@ durent moins d'un pas de l'horloge (41,67 ns), est mesurée **par paquets** de f
   refaire) est, pour chaque voleur, la somme des temps de ses vols du paquet divisée par leur
   nombre. Les frames d'après le dernier paquet plein tournent sans être gardées, leurs
   allocations comprises (`frames_kept`, `frames_not_kept_after_the_last_full_packet` : 16 à
-  n = 32 sur 10 000 frames) ; la commande refuse un `C_FRAMES` plus petit qu'un paquet à la
-  plus petite taille. Les statistiques portent sur ces valeurs par paquet (`timing`), jamais
+  n = 32 sur 10 000 frames) ; quand C est demandée, la commande refuse un `C_FRAMES` plus petit
+  qu'un paquet à la plus petite taille. Les statistiques portent sur ces valeurs par paquet (`timing`), jamais
   sur un vol seul ; le nombre de vols gardés est publié (`steal_attempts_kept`). Chaque vol
-  est chronométré seul, par sa propre paire de lectures de l'horloge (16,5 à 17 ns en moyenne
-  à l'essai, indicatif : environ 4 % d'un vol, du même ordre que la marge de 10 % de la règle) :
-  la commande retranche du p50 des vols réussis la moyenne du coût de deux lectures mesuré
-  par le même programme (`clock_overhead_ns`) avant d'en tirer le seuil, et publie les deux
-  seuils (`engine_queue_at_most_steal_ns`, sans l'horloge, et
-  `engine_queue_at_most_steal_ns_with_the_clock`). Rien n'est retranché de la poussée et du
-  retrait : une paire de lectures pour toute la frame. Allocations par frame (tout le
+  est chronométré seul, par sa propre paire de lectures de l'horloge ; dans une frame, les
+  poussées partagent une paire (de `start` à `pushed`), les retraits une autre (de `pushed`
+  à `done`). Le coût d'une paire (10 000 paires) est mesuré dans chaque voleur et dans le
+  propriétaire, à leur classe et sous la même forme de chronométrage que ce qu'ils mesurent,
+  avant la barrière de départ (`steal_clock_overhead_ns`, `owner_clock_overhead_ns` ; la
+  classe relue, `stealer_classes_read`, `owner_class_read`) : de 16 à 18 ns à l'essai,
+  indicatif, environ 5 % d'un vol, du même ordre que la marge de 10 % de la règle. La
+  commande en retranche la moyenne du p50 des vols réussis, la moyenne ÷ n du p50 de la
+  poussée par élément, et la moyenne ÷ le nombre d'éléments retirés par frame qui en a
+  retiré (`popped_kept` ÷ `pop_frames_kept`) du p50 du retrait, avant d'en tirer les seuils ;
+  elle publie chaque valeur et chaque seuil avec et sans l'horloge
+  (`engine_queue_at_most_push_plus_pop_ns`, `engine_queue_at_most_steal_ns`, et leurs
+  `…_with_the_clock`). Allocations par frame (tout le
   processus) ; contrôle que chaque élément est pris une fois.
 - **C2** : `crossbeam_deque::Injector<u64>`, 1, 4 et 12 producteurs, 8 consommateurs,
   1 200 000 éléments en tout ; allocations par 1 000 éléments, ns par opération.
@@ -372,7 +379,7 @@ Lecture : la règle de C1 lit `c1_steady_allocations` à n = 200 et n = 1 000 se
 (« alloue » dès une allocation sur les frames gardées) ; n = 32 et 64 y sont publiés sans
 verdict (`read_by_the_rule`). Indicatif, essai à blanc : n = 64 tient dans le tampon initial
 de la file et alloue tantôt, tantôt non. Les seuils sont publiés par n, lus sur les valeurs
-par paquet plein, celui du vol sans le coût de l'horloge. Le p99,9 de C3 est le pire de la
+par paquet plein, sans le coût de l'horloge (publiés aussi avec). Le p99,9 de C3 est le pire de la
 poussée acceptée et du retrait, à 12 producteurs exactement, lisible au nombre d'éléments
 (sinon indicatif). Une mesure refuse des réglages sans n = 200 et 1 000 ou sans 12
 producteurs.
@@ -590,7 +597,7 @@ effectifs et ceux qui ont été posés (`bench_settings`). Ceux de `bench-runner
 |---------|--------|-------|------|
 | `PARTS` | `A,A5,B,B4,C,D,E,F` | idem | parties lancées, chacune une fois, dans cet ordre (une autre est refusée) ; `E2` seule (commande 3) ; A5 exige A |
 | `PAUSE_BETWEEN_PARTS_S` | 10 | 0 | pause entre deux parties, en s |
-| `ORDER_SEED` | `auto` | `auto` | graine de l'ordre des séries de A, A5, B, C et D, et du côté de la série « seuls » de chaque mélange de A ; `auto` = tirée de l'horloge ; le nombre est écrit dans le résultat, et redonné, il rejoue le même ordre |
+| `ORDER_SEED` | `auto` | `auto` | graine de l'ordre des séries de A, A5, B, C et D, et (par une suite à part qui en dérive) du côté de la série « seuls » de chaque mélange de A ; `auto` = tirée de l'horloge ; le nombre est écrit dans le résultat, et redonné, il rejoue le même ordre |
 | `A_MODES` | les huit modes | idem | modes de la partie A (et de E2) |
 | `A_THREADS` | `1,4,8,12,16` | `1,4,8` | valeurs de N |
 | `A_MIX_FRAME_THREADS` | 8 | 2 | threads de frame des mélanges (une mesure exige 8) |
@@ -627,7 +634,7 @@ effectifs et ceux qui ont été posés (`bench_settings`). Ceux de `bench-runner
 | `FRAME_RATE` | 120 | 120 | cadence visée (DEC-116) |
 | `SPIN_FRACTION_DENOMINATOR` | 256 | 256 | plafond de la rotation : 1/256 de la période |
 | `C_SIZES` | `32,64,200,1000` | idem | éléments par frame de C1 |
-| `C_FRAMES` | 10000 | 200 | frames de C1 après l'échauffement ; gardées par paquets pleins, les dernières qui ne remplissent pas un paquet tournent sans être gardées ; au moins un paquet à la plus petite taille |
+| `C_FRAMES` | 10000 | 200 | frames de C1 après l'échauffement ; gardées par paquets pleins, les dernières qui ne remplissent pas un paquet tournent sans être gardées ; au moins un paquet à la plus petite taille, contrôlé quand C est demandée |
 | `C_WARMUP_FRAMES` | 100 | 10 | frames d'échauffement de C1 |
 | `C_STEALERS` | 7 | 7 | voleurs de C1 |
 | `C_PRODUCERS` | `1,4,12` | idem | producteurs de C2 et C3 |
@@ -660,7 +667,8 @@ endroit) :
 | la chaîne : facteur 0,999999, ajout 1e-6, départ 0,5 ; 1 024 pas entre deux lectures de l'horloge dans la charge de B4 | `probe/src/placement.rs`, `probe/src/wake.rs` | définissent la charge (noyau `chain` de A, charge de B4) ; publiées dans le résultat |
 | les constantes des trois passes de D (0,9999 et 0,0001 ; 1,0001 et −0,0001 ; 0,5 et 0,25) | `probe/src/pools.rs` | définissent la charge, la même pour chaque candidate |
 | la résolution 1/32 des histogrammes | `probe/src/stats.rs` | définit l'outil de comptage ; publiée avec chaque histogramme |
-| 10 000 paires de lectures pour le coût de l'horloge | `probe/src/stats.rs` | assez pour en lire le p99 ; publié ; sa moyenne n'est retranchée que des vols de C1 (partie C) |
+| 10 000 paires de lectures pour le coût de l'horloge | `probe/src/stats.rs` | assez pour en lire le p99 ; publié ; sa moyenne n'est retranchée que des vols, des poussées et des retraits de C1, mesurée dans les threads qui les chronomètrent (partie C) |
+| la constante qui dérive de la graine la suite des côtés des séries « seuls » de A (`SIDES_SEED`) | `probe/src/placement.rs` | sépare cette suite de celle qui mélange les modes ; toute valeur non nulle conviendrait |
 | la suite pseudo-aléatoire de l'ordre (SplitMix64) | `probe/src/order.rs` | définit le tirage ; la graine, elle, est un réglage |
 
 ## Métriques
@@ -673,7 +681,7 @@ endroit) :
 | appel de réveil | ns | de la lecture de l'horloge avant l'écriture du drapeau à celle après l'appel |
 | latence de réveil | ns | de la lecture avant l'appel à la première lecture du réveillé |
 | tous éveillés | ns | du premier appel au réveil du dernier dormeur |
-| poussée, retrait, vol de C1 | ns | somme des temps d'un paquet plein de frames ÷ leur nombre (par voleur pour les vols) ; pour le seuil du vol, moins la moyenne du coût de deux lectures de l'horloge |
+| poussée, retrait, vol de C1 | ns | somme des temps d'un paquet plein de frames ÷ leur nombre (par voleur pour les vols) ; pour les seuils, moins la part du coût de deux lectures de l'horloge que porte chacun (vol : la moyenne ; poussée : la moyenne ÷ n ; retrait : la moyenne ÷ les éléments retirés par frame qui en a retiré) |
 | poussée de C3 | ns | autour d'une poussée acceptée, seule ; refus et attente d'une place à part |
 | allocations | nombre | allocations et réallocations de tout le processus (`stats_alloc`) |
 | temps de frame | ns | autour de la frame, par le pilote |
@@ -731,8 +739,9 @@ Estimée à l'écriture, pas mesurée (un essai à blanc ne dure qu'environ une 
   de `chili`, les voleurs de C1) compte avec le reste — c'est voulu, c'est ce que paierait le
   moteur.
 - Les durées sont prises par deux lectures de l'horloge, dont le coût est publié
-  (`clock_overhead_ns`) : pour C, du même ordre que l'opération mesurée ; il est retranché
-  des seuls vols de C1, chronométrés un par un, avant d'en tirer le seuil.
+  (`clock_overhead_ns`) : pour C, du même ordre que l'opération mesurée ; il est mesuré dans
+  les threads de C1 et retranché de leurs vols, poussées et retraits avant d'en tirer les
+  seuils (le retrait : par la moyenne des éléments retirés par frame, pas paquet par paquet).
 - Indicatif, essai à blanc : à n = 64, `crossbeam-deque` tient dans son tampon initial et
   alloue tantôt, tantôt non ; publié sans verdict (voir partie C).
 - E2 lu sans le résultat principal : valeurs publiées sans comparaison.
@@ -745,8 +754,21 @@ mode n'est pas dans l'état attendu, en le disant). Il prend les défauts courts
 « Essai », ne fait ni pause ni attente, écrit `trial.json` dans le dossier brut, et n'est
 jamais une mesure. Ses défauts font passer les règles par les séries qu'elles lisent (N = 8,
 les trois durées de la primitive, 12 producteurs) ; à 10 réveils, le p99 à 16 ms n'est
-qu'indicatif, et la règle de la primitive le dit sans trancher. Indicatif : il a duré 73 s
-le 2026-11-17 (machine chargée par d'autres sessions), dont 50 s de builds de la partie F.
+qu'indicatif, et la règle de la primitive le dit sans trancher.
+
+Dernier essai à blanc, indicatif et pas une mesure : le 2026-11-17, sur le commit `6bffb2f`,
+machine chargée par d'autres sessions (406 % au départ) ; 61 s en tout, dont 52 s de
+programme mesuré, builds de la partie F compris. Les huit threads de C1 ont relu la classe
+interactive. C1, p50 par paquet plein, en ns, avec puis sans le coût de l'horloge (la
+moyenne mesurée dans les voleurs pour le vol, dans le propriétaire pour la poussée et le
+retrait) :
+
+| n | horloge, voleurs | horloge, propriétaire | vol réussi | sans | poussée | sans | retrait | sans |
+|---|------------------|-----------------------|------------|------|---------|------|---------|------|
+| 32 | 17,21 | 16,45 | 365,72 | 348,50 | 129,60 | 129,08 | 210,36 | 209,24 |
+| 64 | 17,30 | 16,48 | 367,28 | 349,97 | 110,96 | 110,71 | 192,44 | 191,85 |
+| 200 | 17,75 | 16,51 | 387,95 | 370,21 | 136,17 | 136,08 | 192,75 | 192,53 |
+| 1 000 | 17,24 | 16,36 | 365,89 | 348,65 | 138,06 | 138,05 | 221,12 | 221,06 |
 
 ## Écarts à la demande, en un coup d'œil
 
