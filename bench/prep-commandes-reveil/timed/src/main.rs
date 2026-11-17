@@ -30,7 +30,7 @@ use wake::{Seen, Shared, Started};
 
 /// The pause between two looks of the waker at whether the receiver saw a wake: short beside
 /// the latencies looked for, and taken only when a boundary finds the previous wake unseen
-/// (that wake is then late) or at the end of a series.
+/// (the wake about to be sent is then late) or at the end of a series.
 const SEEN_LOOK: Duration = Duration::from_micros(20);
 
 fn main() -> ExitCode {

@@ -156,8 +156,9 @@ résultat et `trials[].seconds` donneront la durée réelle.
 - **La toolchain** : Rust 1.100.0 (DEC-118), et non 1.99.1 comme la demande, écrite avant.
 - **Les feuilles vides nomment leurs dépendances** (`use serde as _;`…, dans leur source, et
   `serde_json` dans les deux crates de 50 types) : `[workspace.lints.cargo]
-  unused_dependencies = "deny"` refuse sinon une dépendance qu'aucun code ne nomme. Ce nom
-  n'ajoute aucun paquet ni aucun code : ce que la feuille compile ne change pas.
+  unused_dependencies = "deny"` refuse sinon une dépendance qu'aucun code ne nomme. Le
+  compilateur lit désormais ces dépendances à chaque build de la feuille, comme pour une crate
+  qui s'en sert ; aucun paquet ni aucun code en plus.
 - **Une seule fonction pour H** : le serveur d'écho de `prep-commandes-socket`, appelé par
   `host_main()` ; une ligne `std::hint::black_box(REVISION)` de plus dans chaque `main`, la même
   pour les trois formes et le témoin.

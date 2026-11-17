@@ -652,8 +652,8 @@ fn bare_host(host: &str) -> &str {
 
 /// The host (without brackets) and the port of the authority `text` of a `Host` header, read in
 /// place; `None` when it is not one: an empty host, a character an authority does not have, a
-/// port that is not a number of 16 bits. Stricter than rmcp, which does not check the port of a
-/// `Host`: a malformed one it accepts is refused here; the client of the bench never sends one.
+/// port that is not a number of 16 bits. Stricter than rmcp or different on a malformed `Host`
+/// (port, `@`, `%`); the client of the bench never sends one.
 fn host_and_port(text: &str) -> Option<(&str, Option<u16>)> {
     let (host, rest, bracketed) = match text.strip_prefix('[') {
         Some(inner) => {
@@ -988,8 +988,8 @@ mod tests {
         assert_eq!(pages[0], pages[1]);
     }
 
-    /// The witnesses check what rmcp checks of the transport; on a malformed `Host`, they are
-    /// stricter (rmcp does not check the port).
+    /// The witnesses check what rmcp checks of the transport; on a malformed `Host` (port, `@`,
+    /// `%`), they are stricter or different.
     #[test]
     fn our_servers_check_the_transport_as_rmcp_does() {
         let hosts = AllowedHost::read(&StreamableHttpServerConfig::default().allowed_hosts);
@@ -1037,7 +1037,8 @@ mod tests {
             Err(403)
         );
         // A malformed authority (a port that is no number): rmcp, which does not check the
-        // port, would accept it; the witnesses, stricter, refuse it. The client never sends one.
+        // port, would accept it; the witnesses refuse it (stricter or different on a malformed
+        // `Host`: port, `@`, `%`). The client never sends one.
         assert_eq!(
             status(http::Method::POST, &with("127.0.0.1:x", accept, json)),
             Err(400)

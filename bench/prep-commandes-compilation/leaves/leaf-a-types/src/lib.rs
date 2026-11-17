@@ -4,7 +4,9 @@
 use serde::{Deserialize, Serialize};
 
 // The leaf compiles serde_json without using it: it names it, so that Cargo sees every
-// declared dependency used (lint `unused_dependencies`). What it compiles is unchanged.
+// declared dependency used (lint `unused_dependencies`).
+// The compiler now reads these dependencies at each build of the leaf, as for a crate that
+// uses them; no package and no code are added.
 use serde_json as _;
 
 /// The line the bench edits for an incremental build.
