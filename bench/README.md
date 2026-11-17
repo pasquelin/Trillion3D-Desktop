@@ -17,6 +17,8 @@ Détail : `docs/regles/05-criteres-chiffres.md` et `docs/regles/08-machine-de-re
   ouvert, sauf quand c'est lui qu'on mesure.
   Les bancs préparatoires de P1 se mesurent même si d'autres travaux tournent sur la
   machine (DEC-103) : leur résultat et leur fiche le disent, charge relevée à l'appui.
+- **Aucun commit dans l'arbre mesuré pendant une mesure**, même de documents : un banc
+  refuse son résultat quand le commit change pendant qu'il tourne (DEC-124).
 - Profil release au niveau de CPU de la machine ; médiane de plusieurs exécutions ;
   échauffement exclu.
 - Les sorties brutes volumineuses vont dans `bench/resultats/brut/`, ignoré par git.
