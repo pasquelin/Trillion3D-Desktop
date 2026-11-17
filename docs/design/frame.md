@@ -315,6 +315,15 @@ installer un graphe recompilé est un échange de pointeur (`ordonnanceur.md` §
 **Il ne bloque jamais sur un étage.** Lancer, c'est remettre à l'ordonnanceur et continuer. Un
 étage qui n'est pas prêt n'est pas lancé, et le conducteur se rendort.
 
+**Une file pleine.** `run_graph_owned` peut refuser un lot quand la file qui reçoit son départ
+est pleine : il rend alors l'entrée dans un `RunRefused { error: task.queue_full, input }`
+(`ordonnanceur.md` `0430d6e`, §3.6). Le conducteur reprend l'entrée (monde, emplacement, file
+datée) dans la piste, **retente au cycle suivant**, et compte le refus (`frame.run_refused`, par
+piste et par genre de lot) ; le lot est en retard, compté comme tout retard (rattrapage, puis
+abandon de temps). Rien n'est perdu ni exécuté chez le conducteur. Le port de fin est inscrit
+une fois au démarrage du conducteur ; une table de ports pleine (`task.port_table_full`) est une
+erreur de démarrage, rendue par `FrameConductor::new`, jamais une frame.
+
 **Comment il dort, comment on le réveille.** L'attente passe par `ConductorWaiter`, pour que P2
 puisse la remplacer :
 
@@ -421,8 +430,8 @@ accès) :
 
 | # | Nœud | Genre | Ce qu'il fait | Fourni par |
 |---|------|-------|---------------|------------|
-| 1 | **frontière et horloge ▪** | exclusif | (a) les commandes envoyées par les systèmes au pas k-1, dans l'ordre de leur clé, toutes ; (b) les commandes des surfaces qui écrivent, par ordre d'arrivée, sous le budget `command.boundary_budget_permille` (millièmes du pas nominal, défaut 30, `commandes.md`), celles d'un script à leur pas daté ; (c) la version de réglages déposée pour ce pas, déjà résolue (`reglages.md` §3.9 : écritures de champs, aucune résolution) ; (d) en P2, les entrées datées de ce pas ; (e) les éditions de scène des commandes `scene.*` de la piste d'édition de leur document, par le `&mut World` que porte `EditCtx`, et les paquets de projection venus d'une autre piste, arrivés dans la file datée comme suites internes (`commandes.md` §3.7.1) et relevés, sous le budget des commandes ; le reste attend le nœud S4 (`scene.md` `35b7bf8`, §3.15). Un `CreationBatch` (`World::apply_creation_batch`) sous `ecs.apply.batch_budget_fraction` du pas reste offert par `ecs.md` ; la scène ne l'emploie pas ; (f) écrit `SimClock` et la base de versions du pas. Si une pause est appliquée, il rend `ExclusiveOutcome::EndRun` : l'exécution finit tout de suite, sans jouer le pas, et l'entrée revient avec `RunOutcome::Ended { node, steps_completed }` | ce design |
-| 2 | lectures de la frontière | parallèle, lecture de tout le monde par sa `StorageShare` | les commandes de lecture en `frame_boundary` ; elles voient l'état **après** les écritures du nœud 1, celui que verront les systèmes ; plan = nombre de lectures en attente, nul le plus souvent (fini sur place) | `commandes.md` (gestionnaires), ce design (place) |
+| 1 | **frontière et horloge ▪** | exclusif | (a) les commandes envoyées par les systèmes au pas k-1, dans l'ordre de leur clé, toutes, par `World::drain_sent_commands` (`ecs.md`) ; (b) puis, par `t3dd_command::apply_surface_writes` (`commandes.md` `1a9ad54`, §4, §5) : les enveloppes restées dans la table d'attente de la piste, puis les commandes des surfaces qui écrivent, par ordre d'arrivée, sous le budget `command.boundary_budget_permille` (millièmes du pas nominal, défaut 30), celles d'un script à leur pas daté ; elle range les lectures du pas dans la table de lectures (une ressource du monde) ; (c) la version de réglages déposée pour ce pas, déjà résolue (`reglages.md` §3.9 : écritures de champs, aucune résolution) ; (d) en P2, les entrées datées de ce pas ; (e) les éditions de scène des commandes `scene.*` de la piste d'édition de leur document, par le `&mut World` que porte `EditCtx`, et les paquets de projection venus d'une autre piste, arrivés dans la file datée comme suites internes (`commandes.md` §3.7.1) et relevés, sous le budget des commandes ; le reste attend le nœud S4 (`scene.md` `35b7bf8`, §3.15). Une édition longue est découpée par la scène en suites internes, chacune sous le budget de la frontière (`scene.md` `379ff38`). Un `CreationBatch` sous `ecs.apply.batch_budget_fraction` du pas reste offert par `ecs.md` à la frontière ; la scène, elle, l'emploie au nœud S4 ; (f) écrit `SimClock` et la base de versions du pas. Si une pause est appliquée, il rend `ExclusiveOutcome::EndRun` : l'exécution finit tout de suite, sans jouer le pas, et l'entrée revient avec `RunOutcome::Ended { node, steps_completed }` | ce design |
+| 2 | lectures de la frontière | parallèle, lecture de tout le monde par sa `StorageShare` | les commandes de lecture en `frame_boundary` ; elles voient l'état **après** les écritures du nœud 1, celui que verront les systèmes ; plan = `t3dd_command::boundary_read_count` (nul le plus souvent : fini sur place) ; exécution = `play_boundary_reads` sur chaque lot de lectures, avec l'**échéance** du budget du pas : les lectures comptent dans ce budget, après la part prise par le nœud 1 ; une lecture non commencée à l'échéance reste dans la table et passe en tête au pas suivant | ce design construit le nœud et sa tâche ; `commandes.md` fournit les fonctions et les gestionnaires |
 | 3 | systèmes de simulation | parallèle | phase `simulate` | `ecs.md` (nœuds, accès), compilés par `ordonnanceur.md` |
 | 4 | **plan d'application ▪** | exclusif | plan des changements différés (`World::apply_deferred`, phase 1) | `ecs.md` |
 | 5 | un nœud par magasin | parallèle | données des changements (phase 2) | `ecs.md` |
@@ -480,6 +489,16 @@ mesurer : bench/frame-pipeline]`), indépendante du nombre de systèmes. Pour le
 **L'indice d'une commande appliquée est le numéro du pas** qu'elle précède, pas l'indice d'une
 image : l'ordre total est `(piste, pas, rang)` (§3.11) ; `commandes.md` l'a repris
 (`applied_at_tick` et `track` dans l'enveloppe).
+
+**Qui construit les deux nœuds de la frontière.** `t3dd_frame` : `t3dd_command` ne nomme ni les
+types de tâche de l'ordonnanceur ni la part du stockage (`commandes.md` `1a9ad54`, §4 : pas de
+boucle entre crates). Le nœud 1 est une tâche exclusive de ce design qui appelle, dans l'ordre,
+`World::drain_sent_commands` puis `apply_surface_writes` ; le nœud 2 est une tâche parallèle de ce
+design qui tient sa `StorageShare` et appelle `boundary_read_count` puis `play_boundary_reads`.
+**Chaque piste réserve sa table d'attente des enveloppes** (sortie pleine, `commandes.md` §5), de
+capacité `command.inbound_capacity`, à sa naissance au nœud S2, et la rend à son retrait : c'est
+`t3dd_command` qui la tient, sa vie suit celle de la piste. L'événement d'une commande appliquée
+est `command.applied {invocation, name, status, track, tick}`.
 
 **Le budget ne vaut que pour les commandes des surfaces.** Une commande envoyée par un système au
 pas k-1 est toujours appliquée au nœud 1 du pas k : la différer selon le temps réel ferait
@@ -541,9 +560,9 @@ pour que l'ordre soit le même à chaque partie et que le relevé le reproduise)
 | S1 | **registre des réglages ▪** | exclusif ; seulement dans le lot de la piste principale, quand des entrées attendent | l'écrivain des **valeurs** du registre (`reglages.md` §3.10, point 12 du tour d'accord ; la naissance et le retrait d'une piste sont écrits par S2, ci-dessous) : le registre et les entrées partent dans l'entrée possédée du lot ; validation, résolution, version v ; v est déposée dans la file datée de chaque piste, au premier pas qu'elle n'a pas commencé ; elle s'applique à l'étape 1c (§3.7) | ≤ 1 µs par réglage scalaire changé (`reglages.md`) ; hors du budget de la piste quand aucune autre tâche n'attend |
 | S2 | **commandes globales ▪** | exclusif ; lot de la piste principale | les commandes de portée globale acceptées à la frontière de la piste principale (`commandes.md` §3.15), qui touchent plusieurs mondes, les modules ou les pistes : **création et retrait de pistes** (ci-dessous) ; leur réponse part ensuite. S2 n'écrit **jamais** un document de scène : une commande globale qui en concerne un (fermeture du projet, fichier changé sur le disque) dépose une demande que le S4 de la piste d'édition exécute (`scene.md` §3.15) | sous le budget du lot |
 | S3 | **modules ▪** | exclusif | `stop`, puis `install` d'un module allumé (la part de `start` qui pose dans le monde ce que `prepare` a construit en travail de fond, point 3 du tour d'accord), puis `settings_changed` des modules dont un ensemble a changé, chacun avec son `ServiceContext` | sous le budget du lot ; un module qui ne tient pas reste `pending` et continue au service suivant |
-| S4 | **projection de scène ▪** | exclusif | `apply_pending(track, &mut World, budget)` de `t3dd_scene` (`scene.md` `35b7bf8`, §3.11), et rien d'autre : **aucune session de scène n'est prêtée** au lot, tout l'état de la scène propre à la piste vit dans son monde (une ressource), ce qui laisse deux lots de service de deux pistes tourner ensemble sans partager quoi que ce soit ; la scène y réserve aussi les handles d'un chargement (`World::reserve_entities`) avant son travail de fond, et y exécute les demandes déposées par S2 ; seulement si la scène a annoncé du travail pour cette piste (une lecture atomique sinon) ; une tranche de groupes entiers | `ecs.apply.batch_budget_fraction` × pas nominal (`ecs.md`, 0,125), borné par ce qui reste du budget du lot ; mode `at_once` : ci-dessous |
-| S5 | vidage des caches | parallèle, un nœud par magasin | `World::trim` (`ecs.md`), `trim` des modules servis, `release_capacity` des emplacements de la piste | ce qui reste du budget ; un `trim` inachevé reprend au service suivant, magasin par magasin |
-| S6 | **installation ▪** | exclusif | le graphe recompilé de la piste (échange de pointeur), après que ses nœuds ont pris leur `StorageShare` par `World::share_storage()` (jamais dans un pas : `EcsError::ShareInStep`) ; les parts de l'ancien graphe sont rendues avec lui ; redimensionnement de l'anneau ou de l'historique si demandé | — |
+| S4 | **projection de scène ▪** | exclusif | `apply_pending(track, &mut World, budget)` de `t3dd_scene` (`scene.md` `35b7bf8`, §3.11), et rien d'autre : **aucune session de scène n'est prêtée** au lot, tout l'état de la scène propre à la piste vit dans son monde (une ressource), ce qui laisse deux lots de service de deux pistes tourner ensemble sans partager quoi que ce soit ; la scène y **emploie** `CreationBatch` / `World::apply_creation_batch` pour poser ce qu'elle charge ; elle y réserve les handles d'un chargement par `World::reserve_entities` **par tranches** (au plus `scene.load.reserve_chunk` entités par tranche, sous le budget), pendant que le travail de fond remplit les tranches déjà réservées ; elle y remplace un document relu (`scene.reload`) ; elle y exécute les demandes déposées par S2 (`scene.md` `379ff38`) ; seulement si la scène a annoncé du travail pour cette piste (une lecture atomique sinon) ; une tranche de groupes entiers | `ecs.apply.batch_budget_fraction` × pas nominal (`ecs.md`, 0,125), borné par ce qui reste du budget du lot ; mode `at_once` : ci-dessous |
+| S5 | vidage des caches | parallèle : un nœud par magasin pour `World::trim` (`ecs.md`), un nœud par module servi pour `RunningModule::trim(&mut self, scope, report)`, qui ne reçoit plus le monde et ne vide que ce que le module possède (`core.md` `ee9006c`) ; `release_capacity` des emplacements de la piste | ce qui reste du budget ; un `trim` inachevé reprend au service suivant, magasin par magasin |
+| S6 | **installation ▪** | exclusif | le graphe recompilé de la piste, par `install_graph` : c'est le seul endroit où un graphe est remplacé, puisque aucune exécution du graphe de pas de la piste n'est alors en vol (son monde est dans l'entrée du lot de service) ; un nœud lié à un thread y réserve sa place dans la boîte de ce thread, et une boîte trop petite refuse l'installation (`task.inbox_too_small`) : l'ancien graphe reste, l'erreur est rendue à la commande qui a demandé le changement ; les nœuds du nouveau graphe prennent leur `StorageShare` par `World::share_storage()` (jamais dans un pas : `EcsError::ShareInStep`) ; les parts de l'ancien graphe sont rendues avec lui ; redimensionnement de l'anneau ou de l'historique si demandé | — |
 
 Un nœud sans travail a un plan nul et ne coûte qu'un appel. **Pourquoi cet ordre** : les réglages
 d'abord, pour que l'installation et la projection voient les valeurs de la version qu'ils
@@ -816,8 +835,12 @@ pendant le jeu aussi (§3.5) — la première écriture après chaque vidage le 
 une fois par pas et par thread écrivain —, mais **« la boucle est au repos »** : une valeur atomique « réveil armé », alignée, posée par le
 conducteur quand plus aucun lot n'est en vol (toutes les pistes dorment ou sont en pause) et
 retirée quand il en lance un ; l'écrivain qui voit son anneau passer de vide à non vide la lit
-(une lecture relâchée) et, si elle est posée, l'échange contre « non armé » avant d'appeler
-`wake()`. Pendant le jeu, une lecture de plus à la première écriture après un vidage, et aucun
+(une lecture relâchée) et, si elle est posée, l'échange contre « non armé » avant de réveiller.
+**La forme, chez `core.md` (`ee9006c`)** : le journal, en couche 0, ne connaît pas `t3dd_frame` ;
+il garde la valeur « réveil armé » et un `std::task::Waker` que la façade lui pose une fois au
+démarrage (`set_idle_waker`), construit depuis le `WakeHandle` de ce design (le réveil du
+`Waker` appelle `WakeHandle::wake`) ; le conducteur arme et désarme par les crochets de service
+de la façade, qui appellent `arm_idle_wake` et `disarm_idle_wake`. Pendant le jeu, une lecture de plus à la première écriture après un vidage, et aucun
 réveil ; au repos, un seul réveil pour une rafale d'écritures.
 
 **Réveils restants quand une piste dort** : la lecture de la pression mémoire, que `core.md` espace
@@ -1002,7 +1025,7 @@ pub enum ClockMode { Realtime, AsFastAsPossible }
 pub fn tick_start(anchor: RateAnchor, tick: TickIndex) -> SimInstant;                  // exact integer arithmetic
 
 // tracks
-pub struct TrackId(u16);
+// TrackId(u16) lives in t3dd_base (core.md); its meaning and allocation are here
 pub enum TrackState { Awake, Asleep { since: TickIndex, until: Option<TickIndex> }, Paused { at: TickIndex } }
 pub struct TrackSpec { pub name: NameId, pub rate_hz: u32, pub step_mode: StepMode, pub paused: bool }
 
@@ -1013,7 +1036,7 @@ pub trait ConductorWaiter {
 }
 pub struct ParkWaiter;
 #[derive(Clone)] pub struct WakeHandle { /* the conductor's std::thread::Thread */ }
-impl WakeHandle { pub fn wake(&self); }                               // lock-free, never allocates
+impl WakeHandle { pub fn wake(&self); pub fn to_waker(&self) -> std::task::Waker; } // lock-free, never allocates; the waker is handed to the journal by the facade
 pub struct FrameCompletionPort { /* fixed-capacity lock-free queue + per-run notify flags */ }
 // implements ordonnanceur.md's CompletionPort; registered once, owned shared by the scheduler (§13)
 
@@ -1436,6 +1459,7 @@ celles qu'apportent `ecs.md` et `ordonnanceur.md` pour leurs emprunts vérifiés
 | activations | — | `clock_reader_keeps_awake`, `wake_at_wakes_on_tick` | — |
 | pistes et service | deux pistes ; un service long sur l'une | `tracks_run_concurrently`, `service_does_not_stop_other_tracks`, `service_respects_budget` | chevauchement ; l'autre piste et la sortie continuent ; service coupé au budget |
 | table des pistes | créer 20 pistes en marche | `tracks_grow_without_restart` | aucune erreur, allocations comptées hors régime |
+| lot refusé | files globales réduites par un réglage de test : `run_graph_owned` rend `RunRefused` | test `refused_run_is_retried` (lot L2) | entrée reprise, lot relancé au cycle suivant, refus compté, aucun pas perdu ni joué deux fois |
 | ordre d'un pas | trace des nœuds | `step_order_is_fixed` | identique |
 | commandes des systèmes | deux systèmes qui envoient des commandes qui ne commutent pas, 100 parties | `system_commands_order_is_total` | même ordre, même monde |
 | interpolation | vérité calculée, trous, rafales, téléportation, posé ; reconstruction haute et basse à 10⁷ m ; écart de l'interpolation normalisée pour ≤ 30° par pas | `interpolation_*` | règle : écart nul ; reconstruction ≤ 1 mm ; angle publié, ≤ 0,5° proposé |
@@ -1475,6 +1499,13 @@ d'essai, les réglages de projet de l'exemple et un script de rejeu.
   l'exposition : une piste dont les pas ne changent rien s'endort, le pas vide n'est payé que par
   une piste éveillée. `[à mesurer : bench/ordonnanceur, « pas vide », avec et sans
   tasks.chain_exclusive ; seuil 25 µs de CPU par pas]`.
+- **Point ouvert, `commandes.md`** : il écrit que la table d'attente des enveloppes d'une piste est
+  réservée à sa création, mais son API (§4) n'a pas de fonction pour réserver et rendre les files
+  et la table d'une piste. **Repli appliqué par ce design en attendant** : S2 crée la piste, et la
+  première frontière de cette piste fait réserver ses files et sa table par `t3dd_command`, hors
+  régime, comptées par C-2 comme la croissance de la table des pistes ; au retrait, elles sont
+  rendues avec le monde. À reprendre par amendement après la porte, pour que la réservation se
+  fasse au nœud S2.
 - **La boucle d'événements de macOS en P2** : une boucle modale du système pourrait priver le
   conducteur de réveils s'il restait sur le thread principal `[à vérifier en P2]`.
 - Après le tour d'accord final, aucun point n'attend plus l'accord d'un autre design de P1 : les
@@ -1638,7 +1669,7 @@ manifeste.
 |-----|---------|-------------------|-----------|----------------|
 | L0 squelette | modules déclarés, manifeste | `crates/t3dd_frame/Cargo.toml`, `crates/t3dd_frame/src/lib.rs` | design validé ; `t3dd_base`, `t3dd_alloc`, `t3dd_collections` fusionnées | `tools/check.sh` passe |
 | L1 temps et pistes | `SimInstant`, `SimClock`, `SimStep`, ancres (dû au début de l'intervalle), modes, échelle, pause, rattrapage, abandon, file datée, table des pistes qui grandit | `src/clock/**`, `src/track/**` | L0 | ancre exacte, rattrapage, abandon, reprise sans rafale, `time_scale_does_not_change_results`, `tracks_grow_without_restart` (monde factice) |
-| L2 conducteur | cycle, `ConductorWaiter`, `ParkWaiter`, `WakeHandle`, port, lots, anneau, contre-pression, constat du service | `src/conductor/**`, `src/ring/**` | L1 ; `t3dd_tasks` fusionnée avec le nœud exclusif | `tracks_run_concurrently`, `output_stall_bounded`, C-2 sur les passages |
+| L2 conducteur | cycle, `ConductorWaiter`, `ParkWaiter`, `WakeHandle`, port, lots, anneau, contre-pression, constat du service | `src/conductor/**`, `src/ring/**` | L1 ; `t3dd_tasks` fusionnée avec le nœud exclusif | `tracks_run_concurrently`, `output_stall_bounded`, `refused_run_is_retried`, C-2 sur les passages |
 | L3 graphe du pas et service | gabarit du pas, nœuds 1, 2, 9, 10, réarmement, graphe et lot de service, budget | `src/step/**`, `src/service/**` | L2 ; `t3dd_ecs` fusionnée (nœuds de systèmes, d'application) | `step_order_is_fixed`, `system_commands_order_is_total`, `service_does_not_stop_other_tracks`, `service_respects_budget`, `disabled_module_has_no_node` |
 | L4 publication et interpolation | voies, enregistrement de 64 octets, canaux, interpolation processeur, D, mode `auto`, verrouillage, présentation tardive (interface) | `src/publish/**`, `src/interp/**`, `src/cadence/**` | L0 ; `t3dd_ecs`, `t3dd_math` fusionnées | `interpolation_*`, `publish_copies_only_moved`, `display_sets_follow_toggles` |
 | L5 sommeil | bilan, activations, `WakeAt`, sommeil, réveil, vérification, réveil armé du journal | `src/idle/**` | L3 ; `World::written_in` de `ecs.md` ; réveil armé du journal de `core.md` | `skipped_ticks_change_nothing`, `clock_reader_keeps_awake`, `wake_at_wakes_on_tick`, `equal_wake_at_order_is_fixed` |
