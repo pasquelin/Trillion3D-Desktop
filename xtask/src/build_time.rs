@@ -640,6 +640,42 @@ mod tests {
         Some(seconds.parse::<u64>().ok()? * 1_000_000 + fraction.parse::<u64>().ok()?)
     }
 
+    /// What starts a terminal control sequence, such as a change of color.
+    const ESCAPE: char = '\u{1b}';
+
+    /// What follows `ESCAPE` in a control sequence with parameters, the kind Cargo writes
+    /// to color its messages.
+    const SEQUENCE_INTRODUCER: char = '[';
+
+    /// The characters that end a control sequence with parameters (ECMA-48): the ones
+    /// before it are its parameters.
+    const SEQUENCE_FINAL: std::ops::RangeInclusive<char> = '\u{40}'..='\u{7e}';
+
+    /// `log` without the control sequences that color it: Cargo colors its messages when
+    /// asked to, by `--color` or by the environment of whoever runs the tests.
+    fn without_color(log: &str) -> String {
+        let mut plain = String::with_capacity(log.len());
+        let mut characters = log.chars().peekable();
+        while let Some(character) = characters.next() {
+            if character == ESCAPE && characters.next_if_eq(&SEQUENCE_INTRODUCER).is_some() {
+                // The parameters and the final character go; a sequence the log cuts
+                // short takes the rest of it.
+                characters
+                    .by_ref()
+                    .find(|parameter| SEQUENCE_FINAL.contains(parameter));
+            } else {
+                plain.push(character);
+            }
+        }
+        plain
+    }
+
+    /// Whether the log of a build says it compiled the package `name`, whether Cargo
+    /// colored it or not.
+    fn log_says_compiled(log: &str, name: &str) -> bool {
+        without_color(log).contains(&format!("Compiling {name} "))
+    }
+
     fn two_trials(measure: Measure) -> Options {
         let mut options = options(measure);
         options.trials = NonZeroUsize::MIN.saturating_add(1);
@@ -706,9 +742,44 @@ mod tests {
         // The second trial started from nothing too: it compiled the three crates again.
         let log = directory.read("target/xtask/build-time/cold/logs/trial-2.log")?;
         for name in ["base", "leaf", "app"] {
-            assert!(log.contains(&format!("Compiling {name} ")), "{name}: {log}");
+            assert!(log_says_compiled(&log, name), "{name}: {log}");
         }
         assert!(provenance::tree_changes(directory.path())?.is_empty());
+        Ok(())
+    }
+
+    #[test]
+    fn reads_a_colored_log_as_plain_text() {
+        let colored = "\u{1b}[1m\u{1b}[92m   Compiling\u{1b}[0m base v0.0.0 (/w/crates/base)\n\
+                       \u{1b}[1m\u{1b}[92m    Finished\u{1b}[0m `dev` profile";
+        assert_eq!(
+            without_color(colored),
+            "   Compiling base v0.0.0 (/w/crates/base)\n    Finished `dev` profile"
+        );
+        assert!(log_says_compiled(colored, "base"));
+        assert!(!log_says_compiled(colored, "bas"));
+        // Plain text is left as it is, and an escape that starts no sequence stays.
+        let plain = "   Compiling leaf v0.0.0 (/w/crates/leaf)\n\u{1b}x";
+        assert_eq!(without_color(plain), plain);
+        assert!(log_says_compiled(plain, "leaf"));
+    }
+
+    #[test]
+    fn a_trial_log_is_read_whatever_the_color_of_the_build() -> Result<()> {
+        // The color is chosen on the command line of the measured build, which wins over
+        // whatever the environment of the test asks: both cases run wherever it runs.
+        for (color, colored) in [("always", true), ("never", false)] {
+            let directory = fixture(&format!("color-{color}"))?;
+            let mut options = options(Measure::Cold);
+            options.keep_build_directory = true;
+            options.cargo_arguments = vec!["--color".to_owned(), color.to_owned()];
+            measure(&directory, &options)?;
+            let log = directory.read("target/xtask/build-time/cold/logs/trial-1.log")?;
+            assert_eq!(log.contains(ESCAPE), colored, "{color}: {log}");
+            for name in ["base", "leaf", "app"] {
+                assert!(log_says_compiled(&log, name), "{color}, {name}: {log}");
+            }
+        }
         Ok(())
     }
 
