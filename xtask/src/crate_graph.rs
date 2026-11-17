@@ -366,26 +366,27 @@ fn inspect(workspace: &Workspace, table: &Layers, map: &Layers) -> Report {
     let mut placements = Vec::with_capacity(members.len());
     let mut engine_names = Vec::with_capacity(members.len());
     for member in members {
-        let (declared, malformed) = match &member.declared_layer {
-            None => (None, false),
-            Some(DeclaredLayer::Number(layer)) => (Some(*layer), false),
-            Some(DeclaredLayer::Malformed(written)) => {
-                violations.push(Violation::MalformedLayer {
-                    name: member.name.clone(),
-                    written: written.clone(),
-                });
-                (None, true)
-            }
-        };
+        if let Some(DeclaredLayer::Malformed(written)) = &member.declared_layer {
+            violations.push(Violation::MalformedLayer {
+                name: member.name.clone(),
+                written: written.clone(),
+            });
+        }
         let placement = if !member.directory().starts_with(&engine_directory) {
             Placement::Outside
         } else if let Some(&expected) = table.get(&member.name) {
-            // A malformed declaration is already reported, under its own name.
-            if declared != Some(expected) && !malformed {
+            // The layer the manifest declares, when it disagrees; a malformed declaration
+            // is already reported, under its own name.
+            let disagreeing = match &member.declared_layer {
+                None => Some(None),
+                Some(DeclaredLayer::Number(layer)) => (*layer != expected).then_some(Some(*layer)),
+                Some(DeclaredLayer::Malformed(_)) => None,
+            };
+            if let Some(manifest) = disagreeing {
                 violations.push(Violation::ManifestDisagrees {
                     name: member.name.clone(),
                     table: expected,
-                    manifest: declared,
+                    manifest,
                 });
             }
             let listed = map.get(&member.name).copied();
@@ -765,8 +766,9 @@ mod tests {
             parse_table(text, path)?,
             layers(&[("t3dd_a", 0), ("t3dd_b", 3)])
         );
-        // Lines ended the Windows way, and a layer followed by an empty column.
-        let text = "t3dd_a\tP1\t0\r\nt3dd_b\tP2\t3\t\r\n";
+        // Lines ended the Windows way, cells padded with spaces, and a layer followed by
+        // an empty column.
+        let text = "t3dd_a \tP1\t 0\r\nt3dd_b\tP2\t3\t\r\n";
         assert_eq!(
             parse_table(text, path)?,
             layers(&[("t3dd_a", 0), ("t3dd_b", 3)])
@@ -835,7 +837,7 @@ mod tests {
     }
 
     #[test]
-    fn finds_every_cycle_through_a_shared_node() {
+    fn reports_one_cycle_per_edge_that_closes_one() {
         // 0 -> 1 -> 0 and 0 -> 2 -> 0.
         let edges = [edge(0, 1), edge(1, 0), edge(0, 2), edge(2, 0)];
         assert_eq!(find_cycles(3, &edges), [vec![0, 1], vec![0, 2]]);
