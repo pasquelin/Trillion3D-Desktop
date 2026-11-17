@@ -404,6 +404,14 @@ par un questionnaire (DEC-088).
   (`core.md` §3.2) ; les fondus de l'interpolation laissés en pas, donc deux fois plus courts
   à 120 (`frame.md`) ; la durée de rattrapage de 67 ms, reprise de Trillion3D, d'origine non
   établie (`frame.md` §9).
+- Résultats de `prep-maths` (`core.md` §3.11.3), lectures de l'architecte à confirmer :
+  pour M1 `f32`, le gain des paquets se compare à la forme de glam que le design emploie
+  (`Affine3A`, 1,33 à 1,38 : pas de paquets) et non à `Mat4` (1,58 à 1,62) ; pour M9, le
+  seuil de 1,5 doit tenir à toutes les tailles (1,355 à 1 048 576 : pas de paquets). À
+  vérifier avant le lot L2 : les fonctions `scalar::acos` et `scalar::trig` de la
+  bibliothèque de Trillion3D viennent de fdlibm, dont la licence (notice de Sun) n'est pas
+  dans la liste blanche de `deny.toml` ; les verser demande soit d'en garder la notice, soit
+  de les réécrire, soit de prendre leur forme d'une source déjà admise.
 - **Relectures complètes dans Claude Code** (DEC-121) : pour chaque livraison de code
   (passage à Rust 1.100, chaque banc préparatoire, puis chaque lot), l'agent qui conduit
   lui donne le texte à coller dans Claude Code.

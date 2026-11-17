@@ -890,6 +890,14 @@ elle n'est pas retenue, rien n'est versé et ce qui manque s'écrit chez nous. D
 qui suivent, « Trillion3D » désigne donc une **source de code à verser**, comparée aux
 bibliothèques ; jamais une crate dont le moteur dépendrait.
 
+**Après la mesure** (`bench/resultats/P1/prep-maths.json`, §3.11.3) : `prep-maths` la
+retient, pour les deux rôles. Pour la vitesse (Q-M1) : la rotation d'un vecteur par un
+quaternion (`f32` et `f64`), le test rayon contre boîte, le test sphère contre frustum et la
+normalisation, en `f32`. Pour la voie exacte (Q-M2) : la rotation, le slerp, la boîte
+transformée, la normalisation et l'interpolation de transformations, en `f64`. Ce code est
+donc versé (DEC-109, §3.11.4, « Ce que `prep-maths` fait verser »). glam reste le dessous de
+tout le reste, et `wide` porte les lots de trois boucles (Q-M3).
+
 #### 3.11.1 Capable : les besoins, et ce que chaque candidate offre
 
 Lu dans les sources le 2026-11-17 : glam 0.34.3 (dont `src/f32/neon/`, `src/camera/`),
@@ -935,17 +943,212 @@ seule vitesse. Concrètement, avant la mesure :
 | voie exacte (cook, export) | le code de Trillion3D, versé dans `t3dd_math` (DEC-109), pour les boucles où Q-M2 l'exige ; sinon chez nous | le seul qui couvre l'identité avec le web |
 | volumes et intersections, couleurs, bruit, formats GPU, quaternion double | chez nous, sur les types ci-dessus | aucune candidate ne les offre |
 
+**Après la mesure** (chiffres et règles appliquées : §3.11.3) :
+
+| Famille | Dessous retenu | Par quelle règle |
+|---------|----------------|------------------|
+| types de base, projections, entiers, décompositions ; transformer des points (M1), produit de matrices (M2), composer une matrice (M3), slerp (M4-slerp), boîte transformée (M5), interpolation de transformations (M10), inverse (M11), en `f32` et en `f64` ; rayon contre boîte (M6) et normalisation (M8) en `f64` ; position relative à la caméra (M9) | glam, derrière nos enveloppes (§3.11.4, R2) | Q-M1 : glam plus rapide d'au moins 10 % hors du bruit ; dans le bruit (M1 `f64`, M9), glam par repli ; seule candidate qui couvre M4-slerp `f32`, M10 `f32` et M11 |
+| rotation d'un vecteur par un quaternion (M4-rotate, `f32` et `f64`) ; rayon contre boîte (M6), sphère contre frustum (M7) et normalisation (M8) en `f32`, opération isolée | le code de Trillion3D **versé** dans `t3dd_math` (DEC-109), sur nos types stockés (`Vec3`, `Quat`, `Ray`, `Aabb`, `Sphere`, `Frustum`, et `WorldPosition::offset_rotated` pour la rotation en `f64`) | Q-M1 : Trillion3D plus rapide d'au moins 10 % hors du bruit |
+| lots de M6, M7 et M8 en `f32` (`lanes`) | `wide` 1.7, disposition SoA | Q-M3 : au moins 1,5 fois plus rapide que glam en AoS à chaque taille mesurée à partir de 1 024 |
+| autres lots (M1 `f64`, M5 `f32`, M8 `f64`) | glam en AoS | Q-M3 : sous 1,5 fois ; M1 `f32` et M9 : voir « Ce que la mesure ne tranche pas proprement » (§3.11.3) |
+| voie exacte (cook, export) | code de Trillion3D versé pour M4-rotate, M4-slerp, M5, M8, M10 en `f64` ; glam `f64` pour M1, M2, M3, M6, M9 | Q-M2 |
+| volumes et intersections hors M6 et M7, couleurs, bruit, formats GPU, quaternion double | chez nous, sur les types ci-dessus | aucune candidate ne les offre (inchangé) |
+
+`ultraviolet` n'entre pas (Q-M4).
+
 #### 3.11.3 Rapide : ce que tranche la mesure
 
 Les questions du banc préparatoire `prep-maths` (demande versée à
 `docs/plan/P1-bancs-preparatoires/core.md`, §12), avec leurs règles réécrites pour DEC-102 :
 
-| Question | Règle de décision | État |
+| Question | Règle de décision | Réponse de la mesure (`bench/resultats/P1/prep-maths.json`) |
 |----------|-------------------|------|
-| sous chaque famille de boucles chaudes (M1 à M11), quelle candidate ? | **parmi les candidates qui couvrent la famille** (§3.11.1) : la plus rapide si elle l'est d'au moins 10 % hors du bruit ; dans le bruit, celle qui couvre le plus de besoins (glam). Si c'est Trillion3D, le code de cette famille est **versé** dans `t3dd_math` (DEC-109), il n'est pas pris en dépendance | `[à mesurer : banc préparatoire prep-maths, Q-M1]` |
-| Trillion3D est-il indispensable là où l'identité avec le web compte ? | non pour une boucle où glam `f64` donne 100 % de résultats identiques au bit près ; sinon la voie exacte de cette boucle se fait sur le code de Trillion3D **versé** dans `t3dd_math` (DEC-109), quelle que soit sa vitesse ; notre réécriture à l'ordre du web ne reste qu'une solution de repli, si l'étude d'un élément le refuse (§3.11.4) | `[à mesurer : banc préparatoire prep-maths, Q-M2]` |
-| une voie SoA par `wide` dans les lots (T-CPU-2) ? | pour une boucle, si au moins 1,5 fois plus rapide que glam AoS à partir de 1 024 éléments ; les lots existent de toute façon (seule candidate qui couvre AVX2 et les tranches) | `[à mesurer : banc préparatoire prep-maths, Q-M3]` |
-| `ultraviolet` plutôt que `wide` direct ? | seulement s'il est au moins 10 % plus rapide **et** qu'il couvre ce que les lots demandent ; il tire `wide` 0.7 : deux versions de `wide` dans l'arbre, à peser | `[à mesurer : banc préparatoire prep-maths, Q-M4]` |
+| sous chaque famille de boucles chaudes (M1 à M11), quelle candidate ? | **parmi les candidates qui couvrent la famille** (§3.11.1) : la plus rapide si elle l'est d'au moins 10 % hors du bruit ; dans le bruit, celle qui couvre le plus de besoins (glam). Si c'est Trillion3D, le code de cette famille est **versé** dans `t3dd_math` (DEC-109), il n'est pas pris en dépendance | **Q-M1, tranchée** (table « Q-M1 » ci-dessous) : **glam** pour M1 `f32`, M2, M3, M4-slerp, M5, M6 `f64`, M8 `f64`, M10, M11 ; **dans le bruit, donc glam** par repli, pour M1 `f64` et M9 ; **Trillion3D, versé** (DEC-109), pour M4-rotate (`f32` et `f64`), M6 `f32`, M7 `f32` et M8 `f32` |
+| Trillion3D est-il indispensable là où l'identité avec le web compte ? | non pour une boucle où glam `f64` donne 100 % de résultats identiques au bit près ; sinon la voie exacte de cette boucle se fait sur le code de Trillion3D **versé** dans `t3dd_math` (DEC-109), quelle que soit sa vitesse ; notre réécriture à l'ordre du web ne reste qu'une solution de repli, si l'étude d'un élément le refuse (§3.11.4) | **Q-M2, tranchée** (table « Q-M2 ») : glam `f64` suffit pour M1, M2, M3, M6 et M9 (100 %) ; **voie exacte versée** pour M4-rotate, M4-slerp, M5, M8 et M10 ; sans objet pour M7 et M11 |
+| une voie SoA par `wide` dans les lots (T-CPU-2) ? | pour une boucle, si au moins 1,5 fois plus rapide que glam AoS à partir de 1 024 éléments ; les lots existent de toute façon (seule candidate qui couvre AVX2 et les tranches) | **Q-M3** (table « Q-M3 ») : **lots SoA `wide`** pour M6, M7 et M8 en `f32` ; **glam AoS** pour M1 `f64`, M5 `f32` et M8 `f64` ; **M1 `f32` et M9 ne se tranchent pas proprement** (plus bas) |
+| `ultraviolet` plutôt que `wide` direct ? | seulement s'il est au moins 10 % plus rapide **et** qu'il couvre ce que les lots demandent ; il tire `wide` 0.7 : deux versions de `wide` dans l'arbre, à peser | **Q-M4, tranchée** : `ultraviolet` **n'entre pas** ; il n'est jamais plus rapide que `wide` direct (table « Q-M4 ») |
+
+##### Résultats de `prep-maths`
+
+**Source.** `bench/resultats/P1/prep-maths.json`, mesuré le 2026-11-17 (départ
+`2026-11-17T12:50:03Z`) sur la machine de référence (MacBook Pro `Mac14,6`, Apple M2 Max,
+8 cœurs performance et 4 efficacité, 96 Gio, macOS 27.0 `26A428`), au commit
+`0d8b7af29aa4f04c5390644bf8db20b8942b2d0d` (relu identique à la fin, arbre propre au départ et
+à la fin), toolchain `rustc 1.99.1 (58cf8f9c3 2026-10-13)`, `cargo 1.99.1`. Commande, depuis la
+racine, avec les deux variables que le résultat relève (`environment`) :
+
+```
+T3DD_BENCH_ALLOW_COMPILERS=1 T3DD_BENCH_WAIT_LIMIT_SECONDS=0 \
+  cargo run --manifest-path bench/prep-maths/Cargo.toml --target-dir target/bench/prep-maths --
+```
+
+Versions résolues : glam 0.34.3, `wide` 1.7.1, `ultraviolet` 0.10.0 (qui tire `wide` 0.7.33),
+`trillion3d-math` 0.1.0 au commit `4daee7ff4c15542f9ca551e409a1e1b7b178f0f3` du dépôt
+`Trillion3D-Motor` (celui que demandait la demande), arbre du paquet
+`dc437a0c6cd3e1fb9e5f5e9f527d5f0bb2202083`, sans changement local ; `libm` 0.2.16. Trois
+variantes construites à part : `apple-m2` (Q-M1 à Q-M4), `apple-m2-glam-scalar` (Q-M5),
+`apple-m1` (Q-M6). Par cas et par taille : 21 échantillons (7 dans chacun de 3 lancements
+alternés), chacun d'au moins 20 ms, après 300 ms d'échauffement ; graine `20261117`.
+Métrique : nanosecondes par élément ; médiane et écart interquartile (IQR) de tous les
+échantillons. Durée : 802,8 s de mesure, 93,8 s de builds et de pause.
+
+**Conditions de la machine.** Le résultat se dit **au repos** (`machine_at_rest: true`,
+`not_at_rest_because` vide) au sens des critères du banc : aucun compilateur vu avant ni
+après, charge au départ (182 %) sous la limite du banc (400 %), pression thermique 0 avant et
+après, secteur, mode d'énergie `powermode 2`. Mais il a été lancé dans le mode de DEC-103
+(refus des compilateurs levé, aucune attente), et la machine n'était pas vide : charge relevée
+par `ps` de 179 % avant et de 91 % après (somme sur les cœurs), entre 36 % et 173 % après
+chacun des neuf lancements ; moyennes de charge (1, 5, 15 min) 2,57 / 4,69 / 6,19 avant et
+2,21 / 3,21 / 4,41 après ; programmes les plus actifs : une machine virtuelle (service
+`Virtualization`, de 12 % à 69 %), le serveur de fenêtres, Docker, un terminal, une session
+d'agent. Le fil de mesure n'avait pas de classe de qualité de service imposée (fiche du
+banc) : la dispersion publiée est celle de ces conditions.
+
+**Règle du bruit appliquée** (DEC-103, `result.noise_rule`) : un écart entre deux médianes ne
+se lit que s'il dépasse deux fois le plus grand des deux IQR ; ce seuil est calculé par le
+banc pour chaque comparaison (`noise_threshold`), et son verdict (`a faster`, `b faster`,
+`in the noise`) est repris tel quel. Les seuils de décision (10 %, 1,5 fois) sont lus ici sur
+le rapport des médianes (`ratio_b_over_a`, calculé par le banc). Une famille, ci-dessous, est
+une boucle dans une précision : le banc ne compare jamais deux précisions entre elles.
+
+**Q-M1** — N = 1 024 ; N = 65 536 (les deux tailles de la demande). Médiane (IQR) en ns par
+élément. Rapport = Trillion3D ÷ glam, calculé : au-dessus de 1, glam est plus rapide.
+
+| Famille | glam | Trillion3D | Seuil du bruit | Rapport | Décision |
+|---------|------|------------|----------------|---------|----------|
+| M1 `f32` | `Affine3A::transform_point3a` 0,458 (0,009) ; 0,456 (0,021) — `Mat4::transform_point3` 0,536 (0,010) ; 0,543 (0,009) | `transform_point_f32` 1,032 (0,028) ; 1,028 (0,024) | 0,057 ; 0,049 | 2,253 ; 2,256 (face à `Mat4` : 1,925 ; 1,894) | glam |
+| M1 `f64` | 0,911 (0,020) ; 0,917 (0,022) | `transform_point` 0,917 (0,023) ; 0,911 (0,026) | 0,046 ; 0,052 | 1,007 ; 0,993 | **dans le bruit** : glam par repli |
+| M2 `f32` | `Mat4 * Mat4` 2,133 (0,068) ; 2,136 (0,075) — `Affine3A * Affine3A` 1,600 (0,045) ; 1,912 (0,045) | `multiply_matrix4::<f32>` 15,758 (0,330) ; 15,720 (0,215) | 0,659 ; 0,430 | 7,388 ; 7,360 (`Affine3A` : 9,849 ; 8,220) | glam |
+| M2 `f64` | 4,788 (0,126) ; 5,103 (0,126) | `multiply_matrix4::<f64>` 16,640 (0,326) ; 16,899 (0,349) — par lot 16,277 (0,521) ; 16,512 (0,303) | 0,651 ; 0,698 (par lot : 1,041 ; 0,606) | 3,476 ; 3,312 (par lot : 3,400 ; 3,236) | glam |
+| M3 `f32` | 3,122 (0,060) ; 3,098 (0,035) | écrite, 8 l. : 3,606 (0,074) ; 3,605 (0,053) | 0,148 ; 0,105 | 1,155 ; 1,163 | glam |
+| M3 `f64` | 2,893 (0,068) ; 2,963 (0,041) | `compose_trs` 3,581 (0,131) ; 3,682 (0,047) | 0,262 ; 0,094 | 1,238 ; 1,243 | glam |
+| M4-rotate `f32` | `Quat * Vec3A` 2,339 (0,046) ; 2,324 (0,045) | écrite, 3 l. (formule de `quaternion::rotate`) : 1,139 (0,039) ; 1,140 (0,022) | 0,092 ; 0,090 | 0,487 ; 0,490 | **Trillion3D, versé** |
+| M4-rotate `f64` | `DQuat * DVec3` 2,102 (0,066) ; 2,112 (0,041) | `quaternion::rotate` 1,533 (0,032) ; 1,528 (0,038) | 0,133 ; 0,081 | 0,729 ; 0,724 | **Trillion3D, versé** |
+| M4-slerp `f32` | `Quat::slerp` 6,710 ; 6,726 | absente (son slerp est en `f64` seulement) | — | — | glam, seule candidate qui couvre |
+| M4-slerp `f64` | 21,175 (1,015) ; 37,072 (0,381) | `slerp_arc` + `slerp_weights` 27,108 (1,264) ; 42,157 (0,440) | 2,527 ; 0,880 | 1,280 ; 1,137 | glam |
+| M5 `f32` | écrite, 5 l. : 1,519 (0,034) ; 1,541 (0,044) | écrite, 5 l. : 3,695 (0,076) ; 3,675 (0,046) | 0,152 ; 0,092 | 2,432 ; 2,384 | glam |
+| M5 `f64` | écrite, 5 l. : 3,433 (0,056) ; 3,408 (0,090) | `box_transform_batch` 24,986 (1,288) ; 38,090 (0,562) | 2,576 ; 1,124 | 7,279 ; 11,177 | glam |
+| M6 `f32` | écrite, 5 l. : 1,749 (0,047) ; 1,763 (0,018) | écrite, 8 l. (ordre de `ray_span`) : 1,098 (0,028) ; 1,111 (0,024) | 0,094 ; 0,048 | 0,628 ; 0,630 | **Trillion3D, versé** |
+| M6 `f64` | écrite, 5 l. : 1,965 (0,061) ; 1,993 (0,037) | `ray_box::ray_aabb` 4,765 (0,164) ; 4,830 (0,103) | 0,327 ; 0,207 | 2,426 ; 2,423 | glam |
+| M7 `f32` | écrite, 3 l. (`Vec4::dot`) : 2,273 (0,056) ; 2,251 (0,025) | écrite, 3 l. (`vecn::dot`) : 1,327 (0,027) ; 1,333 (0,021) | 0,111 ; 0,049 | 0,584 ; 0,592 | **Trillion3D, versé** |
+| M8 `f32` | `Vec3A::normalize` 0,918 (0,022) ; 0,917 (0,016) | écrite, 1 l. (`vec3::divide` par `vecn::length`) : 0,723 (0,021) ; 0,715 (0,018) | 0,044 ; 0,037 | 0,788 ; 0,780 | **Trillion3D, versé** |
+| M8 `f64` | 0,840 (0,016) ; 0,842 (0,018) | `vec3::normalize` 1,044 (0,023) ; 1,040 (0,017) | 0,045 ; 0,036 | 1,243 ; 1,235 | glam |
+| M9 `f64` → `f32` | 0,457 (0,011) ; 0,451 (0,007) | écrite, 1 l. : 0,458 (0,012) ; 0,451 (0,008) | 0,024 ; 0,016 | 1,002 ; 1,000 | **dans le bruit** : glam par repli |
+| M10 `f32` | 16,748 ; 16,721 | absente (slerp en `f64` seulement) | — | — | glam, seule candidate qui couvre |
+| M10 `f64` | 34,255 (1,332) ; 44,737 (0,910) | écrite, 5 l. : 41,857 (1,885) ; 51,857 (1,270) | 3,771 ; 2,540 | 1,222 ; 1,159 | glam |
+| M11 `f32`, `f64` | 3,216 ; 3,241 (`f32`) — 5,180 ; 5,318 (`f64`) | absente : pas d'inverse | — | — | glam, seule candidate qui couvre |
+
+Aucun écart hors du bruit n'y tombe sous 10 % : le cas que la règle ne dit pas (hors du bruit
+mais à moins de 10 %) ne se présente pas. Les verdicts sont les mêmes à N = 16 et à
+N = 1 048 576 (information). « Écrite, n l. » : la boucle la plus courte écrite par le banc
+avec les opérations de la candidate dans cette précision (fiche du banc) ; par la règle de
+couverture du banc, la candidate couvre alors la famille. L'exactitude des formes `f32` de
+Trillion3D qui gagnent ne coûte rien face à glam : part identique au résultat `f64` arrondi
+de 4,92 % contre 5,55 % (M4-rotate) et de 42,2 % contre 33,9 % (M8), erreur relative maximale
+4,7·10⁻⁷ contre 5,1·10⁻⁷ et 1,9·10⁻⁷ contre 2,0·10⁻⁷ ; 100 % des décisions identiques en M6
+et M7 pour les deux.
+
+**Q-M2** — exactitude de glam `f64` face à Trillion3D `f64`, sur les 1 048 576 éléments de la
+plus grande taille (variante `apple-m2` ; les mêmes chiffres dans les trois variantes).
+
+| Boucle | Part identique au bit près | ULP max | Erreur relative max | Décision |
+|--------|---------------------------|---------|---------------------|----------|
+| M1 | 100 % | 0 | 0 | glam `f64` suffit |
+| M2 | 100 % | 0 | 0 | glam `f64` suffit |
+| M3 | 100 % | 0 | 0 | glam `f64` suffit |
+| M4-rotate | 3,889 % | 1 146 880 | 1,3·10⁻¹⁵ | **voie exacte versée** |
+| M4-slerp | 4,455 % | 1 482 077 | 7,1·10⁻¹⁶ | **voie exacte versée** |
+| M5 | 76,610 % | 393 216 | 1,5·10⁻¹⁵ | **voie exacte versée** |
+| M6 | 100 % des décisions (la sortie de la boucle est la décision) | — | — | glam `f64` suffit |
+| M7 | pas de forme glam `f64` (la demande n'en a pas) | — | — | **sans objet** : la règle ne s'applique pas ; information : les formes `f32` de glam et de Trillion3D rendent 100 % des décisions de la forme `f64` de Trillion3D |
+| M8 | 44,551 % | 1 | 1,9·10⁻¹⁶ | **voie exacte versée** |
+| M9 (`f64` → `f32`) | 100 % (au bit près, en `f32`) | 0 | 0 | glam suffit |
+| M10 | 5,585 % | 62 065 846 | 1,0·10⁻¹⁵ | **voie exacte versée** |
+| M11 | Trillion3D n'a pas d'inverse | — | — | **sans objet** : la voie exacte n'a pas d'inverse, rien à verser |
+
+Ces parts sont celles de la machine de référence (aarch64), de cette toolchain et de cette
+charge : l'identité de M1, M2, M3, M6 et M9 avec glam n'est pas une garantie de glam. Leur
+voie exacte passe donc par glam `f64` **sous le même test bloquant des valeurs de référence**
+que le code versé (§3.11.4, point 6) : un changement de glam ou de cible qui casserait
+l'identité est refusé par ce test.
+
+**Q-M3** — rapport glam ÷ `wide`, calculé : au-dessus de 1,5, le lot SoA entre. N = 1 024 ;
+65 536 ; 1 048 576. Médianes de `wide` en ns par élément.
+
+| Boucle | `wide` | Rapport face à glam | Seuil du bruit | Décision |
+|--------|--------|---------------------|----------------|----------|
+| M1 `f32` | `f32x4` 0,340 ; 0,343 ; 0,345 | face à `Affine3A` 1,347 ; 1,330 ; 1,383 — face à `Mat4` 1,576 ; 1,585 ; 1,619 | 0,019 ; 0,042 ; 0,077 (`Mat4` : 0,021 ; 0,024 ; 0,048) | **ne se tranche pas proprement** (plus bas) |
+| M1 `f64` | `f64x2` 0,681 ; 0,682 ; 0,771 | 1,337 ; 1,343 ; 1,219 | 0,040 ; 0,044 ; 0,132 | glam AoS |
+| M5 `f32` | `f32x4` 1,149 ; 1,157 ; 1,327 | 1,323 ; 1,332 ; 1,369 | 0,074 ; 0,089 ; 0,296 | glam AoS |
+| M6 `f32` | `f32x4`, quatre boîtes par rayon : 0,614 ; 0,624 ; 0,628 | 2,850 ; 2,826 ; 2,796 | 0,094 ; 0,037 ; 0,106 | **lot SoA `wide`** |
+| M7 `f32` | `f32x4` 0,970 ; 0,972 ; 0,985 — `f32x8` 0,965 ; 0,964 ; 0,999 | 2,344 ; 2,316 ; 2,348 — 2,355 ; 2,335 ; 2,316 | 0,111 ; 0,049 ; 0,169 | **lot SoA `wide`** |
+| M8 `f32` | `f32x4` 0,283 ; 0,282 ; 0,286 | 3,244 ; 3,256 ; 3,226 (`f32x8` : 3,240 ; 3,265 ; 3,240) | 0,044 ; 0,031 ; 0,047 | **lot SoA `wide`** |
+| M8 `f64` | `f64x4` 0,593 ; 0,591 ; 0,755 | 1,416 ; 1,423 ; 1,128 (`f64x2` : 1,406 ; 1,395 ; 1,134) | 0,031 ; 0,036 ; 0,048 | glam AoS |
+| M9 | `f64x4` puis `f32` : 0,239 ; 0,279 ; 0,402 | 1,915 ; 1,616 ; 1,355 | 0,021 ; 0,160 ; 0,028 | **ne se tranche pas proprement** (plus bas) |
+
+Tous ces écarts sont hors du bruit, sauf `f32x8` face à `Affine3A` et `f64x4` face à
+`DAffine3` en M1 à N = 1 048 576, sans effet sur la décision. M8 n'est pas dans la liste des
+boucles de Q-M3 de la demande ; le banc l'a mesurée parce que la table des boucles nomme
+`wide` pour elle, et la règle de ce design vaut « pour une boucle » : elle s'y applique. Entre
+`f32x4` et `f32x8`, la règle ne choisit rien : la largeur d'un lot est un choix de L2, par
+cible (huit voies servent AVX2).
+
+**Q-M4** — `ultraviolet` face à `wide` direct, N = 1 024 ; 65 536 ; 1 048 576. M1 `f32` :
+`Mat3x8 * Vec3x8 + Vec3x8` 0,421 ; 0,419 ; 0,422 contre `wide` `f32x4` 0,340 ; 0,343 ; 0,345
+(`wide` plus rapide hors du bruit) et contre `f32x8` 0,414 ; 0,408 ; 0,416 (dans le bruit). M7
+`f32` : `Vec3x8::dot` 0,974 ; 0,965 ; 0,991, dans le bruit face aux deux largeurs de `wide`.
+`ultraviolet` n'est jamais plus rapide de 10 % : **il n'entre pas**, et l'arbre garde une seule
+version de `wide`.
+
+**Q-M5 (information)** — glam avec et sans sa voie NEON, N = 1 024 ; 65 536 : l'écart **n'est
+pas dans le bruit** partout. La voie NEON gagne sur M1 `Affine3A` (sans elle : 1,48 et 1,46 fois
+plus lent), M2 `f32` (`Mat4` 1,11 et 1,12 ; `Affine3A` 3,41 et 2,85), M4-slerp `f32` (1,79 et
+2,96), M5 `f32` (3,01 et 3,01) et M10 `f32` (1,49 et 2,30). Elle **perd** sur M1 `Mat4` (sans
+elle : 0,88 et 0,84), M4-rotate `f32` (0,66 et 0,67), M6 `f32` (0,76 et 0,75), M7 `f32` (0,58 et
+0,59) et M8 `f32` (0,83 et 0,83). M3 `f32` et M11 `f32` : sans NEON plus rapide à N = 1 024
+(0,96 et 0,92), dans le bruit à 65 536. Toutes les formes `f64`, scalaires dans les deux
+builds, sont dans le bruit. Ce que cela dit des familles où
+Trillion3D gagne : en M7, glam sans NEON (1,326 ; 1,327) égale la forme de Trillion3D
+(1,327 ; 1,333) — c'est la forme scalaire qui gagne, plus que le code de Trillion3D ; en
+M4-rotate, M6 et M8 `f32`, Trillion3D reste devant glam sans NEON (1,139 contre 1,550 ;
+1,098 contre 1,330 ; 0,723 contre 0,764 à N = 1 024). La règle de Q-M1 ne compare pas glam
+scalaire : la décision reste celle de Q-M1.
+
+**Q-M6 (information)** — les 128 comparaisons `apple-m2` face à `apple-m1` (toutes les formes
+`f32`, quatre tailles) sont **dans le bruit** : le niveau `apple-m2` n'apporte rien de
+mesurable aux maths. Information pour T-BUILD-2 et P7 (DEC-096).
+
+**Information hors des règles.** En M4-rotate `f32`, la forme SoA d'`ultraviolet`
+(`Rotor3x8 * Vec3x8`, mesurée pour information) fait 0,774 ; 0,782 ns par élément, contre
+1,139 ; 1,140 pour la forme versée et 2,339 ; 2,324 pour glam ; aucune question ne porte sur un
+lot de rotation, et aucune forme `wide` n'en a été mesurée.
+
+##### Ce que la mesure ne tranche pas proprement
+
+1. **M1 `f32`, Q-M3 : face à quelle forme de glam ?** La règle dit « glam AoS » sans nommer la
+   forme. Face à `Affine3A` (la plus rapide de glam, et celle que l'enveloppe `Affine` de ce
+   design emploie), `wide` `f32x4` est 1,347 ; 1,330 ; 1,383 fois plus rapide : sous 1,5, pas de
+   lot SoA. Face à `Mat4`, 1,576 ; 1,585 ; 1,619 : un lot SoA. **Lecture retenue en attendant
+   le mainteneur** : la forme que le moteur emploie, `Affine3A`, donc glam AoS pour M1 `f32`.
+2. **M9, Q-M3 : « à partir de 1 024 éléments ».** `wide` passe 1,5 fois à N = 1 024 (1,915) et
+   à 65 536 (1,616, avec un seuil de bruit de 0,160 pour un écart de 0,172), pas à 1 048 576
+   (1,355). La règle ne dit pas si elle doit tenir à toutes les tailles. **Lecture retenue en
+   attendant le mainteneur** : à chaque taille mesurée à partir de 1 024 (la plus stricte),
+   donc glam AoS pour M9 ; lue « au moins une taille », elle donnerait un lot SoA.
+3. **Ce que « verser » veut dire là où la forme gagnante est écrite par le banc.** En
+   M4-rotate `f32`, M6 `f32`, M7 `f32` et M8 `f32`, la forme de Trillion3D qui gagne est une
+   boucle de 1 à 8 lignes écrite par le banc avec les fonctions génériques de la bibliothèque
+   (`vecn::*`, `vec3::cross`, `vec3::divide`), pas une fonction qu'elle offre en `f32`. La règle
+   s'applique (ce design la tient pour couverte, comme le banc), et ce qui est versé est le
+   calcul mesuré avec ce qu'il appelle (§3.11.4, « Ce que `prep-maths` fait verser »). En M6,
+   la forme mesurée omet la branche de `ray_span` pour un inverse infini, que le protocole
+   n'atteint jamais : la fonction versée doit la garder, et sa vitesse avec la branche n'est
+   pas mesurée. `bench/maths-enveloppe` (§12) la mesure face à glam ; le design n'en tire pas
+   de règle nouvelle, le mainteneur dira s'il en veut une.
+4. **Le repos de la machine.** Le résultat se dit au repos au sens du banc ; il a pourtant été
+   lancé sans attente, refus des compilateurs levé, avec une machine virtuelle et Docker
+   actifs. Les écarts qui décident sont tous loin du seuil du bruit, sauf M9 à N = 65 536
+   (point 2). Une mesure sur une machine vide reste possible au rapport de P1 (DEC-103).
 
 #### 3.11.4 Réversible : nos types, la bibliothèque à l'intérieur
 
@@ -986,8 +1189,8 @@ l'enveloppe (même nombre d'instructions).
    de la bibliothèque. Limite : c'est une lecture du texte ; Cargo ne vérifie pas encore les
    dépendances privées (§2, EX-2), il le fera quand l'option sera stable.
 
-**La voie exacte**, si la mesure la garde, est un module de `t3dd_math` (`exact`) fait du
-code de Trillion3D **versé dans ce dépôt** (DEC-109). Ni la licence que déclare son manifeste
+**La voie exacte**, que la mesure garde (Q-M2, §3.11.3), est un module de `t3dd_math` (`exact`) fait du
+code de Trillion3D **versé dans ce dépôt** (DEC-109), et de glam `f64` là où il est identique au bit près. Ni la licence que déclare son manifeste
 (`PolyForm-Noncommercial-1.0.0`), ni le fait que la crate vive hors du dépôt ne bloquent
 plus : le mainteneur, auteur de Trillion3D, verse lui-même ce code dans le moteur (DEC-038,
 DEC-109) ; il n'y a aucune dépendance vers la crate `trillion3d-math`.
@@ -998,7 +1201,8 @@ DEC-109) ; il n'y a aucune dépendance vers la crate `trillion3d-math`.
    familles où Q-M1 donne Trillion3D gagnant ; avec ce qu'elles appellent. Rien d'autre :
    pas de copie de toute la bibliothèque.
 2. **D'une version fixée.** Le versement part d'un commit nommé du dépôt du moteur web (celui
-   que `prep-maths` a mesuré, `4daee7ff4c`, sauf amendement), écrit dans le rapport du lot.
+   que `prep-maths` a mesuré, `4daee7ff4c15542f9ca551e409a1e1b7b178f0f3`, arbre du paquet
+   `dc437a0c6cd3e1fb9e5f5e9f527d5f0bb2202083`, sauf amendement), écrit dans le rapport du lot.
 3. **Étudié avant d'entrer.** Un lecteur de spec classe, élément par élément, ce que le lot
    versera (§8, « Ce que la bibliothèque de maths de Trillion3D tiendrait d'Unreal ») :
    origine (algorithme public, du mainteneur, ou venu d'Unreal). **Rien de ce qu'elle tient
@@ -1025,6 +1229,31 @@ DEC-109) ; il n'y a aucune dépendance vers la crate `trillion3d-math`.
    ne suit pas les changements de Trillion3D. Si le moteur web change un calcul, l'identité
    se revérifie à l'export (`export-web.md`, P8b), par les mêmes valeurs de référence
    régénérées.
+
+**Ce que `prep-maths` fait verser** (point 1 appliqué aux réponses de §3.11.3). Noms de la
+source au commit du point 2, dans `packages/math/rust` ; chacun prend un nom à nous au
+versement, et l'étude du point 3 classe chaque ligne avant L2.
+
+| Pourquoi | Ce qui est versé (source) | Ce qu'il sert chez nous |
+|----------|---------------------------|-------------------------|
+| Q-M1 et Q-M2 : M4-rotate, `f64` (plus rapide et seul exact) | `quaternion::rotate`, avec `vec3::cross`, `vecn::scale`, `vecn::add` | la rotation d'un vecteur par un quaternion en `f64`, dans `exact` et sur le chemin chaud : `WorldPosition::offset_rotated` (§4) |
+| Q-M1 : M4-rotate, `f32` | la même formule, rendue générique sur la précision (les trois fonctions ci-dessus le sont déjà, sur le trait `Real` de `scalar::real`) | la rotation de `Vec3` par `Quat` (types stockés) |
+| Q-M1 : M6, `f32` | le test par dalles de `ray_box` (`ray_span`, `ray_aabb`), axes dans l'ordre de `ray_span`, avec `vecn::sub`, rendu générique sur la précision ; **branche de l'inverse infini comprise** (§3.11.3, point 3) | le test `Ray` contre `Aabb` isolé, en `f32` |
+| Q-M1 : M7, `f32` | `vecn::dot` (somme dans l'ordre) | la marge d'une `Sphere` contre les plans d'un `Frustum`, isolée |
+| Q-M1 : M8, `f32` | `vecn::length`, `vec3::divide` | la normalisation d'un `Vec3` isolé |
+| Q-M2 : M4-slerp, `f64` | `quaternion::slerp_arc`, `quaternion::slerp_weights`, `vecn::weighted_sum`, et ce qu'ils appellent : l'arc cosinus et le sinus de la bibliothèque (`scalar::acos`, `scalar::trig`, tirés de fdlibm) | `exact` : slerp au bit près |
+| Q-M2 : M5, `f64` | `box_transform::box_transform`, `box_transform::box_transform_batch` | `exact` : boîte transformée au bit près |
+| Q-M2 : M8, `f64` | `vec3::normalize` (avec `vecn::length`, déjà versé) | `exact` : normalisation au bit près |
+| Q-M2 : M10, `f64` | `vecn::lerp`, le slerp de la ligne M4-slerp, `matrix::compose_trs` : la chaîne telle que mesurée | `exact` : interpolation de transformations au bit près |
+
+Rien d'autre n'est versé : ni la décomposition, ni les suites, ni les couleurs, ni la géométrie
+des triangles, qu'aucune question de `prep-maths` n'a retenues (si un besoin de la voie exacte
+les demande plus tard, un amendement le dit, chiffres à l'appui). Aucune ligne n'ajoute de
+dépendance : `libm`, que tire la bibliothèque, ne sert qu'à ses couleurs, non versées. En
+`f64`, la voie exacte de M1, M2, M3, M6 et M9 passe par glam (Q-M2 : 100 %), sous le même test
+des valeurs de référence (point 6). Partout ailleurs, nos enveloppes (`Vec3A`, `Affine`, et
+celles qui naîtront à la demande, en `f32` comme en `f64`) délèguent à glam (R2) ; les lots de
+M6, M7 et M8 en `f32` (`lanes`) sont écrits sur `wide`.
 
 `std::simd` n'est toujours pas stable en 2026 (suivi https://github.com/rust-lang/rust/issues/86656,
 lu le 2026-11-17) : la voie SIMD portable reste `wide` sur le canal stable (DEC-097).
@@ -1849,8 +2078,8 @@ candidates conditionnelles des maths et des tests (`ultraviolet`, `half`, `loom`
 
 | Dépendance | Version | Options activées | Licence | Licences tirées par sa chaîne | Verdict |
 |------------|---------|------------------|---------|-------------------------------|---------|
-| `glam` (imposée) | 0.34.3 | `default-features = false`, `std`, `f64`, `i32`, `u32` | MIT OR Apache-2.0 | aucune autre dépendance | admise |
-| `wide` (imposée) | 1.7.1 | `default-features = false`, `std` | Zlib OR Apache-2.0 OR MIT | `safe_arch`, `bytemuck` : liste blanche | admise ; usage selon Q-M3 |
+| `glam` (imposée) | 0.34.3 | `default-features = false`, `std`, `f64`, `i32`, `u32` | MIT OR Apache-2.0 | aucune autre dépendance | admise ; **retenue par `prep-maths`** sous toutes les familles sauf celles versées (§3.11.2, §3.11.3) |
+| `wide` (imposée) | 1.7.1 | `default-features = false`, `std` | Zlib OR Apache-2.0 OR MIT | `safe_arch`, `bytemuck` : liste blanche | admise ; **retenue par Q-M3** pour les lots SoA de M6, M7 et M8 en `f32` |
 | `mimalloc` (imposée) | 0.1.52 (mimalloc 3.3.2) | `default-features = false`, `extended` | MIT | `libmimalloc-sys` (MIT, script de build : C compilé par `cc`), `cty` : liste blanche | admise ; version 2 ou 3 selon Q-A2 |
 | `bumpalo` (imposée) | 3.20.4 | `default-features = false`, `collections`, `allocator-api2` | MIT OR Apache-2.0 | `allocator-api2` 0.2.21 | admise |
 | `slotmap` | 1.1.1 | défaut | Zlib | `version_check` (script de build) | conditionnelle : seulement si Q-C1 la retient |
@@ -1863,7 +2092,7 @@ candidates conditionnelles des maths et des tests (`ultraviolet`, `half`, `loom`
 | `page_size` | 0.6.0 | défaut ; sous Linux et Windows | MIT/Apache-2.0 | `libc` (Unix), `winapi` (Windows) : liste blanche | admise ; conçue, non mesurée |
 | `sysinfo` | 0.40.4 | `default-features = false`, `system` ; sous Linux et Windows | MIT | `libc`, `memchr` ; sous Windows aussi `windows` 0.62.2 et `ntapi` 0.4.3 : liste blanche | admise ; conçue, non mesurée |
 | `raw-cpuid` | 11.6.0 | défaut ; seulement sur x86 et x86-64 | MIT | `bitflags` | admise ; conçue, non mesurée |
-| `ultraviolet` | 0.10.0 | `f64`, `int` | MIT OR Apache-2.0 OR Zlib | `wide` 0.7.33 (Zlib OR Apache-2.0 OR MIT), `safe_arch` 0.7.4, `bytemuck` : liste blanche | conditionnelle : seulement si Q-M4 la retient (deux versions de `wide` dans l'arbre, à peser) |
+| `ultraviolet` | 0.10.0 | `f64`, `int` | MIT OR Apache-2.0 OR Zlib | `wide` 0.7.33 (Zlib OR Apache-2.0 OR MIT), `safe_arch` 0.7.4, `bytemuck` : liste blanche | **écartée par Q-M4** (`prep-maths` : jamais plus rapide que `wide` direct, §3.11.3) ; n'entre pas dans le workspace |
 | `half` | 2.7.1 | `default-features = false`, `std` | MIT OR Apache-2.0 | `cfg-if`, `zerocopy` 0.8.63 (BSD-2-Clause OR Apache-2.0 OR MIT) : liste blanche | conditionnelle : `f16`, seulement si la bibliothèque standard ne l'offre pas en stable au lot qui en a besoin (P3, P4) |
 | `loom` (tests seulement) | 0.7.3 | défaut ; dépendance de développement de `t3dd_collections` | MIT | `generator`, `scoped-tls`, `tracing`, `tracing-subscriber` : liste blanche | admise ; test des ordres mémoire de `SequencedRing` (§3.4) |
 | `memory-stats` | 1.2.0 | défaut | MIT OR Apache-2.0 | `libc`, `windows-sys` : liste blanche | admise |
@@ -1882,13 +2111,16 @@ Apache-2.0, interface sûre, mais ne sait que créer un objet de tâche, pas lir
 processus, §6.3) ; `windows` et `windows-sys` pour la limite d'objet de tâche et la
 notification de ressource mémoire (appels `unsafe`, §6.3 et §6.4).
 
-Aucun écart à la stack imposée : mimalloc, bumpalo, glam et wide sont retenus. Un écart ne
-viendrait que des règles de §3.11 et de `prep-memoire` Q-A1, chiffres à l'appui.
+Aucun écart à la stack imposée : mimalloc, bumpalo, glam et wide sont retenus ; pour les
+maths, `prep-maths` le confirme (§3.11.3), le code versé de Trillion3D venant en plus, sous
+nos noms, sans dépendance. Un écart ne viendrait plus que de `prep-memoire` Q-A1, chiffres à
+l'appui.
 
 **La bibliothèque de maths de Trillion3D n'est pas dans cette table** (DEC-109) : ce n'est
-jamais une dépendance. Si `prep-maths` la retient, son code est versé dans `t3dd_math`
-(§3.11.4) et devient du code du moteur ; il n'ajoute aucun paquet au fichier de
-verrouillage, et `cargo-deny` n'a rien à en dire. La crate `trillion3d-math` n'est liée que
+jamais une dépendance. `prep-maths` la retient (§3.11.3) : son code est versé dans `t3dd_math`
+— la liste exacte est en §3.11.4, « Ce que `prep-maths` fait verser » — et devient du code du
+moteur ; il n'ajoute aucun paquet au fichier de verrouillage (pas même `libm`, qui ne sert
+qu'à ses couleurs, non versées), et `cargo-deny` n'a rien à en dire. La crate `trillion3d-math` n'est liée que
 par les projets de banc hors du workspace (`prep-maths`, et celui qui produit les valeurs de
 référence de la voie exacte).
 
@@ -2037,9 +2269,10 @@ Bibliothèques retenues qui contiennent du `unsafe` :
 | ordre de démarrage | modules témoins avec `requires` ; ordre relevé sur 100 lancements, avec des `prepare` de durées tirées au hasard ; démarrage qui échoue au milieu | test | même ordre à chaque lancement : rang puis nom ; arrêt dans l'ordre inverse du tri ; mêmes registres et même monde quel que soit l'ordre des fins de `prepare` ; échec : arrêt de ceux déjà démarrés |
 | budget de démarrage (`modules-et-build` Q-7) | durée des étapes `declare`, `prepare` et `install` sur `p1-simulation` ; durée de chaque `install` face à sa fraction de pas | banc annoncé `bench/demarrage` (une ligne JSON de l'exemple suffit en P1) | **sur la machine de référence seulement** : 20 ms proposés ; ailleurs, publié sans seuil (la durée dépend de la machine, DEC-105) |
 | enveloppes des maths sans coût | les boucles M1 à M11 avec nos types et avec glam directement ; code machine de fonctions témoins | banc annoncé `bench/maths-enveloppe` ; test | dans le bruit ; même nombre d'instructions |
+| fonctions versées pour la vitesse (Q-M1) | M4-rotate (`f32`, `f64`), M6, M7 et M8 en `f32` : la fonction versée, sur nos types, face à glam directement et face à la forme que `prep-maths` a mesurée ; M6 avec sa branche de l'inverse infini (§3.11.3, point 3) | `bench/maths-enveloppe` | publié, sans seuil nouveau : le mainteneur dira s'il en veut un (§3.11.3, point 3) |
 | EX-10 | `dev.build_time.measure` : froid, incrémental (`t3dd_engine`), socle (`t3dd_base`, dépendants permis), sans changement ; plus une charge qui relie `p1-simulation` ; toolchain 1.100 (DEC-118) | outillage de P0, rapport de P1 | **aucun seuil promis avant la mesure** (DEC-111) : objectif, le plus rapide possible ; C-1 (5 s en incrémental) reste le critère du brief ; les autres seuils (socle, sans changement, froid) sont proposés au mainteneur par le rapport de P1, après la première mesure sur du vrai code |
-| voie exacte des maths (si `prep-maths` la retient) | chaque fonction de `exact` sur les valeurs de référence produites par le moteur web au commit du versement (§3.11.4, point 6) | test bloquant de `t3dd_math` | 100 % de résultats identiques au bit près |
-| maths | banc préparatoire | `bench/prep-maths` | règles de §3.11 |
+| voie exacte des maths (retenue par `prep-maths`, Q-M2) | chaque fonction de `exact` — le code versé pour M4-rotate, M4-slerp, M5, M8 et M10, et glam `f64` pour M1, M2, M3, M6 et M9 — sur les valeurs de référence produites par le moteur web au commit du versement (§3.11.4, point 6) | test bloquant de `t3dd_math` | 100 % de résultats identiques au bit près |
+| maths | banc préparatoire, **mesuré** : `bench/resultats/P1/prep-maths.json`, commit `0d8b7af`, toolchain 1.99.1, 2026-11-17 | `bench/prep-maths` | règles de §3.11 ; réponses de Q-M1 à Q-M6 en §3.11.3 |
 | mémoire | banc préparatoire | `bench/prep-memoire` | règles de §6, §3.5 et §10 |
 
 **Bancs préparatoires demandés** (écrits par un agent de mesures, aucune logique du moteur,
@@ -2072,6 +2305,13 @@ règle en une phrase :
 Ajouts de la seconde passe à la demande : partie C, témoin « par blocs » à côté du témoin à
 plat (Q-C2) ; partie E, `allocation-counter` par thread (Q-E2) ; partie G, anneau par thread (`rtrb`) face à une file partagée
 (`crossbeam-queue`) (Q-G1).
+
+Réponses de Q-M1 à Q-M6, mesurées (`bench/resultats/P1/prep-maths.json`, §3.11.3) : glam sous
+la plupart des familles ; code de Trillion3D versé pour M4-rotate (`f32`, `f64`) et pour M6, M7
+et M8 en `f32` ; voie exacte versée pour M4-rotate, M4-slerp, M5, M8 et M10 ; lots `wide` pour
+M6, M7 et M8 en `f32` ; `ultraviolet` écarté ; voie NEON de glam gagnante sur certaines boucles
+et perdante sur d'autres ; `apple-m2` dans le bruit face à `apple-m1`. Deux points de Q-M3 (M1
+`f32`, M9) restent au mainteneur (§3.11.3, « Ce que la mesure ne tranche pas proprement »).
 
 Tests unitaires : handles (génération retirée au bout du compteur, forme textuelle
 aller-retour), pools par blocs (aucun déplacement à la croissance, générations gardées à la
@@ -2109,6 +2349,7 @@ résultats de ses bancs préparatoires (DEC-107), et ses `[à mesurer]` restent 
 | DEC-118 : Rust 1.100 | L0 refait la résolution et `cargo-deny` avec 1.100 | §10, §12, §14 (L0) |
 | demande de `reglages.md` (§3.6) : quatre faits « dossiers de l'utilisateur » | la façade les lit et les fournit avec les faits `os.*` | §3.7 (étape 1), §3.9, §13 (attentes de `reglages.md`) |
 | `scene.md` Q1 → DEC-108 : module `scene` au choix, pris par défaut | la réserve tombe | §3.2, §13 (attentes de `scene.md`) |
+| Résultats de `prep-maths` (`bench/resultats/P1/prep-maths.json`, commit `0d8b7af`, 2026-11-17 ; au repos au sens du banc, lancé dans le mode de DEC-103) | les `[à mesurer : prep-maths …]` tranchés par les règles de la demande : glam sous la plupart des familles ; Trillion3D versé (DEC-109) pour M4-rotate (`f32`, `f64`) et M6, M7, M8 en `f32` (Q-M1), et pour la voie exacte de M4-rotate, M4-slerp, M5, M8, M10 (Q-M2) ; lots `wide` pour M6, M7, M8 en `f32` (Q-M3) ; `ultraviolet` écarté (Q-M4) ; liste de ce qui est versé ; M1 `f32` et M9 (Q-M3) et la vitesse de la fonction versée de M6 laissés au mainteneur | §3.11 (en tête, 3.11.2, 3.11.3, 3.11.4), §10, §12, §14 (L2) |
 | demandes de `commandes.md` à la même date (DEC-110, DEC-113, son §13) | `project.module.list`, `describe`, `set` ; clé `default-only-in` ; les explications des commandes rattachées à `t3dd-test`, et dites par `check_presence` ; classes de `suggest`, `check`, `check_presence` : `control`, puisqu'elles lancent `cargo`, un processus qui écrit sur le disque (décision de l'agent qui conduit) | §3.2, §3.6, §9 |
 
 **Écarts au brief.**
@@ -2328,7 +2569,7 @@ du système égale mimalloc (Q-A1), garder ou non la dépendance imposée.
 |-----|---------|-------------------|-----------|----------------|
 | L0 inscription | les quatre crates nouvelles, et `t3dd_link` (demande de `commandes.md` `1a9ad54`), inscrites au découpage ; les dépendances de ce design et celles de `commandes.md` (versions de son §10) déclarées pour le workspace | `tools/crates.tsv` (les cinq lignes), `docs/architecture/crates.md` (régénéré par `tools/gen-carte-crates.sh`), les sections « Foundation » et « Commands » de `[workspace.dependencies]` du `Cargo.toml` racine | design validé ; le lot `lot/P1-toolchain-1-100` fusionné (DEC-118) ; fait par l'agent qui conduit le chantier ou un implémenteur, avant les autres | résolution et `cargo-deny` refaits avec Rust 1.100, versions de §10 corrigées si la résolution change ; `tools/check.sh` passe |
 | L1 base | handles et leur forme textuelle, `StableId`, `IdSource`, temps et `UtcClock`, erreurs, `EncodedArgs` et `ErrorMessage` | `crates/t3dd_base/**` | L0 | tests de §12 propres à la crate ; **aucune dépendance** |
-| L2 maths | nos types (stockés et enveloppes), projections, volumes et intersections, couleurs, suites, lots ; **si `prep-maths` retient Trillion3D, le versement** (DEC-109, §3.11.4) : le code des seules boucles retenues, sous nos noms, sur nos types, avec les valeurs de référence comme données de test | `crates/t3dd_math/**` (code versé et données de test compris) | L0 ; réponses de `prep-maths` ; pour le versement : l'étude élément par élément faite par un lecteur de spec et relue en conformité, et le commit de la source fixé | règles de §3.11 ; tests d'exactitude ; `bench/maths-enveloppe` dans le bruit ; pour le versement : test des valeurs de référence à 100 % au bit près, table du versement au rapport du lot (élément source, notre nom, classement, verdict), chaque ligne vérifiée par la relecture complète et la conformité, aucune dépendance vers `trillion3d-math` |
+| L2 maths | nos types (stockés et enveloppes sur glam), projections, volumes et intersections, couleurs, suites, lots (`wide` pour M6, M7 et M8 en `f32`, glam AoS ailleurs) ; **le versement que `prep-maths` retient** (DEC-109, §3.11.4, « Ce que `prep-maths` fait verser ») : rotation par un quaternion (`f32`, `f64`), test rayon contre boîte, marge sphère contre frustum et normalisation en `f32`, et la voie exacte de M4-rotate, M4-slerp, M5, M8 et M10 en `f64`, sous nos noms, sur nos types, avec les valeurs de référence comme données de test ; rien d'`ultraviolet` | `crates/t3dd_math/**` (code versé et données de test compris) | L0 ; réponses de `prep-maths` (reçues, §3.11.3) et celles du mainteneur sur M1 `f32` et M9 (Q-M3) ; pour le versement : l'étude élément par élément faite par un lecteur de spec et relue en conformité, et le commit de la source fixé (`4daee7ff4c15542f9ca551e409a1e1b7b178f0f3`) | règles de §3.11 ; tests d'exactitude ; `bench/maths-enveloppe` dans le bruit, et la vitesse des fonctions versées publiée (§12) ; pour le versement : test des valeurs de référence à 100 % au bit près, table du versement au rapport du lot (élément source, notre nom, classement, verdict), chaque ligne vérifiée par la relecture complète et la conformité, aucune dépendance vers `trillion3d-math` |
 | L3 mémoire | allocateur global, `WorkerArena` et `TaskScratch`, `FrameBuffer`, `Pool` par blocs, étiquettes, lectures de la machine (§6.3), pression et sa simulation, option `counting` | `crates/t3dd_alloc/**` | L1 ; réponses de `prep-memoire` | tests de §12 propres à la crate ; test de compilation qui doit échouer (E0521) ; lectures testées sur la CI des trois systèmes |
 | L4 collections | la crate entière, manifeste compris : `FastMap`, noms internés et `find_name`, `BoundedQueue`, `SpscRing`, `SequencedRing`, `InlineVec`, `BitSet`, `ContentHash` | `crates/t3dd_collections/**` | L0, L1, L3 | tests ; lecteurs concurrents et test `loom` de `SequencedRing` ; zéro allocation des files |
 | L5 journal | la crate entière, manifeste compris : `journal!`, anneaux par thread, service, historique numéroté, lecture, réveil au repos | `crates/t3dd_journal/**` | L4 | test « journal sans allocation » ; `bench/journal` |
