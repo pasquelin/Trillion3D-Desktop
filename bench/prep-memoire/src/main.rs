@@ -199,7 +199,7 @@ const RECORDED_VARIABLES: [&str; 8] = [
 
 /// Beyond `xtask`'s lists: what else changes the build of a C allocator, or an allocator while
 /// it runs (its options read from the environment, a library put before it). Refused.
-const ALLOCATOR_CHANGING_VARIABLES: [&str; 28] = [
+const ALLOCATOR_CHANGING_VARIABLES: [&str; 29] = [
     "CPPFLAGS",
     "LDFLAGS",
     "ARFLAGS",
@@ -225,6 +225,7 @@ const ALLOCATOR_CHANGING_VARIABLES: [&str; 28] = [
     "LIBCLANG_STATIC_PATH",
     "CLANG_PATH",
     "LLVM_CONFIG_PATH",
+    "LD_LIBRARY_PATH",
     "MALLOC_CONF",
     "_RJEM_MALLOC_CONF",
     "DYLD_INSERT_LIBRARIES",
@@ -2796,8 +2797,16 @@ mod tests {
         assert!(rule["why_no_ruling"].is_null());
         // The mode the rule reads did not run: said.
         let rule_idle = reusable_rule(&refs[1..], &p);
-        assert!(rule_idle["why_no_ruling"].is_string());
-        assert!(reusable_rule(&[], &p)["why_no_ruling"].is_string());
+        assert!(
+            rule_idle["why_no_ruling"]
+                .as_str()
+                .is_some_and(|w| w.contains("did not run"))
+        );
+        assert!(
+            reusable_rule(&[], &p)["why_no_ruling"]
+                .as_str()
+                .is_some_and(|w| w.contains("ran no A5"))
+        );
         assert_eq!(
             rule["rows"][1]["verdict"],
             json!("the question goes up to the maintainer")
