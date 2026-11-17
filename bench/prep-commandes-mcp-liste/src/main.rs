@@ -337,10 +337,9 @@ fn id(transport: &str, mode: &str, tools: u64, kind: &str) -> String {
     format!("{transport}/{mode}/{tools}/{kind}")
 }
 
-/// Whether the series `id` is served as the rule asks: pages of [`RULE_PAGE_SIZE`] tools and,
-/// for the walk, [`RULE_WALK_PAGES`] requests per sample.
-fn as_the_rule_asks(series: &[Value], id: &str, kind: &str) -> bool {
-    let info = &common::series_of(series, id)["info"];
+/// Whether a series of `kind`, by its `info`, is served as the rule asks: pages of
+/// [`RULE_PAGE_SIZE`] tools and, for the walk, [`RULE_WALK_PAGES`] requests per sample.
+fn as_the_rule_asks(info: &Value, kind: &str) -> bool {
     let requests = if kind == "cursor" { RULE_WALK_PAGES } else { 1 };
     info["page_size"].as_u64() == Some(RULE_PAGE_SIZE)
         && info["requests_per_sample"].as_u64() == Some(requests)
@@ -372,13 +371,14 @@ fn list_rule(series: &[Value]) -> Value {
             let server =
                 |mode: &str| metric(series, &id(transport, mode, RULE_TOOLS, kind), "server_ns");
             let rmcp_id = id(transport, "rmcp", RULE_TOOLS, kind);
+            let info = &common::series_of(series, &rmcp_id)["info"];
             let plan_b_id = id(transport, "bytes", RULE_TOOLS, kind);
             let (rmcp, plan_b) = (metric(series, &rmcp_id, "server_ns"), server("bytes"));
             let over = rmcp["p99"]
                 .as_f64()
-                .filter(|_| as_the_rule_asks(series, &rmcp_id, kind))
+                .filter(|_| as_the_rule_asks(info, kind))
                 .map(|v| v > limit);
-            let gap = if as_the_rule_asks(series, &plan_b_id, kind) {
+            let gap = if as_the_rule_asks(&common::series_of(series, &plan_b_id)["info"], kind) {
                 rmcp_against_plan_b(rmcp, plan_b)
             } else {
                 "not measured"
@@ -393,7 +393,6 @@ fn list_rule(series: &[Value]) -> Value {
                 other => other,
             };
             decided.push(takes);
-            let info = &common::series_of(series, &rmcp_id)["info"];
             cases.push(json!({
                 "transport": transport,
                 "kind": kind,

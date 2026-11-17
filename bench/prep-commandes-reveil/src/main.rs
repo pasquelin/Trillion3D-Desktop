@@ -839,20 +839,18 @@ fn candidates_rule(read: &Read, p: &Params, step: f64) -> Vec<Value> {
                 .iter()
                 .any(|a| a["allocations_all_threads"].as_u64().is_none_or(|n| n > 0));
         let (takes_lock, source) = lock_read_in_source(candidate);
-        let set_aside = candidate == "T" || allocates || takes_lock;
-        let holds = if set_aside {
-            json!(false)
-        } else if idle_measured {
-            json!(cost_ok && latency_ok)
-        } else {
-            Value::Null
-        };
         let on_idle = |held: bool| {
             if idle_measured {
                 json!(held)
             } else {
                 Value::Null
             }
+        };
+        let set_aside = candidate == "T" || allocates || takes_lock;
+        let holds = if set_aside {
+            json!(false)
+        } else {
+            on_idle(cost_ok && latency_ok)
         };
         out.push(json!({
             "candidate": candidate,
