@@ -1,0 +1,30 @@
+date_utc: between 2026-11-17T01:36:19Z and 2026-11-17T01:44:27Z (added after the fact, at the conformity review of P0: the commit 68e1c23 written below was the head of the branch, from git log)
+machine: Mac14,6, Apple M2 Max, macOS 27.0 (26A428) (added after the fact: the machine of every result of the lot, the same night)
+commit: 68e1c233e2b3316db0b09270cccfd92dbf63172e, tree changes: 0
+rustc: rustc 1.99.1 (58cf8f9c3 2026-10-13)
+
+=== build-script crates at level 3 (before): cargo build -p p0-profilage --features instrumentation --timings --target-dir <scratch> --config profile.dev.package.cc.opt-level=3 --config profile.dev.package.find-msvc-tools.opt-level=3 --config profile.dev.package.shlex.opt-level=3
+total: 5.6s
+   2.51 s  start   2.65  tracy-client-sys 0.30.1  build-script (run)
+   2.18 s  start   0.19  cc 1.11.2 
+   0.29 s  start   2.37  tracy-client-sys 0.30.1  build-script
+   0.24 s  start   5.35  p0-profilage 0.0.0  p0-profilage "bin"
+   0.19 s  start   0.12  find-msvc-tools 0.1.15 
+   0.16 s  start   0.12  shlex 2.0.1 
+   0.15 s  start   5.20  tracy-client 0.19.0 
+   0.10 s  start   0.12  once_cell 1.21.4 
+   0.08 s  start   5.27  t3dd_profiling 0.0.0 
+   0.05 s  start   5.16  tracy-client-sys 0.30.1 
+
+=== build-script crates at level 0 (the configuration): cargo build -p p0-profilage --features instrumentation --timings --target-dir <scratch> 
+total: 4.0s
+   2.60 s  start   0.93  tracy-client-sys 0.30.1  build-script (run)
+   0.46 s  start   0.18  cc 1.11.2 
+   0.29 s  start   0.65  tracy-client-sys 0.30.1  build-script
+   0.25 s  start   3.72  p0-profilage 0.0.0  p0-profilage "bin"
+   0.14 s  start   3.57  tracy-client 0.19.0 
+   0.11 s  start   0.12  once_cell 1.21.4 
+   0.09 s  start   0.12  find-msvc-tools 0.1.15 
+   0.08 s  start   0.12  shlex 2.0.1 
+   0.08 s  start   3.64  t3dd_profiling 0.0.0 
+   0.04 s  start   3.53  tracy-client-sys 0.30.1 

@@ -1,0 +1,36 @@
+date_utc: 2026-11-17T01:19:44Z
+commit: ff7bc3cf6cfdf883f4e718a680b297a4e6e0a462
+env: RUSTUP_TOOLCHAIN= SDKROOT= CI=
+command: cargo xtask build-time cold --profile release -- --package p0-profilage --features instrumentation --config target.aarch64-apple-darwin.rustflags=["-C","target-cpu=apple-m2"]
+-- pmset -g batt
+Now drawing from 'AC Power'
+ -InternalBattery-0 (id=22610019)	80%; AC attached; not charging present: true
+-- pmset -g | grep powermode
+ powermode            2
+-- pmset -g therm
+Note: No thermal warning level has been recorded
+Note: No performance warning level has been recorded
+Note: No CPU power status has been recorded
+-- ps -Ao %cpu,comm -r | head -8 (before)
+ %CPU COMM
+ 25.8 /System/Library/Frameworks/CoreServices.framework/Versions/A/Frameworks/FSEvents.framework/Versions/A/Support/fseventsd
+ 19.7 /Applications/Warp.app/Contents/MacOS/stable
+ 12.9 /sbin/launchd
+ 10.5 <home>/.local/bin/claude
+ 10.0 /System/Library/Frameworks/Virtualization.framework/Versions/A/XPCServices/com.apple.Virtualization.VirtualMachine.xpc/Contents/MacOS/com.apple.Virtualization.VirtualMachine
+  8.7 /usr/libexec/sysmond
+  8.2 /System/Library/PrivateFrameworks/SkyLight.framework/Resources/WindowServer
+-- exit status: 0, wall time of the whole measure: 34 s
+-- pmset -g therm (after)
+Note: No thermal warning level has been recorded
+Note: No performance warning level has been recorded
+Note: No CPU power status has been recorded
+-- ps -Ao %cpu,comm -r | head -8 (after)
+ %CPU COMM
+146.9 node
+ 19.9 /System/Library/Frameworks/Virtualization.framework/Versions/A/XPCServices/com.apple.Virtualization.VirtualMachine.xpc/Contents/MacOS/com.apple.Virtualization.VirtualMachine
+  8.5 /System/Library/PrivateFrameworks/SkyLight.framework/Resources/WindowServer
+  8.2 /System/Library/Frameworks/CoreServices.framework/Versions/A/Frameworks/FSEvents.framework/Versions/A/Support/fseventsd
+  6.2 /Applications/Warp.app/Contents/MacOS/stable
+  5.3 /System/Library/ExtensionKit/Extensions/WallpaperSonomaExtension.appex/Contents/MacOS/WallpaperSonomaExtension
+  3.3 /Applications/Docker.app/Contents/MacOS/com.docker.backend

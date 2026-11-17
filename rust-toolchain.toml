@@ -1,7 +1,18 @@
-# Toolchain du projet.
-# Préparation : canal stable (1.99.1 sur la machine de référence au 2026-11-16).
-# Le canal reste stable (DEC-045). P0 épingle la version exacte et chiffre ce que la
-# version expérimentale ferait gagner.
+# Toolchain of the project.
+#
+# The stable channel is the default in force, pinned to an exact version so that every
+# build of the project, on every machine and in CI, uses the same compiler and the same
+# Cargo. The maintainer decides on the figures of a nightly toolchain at the gate of P0
+# (DEC-045).
+#
+# Why 1.99.1 and not 1.100.0, released on 2026-11-12: Cargo 1.100 changes the layout of
+# its build directory. The build-time measure (`cargo xtask build-time`) points Cargo's
+# build directory at its own and tells what a build compiled from the files Cargo
+# reports; its tests run with Cargo 1.99 only. It did measure, in P0, with a nightly
+# Cargo that has the new layout, but that is no check. The pin moves once its tests pass
+# with the new layout, and the build-time figures are retaken.
+# What a nightly toolchain would gain is measured in `bench/temps-de-build/README.md`;
+# no nightly is ever written here.
 [toolchain]
-channel = "stable"
+channel = "1.99.1"
 components = ["rustfmt", "clippy", "llvm-tools"]

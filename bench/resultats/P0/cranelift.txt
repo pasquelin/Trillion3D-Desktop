@@ -1,0 +1,507 @@
+date_utc: 2026-11-17T02:06:37Z
+commit: 381df686224e120b5e252494210a4300b49555b7, tree changes: 0
+machine: Mac14,6, macOS 27.0 (26A428), Xcode 27.2
+rustc: rustc 1.99.1 (58cf8f9c3 2026-10-13)
+nightly: rustc 1.102.0-nightly (5f4effd57 2026-11-13)
+
+$ rustc +nightly-2026-11-16 -Zcodegen-backend=cranelift -C target-cpu=apple-m1 m.rs -o m
+warning: mixing target features will cause an ABI mismatch in crate `m`
+ |
+ = help: some target features modify the ABI so Rust crates compiled with different values for these target features cannot be used together safely
+ = help: the target feature fp-armv8 is enabled in `std` but disabled in this crate
+ = help: if you are sure this will not cause problems, you may use `-Cunsafe-allow-abi-mismatch=target-feature` to silence this warning
+
+warning: mixing target features will cause an ABI mismatch in crate `m`
+ |
+ = help: some target features modify the ABI so Rust crates compiled with different values for these target features cannot be used together safely
+ = help: the target feature fp-armv8 is enabled in `core` but disabled in this crate
+ = help: if you are sure this will not cause problems, you may use `-Cunsafe-allow-abi-mismatch=target-feature` to silence this warning
+
+warning: mixing target features will cause an ABI mismatch in crate `m`
+ |
+ = help: some target features modify the ABI so Rust crates compiled with different values for these target features cannot be used together safely
+ = help: the target feature fp-armv8 is enabled in `alloc` but disabled in this crate
+ = help: if you are sure this will not cause problems, you may use `-Cunsafe-allow-abi-mismatch=target-feature` to silence this warning
+
+warning: mixing target features will cause an ABI mismatch in crate `m`
+ |
+ = help: some target features modify the ABI so Rust crates compiled with different values for these target features cannot be used together safely
+ = help: the target feature fp-armv8 is enabled in `compiler_builtins` but disabled in this crate
+ = help: if you are sure this will not cause problems, you may use `-Cunsafe-allow-abi-mismatch=target-feature` to silence this warning
+
+warning: mixing target features will cause an ABI mismatch in crate `m`
+ |
+ = help: some target features modify the ABI so Rust crates compiled with different values for these target features cannot be used together safely
+ = help: the target feature fp-armv8 is enabled in `libc` but disabled in this crate
+ = help: if you are sure this will not cause problems, you may use `-Cunsafe-allow-abi-mismatch=target-feature` to silence this warning
+
+warning: mixing target features will cause an ABI mismatch in crate `m`
+ |
+ = help: some target features modify the ABI so Rust crates compiled with different values for these target features cannot be used together safely
+ = help: the target feature fp-armv8 is enabled in `rustc_std_workspace_core` but disabled in this crate
+ = help: if you are sure this will not cause problems, you may use `-Cunsafe-allow-abi-mismatch=target-feature` to silence this warning
+
+warning: mixing target features will cause an ABI mismatch in crate `m`
+ |
+ = help: some target features modify the ABI so Rust crates compiled with different values for these target features cannot be used together safely
+ = help: the target feature fp-armv8 is enabled in `unwind` but disabled in this crate
+ = help: if you are sure this will not cause problems, you may use `-Cunsafe-allow-abi-mismatch=target-feature` to silence this warning
+
+warning: mixing target features will cause an ABI mismatch in crate `m`
+ |
+ = help: some target features modify the ABI so Rust crates compiled with different values for these target features cannot be used together safely
+ = help: the target feature fp-armv8 is enabled in `miniz_oxide` but disabled in this crate
+ = help: if you are sure this will not cause problems, you may use `-Cunsafe-allow-abi-mismatch=target-feature` to silence this warning
+
+warning: mixing target features will cause an ABI mismatch in crate `m`
+ |
+ = help: some target features modify the ABI so Rust crates compiled with different values for these target features cannot be used together safely
+ = help: the target feature fp-armv8 is enabled in `adler2` but disabled in this crate
+ = help: if you are sure this will not cause problems, you may use `-Cunsafe-allow-abi-mismatch=target-feature` to silence this warning
+
+warning: mixing target features will cause an ABI mismatch in crate `m`
+ |
+ = help: some target features modify the ABI so Rust crates compiled with different values for these target features cannot be used together safely
+ = help: the target feature fp-armv8 is enabled in `hashbrown` but disabled in this crate
+ = help: if you are sure this will not cause problems, you may use `-Cunsafe-allow-abi-mismatch=target-feature` to silence this warning
+
+warning: mixing target features will cause an ABI mismatch in crate `m`
+ |
+ = help: some target features modify the ABI so Rust crates compiled with different values for these target features cannot be used together safely
+ = help: the target feature fp-armv8 is enabled in `rustc_std_workspace_alloc` but disabled in this crate
+ = help: if you are sure this will not cause problems, you may use `-Cunsafe-allow-abi-mismatch=target-feature` to silence this warning
+
+warning: mixing target features will cause an ABI mismatch in crate `m`
+ |
+ = help: some target features modify the ABI so Rust crates compiled with different values for these target features cannot be used together safely
+ = help: the target feature fp-armv8 is enabled in `std_detect` but disabled in this crate
+ = help: if you are sure this will not cause problems, you may use `-Cunsafe-allow-abi-mismatch=target-feature` to silence this warning
+
+warning: mixing target features will cause an ABI mismatch in crate `m`
+ |
+ = help: some target features modify the ABI so Rust crates compiled with different values for these target features cannot be used together safely
+ = help: the target feature fp-armv8 is enabled in `rustc_demangle` but disabled in this crate
+ = help: if you are sure this will not cause problems, you may use `-Cunsafe-allow-abi-mismatch=target-feature` to silence this warning
+
+warning: mixing target features will cause an ABI mismatch in crate `m`
+ |
+ = help: some target features modify the ABI so Rust crates compiled with different values for these target features cannot be used together safely
+ = help: the target feature fp-armv8 is enabled in `cfg_if` but disabled in this crate
+ = help: if you are sure this will not cause problems, you may use `-Cunsafe-allow-abi-mismatch=target-feature` to silence this warning
+
+warning: mixing target features will cause an ABI mismatch in crate `m`
+ |
+ = help: some target features modify the ABI so Rust crates compiled with different values for these target features cannot be used together safely
+ = help: the target feature fp-armv8 is enabled in `addr2line` but disabled in this crate
+ = help: if you are sure this will not cause problems, you may use `-Cunsafe-allow-abi-mismatch=target-feature` to silence this warning
+
+warning: mixing target features will cause an ABI mismatch in crate `m`
+ |
+ = help: some target features modify the ABI so Rust crates compiled with different values for these target features cannot be used together safely
+ = help: the target feature fp-armv8 is enabled in `gimli` but disabled in this crate
+ = help: if you are sure this will not cause problems, you may use `-Cunsafe-allow-abi-mismatch=target-feature` to silence this warning
+
+warning: mixing target features will cause an ABI mismatch in crate `m`
+ |
+ = help: some target features modify the ABI so Rust crates compiled with different values for these target features cannot be used together safely
+ = help: the target feature fp-armv8 is enabled in `object` but disabled in this crate
+ = help: if you are sure this will not cause problems, you may use `-Cunsafe-allow-abi-mismatch=target-feature` to silence this warning
+
+warning: mixing target features will cause an ABI mismatch in crate `m`
+ |
+ = help: some target features modify the ABI so Rust crates compiled with different values for these target features cannot be used together safely
+ = help: the target feature fp-armv8 is enabled in `memchr` but disabled in this crate
+ = help: if you are sure this will not cause problems, you may use `-Cunsafe-allow-abi-mismatch=target-feature` to silence this warning
+
+warning: mixing target features will cause an ABI mismatch in crate `m`
+ |
+ = help: some target features modify the ABI so Rust crates compiled with different values for these target features cannot be used together safely
+ = help: the target feature fp-armv8 is enabled in `panic_unwind` but disabled in this crate
+ = help: if you are sure this will not cause problems, you may use `-Cunsafe-allow-abi-mismatch=target-feature` to silence this warning
+
+error: the specified target cpu isn't currently supported by Cranelift.
+
+error: aborting due to 1 previous error; 19 warnings emitted
+
+[exit status: 1]
+
+$ rustc +nightly-2026-11-16 -Zcodegen-backend=cranelift -C target-cpu=apple-m2 m.rs -o m
+warning: mixing target features will cause an ABI mismatch in crate `m`
+ |
+ = help: some target features modify the ABI so Rust crates compiled with different values for these target features cannot be used together safely
+ = help: the target feature fp-armv8 is enabled in `std` but disabled in this crate
+ = help: if you are sure this will not cause problems, you may use `-Cunsafe-allow-abi-mismatch=target-feature` to silence this warning
+
+warning: mixing target features will cause an ABI mismatch in crate `m`
+ |
+ = help: some target features modify the ABI so Rust crates compiled with different values for these target features cannot be used together safely
+ = help: the target feature fp-armv8 is enabled in `core` but disabled in this crate
+ = help: if you are sure this will not cause problems, you may use `-Cunsafe-allow-abi-mismatch=target-feature` to silence this warning
+
+warning: mixing target features will cause an ABI mismatch in crate `m`
+ |
+ = help: some target features modify the ABI so Rust crates compiled with different values for these target features cannot be used together safely
+ = help: the target feature fp-armv8 is enabled in `alloc` but disabled in this crate
+ = help: if you are sure this will not cause problems, you may use `-Cunsafe-allow-abi-mismatch=target-feature` to silence this warning
+
+warning: mixing target features will cause an ABI mismatch in crate `m`
+ |
+ = help: some target features modify the ABI so Rust crates compiled with different values for these target features cannot be used together safely
+ = help: the target feature fp-armv8 is enabled in `compiler_builtins` but disabled in this crate
+ = help: if you are sure this will not cause problems, you may use `-Cunsafe-allow-abi-mismatch=target-feature` to silence this warning
+
+warning: mixing target features will cause an ABI mismatch in crate `m`
+ |
+ = help: some target features modify the ABI so Rust crates compiled with different values for these target features cannot be used together safely
+ = help: the target feature fp-armv8 is enabled in `libc` but disabled in this crate
+ = help: if you are sure this will not cause problems, you may use `-Cunsafe-allow-abi-mismatch=target-feature` to silence this warning
+
+warning: mixing target features will cause an ABI mismatch in crate `m`
+ |
+ = help: some target features modify the ABI so Rust crates compiled with different values for these target features cannot be used together safely
+ = help: the target feature fp-armv8 is enabled in `rustc_std_workspace_core` but disabled in this crate
+ = help: if you are sure this will not cause problems, you may use `-Cunsafe-allow-abi-mismatch=target-feature` to silence this warning
+
+warning: mixing target features will cause an ABI mismatch in crate `m`
+ |
+ = help: some target features modify the ABI so Rust crates compiled with different values for these target features cannot be used together safely
+ = help: the target feature fp-armv8 is enabled in `unwind` but disabled in this crate
+ = help: if you are sure this will not cause problems, you may use `-Cunsafe-allow-abi-mismatch=target-feature` to silence this warning
+
+warning: mixing target features will cause an ABI mismatch in crate `m`
+ |
+ = help: some target features modify the ABI so Rust crates compiled with different values for these target features cannot be used together safely
+ = help: the target feature fp-armv8 is enabled in `miniz_oxide` but disabled in this crate
+ = help: if you are sure this will not cause problems, you may use `-Cunsafe-allow-abi-mismatch=target-feature` to silence this warning
+
+warning: mixing target features will cause an ABI mismatch in crate `m`
+ |
+ = help: some target features modify the ABI so Rust crates compiled with different values for these target features cannot be used together safely
+ = help: the target feature fp-armv8 is enabled in `adler2` but disabled in this crate
+ = help: if you are sure this will not cause problems, you may use `-Cunsafe-allow-abi-mismatch=target-feature` to silence this warning
+
+warning: mixing target features will cause an ABI mismatch in crate `m`
+ |
+ = help: some target features modify the ABI so Rust crates compiled with different values for these target features cannot be used together safely
+ = help: the target feature fp-armv8 is enabled in `hashbrown` but disabled in this crate
+ = help: if you are sure this will not cause problems, you may use `-Cunsafe-allow-abi-mismatch=target-feature` to silence this warning
+
+warning: mixing target features will cause an ABI mismatch in crate `m`
+ |
+ = help: some target features modify the ABI so Rust crates compiled with different values for these target features cannot be used together safely
+ = help: the target feature fp-armv8 is enabled in `rustc_std_workspace_alloc` but disabled in this crate
+ = help: if you are sure this will not cause problems, you may use `-Cunsafe-allow-abi-mismatch=target-feature` to silence this warning
+
+warning: mixing target features will cause an ABI mismatch in crate `m`
+ |
+ = help: some target features modify the ABI so Rust crates compiled with different values for these target features cannot be used together safely
+ = help: the target feature fp-armv8 is enabled in `std_detect` but disabled in this crate
+ = help: if you are sure this will not cause problems, you may use `-Cunsafe-allow-abi-mismatch=target-feature` to silence this warning
+
+warning: mixing target features will cause an ABI mismatch in crate `m`
+ |
+ = help: some target features modify the ABI so Rust crates compiled with different values for these target features cannot be used together safely
+ = help: the target feature fp-armv8 is enabled in `rustc_demangle` but disabled in this crate
+ = help: if you are sure this will not cause problems, you may use `-Cunsafe-allow-abi-mismatch=target-feature` to silence this warning
+
+warning: mixing target features will cause an ABI mismatch in crate `m`
+ |
+ = help: some target features modify the ABI so Rust crates compiled with different values for these target features cannot be used together safely
+ = help: the target feature fp-armv8 is enabled in `cfg_if` but disabled in this crate
+ = help: if you are sure this will not cause problems, you may use `-Cunsafe-allow-abi-mismatch=target-feature` to silence this warning
+
+warning: mixing target features will cause an ABI mismatch in crate `m`
+ |
+ = help: some target features modify the ABI so Rust crates compiled with different values for these target features cannot be used together safely
+ = help: the target feature fp-armv8 is enabled in `addr2line` but disabled in this crate
+ = help: if you are sure this will not cause problems, you may use `-Cunsafe-allow-abi-mismatch=target-feature` to silence this warning
+
+warning: mixing target features will cause an ABI mismatch in crate `m`
+ |
+ = help: some target features modify the ABI so Rust crates compiled with different values for these target features cannot be used together safely
+ = help: the target feature fp-armv8 is enabled in `gimli` but disabled in this crate
+ = help: if you are sure this will not cause problems, you may use `-Cunsafe-allow-abi-mismatch=target-feature` to silence this warning
+
+warning: mixing target features will cause an ABI mismatch in crate `m`
+ |
+ = help: some target features modify the ABI so Rust crates compiled with different values for these target features cannot be used together safely
+ = help: the target feature fp-armv8 is enabled in `object` but disabled in this crate
+ = help: if you are sure this will not cause problems, you may use `-Cunsafe-allow-abi-mismatch=target-feature` to silence this warning
+
+warning: mixing target features will cause an ABI mismatch in crate `m`
+ |
+ = help: some target features modify the ABI so Rust crates compiled with different values for these target features cannot be used together safely
+ = help: the target feature fp-armv8 is enabled in `memchr` but disabled in this crate
+ = help: if you are sure this will not cause problems, you may use `-Cunsafe-allow-abi-mismatch=target-feature` to silence this warning
+
+warning: mixing target features will cause an ABI mismatch in crate `m`
+ |
+ = help: some target features modify the ABI so Rust crates compiled with different values for these target features cannot be used together safely
+ = help: the target feature fp-armv8 is enabled in `panic_unwind` but disabled in this crate
+ = help: if you are sure this will not cause problems, you may use `-Cunsafe-allow-abi-mismatch=target-feature` to silence this warning
+
+error: the specified target cpu isn't currently supported by Cranelift.
+
+error: aborting due to 1 previous error; 19 warnings emitted
+
+[exit status: 1]
+
+$ rustc +nightly-2026-11-16 -Zcodegen-backend=cranelift -C target-cpu=generic m.rs -o m
+warning: mixing target features will cause an ABI mismatch in crate `m`
+ |
+ = help: some target features modify the ABI so Rust crates compiled with different values for these target features cannot be used together safely
+ = help: the target feature fp-armv8 is enabled in `std` but disabled in this crate
+ = help: if you are sure this will not cause problems, you may use `-Cunsafe-allow-abi-mismatch=target-feature` to silence this warning
+
+warning: mixing target features will cause an ABI mismatch in crate `m`
+ |
+ = help: some target features modify the ABI so Rust crates compiled with different values for these target features cannot be used together safely
+ = help: the target feature fp-armv8 is enabled in `core` but disabled in this crate
+ = help: if you are sure this will not cause problems, you may use `-Cunsafe-allow-abi-mismatch=target-feature` to silence this warning
+
+warning: mixing target features will cause an ABI mismatch in crate `m`
+ |
+ = help: some target features modify the ABI so Rust crates compiled with different values for these target features cannot be used together safely
+ = help: the target feature fp-armv8 is enabled in `alloc` but disabled in this crate
+ = help: if you are sure this will not cause problems, you may use `-Cunsafe-allow-abi-mismatch=target-feature` to silence this warning
+
+warning: mixing target features will cause an ABI mismatch in crate `m`
+ |
+ = help: some target features modify the ABI so Rust crates compiled with different values for these target features cannot be used together safely
+ = help: the target feature fp-armv8 is enabled in `compiler_builtins` but disabled in this crate
+ = help: if you are sure this will not cause problems, you may use `-Cunsafe-allow-abi-mismatch=target-feature` to silence this warning
+
+warning: mixing target features will cause an ABI mismatch in crate `m`
+ |
+ = help: some target features modify the ABI so Rust crates compiled with different values for these target features cannot be used together safely
+ = help: the target feature fp-armv8 is enabled in `libc` but disabled in this crate
+ = help: if you are sure this will not cause problems, you may use `-Cunsafe-allow-abi-mismatch=target-feature` to silence this warning
+
+warning: mixing target features will cause an ABI mismatch in crate `m`
+ |
+ = help: some target features modify the ABI so Rust crates compiled with different values for these target features cannot be used together safely
+ = help: the target feature fp-armv8 is enabled in `rustc_std_workspace_core` but disabled in this crate
+ = help: if you are sure this will not cause problems, you may use `-Cunsafe-allow-abi-mismatch=target-feature` to silence this warning
+
+warning: mixing target features will cause an ABI mismatch in crate `m`
+ |
+ = help: some target features modify the ABI so Rust crates compiled with different values for these target features cannot be used together safely
+ = help: the target feature fp-armv8 is enabled in `unwind` but disabled in this crate
+ = help: if you are sure this will not cause problems, you may use `-Cunsafe-allow-abi-mismatch=target-feature` to silence this warning
+
+warning: mixing target features will cause an ABI mismatch in crate `m`
+ |
+ = help: some target features modify the ABI so Rust crates compiled with different values for these target features cannot be used together safely
+ = help: the target feature fp-armv8 is enabled in `miniz_oxide` but disabled in this crate
+ = help: if you are sure this will not cause problems, you may use `-Cunsafe-allow-abi-mismatch=target-feature` to silence this warning
+
+warning: mixing target features will cause an ABI mismatch in crate `m`
+ |
+ = help: some target features modify the ABI so Rust crates compiled with different values for these target features cannot be used together safely
+ = help: the target feature fp-armv8 is enabled in `adler2` but disabled in this crate
+ = help: if you are sure this will not cause problems, you may use `-Cunsafe-allow-abi-mismatch=target-feature` to silence this warning
+
+warning: mixing target features will cause an ABI mismatch in crate `m`
+ |
+ = help: some target features modify the ABI so Rust crates compiled with different values for these target features cannot be used together safely
+ = help: the target feature fp-armv8 is enabled in `hashbrown` but disabled in this crate
+ = help: if you are sure this will not cause problems, you may use `-Cunsafe-allow-abi-mismatch=target-feature` to silence this warning
+
+warning: mixing target features will cause an ABI mismatch in crate `m`
+ |
+ = help: some target features modify the ABI so Rust crates compiled with different values for these target features cannot be used together safely
+ = help: the target feature fp-armv8 is enabled in `rustc_std_workspace_alloc` but disabled in this crate
+ = help: if you are sure this will not cause problems, you may use `-Cunsafe-allow-abi-mismatch=target-feature` to silence this warning
+
+warning: mixing target features will cause an ABI mismatch in crate `m`
+ |
+ = help: some target features modify the ABI so Rust crates compiled with different values for these target features cannot be used together safely
+ = help: the target feature fp-armv8 is enabled in `std_detect` but disabled in this crate
+ = help: if you are sure this will not cause problems, you may use `-Cunsafe-allow-abi-mismatch=target-feature` to silence this warning
+
+warning: mixing target features will cause an ABI mismatch in crate `m`
+ |
+ = help: some target features modify the ABI so Rust crates compiled with different values for these target features cannot be used together safely
+ = help: the target feature fp-armv8 is enabled in `rustc_demangle` but disabled in this crate
+ = help: if you are sure this will not cause problems, you may use `-Cunsafe-allow-abi-mismatch=target-feature` to silence this warning
+
+warning: mixing target features will cause an ABI mismatch in crate `m`
+ |
+ = help: some target features modify the ABI so Rust crates compiled with different values for these target features cannot be used together safely
+ = help: the target feature fp-armv8 is enabled in `cfg_if` but disabled in this crate
+ = help: if you are sure this will not cause problems, you may use `-Cunsafe-allow-abi-mismatch=target-feature` to silence this warning
+
+warning: mixing target features will cause an ABI mismatch in crate `m`
+ |
+ = help: some target features modify the ABI so Rust crates compiled with different values for these target features cannot be used together safely
+ = help: the target feature fp-armv8 is enabled in `addr2line` but disabled in this crate
+ = help: if you are sure this will not cause problems, you may use `-Cunsafe-allow-abi-mismatch=target-feature` to silence this warning
+
+warning: mixing target features will cause an ABI mismatch in crate `m`
+ |
+ = help: some target features modify the ABI so Rust crates compiled with different values for these target features cannot be used together safely
+ = help: the target feature fp-armv8 is enabled in `gimli` but disabled in this crate
+ = help: if you are sure this will not cause problems, you may use `-Cunsafe-allow-abi-mismatch=target-feature` to silence this warning
+
+warning: mixing target features will cause an ABI mismatch in crate `m`
+ |
+ = help: some target features modify the ABI so Rust crates compiled with different values for these target features cannot be used together safely
+ = help: the target feature fp-armv8 is enabled in `object` but disabled in this crate
+ = help: if you are sure this will not cause problems, you may use `-Cunsafe-allow-abi-mismatch=target-feature` to silence this warning
+
+warning: mixing target features will cause an ABI mismatch in crate `m`
+ |
+ = help: some target features modify the ABI so Rust crates compiled with different values for these target features cannot be used together safely
+ = help: the target feature fp-armv8 is enabled in `memchr` but disabled in this crate
+ = help: if you are sure this will not cause problems, you may use `-Cunsafe-allow-abi-mismatch=target-feature` to silence this warning
+
+warning: mixing target features will cause an ABI mismatch in crate `m`
+ |
+ = help: some target features modify the ABI so Rust crates compiled with different values for these target features cannot be used together safely
+ = help: the target feature fp-armv8 is enabled in `panic_unwind` but disabled in this crate
+ = help: if you are sure this will not cause problems, you may use `-Cunsafe-allow-abi-mismatch=target-feature` to silence this warning
+
+error: the specified target cpu isn't currently supported by Cranelift.
+
+error: aborting due to 1 previous error; 19 warnings emitted
+
+[exit status: 1]
+
+$ rustc +nightly-2026-11-16 -Zcodegen-backend=cranelift -C target-cpu=native m.rs -o m
+warning: mixing target features will cause an ABI mismatch in crate `m`
+ |
+ = help: some target features modify the ABI so Rust crates compiled with different values for these target features cannot be used together safely
+ = help: the target feature fp-armv8 is enabled in `std` but disabled in this crate
+ = help: if you are sure this will not cause problems, you may use `-Cunsafe-allow-abi-mismatch=target-feature` to silence this warning
+
+warning: mixing target features will cause an ABI mismatch in crate `m`
+ |
+ = help: some target features modify the ABI so Rust crates compiled with different values for these target features cannot be used together safely
+ = help: the target feature fp-armv8 is enabled in `core` but disabled in this crate
+ = help: if you are sure this will not cause problems, you may use `-Cunsafe-allow-abi-mismatch=target-feature` to silence this warning
+
+warning: mixing target features will cause an ABI mismatch in crate `m`
+ |
+ = help: some target features modify the ABI so Rust crates compiled with different values for these target features cannot be used together safely
+ = help: the target feature fp-armv8 is enabled in `alloc` but disabled in this crate
+ = help: if you are sure this will not cause problems, you may use `-Cunsafe-allow-abi-mismatch=target-feature` to silence this warning
+
+warning: mixing target features will cause an ABI mismatch in crate `m`
+ |
+ = help: some target features modify the ABI so Rust crates compiled with different values for these target features cannot be used together safely
+ = help: the target feature fp-armv8 is enabled in `compiler_builtins` but disabled in this crate
+ = help: if you are sure this will not cause problems, you may use `-Cunsafe-allow-abi-mismatch=target-feature` to silence this warning
+
+warning: mixing target features will cause an ABI mismatch in crate `m`
+ |
+ = help: some target features modify the ABI so Rust crates compiled with different values for these target features cannot be used together safely
+ = help: the target feature fp-armv8 is enabled in `libc` but disabled in this crate
+ = help: if you are sure this will not cause problems, you may use `-Cunsafe-allow-abi-mismatch=target-feature` to silence this warning
+
+warning: mixing target features will cause an ABI mismatch in crate `m`
+ |
+ = help: some target features modify the ABI so Rust crates compiled with different values for these target features cannot be used together safely
+ = help: the target feature fp-armv8 is enabled in `rustc_std_workspace_core` but disabled in this crate
+ = help: if you are sure this will not cause problems, you may use `-Cunsafe-allow-abi-mismatch=target-feature` to silence this warning
+
+warning: mixing target features will cause an ABI mismatch in crate `m`
+ |
+ = help: some target features modify the ABI so Rust crates compiled with different values for these target features cannot be used together safely
+ = help: the target feature fp-armv8 is enabled in `unwind` but disabled in this crate
+ = help: if you are sure this will not cause problems, you may use `-Cunsafe-allow-abi-mismatch=target-feature` to silence this warning
+
+warning: mixing target features will cause an ABI mismatch in crate `m`
+ |
+ = help: some target features modify the ABI so Rust crates compiled with different values for these target features cannot be used together safely
+ = help: the target feature fp-armv8 is enabled in `miniz_oxide` but disabled in this crate
+ = help: if you are sure this will not cause problems, you may use `-Cunsafe-allow-abi-mismatch=target-feature` to silence this warning
+
+warning: mixing target features will cause an ABI mismatch in crate `m`
+ |
+ = help: some target features modify the ABI so Rust crates compiled with different values for these target features cannot be used together safely
+ = help: the target feature fp-armv8 is enabled in `adler2` but disabled in this crate
+ = help: if you are sure this will not cause problems, you may use `-Cunsafe-allow-abi-mismatch=target-feature` to silence this warning
+
+warning: mixing target features will cause an ABI mismatch in crate `m`
+ |
+ = help: some target features modify the ABI so Rust crates compiled with different values for these target features cannot be used together safely
+ = help: the target feature fp-armv8 is enabled in `hashbrown` but disabled in this crate
+ = help: if you are sure this will not cause problems, you may use `-Cunsafe-allow-abi-mismatch=target-feature` to silence this warning
+
+warning: mixing target features will cause an ABI mismatch in crate `m`
+ |
+ = help: some target features modify the ABI so Rust crates compiled with different values for these target features cannot be used together safely
+ = help: the target feature fp-armv8 is enabled in `rustc_std_workspace_alloc` but disabled in this crate
+ = help: if you are sure this will not cause problems, you may use `-Cunsafe-allow-abi-mismatch=target-feature` to silence this warning
+
+warning: mixing target features will cause an ABI mismatch in crate `m`
+ |
+ = help: some target features modify the ABI so Rust crates compiled with different values for these target features cannot be used together safely
+ = help: the target feature fp-armv8 is enabled in `std_detect` but disabled in this crate
+ = help: if you are sure this will not cause problems, you may use `-Cunsafe-allow-abi-mismatch=target-feature` to silence this warning
+
+warning: mixing target features will cause an ABI mismatch in crate `m`
+ |
+ = help: some target features modify the ABI so Rust crates compiled with different values for these target features cannot be used together safely
+ = help: the target feature fp-armv8 is enabled in `rustc_demangle` but disabled in this crate
+ = help: if you are sure this will not cause problems, you may use `-Cunsafe-allow-abi-mismatch=target-feature` to silence this warning
+
+warning: mixing target features will cause an ABI mismatch in crate `m`
+ |
+ = help: some target features modify the ABI so Rust crates compiled with different values for these target features cannot be used together safely
+ = help: the target feature fp-armv8 is enabled in `cfg_if` but disabled in this crate
+ = help: if you are sure this will not cause problems, you may use `-Cunsafe-allow-abi-mismatch=target-feature` to silence this warning
+
+warning: mixing target features will cause an ABI mismatch in crate `m`
+ |
+ = help: some target features modify the ABI so Rust crates compiled with different values for these target features cannot be used together safely
+ = help: the target feature fp-armv8 is enabled in `addr2line` but disabled in this crate
+ = help: if you are sure this will not cause problems, you may use `-Cunsafe-allow-abi-mismatch=target-feature` to silence this warning
+
+warning: mixing target features will cause an ABI mismatch in crate `m`
+ |
+ = help: some target features modify the ABI so Rust crates compiled with different values for these target features cannot be used together safely
+ = help: the target feature fp-armv8 is enabled in `gimli` but disabled in this crate
+ = help: if you are sure this will not cause problems, you may use `-Cunsafe-allow-abi-mismatch=target-feature` to silence this warning
+
+warning: mixing target features will cause an ABI mismatch in crate `m`
+ |
+ = help: some target features modify the ABI so Rust crates compiled with different values for these target features cannot be used together safely
+ = help: the target feature fp-armv8 is enabled in `object` but disabled in this crate
+ = help: if you are sure this will not cause problems, you may use `-Cunsafe-allow-abi-mismatch=target-feature` to silence this warning
+
+warning: mixing target features will cause an ABI mismatch in crate `m`
+ |
+ = help: some target features modify the ABI so Rust crates compiled with different values for these target features cannot be used together safely
+ = help: the target feature fp-armv8 is enabled in `memchr` but disabled in this crate
+ = help: if you are sure this will not cause problems, you may use `-Cunsafe-allow-abi-mismatch=target-feature` to silence this warning
+
+warning: mixing target features will cause an ABI mismatch in crate `m`
+ |
+ = help: some target features modify the ABI so Rust crates compiled with different values for these target features cannot be used together safely
+ = help: the target feature fp-armv8 is enabled in `panic_unwind` but disabled in this crate
+ = help: if you are sure this will not cause problems, you may use `-Cunsafe-allow-abi-mismatch=target-feature` to silence this warning
+
+warning: 19 warnings emitted
+
+[exit status: 0]
+
+--- the example, Cranelift, target-cpu=native
+$ RUSTUP_TOOLCHAIN=nightly-2026-11-16 cargo build -p p0-profilage --features instrumentation --target-dir <scratch>/cranelift --config 'target.aarch64-apple-darwin.rustflags=["-C","target-cpu=native"]' --config 'unstable.codegen-backend=true' --config 'profile.dev.codegen-backend="cranelift"'
+[exit status: 0]
+warnings 'mixing target features will cause an ABI mismatch': 38
+first one:
+warning: mixing target features will cause an ABI mismatch in crate `t3dd_profiling`
+ |
+ = help: some target features modify the ABI so Rust crates compiled with different values for these target features cannot be used together safely
+ = help: the target feature fp-armv8 is enabled in `std` but disabled in this crate
+ = help: if you are sure this will not cause problems, you may use `-Cunsafe-allow-abi-mismatch=target-feature` to silence this warning
+
+$ <scratch>/cranelift/debug/p0-profilage --frames 10 --frame-micros 1000
+p0-profilage: instrumentation on. Open the profiler of Tracy 0.14.1 (protocol 82) and connect it to 127.0.0.1, on the first free port of the 20 from 8086 up.
+{"example":"p0-profilage","instrumentation":true,"tracy_release":"0.14.1","tracy_protocol":82,"profiler_connected":false,"frames":10,"frame_micros":1000,"workers":2,"work_steps":200000,"wait_for_profiler_ms":0}
+[exit status: 0]
+
+$ RUSTUP_TOOLCHAIN=nightly-2026-11-16 cargo test -p p0-profilage --features instrumentation (same options) | grep 'test result'
+test result: ok. 14 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.06s
+test result: ok. 6 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 1.92s

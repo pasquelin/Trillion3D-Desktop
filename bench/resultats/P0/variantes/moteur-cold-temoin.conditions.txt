@@ -1,0 +1,36 @@
+date_utc: 2026-11-17T01:13:30Z
+commit: ff7bc3cf6cfdf883f4e718a680b297a4e6e0a462
+env: RUSTUP_TOOLCHAIN= SDKROOT= CI=
+command: cargo xtask build-time cold 
+-- pmset -g batt
+Now drawing from 'AC Power'
+ -InternalBattery-0 (id=22610019)	80%; AC attached; not charging present: true
+-- pmset -g | grep powermode
+ powermode            2
+-- pmset -g therm
+Note: No thermal warning level has been recorded
+Note: No performance warning level has been recorded
+Note: No CPU power status has been recorded
+-- ps -Ao %cpu,comm -r | head -8 (before)
+ %CPU COMM
+ 95.7 /System/Library/Frameworks/CoreSpotlight.framework/spotlightknowledged
+ 23.3 <home>/.local/bin/claude
+ 16.0 /Applications/Warp.app/Contents/MacOS/stable
+ 14.6 /System/Library/Frameworks/Virtualization.framework/Versions/A/XPCServices/com.apple.Virtualization.VirtualMachine.xpc/Contents/MacOS/com.apple.Virtualization.VirtualMachine
+ 10.4 /System/Library/PrivateFrameworks/SkyLight.framework/Resources/WindowServer
+  9.7 /usr/libexec/sysmond
+  9.6 <home>/.local/bin/claude
+-- exit status: 0, wall time of the whole measure: 4 s
+-- pmset -g therm (after)
+Note: No thermal warning level has been recorded
+Note: No performance warning level has been recorded
+Note: No CPU power status has been recorded
+-- ps -Ao %cpu,comm -r | head -8 (after)
+ %CPU COMM
+134.1 /System/Library/Frameworks/CoreServices.framework/Versions/A/Frameworks/FSEvents.framework/Versions/A/Support/fseventsd
+ 21.2 /Applications/Warp.app/Contents/MacOS/stable
+ 15.6 /System/Library/CoreServices/Finder.app/Contents/MacOS/Finder
+ 15.6 /usr/libexec/PerfPowerServices
+ 15.0 /System/Library/Frameworks/CoreServices.framework/Versions/A/Frameworks/Metadata.framework/Versions/A/Support/mds
+ 12.8 /System/Library/Frameworks/Virtualization.framework/Versions/A/XPCServices/com.apple.Virtualization.VirtualMachine.xpc/Contents/MacOS/com.apple.Virtualization.VirtualMachine
+  9.9 /System/Library/Frameworks/CoreSpotlight.framework/spotlightknowledged
