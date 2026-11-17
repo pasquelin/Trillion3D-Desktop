@@ -198,7 +198,7 @@ pub fn cases(
                 probe,
                 refused: AtomicUsize::new(0),
             });
-            let state = (Pool::new(workers)?, task, world, handles);
+            let state = (Pool::new(workers, None)?, task, world, handles);
             // One pass: the cursors reset, the step and the version given, the pass dispatched;
             // its version when every task did its work.
             let dispatch = |s: &mut (Pool, Arc<Stealing>, Arc<CellWorld>, Vec<Handle>), dt: f32| {
@@ -245,6 +245,7 @@ pub fn cases(
                     "probe": probe.name(),
                 }),
                 kernel,
+                classes: None,
             });
         }
     }

@@ -9,7 +9,7 @@
 name = "prep-ecs-loops"
 version = "0.0.0"
 edition = "2024"
-rust-version = "1.99"
+rust-version = "1.100"
 publish = false
 
 [workspace]
@@ -32,6 +32,15 @@ glam = { version = "=0.34.3", default-features = false, features = ["std", "f64"
 memory-stats = "=1.2.0"
 stats_alloc = { version = "=0.1.10", optional = true }
 serde_json = "=1.0.154"
+# The class of service of the threads of A7, posed through its safe interface (the version of
+# DEC-108 and of the bench prep-ordonnanceur).
+gdt-cpus = { version = "=0.2606.1", default-features = false }
+
+# The class of a thread read back (`NSThread`), on macOS only: the system of the reference
+# machine.
+[target.'cfg(target_os = "macos")'.dependencies]
+objc2-foundation = { version = "=0.3.2", default-features = false, features = ["std", "NSThread", "NSObjCRuntime"] }
+objc2 = { version = "=0.6.5", default-features = false, features = ["std"] }
 
 # The release profile of the engine (root Cargo.toml, T-BUILD-1), restated: the profiles of
 # the root do not apply to a project outside the workspace. Built without instrumentation
@@ -59,3 +68,9 @@ allow_attributes_without_reason = "deny"
 mem_forget = "deny"
 undocumented_unsafe_blocks = "deny"
 multiple_unsafe_ops_per_block = "deny"
+
+# A dependency declared in [dependencies] and never used is refused when Cargo compiles
+# every non-test target of this project (the bench step of tools/check.sh does, by clippy
+# --all-targets; docs/design/workspace.md §15.6).
+[lints.cargo]
+unused_dependencies = "deny"

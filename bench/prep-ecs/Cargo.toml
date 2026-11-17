@@ -8,7 +8,7 @@
 name = "prep-ecs"
 version = "0.0.0"
 edition = "2024"
-rust-version = "1.99"
+rust-version = "1.100"
 publish = false
 
 [workspace]
@@ -35,3 +35,9 @@ allow_attributes_without_reason = "deny"
 mem_forget = "deny"
 undocumented_unsafe_blocks = "deny"
 multiple_unsafe_ops_per_block = "deny"
+
+# A dependency declared in [dependencies] and never used is refused when Cargo compiles
+# every non-test target of this project (the bench step of tools/check.sh does, by clippy
+# --all-targets; docs/design/workspace.md §15.6).
+[lints.cargo]
+unused_dependencies = "deny"

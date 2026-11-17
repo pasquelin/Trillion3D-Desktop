@@ -18,7 +18,14 @@ référence** écrites dans le banc (prototypes de mesure), en Rust sûr.
 réelle, lancée après la relecture complète du code (DEC-078) et la conformité, seule sur la
 machine, après `prep-maths` et `prep-memoire`.
 
-## Ce que le banc tranche
+## Ce que le banc mesure
+
+Le banc mesure, sur la machine de référence, le temps des opérations d'un stockage de
+composants (nos témoins en Rust sûr, `bevy_ecs`, `hecs`), le coût de la taille d'un bloc et
+du marquage des changements, des dispositions de positions en `f64`, le temps de
+compilation de trois dérivations de réflexion, un parcours parallèle et une somme de
+flottants ; il ne mesure ni le moteur (aucune de ses crates n'y entre), ni une scène, ni
+l'image, ni une autre machine.
 
 Pour chaque question, le banc calcule ce que la règle de la demande compare
 (`result.questions`) et dit où un écart est dans le bruit ; il ne réécrit pas le design :
@@ -68,6 +75,8 @@ règle de repli (DEC-103).
 | témoin T1-B | écrit dans le banc (`loops/src/t1b.rs`, `loops/src/pool.rs`) ; `atomic_refcell` 0.1.14 | — | Apache-2.0 OR MIT |
 | témoin T0 | écrit dans le banc (`loops/src/worlds.rs`) | — | — |
 | `flecs_ecs` | **écartée** | — | MIT |
+| `gdt-cpus` | 0.2606.1 | `default-features = false` : pose la qualité de service des threads de A7, par son interface sûre (la version de DEC-108 et du banc `prep-ordonnanceur`) | MIT OR Apache-2.0 |
+| `objc2-foundation`, `objc2` | 0.3.2, 0.6.5 | `default-features = false` ; `std`, `NSThread`, `NSObjCRuntime` : relit la qualité de service d'un thread (`NSThread::qualityOfService`), sous macOS seulement | MIT |
 
 `flecs_ecs` 0.2.2 est écartée, comme la demande le prévoit : sa construction compile la
 bibliothèque Flecs en C par son script de build (`flecs_ecs_sys`, qui demande un
@@ -84,10 +93,13 @@ comme `bevy_reflect` : sans `helpful-derive` ni `doc`, qui garderait dans sa des
 les commentaires de documentation de chaque type et de chaque champ ; dernière version
 stable : les suivantes sont des `0.50.0-rc`). Toutes épinglées (`=`), figées par les
 `Cargo.lock` committés (celui de `derive/` refait sans options par défaut de `facet` :
-`strsim`, que tirait `helpful-derive`, en est sorti ; rien d'autre n'a changé).
-**Licences** : `cargo deny check bans licenses sources` avec le
-`deny.toml` du dépôt (`cargo-deny` 0.21.0), **toutes options activées**
-(`--all-features`), sur les trois projets le 2026-11-17 : `bans ok, licenses ok, sources
+`strsim`, que tirait `helpful-derive`, en est sorti ; rien d'autre n'a changé). L'ajout de
+`gdt-cpus` et d'`objc2-foundation` à `loops/` n'a fait qu'ajouter des paquets à son
+`Cargo.lock` (`gdt-cpus`, `objc2`, `objc2-encode`, `objc2-foundation`, et, pour d'autres
+systèmes que macOS, `raw-cpuid` et les paquets `windows`), aucune version déjà figée n'a
+bougé. **Licences** : `cargo deny check bans licenses sources` avec le `deny.toml` du dépôt
+(`cargo-deny` 0.21.0), **toutes options activées** (`--all-features`), sur les trois projets
+(voir « Essai à blanc » pour la date du dernier contrôle) : `bans ok, licenses ok, sources
 ok`. `tools/check.sh bench` refait le contrôle avec les options par défaut.
 
 **Ce que `tools/check.sh bench` ne vérifie pas** : il passe `clippy` et les tests sur les
@@ -185,7 +197,7 @@ N ∈ {10 000, 100 000, 1 000 000, 4 000 000} pour A1 à A5.
 | A4 | ajouter puis retirer `Mass` à 10 % des entités (tirées une fois), par la file différée de chaque candidate appliquée en une fois | T1 `DeferredQueue` ; `bevy_ecs` `commands` (`Commands` sur un `CommandQueue`, une commande par entité, `CommandQueue::apply`) et `commands-batch` (les ajouts par un seul `Commands::insert_batch`, qui prend sa liste par valeur et `'static` : la liste gardée derrière un `Arc`, lue par un itérateur qui la tient avec un indice, rien n'est copié, comme T1 et `hecs` gardent la leur ; les retraits par entité) ; `hecs` `CommandBuffer`, `run_on` | ns par changement (ajout ou retrait) ; allocations par passe |
 | A5 | créer 100 000 entités puis en détruire 100 000 tirées au hasard parmi les vivantes, en régime établi (la population revient à N) | T1 `spawn` un par un (il n'a pas de création par lot) ; `bevy_ecs` et `hecs` `one-by-one` et `batch` (`spawn_batch`) ; `despawn` par entité partout | ns par création, ns par destruction (chronométrées à part) ; allocations par passe |
 | A6 | 1 000 000 d'entités ; un écrivain (non chronométré) change `Health` sur 1 % des lignes (tirées une fois) ou sur 0 % ; le lecteur (chronométré) trouve les lignes changées depuis son dernier passage, les copie dans un tampon et les somme | T1 (versions du magasin, puis des colonnes, des blocs, puis marques de ligne) ; `bevy_ecs` `Changed<Health>` ; `bevy_ecs` `summary_tick` (requête contiguë sur `Ref<T>`, table sautée par son résumé) ; `hecs` `ChangeTracker` | ns par entité du monde (`reader`) ; à 0 %, aussi `writer-alone` (les mêmes passes de l'écrivain seul, voir « Chronométrage partiel ») ; le JSON donne aussi ns par passe |
-| A7 | A1 à 1 000 000 et 4 000 000 sur k threads, k ∈ {1, 2, 4, 6, 8} (autre machine : jusqu'au nombre de cœurs du niveau le plus rapide, lu) | T0 et T1 `scope` (k − 1 threads créés, la dernière plage sur le thread appelant) ; T1-B `workers` et `workers-borrows-only` (emprunts seuls, magasins pris dans chaque tâche) ; `hecs` `iter-batched-scope` (`iter_batched`, un paquet par thread fait de blocs entiers de T1, dans `std::thread::scope`, le dernier sur le thread appelant) et `iter-batched-pool` (les mêmes paquets, chacun une tâche sur un réservoir de threads persistants à lui, `bevy_tasks::TaskPool` réglé à k : la forme de la bascule sur des workers) ; `bevy_ecs` `par_iter_mut` et `contiguous_par_iter_mut` sur son `ComputeTaskPool` réglé à k ; deux témoins de surcoût : `scope-empty` (le scope de k − 1 threads qui ne font rien) et `workers-empty` (un envoi aux workers qui ne font rien) | ns par entité ; accélération et efficacité (accélération ÷ k) de chaque forme par rapport à la même forme à k = 1 (`questions.Q-ECS1.a7_scaling`), sans les deux témoins de surcoût, qui ne font rien à accélérer |
+| A7 | A1 à 1 000 000 et 4 000 000 sur k threads, k ∈ {1, 2, 4, 6, 8} (autre machine : jusqu'au nombre de cœurs du niveau le plus rapide, lu) | T0 et T1 `scope` (k − 1 threads créés, la dernière plage sur le thread appelant) ; T1-B `workers` et `workers-borrows-only` (emprunts seuls, magasins pris dans chaque tâche) ; `hecs` `iter-batched-scope` (`iter_batched`, un paquet par thread fait de blocs entiers de T1, dans `std::thread::scope`, le dernier sur le thread appelant) et `iter-batched-pool` (les mêmes paquets, chacun une tâche sur un réservoir de threads persistants à lui, `bevy_tasks::TaskPool` réglé à k : la forme de la bascule sur des workers) ; `bevy_ecs` `par_iter_mut` et `contiguous_par_iter_mut` sur son `ComputeTaskPool` réglé à k ; deux témoins de surcoût : `scope-empty` (le scope de k − 1 threads qui posent la qualité de service et ne font rien d'autre) et `workers-empty` (un envoi aux workers qui ne font rien) ; **chaque thread qui calcule, dans chaque forme, en qualité de service « interactive pour l'utilisateur »** (voir « Protocole ») | ns par entité ; accélération et efficacité (accélération ÷ k) de chaque forme par rapport à la même forme à k = 1 (`questions.Q-ECS1.a7_scaling`), sans les deux témoins de surcoût, qui ne font rien à accélérer ; la qualité de service posée et relue dans chaque thread (`result.thread_classes`) |
 | A8 | 1 000 000 d'entités vivantes | T0 (copie exacte des `Vec` tirés), T1, T1-B (`World::reserve` du témoin, puis création une par une : la table des entités, la liste des entités de l'archétype et les listes de blocs de ses colonnes réservées une fois, exactement ; blocs de capacité fixe ; T1-B, ensuite mis derrière ses cellules, garde ses archétypes et leurs listes d'entités à côté pendant la lecture de la mémoire, comme un monde T1-B entier), `bevy_ecs`, `hecs` (`World::spawn_batch` : colonnes réservées une fois, exactement), chacune dans **un processus neuf** | octets résidents par entité (`memory-stats`, différence avant et après la création, les entrées déjà tirées ; le `Vec` des handles que garde le banc est compté) |
 
 ### Partie B — taille de bloc et marquage
@@ -267,10 +279,14 @@ juste après la partie D : une mesure de temps de compilation est très sensible
 
 A1 à 1 000 000 d'entités, 8 threads (autre machine : le nombre de cœurs du niveau le plus
 rapide, lu), aux deux tailles de bloc extrêmes de B1. Les blocs sont atteints par leurs
-cellules (T1-B) sur les workers persistants : c'est la seule façon, en Rust sûr, de
-distribuer des blocs à la demande entre threads qui volent (une plage prise par un curseur
-atomique, la cellule du bloc prouvant que deux workers ne tiennent jamais le même). La
-demande dit « T1 » : le stockage et la boucle sont ceux de T1, les cellules en plus.
+cellules (T1-B) sur les workers persistants : c'est la forme de l'ordonnanceur du design
+(tâches `'static` sur des workers créés une fois), où des blocs se distribuent à la demande
+entre threads qui volent (une plage prise par un curseur atomique, la cellule du bloc
+prouvant que deux workers ne tiennent jamais le même). Ce n'est pas la seule façon en Rust
+sûr : une file de références aux blocs, partagée dans un `std::thread::scope`, le
+permettrait sans cellules, mais sur des threads créés à chaque passe, ce que l'ordonnanceur
+du design n'est pas. La demande dit « T1 » : le stockage et la boucle sont ceux de T1, les
+cellules en plus.
 
 - Répartition `contiguous` : chaque worker a une plage contiguë de lots, puis vole dans les
   plages des autres, dans l'ordre, une fois la sienne finie.
@@ -334,6 +350,16 @@ sans connaître les blocs.
   - `bench/prep-ecs/loops/` : les charges et les candidates, construites une fois par
     variante ; elles reçoivent leurs paramètres de la commande (un fichier JSON) ;
   - `bench/prep-ecs/derive/` : le crate de la partie D.
+- **Machine.** Alimentation secteur, mode d'énergie, état thermique (pression thermique) et
+  charge sont relevés avant la mesure, après chaque lancement, avant et après la partie D,
+  et après la mesure, par la partie « machine » commune : `bench/shared/README.md`,
+  section « Ce qu'elle fait, dans l'ordre » (`pmset -g batt`, `pmset -g`, `notifyutil -g
+  com.apple.system.thermalpressurelevel`, `vm.loadavg`, `ps`). Les applications ne sont pas
+  fermées : la machine travaille à côté (DEC-103), le résultat le dit.
+- **Toolchain.** Rust 1.100.0 (DEC-118 ; la demande dit encore 1.99.1 : un écart à la
+  demande, la toolchain du dépôt ayant changé depuis), `rust-version = "1.100"` dans les
+  trois manifestes, avec `[lints.cargo] unused_dependencies = "deny"`
+  (`docs/design/workspace.md` §15.6).
 - **Build.** Profil `release` du moteur redit dans `loops/Cargo.toml` (`opt-level = 3`,
   `lto = "fat"`, `codegen-units = 1`, `panic = "abort"`, `strip = "symbols"`), sans
   instrumentation, et **redit à chaque build par `--config`** comme dans `prep-maths`
@@ -397,7 +423,9 @@ sans connaître les blocs.
   passes sont alors chronométrées d'un bloc, chacune avec son écrivain qui n'écrit rien mais
   avance la version (T1 : `next_version`, `bevy_ecs` : `World::clear_trackers`, `hecs` :
   rien), pour qu'un lecteur qui saute tout (quelques nanosecondes pour T1 et `summary-tick`)
-  ne soit pas noyé dans la résolution de l'horloge (41,7 ns sur cette machine) ; les
+  ne soit pas noyé dans la résolution de l'horloge (41,7 ns sur la machine de référence :
+  l'horloge monotone avance au rythme du compteur du système, `hw.tbfrequency` = 24 000 000
+  Hz, lu par `sysctl`, soit un pas de 1/24 MHz) ; les
   lecteurs qui comparent chaque ligne (`Changed<Health>`, `ChangeTracker`) prennent, eux, de
   l'ordre de la milliseconde. Ce bloc contient donc l'écrivain vide : une seconde métrique,
   `writer-alone`, chronomètre les mêmes passes de l'écrivain seul, et le Q-ECS4 publie le
@@ -427,12 +455,43 @@ sans connaître les blocs.
   boucles mesurées. E : rejeu ; les sondes, qui n'écrivent rien, et les témoins de surcoût de
   A7 ne contrôlent que la réponse de chaque passe (un emprunt refusé, un worker perdu : la
   passe échoue). F : résultat identique au bit près au calcul direct.
-- **Un thread sur un cœur performance : non garanti**, et **aucune qualité de service**
-  « interactive pour l'utilisateur » en A7 : la demander exige un appel au système
-  (`pthread_set_qos_class_self_np`), donc du code `unsafe` ou une dépendance qui le cache,
-  ce que la demande n'admet pas. Les threads gardent la classe par défaut ; sur une machine
-  chargée, un échantillon peut tomber sur un cœur efficacité. Les charges relevées entre les
-  lancements disent dans quelle mesure c'était possible.
+- **A7, qualité de service « interactive pour l'utilisateur » : posée à toutes les
+  candidates et à tous les témoins**, sans `unsafe` chez nous : par `gdt-cpus` 0.2606.1
+  (`set_thread_priority(Highest)`, la classe `USER_INTERACTIVE` à sa propre priorité, lu dans
+  son source ; l'appel au système, `pthread_set_qos_class_self_np`, est dans cette
+  bibliothèque, et le `unsafe` interne d'une bibliothèque tierce n'est pas le nôtre,
+  `docs/regles/07-conventions-rust.md` ; c'est celle que retient DEC-108), relue sur
+  le même thread par `objc2-foundation` (`NSThread::qualityOfService`), `loops/src/class.rs`.
+  Un thread créé par `std::thread` part dans la classe par défaut, pas dans celle du thread
+  qui le crée (vu sur la machine de référence, et vérifié par un test) : **chaque thread qui
+  calcule la pose lui-même, à son début**. Le thread appelant, une fois au début du lancement
+  de A7, avant qu'aucun thread soit créé (il calcule la dernière part des formes `scope` et
+  prend des paquets dans les réservoirs de `bevy_tasks`) ; les workers de T1-B et de
+  `workers-empty`, une fois à leur création ; les threads des réservoirs de `bevy_tasks`
+  (`ComputeTaskPool` de `bevy_ecs` et réservoir de `hecs` `iter-batched-pool`), une fois à
+  leur création, par le crochet de démarrage de thread de `bevy_tasks`
+  (`TaskPoolBuilder::on_thread_spawn`) ; les threads d'un `std::thread::scope` (T0, T1,
+  `hecs` `iter-batched-scope`, et `scope-empty`), **à chaque passe**, puisqu'ils sont créés à
+  chaque passe : ce coût est dans leur temps, et `scope-empty`, qui le paie aussi, le
+  mesure. Chaque thread relit sa classe juste après l'avoir posée : à leur création pour les
+  threads d'un réservoir, pendant l'échauffement de chaque cas pour ceux d'un scope (aucune
+  passe chronométrée ne paie la lecture). Le résultat publie, cas par cas et lancement par
+  lancement, ce qui a été posé, combien de threads ont relu quelle classe, les poses
+  refusées ou dégradées (`cases[].thread_classes_by_launch`), la classe du thread appelant
+  de chaque lancement (`result.runs[].calling_thread_class`), et le bilan
+  (`result.thread_classes`, `every_a7_thread_read_the_class_asked`). Hors de A7, rien n'est
+  posé (la demande ne le demande pas) : le thread de mesure garde la classe que le système
+  lui donne, relue et publiée de même.
+- **Un thread sur un cœur performance : non garanti.** Le système de la machine de
+  référence ne fixe pas un thread sur un cœur : sur Apple Silicon, le noyau refuse la
+  politique d'affinité (`THREAD_AFFINITY_POLICY`), et `gdt-cpus` le rend en
+  `Error::Unsupported` sous macOS (`set_thread_affinity`, lu dans son source 0.2606.1).
+  Aucun `unsafe` n'y changerait rien. Le seul levier est la qualité de service, qui oriente
+  le système vers les cœurs performance sans l'y obliger : posée en A7 ; ailleurs, le thread
+  de mesure a la classe que le système lui donne (relue dans le résultat). Sur une machine
+  chargée, un échantillon peut tomber sur un cœur efficacité ; les charges relevées entre
+  les lancements disent dans quelle mesure c'était possible.
+- **Affichage** : sans objet (aucune image).
 - **A7, nombre de threads.** Sur k threads, chaque forme calcule sur k threads au plus.
   `std::thread::scope` (T0, T1, `hecs` `iter-batched-scope`) crée k − 1 threads à chaque
   passe et fait la dernière part sur le thread appelant (à k = 1, aucun thread créé) : leur
@@ -448,7 +507,8 @@ sans connaître les blocs.
 
 ### Code généré
 
-Relevé le 2026-11-17 sur le commit `c07be57`, par `objdump -d` d'un build `release` à
+Relevé le 2026-11-17 sur le commit `c07be57`, en Rust 1.99.1 (avant DEC-118), par
+`objdump -d` d'un build `release` à
 `apple-m2` de la variante `bevy-multi-threaded` (qui contient toutes les boucles) gardant
 ses symboles (`--config profile.release.strip=false`) :
 
@@ -478,7 +538,9 @@ ses symboles (`--config profile.release.strip=false`) :
   **vectorisé**, quatre lignes de `Position` et `Velocity` par tour (`ldp q`, `fmul.4s`,
   `fadd.4s`, `stp q`), la fin du paquet ligne par ligne.
 
-À refaire sur le commit mesuré : le code peut changer d'un commit à l'autre.
+À refaire sur le commit mesuré, en Rust 1.100.0 : le code peut changer d'un commit et d'une
+version du compilateur à l'autre. Il n'est pas refait ici : seul l'essai à blanc a tourné en
+1.100.0.
 
 ## Réglages
 
@@ -540,7 +602,9 @@ Options de la commande : `--trial` (essai à blanc, `bench/shared/README.md`) et
 
 ## Mesurer tout de suite sur une machine chargée (DEC-103)
 
-Depuis la racine, sur un commit, l'arbre propre :
+Depuis la racine, sur un commit, l'arbre propre, et **aucun commit dans l'arbre pendant la
+mesure**, même de documents : le banc refuse son résultat quand le commit change pendant
+qu'il tourne (DEC-124, `bench/README.md`) :
 
 ```
 T3DD_BENCH_ALLOW_COMPILERS=1 T3DD_BENCH_WAIT_LIMIT_SECONDS=0 \
@@ -563,6 +627,7 @@ programme `prep-ecs-loops` laissé par un lancement interrompu, fait toujours re
 | `part_d.options[].cold_seconds`, `incremental_seconds` | s | médiane et quartiles de 5 builds |
 | `part_d.options[].cold_seconds_per_type_over_none` | s | (froid médian − froid médian du témoin) ÷ nombre de types |
 | `part_d.options[].incremental_seconds_per_type_over_none` | s | (incrémental médian − incrémental médian du témoin) ÷ nombre de types : le budget du Q-ECS8 |
+| `cases[].thread_classes_by_launch` | nombre de threads | A7 : par lancement, la classe demandée, qui l'a posée, quand, combien de threads ont relu chaque classe, les poses refusées et dégradées ; bilan dans `thread_classes` |
 | `questions` | — | pour chaque Q-ECS, les chiffres que lit sa règle, rapports de médianes et verdict de bruit de **chaque** comparaison qu'elle lit (contre un seuil : la médiane et l'écart interquartile de l'autre multipliés par le facteur du seuil ; pour une différence de médianes, le plus grand écart interquartile de ses termes) |
 
 ## Comparaison avec Unreal
@@ -576,8 +641,10 @@ essai ou non, machine au repos ou non et pourquoi, date, commit, changements de 
 commande rejouable, réglages, machine et OS, conditions avant et après, durées), puis
 `result` : `toolchain`, `resolved_versions`, `builds` (commande de build rejouable et ce
 que chaque variante dit avoir compilé), `machine_facts_for_the_rules` (cache, page, cœurs
-lus, tailles de bloc qui en sortent), `protocol_of_the_inputs`, `absent` (les cases sans
-mesure et pourquoi), `noise_rule`, `runs` (ordre des lancements et conditions),
+lus, tailles de bloc qui en sortent), `protocol_of_the_inputs`, `thread_classes` (A7 : la
+qualité de service posée et relue dans chaque thread, voir « Protocole »), `absent` (les cases sans
+mesure et pourquoi), `noise_rule`, `runs` (ordre des lancements, conditions, classe du
+thread appelant),
 `questions`, `allocations`, `memory`, `part_d`, `cases` (chaque cas : identifiant
 `partie/charge/n=…/candidate/forme`, configuration, comment la candidate fait la charge,
 métriques, faits). Chemins personnels écrits `<home>`, nom d'utilisateur `<user>`.
@@ -596,7 +663,26 @@ métriques, faits). Chemins personnels écrits `<home>`, nom d'utilisateur `<use
 ## Seuils
 
 Aucun seuil de critère. Les règles de décision sont celles de la demande, recopiées plus
-haut ; le banc donne les chiffres, les rapports et le verdict de bruit.
+haut ; le banc donne les chiffres, les rapports et le verdict de bruit. Leurs seuils sont
+écrits une fois chacun, en constantes nommées de `src/stats.rs`, chacune avec sa question
+en commentaire ; source : la demande (`ecs.md`), table « Ce que chaque mesure tranche, et la
+règle qui décidera », et sa tête pour la règle du bruit :
+
+| Constante | Valeur | Question | Ce que dit la demande |
+|-----------|--------|----------|-----------------------|
+| `NOISE_IQR_FACTOR` | 2 | toutes | un écart lisible seulement au-delà de deux fois le plus grand écart interquartile (DEC-103) |
+| `Q_ECS1_HOT_MARGIN` | 0,10 | Q-ECS1 | T1 à 10 % près de la meilleure sur chaque opération chaude (DEC-114) |
+| `Q_ECS1_STRUCTURE_MARGIN` | 0,25 | Q-ECS1 | lecture (a) de l'architecte : à 25 % près sur les changements de structure |
+| `Q_ECS2_TRAVERSAL_FACTOR` | 1,05 | Q-ECS2 | A1 et A2 à 5 % du meilleur temps |
+| `Q_ECS2_CHANGES_FACTOR` | 1,10 | Q-ECS2 | A4 pas plus de 10 % au-dessus du meilleur |
+| `Q_ECS3_WRITER_FACTOR` | 1,10 | Q-ECS3 | (1) écrivain de la tranche suivie au plus 10 % au-dessus de la tranche brute ; (2) ligne par ligne au plus 10 % au-dessus de sans marques |
+| `NO_MARGIN` | 1 | Q-ECS3, Q-ECS4 | (1) somme écrivain + lecteur plus petite ; à 1 %, « au moins aussi bien » que `bevy_ecs` ; et les rapports publiés sans seuil |
+| `Q_ECS4_READER_NS`, `Q_ECS4_ENTITIES` | 1 000 ns, 1 000 000 | Q-ECS4 | à 0 %, moins d'1 µs pour 1 000 000 d'entités (rapporté à la taille mesurée) |
+| `Q_ECS5_SHARE_OF_THE_LARGEST` | 0,9 | Q-ECS5 | 90 % de l'efficacité du plus grand |
+| `Q_ECS6_INTERLEAVED_FACTOR` | 0,95 | Q-ECS6 | l'entrelacement plus rapide de 5 % |
+| `Q_ECS7_THREE_COLUMNS_SPEEDUP` | 1,3 | Q-ECS7 | trois colonnes au moins 1,3 fois plus rapides |
+| `Q_ECS10_BORROWS_SHARE` | 0,01 | Q-ECS10 | la forme B au plus 1 % du temps de la boucle |
+| `Q_ECS11_PAIRWISE_FACTOR` | 1,5 | Q-ECS11 | (b) au plus 1,5 fois (a) par ligne sur un thread |
 
 ## Durée
 
@@ -616,6 +702,11 @@ d'entités, dix mondes à la fois). La durée réelle sera dans `seconds` du ré
 ## Pièges connus
 
 - La machine qui travaille à côté (DEC-103) : un écart dans le bruit ne tranche rien.
+- La baisse de vitesse à chaud : la mesure dure 30 à 45 minutes, dont de longues suites sur
+  tous les cœurs performance (A7, E, F) ; la pression thermique est relevée avant, après
+  chaque lancement et après, et l'ordre tiré des lancements, l'alternance des cas et des
+  candidates dans chaque groupe répartissent une dérive sur toutes les candidates au lieu
+  de la faire porter à l'une.
 - La partie D est très sensible à la charge : ses conditions sont relevées juste avant et
   juste après elle.
 - A7 et E sur une machine chargée : un thread posé sur un cœur efficacité ralentit toute la

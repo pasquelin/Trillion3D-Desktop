@@ -488,6 +488,7 @@ pub fn marking_cases(
                 check: IntegrationCheck::new(&pop.positions, &pop.velocities),
                 poses,
             }),
+            classes: None,
         });
     }
     Ok(cases)

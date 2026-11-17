@@ -3,13 +3,17 @@
 //! worker through one `Arc`; dispatching it clones that `Arc` (an atomic increment, no
 //! allocation), each worker runs it with its rank, and the caller waits for every worker.
 
+use crate::class::Tally;
 use std::ops::Deref;
 use std::sync::Arc;
 use std::sync::mpsc::{Receiver, SyncSender, sync_channel};
 use std::thread::JoinHandle;
 
-/// A value alone on its line of cache (128 bytes on the reference machine, the larger of the
-/// lines of its levels): two values written by two workers never share a line.
+/// A value alone on its line of cache: two values written by two workers never share a line.
+/// 128 bytes, the line the reference machine reports (`hw.cachelinesize`); a multiple of 64,
+/// it covers the lines of 64 bytes of other machines too (two of them). Written here, not
+/// read on the machine: an alignment is known when the code is compiled (`repr(align)` takes
+/// a constant), before any launch can read the machine.
 #[repr(align(128))]
 pub struct CacheLine<T>(pub T);
 
@@ -32,17 +36,22 @@ pub struct Pool {
 }
 
 impl Pool {
-    /// `workers` threads, each waiting on its own queue of one task.
-    pub fn new(workers: usize) -> Result<Pool, String> {
+    /// `workers` threads, each waiting on its own queue of one task; each poses the class of
+    /// `classes` at its start and reads it back (A7), when given.
+    pub fn new(workers: usize, classes: Option<Arc<Tally>>) -> Result<Pool, String> {
         let (done_tx, done) = sync_channel(workers.max(1));
         let mut senders = Vec::with_capacity(workers);
         let mut threads = Vec::with_capacity(workers);
         for rank in 0..workers {
             let (tx, rx) = sync_channel::<Arc<dyn Task>>(1);
             let done_tx = done_tx.clone();
+            let classes = classes.clone();
             let thread = std::thread::Builder::new()
                 .name(format!("prep-ecs-worker-{rank}"))
                 .spawn(move || {
+                    if let Some(classes) = classes {
+                        classes.pose_and_read();
+                    }
                     while let Ok(task) = rx.recv() {
                         task.run(rank, workers);
                         // Released before the caller is told, so that it holds the only
@@ -106,7 +115,7 @@ mod tests {
 
     #[test]
     fn every_worker_runs_each_task_once() {
-        let pool = Pool::new(4);
+        let pool = Pool::new(4, None);
         assert!(pool.is_ok());
         let Ok(pool) = pool else { return };
         let count = Arc::new(Count(AtomicUsize::new(0), AtomicUsize::new(0)));

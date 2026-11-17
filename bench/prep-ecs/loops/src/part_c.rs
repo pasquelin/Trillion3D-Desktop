@@ -315,6 +315,7 @@ pub fn cases(op: &'static str, n: usize, seed: u64, near: Near) -> Result<Vec<Ca
                 "c2_radius": near.radius,
             }),
             kernel,
+            classes: None,
         });
     }
     Ok(cases)

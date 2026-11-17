@@ -5,10 +5,14 @@
 //! workers, the calling thread waiting (a dispatch even at k = 1); `hecs` also by
 //! `iter_batched` on a pool of persistent threads of its own; `bevy_ecs` by its parallel queries
 //! on its own pool sized to k (its calling thread takes batches too, k batches in all; at k = 1
-//! it traverses in sequence on the calling thread). Placement on the performance cores and a
-//! class of service are not asked for: both need a call to the system that safe Rust does not
-//! offer (README.md, « Protocole »).
+//! it traverses in sequence on the calling thread). Every thread that computes poses the class
+//! of service « interactive » at its start (`class`): the calling thread once per launch, the
+//! threads of a pool once when the pool is made (the pools of `bevy_tasks` by their hook of a
+//! thread's start), the threads of a scope at each pass, the cost of which the witness
+//! `scope-empty` pays too. Placement on the performance cores is not asked for: the system of
+//! the reference machine does not pin a thread to a core (README.md, « Protocole »).
 
+use crate::class::Tally;
 use crate::components::{Position, Velocity};
 use crate::data::Population;
 use crate::kernel::{Case, GroupFields, Kernel};
@@ -24,26 +28,55 @@ use serde_json::json;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU32, AtomicU64, AtomicUsize, Ordering};
 
-/// The pool of `bevy_ecs`, sized to `threads` once for the process. False if it was already
-/// sized otherwise.
-pub fn size_bevy_pool(threads: usize) -> bool {
+/// What the threads of a pool made once read back.
+const AT_A_POOL_START: &str = "once per thread, when its pool is made";
+/// What the threads of a scope read back.
+const AT_EACH_PASS: &str = "at each pass, by each thread the scope makes (read during the warm-up)";
+
+/// The pool of `bevy_ecs`, sized to `threads` once for the process, each of its threads posing
+/// the class at its start; what they read back. An error if it was already made.
+pub fn size_bevy_pool(threads: usize) -> Result<Arc<Tally>, String> {
+    let classes = Arc::new(Tally::new(AT_A_POOL_START));
+    let mut made = false;
     let pool = bevy_tasks::ComputeTaskPool::get_or_init(|| {
-        bevy_tasks::TaskPoolBuilder::new()
-            .num_threads(threads)
-            .build()
+        made = true;
+        posed_pool(threads, &classes).build()
     });
-    pool.thread_num() == threads
+    if made && pool.thread_num() == threads {
+        Ok(classes)
+    } else {
+        Err(format!(
+            "the pool of bevy_ecs could not be sized to {threads} threads"
+        ))
+    }
 }
 
-/// `work` on each part of `parts`: the parts but the last on threads made in a scope, the last
-/// on the calling thread (one part: no thread made).
-fn scoped<P: Send>(parts: impl DoubleEndedIterator<Item = P>, work: impl Fn(P) + Sync) {
+/// A pool of `bevy_tasks` of `threads` threads, each posing the class of `classes` at its
+/// start (the hook of `bevy_tasks` for a thread's start) and reading it back.
+fn posed_pool(threads: usize, classes: &Arc<Tally>) -> bevy_tasks::TaskPoolBuilder {
+    let classes = Arc::clone(classes);
+    bevy_tasks::TaskPoolBuilder::new()
+        .num_threads(threads)
+        .on_thread_spawn(move || classes.pose_and_read())
+}
+
+/// `work` on each part of `parts`: the parts but the last on threads made in a scope, each
+/// posing the class of `classes` first, the last on the calling thread (one part: no thread
+/// made).
+fn scoped<P: Send>(
+    parts: impl DoubleEndedIterator<Item = P>,
+    classes: &Tally,
+    work: impl Fn(P) + Sync,
+) {
     let mut parts = parts;
     let last = parts.next_back();
     std::thread::scope(|scope| {
         for part in parts {
             let work = &work;
-            scope.spawn(move || work(part));
+            scope.spawn(move || {
+                classes.pose();
+                work(part);
+            });
         }
         if let Some(part) = last {
             work(part);
@@ -79,8 +112,14 @@ impl Task for RangesTask {
 
 type T1State = (t1::World, Vec<usize>, Vec<Handle>);
 
-/// The cases of A7 at `n` entities on `threads` threads.
-pub fn cases(pop: &Population, threads: usize, rule: ChunkRule) -> Result<Vec<Case>, String> {
+/// The cases of A7 at `n` entities on `threads` threads; `bevy_classes`: what the threads of
+/// the pool of `bevy_ecs` read back.
+pub fn cases(
+    pop: &Population,
+    threads: usize,
+    rule: ChunkRule,
+    bevy_classes: &Arc<Tally>,
+) -> Result<Vec<Case>, String> {
     let n = pop.len();
     let group = GroupFields {
         part: "A",
@@ -89,10 +128,17 @@ pub fn cases(pop: &Population, threads: usize, rule: ChunkRule) -> Result<Vec<Ca
         config: json!({ "shape": Shape::Moving.name(), "threads": threads }),
     };
     let mut cases = Vec::new();
-    let mut case = |candidate: &'static str, form: &str, how: &'static str, kernel| {
-        cases.push(group.case(candidate, format!("{form}@{threads}"), how, kernel));
-    };
+    let mut case =
+        |candidate: &'static str, form: &str, how: &'static str, kernel, classes: &Arc<Tally>| {
+            let mut made = group.case(candidate, format!("{form}@{threads}"), how, kernel);
+            made.classes = Some(Arc::clone(classes));
+            cases.push(made);
+        };
+    let scope_classes = || Arc::new(Tally::new(AT_EACH_PASS));
+    let pool_classes = || Arc::new(Tally::new(AT_A_POOL_START));
 
+    let classes = scope_classes();
+    let posing = Arc::clone(&classes);
     case(
         "t0",
         "scope",
@@ -104,6 +150,7 @@ pub fn cases(pop: &Population, threads: usize, rule: ChunkRule) -> Result<Vec<Ca
                 let per = s.positions.len().div_ceil(threads).max(1);
                 scoped(
                     s.positions.chunks_mut(per).zip(s.velocities.chunks(per)),
+                    &posing,
                     |(ps, vs): (&mut [Position], &[Velocity])| {
                         for (p, v) in ps.iter_mut().zip(vs) {
                             *p = p.integrated(v, dt);
@@ -114,10 +161,13 @@ pub fn cases(pop: &Population, threads: usize, rule: ChunkRule) -> Result<Vec<Ca
             },
             |s: &worlds::T0, i| s.positions.get(i).copied(),
         ),
+        &classes,
     );
 
     let (w, handles) = worlds::t1(pop, Shape::Moving, rule)?;
     let archetypes = w.matching(t1::bit(t1::POSITION) | t1::bit(t1::VELOCITY));
+    let classes = scope_classes();
+    let posing = Arc::clone(&classes);
     case(
         "t1",
         "scope",
@@ -141,6 +191,7 @@ pub fn cases(pop: &Population, threads: usize, rule: ChunkRule) -> Result<Vec<Ca
                     let per = colp.chunks.len().div_ceil(threads).max(1);
                     scoped(
                         colp.chunks.chunks_mut(per).zip(colv.chunks.chunks(per)),
+                        &posing,
                         |(gp, gv): (&mut [t1::Chunk<Position>], &[t1::Chunk<Velocity>])| {
                             for (chp, chv) in gp.iter_mut().zip(gv) {
                                 t1::integrate_chunk(&mut chp.rows, &chv.rows, dt);
@@ -156,6 +207,7 @@ pub fn cases(pop: &Population, threads: usize, rule: ChunkRule) -> Result<Vec<Ca
             },
             |s, i| t1_position(&s.0, *s.2.get(i)?),
         ),
+        &classes,
     );
 
     for borrows_only in [false, true] {
@@ -174,7 +226,8 @@ pub fn cases(pop: &Population, threads: usize, rule: ChunkRule) -> Result<Vec<Ca
             borrows_only,
             refused: AtomicUsize::new(0),
         });
-        let pool = Pool::new(threads)?;
+        let classes = pool_classes();
+        let pool = Pool::new(threads, Some(Arc::clone(&classes)))?;
         let dispatch = |s: &mut (Pool, Arc<RangesTask>, Arc<CellWorld>, Vec<Handle>), dt: f32| {
             let task = &s.1;
             t1b::dispatch_pass(&s.0, task, &task.step, &task.version, &task.refused, dt)
@@ -208,6 +261,7 @@ pub fn cases(pop: &Population, threads: usize, rule: ChunkRule) -> Result<Vec<Ca
                 "reference loop on persistent workers: each task takes the stores shared and each chunk through its cell, one contiguous range of chunks per worker; the versions of the column and the store set once after the pass"
             },
             kernel,
+            &classes,
         );
     }
 
@@ -219,6 +273,8 @@ pub fn cases(pop: &Population, threads: usize, rule: ChunkRule) -> Result<Vec<Ca
     let rows_per_thread = u32::try_from(rows_per_thread).map_err(|e| format!("hecs: {e}"))?;
     {
         let (w, entities) = worlds::hecs(pop, Shape::Moving)?;
+        let classes = scope_classes();
+        let posing = Arc::clone(&classes);
         case(
             "hecs",
             "iter-batched-scope",
@@ -233,7 +289,11 @@ pub fn cases(pop: &Population, threads: usize, rule: ChunkRule) -> Result<Vec<Ca
                         while let Some(batch) = batches.next() {
                             let work = move || batch.for_each(|(p, v)| *p = p.integrated(v, dt));
                             if batches.peek().is_some() {
-                                scope.spawn(work);
+                                let posing = &posing;
+                                scope.spawn(move || {
+                                    posing.pose();
+                                    work();
+                                });
                             } else {
                                 work();
                             }
@@ -243,12 +303,13 @@ pub fn cases(pop: &Population, threads: usize, rule: ChunkRule) -> Result<Vec<Ca
                 },
                 |s, i| s.0.get::<&Position>(*s.1.get(i)?).ok().map(|p| *p),
             ),
+            &classes,
         );
     }
     {
         let (w, entities) = worlds::hecs(pop, Shape::Moving)?;
-        let tasks = bevy_tasks::TaskPoolBuilder::new()
-            .num_threads(threads)
+        let classes = pool_classes();
+        let tasks = posed_pool(threads, &classes)
             .thread_name("prep-ecs-hecs-pool".to_owned())
             .build();
         case(
@@ -272,6 +333,7 @@ pub fn cases(pop: &Population, threads: usize, rule: ChunkRule) -> Result<Vec<Ca
                 },
                 |s, i| s.0.get::<&Position>(*s.1.get(i)?).ok().map(|p| *p),
             ),
+            &classes,
         );
     }
 
@@ -311,30 +373,36 @@ pub fn cases(pop: &Population, threads: usize, rule: ChunkRule) -> Result<Vec<Ca
                 },
                 bevy_position,
             ),
+            bevy_classes,
         );
     }
 
+    let classes = scope_classes();
+    let posing = Arc::clone(&classes);
     case(
         "overhead",
         "scope-empty",
-        "`std::thread::scope` making the k − 1 threads of a pass, each doing nothing: what the scoped forms pay per pass besides the loop",
+        "`std::thread::scope` making the k − 1 threads of a pass, each posing the class and doing nothing else: what the scoped forms pay per pass besides the loop",
         pass_kernel((), n, move |_, _| {
-            scoped(0..threads, |_| {});
+            scoped(0..threads, &posing, |_| {});
             true
         }),
+        &classes,
     );
     {
         struct Nothing;
         impl Task for Nothing {
             fn run(&self, _: usize, _: usize) {}
         }
-        let pool = Pool::new(threads)?;
+        let classes = pool_classes();
+        let pool = Pool::new(threads, Some(Arc::clone(&classes)))?;
         let task: Arc<dyn Task> = Arc::new(Nothing);
         case(
             "overhead",
             "workers-empty",
             "a dispatch to the persistent workers, each doing nothing: what T1-B pays per pass besides its borrows and its loop",
             pass_kernel((pool, task), n, |s, _| s.0.run(&s.1)),
+            &classes,
         );
     }
     Ok(cases)
@@ -355,7 +423,7 @@ mod tests {
             spare_per_column: 1,
         };
         for threads in [1, 3] {
-            let cases = cases(&pop, threads, rule);
+            let cases = cases(&pop, threads, rule, &Arc::new(Tally::new("test")));
             assert!(cases.is_ok(), "{:?}", cases.as_ref().err());
             for mut case in cases.unwrap_or_default() {
                 if case.id().contains("bevy_ecs") {
@@ -374,12 +442,19 @@ mod tests {
     fn a_scope_makes_one_thread_fewer_than_its_parts() {
         let caller = std::thread::current().id();
         let on_caller = std::sync::atomic::AtomicUsize::new(0);
-        scoped(0..4, |_| {
+        let classes = Tally::new("test");
+        classes.reading(true);
+        scoped(0..4, &classes, |_| {
             if std::thread::current().id() == caller {
                 on_caller.fetch_add(1, Ordering::Relaxed);
             }
         });
         assert_eq!(on_caller.load(Ordering::Relaxed), 1);
-        scoped(0..1, |_| assert_eq!(std::thread::current().id(), caller));
+        // Each thread made posed the class and read it back; the calling thread did not.
+        assert_eq!(classes.summary()["threads_read"], 3);
+        scoped(0..1, &classes, |_| {
+            assert_eq!(std::thread::current().id(), caller)
+        });
+        assert_eq!(classes.summary()["threads_read"], 3);
     }
 }

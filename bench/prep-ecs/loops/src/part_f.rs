@@ -329,7 +329,7 @@ pub fn cases(
                 let task: Arc<dyn Task> = Arc::new(Workers {
                     column: Arc::clone(&column),
                 });
-                Some((Pool::new(threads)?, task))
+                Some((Pool::new(threads, None)?, task))
             } else {
                 None
             };
@@ -351,6 +351,7 @@ pub fn cases(
                     exact,
                     last: None,
                 }),
+                classes: None,
             });
         }
     }

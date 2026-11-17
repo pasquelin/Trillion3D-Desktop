@@ -22,6 +22,7 @@
 //! next one is built.
 
 mod alloc_count;
+mod class;
 mod components;
 mod data;
 mod kernel;
@@ -302,16 +303,18 @@ fn groups(p: &Value) -> Result<Vec<Group>, String> {
             }
             "A7" => {
                 let threads = whole(&p["threads"], "threads")?;
-                if !part_a7::size_bevy_pool(threads) {
-                    return Err(format!(
-                        "the pool of bevy_ecs could not be sized to {threads} threads"
-                    ));
-                }
+                let bevy_classes = part_a7::size_bevy_pool(threads)?;
                 for n in wholes(&p["a7_sizes"], "a7_sizes")? {
+                    let bevy_classes = std::sync::Arc::clone(&bevy_classes);
                     out.push((
                         format!("A7 n={n} threads={threads}"),
                         Box::new(move || {
-                            part_a7::cases(&Population::draw(n, seed, "A1"), threads, default_rule)
+                            part_a7::cases(
+                                &Population::draw(n, seed, "A1"),
+                                threads,
+                                default_rule,
+                                &bevy_classes,
+                            )
                         }),
                     ));
                 }
@@ -455,7 +458,8 @@ fn calibrate(kernel: &mut dyn kernel::Kernel, warmup: Duration, sample: Duration
     (sample.as_secs_f64() / pace).ceil().max(1.0) as u64
 }
 
-/// Measures one group: every case calibrated, then sampled in shuffled rounds.
+/// Measures one group: every case calibrated, then sampled in shuffled rounds. The threads a
+/// case makes at each pass read their class back during its warm-up only.
 fn measure(name: &str, cases: &mut [Case], p: &Value) -> Result<Vec<Value>, String> {
     let samples = whole(&p["samples"], "samples")?;
     let warmup = Duration::from_millis(whole(&p["warmup_ms"], "warmup_ms")? as u64);
@@ -463,7 +467,13 @@ fn measure(name: &str, cases: &mut [Case], p: &Value) -> Result<Vec<Value>, Stri
     let order_seed = whole(&p["order_seed"], "order_seed")? as u64;
     let passes: Vec<u64> = cases
         .iter_mut()
-        .map(|c| calibrate(&mut *c.kernel, warmup, sample))
+        .map(|c| {
+            let reading = |on| c.classes.iter().for_each(|t| t.reading(on));
+            reading(true);
+            let passes = calibrate(&mut *c.kernel, warmup, sample);
+            reading(false);
+            passes
+        })
         .collect();
     let metrics: Vec<Vec<kernel::Metric>> = cases.iter().map(|c| c.kernel.metrics()).collect();
     let mut taken: Vec<Vec<Vec<f64>>> = metrics
@@ -500,6 +510,9 @@ fn measure(name: &str, cases: &mut [Case], p: &Value) -> Result<Vec<Value>, Stri
             .collect::<Vec<_>>());
         record["check_failed"] = json!(check.err());
         record["facts"] = case.kernel.facts();
+        if let Some(classes) = &case.classes {
+            record["thread_classes"] = classes.summary();
+        }
         records.push(record);
     }
     Ok(records)
@@ -546,6 +559,11 @@ const ABSENT: &[(&str, &str, &str)] = &[
 ];
 
 fn timed(p: &Value) -> Result<(Value, bool), String> {
+    // In A7, the calling thread poses the class before any thread is made.
+    let parallel = p["parts"]
+        .as_array()
+        .is_some_and(|parts| parts.iter().any(|x| x == "A7"));
+    let calling_thread = class::calling_thread(parallel);
     let mut records = Vec::new();
     let mut passed = true;
     for (name, build) in groups(p)? {
@@ -567,6 +585,7 @@ fn timed(p: &Value) -> Result<(Value, bool), String> {
             "compiled": compiled(),
             "params": p,
             "protocol": data::protocol(),
+            "calling_thread_class": calling_thread,
             "absent": ABSENT.iter().map(|(op, c, why)| json!({ "op": op, "candidate": c, "why": why })).collect::<Vec<_>>(),
             "cases": records,
         }),

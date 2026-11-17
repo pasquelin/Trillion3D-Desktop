@@ -3,8 +3,10 @@
 //! reader of A6, the writer and the reader of B2 apart, creation and destruction of A5 apart),
 //! the rest of the pass untimed: each says what each of its metrics counts.
 
+use crate::class::Tally;
 use crate::components::{Position, Velocity, step_of_pass};
 use serde_json::{Value, json};
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 /// What a metric of a load counts.
@@ -136,6 +138,8 @@ pub struct Case {
     /// Facts of the configuration: threads, chunk size, fraction of changed rows…
     pub config: Value,
     pub kernel: Box<dyn Kernel>,
+    /// The class of service its threads pose and read back (A7), when they pose one.
+    pub classes: Option<Arc<Tally>>,
 }
 
 /// What the cases of one group share: the part, the load, the size and the configuration.
@@ -164,6 +168,7 @@ impl GroupFields {
             how,
             config: self.config.clone(),
             kernel,
+            classes: None,
         }
     }
 }

@@ -856,6 +856,7 @@ impl Bench for PrepEcs {
                 "chunk_sizes": p.b1.iter().map(|(l, f, t)| json!({ "label": l, "fraction_of_l1d": f, "target_bytes": t })).collect::<Vec<_>>(),
             },
             "protocol_of_the_inputs": gathered.protocol,
+            "thread_classes": stats::thread_classes(&gathered.merged, &gathered.log),
             "absent": gathered.absent,
             "noise_rule": "a gap between two medians is read only past twice the larger interquartile range of the two; otherwise: in the noise. Against a threshold (a factor of the other), the other's median and interquartile range are scaled by the factor; a difference of medians takes the larger interquartile range of its terms",
             "runs": gathered.log,
@@ -938,7 +939,7 @@ impl PrepEcs {
                     }
                 };
                 let out = self.launch(context, variant, &name, &params)?;
-                gathered.log.push(json!({ "run": run, "launch": name, "conditions_after": context.machine.conditions() }));
+                gathered.log.push(json!({ "run": run, "launch": name, "conditions_after": context.machine.conditions(), "calling_thread_class": out["calling_thread_class"] }));
                 match &launch {
                     Launch::Memory { .. } => gathered.memory.push(out["memory"].clone()),
                     _ => {

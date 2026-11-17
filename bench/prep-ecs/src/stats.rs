@@ -7,6 +7,42 @@
 use serde_json::{Map, Value, json};
 use std::collections::BTreeSet;
 
+// The thresholds of the rules, each written once, each from the demand
+// (`docs/plan/P1-bancs-preparatoires/ecs.md`, « Ce que chaque mesure tranche, et la règle qui
+// décidera »), with its question.
+
+/// Q-ECS1: T1 kept if within 10 % of the best library on every hot operation (A1, A2, A3, A7;
+/// DEC-114).
+const Q_ECS1_HOT_MARGIN: f64 = 0.10;
+/// Q-ECS1, the architect's reading (a), to be confirmed: within 25 % on the structural changes
+/// (A4, A5).
+const Q_ECS1_STRUCTURE_MARGIN: f64 = 0.25;
+/// Q-ECS2: A1 and A2 within 5 % of the best time (a factor of it).
+const Q_ECS2_TRAVERSAL_FACTOR: f64 = 1.05;
+/// Q-ECS2: A4 not more than 10 % above the best (a factor of it).
+const Q_ECS2_CHANGES_FACTOR: f64 = 1.10;
+/// Q-ECS3 (1) and (2): the tracked slice's writer at most 10 % above the raw slice's, row by
+/// row at most 10 % above unmarked (a factor of the other).
+const Q_ECS3_WRITER_FACTOR: f64 = 1.10;
+/// Q-ECS3 (1): writer + reader smaller than the raw slice's; Q-ECS4: at 1 %, at least as fast
+/// as `bevy_ecs` with its summary tick; and the ratios published without a threshold: the
+/// other itself, no margin.
+const NO_MARGIN: f64 = 1.0;
+/// Q-ECS4: at 0 %, the reader of T1 costs less than 1 µs (in ns) …
+const Q_ECS4_READER_NS: f64 = 1e3;
+/// … for 1 000 000 entities (the threshold scaled to the size measured).
+const Q_ECS4_ENTITIES: f64 = 1e6;
+/// Q-ECS5: the smallest least batch that reaches 90 % of the efficiency of the largest.
+const Q_ECS5_SHARE_OF_THE_LARGEST: f64 = 0.9;
+/// Q-ECS6: interleaving chosen only if faster by 5 % (a factor of the contiguous time).
+const Q_ECS6_INTERLEAVED_FACTOR: f64 = 0.95;
+/// Q-ECS7: three columns only if at least 1.3 times faster.
+const Q_ECS7_THREE_COLUMNS_SPEEDUP: f64 = 1.3;
+/// Q-ECS10: the form B stays if its borrows cost at most 1 % of the loop's time.
+const Q_ECS10_BORROWS_SHARE: f64 = 0.01;
+/// Q-ECS11: (b) stays the form of `ReduceInOrder` if it costs at most 1.5 times (a) per row.
+const Q_ECS11_PAIRWISE_FACTOR: f64 = 1.5;
+
 /// The `q` quantile of sorted values, interpolated between the two nearest ranks.
 pub fn quantile(sorted: &[f64], q: f64) -> f64 {
     if sorted.is_empty() {
@@ -30,9 +66,14 @@ pub fn summary(samples: &[f64]) -> Value {
     json!({ "median": median, "q1": q1, "q3": q3, "iqr": q3 - q1, "samples": sorted.len() })
 }
 
+/// The noise rule of the demand (its head, « écart lisible seulement au-delà de deux fois le
+/// plus grand écart interquartile », DEC-103): a gap is read only past this many times the larger
+/// interquartile range; every question reads it.
+const NOISE_IQR_FACTOR: f64 = 2.0;
+
 /// The noise rule of the demand: a gap read only past twice the larger interquartile range.
 pub fn verdict(a: (f64, f64), b: (f64, f64)) -> &'static str {
-    let noise = 2.0 * a.1.max(b.1);
+    let noise = NOISE_IQR_FACTOR * a.1.max(b.1);
     if (a.0 - b.0).abs() <= noise {
         "in the noise"
     } else if a.0 < b.0 {
@@ -53,9 +94,10 @@ pub fn check_failure(case: &Value) -> Option<String> {
 /// of one name would be taken for two launches of one case).
 pub fn merge(merged: &mut Vec<Value>, launch: &Value) -> Result<(), String> {
     // What each launch adds to a list of its own: the merged key, the key of the launch.
-    const PER_LAUNCH: [(&str, &str); 2] = [
+    const PER_LAUNCH: [(&str, &str); 3] = [
         ("passes_per_sample", "passes_per_sample"),
         ("facts_by_launch", "facts"),
+        ("thread_classes_by_launch", "thread_classes"),
     ];
     let mut refused = Vec::new();
     let mut seen = BTreeSet::new();
@@ -234,13 +276,13 @@ fn library(c: &&Value) -> bool {
 fn q_ecs1(c: &Cases) -> Value {
     let mut rows = Vec::new();
     let loads: [(&str, &str, f64, bool); 7] = [
-        ("A1", "pass", 0.10, true),
-        ("A2", "pass", 0.10, true),
-        ("A3", "pass", 0.10, true),
-        ("A7", "pass", 0.10, true),
-        ("A4", "pass", 0.25, false),
-        ("A5", "create", 0.25, false),
-        ("A5", "destroy", 0.25, false),
+        ("A1", "pass", Q_ECS1_HOT_MARGIN, true),
+        ("A2", "pass", Q_ECS1_HOT_MARGIN, true),
+        ("A3", "pass", Q_ECS1_HOT_MARGIN, true),
+        ("A7", "pass", Q_ECS1_HOT_MARGIN, true),
+        ("A4", "pass", Q_ECS1_STRUCTURE_MARGIN, false),
+        ("A5", "create", Q_ECS1_STRUCTURE_MARGIN, false),
+        ("A5", "destroy", Q_ECS1_STRUCTURE_MARGIN, false),
     ];
     for (op, metric, margin, hot) in loads {
         for n in c.sizes("A", op) {
@@ -376,7 +418,11 @@ fn q_ecs2(c: &Cases, fractions: &[(String, Option<f64>)]) -> Value {
             .min_by(|a, b| a.median.total_cmp(&b.median))
     };
     let (b1, b2, b4) = (best_of("A1"), best_of("A2"), best_of("A4"));
-    let rule_of = [("A1", b1, 1.05), ("A2", b2, 1.05), ("A4", b4, 1.10)];
+    let rule_of = [
+        ("A1", b1, Q_ECS2_TRAVERSAL_FACTOR),
+        ("A2", b2, Q_ECS2_TRAVERSAL_FACTOR),
+        ("A4", b4, Q_ECS2_CHANGES_FACTOR),
+    ];
     let by_fraction: Vec<Value> = ordered
         .iter()
         .map(|(label, fraction)| {
@@ -454,11 +500,11 @@ fn q_ecs3(c: &Cases) -> Value {
         rows.push(json!({
             "fraction_really_changed": f,
             "forms": forms,
-            "tracked_writer_over_raw_writer": ratio(get("tracked-slice", "writer"), get("raw-slice", "writer"), 1.10),
-            "tracked_sum_over_raw_sum": ratio(get("tracked-slice", "writer+reader"), get("raw-slice", "writer+reader"), 1.0),
-            "rows_writer_over_unmarked_writer": ratio(get("rows", "writer"), get("unmarked", "writer"), 1.10),
-            "enabled_runs_writer_over_tracked_writer": ratio(get("enabled-runs", "writer"), get("tracked-slice", "writer"), 1.0),
-            "pose_tracked_writer_over_pose_raw_writer": ratio(get("pose-tracked-slice", "writer"), get("pose-raw-slice", "writer"), 1.10),
+            "tracked_writer_over_raw_writer": ratio(get("tracked-slice", "writer"), get("raw-slice", "writer"), Q_ECS3_WRITER_FACTOR),
+            "tracked_sum_over_raw_sum": ratio(get("tracked-slice", "writer+reader"), get("raw-slice", "writer+reader"), NO_MARGIN),
+            "rows_writer_over_unmarked_writer": ratio(get("rows", "writer"), get("unmarked", "writer"), Q_ECS3_WRITER_FACTOR),
+            "enabled_runs_writer_over_tracked_writer": ratio(get("enabled-runs", "writer"), get("tracked-slice", "writer"), NO_MARGIN),
+            "pose_tracked_writer_over_pose_raw_writer": ratio(get("pose-tracked-slice", "writer"), get("pose-raw-slice", "writer"), Q_ECS3_WRITER_FACTOR),
             "tracked_minus_raw_writer_ns_per_row": match (get("tracked-slice", "writer"), get("raw-slice", "writer")) {
                 (Some(a), Some(b)) => json!(a.median - b.median),
                 _ => Value::Null,
@@ -504,7 +550,7 @@ fn q_ecs4(c: &Cases) -> Value {
         // Per pass: the statistic per entity times the world's entities.
         let block = stat(x, "reader")?.scaled(n);
         // 1 µs for 1 000 000 entities, in ns per pass at `n`.
-        let threshold = Stat::exact(1e3 * n / 1e6);
+        let threshold = Stat::exact(Q_ECS4_READER_NS * n / Q_ECS4_ENTITIES);
         let reader = stat(x, "writer-alone").map(|a| block.minus(a.scaled(n)));
         Some(json!({
             "n": n,
@@ -529,7 +575,7 @@ fn q_ecs4(c: &Cases) -> Value {
         .filter_map(|&f| {
             let t1 = stat(pick("t1", "versions", f)?, "reader")?;
             let bevy = stat(pick("bevy_ecs", "summary-tick", f)?, "reader")?;
-            Some(json!({ "fraction_written": f, "t1_against_bevy_summary_tick": against(t1, bevy, 1.0) }))
+            Some(json!({ "fraction_written": f, "t1_against_bevy_summary_tick": against(t1, bevy, NO_MARGIN) }))
         })
         .collect();
     json!({
@@ -647,7 +693,7 @@ fn q_ecs5_6(c: &Cases) -> Value {
                             "least_chunks_per_batch": m,
                             "efficiency": top_one.map(|o| o.median / s.median / kf),
                             "efficiency_over_the_largest": top.median / s.median,
-                            "reaches_90_percent": against(s, top, 1.0 / 0.9),
+                            "reaches_90_percent": against(s, top, 1.0 / Q_ECS5_SHARE_OF_THE_LARGEST),
                             "efficiency_over_the_largest_each_over_its_own_one_worker": each_over_its_own,
                         })
                     })
@@ -665,7 +711,7 @@ fn q_ecs5_6(c: &Cases) -> Value {
                 Some(json!({
                     "least_chunks_per_batch": m,
                     "interleaved_over_contiguous": iv.median / cv.median,
-                    "interleaved_faster_by_5_percent": against(iv, cv, 0.95),
+                    "interleaved_faster_by_5_percent": against(iv, cv, Q_ECS6_INTERLEAVED_FACTOR),
                 }))
             })
             .collect();
@@ -679,7 +725,7 @@ fn q_ecs5_6(c: &Cases) -> Value {
                     "least_chunks_per_batch": m,
                     "borrows_net_of_claims_over_loop_net_of_claims": net.median / loop_net.median,
                     "borrows_only_over_loop": borrows.median / whole.median,
-                    "within_1_percent": against(net, loop_net, 0.01),
+                    "within_1_percent": against(net, loop_net, Q_ECS10_BORROWS_SHARE),
                 }))
             })
             .collect();
@@ -721,9 +767,9 @@ fn q_ecs7(c: &Cases) -> Value {
                     "op": op, "n": n,
                     "one_column": o.json(), "three_columns": t.json(), "f32": single.map(Stat::json),
                     "three_columns_speedup": o.median / t.median,
-                    "three_columns_at_least_1_3_times_faster": o.median >= 1.3 * t.median,
+                    "three_columns_at_least_1_3_times_faster": o.median >= Q_ECS7_THREE_COLUMNS_SPEEDUP * t.median,
                     "noise": noise(o, t),
-                    "noise_against_1_3_times": noise(t, o.scaled(1.0 / 1.3)),
+                    "noise_against_1_3_times": noise(t, o.scaled(1.0 / Q_ECS7_THREE_COLUMNS_SPEEDUP)),
                     "f64_one_column_over_f32": single.map(|s| o.median / s.median),
                 }));
             }
@@ -796,7 +842,7 @@ fn q_ecs10(c: &Cases) -> Value {
             .find(|x| x["candidate"] == "t1b")
             .and_then(|x| stat(x, "pass"));
         if let (Some(a), Some(b)) = (t1, t1b) {
-            a1.push(json!({ "n": n, "t1b_over_t1": b.median / a.median, "noise": noise(b, a), "within_1_percent": against(b, a, 1.01) }));
+            a1.push(json!({ "n": n, "t1b_over_t1": b.median / a.median, "noise": noise(b, a), "within_1_percent": against(b, a, 1.0 + Q_ECS10_BORROWS_SHARE) }));
         }
     }
     let mut a7 = Vec::new();
@@ -825,7 +871,7 @@ fn q_ecs10(c: &Cases) -> Value {
         a7.push(json!({
             "n": x["n"], "threads": k,
             "borrows_over_loop": net.median / loop_net.median,
-            "within_1_percent": against(net, loop_net, 0.01),
+            "within_1_percent": against(net, loop_net, Q_ECS10_BORROWS_SHARE),
             "loop": l.json(), "borrows_only": b.json(), "dispatch_only": e.json(),
         }));
     }
@@ -837,7 +883,7 @@ fn q_ecs10(c: &Cases) -> Value {
             .find(|y| y["candidate"] == "t1" && y["config"]["chunk"] == *label)
             .and_then(|y| stat(y, "pass"));
         if let (Some(a), Some(b)) = (t1, stat(x, "pass")) {
-            b1.push(json!({ "chunk": label, "t1b_over_t1": b.median / a.median, "noise": noise(b, a), "within_1_percent": against(b, a, 1.01) }));
+            b1.push(json!({ "chunk": label, "t1b_over_t1": b.median / a.median, "noise": noise(b, a), "within_1_percent": against(b, a, 1.0 + Q_ECS10_BORROWS_SHARE) }));
         }
     }
     json!({
@@ -907,8 +953,8 @@ fn q_ecs11(c: &Cases) -> Value {
                     "chunk": chunk,
                     "levels_over_sequential": lv.map(|b| b.median / sa.median),
                     "simple_over_sequential": sv.map(|b| b.median / sa.median),
-                    "levels_within_1_5_times": lv.map(|b| against(b, sa, 1.5)),
-                    "simple_within_1_5_times": sv.map(|b| against(b, sa, 1.5)),
+                    "levels_within_1_5_times": lv.map(|b| against(b, sa, Q_ECS11_PAIRWISE_FACTOR)),
+                    "simple_within_1_5_times": sv.map(|b| against(b, sa, Q_ECS11_PAIRWISE_FACTOR)),
                 }))
             })
             .collect();
@@ -943,6 +989,64 @@ fn q_ecs11(c: &Cases) -> Value {
     json!({
         "rule": "(b) identical bit for bit in the four configurations (otherwise a defect of design, reviewed before the gate); (b) stays the form of ReduceInOrder if it costs at most 1.5 times (a) per row on one thread; the relative errors of (a) and (b) published",
         "rows": rows,
+    })
+}
+
+/// A7: the class of service each form's threads posed and read back, over every launch, and
+/// the calling thread of each launch of A7 (`runs`); whether every thread read the class asked.
+pub fn thread_classes(cases: &[Value], runs: &[Value]) -> Value {
+    let read_only = |read: &Value, asked: &Value| {
+        read.as_object()
+            .is_some_and(|r| r.keys().all(|k| Some(k.as_str()) == asked.as_str()))
+    };
+    let mut every = true;
+    let mut by_case = Vec::new();
+    for case in Cases(cases).of("A", "A7", None) {
+        let launches: Vec<&Value> = case["thread_classes_by_launch"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter(|l| !l.is_null())
+            .collect();
+        let Some(first) = launches.first() else {
+            every = false;
+            by_case.push(json!({ "case": case["id"], "read": "nothing: the case posed no class" }));
+            continue;
+        };
+        let mut read: Map<String, Value> = Map::new();
+        let (mut failed, mut degraded) = (0, 0);
+        for launch in &launches {
+            for (class, n) in launch["read"].as_object().into_iter().flatten() {
+                let before = read.get(class).and_then(Value::as_u64).unwrap_or(0);
+                read.insert(class.clone(), json!(before + n.as_u64().unwrap_or(0)));
+            }
+            failed += launch["pose_failed"].as_u64().unwrap_or(0);
+            degraded += launch["pose_degraded"].as_u64().unwrap_or(0);
+        }
+        let read = Value::Object(read);
+        let all = read_only(&read, &first["asked"]) && failed == 0;
+        every &= all;
+        by_case.push(json!({
+            "case": case["id"], "asked": first["asked"], "posed_by": first["posed_by"], "when": first["when"],
+            "read": read, "pose_failed": failed, "pose_degraded": degraded,
+            "every_thread_read_the_class_asked": all,
+        }));
+    }
+    let calling: Vec<Value> = runs
+        .iter()
+        .filter(|r| r["calling_thread_class"]["asked"].is_string())
+        .map(|r| {
+            let c = &r["calling_thread_class"];
+            let all = read_only(&c["read"], &c["asked"]) && c["pose_failed"] == 0;
+            every &= all;
+            json!({ "launch": r["launch"], "class": c, "read_the_class_asked": all })
+        })
+        .collect();
+    json!({
+        "rule": "the demand: A7 in the class of service « interactive for the user » if the frame allows it without unsafe; every thread that computes poses it at its start and reads it back",
+        "every_a7_thread_read_the_class_asked": every && !by_case.is_empty(),
+        "calling_thread_by_launch": calling,
+        "by_case": by_case,
     })
 }
 
@@ -994,6 +1098,46 @@ mod tests {
             "check_failed": null, "passes_per_sample": 3,
             "metrics": [{ "name": "pass", "samples_ns_per_unit": [median, median, median] }],
         })
+    }
+
+    #[test]
+    fn every_thread_of_a7_must_read_the_class_asked() {
+        let classes = |read: Value| json!({ "asked": "interactive", "posed_by": "p", "when": "w", "read": read, "pose_failed": 0, "pose_degraded": 0 });
+        let mut cases = vec![case(
+            "a",
+            "A",
+            "A7",
+            10,
+            "t1",
+            "scope@2",
+            json!({ "threads": 2 }),
+            1.0,
+        )];
+        cases[0]["thread_classes_by_launch"] = json!([
+            classes(json!({ "interactive": 3 })),
+            classes(json!({ "interactive": 2 }))
+        ]);
+        let runs = vec![
+            json!({ "launch": "a7", "calling_thread_class": classes(json!({ "interactive": 1 })) }),
+            json!({ "launch": "main", "calling_thread_class": { "posed": "nothing", "read": "default" } }),
+        ];
+        let t = thread_classes(&cases, &runs);
+        assert_eq!(t["every_a7_thread_read_the_class_asked"], true, "{t}");
+        assert_eq!(t["by_case"][0]["read"]["interactive"], 5);
+        assert_eq!(
+            t["calling_thread_by_launch"].as_array().map(Vec::len),
+            Some(1)
+        );
+        cases[0]["thread_classes_by_launch"][1] =
+            classes(json!({ "interactive": 1, "default": 1 }));
+        assert_eq!(
+            thread_classes(&cases, &runs)["every_a7_thread_read_the_class_asked"],
+            false
+        );
+        assert_eq!(
+            thread_classes(&[], &runs)["every_a7_thread_read_the_class_asked"],
+            false
+        );
     }
 
     #[test]
