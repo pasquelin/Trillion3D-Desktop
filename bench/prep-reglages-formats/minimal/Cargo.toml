@@ -18,7 +18,10 @@ publish = false
 [features]
 # Every candidate by default, so that the checks of bench/ (default options) see all the code;
 # the bench builds with `--no-default-features` and the options of one set.
-default = ["json", "toml-edit", "toml", "ron", "kdl-span"]
+default = ["common-std", "json", "toml-edit", "toml", "ron", "kdl-span"]
+# What any reader of a settings file takes from the standard library (src/main.rs,
+# `common_std`): F6 builds every set with it and without it.
+common-std = []
 json = ["dep:serde_json"]
 toml-edit = ["dep:toml_edit"]
 toml = ["dep:toml"]

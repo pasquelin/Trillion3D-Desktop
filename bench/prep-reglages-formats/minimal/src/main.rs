@@ -7,7 +7,9 @@
 //! ```
 //!
 //! Each candidate lives in a file of its own, the one the bench changes by one line for an
-//! incremental build (its `MARK`); with no candidate, this file.
+//! incremental build (its `MARK`); with no candidate, this file. With the option `common-std`,
+//! it first does what any reader of a settings file takes from the standard library (see
+//! `common_std`).
 
 #[cfg(feature = "json")]
 mod with_json;
@@ -44,13 +46,47 @@ const CANDIDATES: &[Candidate] = &[
     ("kdl", with_kdl::read_write),
 ];
 
+/// The file of the user file's folder that the common part of the standard library reads: one
+/// the bench always writes.
+#[cfg(feature = "common-std")]
+const COMMON_FILE: &str = "user.json";
+
+/// The text of the user file `name` in `folder`.
+fn read(folder: &Path, name: &str) -> Result<String, String> {
+    let path = folder.join(name);
+    std::fs::read_to_string(&path).map_err(|e| format!("{}: {e}", path.display()))
+}
+
+/// The common part of the standard library (README.md of the bench, F6): what any reader of a
+/// settings file takes from it, whatever its format. A float read from text and written as
+/// text, and the words of the file counted in a hash map with a random seed; all of it
+/// written out, so that nothing is optimised away. `toml_edit` brings this code with it (its
+/// writer formats a float by `Display`, it parses one by `str::parse`, its tables hash with a
+/// random seed), `serde_json` has its own: without this part, the weight of that code of the
+/// standard library would be counted against `toml_edit`, though a game that reads any
+/// settings has it.
+#[cfg(feature = "common-std")]
+fn common_std(text: &str, out: &mut impl std::io::Write) -> Result<(), String> {
+    let mut words = std::collections::HashMap::new();
+    let mut sum = 0.0_f64;
+    for word in text
+        .split(|c: char| c.is_whitespace() || matches!(c, '=' | ':' | ',' | '{' | '}' | '[' | ']'))
+        .filter(|w| !w.is_empty())
+    {
+        if let Ok(x) = word.parse::<f64>() {
+            sum += x;
+        }
+        *words.entry(word).or_insert(0_usize) += 1;
+    }
+    writeln!(out, "{sum} {}", words.len()).map_err(|e| e.to_string())
+}
+
 fn run(folder: &Path) -> Result<(), String> {
     let mut out = std::io::stdout().lock();
+    #[cfg(feature = "common-std")]
+    common_std(&read(folder, COMMON_FILE)?, &mut out)?;
     for &(extension, read_write) in CANDIDATES {
-        let path = folder.join(format!("user.{extension}"));
-        let text =
-            std::fs::read_to_string(&path).map_err(|e| format!("{}: {e}", path.display()))?;
-        let written = read_write(&text)?;
+        let written = read_write(&read(folder, &format!("user.{extension}"))?)?;
         out.write_all(written.as_bytes())
             .map_err(|e| e.to_string())?;
     }

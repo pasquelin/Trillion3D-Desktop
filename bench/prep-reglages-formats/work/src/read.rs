@@ -136,16 +136,22 @@ pub fn kdl_scalar(value: &kdl::KdlValue) -> Result<Scalar<'_>, String> {
     }
 }
 
-/// The diagnostics of a kdl error, as text.
+/// The diagnostics of a kdl error, as text: of each, its message, its label and its help, those
+/// it has; `(no message)` when it has none of them.
 pub fn kdl_error_text(error: &kdl::KdlError) -> String {
     error
         .diagnostics
         .iter()
         .map(|d| {
-            d.message
-                .clone()
-                .or_else(|| d.label.clone())
-                .unwrap_or_default()
+            let parts: Vec<&str> = [&d.message, &d.label, &d.help]
+                .into_iter()
+                .filter_map(|p| p.as_deref())
+                .collect();
+            if parts.is_empty() {
+                "(no message)".to_owned()
+            } else {
+                parts.join(" — ")
+            }
         })
         .collect::<Vec<_>>()
         .join("; ")

@@ -192,13 +192,27 @@ fn toml_check(text: &str, sink: &mut dyn Sink) -> Result<Result<(), String>, Syn
 
 fn json_check(text: &str, sink: &mut dyn Sink) -> Result<Result<(), String>, SyntaxError> {
     if let Err(e) = serde_json::from_str::<serde_json::Map<String, serde_json::Value>>(text) {
-        let at = Position {
-            line: e.line(),
-            column: e.column(),
-        };
-        return Err(one(e.to_string(), Some(at)));
+        return Err(one(
+            e.to_string(),
+            Some(json_position(text, e.line(), e.column())),
+        ));
     }
     Ok(crate::read::json(text, sink))
+}
+
+/// The position `serde_json` gives, its columns counted from 1 as [`Position`] counts them:
+/// after it has read a line feed, `serde_json` says column 0 of the next line; that is the
+/// line feed itself, the byte after the last one of the line before.
+fn json_position(text: &str, line: usize, column: usize) -> Position {
+    if column == 0 && line > 1 {
+        let before = text.lines().nth(line - 2).unwrap_or("");
+        Position {
+            line: line - 1,
+            column: before.len() + 1,
+        }
+    } else {
+        Position { line, column }
+    }
 }
 
 fn ron_check(text: &str, sink: &mut dyn Sink) -> Result<Result<(), String>, SyntaxError> {
@@ -254,6 +268,7 @@ pub fn record() -> Value {
                 "candidate": candidate,
                 "format": format.name(),
                 "fault": fault.name,
+                "duplicate": fault.duplicate,
                 "fault_line": fault_line,
                 "file": text,
             });
@@ -319,6 +334,26 @@ mod tests {
             assert!(matches!(read, Ok(Ok(()))), "{candidate}");
             assert_eq!(tally.values, 5, "{candidate}");
         }
+    }
+
+    #[test]
+    fn a_json_position_after_a_line_feed_is_that_line_feed() {
+        let text = "{\n  \"a\": \"sans\n}\n";
+        assert_eq!(
+            json_position(text, 3, 0),
+            Position {
+                line: 2,
+                column: 13
+            }
+        );
+        assert_eq!(json_position(text, 2, 4), Position { line: 2, column: 4 });
+        let unclosed = &FAULTS[5];
+        let (text, line) = faulty(unclosed, Format::Json);
+        let read = json_check(&text, &mut Seen::default());
+        assert!(
+            matches!(&read, Err(e) if e.at.is_some_and(|a| a.line == line)),
+            "{text}"
+        );
     }
 
     #[test]

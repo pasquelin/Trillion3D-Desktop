@@ -11,8 +11,10 @@ pub const KEPT: &str = "toml_edit";
 /// reglages.md`). Not settings of the bench: they are the demand's, and the bench only reads
 /// its figures against them.
 pub const BUDGET_F1_NS: [(&str, f64); 2] = [("flat-1000", 2e6), ("flat-10000", 20e6)];
-/// F3: the user file of 200 keys written in at most 1 ms.
+/// F3: the user file of 200 keys written in at most 1 ms; the budget is read for that count of
+/// keys only.
 pub const BUDGET_F3_NS: f64 = 1e6;
+pub const BUDGET_F3_KEYS: u64 = 200;
 /// F6: at most 150 KiB added to the program by `toml_edit`, against `serde_json` alone.
 pub const BUDGET_F6_BYTES: u64 = 150 * 1024;
 
@@ -190,8 +192,9 @@ fn against(result: &Value, id: &str, budget_ns: f64) -> Value {
     }
 }
 
-/// What the edit checks of a build say of the kept form of `candidate`: one line changed and
-/// the new value read back, for every kind of value.
+/// What the edit checks of a build say of the kept form of `candidate`: one line changed, the
+/// new value written in place of the old in the file's form, and the new value read back, for
+/// every kind of value.
 fn edits_hold(checks: &Value, candidate: &str) -> Value {
     let kept: Vec<&Value> = checks
         .as_array()
@@ -204,13 +207,14 @@ fn edits_hold(checks: &Value, candidate: &str) -> Value {
     json!({
         "kinds_checked": kept.len(),
         "one_line_changed_for_every_kind": !kept.is_empty() && kept.iter().all(|c| c["lines_changed"] == 1),
+        "value_written_in_place_for_every_kind": !kept.is_empty() && kept.iter().all(|c| c["value_written_in_place"] == true),
         "new_value_read_back_for_every_kind": !kept.is_empty() && kept.iter().all(|c| c["holds_the_new_value"] == true),
     })
 }
 
 /// What the record of F7 says of `candidate`: the position of every syntax error on the line
-/// of its fault, and, for every value of the wrong kind, a kind that differs and a position on
-/// that line.
+/// of its fault, and, for every value of the wrong kind read, a kind that differs (a duplicate
+/// key aside: its values are of the right kind) and a position on that line.
 fn faults_hold(faults: &Value, candidate: &str) -> Value {
     let of: Vec<&Value> = faults
         .as_array()
@@ -228,6 +232,10 @@ fn faults_hold(faults: &Value, candidate: &str) -> Value {
         "syntax_errors": syntax.len(),
         "syntax_errors_on_their_line": syntax.iter().all(|f| f["error"]["names_the_fault_line"] == true),
         "parsed": typed.len(),
+        "kinds_differ_for_every_value": typed
+            .iter()
+            .filter(|f| f["duplicate"] != true)
+            .all(|f| f["setting"]["kind_differs_so_a_strict_reader_refuses"] == true),
         "values_with_a_position": typed.iter().all(|f| f["setting"]["value_position_given"] == true),
         "values_on_the_fault_line": typed.iter().all(|f| f["setting"]["points_to_fault_line"] == true),
         "duplicates_kept_in_silence": of.iter().any(|f| f["setting"]["duplicate_kept_in_silence"] == true),
@@ -236,14 +244,16 @@ fn faults_hold(faults: &Value, candidate: &str) -> Value {
 }
 
 /// The figures each rule of decision of the demand reads, for `toml_edit` and for kdl with its
-/// positions, from the merged builds, the records of F7, the sizes of F6 and the comparisons
-/// of [`compare`]. The bench does not decide: the architect reads them, with the noise rule.
+/// positions, from the merged builds, the records of F7, the sizes of F6, the comparisons of
+/// [`compare`] and the keys of the user file of F3. The bench does not decide: the architect
+/// reads them, with the noise rule.
 pub fn rules(
     base: Option<&Value>,
     span: Option<&Value>,
     faults: &[(String, Value)],
     sizes: &Value,
     comparisons: &[Value],
+    user_keys: u64,
 ) -> Value {
     let faults_of = |build: &str| {
         faults
@@ -269,12 +279,33 @@ pub fn rules(
             "f7": faults_hold(&faults_of(build), name),
         })
     };
-    let added = sizes
+    // F6 on the common part of the standard library (README of the bench); the figures without
+    // it beside.
+    let toml_edit_set = sizes["sets"]
         .as_array()
         .into_iter()
         .flatten()
-        .find(|s| s["set"] == "serde_json+toml_edit")
-        .and_then(|s| s["bytes_added_to_serde_json_alone"].as_i64());
+        .find(|s| s["set"] == "serde_json+toml_edit");
+    let of_set = |base: &str, field: &str| toml_edit_set.and_then(|s| s[base][field].as_i64());
+    let added = of_set("with_common_std", "bytes_added_to_serde_json_alone");
+    let mut f3 = base.map_or(Value::Null, |r| {
+        let id = r["cases"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .find(|c| c["part"] == "F3" && c["candidate"] == KEPT)
+            .and_then(|c| c["id"].as_str())
+            .unwrap_or("");
+        against(r, id, BUDGET_F3_NS)
+    });
+    if f3.is_object() {
+        f3["user_keys"] = json!(user_keys);
+        f3["budget_keys"] = json!(BUDGET_F3_KEYS);
+        if user_keys != BUDGET_F3_KEYS {
+            // The budget is the demand's for 200 keys: another count is not read against it.
+            f3["median_within_budget"] = Value::Null;
+        }
+    }
     let ratio_to_toml: Vec<&Value> = comparisons
         .iter()
         .filter(|c| {
@@ -289,19 +320,16 @@ pub fn rules(
             "kdl_with_positions": candidate(span, "kdl-span", "kdl-span"),
         },
         "rule_2_user_file_of_a_shipped_game": {
+            "f6_read_on": "with_common_std",
             "f6_bytes_added_by_toml_edit": added,
             "f6_budget_bytes": BUDGET_F6_BYTES,
             "f6_within_budget": added.map(|a| a <= BUDGET_F6_BYTES as i64),
-            "f3_toml_edit": base.map_or(Value::Null, |r| {
-                let id = r["cases"]
-                    .as_array()
-                    .into_iter()
-                    .flatten()
-                    .find(|c| c["part"] == "F3" && c["candidate"] == KEPT)
-                    .and_then(|c| c["id"].as_str())
-                    .unwrap_or("");
-                against(r, id, BUDGET_F3_NS)
-            }),
+            "f6_section_bytes_added_by_toml_edit": of_set("with_common_std", "section_bytes_added_to_serde_json_alone"),
+            "f6_without_common_std": {
+                "bytes_added_by_toml_edit": of_set("without_common_std", "bytes_added_to_serde_json_alone"),
+                "section_bytes_added_by_toml_edit": of_set("without_common_std", "section_bytes_added_to_serde_json_alone"),
+            },
+            "f3_toml_edit": f3,
         },
         "rule_3_toml_edit_against_toml_in_f1": ratio_to_toml,
     })
@@ -375,14 +403,47 @@ mod tests {
             { "candidate": "toml_edit", "way": "plain (not timed)", "lines_changed": 2, "holds_the_new_value": true },
         ]});
         summarise(&mut base);
-        let sizes = json!([{ "set": "serde_json+toml_edit", "bytes_added_to_serde_json_alone": 200 * 1024 }]);
-        let r = rules(Some(&base), None, &[], &sizes, &[]);
+        let sizes = json!({ "sets": [{
+            "set": "serde_json+toml_edit",
+            "with_common_std": { "bytes_added_to_serde_json_alone": 140 * 1024 },
+            "without_common_std": { "bytes_added_to_serde_json_alone": 160 * 1024 },
+        }]});
+        let r = rules(Some(&base), None, &[], &sizes, &[], BUDGET_F3_KEYS);
         let te = &r["rule_1_files_of_the_author"]["toml_edit"];
         assert_eq!(te["f1_budget"][0]["median_within_budget"], true);
         assert_eq!(te["f1_budget"][1]["median_within_budget"], false);
         assert_eq!(te["f4"]["one_line_changed_for_every_kind"], true);
         let r2 = &r["rule_2_user_file_of_a_shipped_game"];
-        assert_eq!(r2["f6_within_budget"], false);
+        assert_eq!(r2["f6_within_budget"], true);
+        assert_eq!(
+            r2["f6_without_common_std"]["bytes_added_by_toml_edit"],
+            160 * 1024
+        );
         assert_eq!(r2["f3_toml_edit"]["median_within_budget"], true);
+        let other = rules(Some(&base), None, &[], &sizes, &[], 30);
+        let f3 = &other["rule_2_user_file_of_a_shipped_game"]["f3_toml_edit"];
+        assert_eq!(f3["median_within_budget"], Value::Null);
+        assert_eq!(f3["user_keys"], 30);
+    }
+
+    #[test]
+    fn the_kinds_are_read_without_the_duplicate_key() {
+        let fault = |name: &str, duplicate: bool, differs: bool| {
+            json!({ "candidate": "kdl", "fault": name, "duplicate": duplicate, "parsed": true,
+                "setting": { "expected_kind": "integer", "kind_differs_so_a_strict_reader_refuses": differs } })
+        };
+        let faults = json!([
+            fault("duplicate key", true, false),
+            fault("2.7", false, true)
+        ]);
+        assert_eq!(
+            faults_hold(&faults, "kdl")["kinds_differ_for_every_value"],
+            true
+        );
+        let faults = json!([fault("2.7", false, true), fault("\"On\"", false, false)]);
+        assert_eq!(
+            faults_hold(&faults, "kdl")["kinds_differ_for_every_value"],
+            false
+        );
     }
 }

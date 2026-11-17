@@ -4,20 +4,24 @@
 /// The line the bench changes for an incremental build of this candidate.
 const MARK: i64 = 0;
 
+/// The sum of the positions of the values of `table` and of its tables: what a reader with
+/// positions reads. The same walk as kdl's, over the whole document.
+fn positions(table: &toml_edit::Table) -> usize {
+    table
+        .iter()
+        .map(|(_, item)| match item {
+            toml_edit::Item::Value(v) => v.span().map_or(0, |s| s.start),
+            toml_edit::Item::Table(t) => positions(t),
+            _ => 0,
+        })
+        .sum()
+}
+
 /// Reads `text`, changes the first integer of `values`, writes it back.
 pub fn read_write(text: &str) -> Result<String, String> {
     let doc = toml_edit::Document::parse(text).map_err(|e| e.to_string())?;
-    let values = doc
-        .get("values")
-        .and_then(toml_edit::Item::as_table)
-        .ok_or("no table of values")?;
-    // Every value with its position, as the engine's reader takes them.
-    let positioned = values
-        .iter()
-        .filter_map(|(_, item)| item.as_value()?.span())
-        .count();
-    if positioned != values.len() {
-        return Err("a value without a position".into());
+    if positions(doc.as_table()) == 0 {
+        return Err("no position".into());
     }
     let mut doc = doc.into_mut();
     let slot = doc["values"]
@@ -28,7 +32,7 @@ pub fn read_write(text: &str) -> Result<String, String> {
         })
         .ok_or("no integer setting")?;
     let changed = slot.as_integer().unwrap_or_default().wrapping_add(MARK + 1);
-    let decor = slot.decor().clone();
+    let decor = std::mem::take(slot.decor_mut());
     *slot = toml_edit::Value::from(changed);
     *slot.decor_mut() = decor;
     Ok(doc.to_string())

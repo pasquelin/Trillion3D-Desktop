@@ -175,6 +175,11 @@ fn measure(s: &Settings) -> Result<Value, String> {
     let edit_texts = texts(&edit_load);
     let edit_toml = text_of(&edit_texts, Format::Toml)?.text.as_str();
     let edit_kdl = text_of(&edit_texts, Format::Kdl)?.text.as_str();
+    // F4: an integer changed back and forth, so that every pass writes a known length.
+    let (edit_key, old) = edit::first_of_kind(&edit_load, tally::Scalar::Int(0).kind())
+        .ok_or("no integer to edit")?;
+    let new = old.changed();
+    let edit_values = [old, new];
     let mut sizes: Vec<Value> = flats
         .iter()
         .zip(&flat_texts)
@@ -247,12 +252,15 @@ fn measure(s: &Settings) -> Result<Value, String> {
         });
     }
 
-    // F4: an integer changed back and forth, so that every pass writes a known length.
+    // F4: the checks of every kind, then the timed edits.
     let edit_checks = edit::checks(&edit_load)?;
-    let (key, old) =
-        edit::first_of_kind(&edit_load, edit::KINDS[0].1).ok_or("no integer to edit")?;
-    let new = old.changed();
-    cases.extend(edits(&edit_load, edit_toml, edit_kdl, &key, [old, new])?);
+    cases.extend(edits(
+        &edit_load,
+        edit_toml,
+        edit_kdl,
+        &edit_key,
+        &edit_values,
+    )?);
 
     let samples = timing::measure(&mut cases, s.protocol)?;
     drop(cases);
@@ -272,8 +280,8 @@ fn edits<'a>(
     load: &'a Load,
     toml: &'a str,
     kdl_text: &'a str,
-    key: &str,
-    values: [data::Val; 2],
+    key: &'a str,
+    values: &'a [data::Val; 2],
 ) -> Result<Vec<Timed<'a>>, String> {
     let lengths_toml = [
         edit::toml_edit_from_text(toml, key, &values[0])?.len(),
@@ -283,79 +291,75 @@ fn edits<'a>(
         edit::kdl_from_text(kdl_text, key, &values[0])?.len(),
         edit::kdl_from_text(kdl_text, key, &values[1])?.len(),
     ];
-    let (k1, k2, k3, k4) = (
-        key.to_owned(),
-        key.to_owned(),
-        key.to_owned(),
-        key.to_owned(),
-    );
-    let about = |candidate: &str, form: &str, bytes: usize| {
-        json!({
+    let mut kept_toml = edit::toml_edit_parse(toml)?;
+    let mut kept_kdl = edit::kdl_parse(kdl_text)?;
+    Ok(vec![
+        edit_case(
+            load,
+            ("toml_edit", "parse-change-write", toml.len()),
+            lengths_toml,
+            move |side| Ok(edit::toml_edit_from_text(black_box(toml), key, &values[side])?.len()),
+        ),
+        edit_case(
+            load,
+            ("toml_edit", "change-write", toml.len()),
+            lengths_toml,
+            move |side| {
+                edit::toml_edit_set(black_box(&mut kept_toml), key, &values[side])?;
+                Ok(kept_toml.to_string().len())
+            },
+        ),
+        edit_case(
+            load,
+            (read::KDL, "parse-change-write", kdl_text.len()),
+            lengths_kdl,
+            move |side| Ok(edit::kdl_from_text(black_box(kdl_text), key, &values[side])?.len()),
+        ),
+        edit_case(
+            load,
+            (read::KDL, "change-write", kdl_text.len()),
+            lengths_kdl,
+            move |side| {
+                edit::kdl_set(black_box(&mut kept_kdl), key, &values[side])?;
+                Ok(kept_kdl.to_string().len())
+            },
+        ),
+    ])
+}
+
+/// One timed case of F4: `candidate` in `form` on a file of `bytes`; `write` writes the value
+/// of one side (0 or 1, in turn from one pass to the next) and gives the length of the text,
+/// checked against `lengths`.
+fn edit_case<'a>(
+    load: &Load,
+    (candidate, form, bytes): (&'static str, &str, usize),
+    lengths: [usize; 2],
+    mut write: impl FnMut(usize) -> Result<usize, String> + 'a,
+) -> Timed<'a> {
+    let mut side = 0usize;
+    Timed {
+        id: format!("F4/{}/{candidate}/{form}", load.name),
+        about: json!({
             "part": "F4",
             "load": load.name,
             "values": load.values(),
             "bytes": bytes,
             "candidate": candidate,
             "form": form,
-        })
-    };
-    let check = |name: &str, len: usize, expected: usize| {
-        if len == expected {
-            Ok(())
-        } else {
-            Err(format!("{name}: wrote {len} bytes, not {expected}"))
-        }
-    };
-    let mut kept_toml = edit::toml_edit_parse(toml)?;
-    let mut kept_kdl = edit::kdl_parse(kdl_text)?;
-    let (v1, v2, v3, v4) = (values.clone(), values.clone(), values.clone(), values);
-    let (mut s1, mut s2, mut s3, mut s4) = (0usize, 0usize, 0usize, 0usize);
-    Ok(vec![
-        Timed {
-            id: format!("F4/{}/toml_edit/parse-change-write", load.name),
-            about: about("toml_edit", "parse-change-write", toml.len()),
-            pass: Box::new(move || {
-                s1 ^= 1;
-                let out = edit::toml_edit_from_text(black_box(toml), &k1, &v1[s1])?;
-                check("toml_edit", black_box(out.len()), lengths_toml[s1])
-            }),
-        },
-        Timed {
-            id: format!("F4/{}/toml_edit/change-write", load.name),
-            about: about("toml_edit", "change-write", toml.len()),
-            pass: Box::new(move || {
-                s2 ^= 1;
-                edit::toml_edit_set(black_box(&mut kept_toml), &k2, &v2[s2])?;
-                check(
-                    "toml_edit",
-                    black_box(kept_toml.to_string().len()),
-                    lengths_toml[s2],
-                )
-            }),
-        },
-        Timed {
-            id: format!("F4/{}/{}/parse-change-write", load.name, read::KDL),
-            about: about(read::KDL, "parse-change-write", kdl_text.len()),
-            pass: Box::new(move || {
-                s3 ^= 1;
-                let out = edit::kdl_from_text(black_box(kdl_text), &k3, &v3[s3])?;
-                check(read::KDL, black_box(out.len()), lengths_kdl[s3])
-            }),
-        },
-        Timed {
-            id: format!("F4/{}/{}/change-write", load.name, read::KDL),
-            about: about(read::KDL, "change-write", kdl_text.len()),
-            pass: Box::new(move || {
-                s4 ^= 1;
-                edit::kdl_set(black_box(&mut kept_kdl), &k4, &v4[s4])?;
-                check(
-                    read::KDL,
-                    black_box(kept_kdl.to_string().len()),
-                    lengths_kdl[s4],
-                )
-            }),
-        },
-    ])
+        }),
+        pass: Box::new(move || {
+            side ^= 1;
+            let len = black_box(write(side)?);
+            if len == lengths[side] {
+                Ok(())
+            } else {
+                Err(format!(
+                    "{candidate}: wrote {len} bytes, not {}",
+                    lengths[side]
+                ))
+            }
+        }),
+    }
 }
 
 /// The user file in each format, into `folder`.

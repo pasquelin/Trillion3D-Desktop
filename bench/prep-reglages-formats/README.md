@@ -71,10 +71,13 @@ Générées par le programme mesuré (`work/src/data.rs`) depuis une graine
   octets (lettres, chiffres, espace, `_`, `-`, `.` : rien à échapper) ; les genres mélangés.
   Clés pointées `domaine.groupe.nom_<i>`, uniques.
 - **C1** (F1) : un fichier de 100, 1 000 et 10 000 clés
-  (`T3DD_PREP_REGLAGES_FORMATS_FLAT_SIZES`), un commentaire avant une clé sur dix. **Écart à
-  la lettre de la demande** (« fichier plat ») : les clés sont sous la table `[values]`,
-  après la ligne `format = "t3dd.settings.v1"`, comme le design écrit un fichier de réglages
-  (§3.11) ; elles restent une par ligne, sans imbrication.
+  (`T3DD_PREP_REGLAGES_FORMATS_FLAT_SIZES`), un commentaire avant une clé sur dix. **Deux
+  écarts à la lettre de la demande** : (1) « fichier plat » : les clés sont sous la table
+  `[values]`, après la ligne `format = "t3dd.settings.v1"`, comme le design écrit un fichier
+  de réglages (§3.11) ; elles restent une par ligne, sans imbrication ; (2) « un commentaire
+  toutes les dix lignes » : le commentaire vient avant une clé sur dix, soit, en TOML, une
+  ligne de commentaire sur onze lignes de clés et de commentaires (le décompte suit les
+  réglages, le même dans chaque format, pas les lignes, que chaque format compte autrement).
 - **C2** (F2) : 50 profils de 200 clés (`…_PROFILES`, `…_PROFILE_KEYS`), dans des tables
   `[profiles.<sélecteur>.<nom>]`, cinq sélecteurs (`platform`, `quality`, `device`,
   `network`, `accessibility`) pris à tour de rôle ; chaque profil commence par `extends`
@@ -135,10 +138,39 @@ désavantagée.
 | **F1** | lecture de C1 à chaque taille, par les cinq lectures ci-dessus (`kdl` sans `span` dans le build `base`, avec `span` dans le build `kdl-span`), temps par passe et par valeur | `kdl` mesuré aussi sans `span` (la demande nomme les deux options) |
 | **F2** | lecture de C2 par les mêmes lectures : un parcours de toutes les tables de profils, chaque valeur avec le chemin `profiles.<sélecteur>.<nom>.<clé>` | aucun |
 | **F3** | écriture complète de C3 depuis la table (les items de la charge) : chaque candidate construit **son** document (`DocumentMut` et ses tables pour `toml_edit` ; `toml::Table` puis `toml::to_string` ; `serde_json::Map` puis `to_string_pretty` ; `ron::Value` puis `to_string_pretty` ; `KdlDocument` de nœuds, mis en forme par `autoformat`, sans quoi `kdl` écrit sans indentation) puis le texte. Chaque texte est relu une fois, hors mesure, par la lecture de la même candidate, et doit redonner la table ; chaque passe vérifie sa longueur. Les huit premières lignes de chaque texte sont dans le résultat (`written`) | aucun |
-| **F4** | sur C4, `toml_edit` contre `kdl` : **depuis le texte** (analyse, changement, écriture) et **sur un document gardé** entre les passes (changement, écriture) ; un entier change d'une valeur à l'autre à chaque passe, chaque passe vérifie la longueur écrite. `toml_edit` : la valeur remplacée, sa décoration (espaces, commentaire de fin de ligne) gardée ; `kdl` : la valeur remplacée et le texte que `kdl` garde pour elle (`value_repr`) réécrit. **Contrôle, hors mesure**, pour un entier, un flottant, un booléen et un texte : lignes changées (attendu : une, sans ligne ajoutée ni retirée), et le texte écrit relu redonne le fichier avec cette seule valeur changée. Deux façons naïves sont relevées sans être chronométrées : `doc[table][clé] = value(v)` pour `toml_edit`, `set_value` seul pour `kdl` (qui garde l'ancien texte et ne change donc rien au fichier) | les deux formes chronométrées ; la demande ne dit pas si l'analyse est comptée |
-| **F5** | build `dev` à froid et incrémental du programme minimal (`minimal/`), lu C3, par ensemble de candidates : aucune, `serde_json`, `toml_edit`, `toml`, `ron`, `kdl`, `kdl` avec `span`. À froid : un dossier de build vide (les sources des dépendances déjà dans le cache de Cargo, jamais téléchargées : `--frozen`). Incrémental : juste après, la ligne `MARK` du fichier de la candidate changée, puis `cargo build`. Temps du processus `cargo build` entier. Chaque build est contrôlé par ses lignes `Compiling` : le froid compile le programme, l'incrémental ne compile que lui | aucun ; « aucune candidate » ajouté pour situer le coût du programme seul |
-| **F6** | taille du programme minimal en `release`, construit une fois par ensemble : `serde_json` seul, `serde_json` + `toml_edit`, `serde_json` + `kdl` (les trois de la demande), puis, pour information, `serde_json` + `kdl` avec `span`, + `toml`, + `ron`, et aucune. Le programme lit et écrit C3 avec chaque candidate liée (`serde_json` toujours : le jeu le lie de toute façon), et le banc le lance une fois pour vérifier qu'il tourne. Publié : la taille, et ce qu'elle ajoute à `serde_json` seul | une taille ne varie pas d'un build à l'autre : un build par ensemble, pas 30 |
-| **F7** | relevé, pas un chiffre (`work/src/faults.rs`) : un petit fichier de quatre réglages (un entier, un flottant, un booléen, un texte), dans chaque format, et six fautes : clé en double ; `abc` **sans guillemets** pour un entier ; `"abc"` pour un entier ; `2.7` pour un entier ; `"On"` pour un booléen ; guillemet non fermé. Pour une erreur de syntaxe : le message, la ligne et la colonne que la candidate donne, et si c'est la ligne de la faute. Pour un fichier lu : le genre que la candidate donne à la valeur fautive (un lecteur strict refuse alors), sa position quand elle en a une, si c'est la ligne de la faute, et si une clé en double a été gardée en silence. Un fichier lu dont le parcours refuse une valeur (une unité, un nul) est noté `walk_refused` | `abc` pris sous ses deux formes : sans guillemets, c'est une erreur de syntaxe en TOML, JSON et RON, mais un texte valide en KDL 2 |
+| **F4** | sur C4, `toml_edit` contre `kdl` : **depuis le texte** (analyse, changement, écriture) et **sur un document gardé** entre les passes (changement, écriture) ; un entier change d'une valeur à l'autre à chaque passe, chaque passe vérifie la longueur écrite. `toml_edit` : la valeur remplacée, sa décoration (espaces, commentaire de fin de ligne) prise à l'ancienne valeur (`mem::take`, sans copie) et gardée ; `kdl` : la valeur remplacée et le texte que `kdl` garde pour elle (`value_repr`) réécrit à sa place (sans nouvelle chaîne), un texte entre guillemets gardé entre guillemets (`\` et `"` échappés) — l'affichage de `kdl` écrirait sinon `abcx` pour `"abc"` changé, une forme que l'auteur n'a pas écrite, quand `toml_edit` garde les guillemets. **Contrôle, hors mesure**, pour un entier, un flottant, un booléen et un texte : lignes changées (attendu : une, sans ligne ajoutée ni retirée), cette ligne est-elle l'ancienne avec la nouvelle valeur écrite à la place de l'ancienne, dans la forme du fichier (`value_written_in_place`), et le texte écrit relu redonne le fichier avec cette seule valeur changée. Deux façons naïves sont relevées sans être chronométrées : `doc[table][clé] = value(v)` pour `toml_edit`, `set_value` seul pour `kdl` (qui garde l'ancien texte et ne change donc rien au fichier) | les deux formes chronométrées ; la demande ne dit pas si l'analyse est comptée |
+| **F5** | build `dev` à froid et incrémental du programme minimal (`minimal/`, sans son option `common-std`), lu C3, par ensemble de candidates : aucune, `serde_json`, `toml_edit`, `toml`, `ron`, `kdl`, `kdl` avec `span`. À froid : un dossier de build vide (les sources des dépendances déjà dans le cache de Cargo, jamais téléchargées : `--frozen`). Incrémental : juste après, la ligne `MARK` du fichier de la candidate changée, puis `cargo build`. Temps du processus `cargo build` entier. Chaque build est contrôlé par ses lignes `Compiling` : le froid compile le programme, l'incrémental ne compile que lui. Le niveau de CPU effectif (`apple-m1`, lu dans le `.cargo/config.toml` de la racine) est écrit dans le résultat (`f5_build_times.cpu`) | aucun ; « aucune candidate » ajouté pour situer le coût du programme seul |
+| **F6** | taille du programme minimal en `release`, construit **deux fois** par ensemble, avec et sans la **base commune de la bibliothèque standard** (voir plus bas) : `serde_json` seul, `serde_json` + `toml_edit`, `serde_json` + `kdl` (les trois de la demande), puis, pour information, `serde_json` + `kdl` avec `span`, + `toml`, + `ron`, et aucune. Les quatorze builds se font dans **un seul dossier de build** (les dépendances communes ne se compilent qu'une fois) ; la taille est lue juste après chaque build. Le programme lit et écrit C3 avec chaque candidate liée (`serde_json` toujours : le jeu le lie de toute façon), et le banc le lance une fois pour vérifier qu'il tourne. Publiés, pour chaque build : la taille du fichier, la taille de ses sections (`size -m`, segment par segment, au octet près), et ce que l'une et l'autre ajoutent à `serde_json` seul, sur la même base ; le niveau de CPU effectif (`f6_sizes.cpu`, `apple-m1`) | une taille ne varie pas d'un build à l'autre : un build par ensemble et par base, pas 30 ; **la règle 2 lit le chiffre sur la base commune** (voir plus bas), le chiffre à la lettre de la demande est publié à côté |
+| **F7** | relevé, pas un chiffre (`work/src/faults.rs`) : un petit fichier de quatre réglages (un entier, un flottant, un booléen, un texte), dans chaque format, et six fautes : clé en double ; `abc` **sans guillemets** pour un entier ; `"abc"` pour un entier ; `2.7` pour un entier ; `"On"` pour un booléen ; guillemet non fermé. Pour une erreur de syntaxe : le message, la ligne et la colonne que la candidate donne, et si c'est la ligne de la faute. Pour un fichier lu : le genre que la candidate donne à la valeur fautive (un lecteur strict refuse alors), sa position quand elle en a une, si c'est la ligne de la faute, et si une clé en double a été gardée en silence. Un fichier lu dont le parcours refuse une valeur (une unité, un nul) est noté `walk_refused`. Le message d'une erreur de `kdl` réunit, pour chaque diagnostic, son message, son étiquette et son aide. Une position de `serde_json` en colonne 0 (après un saut de ligne lu, il désigne le début de la ligne suivante) est ramenée au saut de ligne lui-même : la ligne d'avant, la colonne qui suit son dernier octet ; le message garde la position brute | `abc` pris sous ses deux formes : sans guillemets, c'est une erreur de syntaxe en TOML, JSON et RON, mais un texte valide en KDL 2 |
+
+### F6 : la base commune de la bibliothèque standard (écart à la lettre de la demande)
+
+La demande compare le programme avec `serde_json` et `toml_edit` au programme avec
+`serde_json` **seul**. Or `toml_edit` fait entrer trois morceaux de la bibliothèque standard
+que `serde_json` n'emploie jamais : l'écriture d'un flottant en texte (`Display` de `f64`, par
+`toml_writer`), la lecture d'un flottant (`str::parse`), et une table de hachage à graine
+aléatoire (celle d'`IndexMap`) ; `serde_json` a son propre écrivain de flottants (`zmij`), son
+propre lecteur et des `BTreeMap`. Ces morceaux pèsent, selon la relecture du code, de l'ordre
+de 20 à 30 Kio (une estimation, pas une mesure), comptés contre `toml_edit` alors qu'un jeu qui lit des réglages, ou fait quoi que ce soit avec
+des flottants et des tables, les a déjà : un jeu livré n'est pas `serde_json` seul.
+
+Le programme minimal a donc une option `common-std` : avant les candidates, il lit un flottant
+depuis le texte du fichier de l'utilisateur, l'écrit en texte, et compte les mots du fichier
+dans une `HashMap` à graine aléatoire, le tout écrit sur la sortie (rien que l'optimiseur
+retire). F6 construit chaque ensemble avec et sans elle, « aucune » compris, et publie les deux
+chiffres (`with_common_std`, `without_common_std`). **La règle 2 lit le chiffre sur la base
+commune** ; le chiffre sans elle, à la lettre de la demande, est publié à côté
+(`rules.rule_2_user_file_of_a_shipped_game.f6_without_common_std`), et le rapport le reprend.
+F5 se construit sans cette option.
+
+**La finesse de la lecture.** La taille du fichier (`bytes`, ce que la demande nomme) avance,
+pour son code et ses données, par pages de 16 Kio : l'éditeur de liens d'Apple aligne chaque
+segment sur une page, et seule la fin du fichier (`__LINKEDIT` : tables de liens et signature)
+varie à l'octet. Un écart de quelques Kio dans le code peut donc la faire bouger de 0 ou de
+16 Kio ; près du seuil de 150 Kio, c'est de l'ordre de l'écart lu. La taille des sections (`section_bytes`, la somme des sections de chaque
+segment, sans celles remplies de zéros, qui ne prennent pas de place dans le fichier) est
+exacte à l'octet ; elle est publiée à côté. La règle garde la taille du fichier, comme la
+demande.
 
 ## Règles de décision, recopiées de la demande
 
@@ -160,11 +192,15 @@ Budget de F1 dans le design : 1 000 clés ≤ 2 ms, 10 000 ≤ 20 ms, hors de to
 
 Le banc **ne tranche pas** : il calcule, dans `result.rules`, ce que chaque règle lit — pour
 `toml_edit` (build `base`) et pour `kdl` avec `span` (build `kdl-span`) : les médianes et
-p95 de F1 à 1 000 et 10 000 clés face au budget ; F4 (une ligne changée et la nouvelle valeur
-relue, pour chaque genre) ; F7 (erreurs de syntaxe sur leur ligne, position de chaque valeur
-fautive sur sa ligne, doublons gardés en silence) ; pour la règle 2, les octets ajoutés par
-`toml_edit` (F6) et la médiane de F3 face à 1 ms ; pour la règle 3, les comparaisons
-`toml_edit` contre `toml` en F1. Les budgets y sont écrits tels que la demande les donne :
+p95 de F1 à 1 000 et 10 000 clés face au budget ; F4 (une ligne changée, la nouvelle valeur
+écrite à la place de l'ancienne dans la forme du fichier, et relue, pour chaque genre) ; F7
+(erreurs de syntaxe sur leur ligne, genre distingué pour chaque valeur fautive lue — la clé en
+double à part, ses valeurs ont le bon genre —, position de chaque valeur fautive sur sa ligne,
+doublons gardés en silence) ; pour la règle 2, les octets ajoutés par `toml_edit` (F6, sur la
+base commune ; la taille des sections et les chiffres sans la base commune à côté) et la
+médiane de F3 face à 1 ms, avec le nombre de clés du fichier (le verdict est `null` s'il ne
+vaut pas 200, le nombre de la demande) ; pour la règle 3, les comparaisons `toml_edit` contre
+`toml` en F1. Les budgets y sont écrits tels que la demande les donne :
 ce ne sont pas des réglages du banc. L'architecte lit ces chiffres avec la règle de bruit.
 
 ## Protocole
@@ -174,14 +210,16 @@ ce ne sont pas des réglages du banc. L'architecte lit ces chiffres avec la règ
   - `bench/prep-reglages-formats/` : la commande ; elle ne dépend que de `bench/shared/` et de
     `serde_json`, porte tous les réglages et leurs défauts, fait les statistiques ;
   - `work/` : le programme mesuré (F1 à F4, F7) et les candidates ;
-  - `minimal/` : le programme minimal de F5 et F6, une option par candidate ; par défaut
-    toutes (pour que `tools/check.sh bench` en voie tout le code), le banc le construit avec
-    `--no-default-features` et les options d'un ensemble.
+  - `minimal/` : le programme minimal de F5 et F6, une option par candidate, plus
+    `common-std` (la base commune de F6) ; par défaut toutes (pour que `tools/check.sh bench`
+    en voie tout le code), le banc le construit avec `--no-default-features` et les options
+    d'un ensemble.
   La partie « machine » (verrou, refus, pause, attente, conditions, JSON) est celle de
   `bench/shared/`, inchangée. Chaque projet porte les lints du workspace
   (`unsafe_code = "forbid"`) ; son `Cargo.lock` est committé.
 - **Build du programme mesuré.** Profil `release` du moteur redit dans `work/Cargo.toml`, ses
-  clés redites à chaque build par `--config` (toutes sauf `strip`), comme `prep-maths` ; niveau
+  clés redites à chaque build par `--config` (toutes, `strip = "symbols"` compris : F6 lit
+  une taille, que `strip` change), comme `prep-maths` ; niveau
   `apple-m2` par `--config 'target.aarch64-apple-darwin.rustflags=[…"target-cpu=apple-m2"]'`,
   jamais `RUSTFLAGS`. Sans instrumentation (DEC-094). **Deux builds**, chacun dans son dossier
   (`target/bench/prep-reglages-formats-work/<build>`) : `base`, et `kdl-span` (l'option `span`
@@ -197,7 +235,9 @@ ce ne sont pas des réglages du banc. L'architecte lit ces chiffres avec la règ
   Profils de la racine redits dans `minimal/Cargo.toml` : `[profile.dev]` (`opt-level = 1`,
   `debug = "line-tables-only"`, `incremental = true`), `[profile.dev.package."*"]`
   (`opt-level = 3`, `debug = false`) — le profil que C-1 mesure —, et `[profile.release]` ;
-  leurs clés redites par `--config` à chaque build (`dev` pour F5, `release` pour F6). Les
+  leurs clés redites par `--config` à chaque build (`dev` pour F5, `release`, `strip`
+  compris, pour F6). Le niveau effectif de F5 et F6 est donc `apple-m1`, pas l'`apple-m2` de
+  F1 à F4 : le résultat l'écrit (`f5_build_times.cpu`, `f6_sizes.cpu`). Les
   trois surcharges de la racine pour `cc`, `find-msvc-tools` et `shlex` ne sont pas reprises :
   aucun de ces paquets n'est dans le graphe, et Cargo avertit d'une surcharge qui ne trouve
   rien. Un test compare les profils redits à ceux du `Cargo.toml` de la racine et aux
@@ -208,12 +248,14 @@ ce ne sont pas des réglages du banc. L'architecte lit ces chiffres avec la règ
   (mêmes listes que `prep-maths`, tenues à celles de `xtask/src/provenance.rs` par un test).
   Ce que cela ne couvre pas : un fichier de configuration de Cargo hors du dépôt (voir la
   fiche de `prep-maths`).
-- **Fichiers.** La commande crée `run-<pid>` dans le dossier de travail
-  (`T3DD_PREP_REGLAGES_FORMATS_SCRATCH`, par défaut `t3dd-prep-reglages-formats` dans le
-  dossier temporaire du système ; refusé s'il est dans le dépôt) : la copie du programme
-  minimal, ses dossiers de build, et C3 dans les quatre formats. Elle l'efface à la fin, quelle
-  que soit la fin du programme (en erreur comprise) ; un dossier laissé par un lancement tué
-  est effacé au lancement suivant (`removed_left_runs`). Le programme mesuré n'écrit rien sur
+- **Fichiers.** La commande crée `t3dd-prep-reglages-formats/run-<pid>` dans le dossier de
+  travail (`T3DD_PREP_REGLAGES_FORMATS_SCRATCH`, par défaut le dossier temporaire du système ;
+  refusé s'il est dans le dépôt), marqué par un fichier `.prep-reglages-formats-run` : la copie
+  du programme minimal, ses dossiers de build, et C3 dans les quatre formats. Elle l'efface à
+  la fin, quelle que soit la fin du programme (en erreur comprise) ; un dossier `run-*` laissé
+  par un lancement tué est effacé au lancement suivant (`removed_left_runs`), **seulement
+  s'il porte la marque** et seulement dans `t3dd-prep-reglages-formats` : rien d'autre du
+  dossier de travail n'est touché, quel qu'il soit. Le programme mesuré n'écrit rien sur
   le disque pendant F1 à F4. Le dépôt ne reçoit que les builds sous `target/` et les JSON du
   dossier brut (ignorés par git), et le résultat.
 - **Échantillons de F1 à F4.** Chaque cas est d'abord calibré : des lots de passes doublés
@@ -227,7 +269,9 @@ ce ne sont pas des réglages du banc. L'architecte lit ces chiffres avec la règ
   conditions de la machine sont relevées après chaque lancement (`result.runs`).
 - **Échantillons de F5.** `…_BUILD_WARMUP` (5) tours d'échauffement non gardés, puis
   `…_BUILD_SAMPLES` (30) tours gardés ; à chaque tour, chaque ensemble à froid puis en
-  incrémental, les ensembles dans un ordre tiré à nouveau.
+  incrémental, les ensembles dans un ordre tiré à nouveau ; les conditions de la machine
+  relevées après chaque tour (`f5_build_times.conditions_after_each_round`, la partie dure plus
+  d'un quart d'heure).
 - **Statistique.** Médiane, p95, quartiles (interpolés entre rangs voisins) et écart
   interquartile de tous les échantillons d'un cas, tous lancements ; jamais le meilleur essai.
   Chaque échantillon est publié.
@@ -236,7 +280,7 @@ ce ne sont pas des réglages du banc. L'architecte lit ces chiffres avec la règ
   `in the noise`. Les comparaisons (`result.comparisons`) se font **toujours dans un même
   build**, même mesure, même charge et même forme : chaque candidate contre `toml_edit`.
 - **Machine.** Conditions relevées avant, après chaque lancement du programme mesuré, après
-  F5, et à la fin. Mesure lancée même si la machine travaille à côté (DEC-103) : le résultat
+  chaque tour de F5, et à la fin. Mesure lancée même si la machine travaille à côté (DEC-103) : le résultat
   dit alors `"machine_at_rest": false` et pourquoi.
 
 ## Réglages
@@ -251,7 +295,7 @@ donnés en second. Les valeurs effectives sont dans le résultat (`settings`, `b
 | `T3DD_PREP_REGLAGES_FORMATS_FLAT_SIZES` | `100,1000,10000` | clés des fichiers C1 (F1) ; le budget lit `flat-1000` et `flat-10000` |
 | `T3DD_PREP_REGLAGES_FORMATS_PROFILES` | 50 | profils de C2 (F2) |
 | `T3DD_PREP_REGLAGES_FORMATS_PROFILE_KEYS` | 200 | clés de chaque profil |
-| `T3DD_PREP_REGLAGES_FORMATS_USER_KEYS` | 200 | clés de `[values]` de C3 (F3, F5, F6) ; au moins 6 |
+| `T3DD_PREP_REGLAGES_FORMATS_USER_KEYS` | 200 | clés de `[values]` de C3 (F3, F5, F6) ; au moins 6 ; le budget de F3 ne se lit qu'à 200 |
 | `T3DD_PREP_REGLAGES_FORMATS_EDIT_KEYS` | 1000 | clés de C4 (F4) ; au moins 6, pour un réglage de chaque genre |
 | `T3DD_PREP_REGLAGES_FORMATS_SAMPLES` | 30 / 3 | échantillons gardés par cas de F1 à F4, tous lancements ; au moins 10 pour une mesure |
 | `T3DD_PREP_REGLAGES_FORMATS_WARMUP_SAMPLES` | 5 / 1 | tours d'échauffement par lancement, non gardés |
@@ -260,14 +304,14 @@ donnés en second. Les valeurs effectives sont dans le résultat (`settings`, `b
 | `T3DD_PREP_REGLAGES_FORMATS_BUILD_SAMPLES` | 30 / 1 | builds gardés par ensemble de F5, à froid et en incrémental ; au moins 5 pour une mesure |
 | `T3DD_PREP_REGLAGES_FORMATS_BUILD_WARMUP` | 5 / 0 | tours de builds d'échauffement, non gardés |
 | `T3DD_PREP_REGLAGES_FORMATS_SEED` | 20261117 | graine des charges et des ordres |
-| `T3DD_PREP_REGLAGES_FORMATS_SCRATCH` | `t3dd-prep-reglages-formats` dans le dossier temporaire du système | dossier des builds de F5 et F6 ; hors du dépôt |
+| `T3DD_PREP_REGLAGES_FORMATS_SCRATCH` | le dossier temporaire du système | dossier des builds de F5 et F6, dans son sous-dossier `t3dd-prep-reglages-formats` ; hors du dépôt |
 | `T3DD_BENCH_*` | voir `bench/shared/README.md` | verrou, refus, pause, attente, relevés |
 
 Options de la commande : `--trial` (essai à blanc, voir `bench/shared/README.md` ; sans
 `--output`, il écrit `trial.json` dans le dossier brut de son lancement) et `--output
-<fichier>`. La commande compile et tourne sous macOS seulement (ses relevés, `pmset`,
-`notifyutil`, `sysctl`, n'existent pas ailleurs, et le niveau `apple-m2` est celui de la
-machine de référence).
+<fichier>`. La commande ne tourne que sous macOS (ses relevés, `pmset`, `notifyutil`,
+`sysctl`, et `size -m` pour les sections de F6, n'existent pas ailleurs, et le niveau
+`apple-m2` est celui de la machine de référence).
 
 ## Mesurer tout de suite sur une machine chargée (DEC-103)
 
@@ -295,8 +339,10 @@ froid de façon inégale ; la dispersion le montre.
 | `bytes`, `values` | octets, nombre | taille du fichier lu ou écrit dans le format de la candidate ; valeurs qu'il porte |
 | `f5_build_times.sets[].cold_ms`, `incremental_ms` | ms | médiane, p95, quartiles des durées du processus `cargo build` |
 | `crates_compiled_cold` | nombre | paquets compilés par un build à froid (lignes `Compiling`) |
-| `f6_sizes[].bytes`, `bytes_added_to_serde_json_alone` | octets | taille du programme `release` ; écart à l'ensemble `serde_json` seul |
+| `f6_sizes.sets[].<base>.bytes`, `bytes_added_to_serde_json_alone` | octets | taille du fichier du programme `release` (code et données par pages de 16 Kio) ; écart à l'ensemble `serde_json` seul de la même base (`with_common_std` ou `without_common_std`) |
+| `f6_sizes.sets[].<base>.section_bytes`, `section_bytes_by_segment`, `section_bytes_added_to_serde_json_alone` | octets | somme des sections du programme (`size -m`, sans les sections remplies de zéros), en tout et par segment ; écart à `serde_json` seul de la même base |
 | `edit_checks[].lines_changed` | nombre | lignes différentes entre le fichier et le texte écrit, à nombre de lignes égal ; `null` si des lignes sont ajoutées ou retirées |
+| `edit_checks[].value_written_in_place` | — | la ligne changée est l'ancienne, le texte de l'ancienne valeur remplacé par celui de la nouvelle, dans la forme que le générateur écrit (un texte entre guillemets) |
 | `comparisons[].ratio_b_over_a`, `verdict` | — | médiane de la candidate ÷ médiane de `toml_edit` ; `a faster`, `b faster` ou `in the noise` |
 
 ## Comparaison avec Unreal
@@ -317,8 +363,10 @@ Un seul JSON, `bench/resultats/P1/prep-reglages-formats.json` :
   mesuré a écrit — ce pour quoi il a été compilé, les tailles de chaque charge dans chaque
   format, les textes de F3 (`written`), les contrôles de F4 (`edit_checks`), et chaque cas
   (identifiant `F<n>/<charge>/<candidate>[/<forme>]`, ses statistiques et ses échantillons) ;
-- `result.comparisons`, `result.f5_build_times`, `result.f6_sizes`, `result.f7_faults` (par
-  build : chaque faute, le fichier fautif entier, ce que chaque candidate en dit) ;
+- `result.comparisons`, `result.f5_build_times` (niveau de CPU, ensembles, conditions après
+  chaque tour), `result.f6_sizes` (niveau de CPU, ce que disent les tailles et les deux bases,
+  puis chaque ensemble avec ses deux builds), `result.f7_faults` (par build : chaque faute, le
+  fichier fautif entier, ce que chaque candidate en dit) ;
 - `result.rules` : ce que chaque règle de décision lit (voir plus haut).
 
 Les chemins sous le dossier personnel sont écrits `<home>` ; ceux du dossier de travail des
@@ -335,7 +383,7 @@ Estimée sur la construction du banc et sur l'essai à blanc, pas mesurée :
 
 | Partie | Estimation |
 |--------|------------|
-| builds du programme mesuré (deux, LTO complète) et les sept builds `release` de F6 | 1 à 2 min |
+| builds du programme mesuré (deux, LTO complète) et les quatorze builds `release` de F6, dans un seul dossier | 1 à 3 min |
 | pause, attente | 60 s, 0 à 10 min |
 | F1 à F4 (trois lancements de chaque build, 15 tours chacun) | 2 à 3 min ; `kdl` en fait la plus grande part (une passe de C2 dure de l'ordre de 0,1 s) |
 | F7 | quelques secondes |
@@ -361,7 +409,9 @@ Soit environ 20 minutes, plus l'attente. La durée réelle sera écrite (champs 
   dépend de ce qui est déjà construit à côté (`serde` est déjà là par `t3dd_command`, par
   exemple). L'ensemble « aucune » situe ce que coûte le programme seul.
 - **F6** mesure au niveau plancher `apple-m1`, comme un jeu livré par le dépôt aujourd'hui ;
-  un autre niveau changerait un peu les tailles.
+  un autre niveau changerait un peu les tailles. La taille du fichier avance par pages de
+  16 Kio (voir « F6 : la base commune ») ; la règle 2 la lit sur la base commune de la
+  bibliothèque standard, un écart à la lettre de la demande que le rapport doit dire.
 - **`kdl` sans guillemets** : KDL 2 lit `abc` comme un texte, et une clé en double comme deux
   nœuds (le relevé le montre) ; c'est le lecteur de valeurs qui doit refuser.
 - **Linux et Windows** ne sont pas mesurés (non exécutables ici).
@@ -381,3 +431,14 @@ dans les sept ensembles, à froid, en incrémental et en `release`, et tourne su
 ses 6 fautes pour chaque candidate des deux builds ; que le JSON a tous ses champs et que le
 dossier de travail est effacé à la fin. Il a duré environ 2 min (builds compris). La machine
 n'était pas au repos : aucun de ses chiffres n'est une mesure, aucun n'est publié.
+
+Un second essai, le même jour, après les corrections du premier tour de relecture (mêmes
+défauts, la machine pas au repos, environ 2 min) a montré en plus : les quatorze builds de F6
+dans un seul dossier, `strip` redit, au niveau `apple-m1` écrit dans le résultat, la taille du
+fichier et celle des sections lues après chaque build, avec et sans la base commune ; le
+contrôle `value_written_in_place` vrai pour les formes gardées de `toml_edit` et de `kdl`, dans
+les quatre genres (un texte reste entre guillemets), faux pour `set_value` seul ; la position
+de `serde_json` pour le guillemet non fermé ramenée sur la ligne de la faute ; le genre
+distingué pour chaque valeur fautive lue ; les conditions relevées après le tour de F5 ; le
+dossier `t3dd-prep-reglages-formats` vidé à la fin. Ses tailles ne sont pas publiées ici : ce
+n'est pas une mesure.

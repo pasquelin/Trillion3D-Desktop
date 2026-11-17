@@ -16,7 +16,8 @@
 //!   checks each build;
 //! - it copies the minimal program (`minimal/`) into a scratch folder outside the repository,
 //!   with the toolchain file and the Cargo configuration of the root, and builds it there in
-//!   release once per set of candidates for its size (F6);
+//!   release twice per set of candidates, with and without the common part of the standard
+//!   library, for its size (F6);
 //! - it runs the measured program several times, the two builds in turn, and puts the samples
 //!   of the runs of a build together (F1 to F4), then reads F7 from each build;
 //! - it times the cold and the incremental builds of the minimal program, one set of
@@ -39,7 +40,7 @@
 //! | `T3DD_PREP_REGLAGES_FORMATS_BUILD_SAMPLES` | 30 (1) | builds kept per set of candidates of F5, cold and incremental each; at least 5 for a measure |
 //! | `T3DD_PREP_REGLAGES_FORMATS_BUILD_WARMUP` | 5 (0) | rounds of builds before them, not kept |
 //! | `T3DD_PREP_REGLAGES_FORMATS_SEED` | 20261117 | seed of the files and of the orders |
-//! | `T3DD_PREP_REGLAGES_FORMATS_SCRATCH` | the system's temporary folder, `t3dd-prep-reglages-formats` | folder of the builds of F5 and F6; outside the repository |
+//! | `T3DD_PREP_REGLAGES_FORMATS_SCRATCH` | the system's temporary folder | folder of the builds of F5 and F6, in its `t3dd-prep-reglages-formats`; outside the repository |
 
 mod summary;
 
@@ -78,11 +79,19 @@ const PROGRAM: &str = "prep-reglages-formats-work";
 /// The minimal program of F5 and F6, and the files of the root its copy takes.
 const MINIMAL: &str = "bench/prep-reglages-formats/minimal";
 const MINIMAL_PROGRAM: &str = "prep-reglages-formats-minimal";
-const ROOT_FILES: [&str; 2] = ["rust-toolchain.toml", ".cargo/config.toml"];
+const CARGO_CONFIG: &str = ".cargo/config.toml";
+const ROOT_FILES: [&str; 2] = ["rust-toolchain.toml", CARGO_CONFIG];
 /// The programs the bench runs, as `ps` names them.
 const MEASURED_PROGRAMS: &[&str] = &[PROGRAM, MINIMAL_PROGRAM];
 /// The level of the reference machine, for the timed program (an M2 Max).
 const CPU: &str = "apple-m2";
+/// The folder of the bench in the scratch folder, its run folders `run-<pid>` in it, and the
+/// file that marks a run folder as one of this bench's: only a marked folder is removed.
+const SCRATCH_FOLDER: &str = "t3dd-prep-reglages-formats";
+const RUN_PREFIX: &str = "run-";
+const RUN_MARKER: &str = ".prep-reglages-formats-run";
+/// The common part of the standard library of the minimal program (F6), an option of its own.
+const COMMON_STD: &str = "common-std";
 
 /// The sets of candidates of F5, each with the file of the minimal program that holds its
 /// `MARK`, the line an incremental build changes.
@@ -107,14 +116,19 @@ const SIZE_SETS: [(&str, &str); 7] = [
     ("none", ""),
 ];
 
+/// The two builds of each set of F6: with the common part of the standard library, and
+/// without it.
+const BASES: [(&str, bool); 2] = [("with_common_std", true), ("without_common_std", false)];
+
 /// The release profile of `work/Cargo.toml` and `minimal/Cargo.toml`, given again by
 /// `--config`: a configuration file of Cargo would change it otherwise, while `--config`
-/// comes before every file.
-const PINNED_RELEASE: [&str; 7] = [
+/// comes before every file. `strip` with the others: F6 reads a size, which it changes.
+const PINNED_RELEASE: [&str; 8] = [
     "profile.release.opt-level=3",
     "profile.release.lto=\"fat\"",
     "profile.release.codegen-units=1",
     "profile.release.panic=\"abort\"",
+    "profile.release.strip=\"symbols\"",
     "profile.release.debug-assertions=false",
     "profile.release.overflow-checks=false",
     "profile.release.incremental=false",
@@ -222,6 +236,8 @@ struct PrepReglagesFormats {
     removed_left_runs: Vec<String>,
     versions: Value,
     toolchain: Value,
+    /// The level the minimal program is built at (F5, F6).
+    floor_cpu: String,
     sizes: Value,
     loads: Value,
 }
@@ -297,7 +313,7 @@ fn read_params(root: &Path, trial: bool) -> Result<Params, Stop> {
     };
     let scratch = match setting_text("T3DD_PREP_REGLAGES_FORMATS_SCRATCH")? {
         Some(path) => PathBuf::from(path),
-        None => std::env::temp_dir().join("t3dd-prep-reglages-formats"),
+        None => std::env::temp_dir(),
     };
     let absolute = if scratch.is_absolute() {
         scratch
@@ -406,6 +422,15 @@ fn work_build_args(variant: &Variant) -> Vec<String> {
     args
 }
 
+/// `features`, a list of options, with `option` added when there is one.
+fn with_option(features: &str, option: Option<&str>) -> String {
+    match option {
+        Some(o) if features.is_empty() => o.to_owned(),
+        Some(o) => format!("{features},{o}"),
+        None => features.to_owned(),
+    }
+}
+
 /// The build of the minimal program with the candidates `features`, in release or dev, into
 /// `target`, run in its copy.
 fn minimal_build_args(features: &str, release: bool, target: &Path) -> Vec<String> {
@@ -453,17 +478,18 @@ fn samples_of_run(total: u64, runs: u64, run: u64) -> u64 {
     total / runs + u64::from(run < total % runs)
 }
 
-/// The run folders an interrupted run left: this bench holds the machine's lock, no other run
-/// of it is going on.
-fn remove_left_runs(scratch: &Path) -> Result<Vec<String>, Stop> {
+/// The run folders an interrupted run left in `own`, the bench's folder in the scratch folder:
+/// this bench holds the machine's lock, no other run of it is going on. Only a folder that
+/// holds the marker of a run is removed.
+fn remove_left_runs(own: &Path) -> Result<Vec<String>, Stop> {
     let mut removed = Vec::new();
-    let Ok(entries) = std::fs::read_dir(scratch) else {
+    let Ok(entries) = std::fs::read_dir(own) else {
         return Ok(removed);
     };
     for entry in entries.flatten() {
         let name = entry.file_name().to_string_lossy().into_owned();
-        if name.starts_with("run-") {
-            let path = entry.path();
+        let path = entry.path();
+        if name.starts_with(RUN_PREFIX) && path.join(RUN_MARKER).is_file() {
             std::fs::remove_dir_all(&path).map_err(failed_at(&path))?;
             removed.push(name);
         }
@@ -510,9 +536,60 @@ fn parsed(text: &str) -> Result<Value, Stop> {
     serde_json::from_str(text).map_err(|e| Stop::Failed(e.to_string()))
 }
 
-/// The JSON file at `path`.
+/// The JSON file at `path`; a failure names it.
 fn read_json(path: &Path) -> Result<Value, Stop> {
-    parsed(&std::fs::read_to_string(path).map_err(failed_at(path))?)
+    let text = std::fs::read_to_string(path).map_err(failed_at(path))?;
+    serde_json::from_str(&text).map_err(|e| Stop::Failed(format!("{}: {e}", path.display())))
+}
+
+/// The level the minimal program is built at: the `target-cpu` of the root's
+/// `.cargo/config.toml`, which its copy takes; its comments left out.
+fn floor_cpu(config: &str) -> Option<&str> {
+    config
+        .lines()
+        .filter(|l| !l.trim_start().starts_with('#'))
+        .find_map(|l| {
+            let rest = &l[l.find("target-cpu=")? + "target-cpu=".len()..];
+            Some(&rest[..rest.find('"')?])
+        })
+}
+
+/// The sizes of the sections of the program at `path`, segment by segment, as `size -m` gives
+/// them (bytes, sections filled with zeros left out: they take no room in the file); and their
+/// total.
+fn section_sizes(path: &Path) -> Result<(Map<String, Value>, u64), Stop> {
+    let text = output_of("size", Command::new("size").arg("-m").arg(path)).map_err(Stop::Failed)?;
+    let sizes = sections_of(&text);
+    let total = sizes.values().filter_map(Value::as_u64).sum();
+    Ok((sizes, total))
+}
+
+/// The bytes of the sections of each segment, in the output of `size -m`.
+fn sections_of(text: &str) -> Map<String, Value> {
+    let mut out = Map::new();
+    let mut segment: Option<String> = None;
+    for line in text.lines() {
+        if let Some(rest) = line.strip_prefix("Segment ") {
+            segment = rest.split(':').next().map(str::to_owned);
+        } else if let (Some(segment), Some(rest)) =
+            (&segment, line.trim_start().strip_prefix("Section "))
+        {
+            let Some((_, value)) = rest.split_once(": ") else {
+                continue;
+            };
+            if value.contains("zerofill") {
+                continue;
+            }
+            let bytes = value
+                .split_whitespace()
+                .next()
+                .and_then(|n| n.parse::<u64>().ok())
+                .unwrap_or_default();
+            let entry = out.entry(segment.clone()).or_insert(json!(0));
+            *entry = json!(entry.as_u64().unwrap_or_default() + bytes);
+        }
+    }
+    out
 }
 
 /// One build, timed: its wall time in seconds, and its log.
@@ -554,43 +631,67 @@ impl PrepReglagesFormats {
         Ok(self.run_folder()?.join("minimal"))
     }
 
-    /// F6: the minimal program built in release once per set; its size, and a run of it on the
-    /// user file in each format.
+    /// F6: the minimal program built in release twice per set, with and without the common part
+    /// of the standard library, all builds in one build folder (the dependencies of the sets
+    /// built once); after each build, its size and the sizes of its sections, and a run of it
+    /// on the user file in each format.
     fn sizes(&self, loads: &Path) -> Result<Value, Stop> {
         let copy = self.minimal_copy()?;
-        let f6 = self.run_folder()?.join("f6");
-        let mut out = Vec::new();
+        let target = self.run_folder()?.join("f6");
+        let program = target.join("release").join(MINIMAL_PROGRAM);
+        let mut sets = Vec::new();
         for (set, features) in SIZE_SETS {
-            eprintln!("prep-reglages-formats: F6, release build of {set}");
-            let target = f6.join(set);
-            let args = minimal_build_args(features, true, &target);
-            timed_build(&copy, &args)?;
-            let program = target.join("release").join(MINIMAL_PROGRAM);
-            let bytes = std::fs::metadata(&program)
-                .map_err(failed_at(&program))?
-                .len();
-            let printed = output_of(MINIMAL_PROGRAM, Command::new(&program).arg(loads))
-                .map_err(Stop::Failed)?;
-            out.push(json!({
-                "set": set,
-                "features": features,
-                "bytes": bytes,
-                "output_bytes": printed.len(),
-                "build": format!("(cd <minimal copy> && cargo {})", command_line(&args)),
-            }));
+            let mut of_set = json!({ "set": set, "features": features });
+            for (base, with_common) in BASES {
+                eprintln!("prep-reglages-formats: F6, release build of {set}, {base}");
+                let features = with_option(features, with_common.then_some(COMMON_STD));
+                timed_build(&copy, &minimal_build_args(&features, true, &target))?;
+                let bytes = std::fs::metadata(&program)
+                    .map_err(failed_at(&program))?
+                    .len();
+                let (sections, section_bytes) = section_sizes(&program)?;
+                let printed = output_of(MINIMAL_PROGRAM, Command::new(&program).arg(loads))
+                    .map_err(Stop::Failed)?;
+                of_set[base] = json!({
+                    "features": features,
+                    "bytes": bytes,
+                    "section_bytes": section_bytes,
+                    "section_bytes_by_segment": sections,
+                    "output_bytes": printed.len(),
+                    "build": format!(
+                        "(cd <minimal copy> && cargo {})",
+                        command_line(&minimal_build_args(&features, true, Path::new("<target>")))
+                    ),
+                });
+            }
+            sets.push(of_set);
         }
-        if let Some(alone) = out
-            .iter()
-            .find(|s| s["set"] == "serde_json")
-            .and_then(|s| s["bytes"].as_u64())
-        {
-            for s in &mut out {
-                if let Some(bytes) = s["bytes"].as_u64() {
-                    s["bytes_added_to_serde_json_alone"] = json!(bytes as i64 - alone as i64);
+        for (base, _) in BASES {
+            let alone = sets
+                .iter()
+                .find(|s| s["set"] == "serde_json")
+                .map(|s| (s[base]["bytes"].as_u64(), s[base]["section_bytes"].as_u64()));
+            let Some((Some(alone), Some(alone_sections))) = alone else {
+                continue;
+            };
+            for s in &mut sets {
+                let one = &mut s[base];
+                if let (Some(bytes), Some(sections)) =
+                    (one["bytes"].as_u64(), one["section_bytes"].as_u64())
+                {
+                    one["bytes_added_to_serde_json_alone"] = json!(bytes as i64 - alone as i64);
+                    one["section_bytes_added_to_serde_json_alone"] =
+                        json!(sections as i64 - alone_sections as i64);
                 }
             }
         }
-        Ok(json!(out))
+        Ok(json!({
+            "cpu": self.floor_cpu,
+            "size": "bytes: the length of the file, which the linker lays out in whole pages of 16 KiB; section_bytes: the sections of its segments, from `size -m`, to the byte",
+            "with_common_std": "each set also does what any reader of a settings file takes from the standard library (a float read and written as text, a hash map with a random seed): the rule 2 reads these",
+            "without_common_std": "each set does only its candidates' work (the letter of the demand)",
+            "sets": sets,
+        }))
     }
 
     /// F5: the cold and the incremental builds of each set, in rounds whose order is drawn
@@ -607,6 +708,7 @@ impl PrepReglagesFormats {
         let mut draw = Order(p.seed ^ 0xf5);
         let mut mark = 0u64;
         let rounds = p.build_warmup + p.build_samples;
+        let mut conditions_after_rounds = Vec::new();
         for round in 0..rounds {
             eprintln!("prep-reglages-formats: F5, round {} of {rounds}", round + 1);
             for k in (1..order.len()).rev() {
@@ -647,8 +749,12 @@ impl PrepReglagesFormats {
                     incremental[k].push(seconds * 1e3);
                 }
             }
+            conditions_after_rounds.push(json!({
+                "round": round,
+                "kept": round >= p.build_warmup,
+                "conditions": context.machine.conditions(),
+            }));
         }
-        let conditions_after = context.machine.conditions();
         let sets: Vec<Value> = BUILD_SETS
             .iter()
             .enumerate()
@@ -670,12 +776,13 @@ impl PrepReglagesFormats {
             })
             .collect();
         Ok(json!({
+            "cpu": self.floor_cpu,
             "profile": "dev (the root's [profile.dev] and [profile.dev.package.\"*\"], restated)",
             "cold": "an empty build folder; the sources of the dependencies already in Cargo's cache, never fetched",
             "incremental": "the MARK line of the candidate's file changed, right after the cold build",
             "rounds_of_warmup": p.build_warmup,
             "sets": sets,
-            "conditions_after": conditions_after,
+            "conditions_after_each_round": conditions_after_rounds,
         }))
     }
 }
@@ -760,14 +867,17 @@ impl Bench for PrepReglagesFormats {
     fn build(&mut self, context: &Context) -> Result<(), Stop> {
         let root = &context.root;
         let p = self.params()?;
-        // The scratch folder: its run folder, removed at the end whatever happens; the run
-        // folders an interrupted run left, removed first.
-        std::fs::create_dir_all(&p.scratch).map_err(failed_at(&p.scratch))?;
-        let removed = remove_left_runs(&p.scratch)?;
-        let folder = p.scratch.join(format!("run-{}", std::process::id()));
+        // The bench's folder in the scratch folder: its run folder, marked, removed at the end
+        // whatever happens; the run folders an interrupted run left, removed first.
+        let own = p.scratch.join(SCRATCH_FOLDER);
+        std::fs::create_dir_all(&own).map_err(failed_at(&own))?;
+        let removed = remove_left_runs(&own)?;
+        let folder = own.join(format!("{RUN_PREFIX}{}", std::process::id()));
         std::fs::create_dir_all(&folder).map_err(failed_at(&folder))?;
         self.removed_left_runs = removed;
-        self.run_folder = Some(RunFolder(folder));
+        self.run_folder = Some(RunFolder(folder.clone()));
+        let marker = folder.join(RUN_MARKER);
+        std::fs::write(&marker, "").map_err(failed_at(&marker))?;
 
         let work = root.join(WORK);
         let minimal = root.join(MINIMAL);
@@ -829,6 +939,11 @@ impl Bench for PrepReglagesFormats {
         for file in ROOT_FILES {
             copy_file(&root.join(file), &copy.join(file))?;
         }
+        let config = copy.join(CARGO_CONFIG);
+        let config = std::fs::read_to_string(&config).map_err(failed_at(&config))?;
+        self.floor_cpu = floor_cpu(&config)
+            .ok_or_else(|| Stop::Failed(format!("{CARGO_CONFIG}: no target-cpu")))?
+            .to_owned();
         let copied_toolchain = text_in(&copy, "rustc", &["-vV"]).map_err(Stop::Failed)?;
         if copied_toolchain != toolchain {
             return Err(Stop::Failed(format!(
@@ -931,6 +1046,7 @@ impl Bench for PrepReglagesFormats {
             &faults,
             &self.sizes,
             &comparisons,
+            p.user_keys,
         );
         let builds: Vec<Value> = VARIANTS
             .iter()
@@ -1033,22 +1149,63 @@ mod tests {
             let of_root = section(&root, header);
             assert!(of_root.len() >= 2, "{header}");
             for manifest in ["work/Cargo.toml", "minimal/Cargo.toml"] {
-                let ours = section(&read(manifest), header);
                 if manifest.starts_with("work") && header != "[profile.release]" {
                     continue;
                 }
+                let ours = section(&read(manifest), header);
                 assert_eq!(ours, of_root, "{manifest} {header}");
             }
             for (key, value) in of_root {
-                if key == "strip" {
-                    continue;
-                }
                 let given = pinned
                     .iter()
                     .find_map(|s| s.strip_prefix(&format!("{prefix}{key}=")));
                 assert_eq!(given, Some(value.as_str()), "{header} {key}");
             }
         }
+    }
+
+    #[test]
+    fn the_level_of_the_minimal_program_is_the_floor_of_the_root() {
+        let config = std::fs::read_to_string(
+            Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join("../..")
+                .join(CARGO_CONFIG),
+        )
+        .unwrap_or_default();
+        assert_eq!(floor_cpu(&config), Some("apple-m1"));
+        assert_eq!(floor_cpu("# \"target-cpu=apple-m2\"\nx = 1\n"), None);
+    }
+
+    #[test]
+    fn the_sections_are_read_segment_by_segment() {
+        let text = "Segment __PAGEZERO: 4294967296 (zero fill) \nSegment __TEXT: 32768\n\tSection __text: 15384\n\tSection __const: 269\n\ttotal 15653\nSegment __DATA: 16384\n\tSection __data: 32\n\tSection __bss: 344 (zerofill)\n\ttotal 376\nSegment __LINKEDIT: 32768\ntotal 4295065600\n";
+        let sections = sections_of(text);
+        assert_eq!(sections.get("__TEXT"), Some(&json!(15653)));
+        assert_eq!(sections.get("__DATA"), Some(&json!(32)));
+        assert_eq!(sections.len(), 2);
+    }
+
+    #[test]
+    fn an_option_is_added_to_a_set() {
+        assert_eq!(with_option("", Some(COMMON_STD)), COMMON_STD);
+        assert_eq!(with_option("json", Some(COMMON_STD)), "json,common-std");
+        assert_eq!(with_option("json", None), "json");
+    }
+
+    #[test]
+    fn only_the_marked_run_folders_are_removed() {
+        let own =
+            std::env::temp_dir().join(format!("{SCRATCH_FOLDER}-test-{}", std::process::id()));
+        let (marked, unmarked) = (own.join("run-1"), own.join("run-2"));
+        let made = std::fs::create_dir_all(&marked)
+            .and_then(|()| std::fs::create_dir_all(&unmarked))
+            .and_then(|()| std::fs::write(marked.join(RUN_MARKER), ""));
+        assert!(made.is_ok(), "{made:?}");
+        let removed = remove_left_runs(&own).map_err(|_| ());
+        let kept = unmarked.is_dir();
+        let _ = std::fs::remove_dir_all(&own);
+        assert_eq!(removed, Ok(vec!["run-1".to_owned()]));
+        assert!(kept);
     }
 
     #[test]
@@ -1182,6 +1339,7 @@ mod tests {
             release.iter().filter(|a| *a == "--config").count(),
             PINNED_RELEASE.len()
         );
+        assert!(release.contains(&"profile.release.strip=\"symbols\"".to_owned()));
         assert!(!release.contains(&"--features".to_owned()));
     }
 }

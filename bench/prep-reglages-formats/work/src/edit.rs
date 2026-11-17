@@ -4,7 +4,7 @@
 
 use crate::data::{Format, Load, Node, Val, write};
 use crate::read::Reader;
-use crate::tally::{ROOT, Tally, entry_hash, extend};
+use crate::tally::{ROOT, Scalar, Tally, entry_hash, extend};
 use serde_json::{Value, json};
 
 /// The table of the settings in a settings file.
@@ -22,7 +22,8 @@ pub fn toml_edit_set(
         .and_then(|t| t.get_mut(key))
         .and_then(toml_edit::Item::as_value_mut)
         .ok_or_else(|| format!("{key}: not found"))?;
-    let decor = slot.decor().clone();
+    // Taken, not copied: the old value is dropped right after.
+    let decor = std::mem::take(slot.decor_mut());
     *slot = crate::write::toml_edit_value(value);
     *slot.decor_mut() = decor;
     Ok(())
@@ -46,16 +47,42 @@ fn kdl_entry<'a>(
         .ok_or_else(|| format!("{key}: not found"))
 }
 
-/// `kdl`: the value replaced, and the text kdl keeps for it (`value_repr`) written again; the
-/// spaces around it kept.
+/// `kdl`: the value replaced, and the text kdl keeps for it (`value_repr`) written again in its
+/// own place; the spaces around it kept. A text the file quotes stays quoted: kdl's display
+/// would write it bare when it can, which changes the form the author wrote (`toml_edit` keeps
+/// the quotes).
 pub fn kdl_set(doc: &mut kdl::KdlDocument, key: &str, value: &Val) -> Result<(), String> {
     let entry = kdl_entry(doc, key)?;
     let new = crate::write::kdl_value(value);
     if let Some(format) = entry.format_mut() {
-        format.value_repr = new.to_string();
+        write_kdl_repr(&mut format.value_repr, &new);
     }
     entry.set_value(new);
     Ok(())
+}
+
+/// `repr`, the text kdl keeps for a value, written again for `value`: quoted, `\` and `"`
+/// escaped, when it was quoted and `value` is a text; as kdl displays it otherwise.
+fn write_kdl_repr(repr: &mut String, value: &kdl::KdlValue) {
+    use std::fmt::Write as _;
+    let quoted = repr.starts_with('"');
+    repr.clear();
+    match value {
+        kdl::KdlValue::String(text) if quoted => {
+            repr.push('"');
+            for c in text.chars() {
+                if matches!(c, '\\' | '"') {
+                    repr.push('\\');
+                }
+                repr.push(c);
+            }
+            repr.push('"');
+        }
+        // Writing into a `String` does not fail.
+        other => {
+            let _ = write!(repr, "{other}");
+        }
+    }
 }
 
 /// `kdl`, with `set_value` alone: the text kdl keeps for the old value stays, and is what it
@@ -82,12 +109,21 @@ pub fn changed_lines(before: &str, after: &str) -> Option<usize> {
     )
 }
 
-/// The first key of the settings table holding a value of the kind of `like`, and its value.
-pub fn first_of_kind(load: &Load, like: IsKind) -> Option<(String, Val)> {
+/// The first key of the settings table holding a value of `kind` (as [`Scalar::kind`] names
+/// it), and its value.
+pub fn first_of_kind(load: &Load, kind: &str) -> Option<(String, Val)> {
     load.section(SECTION)?.iter().find_map(|i| match &i.node {
-        Node::Leaf(v) if like(v) => Some((i.key.clone(), v.clone())),
+        Node::Leaf(v) if v.scalar().kind() == kind => Some((i.key.clone(), v.clone())),
         _ => None,
     })
+}
+
+/// Whether `after` is `before` with the text of `old` at its end replaced by that of `new`, in
+/// `format`: the value written in place, in the form the file gives it.
+fn written_in_place(before: &str, after: &str, old: &Val, new: &Val, format: Format) -> bool {
+    before
+        .strip_suffix(old.text(format).as_str())
+        .is_some_and(|start| after.strip_prefix(start) == Some(new.text(format).as_str()))
 }
 
 /// The tally of `load` once `key` holds `new` instead of `old`, without positions.
@@ -101,15 +137,12 @@ fn tally_after(load: &Load, key: &str, old: &Val, new: &Val) -> Tally {
     tally
 }
 
-/// Whether a value is of a kind.
-pub type IsKind = fn(&Val) -> bool;
-
-/// The kinds of value an edit is checked on.
-pub const KINDS: [(&str, IsKind); 4] = [
-    ("integer", |v| matches!(v, Val::Int(_))),
-    ("float", |v| matches!(v, Val::Float(_))),
-    ("boolean", |v| matches!(v, Val::Bool(_))),
-    ("text", |v| matches!(v, Val::Text(_))),
+/// The kinds of value an edit is checked on, as [`Scalar::kind`] names them: one of each.
+const KINDS: [Scalar<'static>; 4] = [
+    Scalar::Int(0),
+    Scalar::Float(0.0),
+    Scalar::Bool(false),
+    Scalar::Text(""),
 ];
 
 /// A `toml_edit` document of `text`, to edit.
@@ -137,19 +170,28 @@ pub fn kdl_from_text(text: &str, key: &str, value: &Val) -> Result<String, Strin
     Ok(doc.to_string())
 }
 
-/// One way of editing, checked: the candidate, the way, the text before, the reader of the
-/// candidate, and the text written.
-type Form<'a> = (&'a str, &'a str, &'a str, Reader, Result<String, String>);
+/// One way of editing, checked: the candidate, the way, the format, the text before, the reader
+/// of the candidate, and the text written.
+type Form<'a> = (
+    &'a str,
+    &'a str,
+    Format,
+    &'a str,
+    Reader,
+    Result<String, String>,
+);
 
 /// What each way of editing does to the file, for each kind of value: lines changed (the
-/// demand: one), and whether the text written reads back to the file with that one value
-/// changed. Read on the load of F4, outside any timing.
+/// demand: one), whether that line is the old one with the new value written in place of the
+/// old, in the form the file gives it (a quoted text stays quoted), and whether the text
+/// written reads back to the file with that one value changed. Read on the load of F4, outside
+/// any timing.
 pub fn checks(load: &Load) -> Result<Value, String> {
     let toml = write(load, Format::Toml).text;
     let kdl_text = write(load, Format::Kdl).text;
     let mut out = Vec::new();
-    for (kind, like) in KINDS {
-        let (key, old) = first_of_kind(load, like).ok_or_else(|| format!("no {kind} value"))?;
+    for kind in KINDS.map(|s| s.kind()) {
+        let (key, old) = first_of_kind(load, kind).ok_or_else(|| format!("no {kind} value"))?;
         let new = old.changed();
         let expected = tally_after(load, &key, &old, &new);
         let plain_toml = toml_edit_parse(&toml).map(|mut doc| {
@@ -164,6 +206,7 @@ pub fn checks(load: &Load) -> Result<Value, String> {
             (
                 "toml_edit",
                 "kept decor",
+                Format::Toml,
                 &toml,
                 crate::read::toml_edit,
                 toml_edit_from_text(&toml, &key, &new),
@@ -171,6 +214,7 @@ pub fn checks(load: &Load) -> Result<Value, String> {
             (
                 crate::read::KDL,
                 "value_repr written again",
+                Format::Kdl,
                 &kdl_text,
                 crate::read::kdl,
                 kdl_from_text(&kdl_text, &key, &new),
@@ -178,6 +222,7 @@ pub fn checks(load: &Load) -> Result<Value, String> {
             (
                 "toml_edit",
                 "plain assignment (not timed)",
+                Format::Toml,
                 &toml,
                 crate::read::toml_edit,
                 plain_toml,
@@ -185,15 +230,21 @@ pub fn checks(load: &Load) -> Result<Value, String> {
             (
                 crate::read::KDL,
                 "set_value alone (not timed)",
+                Format::Kdl,
                 &kdl_text,
                 crate::read::kdl,
                 plain_kdl,
             ),
         ];
-        for (candidate, way, before, reader, after) in forms {
+        for (candidate, way, format, before, reader, after) in forms {
             let after = after?;
             let mut tally = Tally::default();
             let read = reader(&after, &mut tally);
+            let in_place = before
+                .lines()
+                .zip(after.lines())
+                .find(|(a, b)| a != b)
+                .is_some_and(|(a, b)| written_in_place(a, b, &old, &new, format));
             out.push(json!({
                 "candidate": candidate,
                 "way": way,
@@ -201,6 +252,7 @@ pub fn checks(load: &Load) -> Result<Value, String> {
                 "key": key,
                 "lines": before.lines().count(),
                 "lines_changed": changed_lines(before, &after),
+                "value_written_in_place": in_place,
                 "reads_back": read.is_ok(),
                 "holds_the_new_value": read.is_ok() && tally.without_positions() == expected,
                 "line_before": before.lines().find(|l| l.contains(key.as_str())),
@@ -237,7 +289,40 @@ mod tests {
         assert_eq!(kept.len(), 8);
         for check in kept {
             assert_eq!(check["lines_changed"], 1, "{check}");
+            assert_eq!(check["value_written_in_place"], true, "{check}");
             assert_eq!(check["holds_the_new_value"], true, "{check}");
         }
+    }
+
+    #[test]
+    fn a_quoted_text_stays_quoted_and_escaped() {
+        let mut repr = "\"abc\"".to_owned();
+        write_kdl_repr(&mut repr, &kdl::KdlValue::String("a\"b\\c".into()));
+        assert_eq!(repr, r#""a\"b\\c""#);
+        let mut repr = "abc".to_owned();
+        write_kdl_repr(&mut repr, &kdl::KdlValue::String("abcx".into()));
+        assert_eq!(repr, "abcx");
+        let mut repr = "12".to_owned();
+        write_kdl_repr(&mut repr, &kdl::KdlValue::Integer(13));
+        assert_eq!(repr, "13");
+    }
+
+    #[test]
+    fn a_value_in_place_is_the_old_line_with_the_new_text() {
+        let (old, new) = (Val::Text("ab".into()), Val::Text("abx".into()));
+        assert!(written_in_place(
+            "k = \"ab\"",
+            "k = \"abx\"",
+            &old,
+            &new,
+            Format::Toml
+        ));
+        assert!(!written_in_place(
+            "k \"ab\"",
+            "k abx",
+            &old,
+            &new,
+            Format::Kdl
+        ));
     }
 }

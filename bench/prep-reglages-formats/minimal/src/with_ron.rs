@@ -28,8 +28,7 @@ pub fn read_write(text: &str) -> Result<String, String> {
         return Err("no table of values".into());
     };
     let slot = values
-        .iter_mut()
-        .map(|(_, v)| v)
+        .values_mut()
         .find(|v| integer(v).is_some())
         .ok_or("no integer setting")?;
     let old = integer(slot).unwrap_or_default();

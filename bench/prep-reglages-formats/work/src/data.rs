@@ -1,8 +1,9 @@
 //! The loads of the bench (C1 to C4 of the demand), drawn from a seed, and their text in each
 //! format, with what a reader must give back.
 //!
-//! The draws are fixed by the commit, not settings: two measures of the same commit read the
-//! same files. The bounds below are the protocol, written once.
+//! The values are drawn from the seed setting; the bounds of the draws are fixed by the commit:
+//! two measures of the same commit and the same seed read the same files. The bounds below are
+//! the protocol, written once.
 
 use crate::tally::{Position, ROOT, SPLITMIX_GAMMA, Scalar, Sink, Tally, extend, finalise};
 
@@ -45,14 +46,16 @@ const GROUPS: [&str; 8] = [
 const NAMES: [&str; 8] = [
     "size", "count", "scale", "enabled", "mode", "bias", "distance", "rate",
 ];
+/// The number after the group of a dotted key is drawn in [0, GROUP_NUMBERS).
+const GROUP_NUMBERS: usize = 10;
 /// The selectors of the profile file, and the key that names the profile a profile extends.
 const SELECTORS: [&str; 5] = ["platform", "quality", "device", "network", "accessibility"];
 pub const EXTENDS_KEY: &str = "extends";
 /// The profile the first profile of a selector extends.
 const BASE_PROFILE: &str = "base";
-/// The sections of the user file besides its values (design §3.11: `[values]`, `[select]`,
-/// `[meta]`).
-const USER_SELECTS: usize = 3;
+/// The entries of the `[select]` table of the user file (design §3.11), one profile chosen per
+/// selector.
+const USER_SELECTIONS: usize = 3;
 // ------------------------------------------------------------------------------------------
 
 /// SplitMix64: the generator of every draw, one stream per load.
@@ -72,7 +75,7 @@ impl Rng {
 
     /// A whole number in [0, n).
     pub fn below(&mut self, n: usize) -> usize {
-        // n is small (a few thousands at most): the bias of a modulo is negligible.
+        // n is far below 2³²: the bias of a modulo is under n / 2⁶⁴.
         (self.next() % n as u64) as usize
     }
 
@@ -240,7 +243,7 @@ fn dotted_key(rng: &mut Rng, index: usize) -> String {
         "{}.{}{}.{}_{index}",
         DOMAINS[rng.below(DOMAINS.len())],
         GROUPS[rng.below(GROUPS.len())],
-        rng.below(10),
+        rng.below(GROUP_NUMBERS),
         NAMES[rng.below(NAMES.len())],
     )
 }
@@ -342,7 +345,7 @@ pub fn user(seed: u64, keys: usize) -> Load {
         Item::leaf("game_version", Val::Text("1.4.2".into())),
         Item::leaf("format_version", Val::Int(1)),
     ];
-    let select = (0..USER_SELECTS)
+    let select = (0..USER_SELECTIONS)
         .map(|i| Item::leaf(SELECTORS[i % SELECTORS.len()], Val::Text(format!("p{i}"))))
         .collect();
     Load {
