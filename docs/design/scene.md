@@ -186,7 +186,7 @@ couche 1  t3dd_reflect (lecteur à événements ReflectReader et parcours d'écr
                        ← base, alloc, collections, journal, reflect (sans serde), ecs, tasks,
                          command, settings, frame, module ;
                          toml_parser (lecture), toml_writer (clés et textes),
-                         zmij si Q-SC4 le retient, rustix si la règle 6 retient `once`
+                         zmij et memchr si les règles 4 et 7 les retiennent
 ```
 
 Une seule crate, `t3dd_scene`, sans script de build (DEC-094), sans macro procédurale à elle :
@@ -567,7 +567,7 @@ tranché au point 13 du tour d'accord, `core.md` l'écrit) :
 partent du même commit et créent chacune des objets dans le même document doivent obtenir des
 identifiants différents : une graine et un compteur rangés dans le document leur donneraient les
 mêmes. La graine de session est tirée par la façade au démarrage (`core.md` ; 63 bits d'entropie
-une fois le bit de famille réservé), ou fixée par `ids.session_seed` ; deux sessions données ont
+une fois le bit de famille réservé), ou fixée par `id.session_seed` ; deux sessions données ont
 une chance sur 2⁶³ de tirer la même graine (et une collision serait détectée, ci-dessous). Rien ne
 passe par l'horloge.
 
@@ -960,7 +960,7 @@ tranches dans le lot de service de la piste. Aucune collecte globale, aucun parc
 | 1. `scene.save` | frontière de la **piste d'édition** du document (§3.15) | rien à faire si la révision est celle du dernier enregistrement : `unchanged`, aucun fichier touché. Sinon : les **tranches sales** (celles qui contiennent un objet modifié, ou l'en-tête) sont listées |
 | 2. instantané | frontière de la piste d'édition, sous `scene.save.snapshot_budget_fraction` du pas nominal ; ce qui reste, au nœud S4 des lots de service suivants de la piste | chaque page d'objets d'une tranche sale est **copiée** (enregistrements et valeurs, en binaire, par colonnes) dans un tampon possédé, remis à un travail de fond. Une édition qui touche une page pas encore copiée la copie d'abord : l'instantané est l'état au moment de `scene.save`, sans verrou et sans arrêter l'édition |
 | 3. sérialiser | travail de fond en pas, un par tranche (§3.12) | écrivain canonique ; texte en mémoire |
-| 4. écrire | tâche déclarée bloquante, famille de service | les cinq temps de « Un enregistrement en cinq temps », ci-dessous : fichiers temporaires, synchronisation, fichier de reprise, copie de secours et renommages, fin |
+| 4. écrire | tâche déclarée bloquante, famille de service | « Comment la scène écrit ses fichiers », ci-dessous : la fiche d'enregistrement, puis chaque tranche par le mécanisme commun de `commandes.md` §3.4.1, puis la fiche close |
 | 5. fin | suite interne du travail (`commandes.md` §3.7.1), appliquée à la frontière de la piste d'édition | révision enregistrée, document propre si aucune édition n'a eu lieu entre-temps ; `scene.saved {document, revision, files, bytes}` |
 
 **Ce que fait une synchronisation sous macOS** (lu le 2026-11-17 dans le source de la bibliothèque
@@ -984,13 +984,67 @@ la documentation de `FlushFileBuffers`
 que des fichiers et des volumes (ce dernier réservé à un administrateur), pas des dossiers. Linux et
 Windows sont **conçus sans être mesurés** (machine de référence : macOS seul).
 
-**Ce que promet chaque valeur de `scene.save.sync`, et sur quel système.**
+**Comment la scène écrit ses fichiers : par le mécanisme commun** (`commandes.md` §3.4.1,
+`b561a7d` ; DEC-072). Une commande `persist` n'écrit un fichier que par
+`PersistCtx::replace_file(path, bytes)` : le contenu va dans un fichier temporaire du même dossier,
+qui remplace ensuite le fichier par un renommage (jamais un fichier à moitié écrit) ; la version
+précédente est d'abord gardée dans la **réserve de copies** commune, par un **lien dur** quand la
+réserve est sur le même système de fichiers et que celui-ci le permet (aucun octet copié, même pour
+une grosse tranche : c'est l'apport de ce design au mécanisme commun), par une copie sinon, jamais
+zéro copie (`persist.backups_kept`, `persist.backup_dir`, `backup.list`, `backup.restore` : réglages
+et commandes communs). La scène n'a **ni réglage ni commande de copie à elle**. Elle y ajoute ce qui
+est propre à un document en plusieurs fichiers :
+
+1. les tranches sales sont sérialisées hors de la frame (étape 3), avec l'empreinte (`ContentHash`)
+   de chacune ;
+2. une **fiche d'enregistrement** est écrite par `replace_file` dans le dossier de cache de
+   l'utilisateur, à côté de la réserve de copies, sous un nom tiré de l'identité du document (jamais
+   dans le projet, donc jamais dans le contrôle de version) : le numéro de l'enregistrement, et pour
+   chaque tranche son chemin, l'empreinte de l'ancienne et celle de la nouvelle, l'état « en cours » ;
+3. chaque tranche est écrite par `replace_file`, le fichier racine en dernier ;
+4. la fiche est réécrite à l'état « clos ».
+
+**Une coupure au milieu, et ce qu'on en voit.** Un document en tranches n'est pas enregistré d'un
+bloc : une coupure pendant le temps 3 laisse des tranches nouvelles et des anciennes. À l'ouverture
+d'un document dont la fiche est « en cours », le lecteur ne **réécrit rien** (l'ouverture est une
+lecture) ; il compare l'empreinte de chaque tranche listée :
+
+| Ce qu'il trouve | Ce qui est dit, et ce qu'on peut faire |
+|-----------------|----------------------------------------|
+| toutes les tranches ont l'empreinte nouvelle | rien à signaler : l'enregistrement est allé au bout ; le prochain `scene.save` clôt la fiche |
+| des tranches nouvelles et des anciennes | `scene.save_interrupted {document, save, tranches}` : le document mélange deux enregistrements ; il s'ouvre **en lecture seule** ; `scene.reload {backup: 1}` remet l'enregistrement précédent (pour chaque tranche remplacée par l'enregistrement coupé, la copie qu'il a gardée dans la réserve) ; `scene.save` accepte le mélange tel quel (commande explicite) |
+| une tranche qui n'a ni l'une ni l'autre empreinte | `scene.save_torn {document, save, tranches}` : un autre outil l'a changée depuis ; lecture seule, mêmes deux issues |
+
+Les fichiers temporaires d'un remplacement coupé sont l'affaire du mécanisme commun.
+
+Tests, par injection de faute (un point d'échec de test entre deux tranches, compilé seulement pour
+les tests de la crate) : `save_stops_between_tranches_is_detected` (arrêt après la moitié des
+tranches : `save_interrupted`, lecture seule) ; `save_interrupted_restores_previous_by_backup`
+(`scene.reload {backup: 1}` redonne l'enregistrement d'avant, octet pour octet) ;
+`save_torn_is_read_only` ; `save_keeps_backup_by_link` (chaque tranche remplacée a sa copie dans
+la réserve, par lien quand le système le permet).
+
+**Ce que garantit un enregistrement, selon le système**, tel que le mécanisme commun l'écrit (un
+fichier temporaire puis un renommage) et d'après les sources ci-dessus : chaque tranche est
+l'ancienne ou la nouvelle, jamais à moitié écrite (macOS : la page `rename(2)` dit qu'une instance
+du nouveau nom existe toujours, même après un arrêt au milieu ; Linux : idem ; Windows : le
+remplacement par `MoveFileExW` `[à vérifier : documentation de Microsoft]`). Ce que le mécanisme
+commun synchronise, et donc la durabilité quand la commande répond, est à `commandes.md` §3.4.1. Le
+document entier, lui, n'est jamais enregistré d'un bloc : c'est ce que la fiche détecte.
+
+**Un enregistrement en lot, synchronisé une fois : point ouvert** (§13). Ce design avait conçu un
+enregistrement en cinq temps, que le mécanisme commun ne fait pas encore : toutes les tranches
+écrites en fichiers temporaires et **synchronisées avant** le premier renommage, puis les copies et
+les renommages. Il apporterait deux choses : un enregistrement coupé se **complète** (les
+temporaires sont complets et durables) au lieu d'être seulement détecté ; et, sous macOS, **une**
+vidange du disque par enregistrement au lieu d'une par tranche. Ce que chaque synchronisation
+ferait, mesuré pour cet amendement par le banc préparatoire (Q-SC6, règle 6) :
 
 | Valeur | Ce qui est fait | macOS (APFS) | Linux | Windows | Coût |
 |--------|-----------------|--------------|-------|---------|------|
-| `full` (défaut) | `sync_all` sur chaque fichier temporaire, puis sur le fichier de reprise, avant tout renommage ; après les renommages, `sync_all` sur le dossier (macOS, Linux) | chaque tranche est l'ancienne ou la nouvelle, complète ; un enregistrement coupé est détecté et achevé à l'ouverture (ci-dessous) ; la durabilité des **renommages** quand la commande répond reste `[à vérifier : documentation d'Apple]` | les mêmes promesses, et les renommages sont durables (`fsync` du dossier, page citée) | chaque tranche est l'ancienne ou la nouvelle `[à vérifier : remplacement atomique par MoveFileExW, documentation de Microsoft]` ; un enregistrement coupé est détecté ; la durabilité des renommages n'est **pas** promise (pas de synchronisation de dossier) | une vidange complète du disque par fichier sous macOS `[à mesurer : banc préparatoire, Q-SC6]` |
-| `once` | macOS seulement : `fsync` simple sur chaque fichier temporaire (`rustix::fs::fsync`), puis **un** `sync_all` sur le fichier de reprise, qui fait barrière ; ailleurs, `once` vaut `full` | les mêmes que `full`, par la barrière de `F_FULLFSYNC` que décrit `fcntl(2)` | = `full` | = `full` | une vidange par enregistrement ; `rustix` seulement si la règle 6 la retient (§12) |
-| `none` | aucune synchronisation | **aucune promesse** sur le contenu après un arrêt brutal du système : une tranche renommée peut être vide ou tronquée ; le fichier de reprise et l'empreinte de chaque tranche le **détectent** à l'ouverture tant que le fichier de reprise est là (ci-dessous), pas au-delà ; réservé aux essais et aux bancs | idem | idem | aucun |
+| `full` | `sync_all` sur chaque fichier temporaire, puis sur la fiche, avant tout renommage ; après les renommages, `sync_all` sur le dossier (macOS, Linux) | chaque tranche durable avant de remplacer l'ancienne ; la durabilité des **renommages** quand la commande répond `[à vérifier : documentation d'Apple]` | idem, et les renommages durables (`fsync` du dossier, page citée) | chaque tranche durable ; la durabilité des renommages n'est **pas** promise (pas de synchronisation de dossier) | une vidange complète du disque par fichier sous macOS `[à mesurer : banc préparatoire, Q-SC6]` |
+| `once` | macOS seulement : `fsync` simple sur chaque temporaire (`rustix::fs::fsync`), puis **un** `sync_all` sur la fiche, qui fait barrière ; ailleurs, `once` vaut `full` | les mêmes que `full`, par la barrière de `F_FULLFSYNC` que décrit `fcntl(2)` | = `full` | = `full` | une vidange par enregistrement |
+| `none` | aucune synchronisation | aucune promesse sur le contenu après un arrêt brutal : une tranche renommée peut être vide ou tronquée ; réservé aux essais et aux bancs | idem | idem | aucun |
 
 **`F_BARRIERFSYNC`, pesée.** La même page `fcntl(2)` décrit une barrière **sans vidange** :
 « ordonner deux phases d'opérations sur un ensemble de fichiers et garantir qu'aucun fichier ne peut
@@ -1001,65 +1055,22 @@ deux raisons écrites en §11 : elle ne rend **rien durable** quand la commande 
 personne qui voit « enregistré » puis subit une coupure perd son travail) ; et aucune
 bibliothèque admise ne l'offre derrière une interface sûre (`rustix` 1.1.6 n'a que
 `fcntl_fullfsync`, lu dans son source) : l'appeler demanderait un `unsafe`, que rien ne justifie
-ici (DEC-083). Si un jour une interface sûre existe, elle s'ajoutera comme valeur `ordered` de
-`scene.save.sync`, pour les enregistrements automatiques.
+ici (DEC-083).
 
-**Un enregistrement en cinq temps** (tâche déclarée bloquante, famille de service) :
-
-1. **fichiers temporaires** : chaque tranche sale s'écrit sous `.<nom>.t3dd-saving` dans le
-   dossier de la tranche ; son empreinte (`ContentHash`) est calculée en l'écrivant ;
-2. **synchronisation** des fichiers temporaires, selon `scene.save.sync` ;
-3. **fichier de reprise** `.<document>.t3dd-save` à côté du fichier racine : le numéro de
-   l'enregistrement, et pour chaque tranche son nom, son fichier temporaire, l'empreinte de
-   l'ancienne et celle de la nouvelle ; il est synchronisé à son tour (la barrière de `once`) ;
-4. **copie de secours puis renommage**, tranche par tranche : l'ancienne tranche est d'abord
-   **liée** dans le dossier des copies (`std::fs::hard_link` : aucune copie d'octets, aucune
-   fenêtre où le nom manque ; une copie si le dossier est sur un autre volume), puis le fichier
-   temporaire est renommé sur elle ; enfin, le dossier est synchronisé (macOS, Linux) ;
-5. **fin** : le fichier de reprise est retiré, et seulement alors l'enregistrement est réussi.
-
-**Une coupure au milieu, et ce qu'on en voit.** Un document en tranches n'est pas enregistré d'un
-bloc : une coupure pendant le temps 4 laisse des tranches nouvelles et des anciennes. Le fichier de
-reprise le dit. À l'ouverture d'un document dont le fichier de reprise existe, le lecteur ne
-**réécrit rien** (l'ouverture est une lecture) ; pour chaque tranche listée, il prend :
-
-| Ce qu'il trouve | Ce qu'il lit | Ce qui est dit |
-|-----------------|--------------|----------------|
-| la tranche a l'empreinte nouvelle | la tranche | — |
-| le fichier temporaire existe, avec l'empreinte nouvelle | le fichier temporaire | `scene.save_interrupted {document, save, tranches}` : l'enregistrement est **complété** au prochain `scene.save`, qui finit les renommages, retire le fichier de reprise et les temporaires ; le document s'ouvre « modifié » |
-| ni l'un ni l'autre (temporaire absent ou abîmé, possible seulement avec `none`, ou fichier changé par un autre outil) | la tranche telle qu'elle est | `scene.save_torn {document, save, tranches}` : le document mélange deux enregistrements ; il s'ouvre **en lecture seule** ; `scene.save` l'accepte tel quel (commande explicite), `scene.reload {backup}` remet l'enregistrement précédent depuis les copies de secours |
-
-Un fichier temporaire qu'aucun fichier de reprise ne cite (coupure pendant les temps 1 à 3 : les
-anciennes tranches sont intactes) est listé à l'ouverture (`scene.save_leftovers`) et retiré par le
-prochain `scene.save` de ce document, jamais par l'ouverture : un autre processus pourrait être en
-train d'enregistrer. Les fichiers `.t3dd-saving` et `.t3dd-save` commencent par un point et ne sont
-lus par l'index des documents que pour ce contrôle ; le dossier des copies est hors des dossiers de
-scènes (`scene.backup.dir`).
-
-Tests, par injection de faute (un point d'échec de test dans l'écrivain, compilé seulement pour les
-tests de la crate) : `save_fails_before_resume_file_keeps_old` (échec après le temps 2 : anciennes
-tranches lues, temporaires signalés puis retirés au prochain enregistrement) ;
-`save_stops_mid_renames_is_completed` (arrêt après la moitié des renommages : `save_interrupted`,
-document identique au nouveau, complété par `scene.save`) ; `save_torn_is_read_only`
-(temporaire abîmé, possible avec `none` : `save_torn`, lecture seule) ;
-`save_keeps_backup_by_link` (la copie de secours a les octets de l'ancienne tranche).
-
-**Des copies de secours, pour que `persist` soit récupérable** (`commandes.md` §3.4 : `persist` veut
-dire « récupérable : corbeille ou copie » ; même choix que `reglages.md`, `0ccf7b2`). Toute commande
-qui remplace un fichier de scène (`scene.save`, `scene.migrate`, `scene.save_as` sur un chemin qui
-existe) garde d'abord l'ancien dans le dossier des copies (`scene.backup.dir`), par lien quand
-c'est possible ; `scene.backup.copies` copies par document (au moins une, **jamais zéro** : sans
-copie, ces commandes écraseraient sans retour). `scene.backup.list {document}` les liste ;
-`scene.reload {document, backup: n}` remet la copie `n` dans le document ouvert, qu'un
-`scene.save` écrit ensuite. Ce que cela couvre : `scene.save {overwrite}` (les changements de
-l'autre outil sont dans la copie), `scene.migrate {drop_retired, drop_unknown_fields}` (les blocs
-effacés sont dans la copie). Ces commandes restent donc `persist`, et récupérables.
+**Remettre une copie dans un document ouvert** : c'est ce que la scène garde en propre.
+`backup.restore` (commun) remet un **fichier** sur le disque ; `scene.reload {document, backup: n}`
+remet dans le **document ouvert** la copie de rang `n` de chacun de ses fichiers, prise dans la
+réserve commune, et un `scene.save` l'écrit ensuite. Toute commande qui remplace un fichier de scène
+(`scene.save`, `scene.migrate`, `scene.save_as` sur un chemin qui existe) passant par `replace_file`,
+ces commandes sont récupérables, donc `persist` : `scene.save {overwrite}` (les changements de
+l'autre outil sont dans la réserve), `scene.migrate {drop_retired, drop_unknown_fields}` (les blocs
+effacés sont dans la réserve).
 
 **Un fichier changé par quelqu'un d'autre.** À l'ouverture, le module garde l'empreinte
 (`ContentHash`) de chaque fichier lu ; avant d'écrire, il la compare à celle du fichier sur le
 disque. Si le fichier a changé (un `git pull`, un autre outil), l'enregistrement est refusé
 (`conflict`, « le fichier a changé depuis l'ouverture », avec `scene.reload` dans `hint_command`) ;
-l'option `overwrite` passe outre, explicitement, l'autre version allant dans les copies de secours.
+l'option `overwrite` passe outre, explicitement, l'autre version allant dans la réserve de copies commune.
 
 **Relire depuis le disque** (`scene.reload {document, backup?}`, classe `control`). Refusée si le
 document a des changements non enregistrés (`scene.unsaved_changes`, avec `scene.changes.clear`,
@@ -1129,8 +1140,9 @@ Pendant qu'une édition longue est en cours, le document est **en cours d'éditi
 commande qui le nomme (lectures comprises, pour ne jamais lire un état à moitié écrit) attend sa
 fin dans la file de la piste, dans son ordre, et rend `pending` si l'appelant n'attend pas ;
 `scene.status` la montre avec sa progression. Une édition longue ne peut pas être annulée au
-milieu : elle va au bout, puis `history.undo` la défait, découpée de la même façon (ce qui demande
-à `commandes.md` qu'un `UndoEntry` puisse dire « à suivre » à `revert` et `reapply`, §13). L'essai
+milieu : elle va au bout, puis `history.undo` la défait, découpée de la même façon : le pas de
+scène rend `UndoProgress::Continue` à `revert` et `reapply` tant qu'il n'a pas fini, et le même pas
+continue comme suite interne à la frontière suivante (`commandes.md` §3.8.2, `b561a7d`). L'essai
 à blanc d'une édition longue rend les comptes (tirés des nombres de descendants) et les
 `scene.diff.max_entries` premiers changements, pas la liste entière. B6 mesure la latence de
 frontière jusqu'à 10⁶ objets : aucune frontière ne dépasse son budget de plus d'un objet.
@@ -1167,7 +1179,7 @@ propre.
 
 | Action | Classe | Pourquoi |
 |--------|--------|----------|
-| `scene.save`, `scene.save_as`, `scene.migrate`, `scene.document.set` | `persist` | elles écrivent hors du processus ; tout fichier remplacé est d'abord gardé en copie de secours (§3.13), d'où `scene.reload {backup}` le remet : récupérables, comme `commandes.md` §3.4 le demande |
+| `scene.save`, `scene.save_as`, `scene.migrate`, `scene.document.set` | `persist` | elles écrivent hors du processus, par `replace_file`, qui garde la version précédente dans la réserve commune (`commandes.md` §3.4.1) ; `backup.restore` remet un fichier, `scene.reload {backup}` une copie dans le document ouvert : récupérables |
 | `scene.changes.clear` (oublier les changements non enregistrés), `history.clear` | `destroy` | perte voulue de ce qui n'est écrit nulle part |
 | `scene.open`, `scene.close`, `scene.create`, `scene.reload`, `scene.projection.*` | `control` | état de session ; `scene.reload` est refusée si le document a des changements non enregistrés, donc ne perd rien |
 | les lectures | `observe` | — |
@@ -1263,7 +1275,7 @@ ne retire qu'un renvoi dans le cas rare d'un document ouvert hors de la piste pr
 | Monde | Quand | Comment |
 |-------|-------|---------|
 | celui de la **piste d'édition** | au pas où la commande est appliquée | dans la même frontière, après la commande, tant que le budget de la frontière (`command.boundary_budget_permille`) n'est pas dépassé, changement par changement, l'échéance vérifiée entre deux changements ; ce qui reste passe au lot de service qui suit ce pas. C'est ce que devient « la projection petite dans la même frontière » : une borne en durée, et non plus en nombre de changements |
-| un **autre monde cible** (aperçu, partie en cours avec `scene.play.live_edit`) | au **premier pas que sa piste n'a pas encore commencé** quand le paquet est déposé | la frontière de la piste d'édition produit, pour chaque cible, un **paquet** : le `ChangeSet` de la révision, valeurs encodées, possédé, marqué `(document, révision)` ; elle le dépose dans la **file d'entrée datée de la piste cible** comme une **suite interne** (`commandes.md` §3.7.1 : un appel de `scene.projection.set`, qui n'est pas offert aux clients) ; la frontière de la cible l'applique au nœud 1, sous le budget des commandes, et laisse le reste à son nœud S4 ; les paquets d'un document s'appliquent dans l'ordre des révisions (une seule piste les produit, une seule file les reçoit). File pleine : le paquet attend dans la boîte sortante, la cible prend du retard et le dit (`scene.projection.list`) ; au-delà de `scene.projection.outbox_max_bytes`, la cible est reprojetée depuis un instantané |
+| un **autre monde cible** (aperçu, partie en cours avec `scene.play.live_edit`) | au **premier pas que sa piste n'a pas encore commencé** quand le paquet est déposé | la frontière de la piste d'édition produit, pour chaque cible, un **paquet** : le `ChangeSet` de la révision, valeurs encodées, possédé, marqué `(document, révision)` ; elle le dépose dans la **file d'entrée datée de la piste cible** comme une **suite interne** (`commandes.md` §3.7.1 : un appel de `scene.projection.set`, qui n'est pas offert aux clients ; le tampon du paquet est une valeur possédée de taille fixe, déplacée dans l'entrée de la file, sans copie ni allocation) ; la frontière de la cible l'applique au nœud 1, sous le budget des commandes, et laisse le reste à son nœud S4 ; les paquets d'un document s'appliquent dans l'ordre des révisions (une seule piste les produit, une seule file les reçoit). File pleine : le paquet attend dans la boîte sortante, la cible prend du retard et le dit (`scene.projection.list`) ; au-delà de `scene.projection.outbox_max_bytes`, la cible est reprojetée depuis un instantané |
 | un monde cible **ajouté** (`scene.projection.add`) | quand sa projection initiale est prête | le nœud S4 de la piste d'édition prend un instantané du document (comme §3.13), un travail de fond prépare les lots de création, le lot de service de la cible les applique ; les paquets de révision postérieure à l'instantané suivent |
 
 **Ce que lit un `scene.*` venu d'une autre piste** : rien d'une autre piste. Toute lecture qui nomme
@@ -1374,7 +1386,7 @@ colonnes effacées de `ecs.md` ; les éditions sont une énumération de donnée
 
 ```rust
 // ---- t3dd_scene: the "scene" module ----
-pub static SCENE_MODULE: ModuleDescriptor;          // core.md §3.6: name "scene", hosts editor, tool, game
+pub static SCENE_MODULE: PresentModule;             // core.md §3.6: name "scene", hosts editor, tool, game
 
 t3dd_base::define_handle! { pub struct DocumentId; }   // session handle of an open document
 pub struct DocumentKey(pub StableId);                    // persistent identity, written in the header
@@ -1462,14 +1474,16 @@ pub enum ValueOp { RenameField { from: &'static str, to: &'static str }, RemoveF
                    AddField { name: &'static str, value: &'static str }, ScaleNumber { field: &'static str, factor: f64 },
                    RenameVariant { field: &'static str, from: &'static str, to: &'static str } }
 
-// ---- forms given to commandes.md: the generic history lives in t3dd_command (§3.14) ----
+// ---- taken from commandes.md §3.8.2 (b561a7d): the generic history lives in t3dd_command ----
 /// One undo step of one document kind. Object-safe: the history store is generic.
+/// The scene implements it; `Continue` lets a long step go on at the next boundary.
+pub enum UndoProgress { Done, Continue }   // defined in t3dd_command
 pub trait UndoEntry: Send {
     fn label(&self) -> CommandName;
     fn bytes(&self) -> usize;
     fn keys(&self) -> &[ChangeKey];                                  // for selective undo conflicts
-    fn revert(&self, target: &mut dyn DocumentAccess, ctx: &mut UndoCtx<'_>) -> Result<(), CommandError>;
-    fn reapply(&self, target: &mut dyn DocumentAccess, ctx: &mut UndoCtx<'_>) -> Result<(), CommandError>;
+    fn revert(&self, target: &mut dyn DocumentAccess, ctx: &mut UndoCtx<'_>) -> Result<UndoProgress, CommandError>;
+    fn reapply(&self, target: &mut dyn DocumentAccess, ctx: &mut UndoCtx<'_>) -> Result<UndoProgress, CommandError>;
     fn absorb(&mut self, next: &dyn UndoEntry) -> bool;              // gesture coalescing, in place
 }
 pub struct ChangeKey { pub object: StableId, pub component: u32, pub field: u32 }   // stable-name and path hashes
@@ -1492,7 +1506,7 @@ pub struct SourceSpot { pub file: ProjectPath, pub line: u32, pub column: u32, p
 | essai à blanc | idem, nœud de lecture | — | lecture seule ; le plan est pur |
 | suite d'une édition longue (§3.14) | nœud 1 des frontières suivantes de la piste d'édition, comme suite interne | sous le budget des commandes, l'échéance vérifiée entre deux objets | `&mut World` ; les autres commandes sur le document attendent |
 | relecture d'un document (`scene.reload`, `scene.changes.clear`) | travail de fond (lecture, décodage, différence), puis nœud S4 de la piste d'édition (remplacement) | après la commande | comme un chargement |
-| enregistrement : fichiers temporaires, fichier de reprise, copies de secours, renommages | tâche déclarée bloquante, famille de service | après l'instantané | un enregistrement à la fois par document |
+| enregistrement : fiche d'enregistrement, puis chaque tranche par `replace_file` (copie gardée, temporaire, renommage), puis fiche close | tâche déclarée bloquante, famille de service | après l'instantané | un enregistrement à la fois par document |
 | paquets de projection vers un autre monde | produits par la frontière de la piste d'édition, appliqués par la frontière de la piste cible | premier pas que la cible n'a pas commencé | file datée de la piste cible, un consommateur (§3.15) |
 | commandes globales (`scene.open`, `scene.list`, `scene.document.*`…) ; création et retrait d'une piste pour un document | lot de service de la piste principale, nœud S2 (commandes globales) | après le lot où elles sont acceptées | le catalogue, prêté au seul S2 : un écrivain |
 | lecture et écriture d'un fichier | tâche déclarée bloquante, famille de service seulement | après `scene.open`, pendant `scene.save` | tampons possédés ; fin rendue par la fin du travail |
@@ -1542,7 +1556,7 @@ mémoire :
 | pointe d'un chargement (environ deux fois les valeurs, plus le texte d'une tranche par travail) | estimée avant de décoder, depuis la taille des fichiers et le facteur relevé par Q-SC3 et B2 ; le chargement n'est lancé que si elle tient dans `scene.load.memory_margin_fraction` de ce qui reste permis, sinon `scene.memory_insufficient` (estimation, place restante), avant toute allocation | une scène de l'ordre de 10⁵ objets `[à mesurer : B2]` | de l'ordre de 10⁶ |
 | boîte sortante par cible | `scene.projection.outbox_max_bytes`, dérivée de `memory.allowed_bytes` | 8 Mio | 64 Mio |
 | catalogue des documents | 64 Kio réservés, puis doublement | idem | idem |
-| historique | `history.max_bytes` par document, `machine = none` (`commandes.md`) : 64 Mio fois le nombre de documents édités ; ce design demande à `commandes.md` une borne **totale** dérivée de `memory.allowed_bytes` (§13) | — | — |
+| historique | `history.max_bytes` par document, `machine = none` (`commandes.md`) : et, pour tous les historiques du processus, `history.max_total_bytes`, un huitième de `memory.allowed_bytes`, tenu par le nœud S5 de chaque piste (`commandes.md` §3.8.2, §9.4) | 64 Mio | 512 Mio |
 | sous pression (`memory.pressure` haute) | un chargement nouveau attend que la pression retombe (`scene.status` le dit) ; `trim` rend les tampons de décodage gardés et les réserves de paquets | — | — |
 
 **Budget d'allocation.**
@@ -1550,7 +1564,7 @@ mémoire :
 | Chemin | Allocations |
 |--------|-------------|
 | frame sans commande `scene.*`, documents ouverts ou non | **0** (aucun système, aucune lecture) ; test `idle_scene_allocates_nothing` sous l'allocateur de comptage de `core.md` |
-| un geste en cours (un glisser : chaque image écrit le même champ, `absorb` remplace en place) | **0**, y compris avec une seconde cible : le paquet est écrit dans un tampon pris d'une réserve par cible, rendu vide par la piste cible par une file de retour (un producteur, un consommateur), capacité gardée ; il voyage comme suite interne par déplacement, sans copie ni allocation ; test `gesture_edit_allocates_nothing` (une et deux cibles) |
+| un geste en cours (un glisser : chaque image écrit le même champ, `absorb` remplace en place) | **0**, y compris avec une seconde cible : le paquet est écrit dans un tampon pris d'une réserve par cible, rendu vide par la piste cible par une file de retour (un producteur, un consommateur), capacité gardée ; il voyage comme suite interne, valeur possédée de taille fixe déplacée dans l'entrée de la file, sans copie ni allocation (`commandes.md` §3.7.1) ; test `gesture_edit_allocates_nothing` (une et deux cibles) |
 | un pas nouveau (une commande d'édition hors geste) | **une** allocation : la boîte du pas (`Box<dyn UndoEntry>`, forme de `commandes.md` §3.8.2, qui écrit qu'une commande `edit` n'est pas sans allocation) ; ses données vont dans l'arène de pas du document, réservée par blocs de `scene.edit.step_arena_block_bytes` ; les tables du document gardent leur capacité ; test `field_edit_allocates_one_step_box` (une et deux cibles) |
 | une création d'objets | les tables du document grandissent par doublement, compté et visible (`scene.status`) |
 | tranche d'application dans un lot de service | celles de l'ECS (`CreationBatch` : 0 tant qu'un bloc a de la place, `ecs.md` §3.11) |
@@ -1708,10 +1722,9 @@ identifiants créés et les avertissements.
 | `scene.open` | `path` ou `document_key`, `mode` (`edit`, `play`), `into` (`new_track`, une piste, ou rien), `read_only?`, `types?` (lecture sélective), `wait_ms?` | travail de fond ; à la fin : poignée, identité, révision, nombre d'objets et d'entités, erreurs et blocs gardés | `control` | non | `job.progress`, `scene.opened` (édition) ou `scene.loaded` (jeu), `scene.load_failed`, `scene.module_missing` |
 | `scene.close` | `document`, `remove_entities?` | document fermé ; entités retirées ou laissées | `control` ; refusé si des changements ne sont pas enregistrés (`scene.unsaved_changes`, avec la commande qui enregistre) | non | `scene.closed` |
 | `scene.changes.clear` | `document` | document relu depuis son fichier (travail de fond, remplacement au nœud S4), historique vidé | `destroy` | **oui** | `scene.changed`, `history.cleared` |
-| `scene.reload` | `document`, `backup?` (rang d'une copie de secours) | document relu depuis son fichier, ou depuis la copie `backup` ; refusé si des changements ne sont pas enregistrés (`scene.unsaved_changes`, avec `scene.changes.clear` dans `hint_command`) ; historique vidé ; projection mise à jour par différence (§3.13) | `control` | non | `scene.reloaded`, `history.cleared`, `scene.projected` |
-| `scene.save` | `document`, `overwrite?` | fichiers écrits, octets, révision enregistrée, copies de secours gardées ; `unchanged` si propre ; complète un enregistrement interrompu (§3.13) | `persist` (travail de fond si gros ; tout fichier remplacé est d'abord gardé en copie de secours) | non | `scene.saved` |
+| `scene.reload` | `document`, `backup?` (rang d'une copie dans la réserve commune de `commandes.md` §3.4.1) | document relu depuis son fichier, ou depuis la copie `backup` ; refusé si des changements ne sont pas enregistrés (`scene.unsaved_changes`, avec `scene.changes.clear` dans `hint_command`) ; historique vidé ; projection mise à jour par différence (§3.13) | `control` | non | `scene.reloaded`, `history.cleared`, `scene.projected` |
+| `scene.save` | `document`, `overwrite?` | fichiers écrits, octets, révision enregistrée, copies gardées (une par tranche remplacée) ; `unchanged` si propre ; clôt la fiche d'un enregistrement interrompu (§3.13) | `persist` (travail de fond si gros ; chaque fichier par `replace_file`, qui garde la version précédente) | non | `scene.saved` |
 | `scene.save_as` | `document`, `path`, `switch?` (vrai par défaut) | chemin, identité neuve ; le fichier d'origine n'est pas touché | `persist` | non | `scene.saved` |
-| `scene.backup.list` | `document` | copies de secours : rang, date, révision, octets, fichiers | `observe` | non | — |
 | `scene.document.set` | `document`, `path` | déplace ou renomme les fichiers du document en gardant son identité ; l'index suit | `persist` (rien n'est perdu : un renommage) | non | `scene.saved` |
 | `scene.list` | `mode?`, `track?` | documents ouverts et scènes chargées : poignée, identité, chemin, mode, révision, propre ou non, cibles, piste d'édition, édition longue en cours, enregistrement interrompu ou mélangé | `observe` | non | — |
 | `scene.describe` | `document` ou `path` | en-tête, format, disposition, types utilisés (versions lues, version du code, pas en attente), modules absents, blocs gardés, inclusions, compositions, réglages, erreurs, tailles | `observe` | non | — |
@@ -1788,7 +1801,6 @@ l'avoir ouvert. Une **erreur** fait échouer la commande.
 | `scene.identity_collision` | avertissement et événement | projection : une identité déjà présente dans le monde | identité, identité dérivée donnée |
 | `scene.save_interrupted` | avertissement et événement | ouverture : un enregistrement coupé, complétable (§3.13) | document, numéro d'enregistrement, tranches |
 | `scene.save_torn` | avertissement et événement | ouverture : un document qui mélange deux enregistrements (§3.13) | idem |
-| `scene.save_leftovers` | avertissement | ouverture : des fichiers temporaires sans fichier de reprise | fichiers |
 | `scene.reveal_downgraded` | avertissement | `at_once` demandé pour une piste qui joue | piste |
 | `scene.catalog_grown` | événement | le catalogue a dépassé sa place réservée | nouvelle capacité |
 | `history.trimmed` | avertissement et événement (de `t3dd_command`) | une borne de l'historique a retiré des pas | document, pas retirés |
@@ -1840,10 +1852,7 @@ budget qui dépend de la cadence s'écrit en fraction du pas nominal de la piste
 | `scene.projection.outbox_max_bytes` | entier ou `auto` | `derived(outbox_bytes, reads = ["memory.allowed_bytes"])` : un soixante-quatrième de la mémoire que le processus a le droit d'utiliser, au plus 64 Mio ; au-delà, reprojeter la cible depuis un instantané coûte moins que lui envoyer les paquets en retard. 1 Gio permis : 16 Mio ; 4 Gio et plus : 64 Mio ; `to_measure` (`bench/scene-document` B6) | 1 Mio à 4 Gio | octets par cible | moteur, projet ; auteur | immédiat | — |
 | `scene.edit.gesture_wait_ms` | entier | `machine = none` : 3 000 ; d'où il vient : la valeur de Trillion3D (étude §4.4), un indice à mesurer (T3D-9) ; un délai à l'échelle d'un geste humain, pas de la machine ; `to_measure` (`bench/scene-document` B6, attente des appels pendant un geste simulé ; puis P3b, gestes réels) | 0 à 60 000 | ms | moteur, session ; auteur | immédiat | — |
 | `scene.save.snapshot_budget_fraction` | réel | `machine = none` : 0,03 du pas nominal de la piste d'édition (à 60 pas par seconde, 0,5 ms ; à 240, 0,13 ms), dans le budget de la frontière de `commandes.md` ; `to_measure` (`bench/scene-document` B7) ; le reste passe aux lots de service | 0,001 à 0,5 | fraction du pas | moteur, projet ; auteur | immédiat | — |
-| `scene.save.sync` | choix : `full`, `once`, `none` | `machine = none` : `full`, `to_measure` (banc préparatoire Q-SC6, règle 6, §12) : un choix de sûreté, le même sur tout disque ; `once` ne diffère de `full` que sur les plateformes Apple (§3.13) | — | — | moteur, projet ; auteur | immédiat | — |
 | `scene.save.snapshot_page_objects` | entier | `machine = none` : 4 096 objets par page d'instantané : le grain de la copie avant écriture (§3.13) ; une page copiée coûte de l'ordre de quelques centaines de Kio `[à mesurer : bench/scene-document, B7]`, assez petit pour tenir dans le budget de la frontière, assez gros pour que la table des pages reste courte ; une taille de structure, pas de machine ; `to_measure` (B7) | 64 à 1 048 576 | objets | moteur, projet ; auteur | prochain enregistrement | — |
-| `scene.backup.copies` | entier | `machine = none` : 1 ; `reasoning` : une copie suffit à défaire le dernier remplacement, ce qui fait de toute commande `persist` de ce design une commande récupérable (`commandes.md` §3.4), comme `settings.backup_copies` de `reglages.md` ; **jamais 0** ; 16 au plus : un historique plus long est l'affaire du contrôle de version | 1 à 16 | copies par document | moteur, projet ; auteur | prochain enregistrement | — |
-| `scene.backup.dir` | chemin | `machine = none` : `".t3dd/backup/scenes"`, relatif au projet ; hors des dossiers de `scene.index.roots`, pour qu'aucune copie ne soit prise pour une scène ; un dossier caché, que le gabarit de projet ignore dans le contrôle de version | — | — | projet ; auteur | prochain enregistrement | — |
 | `scene.file.shard_warn_bytes` | entier | `machine = none` : 8 Mio : au-delà, un fichier se lit et se compare mal dans un éditeur de texte et dans git ; une affaire d'outils, pas de machine | 64 Kio à 1 Gio | octets | projet ; auteur | immédiat | — |
 | `scene.file.default_shard_count` | entier (puissance de deux) | `machine = none` : 256, à confirmer par Q-SC7 (tranches de l'ordre du mégaoctet pour 10⁶ objets) ; une disposition de fichiers du projet, identique pour tous ceux qui le partagent | 2 à 65 536 | tranches | projet ; auteur | à la commande `scene.layout.set` | — |
 | `scene.names.auto_unique` | booléen | `machine = none` : vrai : un chemin créé par commande désigne un seul objet | — | — | projet, session ; auteur | immédiat | — |
@@ -1937,7 +1946,7 @@ ok, sources ok` (refaite à la seconde passe avec `toml_edit`, `toml_writer` et 
 | `toml_parser` | 1.1.5+spec-1.1.0 (publiée le 2026-10-09) | sans défaut ; `std` | MIT OR Apache-2.0 | `winnow` 1.0.5 : MIT | admise ; déjà dans la chaîne de `toml_edit` (`reglages.md`) |
 | `toml_writer` | 1.2.0+spec-1.1.0 (publiée le 2026-11-04) | défaut | MIT OR Apache-2.0 | aucune dépendance ; `forbid(unsafe_code)` (lu dans son source) | admise ; déjà dans la chaîne de `toml_edit` |
 | `zmij` (si Q-SC4) | 1.0.23 (publiée le 2026-07-13) | défaut | MIT | aucune dépendance | admise ; déjà dans la chaîne de `serde_json` |
-| `rustix` (si la règle 6 retient `once`) | 1.1.6 (publiée le 2026-10-27) | sans défaut ; `std`, `fs` ; dépendance **des seules plateformes Apple** (`[target.'cfg(target_vendor = "apple")'.dependencies]`), puisque `once` vaut `full` ailleurs | Apache-2.0 WITH LLVM-exception OR Apache-2.0 OR MIT | sur Apple : `libc` 0.2.191 : MIT OR Apache-2.0 ; `errno` 0.3.15 : MIT OR Apache-2.0 ; `bitflags` : MIT OR Apache-2.0. Sur les autres cibles, si un jour elle y était tirée : `linux-raw-sys` 0.12 (Linux) : Apache-2.0 WITH LLVM-exception OR Apache-2.0 OR MIT ; `windows-sys` 0.52 à 0.61 (Windows) : MIT OR Apache-2.0 (lus dans son manifeste) | admise ; seulement pour `fsync` simple, une fonction à interface sûre |
+| `rustix` (pas en P1 : seulement si l'amendement de l'enregistrement en lot, §13, retient `once` par la règle 6) | 1.1.6 (publiée le 2026-10-27) | sans défaut ; `std`, `fs` ; dépendance **des seules plateformes Apple** (`[target.'cfg(target_vendor = "apple")'.dependencies]`), puisque `once` vaut `full` ailleurs | Apache-2.0 WITH LLVM-exception OR Apache-2.0 OR MIT | sur Apple : `libc` 0.2.191 : MIT OR Apache-2.0 ; `errno` 0.3.15 : MIT OR Apache-2.0 ; `bitflags` : MIT OR Apache-2.0. Sur les autres cibles, si un jour elle y était tirée : `linux-raw-sys` 0.12 (Linux) : Apache-2.0 WITH LLVM-exception OR Apache-2.0 OR MIT ; `windows-sys` 0.52 à 0.61 (Windows) : MIT OR Apache-2.0 (lus dans son manifeste) | admise ; seulement pour `fsync` simple, une fonction à interface sûre |
 | `memchr` (si la règle 7 le retient) | 2.8.3 | défaut | Unlicense OR MIT | aucune | admise (MIT) ; déjà dans `Cargo.lock`, et tirée par l'option `simd` de `toml_parser` |
 
 Dépendances du moteur reprises : `t3dd_base`, `t3dd_alloc`, `t3dd_collections` (dont BLAKE3 pour les
@@ -2030,7 +2039,7 @@ vectorisées) : bibliothèque éprouvée, sous `regex` et une grande part de l'�
 | B7 enregistrement | scène de 10⁶ objets en 256 tranches, un objet changé ; tout changé ; part prise à la frontière | `bench/scene-document` | un objet : une tranche écrite, ≤ 50 ms de bout en bout, frontière ≤ `scene.save.snapshot_budget_fraction` du pas |
 | B8 rien ne change | compteurs du module sur 10⁴ frames | `bench/scene-document`, test | 0 tâche, 0 allocation, 0 lecture du disque |
 | B9 ouverture face à Unreal (règle 2) | la même scène de comparaison des deux côtés (les scènes `cmp-*` de P3, DEC-050 : un agent les prépare, le mainteneur lance Unreal) : temps de l'ordre d'ouverture à la scène complète et interactive, en édition (le niveau ouvert dans l'éditeur d'Unreal ; `scene.open {mode: "edit"}` ici) et en jeu (chargement du niveau jusqu'à la première image complète ; `scene.open {mode: "play"}`), médiane de 5 ouvertures, cache du système vidé, même machine | banc annoncé `bench/cmp-scene-files`, mesuré en P3 avec les scènes de comparaison, puis en P4 avec le format cuit | plancher : strictement plus rapide qu'Unreal, en édition et en jeu ; cible : deux fois plus rapide ; publié avec la mémoire par objet (B4) des deux côtés |
-| B11 enregistrement face à Unreal (règle 2) | la même scène de comparaison des deux côtés (10⁵ objets), un objet changé : temps de la commande d'enregistrement jusqu'à ce qu'elle rende la main, octets écrits, fichiers touchés, et si chaque côté synchronise ses fichiers (relevé par l'outil de traçage des appels système de la machine) ; puis tous les objets changés | `bench/cmp-scene-files`, avec B9 | plancher : strictement plus rapide qu'Unreal à garantie égale (si un côté ne synchronise pas, `scene.save.sync = none` est mesuré aussi, et l'écart dit) ; cible : deux fois plus rapide |
+| B11 enregistrement face à Unreal (règle 2) | la même scène de comparaison des deux côtés (10⁵ objets), un objet changé : temps de la commande d'enregistrement jusqu'à ce qu'elle rende la main, octets écrits, fichiers touchés, et si chaque côté synchronise ses fichiers (relevé par l'outil de traçage des appels système de la machine) ; puis tous les objets changés | `bench/cmp-scene-files`, avec B9 | plancher : strictement plus rapide qu'Unreal ; si les deux côtés ne synchronisent pas de la même façon, l'écart est publié avec ce que chacun synchronise, pour juger à garantie égale ; cible : deux fois plus rapide |
 | B12 fusion face à Unreal | **par construction**, pas par un banc : le format par défaut des documents d'Unreal est **binaire** (spec `core-modele-objet.md` 4.7, point 8) ; git ne fusionne pas un fichier binaire ligne à ligne : deux auteurs qui changent le même fichier ont un conflit entier, à trancher en prenant l'une des deux versions ; avec un fichier par objet de jeu, renommer un objet change le chemin de son fichier (spec 4.9), ce que git voit comme une suppression et un ajout. Ici, deux auteurs qui changent deux objets, ou deux champs d'un même objet, fusionnent ligne à ligne | banc préparatoire Q-SC5 (notre côté) ; la spec (le côté d'Unreal) | Q-SC5 : aucun conflit pour des objets disjoints dans au moins 99 % des essais (règle 5) |
 | B10 travail de fond en pas | sur un écran de chargement, puis pendant un rythme de 60 images par seconde : durée de chaque pas de décodage, retard du début d'étape, temps total de chargement à 1 travailleur et avec tous | `bench/scene-document` (avec la partie « fond » de `bench/ordonnanceur`) | aucun pas au-delà de `tasks.background_step_budget_fraction` de la période d'image hors des blocs déclarés gros ; aucun travail rangé à la famille de service pour trois dépassements ; temps de chargement sur écran de chargement au moins divisé par deux face à la seule famille de service (seuil de `ordonnanceur.md` §3.13) |
 
@@ -2075,8 +2084,8 @@ vectorisées) : bibliothèque éprouvée, sous `regex` et une grande part de l'�
   `document_required_when_ambiguous` (deux documents ouverts sur la piste, aucun nommé) ;
   `reload_refuses_unsaved_and_clears_history` ; `save_as_leaves_original_untouched` ;
   `signals_have_a_channel` (chaque code de §9 « Signalements » sort par son canal) ;
-- enregistrement interrompu, par injection de faute (§3.13) : `save_fails_before_resume_file_keeps_old`,
-  `save_stops_mid_renames_is_completed`, `save_torn_is_read_only`, `save_keeps_backup_by_link`.
+- enregistrement interrompu, par injection de faute (§3.13) : `save_stops_between_tranches_is_detected`,
+  `save_interrupted_restores_previous_by_backup`, `save_torn_is_read_only`, `save_keeps_backup_by_link`.
 
 **Le critère de fin de P1, un test nommé** (`P1-coeur.md`, « une scène s'enregistre, se recharge et
 redonne le même monde ») : `save_reload_gives_same_world` (lot L7, `crates/t3dd_scene/tests/end_to_end.rs`).
@@ -2084,7 +2093,7 @@ redonne le même monde ») : `save_reload_gives_same_world` (lot L7, `crates/t3d
 `StableIdentity`, rangées par elle ; leurs composants `authored` rangés par nom stable ; les
 références d'entité remplacées par l'identité stable de leur cible). Le test, avec
 `scene.play.stable_ids = keep` (le défaut ; avec `drop`, l'empreinte `content` n'a rien à couvrir,
-et ce réglage est donc fixé par le test) et `scene.save.sync = full` :
+et ce réglage est donc fixé par le test) :
 
 1. ouvrir `scenes/demo.scene.toml` en édition dans une piste neuve, avec compositions, surcharges,
    un bloc d'un module absent et un champ inconnu ; projeter ; relever l'empreinte E₀ ;
@@ -2124,7 +2133,7 @@ interquartile des deux mesures s'écrit « dans le bruit » et ne tranche rien.
 | Q-SC3 mémoire de pointe | octets alloués au plus haut pour lire 10⁶ objets, rapportés à la taille du fichier | les candidates de Q-SC1 | règle 1 : qu'une lecture en arbre est exclue ; le facteur mémoire d'une ouverture (§3.12) |
 | Q-SC4 écriture des flottants | ns par valeur `f32` et `f64`, puis Mo/s du fichier entier ; exactitude sur 10⁷ valeurs par type (aléatoires, sous-normales, `-0.0`, extrêmes, infinis) relues au bit près | bibliothèque standard, `ryu`, `zmij` | règle 4 : le formateur des nombres |
 | Q-SC5 fusion par git | 1 000 essais par disposition : une base de 10⁴ objets, deux auteurs (graines différentes) qui ajoutent chacun 20 objets et changent un champ de 50 objets disjoints ; `git merge-file` ; essais en conflit et blocs en conflit ; puis deux auteurs qui changent deux champs voisins d'un même bloc | objets triés par identifiant, par hiérarchie, par création ; ordre des frères par clé ou par liste dans le parent | règle 5 : l'ordre du fichier et la forme de l'ordre des frères (§3.4, §3.8) |
-| Q-SC6 enregistrement sûr | écrire N fichiers (N ∈ {1, 16, 256}) de {64 Kio, 1 Mio}, les rendre durables, les renommer : durée totale, médiane et p95 | `full` (`sync_all` par fichier) ; `once` (`rustix::fs::fsync` par fichier, puis un `sync_all`) ; `none` ; et la synchronisation du dossier ajoutée aux deux premières | règle 6 : le défaut de `scene.save.sync`, et `rustix` |
+| Q-SC6 enregistrement sûr | écrire N fichiers (N ∈ {1, 16, 256}) de {64 Kio, 1 Mio}, les rendre durables, les renommer : durée totale, médiane et p95 | `full` (`sync_all` par fichier) ; `once` (`rustix::fs::fsync` par fichier, puis un `sync_all`) ; `none` ; et la synchronisation du dossier ajoutée aux deux premières | règle 6 : la synchronisation que proposera l'amendement de l'enregistrement en lot (point ouvert, §13), et `rustix` |
 | Q-SC7 taille des fichiers | taille de 10⁶ objets par forme, brute et compressée | TOML, JSON Lines, RON, KDL | `scene.file.default_shard_count`, et l'ordre de grandeur qui sert aux seuils de B1 et B7 |
 
 **Les règles, écrites d'avance :**
@@ -2148,11 +2157,13 @@ interquartile des deux mesures s'écrit « dans le bruit » et ne tranche rien.
    (intervalle de confiance à 95 % sur la proportion), le tri par identifiant. Si deux champs
    voisins d'un même bloc changés par deux auteurs donnent un conflit dans plus de la moitié des
    essais, c'est une limite dite, et l'outil de fusion par champ reste à P8.
-6. **Durabilité.** `scene.save.sync = full` par défaut si `full` tient en **≤ 200 ms** pour 16
-   fichiers de 1 Mio (Q-SC6) ; sinon le défaut est `once`, et `rustix` entre dans les dépendances
-   (pour les seules plateformes Apple). Si `once` ne fait pas mieux que `full` au-delà du bruit,
-   `full` reste et `rustix` n'entre pas. Le coût de la synchronisation du dossier est publié ; elle
-   reste faite.
+6. **Durabilité** (pour l'amendement de l'enregistrement en lot, §13). L'amendement propose `full`
+   par défaut si `full` tient en **≤ 200 ms** pour 16 fichiers de 1 Mio (Q-SC6) ; sinon `once`, et
+   `rustix` entre dans les dépendances de la crate qui fera la synchronisation (pour les seules
+   plateformes Apple). Si `once` ne fait pas mieux que `full` au-delà du bruit, `full` reste et
+   `rustix` n'entre pas. Le coût de la synchronisation du dossier est publié. Tant que
+   l'amendement n'est pas fait, la synchronisation est celle du mécanisme commun, et `rustix`
+   n'entre pas.
 7. **Vectorisation (T-CPU-2).** L'option `simd` de `toml_parser` est retenue si elle lit plus vite
    au-delà du bruit à 10⁶ objets (Q-SC1) ; le découpage par `memchr::memmem` est retenu si le
    découpage pèse plus de 5 % du temps de lecture parallèle et que `memmem` le fait plus vite au-delà
@@ -2233,9 +2244,9 @@ la passe, lues sur `develop` : `core.md` `1d68a3f`, `reglages.md` `41e2b07` et `
   **reprojetée** depuis un instantané, et c'est dit (`scene.projection.list`, `scene.projected`).
 - **Le délai de la réservation** (un lot de service de la piste cible entre la première tranche
   décodée et le premier remplissage ; les tranches suivantes se recouvrent) : B2 et B9 le publient.
-- **Une coupure pendant un enregistrement** : détectée par le fichier de reprise et complétée au
-  prochain `scene.save` en `full` et `once` ; avec `none`, une tranche abîmée n'est détectée que
-  tant que le fichier de reprise est là. Sous Windows, la durabilité d'un renommage n'est pas
+- **Une coupure pendant un enregistrement** : détectée par la fiche d'enregistrement ; le document
+  s'ouvre en lecture seule, et `scene.reload {backup: 1}` remet l'enregistrement précédent. Elle ne
+  se **complète** pas tant que l'enregistrement en lot n'existe pas (point ouvert ci-dessous). Sous Windows, la durabilité d'un renommage n'est pas
   promise `[à vérifier : documentation de Microsoft]` ; sous macOS, celle d'un renommage après la
   synchronisation du dossier `[à vérifier : documentation d'Apple]`.
 - **Une édition longue** occupe la file de son document plusieurs frontières : les autres commandes
@@ -2304,16 +2315,27 @@ l'employait est écarté (§11).
 famille de service, `worker_counts()` pour `scene.load.max_concurrent`, rangement à la famille de
 service après trois dépassements — **pris** (§3.12, §9, §12).
 
-### Ce que ce design demande encore aux autres
+### Tour de clôture (2026-11-17) : réponses reçues, et un point ouvert
 
-Aucune de ces demandes ne bloque : chacune a un repli écrit, qui tient sans elle.
+**Les trois demandes à `commandes.md` sont acceptées** (`b561a7d`) ; ce design écrit la forme
+acceptée :
 
-| À | Demande | Pourquoi | Repli |
-|---|---------|----------|-------|
-| `commandes.md` | qu'un `UndoEntry` puisse répondre « à suivre » à `revert` et `reapply`, et que l'historique continue le pas comme suite interne à la frontière suivante (§3.7.1), un seul pas | défaire une édition de 10⁶ objets sans dépasser le budget d'une frontière (§3.14, M5) | le pas de scène fait lui-même sa première tranche, pose sa suite interne et répond « fait » ; le document reste « en cours d'édition » jusqu'à la fin, et les commandes qui le nomment attendent |
-| `commandes.md` | une borne **totale** de l'historique, dérivée de `memory.allowed_bytes`, au-dessus de `history.max_bytes` par document | sur une petite machine, 64 Mio par document fois dix documents dépasse ce que le processus a le droit d'utiliser (§6, DEC-105) | la borne par document reste ; la pression mémoire (`memory.pressure`) fait retirer les pas les plus anciens, et c'est dit (`history.trimmed`) |
-| `commandes.md` | qu'une suite interne porte une valeur possédée (un tampon d'octets) **par déplacement**, sans copie ni allocation dans la file | les paquets de projection voyagent ainsi (§3.15, §6, M11) | aucun besoin : la file d'entrée de `commandes.md` range des arguments typés ; un tampon déplacé n'alloue pas |
-| `commandes.md` | ce qui garantit `persist` en P1 | `persist` veut dire « récupérable » | aucun besoin pour la scène : ses copies de secours le garantissent déjà (§3.13), comme celles de `reglages.md` |
+| Demande | Réponse, et où elle est prise ici |
+|---------|-----------------------------------|
+| un pas d'annulation qui continue à la frontière suivante | `UndoProgress { Done, Continue }`, rendu par `revert` et `reapply` ; le même pas continue comme suite interne, et les commandes qui nomment le document attendent dans la file (`commandes.md` §3.8.2) ; pris en §3.14 et §4 |
+| une borne totale de l'historique | `history.max_total_bytes`, dérivée de `memory.allowed_bytes` (un huitième), tenue par le nœud S5 de chaque piste (`commandes.md` §3.8.2, §9.4) ; prise en §6 |
+| une suite interne qui porte un tampon par déplacement | une valeur possédée de taille fixe, déplacée dans l'entrée de la file, sans copie ni allocation (`commandes.md` §3.7.1) ; prise en §3.15 et §6 |
+
+**La copie de secours est le mécanisme commun** (tour de clôture, point B ; `commandes.md` §3.4.1) :
+`scene.backup.copies`, `scene.backup.dir` et `scene.backup.list` sont retirés ; le lien dur de ce
+design y est repris ; la scène garde `scene.reload {backup: n}` (§3.13, §9). Noms de `core.md` :
+`PresentModule`, `id.session_seed`.
+
+**Point ouvert, à traiter par amendement après la porte : un enregistrement en lot.**
+
+| Avec | Besoin | Pourquoi | Repli que ce design applique |
+|------|--------|----------|------------------------------|
+| `commandes.md` (§3.4.1) | que le mécanisme commun écrive **plusieurs fichiers en un lot** : tous les temporaires écrits et synchronisés (au choix `full`, `once`, `none`) avant le premier renommage, une fiche de reprise synchronisée entre les deux, puis les copies et les renommages | qu'un enregistrement coupé se **complète** au lieu d'être seulement détecté ; et, sous macOS, une vidange du disque par enregistrement au lieu d'une par fichier (§3.13 ; Q-SC6 et règle 6 en mesurent le gain) | chaque tranche par `replace_file`, entre une fiche « en cours » et une fiche « close » ; une coupure est détectée à l'ouverture, le document s'ouvre en lecture seule, et `scene.reload {backup: 1}` remet l'enregistrement précédent (§3.13) ; le réglage `scene.save.sync` et la dépendance `rustix` n'existent pas tant que l'amendement n'est pas fait |
 
 ### `[à accorder]` qui restent : aucun
 
@@ -2432,8 +2454,7 @@ Avant le premier lot, l'agent qui conduit le chantier ajoute à `[workspace.depe
 `Cargo.toml` racine `toml_parser` (1.1.5, sans défaut, `std`, et `simd` si la règle 7 la retient)
 et `toml_writer` (1.2.0), épinglés avec les versions que `t3dd_settings` tire par `toml_edit`
 (contrat de `reglages.md` §3.11) ; si la règle 4 le retient, `zmij` (1.0.23) ; si la règle 7 le
-retient, `memchr` (2.8.3) ; si la règle 6 retient `once`, `rustix` (1.1.6, sans défaut, `std`,
-`fs`, pour les seules plateformes Apple) ; `Cargo.lock` se raccorde à la fusion (DEC-082).
+retient, `memchr` (2.8.3) ; `Cargo.lock` se raccorde à la fusion (DEC-082).
 
 **Lot L0, le squelette** (comme `frame.md` §14). Il possède le manifeste, `lib.rs` (qui déclare
 tous les modules de §3.1) et `src/state.rs` (`EditedDocuments`, `SceneCatalog`, avec tous leurs
@@ -2453,7 +2474,7 @@ touche `lib.rs` ni `state.rs`. Les tests d'intégration sont un fichier par lot 
 | L3 compositions | instances, surcharges, variantes, inclusions, cycles, résolution, forme résolue, croissance du catalogue | `src/compose/**`, `tests/compose.rs` | L2 | tests « compositions », `catalog_grows_past_capacity` |
 | L4 projection et chargement | cibles, cartes, projection initiale et incrémentale, réservation par tranches, groupes, travaux de fond en pas, nœud S4 (`apply_pending`), paquets vers les autres pistes par suite interne et leurs tampons recyclés, catalogue, création et relance d'une piste, annulation d'un chargement, mode jeu, retrait, estimation de la pointe | `src/project/**`, `src/load/**`, `tests/project.rs` | L2 (L3 pour les instances) ; lot de `ecs.md` des lots de création (`CreationBatch`, `reserve_entities`) ; travaux de fond de `ordonnanceur.md` ; lot de service de `frame.md` ; suites internes de `commandes.md` | tests « projection », `replay_two_tracks_same_documents_and_worlds`, `reserve_in_slices_under_budget` ; C-2 au repos |
 | L5 éditions et pas d'annulation | `Edit`, `plan`, `ChangeSet`, inverses, `UndoEntry` de scène, `DocumentAccess` de scène, révisions et attentes, gestes, annulation précise d'un pas de scène, éditions longues découpées, arène des pas ; la pile générique est livrée par `commandes.md` (point 10), pas par ce lot | `src/edit/**`, `tests/edit.rs` | L2, L4 (projection) ; lot de `commandes.md` qui livre l'historique générique (`UndoEntry`, `StepSink`, `HistoryStore`) | tests « annulation et clients », `long_edit_is_sliced`, `gesture_edit_allocates_nothing`, `field_edit_allocates_one_step_box`, test de propriété |
-| L6 enregistrement | instantanés par page, sérialisation en tâches, enregistrement en cinq temps, fichier de reprise, copies de secours par lien, tranches, `save_as`, `scene.document.set`, relecture (`reload`, `changes.clear`), fichier changé sur le disque, points d'échec de test | `src/save/**`, `tests/save.rs` | L1, L2, L4 (remplacement au nœud S4) | B7 ; tests d'aller-retour ; les quatre tests par injection de faute ; `reload_refuses_unsaved_and_clears_history`, `save_as_leaves_original_untouched` |
+| L6 enregistrement | instantanés par page, sérialisation en tâches, fiche d'enregistrement et écriture des tranches par `replace_file` (`commandes.md` §3.4.1), tranches, `save_as`, `scene.document.set`, relecture (`reload`, `changes.clear`), fichier changé sur le disque, points d'échec de test | `src/save/**`, `tests/save.rs` | L1, L2, L4 (remplacement au nœud S4) | B7 ; tests d'aller-retour ; les quatre tests par injection de faute ; `reload_refuses_unsaved_and_clears_history`, `save_as_leaves_original_untouched` |
 | L7 commandes, réglages, module, exemple | commandes de §9, sujets, signalements et leurs canaux, réglages déclarés, descripteur de module, scène de l'exemple et son script, test de fin | `src/commands/**`, `src/settings/**`, `src/module.rs`, `tests/end_to_end.rs`, `examples/p1-simulation/scenes/**`, `examples/p1-simulation/src/scene_demo/**`, `docs/manual/scene-format.md` (référence du format, en anglais) ; dans le manifeste et le `main.rs` de l'exemple, seulement la dépendance à `t3dd_scene` et l'appel de `scene_demo` : deux inscriptions au même endroit que les autres designs, que l'agent qui conduit le chantier raccorde à la fusion (DEC-082) | L3, L4, L5, L6 ; `reglages.md` et `commandes.md` livrés ; l'exemple créé par le premier lot de P1 qui le touche | parité (C-8), couverture (C-9), `signals_have_a_channel`, `document_required_when_ambiguous`, **`save_reload_gives_same_world`** (critère de fin de P1, §12) |
 | L8 comparaison | `scene.diff`, `scene.projection.diff`, `scene.validate` | `src/diff/**`, `tests/diff.rs` | L2, L3 | tests de diff |
 | L9 bancs annoncés | `bench/scene-document` (fiche, commande, résultats), par un agent de mesures ; `bench/cmp-scene-files` dès que les scènes de comparaison de P3 existent (sinon au chantier P3, et le rapport de P1 le dit) | `bench/scene-document/**`, `bench/cmp-scene-files/**` | L7 | B1 à B8 et B10 publiés ; B9 et B11 publiés ou reportés, dit |
