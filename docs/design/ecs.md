@@ -3,11 +3,11 @@
 | | |
 |---|---|
 | **Chantier** | P1 |
-| **Statut** | BROUILLON |
+| **Statut** | SOUMIS |
 | **Date** | 2026-11-17 (seconde passe : relecture de l'agent qui conduit le chantier, DEC-105, accord avec les brouillons de `ordonnanceur.md`, `frame.md` et `reglages.md` ; puis tour d'accord final entre les sept designs de P1 ; puis corrections de la relecture de conformité (commandes des événements, part de stockage, lots, journal par segments, réglages sans valeur supposée, noms à nous). Les choix marqués `[à mesurer : banc préparatoire prep-ecs, Q-ECS…]` attendent le banc demandé (règles au §12 et dans `docs/plan/P1-bancs-preparatoires/ecs.md`) ; il ne reste aucun point à accorder avec un autre design) |
 | **Specs d'entrée** | `docs/specs/core-modele-objet.md` ; pour D12 : `docs/specs/reseau.md` (flux 6, EX-21 à EX-28), `docs/specs/monde.md` (4.4, EX-19 à EX-26) ; à connaître : `core-boucle-de-frame.md`, `core-taches-threads.md` (6.9, machine de référence) |
 | **Crates concernées** | `t3dd_ecs`, `t3dd_ecs_macros`, `t3dd_reflect`, `t3dd_reflect_macros` |
-| **Designs dont celui-ci dépend** | tous en BROUILLON sur `develop`, lus aux commits : `core.md` `1d68a3f` et `commandes.md` `391a616` (ces deux-là en correction de conformité), `frame.md` `425f3ad`, `ordonnanceur.md` `13a337d`, `reglages.md` `0ccf7b2`, `scene.md` `35b7bf8` (qui s'appuie sur celui-ci, §3.15) |
+| **Designs dont celui-ci dépend** | les six autres designs de P1, dans leur état aux commits : `core.md` `d740c20`, `commandes.md` `1773564`, `frame.md` `d740c20`, `ordonnanceur.md` `d740c20`, `reglages.md` `2b6b613`, `scene.md` `d26ac42` (qui s'appuie sur celui-ci, §3.15) ; les sept designs de P1 sont soumis ensemble, leur accord conduit par l'agent du chantier (tour de clôture) et vérifié par les relectures de conformité |
 
 Sources de ce design, lues le 2026-11-17 : les specs ci-dessus ; `docs/plan/P1-coeur.md` en
 entier ; les décisions DEC-083, DEC-086, DEC-091 à DEC-102 ; `core.md` et `commandes.md` ; le

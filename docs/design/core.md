@@ -3,11 +3,11 @@
 | | |
 |---|---|
 | **Chantier** | P1 |
-| **Statut** | BROUILLON |
+| **Statut** | SOUMIS |
 | **Date** | 2026-11-17 (quatrième passe : relecture de conformité, alignement final avec les six autres designs ; les choix marqués `[à mesurer : banc préparatoire …]` attendent les résultats des bancs, dont la demande est versée à `docs/plan/P1-bancs-preparatoires/core.md`) |
 | **Specs d'entrée** | `docs/specs/core.md` (chapeau), `docs/specs/core-memoire-conteneurs.md` ; pour ce que P0 lègue : `docs/specs/modules-et-build.md` ; à connaître : `core-taches-threads.md` (6.9, machine de référence), `core-modele-objet.md` (identités), `pilotage-et-automatisation.md` (journal, codes d'erreur) |
 | **Crates concernées** | `t3dd_base`, `t3dd_math`, `t3dd_alloc`, `t3dd_engine` ; nouvelles, demandées ici (§3.1) : `t3dd_collections`, `t3dd_journal` (couche 0), `t3dd_module` (couche 1), `t3dd_project` (outil, couche 5) |
-| **Designs dont celui-ci dépend** | `docs/design/workspace.md` (P0, BROUILLON, livré et accepté : DEC-091) ; accordé avec les six autres designs de P1, tous BROUILLON, relus aux commits : `commandes.md` `1a9ad54`, `ecs.md` `15dd586`, `frame.md` `f7c95d5`, `ordonnanceur.md` `13a337d`, `reglages.md` `0ccf7b2`, `scene.md` `35b7bf8`. Ils dépendent aussi de celui-ci (§3.9). |
+| **Designs dont celui-ci dépend** | `docs/design/workspace.md` (P0, BROUILLON, livré et accepté : DEC-091) ; les six autres designs de P1, dans leur état aux commits : `commandes.md` `1773564`, `ecs.md` `d26ac42`, `frame.md` `d740c20`, `ordonnanceur.md` `d740c20`, `reglages.md` `2b6b613`, `scene.md` `d26ac42` ; les sept designs de P1 sont soumis ensemble, leur accord conduit par l'agent du chantier (tour de clôture) et vérifié par les relectures de conformité. Ils dépendent aussi de celui-ci (§3.9). |
 
 Sources de ce design, lues le 2026-11-17 : les specs ci-dessus ; `docs/plan/P1-coeur.md` (y
 compris « Reçu de P0 » et « Des modules que le projet choisit », DEC-101) ;

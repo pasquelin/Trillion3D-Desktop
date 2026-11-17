@@ -3,11 +3,11 @@
 | | |
 |---|---|
 | **Chantier** | P1 |
-| **Statut** | BROUILLON |
+| **Statut** | SOUMIS |
 | **Date** | 2026-11-17 (quatrième passe : écarts de la relecture de conformité du commit `391a616`, derniers alignements ; DEC-101, DEC-102, DEC-105) |
 | **Specs d'entrée** | `docs/specs/pilotage-et-automatisation.md` (relue le 2026-11-17 ; en cours de reprise de forme, voir §2) ; `docs/references/trillion3d-actions-et-mcp.md` ; `docs/specs/core-boucle-de-frame.md` (Q-9, `FRM-F14`) ; `docs/design/workspace.md` (§9, surface provisoire de P0) |
 | **Crates concernées** | `t3dd_command`, `t3dd_command_macros` (couche 1) ; `t3dd_link` (couche 5, **ajoutée par ce design**), `t3dd_cli`, `t3dd_mcp`, `t3dd_utcp` (couche 5) |
-| **Designs dont celui-ci dépend** | `core.md` au commit `1d68a3f` (types de base, mémoire, façade, mécanisme des modules : DEC-101), `ecs.md` `15dd586` (réflexion, accès au monde, `DeferredWriter`, `StorageShare`), `ordonnanceur.md` `13a337d` (thread dédié, tâches de fond, nœuds exclusifs), `frame.md` `425f3ad` (graphe du pas, lot de service), `reglages.md` `0ccf7b2` (registre de réglages et ses commandes), `scene.md` `35b7bf8` (pas d'annulation, identités stables, un écrivain par document) : tous en BROUILLON ; ce que ce design attend de chacun est listé en §13 |
+| **Designs dont celui-ci dépend** | `core.md` au commit `d740c20` (types de base, mémoire, façade, mécanisme des modules : DEC-101), `ecs.md` `d26ac42` (réflexion, accès au monde, `DeferredWriter`, `StorageShare`), `ordonnanceur.md` `d740c20` (thread dédié, tâches de fond, nœuds exclusifs), `frame.md` `d740c20` (graphe du pas, lot de service), `reglages.md` `2b6b613` (registre de réglages et ses commandes), `scene.md` `d26ac42` (pas d'annulation, identités stables, un écrivain par document) ; les sept designs de P1 sont soumis ensemble, leur accord conduit par l'agent du chantier (tour de clôture) et vérifié par les relectures de conformité ; ce que ce design attend de chacun est listé en §13 |
 | **Bancs préparatoires** | demande versée à `docs/plan/P1-bancs-preparatoires/commandes.md` ; chaque choix qu'ils tranchent est nommé avec sa règle en §12 |
 
 Règle servie : n°3, « tout est pilotable » (`docs/regles/09-tout-pilotable.md`, PIL-1 à

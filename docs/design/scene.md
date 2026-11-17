@@ -3,11 +3,11 @@
 | | |
 |---|---|
 | **Chantier** | P1 |
-| **Statut** | BROUILLON |
+| **Statut** | SOUMIS |
 | **Date** | 2026-11-17 (troisième passe, après la relecture de conformité du commit `35b7bf8` ; ce qui a changé à chaque passe est listé en §13 ; les choix marqués `[à mesurer : banc préparatoire, Q-SC…]` attendent le banc préparatoire, dont la table et les règles sont en §12, ceux marqués `[à mesurer : bench/…]` les bancs annoncés ; aucun point ne reste à accorder avec un autre design, §13) |
 | **Specs d'entrée** | `docs/specs/core-modele-objet.md` (4.7 à 4.10, S12 à S16, §7, CL-21 à CL-35, `OBJ-F25` à `OBJ-F37`, EX-21 à EX-31, Q-15 à Q-22) ; `docs/specs/pilotage-et-automatisation.md` (EX-8, EX-10, EX-11, Q-3, Q-5, Q-10, Q-12) ; à connaître : `assets-registre-et-cook.md`, `assets-chargement-et-streaming.md`, `monde.md` ; étude `docs/references/trillion3d-actions-et-mcp.md` (§3.4, §4, §5) |
 | **Crates concernées** | `t3dd_scene` |
-| **Designs dont celui-ci dépend** | `ecs.md` (sa base : §3.15 ; `15dd586`, après sa conformité), `frame.md` (`425f3ad`, après sa conformité), `reglages.md` (`0ccf7b2`, après sa conformité), `ordonnanceur.md` (`13a337d`), `core.md` (`1d68a3f`) et `commandes.md` (`391a616`), ces deux derniers en correction de conformité ; tous en BROUILLON sur `develop` le 2026-11-17, et les treize points tranchés par l'agent qui conduit le chantier au tour d'accord final ; ce que ce design attend de chacun et lui fournit est en §13 |
+| **Designs dont celui-ci dépend** | `ecs.md` (sa base : §3.15 ; `d26ac42`), `frame.md` (`d740c20`), `reglages.md` (`2b6b613`), `ordonnanceur.md` (`d740c20`), `core.md` (`d740c20`) et `commandes.md` (`1773564`) ; les sept designs de P1 sont soumis ensemble, leur accord conduit par l'agent du chantier (tour de clôture) et vérifié par les relectures de conformité, avec les treize points tranchés au tour d'accord final ; ce que ce design attend de chacun et lui fournit est en §13 |
 
 Sources de ce design, lues le 2026-11-17 : les specs et l'étude ci-dessus ; `docs/plan/P1-coeur.md`
 en entier ; les décisions DEC-060, DEC-063, DEC-066, DEC-083, DEC-086, DEC-091 à DEC-105 ; les six
