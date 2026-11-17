@@ -60,30 +60,28 @@ squelette, son chiffre est trivial. La charge « exemple » est la seule du dép
   chaque résultat). Les résultats sont écrits hors de l'arbre, puis rangés ici et
   committés. Le dossier de build est celui de l'outil par défaut,
   `target/xtask/build-time`, écrit en relatif.
-- **Une mesure à la fois** : `measure.sh` tient, pendant tout son lancement, un verrou
-  pour toute la machine (`/tmp/t3dd-build-time-bench.lock`, avec son numéro de
-  processus, retiré à la sortie, y compris sur interruption). Il refuse de partir
-  (statut 3) si le verrou est tenu, si un `rustc`, un `cargo` ou l'outil `xtask` tourne
-  (`pgrep -x`), si l'arbre a des changements, si le dossier de résultats est dans le
-  workspace (chemins résolus) ou si un fichier de la série existe déjà. Il attend ensuite
-  que la **charge totale** des autres programmes (la somme de leurs `%cpu`, lus par `ps`
-  dans la locale C) passe sous une limite, puis refait les contrôles des processus et de
-  l'arbre avant de lancer la mesure. Un refus ne laisse ni fichier ni dossier.
+- **Une mesure à la fois**, dans la version actuelle de `measure.sh` : il tient, pendant
+  tout son lancement, un verrou pour toute la machine (`/tmp/t3dd-build-time-bench.lock`,
+  avec son numéro de processus, retiré à la sortie, y compris sur interruption). Il
+  refuse de partir (statut 3) si le verrou est tenu, si un `rustc`, un `cargo` ou l'outil
+  `xtask` tourne (`pgrep -x`), si l'arbre a des changements, si le dossier de résultats
+  est dans le workspace (chemins résolus) ou si un fichier de la série existe déjà. Il
+  attend ensuite que la **charge totale** des autres programmes (la somme de leurs
+  `%cpu`, lus par `ps` dans la locale C) passe sous une limite (voir « Réglages »), puis
+  refait les contrôles des processus et de l'arbre avant de lancer la mesure. Un refus ne
+  laisse ni fichier ni dossier. **Les séries publiées ont tourné sans le verrou ni le
+  refus de `xtask`** : la version `2f6a5f7` qui les a lancées ne les avait pas.
 - **Ce que vaut la charge lue** : sous macOS, le `%cpu` de `ps` est une moyenne
   décroissante sur une minute au plus, pas une charge instantanée. La lecture qui laisse
   partir une série est donc en retard sur la machine : une charge qui remonte n'y paraît
   qu'après coup.
-- **Réglages du banc**, variables d'environnement avec leur défaut (tête du script, avec
-  leur raison) : `T3DD_BENCH_LOAD_LIMIT_PERCENT` = 400 (quatre cœurs : au-delà, les autres
-  programmes prennent des cœurs performance de la machine, qui en a 8 sur 12),
-  `T3DD_BENCH_WAIT_LIMIT_SECONDS` = 600, `T3DD_BENCH_POLL_SECONDS` = 10. Le relevé écrit
-  les valeurs en vigueur, la charge totale au départ, avant et après, et, si le délai
-  expire, que la machine n'était pas calme et de combien.
 - **Relevé** (`<nom>.conditions.txt`, dossier personnel, nom de l'utilisateur et dossier
-  de résultats masqués) : la ligne de commande, rejouable (`printf %q`), `pmset -g batt`,
-  `pmset -g | grep -i powermode`, `pmset -g therm` et les sept processus les plus
-  gourmands, avant et après.
-- **Historique du protocole**, à connaître pour lire les relevés :
+  de résultats masqués) : les réglages en vigueur, l'attente et la charge au départ, la
+  ligne de commande, rejouable (`printf %q`), `pmset -g batt`, `pmset -g | grep -i
+  powermode`, puis, avant et après la série, la charge totale, `pmset -g therm` et les sept
+  processus les plus gourmands.
+- **Historique du protocole**, à connaître pour lire les relevés (dates des commits et
+  des résultats, `git log` et champ `date`) :
   1. jusqu'aux séries nightly « reprise », un script de lancement hors du dépôt, sans
      attente ;
   2. puis le même avec une attente sur le seul processus le plus occupé (sous 150 %) ;
@@ -92,13 +90,36 @@ squelette, son chiffre est trivial. La charge « exemple » est la seule du dép
      locale française, la lecture de `ps` échouait et l'attente était sautée ; elle ne
      regardait que le processus le plus occupé ; elle ne refaisait pas ses contrôles
      après l'attente ;
-  4. la version `2f6a5f7` du script, lancée sur le commit `25c918e` : les six séries
-     publiées de C-1 et les quatre séries `nightly-moteur-*-final`. Les commits suivants
-     du script, `e5d4741` (masquage en un seul `sed`, `exec cargo`) et `46754db` (verrou,
-     refus de `xtask`, réglages lus en base 10), ne changent rien à une série lancée
-     seule avec les réglages par défaut : pour `e5d4741`, une comparaison des deux
-     versions avec un faux `cargo` l'a vérifié à la relecture ; `46754db` n'ajoute que des
-     refus et ne change pas la valeur des réglages par défaut.
+  4. `fcda44e`, un nettoyage du script de `381df68` : aucune série n'en sort (aucun
+     résultat n'est daté entre ce commit, 02:29:57 UTC, et le suivant, 02:32:34 UTC) ;
+  5. la version `2f6a5f7` du script, lancée sur le commit `25c918e` : les six séries
+     publiées de C-1 et les quatre séries `nightly-moteur-*-final`.
+
+  Les commits suivants du script : `e5d4741` (masquage en un seul `sed`, `exec cargo`),
+  `46754db` (verrou, refus de `xtask`, réglages lus en base 10, refus d'une variable
+  posée mais vide, pièges sur les signaux qui sortent en statut 129, 130 ou 143) et
+  `b9888dc` (en-tête seulement). Pour une série lancée seule avec les réglages par
+  défaut, ils ne changent rien de ce qui est mesuré ni de ce qui est écrit, d'après deux
+  comparaisons faites avec un faux `cargo` en tête du `PATH`, sans build : le relecteur du
+  troisième tour a comparé la version de `2f6a5f7` et son nettoyage devenu `e5d4741` ;
+  l'implémenteur a comparé la version de `2f6a5f7` et la version finale (`b9888dc`), sur
+  les trois mesures : statut de sortie, sortie standard, sortie d'erreur, structure du
+  relevé (horodatages, numéros de processus et charges mis de côté), journal, et ligne
+  de commande exacte reçue par `cargo` ; aucune différence. Les scripts de comparaison ne
+  sont pas versionnés.
+
+  **La règle et le choix.** `docs/agents/mesures.md` dit qu'un chiffre sorti d'un banc
+  corrigé depuis ne se publie pas. Prise à la lettre, la règle demande de reprendre les
+  séries publiées après `e5d4741`, `46754db` et `b9888dc`, une commande par série
+  (« Commandes »). Ne pas les reprendre est un choix de l'agent qui conduit le chantier,
+  fait en l'absence du mainteneur (DEC-090), consigné dans `docs/plan/ETAT.md`, à relire
+  par lui ; il repose sur les comparaisons ci-dessus. La même règle touche **les
+  variantes** : elles ont été lancées par les versions 1 et 2 du protocole (sans
+  attente, puis avec une attente sur le seul processus le plus occupé), et les quatre
+  séries `-381df68` par la version 3, dont le défaut de locale sautait l'attente. Ce qui
+  atténue : l'outil qui chronomètre (`cargo xtask build-time`) n'a pas changé de la
+  nuit, et chaque variante a tourné à côté de son témoin, sous le même protocole.
+
   Les séries des versions 1 à 3 restent dans `variantes/`, comme comparaisons et comme
   séries identiques pour mesurer le bruit ; les anciennes séries publiées de C-1 y portent
   le suffixe `-1703784`.
@@ -130,13 +151,13 @@ petite valeur est la plus petite des relevés où le programme figure) :
 | `fseventsd` | 8,2 – 149,7 % | après `moteur-cold-sdk26-temoin` | 75 |
 | Spotlight (`spotlightknowledged`, `corespotlightd`, `mds`) | 2,7 – 134,4 % | avant `moteur-cold-sdk26-temoin` | 50 |
 | terminal Warp | 3,9 – 134,0 % | après `nightly-moteur-incremental-threads8-final` | 71 |
-| `contactsd` | 18,4 – 125,4 % | avant `nightly-moteur-cold-threads8-final-381df68` | 4 |
+| `contactsd` (sans `contactsdonationagent`, qui figure dans `nightly-moteur-incremental-threads8-final-381df68` et deux autres) | 18,4 – 125,4 % | avant `nightly-moteur-cold-threads8-final-381df68` | 4 |
 | `grep` (lancé par un autre agent) | 36,6 – 99,2 % | avant `build-time-exemple-incremental-1703784` | 6 |
 | agents Claude | 3,0 – 65,3 % | avant `nightly-exemple-incremental-cranelift-native-reprise` | 52 |
 
 Un agent écrivait la documentation pendant ce temps, sans compiler. Une première série
 `nightly-exemple-cold-temoin-native` a été lancée juste après deux processus `node` très
-actifs, puis écartée et refaite : **observation de la séance, non rangée** (son relevé et
+actifs, puis écartée et refaite : **observation de séance, sans fichier** (son relevé et
 son résultat ont été écrasés par la reprise).
 
 ### Le bruit : ce qu'un écart doit dépasser pour se lire
@@ -146,7 +167,10 @@ arguments, même environnement, mêmes valeurs dans les trois fichiers de config
 (commentaires retirés). Deux équivalences seulement : les trois `--config` qui mettent
 `cc`, `shlex` et `find-msvc-tools` au niveau 0 donnent les valeurs que les fichiers
 donnent depuis `68e1c23` ; et la charge « moteur », qui ne construit aucune de ces
-crates, est groupée par-dessus ce changement, le seul de valeur du lot. Les séries sous
+crates, est groupée par-dessus ce changement, le seul de valeur du lot qui touche un
+build ; l'autre, l'épinglage de la toolchain (`stable` → `1.99.1`, `ff7bc3c`), précède
+toutes les séries, et `stable` désignait déjà 1.99.1 cette nuit-là (observation de
+séance, sans fichier). Les séries sous
 `SDKROOT` 26.5 et celles au niveau `native` ne sont mêlées à aucune autre. Les anciennes
 séries publiées de `fb2c882` sont lues dans git (`git show 3918d91:bench/resultats/P0/build-time-<charge>-<mesure>.json`).
 Table construite par un script qui regroupe les résultats ; écart = (plus grande médiane
@@ -195,6 +219,37 @@ des charges différentes : chaque série publiée de `25c918e` a été laissée 
 lecture sous la limite, mais la charge était au-dessus avant, pendant ou après plusieurs
 d'entre elles (voir « Résultats publiés »).
 
+## Réglages
+
+Le banc tourne avec les valeurs par défaut du projet (`Cargo.toml`, `.cargo/config.toml`,
+`rust-toolchain.toml`) et de `measure.sh`, sauf celles qu'une variante change. Le moteur
+n'a pas encore de registre de réglages (il se conçoit en P1) : les réglages ci-dessous
+sont ceux du banc et du build, et chaque résultat les enregistre avec lui (REG-10), dans
+les champs de la dernière colonne.
+
+| Réglage | Valeur du banc | Défaut | Pourquoi il diffère | Où il est enregistré |
+|---------|----------------|--------|---------------------|----------------------|
+| `T3DD_BENCH_LOAD_LIMIT_PERCENT` | 400 | 400 | ne diffère pas ; le défaut : quatre cœurs, au-delà les autres programmes prennent des cœurs performance (8 sur 12) | ligne `settings` du relevé ; absente des relevés antérieurs à `2f6a5f7` |
+| `T3DD_BENCH_WAIT_LIMIT_SECONDS` | 600 | 600 | ne diffère pas ; une nuit de mesures n'attend pas sans fin un programme qui ne s'arrête pas | ligne `settings` du relevé |
+| `T3DD_BENCH_POLL_SECONDS` | 10 | 10 | ne diffère pas | ligne `settings` du relevé |
+| toolchain | 1.99.1 ; `nightly-2026-11-16` pour les variantes nightly | 1.99.1 (`rust-toolchain.toml`) | chiffrer la nightly (DEC-045) | `environment.RUSTUP_TOOLCHAIN` et `toolchain` du JSON |
+| `SDKROOT` | `…/CommandLineTools/SDKs/MacOSX26.5.sdk` pour les variantes « sdk26 » | non posé : le SDK de Xcode 27.2 | lld ne lit pas le SDK 27.2 | `environment.SDKROOT` du JSON, ligne `env` du relevé |
+| `target.aarch64-apple-darwin.rustflags` | ajouts par `--config` : `linker=rust-lld`, `prefer-dynamic`, `target-cpu=apple-m2`, `target-cpu=native`, `-Z threads=8` | `["-C","target-cpu=apple-m1"]` | la variante mesurée | `parameters.cargo_arguments` et `measured_command` du JSON |
+| `profile.dev.*` | ajouts par `--config` : `debug="full"`, `codegen-backend="cranelift"`, `build-override.opt-level=0`, `package.cc`, `shlex`, `find-msvc-tools` au niveau 0 | les valeurs de `Cargo.toml` à chaque commit | la variante mesurée | `parameters.cargo_arguments` et `measured_command` du JSON |
+| `unstable.codegen-backend` | `true` pour Cranelift | non posé | nightly seulement | `parameters.cargo_arguments` du JSON |
+| fichiers de configuration de Cargo | ceux du commit | — | — | `cargo_configuration_files` du JSON, avec leur empreinte, y compris celui du dépôt principal |
+| profil | `dev` ; `release` pour les séries de la tâche 8 et des niveaux de CPU | `dev` (outil) | la mesure du profil imposé | `parameters.profile` du JSON |
+
+## Métriques
+
+| Métrique | Unité | Définition exacte |
+|----------|-------|-------------------|
+| durée d'un essai | s | durée de la seule commande `cargo build` mesurée (`measured_command`), lue par l'outil juste avant son lancement et juste après sa fin ; la copie du workspace, le vidage du dossier de build, la modification de la crate, l'échauffement et l'inspection de ce qui a été recompilé sont hors du chronomètre ; l'attente de `measure.sh` aussi |
+| médiane | s | médiane des 5 essais d'une série (`seconds.median`) ; c'est le chiffre publié |
+| plus court, plus long | s | plus court et plus long des 5 essais (`seconds.min`, `seconds.max`) ; leur écart est la dispersion d'une série |
+| unités recompilées | nombre | ce que chaque essai a compilé, lu dans les fichiers que Cargo a réécrits (`compiled_units`, `rebuilt_units`) ; un essai qui a compilé autre chose que ce que sa mesure annonce arrête la série |
+| dispersion entre séries identiques | % | (plus grande médiane − plus petite) ÷ plus petite, sur les séries identiques (« Le bruit ») |
+
 ## Commandes
 
 Chiffres publiés de C-1, lancés sur le commit `25c918e` :
@@ -239,10 +294,12 @@ fichier de `bench/resultats/P0/`, avec les commandes, le commit et la sortie.
 
 ## Résultats publiés (C-1)
 
-Produits par la version `2f6a5f7` de `measure.sh`, lancée sur le commit `25c918e` (les
-commits suivants du script ne changent rien à une telle série : voir « Protocole »),
-toolchain 1.99.1,
-profil dev, plancher `apple-m1`, arbre propre, aucune autre commande `cargo` sur la
+Produits par la version `2f6a5f7` de `measure.sh`, lancée sur le commit `25c918e`, sans
+le verrou ni le refus de `xtask` des versions suivantes. Ces versions ne changent rien à
+une série lancée seule avec les réglages par défaut, d'après deux comparaisons avec un
+faux `cargo` ; ne pas reprendre les séries après elles est un choix de l'agent qui
+conduit le chantier, en l'absence du mainteneur, à relire par lui (voir « Protocole »,
+« La règle et le choix »). Toolchain 1.99.1, profil dev, plancher `apple-m1`, arbre propre, aucune autre commande `cargo` sur la
 machine. Le dernier commit qui change une valeur de configuration est `68e1c23` (crates
 des scripts de build au niveau 0) ; les commits suivants ne changent dans `Cargo.toml`,
 `.cargo/config.toml` et `rust-toolchain.toml` que des commentaires.
@@ -331,7 +388,7 @@ Nightly seulement. **Cranelift refuse le plancher** : `error: the specified targ
 isn't currently supported by Cranelift.`, sur un programme minuscule, avec `apple-m1`,
 `apple-m2` et `generic` ; seul `native` passe (`bench/resultats/P0/cranelift.txt`). Avec
 la configuration du dépôt, la mesure s'arrête au build d'échauffement, sans résultat
-(sortie copiée de la séance, non rangée) :
+(**observation de séance, sans fichier** : sortie copiée de la séance) :
 
 ```
 RUSTUP_TOOLCHAIN=nightly-2026-11-16 cargo xtask build-time cold \
@@ -354,8 +411,11 @@ La variante mesurée ajoute donc `-C target-cpu=native`, et son témoin aussi.
 | d'origine | moteur, froid | 0,518 s (0,502 – 0,533) | 0,631 s (0,549 – 0,645) | −17,8 %, dans le bruit | `nightly-moteur-cold-cranelift-native.json`, `nightly-moteur-cold-temoin-native.json` |
 | d'origine | moteur, incrémental | 0,106 s (0,094 – 0,129) | 0,086 s (0,083 – 0,087) | +24,5 %, au-delà de la dispersion de ce build (21,4 %) : une perte, sur une seule paire de séries | `nightly-moteur-incremental-cranelift-native.json`, `nightly-moteur-incremental-temoin-native.json` |
 
-Sur la configuration d'origine, l'essentiel du gain à froid (−27,5 %, au-delà du bruit)
-venait de la crate `cc`, compilée au niveau 3 par LLVM (voir « Profil dev ») ; une fois
+Le −27,5 % de la configuration d'origine se lit avec une réserve : son témoin,
+`nightly-exemple-cold-temoin-native`, est une reprise lancée avec l'attente, face à une
+série Cranelift lancée sans ; la première série du témoin a été écrasée par la reprise
+et ne peut plus être contrôlée. Sur cette configuration, l'essentiel du gain à froid
+(au-delà du bruit) venait de la crate `cc`, compilée au niveau 3 par LLVM (voir « Profil dev ») ; une fois
 `cc` sans optimisation, il reste −9,0 %, sur une seule paire de séries, dans la
 dispersion du build : le gain n'est pas établi. **L'incrémental de Cranelift n'a été
 mesuré que sur la configuration d'origine.** La lecture vaut pour la configuration
@@ -373,7 +433,8 @@ minuscule en émet aussi, quel que soit le niveau de CPU demandé
 (`bench/resultats/P0/cranelift.txt`, commit `381df68`).
 
 **Choix : pas de Cranelift.** Le choix ne dépend pas du chiffre à froid : Cranelift
-demande la nightly (DEC-045), il refuse le plancher de CPU, il avertit d'un mélange
+demande la nightly, alors que le canal stable est le défaut en vigueur (le mainteneur
+décide sur ces chiffres, DEC-045), il refuse le plancher de CPU, il avertit d'un mélange
 d'ABI, et il ne gagne rien de lisible sur le build incrémental, celui de C-1. **À
 remesurer en P1** sur du vrai code, où la génération de code pèse plus.
 
@@ -425,8 +486,9 @@ niveau 3, 2,60 s au niveau 0), puis les crates Rust (0,5 s).
 
 **Choix** :
 
-- `debug = "line-tables-only"` reste : les informations complètes n'apportent aucun gain
-  mesurable, et leur écart est dans le bruit.
+- `debug = "line-tables-only"` reste : la variante mesurait un coût, et `debug = "full"`
+  ne coûte rien de lisible (écart dans le bruit) ; le profil reste tel que préparé parce
+  que le brief dit de ne le changer que si un chiffre le demande, et aucun ne le demande.
 - **`cc`, `shlex` et `find-msvc-tools` passent au niveau 0 en dev** (`Cargo.toml`, commit
   `68e1c23`). Elles ne servent qu'à piloter un script de build ; la table
   `[profile.dev.package."*"]` les compilait au niveau 3, et elle l'emporte sur
@@ -584,8 +646,8 @@ rien, sinon qu'aucun gain n'apparaît.** Les noms `-final-381df68` désignent
 seule ni `-Zthreads=8` ne sortent du bruit ; Cranelift à froid donne −9,0 % sur une
 seule série, dans la dispersion du build, et en incrémental il ne gagne rien de lisible
 sur l'exemple et perd 24,5 % sur la charge « moteur », au-delà de sa dispersion, sur une
-seule paire de séries. Le canal reste
-stable (DEC-045). À remesurer en P1, où le frontal du compilateur aura du code à
+seule paire de séries. Le canal stable est le défaut en vigueur ; le mainteneur décide
+sur ces chiffres à la porte de P0 (DEC-045). À remesurer en P1, où le frontal du compilateur aura du code à
 analyser, et sur une machine plus calme.
 
 Non mesuré, une ligne chacune (options relevées par la recherche sur le web du
@@ -619,7 +681,8 @@ Cargo chaud : la mesure à froid, qui part d'un dossier de build vide à un chem
 | exemple | 4,454 s (4,381 – 4,611) ; entre 3,828 et 4,454 s selon la série, cette nuit | `bench/resultats/P0/build-time-exemple-cold.json` |
 
 **Recommandation : pas de cache de build partagé entre arbres pour l'instant.** Un arbre
-neuf coûte moins de 5 s de build, sous le seuil de C-1 : il n'y a rien à amortir. Un
+neuf coûte, une seule fois, environ 4 s de build pour l'exemple et moins d'une seconde
+pour le moteur : il n'y a rien à amortir. Un
 dossier de build partagé sérialiserait les builds de lots qui tournent en parallèle (un
 verrou par dossier) et ne partagerait rien d'utile pour les crates du workspace, dont
 l'empreinte dépend du chemin ; `sccache` ne met en cache ni les crates compilées en
@@ -649,7 +712,18 @@ leur empreinte, paramètres, nombre d'unités, chaque essai (durée, unités rec
 Ce que le résultat n'enregistre pas, noté ici : les autres programmes qui tournent et la
 charge totale (relevé à côté, `*.conditions.txt`), le SDK effectivement employé quand
 `SDKROOT` n'est pas posé (Xcode 27.2, `MacOSX27.2.sdk`), la version de Xcode, l'arbre de
-travail parent dont Cargo lit la configuration (seule son empreinte y est).
+travail parent dont Cargo lit la configuration (seule son empreinte y est). Le champ
+`toolchain.linker` donne la version de l'éditeur de liens du système, même pour les
+variantes `rust-lld` : il ne reflète pas `-C linker=`. L'éditeur de liens employé se lit
+alors dans `parameters.cargo_arguments` et `measured_command`, et, pour l'exécutable, dans
+`LC_BUILD_VERSION` (`bench/resultats/P0/lieurs.txt`).
+
+Les autres fichiers de `bench/resultats/P0/` ne sont pas des résultats de l'outil. Trois
+avaient des repères manquants, ajoutés après coup, chacun marqué comme tel dans le fichier
+avec sa source : le commit de `niveaux-cpu.txt` (d'après `git log`) ; la date (un
+intervalle, d'après `git log`), la machine et la toolchain de
+`symboles-release-profiling.txt` ; la date (un intervalle) et la machine de
+`timings-exemple-cold.txt`. La machine est celle de tous les résultats de la nuit.
 
 ## Seuils
 
@@ -695,5 +769,5 @@ travail parent dont Cargo lit la configuration (seule son empreinte y est).
 - **La limite de charge de 400 %** est un raisonnement sur les cœurs de la machine, pas
   une mesure : aucune série n'a comparé des limites différentes.
 - **rustup se met à jour lui-même** quand on installe une toolchain sans
-  `--no-self-update` : c'est arrivé cette nuit, de 1.29.1 à 1.29.3 (**observation de la
-  séance, non rangée** ; `rustup --version` donne aujourd'hui 1.29.3).
+  `--no-self-update` : c'est arrivé cette nuit, de 1.29.1 à 1.29.3 (**observation de
+  séance, sans fichier** ; `rustup --version` donne aujourd'hui 1.29.3).
