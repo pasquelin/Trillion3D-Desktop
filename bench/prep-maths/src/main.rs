@@ -37,6 +37,7 @@
 //! | `T3DD_PREP_MATHS_WARMUP_MS` | 300 | warm-up of each case and size in each run, in ms; at least 1 |
 //! | `T3DD_PREP_MATHS_SEED` | 20261117 | seed of the inputs and of the order of the samples |
 //! | `T3DD_PREP_MATHS_VARIANTS` | all three | the variants to build and run, by name, separated by commas |
+//! | `T3DD_PREP_MATHS_LOOPS` | all twelve | the loops to measure, by name, separated by commas; a part of them writes its own result file by default ([`PARTIAL_OUTPUTS`]) |
 //! | `T3DD_TRILLION3D_MOTOR` | `Trillion3D-Motor` beside the main working tree | the repository of Trillion3D |
 
 use bench_runner::{
@@ -111,6 +112,37 @@ const LEAST_SAMPLE_MS: u64 = 1;
 const DEFAULT_WARMUP_MS: u64 = 300;
 const LEAST_WARMUP_MS: u64 = 1;
 const DEFAULT_SEED: u64 = 20_261_117;
+
+/// The loops of `kernels/src/cases.rs` (`LOOPS`), by name, in the order of the demand: a test
+/// (`the_loop_names_are_those_of_the_loops`) reads that file and fails when the two differ.
+const LOOP_NAMES: [&str; 12] = [
+    "M1",
+    "M2",
+    "M3",
+    "M4-rotate",
+    "M4-slerp",
+    "M5",
+    "M6",
+    "M7",
+    "M8",
+    "M9",
+    "M10",
+    "M11",
+];
+/// The loop of the rotation of a series of vectors, which `wide` measures alone and compares to
+/// the method of trillion3d-math (DEC-123). A test checks it is one of `LOOP_NAMES`.
+const ROTATION_LOOP: &str = "M4-rotate";
+/// The result file of a measure of every loop.
+const FULL_OUTPUT: &str = "bench/resultats/P1/prep-maths.json";
+/// The result file of a measure of some loops only, by the loops measured: so that it never
+/// takes the place of the full result. The rotation of a series of vectors by `wide` (DEC-123)
+/// is measured alone.
+const PARTIAL_OUTPUTS: [(&[&str], &str); 1] = [(
+    &[ROTATION_LOOP],
+    "bench/resultats/P1/prep-maths-rotation.json",
+)];
+/// The result file of a measure of any other part of the loops.
+const OTHER_PARTIAL_OUTPUT: &str = "bench/resultats/P1/prep-maths-partial.json";
 /// The widest group of a structure-of-arrays loop (`WIDEST_GROUP` of `kernels/src/main.rs`):
 /// every size is a multiple of it, and holds at least two groups.
 const WIDEST_GROUP: u64 = 8;
@@ -134,7 +166,7 @@ const MEASURED_PROGRAMS: &[&str] = &["prep-maths-kernels"];
 
 // The three lists below come from `xtask/src/provenance.rs`, which records the same variables
 // for the builds of the engine: a test (`the_variable_lists_follow_xtask`) reads that file and
-// fails when the two part.
+// fails when the lists here and the ones in that file no longer match.
 
 /// Variables that change a build behind the `--config` and the profile the bench gives: a
 /// measure refuses them, rather than build something else than it says.
@@ -173,6 +205,8 @@ struct Params {
     warmup_ms: u64,
     seed: u64,
     variants: Vec<&'static Variant>,
+    /// The loops measured, in the order of the demand: `None` for all of them.
+    loops: Option<Vec<&'static str>>,
     motor: PathBuf,
     located_by: &'static str,
     recorded: Map<String, Value>,
@@ -363,6 +397,10 @@ fn read_params(root: &Path, trial: bool) -> Result<Params, Stop> {
             picked
         }
     };
+    let loops = match setting_text("T3DD_PREP_MATHS_LOOPS")? {
+        None => None,
+        Some(list) => chosen_loops(&list)?,
+    };
     let (motor, located_by) = locate(root)?;
     Ok(Params {
         sizes,
@@ -380,10 +418,39 @@ fn read_params(root: &Path, trial: bool) -> Result<Params, Stop> {
         )?,
         seed: whole_setting("T3DD_PREP_MATHS_SEED", DEFAULT_SEED, 0)?,
         variants,
+        loops,
         motor,
         located_by,
         recorded: build_environment()?,
     })
+}
+
+/// The loops named in `list`, separated by commas, in the order of the demand; `None` when they
+/// are all named. An unknown name is refused, a name given twice kept once.
+fn chosen_loops(list: &str) -> Result<Option<Vec<&'static str>>, Stop> {
+    let names: Vec<&str> = list.split(',').map(str::trim).collect();
+    if let Some(unknown) = names.iter().find(|n| !LOOP_NAMES.contains(n)) {
+        return Err(Stop::Usage(format!(
+            "T3DD_PREP_MATHS_LOOPS: unknown loop '{unknown}'; known: {}",
+            LOOP_NAMES.join(", ")
+        )));
+    }
+    let chosen: Vec<&'static str> = LOOP_NAMES
+        .into_iter()
+        .filter(|name| names.contains(name))
+        .collect();
+    Ok((chosen.len() < LOOP_NAMES.len()).then_some(chosen))
+}
+
+/// The result file of a measure of `loops` (`None`: every loop).
+fn output_of_loops(loops: Option<&[&str]>) -> &'static str {
+    match loops {
+        None => FULL_OUTPUT,
+        Some(part) => PARTIAL_OUTPUTS
+            .iter()
+            .find(|(names, _)| *names == part)
+            .map_or(OTHER_PARTIAL_OUTPUT, |(_, file)| file),
+    }
 }
 
 /// The arguments of the build of `variant`, run in the folder of the loops.
@@ -450,8 +517,9 @@ impl Bench for PrepMaths {
         "prep-maths"
     }
 
+    /// Read after the settings: the loops measured choose the file.
     fn default_output(&self) -> &'static str {
-        "bench/resultats/P1/prep-maths.json"
+        output_of_loops(self.params.as_ref().and_then(|p| p.loops.as_deref()))
     }
 
     fn launch(&self) -> &'static str {
@@ -476,6 +544,7 @@ impl Bench for PrepMaths {
             "warmup_ms": p.warmup_ms,
             "seed": p.seed,
             "variants": p.variants.iter().map(|v| v.name).collect::<Vec<_>>(),
+            "loops": p.loops.as_deref().unwrap_or(&LOOP_NAMES),
             "trillion3d_located_by": p.located_by,
             "build_environment": p.recorded,
         });
@@ -585,6 +654,7 @@ impl Bench for PrepMaths {
             .map(u64::to_string)
             .collect::<Vec<_>>()
             .join(",");
+        let loops = p.loops.as_ref().map(|names| names.join(","));
         let mut outputs: Vec<(&'static Variant, PathBuf)> = Vec::new();
         let mut runs_log = Vec::new();
         for run in 0..p.runs {
@@ -611,6 +681,9 @@ impl Bench for PrepMaths {
                     .arg(&output);
                 if run == 0 {
                     command.arg("--exactness");
+                }
+                if let Some(names) = &loops {
+                    command.args(["--loops", names]);
                 }
                 let status = command
                     .status()
@@ -865,6 +938,13 @@ fn compare(runs: &[(&Variant, Value)]) -> Vec<Value> {
                 (("apple-m2", "apple-m2"), ("glam", "trillion3d-math")) if alike => "Q-M1",
                 (("apple-m2", "apple-m2"), ("wide", "glam")) if alike => "Q-M3",
                 (("apple-m2", "apple-m2"), ("ultraviolet", "wide")) if alike => "Q-M4",
+                // The rotation of a series by `wide` against the method of trillion3d-math, the
+                // fastest of the forms admitted (DEC-123); against glam, it is Q-M3.
+                (("apple-m2", "apple-m2"), ("wide", "trillion3d-math"))
+                    if alike && a.field("op") == ROTATION_LOOP =>
+                {
+                    "DEC-123"
+                }
                 (("apple-m2", "apple-m2-glam-scalar"), ("glam", "glam")) if same_id => "Q-M5",
                 (("apple-m2", "apple-m1"), _) if same_id => "Q-M6",
                 _ => continue,
@@ -967,6 +1047,72 @@ mod tests {
             named(&found, "Q-M4"),
             vec![("apple-m2:M2/f32/ultraviolet/u", "apple-m2:M2/f32/wide/w")]
         );
+    }
+
+    #[test]
+    fn dec_123_compares_the_wide_rotation_to_the_method_of_trillion3d() {
+        let cases = |op: &str| {
+            json!({ "cases": [
+                case(&format!("{op}/f32/glam/g"), op, "f32", "glam", 1.0, 0.0),
+                case(&format!("{op}/f32/trillion3d-math/t"), op, "f32", "trillion3d-math", 1.0, 0.0),
+                case(&format!("{op}/f32/wide/w"), op, "f32", "wide", 1.0, 0.0),
+                case(&format!("{op}/f64/trillion3d-math/t"), op, "f64", "trillion3d-math", 1.0, 0.0),
+            ]})
+        };
+        assert!(LOOP_NAMES.contains(&ROTATION_LOOP));
+        let found = compare(&[(variant("apple-m2"), cases(ROTATION_LOOP))]);
+        assert_eq!(
+            named(&found, "DEC-123"),
+            vec![(
+                "apple-m2:M4-rotate/f32/wide/w",
+                "apple-m2:M4-rotate/f32/trillion3d-math/t"
+            )]
+        );
+        assert_eq!(
+            named(&found, "Q-M3"),
+            vec![(
+                "apple-m2:M4-rotate/f32/wide/w",
+                "apple-m2:M4-rotate/f32/glam/g"
+            )]
+        );
+        let other = compare(&[(variant("apple-m2"), cases("M8"))]);
+        assert!(named(&other, "DEC-123").is_empty());
+    }
+
+    #[test]
+    fn loops_are_chosen_and_choose_the_result_file() {
+        let chosen = |list| chosen_loops(list).ok().flatten();
+        assert_eq!(chosen("M4-rotate"), Some(vec!["M4-rotate"]));
+        assert_eq!(chosen("M8, M1,M8"), Some(vec!["M1", "M8"]));
+        assert!(chosen_loops(&LOOP_NAMES.join(",")).is_ok_and(|l| l.is_none()));
+        assert!(chosen_loops("M4").is_err());
+        assert!(chosen_loops("").is_err());
+        assert_eq!(output_of_loops(None), FULL_OUTPUT);
+        assert_eq!(
+            output_of_loops(Some(&["M4-rotate"])),
+            "bench/resultats/P1/prep-maths-rotation.json"
+        );
+        assert_eq!(output_of_loops(Some(&["M1", "M8"])), OTHER_PARTIAL_OUTPUT);
+        let files: Vec<&str> = PARTIAL_OUTPUTS.iter().map(|(_, f)| *f).collect();
+        assert!(!files.contains(&FULL_OUTPUT) && !files.contains(&OTHER_PARTIAL_OUTPUT));
+    }
+
+    /// The names of the loops, read against the `name` of each entry of `LOOPS` in
+    /// `kernels/src/cases.rs`, in order.
+    #[test]
+    fn the_loop_names_are_those_of_the_loops() {
+        let source = include_str!("../kernels/src/cases.rs");
+        let table = source
+            .split("pub const LOOPS")
+            .nth(1)
+            .and_then(|rest| rest.split("\n];").next())
+            .unwrap_or("");
+        let names: Vec<&str> = table
+            .lines()
+            .filter_map(|l| l.trim().strip_prefix("name: \""))
+            .filter_map(|l| l.strip_suffix("\","))
+            .collect();
+        assert_eq!(names, LOOP_NAMES.to_vec());
     }
 
     #[test]

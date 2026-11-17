@@ -614,7 +614,7 @@ est `persist`.
 Une commande n'écrit des fichiers que par `PersistCtx::replace_files(files)` de
 `t3dd_command` ; `PersistCtx::replace_file(path, bytes)` en est le cas à un fichier. Six
 temps, sur une tâche déclarée bloquante, jamais dans la frame. « Synchroniser » veut dire,
-ici et plus bas, avec `full` ou `once` ; avec `none`, rien ne l'est.
+ici et plus bas, avec `full` ; avec `none`, rien ne l'est.
 
 1. **temporaires** : chaque fichier s'écrit sous `.<nom>.<n>.t3dd-writing` dans son propre
    dossier (`n` : un numéro tiré pour le lot), son empreinte (`ContentHash`) calculée en
@@ -630,7 +630,7 @@ ici et plus bas, avec `full` ou `once` ; avec `none`, rien ne l'est.
 3. **fiche de reprise** : dans le sous-dossier `pending/` de la réserve, un fichier par lot :
    pour chaque fichier, son chemin, son temporaire, sa copie gardée, l'empreinte de
    l'ancienne version (ou « absent ») et celle de la nouvelle, et si les temporaires ont été
-   synchronisés ; la fiche est synchronisée à son tour (avec `once`, c'est la barrière) ;
+   synchronisés ; la fiche est synchronisée à son tour ;
 4. **dossiers, avant le premier renommage** (macOS, Linux) : les dossiers des temporaires, la
    réserve et `pending/` sont synchronisés. La page `fsync(2)` de Linux le demande : l'entrée
    de dossier d'un fichier neuf n'est durable qu'après un `fsync` du dossier. Sans cela, une
@@ -666,15 +666,24 @@ ne fait que s'en servir :
 | `persist.sync` | Ce qui est fait | macOS (APFS) | Linux | Windows |
 |----------------|-----------------|--------------|-------|---------|
 | `full` | `sync_all` sur chaque temporaire, chaque copie faite par copie, la fiche ; puis, avant le premier renommage, `sync_all` des dossiers des temporaires, de la réserve et de `pending/` ; après les renommages, des dossiers d'arrivée | chaque fichier est l'ancienne ou la nouvelle version, complète ; une écriture coupée se **termine** ou **revient** (reprise, ci-dessous) ; que `sync_all` d'un dossier rende ses entrées durables sous APFS, et donc la fiche, les copies et les renommages après une coupure : `[à vérifier : documentation d'Apple]` | les mêmes : la fiche, les copies gardées et les temporaires sont durables, entrées de dossier comprises, avant le premier renommage, et les renommages le sont quand la commande répond (`fsync` du fichier puis du dossier, `fsync(2)`) | chaque fichier est l'ancienne ou la nouvelle version `[à vérifier : remplacement atomique de MoveFileExW, documentation de Microsoft]` ; aucune synchronisation de dossier n'existe : les entrées de la fiche et des copies ne sont pas promises durables, donc ni la reprise après une coupure ni la durabilité des renommages ne sont promises ; après un arrêt du processus seul, la reprise vaut |
-| `once` | plateformes Apple : `fsync` simple sur chaque temporaire (`rustix::fs::fsync`), puis **un** `sync_all` sur la fiche, qui fait barrière (`fcntl(2)`) ; le reste comme `full` ; ailleurs, `once` vaut `full` | les mêmes que `full`, pour **une** vidange du disque par lot au lieu d'une par fichier | = `full` | = `full` |
 | `none` | aucune synchronisation, ni de fichier ni de dossier | Avec `none`, après un arrêt du processus seul, une écriture coupée se termine ou revient ; après une coupure de courant ou un arrêt du système, rien n'est promis, ni le contenu ni la détection : si la fiche de reprise a survécu, l'écriture coupée est signalée, et ramenée à la version gardée si celle-ci est intacte. Réservé aux essais et aux bancs | idem | idem |
 
-Le défaut, et le choix entre `full` et `once`, sont tranchés par la question **Q-SC6** du banc
-préparatoire `prep-scene-formats` (`docs/plan/P1-bancs-preparatoires/scene.md`, règle 6) :
-`full` si l'écriture de 16 fichiers de 1 Mio tient en 200 ms au plus ; sinon `once`, si elle
-fait mieux que `full` au-delà du bruit, et `rustix` entre alors dans les dépendances (§10) ;
-sinon `full`. La synchronisation des dossiers est faite avec `full` et `once`, sous macOS et
-Linux. Linux et Windows
+**Le défaut est `full`, mesuré** (banc préparatoire `prep-scene-formats`, question **Q-SC6**,
+règle 6 de `docs/plan/P1-bancs-preparatoires/scene.md` ; `bench/resultats/P1/prep-scene-formats.json`,
+commit `6515a8d`, DEC-124, machine de référence au repos) : 16 fichiers de 1 Mio s'écrivent
+avec `full` en **77,2 ms** (médiane de 11 ; écart interquartile 6,6 ms ; p95 82,3 ms), sous le
+seuil de 200 ms. La règle retient donc `full`, et **`rustix` n'entre pas** dans les
+dépendances (§10). La mesure publiait aussi, pour mémoire, un `fsync` simple par fichier puis
+une seule vidange (12,1 ms, six fois plus rapide) : sans `rustix`, aucune interface sûre ne
+l'offre sur une plateforme Apple, où `sync_all` et `sync_data` font tous deux `F_FULLFSYNC` ;
+cette valeur (`once`) quitte donc le réglage (§11). Pour une grosse scène, 256 fichiers de
+1 Mio prennent 1,29 s avec `full`, en tâche de fond, jamais dans la frame.
+
+**Ce que coûte la synchronisation des dossiers**, mesurée par le même banc (`full` avec et
+sans `sync_all` du dossier, médianes) : **dans le bruit** pour 16 fichiers (1 Mio : 80,0 contre
+77,2 ms ; 64 Kio : 74,0 contre 72,3 ms) et pour 256 fichiers (1 292,8 contre 1 291,7 ms ;
+1 233,1 contre 1 233,3 ms) ; **+4,9 ms pour un seul fichier** (1 Mio : 9,9 contre 5,1 ms ;
+64 Kio : 9,9 contre 5,1 ms). Elle est faite avec `full`, sous macOS et Linux. Linux et Windows
 sont **conçus sans être mesurés**.
 
 **La reprise d'une écriture coupée.** Au premier usage du mécanisme dans un processus, le
@@ -689,7 +698,7 @@ renommé a besoin de son temporaire pour se terminer :
 
 | Ce que la fiche et le disque disent | Ce qui est fait | Comment c'est dit |
 |-------------------------------------|-----------------|-------------------|
-| temporaires synchronisés (`full`, `once`), et chaque fichier pas encore renommé a son temporaire, présent avec l'empreinte nouvelle | l'écriture est **terminée** : pour chaque fichier pas encore renommé, sa copie gardée est faite d'abord si elle manque (elle est prise sur le fichier d'arrivée, intact), puis le renommage ; synchronisation des dossiers ; fiche retirée. Les copies des fichiers déjà renommés ne sont pas lues | sujet `persist.write_resumed {batch, files, outcome: "completed"}` ; avertissement `persist.write_interrupted` dans l'enveloppe de la commande qui l'a déclenchée |
+| temporaires synchronisés (`full`), et chaque fichier pas encore renommé a son temporaire, présent avec l'empreinte nouvelle | l'écriture est **terminée** : pour chaque fichier pas encore renommé, sa copie gardée est faite d'abord si elle manque (elle est prise sur le fichier d'arrivée, intact), puis le renommage ; synchronisation des dossiers ; fiche retirée. Les copies des fichiers déjà renommés ne sont pas lues | sujet `persist.write_resumed {batch, files, outcome: "completed"}` ; avertissement `persist.write_interrupted` dans l'enveloppe de la commande qui l'a déclenchée |
 | un fichier pas encore renommé dont le temporaire est absent ou abîmé, ou temporaires non synchronisés (`none`) ; et chaque fichier **déjà renommé** a sa copie gardée, présente avec l'empreinte ancienne | l'écriture **revient** : chaque fichier déjà renommé reprend sa version précédente depuis sa copie (un fichier que la fiche dit « absent » avant le lot est retiré) ; un fichier pas encore renommé est déjà revenu, et sa copie, présente ou non, ne sert pas ; les temporaires restants et la fiche sont retirés. C'est le cas d'une coupure entre les temps 3 et 4 : fiche présente, un temporaire et une copie disparus, aucun renommage ; tout revient, rien n'est abîmé | `persist.write_resumed {…, outcome: "rolled_back"}` ; même avertissement |
 | un fichier qui n'a ni l'empreinte ancienne ni la nouvelle (changé par un autre outil depuis, ou abîmé par une coupure avec `none`) ; ou un fichier **déjà renommé** dont la copie gardée est **absente** ou **abîmée**, quand l'écriture ne peut pas se terminer | rien n'est touché ; la fiche reste | code `persist.write_torn` : la commande échoue, avec `backup.restore` et `persist.pending.resume {batch, accept: true}` (garder le disque tel qu'il est, explicitement) dans `hint_command` |
 
@@ -1323,7 +1332,9 @@ Les statuts 0, 1 et 2 gardent le sens qu'ils avaient dans l'outillage de P0
   (`session.info`, `command.list`, `event.read`, `job.wait`, et les commandes que le
   projet épingle), soit un appel initial de moins de 8 Kio quel que soit le catalogue ;
   `domains` : les outils natifs des domaines choisis ; `all` : tout le catalogue en outils
-  natifs, paginé, ordre déterministe (le nom), `ttlMs` long et `cacheScope: private`.
+  natifs, paginé (`mcp.list_page_size` outils par page), ordre déterministe (le nom),
+  `ttlMs` long et `cacheScope: private`. Le serveur ne rend jamais le catalogue entier en
+  une réponse.
 - Nom d'outil = nom de commande (le point est admis par `2026-07-28`) ; `title` ;
   description = `summary`, `details`, classe d'effet et annulation ; `inputSchema` et
   `outputSchema` du catalogue. `outputSchema` décrit l'enveloppe entière, de sorte que
@@ -1341,9 +1352,12 @@ Les statuts 0, 1 et 2 gardent le sens qu'ils avaient dans l'outillage de P0
   l'effet par une lecture ; une commande `destroy` demande une personne ».
 - Plan B si `rmcp` sérialise trop lentement une grande liste : pages pré-sérialisées
   servies sous lui `[à mesurer : banc préparatoire prep-commandes-mcp-liste,
-  `docs/plan/P1-bancs-preparatoires/commandes.md`]`. Règle : le plan B est pris si
-  `tools/list` de 2 000 outils dépasse 2 ms au p99, ou si ses allocations croissent plus de
-  deux fois plus vite que celles du témoin pré-sérialisé.
+  `docs/plan/P1-bancs-preparatoires/commandes.md`]`. Règle : dans un catalogue de 2 000
+  outils, le plan B est pris si `rmcp` dépasse, en temps serveur au p99 sur l'un des
+  transports, 2 ms pour une page de 100 outils ou 20 ms pour le parcours complet par
+  curseur, et si le plan B fait mieux au-delà du bruit. L'outil sert tous ses agents sur un
+  seul thread : une page ou un parcours trop longs retiennent les autres. Les allocations
+  sont publiées sans seuil : le serveur vit dans l'outil, jamais dans la frame.
 
 #### 3.12.3 UTCP (`t3dd_utcp`)
 
@@ -1484,15 +1498,27 @@ pub struct CommandSet { pub module: ModuleName, pub commands: &'static [&'static
                         pub topics: &'static [&'static TopicDecl] }
 
 // registry
+/// Plain values of the settings this crate reads (§9.4). Declared by the façade
+/// (`CommandCoreSettings`); this crate never names `t3dd_settings`.
+pub struct CommandSettingsValues { /* one field per setting of §9.4 owned by t3dd_command */ }
+pub struct CommandSettingsChanged; // bit set over the fields of CommandSettingsValues
+
 pub struct RegistryBuilder;
 impl RegistryBuilder {
-    pub fn new(directory: &'static ModuleDirectory) -> Self;
+    pub fn new(directory: &'static ModuleDirectory, settings: &CommandSettingsValues) -> Self;
     pub fn add_set(&mut self, set: &'static CommandSet) -> Result<(), RegistrationError>;
     pub fn freeze(self, host: HostProfile) -> Result<Registry, RegistrationError>;
 }
 pub struct Registry; // frozen; catalog bytes built once
 impl Registry {
     pub fn call(&self, call: CallRequest, origin: Origin) -> CallTicket;          // never panics
+    /// Called by the façade from its `settings_changed`, at the service point (node S3),
+    /// for each new settings version. Numbers and
+    /// choices go to atomic words read without locks; each of the two paths
+    /// (`persist.backup_dir`, `session.calls_file`) goes through its own one-writer ring of
+    /// `PATH_SETTING_SLOTS` entries (§9.4, constants): the latest value wins, its consumer reads
+    /// the newest entry before its next use, off the frame. Never allocates on the frame.
+    pub fn apply_settings(&self, values: &CommandSettingsValues, changed: &CommandSettingsChanged);
     pub fn catalog(&self) -> &CatalogBytes;                                       // cached
     pub fn describe(&self, name: &str) -> Result<&[u8], CommandError>;           // cached bytes
     pub fn fingerprint(&self) -> CatalogFingerprint;
@@ -2050,7 +2076,11 @@ colonne de gauche remplacent ceux, provisoires, de `core.md` §9 (correspondance
   appartient au module `scene` (DEC-108, ci-dessus).
   Domaines de l'outil `t3dd` : `project`, `host`, `mcp`, `utcp`, `http`, `cli` (`cli` ne
   porte que des réglages : un domaine peut n'avoir que des réglages). Domaine de
-  l'outillage du dépôt : `dev`.
+  l'outillage du dépôt : `dev`. **Ces listes sont publiées par `t3dd_command`** comme
+  constantes (`CORE_DOMAINS`, `TOOL_DOMAINS` : `&'static [&'static str]`, plus `DEV_DOMAIN`),
+  la seule copie : le gel du registre et `project.module.check` s'en servent, et
+  `dev.crate_graph.check` les lit pour refuser qu'un module prenne un domaine du socle ou de
+  l'outil (demande D4 de `workspace.md` §15.16 ; lot `commandes-L1`).
 - **Sous-domaine ou verbe et objet** : un sous-domaine quand l'objet est une collection
   ou une chose qui a plusieurs verbes (`memory.pressure.get`, `memory.pressure.simulate` ;
   `project.module.add`, `project.module.remove`) ; sinon le verbe et l'objet en un segment
@@ -2080,14 +2110,28 @@ colonne de gauche remplacent ceux, provisoires, de `core.md` §9 (correspondance
 ### 9.4 Réglages
 
 Déclarés par le mécanisme de `reglages.md` §3.3, dans sa forme finale (tour d'accord, point
-8). « Défaut » donne la valeur, puis `machine = none` (la bonne valeur ne dépend pas de la
+8), **mais pas tous par leur crate**. `t3dd_settings` dépend de `t3dd_command` : le registre
+de commandes ne peut donc pas déclarer ses réglages lui-même. Qui déclare quoi :
+
+| Réglages | Déclarés par | Comment la valeur arrive |
+|----------|--------------|--------------------------|
+| ceux de `t3dd_command` : domaines `command`, `job`, `event`, `session`, `script`, `gesture`, `confirmation`, `history`, `persist` | **la façade** (`t3dd_engine`, lot `core-L7`), dans un ensemble à elle, `CommandCoreSettings`, à côté d'`EngineCoreSettings` qu'elle déclare pour les crates de couche 0 (`reglages.md` §3.3, « Qui peut déclarer » ; `core.md` §3.7). Les noms restent ceux de leur domaine | une structure de valeurs ordinaires, `CommandSettingsValues` (§4), définie dans `t3dd_command`, **sans dépendance vers `t3dd_settings`** : passée à la construction du registre (`RegistryBuilder::new`), puis à chaque version, par le même chemin que les valeurs des crates de couche 0 (`reglages.md` §13, « Attendu de `core.md` », point 2 : « valeurs passées … au démarrage et à chaque version ») : la façade appelle `Registry::apply_settings` depuis son `settings_changed`, au point de service (nœud S3 du lot de service), avec les seuls champs changés (`core.md` §3.7, étape 2, et §9, « Les réglages de `t3dd_command` »). Les deux réglages de portée `track` (`command.boundary_budget_permille`, `command.busy_retry_permille`) arrivent à chaque frontière dans `BoundaryInput::budget`, lus par le nœud 1 dans la dernière version appliquée au monde de la piste ; au nœud 1, l'application d'une nouvelle version (`frame.md` §3.7, étape 1c) vient après `apply_surface_writes` : une version appliquée au pas k règle le budget à la frontière du pas k+1 (même règle que le test `settings_applied_next_boundary`) |
+| ceux du module `link` (domaine `link`) | `t3dd_link` lui-même : couche 5, il peut dépendre de `t3dd_settings` | `settings_changed` de son module (`reglages.md`, nœud S3) |
+| ceux de l'outil `t3dd` (domaines `http`, `mcp`, `utcp`, `cli`) | l'outil, qui lie `t3dd_settings` avec ses propres sources | dans l'outil, hors de tout hôte |
+
+La prise d'effet de chaque réglage reste celle de la table : `next_boundary` veut dire que la
+valeur passée par `apply_settings` vaut à la frontière suivante ; `reload(resource(…))`, que
+la ressource reprend la valeur à sa prochaine création. C-9 voit ces réglages comme les
+autres : `settings_coverage` et `every_setting_states_machine_dependence` parcourent les
+ensembles de la façade (`reglages.md` §12).
+
+« Défaut » donne la valeur, puis `machine = none` (la bonne valeur ne dépend pas de la
 machine, DEC-105) ou un défaut `derived(fonction, reads = [faits])` ; puis l'origine.
 « Portée » donne la portée du réglage (`global`, ou `track` : une valeur par monde), les
 **sources** où une valeur peut être posée (défaut, projet, plateforme, scène, utilisateur,
 session) et l'**écrivain** (`author` ou `player`). « Prise d'effet » emploie ses mots
-(`next_boundary`, `reload(<cible>)` avec sa raison). Les réglages de l'outil `t3dd`
-(domaines `http`, `mcp`, `utcp`, `cli`) vivent dans l'outil, qui lie `t3dd_settings` avec
-ses propres sources (défaut, utilisateur, session). **Aucun réglage de ce design ne
+(`next_boundary`, `reload(<cible>)` avec sa raison). Les sources de l'outil `t3dd` sont
+les siennes (défaut, utilisateur, session). **Aucun réglage de ce design ne
 dépend du matériel** ni de la cadence des pas : le budget de la frontière et le délai
 conseillé de `busy` sont des fractions du pas, qui suivent `frame.sim.rate_hz` (120 pas par
 seconde par défaut dans un nouveau jeu, DEC-116), les trois dossiers par défaut sont des faits du système d'exploitation,
@@ -2123,7 +2167,7 @@ n'est `simulation` (aucun ne change le résultat d'une simulation).
 | `session.calls_file` | chemin ou vide | vide, `machine = none` ; `reasoning` (pas de copie sur disque sans demande) | — | — | `global` ; utilisateur, session ; `author` | `next_boundary` | — |
 | `session.args_log_bytes` | entier | 4 Mio, `machine = none` ; `reasoning` : 4 096 appels de 1 Kio, autant que `session.calls_capacity` | 0 à 1 Gio | octets par source | `global` ; projet, utilisateur ; `author` | `reload(resource("args_log"))` : l'anneau est alloué au premier appel de la source | — |
 | `persist.backups_kept` | entier | 5, `machine = none` ; `reasoning` : de quoi revenir sur quelques écritures successives d'un même fichier | 1 à 100 (jamais zéro copie gardée) | copies par chemin | `global` ; projet, utilisateur ; `author` | `next_boundary` | — |
-| `persist.sync` | choix | `full`, `machine = none` ; `to_measure: prep-scene-formats, Q-SC6, règle 6` (`docs/plan/P1-bancs-preparatoires/scene.md`) : `full` ou `once` | `full`, `once`, `none` (essais et bancs) | — | `global` ; projet, plateforme, session ; `author` | `next_boundary` (écritures suivantes) | — |
+| `persist.sync` | choix | `full`, `machine = none` ; `measure: bench/resultats/P1/prep-scene-formats.json` (Q-SC6, règle 6 : 16 fichiers de 1 Mio en 77,2 ms, EIQ 6,6 ms, sous 200 ms ; §3.4.1) | `full`, `none` (essais et bancs) | — | `global` ; projet, plateforme, session ; `author` | `next_boundary` (écritures suivantes) | — |
 | `persist.backup_dir` | chemin | `derived(user_data_dir, reads = ["os.user_data_dir"])`, puis `t3dd/backup` : `$XDG_DATA_HOME` sous Linux, `~/Library/Application Support` sous macOS, `%LOCALAPPDATA%` sous Windows ; un dossier de données, jamais un cache (§3.4.1) ; `fact: os.user_data_dir` | — | — | `global` ; utilisateur ; `author` | `next_boundary` | — |
 | `link.socket_dir` | chemin | `derived(user_runtime_dir, reads = ["os.user_runtime_dir"])`, puis `t3dd/` : `$TMPDIR` sous macOS, `$XDG_RUNTIME_DIR` sous Linux, `%LOCALAPPDATA%` sous Windows ; repli et vérifications en §3.9.1 ; `fact: os.user_runtime_dir` | — | — | `global` ; utilisateur ; `author` | `reload(module)` | — |
 | `link.max_connections` | entier | 4, `machine = none` ; `reasoning` (l'outil `t3dd`, qui rassemble les agents, plus trois appels directs) ; au-delà, `busy` | 1 à 64 | connexions | `global` ; projet, utilisateur, session ; `author` | `next_boundary` (connexions suivantes) | — |
@@ -2144,6 +2188,7 @@ n'est `simulation` (aucun ne change le résultat d'une simulation).
 | `mcp.exposure` | choix | `search`, `machine = none` ; `reasoning` (§3.12.2 : appel initial borné quel que soit le catalogue) | `search`, `domains`, `all` | — | `global` ; utilisateur, projet ; `author` | `next_boundary` (liste suivante) | — |
 | `mcp.pinned` | liste de noms | `session.info`, `command.list`, `command.search`, `command.describe`, `command.call`, `event.read`, `job.wait`, `machine = none` ; `reasoning` (§3.12.2 : les méta-outils du mode `search` et les lectures qui orientent un agent) | noms du catalogue | — | `global` ; utilisateur, projet ; `author` | `next_boundary` | — |
 | `mcp.domains` | liste | vide, `machine = none` ; `reasoning` : le mode par défaut, `search`, n'en a pas besoin | domaines du catalogue | — | `global` ; utilisateur, projet ; `author` | `next_boundary` | — |
+| `mcp.list_page_size` | entier | 100, `machine = none` ; `reasoning` : la même page que `command.list_limit` ; environ 160 Kio de schémas à 1,6 Kio par outil, une réponse qui ne retient pas le thread unique de l'outil ; `to_measure: prep-commandes-mcp-liste` (règle lue sur une page de cette taille) | 1 à 1 000 | outils par page | `global` ; utilisateur, projet ; `author` | `next_boundary` (liste suivante) | — |
 | `mcp.list_ttl_ms` | entier | 3 600 000, `machine = none` ; `reasoning` (le catalogue ne change qu'au rechargement à chaud, qui notifie) | 0 à 86 400 000 | ms | `global` ; utilisateur ; `author` | `next_boundary` | — |
 | `mcp.text_mirror` | choix | `json`, `machine = none` ; `standard: MCP 2026-07-28, « Structured Content »` | `json`, `summary`, `none` | — | `global` ; utilisateur ; `author` | `next_boundary` | — |
 | `utcp.templates` | ensemble | `cli`, plus `http` quand HTTP est allumé, `machine = none` ; `standard: utcp 1.2.0` (HTTP en clair seulement vers une boucle locale littérale) et `reasoning` (`cli` marche sans serveur) | `cli`, `http`, `sse` | — | `global` ; utilisateur ; `author` | `reload(host)` de l'outil | — |
@@ -2177,6 +2222,7 @@ Constantes gardées en dur, et pourquoi chacune ne peut pas être un réglage :
 | grammaire des noms, longueur maximale 64, liste des verbes | — | contrat de nommage, vérifié par test ; la changer est un amendement |
 | liste des codes d'erreur généraux | §3.5.3 | contrat stable ; un code ne change jamais de sens |
 | préfixe de longueur des messages du fil | 4 octets | invariant de format |
+| `PATH_SETTING_SLOTS` : places de l'anneau de chacun des deux réglages chemins (`persist.backup_dir`, `session.calls_file`) que `Registry::apply_settings` transmet (§4) | 4 | une structure, pas un comportement : l'anneau (`SequencedRing` de `core.md`, un écrivain, lecteurs sans verrou) ne se remplit jamais, la dernière valeur l'emporte et le consommateur ne lit que la plus récente ; plus d'une place pour qu'une lecture en cours ne soit pas écrasée par l'écriture suivante (l'anneau détecte l'écrasement et la lecture reprend). Ni un nombre de changements permis ni un budget : aucun changement n'est perdu, seul le dernier compte. Les chemins y entrent par déplacement, alloués par la façade au nœud S3 du lot de service, jamais sur la frame |
 | forme du point d'entrée (§3.1.1) | celle que la mesure retient | un choix de construction, pas de fonctionnement : garder les trois formes pour les choisir par réglage ferait peser les trois dans chaque jeu, contre le but même du choix |
 
 ### Dans l'éditeur
@@ -2214,7 +2260,6 @@ LGPL-2.1-or-later, déjà cité par `deny.toml`).
 | `hyper-util` | 0.1.21 | sans défaut ; `tokio`, `server`, `http1` | MIT | idem | admise | idem |
 | `clap` | 4.6.8 | sans défaut ; `std`, `help`, `usage`, `error-context`, `suggestions` (construction dynamique, pas de `derive`) | MIT OR Apache-2.0 | idem | admise | `t3dd_cli` |
 | `getrandom` | 0.4.3 (déjà dans l'arbre par `uuid` ; clé déclarée une seule fois dans `[workspace.dependencies]`, par la section « Foundation » de `core.md`, et reprise ici par `workspace = true`) | défaut | MIT OR Apache-2.0 | idem | admise | `t3dd_link` (jeton) |
-| `rustix` (**seulement si la règle 6 retient `once`**) | 1.1.6 (2026-10-27) | sans défaut ; `std`, `fs` ; dépendance des seules plateformes Apple (`once` vaut `full` ailleurs) | Apache-2.0 WITH LLVM-exception OR Apache-2.0 OR MIT | sur Apple : `libc`, `errno`, `bitflags` : MIT OR Apache-2.0 (vérifié par `scene.md`, `67355ac` §10) | admise | `t3dd_command` : `rustix::fs::fsync`, un `fsync` simple que la bibliothèque standard n'offre pas sur une plateforme Apple (`sync_all` et `sync_data` y font `F_FULLFSYNC`) ; interface sûre, bibliothèque éprouvée et largement tirée par l'écosystème : son `unsafe` n'est pas le nôtre |
 | `jsonschema` | 0.61.2 | **sans défaut** (les options par défaut tirent la résolution HTTP et `rustls`) | MIT | idem | admise, **dépendance de test seulement** | tests de `t3dd_command`, `t3dd_mcp`, `t3dd_utcp` |
 | `schemars` | 1.2.3 | — | MIT | — | **non utilisée par nos crates** (écart, ci-dessous) ; présente par `rmcp` | — |
 
@@ -2280,6 +2325,7 @@ suites de conformité en CI), `getrandom` (éprouvée, interface sûre). Un tube
 | Codes d'erreur numériques | compacts | illisibles pour un agent, collisions entre domaines ; chaînes préfixées par domaine |
 | Socket TCP de boucle locale pour l'hôte sous macOS et Linux | identique sur les trois systèmes | toute application locale l'atteint, navigateur compris ; la socket de domaine Unix, dans un dossier en 0700, n'est atteinte que par l'utilisateur (la protection vient du dossier, §3.9.1). Gardée sous Windows, pour les trois formes, avec le jeton |
 | Tube nommé sous Windows | une connexion locale propre au système | sa sécurité par défaut donne la lecture à Everyone ; le réserver à l'utilisateur demande un appel non sûr (§3.9.1, DEC-083) |
+| `persist.sync = once` : un `fsync` simple par fichier, puis une seule vidange du disque par lot | six fois plus rapide que `full` pour 16 fichiers de 1 Mio (12,1 contre 77,2 ms, `prep-scene-formats`) | `full` tient déjà son seuil (règle 6) ; sur une plateforme Apple, la bibliothèque standard n'offre pas de `fsync` simple, et il faudrait `rustix`, une dépendance de plus pour un gain dont le défaut n'a pas besoin. Repris par amendement si un usage mesuré le demande |
 | Garder `xtask` sans dépendance, avec un catalogue écrit à la main | aucune dépendance | une surface écrite à la main (PIL-2) ; DEC-100 veut le banc porté avec le registre |
 | Gabarit UTCP de type `mcp` (le client UTCP passe par notre serveur MCP) | un seul serveur | contraire au principe d'UTCP (appel direct) ; garde les gabarits `cli` et `http` |
 
@@ -2302,6 +2348,14 @@ suites de conformité en CI), `getrandom` (éprouvée, interface sûre). Un tube
 | Sécurité | destruction par MCP ; `--grant` et `set_grants` avec `approve` ; dossier privé d'un autre utilisateur ou en 0755 ; chemin trop long | `destroy_from_mcp_needs_confirmation`, `grant_never_gives_approve`, `socket_dir_checked`, `socket_path_too_long_falls_back` | exact |
 | Lecture des arguments par la réflexion | arguments de 5 champs et de 1 Kio, contre le témoin `serde` dérivé | `bench/commandes-latence`, partie « lecture » | ≤ 20 µs pour 1 Kio ; ≤ 2 µs d'écart pour 5 champs |
 | Forme du point d'entrée | bancs préparatoires (réveil, socket, compilation et taille) sur les trois formes | `prep-commandes-reveil`, `prep-commandes-socket`, `prep-commandes-compilation` | la plus légère qui tient les budgets de §6 |
+
+**Où tournent les tests de parité.** `parity_terminal`, `parity_mcp_schemas`, `parity_utcp`,
+`parity_absent_modules`, `parity_ui_bindings` (tous les `parity_*`),
+`parity_terminal_to_catalog` et le test de `dev_federation.rs` sont marqués
+`#[ignore = "run by the command-parity step"]` : l'étape `command-parity` de
+`tools/check.sh` les lance avec `--ignored`, sur leurs seules cibles, et l'étape `test` ne
+les rejoue pas (demande D2 de `workspace.md` §15.16 ; lots `commandes-L6` et
+`commandes-L7`).
 
 Tests unitaires et d'intégration prévus, outre la table : `call_never_panics` et
 `malformed_wire_never_panics` (entrées aléatoires), `every_outcome_has_declared_code`,
@@ -2335,8 +2389,8 @@ demande complète (candidates, conditions, seuils) est versée à
 | tenue sur cœurs occupés (§5) | variante « cœurs saturés » des bancs 1 et 2 | une forme dont le p99 dépasse la durée d'un pas à la cadence par défaut d'un nouveau jeu, `1 / frame.sim.rate_hz`, soit 8,3 ms à 120 pas par seconde (DEC-116), quand tous les cœurs sont occupés est écartée |
 | socket de domaine Unix ou TCP en boucle locale (macOS, Linux) | `prep-commandes-socket` (b) | domaine Unix, sauf si TCP est plus rapide de 20 % ou plus au p99 pour 256 octets et 64 Kio |
 | relais dans un processus à part (§3.1) | `prep-commandes-socket` (c) | gardé si le saut ajouté coûte ≤ 200 µs au p99 pour 256 octets et ≤ 2 ms pour 64 Kio ; sinon amendement : MCP et HTTP dans l'hôte |
-| liste MCP servie par `rmcp` ou pré-sérialisée (§3.12.2) | `prep-commandes-mcp-liste` | pré-sérialisée si `tools/list` de 2 000 outils dépasse 2 ms au p99 ou si ses allocations croissent plus de deux fois plus vite que le témoin |
-| `persist.sync` : `full` ou `once` (§3.4.1) | `prep-scene-formats`, Q-SC6 (`docs/plan/P1-bancs-preparatoires/scene.md`) | règle 6 : `full` si 16 fichiers de 1 Mio tiennent en 200 ms ; sinon `once` s'il fait mieux au-delà du bruit, et `rustix` entre ; sinon `full` |
+| liste MCP servie par `rmcp` ou pré-sérialisée (§3.12.2) | `prep-commandes-mcp-liste` | pré-sérialisée si, dans un catalogue de 2 000 outils, `rmcp` dépasse au p99 (temps serveur, l'un des transports) 2 ms pour une page de 100 outils ou 20 ms pour le parcours par curseur, et si le plan B fait mieux au-delà du bruit ; allocations publiées sans seuil |
+| `persist.sync` (§3.4.1) | `prep-scene-formats`, Q-SC6 (`docs/plan/P1-bancs-preparatoires/scene.md`) | **tranché** (`bench/resultats/P1/prep-scene-formats.json`, `6515a8d`, DEC-124) : `full`, 16 fichiers de 1 Mio en 77,2 ms (EIQ 6,6), sous 200 ms ; `rustix` n'entre pas ; synchronisation des dossiers dans le bruit à 16 et 256 fichiers, +4,9 ms pour un fichier |
 | raison de l'écart `schemars` (§3.3.1, §10) | `prep-commandes-compilation` (a) | justifié aussi par la compilation si `schemars` ajoute ≥ 1,0 s au build à froid ou ≥ 10 % à l'incrémental d'une crate de 50 types ; sinon par l'unicité de la réflexion seule |
 
 L'exemple `examples/p1-simulation` se lance sans fenêtre, se pilote entièrement par
@@ -2358,6 +2412,12 @@ aucun `[à mesurer]` n'est levé ici.
 | Q3, Q4, Q5, conseil suivi (DEC-108) | rien dans le corps : il appliquait déjà le conseil | §13 (Écarts : Windows) |
 | DEC-110 : fenêtre des modules dans l'éditeur, chaque clic une commande `project.module.*` | la surface est vérifiée geste par geste ; la liste, la description et le changement de marque d'un module pris, qui manquaient, sont ajoutés par `core.md` (`project.module.list`, `describe`, `set`) ; l'éditeur fédère les commandes de l'outil `t3dd` | §3.2.2 (nouvelle), §9.2, « Dans l'éditeur », §12, §13 (demandes) |
 | DEC-116 : un nouveau jeu avance à 120 pas par seconde | la règle « cœurs saturés » est exprimée en durée d'un pas à la cadence par défaut (8,3 ms, et non plus 16,7 ms) ; les exemples chiffrés le sont à 120 ; les réglages restaient en fractions du pas | §5, §6, §9.4, §12 |
+| `docs/plan/P1-lots.md` (§3.3, §4 points 5, 6, 10, 11, 13, 18, 20) et décisions de l'agent qui conduit le chantier | §14 réécrit avec les identifiants de lots (`commandes-L1`…, `core-L6`, `ecs-L1`, `ordonnanceur-L2`, `reglages-L1`…) ; chaîne sans boucle `commandes-L2` → `core-L6` → `commandes-L3` ; `core-L8` sans dépendance vers l'outil, branchement des `project.*` à `commandes-L6` ; `core-L0` (et `core-L0b`) seuls auteurs de `[workspace.dependencies]` ; l'exemple à `core-L7`, qui crée vides les trois fichiers de `commandes-L8` (dont le script `commandes-demo.jsonl`) ; les réglages de `t3dd_command` déclarés par la façade (`CommandCoreSettings`) et passés en valeurs (`CommandSettingsValues`, `apply_settings`), ceux de `link` et de l'outil par leur crate | §4 (`RegistryBuilder::new`, `apply_settings`), §9.4 (qui déclare), §13 (demandes à `core.md`, `reglages.md`, `frame.md`), §14 |
+| Décision de l'agent qui conduit, après `frame.md` : au nœud 1, l'étape 1c (nouvelle version de réglages appliquée au monde) vient après `apply_surface_writes` | une version appliquée au pas k règle `BoundaryInput::budget` à la frontière du pas k+1, comme le dit `settings_applied_next_boundary` | §9.4 (qui déclare), §13 (demande à `frame.md`) |
+| Demandes D2 et D4 de `workspace.md` §15.16 (amendement du lot d'outillage LT) | tests de parité et `dev_federation` marqués `#[ignore = "run by the command-parity step"]`, lancés par l'étape `command-parity` ; domaines du socle, de l'outil et `dev` publiés comme constantes de `t3dd_command`, lues par `dev.crate_graph.check` | §9.3, §12, §14 (`commandes-L1`, `L6`, `L7`) |
+| `docs/plan/P1-lots.md` §4, points 27 et 33 | `commandes-L7` attend `core-LT3` (LT en six passes) ; `commandes-L2` attend `core-L0b` (`syn`) ; le nom `CommandCoreSettings`, ses deux points d'entrée et les trois fichiers de `commandes-L8` sont écrits dans `core.md` : demandes passées à « fait » | §13 (demandes à `core.md`), §14 |
+| Lecture de conformité courte (trois mineurs) | `core-L0` et `core-L0b` nommés seuls auteurs de `[workspace.dependencies]` ; la capacité de l'anneau des deux réglages chemins devient la constante `PATH_SETTING_SLOTS` (4, la dernière valeur l'emporte) ; une parenthèse fermée | §4 (`apply_settings`), §9.4 (constantes), §13 |
+| Résultats de `prep-scene-formats` (`bench/resultats/P1/prep-scene-formats.json`, `6515a8d`, DEC-124), demande de `scene.md` §13 | `persist.sync` : défaut `full`, origine la mesure (16 fichiers de 1 Mio en 77,2 ms, EIQ 6,6, sous 200 ms), plus `[à mesurer]` ; `rustix` sort des dépendances, et `once` du réglage ; coût de la synchronisation des dossiers publié (dans le bruit à 16 et 256 fichiers, +4,9 ms pour un fichier) | §3.4.1, §9.4, §10, §11, §12, §13 (ce qui n'a pas pu être vérifié) |
 | `scene.md` Q1 et `reglages.md` Q6, conseil suivi (DEC-108) | le module `scene` et le refus d'une écriture de réglage par un système ne sont plus « sous réserve » | §9.2, §9.3, §13 (ce qui reste à accorder, réponses à `scene.md`) |
 
 ### Écarts
@@ -2530,6 +2590,10 @@ listées plus bas (« Demandes aux autres designs »).
 | `reglages.md` | déclarer le fait `os.user_data_dir` (le dossier de données de l'utilisateur, §3.4.1), à côté de `os.user_cache_dir` et `os.user_runtime_dir` — **accepté** (`reglages.md` §3.6 : faits `os.user_*_dir`, fournis par la façade, `core.md` §3.7). Le repli que `t3dd_command` gardait en attendant (calculer lui-même le dossier) tombe au lot L7 de `core.md`, qui fournit le fait ; un dossier absent reste absent, et `t3dd_command` refuse alors d'écrire (`persist.no_data_dir`) | `persist.backup_dir` ne doit pas dériver d'un cache |
 | `scene.md` (`35b7bf8`) | rien à changer : §3.15 reprend son texte ; `EditCtx::with_module_state` remplace `module_state` (fermeture) | §3.8.1 |
 | `core.md` (DEC-110, DEC-113) | **fait** (`core.md`, cinquième passe : §3.2, §3.6, §9, table de son §13) : `project.module.list`, `project.module.describe`, `project.module.set` ; la marque à trois valeurs (`all`, `test`, `development`) ; les options `t3dd-development` et `t3dd-test` ; la clé `default-only-in`, `link` pris avec `test` ; les explications des commandes rattachées à `t3dd-test`, et dites par `check_presence` (« textes présents ou absents ») ; `check`, `check_presence` et `suggest` en `control`, puisqu'elles lancent `cargo` | §3.2.3, §3.2.2 |
+| `core.md` (`core-L7`, `P1-lots.md` §4 point 20) | **accepté** (`core.md` §3.7, étape 2 ; §9, « Les réglages de `t3dd_command` » ; contenu de L7) : la façade déclare les réglages de §9.4 des domaines `command`, `job`, `event`, `session`, `script`, `gesture`, `confirmation`, `history`, `persist` dans un ensemble à côté d'`EngineCoreSettings`, les passe à `t3dd_command` à sa construction et en marche par son `settings_changed`. **Fait** aussi : le nom de l'ensemble, `CommandCoreSettings`, et les deux points d'entrée de ce design, `CommandSettingsValues` passée à `RegistryBuilder::new` et `Registry::apply_settings` (§4), sont écrits dans `core.md` §3.7 et §9 | `t3dd_settings` dépend de `t3dd_command` : le registre ne peut pas déclarer ses réglages lui-même (§9.4) |
+| `core.md` (`core-L7`, `P1-lots.md` §3.3) | créer vides, dans `examples/p1-simulation`, les fichiers de `commandes-L8` : `tests/commands_end_to_end.rs` et `tests/shipped_outputs.rs` et `scripts/commandes-demo.jsonl` : **fait**, les trois sont dans la table de L7 de `core.md` (§14) | `core-L7` possède l'exemple (§14) |
+| `reglages.md` | nommer `CommandCoreSettings` à côté d'`EngineCoreSettings` dans « Qui peut déclarer » (§3.3) et dans les tests de C-9 qui parcourent les ensembles de la façade | §9.4 |
+| `frame.md` (`frame-L3`) | le nœud 1 remplit `BoundaryInput::budget` (budget de la frontière, délai de `busy`) depuis la dernière version de réglages appliquée au monde de la piste : l’étape 1c vient après `apply_surface_writes`, donc une version appliquée au pas k vaut pour la frontière du pas k+1 | les deux réglages `track` de §9.4 |
 | `editeur.md` (P3b) | la fenêtre des modules (DEC-110) avec les gestes de §3.2.2 ; la fédération de l'outil `t3dd` dans le registre de l'éditeur (catalogue de l'outil, exécution en processus enfant, en travail de fond) ; le choix de la sortie à la préparation d'un jeu livré, qui appelle la commande de P7 | §3.2.2, §3.2.3 ; l'interface n'appelle que des commandes (§3.10) |
 | `application-native.md` (P7) | exigence : la commande de préparation d'un jeu livré propose les deux sorties « test » et « production », argument `output` sans défaut, avec essai à blanc (modules présents, textes, poids publié) ; elle construit le jeu seul, au profil « jeu livré », avec `t3dd-test` seule en « test » et sans option en « production » (§3.2.3) ; elle lance `project.module.check_presence` sur le binaire produit et rend son verdict | DEC-113 |
 
@@ -2665,8 +2729,7 @@ Deux réponses attendues par ce design étaient posées ailleurs : le module `sc
 - Écriture de fichiers (§3.4.1) : la durabilité d'un renommage sous macOS quand la commande
   répond (documentation d'Apple non trouvée) ; le remplacement atomique de `MoveFileExW` et
   l'absence de synchronisation de dossier sous Windows (documentation de Microsoft non lue sur
-  ce point) ; le coût de `full` et de `once` (Q-SC6, non mesuré) ; `rustix::fs::fsync` n'a pas
-  été essayé ; le verrou de `File::try_lock` n'a été essayé que sous macOS, et le fait qu'un
+  ce point) ; le verrou de `File::try_lock` n'a été essayé que sous macOS, et le fait qu'un
   verrou soit rendu à la mort du processus n'a pas été essayé (documenté pour `flock`) ; un
   lien dur suivi d'un renommage sur APFS n'a pas été essayé.
 - Que `sync_all` d'un dossier rende ses entrées durables sous APFS : aucune documentation
@@ -2674,29 +2737,64 @@ Deux réponses attendues par ce design étaient posées ailleurs : le module `sc
 
 ## 14. Découpage en lots
 
-Le squelette des crates de ce design — la ligne `t3dd_link` de `tools/crates.tsv`, la
-carte régénérée, la section « Commands » de `[workspace.dependencies]` du `Cargo.toml`
-racine avec les versions de §10 — est fait par le **lot L0 de `core.md`**, seul
-propriétaire de ces fichiers (demande en §13). Chaque manifeste `crates/<crate>/Cargo.toml`
-appartient au lot de sa crate, et à lui seul. `Cargo.lock` et la liste des membres se
-raccordent à la fusion (DEC-082). `xtask/**` et `tools/check.sh` appartiennent au lot
-d'outillage de `core.md`, et à lui seul : ce qu'il y faut pour ce design lui est demandé
-(§13).
+Les lots portent les identifiants de `docs/plan/P1-lots.md` §1 : `commandes-L1` à
+`commandes-L9` pour ceux de ce design ; ceux des autres designs sont nommés de même
+(`core-L6`, `ecs-L1`, `ordonnanceur-L4`…). Ce design n'a pas de lot L0 : son squelette est
+fait par `core-L0`.
+
+**Fichiers partagés, un seul auteur chacun.**
+
+- **`[workspace.dependencies]` du `Cargo.toml` racine** : les clés de ce design sont
+  écrites par `core-L0`, sections « Foundation » et « Commands », qui recopie les versions et
+  les options de §10, `serde` comprise, en remplaçant `serde`, `clap`, `rmcp` et `schemars`
+  déjà présentes ; `core-L0` attend pour cela `core.md` et `commandes.md` validés. Les clés
+  des autres designs sont à `core-L0b`. **Aucun lot de ce design n'écrit une clé de cette
+  table** : chaque manifeste
+  `crates/<crate>/Cargo.toml` prend ses dépendances par `workspace = true`, et n'y ajoute au
+  plus que des options (`features`). Une version à changer passe par un correctif de
+  `core-L0`, demandé à l'agent qui conduit le chantier.
+- **`tools/crates.tsv` et la carte** : la ligne `t3dd_link` est écrite par `core-L0`.
+- **Chaque manifeste `crates/<crate>/Cargo.toml`** appartient au lot de sa crate, et à lui
+  seul. `Cargo.lock` se raccorde à la fusion (DEC-082).
+- **`xtask/**` et `tools/check.sh`** appartiennent à `core-LT`, et à lui seul : ce qu'il y
+  faut pour ce design lui est demandé (§13).
+- **`examples/p1-simulation`** appartient à `core-L7` : manifeste, `src/main.rs`,
+  `README.md`, ligne `members`, tests C-2 (`docs/plan/P1-lots.md` §3.3). `core-L7` y crée
+  **vides** les trois fichiers de `commandes-L8`, qui sont à `commandes-L8` seul dès la
+  fusion de `core-L7` : `examples/p1-simulation/tests/commands_end_to_end.rs`,
+  `examples/p1-simulation/tests/shipped_outputs.rs` et
+  `examples/p1-simulation/scripts/commandes-demo.jsonl` (le script de démonstration de §12).
+  Une dépendance qui manque à l'exemple s'ajoute par un correctif de `core-L7`, jamais par
+  `commandes-L8`.
+- **Les réglages de `t3dd_command`** sont déclarés par la façade, dans `CommandCoreSettings`
+  (§9.4) : c'est le contenu de `core-L7`, pas d'un lot de ce design (accepté par
+  `core.md` §3.7 et §9 ; l'ensemble y porte son nom, `CommandCoreSettings`). `t3dd_command` ne
+  dépend jamais de `t3dd_settings`.
+  `commandes-L1` ne fait que la structure de valeurs et `apply_settings`.
+
+**Pas de boucle avec `core.md`.**
+
+- `core-L6` (`t3dd_module`, l'hôte des modules) attend `commandes-L2`, pas `t3dd_link` ;
+  `commandes-L3` (`t3dd_link`, le module `link`) attend `core-L6`. La chaîne va dans un
+  seul sens : `commandes-L1` → `commandes-L2` → `core-L6` → `commandes-L3`.
+- `core-L8` (`t3dd_project`) ne dépend pas de l'outil `t3dd` ; `commandes-L6` (l'outil)
+  dépend de `core-L8` et fait lui-même le branchement des commandes `project.*`.
 
 | Lot | Contenu | Fichiers possédés | Dépend de | Critère de fin |
 |-----|---------|-------------------|-----------|----------------|
-| L1 | `t3dd_command` : déclarations, registre et gel, annuaire de modules, catalogue et cache (avec le niveau des textes et la sortie de la préparation, lus de la marque de construction, §3.2.3), porte, enveloppe et codes, rédacteur de schémas, lecteur et écrivain JSON pilotés par la réflexion, travail des deux nœuds de la frontière (`apply_surface_writes`, `boundary_read_count`, `play_boundary_reads`), files par piste et table d'attente des enveloppes, travaux par piste, demandes en attente, événements et rangeur, relevé des appels (enregistrements fixes, journal des arguments) et scripts, lots, essai à blanc, contextes par classe, `PersistCtx::replace_files` (temporaires, `persist.sync`, fiche de reprise, reprise, orphelins) et réserve de copies, commandes `persist.pending.*`, historique générique, `WorldRead`, `WorldAccess`, `SystemSendable`, `SentCommandSink` | `crates/t3dd_command/**` (manifeste compris) | designs dépendants validés ; crates de `core.md` (`t3dd_base` avec `TrackId`, `t3dd_alloc`, `t3dd_collections`) et `t3dd_reflect` fusionnées ; L0 de `core.md` | tests du registre, C-2 sur la frontière, `call_never_panics`, `replay_twice_same_results_and_ids`, `outbound_full_keeps_envelopes` et `tracks_boundaries_share_nothing` avec deux mondes factices |
-| L2 | `t3dd_command_macros` : `#[command_set]`, `#[command]`, `#[plan]`, `#[command_args]` et `#[command_result]` (qui ne posent que la dérivation de la réflexion), `#[event_topic]` ; diagnostics de compilation (plan manquant, nom hors grammaire) | `crates/t3dd_command_macros/**` (manifeste compris) | L1 | tests de compilation réussie et refusée ; `names_follow_grammar` |
-| L3 | `t3dd_link` : le module `link` (`declare`, `start`, `stop`) ; son manifeste porte `switch-scope = "admin"` et `default-only-in = "test"` (`core.md` §3.6, §3.2.3) ; point d'entrée dans la forme retenue par les bancs (§3.1.1 : threads, socket locale, pair, jeton, fichier d'annonce, réveil), fil `t3dd.link.v1`, client | `crates/t3dd_link/**` (manifeste compris) | L1, L2 ; résultats des bancs préparatoires ; `t3dd_module` fusionnée | `no_link_thread_when_off`, `link_threads_match_form`, `link_rejects_*`, `malformed_wire_never_panics`, `retry_with_same_key_does_not_reapply` |
-| L4 | `t3dd_mcp` : serveur sur `rmcp`, modes d'exposition, schémas, résultats, progression, travaux, confirmation par saisie | `crates/t3dd_mcp/**` (manifeste compris) | L1, L2 | `parity_mcp_schemas`, `mcp_search_mode_under_8k`, test d'intégration en entrée-sortie standard |
-| L5 | `t3dd_utcp` : manuel 1.1, notre schéma du manuel, gabarits `cli`, `http`, `sse` | `crates/t3dd_utcp/**` (manifeste compris) | L1, L2 | `utcp_manual_conforms`, `parity_utcp` |
-| L6 | `t3dd_cli` : terminal, programme `t3dd`, commandes `host.*` et `http.*`, serveur HTTP de l'outil, relais `--attach` et `--launch`, fédération des fournisseurs externes, `confirm`, liste des points d'entrée de processus, tests de parité dans les deux sens, page de manuel `docs/manual/commands.md` ; branchement des commandes `project.*` sur `t3dd_project` (un appel par commande, la logique restant à `core.md`) | `crates/t3dd_cli/**` (manifeste compris) sauf `crates/t3dd_cli/tests/dev_federation.rs`, `docs/manual/commands.md` | L3, L4, L5 ; L8 de `core.md` (`t3dd_project`) | C-8 sur trois compositions, `parity_terminal_to_catalog`, `http_rejects_*` |
-| L7 | parité de l'outillage fédéré : le test qui lance `cargo xtask catalog`, fédère les commandes `dev.*` dans l'outil `t3dd` et vérifie qu'elles sont dans le terminal, MCP et UTCP, avec leurs classes | `crates/t3dd_cli/tests/dev_federation.rs` (fichier neuf, à lui seul) | L6 ; le lot d'outillage de `core.md` fusionné, avec les demandes de §13 | commandes `dev.*` présentes dans les trois surfaces et dans la parité |
-| L8 | intégration dans l'hôte : les commandes du socle de §9.2 sont déclarées par leurs propriétaires dans leurs lots (`t3dd_engine` : L7 de `core.md` ; `t3dd_module` : L6 de `core.md` ; `t3dd_project` : L8 de `core.md`) ; ce lot ne fait que les tests d'intégration de bout en bout sur `p1-simulation` : piloté par les trois surfaces, script rejoué deux fois ; les deux sorties d'un jeu livré (DEC-113 : construit avec `t3dd-test` seule, puis sans option, §3.2.3) ; les gestes de la fenêtre des modules (DEC-110, §3.2.2) | `examples/p1-simulation/tests/commands_end_to_end.rs`, `examples/p1-simulation/tests/shipped_outputs.rs` (fichiers neufs, à lui seul) | L1 à L6 ; L6, L7 et L8 de `core.md` (marque à trois valeurs, options `t3dd-development` et `t3dd-test`, `project.module.list`, `describe`, `set`) ; l'exemple créé par le design qui le porte | `p1-simulation` piloté entièrement par `t3dd`, MCP et UTCP ; `replay_twice_same_results_and_ids` de bout en bout ; `project.module.check_presence` sur `p1-simulation` ; `test_output_has_link_off_and_texts`, `production_output_has_no_link_no_texts`, `kept_link_without_texts_is_typed`, `module_window_gestures_are_commands` |
-| L9 | banc `bench/commandes-latence` (fiche, commande, résultats), par un agent de mesures | `bench/commandes-latence/**` | L6, L8 | budgets de §6 mesurés et publiés |
+| `commandes-L1` | `t3dd_command` : déclarations, registre et gel, annuaire de modules, constantes des domaines du socle et de l'outil (`CORE_DOMAINS`, `TOOL_DOMAINS`, `DEV_DOMAIN`, §9.3, demande D4), catalogue et cache (avec le niveau des textes et la sortie de la préparation, lus de la marque de construction, §3.2.3), porte, enveloppe et codes, rédacteur de schémas, lecteur et écrivain JSON pilotés par la réflexion, travail des deux nœuds de la frontière (`apply_surface_writes`, `boundary_read_count`, `play_boundary_reads`), files par piste et table d'attente des enveloppes, travaux par piste, demandes en attente, événements et rangeur, relevé des appels (enregistrements fixes, journal des arguments) et scripts, lots, essai à blanc, contextes par classe, `PersistCtx::replace_files` (temporaires, `persist.sync`, fiche de reprise, reprise, orphelins) et réserve de copies, commandes `persist.pending.*`, historique générique, `WorldRead`, `WorldAccess`, `SystemSendable`, `SentCommandSink`, `BackgroundRunner` ; `CommandSettingsValues` et `Registry::apply_settings` (§4, §9.4), sans dépendance vers `t3dd_settings` | `crates/t3dd_command/**` (manifeste compris) | les six autres designs validés ; `core-L0` ; `core-L1` (`t3dd_base`, avec `TrackId` et `TickIndex`) ; `core-L3` (`t3dd_alloc`) ; `core-L4` (`t3dd_collections`) ; `ecs-L1` (`t3dd_reflect`) | tests du registre, C-2 sur la frontière, `call_never_panics`, `replay_twice_same_results_and_ids`, `outbound_full_keeps_envelopes` et `tracks_boundaries_share_nothing` avec deux mondes factices ; `apply_settings` sans allocation et pris à la frontière suivante (`settings_applied_next_boundary`) |
+| `commandes-L2` | `t3dd_command_macros` : `#[command_set]`, `#[command]`, `#[plan]`, `#[command_args]` et `#[command_result]` (qui ne posent que la dérivation de la réflexion), `#[event_topic]` ; diagnostics de compilation (plan manquant, nom hors grammaire) | `crates/t3dd_command_macros/**` (manifeste compris) | `commandes-L1` (peut partir sur son interface publiée pendant sa relecture, DEC-082) ; `core-L0b` (`syn`, `quote`, `proc-macro2` dans `[workspace.dependencies]`) | tests de compilation réussie et refusée ; `names_follow_grammar` |
+| `commandes-L3` | `t3dd_link` : le module `link` (`declare`, `start`, `stop`) ; son manifeste porte `switch-scope = "admin"` et `default-only-in = "test"` (`core.md` §3.6, §3.2.3) ; ses réglages `link.*` déclarés par lui-même (§9.4) ; point d'entrée dans la forme retenue par les bancs (§3.1.1 : threads, socket locale, pair, jeton, fichier d'annonce, réveil), fil `t3dd.link.v1`, client | `crates/t3dd_link/**` (manifeste compris) | `commandes-L1`, `commandes-L2` ; `core-L6` (`t3dd_module`) ; `reglages-L1`, `reglages-L2` (déclaration de ses réglages) ; `ordonnanceur-L2` (threads dédiés, `spawn_dedicated`, §5) ; résultats des bancs `prep-commandes-*` | `no_link_thread_when_off`, `link_threads_match_form`, `link_rejects_*`, `malformed_wire_never_panics`, `retry_with_same_key_does_not_reapply` |
+| `commandes-L4` | `t3dd_mcp` : serveur sur `rmcp`, modes d'exposition, pages (`mcp.list_page_size`), schémas, résultats, progression, travaux, confirmation par saisie ; plan B si `prep-commandes-mcp-liste` le retient | `crates/t3dd_mcp/**` (manifeste compris) | `commandes-L1`, `commandes-L2` ; résultat de `prep-commandes-mcp-liste` | `parity_mcp_schemas`, `mcp_search_mode_under_8k`, test d'intégration en entrée-sortie standard |
+| `commandes-L5` | `t3dd_utcp` : manuel 1.1, notre schéma du manuel, gabarits `cli`, `http`, `sse` | `crates/t3dd_utcp/**` (manifeste compris) | `commandes-L1`, `commandes-L2` | `utcp_manual_conforms`, `parity_utcp` |
+| `commandes-L6` | `t3dd_cli` : terminal, programme `t3dd`, commandes `host.*` et `http.*`, serveur HTTP de l'outil, relais `--attach` et `--launch`, fédération des fournisseurs externes, `confirm`, liste des points d'entrée de processus, tests de parité dans les deux sens, réglages de l'outil (`http.*`, `mcp.*`, `utcp.*`, `cli.*`, §9.4), page de manuel `docs/manual/commands.md` ; **branchement des commandes `project.*` sur `t3dd_project`** (un appel par commande, la logique restant à `core-L8`) | `crates/t3dd_cli/**` (manifeste compris) sauf `crates/t3dd_cli/tests/dev_federation.rs` ; `docs/manual/commands.md` | `commandes-L3`, `commandes-L4`, `commandes-L5` ; `core-L8` ; `reglages-L1`, `reglages-L2` | C-8 sur trois compositions, `parity_terminal_to_catalog`, `http_rejects_*` ; les tests de parité marqués `#[ignore = "run by the command-parity step"]` (§12, D2) |
+| `commandes-L7` | parité de l'outillage fédéré : le test qui lance `cargo xtask catalog`, fédère les commandes `dev.*` dans l'outil `t3dd` et vérifie qu'elles sont dans le terminal, MCP et UTCP, avec leurs classes | `crates/t3dd_cli/tests/dev_federation.rs` (fichier neuf, à lui seul) | `commandes-L6` ; `core-LT3`, la passe de LT qui livre les commandes `dev.*`, `cargo xtask catalog` et `call` (LT a six passes, `workspace.md` §14) | commandes `dev.*` présentes dans les trois surfaces et dans la parité ; test marqué `#[ignore = "run by the command-parity step"]` (§12, D2) |
+| `commandes-L8` | intégration dans l'hôte : les commandes du socle de §9.2 sont déclarées par leurs propriétaires dans leurs lots (`t3dd_engine` : `core-L7` ; `t3dd_module` : `core-L6` ; `t3dd_project` : `core-L8`) ; ce lot ne fait que les tests de bout en bout sur `p1-simulation` : piloté par les trois surfaces, script de démonstration rejoué deux fois ; les deux sorties d'un jeu livré (DEC-113 : construit avec `t3dd-test` seule, puis sans option, §3.2.3) ; les gestes de la fenêtre des modules (DEC-110, §3.2.2) | `examples/p1-simulation/tests/commands_end_to_end.rs`, `examples/p1-simulation/tests/shipped_outputs.rs`, `examples/p1-simulation/scripts/commandes-demo.jsonl` (créés vides par `core-L7`, à lui seul ensuite) | `commandes-L1` à `commandes-L6` ; `core-L6`, `core-L7`, `core-L8` (marque à trois valeurs, options `t3dd-development` et `t3dd-test`, `project.module.list`, `describe`, `set`, l'exemple) | `p1-simulation` piloté entièrement par `t3dd`, MCP et UTCP ; `replay_twice_same_results_and_ids` de bout en bout ; `project.module.check_presence` sur `p1-simulation` ; `test_output_has_link_off_and_texts`, `production_output_has_no_link_no_texts`, `kept_link_without_texts_is_typed`, `module_window_gestures_are_commands` |
+| `commandes-L9` | banc `bench/commandes-latence` (fiche, commande), par un agent de mesures ; la mesure se lance après la relecture | `bench/commandes-latence/**` | `commandes-L6`, `commandes-L8` | budgets de §6 mesurés et publiés |
 
-L2 peut démarrer pendant la relecture de L1 sur l'interface publiée de L1 (DEC-082) ; L4
-et L5 démarrent en parallèle après L2 ; L3 en parallèle de L4 et L5.
+`commandes-L2` peut démarrer pendant la relecture de `commandes-L1` sur son interface
+publiée (DEC-082) ; `commandes-L4` et `commandes-L5` démarrent en parallèle après
+`commandes-L2` ; `commandes-L3` dès que `core-L6` est fusionné, en parallèle d'eux.
 
 ## 15. Amendements
 

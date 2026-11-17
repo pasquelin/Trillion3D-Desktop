@@ -580,11 +580,28 @@ r="$(lines_matching "$lowered_lints" '#' "$(files_matching -E '(^|/)\.cargo/conf
 # `[workspace.lints.rust]`, and each of its members is checked on its own. The root
 # manifest, which sets the workspace's lints, and the results of the benches are not
 # read. A header in double brackets (`[[bench]]`) opens a table like any other.
+# A header's name may hold quoted parts, read whole (`[target.'cfg(unix)'.dependencies]`).
+# A name that counts written in quotes is refused, where it starts or right after
+# `workspace.` or `lints.`, in a header or in a key at the root: in TOML, `["lints.rust"]`
+# is one key whose name holds a dot, not the table `[lints.rust]`, and `['package']` or
+# `["p\u0061ckage"]` is `[package]`; this reading does not decode them. A bare name
+# holds only `A-Za-z0-9_-`.
+# Limits of this line-by-line reading, left to a true TOML reader (tooling lot LT): a
+# workspace declared only by a `[workspace.lints]` header or a root key `workspace…` is
+# not taken for a workspace of the project's own; a header or key written inside a
+# multi-line string is read as TOML; a byte order mark before `[package]` hides the
+# package.
 blank_or_comment='^[[:space:]]*(#.*)?$'
-table_header='^[[:space:]]*\[\[?([^]]*)\]\]?[[:space:]]*(#.*)?$'
+# A quoted part of a name, in double quotes (with escapes) or single quotes; and the
+# bare `workspace.` or `lints.` before the name that counts.
+quoted_part='"([^"\\]|\\.)*"|'\''[^'\'']*'\'''
+counting_prefix='((workspace|lints)[[:space:]]*\.[[:space:]]*)*'
+table_header='^[[:space:]]*\[\[?(([^]"'\'',]|'"$quoted_part"')*)\]\]?[[:space:]]*(#.*)?$'
+quoted_header='^[[:space:]]*\[\[?[[:space:]]*'"$counting_prefix"'["'\'']'
+quoted_root_key='^[[:space:]]*'"$counting_prefix"'('"$quoted_part"')[[:space:]]*[.=]'
 workspace_true='^[[:space:]]*workspace[[:space:]]*=[[:space:]]*true[[:space:]]*(#.*)?$'
-lints_key='^[[:space:]]*"?lints"?[[:space:]]*[.=]'
-package_key='^[[:space:]]*"?(package|project)"?[[:space:]]*[.=]'
+lints_key='^[[:space:]]*lints[[:space:]]*[.=]'
+package_key='^[[:space:]]*(package|project)[[:space:]]*[.=]'
 unsafe_code_kept='^[[:space:]]*(rust\.)?unsafe_code[[:space:]]*=[[:space:]]*("(forbid|deny)"|\{.*level[[:space:]]*=[[:space:]]*"(forbid|deny)")'
 
 # Reports what is wrong with the lints of the manifest $1, if anything.
@@ -592,8 +609,16 @@ manifest_lints_fault() {
     local line table="" own_workspace="" package="" lints_table="" inherits="" own_keys="" kept="" kept_by_workspace=""
     while IFS= read -r line || [ -n "$line" ]; do
         if [[ $line =~ $table_header ]]; then
-            # The name without blanks or quotes: `["package"]` is `[package]`.
-            table="${BASH_REMATCH[1]//[[:space:]\"]/}"
+            # The name without blanks: `[ package ]` is `[package]`.
+            table="${BASH_REMATCH[1]//[[:space:]]/}"
+            # Tried on a header only. An element of an array that holds a comma outside
+            # quotes is not taken for a header (a name never does); an element alone, such
+            # as `[1]`, still is, until a true TOML reader replaces this one, so a quoted
+            # element alone on its line of a multi-line array (`["a"]`) is refused.
+            if [[ $line =~ $quoted_header ]]; then
+                error "$1: a table name in quotes: write the table or key name without quotes"
+                return 0
+            fi
             case "$table" in
                 workspace) own_workspace=yes ;;
                 # `project` is the former name of `package`.
@@ -607,6 +632,10 @@ manifest_lints_fault() {
         if [ "$table" = lints ]; then
             if [[ $line =~ $workspace_true ]]; then inherits=yes; else own_keys=yes; fi
         elif [ -z "$table" ]; then
+            if [[ $line =~ $quoted_root_key ]]; then
+                error "$1: a key at the root in quotes: write the table or key name without quotes"
+                return 0
+            fi
             [[ $line =~ $lints_key ]] && own_keys=yes
             # A package written as a key at the root: `package = { ... }`, `package.name = ...`.
             [[ $line =~ $package_key ]] && package=yes
@@ -630,6 +659,44 @@ manifest_lints_fault() {
         error "$1: the crate sets lints of its own: its [lints] table holds workspace = true and nothing else"
     fi
 }
+
+# manifest_lints_fault is tried first on six manifests, each read in a subshell so that
+# its verdict, what it prints, does not count. Refused: a package with the workspace's
+# lints it does not inherit; a quoted table name, a quoted name after `workspace.`, and a
+# quoted key at the root, each of which only its own pattern refuses. Accepted: a virtual
+# manifest with the workspace's lints; a member with target tables, whose names need
+# quotes, one of them holding a `]` that must not end the header (else its line would
+# fall into the `[lints]` before it), another a comma.
+if probe_folder="$(mktemp -d "${temporary_folder%/}/t3dd-conformity.XXXXXX")"; then
+    printf '%s\n' 'package.name = "probe"' '[workspace]' '[workspace.lints.rust]' 'unsafe_code = "forbid"' \
+        > "$probe_folder/not-inherited.toml"
+    printf '%s\n' '[package]' 'name = "probe"' '["workspace"]' '[lints]' 'workspace = true' \
+        > "$probe_folder/quoted-table.toml"
+    printf '%s\n' '[package]' 'name = "probe"' '[lints]' 'workspace = true' "[workspace.'lints'.rust]" \
+        'unsafe_code = "allow"' > "$probe_folder/quoted-after-prefix.toml"
+    printf '%s\n' '"package".name = "probe"' '[workspace]' '[workspace.lints.rust]' 'unsafe_code = "forbid"' \
+        > "$probe_folder/quoted-key.toml"
+    printf '%s\n' '[workspace]' '[workspace.lints.rust]' 'unsafe_code = "forbid"' \
+        > "$probe_folder/virtual.toml"
+    printf '%s\n' '[package]' 'name = "probe"' '[lints]' 'workspace = true' \
+        "[target.'cfg(feature = \"]\")'.dependencies]" "[target.'cfg(any(unix, windows))'.dependencies]" \
+        > "$probe_folder/target-table.toml"
+    for probe in not-inherited:refused quoted-table:refused quoted-after-prefix:refused quoted-key:refused \
+        virtual:accepted target-table:accepted; do
+        probe_file="$probe_folder/${probe%%:*}.toml"
+        expected="${probe#*:}"
+        r="$(manifest_lints_fault "$probe_file")"
+        if [ -n "$r" ]; then verdict=refused; else verdict=accepted; fi
+        if [ "$verdict" != "$expected" ]; then
+            sed 's/^/    /' "$probe_file"
+            [ -n "$r" ] && printf '%s\n' "$r"
+            error "the reading of the manifests' lints of this script (manifest_lints_fault) no longer works: the manifest above is $verdict, it should be $expected"
+        fi
+    done
+    rm -rf "$probe_folder"
+else
+    error "no temporary folder to try the reading of the manifests' lints of this script"
+fi
 
 while IFS= read -r manifest; do
     [ -n "$manifest" ] || continue
