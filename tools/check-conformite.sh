@@ -580,20 +580,29 @@ r="$(lines_matching "$lowered_lints" '#' "$(files_matching -E '(^|/)\.cargo/conf
 # `[workspace.lints.rust]`, and each of its members is checked on its own. The root
 # manifest, which sets the workspace's lints, and the results of the benches are not
 # read. A header in double brackets (`[[bench]]`) opens a table like any other.
+# A table name or a root key written in quotes, or with a backslash, is refused: in TOML,
+# `["lints.rust"]` is one key whose name holds a dot, not the table `[lints.rust]`, and
+# `['package']` or `["package"]` is `[package]`; this reading does not decode them.
 blank_or_comment='^[[:space:]]*(#.*)?$'
 table_header='^[[:space:]]*\[\[?([^]]*)\]\]?[[:space:]]*(#.*)?$'
+quoted_header='^[[:space:]]*\[\[?[^]]*["'\''\\]'
+quoted_root_key='^[^=]*["'\''\\][^=]*='
 workspace_true='^[[:space:]]*workspace[[:space:]]*=[[:space:]]*true[[:space:]]*(#.*)?$'
-lints_key='^[[:space:]]*"?lints"?[[:space:]]*[.=]'
-package_key='^[[:space:]]*"?(package|project)"?[[:space:]]*[.=]'
+lints_key='^[[:space:]]*lints[[:space:]]*[.=]'
+package_key='^[[:space:]]*(package|project)[[:space:]]*[.=]'
 unsafe_code_kept='^[[:space:]]*(rust\.)?unsafe_code[[:space:]]*=[[:space:]]*("(forbid|deny)"|\{.*level[[:space:]]*=[[:space:]]*"(forbid|deny)")'
 
 # Reports what is wrong with the lints of the manifest $1, if anything.
 manifest_lints_fault() {
     local line table="" own_workspace="" package="" lints_table="" inherits="" own_keys="" kept="" kept_by_workspace=""
     while IFS= read -r line || [ -n "$line" ]; do
+        if [[ $line =~ $quoted_header ]]; then
+            error "$1: a table name in quotes or with a backslash: write the table or key name without quotes"
+            return 0
+        fi
         if [[ $line =~ $table_header ]]; then
-            # The name without blanks or quotes: `["package"]` is `[package]`.
-            table="${BASH_REMATCH[1]//[[:space:]\"]/}"
+            # The name without blanks: `[ package ]` is `[package]`.
+            table="${BASH_REMATCH[1]//[[:space:]]/}"
             case "$table" in
                 workspace) own_workspace=yes ;;
                 # `project` is the former name of `package`.
@@ -607,6 +616,10 @@ manifest_lints_fault() {
         if [ "$table" = lints ]; then
             if [[ $line =~ $workspace_true ]]; then inherits=yes; else own_keys=yes; fi
         elif [ -z "$table" ]; then
+            if [[ $line =~ $quoted_root_key ]]; then
+                error "$1: a key at the root in quotes or with a backslash: write the table or key name without quotes"
+                return 0
+            fi
             [[ $line =~ $lints_key ]] && own_keys=yes
             # A package written as a key at the root: `package = { ... }`, `package.name = ...`.
             [[ $line =~ $package_key ]] && package=yes
@@ -630,6 +643,27 @@ manifest_lints_fault() {
         error "$1: the crate sets lints of its own: its [lints] table holds workspace = true and nothing else"
     fi
 }
+
+# manifest_lints_fault is tried first on three manifests, each read in a subshell so that
+# its verdict, what it prints, does not count: a package with the workspace's lints it
+# does not inherit is refused; a virtual manifest with them is accepted; a quoted table
+# name is refused.
+if probe_folder="$(mktemp -d "${temporary_folder%/}/t3dd-conformity.XXXXXX")"; then
+    printf '%s\n' 'package.name = "probe"' '[workspace]' '[workspace.lints.rust]' 'unsafe_code = "forbid"' \
+        > "$probe_folder/not-inherited.toml"
+    printf '%s\n' '[workspace]' '[workspace.lints.rust]' 'unsafe_code = "forbid"' \
+        > "$probe_folder/virtual.toml"
+    printf '%s\n' '[package]' 'name = "probe"' '[workspace]' '["lints.rust"]' 'unsafe_code = "forbid"' \
+        > "$probe_folder/quoted.toml"
+    if [ -z "$(manifest_lints_fault "$probe_folder/not-inherited.toml")" ] \
+        || [ -n "$(manifest_lints_fault "$probe_folder/virtual.toml")" ] \
+        || [ -z "$(manifest_lints_fault "$probe_folder/quoted.toml")" ]; then
+        error "the reading of the manifests' lints of this script (manifest_lints_fault) no longer works"
+    fi
+    rm -rf "$probe_folder"
+else
+    error "no temporary folder to try the reading of the manifests' lints of this script"
+fi
 
 while IFS= read -r manifest; do
     [ -n "$manifest" ] || continue
