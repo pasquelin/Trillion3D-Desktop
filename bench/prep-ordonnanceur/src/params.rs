@@ -293,6 +293,13 @@ pub fn read_in(
 }
 
 /// `text` checked against `kind`, normalised (`auto` resolved).
+/// The nanoseconds of a `Duration` (`as_nanos`) as a `u64`, as the probe converts its own
+/// (`probe/src/stats.rs`, `to_u64`): those since 1970 fit until 2554; past that, they saturate
+/// rather than wrap.
+fn nanos_to_u64(nanos: u128) -> u64 {
+    u64::try_from(nanos).unwrap_or(u64::MAX)
+}
+
 fn check(variable: &str, kind: Kind, text: &str) -> Result<String, Stop> {
     let bad = |why: String| Stop::Usage(format!("{variable}: {why}, not '{text}'"));
     let whole = |item: &str, least: u64| -> Result<u64, Stop> {
@@ -348,10 +355,10 @@ fn check(variable: &str, kind: Kind, text: &str) -> Result<String, Stop> {
         }
         Kind::Seed => {
             if text == "auto" {
-                // The low bits of the clock: any number will do, the result writes it.
+                // The clock: any number will do, the result writes it.
                 let now = std::time::SystemTime::now()
                     .duration_since(std::time::UNIX_EPOCH)
-                    .map_or(0, |d| d.as_nanos() as u64);
+                    .map_or(0, |d| nanos_to_u64(d.as_nanos()));
                 return Ok(now.to_string());
             }
             Ok(whole(text, 0)?.to_string())

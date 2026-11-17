@@ -20,7 +20,7 @@
 use crate::args::Args;
 use crate::order;
 use crate::platform::{self, Class};
-use crate::stats::{allocations, now_ns, summary};
+use crate::stats::{allocations, now_ns, summary, to_u64};
 use serde_json::{Value, json};
 use std::cell::Cell;
 use std::hint::black_box;
@@ -62,7 +62,9 @@ impl Load {
 /// `scope` (each task spawns the next); the others run D3 as chains of `join`.
 const CANDIDATES: [&str; 4] = ["sequential", "rayon-core", "rayon-core-scope", "chili"];
 
-/// The most threads whose class is read back in one pool.
+/// The most threads whose class is read back in one pool: the length of a static table, so a
+/// constant, far above the threads of the machine (12) and of the default pools of D; the
+/// threads past it are not read back.
 const SLOTS: usize = 256;
 
 /// The shape of the loads.
@@ -157,6 +159,12 @@ const PASS_1: (f32, f32) = (0.999_9, 0.000_1);
 const PASS_2: (f32, f32) = (1.000_1, -0.000_1);
 const PASS_3: (f32, f32) = (0.5, 0.25);
 
+/// The input of D, the same for every candidate: element `i` is `(i % INPUT_PERIOD) ×
+/// INPUT_STEP`, a ramp from 0 to 0.999 repeated: it defines the load, like the constants of
+/// the passes.
+const INPUT_PERIOD: usize = 1000;
+const INPUT_STEP: f32 = 0.001;
+
 /// The arrays a frame reads and writes.
 struct Data {
     input: Vec<f32>,
@@ -169,7 +177,9 @@ impl Data {
     fn new(shape: &Shape) -> Data {
         let len = shape.chunk_len * shape.chunks;
         Data {
-            input: (0..len).map(|i| (i % 1000) as f32 * 0.001).collect(),
+            input: (0..len)
+                .map(|i| (i % INPUT_PERIOD) as f32 * INPUT_STEP)
+                .collect(),
             first: vec![0.0; len],
             second: vec![0.0; len],
             third: vec![0.0; len],
@@ -565,10 +575,10 @@ pub fn run(args: &mut Args) -> Result<Value, String> {
         "chunks_per_leaf": shape.leaf_chunks,
         "chains": shape.chains,
         "tasks_per_chain": shape.chain_len,
-        "pause_between_frames_ms_d4": shape.pause.as_millis() as u64,
+        "pause_between_frames_ms_d4": to_u64(shape.pause.as_millis()),
         "frames": shape.frames,
         "warmup_frames": shape.warmup,
-        "chili_heartbeat_interval_us": heartbeat.as_micros() as u64,
+        "chili_heartbeat_interval_us": to_u64(heartbeat.as_micros()),
         "ramp_threads": ramp_threads,
         "order_seed": seed,
         "order": "the runs in the order they ran (drawn from the seed); the loads of a run in the order asked",

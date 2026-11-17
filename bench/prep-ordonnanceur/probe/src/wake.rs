@@ -19,7 +19,7 @@ use crate::args::Args;
 use crate::order;
 use crate::placement::{CHAIN_ADDEND, CHAIN_MULTIPLIER, CHAIN_START, chain};
 use crate::platform::{self, Class};
-use crate::stats::{allocations, clock_overhead, now_ns, quantile, summary, summary_u64};
+use crate::stats::{allocations, clock_overhead, now_ns, quantile, summary, summary_u64, to_u64};
 use crossbeam_utils::sync::{Parker, Unparker};
 use serde_json::{Value, json};
 use std::hint::spin_loop;
@@ -211,14 +211,14 @@ pub fn run(args: &mut Args) -> Result<Value, String> {
             "primitive": "std-park",
             "sleepers": k,
             "policy": policy,
-            "asleep_us": burst_sleep.as_micros() as u64,
+            "asleep_us": to_u64(burst_sleep.as_micros()),
             "warmup_rounds": burst_warmup,
             "rounds": burst_rounds,
             "result": result,
         }));
     }
     Ok(json!({
-        "waker_spin_tail_us": spin_tail.as_micros() as u64,
+        "waker_spin_tail_us": to_u64(spin_tail.as_micros()),
         "clock_overhead_ns": clock_overhead(),
         "order_seed": seed,
         "order": "the cases, then the bursts, in the order they ran (drawn from the seed)",

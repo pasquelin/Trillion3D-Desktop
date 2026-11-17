@@ -23,7 +23,7 @@
 use crate::args::Args;
 use crate::order;
 use crate::platform::{self, Class};
-use crate::stats::{CLOCK_OVERHEAD_READS, Histogram, allocations, clock_overhead, summary};
+use crate::stats::{CLOCK_OVERHEAD_READS, Histogram, allocations, clock_overhead, summary, to_u64};
 use crossbeam_deque::{Injector, Steal, Worker};
 use crossbeam_queue::ArrayQueue;
 use serde_json::{Value, json};
@@ -228,7 +228,7 @@ fn worker_and_stealers(
                         }
                         let start = Instant::now();
                         let outcome = stealer.steal();
-                        let took = start.elapsed().as_nanos() as u64;
+                        let took = to_u64(start.elapsed().as_nanos());
                         let kind = match outcome {
                             Steal::Success(v) => {
                                 black_box(v);
@@ -289,10 +289,10 @@ fn worker_and_stealers(
                 let after = allocations();
                 popped_total += popped;
                 if keep {
-                    push_sum.add(pushed.duration_since(start).as_nanos() as u64, n);
+                    push_sum.add(to_u64(pushed.duration_since(start).as_nanos()), n);
                     // The stealers may have taken every item: no pop, nothing to time.
                     if popped > 0 {
-                        pop_sum.add(done.duration_since(pushed).as_nanos() as u64, popped);
+                        pop_sum.add(to_u64(done.duration_since(pushed).as_nanos()), popped);
                         pop_frames_kept += 1;
                         popped_kept += popped;
                     }
@@ -414,11 +414,11 @@ fn shared_queue(
                         loop {
                             let accepted = push(item);
                             let end = Instant::now();
-                            let took = end.duration_since(start).as_nanos() as u64;
+                            let took = to_u64(end.duration_since(start).as_nanos());
                             if accepted {
                                 pushes.record(took);
                                 if refused {
-                                    waits.record(end.duration_since(first).as_nanos() as u64);
+                                    waits.record(to_u64(end.duration_since(first).as_nanos()));
                                 }
                                 break;
                             }
@@ -443,7 +443,7 @@ fn shared_queue(
                     while consumed.load(Ordering::Relaxed) < items {
                         let start = Instant::now();
                         let outcome = pop();
-                        let took = start.elapsed().as_nanos() as u64;
+                        let took = to_u64(start.elapsed().as_nanos());
                         match outcome {
                             Got::Item(v) => {
                                 black_box(v);

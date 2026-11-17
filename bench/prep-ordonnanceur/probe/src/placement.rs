@@ -30,7 +30,7 @@
 use crate::args::Args;
 use crate::order;
 use crate::platform::{self, Class};
-use crate::stats::{quantile, summary};
+use crate::stats::{quantile, summary, to_u64};
 use serde_json::{Value, json};
 use std::hint::black_box;
 use std::sync::Barrier;
@@ -517,7 +517,7 @@ fn slice(shape: &Shape, work: &mut Work) -> (u64, u64) {
         iterations += shape.chunk;
         let elapsed = start.elapsed();
         if elapsed >= shape.slice {
-            return (iterations, elapsed.as_nanos() as u64);
+            return (iterations, to_u64(elapsed.as_nanos()));
         }
     }
 }

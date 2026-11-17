@@ -675,13 +675,8 @@ fn calibration(b4: &Value, b: &Value) -> Value {
     let readable_starts = b1_median.is_some() && calm_first["starts"] != json!(0);
     // The noise rule does not cover the duration: in the noise, the calibration is kept only if
     // it lasts under the duration in 90 % of the calm starts; otherwise the other cases.
-    let verdict = if b1_median.is_none() {
-        format!(
-            "not measured: part B gave no {B1} frame-frame median asleep {CALIBRATION_SLEEP_US} µs to compare with"
-        )
-    } else if !readable_starts {
-        format!("not measured: no calibration of {first} round trips")
-    } else if in_the_noise == Some(true) && share_at_least(&calm_first, "share_under_the_duration")
+    let reading = if in_the_noise == Some(true)
+        && share_at_least(&calm_first, "share_under_the_duration")
     {
         format!(
             "in the noise: fallback, the calibration is kept ({first} round trips; it lasts under {CALIBRATION_MS} ms in at least {} of the calm starts)",
@@ -690,8 +685,39 @@ fn calibration(b4: &Value, b: &Value) -> Value {
     } else {
         by_the_gap.clone()
     };
+    // The rule reads starts on a calm machine: around starts that were not at rest, it gives
+    // no verdict, and what that machine gives is published beside.
+    let calm_machine = &b4["calm_machine"];
+    let at_rest = calm_machine["at_rest"] == json!(true);
+    let verdict = if b1_median.is_none() {
+        format!(
+            "not measured: part B gave no {B1} frame-frame median asleep {CALIBRATION_SLEEP_US} µs to compare with"
+        )
+    } else if !readable_starts {
+        format!("not measured: no calibration of {first} round trips")
+    } else if !at_rest {
+        let because = calm_machine["not_at_rest_because"].as_array().map_or(
+            "its state was not read".to_owned(),
+            |list| {
+                list.iter()
+                    .filter_map(Value::as_str)
+                    .collect::<Vec<_>>()
+                    .join("; ")
+            },
+        );
+        format!(
+            "not measured: the machine was not at rest around the calm starts ({because}); what it gives is published beside, no verdict (calm_machine.reading_on_this_machine); read again on a calm machine"
+        )
+    } else {
+        reading.clone()
+    };
     json!({
         "verdict": verdict,
+        "calm_machine": {
+            "at_rest": at_rest,
+            "not_at_rest_because": calm_machine["not_at_rest_because"],
+            "reading_on_this_machine": (!at_rest && readable_starts).then_some(reading),
+        },
         "b1_frame_frame_median_latency_ns": by_sleep(&b1_medians, |m| m),
         "noise": {
             "calm_median_value_ns": calm_median,
@@ -713,7 +739,7 @@ fn calibration(b4: &Value, b: &Value) -> Value {
             "the value compared is the one before the cap (the cap would hide the gap); compared with B1 frame to frame asleep {CALIBRATION_SLEEP_US} µs, the gap asleep {CALIBRATION_SIDE_SLEEP_US} µs published beside; each start's calibrations found by their count of round trips"
         ),
         "rule": format!(
-            "in the noise (the median of the calm calibrations against B1's): kept, if it lasts under {CALIBRATION_MS} ms in {share} of the calm starts (the noise rule does not cover the duration; otherwise the cases that follow); otherwise kept if, on a calm machine, it falls within ±{} of B1's median in {share} of the starts and lasts under {CALIBRATION_MS} ms; otherwise {second} round trips; otherwise an amendment",
+            "the calm starts count only on a machine at rest around them (the machine side's limits of a run), otherwise not measured; in the noise (the median of the calm calibrations against B1's): kept, if it lasts under {CALIBRATION_MS} ms in {share} of the calm starts (the noise rule does not cover the duration; otherwise the cases that follow); otherwise kept if, on a calm machine, it falls within ±{} of B1's median in {share} of the starts and lasts under {CALIBRATION_MS} ms; otherwise {second} round trips; otherwise an amendment",
             percent(CALIBRATION_GAP),
             share = percent(CALIBRATION_SHARE)
         ),
@@ -1258,6 +1284,58 @@ mod tests {
         })).collect::<Vec<_>>() })
     }
 
+    /// A B4 result of `calm` starts, on a machine at rest around them.
+    fn at_rest(calm: Vec<Value>) -> Value {
+        json!({ "calm": calm, "loaded": [], "calm_machine": { "at_rest": true, "not_at_rest_because": [] } })
+    }
+
+    /// B1 frame to frame asleep 50 µs: a median of 1 000 ns, an iqr of 10.
+    fn b1_at_1000_ns() -> Value {
+        let mut b = part_b(|_| 3_000.0);
+        if let Some(list) = b["cases"].as_array_mut() {
+            for c in list.iter_mut().filter(|c| c["pair"] == "frame-frame") {
+                c["result"]["latency_ns"]["p50"] = json!(1_000.0);
+                c["result"]["latency_ns"]["iqr"] = json!(10.0);
+            }
+        }
+        b
+    }
+
+    #[test]
+    fn q_s9_gives_no_verdict_when_the_calm_starts_were_not_at_rest() {
+        let b = b1_at_1000_ns();
+        let calm: Vec<Value> = [1_200.0, 1_201.0, 1_202.0, 1_203.0]
+            .iter()
+            .map(|v| start(&[(200, *v), (400, 5_000.0)]))
+            .collect();
+        // At rest, the calibration within 30 % of B1 is kept.
+        let kept = calibration(&at_rest(calm.clone()), &b);
+        assert_eq!(kept["verdict"], "the calibration is kept (200 round trips)");
+        assert_eq!(kept["calm_machine"]["reading_on_this_machine"], Value::Null);
+        // The same starts on a machine under load: no verdict, the reading beside.
+        let loaded = json!({ "calm": calm.clone(), "calm_machine": {
+            "at_rest": false, "not_at_rest_because": ["the load before the calm starts was 650 %, the limit 400 %"] } });
+        let v = calibration(&loaded, &b);
+        assert!(
+            v["verdict"].as_str().is_some_and(|t| t.starts_with(
+                "not measured: the machine was not at rest around the calm starts (the load before"
+            )),
+            "{}",
+            v["verdict"]
+        );
+        assert_eq!(
+            v["calm_machine"]["reading_on_this_machine"],
+            "the calibration is kept (200 round trips)"
+        );
+        // A state never read is not at rest.
+        let unread = calibration(&json!({ "calm": calm }), &b);
+        assert!(
+            unread["verdict"]
+                .as_str()
+                .is_some_and(|t| t.contains("(its state was not read)"))
+        );
+    }
+
     #[test]
     fn q_s9_compares_with_b1_asleep_50_us_found_by_round_trips() {
         let mut b = part_b(|_| 3_000.0);
@@ -1280,8 +1358,7 @@ mod tests {
             .iter()
             .map(|v| start(&[(400, 5_000.0), (200, *v)]))
             .collect();
-        let b4 = json!({ "calm": calm, "loaded": [] });
-        let v = calibration(&b4, &b);
+        let v = calibration(&at_rest(calm), &b);
         assert_eq!(v["verdict"], "the calibration is kept (200 round trips)");
         assert_eq!(
             v["b1_frame_frame_median_latency_ns"]["asleep_50_us"],
@@ -1300,7 +1377,7 @@ mod tests {
             .iter()
             .map(|v| start(&[(200, v * 3.0), (400, 5_000.0)]))
             .collect();
-        let v = calibration(&json!({ "calm": calm }), &b);
+        let v = calibration(&at_rest(calm), &b);
         assert!(
             v["verdict"]
                 .as_str()
@@ -1317,7 +1394,7 @@ mod tests {
             .iter()
             .map(|v| start_lasting(&[(200, v * 3.0), (400, 5_000.0)], 25.0))
             .collect();
-        let v = calibration(&json!({ "calm": calm }), &b);
+        let v = calibration(&at_rest(calm), &b);
         assert_eq!(v["noise"]["in_the_noise"], true);
         assert!(
             v["verdict"]

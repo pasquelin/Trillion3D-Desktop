@@ -48,7 +48,8 @@ Trois projets Cargo hors du workspace, chacun avec son `[workspace]` et son `Car
 ### Versions
 
 Celles de la demande, épinglées (`=`) dans `probe/Cargo.toml` et `weight/Cargo.toml`, figées
-par les `Cargo.lock`, toutes compilées avec la toolchain 1.99.1 :
+par les `Cargo.lock`, toutes compilées avec la toolchain 1.100.0 (DEC-118 ; la demande dit encore
+1.99.1, voir « Écarts à la demande ») :
 
 | Paquet | Version | Options | Licence |
 |--------|---------|---------|---------|
@@ -64,9 +65,9 @@ par les `Cargo.lock`, toutes compilées avec la toolchain 1.99.1 :
 | `stats_alloc` | 0.1.10 | défaut | MIT |
 | `serde_json` | 1.0.154 | défaut | MIT OR Apache-2.0 (écriture des résultats) |
 
-`cargo deny check bans licenses sources` avec le `deny.toml` du dépôt, refait par
-`tools/check.sh bench` sur les trois projets le 2026-11-17 : **bans ok, licenses ok,
-sources ok** pour chacun. Un avertissement, pas une erreur, pour le programme mesuré et le
+`cargo deny check bans licenses sources` (cargo-deny 0.21.0) avec le `deny.toml` du dépôt,
+refait par `tools/check.sh bench` sur les trois projets le 2026-11-17, avec Cargo 1.100.0 :
+**bans ok, licenses ok, sources ok** pour chacun. Un avertissement, pas une erreur, pour le programme mesuré et le
 témoin : deux versions de `syn`. La 2.0.119 est tirée par `enum-as-inner`, que `sysctl`
 tire sur toutes les plateformes, et aussi par `windows-implement` (dépendance de `gdt-cpus`
 sous Windows seulement) ; la 3.0.10, par `thiserror-impl`, que `sysctl` tire aussi. Le
@@ -75,7 +76,8 @@ sous Windows seulement) ; la 3.0.10, par `thiserror-impl`, que `sysctl` tire aus
 n'est pas bâti ; le témoin n'a pas de `serde`. Le graphe du programme mesuré sous macOS
 compte 30 paquets, le programme compris (`cargo tree --locked -e normal --target
 aarch64-apple-darwin --prefix none`, chaque paquet une fois) ; celui du témoin, 14 en (a),
-15 en (b) et 18 en (c) (même commande, avec `--features` de la variante).
+15 en (b) et 18 en (c) (même commande, avec `--features` de la variante) ; recomptés avec
+Cargo 1.100.0, inchangés.
 
 Le résultat écrit les versions résolues et leurs licences (`result.resolved_versions`).
 
@@ -313,7 +315,14 @@ et hors du bruit, les autres cas, dans l'ordre de la règle. Ce que donnerait la
 côté, sans verdict (`without_the_noise_rule`). Les étalonnages de
 chaque démarrage sont retrouvés par leur nombre d'allers et retours, pas par leur place.
 L'écart à la médiane de B1 après 1 ms est publié à côté. B4 exige B dans le même lancement
-pour sa comparaison (sinon : « non mesuré »).
+pour sa comparaison (sinon : « non mesuré »). Les démarrages « calmes » ne comptent comme tels
+que sur une machine au repos autour d'eux, jugée comme `bench-runner` juge un lancement
+(`calm_machine`) : pas un essai à blanc ; avant la partie et juste après ces démarrages, la
+charge des autres programmes sous `T3DD_BENCH_LOAD_LIMIT_PERCENT`, la pression thermique au
+plus `T3DD_BENCH_THERMAL_PRESSURE_LIMIT`, ni compilateur, ni Cargo, ni autre banc ; une valeur
+illisible n'est jamais au repos. Sinon, la règle ne tranche pas : « non mesuré », avec les
+raisons, et ce que donnerait la lecture sur cette machine est publié à côté, sans verdict
+(`calm_machine.reading_on_this_machine`).
 
 ## Partie C — files de référence
 
@@ -666,6 +675,9 @@ endroit) :
 | les 64 voies du noyau de débit (seize vecteurs en registres) | `probe/src/placement.rs` | définissent ce noyau ; publiées dans le résultat |
 | la chaîne : facteur 0,999999, ajout 1e-6, départ 0,5 ; 1 024 pas entre deux lectures de l'horloge dans la charge de B4 | `probe/src/placement.rs`, `probe/src/wake.rs` | définissent la charge (noyau `chain` de A, charge de B4) ; publiées dans le résultat |
 | les constantes des trois passes de D (0,9999 et 0,0001 ; 1,0001 et −0,0001 ; 0,5 et 0,25) | `probe/src/pools.rs` | définissent la charge, la même pour chaque candidate |
+| les données d'entrée de D : l'élément `i` vaut `(i % 1000) × 0,001` (`INPUT_PERIOD`, `INPUT_STEP`), une rampe de 0 à 0,999 répétée | `probe/src/pools.rs` | définissent la charge comme les constantes des passes, les mêmes pour chaque candidate |
+| 256 threads au plus dont la classe est relue dans un pool de D (`SLOTS`) | `probe/src/pools.rs` | taille d'une table fixée à la compilation, d'où une constante ; bien au-dessus des 12 cœurs de la machine et des 12 threads au plus de `D_THREADS` par défaut ; au-delà, les threads en trop ne sont pas relus (`threads_seen` s'arrête à 256) |
+| les limites d'une machine au repos pour les démarrages calmes de B4 (charge 400 %, pression thermique 0) | `src/main.rs` | ce ne sont pas des valeurs du banc : celles de `bench-runner`, lues par ses réglages `T3DD_BENCH_LOAD_LIMIT_PERCENT` et `T3DD_BENCH_THERMAL_PRESSURE_LIMIT` avec ses défauts ; un test compare ces défauts à ceux de `bench/shared/src/lib.rs` |
 | la résolution 1/32 des histogrammes | `probe/src/stats.rs` | définit l'outil de comptage ; publiée avec chaque histogramme |
 | 10 000 paires de lectures pour le coût de l'horloge | `probe/src/stats.rs` | assez pour en lire le p99 ; publié ; sa moyenne n'est retranchée que des vols, des poussées et des retraits de C1, mesurée dans les threads qui les chronomètrent (partie C) |
 | la constante qui dérive de la graine la suite des côtés des séries « seuls » de A (`SIDES_SEED`) | `probe/src/placement.rs` | sépare cette suite de celle qui mélange les modes ; toute valeur non nulle conviendrait |
@@ -734,6 +746,11 @@ Estimée à l'écriture, pas mesurée (un essai à blanc ne dure qu'environ une 
   rapport de P1 (DEC-103).
 - Un processus hors du premier plan peut voir ses minuteries regroupées : lancer depuis le
   Terminal au premier plan.
+- Démarrages calmes de B4 sur une machine qui n'est pas au repos : Q-S9 ne tranche pas
+  (« non mesuré », la lecture publiée à côté) ; à relire sur machine calme au rapport de P1, comme
+  la partie A. Un essai à blanc n'est jamais au repos : Q-S9 y sort toujours « non mesuré ».
+- Aucun commit dans l'arbre d'où part la mesure tant qu'elle tourne (DEC-124) : le commit relu à
+  la fin aurait changé, et le résultat serait mis de côté.
 - Le tourniquet 47 à 16 threads occupe toute la machine 12 s.
 - Les allocations sont celles de tout le processus : un fil d'une bibliothèque (le battement
   de `chili`, les voleurs de C1) compte avec le reste — c'est voulu, c'est ce que paierait le
@@ -754,7 +771,9 @@ mode n'est pas dans l'état attendu, en le disant). Il prend les défauts courts
 « Essai », ne fait ni pause ni attente, écrit `trial.json` dans le dossier brut, et n'est
 jamais une mesure. Ses défauts font passer les règles par les séries qu'elles lisent (N = 8,
 les trois durées de la primitive, 12 producteurs) ; à 10 réveils, le p99 à 16 ms n'est
-qu'indicatif, et la règle de la primitive le dit sans trancher.
+qu'indicatif, et la règle de la primitive le dit sans trancher. Un essai n'étant jamais au
+repos, Q-S9 y sort « non mesuré », sa lecture publiée à côté
+(`calm_machine.reading_on_this_machine`).
 
 Dernier essai à blanc, indicatif et pas une mesure : le 2026-11-17, sur le commit `6bffb2f`,
 machine chargée par d'autres sessions (406 % au départ) ; 61 s en tout, dont 52 s de
@@ -781,3 +800,4 @@ et les deux commandes autour du mode basse consommation : ce ne sont plus des é
 | `rayon-core`, frames | non précisé | la boucle des frames dans un seul `install` | le pilote est l'un des threads, comme avec `chili` |
 | E, lectures courtes (classe relue, état thermique, mode basse consommation, `activeProcessorCount`) | durée par appel, p50 et p99 | durée par paquet de `E_BATCH_READS` appels ÷ leur nombre : p50 et p99 de moyennes | elles durent un pas de l'horloge ou à peine plus : seules, leur durée ne se lit pas ; aucune règle ne lit leur queue |
 | E2, étalonnage du jour qui ne sépare pas | « si aucune ne sépare, la partie A s'arrête » | avec les références de la mesure principale, E2 publie son étalonnage comme non concluant et lance quand même ses séries ; sans elles, il s'arrête | le mode basse consommation peut empêcher la séparation alors que les références de la mesure principale, faites mode inactif, sont là pour classer les tranches |
+| Toolchain | 1.99.1 (l. 48) | 1.100.0, celle du dépôt | DEC-118 : la toolchain du dépôt est 1.100.0 (`rust-toolchain.toml`) ; manifestes en `rust-version = "1.100"` |

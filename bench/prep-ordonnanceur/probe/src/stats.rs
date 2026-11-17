@@ -16,8 +16,15 @@ pub fn start_clock() {
 /// so that a time read on one thread compares with a time read on another.
 pub fn now_ns() -> u64 {
     let origin = *ORIGIN.get_or_init(Instant::now);
-    // A process does not run for 584 years: the nanoseconds fit.
-    origin.elapsed().as_nanos() as u64
+    to_u64(origin.elapsed().as_nanos())
+}
+
+/// A count of a [`std::time::Duration`] (`as_nanos`, `as_micros`, `as_millis`) as a `u64`: a
+/// process does not run for 584 years, so the nanoseconds fit; one that would not saturates
+/// rather than wraps.
+#[inline]
+pub fn to_u64(count: u128) -> u64 {
+    u64::try_from(count).unwrap_or(u64::MAX)
 }
 
 /// The allocations and reallocations of the whole process since it started.
