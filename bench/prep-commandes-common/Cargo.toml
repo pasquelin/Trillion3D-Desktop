@@ -1,0 +1,39 @@
+# What the commands of the four preparatory benches of `commandes.md` share, on the side
+# of the command (the side that builds, launches, merges and decides): the builds of the
+# measured programs, the folder of temporary files, the merge of the runs, the statistics.
+# The machine side (lock, refusals, wait, conditions, result file) stays `bench/shared/`'s.
+# README.md tells what lives here and in the two projects beside it.
+#
+# A project of its own, outside the engine's workspace (its own `[workspace]` table).
+
+[package]
+name = "prep-commandes-common"
+version = "0.0.0"
+edition = "2024"
+rust-version = "1.99"
+publish = false
+
+[workspace]
+# The two projects of the measured side are projects of their own.
+exclude = ["probe", "echo"]
+
+[dependencies]
+bench-runner = { path = "../shared" }
+serde_json = "=1.0.154"
+
+# The lints of the engine's workspace (root Cargo.toml), restated.
+[lints.rust]
+unsafe_code = "forbid"
+missing_docs = "warn"
+unused_must_use = "deny"
+
+[lints.clippy]
+all = { level = "warn", priority = -1 }
+dbg_macro = "deny"
+todo = "warn"
+unwrap_used = "warn"
+expect_used = "warn"
+allow_attributes_without_reason = "deny"
+mem_forget = "deny"
+undocumented_unsafe_blocks = "deny"
+multiple_unsafe_ops_per_block = "deny"
