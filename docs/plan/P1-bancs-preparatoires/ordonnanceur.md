@@ -113,11 +113,12 @@ par tranches de 200 µs, et note le nombre d'itérations de chaque tranche.
      groupe lent la référence « efficacité » ; la part du groupe lent est publiée.
 
   Pourquoi : l'hypothèse de départ (« un thread seul en arrière-plan reste sur les cœurs
-  efficacité », observations tierces) **ne tient pas** à l'essai à blanc du banc : seul, un
-  tel thread a tourné aussi vite qu'un thread interactif (rapport 1,00), et ne s'est séparé
-  (rapport de 3,8 à 4,0) que tous cœurs occupés. Le système ne place donc un thread sur un
-  cœur lent que si la machine est occupée ; c'est un essai sur machine chargée, que la mesure
-  confirme ou non. Le noyau et le nombre de threads saturants sont des réglages du banc ;
+  efficacité », observations tierces) n'a pas tenu à l'essai à blanc du banc : seul, un tel
+  thread a tourné aussi vite qu'un thread interactif (rapport 1,00), et ne s'est séparé
+  (rapport de 3,8 à 4,0) que tous cœurs occupés — chiffres indicatif, essai à blanc non publié (branche `lot/P1-prep-ordonnanceur`, commit `79544ad`). D'où une **hypothèse tirée
+  de l'essai à blanc, à confirmer par la partie A** : le système ne placerait un thread sur
+  un cœur lent que si la machine est occupée. Aucun de ces chiffres ne fonde une règle ; ils
+  ne justifient que l'ordre des trois méthodes. Le noyau et le nombre de threads saturants sont des réglages du banc ;
   réglés sur « chaîne » et 0, ils rendent la première méthode seule. Si aucune ne sépare,
   la partie A s'arrête et le dit (la méthode ne distingue pas les cœurs), et le repli
   s'applique.
@@ -200,7 +201,10 @@ interactive ; frame → service : interactive → utilitaire ; service → frame
 dort depuis 50 µs, 1 ms, 16 ms et 200 ms avant le réveil (les cœurs entrent plus ou moins
 profondément au repos) ; 100 000 réveils à 50 µs, 20 000 à 1 ms, 1 250 à 16 ms et 100 à
 200 ms, soit une vingtaine de secondes par cas (amendé le 2026-11-17 : 100 000 réveils de
-200 ms dureraient 5 h 30 par cas). Un centile au-delà de ce que le nombre de réveils permet
+200 ms dureraient 5 h 30 par cas). Ces nombres sont des **réglages du banc**, avec ces
+défauts : `T3DD_PREP_ORDONNANCEUR_B_WAKES` (`100000,20000,1250,100`, un nombre par durée de
+`T3DD_PREP_ORDONNANCEUR_B_SLEEPS_US`, dans le même ordre), et les réveils d'échauffement
+`T3DD_PREP_ORDONNANCEUR_B_WARMUP_WAKES` (`100,100,10,5`). Un centile au-delà de ce que le nombre de réveils permet
 de lire (le p99 de 100 réveils, le p99,9 de moins de 10 000) est publié comme
 **indicatif** ; aucune règle ne le lit. Puis « rafale » : un réveilleur réveille
 k ∈ {1, 2, 4, 7} dormeurs, (a) tous d'un coup, (b) en chaîne (chaque réveillé réveille le
@@ -248,7 +252,8 @@ plafond** (le plafond de 33 µs cacherait l'écart), la valeur plafonnée est pu
 sommeil** (et, publié à côté, après 1 ms) ; part des démarrages où le repli se déclenche.
 
 Pourquoi 50 µs et non 1 ms (amendé le 2026-11-17, sur l'essai à blanc du banc : un
-aller-retour à chaud se réveille en environ 1 µs, B1 après 1 ms de sommeil en environ 8 µs).
+aller-retour à chaud se réveille en environ 1 µs, B1 après 1 ms de sommeil en environ 8 µs ;
+chiffres indicatif, essai à blanc non publié (branche `lot/P1-prep-ordonnanceur`, commit `79544ad`), qui ne fondent pas la règle : c'est le raisonnement qui suit qui la fonde).
 Un aller-retour enchaîné ne laisse jamais le cœur s'enfoncer dans le repos : il mesure le
 réveil d'un thread qui vient de s'endormir. C'est le cas que la rotation arbitre (un worker
 qui vient de finir de tourner et s'endort), et B1 à 50 µs est la mesure la plus proche ; le
@@ -289,7 +294,7 @@ retenue sous contention.
   `crossbeam-deque` redevient candidate pour la file locale, départagée par le banc
   annoncé. n = 32 et n = 64 sont publiés sans entrer dans la règle (amendé le 2026-11-17) :
   à l'essai du banc, n = 64 tient dans le tampon initial de la file et alloue tantôt,
-  tantôt non ; la question est de savoir si la file alloue **quand elle doit grandir**, ce
+  tantôt non (indicatif, essai à blanc non publié (branche `lot/P1-prep-ordonnanceur`, commit `79544ad`)) ; la question est de savoir si la file alloue **quand elle doit grandir**, ce
   que seules les tailles au-delà de son tampon initial montrent.
 - Seuil pour la file fixe du moteur (banc annoncé `bench/ordonnanceur`) : poussée +
   retrait local au plus 10 % au-dessus de C1 ; vol au plus 10 % au-dessus de C1.

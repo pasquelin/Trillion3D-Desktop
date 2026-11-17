@@ -4,10 +4,10 @@
 > §14 « Découpage en lots » des sept designs de P1 (tous `SOUMIS`, aucun `VALIDÉ`), du §14 de
 > `docs/design/workspace.md` (passes du lot LT), de `docs/plan/P1-coeur.md`, de
 > `docs/agents/README.md` (« Règles de parallélisme ») et de `docs/plan/ETAT.md`.
-> **Mis à jour sur les designs du commit `e26283b`**, qui ferment les 24 incohérences de la
-> première version (`6d459c3`) ; ce qui reste ou est né de cet accord est au §4. Ce document
-> ne change aucun design : là où un §14 se tait ou se contredit, il le dit et propose une
-> lecture, marquée **proposition** ou `¹`.
+> **Mis à jour sur les designs du commit `db22750`.** `e26283b` a fermé les 24 incohérences
+> de la première version (`6d459c3`), `db22750` les 14 de la deuxième (`82d71a7`) ; ce qui
+> reste est au §4.3. Ce document ne change aucun design : là où un §14 se tait ou se
+> contredit, il le dit.
 
 Règles qui s'appliquent à tout ce qui suit :
 
@@ -30,12 +30,12 @@ Règles qui s'appliquent à tout ce qui suit :
   crates du squelette de P0 existent toutes (vides) ; les six crates neuves de P1
   (`t3dd_collections`, `t3dd_journal`, `t3dd_module`, `t3dd_project`, `t3dd_link`,
   `t3dd_settings_macros`) n'existent qu'après la fusion du lot qui les crée. Un manifeste qui
-  en nomme une attend ce lot (§4, point 26).
+  en nomme une attend ce lot (§4.2, point 26, fermé dans les designs).
 
 Notation : `core-L3` = lot L3 de `docs/design/core.md`. Préfixes : `core`, `commandes`,
 `ordonnanceur`, `ecs`, `frame`, `reglages`, `scene`. Branche d'un lot :
-`lot/P1-<préfixe>-<L#>` ; passe de LT : `lot/P1-core-LT<n>`. Dans les colonnes « Dépend
-de », `¹` marque une dépendance que ce document ajoute au design ; le numéro renvoie au §4.
+`lot/P1-<préfixe>-<L#>` ; passe de LT : `lot/P1-core-LT<n>`. Les colonnes « Dépend de »
+reprennent les §14 tels quels : ce document n'y ajoute plus rien.
 
 ---
 
@@ -59,10 +59,10 @@ lancements**. Plus aucune inscription n'est faite par l'agent qui conduit.
 | `core-L3` | allocateur global, arènes, `FrameBuffer`, `Pool`, étiquettes, lectures de la machine, pression, `counting` | `crates/t3dd_alloc/**` | `core-L1` ; `prep-memoire` | tests de §12 ; E0521 ; lectures sur la CI des trois systèmes | tests, doc `compile_fail` |
 | `core-L4` | crate `t3dd_collections` entière | `crates/t3dd_collections/**` | `core-L0`, `L1`, `L3` | tests ; `loom` de `SequencedRing` ; zéro allocation des files | tests de la crate |
 | `core-L5` | crate `t3dd_journal` entière, réveil armé | `crates/t3dd_journal/**` | `core-L4` | « journal sans allocation » | tests ; banc à `core-L9` |
-| `core-L6` | crate `t3dd_module` entière ; tests `module_change_waits_for_graphs`, `stopped_module_node_plans_nothing` | `crates/t3dd_module/**` | `core-L1`, `L4` ; `ordonnanceur-L4`, `ecs-L6`, `frame-L3`, `commandes-L2`, `reglages-L2` | ordre (100 lancements), échec, module éteint, les deux tests | tests de la crate |
-| `core-L7` | façade `t3dd_engine` : faits, réglages de couche 0 et `CommandCoreSettings`, création de l'ordonnanceur, attache du conducteur, commandes ; **l'exemple** : il le crée, le branche, crée vides les fichiers des autres lots (§3.3) ; tests C-2 bloquants | `crates/t3dd_engine/**` ; `examples/p1-simulation/Cargo.toml`, `src/main.rs`, `README.md`, `src/engine_modules.rs`, `tests/alloc_frame.rs`, `tests/alloc_per_task.rs` ; entrée de l'exemple dans `members` ; les coquilles jusqu'à sa fusion | `core-L5`, `L6`, `L8` ; `ordonnanceur-L5` ; `frame-L3` ; `commandes-L3`¹ ⁽²⁵⁾ | C-2 (les deux tests) sur `p1-simulation` ; `check_presence` ; taille de l'annuaire | `tests/alloc_frame.rs`, `tests/alloc_per_task.rs` |
+| `core-L6` | crate `t3dd_module` entière ; tests `module_change_waits_for_graphs`, `stopped_module_node_plans_nothing` ; branchement des réglages demandé par `reglages.md` (S3, copies publiées, annuaire) | `crates/t3dd_module/**` | `core-L1`, `L4` ; `reglages-L1` ; `ordonnanceur-L4`, `ecs-L6`, `frame-L3`, `commandes-L2`, `reglages-L2` | ordre (100 lancements), échec, module éteint, les deux tests | tests de la crate |
+| `core-L7` | façade `t3dd_engine` : faits, réglages de couche 0 et `CommandCoreSettings`, création de l'ordonnanceur, attache du conducteur, commandes ; **l'exemple** : il le crée, le branche, crée vides les fichiers des autres lots (§3.3) ; tests C-2 bloquants | `crates/t3dd_engine/**` ; `examples/p1-simulation/Cargo.toml`, `src/main.rs`, `README.md`, `src/engine_modules.rs`, `tests/alloc_frame.rs`, `tests/alloc_per_task.rs` ; entrée de l'exemple dans `members` ; les coquilles jusqu'à sa fusion | `core-L5`, `L6`, `L8` ; `ordonnanceur-L5` ; `frame-L3` ; `commandes-L3` | C-2 (les deux tests) sur `p1-simulation` ; `check_presence` ; taille de l'annuaire | `tests/alloc_frame.rs`, `tests/alloc_per_task.rs` |
 | `core-L8` | crate `t3dd_project` (logique des `project.*`) | `crates/t3dd_project/**` | `core-L0`, `L1`, `L4` (pas l'outil `t3dd`) | jeu d'essai avec et sans un module, trois sorties ; gestes de la fenêtre des modules | tests de la crate |
-| `core-L9` | quatre bancs de ce design | `bench/alloc-frame/**`, `bench/journal/**`, `bench/maths-enveloppe/**`, `bench/demarrage/**` | `core-L7` ; `frame-L7` ; `core-LT2`¹ ⁽²⁹⁾ | chiffres et seuils de §12 publiés | bancs, agent de mesures |
+| `core-L9` | quatre bancs de ce design | `bench/alloc-frame/**`, `bench/journal/**`, `bench/maths-enveloppe/**`, `bench/demarrage/**` | `core-L7` ; `frame-L7` | chiffres et seuils de §12 publiés | bancs, agent de mesures |
 | `core-LT` | outillage, six passes (table ci-dessous) | `xtask/**`, `tools/check.sh`, `tools/check-conformite.sh` (hors « Licences »), `crates/t3dd_profiling/**`, `bench/temps-de-build/**`, `docs/manual/workspace-tools.md`, `.github/workflows/ci.yml`, `bench/shared/**`, entrée `bench/shared` de `members`, tests de listes des projets de `bench/` | amendement validé de `docs/design/workspace.md` ; `core-L0` ; par passe, ci-dessous | contrôles de §12 ; chaque étape dans `tools/check.sh --help` et dans la CI | étapes de `tools/check.sh` |
 
 Passes de LT (`core.md:2688-2695`, `workspace.md:1346-1353`), jamais deux à la fois :
@@ -83,14 +83,14 @@ Pas de L0 : son squelette est dans `core-L0`.
 | Id | Contenu | Fichiers possédés | Dépend de | Critère de fin | Tests et bancs portés |
 |----|---------|-------------------|-----------|----------------|-----------------------|
 | `commandes-L1` | `t3dd_command` : registre, porte, frontière, files, travaux, événements, relevé, scripts, `replace_files`, historique générique, `WorldRead`, `WorldAccess`, `SystemSendable`, `SentCommandSink`, `BackgroundRunner`, `CommandSettingsValues`, `apply_settings` | `crates/t3dd_command/**` | les six autres designs validés ; `core-L0`, `L1`, `L3`, `L4` ; `ecs-L1` | tests du registre ; C-2 frontière ; `call_never_panics`, `replay_twice_same_results_and_ids`, `outbound_full_keeps_envelopes`, `tracks_boundaries_share_nothing`, `settings_applied_next_boundary` | tests de la crate |
-| `commandes-L2` | `t3dd_command_macros` | `crates/t3dd_command_macros/**` | `commandes-L1` (interface publiée) ; `core-L0b`¹ ⁽²⁷⁾ (`syn`, `core.md:2681`) | compilation réussie et refusée ; `names_follow_grammar` | tests de la crate |
+| `commandes-L2` | `t3dd_command_macros` | `crates/t3dd_command_macros/**` | `commandes-L1` (interface publiée) ; `core-L0b` (`syn`) | compilation réussie et refusée ; `names_follow_grammar` | tests de la crate |
 | `commandes-L3` | `t3dd_link`, ses réglages `link.*` | `crates/t3dd_link/**` | `commandes-L1`, `L2` ; `core-L6` ; `reglages-L1`, `L2` ; `ordonnanceur-L2` ; `prep-commandes-*` | `no_link_thread_when_off`, `link_threads_match_form`, `link_rejects_*`, `malformed_wire_never_panics`, `retry_with_same_key_does_not_reapply` | tests de la crate |
 | `commandes-L4` | `t3dd_mcp` | `crates/t3dd_mcp/**` | `commandes-L1`, `L2` ; `prep-commandes-mcp-liste` | `parity_mcp_schemas`, `mcp_search_mode_under_8k`, entrée-sortie standard | tests de la crate |
 | `commandes-L5` | `t3dd_utcp` | `crates/t3dd_utcp/**` | `commandes-L1`, `L2` | `utcp_manual_conforms`, `parity_utcp` | tests de la crate |
 | `commandes-L6` | `t3dd_cli`, réglages de l'outil, branchement des `project.*`, manuel | `crates/t3dd_cli/**` sauf `tests/dev_federation.rs` ; `docs/manual/commands.md` | `commandes-L3`, `L4`, `L5` ; `core-L8` ; `reglages-L1`, `L2` | C-8 sur trois compositions ; `parity_terminal_to_catalog`, `http_rejects_*` | tests de la crate |
-| `commandes-L7` | parité de l'outillage fédéré | `crates/t3dd_cli/tests/dev_federation.rs` | `commandes-L6` ; `core-LT3` (le design dit « passe 1 », §4 point 27) | `dev.*` dans les trois surfaces | ce fichier |
+| `commandes-L7` | parité de l'outillage fédéré | `crates/t3dd_cli/tests/dev_federation.rs` | `commandes-L6` ; `core-LT3` | `dev.*` dans les trois surfaces | ce fichier |
 | `commandes-L8` | bout en bout sur l'exemple | `examples/p1-simulation/tests/commands_end_to_end.rs`, `tests/shipped_outputs.rs`, `scripts/commandes-demo.jsonl` (créés vides par `core-L7`) | `commandes-L1` à `L6` ; `core-L6`, `L7`, `L8` | `p1-simulation` piloté par `t3dd`, MCP, UTCP ; rejeu ; `check_presence` ; quatre tests des sorties | ces fichiers |
-| `commandes-L9` | banc `bench/commandes-latence` | `bench/commandes-latence/**` | `commandes-L6`, `L8` ; `core-LT2`¹ ⁽²⁹⁾ | budgets de §6 publiés | banc, agent de mesures |
+| `commandes-L9` | banc `bench/commandes-latence` | `bench/commandes-latence/**` | `commandes-L6`, `L8` | budgets de §6 publiés | banc, agent de mesures |
 
 ### 1.3 `ordonnanceur.md` (§14, `ordonnanceur.md:2621-2643`)
 
@@ -98,13 +98,13 @@ Aucun lot n'écrit le `Cargo.toml` racine.
 
 | Id | Contenu | Fichiers possédés | Dépend de | Critère de fin | Tests et bancs portés |
 |----|---------|-------------------|-----------|----------------|-----------------------|
-| `ordonnanceur-L0` | manifestes des deux crates, toutes les dépendances de tous les lots | `crates/t3dd_topology/Cargo.toml`, `crates/t3dd_tasks/Cargo.toml` | `ordonnanceur.md` validé ; `core-L0`, `core-L0b` ; `core-L4`, `core-L5`¹ ⁽²⁶⁾ | `tools/check.sh`, `cargo deny` | contrôles |
+| `ordonnanceur-L0` | manifestes des deux crates, toutes les dépendances de tous les lots | `crates/t3dd_topology/Cargo.toml`, `crates/t3dd_tasks/Cargo.toml` | `ordonnanceur.md` validé ; `core-L0`, `core-L0b` ; `core-L4`, `core-L5` | `tools/check.sh`, `cargo deny` | contrôles |
 | `ordonnanceur-L1` | topologie, classes de threads | `crates/t3dd_topology/src/**`, `tests/**` | `ordonnanceur-L0` ; `core-L1` ; `prep-ordonnanceur` A, E | règle sur la table de §3.3 et au hasard ; « classe relue » | tests de la crate |
 | `ordonnanceur-L2` | noyau d'exécution ; `lib.rs`, fichiers vides de L3 à L5 | `crates/t3dd_tasks/src/lib.rs`, `queue/**`, `participant/**`, `sleep.rs`, `threads.rs`, `fixed.rs`, `local.rs`, `counters.rs`, `tests/l2_*.rs` | `ordonnanceur-L1` ; `core-L3`, `L4`, `L5` ; `prep-ordonnanceur` B, C | 8 voleurs ; aucun réveil perdu ; 0 allocation | `tests/l2_*.rs` |
 | `ordonnanceur-L3` | graphe, liaison, `ModulePresence`, nœuds exclusifs, `BlockOutput` | `src/graph/**`, `src/wait.rs`, `src/output.rs`, `tests/l3_*.rs` | `ordonnanceur-L2` | tests du graphe ; `absent_node_plans_nothing`, `refused_bind_keeps_absent_nodes_idle` ; E0597, E0382 | `tests/l3_*.rs` |
 | `ordonnanceur-L4` | voies, minuteurs, `JobRunner` | `src/lane.rs`, `src/timer.rs`, `src/job.rs`, `tests/l4_*.rs` | `ordonnanceur-L2` ; `commandes-L1` | voies, minuteurs, travaux annulés | `tests/l4_*.rs` |
 | `ordonnanceur-L5` | `task.*`, diagnostics, `allocation-probe` | `src/commands.rs`, `src/diagnostics.rs`, `src/probe.rs`, `tests/l5_*.rs` | `ordonnanceur-L3`, `L4` ; `commandes-L1`, `L2` ; `reglages-L1`, `L2` | parité ; la sonde nomme une allocation | `tests/l5_*.rs` |
-| `ordonnanceur-L6` | banc `bench/ordonnanceur` | `bench/ordonnanceur/**` | `ordonnanceur-L5` ; `core-LT2`¹ ⁽²⁹⁾ | budgets de §5 ; barre de D | banc, agent de mesures |
+| `ordonnanceur-L6` | banc `bench/ordonnanceur` | `bench/ordonnanceur/**` | `ordonnanceur-L5` | budgets de §5 ; barre de D | banc, agent de mesures |
 
 ### 1.4 `ecs.md` (§14, `ecs.md:2960-3017`)
 
@@ -118,15 +118,16 @@ Aucun lot n'écrit le `Cargo.toml` racine.
 | `ecs-L6` | systèmes, accès, nœuds, macros de l'ECS | `src/stage/**`, `crates/t3dd_ecs_macros/**`, `tests/l6_*.rs` | `ecs-L5`, `L2` ; `ordonnanceur-L3` | accès contrôlés ; cinq tests de liaison | `tests/l6_*.rs` |
 | `ecs-L7` | placement, hiérarchie, propagation | `src/spatial/**`, `tests/l7_*.rs` | `ecs-L6` ; `core-L2` | propagation au bit près ; 2⁴² ; `propagation_allocates_nothing` | `tests/l7_*.rs` |
 | `ecs-L8` | commandes, `WorldRead`/`WorldAccess` implémentés, réglages, démonstration | `src/commands/**`, `src/settings/**`, `tests/l8_*.rs`, `examples/p1-simulation/src/world_demo/**` | `ecs-L7` ; `commandes-L1`, `L2` ; `reglages-L4` ; `core-L7` | C-8, C-9, C-2 sur `p1-simulation` | `tests/l8_*.rs` |
-| `ecs-L9` | six bancs | `bench/ecs-scaling/**`, `ecs-structure/**`, `ecs-changement/**`, `ecs-hierarchie/**`, `reflect/**`, `macros-expansion/**` | `ecs-L8` ; `core-LT2`¹ ⁽²⁹⁾ | **C-4 mesuré** ; seuils de §12 | bancs, agent de mesures |
+| `ecs-L9` | six bancs | `bench/ecs-scaling/**`, `ecs-structure/**`, `ecs-changement/**`, `ecs-hierarchie/**`, `reflect/**`, `macros-expansion/**` | `ecs-L8` | **C-4 mesuré** ; seuils de §12 | bancs, agent de mesures |
 
 `ecs-L3` et `core-L5`, vérifié : le manifeste de `t3dd_ecs` nomme `t3dd_journal`, crate neuve
 née à `core-L5` ; la dépendance est donc nécessaire et suffisante (`t3dd_tasks`,
 `t3dd_command`, `t3dd_settings`, `t3dd_ecs_macros` sont des crates du squelette ;
 `t3dd_collections` arrive par `ecs-L1`, qui attend `core-L4`). Elle ne retarde rien :
 `ecs-L1` et `core-L5` sont dans la même vague (V5), `ecs-L3` part en V6 comme avant. Elle a
-disparu de `ordonnanceur-L0` (`atomic_refcell` vient de `core-L0b`). La même règle manque à
-`frame-L0` et à `ordonnanceur-L0` (§4 point 26).
+disparu de `ordonnanceur-L0` (`atomic_refcell` vient de `core-L0b`). La même règle vaut
+désormais pour `frame-L0` (`core-L5`) et `ordonnanceur-L0` (`core-L4`, `core-L5`), et pour le
+manifeste de l'exemple (`core-L7` attend `commandes-L3`, qui crée `t3dd_link`).
 
 ### 1.5 `frame.md` (§14, `frame.md:1882-1915`)
 
@@ -134,15 +135,15 @@ Tests de chaque lot : `crates/t3dd_frame/tests/l<n>_*.rs`.
 
 | Id | Contenu | Fichiers possédés | Dépend de | Critère de fin | Tests et bancs portés |
 |----|---------|-------------------|-----------|----------------|-----------------------|
-| `frame-L0` | modules déclarés, fichiers vides, manifeste complet | `crates/t3dd_frame/Cargo.toml`, `src/lib.rs` | `frame.md` validé ; `core-L1`, `L3`, `L4` ; `core-L5`¹ ⁽²⁶⁾ | `tools/check.sh` | — |
-| `frame-L1` | temps et pistes | `src/clock/**`, `src/track/**`, `tests/l1_*.rs` | `frame-L0` ; `reglages-L1`¹ ⁽³¹⁾ | `catchup_follows_rate`, `segment_index_never_grows`, `time_scale_does_not_change_results`, `tracks_grow_without_restart`… | `tests/l1_*.rs` |
+| `frame-L0` | modules déclarés, fichiers vides, manifeste complet | `crates/t3dd_frame/Cargo.toml`, `src/lib.rs` | `frame.md` validé ; `core-L1`, `L3`, `L4` ; `core-L5` | `tools/check.sh` | — |
+| `frame-L1` | temps et pistes | `src/clock/**`, `src/track/**`, `tests/l1_*.rs` | `frame-L0` ; `reglages-L1` | `catchup_follows_rate`, `segment_index_never_grows`, `time_scale_does_not_change_results`, `tracks_grow_without_restart`… | `tests/l1_*.rs` |
 | `frame-L2` | conducteur, anneau | `src/conductor/**`, `src/ring/**`, `tests/l2_*.rs` | `frame-L1` ; `ordonnanceur-L3` | `tracks_run_concurrently`, `output_stall_bounded`, `refused_run_is_retried`, C-2 | `tests/l2_*.rs` |
-| `frame-L3` | gabarit du pas, nœuds 1, 2, 9, 10, lot de service, budget lu à k+1 | `src/step/**`, `src/service/**`, `tests/l3_*.rs` | `frame-L2` ; `ecs-L6` ; `commandes-L1` ; `reglages-L1`¹ ⁽³¹⁾ | `step_order_is_fixed`, `system_commands_order_is_total`, `boundary_budget_follows_settings_version`, `service_*`, `disabled_module_has_no_node`, `service_graph_installed_between_lots` | `tests/l3_*.rs` |
-| `frame-L4` | publication, interpolation, cadence | `src/publish/**`, `src/interp/**`, `src/cadence/**`, `tests/l4_*.rs` | `frame-L0` ; `ecs-L7` ; `core-L2` ; `reglages-L1`¹ ⁽³¹⁾ | `interpolation_*`, `publish_copies_only_moved`, `display_sets_follow_toggles` | `tests/l4_*.rs` |
+| `frame-L3` | gabarit du pas, nœuds 1, 2, 9, 10, lot de service, budget lu à k+1 | `src/step/**`, `src/service/**`, `tests/l3_*.rs` | `frame-L2` ; `ecs-L6` ; `commandes-L1` ; `reglages-L1` | `step_order_is_fixed`, `system_commands_order_is_total`, `boundary_budget_follows_settings_version`, `service_*`, `disabled_module_has_no_node`, `service_graph_installed_between_lots` | `tests/l3_*.rs` |
+| `frame-L4` | publication, interpolation, cadence | `src/publish/**`, `src/interp/**`, `src/cadence/**`, `tests/l4_*.rs` | `frame-L0` ; `ecs-L7` ; `core-L2` ; `reglages-L1` | `interpolation_*`, `publish_copies_only_moved`, `display_sets_follow_toggles` | `tests/l4_*.rs` |
 | `frame-L5` | sommeil, réveil | `src/idle/**`, `tests/l5_*.rs` | `frame-L3` ; `ecs-L4` ; `core-L5` | cinq tests de sommeil et de réveil | `tests/l5_*.rs` |
 | `frame-L6` | commandes, réglages, historique, manuel | `src/commands/**`, `src/settings.rs`, `src/history/**`, `tests/l6_*.rs`, `docs/manual/frame.md` | `frame-L2` à `L5` ; `commandes-L1`, `L2` ; `reglages-L1`, `L2` | `frame_commands_reachable`, `frame_settings_declared`, `pause_and_run_record_alike` | `tests/l6_*.rs` |
 | `frame-L7` | piste principale, sortie d'essai, rejeu, C-2 des transitions | `examples/p1-simulation/src/output_stage.rs` (coquille de `core-L7`) ; fichiers neufs : `scripts/frame-replay.jsonl`, `tests/replay.rs`, `tests/frame_transitions.rs` | `frame-L6` ; `core-L7` | `replay_is_exact_across_rates` ; `frame_transitions_allocate_nothing` | `tests/replay.rs`, `tests/frame_transitions.rs` |
-| `frame-L8` | bancs | `bench/scene-immobile-cpu/**`, `bench/frame-pipeline/**` | `frame-L7` ; `core-LT2`¹ ⁽²⁹⁾ | **C-5 CPU mesuré** ; seuils de §6 | bancs, agent de mesures |
+| `frame-L8` | bancs | `bench/scene-immobile-cpu/**`, `bench/frame-pipeline/**` | `frame-L7` | **C-5 CPU mesuré** ; seuils de §6 | bancs, agent de mesures |
 
 ### 1.6 `reglages.md` (§14, `reglages.md:2134-2179`)
 
@@ -155,13 +156,13 @@ Aucun lot n'écrit `[workspace.dependencies]` ni `tools/crates.tsv`.
 | `reglages-L3` | fichiers de réglages | `src/file/**`, `tests/files_*` | `reglages-L1` ; `ecs-L1` ; `prep-reglages-formats` | cinq tests de lecture, d'édition, de migration | `tests/files_*` |
 | `reglages-L4` | `setting.*`, `settings_coverage`, manuel généré | `src/commands/**`, `tests/commands_*`, `docs/manual/settings.md` | `reglages-L1`, `L2` ; `commandes-L1`, `L2` | C-9 sur les déclarations présentes ; `schema_matches_validation` ; deux refus | `tests/commands_*` |
 | `reglages-L5` | **pas un lot** : demande à `core-LT5` | — | — | — | — |
-| `reglages-L6` | intégration sur l'exemple : réglages du projet (dont ceux de `frame-L7`), test de bout en bout, C-9 sur `p1-simulation` | `examples/p1-simulation/settings/project.toml` (coquille de `core-L7`), `examples/p1-simulation/tests/settings_integration.rs` (neuf) ; aucun fichier de `t3dd_engine`, `t3dd_module`, `t3dd_frame` | `reglages-L1` à `L4` ; `ecs-L8`, `core-L7`, `frame-L7` | C-9 sur `p1-simulation` ; cinq tests d'intégration | `tests/settings_integration.rs` |
-| `reglages-L7` | banc `bench/reglages` | `bench/reglages/**` | `reglages-L6` ; `core-LT2`¹ ⁽²⁹⁾ | budgets de §6 et §12 | banc, agent de mesures |
+| `reglages-L6` | intégration sur l'exemple : réglages du projet (dont ceux de `frame-L7`), test de bout en bout, C-9 sur `p1-simulation` | `examples/p1-simulation/settings/**` (`project.toml` est une coquille de `core-L7` ; `platforms/*.toml` neufs), `scripts/reglages-demo.jsonl` et `tests/settings_integration.rs` (neufs) ; aucun fichier de `t3dd_engine`, `t3dd_module`, `t3dd_frame` | `reglages-L1` à `L4` ; `ecs-L8`, `core-L7`, `frame-L7` | C-9 sur `p1-simulation` ; cinq tests d'intégration | `tests/settings_integration.rs` |
+| `reglages-L7` | banc `bench/reglages` | `bench/reglages/**` | `reglages-L6` | budgets de §6 et §12 | banc, agent de mesures |
 
 Le branchement du registre est demandé aux lots qui possèdent les fichiers
 (`reglages.md:2165-2176`) : `core-L7`, `core-L6`, `frame-L1`, `frame-L3`, `frame-L4`,
-`frame-L6`. Leurs §14 ne le reprennent qu'en partie (§4 point 31) : la consigne de chacun le
-rappelle.
+`frame-L6`. Leurs §14 le reprennent désormais dans leur contenu, et `core-L6`, `frame-L1`,
+`L3`, `L4` dépendent de `reglages-L1` (`core.md:2657`, `frame.md:1898-1904`).
 
 ### 1.7 `scene.md` (§14, `scene.md:2508-2545`)
 
@@ -176,7 +177,7 @@ rappelle.
 | `scene-L6` | enregistrement | `src/save/**`, `tests/save.rs` | `scene-L1`, `L2`, `L4` ; `commandes-L1` | B7 ; aller-retour ; quatre `scene_*` ; `reload_*`, `save_as_*` | `tests/save.rs` |
 | `scene-L7` | commandes, réglages, module, démonstration, test de fin, référence du format | `src/commands/**`, `src/settings/**`, `src/module.rs`, `tests/end_to_end.rs`, `docs/manual/scene-format.md`, `examples/p1-simulation/src/scene_demo/**`, `examples/p1-simulation/scenes/**` (coquilles de `core-L7`) | `scene-L3` à `L6` ; `reglages-L4`, `commandes-L2` ; `core-L6`, `core-L7` | C-8, C-9, `signals_have_a_channel`, `document_required_when_ambiguous`, **`save_reload_gives_same_world`** | `tests/end_to_end.rs` |
 | `scene-L8` | comparaison | `src/diff/**`, `tests/diff.rs` | `scene-L2`, `L3` | tests de diff | `tests/diff.rs` |
-| `scene-L9` | bancs | `bench/scene-document/**`, `bench/cmp-scene-files/**` | `scene-L7` ; `core-LT2`¹ ⁽²⁹⁾ | B1 à B8, B10 ; B9, B11 publiés ou reportés | bancs, agent de mesures |
+| `scene-L9` | bancs | `bench/scene-document/**`, `bench/cmp-scene-files/**` | `scene-L7` | B1 à B8, B10 ; B9, B11 publiés ou reportés | bancs, agent de mesures |
 
 ---
 
@@ -192,19 +193,19 @@ validés. Ce qui peut partir avant la septième validation :
 
 | Designs validés | Lots qui peuvent partir |
 |-----------------|-------------------------|
-| `core.md` seul | `core-L1` à `L5`, `core-L8` ; `core-LT1`, `LT2` si l'amendement de `workspace.md` est validé |
+| `core.md` seul | `core-L1` à `L5`, `core-L8` ; `core-LT1` si l'amendement de `workspace.md` est validé ; `core-LT2` aussi, une fois tous les bancs préparatoires fusionnés (§4.3 point 39) |
 | `core.md` et `commandes.md` | en plus `core-L0` (qui précède tout le reste) |
 | et `ecs.md` | `ecs-L1` |
-| et `frame.md` | `frame-L0` (puis rien : `frame-L1` attend `reglages-L1`¹) |
+| et `frame.md` | `frame-L0` (puis rien : `frame-L1` attend `reglages-L1`) |
 | les sept | `core-L0b`, puis tout le reste |
 
-Le parallélisme de P1 n'existe donc qu'après la septième validation (§6, « À faire
-trancher », point 1). Ordre de validation conseillé au mainteneur : `core.md` et
+Le parallélisme de P1 n'existe donc qu'après la septième validation ; `core-L0b` reste en
+une passe, sans coût, puisque `commandes-L1` et `reglages-L1` attendent déjà les sept. Ordre de validation conseillé au mainteneur : `core.md` et
 `commandes.md` ensemble (pour `core-L0`), puis `ecs.md`, `frame.md`, et les trois autres.
 
 ### 2.2 Vagues, cinq agents au plus
 
-Calcul sur la table du §1, dépendances `¹` comprises, sept designs validés, **cinq lots au
+Calcul sur la table du §1, sept designs validés, **cinq lots au
 plus en même temps** ; les lots en tête de vague ont le plus long chemin derrière eux. Un
 lot part dès que ses propres dépendances sont fusionnées, sans attendre la fin de la vague.
 
@@ -232,7 +233,8 @@ lot part dès que ses propres dépendances sont fusionnées, sans attendre la fi
 
 Dix-neuf vagues (seize dans la première version : `core-L0b`, `core-L5` au manifeste de
 `ordonnanceur-L0` et `commandes-L3` avant `core-L7` en ajoutent trois). Deux de ces
-retards ne tiennent qu'à un manifeste (§4 points 25 et 26) ; les lever rendrait deux vagues.
+retards ne tiennent qu'à un manifeste, par la règle « une crate naît entière dans son lot » :
+ils sont le prix de cette règle, accepté par les designs (`db22750`).
 Mesures ensuite, une à la fois, machine au repos : `bench/ordonnanceur`,
 `bench/alloc-frame`, `bench/journal`, `bench/maths-enveloppe`, `bench/demarrage`, les six de
 l'ECS (C-4 en tête), `bench/scene-immobile-cpu` (C-5), `bench/frame-pipeline`,
@@ -278,8 +280,8 @@ Comptes faits sur les 67 lancements (les six passes de LT comptées à part).
 | `Cargo.lock` | tous | committé tel que Cargo l'écrit ; raccordé à chaque fusion |
 | `tools/crates.tsv`, `docs/architecture/crates.md` | `core-L0` seul (six lignes) | fermé |
 | `xtask/**`, `tools/check.sh`, `.github/workflows/ci.yml`, `docs/manual/workspace-tools.md` | `core-LT` seul | jamais deux passes à la fois |
-| `bench/shared/**` et les tests de listes de `bench/*/src/main.rs` | `core-LT2` ; les lots de bancs préparatoires encore ouverts (`core.md:2697-2700`) ; les lots de bancs de P1, qui possèdent leur dossier entier | LT2 ne part qu'une fois les bancs préparatoires fusionnés ; tout lot de bancs de P1 part après LT2 (dépendances `¹ ⁽²⁹⁾`) et ne touche pas `bench/shared` |
-| `tools/check-conformite.sh`, section « Licences » | le lot de la CI de P0 (fermé) ; `core-LT4` supprime le fichier | à trancher (§4 point 30) |
+| `bench/shared/**` et les tests de listes de `bench/*/src/main.rs` | les lots de bancs préparatoires jusqu'à la fusion de `core-LT2`, puis `core-LT` seul (`workspace.md:1615-1620`) | LT2 après la fusion de tous les bancs préparatoires (§4.3 point 39) ; un lot de bancs de P1 qui a besoin d'y changer quelque chose le demande à LT |
+| `tools/check-conformite.sh`, section « Licences » comprise | `core-LT` (`core.md` §14) ; `core-LT4` retire le script | selon la réponse du mainteneur à A2 (`workspace.md:1320`) : la section disparaît (l'étape `deny` la couvre), ou passe dans `tools/conformity/` avant le retrait |
 | `docs/manual/README.md` (table « Pages ») | `commandes-L6`, `reglages-L4`, `frame-L6`, `scene-L7` y ajoutent chacun une page, aucun ne possède l'index | l'implémenteur rend la ligne dans son message ; l'agent qui conduit l'ajoute sur `develop` après la fusion |
 | `bench/README.md` (table « Bancs prévus ») | les lots de bancs | même traitement |
 | `docs/plan/ETAT.md` | l'agent qui conduit seul | jamais dans un arbre de lot |
@@ -319,14 +321,14 @@ touche plus. Les fichiers neufs des autres lots sont créés par eux.
 | `src/output_stage.rs` | `frame-L7` | `core-L7` | `core.md:2670`, `frame.md:1903` |
 | `scripts/frame-replay.jsonl` | `frame-L7` | `frame-L7` (neuf) | `frame.md:1903`, `core.md:2676` |
 | `tests/replay.rs` | `frame-L7` | `frame-L7` (neuf) | `frame.md:1903`, `core.md:2677` |
-| `tests/frame_transitions.rs` | `frame-L7` | `frame-L7` (neuf) | `frame.md:1903` ; absent de `core.md:2676-2677` (§4 point 35) |
+| `tests/frame_transitions.rs` | `frame-L7` | `frame-L7` (neuf) | `frame.md:1904`, `core.md:2679` |
 | `settings/project.toml` | `reglages-L6` | `core-L7` | `core.md:2671`, `reglages.md:2158` |
-| `tests/settings_integration.rs` | `reglages-L6` | `reglages-L6` (neuf) | `reglages.md:2158` ; absent de `core.md:2676-2677` (§4 point 35) |
+| `tests/settings_integration.rs` | `reglages-L6` | `reglages-L6` (neuf) | `reglages.md:2161`, `core.md:2680` |
 | `tests/commands_end_to_end.rs`, `tests/shipped_outputs.rs` | `commandes-L8` | `core-L7` | `core.md:2672-2673`, `commandes.md:2766` |
 | `scripts/commandes-demo.jsonl` | `commandes-L8` | `core-L7` | `core.md:2674`, `commandes.md:2740` |
-| `settings/platforms/*.toml`, script de démonstration des réglages | **personne** | — | annoncés par `reglages.md:1746-1747` (§4 point 34) |
+| `settings/platforms/*.toml`, `scripts/reglages-demo.jsonl` | `reglages-L6` | `reglages-L6` (neufs) | `reglages.md:1747`, `reglages.md:2161`, `core.md:2680-2682` (« tout `settings/**` de l'exemple est à `reglages-L6` ») |
 
-Les deux tests de `frame-L7` et celui de `reglages-L6` sont des fichiers neufs, chacun à un
+Les fichiers neufs de `frame-L7` et de `reglages-L6` le sont chacun à un
 seul lot : aucun conflit. `ecs-L8`, `frame-L7`, `scene-L7`, `reglages-L6`, `commandes-L8`
 attendent la fusion de `core-L7`.
 
@@ -352,8 +354,8 @@ attendent la fusion de `core-L7`.
 | 12 | C-9 sur `p1-simulation` à `reglages-L4` | **fermée** | `reglages.md:2156`, `reglages.md:2158` |
 | 13 | auteurs des clés de `[workspace.dependencies]` | **fermée** | `core.md:2648-2649`, `core.md:2710-2712`, `ordonnanceur.md:2625`, `ecs.md:2963-2971`, `reglages.md:2139-2143`, `scene.md:2510-2517`, `commandes.md:2721-2729` ; suite au point 28 |
 | 14 | bancs de `core.md`, fichiers des tests C-2 | **fermée** | `core.md:2658` (`core-L9`), `core.md:2656` |
-| 15 | `ci.yml` hors de LT ; section « Licences » | **fermée pour `ci.yml`** | `core.md:2659` ; « Licences » reste ouverte (point 30) |
-| 16 | `bench/shared` | **fermée pour le propriétaire** | `core.md:2659`, `workspace.md:1349` ; recouvrement restant (point 29) |
+| 15 | `ci.yml` hors de LT ; section « Licences » | **fermée** | `core.md:2659` ; « Licences » : point 30, fermé |
+| 16 | `bench/shared` | **fermée** | `core.md:2659`, `workspace.md:1349` ; recouvrement : point 29, fermé |
 | 17 | réglages de projet de `frame-L7` | **fermée** | `frame.md:1906-1910`, `reglages.md:2158`, `reglages.md:2178-2179` |
 | 18 | propriétaire de l'exemple | **fermée** | `core.md:2656`, `core.md:2661-2678` ; `ETAT.md:429` le dit encore « à fixer » (point 37) |
 | 19 | manifeste de `t3dd_ecs` | **fermée** | `ecs.md:2988` |
@@ -363,27 +365,39 @@ attendent la fusion de `core-L7`.
 | 23 | ordonnanceur et conducteur dans `core-L7` | **fermée** | `core.md:2656` |
 | 24 | `os.user_data_dir` dans `ETAT.md` | **fermée** | `ETAT.md` (ligne retirée par `e26283b`) |
 
-### 4.2 Restantes ou nouvelles
+### 4.2 Les 14 de la deuxième version
 
-| # | Où | Ce qui ne va pas | Lecture de ce document |
-|---|----|------------------|------------------------|
-| 25 | `core.md:2656` contre `commandes.md:2761`, `commandes.md:2766` | le manifeste de l'exemple déclare **d'emblée toutes** ses dépendances, dont le module `link` (les tests de `commandes-L8` le veulent présent : `test_output_has_link_off_and_texts`) ; `t3dd_link` naît à `commandes-L3`, dont `core-L7` ne dépend pas : une dépendance de chemin vers une crate absente ne compile pas | `core-L7` attend `commandes-L3`¹ (une vague de plus) ; ou `core-L7` part sans `link` et un correctif de `core-L7` l'ajoute après `commandes-L3`, avant `commandes-L8` |
-| 26 | `frame.md:1887`, `frame.md:1896` ; `ordonnanceur.md:2625`, `ordonnanceur.md:2627` | `frame-L0` écrit le manifeste avec toutes les dépendances, dont `t3dd_journal` (§10 de `frame.md`), mais ne dépend que de `core-L1`, `L3`, `L4` ; `ordonnanceur-L0` écrit le manifeste de `t3dd_tasks` « avec toutes les dépendances de tous les lots », dont `t3dd_collections` et `t3dd_journal` (`ordonnanceur-L2` les emploie), mais ne dépend que de `core-L0` et `core-L0b`. La raison donnée ailleurs (« les crates du squelette existent depuis P0 », `ecs.md:2988`, `reglages.md:2153`) ne vaut pas pour les six crates neuves ; `ecs-L3` a reçu `core-L5` pour cette raison, pas eux | `frame-L0` attend `core-L5`¹ ; `ordonnanceur-L0` attend `core-L4` et `core-L5`¹ (deux vagues de plus sur le chemin critique ; à défaut, laisser `ordonnanceur-L2` ajouter ces deux lignes au manifeste, par amendement) |
-| 27 | `commandes.md:2765` contre `core.md:2692`, `workspace.md:1350` | `commandes-L7` attend « `core-LT` passe 1 (commandes `dev.*`, `catalog`, `call`) » ; depuis le découpage en six passes, c'est **LT3** ; de même `commandes-L2` emploie `syn` (`core-L0b`, `core.md:2681`), absent de sa colonne (`commandes.md:2760`) | `commandes-L7` attend `core-LT3` ; `commandes-L2` attend `core-L0b` |
-| 28 | `workspace.md:1351` contre `core.md:2693` | LT4 attend « `toml_parser` et `syn` déclarés (L0 de `reglages.md` ou de `scene.md`) » ; ni l'un ni l'autre n'a de L0 qui écrive des clés : c'est `core-L0b` | `core-LT4` attend `core-L0b` |
-| 29 | `core.md:2659`, `workspace.md:1349` contre `core.md:2697-2700` et les §14 des bancs | LT2 possède `bench/shared/**` et « le test de listes de chaque projet de `bench/` », dans des `bench/*/src/main.rs` que possèdent aussi, entiers, les lots de bancs préparatoires encore ouverts et ceux de P1 (`bench/<nom>/**`) ; aucun lot de bancs de P1 ne dépend de LT2 | LT2 après la fusion de tous les bancs préparatoires ; chaque lot de bancs de P1 après LT2¹ ; les bancs de P1 naissent sans copie de liste |
-| 30 | `core.md:2659`, `core.md:2701-2703`, `workspace.md:1351` | LT possède `tools/check-conformite.sh` « hors de sa section Licences, qui reste au lot de la CI de P0 » ; LT4 supprime le fichier ; ce que devient la section « Licences » n'est écrit nulle part (signalé par `core.md` lui-même) | à dire dans `workspace.md` avant LT4 |
-| 31 | `reglages.md:2165-2176` contre `core.md:2655`, `frame.md:1897`, `frame.md:1899`, `frame.md:1900`, `frame.md:1902` | `reglages.md` demande le branchement du registre à `core-L6` (`settings_changed` au nœud S3, copies publiées), `frame-L1` (entrée « version v » dans la file datée), `frame-L3` (nœuds S1, S3, `track_born`, étape 1c), `frame-L4` (copie à l'extraction), `frame-L6` ; le contenu de ces lots ne le reprend pas (seul `core-L7` le dit, `core.md:2656`), et `frame-L1`, `L3`, `L4` ne dépendent pas de `reglages-L1`, dont ils emploient l'interface | les consignes de ces lots le rappellent ; `frame-L1`, `L3`, `L4` attendent `reglages-L1`¹ ; à reprendre dans `core.md` et `frame.md` |
-| 32 | `core.md:2649` et les §14 qui l'attendent | `core-L0b` attend les sept validations, et tout l'ordonnanceur, l'ECS après `L1`, les commandes après `L1`, les réglages, la scène l'attendent : avant la septième validation, seuls `core-L0` à `L5`, `L8`, `LT1`, `LT2`, `ecs-L1`, `frame-L0` peuvent partir. Cela contredit l'esprit de DEC-107 (« le code d'un design démarre dès sa validation, plan par plan ») sans le violer | à trancher : `core-L0b` en une passe, ou une passe par design au fil des validations (mêmes fichiers, mêmes règles) |
-| 33 | `commandes.md:2745` contre `core.md:750`, `core.md:2019` | « le nom de l'ensemble reste à y écrire » : `core.md` le nomme déjà `CommandCoreSettings` | phrase périmée |
-| 34 | `reglages.md:1746-1747` contre `core.md:2665-2674`, `reglages.md:2158` | l'exemple « part de fichiers `settings/project.toml` et `settings/platforms/*.toml` », et un script de démonstration change un réglage ; `reglages-L6` ne possède que `settings/project.toml` et `tests/settings_integration.rs` : ni les fichiers de plateforme ni ce script n'ont de propriétaire | proposition : `settings/**` et `scripts/reglages-demo.jsonl` à `reglages-L6`, par amendement |
-| 35 | `core.md:2676-2677` contre `frame.md:1903`, `reglages.md:2158` | la liste des fichiers neufs que d'autres lots créent dans l'exemple omet `tests/frame_transitions.rs` (`frame-L7`) et `tests/settings_integration.rs` (`reglages-L6`) | sans effet sur le lancement (les deux designs propriétaires les nomment) ; liste à compléter |
-| 36 | `reglages.md:1212` contre `core.md:1326` | l'esquisse d'API de `reglages.md` déclare `pub struct TrackId(/* frame.md's track handle */)` ; `TrackId` est dans `t3dd_base` (`core-L1`) | esquisse à aligner ; `reglages-L1` prend celui du socle |
-| 37 | `ETAT.md:429-430` | « le propriétaire de `examples/p1-simulation` est à fixer dans l'ordre des lots » : tranché (`core-L7`) | à retirer à la prochaine mise à jour d'`ETAT.md` |
-| 38 | `core.md:2695`, `workspace.md:1353` | LT6 attend « `t3dd_cli` (`commandes.md`) » sans identifiant | lu : `commandes-L6` |
+Toutes **fermées** par `db22750` (numéros de ligne à ce commit).
+
+| # | Objet | Où elle est fermée |
+|---|-------|--------------------|
+| 25 | `t3dd_link` dans le manifeste de l'exemple | `core.md:2658` : `core-L7` attend `commandes-L3` |
+| 26 | manifestes qui nomment une crate neuve | `frame.md:1897` (`frame-L0` attend `core-L5`) ; `ordonnanceur.md:2626` (`ordonnanceur-L0` attend `core-L4`, `core-L5`) |
+| 27 | `commandes-L7`, `commandes-L2` | `commandes.md:2779` (`core-LT3`) ; `commandes.md:2774` (`core-L0b`) |
+| 28 | clés de LT4 | `workspace.md:1387` (`core-L0b`) ; `core.md:2698` |
+| 29 | propriété de `bench/shared` | `workspace.md:1615-1620` (bancs préparatoires jusqu'à LT2, LT seul ensuite) ; suite au point 39 |
+| 30 | section « Licences » | `workspace.md:1320` (A2), `workspace.md:1387` ; dépend de la réponse du mainteneur à A2 |
+| 31 | branchement des réglages | `core.md:2657` (`core-L6` dépend de `reglages-L1`, reprend S3, copies, annuaire), `core.md:2658` (`core-L7`) ; `frame.md:1898`, `1900`, `1901`, `1903` (`frame-L1`, `L3`, `L4` dépendent de `reglages-L1` ; `L6` sans `frame.set_fixed_step`) |
+| 32 | `core-L0b` en une passe | gardé en une passe (décision de l'agent qui conduit) : sans effet, `commandes-L1` et `reglages-L1` attendent déjà les sept validations |
+| 33 | nom `CommandCoreSettings` | `commandes.md:2759` |
+| 34 | fichiers de plateforme et script des réglages | `reglages.md:1747`, `reglages.md:2161` |
+| 35 | fichiers neufs de l'exemple | `core.md:2678-2682` |
+| 36 | `TrackId` dans `reglages.md` | `reglages.md:1212` (`pub use t3dd_base::{TrackId, TickIndex}`) |
+| 37 | `ETAT.md` sur l'exemple | `ETAT.md:428` (`a4accdb`) |
+| 38 | LT6 sans identifiant | `workspace.md:1389` (`commandes-L6`) ; reste dans `core.md` (point 41) |
+
+### 4.3 Restantes ou nouvelles
+
+| # | Où | Ce qui ne va pas | Effet |
+|---|----|------------------|-------|
+| 39 | `workspace.md:1615-1619` contre `workspace.md:1384-1385`, `core.md:2690-2691` | la règle dit que les bancs préparatoires « sont tous fusionnés avant LT, puisque LT attend des designs validés, donc mesurés » ; or LT1 et LT2 n'attendent que `core.md` et `workspace.md` validés : les bancs préparatoires des cinq autres designs peuvent être encore ouverts quand LT2 part | LT2 doit attendre la fusion de tous les bancs préparatoires (ou les sept validations, ce qui revient au même par DEC-107) ; sans effet sur les vagues calculées, où les sept sont validés d'emblée |
+| 40 | `core.md:2702-2708` | « Points signalés à l'agent qui conduit, non tranchés ici » : `bench/shared` et la section « Licences » sont tranchés depuis par `workspace.md:1615-1620` et `workspace.md:1320` | paragraphe périmé |
+| 41 | `core.md:2700` contre `workspace.md:1389` | LT6 attend encore « `t3dd_cli` (`commandes.md`) » dans `core.md` ; `workspace.md` dit `commandes-L6` | même chose, nom à aligner |
+
+Les numéros de ligne du §4.1 sont ceux de `e26283b`.
 
 Aucun lot ne fournit deux fois la même chose ; aucune boucle de dépendances (vérifié par le
-calcul des vagues sur la table du §1, `¹` compris).
+calcul des vagues sur la table du §1).
 
 ---
 
@@ -393,7 +407,7 @@ Modèle : `docs/agents/README.md`, « Implémenter un lot ». Chaque consigne se
 quelle, au modèle `opus` (DEC-084, DEC-120), dans un arbre neuf parti du dernier `develop`.
 Les lots de bancs vont à un agent de mesures, `opus` lui aussi parce qu'il écrit un banc ;
 il n'en lance pas la mesure. Avant chaque lancement : le design est `VALIDÉ`, chaque lot de
-la colonne « Dépend de » (`¹` compris) est fusionné.
+la colonne « Dépend de » est fusionné.
 
 ### 5.1 `core.md`
 
@@ -558,7 +572,7 @@ la colonne « Dépend de » (`¹` compris) est fusionné.
 > Tu es implémenteur sur le projet Trillion3D Desktop. Lis `AGENTS.md`, `docs/plan/ETAT.md` et `docs/agents/implementeur.md`. Le design `docs/design/reglages.md` est `VALIDÉ`. Tu travailles dans ton arbre de travail git, sur la branche `lot/P1-reglages-L4`, et tu y committes ; ni sur `develop` ni sur `main`, aucun push. Implémente le lot L4 : uniquement `crates/t3dd_settings/src/commands/**`, `crates/t3dd_settings/tests/commands_*` et `docs/manual/settings.md` ; C-9 porte ici sur les déclarations présentes ; rends la ligne d'index de `docs/manual/README.md` dans ton message. Tu peux lire le source Unreal pour comprendre, jamais pour faire pareil, et aucun de ses noms n'entre dans le code. Si le design est incomplet ou faux, arrête-toi et dis-le.
 
 **reglages-L6**
-> Tu es implémenteur sur le projet Trillion3D Desktop. Lis `AGENTS.md`, `docs/plan/ETAT.md` et `docs/agents/implementeur.md`. Le design `docs/design/reglages.md` est `VALIDÉ`. Tu travailles dans ton arbre de travail git, sur la branche `lot/P1-reglages-L6`, et tu y committes ; ni sur `develop` ni sur `main`, aucun push. Implémente le lot L6 : uniquement `examples/p1-simulation/settings/project.toml` (coquille de `core-L7`), avec les valeurs que `frame-L7` a demandées, et ton fichier neuf `examples/p1-simulation/tests/settings_integration.rs` ; aucun fichier de `t3dd_engine`, `t3dd_module` ni `t3dd_frame`. Tu peux lire le source Unreal pour comprendre, jamais pour faire pareil, et aucun de ses noms n'entre dans le code. Si le design est incomplet ou faux, arrête-toi et dis-le.
+> Tu es implémenteur sur le projet Trillion3D Desktop. Lis `AGENTS.md`, `docs/plan/ETAT.md` et `docs/agents/implementeur.md`. Le design `docs/design/reglages.md` est `VALIDÉ`. Tu travailles dans ton arbre de travail git, sur la branche `lot/P1-reglages-L6`, et tu y committes ; ni sur `develop` ni sur `main`, aucun push. Implémente le lot L6 : uniquement `examples/p1-simulation/settings/**` (`project.toml` est une coquille de `core-L7`, avec les valeurs que `frame-L7` a demandées ; `platforms/*.toml` neufs), et tes fichiers neufs `examples/p1-simulation/scripts/reglages-demo.jsonl` et `examples/p1-simulation/tests/settings_integration.rs` ; aucun fichier de `t3dd_engine`, `t3dd_module` ni `t3dd_frame`. Tu peux lire le source Unreal pour comprendre, jamais pour faire pareil, et aucun de ses noms n'entre dans le code. Si le design est incomplet ou faux, arrête-toi et dis-le.
 
 **reglages-L7**
 > Tu es agent de mesures sur le projet Trillion3D Desktop. Lis `AGENTS.md`, `docs/plan/ETAT.md`, `docs/plan/P1-coeur.md`, `docs/agents/mesures.md` et `bench/README.md`. Le design `docs/design/reglages.md` est `VALIDÉ`. Tu travailles dans ton arbre de travail git, sur la branche `lot/P1-reglages-L7`, et tu y committes ; ni sur `develop` ni sur `main`, aucun push. Écris le banc `bench/reglages`, sur `bench/shared` sans le modifier : uniquement ce dossier. Ne lance aucune mesure.
@@ -609,33 +623,20 @@ la colonne « Dépend de » (`¹` compris) est fusionné.
 | C-8 tenu par un test bloquant | `commandes-L6` (trois compositions, parité dans les deux sens), `core-LT3` (étape `command-parity`), `commandes-L7` (`dev.*`), `commandes-L8` (bout en bout) ; parité de chaque domaine : `ordonnanceur-L5`, `ecs-L8`, `frame-L6`, `reglages-L4`, `scene-L7`, `core-L6`, `L7`, `L8` | — |
 | C-4 mesuré | `ecs-L9` écrit `bench/ecs-scaling` ; mesuré seul (8 cœurs performance) ; `ordonnanceur-L6` l'éclaire | — |
 | C-5 mesuré | `frame-L8` écrit `bench/scene-immobile-cpu`, avec les scénarios de `core`, `commandes`, `reglages`, `scene` ; mesuré seul | — |
-| L'exemple tourne sans fenêtre et se pilote par commandes | `core-L7` (l'exemple, son démarrage), `commandes-L8` (`t3dd`, MCP, UTCP ; `commandes-demo.jsonl` rejoué deux fois) ; démonstrations de `ecs-L8`, `frame-L7`, `reglages-L6`, `scene-L7` ; `core-LT6` (`module-presence`) | `t3dd_link` dans le manifeste (point 25) |
-| `tools/check.sh` et la CI passent ; le rapport est déposé | les six passes de `core-LT` (dont `hardcoded`, `settings-coverage`, `command-parity`, `module-presence`, CI dans `ci.yml`) ; l'agent qui conduit fusionne `develop` dans `main`, pousse, lit la CI (DEC-089) ; un agent de mesures écrit `docs/rapports/RAPPORT-P1.md` avec les bancs et les reçus de P0 (`P1-coeur.md:33-49`) | section « Licences » (point 30) |
+| L'exemple tourne sans fenêtre et se pilote par commandes | `core-L7` (l'exemple, son démarrage), `commandes-L8` (`t3dd`, MCP, UTCP ; `commandes-demo.jsonl` rejoué deux fois) ; démonstrations de `ecs-L8`, `frame-L7`, `reglages-L6`, `scene-L7` ; `core-LT6` (`module-presence`) | — |
+| `tools/check.sh` et la CI passent ; le rapport est déposé | les six passes de `core-LT` (dont `hardcoded`, `settings-coverage`, `command-parity`, `module-presence`, CI dans `ci.yml`) ; l'agent qui conduit fusionne `develop` dans `main`, pousse, lit la CI (DEC-089) ; un agent de mesures écrit `docs/rapports/RAPPORT-P1.md` avec les bancs et les reçus de P0 (`P1-coeur.md:33-49`) | réponse du mainteneur à A2 (avant LT4) |
 
 C-9 : `reglages-L4` sur les déclarations présentes, `reglages-L6` sur `p1-simulation`,
 `core-LT5` (étape `settings-coverage`).
 
 ### À faire trancher avant les premiers lancements
 
-Dans l'ordre où ils bloquent :
+Plus aucun point de découpage ne bloque un lancement. Restent :
 
-1. **`core-L0b` en une passe après les sept validations, ou une passe par design** au fil
-   des validations (point 32) : décide si quelque chose de l'ordonnanceur, de l'ECS au-delà de
-   `L1`, des réglages ou de la scène peut partir avant la septième validation.
-2. **L'amendement de `docs/design/workspace.md`** (porte de LT), et la section « Licences »
-   de `tools/check-conformite.sh` avant LT4 (point 30).
-3. **Les manifestes qui nomment une crate neuve** (point 26) : `frame-L0` attend `core-L5` ;
-   `ordonnanceur-L0` attend `core-L4` et `core-L5`, ou `ordonnanceur-L2` reçoit ces deux
-   lignes par amendement (deux vagues de gagnées).
-4. **`t3dd_link` dans le manifeste de l'exemple** (point 25) : `core-L7` attend
-   `commandes-L3`, ou un correctif de `core-L7` l'ajoute avant `commandes-L8`.
-5. **Le branchement des réglages** demandé à `core-L6`, `frame-L1`, `L3`, `L4`, `L6` (point
-   31) : à reprendre dans le contenu et les dépendances de ces lots ; d'ici là, les
-   consignes du §5 le portent.
-6. **`bench/shared`** (point 29) : LT2 après la fusion des bancs préparatoires, et les
-   lots de bancs de P1 après LT2.
-7. Noms et listes à corriger sans effet sur l'ordre : `commandes-L7` → LT3 et
-   `commandes-L2` → `core-L0b` (point 27) ; `workspace.md:1351` → `core-L0b` (point 28) ;
-   `commandes.md:2745` (point 33) ; fichiers de plateforme et script des réglages (point 34) ;
-   `core.md:2676-2677` (point 35) ; `reglages.md:1212` (point 36) ; `ETAT.md:429` (point
-   37) ; LT6 → `commandes-L6` (point 38).
+1. **Les portes** : les sept designs `VALIDÉ` (DEC-107), et l'amendement 1 de
+   `docs/design/workspace.md` pour LT.
+2. **La question A2 de `workspace.md`** (section « Licences »), avant `core-LT4`.
+3. **`core-LT2` après la fusion de tous les bancs préparatoires** (point 39), à écrire dans
+   `workspace.md` ou à tenir par l'agent qui conduit.
+4. Sans effet sur l'ordre : le paragraphe périmé de `core.md:2702-2708` (point 40) et le nom
+   de la dépendance de LT6 dans `core.md:2700` (point 41).

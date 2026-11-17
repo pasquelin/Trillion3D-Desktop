@@ -194,7 +194,7 @@ côté serveur par appel.
 **Ce que la règle lit.** Le serveur MCP du design ne rend jamais le catalogue en une
 réponse : en mode `all`, il le pagine (`mcp.list_page_size`, 100 outils par défaut). La
 règle lit donc ce qu'un client reçoit vraiment, dans un catalogue de 2 000 outils : **une
-page de 100 outils**, et **le parcours complet par curseur** (21 pages, la première liste
+page de 100 outils**, et **le parcours complet par curseur** (21 pages : le catalogue du banc compte 2 000 outils plus l'outil d'écho, soit 2 001, donc 20 pages pleines et une page d'un outil ; c'est la première liste
 d'un client en mode `all`). Le temps lu est le **temps serveur, au p99**, sur chacun des deux
 transports. La réponse unique de 2 000 outils est publiée sans seuil.
 
