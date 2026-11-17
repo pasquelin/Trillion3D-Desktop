@@ -634,26 +634,20 @@ fn m4_rotate(n: usize, seed: u64, want: &Want) -> Vec<Case> {
                 f64x2::splat(2.0),
             )
         }),
-        want.case(
-            f64_,
-            Wide,
-            SoaLayout,
-            "f64x4 SoA",
-            Reference(11),
-            move || {
-                let (quats, vectors) = split_pairs(&pairs, unit64);
-                reference_rotate_soa(
-                    soa(&quats, f64x4_of),
-                    soa(&vectors, f64x4_of),
-                    f64x4::splat(2.0),
-                )
-            },
-        ),
+        want.case(f64_, Wide, SoaLayout, "f64x4 SoA", Reference(11), || {
+            let (quats, vectors) = split_pairs(&pairs, unit64);
+            reference_rotate_soa(
+                soa(&quats, f64x4_of),
+                soa(&vectors, f64x4_of),
+                f64x4::splat(2.0),
+            )
+        }),
     ]
 }
 
 /// The quaternions of the pairs of M4-rotate, each passed through `quat` (as drawn, or
-/// renormalised by `unit64`), and their vectors, in two arrays read from the pairs in place.
+/// renormalised by `unit64`), and their vectors, collected into two arrays from the borrowed
+/// pairs, which are not cloned.
 fn split_pairs(
     pairs: &[([f64; 4], [f64; 3])],
     quat: impl Fn([f64; 4]) -> [f64; 4],
