@@ -22,6 +22,64 @@ pub trait Kernel {
     fn check(&self) -> bool;
     /// Bytes of inputs read and of outputs written by one pass.
     fn bytes(&self) -> (usize, usize);
+    /// Bytes of the inputs a pass reads that are padding added by a tuple of the bench, not
+    /// numbers nor the candidate's own types ([`Packed`]): none, for every case.
+    fn padding(&self) -> usize;
+}
+
+/// The bytes of an input that carry numbers or a candidate's own type, the padding a tuple of
+/// the bench would add left out. A candidate's type counts whole, its own alignment included
+/// (a `Vec3A` is 16 bytes for 12 of numbers): it is what the candidate reads.
+pub trait Packed {
+    const BYTES: usize;
+}
+
+macro_rules! packed_whole {
+    ($($ty:ty),* $(,)?) => {
+        $(impl Packed for $ty {
+            const BYTES: usize = size_of::<$ty>();
+        })*
+    };
+}
+
+packed_whole!(
+    f32,
+    f64,
+    u32,
+    glam::Vec3,
+    glam::Vec3A,
+    glam::Vec4,
+    glam::DVec3,
+    glam::Quat,
+    glam::DQuat,
+    glam::Mat4,
+    glam::DMat4,
+    glam::Affine3A,
+    glam::DAffine3,
+    wide::f32x4,
+    wide::f32x8,
+    wide::f64x2,
+    wide::f64x4,
+    ultraviolet::f32x8,
+    ultraviolet::Vec3x8,
+    ultraviolet::Rotor3x8,
+);
+
+impl<T: Packed, const K: usize> Packed for [T; K] {
+    const BYTES: usize = K * T::BYTES;
+}
+
+impl<A: Packed, B: Packed> Packed for (A, B) {
+    const BYTES: usize = A::BYTES + B::BYTES;
+}
+
+impl<A: Packed, B: Packed, C: Packed> Packed for (A, B, C) {
+    const BYTES: usize = A::BYTES + B::BYTES + C::BYTES;
+}
+
+/// The padding of `n` inputs of type `I`.
+fn padding_of<I: Packed>(n: usize) -> usize {
+    n * (size_of::<I>() - I::BYTES)
 }
 
 /// Writes an output in the canonical order of its loop, every number widened to `f64`
@@ -46,7 +104,7 @@ struct Map<I, O, F> {
 /// A kernel computing `f` of each input.
 pub fn map<I, O, F>(input: Vec<I>, f: F) -> Box<dyn Kernel>
 where
-    I: 'static,
+    I: Packed + 'static,
     O: Flat + Wrong + 'static,
     F: Fn(&I) -> O + 'static,
 {
@@ -54,7 +112,7 @@ where
     Box::new(Map { input, output, f })
 }
 
-impl<I, O: Flat, F: Fn(&I) -> O> Kernel for Map<I, O, F> {
+impl<I: Packed, O: Flat, F: Fn(&I) -> O> Kernel for Map<I, O, F> {
     fn run(&mut self, passes: u64) {
         for _ in 0..passes {
             let input = black_box(self.input.as_slice());
@@ -77,6 +135,10 @@ impl<I, O: Flat, F: Fn(&I) -> O> Kernel for Map<I, O, F> {
         let n = self.output.len();
         (n * size_of::<I>(), n * size_of::<O>())
     }
+
+    fn padding(&self) -> usize {
+        padding_of::<I>(self.input.len())
+    }
 }
 
 /// The loop `output[i] = f(&a[i], &b[i])`, its inputs in two arrays: so that no tuple of the
@@ -91,8 +153,8 @@ struct Map2<A, B, O, F> {
 /// A kernel computing `f` of each pair of inputs, read from two arrays of the same length.
 pub fn map2<A, B, O, F>(a: Vec<A>, b: Vec<B>, f: F) -> Box<dyn Kernel>
 where
-    A: 'static,
-    B: 'static,
+    A: Packed + 'static,
+    B: Packed + 'static,
     O: Flat + Wrong + 'static,
     F: Fn(&A, &B) -> O + 'static,
 {
@@ -100,7 +162,7 @@ where
     Box::new(Map2 { a, b, output, f })
 }
 
-impl<A, B, O: Flat, F: Fn(&A, &B) -> O> Kernel for Map2<A, B, O, F> {
+impl<A: Packed, B: Packed, O: Flat, F: Fn(&A, &B) -> O> Kernel for Map2<A, B, O, F> {
     fn run(&mut self, passes: u64) {
         for _ in 0..passes {
             let (a, b) = black_box((self.a.as_slice(), self.b.as_slice()));
@@ -125,6 +187,10 @@ impl<A, B, O: Flat, F: Fn(&A, &B) -> O> Kernel for Map2<A, B, O, F> {
     fn bytes(&self) -> (usize, usize) {
         let n = self.output.len();
         (n * (size_of::<A>() + size_of::<B>()), n * size_of::<O>())
+    }
+
+    fn padding(&self) -> usize {
+        padding_of::<A>(self.a.len()) + padding_of::<B>(self.b.len())
     }
 }
 
@@ -214,6 +280,11 @@ impl<I: Buffers, F: Fn(&I, &mut [f64])> Kernel for Batch<I, F> {
         let mut expected = vec![0.0; self.output.len()];
         (self.f)(&self.input, &mut expected);
         same_bits(&expected, &self.output)
+    }
+
+    fn padding(&self) -> usize {
+        // Flat buffers of numbers.
+        0
     }
 
     fn bytes(&self) -> (usize, usize) {
@@ -490,12 +561,55 @@ mod tests {
 
     #[test]
     fn wrong_values_differ_in_every_number() {
-        let soa = Soa([wide::f32x4::from([1.0, f32::NAN, 0.0, -2.0]); 2]);
-        let mut a = Vec::new();
-        let mut b = Vec::new();
-        soa.flat(&mut a);
-        soa.wrong().flat(&mut b);
-        assert!(a.iter().zip(&b).all(|(x, y)| x.to_bits() != y.to_bits()));
+        fn differs<T: Flat + Wrong>(value: T) {
+            let (mut a, mut b) = (Vec::new(), Vec::new());
+            value.flat(&mut a);
+            value.wrong().flat(&mut b);
+            assert!(!a.is_empty() && a.len() == b.len());
+            assert!(a.iter().zip(&b).all(|(x, y)| x.to_bits() != y.to_bits()));
+        }
+        differs(Soa([wide::f32x4::from([1.0, f32::NAN, 0.0, -2.0]); 2]));
+        differs(Soa(
+            [wide::f32x8::from([1.0, f32::NAN, 0.0, -2.0, 3.0, 4.0, 5.0, 6.0]); 3],
+        ));
+        differs(Soa([wide::f64x2::from([1.0, f64::NAN]); 3]));
+        differs(Soa([wide::f64x4::from([1.0, f64::NAN, 0.0, -2.0]); 3]));
+        differs(Soa(
+            [ultraviolet::f32x8::from([1.0, f32::NAN, 0.0, -2.0, 3.0, 4.0, 5.0, 6.0]); 3],
+        ));
+        differs(glam::Vec3::new(1.0, f32::NAN, 0.0));
+        differs(glam::Vec3A::new(1.0, 2.0, 3.0));
+        differs(glam::DVec3::new(1.0, 2.0, f64::NAN));
+        differs(glam::Quat::from_xyzw(0.0, 0.0, 0.0, 1.0));
+        differs(glam::DQuat::from_xyzw(0.0, 0.0, 0.0, 1.0));
+        differs(glam::Affine3A::IDENTITY);
+        differs(glam::DAffine3::IDENTITY);
+        differs(glam::Mat4::IDENTITY);
+        differs(glam::DMat4::IDENTITY);
+        differs(Affine16([1.0f32; 16]));
+        differs((true, [1.0f64, 2.0]));
         assert_eq!(Mask::<4>(0b0101).wrong().0, 0b1010);
+        assert_eq!(Mask::<8>(0b0101_0101).wrong().0, 0b1010_1010);
+    }
+
+    #[test]
+    fn a_batch_counts_the_bytes_of_its_buffers() {
+        assert_eq!((vec![0.0f64; 3], vec![0.0f64; 5]).bytes(), 64);
+        let kernel = batch(
+            (vec![0.0f64; 4], vec![0.0f64; 6]),
+            2,
+            |_: &(Vec<f64>, Vec<f64>), _: &mut [f64]| {},
+            plain_view,
+        );
+        assert_eq!(kernel.bytes(), (80, 16));
+        assert_eq!(kernel.padding(), 0);
+    }
+
+    #[test]
+    fn padding_is_what_a_tuple_adds() {
+        assert_eq!(<([f32; 3], [f32; 3])>::BYTES, 24);
+        assert_eq!(size_of::<([f32; 3], wide::f32x4)>(), 32);
+        assert_eq!(padding_of::<([f32; 3], wide::f32x4)>(2), 2 * (32 - 28));
+        assert_eq!(padding_of::<(glam::Vec3A, glam::Vec3A)>(5), 0);
     }
 }

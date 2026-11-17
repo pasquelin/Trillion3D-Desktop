@@ -78,7 +78,13 @@ pub fn exactness(lp: &Loop, cases: &[Case], n: usize) -> Vec<Vec<Value>> {
     for &(r, _) in plan.iter().flatten() {
         references
             .entry(r)
-            .or_insert_with(|| values(cases[r].kernel.as_ref(), lp.item_len * n));
+            // A case not built gives no number: its comparisons then end in an error.
+            .or_insert_with(|| {
+                cases[r]
+                    .kernel
+                    .as_deref()
+                    .map_or_else(Vec::new, |k| values(k, lp.item_len * n))
+            });
     }
     plan.iter()
         .zip(cases)
@@ -88,8 +94,8 @@ pub fn exactness(lp: &Loop, cases: &[Case], n: usize) -> Vec<Vec<Value>> {
                 .iter()
                 .map(|&(r, kind)| (Tally::new(kind, lp.item_len), references[&r].as_slice()))
                 .collect();
-            if !tallies.is_empty() {
-                case.kernel.visit(&mut |numbers| {
+            if let (false, Some(kernel)) = (tallies.is_empty(), case.kernel.as_deref()) {
+                kernel.visit(&mut |numbers| {
                     for (tally, reference) in &mut tallies {
                         tally.feed(numbers, reference);
                     }
@@ -310,5 +316,47 @@ mod tests {
         let measure = tally.finish(4);
         assert_eq!(measure["agreeing_share"], json!(0.75));
         assert_eq!(measure["positive_share_of_reference"], json!(0.5));
+    }
+
+    /// Every loop at 16 elements, every case built and run once: no measure ends in an error,
+    /// every case but the references is measured, and a structure-of-arrays form is measured
+    /// twice (against trillion3d-math or glam `f64`, and against its scalar form).
+    #[test]
+    fn exactness_from_end_to_end() {
+        use crate::cases::LOOPS;
+        use crate::model::{Timed, Want};
+        let want = Want {
+            timed: Timed::All,
+            everything: true,
+        };
+        for lp in &LOOPS {
+            let mut cases = (lp.build)(16, 1, &want);
+            for case in &mut cases {
+                if let Some(kernel) = case.kernel.as_deref_mut() {
+                    kernel.run(1);
+                }
+            }
+            let measures = exactness(lp, &cases, 16);
+            for (case, found) in cases.iter().zip(&measures) {
+                for measure in found {
+                    assert!(measure.get("error").is_none(), "{}: {measure}", case.id());
+                }
+                // trillion3d-math in f64 is the reference; glam in f64 takes its place where
+                // trillion3d-math has no f64 form (M11).
+                let has_t3d_f64 = cases
+                    .iter()
+                    .any(|c| c.candidate == Candidate::Trillion3d && c.precision == Precision::F64);
+                let is_main_reference = match (case.candidate, case.precision) {
+                    (Candidate::Trillion3d, Precision::F64 | Precision::F64ToF32) => true,
+                    (Candidate::Glam, Precision::F64) => !has_t3d_f64,
+                    _ => false,
+                };
+                if case.layout == Layout::Soa {
+                    assert_eq!(found.len(), 2, "{}", case.id());
+                } else if !is_main_reference {
+                    assert!(!found.is_empty(), "{} is not measured", case.id());
+                }
+            }
+        }
     }
 }

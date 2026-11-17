@@ -17,9 +17,11 @@
 //!   package is unchanged (its tree in the commit, its tracked and untracked files); every git
 //!   command it runs there takes no lock;
 //! - it builds the timed loops (`kernels/`) once per variant, each in a build folder of its
-//!   own, the CPU level given by `--config` as `.cargo/config.toml` says; it refuses an
-//!   environment that would change a build behind that (`RUSTFLAGS`, a profile override…), and
-//!   checks that each build has the level asked for;
+//!   own, the CPU level given by `--config` as `.cargo/config.toml` says, and the release
+//!   profile of `kernels/Cargo.toml` restated by `--config` (a Cargo configuration file could
+//!   change it otherwise; `--config` comes before them); it refuses an environment that would
+//!   change a build behind that (`RUSTFLAGS`, a profile variable…), and checks that each build
+//!   has the level and the options asked for, without debug assertions;
 //! - it runs each build several times, the variants in turn (A, B, C, then B, C, A…), with the
 //!   conditions of the machine read between two runs, and computes the statistics over the
 //!   samples of every run of a variant; then the comparisons the demand's questions read.
@@ -109,6 +111,26 @@ const DEFAULT_SEED: u64 = 20_261_117;
 /// The widest group of a structure-of-arrays loop (`WIDEST_GROUP` of `kernels/src/main.rs`):
 /// every size is a multiple of it, and holds at least two groups.
 const WIDEST_GROUP: u64 = 8;
+
+/// The release profile of `kernels/Cargo.toml`, given again by `--config`: a configuration file
+/// of Cargo (`~/.cargo/config.toml`, a `.cargo/config.toml` above the repository) would change
+/// it otherwise, while `--config` comes before every file. Not reachable this way: a profile
+/// for one named package in such a file, which comes before the profile itself.
+const PINNED_PROFILE: [&str; 7] = [
+    "profile.release.opt-level=3",
+    "profile.release.lto=\"fat\"",
+    "profile.release.codegen-units=1",
+    "profile.release.panic=\"abort\"",
+    "profile.release.debug-assertions=false",
+    "profile.release.overflow-checks=false",
+    "profile.release.incremental=false",
+];
+
+/// The programs the bench runs and measures, as `ps` names them.
+const MEASURED_PROGRAMS: &[&str] = &["prep-maths-kernels"];
+
+// Keep the two lists below together with `xtask/src/provenance.rs`, which records the same
+// variables for the builds of the engine.
 
 /// Variables that change a build behind the `--config` and the profile the bench gives: a
 /// measure refuses them, rather than build something else than it says.
@@ -200,14 +222,16 @@ impl PrepMaths {
         })
     }
 
-    /// The package read again: a failure when it differs from the one read before the build.
-    fn unchanged(&self, when: &str) -> Result<(), Stop> {
-        if Self::package_state(&self.params()?.motor)? != self.package {
+    /// The package read again, as read: a failure when it differs from the one read before the
+    /// build.
+    fn unchanged(&self, when: &str) -> Result<PackageState, Stop> {
+        let again = Self::package_state(&self.params()?.motor)?;
+        if again != self.package {
             return Err(Stop::Failed(format!(
                 "the maths package of Trillion3D changed {when}; it is read only"
             )));
         }
-        Ok(())
+        Ok(again)
     }
 }
 
@@ -245,27 +269,42 @@ fn locate(root: &Path) -> Result<(PathBuf, &'static str), Stop> {
 
 /// The environment of the builds: refused when it would change a build, recorded otherwise.
 fn build_environment() -> Result<Map<String, Value>, Stop> {
-    let mut changing = Vec::new();
-    let mut recorded = Map::new();
-    for (name, value) in std::env::vars_os() {
-        let Some(name) = name.to_str() else { continue };
-        if BUILD_CHANGING_VARIABLES.contains(&name)
-            || BUILD_CHANGING_PREFIXES.iter().any(|p| name.starts_with(p))
-        {
-            changing.push(name.to_owned());
-        } else if RECORDED_VARIABLES.contains(&name) {
-            recorded.insert(name.to_owned(), json!(value.to_string_lossy()));
-        }
-    }
-    if !changing.is_empty() {
-        changing.sort();
-        return Err(Stop::Usage(format!(
+    let variables = std::env::vars_os().filter_map(|(name, value)| {
+        Some((
+            name.into_string().ok()?,
+            value.to_string_lossy().into_owned(),
+        ))
+    });
+    sort_environment(variables).map_err(|changing| {
+        Stop::Usage(format!(
             "these variables would change the builds behind the bench's level and profile; unset \
              them: {}",
             changing.join(", ")
-        )));
+        ))
+    })
+}
+
+/// The variables to record, or the names of those that would change a build, sorted.
+fn sort_environment(
+    variables: impl IntoIterator<Item = (String, String)>,
+) -> Result<Map<String, Value>, Vec<String>> {
+    let mut changing = Vec::new();
+    let mut recorded = Map::new();
+    for (name, value) in variables {
+        if BUILD_CHANGING_VARIABLES.contains(&name.as_str())
+            || BUILD_CHANGING_PREFIXES.iter().any(|p| name.starts_with(p))
+        {
+            changing.push(name);
+        } else if RECORDED_VARIABLES.contains(&name.as_str()) {
+            recorded.insert(name, json!(value));
+        }
     }
-    Ok(recorded)
+    if changing.is_empty() {
+        Ok(recorded)
+    } else {
+        changing.sort();
+        Err(changing)
+    }
 }
 
 fn read_params(root: &Path, trial: bool) -> Result<Params, Stop> {
@@ -351,6 +390,9 @@ fn build_args(variant: &Variant) -> Vec<String> {
             variant.cpu
         ),
     ];
+    for setting in PINNED_PROFILE {
+        args.extend(["--config".to_owned(), setting.to_owned()]);
+    }
     if !variant.features.is_empty() {
         args.extend(["--features".to_owned(), variant.features.to_owned()]);
     }
@@ -368,6 +410,23 @@ fn program(root: &Path, variant: &Variant) -> PathBuf {
     root.join(BUILD_FOLDER)
         .join(variant.name)
         .join("release/prep-maths-kernels")
+}
+
+/// Whether the build of `variant` is the one asked for, from what it says it was compiled for
+/// (`--describe`): the extensions of its level, its options, no debug assertions.
+fn built_as_asked(variant: &Variant, compiled: &Value) -> bool {
+    let features = &compiled["target_features"];
+    let m2 = variant.expects_m2_features();
+    features["bf16"] == json!(m2)
+        && features["i8mm"] == json!(m2)
+        && compiled["glam_scalar_math"] == json!(!variant.features.is_empty())
+        && compiled["debug_assertions"] == json!(false)
+}
+
+/// The order of the variants in run `run`: A, B, C, then B, C, A… so that no variant always
+/// follows the same one.
+fn variant_order(count: usize, run: usize) -> impl Iterator<Item = usize> {
+    (0..count).map(move |k| (k + run) % count)
 }
 
 /// The samples of a run of `total` split over `runs`: the first runs take one more when it
@@ -391,6 +450,10 @@ impl Bench for PrepMaths {
 
     fn manifest_dir(&self) -> &'static str {
         env!("CARGO_MANIFEST_DIR")
+    }
+
+    fn programs(&self) -> &'static [&'static str] {
+        MEASURED_PROGRAMS
     }
 
     fn settings(&mut self, root: &Path, trial: bool) -> Result<Value, Stop> {
@@ -493,20 +556,15 @@ impl Bench for PrepMaths {
             .map_err(Stop::Failed)?;
             let compiled: Value =
                 serde_json::from_str(&described).map_err(|e| Stop::Failed(e.to_string()))?;
-            let features = &compiled["target_features"];
-            let m2 = variant.expects_m2_features();
-            if features["bf16"] != json!(m2)
-                || features["i8mm"] != json!(m2)
-                || compiled["glam_scalar_math"] != json!(!variant.features.is_empty())
-            {
+            if !built_as_asked(variant, &compiled) {
                 return Err(Stop::Failed(format!(
-                    "the build of {} is not the one asked for (level {}, options '{}'): it was \
-                     compiled for {compiled}",
+                    "the build of {} is not the one asked for (level {}, options '{}', no debug \
+                     assertions): it was compiled for {compiled}",
                     variant.name, variant.cpu, variant.features
                 )));
             }
         }
-        self.unchanged("during the build")
+        self.unchanged("during the build").map(drop)
     }
 
     fn run(&mut self, context: &Context) -> Result<Value, Stop> {
@@ -521,10 +579,8 @@ impl Bench for PrepMaths {
         let mut runs_log = Vec::new();
         for run in 0..p.runs {
             let samples = samples_of_run(p.samples, p.runs, run);
-            let count = p.variants.len();
-            for k in 0..count {
-                // A, B, C, then B, C, A: no variant always follows the same one.
-                let variant = p.variants[(k + run as usize) % count];
+            for k in variant_order(p.variants.len(), run as usize) {
+                let variant = p.variants[k];
                 let output = context.raw.join(format!("{}-run{run}.json", variant.name));
                 let mut command = Command::new(program(&context.root, variant));
                 command
@@ -565,7 +621,7 @@ impl Bench for PrepMaths {
                 outputs.push((variant, output));
             }
         }
-        self.unchanged("during the run")?;
+        let after_run = self.unchanged("during the run")?;
 
         let mut merged: Vec<(&'static Variant, Value)> = Vec::new();
         for (variant, output) in outputs {
@@ -614,10 +670,10 @@ impl Bench for PrepMaths {
                 "commit": self.commit,
                 "package_tree": self.package.tree,
                 "package_changes": self.package.changes,
-                // `unchanged` has refused any difference: the package read again after the build
-                // and after the run is the one read before the build.
-                "package_unchanged_after_build_and_run": true,
-                "package_after_run": { "tree": self.package.tree, "changes": self.package.changes },
+                // Read again after the build and after the run (`unchanged` fails on any
+                // difference); written as read the second time.
+                "package_unchanged_after_build_and_run": after_run == self.package,
+                "package_after_run": { "tree": after_run.tree, "changes": after_run.changes },
             },
             "toolchain": self.toolchain,
             "resolved_versions": self.versions,
@@ -776,7 +832,13 @@ fn compare(runs: &[(&Variant, Value)]) -> Vec<Value> {
                     case,
                 })
         })
-        .filter(|t| t.case["timings"].as_array().is_some_and(|a| !a.is_empty()))
+        // Only what the build timed: the others are there for their exactness (the cases in
+        // double precision of `apple-m1`, those of the other libraries in
+        // `apple-m2-glam-scalar`).
+        .filter(|t| {
+            t.case["timed_in_this_build"] == json!(true)
+                && t.case["timings"].as_array().is_some_and(|a| !a.is_empty())
+        })
         .collect();
     let mut out = Vec::new();
     for a in &timed {
@@ -855,8 +917,173 @@ mod tests {
     fn case(id: &str, op: &str, precision: &str, candidate: &str, median: f64, iqr: f64) -> Value {
         json!({
             "id": id, "op": op, "precision": precision, "candidate": candidate,
+            "timed_in_this_build": true,
             "timings": [{ "n": 1024, "ns_per_element": { "median": median, "iqr": iqr } }],
         })
+    }
+
+    fn untimed(mut case: Value) -> Value {
+        case["timed_in_this_build"] = json!(false);
+        case
+    }
+
+    /// The pairs of `question` in `found`, as (a, b).
+    fn named<'a>(found: &'a [Value], question: &str) -> Vec<(&'a str, &'a str)> {
+        found
+            .iter()
+            .filter(|c| c["question"] == question)
+            .map(|c| (c["a"].as_str().unwrap_or(""), c["b"].as_str().unwrap_or("")))
+            .collect()
+    }
+
+    #[test]
+    fn q_m3_and_q_m4_name_the_newer_library_first() {
+        let m2 = json!({ "cases": [
+            case("M2/f32/glam/g", "M2", "f32", "glam", 1.0, 0.0),
+            case("M2/f32/wide/w", "M2", "f32", "wide", 1.0, 0.0),
+            case("M2/f32/ultraviolet/u", "M2", "f32", "ultraviolet", 1.0, 0.0),
+        ]});
+        let found = compare(&[(variant("apple-m2"), m2)]);
+        assert_eq!(
+            named(&found, "Q-M3"),
+            vec![("apple-m2:M2/f32/wide/w", "apple-m2:M2/f32/glam/g")]
+        );
+        assert_eq!(
+            named(&found, "Q-M4"),
+            vec![("apple-m2:M2/f32/ultraviolet/u", "apple-m2:M2/f32/wide/w")]
+        );
+    }
+
+    #[test]
+    fn q_m6_reads_only_what_apple_m1_timed() {
+        let cases = |m1: bool| {
+            let double = case("M1/f64/glam/b", "M1", "f64", "glam", 2.0, 0.0);
+            json!({ "cases": [
+                case("M1/f32/glam/a", "M1", "f32", "glam", 1.0, 0.0),
+                if m1 { untimed(double) } else { double },
+            ]})
+        };
+        let found = compare(&[
+            (variant("apple-m2"), cases(false)),
+            (variant("apple-m1"), cases(true)),
+        ]);
+        assert_eq!(
+            named(&found, "Q-M6"),
+            vec![("apple-m2:M1/f32/glam/a", "apple-m1:M1/f32/glam/a")]
+        );
+    }
+
+    #[test]
+    fn a_build_is_checked_against_what_was_asked() {
+        let compiled = |m2: bool, scalar: bool, debug: bool| {
+            json!({
+                "target_features": { "neon": true, "bf16": m2, "i8mm": m2 },
+                "glam_scalar_math": scalar,
+                "debug_assertions": debug,
+            })
+        };
+        let (m2, scalar, m1) = (&VARIANTS[0], &VARIANTS[1], &VARIANTS[2]);
+        assert!(built_as_asked(m2, &compiled(true, false, false)));
+        assert!(built_as_asked(scalar, &compiled(true, true, false)));
+        assert!(built_as_asked(m1, &compiled(false, false, false)));
+        assert!(!built_as_asked(m2, &compiled(false, false, false)));
+        assert!(!built_as_asked(m1, &compiled(true, false, false)));
+        assert!(!built_as_asked(m2, &compiled(true, true, false)));
+        assert!(!built_as_asked(scalar, &compiled(true, false, false)));
+        assert!(!built_as_asked(m2, &compiled(true, false, true)));
+        assert!(!built_as_asked(m2, &json!({})));
+    }
+
+    #[test]
+    fn the_environment_is_refused_or_recorded() {
+        let vars = |list: &[(&str, &str)]| -> Vec<(String, String)> {
+            list.iter()
+                .map(|(n, v)| ((*n).to_owned(), (*v).to_owned()))
+                .collect()
+        };
+        let recorded = sort_environment(vars(&[
+            ("SDKROOT", "/sdk"),
+            ("PATH", "/bin"),
+            ("CARGO_HOME", "/c"),
+        ]));
+        assert_eq!(
+            recorded,
+            Ok(json!({ "CARGO_HOME": "/c", "SDKROOT": "/sdk" })
+                .as_object()
+                .cloned()
+                .unwrap_or_default())
+        );
+        assert_eq!(
+            sort_environment(vars(&[
+                ("RUSTFLAGS", ""),
+                ("CARGO_PROFILE_RELEASE_LTO", "off"),
+                ("SDKROOT", "/sdk"),
+                ("CARGO_BUILD_RUSTFLAGS", "x"),
+            ])),
+            Err(vec![
+                "CARGO_BUILD_RUSTFLAGS".to_owned(),
+                "CARGO_PROFILE_RELEASE_LTO".to_owned(),
+                "RUSTFLAGS".to_owned(),
+            ])
+        );
+    }
+
+    #[test]
+    fn the_variants_take_turns() {
+        let order = |run| variant_order(3, run).collect::<Vec<_>>();
+        assert_eq!(order(0), vec![0, 1, 2]);
+        assert_eq!(order(1), vec![1, 2, 0]);
+        assert_eq!(order(2), vec![2, 0, 1]);
+        assert_eq!(order(3), vec![0, 1, 2]);
+        assert_eq!(variant_order(1, 5).collect::<Vec<_>>(), vec![0]);
+    }
+
+    #[test]
+    fn merging_refuses_runs_that_differ() {
+        let run = |id: &str, n: u64| {
+            json!({ "cases": [{ "id": id, "check_failed": [], "timings": [
+                { "n": n, "passes_per_sample": 1, "samples_ns_per_element": [1.0] }
+            ]}]})
+        };
+        let mut base = run("k", 16);
+        timings_mut(&mut base).for_each(first_run);
+        assert!(merge_run(&mut base.clone(), &json!({})).is_err());
+        assert!(merge_run(&mut base.clone(), &json!({ "cases": [] })).is_err());
+        assert!(merge_run(&mut base.clone(), &run("other", 16)).is_err());
+        assert!(merge_run(&mut base.clone(), &run("k", 32)).is_err());
+        let no_samples = json!({ "cases": [{ "id": "k", "check_failed": [], "timings": [
+            { "n": 16, "passes_per_sample": 1 }
+        ]}]});
+        assert!(merge_run(&mut base.clone(), &no_samples).is_err());
+        let no_check = json!({ "cases": [{ "id": "k", "timings": [] }] });
+        assert!(merge_run(&mut base.clone(), &no_check).is_err());
+        // A base not put in the merged form has no lists to extend.
+        assert!(merge_run(&mut run("k", 16), &run("k", 16)).is_err());
+        assert!(merge_run(&mut base, &run("k", 16)).is_ok());
+    }
+
+    #[test]
+    fn the_pinned_profile_is_the_one_of_the_loops() {
+        let manifest = include_str!("../kernels/Cargo.toml");
+        let release = manifest
+            .split("[profile.release]")
+            .nth(1)
+            .and_then(|rest| rest.split("\n[").next())
+            .unwrap_or("");
+        for key in ["opt-level", "lto", "codegen-units", "panic"] {
+            let pinned = PINNED_PROFILE
+                .iter()
+                .find_map(|s| s.strip_prefix(&format!("profile.release.{key}=")));
+            let written = release
+                .lines()
+                .find_map(|l| l.strip_prefix(&format!("{key} = ")));
+            assert!(pinned.is_some() && pinned == written, "{key}");
+        }
+        let args = build_args(&VARIANTS[0]);
+        assert_eq!(
+            args.iter().filter(|a| *a == "--config").count(),
+            1 + PINNED_PROFILE.len()
+        );
     }
 
     fn variant(name: &str) -> &'static Variant {

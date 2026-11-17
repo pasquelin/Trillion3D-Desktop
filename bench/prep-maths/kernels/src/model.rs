@@ -112,18 +112,80 @@ impl Timed {
         }
     }
 
+    /// Whether a build times the cases of this precision and candidate.
+    fn times_cell(self, precision: Precision, candidate: Candidate) -> bool {
+        match self {
+            Timed::All => true,
+            Timed::Glam => candidate == Candidate::Glam,
+            Timed::F32 => precision == Precision::F32,
+        }
+    }
+
     pub fn times(self, case: &Case) -> bool {
-        !case.reference_only
-            && match self {
-                Timed::All => true,
-                Timed::Glam => case.candidate == Candidate::Glam,
-                Timed::F32 => case.precision == Precision::F32,
-            }
+        !case.reference_only && self.times_cell(case.precision, case.candidate)
+    }
+}
+
+/// Which cases a launch builds: those it times, and every case where it measures the
+/// exactness. The others are described (the coverage table needs them) but not built: their
+/// inputs are not laid out and their outputs not computed.
+#[derive(Clone, Copy)]
+pub struct Want {
+    pub timed: Timed,
+    pub everything: bool,
+}
+
+impl Want {
+    fn wants(&self, precision: Precision, candidate: Candidate, reference_only: bool) -> bool {
+        self.everything || (!reference_only && self.timed.times_cell(precision, candidate))
+    }
+
+    /// A case, its kernel built only when wanted.
+    pub fn case(
+        &self,
+        (op, precision): (&'static str, Precision),
+        candidate: Candidate,
+        layout: Layout,
+        form: &'static str,
+        provided: Provided,
+        kernel: impl FnOnce() -> Box<dyn Kernel>,
+    ) -> Case {
+        Case {
+            op,
+            precision,
+            candidate,
+            layout,
+            form,
+            provided,
+            reference_only: false,
+            kernel: self.wants(precision, candidate, false).then(kernel),
+        }
+    }
+
+    /// A case computed only to serve as the reference of an exactness measure.
+    pub fn reference(
+        &self,
+        (op, precision): (&'static str, Precision),
+        candidate: Candidate,
+        form: &'static str,
+        provided: Provided,
+        kernel: impl FnOnce() -> Box<dyn Kernel>,
+    ) -> Case {
+        Case {
+            op,
+            precision,
+            candidate,
+            layout: Layout::OneByOne,
+            form,
+            provided,
+            reference_only: true,
+            kernel: self.wants(precision, candidate, true).then(kernel),
+        }
     }
 }
 
 /// A loop builder: the cases of one loop for `n` elements, inputs drawn from `seed`.
-pub type Builder = fn(usize, u64) -> Vec<Case>;
+pub type Builder = fn(usize, u64, &Want) -> Vec<Case>;
 
 /// One loop of the demand, and every fact the bench uses about it.
 pub struct Loop {
@@ -162,7 +224,8 @@ pub struct Case {
     pub provided: Provided,
     /// Computed once, untimed, to serve as the reference of an exactness measure.
     pub reference_only: bool,
-    pub kernel: Box<dyn Kernel>,
+    /// The loop, built only when the launch wants the case ([`Want`]).
+    pub kernel: Option<Box<dyn Kernel>>,
 }
 
 impl Case {

@@ -13,13 +13,15 @@
 //! `--describe` prints what the build was compiled for. Each size is a multiple of 8 and at
 //! least 16 (the widest group of a structure-of-arrays loop is 8).
 //!
-//! For each loop and each size, every case is built (inputs laid out for its candidate), warmed
-//! up and calibrated (passes per sample). Then the samples of the timed cases of the loop are
-//! taken in rounds, one sample of each case per round, in an order shuffled at every round from
-//! `--order-seed`; each sample is preceded by one untimed pass of its case, so that it starts
-//! from its own data in the caches whatever ran before. A sample is the time of its passes
-//! divided by the elements they computed. The statistics are the command's, over the samples
-//! of every launch.
+//! For each loop and each size, every case is described; only the cases this build times are
+//! built (inputs laid out for their candidate), warmed up and calibrated (passes per sample).
+//! With `--exactness`, at the largest size, every case is built besides, and those not timed
+//! are computed once, untimed, for the exactness measures alone. The samples of the timed cases
+//! of a loop are taken in rounds, one sample of each case per round, in an order shuffled at
+//! every round from `--order-seed`; each sample is preceded by one untimed pass of its case, so
+//! that it starts from its own data in the caches whatever ran before. A sample is the time of
+//! its passes divided by the elements they computed. The statistics are the command's, over the
+//! samples of every launch.
 
 mod cases;
 mod data;
@@ -29,7 +31,7 @@ mod model;
 
 use cases::LOOPS;
 use data::Rng;
-use model::{Candidate, Case, Provided, Timed};
+use model::{Candidate, Case, Provided, Timed, Want};
 use serde_json::{Value, json};
 use std::path::PathBuf;
 use std::process::ExitCode;
@@ -44,8 +46,9 @@ struct Params {
     timed: Timed,
     sizes: Vec<usize>,
     samples: usize,
-    sample: Duration,
-    warmup: Duration,
+    /// The least duration of a sample and the warm-up, as given, in milliseconds.
+    sample_ms: u64,
+    warmup_ms: u64,
     seed: u64,
     order_seed: u64,
     output: PathBuf,
@@ -114,8 +117,8 @@ fn params() -> Result<Option<Params>, String> {
         timed: Timed::parse(&timed).ok_or(format!("--timed: unknown '{timed}'"))?,
         sizes,
         samples,
-        sample: Duration::from_millis(sample_ms),
-        warmup: Duration::from_millis(warmup_ms),
+        sample_ms,
+        warmup_ms,
         seed: number("--seed", &get("--seed")?)?,
         order_seed: number("--order-seed", &get("--order-seed")?)?,
         output: get("--output")?.into(),
@@ -168,7 +171,13 @@ fn run(p: &Params) -> Result<bool, String> {
         let first = records.len();
         for &n in &p.sizes {
             eprintln!("prep-maths-kernels {}: {}, n = {n}", p.variant, lp.name);
-            let mut cases = (lp.build)(n, p.seed);
+            // A case not timed here is built only to serve the exactness measure.
+            let exact_here = p.exactness && n == largest;
+            let want = Want {
+                timed: p.timed,
+                everything: exact_here,
+            };
+            let mut cases = (lp.build)(n, p.seed, &want);
             if records.len() == first {
                 records.extend(cases.iter().map(|case| Record {
                     id: case.id(),
@@ -180,6 +189,9 @@ fn run(p: &Params) -> Result<bool, String> {
                     exactness: Vec::new(),
                     check_failed: Vec::new(),
                 }));
+                // Checked before any measure: a forgotten case or reason stops the launch at
+                // once.
+                coverage.extend(loop_coverage(lp, &records[first..])?);
             }
             let loop_records = &mut records[first..];
             if loop_records.len() != cases.len()
@@ -191,12 +203,10 @@ fn run(p: &Params) -> Result<bool, String> {
                 ));
             }
             let mut timings = measure(&mut cases, n, lp.name, p);
-            // A case not timed here is computed only to serve the exactness measure.
-            let exact_here = p.exactness && n == largest;
             if exact_here {
                 for (case, timing) in cases.iter_mut().zip(&timings) {
-                    if timing.is_none() {
-                        case.kernel.run(1);
+                    if let (None, Some(kernel)) = (timing, case.kernel.as_deref_mut()) {
+                        kernel.run(1);
                     }
                 }
             }
@@ -211,15 +221,14 @@ fn run(p: &Params) -> Result<bool, String> {
                 .zip(exactness)
                 .zip(timings.iter_mut())
             {
-                let ran = timing.is_some() || exact_here;
                 record.timings.extend(timing.take());
                 record.exactness.extend(exact);
-                if ran && !case.kernel.check() {
+                // Every case built here ran: timed, or once for the exactness.
+                if case.kernel.as_ref().is_some_and(|k| !k.check()) {
                     record.check_failed.push(n);
                 }
             }
         }
-        coverage.extend(loop_coverage(lp, &records[first..])?);
     }
     let passed = records.iter().all(|r| r.check_failed.is_empty());
     let result = json!({
@@ -228,8 +237,8 @@ fn run(p: &Params) -> Result<bool, String> {
         "params": {
             "sizes": p.sizes,
             "samples": p.samples,
-            "sample_ms": p.sample.as_millis() as u64,
-            "warmup_ms": p.warmup.as_millis() as u64,
+            "sample_ms": p.sample_ms,
+            "warmup_ms": p.warmup_ms,
             "seed": p.seed,
             "order_seed": p.order_seed,
             "timed": p.timed.name(),
@@ -336,8 +345,8 @@ fn compiled() -> Value {
 
 /// Passes per sample. The warm-up runs batches of passes, doubling, each batch cut so that it
 /// ends near the end of the warm-up at the pace measured so far: the warm-up lasts its setting
-/// plus at most one pass. It goes on while the clock has not moved. A sample then runs as many
-/// passes as fill its least duration at the warm-up's pace.
+/// plus at most one pass (the warm-up is at least 1 ms: its end is never at zero). A sample then
+/// runs as many passes as fill its least duration at the warm-up's pace.
 fn calibrate(kernel: &mut dyn kernel::Kernel, warmup: Duration, sample: Duration) -> u64 {
     let start = Instant::now();
     let (mut done, mut batch) = (0u64, 1u64);
@@ -345,7 +354,7 @@ fn calibrate(kernel: &mut dyn kernel::Kernel, warmup: Duration, sample: Duration
         kernel.run(batch);
         done += batch;
         let elapsed = start.elapsed();
-        if elapsed >= warmup && !elapsed.is_zero() {
+        if elapsed >= warmup {
             break;
         }
         let per_pass = elapsed.as_secs_f64() / done as f64;
@@ -363,12 +372,21 @@ fn calibrate(kernel: &mut dyn kernel::Kernel, warmup: Duration, sample: Duration
 
 /// The samples of the timed cases, indexed by case: `None` for a case not timed here.
 fn measure(cases: &mut [Case], n: usize, name: &str, p: &Params) -> Vec<Option<Value>> {
+    let (warmup, sample) = (
+        Duration::from_millis(p.warmup_ms),
+        Duration::from_millis(p.sample_ms),
+    );
     let timed: Vec<usize> = (0..cases.len())
-        .filter(|&i| p.timed.times(&cases[i]))
+        .filter(|&i| p.timed.times(&cases[i]) && cases[i].kernel.is_some())
         .collect();
     let passes: Vec<u64> = timed
         .iter()
-        .map(|&i| calibrate(cases[i].kernel.as_mut(), p.warmup, p.sample))
+        .map(|&i| {
+            cases[i]
+                .kernel
+                .as_deref_mut()
+                .map_or(1, |kernel| calibrate(kernel, warmup, sample))
+        })
         .collect();
     let mut samples: Vec<Vec<f64>> = timed
         .iter()
@@ -381,7 +399,9 @@ fn measure(cases: &mut [Case], n: usize, name: &str, p: &Params) -> Vec<Option<V
             order.swap(k, shuffle.below(k + 1));
         }
         for &k in &order {
-            let kernel = cases[timed[k]].kernel.as_mut();
+            let Some(kernel) = cases[timed[k]].kernel.as_deref_mut() else {
+                continue;
+            };
             kernel.run(1);
             let start = Instant::now();
             kernel.run(passes[k]);
@@ -391,12 +411,16 @@ fn measure(cases: &mut [Case], n: usize, name: &str, p: &Params) -> Vec<Option<V
     }
     let mut timings = vec![None; cases.len()];
     for ((&i, s), passes) in timed.iter().zip(samples).zip(passes) {
-        let (read, written) = cases[i].kernel.bytes();
+        let ((read, written), padding) = cases[i]
+            .kernel
+            .as_ref()
+            .map_or(((0, 0), 0), |k| (k.bytes(), k.padding()));
         timings[i] = Some(json!({
             "n": n,
             "passes_per_sample": passes,
             "bytes_read_per_pass": read,
             "bytes_written_per_pass": written,
+            "padding_bytes_per_pass": padding,
             "samples_ns_per_element": s,
         }));
     }

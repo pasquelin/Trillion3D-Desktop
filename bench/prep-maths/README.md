@@ -76,19 +76,22 @@ Pseudo-aléatoires, générées par SplitMix64 avant toute mesure, à graine fix
 éléments sont tirés l'un après l'autre : les données d'une taille sont le début de celles
 d'une taille plus grande. **Toutes les candidates reçoivent les mêmes valeurs**, chacune
 dans sa disposition (types de glam, tableaux de Trillion3D, structure de tableaux de
-`wide` et `ultraviolet`), préparée hors de la mesure ; aucun n-uplet du banc n'ajoute de
-bourrage à un élément (deux tableaux d'entrées là où un n-uplet en ajouterait : M3, M4-slerp
-et M10).
+`wide` et `ultraviolet`), préparée hors de la mesure. **Aucune entrée ne porte de
+bourrage** : là où un n-uplet en ajouterait (M3, M4-slerp, M6 `wide`, M10), les entrées
+sont rangées en deux tableaux. Chaque type d'entrée déclare ses octets utiles (trait
+`Packed`), et un test vérifie, pour chaque cas de chaque boucle, que le bourrage par passe
+est nul ; le JSON l'écrit aussi (`padding_bytes_per_pass`).
 
-Toute entrée est un nombre qu'un `f32` représente exactement, avec **deux exceptions** :
+Toute entrée est un nombre qu'un `f32` représente exactement, sauf **les positions du monde
+de M9**, en `f64` pleine précision : c'est l'objet de la boucle.
 
-- **M9** : les positions du monde sont en `f64` pleine précision, c'est l'objet de la
-  boucle ;
-- **les quaternions lus en `f64`** : un quaternion tiré est arrondi en `f32`, donc unitaire
-  à 1e-7 près seulement ; `glam` et Trillion3D ne traitent pas de la même façon un
-  quaternion qui n'est pas unitaire, et l'exactitude en `f64` mesurerait cet écart d'unité,
-  pas le calcul. Les formes `f64` et la référence lisent donc le quaternion arrondi en
-  `f32` **puis renormalisé en `f64`** ; les formes `f32` gardent l'arrondi.
+Les quaternions sont tirés pour que leur arrondi en `f32` soit unitaire à 1e-9 près (la
+somme des carrés, calculée en `f64`) : un tirage qui ne l'est pas est rejeté, environ un
+sur trente. Les formes `f32` et `f64` lisent donc le **même** quaternion, tel quel :
+`glam` et Trillion3D ne traitent pas de la même façon un quaternion qui n'est pas unitaire,
+et l'exactitude mesurerait sinon cet écart d'unité, pas le calcul. Au-delà de 100 000
+tirages pour un quaternion, le générateur s'arrête en erreur plutôt que de rendre un
+quaternion hors protocole.
 
 Les bornes des tirages sont des constantes nommées, en tête de `kernels/src/data.rs`
 (bloc « Protocol ») ; un test vérifie que les nommer n'a pas changé un bit des tirages.
@@ -96,7 +99,7 @@ Les bornes des tirages sont des constantes nommées, en tête de `kernels/src/da
 | Donnée | Tirage |
 |--------|--------|
 | point, vecteur | cube [-100, 100]³ (vecteur : longueur au carré ≥ 1e-6) |
-| quaternion | uniforme sur la sphère unité (tiré dans [-1, 1]⁴, gardé si sa longueur au carré est dans [0,01 ; 1], normalisé), arrondi en `f32` |
+| quaternion | uniforme sur la sphère unité (tiré dans [-1, 1]⁴, gardé si sa longueur au carré est dans [0,01 ; 1], normalisé), arrondi en `f32`, gardé si cet arrondi est unitaire à 1e-9 près |
 | matrice affine | composée en `f64` depuis une translation dans [-100, 100]³, un quaternion tiré et une échelle dans [0,5 ; 2]³, puis arrondie en `f32` : bien conditionnée |
 | boîte | centre dans [-100, 100]³, demi-côtés dans [0,1 ; 10] |
 | rayon (M6) | origine dans [-100, 100]³, direction unitaire tirée dans [-1, 1]³ (longueur ≥ 0,1), dont aucune composante n'est sous 0,05 (l'inverse reste fini pour toutes les candidates) ; longueur 1 000. Chacune de ses quatre boîtes est posée sur le rayon, à une distance de 1 à 50, décalée d'au plus la moitié de chaque demi-côté (touchée), ou à côté, écartée de deux demi-diagonales plus 1 (manquée), une chance sur deux : 51 % de touchées à l'essai à blanc |
@@ -118,21 +121,29 @@ La table de couverture (DEC-102) est aussi dans le JSON, champ `result.coverage`
 - « Absente » : la case est retirée, sans maths écrites par le banc pour la combler ; la
   raison est donnée.
 
+**Une seule règle pour `trillion3d-math`.** Une case est écrite quand la bibliothèque offre
+l'opération de la boucle dans une précision, et offre dans celle de la case ce dont elle
+est faite (ses fonctions génériques de vecteurs et de matrices) ; l'arithmétique, `abs`,
+`min` et `max` de la bibliothèque standard comblent là où elle n'a pas d'aide scalaire à
+elle. Une case est absente quand la bibliothèque n'offre l'opération dans aucune précision
+(M11), ou quand l'écrire ici mettrait la fonction de la plateforme à la place de la sienne
+(l'arc cosinus et le sinus de fdlibm, dans le slerp : M4-slerp et M10 en `f32`).
+
 | Boucle | Type | glam | trillion3d-math | wide | ultraviolet |
 |--------|------|------|-----------------|------|-------------|
 | M1 | f32 | offerte : `Affine3A::transform_point3a`, `Mat4::transform_point3` | offerte : `transform_point_f32` (matrice `f64`, calcul en `f64`) | écrite, 3 l. : `f32x4`, `f32x8` | écrite, 2 l. : `Mat3x8 * Vec3x8 + Vec3x8` |
 | M1 | f64 | offerte : `DAffine3::transform_point3` | offerte : `transform_point` | écrite, 3 l. : `f64x2`, `f64x4` | absente, non demandée (`DVec3x2`, `DVec3x4` existent) |
 | M2 | f32 | offerte : `Mat4 * Mat4`, `Affine3A * Affine3A` | offerte : `multiply_matrix4::<f32>` | absente, non demandée | absente, non demandée |
 | M2 | f64 | offerte : `DMat4 * DMat4` | offerte : `multiply_matrix4::<f64>` ; offerte, par lot : `multiply_matrix4_batch` (forme à part) | absente, non demandée | absente, non demandée |
-| M3 | f32 | offerte : `Affine3A::from_scale_rotation_translation` | absente : `compose_trs` est en `f64` seulement ; en `f32`, la bibliothèque offre `rotation_matrix` et `scaling`, pas de translation : composer serait réécrire `compose_trs` | absente, non demandée | absente, non demandée |
+| M3 | f32 | offerte : `Affine3A::from_scale_rotation_translation` | écrite, 5 l. : `rotation::rotation_matrix` (générique), chaque colonne multipliée par son échelle, la translation écrite (`compose_trs` est en `f64` seulement) | absente, non demandée | absente, non demandée |
 | M3 | f64 | offerte : `DAffine3::from_scale_rotation_translation` | offerte : `compose_trs` | absente, non demandée | absente, non demandée |
 | M4-rotate | f32 | offerte : `Quat * Vec3A` | écrite, 3 l. : la formule de `quaternion::rotate` avec `vec3::cross`, `vecn::scale`, `vecn::add`, génériques | absente, non demandée | offerte : `Rotor3x8 * Vec3x8` (pour information) |
 | M4-rotate | f64 | offerte : `DQuat * DVec3` | offerte : `quaternion::rotate` | absente, non demandée | absente, non demandée |
 | M4-slerp | f32 | offerte : `Quat::slerp` | absente : pas de slerp tel quel, dans aucune précision ; ses éléments (`slerp_arc`, `slerp_weights`, sur l'arc cosinus et le sinus de fdlibm) sont en `f64` seulement | absente, non demandée | absente : offerte (le trait `Slerp` de `Rotor3x8`), non mesurée car non demandée |
 | M4-slerp | f64 | offerte : `DQuat::slerp` | écrite, 2 l. : `slerp_arc`, `slerp_weights`, `vecn::weighted_sum` | absente, non demandée | absente, non demandée |
-| M5 | f32 | écrite, 5 l. : centre et demi-étendue, `Mat3A::abs` | absente : `box_transform` est en `f64` seulement, et la bibliothèque n'a ni `min` ni `max` en `f32` pour l'écrire | écrite, 11 l. : `f32x4`, quatre boîtes | absente, non demandée |
+| M5 | f32 | écrite, 5 l. : centre et demi-étendue, `Mat3A::abs` | écrite, 5 l. : la même méthode, `vecn::weighted_sum` des colonnes et de leurs valeurs absolues (`box_transform` est en `f64` seulement) | écrite, 11 l. : `f32x4`, quatre boîtes | absente, non demandée |
 | M5 | f64 | écrite, 5 l. : idem avec `DMat3::abs` | offerte, par lot : `box_transform_batch` | absente, non demandée | absente, non demandée |
-| M6 | f32 | écrite, 5 l. : `Vec3A` | absente : `ray_box` est en `f64` seulement, et pas de `min`/`max` en `f32` | écrite, 8 l. : `f32x4`, quatre boîtes par rayon | absente, non demandée |
+| M6 | f32 | écrite, 5 l. : `Vec3A` | écrite, 8 l. : `vecn::sub`, les produits, `min` et `max` de la bibliothèque standard, les axes dans l'ordre de `ray_span` (`ray_box` est en `f64` seulement) | écrite, 8 l. : `f32x4`, quatre boîtes par rayon | absente, non demandée |
 | M6 | f64 | écrite, 5 l. : `DVec3` | offerte : `ray_box::ray_aabb` | absente, non demandée | absente, non demandée |
 | M7 | f32 | écrite, 3 l. : `Vec4::dot` | écrite, 3 l. : `vecn::dot` | écrite, 6 l. : `f32x4`, `f32x8` | écrite, 5 l. : `Vec3x8::dot` |
 | M8 | f32 | offerte : `Vec3A::normalize` | écrite, 1 l. : `vec3::divide` par `vecn::length` (elle offre aussi `normalize_finite_f32`, qui rend un `Option`) | écrite, 2 l. : `f32x4`, `f32x8` | absente : offerte (`Vec3x8::normalized`), non mesurée car non demandée |
@@ -151,9 +162,20 @@ quaternion : toute boucle y est à écrire. Pour `ultraviolet`, seules les cases
 normalisation qui le suit dans l'échantillonneur d'animation du moteur web : la voie slerp
 de `glam` ne normalise pas, et les deux formes doivent faire le même travail. En M7, toutes
 les formes lisent une sphère en quatre nombres `(x, y, z, r)` (16 octets en `f32`) et un plan
-en sa normale complétée d'un 1 et sa distance `d` ; la marge d'un plan est
-`((nx·x + ny·y) + nz·z) + 1·r`, puis `+ d` ; la plus petite marge part du premier plan et
-prend les cinq autres (cinq `min`), sans sortie anticipée.
+en sa normale `n`, complétée d'un 1 là où la forme lit quatre nombres, et sa distance `d` ;
+la plus petite marge part du premier plan et prend les cinq autres (cinq `min`), sans
+sortie anticipée. Chaque forme somme comme sa bibliothèque le fait le mieux, donc **pas
+dans le même ordre** :
+
+- glam, `Vec4::dot` de `(nx, ny, nz, 1)` et `(x, y, z, r)`, puis `+ d` : avec NEON, les
+  quatre produits sont sommés par paires, `(nx·x + ny·y) + (nz·z + 1·r)` ; sans SIMD
+  (`scalar-math`), dans l'ordre, `((nx·x + ny·y) + nz·z) + 1·r` ;
+- trillion3d-math, `vecn::dot` des mêmes : dans l'ordre à partir de `-0`, puis `+ d` ;
+- `wide` : `((nx·x + ny·y) + nz·z) + r + d`, `r` sans multiplication ;
+- `ultraviolet`, `Vec3x8::dot` de la normale et du centre, puis `+ r + d`.
+
+Les derniers bits d'une marge proche de zéro en dépendent : la part de décisions d'accord
+avec la référence (`agreeing_share`) mesure aussi cet ordre, pas seulement la précision.
 
 **Largeurs de `wide`.** Celles de la demande : `f32x4` et `f32x8`, `f64x2` et `f64x4` en M1 ;
 `f32x4` en M5 et M6 (quatre boîtes par rayon) ; `f32x4` et `f32x8` en M7 ; `f64x4` vers
@@ -170,7 +192,8 @@ par élément.
 - une forme `f64` face à la même boucle de Trillion3D en `f64` : part des éléments
   identiques au bit près, écart maximal en ULP, erreur relative maximale d'un élément ;
 - une forme `f32` (glam, Trillion3D en `f32`, `wide`, `ultraviolet`) face au résultat `f64`
-  de Trillion3D arrondi en `f32` (face à glam `f64` pour M11, où Trillion3D n'a rien) :
+  de Trillion3D arrondi en `f32` (face à glam `f64` pour M11, où Trillion3D n'a rien : glam
+  `f64` y tient lieu de référence, et n'a donc pas de mesure d'exactitude à lui) :
   part identique au bit près, erreur relative maximale d'un élément ;
 - M9 (`f64` → `f32`) : face à Trillion3D, au bit près, en ULP de `f32` ;
 - M6 et M7, qui décident : part des décisions identiques à celles de Trillion3D en `f64`
@@ -204,7 +227,16 @@ affines de glam.
   (les profils de la racine ne s'appliquent pas à un projet hors du workspace) : `opt-level
   = 3`, `lto = "fat"`, `codegen-units = 1`, `panic = "abort"`, `strip = "symbols"`
   (T-BUILD-1). Sans instrumentation (DEC-094) : aucun client de profileur n'est une
-  dépendance. La commande elle-même se construit en profil dev : elle ne mesure rien.
+  dépendance. **Ce profil est redit à chaque build par `--config`** (`opt-level=3`,
+  `lto="fat"`, `codegen-units=1`, `panic="abort"`, `debug-assertions=false`,
+  `overflow-checks=false`, `incremental=false`) : un fichier de configuration de Cargo
+  (`~/.cargo/config.toml`, un `.cargo/config.toml` au-dessus du dépôt) passe avant le
+  manifeste et pourrait sinon le changer sans que le résultat le dise ; `--config` passe
+  avant tous les fichiers. Un test vérifie que ces valeurs sont celles de
+  `kernels/Cargo.toml`. Ce que `--config` n'atteint pas : un profil propre à un paquet
+  nommé (`[profile.release.package.glam]`) dans un tel fichier, qui passe avant le profil
+  lui-même ; le banc ne le détecte pas. La commande elle-même se construit en profil dev :
+  elle ne mesure rien.
 - **Trois variantes**, chacune dans son dossier de build
   (`target/bench/prep-maths-kernels/<variante>`), pour que l'une n'invalide pas l'autre et
   que les features ne s'unifient pas :
@@ -215,7 +247,9 @@ affines de glam.
   | `apple-m2-glam-scalar` | `apple-m2` | `glam/scalar-math` | glam | Q-M5 |
   | `apple-m1` | `apple-m1` (plancher) | — | `f32` | Q-M6 |
 
-  Dans chaque variante, les cas non chronométrés sont quand même calculés une fois, pour
+  Dans chaque lancement, seuls les cas chronométrés sont construits, échauffés et mesurés.
+  Au premier lancement de chaque variante, à la plus grande taille seulement, tous les cas
+  sont construits et ceux qui ne sont pas chronométrés calculés une fois, pour
   l'exactitude : glam sans SIMD a ainsi la sienne. `T3DD_PREP_MATHS_VARIANTS` choisit les
   variantes (toutes par défaut ; un nom inconnu est refusé).
 - **Niveau de CPU.** Choisi comme `.cargo/config.toml` le dit : `--config
@@ -228,14 +262,18 @@ affines de glam.
   le dernier l'emporte ; `apple-m1` y figure deux fois depuis un arbre de travail rangé dans
   la copie principale du dépôt, dont Cargo lit aussi le fichier, identique. Le profil
   donne bien `-C lto=fat -C codegen-units=1 -C panic=abort -C opt-level=3`.
-  **À chaque mesure**, la commande refuse (sortie 2) une variable qui changerait un build
-  derrière ce `--config` et ce profil (`RUSTFLAGS`, `CARGO_ENCODED_RUSTFLAGS`, `RUSTC`,
-  ses enveloppes, `RUSTC_BOOTSTRAP`, `CARGO_INCREMENTAL`, et toute `CARGO_BUILD_*`,
-  `CARGO_PROFILE_*`, `CARGO_TARGET_*`, `CARGO_UNSTABLE_*`), relève celles qui situent un
-  build (`CARGO_HOME`, `DEVELOPER_DIR`, `MACOSX_DEPLOYMENT_TARGET`, `SDKROOT`,
-  `RUSTUP_TOOLCHAIN`, `CI`), et après chaque build demande au programme pour quoi il a été
-  compilé : `bf16` et `i8mm`, propres au M2, présentes à `apple-m2` et absentes à `apple-m1`,
-  `glam` sans SIMD seulement dans sa variante ; sinon la mesure s'arrête.
+  **À chaque lancement**, essai compris, la commande refuse (sortie 2), avant le verrou et
+  le premier build, une variable qui changerait un build derrière ces `--config`
+  (`RUSTFLAGS`, `CARGO_ENCODED_RUSTFLAGS`, `RUSTC`, ses enveloppes, `RUSTC_BOOTSTRAP`,
+  `CARGO_INCREMENTAL`, et toute `CARGO_BUILD_*`, `CARGO_PROFILE_*`, `CARGO_TARGET_*`,
+  `CARGO_UNSTABLE_*`) ; elle relève celles qui situent un build (`CARGO_HOME`,
+  `DEVELOPER_DIR`, `MACOSX_DEPLOYMENT_TARGET`, `SDKROOT`, `RUSTUP_TOOLCHAIN`, `CI`) dans
+  `bench_settings.build_environment`. Les deux listes reprennent celles de
+  `xtask/src/provenance.rs`, et se tiennent à jour ensemble. Après chaque build, elle
+  demande au programme pour quoi il a été compilé (`--describe`) : `bf16` et `i8mm`,
+  propres au M2, présentes à `apple-m2` et absentes à `apple-m1`, `glam` sans SIMD
+  seulement dans sa variante, et aucune assertion de débogage ; sinon le lancement
+  s'arrête (sortie 1).
 - **Lancements alternés.** Chaque variante est lancée `T3DD_PREP_MATHS_RUNS` fois (3 par
   défaut), les variantes à tour de rôle et dans un ordre décalé à chaque tour (A, B, C,
   puis B, C, A, puis C, A, B) ; les échantillons d'un cas sont répartis entre ses
@@ -260,9 +298,9 @@ affines de glam.
   possible ; rien ne le prouve.
 - **Échauffement.** Avant ses échantillons, dans chaque lancement, chaque cas de chaque
   taille tourne par lots de passes doublés, chaque lot coupé pour finir près de la fin de
-  l'échauffement : il dure `T3DD_PREP_MATHS_WARMUP_MS` (300 ms par défaut) plus au plus une
-  passe, et se prolonge tant que l'horloge n'a pas bougé. Ce temps n'est pas compté et fixe
-  le nombre de passes d'un échantillon.
+  l'échauffement : il dure `T3DD_PREP_MATHS_WARMUP_MS` (300 ms par défaut, au moins 1) plus
+  au plus une passe. Ce temps n'est pas compté ; le rythme qu'il mesure fixe le nombre de
+  passes d'un échantillon.
 - **Échantillons.** `T3DD_PREP_MATHS_SAMPLES` (21 par défaut, au moins 10 pour une mesure)
   échantillons par cas et par taille, répartis entre les lancements, chacun d'au moins
   `T3DD_PREP_MATHS_SAMPLE_MS` (20 ms par défaut, au moins 1) ; un échantillon est le temps
@@ -308,17 +346,20 @@ affines de glam.
 
 ### Code généré
 
-Vérifié le 2026-11-17 sur un build `release` à `apple-m2` gardant ses symboles (`--config
-profile.release.strip=false`), par `objdump -d` de chaque fonction `run` des boucles :
+Vérifié le 2026-11-17, de nouveau après le second tour de relecture, sur un build
+`release` à `apple-m2` gardant ses symboles (`--config profile.release.strip=false`), par
+`objdump -d` des 60 fonctions `run` des boucles :
 
-- M5, M6 et M7 `wide` (`f32x4` et `f32x8`) : **aucun appel** dans la boucle, ni direct, ni
-  indirect, ni `memset_pattern16` (les vecteurs constants sont des constantes, les
-  fermetures passées à `cull_soa` sont des paramètres génériques intégrés) ;
+- M5, M6 et M7 `wide` (`f32x4` et `f32x8`), et les formes `f32` de Trillion3D écrites par
+  le banc (M3, M5, M6) : **aucun appel** dans la boucle, ni direct, ni indirect, ni
+  `memset_pattern16` (les vecteurs constants sont des constantes, les fermetures passées à
+  `cull_soa` sont des paramètres génériques intégrés) ;
 - toutes les boucles : **aucun appel indirect** (`blr`) ;
 - appels directs restants, tous vers une bibliothèque mesurée ou vers une fonction par
   élément : `multiply_matrix4_batch` et `box_transform_batch` (formes « par lot »),
-  `trig::sin` de Trillion3D dans son slerp, l'arc cosinus du système dans le slerp `f64` de
-  glam ; et, en M6 `f64` (glam et Trillion3D) et M10 `f64` (glam et Trillion3D), la
+  `trig::sin` de Trillion3D dans son slerp, l'arc cosinus et le sinus du système (`acos`,
+  `sin`) dans le slerp `f64` de glam ; et, en M6 `f64` (glam et Trillion3D) et M10 `f64`
+  (glam et Trillion3D), la
   fonction par élément elle-même, que le compilateur n'intègre pas dans la boucle malgré
   `#[inline(always)]` (Rust stable ne permet pas de l'imposer au point d'appel) : un appel
   direct par élément, **pour les deux candidates de la comparaison**, à égalité.
@@ -350,7 +391,9 @@ Elle se lit, ne se modifie jamais, et son code n'entre pas dans le dépôt.
   **le paquet** est inchangé : l'arbre du paquet dans le commit (`HEAD:packages/math/rust`)
   et ses fichiers suivis et non suivis (les fichiers ignorés exceptés). Elle ne compare pas
   le commit du dépôt entier, qui reçoit plusieurs commits par jour sans lien avec le paquet.
-  L'état relu après la mesure est écrit (`package_after_run`).
+  L'état relu après la mesure est écrit tel que relu (`package_after_run`), et
+  `package_unchanged_after_build_and_run` est sa comparaison avec l'état du départ ; un
+  écart, après le build ou après la mesure, arrête le lancement en échec.
 
 ### Licence
 
@@ -391,7 +434,8 @@ résultat (`environment`), les valeurs effectives aussi (`bench_settings`, `sett
 | `T3DD_TRILLION3D_MOTOR` | `Trillion3D-Motor` à côté de la copie principale | dépôt de Trillion3D |
 | `T3DD_BENCH_*` | voir `bench/shared/README.md` | verrou, refus, pause, attente, relevés |
 
-Options de la commande : `--trial` (essai à blanc, voir `bench/shared/README.md`) et
+Options de la commande : `--trial` (essai à blanc, voir `bench/shared/README.md` ; sans
+`--output`, il écrit `trial.json` dans le dossier brut de son lancement) et
 `--output <fichier>`.
 
 ## Mesurer tout de suite sur une machine chargée (DEC-103)
@@ -405,14 +449,16 @@ T3DD_BENCH_ALLOW_COMPILERS=1 T3DD_BENCH_WAIT_LIMIT_SECONDS=0 \
 ```
 
 - `T3DD_BENCH_ALLOW_COMPILERS=1` lève le refus qu'un compilateur ou Cargo tourne ; un autre
-  banc ou l'outil de temps de build (`xtask`) fait toujours refuser : un seul banc à la
-  fois.
+  banc, l'outil de temps de build (`xtask`) ou un programme de boucles
+  (`prep-maths-kernels`, laissé par un lancement interrompu) fait toujours refuser : un
+  seul banc à la fois.
 - `T3DD_BENCH_WAIT_LIMIT_SECONDS=0` part sans attendre une charge sous la limite ; la pause
   après les builds (`T3DD_BENCH_COOLDOWN_SECONDS`, 60 s) reste, pour que la puce refroidisse
   après trois builds en LTO complète.
 - Le résultat le dit en tête : `"machine_at_rest": false` et la raison
   (`not_at_rest_because` : charge au départ au-dessus de la limite, compilateurs vus avant ou
-  après, charge après la mesure) ; il porte la charge avant et après (par `ps`, et les
+  après, charge après la mesure, pression thermique non nominale ou illisible avant ou
+  après) ; il porte la charge avant et après (par `ps`, et les
   moyennes sur 1, 5 et 15 minutes de `vm.loadavg`), le niveau de pression thermique
   (`notifyutil`), les programmes les plus actifs, les compilateurs vus, et les mêmes
   relevés après chaque lancement d'une variante (`result.runs`) ; une ligne d'avertissement
@@ -427,6 +473,7 @@ T3DD_BENCH_ALLOW_COMPILERS=1 T3DD_BENCH_WAIT_LIMIT_SECONDS=0 \
 | `samples_ns_per_element` | ns | chaque échantillon, lancement après lancement |
 | `passes_per_sample`, `samples_per_run` | nombre | par lancement |
 | `bytes_read_per_pass`, `bytes_written_per_pass` | octets | entrées lues et sorties écrites par une passe |
+| `padding_bytes_per_pass` | octets | bourrage des entrées lu par une passe : 0 pour chaque cas, vérifié par un test |
 | `identical_share` | part | éléments dont toutes les composantes sont identiques au bit près à la référence |
 | `max_ulp` | ULP | plus grand écart en unités de dernière position entre une composante et sa référence (dans la précision indiquée) |
 | `max_relative_error` | sans unité | plus grande erreur relative d'un élément (voir « Exactitude ») ; `null` si une sortie est NaN |
@@ -443,8 +490,9 @@ Un seul JSON, `bench/resultats/P1/prep-maths.json` :
 
 - l'enveloppe de `bench/shared/` : banc, essai ou non, machine au repos ou non et pourquoi,
   date, commit (lu au départ, relu à la fin), changements de l'arbre au départ et à la fin,
-  commande, réglages `T3DD_*` posés, machine et OS, réglages, attente faite, conditions
-  avant et après, compilateurs vus avant et après, durées ;
+  commande (rejouable depuis la racine), réglages `T3DD_*` posés, machine et OS, réglages,
+  programmes mesurés, attente faite, conditions avant et après, compilateurs vus avant et
+  après, durées ;
 - `result.trillion3d` : dépôt, paquet, comment il a été trouvé, commit, arbre du paquet,
   changements du paquet, paquet inchangé, état relu après la mesure ;
 - `result.toolchain`, `result.resolved_versions` (nom, version, licence des candidates) ;
@@ -467,11 +515,12 @@ tranche pas.
 
 ## Durée
 
-Estimée sur la construction du banc, pas mesurée. Par lancement : 56 cas chronométrés pour
-`apple-m2`, 24 pour `apple-m2-glam-scalar`, 29 pour `apple-m1`, à quatre tailles, soit 436
-couples cas-taille par tour des trois variantes. Chaque couple prend environ 0,3 s
-d'échauffement et 7 échantillons d'au moins 20 ms précédés d'une passe non chronométrée
-(davantage quand une passe est longue, à N = 1 048 576). Trois tours : 15 à 20 minutes, plus
+Estimée sur la construction du banc, pas mesurée. Par lancement : 59 cas chronométrés pour
+`apple-m2`, 24 pour `apple-m2-glam-scalar`, 32 pour `apple-m1` (comptés dans l'essai à
+blanc), à quatre tailles, soit 460 couples cas-taille par tour des trois variantes. Chaque
+couple prend environ 0,3 s d'échauffement et 7 échantillons d'au moins 20 ms précédés d'une
+passe non chronométrée (davantage quand une passe est longue, à N = 1 048 576). Trois
+tours : 16 à 21 minutes, plus
 la génération des données (refaite à chaque lancement) et l'exactitude (au premier). Avant :
 1 à 3 minutes de builds, 60 s de pause, l'attente réglée. La durée réelle sera écrite ici
 (champs `seconds` du résultat).
@@ -491,11 +540,17 @@ la génération des données (refaite à chaque lancement) et l'exactitude (au p
 
 ## Essai à blanc
 
-Le 2026-11-17, sur la machine de référence, sur le code de ce lot avant son commit, avec
-`T3DD_PREP_MATHS_SIZES=16,1024`, 3 échantillons répartis sur 3 lancements par variante,
-1 ms par échantillon, 2 ms d'échauffement, sortie hors de `bench/resultats/P1/`. Il a
-montré que les trois variantes se construisent, ont le niveau demandé et tournent à tour de
-rôle, que chaque boucle de chaque candidate passe son contrôle de résultat, que les mesures
-d'exactitude, la table de couverture et les comparaisons sortent, et que le JSON a tous ses
-champs. La machine n'était pas au repos (la charge était au-dessus de 600 % d'un cœur) :
-aucun de ses chiffres n'est une mesure, aucun n'est publié.
+Le 2026-11-17, sur la machine de référence, sur le code de ce lot avant son commit (après
+les corrections du second tour de relecture), avec `T3DD_PREP_MATHS_SIZES=16,1024`, 3
+échantillons répartis sur 3 lancements par variante, 1 ms par échantillon, 2 ms
+d'échauffement, sortie hors de `bench/resultats/`. Il a montré que les trois variantes se
+construisent avec le profil redit, ont le niveau demandé, sans assertion de débogage, et
+tournent à tour de rôle ; que chaque boucle de chaque candidate passe son contrôle de
+résultat, sans bourrage ; qu'aucune mesure d'exactitude n'est en erreur ; que la table de
+couverture et les comparaisons sortent (Q-M6 en `f32` seulement) ; que l'état du paquet
+relu est écrit ; et que le JSON a tous ses champs. Un second essai, sans `--output`, a
+écrit `trial.json` dans le dossier brut de son lancement ; un troisième, lancé pendant
+qu'un programme nommé `prep-maths-kernels` tournait, a été refusé (sortie 3). Les deux
+verrous sont rendus à la fin. La machine n'était pas au repos (la charge était au-dessus
+de 600 % d'un cœur au départ du premier) : aucun de ses chiffres n'est une mesure, aucun
+n'est publié.

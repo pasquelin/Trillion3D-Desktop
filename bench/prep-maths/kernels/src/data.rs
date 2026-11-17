@@ -1,10 +1,11 @@
 //! The inputs, generated once per loop and per size from a fixed seed, before any timing, and
-//! the same for every candidate. Every input is a number an `f32` holds exactly, with two
-//! exceptions: the world positions of M9 (double precision by purpose), and the quaternions
-//! read by the double-precision forms, which are the `f32` quaternions renormalised in `f64`
-//! ([`unit64`]). The draws of a loop are made element after element, so the inputs of a size
+//! the same for every candidate. Every input is a number an `f32` holds exactly, but the world
+//! positions of M9 (double precision by purpose). The quaternions are drawn so that their `f32`
+//! rounding is unit to 1e-9 ([`Rng::unit_quaternion`]): the forms of both precisions read them
+//! as they are. The draws of a loop are made element after element, so the inputs of a size
 //! are the first ones of a larger size.
 
+use crate::kernel::Packed;
 use glam::{DAffine3, DMat4, DQuat, DVec3};
 
 // --- Protocol: the bounds of the draws, the ones the bench's README documents ---------------
@@ -19,6 +20,11 @@ pub const BOX_HALF_SIDE: (f64, f64) = (0.1, 10.0);
 /// A quaternion is drawn in the cube `[-1, 1]⁴` and kept when its squared length lies in this
 /// range, then normalised: uniform on the sphere, and far from zero.
 pub const QUATERNION_KEPT_SQUARED_LENGTH: (f64, f64) = (0.01, 1.0);
+/// A quaternion is kept only when the sum of the squares of its `f32` rounding, in `f64`, is
+/// within this of 1.
+pub const QUATERNION_UNIT_TOLERANCE: f64 = 1e-9;
+/// The most draws for one quaternion before the generator gives up.
+pub const QUATERNION_MOST_DRAWS: u32 = 100_000;
 /// The least squared length of a vector to normalise (M8).
 pub const VECTOR_LEAST_SQUARED_LENGTH: f64 = 1e-6;
 /// A ray's direction is drawn in the cube `[-1, 1]³` and kept when at least this long...
@@ -111,18 +117,30 @@ impl Rng {
         [0; 3].map(|_| self.range((-POINT_HALF, POINT_HALF)))
     }
 
-    /// A unit quaternion `(x, y, z, w)`, uniform on the sphere, rounded to `f32`: unit to the
-    /// precision of an `f32` (see [`unit64`]).
+    /// A unit quaternion `(x, y, z, w)`, uniform on the sphere, rounded to `f32`, and kept only
+    /// when its rounding is unit to [`QUATERNION_UNIT_TOLERANCE`], measured in `f64`: every form,
+    /// in either precision, reads the same values, and none of them reads a quaternion further
+    /// from unit than that. About one rounding in thirty passes; after
+    /// [`QUATERNION_MOST_DRAWS`] draws the generator stops, saying so, rather than loop.
     pub fn unit_quaternion(&mut self) -> [f64; 4] {
-        loop {
+        let (least, most) = QUATERNION_KEPT_SQUARED_LENGTH;
+        for _ in 0..QUATERNION_MOST_DRAWS {
             let q = [0; 4].map(|_| self.range_f64((-1.0, 1.0)));
             let squared: f64 = q.iter().map(|v| v * v).sum();
-            let (least, most) = QUATERNION_KEPT_SQUARED_LENGTH;
-            if (least..=most).contains(&squared) {
-                let length = squared.sqrt();
-                return q.map(|v| single(v / length));
+            if !(least..=most).contains(&squared) {
+                continue;
+            }
+            let length = squared.sqrt();
+            let rounded = q.map(|v| single(v / length));
+            let unit: f64 = rounded.iter().map(|v| v * v).sum();
+            if (unit - 1.0).abs() <= QUATERNION_UNIT_TOLERANCE {
+                return rounded;
             }
         }
+        panic!(
+            "no quaternion whose f32 rounding is unit to {QUATERNION_UNIT_TOLERANCE} in \
+             {QUATERNION_MOST_DRAWS} draws: the protocol of the inputs cannot be met"
+        )
     }
 
     /// A translation, rotation and scale.
@@ -237,15 +255,6 @@ pub fn single(value: f64) -> f64 {
     f64::from(value as f32)
 }
 
-/// A quaternion drawn by [`Rng::unit_quaternion`] renormalised in `f64`: what the
-/// double-precision forms read. Unrounded, the `f32` quaternion is unit to 1e-7 only, and glam
-/// and trillion3d-math do not treat a quaternion that is not unit the same way: the exactness
-/// in `f64` would measure that gap, not the arithmetic.
-pub fn unit64(q: [f64; 4]) -> [f64; 4] {
-    let length = q.iter().map(|v| v * v).sum::<f64>().sqrt();
-    q.map(|v| v / length)
-}
-
 /// The twelve numbers of an affine transform, column by column: three columns of the linear
 /// part, then the translation.
 #[derive(Clone, Copy)]
@@ -271,11 +280,20 @@ pub struct Trs {
     pub s: [f64; 3],
 }
 
+impl Packed for Trs {
+    const BYTES: usize = <[f64; 3]>::BYTES * 2 + <[f64; 4]>::BYTES;
+}
+
 /// A ray and the four boxes it is tested against: origin, reciprocal of the direction, boxes.
+#[derive(Clone, Copy)]
 pub struct RayBoxes {
     pub origin: [f64; 3],
     pub inverse: [f64; 3],
     pub boxes: [[[f64; 3]; 2]; 4],
+}
+
+impl Packed for RayBoxes {
+    const BYTES: usize = <[f64; 3]>::BYTES * 2 + <[[[f64; 3]; 2]; 4]>::BYTES;
 }
 
 /// The six planes of a perspective frustum looking down `-z` from the origin, a right angle
@@ -299,9 +317,11 @@ pub fn frustum() -> [[f64; 4]; 6] {
 mod tests {
     use super::*;
 
-    /// The digest of the draws before their bounds became named constants (computed on the
-    /// generator of commit `b3aa68b`): the protocol constants changed nothing.
-    const DIGEST_BEFORE_NAMING: u64 = 0x929d_655a_1313_dc17;
+    /// The digest of the draws of this protocol. When the bounds became named constants it
+    /// was that of the generator before them (`0x929d_655a_1313_dc17`, commit `b3aa68b`): the
+    /// names changed nothing. The quaternions drawn by rejection (second review) changed it on
+    /// purpose, to this; a change of protocol changes it again, and says so here.
+    const DIGEST_OF_DRAWS: u64 = 0x25dd_17d6_252c_c497;
 
     /// FNV-1a over the bits of every number drawn by every generator, 64 draws each.
     fn draws_digest() -> u64 {
@@ -340,17 +360,19 @@ mod tests {
     }
 
     #[test]
-    fn the_named_bounds_draw_the_same_numbers() {
-        assert_eq!(draws_digest(), DIGEST_BEFORE_NAMING);
+    fn the_draws_are_those_of_the_protocol() {
+        let digest = draws_digest();
+        assert_eq!(digest, DIGEST_OF_DRAWS, "digest {digest:#018x}");
     }
 
     #[test]
-    fn a_renormalised_quaternion_is_unit_in_f64() {
+    fn a_drawn_quaternion_is_unit_in_f32_to_the_tolerance() {
         let mut rng = Rng::new(1, "unit");
         for _ in 0..1000 {
-            let q = unit64(rng.unit_quaternion());
+            let q = rng.unit_quaternion();
+            assert!(q.iter().all(|v| *v == single(*v)), "an f32 number");
             let squared: f64 = q.iter().map(|v| v * v).sum();
-            assert!((squared - 1.0).abs() < 4.0 * f64::EPSILON);
+            assert!((squared - 1.0).abs() <= QUATERNION_UNIT_TOLERANCE);
         }
     }
 

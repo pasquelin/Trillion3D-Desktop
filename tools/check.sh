@@ -98,30 +98,40 @@ build_time_tool() {
 }
 
 # Checks every project of bench/ that has a manifest. They are outside the workspace (each
-# has its own `[workspace]`): no other step reaches them. For each: format, lints and tests
-# (warnings refused, as everywhere), and the licences with the deny.toml of the root, less
-# `$bench_licence_exclusion`. A project whose dependencies cannot be read (the loops of
-# prep-maths without the link to that library) is said NOT VERIFIED and does not count as
-# checked; it does not fail the step.
+# has its own `[workspace]`): no other step reaches them. For each: format, lints and tests,
+# and the licences with the deny.toml of the root, less `$bench_licence_exclusion`.
+# Warnings are refused in the project's own code (`clippy --no-deps -- -D warnings`), not in
+# its path dependencies: `build.warnings` reaches those too, and that library is not ours to
+# fix. Our own path dependency, bench/shared, is checked as a project of its own.
+# The one project that may lack its link to that library (the loops of prep-maths: the
+# bench command makes it) is said NOT VERIFIED, does not count as checked and does not fail
+# the step; any other failure to read the dependencies (a stale Cargo.lock…) fails it.
 bench_projects() {
-    local manifest folder exclude failed="" unverified=""
+    local manifest folder exclude reading failed="" unverified=""
     require_cargo_deny || return 1
     while IFS= read -r manifest; do
         folder="$(dirname "$manifest")"
         printf -- '-- %s\n' "$folder"
-        if ! (cd "$folder" && cargo metadata --locked --format-version 1 >/dev/null 2>&1); then
-            printf 'NOT VERIFIED: %s: its dependencies cannot be read\n' "$folder"
-            unverified="$unverified $folder"
-            continue
-        fi
         exclude=""
         if grep -q "^$bench_licence_exclusion[[:space:]]*=" "$manifest"; then
             exclude="--exclude $bench_licence_exclusion"
         fi
+        if ! reading="$(cd "$folder" && cargo metadata --locked --format-version 1 2>&1 >/dev/null)"; then
+            if [ -n "$exclude" ] && [ ! -f "$folder/$bench_licence_exclusion/Cargo.toml" ]; then
+                printf 'NOT VERIFIED: %s: no link to %s\n' "$folder" "$bench_licence_exclusion"
+                unverified="$unverified $folder"
+            else
+                printf '%s\n' "$reading" >&2
+                failed="$failed $folder(dependencies)"
+            fi
+            continue
+        fi
         if ! (cd "$folder" \
             && cargo fmt --check \
-            && cargo clippy --locked --all-targets --target-dir "$root/target/bench/check" \
-            && cargo test --locked --target-dir "$root/target/bench/check"); then
+            && CARGO_BUILD_WARNINGS=warn cargo clippy --locked --no-deps --all-targets \
+                --target-dir "$root/target/bench/check" -- -D warnings \
+            && CARGO_BUILD_WARNINGS=warn cargo test --locked \
+                --target-dir "$root/target/bench/check"); then
             failed="$failed $folder"
         fi
         # shellcheck disable=SC2086 # the exclusion is two words, or none
@@ -193,7 +203,7 @@ step() {
             set -- build_time_tool ;;
         bench)
             description="the projects of bench/, outside the workspace: format, lints, tests, licences"
-            shown="for each bench/**/Cargo.toml: cargo fmt --check, clippy --all-targets, test; cargo deny check bans licenses sources"
+            shown="for each bench/**/Cargo.toml: cargo fmt --check, clippy --no-deps --all-targets -- -D warnings, test; cargo deny check bans licenses sources"
             set -- bench_projects ;;
         *)
             return 3 ;;

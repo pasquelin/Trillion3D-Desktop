@@ -25,7 +25,10 @@ Détail : `docs/regles/05-criteres-chiffres.md` et `docs/regles/08-machine-de-re
   banc s'en sert au lieu de la refaire (sa fiche dit comment).
 - Les projets Cargo de `bench/` sont hors du workspace : aucune étape par défaut de
   `tools/check.sh` ne les voit ; l'étape nommée `tools/check.sh bench` les contrôle
-  (format, lints, tests, licences).
+  (format, lints, tests, licences). Les avertissements y sont refusés dans le code du
+  projet, pas dans ses dépendances par chemin hors du dépôt ; un projet qui n'a pas son
+  lien vers la bibliothèque de Trillion3D est dit « NOT VERIFIED », tout autre échec à
+  lire ses dépendances fait échouer l'étape.
 
 ## Bancs prévus
 
