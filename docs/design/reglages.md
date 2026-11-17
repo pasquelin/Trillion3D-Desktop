@@ -7,7 +7,7 @@
 | **Date** | 2026-11-17 (seconde passe : DEC-105, plusieurs mondes et la frontière comme nœud du graphe du pas, un seul lecteur de texte, réponses aux « Attendu de `reglages.md` » des autres designs) |
 | **Specs d'entrée** | `docs/specs/pilotage-et-automatisation.md` (flux 5 et 6, INV-11 à INV-15, CL-21 à CL-34, EX-16 à EX-25, Q-13 à Q-18 ; relue et corrigée deux fois) ; `docs/regles/10-tout-reglable.md` (REG-1 à REG-14) ; étude `docs/references/trillion3d-niveaux-de-rendu.md` (§1.4, §3.5, §4, §8, §10) ; DEC-105 (`docs/plan/decisions.md`) |
 | **Crates concernées** | `t3dd_settings` (couche 1) ; **demandée par ce design** : `t3dd_settings_macros` (couche 1, macros) |
-| **Designs dont celui-ci dépend** | `core.md` et `commandes.md` (BROUILLON, seconde passe, sa base) ; `ecs.md` (BROUILLON, `c10b979`), `frame.md` (BROUILLON, `01ae978`), `ordonnanceur.md` (BROUILLON, `0f84e1c`), lus pour cette seconde passe ; `scene.md` (en rédaction) : ce que ce design attend de chacun et ce qu'il répond à leurs attentes sont en §13 ; après le tour d'accord final (`scene.md` `26b08a8`, `frame.md` `55080b6`, `ecs.md` `dca7ceb`, `core.md` `428e254`, `commandes.md` `1125d30`, `ordonnanceur.md` `7a8bf74`), il ne reste de marque `[à accorder]` que ce qui attend une mesure ou le mainteneur |
+| **Designs dont celui-ci dépend** | `core.md` et `commandes.md` (BROUILLON, seconde passe, sa base) ; `ecs.md` (BROUILLON, `5734fe3`, tour d'accord final), `frame.md` (BROUILLON, `01ae978`), `ordonnanceur.md` (BROUILLON, `0f84e1c`), lus pour cette seconde passe ; `scene.md` (en rédaction) : ce que ce design attend de chacun et ce qu'il répond à leurs attentes sont en §13 ; après le tour d'accord final (`scene.md` `26b08a8`, `frame.md` `55080b6`, `ecs.md` `dca7ceb`, `core.md` `428e254`, `commandes.md` `1125d30`, `ordonnanceur.md` `7a8bf74`), il ne reste de marque `[à accorder]` que ce qui attend une mesure ou le mainteneur |
 
 Règle servie : n°4, « tout est réglable » (`docs/regles/10-tout-reglable.md`), et la part
 de la règle n°3 qui la touche : chaque réglage se lit et s'écrit par commande.
@@ -828,14 +828,15 @@ réglage ne dérive `serde`. Un fichier se lit en deux temps :
 1. **la syntaxe** : `toml_edit` analyse le fichier en un arbre où chaque valeur garde son
    **genre** (entier, flottant, booléen, texte, tableau, table) et sa **position** ; c'est
    le même arbre qui sert ensuite à réécrire le fichier sans perdre sa forme ;
-2. **le sens** : pour **chaque entrée**, la graine de lecture pilotée par la réflexion
-   (`ReflectSeed` de `t3dd_reflect`, option `serde`, `ecs.md` §3.14 voie (c), la même que
-   pour le JSON des commandes) lit la valeur par le désérialiseur que `toml_edit` fournit
-   pour une valeur (option `serde`), vers le type déclaré : **aucune conversion** entre
-   genres (un texte n'est jamais un nombre, un flottant jamais un entier, `"On"` jamais un
-   booléen), bornes vérifiées, message écrit une fois dans `t3dd_reflect` (chemin du champ,
-   plage admise). Une erreur sur une entrée n'arrête pas les autres : chaque entrée fautive
-   a son erreur, avec le fichier (ou le document), la ligne et la colonne.
+2. **le sens** : `t3dd_settings` **parcourt l'arbre** de `toml_edit` et passe chaque valeur,
+   avec sa position (`span()`), à **`ReflectReader`** de `t3dd_reflect` (`ecs.md` §3.14 et
+   §4, `5734fe3`) : un lecteur à événements, **sans `serde`**, qui vérifie les genres
+   strictement (un texte n'est jamais un nombre, un flottant jamais un entier, `"On"` jamais
+   un booléen), contrôle les bornes en une passe, résout les alias (variantes d'énumération
+   comprises), et rend des erreurs qui donnent le chemin du champ, la plage admise et la
+   position. **Exigence** : une erreur par entrée fautive, avec le fichier (ou le document),
+   la ligne et la colonne, **sans s'arrêter à la première**. L'écriture passe par
+   `Reflect::visit`, puis par l'édition de l'arbre de `toml_edit`.
 
 Les trois garanties (lecture stricte, position de chaque erreur, réécriture sans perte de
 forme) viennent ainsi d'un seul lecteur de valeurs, partagé avec les commandes et la scène,
@@ -856,7 +857,8 @@ Ce sont deux couches sur **le même analyseur de base** : `toml_edit` 0.25.19 es
 
 Contrat commun, écrit ici et dans `scene.md` : même version de TOML (1.1) ; mêmes versions
 de `toml_parser` et de `winnow`, épinglées ensemble dans `[workspace.dependencies]` et montées
-ensemble dans un seul lot ; même lecteur de valeurs (`ReflectSeed`) ; même table de réglages
+ensemble dans un seul lot ; même lecteur de valeurs (`ReflectReader`, à qui la scène passe
+les événements de `toml_parser` et ce design les valeurs de l'arbre de `toml_edit`) ; même table de réglages
 (`[settings.values]` et `[settings.select]` d'une scène ont le sens de `[values]` et
 `[select]` d'un fichier de réglages, §3.4). Une scène lit sa table `[settings]` par son
 lecteur en flux et me la remet comme une source préparée (ci-dessous) ; ce design ne lit
@@ -892,19 +894,22 @@ jamais un document de scène lui-même.
 
 **Ce que l'essai a vérifié** (projet d'essai hors du dépôt, toolchain 1.99.1) :
 
-- `toml_edit` 0.25.19 rend chaque valeur avec sa position ; une graine `serde` d'essai (à
-  la place de `ReflectSeed`), appliquée entrée par entrée par le désérialiseur de valeur de
-  `toml_edit` (option `serde`), lit `3`, puis refuse `"abc"` (« invalid type: string "abc",
-  expected an integer … (line 3, column 7) ») et `2.7` (« invalid type: floating point
-  `2.7` … (line 4, column 7) ») **sans s'arrêter à la première erreur**, et sans aucune
-  dérivation `serde` ;
+- **le parcours de l'arbre**, refait pour cette forme dans un projet d'essai qui ne dépend
+  que de `toml_edit` (`parse`, `display`, **sans** `serde`) : un lecteur strict d'essai (à la
+  place de `ReflectReader`, qui n'est pas encore écrit) reçoit chaque valeur avec la position
+  tirée de son `span()` ; il lit `3`, puis refuse `"abc"` (« found string », ligne 3,
+  colonne 23), `2.7` (« found float », ligne 4, colonne 17), `"On"` pour un booléen (ligne 5,
+  colonne 20) et `99` hors de 1..=8 (ligne 6, colonne 19) : **quatre erreurs, toutes les
+  entrées lues**, aucune conversion ;
 - `toml_edit` change une clé dans un fichier commenté et rend un texte où seule la ligne de
   cette clé a changé, commentaires et ordre gardés ;
-- `toml_parser` (sans son option `unsafe`, que rien n'active), `toml_writer`,
-  `toml_datetime` et `serde_spanned` se déclarent `forbid(unsafe_code)` ; `toml_edit` ne
-  contient aucun `unsafe` (lu dans leur source) ; `cargo deny` 0.21.0 avec le `deny.toml` du
-  dépôt sur la chaîne de `toml_edit` avec l'option `serde` : `bans ok, licenses ok,
-  sources ok`.
+- `toml_parser` (sans son option `unsafe`, que rien n'active), `toml_writer` et
+  `toml_datetime` se déclarent `forbid(unsafe_code)` ; `toml_edit` ne contient aucun
+  `unsafe` (lu dans leur source) ; chaîne de `toml_edit` sans l'option `serde` :
+  `toml_parser` 1.1.5, `toml_writer` 1.2.0, `toml_datetime` 1.1.3, `winnow` 1.0.5,
+  `indexmap` 2.14.2, `hashbrown` 0.17.1, `equivalent` 1.0.3 — ni `serde_core` ni
+  `serde_spanned` ; `cargo deny` 0.21.0 avec le `deny.toml` du dépôt : `bans ok, licenses
+  ok, sources ok`.
 
 **Lire sans bloquer.** Au démarrage, avant la première frame, l'ordonnanceur n'existe pas
 encore quand le registre se gèle (`core.md` §3.7 : faits, `EngineCoreSettings`, `declare`,
@@ -1480,9 +1485,9 @@ Trois critères (DEC-102) : ce que chaque candidate sait faire face aux besoins,
 | vitesse de lecture et d'édition | `[à mesurer : prep-reglages-formats, F1 à F4]` | idem | idem | idem | — |
 
 **Choix** : TOML 1.1, lu et écrit par `toml_edit` (syntaxe, positions, réécriture sans
-perte de forme), le sens étant donné par `ReflectSeed` de `t3dd_reflect`, entrée par entrée,
-par le désérialiseur de valeur de `toml_edit` (§3.11) : pas de `toml`, aucune dérivation
-`serde` sur nos types ; même analyseur de base que la scène (`toml_parser` 1.1.5) ; KDL en seconde candidate ; JSON pour le fichier utilisateur du jeu livré si TOML y pèse
+perte de forme), le sens étant donné par `ReflectReader` de `t3dd_reflect`, à qui le parcours
+de l'arbre passe chaque valeur avec sa position (§3.11) : pas de `toml`, pas de `serde` dans
+la chaîne des réglages ; même analyseur de base que la scène (`toml_parser` 1.1.5) ; KDL en seconde candidate ; JSON pour le fichier utilisateur du jeu livré si TOML y pèse
 trop. Règle de décision complète dans la demande de banc préparatoire. **Ce que changer
 toucherait** : le format ne vit que dans le module `file` de `t3dd_settings` (lecture,
 écriture, édition) ; le reste du registre ne voit que des tables typées
@@ -1502,7 +1507,7 @@ tirée par `kdl` seulement).
 
 | Dépendance | Version | Options activées | Licence | Licences tirées par sa chaîne | Verdict |
 |------------|---------|------------------|---------|-------------------------------|---------|
-| `toml_edit` | 0.25.19+spec-1.1.0 | sans défaut ; `parse`, `display`, `serde` (désérialiseur de valeur pour `ReflectSeed`, sans dérivation) | MIT OR Apache-2.0 | `toml_parser` 1.1.5 (la même que `scene.md`), `toml_writer` 1.2.0, `toml_datetime` 1.1.3, `serde_spanned` 1.1.3, `serde_core` 1.0.229 : MIT OR Apache-2.0 ; `winnow` 1.0.5 : MIT ; `indexmap` 2.14.2, `hashbrown` 0.17.1, `equivalent` : Apache-2.0 OR MIT ; `cargo deny` : ok | admise ; dans chaque hôte (le jeu livré lit et écrit le fichier du joueur), sous réserve de la mesure F6 ; versions de `toml_parser` et `winnow` épinglées et montées avec celles de `scene.md` |
+| `toml_edit` | 0.25.19+spec-1.1.0 | sans défaut ; `parse`, `display` (**sans** `serde` : la lecture passe par `ReflectReader`) | MIT OR Apache-2.0 | `toml_parser` 1.1.5 (la même que `scene.md`), `toml_writer` 1.2.0, `toml_datetime` 1.1.3 : MIT OR Apache-2.0 ; `winnow` 1.0.5 : MIT ; `indexmap` 2.14.2, `hashbrown` 0.17.1, `equivalent` 1.0.3 : Apache-2.0 OR MIT ; ni `serde_core` ni `serde_spanned` ; `cargo deny` 0.21.0, refait sur un projet qui ne dépend que d'elle : ok | admise ; dans chaque hôte (le jeu livré lit et écrit le fichier du joueur), sous réserve de la mesure F6 ; versions de `toml_parser` et `winnow` épinglées et montées avec celles de `scene.md` |
 | `toml` | 1.2.1+spec-1.1.0 | — | MIT OR Apache-2.0 | même chaîne, plus `serde_spanned`, `serde_core` | **non retenue** en seconde passe : la lecture passe par la réflexion ; gardée dans le banc comme témoin |
 | `kdl` (seconde candidate, pour le banc) | 6.7.1 | sans défaut | Apache-2.0 | `miette` 7.6.0 : Apache-2.0 ; `winnow` 0.7.15 : MIT ; `unicode-width` : MIT OR Apache-2.0 | admise si retenue |
 | `syn`, `quote`, `proc-macro2` | celles de `t3dd_command_macros` (résolues ici : `syn` 3.0.10, `quote` 1.0.47, `proc-macro2` 1.0.107) | `syn` : `full`, `visit` pour `dev.hardcoded.check` ; dérivation : celles des macros de commandes | MIT OR Apache-2.0 ; `unicode-ident` : (MIT OR Apache-2.0) AND Unicode-3.0 | admise | `t3dd_settings_macros` ; `xtask` (contrôle des valeurs en dur) |
@@ -1642,7 +1647,7 @@ utilisateur, relance et retrouve la valeur.
 |---------------|---------|
 | `ecs.md` 1 : déclarer ses réglages par ce mécanisme ; `t3dd_settings` ne dépend pas de `t3dd_ecs` | **acceptée.** `t3dd_settings` ne dépend que de `t3dd_reflect`, `t3dd_command` et du socle ; la publication passe par le trait `SettingsPublisher`, que le monde implémente (§4). `t3dd_ecs` déclare ses réglages `ecs.*` par la macro ; `ecs.chunk.*` reçoit un défaut dérivé des caches (DEC-105) |
 | `ecs.md` 2 : le monde copie les réglages d'un module dans une ressource à chaque changement, au point de service ; la version de la ressource réveille les systèmes réactifs | **acceptée sur la forme, modifiée sur le moment, et accordée** (`ecs.md` `dca7ceb` : une ressource des valeurs résolues par piste, écrite à la frontière ; le registre reste à la façade) : la copie se fait à l'**étape 1c** du pas, pour un numéro de pas exact par monde (§3.9). Le registre fournit la version, les valeurs typées et les bits des champs changés |
-| `ecs.md` 3 : bornes, unités et documentation viennent de `t3dd_reflect`, sans seconde description | **acceptée et accordée** : `#[reflect(range(..), unit = "…")]` ; le défaut s'écrit une fois dans `#[setting(default = …)]`, la réflexion le reprend par `TypeDesc::default_value` (rempli à partir du `Default` du type, `ecs.md` §3.14) ; les fichiers de réglages se lisent par `ReflectSeed` de `t3dd_reflect` (voie (c) de `ecs.md`, accord final point 6, §3.11) |
+| `ecs.md` 3 : bornes, unités et documentation viennent de `t3dd_reflect`, sans seconde description | **acceptée et accordée** : `#[reflect(range(..), unit = "…")]` ; le défaut s'écrit une fois dans `#[setting(default = …)]`, la réflexion le reprend par `TypeDesc::default_value` (rempli à partir du `Default` du type, `ecs.md` §3.14) ; les fichiers de réglages se lisent par `ReflectReader` de `t3dd_reflect`, sans `serde` (`ecs.md` `5734fe3`, §3.14 et §4 ; §3.11) |
 | `frame.md` 1 : réglages résolus mis à jour à l'étape 1c de chaque pas, après les commandes | **acceptée, avec une précision** : l'étape 1c **applique** une version déjà résolue (écritures de champs), elle ne résout rien ; la résolution se fait dans la tâche de réglages (§3.10). L'ordre « après les commandes de 1a et 1b » convient |
 | `frame.md` 2 : ses réglages ; la portée « scène » pour `frame.sim.rate_hz` et `frame.time_scale` ; changement de cadence au point de service (nouvelle ancre) | **acceptée, et le pas est fixé ici.** Ces deux réglages sont `scope = track` ; `frame.sim.rate_hz` est `simulation` (rejeu). **`frame.sim.rate_hz` se déclare `takes_effect = reload(resource("track_clock"), reason = "the step duration changes only with a new anchor")`** : la nouvelle valeur est résolue tout de suite et se lit comme « en attente » ; le nœud « réglages » du lot de service de la piste pose la nouvelle ancre et fait d'elle la valeur qui tourne ; elle vaut **à partir du premier pas qui suit ce lot de service**, et ce pas est relevé. Aucun pas ne voit donc une cadence que son horloge n'applique pas. `frame.time_scale` reste immédiat (étape 1c). La forme `auto` d'un défaut demandée par `frame.md` est le défaut `derived` (§3.3), dont `setting.describe` affiche la règle et les faits lus |
 | `frame.md` 3 : réglage par piste, clé suffixée `frame.sim.rate_hz@apercu`, à défaut la piste principale | **acceptée comme adresse, refusée comme nom de réglage** : un réglage `scope = track` a une valeur par monde ; `nom@piste` adresse une entrée de session et une lecture ; sans piste, une écriture de session vaut pour tous les mondes, et une lecture rend une ligne par piste, pas seulement la principale (§3.4) |
@@ -1793,7 +1798,7 @@ utilisateur, relance et retrouve la valeur.
 3. **Rien de perdu** : la valeur d'un réglage d'un module absent est gardée dans le
    document et signalée.
 4. **Un lecteur commun et le même analyseur de base** (accordé, accord final point 6) :
-   `ReflectSeed` de `t3dd_reflect` ; TOML 1.1 des deux côtés ; `toml_edit` ici, `toml_parser`
+   `ReflectReader` de `t3dd_reflect` (sans `serde`) ; TOML 1.1 des deux côtés ; `toml_edit` ici, `toml_parser`
    en flux pour la scène, sur la même `toml_parser` et la même `winnow`, épinglées et montées
    ensemble (§3.11).
 5. **Le moment où la table d'une scène vaut** : dès le pas 0 d'un monde qui naît de son
