@@ -499,38 +499,47 @@ fn forms_rule(series: &[Value], p: &Params, step: f64) -> Value {
 }
 
 /// (b) For each form: the Unix domain, unless TCP is faster by 20 % or more at the 99th
-/// percentile for both 256 bytes and 64 KiB (one client, one hop).
+/// percentile for both 256 bytes and 64 KiB (one client, one hop). One size read where TCP is
+/// not that much faster gives the Unix domain; otherwise one size missing (on either transport)
+/// gives `not measured`, never a choice.
 fn unix_or_tcp(series: &[Value], p: &Params) -> Value {
     let mut out = Vec::new();
     for form in &p.forms {
         let mut sizes = Vec::new();
-        let mut tcp_everywhere = true;
+        let (mut unix_somewhere, mut missing) = (false, false);
         for size in [SMALL, MEDIUM] {
             let unix = p50_p99(series, &id("idle", form, "unix", 1, 1, size));
             let tcp = p50_p99(series, &id("idle", form, "tcp", 1, 1, size));
             match unix.zip(tcp) {
                 Some(((_, unix), (_, tcp))) => {
                     let gain = (unix - tcp) / unix;
-                    tcp_everywhere &= gain >= TCP_GAIN_SHARE;
+                    unix_somewhere |= gain < TCP_GAIN_SHARE;
                     sizes.push(
                         json!({ "bytes": size, "unix_p99_ns": unix, "tcp_p99_ns": tcp,
                                        "tcp_faster_share": gain }),
                     );
                 }
                 None => {
-                    tcp_everywhere = false;
+                    missing = true;
                     sizes.push(json!({ "bytes": size, "verdict": "not measured" }));
                 }
             }
         }
+        let choice = if unix_somewhere {
+            "unix"
+        } else if missing {
+            "not measured"
+        } else {
+            "tcp"
+        };
         out.push(json!({
             "form": form,
             "sizes": sizes,
-            "choice": if tcp_everywhere { "tcp" } else { "unix" },
+            "choice": choice,
         }));
     }
     json!({
-        "rule": "Unix domain, unless TCP is faster by 20 % or more at the 99th percentile for 256 bytes and for 64 KiB (one client, one hop)",
+        "rule": "Unix domain, unless TCP is faster by 20 % or more at the 99th percentile for 256 bytes and for 64 KiB (one client, one hop); a size not measured on either transport gives `not measured`, unless the other already gives the Unix domain",
         "forms": out,
     })
 }
@@ -667,6 +676,20 @@ mod tests {
         let mut faster = list.clone();
         faster[3] = series("idle/a/tcp/1hop/1c/65536", 1.0, 80.0);
         assert_eq!(unix_or_tcp(&faster, &p)["forms"][0]["choice"], "tcp");
+        assert_eq!(
+            unix_or_tcp(&faster[..3], &p)["forms"][0]["choice"],
+            "not measured"
+        );
+        assert_eq!(unix_or_tcp(&[], &p)["forms"][0]["choice"], "not measured");
+        assert_eq!(
+            unix_or_tcp(&list[..2], &p)["forms"][0]["choice"],
+            "not measured"
+        );
+        let slower = vec![
+            series("idle/a/unix/1hop/1c/256", 1.0, 100.0),
+            series("idle/a/tcp/1hop/1c/256", 1.0, 90.0),
+        ];
+        assert_eq!(unix_or_tcp(&slower, &p)["forms"][0]["choice"], "unix");
     }
 
     #[test]

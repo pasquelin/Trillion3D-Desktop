@@ -108,7 +108,8 @@ Ce que le résultat en écrit (`result.rules`), sans trancher à la place du des
   d'autres nombres de clients) et la variante saturée en TCP sont publiées sans verdict
   (`published_256_bytes`, `saturated_256_bytes_published`) ;
 - `b_unix_or_tcp` : pour chaque forme, la part dont TCP est plus rapide au p99 à 256 o et à
-  64 Kio, et le choix ;
+  64 Kio, et le choix : `unix` dès qu'une taille lue ne donne pas à TCP ses 20 %, sinon `not
+  measured` dès qu'une taille manque sur l'un des transports, sinon `tcp` ;
 - `c_relay` : pour chaque forme, sur le domaine Unix, le saut ajouté au p50 et au p99 à
   256 o et 64 Kio, quels que soient les réglages, avec la limite de la règle
   (`on_unix`), et le verdict `relay_kept_on_unix` (même lecture : une taille non mesurée

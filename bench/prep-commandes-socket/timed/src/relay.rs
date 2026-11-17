@@ -13,8 +13,9 @@ pub fn main(args: &Args) -> Result<(), String> {
     set_class(args.text("class")?)?;
     let listen = Endpoint::parse(args.text("listen")?)?;
     let host = Endpoint::parse(args.text("to")?)?;
+    // The relay waits on sockets only: the driver of the timers is left off.
     let runtime = tokio::runtime::Builder::new_current_thread()
-        .enable_all()
+        .enable_io()
         .build()
         .map_err(|e| format!("runtime: {e}"))?;
     runtime
