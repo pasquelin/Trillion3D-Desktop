@@ -7,7 +7,7 @@
 | **Date** | 2026-11-17 (seconde passe : DEC-105, plusieurs mondes et la frontière comme nœud du graphe du pas, un seul lecteur de texte, réponses aux « Attendu de `reglages.md` » des autres designs) |
 | **Specs d'entrée** | `docs/specs/pilotage-et-automatisation.md` (flux 5 et 6, INV-11 à INV-15, CL-21 à CL-34, EX-16 à EX-25, Q-13 à Q-18 ; relue et corrigée deux fois) ; `docs/regles/10-tout-reglable.md` (REG-1 à REG-14) ; étude `docs/references/trillion3d-niveaux-de-rendu.md` (§1.4, §3.5, §4, §8, §10) ; DEC-105 (`docs/plan/decisions.md`) |
 | **Crates concernées** | `t3dd_settings` (couche 1) ; **demandée par ce design** : `t3dd_settings_macros` (couche 1, macros) |
-| **Designs dont celui-ci dépend** | `core.md` et `commandes.md` (BROUILLON, seconde passe, sa base) ; `ecs.md` (BROUILLON, `c10b979`), `frame.md` (BROUILLON, `01ae978`), `ordonnanceur.md` (BROUILLON, `0f84e1c`), lus pour cette seconde passe ; `scene.md` (en rédaction) : ce que ce design attend de chacun et ce qu'il répond à leurs attentes sont en §13 ; ce qui dépend d'eux est marqué `[à accorder avec …]` |
+| **Designs dont celui-ci dépend** | `core.md` et `commandes.md` (BROUILLON, seconde passe, sa base) ; `ecs.md` (BROUILLON, `c10b979`), `frame.md` (BROUILLON, `01ae978`), `ordonnanceur.md` (BROUILLON, `0f84e1c`), lus pour cette seconde passe ; `scene.md` (en rédaction) : ce que ce design attend de chacun et ce qu'il répond à leurs attentes sont en §13 ; après le tour d'accord final (`scene.md` `26b08a8`, `frame.md` `55080b6`, `ecs.md` `dca7ceb`, `core.md` `428e254`, `commandes.md` `1125d30`, `ordonnanceur.md` `7a8bf74`), il ne reste de marque `[à accorder]` que ce qui attend une mesure ou le mainteneur |
 
 Règle servie : n°4, « tout est réglable » (`docs/regles/10-tout-reglable.md`), et la part
 de la règle n°3 qui la touche : chaque réglage se lit et s'écrit par commande.
@@ -180,7 +180,8 @@ Q-2 à Q-5, Q-7 à Q-9) portent sur le contenu des niveaux : `niveaux-de-rendu.m
         ▼                         ▼                            ▼                       ▼
  ┌──────────── t3dd_settings : le registre — UN propriétaire, tenu par le conducteur ────────────┐
  │ déclarations figées · six sources · profils et sélecteurs · faits, limites, défauts dérivés    │
- │ quand quelque chose l'attend : il part dans UNE tâche de service, qui résout ce qui a changé   │
+ │ quand quelque chose l'attend : il entre dans le nœud « réglages » d'UN lot de service, qui     │
+ │ résout ce qui a changé                                                                          │
  │ et rend une VERSION v : les champs changés, globaux et par monde                               │
  └───────┬───────────────────────────────┬───────────────────────────────┬───────────────────────┘
          │ v déposée dans la file datée  │ settings_changed des modules  │ setting.changed
@@ -193,7 +194,8 @@ Le registre est **une donnée à un seul propriétaire**. Il n'appartient à auc
 `frame.md` fait avancer plusieurs mondes en parallèle, chacun sur sa piste, et deux
 frontières de pas peuvent tomber au même instant sur deux workers. Le registre vit donc
 avec la façade, **tenu par le conducteur** (`frame.md` §3.5) ; quand une écriture, une
-source relue ou un fait nouveau l'attend, il part, possédé, dans **une** tâche de service,
+source relue ou un fait nouveau l'attend, il part, possédé, dans le nœud « réglages » d'**un**
+lot de service (`frame.md` §3.8),
 comme un monde part dans un lot : à tout instant, un seul code peut l'écrire, et le
 compilateur le garantit par la propriété, sans verrou. La tâche rend au conducteur une
 **version** numérotée des valeurs changées ; chaque monde l'applique à la frontière de
@@ -265,7 +267,7 @@ pub struct TaskSettings {
 |---------|------|-------------|
 | nom | `domaine.chemin`, d'après `domain` et le nom du champ ; une structure imbriquée ajoute un segment (`shadow.cascade.split`) ; grammaire de `commandes.md` §9.3 (minuscules, chiffres, `_`, segments par `.`, 64 caractères au plus) | la macro ; le registre au gel (unicité, domaine possédé par le module ou le socle) |
 | type | une liste fermée : `bool`, entiers de 8 à 64 bits, `f32`, `f64` (finis), un choix (énumération qui dérive `SettingChoice`), `SettingText` (texte borné), `SettingList<T>` (liste bornée d'éléments d'un type admis), petits vecteurs de `t3dd_math`, réglage à clé (`KeyedSetting<T>`, ci-dessous) | la macro refuse tout autre type, et en particulier tout type à mutabilité intérieure (cellule, atomique) : la lecture d'un champ est une lecture ordinaire (§3.9) |
-| `default` | une valeur en Rust dans l'attribut ; ou `by_host(development = …, shipped = …)` (selon le profil de lancement de `core.md`, `HostProfile`) ; ou **`derived(fonction, reads = [faits])`** : une fonction pure des faits de la machine (§3.6), qui déclare les faits qu'elle lit. Le défaut s'écrit **une seule fois**, ici : la macro en tire le `Default` de la structure, et la réflexion le reprend par `#[reflect(default)]` au lieu d'en recevoir un second (`[à accorder avec ecs.md]`) | la macro ; C-9 : le défaut tient dans les bornes pour chaque profil d'hôte et **pour chaque machine synthétique** de §3.6 |
+| `default` | une valeur en Rust dans l'attribut ; ou `by_host(development = …, shipped = …)` (selon le profil de lancement de `core.md`, `HostProfile`) ; ou **`derived(fonction, reads = [faits])`** : une fonction pure des faits de la machine (§3.6), qui déclare les faits qu'elle lit. Le défaut s'écrit **une seule fois**, ici : la macro en tire le `Default` de la structure, et la réflexion le reprend par `#[reflect(default)]` au lieu d'en recevoir un second (accordé : `ecs.md` remplit `TypeDesc::default_value` à partir du `Default` du type) | la macro ; C-9 : le défaut tient dans les bornes pour chaque profil d'hôte et **pour chaque machine synthétique** de §3.6 |
 | `machine` | **DEC-105.** Un défaut fixe (`default = 2048`) n'est admis qu'avec `machine = none` : l'auteur déclare que la bonne valeur ne dépend pas de la machine (une taille de format, un délai d'interface, un choix de qualité que le joueur règle). Un réglage qui dépend du matériel (nombre de threads, taille d'une réserve proportionnelle à la mémoire ou aux cœurs, alignement, taille d'un bloc liée au cache) a un défaut `derived(…)`, jamais un nombre. Un réglage à défaut dérivé accepte, dans toute source, la valeur réservée `auto`, qui veut dire « la règle » à cette position (`tasks.frame_workers = "auto"` dans un fichier de plateforme qui voudrait revenir à la règle au-dessus du projet) | la macro : un défaut fixe sans `machine = none` ne compile pas ; C-9 liste à part, pour la relecture de conformité, chaque `machine = none` dont l'origine est une mesure sur la machine de référence (la preuve que la valeur ne dépend pas d'elle est alors à écrire) |
 | `scope` | `global` (défaut) : une valeur pour tout l'hôte ; `track` : une valeur **par monde** (piste de `frame.md`), qui peut différer d'un monde à l'autre et qui seule admet la source « scène » (§3.4) | la macro : la source `scene` sans `scope = track` ne compile pas |
 | `simulation` | drapeau facultatif : la valeur change le résultat de la simulation (cadence des pas, constantes de physique). Au rejeu, sa valeur vient du relevé, jamais de la machine qui rejoue (§3.10) ; un tel réglage ne peut avoir un défaut dérivé que si son relevé l'impose ; en P9, sa valeur viendra du serveur | la macro ; le test de rejeu de `frame.md` |
@@ -311,7 +313,7 @@ ni de l'autre (graphe de `ecs.md` §3.1 : `t3dd_settings` ← `t3dd_reflect`, `t
 Les crates de couche 0 (`t3dd_alloc`, `t3dd_journal`, `t3dd_collections`, `t3dd_topology`)
 ne peuvent pas dépendre du registre : leurs réglages sont déclarés par la façade
 (`t3dd_engine`) dans un ensemble à elle, qui leur passe des valeurs ordinaires à leur
-démarrage et à chaque changement (`[à accorder avec core.md]`, §13). Le nom reste celui du
+démarrage et à chaque changement (accordé : `core.md`, `EngineCoreSettings`, §13). Le nom reste celui du
 domaine de la crate (`journal.thread_ring_records`).
 
 **Ce que la macro produit** (rien n'est construit par réflexion à l'exécution, appel par
@@ -467,7 +469,8 @@ La façade réunit les faits du socle avant le gel ; un fournisseur qui relit un
 changé (relecture de la topologie au point de service, toutes les 2 s par défaut,
 `task.topology.changed`, `ordonnanceur.md` §3.3 et §3.15 ; en P2
 un écran débranché ; en P3 une mesure qui arrive) le pousse au registre comme un
-changement (§3.10) `[à accorder avec core.md et ordonnanceur.md]`.
+changement (§3.10) ; accordé avec `core.md` et `ordonnanceur.md` (la relecture est une tâche
+de service, jamais faite par le conducteur, `frame.md` §3.8).
 
 **Une machine forcée : un seul mécanisme.** Pour jouer sur la machine de référence ce que
 les règles donneraient sur une autre (un cœur, trois niveaux, 256 participants), il y a
@@ -478,7 +481,7 @@ façade construit alors la topologie de l'ordonnanceur à partir des faits donn�
 (`CpuTopology::from_description`, `ordonnanceur.md` §3.21) au lieu de la lire. Le réglage
 `tasks.topology.override` que proposait `ordonnanceur.md` devient ce réglage-là : il ne
 faut pas deux façons de mentir au moteur sur la machine, dont l'une échapperait aux
-réglages dérivés `[à accorder avec ordonnanceur.md]`. `setting.fact.list` et
+réglages dérivés (tranché par l'accord final, point 7). `setting.fact.list` et
 `task.topology.get` disent si les faits sont lus ou donnés.
 
 **Les défauts dérivés suivent les faits.** Un défaut `derived(f, reads = [...])` est
@@ -681,7 +684,9 @@ protéger.
 | un module s'arrête, ou un monde meurt | idem | les copies sont retirées ; leurs textes repartent en tâche de fond |
 | une version de réglages v est prête (§3.10) | le **nœud de frontière** du pas suivant de la piste, sur un worker, qui tient le monde en exclusif (`frame.md` §3.7, étape 1c) | il applique à **ses** copies les champs changés que porte v pour cette piste : écriture des champs, marque de version de la ressource (qui réveille les systèmes réactifs), bits des champs changés. Rien d'autre : aucune résolution, aucune recherche |
 
-La mise à jour se fait donc à l'**étape 1c** de chaque pas, comme `frame.md` le demande, et
+Dans ce design, « étape 1c » désigne le point (c) du nœud « frontière et horloge » du graphe
+d'un pas (`frame.md` §3.7, seconde passe). La mise à jour se fait donc à l'**étape 1c** de
+chaque pas, comme `frame.md` le demande, et
 non au point de service comme le proposait `ecs.md` : l'étape 1c tient aussi le monde en
 exclusif, et elle donne au changement un numéro de pas exact par piste, que le rejeu
 reproduit (ci-dessous). Les systèmes du pas k voient la nouvelle valeur ; ceux du pas k−1
@@ -690,7 +695,8 @@ ne l'ont jamais vue.
 **La préparation du rendu**, qui tourne en même temps que la simulation du pas suivant
 (D3), ne lit pas la ressource vivante : à l'extraction, elle copie dans l'emplacement de
 la frame en vol les ensembles qu'elle déclare lire, **et seulement ceux dont la marque de
-version a avancé** ; sinon elle garde sa copie précédente `[à accorder avec frame.md]`.
+version a avancé** ; sinon elle garde sa copie précédente (accordé : un canal de publication à lui, `frame.md`
+§3.9).
 
 **Hors de l'ECS** (l'ordonnanceur, le point d'entrée `link`, les crates du socle), le
 module propriétaire reçoit les valeurs à son `start` et à chaque version par l'appel
@@ -728,9 +734,9 @@ frontière au même instant. Leur chemin :
 | # | Où | Thread | Ce qui se fait |
 |---|----|--------|----------------|
 | 1 | une commande `setting.*` arrive (surface, interface), ou une source préparée (fichier relu, scène chargée), ou un fait nouveau | thread du point d'entrée, de l'interface ou de la tâche de fond qui a préparé | une commande `setting.*` qui touche le registre est `scope = global` (`commandes.md` §3.15) : elle est **acceptée à la frontière de la piste principale**, où elle prend son pas et son rang dans l'ordre total ; une source préparée ou un fait nouveau entre dans la même file, au même endroit. Les arguments sont déjà désérialisés et validés pour leur forme, hors de toute frame |
-| 2 | le **point de service** qui suit ce lot de la piste principale (`frame.md` §3.8), quand des entrées attendent et que le registre est rentré | conducteur | le registre (possédé) et le lot d'entrées partent ensemble dans **une tâche de service** sur un worker (`ordonnanceur.md` §3.12, `core.md` §3.7) : il n'y a jamais deux tâches de réglages en même temps, parce qu'il n'y a qu'un registre |
+| 2 | le **lot de service** qui suit ce lot de la piste principale (`frame.md` §3.8), quand des entrées attendent et que le registre est rentré | un worker, dans le nœud exclusif « réglages » de ce lot (accord final, point 2 : le conducteur ne fait que décider) | le registre (possédé) entre dans l'entrée possédée du lot avec le lot d'entrées ; le nœud « réglages » est **la tâche de réglages** : il n'y en a jamais deux en même temps, parce qu'il n'y a qu'un registre |
 | 3 | la tâche de réglages | un worker de service | pour chaque entrée, dans l'ordre d'arrivée : validation complète (§3.8), pose dans la source, résolution du seul réglage, comparaison ; puis, s'il y a des changements, une **version** v : pour chaque piste vivante, un tampon de champs changés (valeurs globales et valeurs de cette piste), pris dans une réserve recyclée ; les enveloppes de réponse ; les événements |
-| 4 | retour de la tâche | conducteur, puis tâches de service | le registre rentre ; v est déposée dans la file datée de chaque piste, au **premier pas qu'elle n'a pas encore commencé** ; `settings_changed` des modules dont un ensemble a changé tourne **en tâche de service** au point de service, avec son `ServiceContext` (`core.md` §3.7 : jamais sur le thread du conducteur) ; les rechargements de module demandés passent au point de service ; les réponses partent |
+| 4 | suite du même lot de service, puis retour du lot | le même nœud, puis le conducteur | `settings_changed` des modules dont un ensemble a changé tourne dans ce nœud, avec son `ServiceContext` (`core.md` §3.7 : jamais sur le thread du conducteur) ; au retour du lot, le registre rentre et le conducteur dépose v dans la file datée de chaque piste, au **premier pas qu'elle n'a pas encore commencé** ; les rechargements de module demandés passent au lot de service suivant ; les réponses partent |
 | 5 | frontière du pas suivant de chaque piste | le nœud de frontière, sur un worker, monde en exclusif | **étape 1c** : application de v à ses copies publiées (§3.9) ; le tampon vidé retourne à la réserve |
 
 Ce que coûte une écriture scalaire, dans la tâche de réglages : validation, pose dans une
@@ -768,15 +774,15 @@ workers…) se recalculent sur elle, ce que `frame.md` §3.11 admet.
 frontière de piste : un système qui en enverrait une ne pourrait pas avoir la garantie de
 `frame.md` (« appliquée à la frontière du pas k »), puisque la valeur ne s'applique qu'au
 pas où la version arrive. Le `CommandSender` des systèmes la refuse donc à la compilation
-`[à accorder avec commandes.md : le `CommandSender` d'un système refuse les commandes
-`setting.*` qui écrivent, à la compilation, par leur déclaration]`. Ce qui doit changer pendant la partie, sous le contrôle du jeu (une difficulté qui
+Tranché par l'accord final (point 5) : les commandes qu'envoie un système voyagent dans le
+`DeferredWriter` de `ecs.md`, qui refuse une écriture de réglage par un refus nommé. Ce qui doit changer pendant la partie, sous le contrôle du jeu (une difficulté qui
 s'adapte), est une donnée du monde, pas un réglage. Question au mainteneur (§13,
 question 6).
 
 | Qui est prévenu | Comment | Quand |
 |-----------------|---------|-------|
 | les systèmes d'un monde qui lisent l'ensemble | la marque de version de la ressource : un système réactif tourne au pas où v est appliquée, et lit les **champs changés** (un ensemble de bits par ensemble de réglages, remis à zéro à l'étape 1c suivante) pour ne refaire que ce qui dépend du champ | au pas qui applique v, dans chaque monde |
-| le module propriétaire, pour ce qu'il tient hors de l'ECS | `settings_changed(&mut self, set, changed_fields, values)` de son `RunningModule`, en tâche de service au point de service, avec son `ServiceContext` (`core.md` §3.7) ; jamais sur le thread du conducteur ; accès exclusif à ce qu'il possède `[à accorder avec core.md]` | au retour de la tâche, seulement si un de ses ensembles a changé |
+| le module propriétaire, pour ce qu'il tient hors de l'ECS | `settings_changed(&mut self, set, changed_fields, values)` de son `RunningModule`, en tâche de service au point de service, avec son `ServiceContext` (`core.md` §3.7) ; jamais sur le thread du conducteur ; accès exclusif à ce qu'il possède (accordé, `core.md` §3.7) | au retour de la tâche, seulement si un de ses ensembles a changé |
 | la préparation du rendu | sa copie à l'extraction (§3.9) | à l'extraction suivante |
 | les clients externes | le sujet `setting.changed {name, track?, source, cause, version, invocation, old?, new?}` (anciennes et nouvelles valeurs seulement pour les scalaires : la charge reste de taille fixe) ; `cause` : écriture, profil, fait, fichier, limite, rechargement | au retour de la tâche, s'il y a un abonné |
 
@@ -816,50 +822,89 @@ réglages ne se gênent pas à la fusion.
 | fichier utilisateur | `[values]`, `[select]`, `[meta]` (version du jeu, version du format) | utilisateur |
 | un fichier passé à la ligne de commande (`--settings-file`) | `[values]`, `[select]` | session |
 
-**Un seul lecteur de texte, piloté par la réflexion (B3).** Aucun type de réglage ne
-dérive `serde`. Un fichier se lit en deux temps :
+**Un seul lecteur de valeurs, dans `t3dd_reflect` (accord final, point 6).** Aucun type de
+réglage ne dérive `serde`. Un fichier se lit en deux temps :
 
-1. **la syntaxe** : un analyseur de format rend un arbre de valeurs **typées par le
-   format** (entier, flottant, booléen, texte, tableau, table), chacune avec sa **position**
-   dans le texte ; pour TOML, `toml_edit` (le même qui réécrit en gardant la forme), rien
-   d'autre ;
-2. **le sens** : le lecteur de valeurs piloté par les descripteurs de la réflexion
-   (`ecs.md` §3.14, voie (a) : le même qui lit le JSON des commandes) convertit chaque
-   valeur vers le type déclaré, **sans conversion** entre genres (un texte n'est jamais un
-   nombre, un flottant jamais un entier, `"On"` jamais un booléen), vérifie les bornes, et
-   rend chaque erreur avec la ligne et la colonne de la valeur fautive.
+1. **la syntaxe** : `toml_edit` analyse le fichier en un arbre où chaque valeur garde son
+   **genre** (entier, flottant, booléen, texte, tableau, table) et sa **position** ; c'est
+   le même arbre qui sert ensuite à réécrire le fichier sans perdre sa forme ;
+2. **le sens** : pour **chaque entrée**, la graine de lecture pilotée par la réflexion
+   (`ReflectSeed` de `t3dd_reflect`, option `serde`, `ecs.md` §3.14 voie (c), la même que
+   pour le JSON des commandes) lit la valeur par le désérialiseur que `toml_edit` fournit
+   pour une valeur (option `serde`), vers le type déclaré : **aucune conversion** entre
+   genres (un texte n'est jamais un nombre, un flottant jamais un entier, `"On"` jamais un
+   booléen), bornes vérifiées, message écrit une fois dans `t3dd_reflect` (chemin du champ,
+   plage admise). Une erreur sur une entrée n'arrête pas les autres : chaque entrée fautive
+   a son erreur, avec le fichier (ou le document), la ligne et la colonne.
 
-Ce que cela change : les trois garanties restent, et viennent d'un seul endroit. La lecture
-stricte ne dépend plus de `serde` mais des descripteurs, qui portent aussi les bornes ;
-la ligne et la colonne viennent des positions que garde l'analyseur ; la réécriture sans
-perte de forme reste celle de `toml_edit`. La dépendance `toml` (et ses options `serde`)
-n'est plus nécessaire : `toml_edit` lit et écrit. Le lecteur de valeurs n'est pas propre aux
-réglages : il vit avec la réflexion, et sert les commandes (JSON), les réglages (TOML) et
-la scène (son format) `[à accorder avec ecs.md et commandes.md]`.
+Les trois garanties (lecture stricte, position de chaque erreur, réécriture sans perte de
+forme) viennent ainsi d'un seul lecteur de valeurs, partagé avec les commandes et la scène,
+et d'un seul analyseur de syntaxe TOML.
 
-**Un format commun avec la scène ?** `[à accorder avec scene.md]`. Proposition : le
-**lecteur de valeurs** est commun (mêmes règles de type, mêmes erreurs positionnées, même
-réflexion) ; la **syntaxe** peut différer, et ce design dit pourquoi elle le pourrait. Un
-fichier de réglages est une liste plate de clés, écrite surtout à la main, où un diff d'une
-ligne par réglage compte : TOML y est à sa place. Un document de scène est un arbre profond
-(entités, composants, compositions, références), écrit surtout par l'éditeur, gros, où
-compte un bloc par entité stable à la fusion : TOML y devient verbeux (tableaux de tables
-imbriqués). Si `scene.md` retient TOML aussi, un seul analyseur de syntaxe sert les deux ;
-s'il retient un autre format, le banc préparatoire de ce design mesure déjà les candidates
-qu'il pourrait prendre, et le lecteur de valeurs ne change pas.
+**Le format commun avec la scène.** `scene.md` (§3.4, §3.16, §10) prend **TOML 1.1** comme ce
+design, sous une forme canonique, lu en flux par `toml_parser` ; ce design prend `toml_edit`.
+Ce sont deux couches sur **le même analyseur de base** : `toml_edit` 0.25.19 est bâti sur
+`toml_parser` 1.1.5 (vérifié par `cargo tree` : une seule `toml_parser`, une seule `winnow`
+1.0.5 dans l'arbre). Pourquoi deux couches, et non une :
+
+| | Réglages : `toml_edit` | Scène : `toml_parser` en flux |
+|---|---|---|
+| taille d'un fichier | quelques dizaines à quelques milliers de lignes | jusqu'à des millions d'objets |
+| qui écrit | surtout l'auteur, à la main ; l'outil change une clé à la fois | surtout l'éditeur, en entier, sous une forme canonique |
+| ce qu'il faut garder à la réécriture | commentaires, ordre, mise en forme de l'auteur : l'arbre de `toml_edit` le fait | rien de plus que la forme canonique, que l'écrivain de la scène produit seul |
+| ce qu'il ne faut pas | perdre une ligne de l'auteur | construire un arbre en mémoire pour 10⁶ objets |
+
+Contrat commun, écrit ici et dans `scene.md` : même version de TOML (1.1) ; mêmes versions
+de `toml_parser` et de `winnow`, épinglées ensemble dans `[workspace.dependencies]` et montées
+ensemble dans un seul lot ; même lecteur de valeurs (`ReflectSeed`) ; même table de réglages
+(`[settings.values]` et `[settings.select]` d'une scène ont le sens de `[values]` et
+`[select]` d'un fichier de réglages, §3.4). Une scène lit sa table `[settings]` par son
+lecteur en flux et me la remet comme une source préparée (ci-dessous) ; ce design ne lit
+jamais un document de scène lui-même.
+
+**La source « scène » (ce que `scene.md` demande, §13 de ce design-là).**
+
+- **Seul le document racine d'une piste** porte la source « scène » : c'est la règle de
+  `scope = track` de ce design (§3.4), confirmée. Une entrée de la table d'une scène qui vise
+  un réglage global est refusée (`setting.source_not_allowed`), gardée dans le document et
+  signalée ; les réglages des documents inclus ou instanciés ne s'appliquent pas
+  (`scene.settings_ignored`, côté `scene.md`).
+- **Validation, une erreur par entrée.** La scène remet sa table `[settings.values]` et
+  `[settings.select]` avec, pour chaque entrée, sa position (document, ligne, colonne) ; le
+  registre valide chaque entrée par la même fonction que les autres chemins (§3.8) et rend
+  une erreur **par entrée** avec cette position. Une entrée refusée n'est pas appliquée ;
+  elle reste dans le document, telle quelle (la scène ne réécrit rien). L'entrée d'un
+  réglage dont le module est absent est **gardée** et signalée
+  (`setting.module_absent_kept`), et reprend effet si le module est ajouté.
+- **Quand la table entre dans le registre, et à quel pas elle vaut.**
+  - un monde qui **naît** de son document (chargement ou création de la piste) : la table,
+    lue et validée par la tâche de fond du chargement, est donnée à `track_born` par le
+    nœud « réglages » du lot de service qui installe le monde (`frame.md` §3.8) ; les copies
+    publiées du monde en sont faites avant son premier pas : elle vaut **dès le pas 0** ;
+  - une table qui **change dans un document ouvert** (`scene.setting.set`, appliquée à la
+    frontière de sa piste, ou document racine relu) : la scène en remet la nouvelle version
+    comme source préparée dans la file des réglages ; elle est échangée par la tâche de
+    réglages au lot de service suivant, et la version qui en sort vaut à l'**étape 1c du
+    premier pas de cette piste qui n'a pas encore commencé** ; le pas d'application est
+    relevé (§3.10).
+- **Ses réglages** (`scene.*`) se déclarent par la macro, à la forme de §3.3 ; `history.*`
+  appartient désormais à `t3dd_command` (accord final, point 10) et s'y déclare.
 
 **Ce que l'essai a vérifié** (projet d'essai hors du dépôt, toolchain 1.99.1) :
 
-- `toml_edit` 0.25.19 rend chaque valeur lue avec sa position ; une valeur texte
-  `"abc"` là où le descripteur attend un entier est refusée par le lecteur d'essai avec
-  « expected an integer, found string at line 4, column 23 », sans dérivation `serde` ;
-- `toml` 1.2.1, quand on le lit par `serde`, refuse aussi `"abc"` et `2.7` pour un `u32`
-  et `"On"` pour un `bool` : TOML distingue les genres, aucun chemin ne convertit ;
+- `toml_edit` 0.25.19 rend chaque valeur avec sa position ; une graine `serde` d'essai (à
+  la place de `ReflectSeed`), appliquée entrée par entrée par le désérialiseur de valeur de
+  `toml_edit` (option `serde`), lit `3`, puis refuse `"abc"` (« invalid type: string "abc",
+  expected an integer … (line 3, column 7) ») et `2.7` (« invalid type: floating point
+  `2.7` … (line 4, column 7) ») **sans s'arrêter à la première erreur**, et sans aucune
+  dérivation `serde` ;
 - `toml_edit` change une clé dans un fichier commenté et rend un texte où seule la ligne de
   cette clé a changé, commentaires et ordre gardés ;
 - `toml_parser` (sans son option `unsafe`, que rien n'active), `toml_writer`,
   `toml_datetime` et `serde_spanned` se déclarent `forbid(unsafe_code)` ; `toml_edit` ne
-  contient aucun `unsafe` (lu dans leur source).
+  contient aucun `unsafe` (lu dans leur source) ; `cargo deny` 0.21.0 avec le `deny.toml` du
+  dépôt sur la chaîne de `toml_edit` avec l'option `serde` : `bans ok, licenses ok,
+  sources ok`.
 
 **Lire sans bloquer.** Au démarrage, avant la première frame, l'ordonnanceur n'existe pas
 encore quand le registre se gèle (`core.md` §3.7 : faits, `EngineCoreSettings`, `declare`,
@@ -997,6 +1042,17 @@ dans un calcul (`n / 2` où le 2 est une politique) ; un booléen littéral qui 
 comportement (`with_retry(true)`) ; un texte qui porte un comportement (un nom de fichier
 par défaut) ; un défaut dont l'`origin` ne dit pas la vérité.
 
+**DEC-105 dans C-9, sans exception.** Le test `every_setting_states_machine_dependence`
+parcourt la table figée des déclarations (`SettingSetDecl`) de **toutes** les crates du
+moteur, des trois compositions de modules, **y compris l'ensemble `EngineCoreSettings` que
+la façade déclare pour les crates de couche 0** (`memory.*`, `journal.*`, `names.*`, `ids.*`,
+`module.*`, `engine.*`) et les réglages à clé développés au gel : il **échoue** pour tout
+réglage qui n'a ni `machine = none` ni défaut `derived(…)`, en nommant le réglage, sa crate
+et l'ensemble qui le déclare. La macro le refuse déjà à la compilation ; le test le vérifie
+quand même sur la table, pour qu'une déclaration écrite autrement (un ensemble construit à
+la main par la façade, un réglage à clé, un jeu) ne passe pas à côté. Un défaut dérivé doit
+aussi tenir dans ses bornes sur chaque machine synthétique (§3.6), dans les mêmes crates.
+
 **Couverture (C-9, REG-13).** Le test `settings_coverage` parcourt toutes les déclarations
 de toutes les crates du moteur, pour les trois compositions de modules du test de parité
 de `commandes.md` (§12) : chaque réglage a un défaut dans ses bornes et son `origin`, des
@@ -1125,12 +1181,12 @@ n'existe pas d'autre chemin d'écriture (REG-4), et un système de simulation n'
 | Lecture d'un réglage | tout système de tout monde, en parallèle | à chaque usage | aucune : lecture d'un champ de la copie publiée de son monde, ressource déclarée en lecture (`ecs.md` §3.10) |
 | `declare` des ensembles | thread de démarrage de la façade, dans l'ordre du tri (`core.md` §3.7, étape 3) | démarrage | valeurs privées fusionnées dans l'ordre du tri des modules |
 | Lecture et analyse des fichiers, faits du socle | au démarrage : thread de démarrage de la façade, avant que l'ordonnanceur existe (`core.md` §3.7, étapes 1 et 4) ; ensuite : tâches de fond (`ordonnanceur.md` §3.13) | démarrage, puis à la demande | rien de partagé : chaque lecture rend une source préparée |
-| Gel et première résolution | thread de démarrage de la façade | avant le démarrage des services du socle qui lisent leurs réglages, et avant le premier pas `[à accorder avec core.md]` | accès exclusif |
-| Écritures, effacements, échange d'une source, faits nouveaux, rechargements, lectures d'état | **la tâche de réglages** : une tâche de service qui possède le registre, une seule à la fois (§3.10) | lancée par le conducteur à son cycle quand la file des réglages n'est pas vide | propriété du registre, transmise par déplacement : aucun verrou |
+| Gel et première résolution | thread de démarrage de la façade | avant le démarrage des services du socle qui lisent leurs réglages, et avant le premier pas (accordé, `core.md` §3.7) | accès exclusif |
+| Écritures, effacements, échange d'une source, faits nouveaux, rechargements, lectures d'état | **la tâche de réglages** : le nœud « réglages » du lot de service (`frame.md` §3.8), qui possède le registre, une seule à la fois (§3.10) | lancée par le conducteur à son cycle quand la file des réglages n'est pas vide | propriété du registre, transmise par déplacement : aucun verrou |
 | Dépôt des versions dans les files des pistes ; `settings_changed` des modules | conducteur, au retour de la tâche | à son cycle | il tient les modules et les files ; aucun verrou |
 | Application d'une version à un monde | nœud de frontière du pas, étape 1c (`frame.md` §3.7), sur un worker | au premier pas de la piste après le dépôt | le nœud tient le monde en exclusif (direction R1) |
 | Copies publiées d'un module ou d'un monde qui naît, s'arrête, meurt | conducteur, au point de service de la piste (`frame.md` §3.8) | au démarrage ou à l'arrêt du module, à la naissance ou à la mort du monde | il tient le monde entre deux lots |
-| Copie pour la préparation du rendu | extraction de la frame en vol (`frame.md`) | seulement les ensembles dont la marque de version a avancé | lecture de la ressource à un point où la simulation ne l'écrit pas `[à accorder avec frame.md]` |
+| Copie pour la préparation du rendu | extraction de la frame en vol (`frame.md`) | seulement les ensembles dont la marque de version a avancé | lecture de la ressource à un point où la simulation ne l'écrit pas (accordé, `frame.md` §3.9) |
 | Lectures de métadonnées figées (`setting.list`, `setting.describe`, `setting.search`, `setting.get_schema`) | thread de l'appelant, phase `immediate` | tout de suite | données figées au gel, lues sans verrou |
 | Écriture d'un fichier | tâche de fond | après la tâche de réglages qui a posé la valeur | la tâche reçoit une copie du texte à écrire |
 | Libération des anciennes valeurs (textes, listes, sources échangées, copies retirées) | tâche de fond | après leur remplacement | rendues par une file ; ni la tâche de réglages ni l'étape 1c ne libèrent elles-mêmes |
@@ -1179,8 +1235,8 @@ copie, aucun événement ; le test `no_work_when_nothing_changes` le compte.
 | # | S'applique ? | Réponse du design | Vérification |
 |---|:---:|---|---|
 | D1 | oui | Aucun `Rc`/`Arc` : le registre a un seul propriétaire, transmis par déplacement entre le conducteur et la tâche de réglages ; les tampons de version sont déplacés, une copie par piste, jamais partagés ; les déclarations sont statiques et désignées par `SettingRef` ; les copies publiées sont des ressources de chaque monde | relecture ; aucune occurrence de `Rc` ni `Arc` dans la crate (contrôle de la relecture complète) |
-| D2 | oui | Aucun thread des réglages : une tâche de service quand il y a du travail ; les lectures sont parallèles dans chaque monde ; plusieurs mondes avancent en même temps sans rien partager des réglages ; chaque monde applique une version à son propre pas ; fichiers en tâches de fond | tests `systems_read_settings_in_parallel`, `tracks_apply_version_concurrently` (deux pistes qui passent leur étape 1c au même instant) `[à accorder avec ecs.md, frame.md et ordonnanceur.md]` |
-| D3 | oui | La préparation du rendu garde, pour sa frame en vol, la copie des réglages qu'elle a extraite ; une version s'applique à l'étape 1c d'un pas, jamais au milieu d'un étage ; aucun étage n'attend le registre | test `render_slot_keeps_its_settings` (un changement pendant la préparation de la frame N n'apparaît qu'en N+1) `[à accorder avec frame.md]` |
+| D2 | oui | Aucun thread des réglages : une tâche de service quand il y a du travail ; les lectures sont parallèles dans chaque monde ; plusieurs mondes avancent en même temps sans rien partager des réglages ; chaque monde applique une version à son propre pas ; fichiers en tâches de fond | tests `systems_read_settings_in_parallel`, `tracks_apply_version_concurrently` (deux pistes qui passent leur étape 1c au même instant) (R1, accord final, point 1) |
+| D3 | oui | La préparation du rendu garde, pour sa frame en vol, la copie des réglages qu'elle a extraite ; une version s'applique à l'étape 1c d'un pas, jamais au milieu d'un étage ; aucun étage n'attend le registre | test `render_slot_keeps_its_settings` (un changement pendant la préparation de la frame N n'apparaît qu'en N+1) |
 | D4 | oui | Sources denses préallouées, profils en listes précalculées, tampons de version recyclés, valeurs neuves allouées hors de la frame et anciennes libérées en tâche de fond ; lecture = champ ; étape 1c = écritures de champs | tests C-2 `step_1c_allocates_nothing`, `hot_read_allocates_nothing`, `settings_task_allocates_nothing_in_steady_state` ; l'essai de §3.9 (0 allocation) |
 | D5 | oui | Déclaration par une macro dérivée, à la compilation ; tables statiques ; aucune réflexion à l'exécution sur le chemin d'une lecture ou d'une écriture ; le schéma est écrit une fois | compteur `schema_builds` = 1 après démarrage (test) ; relecture de la macro |
 | D6 | non | Sans objet en P1 : aucun pipeline. L'attribut `rebuilds = pipelines` dit à P2 quels réglages changent la clé d'un pipeline, pour qu'il compile d'avance les variantes atteignables | P2 |
@@ -1243,7 +1299,7 @@ coût de la lecture et la prévisibilité, pas des images par seconde de plus.
 | Portées déclarées par réglage (application, machine, espace de travail, ressource, langage) | Visual Studio Code, « User and workspace settings » : https://code.visualstudio.com/docs/configure/settings (lu par résumé de recherche) | dire où un réglage a le droit d'être posé | oui : `sources` et `writer` par réglage (§3.3) | C-9 (présence) ; `setting.source_not_allowed` testé |
 | Configuration typée avec contraintes évaluées et modèles amendables | Pkl, publié par Apple le 2024-02-01 : https://pkl-lang.org/blog/introducing-pkl.html | refuser une valeur fausse avant qu'elle serve | l'idée (types, bornes, contrôles de combinaison), oui ; le langage, non : un fichier de réglages reste une donnée sans évaluation (D9) | `invalid_combination_names_settings` |
 | TOML 1.1 (tables en ligne sur plusieurs lignes, nouvelles séquences d'échappement) et édition qui garde la forme | https://toml.io/en/v1.1.0 (publiée en décembre 2025) ; `toml_edit` 0.25.19 | fichiers lisibles, commentés, fusionnables ligne à ligne, que l'éditeur modifie sans les réécrire | oui | `[à mesurer : banc préparatoire prep-reglages-formats]` ; essai d'édition (§3.11) |
-| Détection de changement des ressources de l'ECS (`is_changed`, écriture qui marque le tic) | Bevy, `DetectChanges` : https://docs.rs/bevy/latest/bevy/prelude/trait.DetectChanges.html | systèmes qui ne tournent que si leurs réglages changent | oui, par celle de notre ECS `[à accorder avec ecs.md]` ; dépassée par les bits par champ | `only_changed_fields_flagged` |
+| Détection de changement des ressources de l'ECS (`is_changed`, écriture qui marque le tic) | Bevy, `DetectChanges` : https://docs.rs/bevy/latest/bevy/prelude/trait.DetectChanges.html | systèmes qui ne tournent que si leurs réglages changent | oui, par celle de notre ECS (accordé, `ecs.md` §3.6) ; dépassée par les bits par champ | `only_changed_fields_flagged` |
 | Réflexion à une seule dérivation qui sert la sérialisation, l'affichage et l'analyse d'arguments | `facet` 0.50 (préversion) : https://crates.io/crates/facet | une dérivation pour le schéma et les fichiers | renvoyée à `ecs.md`, qui conçoit la réflexion : ce design en consomme les descripteurs | — |
 | Schémas JSON 2020-12 d'où une interface tire ses formulaires | spécification JSON Schema 2020-12 ; pratique des générateurs de formulaires | formulaires de l'éditeur sans code écrit à la main | oui, par le rédacteur de schémas de `commandes.md` | `schema_matches_validation` (le schéma ne ment pas sur la validation) |
 
@@ -1423,9 +1479,10 @@ Trois critères (DEC-102) : ce que chaque candidate sait faire face aux besoins,
 | poids dans un jeu livré | `[à mesurer : prep-reglages-formats, F6]` | idem | déjà lié par `t3dd_command` | idem | — |
 | vitesse de lecture et d'édition | `[à mesurer : prep-reglages-formats, F1 à F4]` | idem | idem | idem | — |
 
-**Choix** : TOML, lu et écrit par `toml_edit` seul (syntaxe et positions), le sens étant
-donné par le lecteur de valeurs de la réflexion (§3.11, B3) : ni `toml`, ni `serde` pour
-nos fichiers ; KDL en seconde candidate ; JSON pour le fichier utilisateur du jeu livré si TOML y pèse
+**Choix** : TOML 1.1, lu et écrit par `toml_edit` (syntaxe, positions, réécriture sans
+perte de forme), le sens étant donné par `ReflectSeed` de `t3dd_reflect`, entrée par entrée,
+par le désérialiseur de valeur de `toml_edit` (§3.11) : pas de `toml`, aucune dérivation
+`serde` sur nos types ; même analyseur de base que la scène (`toml_parser` 1.1.5) ; KDL en seconde candidate ; JSON pour le fichier utilisateur du jeu livré si TOML y pèse
 trop. Règle de décision complète dans la demande de banc préparatoire. **Ce que changer
 toucherait** : le format ne vit que dans le module `file` de `t3dd_settings` (lecture,
 écriture, édition) ; le reste du registre ne voit que des tables typées
@@ -1445,7 +1502,7 @@ tirée par `kdl` seulement).
 
 | Dépendance | Version | Options activées | Licence | Licences tirées par sa chaîne | Verdict |
 |------------|---------|------------------|---------|-------------------------------|---------|
-| `toml_edit` | 0.25.19+spec-1.1.0 | sans défaut ; `parse`, `display` | MIT OR Apache-2.0 | `toml_parser` 1.1.5, `toml_writer` 1.2.0, `toml_datetime` 1.1.3 : MIT OR Apache-2.0 ; `winnow` 1.0.5 : MIT ; `indexmap` 2.14.2, `hashbrown` 0.17.1, `equivalent` : Apache-2.0 OR MIT | admise ; dans chaque hôte (le jeu livré lit et écrit le fichier du joueur), sous réserve de la mesure F6 |
+| `toml_edit` | 0.25.19+spec-1.1.0 | sans défaut ; `parse`, `display`, `serde` (désérialiseur de valeur pour `ReflectSeed`, sans dérivation) | MIT OR Apache-2.0 | `toml_parser` 1.1.5 (la même que `scene.md`), `toml_writer` 1.2.0, `toml_datetime` 1.1.3, `serde_spanned` 1.1.3, `serde_core` 1.0.229 : MIT OR Apache-2.0 ; `winnow` 1.0.5 : MIT ; `indexmap` 2.14.2, `hashbrown` 0.17.1, `equivalent` : Apache-2.0 OR MIT ; `cargo deny` : ok | admise ; dans chaque hôte (le jeu livré lit et écrit le fichier du joueur), sous réserve de la mesure F6 ; versions de `toml_parser` et `winnow` épinglées et montées avec celles de `scene.md` |
 | `toml` | 1.2.1+spec-1.1.0 | — | MIT OR Apache-2.0 | même chaîne, plus `serde_spanned`, `serde_core` | **non retenue** en seconde passe : la lecture passe par la réflexion ; gardée dans le banc comme témoin |
 | `kdl` (seconde candidate, pour le banc) | 6.7.1 | sans défaut | Apache-2.0 | `miette` 7.6.0 : Apache-2.0 ; `winnow` 0.7.15 : MIT ; `unicode-width` : MIT OR Apache-2.0 | admise si retenue |
 | `syn`, `quote`, `proc-macro2` | celles de `t3dd_command_macros` (résolues ici : `syn` 3.0.10, `quote` 1.0.47, `proc-macro2` 1.0.107) | `syn` : `full`, `visit` pour `dev.hardcoded.check` ; dérivation : celles des macros de commandes | MIT OR Apache-2.0 ; `unicode-ident` : (MIT OR Apache-2.0) AND Unicode-3.0 | admise | `t3dd_settings_macros` ; `xtask` (contrôle des valeurs en dur) |
@@ -1501,7 +1558,7 @@ chaque système, faits du socle par les interfaces que fournissent `core.md` et
 | C-9 couverture des réglages | toutes les déclarations des crates du moteur, pour les trois compositions de modules du test de parité de `commandes.md` : défaut dans les bornes et son origine, bornes, unité, description, source admise, `writer`, moment et raison, groupe, `machine = none` ou défaut dérivé ; aller-retour `setting.set` puis `setting.get` par le terminal, MCP et UTCP ; `setting.describe` rend le schéma | test `settings_coverage` ; étape `settings-coverage` de `tools/check.sh` ; `setting.coverage.check` | 100 % |
 | Valeurs en dur | `dev.hardcoded.check` sur le code des crates du moteur | étape `hardcoded` de `tools/check.sh` | 0 littéral hors des cas admis |
 | C-2 zéro allocation | application d'une version à l'étape 1c (écritures scalaires, bascule de profil de 200 réglages) ; 1 000 lectures d'un champ publié dans un système ; tâche de réglages en régime établi, comptée à part ; fenêtre par thread de `core.md` | `step_1c_allocates_nothing`, `hot_read_allocates_nothing`, `settings_task_allocates_nothing_in_steady_state` ; `bench/alloc-frame` | 0 sur les threads du graphe de frame ; 0 dans la tâche de réglages pour des écritures scalaires |
-| DEC-105 : aucune machine supposée | résolution de tous les réglages, trois compositions de modules, deux profils d'hôte, sur chaque machine synthétique de §3.6 ; passage en marche d'une machine à une autre | `resolves_on_synthetic_machines`, `fact_change_equals_direct_start` | 100 % des résolutions réussies, dans les bornes et les limites |
+| DEC-105 : aucune machine supposée | résolution de tous les réglages, trois compositions de modules, deux profils d'hôte, sur chaque machine synthétique de §3.6 ; passage en marche d'une machine à une autre | `every_setting_states_machine_dependence` (toutes les crates, `EngineCoreSettings` de la façade compris), `resolves_on_synthetic_machines`, `fact_change_equals_direct_start` | 0 réglage sans `machine = none` ni défaut dérivé ; 100 % des résolutions réussies, dans les bornes et les limites |
 | C-5 scène immobile (contribution) | `p1-simulation` en pause, sans écriture ni fichier qui change : compteur de résolutions, de publications et d'événements | `no_work_when_nothing_changes` ; `bench/scene-immobile-cpu` | 0 ; écart dans le bruit du banc |
 | Coût de lecture | une boucle chaude qui lit un champ publié contre la même boucle sur une constante | `bench/reglages`, scénario « lecture » | dans le bruit du banc |
 | Coût d'un changement | écriture scalaire changée, identique, masquée ; bascule de profil de 200 réglages ; échange d'une source de 1 000 et 10 000 clés ; rafale de 1 000 écritures | `bench/reglages`, scénarios « écriture », « profil », « fichier », « rafale », « plusieurs mondes » (quatre pistes qui appliquent la même version) | ≤ 1 µs par écriture dans la tâche ; ≤ 100 µs par bascule de 200 ; ≤ 50 ns par champ à l'étape 1c ; délai entre l'écriture et l'application dans chaque piste publié (p50, p99) |
@@ -1584,19 +1641,19 @@ utilisateur, relance et retrouve la valeur.
 | Design, point | Réponse |
 |---------------|---------|
 | `ecs.md` 1 : déclarer ses réglages par ce mécanisme ; `t3dd_settings` ne dépend pas de `t3dd_ecs` | **acceptée.** `t3dd_settings` ne dépend que de `t3dd_reflect`, `t3dd_command` et du socle ; la publication passe par le trait `SettingsPublisher`, que le monde implémente (§4). `t3dd_ecs` déclare ses réglages `ecs.*` par la macro ; `ecs.chunk.*` reçoit un défaut dérivé des caches (DEC-105) |
-| `ecs.md` 2 : le monde copie les réglages d'un module dans une ressource à chaque changement, au point de service ; la version de la ressource réveille les systèmes réactifs | **acceptée sur la forme (une ressource par ensemble, sa version réveille les systèmes), modifiée sur le moment** : la copie se fait à l'**étape 1c** du pas (nœud de frontière, monde en exclusif), pas au point de service, pour avoir un numéro de pas exact par monde et ne pas attendre la fin d'un lot de plusieurs pas (§3.9). Le registre fournit la version, les valeurs typées et les bits des champs changés `[à accorder]` |
-| `ecs.md` 3 : bornes, unités et documentation viennent de `t3dd_reflect`, sans seconde description | **acceptée.** Les bornes et unités s'écrivent `#[reflect(range(..), unit = "…")]` ; le défaut s'écrit une fois dans `#[setting(default = …)]` et la réflexion le reprend par `#[reflect(default)]` (§3.3) `[à accorder]` ; et la voie (a) du §3.14 de `ecs.md` (lecture des formats par la réflexion) est retenue pour les fichiers de réglages (§3.11) |
+| `ecs.md` 2 : le monde copie les réglages d'un module dans une ressource à chaque changement, au point de service ; la version de la ressource réveille les systèmes réactifs | **acceptée sur la forme, modifiée sur le moment, et accordée** (`ecs.md` `dca7ceb` : une ressource des valeurs résolues par piste, écrite à la frontière ; le registre reste à la façade) : la copie se fait à l'**étape 1c** du pas, pour un numéro de pas exact par monde (§3.9). Le registre fournit la version, les valeurs typées et les bits des champs changés |
+| `ecs.md` 3 : bornes, unités et documentation viennent de `t3dd_reflect`, sans seconde description | **acceptée et accordée** : `#[reflect(range(..), unit = "…")]` ; le défaut s'écrit une fois dans `#[setting(default = …)]`, la réflexion le reprend par `TypeDesc::default_value` (rempli à partir du `Default` du type, `ecs.md` §3.14) ; les fichiers de réglages se lisent par `ReflectSeed` de `t3dd_reflect` (voie (c) de `ecs.md`, accord final point 6, §3.11) |
 | `frame.md` 1 : réglages résolus mis à jour à l'étape 1c de chaque pas, après les commandes | **acceptée, avec une précision** : l'étape 1c **applique** une version déjà résolue (écritures de champs), elle ne résout rien ; la résolution se fait dans la tâche de réglages (§3.10). L'ordre « après les commandes de 1a et 1b » convient |
-| `frame.md` 2 : ses réglages ; la portée « scène » pour `frame.sim.rate_hz` et `frame.time_scale` ; changement de cadence au point de service (nouvelle ancre) | **acceptée.** Ces deux réglages sont `scope = track` (seuls les réglages par monde admettent la scène), `simulation` pour `frame.sim.rate_hz` (rejeu). La nouvelle ancre se pose au point de service qui suit le pas où la version a été appliquée : c'est à `frame.md` de dire si le pas où 1c l'applique tourne encore à l'ancienne cadence (proposition : oui, la nouvelle cadence vaut à partir du pas suivant) `[à accorder]` |
+| `frame.md` 2 : ses réglages ; la portée « scène » pour `frame.sim.rate_hz` et `frame.time_scale` ; changement de cadence au point de service (nouvelle ancre) | **acceptée, et le pas est fixé ici.** Ces deux réglages sont `scope = track` ; `frame.sim.rate_hz` est `simulation` (rejeu). **`frame.sim.rate_hz` se déclare `takes_effect = reload(resource("track_clock"), reason = "the step duration changes only with a new anchor")`** : la nouvelle valeur est résolue tout de suite et se lit comme « en attente » ; le nœud « réglages » du lot de service de la piste pose la nouvelle ancre et fait d'elle la valeur qui tourne ; elle vaut **à partir du premier pas qui suit ce lot de service**, et ce pas est relevé. Aucun pas ne voit donc une cadence que son horloge n'applique pas. `frame.time_scale` reste immédiat (étape 1c). La forme `auto` d'un défaut demandée par `frame.md` est le défaut `derived` (§3.3), dont `setting.describe` affiche la règle et les faits lus |
 | `frame.md` 3 : réglage par piste, clé suffixée `frame.sim.rate_hz@apercu`, à défaut la piste principale | **acceptée comme adresse, refusée comme nom de réglage** : un réglage `scope = track` a une valeur par monde ; `nom@piste` adresse une entrée de session et une lecture ; sans piste, une écriture de session vaut pour tous les mondes, et une lecture rend une ligne par piste, pas seulement la principale (§3.4) |
 | `ordonnanceur.md` 1 : `tasks.*` déclarés par ce mécanisme ; la façade construit `SchedulerConfig` des valeurs résolues | **acceptée** |
 | `ordonnanceur.md` 2 : un changement `tasks.*` immédiat arrive, la façade le transmet à `Scheduler::apply` | **acceptée** : par `settings_changed` du module de l'ordonnanceur, en tâche de service au point de service (§3.10), y compris quand le changement vient d'un fait (topologie relue) |
 | `ordonnanceur.md` 3 : le test de couverture vérifie que la valeur déclarée est la valeur effective au démarrage | **acceptée** : `declared_default_is_running_value`, pour chaque ensemble, sur chaque machine synthétique |
 | `ordonnanceur.md` 4 : `t3dd_tasks` déclare-t-il lui-même, ou par une donnée que la façade inscrit ? | **lui-même** : `t3dd_tasks` est en couche 1 et peut dépendre de `t3dd_settings`, qui ne dépend pas de lui (§3.3). Seule `t3dd_topology` (couche 0) passe par la façade, et elle n'a pas de réglage : elle **fournit des faits** |
 | `ordonnanceur.md` 5 : faits de cœurs par niveau et caches, fournis par `CpuTopology`, défauts `auto` des `tasks.*` tirés par `from_fact` | **acceptée et étendue** : les faits suivent les niveaux de `CpuTopology`, quel qu'en soit le nombre, avec les cœurs **disponibles** ; `from_fact` s'appelle `derived(…, reads = […])` ; un défaut dérivé accepte la valeur `auto` dans toute source ; il est recalculé quand la topologie relue change (§3.6) |
-| `ordonnanceur.md` (troisième passe) : la topologie relue en marche, avec unités permises et quota ; `t3dd_tasks` dépend de `t3dd_settings` (repli : la façade) ; droit « auteur » pour `tasks.topology.override` | **acceptée** pour la relecture : chaque relecture qui change un fait le pousse au registre, qui recalcule les défauts dérivés de `tasks.*` (§3.6) ; **acceptée** pour la dépendance (pas de repli nécessaire) ; **remplacée** pour l'override : un seul mécanisme, les faits donnés (`settings.facts_override`, `--fact`, `setting.fact.simulate`, `writer = author`), d'où la façade construit `CpuTopology::from_description` (§3.6) `[à accorder]` |
+| `ordonnanceur.md` (troisième passe) : la topologie relue en marche, avec unités permises et quota ; `t3dd_tasks` dépend de `t3dd_settings` (repli : la façade) ; droit « auteur » pour `tasks.topology.override` | **acceptée** pour la relecture (tâche du lot de service, chaque fait changé poussé au registre, défauts dérivés de `tasks.*` recalculés, §3.6) ; **acceptée** pour la dépendance (pas de repli) ; **tranchée** pour l'override (accord final, point 7) : un seul mécanisme, les faits donnés (`settings.facts_override`, `--fact`, `setting.fact.simulate`, `writer = author`), d'où la façade construit `CpuTopology::from_description` ; `tasks.topology.override` disparaît |
 | `core.md` (troisième passe) : défauts dérivés pour les arènes, les pools et les anneaux du journal ; table à la forme de ce design ; `EngineCoreSettings` ; `settings_changed`, `start`, `stop`, `trim` en tâches de service ; ordre de démarrage | **acceptée** ; l'ordre de démarrage de `core.md` §3.7 fixe la lecture des fichiers au démarrage sur le thread de la façade (§3.11) ; `settings_changed` en tâche de service avec son `ServiceContext` (§3.10) |
-| `commandes.md` (troisième passe) : table refaite, `link.enabled` retiré, verbe `reload`, domaine `setting`, avertissements en codes `domaine.raison`, lecture pilotée par la réflexion, §3.15 « plusieurs pistes », `scope = track \| global` | **acceptée** : les écritures de réglages sont `scope = global`, acceptées à la frontière de la piste principale, exécutées au point de service par la tâche de réglages (§3.10) ; reste à accorder le refus d'une écriture de réglage par le `CommandSender` d'un système |
+| `commandes.md` (troisième passe) : table refaite, `link.enabled` retiré, verbe `reload`, domaine `setting`, avertissements en codes `domaine.raison`, lecture pilotée par la réflexion, §3.15 « plusieurs pistes », `scope = track \| global` | **acceptée** : les écritures de réglages sont `scope = global`, acceptées à la frontière de la piste principale, exécutées par le nœud « réglages » du lot de service (§3.10) ; le refus d'une écriture de réglage par un système est tranché (accord final, point 5 : refus nommé du `DeferredWriter`) |
 | `ordonnanceur.md` 6 : la portée « moteur » est le défaut, chaque réglage nomme une autre portée | **acceptée** ; à quoi s'ajoute DEC-105 : `tasks.service_workers_max` (« 4, les cœurs efficacité des puces Apple courantes ») devient une règle dérivée ou passe `machine = none` avec une raison qui ne tient pas à la machine ; de même `tasks.max_participants = auto` est dérivé, `tasks.service.max_blocking` (« la moitié des workers de service ici ») est dérivé du nombre de workers de service |
 | `commandes.md` §3.11 et §13 (« `reglages.md` : §3.11 ») | **acceptée** : domaine `setting`, commandes génériques, `unchanged`, avertissements dans `warnings`, `setting.changed` seulement sur changement effectif, classes d'effet, `module_absent` et `module_off` (§3.2, §3.8, §9) |
 | `core.md` §3.9 (ligne `reglages.md`) : sa table de réglages ; l'étape `declare` qui inscrit les réglages d'un module ; réglage d'un module absent inexistant, d'un module éteint lisible | **acceptée** (§3.2) ; ce que sa table doit changer est ci-dessous |
@@ -1618,7 +1675,7 @@ utilisateur, relance et retrouve la valeur.
    values: &dyn SettingSetValue)`, appelé seulement pour les ensembles changés, et au
    `start` avec tous les champs marqués (§3.10).
 4. **Le registre est tenu par la façade**, passé au conducteur ; la façade fournit la
-   tâche de réglages (une tâche de service, `ordonnanceur.md` §3.12) et la file des
+   tâche de réglages (le nœud « réglages » du lot de service de `frame.md` §3.8) et la file des
    réglages.
 5. **Copies publiées.** Au `start` d'un module et à la naissance d'un monde, au point de
    service de la piste, la façade insère dans le monde les copies publiées des ensembles
@@ -1649,7 +1706,7 @@ utilisateur, relance et retrouve la valeur.
 
 1. **Domaine `setting`** du socle, possédé par `t3dd_settings` ; `scene.setting.*` dans le
    domaine `scene`.
-2. **Les écritures de réglages en `scope = global`** (§3.15 de `commandes.md`, accordé) ; en plus : l'enveloppe porte le numéro de version, et le `CommandSender` d'un système refuse à la compilation une commande `setting.*` qui écrit `[à accorder]`.
+2. **Les écritures de réglages en `scope = global`** (§3.15 de `commandes.md`, accordé) ; en plus : l'enveloppe porte le numéro de version ; un système ne peut pas envoyer d'écriture de réglage (tranché, accord final, point 5 : refus nommé du `DeferredWriter` de `ecs.md`).
    hors de toute piste ; l'enveloppe porte un numéro de version au lieu d'un numéro de pas ;
    le `CommandSender` d'un système ne peut pas envoyer une commande de cette phase (refus à
    la compilation, par le type de la déclaration).
@@ -1702,8 +1759,10 @@ utilisateur, relance et retrouve la valeur.
 3. **La préparation du rendu** copie, à l'extraction, les ensembles de réglages qu'elle lit
    dont la marque de version a avancé (§3.9).
 4. **Réglages par monde** : `frame.sim.rate_hz` et `frame.time_scale` déclarés
-   `scope = track` ; l'adresse `nom@piste` ; le pas à partir duquel une nouvelle cadence vaut
-   (proposition au point « `frame.md` 2 » ci-dessus).
+   `scope = track` ; l'adresse `nom@piste` ; `frame.sim.rate_hz` en
+   `reload(resource("track_clock"))` : la nouvelle cadence vaut à partir du premier pas qui
+   suit le lot de service de la piste, qui pose la nouvelle ancre (réponse « `frame.md` 2 »
+   ci-dessus).
 5. **Commandes doublons** : une commande `frame.set_fixed_step` doublerait `setting.set` :
    la supprimer, ou n'en faire qu'un alias qui écrit la source session par `setting.set`.
 6. **Le point de service** où passent la naissance et la mort d'un monde (copies
@@ -1711,7 +1770,8 @@ utilisateur, relance et retrouve la valeur.
 
 ### Attendu de `ordonnanceur.md`
 
-1. **Une tâche de service possédée** pour le registre (une à la fois, garantie par la
+1. **Le lot de service** (`frame.md` §3.8), dont le nœud « réglages » reçoit le registre
+   possédé (un à la fois, garanti par la
    propriété), et des tâches de fond pour lire, analyser, comparer et écrire les fichiers,
    et pour libérer les anciennes valeurs.
 2. **Faits** : `CpuTopology` par niveaux, quel qu'en soit le nombre, avec cœurs
@@ -1732,9 +1792,13 @@ utilisateur, relance et retrouve la valeur.
    (`setting.source_not_allowed`).
 3. **Rien de perdu** : la valeur d'un réglage d'un module absent est gardée dans le
    document et signalée.
-4. **Un lecteur commun** : le lecteur de valeurs de la réflexion (§3.11) ; le format de la
-   scène est le sien, TOML si cela lui convient, autre chose avec ses raisons
-   `[à accorder]`.
+4. **Un lecteur commun et le même analyseur de base** (accordé, accord final point 6) :
+   `ReflectSeed` de `t3dd_reflect` ; TOML 1.1 des deux côtés ; `toml_edit` ici, `toml_parser`
+   en flux pour la scène, sur la même `toml_parser` et la même `winnow`, épinglées et montées
+   ensemble (§3.11).
+5. **Le moment où la table d'une scène vaut** : dès le pas 0 d'un monde qui naît de son
+   document ; sinon à l'étape 1c du premier pas de sa piste qui suit le lot de service qui
+   l'a échangée (§3.11).
 
 ### Ce que ce design laisse à `niveaux-de-rendu.md` (P3)
 
