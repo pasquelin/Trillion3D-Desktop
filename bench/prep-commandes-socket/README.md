@@ -230,17 +230,20 @@ Sans objet : un banc préparatoire compare des bibliothèques tierces.
 
 ## Essai à blanc
 
-Le 2026-11-17, sur la machine de référence occupée par d'autres travaux (charge de 982 % d'un
-cœur au départ), sur le commit `48eafc7` de ce lot, arbre propre :
+Le 2026-11-17, sur la machine de référence occupée par d'autres travaux (charge de 889 % d'un
+cœur au départ, 833 % après), sur le commit `f5f550a` de ce lot, arbre propre :
 `T3DD_PREP_SOCKET_ROUND_TRIPS=60`, `T3DD_PREP_SOCKET_SATURATED_ROUND_TRIPS=30`,
 `T3DD_PREP_SOCKET_WARMUP=5`, `T3DD_PREP_SOCKET_SIZES=256,65536`, `T3DD_PREP_SOCKET_RUNS=3`,
 `T3DD_BENCH_COOLDOWN_SECONDS=0`, `--trial`, sortie hors de `bench/resultats/`. Il a montré
 que le programme se construit au niveau demandé, que les trois formes servent sur les deux
 transports, avec et sans relais, à un et quatre clients, que toutes les réponses sont
 identiques au message, que les ressources du serveur et les réveils de la forme B se lisent
-(`null` en A et C), que les règles (a), (b), (c) et les comparaisons sortent, sans verdict sur
-TCP en (a) et (c), et que le dossier temporaire est retiré. L'ordre des groupes a tourné
-comme dit plus haut : A B C au premier lancement, B C A au deuxième, C A B au troisième, les
-transports inversés au troisième ; les séries de chaque groupe ont commencé à la 1re, à la 4e
-et à la 7e des dix. La machine n'était pas au repos : aucun chiffre n'est une mesure, aucun
-n'est publié.
+(`null` en A et C), que les règles (a), (b), (c) et les comparaisons sortent, pour A, B et C,
+sans verdict sur TCP en (a) et (c), et que le dossier temporaire est retiré. L'ordre des
+groupes a tourné comme dit plus haut : A B C au premier lancement, B C A au deuxième, C A B au
+troisième ; Unix avant TCP aux deux premiers, TCP avant Unix au troisième. En forme B, les
+réveils de l'attente, le réveil du second relevé retranché, sont d'environ un par aller-retour
+en TCP (60 pour 60), et moins d'un sur la socket de domaine Unix (17 pour 60 à 256 o, un seul
+pour 30 sous cœurs saturés) : la forme B lit tout ce que sa socket tient avant d'attendre, et
+le message suivant y est souvent déjà. La machine n'était pas au repos : aucun chiffre n'est
+une mesure, aucun n'est publié.

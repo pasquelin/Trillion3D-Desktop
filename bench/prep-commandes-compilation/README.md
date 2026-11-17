@@ -205,3 +205,13 @@ rien ; que les builds à froid compilent le même nombre de paquets aux deux ess
 exécutables ont la même taille aux deux essais ; que l'ordre des feuilles est tiré de la graine
 et change d'un essai à l'autre ; que les deux règles sortent ; et que le dossier temporaire est
 retiré. La machine n'était pas au repos : aucun chiffre n'est une mesure, aucun n'est publié.
+
+Un second essai, le même jour, sur le commit `f5f550a` de ce lot, arbre propre (charge 609 %
+au départ, 744 % après) : `T3DD_PREP_COMPILATION_LEAVES=a-types,b-types,h-a,witness
+T3DD_PREP_COMPILATION_TRIALS=2 T3DD_BENCH_COOLDOWN_SECONDS=0`, `--trial` (62 s), sans
+`T3DD_PREP_COMPILATION_RELEASE_LEAVES`. Le banc a démarré (avant cette correction, ce défaut
+le refusait) et a construit en `release` et pesé les seules feuilles pesables mesurées,
+`h-a` et `witness` ; leurs exécutables ont la même taille aux deux essais (H-A 370 240 octets,
+le témoin 285 920, l'écart 84 320) ; avec deux essais, sous le minimum de trois, la règle (a)
+dit `not measured` sur ses deux lectures ; aucun build n'a attendu le verrou de Cargo. Ce n'est
+pas une mesure : la machine n'était pas au repos.

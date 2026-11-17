@@ -265,24 +265,24 @@ Sans objet : un banc préparatoire compare des bibliothèques tierces.
 
 ## Essai à blanc
 
-Le 2026-11-17, sur la machine de référence occupée par d'autres travaux (charge 758 % au
-départ), lancé depuis une session d'agent, sur le code corrigé après la première relecture
-complète : `T3DD_PREP_REVEIL_WAKES=200 T3DD_PREP_REVEIL_RATES=120,1000
+Le 2026-11-17, sur la machine de référence très occupée par d'autres travaux (charge 800 % au
+départ, 1 067 % après), lancé depuis une session d'agent, sur le commit `f5f550a` de ce lot,
+arbre propre : `T3DD_PREP_REVEIL_WAKES=200 T3DD_PREP_REVEIL_RATES=120,1000
 T3DD_PREP_REVEIL_WARMUP=5 T3DD_PREP_REVEIL_CONTENTION_CALLS=2000 T3DD_PREP_REVEIL_RUNS=2
 T3DD_PREP_REVEIL_ALLOC_WAKES=200 T3DD_PREP_REVEIL_ALLOC_CONTENTION_CALLS=500
 T3DD_PREP_REVEIL_REST_SECONDS=2 T3DD_PREP_REVEIL_REST_SETTLE_SECONDS=1
-T3DD_PREP_REVEIL_REST_RUNS=1`, `--trial` (66 s de mesure). Il a montré que les deux builds
-ont le niveau demandé et comptent ou non les allocations comme voulu ; que chaque candidate
-réveille son réveillé et que **chaque réveil chronométré est vu, avec sa latence** (aucun
-réveil non vu, 200 latences sur 200 dans chaque série, C1 et C3 compris, cœurs libres et
-saturés) ; que des réveils partent en retard sur leur frontière (sur cœurs libres, de 0 à 8
-sur 200 hors T, quand le réveil précédent mettait plus d'une période à être vu, sur cette
-machine occupée), et qu'ils ne partent plus en rafale ; que les séries de contrôle en
-`standard` se lancent pour les candidates dont la latence ne tient pas, et sortent à part ;
-que la contention se chronomètre par blocs de 32, refus à part (seule C3 en a) ; que les
-allocations se comptent (nulles pour A1, B1, C1, C2, T ; non nulles pour C3, cadencé et sous
-contention) et que `stats_alloc` est dans les versions relevées ; que les formes au repos ont
-les threads attendus (A : 3 sans client, 5 avec 2 ; B et C : 2, thread principal compris) et
-écrivent la classe posée par chacun ; que les classes appliquées sont écrites dans chaque
-série ; que les règles sortent. La machine n'était pas au repos et le banc n'était pas au
-premier plan : aucun chiffre n'est une mesure, aucun n'est publié.
+T3DD_PREP_REVEIL_REST_RUNS=1 T3DD_BENCH_COOLDOWN_SECONDS=0`, `--trial` (89 s de mesure). Il a
+montré que les deux builds ont le niveau demandé et comptent ou non les allocations comme
+voulu ; que chaque candidate réveille son réveillé et que **chaque réveil chronométré est vu,
+avec sa latence** (aucun réveil non vu, 200 latences sur 200 dans chaque série, cœurs libres
+et saturés) ; que les réveils en retard sont comptés (sur cœurs libres, de 20 à 35 sur 200 à
+120 par seconde et de 98 à 121 à 1 000 par seconde hors T, sur cette machine chargée) ; que les
+séries de contrôle en `standard` se lancent et sortent à part ; que la contention se publie
+par bloc, sans division (blocs tous donnés, au p99 et au max : de 2,8 et 3,2 µs pour A1 à 6,1
+et 13,3 ms pour B1), avec la moyenne par appel à part, refus à part (seule C3 en a) ; que les
+appels sont arrondis au bloc entier (2 048 par réveilleur pour 2 000 demandés) ; que les
+formes au repos ont les threads attendus et publient le temps utilisateur, le temps système et
+les changements de contexte forcés de chaque lancement ; qu'aucune série n'a d'info qui change
+d'un lancement à l'autre (`info_by_run` absent) ; que les règles sortent. La machine n'était
+pas au repos et le banc n'était pas au premier plan : aucun chiffre n'est une mesure, aucun
+n'est publié.
