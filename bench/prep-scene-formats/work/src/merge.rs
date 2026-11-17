@@ -349,7 +349,6 @@ fn trial(p: &Params, number: usize, dir: &Path, tallies: &mut Tallies) -> Result
         )?;
         tally.add(&outcome, &expected, objects);
     }
-    let base_by_id = base_laid.text(Order::ById, data::Siblings::Key);
     // Two neighbouring fields of the same block, layout (a), one object, nothing else.
     let target = picked[0];
     let (mut a, mut b, mut both) = (base.clone(), base.clone(), base.clone());
@@ -357,7 +356,13 @@ fn trial(p: &Params, number: usize, dir: &Path, tallies: &mut Tallies) -> Result
     change(&mut b.objects[target], "rotation", &mut rng);
     both.objects[target].position = a.objects[target].position;
     both.objects[target].rotation = b.objects[target].rotation;
-    let outcome = merge_file(&p.git, dir, &text_by_id(&a), &base_by_id, &text_by_id(&b))?;
+    let outcome = merge_file(
+        &p.git,
+        dir,
+        &text_by_id(&a),
+        &base_laid.text(Order::ById, data::Siblings::Key),
+        &text_by_id(&b),
+    )?;
     let expected = [text_by_id(&both)];
     tallies
         .neighbours

@@ -267,8 +267,9 @@ ses seuils (`result.results.reading_aid`), et chaque comparaison avec son verdic
   et au moins une passe avant ses échantillons ; le nombre de passes par échantillon est
   calibré, à l'allure de toutes les passes de l'échauffement après la première, froide (elle
   seule tant qu'aucune autre n'a tourné) ; la même allure taille les lots de l'échauffement.
-  Un échantillon dure ainsi au moins `T3DD_PREP_SCENE_FORMATS_SAMPLE_MS` (200 ms). À 10⁶ objets, une passe dure plus : un échantillon est une passe. Une passe non
-  chronométrée précède chaque échantillon (pour qu'il parte de ses propres données en cache et
+  Un échantillon dure ainsi au moins `T3DD_PREP_SCENE_FORMATS_SAMPLE_MS` (200 ms). À 10⁶
+  objets, une passe dure plus : un échantillon est une passe. Une passe non chronométrée
+  précède chaque échantillon (pour qu'il parte de ses propres données en cache et
   de ses tampons déjà grandis). La durée réelle d'échauffement est écrite (`warmup_spent_ms`).
 - **Échantillons.** 15 par cas (au moins 10 pour une mesure), pris par tours : à chaque tour,
   un échantillon de chaque cas, dans un ordre tiré à nouveau. Pour Q-SC1, les quatre lectures
@@ -393,8 +394,7 @@ dossier brut, écrites au fur et à mesure : un JSON par partie et par lancement
 de mémoire (`peak-<cas>-<objets>.json`), `kdl-by-size.json` et le journal des parties
 (`parts.json`), réécrit après chaque partie. Si une partie échoue, la commande écrit en plus
 `measured-before-the-failure.json` (tout ce qui a été mesuré avant, et le journal ; rien
-n'est écrit si rien n'a été mesuré) ; le
-résultat mis de côté (`failed.json`, écrit par `bench/shared/`) ne porte que le message
+n'est écrit si rien n'a été mesuré) ; le résultat mis de côté (`failed.json`, écrit par `bench/shared/`) ne porte que le message
 d'arrêt, qui nomme les parties faites et ce fichier. Les chemins sous le dossier personnel sont
 écrits `<home>`.
 
@@ -444,7 +444,8 @@ Total de la mesure : 65 à 90 min, après les builds, la pause et l'attente.
   il peut rendre la main avant la fin des écritures), un `sync_all` sur le dossier le rend
   durable quand il peut l'être, et en dernier un `sync_all` sur un petit fichier témoin du
   dossier (`F_FULLFSYNC`) vide la file du disque et l'attend, que le dossier se synchronise ou
-  non : chaque enregistrement part d'un disque propre. L'ordre des configurations reste tiré à chaque tour.
+  non : chaque enregistrement part d'un disque propre. L'ordre des configurations reste tiré
+  à chaque tour.
 - **Q-SC3** mesure le processus entier : la référence (le fichier chargé, non lu) retire le
   programme et le texte ; ce qui reste comprend aussi ce que l'allocateur garde sans le
   rendre. La règle 1 dit « mémoire de pointe ≤ 1,5 fois la taille du fichier » sans dire si le

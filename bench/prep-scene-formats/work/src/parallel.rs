@@ -73,7 +73,7 @@ pub fn parallel(
     let toml = load(&file(dir, n, "toml"))?;
     let jsonl = load(&file(dir, n, "jsonl"))?;
     let finder = events::finder();
-    // The blocks counted once, for the result; every parallel pass cuts again.
+    // The blocks counted once, for the result; the parallel passes find their slices by probing.
     let mut starts = Vec::new();
     events::cut(toml.as_bytes(), Cut::Memmem, &finder, &mut starts);
     let blocks = starts.len();
