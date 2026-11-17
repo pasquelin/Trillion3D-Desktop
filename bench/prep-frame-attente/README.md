@@ -299,7 +299,7 @@ ramène le temps à 152 octets.
   aucune ne grandit entre deux réveils.
 - **L'horloge.** `Instant` avance par pas ; le banc relève ce pas sur la machine
   (`clock_tick_ns`, plus bas), et la note de Q-W4 le donne tel qu'il l'a mesuré, aucun chiffre
-  écrit d'avance (l'essai à blanc en 1.99.1 a relevé 41 ns : pas une mesure). Un appel isolé
+  écrit d'avance (l'essai à blanc en 1.100.0 a relevé 41 ns : pas une mesure). Un appel isolé
   plus court est donc chronométré au pas près : les médianes du coût côté
   réveilleur avancent par pas entiers. La moyenne, elle, n'a pas ce biais (le départ tombe au
   hasard dans un pas) : le banc publie la moyenne du coût, moins la moyenne d'une paire vide
@@ -621,25 +621,28 @@ chez nous).
 
 ## Essai à blanc
 
-Le 2026-11-17, sur la machine de référence, sur le commit `2bcf6b1` (les corrections du
-troisième tour de relecture complète), par la commande du banc avec `--trial` et des réglages
-réduits (deux échéances relatives, 1 ms et 8,333 ms, 20 attentes ; une grille de 1 s à
-120 Hz ; 200 réveils en tours de 100 ; deux périodes de 2 s, « aucune » et 16,667 ms ; deux
-tailles, 10³ et 10⁶, sur 1 et 4 threads, plus les 8 workers de frame), environ 66 s de
-lancement, 72 s en tout. Ce n'est pas une mesure. Il a montré que le programme se construit
-au niveau `apple-m1` (la commande de build le dit ; `result.compiled` lit `neon` sans `bf16`
-ni `i8mm`, que le niveau de la M2 ajouterait), sans assertion de débogage
+Le 2026-11-17, sur la machine de référence, sur le commit `880f6f5` (les corrections de la
+conformité), en Rust 1.100.0 (DEC-118 ; `result.toolchain` le dit), par la commande du banc
+avec `--trial`, une sortie hors de `bench/resultats/` et des réglages réduits (deux
+échéances relatives, 1 ms et 8,333 ms, 20 attentes ; une grille de 1 s à 120 Hz ; 200
+réveils en tours de 100 ; deux périodes de 2 s, « aucune » et 16,667 ms ; deux tailles, 10³
+et 10⁶, sur 1 et 4 threads, plus les 8 workers de frame), environ 66 s de lancement, 73 s en
+tout. Ce n'est pas une mesure. Il a montré que le programme se construit au niveau
+`apple-m1` (la commande de build le dit ; `result.compiled` lit `neon` sans `bf16` ni
+`i8mm`, que le niveau de la M2 ajouterait), sans assertion de débogage
 (`debug_assertions: false`) ; que les trois charges, les neuf formes, les trois réveils dans
 les quatre états, le processus qui dort sous `top` et les deux passes tournent jusqu'au bout,
 sans réveil refusé ni perdu, sans retour sans réveil, sans réveil trouvé émis avant
 l'attente ; que chaque série de 20 attentes se dit sous-échantillonnée et publie son p99,9 à
-`null` ; que le pas de l'horloge relevé vaut 41 ns ; que les conditions relevées après chaque
-période de la partie C ne voient plus le programme mesuré (ni dans les bancs en cours, ni
-dans les processus les plus occupés) ; que `result.noise_rule` dit ce que lit Q-W4 et que sa
-note écrit le facteur de la règle ; que `result.questions` sort pour chaque question (Q-W3 ne
-liste aucun état manquant ; Q-W4 lit ses huit comparaisons « dans le bruit ») ; et que le
-JSON a tous ses champs. Il redit, comme les essais précédents, un retard au réveil de W1 et
-de W2 d'environ un quart de l'échéance (médianes de 22 à 26 % sous `A-repos`, à 1 ms et
-8,333 ms ; voir « Pièges connus »). La machine n'était pas au repos (d'autres sessions
-travaillaient : charge de 169 % avant le lancement, 230 % après) : aucun de ses chiffres
-n'est une mesure, aucun n'est publié.
+`null` ; que le pas de l'horloge relevé vaut 41 ns, et que la note de Q-W4 écrit ce pas
+relevé ; que le nombre de paires d'horloge est écrit `bench_settings.b.clock_pairs` ; que
+les conditions relevées après chaque période de la partie C ne voient plus le programme
+mesuré (ni dans les bancs en cours, ni dans les processus les plus occupés) ; que
+`result.noise_rule` dit ce que lit Q-W4 et que sa note écrit le facteur de la règle ; que
+`result.questions` sort pour chaque question (Q-W3 ne liste aucun état manquant ; Q-W4 lit
+ses huit comparaisons « dans le bruit ») ; et que le JSON a tous ses champs. Le retard au
+réveil de W1 et de W2 y vaut environ un quart de l'échéance (médianes de 25 à 26 % sous
+`A-repos`, à 1 ms et 8,333 ms ; 21 à 26 % sous les deux autres charges ; voir « Pièges
+connus »). La machine n'était pas au repos (d'autres sessions travaillaient : charge de
+117 % avant le lancement, 75 % après) : aucun de ses chiffres n'est une mesure, aucun n'est
+publié.
