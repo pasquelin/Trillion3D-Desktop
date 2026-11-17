@@ -591,7 +591,7 @@ blank_or_comment='^[[:space:]]*(#.*)?$'
 # bare `workspace.` or `lints.` before the name that counts.
 quoted_part='"([^"\\]|\\.)*"|'\''[^'\'']*'\'''
 counting_prefix='((workspace|lints)[[:space:]]*\.[[:space:]]*)*'
-table_header='^[[:space:]]*\[\[?(([^]"'\'']|'"$quoted_part"')*)\]\]?[[:space:]]*(#.*)?$'
+table_header='^[[:space:]]*\[\[?(([^]"'\'',]|'"$quoted_part"')*)\]\]?[[:space:]]*(#.*)?$'
 quoted_header='^[[:space:]]*\[\[?[[:space:]]*'"$counting_prefix"'["'\'']'
 quoted_root_key='^[[:space:]]*'"$counting_prefix"'('"$quoted_part"')[[:space:]]*[.=]'
 workspace_true='^[[:space:]]*workspace[[:space:]]*=[[:space:]]*true[[:space:]]*(#.*)?$'
@@ -606,7 +606,9 @@ manifest_lints_fault() {
         if [[ $line =~ $table_header ]]; then
             # The name without blanks: `[ package ]` is `[package]`.
             table="${BASH_REMATCH[1]//[[:space:]]/}"
-            # Tried on a header only: an element of a nested array is not a name.
+            # Tried on a header only. An element of an array that holds a comma outside
+            # quotes is not taken for a header (a name never does); an element alone, such
+            # as `[1]`, still is, until a true TOML reader replaces this one.
             if [[ $line =~ $quoted_header ]]; then
                 error "$1: a table name in quotes: write the table or key name without quotes"
                 return 0
@@ -652,17 +654,20 @@ manifest_lints_fault() {
     fi
 }
 
-# manifest_lints_fault is tried first on five manifests, each read in a subshell so that
+# manifest_lints_fault is tried first on six manifests, each read in a subshell so that
 # its verdict, what it prints, does not count. Refused: a package with the workspace's
-# lints it does not inherit; a quoted table name, and a quoted key at the root, each of
-# which only its own pattern refuses. Accepted: a virtual manifest with the workspace's
-# lints; a member with target tables, whose names need quotes, one of them holding a `]`
-# that must not end the header (else its line would fall into the `[lints]` before it).
+# lints it does not inherit; a quoted table name, a quoted name after `workspace.`, and a
+# quoted key at the root, each of which only its own pattern refuses. Accepted: a virtual
+# manifest with the workspace's lints; a member with target tables, whose names need
+# quotes, one of them holding a `]` that must not end the header (else its line would
+# fall into the `[lints]` before it).
 if probe_folder="$(mktemp -d "${temporary_folder%/}/t3dd-conformity.XXXXXX")"; then
     printf '%s\n' 'package.name = "probe"' '[workspace]' '[workspace.lints.rust]' 'unsafe_code = "forbid"' \
         > "$probe_folder/not-inherited.toml"
-    printf '%s\n' '[package]' 'name = "probe"' '["workspace"]' "['workspace'.lints.rust]" 'unsafe_code = "allow"' \
-        '[lints]' 'workspace = true' > "$probe_folder/quoted-table.toml"
+    printf '%s\n' '[package]' 'name = "probe"' '["workspace"]' '[lints]' 'workspace = true' \
+        > "$probe_folder/quoted-table.toml"
+    printf '%s\n' '[package]' 'name = "probe"' '[lints]' 'workspace = true' "[workspace.'lints'.rust]" \
+        'unsafe_code = "allow"' > "$probe_folder/quoted-after-prefix.toml"
     printf '%s\n' '"package".name = "probe"' '[workspace]' '[workspace.lints.rust]' 'unsafe_code = "forbid"' \
         > "$probe_folder/quoted-key.toml"
     printf '%s\n' '[workspace]' '[workspace.lints.rust]' 'unsafe_code = "forbid"' \
@@ -670,7 +675,8 @@ if probe_folder="$(mktemp -d "${temporary_folder%/}/t3dd-conformity.XXXXXX")"; t
     printf '%s\n' '[package]' 'name = "probe"' '[lints]' 'workspace = true' \
         "[target.'cfg(feature = \"]\")'.dependencies]" "[target.'cfg(unix)'.dependencies]" \
         > "$probe_folder/target-table.toml"
-    for probe in not-inherited:refused quoted-table:refused quoted-key:refused virtual:accepted target-table:accepted; do
+    for probe in not-inherited:refused quoted-table:refused quoted-after-prefix:refused quoted-key:refused \
+        virtual:accepted target-table:accepted; do
         probe_file="$probe_folder/${probe%%:*}.toml"
         expected="${probe#*:}"
         r="$(manifest_lints_fault "$probe_file")"
