@@ -1,0 +1,1419 @@
+//! Part A: storage and traversal, one thread (A7 apart, in `part_a7.rs`). Every candidate
+//! gets the same population, in the same order, and does the same work: the same arithmetic in
+//! the same order of operations, the same handles in the same shuffled order, the same
+//! entities changed.
+
+use crate::components::{Health, HealthSummarised, Mass, Position, Velocity};
+use crate::data::{Population, Rng};
+use crate::kernel::{Case, IntegrationCheck, Kernel, Metric, Written, timed_whole};
+use crate::t1::{self, ChunkRule, Handle};
+use crate::t1b::{self, CellWorld};
+use crate::worlds::{self, Shape};
+use serde_json::{Value, json};
+use std::hint::black_box;
+use std::time::{Duration, Instant};
+
+// --- Integration: `p += v * dt` (A1, A2, B1) -------------------------------------------------
+
+/// An integration load: `step` runs one pass with the given step; `position_of` reads the
+/// position of the entity of rank `i` for the check.
+struct Integrate<S, F, G> {
+    state: S,
+    step: F,
+    position_of: G,
+    n: usize,
+    passes: u64,
+    check: IntegrationCheck,
+    failed: bool,
+}
+
+impl<S, F, G> Kernel for Integrate<S, F, G>
+where
+    F: FnMut(&mut S, f32) -> bool,
+    G: Fn(&S, usize) -> Option<Position>,
+{
+    fn metrics(&self) -> Vec<Metric> {
+        vec![Metric::new("pass", "entity", self.n)]
+    }
+
+    fn run(&mut self, passes: u64, times: &mut [Duration]) {
+        let (state, step, failed) = (&mut self.state, &mut self.step, &mut self.failed);
+        timed_whole(times, passes, &mut self.passes, |pass| {
+            *failed |= !step(state, crate::components::step_of_pass(pass));
+        });
+    }
+
+    fn check(&mut self) -> Result<(), String> {
+        if self.failed {
+            return Err("a pass failed".into());
+        }
+        let (state, position_of) = (&self.state, &self.position_of);
+        self.check.verify(self.passes, |i| position_of(state, i))
+    }
+}
+
+pub(crate) fn integrate_kernel<S: 'static>(
+    state: S,
+    pop: &Population,
+    step: impl FnMut(&mut S, f32) -> bool + 'static,
+    position_of: impl Fn(&S, usize) -> Option<Position> + 'static,
+) -> Box<dyn Kernel> {
+    Box::new(Integrate {
+        state,
+        step,
+        position_of,
+        n: pop.len(),
+        passes: 0,
+        check: IntegrationCheck::new(&pop.positions, &pop.velocities),
+        failed: false,
+    })
+}
+
+/// The position of an entity of the witness T1.
+pub fn t1_position(w: &t1::World, h: Handle) -> Option<Position> {
+    let (a, row) = w.locate(h)?;
+    w.store::<Position>()?.get(a, row).copied()
+}
+
+/// The position of an entity of the witness T1-B.
+pub fn t1b_position(w: &CellWorld, h: Handle) -> Option<Position> {
+    let (a, row) = w.locate(h)?;
+    let store = w.store::<Position>().ok()?;
+    let column = store.column(a)?;
+    let (c, r) = column.locate(row);
+    let chunk = column.chunks.get(c)?.try_borrow().ok()?;
+    chunk.rows.get(r).copied()
+}
+
+/// Which forms of each candidate an integration group builds.
+pub struct Forms {
+    pub t0: bool,
+    pub t1: &'static [T1Form],
+    pub t1b: bool,
+    pub libraries: bool,
+}
+
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub enum T1Form {
+    /// Slices of each chunk, the chunk marked at once (`write_all`).
+    RawSlices,
+    /// Slices of each chunk, each row marked when it changes, without a branch.
+    TrackedSlices,
+    /// Row by row, a row marked when it is really written.
+    Rows,
+}
+
+impl T1Form {
+    fn name(self) -> &'static str {
+        match self {
+            T1Form::RawSlices => "slices-raw",
+            T1Form::TrackedSlices => "slices-tracked",
+            T1Form::Rows => "rows",
+        }
+    }
+}
+
+/// The integration cases of one group: every form asked, on the same population.
+pub fn integration_cases(
+    part: &'static str,
+    op: &'static str,
+    pop: &Population,
+    shape: Shape,
+    rule: ChunkRule,
+    forms: &Forms,
+    label: &str,
+) -> Result<Vec<Case>, String> {
+    let n = pop.len();
+    let bits = t1::bit(t1::POSITION) | t1::bit(t1::VELOCITY);
+    let config = json!({ "shape": shape.name(), "chunk": label });
+    let mut cases = Vec::new();
+    let case = |candidate: &'static str, form: &str, how: &'static str, kernel| Case {
+        part,
+        op,
+        n,
+        candidate,
+        form: if label.is_empty() {
+            form.to_owned()
+        } else {
+            format!("{form}@{label}")
+        },
+        how,
+        config: config.clone(),
+        kernel,
+    };
+    if forms.t0 {
+        let t0 = worlds::t0(pop, shape);
+        cases.push(case(
+            "t0",
+            "slices",
+            "reference loop: one Vec per type, zipped",
+            integrate_kernel(
+                t0,
+                pop,
+                |s: &mut worlds::T0, dt| {
+                    for (p, v) in s.positions.iter_mut().zip(&s.velocities) {
+                        *p = p.integrated(v, dt);
+                    }
+                    true
+                },
+                |s: &worlds::T0, i| s.positions.get(i).copied(),
+            ),
+        ));
+    }
+    for &form in forms.t1 {
+        let (w, handles) = worlds::t1(pop, shape, rule)?;
+        let archetypes = w.matching(bits);
+        cases.push(case(
+            "t1",
+            form.name(),
+            "reference loop over the chunks of the witness",
+            integrate_kernel(
+                (w, archetypes, handles),
+                pop,
+                move |s: &mut (t1::World, Vec<usize>, Vec<Handle>), dt| {
+                    match form {
+                        T1Form::RawSlices => t1::integrate_raw(&mut s.0, &s.1, dt),
+                        T1Form::TrackedSlices => {
+                            t1::integrate_tracked(&mut s.0, &s.1, dt, t1::Tracking::Slice)
+                        }
+                        T1Form::Rows => {
+                            t1::integrate_tracked(&mut s.0, &s.1, dt, t1::Tracking::Rows)
+                        }
+                    }
+                    .is_some()
+                },
+                |s, i| t1_position(&s.0, *s.2.get(i)?),
+            ),
+        ));
+    }
+    if forms.t1b {
+        let (w, handles) = worlds::t1(pop, shape, rule)?;
+        let archetypes = w.matching(bits);
+        let cells = CellWorld::from_world(w);
+        let counts = archetypes
+            .iter()
+            .map(|&a| t1b::chunk_count(&cells, a))
+            .collect::<Result<Vec<_>, _>>()
+            .map_err(|e| format!("T1-B: {e:?}"))?;
+        cases.push(case(
+            "t1b",
+            "slices-raw",
+            "reference loop over the chunks, each store and chunk borrowed through its cell",
+            integrate_kernel(
+                (cells, archetypes, counts, handles, 1u64),
+                pop,
+                |s: &mut (CellWorld, Vec<usize>, Vec<usize>, Vec<Handle>, u64), dt| {
+                    s.4 += 1;
+                    s.1.iter()
+                        .zip(&s.2)
+                        .all(|(&a, &c)| t1b::integrate_range(&s.0, a, 0..c, dt, s.4, false).is_ok())
+                },
+                |s, i| t1b_position(&s.0, *s.3.get(i)?),
+            ),
+        ));
+    }
+    if forms.libraries {
+        cases.extend(library_integration(
+            pop,
+            shape,
+            &|candidate, form, how, kernel| case(candidate, form, how, kernel),
+        )?);
+    }
+    Ok(cases)
+}
+
+pub(crate) type BevyIntegrate = (
+    bevy_ecs::world::World,
+    bevy_ecs::query::QueryState<(Written<'static, Position>, &'static Velocity)>,
+    Vec<bevy_ecs::entity::Entity>,
+);
+type HecsIntegrate = (
+    hecs::World,
+    hecs::PreparedQuery<(Written<'static, Position>, &'static Velocity)>,
+    Vec<hecs::Entity>,
+);
+
+fn bevy_position(s: &BevyIntegrate, i: usize) -> Option<Position> {
+    s.0.get::<Position>(*s.2.get(i)?).copied()
+}
+
+fn hecs_position(s: &HecsIntegrate, i: usize) -> Option<Position> {
+    s.0.get::<&Position>(*s.2.get(i)?).ok().map(|p| *p)
+}
+
+fn bevy_state(pop: &Population, shape: Shape) -> Result<BevyIntegrate, String> {
+    let (mut w, entities) = worlds::bevy(pop, shape)?;
+    let state = w.query::<(&mut Position, &Velocity)>();
+    Ok((w, state, entities))
+}
+
+fn hecs_state(pop: &Population, shape: Shape) -> Result<HecsIntegrate, String> {
+    let (w, entities) = worlds::hecs(pop, shape)?;
+    Ok((w, hecs::PreparedQuery::new(), entities))
+}
+
+/// Makes a case of a group from its candidate, form, description and load.
+type CaseMaker<'a> = dyn Fn(&'static str, &str, &'static str, Box<dyn Kernel>) -> Case + 'a;
+
+/// The integration forms of `bevy_ecs` and `hecs`.
+fn library_integration(
+    pop: &Population,
+    shape: Shape,
+    case: &CaseMaker,
+) -> Result<Vec<Case>, String> {
+    Ok(vec![
+        case(
+            "bevy_ecs",
+            "rows",
+            "its query, entity by entity (`QueryState::iter_mut`), each row marked by `Mut`",
+            integrate_kernel(
+                bevy_state(pop, shape)?,
+                pop,
+                |s: &mut BevyIntegrate, dt| {
+                    for (mut p, v) in s.1.iter_mut(&mut s.0) {
+                        *p = p.integrated(v, dt);
+                    }
+                    true
+                },
+                bevy_position,
+            ),
+        ),
+        case(
+            "bevy_ecs",
+            "slices",
+            "its contiguous query (`QueryState::contiguous_iter_mut`), slices of each table, every row marked",
+            integrate_kernel(
+                bevy_state(pop, shape)?,
+                pop,
+                |s: &mut BevyIntegrate, dt| {
+                    let Ok(tables) = s.1.contiguous_iter_mut(&mut s.0) else {
+                        return false;
+                    };
+                    for (mut ps, vs) in tables {
+                        let ps: &mut [Position] = &mut ps;
+                        for (p, v) in ps.iter_mut().zip(vs) {
+                            *p = p.integrated(v, dt);
+                        }
+                    }
+                    true
+                },
+                bevy_position,
+            ),
+        ),
+        case(
+            "hecs",
+            "rows",
+            "its prepared query on `&mut World` (`PreparedQuery::query_mut`), entity by entity, no run-time borrow",
+            integrate_kernel(
+                hecs_state(pop, shape)?,
+                pop,
+                |s: &mut HecsIntegrate, dt| {
+                    for (p, v) in s.1.query_mut(&mut s.0) {
+                        *p = p.integrated(v, dt);
+                    }
+                    true
+                },
+                hecs_position,
+            ),
+        ),
+        case(
+            "hecs",
+            "rows-shared",
+            "its prepared query on `&World` (`PreparedQuery::query`), the form of the switch: borrows checked at run time",
+            integrate_kernel(
+                hecs_state(pop, shape)?,
+                pop,
+                |s: &mut HecsIntegrate, dt| {
+                    let mut borrowed = s.1.query(&s.0);
+                    for (p, v) in borrowed.iter() {
+                        *p = p.integrated(v, dt);
+                    }
+                    true
+                },
+                hecs_position,
+            ),
+        ),
+        case(
+            "hecs",
+            "slices-shared",
+            "the columns of each archetype on `&World` (`Archetype::get`), borrowed at run time, zipped",
+            integrate_kernel(
+                hecs_state(pop, shape)?,
+                pop,
+                |s: &mut HecsIntegrate, dt| {
+                    for a in s.0.archetypes() {
+                        let (Some(mut ps), Some(vs)) =
+                            (a.get::<&mut Position>(), a.get::<&Velocity>())
+                        else {
+                            continue;
+                        };
+                        for (p, v) in ps.iter_mut().zip(vs.iter()) {
+                            *p = p.integrated(v, dt);
+                        }
+                    }
+                    true
+                },
+                hecs_position,
+            ),
+        ),
+    ])
+}
+
+// --- A3: reads by handle -------------------------------------------------------------------
+
+/// A load of reads: `step` sums the `Health` of every handle, in their order.
+struct Reads<S, F> {
+    state: S,
+    step: F,
+    n: usize,
+    expected: f32,
+    last: Option<f32>,
+}
+
+impl<S, F: FnMut(&mut S) -> Option<f32>> Kernel for Reads<S, F> {
+    fn metrics(&self) -> Vec<Metric> {
+        vec![Metric::new("pass", "read", self.n)]
+    }
+
+    fn run(&mut self, passes: u64, times: &mut [Duration]) {
+        let (state, step, last) = (&mut self.state, &mut self.step, &mut self.last);
+        let mut done = 0;
+        timed_whole(times, passes, &mut done, |_| {
+            *last = black_box(step(state));
+        });
+    }
+
+    fn check(&mut self) -> Result<(), String> {
+        match self.last {
+            Some(sum) if sum.to_bits() == self.expected.to_bits() => Ok(()),
+            got => Err(format!("sum {got:?}, expected {}", self.expected)),
+        }
+    }
+}
+
+fn reads<S: 'static>(
+    state: S,
+    n: usize,
+    expected: f32,
+    step: impl FnMut(&mut S) -> Option<f32> + 'static,
+) -> Box<dyn Kernel> {
+    Box::new(Reads {
+        state,
+        step,
+        n,
+        expected,
+        last: None,
+    })
+}
+
+/// A3 and B1 A3: the `Health` of every entity read through its handle, in a shuffled order.
+pub fn read_cases(
+    part: &'static str,
+    pop: &Population,
+    seed: u64,
+    rule: ChunkRule,
+    label: &str,
+    all: bool,
+) -> Result<Vec<Case>, String> {
+    let n = pop.len();
+    let order = Rng::new(seed, "A3 order").permutation(n);
+    let expected = order.iter().fold(0.0f32, |s, &i| s + pop.healths[i].0);
+    let config = json!({ "shape": Shape::Tagged.name(), "order": "shuffled", "chunk": label });
+    let case = |candidate: &'static str, form: &str, how: &'static str, kernel| Case {
+        part,
+        op: "A3",
+        n,
+        candidate,
+        form: if label.is_empty() {
+            form.to_owned()
+        } else {
+            format!("{form}@{label}")
+        },
+        how,
+        config: config.clone(),
+        kernel,
+    };
+    let mut cases = Vec::new();
+    {
+        let (w, handles) = worlds::t1(pop, Shape::Tagged, rule)?;
+        let hs: Vec<Handle> = order.iter().map(|&i| handles[i]).collect();
+        cases.push(case(
+            "t1",
+            "get",
+            "reference loop: entity table, the store's column of the archetype, chunk, row",
+            reads((w, hs), n, expected, |s: &mut (t1::World, Vec<Handle>)| {
+                let (w, hs) = (&s.0, &s.1);
+                let store = w.store::<Health>()?;
+                let mut sum = 0.0f32;
+                for &h in hs {
+                    let (a, row) = w.locate(h)?;
+                    sum += store.get(a, row)?.0;
+                }
+                Some(sum)
+            }),
+        ));
+    }
+    if all {
+        let (w, handles) = worlds::t1(pop, Shape::Tagged, rule)?;
+        let hs: Vec<Handle> = order.iter().map(|&i| handles[i]).collect();
+        cases.push(case(
+            "t1b",
+            "get",
+            "reference loop: the store borrowed once, each chunk borrowed shared per read",
+            reads(
+                (CellWorld::from_world(w), hs),
+                n,
+                expected,
+                |s: &mut (CellWorld, Vec<Handle>)| t1b::read_health(&s.0, &s.1).ok(),
+            ),
+        ));
+        let t0 = worlds::t0(pop, Shape::Tagged);
+        cases.push(case(
+            "t0",
+            "index",
+            "reference loop: an index into one Vec",
+            reads(
+                (t0, order.clone()),
+                n,
+                expected,
+                |s: &mut (worlds::T0, Vec<usize>)| {
+                    let mut sum = 0.0f32;
+                    for &i in &s.1 {
+                        sum += s.0.healths.get(i)?.0;
+                    }
+                    Some(sum)
+                },
+            ),
+        ));
+        let (mut w, entities) = worlds::bevy(pop, Shape::Tagged)?;
+        let es: Vec<_> = order.iter().map(|&i| entities[i]).collect();
+        let state = w.query::<&Health>();
+        cases.push(case(
+            "bevy_ecs",
+            "get",
+            "its query's `get` (`QueryState::query_manual`, then `Query::get`)",
+            reads(
+                (w, state, es),
+                n,
+                expected,
+                |s: &mut (
+                    bevy_ecs::world::World,
+                    bevy_ecs::query::QueryState<&'static Health>,
+                    Vec<bevy_ecs::entity::Entity>,
+                )| {
+                    let q = s.1.query_manual(&s.0);
+                    let mut sum = 0.0f32;
+                    for &e in &s.2 {
+                        sum += q.get(e).ok()?.0;
+                    }
+                    Some(sum)
+                },
+            ),
+        ));
+        for shared in [false, true] {
+            let (w, entities) = worlds::hecs(pop, Shape::Tagged)?;
+            let es: Vec<_> = order.iter().map(|&i| entities[i]).collect();
+            let kernel = if shared {
+                reads(
+                    (w, es),
+                    n,
+                    expected,
+                    |s: &mut (hecs::World, Vec<hecs::Entity>)| {
+                        let view = s.0.view::<&Health>();
+                        let mut sum = 0.0f32;
+                        for &e in &s.1 {
+                            sum += view.get(e)?.0;
+                        }
+                        Some(sum)
+                    },
+                )
+            } else {
+                reads(
+                    (w, hecs::PreparedQuery::<&Health>::new(), es),
+                    n,
+                    expected,
+                    |s: &mut (
+                        hecs::World,
+                        hecs::PreparedQuery<&'static Health>,
+                        Vec<hecs::Entity>,
+                    )| {
+                        let view = s.1.view_mut(&mut s.0);
+                        let mut sum = 0.0f32;
+                        for &e in &s.2 {
+                            sum += view.get(e)?.0;
+                        }
+                        Some(sum)
+                    },
+                )
+            };
+            cases.push(case(
+                "hecs",
+                if shared { "view-shared" } else { "view" },
+                if shared {
+                    "its view on `&World` (`World::view`), the form of the switch: one borrow per pass"
+                } else {
+                    "its prepared view on `&mut World` (`PreparedQuery::view_mut`, then `get`)"
+                },
+                kernel,
+            ));
+        }
+    }
+    Ok(cases)
+}
+
+// --- A4: add then remove `Mass` through each candidate's deferred queue -------------------------
+
+/// A load of structural changes: `pass` queues the additions and applies them, then the
+/// removals; `holders` counts the entities with `Mass`.
+struct Changes<S, F, H> {
+    state: S,
+    pass: F,
+    holders: H,
+    picked: usize,
+    failed: bool,
+}
+
+impl<S, F: FnMut(&mut S, bool) -> bool, H: Fn(&mut S) -> usize> Kernel for Changes<S, F, H> {
+    fn metrics(&self) -> Vec<Metric> {
+        vec![Metric::new("pass", "change", 2 * self.picked)]
+    }
+
+    fn run(&mut self, passes: u64, times: &mut [Duration]) {
+        let (state, pass, failed) = (&mut self.state, &mut self.pass, &mut self.failed);
+        let mut done = 0;
+        timed_whole(times, passes, &mut done, |_| {
+            *failed |= !(pass(state, true) && pass(state, false));
+        });
+    }
+
+    fn check(&mut self) -> Result<(), String> {
+        if self.failed {
+            return Err("a change was refused".into());
+        }
+        let ok = (self.pass)(&mut self.state, true);
+        let after_add = (self.holders)(&mut self.state);
+        let ok = ok && (self.pass)(&mut self.state, false);
+        let after_remove = (self.holders)(&mut self.state);
+        if ok && after_add == self.picked && after_remove == 0 {
+            Ok(())
+        } else {
+            Err(format!(
+                "with Mass after the additions: {after_add} (expected {}), after the removals: {after_remove}",
+                self.picked
+            ))
+        }
+    }
+}
+
+fn changes<S: 'static>(
+    state: S,
+    picked: usize,
+    pass: impl FnMut(&mut S, bool) -> bool + 'static,
+    holders: impl Fn(&mut S) -> usize + 'static,
+) -> Box<dyn Kernel> {
+    Box::new(Changes {
+        state,
+        pass,
+        holders,
+        picked,
+        failed: false,
+    })
+}
+
+/// The value of `Mass` given to the entity of rank `i`.
+fn mass_of(i: usize) -> Mass {
+    Mass(1.0 + (i % 7) as f32)
+}
+
+/// A4 and B1 A4: `Mass` added to `fraction` of the entities, drawn at random, then removed, by
+/// the candidate's deferred queue applied at once.
+pub fn change_cases(
+    part: &'static str,
+    pop: &Population,
+    fraction: f64,
+    seed: u64,
+    rule: ChunkRule,
+    label: &str,
+    all: bool,
+) -> Result<Vec<Case>, String> {
+    let n = pop.len();
+    // Rounded to the nearest whole entity: the count the load announces.
+    let count = (n as f64 * fraction).round() as usize;
+    let picked = Rng::new(seed, "A4 picked").pick(n, count);
+    let config = json!({ "shape": Shape::Living.name(), "fraction": fraction, "changed_entities": count, "chunk": label });
+    let case = |candidate: &'static str, form: &str, how: &'static str, kernel| Case {
+        part,
+        op: "A4",
+        n,
+        candidate,
+        form: if label.is_empty() {
+            form.to_owned()
+        } else {
+            format!("{form}@{label}")
+        },
+        how,
+        config: config.clone(),
+        kernel,
+    };
+    let mut cases = Vec::new();
+    {
+        let (w, handles) = worlds::t1(pop, Shape::Living, rule)?;
+        let hs: Vec<(Handle, Mass)> = picked.iter().map(|&i| (handles[i], mass_of(i))).collect();
+        cases.push(case(
+            "t1",
+            "deferred",
+            "reference loop: records in a Vec kept between passes, applied in order (one move per store)",
+            changes(
+                (w, hs, t1::DeferredQueue::default()),
+                count,
+                |s: &mut (t1::World, Vec<(Handle, Mass)>, t1::DeferredQueue), add| {
+                    let (w, hs, q) = (&mut s.0, &s.1, &mut s.2);
+                    if add {
+                        q.0.extend(hs.iter().map(|&(h, m)| t1::Deferred::AddMass(h, m)));
+                    } else {
+                        q.0.extend(hs.iter().map(|&(h, _)| t1::Deferred::RemoveMass(h)));
+                    }
+                    q.apply(w) == 0
+                },
+                |s| {
+                    let w = &s.0;
+                    w.matching(t1::bit(t1::MASS)).iter().map(|&a| w.archetypes[a].len()).sum()
+                },
+            ),
+        ));
+    }
+    if all {
+        let (w, entities) = worlds::bevy(pop, Shape::Living)?;
+        let es: Vec<_> = picked.iter().map(|&i| (entities[i], mass_of(i))).collect();
+        cases.push(case(
+            "bevy_ecs",
+            "commands",
+            "its command queue (`Commands` over a `CommandQueue`), applied by `CommandQueue::apply`",
+            changes(
+                (w, es, bevy_ecs::world::CommandQueue::default()),
+                count,
+                |s: &mut (bevy_ecs::world::World, Vec<(bevy_ecs::entity::Entity, Mass)>, bevy_ecs::world::CommandQueue), add| {
+                    let (w, es, q) = (&mut s.0, &s.1, &mut s.2);
+                    {
+                        let mut commands = bevy_ecs::system::Commands::new(q, w);
+                        for &(e, m) in es {
+                            if add {
+                                commands.entity(e).insert(m);
+                            } else {
+                                commands.entity(e).remove::<Mass>();
+                            }
+                        }
+                    }
+                    q.apply(w);
+                    true
+                },
+                |s| {
+                    let mut q = s.0.query::<&Mass>();
+                    q.iter(&s.0).count()
+                },
+            ),
+        ));
+        let (w, entities) = worlds::hecs(pop, Shape::Living)?;
+        let es: Vec<_> = picked.iter().map(|&i| (entities[i], mass_of(i))).collect();
+        cases.push(case(
+            "hecs",
+            "command-buffer",
+            "its command buffer (`CommandBuffer::insert_one`, `remove_one`), applied by `run_on`",
+            changes(
+                (w, es, hecs::CommandBuffer::new()),
+                count,
+                |s: &mut (hecs::World, Vec<(hecs::Entity, Mass)>, hecs::CommandBuffer), add| {
+                    let (w, es, q) = (&mut s.0, &s.1, &mut s.2);
+                    for &(e, m) in es {
+                        if add {
+                            q.insert_one(e, m);
+                        } else {
+                            q.remove_one::<Mass>(e);
+                        }
+                    }
+                    q.run_on(w);
+                    true
+                },
+                |s| s.0.query::<&Mass>().iter().count(),
+            ),
+        ));
+    }
+    Ok(cases)
+}
+
+// --- A5: creations and destructions in steady state ------------------------------------------
+
+/// A load of creations and destructions: each pass creates `fresh.len()` entities, then
+/// destroys as many drawn at random among the live ones (`picks`); the two timed apart.
+struct Lifecycle<S, C, D, L> {
+    state: S,
+    create: C,
+    destroy: D,
+    live: L,
+    fresh: Population,
+    picks: Vec<u64>,
+    base: usize,
+    failed: bool,
+}
+
+/// The rank in `0..len` given by a drawn number (by multiplication, as [`Rng::below`]).
+#[inline(always)]
+pub fn rank_of(draw: u64, len: usize) -> usize {
+    ((u128::from(draw) * len as u128) >> 64) as usize
+}
+
+impl<S, C, D, L> Kernel for Lifecycle<S, C, D, L>
+where
+    C: FnMut(&mut S, &Population) -> bool,
+    D: FnMut(&mut S, &[u64]) -> bool,
+    L: Fn(&S) -> Result<usize, String>,
+{
+    fn metrics(&self) -> Vec<Metric> {
+        vec![
+            Metric::new("create", "creation", self.fresh.len()),
+            Metric::new("destroy", "destruction", self.picks.len()),
+        ]
+    }
+
+    fn run(&mut self, passes: u64, times: &mut [Duration]) {
+        for _ in 0..passes {
+            let start = Instant::now();
+            self.failed |= !(self.create)(&mut self.state, &self.fresh);
+            let middle = Instant::now();
+            self.failed |= !(self.destroy)(&mut self.state, &self.picks);
+            let end = Instant::now();
+            if let [create, destroy, ..] = times {
+                *create += middle - start;
+                *destroy += end - middle;
+            }
+        }
+    }
+
+    fn check(&mut self) -> Result<(), String> {
+        if self.failed {
+            return Err("a creation or a destruction failed".into());
+        }
+        let live = (self.live)(&self.state)?;
+        if live == self.base {
+            Ok(())
+        } else {
+            Err(format!("{live} live entities, expected {}", self.base))
+        }
+    }
+}
+
+/// A5: entities `Position`, `Velocity`, `Health` created then destroyed at random, the
+/// population back to `n` after each pass.
+pub fn lifecycle_cases(
+    pop: &Population,
+    churn: usize,
+    seed: u64,
+    rule: ChunkRule,
+) -> Result<Vec<Case>, String> {
+    let n = pop.len();
+    let fresh = Population::draw(churn, seed, "A5 fresh");
+    let mut rng = Rng::new(seed, "A5 picks");
+    let picks: Vec<u64> = (0..churn).map(|_| rng.next_u64()).collect();
+    let config = json!({ "shape": Shape::Living.name(), "created_and_destroyed_per_pass": churn });
+    let mut cases = Vec::new();
+    let mut case = |candidate: &'static str, form: &str, how: &'static str, kernel| {
+        cases.push(Case {
+            part: "A",
+            op: "A5",
+            n,
+            candidate,
+            form: form.to_owned(),
+            how,
+            config: config.clone(),
+            kernel,
+        });
+    };
+    {
+        let (w, handles) = worlds::t1(pop, Shape::Living, rule)?;
+        case(
+            "t1",
+            "one-by-one",
+            "reference loop: `spawn` per entity (the witness has no batch creation), `despawn` per entity",
+            boxed_lifecycle(
+                (w, handles),
+                |s: &mut (t1::World, Vec<Handle>), f: &Population| {
+                    for i in 0..f.len() {
+                        match s
+                            .0
+                            .spawn((f.positions[i], f.velocities[i], f.healths[i]), 0)
+                        {
+                            Some(h) => s.1.push(h),
+                            None => return false,
+                        }
+                    }
+                    true
+                },
+                |s: &mut (t1::World, Vec<Handle>), picks: &[u64]| {
+                    picks.iter().all(|&d| {
+                        let h = s.1.swap_remove(rank_of(d, s.1.len()));
+                        s.0.despawn(h).is_some()
+                    })
+                },
+                |s: &(t1::World, Vec<Handle>)| {
+                    let alive = s.1.iter().filter(|&&h| s.0.locate(h).is_some()).count();
+                    if alive == s.1.len() && s.0.len() == alive {
+                        Ok(alive)
+                    } else {
+                        Err(format!(
+                            "{alive} of {} handles alive, {} entities",
+                            s.1.len(),
+                            s.0.len()
+                        ))
+                    }
+                },
+                &fresh,
+                &picks,
+                n,
+            ),
+        );
+    }
+    for batch in [false, true] {
+        let (w, entities) = worlds::bevy(pop, Shape::Living)?;
+        case(
+            "bevy_ecs",
+            if batch { "batch" } else { "one-by-one" },
+            if batch {
+                "`World::spawn_batch`, `World::despawn` per entity"
+            } else {
+                "`World::spawn` per entity, `World::despawn` per entity"
+            },
+            boxed_lifecycle(
+                (w, entities),
+                move |s: &mut (bevy_ecs::world::World, Vec<bevy_ecs::entity::Entity>),
+                      f: &Population| {
+                    if batch {
+                        let made = s.0.spawn_batch(
+                            (0..f.len()).map(|i| (f.positions[i], f.velocities[i], f.healths[i])),
+                        );
+                        s.1.extend(made);
+                    } else {
+                        for i in 0..f.len() {
+                            let e =
+                                s.0.spawn((f.positions[i], f.velocities[i], f.healths[i]))
+                                    .id();
+                            s.1.push(e);
+                        }
+                    }
+                    true
+                },
+                |s: &mut (bevy_ecs::world::World, Vec<bevy_ecs::entity::Entity>), picks: &[u64]| {
+                    picks.iter().all(|&d| {
+                        let e = s.1.swap_remove(rank_of(d, s.1.len()));
+                        s.0.despawn(e)
+                    })
+                },
+                |s: &(bevy_ecs::world::World, Vec<bevy_ecs::entity::Entity>)| {
+                    let alive = s.1.iter().filter(|&&e| s.0.get_entity(e).is_ok()).count();
+                    if alive == s.1.len() {
+                        Ok(alive)
+                    } else {
+                        Err(format!("{alive} of {} handles alive", s.1.len()))
+                    }
+                },
+                &fresh,
+                &picks,
+                n,
+            ),
+        );
+        let (w, entities) = worlds::hecs(pop, Shape::Living)?;
+        case(
+            "hecs",
+            if batch { "batch" } else { "one-by-one" },
+            if batch {
+                "`World::spawn_batch`, `World::despawn` per entity"
+            } else {
+                "`World::spawn` per entity, `World::despawn` per entity"
+            },
+            boxed_lifecycle(
+                (w, entities),
+                move |s: &mut (hecs::World, Vec<hecs::Entity>), f: &Population| {
+                    if batch {
+                        let made = s.0.spawn_batch(
+                            (0..f.len()).map(|i| (f.positions[i], f.velocities[i], f.healths[i])),
+                        );
+                        s.1.extend(made);
+                    } else {
+                        for i in 0..f.len() {
+                            let e = s.0.spawn((f.positions[i], f.velocities[i], f.healths[i]));
+                            s.1.push(e);
+                        }
+                    }
+                    true
+                },
+                |s: &mut (hecs::World, Vec<hecs::Entity>), picks: &[u64]| {
+                    picks.iter().all(|&d| {
+                        let e = s.1.swap_remove(rank_of(d, s.1.len()));
+                        s.0.despawn(e).is_ok()
+                    })
+                },
+                |s: &(hecs::World, Vec<hecs::Entity>)| {
+                    let alive = s.1.iter().filter(|&&e| s.0.contains(e)).count();
+                    if alive == s.1.len() && s.0.len() as usize == alive {
+                        Ok(alive)
+                    } else {
+                        Err(format!(
+                            "{alive} of {} handles alive, {} entities",
+                            s.1.len(),
+                            s.0.len()
+                        ))
+                    }
+                },
+                &fresh,
+                &picks,
+                n,
+            ),
+        );
+    }
+    Ok(cases)
+}
+
+fn boxed_lifecycle<S: 'static>(
+    state: S,
+    create: impl FnMut(&mut S, &Population) -> bool + 'static,
+    destroy: impl FnMut(&mut S, &[u64]) -> bool + 'static,
+    live: impl Fn(&S) -> Result<usize, String> + 'static,
+    fresh: &Population,
+    picks: &[u64],
+    base: usize,
+) -> Box<dyn Kernel> {
+    Box::new(Lifecycle {
+        state,
+        create,
+        destroy,
+        live,
+        fresh: Population {
+            positions: fresh.positions.clone(),
+            velocities: fresh.velocities.clone(),
+            healths: fresh.healths.clone(),
+            tags: Vec::new(),
+        },
+        picks: picks.to_vec(),
+        base,
+        failed: false,
+    })
+}
+
+// --- A6: the reader of changes ---------------------------------------------------------------
+
+/// A load of change detection: an untimed writer changes `Health` on the rows it was given
+/// (none at 0 %), then the timed reader finds the rows changed since its last pass, copies
+/// them into a buffer and sums them. With nothing to write, the passes are timed back to back,
+/// each one advancing the version (or tick) the writer would have taken.
+struct ChangeRead<S, W, R> {
+    state: S,
+    write: W,
+    read: R,
+    n: usize,
+    writes: usize,
+    /// The rows the reader found at its last pass, and their sum.
+    last: (usize, f32),
+    passes: u64,
+}
+
+impl<S, W: FnMut(&mut S), R: FnMut(&mut S) -> (usize, f32)> Kernel for ChangeRead<S, W, R> {
+    fn metrics(&self) -> Vec<Metric> {
+        vec![Metric::new("reader", "entity in the world", self.n)]
+    }
+
+    fn run(&mut self, passes: u64, times: &mut [Duration]) {
+        let Some(t) = times.first_mut() else { return };
+        if self.writes == 0 {
+            let start = Instant::now();
+            for _ in 0..passes {
+                (self.write)(&mut self.state);
+                self.last = black_box((self.read)(&mut self.state));
+            }
+            *t += start.elapsed();
+        } else {
+            for _ in 0..passes {
+                (self.write)(&mut self.state);
+                let start = Instant::now();
+                self.last = black_box((self.read)(&mut self.state));
+                *t += start.elapsed();
+            }
+        }
+        self.passes += passes;
+    }
+
+    fn check(&mut self) -> Result<(), String> {
+        if self.passes > 1 && self.last.0 == self.writes {
+            Ok(())
+        } else {
+            Err(format!(
+                "the reader found {} rows, {} were written",
+                self.last.0, self.writes
+            ))
+        }
+    }
+
+    fn facts(&mut self) -> Value {
+        json!({ "rows_found_last_pass": self.last.0 })
+    }
+}
+
+fn change_read<S: 'static>(
+    state: S,
+    n: usize,
+    writes: usize,
+    write: impl FnMut(&mut S) + 'static,
+    read: impl FnMut(&mut S) -> (usize, f32) + 'static,
+) -> Box<dyn Kernel> {
+    Box::new(ChangeRead {
+        state,
+        write,
+        read,
+        n,
+        writes,
+        last: (0, 0.0),
+        passes: 0,
+    })
+}
+
+fn sum_of(rows: &[f32]) -> f32 {
+    rows.iter().sum()
+}
+
+type BevyChanged = (
+    bevy_ecs::world::World,
+    Vec<bevy_ecs::entity::Entity>,
+    bevy_ecs::query::QueryState<&'static Health, bevy_ecs::query::Changed<Health>>,
+    Vec<f32>,
+);
+type BevySummarised = (
+    bevy_ecs::world::World,
+    Vec<bevy_ecs::entity::Entity>,
+    bevy_ecs::query::QueryState<bevy_ecs::change_detection::Ref<'static, HealthSummarised>>,
+    Vec<f32>,
+);
+
+/// A6: a writer changes `Health` on `fraction` of the rows (drawn once), or none; the reader
+/// finds the rows changed since its last pass.
+pub fn change_detection_cases(
+    pop: &Population,
+    fraction: f64,
+    seed: u64,
+    rule: ChunkRule,
+) -> Result<Vec<Case>, String> {
+    let n = pop.len();
+    // Rounded to the nearest whole entity: the count the load announces.
+    let writes = (n as f64 * fraction).round() as usize;
+    let picked = Rng::new(seed, "A6 written").pick(n, writes);
+    let config = json!({ "shape": Shape::Living.name(), "fraction_written": fraction, "rows_written": writes });
+    let mut cases = Vec::new();
+    let mut case = |candidate: &'static str, form: &str, how: &'static str, kernel| {
+        cases.push(Case {
+            part: "A",
+            op: "A6",
+            n,
+            candidate,
+            form: format!("{form}@{}%", fraction * 100.0),
+            how,
+            config: config.clone(),
+            kernel,
+        });
+    };
+    {
+        let (w, handles) = worlds::t1(pop, Shape::Living, rule)?;
+        let hs: Vec<Handle> = picked.iter().map(|&i| handles[i]).collect();
+        let since = w.version;
+        case(
+            "t1",
+            "versions",
+            "reference loop: the store's version, then each column's, then each chunk's, then the row marks",
+            change_read(
+                (w, hs, since, Vec::with_capacity(n)),
+                n,
+                writes,
+                |s: &mut (t1::World, Vec<Handle>, u64, Vec<Health>)| {
+                    let w = &mut s.0;
+                    let v = w.next_version();
+                    for &h in &s.1 {
+                        if let Some((a, row)) = w.locate(h)
+                            && let Some(store) = w.store_mut::<Health>()
+                            && let Some(old) = store.get(a, row).copied()
+                        {
+                            let _ = store.write(a, row, Health(old.0 + 1.0), v);
+                        }
+                    }
+                },
+                |s| {
+                    s.3.clear();
+                    let found =
+                        s.0.store::<Health>()
+                            .map_or(0, |store| t1::read_changed(store, s.2, &mut s.3));
+                    s.2 = s.0.version;
+                    let sum = s.3.iter().map(|h| h.0).sum();
+                    (found, sum)
+                },
+            ),
+        );
+    }
+    {
+        let (w, entities) = worlds::bevy(pop, Shape::Living)?;
+        let es: Vec<_> = picked.iter().map(|&i| entities[i]).collect();
+        let mut w = w;
+        let state = w.query_filtered::<&Health, bevy_ecs::query::Changed<Health>>();
+        case(
+            "bevy_ecs",
+            "changed",
+            "its query filtered by `Changed<Health>` (`QueryState::iter`): each row's tick compared",
+            change_read(
+                (w, es, state, Vec::with_capacity(n)),
+                n,
+                writes,
+                |s: &mut BevyChanged| {
+                    s.0.clear_trackers();
+                    for &e in &s.1 {
+                        if let Some(mut h) = s.0.get_mut::<Health>(e) {
+                            h.0 += 1.0;
+                        }
+                    }
+                },
+                |s| {
+                    s.3.clear();
+                    s.3.extend(s.2.iter(&s.0).map(|h| h.0));
+                    (s.3.len(), sum_of(&s.3))
+                },
+            ),
+        );
+    }
+    {
+        // The same population, its health in the type with a summary tick.
+        let mut w = bevy_ecs::world::World::new();
+        let mut entities = Vec::with_capacity(n);
+        for i in 0..n {
+            entities.push(
+                w.spawn((
+                    pop.positions[i],
+                    pop.velocities[i],
+                    HealthSummarised(pop.healths[i].0),
+                ))
+                .id(),
+            );
+        }
+        let es: Vec<_> = picked.iter().map(|&i| entities[i]).collect();
+        let state = w.query::<bevy_ecs::change_detection::Ref<HealthSummarised>>();
+        case(
+            "bevy_ecs",
+            "summary-tick",
+            "its contiguous query over `Ref<T>` of a type with `#[component(summary_tick)]`: an unchanged table skipped by its summary tick, then each row's tick compared",
+            change_read(
+                (w, es, state, Vec::with_capacity(n)),
+                n,
+                writes,
+                |s: &mut BevySummarised| {
+                    s.0.clear_trackers();
+                    for &e in &s.1 {
+                        if let Some(mut h) = s.0.get_mut::<HealthSummarised>(e) {
+                            h.0 += 1.0;
+                        }
+                    }
+                },
+                |s| {
+                    s.3.clear();
+                    if let Ok(tables) = s.2.contiguous_iter(&s.0) {
+                        for column in tables {
+                            let (values, ticks) =
+                                bevy_ecs::change_detection::ContiguousRef::split(column);
+                            if ticks.summary_tick_is_changed() == Some(false) {
+                                continue;
+                            }
+                            for (v, changed) in values.iter().zip(ticks.is_changed_iter()) {
+                                if changed {
+                                    s.3.push(v.0);
+                                }
+                            }
+                        }
+                    }
+                    (s.3.len(), sum_of(&s.3))
+                },
+            ),
+        );
+    }
+    {
+        let (mut w, entities) = worlds::hecs(pop, Shape::Living)?;
+        let es: Vec<_> = picked.iter().map(|&i| entities[i]).collect();
+        let mut tracker = hecs::ChangeTracker::<Health>::new();
+        // The first track records every entity as added (a private copy beside each value):
+        // done once, before any measure.
+        drop(tracker.track(&mut w));
+        case(
+            "hecs",
+            "change-tracker",
+            "its `ChangeTracker<Health>` (`track`, then `changed`): every row compared with its copy",
+            change_read(
+                (w, es, tracker, Vec::with_capacity(n)),
+                n,
+                writes,
+                |s: &mut (
+                    hecs::World,
+                    Vec<hecs::Entity>,
+                    hecs::ChangeTracker<Health>,
+                    Vec<f32>,
+                )| {
+                    for &e in &s.1 {
+                        if let Ok(mut h) = s.0.get::<&mut Health>(e) {
+                            h.0 += 1.0;
+                        }
+                    }
+                },
+                |s| {
+                    s.3.clear();
+                    let mut changes = s.2.track(&mut s.0);
+                    s.3.extend(changes.changed().map(|(_, _, new)| new.0));
+                    drop(changes);
+                    (s.3.len(), sum_of(&s.3))
+                },
+            ),
+        );
+    }
+    Ok(cases)
+}
+
+// --- A8: memory per entity -------------------------------------------------------------------
+
+/// The resident memory of the process, in bytes.
+fn resident() -> Result<usize, String> {
+    memory_stats::memory_stats()
+        .map(|m| m.physical_mem)
+        .ok_or_else(|| "memory-stats cannot read the resident memory".to_owned())
+}
+
+/// A8: the resident memory taken by `n` entities `Position`, `Velocity`, `Health` of one
+/// candidate: the difference of the process's resident memory before and after they are
+/// created, the inputs already drawn. One launch, one candidate: a fresh process.
+pub fn memory(candidate: &str, n: usize, seed: u64, rule: ChunkRule) -> Result<Value, String> {
+    let pop = Population::draw(n, seed, "A8");
+    let before = resident()?;
+    let after = match candidate {
+        "t0" => {
+            let w = worlds::t0(&pop, Shape::Living);
+            let after = resident()?;
+            black_box(&w);
+            after
+        }
+        "t1" => {
+            let w = worlds::t1(&pop, Shape::Living, rule)?;
+            let after = resident()?;
+            black_box(&w);
+            after
+        }
+        "t1b" => {
+            let (w, handles) = worlds::t1(&pop, Shape::Living, rule)?;
+            let cells = CellWorld::from_world(w);
+            let after = resident()?;
+            black_box((&cells, &handles));
+            after
+        }
+        "bevy_ecs" => {
+            let w = worlds::bevy(&pop, Shape::Living)?;
+            let after = resident()?;
+            black_box(&w);
+            after
+        }
+        "hecs" => {
+            let w = worlds::hecs(&pop, Shape::Living)?;
+            let after = resident()?;
+            black_box(&w);
+            after
+        }
+        other => return Err(format!("A8: unknown candidate '{other}'")),
+    };
+    Ok(json!({
+        "candidate": candidate,
+        "n": n,
+        "resident_before": before,
+        "resident_after": after,
+        "bytes_per_entity": (after as f64 - before as f64) / n as f64,
+        "handles_included": "the Vec of the handles the bench keeps (8 bytes per entity for bevy_ecs, hecs, T1 and T1-B; none for T0) is counted",
+    }))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn rule() -> ChunkRule {
+        ChunkRule {
+            target_bytes: Some(1024),
+            min_rows: 8,
+            max_rows: 1024,
+            spare_per_column: 1,
+        }
+    }
+
+    fn run_and_check(cases: &mut [Case], passes: u64) {
+        for case in cases {
+            let mut times = vec![Duration::ZERO; case.kernel.metrics().len()];
+            case.kernel.run(passes, &mut times);
+            let checked = case.kernel.check();
+            assert!(checked.is_ok(), "{}: {checked:?}", case.id());
+        }
+    }
+
+    #[test]
+    fn every_integration_form_does_the_same_work() {
+        let pop = Population::draw(500, 1, "t");
+        let forms = Forms {
+            t0: true,
+            t1: &[T1Form::RawSlices, T1Form::TrackedSlices, T1Form::Rows],
+            t1b: true,
+            libraries: true,
+        };
+        for shape in [Shape::Moving, Shape::Tagged] {
+            let cases = integration_cases("A", "A1", &pop, shape, rule(), &forms, "");
+            assert!(cases.is_ok());
+            let mut cases = cases.unwrap_or_default();
+            assert_eq!(cases.len(), 10);
+            run_and_check(&mut cases, 3);
+        }
+    }
+
+    #[test]
+    fn a_skipped_pass_is_caught() {
+        let pop = Population::draw(100, 1, "t");
+        let mut k = integrate_kernel(
+            worlds::t0(&pop, Shape::Moving),
+            &pop,
+            |_, _| true,
+            |s: &worlds::T0, i| s.positions.get(i).copied(),
+        );
+        let mut times = [Duration::ZERO];
+        k.run(3, &mut times);
+        assert!(k.check().is_err());
+    }
+
+    #[test]
+    fn reads_changes_lifecycles_and_readers_check() {
+        let pop = Population::draw(400, 2, "t");
+        let mut reads = read_cases("A", &pop, 2, rule(), "", true).unwrap_or_default();
+        assert_eq!(reads.len(), 6);
+        run_and_check(&mut reads, 2);
+        let mut changes = change_cases("A", &pop, 0.1, 2, rule(), "", true).unwrap_or_default();
+        assert_eq!(changes.len(), 3);
+        run_and_check(&mut changes, 2);
+        let living = Population::draw(400, 2, "l");
+        let mut lives = lifecycle_cases(&living, 150, 2, rule()).unwrap_or_default();
+        assert_eq!(lives.len(), 5);
+        run_and_check(&mut lives, 3);
+        for fraction in [0.01, 0.0] {
+            let mut readers =
+                change_detection_cases(&living, fraction, 2, rule()).unwrap_or_default();
+            assert_eq!(readers.len(), 4);
+            run_and_check(&mut readers, 3);
+        }
+    }
+
+    #[test]
+    fn memory_is_read_for_each_candidate() {
+        for c in ["t0", "t1", "t1b", "bevy_ecs", "hecs"] {
+            assert!(memory(c, 1000, 1, rule()).is_ok(), "{c}");
+        }
+        assert!(memory("other", 10, 1, rule()).is_err());
+    }
+}

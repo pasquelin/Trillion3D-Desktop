@@ -1,0 +1,55 @@
+//! The count of heap allocations, in the build that has it (feature `count-allocations`): a
+//! counting allocator (`stats_alloc`) in front of the system's. Its counters are atomics that
+//! every allocation of every thread touches: the timed builds do not have it.
+
+use serde_json::{Value, json};
+
+#[cfg(feature = "count-allocations")]
+mod counting {
+    use stats_alloc::{INSTRUMENTED_SYSTEM, Region, StatsAlloc};
+    use std::alloc::System;
+
+    #[global_allocator]
+    static GLOBAL: &StatsAlloc<System> = &INSTRUMENTED_SYSTEM;
+
+    /// (allocations, reallocations, deallocations, bytes allocated) during `f`.
+    pub fn during(f: impl FnOnce()) -> Option<[u64; 4]> {
+        let region = Region::new(GLOBAL);
+        f();
+        let s = region.change();
+        Some([
+            s.allocations as u64,
+            s.reallocations as u64,
+            s.deallocations as u64,
+            s.bytes_allocated as u64,
+        ])
+    }
+}
+
+#[cfg(not(feature = "count-allocations"))]
+mod counting {
+    pub fn during(f: impl FnOnce()) -> Option<[u64; 4]> {
+        f();
+        None
+    }
+}
+
+/// Whether this build counts allocations.
+pub const COUNTS: bool = cfg!(feature = "count-allocations");
+
+/// The allocations made while `f` runs `passes` passes, per pass; `None` in a build that does
+/// not count.
+pub fn per_pass(passes: u64, f: impl FnOnce()) -> Option<Value> {
+    let [allocations, reallocations, deallocations, bytes] = counting::during(f)?;
+    let per = |x: u64| x as f64 / passes.max(1) as f64;
+    Some(json!({
+        "passes": passes,
+        "allocations": allocations,
+        "reallocations": reallocations,
+        "deallocations": deallocations,
+        "bytes_allocated": bytes,
+        "allocations_per_pass": per(allocations),
+        "reallocations_per_pass": per(reallocations),
+        "bytes_allocated_per_pass": per(bytes),
+    }))
+}

@@ -1,0 +1,61 @@
+# The timed loops of the preparatory bench `prep-ecs`, built once per variant by the bench's
+# command (`bench/prep-ecs/`, README.md there). Launched alone, it measures one launch: its
+# usage is at the head of src/main.rs.
+#
+# A project of its own, outside the engine's workspace (its own `[workspace]` table): the
+# candidates enter neither the engine's Cargo.lock nor its crate checks.
+
+[package]
+name = "prep-ecs-loops"
+version = "0.0.0"
+edition = "2024"
+rust-version = "1.99"
+publish = false
+
+[workspace]
+
+[features]
+# The parallel iteration of bevy_ecs on its own pool of threads, in a build of its own (part
+# A7 only, as the demand asks): features unify across a build.
+bevy-multi-threaded = ["bevy_ecs/multi_threaded"]
+# A counting allocator in front of the system's, in a build of its own: its counters are
+# atomics touched by every allocation, which the timed builds must not pay.
+count-allocations = ["dep:stats_alloc"]
+
+[dependencies]
+bevy_ecs = { version = "=0.20.1", default-features = false, features = ["std"] }
+# The pool of threads of bevy_ecs (`ComputeTaskPool`), sized by the bench for A7.
+bevy_tasks = { version = "=0.20.1", default-features = false }
+hecs = { version = "=0.11.2", default-features = false, features = ["std"] }
+atomic_refcell = "=0.1.14"
+glam = { version = "=0.34.3", default-features = false, features = ["std", "f64"] }
+memory-stats = "=1.2.0"
+stats_alloc = { version = "=0.1.10", optional = true }
+serde_json = "=1.0.154"
+
+# The release profile of the engine (root Cargo.toml, T-BUILD-1), restated: the profiles of
+# the root do not apply to a project outside the workspace. Built without instrumentation
+# (DEC-094): no profiler client is a dependency.
+[profile.release]
+opt-level = 3
+lto = "fat"
+codegen-units = 1
+panic = "abort"
+strip = "symbols"
+
+# The lints of the engine's workspace (root Cargo.toml), restated.
+[lints.rust]
+unsafe_code = "forbid"
+missing_docs = "warn"
+unused_must_use = "deny"
+
+[lints.clippy]
+all = { level = "warn", priority = -1 }
+dbg_macro = "deny"
+todo = "warn"
+unwrap_used = "warn"
+expect_used = "warn"
+allow_attributes_without_reason = "deny"
+mem_forget = "deny"
+undocumented_unsafe_blocks = "deny"
+multiple_unsafe_ops_per_block = "deny"
