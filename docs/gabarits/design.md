@@ -64,6 +64,7 @@ Un schéma si la structure le demande. Les noms sont ceux du moteur Rust.
 
 **Module au choix ou socle (DEC-101).** Dire si ce système est un module que le projet
 choisit, ou une partie du socle toujours présente, et pourquoi. Pour un module au choix :
+s'il est actif par défaut dans un nouveau projet, et pourquoi ;
 ce dont il dépend, ce qui se passe quand le projet ne le prend pas (ses commandes, ses
 réglages et ses composants n'existent pas ; ce que devient une scène qui les nomme), et
 ce qu'il coûte quand il est pris mais éteint pendant le jeu : rien.

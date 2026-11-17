@@ -83,13 +83,15 @@ exact là où l'identité des résultats compte.
 Décision du mainteneur au lancement de P1 : chaque fonctionnalité du moteur est un module ;
 un projet choisit ses modules ; ce qu'il ne choisit pas n'est pas dans le jeu livré ; ce
 qu'il choisit mais éteint pendant le jeu ne coûte rien. Son exemple : un projet sans
-lumière indirecte ne l'embarque pas.
+lumière indirecte ne l'embarque pas. Son complément : « il y a des modules actifs par
+défaut, pour ne pas avoir à tout activer à chaque nouveau projet ; on doit être
+intelligent ».
 
 Ce que les designs de P1 doivent établir, parce que tout le reste du moteur s'y pliera :
 
 | Design | Ce qu'il établit |
 |--------|------------------|
-| `core.md` | ce qui est le socle, toujours présent, et ce qui est un module au choix ; comment un projet déclare ses modules, par des données (EX-3) ; comment la façade du moteur n'assemble que les modules choisis, sans dépendre de ceux qui ne le sont pas ; l'ordre de démarrage tiré du graphe des modules présents (EX-4) ; le contrôle automatique qui prouve qu'un module non choisi n'est pas dans l'exécutable |
+| `core.md` | ce qui est le socle, toujours présent, et ce qui est un module au choix ; comment un projet déclare ses modules, par des données (EX-3) ; le jeu de modules actifs par défaut dans un nouveau projet, d'où l'auteur retire au lieu de tout activer ; comment le moteur aide — il dit quels modules pris ne servent à rien dans le projet, et lequel manque quand une scène en a besoin ; comment la façade du moteur n'assemble que les modules choisis, sans dépendre de ceux qui ne le sont pas ; l'ordre de démarrage tiré du graphe des modules présents (EX-4) ; le contrôle automatique qui prouve qu'un module non choisi n'est pas dans l'exécutable |
 | `ordonnanceur.md`, `frame.md`, `ecs.md` | un module éteint pendant le jeu n'a aucun système ordonnancé, ne prend aucune mémoire et ne fait aucun travail (D16) ; l'allumer et l'éteindre se fait par commande, sans redémarrer quand c'est possible, et le design dit quand ce ne l'est pas |
 | `commandes.md`, `reglages.md` | les commandes et les réglages d'un module absent n'existent pas dans le registre, et l'appelant reçoit une raison lisible ; ceux d'un module éteint existent et disent qu'il est éteint ; la liste des modules, leur état et ce qui les a allumés ou éteints se lisent par commande |
 | `scene.md` | ce que devient un document de scène qui nomme les composants d'un module que le projet n'a pas : rien n'est perdu en silence |
