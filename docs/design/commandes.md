@@ -1524,9 +1524,10 @@ fait par les fonctions de `t3dd_command` (§4), qui ne connaissent le monde que 
    voir 2) ;
 2. **le nœud parallèle « lectures de la frontière »** : un `NodeKind::Parallel` dont la
    tâche implémente `FrameTask`. Comme tout nœud parallèle, il ne touche pas l'entrée : il
-   tient, depuis sa construction, une part du stockage du monde (`StorageShare`, `ecs.md`
-   `15dd586` : type opaque, sans `Clone`, pris par `World::share_storage()` à la
-   construction du graphe, dans le lot de service, donc hors d'un pas), et présente aux
+   tient, depuis la liaison de son graphe, une part du stockage du monde (`StorageShare`,
+   `ecs.md` §3.9 : type opaque, sans `Clone`, prise par `StorageBinding::share()` dans son
+   `FrameTask::bind`, quand le graphe est lié dans le lot de service, donc hors d'un pas ;
+   `ordonnanceur.md` §3.7), et présente aux
    lectures une vue qui
    implémente `WorldRead` (la table de lectures en fait partie). Son **plan** est le nombre
    de lectures rangées (`boundary_read_count`) : zéro, le nœud est fini sur place sans

@@ -861,8 +861,9 @@ nœud ne tourne ; sinon elles rendent `EcsError::Busy`, un défaut d'ordonnancem
 une course. **Restent au lot de service**, entre deux lots de pas, sur les workers et jamais
 sur le conducteur (`frame.md` §3.8, nœuds S1 à S6) : la création et la destruction d'un monde
 (S2), l'allumage et l'extinction d'un module (S3 ; ils changent le graphe), `World::trim` (S5),
-l'installation d'un graphe recompilé, avec la prise et le rendu des `StorageShare` (S6), le
-regel du registre des types (P7).
+la liaison d'un graphe compilé, où se prennent les `StorageShare` (temps 2 : S6 pour une piste
+qui tourne, S2 pour une piste qui naît, §3.9), et son installation (S6), le regel du registre des
+types (P7).
 
 **Accès immédiat.** Dans un nœud exclusif — la barrière de frontière (commandes), un système
 `exclusive`, le chargement — `World::create_now`, `insert_now`, `destroy_now` changent la structure
@@ -940,9 +941,10 @@ nœud de plan qui les suit.
 étape « plan » compare les versions de ses types lus (§3.6) et rend le nombre de blocs à traiter,
 ou zéro ; son étape « run » emprunte ses magasins, les convertit de `dyn ErasedStore` vers le
 type concret (une comparaison d'identifiant de type par magasin et par tâche, pas par ligne),
-et exécute le corps sur sa plage de blocs. Le nœud **tient la possession partagée de
-`WorldCells` depuis sa construction** (hors de toute frame) : aucune tâche ne la copie, la
-boucle des workers ne connaît pas le monde (`ordonnanceur.md` §3.8).
+et exécute le corps sur sa plage de blocs. Le nœud **tient sa part du stockage**
+(`Option<StorageShare>`), vide à la compilation et remplie **à la liaison** du graphe, dans le lot
+de service, hors d'un pas (ci-dessous) : aucune tâche ne la copie, la boucle des workers ne
+connaît pas le monde (`ordonnanceur.md` §3.7, §3.8).
 
 **Qui découpe : l'ordonnanceur seul.** Le plan rend `k` blocs ; l'ordonnanceur en fait une
 plage qu'il coupe à la demande (§3.5). Ce design n'a **aucun** réglage de taille ou de nombre de
@@ -1010,7 +1012,7 @@ l'application des changements différés sont **les mêmes** dans les deux :
 
 | | **Forme B — emprunts vérifiés à l'exécution, sans attente (retenue)** | Forme A — partage du monde par étape, vérifié par le compilateur |
 |---|---|---|
-| ce que la tâche reçoit | un rang de plage ; elle atteint le monde par la part de stockage (`StorageShare`, ci-dessous) que **son nœud** a prise une fois, à sa construction — de l'infrastructure, une par monde, pas une donnée de jeu : aucune entité, aucun composant, aucune ressource ne tient un `Arc` (D1) | une vue `&mut` ou `&` de ses magasins, découpée au début de l'étape, dans une portée |
+| ce que la tâche reçoit | un rang de plage ; elle atteint le monde par la part de stockage (`StorageShare`, ci-dessous) que **son nœud** a prise une fois, à la liaison du graphe — de l'infrastructure, une par monde, pas une donnée de jeu : aucune entité, aucun composant, aucune ressource ne tient un `Arc` (D1) | une vue `&mut` ou `&` de ses magasins, découpée au début de l'étape, dans une portée |
 | ce qui est vérifié, et quand | à la **construction du graphe** : deux systèmes en conflit ne tournent jamais ensemble ; à l'**exécution**, chaque emprunt est contrôlé (un compteur atomique par magasin, un par bloc) et **n'attend jamais** : un emprunt en conflit — qui ne peut venir que d'un défaut de déclaration — rend `task.access_conflict` avec les deux noms. C'est aussi la vérification des accès non déclarés que demande `core-boucle-de-frame.md` (EX-13), dans tous les builds | à la **compilation** (E0499, E0597) |
 | granularité | magasin en lecture partagée pendant les systèmes ; **bloc** en écriture exclusive ou en lecture partagée ; les nœuds de magasin prennent leur magasin en exclusif, puis ses blocs par `get_mut`, sans opération atomique | magasin |
 | coût | deux opérations atomiques par magasin et par tâche, deux par bloc et par colonne touchés ; la ligne du compteur d'un magasin est partagée par les tâches qui touchent ce type : un échange de ligne de cache par tâche, pas par ligne. Moins de 1 % du temps d'un système visé `[à mesurer : banc préparatoire prep-ecs, Q-ECS10]`, puis sur le banc « emprunts » de `ordonnanceur.md` | aucune opération atomique |
@@ -1029,17 +1031,49 @@ emprunts eux-mêmes restent vérifiés, à chaque prise. Ce qui le borne :
 - elle ne sort de `t3dd_ecs` que sous la forme d'une **`StorageShare`** : un type opaque, **sans
   `Clone`**, qui n'expose que les emprunts contrôlés (magasins, blocs, ressources) et jamais
   l'`Arc` ; `World::cells` de la passe précédente n'est plus public ;
-- une part se prend par `World::share_storage(&self)`, **hors d'un pas seulement** : le monde sait
-  s'il est dans un pas (le nœud 1 l'ouvre en posant la base de versions, le bilan le ferme en
-  appelant `written_in`) ; dedans, la prise rend `EcsError::ShareInStep`. Les nœuds sont
-  construits à la compilation du graphe, dans le lot de service (`frame.md` §3.8) : c'est là, et
-  seulement là, que les parts se prennent ;
-- `world.status` compte les parts vivantes (`storage_shares`) ; elles retombent à zéro quand le
-  graphe d'une piste est retiré ;
-- tests nommés : `storage_share_not_in_step` (une prise dans un nœud exclusif d'un pas échoue,
-  nommée ; lot L4, avec `written_in`, qui ferme le pas) ; `storage_shares_released_with_graph`
-  (retirer le graphe rend toutes les parts ; lot L6, qui a les nœuds) ;
-  `storage_share_is_not_clone` (test de compilation refusée ; lot L3).
+- Une part se prend au temps 2 de la suite des graphes de `ordonnanceur.md` §3.7 — compilé,
+  **lié**, installé : dans le lot de service, hors d'un pas, le nœud qui lie (S6 pour une piste
+  qui tourne, S2 pour une piste qui naît) obtient une `StorageBinding` par
+  `World::storage_binding()` et la passe à `CompiledGraph::bind` ; chaque nœud qui atteint le
+  stockage la retrouve dans son `FrameTask::bind` et y prend sa part par
+  `StorageBinding::share()`. C'est là, et seulement là, que les parts se prennent.
+- **Les trois temps, vus du monde.** *Compilé* : hors de la frame, par un travail de fond, sans
+  le monde ; chaque nœud de ce design tient sa part dans une `Option<StorageShare>`, **vide**
+  jusqu'à la liaison. *Lié* : `World::storage_binding(&self) -> Result<StorageBinding,
+  EcsError>` rend `EcsError::ShareInStep` dans un pas (le monde sait s'il est dans un pas : le
+  nœud 1 l'ouvre en posant la base de versions, le bilan le ferme en appelant `written_in`) ;
+  `ordonnanceur.md` passe la `StorageBinding` à chaque `bind` sous la forme `&mut dyn Any`, que
+  le nœud reconvertit par `downcast_mut::<StorageBinding>()`, puis il appelle
+  `StorageBinding::share(&mut self) -> StorageShare` et range la part dans sa place. *Installé* :
+  un graphe non lié ne s'installe pas (`BoundGraph` de `t3dd_tasks`), donc un nœud qui tourne
+  trouve **toujours** sa part : la lecture de l'`Option` est une comparaison toujours vraie, sur
+  une donnée déjà dans la ligne du nœud ; si elle était fausse, la tâche ne fait rien et rend le
+  défaut nommé `task.node_unbound` de `ordonnanceur.md`, jamais une attente ni un accès.
+- **Si la conversion échoue** (la valeur passée n'est pas une `StorageBinding`, ou une liaison
+  d'un autre monde que celui du graphe — la `StorageBinding` porte l'identité de son monde, que
+  le nœud compare à celle qu'il a reçue à la compilation) : le nœud rend `BindError` avec le code
+  `ecs.bind_wrong_value` ; `ordonnanceur.md` refuse le graphe entier (`BindRefused`, journal
+  `task.bind_failed` avec le nom du nœud) et le rend pour un nouvel essai au service suivant ;
+  aucun nœud du graphe ne garde de part (elles sont rendues avec le graphe refusé).
+- **`StorageBinding`** est `'static`, **sans `Clone`**, et ne vit que le temps de la liaison :
+  S6 ou S2 la crée, lie, puis la rend. Elle tient la possession privée du stockage sans
+  l'exposer. Pour que les parts ne se prennent jamais dans un pas, le monde **refuse d'ouvrir un
+  pas** tant qu'une `StorageBinding` vit encore : le nœud 1 rend alors une faute nommée
+  (`ecs.binding_open`), le pas n'est pas joué, et le monde revient au conducteur avec la faute
+  (une liaison oubliée est un défaut de construction, jamais une course).
+- **`World::share_storage` disparaît de l'API publique** : la seule voie vers une part est
+  `StorageBinding::share`, qui se sert d'une fonction interne à la crate.
+- `world.status` compte les parts vivantes (`storage_shares`) et dit si une `StorageBinding` est
+  ouverte (`storage_binding_open`, 0 ou 1) ; les parts retombent à zéro quand le graphe d'une
+  piste est retiré.
+- Tests nommés : `storage_binding_refused_in_step` (une `StorageBinding` demandée dans un nœud
+  exclusif d'un pas rend `ShareInStep` ; lot L4, avec `written_in`, qui ouvre et ferme le pas) ;
+  `step_refused_while_binding_open` (lot L4) ; `one_share_per_bound_node` (lier un graphe de
+  nœuds qui atteignent le stockage et d'autres qui n'y touchent pas : exactement une part par
+  nœud du premier genre, `storage_shares` le montre ; lot L6) ;
+  `bind_wrong_value_refuses_graph` (lot L6) ; `storage_shares_released_with_graph` (retirer le
+  graphe rend toutes les parts ; lot L6) ; `storage_share_is_not_clone` et
+  `storage_binding_is_not_clone` (tests de compilation refusée ; lot L3).
 
 La règle écrite ne dit pas si ce cas — un comptage de références d'infrastructure, imposé par des
 tâches `'static` — est admis ; la question 5 du §13 le demande au mainteneur.
@@ -1059,7 +1093,7 @@ son magasin, ou, exclusif, le reste. Rien d'autre dans le stockage ne s'y oppose
 (§10) a fait tourner des tâches `'static` sur des workers persistants avec une prise exclusive
 à la frontière ; l'essai `r1-essai` de `ordonnanceur.md` (§3.8) a fait tourner la forme
 entière — monde déplacé par `run_graph_owned`, nœuds exclusifs en `&mut World`, nœuds
-parallèles par la possession partagée prise à leur construction, réarmement de n pas, retour
+parallèles par une possession partagée prise avant l'exécution, réarmement de n pas, retour
 du monde même en cas de faute — sans défaut ni allocation après échauffement, à 1 et à 8
 participants. Le monde ne garde donc **aucune** autre voie d'accès : l'entrée d'une tâche
 (`TaskContext::input()` de la première passe) n'existe plus.
@@ -1453,8 +1487,8 @@ par `commandes.md` dans `t3dd_command` (la crate des commandes ne dépend pas du
   type ; les autres domaines lisent par la réflexion. Les écritures prennent `&mut World` dans
   le nœud 1 de la frontière, l'une après l'autre ;
 - **la vue du nœud de lecture implémente `WorldRead`.** Le nœud 2 de la frontière (« lectures
-  de la frontière », construit par `t3dd_frame`) tient une `StorageShare` depuis sa
-  construction (§3.9) ; dans chaque tâche, il bâtit dessus une `StorageReadView`, qui emprunte
+  de la frontière », construit par `t3dd_frame`) tient une `StorageShare`, prise à la liaison
+  de son graphe (§3.9) ; dans chaque tâche, il bâtit dessus une `StorageReadView`, qui emprunte
   en partagé, à la demande et sans attente, les magasins et ressources que la lecture touche, et
   les rend à sa fin. Son `as_any` rend la vue elle-même, dont les méthodes de lecture
   (`entity.get`, `component.get`, `world.*` en lecture) sont celles de `World` en lecture.
@@ -1587,7 +1621,7 @@ pub struct ComponentSet { pub module: &'static str, pub components: &'static [&'
 pub struct World { /* the one Arc<WorldCells> (never public) + what only the owner touches */ }
 impl World {
     pub fn new(types: &FrozenTypes, rules: &EcsRules) -> Result<Self, EcsError>;   // rules: settings + topology facts
-    pub fn share_storage(&self) -> Result<StorageShare, EcsError>;   // out of a step only (ShareInStep otherwise)
+    pub fn storage_binding(&self) -> Result<StorageBinding, EcsError>;   // time 2 (bound), out of a step only: ShareInStep otherwise
     // exclusive access: an exclusive node of a step or of the service batch, or a test
     pub fn create_now(&mut self, values: &mut dyn ComponentBundle) -> Result<EntityHandle, EcsError>;
     pub fn destroy_now(&mut self, entity: EntityHandle) -> Result<(), EcsError>;
@@ -1616,7 +1650,7 @@ pub struct StorageReadView<'s> { /* &'s StorageShare, borrows taken on demand, r
 impl t3dd_command::WorldRead for StorageReadView<'_> { /* with_resource, as_any (the view) */ }
 /// The table of boundary reads of a track (commandes.md), kept as a resource of its world.
 pub struct BoundaryReadsResource(pub t3dd_command::BoundaryReads);
-pub enum EcsError { Stale, Reserved, ShareInStep, NoComponent, UnknownType, ModuleAbsent { module: &'static str }, Reflect(ReflectError),
+pub enum EcsError { Stale, Reserved, ShareInStep, BindingOpen, NoComponent, UnknownType, ModuleAbsent { module: &'static str }, Reflect(ReflectError),
                     IdentityTaken { existing: EntityHandle }, NotCopyable, Full, Busy,
                     AccessConflict { system: &'static str, other: &'static str } }
 
@@ -1625,6 +1659,11 @@ pub(crate) struct WorldCells { /* stores: [AtomicRefCell<Box<dyn ErasedStore>>],
                            deferred lanes, plan lists, entities, archetypes, hierarchy table */ }
 /// What other crates' nodes hold (frame.md publication, commandes.md boundary reads): no Clone, no Arc exposed.
 pub struct StorageShare { /* Arc<WorldCells>, private */ }
+/// Lives only while a graph is bound (service batch, node S6 or S2): 'static, no Clone; a step will not open while one lives.
+pub struct StorageBinding { /* Arc<WorldCells> and the world's identity, private */ }
+impl StorageBinding { pub fn share(&mut self) -> StorageShare; }   // one per node that reaches the storage
+// a node of this design: `share: Option<StorageShare>`, empty from compile to bind; its FrameTask::bind does
+// `binding.downcast_mut::<StorageBinding>()`, checks the world identity, else BindError { code: ecs.bind_wrong_value }
 impl StorageShare {
     pub fn read_store(&self, key: ComponentKey) -> Result<StoreRead<'_>, EcsError>;   // checked, never waits
     pub fn with_resource(&self, id: std::any::TypeId, f: &mut dyn FnMut(&dyn std::any::Any)) -> bool;
@@ -1748,7 +1787,8 @@ compile et exécute. Un système déclare sa phase (`#[system(phase = "react")]`
 
 **Au lot de service**, entre deux lots de pas (`frame.md` §3.8) : création et destruction d'un
 monde (S2), allumage et extinction d'un module (S3), `World::trim` (S5, ci-dessous), installation
-d'un graphe recompilé et prise des `StorageShare` (S6).
+d'un graphe : compilé hors de la frame sans le monde, **lié** (prise des `StorageShare`, S6 ou
+S2 pour une piste qui naît), puis installé (S6), §3.9.
 
 **Ce que vide `World::trim`** (nœud S5, en parallèle avec `RunningModule::trim`, qui ne reçoit
 plus le monde : `core.md` `ee9006c`). Tout ce que le monde garde de capacité au-delà de son
@@ -1894,7 +1934,7 @@ l'ordonnanceur est dans son propre budget. Un pas immobile n'est d'ailleurs souv
 
 | # | S'applique ? | Réponse du design | Vérification |
 |---|:---:|---|---|
-| D1 | oui | Monde par archétypes, entités par handles générationnels (génération retirée au bout du compteur), aucun ramasse-miettes : une entité meurt au point d'application de sa destruction. Les références entre entités sont des handles vérifiés à chaque lecture. Aucun `Rc`/`Arc` dans les données de jeu (composants, ressources, événements). **Une seule** possession partagée par monde, son stockage (`WorldCells`), prise hors d'un pas par les nœuds à leur construction, jamais clonée pendant un pas, et qui ne sort de la crate que sous une part opaque sans `Clone` (§3.9) ; question 5 au mainteneur | tests : handle périmé → `Stale`, jamais l'entité suivante, y compris au bout du compteur ; `storage_share_not_in_step`, `storage_shares_released_with_graph`, `storage_share_is_not_clone` ; revue : un seul `Arc` dans `t3dd_ecs`, celui de `WorldCells` ; C-6 (P2) sans pic périodique |
+| D1 | oui | Monde par archétypes, entités par handles générationnels (génération retirée au bout du compteur), aucun ramasse-miettes : une entité meurt au point d'application de sa destruction. Les références entre entités sont des handles vérifiés à chaque lecture. Aucun `Rc`/`Arc` dans les données de jeu (composants, ressources, événements). **Une seule** possession partagée par monde, son stockage (`WorldCells`), prise hors d'un pas par les nœuds à la liaison de leur graphe (`StorageBinding`, lot de service), jamais clonée pendant un pas, et qui ne sort de la crate que sous une part opaque sans `Clone` (§3.9) ; question 5 au mainteneur | tests : handle périmé → `Stale`, jamais l'entité suivante, y compris au bout du compteur ; `storage_binding_refused_in_step`, `step_refused_while_binding_open`, `one_share_per_bound_node`, `storage_shares_released_with_graph`, `storage_share_is_not_clone`, `storage_binding_is_not_clone` ; revue : un seul `Arc` dans `t3dd_ecs`, celui de `WorldCells` ; C-6 (P2) sans pic périodique |
 | D2 | oui | Systèmes parallèles par défaut : le parallélisme se déduit des accès déclarés ; les conflits sont refusés à la construction du graphe ; chaque emprunt est contrôlé à l'exécution sans attente (forme B) ; parcours parallèle par plages de blocs découpées par l'ordonnanceur ; application des changements différés en parallèle, un nœud par magasin. | C-4, `bench/ecs-scaling` (≥ 80 % pour les N workers de frame ; N = 8 sur la machine de référence) ; essais A et B (§10) ; test : un système qui écrit un type non déclaré reçoit `task.access_conflict`, aucune donnée n'est touchée |
 | D3 | oui | Le monde est à l'étage de simulation ; la préparation du rendu lit une copie extraite, jamais le monde ; aucune attente entre étages ne vient d'ici. | revue de `frame.md` contre §5 ; test : la préparation du rendu ne tient aucun emprunt du monde (type) |
 | D4 | oui | Zéro allocation en régime établi : blocs de capacité fixe et blocs de réserve, voies à capacité gardée, tables de travail dans l'arène de tâche (§6.3). | C-2 (`bench/alloc-frame`, test bloquant) sur `p1-simulation` avec créations, destructions, ajouts et retraits à chaque pas |
@@ -2032,7 +2072,7 @@ session `17v3`) ; un handle périmé rend `stale_reference`, jamais une autre en
 | `component.enable` / `component.disable` | `entity` ou `with` (filtre), `type` (commutateur), `dry_run` | nombre de lignes basculées | `control` | non | — |
 | `component.list` | `module?` | types déclarés : nom stable, module, stockage, marquage, rôle, commutateur, réplication, version | `observe` | non | — |
 | `component.describe` | `type` | descripteur complet de la réflexion (champs, genres, bornes, unités, défaut, version, alias ; textes si le build les a) | `observe` | non | — |
-| `world.status` | — | entités vivantes, réservées ; archétypes ; blocs ; octets par étiquette ; version courante ; plus haut niveau des tampons ; **compteurs** : groupes de chargement trop gros (`oversized_groups`), lignes cisaillées publiées par décomposition (`sheared_rows`), identités refusées (`identities_refused`), trous du journal de structure vus par un lecteur (`log_gaps`), pertes d'événements (somme, le détail par `world.event.list`) ; possessions partagées du stockage tenues par des nœuds (`storage_shares`, §3.9) | `observe` | non | — |
+| `world.status` | — | entités vivantes, réservées ; archétypes ; blocs ; octets par étiquette ; version courante ; plus haut niveau des tampons ; **compteurs** : groupes de chargement trop gros (`oversized_groups`), lignes cisaillées publiées par décomposition (`sheared_rows`), identités refusées (`identities_refused`), trous du journal de structure vus par un lecteur (`log_gaps`), pertes d'événements (somme, le détail par `world.event.list`) ; possessions partagées du stockage tenues par des nœuds (`storage_shares`, §3.9) et liaison ouverte (`storage_binding_open`) | `observe` | non | — |
 | `world.event.list` | `module?`, `cursor?` | types d'événements : nom stable, module, taille, pas gardés, longueur de chaque file, lecteurs (systèmes) et leurs pertes | `observe` | non | — |
 | `world.event.read` | `type`, `cursor?` (rendu par l'appel précédent), `limit` | événements gardés après le curseur, chacun par la réflexion, avec son pas et son rang ; curseur suivant ; nombre perdus depuis le curseur | `observe` | non | — |
 | `world.event.add` | `type`, `value`, `dry_run` | rang de l'événement dans la file du pas ; valeur effective, bornes vérifiées | `control` | non | — |
@@ -2414,9 +2454,9 @@ compilation refusée sont des exemples de documentation `compile_fail` du module
 
 | Test | Ce qu'il tient | Lot |
 |------|----------------|:---:|
-| `storage_share_is_not_clone` | la part de stockage ne se copie pas (§3.9, D1) | L3 |
-| `storage_share_not_in_step` | une prise dans un pas échoue, nommée : le monde sait qu'il est dans un pas avec `written_in` | L4 |
-| `storage_shares_released_with_graph` | retirer le graphe d'une piste rend toutes les parts : il faut des nœuds et un graphe | L6 |
+| `storage_share_is_not_clone`, `storage_binding_is_not_clone` | la part de stockage et la liaison ne se copient pas (§3.9, D1) | L3 |
+| `storage_binding_refused_in_step`, `step_refused_while_binding_open` | une `StorageBinding` demandée dans un pas est refusée (`ShareInStep`) ; un pas ne s'ouvre pas tant qu'une liaison vit : le monde sait qu'il est dans un pas avec `written_in` | L4 |
+| `one_share_per_bound_node`, `bind_wrong_value_refuses_graph`, `storage_shares_released_with_graph` | une part par nœud lié qui atteint le stockage ; une valeur de liaison fausse refuse le graphe entier ; retirer le graphe rend toutes les parts : il faut des nœuds et un graphe | L6 |
 | `identity_taken_refused`, `dangling_is_always_stale`, `reserve_is_deterministic` | identités, sentinelle, réservation en bloc (§3.3) | L3 |
 | `layout_fingerprint_ignores_machine`, `content_fingerprint_ignores_modules` | empreintes (§3.16) | L3 |
 | `written_in_cases`, `written_in_allocates_nothing` | « le pas a-t-il écrit ? » (§3.6) | L4 |
@@ -2456,7 +2496,7 @@ de `ordonnanceur.md`, `frame.md` et `reglages.md`.
 | B7 une seule dérivation | formats `serde` pilotés par la réflexion, proposés aux trois designs | §3.14 |
 | B8 `Structural` | précisé | §3.9 |
 | B9 l'auteur d'un jeu | paramètres en vrais types ; alias, fonctions auxiliaires, regroupements, erreurs, test d'un système seul | §3.9, §4, §6.6 |
-| Accord avec `ordonnanceur.md` (`7a8bf74`) : possession partagée | tenue par le nœud, prise à sa construction ; `TaskContext::input()` disparaît ; nœud exclusif et `run_graph_owned` fournis | §3.8, §3.9, §13 |
+| Accord avec `ordonnanceur.md` (`7a8bf74`) : possession partagée | tenue par le nœud, prise à la liaison du graphe (temps 2 de `ordonnanceur.md` §3.7) ; `TaskContext::input()` disparaît ; nœud exclusif et `run_graph_owned` fournis | §3.8, §3.9, §13 |
 | … : découpage | l'ordonnanceur seul ; aucune taille minimale de lot connue du monde ; le plan peut donner le nombre de lignes occupées | §3.7, §3.9 |
 | … : ordre des changements différés | rang de bloc, jamais rang de lot ; voies par participant, sortie rangée par bloc lue dans l'ordre, sans tri ni fusion | §3.8, §6.1, §11 |
 | … : `WorkerLocal` et `BlockOutput` | le contrat entre dans la documentation ; ce que chaque nœud du socle utilise ; somme de flottants par arbre aligné sur les rangs de ligne, `REDUCTION_ROWS` retirée | §3.8, §3.9, §3.12, §9, §11 |
@@ -2515,6 +2555,12 @@ deux tests de la part de stockage rattachés à tort à L3 — `storage_share_no
 qui conduit le chantier (table ci-dessus, quatre dernières lignes) : `SystemNeed`,
 `write_queued_now`, `ValueToSerde`, `ParentLink`.
 
+**Alignement sur la suite des graphes (`ordonnanceur.md` §3.7, troisième lecture de conformité).**
+La prise des parts suit les trois temps compilé, **lié**, installé : `World::storage_binding()`
+remplace `World::share_storage()` (retirée de l'API publique) ; `StorageBinding::share()` est la
+seule voie vers une part ; un pas ne s'ouvre pas tant qu'une liaison vit ; les tests suivent
+(§3.9, §4, §12, §14).
+
 ### Écarts au brief et aux règles
 
 | Écart | Coût | Raison |
@@ -2565,7 +2611,7 @@ chantier, treize points) : `frame.md` (`55080b6`) §3.7, §3.9, §3.10 et §13 ;
 
 | Attente | Réponse |
 |---------|---------|
-| 1. Le monde est une valeur possédée, `Send`, déplaçable, sans état global ; plusieurs mondes | **acceptée** : `World` (§4) ; les nœuds tiennent une possession partagée de `WorldCells`, prise à leur construction ; le monde se déplace dans le lot avec elle |
+| 1. Le monde est une valeur possédée, `Send`, déplaçable, sans état global ; plusieurs mondes | **acceptée** : `World` (§4) ; les nœuds tiennent une part du stockage, prise à la liaison de leur graphe (§3.9) ; le monde se déplace dans le lot avec elle |
 | Graphe du pas : phases `boundary`, `simulate`, `react`, `publish` ; la fabrique des nœuds d'application | **acceptée** (§5) : les systèmes déclarent leur phase (défaut `simulate`) ; la propagation et les réactions sont en `react` ; `apply_nodes(world, point)` fabrique la suite plan ▪ → magasins → entités et journal ▪ pour chacun des deux points d'application (après `simulate`, après `react`) ; le plan du second est nul et sauté s'il n'y a rien |
 | (a) `World::written_in(versions du pas, nœuds exécutés)`, en O(colonnes écrites), sans compteur partagé pendant les tâches | **acceptée, mieux** : en O(**types** écrits par les nœuds exécutés), à partir des versions de type (§3.6) ; une version de type n'est écrite que par une tâche qui a vraiment changé une ligne, sur la ligne de cache du compteur d'emprunt qu'elle a déjà prise ; `change_counter` disparaît |
 | (b) rien pour l'extraction : les voies remplacent le compte par tranche | **acceptée** : le compte de lignes marquées par bloc est retiré (§3.6) ; les tâches d'extraction lisent les marques de `GlobalPlacement` et écrivent dans le `BlockOutput` du nœud de publication ; le bilan échange les cases contre les voies (§3.9, tableau « Réduire en parallèle ») |
@@ -2585,7 +2631,7 @@ chantier, treize points) : `frame.md` (`55080b6`) §3.7, §3.9, §3.10 et §13 ;
 
 | Attente | Réponse |
 |---------|---------|
-| 1. Systèmes en `FrameTask` `'static` : « plan » = nombre de morceaux (0 si rien n'a changé), « run » = une plage | **acceptée** : un élément est un bloc de la requête (§3.7, §3.9) ; la possession partagée de `WorldCells` est tenue par le nœud, prise à sa construction (son §3.8 ; aligné en §3.9) |
+| 1. Systèmes en `FrameTask` `'static` : « plan » = nombre de morceaux (0 si rien n'a changé), « run » = une plage | **acceptée** : un élément est un bloc de la requête (§3.7, §3.9) ; la part du stockage est tenue par le nœud, prise à la liaison du graphe (son §3.7 ; aligné en §3.9) |
 | 2. Emprunts vérifiés à l'exécution, sans attente, `atomic_refcell`, granularité choisie par le monde | **acceptée** : magasin en partagé, bloc en exclusif ou partagé (forme B, §3.9) |
 | 3. `AccessSet` sur des identifiants attribués par l'ECS ; changements structurels hors de toute exécution de graphe | **acceptée pour les accès** (les clés de type, §3.4) ; **remplacée pour l'application** par la direction R1 : l'application se fait **dans** le graphe du pas, par des nœuds exclusifs et un nœud par magasin (§3.8) ; le **nœud exclusif** est fourni (son §3.7, §3.8) |
 | 4. `bench/ecs-scaling` relève la classe de chaque participant | **acceptée** (§12) |
@@ -2597,7 +2643,7 @@ design en fait :
 
 | Sa réponse | Ici |
 |------------|-----|
-| 1. Possession partagée de `WorldCells` tenue par le nœud, prise à sa construction | **alignée** : §3.9 (« Le nœud généré », tableau de la forme B) ; plus rien n'y passe par la boucle des workers |
+| 1. Possession partagée de `WorldCells` tenue par le nœud, prise à sa construction | **alignée, puis précisée** (suite des graphes, troisième lecture de conformité de `ordonnanceur.md`) : prise à la **liaison** du graphe, dans le lot de service, par `StorageBinding` ; §3.9 (« Le nœud généré », tableau de la forme B) ; plus rien n'y passe par la boucle des workers |
 | 2. Graphe depuis `SystemDecl`, rangs comme versions (`NodeRank`) | **accepté** : §3.6 ; la base du pas avance du nombre de nœuds du graphe joué, donc les versions restent croissantes quand le graphe est recompilé |
 | 3. `task.access_conflict` ; rien ne tourne pendant l'application, encadrée par les barrières « plan » et « entités et journal » | **accepté** : §3.8 |
 | 4. Même worker pour la même plage, groupes de cache : refusés sous macOS ; `tasks.range_affinity` sous Linux et Windows | **accepté** : la promesse est retirée de §3.5 et de §6.4, qui l'écrivent comme conçue pour Linux et Windows seulement, par son réglage |
@@ -2798,10 +2844,10 @@ design dépend.
 |-----|---------|-------------------|-----------|----------------|
 | L1 réflexion | `TypeDesc`, `FieldDesc`, `VariantDesc` et alias, `Reflect`, visiteur, chemins, bornes, types fournis (std, socle, maths), niveau « textes » (feature), `ReflectReader` (lecteur à événements), `ValueToSerde` et `ReflectSeed` (option `serde`) | `crates/t3dd_reflect/**` | lots L1 (base), L2 (maths), L4 (collections) de `core.md` fusionnés ; design validé | tests de §12 propres à la crate ; aller-retour JSON par la réflexion (essai D repris en test) |
 | L2 dérivation | `#[derive(Reflect)]`, attributs, empreinte de forme, diagnostics | `crates/t3dd_reflect_macros/**` | L1 | tests de compilation réussie et refusée ; un type de chaque genre |
-| L3 monde : entités et stockage | `lib.rs` du monde (il déclare tous les modules de la crate, vides sauf les siens), table des entités, entités en attente, réservation en bloc, `EntityHandle::DANGLING`, registre et gel (préfixe de module vérifié), archétypes et arêtes, magasins par type en blocs (taille par la règle `auto`), magasin par clé, commutateurs, colonnes détachées, `WorldCells`, `StorageShare` et ses emprunts, `insert_reflected`, `read_reflected`, `type_by_name`, `trim` ; **identités** : `StableIdentity` et son index qui refuse, `ObjectLink`, `Name`, `Authority`, `ReplicationGroup` ; **empreintes** `layout` et `content` ; le point d'extension « observateur de structure » (ci-dessous) | `crates/t3dd_ecs/Cargo.toml`, `crates/t3dd_ecs/src/lib.rs`, `src/entity/**`, `src/registry/**`, `src/storage/**`, `src/identity/**`, `src/fingerprint/**`, `crates/t3dd_ecs/tests/l3_*.rs` | L1 ; lot L3 (mémoire) de `core.md` ; lot L0 de `ordonnanceur.md` (`atomic_refcell`) | tests de §12 (handles, blocs, échange, réserve, identités, empreintes, part de stockage) ; essai du §10 repris en tests |
-| L4 changements | versions par type, colonne, bloc, ligne ; tranches suivies, suites allumées ; rebasage ; activations ; `written_in` ; journal de structure ; requêtes (`Query`, `RowAccess` jusqu'à 8), correspondance incrémentale, parcours | `crates/t3dd_ecs/src/change/**`, `src/query/**`, `crates/t3dd_ecs/tests/l4_*.rs` | L3 ; `t3dd_tasks` fusionnée (nœuds, contexte de tâche) | tests de rebasage, de marquage, de requêtes, `written_in_cases`, `written_in_allocates_nothing` et `storage_share_not_in_step` (le banc `bench/ecs-changement` est à L9) |
+| L3 monde : entités et stockage | `lib.rs` du monde (il déclare tous les modules de la crate, vides sauf les siens), table des entités, entités en attente, réservation en bloc, `EntityHandle::DANGLING`, registre et gel (préfixe de module vérifié), archétypes et arêtes, magasins par type en blocs (taille par la règle `auto`), magasin par clé, commutateurs, colonnes détachées, `WorldCells`, `StorageShare` et ses emprunts, `StorageBinding` et `World::storage_binding`, `insert_reflected`, `read_reflected`, `type_by_name`, `trim` ; **identités** : `StableIdentity` et son index qui refuse, `ObjectLink`, `Name`, `Authority`, `ReplicationGroup` ; **empreintes** `layout` et `content` ; le point d'extension « observateur de structure » (ci-dessous) | `crates/t3dd_ecs/Cargo.toml`, `crates/t3dd_ecs/src/lib.rs`, `src/entity/**`, `src/registry/**`, `src/storage/**`, `src/identity/**`, `src/fingerprint/**`, `crates/t3dd_ecs/tests/l3_*.rs` | L1 ; lot L3 (mémoire) de `core.md` ; lot L0 de `ordonnanceur.md` (`atomic_refcell`) | tests de §12 (handles, blocs, échange, réserve, identités, empreintes, part de stockage) ; essai du §10 repris en tests |
+| L4 changements | versions par type, colonne, bloc, ligne ; tranches suivies, suites allumées ; rebasage ; activations ; `written_in` ; journal de structure ; requêtes (`Query`, `RowAccess` jusqu'à 8), correspondance incrémentale, parcours | `crates/t3dd_ecs/src/change/**`, `src/query/**`, `crates/t3dd_ecs/tests/l4_*.rs` | L3 ; `t3dd_tasks` fusionnée (nœuds, contexte de tâche) | tests de rebasage, de marquage, de requêtes, `written_in_cases`, `written_in_allocates_nothing`, `storage_binding_refused_in_step` et `step_refused_while_binding_open` (le banc `bench/ecs-changement` est à L9) |
 | L5 différé | `DeferredWriter`, voies par participant dans le monde et sortie rangée par bloc, clé par rang de bloc, remplacement des entités en attente, nœuds plan / magasins / entités et journal, `apply_nodes` par point d'application, `write_queued_now`, `CreationBatch` (sections, handles réservés, groupes), `ReduceInOrder`, ressources et `SettingsPublisher`, événements, arguments de commandes et `drain_sent_commands` | `crates/t3dd_ecs/src/deferred/**`, `src/resource/**`, `src/event/**`, `crates/t3dd_ecs/tests/l5_*.rs` | L4 (le journal, les versions) ; le nœud exclusif et `BlockOutput` de `t3dd_tasks` ; le trait `SettingsPublisher` (lot L1 de `reglages.md`) | `same_world_any_machine` (deux tailles de bloc ; 1, 2, 3, 8, 64 participants ; dix graines de mélange ; empreinte `layout` de L3) ; modèle naïf comparé sur une suite aléatoire ; `apply_plan_allocates_nothing`, `store_replay_allocates_nothing`, `drain_sent_commands_allocates_nothing` ; `log_overflow_keeps_step_readers_exact` |
-| L6 systèmes et macros | `SystemDecl`, `SystemNeed`, accès, `conflicts`, nœuds de graphe (`FrameTask`) des systèmes, `run_system_alone`, `TestWorld` ; `#[derive(Component)]`, `#[derive(Resource)]`, `#[derive(Event)]`, `#[derive(SystemNeeds)]`, `component_set!`, `#[system]`, diagnostics | `crates/t3dd_ecs/src/stage/**`, `crates/t3dd_ecs_macros/**`, `crates/t3dd_ecs/tests/l6_*.rs` | L5 ; L2 ; `t3dd_tasks` fusionnée | tests d'accès contrôlés (§12) ; alias, fonction auxiliaire, regroupement ; messages d'erreur vérifiés ; un système de chaque activation ; `storage_shares_released_with_graph` |
+| L6 systèmes et macros | `SystemDecl`, `SystemNeed`, accès, `conflicts`, nœuds de graphe (`FrameTask`) des systèmes, `run_system_alone`, `TestWorld` ; `#[derive(Component)]`, `#[derive(Resource)]`, `#[derive(Event)]`, `#[derive(SystemNeeds)]`, `component_set!`, `#[system]`, diagnostics | `crates/t3dd_ecs/src/stage/**`, `crates/t3dd_ecs_macros/**`, `crates/t3dd_ecs/tests/l6_*.rs` | L5 ; L2 ; `t3dd_tasks` fusionnée | tests d'accès contrôlés (§12) ; alias, fonction auxiliaire, regroupement ; messages d'erreur vérifiés ; un système de chaque activation ; `one_share_per_bound_node`, `bind_wrong_value_refuses_graph`, `storage_shares_released_with_graph` |
 | L7 placement | `Placement`, `GlobalPlacement` affine, `ParentLink`, `HierarchyLinks`, table de hiérarchie (tenue par un observateur de structure inscrit à la création du monde), propagation par arbres sales et par niveaux et son étalonnage, téléportation | `crates/t3dd_ecs/src/spatial/**`, `crates/t3dd_ecs/tests/l7_*.rs` | L6 ; `Mat3` et `WorldPosition::offset_linear` de `core.md` | propagation comparée au calcul récursif dans les deux formes, résultats identiques au bit près ; cisaillement ; exactitude à 2⁴² ; `propagation_allocates_nothing` |
 | L8 commandes et intégration | commandes de §9, `WorldRead` et `WorldAccess`, déclaration des réglages, branchement dans `p1-simulation` (composants et systèmes témoins) | `crates/t3dd_ecs/src/commands/**`, `src/settings/**`, `crates/t3dd_ecs/tests/l8_*.rs`, `examples/p1-simulation/src/world_demo/**` | L7 ; lots L1 et L2 de `commandes.md` ; `reglages.md` livré ; l'exemple créé par le design qui le porte | parité (C-8), couverture (C-9), C-2 sur `p1-simulation` |
 | L9 bancs | `bench/ecs-scaling`, `bench/ecs-structure`, `bench/ecs-changement`, `bench/ecs-hierarchie`, `bench/reflect`, `bench/macros-expansion` (fiches, commandes, résultats), par un agent de mesures | `bench/ecs-scaling/**`, `bench/ecs-structure/**`, `bench/ecs-changement/**`, `bench/ecs-hierarchie/**`, `bench/reflect/**`, `bench/macros-expansion/**` | L8 | C-4 mesuré ; seuils de §12 publiés ; étalonnage de la propagation comparé aux deux formes mesurées |
