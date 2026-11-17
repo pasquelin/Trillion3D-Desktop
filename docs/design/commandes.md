@@ -495,7 +495,7 @@ le refuse.
 Tous les indices MCP sont posés explicitement (la spécification MCP prend `destructiveHint`
 et `openWorldHint` vrais par défaut). Le jeton d'écriture de fichiers et le jeton
 d'effacement sont des types que seuls `PersistCtx` et `DestroyCtx` fournissent ; dès P1,
-une commande n'écrit un fichier que par `PersistCtx::replace_file` (§3.4.1), que la façade
+une commande n'écrit un fichier que par `PersistCtx::replace_files` (§3.4.1), que la façade
 d'entrées-sorties de P4 reprendra. Le test `effect_matches_reach` exécute chaque
 commande `observe` dans l'hôte de test et vérifie que les empreintes du monde, des
 documents et des réglages n'ont pas bougé.
@@ -510,23 +510,101 @@ est `persist`.
 
 #### 3.4.1 Ce que garantissent `persist` et `destroy`, dès P1
 
-**`persist` : une copie gardée, toujours.** Une commande n'écrit un fichier que par
-`PersistCtx::replace_file(path, bytes)` de `t3dd_command` : le contenu va dans un fichier
-temporaire du même dossier, puis remplace le fichier par un renommage (rien n'est jamais à
-moitié écrit) ; si un fichier existait, sa version précédente est d'abord gardée dans la
-**réserve de copies** — par un **lien dur** quand la réserve est sur le même système de
-fichiers et que celui-ci les admet (aucun octet copié, même pour un gros fichier : l'ancien
-contenu reste sous le lien quand le renommage remplace le nom), par une copie sinon ; jamais
-zéro copie gardée — (`persist.backup_dir`, dossier de cache de l'utilisateur, hors du
-projet et de tout exécutable), qui en garde `persist.backups_kept` par chemin. Le résultat
-nomme la copie gardée ; `backup.list {path?}` les liste, `backup.restore {path, copy?}`
-remet une copie (elle-même `persist` : la version qu'elle remplace est gardée à son tour).
-C'est **le seul mécanisme de copie de secours du moteur** (DEC-072) : `reglages.md` et
-`scene.md` passent par lui, avec ces réglages et ces commandes communs, et ne gardent que ce
-qui leur est propre (ce que déclenche la remise d'un fichier de réglages ; la remise d'une
-copie dans un document ouvert, `scene.reload {backup}`). L'outil `t3dd` lie `t3dd_command` : ses
-écritures (`utcp.export_manual`, `project.module.generate`, `session.export_script` avec
-`path`) suivent la même règle. Test `persist_keeps_backup`.
+**`persist` : une écriture en lot, durable selon une politique, une copie gardée, toujours.**
+Une commande n'écrit des fichiers que par `PersistCtx::replace_files(files)` de
+`t3dd_command` ; `PersistCtx::replace_file(path, bytes)` en est le cas à un fichier. Cinq
+temps, sur une tâche déclarée bloquante, jamais dans la frame :
+
+1. **temporaires** : chaque fichier s'écrit sous `.<nom>.<n>.t3dd-writing` dans son propre
+   dossier (`n` : un numéro tiré pour le lot), son empreinte (`ContentHash`) calculée en
+   l'écrivant ; l'écrivain tient un **verrou exclusif** sur chaque temporaire jusqu'à la fin
+   du lot (`File::try_lock` de la bibliothèque standard, stable dans la toolchain du dépôt
+   1.99.1 : essayé le 2026-11-17, un second `try_lock` sur le même fichier échoue) ;
+2. **synchronisation** des temporaires selon `persist.sync` (ci-dessous) ;
+3. **fiche de reprise** : dans `persist.backup_dir`, sous-dossier `pending/` (cache de
+   l'utilisateur, hors du projet et du contrôle de version), un fichier par lot : pour chaque
+   fichier, son chemin, son temporaire, l'empreinte de l'ancienne version (ou « absent ») et
+   celle de la nouvelle, et si les temporaires ont été synchronisés ; la fiche est
+   synchronisée à son tour (avec `once`, c'est la barrière) ;
+4. **copie gardée puis renommage**, fichier par fichier : la version précédente entre dans la
+   **réserve de copies** — par un **lien dur** quand la réserve est sur le même système de
+   fichiers et que celui-ci les admet (aucun octet copié, même pour un gros fichier : l'ancien
+   contenu reste sous le lien quand le renommage remplace le nom), par une copie sinon ;
+   jamais zéro copie gardée — puis le temporaire est renommé sur le nom ; enfin, chaque
+   dossier touché est synchronisé (macOS, Linux ; avec `full` et `once`) ;
+5. **fin** : la fiche de reprise est retirée ; seulement alors l'écriture est réussie et la
+   commande répond.
+
+La réserve (`persist.backup_dir`) garde `persist.backups_kept` versions par chemin. Le
+résultat nomme les copies gardées ; `backup.list {path?}` les liste, `backup.restore {path,
+copy?}` remet une copie (elle-même `persist` : la version qu'elle remplace est gardée à son
+tour).
+
+**Ce qui est promis après une coupure** — de courant, ou un arrêt du système ; un arrêt du
+seul processus laisse toujours l'ancienne ou la nouvelle version complète, le cache du
+système survivant. Ce que fait chaque appel de synchronisation sur chaque système est établi
+et sourcé dans `scene.md` (`67355ac`, §3.13 : `File::sync_all` fait `F_FULLFSYNC` sur une
+plateforme Apple, page `fcntl(2)` ; `fsync` et l'entrée de dossier sous Linux, page `fsync(2)` ;
+`FlushFileBuffers` et `MoveFileExW` sans `MOVEFILE_WRITE_THROUGH` sous Windows) ; ce design
+ne fait que s'en servir :
+
+| `persist.sync` | Ce qui est fait | macOS (APFS) | Linux | Windows |
+|----------------|-----------------|--------------|-------|---------|
+| `full` | `sync_all` sur chaque temporaire, puis sur la fiche, avant tout renommage ; `sync_all` de chaque dossier après les renommages | chaque fichier est l'ancienne ou la nouvelle version, complète ; une écriture coupée se **termine** ou **revient** (reprise, ci-dessous) ; la durabilité des renommages quand la commande répond : `[à vérifier : documentation d'Apple]` | les mêmes, et les renommages sont durables (`fsync` du dossier) | chaque fichier est l'ancienne ou la nouvelle version `[à vérifier : remplacement atomique de MoveFileExW, documentation de Microsoft]` ; la durabilité des renommages n'est **pas** promise (pas de synchronisation de dossier) |
+| `once` | plateformes Apple : `fsync` simple sur chaque temporaire (`rustix::fs::fsync`), puis **un** `sync_all` sur la fiche, qui fait barrière (`fcntl(2)`) ; le reste comme `full` ; ailleurs, `once` vaut `full` | les mêmes que `full`, pour **une** vidange du disque par lot au lieu d'une par fichier | = `full` | = `full` |
+| `none` | aucune synchronisation | **aucune promesse sur le contenu** : un fichier renommé peut être vide ou tronqué ; la fiche, si elle a survécu, le fait **détecter**, pas réparer ; réservé aux essais et aux bancs | idem | idem |
+
+Le défaut, et le choix entre `full` et `once`, sont tranchés par la question **Q-SC6** du banc
+préparatoire `prep-scene-formats` (`docs/plan/P1-bancs-preparatoires/scene.md`, règle 6) :
+`full` si l'écriture de 16 fichiers de 1 Mio tient en 200 ms au plus ; sinon `once`, si elle
+fait mieux que `full` au-delà du bruit, et `rustix` entre alors dans les dépendances (§10) ;
+sinon `full`. La synchronisation des dossiers est faite dans tous les cas. Linux et Windows
+sont **conçus sans être mesurés**.
+
+**La reprise d'une écriture coupée.** Au premier usage du mécanisme dans un processus, le
+dossier `pending/` est listé une fois. Une fiche qui y reste est une écriture coupée ; elle
+est traitée **à la prochaine écriture** d'un de ses fichiers par le mécanisme, ou par
+`persist.pending.resume`, jamais en lisant :
+
+| Ce que la fiche et le disque disent | Ce qui est fait | Comment c'est dit |
+|-------------------------------------|-----------------|-------------------|
+| temporaires synchronisés (`full`, `once`), chacun présent avec l'empreinte nouvelle, ou déjà renommé | l'écriture est **terminée** : renommages restants (copies gardées d'abord), synchronisation des dossiers, fiche retirée | sujet `persist.write_resumed {batch, files, outcome: "completed"}` ; avertissement `persist.write_interrupted` dans l'enveloppe de la commande qui l'a déclenchée |
+| un temporaire absent ou abîmé, ou temporaires non synchronisés (`none`) | l'écriture **revient** : chaque fichier déjà renommé reprend sa version précédente depuis la réserve, les temporaires sont retirés, la fiche aussi | `persist.write_resumed {…, outcome: "rolled_back"}` ; même avertissement |
+| un fichier qui n'a ni l'empreinte ancienne ni la nouvelle (changé par un autre outil depuis) | rien n'est touché ; la fiche reste | code `persist.write_torn` : la commande échoue, avec `backup.restore` et `persist.pending.resume {batch, accept: true}` (garder le disque tel qu'il est, explicitement) dans `hint_command` |
+
+**Lire n'écrit rien.** Un lecteur qui passe par le mécanisme (`persist::pending_write(path)`,
+une lecture du dossier `pending/`) apprend qu'une écriture coupée concerne son fichier, et
+quoi lire ; il le **signale** et ne réécrit rien. Ainsi l'ouverture d'un document reste une
+lecture (`scene.md` dit ce que la scène en montre).
+
+**Temporaires orphelins.** Un temporaire qu'aucune fiche ne cite (coupure pendant les temps 1
+à 3 : les anciennes versions sont intactes) est retiré par la prochaine écriture du même
+fichier, **seulement si son verrou se prend** : un temporaire verrouillé appartient à une
+écriture en cours, peut-être d'un autre processus, et reste. Le système rend le verrou à la
+mort du processus, sans rien laisser. `persist.pending.list` les liste, avec les fiches.
+
+**Plusieurs fichiers.** Un lot n'est pas atomique sur le disque : une coupure pendant le temps
+4 laisse des fichiers nouveaux et des anciens, et c'est la fiche qui permet de terminer ou de
+revenir. Deux processus qui écrivent le même fichier en même temps ne sont pas protégés l'un
+de l'autre (la dernière écriture gagne, l'autre version est dans la réserve).
+
+C'est **le seul mécanisme d'écriture de fichier et de copie de secours du moteur** (DEC-072) :
+`reglages.md` et `scene.md` passent par lui, avec ces réglages et ces commandes communs, et ne
+gardent que ce qui leur est propre (ce que déclenche la remise d'un fichier de réglages ; la
+fiche d'enregistrement d'un document en tranches et la remise d'une copie dans un document
+ouvert, `scene.reload {backup}`). L'outil `t3dd` lie `t3dd_command` : ses écritures
+(`utcp.export_manual`, `project.module.generate`, `session.export_script` avec `path`)
+suivent la même règle.
+
+Tests, par injection de faute (un point d'échec dans l'écrivain, compilé pour les seuls tests
+de la crate) : `persist_keeps_backup` ; `persist_cut_before_first_rename_keeps_old` (anciennes
+versions intactes, reprise : retour, temporaires retirés) ;
+`persist_cut_between_renames_completes` (`full` : l'écriture est terminée à la reprise) ;
+`persist_cut_between_renames_unsynced_rolls_back` (`none` : retour aux versions gardées) ;
+`persist_cut_after_last_rename_closes_record` (fiche retirée, rien d'autre) ;
+`persist_orphan_temp_removed` (retiré seulement si son verrou se prend ; un temporaire verrouillé reste) ;
+`persist_read_reports_without_writing` (une lecture signale et n'écrit rien) ;
+`persist_torn_file_untouched`.
 
 **`destroy` : une transaction sans retour, et aucune en P1.** Une commande `destroy` suit le
 chemin de toutes : essai à blanc obligatoire (son plan dit ce qui sera perdu, avec les
@@ -1331,8 +1409,15 @@ pub fn boundary_read_count(world: &dyn WorldRead) -> u32;
 pub fn play_boundary_reads(registry: &Registry, world: &dyn WorldRead, range: std::ops::Range<u32>,
                            deadline: Nanos) -> ReadReport; // a read not started by the deadline waits for the next step
 
-/// The only way a command writes a file (§3.4.1): temp file, rename, previous version kept.
-impl PersistCtx<'_> { pub fn replace_file(&mut self, path: &FilePath, bytes: &[u8]) -> Result<WrittenFile, CommandError>; }
+/// The only way a command writes files (§3.4.1): temporaries, sync per `persist.sync`, a resume
+/// record, previous versions kept (hard link or copy), renames, record removed. Blocking task only.
+impl PersistCtx<'_> {
+    pub fn replace_files(&mut self, files: &[FileWrite<'_>]) -> Result<WrittenFiles, CommandError>;
+    pub fn replace_file(&mut self, path: &FilePath, bytes: &[u8]) -> Result<WrittenFiles, CommandError>; // one-file case
+}
+pub struct FileWrite<'a> { pub path: &'a FilePath, pub bytes: &'a [u8] }
+/// Read side: never writes; tells a reader that an interrupted write concerns this file.
+pub mod persist { pub fn pending_write(path: &FilePath) -> Option<PendingWrite>; }
 
 /// Provided by the façade (core.md) on top of the scheduler (ordonnanceur.md).
 pub trait BackgroundRunner: Send + Sync { fn spawn(&self, job: JobTask) -> Result<(), CommandError>; }
@@ -1755,6 +1840,8 @@ par la frontière (§5).
 | `history.restore` | `document`, `dry_run?` | pas remis sous les pas faits depuis | `control` | non | `history.changed` |
 | `backup.list` | `path?`, `cursor?` | copies gardées par chemin : numéro, date, taille, empreinte | `observe` | non | — |
 | `backup.restore` | `path`, `copy?` (1 = la plus récente), `dry_run?` | fichier remis ; la version remplacée gardée à son tour | `persist` | non | — |
+| `persist.pending.list` | — | écritures coupées (fiches de reprise : lot, fichiers, état de chacun, ce que la reprise ferait) et temporaires orphelins | `observe` | non | — |
+| `persist.pending.resume` | `batch?` (toutes si absent), `accept?`, `dry_run?` | pour chaque lot : terminé, revenu, ou laissé (`persist.write_torn`) ; `accept: true` garde le disque tel qu'il est et retire la fiche | `persist` | non | `persist.write_resumed` |
 | `confirmation.list` | — | confirmations en attente : jeton, commande, plan | `observe` | non | — |
 | `confirmation.approve` / `confirmation.reject` | `token` | résultat de la commande confirmée, ou refus | portée `approve` (jamais MCP ni HTTP) | selon la commande | `confirmation.resolved` |
 | `link.status` | — | point d'entrée allumé ou non, forme, socket, connexions, portées par transport | `observe` | non | — |
@@ -1779,7 +1866,7 @@ dans ses métadonnées (demande à `core.md`, §13), vérifié à l'étape 4 de 
 
 Codes du domaine `history` : `history.step_conflict`, `history.nothing_to_undo` (rendu en
 `unchanged` avec ce code en avertissement, pas en échec), `history.unknown_step`,
-`history.nothing_to_restore`. Codes du module `link` : `link.interrupted`,
+`history.nothing_to_restore`. Codes du domaine `persist` : `persist.write_interrupted` (avertissement), `persist.write_torn`. Codes du module `link` : `link.interrupted`,
 `link.unsafe_dir`, `link.no_private_dir`, `link.socket_path_too_long`. Code du domaine
 `backup` : `backup.unknown_copy`.
 
@@ -1787,7 +1874,7 @@ Sujets d'événements de ce design : `history.changed {document, step, revision}
 `history.trimmed {document, removed_steps, bytes}`, `command.catalog_changed {fingerprint}`,
 `command.applied {invocation, name, status, track, tick}` (sur abonnement explicite, volume
 élevé), `job.progress`, `job.finished`, `confirmation.requested`, `confirmation.resolved`,
-`gesture.closed {gesture, reason}`, `link.connected`, `link.disconnected`,
+`gesture.closed {gesture, reason}`, `persist.write_resumed {batch, files, outcome}`, `link.connected`, `link.disconnected`,
 `link.grants_changed`, `event.gap`.
 
 ### 9.2 Commandes que d'autres designs déclarent avec ce mécanisme
@@ -1821,7 +1908,7 @@ colonne de gauche remplacent ceux, provisoires, de `core.md` §9 (correspondance
   domaine d'un module est son nom. Domaines du socle : `command`, `job`, `event`,
   `session`, `script`, `gesture`, `confirmation`, `module`, `journal`, `memory`, `error`,
   `name`, `engine`, `profiling`, `task` (possédé par `t3dd_tasks`), `entity`, `component`,
-  `world`, `system`, `history` et `backup` (possédés par `t3dd_command`), `frame`,
+  `world`, `system`, `history`, `backup` et `persist` (possédés par `t3dd_command`), `frame`,
   `setting` (possédé par `t3dd_settings`), `id` (au singulier : le réglage de `core.md`
   est `id.session_seed`). Le domaine `scene`
   appartient au module `scene` (sous réserve de la réponse du mainteneur, ci-dessus).
@@ -1899,6 +1986,7 @@ n'est `simulation` (aucun ne change le résultat d'une simulation).
 | `session.calls_file` | chemin ou vide | vide, `machine = none` ; `reasoning` (pas de copie sur disque sans demande) | — | — | `global` ; utilisateur, session ; `author` | `next_boundary` | — |
 | `session.args_log_bytes` | entier | 4 Mio, `machine = none` ; `reasoning` : 4 096 appels de 1 Kio, autant que `session.calls_capacity` | 0 à 1 Gio | octets par source | `global` ; projet, utilisateur ; `author` | `reload(resource("args_log"))` : l'anneau est alloué au premier appel de la source | — |
 | `persist.backups_kept` | entier | 5, `machine = none` ; `reasoning` : de quoi revenir sur quelques écritures successives d'un même fichier | 0 à 100 | copies par chemin | `global` ; projet, utilisateur ; `author` | `next_boundary` | — |
+| `persist.sync` | choix | `full`, `machine = none` ; `to_measure: prep-scene-formats, Q-SC6, règle 6` (`docs/plan/P1-bancs-preparatoires/scene.md`) : `full` ou `once` | `full`, `once`, `none` (essais et bancs) | — | `global` ; projet, plateforme, session ; `author` | `next_boundary` (écritures suivantes) | — |
 | `persist.backup_dir` | chemin | `derived(user_cache_dir, reads = ["os.user_cache_dir"])`, puis `t3dd/backup` ; `fact: os.user_cache_dir` | — | — | `global` ; utilisateur ; `author` | `next_boundary` | — |
 | `link.socket_dir` | chemin | `derived(user_runtime_dir, reads = ["os.user_runtime_dir"])`, puis `t3dd/` : `$TMPDIR` sous macOS, `$XDG_RUNTIME_DIR` sous Linux, `%LOCALAPPDATA%` sous Windows ; repli et vérifications en §3.9.1 ; `fact: os.user_runtime_dir` | — | — | `global` ; utilisateur ; `author` | `reload(module)` | — |
 | `link.max_connections` | entier | 4, `machine = none` ; `reasoning` (l'outil `t3dd`, qui rassemble les agents, plus trois appels directs) ; au-delà, `busy` | 1 à 64 | connexions | `global` ; projet, utilisateur, session ; `author` | `next_boundary` (connexions suivantes) | — |
@@ -1987,6 +2075,7 @@ LGPL-2.1-or-later, déjà cité par `deny.toml`).
 | `hyper-util` | 0.1.21 | sans défaut ; `tokio`, `server`, `http1` | MIT | idem | admise | idem |
 | `clap` | 4.6.8 | sans défaut ; `std`, `help`, `usage`, `error-context`, `suggestions` (construction dynamique, pas de `derive`) | MIT OR Apache-2.0 | idem | admise | `t3dd_cli` |
 | `getrandom` | 0.4.3 (déjà dans l'arbre par `uuid`) | défaut | MIT OR Apache-2.0 | idem | admise | `t3dd_link` (jeton) |
+| `rustix` (**seulement si la règle 6 retient `once`**) | 1.1.6 (2026-10-27) | sans défaut ; `std`, `fs` ; dépendance des seules plateformes Apple (`once` vaut `full` ailleurs) | Apache-2.0 WITH LLVM-exception OR Apache-2.0 OR MIT | sur Apple : `libc`, `errno`, `bitflags` : MIT OR Apache-2.0 (vérifié par `scene.md`, `67355ac` §10) | admise | `t3dd_command` : `rustix::fs::fsync`, un `fsync` simple que la bibliothèque standard n'offre pas sur une plateforme Apple (`sync_all` et `sync_data` y font `F_FULLFSYNC`) ; interface sûre, bibliothèque éprouvée et largement tirée par l'écosystème : son `unsafe` n'est pas le nôtre |
 | `jsonschema` | 0.61.2 | **sans défaut** (les options par défaut tirent la résolution HTTP et `rustls`) | MIT | idem | admise, **dépendance de test seulement** | tests de `t3dd_command`, `t3dd_mcp`, `t3dd_utcp` |
 | `schemars` | 1.2.3 | — | MIT | — | **non utilisée par nos crates** (écart, ci-dessous) ; présente par `rmcp` | — |
 
@@ -2086,7 +2175,11 @@ Tests unitaires et d'intégration prévus, outre la table : `call_never_panics` 
 `mcp_search_mode_under_8k`, `names_follow_grammar`, `reads_over_budget_wait_next_step`,
 `agent_call_during_gesture_is_own_step`, `gesture_expires`,
 `batch_two_documents_undo_together`, `history_clear_restores`, `persist_keeps_backup`,
-`command_status_counts`, `no_hardcoded_text`, `greying_follows_reason`.
+`command_status_counts`, `no_hardcoded_text`, `greying_follows_reason`, et les tests
+d'écriture de fichier par injection de faute de §3.4.1 (`persist_cut_before_first_rename_keeps_old`,
+`persist_cut_between_renames_completes`, `persist_cut_between_renames_unsynced_rolls_back`,
+`persist_cut_after_last_rename_closes_record`, `persist_orphan_temp_removed`,
+`persist_read_reports_without_writing`, `persist_torn_file_untouched`).
 
 **Choix tranchés par un banc préparatoire.** Chacun avec sa question et sa règle ; la
 demande complète (candidates, conditions, seuils) est versée à
@@ -2100,6 +2193,7 @@ demande complète (candidates, conditions, seuils) est versée à
 | socket de domaine Unix ou TCP en boucle locale (macOS, Linux) | `prep-commandes-socket` (b) | domaine Unix, sauf si TCP est plus rapide de 20 % ou plus au p99 pour 256 octets et 64 Kio |
 | relais dans un processus à part (§3.1) | `prep-commandes-socket` (c) | gardé si le saut ajouté coûte ≤ 200 µs au p99 pour 256 octets et ≤ 2 ms pour 64 Kio ; sinon amendement : MCP et HTTP dans l'hôte |
 | liste MCP servie par `rmcp` ou pré-sérialisée (§3.12.2) | `prep-commandes-mcp-liste` | pré-sérialisée si `tools/list` de 2 000 outils dépasse 2 ms au p99 ou si ses allocations croissent plus de deux fois plus vite que le témoin |
+| `persist.sync` : `full` ou `once` (§3.4.1) | `prep-scene-formats`, Q-SC6 (`docs/plan/P1-bancs-preparatoires/scene.md`) | règle 6 : `full` si 16 fichiers de 1 Mio tiennent en 200 ms ; sinon `once` s'il fait mieux au-delà du bruit, et `rustix` entre ; sinon `full` |
 | raison de l'écart `schemars` (§3.3.1, §10) | `prep-commandes-compilation` (a) | justifié aussi par la compilation si `schemars` ajoute ≥ 1,0 s au build à froid ou ≥ 10 % à l'incrémental d'une crate de 50 types ; sinon par l'unicité de la réflexion seule |
 
 L'exemple `examples/p1-simulation` se lance sans fenêtre, se pilote entièrement par
@@ -2364,6 +2458,13 @@ de `scene.md`) et le refus d'une écriture de réglage par un système (question
   0700 de `$TMPDIR` sous macOS : relevés sur la machine de référence seulement.
 - Les comptes de paquets de §3.1.1 viennent de `cargo tree` sur un projet d'essai ; le
   temps de build de chacun n'est pas mesuré.
+- Écriture de fichiers (§3.4.1) : la durabilité d'un renommage sous macOS quand la commande
+  répond (documentation d'Apple non trouvée) ; le remplacement atomique de `MoveFileExW` et
+  l'absence de synchronisation de dossier sous Windows (documentation de Microsoft non lue sur
+  ce point) ; le coût de `full` et de `once` (Q-SC6, non mesuré) ; `rustix::fs::fsync` n'a pas
+  été essayé ; le verrou de `File::try_lock` n'a été essayé que sous macOS, et le fait qu'un
+  verrou soit rendu à la mort du processus n'a pas été essayé (documenté pour `flock`) ; un
+  lien dur suivi d'un renommage sur APFS n'a pas été essayé.
 
 ## 14. Découpage en lots
 
@@ -2378,7 +2479,7 @@ d'outillage de `core.md`, et à lui seul : ce qu'il y faut pour ce design lui es
 
 | Lot | Contenu | Fichiers possédés | Dépend de | Critère de fin |
 |-----|---------|-------------------|-----------|----------------|
-| L1 | `t3dd_command` : déclarations, registre et gel, annuaire de modules, catalogue et cache, porte, enveloppe et codes, rédacteur de schémas, lecteur et écrivain JSON pilotés par la réflexion, travail des deux nœuds de la frontière (`apply_surface_writes`, `boundary_read_count`, `play_boundary_reads`), files par piste et table d'attente des enveloppes, travaux par piste, demandes en attente, événements et rangeur, relevé des appels (enregistrements fixes, journal des arguments) et scripts, lots, essai à blanc, contextes par classe, `PersistCtx::replace_file` et réserve de copies, historique générique, `WorldRead`, `WorldAccess`, `SystemSendable`, `SentCommandSink` | `crates/t3dd_command/**` (manifeste compris) | designs dépendants validés ; crates de `core.md` (`t3dd_base` avec `TrackId`, `t3dd_alloc`, `t3dd_collections`) et `t3dd_reflect` fusionnées ; L0 de `core.md` | tests du registre, C-2 sur la frontière, `call_never_panics`, `replay_twice_same_results_and_ids`, `outbound_full_keeps_envelopes` et `tracks_boundaries_share_nothing` avec deux mondes factices |
+| L1 | `t3dd_command` : déclarations, registre et gel, annuaire de modules, catalogue et cache, porte, enveloppe et codes, rédacteur de schémas, lecteur et écrivain JSON pilotés par la réflexion, travail des deux nœuds de la frontière (`apply_surface_writes`, `boundary_read_count`, `play_boundary_reads`), files par piste et table d'attente des enveloppes, travaux par piste, demandes en attente, événements et rangeur, relevé des appels (enregistrements fixes, journal des arguments) et scripts, lots, essai à blanc, contextes par classe, `PersistCtx::replace_files` (temporaires, `persist.sync`, fiche de reprise, reprise, orphelins) et réserve de copies, commandes `persist.pending.*`, historique générique, `WorldRead`, `WorldAccess`, `SystemSendable`, `SentCommandSink` | `crates/t3dd_command/**` (manifeste compris) | designs dépendants validés ; crates de `core.md` (`t3dd_base` avec `TrackId`, `t3dd_alloc`, `t3dd_collections`) et `t3dd_reflect` fusionnées ; L0 de `core.md` | tests du registre, C-2 sur la frontière, `call_never_panics`, `replay_twice_same_results_and_ids`, `outbound_full_keeps_envelopes` et `tracks_boundaries_share_nothing` avec deux mondes factices |
 | L2 | `t3dd_command_macros` : `#[command_set]`, `#[command]`, `#[plan]`, `#[command_args]` et `#[command_result]` (qui ne posent que la dérivation de la réflexion), `#[event_topic]` ; diagnostics de compilation (plan manquant, nom hors grammaire) | `crates/t3dd_command_macros/**` (manifeste compris) | L1 | tests de compilation réussie et refusée ; `names_follow_grammar` |
 | L3 | `t3dd_link` : le module `link` (`declare`, `start`, `stop`), point d'entrée dans la forme retenue par les bancs (§3.1.1 : threads, socket locale, pair, jeton, fichier d'annonce, réveil), fil `t3dd.link.v1`, client | `crates/t3dd_link/**` (manifeste compris) | L1, L2 ; résultats des bancs préparatoires ; `t3dd_module` fusionnée | `no_link_thread_when_off`, `link_threads_match_form`, `link_rejects_*`, `malformed_wire_never_panics`, `retry_with_same_key_does_not_reapply` |
 | L4 | `t3dd_mcp` : serveur sur `rmcp`, modes d'exposition, schémas, résultats, progression, travaux, confirmation par saisie | `crates/t3dd_mcp/**` (manifeste compris) | L1, L2 | `parity_mcp_schemas`, `mcp_search_mode_under_8k`, test d'intégration en entrée-sortie standard |
