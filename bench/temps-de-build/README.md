@@ -4,8 +4,8 @@
 |---|---|
 | **Critères couverts** | `C-1` ; tâches 4, 5, 6, 8 et 11 de P0 |
 | **Chantier d'introduction** | P0 |
-| **Commande** | `cargo xtask build-time cold\|incremental\|no-change [options] [-- arguments de cargo]` (détail plus bas) |
-| **Sortie** | `bench/resultats/P0/build-time-<charge>-<mesure>.json` (chiffres publiés) ; `bench/resultats/P0/variantes/*.json` (comparaisons) |
+| **Commande** | `bench/temps-de-build/measure.sh <dossier de résultats> <nom> cold\|incremental\|no-change [options de cargo xtask build-time] [-- arguments de cargo]` |
+| **Sortie** | `<nom>.json`, `<nom>.conditions.txt`, `<nom>.log` dans le dossier de résultats, hors du dépôt ; rangés ensuite dans `bench/resultats/P0/` (chiffres publiés : `build-time-<charge>-<mesure>.json`) et `bench/resultats/P0/variantes/` (comparaisons) |
 | **Durée** | une série complète (copie, échauffement, 5 essais) : 5 s au plus pour la charge « moteur », 25 s pour la charge « exemple » à froid sur la configuration finale (`*.conditions.txt`) |
 
 ## Ce que le banc mesure
@@ -19,7 +19,7 @@ qui a compilé autre chose que ce que sa mesure annonce.
 Ce qu'il ne mesure pas :
 
 - la vitesse du code produit : aucun banc d'exécution n'est fait ici ;
-- un moteur : le squelette n'a que des crates vides, `t3dd_profiling` et un exemple. **Un
+- un moteur : le squelette n'a que 61 crates vides, `t3dd_profiling` et un exemple. **Un
   écart mesuré ici ne se transpose pas à un moteur complet.** Les chiffres sont une ligne
   de base, et chaque choix qui en sort est à remesurer en P1 ;
 - le temps de `cargo check`, de `cargo test`, de `cargo clippy` ;
@@ -30,7 +30,7 @@ Ce qu'il ne mesure pas :
 
 | Charge | Arguments de cargo | Crate modifiée en incrémental | Ce qui est construit |
 |--------|--------------------|-------------------------------|----------------------|
-| **moteur** | aucun : `cargo build` à la racine, qui ne construit que les membres par défaut (`crates/*`) | `t3dd_engine` (défaut de l'outil, feuille du graphe) | 62 crates vides, 62 unités ; **aucun exécutable lié**, seules les trois crates de macros procédurales passent par l'éditeur de liens |
+| **moteur** | aucun : `cargo build` à la racine, qui ne construit que les membres par défaut (`crates/*`) | `t3dd_engine` (défaut de l'outil, feuille du graphe) | les 62 crates du moteur, dont 61 vides et `t3dd_profiling` sans sa feature d'instrumentation : 62 unités ; **aucun exécutable lié**, seules les trois crates de macros procédurales passent par l'éditeur de liens |
 | **exemple** | `-- --package p0-profilage --features instrumentation` | `p0-profilage` (`--modified-crate p0-profilage`) : l'exemple lui-même, que le build relie | l'exemple et le client Tracy : 9 unités, dont le script de build de `tracy-client-sys` qui compile le client C++ ; **un exécutable lié** |
 
 La charge « moteur » est celle que C-1 chronomètre (`05-criteres-chiffres.md`) ; sur le
@@ -48,39 +48,89 @@ squelette, son chiffre est trivial. La charge « exemple » est la seule du dép
   sonde. Le registre de Cargo est chaud : les sources des dépendances sont déjà
   téléchargées.
 - **Arbre** : chaque série tourne sur un commit, arbre propre (`tree_changes: []` dans
-  chaque résultat). Les résultats sont écrits hors de l'arbre (`--output` vers un dossier
-  temporaire), puis rangés ici et committés à la fin d'une série. Le dossier de build est
-  celui de l'outil par défaut, `target/xtask/build-time`, écrit en relatif.
-- **Une mesure à la fois** : avant chaque série, le script de lancement vérifie qu'aucun
-  `rustc` ni `cargo` ne tourne (`pgrep -x`), que l'arbre est propre, relève `pmset -g
-  batt`, le mode d'énergie, `pmset -g therm` et les processus les plus gourmands
-  (`ps -Ao %cpu,comm -r`) avant et après. Ce relevé est rangé à côté de chaque résultat
-  (`*.conditions.txt`, dossier personnel masqué). À partir des séries nightly « reprise »,
-  il attend en plus, jusqu'à 10 minutes, qu'aucun processus ne dépasse 1,5 cœur (le
-  temps attendu est écrit en tête du relevé).
+  chaque résultat). Les résultats sont écrits hors de l'arbre, puis rangés ici et
+  committés. Le dossier de build est celui de l'outil par défaut,
+  `target/xtask/build-time`, écrit en relatif.
+- **Une mesure à la fois** : `measure.sh` refuse de partir si un `rustc` ou un `cargo`
+  tourne (`pgrep -x`), si l'arbre a des changements, ou si le dossier de résultats est
+  dans le workspace. Il relève `pmset -g batt`, le mode d'énergie, `pmset -g therm` et
+  les sept processus les plus gourmands (`ps -Ao %cpu,comm -r`), avant et après, dans
+  `<nom>.conditions.txt`, dossier personnel et nom de l'utilisateur masqués. Il attend,
+  jusqu'à 10 minutes, qu'aucun processus ne dépasse 1,5 cœur (valeurs nommées en tête du
+  script, avec leur raison) ; le temps attendu est écrit en tête du relevé.
+- **Historique du protocole** : les séries de cette nuit ont d'abord été lancées par une
+  version du même script restée hors du dépôt, sans l'attente. L'attente est entrée avec
+  les séries nightly « reprise » ; `measure.sh`, committé ensuite, n'a lancé que les
+  quatre séries `nightly-moteur-*-final`. Les relevés des séries antérieures ont la même
+  forme, sans la ligne d'attente pour les plus anciennes.
 - **Affichage** : sans objet.
 
-### Conditions réelles de cette nuit (2026-11-17, séries lancées de 01:13 à 01:46 UTC)
+### Conditions réelles de cette nuit (2026-11-17, séries lancées de 01:13 à 02:05 UTC)
 
 | Condition | Relevé |
 |-----------|--------|
 | Machine | MacBook Pro `Mac14,6`, Apple M2 Max, 12 cœurs, 96 Go, macOS 27.0 (26A428) |
-| Alimentation | secteur, batterie à 80 %, sans charge en cours, dans les 61 résultats |
-| Mode d'énergie | `powermode 2` (haute performance), `low_power_mode: false`, dans les 61 résultats |
-| État thermique | « aucun niveau d'alerte thermique ni de performance relevé », avant et après chaque série, dans les 61 résultats |
+| Alimentation | secteur dans les 65 résultats ; batterie à 80 %, sans charge en cours, dans les 65 relevés |
+| Mode d'énergie | `powermode 2` (haute performance), `low_power_mode: false`, dans les 65 résultats |
+| État thermique | « aucun niveau d'alerte thermique ni de performance relevé », avant et après chaque série, dans les 65 résultats |
 | Toolchain | `rustc 1.99.1 (58cf8f9c3 2026-10-13)`, `cargo 1.99.1 (5f94df478 2026-08-27)`, LLVM 23.1.1 ; nightly : `rustc 1.102.0-nightly (5f4effd57 2026-11-13)`, installée par `rustup toolchain install nightly-2026-11-16 --profile minimal --component rustc-codegen-cranelift-preview` |
 | Éditeur de liens, compilateur C | `ld-27106.1` (Xcode 27.2), `Apple clang version 21.0.0 (clang-2100.4.1.1)` |
 | Environnement | `RUSTUP_TOOLCHAIN` posé par rustup (`1.99.1-aarch64-apple-darwin`, ou la nightly), `SDKROOT` pour les variantes « sdk26 » ; ni `CI`, ni `RUSTFLAGS`, ni `CARGO_INCREMENTAL` |
 | Configuration de Cargo | `.cargo/config.toml` de l'arbre, plus celui du dépôt principal (`../../../.cargo/config.toml`), lu parce que l'arbre de travail est rangé sous lui : voir « Pièges connus » |
-| Autres programmes | **la machine n'était pas au repos.** Tournaient, sans qu'aucun soit fermé : la machine virtuelle de Docker Desktop (13 à 70 % d'un cœur), l'indexation Spotlight (`spotlightknowledged`, `corespotlightd`, jusqu'à 100 %), `fseventsd` (jusqu'à 134 % après un build), le terminal Warp, WebStorm, des processus `node` (deux d'entre eux à 300 % chacun juste avant une série, écartée et refaite), d'autres agents, dont un qui écrivait la documentation sans compiler, et un `grep` à 97 % lancé par l'un d'eux. Le relevé de chaque série le dit. |
+| Autres programmes | **la machine n'était pas au repos**, et rien n'a été fermé. Voir le tableau suivant. |
 
-Conséquence : les écarts de moins de 3 % entre deux séries ne se lisent pas. Le même
-témoin, mesuré deux fois à vingt minutes d'écart, a donné 5,385 s et 5,402 s ; la même
-nightly, 5,586 s et 5,574 s, puis 3,948 s et 4,043 s sur la configuration finale.
+Ce que disent les 65 relevés, avant et après chaque série, pour chaque programme qui y
+figure parmi les sept plus gourmands (en % d'un cœur, tel que `ps` le donne ; la plus
+petite valeur est la plus petite des relevés où le programme figure) :
+
+| Programme | Étendue | Relevé du maximum | Séries où il figure |
+|-----------|---------|-------------------|--------------------:|
+| `node` (outils d'autres agents) | 21,5 – 387,2 % | avant `nightly-moteur-cold-threads8` | 31 |
+| WebStorm | 13,8 – 209,5 % | après `nightly-moteur-incremental-temoin` | 15 |
+| machine virtuelle de Docker Desktop | 8,6 – 178,4 % | après `nightly-moteur-cold-temoin-native` | 65 |
+| `fseventsd` | 8,2 – 149,7 % | après `moteur-cold-sdk26-temoin` | 65 |
+| Spotlight (`spotlightknowledged`, `corespotlightd`, `mds`) | 2,7 – 134,4 % | avant `moteur-cold-sdk26-temoin` | 47 |
+| terminal Warp | 3,9 – 128,7 % | avant `nightly-moteur-incremental-temoin` | 64 |
+| `contactsd` | 18,4 – 125,4 % | avant `nightly-moteur-cold-threads8-final` | 5 |
+| `grep` (lancé par un autre agent) | 36,6 – 99,2 % | avant `build-time-exemple-incremental` | 6 |
+| agents Claude | 3,0 – 65,3 % | avant `nightly-exemple-incremental-cranelift-native-reprise` | 49 |
+
+Un agent écrivait la documentation pendant ce temps, sans compiler. Une première série
+`nightly-exemple-cold-temoin-native` a été lancée juste après deux processus `node` à
+environ 300 % chacun, puis écartée et refaite : **observation de la séance, non rangée**
+(son relevé et son résultat ont été écrasés par la reprise).
+
+### Le bruit : ce qu'un écart doit dépasser pour se lire
+
+Même build, mêmes valeurs de configuration, séries différentes de la même nuit :
+
+| Build | Médianes des séries | Écart le plus grand | Fichiers |
+|-------|---------------------|--------------------:|----------|
+| exemple, à froid, stable | 5,385 et 5,402 s | 0,3 % | `variantes/exemple-cold-temoin.json`, `variantes/exemple-cold-temoin-2.json` |
+| exemple, à froid, nightly, configuration finale | 3,948 s, 4,043 s, et 3,964 s au niveau `native` | 2,4 % | `variantes/nightly-exemple-cold-temoin-final.json`, `variantes/nightly-exemple-cold-temoin-final-reprise.json`, `variantes/nightly-exemple-cold-temoin-native-final.json` |
+| exemple, incrémental, stable | 0,157 s, 0,157 s (SDK 26.5), 0,161 s | 2,4 % | `variantes/exemple-incremental-temoin.json`, `variantes/exemple-incremental-sdk26-temoin.json`, `build-time-exemple-incremental.json` |
+| exemple, sans changement, stable | 0,027 s et 0,027 s | 2,0 % | `variantes/exemple-no-change-temoin.json`, `build-time-exemple-no-change.json` |
+| moteur, à froid, stable | 0,476 s, 0,492 s (SDK 26.5), 0,557 s (`fb2c882`), 0,636 s | **33,5 %** | `variantes/moteur-cold-temoin.json`, `variantes/moteur-cold-sdk26-temoin.json`, `git show 3918d91:bench/resultats/P0/build-time-moteur-cold.json`, `build-time-moteur-cold.json` |
+| moteur, incrémental, stable | 0,090 s, 0,101 s (SDK 26.5), 0,098 s (`fb2c882`), 0,103 s | 13,9 % | `variantes/moteur-incremental-temoin.json`, `variantes/moteur-incremental-sdk26-temoin.json`, `git show 3918d91:…/build-time-moteur-incremental.json`, `build-time-moteur-incremental.json` |
+| moteur, sans changement, stable | 0,048 s, 0,057 s (`fb2c882`), 0,059 s | 22,2 % | `variantes/moteur-no-change-temoin.json`, `git show 3918d91:…/build-time-moteur-no-change.json`, `build-time-moteur-no-change.json` |
+| moteur, incrémental, nightly | 0,099 s et 0,083 s | 20,3 % | `variantes/nightly-moteur-incremental-temoin.json`, `variantes/nightly-moteur-incremental-temoin-final.json` |
+
+Aucun changement de configuration de ce lot ne touche la charge « moteur » : `cc` n'y
+est pas construit.
+
+Conséquence, appliquée à chaque comparaison de cette fiche :
+
+- **build à froid de l'exemple** : un écart de moins de 3 % ne se lit pas ;
+- **builds incrémental et sans changement de l'exemple** : moins de 5 % ne se lit pas
+  (les séries nightly du même build au même niveau de CPU vont jusqu'à 4,5 % d'écart :
+  0,163, 0,164 et 0,169 s au plancher, 0,165 et 0,173 s au niveau `native`) ;
+- **builds de la charge « moteur »**, tous sous la seconde : la dispersion d'une série à
+  l'autre atteint 14 à 33 % ; **aucun écart de cet ordre ne s'y lit**, et aucune
+  comparaison de variantes n'en conclut rien.
 
 ## Commandes
 
-Chiffres publiés de C-1, sur le dernier commit de configuration du lot (`1703784`) :
+Chiffres publiés de C-1, lancés sur le commit `1703784` (voir « Résultats publiés ») :
 
 ```
 cargo xtask build-time cold        --output <dossier>/build-time-moteur-cold.json
@@ -93,6 +143,13 @@ cargo xtask build-time incremental --modified-crate p0-profilage \
   -- --package p0-profilage --features instrumentation
 cargo xtask build-time no-change   --output <dossier>/build-time-exemple-no-change.json \
   -- --package p0-profilage --features instrumentation
+```
+
+Avec la commande du banc, la même série se lance par :
+
+```
+bench/temps-de-build/measure.sh <dossier> build-time-exemple-incremental incremental \
+  --modified-crate p0-profilage -- --package p0-profilage --features instrumentation
 ```
 
 Une variante ne modifie aucun fichier : elle passe par les arguments de cargo ou par
@@ -115,13 +172,16 @@ vient après lui. Variantes employées :
 | Cranelift | nightly, `--config 'target.aarch64-apple-darwin.rustflags=["-C","target-cpu=native"]' --config 'unstable.codegen-backend=true' --config 'profile.dev.codegen-backend="cranelift"'` |
 | témoin de Cranelift | nightly, `--config 'target.aarch64-apple-darwin.rustflags=["-C","target-cpu=native"]'` |
 
-Le script qui enchaîne les vérifications de conditions et la commande vit hors du dépôt ;
-tout ce qu'il relève est dans les fichiers `*.conditions.txt`.
+Les constats qui ne sont pas des durées (éditeurs de liens, liaison dynamique,
+Cranelift, configuration héritée, symboles, niveaux de CPU) sont rangés chacun dans un
+fichier de `bench/resultats/P0/`, avec les commandes, le commit et la sortie.
 
 ## Résultats publiés (C-1)
 
-Commit `1703784` (dernier commit de configuration du lot), toolchain 1.99.1, profil dev,
-plancher `apple-m1`, arbre propre.
+Lancés sur le commit `1703784`, toolchain 1.99.1, profil dev, plancher `apple-m1`, arbre
+propre. Le dernier commit qui change une valeur de configuration est `68e1c23` (crates
+des scripts de build au niveau 0) ; les commits suivants ne changent dans
+`Cargo.toml`, `.cargo/config.toml` et `rust-toolchain.toml` que des commentaires.
 
 | Charge | Mesure | Médiane | Plus court – plus long | Fichier |
 |--------|--------|--------:|------------------------|---------|
@@ -133,43 +193,51 @@ plancher `apple-m1`, arbre propre.
 | exemple | sans changement | 0,027 s | 0,026 – 0,029 s | `bench/resultats/P0/build-time-exemple-no-change.json` |
 
 **C-1 : tenu** sur le squelette, 0,103 s pour un seuil de 5 s (0,161 s en reliant
-l'exemple). C'est une ligne de base : les crates sont vides.
+l'exemple). C'est une ligne de base : les crates sont vides. Les chiffres de la charge
+« moteur » varient de 14 à 33 % d'une série à l'autre cette nuit (voir « Le bruit ») :
+0,636 s à froid est une série parmi d'autres entre 0,476 et 0,636 s, pas un état stable.
 
 Avant que les crates des scripts de build passent au niveau 0, les mêmes six séries,
 mesurées sur `fb2c882`, avaient donné, dans le même ordre, 0,557 s, 0,098 s, 0,057 s,
 5,536 s, 0,156 s et 0,028 s : leurs fichiers sont ceux du commit `3918d91`, que les
 fichiers actuels remplacent (`git show 3918d91:bench/resultats/P0/build-time-exemple-cold.json`).
-Seul le build à froid de l'exemple a bougé au-delà du bruit.
+Le build à froid de l'exemple a bougé de 5,536 à 4,048 s, au-delà du bruit, et c'est le
+changement de configuration. Le build à froid de la charge « moteur » a bougé lui aussi,
+de 0,557 à 0,636 s sans recouvrement des étendues, sans aucun changement qui la touche :
+c'est la dispersion entre séries de la charge « moteur ».
 
 ## Comparaisons de variantes
 
 Chaque variante se lit face à son témoin, mesuré sur le même commit et la même
-toolchain. Tous les fichiers sont dans `bench/resultats/P0/variantes/`. Le commit est
-celui du résultat : `ff7bc3c` (toolchain épinglée, configuration d'origine), `3918d91`
-(configuration du lot avant le changement de profil, valeurs identiques à `ff7bc3c`),
-`68e1c23` (configuration finale ; `1703784` ne change qu'un commentaire).
+toolchain, et face au bruit de son build. Les pourcentages sont calculés sur les médianes
+des fichiers, non arrondies. Tous les fichiers sont dans `bench/resultats/P0/variantes/`.
+Le commit est celui du résultat : `ff7bc3c` (toolchain épinglée, configuration
+d'origine), `3918d91` (configuration du lot avant le changement de profil, valeurs
+identiques à `ff7bc3c`), `68e1c23` (configuration finale), `381df68` (mêmes valeurs que
+`68e1c23`).
 
 ### Éditeur de liens (tâche 4)
 
 | Variante | Charge, mesure | Médiane (plus court – plus long) | Témoin | Écart | Fichiers |
 |----------|----------------|----------------------------------|--------|-------|----------|
-| lld de la toolchain, SDK 26.5 | exemple, froid | 5,432 s (5,360 – 5,554) | 5,304 s (5,290 – 5,346) | +2,4 % | `exemple-cold-sdk26-rust-lld.json`, `exemple-cold-sdk26-temoin.json` |
-| lld de la toolchain, SDK 26.5 | exemple, incrémental | 0,142 s (0,141 – 0,145) | 0,157 s (0,154 – 0,159) | −15 ms (−9,6 %) | `exemple-incremental-sdk26-rust-lld.json`, `exemple-incremental-sdk26-temoin.json` |
-| lld de la toolchain, SDK 26.5 | moteur, froid | 0,498 s (0,455 – 0,521) | 0,492 s (0,452 – 0,496) | dans le bruit | `moteur-cold-sdk26-*.json` |
-| lld de la toolchain, SDK 26.5 | moteur, incrémental | 0,093 s (0,087 – 0,098) | 0,101 s (0,098 – 0,108) | dans le bruit | `moteur-incremental-sdk26-*.json` |
+| lld de la toolchain, SDK 26.5 | exemple, froid | 5,432 s (5,360 – 5,554) | 5,304 s (5,290 – 5,346) | +2,4 %, dans le bruit | `exemple-cold-sdk26-rust-lld.json`, `exemple-cold-sdk26-temoin.json` |
+| lld de la toolchain, SDK 26.5 | exemple, incrémental | 0,142 s (0,141 – 0,145) | 0,157 s (0,154 – 0,159) | −15 ms (−9,7 %) | `exemple-incremental-sdk26-rust-lld.json`, `exemple-incremental-sdk26-temoin.json` |
+| lld de la toolchain, SDK 26.5 | moteur, froid | 0,498 s (0,455 – 0,521) | 0,492 s (0,452 – 0,496) | +1,1 %, dans le bruit | `moteur-cold-sdk26-rust-lld.json`, `moteur-cold-sdk26-temoin.json` |
+| lld de la toolchain, SDK 26.5 | moteur, incrémental | 0,093 s (0,087 – 0,098) | 0,101 s (0,098 – 0,108) | −8,3 %, dans le bruit | `moteur-incremental-sdk26-rust-lld.json`, `moteur-incremental-sdk26-temoin.json` |
 
-Ce qui ne se mesure pas, et pourquoi :
+Ce qui ne se mesure pas, et pourquoi (sorties complètes dans
+`bench/resultats/P0/lieurs.txt`, commit `381df68`) :
 
-- **Ancien mode de l'éditeur d'Apple** : il n'existe plus dans Xcode 27.2. Commande
-  `clang a.o -o a.out -Wl,-ld_classic` : `ld: warning: -ld_classic is no longer supported
-  and will be ignored` (le lien se fait avec l'éditeur actuel). `-Wl,-ld64` est lu comme
-  `-l d64` : `ld: library 'd64' not found`.
-- **lld avec le SDK de Xcode 27.2** : refusé. Commande `rustc +1.99.1 m.rs -C
-  linker=rust-lld` : `rust-lld: error: could not load TAPI file at
-  …/MacOSX27.2.sdk/usr/lib/libSystem.tbd: malformed file … error: unknown target
-  arm64e.x1-macos`. Même erreur avec le SDK 27.0 des outils en ligne de commande. Avec
-  le SDK 26.5, le lien passe ; l'exécutable de l'exemple porte `tool 4` (LLD) `version
-  23.1.1` dans `LC_BUILD_VERSION` (`otool -l`) et s'exécute.
+- **Ancien mode de l'éditeur d'Apple** : il n'existe plus dans Xcode 27.2. `clang a.o -o
+  a.out -Wl,-ld_classic` : `ld: warning: -ld_classic is no longer supported and will be
+  ignored` (le lien se fait avec l'éditeur actuel). `-Wl,-ld64` est lu comme `-l d64` :
+  `ld: library 'd64' not found`.
+- **lld avec le SDK de Xcode 27.2** : refusé. `rustc +1.99.1 m.rs -C linker=rust-lld` :
+  `rust-lld: error: could not load TAPI file at …/MacOSX27.2.sdk/usr/lib/libSystem.tbd:
+  malformed file … error: unknown target arm64e.x1-macos`. Même refus avec le SDK 27.0
+  des outils en ligne de commande. Avec le SDK 26.5, le lien passe ; l'exécutable de
+  l'exemple porte `tool 4` (LLD), `version 23.1.1` dans `LC_BUILD_VERSION` (`otool -l`)
+  et s'exécute.
 - **Autres façons d'appeler lld** : `-C linker-flavor=ld64.lld` seul : `linker 'lld' not
   found` ; `-C link-arg=-fuse-ld=lld` : `clang: error: invalid linker name in argument
   '-fuse-ld=lld'` ; `-C link-self-contained=+linker -C linker-features=+lld` et `-C
@@ -177,17 +245,19 @@ Ce qui ne se mesure pas, et pourquoi :
   requis).
 - **mold** : n'existe pas sous macOS.
 
-**Choix : l'éditeur de liens d'Apple, par défaut, rien à configurer.** lld ne lit pas le
-SDK courant ; avec un SDK plus ancien il gagne 15 ms sur le lien de l'exemple et perd
-0,13 s à froid : rien qui vaille un SDK en retard. **À remesurer en P1**, quand un
+**Choix : l'éditeur de liens d'Apple, par défaut, rien à configurer.** Le choix repose
+sur le refus du SDK courant par lld, pas sur un chiffre : avec un SDK plus ancien, lld
+gagne 15 ms sur le lien de l'exemple et ne change rien de lisible ailleurs. Un gain de
+15 ms ne vaut pas de construire avec un SDK en retard. **À remesurer en P1**, quand un
 exécutable liera le moteur, et à chaque nouvelle toolchain (lld suit LLVM).
 
 ### Backend Cranelift (tâches 4 et 6)
 
 Nightly seulement. **Cranelift refuse le plancher** : `error: the specified target cpu
-isn't currently supported by Cranelift.` (essayé sur un programme minuscule avec
-`apple-m1`, `apple-m2` et `generic` ; seul `native` passe). Avec la configuration du
-dépôt, la mesure s'arrête au build d'échauffement, sans résultat :
+isn't currently supported by Cranelift.`, sur un programme minuscule, avec `apple-m1`,
+`apple-m2` et `generic` ; seul `native` passe (`bench/resultats/P0/cranelift.txt`). Avec
+la configuration du dépôt, la mesure s'arrête au build d'échauffement, sans résultat
+(sortie copiée de la séance, non rangée) :
 
 ```
 RUSTUP_TOOLCHAIN=nightly-2026-11-16 cargo xtask build-time cold \
@@ -206,23 +276,29 @@ La variante mesurée ajoute donc `-C target-cpu=native`, et son témoin aussi.
 |---------------|----------------|-----------|-------------|-------|----------|
 | finale (`68e1c23`) | exemple, froid | 3,607 s (3,483 – 3,767) | 3,964 s (3,901 – 4,067) | −9,0 % | `nightly-exemple-cold-cranelift-native-final.json`, `nightly-exemple-cold-temoin-native-final.json` |
 | d'origine (`ff7bc3c`) | exemple, froid | 3,896 s (3,815 – 3,960) | 5,375 s (5,352 – 5,433) | −27,5 % | `nightly-exemple-cold-cranelift-native.json`, `nightly-exemple-cold-temoin-native.json` |
-| d'origine | exemple, incrémental | 0,166 s (0,162 – 0,212) ; reprise 0,163 s (0,153 – 0,173) | 0,173 s (0,168 – 0,182) ; reprise 0,165 s (0,161 – 0,167) | dans le bruit | `nightly-exemple-incremental-*-native*.json` |
-| d'origine | moteur, froid | 0,518 s (0,502 – 0,533) | 0,631 s (0,549 – 0,645) | −18 %, témoin dispersé à 15 % | `nightly-moteur-cold-*-native.json` |
-| d'origine | moteur, incrémental | 0,106 s (0,094 – 0,129) | 0,086 s (0,083 – 0,087) | +23 %, dispersé à 33 % | `nightly-moteur-incremental-*-native.json` |
+| d'origine | exemple, incrémental | 0,166 s (0,162 – 0,212) ; reprise 0,163 s (0,153 – 0,173) | 0,173 s (0,168 – 0,182) ; reprise 0,165 s (0,161 – 0,167) | −3,8 %, puis −1,7 % : dans le bruit | `nightly-exemple-incremental-cranelift-native.json`, `nightly-exemple-incremental-cranelift-native-reprise.json`, `nightly-exemple-incremental-temoin-native.json`, `nightly-exemple-incremental-temoin-native-reprise.json` |
+| d'origine | moteur, froid | 0,518 s (0,502 – 0,533) | 0,631 s (0,549 – 0,645) | −17,8 %, dans le bruit de la charge | `nightly-moteur-cold-cranelift-native.json`, `nightly-moteur-cold-temoin-native.json` |
+| d'origine | moteur, incrémental | 0,106 s (0,094 – 0,129) | 0,086 s (0,083 – 0,087) | +24,5 %, dans le bruit de la charge | `nightly-moteur-incremental-cranelift-native.json`, `nightly-moteur-incremental-temoin-native.json` |
 
-Sur la configuration d'origine, l'essentiel du gain venait de la crate `cc`, compilée en
-niveau 3 par LLVM (voir « Profil dev ») ; une fois `cc` sans optimisation, il reste
-−9 % à froid, et rien en incrémental.
+Sur la configuration d'origine, l'essentiel du gain à froid venait de la crate `cc`,
+compilée au niveau 3 par LLVM (voir « Profil dev ») ; une fois `cc` sans optimisation,
+il reste −9,0 % à froid. **L'incrémental de Cranelift n'a été mesuré que sur la
+configuration d'origine.** La lecture vaut pour la configuration finale : chaque essai
+incrémental n'a recompilé que `p0-profilage (bin)` (champ `rebuilt_units` des dix essais),
+et `cc` n'entre ni dans cette unité ni dans l'exécutable ; le changement de niveau de
+`cc` ne touche pas ce build.
 
 L'exemple produit par Cranelift s'exécute (10 frames, sortie JSON normale) et ses 20
-tests passent (`cargo test -p p0-profilage --features instrumentation` avec les mêmes
-options). Le compilateur avertit d'un mélange d'ABI : `warning: mixing target features
-will cause an ABI mismatch in crate 'p0_profilage' … the target feature fp-armv8 is
-enabled in 'panic_unwind' but disabled in this crate`.
+tests passent (14 et 6). Le compilateur émet 38 avertissements de mélange d'ABI, dont :
+`warning: mixing target features will cause an ABI mismatch in crate 't3dd_profiling' …
+the target feature fp-armv8 is enabled in 'std' but disabled in this crate`. Le programme
+minuscule en émet aussi, quel que soit le niveau de CPU demandé
+(`bench/resultats/P0/cranelift.txt`, commit `381df68`).
 
 **Choix : pas de Cranelift.** Il demande la nightly (DEC-045), il refuse le plancher de
-CPU, il avertit d'un mélange d'ABI, et il ne gagne rien sur le build incrémental, celui
-de C-1. **À remesurer en P1** sur du vrai code, où la génération de code pèse plus.
+CPU, il avertit d'un mélange d'ABI, et il ne gagne rien de lisible sur le build
+incrémental, celui de C-1. **À remesurer en P1** sur du vrai code, où la génération de
+code pèse plus.
 
 ### Liaison dynamique (tâche 4)
 
@@ -231,12 +307,13 @@ squelette permet est mesuré, la bibliothèque standard liée dynamiquement dans
 
 | Variante | Charge, mesure | Médiane | Témoin | Écart | Fichiers |
 |----------|----------------|---------|--------|-------|----------|
-| `-C prefer-dynamic` | exemple, froid | 5,463 s (5,429 – 5,530) | 5,385 s (5,332 – 5,406) | +1,4 % | `exemple-cold-prefer-dynamic.json`, `exemple-cold-temoin.json` |
-| `-C prefer-dynamic` | exemple, incrémental | 0,156 s (0,156 – 0,167) | 0,157 s (0,152 – 0,158) | aucun | `exemple-incremental-prefer-dynamic.json`, `exemple-incremental-temoin.json` |
+| `-C prefer-dynamic` | exemple, froid | 5,463 s (5,429 – 5,530) | 5,385 s (5,332 – 5,406) | +1,4 %, dans le bruit | `exemple-cold-prefer-dynamic.json`, `exemple-cold-temoin.json` |
+| `-C prefer-dynamic` | exemple, incrémental | 0,156 s (0,156 – 0,167) | 0,157 s (0,152 – 0,158) | −0,6 %, dans le bruit | `exemple-incremental-prefer-dynamic.json`, `exemple-incremental-temoin.json` |
 
-L'exécutable se lie (292 928 octets, `@rpath/libstd-c8df3f17af30326b.dylib` dans `otool
+L'exécutable se lie (293 200 octets ; `@rpath/libstd-c8df3f17af30326b.dylib` dans `otool
 -L`). Lancé par `cargo run`, il s'exécute. Lancé seul, il échoue : `dyld: Library not
-loaded: @rpath/libstd-c8df3f17af30326b.dylib … Reason: no LC_RPATH's found` (code 134).
+loaded: @rpath/libstd-c8df3f17af30326b.dylib … Reason: no LC_RPATH's found`, code de
+sortie 134 (`bench/resultats/P0/liaison-dynamique.txt`, commit `381df68`).
 
 **Choix : rien d'activé.** Non mesuré sur le squelette : la liaison dynamique des crates du
 moteur. Mécanisme à essayer en P1 : une crate `dylib` qui réexporte le moteur
@@ -247,20 +324,20 @@ lancer le jour où un exécutable liera le moteur, avec `<exe>` l'exécutable et
 `<feature>` la feature de développement :
 
 ```
-cargo xtask build-time incremental --modified-crate <crate feuille du moteur> --allow-dependents \
-  -- --package <exe>
-cargo xtask build-time incremental --modified-crate <crate feuille du moteur> --allow-dependents \
-  -- --package <exe> --features <feature>
+bench/temps-de-build/measure.sh <dossier> dylib-temoin incremental \
+  --modified-crate <crate feuille du moteur> --allow-dependents -- --package <exe>
+bench/temps-de-build/measure.sh <dossier> dylib incremental \
+  --modified-crate <crate feuille du moteur> --allow-dependents -- --package <exe> --features <feature>
 ```
 
 ### Profil dev (tâche 4)
 
 | Variante | Charge, mesure | Médiane | Témoin | Écart | Fichiers |
 |----------|----------------|---------|--------|-------|----------|
-| `debug = "full"` | exemple, froid | 5,462 s (5,422 – 5,479) | 5,385 s (5,332 – 5,406) | +1,4 % | `exemple-cold-debug-full.json`, `exemple-cold-temoin.json` |
-| `debug = "full"` | exemple, incrémental | 0,161 s (0,157 – 0,163) | 0,157 s (0,152 – 0,158) | +4 ms | `exemple-incremental-debug-full.json`, `exemple-incremental-temoin.json` |
-| `cc`, `shlex`, `find-msvc-tools` au niveau 0 | exemple, froid | 3,828 s (3,804 – 3,912) | 5,402 s (5,357 – 5,567) | **−29 %** | `exemple-cold-cc-o0.json`, `exemple-cold-temoin-2.json` |
-| `build-override` au niveau 0 | exemple, froid | 5,624 s (5,362 – 5,649) | 5,402 s (5,357 – 5,567) | aucun gain | `exemple-cold-build-override-o0.json`, `exemple-cold-temoin-2.json` |
+| `debug = "full"` | exemple, froid | 5,462 s (5,422 – 5,479) | 5,385 s (5,332 – 5,406) | +1,4 %, dans le bruit | `exemple-cold-debug-full.json`, `exemple-cold-temoin.json` |
+| `debug = "full"` | exemple, incrémental | 0,161 s (0,157 – 0,163) | 0,157 s (0,152 – 0,158) | +2,3 % (+3,6 ms), dans le bruit | `exemple-incremental-debug-full.json`, `exemple-incremental-temoin.json` |
+| `cc`, `shlex`, `find-msvc-tools` au niveau 0 | exemple, froid | 3,828 s (3,804 – 3,912) | 5,402 s (5,357 – 5,567) | **−29,1 %** | `exemple-cold-cc-o0.json`, `exemple-cold-temoin-2.json` |
+| `build-override` au niveau 0 | exemple, froid | 5,624 s (5,362 – 5,649) | 5,402 s (5,357 – 5,567) | +4,1 % : aucun gain | `exemple-cold-build-override-o0.json`, `exemple-cold-temoin-2.json` |
 
 D'où vient le temps d'un build à froid de l'exemple : un build unique avec `cargo build
 --timings`, par unité, avant et après le changement (`bench/resultats/P0/timings-exemple-cold.txt` ;
@@ -271,8 +348,8 @@ puis les crates Rust (0,5 s).
 
 **Choix** :
 
-- `debug = "line-tables-only"` reste : les informations complètes coûtent un peu et ne
-  servent à rien au squelette.
+- `debug = "line-tables-only"` reste : les informations complètes n'apportent aucun gain
+  mesurable, et leur écart est dans le bruit.
 - **`cc`, `shlex` et `find-msvc-tools` passent au niveau 0 en dev** (`Cargo.toml`, commit
   `68e1c23`). Elles ne servent qu'à piloter un script de build ; la table
   `[profile.dev.package."*"]` les compilait au niveau 3, et elle l'emporte sur
@@ -289,8 +366,8 @@ puis les crates Rust (0,5 s).
 | `apple-m1` (plancher) | exemple, release, froid | 5,475 s (5,450 – 5,503) | `exemple-release-cold-apple-m1.json` |
 | `apple-m2` (machine) | exemple, release, froid | 5,481 s (5,413 – 5,621) | `exemple-release-cold-apple-m2.json` |
 
-Les deux exécutables tournent (`--frames 5 --frame-micros 1000`, sortie JSON normale) :
-`bench/resultats/P0/symboles-release-profiling.txt`.
+Écart : +0,1 %, dans le bruit. Les deux exécutables tournent (`--frames 5 --frame-micros
+1000`, sortie JSON normale) : `bench/resultats/P0/symboles-release-profiling.txt`.
 
 Ce que vaut chaque niveau sur la machine (`bench/resultats/P0/niveaux-cpu.txt`) :
 `native` désigne `apple-m2` ici (`rustc --print target-cpus`) et donne la même
@@ -381,10 +458,11 @@ Cargo : `once_cell`, `tracy-client`). Le nom de l'utilisateur part donc avec un 
 livré. Remède possible, à décider : `--remap-path-prefix`, ou l'option de profil
 `trim-paths`, que les notes de version de Cargo annoncent stable en 1.101.
 
-Le profil `profiling` garde ses symboles pour Tracy. Ses informations de lignes restent
-dans les fichiers objets (2 entrées `N_OSO`, pas de `.dSYM`, pas de section `__DWARF`) :
-un exécutable `profiling` déplacé sans son dossier de build perd ses numéros de ligne,
-pas ses noms de fonctions.
+Le profil `profiling` garde une table de symboles : 4 441 entrées, dont 997 symboles
+définis après la LTO, 62 au nom de l'exemple et 2 de `t3dd_profiling`. Ses informations
+de lignes restent dans les fichiers objets (2 entrées `N_OSO`, pas de `.dSYM`, pas de
+section `__DWARF`) : un exécutable `profiling` déplacé sans son dossier de build perd ses
+numéros de ligne, pas ses noms de fonctions.
 
 ### Toolchain (tâche 6)
 
@@ -392,22 +470,38 @@ pas ses noms de fonctions.
 `rustc 1.99.1 (58cf8f9c3 2026-10-13)`, `cargo 1.99.1 (5f94df478 2026-08-27)`, et
 `tools/check.sh` passe en entier. La 1.100.0 n'est pas prise : voir « Pièges connus ».
 
-Ce que la nightly ferait gagner (`nightly-2026-11-16`, rustc 1.102.0-nightly) :
+Ce que la nightly ferait gagner (`nightly-2026-11-16`, rustc 1.102.0-nightly). Seuils de
+lecture : 3 % pour le build à froid de l'exemple, 5 % pour son incrémental, rien de
+lisible sur la charge « moteur ».
 
-| Option | Charge, mesure | Médiane | Témoin nightly | Écart | Fichiers |
-|--------|----------------|---------|----------------|-------|----------|
-| la nightly elle-même, contre le stable | exemple, froid, configuration finale | 3,948 s (3,912 – 4,013) ; reprise 4,043 s | stable 4,048 s (`1703784`, même configuration) | dans le bruit | `nightly-exemple-cold-temoin-final*.json`, `build-time-exemple-cold.json` |
-| la nightly elle-même | exemple, incrémental, configuration finale | 0,163 s (0,160 – 0,164) | stable 0,161 s | aucun | `nightly-exemple-incremental-temoin-final.json` |
-| `-Zthreads=8` | exemple, froid, configuration finale | 4,214 s (3,907 – 4,571) ; reprise 3,888 s (3,794 – 4,054) | 3,948 s ; reprise 4,043 s | +7 %, puis −4 % : **aucun gain lisible** | `nightly-exemple-cold-threads8-final*.json`, `nightly-exemple-cold-temoin-final*.json` |
-| `-Zthreads=8` | exemple, incrémental, configuration finale | 0,165 s (0,163 – 0,170) | 0,163 s | aucun | `nightly-exemple-incremental-threads8-final.json` |
-| `-Zthreads=8` | exemple, froid, configuration d'origine | 5,308 s ; reprise 5,153 s | 5,586 s ; reprise 5,574 s | −5 % à −8 % | `nightly-exemple-cold-threads8*.json`, `nightly-exemple-cold-temoin*.json` |
-| `-Zthreads=8` | moteur, froid / incrémental | 0,550 s / 0,105 s | 0,509 s / 0,099 s | dans le bruit | `nightly-moteur-*-threads8.json`, `nightly-moteur-*-temoin.json` |
-| Cranelift | voir plus haut | −9 % à froid sur la configuration finale, rien en incrémental | | | |
+| Option | Charge, mesure | Médiane | Témoin | Écart | Fichiers |
+|--------|----------------|---------|--------|-------|----------|
+| la nightly elle-même | exemple, froid, configuration finale | 3,948 s (3,912 – 4,013) ; reprise 4,043 s (3,991 – 4,098) | stable 4,048 s (`1703784`, mêmes valeurs) | −2,5 %, puis −0,1 % : dans le bruit | `nightly-exemple-cold-temoin-final.json`, `nightly-exemple-cold-temoin-final-reprise.json`, `build-time-exemple-cold.json` |
+| la nightly elle-même | exemple, incrémental, configuration finale | 0,163 s (0,160 – 0,164) | stable 0,161 s | +1,1 %, dans le bruit | `nightly-exemple-incremental-temoin-final.json`, `build-time-exemple-incremental.json` |
+| la nightly elle-même | exemple, froid, configuration d'origine | 5,586 s (5,331 – 5,607) ; reprise 5,574 s (5,422 – 5,772) | stable 5,385 s (5,332 – 5,406) | +3,7 %, puis +3,5 % : la nightly plus lente | `nightly-exemple-cold-temoin.json`, `nightly-exemple-cold-temoin-reprise.json`, `exemple-cold-temoin.json` |
+| la nightly elle-même | exemple, incrémental, configuration d'origine | 0,164 s (0,162 – 0,173) ; reprise 0,169 s (0,166 – 0,182) | stable 0,157 s (0,152 – 0,158) | +4,4 %, dans le bruit, puis +7,7 %, au-delà | `nightly-exemple-incremental-temoin.json`, `nightly-exemple-incremental-temoin-reprise.json`, `exemple-incremental-temoin.json` |
+| la nightly elle-même | moteur, froid / incrémental, configuration d'origine | 0,509 s / 0,099 s | stable 0,476 s / 0,090 s | +6,8 % / +9,8 %, dans le bruit de la charge | `nightly-moteur-cold-temoin.json`, `nightly-moteur-incremental-temoin.json`, `moteur-cold-temoin.json`, `moteur-incremental-temoin.json` |
+| `-Zthreads=8` | exemple, froid, configuration finale | 4,214 s (3,907 – 4,571) ; reprise 3,888 s (3,794 – 4,054) | 3,948 s ; reprise 4,043 s | +6,7 %, puis −3,8 % : **aucun gain lisible** | `nightly-exemple-cold-threads8-final.json`, `nightly-exemple-cold-threads8-final-reprise.json`, `nightly-exemple-cold-temoin-final.json`, `nightly-exemple-cold-temoin-final-reprise.json` |
+| `-Zthreads=8` | exemple, incrémental, configuration finale | 0,165 s (0,163 – 0,170) | 0,163 s (0,160 – 0,164) | +1,4 %, dans le bruit | `nightly-exemple-incremental-threads8-final.json`, `nightly-exemple-incremental-temoin-final.json` |
+| `-Zthreads=8` | exemple, froid, configuration d'origine | 5,308 s (5,173 – 5,377) ; reprise 5,153 s (5,101 – 5,165) | 5,586 s ; reprise 5,574 s | −5,0 %, puis −7,6 % | `nightly-exemple-cold-threads8.json`, `nightly-exemple-cold-threads8-reprise.json`, `nightly-exemple-cold-temoin.json`, `nightly-exemple-cold-temoin-reprise.json` |
+| `-Zthreads=8` | exemple, incrémental, configuration d'origine | 0,170 s (0,166 – 0,176) ; reprise 0,167 s (0,166 – 0,172) | 0,164 s ; reprise 0,169 s | +3,5 %, puis −1,4 % : dans le bruit | `nightly-exemple-incremental-threads8.json`, `nightly-exemple-incremental-threads8-reprise.json`, `nightly-exemple-incremental-temoin.json`, `nightly-exemple-incremental-temoin-reprise.json` |
+| `-Zthreads=8` | moteur, froid | 0,550 s (0,519 – 0,570) ; refaite 0,552 s (0,528 – 0,653) | 0,509 s (0,493 – 0,542) ; refaite 0,512 s (0,500 – 0,519) | +8,1 %, puis +7,8 % | `nightly-moteur-cold-threads8.json`, `nightly-moteur-cold-temoin.json` (`ff7bc3c`) ; `nightly-moteur-cold-threads8-final.json`, `nightly-moteur-cold-temoin-final.json` (`381df68`) |
+| `-Zthreads=8` | moteur, incrémental | 0,105 s (0,096 – 0,117) ; refaite 0,095 s (0,091 – 0,097) | 0,099 s (0,096 – 0,103) ; refaite 0,083 s (0,080 – 0,085) | +5,9 %, puis +14,9 % | `nightly-moteur-incremental-threads8.json`, `nightly-moteur-incremental-temoin.json` (`ff7bc3c`) ; `nightly-moteur-incremental-threads8-final.json`, `nightly-moteur-incremental-temoin-final.json` (`381df68`) |
+| Cranelift | voir plus haut | −9,0 % à froid sur la configuration finale, rien de lisible en incrémental | | | |
+
+Sur la charge « moteur », la première paire de `-Zthreads=8` a tourné sans la règle
+d'attente : un `node` à 387,2 % précédait la série à froid, WebStorm à 151,6 % la série
+incrémentale. Les deux paires ont été refaites par `measure.sh`, sous la règle d'attente
+et sans autre commande cargo (`*-final`, commit `381df68`). Les quatre écarts vont dans
+le même sens, une perte de 6 à 15 %, mais restent dans la dispersion de la charge
+« moteur » (14 à 33 %) : **on n'en conclut rien, sinon qu'aucun gain n'apparaît.**
 
 **Ce que la nightly ferait gagner sur le squelette : rien sur le build incrémental, au
 plus 9 % sur un build à froid de l'exemple avec Cranelift, au prix des défauts écrits
-plus haut.** Le canal reste stable (DEC-045). À remesurer en P1, où le frontal du
-compilateur aura du code à analyser.
+plus haut.** Sur la configuration d'origine, la nightly seule était un peu plus lente
+que le stable ; sur la configuration finale, l'écart est dans le bruit. Le canal reste
+stable (DEC-045). À remesurer en P1, où le frontal du compilateur aura du code à
+analyser.
 
 Non mesuré, une ligne chacune (options relevées par la recherche sur le web du
 2026-11-17 faite pour ce lot, hors du dépôt ; sa synthèse ira dans
@@ -436,7 +530,7 @@ Cargo chaud : la mesure à froid, qui part d'un dossier de build vide à un chem
 
 | Charge | Premier build d'un arbre neuf | Fichier |
 |--------|------------------------------:|---------|
-| moteur | 0,636 s (0,621 – 0,652) | `bench/resultats/P0/build-time-moteur-cold.json` |
+| moteur | 0,636 s (0,621 – 0,652) ; entre 0,476 et 0,636 s selon la série, cette nuit | `bench/resultats/P0/build-time-moteur-cold.json` |
 | exemple | 4,048 s (4,002 – 4,149) | `bench/resultats/P0/build-time-exemple-cold.json` |
 
 **Recommandation : pas de cache de build partagé entre arbres pour l'instant.** Un arbre
@@ -449,10 +543,10 @@ procédurales), d'après sa documentation lue pour l'état de l'art du lot.
 
 **Non mesuré** : `sccache`, un dossier de build partagé, le clonage APFS d'un dossier de
 build (`cp -c`), faute d'outil installé pour le premier et parce qu'aucun coût ne le
-demande pour les deux autres. **La question se repose en P1**, avec les
-premières dépendances externes (`serde`, `clap`, `rmcp` et les crates de macros qu'elles
-tirent), et doit être tranchée chiffres à l'appui avant P2, où arrivent les grosses
-(`winit`, `objc2-metal`, `shader-slang`), puis `joltc-sys` (P5) et `wasmtime` (P7).
+demande pour les deux autres. **La question se repose en P1**, avec les premières
+dépendances externes (`serde`, `clap`, `rmcp` et les crates de macros qu'elles tirent),
+et doit être tranchée chiffres à l'appui avant P2, où arrivent les grosses (`winit`,
+`objc2-metal`, `shader-slang`), puis `joltc-sys` (P5) et `wasmtime` (P7).
 
 ## Comparaison avec Unreal
 
@@ -484,26 +578,28 @@ parent dont Cargo lit la configuration (seule son empreinte y est).
   elle est posée. Une mesure lancée avec elle ne chronomètre pas le build d'un
   développeur. L'outil l'enregistre ; elle n'était pas posée cette nuit.
 - **Cargo 1.100** change la disposition du dossier de build. La toolchain est épinglée à
-  1.99.1 pour cette raison. La nightly 1.102, qui a la nouvelle disposition, a fait
-  tourner l'outil sans erreur à froid et en incrémental (la mesure sans changement n'y a
-  pas été lancée), ce qui ne remplace pas ses tests.
+  1.99.1 pour cette raison : l'outil de mesure n'a été testé qu'avec la 1.99. La nightly
+  1.102, qui a la nouvelle disposition, a fait tourner l'outil sans erreur à froid et en
+  incrémental (la mesure sans changement n'y a pas été lancée), ce qui ne remplace pas
+  ses tests.
 - **Un résultat écrit dans l'arbre** est un changement d'arbre pour la mesure suivante,
-  et il est copié avec le workspace : écrire hors de l'arbre (`--output`), committer
-  ensuite.
-- **Un chemin sous le dossier personnel** : l'outil le remplace par `<home>`, mais un
-  `--build-dir` absolu serait publié tel quel. Les résultats d'ici gardent le dossier par
-  défaut, relatif ; aucun ne contient le dossier personnel ni le nom de l'utilisateur.
+  et il est copié avec le workspace : `measure.sh` refuse un dossier de résultats dans le
+  workspace ; on committe ensuite.
+- **Un chemin absolu dans un résultat** : l'outil remplace le dossier personnel par
+  `<home>`, y compris dans un `--build-dir` ; un chemin absolu hors du dossier personnel
+  est publié tel quel. Les résultats d'ici gardent le dossier par défaut, relatif ; aucun
+  ne contient le dossier personnel ni le nom de l'utilisateur.
 - **Un arbre de travail rangé dans le dépôt principal** (`.claude/worktrees/…`) lit aussi
   le `.cargo/config.toml` du dépôt principal, celui de la branche qui y est extraite :
   Cargo remonte les dossiers parents. Ses tableaux s'ajoutent à ceux de l'arbre : le
-  compilateur reçoit deux fois `-C target-cpu=apple-m1` (vu dans `cargo build -v`), sans
-  effet. Une configuration différente sur l'autre branche se mélangerait à celle du lot.
-  Le résultat liste le fichier et son empreinte.
+  compilateur reçoit deux fois `-C target-cpu=apple-m1`, sans effet
+  (`bench/resultats/P0/configuration-heritee.txt`, `cargo build -v`). Une configuration
+  différente sur l'autre branche se mélangerait à celle du lot. Le résultat liste le
+  fichier et son empreinte.
 - **`RUSTFLAGS`** remplace les options de `.cargo/config.toml` au lieu de s'y ajouter :
   une variante se passe par `--config`, jamais par lui.
-- **Une machine qui n'est pas au repos** : un build à froid de l'exemple est surtout en
-  série (le client C++ est une seule unité), mais une série lancée pendant que deux
-  processus prenaient 300 % chacun a été écartée, puis refaite
-  (`nightly-exemple-cold-temoin-native`).
+- **Une machine qui n'est pas au repos** : voir « Conditions réelles » et « Le bruit ».
+  Une série écartée et refaite (`nightly-exemple-cold-temoin-native`).
 - **rustup se met à jour lui-même** quand on installe une toolchain sans
-  `--no-self-update` : c'est arrivé cette nuit (1.29.1 vers 1.29.3).
+  `--no-self-update` : c'est arrivé cette nuit, de 1.29.1 à 1.29.3 (**observation de la
+  séance, non rangée** ; `rustup --version` donne aujourd'hui 1.29.3).
