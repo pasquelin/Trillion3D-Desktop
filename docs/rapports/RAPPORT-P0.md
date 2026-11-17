@@ -48,7 +48,7 @@ Contrôles sur `develop`, lancés par l'agent qui conduit le chantier : `tools/c
 | Le temps de build est mesuré par une commande et publié | tenu (section 3) |
 | Le choix d'itération en dev est fait, chiffres à l'appui | tenu, avec les réserves : un seul choix repose sur un écart au-delà du bruit ; la liaison dynamique des crates du moteur n'est pas mesurée (écart 4) ; DEC-045 attend le mainteneur |
 | Le test du graphe de crates passe | tenu : `cargo xtask crate-graph`, étape de `tools/check.sh` |
-| `docs/design/workspace.md` et `docs/rapports/RAPPORT-P0.md` sont déposés | tenu : le design est en BROUILLON, 1 257 lignes (écart 11) |
+| `docs/design/workspace.md` et `docs/rapports/RAPPORT-P0.md` sont déposés | tenu : le design est en BROUILLON  1 264 lignes (écart 11) |
 | `tools/check.sh` passe | tenu sur `develop` après la fusion du lot 3 |
 | La CI passe sur `main` à la fin du chantier | tenu au second passage (exécution 44014129258) ; le premier avait échoué sur un test, corrigé depuis |
 | Les choix du lot 3 (éditeur de liens, niveaux de CPU, profils, tâches 8 et 11) sont faits, chacun avec sa mesure | tenu en partie : éditeur de liens choisi sur un refus de lld, pas sur un chiffre ; niveaux de CPU : sélection au lancement non livrée (écart 1) ; profil release : pas de dispersion mesurée (écart 14) |
@@ -184,7 +184,7 @@ Aucun n'est minimisé. Aucun n'est un amendement validé : le design n'a pas de 
 | 8 | Des fichiers partagés entre lots au-delà de l'exception prévue : `Cargo.toml` (lots 1, 2, 3) et `.cargo/config.toml` (lots 2, 3), les lots s'étant suivis. | Raccordés à chaque fusion. |
 | 9 | Le lot 4 est fusionné avant le lot 3, et ses fichiers dépassent le brief (`tools/check.sh`, section « Licences » de `tools/check-conformite.sh`, `.gitattributes`). | Choix consigné dans `ETAT.md`. |
 | 10 | Mesures prises sur une machine qui n'était pas au repos, contre `bench/README.md` et `05-criteres-chiffres.md` (« applications fermées »). Les conditions ne sont pas les mêmes d'une série à l'autre. | Bruit mesuré et appliqué à chaque comparaison (section 3). C-1 se refait sur machine au repos en P1. |
-| 11 | Le design fait 1 257 lignes : plus que le « léger » du brief. Ses troisième et quatrième passes n'ont pas été relues par la conformité. | Lecture plus longue pour le mainteneur. |
+| 11 | Le design fait 1 264 lignes : plus que le « léger » du brief. Ses troisième et quatrième passes n'ont pas été relues par la conformité. | Lecture plus longue pour le mainteneur. |
 | 12 | Relectures complètes (DEC-078) : plafond de trois tours atteint sur chaque lot. Les dernières corrections n'ont pas été relues par un tour de plus (tableau ci-dessous). 84 cas rares sont notés dans `.claude/full-review-notes.md`, fichier hors dépôt sur la machine du mainteneur, et ne sont pas corrigés. | Défauts résiduels possibles, non connus. |
 | 13 | Les six séries de C-1 sortent de la version `2f6a5f7` de `measure.sh`, lancée sur `25c918e`. Le script a été retouché trois fois depuis, sans reprise des séries : `e5d4741` (nettoyage), `46754db` (verrou, refus de l'outil de mesure, lecture des réglages), `b9888dc` (en-tête seul). | `docs/agents/mesures.md` dit qu'un chiffre sorti d'un banc corrigé depuis ne se publie pas. Prise à la lettre, la règle demande une reprise. L'agent conducteur ne l'a pas faite, en l'absence du mainteneur (DEC-090) : deux comparaisons avec un faux `cargo`, pour une série lancée seule avec les réglages par défaut, n'ont montré aucune différence (statut, sorties, relevé, journal, commande reçue par `cargo`), et aucune des 75 séries n'en chevauche une autre. Limites : la boucle d'attente n'a pas été comparée sous une charge au-dessus de la limite ; les scripts de comparaison ne sont pas versionnés. Question 9. |
 | 14 | Le profil `release` n'a pas de série identique ni de mesure de dispersion : une série pour chaque durée citée. | Aucun choix ne repose sur un écart de release. |
@@ -249,7 +249,7 @@ Le design : écrit en quatre passes, relu par l'agent conducteur à chacune ; la
 **Ce que le mainteneur doit faire lui-même.**
 
 - Constater l'affichage dans Tracy : ouvrir `tracy-profiler`, lancer `cargo run -p p0-profilage --profile profiling --features instrumentation -- --wait-for-profiler-ms 20000`, connecter le profileur, vérifier que les zones et le marqueur de frame s'affichent. Marche à suivre : `docs/manual/profiling.md`. Un agent a prouvé la connexion par des captures sans fenêtre ; il ne juge pas l'affichage.
-- Relire la table « Choix faits en l'absence du mainteneur » de `docs/plan/ETAT.md` (25 lignes, DEC-090).
+- Relire la table « Choix faits en l'absence du mainteneur » de `docs/plan/ETAT.md` (27 lignes, DEC-090).
 
 **Décisions qui l'attendent.** Les neuf questions du design (`docs/design/workspace.md`, §13) et ce que `ETAT.md` (« En attente du mainteneur ») y ajoute.
 
