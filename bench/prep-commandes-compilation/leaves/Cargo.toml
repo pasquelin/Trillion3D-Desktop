@@ -29,8 +29,9 @@ members = [
 
 # The profiles of the engine (root Cargo.toml), restated: the profiles of the root do not
 # apply to a project outside the workspace. The bench's command gives them again by
-# `--config`; a test compares them with the root's. The packages that only drive a build
-# script at level 0 in the root (`cc`, `find-msvc-tools`, `shlex`) are not in this graph.
+# `--config`; a test compares them with the root's. The packages the root puts at level 0
+# (`cc`, `find-msvc-tools`, `shlex`, which only drive a build script) are in `Cargo.lock`,
+# through `iana-time-zone-haiku`, but never built under macOS: their lines are not restated.
 [profile.dev]
 opt-level = 1
 debug = "line-tables-only"

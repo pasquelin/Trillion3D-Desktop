@@ -29,7 +29,18 @@ pub const PINNED_RELEASE: [&str; 7] = [
 /// The `--config` value that builds for the aarch64 target of macOS at the CPU level `cpu`
 /// (the floor of `.cargo/config.toml` is overridden: the last `rustflags` given wins).
 pub fn target_cpu_config(cpu: &str) -> String {
-    format!("target.aarch64-apple-darwin.rustflags=[\"-C\",\"target-cpu={cpu}\"]")
+    target_flags_config(cpu, &[])
+}
+
+/// [`target_cpu_config`], with more flags of `rustc` after the level (in the same list: one
+/// list of `rustflags` is read, the last given).
+pub fn target_flags_config(cpu: &str, more: &[&str]) -> String {
+    let mut flags = vec!["\"-C\"".to_owned(), format!("\"target-cpu={cpu}\"")];
+    flags.extend(more.iter().map(|f| format!("\"{f}\"")));
+    format!(
+        "target.aarch64-apple-darwin.rustflags=[{}]",
+        flags.join(",")
+    )
 }
 
 /// The feature of a measured program that counts its allocations (`prep-commandes-probe`).
@@ -796,7 +807,13 @@ mod tests {
         assert!(
             line.starts_with("cargo build --release --locked --manifest-path bench/x/Cargo.toml")
         );
-        assert!(line.contains("target-cpu=apple-m2"));
+        assert!(
+            line.contains("target.aarch64-apple-darwin.rustflags=[\"-C\",\"target-cpu=apple-m2\"]")
+        );
+        assert_eq!(
+            target_flags_config("apple-m1", &["--remap-path-prefix=/a=/b"]),
+            "target.aarch64-apple-darwin.rustflags=[\"-C\",\"target-cpu=apple-m1\",\"--remap-path-prefix=/a=/b\"]"
+        );
         assert!(line.ends_with("--features count-allocations"));
         assert!(build.counts_allocations());
         let plain = Build {

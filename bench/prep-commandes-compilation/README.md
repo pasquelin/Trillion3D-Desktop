@@ -59,17 +59,24 @@ build incrémental.
 | La demande | Ce que fait le banc |
 |------------|---------------------|
 | build à froid, build incrémental après la modification d'une ligne (crate de 50 types, ou exécutable d'écho), build sans changement | pour chaque feuille : build `dev` dans un dossier de build vide ; puis la ligne `REVISION` changée (dans la crate de 50 types pour A et B, dans `main.rs` pour H, dans la feuille elle-même pour les autres) et build ; puis build sans changement. Durée murale du processus `cargo` ; paquets compilés comptés dans sa sortie (« Compiling ») : la modification doit en compiler au moins un, le build sans changement aucun, sinon le banc échoue |
-| médiane de 5 essais | 5 essais (`T3DD_PREP_COMPILATION_TRIALS`) ; médiane, quartiles, écart interquartile, min, max ; l'ordre des feuilles tourne d'un essai à l'autre |
-| profil `dev`, toolchain 1.99.1 | le profil `dev` du moteur (`opt-level = 1`, `debug = "line-tables-only"`, incrémental, dépendances en `opt-level = 3` sans débogage), redit par `--config` ; niveau de CPU `apple-m1`, celui que `.cargo/config.toml` du dépôt donne aux builds `dev` (une copie hors du dépôt ne lit pas ce fichier) ; toolchain du dépôt, relevée dans le résultat |
+| médiane de 5 essais | 5 essais (`T3DD_PREP_COMPILATION_TRIALS`) ; médiane, quartiles, écart interquartile, min, max ; l'ordre des feuilles est **tiré d'une graine** (`T3DD_PREP_COMPILATION_SEED`, écrite dans le résultat), tiré à nouveau à chaque essai (graine + numéro de l'essai), et écrit pour chaque essai (`trials[].order`) : aucune feuille ne suit toujours la même. Un build à froid doit compiler à chaque essai le même nombre de paquets, non nul, qu'au premier, sinon le banc échoue |
+| profil `dev`, toolchain 1.99.1 | le profil `dev` du moteur (`opt-level = 1`, `debug = "line-tables-only"`, incrémental, dépendances en `opt-level = 3` sans débogage), redit par `--config` ; le serveur d'écho des feuilles H, hors du workspace des feuilles, est une crate du genre du moteur : il prend en `dev` le profil d'une crate du moteur (`opt-level = 1`, `debug = "line-tables-only"`), pas celui d'une dépendance ; niveau de CPU `apple-m1`, celui que `.cargo/config.toml` du dépôt donne aux builds `dev` (une copie hors du dépôt ne lit pas ce fichier) ; toolchain du dépôt : son `rust-toolchain.toml` est copié dans chaque copie, si bien que les builds prennent la toolchain que le résultat relève |
 | avec la commande du banc `bench/temps-de-build` si elle s'y prête | **elle ne s'y prête pas** : `measure.sh` et `cargo xtask build-time` mesurent le workspace du moteur dans une copie de l'arbre, pas un projet arbitraire ; le banc chronomètre `cargo build` lui-même, avec les mêmes refus (variables qui changeraient un build, compilateurs qui tournent) et les mêmes relevés de la machine (`bench/shared/`) |
-| H-A, H-B, H-C : build `release` à froid, taille de l'exécutable `release` (symboles retirés comme le profil du dépôt), différence avec un exécutable témoin | build `release` à froid (profil `release` du moteur redit par `--config`, `strip = "symbols"`, niveau `apple-m2`) de chaque feuille H et du témoin, 5 essais ; taille en octets de l'exécutable produit, et sa différence avec le témoin |
+| H-A, H-B, H-C : build `release` à froid, taille de l'exécutable `release` (symboles retirés comme le profil du dépôt), différence avec un exécutable témoin | build `release` à froid (profil `release` du moteur redit par `--config`, `strip = "symbols"`, niveau `apple-m2`) de chaque feuille H et du témoin, 5 essais ; taille en octets de l'exécutable produit **à chaque essai**, si elle est la même à chaque essai (sinon la règle (c) ne la lit pas : `null`), et sa différence avec le témoin |
 
 Chaque build tourne **hors ligne** (`--offline`) et **verrouillé** (`--locked`), dans une copie
-des feuilles et du serveur d'écho faite pour cet essai et cette feuille dans le dossier
-temporaire (`T3DD_PREP_COMMANDES_TMPDIR`, jamais dans le dépôt), avec ses dossiers de build à
-l'intérieur ; la copie est retirée après la feuille. Les paquets sont téléchargés et décompressés
-une fois, avant la mesure (`cargo fetch --locked`) : « à froid » veut dire un dossier de build
-vide, le cache des sources de Cargo étant déjà rempli.
+des feuilles, du serveur d'écho et de `rust-toolchain.toml` faite pour cet essai et cette
+feuille dans le dossier temporaire (`T3DD_PREP_COMMANDES_TMPDIR`, jamais dans le dépôt), avec ses
+dossiers de build à l'intérieur ; la copie est retirée après la feuille. La copie a **le même
+chemin** pour chaque essai et chaque feuille (`copy`, dans le dossier du lancement), et ce
+chemin est de plus remplacé par `/copy` dans ce qui est compilé (`--remap-path-prefix`, dans
+les drapeaux du niveau de CPU) : la taille d'un exécutable ne dépend pas de l'endroit où il est
+construit (le chemin absolu du serveur d'écho, dépendance par chemin, restait sinon dans
+l'exécutable `release`). Les paquets sont téléchargés et décompressés une fois, avant la mesure
+(`cargo fetch --locked`) : « à froid » veut dire un dossier de build vide, le cache des sources
+de Cargo étant déjà rempli. **Un build qui attend le verrou du cache de paquets de Cargo** (« Blocking
+waiting for file lock » : un autre Cargo tourne) **est refusé** : le banc échoue, cette attente
+étant dans son temps.
 
 **Ce qui n'est pas mesuré** : le build d'un vrai jeu qui prend `link` (aucun code du moteur
 n'existe) ; Linux et Windows ; le temps de lien seul ; un autre lieur.
@@ -87,11 +94,18 @@ build à froid).
 Ce que le résultat en écrit (`result.rules`) :
 
 - `a_schemars` : pour les 50 types, B − A à froid (secondes, médianes) et B ÷ A − 1 à
-  l'incrémental, chacun avec le verdict de bruit de DEC-103 ; les mêmes chiffres pour les
-  feuilles vides ; `justified_by_the_build_too` (`null` si non mesuré) ;
-- `c_host_forms` : la taille du témoin, et pour A, B, C la taille, l'écart au témoin, les
-  médianes des builds `release` et `dev` à froid et de l'incrémental, rangées de la plus légère
-  à la plus lourde (taille, puis build à froid) ;
+  l'incrémental, chacun avec le verdict de bruit de DEC-103 et sa lecture (`Justified` : le
+  seuil passé au-delà du bruit ; `InTheNoise` : le seuil passé dans le bruit ; `Under` ;
+  `NotMeasured`) ; les mêmes chiffres pour les feuilles vides ; `justified_by_the_build_too` :
+  `true` si l'un des deux écarts passe son seuil **et** sort du bruit (DEC-103 : l'écart des
+  médianes dépasse deux fois le plus grand écart interquartile), sinon `null` si une mesure
+  manque, sinon `in the noise` si un écart passe son seuil dans le bruit, sinon `false`. **À
+  confirmer par l'auteur de la demande** : la demande compare B − A au seuil ; le banc lit
+  DEC-103 comme s'appliquant aussi à ce seuil (un écart dans le bruit ne justifie rien) ;
+- `c_host_forms` : la taille du témoin, et pour A, B, C la taille (lue seulement si elle est la
+  même à chaque essai ; les tailles de chaque essai à côté), l'écart au témoin, les médianes des
+  builds `release` et `dev` à froid et de l'incrémental, rangées de la plus légère à la plus
+  lourde (taille, puis build à froid) ;
 - (b) et (d) : les feuilles `leaf-c` et `leaf-d-*` dans `result.leaves`.
 
 ## Réglages
@@ -100,7 +114,8 @@ Ce que le résultat en écrit (`result.rules`) :
 |---------|--------|------|
 | `T3DD_PREP_COMPILATION_LEAVES` | les 17 feuilles | feuilles mesurées, par leur nom sans `leaf-` |
 | `T3DD_PREP_COMPILATION_TRIALS` | `5` | essais de chaque build |
-| `T3DD_PREP_COMPILATION_RELEASE_LEAVES` | `h-a,h-b,h-c,witness` | feuilles construites aussi en `release` et pesées ; vide (`""`) : aucune |
+| `T3DD_PREP_COMPILATION_RELEASE_LEAVES` | `h-a,h-b,h-c,witness` | feuilles construites aussi en `release` et pesées, parmi ces quatre et parmi les feuilles mesurées (une autre est refusée) ; vide (`""`) : aucune |
+| `T3DD_PREP_COMPILATION_SEED` | `20261117` | graine de l'ordre des feuilles, écrite dans le résultat |
 | `T3DD_PREP_COMMANDES_TMPDIR` | `$TMPDIR`, sinon `/tmp` | dossier des copies et de leurs builds, hors du dépôt, retiré à la fin |
 | `T3DD_BENCH_*` | voir `bench/shared/README.md` | verrou, refus, pause, attente, relevés |
 
@@ -115,13 +130,13 @@ comme un build du moteur. Les variables qui changeraient un build (`RUSTFLAGS`,
 | `leaves[].dev.cold`, `incremental`, `no_change` | s | durée murale de `cargo build`, statistiques sur les essais (`p50` : médiane) ; les valeurs de chaque essai à côté (`*_seconds`) |
 | `leaves[].dev.packages_compiled_*` | nombre | paquets que Cargo dit compiler, par essai |
 | `leaves[].release.cold` | s | build `release` à froid, mêmes statistiques |
-| `leaves[].release.executable_bytes` | octets | taille de l'exécutable, par essai |
+| `leaves[].release.executable_bytes` | octets | taille de l'exécutable, par essai ; `executable_bytes_same_every_trial` |
 
 ## Format du résultat
 
 L'enveloppe de `bench/shared/`, puis `result` : `toolchain`, `resolved_versions` (`serde`,
 `serde_json`, `schemars`, `tokio`, `rmcp`, `hyper`, `hyper-util`, `clap`, `mio`, `nix`, avec
-leur licence), `noise_rule`, `trials` (durée et conditions après chaque essai), `rules`,
+leur licence), `noise_rule`, `seed`, `trials` (ordre, durée et conditions après chaque essai), `rules`,
 `leaves`. Les réglages effectifs (`bench_settings`) disent les profils et les niveaux donnés.
 
 ## Durée
@@ -142,7 +157,8 @@ résultat et `trials[].seconds` donneront la durée réelle.
   parle d'« une crate de 50 structures » ; le build à froid de `leaf-*-types` compte donc les
   dépendances et les dérivations, l'incrémental seulement la crate.
 - **Les paquets `cc`, `find-msvc-tools`, `shlex`** que le profil `dev` du dépôt met au niveau 0
-  ne sont pas dans ce graphe : ces lignes ne sont pas redites.
+  sont dans `Cargo.lock` (par `iana-time-zone-haiku`) mais jamais construits sous macOS : ces
+  lignes ne sont pas redites.
 - **Le contrôle de conformité** refuse le suffixe `_unchecked` et prend `&'static mut` pour
   un `static mut` : aucun des deux n'est employé ; rien n'a dû être contourné.
 - Aucun `unsafe` dans le banc.
@@ -163,18 +179,23 @@ Sans objet : un banc préparatoire compare des bibliothèques tierces.
 - **D'autres compilations sur la machine faussent directement la mesure** (elles prennent les
   mêmes cœurs que Cargo). DEC-103 permet de lancer quand même : le résultat dit la charge avant,
   après chaque essai et après ; une mesure sur machine calme reste ce qui tranche.
+- **Un autre Cargo qui prend le verrou du cache de paquets** pendant un build mesuré fait échouer
+  le banc (le build l'attendait, dans son temps) : `T3DD_BENCH_ALLOW_COMPILERS=1` laisse lancer
+  le banc à côté d'autres compilations, pas mesurer à travers leur verrou.
 - La limitation thermique : 15 à 25 min de builds sur tous les cœurs ; la pression thermique
-  est relevée après chaque essai, et l'ordre des feuilles tourne d'un essai à l'autre.
+  est relevée après chaque essai, et l'ordre des feuilles est tiré à nouveau à chaque essai.
 - Le cache de fichiers du système : les sources des paquets sont lues depuis le cache de Cargo,
   déjà chaud après le premier essai, pour toutes les feuilles également.
 
 ## Essai à blanc
 
-Le 2026-11-17, sur la machine de référence occupée par d'autres sessions (charge 441 % au
-départ), sur le code de ce lot avant son commit :
-`T3DD_PREP_COMPILATION_LEAVES=a-types,b-types,h-a,h-b,h-c,witness,d-mio
-T3DD_PREP_COMPILATION_TRIALS=1`, `--trial` (44 s). Il a montré que chaque feuille se construit
-hors ligne dans sa copie, que la modification d'une ligne recompile la feuille seule et que le
-build sans changement ne compile rien, que les exécutables se pèsent, que les deux règles
-sortent, et que le dossier temporaire est retiré. La machine n'était pas au repos : aucun
-chiffre n'est une mesure, aucun n'est publié.
+Le 2026-11-17, sur la machine de référence occupée par d'autres sessions (charge 403 % au
+départ, pression thermique 1 après), sur le code corrigé après la première relecture
+complète : `T3DD_PREP_COMPILATION_LEAVES=a-types,b-types,h-a,h-b,h-c,witness,d-mio
+T3DD_PREP_COMPILATION_TRIALS=2`, `--trial` (84 s). Il a montré que chaque feuille se construit
+hors ligne dans sa copie, au même chemin, avec la toolchain du dépôt (1.99.1) ; que la
+modification d'une ligne recompile la feuille seule et que le build sans changement ne compile
+rien ; que les builds à froid compilent le même nombre de paquets aux deux essais ; que les
+exécutables ont la même taille aux deux essais ; que l'ordre des feuilles est tiré de la graine
+et change d'un essai à l'autre ; que les deux règles sortent ; et que le dossier temporaire est
+retiré. La machine n'était pas au repos : aucun chiffre n'est une mesure, aucun n'est publié.
