@@ -99,3 +99,32 @@ impl Drop for TemporaryDirectory {
         let _ = fs::remove_dir_all(&self.path);
     }
 }
+
+/// Splits a line the way a POSIX shell does, for the words `process::command_line` writes:
+/// plain words, and single-quoted text with `'\''` for a quote. A redirection a shell would
+/// read outside quotes, `<` or `>`, ends the word and stands as a word of its own.
+pub fn shell_words(line: &str) -> Vec<String> {
+    let mut words = Vec::new();
+    let mut word = None::<String>;
+    let mut quoted = false;
+    let mut characters = line.chars();
+    while let Some(character) = characters.next() {
+        match (character, quoted) {
+            ('\'', _) => {
+                quoted = !quoted;
+                word.get_or_insert_with(String::new);
+            }
+            ('\\', false) => word
+                .get_or_insert_with(String::new)
+                .extend(characters.next()),
+            (' ', false) => words.extend(word.take()),
+            ('<' | '>', false) => {
+                words.extend(word.take());
+                words.push(character.to_string());
+            }
+            (character, _) => word.get_or_insert_with(String::new).push(character),
+        }
+    }
+    words.extend(word);
+    words
+}

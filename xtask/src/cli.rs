@@ -3,7 +3,7 @@
 
 use std::ffi::OsStr;
 use std::num::NonZeroUsize;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::slice;
 
 use crate::build_time::{
@@ -12,6 +12,7 @@ use crate::build_time::{
 };
 use crate::error::{EXIT_FAILURE, EXIT_USAGE, Error, Result};
 use crate::process;
+use crate::provenance::{HOME_LABEL, without_home};
 
 /// What follows `cargo` to call the tool: the alias the Cargo configuration of the
 /// workspace declares.
@@ -254,8 +255,8 @@ fn build_time(mut arguments: slice::Iter<'_, String>) -> Result<Invocation> {
             TRIALS_OPTION => set(&mut trials, option, parse_trials(value()?)?)?,
             PROFILE_OPTION => set(&mut profile, option, value()?.to_owned())?,
             MODIFIED_CRATE_OPTION => set(&mut modified_crate, option, value()?.to_owned())?,
-            BUILD_DIR_OPTION => set(&mut build_directory, option, PathBuf::from(value()?))?,
-            OUTPUT_OPTION => set(&mut output, option, PathBuf::from(value()?))?,
+            BUILD_DIR_OPTION => set(&mut build_directory, option, path_of(option, value()?)?)?,
+            OUTPUT_OPTION => set(&mut output, option, path_of(option, value()?)?)?,
             ALLOW_DEPENDENTS_OPTION => set(&mut allow_dependents, option, flag(option, inline)?)?,
             KEEP_BUILD_DIR_OPTION => {
                 set(&mut keep_build_directory, option, flag(option, inline)?)?;
@@ -326,6 +327,18 @@ fn value_of<'a>(
     Ok(value)
 }
 
+/// The path an option names. A path that holds the label a result writes for the home
+/// directory is refused: it comes from a published command, where the label stands for a
+/// directory the user must write back.
+fn path_of(option: &str, value: &str) -> Result<PathBuf> {
+    if value.contains(HOME_LABEL) {
+        return Err(Error::Usage(format!(
+            "`{option}` names `{value}`: replace `{HOME_LABEL}` with your home directory"
+        )));
+    }
+    Ok(PathBuf::from(value))
+}
+
 /// Records the value of an option, which may be given once.
 fn set<T>(slot: &mut Option<T>, option: &str, value: T) -> Result<()> {
     if slot.replace(value).is_some() {
@@ -355,10 +368,11 @@ fn parse_trials(text: &str) -> Result<NonZeroUsize> {
 /// build directory is `build_directory`, as seen from the root, whatever `options` say.
 ///
 /// Every option that takes a value is written as one word, `--name=value`: a value that
-/// starts like an option is read back as a value. The output file is left out: it does
+/// starts like an option is read back as a value. The home directory `home` is written as
+/// a label in each word, before the word is quoted: the label is then quoted with it. The output file is left out: it does
 /// not change what is measured, and a replay that wrote to it would overwrite the result
 /// it replays.
-pub fn replay_command(options: &Options, build_directory: &str) -> String {
+pub fn replay_command(options: &Options, build_directory: &str, home: Option<&Path>) -> String {
     let valued = |option: &str, value: &str| format!("{option}{INLINE_VALUE_SEPARATOR}{value}");
     let mut words = vec![
         TOOL_ALIAS.to_owned(),
@@ -381,6 +395,7 @@ pub fn replay_command(options: &Options, build_directory: &str) -> String {
         words.push(CARGO_ARGUMENTS_SEPARATOR.to_owned());
         words.extend(options.cargo_arguments.iter().cloned());
     }
+    let words: Vec<String> = words.iter().map(|word| without_home(word, home)).collect();
     process::command_line(
         process::CARGO_PROGRAM.as_ref(),
         words.iter().map(OsStr::new),
@@ -390,6 +405,7 @@ pub fn replay_command(options: &Options, build_directory: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::test_support::shell_words;
 
     fn words(line: &str) -> Vec<String> {
         line.split_whitespace().map(str::to_owned).collect()
@@ -410,30 +426,6 @@ mod tests {
 
     fn is_usage_error(arguments: &[String]) -> bool {
         matches!(parse(arguments), Err(Error::Usage(_)))
-    }
-
-    /// Splits a line the way a POSIX shell does, for the words `process::command_line`
-    /// writes: plain words, and single-quoted text with `'\''` for a quote.
-    fn shell_words(line: &str) -> Vec<String> {
-        let mut words = Vec::new();
-        let mut word = None::<String>;
-        let mut quoted = false;
-        let mut characters = line.chars();
-        while let Some(character) = characters.next() {
-            match (character, quoted) {
-                ('\'', _) => {
-                    quoted = !quoted;
-                    word.get_or_insert_with(String::new);
-                }
-                ('\\', false) => word
-                    .get_or_insert_with(String::new)
-                    .extend(characters.next()),
-                (' ', false) => words.extend(word.take()),
-                (character, _) => word.get_or_insert_with(String::new).push(character),
-            }
-        }
-        words.extend(word);
-        words
     }
 
     #[test]
@@ -528,6 +520,9 @@ mod tests {
             "build-time cold --profile=",
             "build-time cold --build-dir=",
             "build-time incremental --modified-crate=",
+            // A path copied from a result, with the label of the home directory left in.
+            "build-time cold --build-dir=<home>/b",
+            "build-time cold --output <home>/r.json",
         ] {
             assert!(is_usage_error(&words(line)), "`{line}` should be refused");
         }
@@ -585,19 +580,45 @@ mod tests {
         ] {
             let mut asked = options(line)?;
             for build_directory in ["target/it's measured", "-m", "--m"] {
-                asked.build_directory = Some(PathBuf::from(build_directory));
-                let replay = replay_command(&asked, build_directory);
-                let words = shell_words(&replay);
-                assert_eq!(
-                    words.get(..2),
-                    Some(&[process::CARGO_PROGRAM.to_owned(), TOOL_ALIAS.to_owned()][..]),
-                    "{replay}"
-                );
-                let replayed = options_of(words.get(2..).unwrap_or_default())?;
-                // Everything but the output file comes back.
-                asked.output = None;
-                assert_eq!(replayed, asked, "{replay}");
+                // Given or left to its default, the build directory of the measure is the
+                // one the replay names.
+                for given in [Some(PathBuf::from(build_directory)), None] {
+                    asked.build_directory = given;
+                    let replay = replay_command(&asked, build_directory, None);
+                    let words = shell_words(&replay);
+                    assert_eq!(
+                        words.get(..2),
+                        Some(&[process::CARGO_PROGRAM.to_owned(), TOOL_ALIAS.to_owned()][..]),
+                        "{replay}"
+                    );
+                    let replayed = options_of(words.get(2..).unwrap_or_default())?;
+                    // Everything but the output file comes back.
+                    let mut expected = options(line)?;
+                    expected.output = None;
+                    expected.build_directory = Some(PathBuf::from(build_directory));
+                    assert_eq!(replayed, expected, "{replay}");
+                }
             }
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn writes_the_home_label_inside_one_quoted_word() -> Result<()> {
+        let asked = options("build-time cold -- --config /Users/ann/x.toml")?;
+        let replay = replay_command(&asked, "/Users/ann/b", Some(Path::new("/Users/ann")));
+        assert!(!replay.contains("/Users/ann"), "{replay}");
+        // Pasted as it is, the command gives each word whole: no redirection.
+        let words = shell_words(&replay);
+        assert!(
+            words.contains(&format!("{BUILD_DIR_OPTION}={HOME_LABEL}/b")),
+            "{words:?}"
+        );
+        assert!(words.contains(&format!("{HOME_LABEL}/x.toml")), "{words:?}");
+        // And the tool asks for the home directory in place of the label.
+        match options_of(words.get(2..).unwrap_or_default()) {
+            Err(Error::Usage(message)) => assert!(message.contains(HOME_LABEL), "{message}"),
+            other => panic!("expected a refusal, got {other:?}"),
         }
         Ok(())
     }

@@ -45,6 +45,7 @@ mod probe;
 mod result;
 
 use std::collections::BTreeSet;
+use std::env;
 use std::fmt;
 use std::io::Write;
 use std::num::NonZeroUsize;
@@ -168,6 +169,7 @@ pub fn run(
         layout: &layout,
         options,
     };
+    let home = env::home_dir();
     let measured = measure(&builder, &workspace, &protocol, progress).and_then(|outcome| {
         ResultDocument {
             builder: &builder,
@@ -175,6 +177,7 @@ pub fn run(
             provenance: &provenance,
             modification: protocol.modification(),
             outcome: &outcome,
+            home: home.as_deref(),
         }
         .to_json()
     });
@@ -381,8 +384,9 @@ fn cold(
         progress,
         |_, watch| {
             builder.empty_target()?;
-            // Every file of every unit is gone: the next look tells which came back.
-            watch.forget_files();
+            // A look at the files once the target is emptied, outside the clock: a file
+            // that survives it unchanged is not taken for one the trial compiled.
+            watch.rebuilt_since_last_look();
             Ok(())
         },
         |build, watch, rebuilt| check_cold(build, units, rebuilt, |missing| watch.labels(missing)),
@@ -478,7 +482,7 @@ fn incremental(
                 "it did not build `{}`. The measured command is `{}`: make it build that \
                  crate, or name another one with {MODIFIED_CRATE_OPTION}",
                 modification.crate_name,
-                builder.command_line()?
+                builder.command_line(None)?
             ),
         ));
     }
@@ -554,10 +558,12 @@ mod tests {
     ) -> (Result<Value>, String) {
         let (mut answer, mut progress) = (Vec::new(), Vec::new());
         let result = run(options, directory.path(), &mut answer, &mut progress);
-        // A result never shows the home directory of whoever ran it.
-        if let (Ok(result), Some(home)) = (&result, env::home_dir()) {
+        // A result never shows the home directory of whoever ran it: hiding it again
+        // changes nothing.
+        if let Ok(result) = &result {
             let text = result.to_pretty_string();
-            assert!(!text.contains(&*home.to_string_lossy()), "{text}");
+            let home = env::home_dir();
+            assert_eq!(provenance::without_home(&text, home.as_deref()), text);
         }
         (result, String::from_utf8_lossy(&answer).into_owned())
     }
@@ -853,6 +859,90 @@ mod tests {
             parameter(&result, "modified_crate_dependents"),
             Some(&Value::Array(Vec::new()))
         );
+        Ok(())
+    }
+
+    #[test]
+    fn a_result_hides_the_home_directory_in_every_path() -> Result<()> {
+        let directory = fixture("home")?;
+        let home = TemporaryDirectory::create("home-of-ann")?;
+        let home_text = home.path().to_string_lossy().into_owned();
+        let workspace = Workspace::load(directory.path())?;
+        let mut options = options(Measure::Cold);
+        options.build_directory = Some(home.path().join("b"));
+        let configuration = home.path().join("x.toml").to_string_lossy().into_owned();
+        options.cargo_arguments = vec!["--config".to_owned(), configuration];
+        let layout = Layout::locate(&workspace, directory.path(), &options)?;
+        let builder = Builder {
+            layout: &layout,
+            options: &options,
+        };
+        let outcome = Outcome {
+            trials: Trials::run(NonZeroUsize::MIN, |_| {
+                Ok(Trial {
+                    duration: std::time::Duration::ZERO,
+                    compiled: Compiled::Every,
+                })
+            })?,
+            units: 1,
+            members_built: 1,
+            dependents_built: Vec::new(),
+        };
+        let result = ResultDocument {
+            builder: &builder,
+            workspace: &workspace,
+            provenance: &Provenance::collect(layout.root())?,
+            modification: None,
+            outcome: &outcome,
+            home: Some(home.path()),
+        }
+        .to_json()?;
+        let shown = |value: Option<&Value>| value.map(Value::to_pretty_string);
+        for part in [
+            shown(result.get("parameters")),
+            shown(result.get("command")),
+            shown(result.get("measured_command")),
+        ] {
+            let part = part.unwrap_or_default();
+            assert!(!part.is_empty());
+            assert!(!part.contains(&home_text), "{part}");
+        }
+        // Pasted as it is, the replay command keeps the labelled directory one word.
+        let words = test_support::shell_words(text(&result, "command"));
+        assert!(
+            words.contains(&format!(
+                "--build-dir={}{}b",
+                provenance::HOME_LABEL,
+                std::path::MAIN_SEPARATOR
+            )),
+            "{words:?}"
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn a_unit_that_survives_the_emptying_is_not_counted_as_compiled() -> Result<()> {
+        let directory = TemporaryDirectory::create("cold-survivor")?;
+        directory.write("target/compiled.rlib", "one")?;
+        directory.write("elsewhere/survivor.rlib", "one")?;
+        let units = [
+            builder::unit_of_file(directory.path().join("target/compiled.rlib")),
+            builder::unit_of_file(directory.path().join("elsewhere/survivor.rlib")),
+        ];
+        let mut watch = Watch::start(&units);
+        // The target is emptied: one file goes, the other survives, unchanged.
+        let target = directory.path().join("target");
+        layout::remove_if_present(&target)?;
+        watch.rebuilt_since_last_look();
+        // The build writes the first file again, and leaves the survivor alone.
+        directory.write("target/compiled.rlib", "one, again")?;
+        let rebuilt = watch.rebuilt_since_last_look();
+        assert_eq!(rebuilt, [0].into());
+        assert!(matches!(
+            check_cold("trial 1", units.len(), &rebuilt, |missing| watch
+                .labels(missing)),
+            Err(Error::UnexpectedWork { .. })
+        ));
         Ok(())
     }
 

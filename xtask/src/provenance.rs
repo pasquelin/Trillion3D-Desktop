@@ -73,7 +73,7 @@ const CARGO_HOME_LABEL: &str = "<cargo home>";
 
 /// What stands for the home directory of the user in a result: results are committed, and
 /// the name of the user is not part of them.
-const HOME_LABEL: &str = "<home>";
+pub(crate) const HOME_LABEL: &str = "<home>";
 
 /// What a result records for `CARGO_HOME` when it names the default place, the
 /// configuration directory of the home directory.
@@ -506,6 +506,24 @@ impl Toolchain {
     }
 }
 
+/// `path` without a final separator, and with no separator doubled after its first
+/// character, which may start a network path.
+fn plain_path(path: &str) -> String {
+    let mut plain = String::with_capacity(path.len());
+    let mut after_separator = false;
+    for character in path.chars() {
+        let separator = std::path::is_separator(character);
+        if !(separator && after_separator && plain.len() > 1) {
+            plain.push(character);
+        }
+        after_separator = separator;
+    }
+    while plain.len() > 1 && plain.ends_with(std::path::is_separator) {
+        plain.pop();
+    }
+    plain
+}
+
 /// The recorded variables that are set, sorted by name, with the home directory `home`
 /// written as a label. `CARGO_HOME` at its default place, which the Cargo of rustup always
 /// sets, is only said to be the default.
@@ -533,15 +551,17 @@ fn recorded_environment(home: Option<&Path>) -> Vec<(String, String)> {
 
 /// `text` with every mention of the home directory `home` written as [`HOME_LABEL`]: the
 /// home itself, ended by the end of a path (`/Users/ann` is not mentioned in
-/// `/Users/anne`). A home that is the root of the file system, or none, leaves the text
-/// as it is.
+/// `/Users/anne`). The home is first written plainly: no final separator, no separator
+/// doubled after the first character, its separators kept as written. A home that is the
+/// root of the file system, empty, or none, leaves the text as it is.
 pub fn without_home(text: &str, home: Option<&Path>) -> String {
-    let Some(home) = home
-        .filter(|home| home.parent().is_some())
-        .and_then(Path::to_str)
-    else {
+    let Some(home) = home.and_then(Path::to_str).map(plain_path) else {
         return text.to_owned();
     };
+    if Path::new(&home).parent().is_none() {
+        return text.to_owned();
+    }
+    let home = home.as_str();
     let mut written = String::with_capacity(text.len());
     let mut rest = text;
     while let Some(position) = rest.find(home) {
@@ -787,7 +807,22 @@ mod tests {
             "-L <home>/lib:/Users/anne/lib <home>"
         );
         assert_eq!(without_home("/opt/x", home), "/opt/x");
-        assert_eq!(without_home("/a/b", Some(Path::new("/"))), "/a/b");
+        // A home written with a final separator, or a doubled one, is the same home.
+        for written in ["/Users/ann/", "/Users//ann", "/Users/ann//"] {
+            assert_eq!(
+                without_home("/Users/ann/lib", Some(Path::new(written))),
+                "<home>/lib",
+                "{written}"
+            );
+        }
+        // The root, an empty home, or none, hide nothing.
+        for root in ["/", "//", ""] {
+            assert_eq!(
+                without_home("/a/b", Some(Path::new(root))),
+                "/a/b",
+                "{root:?}"
+            );
+        }
         assert_eq!(without_home("/a/b", None), "/a/b");
     }
 

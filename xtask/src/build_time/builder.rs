@@ -1,6 +1,7 @@
 //! Running the builds of a measure, and telling afterwards what each one rebuilt.
 
 use std::collections::BTreeSet;
+use std::ffi::OsStr;
 use std::fs::{self, File};
 use std::io::{self, Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
@@ -12,6 +13,7 @@ use super::layout::{Layout, remove_if_present, text_of};
 use crate::error::{Error, FailureOutput, Result};
 use crate::json::{self, Shape, Value};
 use crate::process;
+use crate::provenance::without_home;
 use crate::workspace::Workspace;
 
 /// Cargo configuration key of the directory of intermediate build files.
@@ -86,12 +88,17 @@ impl Builder<'_> {
     }
 
     /// The measured command as one types it, with `cargo` for the program: the tool runs
-    /// the Cargo that started it, whose place on the machine is not part of a result.
-    pub(super) fn command_line(&self) -> Result<String> {
+    /// the Cargo that started it, whose place on the machine is not part of a result. The
+    /// home directory `home` is written as a label in each word, before the word is quoted.
+    pub(super) fn command_line(&self, home: Option<&Path>) -> Result<String> {
         let command = self.command()?;
+        let words: Vec<String> = command
+            .get_args()
+            .map(|word| without_home(&word.to_string_lossy(), home))
+            .collect();
         Ok(process::command_line(
             process::CARGO_PROGRAM.as_ref(),
-            command.get_args(),
+            words.iter().map(OsStr::new),
         ))
     }
 
@@ -159,7 +166,7 @@ impl Builder<'_> {
                 "priming build",
                 format!(
                     "it built nothing. The measured command is `{}`",
-                    self.command_line()?
+                    self.command_line(None)?
                 ),
             ));
         }
@@ -213,6 +220,17 @@ pub(super) struct Unit {
     pub(super) build_script: bool,
     /// The files the build produces for it.
     files: Vec<PathBuf>,
+}
+
+/// A unit of one file, for the tests of what a trial compiled.
+#[cfg(test)]
+pub(super) fn unit_of_file(file: PathBuf) -> Unit {
+    Unit {
+        label: file.to_string_lossy().into_owned(),
+        manifest: PathBuf::new(),
+        build_script: false,
+        files: vec![file],
+    }
 }
 
 /// Reads the units of a build from the messages Cargo printed, one JSON document a line.
@@ -396,14 +414,6 @@ impl<'a> Watch<'a> {
             .iter()
             .map(|unit| unit.files.iter().map(stamp).collect())
             .collect()
-    }
-
-    /// Takes every file as absent, without looking: for the moment the target directory
-    /// has been emptied.
-    pub(super) fn forget_files(&mut self) {
-        for stamps in &mut self.stamps {
-            stamps.fill(None);
-        }
     }
 
     /// Looks again, and returns the indices of the units rewritten since the last look.

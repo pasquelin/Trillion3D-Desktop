@@ -1,7 +1,6 @@
 //! The result of a measure: its statistics, and the JSON document that carries them with
 //! everything needed to replay the measure.
 
-use std::env;
 use std::num::NonZeroUsize;
 use std::path::Path;
 use std::time::Duration;
@@ -116,20 +115,21 @@ pub(super) struct ResultDocument<'a> {
     pub(super) modification: Option<&'a Modification>,
     /// What the measure observed.
     pub(super) outcome: &'a Outcome,
+    /// The home directory of the user, written as a label wherever a path of the result
+    /// would show it.
+    pub(super) home: Option<&'a Path>,
 }
 
 impl ResultDocument<'_> {
     /// The command that replays the measure from the workspace root.
-    fn replay_command(&self, home: Option<&Path>) -> Result<String> {
+    fn replay_command(&self) -> Result<String> {
         // From the root, the build directory is the one the measure used, as it is shown.
         let build = text_of(&self.builder.layout.build)?;
-        Ok(without_home(
-            &cli::replay_command(self.builder.options, build),
-            home,
-        ))
+        Ok(cli::replay_command(self.builder.options, build, self.home))
     }
 
-    fn parameters(&self, home: Option<&Path>) -> Result<Value> {
+    fn parameters(&self) -> Result<Value> {
+        let home = self.home;
         let options = self.builder.options;
         let mut parameters = vec![
             ("trials", Value::count(options.trials.get())),
@@ -156,7 +156,13 @@ impl ResultDocument<'_> {
             ),
             (
                 "cargo_arguments",
-                Value::strings(options.cargo_arguments.iter().map(String::as_str)),
+                Value::Array(
+                    options
+                        .cargo_arguments
+                        .iter()
+                        .map(|argument| Value::string(without_home(argument, home)))
+                        .collect(),
+                ),
             ),
         ]);
         Ok(Value::object(parameters))
@@ -166,8 +172,6 @@ impl ResultDocument<'_> {
     /// label wherever a path would show it: a build directory placed there is replayed
     /// once the label is replaced.
     pub(super) fn to_json(&self) -> Result<Value> {
-        let home = env::home_dir();
-        let home = home.as_deref();
         let outcome = self.outcome;
         let summary = Summary::of(&outcome.trials);
         let trials = outcome
@@ -199,16 +203,16 @@ impl ResultDocument<'_> {
                 "measure",
                 Value::string(self.builder.options.measure.name()),
             ),
-            ("command", Value::string(self.replay_command(home)?)),
+            ("command", Value::string(self.replay_command()?)),
             (
                 "measured_command",
-                Value::string(without_home(&self.builder.command_line()?, home)),
+                Value::string(self.builder.command_line(self.home)?),
             ),
             ("paths_relative_to", Value::string(PATH_ANCHOR)),
         ];
         result.extend(self.provenance.to_json());
         result.extend([
-            ("parameters", self.parameters(home)?),
+            ("parameters", self.parameters()?),
             (
                 "workspace",
                 Value::object([
