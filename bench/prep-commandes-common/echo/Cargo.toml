@@ -1,0 +1,67 @@
+# The host-side echo server of the preparatory benches of `commandes.md`, in the three forms
+# of the host's entry point (`commandes.md` §3.1.1): A, the standard library alone; B, `mio`
+# alone; C, `tokio` `current_thread`. One function for the three forms, no engine logic:
+# messages prefixed by their length (4 bytes, little endian), echoed as they came.
+#
+# `prep-commandes-socket` measures it; `prep-commandes-compilation` weighs it: its leaves
+# H-A, H-B and H-C are small executables that call `host_main` with one form, so that each
+# links only that form's dependencies. `prep-commandes-reveil` keeps it idle.
+#
+# A project of its own, outside the engine's workspace (its own `[workspace]` table).
+
+[package]
+name = "prep-commandes-echo"
+version = "0.0.0"
+edition = "2024"
+rust-version = "1.100"
+publish = false
+
+[workspace]
+
+[features]
+# Every form and the report by default, so that the checks of bench/ test them all; the
+# leaves of `prep-commandes-compilation` take one form, without the defaults.
+default = ["form-a", "form-b", "form-c", "report"]
+# Form A: the standard library, and `nix` for the identity of the peer (`getpeereid`).
+form-a = ["dep:nix"]
+# Form B: `mio`, and `nix` for the identity of the peer.
+form-b = ["dep:mio", "dep:nix"]
+# Form C: `tokio` `current_thread` (the identity of the peer is tokio's own).
+form-c = ["dep:tokio"]
+# A message of length 0 is answered by the resources the server process has used
+# (`getrusage`), for the context switches `prep-commandes-socket` publishes. Never in the
+# leaves of `prep-commandes-compilation`.
+report = ["dep:nix", "nix/resource"]
+
+# The versions and options of the demand (docs/plan/P1-bancs-preparatoires/commandes.md).
+[dependencies]
+nix = { version = "=0.32.0", default-features = false, features = ["socket", "user"], optional = true }
+mio = { version = "=1.2.5", default-features = false, features = ["os-poll", "net", "os-ext"], optional = true }
+tokio = { version = "=1.54.1", default-features = false, features = ["rt", "net", "io-util", "time", "sync"], optional = true }
+
+# The lints of the engine's workspace (root Cargo.toml), restated.
+[lints.rust]
+unsafe_code = "forbid"
+missing_docs = "warn"
+unused_must_use = "deny"
+
+[lints.clippy]
+all = { level = "warn", priority = -1 }
+dbg_macro = "deny"
+todo = "warn"
+unwrap_used = "warn"
+expect_used = "warn"
+allow_attributes_without_reason = "deny"
+mem_forget = "deny"
+undocumented_unsafe_blocks = "deny"
+multiple_unsafe_ops_per_block = "deny"
+
+# A dependency declared in [dependencies] or [build-dependencies] and never used is
+# refused when Cargo compiles every non-test target of this project (check, build,
+# clippy, test, or run without a target filter): the bench step of tools/check.sh
+# (clippy --all-targets) does. A command that selects its targets (--lib, --bin)
+# does not lint [dependencies], nor do doc, fmt, tree or metadata, nor a build of a bench
+# that depends on this one; Cargo never checks [dev-dependencies]. In the workspace,
+# tools/check.sh refuses it through CARGO_BUILD_WARNINGS=deny.
+[lints.cargo]
+unused_dependencies = "deny"

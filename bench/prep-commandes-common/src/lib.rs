@@ -1,0 +1,1010 @@
+//! What the commands of the four preparatory benches of `commandes.md` share: the builds of
+//! their measured programs (release profile restated, CPU level of the machine, checked), the
+//! folder of their temporary files, the run of a measured program, the merge of its runs and
+//! the statistics. The machine side is `bench-runner`'s (`bench/shared/`).
+
+use bench_runner::{Context, Stop, command_line, output_of, setting_text, text_in};
+use serde_json::{Map, Value, json};
+use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
+
+/// The CPU level of the reference machine (an M2 Max), at which every measured program is
+/// built (`.cargo/config.toml` of the repository: the level is given by `--config`, after its
+/// floor, and the last one wins).
+pub const MACHINE_CPU: &str = "apple-m2";
+
+/// The release profile of the engine (root Cargo.toml, T-BUILD-1), given again by `--config`:
+/// a configuration file of Cargo would change it otherwise, while `--config` comes before every
+/// file. `strip` is left to each manifest: it changes no instruction measured.
+pub const PINNED_RELEASE: [&str; 7] = [
+    "profile.release.opt-level=3",
+    "profile.release.lto=\"fat\"",
+    "profile.release.codegen-units=1",
+    "profile.release.panic=\"abort\"",
+    "profile.release.debug-assertions=false",
+    "profile.release.overflow-checks=false",
+    "profile.release.incremental=false",
+];
+
+/// The `--config` value that builds for the aarch64 target of macOS at the CPU level `cpu`,
+/// with `more` flags of `rustc` after the level. Cargo joins this list after the `rustflags`
+/// of `.cargo/config.toml`, whose flags stay (its floor, `-C target-cpu=apple-m1`): `rustc`
+/// reads every `target-cpu` and keeps the last one, `cpu`.
+pub fn target_flags_config(cpu: &str, more: &[&str]) -> String {
+    let mut flags = vec!["\"-C\"".to_owned(), format!("\"target-cpu={cpu}\"")];
+    flags.extend(more.iter().map(|f| format!("\"{f}\"")));
+    format!(
+        "target.aarch64-apple-darwin.rustflags=[{}]",
+        flags.join(",")
+    )
+}
+
+/// The feature of a measured program that counts its allocations (`prep-commandes-probe`).
+const COUNT_ALLOCATIONS: &str = "count-allocations";
+
+// The three lists below come from `xtask/src/provenance.rs`, as in `bench/prep-maths`: a test
+// (`the_variable_lists_follow_xtask`) reads that file and fails when they part.
+
+/// Variables that change a build behind the `--config` and the profile a bench gives: refused.
+const BUILD_CHANGING_VARIABLES: [&str; 7] = [
+    "RUSTFLAGS",
+    "CARGO_ENCODED_RUSTFLAGS",
+    "RUSTC",
+    "RUSTC_WRAPPER",
+    "RUSTC_WORKSPACE_WRAPPER",
+    "RUSTC_BOOTSTRAP",
+    "CARGO_INCREMENTAL",
+];
+/// Prefixes of the variables that change a build: refused.
+const BUILD_CHANGING_PREFIXES: [&str; 4] = [
+    "CARGO_BUILD_",
+    "CARGO_PROFILE_",
+    "CARGO_TARGET_",
+    "CARGO_UNSTABLE_",
+];
+/// Variables recorded with a build, when set.
+const RECORDED_VARIABLES: [&str; 6] = [
+    "CARGO_HOME",
+    "DEVELOPER_DIR",
+    "MACOSX_DEPLOYMENT_TARGET",
+    "SDKROOT",
+    "RUSTUP_TOOLCHAIN",
+    "CI",
+];
+
+/// The environment of the builds: refused when it would change a build, recorded otherwise.
+pub fn build_environment() -> Result<Map<String, Value>, Stop> {
+    let variables = std::env::vars_os().filter_map(|(name, value)| {
+        Some((
+            name.into_string().ok()?,
+            value.to_string_lossy().into_owned(),
+        ))
+    });
+    sort_environment(variables).map_err(|changing| {
+        Stop::Usage(format!(
+            "these variables would change the builds behind the bench's level and profile; unset \
+             them: {}",
+            changing.join(", ")
+        ))
+    })
+}
+
+/// The variables to record, or the names of those that would change a build, sorted.
+fn sort_environment(
+    variables: impl IntoIterator<Item = (String, String)>,
+) -> Result<Map<String, Value>, Vec<String>> {
+    let mut changing = Vec::new();
+    let mut recorded = Map::new();
+    for (name, value) in variables {
+        if BUILD_CHANGING_VARIABLES.contains(&name.as_str())
+            || BUILD_CHANGING_PREFIXES.iter().any(|p| name.starts_with(p))
+        {
+            changing.push(name);
+        } else if RECORDED_VARIABLES.contains(&name.as_str()) {
+            recorded.insert(name, json!(value));
+        }
+    }
+    if changing.is_empty() {
+        Ok(recorded)
+    } else {
+        changing.sort();
+        Err(changing)
+    }
+}
+
+/// One release build of a measured program.
+pub struct Build {
+    /// Name of the build, in the result and in its log.
+    pub name: &'static str,
+    /// Its manifest, relative to the root of the repository.
+    pub manifest: &'static str,
+    /// Its build folder, relative to the root.
+    pub folder: &'static str,
+    /// Its features, separated by commas; empty for none.
+    pub features: &'static str,
+    /// Its program, as `ps` names it.
+    pub program: &'static str,
+}
+
+impl Build {
+    /// The arguments of `cargo` for this build, run from the root.
+    pub fn args(&self) -> Vec<String> {
+        let mut args: Vec<String> = [
+            "build",
+            "--release",
+            "--locked",
+            "--manifest-path",
+            self.manifest,
+            "--target-dir",
+            self.folder,
+            "--config",
+        ]
+        .map(str::to_owned)
+        .into();
+        args.push(target_flags_config(MACHINE_CPU, &[]));
+        for setting in PINNED_RELEASE {
+            args.extend(["--config".to_owned(), setting.to_owned()]);
+        }
+        if !self.features.is_empty() {
+            args.extend(["--features".to_owned(), self.features.to_owned()]);
+        }
+        args
+    }
+
+    /// The build as a line that runs again from the root.
+    fn replay(&self) -> String {
+        let mut words = vec!["cargo".to_owned()];
+        words.extend(self.args());
+        command_line(&words)
+    }
+
+    /// The program this build makes.
+    pub fn program_path(&self, root: &Path) -> PathBuf {
+        root.join(self.folder).join("release").join(self.program)
+    }
+
+    /// Whether this build counts the allocations: its features name `count-allocations`.
+    fn counts_allocations(&self) -> bool {
+        self.features
+            .split(',')
+            .any(|f| f.trim() == COUNT_ALLOCATIONS)
+    }
+
+    /// Builds, its log in the raw folder; then checks, from what the program says of itself
+    /// (`describe`), that it has the level of the machine, no debug assertions, and counts the
+    /// allocations when its features say so.
+    pub fn run(&self, context: &Context) -> Result<Value, Stop> {
+        let counts = self.counts_allocations();
+        eprintln!("building {}", self.name);
+        let output = Command::new("cargo")
+            .args(self.args())
+            .current_dir(&context.root)
+            .stdin(Stdio::null())
+            .output()
+            .map_err(|e| Stop::Failed(format!("cargo: {e}")))?;
+        let log = context.raw.join(format!("build-{}.log", self.name));
+        let mut text = output.stdout;
+        text.extend(output.stderr);
+        std::fs::write(&log, &text).map_err(|e| Stop::Failed(format!("{}: {e}", log.display())))?;
+        if !output.status.success() {
+            return Err(Stop::Failed(format!(
+                "the build {} failed; its log: {}",
+                self.name,
+                log.display()
+            )));
+        }
+        let described = output_of(
+            self.program,
+            Command::new(self.program_path(&context.root)).arg("describe"),
+        )
+        .map_err(Stop::Failed)?;
+        let described: Value =
+            serde_json::from_str(&described).map_err(|e| Stop::Failed(e.to_string()))?;
+        if !built_as_asked(&described, counts) {
+            return Err(Stop::Failed(format!(
+                "the build {} is not the one asked for (level {MACHINE_CPU}, no debug \
+                 assertions, allocations counted: {counts}): {described}",
+                self.name
+            )));
+        }
+        Ok(json!({ "name": self.name, "build": self.replay(), "described": described }))
+    }
+}
+
+/// Whether a program says it was built at the machine's level (the extensions of the M2,
+/// `bf16` and `i8mm`), without debug assertions, counting the allocations as asked.
+fn built_as_asked(described: &Value, counts: bool) -> bool {
+    let features = &described["target_features"];
+    features["bf16"] == json!(true)
+        && features["i8mm"] == json!(true)
+        && described["debug_assertions"] == json!(false)
+        && described["counts_allocations"] == json!(counts)
+}
+
+/// The toolchain, as `rustc -vV` and `cargo -V` say it, run in `folder`.
+pub fn toolchain(folder: &Path) -> Result<Value, Stop> {
+    Ok(json!({
+        "rustc": text_in(folder, "rustc", &["-vV"]).map_err(Stop::Failed)?,
+        "cargo": text_in(folder, "cargo", &["-V"]).map_err(Stop::Failed)?,
+    }))
+}
+
+/// The resolved version and licence of the packages named, in the graph of `manifest` with
+/// `features` (separated by commas; empty for the default ones alone).
+pub fn resolved_versions(
+    root: &Path,
+    manifest: &str,
+    features: &str,
+    names: &[&str],
+) -> Result<Value, Stop> {
+    let mut args = vec![
+        "metadata",
+        "--format-version",
+        "1",
+        "--locked",
+        "--manifest-path",
+        manifest,
+    ];
+    if !features.is_empty() {
+        args.extend(["--features", features]);
+    }
+    let metadata = text_in(root, "cargo", &args).map_err(Stop::Failed)?;
+    let metadata: Value =
+        serde_json::from_str(&metadata).map_err(|e| Stop::Failed(e.to_string()))?;
+    let mut versions: Vec<Value> = metadata["packages"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter(|p| p["name"].as_str().is_some_and(|n| names.contains(&n)))
+        .map(|p| json!({ "name": p["name"], "version": p["version"], "license": p["license"] }))
+        .collect();
+    versions.sort_by_cached_key(Value::to_string);
+    Ok(json!(versions))
+}
+
+/// The setting of the folder of the temporary files (sockets, copies of projects, build
+/// folders of the compilation bench).
+const TEMPORARY_FOLDER_SETTING: &str = "T3DD_PREP_COMMANDES_TMPDIR";
+
+/// The folder `T3DD_PREP_COMMANDES_TMPDIR` names, or `$TMPDIR`, or `/tmp`: absolute, existing,
+/// and outside the repository at `root`.
+pub fn temporary_folder(root: &Path) -> Result<PathBuf, Stop> {
+    // Set but empty, it is left out, as `TMPDIR` is.
+    let given = match setting_text(TEMPORARY_FOLDER_SETTING)?.filter(|p| !p.is_empty()) {
+        Some(path) => PathBuf::from(path),
+        None => std::env::var_os("TMPDIR")
+            .filter(|t| !t.is_empty())
+            .map_or_else(|| PathBuf::from("/tmp"), PathBuf::from),
+    };
+    let folder = given.canonicalize().map_err(|e| {
+        Stop::Usage(format!(
+            "{TEMPORARY_FOLDER_SETTING}: {} ({e})",
+            given.display()
+        ))
+    })?;
+    let root = root.canonicalize().unwrap_or_else(|_| root.to_path_buf());
+    if folder.starts_with(&root) {
+        return Err(Stop::Usage(format!(
+            "{TEMPORARY_FOLDER_SETTING}: {} is inside the repository; the temporary files live \
+             outside it",
+            folder.display()
+        )));
+    }
+    Ok(folder)
+}
+
+/// A folder of this run's temporary files, inside the temporary folder, removed with all it
+/// holds when dropped.
+pub struct Scratch {
+    path: PathBuf,
+}
+
+impl Scratch {
+    /// Creates `t3dd-<bench>-<process>` in `folder`; refused if it exists.
+    pub fn create(folder: &Path, bench: &str) -> Result<Self, Stop> {
+        let path = folder.join(scratch_name(bench));
+        std::fs::create_dir(&path).map_err(|e| Stop::Failed(format!("{}: {e}", path.display())))?;
+        Ok(Self { path })
+    }
+
+    /// Where it is.
+    pub fn path(&self) -> &Path {
+        &self.path
+    }
+}
+
+/// The name of the folder of this run's temporary files for `bench`: one place, for
+/// [`Scratch::create`] and [`socket_room`].
+fn scratch_name(bench: &str) -> String {
+    format!("t3dd-{bench}-{}", std::process::id())
+}
+
+impl Drop for Scratch {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.path);
+    }
+}
+
+/// The longest path of a socket of the Unix domain under macOS (`sun_path`, 104 bytes with its
+/// final zero, `sys/un.h` of the SDK).
+const UNIX_SOCKET_PATH_BYTES: usize = 103;
+
+/// Refuses a temporary folder where a socket named with `longest_name` bytes, in the folder
+/// [`Scratch::create`] makes there for `bench`, would not fit.
+pub fn socket_room(folder: &Path, bench: &str, longest_name: usize) -> Result<(), Stop> {
+    let length = socket_path_bytes(folder, bench, longest_name);
+    if length > UNIX_SOCKET_PATH_BYTES {
+        return Err(Stop::Usage(format!(
+            "the sockets in {} would be {length} bytes long, past {UNIX_SOCKET_PATH_BYTES}; set \
+             {TEMPORARY_FOLDER_SETTING} to a shorter folder",
+            folder.join(scratch_name(bench)).display()
+        )));
+    }
+    Ok(())
+}
+
+/// The bytes of the path of a socket named with `longest_name` bytes in the scratch folder of
+/// `bench` inside `folder`.
+fn socket_path_bytes(folder: &Path, bench: &str, longest_name: usize) -> usize {
+    folder.join(scratch_name(bench)).as_os_str().len() + 1 + longest_name
+}
+
+/// Runs a measured program with `args`, its output and errors in `log`; reads the JSON it
+/// writes to `output`.
+fn run_program(program: &Path, args: &[String], output: &Path, log: &Path) -> Result<Value, Stop> {
+    let log_file =
+        std::fs::File::create(log).map_err(|e| Stop::Failed(format!("{}: {e}", log.display())))?;
+    let errors = log_file
+        .try_clone()
+        .map_err(|e| Stop::Failed(format!("{}: {e}", log.display())))?;
+    let status = Command::new(program)
+        .args(args)
+        .stdin(Stdio::null())
+        .stdout(log_file)
+        .stderr(errors)
+        .status()
+        .map_err(|e| Stop::Failed(format!("{}: {e}", program.display())))?;
+    if !status.success() {
+        return Err(Stop::Failed(format!(
+            "{} failed ({status}); its log: {}",
+            program.display(),
+            log.display()
+        )));
+    }
+    let text = std::fs::read_to_string(output)
+        .map_err(|e| Stop::Failed(format!("{}: {e}", output.display())))?;
+    serde_json::from_str(&text).map_err(|e| Stop::Failed(format!("{}: {e}", output.display())))
+}
+
+/// What the runs of one build gave: the series merged (their samples kept), what the program
+/// said of itself in its first run, and a line per run (its duration, the conditions after).
+pub struct Runs {
+    /// The merged series.
+    pub merged: Vec<Value>,
+    /// What the first run said of its build.
+    pub describe: Value,
+    /// One entry per run.
+    pub log: Vec<Value>,
+}
+
+impl Runs {
+    /// The series with their statistics in place of their samples.
+    pub fn summarised(&self) -> Vec<Value> {
+        self.merged.iter().map(summarised).collect()
+    }
+}
+
+/// Runs `program` `runs` times, the arguments of each run given by `args_of(run, output)`, its
+/// output and log in the raw folder under `label`; reads the conditions of the machine after
+/// each run; merges the series, and keeps them whole in the raw folder (`<label>-merged.json`).
+pub fn run_and_merge(
+    context: &Context,
+    label: &str,
+    program: &Path,
+    runs: u64,
+    args_of: &dyn Fn(u64, &Path) -> Vec<String>,
+) -> Result<Runs, Stop> {
+    let mut outputs = Vec::new();
+    let mut log = Vec::new();
+    for run in 0..runs {
+        let output = context.raw.join(format!("{label}-run{run}.json"));
+        let log_file = context.raw.join(format!("{label}-run{run}.log"));
+        eprintln!("{label}: run {} of {runs}", run + 1);
+        let started = std::time::Instant::now();
+        outputs.push(run_program(
+            program,
+            &args_of(run, &output),
+            &output,
+            &log_file,
+        )?);
+        log.push(json!({
+            "label": label,
+            "run": run,
+            "seconds": started.elapsed().as_secs_f64(),
+            "conditions_after": context.machine.conditions(),
+        }));
+    }
+    let describe = outputs
+        .first_mut()
+        .and_then(|o| o.get_mut("describe"))
+        .map_or(Value::Null, Value::take);
+    let merged = merge_runs(outputs).map_err(Stop::Failed)?;
+    let whole = context.raw.join(format!("{label}-merged.json"));
+    let text = serde_json::to_string(&merged).map_err(|e| Stop::Failed(e.to_string()))?;
+    std::fs::write(&whole, text).map_err(|e| Stop::Failed(format!("{}: {e}", whole.display())))?;
+    Ok(Runs {
+        merged,
+        describe,
+        log,
+    })
+}
+
+/// A value that is absent.
+static ABSENT: Value = Value::Null;
+
+/// The series of identifier `id` in `series`, `null` when absent.
+pub fn series_of<'a>(series: &'a [Value], id: &str) -> &'a Value {
+    series.iter().find(|s| s["id"] == id).unwrap_or(&ABSENT)
+}
+
+/// The statistics of `metric` in the series `id` of `series`, `null` when absent.
+pub fn metric<'a>(series: &'a [Value], id: &str, metric: &str) -> &'a Value {
+    &series_of(series, id)["metrics"][metric]
+}
+
+/// The share of run `run` of `total` split over `runs`: the first runs take one more when it
+/// does not divide.
+pub fn share_of_run(total: u64, runs: u64, run: u64) -> u64 {
+    total / runs.max(1) + u64::from(run < total % runs.max(1))
+}
+
+/// The series of several runs merged by their identifier: samples put end to end, counters
+/// summed, the description of the first run kept, the number of runs counted. When a run
+/// describes a series otherwise than the first (its `info`: the classes a run applied, say), the
+/// merge says so: `info_by_run` holds the `info` of each run that has the series, in the order
+/// of the runs. The runs are taken whole: their samples move into the merge instead of being
+/// copied.
+fn merge_runs(runs: Vec<Value>) -> Result<Vec<Value>, String> {
+    let mut merged: Vec<Value> = Vec::new();
+    for mut run in runs {
+        let Some(Value::Array(all)) = run.get_mut("series").map(Value::take) else {
+            return Err("a run has no series".to_owned());
+        };
+        for mut series in all {
+            let id = series["id"]
+                .as_str()
+                .ok_or("a series has no identifier")?
+                .to_owned();
+            match merged.iter_mut().find(|m| m["id"] == id) {
+                None => {
+                    series["runs"] = json!(1);
+                    merged.push(series);
+                }
+                Some(base) => {
+                    let merged_runs = base["runs"].as_u64().unwrap_or(0);
+                    base["runs"] = json!(merged_runs + 1);
+                    let info = series["info"].take();
+                    if base.get("info_by_run").is_none() && info != base["info"] {
+                        let first = vec![base["info"].clone(); merged_runs as usize];
+                        base["info_by_run"] = Value::Array(first);
+                    }
+                    // Looked up, not indexed: indexing would insert the key.
+                    if let Some(by_run) = base.get_mut("info_by_run").and_then(Value::as_array_mut)
+                    {
+                        by_run.push(info);
+                    }
+                    let samples = match series["samples"].take() {
+                        Value::Object(samples) => samples,
+                        _ => Map::new(),
+                    };
+                    for (metric, values) in samples {
+                        let more = match values {
+                            Value::Array(more) => more,
+                            _ => Vec::new(),
+                        };
+                        match base["samples"][&metric].as_array_mut() {
+                            Some(list) => list.extend(more),
+                            None => return Err(format!("{id}: a run lacks {metric}")),
+                        }
+                    }
+                    for (name, value) in series["counters"].as_object().into_iter().flatten() {
+                        let sum = base["counters"][name].as_u64().unwrap_or(0)
+                            + value.as_u64().unwrap_or(0);
+                        base["counters"][name] = json!(sum);
+                    }
+                }
+            }
+        }
+    }
+    Ok(merged)
+}
+
+/// A merged series with its samples replaced by their statistics, metric by metric. The
+/// samples are read, never copied: only the other fields are.
+pub fn summarised(series: &Value) -> Value {
+    let Some(fields) = series.as_object() else {
+        return series.clone();
+    };
+    let mut out: Map<String, Value> = fields
+        .iter()
+        .filter(|(name, _)| name.as_str() != "samples")
+        .map(|(name, value)| (name.clone(), value.clone()))
+        .collect();
+    let mut metrics = Map::new();
+    for (metric, values) in series["samples"].as_object().into_iter().flatten() {
+        let mut numbers: Vec<f64> = values
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(Value::as_f64)
+            .collect();
+        metrics.insert(metric.clone(), summary(&mut numbers));
+    }
+    out.insert("metrics".into(), Value::Object(metrics));
+    Value::Object(out)
+}
+
+/// Count, extremes, mean, quartiles, interquartile range, 99th and 99.9th percentiles; the
+/// count alone (0) for no value.
+pub fn summary(values: &mut [f64]) -> Value {
+    if values.is_empty() {
+        return json!({ "count": 0 });
+    }
+    values.sort_by(f64::total_cmp);
+    let (q1, p50, q3) = (
+        quantile(values, 0.25),
+        quantile(values, 0.5),
+        quantile(values, 0.75),
+    );
+    json!({
+        "count": values.len(),
+        "min": values[0],
+        "p50": p50,
+        "q1": q1,
+        "q3": q3,
+        "iqr": q3 - q1,
+        "p99": quantile(values, 0.99),
+        "p999": quantile(values, 0.999),
+        "max": values[values.len() - 1],
+        "mean": values.iter().sum::<f64>() / values.len() as f64,
+    })
+}
+
+/// The `q` quantile of sorted values, interpolated between the two nearest ranks.
+fn quantile(sorted: &[f64], q: f64) -> f64 {
+    if sorted.is_empty() {
+        return f64::NAN;
+    }
+    let at = q.clamp(0.0, 1.0) * (sorted.len() - 1) as f64;
+    // Whole numbers already, between 0 and the last rank: the conversions drop nothing.
+    let (low, high) = (at.floor() as usize, at.ceil() as usize);
+    sorted[low] + (sorted[high] - sorted[low]) * (at - at.floor())
+}
+
+/// The rule of noise of DEC-103: a gap between two medians is read only past twice the larger
+/// interquartile range of the two.
+pub const NOISE_RULE: &str = "a gap between two medians is read only past twice the larger \
+                              interquartile range of the two; otherwise: in the noise";
+
+/// `a faster`, `b faster` or `in the noise`, by [`NOISE_RULE`]; `not measured` when a median or
+/// an interquartile range is missing.
+pub fn noise_verdict(a: &Value, b: &Value) -> &'static str {
+    let (Some(ma), Some(mb), Some(ia), Some(ib)) = (
+        a["p50"].as_f64(),
+        b["p50"].as_f64(),
+        a["iqr"].as_f64(),
+        b["iqr"].as_f64(),
+    ) else {
+        return "not measured";
+    };
+    if (ma - mb).abs() <= 2.0 * ia.max(ib) {
+        "in the noise"
+    } else if ma < mb {
+        "a faster"
+    } else {
+        "b faster"
+    }
+}
+
+/// The setting of the default rate of the simulation (`frame.sim.rate_hz`, DEC-116): the length
+/// of one step is the threshold of the « saturated cores » variants.
+pub const SIM_RATE_SETTING: &str = "T3DD_PREP_COMMANDES_SIM_RATE_HZ";
+/// Its default: 120 steps a second (DEC-116).
+pub const DEFAULT_SIM_RATE_HZ: u64 = 120;
+
+/// The length of one step at `rate_hz`, in ns.
+pub fn step_ns(rate_hz: u64) -> f64 {
+    1e9 / rate_hz.max(1) as f64
+}
+
+/// Whether a list setting may be empty (set to `""`): what turns a part of a bench off.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum EmptyList {
+    /// An empty list is refused.
+    Refused,
+    /// An empty list is read as no value.
+    Allowed,
+}
+
+/// The values of a list setting set to `text`, or the error that refuses it, when empty.
+fn empty_list<T>(name: &str, text: &str, empty: EmptyList) -> Option<Result<Vec<T>, Stop>> {
+    if !text.trim().is_empty() {
+        return None;
+    }
+    Some(match empty {
+        EmptyList::Allowed => Ok(Vec::new()),
+        EmptyList::Refused => Err(Stop::Usage(format!("{name}: an empty list is refused"))),
+    })
+}
+
+/// A list setting: values separated by commas, each one of `allowed` (when not empty), none
+/// repeated; empty when `empty` allows it.
+pub fn list_setting(
+    name: &str,
+    default: &str,
+    allowed: &[&str],
+    empty: EmptyList,
+) -> Result<Vec<String>, Stop> {
+    let text = setting_text(name)?.unwrap_or_else(|| default.to_owned());
+    list_from(name, &text, allowed, empty)
+}
+
+/// [`list_setting`], read from `text`.
+fn list_from(
+    name: &str,
+    text: &str,
+    allowed: &[&str],
+    empty: EmptyList,
+) -> Result<Vec<String>, Stop> {
+    if let Some(values) = empty_list(name, text, empty) {
+        return values;
+    }
+    let mut values: Vec<String> = Vec::new();
+    for value in text.split(',').map(str::trim) {
+        if value.is_empty() || (!allowed.is_empty() && !allowed.contains(&value)) {
+            return Err(Stop::Usage(format!(
+                "{name}: '{value}' is not one of {}",
+                allowed.join(", ")
+            )));
+        }
+        if !values.iter().any(|v| v == value) {
+            values.push(value.to_owned());
+        }
+    }
+    Ok(values)
+}
+
+/// A setting of whole numbers separated by commas, each at least `least`, sorted, none
+/// repeated; empty when `empty` allows it.
+pub fn numbers_setting(
+    name: &str,
+    default: &str,
+    least: u64,
+    empty: EmptyList,
+) -> Result<Vec<u64>, Stop> {
+    let text = setting_text(name)?.unwrap_or_else(|| default.to_owned());
+    numbers_from(name, &text, least, empty)
+}
+
+/// [`numbers_setting`], read from `text`.
+fn numbers_from(name: &str, text: &str, least: u64, empty: EmptyList) -> Result<Vec<u64>, Stop> {
+    if let Some(values) = empty_list(name, text, empty) {
+        return values;
+    }
+    let mut values = Vec::new();
+    for value in text.split(',').map(str::trim) {
+        let number: u64 = value
+            .parse()
+            .map_err(|_| Stop::Usage(format!("{name}: cannot read '{value}'")))?;
+        if number < least {
+            return Err(Stop::Usage(format!("{name}: {number} is under {least}")));
+        }
+        values.push(number);
+    }
+    values.sort_unstable();
+    values.dedup();
+    Ok(values)
+}
+
+/// A choice among `allowed`.
+pub fn choice_setting(name: &str, default: &str, allowed: &[&str]) -> Result<String, Stop> {
+    let value = setting_text(name)?.unwrap_or_else(|| default.to_owned());
+    if !allowed.contains(&value.as_str()) {
+        return Err(Stop::Usage(format!(
+            "{name}: '{value}' is not one of {}",
+            allowed.join(", ")
+        )));
+    }
+    Ok(value)
+}
+
+/// A list of numbers as one argument of a measured program.
+pub fn joined(values: &[u64]) -> String {
+    values
+        .iter()
+        .map(u64::to_string)
+        .collect::<Vec<_>>()
+        .join(",")
+}
+
+/// The thread classes of `ordonnanceur.md` a setting may name (`prep-commandes-probe`).
+pub const CLASSES: [&str; 6] = ["critical", "prompt", "standard", "economy", "idle", "unset"];
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn quantiles_are_interpolated() {
+        assert_eq!(quantile(&[5.0], 0.99), 5.0);
+        let even = [1.0, 2.0, 3.0, 4.0];
+        assert_eq!(quantile(&even, 0.5), 2.5);
+        let hundred: Vec<f64> = (0..101).map(f64::from).collect();
+        assert_eq!(quantile(&hundred, 0.99), 99.0);
+        let mut values = vec![3.0, 1.0, 2.0];
+        let s = summary(&mut values);
+        assert_eq!(s["p50"], json!(2.0));
+        assert_eq!(s["max"], json!(3.0));
+        assert_eq!(summary(&mut [])["count"], json!(0));
+    }
+
+    #[test]
+    fn runs_merge_by_identifier() {
+        let run = |samples: Value, count: u64| {
+            json!({ "series": [{ "id": "s", "info": { "k": 1 },
+                "samples": { "rt_ns": samples }, "counters": { "c": count } }] })
+        };
+        let merged = merge_runs(vec![run(json!([1, 2]), 3), run(json!([3]), 4)]);
+        assert!(merged.is_ok());
+        let merged = merged.unwrap_or_default();
+        assert_eq!(merged[0]["samples"]["rt_ns"], json!([1, 2, 3]));
+        assert_eq!(merged[0]["counters"]["c"], json!(7));
+        assert_eq!(merged[0]["runs"], json!(2));
+        let s = summarised(&merged[0]);
+        assert_eq!(s["metrics"]["rt_ns"]["p50"], json!(2.0));
+        assert!(s.get("samples").is_none());
+        assert!(merged[0].get("info_by_run").is_none());
+        // A run that describes the series otherwise: every run's description kept, in order.
+        let classed = |class: &str| {
+            json!({ "series": [{ "id": "s", "info": { "class": class },
+                "samples": { "rt_ns": [1] }, "counters": {} }] })
+        };
+        let runs = vec![classed("economy"), classed("economy"), classed("standard")];
+        let differing = merge_runs(runs).unwrap_or_default();
+        assert_eq!(differing[0]["info"]["class"], "economy");
+        assert_eq!(
+            differing[0]["info_by_run"],
+            json!([{ "class": "economy" }, { "class": "economy" }, { "class": "standard" }])
+        );
+        let lacking = json!({ "series": [{ "id": "s", "samples": {}, "counters": {} }] });
+        let other = json!({ "series": [{ "id": "s", "samples": { "x": [1] }, "counters": {} }] });
+        assert!(merge_runs(vec![lacking, other]).is_err());
+    }
+
+    #[test]
+    fn shares_add_up() {
+        assert_eq!((0..3).map(|r| share_of_run(10, 3, r)).sum::<u64>(), 10);
+    }
+
+    #[test]
+    fn the_noise_rule_is_twice_the_larger_interquartile_range() {
+        let s = |p50: f64, iqr: f64| json!({ "p50": p50, "iqr": iqr });
+        assert_eq!(noise_verdict(&s(10.0, 1.0), &s(12.0, 0.5)), "in the noise");
+        assert_eq!(noise_verdict(&s(10.0, 1.0), &s(12.5, 0.5)), "a faster");
+        assert_eq!(noise_verdict(&s(12.5, 1.0), &s(10.0, 0.5)), "b faster");
+        assert_eq!(noise_verdict(&json!({}), &s(1.0, 0.0)), "not measured");
+    }
+
+    #[test]
+    fn a_build_is_checked_against_what_was_asked() {
+        let d = |m2: bool, debug: bool, counts: bool| {
+            json!({ "target_features": { "bf16": m2, "i8mm": m2 },
+                    "debug_assertions": debug, "counts_allocations": counts })
+        };
+        assert!(built_as_asked(&d(true, false, false), false));
+        assert!(built_as_asked(&d(true, false, true), true));
+        assert!(!built_as_asked(&d(false, false, false), false));
+        assert!(!built_as_asked(&d(true, true, false), false));
+        assert!(!built_as_asked(&d(true, false, true), false));
+    }
+
+    #[test]
+    fn a_build_replays_from_the_root() {
+        let build = Build {
+            name: "x",
+            manifest: "bench/x/Cargo.toml",
+            folder: "target/bench/x",
+            features: "count-allocations",
+            program: "x",
+        };
+        let line = build.replay();
+        assert!(
+            line.starts_with("cargo build --release --locked --manifest-path bench/x/Cargo.toml")
+        );
+        assert!(
+            line.contains("target.aarch64-apple-darwin.rustflags=[\"-C\",\"target-cpu=apple-m2\"]")
+        );
+        assert_eq!(
+            target_flags_config("apple-m1", &["--remap-path-prefix=/a=/b"]),
+            "target.aarch64-apple-darwin.rustflags=[\"-C\",\"target-cpu=apple-m1\",\"--remap-path-prefix=/a=/b\"]"
+        );
+        assert!(line.ends_with("--features count-allocations"));
+        assert!(build.counts_allocations());
+        let plain = Build {
+            features: "",
+            ..build
+        };
+        assert!(!plain.counts_allocations());
+        assert_eq!(
+            build.args().iter().filter(|a| *a == "--config").count(),
+            1 + PINNED_RELEASE.len()
+        );
+    }
+
+    #[test]
+    fn the_environment_is_refused_or_recorded() {
+        let vars = |list: &[(&str, &str)]| -> Vec<(String, String)> {
+            list.iter()
+                .map(|(n, v)| ((*n).to_owned(), (*v).to_owned()))
+                .collect()
+        };
+        assert_eq!(
+            sort_environment(vars(&[("SDKROOT", "/sdk"), ("PATH", "/bin")])).map(|m| m.len()),
+            Ok(1)
+        );
+        assert_eq!(
+            sort_environment(vars(&[("RUSTFLAGS", ""), ("CARGO_PROFILE_DEV_X", "1")])),
+            Err(vec![
+                "CARGO_PROFILE_DEV_X".to_owned(),
+                "RUSTFLAGS".to_owned()
+            ])
+        );
+    }
+
+    /// What `xtask/src/provenance.rs` records and these benches neither refuse nor record: the C
+    /// tools of a build script and their flags, the jobs shared with another build tool, and
+    /// Cargo's own log. The builds here have no C to build and run no build tool beside Cargo.
+    const LEFT_OUT_OF_XTASK: [&str; 8] = [
+        "AR",
+        "CC",
+        "CFLAGS",
+        "CXX",
+        "CXXFLAGS",
+        "MAKEFLAGS",
+        "CARGO_MAKEFLAGS",
+        "CARGO_LOG",
+    ];
+
+    /// The lists of variables, read against those of `xtask/src/provenance.rs`.
+    #[test]
+    fn the_variable_lists_follow_xtask() {
+        let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../xtask/src/provenance.rs");
+        let source = std::fs::read_to_string(&path);
+        assert!(source.is_ok(), "{}", path.display());
+        let source = source.unwrap_or_default();
+        let prefixes = bench_runner::listed_in_source(&source, "RECORDED_VARIABLE_PREFIXES");
+        assert_eq!(
+            prefixes,
+            Some(BUILD_CHANGING_PREFIXES.map(str::to_owned).to_vec())
+        );
+        let theirs = bench_runner::listed_in_source(&source, "RECORDED_VARIABLES");
+        assert!(theirs.as_ref().is_some_and(|l| l.len() > 10), "{theirs:?}");
+        let theirs = theirs.unwrap_or_default();
+        let ours: Vec<&str> = BUILD_CHANGING_VARIABLES
+            .iter()
+            .chain(&RECORDED_VARIABLES)
+            .copied()
+            .collect();
+        for name in &ours {
+            assert!(theirs.iter().any(|t| t == name), "{name} is not in xtask");
+        }
+        for name in &theirs {
+            assert!(
+                ours.contains(&name.as_str()) || LEFT_OUT_OF_XTASK.contains(&name.as_str()),
+                "{name}: refuse it, record it, or leave it out with a reason"
+            );
+        }
+    }
+
+    /// The classes a setting may name are those the measured side poses.
+    #[test]
+    fn the_classes_are_those_of_the_probe() {
+        let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("probe/src/lib.rs");
+        let source = std::fs::read_to_string(&path).unwrap_or_default();
+        assert_eq!(
+            bench_runner::listed_in_source(&source, "CLASSES"),
+            Some(CLASSES.map(str::to_owned).to_vec())
+        );
+    }
+
+    #[test]
+    fn the_release_profile_is_the_engine_s() {
+        let manifest = include_str!("../../../Cargo.toml");
+        let release = manifest
+            .split("[profile.release]")
+            .nth(1)
+            .and_then(|rest| rest.split("\n[").next())
+            .unwrap_or("");
+        let written: Vec<(&str, &str)> = release
+            .lines()
+            .map(|l| l.split('#').next().unwrap_or("").trim())
+            .filter(|l| !l.is_empty())
+            .filter_map(|l| l.split_once(" = "))
+            .collect();
+        assert!(written.len() >= 4, "{written:?}");
+        for &(key, value) in &written {
+            if key == "strip" {
+                continue;
+            }
+            let pinned = PINNED_RELEASE
+                .iter()
+                .find_map(|s| s.strip_prefix(&format!("profile.release.{key}=")));
+            assert_eq!(pinned, Some(value), "{key}");
+        }
+        // The other way: a key pinned here and not written in the root profile is Cargo's
+        // default there, so the pin must be that default (a key taken out of the root profile
+        // falls back to the default, and the pin would then part from the engine).
+        for setting in PINNED_RELEASE {
+            let pin = setting
+                .strip_prefix("profile.release.")
+                .and_then(|s| s.split_once('='));
+            assert!(pin.is_some(), "{setting}");
+            let Some((key, value)) = pin else { continue };
+            if written.iter().any(|(k, _)| *k == key) {
+                continue;
+            }
+            let default = CARGO_RELEASE_DEFAULTS
+                .iter()
+                .find_map(|(k, v)| (*k == key).then_some(*v));
+            assert_eq!(
+                default,
+                Some(value),
+                "{key} is pinned, not in the root profile"
+            );
+        }
+    }
+
+    /// Cargo's defaults of the release profile (the Cargo book, « Profiles », release), written
+    /// as the pins are.
+    const CARGO_RELEASE_DEFAULTS: [(&str, &str); 7] = [
+        ("opt-level", "3"),
+        ("lto", "false"),
+        ("codegen-units", "16"),
+        ("panic", "\"unwind\""),
+        ("debug-assertions", "false"),
+        ("overflow-checks", "false"),
+        ("incremental", "false"),
+    ];
+
+    #[test]
+    fn a_socket_path_counts_the_folder_of_the_run() {
+        let folder = Path::new("/tmp");
+        let run_folder = format!("t3dd-socket-{}", std::process::id());
+        assert_eq!(
+            socket_path_bytes(folder, "socket", 17),
+            "/tmp/".len() + run_folder.len() + 1 + 17
+        );
+        assert!(socket_room(folder, "socket", 17).is_ok());
+        assert!(socket_room(folder, "socket", UNIX_SOCKET_PATH_BYTES).is_err());
+    }
+
+    #[test]
+    fn an_empty_list_is_read_where_it_is_allowed() {
+        assert_eq!(
+            numbers_from("N", "", 1, EmptyList::Allowed).ok(),
+            Some(Vec::new())
+        );
+        assert!(numbers_from("N", " ", 1, EmptyList::Refused).is_err());
+        assert_eq!(
+            numbers_from("N", "4, 1,4", 1, EmptyList::Refused).ok(),
+            Some(vec![1, 4])
+        );
+        assert!(numbers_from("N", "1,", 1, EmptyList::Allowed).is_err());
+        assert_eq!(
+            list_from("L", "", &["a"], EmptyList::Allowed).ok(),
+            Some(Vec::new())
+        );
+        assert!(list_from("L", "", &["a"], EmptyList::Refused).is_err());
+        assert!(list_from("L", "a,b", &["a"], EmptyList::Allowed).is_err());
+    }
+}

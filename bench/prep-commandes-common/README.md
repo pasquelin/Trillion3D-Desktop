@@ -1,0 +1,80 @@
+# Partie commune des bancs de `commandes.md`
+
+Ni un banc, ni une mesure : ce que les quatre bancs préparatoires demandés par
+`docs/design/commandes.md` (`docs/plan/P1-bancs-preparatoires/commandes.md`) partagent, en
+plus de la partie « machine » de `bench/shared/` (verrou, refus, attente du calme,
+conditions, masquage des chemins, un seul JSON), dont ils se servent sans la recopier.
+Trois projets Cargo, chacun hors du workspace du moteur, chacun avec son `Cargo.lock` :
+
+| Projet | Côté | Ce qu'il contient |
+|--------|------|-------------------|
+| `bench/prep-commandes-common/` (`prep-commandes-common`) | commande du banc | build `release` d'un programme mesuré au niveau de CPU de la machine (`apple-m2`), profil `release` du moteur redit par `--config`, contrôle du build par ce que le programme dit de lui (`describe`) ; refus des variables qui changeraient un build (listes tenues à côté de celles de `xtask/src/provenance.rs` par un test) ; dossier des fichiers temporaires (`T3DD_PREP_COMMANDES_TMPDIR`, hors du dépôt, retiré à la fin ; posé vide, il compte comme absent, comme `TMPDIR` ; le chemin d'une socket y est compté en entier, dossier du lancement `t3dd-<banc>-<processus>` compris, avant les builds) ; listes de réglages, vides seulement là où le banc le permet (sa table le dit) ; lancement d'un programme mesuré, fusion de ses lancements par série (l'info du premier lancement gardée ; `info_by_run`, l'info de chaque lancement, quand l'un l'écrit autrement), statistiques (médiane, quartiles, 99e et 99,9e centiles, maximum) et règle de bruit de DEC-103 ; durée d'un pas à la cadence par défaut (`T3DD_PREP_COMMANDES_SIM_RATE_HZ`, 120, DEC-116) |
+| `probe/` (`prep-commandes-probe`) | programme mesuré | ligne de commande, séries d'échantillons, threads de charge de la variante « cœurs saturés », classes de threads d'`ordonnanceur.md` posées par `gdt-cpus` 0.2606.1 (interface sûre), ressources du processus (`getrusage` par `nix` 0.32.0 : temps CPU, changements de contexte), nombre de threads (`ps -M`), résolution de l'horloge, compte des allocations par `stats_alloc` 0.1.10 (MIT) dans un build à part (`count-allocations`), processus enfants tués à la fin |
+| `echo/` (`prep-commandes-echo`) | côté hôte | le serveur d'écho dans les trois formes du point d'entrée (§3.1.1 du design) et le client bloquant de l'outil `t3dd` ; voir plus bas |
+
+## Le serveur d'écho, une seule fonction pour les trois formes
+
+Un message est sa longueur (4 octets, petit-boutiste) puis ses octets ; le serveur le
+renvoie tel quel. Rien du moteur : ni JSON, ni commande, ni jeton.
+
+- **A** (`form-a`) : bibliothèque standard seule, sockets bloquantes. Le thread appelant
+  accepte ; un thread lecteur par connexion lit un message entier et le passe à l'unique
+  thread écrivain par une file bornée (`std::sync::mpsc::sync_channel`, faite une fois : un
+  message envoyé n'alloue rien), puis le réveille par `Thread::unpark` ; l'écrivain, endormi
+  dans `park` quand il n'a rien à écrire, renvoie le message et rend son tampon au lecteur.
+  Une connexion a deux tampons dès son ouverture : le lecteur remplit l'un pendant que
+  l'écrivain envoie l'autre, il n'en crée jamais un neuf.
+- **B** (`form-b`) : `mio` 1.2.5 seul (`os-poll`, `net`, `os-ext`), un thread, toutes les
+  connexions dans un `Poll` ; chaque connexion lit tout ce que la socket contient dans son
+  tampon et renvoie un message entier avant de lire le suivant. Une connexion n'attend que la
+  lecture ; elle n'attend l'écriture que lorsqu'un envoi bloquerait (`WouldBlock`), et cesse
+  une fois le message parti : aucun réveil pour une socket prête à écrire quand rien n'est à
+  envoyer.
+- **C** (`form-c`) : `tokio` 1.54.1 `current_thread` (`rt`, `net`, `io-util`, `time`,
+  `sync`), une tâche par connexion ; le runtime n'active que les sockets (`enable_io`) : la
+  minuterie, inutilisée, n'est pas démarrée (l'option `time` reste, pour le poids de
+  compilation que fixe la demande). `tokio` inscrit chaque socket en lecture et en écriture à
+  la fois : c'est sa forme ordinaire, gardée telle quelle.
+
+Dans les trois formes, le tampon d'une connexion grandit jusqu'à son plus gros message, une
+fois, et ne rétrécit jamais ; la longueur du message en cours est tenue à part : aucun octet
+n'est remis à zéro à chaque aller-retour.
+
+Sur une socket de domaine Unix, chaque forme vérifie l'identité du pair comme le design :
+`nix` (`getpeereid`) en A et B, `tokio` (`peer_cred`, comparé au propriétaire du fichier de
+la socket) en C. TCP : `TCP_NODELAY` des deux côtés. Au-delà de `--max-connections`
+(défaut 4, `link.max_connections`), une connexion est fermée.
+
+Avec l'option `report`, un message de longueur 0 reçoit les ressources du processus serveur
+(temps CPU, changements de contexte) et, en forme B seulement, le nombre de retours de
+`Poll::poll` (les réveils de son attente, à la place `REPORT_POLL_WAKES` des valeurs, celui
+qui lit le message compris ; `u64::MAX` en A et C, qui ne les comptent pas) :
+`prep-commandes-socket` s'en sert pour les changements de contexte et les réveils par
+aller-retour. La réponse est écrite depuis un tableau de taille fixe, sans allocation, à la
+place du message dans le tampon de la connexion, qui n'en rétrécit pas. Les feuilles H-A, H-B, H-C de
+`prep-commandes-compilation` prennent une seule forme, sans `report` ni options par défaut,
+par `prep_commandes_echo::host_main()`.
+
+Le client (`Client`) : bibliothèque standard, sockets bloquantes, comme l'outil `t3dd` vers
+l'hôte. Un aller-retour n'alloue rien : message et réponse vivent dans des tampons faits une
+fois. La comparaison octet par octet de la réponse se fait après la lecture de l'horloge.
+
+## Ce qui n'est pas un réglage
+
+- Les lectures de l'horloge par lesquelles un programme mesuré décrit sa résolution
+  (`CLOCK_RESOLUTION_TRIES`, 1 000) et le coût de sa lecture (`CLOCK_READ_TRIES`, 10 000
+  paires, médiane), dans `describe` : elles décrivent l'horloge, aucun chiffre d'un banc n'en
+  dépend.
+- La forme A : deux tampons par connexion, et une file de quatre places par connexion servie
+  (son ouverture, un message dans chacun de ses tampons, sa fermeture) : c'est ce que le
+  protocole peut y mettre à la fois, pas un choix de réglage.
+- La forme B : place pour deux événements par connexion (lecture et écriture, deux
+  événements sous kqueue) et un pour l'écoute, à chaque attente.
+
+## Contrôles
+
+`tools/check.sh bench` les contrôle comme tout projet de `bench/` (format, lints, tests,
+licences). Les tests du serveur font un aller-retour de 1 octet à 1 Mio dans chaque forme,
+sur TCP et sur une socket de domaine Unix, lisent la réponse de `report` (les réveils comptés
+en B seulement), puis refont un aller-retour de 1 Mio ; un test vérifie que la réponse à un
+message vide prend sa place sans rétrécir le tampon.

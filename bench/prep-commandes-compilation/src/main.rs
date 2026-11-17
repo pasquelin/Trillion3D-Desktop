@@ -1,0 +1,1077 @@
+//! The command of the preparatory bench `prep-commandes-compilation`: what the dependencies of
+//! `commandes.md` cost to build, and what the forms of the host's entry point weigh in an
+//! executable (README.md of the bench; demand: bench 4 of
+//! `docs/plan/P1-bancs-preparatoires/commandes.md`).
+//!
+//! From the root of the repository:
+//!
+//! ```text
+//! cargo run --manifest-path bench/prep-commandes-compilation/Cargo.toml --target-dir target/bench/prep-commandes-compilation -- [--trial] [--output <file>]
+//! ```
+//!
+//! The machine side is `bench-runner`'s. Each trial, each leaf of `leaves/` (in an order
+//! drawn from a seed written in the result, drawn again at each trial) is copied with the echo
+//! server it may use and the toolchain file of the repository into one folder outside the
+//! repository (the same path for every copy, its path also remapped out of what is compiled),
+//! then built there: in `dev`, cold (an empty build folder), after a one-line edit, with no
+//! change; the host-side leaves and the witness also in `release`, cold, and their executable
+//! weighed. Every build is offline, locked, and runs alone: a trial whose build waits for the
+//! lock of Cargo's package cache is made again once, in a fresh copy; a second wait stops the
+//! bench.
+//!
+//! Settings, besides those of `bench-runner`:
+//!
+//! | Variable | Default | Meaning |
+//! |----------|---------|---------|
+//! | `T3DD_PREP_COMPILATION_LEAVES` | all of them | the leaves, by name without `leaf-` |
+//! | `T3DD_PREP_COMPILATION_TRIALS` | 5 | trials of each build |
+//! | `T3DD_PREP_COMPILATION_RELEASE_LEAVES` | those of `h-a,h-b,h-c,witness` measured | leaves also built in release and weighed, among these four and the leaves measured; empty (`""`): none |
+//! | `T3DD_PREP_COMPILATION_RULE_MIN_TRIALS` | 3 | trials of each leaf rule (a) needs; fewer: `not measured`, and a warning at the start when `T3DD_PREP_COMPILATION_TRIALS` is under it |
+//! | `T3DD_PREP_COMPILATION_SEED` | 20261117 | seed of the order of the leaves |
+//! | `T3DD_PREP_COMMANDES_TMPDIR` | `$TMPDIR` | folder of the copies and their build folders, outside the repository |
+
+use bench_runner::{Bench, Context, Stop, text_in, whole_setting};
+use prep_commandes_common::{
+    self as common, EmptyList, MACHINE_CPU, PINNED_RELEASE, Scratch, list_setting,
+};
+use serde_json::{Map, Value, json};
+use std::io::Write as _;
+use std::path::{Path, PathBuf};
+use std::process::{Command, ExitCode, Stdio};
+use std::time::Instant;
+
+/// The leaves, by name without `leaf-`: A, B (empty and with the fifty types), C, the
+/// host-side executables, the witness, and D.
+const LEAVES: [&str; 17] = [
+    "a-empty",
+    "a-types",
+    "b-empty",
+    "b-types",
+    "c",
+    "h-a",
+    "h-b",
+    "h-c",
+    "witness",
+    "d-nix",
+    "d-mio",
+    "d-tokio",
+    "d-serde-json",
+    "d-rmcp",
+    "d-hyper",
+    "d-clap",
+    "d-schemars",
+];
+
+/// The folders a copy takes, relative to the root: the leaves, and the echo server the
+/// host-side leaves use; their relative places are kept.
+const LEAVES_FOLDER: &str = "bench/prep-commandes-compilation/leaves";
+const ECHO_FOLDER: &str = "bench/prep-commandes-common/echo";
+
+/// The CPU level of a `dev` build of the engine: its floor, as `.cargo/config.toml` of the
+/// repository gives it (a copy outside the repository does not read that file).
+const DEV_CPU: &str = "apple-m1";
+
+/// The host-side leaves, by the form of the entry point they build: the leaves that use the
+/// echo server.
+const HOST_FORMS: [(&str, &str); 3] = [("A", "h-a"), ("B", "h-b"), ("C", "h-c")];
+
+/// The leaves that may be built in release and weighed: the host-side executables and the
+/// witness.
+const WEIGHED_LEAVES: [&str; 4] = ["h-a", "h-b", "h-c", "witness"];
+
+/// The `dev` profile of the engine (root Cargo.toml), given again by `--config`, as the
+/// release profile is.
+const PINNED_DEV: [&str; 5] = [
+    "profile.dev.opt-level=1",
+    "profile.dev.debug=\"line-tables-only\"",
+    "profile.dev.incremental=true",
+    "profile.dev.package.\"*\".opt-level=3",
+    "profile.dev.package.\"*\".debug=false",
+];
+
+/// The echo server of the host-side leaves is a crate of the engine's kind, outside the
+/// workspace of the leaves: in `dev`, it takes the profile of a crate of the engine, not that of
+/// a dependency (`profile.dev.package."*"`).
+const ECHO_DEV: [&str; 2] = [
+    "profile.dev.package.prep-commandes-echo.opt-level=1",
+    "profile.dev.package.prep-commandes-echo.debug=\"line-tables-only\"",
+];
+
+/// The folder of the copy, in the folder of the run's temporary files: one path for every
+/// trial and every leaf, removed after each.
+const COPY_FOLDER: &str = "copy";
+/// What the path of the copy becomes in what is compiled (`--remap-path-prefix`): the size
+/// of an executable does not depend on where it was built.
+const COPY_REMAPPED: &str = "/copy";
+/// The toolchain file of the repository, copied into each copy so that its builds take the
+/// toolchain the result names.
+const TOOLCHAIN_FILE: &str = "rust-toolchain.toml";
+/// What Cargo writes when it waits for the lock of its package cache (another Cargo runs).
+const LOCK_WAIT: &str = "Blocking waiting for file lock";
+
+/// The symbols are removed as the release profile of the repository does.
+const RELEASE_STRIP: &str = "profile.release.strip=\"symbols\"";
+
+/// The release profile a build gives by `--config`: the engine's, and its stripping.
+fn release_profile() -> Vec<&'static str> {
+    PINNED_RELEASE
+        .iter()
+        .copied()
+        .chain([RELEASE_STRIP])
+        .collect()
+}
+
+/// The source of a leaf, in its folder: a library's or an executable's.
+const LEAF_SOURCES: [&str; 2] = ["src/lib.rs", "src/main.rs"];
+
+/// The edited line of a leaf, and what it becomes.
+const EDITED_LINE: &str = "REVISION: u32 = 0;";
+
+/// The demand's rule (a): `schemars` justifies the gap by the build too if it adds this much
+/// to a cold build, or this share to the incremental build, of the crate of fifty types.
+const SCHEMARS_COLD_S: f64 = 1.0;
+const SCHEMARS_INCREMENTAL_SHARE: f64 = 0.10;
+
+/// The setting of the leaves built in release and weighed.
+const RELEASE_LEAVES_SETTING: &str = "T3DD_PREP_COMPILATION_RELEASE_LEAVES";
+/// The default of the trials rule (a) needs: under it, the interquartile range of the noise
+/// rule rests on too few builds (none with one).
+const DEFAULT_RULE_MIN_TRIALS: u64 = 3;
+
+struct Params {
+    leaves: Vec<String>,
+    trials: u64,
+    rule_min_trials: u64,
+    release_leaves: Vec<String>,
+    seed: u64,
+    temporary: PathBuf,
+    recorded: Map<String, Value>,
+}
+
+#[derive(Default)]
+struct PrepCommandesCompilation {
+    params: Option<Params>,
+    toolchain: Value,
+    versions: Value,
+}
+
+fn main() -> ExitCode {
+    bench_runner::main(&mut PrepCommandesCompilation::default())
+}
+
+fn read_params(root: &Path) -> Result<Params, Stop> {
+    let leaves = list_setting(
+        "T3DD_PREP_COMPILATION_LEAVES",
+        &LEAVES.join(","),
+        &LEAVES,
+        EmptyList::Refused,
+    )?;
+    // By default, the weighed leaves that are measured (none, when none is); a list given by
+    // hand names only leaves measured.
+    let release_leaves = list_setting(
+        RELEASE_LEAVES_SETTING,
+        &default_release_leaves(&leaves),
+        &WEIGHED_LEAVES,
+        EmptyList::Allowed,
+    )?;
+    if let Some(leaf) = release_leaves.iter().find(|l| !leaves.contains(l)) {
+        return Err(Stop::Usage(format!(
+            "{RELEASE_LEAVES_SETTING}: '{leaf}' is not among the leaves measured \
+             (T3DD_PREP_COMPILATION_LEAVES)"
+        )));
+    }
+    let trials = whole_setting("T3DD_PREP_COMPILATION_TRIALS", 5, 1)?;
+    // At least two: one trial has no spread.
+    let rule_min_trials = whole_setting(
+        "T3DD_PREP_COMPILATION_RULE_MIN_TRIALS",
+        DEFAULT_RULE_MIN_TRIALS,
+        2,
+    )?;
+    if let Some(warning) = trials_warning(trials, rule_min_trials) {
+        eprintln!("prep-commandes-compilation: {warning}");
+    }
+    Ok(Params {
+        leaves,
+        trials,
+        rule_min_trials,
+        release_leaves,
+        seed: whole_setting("T3DD_PREP_COMPILATION_SEED", 20_261_117, 0)?,
+        temporary: common::temporary_folder(root)?,
+        recorded: common::build_environment()?,
+    })
+}
+
+/// The warning when the trials are fewer than rule (a) needs: every build is made, and rule (a)
+/// can only say `not measured`.
+fn trials_warning(trials: u64, rule_min_trials: u64) -> Option<String> {
+    (trials < rule_min_trials).then(|| {
+        format!(
+            "T3DD_PREP_COMPILATION_TRIALS = {trials} is under \
+             T3DD_PREP_COMPILATION_RULE_MIN_TRIALS = {rule_min_trials}: every build is made, \
+             and rule (a) can only say `not measured`"
+        )
+    })
+}
+
+/// The default of the leaves built in release: the weighed leaves among `leaves`, in their
+/// order, separated by commas; empty when none is measured.
+fn default_release_leaves(leaves: &[String]) -> String {
+    WEIGHED_LEAVES
+        .iter()
+        .copied()
+        .filter(|w| leaves.iter().any(|l| l == w))
+        .collect::<Vec<_>>()
+        .join(",")
+}
+
+impl PrepCommandesCompilation {
+    fn params(&self) -> Result<&Params, Stop> {
+        self.params
+            .as_ref()
+            .ok_or_else(|| Stop::Failed("the settings were not read".into()))
+    }
+}
+
+/// The folder of the source of a leaf, in a copy.
+fn leaf_folder(copy: &Path, leaf: &str) -> PathBuf {
+    copy.join(LEAVES_FOLDER).join(format!("leaf-{leaf}"))
+}
+
+/// The arguments of a build of `leaf` in the copy at `copy`.
+fn build_args(copy: &Path, target: &Path, leaf: &str, release: bool) -> Vec<String> {
+    let manifest = copy.join(LEAVES_FOLDER).join("Cargo.toml");
+    let remap = format!("--remap-path-prefix={}={COPY_REMAPPED}", copy.display());
+    let cpu = if release { MACHINE_CPU } else { DEV_CPU };
+    let mut args: Vec<String> = vec![
+        "build".into(),
+        "--offline".into(),
+        "--locked".into(),
+        "--manifest-path".into(),
+        manifest.display().to_string(),
+        "--package".into(),
+        format!("leaf-{leaf}"),
+        "--target-dir".into(),
+        target.display().to_string(),
+        "--config".into(),
+        common::target_flags_config(cpu, &[&remap]),
+    ];
+    let mut profile: Vec<&str> = if release {
+        args.push("--release".into());
+        release_profile()
+    } else {
+        PINNED_DEV.to_vec()
+    };
+    if !release && HOST_FORMS.iter().any(|(_, host)| *host == leaf) {
+        profile.extend(ECHO_DEV);
+    }
+    for setting in profile {
+        args.extend(["--config".into(), setting.into()]);
+    }
+    args
+}
+
+/// Why a trial gave no measure.
+enum Refused {
+    /// A build waited for the lock of Cargo's package cache (another Cargo ran): its time holds
+    /// the wait. Its log.
+    LockWait(PathBuf),
+    /// Anything else: the bench stops.
+    Stop(Stop),
+}
+
+impl From<Stop> for Refused {
+    fn from(stop: Stop) -> Self {
+        Self::Stop(stop)
+    }
+}
+
+/// One build: its wall time, and the packages Cargo says it compiled.
+#[derive(Clone, Copy)]
+struct Built {
+    seconds: f64,
+    compiled: u64,
+}
+
+/// Runs one build of `cargo`, timed; refused when it waited for the lock of Cargo's package
+/// cache (that wait is in its time).
+fn timed_build(folder: &Path, args: &[String], log: &Path) -> Result<Built, Refused> {
+    let start = Instant::now();
+    let output = Command::new("cargo")
+        .args(args)
+        .current_dir(folder)
+        .env("CARGO_TERM_COLOR", "never")
+        .stdin(Stdio::null())
+        .output()
+        .map_err(|e| Stop::Failed(format!("cargo: {e}")))?;
+    let seconds = start.elapsed().as_secs_f64();
+    let errors = String::from_utf8_lossy(&output.stderr);
+    std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(log)
+        .and_then(|mut file| write!(file, "$ cargo {}\n{errors}", args.join(" ")))
+        .map_err(|e| Stop::Failed(format!("{}: {e}", log.display())))?;
+    if !output.status.success() {
+        return Err(Stop::Failed(format!("a build failed; its log: {}", log.display())).into());
+    }
+    if errors.contains(LOCK_WAIT) {
+        return Err(Refused::LockWait(log.to_path_buf()));
+    }
+    let compiled = errors
+        .lines()
+        .filter(|l| l.trim_start().starts_with("Compiling "))
+        .count() as u64;
+    Ok(Built { seconds, compiled })
+}
+
+/// Copies the files of `from` that a build reads (manifests, lock files, sources) into `to`.
+fn copy_tree(from: &Path, to: &Path) -> Result<(), Stop> {
+    let fail = |e: std::io::Error, p: &Path| Stop::Failed(format!("{}: {e}", p.display()));
+    std::fs::create_dir_all(to).map_err(|e| fail(e, to))?;
+    for entry in std::fs::read_dir(from).map_err(|e| fail(e, from))? {
+        let entry = entry.map_err(|e| fail(e, from))?;
+        let name = entry.file_name();
+        let path = entry.path();
+        if path.is_dir() {
+            if name != "target" {
+                copy_tree(&path, &to.join(&name))?;
+            }
+        } else {
+            std::fs::copy(&path, to.join(&name)).map_err(|e| fail(e, &path))?;
+        }
+    }
+    Ok(())
+}
+
+/// What one trial of one leaf measured.
+struct Trial {
+    cold: Built,
+    incremental: Built,
+    no_change: Built,
+    release: Option<(Built, u64)>,
+}
+
+/// One trial of one leaf, in a fresh copy (what a trial refused left of it is removed first).
+fn trial(
+    context: &Context,
+    scratch: &Path,
+    leaf: &str,
+    number: u64,
+    release: bool,
+) -> Result<Trial, Refused> {
+    let copy = scratch.join(COPY_FOLDER);
+    if copy.exists() {
+        std::fs::remove_dir_all(&copy)
+            .map_err(|e| Stop::Failed(format!("{}: {e}", copy.display())))?;
+    }
+    copy_tree(&context.root.join(LEAVES_FOLDER), &copy.join(LEAVES_FOLDER))?;
+    copy_tree(&context.root.join(ECHO_FOLDER), &copy.join(ECHO_FOLDER))?;
+    let toolchain = context.root.join(TOOLCHAIN_FILE);
+    std::fs::copy(&toolchain, copy.join(TOOLCHAIN_FILE))
+        .map_err(|e| Stop::Failed(format!("{}: {e}", toolchain.display())))?;
+    let log = context.raw.join(format!("build-{leaf}-t{number}.log"));
+    let args = build_args(&copy, &copy.join("target-dev"), leaf, false);
+    let cold = timed_build(&copy, &args, &log)?;
+    if cold.compiled == 0 {
+        return Err(Stop::Failed(format!(
+            "leaf-{leaf}: the cold build compiled nothing; its log: {}",
+            log.display()
+        ))
+        .into());
+    }
+    let source = LEAF_SOURCES
+        .iter()
+        .map(|s| leaf_folder(&copy, leaf).join(s))
+        .find(|p| p.exists())
+        .ok_or_else(|| Stop::Failed(format!("leaf-{leaf}: no source")))?;
+    let text = std::fs::read_to_string(&source)
+        .map_err(|e| Stop::Failed(format!("{}: {e}", source.display())))?;
+    if !text.contains(EDITED_LINE) {
+        return Err(Stop::Failed(format!("leaf-{leaf}: no line `{EDITED_LINE}` to edit")).into());
+    }
+    let edited = text.replacen(EDITED_LINE, &format!("REVISION: u32 = {};", number + 1), 1);
+    std::fs::write(&source, edited)
+        .map_err(|e| Stop::Failed(format!("{}: {e}", source.display())))?;
+    let incremental = timed_build(&copy, &args, &log)?;
+    let no_change = timed_build(&copy, &args, &log)?;
+    if incremental.compiled == 0 || no_change.compiled != 0 {
+        return Err(Stop::Failed(format!(
+            "leaf-{leaf}: the edit compiled {} packages, the build with no change {}; its log: {}",
+            incremental.compiled,
+            no_change.compiled,
+            log.display()
+        ))
+        .into());
+    }
+    let release = if release {
+        let target = copy.join("target-release");
+        let built = timed_build(&copy, &build_args(&copy, &target, leaf, true), &log)?;
+        let program = target.join("release").join(format!("leaf-{leaf}"));
+        let size = std::fs::metadata(&program)
+            .map_err(|e| Stop::Failed(format!("{}: {e}", program.display())))?
+            .len();
+        Some((built, size))
+    } else {
+        None
+    };
+    std::fs::remove_dir_all(&copy).map_err(|e| Stop::Failed(format!("{}: {e}", copy.display())))?;
+    Ok(Trial {
+        cold,
+        incremental,
+        no_change,
+        release,
+    })
+}
+
+/// One trial of one leaf; made again once, in a fresh copy, when a build waited for the lock of
+/// Cargo's package cache, and the bench stopped at a second wait. Whether it was made again.
+fn trial_once_again(
+    context: &Context,
+    scratch: &Path,
+    leaf: &str,
+    number: u64,
+    release: bool,
+) -> Result<(Trial, bool), Stop> {
+    let mut again = false;
+    loop {
+        match trial(context, scratch, leaf, number, release) {
+            Ok(one) => return Ok((one, again)),
+            Err(Refused::Stop(stop)) => return Err(stop),
+            Err(Refused::LockWait(log)) if !again => {
+                eprintln!(
+                    "leaf-{leaf}, trial {}: a build waited for the lock of Cargo's package cache \
+                     (another Cargo ran), its time holds the wait: this trial of the leaf is \
+                     made again, once, in a fresh copy; its log: {}",
+                    number + 1,
+                    log.display()
+                );
+                again = true;
+            }
+            Err(Refused::LockWait(log)) => {
+                return Err(Stop::Failed(format!(
+                    "leaf-{leaf}, trial {}: a build waited again for the lock of Cargo's package \
+                     cache: another Cargo keeps running, the bench stops; its log: {}",
+                    number + 1,
+                    log.display()
+                )));
+            }
+        }
+    }
+}
+
+/// A cold build compiles as many packages at every trial as at the first.
+fn same_packages_cold(leaf: &str, first: &Trial, this: &Trial) -> Result<(), Stop> {
+    let release = |t: &Trial| t.release.map(|r| r.0.compiled);
+    if this.cold.compiled != first.cold.compiled || release(this) != release(first) {
+        return Err(Stop::Failed(format!(
+            "leaf-{leaf}: a cold build compiled {} packages ({:?} in release), the first {} ({:?})",
+            this.cold.compiled,
+            release(this),
+            first.cold.compiled,
+            release(first)
+        )));
+    }
+    Ok(())
+}
+
+/// SplitMix64: a small generator, the same sequence from the same seed.
+fn next_draw(state: &mut u64) -> u64 {
+    *state = state.wrapping_add(0x9E37_79B9_7F4A_7C15);
+    let mut z = *state;
+    z = (z ^ (z >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
+    z = (z ^ (z >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
+    z ^ (z >> 31)
+}
+
+/// The positions `0..count` in an order drawn from `seed` (Fisher and Yates): no leaf always
+/// follows the same one.
+fn drawn_order(count: usize, seed: u64) -> Vec<usize> {
+    let mut order: Vec<usize> = (0..count).collect();
+    let mut state = seed;
+    for last in (1..count).rev() {
+        let pick = (next_draw(&mut state) % (last as u64 + 1)) as usize;
+        order.swap(last, pick);
+    }
+    order
+}
+
+/// The statistics of some seconds.
+fn stats(values: &[f64]) -> Value {
+    let mut sorted = values.to_vec();
+    common::summary(&mut sorted)
+}
+
+impl Bench for PrepCommandesCompilation {
+    fn name(&self) -> &'static str {
+        "prep-commandes-compilation"
+    }
+
+    fn default_output(&self) -> &'static str {
+        "bench/resultats/P1/prep-commandes-compilation.json"
+    }
+
+    fn launch(&self) -> &'static str {
+        "cargo run --manifest-path bench/prep-commandes-compilation/Cargo.toml --target-dir target/bench/prep-commandes-compilation --"
+    }
+
+    fn manifest_dir(&self) -> &'static str {
+        env!("CARGO_MANIFEST_DIR")
+    }
+
+    fn programs(&self) -> &'static [&'static str] {
+        &[]
+    }
+
+    fn settings(&mut self, root: &Path, _trial: bool) -> Result<Value, Stop> {
+        let p = read_params(root)?;
+        let written = json!({
+            "leaves": p.leaves,
+            "trials": p.trials,
+            "rule_min_trials": p.rule_min_trials,
+            "release_leaves": p.release_leaves,
+            "seed": p.seed,
+            "dev_cpu": DEV_CPU,
+            "release_cpu": MACHINE_CPU,
+            "dev_profile": PINNED_DEV,
+            "echo_dev_profile": ECHO_DEV,
+            "release_profile": release_profile(),
+            "copy_remapped_to": COPY_REMAPPED,
+            "temporary_folder": p.temporary.display().to_string(),
+            "build_environment": p.recorded,
+        });
+        self.params = Some(p);
+        Ok(written)
+    }
+
+    fn build(&mut self, context: &Context) -> Result<(), Stop> {
+        let manifest = format!("{LEAVES_FOLDER}/Cargo.toml");
+        // Every package downloaded and unpacked now: the builds run offline.
+        text_in(
+            &context.root,
+            "cargo",
+            &["fetch", "--locked", "--manifest-path", &manifest],
+        )
+        .map_err(Stop::Failed)?;
+        self.toolchain = common::toolchain(&context.root)?;
+        self.versions = common::resolved_versions(
+            &context.root,
+            &manifest,
+            "",
+            &[
+                "serde",
+                "serde_json",
+                "schemars",
+                "tokio",
+                "rmcp",
+                "hyper",
+                "hyper-util",
+                "clap",
+                "mio",
+                "nix",
+            ],
+        )?;
+        Ok(())
+    }
+
+    fn run(&mut self, context: &Context) -> Result<Value, Stop> {
+        let p = self.params()?;
+        let scratch = Scratch::create(&p.temporary, "compilation")?;
+        let mut measured: Vec<(String, Vec<Trial>)> =
+            p.leaves.iter().map(|l| (l.clone(), Vec::new())).collect();
+        let mut log = Vec::new();
+        for number in 0..p.trials {
+            let started = Instant::now();
+            let order = drawn_order(measured.len(), p.seed.wrapping_add(number));
+            let mut made_again = Vec::new();
+            for &at in &order {
+                let (leaf, trials) = &mut measured[at];
+                eprintln!("trial {} of {}: leaf-{leaf}", number + 1, p.trials);
+                let release = p.release_leaves.contains(leaf);
+                let (one, again) =
+                    trial_once_again(context, scratch.path(), leaf, number, release)?;
+                if again {
+                    made_again.push(format!("leaf-{leaf}"));
+                }
+                if let Some(first) = trials.first() {
+                    same_packages_cold(leaf, first, &one)?;
+                }
+                trials.push(one);
+            }
+            log.push(json!({
+                "trial": number,
+                "order": order.iter().map(|&at| format!("leaf-{}", measured[at].0)).collect::<Vec<_>>(),
+                "made_again_after_a_lock_wait": made_again,
+                "seconds": started.elapsed().as_secs_f64(),
+                "conditions_after": context.machine.conditions(),
+            }));
+        }
+        drop(scratch);
+        Ok(json!({
+            "toolchain": self.toolchain,
+            "resolved_versions": self.versions,
+            "noise_rule": common::NOISE_RULE,
+            "seed": p.seed,
+            "trials": log,
+            "rules": {
+                "a_schemars": schemars_rule(&measured, p.rule_min_trials),
+                "c_host_forms": host_forms(&measured),
+            },
+            "leaves": measured.iter().map(|(leaf, trials)| leaf_json(leaf, trials)).collect::<Vec<_>>(),
+        }))
+    }
+}
+
+/// The trials of `leaf`, when measured.
+fn trials_of<'a>(measured: &'a [(String, Vec<Trial>)], leaf: &str) -> Option<&'a [Trial]> {
+    measured
+        .iter()
+        .find(|(l, _)| l == leaf)
+        .map(|(_, t)| t.as_slice())
+        .filter(|t| !t.is_empty())
+}
+
+/// The seconds of one build over the trials.
+fn seconds(trials: &[Trial], pick: fn(&Trial) -> Option<f64>) -> Vec<f64> {
+    trials.iter().filter_map(pick).collect()
+}
+
+fn cold(t: &Trial) -> Option<f64> {
+    Some(t.cold.seconds)
+}
+
+fn incremental(t: &Trial) -> Option<f64> {
+    Some(t.incremental.seconds)
+}
+
+fn no_change(t: &Trial) -> Option<f64> {
+    Some(t.no_change.seconds)
+}
+
+fn release_cold(t: &Trial) -> Option<f64> {
+    t.release.map(|r| r.0.seconds)
+}
+
+/// The sizes of the release executable over the trials.
+fn sizes(trials: &[Trial]) -> Vec<u64> {
+    trials
+        .iter()
+        .filter_map(|t| t.release.map(|r| r.1))
+        .collect()
+}
+
+/// The size of the release executable, when every trial weighed it the same; `None` otherwise.
+fn one_size(trials: &[Trial]) -> Option<u64> {
+    let all = sizes(trials);
+    all.first()
+        .copied()
+        .filter(|&first| all.len() == trials.len() && all.iter().all(|&s| s == first))
+}
+
+/// A leaf's trials: each build's seconds and packages, and their statistics; the executable's
+/// size at each trial, and whether it was the same at every one.
+fn leaf_json(leaf: &str, trials: &[Trial]) -> Value {
+    let (c, i, n, r) = (
+        seconds(trials, cold),
+        seconds(trials, incremental),
+        seconds(trials, no_change),
+        seconds(trials, release_cold),
+    );
+    let sizes = sizes(trials);
+    json!({
+        "leaf": leaf,
+        "dev": {
+            "cold_seconds": c,
+            "incremental_seconds": i,
+            "no_change_seconds": n,
+            "cold": stats(&c),
+            "incremental": stats(&i),
+            "no_change": stats(&n),
+            "packages_compiled_cold": trials.iter().map(|t| t.cold.compiled).collect::<Vec<_>>(),
+            "packages_compiled_incremental": trials.iter().map(|t| t.incremental.compiled).collect::<Vec<_>>(),
+        },
+        "release": if r.is_empty() { Value::Null } else { json!({
+            "cold_seconds": r,
+            "cold": stats(&r),
+            "packages_compiled_cold": trials.iter().filter_map(|t| t.release.map(|r| r.0.compiled)).collect::<Vec<_>>(),
+            "executable_bytes": sizes,
+            "executable_bytes_same_every_trial": one_size(trials).is_some(),
+        })},
+    })
+}
+
+/// What one criterion of rule (a) gives.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum Reading {
+    /// Past the threshold, and beyond the noise.
+    Justified,
+    /// Past the threshold, in the noise.
+    InTheNoise,
+    /// Under the threshold.
+    Under,
+    /// A measure missing, or too few trials.
+    NotMeasured,
+}
+
+impl Reading {
+    /// Its name in the result.
+    fn as_str(self) -> &'static str {
+        match self {
+            Self::Justified => "justified",
+            Self::InTheNoise => "in the noise",
+            Self::Under => "under the threshold",
+            Self::NotMeasured => "not measured",
+        }
+    }
+}
+
+/// (a) B − A, at the crate of fifty types: past 1.0 s cold or 10 % incremental **and** beyond
+/// the noise (DEC-103), the gap of the stack (no `schemars` in the core) is justified by the
+/// build too; past a threshold in the noise, `in the noise`; a measure missing, or fewer than
+/// `min_trials` trials of a leaf, `null`. The empty leaves published.
+fn schemars_rule(measured: &[(String, Vec<Trial>)], min_trials: u64) -> Value {
+    let pair = |a: &str, b: &str| {
+        let (ta, tb) = (trials_of(measured, a), trials_of(measured, b));
+        let enough = ta
+            .zip(tb)
+            .is_some_and(|(x, y)| x.len().min(y.len()) as u64 >= min_trials);
+        let build = |pick: fn(&Trial) -> Option<f64>| {
+            let (sa, sb) = (
+                ta.map(|t| stats(&seconds(t, pick))),
+                tb.map(|t| stats(&seconds(t, pick))),
+            );
+            let verdict = match (&sa, &sb) {
+                (Some(x), Some(y)) if enough => common::noise_verdict(x, y),
+                _ => "not measured",
+            };
+            let medians = sa
+                .as_ref()
+                .and_then(|x| x["p50"].as_f64())
+                .zip(sb.as_ref().and_then(|y| y["p50"].as_f64()));
+            (medians, verdict)
+        };
+        let (cold_medians, cold_verdict) = build(cold);
+        let (incr_medians, incr_verdict) = build(incremental);
+        let cold_gap = cold_medians.map(|(a, b)| b - a);
+        let incr_share = incr_medians.map(|(a, b)| (b - a) / a);
+        // `a faster`: A's median is under B's beyond the noise, B − A is no noise.
+        let read = |gap: Option<f64>, threshold: f64, verdict: &str| match gap {
+            None => Reading::NotMeasured,
+            Some(_) if verdict == "not measured" => Reading::NotMeasured,
+            Some(g) if g < threshold => Reading::Under,
+            Some(_) if verdict == "a faster" => Reading::Justified,
+            Some(_) => Reading::InTheNoise,
+        };
+        let readings = [
+            read(cold_gap, SCHEMARS_COLD_S, cold_verdict),
+            read(incr_share, SCHEMARS_INCREMENTAL_SHARE, incr_verdict),
+        ];
+        (
+            json!({
+                "a": format!("leaf-{a}"),
+                "b": format!("leaf-{b}"),
+                "cold_b_minus_a_seconds": cold_gap,
+                "cold_verdict": cold_verdict,
+                "cold_reading": readings[0].as_str(),
+                "incremental_b_over_a_share": incr_share,
+                "incremental_verdict": incr_verdict,
+                "incremental_reading": readings[1].as_str(),
+            }),
+            readings,
+        )
+    };
+    let (types, readings) = pair("a-types", "b-types");
+    let justified = if readings.contains(&Reading::Justified) {
+        json!(true)
+    } else if readings.contains(&Reading::NotMeasured) {
+        Value::Null
+    } else if readings.contains(&Reading::InTheNoise) {
+        json!("in the noise")
+    } else {
+        json!(false)
+    };
+    json!({
+        "rule": "if B − A ≥ 1.0 s cold or ≥ 10 % on the incremental build of the crate of fifty types, beyond the noise (DEC-103: the gap of the medians past twice the larger interquartile range), the gap of the stack (no schemars in the core) is justified by the build too (true); past a threshold within the noise: in the noise; otherwise by the unity of the reflection alone (false); null when a measure is missing or a leaf has fewer trials than min_trials (medians of the trials; the empty leaves published)",
+        "min_trials": min_trials,
+        "fifty_types": types,
+        "empty": pair("a-empty", "b-empty").0,
+        "justified_by_the_build_too": justified,
+    })
+}
+
+/// (c) The host-side forms: executable size (read only when every trial weighed it the same),
+/// its gap to the witness, release and dev cold builds, side by side; the lightest first by
+/// size, then by cold build, as the common rule reads them.
+fn host_forms(measured: &[(String, Vec<Trial>)]) -> Value {
+    let witness = trials_of(measured, "witness").and_then(one_size);
+    let median = |trials: &[Trial], pick: fn(&Trial) -> Option<f64>| {
+        stats(&seconds(trials, pick))["p50"].as_f64()
+    };
+    let mut forms: Vec<Value> = HOST_FORMS
+        .iter()
+        .filter_map(|(form, leaf)| {
+            let trials = trials_of(measured, leaf)?;
+            let size = one_size(trials);
+            Some(json!({
+                "form": form,
+                "leaf": format!("leaf-{leaf}"),
+                "executable_bytes": size,
+                "executable_bytes_by_trial": sizes(trials),
+                "over_witness_bytes": size.zip(witness).map(|(s, w)| s as i64 - w as i64),
+                "release_cold_seconds_p50": median(trials, release_cold),
+                "dev_cold_seconds_p50": median(trials, cold),
+                "dev_incremental_seconds_p50": median(trials, incremental),
+            }))
+        })
+        .collect();
+    forms.sort_by(|a, b| {
+        let key = |v: &Value| {
+            (
+                v["executable_bytes"].as_u64().unwrap_or(u64::MAX),
+                v["release_cold_seconds_p50"].as_f64().unwrap_or(f64::MAX),
+            )
+        };
+        let (ka, kb) = (key(a), key(b));
+        ka.0.cmp(&kb.0).then(ka.1.total_cmp(&kb.1))
+    });
+    json!({
+        "rule": "published; the common rule reads them to part two forms that both hold the latency budgets: the lighter in executable size, then in cold build; a size that differs from one trial to another is null",
+        "witness_executable_bytes": witness,
+        "lightest_first": forms,
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_leaves_are_the_members_of_the_workspace() {
+        let manifest = include_str!("../leaves/Cargo.toml");
+        for leaf in LEAVES {
+            assert!(manifest.contains(&format!("\"leaf-{leaf}\"")), "{leaf}");
+        }
+        assert_eq!(manifest.matches("\"leaf-").count(), LEAVES.len());
+        assert!(WEIGHED_LEAVES.iter().all(|l| LEAVES.contains(l)));
+        assert!(HOST_FORMS.iter().all(|(_, l)| WEIGHED_LEAVES.contains(l)));
+    }
+
+    #[test]
+    fn too_few_trials_for_rule_a_warn() {
+        assert!(trials_warning(5, DEFAULT_RULE_MIN_TRIALS).is_none());
+        assert!(trials_warning(3, 3).is_none());
+        assert!(trials_warning(2, 3).is_some_and(|w| w.contains("TRIALS = 2")));
+    }
+
+    #[test]
+    fn every_leaf_has_the_line_to_edit() {
+        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("leaves");
+        for leaf in LEAVES {
+            let folder = root.join(format!("leaf-{leaf}"));
+            let text = LEAF_SOURCES
+                .iter()
+                .filter_map(|f| std::fs::read_to_string(folder.join(f)).ok())
+                .next()
+                .unwrap_or_default();
+            assert_eq!(text.matches(EDITED_LINE).count(), 1, "{leaf}");
+        }
+    }
+
+    /// The profiles given by `--config` are those of the root manifest, and the dev level is
+    /// the floor of `.cargo/config.toml`.
+    #[test]
+    fn the_profiles_and_the_dev_level_are_the_engine_s() {
+        let manifest = include_str!("../../../Cargo.toml");
+        let table = |name: &str| -> Vec<(String, String)> {
+            manifest
+                .split(&format!("[{name}]\n"))
+                .nth(1)
+                .and_then(|rest| rest.split("\n[").next())
+                .unwrap_or("")
+                .lines()
+                .map(|l| l.split('#').next().unwrap_or("").trim())
+                .filter_map(|l| l.split_once(" = "))
+                .map(|(k, v)| (k.to_owned(), v.to_owned()))
+                .collect()
+        };
+        for (name, prefix) in [
+            ("profile.dev", "profile.dev."),
+            ("profile.dev.package.\"*\"", "profile.dev.package.\"*\"."),
+        ] {
+            let written = table(name);
+            assert!(!written.is_empty(), "{name}");
+            for (key, value) in written {
+                let pinned = PINNED_DEV
+                    .iter()
+                    .find_map(|s| s.strip_prefix(&format!("{prefix}{key}=")));
+                assert_eq!(pinned, Some(value.as_str()), "{name}.{key}");
+            }
+        }
+        // The echo server takes the level and the debug information of an engine's crate.
+        for (key, value) in table("profile.dev") {
+            if key == "incremental" {
+                continue;
+            }
+            let echo = format!("profile.dev.package.prep-commandes-echo.{key}={value}");
+            assert!(ECHO_DEV.contains(&echo.as_str()), "{echo}");
+        }
+        let config = include_str!("../../../.cargo/config.toml");
+        assert!(config.contains(&format!("rustflags = [\"-C\", \"target-cpu={DEV_CPU}\"]")));
+        let leaves = include_str!("../leaves/Cargo.toml");
+        assert!(leaves.contains("[profile.dev.package.\"*\"]\nopt-level = 3\ndebug = false"));
+    }
+
+    #[test]
+    fn a_build_names_its_leaf_level_and_profile() {
+        let args = build_args(Path::new("/c"), Path::new("/c/t"), "h-a", true);
+        let line = args.join(" ");
+        assert!(
+            line.contains("--manifest-path /c/bench/prep-commandes-compilation/leaves/Cargo.toml")
+        );
+        assert!(line.contains("--package leaf-h-a"));
+        assert!(line.contains("target-cpu=apple-m2"));
+        assert!(line.contains("--remap-path-prefix=/c=/copy"));
+        assert!(line.contains("--release"));
+        assert!(line.contains(RELEASE_STRIP));
+        assert!(!line.contains("prep-commandes-echo"));
+        let dev = build_args(Path::new("/c"), Path::new("/c/t"), "a-types", false).join(" ");
+        assert!(dev.contains("target-cpu=apple-m1") && !dev.contains("--release"));
+        assert!(dev.contains("--offline --locked"));
+        assert!(!dev.contains("prep-commandes-echo"));
+        let host = build_args(Path::new("/c"), Path::new("/c/t"), "h-b", false).join(" ");
+        assert!(host.contains(ECHO_DEV[0]) && host.contains(ECHO_DEV[1]));
+    }
+
+    fn built(seconds: f64) -> Built {
+        Built {
+            seconds,
+            compiled: 1,
+        }
+    }
+
+    /// Trials whose cold builds (dev and release) and incremental builds last the seconds
+    /// given, and weigh `size`.
+    fn trials(cold: &[f64], incremental: &[f64], size: Option<u64>) -> Vec<Trial> {
+        cold.iter()
+            .zip(incremental)
+            .map(|(c, i)| Trial {
+                cold: built(*c),
+                incremental: built(*i),
+                no_change: built(0.1),
+                release: size.map(|s| (built(*c), s)),
+            })
+            .collect()
+    }
+
+    #[test]
+    fn the_schemars_rule_reads_the_fifty_types_beyond_the_noise() {
+        let rule = |b_cold: &[f64], b_incr: &[f64]| {
+            let measured = vec![
+                (
+                    "a-types".to_owned(),
+                    trials(&[10.0, 10.0, 10.0], &[1.0, 1.0, 1.0], None),
+                ),
+                ("b-types".to_owned(), trials(b_cold, b_incr, None)),
+            ];
+            schemars_rule(&measured, DEFAULT_RULE_MIN_TRIALS)["justified_by_the_build_too"].clone()
+        };
+        assert_eq!(rule(&[10.9, 10.9, 10.9], &[1.05, 1.05, 1.05]), json!(false));
+        assert_eq!(rule(&[11.0, 11.0, 11.0], &[1.0, 1.0, 1.0]), json!(true));
+        assert_eq!(rule(&[10.0, 10.0, 10.0], &[1.1, 1.1, 1.1]), json!(true));
+        // 1.1 s more at the median, but an interquartile range of 0.9 s: in the noise.
+        assert_eq!(
+            rule(&[10.2, 11.1, 12.0], &[1.0, 1.0, 1.0]),
+            json!("in the noise")
+        );
+        assert_eq!(
+            schemars_rule(&[], DEFAULT_RULE_MIN_TRIALS)["justified_by_the_build_too"],
+            Value::Null
+        );
+        // One trial each: no spread, no verdict, whatever the gap.
+        let one = vec![
+            ("a-types".to_owned(), trials(&[10.0], &[1.0], None)),
+            ("b-types".to_owned(), trials(&[20.0], &[2.0], None)),
+        ];
+        let rule = schemars_rule(&one, 2);
+        assert_eq!(rule["justified_by_the_build_too"], Value::Null);
+        assert_eq!(rule["fifty_types"]["cold_reading"], "not measured");
+        assert_eq!(rule["fifty_types"]["cold_verdict"], "not measured");
+        assert_eq!(rule["fifty_types"]["cold_b_minus_a_seconds"], 10.0);
+        let three = vec![
+            ("a-types".to_owned(), trials(&[10.0; 3], &[1.0; 3], None)),
+            ("b-types".to_owned(), trials(&[20.0; 3], &[1.0; 3], None)),
+        ];
+        let rule = schemars_rule(&three, 3);
+        assert_eq!(rule["fifty_types"]["cold_reading"], "justified");
+        assert_eq!(
+            rule["fifty_types"]["incremental_reading"],
+            "under the threshold"
+        );
+    }
+
+    /// By default, the leaves weighed are those of the four that are measured, none when none
+    /// is.
+    #[test]
+    fn the_release_leaves_default_to_those_measured() {
+        let names = |list: &[&str]| list.iter().map(|l| (*l).to_owned()).collect::<Vec<_>>();
+        assert_eq!(default_release_leaves(&names(&["a-types", "b-types"])), "");
+        assert_eq!(
+            default_release_leaves(&names(&["witness", "c", "h-a"])),
+            "h-a,witness"
+        );
+        assert_eq!(
+            default_release_leaves(&names(&LEAVES)),
+            WEIGHED_LEAVES.join(",")
+        );
+    }
+
+    #[test]
+    fn the_forms_are_ranked_by_size_then_build_and_a_size_that_moves_is_not_read() {
+        let leaf = |name: &str, size: u64, cold: f64| {
+            (
+                name.to_owned(),
+                trials(&[cold, cold], &[1.0, 1.0], Some(size)),
+            )
+        };
+        let mut measured = vec![
+            leaf("witness", 100, 1.0),
+            leaf("h-a", 300, 5.0),
+            leaf("h-b", 200, 9.0),
+            leaf("h-c", 200, 8.0),
+        ];
+        let ranked = host_forms(&measured);
+        let order: Vec<&str> = ranked["lightest_first"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(|f| f["form"].as_str())
+            .collect();
+        assert_eq!(order, vec!["C", "B", "A"]);
+        assert_eq!(ranked["lightest_first"][2]["over_witness_bytes"], 200);
+        // The size of C, first by size, moves: it is not read, and C goes last.
+        if let Some((_, t)) = measured.get_mut(3) {
+            t[1].release = Some((built(1.0), 201));
+        }
+        let moved = host_forms(&measured);
+        let order: Vec<&str> = moved["lightest_first"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(|f| f["form"].as_str())
+            .collect();
+        assert_eq!(order, vec!["B", "A", "C"]);
+        let c = &moved["lightest_first"][2];
+        assert_eq!(c["executable_bytes"], Value::Null);
+        assert_eq!(c["over_witness_bytes"], Value::Null);
+        assert_eq!(c["executable_bytes_by_trial"], json!([200, 201]));
+    }
+
+    #[test]
+    fn the_order_is_drawn_from_the_seed() {
+        let a = drawn_order(17, 5);
+        let mut sorted = a.clone();
+        sorted.sort_unstable();
+        assert_eq!(sorted, (0..17).collect::<Vec<_>>());
+        assert_eq!(a, drawn_order(17, 5));
+        assert_ne!(a, drawn_order(17, 6));
+    }
+}

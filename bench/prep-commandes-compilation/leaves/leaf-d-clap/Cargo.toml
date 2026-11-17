@@ -1,0 +1,16 @@
+# D: clap alone.
+# A leaf of `prep-commandes-compilation` (README.md of the bench), a member of the
+# workspace of the leaves.
+
+[package]
+name = "leaf-d-clap"
+version = "0.0.0"
+edition = "2024"
+rust-version = "1.100"
+publish = false
+
+[dependencies]
+clap = { version = "=4.6.8", default-features = false, features = ["std", "help", "usage", "error-context", "suggestions"] }
+
+[lints]
+workspace = true
