@@ -101,8 +101,9 @@ build_time_tool() {
 # has its own `[workspace]`): no other step reaches them. For each: format, lints and tests,
 # and the licences with the deny.toml of the root, less `$bench_licence_exclusion`.
 # Warnings are refused in the project's own code (`clippy --no-deps -- -D warnings`), not in
-# its path dependencies: `build.warnings` reaches those too, and that library is not ours to
-# fix. Our own path dependency, bench/shared, is checked as a project of its own.
+# its path dependencies: `build.warnings` reaches those too, and the maths library of
+# Trillion3D is not ours to fix. Our own path dependency, bench/shared, is checked as a
+# project of its own.
 # The one project that may lack its link to that library (the loops of prep-maths: the
 # bench command makes it) is said NOT VERIFIED, does not count as checked and does not fail
 # the step; any other failure to read the dependencies (a stale Cargo.lock…) fails it.

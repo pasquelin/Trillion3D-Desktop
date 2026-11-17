@@ -46,8 +46,9 @@ struct Params {
     timed: Timed,
     sizes: Vec<usize>,
     samples: usize,
-    /// The least duration of a sample and the warm-up, as given, in milliseconds.
+    /// The least duration of a sample, as given, in milliseconds.
     sample_ms: u64,
+    /// The duration of the warm-up, as given, in milliseconds.
     warmup_ms: u64,
     seed: u64,
     order_seed: u64,

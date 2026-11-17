@@ -1116,13 +1116,8 @@ mod tests {
             case("M1/f32/trillion3d-math/d", "M1", "f32", "trillion3d-math", 4.0, 0.0),
         ]});
         let found = compare(&[(variant("apple-m2"), m2)]);
-        let q_m1: Vec<(&str, &str)> = found
-            .iter()
-            .filter(|c| c["question"] == "Q-M1")
-            .map(|c| (c["a"].as_str().unwrap_or(""), c["b"].as_str().unwrap_or("")))
-            .collect();
         assert_eq!(
-            q_m1,
+            named(&found, "Q-M1"),
             vec![
                 (
                     "apple-m2:M1/f32/glam/a",

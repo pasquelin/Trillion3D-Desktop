@@ -337,15 +337,15 @@ mod tests {
                 }
             }
             let measures = exactness(lp, &cases, 16);
+            // trillion3d-math in f64 is the reference; glam in f64 takes its place where
+            // trillion3d-math has no f64 form (M11).
+            let has_t3d_f64 = cases
+                .iter()
+                .any(|c| c.candidate == Candidate::Trillion3d && c.precision == Precision::F64);
             for (case, found) in cases.iter().zip(&measures) {
                 for measure in found {
                     assert!(measure.get("error").is_none(), "{}: {measure}", case.id());
                 }
-                // trillion3d-math in f64 is the reference; glam in f64 takes its place where
-                // trillion3d-math has no f64 form (M11).
-                let has_t3d_f64 = cases
-                    .iter()
-                    .any(|c| c.candidate == Candidate::Trillion3d && c.precision == Precision::F64);
                 let is_main_reference = match (case.candidate, case.precision) {
                     (Candidate::Trillion3d, Precision::F64 | Precision::F64ToF32) => true,
                     (Candidate::Glam, Precision::F64) => !has_t3d_f64,

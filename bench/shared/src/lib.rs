@@ -132,9 +132,10 @@ const LOCK: &str = "/tmp/t3dd-bench.flock";
 
 /// The lock folder of the build-time bench of P0 (`bench/temps-de-build/measure.sh`), which
 /// takes it by `mkdir` and writes its process number in it. This library refuses while a
-/// running process holds it, and holds it itself for the whole run, its own process number in
-/// it: that script, which refuses on any existing folder, cannot start meanwhile. (Watching
-/// for `cargo` would not do: `cargo run` replaces itself by the bench, no `cargo` stays.)
+/// running process holds it, or while it names no process, and holds it itself for the whole
+/// run, its own process number in it: that script, which refuses on any existing folder,
+/// cannot start meanwhile. (Watching for `cargo` would not do: `cargo run` replaces itself by
+/// the bench, no `cargo` stays.)
 const BUILD_TIME_LOCK: &str = "/tmp/t3dd-build-time-bench.lock";
 /// The file of [`BUILD_TIME_LOCK`] that holds the process number of its holder.
 const BUILD_TIME_LOCK_HOLDER: &str = "pid";
@@ -644,6 +645,7 @@ impl Lock {
     /// The two locks, or a refusal when one is held; with a note when the lock folder of the
     /// build-time bench was left by a process that no longer runs, and is taken over.
     fn take(file: &Path, folder: &Path) -> Result<(Lock, Option<String>), Stop> {
+        let me = std::process::id().to_string();
         let mut handle = OpenOptions::new()
             .read(true)
             .write(true)
@@ -667,7 +669,7 @@ impl Lock {
         }
         handle
             .set_len(0)
-            .and_then(|()| handle.write_all(std::process::id().to_string().as_bytes()))
+            .and_then(|()| handle.write_all(me.as_bytes()))
             .map_err(|e| Stop::Failed(format!("{}: {e}", file.display())))?;
 
         // The file lock is held: no other bench of this library takes the folder meanwhile.
@@ -681,9 +683,8 @@ impl Lock {
                 // No number yet: the build-time bench may be taking it this very moment.
                 let Ok(pid) = holder.parse::<u32>() else {
                     return Err(Stop::Refused(format!(
-                        "the lock of the build-time bench ({}) names no process; once sure no \
-                         measure.sh runs, remove it with: rm -r {}",
-                        folder.display(),
+                        "the lock of the build-time bench ({0}) names no process; once sure no \
+                         measure.sh runs, remove it with: rm -r {0}",
                         folder.display()
                     )));
                 };
@@ -707,11 +708,8 @@ impl Lock {
         };
         // Written once the lock is built: if this fails, its drop removes nothing it does not
         // hold, and the folder stays to say a run was interrupted.
-        fs::write(
-            folder.join(BUILD_TIME_LOCK_HOLDER),
-            std::process::id().to_string(),
-        )
-        .map_err(|e| Stop::Failed(format!("{}: {e}", folder.display())))?;
+        fs::write(folder.join(BUILD_TIME_LOCK_HOLDER), me)
+            .map_err(|e| Stop::Failed(format!("{}: {e}", folder.display())))?;
         Ok((held, note))
     }
 }

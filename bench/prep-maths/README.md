@@ -232,8 +232,9 @@ affines de glam.
   `overflow-checks=false`, `incremental=false`) : un fichier de configuration de Cargo
   (`~/.cargo/config.toml`, un `.cargo/config.toml` au-dessus du dépôt) passe avant le
   manifeste et pourrait sinon le changer sans que le résultat le dise ; `--config` passe
-  avant tous les fichiers. Un test vérifie que ces valeurs sont celles de
-  `kernels/Cargo.toml`. Ce que `--config` n'atteint pas : un profil propre à un paquet
+  avant tous les fichiers. Un test vérifie que les quatre premières sont celles que
+  `kernels/Cargo.toml` écrit ; les trois autres, que le manifeste n'écrit pas, sont les
+  valeurs de Cargo en `release`. Ce que `--config` n'atteint pas : un profil propre à un paquet
   nommé (`[profile.release.package.glam]`) dans un tel fichier, qui passe avant le profil
   lui-même ; le banc ne le détecte pas. La commande elle-même se construit en profil dev :
   elle ne mesure rien.
