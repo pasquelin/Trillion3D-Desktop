@@ -111,7 +111,7 @@ l'image : C-11 est sans objet. En P1, ses gains se montrent par les mesures ci-d
 
 | Question | Réponse |
 |----------|---------|
-| `Q-1` services nécessaires à une entité pure (projectile) | S1 (`EntityHandle`), S2 (génération), S5 (requête par type), S11 (événements) : c'est tout ce qu'elle paie. S4, S7, S10, S14 (nom, défauts, hiérarchie, identité stable) ne coûtent qu'aux entités qui portent `Name`, `AttachedTo`, `StableId` ; S6 (description) est statique, dans le binaire, pas dans l'entité |
+| `Q-1` services nécessaires à une entité pure (projectile) | S1 (`EntityHandle`), S2 (génération), S5 (requête par type), S11 (événements) : c'est tout ce qu'elle paie. S4, S7, S10, S14 (nom, défauts, hiérarchie, identité stable) ne coûtent qu'aux entités qui portent `Name`, `ParentLink`, `StableId` ; S6 (description) est statique, dans le binaire, pas dans l'entité |
 | `Q-2` libération d'un asset partagé | pas la même règle qu'une entité : renvoi `assets.md` ; le journal des changements de structure (§3.6) lui dit quand un composant qui tient une poignée d'asset apparaît ou disparaît |
 | `Q-3` ressources externes libérées par un autre thread | un composant de rôle « exécution » (§3.5) retiré ou une entité détruite laisse un enregistrement au journal de structure ; le système qui possède la ressource (rendu, physique) la rend après les frames en vol, dans sa propre file (`frame.md`, `gpu.md`). Le monde ne retarde rien |
 | `Q-4` granularité de l'identité hiérarchique | par entité (`StableId`) ; le chemin se calcule à la demande (`scene.md`) |
@@ -286,7 +286,7 @@ Dans un nœud exclusif — la frontière, un nœud du lot de service —, un seu
 `World::reserve_entities(out)` y prend autant d'index que la tranche `out` a de places (liste libre, puis bout de la table) et les y écrit, dans un
 ordre qui ne dépend que de l'état de la table, donc le même d'une partie à l'autre. Les handles
 rendus sont de vrais `EntityHandle`, utilisables tout de suite **comme valeurs** : la scène peut
-remplir avec eux les champs `entity_ref` et `AttachedTo` de n'importe quel objet, avant ou après
+remplir avec eux les champs `entity_ref` et `ParentLink` de n'importe quel objet, avant ou après
 lui, puis remplir les colonnes d'un `CreationBatch` hors de la frame. Tant que l'entité n'est pas
 créée, une lecture par ce handle rend `EcsError::Reserved` (ni `Stale`, ni une entité vide) ; une
 requête ne la voit pas. Un lot de chargement annulé rend ses réservations restantes à la liste
@@ -636,7 +636,7 @@ conformité : un anneau fixe de 65 536 enregistrements débordait dans un seul p
 un par pas, chacun un `FrameBuffer` à capacité gardée :
 
 - **dans un pas**, le segment grandit autant qu'il faut ; il ne perd jamais rien. Les lecteurs
-  du même pas — les réactions de la phase `react`, `Added`/`Created`, le nœud de bilan — lisent
+  du même pas — les réactions de la phase `react`, `RowsAdded`/`Created`, le nœud de bilan — lisent
   donc toujours tout, quel que soit le débit ; en régime établi, la capacité gardée suffit et
   rien n'est alloué (C-2 compte la croissance au-delà du plus haut niveau) ;
 - **d'un pas à l'autre**, on garde les `ecs.log.retained_ticks` derniers segments, et au plus
@@ -912,9 +912,9 @@ propres composants), mais sans `Clone` exigé : on y pousse et on en déplace, e
 
 **Déclarer un système.** Un système est une fonction annotée par `#[system]` ; ses paramètres
 sont de vrais types du moteur : `Query<'w, D, F>`, `ResourceRead<T>`, `ResourceWrite<T>`, `DeferredWriter`,
-`EventInbox<E>`, `EventOutbox<E>`, `WakeAt`, ou une structure qui dérive `SystemInputs` (un
+`EventInbox<E>`, `EventOutbox<E>`, `WakeAt`, ou une structure qui dérive `SystemNeeds` (un
 regroupement de paramètres). La macro ne lit pas la signature pour en deviner les accès :
-elle génère un appel au trait `SystemInput` de chaque paramètre, qui écrit ses accès dans la
+elle génère un appel au trait `SystemNeed` de chaque paramètre, qui écrit ses accès dans la
 déclaration quand le système est **construit** (au démarrage du module, hors frame). La
 déclaration :
 
@@ -978,15 +978,15 @@ de vrais types et que les accès passent par un trait, et non par la lecture du 
 |-----------|---------------|
 | un alias de type (`type Movers<'w> = Query<'w, (&'w mut Placement, &'w Velocity)>;`) | accepté : le compilateur résout l'alias, le trait donne les accès (essai C, §10) |
 | une fonction auxiliaire qui reçoit une requête | elle prend `&mut Query<'_, (&mut Placement, &Velocity)>`, un type nommable (essai C) |
-| un regroupement de paramètres réutilisé par plusieurs systèmes | `#[derive(SystemInputs)] struct Steering<'w> { … }`, utilisable comme un paramètre |
-| un paramètre qui n'en est pas un, ou un type qui n'est pas un composant | erreur de compilation lisible, écrite par `#[diagnostic::on_unimplemented]` (stable depuis Rust 1.78) sur `Component`, `RowAccess` et `SystemInput` : « `u32` is not a system parameter », avec la liste de ce qui l'est (essai C) |
+| un regroupement de paramètres réutilisé par plusieurs systèmes | `#[derive(SystemNeeds)] struct Steering<'w> { … }`, utilisable comme un paramètre |
+| un paramètre qui n'en est pas un, ou un type qui n'est pas un composant | erreur de compilation lisible, écrite par `#[diagnostic::on_unimplemented]` (stable depuis Rust 1.78) sur `Component`, `RowAccess` et `SystemNeed` : « `u32` is not a system parameter », avec la liste de ce qui l'est (essai C) |
 | deux accès contradictoires dans un même système (`&mut A` et `&A`) | refusé à la construction du système, avec les deux paramètres nommés |
 | l'aide de l'éditeur de code | complétion et types normaux : les paramètres sont des types, la macro n'en invente aucun ; le corps du système est une fonction ordinaire |
-| tester un système seul, sans ordonnanceur | `World::run_system_alone(&decl)` exécute « plan » puis « run » sur toutes les plages, l'une après l'autre, sur le thread du test, puis `World::apply_deferred_now()` applique les trois nœuds d'application en série ; le résultat est le même que dans le graphe (invariance, §3.8). `TestWorld` crée un monde avec les seuls types déclarés par le test |
+| tester un système seul, sans ordonnanceur | `World::run_system_alone(&decl)` exécute « plan » puis « run » sur toutes les plages, l'une après l'autre, sur le thread du test, puis `World::write_queued_now()` applique les trois nœuds d'application en série ; le résultat est le même que dans le graphe (invariance, §3.8). `TestWorld` crée un monde avec les seuls types déclarés par le test |
 
 Ce que cela coûte à la compilation : des implémentations de `RowAccess` pour les n-uplets
 **jusqu'à 8 éléments**, et rien d'autre de générique sur des n-uplets (un trait, une macro
-déclarative de quatre lignes) ; `SystemInput` n'a pas d'implémentation sur des n-uplets.
+déclarative de quatre lignes) ; `SystemNeed` n'a pas d'implémentation sur des n-uplets.
 `bevy_ecs` 0.20.1 en génère jusqu'à 16 éléments, sur 18 sites (§6.6). Le coût se lit sur le
 banc annoncé `bench/macros-expansion`.
 
@@ -1037,8 +1037,9 @@ emprunts eux-mêmes restent vérifiés, à chaque prise. Ce qui le borne :
 - `world.status` compte les parts vivantes (`storage_shares`) ; elles retombent à zéro quand le
   graphe d'une piste est retiré ;
 - tests nommés : `storage_share_not_in_step` (une prise dans un nœud exclusif d'un pas échoue,
-  nommée) ; `storage_shares_released_with_graph` (retirer le graphe rend toutes les parts) ;
-  `storage_share_is_not_clone` (test de compilation refusée).
+  nommée ; lot L4, avec `written_in`, qui ferme le pas) ; `storage_shares_released_with_graph`
+  (retirer le graphe rend toutes les parts ; lot L6, qui a les nœuds) ;
+  `storage_share_is_not_clone` (test de compilation refusée ; lot L3).
 
 La règle écrite ne dit pas si ce cas — un comptage de références d'infrastructure, imposé par des
 tâches `'static` — est admis ; la question 5 du §13 le demande au mainteneur.
@@ -1156,7 +1157,7 @@ raisons, dans l'ordre de DEC-102 :
 |-----------|--------|-------:|------|
 | `Placement` | `position: WorldPosition` (3 × `f64`), `rotation: Quat` (`f32`), `scale: Vec3` (`f32`) — relatif au parent, ou au monde pour une racine | 56 octets avec l'alignement | `authored` |
 | `GlobalPlacement` | `position: WorldPosition` (3 × `f64`), `linear: Mat3` (`f32`, rotation, échelle **et cisaillement**) dans le repère du monde | 64 octets avec l'alignement | `derived` |
-| `AttachedTo` | `parent: EntityHandle` | 8 octets | `authored` |
+| `ParentLink` | `parent: EntityHandle` | 8 octets | `authored` |
 | `HierarchyLinks` | `first_child`, `next_sibling`, `previous_sibling` (`Option<EntityHandle>`), `depth: u16` | 28 octets | `derived`, tenu par le monde au point d'application |
 
 Les enfants sont **chaînés par handles**, dans les deux sens, pas rangés dans un `Vec` par
@@ -1379,7 +1380,7 @@ valeur garde sa position (et n'offre `serde` que par une option, qui tire `serde
 | `ReflectReader` | `t3dd_reflect`, toujours | remplit une `&mut dyn Reflect` (partie de sa valeur de départ) à partir d'**événements de valeur** : début et fin de table, clé, début et fin de liste, scalaire avec son genre (entier, flottant, booléen, texte) et son **empan** dans le texte. Typage strict (un texte n'est jamais un nombre, un flottant jamais un entier), bornes, longueurs et motifs vérifiés pendant la lecture, une seule passe ; noms de champ et de variante, puis leurs **alias** seulement si le nom est inconnu ; champs inconnus refusés, ou gardés selon l'appelant : le lecteur saute alors la valeur et rend au réceptacle de l'appelant le chemin du champ et l'**empan de toute la valeur**, dont l'appelant tire le **texte d'origine** (`scene.md` §3.4 : l'écrivain le remet à l'identique). Ni nom de structure réservé ni `serde_spanned` : les événements portent déjà les empans. Chaque erreur donne le chemin du champ (`/spawn/count`), la plage admise et l'empan | `t3dd_scene` (événements de `toml_parser`, en flux, sans arbre) ; `t3dd_settings` (parcours de l'arbre de `toml_edit`, positions comprises) |
 | `ReflectSeed` | `t3dd_reflect`, option `serde` | adaptateur : un `serde::de::DeserializeSeed` qui traduit les appels du visiteur `serde` en événements pour `ReflectReader` ; les erreurs sont les mêmes, plus la ligne et la colonne de `serde_json` | `t3dd_command` (JSON) |
 | écrivain : `Reflect::visit` et `ValueVisitor` | `t3dd_reflect`, toujours | parcourt une valeur, champ par champ, dans l'ordre de déclaration, avec les noms stables | `t3dd_scene` et `t3dd_settings` écrivent leur TOML par ce parcours (`toml_writer`, `toml_edit`) |
-| `ReflectSer` | `t3dd_reflect`, option `serde` | adaptateur : `serde::Serialize` pour une `&dyn Reflect`, au-dessus du même parcours | `t3dd_command` (résultats JSON) |
+| `ValueToSerde` | `t3dd_reflect`, option `serde` | adaptateur : `serde::Serialize` pour une `&dyn Reflect`, au-dessus du même parcours | `t3dd_command` (résultats JSON) |
 
 L'option `serde` n'expose que ces deux adaptateurs et la conversion de `ReflectError` en erreur
 `serde` ; elle tire `serde` 1.0.229 sans dérivation (qui ne tire que `serde_core`). `t3dd_settings`
@@ -1419,7 +1420,7 @@ le nom lu est inconnu, comme pour les champs et les types (EX-25).
 | des identités qui ne s'écrasent pas (attente 6) | l'index des identités stables refuse une identité présente (`IdentityTaken`, ou ajout retiré et signalé pour un changement différé) | §3.3 |
 | retrouver une entité par son identité de document | composant `StableIdentity` et son index | §3.3 |
 | un nom lisible séparé de l'identité (Q-22) | composant `Name` | §3.3 |
-| la hiérarchie et le placement | `AttachedTo`, `HierarchyLinks`, `Placement`, `GlobalPlacement` | §3.12 |
+| la hiérarchie et le placement | `ParentLink`, `HierarchyLinks`, `Placement`, `GlobalPlacement` | §3.12 |
 | charger beaucoup d'entités sans bloquer la frame (EX-31 ; attente 2) | `CreationBatch` : sections par archétype en colonnes détachées, handles réservés en bloc, **groupes jamais coupés** ; appliqué dans un nœud exclusif (frontière ou lot de service) sous un budget en fraction du pas ; un groupe trop gros est appliqué entier et compté | §3.8 |
 | savoir ce qui a changé dans le monde pour mettre le document à jour (jeu dans l'éditeur, enregistrement incrémental) | marques de ligne par composant et journal de structure, par version | §3.6 |
 | savoir ce qui s'enregistre | le rôle de chaque type (`authored` seulement) et le drapeau `saved` de chaque champ | §3.2, §3.14 |
@@ -1541,7 +1542,7 @@ impl<'a> ReflectReader<'a> {
 pub trait UnknownSink { fn keep(&mut self, path: &FieldPath, name: &str, value_span: TextSpan); }  // caller slices its text
 pub enum ValueEvent<'t> { TableStart, TableEnd, Key(&'t str), ListStart, ListEnd,
                           Int(i64), Float(f64), Bool(bool), Text(&'t str) }
-#[cfg(feature = "serde")] pub struct ReflectSer<'a>(pub &'a dyn Reflect);              // impl serde::Serialize, over visit
+#[cfg(feature = "serde")] pub struct ValueToSerde<'a>(pub &'a dyn Reflect);              // impl serde::Serialize, over visit
 #[cfg(feature = "serde")] pub struct ReflectSeed<'a> { pub target: &'a mut dyn Reflect,   // impl serde::de::DeserializeSeed,
                                                        pub unknown: UnknownFields }       // translates to ReflectReader events
 // t3dd_reflect_macros
@@ -1603,7 +1604,7 @@ impl World {
     pub fn trim(&mut self, scope: TrimScope, report: &mut TrimReport); // service batch, node S5; calls ResourceDecl::trim
     // without a scheduler (tests, tools): the same nodes, one after the other, on this thread
     pub fn run_system_alone(&mut self, system: &SystemDecl) -> Result<RunReport, EcsError>;
-    pub fn apply_deferred_now(&mut self) -> Result<ApplyReport, EcsError>;
+    pub fn write_queued_now(&mut self) -> Result<ApplyReport, EcsError>;
 }
 /// The nodes this design gives to the step graph (ordonnanceur.md: FrameTask; exclusive nodes per R1).
 pub fn apply_nodes(world: &World, point: ApplyPoint) -> ApplyNodes;   // AfterSimulate | AfterReact: plan ▪, stores, entities ▪
@@ -1649,7 +1650,7 @@ impl<T: PartialEq + Copy> ChunkWrite<'_, T> {
 #[diagnostic::on_unimplemented(message = "`{Self}` cannot be read by a query")]
 pub trait RowAccess { fn accesses(out: &mut AccessList); /* fetch for a chunk */ }   // &T, &mut T, Option<&T>, tuples up to 8
 #[diagnostic::on_unimplemented(message = "`{Self}` is not a system parameter")]
-pub trait SystemInput { fn accesses(out: &mut AccessList); /* fetch for a task */ }
+pub trait SystemNeed { fn accesses(out: &mut AccessList); /* fetch for a task */ }
 pub struct Query<'w, D: RowAccess, F: RowFilter = ()> { /* matched archetypes, this task's chunk range */ }
 impl<'w, D: RowAccess, F: RowFilter> Query<'w, D, F> {
     pub fn for_each_chunk(&mut self, f: impl FnMut(ChunkView<'_, D>));   // tracked writes
@@ -1684,7 +1685,7 @@ pub fn conflicts(a: &AccessList, b: &AccessList) -> bool;
 // spatial (socle)
 pub struct Placement { pub position: WorldPosition, pub rotation: Quat, pub scale: Vec3 }
 pub struct GlobalPlacement { pub position: WorldPosition, pub linear: Mat3 }   // affine: carries shear
-pub struct AttachedTo { pub parent: EntityHandle }
+pub struct ParentLink { pub parent: EntityHandle }
 pub struct HierarchyLinks { /* first_child, next_sibling, previous_sibling, depth */ }
 // identities and replication data (socle)
 pub struct StableIdentity(pub StableId);  pub struct Name(pub NameId);
@@ -1692,7 +1693,7 @@ pub struct Authority { pub owner: MachineId }  pub struct ReplicationGroup(pub u
 
 // t3dd_ecs_macros
 // #[derive(Component)] #[component(storage = "keyed", tracking = "chunks", toggle, role = "runtime", replicated)]
-// #[derive(Resource)] #[resource(changes_every_step)], #[derive(Event)], #[derive(SystemInputs)],
+// #[derive(Resource)] #[resource(changes_every_step)], #[derive(Event)], #[derive(SystemNeeds)],
 // component_set!(module: A, B, C), #[system(module = "physics", after = "physics.collide")]
 ```
 
@@ -1759,7 +1760,7 @@ ressource en `&mut` — c'est ainsi qu'un module vide ses caches rangés dans le
 son propre `trim` ne le voit plus. Sous un budget en fraction du pas (`frame.service.budget` de
 `frame.md`) : un magasin à la fois, et ce qui reste continue au lot de service suivant.
 
-**Sans ordonnanceur** (tests, outils) : `World::run_system_alone` et `World::apply_deferred_now`
+**Sans ordonnanceur** (tests, outils) : `World::run_system_alone` et `World::write_queued_now`
 exécutent les mêmes nœuds l'un après l'autre sur le thread appelant ; par l'invariance (§3.8),
 le monde obtenu est le même qu'avec le graphe.
 
@@ -1880,8 +1881,8 @@ l'ordonnanceur est dans son propre budget. Un pas immobile n'est d'ailleurs souv
 2. Le code généré est **linéaire** : par type, un descripteur statique et trois `match` sur les
    champs ; par système, un nœud concret proportionnel à ses paramètres.
 3. Les seules implémentations sur des n-uplets sont celles de `RowAccess`, jusqu'à 8 éléments,
-   écrites par une macro déclarative de quatre lignes (essai C) ; `SystemInput` n'en a aucune
-   (un regroupement passe par `#[derive(SystemInputs)]`). `bevy_ecs` 0.20.1 en génère jusqu'à
+   écrites par une macro déclarative de quatre lignes (essai C) ; `SystemNeed` n'en a aucune
+   (un regroupement passe par `#[derive(SystemNeeds)]`). `bevy_ecs` 0.20.1 en génère jusqu'à
    16 éléments, sur 18 sites (`all_tuples!`, lu dans son source).
 4. Les macros vivent dans leurs crates `*_macros` ; `t3dd_reflect` n'a qu'une dépendance
    optionnelle (`serde`, sans dérivation), `t3dd_ecs` une seule (`atomic_refcell`).
@@ -1937,7 +1938,7 @@ Défauts locaux relevés par les specs :
 | `OBJ-F21` changement de composition = recopie complète | commutateurs et magasin par clé pour les états fréquents ; déplacements regroupés et parallèles par magasin pour les autres | `bench/ecs-structure` : basculer 10 % des entités par commutateur, par clé, par archétype |
 | `OBJ-F22` commandes différées sérialisées et allouées | ordre fixé sans clé fournie, plan séquentiel, données en parallèle, zéro allocation | test d'invariance (§12) ; C-2 |
 | `OBJ-F23` passerelle avec les objets de jeu | une seule représentation ; données dérivées à écrivain unique (EX-20) | revue |
-| `OBJ-F24` Mass : pas de hiérarchie, de nom, de défauts | `AttachedTo`, `HierarchyLinks`, `Name`, défauts par la réflexion, dans le socle | tests de §3.12 |
+| `OBJ-F24` Mass : pas de hiérarchie, de nom, de défauts | `ParentLink`, `HierarchyLinks`, `Name`, défauts par la réflexion, dans le socle | tests de §3.12 |
 | `OBJ-F25` à `OBJ-F37` (document, compositions, identités, annulation, mise en place d'un niveau) | `scene.md` ; ce que le monde fournit pour y répondre : §3.15 | revue de `scene.md` |
 | `NET-F1` réseau posé sur le modèle objet | modèle de données de la réplication dans le monde dès P1 (§3.13) | revue de P9 |
 | `NET-F6` travail refait quand rien ne change | marques de ligne : une ligne non marquée n'est jamais comparée | `bench/ecs-changement` |
@@ -2114,7 +2115,7 @@ Constantes gardées en dur :
 | arbre des réductions en flottants | par paires alignées sur le rang de ligne dans l'archétype, puis archétypes dans leur ordre (§3.8) | il fixe l'ordre des additions, donc le résultat au bit près ; le changer changerait le résultat de toute réduction, comme un changement de format. Il ne dépend d'aucune taille (ni bloc, ni lot), d'où l'absence de constante de paquet |
 | `L1D_UNKNOWN_BYTES` | 32 Kio | repli de la règle des blocs quand le fait `cpu.levels.l1d_bytes` manque (§3.5) : la taille de cache L1 de données la plus répandue sur les cœurs x86-64 et Arm, et pas plus de la moitié de celle des puces Apple ; une erreur ne coûte que de la vitesse, jamais un résultat ; constante plutôt que réglage parce qu'un auteur qui connaît sa machine fixe directement `ecs.chunk.target_bytes` |
 | taille d'un enregistrement du journal de structure | 16 octets : entité 8, type 2, sorte 1, réserve 1, rang du nœud 4 (la version se déduit de la base du pas) | format des segments |
-| n-uplets de `RowAccess` | jusqu'à 8 éléments | borne du code généré (§6.6) ; au-delà, un regroupement (`#[derive(SystemInputs)]`) |
+| n-uplets de `RowAccess` | jusqu'à 8 éléments | borne du code généré (§6.6) ; au-delà, un regroupement (`#[derive(SystemNeeds)]`) |
 
 La page d'index du magasin par clé n'est plus une constante : elle suit la page mémoire lue au
 démarrage (§3.5).
@@ -2271,7 +2272,7 @@ dossier de DEC-083 est fait, pour montrer qu'on peut s'en passer :
 | **essai B** : le même stockage partagé par une seule possession partagée ; quatre workers **persistants** qui ne reçoivent que des tâches `'static` ; chaque tâche prend les magasins en partagé et ses blocs en exclusif (écrits) ou en partagé (lus) par `atomic_refcell`, conversion vers le type concret par `AtomicRef::filter_map` | **compile et tourne** ; résultat juste sur les 16 blocs |
 | essai B : un bloc déjà emprunté en exclusif ; un changement de structure pendant qu'un magasin est lu | **refusés à l'exécution, sans attente** (erreur rendue) |
 | essai B : changement de structure à la frontière, magasin pris en exclusif, blocs atteints par `get_mut` (sans opération atomique) | **compile et tourne** |
-| **essai C** : paramètres de système en vrais types ; accès rassemblés par les traits `RowAccess` et `SystemInput` (n-uplets jusqu'à 4 dans l'essai) ; un alias de type et une fonction auxiliaire qui reçoit une requête | **compile et tourne** ; les accès sont ceux attendus, dans l'ordre |
+| **essai C** : paramètres de système en vrais types ; accès rassemblés par les traits `RowAccess` et `SystemNeed` (n-uplets jusqu'à 4 dans l'essai) ; un alias de type et une fonction auxiliaire qui reçoit une requête | **compile et tourne** ; les accès sont ceux attendus, dans l'ordre |
 | essai C : un paramètre qui n'en est pas un (`u32`), un type qui n'est pas un composant | **refusés** (E0277) ; le premier avec le message et la note écrits par `#[diagnostic::on_unimplemented]` ; le second par le trait `Component` (le message propre à `Component` est à ajouter : constaté) |
 | **essai D** : `Serialize` et `DeserializeSeed` écrits une fois pour une valeur réfléchie, sans dérivation `serde` ; aller-retour par `serde_json` | **compile et tourne** ; aller-retour exact ; valeur hors bornes et champ inconnu refusés avec le nom du champ |
 
@@ -2413,7 +2414,9 @@ compilation refusée sont des exemples de documentation `compile_fail` du module
 
 | Test | Ce qu'il tient | Lot |
 |------|----------------|:---:|
-| `storage_share_not_in_step`, `storage_shares_released_with_graph`, `storage_share_is_not_clone` | la part de stockage (§3.9, D1) | L3 |
+| `storage_share_is_not_clone` | la part de stockage ne se copie pas (§3.9, D1) | L3 |
+| `storage_share_not_in_step` | une prise dans un pas échoue, nommée : le monde sait qu'il est dans un pas avec `written_in` | L4 |
+| `storage_shares_released_with_graph` | retirer le graphe d'une piste rend toutes les parts : il faut des nœuds et un graphe | L6 |
 | `identity_taken_refused`, `dangling_is_always_stale`, `reserve_is_deterministic` | identités, sentinelle, réservation en bloc (§3.3) | L3 |
 | `layout_fingerprint_ignores_machine`, `content_fingerprint_ignores_modules` | empreintes (§3.16) | L3 |
 | `written_in_cases`, `written_in_allocates_nothing` | « le pas a-t-il écrit ? » (§3.6) | L4 |
@@ -2485,10 +2488,10 @@ autre bibliothèque ne l'est pas). Les autres designs qui citent l'ancien nom s'
 | Ancien nom | Nouveau nom | Pourquoi |
 |------------|-------------|----------|
 | `EntityRef` | `EntityHandle` | `EntityRef` est un type de `bevy_ecs` (une vue en lecture d'une entité), autre chose que notre handle |
-| `ChildOf` | `AttachedTo` | composant de hiérarchie de `bevy_ecs` |
+| `ChildOf` | `ParentLink` | composant de hiérarchie de `bevy_ecs` |
 | `Res<T>`, `ResMut<T>` | `ResourceRead<T>`, `ResourceWrite<T>` | paramètres de `bevy_ecs` |
 | `QueryData`, `QueryFilter` | `RowAccess`, `RowFilter` | traits de `bevy_ecs` |
-| `SystemParam`, `#[derive(SystemParams)]` | `SystemInput`, `#[derive(SystemInputs)]` | trait et dérivation de `bevy_ecs` |
+| `SystemParam`, `#[derive(SystemParams)]` | `SystemNeed`, `#[derive(SystemNeeds)]` | trait et dérivation de `bevy_ecs` |
 | `run_system_once` | `run_system_alone` | méthode de `bevy_ecs` |
 | `Changed<T>`, `Added<T>`, `Removed<K>` | `RowsChanged<T>`, `RowsAdded<T>`, `RowsRemoved<K>` | filtres de `bevy_ecs` |
 | `Spawned`, `Despawned` (filtres du journal) | `Created`, `Destroyed` | vocabulaire « spawn » de `bevy_ecs` |
@@ -2498,6 +2501,19 @@ autre bibliothèque ne l'est pas). Les autres designs qui citent l'ancien nom s'
 | `spawn_now`, `despawn_now` ; `DeferredWriter::spawn`, `despawn` ; enregistrements `Spawn`, `Despawn` | `create_now`, `destroy_now` ; `create`, `destroy` ; `Create`, `Destroy` | vocabulaire « spawn » |
 | `ReflectRef` | `BorrowedValue` | type de `bevy_reflect` |
 | `Deferred` (paramètre) | `DeferredWriter` | déjà au tour d'accord : `Deferred` est aussi une bande de `ordonnanceur.md` |
+| `SystemInput`, `#[derive(SystemInputs)]` (nom de la relecture précédente) | `SystemNeed`, `#[derive(SystemNeeds)]` | seconde lecture de conformité : `SystemInput` est un trait de `bevy_ecs` |
+| `apply_deferred_now` | `write_queued_now` | `apply_deferred` est un nom de `bevy_ecs` |
+| `ReflectSer` | `ValueToSerde` | `ReflectSerializer` de `bevy_reflect` en est trop proche |
+| `AttachedTo` (nom de la relecture précédente) | `ParentLink` | trop proche du vocabulaire d'attache du moteur de référence |
+
+**Seconde lecture de conformité (`d2e5430`).** B1, M1, M3 et M4 confirmés corrigés. Restaient :
+deux tests de la part de stockage rattachés à tort à L3 — `storage_share_not_in_step` passe à L4
+(le monde ne sait qu'il est dans un pas qu'avec `written_in`), `storage_shares_released_with_graph`
+à L6 (il lui faut un graphe et des nœuds) ; trois restes de texte (« empreintes » au contenu de L8,
+« références locales » à celui de L5, « seul `ecs.chunk.target_bytes` est dérivé » alors que
+`ecs.log.max_bytes` l'est aussi, `Added` pour `RowsAdded`) ; et quatre noms, tranchés par l'agent
+qui conduit le chantier (table ci-dessus, quatre dernières lignes) : `SystemNeed`,
+`write_queued_now`, `ValueToSerde`, `ParentLink`.
 
 ### Écarts au brief et aux règles
 
@@ -2613,13 +2629,13 @@ Ses réponses au tour d'accord (`13a337d`, §13, points 10 à 13), dont ce desig
 | 3. Réflexion : descripteurs statiques, `range`, `length`, `pattern`, `unit`, documentation, variantes en `snake_case` | **acceptée** ; les fichiers de réglages se lisent par `toml_edit` pour la syntaxe et par `ReflectReader` pour le sens, sans `serde` (§3.14, tour d'accord point 6) ; le défaut s'écrit une fois dans `#[setting(default = …)]`, et `TypeDesc::default_value` le reprend du `Default` du type |
 | 4. Le registre est-il une ressource du monde ? | **réglé chez lui** (son §3.9) : le registre a un seul écrivain, une tâche du lot de service ; chaque monde tient sa **copie publiée** par ensemble, ressource du monde, mise à jour à l'étape 1c par `SettingsPublisher`, que le monde implémente (§3.10) |
 | `t3dd_settings` ne dépend pas de `t3dd_ecs` | **accepté par lui** (§3.1) |
-| Chaque réglage dit s'il dépend du matériel (`machine = none` ou `derived`) | **fait** : table de §9 ; seul `ecs.chunk.target_bytes` est dérivé (faits `cpu.levels`, `memory.page_bytes`) ; `l1_fraction` est une part du cache lu, `level_pass_margin` un multiple de coûts étalonnés au démarrage sur la machine même ; `parallel_min_moves` est retiré (l'ordonnanceur décide, sur l'estimation du plan) |
+| Chaque réglage dit s'il dépend du matériel (`machine = none` ou `derived`) | **fait** : table de §9 ; deux réglages sont dérivés de la machine : `ecs.chunk.target_bytes` (faits `cpu.levels`, `memory.page_bytes`) et `ecs.log.max_bytes` (fait `memory.allowed_bytes`) ; `l1_fraction` est une part du cache lu, `level_pass_margin` un multiple de coûts étalonnés au démarrage sur la machine même ; `parallel_min_moves` est retiré (l'ordonnanceur décide, sur l'estimation du plan) |
 
 **`commandes.md`**
 
 | Attente | Réponse |
 |---------|---------|
-| La réflexion porte la documentation, les bornes, les unités, les motifs | **acceptée** ; aucune dérivation `serde` sur les types de commandes : `serde_json` lit par `ReflectSeed` et écrit par `ReflectSer`, les deux dans `t3dd_reflect`, option `serde` (§3.14, tour d'accord point 6) |
+| La réflexion porte la documentation, les bornes, les unités, les motifs | **acceptée** ; aucune dérivation `serde` sur les types de commandes : `serde_json` lit par `ReflectSeed` et écrit par `ValueToSerde`, les deux dans `t3dd_reflect`, option `serde` (§3.14, tour d'accord point 6) |
 | Le monde implémente `WorldAccess` ; lectures parallèles à la frontière | **acceptée pour `as_any` et `as_any_mut`** (le monde lui-même, que le gestionnaire convertit en `World`). **Refusée telle qu'écrite pour `resource` et `resource_mut`**, avec la raison : une ressource vit dans une cellule à emprunt contrôlé de `WorldCells`, que les nœuds tiennent aussi ; même `&mut World` ne donne pas de référence nue sans garde d'emprunt, et une garde ne peut pas être rendue derrière `&dyn Any` sans allocation. Forme que ce design implémente : `with_resource(&self, id, f: &mut dyn FnMut(&dyn Any)) -> bool` et `with_resource_mut(&mut self, id, f: &mut dyn FnMut(&mut dyn Any)) -> bool` (une fermeture, ni allocation ni attente) ; **repris** par `commandes.md` (`391a616`) |
 | (tour de clôture, `1a9ad54`) `World` implémente `WorldRead` et `WorldAccess` ; la vue du nœud de lecture sur sa `StorageShare` implémente `WorldRead` ; une ressource `BoundaryReads` par monde | **acceptée** (§3.16, §4) : `StorageReadView` pour la vue ; `BoundaryReadsResource`, ressource du socle créée avec chaque monde, qui enveloppe le type de `t3dd_command` |
 | `CommandSender` | **devient** `DeferredWriter::send` (tour d'accord, point 5 ; §3.8) |
@@ -2780,14 +2796,14 @@ design dépend.
 
 | Lot | Contenu | Fichiers possédés | Dépend de | Critère de fin |
 |-----|---------|-------------------|-----------|----------------|
-| L1 réflexion | `TypeDesc`, `FieldDesc`, `VariantDesc` et alias, `Reflect`, visiteur, chemins, bornes, types fournis (std, socle, maths), niveau « textes » (feature), `ReflectReader` (lecteur à événements), `ReflectSer` et `ReflectSeed` (option `serde`) | `crates/t3dd_reflect/**` | lots L1 (base), L2 (maths), L4 (collections) de `core.md` fusionnés ; design validé | tests de §12 propres à la crate ; aller-retour JSON par la réflexion (essai D repris en test) |
+| L1 réflexion | `TypeDesc`, `FieldDesc`, `VariantDesc` et alias, `Reflect`, visiteur, chemins, bornes, types fournis (std, socle, maths), niveau « textes » (feature), `ReflectReader` (lecteur à événements), `ValueToSerde` et `ReflectSeed` (option `serde`) | `crates/t3dd_reflect/**` | lots L1 (base), L2 (maths), L4 (collections) de `core.md` fusionnés ; design validé | tests de §12 propres à la crate ; aller-retour JSON par la réflexion (essai D repris en test) |
 | L2 dérivation | `#[derive(Reflect)]`, attributs, empreinte de forme, diagnostics | `crates/t3dd_reflect_macros/**` | L1 | tests de compilation réussie et refusée ; un type de chaque genre |
 | L3 monde : entités et stockage | `lib.rs` du monde (il déclare tous les modules de la crate, vides sauf les siens), table des entités, entités en attente, réservation en bloc, `EntityHandle::DANGLING`, registre et gel (préfixe de module vérifié), archétypes et arêtes, magasins par type en blocs (taille par la règle `auto`), magasin par clé, commutateurs, colonnes détachées, `WorldCells`, `StorageShare` et ses emprunts, `insert_reflected`, `read_reflected`, `type_by_name`, `trim` ; **identités** : `StableIdentity` et son index qui refuse, `ObjectLink`, `Name`, `Authority`, `ReplicationGroup` ; **empreintes** `layout` et `content` ; le point d'extension « observateur de structure » (ci-dessous) | `crates/t3dd_ecs/Cargo.toml`, `crates/t3dd_ecs/src/lib.rs`, `src/entity/**`, `src/registry/**`, `src/storage/**`, `src/identity/**`, `src/fingerprint/**`, `crates/t3dd_ecs/tests/l3_*.rs` | L1 ; lot L3 (mémoire) de `core.md` ; lot L0 de `ordonnanceur.md` (`atomic_refcell`) | tests de §12 (handles, blocs, échange, réserve, identités, empreintes, part de stockage) ; essai du §10 repris en tests |
-| L4 changements | versions par type, colonne, bloc, ligne ; tranches suivies, suites allumées ; rebasage ; activations ; `written_in` ; journal de structure ; requêtes (`Query`, `RowAccess` jusqu'à 8), correspondance incrémentale, parcours | `crates/t3dd_ecs/src/change/**`, `src/query/**`, `crates/t3dd_ecs/tests/l4_*.rs` | L3 ; `t3dd_tasks` fusionnée (nœuds, contexte de tâche) | tests de rebasage, de marquage, de requêtes, `written_in_cases` et `written_in_allocates_nothing` (le banc `bench/ecs-changement` est à L9) |
-| L5 différé | `DeferredWriter`, voies par participant dans le monde et sortie rangée par bloc, clé par rang de bloc, remplacement des entités en attente, nœuds plan / magasins / entités et journal, `apply_nodes` par point d'application, `apply_deferred_now`, `CreationBatch` (sections, handles réservés, groupes, références locales), `ReduceInOrder`, ressources et `SettingsPublisher`, événements, arguments de commandes et `drain_sent_commands` | `crates/t3dd_ecs/src/deferred/**`, `src/resource/**`, `src/event/**`, `crates/t3dd_ecs/tests/l5_*.rs` | L4 (le journal, les versions) ; le nœud exclusif et `BlockOutput` de `t3dd_tasks` ; le trait `SettingsPublisher` (lot L1 de `reglages.md`) | `same_world_any_machine` (deux tailles de bloc ; 1, 2, 3, 8, 64 participants ; dix graines de mélange ; empreinte `layout` de L3) ; modèle naïf comparé sur une suite aléatoire ; `apply_plan_allocates_nothing`, `store_replay_allocates_nothing`, `drain_sent_commands_allocates_nothing` ; `log_overflow_keeps_step_readers_exact` |
-| L6 systèmes et macros | `SystemDecl`, `SystemInput`, accès, `conflicts`, nœuds de graphe (`FrameTask`) des systèmes, `run_system_alone`, `TestWorld` ; `#[derive(Component)]`, `#[derive(Resource)]`, `#[derive(Event)]`, `#[derive(SystemInputs)]`, `component_set!`, `#[system]`, diagnostics | `crates/t3dd_ecs/src/stage/**`, `crates/t3dd_ecs_macros/**`, `crates/t3dd_ecs/tests/l6_*.rs` | L5 ; L2 ; `t3dd_tasks` fusionnée | tests d'accès contrôlés (§12) ; alias, fonction auxiliaire, regroupement ; messages d'erreur vérifiés ; un système de chaque activation |
-| L7 placement | `Placement`, `GlobalPlacement` affine, `AttachedTo`, `HierarchyLinks`, table de hiérarchie (tenue par un observateur de structure inscrit à la création du monde), propagation par arbres sales et par niveaux et son étalonnage, téléportation | `crates/t3dd_ecs/src/spatial/**`, `crates/t3dd_ecs/tests/l7_*.rs` | L6 ; `Mat3` et `WorldPosition::offset_linear` de `core.md` | propagation comparée au calcul récursif dans les deux formes, résultats identiques au bit près ; cisaillement ; exactitude à 2⁴² ; `propagation_allocates_nothing` |
-| L8 commandes et intégration | commandes de §9, `WorldAccess`, empreintes, déclaration des réglages, branchement dans `p1-simulation` (composants et systèmes témoins) | `crates/t3dd_ecs/src/commands/**`, `src/settings/**`, `crates/t3dd_ecs/tests/l8_*.rs`, `examples/p1-simulation/src/world_demo/**` | L7 ; lots L1 et L2 de `commandes.md` ; `reglages.md` livré ; l'exemple créé par le design qui le porte | parité (C-8), couverture (C-9), C-2 sur `p1-simulation` |
+| L4 changements | versions par type, colonne, bloc, ligne ; tranches suivies, suites allumées ; rebasage ; activations ; `written_in` ; journal de structure ; requêtes (`Query`, `RowAccess` jusqu'à 8), correspondance incrémentale, parcours | `crates/t3dd_ecs/src/change/**`, `src/query/**`, `crates/t3dd_ecs/tests/l4_*.rs` | L3 ; `t3dd_tasks` fusionnée (nœuds, contexte de tâche) | tests de rebasage, de marquage, de requêtes, `written_in_cases`, `written_in_allocates_nothing` et `storage_share_not_in_step` (le banc `bench/ecs-changement` est à L9) |
+| L5 différé | `DeferredWriter`, voies par participant dans le monde et sortie rangée par bloc, clé par rang de bloc, remplacement des entités en attente, nœuds plan / magasins / entités et journal, `apply_nodes` par point d'application, `write_queued_now`, `CreationBatch` (sections, handles réservés, groupes), `ReduceInOrder`, ressources et `SettingsPublisher`, événements, arguments de commandes et `drain_sent_commands` | `crates/t3dd_ecs/src/deferred/**`, `src/resource/**`, `src/event/**`, `crates/t3dd_ecs/tests/l5_*.rs` | L4 (le journal, les versions) ; le nœud exclusif et `BlockOutput` de `t3dd_tasks` ; le trait `SettingsPublisher` (lot L1 de `reglages.md`) | `same_world_any_machine` (deux tailles de bloc ; 1, 2, 3, 8, 64 participants ; dix graines de mélange ; empreinte `layout` de L3) ; modèle naïf comparé sur une suite aléatoire ; `apply_plan_allocates_nothing`, `store_replay_allocates_nothing`, `drain_sent_commands_allocates_nothing` ; `log_overflow_keeps_step_readers_exact` |
+| L6 systèmes et macros | `SystemDecl`, `SystemNeed`, accès, `conflicts`, nœuds de graphe (`FrameTask`) des systèmes, `run_system_alone`, `TestWorld` ; `#[derive(Component)]`, `#[derive(Resource)]`, `#[derive(Event)]`, `#[derive(SystemNeeds)]`, `component_set!`, `#[system]`, diagnostics | `crates/t3dd_ecs/src/stage/**`, `crates/t3dd_ecs_macros/**`, `crates/t3dd_ecs/tests/l6_*.rs` | L5 ; L2 ; `t3dd_tasks` fusionnée | tests d'accès contrôlés (§12) ; alias, fonction auxiliaire, regroupement ; messages d'erreur vérifiés ; un système de chaque activation ; `storage_shares_released_with_graph` |
+| L7 placement | `Placement`, `GlobalPlacement` affine, `ParentLink`, `HierarchyLinks`, table de hiérarchie (tenue par un observateur de structure inscrit à la création du monde), propagation par arbres sales et par niveaux et son étalonnage, téléportation | `crates/t3dd_ecs/src/spatial/**`, `crates/t3dd_ecs/tests/l7_*.rs` | L6 ; `Mat3` et `WorldPosition::offset_linear` de `core.md` | propagation comparée au calcul récursif dans les deux formes, résultats identiques au bit près ; cisaillement ; exactitude à 2⁴² ; `propagation_allocates_nothing` |
+| L8 commandes et intégration | commandes de §9, `WorldRead` et `WorldAccess`, déclaration des réglages, branchement dans `p1-simulation` (composants et systèmes témoins) | `crates/t3dd_ecs/src/commands/**`, `src/settings/**`, `crates/t3dd_ecs/tests/l8_*.rs`, `examples/p1-simulation/src/world_demo/**` | L7 ; lots L1 et L2 de `commandes.md` ; `reglages.md` livré ; l'exemple créé par le design qui le porte | parité (C-8), couverture (C-9), C-2 sur `p1-simulation` |
 | L9 bancs | `bench/ecs-scaling`, `bench/ecs-structure`, `bench/ecs-changement`, `bench/ecs-hierarchie`, `bench/reflect`, `bench/macros-expansion` (fiches, commandes, résultats), par un agent de mesures | `bench/ecs-scaling/**`, `bench/ecs-structure/**`, `bench/ecs-changement/**`, `bench/ecs-hierarchie/**`, `bench/reflect/**`, `bench/macros-expansion/**` | L8 | C-4 mesuré ; seuils de §12 publiés ; étalonnage de la propagation comparé aux deux formes mesurées |
 
 Ordre : L1, puis L2 (pendant la relecture de L1, DEC-082) et L3 (L3 implémente `Reflect` pour

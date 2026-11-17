@@ -179,7 +179,7 @@ des autres designs »).
 couche 0  t3dd_base (StableId, IdSource), t3dd_alloc, t3dd_collections (FastMap, ContentHash, NameId),
           t3dd_journal
 couche 1  t3dd_reflect (lecteur à événements ReflectReader et parcours d'écriture, sans serde),
-          t3dd_ecs (World, CreationBatch, StableIdentity, Name, AttachedTo, Placement),
+          t3dd_ecs (World, CreationBatch, StableIdentity, Name, ParentLink, Placement),
           t3dd_tasks, t3dd_command (StepSink, gestes, historique générique), t3dd_settings,
           t3dd_frame, t3dd_module
           t3dd_scene   le document de scène, module « scene »
@@ -763,7 +763,7 @@ Chacune a sa carte ; aucune ne connaît les autres.
    `EntityHandle`, connus d'avance, dans un ordre qui ne dépend que de la table (le même à chaque
    partie) ;
 3. dès qu'une tranche de handles est réservée, le travail de fond remplit, **hors de la frame**, les
-   champs `entity_ref` et `AttachedTo` des objets de cette tranche vers n'importe quel objet déjà
+   champs `entity_ref` et `ParentLink` des objets de cette tranche vers n'importe quel objet déjà
    réservé ; un objet dont la cible n'est pas encore réservée attend la tranche suivante (les
    tranches suivent l'ordre « parents d'abord », donc un parent est toujours réservé avant ses
    enfants ; seules les références croisées entre champs `entity_ref` attendent) ; réservation et
@@ -791,7 +791,7 @@ réserve dans la même frontière, dans la tranche de son tampon d'édition (cap
 qui reçoit un **paquet** (§3.15) réserve elle-même, à sa frontière ou à son nœud S4.
 
 Chaque entité reçoit : les composants `authored` connus de l'objet ; `StableIdentity` ; `Name`
-si l'objet a un nom ; `AttachedTo` si l'objet a un parent ; son `Placement` (le monde calcule
+si l'objet a un nom ; `ParentLink` si l'objet a un parent ; son `Placement` (le monde calcule
 `GlobalPlacement` et `HierarchyLinks`, `ecs.md` §3.12). Rien de ce que l'ECS dérive n'est écrit
 par la scène.
 
@@ -2190,7 +2190,7 @@ interquartile des deux mesures s'écrit « dans le bruit » et ne tranche rien.
 | M11 zéro allocation trop large | promesse restreinte et testée : 0 au repos et pendant un geste (une et deux cibles, paquets dans des tampons recyclés) ; **une** allocation par pas nouveau, la boîte du pas de `commandes.md` | §6, §7, §12 |
 | M12 questions de l'étude | `Q-3`, `Q-4`, `Q-10` de `trillion3d-actions-et-mcp.md` | §2 |
 | mineurs | identifiants d'exemple tirés (bit de poids fort à 0) ; `plan` en `pub(crate)`, `resolve_ref` et `resolved_form` passent par le monde ; `scene.projection.set` au lieu d'`apply` ; provenances (`max_concurrent` 2 avec sa raison, `max_depth` à mesurer, `gesture_wait_ms` à mesurer, taille de page d'instantané et de bloc d'arène déclarées) ; petite machine (`memory.allowed_bytes`, `memory.pressure`) ; chiffres marqués ; fusion « le plus souvent », marquée ; tests nommés ; chaîne de `rustix` complète, dépendance Apple seule ; suppression et déplacement d'un fichier de scène | §2, §3.4, §3.8, §3.13, §4, §6, §9, §10, §12 |
-| alignements | noms d'`ecs.md` `15dd586` (`EntityHandle`, `AttachedTo`, `CreationBatch`, `BorrowedValue`) ; `reserve_entities` sur une tranche fournie ; références locales retirées ; en-tête aux commits du jour | partout |
+| alignements | noms d'`ecs.md` `15dd586` (`EntityHandle`, `AttachedTo`, devenu `ParentLink` à la seconde lecture de conformité d'`ecs.md`, `CreationBatch`, `BorrowedValue`) ; `reserve_entities` sur une tranche fournie ; références locales retirées ; en-tête aux commits du jour | partout |
 
 ### Seconde passe (2026-11-17) : ce qui a changé, et où
 
@@ -2303,7 +2303,7 @@ la passe, lues sur `develop` : `core.md` `1d68a3f`, `reglages.md` `41e2b07` et `
 | §3.15 : `DetachedColumn`, `CreationBatch` à sections et groupes, `EntityHandle::DANGLING`, `ObjectLink` (module `identity`), index qui refuse (`IdentityTaken`), `Clone` des composants `authored`, `type_by_name`, `read_reflected` par emprunt | **pris** (§3.6, §3.8, §3.10, §6) |
 | §3.14 : contrôle de version resserré sur le genre d'un champ existant | **pris** (§3.5) |
 | `ecs.apply.batch_budget_fraction` au lieu d'une durée | **pris** (§3.11, §9, §12) |
-| `15dd586` : noms (`EntityHandle`, `AttachedTo`, `CreationBatch`, `apply_creation_batch`, `BorrowedValue`) ; `reserve_entities` remplit une tranche fournie par l'appelant ; références locales retirées ; journal de structure jamais coupé dans un pas | **pris** partout ; la réservation se fait par tranches dans un tampon que le chargement possède (§3.11) ; la scène ne lit pas le journal de structure |
+| `15dd586` : noms (`EntityHandle`, `AttachedTo`, devenu `ParentLink` à la seconde lecture de conformité d'`ecs.md`, `CreationBatch`, `apply_creation_batch`, `BorrowedValue`) ; `reserve_entities` remplit une tranche fournie par l'appelant ; références locales retirées ; journal de structure jamais coupé dans un pas | **pris** partout ; la réservation se fait par tranches dans un tampon que le chargement possède (§3.11) ; la scène ne lit pas le journal de structure |
 
 **`core.md`** (`1d68a3f`) : `only_in = development` (§3.2 de `core.md`), `scan_types` lié par
 `t3dd_project` (son §3.10), `ContentHasher` par morceaux (son §3.4) — **pris** (§3.2, §3.8, §4).
