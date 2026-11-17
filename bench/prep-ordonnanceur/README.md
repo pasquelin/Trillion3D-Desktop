@@ -348,13 +348,16 @@ durent moins d'un pas de l'horloge (41,67 ns), est mesurée **par paquets** de f
   est chronométré seul, par sa propre paire de lectures de l'horloge ; dans une frame, les
   poussées partagent une paire (de `start` à `pushed`), les retraits une autre (de `pushed`
   à `done`). Le coût d'une paire (10 000 paires) est mesuré dans chaque voleur et dans le
-  propriétaire, à leur classe et sous la même forme de chronométrage que ce qu'ils mesurent,
-  avant la barrière de départ (`steal_clock_overhead_ns`, `owner_clock_overhead_ns` ; la
-  classe relue, `stealer_classes_read`, `owner_class_read`) : de 16 à 19 ns aux essais
-  (1.99.1 et 1.100.0), indicatif, environ 5 % d'un vol, du même ordre que la marge de 10 % de la règle. La
-  commande en retranche la moyenne du p50 des vols réussis, la moyenne ÷ n du p50 de la
-  poussée par élément, et la moyenne ÷ le nombre d'éléments retirés par frame qui en a
-  retiré (`popped_kept` ÷ `pop_frames_kept`) du p50 du retrait, avant d'en tirer les seuils ;
+  propriétaire, à leur classe et par une même fonction (`end.duration_since(start)`, ce
+  qu'est aussi `start.elapsed()`), avant la barrière de départ (`steal_clock_overhead_ns`,
+  `owner_clock_overhead_ns` ; la classe relue, `stealer_classes_read`, `owner_class_read`) :
+  de 16 à 19 ns aux essais (1.99.1 et 1.100.0), indicatif, environ 5 % d'un vol, du même
+  ordre que la marge de 10 % de la règle. Un écart de plus de 250 ns (`cut_ns`) n'est pas le
+  coût des lectures mais une interruption entre elles (machine chargée) : il est écarté de la
+  moyenne retranchée (`kept_mean`), compté et publié à part (`left_out` : nombre et plus
+  grand écart). La commande en retranche cette moyenne du p50 des vols réussis, la moyenne
+  ÷ n du p50 de la poussée par élément, et la moyenne ÷ le nombre d'éléments retirés par
+  frame qui en a retiré (`popped_kept` ÷ `pop_frames_kept`) du p50 du retrait, avant d'en tirer les seuils ;
   elle publie chaque valeur et chaque seuil avec et sans l'horloge
   (`engine_queue_at_most_push_plus_pop_ns`, `engine_queue_at_most_steal_ns`, et leurs
   `…_with_the_clock`). Allocations par frame (tout le
@@ -681,6 +684,7 @@ endroit) :
 | les limites d'une machine au repos pour les démarrages calmes de B4 (charge 400 %, pression thermique 0) | `src/main.rs` | ce ne sont pas des valeurs du banc : celles de `bench-runner`, lues par ses réglages `T3DD_BENCH_LOAD_LIMIT_PERCENT` et `T3DD_BENCH_THERMAL_PRESSURE_LIMIT` avec ses défauts ; un test compare ces défauts à ceux de `bench/shared/src/lib.rs` |
 | la résolution 1/32 des histogrammes | `probe/src/stats.rs` | définit l'outil de comptage ; publiée avec chaque histogramme |
 | 10 000 paires de lectures pour le coût de l'horloge | `probe/src/stats.rs` | assez pour en lire le p99 ; publié ; sa moyenne n'est retranchée que des vols, des poussées et des retraits de C1, mesurée dans les threads qui les chronomètrent (partie C) |
+| 250 ns, l'écart d'une paire de lectures au-delà duquel c'est une interruption (`CLOCK_GAP_CUT_NS`) | `probe/src/stats.rs` | six pas de l'horloge de la machine (41,67 ns), quand une paire en coûte zéro ou un : ce qui est au-delà n'est pas le coût de l'horloge ; écarté de la moyenne retranchée, compté et publié (`cut_ns`, `left_out`) |
 | la constante qui dérive de la graine la suite des côtés des séries « seuls » de A (`SIDES_SEED`) | `probe/src/placement.rs` | sépare cette suite de celle qui mélange les modes ; toute valeur non nulle conviendrait |
 | la suite pseudo-aléatoire de l'ordre (SplitMix64) | `probe/src/order.rs` | définit le tirage ; la graine, elle, est un réglage |
 
@@ -757,9 +761,11 @@ Estimée à l'écriture, pas mesurée (un essai à blanc ne dure qu'environ une 
   de `chili`, les voleurs de C1) compte avec le reste — c'est voulu, c'est ce que paierait le
   moteur.
 - Les durées sont prises par deux lectures de l'horloge, dont le coût est publié
-  (`clock_overhead_ns`) : pour C, du même ordre que l'opération mesurée ; il est mesuré dans
-  les threads de C1 et retranché de leurs vols, poussées et retraits avant d'en tirer les
-  seuils (le retrait : par la moyenne des éléments retirés par frame, pas paquet par paquet).
+  (`clock_overhead_ns` pour B ; `steal_clock_overhead_ns` et `owner_clock_overhead_ns` pour
+  C) : pour C, du même ordre que l'opération mesurée ; il est mesuré dans les threads de C1
+  et retranché de leurs vols, poussées et retraits avant d'en tirer les seuils (le retrait :
+  par la moyenne des éléments retirés par frame, pas paquet par paquet), sans les écarts
+  d'une interruption (au-delà de 250 ns, publiés à part).
 - Indicatif, essai à blanc : à n = 64, `crossbeam-deque` tient dans son tampon initial et
   alloue tantôt, tantôt non ; publié sans verdict (voir partie C).
 - E2 lu sans le résultat principal : valeurs publiées sans comparaison.

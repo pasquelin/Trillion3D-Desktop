@@ -19,13 +19,7 @@ pub fn now_ns() -> u64 {
     to_u64(origin.elapsed().as_nanos())
 }
 
-/// A count of a [`std::time::Duration`] (`as_nanos`, `as_micros`, `as_millis`) as a `u64`: a
-/// process does not run for 584 years, so the nanoseconds fit; one that would not saturates
-/// rather than wraps.
-#[inline]
-pub fn to_u64(count: u128) -> u64 {
-    u64::try_from(count).unwrap_or(u64::MAX)
-}
+pub use crate::count::to_u64;
 
 /// The allocations and reallocations of the whole process since it started.
 pub fn allocations() -> u64 {
@@ -189,19 +183,45 @@ impl Histogram {
 /// figure is, not a setting (README.md, « Ce qui n'est pas un réglage »).
 pub const CLOCK_OVERHEAD_READS: usize = 10_000;
 
-/// The cost of reading the clock twice in a row on the calling thread (ns, the [`summary`] of
-/// [`CLOCK_OVERHEAD_READS`] pairs, in the form `end.duration_since(start)`): what each timing
-/// taken around one operation carries on top of it. Published; for C1 the owner measures it in
-/// its own thread, and the bench's command subtracts its mean from the pushes and the pops
-/// before it draws their threshold (README.md, « Partie C »).
-pub fn clock_overhead() -> Value {
-    let mut gaps: Vec<f64> = Vec::with_capacity(CLOCK_OVERHEAD_READS);
+/// A gap of a pair of reads of the clock above this (ns) is not the cost of the reads but an
+/// interruption between them (the thread taken off its core): it is left out of `kept_mean`, the
+/// mean the bench's command subtracts, and counted apart. Six steps of the reference machine's
+/// clock (41.67 ns), where a pair costs none or one step. Part of what the figure is, not a
+/// setting (README.md, « Ce qui n'est pas un réglage »).
+const CLOCK_GAP_CUT_NS: f64 = 250.0;
+
+/// The gaps (ns) of [`CLOCK_OVERHEAD_READS`] pairs of reads of the clock in a row on the calling
+/// thread, in the form `end.duration_since(start)` (which `start.elapsed()` is too): what each
+/// timing taken around one operation carries on top of it.
+pub fn clock_gaps() -> Vec<f64> {
+    let mut gaps = Vec::with_capacity(CLOCK_OVERHEAD_READS);
     for _ in 0..CLOCK_OVERHEAD_READS {
         let start = Instant::now();
         let end = Instant::now();
         gaps.push(end.duration_since(start).as_nanos() as f64);
     }
-    summary(&mut gaps)
+    gaps
+}
+
+/// The [`summary`] of gaps of [`clock_gaps`] (of one thread, or of several put together), with
+/// the mean of those at most [`CLOCK_GAP_CUT_NS`] (`kept_mean`) and the count and the largest of
+/// those left out (`left_out`).
+pub fn clock_summary(gaps: &mut [f64]) -> Value {
+    let mut result = summary(gaps);
+    // `summary` sorted the gaps: those kept come first.
+    let (kept, left_out) = gaps.split_at(gaps.partition_point(|g| *g <= CLOCK_GAP_CUT_NS));
+    result["kept_mean"] = json!(kept.iter().sum::<f64>() / kept.len() as f64);
+    result["cut_ns"] = json!(CLOCK_GAP_CUT_NS);
+    result["left_out"] = json!({ "count": left_out.len(), "max": left_out.last() });
+    result
+}
+
+/// The cost of reading the clock twice in a row on the calling thread ([`clock_summary`] of
+/// [`clock_gaps`]). Published; for C1 every thread that times measures it in itself, and the
+/// bench's command subtracts its `kept_mean` before it draws the thresholds (README.md,
+/// « Partie C »).
+pub fn clock_overhead() -> Value {
+    clock_summary(&mut clock_gaps())
 }
 
 #[cfg(test)]
@@ -242,5 +262,19 @@ mod tests {
         assert_eq!(s["p50"], 10.0);
         assert_eq!(s["iqr"], 10.0);
         assert_eq!(summary(&mut []), json!({ "count": 0 }));
+    }
+
+    #[test]
+    fn an_interruption_is_left_out_of_the_kept_mean_of_the_clock() {
+        // 6 000 pairs of no step, 4 000 of one, and one interrupted for 1 ms among them.
+        let mut gaps: Vec<f64> = [0.0, 41.67].repeat(4_000);
+        gaps.extend([0.0; 2_000]);
+        gaps.insert(5_000, 1e6);
+        let s = clock_summary(&mut gaps);
+        assert!((s["kept_mean"].as_f64().unwrap_or(0.0) - 16.668).abs() < 1e-6);
+        assert!(s["mean"].as_f64().unwrap_or(0.0) > 100.0);
+        assert_eq!(s["left_out"], json!({ "count": 1, "max": 1e6 }));
+        let s = clock_summary(&mut [0.0, 41.67]);
+        assert_eq!(s["left_out"], json!({ "count": 0, "max": null }));
     }
 }

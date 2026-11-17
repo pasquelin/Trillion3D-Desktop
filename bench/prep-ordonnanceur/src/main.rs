@@ -25,6 +25,9 @@
 //! - part F copies the witness (`weight/`) under the root's `target/` and times its builds;
 //! - it applies the demand's rules to what was measured (`rules.rs`).
 
+// The probe's conversion of a count of a `Duration`, one file for both.
+#[path = "../probe/src/count.rs"]
+mod count;
 // The probe's shuffle, one file for both: the order of A5 is drawn the same way.
 #[path = "../probe/src/order.rs"]
 mod order;
@@ -150,17 +153,21 @@ fn not_at_rest(
         because.push("a trial does not wait for a quiet machine".to_owned());
     }
     for (when, conditions) in readings {
-        let load = &conditions["load_percent"];
-        if load.as_u64().is_none_or(|l| l >= load_limit) {
-            because.push(format!(
+        match conditions["load_percent"].as_u64() {
+            None => because.push(format!("the load {when} the calm starts was not read")),
+            Some(load) if load >= load_limit => because.push(format!(
                 "the load {when} the calm starts was {load} %, the limit {load_limit} %"
-            ));
+            )),
+            Some(_) => {}
         }
-        let level = &conditions["thermal_pressure_level"];
-        if level.as_u64().is_none_or(|l| l > thermal_limit) {
-            because.push(format!(
+        match conditions["thermal_pressure_level"].as_u64() {
+            None => because.push(format!(
+                "the thermal pressure {when} the calm starts was not read"
+            )),
+            Some(level) if level > thermal_limit => because.push(format!(
                 "the thermal pressure {when} the calm starts was {level}, over the limit of {thermal_limit}"
-            ));
+            )),
+            Some(_) => {}
         }
         for key in ["compilers_running", "benches_or_measured_programs_running"] {
             let running = &conditions[key];
@@ -992,7 +999,15 @@ mod tests {
         );
         // Unread values, a hot machine, a compiler: each one a reason.
         let unread = json!({ "thermal_pressure_level": 1, "compilers_running": ["rustc"] });
-        assert_eq!(at(false, &unread, &quiet).len(), 4);
+        let because = at(false, &unread, &quiet);
+        assert_eq!(because.len(), 4);
+        assert_eq!(because[0], "the load before the calm starts was not read");
+        let unread_level = json!({ "load_percent": 120, "compilers_running": [],
+            "benches_or_measured_programs_running": [] });
+        assert_eq!(
+            at(false, &quiet, &unread_level),
+            ["the thermal pressure after the calm starts was not read"]
+        );
     }
 
     /// The release profile pinned by `--config` is the one of the probe's manifest, and of the

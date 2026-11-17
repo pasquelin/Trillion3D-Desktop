@@ -13,9 +13,9 @@
 //! per push, per pop and per steal are sums over a packet, divided by their count; the frames
 //! after the last full packet run and are not kept. Each steal is timed alone, by its own pair
 //! of reads of the clock; a frame's pushes share one pair, and its pops another. The cost of a
-//! pair is measured in each thread that times, at its class, in the form it times with, before
-//! the start, and published beside: the bench's command subtracts it before it draws the
-//! thresholds.
+//! pair is measured in each thread that times, at its class, by one function for all
+//! (`stats::clock_gaps`), before the start, and published beside: the bench's command subtracts
+//! its mean without the interruptions (`kept_mean`) before it draws the thresholds.
 //!
 //! The series (C1 at each size, C2 and C3 at each count of producers) run in an order drawn from
 //! the seed the bench's command gives.
@@ -23,7 +23,10 @@
 use crate::args::Args;
 use crate::order;
 use crate::platform::{self, Class};
-use crate::stats::{CLOCK_OVERHEAD_READS, Histogram, allocations, clock_overhead, summary, to_u64};
+use crate::stats::{
+    CLOCK_OVERHEAD_READS, Histogram, allocations, clock_gaps, clock_overhead, clock_summary,
+    summary, to_u64,
+};
 use crossbeam_deque::{Injector, Steal, Worker};
 use crossbeam_queue::ArrayQueue;
 use serde_json::{Value, json};
@@ -132,17 +135,6 @@ const NOT_KEPT: u64 = u64::MAX;
 /// The outcomes of a steal, as C1 counts them: success, empty, retry.
 const OUTCOMES: usize = 3;
 
-/// The gaps (ns) of [`CLOCK_OVERHEAD_READS`] pairs of reads of the clock in the form that times
-/// each steal of C1 (`start.elapsed()`), on the calling thread.
-fn steal_clock_gaps() -> Vec<f64> {
-    let mut gaps = Vec::with_capacity(CLOCK_OVERHEAD_READS);
-    for _ in 0..CLOCK_OVERHEAD_READS {
-        let start = Instant::now();
-        gaps.push(start.elapsed().as_nanos() as f64);
-    }
-    gaps
-}
-
 /// Nanoseconds and count of the timings of one packet.
 #[derive(Clone, Copy, Default)]
 struct Sum {
@@ -197,7 +189,7 @@ fn worker_and_stealers(
                 scope.spawn(move || {
                     let _posed = platform::pose(Class::Interactive);
                     // The cost of the pair of reads around each steal, here, before the start.
-                    let clock = steal_clock_gaps();
+                    let clock = clock_gaps();
                     let class = platform::read_class();
                     // The time per steal of each packet, by outcome; at most one per packet.
                     let mut per_steal: [Vec<f64>; OUTCOMES] =
@@ -353,7 +345,7 @@ fn worker_and_stealers(
             "per full packet of frames: the sum of the packet's timings divided by their count (per stealer for the steals); the statistics are over the packets; the cost of the clock is included here: one pair of reads per steal (steal_clock_overhead_ns, measured in every stealer), one per frame for the pushes and one per frame that popped for the pops (owner_clock_overhead_ns, measured in the owner)"
         );
         result["stealer_classes_read"] = json!(classes);
-        result["steal_clock_overhead_ns"] = summary(&mut steal_clock);
+        result["steal_clock_overhead_ns"] = clock_summary(&mut steal_clock);
         result["steal_success_ns"] = summary(success);
         result["steal_empty_ns"] = summary(empty);
         result["steal_retry_ns"] = summary(retry);

@@ -819,16 +819,17 @@ fn queues(c: &Value) -> Value {
         .map(|x| json!({ "producers": x["producers"], "allocations_per_1000_items": x["allocations_per_1000_items"] }))
         .collect();
     // Each figure of C1 carries the cost of its reads of the clock, whose mean the probe measured
-    // in the thread that timed it, at its class and in its form, before the start; it is taken
-    // off before the thresholds are drawn. A steal carries one pair; a frame's pushes share one
+    // in the thread that timed it, at its class and by one function for all, before the start,
+    // the gaps of an interruption left out (`kept_mean`); it is taken off before the thresholds
+    // are drawn. A steal carries one pair; a frame's pushes share one
     // (start to pushed), so a push carries its mean ÷ n; a frame's pops share one (pushed to
     // done), so a pop carries its mean ÷ the items popped per frame that popped.
     let less = |value: Option<f64>, clock: Option<f64>| value.zip(clock).map(|(v, k)| v - k);
     let thresholds: Vec<Value> = c1
         .iter()
         .map(|x| {
-            let owner_clock = x["owner_clock_overhead_ns"]["mean"].as_f64();
-            let steal_clock = x["steal_clock_overhead_ns"]["mean"].as_f64();
+            let owner_clock = x["owner_clock_overhead_ns"]["kept_mean"].as_f64();
+            let steal_clock = x["steal_clock_overhead_ns"]["kept_mean"].as_f64();
             let popped_per_frame = x["popped_kept"]
                 .as_f64()
                 .zip(x["pop_frames_kept"].as_f64().filter(|f| *f > 0.0))
@@ -847,8 +848,10 @@ fn queues(c: &Value) -> Value {
             let steal_less_clock = less(steal, steal_clock);
             json!({
                 "items_per_frame": x["items_per_frame"],
-                "owner_clock_overhead_mean_ns": owner_clock,
-                "steal_clock_overhead_mean_ns": steal_clock,
+                "owner_clock_overhead_kept_mean_ns": owner_clock,
+                "owner_clock_gaps_left_out": x["owner_clock_overhead_ns"]["left_out"],
+                "steal_clock_overhead_kept_mean_ns": steal_clock,
+                "steal_clock_gaps_left_out": x["steal_clock_overhead_ns"]["left_out"],
                 "push_p50_ns": push,
                 "push_p50_less_the_clock_ns": push_less_clock,
                 "pop_p50_ns": pop,
@@ -881,7 +884,7 @@ fn queues(c: &Value) -> Value {
         "thresholds_for_bench_ordonnanceur": thresholds,
         "c3": bounded_queue(c),
         "rule": format!(
-            "C1 allocates if at least one allocation falls on the frames kept at {sizes} items (the other sizes published without a verdict); the design keeps its own queues if C1 allocates and C2 does for every producer count; the thresholds are {} of C1's, per item and per steal, each read per full packet of frames, less the mean cost of the reads of the clock each carries, measured in the threads that timed (the thresholds with that cost published beside)",
+            "C1 allocates if at least one allocation falls on the frames kept at {sizes} items (the other sizes published without a verdict); the design keeps its own queues if C1 allocates and C2 does for every producer count; the thresholds are {} of C1's, per item and per steal, each read per full packet of frames, less the mean cost of the reads of the clock each carries, measured in the threads that timed, its gaps above the probe's cut (cut_ns) left out as interruptions (the thresholds with that cost published beside)",
             percent(QUEUE_THRESHOLD)
         ),
     })
@@ -1417,9 +1420,10 @@ mod tests {
         // 64 does not allocate, 1000 does: the rule holds.
         let mut at_1000 = c1(1000, 3);
         at_1000["steal_success_ns"] = json!({ "p50": 116.5 });
-        at_1000["steal_clock_overhead_ns"] = json!({ "mean": 16.5 });
+        // The mean without the interruptions is the one taken off, not the raw one.
+        at_1000["steal_clock_overhead_ns"] = json!({ "mean": 116.5, "kept_mean": 16.5 });
         // The owner's pair: 20 ns, shared by 1 000 pushes, and by 500 pops a frame that popped.
-        at_1000["owner_clock_overhead_ns"] = json!({ "mean": 20.0 });
+        at_1000["owner_clock_overhead_ns"] = json!({ "mean": 120.0, "kept_mean": 20.0 });
         at_1000["push_ns_per_item"] = json!({ "p50": 3.02 });
         at_1000["pop_ns_per_item"] = json!({ "p50": 2.04 });
         at_1000["pop_frames_kept"] = json!(10);
