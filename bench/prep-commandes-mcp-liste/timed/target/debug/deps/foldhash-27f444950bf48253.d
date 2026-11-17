@@ -1,0 +1,10 @@
+/Users/pasquelin/Applications/Trillion3D/Trillion3D-Desktop/.claude/worktrees/p1-prep-commandes/bench/prep-commandes-mcp-liste/timed/target/debug/deps/foldhash-27f444950bf48253.d: /Users/pasquelin/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/foldhash-0.2.0/src/lib.rs /Users/pasquelin/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/foldhash-0.2.0/src/fast.rs /Users/pasquelin/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/foldhash-0.2.0/src/quality.rs /Users/pasquelin/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/foldhash-0.2.0/src/seed.rs
+
+/Users/pasquelin/Applications/Trillion3D/Trillion3D-Desktop/.claude/worktrees/p1-prep-commandes/bench/prep-commandes-mcp-liste/timed/target/debug/deps/libfoldhash-27f444950bf48253.rlib: /Users/pasquelin/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/foldhash-0.2.0/src/lib.rs /Users/pasquelin/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/foldhash-0.2.0/src/fast.rs /Users/pasquelin/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/foldhash-0.2.0/src/quality.rs /Users/pasquelin/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/foldhash-0.2.0/src/seed.rs
+
+/Users/pasquelin/Applications/Trillion3D/Trillion3D-Desktop/.claude/worktrees/p1-prep-commandes/bench/prep-commandes-mcp-liste/timed/target/debug/deps/libfoldhash-27f444950bf48253.rmeta: /Users/pasquelin/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/foldhash-0.2.0/src/lib.rs /Users/pasquelin/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/foldhash-0.2.0/src/fast.rs /Users/pasquelin/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/foldhash-0.2.0/src/quality.rs /Users/pasquelin/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/foldhash-0.2.0/src/seed.rs
+
+/Users/pasquelin/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/foldhash-0.2.0/src/lib.rs:
+/Users/pasquelin/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/foldhash-0.2.0/src/fast.rs:
+/Users/pasquelin/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/foldhash-0.2.0/src/quality.rs:
+/Users/pasquelin/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/foldhash-0.2.0/src/seed.rs:

@@ -1,0 +1,65 @@
+# The measured program of the preparatory bench `prep-commandes-mcp-liste` (README.md of
+# the bench): an MCP server of `rmcp` that lists a synthetic catalogue and calls an echo
+# tool, against a witness that serves the same answers already serialized, over standard
+# input and output and over HTTP in streams (`hyper`). Built in release, at the CPU level of
+# the machine, by the bench's command; built a second time with the counting allocator
+# (feature `count-allocations`), for the allocations only.
+#
+# A project of its own, outside the engine's workspace (its own `[workspace]` table).
+
+[package]
+name = "prep-commandes-mcp-liste-timed"
+version = "0.0.0"
+edition = "2024"
+rust-version = "1.99"
+publish = false
+
+[workspace]
+
+[features]
+count-allocations = ["prep-commandes-probe/count-allocations"]
+
+# The versions and options of the demand (docs/plan/P1-bancs-preparatoires/commandes.md).
+[dependencies]
+rmcp = { version = "=3.10.0", default-features = false, features = ["server", "transport-io", "transport-streamable-http-server"] }
+tokio = { version = "=1.54.1", default-features = false, features = ["rt", "net", "io-util", "io-std", "time", "sync"] }
+hyper = { version = "=1.12.0", default-features = false, features = ["server", "http1"] }
+hyper-util = { version = "=0.1.21", default-features = false, features = ["tokio", "server", "http1"] }
+serde = { version = "=1.0.229", features = ["derive"] }
+serde_json = { version = "=1.0.154", features = ["preserve_order"] }
+# The glue between `hyper` and the service of `rmcp`, already in the graph of `rmcp`: the
+# types of a request and of a body, and the trait of its service. Pinned at the versions
+# `rmcp` resolves to.
+http = "=1.5.0"
+http-body = "=1.1.0"
+http-body-util = "=0.1.5"
+bytes = "=1.12.1"
+tower-service = "=0.3.3"
+prep-commandes-probe = { path = "../../prep-commandes-common/probe" }
+
+# The release profile of the engine (root Cargo.toml, T-BUILD-1), restated: the profiles of
+# the root do not apply to a project outside the workspace. The bench's command gives it
+# again by `--config`.
+[profile.release]
+opt-level = 3
+lto = "fat"
+codegen-units = 1
+panic = "abort"
+strip = "symbols"
+
+# The lints of the engine's workspace (root Cargo.toml), restated.
+[lints.rust]
+unsafe_code = "forbid"
+missing_docs = "warn"
+unused_must_use = "deny"
+
+[lints.clippy]
+all = { level = "warn", priority = -1 }
+dbg_macro = "deny"
+todo = "warn"
+unwrap_used = "warn"
+expect_used = "warn"
+allow_attributes_without_reason = "deny"
+mem_forget = "deny"
+undocumented_unsafe_blocks = "deny"
+multiple_unsafe_ops_per_block = "deny"

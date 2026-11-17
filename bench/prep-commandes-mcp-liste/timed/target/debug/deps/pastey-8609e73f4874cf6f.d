@@ -1,0 +1,9 @@
+/Users/pasquelin/Applications/Trillion3D/Trillion3D-Desktop/.claude/worktrees/p1-prep-commandes/bench/prep-commandes-mcp-liste/timed/target/debug/deps/pastey-8609e73f4874cf6f.d: /Users/pasquelin/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/pastey-0.2.3/src/lib.rs /Users/pasquelin/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/pastey-0.2.3/src/attr.rs /Users/pasquelin/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/pastey-0.2.3/src/error.rs /Users/pasquelin/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/pastey-0.2.3/src/segment.rs /Users/pasquelin/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/pastey-0.2.3/src/../README.md
+
+/Users/pasquelin/Applications/Trillion3D/Trillion3D-Desktop/.claude/worktrees/p1-prep-commandes/bench/prep-commandes-mcp-liste/timed/target/debug/deps/libpastey-8609e73f4874cf6f.dylib: /Users/pasquelin/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/pastey-0.2.3/src/lib.rs /Users/pasquelin/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/pastey-0.2.3/src/attr.rs /Users/pasquelin/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/pastey-0.2.3/src/error.rs /Users/pasquelin/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/pastey-0.2.3/src/segment.rs /Users/pasquelin/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/pastey-0.2.3/src/../README.md
+
+/Users/pasquelin/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/pastey-0.2.3/src/lib.rs:
+/Users/pasquelin/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/pastey-0.2.3/src/attr.rs:
+/Users/pasquelin/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/pastey-0.2.3/src/error.rs:
+/Users/pasquelin/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/pastey-0.2.3/src/segment.rs:
+/Users/pasquelin/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/pastey-0.2.3/src/../README.md:

@@ -1,0 +1,10 @@
+/Users/pasquelin/Applications/Trillion3D/Trillion3D-Desktop/.claude/worktrees/p1-prep-commandes/bench/prep-commandes-mcp-liste/timed/target/debug/deps/autocfg-e0cf5f399707145b.d: /Users/pasquelin/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/autocfg-1.5.1/src/lib.rs /Users/pasquelin/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/autocfg-1.5.1/src/error.rs /Users/pasquelin/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/autocfg-1.5.1/src/rustc.rs /Users/pasquelin/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/autocfg-1.5.1/src/version.rs
+
+/Users/pasquelin/Applications/Trillion3D/Trillion3D-Desktop/.claude/worktrees/p1-prep-commandes/bench/prep-commandes-mcp-liste/timed/target/debug/deps/libautocfg-e0cf5f399707145b.rlib: /Users/pasquelin/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/autocfg-1.5.1/src/lib.rs /Users/pasquelin/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/autocfg-1.5.1/src/error.rs /Users/pasquelin/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/autocfg-1.5.1/src/rustc.rs /Users/pasquelin/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/autocfg-1.5.1/src/version.rs
+
+/Users/pasquelin/Applications/Trillion3D/Trillion3D-Desktop/.claude/worktrees/p1-prep-commandes/bench/prep-commandes-mcp-liste/timed/target/debug/deps/libautocfg-e0cf5f399707145b.rmeta: /Users/pasquelin/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/autocfg-1.5.1/src/lib.rs /Users/pasquelin/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/autocfg-1.5.1/src/error.rs /Users/pasquelin/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/autocfg-1.5.1/src/rustc.rs /Users/pasquelin/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/autocfg-1.5.1/src/version.rs
+
+/Users/pasquelin/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/autocfg-1.5.1/src/lib.rs:
+/Users/pasquelin/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/autocfg-1.5.1/src/error.rs:
+/Users/pasquelin/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/autocfg-1.5.1/src/rustc.rs:
+/Users/pasquelin/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/autocfg-1.5.1/src/version.rs:
