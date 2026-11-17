@@ -363,25 +363,20 @@ fn per_value<T: Kind>(
     out: &mut Vec<Value>,
 ) -> Result<(), String> {
     let sets = timing_sets::<T>(count, seed);
-    let mut buffers: Vec<String> = Vec::new();
-    for _ in 0..sets.len() * WRITERS.len() {
-        buffers.push(String::with_capacity(count * 32));
-    }
+    let mut buffers: Vec<String> = (0..sets.len() * WRITERS.len())
+        .map(|_| String::with_capacity(count * 32))
+        .collect();
+    let pairs = sets
+        .iter()
+        .flat_map(|(set, values)| WRITERS.map(move |name| (*set, values.as_slice(), name)));
     let mut cases = Vec::new();
-    let mut slots = buffers.iter_mut();
-    for (set, values) in &sets {
-        for name in WRITERS {
-            let Some(buffer) = slots.next() else {
-                return Err("one buffer per case".into());
-            };
-            let values = values.as_slice();
-            cases.push(Timed::new(format!("{}/{set}/{name}", T::NAME), move || {
-                if pass(name, values, buffer) == 0 {
-                    return Err("nothing written".into());
-                }
-                Ok(())
-            }));
-        }
+    for ((set, values, name), buffer) in pairs.zip(buffers.iter_mut()) {
+        cases.push(Timed::new(format!("{}/{set}/{name}", T::NAME), move || {
+            if pass(name, values, buffer) == 0 {
+                return Err("nothing written".into());
+            }
+            Ok(())
+        }));
     }
     for mut timing in timing::measure(&mut cases, p, &format!("floats {}", T::NAME))? {
         timing["values_per_pass"] = json!(count);
@@ -451,7 +446,7 @@ pub fn whole_file(scene: &Scene, p: Protocol) -> Result<Value, String> {
     let reference = WRITERS
         .iter()
         .position(|n| *n == "std-debug")
-        .and_then(|k| outputs.get(k).cloned());
+        .and_then(|k| outputs.get(k));
     let mut files = Vec::new();
     for ((name, out), mut timing) in WRITERS.iter().zip(&outputs).zip(timings) {
         let read = events::read_whole(out, events::Form::Direct);
@@ -459,7 +454,7 @@ pub fn whole_file(scene: &Scene, p: Protocol) -> Result<Value, String> {
             return Err(problem);
         }
         timing["bytes"] = json!(out.len());
-        timing["same_bytes_as_std_debug"] = json!(reference.as_deref() == Some(out.as_str()));
+        timing["same_bytes_as_std_debug"] = json!(reference == Some(out));
         files.push(timing);
     }
     Ok(json!({

@@ -50,11 +50,11 @@ pub fn quantile(sorted: &[f64], q: f64) -> f64 {
 
 /// Median, quartiles, interquartile range, 95th percentile, extremes and count.
 pub fn stats(samples: &[f64]) -> Value {
-    let mut sorted = samples.to_vec();
-    sorted.sort_by(f64::total_cmp);
-    if sorted.is_empty() {
+    if samples.is_empty() {
         return Value::Null;
     }
+    let mut sorted = samples.to_vec();
+    sorted.sort_by(f64::total_cmp);
     let (q1, median, q3) = (
         quantile(&sorted, 0.25),
         quantile(&sorted, 0.5),
@@ -101,6 +101,25 @@ fn median(stats: &Value) -> Option<f64> {
 struct Entry {
     label: String,
     stats: Value,
+}
+
+impl Entry {
+    /// The entry `id` of `by_id`, labelled by its id.
+    fn of(by_id: &BTreeMap<String, Value>, id: &str) -> Option<Self> {
+        by_id.get(id).map(|stats| Entry {
+            label: id.to_owned(),
+            stats: stats.clone(),
+        })
+    }
+}
+
+/// The whole numbers of a JSON list; what is not one is left out.
+fn whole_numbers(list: &Value) -> Vec<u64> {
+    list.as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(Value::as_u64)
+        .collect()
 }
 
 /// Two entries compared: medians, ratio, and whether the gap is past the noise. `ratio_b_over_a`
@@ -247,33 +266,22 @@ fn q_sc2(raw: &Value, comparisons: &mut Vec<Value>) -> Value {
         by_id.insert(id.clone(), stats(&samples_of(t, "samples_ns_per_pass")));
         samples.insert(id, t["samples_ns_per_pass"].clone());
     }
-    let entry = |id: &str| {
-        by_id.get(id).map(|s| Entry {
-            label: id.to_owned(),
-            stats: s.clone(),
-        })
-    };
-    let chunks: Vec<u64> = raw["chunks"]
-        .as_array()
-        .into_iter()
-        .flatten()
-        .filter_map(Value::as_u64)
-        .collect();
-    let threads: Vec<u64> = raw["threads"]
-        .as_array()
-        .into_iter()
-        .flatten()
-        .filter_map(Value::as_u64)
-        .collect();
+    let chunks = whole_numbers(&raw["chunks"]);
+    let threads = whole_numbers(&raw["threads"]);
     let fewest = threads.iter().copied().min().unwrap_or(1);
     let most = threads.iter().copied().max().unwrap_or(1);
-    if let (Some(a), Some(b)) = (entry("cut/memmem"), entry("cut/lines")) {
+    if let (Some(a), Some(b)) = (
+        Entry::of(&by_id, "cut/memmem"),
+        Entry::of(&by_id, "cut/lines"),
+    ) {
         comparisons.extend(compare(
             "Q-SC2 rule 7: cut by memmem against the loop over lines",
             &a,
             &b,
         ));
     }
+    let cut_medians =
+        ["lines", "memmem"].map(|cut| (cut, by_id.get(&format!("cut/{cut}")).and_then(median)));
     let mut forms = Vec::new();
     for form in ["toml_parser/value-events", "serde_json/jsonl"] {
         let mut per_chunk = Vec::new();
@@ -293,12 +301,8 @@ fn q_sc2(raw: &Value, comparisons: &mut Vec<Value>) -> Value {
                     "samples_ns_per_pass": samples.get(&id),
                 });
                 if form.starts_with("toml_parser") {
-                    for cut in ["lines", "memmem"] {
-                        let share = by_id
-                            .get(&format!("cut/{cut}"))
-                            .and_then(median)
-                            .zip(median(s))
-                            .map(|(c, r)| c / (c + r));
+                    for (cut, cut_median) in cut_medians {
+                        let share = cut_median.zip(median(s)).map(|(c, r)| c / (c + r));
                         row[format!("share_of_cut_by_{cut}")] = json!(share);
                     }
                 }
@@ -309,14 +313,19 @@ fn q_sc2(raw: &Value, comparisons: &mut Vec<Value>) -> Value {
         forms.push(json!({ "form": form, "chunks": per_chunk }));
     }
     // Rule 3, on toml_parser at the most threads.
-    let at_most: Vec<(u64, f64, Value)> = chunks
+    let at_most: Vec<(u64, f64, Entry)> = chunks
         .iter()
         .filter_map(|&c| {
             let s = by_id.get(&format!("toml_parser/value-events/parallel/{c}/{most}"))?;
             let base = by_id
                 .get(&format!("toml_parser/value-events/parallel/{c}/{fewest}"))
                 .and_then(median)?;
-            Some((c, base / median(s)?, s.clone()))
+            let speedup = base / median(s)?;
+            let entry = Entry {
+                label: format!("toml chunk {c}"),
+                stats: s.clone(),
+            };
+            Some((c, speedup, entry))
         })
         .collect();
     let best = at_most.iter().map(|x| x.1).fold(f64::NAN, f64::max);
@@ -325,22 +334,11 @@ fn q_sc2(raw: &Value, comparisons: &mut Vec<Value>) -> Value {
         .filter(|x| x.1 >= (1.0 - RULE3_WITHIN) * best)
         .map(|x| x.0)
         .min();
+    let question = format!("Q-SC2 rule 3: slice sizes at {most} threads");
     let mut readable_gap = false;
     for (i, a) in at_most.iter().enumerate() {
         for b in &at_most[i + 1..] {
-            let ea = Entry {
-                label: format!("toml chunk {}", a.0),
-                stats: a.2.clone(),
-            };
-            let eb = Entry {
-                label: format!("toml chunk {}", b.0),
-                stats: b.2.clone(),
-            };
-            if let Some(c) = compare(
-                &format!("Q-SC2 rule 3: slice sizes at {most} threads"),
-                &ea,
-                &eb,
-            ) {
+            if let Some(c) = compare(&question, &a.2, &b.2) {
                 readable_gap |= c["verdict"] != "in the noise";
                 comparisons.push(c);
             }
@@ -391,14 +389,15 @@ fn q_sc3(raw: &Value, generated: &Value, largest: u64) -> Value {
             let form = form_of(case);
             let file = bytes_of(generated, largest, form);
             let peak = median(&c["measured"]["footprint"]);
-            let extra = peak.zip(baseline(form)).map(|(p, b)| p - b);
+            let base = baseline(form);
+            let extra = peak.zip(base).map(|(p, b)| p - b);
             json!({
                 "case": case,
                 "objects": largest,
                 "file_bytes": file,
                 "skipped_foreseen_past_the_limit": c["skipped"].as_bool().unwrap_or(false),
                 "peak_footprint_median": peak,
-                "baseline_footprint_median": baseline(form),
+                "baseline_footprint_median": base,
                 "reading_bytes": extra,
                 // The memory the reading adds, then with the file text it reads, times the file.
                 "reading_over_file": extra.zip(file).map(|(e, f)| e / f),
@@ -471,13 +470,7 @@ fn q_sc4(floats: &Value, write: &Value, comparisons: &mut Vec<Value>) -> Value {
         }));
         files.insert(id, ns);
     }
-    let file = |name: &str| {
-        let id = format!("toml-file/{name}");
-        files.get(&id).map(|s| Entry {
-            label: id,
-            stats: s.clone(),
-        })
-    };
+    let file = |name: &str| Entry::of(&files, &format!("toml-file/{name}"));
     for (a, b) in [
         ("zmij", "std-debug"),
         ("zmij", "std-display"),
@@ -518,12 +511,6 @@ fn q_sc6(raw: &Value, comparisons: &mut Vec<Value>) -> Value {
         }));
         by_id.insert(id, ms);
     }
-    let entry = |id: &str| {
-        by_id.get(id).map(|s| Entry {
-            label: id.to_owned(),
-            stats: s.clone(),
-        })
-    };
     let configs: Vec<(u64, u64)> = raw["timings"]
         .as_array()
         .into_iter()
@@ -546,8 +533,8 @@ fn q_sc6(raw: &Value, comparisons: &mut Vec<Value>) -> Value {
             ),
         ] {
             if let (Some(ea), Some(eb)) = (
-                entry(&format!("{a}/{files}/{bytes}")),
-                entry(&format!("{b}/{files}/{bytes}")),
+                Entry::of(&by_id, &format!("{a}/{files}/{bytes}")),
+                Entry::of(&by_id, &format!("{b}/{files}/{bytes}")),
             ) {
                 comparisons.extend(compare(question, &ea, &eb));
             }
@@ -566,28 +553,27 @@ fn find<'a>(list: &'a [Value], key: &str, value: &str) -> Option<&'a Value> {
     list.iter().find(|v| v[key] == value)
 }
 
+/// The items of a JSON list, borrowed; none when it is not one.
+fn items(list: &Value) -> &[Value] {
+    list.as_array().map_or(&[][..], Vec::as_slice)
+}
+
 /// The numbers each rule reads, next to its thresholds.
 fn reading_aid(results: &Map<String, Value>, comparisons: &[Value], largest: u64) -> Value {
     let sc1 = &results["q_sc1"];
-    let at_largest: Vec<Value> = sc1["sizes"]
-        .as_array()
-        .into_iter()
-        .flatten()
+    let at_largest = items(&sc1["sizes"])
+        .iter()
         .find(|s| s["objects"].as_u64() == Some(largest))
-        .and_then(|s| s["cases"].as_array().cloned())
-        .unwrap_or_default();
+        .map_or(&[][..], |s| items(&s["cases"]));
     let rate = |build: &str, case: &str| {
         at_largest
             .iter()
             .find(|c| c["build"] == build && c["case"] == case)
             .map(|c| c["mb_per_s"]["median"].clone())
     };
-    let sc3: Vec<Value> = results["q_sc3"]["cases"]
-        .as_array()
-        .cloned()
-        .unwrap_or_default();
+    let sc3 = items(&results["q_sc3"]["cases"]);
     let memory = |case: &str| {
-        find(&sc3, "case", case).map(|c| {
+        find(sc3, "case", case).map(|c| {
             json!({
                 "reading_over_file": c["reading_over_file"],
                 "reading_and_file_over_file": c["reading_and_file_over_file"],
@@ -605,6 +591,18 @@ fn reading_aid(results: &Map<String, Value>, comparisons: &[Value], largest: u64
             .cloned()
             .collect()
     };
+    // The comparisons of `question` made at the largest size.
+    let at_largest_size = format!("@{largest}");
+    let verdicts_at_largest = |question: &str| -> Vec<Value> {
+        verdicts(question)
+            .into_iter()
+            .filter(|c| {
+                c["a"]
+                    .as_str()
+                    .is_some_and(|a| a.ends_with(&at_largest_size))
+            })
+            .collect()
+    };
     let sc2 = &results["q_sc2"];
     let most = sc2["rule_3_inputs"]["threads"]
         .as_u64()
@@ -616,25 +614,20 @@ fn reading_aid(results: &Map<String, Value>, comparisons: &[Value], largest: u64
             .find(|f| f["form"] == form)?["chunks"]
             .as_array()?
             .iter()
-            .flat_map(|c| c["threads"].as_array().cloned().unwrap_or_default())
+            .flat_map(|c| items(&c["threads"]))
             .filter(|t| t["threads"].as_u64() == Some(most))
             .filter_map(|t| median(&t["ns_per_pass"]))
             .reduce(f64::min)
     };
-    let sc6: Vec<Value> = results["q_sc6"]["cases"]
-        .as_array()
-        .cloned()
-        .unwrap_or_default();
+    let sc6 = items(&results["q_sc6"]["cases"]);
     let full_16 =
-        find(&sc6, "case", &format!("full/{RULE6_FILES}/{RULE6_BYTES}")).map(|c| c["ms"].clone());
+        find(sc6, "case", &format!("full/{RULE6_FILES}/{RULE6_BYTES}")).map(|c| c["ms"].clone());
     let sc5 = &results["q_sc5"];
-    let layouts: Vec<Value> = sc5["layouts"].as_array().cloned().unwrap_or_default();
+    let layouts = items(&sc5["layouts"]);
     let fewest = layouts
         .iter()
-        .min_by_key(|l| l["in_conflict"].as_u64().unwrap_or(u64::MAX))
-        .cloned();
+        .min_by_key(|l| l["in_conflict"].as_u64().unwrap_or(u64::MAX));
     let overlapping: Vec<Value> = fewest
-        .as_ref()
         .map(|f| {
             let high = f["share_in_conflict_95"][1].as_f64().unwrap_or(0.0);
             layouts
@@ -670,7 +663,7 @@ fn reading_aid(results: &Map<String, Value>, comparisons: &[Value], largest: u64
         "rule_2": {
             "factor": RULE2_FACTOR,
             "seconds_on_8_threads": RULE2_SECONDS,
-            "jsonl_against_best_toml_one_thread": verdicts("Q-SC1 rule 2").into_iter().filter(|c| c["a"].as_str().is_some_and(|a| a.ends_with(&format!("@{largest}")))).collect::<Vec<_>>(),
+            "jsonl_against_best_toml_one_thread": verdicts_at_largest("Q-SC1 rule 2"),
             "threads_measured": most,
             "toml_best_seconds_on_most_threads": best_parallel("toml_parser/value-events").map(|ns| ns * 1e-9),
             "jsonl_best_seconds_on_most_threads": best_parallel("serde_json/jsonl").map(|ns| ns * 1e-9),
@@ -693,7 +686,7 @@ fn reading_aid(results: &Map<String, Value>, comparisons: &[Value], largest: u64
         },
         "rule_7": {
             "cut_share_threshold": RULE7_SHARE,
-            "simd_against_base": verdicts("Q-SC1 rule 7").into_iter().filter(|c| c["a"].as_str().is_some_and(|a| a.ends_with(&format!("@{largest}")))).collect::<Vec<_>>(),
+            "simd_against_base": verdicts_at_largest("Q-SC1 rule 7"),
             "cut_memmem_against_lines": verdicts("Q-SC2 rule 7"),
             "cut_share": "q_sc2.forms[toml_parser/value-events].chunks[].threads[].share_of_cut_by_*",
         },

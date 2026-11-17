@@ -55,7 +55,15 @@ struct Text<'s, 't> {
     at: usize,
 }
 
-impl<'s> Text<'s, '_> {
+impl<'s, 't> Text<'s, 't> {
+    fn new(source: Source<'s>, tokens: &'t [Token]) -> Self {
+        Text {
+            source,
+            tokens,
+            at: 0,
+        }
+    }
+
     fn raw(&mut self, span: Span, quoted: bool) -> Option<Raw<'s>> {
         if !quoted {
             return self.source.get(span);
@@ -117,6 +125,16 @@ struct Head {
     object: bool,
 }
 
+impl Head {
+    /// A head just opened, none of its keys read yet.
+    fn opened() -> Self {
+        Head {
+            open: true,
+            ..Head::default()
+        }
+    }
+}
+
 /// The direct form: the reference receiver inside toml_parser's receiver.
 struct Direct<'s, 't> {
     text: Text<'s, 't>,
@@ -128,11 +146,7 @@ struct Direct<'s, 't> {
 impl<'s, 't> Direct<'s, 't> {
     fn new(source: Source<'s>, tokens: &'t [Token]) -> Self {
         Direct {
-            text: Text {
-                source,
-                tokens,
-                at: 0,
-            },
+            text: Text::new(source, tokens),
             head: Head::default(),
             class: KeyClass::Other,
             sum: Checksum::default(),
@@ -142,11 +156,7 @@ impl<'s, 't> Direct<'s, 't> {
 
 impl EventReceiver for Direct<'_, '_> {
     fn std_table_open(&mut self, _span: Span, _error: &mut dyn ErrorSink) {
-        self.head = Head {
-            open: true,
-            keys: 0,
-            object: false,
-        };
+        self.head = Head::opened();
     }
     fn std_table_close(&mut self, _span: Span, _error: &mut dyn ErrorSink) {
         self.head.open = false;
@@ -157,11 +167,7 @@ impl EventReceiver for Direct<'_, '_> {
         }
     }
     fn array_table_open(&mut self, _span: Span, _error: &mut dyn ErrorSink) {
-        self.head = Head {
-            open: true,
-            keys: 0,
-            object: false,
-        };
+        self.head = Head::opened();
     }
     fn array_table_close(&mut self, _span: Span, _error: &mut dyn ErrorSink) {
         self.head.open = false;
@@ -255,8 +261,8 @@ struct Translate<'s, 't, 'r> {
     text: Text<'s, 't>,
     reader: &'r mut dyn ValueReader,
     head: Head,
-    /// The two keys of a block head: `object` and the block's name.
-    head_keys: [Cow<'s, str>; 2],
+    /// The second key of a block head (`[object."<name>"]`): the block's name.
+    block_name: Cow<'s, str>,
     /// Tables open: 0, 1 (an object) or 2 (a block of an object).
     open: u8,
     errors: u64,
@@ -265,14 +271,10 @@ struct Translate<'s, 't, 'r> {
 impl<'s, 't, 'r> Translate<'s, 't, 'r> {
     fn new(source: Source<'s>, tokens: &'t [Token], reader: &'r mut dyn ValueReader) -> Self {
         Translate {
-            text: Text {
-                source,
-                tokens,
-                at: 0,
-            },
+            text: Text::new(source, tokens),
             reader,
             head: Head::default(),
-            head_keys: [Cow::Borrowed(""), Cow::Borrowed("")],
+            block_name: Cow::Borrowed(""),
             open: 0,
             errors: 0,
         }
@@ -294,11 +296,7 @@ impl<'s, 't, 'r> Translate<'s, 't, 'r> {
 
 impl EventReceiver for Translate<'_, '_, '_> {
     fn std_table_open(&mut self, _span: Span, _error: &mut dyn ErrorSink) {
-        self.head = Head {
-            open: true,
-            keys: 0,
-            object: false,
-        };
+        self.head = Head::opened();
     }
     fn std_table_close(&mut self, span: Span, _error: &mut dyn ErrorSink) {
         self.head.open = false;
@@ -307,16 +305,12 @@ impl EventReceiver for Translate<'_, '_, '_> {
             return;
         }
         self.close_to(1, span);
-        let name = std::mem::take(&mut self.head_keys[1]);
+        let name = std::mem::take(&mut self.block_name);
         self.reader.push(ValueEvent::TableBegin(&name), span);
         self.open = 2;
     }
     fn array_table_open(&mut self, _span: Span, _error: &mut dyn ErrorSink) {
-        self.head = Head {
-            open: true,
-            keys: 0,
-            object: false,
-        };
+        self.head = Head::opened();
     }
     fn array_table_close(&mut self, span: Span, _error: &mut dyn ErrorSink) {
         self.head.open = false;
@@ -353,7 +347,7 @@ impl EventReceiver for Translate<'_, '_, '_> {
             self.head.keys += 1;
             match self.head.keys {
                 1 => self.head.object = key == "object",
-                2 => self.head_keys[1] = key,
+                2 => self.block_name = key,
                 _ => {}
             }
         } else {
@@ -366,19 +360,12 @@ impl EventReceiver for Translate<'_, '_, '_> {
         kind: Option<toml_parser::decoder::Encoding>,
         error: &mut dyn ErrorSink,
     ) {
-        let event = match self.text.scalar(span, kind.is_some(), error) {
-            Decoded::Float(v) => Scalar::Float(v),
-            Decoded::Int(v) => Scalar::Int(v),
-            Decoded::Text(t) => {
-                self.reader.push(ValueEvent::Scalar(Scalar::Text(&t)), span);
-                return;
-            }
-            Decoded::Bool | Decoded::Other => {
-                self.errors += 1;
-                return;
-            }
-        };
-        self.reader.push(ValueEvent::Scalar(event), span);
+        match self.text.scalar(span, kind.is_some(), error) {
+            Decoded::Float(v) => self.reader.push(ValueEvent::Scalar(Scalar::Float(v)), span),
+            Decoded::Int(v) => self.reader.push(ValueEvent::Scalar(Scalar::Int(v)), span),
+            Decoded::Text(t) => self.reader.push(ValueEvent::Scalar(Scalar::Text(&t)), span),
+            Decoded::Bool | Decoded::Other => self.errors += 1,
+        }
     }
     fn error(&mut self, _span: Span, _error: &mut dyn ErrorSink) {
         self.errors += 1;

@@ -228,12 +228,8 @@ fn run(part: &str, a: &Args) -> Result<Option<Value>, String> {
             &a.list("counts")?,
             &a.list("sizes")?,
             a.number("warmup-rounds")?,
-            Protocol {
-                samples: a.positive("samples")?,
-                sample: Duration::ZERO,
-                warmup: Duration::ZERO,
-                order_seed: a.number("order-seed")?,
-            },
+            a.positive("samples")?,
+            a.number("order-seed")?,
         )?,
         _ => {
             return Err(format!(

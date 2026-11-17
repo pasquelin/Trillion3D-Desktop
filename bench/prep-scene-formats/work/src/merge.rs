@@ -227,10 +227,18 @@ pub fn wilson(successes: u64, trials: u64) -> (f64, f64) {
 }
 
 /// The tallies of the layouts (in the order of [`layouts`]) and of the neighbouring fields.
-#[derive(Default)]
 struct Tallies {
     layouts: Vec<Tally>,
     neighbours: Tally,
+}
+
+impl Tallies {
+    fn new(layouts: usize) -> Self {
+        Tallies {
+            layouts: (0..layouts).map(|_| Tally::default()).collect(),
+            neighbours: Tally::default(),
+        }
+    }
 }
 
 fn layouts() -> Vec<(String, Order, data::Siblings)> {
@@ -334,10 +342,7 @@ pub fn merge(p: &Params) -> Result<Value, String> {
                 scope.spawn(move || {
                     let dir = p.scratch.join(format!("worker-{worker}"));
                     std::fs::create_dir_all(&dir).map_err(|e| format!("{}: {e}", dir.display()))?;
-                    let mut tallies = Tallies {
-                        layouts: (0..count).map(|_| Tally::default()).collect(),
-                        neighbours: Tally::default(),
-                    };
+                    let mut tallies = Tallies::new(count);
                     loop {
                         let number = next.fetch_add(1, Ordering::Relaxed);
                         if number >= p.trials {
@@ -361,10 +366,7 @@ pub fn merge(p: &Params) -> Result<Value, String> {
             })
             .collect()
     });
-    let mut total = Tallies {
-        layouts: names.iter().map(|_| Tally::default()).collect(),
-        neighbours: Tally::default(),
-    };
+    let mut total = Tallies::new(names.len());
     for result in results {
         let part = result?;
         for (sum, one) in total.layouts.iter_mut().zip(&part.layouts) {

@@ -230,10 +230,6 @@ fn main() -> ExitCode {
     bench_runner::main(&mut PrepSceneFormats::default())
 }
 
-fn usage(message: String) -> Stop {
-    Stop::Usage(message)
-}
-
 /// A list of whole numbers of at least `least`, sorted, without repeats.
 fn list_setting(name: &str, default: &str, least: u64) -> Result<Vec<u64>, Stop> {
     let text = setting_text(name)?.unwrap_or_else(|| default.to_owned());
@@ -241,11 +237,11 @@ fn list_setting(name: &str, default: &str, least: u64) -> Result<Vec<u64>, Stop>
         .split(',')
         .map(|s| s.trim().parse())
         .collect::<Result<_, _>>()
-        .map_err(|_| usage(format!("{name}: cannot read '{text}'")))?;
+        .map_err(|_| Stop::Usage(format!("{name}: cannot read '{text}'")))?;
     list.sort_unstable();
     list.dedup();
     if list.is_empty() || list.iter().any(|&n| n < least) {
-        return Err(usage(format!(
+        return Err(Stop::Usage(format!(
             "{name}: whole numbers of at least {least}, not '{text}'"
         )));
     }
@@ -273,16 +269,14 @@ fn read_params(root: &Path, trial: bool) -> Result<Params, Stop> {
             let mut chosen = Vec::new();
             for name in text.split(',').map(str::trim) {
                 let part = PARTS.iter().find(|p| **p == name).ok_or_else(|| {
-                    usage(format!(
+                    Stop::Usage(format!(
                         "T3DD_PREP_SCENE_FORMATS_PARTS: unknown part '{name}'; known: {}",
                         PARTS.join(", ")
                     ))
                 })?;
-                if !chosen.contains(part) {
-                    chosen.push(*part);
-                }
+                chosen.push(*part);
             }
-            // Always in the order of PARTS: the peak part sets what the reading skips.
+            // Always in the order of PARTS, each once: the peak part sets what the reading skips.
             PARTS
                 .iter()
                 .copied()
@@ -304,7 +298,7 @@ fn read_params(root: &Path, trial: bool) -> Result<Params, Stop> {
     )?;
     let runs = mode_setting("T3DD_PREP_SCENE_FORMATS_RUNS", trial, 3, 2, 1)?;
     if runs > samples {
-        return Err(usage(format!(
+        return Err(Stop::Usage(format!(
             "T3DD_PREP_SCENE_FORMATS_RUNS ({runs}) must not exceed T3DD_PREP_SCENE_FORMATS_SAMPLES ({samples})"
         )));
     }
@@ -317,7 +311,7 @@ fn read_params(root: &Path, trial: bool) -> Result<Params, Stop> {
     )?;
     let merge_changed = whole_setting("T3DD_PREP_SCENE_FORMATS_MERGE_CHANGED", 50, 1)?;
     if 2 * merge_changed >= merge_base_objects {
-        return Err(usage(
+        return Err(Stop::Usage(
             "T3DD_PREP_SCENE_FORMATS_MERGE_BASE_OBJECTS must exceed twice T3DD_PREP_SCENE_FORMATS_MERGE_CHANGED".into(),
         ));
     }
@@ -346,7 +340,7 @@ fn read_params(root: &Path, trial: bool) -> Result<Params, Stop> {
     let canonical_root = root.canonicalize().unwrap_or_else(|_| root.to_path_buf());
     let canonical_scratch = nearest_existing(&absolute);
     if canonical_scratch.starts_with(&canonical_root) {
-        return Err(usage(format!(
+        return Err(Stop::Usage(format!(
             "T3DD_PREP_SCENE_FORMATS_SCRATCH must be outside the repository, not {}",
             absolute.display()
         )));
@@ -454,7 +448,7 @@ fn build_environment() -> Result<Map<String, Value>, Stop> {
         ))
     });
     sort_environment(variables).map_err(|changing| {
-        usage(format!(
+        Stop::Usage(format!(
             "these variables would change the builds behind the bench's level and profile; unset \
              them: {}",
             changing.join(", ")
@@ -605,7 +599,8 @@ impl PrepSceneFormats {
 struct Runner<'a> {
     context: &'a Context,
     run_folder: PathBuf,
-    protocol: Vec<String>,
+    sample_ms: u64,
+    warmup_ms: u64,
 }
 
 impl Runner<'_> {
@@ -647,6 +642,21 @@ impl Runner<'_> {
 
     fn data(&self) -> PathBuf {
         self.run_folder.join("data")
+    }
+
+    /// The arguments a timed part ends with: its samples, the seed of their order, and the
+    /// least duration and warm-up of a sample.
+    fn timed(&self, samples: u64, order_seed: u64) -> [String; 8] {
+        [
+            "--samples".into(),
+            samples.to_string(),
+            "--order-seed".into(),
+            order_seed.to_string(),
+            "--sample-ms".into(),
+            self.sample_ms.to_string(),
+            "--warmup-ms".into(),
+            self.warmup_ms.to_string(),
+        ]
     }
 }
 
@@ -791,7 +801,8 @@ impl Bench for PrepSceneFormats {
                 tree_args.extend(["--features", variant.features]);
             }
             let tree = text_in(&work, "cargo", &tree_args).map_err(Stop::Failed)?;
-            if winnow_simd_on(&tree) != variant.simd {
+            let parser_winnow_simd = winnow_simd_on(&tree);
+            if parser_winnow_simd != variant.simd {
                 return Err(Stop::Failed(format!(
                     "the build of {}: winnow's simd feature is {} ({PARSER_WINNOW}); cargo tree \
                      says:\n{tree}",
@@ -805,7 +816,7 @@ impl Bench for PrepSceneFormats {
                 "cpu": CPU,
                 "build": replay_build(variant),
                 "compiled": compiled,
-                "parser_winnow_simd": winnow_simd_on(&tree),
+                "parser_winnow_simd": parser_winnow_simd,
             }));
         }
         Ok(())
@@ -823,12 +834,8 @@ impl Bench for PrepSceneFormats {
         let runner = Runner {
             context,
             run_folder,
-            protocol: vec![
-                "--sample-ms".into(),
-                p.sample_ms.to_string(),
-                "--warmup-ms".into(),
-                p.warmup_ms.to_string(),
-            ],
+            sample_ms: p.sample_ms,
+            warmup_ms: p.warmup_ms,
         };
         let filesystem = filesystem_of(&p.scratch);
         let base = &VARIANTS[0];
@@ -932,12 +939,8 @@ impl Bench for PrepSceneFormats {
                         },
                         "--chunk".into(),
                         p.block_chunk.to_string(),
-                        "--samples".into(),
-                        samples.to_string(),
-                        "--order-seed".into(),
-                        p.seed.wrapping_add(run).to_string(),
                     ];
-                    args.extend(runner.protocol.iter().cloned());
+                    args.extend(runner.timed(samples, p.seed.wrapping_add(run)));
                     let result = runner.part(
                         variant,
                         "read",
@@ -969,12 +972,8 @@ impl Bench for PrepSceneFormats {
                 words(&p.chunks),
                 "--threads".into(),
                 words(&p.threads),
-                "--samples".into(),
-                p.samples.to_string(),
-                "--order-seed".into(),
-                p.seed.to_string(),
             ];
-            args.extend(runner.protocol.iter().cloned());
+            args.extend(runner.timed(p.samples, p.seed));
             out.insert(
                 "q_sc2_raw".into(),
                 runner.part(base, "parallel", &args, "parallel")?,
@@ -990,12 +989,8 @@ impl Bench for PrepSceneFormats {
                 p.float_exact_values.to_string(),
                 "--seed".into(),
                 p.seed.to_string(),
-                "--samples".into(),
-                p.samples.to_string(),
-                "--order-seed".into(),
-                p.seed.to_string(),
             ];
-            args.extend(runner.protocol.iter().cloned());
+            args.extend(runner.timed(p.samples, p.seed));
             out.insert(
                 "q_sc4_floats_raw".into(),
                 runner.part(base, "floats", &args, "floats")?,
@@ -1009,12 +1004,8 @@ impl Bench for PrepSceneFormats {
                 p.largest().to_string(),
                 "--seed".into(),
                 p.seed.to_string(),
-                "--samples".into(),
-                p.samples.to_string(),
-                "--order-seed".into(),
-                p.seed.to_string(),
             ];
-            args.extend(runner.protocol.iter().cloned());
+            args.extend(runner.timed(p.samples, p.seed));
             out.insert(
                 "q_sc4_write_raw".into(),
                 runner.part(base, "write", &args, "write")?,
@@ -1092,15 +1083,16 @@ impl Bench for PrepSceneFormats {
 /// The volume of `folder`: its line of `df -P`, and the line of `mount` for its device.
 fn filesystem_of(folder: &Path) -> Value {
     let df = text_in(folder, "df", &["-P", "."]).unwrap_or_else(|e| e);
-    let device = df
+    // The line of `mount` starts with the device `df` names first on its second line.
+    let mount_line_start = df
         .lines()
         .nth(1)
         .and_then(|l| l.split_whitespace().next())
-        .unwrap_or("")
-        .to_owned();
-    let mount = text_in(folder, "mount", &[]).ok().and_then(|all| {
+        .map(|device| format!("{device} on "));
+    let mount = mount_line_start.and_then(|prefix| {
+        let all = text_in(folder, "mount", &[]).ok()?;
         all.lines()
-            .find(|l| !device.is_empty() && l.starts_with(&format!("{device} on ")))
+            .find(|l| l.starts_with(&prefix))
             .map(str::to_owned)
     });
     json!({ "df": df, "mount": mount })

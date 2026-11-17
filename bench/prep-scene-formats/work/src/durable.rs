@@ -6,7 +6,7 @@
 //! issues a plain `fsync`.
 
 use crate::data::Rng;
-use crate::timing::Protocol;
+use crate::timing::draw_order;
 use serde_json::{Value, json};
 use std::fs::{self, File};
 use std::io::Write as _;
@@ -91,7 +91,8 @@ pub fn durable(
     counts: &[usize],
     sizes: &[usize],
     warmup_rounds: usize,
-    p: Protocol,
+    samples: usize,
+    order_seed: u64,
 ) -> Result<Value, String> {
     fs::create_dir_all(dir).map_err(|e| io(dir, e))?;
     // Whether the folder can be made durable at all: when it cannot, the ways (iv) are left
@@ -103,23 +104,21 @@ pub fn durable(
         .filter(|(_, w)| folder.is_ok() || !w.folder())
         .collect();
     let largest = sizes.iter().copied().max().unwrap_or(0);
-    let mut rng = Rng::new(p.order_seed, "durable content");
+    let mut rng = Rng::new(order_seed, "durable content");
     let content: Vec<u8> = (0..largest).map(|_| (rng.next_u64() >> 56) as u8).collect();
     let mut configs: Vec<(&str, Way, usize, usize, Vec<f64>)> = Vec::new();
     for &(name, way) in &ways {
         for &count in counts {
             for &size in sizes {
-                configs.push((name, way, count, size, Vec::with_capacity(p.samples)));
+                configs.push((name, way, count, size, Vec::with_capacity(samples)));
             }
         }
     }
     let mut order: Vec<usize> = (0..configs.len()).collect();
-    let mut shuffle = Rng::new(p.order_seed, "order durable");
-    for round in 0..warmup_rounds + p.samples {
+    let mut shuffle = Rng::new(order_seed, "order durable");
+    for round in 0..warmup_rounds + samples {
         eprintln!("prep-scene-formats-work: durable round {round}");
-        for k in (1..order.len()).rev() {
-            order.swap(k, shuffle.below(k + 1));
-        }
+        draw_order(&mut order, &mut shuffle);
         for &k in &order {
             let (_, way, count, size, samples) = &mut configs[k];
             let ns = save(dir, *way, *count, &content[..*size])?;
@@ -131,9 +130,9 @@ pub fn durable(
     Ok(json!({
         "folder": dir.display().to_string(),
         "folder_sync": match &folder { Ok(()) => json!("ok"), Err(e) => json!(e.to_string()) },
-        "samples": p.samples,
+        "samples": samples,
         "warmup_rounds": warmup_rounds,
-        "order_seed": p.order_seed,
+        "order_seed": order_seed,
         "content": "pseudo-random bytes, the same for every save",
         "after_each_save": "the files are removed, untimed",
         "timings": configs.iter().map(|(name, _, count, size, samples)| json!({

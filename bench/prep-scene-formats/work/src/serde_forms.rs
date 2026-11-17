@@ -236,14 +236,9 @@ impl<'de> Visitor<'de> for RonScene<'_> {
 
 pub fn read_ron(text: &str) -> Checksum {
     let mut sum = Checksum::default();
-    let outcome = ron::Deserializer::from_str(text)
-        .map_err(|_| ())
-        .and_then(|mut d| {
-            RonScene { sum: &mut sum }
-                .deserialize(&mut d)
-                .map_err(|_| ())
-        });
-    if outcome.is_err() {
+    let read = ron::Deserializer::from_str(text)
+        .is_ok_and(|mut d| RonScene { sum: &mut sum }.deserialize(&mut d).is_ok());
+    if !read {
         sum.errors += 1;
     }
     sum

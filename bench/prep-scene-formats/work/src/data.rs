@@ -15,6 +15,8 @@ const SESSIONS: usize = 8;
 const ROOT_EVERY: u64 = 100;
 /// One object in this many has a one-line comment before it.
 const COMMENT_EVERY: u64 = 100;
+/// The number of words of a comment.
+const COMMENT_LENGTHS: (usize, usize) = (2, 5);
 const NAME_LENGTHS: (usize, usize) = (6, 24);
 const ORDER_LENGTHS: (usize, usize) = (2, 6);
 /// At most this many blocks besides the placement.
@@ -228,7 +230,7 @@ pub fn object(rng: &mut Rng, ids: &mut Ids, which: usize, parents: &[Id]) -> Obj
         Some(parents[rng.below(parents.len())])
     };
     let comment = rng.one_in(COMMENT_EVERY).then(|| {
-        let words = rng.between((2, 5));
+        let words = rng.between(COMMENT_LENGTHS);
         (0..words)
             .map(|_| COMMENT_WORDS[rng.below(COMMENT_WORDS.len())])
             .collect::<Vec<_>>()
@@ -237,7 +239,7 @@ pub fn object(rng: &mut Rng, ids: &mut Ids, which: usize, parents: &[Id]) -> Obj
     let (position, rotation, scale) = placement(rng);
     let mut object = Object {
         id,
-        name: text(rng, NAME_ALPHABET, NAME_LENGTHS),
+        name: name(rng),
         parent,
         order: text(rng, ORDER_ALPHABET, ORDER_LENGTHS),
         comment,
@@ -458,6 +460,16 @@ fn quoted_id(out: &mut String, id: &Id) {
     out.push('"');
 }
 
+/// The quoted identifiers of `ids`, `separator` between two.
+fn quoted_ids(out: &mut String, ids: &[Id], separator: &str) {
+    for (k, id) in ids.iter().enumerate() {
+        if k > 0 {
+            out.push_str(separator);
+        }
+        quoted_id(out, id);
+    }
+}
+
 fn toml_list(out: &mut String, floats: &mut dyn FloatText, wide: &[f64], narrow: &[f32]) {
     out.push('[');
     for (k, &v) in wide.iter().enumerate() {
@@ -653,12 +665,7 @@ pub fn write_jsonl(scene: &Scene, out: &mut String) {
             let _ = write!(out, ",\"{MESH}\":{{\"asset\":");
             quoted_id(out, &m.asset);
             out.push_str(",\"materials\":[");
-            for (k, id) in m.materials.iter().enumerate() {
-                if k > 0 {
-                    out.push(',');
-                }
-                quoted_id(out, id);
-            }
+            quoted_ids(out, &m.materials, ",");
             out.push_str("]}");
         }
         let _ = write!(out, ",\"{PLACEMENT}\":{{");
@@ -729,12 +736,7 @@ pub fn write_ron(scene: &Scene, out: &mut String) {
             let _ = write!(out, "      {RON_MESH}: Some((\n        asset: ");
             quoted_id(out, &m.asset);
             out.push_str(",\n        materials: [");
-            for (k, id) in m.materials.iter().enumerate() {
-                if k > 0 {
-                    out.push_str(", ");
-                }
-                quoted_id(out, id);
-            }
+            quoted_ids(out, &m.materials, ", ");
             out.push_str("],\n      )),\n");
         }
         let _ = writeln!(out, "      {RON_PLACEMENT}: (");

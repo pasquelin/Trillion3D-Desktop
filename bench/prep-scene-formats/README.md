@@ -168,7 +168,7 @@ Chaque partie tourne dans le programme mesuré (`work/`), lancé par la commande
 | **Q-SC3** | à la plus grande taille : la mémoire de pointe de chaque lecture de Q-SC1, par le relevé du processus (`/usr/bin/time -l` : `peak memory footprint` et `maximum resident set size`), une lecture par processus, médiane de 3 lancements ; puis la même chose pour le fichier chargé et non lu (référence par forme). Publié : la mémoire ajoutée par la lecture, rapportée à la taille du fichier, seule et avec le texte du fichier | relevé du processus (la demande le permet) plutôt que le compteur de `divan` : un compteur d'allocations demanderait un allocateur global, donc un `unsafe impl` |
 | **Q-SC4** | ns par valeur `f32` et `f64` pour `{}`, `{:?}`, `ryu`, `zmij`, sur deux jeux de 2²⁰ valeurs (valeurs de scène ; motifs de bits quelconques finis) ; exactitude sur 10⁷ valeurs par type (valeurs spéciales, puis 70 % de motifs quelconques, NaN et infinis compris, 20 % de sous-normales, 10 % de valeurs de scène) écrites puis relues par `str::parse` du même type, au bit près ; NaN relus NaN et charges perdues comptés ; textes qui ne sont pas un flottant TOML tel quel comptés (`1` pour 1.0, `NaN`). Puis le fichier TOML entier de la plus grande taille écrit par chaque formateur, Mo/s ; chaque fichier relu par `toml_parser` contre la somme attendue | `{:?}` ajouté : `{}` écrit `1` pour 1.0, que TOML lit comme un entier ; l'écrivain par `{}` ajoute alors `.0` (ce que l'écrivain canonique devrait faire) |
 | **Q-SC5** | 1 000 essais ; une base de 10⁴ objets ; deux auteurs (une graine de session neuve chacun) ajoutent 20 objets (parent tiré dans la base, clé d'ordre placée entre deux frères) et changent un champ (nom, position, rotation ou échelle) de 50 objets disjoints ; les trois fichiers écrits dans chacune des six dispositions (a) triés par identifiant, (b) hiérarchie, (c) création, croisées avec (d) une clé d'ordre par enfant, (e) une liste des enfants dans le parent (une ligne par enfant, et une liste `roots` dans l'en-tête) ; `git merge-file -p` ; essais en conflit, blocs en conflit, intervalle de Wilson à 95 %, et pour une fusion propre : valide (relue par `toml_parser`) et identique au fichier écrit depuis les deux jeux de changements. Puis, sur (a)+(d), deux auteurs qui changent la position et la rotation du même objet (lignes voisines) | aucun ; les essais tournent sur plusieurs threads (rien n'y est chronométré) |
-| **Q-SC6** | sur le volume de la machine (le dossier temporaire, APFS, relevé dans le résultat) : N ∈ {1, 16, 256} fichiers de {64 Kio, 1 Mio} écrits sous un nom temporaire, rendus durables, renommés ; (i) `full` : `File::sync_all` par fichier ; (ii) `once` : `rustix::fs::fsync` par fichier, puis un `sync_all` sur le dernier, avant les renommages ; (iii) `none` ; (iv) `full+folder` et `once+folder` : (i) et (ii) suivis d'un `sync_all` sur le dossier ouvert en lecture. Durée totale, médiane, quartiles et p95, 11 échantillons après un tour d'échauffement ; les fichiers sont effacés après chaque enregistrement, hors mesure | aucun. Le banc mesure le coût de (iv), il ne prouve pas qu'un renommage soit durable |
+| **Q-SC6** | sur le volume de la machine (le dossier temporaire, APFS, relevé dans le résultat) : N ∈ {1, 16, 256} fichiers de {64 Kio, 1 Mio} écrits sous un nom temporaire, rendus durables, renommés ; (i) `full` : `File::sync_all` par fichier ; (ii) `once` : `rustix::fs::fsync` par fichier, puis un `sync_all` sur le dernier, avant les renommages ; (iii) `none` ; (iv) `full+folder` et `once+folder` : (i) et (ii) suivis d'un `sync_all` sur le dossier ouvert en lecture, écartés si le dossier ne peut pas être synchronisé (le résultat dit pourquoi : `folder_sync`). Durée totale, médiane, quartiles et p95, 11 échantillons après un tour d'échauffement ; les fichiers sont effacés après chaque enregistrement, hors mesure | aucun. Le banc mesure le coût de (iv), il ne prouve pas qu'un renommage soit durable |
 | **Q-SC7** | taille de chaque forme à chaque taille (le fichier de 10⁶ objets compris) | taille brute seule (voir « Candidates ») |
 
 ## Règles de décision, recopiées de la demande
@@ -228,7 +228,9 @@ ses seuils (`result.results.reading_aid`), et chaque comparaison avec son verdic
   (`unsafe_code = "forbid"`) ; son `Cargo.lock` est committé.
 - **Build.** Profil `release` du moteur redit dans `work/Cargo.toml` (`opt-level = 3`, `lto =
   "fat"`, `codegen-units = 1`, `panic = "abort"`, `strip = "symbols"`), et ses clés redites à
-  chaque build par `--config`, comme `prep-maths` ; niveau de CPU `apple-m2` par `--config
+  chaque build par `--config`, comme `prep-maths` (toutes sauf `strip`, qui ne change aucune
+  instruction mesurée ; un test vérifie que les clés redites sont celles de `work/Cargo.toml`) ;
+  niveau de CPU `apple-m2` par `--config
   'target.aarch64-apple-darwin.rustflags=["-C","target-cpu=apple-m2"]'`, jamais `RUSTFLAGS`.
   Sans instrumentation (DEC-094). Les variables qui changeraient un build (`RUSTFLAGS`,
   `CARGO_PROFILE_*`…) sont refusées ; celles qui le situent sont relevées (mêmes listes que
@@ -367,7 +369,8 @@ Estimée, pas mesurée : à partir de lectures faites à la main pendant l'écri
   bruit ne tranche rien. Q-SC2 et Q-SC5 occupent plusieurs cœurs ; Q-SC2 y est sensible.
 - **Écritures sur le disque.** Q-SC5 écrit trois fichiers d'environ 6 Mo par fusion, sept
   fusions par essai : de l'ordre de 125 Go réécrits en place sur 1 000 essais, la plupart
-  remplacés dans le cache avant d'atteindre le SSD ; Q-SC6 en écrit environ 15 Go. Un disque
+  remplacés dans le cache avant d'atteindre le SSD ; Q-SC6 en écrit environ 18 Go (273
+  fichiers de 64 Kio et autant de 1 Mio par manière, cinq manières, douze tours). Un disque
   en mémoire peut être donné par `T3DD_PREP_SCENE_FORMATS_SCRATCH`, mais Q-SC6 doit rester sur
   le volume de la machine.
 - **Q-SC6 et le cache du disque.** `F_FULLFSYNC` vide toute la file du disque : un
