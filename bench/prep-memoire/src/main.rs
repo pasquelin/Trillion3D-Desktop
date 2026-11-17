@@ -1082,6 +1082,8 @@ fn launch_params(p: &Params, launch: &Launch, run: u64) -> Value {
     values.insert("a_threads".into(), values[threads].clone());
     values.insert("a_set".into(), json!(launch.set));
     values.insert("a5_mode".into(), json!(launch.mode));
+    // The loads write Q-A4's share per process, null below it.
+    values.insert("q_a4_moot_share".into(), json!(Q_A4_MOOT_SHARE));
     values.insert(
         "order_seed".into(),
         json!(p.whole("seed").wrapping_add(run)),
@@ -1335,6 +1337,7 @@ impl Bench for PrepMemoire {
         let cases: Vec<&Merged> = merged.values().collect();
         let (comparisons, unanswered) = compare(&cases);
         let readings = readings(&cases);
+        let reusable = reusable_rule(&cases, p);
         let summaries: Vec<Value> = cases.iter().map(|c| c.summary()).collect();
         let result = json!({
             "toolchain": self.toolchain,
@@ -1353,6 +1356,7 @@ impl Bench for PrepMemoire {
             "comparisons": comparisons,
             "unanswered_comparisons": unanswered,
             "readings": readings,
+            "q_a4": reusable,
             "cases": summaries,
         });
         if context.trial || failed.is_empty() {
@@ -2153,6 +2157,95 @@ fn compare(cases: &[&Merged]) -> (Vec<Value>, Vec<Value>) {
     (out, unanswered)
 }
 
+/// Q-A4 as the demand states it (`docs/plan/P1-bancs-preparatoires/core.md`, Q-A4), its
+/// thresholds taken as given there: « reusable » stays if the rise of the memory macOS holds
+/// reclaimable covers at least this share of G, what left the footprint while staying
+/// resident...
+const Q_A4_COVER_SHARE: f64 = 0.9;
+/// ...and the rule is moot when G is under this share of the memory freed.
+const Q_A4_MOOT_SHARE: f64 = 0.1;
+/// The build and the mode of A5 the rule reads; the other mode is published for information.
+const Q_A4_VARIANT: &str = "mimalloc3";
+const Q_A4_MODE: &str = "active";
+/// Bytes in a mebibyte, the unit of the readings of memory.
+const MIB: f64 = 1_048_576.0;
+
+/// Q-A4 for each case of A5 of [`Q_A4_VARIANT`], at the last instant of the readings after the
+/// release (`a5_times_ms`, 5 000 ms by default: the demand's 5 s). Per process: G = F − R, the
+/// footprint given back less the resident size given back; the rise of the reclaimable memory
+/// between the reading before the allocation and the one at that instant; the share of G it
+/// covers. Their statistics, and the rule applied to the medians.
+fn reusable_rule(cases: &[&Merged], p: &Params) -> Value {
+    let last = p
+        .values
+        .get("a5_times_ms")
+        .and_then(Value::as_array)
+        .and_then(|times| times.iter().filter_map(Value::as_u64).max())
+        .unwrap_or(0);
+    let freed_mib = p.whole("a5_bytes") as f64 / MIB;
+    let rows: Vec<Value> = cases
+        .iter()
+        .filter(|c| c.variant == Q_A4_VARIANT && c.part == "A5")
+        .map(|c| {
+            let series = |name: &str| c.samples.get(name).map_or(&[][..], Vec::as_slice);
+            // One value of each per process, in the order of the launches: they line up.
+            let footprint = series(&format!("returned_mib_footprint_at_{last}ms"));
+            let resident = series(&format!("returned_mib_resident_at_{last}ms"));
+            let before = series("reclaimable_before_allocation_mib");
+            let after = series(&format!("reclaimable_at_{last}ms_mib"));
+            // Per process, as the loads wrote it: null when G is under the moot share.
+            let covered = series(&format!(
+                "reclaimable_gain_share_of_kept_resident_at_{last}ms"
+            ));
+            let g: Vec<f64> = footprint.iter().zip(resident).map(|(f, r)| f - r).collect();
+            let rise: Vec<f64> = after.iter().zip(before).map(|(a, b)| a - b).collect();
+            let stats =
+                |values: &[f64]| Stats::of_samples(values).unwrap_or_else(|| Stats::nothing(0));
+            let (sg, srise, scovered) = (stats(&g), stats(&rise), stats(covered));
+            let verdict = if sg.count == 0 {
+                "not applied: no reading of G".to_owned()
+            } else if sg.median < Q_A4_MOOT_SHARE * freed_mib {
+                format!(
+                    "moot: G is under {Q_A4_MOOT_SHARE} of the memory freed; what stayed in the \
+                     footprint is Q-A3's"
+                )
+            } else if scovered.count == 0 {
+                "not applied: the reclaimable memory could not be read".to_owned()
+            } else if scovered.median >= Q_A4_COVER_SHARE {
+                "reusable stays".to_owned()
+            } else {
+                "the question goes up to the maintainer".to_owned()
+            };
+            let mode = c.params["mode"].as_str().unwrap_or("");
+            json!({
+                "mode": mode,
+                "ruled": mode == Q_A4_MODE,
+                "processes": footprint.len(),
+                "g_mib": sg.to_json(),
+                "reclaimable_rise_mib": srise.to_json(),
+                "covered_share_of_g": scovered.to_json(),
+                "verdict": verdict,
+            })
+        })
+        .collect();
+    json!({
+        "source": "the demand, docs/plan/P1-bancs-preparatoires/core.md, Q-A4; its thresholds as given there",
+        "rule": "G = F - R (footprint given back less resident size given back, at the instant below); « reusable » stays if the rise of Reclaimable (/usr/bin/footprint, before the allocation to that instant) covers at least cover_share of G; otherwise the question goes up to the maintainer; moot if G is under moot_share of the memory freed. Read on the medians over the processes, mode active; idle for information",
+        "cover_share": Q_A4_COVER_SHARE,
+        "moot_share": Q_A4_MOOT_SHARE,
+        "variant": Q_A4_VARIANT,
+        "mode_ruled": Q_A4_MODE,
+        "at_ms": last,
+        "freed_mib": freed_mib,
+        "rows": rows,
+        "why_no_row": if rows.is_empty() {
+            json!(format!("{Q_A4_VARIANT} ran no A5"))
+        } else {
+            Value::Null
+        },
+    })
+}
+
 /// One comparison. Its ratio is written only when the median of `a` is above the resolution of
 /// its metric (the step of the clock over the operations one timing holds); both medians at or
 /// below their resolution are `below the clock step`, whatever their gap.
@@ -2633,6 +2726,74 @@ mod tests {
             unanswered
                 .iter()
                 .any(|u| u["question"] == "Q-A1" && u["part"] == "A2")
+        );
+    }
+
+    #[test]
+    fn q_a4_reads_g_and_what_is_held_reclaimable() {
+        let Some(p) = read_params(&lookup(&[]), false).ok() else {
+            panic!("defaults refused");
+        };
+        // 1 GiB freed; G = 900 - 10 = 890 MiB; the rise of Reclaimable covers 850 of it or 400.
+        let case = |mode: &str, after: f64| {
+            let mut m = Merged::new(
+                "mimalloc3",
+                &json!({ "id": format!("A5/{mode}"), "part": "A5", "candidate": "mimalloc3",
+                         "params": { "mode": mode } }),
+            );
+            for (name, value) in [
+                ("returned_mib_footprint_at_5000ms", 900.0),
+                ("returned_mib_resident_at_5000ms", 10.0),
+                ("reclaimable_before_allocation_mib", 0.0),
+                ("reclaimable_at_5000ms_mib", after),
+                (
+                    "reclaimable_gain_share_of_kept_resident_at_5000ms",
+                    after / 890.0,
+                ),
+            ] {
+                m.samples.insert(name.into(), vec![value; 3]);
+            }
+            m
+        };
+        let cases = [case("active", 850.0), case("idle", 400.0)];
+        let refs: Vec<&Merged> = cases.iter().collect();
+        let rule = reusable_rule(&refs, &p);
+        assert_eq!(rule["at_ms"], json!(5000));
+        assert_eq!(rule["rows"][0]["verdict"], json!("reusable stays"));
+        assert_eq!(rule["rows"][0]["ruled"], json!(true));
+        assert_eq!(
+            rule["rows"][1]["verdict"],
+            json!("the question goes up to the maintainer")
+        );
+        // G under a tenth of the memory freed: moot.
+        let mut small = case("active", 0.0);
+        small
+            .samples
+            .insert("returned_mib_footprint_at_5000ms".into(), vec![50.0; 3]);
+        small.samples.insert(
+            "reclaimable_gain_share_of_kept_resident_at_5000ms".into(),
+            vec![f64::NAN; 3],
+        );
+        let rule = reusable_rule(&[&small], &p);
+        assert!(
+            rule["rows"][0]["verdict"]
+                .as_str()
+                .is_some_and(|v| v.starts_with("moot"))
+        );
+        // The tool failed: the reading is kept, its count 0, the rule not applied.
+        let mut failed = case("active", 0.0);
+        for name in [
+            "reclaimable_at_5000ms_mib",
+            "reclaimable_gain_share_of_kept_resident_at_5000ms",
+        ] {
+            failed.samples.insert(name.into(), vec![f64::NAN; 3]);
+        }
+        let rule = reusable_rule(&[&failed], &p);
+        assert_eq!(rule["rows"][0]["covered_share_of_g"]["count"], json!(0));
+        assert!(
+            rule["rows"][0]["verdict"]
+                .as_str()
+                .is_some_and(|v| v.starts_with("not applied"))
         );
     }
 

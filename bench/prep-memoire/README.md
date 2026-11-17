@@ -96,7 +96,9 @@ relevé de l'empreinte au plein (voir A3).
 | A2 | 1 et 4 paires producteur → consommateur : le producteur alloue (mêmes tailles que A1), passe le bloc par une `ArrayQueue` bornée (1 024 places) **à lui**, le consommateur le libère ; 2 et 8 threads | temps du consommateur pour recevoir et libérer 10 000 blocs, ÷ 10 000 ; 3 échantillons d'échauffement écartés |
 | A3 | par thread, un `Vec<u8>` qui croît par ajouts de 4 Kio jusqu'à 256 Kio, 4 Mio et 64 Mio, puis est libéré ; et une allocation par cycle, de 120 puis de 136 Kio en alternance, chacune remplie (autour du seuil de 128 Kio, `MEM-F11`) ; 1 000 cycles par thread sur tous les lancements, 3 cycles d'échauffement par tour | un cycle d'un thread, en µs ; quand tous les tampons d'un cycle sont pleins, le thread 0 relève l'empreinte entre deux barrières qu'aucun temps ne compte (les threads s'attendent donc à chaque cycle : ils ne sont pas indépendants) ; cette empreinte au plein s'écrit comme une croissance sur le relevé que fait le thread 0 à la fin de l'échauffement, entre deux barrières aussi, une fois les threads et ce qu'ils gardent hors du cycle faits (leur tampon d'ajout, de `A3_PUSH_BYTES` octets, et en A4 la capacité gardée de l'échauffement) ; l'empreinte et la mémoire résidente après chaque tour, comme des croissances sur le relevé d'avant le tour |
 | A4 | A3 en gardant la capacité (`clear()`) : le témoin « rien ne se rend » | idem |
-| A5 | dans un processus neuf : allouer 1 Gio en blocs de 64 Kio, chacun rempli, tout libérer, puis relever l'empreinte (`phys_footprint`, par `libproc`) et la mémoire résidente (`memory-stats`) à 0, 10, 100 ms, 1 s, 1,5 s et 5 s après la libération ; en deux modes : `idle` (le processus dort entre les relevés) et `active` (il alloue et libère un bloc de 64 octets toutes les 1 ms, comme un programme qui tourne) ; 10 processus par mode et par allocateur, sur tous les lancements (au moins 10 pour une mesure) | Mio rendus et part rendue, par grandeur et par instant |
+| A5 | dans un processus neuf : allouer 1 Gio en blocs de 64 Kio, chacun rempli, tout libérer, puis relever l'empreinte (`phys_footprint`, par `libproc`) et la mémoire résidente (`memory-stats`) à 0, 10, 100 ms, 1 s, 1,5 s et 5 s après la libération, et la mémoire que macOS y tient pour reprenable
+(`Reclaimable`, avec `Dirty` et `(Swapped)`, par `/usr/bin/footprint`, voir « Q-A4 ») avant
+l'allocation et au dernier instant, une fois faits ses autres relevés ; en deux modes : `idle` (le processus dort entre les relevés) et `active` (il alloue et libère un bloc de 64 octets toutes les 1 ms, comme un programme qui tourne) ; 10 processus par mode et par allocateur, sur tous les lancements (au moins 10 pour une mesure) | Mio rendus et part rendue, par grandeur et par instant |
 | A6 | au tout début de `main`, avant de lire les paramètres : l'empreinte et la mémoire résidente, le temps de la première allocation de 16 octets puis de celle de 1 Mio (l'allocation et une écriture, sans remplir ses pages) ; l'empreinte et la mémoire résidente après elles ; le temps du lancement du processus à l'entrée de `main` ; relevé dans chaque processus de A5 (ou dans des processus à lui, `T3DD_PREP_MEMOIRE_PARTS=A6` seul) | µs, Mio |
 
 A1 à A4 tournent, pour les cinq allocateurs, dans **le même lancement** (`allocators`) ; A1
@@ -442,7 +444,9 @@ threads.
   remises à zéro chronométrées une à une). Le banc calcule les comparaisons que lisent les
   questions (`result.comparisons`), toujours entre cas de mêmes paramètres, avec les
   médianes, leur rapport, les 99e centiles et le verdict ; il n'applique pas les seuils de
-  décision (10 %, 20 %, 90 %…) : c'est le design qui les lit.
+  décision (10 %, 20 %, 90 %…) : c'est le design qui les lit. Seule exception, Q-A4, dont la
+  demande veut que le résultat dise si la règle est sans objet : le banc l'applique
+  (`result.q_a4`, voir « Q-A4 : la règle de la demande »).
 - **Pas de l'horloge.** Une durée chronométrée seule est un nombre entier de pas de
   l'horloge (41,67 ns sur la machine de référence, relevé par chaque programme :
   `clock_step_ns`). Chaque grandeur chronométrée porte sa résolution (`resolution` : le pas
@@ -566,14 +570,17 @@ Restent des constantes, et c'est voulu, chacune pour sa raison :
   que lisent les questions (10 % au moins), et 2⁴¹ ns (environ 36 min) dépasse tout
   chronométrage du banc ;
 - les 1 000 paires de lectures qui trouvent le pas de l'horloge : assez pour que le plus
-  petit changement se montre au moins une fois.
+  petit changement se montre au moins une fois ;
+- les deux seuils de Q-A4 (90 % de G couverts, 10 % de la mémoire libérée), le build
+  (mimalloc 3) et le mode (`active`) qu'elle lit : ce sont ceux de la demande, tels quels ; les
+  changer serait changer la question.
 
 Les tailles allouées avant la table des zones `malloc` (`--describe`) ne sont plus des
 constantes : ce sont celles des réglages (A1, A3, A4, A5).
 
 Options de la commande : `--trial` (essai à blanc, voir `bench/shared/README.md`) et
 `--output <fichier>`. La commande compile et tourne **sous macOS seulement** (`vmmap`,
-`libproc`, `sysctl`, `pmset`, `notifyutil`).
+`libproc`, `sysctl`, `footprint`, `pmset`, `notifyutil`).
 
 ## Mesurer tout de suite sur une machine chargée (DEC-103)
 
@@ -602,7 +609,10 @@ pression mémoire peut pousser le système à reprendre plus vite).
 | `footprint_kept_after_mib`, `resident_kept_after_mib` | Mio | A3, A4 : après un tour, moins avant lui (les valeurs absolues sont dans les notes du cas) |
 | `returned_mib_footprint_at_<t>ms`, `returned_mib_resident_at_<t>ms` | Mio | A5 : pic − relevé à l'instant t |
 | `returned_share_footprint_at_<t>ms`, `returned_share_resident_at_<t>ms` | part | A5 : (pic − relevé) ÷ (pic − avant l'allocation) |
-| `footprint_kept_share_of_resident_returned_at_<t>ms` | part | A5 : de ce que la mémoire résidente a rendu, la part que l'empreinte garde encore : (résident rendu − empreinte rendue) ÷ résident rendu ; `null` quand le résident n'a rien rendu |
+| `reclaimable_<quand>_mib`, `dirty_<quand>_mib`, `swapped_<quand>_mib`, `footprint_by_tool_<quand>_mib` | Mio | A5 : totaux du processus selon `/usr/bin/footprint` (colonnes `Reclaimable`, `Dirty`, `(Swapped)`, total d'empreinte), `<quand>` = `before_allocation` ou `at_<t>ms` (le dernier instant, après ses autres relevés) ; `null` si l'outil échoue |
+| `footprint_by_tool_less_phys_footprint_<quand>_bytes` | octets | A5 : total d'empreinte de l'outil − `phys_footprint` qu'il lit (0 attendu) |
+| `reclaimable_gain_share_of_kept_resident_at_<t>ms` | part | A5 : (`Reclaimable` au dernier instant − avant l'allocation) ÷ G, G = empreinte rendue − résident rendu à cet instant ; `null` si G est sous 10 % de la mémoire libérée ou si un relevé a échoué, avec la raison dans les notes |
+| `q_a4.rows[].g_mib`, `reclaimable_rise_mib`, `covered_share_of_g`, `verdict` | Mio, Mio, part, — | Q-A4, mimalloc 3, par mode, statistiques sur les processus : G ; hausse de `Reclaimable` ; la part ci-dessus ; la règle de la demande appliquée aux médianes |
 | `release_ms` | ms | A5 : durée de la libération des blocs |
 | `first_small_allocation_us`, `first_large_allocation_us` | µs | A6 : première allocation de 16 octets, puis de 1 Mio (allocation et une écriture), faites par `main` |
 | `start_to_main_us` | µs | A6 : du lancement du processus (`proc_pidinfo`, à la µs) à l'entrée de `main` |
@@ -636,8 +646,8 @@ Recopiées de la demande ; le banc donne les chiffres, le design applique la rè
 |----------|----------------------|-----------------------------|
 | Q-A1 : mimalloc (imposé) reste-t-il le défaut ? | `comparisons` « Q-A1 » (système face à mimalloc 3, A1 à A3, 8 threads) ; `readings` A5 | mimalloc reste, sauf si l'allocateur du système est **dans le bruit ou plus rapide** sur A1 à A3 à 8 threads **et** rend la mémoire au moins aussi vite (A5) : la question remonte alors au mainteneur |
 | Q-A2 : version 3 ou version 2 ? | « Q-A2 » (A1, A2 à 8 threads) ; A5 des deux | la 3, sauf si la 2 est **au moins 10 % plus rapide** sur A1 et A2 à 8 threads sans rendre la mémoire moins vite |
-| Q-A3 : forcer le retour au système ? | A5 de mimalloc 3, `returned_share_*_at_1000ms` et `_at_1500ms`, deux modes : le relevé de 1 000 ms tombe sur le délai de purge lui-même, celui de 1 500 ms le passe | non si mimalloc 3 rend **au moins 90 %** de la mémoire libérée dans son délai de purge par défaut (1 s, `options.c` de la 3.3.2 embarquée, relu pour ce banc) ; sinon la demande remonte au mainteneur |
-| Q-A4 : « réutilisable » suffit-il ? | A5 de mimalloc 3 : la formule de la demande, `footprint_kept_share_of_resident_returned_at_5000ms` ; et, pour la lire, `returned_share_footprint_at_5000ms` face à `returned_share_resident_at_5000ms` (voir plus bas) | « réutilisable » reste, sauf si l'empreinte garde **plus de 10 %** de ce que le résident a rendu |
+| Q-A3 : forcer le retour au système ? | A5 de mimalloc 3, `returned_share_footprint_at_1000ms` et `_at_1500ms` (l'empreinte, pas le résident : voir « Q-A4 »), deux modes : le relevé de 1 000 ms tombe sur le délai de purge lui-même, celui de 1 500 ms le passe | non si mimalloc 3 rend **au moins 90 %** de la mémoire libérée dans son délai de purge par défaut (1 s, `options.c` de la 3.3.2 embarquée, relu pour ce banc) ; sinon la demande remonte au mainteneur |
+| Q-A4 : « réutilisable » suffit-il ? | `result.q_a4` : A5 de mimalloc 3, mode `active`, à 5 000 ms, par processus G = F − R (`returned_mib_footprint_at_5000ms` moins `returned_mib_resident_at_5000ms`), la hausse de `Reclaimable` (`reclaimable_at_5000ms_mib` moins `reclaimable_before_allocation_mib`) et la part de G qu'elle couvre ; leurs médianes et la règle appliquée (le mode `idle` pour information) ; voir plus bas | « réutilisable » reste si la hausse de `Reclaimable` couvre **au moins 90 %** de G ; sinon la question remonte au mainteneur ; **sans objet** si G est sous **10 %** de la mémoire libérée, et le résultat le dit |
 | Q-B1 : bumpalo suffit-elle ? | « Q-B1 » (`ns_per_object` face à bumpalo) ; `readings` des allocations par frame | oui, sauf si une autre est **au moins 20 % plus rapide** par allocation **et** n'alloue rien dans le tas global en régime établi |
 | Q-B2 : coût des arènes partagées | « Q-B1, Q-B2 » | information, aucun choix |
 | Q-B3 : arène face à la capacité gardée | « Q-B3 » | information, aucun choix |
@@ -650,14 +660,86 @@ Recopiées de la demande ; le banc donne les chiffres, le design applique la rè
 | Q-F1 : quel hachage par défaut ? | « Q-F1 » | le plus rapide hors du bruit sur la recherche ; à égalité, `foldhash` |
 | Q-G1 : anneau par thread ou file partagée ? | « Q-G1 » (`write_ns`, un échantillon par fenêtre) ; `readings` G (99e centile d'une écriture seule, acceptée ou perdue ; pertes ; lecteur) | l'anneau par thread, sauf si la file partagée est **à 10 % près** par écriture à 8 et à 12 écrivains |
 
-**Q-A4 et sa formule.** Sur macOS, mimalloc rend la mémoire en « réutilisable »
-(`MADV_FREE_REUSABLE`) : l'empreinte baisse, la mémoire résidente reste tant que le système
-ne la reprend pas. Le résident ne rend alors presque rien, et la formule de la demande
-(« de ce que le résident a rendu, la part que l'empreinte garde ») n'a pas de dénominateur :
-elle vaut `null` à l'essai à blanc, partout. Le banc garde la formule de la demande et son
-relevé `null` reste visible (`count` 0, `failed_readings`). **Q-A4 se lit avec
-`returned_share_footprint_at_5000ms` face à `returned_share_resident_at_5000ms`**, et la
-formule de la demande est à revoir par son auteur.
+**Q-A4 : la règle de la demande, appliquée par le banc.** Sur macOS, mimalloc rend la
+mémoire en « réutilisable » (`MADV_FREE_REUSABLE`) : l'empreinte baisse, la mémoire résidente
+reste tant que le système ne la reprend pas. La formule de l'ancienne demande (« de ce que le
+résident a rendu, la part que l'empreinte garde ») n'avait donc pas de dénominateur : elle
+valait `null` à l'essai à blanc, partout, et ne servait plus ; le banc ne la calcule plus. La
+demande l'a remplacée (2026-11-17) par une règle sur ce que macOS expose : G = F − R, ce qui a
+quitté l'empreinte en restant résident, 5 s après la libération (F, l'empreinte rendue ; R, le
+résident rendu) ; et la mémoire que le système tient pour **reprenable** dans le processus,
+qu'il reprend sans l'écrire ni la compresser.
+
+- **Le relevé.** Dans chaque processus neuf de A5, de chaque build et dans les deux modes, le
+  programme mesuré lance `/usr/bin/footprint --pid <son pid> -f bytes -w --json <fichier>`
+  (sans `unsafe`, comme `vmmap`) et relit le JSON en Rust sûr ; les deux fichiers restent dans
+  le dossier brut, à côté de la sortie du lancement (`<lancement>.footprint-before-allocation.json`,
+  `<lancement>.footprint-at-5000ms.json`). Lu sur la machine de référence (macOS 27.0,
+  `man footprint`) : la colonne `Reclaimable` est « la mémoire résidente marquée explicitement
+  disponible pour un réemploi (`madvise` avec `MADV_FREE`, mémoire purgeable volatile), que le
+  système peut reprendre à tout moment sous pression » ; `Dirty` est l'empreinte (« l'empreinte
+  d'un processus est le total de sa mémoire Dirty »), `(Swapped)` en est la part compressée ou
+  sortie sur disque. Sans `-w`, la sortie texte n'a pas la colonne `(Swapped)` ; le JSON ne
+  s'écrit que dans un fichier (essayé sur `/dev/stdout` : vide). Le JSON donne, pour le
+  processus (`processes[]`, par son numéro), le total de chaque colonne (`categories.total` :
+  `dirty`, `swapped`, `clean`, `reclaimable`, `wired`), le total d'empreinte (`footprint`) et le
+  `phys_footprint` que l'outil lit lui-même (`auxiliary`), en unités de `bytes per unit` (1).
+  Le banc garde `Reclaimable`, `Dirty`, `Swapped` et le total d'empreinte, et vérifie à chaque
+  relevé que ce total égale `phys_footprint` (`footprint_by_tool_less_phys_footprint_*_bytes`,
+  0 attendu). Deux relevés par processus : avant l'allocation (avant même le relevé `before`,
+  pour que ce que le lancement de l'outil laisse dans le processus soit dans tous les relevés),
+  et au dernier instant (5 000 ms), une fois faits les relevés de `libproc` et `memory-stats` de
+  cet instant : aucun ne tombe dans un temps chronométré ni entre deux relevés. Les instants du
+  second sont dans les notes du cas (`footprint_tool`). Si l'outil manque ou échoue, chaque
+  relevé vaut `null`, la raison est dans les notes, et le résumé le garde (`count` 0,
+  `failed_readings`).
+- **Ce que le programme publie**, par processus :
+  `reclaimable_gain_share_of_kept_resident_at_5000ms`, la hausse de `Reclaimable` entre les
+  deux relevés ÷ G (G = empreinte rendue − résident rendu à 5 000 ms) ; `null` quand G est sous
+  10 % de la mémoire libérée, ou qu'un relevé a échoué, avec la raison dans les notes
+  (`gain_share_null_because`).
+- **La règle**, appliquée par la commande (`result.q_a4`), par processus puis sur les médianes :
+  G, la hausse de `Reclaimable` entre les deux relevés, et la part de G qu'elle couvre (la
+  grandeur ci-dessus).
+  « Réutilisable » reste si cette part vaut **au moins 90 %** ; sinon la question remonte au
+  mainteneur ; si G est sous **10 %** de la mémoire libérée (`T3DD_PREP_MEMOIRE_A5_BYTES`),
+  la règle est **sans objet** et le résultat le dit (ce qui n'a pas quitté l'empreinte relève
+  de Q-A3). Les deux seuils sont ceux de la demande, tels quels (constantes citées de la
+  commande, écrites dans le résultat : `cover_share`, `moot_share` ; la commande donne le
+  second au programme, `q_a4_moot_share`, qui en a besoin pour son `null`). Elle se lit sur mimalloc 3 en mode
+  `active` ; le mode `idle` est publié pour information. L'instant est le dernier de
+  `T3DD_PREP_MEMOIRE_A5_TIMES_MS` (5 000 ms par défaut : les 5 s de la demande).
+
+Les relevés de `footprint` sont faits aussi dans les autres builds (dans `readings` A5), pour
+information.
+
+**Q-A3 se lit sur l'empreinte, pas sur le résident** : `returned_share_footprint_at_1000ms` et
+`_at_1500ms`. Sous macOS, la mémoire rendue en « réutilisable » sort de l'empreinte (ce que le
+système compte au processus) sans sortir du résident ; `returned_share_resident_*` ne dit
+donc pas ce que mimalloc rend, il est publié pour information.
+
+**Essai restreint de Q-A4, le 2026-11-17** (`--trial`, `T3DD_PREP_MEMOIRE_PARTS=A5`,
+`T3DD_PREP_MEMOIRE_VARIANTS=mimalloc3,mimalloc2,system`, 1 passe, 3 processus par mode, les
+autres réglages par défaut : 1 Gio en blocs de 64 Kio). **La machine n'était pas au repos**
+(les bancs et les contrôles d'autres lots tournaient avant et à côté) : ce ne sont pas des
+mesures. Médianes sur les 3 processus, à 5 000 ms :
+
+| Build, mode | empreinte rendue F | résident rendu R | `Reclaimable` avant → à 5 s | `Dirty` à 5 s | G | verdict |
+|-------------|-------------------:|-----------------:|----------------------------:|--------------:|--:|---------|
+| mimalloc 3, `active` | 0,0 Mio | −0,02 Mio | 0 → 0 Mio | 1 029 Mio | 0,02 Mio | sans objet |
+| mimalloc 3, `idle` | 0,0 Mio | −0,02 Mio | 0 → 0 Mio | 1 029 Mio | 0,02 Mio | sans objet |
+| mimalloc 2, `active` | 0,6 Mio | −0,02 Mio | 0 → 29,6 Mio | 999 Mio | 0,6 Mio | (sans objet) |
+| système, `active` | −0,03 Mio | −0,03 Mio | 0 → 0 Mio | 1 030 Mio | 0 | (sans objet) |
+
+**Sous mimalloc 3, `Reclaimable` reste à zéro dans les deux modes : rien n'est rendu, ni en
+empreinte ni en résident, 5 s après la libération** (de même à 1 500 ms, et de même avec
+64 Mio au lieu de 1 Gio). La règle de Q-A4 est donc sans objet à cet essai, et Q-A3, qui se
+lit sur l'empreinte, n'y trouverait pas ses 90 %. Les essais à blanc précédents ne relevaient
+que jusqu'à 100 ms : ce que la fiche disait de la mémoire « réutilisable » (« l'empreinte
+baisse ») venait de la lecture du code de mimalloc, pas d'un relevé. À la vraie mesure de
+trancher. Dans chaque relevé, le total d'empreinte de `footprint` égale le `phys_footprint`
+qu'il lit (écart de 0 octet, avant l'allocation et à 5 s), et vaut le total de la colonne
+`Dirty`. Un relevé de `footprint` dure de l'ordre de 25 ms (lu de 5 000,3 à 5 026,8 ms).
 
 ## Ce qui manque, ou diffère de la demande
 
@@ -675,7 +757,8 @@ formule de la demande est à revoir par son auteur.
   vaut déjà 1 par défaut, et la purge y passe par `MADV_FREE_REUSABLE`, qui laisse au
   système le soin de reprendre les pages. La rendre fermement demanderait un autre appel au
   système, hors des options de mimalloc, donc du code `unsafe` dans une crate-frontière :
-  hors de ce banc. Voir aussi plus haut, « Q-A4 et sa formule ».
+  hors de ce banc. Voir aussi plus haut, « Q-A4 : la règle de la demande, appliquée par le
+  banc ».
 - **Forcer la purge (`mi_collect`)** : appel C, donc `unsafe` ; non mesuré, et Q-A3 n'en a
   pas besoin (elle demande ce que le défaut rend).
 - **Quelle implémentation de `malloc` le système donne** : lue indirectement par la table
@@ -728,6 +811,9 @@ Un seul JSON, `bench/resultats/P1/prep-memoire.json` :
   qui n'ont pu se faire ;
 - `result.readings[]` : par question, les relevés qui ne se comparent pas deux à deux
   (médiane, 99e centile, extrêmes, nombre, relevés échoués) ;
+- `result.q_a4` : la règle de Q-A4, sa source et ses seuils, l'instant, la mémoire libérée, et
+  pour chaque mode de A5 de mimalloc 3 les statistiques de G, de la hausse de `Reclaimable` et
+  de la part couverte, et le verdict ;
 - `result.cases[]` : chaque cas de chaque build (`partie/candidate/paramètres`), ses
   métriques résumées (médiane, quartiles, écart interquartile, 99e centile, extrêmes,
   nombre, relevés échoués, unité, résolution) et ses notes.
@@ -813,3 +899,13 @@ réponse ; les rapports sous la résolution sont `null` avec leur raison. Puis u
 restreint à A1 de mimalloc 3 et 2 (voir « mimalloc 3 en A1 »). La machine n'était pas au
 repos (le banc d'un autre lot construisait et tournait à côté) : aucun chiffre n'est une
 mesure.
+
+Relancé le même jour après les corrections de la deuxième relecture complète et le relevé de
+Q-A4, sur l'arbre de travail non committé, avec les mêmes réglages réduits (A5 sur 64 Mio à 0,
+10 et 100 ms : la règle de Q-A4 s'y lit à 100 ms, le dernier instant) : les huit builds disent
+un pas de 41 ns ; les 50 lancements tournent, aucun n'échoue ; 582 comparaisons, aucune sans
+réponse, chacune avec la résolution de ses deux grandeurs ; un histogramme vide (`lost_write_ns`
+à 1 écrivain) reste dans le résumé, `count` 0 ; `footprint` est lu dans chaque processus de A5 ;
+`result.q_a4` dit « sans objet » dans les deux modes. La machine n'était pas au repos (charge
+de 405 % au départ, les bancs et contrôles d'autres lots à côté) : aucun chiffre n'est une
+mesure. Puis l'essai restreint de Q-A4 (voir « Q-A4 : la règle de la demande »).

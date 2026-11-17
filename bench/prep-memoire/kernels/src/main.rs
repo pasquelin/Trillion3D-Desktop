@@ -274,7 +274,7 @@ fn run(started: Startup) -> Result<(), String> {
     if has("A5") {
         // A process of its own: nothing else ran before its allocations.
         records.push(started.record(clock_step_ns));
-        records.push(part_a::a5(&part_a::Release::read(&p)?));
+        records.push(part_a::a5(&part_a::Release::read(&p, &output)?));
     } else if has("A6") {
         records.push(started.record(clock_step_ns));
     } else if has("D1-monotony") {

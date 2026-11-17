@@ -1,8 +1,9 @@
 //! Readings of this process on macOS, through safe interfaces only: its footprint
 //! (`phys_footprint`, the figure of Activity Monitor) and its lifetime peak by `libproc`
 //! (`proc_pid_rusage`), its resident size by `memory-stats` (`resident_size`), its thread count
-//! and its start time by `libproc` (`proc_pidinfo`), and the malloc zones the system gives it by
-//! `vmmap`.
+//! and its start time by `libproc` (`proc_pidinfo`), the malloc zones the system gives it by
+//! `vmmap`, and the totals of its memory by kind, among them what the system holds reclaimable,
+//! by `footprint`.
 
 use crate::harness::mib;
 use libproc::bsd_info::BSDInfo;
@@ -10,6 +11,7 @@ use libproc::pid_rusage::{RUsageInfoV4, pidrusage};
 use libproc::proc_pid::pidinfo;
 use libproc::task_info::TaskAllInfo;
 use serde_json::{Value, json};
+use std::path::Path;
 use std::process::Command;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
@@ -68,6 +70,89 @@ pub fn threads() -> Option<u64> {
         .and_then(|info| u64::try_from(info.ptinfo.pti_threadnum).ok())
 }
 
+/// The totals of this process's memory by kind, as `/usr/bin/footprint` counts them, in bytes.
+pub struct Kinds {
+    /// Resident memory marked available for reuse, which the system can take back at any time
+    /// without writing it out (`Reclaimable`).
+    pub reclaimable: u64,
+    /// Memory written to, neither backed by a file nor reclaimable: the footprint (`Dirty`).
+    pub dirty: u64,
+    /// The part of `dirty` compressed or swapped out (`(Swapped)`).
+    pub swapped: u64,
+    /// The footprint of the process as the tool totals it.
+    pub footprint: u64,
+    /// The `phys_footprint` the tool reads with it (its auxiliary data): `footprint` should
+    /// equal it.
+    pub phys_footprint: Option<u64>,
+}
+
+/// The totals of this process's memory by kind: `/usr/bin/footprint --pid <pid> -f bytes -w
+/// --json <file>`, its JSON read back from `file` (the tool writes it only to a file, which
+/// stays with the raw outputs); or why it could not be read. It runs a program: read outside
+/// any timing.
+pub fn kinds(file: &Path) -> Result<Kinds, String> {
+    let out = Command::new("/usr/bin/footprint")
+        .args([
+            "--pid",
+            &std::process::id().to_string(),
+            "-f",
+            "bytes",
+            "-w",
+        ])
+        .arg("--json")
+        .arg(file)
+        .output()
+        .map_err(|e| format!("footprint: {e}"))?;
+    if !out.status.success() {
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        return Err(format!(
+            "footprint: {}: {}",
+            out.status,
+            stderr.lines().next().unwrap_or("")
+        ));
+    }
+    let text = std::fs::read_to_string(file).map_err(|e| format!("{}: {e}", file.display()))?;
+    let json: Value = serde_json::from_str(&text).map_err(|e| format!("footprint: {e}"))?;
+    kinds_of(&json, std::process::id())
+}
+
+/// The totals of the process `pid` in the JSON of `footprint`: its entry of `processes`, each
+/// column summed over its categories (a category `total`, which the tool writes only at times,
+/// left out), in units of `bytes per unit`.
+fn kinds_of(json: &Value, pid: u32) -> Result<Kinds, String> {
+    let unit = json["bytes per unit"]
+        .as_u64()
+        .ok_or("footprint: no 'bytes per unit'")?;
+    let process = json["processes"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .find(|p| p["pid"].as_u64() == Some(u64::from(pid)))
+        .ok_or_else(|| format!("footprint: no process {pid}"))?;
+    let categories = process["categories"]
+        .as_object()
+        .ok_or("footprint: no categories")?;
+    let column = |name: &str| -> Result<u64, String> {
+        let mut sum = 0;
+        for (category, figures) in categories {
+            if category != "total" {
+                sum += figures[name]
+                    .as_u64()
+                    .ok_or_else(|| format!("footprint: no {name} for {category}"))?;
+            }
+        }
+        Ok(sum * unit)
+    };
+    let read = |value: &Value| value.as_u64().map(|n| n * unit);
+    Ok(Kinds {
+        reclaimable: column("reclaimable")?,
+        dirty: column("dirty")?,
+        swapped: column("swapped")?,
+        footprint: read(&process["footprint"]).ok_or("footprint: no footprint")?,
+        phys_footprint: read(&process["auxiliary"]["phys_footprint"]),
+    })
+}
+
 /// The malloc zones of the process as `vmmap --summary` lists them (the table that follows the
 /// header `MALLOC ZONE`), or why it could not be read. It runs a program: read outside any
 /// timing.
@@ -90,5 +175,40 @@ pub fn malloc_zones() -> Value {
                 .collect();
             json!({ "malloc_zone_table": table })
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_totals_of_a_process_are_read_from_the_json_of_footprint() {
+        // The form `footprint --pid <pid> -f bytes -w --json` wrote on the reference machine
+        // (macOS 27.0), shortened.
+        let json = json!({
+            "unit": "byte", "bytes per unit": 1,
+            "processes": [{
+                "name": "zsh", "pid": 16303, "footprint": 2687432,
+                "categories": {
+                    "Malloc Small": { "dirty": 1114112, "swapped": 16384, "clean": 0,
+                                      "reclaimable": 32768 },
+                    "__TEXT": { "dirty": 1573320, "swapped": 0, "clean": 589824,
+                                "reclaimable": 0 },
+                    // Written at times; left out of the sums.
+                    "total": { "dirty": 2687432, "swapped": 16384, "clean": 589824,
+                               "reclaimable": 32768, "wired": 328136, "regions": 544 },
+                },
+                "auxiliary": { "phys_footprint_peak": 2703792, "phys_footprint": 2687432 },
+            }],
+        });
+        let k = kinds_of(&json, 16303);
+        assert!(k.as_ref().is_ok_and(|k| k.reclaimable == 32768
+            && k.dirty == 2_687_432
+            && k.swapped == 16384
+            && k.footprint == 2_687_432
+            && k.phys_footprint == Some(2_687_432)));
+        assert!(kinds_of(&json, 1).is_err());
+        assert!(kinds_of(&json!({}), 16303).is_err());
     }
 }

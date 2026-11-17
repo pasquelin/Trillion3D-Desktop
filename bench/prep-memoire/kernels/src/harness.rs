@@ -32,6 +32,14 @@ impl Params {
             .ok_or_else(|| format!("setting '{key}' missing or not a whole number"))
     }
 
+    /// A number, whole or not.
+    pub fn number(&self, key: &str) -> Result<f64, String> {
+        self.values
+            .get(key)
+            .and_then(Value::as_f64)
+            .ok_or_else(|| format!("setting '{key}' missing or not a number"))
+    }
+
     /// A whole number used as a count or a size in memory.
     pub fn size(&self, key: &str) -> Result<usize, String> {
         usize::try_from(self.whole(key)?).map_err(|_| format!("setting '{key}' too large"))

@@ -1,12 +1,14 @@
 //! Part A: the global allocator of this build, under the loads A1 to A5 (A6 is read at the
 //! start of `main`).
 
-use crate::harness::{Job, Params, Record, difference_mib, on_threads, sample, split, warm};
-use crate::platform::{footprint, memory};
+use crate::harness::{Job, Params, Record, difference_mib, mib, on_threads, sample, split, warm};
+use crate::platform::Memory;
+use crate::platform::{Kinds, footprint, kinds, memory};
 use crate::{Timing, global};
 use crossbeam_queue::ArrayQueue;
 use serde_json::{Value, json};
 use std::hint::{black_box, spin_loop};
+use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 /// The cases of A1 to A4 that `parts` names, as one group.
@@ -340,10 +342,15 @@ pub struct Release {
     pub active: bool,
     pub activity: Duration,
     pub activity_bytes: usize,
+    /// Below this share of the memory freed, what left the footprint while staying resident (G)
+    /// is too little for Q-A4 to judge: the command's, from the demand.
+    pub moot_share: f64,
+    /// The output of the launch: the JSON files of `footprint` are written beside it.
+    pub output: PathBuf,
 }
 
 impl Release {
-    pub fn read(p: &Params) -> Result<Self, String> {
+    pub fn read(p: &Params, output: &Path) -> Result<Self, String> {
         let mode = p.text("a5_mode")?;
         Ok(Self {
             bytes: p.size("a5_bytes")?,
@@ -356,20 +363,32 @@ impl Release {
             },
             activity: p.millis("a5_activity_ms")?,
             activity_bytes: p.size("a5_activity_bytes")?,
+            moot_share: p.number("q_a4_moot_share")?,
+            output: output.to_owned(),
         })
     }
 
     fn mode(&self) -> &'static str {
         if self.active { "active" } else { "idle" }
     }
+
+    /// The totals of the process by kind (`footprint`), its JSON kept beside the output under
+    /// `when`.
+    fn kinds(&self, when: &str) -> Result<Kinds, String> {
+        kinds(&self.output.with_extension(format!("footprint-{when}.json")))
+    }
 }
 
 /// A5: allocates `bytes` in blocks of `block` bytes, each filled, frees them all, then reads the
 /// footprint and the resident size at each of `times_ms` after the release. Idle, the thread
 /// sleeps between the readings; active, it allocates and frees a small block every `activity`,
-/// as a running program would.
+/// as a running program would. The totals of the process by kind (Q-A4: what the system holds
+/// reclaimable) are read by `footprint` before the allocation, and at the last instant once its
+/// readings are made: neither falls in a timing nor between two readings.
 pub fn a5(r: &Release) -> Record {
     let mut record = Record::new("A5", global::ALLOCATOR, json!({ "mode": r.mode() }));
+    // Before `before`: what running `footprint` leaves in this process is in every reading.
+    let kinds_before = r.kinds("before-allocation");
     let before = memory();
     let count = r.bytes / r.block;
     let mut blocks: Vec<Vec<u8>> = Vec::with_capacity(count);
@@ -402,6 +421,11 @@ pub fn a5(r: &Release) -> Record {
         let now = memory();
         series.push((ms, read_at, now));
     }
+    // The last instant: the one Q-A4 reads.
+    let last = r.times_ms.last().copied().unwrap_or(0);
+    let kinds_from = freed_at.elapsed();
+    let kinds_after = r.kinds(&format!("at-{last}ms"));
+    let kinds_to = freed_at.elapsed();
     let share = |peak: Option<u64>, base: Option<u64>, now: Option<u64>| -> f64 {
         match (peak, base, now) {
             (Some(p), Some(b), Some(n)) if p > b => (p as f64 - n as f64) / (p - b) as f64,
@@ -412,14 +436,6 @@ pub fn a5(r: &Release) -> Record {
     for (ms, read_at, now) in &series {
         let returned_footprint = share(peak.footprint, before.footprint, now.footprint);
         let returned_resident = share(peak.resident, before.resident, now.resident);
-        // Of what the resident size gave back, the part the footprint still holds.
-        let kept_by_footprint = match (peak.footprint, now.footprint, peak.resident, now.resident) {
-            (Some(fp), Some(fnow), Some(rp), Some(rnow)) if rp > rnow => {
-                let resident_back = (rp - rnow) as f64;
-                (resident_back - (fp as f64 - fnow as f64)) / resident_back
-            }
-            _ => f64::NAN,
-        };
         record.samples(
             &format!("returned_mib_footprint_at_{ms}ms"),
             "MiB",
@@ -440,11 +456,6 @@ pub fn a5(r: &Release) -> Record {
             "share",
             &[returned_resident],
         );
-        record.samples(
-            &format!("footprint_kept_share_of_resident_returned_at_{ms}ms"),
-            "share",
-            &[kept_by_footprint],
-        );
         readings.push(json!({
             "due_ms": ms,
             "read_at_ms": read_at.as_secs_f64() * 1e3,
@@ -452,11 +463,97 @@ pub fn a5(r: &Release) -> Record {
         }));
     }
     record.samples("release_ms", "ms", &[freed_in.as_secs_f64() * 1e3]);
+    let (gain_share, moot_because) =
+        reusable_share(r, &peak, series.last(), &kinds_before, &kinds_after);
+    record.samples(
+        &format!("reclaimable_gain_share_of_kept_resident_at_{last}ms"),
+        "share",
+        &[gain_share],
+    );
+    for (when, reading) in [
+        ("before_allocation".to_owned(), &kinds_before),
+        (format!("at_{last}ms"), &kinds_after),
+    ] {
+        let figure = |pick: fn(&Kinds) -> u64| reading.as_ref().map_or(f64::NAN, |k| mib(pick(k)));
+        record.samples(
+            &format!("reclaimable_{when}_mib"),
+            "MiB",
+            &[figure(|k| k.reclaimable)],
+        );
+        record.samples(&format!("dirty_{when}_mib"), "MiB", &[figure(|k| k.dirty)]);
+        record.samples(
+            &format!("swapped_{when}_mib"),
+            "MiB",
+            &[figure(|k| k.swapped)],
+        );
+        record.samples(
+            &format!("footprint_by_tool_{when}_mib"),
+            "MiB",
+            &[figure(|k| k.footprint)],
+        );
+        // The tool's total footprint less the `phys_footprint` it reads: zero when they agree.
+        let gap = reading.as_ref().ok().and_then(|k| {
+            k.phys_footprint
+                .map(|phys| k.footprint as f64 - phys as f64)
+        });
+        record.samples(
+            &format!("footprint_by_tool_less_phys_footprint_{when}_bytes"),
+            "bytes",
+            &[gap.unwrap_or(f64::NAN)],
+        );
+    }
+    let why = |reading: &Result<Kinds, String>| reading.as_ref().err().cloned();
     record.note(json!({
         "before": before.to_json(),
         "peak": peak.to_json(),
+        "footprint_tool": {
+            "command": "/usr/bin/footprint --pid <pid> -f bytes -w --json <output>.footprint-<when>.json",
+            "before_allocation_failed_because": why(&kinds_before),
+            "at_last_instant_failed_because": why(&kinds_after),
+            "at_last_instant_read_from_ms": kinds_from.as_secs_f64() * 1e3,
+            "at_last_instant_read_to_ms": kinds_to.as_secs_f64() * 1e3,
+            "gain_share_null_because": moot_because,
+        },
         "after_release": readings,
         "allocator_statistics": global::mimalloc_stats().unwrap_or(Value::Null),
     }));
     record
+}
+
+/// Q-A4 in one process: the rise of the reclaimable memory between the two readings of
+/// `footprint`, over G, what left the footprint while staying resident at the last instant
+/// (the footprint given back less the resident size given back); NaN, with the reason, when a
+/// reading failed or when G is under `moot_share` of the memory freed.
+fn reusable_share(
+    r: &Release,
+    peak: &Memory,
+    last: Option<&(usize, Duration, Memory)>,
+    before: &Result<Kinds, String>,
+    after: &Result<Kinds, String>,
+) -> (f64, Option<String>) {
+    let Some((_, _, now)) = last else {
+        return (f64::NAN, Some("no reading after the release".into()));
+    };
+    let g =
+        difference_mib(peak.footprint, now.footprint) - difference_mib(peak.resident, now.resident);
+    let freed = mib(r.bytes as u64);
+    let (Ok(before), Ok(after)) = (before, after) else {
+        return (f64::NAN, Some("a reading of footprint failed".into()));
+    };
+    if g.is_nan() {
+        return (
+            f64::NAN,
+            Some("a reading of the footprint or the resident size failed".into()),
+        );
+    }
+    if g < r.moot_share * freed {
+        return (
+            f64::NAN,
+            Some(format!(
+                "G ({g} MiB) is under {} of the memory freed ({freed} MiB): nothing reusable to judge",
+                r.moot_share
+            )),
+        );
+    }
+    ((mib(after.reclaimable) - mib(before.reclaimable)) / g, None)
 }
