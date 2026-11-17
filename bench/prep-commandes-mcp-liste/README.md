@@ -272,27 +272,27 @@ Sans objet : un banc préparatoire compare des bibliothèques tierces.
 
 ## Essai à blanc
 
-Le 2026-11-17, sur la machine de référence occupée par d'autres travaux (pression thermique 1,
-compilateurs en marche), lancé depuis une session d'agent, sur le code corrigé après la
-première relecture complète : `T3DD_PREP_MCP_LISTE_REQUESTS=40 T3DD_PREP_MCP_LISTE_WARMUP=3
-T3DD_PREP_MCP_LISTE_RUNS=2 T3DD_PREP_MCP_LISTE_ALLOC_REQUESTS=10`, `--trial` (9 s de mesure).
-Il a montré que les deux builds ont le niveau demandé ; que `rmcp` répond sans session en
-`2026-07-28` sur les deux transports, sans initialisation ; que les réponses des deux témoins
-sont identiques à celles de `rmcp` pour chaque type de requête et chaque page du parcours ; que
-les témoins acceptent les requêtes que `rmcp` accepte, contrôles compris ; que les relevés du
-serveur s'alignent sur les requêtes ; que les allocations des trois serveurs se comptent ; que
-la règle lit `page` et `cursor` sur les deux transports, compare au plan B par la règle de
-bruit, et que les coûts de `tools/call` sortent. La machine n'était pas au repos : aucun
-chiffre n'est une mesure, aucun n'est publié.
+Le 2026-11-18, sur la machine de référence occupée par d'autres travaux (compilateurs en
+marche), lancé depuis une session d'agent, sur le commit `3131ab5` de ce lot (les corrections
+de la conformité), en Rust 1.100.0 (DEC-118 ; `result.toolchain` le dit), arbre propre :
+`T3DD_PREP_MCP_LISTE_REQUESTS=40 T3DD_PREP_MCP_LISTE_WARMUP=3 T3DD_PREP_MCP_LISTE_RUNS=3
+T3DD_PREP_MCP_LISTE_ALLOC_REQUESTS=10 T3DD_BENCH_COOLDOWN_SECONDS=0
+T3DD_BENCH_ALLOW_COMPILERS=1 T3DD_BENCH_WAIT_LIMIT_SECONDS=0`, `--trial`, résultat hors de
+`bench/resultats/` (les sorties brutes restent dans le dossier brut, ignoré par git). Ce n'est
+pas une mesure. Il a montré que les deux builds ont le niveau demandé ; que `rmcp` répond sans
+session en `2026-07-28` sur les deux transports, sans initialisation ; que les témoins
+acceptent toutes les requêtes du client avec leurs contrôles (`Host`, `POST`, `Accept`,
+`Content-Type`) et que leurs réponses sont identiques à celles de `rmcp` pour chaque type de
+requête et chaque page du parcours (un écart aurait arrêté le banc) ; que les allocations des
+trois serveurs se comptent ; que la règle lit, sur les deux transports, des séries de pages
+de 100 outils (une requête pour `page`, 21 pour `cursor`) et compare `rmcp` au plan B par la
+règle de bruit, sous les noms `rmcp faster`, `plan B faster` ou `in the noise` ; et que les
+coûts de `tools/call` sortent. Avec `RUNS=3`, aucun avertissement d'ordre.
 
-Refait le même jour sur `ffcca39`, après la deuxième relecture complète, machine occupée par
-d'autres travaux (charge de 146 % au départ, pression thermique 0), mêmes réglages, `--trial`
-(7 s de mesure). La commande a averti que `RUNS=2` n'est pas un multiple des 3 serveurs ; les
-témoins ont accepté toutes les requêtes du client avec leurs nouveaux contrôles (`Host`,
-`POST`, `Accept`, `Content-Type`), et leurs réponses étaient identiques à celles de `rmcp` ; la
-règle a lu, sur les deux transports, des séries de pages de 100 outils (une requête pour
-`page`, 21 pour `cursor`), et `rmcp_against_plan_b` porte les noms `rmcp faster`, `plan B
-faster` ou `in the noise`. Un second essai, `T3DD_PREP_MCP_LISTE_PAGE_SIZE=50`,
-`T3DD_PREP_MCP_LISTE_TOOLS=2000`, `T3DD_PREP_MCP_LISTE_KINDS=page,cursor`, `RUNS=3` (sans
-avertissement), a rendu les quatre cas et la règle `not measured`. Pas des mesures : aucun
-chiffre n'est publié.
+Le 2026-11-17, sur `ffcca39`, en Rust 1.99.1 : avec `RUNS=2`, la commande avait averti que 2
+n'est pas un multiple des 3 serveurs ; et un essai `T3DD_PREP_MCP_LISTE_PAGE_SIZE=50`,
+`T3DD_PREP_MCP_LISTE_TOOLS=2000`, `T3DD_PREP_MCP_LISTE_KINDS=page,cursor`, `RUNS=3` avait rendu
+les quatre cas et la règle `not measured` hors de la taille de page de la demande. Ces deux
+essais n'ont pas été refaits en 1.100.0.
+
+La machine n'était pas au repos : aucun chiffre n'est une mesure, aucun n'est publié.

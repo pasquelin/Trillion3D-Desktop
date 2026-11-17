@@ -277,37 +277,34 @@ Sans objet : un banc préparatoire compare des bibliothèques tierces.
 
 ## Essai à blanc
 
-Le 2026-11-17, sur la machine de référence très occupée par d'autres travaux (charge 800 % au
-départ, 1 067 % après), lancé depuis une session d'agent, sur le commit `f5f550a` de ce lot,
-arbre propre : `T3DD_PREP_REVEIL_WAKES=200 T3DD_PREP_REVEIL_RATES=120,1000
-T3DD_PREP_REVEIL_WARMUP=5 T3DD_PREP_REVEIL_CONTENTION_CALLS=2000 T3DD_PREP_REVEIL_RUNS=2
+Le 2026-11-18, sur la machine de référence occupée par d'autres travaux (compilateurs en
+marche), lancé depuis une session d'agent, sur le commit `3131ab5` de ce lot (les corrections
+de la conformité), en Rust 1.100.0 (DEC-118 ; `result.toolchain` le dit), arbre propre :
+`T3DD_PREP_REVEIL_WAKES=200 T3DD_PREP_REVEIL_RATES=120,1000 T3DD_PREP_REVEIL_WARMUP=5
+T3DD_PREP_REVEIL_CONTENTION_CALLS=2000 T3DD_PREP_REVEIL_RUNS=2
 T3DD_PREP_REVEIL_ALLOC_WAKES=200 T3DD_PREP_REVEIL_ALLOC_CONTENTION_CALLS=500
 T3DD_PREP_REVEIL_REST_SECONDS=2 T3DD_PREP_REVEIL_REST_SETTLE_SECONDS=1
-T3DD_PREP_REVEIL_REST_RUNS=1 T3DD_BENCH_COOLDOWN_SECONDS=0`, `--trial` (89 s de mesure). Il a
-montré que les deux builds ont le niveau demandé et comptent ou non les allocations comme
-voulu ; que chaque candidate réveille son réveillé et que **chaque réveil chronométré est vu,
-avec sa latence** (aucun réveil non vu, 200 latences sur 200 dans chaque série, cœurs libres
-et saturés) ; que les réveils en retard sont comptés (sur cœurs libres, de 20 à 35 sur 200 à
-120 par seconde et de 98 à 121 à 1 000 par seconde hors T, sur cette machine chargée) ; que les
+T3DD_PREP_REVEIL_REST_RUNS=3 T3DD_BENCH_COOLDOWN_SECONDS=0 T3DD_BENCH_ALLOW_COMPILERS=1
+T3DD_BENCH_WAIT_LIMIT_SECONDS=0`, `--trial`, résultat hors de `bench/resultats/` (les sorties
+brutes restent dans le dossier brut, ignoré par git). Ce n'est pas une mesure. Il a montré que
+les deux builds ont le niveau demandé et comptent ou non les allocations comme voulu ; que
+chaque candidate réveille son réveillé et que **chaque réveil chronométré est vu, avec sa
+latence** (aucun réveil non vu, une latence par réveil dans chaque série, cœurs libres et
+saturés) ; que les réveils en retard sont comptés, sur cœurs libres comme sur cœurs saturés
+(la machine était chargée et le banc hors du premier plan, voir « Pièges connus ») ; que les
 séries de contrôle en `standard` se lancent et sortent à part ; que la contention se publie
-par bloc, sans division (blocs tous donnés, au p99 et au max : de 2,8 et 3,2 µs pour A1 à 6,1
-et 13,3 ms pour B1), avec la moyenne par appel à part, refus à part (seule C3 en a) ; que les
-appels sont arrondis au bloc entier (2 048 par réveilleur pour 2 000 demandés) ; que les
-formes au repos ont les threads attendus et publient le temps utilisateur, le temps système et
-les changements de contexte forcés de chaque lancement ; qu'aucune série n'a d'info qui change
-d'un lancement à l'autre (`info_by_run` absent) ; que les règles sortent. La machine n'était
-pas au repos et le banc n'était pas au premier plan : aucun chiffre n'est une mesure, aucun
-n'est publié.
+par bloc, sans division, avec la moyenne par appel à part, et que les appels y sont arrondis
+au bloc entier (le compteur `calls` le dit) ; que le build qui compte lit les allocations de
+chaque candidate, et que seule C3 en fait ; que les formes au repos ont les threads attendus
+(« Ce que le banc mesure »), les mêmes à chaque lancement, et publient le temps utilisateur,
+le temps système et les changements de contexte forcés de chaque lancement ; qu'aucune série
+n'a d'info qui change d'un lancement à l'autre (`info_by_run` absent) ; que
+`rules.candidates[].lock` écrit pour A1 que sa lecture date de 1.99.1 ; et que les règles
+sortent. La machine n'était pas au repos et le banc n'était pas au premier plan : aucun
+chiffre n'est une mesure, aucun n'est publié.
 
-Refait le même jour sur le commit `2b6618a` (le réveilleur dort d'abord jusqu'à la frontière
-et n'attend le réveil précédent que s'il ne l'a pas vu à la frontière), machine très occupée
-(charge 527 % au départ, 562 % après), depuis une session d'agent, mêmes réglages sauf
-`T3DD_PREP_REVEIL_REST_RUNS=3`. Chaque réveil chronométré est vu, avec sa latence (200 sur 200
-dans chaque série) ; sur cœurs libres, **aucun réveil en retard hors T** (T : 18 sur 200 à 120
-par seconde, 172 à 1 000) ; sur cœurs saturés, de 41 à 114 en retard hors T ; les repos de A à
-2 clients, en trois lancements, n'ont pas d'`info_by_run` (les classes rangées par rôle). Un
-second lancement, `T3DD_PREP_REVEIL_LOADS=saturated` (charge 428 % au départ, 589 % après) :
-chaque réveil vu, de 78 à 152 en retard hors T ; `candidates_that_hold`,
-`has_a_candidate_that_holds` et `candidates_that_hold_under_saturated_cores` disent
-`not measured` pour A, B et C. Ce ne sont pas des mesures : la machine n'était pas au repos,
-le banc n'était pas au premier plan.
+Le 2026-11-17, sur le commit `2b6618a`, en Rust 1.99.1, un lancement
+`T3DD_PREP_REVEIL_LOADS=saturated` (machine chargée, mêmes réglages sinon) avait montré que
+chaque réveil est vu et que `candidates_that_hold`, `has_a_candidate_that_holds` et
+`candidates_that_hold_under_saturated_cores` disent `not measured` pour A, B et C sans cœurs
+libres mesurés ; il n'a pas été refait en 1.100.0. Pas une mesure.

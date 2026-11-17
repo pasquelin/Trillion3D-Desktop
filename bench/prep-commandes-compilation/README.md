@@ -200,30 +200,24 @@ Sans objet : un banc préparatoire compare des bibliothèques tierces.
 
 ## Essai à blanc
 
-Le 2026-11-17, sur la machine de référence occupée par d'autres sessions (charge 403 % au
-départ, pression thermique 1 après), sur le code corrigé après la première relecture
-complète : `T3DD_PREP_COMPILATION_LEAVES=a-types,b-types,h-a,h-b,h-c,witness,d-mio
-T3DD_PREP_COMPILATION_TRIALS=2`, `--trial` (84 s). Il a montré que chaque feuille se construit
-hors ligne dans sa copie, au même chemin, avec la toolchain du dépôt (1.99.1) ; que la
-modification d'une ligne recompile la feuille seule et que le build sans changement ne compile
-rien ; que les builds à froid compilent le même nombre de paquets aux deux essais ; que les
-exécutables ont la même taille aux deux essais ; que l'ordre des feuilles est tiré de la graine
-et change d'un essai à l'autre ; que les deux règles sortent ; et que le dossier temporaire est
-retiré. La machine n'était pas au repos : aucun chiffre n'est une mesure, aucun n'est publié.
-
-Un second essai, le même jour, sur le commit `f5f550a` de ce lot, arbre propre (charge 609 %
-au départ, 744 % après) : `T3DD_PREP_COMPILATION_LEAVES=a-types,b-types,h-a,witness
-T3DD_PREP_COMPILATION_TRIALS=2 T3DD_BENCH_COOLDOWN_SECONDS=0`, `--trial` (62 s), sans
-`T3DD_PREP_COMPILATION_RELEASE_LEAVES`. Le banc a démarré (avant cette correction, ce défaut
-le refusait) et a construit en `release` et pesé les seules feuilles pesables mesurées,
-`h-a` et `witness` ; leurs exécutables ont la même taille aux deux essais (H-A 370 240 octets,
-le témoin 285 920, l'écart 84 320) ; avec deux essais, sous le minimum de trois, la règle (a)
-dit `not measured` sur ses deux lectures ; aucun build n'a attendu le verrou de Cargo. Ce n'est
-pas une mesure : la machine n'était pas au repos.
-
-Refait le même jour sur le commit `2b6618a`, mêmes réglages (charge 595 % au départ) : le banc
-a dit au départ que `T3DD_PREP_COMPILATION_TRIALS = 2` est sous
-`T3DD_PREP_COMPILATION_RULE_MIN_TRIALS = 3` et que la règle (a) ne peut dire que
-`not measured`, puis a fait tous ses builds (49 s) ; la règle (a) a dit `not measured`
-(`justified_by_the_build_too` à `null`) ; aucun build n'a attendu le verrou de Cargo. Ce n'est
-pas une mesure.
+Le 2026-11-18, sur la machine de référence occupée par d'autres travaux (compilateurs en
+marche), lancé depuis une session d'agent, sur le commit `3131ab5` de ce lot (les corrections
+de la conformité : la table `[workspace.lints.cargo]` des feuilles, et les feuilles vides qui
+nomment leurs dépendances), en Rust 1.100.0 (DEC-118 ; `result.toolchain` le dit), arbre
+propre : `T3DD_PREP_COMPILATION_LEAVES=a-empty,a-types,b-types,h-a,witness,d-nix
+T3DD_PREP_COMPILATION_TRIALS=2 T3DD_BENCH_COOLDOWN_SECONDS=0 T3DD_BENCH_ALLOW_COMPILERS=1
+T3DD_BENCH_WAIT_LIMIT_SECONDS=0`, sans `T3DD_PREP_COMPILATION_RELEASE_LEAVES`, `--trial`,
+résultat hors de `bench/resultats/` (les journaux restent dans le dossier brut, ignoré par
+git). Ce n'est pas une mesure. Le banc a dit au départ que `T3DD_PREP_COMPILATION_TRIALS = 2`
+est sous `T3DD_PREP_COMPILATION_RULE_MIN_TRIALS = 3` et que la règle (a) ne peut dire que
+`not measured`, puis a fait tous ses builds. Il a montré que chaque feuille se construit hors
+ligne dans sa copie, au même chemin, avec la toolchain du dépôt, la table des lints de Cargo
+comprise (aucune dépendance refusée) ; que la modification d'une ligne recompile la feuille
+seule et que le build sans changement ne compile rien ; que les builds à froid compilent le
+même nombre de paquets aux deux essais ; qu'en `release` le banc construit et pèse les seules
+feuilles pesables mesurées, `h-a` et `witness`, et que leurs exécutables ont la même taille
+aux deux essais ; que l'ordre des feuilles est tiré de la graine et change d'un essai à
+l'autre ; que la règle (a) dit `not measured` sur ses deux lectures
+(`justified_by_the_build_too` à `null`) et que la règle (c) sort ; qu'aucun build n'a attendu
+le verrou de Cargo ; et que le dossier temporaire est retiré. La machine n'était pas au
+repos : aucun chiffre n'est une mesure, aucun n'est publié.

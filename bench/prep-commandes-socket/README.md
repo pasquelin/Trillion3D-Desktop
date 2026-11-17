@@ -234,20 +234,20 @@ Sans objet : un banc préparatoire compare des bibliothèques tierces.
 
 ## Essai à blanc
 
-Le 2026-11-17, sur la machine de référence occupée par d'autres travaux (charge de 889 % d'un
-cœur au départ, 833 % après), sur le commit `f5f550a` de ce lot, arbre propre :
+Le 2026-11-18, sur la machine de référence occupée par d'autres travaux (compilateurs en
+marche), lancé depuis une session d'agent, sur le commit `3131ab5` de ce lot (les corrections
+de la conformité), en Rust 1.100.0 (DEC-118 ; `result.toolchain` le dit), arbre propre :
 `T3DD_PREP_SOCKET_ROUND_TRIPS=60`, `T3DD_PREP_SOCKET_SATURATED_ROUND_TRIPS=30`,
 `T3DD_PREP_SOCKET_WARMUP=5`, `T3DD_PREP_SOCKET_SIZES=256,65536`, `T3DD_PREP_SOCKET_RUNS=3`,
-`T3DD_BENCH_COOLDOWN_SECONDS=0`, `--trial`, sortie hors de `bench/resultats/`. Il a montré
-que le programme se construit au niveau demandé, que les trois formes servent sur les deux
-transports, avec et sans relais, à un et quatre clients, que toutes les réponses sont
-identiques au message, que les ressources du serveur et les réveils de la forme B se lisent
-(`null` en A et C), que les règles (a), (b), (c) et les comparaisons sortent, pour A, B et C,
-sans verdict sur TCP en (a) et (c), et que le dossier temporaire est retiré. L'ordre des
-groupes a tourné comme dit plus haut : A B C au premier lancement, B C A au deuxième, C A B au
-troisième ; Unix avant TCP aux deux premiers, TCP avant Unix au troisième. En forme B, les
-réveils de l'attente, le réveil du second relevé retranché, sont d'environ un par aller-retour
-en TCP (60 pour 60), et moins d'un sur la socket de domaine Unix (17 pour 60 à 256 o, un seul
-pour 30 sous cœurs saturés) : la forme B lit tout ce que sa socket tient avant d'attendre, et
-le message suivant y est souvent déjà. La machine n'était pas au repos : aucun chiffre n'est
-une mesure, aucun n'est publié.
+`T3DD_BENCH_COOLDOWN_SECONDS=0`, `T3DD_BENCH_ALLOW_COMPILERS=1`,
+`T3DD_BENCH_WAIT_LIMIT_SECONDS=0`, `--trial`, résultat hors de `bench/resultats/` (les sorties
+brutes restent dans le dossier brut, ignoré par git). Ce n'est pas une mesure. Il a montré que
+le programme se construit au niveau demandé (`bf16` et `i8mm`, sans assertion de débogage) ;
+que les trois formes servent sur les deux transports, avec et sans relais, à un et quatre
+clients, et que toutes les réponses sont identiques au message (une seule différence aurait
+arrêté le banc) ; que les ressources du serveur se lisent pour chaque série, et les réveils de
+l'attente en forme B seulement (`null` en A et C) ; que les règles (a), (b), (c) et les
+comparaisons sortent pour A, B et C, les séries TCP sans verdict en (a) et (c) ; que l'ordre
+des groupes tourne d'un lancement à l'autre (A, B, puis C en tête ; Unix en tête aux deux
+premiers lancements, TCP au troisième) ; et que le dossier temporaire est retiré. La machine
+n'était pas au repos : aucun chiffre n'est une mesure, aucun n'est publié.
