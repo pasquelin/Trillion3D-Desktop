@@ -166,7 +166,7 @@ const MEASURED_PROGRAMS: &[&str] = &["prep-maths-kernels"];
 
 // The three lists below come from `xtask/src/provenance.rs`, which records the same variables
 // for the builds of the engine: a test (`the_variable_lists_follow_xtask`) reads that file and
-// fails when the two part.
+// fails when the lists here and the ones in that file no longer match.
 
 /// Variables that change a build behind the `--config` and the profile the bench gives: a
 /// measure refuses them, rather than build something else than it says.

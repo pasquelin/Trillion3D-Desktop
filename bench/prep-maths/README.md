@@ -11,10 +11,13 @@ moteur et n'entre dans aucune crate.
 | **Chantier d'introduction** | P1 |
 | **Commande** | depuis la racine du dépôt : `cargo run --manifest-path bench/prep-maths/Cargo.toml --target-dir target/bench/prep-maths --` ; sur une machine qui travaille à côté (DEC-103), voir « Mesurer tout de suite sur une machine chargée » ; la rotation d'une série par `wide` seule (DEC-123) : voir « La rotation d'une série par `wide`, mesurée seule » |
 | **Sortie** | `bench/resultats/P1/prep-maths.json` ; pour la rotation seule, `bench/resultats/P1/prep-maths-rotation.json` ; sorties brutes (logs des builds, un JSON par lancement) dans `bench/resultats/brut/prep-maths/<date>/`, ignoré par git |
-| **Durée** | estimée, pas encore mesurée : 1 à 3 min de builds, 1 min de pause, l'attente réglée (0 à 10 min), puis 17 à 22 min de mesure et environ 2,6 min de génération des données, estimées sur une seule lecture (voir « Durée ») ; la rotation seule, environ 3 min plus l'attente (voir sa section) |
+| **Durée** | mesurée, mesure complète sur 59 cas pour `apple-m2` (sans les formes `wide` de M4-rotate) : 802,8 s de mesure (environ 13,4 min) et 93,8 s de builds, de pause et d'attente ; estimée, pour les 63 cas : environ 14,1 min de mesure (voir « Durée ») ; la rotation seule, environ 1 min de mesure, estimée (voir sa section) |
 
-**Résultats : pas encore mesurés.** Aucun chiffre de ce banc n'est publié avant la mesure
-réelle, lancée après la relecture complète du code (DEC-078).
+**Résultats : le résultat complet est publié**, dans `bench/resultats/P1/prep-maths.json` :
+commit `0d8b7af`, le 2026-11-17 à 12:50:03 UTC, machine au repos selon le banc
+(`machine_at_rest` vrai), mesuré en mode DEC-103 (refus des compilateurs levé, sans
+attente). `bench/resultats/P1/prep-maths-rotation.json` (DEC-123, les formes `wide` de
+M4-rotate) n'est pas encore mesuré.
 
 ## Ce que le banc mesure
 
@@ -359,7 +362,7 @@ affines de glam.
   seulement, chaque forme `wide` face à la méthode de Trillion3D ; Q-M4 `ultraviolet` face à
   `wide` ; Q-M5 un même cas glam avec et sans SIMD ; Q-M6 un même cas `f32` à `apple-m2` et
   `apple-m1`. Il donne les médianes, leur rapport et le verdict de bruit ; il n'applique pas
-  les seuils de décision (10 %, 1,5 fois) : c'est le design qui les lit.
+  les seuils de décision (le seuil de 10 % ; celui de 1,5 fois est tombé avec DEC-123) : c'est le design qui les lit.
 - **Cadre de mesure : diffère de la demande.** La demande nomme `criterion` 0.8.2 ou `divan`
   0.1.21. Le banc a son propre chronométrage : `calibrate` et `measure` dans
   `kernels/src/main.rs`, les statistiques par `summarise` et `quantile` dans `src/main.rs`.
@@ -588,14 +591,15 @@ est construite et lancée : les comparaisons lues sont toutes dans la même vari
 autres réglages gardent leurs défauts (quatre tailles, 21 échantillons sur 3 lancements,
 20 ms, 300 ms d'échauffement, graine `20261117`).
 
-**Durée, estimée, non mesurée.** Par lancement, 9 cas chronométrés (glam, Trillion3D,
-`ultraviolet` et les deux `wide` en `f32` ; glam, Trillion3D et les deux `wide` en `f64`) à
-quatre tailles, soit 36 couples cas-taille, chacun d'environ 0,3 s d'échauffement et 7
-échantillons d'au moins 20 ms : environ 17 s par lancement, **environ 1 minute** pour les
-trois. La génération des données d'environ 1,1 million de quaternions par lancement, au coût
-estimé plus haut (« Durée »), ajoute environ 2 s par lancement. Avant : un seul build
-(20 s à 1 min), 60 s de pause et l'attente réglée (0 avec `T3DD_BENCH_WAIT_LIMIT_SECONDS=0`).
-**Au total, environ 3 minutes**, plus l'attente.
+**Durée, estimée sur la mesure complète.** Par lancement, 9 cas chronométrés (glam,
+Trillion3D, `ultraviolet` et les deux `wide` en `f32` ; glam, Trillion3D et les deux `wide`
+en `f64`) à quatre tailles, soit 36 couples cas-taille, donc 108 couples sur les trois
+lancements. La mesure complète a pris 802,8 s pour 1 380 couples (115 cas à quatre tailles,
+trois tours), soit environ 0,58 s par couple, génération des données et exactitude
+comprises : **environ 1 minute** (63 s) pour les 108 couples, estimée, et plutôt moins,
+puisque la rotation seule ne génère que 1,1 million de quaternions par lancement. Avant : un
+seul build (20 s à 1 min), 60 s de pause et l'attente réglée (0 avec
+`T3DD_BENCH_WAIT_LIMIT_SECONDS=0`). **Au total, environ 2,5 à 3 minutes**, plus l'attente.
 
 ## Mesurer tout de suite sur une machine chargée (DEC-103)
 
@@ -678,21 +682,30 @@ tranche pas.
 
 ## Durée
 
-Estimée sur la construction du banc, pas mesurée. Par lancement : 63 cas chronométrés pour
+**Mesurée** (commit `0d8b7af`, le 2026-11-17, `bench/resultats/P1/prep-maths.json`, champs
+`seconds`) : 802,8 s pour la mesure (`run`, environ 13,4 min, génération des données et
+exactitude comprises) et 93,8 s pour les builds, la pause et l'attente
+(`build_cooldown_and_wait`). Cette mesure a porté sur 59 cas pour `apple-m2` (sans les
+formes `wide` de M4-rotate), 24 pour `apple-m2-glam-scalar` et 32 pour `apple-m1`, soit 460
+couples cas-taille par tour. **Estimée** pour les 63 cas d'aujourd'hui (484 couples par
+tour) : à environ 0,58 s par couple et par tour, environ 845 s, soit 14,1 minutes de
+mesure. L'ancienne estimation, de 17 à 22 minutes, était trop haute.
+
+Le décompte, par lancement : 63 cas chronométrés pour
 `apple-m2`, 24 pour `apple-m2-glam-scalar`, 34 pour `apple-m1` (59 et 32 comptés dans l'essai
 à blanc, plus les quatre formes `wide` de M4-rotate ajoutées par DEC-123, dont deux en `f32`),
 à quatre tailles, soit 484 couples cas-taille par tour des trois variantes. Chaque
 couple prend environ 0,3 s d'échauffement et 7 échantillons d'au moins 20 ms précédés d'une
 passe non chronométrée (davantage quand une passe est longue, à N = 1 048 576). Trois
-tours : 17 à 22 minutes de mesure.
+tours.
 
 **Génération des données**, refaite dans chacun des neuf lancements (un processus
-chacun). **Estimation, non mesurée** : environ 17,5 s par lancement pour les quatre tailles,
-dont 16,5 s à N = 1 048 576, soit environ 2,6 minutes sur les neuf lancements. Ce chiffre
+chacun). **Estimation, non mesurée à part** (elle est comprise dans les 802,8 s) : environ
+17,5 s par lancement pour les quatre tailles, dont 16,5 s à N = 1 048 576, soit environ 2,6 minutes sur les neuf lancements. Ce chiffre
 vient d'une seule lecture, le 2026-11-17, sur une machine occupée par d'autres
 compilations, par un test temporaire qui n'est pas dans le dépôt (la construction de
 toutes les boucles à chaque taille, en `release`). Il n'a ni commande ni commit qui le
-rejouent : les champs `seconds` de la vraie mesure le confirmeront ou non.
+rejouent : les champs `seconds` ne séparent pas cette part du reste.
 
 Presque tout ce temps va aux quaternions : environ 10 millions par lancement à la plus
 grande taille (M2, M3, M4, M5, M10, M11). Ce nombre est un compte des tirages du code. Le
@@ -704,8 +717,8 @@ n'est pas fait. Les données d'une taille sont bien le début de celles d'une pl
 qu'environ 1 s par lancement : la part des trois petites tailles.
 
 S'y ajoutent l'exactitude, au premier lancement de chaque variante, et, avant tout cela,
-1 à 3 minutes de builds, 60 s de pause et l'attente réglée. La durée réelle sera écrite ici
-(champs `seconds` du résultat).
+1 à 3 minutes de builds, 60 s de pause et l'attente réglée. La durée réelle de ces builds,
+de la pause et de l'attente est `build_cooldown_and_wait` (voir plus haut).
 
 ## Pièges connus
 
@@ -719,6 +732,10 @@ S'y ajoutent l'exactitude, au premier lancement de chaque variante, et, avant to
   non chronométrée y pèsent davantage, également pour toutes les candidates.
 - Les formes SoA traitent 4 ou 8 éléments par itération, ce qui n'a de sens qu'à N
   multiple de 8 : la commande refuse une autre taille.
+- Les mesures partielles : deux mesures partielles successives hors M4-rotate visent le même
+  `prep-maths-partial.json` (la seconde est refusée : passer `--output`) ; un `--output` vers
+  `prep-maths.json` avec une partie des boucles écrirait un résultat partiel (il porte
+  `loops`) sous le nom du complet, ce qu'il ne faut pas faire.
 
 ## Essai à blanc
 
