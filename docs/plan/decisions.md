@@ -166,6 +166,15 @@ Sur la licence d'Unreal, le mainteneur a répondu que la question ne se pose pas
 copie pas, on fait mieux. Les agents n'y reviennent pas ; la règle n°1 et le contrôle de
 conformité tiennent cette position (R-1).
 
+### À la porte de P0 (2026-11-17)
+
+Réponses du mainteneur au questionnaire posé à la porte STOP-P0, à son retour.
+
+| Id | Décision | Effet |
+|----|----------|-------|
+| **DEC-091** | **Accord sur le rapport de P0 : la porte STOP-P0 est franchie, P1 est lancé.** Réponse du mainteneur : « Accord, lance P1 ». | `docs/plan/ETAT.md` : porte franchie, P1 en cours. Les sept designs de P1 démarrent, chacun jusqu'à sa porte STOP-design. Le bloc « Validation » de `docs/rapports/RAPPORT-P0.md` reste au mainteneur : un agent ne le remplit pas. Les huit autres questions du design de P0 (`docs/design/workspace.md`, §13) restent ouvertes et se posent par questionnaire (DEC-088). Les points « À inscrire au brief de P1 » du rapport entrent dans `docs/plan/P1-coeur.md`. |
+| **DEC-092** | **Les séries de C-1 de P0 ne sont pas reprises : l'écart est accepté.** Réponse du mainteneur à la question « reprendre les six séries avec la version finale du banc, ou accepter l'écart ». | Écart 13 de `docs/rapports/RAPPORT-P0.md` et question 9 du design de P0 : tranchés. Les chiffres de P0 restent une ligne de base ; C-1 se refait en P1, avec du vrai code, sur une machine au repos. |
+
 ## Décisions de préparation
 
 Aucune en attente : toutes ont été confirmées ou remplacées par le mainteneur.

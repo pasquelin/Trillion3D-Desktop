@@ -3,7 +3,7 @@
 | | |
 |---|---|
 | **But** | Mémoire, ordonnanceur conscient de la topologie, ECS en SoA, document de scène, pipelining de frames, pas fixe, et le socle de commande. Tout le reste du moteur s'appuie dessus. |
-| **Specs d'entrée** | `core.md` (chapeau), `core-memoire-conteneurs.md`, `core-taches-threads.md`, `core-boucle-de-frame.md`, `core-modele-objet.md`, `pilotage-et-automatisation.md` ; à connaître pour `scene.md` : `assets-registre-et-cook.md`, `assets-chargement-et-streaming.md` ; pour `ecs.md` (D12) : `reseau.md`, `monde.md` |
+| **Specs d'entrée** | `core.md` (chapeau), `core-memoire-conteneurs.md`, `core-taches-threads.md`, `core-boucle-de-frame.md`, `core-modele-objet.md`, `pilotage-et-automatisation.md` ; à connaître pour `scene.md` : `assets-registre-et-cook.md`, `assets-chargement-et-streaming.md` ; pour `ecs.md` (D12) : `reseau.md`, `monde.md` ; reçu de P0 : `modules-et-build.md` et le design `docs/design/workspace.md` (voir « Reçu de P0 ») |
 | **Références Trillion3D** | `trillion3d-actions-et-mcp.md` (pour `commandes.md` et `scene.md`), `trillion3d-niveaux-de-rendu.md` (pour `reglages.md`) |
 | **Designs à produire** | `core.md`, `ordonnanceur.md`, `ecs.md`, `scene.md`, `frame.md`, `commandes.md`, `reglages.md` |
 | **Porte** | **STOP-design** après chaque design. Aucun code avant `Statut : VALIDÉ`. Le brief demande explicitement de soumettre le design de P1 avant toute implémentation. |
@@ -24,6 +24,29 @@
 Ordre conseillé : `core.md` et `commandes.md` d'abord (les autres en dépendent), puis
 `ordonnanceur.md`, `ecs.md`, `frame.md`, et `scene.md` après `ecs.md`. Les designs peuvent
 être rédigés en parallèle ; ils sont validés un par un.
+
+## Reçu de P0
+
+Ce que le rapport de P0 demande d'inscrire ici (`docs/rapports/RAPPORT-P0.md`, section 9 ;
+accord du mainteneur, DEC-091). Chaque point nomme le design de P1 qui le porte.
+
+| Reçu de P0 | Design de P1 |
+|------------|--------------|
+| Prendre en entrée la spec `docs/specs/modules-et-build.md` et le design `docs/design/workspace.md` | tous, d'abord `core.md` |
+| L'ordre de démarrage tiré du graphe de crates et l'arrêt inverse (EX-4, `BLD-F10`) ; l'hôte, la phase et les plateformes déclarés par données (EX-3) ; les dépendances publiques et privées (EX-2) | `core.md` (façade du moteur) |
+| La première mesure « socle » et les seuils du build à froid, du socle et du « sans changement » (EX-10) | `core.md`, section des mesures ; rapport de P1 |
+| Une charge de mesure qui relie un exécutable du moteur : C-1 ne voit pas l'éditeur de liens aujourd'hui | rapport de P1, avec l'exemple `p1-simulation` |
+| C-1 refait avec du vrai code, sur une machine au repos (DEC-092) | rapport de P1 |
+| La décision du cache de build partagé entre arbres de travail, chiffres à l'appui, avant P2 (EX-11) | rapport de P1 |
+| Les mesures à refaire avec du code : éditeur de liens, Cranelift, liaison dynamique des crates du moteur, profil dev (dont le niveau des crates de macros), frontal parallèle, gain d'exécution de `apple-m2`, coût d'un build `profiling` | rapport de P1 |
+| L'outillage de P0 (`cargo xtask build-time`, `crate-graph`, les contrôles) et l'état de l'instrumentation exposés par commande ; ses options passées au registre de réglages ; la logique de la commande du banc portée en Rust, si le mainteneur le retient | `commandes.md`, `reglages.md` |
+| Le contrôle « aucune de nos crates n'a de script de build sans justification dans son design », si le mainteneur accepte la règle | `core.md`, puis `crate-graph` |
+| La clé `paths` de la configuration de Cargo, que `crate-graph` ne voit pas | amendement de `docs/design/workspace.md`, lot d'outillage de P1 |
+| Dans un résultat de mesure, le champ `toolchain.linker` ne reflète pas un éditeur de liens passé par `-C linker=` ; la couleur des builds mesurés est laissée à l'environnement | amendement de `docs/design/workspace.md`, lot d'outillage de P1 ; les mesures se reprennent après |
+| Une option « enregistrer seulement quand un profileur est connecté » pour un build instrumenté | `core.md` ou amendement de `docs/design/workspace.md` |
+
+Plus loin, hors de P1 : le coût des verrous du client Tracy avec de vraies zones GPU (P2) ;
+la sélection du niveau de CPU et les chemins de sources du build livré (P7).
 
 ## Le socle commun : tout a une place (DEC-072)
 

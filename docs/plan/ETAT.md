@@ -1,9 +1,9 @@
 # État du projet
 
 > À lire avant toute action. À mettre à jour à la fin de chaque étape, par un seul agent à
-> la fois. Dernière mise à jour : 2026-11-17 (**P0 terminé, à la porte STOP-P0** : les
-> quatre lots et un lot de correction fusionnés, CI verte sur `main`, design `workspace.md` en
-> BROUILLON, rapport `RAPPORT-P0.md` déposé : tout attend le mainteneur ; branche `develop` pour le développement, `main` pour la CI, DEC-089 ;
+> la fois. Dernière mise à jour : 2026-11-17 (**P0 accepté par le mainteneur, porte STOP-P0
+> franchie, DEC-091 ; P1 lancé** : relecture des specs, puis les sept designs, chacun jusqu'à sa
+> porte STOP-design ; séries de C-1 de P0 non reprises, DEC-092 ; branche `develop` pour le développement, `main` pour la CI, DEC-089 ;
 > en l'absence du mainteneur, pas de question, DEC-090 ; relecture complète de chaque livraison, DEC-078 ; agent conducteur autonome, DEC-079 ;
 > performances prioritaires dans la relecture, DEC-080 ; interface de l'éditeur reprise de
 > l'éditeur web, DEC-081 ; lot suivant lancé pendant la relecture du précédent, DEC-082 ;
@@ -13,18 +13,18 @@
 
 ## Où on en est
 
-**P0 est lancé par le mainteneur, le 2026-11-16, et terminé le 2026-11-17 : l'agent qui
-conduit le chantier est arrêté à la porte STOP-P0.** Ses quatre lots sont fusionnés dans
-`develop` (le profilage, l'outillage, la CI, les mesures), plus un lot de correction.
-`develop` est fusionnée dans `main` et la CI de fin de chantier passe, à son second
-passage (exécution 44014129258, commit `c544f6e`) ; le premier avait échoué sur un test de
-`xtask`, corrigé par le lot `lot/P0-test-couleur`. Le design `docs/design/workspace.md`
-est écrit, statut BROUILLON. Le rapport `docs/rapports/RAPPORT-P0.md` est déposé.
+**P0 est terminé et accepté : le mainteneur a donné son accord sur le rapport le
+2026-11-17 (DEC-091), la porte STOP-P0 est franchie. P1 est lancé.** Étape en cours de P1
+(`docs/plan/P1-coeur.md`, « Déroulé ») : la relecture des specs et les lectures à
+compléter ; puis les sept designs, leur relecture de conformité, et l'arrêt à chaque
+porte STOP-design. Aucun code de P1 avant qu'un design porte `Statut : VALIDÉ`.
 
-**Ce qui attend le mainteneur** : son accord sur le rapport (porte STOP-P0) ; les neuf
-questions du design (§13), reprises dans le rapport (section 9) ; l'affichage à constater
-dans Tracy ; la table « Choix faits en l'absence du mainteneur », plus bas. Rien de P1 ne
-démarre avant.
+Ce que P0 laisse : ses quatre lots et un lot de correction dans `develop` et dans `main`,
+CI verte (exécution 44014129258) ; le design `docs/design/workspace.md`, statut
+BROUILLON ; le rapport `docs/rapports/RAPPORT-P0.md`, dont le bloc « Validation » reste
+à remplir par le mainteneur. Huit questions du design de P0 restent ouvertes (plus bas,
+« En attente du mainteneur ») ; la neuvième est tranchée : les séries de C-1 ne sont pas
+reprises (DEC-092).
 
 **Le développement se fait sur la branche `develop` depuis le 2026-11-17 (DEC-089).**
 `main` est la branche de la CI : elle n'avance qu'à la fin d'un chantier, juste avant la
@@ -168,7 +168,7 @@ et `cargo test` sur le build instrumenté, sans quoi il n'est jamais compilé ni
 | Porte | État | Ouverte par |
 |-------|------|-------------|
 | Lancement de P0 | **franchie** le 2026-11-16 | le mainteneur |
-| STOP-P0 | **atteinte** le 2026-11-17, fermée | l'accord du mainteneur sur `docs/rapports/RAPPORT-P0.md` |
+| STOP-P0 | **franchie** le 2026-11-17 | le mainteneur, par sa réponse au questionnaire (DEC-091) |
 | STOP-design P1 | fermée | sept designs à produire |
 | toutes les suivantes | fermées | — |
 
@@ -178,8 +178,8 @@ Légende : `—` pas commencé · `B` brouillon · `S` soumis · `V` validé · 
 
 | # | Chantier | Specs | Références Trillion3D | Designs | Validation designs | Code | Mesures | Rapport | Validation chantier |
 |:---:|----------|:---:|:---:|:---:|:---:|:---:|:---:|:---:|:---:|
-| P0 | Squelette | B (1) | — | 1, BROUILLON (`workspace.md`) | sans objet (DEC-013) | les 4 lots fusionnés dans `develop` | C-1 publié (`bench/resultats/P0/`) | déposé (`RAPPORT-P0.md`) | attend le mainteneur (STOP-P0) |
-| P1 | Cœur | B (5) | 2 | — (0/7) | — | — | — | — | — |
+| P0 | Squelette | B (1) | — | 1, BROUILLON (`workspace.md`) | sans objet (DEC-013) | les 4 lots fusionnés dans `develop` | C-1 publié (`bench/resultats/P0/`) | déposé (`RAPPORT-P0.md`) | accord du mainteneur le 2026-11-17 (DEC-091) |
+| P1 | Cœur | B (5), relecture en cours | 2 | — (0/7) | — | — | — | — | — |
 | P2 | Couche GPU et présentation | B (4) | — | — (0/4) | — | — | — | — | — |
 | P3 | Renderer et niveaux de rendu | B (3) | 3 | — (0/4) | — | — | — | — | — |
 | P3b | Premier éditeur | B (2), lecture à compléter | 2 | — (0/2) | — | — | — | — | — |
@@ -362,10 +362,9 @@ Relevées le 2026-11-16 sur la machine de référence, après la relecture de co
 
 ## En attente du mainteneur
 
-Rien ici ne bloque P0 : l'agent qui conduit le chantier committe, fusionne, pousse
-`develop` et enchaîne les lots jusqu'à STOP-P0 (DEC-079, DEC-085, DEC-089). Le mainteneur
-s'est absenté dans la nuit du 2026-11-17, jusqu'au matin : aucune question ne lui est posée d'ici là, les
-choix faits sont listés plus bas (DEC-090). Les lectures et les choix
+Rien ici ne bloque les designs de P1. Le mainteneur s'était absenté dans la nuit du
+2026-11-17 ; il est revenu au matin et a ouvert la porte STOP-P0 (DEC-091). Les choix
+faits en son absence sont listés plus bas (DEC-090) et restent à relire par lui. Les lectures et les choix
 d'agent qui attendaient ont été tranchés par le second questionnaire du 2026-11-16
 (DEC-084 à DEC-088). Une question nouvelle lui est posée par un questionnaire (DEC-088).
 
@@ -502,3 +501,4 @@ d'agent qui attendaient ont été tranchés par le second questionnaire du 2026-
 | 2026-11-17 | Rapport `docs/rapports/RAPPORT-P0.md` déposé. `develop` fusionnée dans `main` (commit `4f6499e`) et `main` poussée. CI de fin de chantier, exécution 44011310719 : **échec**. Neuf jobs sur douze passent (format ; conformité, licences et graphe ; avis de sécurité ; profil release et outil de mesure de bout en bout sur macOS, Ubuntu et Windows). Les trois jobs « lints, tests, documentation » échouent à l'étape des tests, sur un seul test de `xtask` : il cherche un texte nu dans le journal du build mesuré, alors que la CI active la couleur de Cargo (`CARGO_TERM_COLOR=always`), ce que les contrôles locaux ne font pas. Reproduit sur la machine de référence avec cette variable ; le reste de la suite y passe. |
 | 2026-11-17 | Lot de correction `lot/P0-test-couleur` fusionné dans `develop` (commit `044d406`) : le test de la mesure à froid de `xtask` passe `--color never` au build qu'il lit. Relecture complète en un tour (le nettoyage ramène la correction de 72 lignes à trois ; aucun défaut réel), conformité sans écart. `tools/check.sh` repasse en entier sur `develop`, puis ses tests et sa documentation avec `CARGO_TERM_COLOR=always`. L'outil de mesure est inchangé. |
 | 2026-11-17 | `develop` fusionnée une seconde fois dans `main` (commit `c544f6e`), `main` poussée. CI de fin de chantier, second passage (exécution 44014129258) : **elle passe**, douze jobs sur douze, sur macOS, Ubuntu et Windows ; le build instrumenté y est testé et la documentation construite sous Linux et Windows pour la première fois. Résultat écrit dans le rapport. **Arrêt à la porte STOP-P0** : le rapport, le design (BROUILLON) et les choix faits en l'absence du mainteneur l'attendent. |
+| 2026-11-17 | Retour du mainteneur. Questionnaire à la porte STOP-P0 : accord sur le rapport de P0 et lancement de P1 (DEC-091) ; les séries de C-1 ne sont pas reprises (DEC-092). P1 démarre par la relecture de ses specs. |
