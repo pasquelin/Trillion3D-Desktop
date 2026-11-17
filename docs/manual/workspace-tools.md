@@ -456,12 +456,13 @@ tools/check.sh --cargo-deny-install
 
 ### Steps that run only when named
 
-Two steps are left out of a plain run:
+Three steps are left out of a plain run:
 
 | Step | What it checks | Why it is left out |
 |------|----------------|--------------------|
 | `advisories` | security advisories and yanked releases: `cargo deny check advisories` | it reads live data through the network, so it can fail without any change in your tree |
 | `build-time-tool` | the build-time tool works from end to end | it builds a copy of the workspace three times and holds the machine |
+| `bench` | the projects under bench/, outside the workspace: format, lints, tests, and licences with the root deny.toml, the maths library of Trillion3D left out | they are not in the workspace, and the loops of prep-maths need a link to that library that only the bench command makes: a project without it is reported NOT VERIFIED and does not fail the step |
 
 `build-time-tool` runs `cargo xtask build-time` once for each measure, with `--trials 1`.
 Its results are not measures. It builds in `$T3DD_BUILD_TIME_TOOL_DIR/build` and writes
@@ -477,6 +478,7 @@ Name the steps you want. They run in the order given, and a named on-demand step
 tools/check.sh fmt clippy
 tools/check.sh advisories
 tools/check.sh build-time-tool
+tools/check.sh bench
 tools/check.sh --help
 ```
 
@@ -493,6 +495,7 @@ runs on a push to `main` and on a pull request.
 | `fmt`, `conformity`, `deny`, `crate-graph`, `advisories` | Linux |
 
 `advisories` runs in a job of its own, so a new advisory does not block the other steps.
+`bench` does not run in the CI: it needs the reference machine.
 
 ## Good to know
 

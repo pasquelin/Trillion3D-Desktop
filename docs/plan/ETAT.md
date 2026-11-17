@@ -468,6 +468,7 @@ Ce que les décisions du 2026-11-17 laissent à faire, sans attendre le maintene
 |----------|---------|----|
 | DEC-098 | traduire `tools/check-conformite.sh` en anglais, dans un commit qui ne fait que cela, relu comme une livraison de code | **fait**, fusionné le 2026-11-17 (commit `2c570ad` ; deux commits : la traduction, puis les retouches de la relecture complète) |
 | DEC-094, DEC-100 | le contrôle « pas de script de build » dans `crate-graph` ; la commande du banc portée en Rust | lot d'outillage de P1, après amendement de `docs/design/workspace.md` |
+| lot `P1-prep-maths` | l'étape `bench` de `tools/check.sh`, écrite en avance, revient au lot LT ; `bench/shared` (`bench-runner` : état de la machine, verrou, attente du calme, conditions, masquage) recouvre le portage de `measure.sh` en Rust (DEC-100) : LT s'appuie sur lui ou l'absorbe ; `bench_projects` entre dans ce portage | lot d'outillage LT de `core.md` |
 | DEC-097 | remesurer la version expérimentale du compilateur avec du vrai code | rapport de P1 |
 | DEC-105 | chaque design de P1 dit ce que ses règles donnent sur une très petite et une très grosse machine ; aucun défaut dépendant du matériel n'est un nombre mesuré ici ; `reglages.md` propose le moyen de le faire tenir par la macro et par C-9 | secondes passes des designs de P1, en cours |
 | DEC-095, DEC-096 | chemins de sources du build livré ; sélection du niveau de CPU au lancement | design `application-native.md`, en P7 |

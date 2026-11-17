@@ -599,8 +599,12 @@ une série parmi d'autres, pas un état stable. À remesurer en P1 et à chaque 
 - **Un seul script, `tools/check.sh`**, déroule tous les contrôles d'un lot. Étapes par
   défaut : `fmt`, `clippy`, `clippy-all-features`, `test`, `test-all-features`, `doc`,
   `conformity`, `deny`, `crate-graph`, `release`. Étapes lancées seulement quand on les
-  nomme : `advisories` (données vivantes) et `build-time-tool` (trois builds, occupe la
-  machine). Une étape qui échoue n'arrête pas les autres ; le statut final est 0, 1 ou 2.
+  nomme : `advisories` (données vivantes), `build-time-tool` (trois builds, occupe la
+  machine) et `bench` : les projets de `bench/`, hors du workspace (format, lints, tests,
+  licences avec le `deny.toml` de la racine, la bibliothèque de maths de Trillion3D
+  exclue) ; la CI ne la lance pas, puisque les boucles de `prep-maths` lisent cette
+  bibliothèque par un lien qui n'existe que sur la machine de référence ; un projet sans
+  ce lien est dit « NOT VERIFIED ». Une étape qui échoue n'arrête pas les autres ; le statut final est 0, 1 ou 2.
 - **Avertissements refusés par Cargo**, `CARGO_BUILD_WARNINGS=deny` (stable depuis Cargo
   1.97), et non plus par `RUSTFLAGS`, qui remplaçait les options de `.cargo/config.toml`.
 - **La CI appelle le même script**, étape par étape. Elle suit `rust-toolchain.toml`,
@@ -608,7 +612,8 @@ une série parmi d'autres, pas un état stable. À remesurer en P1 et à chaque 
   l'installation de `cargo-deny` abaisse le profil release, pour cet outil seulement.
 - **Quand la CI tourne (DEC-089)** : sur un push de `main` et sur une demande de fusion,
   nulle part ailleurs. Les contrôles d'un lot doivent donc refuser ce que la CI refusera.
-  Quatre différences restent : `advisories`, `build-time-tool`, Linux et Windows, et
+  Cinq différences restent : `advisories`, `build-time-tool`, `bench`, que seule la
+  machine de référence lance, Linux et Windows, et
   l'environnement de la CI, qui pose `CARGO_TERM_COLOR=always` (l'usage des workflows
   Rust sur GitHub) quand les contrôles locaux ne posent rien. Cette dernière a coûté le
   premier passage de la CI de fin de chantier : un test de `xtask` cherchait un texte nu
@@ -1148,6 +1153,7 @@ pour l'instrumentation.
 | 2026-11-17 | Les séries publiées ont été reprises après la correction du script du banc au second tour de relecture, qui changeait la règle d'attente : elles sortent de sa version `2f6a5f7`, lancée sur le commit `25c918e`. Elles n'ont **pas** été reprises après les trois retouches suivantes du script : le nettoyage du troisième tour (`e5d4741`), le verrou pour toute la machine, le refus quand l'outil de mesure tourne et la lecture des réglages (`46754db`), puis l'en-tête seul (`b9888dc`). Les variantes, qui portent les choix du lot, sortent elles des premières versions du protocole (sans attente, puis attente sur le seul processus le plus occupé) et n'ont pas été reprises non plus. | `docs/agents/mesures.md` : « un chiffre sorti d'un banc corrigé depuis ne se publie pas ». Deux comparaisons avec un faux `cargo`, pour une série lancée seule avec les réglages par défaut : le relecteur du troisième tour entre la version `2f6a5f7` et le nettoyage ; l'implémenteur entre la version `2f6a5f7` et la version finale, sur les trois mesures (statut, sorties, relevé, journal, commande reçue par `cargo`) : aucune différence. Aucune des 75 séries n'en chevauche une autre. Limites : la boucle d'attente n'a pas été comparée sous une charge au-dessus de la limite, et les scripts de comparaison ne sont pas versionnés. Pour les variantes : l'outil qui chronomètre n'a pas changé, et chaque variante a tourné à côté de son témoin. La règle prise à la lettre demande une reprise : une commande par série, si le mainteneur la veut (fiche du banc, « La règle et le choix »). |
 | 2026-11-17 | La CI de fin de chantier a échoué à son premier passage ; sa correction passe par un lot de correction (`lot/P0-test-couleur`) : un implémenteur, la relecture complète, la conformité, les contrôles, la fusion dans `develop`, puis `develop` dans `main` une seconde fois. Seul le test est corrigé : l'outil de mesure n'est pas touché. | DEC-078 : toute livraison de code est relue, même petite ; DEC-089 : l'agent corrige si la CI échoue. L'outil ne lit jamais le texte du journal de Cargo, seul le test le faisait ; toucher à l'outil obligerait à reprendre les séries publiées. |
 | 2026-11-17 | La CI garde `CARGO_TERM_COLOR=always`, que les contrôles locaux ne posent pas. La différence est écrite au design (§3.6) ; le test fautif fixe lui-même la couleur du build qu'il lit. | Pratique des autres projets : les workflows Rust sur GitHub posent cette variable, parce que la CI n'a pas de terminal ; en local, Cargo choisit seul. Un test ne dépend pas de l'environnement de qui le lance. Limite : si le `--color never` du test est retiré, seuls la CI ou un poste réglé de même le verront. |
+| 2026-11-17 | Étape `bench` ajoutée à `tools/check.sh` par le lot `P1-prep-maths`, en avance sur le lot d'outillage LT de `core.md`, qui la reprend : elle contrôle les projets de `bench/`, hors du workspace, et seule la machine de référence la lance. | Relecture de conformité du lot `P1-prep-maths` : un banc est du code, contrôlé avant sa fusion (DEC-078, DEC-089) ; ses boucles lisent la bibliothèque de maths de Trillion3D par un lien local. |
 
 **Propositions de règles de ce design.** DEC-090 permet de trancher un doute, pas d'écrire
 une règle : ces deux propositions attendent le mainteneur.
