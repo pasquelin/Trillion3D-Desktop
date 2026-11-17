@@ -2,7 +2,8 @@
 # Checks that the repository follows the project's rules.
 #
 #   1. Provenance: no C, C++ or Unreal-specific file in the repository, in any case.
-#   2. Languages: only Rust and Slang, `.rs` and `.slang` in lower case (list below).
+#   2. Languages: no source file in a language of the list below; `.rs` and `.slang` in
+#      lower case.
 #   3. Documentation: no C++ excerpt and no Unreal path in docs/; no local path of the
 #      machine; no code block in docs/specs/.
 #   4. Structure: the required sections of the specs and of the designs.
@@ -89,7 +90,9 @@ valid_pattern() {
 
 # The extensions of the source files in a language that check 2 refuses, in any case (C
 # and C++ are refused by check 1): Objective-C, Swift, Metal, WGSL, HLSL, GLSL, the
-# stages of a shader written in GLSL, ray tracing stages included, and effect files.
+# stages of a shader written in GLSL, ray tracing stages included, and effect files. The
+# mesh and task stages (`mesh`, `task`) are not covered: these extensions also name data
+# files.
 other_language_extensions='m|mm|swift|metal|wgsl|hlsl|hlsli|fx|glsl|vert|frag|comp|geom|tesc|tese|rgen|rint|rahit|rchit|rmiss|rcall'
 
 # All the code of the repository, wherever it is: crates, examples, benches, tools. The
@@ -490,7 +493,7 @@ fn not_unsafe_at_all() {}' "escape-hatch pattern"
 # with $2 after blanks. One search for all the files, then one awk that reads the list,
 # an empty line, and the lines found: the file of a line is the shortest prefix, up to a
 # colon, that names a file of the list. Its cost follows the lines found. Its exit status
-# is the awk's: a search that could not run is not a search that found nothing.
+# is the awk's: a failure of grep is not seen.
 lines_matching() {
     local pattern="$1" comment="$2" list="$3"
     [ -n "$list" ] || return 0
@@ -581,6 +584,7 @@ blank_or_comment='^[[:space:]]*(#.*)?$'
 table_header='^[[:space:]]*\[\[?([^]]*)\]\]?[[:space:]]*(#.*)?$'
 workspace_true='^[[:space:]]*workspace[[:space:]]*=[[:space:]]*true[[:space:]]*(#.*)?$'
 lints_key='^[[:space:]]*"?lints"?[[:space:]]*[.=]'
+package_key='^[[:space:]]*"?(package|project)"?[[:space:]]*[.=]'
 unsafe_code_kept='^[[:space:]]*(rust\.)?unsafe_code[[:space:]]*=[[:space:]]*("(forbid|deny)"|\{.*level[[:space:]]*=[[:space:]]*"(forbid|deny)")'
 
 # Reports what is wrong with the lints of the manifest $1, if anything.
@@ -588,10 +592,12 @@ manifest_lints_fault() {
     local line table="" own_workspace="" package="" lints_table="" inherits="" own_keys="" kept="" kept_by_workspace=""
     while IFS= read -r line || [ -n "$line" ]; do
         if [[ $line =~ $table_header ]]; then
-            table="${BASH_REMATCH[1]//[[:space:]]/}"
+            # The name without blanks or quotes: `["package"]` is `[package]`.
+            table="${BASH_REMATCH[1]//[[:space:]\"]/}"
             case "$table" in
                 workspace) own_workspace=yes ;;
-                package) package=yes ;;
+                # `project` is the former name of `package`.
+                package|package.*|project|project.*) package=yes ;;
                 lints|workspace.lints) lints_table=yes ;;
                 lints.*|workspace.lints.*) lints_table=yes; own_keys=yes ;;
             esac
@@ -600,8 +606,10 @@ manifest_lints_fault() {
         [[ $line =~ $blank_or_comment ]] && continue
         if [ "$table" = lints ]; then
             if [[ $line =~ $workspace_true ]]; then inherits=yes; else own_keys=yes; fi
-        elif [ -z "$table" ] && [[ $line =~ $lints_key ]]; then
-            own_keys=yes
+        elif [ -z "$table" ]; then
+            [[ $line =~ $lints_key ]] && own_keys=yes
+            # A package written as a key at the root: `package = { ... }`, `package.name = ...`.
+            [[ $line =~ $package_key ]] && package=yes
         fi
         if [[ $line =~ $unsafe_code_kept ]]; then
             case "$table:${BASH_REMATCH[1]}" in
