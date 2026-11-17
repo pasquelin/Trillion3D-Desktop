@@ -1049,9 +1049,32 @@ emprunts eux-mêmes restent vérifiés, à chaque prise. Ce qui le borne :
   trouve **toujours** sa part : la lecture de l'`Option` est une comparaison toujours vraie, sur
   une donnée déjà dans la ligne du nœud ; si elle était fausse, la tâche ne fait rien et rend le
   défaut nommé `task.node_unbound` de `ordonnanceur.md`, jamais une attente ni un accès.
+- **L'identité d'un monde se réserve avant lui.** Un graphe est compilé pour un monde précis,
+  et une piste qui naît voit ses deux premiers graphes compilés **avant** que le nœud S2 crée son
+  monde (`ordonnanceur.md` §3.7, `frame.md` §3.8). Donc :
+  - `WorldId::reserve() -> ReservedWorldId` réserve une identité, **hors de tout monde, sans
+    attente** : une seule opération atomique sur un compteur de 64 bits du processus
+    (`fetch_add`, ordre relâché), qui commence à 1 sans code avant `main`. Le compteur n'est pas
+    une donnée de jeu et n'est lu sur aucun chemin chaud ; étant celui du processus, deux moteurs
+    d'un même processus ont aussi des identités distinctes, donc un graphe ne se lie jamais au
+    monde d'un autre moteur ;
+  - `ReservedWorldId` n'est ni `Clone` ni `Copy` ; `ReservedWorldId::id(&self) -> WorldId`
+    donne l'identité (`Copy`, 8 octets) que la compilation passe à chaque nœud
+    (`SystemSetup::world`, `apply_nodes(world: WorldId, point)`) ;
+  - `World::with_reserved_id(id: ReservedWorldId, types, rules) -> Result<World, EcsError>`
+    crée le monde avec cette identité en **consommant** la réservation : une identité ne sert
+    qu'à un monde, et c'est le compilateur qui le garantit. `World::new(types, rules)` est
+    `with_reserved_id(WorldId::reserve(), …)` ;
+  - une identité réservée qui ne sert jamais (piste abandonnée avant S2) **n'a rien à rendre** :
+    elle n'occupe rien, et le compteur de 64 bits ne revient jamais sur une valeur (2⁶⁴
+    réservations) ; elle est simplement sautée ;
+  - la suite pour une piste qui naît : le travail de fond qui la prépare réserve l'identité,
+    compile ses deux graphes pour `id()`, puis remet la réservation au lot de service, où S2 crée
+    le monde par `with_reserved_id` et lie les graphes ; la comparaison ci-dessous tient alors
+    telle quelle, pour une piste qui naît comme pour une piste qui tourne.
 - **Si la conversion échoue** (la valeur passée n'est pas une `StorageBinding`, ou une liaison
-  d'un autre monde que celui du graphe — la `StorageBinding` porte l'identité de son monde, que
-  le nœud compare à celle qu'il a reçue à la compilation) : le nœud rend `BindError` avec le code
+  d'un autre monde que celui du graphe — la `StorageBinding` porte le `WorldId` de son monde, que
+  le nœud compare au `WorldId` qu'il a reçu à la compilation) : le nœud rend `BindError` avec le code
   `ecs.bind_wrong_value` ; `ordonnanceur.md` refuse le graphe entier (`BindRefused`, journal
   `task.bind_failed` avec le nom du nœud) et le rend pour un nouvel essai au service suivant ;
   aucun nœud du graphe ne garde de part (elles sont rendues avec le graphe refusé).
@@ -1620,7 +1643,9 @@ pub struct ComponentSet { pub module: &'static str, pub components: &'static [&'
 /// The world: an owned value (Send, movable into a batch, frame.md), no global state.
 pub struct World { /* the one Arc<WorldCells> (never public) + what only the owner touches */ }
 impl World {
-    pub fn new(types: &FrozenTypes, rules: &EcsRules) -> Result<Self, EcsError>;   // rules: settings + topology facts
+    pub fn new(types: &FrozenTypes, rules: &EcsRules) -> Result<Self, EcsError>;   // = with_reserved_id(WorldId::reserve(), ..)
+    pub fn with_reserved_id(id: ReservedWorldId, types: &FrozenTypes, rules: &EcsRules) -> Result<Self, EcsError>; // consumes it
+    pub fn id(&self) -> WorldId;
     pub fn storage_binding(&self) -> Result<StorageBinding, EcsError>;   // time 2 (bound), out of a step only: ShareInStep otherwise
     // exclusive access: an exclusive node of a step or of the service batch, or a test
     pub fn create_now(&mut self, values: &mut dyn ComponentBundle) -> Result<EntityHandle, EcsError>;
@@ -1641,7 +1666,7 @@ impl World {
     pub fn write_queued_now(&mut self) -> Result<ApplyReport, EcsError>;
 }
 /// The nodes this design gives to the step graph (ordonnanceur.md: FrameTask; exclusive nodes per R1).
-pub fn apply_nodes(world: &World, point: ApplyPoint) -> ApplyNodes;   // AfterSimulate | AfterReact: plan ▪, stores, entities ▪
+pub fn apply_nodes(world: WorldId, point: ApplyPoint) -> ApplyNodes;   // compiled without the world   // AfterSimulate | AfterReact: plan ▪, stores, entities ▪
 impl t3dd_settings::SettingsPublisher for World { /* step 1c: field_mut writes, type version, old texts moved out */ }
 impl t3dd_command::WorldRead for World { /* with_resource, as_any (&World) */ }
 impl t3dd_command::WorldAccess for World { /* with_resource_mut, as_any_mut (&mut World) */ }
@@ -1660,10 +1685,14 @@ pub(crate) struct WorldCells { /* stores: [AtomicRefCell<Box<dyn ErasedStore>>],
 /// What other crates' nodes hold (frame.md publication, commandes.md boundary reads): no Clone, no Arc exposed.
 pub struct StorageShare { /* Arc<WorldCells>, private */ }
 /// Lives only while a graph is bound (service batch, node S6 or S2): 'static, no Clone; a step will not open while one lives.
-pub struct StorageBinding { /* Arc<WorldCells> and the world's identity, private */ }
+#[derive(Clone, Copy, PartialEq, Eq)] pub struct WorldId(/* u64, private */);
+impl WorldId { pub fn reserve() -> ReservedWorldId; }   // no world needed, never waits: one relaxed fetch_add on a process counter
+pub struct ReservedWorldId(/* WorldId; neither Clone nor Copy: one world per reservation */);
+impl ReservedWorldId { pub fn id(&self) -> WorldId; }   // what graph compilation gives each node; nothing to return if unused
+pub struct StorageBinding { /* Arc<WorldCells> and its WorldId, private */ }
 impl StorageBinding { pub fn share(&mut self) -> StorageShare; }   // one per node that reaches the storage
 // a node of this design: `share: Option<StorageShare>`, empty from compile to bind; its FrameTask::bind does
-// `binding.downcast_mut::<StorageBinding>()`, checks the world identity, else BindError { code: ecs.bind_wrong_value }
+// `binding.downcast_mut::<StorageBinding>()`, compares its WorldId to the one given at compile time, else BindError { code: ecs.bind_wrong_value }
 impl StorageShare {
     pub fn read_store(&self, key: ComponentKey) -> Result<StoreRead<'_>, EcsError>;   // checked, never waits
     pub fn with_resource(&self, id: std::any::TypeId, f: &mut dyn FnMut(&dyn std::any::Any)) -> bool;
@@ -1718,6 +1747,7 @@ pub struct SystemDecl {
     pub build: fn(&SystemSetup) -> Result<BuiltSystem, EcsError>,   // gathers accesses, makes the node
     pub exclusive: bool, pub order: &'static [OrderConstraint], pub phase: PhaseName,   // names owned by frame.md
 }
+pub struct SystemSetup<'a> { pub world: WorldId, pub types: &'a FrozenTypes, /* phase, rules */ }   // compile time, no world
 pub struct BuiltSystem { pub accesses: AccessList, pub activation: Activation, pub node: Box<dyn t3dd_tasks::FrameTask> }
 pub fn conflicts(a: &AccessList, b: &AccessList) -> bool;
 
@@ -1766,7 +1796,7 @@ Un pas est **un seul graphe**, celui de `frame.md` §3.7 (forme R1, acceptée pa
 comme entrée possédée, par `run_graph_owned`, et revient avec lui par le port de fin, même en cas
 de faute. **Qui fournit quoi** : `frame.md` le gabarit (phases `boundary`, `simulate`, `react`,
 `publish`, et ses nœuds 1, 2, 9, 10) ; ce design les **nœuds de systèmes** de chaque phase, avec
-leurs accès, et la **fabrique des nœuds d'application** (`apply_nodes(world, point)`, une suite
+leurs accès, et la **fabrique des nœuds d'application** (`apply_nodes(world_id, point)`, une suite
 plan ▪ → un nœud par magasin → entités et journal ▪ par point d'application) ; `ordonnanceur.md`
 compile et exécute. Un système déclare sa phase (`#[system(phase = "react")]`) ; à défaut,
 `simulate`.
@@ -2457,6 +2487,7 @@ compilation refusée sont des exemples de documentation `compile_fail` du module
 | `storage_share_is_not_clone`, `storage_binding_is_not_clone` | la part de stockage et la liaison ne se copient pas (§3.9, D1) | L3 |
 | `storage_binding_refused_in_step`, `step_refused_while_binding_open` | une `StorageBinding` demandée dans un pas est refusée (`ShareInStep`) ; un pas ne s'ouvre pas tant qu'une liaison vit : le monde sait qu'il est dans un pas avec `written_in` | L4 |
 | `one_share_per_bound_node`, `bind_wrong_value_refuses_graph`, `storage_shares_released_with_graph` | une part par nœud lié qui atteint le stockage ; une valeur de liaison fausse refuse le graphe entier ; retirer le graphe rend toutes les parts : il faut des nœuds et un graphe | L6 |
+| `newborn_track_graphs_bind_to_reserved_world`, `graph_for_other_world_refused` | les deux graphes d'une piste qui naît, compilés pour une identité réservée avant le monde, se lient au monde créé par `with_reserved_id` ; un graphe compilé pour une autre identité est refusé (`ecs.bind_wrong_value`) | L6 |
 | `identity_taken_refused`, `dangling_is_always_stale`, `reserve_is_deterministic` | identités, sentinelle, réservation en bloc (§3.3) | L3 |
 | `layout_fingerprint_ignores_machine`, `content_fingerprint_ignores_modules` | empreintes (§3.16) | L3 |
 | `written_in_cases`, `written_in_allocates_nothing` | « le pas a-t-il écrit ? » (§3.6) | L4 |
@@ -2560,6 +2591,11 @@ La prise des parts suit les trois temps compilé, **lié**, installé : `World::
 remplace `World::share_storage()` (retirée de l'API publique) ; `StorageBinding::share()` est la
 seule voie vers une part ; un pas ne s'ouvre pas tant qu'une liaison vit ; les tests suivent
 (§3.9, §4, §12, §14).
+
+**Identité réservée avant le monde (dernière lecture de conformité, `1773564`).** La comparaison
+d'identité à la liaison empêchait une piste de naître : ses graphes sont compilés avant que S2
+crée son monde. L'identité se réserve donc avant lui (`WorldId::reserve`, `ReservedWorldId`,
+`World::with_reserved_id`), §3.9, §4, §12, §14.
 
 ### Écarts au brief et aux règles
 
@@ -2844,10 +2880,10 @@ design dépend.
 |-----|---------|-------------------|-----------|----------------|
 | L1 réflexion | `TypeDesc`, `FieldDesc`, `VariantDesc` et alias, `Reflect`, visiteur, chemins, bornes, types fournis (std, socle, maths), niveau « textes » (feature), `ReflectReader` (lecteur à événements), `ValueToSerde` et `ReflectSeed` (option `serde`) | `crates/t3dd_reflect/**` | lots L1 (base), L2 (maths), L4 (collections) de `core.md` fusionnés ; design validé | tests de §12 propres à la crate ; aller-retour JSON par la réflexion (essai D repris en test) |
 | L2 dérivation | `#[derive(Reflect)]`, attributs, empreinte de forme, diagnostics | `crates/t3dd_reflect_macros/**` | L1 | tests de compilation réussie et refusée ; un type de chaque genre |
-| L3 monde : entités et stockage | `lib.rs` du monde (il déclare tous les modules de la crate, vides sauf les siens), table des entités, entités en attente, réservation en bloc, `EntityHandle::DANGLING`, registre et gel (préfixe de module vérifié), archétypes et arêtes, magasins par type en blocs (taille par la règle `auto`), magasin par clé, commutateurs, colonnes détachées, `WorldCells`, `StorageShare` et ses emprunts, `StorageBinding` et `World::storage_binding`, `insert_reflected`, `read_reflected`, `type_by_name`, `trim` ; **identités** : `StableIdentity` et son index qui refuse, `ObjectLink`, `Name`, `Authority`, `ReplicationGroup` ; **empreintes** `layout` et `content` ; le point d'extension « observateur de structure » (ci-dessous) | `crates/t3dd_ecs/Cargo.toml`, `crates/t3dd_ecs/src/lib.rs`, `src/entity/**`, `src/registry/**`, `src/storage/**`, `src/identity/**`, `src/fingerprint/**`, `crates/t3dd_ecs/tests/l3_*.rs` | L1 ; lot L3 (mémoire) de `core.md` ; lot L0 de `ordonnanceur.md` (`atomic_refcell`) | tests de §12 (handles, blocs, échange, réserve, identités, empreintes, part de stockage) ; essai du §10 repris en tests |
+| L3 monde : entités et stockage | `lib.rs` du monde (il déclare tous les modules de la crate, vides sauf les siens), table des entités, entités en attente, réservation en bloc, `EntityHandle::DANGLING`, registre et gel (préfixe de module vérifié), archétypes et arêtes, magasins par type en blocs (taille par la règle `auto`), magasin par clé, commutateurs, colonnes détachées, `WorldCells`, `StorageShare` et ses emprunts, `StorageBinding` et `World::storage_binding`, `WorldId`, `WorldId::reserve`, `ReservedWorldId` et `World::with_reserved_id`, `insert_reflected`, `read_reflected`, `type_by_name`, `trim` ; **identités** : `StableIdentity` et son index qui refuse, `ObjectLink`, `Name`, `Authority`, `ReplicationGroup` ; **empreintes** `layout` et `content` ; le point d'extension « observateur de structure » (ci-dessous) | `crates/t3dd_ecs/Cargo.toml`, `crates/t3dd_ecs/src/lib.rs`, `src/entity/**`, `src/registry/**`, `src/storage/**`, `src/identity/**`, `src/fingerprint/**`, `crates/t3dd_ecs/tests/l3_*.rs` | L1 ; lot L3 (mémoire) de `core.md` ; lot L0 de `ordonnanceur.md` (`atomic_refcell`) | tests de §12 (handles, blocs, échange, réserve, identités, empreintes, part de stockage) ; essai du §10 repris en tests |
 | L4 changements | versions par type, colonne, bloc, ligne ; tranches suivies, suites allumées ; rebasage ; activations ; `written_in` ; journal de structure ; requêtes (`Query`, `RowAccess` jusqu'à 8), correspondance incrémentale, parcours | `crates/t3dd_ecs/src/change/**`, `src/query/**`, `crates/t3dd_ecs/tests/l4_*.rs` | L3 ; `t3dd_tasks` fusionnée (nœuds, contexte de tâche) | tests de rebasage, de marquage, de requêtes, `written_in_cases`, `written_in_allocates_nothing`, `storage_binding_refused_in_step` et `step_refused_while_binding_open` (le banc `bench/ecs-changement` est à L9) |
 | L5 différé | `DeferredWriter`, voies par participant dans le monde et sortie rangée par bloc, clé par rang de bloc, remplacement des entités en attente, nœuds plan / magasins / entités et journal, `apply_nodes` par point d'application, `write_queued_now`, `CreationBatch` (sections, handles réservés, groupes), `ReduceInOrder`, ressources et `SettingsPublisher`, événements, arguments de commandes et `drain_sent_commands` | `crates/t3dd_ecs/src/deferred/**`, `src/resource/**`, `src/event/**`, `crates/t3dd_ecs/tests/l5_*.rs` | L4 (le journal, les versions) ; le nœud exclusif et `BlockOutput` de `t3dd_tasks` ; le trait `SettingsPublisher` (lot L1 de `reglages.md`) | `same_world_any_machine` (deux tailles de bloc ; 1, 2, 3, 8, 64 participants ; dix graines de mélange ; empreinte `layout` de L3) ; modèle naïf comparé sur une suite aléatoire ; `apply_plan_allocates_nothing`, `store_replay_allocates_nothing`, `drain_sent_commands_allocates_nothing` ; `log_overflow_keeps_step_readers_exact` |
-| L6 systèmes et macros | `SystemDecl`, `SystemNeed`, accès, `conflicts`, nœuds de graphe (`FrameTask`) des systèmes, `run_system_alone`, `TestWorld` ; `#[derive(Component)]`, `#[derive(Resource)]`, `#[derive(Event)]`, `#[derive(SystemNeeds)]`, `component_set!`, `#[system]`, diagnostics | `crates/t3dd_ecs/src/stage/**`, `crates/t3dd_ecs_macros/**`, `crates/t3dd_ecs/tests/l6_*.rs` | L5 ; L2 ; `t3dd_tasks` fusionnée | tests d'accès contrôlés (§12) ; alias, fonction auxiliaire, regroupement ; messages d'erreur vérifiés ; un système de chaque activation ; `one_share_per_bound_node`, `bind_wrong_value_refuses_graph`, `storage_shares_released_with_graph` |
+| L6 systèmes et macros | `SystemDecl`, `SystemNeed`, accès, `conflicts`, nœuds de graphe (`FrameTask`) des systèmes, `run_system_alone`, `TestWorld` ; `#[derive(Component)]`, `#[derive(Resource)]`, `#[derive(Event)]`, `#[derive(SystemNeeds)]`, `component_set!`, `#[system]`, diagnostics | `crates/t3dd_ecs/src/stage/**`, `crates/t3dd_ecs_macros/**`, `crates/t3dd_ecs/tests/l6_*.rs` | L5 ; L2 ; `t3dd_tasks` fusionnée | tests d'accès contrôlés (§12) ; alias, fonction auxiliaire, regroupement ; messages d'erreur vérifiés ; un système de chaque activation ; `one_share_per_bound_node`, `bind_wrong_value_refuses_graph`, `storage_shares_released_with_graph`, `newborn_track_graphs_bind_to_reserved_world`, `graph_for_other_world_refused` |
 | L7 placement | `Placement`, `GlobalPlacement` affine, `ParentLink`, `HierarchyLinks`, table de hiérarchie (tenue par un observateur de structure inscrit à la création du monde), propagation par arbres sales et par niveaux et son étalonnage, téléportation | `crates/t3dd_ecs/src/spatial/**`, `crates/t3dd_ecs/tests/l7_*.rs` | L6 ; `Mat3` et `WorldPosition::offset_linear` de `core.md` | propagation comparée au calcul récursif dans les deux formes, résultats identiques au bit près ; cisaillement ; exactitude à 2⁴² ; `propagation_allocates_nothing` |
 | L8 commandes et intégration | commandes de §9, `WorldRead` et `WorldAccess`, déclaration des réglages, branchement dans `p1-simulation` (composants et systèmes témoins) | `crates/t3dd_ecs/src/commands/**`, `src/settings/**`, `crates/t3dd_ecs/tests/l8_*.rs`, `examples/p1-simulation/src/world_demo/**` | L7 ; lots L1 et L2 de `commandes.md` ; `reglages.md` livré ; l'exemple créé par le design qui le porte | parité (C-8), couverture (C-9), C-2 sur `p1-simulation` |
 | L9 bancs | `bench/ecs-scaling`, `bench/ecs-structure`, `bench/ecs-changement`, `bench/ecs-hierarchie`, `bench/reflect`, `bench/macros-expansion` (fiches, commandes, résultats), par un agent de mesures | `bench/ecs-scaling/**`, `bench/ecs-structure/**`, `bench/ecs-changement/**`, `bench/ecs-hierarchie/**`, `bench/reflect/**`, `bench/macros-expansion/**` | L8 | C-4 mesuré ; seuils de §12 publiés ; étalonnage de la propagation comparé aux deux formes mesurées |

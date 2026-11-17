@@ -2250,8 +2250,9 @@ la passe, lues sur `develop` : `core.md` `1d68a3f`, `reglages.md` `41e2b07` et `
   décodée et le premier remplissage ; les tranches suivantes se recouvrent) : B2 et B9 le publient.
 - **Une coupure pendant un enregistrement** : la fiche de reprise du mécanisme commun la fait
   terminer ou revenir au prochain enregistrement ; l'ouverture lit la version que la reprise
-  laissera et le dit (`scene.save_interrupted`) ; seul un fichier changé entre-temps par un autre
-  outil ouvre le document en lecture seule (`scene.save_torn`, §3.13). Avec `persist.sync = none`,
+  laissera et le dit (`scene.save_interrupted`) ; seuls un fichier changé entre-temps par un autre
+  outil, ou une tranche déjà renommée dont la copie gardée est absente ou abîmée, ouvrent le
+  document en lecture seule (`scene.save_torn`, §3.13). Avec `persist.sync = none`,
   la promesse est celle du §3.13 : après un arrêt du processus seul, l'écriture coupée se termine
   ou revient ; après une coupure de courant ou un arrêt du système, rien n'est promis, ni le
   contenu ni la détection. Sous Windows, la durabilité d'un renommage n'est pas
