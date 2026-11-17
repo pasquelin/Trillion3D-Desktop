@@ -582,11 +582,16 @@ fn items(list: &Value) -> &[Value] {
     list.as_array().map_or(&[][..], Vec::as_slice)
 }
 
+/// The entry `key` of `map`, or null: a part not run leaves its result out, and what it would
+/// give reads as nothing.
+fn or_null<'a>(map: &'a Map<String, Value>, key: &str) -> &'a Value {
+    static NULL: Value = Value::Null;
+    map.get(key).unwrap_or(&NULL)
+}
+
 /// The numbers each rule reads, next to its thresholds.
 fn reading_aid(results: &Map<String, Value>, comparisons: &[Value], largest: u64) -> Value {
-    // A part not run leaves its result out: what it would give reads as nothing.
-    let none = Value::Null;
-    let result = |key: &str| results.get(key).unwrap_or(&none);
+    let result = |key: &str| or_null(results, key);
     let sc1 = result("q_sc1");
     let at_largest = items(&sc1["sizes"])
         .iter()
@@ -736,8 +741,7 @@ pub fn summarise(raw: &Map<String, Value>, generated: &Value, largest: u64) -> V
     if let Some(r) = raw.get("q_sc2_raw") {
         results.insert("q_sc2".into(), q_sc2(r, &mut comparisons));
     }
-    let none = Value::Null;
-    let kdl_by_size = raw.get("kdl_by_size").unwrap_or(&none);
+    let kdl_by_size = or_null(raw, "kdl_by_size");
     if let Some(r) = raw.get("q_sc3_raw") {
         results.insert("q_sc3".into(), q_sc3(r, kdl_by_size, generated, largest));
     }
@@ -745,8 +749,8 @@ pub fn summarise(raw: &Map<String, Value>, generated: &Value, largest: u64) -> V
         results.insert("kdl_by_size".into(), kdl_by_size.clone());
     }
     if raw.contains_key("q_sc4_floats_raw") || raw.contains_key("q_sc4_write_raw") {
-        let floats = raw.get("q_sc4_floats_raw").unwrap_or(&none);
-        let write = raw.get("q_sc4_write_raw").unwrap_or(&none);
+        let floats = or_null(raw, "q_sc4_floats_raw");
+        let write = or_null(raw, "q_sc4_write_raw");
         results.insert("q_sc4".into(), q_sc4(floats, write, &mut comparisons));
     }
     if let Some(r) = raw.get("q_sc5") {

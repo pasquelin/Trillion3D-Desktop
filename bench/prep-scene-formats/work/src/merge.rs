@@ -57,10 +57,7 @@ struct Laid<'a> {
 
 impl<'a> Laid<'a> {
     fn new(scene: &'a Scene) -> Self {
-        Self::with_tree(scene, Tree::of(scene))
-    }
-
-    fn with_tree(scene: &'a Scene, tree: Tree) -> Self {
+        let tree = Tree::of(scene);
         Laid {
             scene,
             by_id: scene.by_id(),
@@ -77,17 +74,21 @@ impl<'a> Laid<'a> {
             Order::Creation => &self.creation,
         };
         let list = (siblings == data::Siblings::List).then_some(&self.tree);
-        let mut out = String::with_capacity(self.scene.objects.len() * BYTES_PER_OBJECT);
-        data::write_toml(self.scene, indices, list, &mut StdDebug, &mut out);
-        out
+        toml_text(self.scene, indices, list)
     }
+}
+
+/// The TOML file of `scene`, objects in `indices`, the children listed in their parent when a
+/// tree is given.
+fn toml_text(scene: &Scene, indices: &[usize], list: Option<&Tree>) -> String {
+    let mut out = String::with_capacity(scene.objects.len() * BYTES_PER_OBJECT);
+    data::write_toml(scene, indices, list, &mut StdDebug, &mut out);
+    out
 }
 
 /// A scene in layout (a)+(d), by identifier with an order key per child: no tree needed.
 fn text_by_id(scene: &Scene) -> String {
-    let mut out = String::with_capacity(scene.objects.len() * BYTES_PER_OBJECT);
-    data::write_toml(scene, &scene.by_id(), None, &mut StdDebug, &mut out);
-    out
+    toml_text(scene, &scene.by_id(), None)
 }
 
 /// The configuration files git reads, set aside for every merge: the system's and the user's
@@ -294,7 +295,7 @@ fn layouts() -> Vec<(String, Order, data::Siblings)> {
 /// One trial, its files written in `dir`.
 fn trial(p: &Params, number: usize, dir: &Path, tallies: &mut Tallies) -> Result<(), String> {
     let base = data::generate(p.base_objects, p.seed.wrapping_add(number as u64));
-    let base_laid = Laid::with_tree(&base, Tree::of(&base));
+    let base_laid = Laid::new(&base);
     let tree = &base_laid.tree;
     let mut rng = Rng::new(p.seed, &format!("merge trial {number}"));
     // 2 × changed distinct objects: the first half for one author, the rest for the other.

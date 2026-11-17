@@ -620,8 +620,9 @@ fn number_list<T: std::fmt::Debug>(out: &mut String, open: &str, values: &[T], c
     out.push_str(close);
 }
 
-/// The scene in JSON Lines, objects in `order`: a head line, then one object per line. JSON has no comments: the
-/// comments of the data set are not written (a loss of the form, said in README.md).
+/// The scene in JSON Lines, objects in `order`: a head line, then one object per line. JSON has
+/// no comments: the comments of the data set are not written (a loss of the form, said in
+/// README.md).
 pub fn write_jsonl(scene: &Scene, order: &[usize], out: &mut String) {
     out.push_str("{\"format\":");
     quoted(out, FORMAT);
@@ -761,8 +762,8 @@ fn kdl_args<T: std::fmt::Debug>(out: &mut String, name: &str, values: &[T]) {
     out.push('\n');
 }
 
-/// The scene in KDL 2, objects in `order`: an `object` node per object, its own fields as properties, a child node
-/// per block.
+/// The scene in KDL 2, objects in `order`: an `object` node per object, its own fields as
+/// properties, a child node per block.
 pub fn write_kdl(scene: &Scene, order: &[usize], out: &mut String) {
     out.push_str("format ");
     quoted(out, FORMAT);

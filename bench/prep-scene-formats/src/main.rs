@@ -867,29 +867,36 @@ impl Bench for PrepSceneFormats {
     }
 
     fn run(&mut self, context: &Context) -> Result<Value, Stop> {
-        let mut progress = Progress::default();
+        let mut progress = Progress::new();
         let measured = self.measure(context, &mut progress);
         measured.map_err(|stop| kept_on_failure(stop, &progress, context))
     }
 }
 
 /// What a run has measured so far: the raw results of the parts, and the log of the parts.
-#[derive(Default)]
 struct Progress {
     out: Map<String, Value>,
     log: Vec<Value>,
-    clock: Option<Instant>,
+    /// The start of the part going on.
+    clock: Instant,
 }
 
 impl Progress {
+    fn new() -> Self {
+        Progress {
+            out: Map::new(),
+            log: Vec::new(),
+            clock: Instant::now(),
+        }
+    }
+
     /// Records the end of a part: its duration and the conditions of the machine after it; the
     /// log written again to the raw folder.
     fn done(&mut self, context: &Context, mut entry: Value) -> Result<(), Stop> {
-        let clock = self.clock.get_or_insert_with(Instant::now);
-        entry["seconds"] = json!(clock.elapsed().as_secs_f64());
+        entry["seconds"] = json!(self.clock.elapsed().as_secs_f64());
         entry["conditions_after"] = context.machine.conditions();
         self.log.push(entry);
-        self.clock = Some(Instant::now());
+        self.clock = Instant::now();
         write_raw(context, "parts", &json!(self.log)).map_err(Stop::Failed)
     }
 
@@ -960,7 +967,7 @@ impl PrepSceneFormats {
         };
         let filesystem = filesystem_of(&p.scratch);
         let base = &VARIANTS[0];
-        progress.clock = Some(Instant::now());
+        progress.clock = Instant::now();
 
         let needs_files = ["read", "peak", "parallel"]
             .iter()
@@ -1012,6 +1019,7 @@ impl PrepSceneFormats {
                     ),
                 };
                 let foreseen = alone.saturating_add(alongside);
+                let skipped = foreseen > p.kdl_memory_limit;
                 let mut entry = json!({
                     "objects": n,
                     "foreseen_peak_footprint": foreseen,
@@ -1019,9 +1027,9 @@ impl PrepSceneFormats {
                     "foreseen_from": from,
                     "other_forms_bytes_held_alongside": alongside,
                     "limit": p.kdl_memory_limit,
-                    "skipped": foreseen > p.kdl_memory_limit,
+                    "skipped": skipped,
                 });
-                if foreseen > p.kdl_memory_limit {
+                if skipped {
                     kdl_skipped.push(n);
                 } else {
                     let measured = peak_runs(&runner, p, n, KDL_CASE)?;
