@@ -4,10 +4,10 @@
 |---|---|
 | **Chantier** | P1 |
 | **Statut** | BROUILLON |
-| **Date** | 2026-11-17 (première passe ; les choix marqués `[à mesurer : banc préparatoire …]` attendent la seconde) |
+| **Date** | 2026-11-17 (seconde passe : relecture de l'agent qui conduit le chantier, accord avec `commandes.md`, DEC-102 ; les choix marqués `[à mesurer : banc préparatoire …]` attendent les résultats des bancs) |
 | **Specs d'entrée** | `docs/specs/core.md` (chapeau), `docs/specs/core-memoire-conteneurs.md` ; pour ce que P0 lègue : `docs/specs/modules-et-build.md` ; à connaître : `core-taches-threads.md` (6.9, machine de référence), `core-modele-objet.md` (identités), `pilotage-et-automatisation.md` (journal, codes d'erreur) |
-| **Crates concernées** | `t3dd_base`, `t3dd_math`, `t3dd_alloc`, `t3dd_engine` ; nouvelles, demandées ici (§3.1) : `t3dd_collections`, `t3dd_journal` (couche 0), `t3dd_module` (couche 1) |
-| **Designs dont celui-ci dépend** | `docs/design/workspace.md` (P0, BROUILLON, livré et accepté : DEC-091). Les six autres designs de P1 dépendent de celui-ci (§3.9). |
+| **Crates concernées** | `t3dd_base`, `t3dd_math`, `t3dd_alloc`, `t3dd_engine` ; nouvelles, demandées ici (§3.1) : `t3dd_collections`, `t3dd_journal` (couche 0), `t3dd_module` (couche 1), `t3dd_project` (outil, couche 5) |
+| **Designs dont celui-ci dépend** | `docs/design/workspace.md` (P0, BROUILLON, livré et accepté : DEC-091) ; accordé avec `docs/design/commandes.md` (BROUILLON, version committée sur `develop` le 2026-11-17). Les six autres designs de P1 dépendent de celui-ci (§3.9). |
 
 Sources de ce design, lues le 2026-11-17 : les specs ci-dessus ; `docs/plan/P1-coeur.md` (y
 compris « Reçu de P0 » et « Des modules que le projet choisit », DEC-101) ;
@@ -65,7 +65,7 @@ sur les bancs `cmp-*` à partir de P3 ; en P1 il se montre par les critères ci-
 | Les compteurs mémoire par étiquette existent **dans le build livré**, sans aucune opération ajoutée sur une allocation du chemin chaud | `MEM-F5` : suivi par étiquette absent des versions finales, quatre points de synchronisation par allocation en développement | test « coût nul » : nombre d'opérations sur les compteurs pendant une frame chaude = 0 ; `bench/alloc-frame` publie le temps de frame avec et sans les compteurs (écart attendu : dans le bruit) |
 | Le **vidage des caches** (la capacité que le moteur garde) se pilote et se lit par commande, et **réagit à la pression mémoire du système** ; la quantité rendue se lit. Ce n'est pas un retour plus précoce des blocs libres : chez Unreal aussi, un bloc entièrement libre et une grande allocation repartent au système tout de suite ; ce qui y manque, c'est le pilotage du vidage des caches et la réaction à la pression | `MEM-F14`, CL-1 : vidage des caches seulement en fin de purge du ramasse-miettes et aux changements de niveau ; pression lue mais jamais exploitée sur Mac ; aucune commande ne déclenche le vidage | test : `memory.trim` puis `memory.status` montre la capacité rendue par chaque cible ; pression simulée par commande → les caches inscrits sont vidés |
 | Une grande donnée de frame ne coûte aucun appel au système, frame après frame | `MEM-F11`, CL-14 : couple d'appels système sans cache au-delà de 128 Kio | `bench/alloc-frame` : nombre d'allocations du tas global par frame en régime établi = 0, y compris pour des tampons de plusieurs Mio ; banc `prep-memoire` A3 |
-| Un module non choisi n'est ni compilé ni lié ; l'ordre de démarrage vient du graphe des modules présents, les modules indépendants démarrent en parallèle, l'arrêt est l'inverse exact | `BLD-F10`, CL-10, CL-11 : listes de chargement écrites à la main, phases à gros grain, ordre de table de hachage dans une phase, démarrage séquentiel | contrôle `cargo xtask module-presence` sur `p1-simulation` ; test d'ordre de démarrage ; temps de démarrage des modules publié (§12) |
+| Un module non choisi n'est ni compilé ni lié ; l'ordre de démarrage vient du graphe des modules présents, les modules indépendants démarrent en parallèle, l'arrêt suit l'inverse de l'ordre de démarrage, le même à chaque lancement | `BLD-F10`, CL-10, CL-11 : listes de chargement écrites à la main, phases à gros grain, ordre de table de hachage dans une phase, démarrage séquentiel | contrôle `project.module.check_presence` sur `p1-simulation` (graphe résolu du binaire, §12) ; test d'ordre de démarrage ; temps de démarrage des modules publié (§12) |
 
 ## 2. Exigences reprises des specs
 
@@ -74,32 +74,32 @@ sur les bancs `cmp-*` à partir de P3 ; en P1 il se montre par les critères ci-
 | Exigence | Prise en compte |
 |----------|-----------------|
 | `EX-1` aucune allocation sur le chemin chaud ; durée de vie exprimée par le type ou l'API | §6.1 : quatre durées de vie, quatre types ; C-2 (§12) |
-| `EX-2` l'appelant déclare la durée de vie et le thread propriétaire | §6.1 : `FrameScratch` (étape de frame, worker qui l'exécute), `FrameBuffer<T>` (frame en vol), `Pool<T>` (objet), tas (durable, chargement seulement) |
+| `EX-2` l'appelant déclare la durée de vie et le thread propriétaire | §6.1 : `TaskScratch` (une tâche, dans l'arène du worker qui l'exécute), `FrameBuffer<T>` (frame en vol, ou jusqu'à la frontière), `Pool<T>` (objet), tas (durable, chargement seulement) |
 | `EX-3` libération depuis un autre thread correcte, sans verrou global | allocateur global mimalloc (listes libres par page, libération distante sans verrou global) ; vérifié par `prep-memoire` A2 `[à mesurer : banc préparatoire prep-memoire]` ; les arènas ne se libèrent jamais objet par objet |
 | `EX-4` grandes allocations sans verrou partagé avec les petites | mimalloc ne prend pas de verrou global pour les grandes allocations (segments et arènas par thread) ; mesuré par A2 et A3 |
 | `EX-5` page réelle de 16 Kio, sans perte | §6.3 : tailles de blocs d'arène et de pool en multiples de la page lue au démarrage ; vérifié sur la machine (`hw.pagesize` = 16 384, relu le 2026-11-17) |
-| `EX-6` rétrécissement explicite uniquement | §6.2 : `FrameBuffer<T>` et `RetainedVec<T>` n'offrent **aucune** opération qui libère, sauf `release_capacity`, appelée par le retour au système (§6.4) |
+| `EX-6` rétrécissement explicite uniquement | §6.2 : `FrameBuffer<T>` et `RetainedVec<T>` n'offrent **aucune** opération qui libère, sauf `release_capacity`, appelée par l'étape `trim` de leur propriétaire (§6.4) |
 | `EX-7` suivi par étiquette en version finale, coût borné et mesuré | §6.5 : compteurs tenus par nos conteneurs, mis à jour sur les seuls événements de bloc (froids) ; coût sur le chemin chaud : nul, prouvé par test |
-| `EX-8` statistiques lisibles par commande | §9 : `memory.status`, `memory.tags`, `memory.arenas`, `memory.pools`, `memory.allocator` |
-| `EX-9` pression mémoire consommable par les caches | §6.4 : `PressureWatcher`, événement `memory.pressure_changed`, caches inscrits par `register_trim_target` |
+| `EX-8` statistiques lisibles par commande | §9 : `memory.status`, `memory.info`, `memory.tag.list`, `memory.arena.list`, `memory.pool.list` |
+| `EX-9` pression mémoire consommable par les caches | §6.4 : `PressureWatcher`, événement `memory.pressure.changed` ; chaque module en marche reçoit l'étape `trim` de son cycle de vie, au point de service, avec un accès exclusif à ce qu'il possède |
 | `EX-10` noms internés comparés par identifiant, sans verrou en lecture | §3.4 : `NameId` (32 bits) ; lecture du texte sans verrou (stockage en ajout seul) ; internement hors frame |
-| `EX-11` conteneurs contigus, au plus un accès hors tableau par recherche | `FastMap` : table à adressage ouvert (hashbrown), éléments dans la table ; `Pool<T>` : un tableau |
+| `EX-11` conteneurs contigus, au plus un accès hors tableau par recherche | `FastMap` : table à adressage ouvert (hashbrown), éléments dans la table ; `Pool<T>` : des blocs, un accès de plus à une petite table de blocs (§6.2) |
 | `EX-12` commit et decommit exposés sur la réservation d'adresses | **pas en P1** : aucune de nos structures ne réserve d'espace d'adressage ; l'allocateur global le fait pour nous. Le premier besoin (tas d'assets, P4) demandera une crate-frontière dans `io-et-streaming.md` (§13). Le compteur « résident » est documenté : §6.4 |
-| `EX-13` grandes allocations de frame sans appel système chacune | §6.2 : arène de worker gardée à sa taille de régime ; tampons de frame à capacité gardée ; A3 mesure l'allocateur global |
-| `EX-14` messages entre threads sans nœud par message | `BoundedQueue<T>` (`t3dd_collections`, sur `crossbeam-queue` `ArrayQueue`) : tableau circulaire fixé à la création ; le journal s'en sert |
+| `EX-13` grandes allocations de frame sans appel système chacune | §6.2 : arène de worker gardée à sa taille de régime ; pool qui grandit d'un bloc ; tampons de frame à capacité gardée ; A3 mesure l'allocateur global |
+| `EX-14` messages entre threads sans nœud par message | `BoundedQueue<T>` (`crossbeam-queue`), `SpscRing<T>` (`rtrb`), `SequencedRing<R>` (chez nous) : capacité fixée à la création (§3.4) ; le journal et les commandes s'en servent |
 | `EX-15` conteneur de recherche par défaut contigu, contrat d'indices documenté | `FastMap` : indices non stables ; `Pool<T>` : handles stables. Les deux contrats sont écrits dans leur rustdoc (§4) |
-| `EX-16` réservation d'adresses documentée, échec défini | nous ne réservons rien ; ce que mimalloc 3 réserve se mesure (`prep-memoire` A6) et se lit par `memory.allocator` ; un échec d'allocation est fatal par défaut (comme `std`), la variante faillible est `try_reserve` |
+| `EX-16` réservation d'adresses documentée, échec défini | nous ne réservons rien ; ce que mimalloc 3 réserve se mesure (`prep-memoire` A6) et se lit par `memory.info` ; un échec d'allocation est fatal par défaut (comme `std`), la variante faillible est `try_reserve` |
 
 | Question | Réponse |
 |----------|---------|
 | `Q-1` une stratégie d'allocateur général, ou plusieurs ? | Un allocateur général (mimalloc), et la durée de vie choisit l'allocateur **par le type** (§6.1), pas par une option de build. |
-| `Q-2` durée de vie du cache par thread, qui possède ceux d'un worker ? | Les caches par thread sont ceux de mimalloc, liés au thread, rendus à sa fin. Les arènas de frame appartiennent à l'ordonnanceur, une par worker (§3.9, contrat avec `ordonnanceur.md`). |
+| `Q-2` durée de vie du cache par thread, qui possède ceux d'un worker ? | Les caches par thread sont ceux de mimalloc, liés au thread, rendus à sa fin. Les arènes de tâche appartiennent à la boucle de chaque worker (§6.1, contrat avec `ordonnanceur.md`, essai à l'appui). |
 | `Q-3` suivi par étiquette en finale : granularité, coût ? | Par étiquette déclarée par un module, au grain du bloc (arène, pool, tampon), pas de l'objet ; coût nul sur le chemin chaud (§6.5). |
-| `Q-4` indépendance des conteneurs vis-à-vis de l'allocateur global ? | Les conteneurs durables utilisent l'allocateur global ; ceux de frame, une arène. Les collections de `t3dd_collections` acceptent une arène (`allocator-api2`, déjà pris par hashbrown et bumpalo). |
+| `Q-4` indépendance des conteneurs vis-à-vis de l'allocateur global ? | Les conteneurs durables utilisent l'allocateur global ; les données de tâche, une arène. Les collections de `t3dd_collections` acceptent une arène (`allocator-api2`, déjà pris par hashbrown et bumpalo). |
 | `Q-5` format des noms internés, casse ? | `NameId` sur 32 bits ; une seule table, **sensible à la casse** ; aucun double exemplaire. Là où une insensibilité à la casse sert (saisie au terminal), la surface normalise avant d'interner (`commandes.md`). |
 | `Q-6` decommit « réutilisable » ou ferme sur Apple ? | Décidé par la mesure de ce que rend mimalloc 3 dans son délai de purge, en empreinte et en résident `[à mesurer : banc préparatoire prep-memoire, A5]`. |
 | `Q-7` plafond des index de conteneurs ? | `u32` pour un handle (4 milliards d'emplacements par pool) ; `usize` partout ailleurs, conversions vérifiées (`try_from`). |
-| `Q-8` durée de vie des données de frame partagées entre threads ? | Ni marque LIFO à la main, ni comptage de références : **l'emprunt**. Une donnée de `FrameScratch` est une référence dont la durée de vie est celle de l'étape de frame ; le compilateur refuse qu'elle lui survive et refuse la remise à zéro tant qu'elle existe (§6.1). Ce qui traverse les étages de la frame en vol vit dans un `FrameBuffer<T>` porté par l'emplacement de la frame. |
+| `Q-8` durée de vie des données de frame partagées entre threads ? | Ni marque LIFO à la main, ni comptage de références. Une donnée de travail est une référence de l'arène de tâche : le compilateur refuse qu'elle survive à la tâche (§6.1, essai compilé). Le partage entre tâches d'une même étape n'est exprimable en Rust sûr que par une portée de l'ordonnanceur ; sinon, ce qui passe d'une tâche à une autre, ou d'un étage de la frame en vol à un autre, vit dans un `FrameBuffer<T>` possédé par son producteur ou par l'emplacement de frame. |
 | `Q-9` indices stables ou contiguïté pour la table par défaut ? | La contiguïté (`FastMap`) ; quand il faut des indices stables, `Pool<T>`. |
 | `Q-10` exploiter la pression mémoire du système ? | Oui (§6.4). |
 
@@ -110,10 +110,10 @@ sur les bancs `cmp-*` à partir de P3 ; en P1 il se montre par les critères ci-
 | `EX-1` petites crates acycliques vérifiées | déjà tenue par P0 (`crate-graph`) ; ce design ajoute la règle « aucune crate du socle ne dépend d'un module » (§3.6) |
 | `EX-2` dépendances publiques et privées distinguées | §3.6 : `public-deps` déclarées dans `[package.metadata.t3dd]`, contrôlées par `crate-graph` ; l'option `public = true` de Cargo n'est pas stable (objectif du projet Rust pour 2026 : https://rust-lang.github.io/rust-project-goals/2026/pub-priv.html, lu le 2026-11-17) : on y passera quand elle le sera |
 | `EX-3` hôte, phase, plateformes déclarés par données | §3.6 : `[package.metadata.t3dd.module]` de chaque crate de module : `hosts`, `platforms`, `requires`, `active-by-default`, `initial-state`. Pas de « phase » : l'ordre vient du graphe (EX-4) |
-| `EX-4` ordre de démarrage tiré du graphe ; arrêt inverse | §3.7 : tri topologique des modules **présents**, départage par nom, niveaux démarrés en parallèle, arrêt dans l'ordre inverse exact des fins de démarrage |
+| `EX-4` ordre de démarrage tiré du graphe ; arrêt inverse | §3.7 : tri topologique des modules **présents**, départage par nom, niveaux démarrés en parallèle, arrêt dans l'ordre inverse de ce tri (rang décroissant, puis nom décroissant) : le même à chaque lancement |
 | `EX-5` liaison dynamique en dev | renvoi : rapport de P1 (mesure avec du vrai code, « Reçu de P0 ») et P7 |
 | `EX-6` modifier un module feuille ne recompile que lui | un module est une feuille pour le moteur : la façade n'en dépend pas (§3.6) ; seul le jeu qui le choisit se relie |
-| `EX-7` pas de génération de code séparée et bloquante | la liste des modules d'un jeu est un fichier généré **et versionné** par `cargo xtask modules`, jamais par un script de build (§3.6) |
+| `EX-7` pas de génération de code séparée et bloquante | la liste des modules d'un jeu est un fichier généré **et versionné** par `project.module.generate` (outil `t3dd`), jamais par un script de build (§3.6) |
 | `EX-8` itération à chaud | renvoi P7 |
 | `EX-9` un rappel de cycle de vie identique dans tous les scénarios | §3.7 : trois étapes, `declare`, `start`, `stop`, les mêmes au démarrage, à l'allumage par commande, et (P7) au rechargement |
 | `EX-10` froid, incrémental, socle, sans changement : mesurés, seuils fixés | §12 : seuils proposés, première mesure « socle » au rapport de P1 |
@@ -138,28 +138,30 @@ sur les bancs `cmp-*` à partir de P3 ; en P1 il se montre par les critères ci-
 ### 3.1 Les crates du socle
 
 ```text
-couche 0  t3dd_base         handles, identifiants, temps, erreurs        (std seul)
+couche 0  t3dd_base         handles, identifiants, temps, erreurs        (std seul, aucune dépendance tierce)
           t3dd_math         maths communes                                (glam, wide)
           t3dd_alloc        allocateur global, arènas, tampons, pools,    (base ; mimalloc, bumpalo,
                             étiquettes, pression, retour au système        memory-stats, sysctl sur macOS)
-          t3dd_collections  tables, noms internés, files bornées,        (base, alloc ; hashbrown,
-                            petits conteneurs, empreinte de contenu        crossbeam-queue, boxcar, arrayvec)
-          t3dd_journal      journal sans allocation, lu par commande      (base, collections)
+          t3dd_collections  tables, noms internés, files et anneaux,     (base, alloc ; hashbrown,
+                            petits conteneurs, empreinte de contenu        crossbeam-queue, rtrb, boxcar, arrayvec)
+          t3dd_journal          journal du moteur, sans allocation ni dispute  (base, collections)
           t3dd_profiling    livré en P0
           t3dd_topology     ordonnanceur.md
-couche 1  t3dd_module       descripteurs et cycle de vie des modules      (tasks, ecs, frame, command, settings)
+couche 1  t3dd_module       descripteurs, annuaire et cycle de vie des modules (tasks, ecs, frame, command, settings)
           …                 tasks, ecs, reflect, frame, command, settings, scene : leurs designs
-couche 5  t3dd_engine       façade : socle + modules que le jeu lui passe (socle seul)
+couche 5  t3dd_engine       façade : socle + modules que le jeu lui passe (socle seul ; getrandom)
+          t3dd_project      outil : liste des modules d'un jeu, catalogue, preuves (jamais dans un hôte)
 ```
 
-Trois crates s'ajoutent au découpage provisoire (DEC-015), chacune pour une raison
+Quatre crates s'ajoutent au découpage provisoire (DEC-015), chacune pour une raison
 chiffrable :
 
 | Crate demandée | Couche | Pourquoi une crate à part |
 |----------------|:---:|---------------------------|
 | `t3dd_collections` | 0 | le brief demande de placer « hachage, adressage par contenu, noms internés, conteneurs propres au moteur » (§3.8) ; ils ont des dépendances (hashbrown, crossbeam-queue) que `t3dd_base` ne doit pas porter : `t3dd_base` reste sans dépendance tierce, donc sa recompilation, qui touche tout le moteur (mesure « socle », `BLD-F1`), reste la plus courte possible |
-| `t3dd_journal` | 0 | le journal dépend de `t3dd_collections` (file bornée) ; le mettre dans `t3dd_base` créerait un cycle. Une crate à part permet aussi un lot à part (§14) |
+| `t3dd_journal` | 0 | le journal du moteur dépend des anneaux de `t3dd_collections` ; le mettre dans `t3dd_base` créerait un cycle. Une crate à part permet aussi un lot à part (§14) |
 | `t3dd_module` | 1 | les modules sont aux couches 2 à 4 et ne peuvent pas dépendre de la façade (couche 5) ; le contrat qu'ils implémentent doit vivre plus bas, là où il peut nommer le monde, l'ordonnanceur, les commandes et les réglages qu'un module reçoit au démarrage |
+| `t3dd_project` | 5 (outil) | les commandes `project.module.*` servent un jeu hors du dépôt du moteur : leur logique (lecture de `cargo metadata`, génération, preuve de présence) ne doit entrer dans aucun hôte ; l'outil `t3dd` la lie (`commandes.md` §3.1) |
 
 Graphe dans la couche 0, sans cycle : `t3dd_base` ← `t3dd_alloc` ← `t3dd_collections` ←
 `t3dd_journal` ; `t3dd_math` ne dépend de rien du moteur. Aucune de ces crates n'a de
@@ -173,55 +175,83 @@ dépend et sans quoi aucun projet ne tourne, même un serveur sans fenêtre :
 
 | Partie du socle | Crates | Pourquoi elle ne peut pas être un module |
 |-----------------|--------|------------------------------------------|
-| types de base, mémoire, maths, collections, journal, profilage, topologie | toute la couche 0 | chaque crate du moteur en dépend |
+| types de base, mémoire, maths, collections, journal du moteur, profilage, topologie | toute la couche 0 | chaque crate du moteur en dépend |
 | tâches, ECS, réflexion, frame, commandes, réglages, document de scène | `t3dd_tasks`, `t3dd_ecs`, `t3dd_ecs_macros`, `t3dd_reflect`, `t3dd_reflect_macros`, `t3dd_frame`, `t3dd_command`, `t3dd_command_macros`, `t3dd_settings`, `t3dd_scene` | un projet sans eux n'a ni monde, ni boucle, ni pilotage (règles n°3 et n°4) |
 | le contrat des modules et la façade | `t3dd_module`, `t3dd_engine` | ce sont eux qui assemblent les modules |
 
-**Tout ce qui est au-dessus de la couche 1 est un module**, y compris la fenêtre et le GPU :
-un serveur de jeu sans rendu ne les prend pas. Les outils (`t3dd_cook`, `t3dd_import`,
-`t3dd_bundle`, `t3dd_export_web`, l'éditeur et ses outils) ne sont pas des modules d'un jeu :
-ils déclarent l'hôte « outil » ou « éditeur » et n'entrent jamais dans un jeu livré. Les
-surfaces `t3dd_cli`, `t3dd_mcp`, `t3dd_utcp` : **proposition** de ce design, à trancher par
-`commandes.md` — le registre est du socle ; les surfaces sont des modules, actifs par
-défaut dans les hôtes de développement, au choix du projet dans un jeu livré.
+**Tout ce qui est au-dessus de la couche 1 et qui tourne dans un hôte est un module**, y
+compris la fenêtre et le GPU : un serveur de jeu sans rendu ne les prend pas. En P1, le seul
+module est **`link`** (`t3dd_link`, couche 5), le point d'entrée par lequel un outil pilote
+un hôte (`commandes.md` §3.2) : pris par défaut, allumé au lancement d'un hôte de
+développement, éteint au lancement d'un jeu livré.
 
-Le jeu de modules actifs par défaut d'un nouveau projet n'est **écrit nulle part à la main**
-: c'est l'ensemble des crates de module dont les métadonnées portent
+**Les outils ne sont pas des modules.** `t3dd_cli`, `t3dd_mcp` et `t3dd_utcp` vivent dans le
+programme `t3dd`, jamais dans un hôte (`commandes.md` §3.1) ; de même `t3dd_cook`,
+`t3dd_import`, `t3dd_bundle`, `t3dd_export_web`, `t3dd_project` et `xtask`. Ils déclarent l'hôte « outil » et
+`crate-graph` refuse qu'ils entrent dans le graphe d'un jeu. L'éditeur et ses outils
+déclarent l'hôte « éditeur ».
+
+**Le jeu de modules actifs par défaut** d'un nouveau projet n'est **écrit nulle part à la
+main** : c'est l'ensemble des crates de module dont les métadonnées portent
 `active-by-default = true` pour l'hôte « jeu ». Chaque design dit si son module l'est, et
-pourquoi (gabarit, §3). Proposition de départ, que chaque design confirme ou corrige :
-
-| Actifs par défaut (un jeu 3D de bureau) | Pas actifs par défaut |
-|-----------------------------------------|-----------------------|
-| fenêtre, entrées, GPU et le backend de la plateforme, shaders, graphe de rendu, présentation, renderer, matériaux, éclairage, upscaling, niveaux de rendu, ombres, ciel, image finale, assets, I/O, streaming, physique, animation, audio, interface des jeux, code de jeu | lumière indirecte, géométrie virtualisée, ombres virtuelles, texturing virtuel, réseau et réplication, hôte WebAssembly, monde partitionné |
-
+pourquoi (gabarit, §3). Ce que ce jeu doit contenir est une **décision de produit** du
+mainteneur : la proposition de départ, module par module, est en §13 (question 6).
 ### 3.3 `t3dd_base` : handles, identifiants, temps, erreurs
+
+`t3dd_base` n'a **aucune dépendance**, ni du moteur ni tierce : la bibliothèque standard
+seule.
 
 - **Handle générationnel.** `RawHandle { index: u32, generation: NonZeroU32 }`, 8 octets,
   `Option<RawHandle>` aussi (niche). Un emplacement dont la génération atteindrait
   `u32::MAX` est **retiré** au lieu de reboucler : aucune référence périmée ne peut redevenir
   valide (pas d'ABA), au prix d'un emplacement perdu tous les 4 milliards de réutilisations.
-  Les handles typés se déclarent par une macro déclarative, `define_handle!`, qui produit un
-  type concret par usage (`EntityRef` dans `ecs.md`, par exemple) : aucune API publique
-  générique sur le type pointé (D14).
-- **Identifiant stable.** `StableId(u128)` : 64 bits tirés de l'entropie du système au
-  démarrage du processus (`getrandom`), puis 64 bits de compteur. Unique sans coordination
-  entre machines (probabilité de collision entre deux sessions : 2⁻⁶⁴), jamais réutilisé,
-  ordonné dans une session. Ce qui l'emploie, et comment il survit à un enregistrement, à un
-  renommage, à une fusion : `scene.md` (EX-28 et EX-29 de `core-modele-objet`).
-- **Temps.** Tout temps est un entier de nanosecondes : `Nanos(u64)` (instant depuis le
-  démarrage du moteur), `NanoDuration(u64)`, `FrameIndex(u64)`, `TickIndex(u64)`. Aucun
-  temps n'est accumulé en flottant : un rejeu à pas fixe reste exact (EX-11 de
-  `core-boucle-de-frame`). L'horloge monotone, `MonotonicClock::now()`, lit
-  `std::time::Instant` `[à mesurer : banc préparatoire prep-memoire, partie D]`. Ce que ces
-  types signifient dans une frame (pas fixe, interpolation, pause) : `frame.md`.
-- **Erreurs.** `ErrorCode` : un identifiant stable, texte pointé en minuscules
-  (`alloc.pool_full`), déclaré par une macro qui l'inscrit dans le catalogue du module à
-  l'étape `declare` (§3.7) ; un doublon est refusé au démarrage et par un test. `EngineError
-  { code, message, hint }` porte un message qui dit quoi corriger (PIL-6). Les fonctions
-  chaudes rendent de petites énumérations sans allocation, converties en `EngineError` à la
-  frontière d'une commande. La forme sur le fil (JSON, numéro de séquence) : `commandes.md`.
+  Forme textuelle stable : `<index>v<génération>` en décimal (`17v3`), analysée sans
+  allocation. Les handles typés se déclarent par une macro déclarative, `define_handle!`, qui
+  produit un type concret par usage (`EntityRef` dans `ecs.md`, par exemple) : aucune API
+  publique générique sur le type pointé (D14).
+- **Identifiant stable.** `StableId(u128)` : 64 bits de **graine de session**, puis 64 bits
+  de rang. `t3dd_base` ne tire aucun hasard. Une source, `IdSource { seed, next }`, est une
+  valeur ordinaire, sans atomique, instanciable et restaurable : son propriétaire la fait
+  avancer, son état se sauve et se restaure. Elle ne se partage pas : deux créateurs
+  parallèles reçoivent chacun une plage disjointe (`split`), dans un ordre fixé par
+  l'appelant, jamais par l'horloge. La source des objets d'un document vit dans `scene.md` ;
+  **un script rejoué installe la sienne** (sa graine et son rang sont dans l'en-tête du
+  script, `commandes.md` §3.8.3), donc rejouer depuis le même document redonne les mêmes
+  identifiants. La graine de la session est fixée par le réglage `ids.session_seed` ; à
+  défaut, **la façade** la tire de l'entropie du système au démarrage (`getrandom` est une
+  dépendance de `t3dd_engine`, jamais de `t3dd_base`, qui reste sans aucune dépendance).
+  Unique sans coordination entre machines (probabilité de collision entre deux graines
+  tirées : 2⁻⁶⁴), jamais réutilisé. Créer un `StableId` n'est **jamais sur le chemin d'une
+  frame** : les objets du jeu en cours d'exécution ont des handles ; les identifiants
+  stables sont ceux des objets d'un document (chargement, édition, commandes à la
+  frontière, dans l'ordre total des commandes) ; aucun compteur partagé, donc aucune
+  dispute.
+- **Compteur de session.** `SessionCounter` : un entier monotone, à un seul propriétaire
+  (numéros d'invocation, numéros d'enregistrements du journal), sans atomique ; celui qui
+  doit être lu par d'autres threads le publie lui-même.
+- **Temps.** Tout temps du moteur est un entier de nanosecondes : `Nanos(u64)` (instant
+  depuis le démarrage, horloge monotone), `NanoDuration(u64)`, `FrameIndex(u64)`,
+  `TickIndex(u64)`. Aucun temps n'est accumulé en flottant : un rejeu à pas fixe reste exact
+  (EX-11 de `core-boucle-de-frame`). L'horloge monotone, `MonotonicClock::now()`, lit
+  `std::time::Instant` `[à mesurer : banc préparatoire prep-memoire, partie D]`.
+  **L'heure du monde**, pour l'audit et les fichiers (`commandes.md`), est un autre type,
+  `UtcTime(i64)` (nanosecondes depuis l'époque Unix, en temps universel), lue par
+  `UtcClock::now()` (`std::time::SystemTime`), forme textuelle RFC 3339. Elle ne sert jamais
+  à ordonner ni à mesurer une durée, et n'est jamais lue dans une frame. Ce que les types de
+  temps signifient dans une frame (pas fixe, interpolation, pause) : `frame.md`.
+- **Erreurs** (accord avec `commandes.md` §3.5.3). `ErrorCode` : un `&'static str` stable,
+  `domaine.raison` en `snake_case` (`memory.pool_full`) ; les codes généraux sont dans le
+  domaine `command` (`command.not_found`…), possédés par `t3dd_command`. La liste des codes
+  d'un domaine est **fermée et versionnée** : déclarée avec les commandes du module
+  (`errors(...)`), vérifiée au gel du registre. `t3dd_base` fournit le type et le test de
+  grammaire. `EngineError` porte l'enveloppe de `commandes.md` :
+  `{ code, message, field, hint_command, retryable, details }`. **Son message n'alloue pas**
+  quand l'erreur naît à la frontière de frame : c'est un texte statique et des arguments de
+  taille fixe (`ErrorMessage`, le même encodage que le journal, §3.5), formatés à la lecture,
+  par la surface qui rend l'enveloppe. Les fonctions chaudes rendent de petites énumérations
+  `Copy` qui donnent leur `ErrorCode` sans allocation (`fn code(&self) -> ErrorCode`).
 
-### 3.4 `t3dd_collections` : tables, noms, files, petits conteneurs
+### 3.4 `t3dd_collections` : tables, noms, files, anneaux, petits conteneurs
 
 - **`FastMap<K, V>`, `FastSet<K>`** : hashbrown 0.17, hachage `foldhash` par défaut
   `[à mesurer : banc préparatoire prep-memoire, partie F]` ; acceptent une arène.
@@ -231,38 +261,86 @@ pourquoi (gabarit, §3). Proposition de départ, que chaque design confirme ou c
   se fait qu'au chargement et au traitement d'une commande, jamais dans une frame (un test
   de C-2 le prouve : aucun internement dans la fenêtre). Un nom ne se libère jamais (INV-6
   de la spec) ; longueur bornée par réglage. Comparaison : égalité d'entiers.
-- **`BoundedQueue<T>`** : file multi-producteurs bornée, sans nœud par message
-  (`crossbeam-queue` `ArrayQueue`), capacité fixée à la création (EX-14).
+- **Trois formes d'échange entre threads, toutes de capacité fixée à la création, sans
+  nœud par message (EX-14)** :
+
+  | Forme | Producteurs → lecteurs | Bibliothèque | Pleine | Usage |
+  |-------|------------------------|--------------|--------|-------|
+  | `BoundedQueue<T>` | plusieurs → un (ou plusieurs) | `crossbeam-queue` `ArrayQueue` | la poussée échoue ; l'appelant décide (`busy` pour les commandes) | file d'entrée et de sortie des commandes (`commandes.md` §5) |
+  | `SpscRing<T>` | un → un | `rtrb` 0.4.1 | la poussée échoue, le producteur compte la perte | un anneau par thread écrivain du journal (§3.5) |
+  | `SequencedRing<R>` | un écrivain → lecteurs sans nombre, **sans verrou**, depuis n'importe quel thread | écrit chez nous en Rust sûr : chaque emplacement est fait de mots atomiques et d'un numéro de séquence ; l'écrivain pose le numéro impair, écrit, pose le numéro pair ; un lecteur copie puis vérifie le numéro et recommence s'il a changé | le plus ancien est écrasé ; un lecteur en retard l'apprend par le numéro | historique du journal (`journal.read` après un numéro), anneaux d'événements de `commandes.md`, historique des modules |
+
+  Un enregistrement de `SequencedRing` est de taille fixe et se convertit en mots
+  (`[u64; N]`) : c'est ce qui rend la lecture concurrente sûre sans `unsafe`. Son coût
+  d'écriture (N écritures atomiques relâchées, de simples écritures sur la machine de
+  référence, et deux du numéro) se lit sur le banc annoncé `bench/journal` (§12).
 - **Petits conteneurs** : `InlineVec<T, N>` (capacité fixe, jamais d'allocation,
   `arrayvec`) ; `BitSet` (mots de 64 bits, écrit chez nous en Rust sûr).
-- **Empreinte de contenu.** `ContentHash([u8; 32])`, BLAKE3. La dépendance n'entre qu'avec
-  son premier utilisateur (`scene.md` ou `assets.md`), contrôlée ici (§10).
+- **Empreinte de contenu.** `ContentHash([u8; 32])`, BLAKE3, stable d'une machine à l'autre :
+  elle sert l'empreinte du catalogue des commandes (`commandes.md`), puis le document de
+  scène et les assets. La dépendance entre avec ce premier utilisateur, contrôlée ici (§10).
 
-### 3.5 `t3dd_journal` : un journal sans allocation, lu par commande
+### 3.5 `t3dd_journal` : le journal du moteur, sans allocation ni dispute
+
+« Journal du moteur » (`journal.*`) : ce que le moteur dit de lui-même. Le journal **de
+session** des commandes appliquées est celui de `commandes.md` §3.8.2 ; ils ne se
+confondent pas.
 
 État de l'art retenu : le formatage différé, côté lecteur (`defmt` pour Rust embarqué :
 https://defmt.ferrous-systems.com/print ; Quill en C++ :
 https://quillcpp.readthedocs.io/en/latest/index.html ; lus le 2026-11-17). Le thread qui
 écrit ne formate rien.
 
-- Un **site** de journal est statique : niveau, canal, texte de format, fichier, ligne ;
-  la macro `journal!` le crée une fois par endroit du code.
-- Un **enregistrement** fait 128 octets, une ligne de cache de la machine de référence :
-  instant (`Nanos`), site (référence statique), thread, puis les arguments encodés en
-  binaire (entiers, flottants, booléens, handles, `NameId`, textes statiques ; un texte
-  dynamique est copié jusqu'à la place restante et marqué tronqué).
-- L'écriture pousse l'enregistrement dans une `BoundedQueue` : aucune allocation, aucun
-  verrou. Pleine, la file **écrase le plus ancien** et compte ce qui est perdu, par niveau ;
-  elle ne bloque jamais.
-- Un **service** (tâche hors du graphe de frame, `ordonnanceur.md`) vide la file dans un
-  historique borné et, si le réglage le demande, dans un fichier. Le formatage se fait à la
-  lecture : `journal.read` (§9).
+- Un **site** de journal est statique : niveau, canal, texte de format, fichier, ligne ; la
+  macro `journal!` le crée une fois par endroit du code.
+- **Un enregistrement écarté par le niveau** coûte une lecture atomique relâchée (le niveau
+  effectif du canal, un octet dans un tableau statique) et un branchement. Les arguments ne
+  sont **pas évalués** : la macro les place dans la branche prise.
+- **Un enregistrement retenu** fait 128 octets, une ligne de cache de la machine de
+  référence : instant (`Nanos`), site, thread, arguments encodés en binaire (entiers,
+  flottants, booléens, handles, `NameId`, textes statiques ; un texte dynamique est copié
+  jusqu'à la place restante et marqué tronqué). Il part dans **l'anneau du thread qui
+  écrit** (`SpscRing`, un seul producteur, un seul lecteur) : un accès à une donnée locale
+  au thread pour trouver son anneau, l'encodage, une écriture « release » qui le publie.
+  Aucune ligne de cache n'est partagée entre deux écrivains, aucune boucle de
+  compare-et-échange. Plein, l'anneau **perd l'enregistrement nouveau** et compte la perte,
+  par niveau, sans jamais bloquer.
+- **Pourquoi pas une seule file partagée.** Une file à plusieurs producteurs fait, à chaque
+  écriture, une opération atomique sur la même ligne de cache que tous les autres
+  écrivains ; écraser le plus ancien y est une boucle « retirer puis pousser ». Avec 8 à 12
+  workers qui écrivent dans la même frame, c'est un point de dispute sur le chemin chaud.
+  L'anneau par thread n'en a aucun ; il coûte une donnée locale au thread et une fusion par
+  instant à la lecture. Le banc préparatoire `prep-memoire`, partie G (pure bibliothèque :
+  `rtrb` face à `crossbeam-queue`), le confirme
+  `[à mesurer : banc préparatoire prep-memoire, Q-G1]` : la file unique ne serait retenue
+  que si elle était **à 10 % près** de l'anneau par thread, par écriture, à 8 et 12
+  écrivains simultanés (elle est plus simple).
+- **Inscription d'un thread.** L'ordonnanceur inscrit chaque worker et chaque thread dédié
+  à leur création (`register_current_thread`, une allocation par thread, hors de toute
+  frame) ; un autre thread s'inscrit à sa première écriture. Le nombre d'anneaux est borné
+  par réglage.
+- **Vidage, sans réveil inutile.** Aucun écrivain ne réveille personne : rien n'est ajouté
+  au chemin chaud. Le **service** du journal (tâche de service, hors du graphe de frame,
+  `ordonnanceur.md`) passe au point de service de chaque frontière de frame : pour chaque
+  anneau, une lecture atomique de « vide ? » (12 anneaux : 12 lectures) ; tout vide, il
+  s'arrête là. Quand aucune frame ne tourne (hôte en pause, scène immobile), un minuteur de
+  la file de service le relance toutes les `journal.idle_drain_interval_ms`. Il fusionne les
+  anneaux par instant dans l'**historique**, un `SequencedRing` où chaque enregistrement
+  reçoit un numéro croissant : `journal.read` lit après un numéro, depuis n'importe quel
+  thread, sans verrou.
+- **Le sujet `journal.record`** (`commandes.md`) : un crochet **appelé par le service**,
+  après qu'il a numéroté et rangé un enregistrement, émet le sujet `journal.record` et, quand
+  un anneau d'écrivain a perdu des enregistrements, un trou (combien, quel thread, quels
+  niveaux). Il ne copie vers l'anneau d'événements que si un abonné existe (un compteur
+  atomique, lu par le service, jamais par l'écrivain). Le coût est chez le service, jamais
+  chez l'écrivain ; sans abonné, aucun.
+- Le formatage se fait à la lecture. Le fichier du journal, s'il est demandé, s'écrit par
+  le service, jamais par la frame.
 - Les canaux se déclarent par module à l'étape `declare`, avec leur niveau par défaut
-  (réglage).
-- Le journal des bibliothèques tierces (`log`) s'y raccorde quand une dépendance l'émet
-  (P2 : fenêtrage) ; ce raccord est un chemin froid.
+  (réglage). Le journal des bibliothèques tierces (`log`) s'y raccorde quand une dépendance
+  l'émet (P2 : fenêtrage) ; ce raccord est un chemin froid.
 
-### 3.6 Les modules d'un projet : déclaration et assemblage
+### 3.6 Les modules d'un projet : déclaration, annuaire, assemblage
 
 **Le point dur : la façade ne dépend d'aucun module.** Mécanisme retenu : **c'est le jeu qui
 dépend des modules qu'il choisit, et qui les passe à la façade.**
@@ -275,72 +353,146 @@ dépend des modules qu'il choisit, et qui les passe à la façade.**
    chantier = "P3c"
    couche = 3
    design = "docs/design/ciel-et-atmosphere.md"
-   kind = "module"                     # "socle" pour le socle
+   kind = "module"                     # "socle" pour le socle, "tool" pour un outil
    public-deps = ["t3dd_math"]         # EX-2, contrôlé par crate-graph
 
    [package.metadata.t3dd.module]
-   name = "sky"                        # nom stable, celui des commandes et des scènes
+   name = "sky"                        # identifiant stable ; c'est aussi le domaine de ses commandes
+   extra-domains = []                  # facultatif : autres domaines possédés (un domaine, un seul module)
    hosts = ["game", "editor"]          # où il peut exister
    platforms = ["macos", "linux", "windows"]
    requires = ["renderer"]             # modules dont il a besoin : sous-ensemble de ses dépendances Cargo
    active-by-default = true            # dans un nouveau projet (DEC-101)
-   initial-state = "on"                # pris : allumé ou éteint au démarrage
+   initial-state = { development = "on", shipped = "on" }   # pris : allumé ou éteint, selon le profil de lancement
    provides = ["SkyAtmosphere"]        # ce qu'une scène peut nommer de lui (§3.10)
    ```
 
-2. **Ce que choisit un projet, par des données.** Le manifeste du jeu : ses
-   dépendances Cargo vers les crates de module **sont** le choix, sans seconde liste.
-   Ajouter ou retirer un module se fait par commande (`project.modules.add`,
-   `project.modules.remove`), qui édite le manifeste et régénère la liste.
-3. **La liste que la façade reçoit.** `cargo xtask modules generate` lit `cargo metadata`
-   du jeu, trouve les crates `kind = "module"` de son graphe, les ordonne (§3.7) et écrit un
-   fichier Rust **versionné** dans le jeu (`src/engine_modules.rs`) qui ne fait que nommer
-   leurs descripteurs. `cargo xtask modules check` refuse un fichier qui ne correspond plus
-   au manifeste. Aucun script de build (DEC-094), aucune inscription avant `main`.
-4. **La façade** prend cette liste : `Engine::builder(host).modules(engine_modules::ALL)`. Elle
-   ne dépend que du socle. Un module que le jeu ne nomme pas n'est dans aucun graphe de
-   compilation du jeu : il n'est ni compilé, ni lié, ni chargé.
+2. **Ce que choisit un projet, par des données.** Le manifeste du jeu : ses dépendances
+   Cargo vers les crates de module **sont** le choix, sans seconde liste. Ajouter ou retirer
+   un module se fait par commande (`project.module.add`, `project.module.remove`), qui édite
+   le manifeste et régénère la liste.
+3. **La liste que la façade reçoit.** `project.module.generate` lit `cargo metadata` du jeu,
+   **pour sa cible et ses options**, trouve les crates `kind = "module"` de son graphe résolu,
+   les ordonne (§3.7) et écrit un fichier Rust **versionné** dans le jeu
+   (`src/engine_modules.rs`) qui contient deux données constantes : la liste des
+   descripteurs des modules présents, dans l'ordre du tri, et **l'annuaire** des modules du
+   moteur (ci-dessous). `project.module.check` refuse un fichier qui ne correspond plus au
+   graphe. Aucun script de build (DEC-094), aucune inscription avant `main`.
+4. **La façade** prend ces deux données :
+   `EngineBuilder::new(host, profile).modules(engine_modules::PRESENT, engine_modules::DIRECTORY)`.
+   Elle ne dépend que du socle ; elle passe l'annuaire au registre de commandes. Un module
+   que le jeu ne nomme pas n'est dans aucun graphe de compilation du jeu : il n'est ni
+   compilé, ni lié, ni chargé.
 5. **Le nouveau projet.** `project.create` écrit un manifeste dont les dépendances sont les
    modules `active-by-default` pour son hôte et sa plateforme ; l'auteur retire.
 
-Contrôles ajoutés à `cargo xtask crate-graph` (amendement de `docs/design/workspace.md`,
-lot d'outillage de P1, §14) :
+**Quel programme génère et vérifie la liste.** L'outil `t3dd` (`commandes.md` §3.1), par ses
+commandes `project.module.*`, parce qu'un vrai jeu vit hors du dépôt du moteur et n'a pas
+`cargo xtask`. L'outil existe dès P1 (`t3dd_cli`, `commandes.md`) : en P1 il sert
+l'exemple `p1-simulation`, et `tools/check.sh` lance `t3dd project.module.check` et
+`t3dd project.module.check_presence` sur lui ; en P7, la commande de build d'un jeu
+(`application-native.md`) appelle la vérification avant chaque build. La logique de ces
+commandes vit dans une crate d'outil, `t3dd_project` (couche 5, `kind = "tool"`, jamais dans
+un hôte), que ce design demande (§3.1) et que l'outil `t3dd` lie. `cargo xtask` ne garde que
+`dev.*`.
+
+**Une dépendance de module ajoutée à la main, sans régénérer la liste** : le module est
+compilé, mais aucun code ne nomme son descripteur ; il n'est donc jamais démarré, et
+l'éditeur de liens retire d'ordinaire son code. Le temps de build est perdu, rien d'autre.
+Qui le dit à l'auteur, et quand : `project.module.check`, avant chaque build lancé par
+`t3dd` (P7) et à chaque `tools/check.sh` (P1, exemple), refuse avec le nom du module et la
+commande qui régénère ; `project.module.suggest` le signale aussi. L'hôte en marche ne peut
+pas le voir : il ne connaît que ce qu'on lui passe.
+
+**L'annuaire des modules du moteur** (`commandes.md` §3.2 et §13). Pour répondre « module
+absent » sans lier le module, tout exécutable porte l'annuaire de **tous** les modules du
+moteur : `&'static [ModuleEntry { name, extra_domains }]`. C'est une **donnée**, pas une
+dépendance : `project.module.export_catalog` la tire des métadonnées de toutes les crates
+`kind = "module"` du dépôt du moteur dans un **catalogue des modules** versionné
+(`t3dd.modules.v1`, qui porte aussi `requires`, hôtes et `provides` pour les outils), livré
+avec l'outil ; `project.module.generate` en écrit la partie nécessaire (noms et domaines) dans
+la liste du jeu. Le socle ne dépend ainsi d'aucun module. Poids : moins de 4 Kio de données
+constantes (de l'ordre de 60 modules × une cinquantaine d'octets)
+`[à mesurer sur p1-simulation]`. Au gel du registre, chaque domaine de commande doit
+appartenir à un seul module de l'annuaire ou au socle, sinon le démarrage échoue.
+
+**L'état des modules d'un hôte** (même entrée 7). Les modules présents forment une table
+fixée au démarrage ; l'état de chacun (éteint, allumé, en transition) est un octet atomique
+lisible sans verrou à chaque appel de commande. Chaque changement d'état et sa cause
+(défaut du projet, profil de l'hôte, commande et son numéro d'invocation, besoin d'une
+scène) entre dans l'historique des modules, un `SequencedRing` lu par `module.list_changes`, et
+émet `module.started` ou `module.stopped`.
+
+Contrôles ajoutés à `crate-graph` (amendement de `docs/design/workspace.md`, lot
+d'outillage de P1, §14) :
 
 | Contrôle | Refuse |
 |----------|--------|
 | socle → module | une crate `kind = "socle"` qui dépend d'une crate `kind = "module"` (la façade comprise) |
 | `requires` | un module dont `requires` n'est pas inclus dans ses dépendances Cargo, ou qui nomme un module inconnu |
+| `domains` | un domaine possédé par deux modules, ou par un module et le socle |
 | `public-deps` | une dépendance publique déclarée qui n'est pas une dépendance (EX-2) |
 | script de build | une de nos crates qui a un script de build sans clé `build-script = "<design>#<section>"` qui le justifie (DEC-094, « Reçu de P0 ») |
-| hôtes | un module d'hôte « outil » ou « éditeur » dans le graphe d'un jeu |
+| hôtes | une crate `kind = "tool"`, ou un module d'hôte « éditeur », dans le graphe d'un jeu |
 
 Alternatives pesées : §11 (une feature Cargo par module sur la façade, l'inscription au
 moment de l'édition de liens, les bibliothèques dynamiques, tout compiler et éteindre).
 
-### 3.7 Démarrage, allumage, arrêt (EX-4, EX-9)
+### 3.7 Démarrage, allumage, entretien, arrêt (EX-4, EX-9)
 
-Un module a **trois étapes**, les mêmes dans tous les scénarios :
+Un module a **quatre étapes**, les mêmes dans tous les scénarios :
 
-| Étape | Ce qu'elle fait | Coût éteint |
-|-------|-----------------|-------------|
-| `declare` | inscrit, par données, ses commandes, ses réglages, ses étiquettes mémoire, ses canaux de journal, ses codes d'erreur, ses types de composants (réflexion). Aucun effet de bord, aucune ressource | ce qui est déclaré existe et se lit, même éteint |
-| `start` | prend ses ressources : systèmes inscrits à l'ordonnanceur, mémoire, et (P2) ressources GPU | — |
-| `stop` | rend tout ce que `start` a pris | après `stop`, ses étiquettes mémoire valent zéro et il n'a aucun système ordonnancé (test, §12) |
+| Étape | Ce qu'elle fait | Ce qu'elle a le droit de toucher |
+|-------|-----------------|----------------------------------|
+| `declare` | dit, par données, ses commandes, ses réglages, ses étiquettes mémoire, ses canaux de journal, ses codes d'erreur, ses types de composants (réflexion) | **seulement sa propre valeur de déclarations**, rendue à la façade : ni le monde, ni l'ordonnanceur, ni fichier, ni état global. Pure : deux appels donnent la même chose |
+| `start` | prend ses ressources : systèmes à ordonnancer, ressources du monde, mémoire, et (P2) ressources GPU | lecture des registres **gelés** (commandes, réglages résolus) ; **sa propre sortie privée** (`StartOutput` : systèmes à inscrire, changements du monde sous forme de commandes différées de l'ECS, ressources) ; l'ordonnanceur pour ses propres tâches ; ses fichiers et ses I/O, hors frame |
+| `trim` | rend ce qu'il garde en réserve, selon la portée demandée (§6.4) | ce qu'il possède, par accès exclusif |
+| `stop` | rend tout ce que `start` a pris | ce qu'il possède ; après `stop`, ses étiquettes mémoire valent zéro et il n'a aucun système ordonnancé (test, §12) |
 
-**L'ordre.** Le socle démarre dans l'ordre de ses couches, fixé par le graphe des crates.
-Puis les modules présents : tri topologique sur `requires`, deux modules de même rang
-départagés par leur nom (ordre total, déterministe, jamais celui d'une table de hachage).
-Les modules d'un même rang démarrent **en parallèle** sur l'ordonnanceur. L'arrêt suit
-l'ordre **inverse exact des fins de démarrage**, de sorte qu'un module peut se servir de
-ceux dont il dépend jusqu'à son propre arrêt. Un module dont le démarrage échoue fait
-arrêter, dans l'ordre inverse, ceux qui ont déjà démarré, et l'erreur nomme le module et
-son code.
+Ce qui est déclaré existe et se lit même quand le module est éteint (`commandes.md` §3.2).
+
+**L'ordre, total et reproductible.** Le socle démarre dans l'ordre de ses couches, fixé par
+le graphe des crates. Puis les modules présents : **rang** = longueur du plus long chemin
+de `requires` jusqu'à lui ; ordre de démarrage = rang croissant, puis nom croissant. Jamais
+l'ordre d'une table de hachage, jamais l'horloge. **L'arrêt suit l'ordre inverse de ce tri**
+(rang décroissant, puis nom décroissant), le même à chaque lancement : un module s'arrête
+toujours avant ceux qu'il requiert, qu'il peut donc utiliser jusqu'à son arrêt.
+
+**Le démarrage en parallèle, sans verrou et sans dépendre de l'horloge.**
+
+1. `declare` de tous les modules présents peut tourner en parallèle : chaque appel rend une
+   valeur privée. La façade **fusionne** ces valeurs dans les registres **dans l'ordre du
+   tri**, l'une après l'autre, puis **gèle** les registres de commandes et de réglages
+   (`commandes.md` : gel avant la première frame). Un doublon (commande, domaine, code
+   d'erreur, réglage) fait échouer le démarrage en nommant les deux modules.
+2. Les modules d'un même rang font leur `start` **en parallèle** : chacun reçoit un
+   `StartContext` qui ne donne que des lectures des registres gelés et **sa propre**
+   `StartOutput`. Aucun ne voit la sortie d'un autre du même rang ; aucun registre n'est
+   écrit pendant cette phase, donc aucun verrou.
+3. Quand tout le rang a fini, la façade applique les sorties **dans l'ordre du tri** : elle
+   inscrit les systèmes à l'ordonnanceur et applique les changements du monde. Le résultat
+   est le même d'un lancement à l'autre, quel que soit l'ordre des fins de `start`.
+4. Un `start` qui échoue : sa sortie est jetée ; les modules déjà démarrés (rangs
+   inférieurs, et ceux du même rang qui ont réussi) s'arrêtent dans l'ordre inverse du tri ;
+   l'erreur nomme le module et son code.
 
 **Allumer et éteindre pendant le jeu.** `module.enable` lance `start` du module et de ceux
-qu'il requiert et qui sont éteints ; `module.disable` refuse si un module allumé le requiert
-(la réponse les nomme) ou, avec `cascade`, éteint aussi ceux-là, dans l'ordre inverse. Les
-deux s'appliquent à une frontière de frame (`frame.md`). Ce que « sans redémarrer » permet
-ou non pour un module donné : son design le dit (brief, DEC-101).
+qu'il requiert et qui sont éteints, dans l'ordre du tri ; `module.disable` refuse si un
+module allumé le requiert (la réponse les nomme) ou, avec `cascade`, éteint aussi ceux-là,
+dans l'ordre inverse du tri. Les deux s'appliquent à la frontière de commandes de `frame.md`.
+Ce que « sans redémarrer » permet ou non pour un module donné : son design le dit (brief,
+DEC-101) ; `module.enable` rend alors `unavailable` avec la raison.
+
+**Ce que la façade fait, et ce qui revient à d'autres** (`commandes.md`, entrée 8) :
+
+| Attendu | Ici | Ailleurs |
+|---------|-----|----------|
+| inscrire les commandes du socle puis de chaque module présent, dans l'ordre de démarrage | oui (étape 1 ci-dessus) | la forme de `add_set` : `commandes.md` |
+| geler le registre avant la première frame | oui | — |
+| fournir l'exécution des tâches de fond (`BackgroundRunner`) | la façade le branche | son exécution : `ordonnanceur.md` |
+| démarrer `link` selon le profil de l'hôte | oui : l'état initial d'un module dépend du profil d'hôte (développement, jeu livré, sans fenêtre) et du réglage du module | ce que fait `link` : `commandes.md` |
+| annoncer les capacités de l'hôte (`gpu`, `window`, `editor`…) | oui : déduites des modules présents et allumés et du type d'hôte | leur usage : `commandes.md` §3.13 |
+| déclarer les commandes du socle (`journal.*`, `memory.*`, `error.*`, `name.*`, `engine.*`, `profiling.status`) | oui (§9) ; `module.*` sont déclarées par `t3dd_module` | celles de l'ECS, de la frame, des réglages, de la scène : leurs designs |
 
 ### 3.8 Le socle commun : chaque besoin a une place
 
@@ -348,12 +500,12 @@ ou non pour un module donné : son design le dit (brief, DEC-101).
 |---------------|-------|------------------------|
 | Maths : vecteurs, matrices, quaternions, positions du monde en `f64`, volumes englobants, rayons, courbes de couleur, suites à graine ; lots SIMD | `t3dd_math` | §3.11 ; dessous par la mesure |
 | Handles générationnels, identifiants stables, temps, erreurs | `t3dd_base` | §3.3 |
-| Journal | `t3dd_journal` | §3.5 (amende la ligne du brief qui le mettait dans `t3dd_base`) |
-| Allocateur global, arènas de frame, tampons de frame, pools, étiquettes mémoire, pression, retour au système, allocateur de comptage | `t3dd_alloc` | §6 |
-| Hachage des tables, empreinte de contenu, noms internés, files bornées, petits conteneurs, ensembles de bits | `t3dd_collections` | §3.4 — la ligne « à placer par `core.md` » du brief |
+| Journal du moteur | `t3dd_journal` | §3.5 (amende la ligne du brief qui le mettait dans `t3dd_base`) |
+| Allocateur global, arènas de tâche, tampons de frame, pools, étiquettes mémoire, pression, vidage des caches, allocateur de comptage | `t3dd_alloc` | §6 |
+| Hachage des tables, empreinte de contenu, noms internés, files bornées, anneaux (un producteur ; un écrivain et des lecteurs sans verrou), petits conteneurs, ensembles de bits | `t3dd_collections` | §3.4 — la ligne « à placer par `core.md` » du brief |
 | Alignement sur la ligne de cache (128 octets ici) | `t3dd_alloc` (`CacheAligned<T>`) | §6.3 |
 | Lecture d'une clé du système (taille de page, pression ; niveaux de cœurs pour la topologie) | `t3dd_alloc` pour la page et la pression ; `t3dd_topology` pour les cœurs | une seule dépendance pour les deux (`sysctl`, §10), ou la crate-frontière de `ordonnanceur.md` si elle existe (§13) |
-| Descripteurs et cycle de vie des modules | `t3dd_module` | §3.6, §3.7 |
+| Descripteurs, annuaire, état et cycle de vie des modules | `t3dd_module` | §3.6, §3.7 |
 | Zones et compteurs de profilage | `t3dd_profiling` | livré en P0 |
 | Topologie du processeur, placement des threads | `t3dd_topology` | `ordonnanceur.md` |
 
@@ -364,16 +516,16 @@ design ; il ne naît pas dans une crate de rendu ou de jeu.
 
 | Design | Reçoit d'ici | Lui reste |
 |--------|--------------|-----------|
-| `ordonnanceur.md` | `CacheAligned<T>` ; `FrameScratch` (une arène par worker, prêtée à chaque tâche par son contexte d'exécution : **contrat**, §6.1) ; `BoundedQueue<T>` ; le contrat des **tâches de service** hors du graphe de frame (journal, pression, retour au système) ; les étapes `start` en parallèle (§3.7) ; la sonde d'allocation par tâche du mode diagnostic de C-2 (§12) | workers, vol de travail, classes de qualité de service, cœurs efficacité, crate-frontière éventuelle des appels au système |
-| `ecs.md` | `RawHandle`, `define_handle!`, `Pool<T>` et sa règle de génération ; `FrameScratch` pour les données d'un système ; `FastMap` ; `WorldPosition` (f64) et les maths ; l'étiquette mémoire par module | disposition des entités, format de l'identifiant d'entité pour la réplication (D12), détection de changement ; un module éteint n'a aucun système (DEC-101) |
-| `frame.md` | `Nanos`, `NanoDuration`, `FrameIndex`, `TickIndex`, `MonotonicClock` ; `FrameBuffer<T>` pour ce qui traverse les étages ; le **point de service** à la frontière de frame où passent `memory.trim` et l'allumage d'un module | anneau des frames en vol (profondeur réglable), pas fixe, interpolation, pause |
-| `commandes.md` | `ErrorCode` et `EngineError` ; `journal.read` et les événements de ce design (§9) ; l'étape `declare` qui inscrit les commandes d'un module ; l'état d'un module (absent, éteint, allumé) | forme de la déclaration, transports, schémas, codes d'erreur sur le fil ; « module absent » et « module éteint » comme réponses (DEC-101) ; le classement des surfaces en modules (§3.2) |
+| `ordonnanceur.md` | `CacheAligned<T>` ; le **contrat des arènes de tâche** (§6.1, deux niveaux, essai à l'appui) ; `BoundedQueue<T>`, `SpscRing<T>` ; l'inscription de chaque worker et thread dédié au journal (§3.5) ; le contrat des **tâches de service** hors du graphe de frame (journal, pression, vidage des caches) et le signal de vidage des arènes (§6.4) ; les étapes `start` en parallèle (§3.7) ; la sonde d'allocation par tâche du mode diagnostic de C-2 (§12) | workers, vol de travail, classes de qualité de service, cœurs efficacité, crate-frontière éventuelle des appels au système |
+| `ecs.md` | `RawHandle`, `define_handle!`, `Pool<T>` par blocs et sa règle de génération ; l'arène de tâche pour les données de travail d'un système ; `FastMap` ; `WorldPosition` (f64) et les maths ; l'étiquette mémoire par module | disposition des entités, format de l'identifiant d'entité pour la réplication (D12), détection de changement ; un module éteint n'a aucun système (DEC-101) ; l'étape `trim` de ses propres pools |
+| `frame.md` | `Nanos`, `NanoDuration`, `FrameIndex`, `TickIndex`, `MonotonicClock`, `UtcTime` ; `FrameBuffer<T>` pour ce qui traverse les étages ou attend la frontière ; le **point de service** à la frontière de frame où passent le vidage des caches, le vidage du journal et l'allumage d'un module | anneau des frames en vol (profondeur réglable), pas fixe, interpolation, pause |
+| `commandes.md` | `ErrorCode` et `EngineError` à son enveloppe ; `RawHandle` et sa forme textuelle ; `IdSource` ; `UtcTime` ; le journal du moteur et ses commandes `journal.*` (§3.5, §9) ; `SequencedRing` pour ses anneaux d'événements et son journal de session ; `BoundedQueue` pour ses files ; l'annuaire, l'état et l'historique des modules (§3.6) ; l'étape `declare` ; `ContentHash` pour l'empreinte du catalogue | forme de la déclaration, transports, schémas, codes généraux ; « module absent » et « module éteint » comme réponses (DEC-101) ; le module `link` |
 | `reglages.md` | la table des réglages de ce design (§9) ; l'étape `declare` qui inscrit les réglages d'un module | registre, portées, profils ; un réglage d'un module absent n'existe pas, celui d'un module éteint se lit et dit qu'il est éteint |
-| `scene.md` | `StableId`, `ContentHash`, `NameId` ; le **catalogue des modules** (§3.10) pour nommer un module manquant | format, versions, migration ; ce qui est gardé tel quel d'un composant dont le module est absent (rien n'est perdu en silence) |
+| `scene.md` | `StableId` et `IdSource` (la source des objets d'un document vit chez lui) ; `ContentHash`, `NameId` ; l'**annuaire des modules** (§3.6) pour nommer un module manquant | format, versions, migration ; état restaurable de la source d'identifiants ; ce qui est gardé tel quel d'un composant dont le module est absent (rien n'est perdu en silence) |
 
 Conventions communes que ces designs suivent sans les redéfinir : temps en entiers de
 nanosecondes ; alignement des données partagées par `CacheAligned` ; aucune donnée de
-frame hors de `FrameScratch` ou `FrameBuffer` ; aucune `HashMap` de la bibliothèque standard
+frame hors d'une arène de tâche ou d'un `FrameBuffer` ; aucune `HashMap` de la bibliothèque standard
 dans le moteur (`FastMap`) ; une étiquette mémoire par module au moins.
 
 ### 3.10 Un moteur qui aide l'auteur (proposition, à confirmer par le mainteneur)
@@ -381,43 +533,118 @@ dans le moteur (`FastMap`) ; une étiquette mémoire par module au moins.
 Lecture de « on doit être intelligent » (DEC-101) par l'agent qui conduit le chantier,
 reprise ici comme **proposition** (§13, question 2) :
 
-- **Un module pris qui ne sert à rien.** `project.modules.audit` croise ce que chaque
+- **Un module pris qui ne sert à rien.** `project.module.suggest` croise ce que chaque
   module déclare fournir (`provides` : types de composants, sortes d'assets, familles de
   réglages) avec le contenu du projet (scènes et assets, lus sans les charger) et, si une
   session tourne, avec ses compteurs (systèmes qui n'ont jamais travaillé). Il répond par
-  une liste : module, raison, gain attendu (taille mesurée en P7).
-- **Un module qui manque.** Le **catalogue des modules** est un fichier de données généré
-  par `cargo xtask modules catalog` à partir des métadonnées de **toutes** les crates de
-  module du moteur (nom, `provides`, `requires`, hôtes). Il voyage avec les outils. Quand
-  une scène nomme un type qu'aucun module présent ne fournit, le chargement le garde tel
-  quel (`scene.md`), émet `scene.module_missing` avec le nom du module qui le fournit, et
-  `project.modules.audit` le liste.
+  une liste : module, raison, gain attendu (taille mesurée en P7). Il signale aussi une
+  dépendance de module ajoutée à la main sans liste régénérée (§3.6).
+- **Un module qui manque.** L'**annuaire des modules** (§3.6) est dans tout exécutable et
+  dans les outils. Quand une scène nomme un type qu'aucun module présent ne fournit, le
+  chargement le garde tel quel (`scene.md`), émet `scene.module_missing` avec le nom du
+  module qui le fournit, et `project.module.suggest` le liste.
 
-### 3.11 `t3dd_math` : l'interface commune, et ce qu'il y a dessous
+### 3.11 `t3dd_math` : ce dont le moteur a besoin, l'interface commune, ce qu'il y a dessous
 
-**L'interface.** Les types de base de glam sont **réexportés** sous `t3dd_math` (`Vec3`,
-`Vec3A`, `Vec4`, `Quat`, `Mat4`, `Affine3A` et leurs pendants `f64`) : aucune autre crate ne
-dépend de glam (DEC-072), et réécrire leur API en types enveloppes coûterait du temps de
-build pour rien. S'y ajoutent nos types : `WorldPosition` (position du monde en `f64`, avec
-`relative_to(origin) -> Vec3` pour le rendu relatif à la caméra, D12), `Aabb`, `Sphere`,
-`Ray`, `Plane`, `Frustum`, `ColorCurve` (courbes de transfert), `SeededSequence`
-(générateurs à graine reproductibles), et les **lots** (`lanes`) : des opérations sur des
-tranches, seule voie par laquelle un système applique une opération à beaucoup
-d'éléments.
+Le choix se fait sur les trois critères de DEC-102, dans cet ordre : **capable** (ce dont le
+moteur aura besoin, chantiers à venir compris), **rapide** (la mesure), **réversible** (ce
+que changer de bibliothèque toucherait).
 
-**Ce qu'il y a dessous, par famille de boucles.** Lu dans les sources le 2026-11-17 : glam
-0.34.3 a une voie NEON pour ses types `f32` alignés sur `aarch64` (`src/f32/neon/`), sans
-FMA dans le produit de matrices ; ses types `f64` sont scalaires. La bibliothèque de
-Trillion3D calcule en scalaire, surtout en `f64`, à l'ordre des opérations du moteur web,
-pour des résultats identiques au bit près. Le choix se fait par le banc préparatoire
-`prep-maths` (demande déposée, §12) :
+#### 3.11.1 Capable : les besoins, et ce que chaque candidate offre
+
+Lu dans les sources le 2026-11-17 : glam 0.34.3 (dont `src/f32/neon/`, `src/camera/`),
+`wide` 1.7.1, `ultraviolet` 0.10.0, la bibliothèque de Trillion3D (`packages/math/rust`,
+commit `4daee7ff4c`). « Offert » veut dire : la candidate le fait telle quelle.
+
+| Besoin du moteur (et le chantier où il arrive) | glam | Trillion3D | `wide` | `ultraviolet` | Si cela manque : ce que coûte de le compléter |
+|-----------------------------------------------|------|------------|--------|---------------|-----------------------------------------------|
+| vecteurs, matrices 3×3 et 4×4, transformations affines, quaternions en `f32` (P1, partout) | offert ; NEON, SSE2, `simd128` pour les types alignés | partiel : tableaux `[f64; N]`, quelques fonctions génériques en `f32` | primitives seulement | offert | — |
+| les mêmes en `f64` ; positions du monde et rendu relatif à la caméra (D12 ; P1, P6) | offert, scalaire | offert, scalaire | lots `f64x2`, `f64x4` | offert (option `f64`) | `WorldPosition` et `relative_to` : quelques dizaines de lignes chez nous, quel que soit le dessous |
+| lots vectorisés sur des tranches, disposition SoA (T-CPU-2 ; P1, P3, P6b) | absent | absent | offert (primitives : `f32x4`, `f32x8`, `f64x4`, masques, `mul_add`) | offert (types SoA bâtis sur `wide` 0.7, une version en retard) | la couche de lots (`lanes`) s'écrit chez nous sur `wide`, ou sur `ultraviolet` si Q-M4 le donne |
+| volumes englobants, rayons, frustum, tests d'intersection : culling (P3), picking (P3b), requêtes (P5, la physique a les siennes dans Jolt) | absent (seulement les matrices de frustum) | partiel : boîte alignée, rayon contre boîte, rayon contre triangle, point le plus proche, fusion de sphères ; pas de frustum | primitives | absent | `Aabb`, `Sphere`, `Ray`, `Plane`, `Frustum` et leurs tests, chez nous : quelques centaines de lignes et leurs tests |
+| interpolation pour l'animation : slerp, nlerp ; quaternions doubles pour le skinning (P6b) | slerp, lerp ; pas de quaternion double | slerp de l'animation du web | — | rotors, slerp ; pas de quaternion double | le quaternion double, chez nous |
+| matrices de projection : profondeur inversée, infinie, orthographique, regard (P2, P3) | **offert** (`perspective_infinite_reverse`, `orthographic`, `frustum`, `look_at`, droitier et gaucher) | absent (une pente de champ de vision) | — | offert (plusieurs conventions) | — |
+| couleurs, espaces et courbes de transfert : sRGB, PQ et HLG pour la sortie à grande plage dynamique (T-RND-16, P3c) | absent | sRGB seulement | — | absent | `ColorCurve` et les matrices d'espaces, chez nous |
+| bruit et suites à graine : générateurs, hachages, Sobol brouillé, bruit procédural (P6, P10) | absent (une option `rand`) | générateurs à graine, hachages Murmur, Sobol brouillé d'Owen ; pas de bruit | — | absent | le bruit procédural, chez nous ; les suites, chez nous ou par la voie exacte |
+| entiers et vecteurs entiers : grilles, cellules, voxels, coordonnées de texels (P3, P6) | **offert** (vecteurs entiers de 8 à 64 bits, signés et non signés) | une distance entière | `i32x4`, `i32x8`, `u32x8` | offert (option `int`) | — |
+| demi-flottants et formats compressés pour le GPU : `f16`, `snorm`/`unorm`, normales octaédriques, formats partagés (P3, P4) | absent | normales octaédriques sur deux octets, octet unitaire | — | absent | les conversions, chez nous ; `f16` par la crate `half` (MIT OR Apache-2.0) si la bibliothèque standard ne l'offre pas encore en stable |
+| géométrie des triangles : normales, aires, barycentriques, normale de Newell (P3, P4) | absent | **offert** | — | absent | chez nous, ou par la voie exacte |
+| décomposition d'une matrice, Euler, inverse (P1, P3b) | offert | offert (décomposition, ordres d'Euler) | — | partiel | — |
+| résultats identiques au bit près à ceux du moteur web (P4 cook, P8b export) | **non garanti** : ordre des opérations à lui ; l'option `libm` rend les fonctions transcendantes déterministes, pas l'ordre | **offert, par construction** | les opérations de base sont IEEE, pas les fonctions transcendantes | non garanti | la voie exacte (`exact`), sur Trillion3D si la licence le permet (§13, question 1) ; sinon chez nous, à l'ordre du web, avec ses tests de référence |
+| mêmes résultats d'une machine à l'autre (rejeu, réseau en P9) | avec l'option `libm` | offert | opérations de base | non établi | choisir la voie déterministe dans `t3dd_math` (réglage de build) |
+| cibles : x86-64 (SSE2, AVX2), aarch64 (NEON), WebAssembly (`simd128`) | SSE2, NEON, `simd128` ; pas d'AVX | scalaire ; `simd128` pour le produit de matrices | **SSE2, AVX, AVX2, NEON, `simd128`** | par `wide` 0.7 | les lots AVX2 passent par `wide` |
+| sérialisation par notre réflexion (P1 `scene.md`, P4) | options `serde`, `rkyv` | — | — | options | nos types portent notre dérivation de réflexion ; rien à demander à la bibliothèque |
+
+**Lecture.** Aucune candidate ne couvre tout. glam couvre le plus large (types, projections,
+entiers, cibles) mais rien des volumes, des couleurs, du bruit, des formats GPU, ni de
+l'identité avec le web ; Trillion3D couvre l'identité avec le web et la géométrie des
+triangles, pas les lots ni les projections ; `wide` est la seule à couvrir les lots et AVX2.
+
+#### 3.11.2 La règle : pas de compromis
+
+**Quand aucune candidate ne gagne partout, chacune sert là où elle est la meilleure,
+derrière la même interface, et ce qui manque s'écrit chez nous** (DEC-102). Pour chaque
+famille de besoins, la candidate retenue est, **parmi celles qui couvrent le besoin**, la
+plus rapide à la mesure ; une candidate qui ne couvre pas un besoin ne gagne pas sur sa
+seule vitesse. Concrètement, avant la mesure :
+
+| Famille | Dessous proposé | Pourquoi |
+|---------|-----------------|----------|
+| types de base, projections, entiers, décompositions | glam (`f32` et `f64`) | le seul qui couvre tout cela sur toutes les cibles ; vitesse confirmée par Q-M1 |
+| lots vectorisés | `wide` (ou `ultraviolet` selon Q-M4) | les seuls qui couvrent les lots, et `wide` seul couvre AVX2 ; Q-M3 dit pour quelles boucles un lot gagne |
+| voie exacte (cook, export) | Trillion3D, si la licence le permet ; sinon chez nous | le seul qui couvre l'identité avec le web |
+| volumes et intersections, couleurs, bruit, formats GPU, quaternion double | chez nous, sur les types ci-dessus | aucune candidate ne les offre |
+
+#### 3.11.3 Rapide : ce que tranche la mesure
+
+Les questions du banc préparatoire `prep-maths` (demande déposée, §12), avec leurs règles
+réécrites pour DEC-102 :
 
 | Question | Règle de décision | État |
 |----------|-------------------|------|
-| glam ou Trillion3D sous chaque famille de boucles chaudes (M1 à M11 : transformation de points, produit de matrices, composition, quaternions, boîtes, rayons, culling, normalisation, positions relatives, interpolation, inversion) | glam si au moins 10 % plus rapide hors du bruit, Trillion3D si c'est lui ; dans le bruit, glam | `[à mesurer : banc préparatoire prep-maths, Q-M1]` |
-| Trillion3D est-il indispensable là où l'identité avec le web compte (préparation des assets, export web) ? | non pour une boucle où glam `f64` donne 100 % de résultats identiques au bit près ; sinon la voie « exacte » de cette boucle passe par Trillion3D | `[à mesurer : banc préparatoire prep-maths, Q-M2]` |
-| Une voie SoA vectorisée par `wide` dans les lots (T-CPU-2) ? | pour une boucle, si au moins 1,5 fois plus rapide que glam AoS à partir de 1 024 éléments | `[à mesurer : banc préparatoire prep-maths, Q-M3]` |
-| `ultraviolet` plutôt que `wide` direct ? | seulement s'il est au moins 10 % plus rapide | `[à mesurer : banc préparatoire prep-maths, Q-M4]` |
+| sous chaque famille de boucles chaudes (M1 à M11), quelle candidate ? | **parmi les candidates qui couvrent la famille** (§3.11.1) : la plus rapide si elle l'est d'au moins 10 % hors du bruit ; dans le bruit, celle qui couvre le plus de besoins (glam) | `[à mesurer : banc préparatoire prep-maths, Q-M1]` |
+| Trillion3D est-il indispensable là où l'identité avec le web compte ? | non pour une boucle où glam `f64` donne 100 % de résultats identiques au bit près ; sinon la voie exacte de cette boucle passe par Trillion3D (ou par notre réécriture à l'ordre du web), quelle que soit sa vitesse | `[à mesurer : banc préparatoire prep-maths, Q-M2]` |
+| une voie SoA par `wide` dans les lots (T-CPU-2) ? | pour une boucle, si au moins 1,5 fois plus rapide que glam AoS à partir de 1 024 éléments ; les lots existent de toute façon (seule candidate qui couvre AVX2 et les tranches) | `[à mesurer : banc préparatoire prep-maths, Q-M3]` |
+| `ultraviolet` plutôt que `wide` direct ? | seulement s'il est au moins 10 % plus rapide **et** qu'il couvre ce que les lots demandent ; il tire `wide` 0.7 : deux versions de `wide` dans l'arbre, à peser | `[à mesurer : banc préparatoire prep-maths, Q-M4]` |
+
+#### 3.11.4 Réversible : nos types, la bibliothèque à l'intérieur
+
+DEC-102 veut que changer de bibliothèque ne limite rien. Trois formes possibles :
+
+| Forme | Ce qu'un changement de bibliothèque toucherait | Temps de build | Vitesse | Ce qui empêche une autre crate de dépendre de la bibliothèque |
+|-------|-----------------------------------------------|----------------|---------|----------------------------------------------------------------|
+| **R1** types de la bibliothèque réexportés | **tout appel d'une méthode** de ces types dans tout le moteur, et tout format qui écrirait leur disposition | le plus court | aucun coût | rien : leurs méthodes sont celles de la bibliothèque |
+| **R2** types à nous qui enveloppent, partout (`#[repr(transparent)]`, champ privé, méthodes `#[inline]` qui délèguent) | **l'intérieur de `t3dd_math` seulement** | plus long : `t3dd_math` compile les méthodes qui délèguent ; ne touche que `t3dd_math`, et seulement ce qui est employé est générique | nul si chaque méthode est mise en ligne : **à vérifier** (ci-dessous) | le champ privé : aucune crate ne peut atteindre le type de la bibliothèque |
+| **R3** types à nous, simples (`#[repr(C)]`, `x, y, z`), pour les données stockées et les lots ; opérations par des fonctions de `t3dd_math` ; types de la bibliothèque seulement à l'intérieur | l'intérieur de `t3dd_math` seulement | le plus long côté API (chaque opération écrite) | une conversion à chaque opération isolée (chargement dans un registre SIMD) ; nulle dans un lot | aucun type de la bibliothèque n'est visible |
+
+**Retenue : R2**, avec la disposition mémoire de R3 pour ce qui est **stocké** : les
+composants et les documents stockent nos types simples (`Vec3`, `Quat`, `Mat4` à nous, champs
+publics, sans alignement SIMD imposé), et les opérations isolées passent par les types
+enveloppes (`Vec3A`, `Affine`…) dont la conversion depuis un type stocké est une méthode
+`#[inline]`. C'est la forme qui laisse le choix ouvert au moindre coût : un changement de
+bibliothèque ne touche que `t3dd_math`, la vitesse est celle de la bibliothèque si la mise en
+ligne tient, et nos formats ne dépendent pas d'une disposition étrangère. L'API grandit à la
+demande : une méthode n'existe chez nous que quand une crate en a besoin (pas de recopie
+des centaines de méthodes de glam).
+
+**Comment se vérifie le « sans coût ».** Banc annoncé `bench/maths-enveloppe` (code du
+moteur, mesuré après l'implémentation) : les boucles M1 à M11 écrites avec nos types et
+avec glam directement, sur la machine de référence ; **seuil : dans le bruit** (écart sous
+deux fois le plus grand écart interquartile). Plus un test de la crate qui compare, pour
+quelques fonctions témoins, le code machine produit en `release` avec et sans
+l'enveloppe (même nombre d'instructions).
+
+**Comment le contrôle empêche une autre crate de dépendre de la bibliothèque.**
+
+1. `crate-graph` refuse toute crate autre que `t3dd_math` qui dépend de `glam`, `wide` ou
+   `ultraviolet` (DEC-072, déjà la règle ; le contrôle s'ajoute au lot d'outillage) ;
+2. ces dépendances sont **privées** dans les métadonnées de `t3dd_math` (`public-deps` ne
+   les nomme pas) ;
+3. dans `t3dd_math`, un test refuse toute signature publique qui nomme `glam::`, `wide::`
+   ou `ultraviolet::` (lecture du source par l'outillage, `dev.math_api.check`), et le
+   champ des enveloppes est privé : une autre crate ne peut ni nommer ni atteindre un type
+   de la bibliothèque. Limite : c'est une lecture du texte ; Cargo ne vérifie pas encore les
+   dépendances privées (§2, EX-2), il le fera quand l'option sera stable.
 
 **La voie exacte**, si la mesure la garde, est un module de `t3dd_math` (`exact`) qui
 enveloppe la bibliothèque de Trillion3D derrière nos noms. Elle bute aujourd'hui sur deux
@@ -431,55 +658,95 @@ lu le 2026-11-17) : la voie SIMD portable reste `wide` sur le canal stable (DEC-
 ## 4. API publique
 
 Esquisses. Les génériques des API publiques se limitent aux **conteneurs** (`Pool<T>`,
-`FrameBuffer<T>`, `RetainedVec<T>`, `FastMap<K, V>`, `BoundedQueue<T>`, `InlineVec<T, N>`) et
-à l'allocation typée dans une arène : un conteneur est générique par nature ; ils sont petits
-et leur coût de compilation se lit dans la mesure « socle » (§12). C'est la justification que
-demande D14.
+`FrameBuffer<T>`, `RetainedVec<T>`, `FastMap<K, V>`, `BoundedQueue<T>`, `SpscRing<T>`,
+`SequencedRing<R>`, `InlineVec<T, N>`) et à l'allocation typée dans une arène : un conteneur
+est générique par nature ; ils sont petits et leur coût de compilation se lit dans la
+mesure « socle » (§12). C'est la justification que demande D14.
 
 ```rust
-// t3dd_base
+// t3dd_base (std only)
 pub struct RawHandle { /* index: u32, generation: NonZeroU32 */ }
+impl RawHandle { pub fn write_text(self, out: &mut [u8; 21]) -> usize; pub fn parse(text: &str) -> Result<Self, BaseError>; }
 #[macro_export] macro_rules! define_handle { ($vis:vis struct $name:ident;) => { /* newtype over RawHandle */ } }
 pub struct StableId(u128);
-impl StableId { pub fn new() -> Self; pub fn to_text(self) -> [u8; 32]; pub fn parse(text: &str) -> Result<Self, BaseError>; }
+pub struct SessionSeed(pub u64);
+pub struct IdSource { /* seed, next: plain values */ }
+impl IdSource {
+    pub fn new(seed: SessionSeed, next: u64) -> Self;
+    pub fn next(&mut self) -> StableId;
+    pub fn split(&mut self, count: u64) -> IdSource;                  // disjoint range, deterministic
+    pub fn state(&self) -> (SessionSeed, u64);                        // saved with a session or a script
+}
+pub struct SessionCounter { /* single owner, no atomics */ }
 pub struct Nanos(pub u64);  pub struct NanoDuration(pub u64);
 pub struct FrameIndex(pub u64);  pub struct TickIndex(pub u64);
+pub struct UtcTime(pub i64);                                           // audit only, never for ordering, never in a frame
+pub struct UtcClock;  impl UtcClock { pub fn now() -> UtcTime; }
 pub struct MonotonicClock;  impl MonotonicClock { pub fn now(&self) -> Nanos; }
-pub struct ErrorCode(&'static str);
+pub struct ErrorCode(&'static str);                                    // snake_case, domain-prefixed
 #[macro_export] macro_rules! error_code { ($name:ident = $text:literal) => { /* static ErrorCode */ } }
-pub struct EngineError { pub code: ErrorCode, pub message: Box<str>, pub hint: Option<Box<str>> }
+pub struct ErrorMessage { /* &'static template + fixed-size encoded arguments, formatted when read */ }
+pub struct EngineError {
+    pub code: ErrorCode, pub message: ErrorMessage, pub field: Option<FieldPath>,   // FieldPath: fixed-size inline path
+    pub hint_command: Option<&'static str>, pub retryable: bool, pub details: Option<ErrorDetails>,
+}
+pub trait HasErrorCode: Copy { fn code(&self) -> ErrorCode; }        // hot-path errors: no allocation
+
+// t3dd_math (no library type in any public signature)
+#[repr(C)] pub struct Vec3 { pub x: f32, pub y: f32, pub z: f32 }      // stored form: components, documents
+#[repr(C)] pub struct Quat { pub x: f32, pub y: f32, pub z: f32, pub w: f32 }
+#[repr(transparent)] pub struct Vec3A(/* private: the library's aligned vector */);   // operation form
+#[repr(transparent)] pub struct Affine(/* private */);
+impl Vec3 { pub fn to_aligned(self) -> Vec3A; }                         // #[inline]
+impl Vec3A { pub fn dot(self, other: Self) -> f32; pub fn store(self) -> Vec3; /* grows on demand */ }
+pub struct WorldPosition(/* private: f64 x3 */);
+impl WorldPosition { pub fn relative_to(self, origin: WorldPosition) -> Vec3; }
+pub struct Aabb { pub min: Vec3, pub max: Vec3 }  pub struct Sphere;  pub struct Ray;  pub struct Plane;  pub struct Frustum;
+pub mod lanes { pub fn transform_points(m: &Affine, points: &[Vec3], out: &mut [Vec3]); /* one entry per hot loop family */ }
+pub mod projection { pub fn perspective_infinite_reverse(fov_y: f32, aspect: f32, near: f32) -> Mat4; }
+pub mod color { pub enum ColorCurve { Srgb, Pq, Hlg, Linear } }
+pub mod exact { /* bit-identical to the web engine; §13 question 1 */ }
 
 // t3dd_alloc
 #[macro_export] macro_rules! install_engine_allocator { () => { /* #[global_allocator] static …: mimalloc::MiMalloc */ } }
 pub struct MemoryTag(u16);
-pub struct FrameScratch { /* one bump arena, owned by a worker */ }
-impl FrameScratch {
-    pub fn alloc<T>(&self, value: T) -> &mut T;                       // lives as long as the borrow of the scratch
-    pub fn alloc_slice_fill_copy<T: Copy>(&self, len: usize, value: T) -> &mut [T];
-    pub fn vec<T>(&self) -> ScratchVec<'_, T>;                        // growable, in the arena
+pub struct TaskScratch<'t> { /* a borrow of the arena of the worker running the task */ }
+impl<'t> TaskScratch<'t> {
+    pub fn alloc<T>(&self, value: T) -> &'t mut T;                    // valid for the task only
+    pub fn alloc_slice_fill_copy<T: Copy>(&self, len: usize, value: T) -> &'t mut [T];
+    pub fn vec<T>(&self) -> ScratchVec<'t, T>;
+}
+pub struct WorkerArena { /* owned by a worker loop: bumpalo::Bump + its tag and high-water mark */ }
+impl WorkerArena {
+    pub fn new(tag: MemoryTag, initial_bytes: usize) -> Self;
+    pub fn lend(&self) -> TaskScratch<'_>;
+    pub fn end_stage(&mut self, trim: Option<TrimScope>) -> ArenaStageReport;   // reset, &mut: no borrow alive
 }
 pub struct FrameBuffer<T> { /* Vec<T>, capacity kept */ }
 impl<T> FrameBuffer<T> {
     pub fn new(tag: MemoryTag, reserved: usize) -> Self;
     pub fn push(&mut self, value: T);                                 // grows only past the high-water mark
     pub fn recycle(&mut self);                                        // len = 0, capacity kept: the only "empty"
+    pub fn release_capacity(&mut self, keep: usize) -> usize;         // called by a module's `trim` step only
 }
 pub type RetainedVec<T> = FrameBuffer<T>;                              // same contract, durable owner
-pub struct Pool<T> { /* slots, generations, free list */ }
+pub struct Pool<T> { /* fixed-size blocks of slots, block table reserved at creation */ }
 impl<T> Pool<T> {
-    pub fn with_capacity(tag: MemoryTag, capacity: u32, overflow: PoolOverflow) -> Self;
+    pub fn new(tag: MemoryTag, slots_per_block: u32, max_blocks: u32, overflow: PoolOverflow) -> Self;
     pub fn insert(&mut self, value: T) -> Result<RawHandle, PoolFull>;
     pub fn get(&self, handle: RawHandle) -> Option<&T>;
     pub fn get_mut(&mut self, handle: RawHandle) -> Option<&mut T>;
     pub fn remove(&mut self, handle: RawHandle) -> Option<T>;
     pub fn iter(&self) -> impl Iterator<Item = (RawHandle, &T)>;
+    pub fn release_free_blocks(&mut self) -> usize;                   // `trim` step only; generations kept
 }
 pub enum PoolOverflow { Refuse, GrowAndReport }
 pub struct CacheAligned<T>(pub T);                                     // #[repr(align(128))]
 pub enum MemoryPressure { Normal, Warning, Critical }
-pub trait TrimTarget: Send + Sync { fn trim(&self, scope: TrimScope) -> u64; fn name(&self) -> &'static str; }
-pub fn register_trim_target(target: &'static dyn TrimTarget);
-pub struct MemoryStatus { /* footprint, resident, per tag, arenas, pools, allocator */ }
+pub enum TrimScope { Arenas, Pools, Buffers, All }
+pub fn pressure() -> MemoryPressure;                                   // one relaxed atomic load
+pub fn trim_requested_epoch() -> u64;                                  // read once per stage by each worker
+pub struct MemoryStatus { /* resident, allocator report, per tag, arenas, pools; footprint: unavailable */ }
 #[cfg(feature = "counting")] pub mod counting { /* install_counting_allocator!, AllocationWindow */ }
 
 // t3dd_collections
@@ -487,54 +754,80 @@ pub type FastMap<K, V> = hashbrown::HashMap<K, V, FastHash>;
 pub struct NameId(u32);
 pub fn intern(text: &str) -> Result<NameId, NameError>;                // never in a frame
 pub fn name_text(id: NameId) -> &'static str;                         // lock-free read
-pub struct BoundedQueue<T> { /* fixed ring */ }
+pub struct BoundedQueue<T> { /* crossbeam ArrayQueue */ }
+pub struct SpscRing<T> { /* rtrb: one producer, one consumer */ }
+pub trait FixedRecord: Copy { const WORDS: usize; fn to_words(&self, out: &mut [u64]); fn from_words(words: &[u64]) -> Self; }
+pub struct SequencedRing<R: FixedRecord> { /* one writer, lock-free numbered reads */ }
+impl<R: FixedRecord> SequencedRing<R> {
+    pub fn push(&mut self, record: R) -> u64;                         // returns its sequence number
+    pub fn reader(&self) -> RingReader<'_, R>;                        // Sync: any thread reads after a number
+}
 pub struct ContentHash(pub [u8; 32]);
 
 // t3dd_journal
-#[macro_export] macro_rules! journal { ($level:ident, $channel:expr, $fmt:literal $(, $arg:expr)*) => { /* static site + binary args */ } }
-pub fn read(query: &JournalQuery, out: &mut dyn JournalSink);          // formats on the reader side
+#[macro_export] macro_rules! journal { ($level:ident, $channel:expr, $fmt:literal $(, $arg:expr)*) => { /* level check first; args evaluated only if kept */ } }
+pub fn register_current_thread() -> Result<(), JournalError>;             // at thread creation, outside frames
+pub fn read_after(sequence: u64, filter: &JournalFilter, out: &mut dyn JournalSink); // formats on the reader side
 
 // t3dd_module
 pub struct ModuleDescriptor {
-    pub name: &'static str, pub requires: &'static [&'static str],
+    pub name: &'static str, pub extra_domains: &'static [&'static str], pub requires: &'static [&'static str],
     pub hosts: HostSet, pub module: &'static dyn EngineModule,
 }
+pub struct ModuleEntry { pub name: &'static str, pub extra_domains: &'static [&'static str] }   // the directory: every engine module
 pub trait EngineModule: Send + Sync {
-    fn declare(&self, declarations: &mut ModuleDeclarations) -> Result<(), EngineError>;
-    fn start(&self, context: &mut StartContext<'_>) -> Result<Box<dyn RunningModule>, EngineError>;
+    fn declare(&self) -> Result<ModuleDeclarations, EngineError>;      // pure: returns a private value
+    fn start(&self, context: &StartContext<'_>, output: &mut StartOutput) -> Result<Box<dyn RunningModule>, EngineError>;
 }
-pub trait RunningModule: Send { fn stop(self: Box<Self>, context: &mut StopContext<'_>); }
-pub enum ModuleState { Absent, Off, On }
+pub struct ModuleDeclarations { /* private value merged in sort order */ }
+impl ModuleDeclarations {
+    pub fn commands(&mut self, set: &'static CommandSet);              // commandes.md: the module's command sets
+    pub fn settings(&mut self, set: &'static SettingSet);              // reglages.md
+    pub fn memory_tag(&mut self, name: &'static str) -> MemoryTag;
+    pub fn journal_channel(&mut self, name: &'static str, default_level: JournalLevel);
+}
+pub trait RunningModule: Send {
+    fn trim(&mut self, scope: TrimScope, report: &mut TrimReport);    // service point, exclusive access
+    fn stop(self: Box<Self>, context: &mut StopContext<'_>);
+}
+pub enum ModuleState { Absent, Off, On, Starting, Stopping }
+pub enum HostProfile { Development, ShippedGame, Headless }               // the launch profile; picks each module's initial state
 
 // t3dd_engine
 pub enum HostKind { Game, Editor, Tool, Server }
 pub struct EngineBuilder;
 impl EngineBuilder {
-    pub fn new(host: HostKind) -> Self;
-    pub fn modules(self, chosen: &'static [&'static ModuleDescriptor]) -> Self;
+    pub fn new(host: HostKind, profile: HostProfile) -> Self;
+    pub fn modules(self, present: &'static [&'static ModuleDescriptor], directory: &'static [ModuleEntry]) -> Self;
+    pub fn session_seed(self, seed: SessionSeed) -> Self;              // tests, replays; else `ids.session_seed`, else entropy
     pub fn start(self) -> Result<Engine, EngineError>;
 }
 pub struct Engine;
-impl Engine { pub fn run(&mut self) -> Result<ExitReport, EngineError>; pub fn shutdown(self) -> ExitReport; }
+impl Engine { pub fn run(&mut self) -> Result<ExitReport, EngineError>; pub fn stop(self) -> ExitReport; }
 ```
 
-`ModuleDeclarations`, `StartContext` et `StopContext` donnent accès au registre de
-commandes, au registre de réglages, au monde et à l'ordonnanceur : leurs types viennent des
-designs concernés ; ce design ne fixe que leur existence et leur place.
+`StartContext` donne des lectures des registres gelés et l'accès à l'ordonnanceur pour ses
+propres tâches ; `StartOutput` et `StopContext` portent ce qu'un module inscrit ou retire.
+Leurs types de détail viennent des designs concernés (ordonnanceur, ECS, commandes,
+réglages) ; ce design fixe leur existence, leur place et leurs droits (§3.7).
 
 ## 5. Modèle d'exécution
 
 | Travail | Où | Quand | Synchronisation |
 |---------|----|-------|-----------------|
-| Allocation et libération du tas global | tout thread | chargement, commandes, jamais dans une frame en régime établi | celles de mimalloc ; aucun verrou à nous |
-| Allocation dans `FrameScratch` | le worker qui exécute la tâche, dans son arène | dans une étape de frame | aucune : l'arène n'est jamais partagée ; la remise à zéro exige l'emprunt exclusif, donc la fin de l'étape |
-| `FrameBuffer::recycle` | le propriétaire de l'emplacement de frame (`frame.md`) | au recyclage de l'emplacement | emprunt exclusif |
+| Allocation et libération du tas global | tout thread | chargement, commandes, services ; jamais dans une frame en régime établi | celles de mimalloc ; aucun verrou à nous |
+| Allocation dans une arène de tâche | la tâche, dans l'arène du worker qui l'exécute | pendant la tâche | aucune : l'arène appartient à la boucle du worker, qui la prête à la tâche pour sa durée |
+| Remise à zéro d'une arène | la boucle du worker, entre deux tâches, au premier passage après la fin d'une étape | une fois par étape | accès exclusif du propriétaire ; une lecture atomique du numéro d'étape |
+| `FrameBuffer::recycle` | le propriétaire de l'emplacement de frame (`frame.md`) | au recyclage de l'emplacement | accès exclusif |
 | Compteurs d'étiquette | celui qui prend ou rend un bloc | événements de bloc seulement (froids) | une addition atomique relâchée par événement, sur un compteur aligné à 128 octets |
-| Écriture du journal | tout thread | n'importe quand | une poussée dans la file bornée, sans verrou |
-| Vidage du journal | tâche de service | hors du graphe de frame, à cadence réglable | lecture de la file |
+| Écriture du journal | tout thread inscrit | n'importe quand | l'anneau du thread : un producteur, un lecteur ; aucune donnée partagée entre écrivains |
+| Vidage du journal | tâche de service | au point de service de chaque frontière de frame ; à défaut de frames, au minuteur | une lecture atomique par anneau ; rien si tout est vide |
 | Lecture de la pression du système | tâche de service | toutes les `memory.pressure.poll_interval_ms` | une valeur atomique publiée ; événement si elle change |
-| Retour au système (`memory.trim`) | point de service de la frontière de frame (`frame.md`) | sur commande, sur pression, sur réglage | emprunt exclusif des arènas et pools visés, entre deux frames |
-| `declare`, `start`, `stop` des modules | ordonnanceur ; modules d'un même rang en parallèle | démarrage, allumage, extinction, arrêt | frontière de frame |
+| Vidage des caches (`memory.trim`, pression) | point de service de la frontière de frame (`frame.md`) : l'étape `trim` de chaque module en marche ; les arènes, par leur worker, à sa prochaine fin d'étape | sur commande, sur pression, sur réglage | accès exclusif de chaque propriétaire ; pour les arènes, un numéro de demande atomique lu une fois par étape |
+| `declare` des modules | tâches de démarrage, en parallèle | démarrage | valeurs privées, fusionnées dans l'ordre du tri |
+| `start` des modules | ordonnanceur, modules d'un même rang en parallèle | démarrage, allumage | lectures des registres gelés ; sortie privée par module, appliquée dans l'ordre du tri |
+| `trim`, `stop` des modules | point de service de la frontière de frame | sur demande ; arrêt dans l'ordre inverse du tri | accès exclusif, la façade possède chaque `RunningModule` |
+| Lecture de l'état d'un module | tout thread (porte des commandes) | à chaque appel | un octet atomique |
 | Internement d'un nom | le thread qui charge ou traite une commande | jamais dans une frame | verrou lecteur-écrivain d'un fragment (hors du chemin d'une frame) |
 
 Place dans le pipelining (D3) : rien de ce socle ne relie deux étages par une attente ; les
@@ -547,23 +840,57 @@ frame que `frame.md` fait avancer.
 
 | Durée de vie | Type | Allocateur dessous | Fin de vie | Sur le chemin chaud |
 |--------------|------|--------------------|-----------|:---:|
-| une étape d'une frame | `FrameScratch` : `&'étape T`, `&'étape [T]`, `ScratchVec<'étape, T>` | une arène bumpalo par worker | remise à zéro en bloc à la fin de l'étape ; le compilateur refuse qu'une référence survive à l'étape et refuse la remise à zéro tant qu'une référence vit | oui |
-| une frame en vol, à travers les étages (simulation, préparation du rendu) | `FrameBuffer<T>`, porté par l'emplacement de frame | tas, capacité gardée | `recycle` quand `frame.md` réutilise l'emplacement : longueur à zéro, capacité gardée | oui |
-| un objet du jeu | `Pool<T>` + handle typé | tas, blocs alloués au chargement | l'emplacement retourne à la liste libre, génération + 1 | oui (insertion et retrait sans allocation tant que la capacité réservée suffit) |
+| une tâche | `TaskScratch<'t>` : `&'t T`, `&'t [T]`, `ScratchVec<'t, T>` | l'arène (bumpalo) du worker qui exécute la tâche | remise à zéro en bloc par le worker à la fin de l'étape ; le compilateur refuse qu'une référence survive à la tâche | oui |
+| une frame en vol, à travers les étages, ou jusqu'à la frontière de commandes | `FrameBuffer<T>`, porté par l'emplacement de frame ou par le producteur | tas, capacité gardée | `recycle` quand son propriétaire le réutilise : longueur à zéro, capacité gardée | oui |
+| un objet du jeu | `Pool<T>` + handle typé | tas, blocs de taille fixe (§6.2) | l'emplacement retourne à la liste libre, génération + 1 | oui (insertion et retrait sans allocation tant qu'un bloc a de la place) |
 | durable, chargé | types de la bibliothèque standard, `RetainedVec<T>`, `FastMap` | tas | à la destruction | **non** : interdit dans une frame en régime établi, C-2 le prouve |
 
-**Le contrat avec `ordonnanceur.md`.** Chaque worker possède une arène pour chaque étape de
-frame. Au début de l'étape, l'orchestrateur de frame emprunte l'ensemble des arènas en
-exclusivité et prête à chaque worker la sienne, en exclusivité, pour la durée de l'étape ;
-la tâche qui s'exécute sur un worker reçoit, par son contexte d'exécution, un emprunt partagé
-de cette arène qui vit toute l'étape. Une donnée allouée là peut donc être passée à une
-autre tâche de la même étape. À la fin de l'étape, les emprunts se terminent et
-l'orchestrateur remet les arènas à zéro. Tout est vérifié par le compilateur : aucun verrou,
-aucune marque à défaire dans le bon ordre, aucun `unsafe` de notre côté. Les arènes
-« partagées » des bibliothèques (`bumpalo-herd`, la réserve de `bump-scope`) prennent un
-verrou de la bibliothèque standard pour donner une arène à un thread (lu dans leur source le
-2026-11-17) : ce contrat s'en passe. Elles restent mesurées par `prep-memoire` (partie B)
-comme témoins.
+**Le contrat des arènes, essai à l'appui.** Ce contrat est remis tel quel à l'architecte de
+`ordonnanceur.md`. Il a été **compilé** le 2026-11-17 dans un projet d'essai hors du dépôt
+(édition 2024, toolchain 1.99.1, `unsafe_code = "forbid"`, `bumpalo` 3.20.4, `rayon`
+1.12.0) :
+
+| Essai | Résultat |
+|-------|----------|
+| A. Bibliothèque standard seule : threads de travail **persistants** ; la boucle de chaque worker possède son `Bump` ; chaque tâche (`for<'t> FnOnce(&TaskScratch<'t>)`) reçoit un emprunt de l'arène pour la durée de son exécution ; à la fin de l'étape, la boucle fait `reset()` | **compile et tourne** ; une tâche qui tente de garder une référence de l'arène après son exécution est **refusée** à la compilation (E0521) |
+| Prêter à un thread persistant un emprunt de l'arène qui dure toute l'étape (`&mut Bump` envoyé à un thread non borné) | **refusé** (E0597, E0499) : un thread persistant ne peut recevoir qu'une donnée `'static` |
+| B. `rayon::scope` : une arène par voie, prêtée `&'scope mut` à **une** tâche de la portée ; ce qu'elle y alloue est passé, en lecture, à d'autres tâches de la même portée, sur d'autres threads | **compile et tourne** ; mais seule la tâche qui tient l'arène peut y allouer |
+| Deux tâches d'une portée qui allouent dans la même arène | **refusé** (E0277) : `Bump` n'est pas `Sync` |
+| C. `rayon` + arène locale au thread (`thread_local!` + `RefCell`), remise à zéro sur chaque thread par `rayon::broadcast` | **compile et tourne** ; la donnée est bornée à la fermeture qui l'emprunte, donc à la tâche |
+
+Le contrat a donc deux niveaux :
+
+- **(a) Toujours exprimable : une arène de tâche.** La boucle de chaque worker possède son
+  `WorkerArena` et la prête à chaque tâche qu'elle exécute (`TaskScratch<'t>`). Une donnée de
+  travail vit le temps de la tâche. Quand la boucle passe à une tâche d'une étape nouvelle
+  (une lecture atomique du numéro d'étape publié par l'orchestrateur), elle remet son arène à
+  zéro, avec accès exclusif. **Coût : aucun verrou, aucune opération atomique par
+  allocation**, une lecture atomique par tâche pour le numéro d'étape. C'est la forme A de
+  l'essai ; elle demande que `t3dd_tasks` possède la boucle de ses workers. Avec une
+  bibliothèque qui ne la laisse pas posséder (`rayon`), la forme C s'en approche : un accès
+  à une donnée locale au thread et un drapeau d'emprunt non atomique par tâche, toujours
+  sans verrou.
+- **(b) Le partage entre tâches d'une même étape : seulement par une portée.** L'essai B
+  montre qu'il n'est exprimable que si l'ordonnanceur offre une **portée** dont une tâche
+  tient l'arène d'une voie pour toute la portée ; seule cette tâche y alloue, les autres
+  lisent. Avec des workers persistants sans portée, il ne l'est pas sans `unsafe`. **Règle :
+  une donnée qui doit passer d'une tâche à une autre va dans un `FrameBuffer`** possédé par
+  la tâche qui la produit (ou par l'emplacement de frame), sauf si `ordonnanceur.md` offre
+  la portée de l'essai B ; il dit alors ce qu'elle coûte (une portée de `rayon` alloue une
+  boîte par tâche lancée : à mesurer contre C-2).
+
+Ce que ce contrat **n'est pas** : « aucun verrou » au sens où une bibliothèque d'arènes
+partagées le promettrait. `bumpalo-herd` et la réserve de `bump-scope` prennent un verrou de
+la bibliothèque standard à chaque prise d'arène (lu dans leur source le 2026-11-17) : un
+verrou non disputé par worker et par étape reste un verrou sur le chemin d'une frame
+(`07-conventions-rust.md`) ; elles restent des témoins de mesure (`prep-memoire`, partie B),
+pas une solution.
+
+**L'appel interne d'une commande par un système** (`CommandSender`, `commandes.md` §6) : ses
+arguments doivent vivre jusqu'à la frontière de commandes, au-delà de la tâche. Ils vont
+donc dans un `FrameBuffer` par worker, vidé (`recycle`) quand la frontière l'a consommé :
+zéro allocation en régime établi. `[à accorder avec commandes.md : il attendait une arène de
+frame]`
 
 Ce qui fait défaut chez Unreal et ce qui le remplace : une pile mémoire dont une donnée
 peut survivre à sa marque sans que rien ne le voie (`MEM-F6`, CL-12) ; ici c'est une erreur
@@ -574,22 +901,38 @@ de compilation.
 Chez Unreal le sort d'un tableau réutilisé dépend de l'opération employée (`MEM-F2`, CL-4).
 Ici, les conteneurs de frame et les conteneurs gardés **n'ont qu'une opération pour se
 vider**, `recycle`, qui garde la capacité. Aucun seuil de rétrécissement, aucune opération
-qui libère par effet de bord. La capacité ne baisse que par `release_capacity`, que seul le
-retour au système appelle (§6.4), avec la politique écrite dans les réglages.
+qui libère par effet de bord. La capacité ne baisse que par `release_capacity`, que seule
+l'étape `trim` de son propriétaire appelle (§6.4), avec la politique écrite dans les
+réglages.
 
 Une arène garde, après remise à zéro, la taille de son régime : bumpalo garde son dernier
 bloc, le plus grand (lu dans `Bump::reset`, version 3.20.4) ; la taille initiale de chaque
-arène est un réglage, arrondie au multiple de la page. Après échauffement, une frame ne
+arène est un réglage, arrondie au multiple de la page. Après échauffement, une tâche ne
 demande donc plus rien au tas global, quelle que soit la taille de ses données (EX-13).
 
-Un `Pool` créé avec `PoolOverflow::Refuse` rend `PoolFull` quand sa capacité est atteinte ;
-avec `GrowAndReport`, il grandit (une allocation, comptée par C-2 et donc visible),
-journalise un avertissement et compte la croissance dans `memory.pools`. Le défaut est un
-réglage par module.
+**Le pool est fait de blocs.** Un `Pool<T>` est une table de blocs de taille fixe
+(`slots_per_block`, une puissance de deux, réglage par pool, arrondie pour qu'un bloc fasse
+un multiple de la page) ; la table des blocs est réservée à la création pour le nombre
+maximal de blocs, elle ne se réalloue jamais. Un handle donne le bloc par décalage et
+l'emplacement par masque.
 
-Le pool s'écrit chez nous en Rust sûr, ou enveloppe `slotmap`, selon la mesure :
-`[à mesurer : banc préparatoire prep-memoire, Q-C1]` — chez nous si le témoin sûr est à
-10 % près de `slotmap` sur la lecture et le parcours.
+| Forme | Grandir | Rendre au système | Lire |
+|-------|---------|-------------------|------|
+| à plat (`Vec` unique) | réallouer et **déplacer tous les objets** : un pic au milieu d'une frame (D15) | impossible par morceau | un accès |
+| **par blocs (retenue)** | **une allocation d'un bloc**, aucun déplacement | un bloc entièrement libre se rend ; les générations de ses emplacements sont gardées à part (4 octets par emplacement), pour qu'aucun handle périmé ne redevienne valide | un accès de plus (la table des blocs, petite, reste dans le cache) |
+
+`PoolOverflow::Refuse` rend `PoolFull` quand le dernier bloc permis est plein. Avec
+`GrowAndReport`, il coûte **une allocation d'un bloc** (`slots_per_block × taille de T`,
+arrondie à la page), comptée par C-2 et donc visible, plus un avertissement au journal et
+une croissance comptée dans `memory.pool.list`. Le défaut est un réglage par module.
+
+Ce que l'indirection coûte en lecture et en parcours, face à la forme à plat, se mesure
+`[à mesurer : banc préparatoire prep-memoire, Q-C1 et Q-C2]` : les blocs restent si leur
+lecture et leur parcours sont **à 10 % près** de la forme à plat ; au-delà, la forme à plat
+devient un choix par pool, avec `Refuse` et une capacité réservée au chargement (aucune
+croissance possible pendant le jeu). Le pool s'écrit chez nous en Rust sûr, ou enveloppe
+`slotmap`, selon la même partie du banc — chez nous si le témoin sûr est à 10 % près de
+`slotmap`.
 
 ### 6.3 La machine de référence : 128, 16 Kio, deux niveaux de cœurs
 
@@ -611,32 +954,56 @@ un bloc entièrement libre et une grande allocation repartent au système tout d
 c'est le vidage de ce que le moteur garde, piloté et lu par commande, et déclenché par la
 pression du système, qu'Unreal ne lit que pour l'afficher (`MEM-F14`).
 
-- **Ce qui se rend.** Tout ce qui garde de la capacité s'inscrit comme `TrimTarget` : les
-  arènas (au-delà de leur plus haut niveau sur une fenêtre de frames réglable), les pools
-  (blocs entièrement libres), les `RetainedVec` (au-delà de leur longueur), puis les caches
-  des designs suivants (P2 : mémoire GPU ; P4 : streaming). L'allocateur global rend ensuite
-  au système ce qui est libre, après son délai de purge (1 s par défaut dans mimalloc 3,
-  lu dans `options.c` de la version embarquée).
-- **Qui le déclenche.** La commande `memory.trim` (portée : arènas, pools, conteneurs, tout) ;
-  la pression du système quand elle atteint le niveau réglé ; jamais une opération de
-  conteneur. Le retour se fait au point de service de la frontière de frame, jamais au milieu
-  d'une frame.
+- **Par où le vidage atteint un conteneur, sans verrou ni `Arc`.** Un conteneur qui garde de
+  la capacité appartient à un module, au monde de l'ECS ou à un worker ; il n'est ni
+  `'static` ni partagé. Le vidage passe donc **par son propriétaire, avec son accès
+  exclusif** :
+  - un **module** (ou une partie du socle : ECS, frame, scène) reçoit l'étape `trim` de son
+    cycle de vie (`RunningModule::trim(&mut self, …)`, §3.7) au point de service de la
+    frontière de frame ; la façade possède chaque `RunningModule`, elle l'appelle par
+    `&mut`. Le module rend ce qu'il garde : blocs libres de ses pools
+    (`release_free_blocks`), capacité de ses `RetainedVec` au-delà de leur longueur ou de
+    leur plus haut niveau récent (`release_capacity`), ses caches propres ;
+  - les **arènes** appartiennent à la boucle de leur worker : la façade incrémente un
+    numéro de demande (`trim_requested_epoch`, une valeur atomique) ; chaque worker le lit
+    une fois par étape, à sa remise à zéro, et ramène alors son arène à son plus haut niveau
+    récent (`WorkerArena::end_stage`) ;
+  - les **`FrameBuffer`** des emplacements de frame appartiennent à `frame.md`, qui les
+    traite à son étape `trim`.
+  L'allocateur global rend ensuite au système ce qui est libre, après son délai de purge
+  (1 s par défaut dans mimalloc 3, lu dans `options.c` de la version embarquée).
+- **Qui le déclenche.** La commande `memory.trim` (portée : arènes, pools, tampons,
+  tout) ; la pression du système quand elle atteint le niveau réglé ; jamais une opération
+  de conteneur. Le vidage se fait au point de service de la frontière de frame, jamais au
+  milieu d'une frame. Chaque propriétaire écrit ce qu'il a rendu dans le `TrimReport`, que
+  la commande renvoie et que l'événement `memory.trimmed` porte.
 - **La pression.** Sur macOS, une tâche de service lit `kern.memorystatus_vm_pressure_level`
   (lu sur la machine le 2026-11-17 : 1, normal ; niveaux de la source du noyau :
   https://cs.iossec.tech/xnu/latest/source/doc/vm/memorystatus_notify.md) et publie le
-  niveau ; un changement émet `memory.pressure_changed`. C'est ce que font Chromium et
-  Firefox en plus d'une source d'événements du système (leur observateur de mémoire pour
-  macOS, dans `xpcom/base` sur https://searchfox.org/firefox-main/, lu le 2026-11-17). La
-  source d'événements (`dispatch2`, `DispatchSource::new` marqué `unsafe` dans sa version
-  0.3.1) appellerait un gestionnaire sur un thread du système, hors de l'ordonnanceur :
-  écartée en P1 (§11). Linux (pression du noyau en fichier) et Windows (notification de
-  ressource mémoire) : conçus, non mesurés.
-- **Ce qui se lit.** `memory.status` rend l'empreinte et le résident du processus
-  (`memory-stats` lit le résident ; l'empreinte, celle du Moniteur d'activité, diffère quand
-  la mémoire est rendue en « réutilisable », CL-3 : la grandeur publiée se décide sur
-  `prep-memoire` A5), les totaux par étiquette, les arènas, les pools, et les statistiques
-  de mimalloc (`stats_json`, option `extended`, version 3). Ce qu'aucune étiquette ne couvre
-  s'écrit « non étiqueté ».
+  niveau dans une valeur atomique ; un changement émet `memory.pressure.changed`, et
+  l'orchestrateur de frame lit la valeur à la frontière pour déclencher le vidage. C'est ce
+  que font Chromium et Firefox en plus d'une source d'événements du système (leur
+  observateur de mémoire pour macOS, dans `xpcom/base` sur https://searchfox.org/firefox-main/,
+  lu le 2026-11-17). La source d'événements (`dispatch2`, `DispatchSource::new` marqué
+  `unsafe` dans sa version 0.3.1) appellerait un gestionnaire sur un thread du système,
+  hors de l'ordonnanceur : écartée en P1 (§11). Linux (pression du noyau en fichier) et
+  Windows (notification de ressource mémoire) : conçus, non mesurés.
+- **Ce qui se lit, et ce qui ne se lit pas.** `memory.status` rend ce que le moteur sait lire
+  sans crate-frontière :
+  - la **mémoire résidente** du processus (`memory-stats`, qui lit `resident_size`) ;
+  - le **rapport de l'allocateur global** (`MiMalloc::stats_json`, option `extended`,
+    version 3 : interface sûre, qui alloue, donc seulement dans une commande) ; quels
+    champs il remplit dans un build sans statistiques de mimalloc
+    `[à mesurer : banc préparatoire prep-memoire, A5]` ;
+  - les totaux **par étiquette**, les arènes, les pools ;
+  - l'**empreinte** (la grandeur du Moniteur d'activité) : **non disponible**, et la
+    réponse le dit avec sa raison. La lire demande `task_info` du noyau (un appel C, donc une
+    crate-frontière) ou `libproc`, écartée pour son coût de build (§10). Elle diffère du
+    résident quand la mémoire est rendue en « réutilisable » (CL-3). Ce qui lèverait la
+    limite : la crate-frontière des appels au système de macOS, si `ordonnanceur.md` en
+    demande une (la lecture s'y ajouterait par amendement), ou une bibliothèque sûre sans
+    `bindgen`. Le banc `prep-memoire` A5 dit combien l'écart pèse.
+  Ce qu'aucune étiquette ne couvre s'écrit « non étiqueté » (résident moins étiqueté).
 - **Forcer l'allocateur global** à rendre tout de suite (`mi_collect`) demanderait un appel
   à une fonction C, donc une crate-frontière. Ce design n'en demande pas : la question ne se
   pose que si mimalloc 3 ne rend pas assez dans son délai de purge
@@ -651,10 +1018,10 @@ pression du système, qu'Unreal ne lit que pour l'afficher (`MEM-F14`).
   capacité. Une allocation dans une arène, une insertion dans un pool qui a la place, un
   `push` sous le plus haut niveau ne touchent à aucun compteur. En régime établi, le chemin
   chaud n'a donc **aucune** opération de comptage : c'est ce que le test du §12 vérifie.
-- L'occupation d'une arène pendant une frame se relève une fois, à sa remise à zéro (une
+- L'occupation d'une arène pendant une étape se relève une fois, à sa remise à zéro (une
   lecture), pour tenir son plus haut niveau.
 - Les compteurs existent dans tous les builds, livré compris (EX-7). Le tas global non
-  étiqueté se lit par différence avec l'empreinte.
+  étiqueté se lit par différence avec le résident.
 
 Ce que ce suivi ne fait pas, et pourquoi : il ne compte pas chaque allocation du tas global
 par étiquette. Il le faudrait pour attribuer une allocation isolée ; ce serait une
@@ -666,34 +1033,34 @@ l'attribution par bloc suffit (§11).
 
 | Chemin | Allocations du tas global par frame, régime établi | Opérations sur les compteurs par frame |
 |--------|:---:|:---:|
-| systèmes chauds, données de frame, journal, pools dans leur capacité | 0 | 0 |
-| service : pression | 0 dans la frame (service hors du graphe) ; la lecture par `sysctl` alloue quelques octets par lecture, une fois par intervalle (§13) | 0 |
+| systèmes chauds, données de tâche, écriture du journal, pools dans leur capacité | 0 | 0 |
+| service : pression | aucune dans le graphe de frame ; la lecture par `sysctl` alloue quelques octets par lecture, une fois par intervalle, sur le thread de service (§12 : mesurée et publiée) | 0 |
 | service : vidage du journal | 0 (historique borné, alloué au démarrage) | 0 |
 | commande `memory.trim` | hors frame, au point de service | quelques-unes par bloc rendu |
 
-Quand rien ne change, ce socle ne fait rien : aucune remise à zéro d'une arène inutilisée
-n'a de coût au-delà d'une comparaison, aucun compteur ne bouge, le journal vide ne réveille
-pas son service (D16).
+Quand rien ne change, ce socle ne fait rien : une arène inutilisée ne coûte qu'une
+comparaison à la fin de l'étape, aucun compteur ne bouge, et un journal vide ne coûte qu'une
+lecture atomique par anneau à chaque frontière de frame, sans réveiller aucun thread (D16).
 
 ## 7. Défauts évités
 
 | # | S'applique ? | Réponse du design | Vérification |
 |---|:---:|---|---|
 | D1 | oui | Handles générationnels sans réutilisation possible d'une génération (§3.3), pools sans `Rc` ni `Arc` (§6.1), aucun ramasse-miettes : rien n'attend de marquage, donc aucun pic de frame périodique. | tests de `Pool` : un handle périmé ne lit jamais l'objet suivant, y compris au bout du compteur de génération ; revue : aucun `Rc`/`Arc` dans `t3dd_alloc` et `t3dd_base` |
-| D2 | oui | Aucun verrou sur le chemin d'une frame : arènas par worker sans partage, compteurs atomiques sur des lignes séparées, journal sans verrou. Les modules d'un même rang démarrent en parallèle. | test qui écrit le journal depuis 8 threads ; `bench/alloc-frame` à 1, 4 et 8 workers ; test d'ordre de démarrage |
-| D3 | oui | Les données qui traversent les étages vivent dans les `FrameBuffer` de l'emplacement de frame ; aucune attente entre étages ne vient d'ici. | revue de `frame.md` contre §6.1 |
+| D2 | oui | Aucun verrou sur le chemin d'une frame : arène possédée par la boucle de chaque worker et prêtée à la tâche, compteurs atomiques sur des lignes séparées, journal à un anneau par thread écrivain (aucune ligne partagée entre écrivains). Les modules d'un même rang démarrent en parallèle, sur des sorties privées. | test qui écrit le journal depuis 12 threads ; banc annoncé `bench/journal` ; `bench/alloc-frame` à 1, 4 et 8 workers ; test d'ordre de démarrage |
+| D3 | oui | Les données qui traversent les étages vivent dans les `FrameBuffer` de l'emplacement de frame, jamais dans une arène de tâche ; aucune attente entre étages ne vient d'ici. | revue de `frame.md` contre §6.1 |
 | D4 | oui | Quatre durées de vie, quatre types ; zéro allocation du tas global dans une frame en régime établi. | **C-2, test bloquant** (§12) |
 | D5 | non | Sans objet ici : la réflexion est dans `ecs.md`. Ce design n'a ni réflexion à l'exécution ni génération de code avant compilation ; la liste des modules est un fichier versionné, produit hors du build. | `crate-graph` : aucun script de build dans nos crates |
 | D6 | non | Sans objet : aucun pipeline. | — |
 | D7 | non | Sans objet : aucun rendu. | — |
 | D8 | non | Sans objet : aucune synchronisation GPU. | — |
 | D9 | non | Sans objet : aucune logique de jeu interprétée. | — |
-| D10 | oui | Ajouter ou retirer un module ne recompile pas le moteur ; seul le jeu se relie. | mesure « socle » et C-1 au rapport de P1 ; `cargo xtask build-time` sur `p1-simulation` avec et sans un module |
+| D10 | oui | Ajouter ou retirer un module ne recompile pas le moteur ; seul le jeu se relie. | mesure « socle » et C-1 au rapport de P1 ; `dev.build_time.measure` sur `p1-simulation` avec et sans un module |
 | D11 | non | Sans objet : pas d'éditeur en P1. | — |
 | D12 | oui | `WorldPosition` en `f64` et `relative_to` pour le rendu relatif à la caméra ; `StableId` unique entre machines ; handles sur 64 bits prêts à être transposés par la réplication. | tests d'exactitude de `relative_to` loin de l'origine ; `prep-maths` M9 |
 | D13 | oui | Aucune I/O dans une frame : le fichier du journal s'écrit dans une tâche de service ; la lecture de la pression aussi. | test : le service du journal n'est jamais une tâche du graphe de frame ; revue |
-| D14 | oui | Trois petites crates de plus plutôt qu'un socle gros ; `t3dd_base` sans dépendance tierce ; génériques limités aux conteneurs ; la façade ne dépend d'aucun module. | mesure « socle » publiée ; `crate-graph` (socle → module refusé) |
-| D15 | oui | Aucune attente bloquante ni appel au système dans une frame depuis ce socle ; le retour au système et l'allumage d'un module passent au point de service. | C-2 ; revue ; `bench/alloc-frame` publie la régularité des frames avec un `memory.trim` par seconde |
+| D14 | oui | Trois petites crates de plus plutôt qu'un socle gros ; `t3dd_base` sans aucune dépendance ; génériques limités aux conteneurs ; la façade ne dépend d'aucun module ; les maths enveloppées n'exposent que ce qui sert. | mesure « socle » publiée ; `crate-graph` (socle → module refusé) |
+| D15 | oui | Aucune attente bloquante ni appel au système dans une frame depuis ce socle ; le vidage des caches et l'allumage d'un module passent au point de service ; un pool grandit d'un bloc, sans déplacer ses objets (§6.2). | C-2 ; revue ; `bench/alloc-frame` publie la régularité des frames avec un `memory.trim` par seconde |
 | D16 | oui | Rien ne bouge quand rien ne change (§6.6) ; un module éteint ne coûte rien : aucun système, aucune mémoire. | test « module éteint » (§12) ; C-5 (`frame.md`) |
 
 Défauts locaux relevés par les specs :
@@ -703,9 +1070,9 @@ Défauts locaux relevés par les specs :
 | `MEM-F1` allocateur général par défaut, frame hors rendu comprise | durée de vie exprimée par le type, partout (§6.1) | C-2 |
 | `MEM-F2` le sort d'un tableau dépend de l'opération | une seule opération pour vider, qui garde la capacité (§6.2) | test : aucune opération publique des conteneurs gardés ne libère, sauf `release_capacity` |
 | `MEM-F3` libération croisée en rafale sous verrou de classe | allocateur global mimalloc (libération distante par listes de page) ; les arènas ne libèrent pas objet par objet | `prep-memoire` A2 |
-| `MEM-F4` plusieurs générations d'allocateur, choix par option de build | un seul allocateur global, version fixée par la mesure (Q-A2), aucun repli silencieux ; la version tourne se lit par `memory.allocator` | `prep-memoire` A1, A2 ; commande |
+| `MEM-F4` plusieurs générations d'allocateur, choix par option de build | un seul allocateur global, version fixée par la mesure (Q-A2), aucun repli silencieux ; celle qui tourne se lit par `memory.status` | `prep-memoire` A1, A2 ; commande |
 | `MEM-F5` suivi par étiquette hors finale, coûteux | §6.5 | test « zéro opération de comptage par frame » ; présent dans le build livré |
-| `MEM-F6` pile mémoire sans protection hors portée | la durée de vie est vérifiée par le compilateur (§6.1) | un test de compilation qui doit échouer (référence qui survit à l'étape) |
+| `MEM-F6` pile mémoire sans protection hors portée | la durée de vie est vérifiée par le compilateur (§6.1, essai compilé) | un test de compilation qui doit échouer (référence qui survit à la tâche) |
 | `MEM-F7` allocation en ligne massive sans budget | `InlineVec<T, N>` seulement là où N est une borne du domaine, jamais pour « éviter une allocation » ; revue | revue de conformité |
 | `MEM-F8` ensemble par défaut à chaînage | `FastMap` : adressage ouvert | `prep-memoire` F |
 | `MEM-F9` noms internés sous verrous, créés à la volée | internement hors frame, lecture sans verrou (§3.4) | test C-2 : aucun internement dans la fenêtre |
@@ -713,9 +1080,9 @@ Défauts locaux relevés par les specs :
 | `MEM-F11` grandes allocations sans cache sur Mac | les données de frame ne demandent plus rien au tas en régime établi (§6.2) ; l'allocateur global garde ses segments | `bench/alloc-frame`, `prep-memoire` A3 |
 | `MEM-F12` un nœud par message dans les files | `BoundedQueue` à tableau fixe | test : 10⁶ messages, zéro allocation |
 | `MEM-F13` table à chaînage, surcoût par élément | `FastMap` | `prep-memoire` F |
-| `MEM-F14` pression lue mais inexploitée | §6.4 | test : pression simulée par `memory.pressure.simulate`, caches inscrits vidés |
+| `MEM-F14` pression lue mais inexploitée | §6.4 | test : pression simulée par `memory.pressure.simulate`, étape `trim` de chaque module en marche appelée |
 | `BLD-F4` cycles tolérés | aucun, y compris entre modules (`requires` sans cycle) | `crate-graph` |
-| `BLD-F9` règles de build en code | métadonnées de module en données, lues sans rien exécuter | `cargo xtask modules check` |
+| `BLD-F9` règles de build en code | métadonnées de module en données, lues sans rien exécuter | `project.module.check` |
 | `BLD-F10` chargement séquentiel, listes écrites à la main | §3.6, §3.7 | test d'ordre ; temps de démarrage publié |
 | `BLD-F11` éditeur modulaire, comportement différent du jeu | une seule liaison, statique ; les mêmes modules dans l'éditeur du projet et dans son jeu | renvoi P3b |
 
@@ -723,10 +1090,10 @@ Défauts locaux relevés par les specs :
 
 | Technique | Niveau | Appliquée ici ? | Comment | Statut sur la machine de référence |
 |-----------|:---:|:---:|---------|------------------------------------|
-| `T-CPU-1` SoA, alignement, pas de faux partage | MUST | oui (pour ce socle) | `CacheAligned` à 128 octets ; lots SoA dans `t3dd_math` si la mesure les garde. Le SoA de l'ECS : `ecs.md` | mesurable |
+| `T-CPU-1` SoA, alignement, pas de faux partage | MUST | oui (pour ce socle) | `CacheAligned` à 128 octets ; un anneau de journal par thread ; lots SoA dans `t3dd_math` si la mesure les garde. Le SoA de l'ECS : `ecs.md` | mesurable |
 | `T-CPU-2` SIMD sur les boucles chaudes, repli scalaire | MUST | oui, par la mesure | NEON par glam en `f32` ; lots `wide` selon Q-M3 ; repli scalaire : `glam` `scalar-math` et `wide` hors SIMD | mesurable (NEON) ; spécifiée seulement (AVX2) |
 | `T-CPU-3` mimalloc, arènas par frame (bumpalo), pools par type | MUST | oui | §6 | mesurable |
-| `T-CPU-4` ordonnanceur conscient de la topologie | MUST | non ici | `ordonnanceur.md` ; ce design fournit l'arène par worker | adaptée |
+| `T-CPU-4` ordonnanceur conscient de la topologie | MUST | non ici | `ordonnanceur.md` ; ce design fournit le contrat des arènes de tâche | adaptée |
 | `T-CPU-5` files sans verrou, pas de mutex sur le chemin d'une frame | MUST | oui | journal, compteurs, arènas (§5) | mesurable |
 | `T-CPU-6` pas fixe et interpolation | MUST | en partie | types de temps entiers, interpolation dans `t3dd_math` (M10) ; la boucle : `frame.md` | mesurable |
 | `T-CPU-7` grandes pages | SHOULD | non | aucune grande page pour un programme sur Apple Silicon (§6.3) ; P4 pour Linux et Windows | spécifiée seulement |
@@ -751,7 +1118,7 @@ Recherches du 2026-11-17.
 | mimalloc version 3 (défaut de la crate `mimalloc` 0.1.52 ; 3.3.2 embarquée ; amont en 3.5 et plus en 2026) | https://raw.githubusercontent.com/microsoft/mimalloc/main/readme.md ; version lue dans `libmimalloc-sys` 0.1.49 | moins de mémoire gardée, purge différée | oui, si la mesure ne préfère pas la 2 | `prep-memoire` Q-A2 |
 | allocateur « xzone » du système (isolation par type, étiquettes mémoire matérielles sur les puces qui en ont) | https://cs.iossec.tech/libmalloc/latest/source/doc/xzone_malloc.md | sécurité ; vitesse inconnue ; pas d'étiquetage matériel sur le M2 | non comme défaut ; mesuré comme « allocateur du système » | `prep-memoire` Q-A1 |
 | arènes à portées vérifiées par le compilateur (`bump-scope` 2.4) | https://docs.rs/bump-scope/latest/bump_scope/ | marques sûres | non : la portée vient déjà de l'emprunt de l'étape (§6.1) ; mesurée comme témoin | `prep-memoire` partie B |
-| formatage différé du journal (`defmt`, Quill) | §3.5 | aucune mise en forme ni allocation chez l'écrivain | oui | test « journal sans allocation » ; `bench/alloc-frame` |
+| formatage différé du journal (`defmt`, Quill) ; un anneau par thread écrivain (Quill aussi tient une file par thread) | §3.5 | aucune mise en forme, allocation ni dispute chez l'écrivain | oui | test « journal sans allocation » ; `prep-memoire` Q-G1 ; `bench/journal` |
 | glam 0.34 et sa voie NEON | source de glam 0.34.3, `src/f32/neon/` | SIMD sans code à nous | oui pour `f32`, par la mesure | `prep-maths` |
 | SIMD portable de la bibliothèque standard | https://github.com/rust-lang/rust/issues/86656 | — | non : toujours instable en 2026 | — |
 | intrinsèques sûres de `core::arch` dans une fonction à `target_feature` (Rust 1.87 et suivantes) | https://www.stanza.dev/courses/rust-performance/simd/rust-perf-safe-intrinsics | NEON à la main sans `unsafe` | plus tard : seulement si `wide` manque une opération, mesure à l'appui | `prep-maths` Q-M3 |
@@ -765,7 +1132,7 @@ quand même, lues dans leurs sources :
 
 | Leçon, difficulté ou réglage relevé dans Trillion3D | Ce que ce design en fait | Test ou banc qui couvre la difficulté |
 |-----------------------------------------------------|--------------------------|---------------------------------------|
-| Des modules qu'on éteint : un module éteint est gratuit, ne récupère aucun code, et une demande qui le vise est refusée avec un code (`docs/references/trillion3d-niveaux-de-rendu.md`, « Modules ») | **dépassé** : en natif, un module non choisi n'est même pas compilé ; un module éteint n'a aucun système ni mémoire ; la réponse « éteint » est un code stable (`commandes.md`) | test « module éteint » ; `cargo xtask module-presence` |
+| Des modules qu'on éteint : un module éteint est gratuit, ne récupère aucun code, et une demande qui le vise est refusée avec un code (`docs/references/trillion3d-niveaux-de-rendu.md`, « Modules ») | **dépassé** : en natif, un module non choisi n'est même pas compilé ; un module éteint n'a aucun système ni mémoire ; la réponse « éteint » est un code stable (`commandes.md`) | test « module éteint » ; `project.module.check_presence` |
 | Un module actif par défaut que l'hôte peut couper (le module de mesure du matériel, même étude) | **retenu** : `active-by-default` par module, que l'auteur retire | `project.create` : test du jeu par défaut |
 | La bibliothèque de maths calcule au bit près comme le moteur web (source, `packages/math/rust`) | **retenu comme voie exacte**, si la mesure et la licence le permettent (§3.11, §13) | `prep-maths` Q-M2 |
 
@@ -782,61 +1149,74 @@ quand même, lues dans leurs sources :
 
 ## 9. Surface de commande
 
-Noms provisoires : leur convention définitive est celle de `commandes.md`. Toutes rendent du
-JSON (PIL-6) ; toutes s'appliquent à une frontière de frame (PIL-10).
+Les noms sont ceux que `commandes.md` arrête (§9.2, grammaire du §9.3). La classe d'effet
+est celle de son §3.4. Toutes rendent l'enveloppe `t3dd.result.v1` (PIL-6). **Qui
+déclare** : la façade pour `journal.*`, `memory.*`, `error.*`, `name.*`, `engine.*` et
+`profiling.status` ; `t3dd_module` pour `module.*` ; l'outil `t3dd` pour `project.*`
+(jamais dans un hôte).
 
-| Commande ou requête | Arguments | Résultat | Effet | Destructrice ? | Événements émis |
-|---------------------|-----------|----------|-------|:---:|-----------------|
-| `memory.status` | — | empreinte, résident, total par étiquette, non étiqueté, allocateur | aucun | non | — |
-| `memory.tags` | `module` (option) | par étiquette : octets réservés, utilisés, plus haut niveau, blocs | aucun | non | — |
-| `memory.arenas` | — | par worker et par étape : taille, plus haut niveau, remises à zéro | aucun | non | — |
-| `memory.pools` | `tag` (option) | capacité, vivants, croissances, générations retirées | aucun | non | — |
-| `memory.allocator` | — | nom et version de l'allocateur global, ses statistiques | aucun | non | — |
-| `memory.trim` | `scope` (`arenas`, `pools`, `buffers`, `all`), `dry_run` | octets rendus par cible | rend la capacité gardée au-delà de la politique | non (aucune donnée perdue ; à blanc possible) | `memory.trimmed` |
-| `memory.pressure` | — | niveau courant, historique récent | aucun | non | — |
-| `memory.pressure.simulate` | `level` | niveau appliqué | fait comme si le système l'annonçait (tests, agents) | non | `memory.pressure_changed` |
-| `journal.read` | `since` (séquence), `level`, `channel`, `limit` | enregistrements formatés, perdus par niveau | aucun | non | — |
-| `journal.channels` | — | canaux, niveau effectif, module | aucun | non | — |
-| `journal.clear` | `dry_run` | nombre d'enregistrements effacés | vide l'historique | **oui** | `journal.cleared` |
-| `journal.subscribe` | `level`, `channel` | flux d'enregistrements (`commandes.md`) | aucun | non | `journal.record` |
-| `errors.list` | `module` (option) | catalogue des codes d'erreur, description | aucun | non | — |
-| `names.stats` | — | nombre de noms, octets | aucun | non | — |
-| `engine.info` | — | version, hôte, plateforme, build (instrumenté ou non), allocateur, modules | aucun | non | — |
-| `engine.shutdown` | `dry_run` | rapport d'arrêt | arrêt dans l'ordre inverse | **oui** | `engine.stopping`, `module.stopped` |
-| `module.list` | — | chaque module : état (absent du catalogue, éteint, allumé), qui l'a allumé ou éteint, `requires`, étiquettes | aucun | non | — |
-| `module.state` | `name` | état, raison, mémoire de ses étiquettes, systèmes | aucun | non | — |
-| `module.enable` | `name`, `dry_run` | modules allumés, dans l'ordre | `start` à la frontière de frame | non | `module.started` |
-| `module.disable` | `name`, `cascade`, `dry_run` | modules éteints, dans l'ordre | `stop` à la frontière de frame | **oui** (rend leurs données d'exécution) | `module.stopped` |
-| `project.create` | `path`, `host`, `platform`, `modules` (option, sinon le jeu par défaut) | manifeste écrit | crée un projet | non (refuse un dossier non vide) | `project.created` |
-| `project.modules.add` | `name`, `dry_run` | modules ajoutés (requis compris), fichier régénéré | édite le manifeste du jeu | non | `project.modules_changed` |
-| `project.modules.remove` | `name`, `dry_run` | modules retirés, ce qui les nommait dans le projet | édite le manifeste du jeu | **oui** | `project.modules_changed` |
-| `project.modules.audit` | — | modules inutiles, modules manquants, raisons (§3.10) | aucun | non | — |
-| `cargo xtask modules generate \| check \| catalog` | jeu visé | fichier écrit ou écarts | génère ou vérifie | non | — |
-| `cargo xtask module-presence` | binaire, modules attendus | présents, absents, intrus | aucun | non | — |
+| Commande ou requête | Classe | Arguments | Résultat | Effet | Événements émis |
+|---------------------|:---:|-----------|----------|-------|-----------------|
+| `memory.status` | `observe` | — | résident, total par étiquette, non étiqueté ; `footprint: unavailable` avec sa raison (§6.4) | aucun | — |
+| `memory.info` | `observe` | — | allocateur global : nom, version, statistiques (`stats_json`) | aucun | — |
+| `memory.tag.list` | `observe` | `module` (option) | par étiquette : octets réservés, utilisés, plus haut niveau, blocs | aucun | — |
+| `memory.arena.list` | `observe` | — | par worker : taille, plus haut niveau, remises à zéro | aucun | — |
+| `memory.pool.list` | `observe` | `tag` (option) | capacité, blocs, vivants, croissances, générations retirées | aucun | — |
+| `memory.trim` | `control` | `scope` (`arenas`, `pools`, `buffers`, `all`), `dry_run` | octets rendus, par propriétaire | vide les caches au point de service (§6.4) ; aucune donnée perdue | `memory.trimmed` |
+| `memory.pressure.get` | `observe` | — | niveau courant, historique récent | aucun | — |
+| `memory.pressure.simulate` | `control` | `level` | niveau appliqué | fait comme si le système l'annonçait (tests, agents) | `memory.pressure.changed` |
+| `journal.read` | `observe` | `after` (numéro), `level`, `channel`, `limit` | enregistrements formatés, numéros, trous (pertes) par niveau | aucun ; lecture sans verrou partagé avec la frame | — |
+| `journal.channel.list` | `observe` | — | canaux, niveau effectif, module | aucun | — |
+| `journal.clear` | `destroy` | `dry_run` | nombre d'enregistrements effacés | vide l'historique ; les numéros continuent | `journal.cleared` |
+| — abonnement | — | `event.subscribe` sur le sujet `journal.record` (`commandes.md`) | enregistrements, trous | aucun coût sans abonné, coût chez le service seulement (§3.5) | `journal.record` |
+| `error.list` | `observe` | `domain` (option) | codes d'erreur et leur description, par domaine, version de la liste | aucun | — |
+| `name.status` | `observe` | — | nombre de noms internés, octets | aucun | — |
+| `profiling.status` | `observe` | — | instrumentation compilée ou non, profileur connecté, port, version du protocole (reçu de P0) | aucun | — |
+| `engine.info` | `observe` | — | version, hôte, profil de lancement, capacités, plateforme, build (instrumenté ou non), allocateur, modules présents, graine de session | aucun | — |
+| `engine.stop` | `control` | `dry_run` | rapport d'arrêt | arrêt dans l'ordre inverse du tri | `engine.stopping`, `module.stopped` |
+| `module.list` | `observe` | — | chaque module de l'annuaire : absent, éteint, allumé ; domaines ; `requires` | aucun ; lecture sans verrou | — |
+| `module.describe` | `observe` | `name` | état, cause du dernier changement, étiquettes et leur mémoire, systèmes, commandes, réglages | aucun | — |
+| `module.list_changes` | `observe` | `name` (option), `after` | changements d'état avec leur cause (défaut du projet, profil de lancement, commande et invocation, besoin d'une scène) | aucun | — |
+| `module.enable` | `control` | `name`, `dry_run` | modules allumés, dans l'ordre | `start` à la frontière de commandes | `module.started` |
+| `module.disable` | `control` | `name`, `cascade`, `dry_run` | modules éteints, dans l'ordre | `stop` à la frontière de commandes | `module.stopped` |
+| `project.create` | `persist` | `path`, `host`, `platform`, `modules` (option, sinon le jeu par défaut) | manifeste écrit, liste générée | crée un projet | `project.created` |
+| `project.module.add` | `persist` | `name`, `dry_run` | modules ajoutés (requis compris), liste régénérée | édite le manifeste du jeu | `project.module.changed` |
+| `project.module.remove` | `persist` | `name`, `dry_run` | modules retirés, ce qui les nommait dans le projet | édite le manifeste du jeu ; récupérable (copie du manifeste) | `project.module.changed` |
+| `project.module.suggest` | `observe` | — | modules inutiles, modules manquants, liste non régénérée, raisons (§3.10) | aucun | — |
+| `project.module.generate` | `persist` | jeu visé | `engine_modules.rs` écrit (modules présents et annuaire) | génère | — |
+| `project.module.check` | `observe` | jeu visé | écarts entre la liste et le graphe | aucun | — |
+| `project.module.export_catalog` | `persist` | — | catalogue `t3dd.modules.v1` écrit | tiré des manifestes du dépôt du moteur | — |
+| `project.module.check_presence` | `observe` | binaire, cible, options | modules présents, absents, intrus ; preuve (§12) | aucun | — |
+| `dev.math_api.check`, `dev.math_usage.measure` | `observe` | — | signatures fautives ; appels par crate | aucun (§3.11.4) ; fournisseur `xtask` | — |
 
 Ce qui ne peut pas être exposé : rien. L'installation de l'allocateur global est un choix du
-binaire au moment de la compilation ; elle se **lit** par `memory.allocator`.
+binaire au moment de la compilation ; elle se **lit** par `memory.info`. L'empreinte n'est
+pas lisible sans crate-frontière : la commande le dit (§6.4).
 
 ### Réglages
 
 | Réglage | Type | Défaut, et d'où il vient | Bornes | Unité | Portée | Prise d'effet | Valeur par niveau de rendu |
 |---------|------|--------------------------|--------|-------|--------|:---:|----------------------------|
-| `memory.arena.initial_bytes` | entier | 1 Mio par worker et par étape, à mesurer sur `p1-simulation` (le plus haut niveau observé, arrondi à la page) | 1 page à 1 Gio | octets | moteur, projet | rechargement (nouvelle arène) | — |
+| `memory.arena.initial_bytes` | entier | 1 Mio par worker, à mesurer sur `p1-simulation` (le plus haut niveau observé, arrondi à la page) | 1 page à 1 Gio | octets | moteur, projet | rechargement (nouvelle arène) | — |
 | `memory.arena.retention` | choix : `keep`, `high_water` | `keep` : EX-6, rien ne rétrécit sans demande | — | — | projet | immédiat | — |
-| `memory.arena.high_water_window` | entier | 600 frames (10 s à 60 Hz), à mesurer | 1 à 10⁶ | frames | projet | immédiat | — |
-| `memory.pool.default_overflow` | choix : `refuse`, `grow_and_report` | `grow_and_report` : un dépassement se voit (C-2, journal) sans casser le jeu | — | — | moteur, projet, par module | immédiat | — |
+| `memory.arena.high_water_window` | entier | 600 étapes (10 s à 60 Hz), à mesurer | 1 à 10⁶ | étapes | projet | immédiat | — |
+| `memory.pool.default_overflow` | choix : `refuse`, `grow_and_report` | `grow_and_report` : un dépassement se voit (C-2, journal) sans casser le jeu, et ne déplace rien (§6.2) | — | — | moteur, projet, par module | immédiat | — |
+| `memory.pool.default_block_bytes` | entier | 64 Kio (4 pages), à mesurer : `prep-memoire` Q-C2 | 1 page à 16 Mio | octets | moteur, par pool | création du pool | — |
 | `memory.trim.on_pressure` | choix : `never`, `warning`, `critical` | `warning` : rendre avant l'alerte critique du système (MEM-F14) | — | — | projet, utilisateur | immédiat | — |
 | `memory.trim.scope_on_pressure` | choix | `all` | — | — | projet | immédiat | — |
 | `memory.pressure.poll_interval_ms` | entier | 1 000, à mesurer (coût d'une lecture) ; 0 coupe le service | 0 ; 50 à 60 000 | ms | moteur, projet | immédiat | — |
 | `memory.cache_line_check` | booléen | vrai | — | — | moteur | démarrage | — |
-| `journal.queue_records` | entier | 16 384 (2 Mio), à mesurer : pas de perte sur `p1-simulation` en régime établi | 256 à 2²⁰ | enregistrements | moteur, projet | démarrage | — |
+| `journal.thread_ring_records` | entier | 4 096 par thread écrivain (512 Kio), à mesurer : aucune perte sur `p1-simulation` en régime établi | 256 à 2²⁰ | enregistrements | moteur, projet | démarrage | — |
+| `journal.max_writer_threads` | entier | 64 | 1 à 1 024 | threads | moteur | démarrage | — |
 | `journal.history_records` | entier | 65 536 | 1 024 à 2²² | enregistrements | moteur, projet | démarrage | — |
-| `journal.drain_interval_ms` | entier | 100, à mesurer | 1 à 10 000 | ms | moteur | immédiat | — |
+| `journal.idle_drain_interval_ms` | entier | 100, à mesurer ; ne sert que quand aucune frame ne tourne | 1 à 10 000 | ms | moteur | immédiat | — |
 | `journal.level.<canal>` | choix : `trace` … `error` | `info` en développement, `warning` dans un jeu livré | — | — | moteur, projet, utilisateur, session | immédiat | — |
 | `journal.file` | chemin ou vide | vide : pas de fichier | — | — | projet, utilisateur, session | immédiat | — |
 | `names.max_bytes` | entier | 1 024 | 1 à 65 535 | octets | moteur | démarrage | — |
-| `module.<nom>.initial_state` | choix : `on`, `off` | celui du module (`initial-state`) | — | — | projet, scène, session | démarrage | — |
+| `ids.session_seed` | entier ou vide | vide : tirée de l'entropie du système au démarrage (§3.3) | 64 bits | — | session | démarrage | — |
+| `module.<nom>.initial_state` | choix : `on`, `off`, `by_host_profile` | celui du module (`initial-state`) ; `link` : `by_host_profile` | — | — | projet, scène, session | démarrage | — |
 | `engine.module_start_budget_ms` | entier | 20, à mesurer : au-delà, un avertissement nomme les plus lents | 1 à 60 000 | ms | moteur | démarrage | — |
+| `math.deterministic` | booléen | faux : vitesse ; vrai : mêmes résultats d'une machine à l'autre (rejeu, réseau) | — | — | projet | build | — |
 
 Constantes gardées en dur :
 
@@ -845,9 +1225,9 @@ Constantes gardées en dur :
 | alignement de `CacheAligned` | 128 sur `aarch64` et `x86_64` | un alignement se fixe à la compilation ; valeur imposée par le matériel, vérifiée au démarrage |
 | découpage d'un handle | 32 bits d'index, 32 bits de génération | invariant de structure dont dépend la correction des pools |
 | taille d'un enregistrement du journal | 128 octets | une ligne de cache ; invariant du format binaire |
-| découpage d'un `StableId` | 64 bits de session, 64 bits de compteur | format d'identifiant |
+| découpage d'un `StableId` | 64 bits de session, 64 bits de rang | format d'identifiant |
 | taille d'un `ContentHash` | 32 octets | sortie de BLAKE3 |
-| version du format du catalogue des modules | `t3dd.modules.v1` | identifiant de format |
+| version du format de l'annuaire des modules | `t3dd.modules.v1` | identifiant de format |
 
 ### Dans l'éditeur
 
@@ -858,8 +1238,8 @@ modules » viendra avec P3c ; il n'appellera que les commandes ci-dessus.
 
 Résolu le 2026-11-17 dans un projet d'essai hors du dépôt, toolchain 1.99.1, avec les
 options ci-dessous ; contrôlé par `cargo-deny` 0.21.0 avec le `deny.toml` du dépôt
-(`all-features = true`) : **licenses ok**, 59 paquets dans le fichier de verrouillage
-(toutes cibles), 41 sur macOS.
+(`all-features = true`) : **licenses ok**, 60 paquets dans le fichier de verrouillage
+(toutes cibles) avec `rtrb`, ajouté à la seconde passe.
 
 | Dépendance | Version | Options activées | Licence | Licences tirées par sa chaîne | Verdict |
 |------------|---------|------------------|---------|-------------------------------|---------|
@@ -870,13 +1250,15 @@ options ci-dessous ; contrôlé par `cargo-deny` 0.21.0 avec le `deny.toml` du d
 | `slotmap` | 1.1.1 | défaut | Zlib | `version_check` (script de build) | conditionnelle : seulement si Q-C1 la retient |
 | `hashbrown` | 0.17.1 | `default-features = false`, `default-hasher`, `inline-more`, `allocator-api2`, `equivalent` | MIT OR Apache-2.0 | `foldhash` (Zlib), `equivalent` | admise |
 | `crossbeam-queue` | 0.3.14 | défaut | MIT OR Apache-2.0 | `crossbeam-utils` | admise |
+| `rtrb` | 0.4.1 | défaut | MIT OR Apache-2.0 | aucune | admise ; selon Q-G1 |
 | `boxcar` | 0.2.14 | défaut | MIT | aucune | admise |
 | `arrayvec` | 0.7.8 | défaut | MIT OR Apache-2.0 | aucune | admise |
 | `sysctl` | 0.7.1 | défaut ; seulement sous `cfg(target_os = "macos")` | MIT | `libc`, `thiserror`, `bitflags`, `byteorder`, `enum-as-inner` (macro) : liste blanche | admise |
 | `memory-stats` | 1.2.0 | défaut | MIT OR Apache-2.0 | `libc`, `windows-sys` : liste blanche | admise |
-| `getrandom` | 0.4.3 | défaut | MIT OR Apache-2.0 | `libc`, `cfg-if`, `r-efi` (licence au choix, une branche admise) | admise |
+| `getrandom` (dans `t3dd_engine` seulement) | 0.4.3 | défaut | MIT OR Apache-2.0 | `libc`, `cfg-if`, `r-efi` (licence au choix, une branche admise) | admise |
 | `blake3` | 1.8.7 | `default-features = false`, `std` | CC0-1.0 OR Apache-2.0 OR Apache-2.0 WITH LLVM-exception | `arrayvec`, `constant_time_eq`, `cfg-if` ; `cc` au build | admise ; entre avec son premier utilisateur |
 | `stats_alloc` (tests seulement, option `counting`) | 0.1.10 | défaut | MIT | aucune | admise ; ou `cap`, selon Q-E1 |
+| `allocation-counter` (tests seulement, binaire de test à part) | 0.8.1 | aucune option | MIT/Apache-2.0 | aucune | admise ; comptage par thread |
 | `cap` (tests seulement, option `counting`) | 0.1.2 | `stats` | MIT OR Apache-2.0 | aucune | admise ; ou `stats_alloc`, selon Q-E1 |
 
 Écartées pendant le contrôle : `libproc` 0.15.0 (MIT, aurait lu l'empreinte) lance
@@ -887,6 +1269,24 @@ banc seulement ; `tracking-allocator` (MPL-2.0, refusée par DEC-061) ; `assert_
 
 Aucun écart à la stack imposée : mimalloc, bumpalo, glam et wide sont retenus. Un écart ne
 viendrait que des règles de §3.11 et de `prep-memoire` Q-A1, chiffres à l'appui.
+
+**Les trois critères de DEC-102, par choix.** Pour les maths, la table complète est en
+§3.11.1. Pour les autres :
+
+| Choix | Ce qu'il sait faire | Ce qui lui manque, et qui le complète | Ce que changer toucherait |
+|-------|---------------------|----------------------------------------|---------------------------|
+| allocateur global : mimalloc | toutes tailles, libération depuis un autre thread sans verrou global, purge différée, statistiques (`stats_json`), grandes pages sur Linux et Windows | forcer le retour au système et régler ses options à chaud : des appels C (§6.4, question conditionnelle) ; lire l'empreinte : rien chez lui | **une ligne** : le type que nomme `install_engine_allocator!` ; aucune autre crate ne voit l'allocateur |
+| arène de tâche : bumpalo | allocation par avancée, remise à zéro qui garde le plus grand bloc, collections dans l'arène (`allocator-api2`) | partage entre threads : absent, voulu (§6.1) ; portées vérifiées : par notre emprunt de tâche | l'intérieur de `WorkerArena` et `TaskScratch` (`t3dd_alloc`) ; leurs signatures ne nomment pas bumpalo |
+| pool : chez nous, ou `slotmap` dessous (Q-C1) | `slotmap` : générations, clés de 64 bits, variante dense | blocs sans déplacement et rendus par bloc : absents de `slotmap`, d'où un pool à nous par défaut | l'intérieur de `Pool<T>` ; les handles sont les nôtres (`RawHandle`) |
+| tables : hashbrown | adressage ouvert, recherche par groupes, allocateur au choix, hachage au choix | — | l'alias `FastMap` et ce qui appelle une méthode propre à hashbrown (son API est celle de la bibliothèque standard, presque à l'identique) ; une enveloppe n'est pas retenue : les méthodes sont les mêmes que celles de la bibliothèque standard, le changement resterait local |
+| file à plusieurs producteurs : `crossbeam-queue` | file bornée sans verrou, sans nœud par message | écraser le plus ancien sans boucle : absent (d'où les anneaux par thread du journal) | l'intérieur de `BoundedQueue<T>` |
+| anneau à un producteur : `rtrb` | sans attente, sans verrou, sans allocation après création | — | l'intérieur de `SpscRing<T>` |
+| anneau à lecteurs sans verrou : chez nous | — (aucune bibliothèque retenue) | écrit en Rust sûr (§3.4) | — |
+| noms : `boxcar` | tableau en ajout seul, lecture sans verrou | l'internement : notre table fragmentée | l'intérieur de la table des noms ; `NameId` est à nous |
+| petits conteneurs : `arrayvec` | capacité fixe, jamais d'allocation | — | l'intérieur de `InlineVec` |
+| lecture du système : `sysctl`, `memory-stats` | clés du noyau, mémoire résidente | lecture sans allocation, empreinte : absentes (§6.4, §13) | deux fonctions de `t3dd_alloc` |
+| empreinte de contenu : `blake3` | empreinte de 256 bits, rapide, stable | — | l'intérieur de `ContentHash` ; **pas** la valeur des empreintes déjà écrites : un changement d'algorithme change le format (version de format) |
+| allocateurs de comptage : `stats_alloc` ou `cap` (tout le processus, Q-E1) ; `allocation-counter` (par thread et par portée) | compter les allocations, globalement ou par thread | l'attribution par tâche : la sonde de l'ordonnanceur (§12) | la macro `install_counting_allocator!` |
 
 ### Frontières non Rust
 
@@ -899,7 +1299,7 @@ viendrait que des règles de §3.11 et de `prep-memoire` Q-A1, chiffres à l'app
 |-------|--------|-----------------|---------|
 | `stats_alloc` 0.1.10 (MIT, 2022) | https://crates.io/crates/stats_alloc ; source lue | compte allocations, libérations, réallocations et octets, sur tous les threads ; constructeur `const` seulement autour de l'allocateur du système en stable | **convient** |
 | `cap` 0.1.2 (MIT OR Apache-2.0, 2023) | https://crates.io/crates/cap ; source lue | enveloppe n'importe quel allocateur global, constructeur `const` ; avec `stats`, compte les octets alloués au total (donc toute allocation non vide) | **convient** ; enveloppe mimalloc |
-| `allocation-counter` 0.8.1 (MIT/Apache-2.0) | https://docs.rs/crate/allocation-counter/latest | compte par thread, déclare lui-même l'allocateur global du programme | ne voit pas les workers ; écartée |
+| `allocation-counter` 0.8.1 (MIT/Apache-2.0) | https://docs.rs/crate/allocation-counter/latest ; source lue | compte **par thread et par portée** (`measure(|| …)`, `opt_out`) ; déclare lui-même l'allocateur global du programme (autour de l'allocateur du système) | **convient pour compter par thread** : dans un binaire de test à lui seul, où l'ordonnanceur enveloppe chaque tâche de la frame dans une portée (les threads hors de la frame, comme le point d'entrée de `commandes.md`, ne sont pas comptés). Essai du 2026-11-17, `unsafe_code = "forbid"` : une allocation comptée, mille d'un autre thread ignorées ; licences contrôlées : ok |
 | `assert_no_alloc` 1.1.2 | https://crates.io/crates/assert_no_alloc | interdit l'allocation dans une portée, par thread | licence BSD-1-Clause absente de la liste blanche ; par thread |
 | `tracking-allocator` 0.4.0 | https://crates.io/crates/tracking-allocator | groupes d'allocation | MPL-2.0, refusée |
 | `dhat` 0.3.3 | https://crates.io/crates/dhat | profilage du tas, mode test | lourd ; outil de diagnostic, pas de garde |
@@ -924,8 +1324,8 @@ Bibliothèques retenues qui contiennent du `unsafe` :
 | `bumpalo` | arène la plus utilisée de l'écosystème (206 millions de téléchargements récents), testée sous Miri par ses auteurs |
 | `hashbrown` | la table de la bibliothèque standard |
 | `crossbeam-queue`, `crossbeam-utils` | projet crossbeam, base de la concurrence de l'écosystème |
-| `boxcar`, `arrayvec`, `slotmap`, `memory-stats`, `sysctl`, `getrandom`, `blake3` | crates largement employées, interfaces sûres ; leur `unsafe` enveloppe des appels au système ou de la mémoire non initialisée |
-| `stats_alloc`, `cap` | tests seulement ; petites, lisibles en entier (lues le 2026-11-17) |
+| `boxcar`, `arrayvec`, `rtrb`, `slotmap`, `memory-stats`, `sysctl`, `getrandom`, `blake3` | crates largement employées, interfaces sûres ; leur `unsafe` enveloppe des appels au système ou de la mémoire non initialisée |
+| `stats_alloc`, `cap`, `allocation-counter` | tests seulement ; petites, lisibles en entier (lues le 2026-11-17) |
 
 ## 11. Alternatives rejetées
 
@@ -935,13 +1335,19 @@ Bibliothèques retenues qui contiennent du `unsafe` :
 | **Inscription au moment de l'édition de liens** (sections distribuées, constructeurs avant `main`) | aucune liste du tout | repose sur l'éditeur de liens et sur du code exécuté avant `main` : ordre non maîtrisé (contraire à EX-4), crate liée mais non référencée retirée par l'éditeur de liens selon la plateforme, `unsafe` dans les bibliothèques de ce genre ; rien de lisible par des données (EX-12) |
 | **Bibliothèques dynamiques chargées par nom** | ajout sans relier le jeu | chargement d'une bibliothèque : `unsafe` ; comportement différent entre éditeur et jeu (`BLD-F11`) ; perte de l'optimisation à l'édition de liens. Le rechargement à chaud se conçoit en P7 |
 | **Tout compiler, choisir à l'exécution** | le plus simple | contraire à DEC-101 : un module non choisi serait livré |
-| **Un fichier de projet séparé qui liste les modules**, en plus de Cargo | lisible par l'auteur | deux listes à tenir d'accord ; les dépendances Cargo sont déjà des données, et les commandes `project.modules.*` les éditent |
+| **Un fichier de projet séparé qui liste les modules**, en plus de Cargo | lisible par l'auteur | deux listes à tenir d'accord ; les dépendances Cargo sont déjà des données, et les commandes `project.module.*` les éditent |
 | **Des phases de démarrage nommées** | éprouvées | c'est la forme qu'on dépasse (CL-10) : le graphe suffit et donne un ordre total |
-| **Un allocateur de frame partagé avec verrou par arène** (`bumpalo-herd`, réserve de `bump-scope`) | durée de vie partagée toute faite | un verrou de la bibliothèque standard à chaque prise d'arène ; l'emprunt de l'étape donne la même garantie sans verrou (§6.1). Gardées comme témoins de mesure |
+| **Un allocateur de frame partagé avec verrou par arène** (`bumpalo-herd`, réserve de `bump-scope`) | durée de vie partagée toute faite | un verrou de la bibliothèque standard à chaque prise d'arène, même non disputé ; l'arène possédée par la boucle du worker et prêtée à la tâche s'en passe (§6.1, essai A). Gardées comme témoins de mesure |
+| **Prêter à un worker persistant l'arène pour toute une étape** | partage des données d'une étape entre tâches | refusé par le compilateur sans `unsafe` (essai du §6.1) ; le partage passe par un `FrameBuffer`, ou par une portée si l'ordonnanceur en offre une |
+| **Une seule file partagée pour le journal** | une seule structure, ordre d'arrivée direct | une opération atomique sur la même ligne de cache à chaque écriture, par 8 à 12 workers ; écraser le plus ancien y est une boucle (§3.5) ; confirmée ou non par Q-G1 |
+| **Arrêt dans l'ordre inverse des fins de démarrage** (première passe) | un module s'arrête après ceux qui ont fini avant lui | dépend de l'horloge dès que des modules démarrent en parallèle : pas reproductible (EX-4, CL-10) ; remplacé par l'inverse du tri (§3.7) |
+| **Un pool à plat** | une indirection de moins à la lecture | grandir déplace tous les objets au milieu d'une frame (D15), rien ne se rend par bloc ; gardé comme choix par pool si Q-C2 le justifie (§6.2) |
+| **Inscrire chaque conteneur gardé comme cible de vidage partagée** (première passe) | un vidage central | un conteneur possédé par un module n'est pas `'static` : il faudrait un verrou ou un compteur de références ; l'étape `trim` passe par son propriétaire (§6.4) |
 | **Une pile à marques** | familière | la libération dépend de l'ordre des marques ; en Rust, l'emprunt l'exprime mieux |
 | **Comptage de références par bloc pour les données de frame** | durées qui se chevauchent entre threads | un atomique par allocation et par libération ; l'emplacement de frame (`FrameBuffer`) couvre le chevauchement entre étages sans compteur |
 | **Suivi par étiquette dans l'allocateur global** | attribue chaque allocation | `unsafe` à nous (enveloppe de `GlobalAlloc`) et coût sur chaque allocation : le défaut `MEM-F5` ; inutile quand le chemin chaud n'alloue pas (§6.5) |
-| **Types enveloppes autour de glam** | indépendance totale de l'API | des centaines de méthodes à réécrire, du temps de build ; la réexportation garde le choix réversible tant que les noms et méthodes employés existent dessous |
+| **Réexporter les types de glam** (première passe de ce design) | le build le plus court, l'API complète de glam | un changement de bibliothèque toucherait tout appel d'une méthode dans tout le moteur : contraire à DEC-102 (« ne pas être limité par un mauvais choix ») ; remplacée par nos types enveloppes (§3.11.4) |
+| **Recopier toute l'API de glam dans nos enveloppes** | aucune méthode ne manquerait | des centaines de méthodes jamais appelées, du temps de build pour rien ; l'API grandit à la demande |
 | **Une crate-frontière dédiée à l'allocateur de test** (DEC-076) | prévue par le brief | deux bibliothèques éprouvées le font sans `unsafe` de notre côté (§10) |
 | **Source d'événements du système pour la pression** (`dispatch2`) | réaction immédiate | constructeur `unsafe` dans la version 0.3.1, gestionnaire sur un thread du système hors de l'ordonnanceur ; la lecture périodique, une fois par seconde, suffit à réagir avant l'alerte critique |
 | **Forcer mimalloc à rendre (`mi_collect`) par une crate-frontière dès P1** | rendre tout de suite | appel C donc `unsafe` ; sa nécessité n'est pas établie (Q-A3) |
@@ -952,31 +1358,42 @@ Bibliothèques retenues qui contiennent du `unsafe` :
 
 | Critère | Comment il est mesuré | Banc ou test | Seuil |
 |---------|-----------------------|--------------|-------|
-| `C-2` | allocateur de comptage installé dans le binaire de test (`counting`), fenêtre ouverte du début à la fin d'une frame de `p1-simulation` après échauffement (`AllocationWindow`), services de fond coupés par réglage ; mode diagnostic : un seul worker, l'ordonnanceur relève le compteur avant et après chaque tâche et nomme la tâche fautive | `bench/alloc-frame` (test bloquant + banc) | 0 allocation |
+| `C-2`, garde globale | allocateur de comptage de tout le processus (`stats_alloc` ou `cap`, Q-E1) installé dans le binaire de test (`counting`), fenêtre ouverte du début à la fin d'une frame de `p1-simulation` après échauffement (`AllocationWindow`), services de fond coupés par réglage pour ce test seulement | `bench/alloc-frame` (test bloquant + banc) | 0 allocation |
+| `C-2`, par thread | binaire de test à part avec `allocation-counter` : l'ordonnanceur enveloppe chaque tâche de la frame dans une portée de comptage (sonde du mode de test) ; les threads hors de la frame (point d'entrée de `commandes.md`, services) ne sont pas comptés. Il nomme la tâche fautive et sert le test `boundary_allocates_nothing` de `commandes.md` | test bloquant | 0 allocation par tâche de la frame |
+| allocations des services, rien de caché | services **allumés** (pression, vidage du journal, minuteurs), 60 s de `p1-simulation` : allocations par seconde hors du graphe de frame, **par service** (la file de service, en mode diagnostic sur un seul thread, relève le compteur avant et après chaque tâche de service) et **par thread** (nom du thread de service sur lequel elles tombent) | `bench/alloc-frame`, publié à chaque rapport | publié ; aucune n'est sur un worker du graphe de frame |
 | coût nul des compteurs | le même test compte les opérations sur les compteurs d'étiquette pendant la frame | test | 0 |
-| journal sans allocation | 10⁶ écritures depuis 8 threads dans la fenêtre | test | 0 allocation, aucune perte sous la capacité |
-| `MEM-F6` à la compilation | une référence de `FrameScratch` qui survit à l'étape | test de compilation qui doit échouer | refusé |
-| retour au système | allouer, libérer, `memory.trim`, puis `memory.status` | test | l'empreinte baisse de ce que les cibles disent avoir rendu, à la purge près |
-| pression | `memory.pressure.simulate warning` | test | caches inscrits vidés ; événement émis |
-| module éteint (DEC-101) | `module.disable` d'un module témoin, puis `memory.tags`, liste des systèmes | test | ses étiquettes à zéro, aucun système ordonnancé |
-| module non choisi (DEC-101) | `p1-simulation` construit avec et sans un module ; `cargo xtask module-presence` lit la table des symboles du binaire en profil `profiling` (mêmes optimisations que `release`, symboles gardés) et cherche le nom de chaque crate de module | contrôle de `tools/check.sh` | aucun symbole d'un module non choisi ; au moins un de chaque module choisi |
-| poids d'un module | taille de l'exécutable `release` de `p1-simulation` avec et sans le module | relevé du rapport de P1 ; la mesure officielle est en P7 (`bench/build-application`) | publié, pas de seuil |
-| ordre de démarrage | modules témoins avec `requires` ; ordre relevé ; démarrage qui échoue au milieu | test | ordre topologique, départage par nom ; arrêt inverse exact ; échec : arrêt de ceux déjà démarrés |
+| journal sans allocation | 10⁶ écritures depuis 12 threads dans la fenêtre | test | 0 allocation, aucune perte sous la capacité |
+| journal sans dispute | ns par écriture retenue et par écriture écartée, à 1, 4, 8 et 12 écrivains | banc annoncé `bench/journal` | écriture écartée : une lecture et un branchement (sous 2 ns) ; écriture retenue : pas de dégradation de 1 à 12 écrivains au-delà du bruit |
+| `MEM-F6` à la compilation | une référence d'une arène de tâche qui survit à la tâche | test de compilation qui doit échouer (essai du §6.1, E0521) | refusé |
+| vidage des caches | allouer, libérer, `memory.trim`, puis `memory.status` | test | le résident baisse de ce que les propriétaires disent avoir rendu, à la purge de l'allocateur près |
+| pression | `memory.pressure.simulate warning` | test | étape `trim` de chaque module en marche appelée ; arènes ramenées à leur plus haut niveau ; événement émis |
+| module éteint (DEC-101) | `module.disable` d'un module témoin, puis `memory.tag.list`, liste des systèmes | test | ses étiquettes à zéro, aucun système ordonnancé |
+| module non choisi (DEC-101) : **preuve première** | `p1-simulation` construit avec et sans un module ; `project.module.check_presence` lit le **graphe résolu** du binaire (`cargo metadata` pour sa cible, ses options et son profil) : une crate absente de ce graphe ne peut pas être dans l'exécutable | contrôle de `tools/check.sh` | le module non choisi est absent du graphe ; chaque module choisi est présent |
+| module non choisi : **contrôle second** | la table des symboles du binaire en profil `profiling` (mêmes optimisations que `release`, symboles gardés) | même contrôle | ce qu'il ajoute : il confirme que le code d'un module **choisi** est bien là et attribue la taille par crate ; il ne prouve jamais une absence (l'édition de liens peut vider les symboles d'un module présent) |
+| poids d'un module ; poids de l'annuaire | taille de l'exécutable `release` de `p1-simulation` avec et sans le module ; taille des données de l'annuaire | relevé du rapport de P1 ; la mesure officielle est en P7 (`bench/build-application`) | publié, pas de seuil |
+| ordre de démarrage | modules témoins avec `requires` ; ordre relevé sur 100 lancements, avec des `start` de durées tirées au hasard ; démarrage qui échoue au milieu | test | même ordre à chaque lancement : rang puis nom ; arrêt dans l'ordre inverse du tri ; mêmes registres et même monde quel que soit l'ordre des fins de `start` ; échec : arrêt de ceux déjà démarrés |
 | budget de démarrage (`modules-et-build` Q-7) | durée des étapes `declare` et `start` sur `p1-simulation` | banc annoncé `bench/demarrage` (une ligne JSON de l'exemple suffit en P1) | 20 ms proposés |
-| EX-10 | `cargo xtask build-time` : froid, incrémental (`t3dd_engine`), socle (`--modified-crate t3dd_base --allow-dependents`), sans changement ; plus une charge qui relie `p1-simulation` | outillage de P0, rapport de P1 | proposés : C-1 < 5 s ; socle < 20 s ; sans changement < 0,5 s ; froid < 90 s (profil dev, machine au repos) — confirmés ou corrigés par la première mesure |
+| enveloppes des maths sans coût | les boucles M1 à M11 avec nos types et avec glam directement ; code machine de fonctions témoins | banc annoncé `bench/maths-enveloppe` ; test | dans le bruit ; même nombre d'instructions |
+| EX-10 | `dev.build_time.measure` : froid, incrémental (`t3dd_engine`), socle (`t3dd_base`, dépendants permis), sans changement ; plus une charge qui relie `p1-simulation` | outillage de P0, rapport de P1 | proposés : C-1 < 5 s ; socle < 20 s ; sans changement < 0,5 s ; froid < 90 s (profil dev, machine au repos) — confirmés ou corrigés par la première mesure |
 | maths | banc préparatoire | `bench/prep-maths` | règles de §3.11 |
-| mémoire | banc préparatoire | `bench/prep-memoire` | règles de §6 et §10 |
+| mémoire | banc préparatoire | `bench/prep-memoire` | règles de §6, §3.5 et §10 |
 
 **Bancs préparatoires demandés** (écrits par un agent de mesures, aucune logique du moteur,
 aucun `unsafe`) : `bench/prep-maths/` et `bench/prep-memoire/`. La demande détaillée — boucles,
 tailles, types, candidates avec versions et options, questions et règles de décision — est
 remise à l'agent qui conduit le chantier avec ce design. Questions qui en attendent la
-réponse : Q-M1 à Q-M6, Q-A1 à Q-A3, Q-B1 à Q-B3, Q-C1, Q-D1, Q-E1, Q-F1.
+réponse : Q-M1 à Q-M6, Q-A1 à Q-A3, Q-B1 à Q-B3, Q-C1, Q-C2, Q-D1, Q-E1, Q-E2, Q-F1, Q-G1.
+Ajouts de la seconde passe à la demande : partie C, témoin « par blocs » à côté du témoin à
+plat (Q-C2) ; partie E, `allocation-counter` par thread (Q-E2) ; partie G, anneau par thread (`rtrb`) face à une file partagée
+(`crossbeam-queue`) (Q-G1).
 
-Tests unitaires : handles (génération retirée au bout du compteur), pools, `FrameBuffer`
-(aucune opération ne libère), noms (concurrence, longueur), `StableId` (unicité sur 10⁷,
-texte aller-retour), journal (perte comptée quand la file est pleine), tri des modules
-(cycles refusés par `crate-graph`, départage déterministe).
+Tests unitaires : handles (génération retirée au bout du compteur, forme textuelle
+aller-retour), pools par blocs (aucun déplacement à la croissance, générations gardées à la
+remise d'un bloc), `FrameBuffer` (aucune opération ne libère sauf `release_capacity`), noms
+(concurrence, longueur), `IdSource` (mêmes identifiants depuis le même état,
+plages disjointes de `split`, unicité sur 10⁷), `SequencedRing` (lecteurs concurrents qui ne
+voient jamais un enregistrement à moitié écrit), journal (perte comptée quand un anneau est
+plein), tri des modules (départage déterministe, domaines en double refusés).
 
 Exemple : `examples/p1-simulation`, partagé par les designs de P1 ; ce design y apporte
 l'installation de l'allocateur, la liste générée des modules, `memory.*`, `journal.*` et
@@ -986,65 +1403,130 @@ l'installation de l'allocateur, la liste générée des modules, `memory.*`, `jo
 
 **Écarts au brief.**
 
-- Trois crates de plus (`t3dd_collections`, `t3dd_journal`, `t3dd_module`) ; le journal
-  quitte `t3dd_base` (§3.1). Coût : trois lignes de `tools/crates.tsv`, rien à l'exécution.
+- Quatre crates de plus (`t3dd_collections`, `t3dd_journal`, `t3dd_module`, et l'outil
+  `t3dd_project`) ; le journal quitte `t3dd_base` (§3.1). Coût : quatre lignes de
+  `tools/crates.tsv`, rien à l'exécution.
 - Le brief admet une crate-frontière pour l'allocateur de test : ce design n'en demande pas
   (§10).
 - `t3dd_engine` ne « rassemble » pas les crates du moteur : elle n'assemble que le socle et
   les modules que le jeu lui passe (DEC-101).
+- L'arène « de frame » du brief devient une **arène de tâche** : le partage entre tâches
+  d'une étape n'est pas exprimable en Rust sûr avec des workers persistants (essai du §6.1) ;
+  ce qui doit vivre plus longtemps qu'une tâche va dans un `FrameBuffer`. Coût : une donnée
+  partagée entre tâches passe par un tampon possédé plutôt que par l'arène ; aucun verrou
+  ni allocation en régime établi.
+- La première passe réexportait les types de glam ; DEC-102 la fait passer à nos types
+  enveloppes (§3.11.4). Coût : du temps de build dans `t3dd_math` seulement, mesuré.
 
 **Ce que P0 a confié à ce design (« Reçu de P0 »).**
 
 | Reçu | Réponse |
 |------|---------|
-| ordre de démarrage tiré du graphe, arrêt inverse (EX-4) | §3.7 |
+| ordre de démarrage tiré du graphe, arrêt inverse (EX-4) | §3.7 : rang puis nom ; arrêt dans l'ordre inverse du tri |
 | hôte, phase, plateformes par données (EX-3) | §3.6 (pas de phase : le graphe) |
 | dépendances publiques et privées (EX-2) | §3.6 (`public-deps`, contrôle de `crate-graph`) |
 | mesure « socle » et seuils (EX-10) | §12 |
 | contrôle « pas de script de build sans justification » (DEC-094) | §3.6 : clé `build-script` et contrôle de `crate-graph` ; aucune crate de ce design n'en a |
 | option « enregistrer seulement quand un profileur est connecté » | **amendement de `docs/design/workspace.md`**, lot d'outillage : une feature `instrumentation-on-demand` de `t3dd_profiling`, qui implique `instrumentation` et active l'option `ondemand` du client Tracy ; elle compile sur les trois systèmes (DEC-099). Recommandation : la prendre pour les sessions longues (éditeur, jeu lancé à la main) ; garder l'enregistrement complet pour une capture qui part du démarrage (bancs instrumentés, exemple de P0) |
 
-**Demandes à l'amendement de `docs/design/workspace.md`** (lot d'outillage de P1) : les
-contrôles de §3.6 dans `crate-graph` ; `cargo xtask modules generate | check | catalog` ;
-`cargo xtask module-presence` ; la feature `instrumentation-on-demand`.
+**Demandes à l'amendement de `docs/design/workspace.md`** (lot d'outillage de P1), sous la
+forme de commandes `dev.*` que le programme `t3dd` fédère (`commandes.md` §3.14) : les
+contrôles de §3.6 dans `dev.crate_graph.check` ; `dev.math_api.check` et
+`dev.math_usage.measure` ; la feature `instrumentation-on-demand`. Les commandes
+`project.module.*` ne sont pas de l'outillage du dépôt : elles appartiennent à l'outil
+`t3dd`, logique dans `t3dd_project` (lot L8, §14).
+
+**Accord avec `commandes.md`** (version reprise et committée sur `develop`, lue le
+2026-11-17 ; sa table « ce que `core.md` doit changer », §13) :
+
+| Point | Ce que `core.md` a changé | Ce qui reste à accorder |
+|-------|---------------------------|-------------------------|
+| 1. Les surfaces | `t3dd_cli`, `t3dd_mcp`, `t3dd_utcp` sont des outils du programme `t3dd`, pas des modules ; `link` est le module de P1, pris par défaut, éteint au lancement d'un jeu livré (§3.2) | — |
+| 2. Les noms | §9 reprend ses noms et ses sujets ; la colonne « destructrice » devient la classe d'effet ; qui déclare quoi est écrit | — |
+| 3. L'outillage des modules | `project.module.generate`, `check`, `export_catalog`, `check_presence`, `suggest`, `add`, `remove` appartiennent à l'outil `t3dd`, logique dans `t3dd_project` ; `cargo xtask` ne garde que `dev.*` (§3.6) | — |
+| 4. Les métadonnées et l'annuaire | le domaine d'un module est son nom, plus `extra-domains` ; état initial selon le profil de lancement ; l'annuaire `&'static [ModuleEntry { name, extra_domains }]`, moins de 4 Kio, écrit en donnée constante dans la liste générée du jeu, passé par la façade au registre (§3.6, §4) | — |
+| 5. Les identifiants | `IdSource { seed, next }` dans `t3dd_base`, instanciable et restaurable ; graine fixée par `ids.session_seed`, à défaut tirée par la façade (`getrandom` dans `t3dd_engine`, d'où `t3dd_base` sans dépendance) ; un script rejoué installe sa source (§3.3) | — |
+| 6. Le temps | `UtcTime(i64)` et `UtcClock::now()` dans `t3dd_base`, pour l'audit seulement, jamais lus dans une frame (§3.3) | — |
+| 7. Le journal | numéro posé par le service quand il range l'enregistrement ; lecture sans verrou partagé avec la frame ; le service émet `journal.record` et les trous, l'écrivain ne paie rien (§3.5) | — |
+| 8. Les erreurs | `ErrorCode` `domaine.raison`, codes généraux dans le domaine `command` ; message sans allocation (texte statique et arguments de taille fixe, formatés à la lecture) (§3.3) | — |
+| 9. Le comptage par thread | `cap` et `stats_alloc` comptent pour tout le processus ; `allocation-counter` 0.8.1 compte par thread, par portée (essai : une allocation comptée, mille d'un autre thread ignorées) ; le test de frontière l'emploie dans son propre binaire de test (§10, §12) | Q-E1 du banc change (ci-dessous) |
+| 10. Les ensembles de commandes | `ModuleDeclarations::commands(&'static CommandSet)` (§4) | — |
+| `CommandSender` | ses arguments vivent jusqu'à la frontière : ils vont dans un `FrameBuffer` par worker, pas dans une arène de tâche (§6.1) | `[à accorder avec commandes.md]` : son §6 dit « aréna de frame » |
 
 **Risques.**
 
-- Le contrat de §6.1 demande à `ordonnanceur.md` des tâches qui reçoivent un emprunt de
-  l'arène de leur worker pour la durée d'une étape : si la bibliothèque de tâches retenue ne
-  permet pas d'exprimer cette durée, l'arène de frame passe par une bibliothèque à verrou
-  par prise d'arène (témoins de la partie B), avec un verrou par worker et par étape.
+- Le niveau (a) du contrat des arènes demande que `t3dd_tasks` possède la boucle de ses
+  workers (essai A) ; avec une bibliothèque qui ne le permet pas, la forme C (arène locale au
+  thread) le remplace, sans verrou mais avec un accès à une donnée locale au thread par
+  tâche. Le niveau (b) n'existe que si `ordonnanceur.md` offre une portée.
 - La lecture de la pression par `sysctl` alloue quelques octets par lecture (lu dans la
-  source de `sysctl` 0.7.1) : c'est un service hors de la frame, coupé pendant le test de
-  C-2. Si `ordonnanceur.md` demande une crate-frontière pour les appels au système de macOS,
-  une lecture sans allocation s'y ajoutera par amendement.
-- La recherche par nom de crate dans les symboles dépend du schéma de décoration des noms
-  du compilateur ; le contrôle vérifie d'abord qu'il trouve les modules **présents**, sinon
-  il échoue au lieu de conclure à tort.
+  source de `sysctl` 0.7.1) : c'est un service hors du graphe de frame, mesuré et publié
+  (§12). Si `ordonnanceur.md` demande une crate-frontière pour les appels au système de
+  macOS, une lecture sans allocation, et celle de l'empreinte, s'y ajouteront par
+  amendement.
+- La mise en ligne des enveloppes des maths : si `bench/maths-enveloppe` montre un coût, la
+  méthode fautive est corrigée (forme, attribut) ; un amendement ne repasse à des types
+  réexportés que pour elle, chiffres à l'appui.
 - Les chiffres par défaut marqués « à mesurer » (§9) se fixent sur `p1-simulation` ; ils
   changeront avec les vrais systèmes.
 
-**Questions pour le mainteneur** (recommandation en premier) :
+**Questions pour le mainteneur** (recommandation en premier ; pour chacune, ce que le choix
+change pour l'auteur d'un jeu) :
 
-1. **La bibliothèque de maths de Trillion3D** : son manifeste déclare
+1. **La bibliothèque de maths de Trillion3D.** Son manifeste déclare
    `PolyForm-Noncommercial-1.0.0`, absente de la liste blanche, et elle vit hors du dépôt.
-   Si `prep-maths` la garde pour la voie exacte : (a) **recommandé** : vous la publiez sous
-   MIT OR Apache-2.0, dans un dépôt git ou sur le registre, épinglée par version ou par
-   commit, et seule `t3dd_math` en dépend ; (b) vous la versez dans ce dépôt comme une crate à
-   nous, sous nos noms et nos règles de code ; (c) on s'en passe : glam `f64` là où la mesure
-   le permet, et l'export vérifie ses conversions.
-2. **« On doit être intelligent »** (DEC-101) : (a) **recommandé** : le moteur dit quels
-   modules pris ne servent à rien et lequel manque quand une scène en a besoin
-   (`project.modules.audit`, catalogue des modules, §3.10) ; (b) seulement le module
-   manquant, au chargement d'une scène ; (c) rien de plus que le jeu par défaut.
-3. **Le mécanisme des modules** (§3.6) : (a) **recommandé** : le jeu dépend des modules qu'il
-   choisit et les passe à la façade, par une liste générée et versionnée ; (b) une feature
-   Cargo par module sur la façade (§11).
-4. **Trois crates de plus** dans le socle (§3.1) : (a) **recommandé** : les accepter ; (b) tout
-   garder dans `t3dd_base`, au prix d'une recompilation « socle » plus longue et d'un lot
-   unique.
-5. **Les seuils d'EX-10** (§12) : (a) **recommandé** : les retenir comme proposés et les
-   corriger au rapport de P1 sur la première mesure ; (b) n'en fixer qu'après la mesure.
+   *Pour l'auteur d'un jeu* : c'est elle qui garantit qu'un jeu exporté vers le web calcule
+   exactement comme dans le moteur natif. Si `prep-maths` la garde pour la voie exacte :
+   (a) **recommandé** : vous la publiez sous MIT OR Apache-2.0, dans un dépôt git ou sur le
+   registre, épinglée par version ou par commit, et seule `t3dd_math` en dépend ; (b) vous la
+   versez dans ce dépôt comme une crate à nous, sous nos noms et nos règles de code ; (c) on
+   s'en passe : glam là où il donne les mêmes résultats, et la voie exacte réécrite chez nous.
+2. **« On doit être intelligent »** (DEC-101). *Pour l'auteur d'un jeu* : le moteur lui dit
+   quels modules il peut retirer pour un jeu plus léger, et lequel ajouter quand une scène
+   en a besoin. (a) **recommandé** : les deux (`project.module.suggest`, annuaire des modules,
+   §3.10) ; (b) seulement le module manquant, au chargement d'une scène ; (c) rien de plus
+   que le jeu par défaut.
+3. **Le mécanisme des modules** (§3.6). *Pour l'auteur d'un jeu* : avec (a), choisir un
+   module, c'est l'ajouter à son projet par une commande, et le moteur ne se recompile pas ;
+   avec (b), c'est cocher une option du moteur, et le moteur se recompile à chaque
+   changement. (a) **recommandé** : le jeu dépend des modules qu'il choisit, par une liste
+   générée ; (b) une option par module sur la façade (§11).
+4. **Quatre crates de plus** (§3.1 : trois dans le socle, une pour l'outil `t3dd`). *Pour l'auteur d'un jeu* : rien ne change
+   dans ce qu'il écrit ; avec (a), une modification du socle du moteur se recompile plus
+   vite. (a) **recommandé** : les accepter ; (b) tout garder dans `t3dd_base`, et la logique des
+   projets dans la crate du terminal.
+5. **Les seuils de temps de build d'EX-10** (§12). *Pour l'auteur d'un jeu* : ce sont les
+   temps d'attente qu'on s'engage à tenir entre une modification et un moteur prêt à
+   relancer. (a) **recommandé** : les retenir comme proposés (moteur complet en moins de
+   90 s, socle en moins de 20 s, une crate en moins de 5 s) et les corriger au rapport de P1 ;
+   (b) n'en fixer qu'après la première mesure.
+6. **Le jeu de modules actifs par défaut d'un nouveau projet** (DEC-101, décision de
+   produit). *Pour l'auteur d'un jeu* : c'est ce qu'il a sans rien faire en créant un
+   projet ; il retire ce dont il n'a pas besoin. (a) **recommandé** : pris par défaut —
+   fenêtre, entrées, GPU (et le backend de la plateforme), shaders, graphe de rendu,
+   présentation, renderer, géométrie, matériaux, éclairage, upscaling, niveaux de rendu,
+   ombres, ciel, image finale, assets, I/O, streaming, physique, animation, audio, interface
+   des jeux, code de jeu, `link` ; laissés hors du défaut, avec la raison :
+
+   | Module laissé hors du défaut | Raison |
+   |------------------------------|--------|
+   | lumière indirecte (`gi`) | le module le plus coûteux en GPU ; votre exemple d'un projet qui ne l'embarque pas ; s'ajoute d'une commande |
+   | géométrie virtualisée | ne paie que pour des scènes de très grande densité ; mémoire et build lourds |
+   | ombres virtuelles | va avec la géométrie virtualisée ; les ombres classiques sont dans le défaut |
+   | texturing virtuel | ne paie que pour des textures plus grandes que la mémoire |
+   | monde partitionné (`world`) | ne sert qu'aux mondes plus grands que ce qui tient en mémoire |
+   | réseau et réplication | seulement pour un jeu en réseau |
+   | hôte WebAssembly | seulement pour du code de jeu isolé (mods) ; l'export web a son propre chemin |
+   | rechargement à chaud | outil de développement, jamais dans un jeu livré |
+
+   (b) le même jeu, avec la lumière indirecte prise par défaut (Unreal active la sienne par
+   défaut ; l'image est plus belle sans réglage, au prix du GPU) ; (c) un jeu minimal
+   (fenêtre, rendu de base, `link`) où l'auteur ajoute tout.
+7. **Lecture de DEC-102**, par l'agent qui conduit le chantier. *En mots simples* : on choisit
+   une bibliothèque d'abord parce qu'elle sait faire tout ce dont le moteur aura besoin,
+   ensuite parce qu'elle est la plus rapide, et on l'enferme derrière nos propres types pour
+   pouvoir en changer sans toucher au reste du moteur. (a) **recommandé** : confirmer cette
+   lecture ; (b) la préciser.
 
 À poser seulement selon les bancs : si mimalloc 3 ne rend pas 90 % de la mémoire libérée
 dans son délai de purge (Q-A3), une crate-frontière pour forcer le retour ; si l'allocateur
@@ -1054,20 +1536,21 @@ du système égale mimalloc (Q-A1), garder ou non la dépendance imposée.
 
 | Lot | Contenu | Fichiers possédés | Dépend de | Critère de fin |
 |-----|---------|-------------------|-----------|----------------|
-| L0 squelette | les trois crates nouvelles et les dépendances de ce design | `tools/crates.tsv`, `docs/architecture/crates.md` (généré), `crates/t3dd_collections/Cargo.toml`, `crates/t3dd_journal/Cargo.toml`, `crates/t3dd_module/Cargo.toml` et leurs `src/lib.rs` vides, la section « Foundation » de `[workspace.dependencies]` du `Cargo.toml` racine | design validé ; fait par l'agent qui conduit le chantier ou un implémenteur, avant les autres | `tools/check.sh` passe ; crates vides présentes |
-| L1 base | handles, `StableId`, temps, erreurs | `crates/t3dd_base/**` | L0 | tests de §12 propres à la crate ; aucune dépendance tierce sauf `getrandom` |
-| L2 maths | interface commune, nos types, lots | `crates/t3dd_math/**` | L0 ; réponses de `prep-maths` | règles de §3.11 appliquées ; tests d'exactitude |
-| L3 mémoire | allocateur global, `FrameScratch`, `FrameBuffer`, `Pool`, étiquettes, pression, retour au système, option `counting` | `crates/t3dd_alloc/**` | L1 ; réponses de `prep-memoire` | tests de §12 propres à la crate ; C-2 de la crate seule |
-| L4 collections | `FastMap`, noms internés, `BoundedQueue`, `InlineVec`, `BitSet`, `ContentHash` | `crates/t3dd_collections/**` | L1, L3 | tests ; zéro allocation de `BoundedQueue` |
-| L5 journal | `journal!`, file, service, lecture | `crates/t3dd_journal/**` | L4 | test « journal sans allocation » |
-| L6 modules | descripteurs, étapes, tri, allumage | `crates/t3dd_module/**` | L1 ; designs `ordonnanceur.md`, `ecs.md`, `frame.md`, `commandes.md`, `reglages.md` validés et leurs crates livrées | tests d'ordre, d'échec, de module éteint |
-| L7 façade | `t3dd_engine`, commandes de ce design, branchement de `p1-simulation` sur l'allocateur et la liste des modules | `crates/t3dd_engine/**`, `examples/p1-simulation/src/engine_modules.rs` (généré) | L5, L6 ; l'exemple créé par le design qui le porte | C-2 sur `p1-simulation` ; `module-presence` |
-| — outillage | contrôles de §3.6, `cargo xtask modules`, `module-presence`, feature `instrumentation-on-demand` | `xtask/**`, `crates/t3dd_profiling/**` | amendement validé de `docs/design/workspace.md` ; L0 | contrôles de §12 |
+| L0 squelette | les quatre crates nouvelles et les dépendances de ce design | `tools/crates.tsv`, `docs/architecture/crates.md` (généré), `crates/t3dd_collections/Cargo.toml`, `crates/t3dd_journal/Cargo.toml`, `crates/t3dd_module/Cargo.toml`, `crates/t3dd_project/Cargo.toml` et leurs `src/lib.rs` vides, la section « Foundation » de `[workspace.dependencies]` du `Cargo.toml` racine | design validé ; fait par l'agent qui conduit le chantier ou un implémenteur, avant les autres | `tools/check.sh` passe ; crates vides présentes |
+| L1 base | handles et leur forme textuelle, `StableId`, `IdSource`, temps et `UtcClock`, erreurs et `ErrorMessage` | `crates/t3dd_base/**` | L0 | tests de §12 propres à la crate ; **aucune dépendance** |
+| L2 maths | nos types (stockés et enveloppes), projections, volumes et intersections, couleurs, suites, lots, voie exacte si retenue | `crates/t3dd_math/**` | L0 ; réponses de `prep-maths` | règles de §3.11 ; tests d'exactitude ; `bench/maths-enveloppe` dans le bruit |
+| L3 mémoire | allocateur global, `WorkerArena` et `TaskScratch`, `FrameBuffer`, `Pool` par blocs, étiquettes, pression, option `counting` | `crates/t3dd_alloc/**` | L1 ; réponses de `prep-memoire` | tests de §12 propres à la crate ; test de compilation qui doit échouer (E0521) |
+| L4 collections | `FastMap`, noms internés, `BoundedQueue`, `SpscRing`, `SequencedRing`, `InlineVec`, `BitSet`, `ContentHash` | `crates/t3dd_collections/**` | L1, L3 | tests ; lecteurs concurrents de `SequencedRing` ; zéro allocation des files |
+| L5 journal | `journal!`, anneaux par thread, service, historique numéroté, lecture | `crates/t3dd_journal/**` | L4 | test « journal sans allocation » ; `bench/journal` |
+| L6 modules | descripteurs, déclarations, tri, démarrage en parallèle à sorties privées, `trim`, allumage, état et historique | `crates/t3dd_module/**` | L1, L4 ; designs `ordonnanceur.md`, `ecs.md`, `frame.md`, `commandes.md`, `reglages.md` validés et leurs crates livrées | tests d'ordre (100 lancements), d'échec, de module éteint |
+| L7 façade | `t3dd_engine`, graine de session, commandes de ce design, branchement de `p1-simulation` sur l'allocateur et la liste des modules | `crates/t3dd_engine/**`, `examples/p1-simulation/src/engine_modules.rs` (généré) | L5, L6, L8 ; l'exemple créé par le design qui le porte | C-2 (les deux tests) sur `p1-simulation` ; `project.module.check_presence` |
+| L8 projet | logique des commandes `project.*` de l'outil `t3dd` : génération et vérification de la liste, catalogue, preuve de présence, suggestions | `crates/t3dd_project/**` | L0 ; l'outil `t3dd` (`commandes.md`) pour s'y brancher | tests sur un jeu d'essai avec et sans un module |
+| — outillage | contrôles de §3.6 dans `dev.crate_graph.check`, `dev.math_api.check`, `dev.math_usage.measure`, feature `instrumentation-on-demand` | `xtask/**`, `crates/t3dd_profiling/**` | amendement validé de `docs/design/workspace.md` ; L0 | contrôles de §12 |
 
-L1, L2 et (après L1) L3 partent en parallèle ; L4 attend L3, L5 attend L4. L6 et L7 attendent
-les autres designs de P1. Aucun fichier n'appartient à deux lots ; le `Cargo.toml` racine et
-`Cargo.lock` ne sont touchés que par L0, puis raccordés par l'agent qui conduit le chantier à
-chaque fusion (DEC-082).
+L1 et L2 partent en parallèle ; L3 attend L1 ; L4 attend L3 ; L5 attend L4 ; L8 ne dépend que
+de L0. L6 et L7 attendent les autres designs de P1. Aucun fichier n'appartient à deux lots ;
+le `Cargo.toml` racine et `Cargo.lock` ne sont touchés que par L0, puis raccordés par l'agent
+qui conduit le chantier à chaque fusion (DEC-082).
 
 ## 15. Amendements
 
