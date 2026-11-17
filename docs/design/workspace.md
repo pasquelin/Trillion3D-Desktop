@@ -425,11 +425,13 @@ une série parmi d'autres, pas un état stable. À remesurer en P1 et à chaque 
 **Éditeur de liens en dev (tâche 4 ; fiche, « Éditeur de liens »).**
 
 - **Décision : l'éditeur de liens d'Apple, par défaut, rien à configurer.**
-- **Raison** : lld, livré avec la toolchain, ne lit pas le SDK de Xcode 27.2
-  (`lieurs.txt`). Les autres options n'existent pas ici : l'ancien mode de l'éditeur
-  d'Apple a disparu de Xcode 27.2 (`-ld_classic` est ignoré avec un avertissement) ;
-  mold n'existe pas sous macOS ; les autres façons d'appeler lld échouent ou demandent
-  des options instables (`lieurs.txt`).
+- **Raison** : en 1.99.1, lld, livré avec la toolchain (lld 23.1.1), ne lisait pas le
+  SDK de Xcode 27.2 (`lieurs.txt`). En 1.100.0 (lld 23.1.5), il lie un programme d'essai
+  avec ce SDK (essai du 2026-11-17, `rustc +1.100.0 m.rs -C target-cpu=apple-m1 -C
+  linker=rust-lld`, SDK 27.2). Les autres options n'existent pas ici : l'ancien mode de
+  l'éditeur d'Apple a disparu de Xcode 27.2 (`-ld_classic` est ignoré avec un
+  avertissement) ; mold n'existe pas sous macOS ; les autres façons d'appeler lld
+  échouent ou demandent des options instables (`lieurs.txt`).
 - **Chiffres**, avec le SDK 26.5, face à un témoin du même SDK, charge « exemple » :
   - incrémental : 0,142 s (0,141 – 0,145) contre 0,157 s (0,154 – 0,159), −9,7 % ;
     étendues disjointes, mais sous la dispersion de ce build (10,6 %) : dans le bruit
@@ -438,8 +440,9 @@ une série parmi d'autres, pas un état stable. À remesurer en P1 et à chaque 
   - froid : 5,432 s (5,360 – 5,554) contre 5,304 s (5,290 – 5,346), +2,4 % ; dans le bruit
     (16,4 %) (`variantes/exemple-cold-sdk26-rust-lld.json`,
     `variantes/exemple-cold-sdk26-temoin.json`).
-- Le choix repose sur le SDK que lld ne lit pas, sur aucun chiffre. **À remesurer en
-  P1**, quand un exécutable liera le moteur, et à chaque nouvelle toolchain.
+- Le choix a été fait sur le SDK que lld ne lisait pas en 1.99.1, sur aucun chiffre ; il
+  reste en 1.100.0 tant que le gain de lld avec le SDK 27.2 n'est pas chiffré. **À
+  remesurer en P1**, quand un exécutable liera le moteur, et à chaque nouvelle toolchain.
 
 **Backend Cranelift (tâches 4 et 6 ; fiche, « Backend Cranelift »).**
 
@@ -821,7 +824,7 @@ ne se transpose pas à un moteur.
 | Technique récente | Source et date | Gain attendu ici | Retenue ? | Mesure qui le justifie |
 |-------------------|----------------|------------------|:---:|------------------------|
 | Éditeur de liens d'Apple actuel | https://chromium.googlesource.com/chromium/src.git/+/main/docs/apple_platform_linkers.md ; https://bevy.org/learn/quick-start/getting-started/setup/ (sans date) : plus rapide que lld en local sous macOS | temps de lien en dev | oui : le défaut | §3.5 ; à remesurer en P1 |
-| lld livré avec la toolchain | https://doc.rust-lang.org/nightly/rustc/codegen-options/index.html | 15 ms en incrémental sur l'exemple, avec un SDK ancien | non : ne lit pas le SDK courant | `bench/resultats/P0/lieurs.txt`, `bench/resultats/P0/variantes/exemple-incremental-sdk26-*.json` |
+| lld livré avec la toolchain | https://doc.rust-lang.org/nightly/rustc/codegen-options/index.html | 15 ms en incrémental sur l'exemple, avec un SDK ancien | non : ne lisait pas le SDK courant en 1.99.1 ; le lit en 1.100.0, gain à chiffrer en P1 (§3.5) | `bench/resultats/P0/lieurs.txt`, `bench/resultats/P0/variantes/exemple-incremental-sdk26-*.json` |
 | mold, sold, wild | https://github.com/bluewhalesystems/sold (archivé le 2024-11-25) ; wild : https://phoronix.com/news/wild-linker-0.9 (mai 2026) | aucun ici | non : mold et sold indisponibles ; le format Mach-O de wild **non vérifié** (source non relue en entier) | — |
 | Backend Cranelift | https://raw.githubusercontent.com/rust-lang/rustc_codegen_cranelift/main/Readme.md (sans date) ; https://doc.rust-lang.org/cargo/guide/build-performance.html | gain à froid non établi ; rien en incrémental | non : nightly, plancher de CPU refusé | `bench/resultats/P0/cranelift.txt` et les séries de §3.5 |
 | Frontal parallèle (`-Zthreads`), `-Zshare-generics`, `-Zembed-metadata=no` | guide de performance de Cargo ; https://doc.rust-lang.org/nightly/cargo/CHANGELOG.html | aucun gain lisible sur le squelette | non : nightly | `bench/resultats/P0/variantes/nightly-*-threads8*.json` ; à remesurer en P1 |
@@ -1040,7 +1043,7 @@ chez nous.
 | Action tierce pour installer `cargo-deny` | plus rapide | une dépendance de plus dans la CI |
 | CI à chaque branche de lot | voir Linux et Windows plus tôt | DEC-089 : la CI tourne une fois par chantier |
 | Backend Cranelift en dev | gain à froid annoncé | nightly, plancher de CPU refusé, mélange d'ABI, rien en incrémental ; gain à froid non établi (§3.5) |
-| lld livré avec la toolchain | 15 ms en incrémental sur l'exemple | ne lit pas le SDK courant (§3.5) |
+| lld livré avec la toolchain | 15 ms en incrémental sur l'exemple | ne lisait pas le SDK courant en 1.99.1 ; le lit en 1.100.0, gain à chiffrer en P1 (§3.5) |
 | Bibliothèque standard liée dynamiquement | moins de lien annoncé | aucun gain lisible ; l'exécutable ne tourne pas seul (§3.5) |
 | Frontal parallèle (`-Zthreads=8`) | gain annoncé à froid | nightly ; aucun gain lisible (§3.5) |
 | Un exécutable par niveau de CPU sur Apple | le mécanisme du brief | double les builds release pour trois fonctions ; la détection à l'exécution marche (§3.5). Recommandation, à trancher en P7 |
@@ -1154,10 +1157,10 @@ pour l'instrumentation.
 | 2026-11-17 | La liaison dynamique des crates du moteur n'est mesurée que dans ce que le squelette permet : aucune crate du moteur n'a encore de code à lier. Le lot 3 décrit le mécanisme et la commande à relancer en P1. | Brief P0, tâche 4 : « chaque choix porte son chiffre » ; un chiffre sur des crates vides ne dirait rien. Pratique des autres moteurs : liaison statique par défaut, liaison dynamique en option de développement. |
 | 2026-11-17 | Deux charges de mesure : « moteur » (`cargo build` simple, ce que C-1 chronomètre, sans édition de liens) et « exemple » (l'exemple instrumenté, seul exécutable du dépôt qui lie du code). En incrémental, la crate modifiée de la charge « exemple » est l'exemple lui-même. | `05-criteres-chiffres.md`, C-1 ; un éditeur de liens ou un backend ne se compare que là où quelque chose se lie. |
 | 2026-11-17 | Les crates `cc`, `shlex` et `find-msvc-tools`, qui ne servent qu'aux scripts de build, passent à `opt-level = 0` en dev. C'est le seul changement de valeur du lot 3. | Mesure : −29 % sur le build à froid de l'exemple (`bench/resultats/P0/variantes/exemple-cold-cc-o0.json` contre `exemple-cold-temoin-2.json`). |
-| 2026-11-17 | Éditeur de liens d'Apple par défaut ; pas de Cranelift ; aucune liaison dynamique activée ; `debug = "line-tables-only"` gardé. | Mesures du lot 3 (`bench/temps-de-build/README.md`) : `lld` ne lit pas le SDK de macOS 27 ; Cranelift demande la nightly (DEC-045), refuse le plancher `apple-m1` et ne gagne rien en incrémental ; les autres écarts sont dans le bruit. Pratique des autres moteurs en Rust sous macOS : éditeur de liens du système. |
+| 2026-11-17 | Éditeur de liens d'Apple par défaut ; pas de Cranelift ; aucune liaison dynamique activée ; `debug = "line-tables-only"` gardé. | Mesures du lot 3 (`bench/temps-de-build/README.md`) : `lld` ne lisait pas le SDK de macOS 27 en 1.99.1 (il le lit en 1.100.0, §3.5 ; son gain se chiffre en P1) ; Cranelift demande la nightly (DEC-045), refuse le plancher `apple-m1` et ne gagne rien en incrémental ; les autres écarts sont dans le bruit. Pratique des autres moteurs en Rust sous macOS : éditeur de liens du système. |
 | 2026-11-17 | Le mécanisme de sélection du niveau de CPU au lancement n'est pas livré en P0 : seul le plancher `apple-m1` est activé, et la recette d'un build au niveau de la machine est écrite. Recommandation du lot 3, à trancher en P7 : sur Apple, un seul exécutable au plancher et des noyaux choisis à l'exécution ; sur x86-64, un exécutable par niveau et un lanceur. | Brief P0, tâche 5 : « décrire le mécanisme de sélection ». Vérifié sur la machine : la détection à l'exécution répond juste sous macOS. C'est un écart à T-BUILD-2, déclaré dans le design. |
 | 2026-11-17 | La toolchain est épinglée à 1.99.1, la version de la machine de référence, et non à la stable du jour (1.100.0, sortie le 2026-11-12). Remplacée par la ligne suivante (DEC-118). | Brief P0, tâche 6. Cargo 1.100 change la disposition de son dossier de build, et les tests de l'outil de mesure n'ont tourné qu'avec 1.99 ; l'épinglage avance quand ils passent avec la nouvelle disposition, et les chiffres se refont alors. |
-| 2026-11-17 | La toolchain passe à 1.100.0 (DEC-118) ; la ligne précédente est remplacée. L'outil de mesure n'avait rien à adapter à la nouvelle disposition du dossier de build : il suit les fichiers que lui annoncent les messages JSON de Cargo, pas les chemins du dossier, et ses tests passent en 1.100.0. Les chiffres de P0 restent ceux de 1.99.1 ; ceux de C-1 se refont en P1. | DEC-118 ; lot `P1-toolchain-1-100` et sa relecture complète. Cargo 1.100 rend stables ses propres lints : `unused_workspace_dependencies` est permis dans le workspace, la pile imposée y étant déclarée avant usage (`04-stack-imposee.md`) ; `unused_dependencies` est refusé, dans le workspace par `tools/check.sh` (`CARGO_BUILD_WARNINGS=deny`), dans les projets de `bench/` par leur table `[lints.cargo]`, qui vaut pour toute commande `cargo` du projet. Ce lint ne regarde que `[dependencies]` et `[build-dependencies]` : Cargo ne vérifie pas les `[dev-dependencies]`. |
+| 2026-11-17 | La toolchain passe à 1.100.0 (DEC-118). L'outil de mesure n'avait rien à adapter à la nouvelle disposition du dossier de build : il suit les fichiers que lui annoncent les messages JSON de Cargo, pas les chemins du dossier, et ses tests passent en 1.100.0. Les chiffres de P0 restent ceux de 1.99.1 ; ceux de C-1 se refont en P1. | DEC-118 ; lot `P1-toolchain-1-100` et sa relecture complète. Cargo 1.100 rend stables ses propres lints : `unused_workspace_dependencies` est permis dans le workspace, la pile imposée y étant déclarée avant usage (`04-stack-imposee.md`) ; `unused_dependencies` est refusé, dans le workspace par `tools/check.sh` (`CARGO_BUILD_WARNINGS=deny`), dans les projets de `bench/` par leur table `[lints.cargo]`. Ce lint ne s'exerce que quand Cargo compile toutes les cibles du paquet hors tests (`check`, `build`, `clippy`, `test`, ou `run` sans filtre de cible) : l'étape `bench` de `tools/check.sh` (`clippy --all-targets`) et la commande du banc (`build --release` complet, ou `run` sans filtre) le font passer ; une commande qui choisit ses cibles (`--lib`, `--bin`), `cargo doc`, `fmt`, `tree` ou `metadata` ne le passent pas. Il ne regarde que `[dependencies]` et `[build-dependencies]` : Cargo ne vérifie pas les `[dev-dependencies]`. |
 | 2026-11-17 | Pas de cache de build partagé entre arbres de travail pour l'instant. | Mesure du lot 3 : le premier build d'un arbre neuf coûte moins d'une seconde pour le moteur, quatre pour l'exemple. La question se repose en P1 et se tranche avant P2, à l'arrivée des grosses dépendances. |
 | 2026-11-17 | Le verrou « un seul banc à la fois sur la machine » est tenu par la commande du banc (`bench/temps-de-build/measure.sh`), qui refuse aussi de partir quand un compilateur ou une mesure tourne, attend une machine calme et relève les conditions. Ses seuils sont des réglages : charge totale 400 %, attente 600 s. L'outil `cargo xtask build-time`, lancé directement, ne tient que le verrou de son dossier de build. | `bench/README.md` : un seul banc à la fois ; relecture complète du lot 3. La limite de 400 % est un raisonnement (quatre cœurs sur douze), pas une mesure. |
 | 2026-11-17 | Les séries publiées ont été reprises après la correction du script du banc au second tour de relecture, qui changeait la règle d'attente : elles sortent de sa version `2f6a5f7`, lancée sur le commit `25c918e`. Elles n'ont **pas** été reprises après les trois retouches suivantes du script : le nettoyage du troisième tour (`e5d4741`), le verrou pour toute la machine, le refus quand l'outil de mesure tourne et la lecture des réglages (`46754db`), puis l'en-tête seul (`b9888dc`). Les variantes, qui portent les choix du lot, sortent elles des premières versions du protocole (sans attente, puis attente sur le seul processus le plus occupé) et n'ont pas été reprises non plus. | `docs/agents/mesures.md` : « un chiffre sorti d'un banc corrigé depuis ne se publie pas ». Deux comparaisons avec un faux `cargo`, pour une série lancée seule avec les réglages par défaut : le relecteur du troisième tour entre la version `2f6a5f7` et le nettoyage ; l'implémenteur entre la version `2f6a5f7` et la version finale, sur les trois mesures (statut, sorties, relevé, journal, commande reçue par `cargo`) : aucune différence. Aucune des 75 séries n'en chevauche une autre. Limites : la boucle d'attente n'a pas été comparée sous une charge au-dessus de la limite, et les scripts de comparaison ne sont pas versionnés. Pour les variantes : l'outil qui chronomètre n'a pas changé, et chaque variante a tourné à côté de son témoin. La règle prise à la lettre demande une reprise : une commande par série, si le mainteneur la veut (fiche du banc, « La règle et le choix »). |
@@ -1196,8 +1199,9 @@ une règle : ces deux propositions attendent le mainteneur.
   dont il hérite coûte 2,112 s après une seule ligne changée
   (`bench/resultats/P0/variantes/exemple-release-incremental-apple-m1.json`).
 - **La toolchain a changé depuis les chiffres de P0** : ils ont été pris en 1.99.1, la
-  toolchain est 1.100.0 (DEC-118) ; ceux de C-1 se refont en P1. L'essai de `lld` avec le
-  SDK de macOS 27 (§3.5), fait lui aussi en 1.99.1, se refait en P1.
+  toolchain est 1.100.0 (DEC-118) ; ceux de C-1 se refont en P1. `lld`, qui ne lisait
+  pas le SDK de macOS 27 en 1.99.1, le lit en 1.100.0 (§3.5) : l'éditeur de liens
+  d'Apple reste le défaut tant que le gain de `lld` avec ce SDK n'est pas chiffré, en P1.
 - **Coût de la CI** : non mesuré (§3.6).
 - **Version de Tracy** : le profileur de la machine doit rester à la version du client
   embarqué (0.14.1) ; à recompiler quand `tracy-client` passera à 0.15.0.

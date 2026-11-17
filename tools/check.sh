@@ -30,8 +30,9 @@ root="$(cd "$(dirname "$0")/.." && pwd)"
 cd "$root" || exit 2
 
 # Warnings are refused by Cargo itself (`build.warnings`), for every compiler it drives
-# on the workspace's own crates: rustc, clippy and rustdoc. Unlike RUSTFLAGS, it keeps
-# the `rustflags` of .cargo/config.toml and does not change what is compiled.
+# on the workspace's own crates (rustc, clippy and rustdoc) and, since Cargo 1.98, for
+# Cargo's own lints. Unlike RUSTFLAGS, it keeps the `rustflags` of .cargo/config.toml and
+# does not change what is compiled.
 export CARGO_BUILD_WARNINGS=deny
 
 # The steps a run without argument takes, in this order. They are what a lot passes
