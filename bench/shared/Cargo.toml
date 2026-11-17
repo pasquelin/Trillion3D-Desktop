@@ -35,7 +35,10 @@ mem_forget = "deny"
 undocumented_unsafe_blocks = "deny"
 multiple_unsafe_ops_per_block = "deny"
 
-# A dependency declared and never used is refused, as `build.warnings` refuses it in the
-# workspace: the bench step of tools/check.sh refuses the warnings of rustc and clippy only.
+# A dependency declared in [dependencies] or [build-dependencies] and never used is
+# refused at every cargo command of this project (Cargo does not check
+# [dev-dependencies]); in the workspace, tools/check.sh refuses it through
+# CARGO_BUILD_WARNINGS=deny. The bench step of tools/check.sh refuses the warnings of
+# rustc and clippy only.
 [lints.cargo]
 unused_dependencies = "deny"
