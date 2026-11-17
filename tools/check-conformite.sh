@@ -293,9 +293,8 @@ r="$(lister | grep -E '\.rs$' | grep -vE '^\./crates/' | echappatoires_de)"
 titre "7. Licences"
 
 # La version de cargo-deny est épinglée à un seul endroit, le workflow de la CI, et lue
-# à un seul endroit, tools/check.sh : la commande d'installation vient de lui.
-installer_deny="$(tools/check.sh --cargo-deny-install)"
-
+# à un seul endroit, tools/check.sh : la commande d'installation vient de lui, demandée
+# seulement quand cargo-deny manque.
 if command -v cargo-deny >/dev/null 2>&1; then
     if sortie_deny="$(cargo deny check licenses sources 2>&1)"; then
         printf 'ok\n'
@@ -305,9 +304,10 @@ if command -v cargo-deny >/dev/null 2>&1; then
     fi
 elif [ -n "${CI:-}" ]; then
     # En CI, un contrôle sauté ne doit pas passer pour un contrôle réussi.
-    erreur "cargo-deny absent alors que CI est posée : $installer_deny"
+    erreur "cargo-deny absent alors que CI est posée : $(tools/check.sh --cargo-deny-install)"
 else
-    printf 'non exécuté : cargo-deny absent (%s). La CI le lance.\n' "$installer_deny"
+    printf 'non exécuté : cargo-deny absent (%s). La CI le lance.\n' \
+        "$(tools/check.sh --cargo-deny-install)"
 fi
 
 # ---------------------------------------------------------------------------
