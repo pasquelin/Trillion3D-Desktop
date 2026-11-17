@@ -768,5 +768,20 @@ de builds. Les essais précédents, en Rust 1.99.1, sur `aeb9843`, `2af6d15`, `c
 `cargo deny check bans licenses sources --all-features` sur les trois projets, le 2026-11-18,
 `bans ok, licenses ok, sources ok`.
 
+Le 2026-11-18, en Rust 1.100.0, sur le commit `60503d7` (arbre propre, sortie hors du dépôt,
+non committée), A7 seul, à tailles réduites (`T3DD_PREP_ECS_PARTS=A7`, `SAMPLES=2`, `RUNS=1`,
+`A7_SIZES=20000`, 2 ms par échantillon et d'échauffement), pour vérifier les corrections de
+la dernière relecture : 55 cas (11 par nombre de threads, à 1, 2, 4, 6 et 8), chacun passe
+son contrôle ; `scope-empty-unposed` tourne à chaque nombre de threads, ne pose ni ne relit
+rien, et reste hors du bilan, qui reste vrai (`every_a7_thread_read_the_class_asked`) ;
+chaque ligne A7 du Q-ECS1 porte `scope_threads_per_pass`, dont `paid_by` nomme T0 et T1
+`scope` et `hecs` `iter-batched-scope` ; le thread appelant de chaque lancement a relu la
+classe interactive **avant** la pose comme après (`read_before`, `read_after`) : la
+relecture d'après ne prouve donc pas la pose à elle seule, comme le dit « Protocole » ; le
+nombre de passes par échantillon de `scope-empty` est du même ordre que celui de
+`scope-empty-unposed` à chaque nombre de threads (l'étalonnage ne paie plus la relecture) ;
+les textes des règles et de la règle du bruit sont identiques, mot pour mot, à ceux du
+commit précédent.
+
 La machine n'était pas au repos (d'autres sessions compilaient et faisaient leurs essais) :
 aucun chiffre de ces essais n'est une mesure, aucun n'est publié.
