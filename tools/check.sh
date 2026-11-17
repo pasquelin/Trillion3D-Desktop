@@ -107,9 +107,7 @@ else
 fi
 
 failed=""
-count=0
 for step_name in $requested; do
-    count=$((count + 1))
     printf '\n== %s\n' "$step_name"
     if step "$step_name" run; then
         printf '== %s: passed\n' "$step_name"
@@ -124,4 +122,4 @@ if [ -n "$failed" ]; then
     printf 'Failed:%s\n' "$failed"
     exit 1
 fi
-printf 'All %d step(s) passed.\n' "$count"
+printf 'All steps passed.\n'

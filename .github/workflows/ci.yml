@@ -7,11 +7,9 @@
 # report. Between two gates nobody watches the CI. A lot branch never goes through it:
 # it passes `tools/check.sh` in its worktree before its merge.
 #
-# What it checks: the steps of `tools/check.sh` (format, lints, tests and documentation
-# with and without every feature, conformity, licences and sources, bans, advisories,
-# the crate graph, the release profile), called one by one so that the command lines
-# live in one place; and that the build-time tool works end to end on the three
-# systems.
+# What it checks: every step of `tools/check.sh` (`tools/check.sh --help` lists them),
+# each called as a step of its own; and that the build-time tool works end to end on
+# the three systems.
 #
 # What it does not do: measure performance. No duration it prints is a measure; the
 # benches run on the reference machine (docs/regles/08-machine-de-reference.md).
@@ -37,24 +35,10 @@ permissions:
 
 env:
   CARGO_TERM_COLOR: always
-  # Warnings are refused by Cargo itself (`build.warnings`, stable since Cargo 1.97), for
-  # every compiler it drives on the workspace's own crates: rustc, clippy, and rustdoc
-  # in the `doc` step. Unlike RUSTFLAGS, it does not replace the `rustflags` of
-  # .cargo/config.toml (the CPU level stays applied), and it does not change what is
-  # compiled, so it does not invalidate the build cache. `tools/check.sh` sets it too;
-  # here it also covers the build-time tool.
-  CARGO_BUILD_WARNINGS: deny
   # Pinned, and written only here: a new release of cargo-deny may read deny.toml
   # differently. Raise it on purpose, after checking deny.toml with the new version.
   # tools/check-conformite.sh reads it from this line to say what to install.
   CARGO_DENY_VERSION: 0.21.0
-  # Time limits of the jobs, in minutes, named here and given to each job by a YAML
-  # alias (the `timeout-minutes` of a job cannot read `env`). Generous on purpose: they
-  # only stop a job that would otherwise wait until GitHub's default of 360 minutes, a
-  # test waiting forever or a dialog box of the profiler client on Windows.
-  TIMEOUT_QUICK_MINUTES: &quick-timeout 20
-  TIMEOUT_TOOLS_MINUTES: &tools-timeout 45
-  TIMEOUT_BUILD_MINUTES: &build-timeout 120
 
 # One shell on the three systems. On Windows the default would be PowerShell, where a
 # step of several lines only fails on its last command; bash stops at the first failure.
@@ -66,7 +50,11 @@ jobs:
   conformity:
     name: Conformity, licences, crate graph
     runs-on: ubuntu-latest
-    timeout-minutes: *tools-timeout
+    # Time limits, in minutes, written at their first use and given to the other jobs by
+    # a YAML alias. Generous on purpose: they only stop a job that would otherwise wait
+    # until GitHub's default of 360 minutes, a test waiting forever or a dialog box of
+    # the profiler client on Windows.
+    timeout-minutes: &tools-timeout 45
     steps:
       - uses: actions/checkout@v7
       # With no argument, rustup installs the toolchain rust-toolchain.toml names, with
@@ -84,9 +72,14 @@ jobs:
         uses: Swatinem/rust-cache@v2
         with:
           save-if: ${{ github.event_name == 'push' }}
+      # cargo-deny's own release profile asks for fat LTO and one codegen unit, slow to
+      # build on every run that misses the cache; lowered here for this build only.
       - &install-deny
         name: Install cargo-deny
         run: cargo install cargo-deny --version "$CARGO_DENY_VERSION" --locked
+        env:
+          CARGO_PROFILE_RELEASE_LTO: "off"
+          CARGO_PROFILE_RELEASE_CODEGEN_UNITS: "16"
       # Rules 1 to 3 of the project; also runs `cargo deny check licenses sources`, and
       # fails if cargo-deny is missing.
       - name: Conformity
@@ -119,7 +112,7 @@ jobs:
   format:
     name: Format
     runs-on: ubuntu-latest
-    timeout-minutes: *quick-timeout
+    timeout-minutes: 20
     steps:
       - uses: actions/checkout@v7
       - *toolchain
@@ -129,7 +122,7 @@ jobs:
   build:
     name: Lints, tests, documentation (${{ matrix.os }})
     runs-on: ${{ matrix.os }}
-    timeout-minutes: *build-timeout
+    timeout-minutes: &build-timeout 120
     strategy:
       fail-fast: false
       matrix:
@@ -145,11 +138,8 @@ jobs:
       # Every feature on: today, the `instrumentation` feature of t3dd_profiling, relayed
       # by the example, which compiles the profiler client (C++, built by its crate) and
       # the code that feeds it. A feature off by default is otherwise never compiled nor
-      # tested here; deny.toml reads the graph the same way.
-      #
-      # The rule that lets every feature build on every system: a feature is additive
-      # and compiles on the three systems. What belongs to one platform goes through
-      # `cfg`, not through a feature.
+      # tested here; deny.toml reads the graph the same way. Why every feature builds on
+      # every system: see tools/check.sh.
       - name: Clippy, all features
         run: tools/check.sh clippy-all-features
       - name: Tests
@@ -190,6 +180,10 @@ jobs:
       fail-fast: false
       matrix:
         os: *systems
+    # The tool builds the workspace outside `tools/check.sh`, which refuses warnings for
+    # every other step (see there).
+    env:
+      CARGO_BUILD_WARNINGS: deny
     steps:
       - uses: actions/checkout@v7
       - *toolchain
