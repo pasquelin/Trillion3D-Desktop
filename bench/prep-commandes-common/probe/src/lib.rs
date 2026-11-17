@@ -261,9 +261,7 @@ fn compute_until(stop: &AtomicBool, seed: u64) -> u64 {
 
 /// The thread classes of `ordonnanceur.md`, each posed by one level of `gdt-cpus` (its table
 /// §3.4), or `unset`: the thread keeps the class it was born with.
-pub const CLASSES: [&str; 6] = [
-    "critical", "prompt", "standard", "economy", "idle", "unset",
-];
+pub const CLASSES: [&str; 6] = ["critical", "prompt", "standard", "economy", "idle", "unset"];
 
 /// Whether `name` is a class this module poses.
 pub fn is_class(name: &str) -> bool {
@@ -312,8 +310,7 @@ impl Usage {
             user_ns: ns(usage.user_time()),
             system_ns: ns(usage.system_time()),
             voluntary_switches: u64::try_from(usage.voluntary_context_switches()).unwrap_or(0),
-            involuntary_switches: u64::try_from(usage.involuntary_context_switches())
-                .unwrap_or(0),
+            involuntary_switches: u64::try_from(usage.involuntary_context_switches()).unwrap_or(0),
         })
     }
 
