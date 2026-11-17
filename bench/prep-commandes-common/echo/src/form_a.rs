@@ -5,7 +5,7 @@
 //! connection has two buffers from its opening, so that the reader never waits for the one the
 //! writer still sends; each grows to the connection's largest message, once, and never shrinks.
 
-use crate::{ClientStream, Config, Endpoint, HEADER, answer_empty, frame_length};
+use crate::{ClientStream, Config, Endpoint, HEADER, answer_empty, frame_length, prepare_frame};
 use std::collections::HashMap;
 use std::io::{self, Read, Write};
 use std::net::TcpListener;
@@ -124,11 +124,7 @@ fn read_loop(
         let Ok(mut frame) = buffers.recv() else {
             return;
         };
-        let mut size = HEADER + length;
-        if frame.len() < size {
-            frame.resize(size, 0);
-        }
-        frame[..HEADER].copy_from_slice(&header);
+        let mut size = prepare_frame(&mut frame, header);
         if stream.read_exact(&mut frame[HEADER..size]).is_err() {
             return;
         }

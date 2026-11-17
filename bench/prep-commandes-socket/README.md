@@ -37,7 +37,7 @@ règle commune, chaque forme A, B, C tient-elle le budget d'aller-retour du desi
 | un client, puis 4 clients simultanés | oui ; à 4 clients, les échantillons des 4 sont réunis (40 000 par série) |
 | écart « deux sauts » moins « un saut » | oui, au 50e et au 99e centile, pour chaque forme, transport et taille, un client (`rules.c_relay` : le verdict sur le domaine Unix, le reste publié) ; les séries à 4 clients à deux sauts sont publiées aussi |
 | variante « cœurs saturés », 256 o et 4 Kio, un client, chaque forme : p50, p99, max | oui, sur les deux transports ; les threads de charge (autant que de cœurs logiques lus sur la machine, classe par défaut, boucle de calcul sans mémoire partagée) tournent dans le processus du client, démarrés avant la série et arrêtés après |
-| changements de contexte du processus serveur par aller-retour | oui, pour **toutes** les séries : le premier client demande au serveur ses ressources (`getrusage` : temps CPU, changements de contexte volontaires et forcés) juste avant et juste après les allers-retours chronométrés (`server_per_round_trip`) ; à deux sauts, ce sont celles de l'hôte. En forme B, s'y ajoutent les réveils de son attente (`poll_wakes` : retours de `Poll::poll`), qui montrent qu'elle ne se réveille pas pour rien ; `null` en A et C, qui ne les comptent pas |
+| changements de contexte du processus serveur par aller-retour | oui, pour **toutes** les séries : le premier client demande au serveur ses ressources (`getrusage` : temps CPU, changements de contexte volontaires et forcés) juste avant et juste après les allers-retours chronométrés (`server_per_round_trip`) ; à deux sauts, ce sont celles de l'hôte. En forme B, s'y ajoutent les réveils de son attente (`poll_wakes` : retours de `Poll::poll` entre les deux relevés, moins celui qui lit le second relevé), qui montrent qu'elle ne se réveille pas pour rien ; `null` en A et C, qui ne les comptent pas |
 
 **Ce qui n'est pas mesuré** : Windows (la demande l'écarte), le jeton de session et le
 fichier d'annonce (aucune logique du moteur), le chiffrement. Le relais n'est mesuré qu'avec
@@ -59,7 +59,9 @@ entrée-sortie standard ou HTTP, ce que mesure `prep-commandes-mcp-liste`.
 - **Ordre** : un groupe = une forme sur un transport (son serveur, son relais) ; dans un
   groupe, les séries (taille, clients, sauts, puis la variante saturée). D'un lancement à
   l'autre, les formes tournent (A B C, puis B C A, puis C A B pour trois lancements : chaque
-  forme ouvre un lancement), et les transports tournent aussi dans chaque forme ; dans un
+  forme ouvre un lancement), et les transports tournent aussi dans chaque forme, de la même
+façon (à deux transports et trois lancements, Unix ouvre les deux premiers, TCP le
+troisième) ; dans un
   groupe, la liste des séries commence à une place répartie sur la liste (pour 18 séries et
   trois lancements : à la 1re, à la 7e, à la 13e). Une dérive de la machine se répartit ainsi
   sur toutes les formes et sur toutes les tailles. L'ordre suivi est écrit dans la sortie de
@@ -96,7 +98,11 @@ la taille de l'exécutable, puis le build à froid (`prep-commandes-compilation`
 ce qui est dans le bruit (DEC-103 : un écart qui ne dépasse pas deux fois le plus grand écart
 interquartile).
 
-Ce que le résultat en écrit (`result.rules`), sans trancher à la place du design :
+Ce que le résultat en écrit (`result.rules`), sans trancher à la place du design. Les règles
+(a), (b), (c) lisent toujours les formes A, B et C, quelles que soient celles que
+`T3DD_PREP_SOCKET_FORMS` mesure : une forme laissée de côté y figure, `not measured`. Une
+série lue par un verdict et qui manque porte `"verdict": "not measured"` ; une série publiée
+sans verdict et qui manque porte `"measured": false`.
 
 - `a_forms` : pour chaque forme, les séries que la demande fait lire, quels que soient les
   réglages — domaine Unix, un saut, 256 o, un client puis quatre (`budget_256_bytes_on_unix`,

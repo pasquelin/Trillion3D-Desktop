@@ -37,6 +37,9 @@ mod form_c;
 pub const HEADER: usize = 4;
 /// The values of the answer to a message of length 0 under `report`.
 pub const REPORT_VALUES: usize = 5;
+/// The place, among those values, of the wakes of the server's wait for events: after the four
+/// of the resources of the process.
+pub const REPORT_POLL_WAKES: usize = 4;
 /// Bytes of the answer to a message of length 0 under `report`: five `u64`.
 pub const REPORT_BYTES: usize = 8 * REPORT_VALUES;
 /// Bytes of the answer to a message of length 0, its header included: the report under
@@ -168,6 +171,19 @@ pub fn frame_length(header: [u8; HEADER]) -> usize {
     u32::from_le_bytes(header) as usize
 }
 
+/// Makes `frame` ready to receive the message `header` announces: grown when it lacks room
+/// (it never shrinks), the header put at its head. Returns the message's length, its header
+/// included; its bytes go to `frame[HEADER..length]`. The same for every form and the relay.
+#[inline]
+pub fn prepare_frame(frame: &mut Vec<u8>, header: [u8; HEADER]) -> usize {
+    let size = HEADER + frame_length(header);
+    if frame.len() < size {
+        frame.resize(size, 0);
+    }
+    frame[..HEADER].copy_from_slice(&header);
+    size
+}
+
 /// Puts the answer to a message of length 0 at the head of `buffer`, in place of the message's
 /// header, and moves the bytes read after that header (`have` bytes read in all, the header
 /// among them) to follow the answer. `buffer` grows when it lacks room and never shrinks: the
@@ -195,14 +211,9 @@ fn empty_answer(poll_wakes: Option<u64>) -> [u8; EMPTY_ANSWER_BYTES] {
     #[cfg(feature = "report")]
     {
         let mut answer = [0u8; EMPTY_ANSWER_BYTES];
-        let used = usage();
-        let values = [
-            used[0],
-            used[1],
-            used[2],
-            used[3],
-            poll_wakes.unwrap_or(u64::MAX),
-        ];
+        let mut values = [0u64; REPORT_VALUES];
+        values[..REPORT_POLL_WAKES].copy_from_slice(&usage());
+        values[REPORT_POLL_WAKES] = poll_wakes.unwrap_or(u64::MAX);
         answer[..HEADER].copy_from_slice(&(REPORT_BYTES as u32).to_le_bytes());
         for (k, value) in values.iter().enumerate() {
             let at = HEADER + 8 * k;
@@ -220,10 +231,10 @@ fn empty_answer(poll_wakes: Option<u64>) -> [u8; EMPTY_ANSWER_BYTES] {
 /// The resources of the process: user and system time in ns, voluntary and involuntary
 /// context switches.
 #[cfg(feature = "report")]
-fn usage() -> [u64; 4] {
+fn usage() -> [u64; REPORT_POLL_WAKES] {
     use nix::sys::resource::{UsageWho, getrusage};
     let Ok(usage) = getrusage(UsageWho::RUSAGE_SELF) else {
-        return [u64::MAX; 4];
+        return [u64::MAX; REPORT_POLL_WAKES];
     };
     let ns = |t: nix::sys::time::TimeVal| {
         u64::try_from(t.tv_sec()).unwrap_or(0) * 1_000_000_000
@@ -547,7 +558,10 @@ mod tests {
         if cfg!(feature = "report") {
             // Only form B counts the wakes of its wait.
             let counted = |wakes: u64| (wakes != u64::MAX) == (form == Form::B);
-            assert!(report.is_ok_and(|r| r[0] > 0 && counted(r[4])), "{form:?}");
+            assert!(
+                report.is_ok_and(|r| r[0] > 0 && counted(r[REPORT_POLL_WAKES])),
+                "{form:?}"
+            );
             for size in [3, 1 << 20] {
                 client.set_message(size, size as u64);
                 assert!(client.round_trip().is_ok() && client.answer_matches());

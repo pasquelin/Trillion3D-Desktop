@@ -78,6 +78,9 @@ const SMALL: u64 = 256;
 const MEDIUM: u64 = 65_536;
 /// The clients rule (a) reads: one, then four (`link.max_connections`).
 const BUDGET_CLIENTS: [u64; 2] = [1, 4];
+/// The forms the rules (a), (b), (c) read, whatever `T3DD_PREP_SOCKET_FORMS` says: a form not
+/// measured is said so.
+const FORMS: [&str; 3] = ["a", "b", "c"];
 /// The transport the verdicts (a) and (c) read.
 const VERDICT_TRANSPORT: &str = "unix";
 /// The demand on the transport read (bench 2, « Transport lu par les verdicts »), in the result.
@@ -190,7 +193,7 @@ fn read_params(root: &Path, trial: bool) -> Result<Params, Stop> {
         forms: list_setting(
             "T3DD_PREP_SOCKET_FORMS",
             "a,b,c",
-            &["a", "b", "c"],
+            &FORMS,
             EmptyList::Refused,
         )?,
         transports: list_setting(
@@ -369,7 +372,7 @@ impl Bench for PrepCommandesSocket {
             "runs": runs.log,
             "rules": {
                 "a_forms": forms_rule(&series, p, step),
-                "b_unix_or_tcp": unix_or_tcp(&series, p),
+                "b_unix_or_tcp": unix_or_tcp(&series),
                 "c_relay": relay_rule(&series, p),
                 "form_comparisons": form_comparisons(&series, p),
             },
@@ -418,17 +421,26 @@ fn verdict(checks: &[Option<bool>]) -> Value {
     }
 }
 
-/// The 50th and 99th percentiles of series `key`, or `not measured`.
-fn published(series: &[Value], key: &str) -> Value {
-    match p50_p99(series, key) {
-        Some((p50, p99)) => json!({ "series": key, "p50_ns": p50, "p99_ns": p99 }),
-        None => json!({ "series": key, "verdict": "not measured" }),
+/// What reads a series: a verdict, or nobody (published beside, without a verdict).
+#[derive(Clone, Copy)]
+enum Reader {
+    Verdict,
+    Nobody,
+}
+
+/// The 50th and 99th percentiles of series `key`; missing, `"verdict": "not measured"` for a
+/// series a verdict reads, `"measured": false` for one published without a verdict.
+fn published(series: &[Value], key: &str, reader: Reader) -> Value {
+    match (p50_p99(series, key), reader) {
+        (Some((p50, p99)), _) => json!({ "series": key, "p50_ns": p50, "p99_ns": p99 }),
+        (None, Reader::Verdict) => json!({ "series": key, "verdict": "not measured" }),
+        (None, Reader::Nobody) => json!({ "series": key, "measured": false }),
     }
 }
 
 /// [`published`], with the maximum when measured: a series of the « saturated cores » variant.
-fn published_with_max(series: &[Value], key: &str) -> Value {
-    let mut entry = published(series, key);
+fn published_with_max(series: &[Value], key: &str, reader: Reader) -> Value {
+    let mut entry = published(series, key, reader);
     if entry.get("p99_ns").is_some() {
         entry["max_ns"] = metric(series, key, "round_trip_ns")["max"].clone();
     }
@@ -442,12 +454,12 @@ fn published_with_max(series: &[Value], key: &str) -> Value {
 /// published without a verdict.
 fn forms_rule(series: &[Value], p: &Params, step: f64) -> Value {
     let mut out = Vec::new();
-    for form in &p.forms {
+    for form in FORMS {
         let mut budget = Vec::new();
         let mut held = Vec::new();
         for clients in BUDGET_CLIENTS {
             let key = id("idle", form, VERDICT_TRANSPORT, 1, clients, SMALL);
-            let mut entry = published(series, &key);
+            let mut entry = published(series, &key, Reader::Verdict);
             let holds = p50_p99(series, &key)
                 .map(|(p50, p99)| p50 <= BUDGET_P50_NS && p99 <= BUDGET_P99_NS);
             if let Some(holds) = holds {
@@ -465,12 +477,14 @@ fn forms_rule(series: &[Value], p: &Params, step: f64) -> Value {
                 others.push(published(
                     series,
                     &id("idle", form, transport, 1, clients, SMALL),
+                    Reader::Nobody,
                 ));
             }
         }
         let mut saturated = published_with_max(
             series,
             &id("saturated", form, VERDICT_TRANSPORT, 1, 1, SMALL),
+            Reader::Verdict,
         );
         let under = saturated["p99_ns"].as_f64().map(|p99| p99 < step);
         if let Some(under) = under {
@@ -481,7 +495,11 @@ fn forms_rule(series: &[Value], p: &Params, step: f64) -> Value {
             .iter()
             .filter(|t| *t != VERDICT_TRANSPORT)
             .map(|transport| {
-                published_with_max(series, &id("saturated", form, transport, 1, 1, SMALL))
+                published_with_max(
+                    series,
+                    &id("saturated", form, transport, 1, 1, SMALL),
+                    Reader::Nobody,
+                )
             })
             .collect();
         out.push(json!({
@@ -506,9 +524,9 @@ fn forms_rule(series: &[Value], p: &Params, step: f64) -> Value {
 /// percentile for both 256 bytes and 64 KiB (one client, one hop). One size read where TCP is
 /// not that much faster gives the Unix domain; otherwise one size missing (on either transport)
 /// gives `not measured`, never a choice.
-fn unix_or_tcp(series: &[Value], p: &Params) -> Value {
+fn unix_or_tcp(series: &[Value]) -> Value {
     let mut out = Vec::new();
-    for form in &p.forms {
+    for form in FORMS {
         let mut sizes = Vec::new();
         let (mut unix_somewhere, mut missing) = (false, false);
         for size in [SMALL, MEDIUM] {
@@ -562,7 +580,7 @@ fn added_hop(series: &[Value], form: &str, transport: &str, size: u64) -> Option
 /// measured`. The other sizes, and TCP, are published without a verdict.
 fn relay_rule(series: &[Value], p: &Params) -> Value {
     let mut out = Vec::new();
-    for form in &p.forms {
+    for form in FORMS {
         let mut on_unix = Vec::new();
         let mut kept = Vec::new();
         for (size, limit) in [(SMALL, RELAY_HOP_256_NS), (MEDIUM, RELAY_HOP_64K_NS)] {
@@ -584,7 +602,7 @@ fn relay_rule(series: &[Value], p: &Params) -> Value {
                     Some((p50, p99)) => json!({ "transport": transport, "bytes": size,
                         "added_p50_ns": p50, "added_p99_ns": p99 }),
                     None => json!({ "transport": transport, "bytes": size,
-                        "verdict": "not measured" }),
+                        "measured": false }),
                 });
             }
         }
@@ -669,31 +687,30 @@ mod tests {
 
     #[test]
     fn tcp_needs_a_fifth_less_at_both_sizes() {
-        let p = params();
         let list = vec![
             series("idle/a/unix/1hop/1c/256", 1.0, 100.0),
             series("idle/a/tcp/1hop/1c/256", 1.0, 79.0),
             series("idle/a/unix/1hop/1c/65536", 1.0, 100.0),
             series("idle/a/tcp/1hop/1c/65536", 1.0, 81.0),
         ];
-        assert_eq!(unix_or_tcp(&list, &p)["forms"][0]["choice"], "unix");
+        assert_eq!(unix_or_tcp(&list)["forms"][0]["choice"], "unix");
         let mut faster = list.clone();
         faster[3] = series("idle/a/tcp/1hop/1c/65536", 1.0, 80.0);
-        assert_eq!(unix_or_tcp(&faster, &p)["forms"][0]["choice"], "tcp");
+        assert_eq!(unix_or_tcp(&faster)["forms"][0]["choice"], "tcp");
         assert_eq!(
-            unix_or_tcp(&faster[..3], &p)["forms"][0]["choice"],
+            unix_or_tcp(&faster[..3])["forms"][0]["choice"],
             "not measured"
         );
-        assert_eq!(unix_or_tcp(&[], &p)["forms"][0]["choice"], "not measured");
+        assert_eq!(unix_or_tcp(&[])["forms"][0]["choice"], "not measured");
         assert_eq!(
-            unix_or_tcp(&list[..2], &p)["forms"][0]["choice"],
+            unix_or_tcp(&list[..2])["forms"][0]["choice"],
             "not measured"
         );
         let slower = vec![
             series("idle/a/unix/1hop/1c/256", 1.0, 100.0),
             series("idle/a/tcp/1hop/1c/256", 1.0, 90.0),
         ];
-        assert_eq!(unix_or_tcp(&slower, &p)["forms"][0]["choice"], "unix");
+        assert_eq!(unix_or_tcp(&slower)["forms"][0]["choice"], "unix");
     }
 
     #[test]
@@ -710,7 +727,8 @@ mod tests {
         assert_eq!(form["relay_kept_on_unix"], true);
         // TCP was not measured: published as such, and no verdict on it.
         assert_eq!(form["published"][0]["transport"], "tcp");
-        assert_eq!(form["published"][0]["verdict"], "not measured");
+        assert_eq!(form["published"][0]["measured"], false);
+        assert!(form["published"][0].get("verdict").is_none());
         assert!(form["published"][0].get("within_limit").is_none());
         let mut slow = list.clone();
         slow[1] = series("idle/a/unix/2hop/1c/256", 1.0, 210_001.0);
@@ -747,6 +765,14 @@ mod tests {
             "idle/a/tcp/1hop/1c/256"
         );
         assert!(form["published_256_bytes"][0].get("holds").is_none());
+        // Missing and published without a verdict: said not measured, with no verdict.
+        let mut more = params();
+        more.clients = vec![1, 2];
+        let rule = forms_rule(&list, &more, common::step_ns(120));
+        let unix_two = &rule["forms"][0]["published_256_bytes"][0];
+        assert_eq!(unix_two["series"], "idle/a/unix/1hop/2c/256");
+        assert_eq!(unix_two["measured"], false);
+        assert!(unix_two.get("verdict").is_none());
         assert_eq!(form["kept_under_saturated_cores_on_unix"], true);
         assert!(
             form["saturated_256_bytes_published"][0]
@@ -772,5 +798,33 @@ mod tests {
         let over = series("idle/a/unix/1hop/1c/256", 1.0, 600_000.0);
         let rule = forms_rule(&[over], &p, common::step_ns(120));
         assert_eq!(rule["forms"][0]["holds_the_budget_on_unix"], false);
+    }
+
+    /// The rules read A, B and C whatever forms are set: a form left out is not measured.
+    #[test]
+    fn a_form_left_out_is_not_measured() {
+        let mut p = params();
+        p.forms = vec!["b".into(), "c".into()];
+        let step = common::step_ns(120);
+        let rules = [
+            forms_rule(&[], &p, step),
+            unix_or_tcp(&[]),
+            relay_rule(&[], &p),
+        ];
+        for rule in &rules {
+            let forms: Vec<_> = rule["forms"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .map(|f| f["form"].clone())
+                .collect();
+            assert_eq!(forms, [json!("a"), json!("b"), json!("c")]);
+        }
+        assert_eq!(
+            rules[0]["forms"][0]["holds_the_budget_on_unix"],
+            "not measured"
+        );
+        assert_eq!(rules[1]["forms"][0]["choice"], "not measured");
+        assert_eq!(rules[2]["forms"][0]["relay_kept_on_unix"], "not measured");
     }
 }

@@ -4,7 +4,7 @@
 //! writes it back. The buffer of a connection grows to its largest message, once, and never
 //! shrinks.
 
-use prep_commandes_echo::{Endpoint, HEADER, announce, frame_length};
+use prep_commandes_echo::{Endpoint, HEADER, announce, prepare_frame};
 use prep_commandes_probe::{Args, set_class};
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream, UnixListener, UnixStream};
@@ -65,11 +65,7 @@ async fn serve(listen: Endpoint, host: Endpoint) -> std::io::Result<()> {
 async fn read_frame<S: AsyncRead + Unpin>(from: &mut S, frame: &mut Vec<u8>) -> Option<usize> {
     let mut header = [0u8; HEADER];
     from.read_exact(&mut header).await.ok()?;
-    let size = HEADER + frame_length(header);
-    if frame.len() < size {
-        frame.resize(size, 0);
-    }
-    frame[..HEADER].copy_from_slice(&header);
+    let size = prepare_frame(frame, header);
     from.read_exact(&mut frame[HEADER..size]).await.ok()?;
     Some(size)
 }

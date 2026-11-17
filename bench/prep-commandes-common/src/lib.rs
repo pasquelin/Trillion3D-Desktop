@@ -26,10 +26,10 @@ pub const PINNED_RELEASE: [&str; 7] = [
     "profile.release.incremental=false",
 ];
 
-/// The `--config` value that builds for the aarch64 target of macOS at the CPU level `cpu`
-/// (the floor of `.cargo/config.toml` is overridden: the last `rustflags` given wins), with
-/// `more` flags of `rustc` after the level (in the same list: one list of `rustflags` is read,
-/// the last given).
+/// The `--config` value that builds for the aarch64 target of macOS at the CPU level `cpu`,
+/// with `more` flags of `rustc` after the level. Cargo joins this list after the `rustflags`
+/// of `.cargo/config.toml`, whose flags stay (its floor, `-C target-cpu=apple-m1`): `rustc`
+/// reads every `target-cpu` and keeps the last one, `cpu`.
 pub fn target_flags_config(cpu: &str, more: &[&str]) -> String {
     let mut flags = vec!["\"-C\"".to_owned(), format!("\"target-cpu={cpu}\"")];
     flags.extend(more.iter().map(|f| format!("\"{f}\"")));

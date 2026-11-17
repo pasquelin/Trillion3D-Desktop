@@ -13,7 +13,9 @@
 
 mod relay;
 
-use prep_commandes_echo::{Client, Config, Endpoint, Form, REPORT_VALUES, announce, serve};
+use prep_commandes_echo::{
+    Client, Config, Endpoint, Form, REPORT_POLL_WAKES, REPORT_VALUES, announce, serve,
+};
 use prep_commandes_probe::{Args, Load, Series, Spawned, Usage, nanos, set_class, write_output};
 use serde_json::json;
 use std::process::ExitCode;
@@ -443,8 +445,11 @@ impl Plan {
 /// events when its form counts them (form B).
 fn server_use(before: &[u64; REPORT_VALUES], after: &[u64; REPORT_VALUES]) -> (Usage, Option<u64>) {
     let usage = |r: &[u64; REPORT_VALUES]| Usage::from_array([r[0], r[1], r[2], r[3]]);
-    let counted = before[4] != u64::MAX && after[4] != u64::MAX;
-    let wakes = counted.then(|| after[4].saturating_sub(before[4]));
+    let (first, second) = (before[REPORT_POLL_WAKES], after[REPORT_POLL_WAKES]);
+    let counted = first != u64::MAX && second != u64::MAX;
+    // Each report counts the wake that read it: the first one's is before the timed round
+    // trips, the second one's after them, and is taken off.
+    let wakes = counted.then(|| second.saturating_sub(first).saturating_sub(1));
     (usage(after).since(&usage(before)), wakes)
 }
 
@@ -551,7 +556,9 @@ mod tests {
         let after = [3, 4, 5, 6, 25];
         let (used, wakes) = server_use(&before, &after);
         assert_eq!(used, Usage::from_array([2, 3, 4, 5]));
-        assert_eq!(wakes, Some(15));
+        // 15 between the two reports, the wake of the second among them.
+        assert_eq!(wakes, Some(14));
+        assert_eq!(server_use(&before, &[0, 0, 0, 0, 10]).1, Some(0));
         let (_, none) = server_use(&[0, 0, 0, 0, u64::MAX], &[1, 1, 1, 1, u64::MAX]);
         assert_eq!(none, None);
     }

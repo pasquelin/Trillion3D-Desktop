@@ -6,7 +6,7 @@
 //! as its users write it, and it is left so (form B, written by hand, waits to write only when
 //! a write would block).
 
-use crate::{Config, Endpoint, HEADER, answer_empty, frame_length};
+use crate::{Config, Endpoint, HEADER, answer_empty, frame_length, prepare_frame};
 use std::io;
 use std::os::unix::fs::MetadataExt;
 use std::sync::Arc;
@@ -71,11 +71,7 @@ async fn echo<S: AsyncRead + AsyncWrite + Unpin>(
         if length > max_frame {
             break;
         }
-        let mut size = HEADER + length;
-        if frame.len() < size {
-            frame.resize(size, 0);
-        }
-        frame[..HEADER].copy_from_slice(&header);
+        let mut size = prepare_frame(&mut frame, header);
         if stream.read_exact(&mut frame[HEADER..size]).await.is_err() {
             break;
         }
