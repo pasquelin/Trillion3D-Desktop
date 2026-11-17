@@ -377,8 +377,18 @@ d'agent qui attendaient ont été tranchés par le second questionnaire du 2026-
   correction (remplacer les préfixes de chemins au build, ou l'option `trim-paths`
   annoncée stable en Rust 1.101) est à décider, pour le design `application-native.md` (P7).
 - À la porte de P0 : la décision DEC-045 sur la version expérimentale, sur les chiffres du
-  lot 3 (rien en incrémental ; au plus 9 % à froid avec Cranelift, qui refuse le plancher
-  de CPU) ; et la sélection du niveau de CPU au lancement, renvoyée à P7 (écart à T-BUILD-2).
+  lot 3. Sur le squelette, elle ne gagne rien qui se lise : ni seule, ni avec le frontal
+  parallèle, ni avec Cranelift (−9 % à froid sur la configuration finale, dans le bruit ;
+  une perte en incrémental sur la charge du moteur, sur une seule paire de séries ; et il
+  refuse le plancher de CPU). Le canal stable est le défaut en vigueur, pas une décision
+  prise. Et la sélection du niveau de CPU au lancement, renvoyée à P7 (écart à T-BUILD-2).
+- À la porte de P0, relevé par la conformité du lot 3 : **la commande du banc est un
+  script bash** (`bench/temps-de-build/measure.sh` : verrou, attente d'une machine calme,
+  relevé des conditions), alors que DEC-010 dit que les outils s'écrivent en Rust. Il y a
+  un précédent, `tools/check.sh`. Ses conditions et ses réglages ne sortent qu'en texte, à
+  côté du JSON de l'outil (PIL-6, REG-10). Recommandation : porter cette logique dans
+  `cargo xtask build-time` en P1, quand le registre de commandes et de réglages existe ;
+  d'ici là, l'admettre comme l'est `tools/check.sh`.
 - À la porte de P0, deux points relevés par la conformité du lot 4 : `tools/check-conformite.sh`
   est écrit en français depuis la préparation (identifiants, commentaires, messages), ce
   que `07-conventions-rust.md` ne permet pas pour du code, et son en-tête dit encore
@@ -414,7 +424,7 @@ d'agent qui attendaient ont été tranchés par le second questionnaire du 2026-
 | 2026-11-17 | La règle « une feature Cargo compile sur les trois systèmes » n'est pas écrite : c'est une règle nouvelle, laissée au mainteneur. La CI et `tools/check.sh` construisent avec `--all-features` parce que la seule feature d'aujourd'hui, `instrumentation`, le permet ; le script dit quoi changer le jour où une feature sera liée à une plateforme. | `04-stack-imposee.md` isole les SDK propriétaires « derrière une option de compilation », sans dire laquelle. |
 | 2026-11-17 | `cargo xtask crate-graph` refuse tout paquet pris par un chemin hors du workspace : une dépendance déclarée par un membre, mais aussi un `[patch]` ou un `[replace]`, lus dans `Cargo.lock`. | DEC-061 et DEC-077. Vérifié sur un workspace d'essai avec `cargo-deny` 0.21.0 : son contrôle des sources ne regarde pas une dépendance par chemin, et son contrôle des licences saute une crate `publish = false` où qu'elle vive. |
 | 2026-11-17 | Un résultat de mesure enregistre en plus l'empreinte de chaque fichier modifié, l'état thermique avant et après, l'éditeur de liens et le compilateur C. Le dossier personnel n'y paraît jamais (`<home>`). | `05-criteres-chiffres.md`, « Conditions », et « ne jamais publier un chiffre non reproductible » ; relecture de conformité du lot 2. |
-| 2026-11-17 | Le lot 3 possède, en plus des fichiers du brief, la fiche du banc `bench/temps-de-build/README.md`, et traduit en anglais les commentaires français des trois fichiers de configuration. | `bench/README.md` : un banc a sa fiche ; `07-conventions-rust.md` : commentaires en anglais. |
+| 2026-11-17 | Le lot 3 possède, en plus des fichiers du brief, la fiche du banc `bench/temps-de-build/README.md` et la commande du banc `bench/temps-de-build/measure.sh`, et traduit en anglais les commentaires français des trois fichiers de configuration. | `bench/README.md` : un banc a sa fiche ; `07-conventions-rust.md` : commentaires en anglais. |
 | 2026-11-17 | Pour chiffrer ce que la version expérimentale ferait gagner (tâche 6), le lot 3 installe une nightly datée par rustup, hors de `rust-toolchain.toml`. | Brief P0, tâche 6 ; DEC-045 : le canal reste stable, le mainteneur décide sur les chiffres. |
 | 2026-11-17 | La liaison dynamique des crates du moteur n'est mesurée que dans ce que le squelette permet : aucune crate du moteur n'a encore de code à lier. Le lot 3 décrit le mécanisme et la commande à relancer en P1. | Brief P0, tâche 4 : « chaque choix porte son chiffre » ; un chiffre sur des crates vides ne dirait rien. Pratique des autres moteurs : liaison statique par défaut, liaison dynamique en option de développement. |
 | 2026-11-17 | Deux charges de mesure : « moteur » (`cargo build` simple, ce que C-1 chronomètre, sans édition de liens) et « exemple » (l'exemple instrumenté, seul exécutable du dépôt qui lie du code). En incrémental, la crate modifiée de la charge « exemple » est l'exemple lui-même. | `05-criteres-chiffres.md`, C-1 ; un éditeur de liens ou un backend ne se compare que là où quelque chose se lie. |
