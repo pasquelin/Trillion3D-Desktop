@@ -16,6 +16,15 @@ pub fn quantile(sorted: &[f64], q: f64) -> f64 {
     sorted[low] + (sorted[high] - sorted[low]) * (at - at.floor())
 }
 
+/// The median and the interquartile range of sorted values, the two numbers the noise rule
+/// reads.
+pub fn median_iqr(sorted: &[f64]) -> (f64, f64) {
+    (
+        quantile(sorted, 0.5),
+        quantile(sorted, 0.75) - quantile(sorted, 0.25),
+    )
+}
+
 /// The summary of durations in nanoseconds: count, mean, p50, p90, p99, p99.9, maximum, and
 /// the quartiles. The samples are sorted in place.
 pub fn durations(samples: &mut [u64]) -> Value {

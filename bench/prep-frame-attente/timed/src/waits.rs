@@ -121,7 +121,8 @@ impl Series {
     }
 
     /// The summary, the raw delays taken out for the raw file.
-    fn finish(mut self, id: &str, spins: bool, more: Value) -> (Value, Value) {
+    fn finish(mut self, id: &str, form: Form, more: Value) -> (Value, Value) {
+        let spins = matches!(form, Form::ParkThenSpin { .. });
         let raw = json!(self.lateness);
         let lateness = stats::durations(&mut self.lateness);
         let wall = self.wall.as_secs_f64();
@@ -137,8 +138,8 @@ impl Series {
             "cpu_share_of_a_core": if wall > 0.0 { self.cpu.as_secs_f64() / wall } else { 0.0 },
             "spin_share": if spins && wall > 0.0 { json!(self.tally.spin.as_secs_f64() / wall) } else { Value::Null },
         });
-        if let (Some(out), Some(more)) = (out.as_object_mut(), more.as_object()) {
-            out.extend(more.clone());
+        if let (Some(out), Value::Object(more)) = (out.as_object_mut(), more) {
+            out.extend(more);
         }
         (out, raw)
     }
@@ -260,10 +261,9 @@ fn measure(
             }
         }
         for ((id, form), s) in p.forms.iter().zip(all) {
-            let spins = matches!(form, Form::ParkThenSpin { .. });
             let (out, samples) = s.finish(
                 id,
-                spins,
+                *form,
                 json!({ "kind": "relative", "deadline_ns": deadline_ns }),
             );
             series.push(out);
@@ -278,7 +278,8 @@ fn measure(
             eprintln!("{}: grid {hz} Hz, {id}", p.load);
             let mut s = Series::new(capacity);
             let mut scratch = Tally::default();
-            let step = Duration::from_nanos(grid_offset_ns(1, hz));
+            let step_ns = grid_offset_ns(1, hz);
+            let step = Duration::from_nanos(step_ns);
             for _ in 0..p.warmup_waits {
                 wait(*form, Instant::now() + step, woken, &mut scratch);
             }
@@ -292,13 +293,11 @@ fn measure(
             }
             s.wall = t0.elapsed();
             s.cpu = thread_cpu()?.saturating_sub(cpu);
-            let step_ns = grid_offset_ns(1, hz);
             let missed = s.lateness.iter().filter(|&&l| l >= step_ns).count();
             let drift = drift(&s.lateness, hz);
-            let spins = matches!(form, Form::ParkThenSpin { .. });
             let (out, samples) = s.finish(
                 id,
-                spins,
+                *form,
                 json!({
                     "kind": "grid",
                     "grid_hz": hz,
@@ -333,11 +332,7 @@ fn drift(lateness: &[u64], hz: u64) -> Value {
     let part = |slice: &[u64]| {
         let mut sorted: Vec<f64> = slice.iter().map(|&x| x as f64).collect();
         sorted.sort_by(f64::total_cmp);
-        let (q1, q3) = (
-            stats::quantile(&sorted, 0.25),
-            stats::quantile(&sorted, 0.75),
-        );
-        (stats::quantile(&sorted, 0.5), q3 - q1)
+        stats::median_iqr(&sorted)
     };
     let (first, first_iqr) = part(&lateness[..tenth]);
     let (last, last_iqr) = part(&lateness[lateness.len() - tenth..]);

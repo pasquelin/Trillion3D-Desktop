@@ -6,49 +6,54 @@ use serde_json::Value;
 
 pub struct Reader<'a>(pub &'a Value);
 
-impl Reader<'_> {
-    fn field(&self, key: &str) -> Result<&Value, String> {
-        self.0
+fn owned_text(v: &Value) -> Option<String> {
+    v.as_str().map(str::to_owned)
+}
+
+impl<'a> Reader<'a> {
+    /// The field `key`, read by `read`; `kind` names what it must be, for the error.
+    fn one<T>(
+        &self,
+        key: &str,
+        kind: &str,
+        read: impl FnOnce(&'a Value) -> Option<T>,
+    ) -> Result<T, String> {
+        let field = self
+            .0
             .get(key)
-            .ok_or_else(|| format!("--params lacks '{key}'"))
+            .ok_or_else(|| format!("--params lacks '{key}'"))?;
+        read(field).ok_or_else(|| format!("--params: '{key}' is not {kind}"))
+    }
+
+    /// The list `key`, each value read by `read`; `kind` names what each must be.
+    fn list<T>(
+        &self,
+        key: &str,
+        kind: &str,
+        read: impl Fn(&Value) -> Option<T>,
+    ) -> Result<Vec<T>, String> {
+        self.one(key, "a list", Value::as_array)?
+            .iter()
+            .map(|v| {
+                read(v).ok_or_else(|| format!("--params: '{key}' holds a value that is not {kind}"))
+            })
+            .collect()
     }
 
     pub fn whole(&self, key: &str) -> Result<u64, String> {
-        self.field(key)?
-            .as_u64()
-            .ok_or_else(|| format!("--params: '{key}' is not a whole number"))
+        self.one(key, "a whole number", Value::as_u64)
     }
 
     pub fn wholes(&self, key: &str) -> Result<Vec<u64>, String> {
-        self.field(key)?
-            .as_array()
-            .ok_or_else(|| format!("--params: '{key}' is not a list"))?
-            .iter()
-            .map(|v| {
-                v.as_u64()
-                    .ok_or_else(|| format!("--params: '{key}' holds a value that is not whole"))
-            })
-            .collect()
+        self.list(key, "whole", Value::as_u64)
     }
 
     pub fn text(&self, key: &str) -> Result<String, String> {
-        self.field(key)?
-            .as_str()
-            .map(str::to_owned)
-            .ok_or_else(|| format!("--params: '{key}' is not text"))
+        self.one(key, "text", owned_text)
     }
 
     pub fn texts(&self, key: &str) -> Result<Vec<String>, String> {
-        self.field(key)?
-            .as_array()
-            .ok_or_else(|| format!("--params: '{key}' is not a list"))?
-            .iter()
-            .map(|v| {
-                v.as_str()
-                    .map(str::to_owned)
-                    .ok_or_else(|| format!("--params: '{key}' holds a value that is not text"))
-            })
-            .collect()
+        self.list(key, "text", owned_text)
     }
 }
 

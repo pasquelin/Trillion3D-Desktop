@@ -13,9 +13,9 @@
 //! counter, no lock; the main thread takes the first range and times each sample from the
 //! release of its first pass to the end of the last range of its last pass.
 
-use crate::nanos;
 use crate::params::Reader;
 use crate::stats::{self, Rng};
+use crate::{Line, nanos};
 use serde_json::{Value, json};
 use std::hint::black_box;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
@@ -168,10 +168,6 @@ fn cut<'a, T>(mut slice: &'a mut [T], lengths: &[(usize, usize)]) -> Vec<&'a mut
     pieces
 }
 
-/// A value alone on its cache line (see `wake.rs`).
-#[repr(align(128))]
-struct Line(AtomicU64);
-
 /// How a series is timed.
 struct Plan {
     samples: u64,
@@ -194,7 +190,6 @@ fn timed<C: Send>(
     let go = Line(AtomicU64::new(0));
     let done = Line(AtomicU64::new(0));
     let quit = AtomicBool::new(false);
-    let helpers = chunks.len() as u64 - 1;
     let mut chunks = chunks.into_iter();
     let Some((lo0, mut first)) = chunks.next() else {
         return Timed {
@@ -202,6 +197,8 @@ fn timed<C: Send>(
             passes_per_sample: 0,
         };
     };
+    // The chunks left after the main thread's: one helper thread each.
+    let helpers = chunks.len() as u64;
     thread::scope(|scope| {
         for (lo, mut chunk) in chunks {
             let (go, done, quit) = (&go, &done, &quit);
@@ -385,8 +382,8 @@ pub fn run(r: &Reader) -> Result<(Value, Value), String> {
             raw.push(json!({ "pass": pass, "n": n, "threads": t, "ns_per_pass": ns }));
             ns.sort_by(f64::total_cmp);
             let summary = stats::summary(&ns);
-            let median = stats::quantile(&ns, 0.5);
-            medians.push((median, summary["iqr"].as_f64().unwrap_or(0.0)));
+            let (median, iqr) = stats::median_iqr(&ns);
+            medians.push((median, iqr));
             let (read, written) = bytes(pass);
             out.push(json!({
                 "pass": pass,
@@ -409,7 +406,7 @@ pub fn run(r: &Reader) -> Result<(Value, Value), String> {
             else {
                 continue;
             };
-            let mut by_threads = of_pass.clone();
+            let mut by_threads = of_pass;
             by_threads.sort_by_key(|&k| cases[k].1);
             let flat = by_threads.iter().find(|&&k| {
                 stats::noise_verdict(medians[k].0, medians[k].1, medians[best].0, medians[best].1)
@@ -425,12 +422,13 @@ pub fn run(r: &Reader) -> Result<(Value, Value), String> {
         black_box(&data.out);
         black_box(&data.records);
     }
+    let per_entity = |pass: &str| {
+        let (read, written) = bytes(pass);
+        json!({ "read": read, "written": written })
+    };
     Ok((
         json!({
-            "bytes_per_entity": {
-                "D1": { "read": 2 * STATE_BYTES, "written": OUTPUT_BYTES },
-                "D2": { "read": SOURCE_BYTES, "written": RECORD_BYTES },
-            },
+            "bytes_per_entity": { "D1": per_entity("D1"), "D2": per_entity("D2") },
             "record_size": std::mem::size_of::<Record>(),
             "record_align": std::mem::align_of::<Record>(),
             "series": out,

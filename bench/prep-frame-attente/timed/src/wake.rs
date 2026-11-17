@@ -12,7 +12,7 @@
 
 use crate::params::Reader;
 use crate::stats::{self, Rng};
-use crate::{load, nanos};
+use crate::{Line, load, nanos};
 use serde_json::{Value, json};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc::{Receiver, RecvTimeoutError, SyncSender, sync_channel};
@@ -38,12 +38,6 @@ fn mechanism(id: &str) -> Result<Mechanism, String> {
         _ => Err(format!("unknown wake '{id}'")),
     }
 }
-
-/// A value alone on its cache line, so that the conductor spinning on one does not slow the
-/// writes to another. 128 bytes: the line of the reference machine's cores, and twice that of
-/// most others, so never too small.
-#[repr(align(128))]
-struct Line(AtomicU64);
 
 struct Shared {
     /// Number of wakes the waker has issued.

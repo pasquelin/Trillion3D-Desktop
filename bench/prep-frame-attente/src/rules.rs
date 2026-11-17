@@ -31,16 +31,21 @@ fn f(v: &Value) -> Option<f64> {
     v.as_f64()
 }
 
+/// The series of one launch of the timed program.
+fn launch_series(launch: &Value) -> Vec<&Value> {
+    launch["result"]["series"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .collect()
+}
+
 /// The series of part A, each with its load.
 fn a_series(a: &[Value]) -> Vec<(&str, &Value)> {
     a.iter()
         .flat_map(|launch| {
             let load = launch["result"]["load"].as_str().unwrap_or("");
-            launch["result"]["series"]
-                .as_array()
-                .into_iter()
-                .flatten()
-                .map(move |s| (load, s))
+            launch_series(launch).into_iter().map(move |s| (load, s))
         })
         .collect()
 }
@@ -178,17 +183,8 @@ fn q_w2(a: &[Value]) -> Value {
     })
 }
 
-/// The series of part B.
-fn b_series(b: &Value) -> Vec<&Value> {
-    b["result"]["series"]
-        .as_array()
-        .into_iter()
-        .flatten()
-        .collect()
-}
-
 fn q_w3(b: &Value) -> Value {
-    let b1: Vec<&Value> = b_series(b)
+    let b1: Vec<&Value> = launch_series(b)
         .into_iter()
         .filter(|s| s["wake"] == "B1")
         .collect();
@@ -225,7 +221,7 @@ fn q_w3(b: &Value) -> Value {
 }
 
 fn q_w4(b: &Value) -> Value {
-    let all = b_series(b);
+    let all = launch_series(b);
     let mut out = Vec::new();
     for s in all.iter().filter(|s| s["wake"] != "B1") {
         let Some(b1) = all.iter().find(|x| {
@@ -235,7 +231,7 @@ fn q_w4(b: &Value) -> Value {
         };
         let (c1, c) = (&b1["waker_cost_ns"], &s["waker_cost_ns"]);
         let verdict = match (f(&c1["p50"]), f(&c1["iqr"]), f(&c["p50"]), f(&c["iqr"])) {
-            (Some(m1), Some(i1), Some(m), Some(i)) => json!(match crate_noise(m1, i1, m, i) {
+            (Some(m1), Some(i1), Some(m), Some(i)) => json!(match noise_verdict(m1, i1, m, i) {
                 "a lower" => "B1 cheaper",
                 "b lower" => "B1 dearer",
                 other => other,
@@ -257,8 +253,8 @@ fn q_w4(b: &Value) -> Value {
     })
 }
 
-/// The noise rule (DEC-103), as in the timed program.
-fn crate_noise(a: f64, iqr_a: f64, b: f64, iqr_b: f64) -> &'static str {
+/// The noise rule (DEC-103), as in the timed program (`timed/src/stats.rs`, another crate).
+fn noise_verdict(a: f64, iqr_a: f64, b: f64, iqr_b: f64) -> &'static str {
     if (a - b).abs() <= 2.0 * iqr_a.max(iqr_b) {
         "in the noise"
     } else if a < b {
@@ -334,11 +330,7 @@ fn q_w6(a: &[Value]) -> Value {
 }
 
 fn q_w7(s: &Settings, d: &Value) -> Value {
-    let series: Vec<&Value> = d["result"]["series"]
-        .as_array()
-        .into_iter()
-        .flatten()
-        .collect();
+    let series = launch_series(d);
     let at = |pass: &str, threads: u64| -> Option<f64> {
         series
             .iter()
@@ -359,6 +351,7 @@ fn q_w7(s: &Settings, d: &Value) -> Value {
         json!({ "threads": threads, "ns_per_pass_median": ns, "ms_per_second_at_step_rate": per_second(ns) })
     };
     let publication = at("D2", s.frame_workers);
+    let d2_fastest = fastest("D2");
     json!({
         "rule": "the time of the 'processor at every image' path at 10^6 entities, times the step rate, is published; the publication of 10^6 entities must hold under 1.5 ms on all the frame workers, otherwise the design says so before the gate and proposes the 'double-buffered columns' amendment",
         "step_rate_hz": s.steps_per_second,
@@ -370,7 +363,7 @@ fn q_w7(s: &Settings, d: &Value) -> Value {
         },
         "d2_publication_on_the_frame_workers_ns": publication,
         "d2_publication_at_most_1_5_ms": publication.map(|v| v <= PUBLICATION_NS),
-        "d2_fastest": { "threads": fastest("D2"), "ns_per_pass_median": fastest("D2").and_then(|t| at("D2", t)) },
+        "d2_fastest": { "threads": d2_fastest, "ns_per_pass_median": d2_fastest.and_then(|t| at("D2", t)) },
     })
 }
 

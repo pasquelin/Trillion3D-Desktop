@@ -24,7 +24,14 @@ mod wake;
 use params::Reader;
 use serde_json::{Value, json};
 use std::process::ExitCode;
+use std::sync::atomic::AtomicU64;
 use std::time::Duration;
+
+/// A value alone on its cache line, so that a thread spinning on one does not slow the writes
+/// to another. 128 bytes: the line of the reference machine's cores, and twice that of most
+/// others, so never too small.
+#[repr(align(128))]
+pub struct Line(pub AtomicU64);
 
 /// A duration in whole nanoseconds; a duration past 584 years is held at the largest.
 pub fn nanos(d: Duration) -> u64 {
@@ -40,6 +47,7 @@ pub fn thread_cpu() -> Result<Duration, String> {
 
 /// What this build was compiled for.
 fn compiled() -> Value {
+    let sleeper = spin_sleep::SpinSleeper::default();
     json!({
         "debug_assertions": cfg!(debug_assertions),
         "target_features": {
@@ -48,8 +56,8 @@ fn compiled() -> Value {
             "i8mm": cfg!(target_feature = "i8mm"),
         },
         "spin_sleep_default": {
-            "native_accuracy_ns": spin_sleep::SpinSleeper::default().native_accuracy_ns(),
-            "spin_strategy": format!("{:?}", spin_sleep::SpinSleeper::default().spin_strategy()),
+            "native_accuracy_ns": sleeper.native_accuracy_ns(),
+            "spin_strategy": format!("{:?}", sleeper.spin_strategy()),
         },
         "available_parallelism": std::thread::available_parallelism().map(usize::from).ok(),
     })

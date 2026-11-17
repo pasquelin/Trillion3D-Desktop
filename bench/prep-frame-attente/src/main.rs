@@ -374,8 +374,8 @@ fn read_top(text: &str, pid: u32, interval_s: u64) -> Value {
         _ => (rows.len().saturating_sub(1) as u64 * interval_s, "interval"),
     };
     let span = span as f64;
-    let per_second = |name: &str| -> Value {
-        let values = column(name);
+    let (csw, idlew) = (column("csw"), column("idlew"));
+    let per_second = |values: &[Option<f64>]| -> Value {
         match (
             values.first().copied().flatten(),
             values.last().copied().flatten(),
@@ -388,11 +388,11 @@ fn read_top(text: &str, pid: u32, interval_s: u64) -> Value {
         "samples": rows.len(),
         "span_seconds": span,
         "span_from": span_from,
-        "context_switches_per_second": per_second("csw"),
-        "idle_wakeups_per_second": per_second("idlew"),
+        "context_switches_per_second": per_second(&csw),
+        "idle_wakeups_per_second": per_second(&idlew),
         "cpu_percent": column("cpu"),
-        "csw": column("csw"),
-        "idlew": column("idlew"),
+        "csw": csw,
+        "idlew": idlew,
         "instrs": column("instrs"),
         "cycles": column("cycles"),
     })

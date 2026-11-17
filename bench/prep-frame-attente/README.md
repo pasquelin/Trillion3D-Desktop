@@ -59,7 +59,7 @@ l'implémentation (`bench/frame-pipeline`, §12 du design).
 | `W1` | W1 | `std::thread::park_timeout(échéance − maintenant)` | oui |
 | `W2` | W2 | `std::thread::sleep(échéance − maintenant)` (témoin) | non |
 | `W3-25`, `W3-50`, `W3-100`, `W3-200`, `W3-500` | W3, marges 25 à 500 µs | W1 jusqu'à `échéance − marge`, puis une boucle `std::hint::spin_loop()` qui relit `Instant::now()` et une valeur atomique « réveil demandé » (lecture relâchée) | oui |
-| `W4-default` | W4, `SpinSleeper::default()` | `spin_sleep` : `sleep_until(échéance)` ; sous macOS, sommeil de `échéance − 125 µs` puis boucle qui **cède le cœur** (`yield_now`) — le défaut lu et relevé à chaque build (`result.compiled.spin_sleep_default`) | non |
+| `W4-default` | W4, `SpinSleeper::default()` | `spin_sleep` : `sleep_until(échéance)` ; sous macOS, `std::thread::sleep` (comme W2, pas `park_timeout` comme W3) jusqu'à `échéance − 125 µs`, puis boucle qui relit `Instant::now()` et **cède le cœur** (`yield_now`) — le défaut lu et relevé à chaque build (`result.compiled.spin_sleep_default`) | non |
 | `W4-spin-hint` | W4, `SpinStrategy::SpinLoopHint` | le même sommeil, puis boucle `spin_loop()` | non |
 
 Règle commune à toutes les formes, pour l'équité : si l'appel qui dort revient avant
@@ -89,7 +89,7 @@ réveil est compté (`spurious_returns`) et le conducteur se rendort.
 | `serde_json` | 1.0.154 | les deux projets | MIT OR Apache-2.0 (et ses dépendances, déjà admises) |
 | `bench-runner` | `bench/shared/` | la commande | celle du dépôt |
 
-Toutes épinglées (`=`) et figées par les deux `Cargo.lock` ; `cargo deny check bans licenses
+Les trois paquets du registre sont épinglés (`=`), et toute la chaîne figée par les deux `Cargo.lock` ; `cargo deny check bans licenses
 sources` passe sur les deux projets (`tools/check.sh bench`). `cpu-time` lit le temps CPU par
 `clock_gettime(CLOCK_THREAD_CPUTIME_ID)` et `CLOCK_PROCESS_CPUTIME_ID` ; le banc ne le lit
 que hors des appels mesurés (avant et après une tranche d'attentes). La demande laissait le
