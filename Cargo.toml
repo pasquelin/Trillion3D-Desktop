@@ -106,6 +106,21 @@ incremental = true
 opt-level = 3
 debug = false
 
+# Except the crates that only drive a build script: they run once per build, for a few
+# milliseconds, and optimising them is paid on every cold build. `build-override` cannot
+# say it, since the table above takes precedence over it. Measured in P0: `cc` and its
+# dependencies at level 3 were 2 s of the 5.4 s of a cold build of the instrumented
+# example, on its critical path; at level 0 the cold build is 28 % shorter. To be
+# measured again in P1, when procedural macros bring their own build-time crates.
+[profile.dev.package.cc]
+opt-level = 0
+
+[profile.dev.package.find-msvc-tools]
+opt-level = 0
+
+[profile.dev.package.shlex]
+opt-level = 0
+
 # release: imposed by the brief (T-BUILD-1). Not to be changed without a decision of the
 # maintainer. `strip`: shipped code is not readable, the symbols are removed (DEC-067).
 # The profile of a shipped game belongs to the game's project: `application-native.md`
