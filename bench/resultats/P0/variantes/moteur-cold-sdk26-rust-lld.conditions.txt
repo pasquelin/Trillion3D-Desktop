@@ -1,0 +1,36 @@
+date_utc: 2026-11-17T01:16:42Z
+commit: ff7bc3cf6cfdf883f4e718a680b297a4e6e0a462
+env: RUSTUP_TOOLCHAIN= SDKROOT=/Library/Developer/CommandLineTools/SDKs/MacOSX26.5.sdk CI=
+command: cargo xtask build-time cold -- --config target.aarch64-apple-darwin.rustflags=["-C","linker=rust-lld"]
+-- pmset -g batt
+Now drawing from 'AC Power'
+ -InternalBattery-0 (id=22610019)	80%; AC attached; not charging present: true
+-- pmset -g | grep powermode
+ powermode            2
+-- pmset -g therm
+Note: No thermal warning level has been recorded
+Note: No performance warning level has been recorded
+Note: No CPU power status has been recorded
+-- ps -Ao %cpu,comm -r | head -8 (before)
+ %CPU COMM
+100.2 /System/Library/Frameworks/CoreServices.framework/Versions/A/Frameworks/FSEvents.framework/Versions/A/Support/fseventsd
+ 58.3 /System/Library/Frameworks/CoreServices.framework/Versions/A/Frameworks/Metadata.framework/Versions/A/Support/corespotlightd
+ 38.3 /Applications/Warp.app/Contents/MacOS/stable
+ 36.5 /System/Library/Frameworks/Virtualization.framework/Versions/A/XPCServices/com.apple.Virtualization.VirtualMachine.xpc/Contents/MacOS/com.apple.Virtualization.VirtualMachine
+ 14.8 /Applications/WebStorm.app/Contents/MacOS/webstorm
+ 11.5 /Applications/Docker.app/Contents/MacOS/Docker Desktop.app/Contents/Frameworks/Docker Desktop Helper (Renderer).app/Contents/MacOS/Docker Desktop Helper (Renderer)
+  9.9 /Applications/Docker.app/Contents/MacOS/com.docker.backend
+-- exit status: 0, wall time of the whole measure: 3 s
+-- pmset -g therm (after)
+Note: No thermal warning level has been recorded
+Note: No performance warning level has been recorded
+Note: No CPU power status has been recorded
+-- ps -Ao %cpu,comm -r | head -8 (after)
+ %CPU COMM
+105.0 /Applications/WebStorm.app/Contents/MacOS/webstorm
+ 93.0 /System/Library/Frameworks/CoreServices.framework/Versions/A/Frameworks/FSEvents.framework/Versions/A/Support/fseventsd
+ 59.5 /System/Library/Frameworks/CoreServices.framework/Versions/A/Frameworks/Metadata.framework/Versions/A/Support/corespotlightd
+ 52.0 /System/Library/Frameworks/Virtualization.framework/Versions/A/XPCServices/com.apple.Virtualization.VirtualMachine.xpc/Contents/MacOS/com.apple.Virtualization.VirtualMachine
+ 51.7 /Applications/Warp.app/Contents/MacOS/stable
+ 15.6 /System/Library/Frameworks/CoreServices.framework/Versions/A/Frameworks/Metadata.framework/Versions/A/Support/mds
+ 15.6 /System/Library/CoreServices/Finder.app/Contents/MacOS/Finder

@@ -20,21 +20,23 @@ Chantier demandé : $ARGUMENTS
    le permet. Jamais deux bancs en même temps ; jamais deux agents sur le même fichier.
    Lance chaque `implementeur` avec l'isolation par arbre de travail git (DEC-062) : un
    lot, un arbre, une branche `lot/…`, sur laquelle il committe. Un arbre part du dernier
-   commit de `main` : si le design validé ou les briefs n'y sont pas committés,
+   commit de `develop` (DEC-089) : si le design validé ou les briefs n'y sont pas committés,
    committe-les toi-même (DEC-079), sans toucher au bloc « Validation ».
 5. Chaque livraison de code passe par `/full-review` (DEC-078). C'est toi qui le lances,
    pas l'agent qui a écrit le code : dans l'arbre du lot, avec `--base` au commit de
-   `main` d'où le lot est parti. Les performances y sont prioritaires (DEC-080) : un
+   `develop` d'où le lot est parti. Les performances y sont prioritaires (DEC-080) : un
    défaut de performance relevé se corrige, il ne se note pas. Renvoie les corrections à
    l'implémenteur, qui les vérifie et les committe sur sa branche, puis confie le code
    final au sous-agent `conformite`. Un banc que la relecture corrige est relancé avant le
    rapport.
 6. Un lot qui a passé la relecture complète, la conformité et les contrôles se fusionne :
-   fusionne sa branche dans `main` toi-même, repasse les contrôles sur `main`, mets
-   `docs/plan/ETAT.md` à jour, committe, pousse `main` (DEC-085 : `main` seulement, jamais
-   en force), puis lance le lot suivant (DEC-079). Tu ne rends pas la main pour demander
+   fusionne sa branche dans `develop` toi-même, repasse les contrôles sur `develop`, mets
+   `docs/plan/ETAT.md` à jour, committe, pousse `develop` (DEC-085, DEC-089 : `develop`
+   seulement, jamais en force), puis lance le lot suivant (DEC-079). Tu ne rends pas la main pour demander
    un commit, une fusion ou ce push.
-7. Arrête-toi à la première porte STOP : mets `docs/plan/ETAT.md` à jour et rends la main
+7. À la fin du chantier, avant la porte, fusionne `develop` dans `main` et pousse `main`
+   (DEC-089). Regarde la CI, corrige si elle échoue, écris son résultat dans le rapport.
+8. Arrête-toi à la première porte STOP : mets `docs/plan/ETAT.md` à jour et rends la main
    avec ce qui est fait, ce qui ne l'est pas, le compte rendu de chaque relecture
    complète, et ce que le mainteneur doit valider.
 

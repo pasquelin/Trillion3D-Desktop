@@ -1,0 +1,36 @@
+date_utc: 2026-11-17T01:22:45Z
+commit: ff7bc3cf6cfdf883f4e718a680b297a4e6e0a462
+env: RUSTUP_TOOLCHAIN=nightly-2026-11-16 SDKROOT= CI=
+command: cargo xtask build-time cold 
+-- pmset -g batt
+Now drawing from 'AC Power'
+ -InternalBattery-0 (id=22610019)	80%; AC attached; not charging present: true
+-- pmset -g | grep powermode
+ powermode            2
+-- pmset -g therm
+Note: No thermal warning level has been recorded
+Note: No performance warning level has been recorded
+Note: No CPU power status has been recorded
+-- ps -Ao %cpu,comm -r | head -8 (before)
+ %CPU COMM
+ 64.0 /Applications/Warp.app/Contents/MacOS/stable
+ 54.3 /System/Library/Frameworks/CoreServices.framework/Versions/A/Frameworks/FSEvents.framework/Versions/A/Support/fseventsd
+ 36.3 /System/Library/Frameworks/Virtualization.framework/Versions/A/XPCServices/com.apple.Virtualization.VirtualMachine.xpc/Contents/MacOS/com.apple.Virtualization.VirtualMachine
+ 10.8 /usr/libexec/sysmond
+  7.9 <home>/.local/bin/claude
+  7.5 /System/Library/PrivateFrameworks/SkyLight.framework/Resources/WindowServer
+  7.4 /System/Library/CoreServices/Finder.app/Contents/MacOS/Finder
+-- exit status: 0, wall time of the whole measure: 4 s
+-- pmset -g therm (after)
+Note: No thermal warning level has been recorded
+Note: No performance warning level has been recorded
+Note: No CPU power status has been recorded
+-- ps -Ao %cpu,comm -r | head -8 (after)
+ %CPU COMM
+123.0 /System/Library/Frameworks/CoreServices.framework/Versions/A/Frameworks/FSEvents.framework/Versions/A/Support/fseventsd
+ 98.9 /Applications/Warp.app/Contents/MacOS/stable
+ 27.2 /System/Library/Frameworks/Virtualization.framework/Versions/A/XPCServices/com.apple.Virtualization.VirtualMachine.xpc/Contents/MacOS/com.apple.Virtualization.VirtualMachine
+ 17.4 /System/Library/Frameworks/CoreServices.framework/Versions/A/Frameworks/Metadata.framework/Versions/A/Support/mds
+ 14.1 /System/Library/CoreServices/Finder.app/Contents/MacOS/Finder
+ 13.8 /Applications/WebStorm.app/Contents/MacOS/webstorm
+ 12.9 /System/Library/Frameworks/CoreServices.framework/Versions/A/Frameworks/Metadata.framework/Versions/A/Support/mds_stores

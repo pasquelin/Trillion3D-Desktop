@@ -1,0 +1,339 @@
+//! The result of a measure: its statistics, and the JSON document that carries them with
+//! everything needed to replay the measure.
+
+use std::num::NonZeroUsize;
+use std::path::Path;
+use std::time::Duration;
+
+use super::builder::Builder;
+use super::layout::text_of;
+use super::probe::{Modification, names};
+use crate::cli;
+use crate::error::Result;
+use crate::json::Value;
+use crate::provenance::{Provenance, without_home};
+use crate::workspace::Workspace;
+
+/// Identifier and version of the result format. A program that reads a result checks it.
+const RESULT_FORMAT: &str = "t3dd.build-time.v1";
+
+/// What the paths of a result are relative to, said in the result itself.
+const PATH_ANCHOR: &str = "workspace root";
+
+/// What a trial compiled.
+#[derive(Debug)]
+pub(super) enum Compiled {
+    /// Every unit of the build, as a cold trial must: they are counted, not named.
+    Every,
+    /// These units, named.
+    Named(Vec<String>),
+}
+
+/// One timed build.
+#[derive(Debug)]
+pub(super) struct Trial {
+    /// How long the build took.
+    pub(super) duration: Duration,
+    /// What it compiled.
+    pub(super) compiled: Compiled,
+}
+
+/// The timed builds of a measure, in order. There is always at least one: a measure runs
+/// as many as it is asked, and it is never asked for none.
+#[derive(Debug)]
+pub(super) struct Trials(Vec<Trial>);
+
+impl Trials {
+    /// Runs `count` trials, numbered from one, and stops at the first that fails.
+    ///
+    /// Nothing is reserved from `count`, a value the user typed: a typo there stops at
+    /// the first trial that fails, not at an allocation.
+    pub(super) fn run(
+        count: NonZeroUsize,
+        mut trial: impl FnMut(usize) -> Result<Trial>,
+    ) -> Result<Self> {
+        let mut trials = Vec::new();
+        for index in 1..=count.get() {
+            trials.push(trial(index)?);
+        }
+        Ok(Self(trials))
+    }
+}
+
+/// What a measure observed.
+#[derive(Debug)]
+pub(super) struct Outcome {
+    /// The timed builds.
+    pub(super) trials: Trials,
+    /// The lines the system printed on the thermal state of the machine, before the
+    /// trials and after them; `None` where it is not read.
+    pub(super) thermal_state: [Option<Vec<String>>; 2],
+    /// Number of units of a full build.
+    pub(super) units: usize,
+    /// Number of members of the workspace a full build covers.
+    pub(super) members_built: usize,
+    /// Indices of the members that depend on the modified crate and that the build
+    /// covers, sorted: the dependents an incremental trial may compile. Empty for the
+    /// other measures.
+    pub(super) dependents_built: Vec<usize>,
+}
+
+/// The statistics of the trials of a measure.
+#[derive(Debug)]
+struct Summary {
+    /// The median: the middle trial, or the mean of the two middle ones.
+    median: Duration,
+    /// The shortest trial.
+    min: Duration,
+    /// The longest trial.
+    max: Duration,
+}
+
+impl Summary {
+    fn of(trials: &Trials) -> Self {
+        let mut durations: Vec<Duration> = trials.0.iter().map(|trial| trial.duration).collect();
+        durations.sort_unstable();
+        let count = durations.len();
+        // `Trials` is never empty, so every index below is in bounds. Of an odd number, the
+        // two middle trials are the same one, and their mean is it.
+        let lower = durations[(count - 1) / 2];
+        let upper = durations[count / 2];
+        Self {
+            median: (lower + upper) / 2,
+            min: durations[0],
+            max: durations[count - 1],
+        }
+    }
+}
+
+/// Everything the result of a measure is written from.
+pub(super) struct ResultDocument<'a> {
+    /// What ran its builds: what the measure was asked to do, and where it worked.
+    pub(super) builder: &'a Builder<'a>,
+    /// The workspace measured.
+    pub(super) workspace: &'a Workspace,
+    /// Where and when it ran.
+    pub(super) provenance: &'a Provenance,
+    /// What the incremental measure modified.
+    pub(super) modification: Option<&'a Modification>,
+    /// What the measure observed.
+    pub(super) outcome: &'a Outcome,
+    /// The home directory of the user, written as a label wherever a path of the result
+    /// would show it.
+    pub(super) home: Option<&'a Path>,
+}
+
+impl ResultDocument<'_> {
+    /// The command that replays the measure from the workspace root.
+    fn replay_command(&self) -> Result<String> {
+        // From the root, the build directory is the one the measure used, as it is shown.
+        let build = text_of(&self.builder.layout.build)?;
+        Ok(cli::replay_command(self.builder.options, build, self.home))
+    }
+
+    fn parameters(&self) -> Result<Value> {
+        let home = self.home;
+        let options = self.builder.options;
+        let mut parameters = vec![
+            ("trials", Value::count(options.trials.get())),
+            ("profile", Value::string(options.profile.as_str())),
+        ];
+        if let Some(modification) = self.modification {
+            let dependents = names(self.workspace, &self.outcome.dependents_built);
+            parameters.extend([
+                (
+                    "modified_crate",
+                    Value::string(modification.crate_name.as_str()),
+                ),
+                ("modified_file", Value::string(text_of(&modification.file)?)),
+                (
+                    "modified_crate_dependents",
+                    Value::strings(dependents.iter().map(String::as_str)),
+                ),
+                ("allow_dependents", Value::Bool(options.allow_dependents)),
+            ]);
+        }
+        parameters.extend([
+            (
+                "keep_build_directory",
+                Value::Bool(options.keep_build_directory),
+            ),
+            (
+                "build_directory",
+                Value::string(without_home(text_of(&self.builder.layout.build)?, home)),
+            ),
+            (
+                "cargo_arguments",
+                Value::Array(
+                    options
+                        .cargo_arguments
+                        .iter()
+                        .map(|argument| Value::string(without_home(argument, home)))
+                        .collect(),
+                ),
+            ),
+        ]);
+        Ok(Value::object(parameters))
+    }
+
+    /// The result, as a JSON document. The home directory of the user is written as a
+    /// label wherever a path would show it: a build directory placed there is replayed
+    /// once the label is replaced.
+    pub(super) fn to_json(&self) -> Result<Value> {
+        let outcome = self.outcome;
+        let summary = Summary::of(&outcome.trials);
+        let trials = outcome
+            .trials
+            .0
+            .iter()
+            .map(|trial| {
+                let count = match &trial.compiled {
+                    Compiled::Every => outcome.units,
+                    Compiled::Named(units) => units.len(),
+                };
+                let mut members = vec![
+                    ("seconds", Value::seconds(trial.duration)),
+                    ("compiled_units", Value::count(count)),
+                ];
+                if let Compiled::Named(units) = &trial.compiled {
+                    members.push((
+                        "rebuilt_units",
+                        Value::strings(units.iter().map(String::as_str)),
+                    ));
+                }
+                Value::object(members)
+            })
+            .collect();
+
+        let mut result = vec![
+            ("format", Value::string(RESULT_FORMAT)),
+            (
+                "measure",
+                Value::string(self.builder.options.measure.name()),
+            ),
+            ("command", Value::string(self.replay_command()?)),
+            (
+                "measured_command",
+                Value::string(self.builder.command_line(self.home)?),
+            ),
+            ("paths_relative_to", Value::string(PATH_ANCHOR)),
+        ];
+        result.extend(self.provenance.to_json());
+        result.extend([
+            ("parameters", self.parameters()?),
+            (
+                "workspace",
+                Value::object([
+                    (
+                        "members_total",
+                        Value::count(self.workspace.members().len()),
+                    ),
+                    ("members_built", Value::count(outcome.members_built)),
+                    ("units", Value::count(outcome.units)),
+                ]),
+            ),
+            ("trials", Value::Array(trials)),
+            (
+                "thermal_state",
+                Value::object([
+                    ("before_trials", lines(&outcome.thermal_state[0])),
+                    ("after_trials", lines(&outcome.thermal_state[1])),
+                ]),
+            ),
+            (
+                "seconds",
+                Value::object([
+                    ("median", Value::seconds(summary.median)),
+                    ("min", Value::seconds(summary.min)),
+                    ("max", Value::seconds(summary.max)),
+                ]),
+            ),
+        ]);
+        Ok(Value::object(result))
+    }
+}
+
+/// Lines read from the system, as they were printed; `null` when they were not read.
+fn lines(read: &Option<Vec<String>>) -> Value {
+    read.as_ref().map_or(Value::Null, |lines| {
+        Value::strings(lines.iter().map(String::as_str))
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn summary_of(milliseconds: &[u64]) -> (Duration, Duration, Duration) {
+        let trials = Trials(
+            milliseconds
+                .iter()
+                .map(|&duration| Trial {
+                    duration: Duration::from_millis(duration),
+                    compiled: Compiled::Every,
+                })
+                .collect(),
+        );
+        let summary = Summary::of(&trials);
+        (summary.median, summary.min, summary.max)
+    }
+
+    fn milliseconds(median: u64, min: u64, max: u64) -> (Duration, Duration, Duration) {
+        (
+            Duration::from_millis(median),
+            Duration::from_millis(min),
+            Duration::from_millis(max),
+        )
+    }
+
+    #[test]
+    fn takes_the_middle_trial_of_an_odd_number() {
+        assert_eq!(
+            summary_of(&[500, 100, 900, 300, 200]),
+            milliseconds(300, 100, 900)
+        );
+        assert_eq!(summary_of(&[40]), milliseconds(40, 40, 40));
+    }
+
+    #[test]
+    fn takes_the_mean_of_the_two_middle_trials_of_an_even_number() {
+        assert_eq!(
+            summary_of(&[400, 100, 300, 200]),
+            milliseconds(250, 100, 400)
+        );
+        assert_eq!(
+            summary_of(&[7, 4]),
+            (
+                Duration::from_micros(5_500),
+                Duration::from_millis(4),
+                Duration::from_millis(7),
+            )
+        );
+    }
+
+    #[test]
+    fn never_reports_the_best_trial_as_the_result() {
+        // One fast trial among slow ones does not pull the median down.
+        assert_eq!(
+            summary_of(&[900, 900, 10, 900, 900]),
+            milliseconds(900, 10, 900)
+        );
+    }
+
+    #[test]
+    fn stops_at_the_first_trial_that_fails() {
+        let mut ran = 0;
+        let trials = Trials::run(NonZeroUsize::MIN.saturating_add(2), |index| {
+            ran += 1;
+            if index == 2 {
+                return Err(crate::error::Error::ClockBeforeEpoch);
+            }
+            Ok(Trial {
+                duration: Duration::ZERO,
+                compiled: Compiled::Every,
+            })
+        });
+        assert!(trials.is_err());
+        assert_eq!(ran, 2);
+    }
+}

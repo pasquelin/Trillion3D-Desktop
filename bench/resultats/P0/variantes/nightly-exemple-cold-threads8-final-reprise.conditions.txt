@@ -1,0 +1,37 @@
+waited for a quieter machine: 0 s (top process then at 121 %)
+date_utc: 2026-11-17T01:39:44Z
+commit: 68e1c233e2b3316db0b09270cccfd92dbf63172e
+env: RUSTUP_TOOLCHAIN=nightly-2026-11-16 SDKROOT= CI=
+command: cargo xtask build-time cold -- --package p0-profilage --features instrumentation --config target.aarch64-apple-darwin.rustflags=["-Z","threads=8"]
+-- pmset -g batt
+Now drawing from 'AC Power'
+ -InternalBattery-0 (id=22610019)	80%; AC attached; not charging present: true
+-- pmset -g | grep powermode
+ powermode            2
+-- pmset -g therm
+Note: No thermal warning level has been recorded
+Note: No performance warning level has been recorded
+Note: No CPU power status has been recorded
+-- ps -Ao %cpu,comm -r | head -8 (before)
+ %CPU COMM
+121.2 node
+108.0 /opt/homebrew/Cellar/node/26.9.0/bin/node
+107.9 /opt/homebrew/Cellar/node/26.9.0/bin/node
+103.3 /opt/homebrew/Cellar/node/26.9.0/bin/node
+ 98.7 /opt/homebrew/Cellar/node/26.9.0/bin/node
+ 40.4 /sbin/launchd
+ 20.4 /System/Library/Frameworks/Virtualization.framework/Versions/A/XPCServices/com.apple.Virtualization.VirtualMachine.xpc/Contents/MacOS/com.apple.Virtualization.VirtualMachine
+-- exit status: 0, wall time of the whole measure: 24 s
+-- pmset -g therm (after)
+Note: No thermal warning level has been recorded
+Note: No performance warning level has been recorded
+Note: No CPU power status has been recorded
+-- ps -Ao %cpu,comm -r | head -8 (after)
+ %CPU COMM
+138.4 node
+ 99.3 /opt/homebrew/Cellar/node/26.9.0/bin/node
+ 20.0 /Applications/Warp.app/Contents/MacOS/stable
+ 14.5 /System/Library/Frameworks/CoreServices.framework/Versions/A/Frameworks/FSEvents.framework/Versions/A/Support/fseventsd
+ 11.2 /System/Library/Frameworks/Virtualization.framework/Versions/A/XPCServices/com.apple.Virtualization.VirtualMachine.xpc/Contents/MacOS/com.apple.Virtualization.VirtualMachine
+ 10.1 /System/Library/PrivateFrameworks/SkyLight.framework/Resources/WindowServer
+  5.5 <home>/.local/bin/claude

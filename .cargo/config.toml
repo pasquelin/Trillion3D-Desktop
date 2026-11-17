@@ -1,18 +1,44 @@
-# Configuration Cargo du workspace.
+# Cargo configuration of the workspace.
 #
-# Niveaux de CPU (T-BUILD-2) : un build par niveau, sélection au lancement.
-# Ici, le plancher par cible. Le build « banc » de la machine de référence et le
-# niveau x86-64-v3 sont produits par l'outillage de P0.
+# Each choice below either comes from the measures of P0 or says that it was not
+# measured; the figures, the commands and the commits are in bench/temps-de-build/README.md.
+# The skeleton links one small executable only: each choice is to be measured again in
+# P1, once the engine has code.
 
+# --- CPU levels (T-BUILD-2) --------------------------------------------------
+# One build per level. What is turned on here is the floor of each target, nothing else:
+# `apple-m1` runs on every Apple silicon Mac. For Apple, P0 recommends instead one
+# executable at the floor with kernels chosen at run time; P7 decides.
+#
+# A bench builds at the level of the reference machine (an M2 Max: `apple-m2`, which is
+# also what `native` selects there). Arrays given by `--config` are added after the ones
+# of this file, and the last `target-cpu` wins; a build directory of its own keeps the
+# floor's build from being invalidated:
+#
+#   cargo build --profile release --target-dir target/apple-m2 \
+#     --config 'target.aarch64-apple-darwin.rustflags=["-C","target-cpu=apple-m2"]'
+#
+# `RUSTFLAGS` would replace these flags instead of adding to them: never use it to select
+# a level. On x86-64, the level build (AVX2) is made the same way, with
+# `["-C","target-cpu=x86-64-v3"]` for `target.x86_64-unknown-linux-gnu` or
+# `target.x86_64-pc-windows-msvc`, beside a build at the target's default level. It
+# cannot run on the reference machine: described, not measured.
 [target.aarch64-apple-darwin]
 rustflags = ["-C", "target-cpu=apple-m1"]
 
-# À trancher en P0, par la mesure (critère C-1, D14) :
-#   - éditeur de liens en dev (éditeur de liens Apple, lld ; mold sous Linux) ;
-#   - backend Cranelift en dev ;
-#   - liaison dynamique des crates du moteur en dev.
-# Ne rien activer ici sans le chiffre correspondant dans docs/rapports/RAPPORT-P0.md.
+# --- Iteration in dev (criterion C-1, D10, D14) --------------------------------
+# - Linker: the default Apple linker, nothing to configure. Its older mode is gone from
+#   Xcode 27 (`-ld_classic` is ignored). The lld shipped with the toolchain (`-C
+#   linker=rust-lld`) cannot read the libraries of the macOS 27 SDK; with an older SDK it
+#   links, and gains nothing worth an older SDK. mold does not exist on macOS. The
+#   linker of development builds on Linux and Windows is not measured: the reference
+#   machine is a Mac (docs/regles/08-machine-de-reference.md).
+# - Cranelift backend: nightly only, so not here while the stable channel is the default
+#   in force; the maintainer decides on the figures of a nightly at the gate of P0
+#   (DEC-045).
+# - Dynamic linking of the engine's crates: no crate of the engine has code to link yet;
+#   the mechanism to try in P1 is written in bench/temps-de-build/README.md.
 
-# Alias à ajouter en P0 avec la crate d'outillage :
-#   [alias]
-#   xtask = "run --package xtask --"
+# Workspace tooling (the `xtask` crate, outside `crates/`): `cargo xtask help`.
+[alias]
+xtask = "run --package xtask --"

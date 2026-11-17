@@ -258,4 +258,4 @@ Constats de lecture d'Unreal que le design doit dépasser, pas contourner.
 - [ ] Une scène s'enregistre, se recharge et redonne le même monde, test à l'appui.
 - [ ] C-2 et C-8 sont tenus par des tests bloquants ; C-4 et C-5 sont mesurés.
 - [ ] L'exemple tourne sans fenêtre et se pilote par commandes.
-- [ ] `tools/check-conformite.sh` et la CI passent ; le rapport est déposé.
+- [ ] `tools/check.sh` et la CI passent ; le rapport est déposé.

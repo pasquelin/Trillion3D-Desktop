@@ -51,7 +51,7 @@ jamais de fork.
 | 5. Implémenter | implémenteur | design `VALIDÉ`, un lot | code, tests, exemple, committés sur la branche du lot | oui, un lot par agent, chacun dans son arbre de travail |
 | 5 bis. Relecture complète (DEC-078) | l'agent qui a lancé l'implémenteur, avec des relecteurs qui n'ont rien écrit du code | branche du lot | corrections committées par l'implémenteur, compte rendu | oui, une relecture par lot |
 | 6. Relire le code | conformité | branche du lot, après la relecture complète | remarques | oui |
-| 6 bis. Fusionner | l'agent qui conduit le chantier, sans attendre de demande (DEC-079) | lots relus : relecture complète, conformité, contrôles | `main` à jour, contrôles repassés | un lot à la fois |
+| 6 bis. Fusionner | l'agent qui conduit le chantier, sans attendre de demande (DEC-079) | lots relus : relecture complète, conformité, contrôles | `develop` à jour, contrôles repassés | un lot à la fois |
 | 7. Mesurer | mesures | code fusionné | bancs, résultats JSON | non : une mesure à la fois sur la machine |
 | 8. Rapport | mesures | résultats | `docs/rapports/RAPPORT-P#.md` | — |
 | 9. **STOP-chantier** | mainteneur | rapport | accord pour le chantier suivant | — |
@@ -75,7 +75,7 @@ conformité les relit.
   possible, il est dit non mesuré.
 - **Qui la lance.** L'agent qui a lancé l'auteur du code, jamais l'auteur : celui qui a
   écrit un code est son plus mauvais relecteur. Avec Claude Code, c'est le skill
-  `/full-review`, lancé dans l'arbre du lot, avec pour départ le commit de `main` d'où le
+  `/full-review`, lancé dans l'arbre du lot, avec pour départ le commit de `develop` d'où le
   lot est parti.
 - **Quand.** Après le message de livraison de l'auteur, avant la relecture de conformité :
   la conformité lit ainsi le code final. Elle s'y ajoute, elle ne la remplace pas.
@@ -89,31 +89,34 @@ conformité les relit.
   cas rares notés, ce qui n'a pas été vérifié.
 - La relecture ne pousse rien et ne fusionne rien. La fusion vient après elle, après la
   conformité et les contrôles, par l'agent qui conduit le chantier (DEC-079), qui pousse
-  ensuite `main` (DEC-085). Elle ne change rien aux portes.
+  ensuite `develop` (DEC-085, DEC-089). Elle ne change rien aux portes.
 
 ## Règles de parallélisme
 
 - **Un fichier, un propriétaire.** Deux agents ne modifient jamais le même fichier en même
   temps. Le design fixe les fichiers de chaque lot (section « Découpage en lots »).
 - **Un lot, un arbre de travail git, une branche** (DEC-062). L'implémenteur committe sur
-  la branche de son lot ; il ne touche ni à `main`, ni au dossier principal du dépôt. Avec
-  Claude Code, le sous-agent `implementeur` se lance avec l'isolation par arbre de
+  la branche de son lot ; il ne touche ni à `develop`, ni à `main`, ni au dossier
+  principal du dépôt. Avec Claude Code, le sous-agent `implementeur` se lance avec l'isolation par arbre de
   travail. Sans cela, les contrôles du workspace d'un agent échouent sur le code en cours
   d'un autre.
-- **Un arbre part du dernier commit de `main`.** Le design validé, et tout ce dont un lot
+- **Un arbre part du dernier commit de `develop`** (DEC-089). Le design validé, et tout ce dont un lot
   dépend, doit y être committé avant le lancement des lots : l'agent qui conduit le
   chantier le committe (DEC-079). De même, un lot qui dépend d'un autre attend sa fusion.
 - **Un lot qui ne dépend pas du précédent n'attend pas sa relecture** (DEC-082) : il
-  démarre du dernier `main` pendant que le précédent est relu et corrigé. Les lots se
+  démarre du dernier `develop` pendant que le précédent est relu et corrigé. Les lots se
   fusionnent dans l'ordre ; si deux lots inscrivent chacun quelque chose au même endroit
   du workspace (liste des membres, `Cargo.lock`), l'agent qui conduit le chantier raccorde
   ces inscriptions à la fusion, et rien d'autre.
 - **Chaque arbre a son dossier de build** : le premier build d'un lot est un build à
   froid. P0 mesure ce coût et dit s'il faut un cache partagé.
-- **La fusion vers `main` attend les relectures, pas le mainteneur** (DEC-079) : relecture
+- **La fusion vers `develop` attend les relectures, pas le mainteneur** (DEC-079, DEC-089) : relecture
   complète (DEC-078), relecture de conformité, contrôles dans l'arbre du lot ; l'agent qui
-  conduit le chantier fusionne alors, repasse les contrôles sur `main`, puis met
-  `ETAT.md` à jour. Un seul agent fusionne, un lot à la fois.
+  conduit le chantier fusionne alors, repasse les contrôles sur `develop`, puis met
+  `ETAT.md` à jour. Un seul agent fusionne, un lot à la fois. `main` n'avance qu'à la
+  fin du chantier, avant la porte : l'agent y fusionne `develop` et pousse `main` ; la
+  CI tourne une fois, il regarde son résultat, corrige si elle échoue, et l'écrit dans
+  le rapport. Personne ne la surveille entre deux portes.
 - **Les mesures ne se parallélisent pas** : deux bancs simultanés sur la même machine se
   faussent l'un l'autre.
 - **`docs/plan/ETAT.md` est modifié par un seul agent à la fois**, à la fin de son étape,
@@ -145,11 +148,12 @@ conformité les relit.
 - Rendre une livraison de code sans sa relecture complète, ou faire lui-même la relecture
   complète du code qu'il a écrit (DEC-078).
 - Committer ailleurs que sur la branche de son lot. Seul l'agent qui conduit le chantier
-  committe sur `main` et y fusionne un lot (DEC-079).
+  committe sur `develop` et y fusionne un lot (DEC-079, DEC-089).
 - Fusionner un lot qui n'a pas passé sa relecture complète, la conformité et les
   contrôles.
-- Pousser autre chose que `main` après un lot relu et fusionné — et seul l'agent qui
-  conduit le chantier le fait (DEC-085) —, pousser en force, ou réécrire l'historique.
+- Pousser autre chose que `develop` après un lot relu et fusionné — et seul l'agent qui
+  conduit le chantier le fait (DEC-085, DEC-089) —, ou `main` ailleurs qu'à la fin d'un
+  chantier ; pousser une branche de lot, pousser en force, ou réécrire l'historique.
 - Lancer Unreal pendant qu'un banc tourne, ou rapporter dans le dépôt un nom, une capture
   ou un fichier d'Unreal. Seule exception : les images de nos scènes de comparaison
   rendues par Unreal, publiées par les bancs `cmp-*` et les rapports.
@@ -160,14 +164,21 @@ Tout agent termine par un message court :
 
 - ce qui est fait, fichier par fichier ;
 - ce qui ne l'est pas, et pourquoi ;
-- les contrôles lancés et leur résultat (`tools/check-conformite.sh`, `cargo check`,
-  tests) ;
+- les contrôles lancés et leur résultat (`tools/check.sh`, étape par étape) ;
 - les écarts, doutes et questions pour le mainteneur ;
 - pour une livraison de code, le compte rendu de sa relecture complète (DEC-078), rendu
   par l'agent qui l'a lancée ;
 - la mise à jour de `docs/plan/ETAT.md` : faite, pour l'agent qui en a la charge à la fin
   de son étape ; proposée dans le message, pour un implémenteur, qui ne modifie jamais ce
   fichier dans son arbre de lot.
+
+Quand le mainteneur dit qu'il s'absente, l'agent ne pose pas de question et ne s'arrête
+pas pour un doute (DEC-090). Il cherche la réponse dans les specs (`docs/specs/`,
+`docs/references/`) ; si elles se taisent, il regarde comment font les autres
+applications 3D, moteurs et outils de création, sans rien copier ni reprendre leurs noms.
+Il choisit, puis consigne son choix dans `docs/plan/ETAT.md` (« Choix faits en l'absence
+du mainteneur ») et dans le rapport du chantier. Les portes STOP restent au mainteneur.
+Quand il est là, une question se pose toujours par un questionnaire (DEC-088).
 
 ## Consignes de lancement
 
@@ -200,7 +211,7 @@ Textes à donner tels quels à un agent. Remplacer ce qui est entre chevrons.
 > Tu es implémenteur sur le projet Trillion3D Desktop. Lis `AGENTS.md`, `docs/plan/ETAT.md` et
 > `docs/agents/implementeur.md`. Le design `docs/design/<systeme>.md` est `VALIDÉ`.
 > Tu travailles dans ton arbre de travail git, sur la branche `lot/<P#>-<systeme>-<L#>`,
-> et tu y committes ; jamais sur `main`, aucun push.
+> et tu y committes ; ni sur `develop` ni sur `main`, aucun push.
 > Implémente le lot <L#> : uniquement les fichiers que ce lot possède. Tu peux lire le
 > source Unreal pour comprendre, jamais pour faire pareil, et aucun de ses noms n'entre
 > dans le code. Si le design est incomplet ou faux, arrête-toi et dis-le.
@@ -210,7 +221,7 @@ Textes à donner tels quels à un agent. Remplacer ce qui est entre chevrons.
 > Tu es implémenteur sur le projet Trillion3D Desktop. Lis `AGENTS.md`, `docs/plan/ETAT.md`,
 > `docs/plan/P0-squelette.md` et `docs/agents/implementeur.md`. P0 est dispensé de la porte
 > « design validé » (DEC-013) : ton guide est le brief. Tu travailles dans ton arbre de
-> travail git, sur la branche que nomme la table « Ordre et fichiers » du brief (`lot/P0-<nom>`), et tu y committes ; jamais sur `main`,
+> travail git, sur la branche que nomme la table « Ordre et fichiers » du brief (`lot/P0-<nom>`), et tu y committes ; ni sur `develop` ni sur `main`,
 > aucun push. Réalise la tâche <n> : uniquement dans `t3dd_profiling`, dans l'outillage
 > hors de `crates/`, ou dans la configuration du workspace, selon la tâche. Consigne tes
 > choix et tes chiffres pour `docs/design/workspace.md`.
@@ -220,9 +231,8 @@ Textes à donner tels quels à un agent. Remplacer ce qui est entre chevrons.
 > La relecture complète de ton lot (DEC-078) a modifié des fichiers dans ton arbre de
 > travail, sans rien committer : <liste des corrections, `fichier:ligne` et raison>.
 > Relis chaque correction. Si l'une casse le design ou le brief, ne la garde pas et dis
-> pourquoi. Repasse `cargo fmt --all --check`, `cargo clippy --workspace --all-targets`,
-> `cargo test --workspace` et `tools/check-conformite.sh`, puis committe sur la branche de
-> ton lot ; jamais sur `main`, aucun push.
+> pourquoi. Repasse `tools/check.sh`, puis committe sur la branche de
+> ton lot ; ni sur `develop` ni sur `main`, aucun push.
 
 ### Mesurer et rapporter
 

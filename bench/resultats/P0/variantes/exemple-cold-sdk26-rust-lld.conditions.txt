@@ -1,0 +1,36 @@
+date_utc: 2026-11-17T01:15:39Z
+commit: ff7bc3cf6cfdf883f4e718a680b297a4e6e0a462
+env: RUSTUP_TOOLCHAIN= SDKROOT=/Library/Developer/CommandLineTools/SDKs/MacOSX26.5.sdk CI=
+command: cargo xtask build-time cold -- --package p0-profilage --features instrumentation --config target.aarch64-apple-darwin.rustflags=["-C","linker=rust-lld"]
+-- pmset -g batt
+Now drawing from 'AC Power'
+ -InternalBattery-0 (id=22610019)	80%; AC attached; not charging present: true
+-- pmset -g | grep powermode
+ powermode            2
+-- pmset -g therm
+Note: No thermal warning level has been recorded
+Note: No performance warning level has been recorded
+Note: No CPU power status has been recorded
+-- ps -Ao %cpu,comm -r | head -8 (before)
+ %CPU COMM
+102.2 /System/Library/Frameworks/CoreServices.framework/Versions/A/Frameworks/Metadata.framework/Versions/A/Support/corespotlightd
+ 67.6 /Applications/Docker.app/Contents/MacOS/com.docker.backend
+ 42.3 /System/Library/Frameworks/CoreServices.framework/Versions/A/Frameworks/FSEvents.framework/Versions/A/Support/fseventsd
+ 40.8 /Applications/Warp.app/Contents/MacOS/stable
+ 28.4 /System/Library/Frameworks/Virtualization.framework/Versions/A/XPCServices/com.apple.Virtualization.VirtualMachine.xpc/Contents/MacOS/com.apple.Virtualization.VirtualMachine
+  6.6 /System/Library/PrivateFrameworks/SkyLight.framework/Resources/WindowServer
+  6.2 <home>/.local/bin/claude
+-- exit status: 0, wall time of the whole measure: 34 s
+-- pmset -g therm (after)
+Note: No thermal warning level has been recorded
+Note: No performance warning level has been recorded
+Note: No CPU power status has been recorded
+-- ps -Ao %cpu,comm -r | head -8 (after)
+ %CPU COMM
+201.8 node
+ 89.2 /System/Library/Frameworks/CoreServices.framework/Versions/A/Frameworks/Metadata.framework/Versions/A/Support/corespotlightd
+ 14.9 /System/Library/Frameworks/Virtualization.framework/Versions/A/XPCServices/com.apple.Virtualization.VirtualMachine.xpc/Contents/MacOS/com.apple.Virtualization.VirtualMachine
+  9.5 /System/Library/Frameworks/CoreServices.framework/Versions/A/Frameworks/FSEvents.framework/Versions/A/Support/fseventsd
+  6.9 /System/Library/PrivateFrameworks/SkyLight.framework/Resources/WindowServer
+  6.6 /Applications/Warp.app/Contents/MacOS/stable
+  4.3 <home>/.local/bin/claude

@@ -65,12 +65,13 @@ tools/                   contrôle de conformité, générateurs
 ## Commandes
 
 ```
-cargo check --workspace --all-targets
-cargo fmt --all --check
-cargo clippy --workspace --all-targets
-cargo test --workspace
-tools/check-conformite.sh
+tools/check.sh                       # tous les contrôles d'un lot : ceux de la CI, sauf ce qui ne tourne que nommé
+tools/check.sh --help                # les étapes et leurs commandes
+tools/check.sh <étape>...            # une ou plusieurs étapes (fmt, clippy, test, conformity, deny…)
+tools/check.sh --cargo-deny-install  # la commande qui installe la version épinglée de cargo-deny
 ```
+
+`tools/check.sh` doit passer avant de rendre la main ; la CI appelle les mêmes étapes, à chaque porte (DEC-089).
 
 ## Machine de référence
 

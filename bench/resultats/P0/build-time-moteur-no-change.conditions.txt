@@ -1,0 +1,40 @@
+settings: T3DD_BENCH_LOAD_LIMIT_PERCENT=400 T3DD_BENCH_WAIT_LIMIT_SECONDS=600 T3DD_BENCH_POLL_SECONDS=10
+waited for a quieter machine: 60 s (total load then at 388 %, limit 400 %)
+date_utc: 2026-11-17T02:39:29Z
+commit: 25c918e4ca107c8f374f8642e14a03178627f5ba
+env: RUSTUP_TOOLCHAIN= SDKROOT= CI=
+command: bench/temps-de-build/measure.sh <results folder> build-time-moteur-no-change no-change 
+-- pmset -g batt
+Now drawing from 'AC Power'
+ -InternalBattery-0 (id=22610019)	80%; AC attached; not charging present: true
+-- pmset -g | grep -i powermode
+ powermode            2
+-- total load of the other programs (before): 390 %
+-- pmset -g therm (before)
+Note: No thermal warning level has been recorded
+Note: No performance warning level has been recorded
+Note: No CPU power status has been recorded
+-- LC_ALL=C ps -Ao %cpu,comm -r | head -8 (before)
+ %CPU COMM
+109.2 (node)
+108.9 /opt/homebrew/Cellar/node/26.9.0/bin/node
+ 98.2 /opt/homebrew/Cellar/node/26.9.0/bin/node
+ 31.0 /System/Library/Frameworks/Virtualization.framework/Versions/A/XPCServices/com.apple.Virtualization.VirtualMachine.xpc/Contents/MacOS/com.apple.Virtualization.VirtualMachine
+  7.3 /System/Library/PrivateFrameworks/SkyLight.framework/Resources/WindowServer
+  5.8 /usr/libexec/sysmond
+  5.3 /System/Library/ExtensionKit/Extensions/WallpaperSonomaExtension.appex/Contents/MacOS/WallpaperSonomaExtension
+-- exit status: 0, wall time of the whole measure: 1 s
+-- total load of the other programs (after): 756 %
+-- pmset -g therm (after)
+Note: No thermal warning level has been recorded
+Note: No performance warning level has been recorded
+Note: No CPU power status has been recorded
+-- LC_ALL=C ps -Ao %cpu,comm -r | head -8 (after)
+ %CPU COMM
+127.2 /System/Library/Frameworks/CoreServices.framework/Versions/A/Frameworks/FSEvents.framework/Versions/A/Support/fseventsd
+112.4 /opt/homebrew/Cellar/node/26.9.0/bin/node
+110.6 /opt/homebrew/Cellar/node/26.9.0/bin/node
+101.1 /opt/homebrew/Cellar/node/26.9.0/bin/node
+ 99.5 /opt/homebrew/Cellar/node/26.9.0/bin/node
+ 71.3 /Applications/Warp.app/Contents/MacOS/stable
+ 35.0 /System/Library/Frameworks/Virtualization.framework/Versions/A/XPCServices/com.apple.Virtualization.VirtualMachine.xpc/Contents/MacOS/com.apple.Virtualization.VirtualMachine

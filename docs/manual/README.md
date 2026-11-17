@@ -13,6 +13,7 @@ Each work package adds the pages for what it ships.
 | Page | What it covers |
 |------|----------------|
 | [Profiling with Tracy](profiling.md) | see a run in the Tracy profiler, record one without a window, instrument your own code |
+| [Workspace tools](workspace-tools.md) | time a build of the workspace, check the crate graph, run every check with `tools/check.sh` |
 
 ## What belongs here
 

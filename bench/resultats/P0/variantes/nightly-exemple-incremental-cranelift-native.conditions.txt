@@ -1,0 +1,36 @@
+date_utc: 2026-11-17T01:24:48Z
+commit: ff7bc3cf6cfdf883f4e718a680b297a4e6e0a462
+env: RUSTUP_TOOLCHAIN=nightly-2026-11-16 SDKROOT= CI=
+command: cargo xtask build-time incremental --modified-crate p0-profilage -- --package p0-profilage --features instrumentation --config target.aarch64-apple-darwin.rustflags=["-C","target-cpu=native"] --config unstable.codegen-backend=true --config profile.dev.codegen-backend="cranelift"
+-- pmset -g batt
+Now drawing from 'AC Power'
+ -InternalBattery-0 (id=22610019)	80%; AC attached; not charging present: true
+-- pmset -g | grep powermode
+ powermode            2
+-- pmset -g therm
+Note: No thermal warning level has been recorded
+Note: No performance warning level has been recorded
+Note: No CPU power status has been recorded
+-- ps -Ao %cpu,comm -r | head -8 (before)
+ %CPU COMM
+249.7 node
+187.1 node
+ 26.8 /System/Library/Frameworks/Virtualization.framework/Versions/A/XPCServices/com.apple.Virtualization.VirtualMachine.xpc/Contents/MacOS/com.apple.Virtualization.VirtualMachine
+ 17.1 /Applications/Warp.app/Contents/MacOS/stable
+ 10.6 /System/Library/PrivateFrameworks/SkyLight.framework/Resources/WindowServer
+  9.9 /usr/libexec/sysmond
+  8.4 <home>/.local/bin/claude
+-- exit status: 0, wall time of the whole measure: 6 s
+-- pmset -g therm (after)
+Note: No thermal warning level has been recorded
+Note: No performance warning level has been recorded
+Note: No CPU power status has been recorded
+-- ps -Ao %cpu,comm -r | head -8 (after)
+ %CPU COMM
+378.8 node
+194.7 node
+ 25.7 /System/Library/Frameworks/Virtualization.framework/Versions/A/XPCServices/com.apple.Virtualization.VirtualMachine.xpc/Contents/MacOS/com.apple.Virtualization.VirtualMachine
+ 22.3 /Applications/Warp.app/Contents/MacOS/stable
+ 19.1 /System/Library/Frameworks/CoreServices.framework/Versions/A/Frameworks/FSEvents.framework/Versions/A/Support/fseventsd
+ 12.8 /Applications/Docker.app/Contents/MacOS/com.docker.backend
+  9.2 <home>/.local/bin/claude

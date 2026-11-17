@@ -55,10 +55,11 @@ uns sur le code en cours des autres.
 - Tu **committes sur ta branche**, par petits commits cohérents, avec le format de message
   des conventions (`P1(ecs): add archetype storage`). Tu ne committes que là : sur la
   branche de ton lot.
-- Tu ne committes jamais sur `main`. Tu ne fusionnes rien. Tu ne pousses rien. Tu ne
-  réécris pas l'historique. La fusion vers `main` attend la relecture complète et la
-  relecture de conformité ; c'est l'agent qui t'a lancé qui la fait (DEC-079).
-- Ton arbre part du dernier commit de `main` : ce qui n'y est pas committé n'existe pas
+- Tu ne committes jamais sur `develop` ni sur `main`. Tu ne fusionnes rien. Tu ne pousses
+  rien. Tu ne réécris pas l'historique. La fusion vers `develop` attend la relecture
+  complète et la relecture de conformité ; c'est l'agent qui t'a lancé qui la fait
+  (DEC-079, DEC-089).
+- Ton arbre part du dernier commit de `develop` : ce qui n'y est pas committé n'existe pas
   pour toi. Si le design validé ou un fichier dont tu dépends manque, arrête-toi et
   dis-le.
 - `docs/plan/ETAT.md` ne se modifie pas dans un arbre de lot : deux lots le changeraient
@@ -114,13 +115,11 @@ pas.
 ## Avant de rendre
 
 ```
-cargo fmt --all --check
-cargo clippy --workspace --all-targets
-cargo test --workspace
-tools/check-conformite.sh
+tools/check.sh
 ```
 
-- [ ] les quatre commandes passent, dans ton arbre de travail ;
+- [ ] `tools/check.sh` passe, dans ton arbre de travail (cargo-deny installé :
+      `tools/check.sh --cargo-deny-install`) ;
 - [ ] ton travail est committé sur la branche du lot, et sur elle seule ;
 - [ ] seuls les fichiers du lot sont modifiés ;
 - [ ] chaque système chaud a son test d'allocation ;
@@ -142,7 +141,7 @@ livraison »). Tu ne fais pas cette relecture toi-même.
   sans être committées. Elles te reviennent avec leur raison.
 - Tu relis chacune. Une correction qui casse le design ou le brief ne se garde pas : tu
   la retires et tu dis pourquoi.
-- Tu repasses les quatre commandes de « Avant de rendre », puis tu committes sur la
+- Tu repasses `tools/check.sh` (« Avant de rendre »), puis tu committes sur la
   branche de ton lot.
 - La conformité relit ensuite le code final.
 

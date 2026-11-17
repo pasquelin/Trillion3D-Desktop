@@ -1,0 +1,701 @@
+//! Running the builds of a measure, and telling afterwards what each one rebuilt.
+
+use std::collections::BTreeSet;
+use std::ffi::OsStr;
+use std::fs::{self, File};
+use std::io::{self, Read, Seek, SeekFrom};
+use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
+use std::time::{Duration, Instant, SystemTime};
+
+use super::Options;
+use super::layout::{Layout, remove_if_present, text_of};
+use crate::error::{Error, FailureOutput, Result};
+use crate::json::{self, Shape, Value};
+use crate::process;
+use crate::provenance::without_home;
+use crate::workspace::Workspace;
+
+/// Cargo configuration key of the directory of intermediate build files.
+const BUILD_DIRECTORY_KEY: &str = "build.build-dir";
+
+/// What asks Cargo to print, as JSON, what a build produced, and to leave the messages
+/// of the compiler on the error stream, where the log keeps them readable.
+const MESSAGE_FORMAT: &str = "--message-format=json-render-diagnostics";
+
+/// The message Cargo prints for each unit it produced.
+const ARTIFACT_MESSAGE: &str = "compiler-artifact";
+
+/// Kind of Cargo target of a build script.
+const BUILD_SCRIPT_KIND: &str = "custom-build";
+
+/// What a label says of a test.
+const TEST_QUALIFIER: &str = "test";
+
+/// What a label says of a build script.
+const BUILD_SCRIPT_QUALIFIER: &str = "build script";
+
+/// Kinds of Cargo target that are a library other crates link: a unit of one is named by
+/// its crate alone, and the probe function of the incremental measure can be written in it.
+pub(super) const LIBRARY_KINDS: [&str; 5] = ["lib", "rlib", "dylib", "cdylib", "staticlib"];
+
+/// Kind of Cargo target of a procedural-macro crate: a library too, built for the machine
+/// that builds.
+const PROC_MACRO_KIND: &str = "proc-macro";
+
+/// What starts the identifier of a package that lives at a path, as Cargo writes it. Any
+/// other package comes from a registry or a repository, where two versions of it can be
+/// built at once.
+const PATH_PACKAGE_PREFIX: &str = "path+";
+
+/// Reads the messages a build prints.
+const MESSAGES: Shape<'static> = Shape::of("a message printed by `cargo build`");
+
+/// Name of the log of the build that lists the units of a measure.
+const PRIMING_STEP: &str = "priming";
+
+/// Number of lines of its log that the error of a failed build shows. The whole log stays
+/// on disk, and the error names it.
+const FAILED_BUILD_LOG_LINES: usize = 20;
+
+/// Size of the pieces in which the end of a log is read, from its end, until it holds
+/// enough lines.
+const LOG_READ_CHUNK: u64 = 8 * 1024;
+
+/// Runs the builds of a measure.
+pub(super) struct Builder<'a> {
+    /// Where the measure works.
+    pub(super) layout: &'a Layout,
+    /// What the measure is asked to do.
+    pub(super) options: &'a Options,
+}
+
+impl Builder<'_> {
+    /// The measured command: the build of the copy, run from the workspace root and
+    /// reading nothing, with the profile of the measure, its own target directory, and the
+    /// directory of intermediate files pinned to it.
+    fn command(&self) -> Result<Command> {
+        let target = text_of(&self.layout.target)?;
+        let mut command = process::cargo();
+        command
+            .args(["build", "--profile", &self.options.profile])
+            .arg("--manifest-path")
+            .arg(&self.layout.manifest)
+            .current_dir(self.layout.root())
+            .stdin(Stdio::null())
+            .args(["--target-dir", target])
+            .args([
+                "--config",
+                &format!("{BUILD_DIRECTORY_KEY}={}", json::quote(target)),
+            ])
+            .args(&self.options.cargo_arguments);
+        Ok(command)
+    }
+
+    /// The measured command as one types it, with `cargo` for the program: the tool runs
+    /// the Cargo that started it, whose place on the machine is not part of a result. The
+    /// home directory `home` is written as a label in each word, before the word is quoted.
+    pub(super) fn command_line(&self, home: Option<&Path>) -> Result<String> {
+        let command = self.command()?;
+        let words: Vec<String> = command
+            .get_args()
+            .map(|word| without_home(&word.to_string_lossy(), home))
+            .collect();
+        Ok(process::command_line(
+            process::CARGO_PROGRAM.as_ref(),
+            words.iter().map(OsStr::new),
+        ))
+    }
+
+    fn log(&self, step: &str, extension: &str) -> Result<(PathBuf, File)> {
+        let path = self
+            .layout
+            .path(&self.layout.logs)
+            .join(format!("{step}.{extension}"));
+        let file = File::create(&path).map_err(Error::io("create", &path))?;
+        Ok((path, file))
+    }
+
+    /// Runs `command` to its end, its error stream sent to the log of `step`, and returns
+    /// how long it ran.
+    ///
+    /// The clock is read right before the command starts and right after it ends. The
+    /// tool sleeps in between: it reads nothing from the command while it runs.
+    fn run(&self, step: &str, mut command: Command) -> Result<Duration> {
+        let (log_path, log) = self.log(step, "log")?;
+        command.stderr(Stdio::from(log));
+        let start = Instant::now();
+        let status = command.status();
+        let elapsed = start.elapsed();
+        let status = status.map_err(process::spawn_error(&command))?;
+        if !status.success() {
+            // The log explains the failure; when it cannot be read, its path and the
+            // status still do.
+            let last_lines = last_lines(&log_path, FAILED_BUILD_LOG_LINES).unwrap_or_default();
+            return Err(process::failure(
+                &command,
+                status,
+                FailureOutput::Log {
+                    path: log_path,
+                    last_lines,
+                },
+            ));
+        }
+        Ok(elapsed)
+    }
+
+    /// Runs the measured command, under the log of `step`, and returns how long it took.
+    pub(super) fn timed_build(&self, step: &str) -> Result<Duration> {
+        let mut command = self.command()?;
+        command.stdout(Stdio::null());
+        self.run(step, command)
+    }
+
+    /// Runs the measured command, under the log of `step`, without timing it.
+    pub(super) fn build(&self, step: &str) -> Result<()> {
+        self.timed_build(step).map(|_| ())
+    }
+
+    /// Builds without timing, asking Cargo what it produced: the units of the build,
+    /// each with its files. A build that produced nothing is refused: a measure of it
+    /// would time nothing.
+    pub(super) fn priming_build(&self) -> Result<Vec<Unit>> {
+        let (messages_path, messages) = self.log(PRIMING_STEP, "json")?;
+        let mut command = self.command()?;
+        command.arg(MESSAGE_FORMAT).stdout(Stdio::from(messages));
+        self.run(PRIMING_STEP, command)?;
+        let text = fs::read_to_string(&messages_path).map_err(Error::io("read", &messages_path))?;
+        let units = units_of(&text)?;
+        if units.is_empty() {
+            return Err(super::unexpected(
+                "priming build",
+                format!(
+                    "it built nothing. The measured command is `{}`",
+                    self.command_line(None)?
+                ),
+            ));
+        }
+        Ok(units)
+    }
+
+    /// Empties the target directory of the measure.
+    pub(super) fn empty_target(&self) -> Result<()> {
+        remove_if_present(&self.layout.path(&self.layout.target))
+    }
+}
+
+/// The last `count` lines of a file, read from its end: a long log is not loaded whole.
+fn last_lines(path: &Path, count: usize) -> io::Result<String> {
+    let mut file = File::open(path)?;
+    let mut start = file.metadata()?.len();
+    // The pieces read, the last of the file first, and the line breaks they hold.
+    let mut chunks: Vec<Vec<u8>> = Vec::new();
+    let mut line_breaks = 0;
+    // One line more than asked is enough to know where the first one asked starts; a
+    // final line break does not start a line.
+    while start > 0 && line_breaks <= count {
+        let chunk_start = start.saturating_sub(LOG_READ_CHUNK);
+        let length = usize::try_from(start - chunk_start).map_err(io::Error::other)?;
+        let mut chunk = vec![0; length];
+        file.seek(SeekFrom::Start(chunk_start))?;
+        file.read_exact(&mut chunk)?;
+        line_breaks += chunk.iter().filter(|&&byte| byte == b'\n').count();
+        chunks.push(chunk);
+        start = chunk_start;
+    }
+    let tail: Vec<u8> = chunks.into_iter().rev().flatten().collect();
+    let text = String::from_utf8_lossy(&tail);
+    let lines: Vec<&str> = text.trim_end().lines().collect();
+    Ok(lines
+        .get(lines.len().saturating_sub(count)..)
+        .unwrap_or_default()
+        .join("\n"))
+}
+
+/// One thing a build compiles: a library, a binary, a test, a build script.
+#[derive(Debug)]
+pub(super) struct Unit {
+    /// What names it in a result. Labels may repeat, for a package built both for the
+    /// machine that builds and for the target, or with two sets of features: units are
+    /// told apart by their index.
+    pub(super) label: String,
+    /// The manifest of its package.
+    pub(super) manifest: PathBuf,
+    /// Whether it is a build script.
+    pub(super) build_script: bool,
+    /// The files the build produces for it.
+    files: Vec<PathBuf>,
+}
+
+/// A unit of one file, for the tests of what a trial compiled.
+#[cfg(test)]
+pub(super) fn unit_of_file(file: PathBuf) -> Unit {
+    Unit {
+        label: file.to_string_lossy().into_owned(),
+        manifest: PathBuf::new(),
+        build_script: false,
+        files: vec![file],
+    }
+}
+
+/// Reads the units of a build from the messages Cargo printed, one JSON document a line.
+fn units_of(messages: &str) -> Result<Vec<Unit>> {
+    let mut units = Vec::new();
+    for line in messages.lines().filter(|line| !line.trim().is_empty()) {
+        let message = MESSAGES.parse(line)?;
+        if message.get("reason").and_then(Value::as_str) != Some(ARTIFACT_MESSAGE) {
+            continue;
+        }
+        let manifest = PathBuf::from(MESSAGES.string(&message, "manifest_path")?);
+        let package = MESSAGES.string(&message, "package_id")?;
+        let target = MESSAGES.field(&message, "target")?;
+        let name = MESSAGES.string(target, "name")?;
+        let kinds = MESSAGES.strings(target, "kind")?;
+        let files = MESSAGES
+            .strings(&message, "filenames")?
+            .into_iter()
+            .map(PathBuf::from)
+            .collect();
+        let test = message
+            .get("profile")
+            .and_then(|profile| profile.get("test"))
+            == Some(&Value::Bool(true));
+        let build_script = kinds.contains(&BUILD_SCRIPT_KIND);
+        let label = if build_script {
+            // Every build script is named alike: its package names it instead.
+            let package_name = package_name(package)
+                .ok_or_else(|| MESSAGES.error("package name in `package_id`"))?;
+            label(package, package_name, &[BUILD_SCRIPT_QUALIFIER])
+        } else {
+            let mut qualifiers: Vec<&str> = Vec::new();
+            if !kinds
+                .iter()
+                .any(|kind| LIBRARY_KINDS.contains(kind) || *kind == PROC_MACRO_KIND)
+            {
+                qualifiers.extend(&kinds);
+            }
+            // A test target already says it is a test.
+            if test && !qualifiers.contains(&TEST_QUALIFIER) {
+                qualifiers.push(TEST_QUALIFIER);
+            }
+            label(package, name, &qualifiers)
+        };
+        units.push(Unit {
+            label,
+            manifest,
+            build_script,
+            files,
+        });
+    }
+    Ok(units)
+}
+
+/// The label of a unit: `name`; the version of its package when it does not live at a
+/// path, since two versions can be built at once; and the `qualifiers`, in parentheses:
+/// the kind of target when it is not a library, whether it is a test, or that it is a
+/// build script.
+fn label(package: &str, name: &str, qualifiers: &[&str]) -> String {
+    let mut label = name.to_owned();
+    if !package.starts_with(PATH_PACKAGE_PREFIX)
+        && let Some(version) = version_of(package)
+    {
+        label.push(' ');
+        label.push_str(version);
+    }
+    if !qualifiers.is_empty() {
+        label.push_str(&format!(" ({})", qualifiers.join(", ")));
+    }
+    label
+}
+
+/// The name in the identifier of a package: `…#name@1.2.3`, or, when the name is the last
+/// part of the location, as in `path+file:///w/base#1.2.3`, that part.
+fn package_name(package: &str) -> Option<&str> {
+    let (location, fragment) = package.rsplit_once('#')?;
+    if let Some((name, _)) = fragment.rsplit_once('@') {
+        return Some(name);
+    }
+    let location = location.split_once('?').map_or(location, |(path, _)| path);
+    location
+        .trim_end_matches('/')
+        .rsplit('/')
+        .next()
+        .filter(|name| !name.is_empty())
+}
+
+/// The version in the identifier of a package: `…#name@1.2.3` or `…#1.2.3`.
+fn version_of(package: &str) -> Option<&str> {
+    let (_, fragment) = package.rsplit_once('#')?;
+    Some(
+        fragment
+            .rsplit_once('@')
+            .map_or(fragment, |(_, version)| version),
+    )
+}
+
+/// For each unit, the index of the workspace member it belongs to; `None` for a unit of a
+/// package from elsewhere.
+///
+/// A unit belongs to a member when its manifest is the copy of the member's manifest. Its
+/// path is compared as Cargo writes it first; only a manifest that ends like the one of a
+/// member is resolved, in case Cargo names the copy another way than the tool does.
+pub(super) fn members_of_units(
+    units: &[Unit],
+    snapshot: &Path,
+    workspace: &Workspace,
+) -> Result<Vec<Option<usize>>> {
+    let resolved_snapshot = fs::canonicalize(snapshot).map_err(Error::io("resolve", snapshot))?;
+    // Each member: its index, its manifest relative to the root, and the copy of that
+    // manifest as the tool names it and resolved.
+    let manifests: Vec<(usize, &Path, PathBuf, PathBuf)> = workspace
+        .members()
+        .iter()
+        .enumerate()
+        .filter_map(|(index, member)| {
+            let relative = member.manifest.strip_prefix(&workspace.root).ok()?;
+            Some((
+                index,
+                relative,
+                snapshot.join(relative),
+                resolved_snapshot.join(relative),
+            ))
+        })
+        .collect();
+    let member_of = |unit: &Unit| {
+        // The members whose manifest the unit's ends like: one test per member.
+        let candidates: Vec<&(usize, &Path, PathBuf, PathBuf)> = manifests
+            .iter()
+            .filter(|(_, relative, ..)| unit.manifest.ends_with(relative))
+            .collect();
+        if let Some(&&(index, ..)) = candidates
+            .iter()
+            .find(|(_, _, copy, _)| unit.manifest == *copy)
+        {
+            return Some(index);
+        }
+        if candidates.is_empty() {
+            return None;
+        }
+        let resolved = fs::canonicalize(&unit.manifest).ok()?;
+        candidates
+            .iter()
+            .find(|(.., resolved_copy)| resolved == *resolved_copy)
+            .map(|&&(index, ..)| index)
+    };
+    Ok(units.iter().map(member_of).collect())
+}
+
+/// What tells one version of a file from the next: when it was written, and its size.
+/// `None` for a file that does not exist.
+type Stamp = Option<(SystemTime, u64)>;
+
+/// Watches the files of the units of a build, to tell what each later build rewrote.
+///
+/// A build that finds a unit up to date leaves its files alone; a build that compiles it
+/// writes them again. Reading this from the files Cargo reported, after the build, costs
+/// the build nothing, and relies on nothing of how Cargo arranges its build directory.
+///
+/// What it cannot see: work that rewrites no file of a unit. A build script that runs
+/// again, its library left as it was, is invisible to it; so is a unit compiled again to
+/// files of the same size within the resolution of the file times.
+pub(super) struct Watch<'a> {
+    units: &'a [Unit],
+    /// The stamp of every file of every unit, at the last look.
+    stamps: Vec<Vec<Stamp>>,
+}
+
+impl<'a> Watch<'a> {
+    /// Starts watching: looks at the files as they are now.
+    pub(super) fn start(units: &'a [Unit]) -> Self {
+        Self {
+            units,
+            stamps: Self::look(units),
+        }
+    }
+
+    fn look(units: &[Unit]) -> Vec<Vec<Stamp>> {
+        let stamp = |file: &PathBuf| {
+            let metadata = fs::metadata(file).ok()?;
+            Some((metadata.modified().ok()?, metadata.len()))
+        };
+        units
+            .iter()
+            .map(|unit| unit.files.iter().map(stamp).collect())
+            .collect()
+    }
+
+    /// Looks again, and returns the indices of the units rewritten since the last look.
+    pub(super) fn rebuilt_since_last_look(&mut self) -> BTreeSet<usize> {
+        let stamps = Self::look(self.units);
+        let rebuilt = self
+            .stamps
+            .iter()
+            .zip(&stamps)
+            .enumerate()
+            .filter(|(_, (before, after))| before != after)
+            .map(|(index, _)| index)
+            .collect();
+        self.stamps = stamps;
+        rebuilt
+    }
+
+    /// The labels of the units at `indices`, sorted.
+    pub(super) fn labels(&self, indices: &BTreeSet<usize>) -> Vec<String> {
+        let mut labels: Vec<String> = indices
+            .iter()
+            .filter_map(|&index| self.units.get(index))
+            .map(|unit| unit.label.clone())
+            .collect();
+        labels.sort_unstable();
+        labels
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::test_support::TemporaryDirectory;
+
+    const MESSAGES_TEXT: &str = concat!(
+        r#"{"reason":"compiler-artifact","package_id":"path+file:///w/crates/alpha#0.1.0","#,
+        r#""manifest_path":"/w/crates/alpha/Cargo.toml","#,
+        r#""target":{"kind":["lib"],"name":"alpha"},"profile":{"test":false},"#,
+        r#""filenames":["/t/libalpha.rlib","/t/libalpha.rmeta"],"fresh":false}"#,
+        "\n\n",
+        r#"{"reason":"build-script-executed","package_id":"native 0.1.0"}"#,
+        "\n",
+        r#"{"reason":"compiler-artifact","#,
+        r#""package_id":"registry+https://github.com/rust-lang/crates.io-index#native@0.1.0","#,
+        r#""manifest_path":"/registry/native-0.1.0/Cargo.toml","#,
+        r#""target":{"kind":["custom-build"],"name":"build-script-build"},"#,
+        r#""filenames":["/t/build/native/build-script-build"],"fresh":true}"#,
+        "\n",
+        r#"{"reason":"build-finished","success":true}"#,
+        "\n",
+    );
+
+    /// One message of a unit, for the tests of labels.
+    fn artifact(package: &str, name: &str, kind: &str, test: bool) -> String {
+        format!(
+            r#"{{"reason":"compiler-artifact","package_id":"{package}","manifest_path":"/m/Cargo.toml","target":{{"kind":["{kind}"],"name":"{name}"}},"profile":{{"test":{test}}},"filenames":[]}}"#
+        )
+    }
+
+    #[test]
+    fn reads_the_units_of_a_build() -> Result<()> {
+        let units = units_of(MESSAGES_TEXT)?;
+        let [alpha, native] = units.as_slice() else {
+            panic!("expected two units, got {units:?}");
+        };
+        assert_eq!(alpha.label, "alpha");
+        assert_eq!(alpha.manifest, Path::new("/w/crates/alpha/Cargo.toml"));
+        assert!(!alpha.build_script);
+        assert_eq!(
+            alpha.files,
+            [
+                Path::new("/t/libalpha.rlib"),
+                Path::new("/t/libalpha.rmeta")
+            ]
+        );
+        assert_eq!(native.label, "native 0.1.0 (build script)");
+        assert!(native.build_script);
+        Ok(())
+    }
+
+    #[test]
+    fn names_a_unit_by_its_target_and_qualifiers() -> Result<()> {
+        let leaf = "path+file:///w/crates/leaf#0.0.0";
+        let old = "registry+https://github.com/rust-lang/crates.io-index#dep@1.0.0";
+        let new = "registry+https://github.com/rust-lang/crates.io-index#dep@2.1.0";
+        let messages = [
+            artifact(leaf, "leaf", "lib", false),
+            artifact(leaf, "leaf", "bin", false),
+            artifact(leaf, "leaf", "lib", true),
+            artifact(leaf, "leaf", "bin", true),
+            artifact(old, "dep", "lib", false),
+            artifact(new, "dep", "lib", false),
+            // An integration test says once that it is a test.
+            artifact(leaf, "flow", "test", true),
+            // A procedural-macro crate is a library.
+            artifact(leaf, "macros", "proc-macro", false),
+            // Build scripts are named by their package, wherever it lives.
+            artifact(leaf, "build-script-build", "custom-build", false),
+            artifact(
+                "path+file:///w/a/core#alpha@0.1.0",
+                "build-script-build",
+                "custom-build",
+                false,
+            ),
+            artifact(
+                "path+file:///w/b/core#beta@0.1.0",
+                "build-script-build",
+                "custom-build",
+                false,
+            ),
+        ]
+        .join("\n");
+        let labels: Vec<String> = units_of(&messages)?
+            .into_iter()
+            .map(|unit| unit.label)
+            .collect();
+        assert_eq!(
+            labels,
+            [
+                "leaf",
+                "leaf (bin)",
+                "leaf (test)",
+                "leaf (bin, test)",
+                "dep 1.0.0",
+                "dep 2.1.0",
+                "flow (test)",
+                "macros",
+                "leaf (build script)",
+                "alpha (build script)",
+                "beta (build script)",
+            ]
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn refuses_messages_with_another_shape() {
+        assert!(matches!(units_of("not json"), Err(Error::Json { .. })));
+        let package = r#""package_id":"path+file:///m#0.0.0""#;
+        for message in [
+            r#"{"reason":"compiler-artifact"}"#.to_owned(),
+            format!(
+                r#"{{"reason":"compiler-artifact",{package},"manifest_path":"/m","target":{{"kind":["lib"]}},"filenames":[]}}"#
+            ),
+            format!(
+                r#"{{"reason":"compiler-artifact",{package},"manifest_path":"/m","target":{{"kind":["lib"],"name":"a"}},"filenames":[1]}}"#
+            ),
+        ] {
+            assert!(
+                matches!(units_of(&message), Err(Error::UnexpectedShape { .. })),
+                "{message}"
+            );
+        }
+    }
+
+    #[test]
+    fn reads_the_last_lines_of_a_log_from_its_end() -> Result<()> {
+        let directory = TemporaryDirectory::create("last-lines")?;
+        let lines: Vec<String> = (0..5_000).map(|line| format!("line {line}")).collect();
+        directory.write("log", &format!("{}\n", lines.join("\n")))?;
+        let path = directory.path().join("log");
+        let read = |count| last_lines(&path, count).map_err(Error::io("read", &path));
+        assert_eq!(read(2)?, "line 4998\nline 4999");
+        assert_eq!(read(1)?, "line 4999");
+        directory.write("log", "only\n")?;
+        assert_eq!(read(FAILED_BUILD_LOG_LINES)?, "only");
+        // No line break at the end.
+        directory.write("log", "first\nsecond")?;
+        assert_eq!(read(1)?, "second");
+        // A character of two bytes across the boundary of two pieces read.
+        let piece = usize::try_from(LOG_READ_CHUNK).unwrap_or_default();
+        let before = "x".repeat(piece);
+        directory.write("log", &format!("{before}\né{}\n", "y".repeat(piece - 2)))?;
+        assert_eq!(read(1)?, format!("é{}", "y".repeat(piece - 2)));
+        directory.write("log", "")?;
+        assert_eq!(read(FAILED_BUILD_LOG_LINES)?, "");
+        Ok(())
+    }
+
+    #[test]
+    fn finds_the_member_of_each_unit() -> Result<()> {
+        let directory = TemporaryDirectory::create("members-of-units")?;
+        // Two members whose manifests end alike, `core` and `x/core`, their copies, and a
+        // manifest of neither.
+        for manifest in [
+            "root/core/Cargo.toml",
+            "root/x/core/Cargo.toml",
+            "snap/core/Cargo.toml",
+            "snap/x/core/Cargo.toml",
+            "elsewhere/core/Cargo.toml",
+        ] {
+            directory.write(manifest, "")?;
+        }
+        let root = directory.path().join("root");
+        let member = |name: &str, manifest: &str| crate::workspace::Member {
+            name: name.to_owned(),
+            manifest: root.join(manifest),
+            declared_layer: None,
+            targets: Vec::new(),
+            path_dependencies: Vec::new(),
+        };
+        let workspace = Workspace::new(
+            root.clone(),
+            root.join("target"),
+            vec![
+                member("core", "core/Cargo.toml"),
+                member("xcore", "x/core/Cargo.toml"),
+            ],
+            Vec::new(),
+        );
+        let unit = |manifest: PathBuf| Unit {
+            label: String::new(),
+            manifest,
+            build_script: false,
+            files: Vec::new(),
+        };
+        let snapshot = directory.path().join("snap");
+        // Cargo may name the copy through another path than the tool: here, a link, where
+        // the system has them.
+        #[cfg(unix)]
+        let through_link = {
+            let link = directory.path().join("link");
+            std::os::unix::fs::symlink(&snapshot, &link).map_err(Error::io("link", &link))?;
+            vec![(unit(link.join("x/core/Cargo.toml")), Some(1))]
+        };
+        #[cfg(not(unix))]
+        let through_link = Vec::new();
+        let (units, expected): (Vec<Unit>, Vec<Option<usize>>) = [
+            (unit(snapshot.join("x/core/Cargo.toml")), Some(1)),
+            (unit(snapshot.join("core/Cargo.toml")), Some(0)),
+            (
+                unit(directory.path().join("elsewhere/core/Cargo.toml")),
+                None,
+            ),
+        ]
+        .into_iter()
+        .chain(through_link)
+        .unzip();
+        assert_eq!(members_of_units(&units, &snapshot, &workspace)?, expected);
+        Ok(())
+    }
+
+    #[test]
+    fn tells_which_units_were_rewritten() -> Result<()> {
+        let directory = TemporaryDirectory::create("watch")?;
+        directory.write("first.rlib", "one")?;
+        directory.write("second.rlib", "one")?;
+        let unit = |label: &str, files: &[&str]| Unit {
+            label: label.to_owned(),
+            manifest: PathBuf::new(),
+            build_script: false,
+            files: files
+                .iter()
+                .map(|file| directory.path().join(file))
+                .collect(),
+        };
+        let units = [
+            unit("second", &["second.rlib"]),
+            unit("first", &["first.rlib", "first.rmeta"]),
+        ];
+        let mut watch = Watch::start(&units);
+        assert!(watch.rebuilt_since_last_look().is_empty());
+
+        // A file written again, with another size: its unit was rebuilt.
+        directory.write("second.rlib", "one more")?;
+        let rebuilt = watch.rebuilt_since_last_look();
+        assert_eq!(watch.labels(&rebuilt), ["second"]);
+        assert!(watch.rebuilt_since_last_look().is_empty());
+
+        // A file that appears counts too; labels come out sorted.
+        directory.write("first.rmeta", "new")?;
+        directory.write("second.rlib", "again, longer")?;
+        let rebuilt = watch.rebuilt_since_last_look();
+        assert_eq!(watch.labels(&rebuilt), ["first", "second"]);
+        Ok(())
+    }
+}

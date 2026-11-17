@@ -1,0 +1,139 @@
+date_utc: between 2026-11-17T01:12:49Z and 2026-11-17T01:31:04Z (added after the fact, at the conformity review of P0: the commit ff7bc3c written below was the head of the branch, from git log)
+machine: Mac14,6, Apple M2 Max, macOS 27.0 (26A428) (added after the fact: the machine of every result of the lot, the same night)
+toolchain: rustc 1.99.1 (58cf8f9c3 2026-10-13) (added after the fact: the toolchain rust-toolchain.toml pins at ff7bc3c)
+titles of the nm -m counts corrected after the fact: grep external also matches non-external; the counts are unchanged
+commit: ff7bc3cf6cfdf883f4e718a680b297a4e6e0a462
+
+=== release-apple-m1: cargo build -p p0-profilage --features instrumentation --profile release 
+size_bytes: 458832
+run: {"example":"p0-profilage","instrumentation":true,"tracy_release":"0.14.1","tracy_protocol":82,"profiler_connected":false,"frames":5,"frame_micros":1000,"workers":2,"work_steps":200000,"wait_for_profiler_ms":0}
+nm -a | wc -l: 137
+nm (defined, non-debug) | wc -l: 5
+nm -a first lines:
+                 U __NSGetArgc
+                 U __NSGetArgv
+                 U __NSGetExecutablePath
+                 U __Unwind_Backtrace
+                 U __Unwind_GetDataRelBase
+nm -a | grep -c t3dd_profiling: 0
+nm -a | grep -c p0_profilage: 0
+nm -a | grep -c tracy (any case): 4
+nm -m | grep -c external (lines of nm -m that say external or non-external, defined or not): 137
+nm -m | grep external | grep -vc undefined (defined symbols, external or non-external): 5
+nm -m | grep external | grep -v undefined (first lines: defined symbols, external or non-external):
+00000001000401b4 (__TEXT,__text) weak external __ZN5tracy6Thread6LaunchEPv
+0000000100034ac4 (__TEXT,__text) weak external __ZN5tracy8Profiler12LaunchWorkerEPv
+0000000100034acc (__TEXT,__text) weak external __ZN5tracy8Profiler18LaunchSymbolWorkerEPv
+0000000100034ac8 (__TEXT,__text) weak external __ZN5tracy8Profiler20LaunchCompressWorkerEPv
+0000000100000000 (__TEXT,__text) [referenced dynamically] external __mh_execute_header
+strings | grep -c t3dd_profiling: 0
+strings | grep t3dd (first 5):
+dsymutil -s | grep -c N_FUN (stab entries for functions): 0
+otool -l: LC_SYMTAB:
+   nsyms 137
+ strsize 2384
+otool -l sections __DWARF: 0
+dSYM present: 0
+debug map objects (dsymutil -s | grep -c N_OSO): 0
+
+=== release-apple-m2: cargo build -p p0-profilage --features instrumentation --profile release --config target.aarch64-apple-darwin.rustflags=["-C","target-cpu=apple-m2"]
+size_bytes: 458912
+run: {"example":"p0-profilage","instrumentation":true,"tracy_release":"0.14.1","tracy_protocol":82,"profiler_connected":false,"frames":5,"frame_micros":1000,"workers":2,"work_steps":200000,"wait_for_profiler_ms":0}
+nm -a | wc -l: 137
+nm (defined, non-debug) | wc -l: 5
+nm -a first lines:
+                 U __NSGetArgc
+                 U __NSGetArgv
+                 U __NSGetExecutablePath
+                 U __Unwind_Backtrace
+                 U __Unwind_GetDataRelBase
+nm -a | grep -c t3dd_profiling: 0
+nm -a | grep -c p0_profilage: 0
+nm -a | grep -c tracy (any case): 4
+nm -m | grep -c external (lines of nm -m that say external or non-external, defined or not): 137
+nm -m | grep external | grep -vc undefined (defined symbols, external or non-external): 5
+nm -m | grep external | grep -v undefined (first lines: defined symbols, external or non-external):
+0000000100040470 (__TEXT,__text) weak external __ZN5tracy6Thread6LaunchEPv
+0000000100034d80 (__TEXT,__text) weak external __ZN5tracy8Profiler12LaunchWorkerEPv
+0000000100034d88 (__TEXT,__text) weak external __ZN5tracy8Profiler18LaunchSymbolWorkerEPv
+0000000100034d84 (__TEXT,__text) weak external __ZN5tracy8Profiler20LaunchCompressWorkerEPv
+0000000100000000 (__TEXT,__text) [referenced dynamically] external __mh_execute_header
+strings | grep -c t3dd_profiling: 0
+strings | grep t3dd (first 5):
+dsymutil -s | grep -c N_FUN (stab entries for functions): 0
+otool -l: LC_SYMTAB:
+   nsyms 137
+ strsize 2384
+otool -l sections __DWARF: 0
+dSYM present: 0
+debug map objects (dsymutil -s | grep -c N_OSO): 0
+
+=== profiling-apple-m1: cargo build -p p0-profilage --features instrumentation --profile profiling 
+size_bytes: 621440
+run: {"example":"p0-profilage","instrumentation":true,"tracy_release":"0.14.1","tracy_protocol":82,"profiler_connected":false,"frames":5,"frame_micros":1000,"workers":2,"work_steps":200000,"wait_for_profiler_ms":0}
+nm -a | wc -l: 4441
+nm (defined, non-debug) | wc -l: 997
+nm -a first lines:
+0000000000000000 - 01 0000    SO 
+0000000000000000 - 01 0000    SO 
+0000000000000000 - 01 0000    SO 
+0000000000000004 - 00 0000   FUN 
+0000000000000004 - 00 0000   FUN 
+nm -a | grep -c t3dd_profiling: 2
+nm -a | grep -c p0_profilage: 62
+nm -a | grep -c tracy (any case): 467
+nm -m | grep -c external (lines of nm -m that say external or non-external, defined or not): 1133
+nm -m | grep external | grep -vc undefined (defined symbols, external or non-external): 997
+nm -m | grep external | grep -v undefined (first lines: defined symbols, external or non-external):
+00000001000552c4 (__TEXT,__gcc_except_tab) non-external GCC_except_table100
+0000000100054204 (__TEXT,__gcc_except_tab) non-external GCC_except_table102
+0000000100055440 (__TEXT,__gcc_except_tab) non-external GCC_except_table117
+0000000100055450 (__TEXT,__gcc_except_tab) non-external GCC_except_table118
+0000000100054214 (__TEXT,__gcc_except_tab) non-external GCC_except_table141
+0000000100054274 (__TEXT,__gcc_except_tab) non-external GCC_except_table143
+0000000100054288 (__TEXT,__gcc_except_tab) non-external GCC_except_table145
+000000010005547c (__TEXT,__gcc_except_tab) non-external GCC_except_table146
+000000010005429c (__TEXT,__gcc_except_tab) non-external GCC_except_table150
+00000001000542c0 (__TEXT,__gcc_except_tab) non-external GCC_except_table206
+strings | grep -c t3dd_profiling: 1
+strings | grep t3dd (first 5):
+__RNvNtCs2uFF6SybHqX_14t3dd_profiling10sink_tracy19name_current_thread
+dsymutil -s | grep -c N_FUN (stab entries for functions): 1618
+otool -l: LC_SYMTAB:
+   nsyms 4441
+ strsize 94880
+otool -l sections __DWARF: 0
+dSYM present: 0
+debug map objects (dsymutil -s | grep -c N_OSO): 2
+
+=== strings in release-apple-m1/release/p0-profilage
+strings | grep '[.]rs$' | wc -l (source paths, panic locations): 68
+strings | grep "$HOME" | wc -l (paths under the home directory): 3
+strings | grep -E '^(crates|examples)/' (paths of the workspace):
+examples/p0-profilage/src/main.rs
+strings | grep "$HOME" (home hidden):
+<home>/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/once_cell-1.21.4/src/lib.rs
+<home>/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/once_cell-1.21.4/src/imp_std.rs
+<home>/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/tracy-client-0.19.0/src/lib.rs
+
+=== strings in release-apple-m2/release/p0-profilage
+strings | grep '[.]rs$' | wc -l (source paths, panic locations): 68
+strings | grep "$HOME" | wc -l (paths under the home directory): 3
+strings | grep -E '^(crates|examples)/' (paths of the workspace):
+examples/p0-profilage/src/main.rs
+strings | grep "$HOME" (home hidden):
+<home>/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/once_cell-1.21.4/src/lib.rs
+<home>/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/once_cell-1.21.4/src/imp_std.rs
+<home>/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/tracy-client-0.19.0/src/lib.rs
+
+=== strings in profiling-apple-m1/profiling/p0-profilage
+strings | grep '[.]rs$' | wc -l (source paths, panic locations): 68
+strings | grep "$HOME" | wc -l (paths under the home directory): 5
+strings | grep -E '^(crates|examples)/' (paths of the workspace):
+examples/p0-profilage/src/main.rs
+strings | grep "$HOME" (home hidden):
+<home>/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/once_cell-1.21.4/src/lib.rs
+<home>/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/once_cell-1.21.4/src/imp_std.rs
+<home>/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/tracy-client-0.19.0/src/lib.rs
+<home>/Applications/Trillion3D/Trillion3D-Desktop/.claude/worktrees/agent-a934906c5f996c49d/examples/p0-profilage/src/main.rs/@/
+<home>/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/tracy-client-sys-0.30.1/tracy/

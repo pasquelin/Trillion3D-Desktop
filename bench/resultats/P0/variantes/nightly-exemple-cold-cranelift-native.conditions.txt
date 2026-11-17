@@ -1,0 +1,36 @@
+date_utc: 2026-11-17T01:24:19Z
+commit: ff7bc3cf6cfdf883f4e718a680b297a4e6e0a462
+env: RUSTUP_TOOLCHAIN=nightly-2026-11-16 SDKROOT= CI=
+command: cargo xtask build-time cold -- --package p0-profilage --features instrumentation --config target.aarch64-apple-darwin.rustflags=["-C","target-cpu=native"] --config unstable.codegen-backend=true --config profile.dev.codegen-backend="cranelift"
+-- pmset -g batt
+Now drawing from 'AC Power'
+ -InternalBattery-0 (id=22610019)	80%; AC attached; not charging present: true
+-- pmset -g | grep powermode
+ powermode            2
+-- pmset -g therm
+Note: No thermal warning level has been recorded
+Note: No performance warning level has been recorded
+Note: No CPU power status has been recorded
+-- ps -Ao %cpu,comm -r | head -8 (before)
+ %CPU COMM
+ 75.7 /Applications/Xcode.app/Contents/Developer/usr/libexec/git-core/git
+ 48.7 /System/Library/Frameworks/Virtualization.framework/Versions/A/XPCServices/com.apple.Virtualization.VirtualMachine.xpc/Contents/MacOS/com.apple.Virtualization.VirtualMachine
+ 44.5 node
+ 22.1 node
+ 17.1 /Applications/Warp.app/Contents/MacOS/stable
+ 10.5 /System/Library/PrivateFrameworks/SkyLight.framework/Resources/WindowServer
+  9.6 /usr/libexec/sysmond
+-- exit status: 0, wall time of the whole measure: 24 s
+-- pmset -g therm (after)
+Note: No thermal warning level has been recorded
+Note: No performance warning level has been recorded
+Note: No CPU power status has been recorded
+-- ps -Ao %cpu,comm -r | head -8 (after)
+ %CPU COMM
+156.1 node
+148.1 node
+ 48.8 /System/Library/Frameworks/CoreServices.framework/Versions/A/Frameworks/FSEvents.framework/Versions/A/Support/fseventsd
+ 17.4 /System/Library/Frameworks/Virtualization.framework/Versions/A/XPCServices/com.apple.Virtualization.VirtualMachine.xpc/Contents/MacOS/com.apple.Virtualization.VirtualMachine
+ 16.1 /Applications/Warp.app/Contents/MacOS/stable
+  9.3 /System/Library/PrivateFrameworks/SkyLight.framework/Resources/WindowServer
+  5.7 /System/Library/ExtensionKit/Extensions/WallpaperSonomaExtension.appex/Contents/MacOS/WallpaperSonomaExtension

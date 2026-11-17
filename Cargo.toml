@@ -1,11 +1,15 @@
-# Trillion3D Desktop — workspace racine.
+# Trillion3D Desktop: root of the workspace.
 #
-# Squelette préparé avant P0 (DEC-002) : crates vides, aucune logique.
-# Règles : docs/regles/. Découpage des crates : docs/architecture/crates.md.
+# Skeleton prepared before P0 (DEC-002): empty crates, no logic.
+# Rules: docs/regles/. How the engine is split into crates: docs/architecture/crates.md.
 
 [workspace]
 resolver = "3"
-members = ["crates/*", "examples/p0-profilage"]
+members = ["crates/*", "examples/p0-profilage", "xtask"]
+# A plain `cargo build` builds the engine, not its tooling nor its examples: the build-time
+# measure times that command, and must not time the build of the tool that runs it.
+# Commands given `--workspace` still cover `xtask` and the examples.
+default-members = ["crates/*"]
 
 [workspace.package]
 version = "0.0.0"
@@ -14,9 +18,9 @@ rust-version = "1.99"
 publish = false
 
 # --- Lints ------------------------------------------------------------------
-# Code propre (DEC-042, docs/regles/07-conventions-rust.md) : aucun `unsafe`, rien qui
-# contourne le compilateur. Seules les crates-frontière inscrites par le mainteneur dans
-# tools/frontieres-autorisees.txt portent leur propre table de lints.
+# Clean code (DEC-042, docs/regles/07-conventions-rust.md): no `unsafe`, nothing that
+# gets around the compiler. Only the boundary crates listed in
+# tools/frontieres-autorisees.txt (DEC-086) carry their own table of lints.
 [workspace.lints.rust]
 unsafe_code = "forbid"
 missing_docs = "warn"
@@ -33,76 +37,102 @@ mem_forget = "deny"
 undocumented_unsafe_blocks = "deny"
 multiple_unsafe_ops_per_block = "deny"
 
-# --- Stack imposée ----------------------------------------------------------
-# docs/regles/04-stack-imposee.md. Versions relevées sur crates.io le 2026-11-16 :
-# point de départ, à confirmer par le design de chaque chantier avant usage.
-# Les crates héritent avec `workspace = true` ; aucune version ailleurs qu'ici.
+# --- Imposed stack ----------------------------------------------------------
+# docs/regles/04-stack-imposee.md. Versions read on crates.io on 2026-11-16: a starting
+# point, to be confirmed by the design of each work package before use.
+# Crates inherit them with `workspace = true`; no version anywhere but here.
 [workspace.dependencies]
-# Socle (P1)
+# Foundation (P1)
 glam = "0.34"
 mimalloc = { version = "0.1", default-features = false }
 bumpalo = "3"
 wide = "1"
 rkyv = "0.8"
 serde = { version = "1", features = ["derive"] }
-# Profilage (P0)
+# Profiling (P0)
 tracy-client = { version = "0.19", default-features = false }
-# Surface de commande (P1, règle n°3)
-# Pas de crate UTCP : `rs-utcp` tire une dépendance sous MPL-2.0, refusée (DEC-061).
-# Le manuel UTCP est généré directement à partir du registre de commandes.
+# Command surface (P1, rule 3)
+# No UTCP crate: `rs-utcp` pulls in a dependency under MPL-2.0, refused (DEC-061).
+# The UTCP manual is generated straight from the command registry.
 clap = { version = "4", features = ["derive"] }
 schemars = "1"
 rmcp = "3"
-# Plateforme et GPU (P2)
+# Platform and GPU (P2)
 winit = "0.30"
 gilrs = "0.11"
 objc2-metal = "0.3"
 ash = "0.38"
 windows = "0.62"
 shader-slang = "0.1"
-# Rendu (P3)
+# Rendering (P3)
 meshopt = "0.7"
 # Assets (P4)
 gltf = "1"
 ktx2 = "0.5"
 basis-universal = "0.3"
-# Physique (P5) : bindings Jolt à trancher dans docs/design/physique.md
+# Physics (P5): the Jolt bindings are to be chosen in docs/design/physique.md
 joltc-sys = "0.3"
-# Code de jeu isolé (P7)
+# Isolated game code (P7)
 wasmtime = "50"
-# Éditeur (P3b, P8)
+# Editor (P3b, P8)
 muda = "0.21"
 rfd = "0.18"
-# Réseau (P9). Options par défaut coupées : `platform-verifier` tire une dépendance sous
-# CDLA-Permissive-2.0, refusée (DEC-061). Le design P9 choisit le runtime et la
-# cryptographie parmi les options restantes.
+# Networking (P9). Default features off: `platform-verifier` pulls in a dependency under
+# CDLA-Permissive-2.0, refused (DEC-061). The P9 design chooses the runtime and the
+# cryptography among the remaining features.
 quinn = { version = "0.11", default-features = false }
-# Audio (P6b). EN SUSPENS (DEC-064, question O-17) : kira dépend obligatoirement de
-# `triple_buffer`, sous MPL-2.0, refusée (DEC-061). Options par défaut coupées : ses
-# décodeurs et l'option temps réel de sa couche de sortie tirent aussi du MPL-2.0.
-# Le contrôle des licences échouera à sa première utilisation tant que le mainteneur
-# n'a pas tranché entre une exception nommée et un mixage écrit sur cpal.
+# Audio (P6b). ON HOLD (DEC-064, question O-17): kira cannot do without `triple_buffer`,
+# under MPL-2.0, refused (DEC-061). Default features off: its decoders and the real-time
+# feature of its output layer pull in MPL-2.0 as well.
+# The licence check will fail the first time it is used, until the maintainer has
+# chosen between a named exception and a mixer written on cpal.
 kira = { version = "0.12", default-features = false }
-# Backend de compatibilité / web uniquement, jamais comme socle
+# Compatibility / web backend only, never as a foundation
 wgpu = "30"
 
-# --- Profils ----------------------------------------------------------------
-# dev : itération rapide. Critère C-1 : build incrémental d'une crate feuille < 5 s.
-# Réglages à affiner en P0 par la mesure (liaison dynamique, Cranelift, éditeur de liens).
+# --- Profiles ---------------------------------------------------------------
+# dev: fast iteration. Criterion C-1: incremental build of a leaf crate under 5 s.
+# Measured in P0 (bench/temps-de-build/README.md): full debug information instead of line
+# tables costs the example nothing readable, its difference staying within the noise. The
+# profile stays as prepared because no figure asks for a change. To be measured again in
+# P1, on code that gives debug information weight.
 [profile.dev]
 opt-level = 1
 debug = "line-tables-only"
 incremental = true
 
-# Dépendances externes optimisées même en dev : elles ne sont compilées qu'une fois.
+# External dependencies optimised even in dev: they are compiled only once.
 [profile.dev.package."*"]
 opt-level = 3
 debug = false
 
-# release : imposé par le brief (T-BUILD-1). Ne pas modifier sans décision du mainteneur.
-# `strip` : le code livré n'est pas lisible, les symboles sont retirés (DEC-067). Le
-# profil d'un jeu livré appartient au projet du jeu : `application-native.md` (P7) le fixe
-# de la même façon. Le profil `profiling` garde ses symboles, pour Tracy.
+# Except the crates that only drive a build script: optimising them is paid on every
+# cold build, and buys nothing the script needs. `build-override` cannot say it, since
+# the table above takes precedence over it. In P0, one build with `--timings` per setting
+# (a breakdown, bench/resultats/P0/timings-exemple-cold.txt) showed `cc` at level 3
+# taking 2.2 s of the 5.6 s of a cold build of the instrumented example, on its critical
+# path, and the run of the script, which compiles the C++ of the profiler client, taking
+# 2.5 s at level 3 and 2.6 s at level 0. Measured: at level 0 the cold build is
+# 29 % shorter (bench/resultats/P0/variantes/exemple-cold-cc-o0.json against
+# exemple-cold-temoin-2.json). To be measured again in P1, when procedural macros bring
+# their own build-time crates.
+[profile.dev.package.cc]
+opt-level = 0
+
+[profile.dev.package.find-msvc-tools]
+opt-level = 0
+
+[profile.dev.package.shlex]
+opt-level = 0
+
+# release: imposed by the brief (T-BUILD-1). Not to be changed without a decision of the
+# maintainer. `strip`: shipped code is not readable, the symbols are removed (DEC-067).
+# The profile of a shipped game belongs to the game's project: `application-native.md`
+# (P7) sets it the same way.
+# Checked in P0 on the example (bench/resultats/P0/symboles-release-profiling.txt): no
+# symbol of the engine is left in a release executable, but paths of source files are,
+# 68 of them, 3 under the home directory (bench/temps-de-build/README.md, DEC-067); a
+# profiling one keeps a symbol table, 997 defined symbols after the link-time optimisation.
 [profile.release]
 opt-level = 3
 lto = "fat"
@@ -110,7 +140,7 @@ codegen-units = 1
 panic = "abort"
 strip = "symbols"
 
-# profiling : release avec symboles, pour Tracy et les bancs instrumentés.
+# profiling: release with symbols, for Tracy and the instrumented benches.
 [profile.profiling]
 inherits = "release"
 debug = "line-tables-only"
