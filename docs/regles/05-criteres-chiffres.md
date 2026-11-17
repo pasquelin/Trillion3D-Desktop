@@ -76,7 +76,10 @@ détail lointains changent l'image, et en P10.
    la machine. Seul C-1 se mesure en profil dev.
 4. **Conditions.** Secteur branché, mode d'énergie le plus performant, applications
    fermées, état thermique relevé. Un portable ralentit quand il chauffe : un banc long
-   note la dérive.
+   note la dérive. Exception décidée par le mainteneur pour les bancs préparatoires de P1
+   (DEC-103) : ils se mesurent même si d'autres travaux tournent sur la machine ; le
+   résultat porte alors la charge relevée avant et après, sa fiche dit que la machine
+   n'était pas au repos, et un écart qui reste dans la dispersion ne tranche rien.
 5. **Statistique.** Médiane de plusieurs exécutions, dispersion publiée. Jamais le
    meilleur essai.
 6. **Honnêteté.** Un critère non mesuré est écrit « non mesuré ». Un critère manqué est

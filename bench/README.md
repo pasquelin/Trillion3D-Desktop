@@ -15,6 +15,8 @@ Détail : `docs/regles/05-criteres-chiffres.md` et `docs/regles/08-machine-de-re
   les métriques.
 - **Un seul banc à la fois** sur la machine, et rien d'autre : ni compilation, ni Unreal
   ouvert, sauf quand c'est lui qu'on mesure.
+  Les bancs préparatoires de P1 se mesurent même si d'autres travaux tournent sur la
+  machine (DEC-103) : leur résultat et leur fiche le disent, charge relevée à l'appui.
 - Profil release au niveau de CPU de la machine ; médiane de plusieurs exécutions ;
   échauffement exclu.
 - Les sorties brutes volumineuses vont dans `bench/resultats/brut/`, ignoré par git.

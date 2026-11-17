@@ -26,7 +26,9 @@ ne vaut rien.
 
 - **Trois repères par chiffre** : la machine, la commande exacte, le commit.
 - **Un banc à la fois.** Rien d'autre ne tourne sur la machine : ni un autre agent qui
-  compile, ni Unreal, sauf quand c'est lui qu'on mesure.
+  compile, ni Unreal, sauf quand c'est lui qu'on mesure. Exception pour les bancs préparatoires
+  de P1 (DEC-103) : d'autres sessions du mainteneur peuvent travailler sur la machine ;
+  la mesure part quand même, relève la charge avant et après, et la fiche le dit.
 - **Profil release** au niveau de CPU de la machine, sauf pour le temps de build (profil
   dev).
 - **Conditions notées** : secteur, mode d'énergie, résolution, fréquence d'affichage, état
