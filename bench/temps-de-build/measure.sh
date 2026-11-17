@@ -116,30 +116,32 @@ esac
 # The results folder, its links resolved, whether it exists yet or not: the deepest folder
 # of its path that exists is resolved, and the part that does not exist yet is added back.
 results_folder_of() {
-  local folder="$1" missing=""
+  local folder="$1" missing="" base
   case "$folder" in
     /*) ;;
     *) folder="$(pwd -P)/$folder" ;;
   esac
   while [ ! -d "$folder" ]; do
-    case "$(basename "$folder")" in
+    base="$(basename "$folder")"
+    case "$base" in
       .|..)
         echo "measure.sh: the part of the results folder that does not exist yet may not hold '.' or '..'" >&2
         return 1
         ;;
     esac
-    missing="/$(basename "$folder")$missing"
+    missing="/$base$missing"
     folder="$(dirname "$folder")"
   done
   echo "$(cd -P "$folder" && pwd -P)$missing"
 }
 results_folder="$(results_folder_of "$results_given")" || exit 2
 
-# Writes its input with the home directory and the user's name hidden.
+# Writes its input with the home directory and the user's name hidden, after the sed
+# script `$1` when one is given.
 hide_home() {
-  local script=""
+  local script="${1:-}"
   if [ -n "${HOME:-}" ]; then
-    script="s#${HOME}#<home>#g;"
+    script="${script}s#${HOME}#<home>#g;"
   fi
   if [ -n "${USER:-}" ]; then
     script="${script}s#${USER}#<user>#g;"
@@ -148,9 +150,9 @@ hide_home() {
 }
 
 # Writes its input with the results folder hidden too: what goes into the files of the
-# series, which are read without that folder.
+# series, which are read without that folder. One sed for the three.
 hide_user() {
-  sed -e "s#${results_folder}#<results folder>#g" | hide_home
+  hide_home "s#${results_folder}#<results folder>#g;"
 }
 
 case "$results_folder/" in
@@ -250,7 +252,7 @@ snapshot() {
 } 2>&1 | hide_user > "$conditions"
 
 start=$(date +%s)
-(cd "$root" && cargo xtask build-time "$measure" --output "$result" "$@") 2>&1 \
+(cd "$root" && exec cargo xtask build-time "$measure" --output "$result" "$@") 2>&1 \
   | hide_user > "$log"
 status=${PIPESTATUS[0]}
 end=$(date +%s)

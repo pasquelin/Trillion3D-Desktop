@@ -178,7 +178,7 @@ ne se lit pas.
 
 Les dispersions les plus grandes viennent de séries lancées à des moments différents de la nuit, sous
 des charges différentes : les séries publiées de `25c918e` ont démarré sous la limite,
-mais la charge est remontée après plusieurs d'entre elles (voir « Résultats publiés »).
+mais la charge est remontée pendant ou après plusieurs d'entre elles (voir « Résultats publiés »).
 
 ## Commandes
 
