@@ -2,7 +2,7 @@
 
 > À lire avant toute action. À mettre à jour à la fin de chaque étape, par un seul agent à
 > la fois. Dernière mise à jour : 2026-11-17 (P0 : les quatre lots fusionnés dans
-> `develop` ; design `workspace.md` écrit, statut BROUILLON ; rapport de chantier en cours ; branche `develop` pour le développement, `main` pour la CI, DEC-089 ;
+> `develop` ; design `workspace.md` écrit, statut BROUILLON ; rapport de chantier déposé ; branche `develop` pour le développement, `main` pour la CI, DEC-089 ;
 > en l'absence du mainteneur, pas de question, DEC-090 ; relecture complète de chaque livraison, DEC-078 ; agent conducteur autonome, DEC-079 ;
 > performances prioritaires dans la relecture, DEC-080 ; interface de l'éditeur reprise de
 > l'éditeur web, DEC-081 ; lot suivant lancé pendant la relecture du précédent, DEC-082 ;
@@ -15,7 +15,8 @@
 **P0 est lancé par le mainteneur, le 2026-11-16. Ses quatre lots sont fusionnés dans
 `develop` : le profilage, l'outillage, la CI et les mesures. Le design
 `docs/design/workspace.md` est écrit (statut BROUILLON). Reste, avant la porte STOP-P0 :
-le rapport `docs/rapports/RAPPORT-P0.md`, la fusion de `develop` dans `main` et la CI.**
+la fusion de `develop` dans `main` et la CI, dont le résultat s'écrit dans le rapport
+`docs/rapports/RAPPORT-P0.md`, déposé.**
 
 **Le développement se fait sur la branche `develop` depuis le 2026-11-17 (DEC-089).**
 `main` est la branche de la CI : elle n'avance qu'à la fin d'un chantier, juste avant la
@@ -111,9 +112,9 @@ Contrôles sur `develop` après la fusion du lot 3 (commit `f6f4eeb`) : `tools/c
 passe en entier ; 143 tests sans l'instrumentation, 147 avec, comme avant le lot, qui
 n'ajoute aucun test.
 
-À écrire sur `develop` : la page de manuel de `cargo xtask` (`docs/manual/`), demandée par
-la conformité du lot 2 ; les fichiers de règles qui listent encore les commandes de
-contrôle une par une renvoient à `tools/check.sh`.
+Écrit sur `develop` depuis : la page de manuel de `cargo xtask` et de `tools/check.sh`
+(`docs/manual/workspace-tools.md`), demandée par la conformité du lot 2 ; les fichiers de
+règles qui listaient les commandes de contrôle une par une renvoient à `tools/check.sh`.
 
 ### Lot 1 : ce qui est livré, et ce qui reste à écrire ailleurs
 
@@ -135,7 +136,7 @@ Limite de la relecture : le plafond de trois tours a été atteint. Les correcti
 troisième tour et les quatre retouches de la conformité n'ont pas été relues par un tour
 de plus ; elles ont passé les contrôles et les captures ci-dessus.
 
-À écrire dans `docs/design/workspace.md`, à la fin de P0 (relevé par la conformité) :
+Relevé par la conformité du lot 1, et écrit depuis dans `docs/design/workspace.md` (§3.2, §5, §6, §10) :
 
 - le dossier DEC-083 de l'arrêt propre du client Tracy et du verrou des événements GPU,
   avec ses sources ;
@@ -149,16 +150,15 @@ de plus ; elles ont passé les contrôles et les captures ci-dessus.
 - la citation de `tracy-client` et de `tracy-client-sys` (C++ et `unsafe` chez eux) ;
 - la méthode de capture : l'exemple d'abord, l'outil de capture ensuite.
 
-Pour le lot 4 (CI) : lancer aussi `cargo clippy` et `cargo test` avec
-`--features p0-profilage/instrumentation`, sans quoi le build instrumenté n'est jamais
-compilé ni testé en CI. `cargo-deny` est installé sur la machine (0.21.0).
+Demandé au lot 4 (CI), et fait par lui avec `--all-features` : lancer aussi `cargo clippy`
+et `cargo test` sur le build instrumenté, sans quoi il n'est jamais compilé ni testé en CI. `cargo-deny` est installé sur la machine (0.21.0).
 
 ## Portes
 
 | Porte | État | Ouverte par |
 |-------|------|-------------|
 | Lancement de P0 | **franchie** le 2026-11-16 | le mainteneur |
-| STOP-P0 | fermée | rapport P0 à produire |
+| STOP-P0 | fermée | l'accord du mainteneur sur `docs/rapports/RAPPORT-P0.md` |
 | STOP-design P1 | fermée | sept designs à produire |
 | toutes les suivantes | fermées | — |
 
@@ -168,7 +168,7 @@ Légende : `—` pas commencé · `B` brouillon · `S` soumis · `V` validé · 
 
 | # | Chantier | Specs | Références Trillion3D | Designs | Validation designs | Code | Mesures | Rapport | Validation chantier |
 |:---:|----------|:---:|:---:|:---:|:---:|:---:|:---:|:---:|:---:|
-| P0 | Squelette | B (1) | — | 1, BROUILLON (`workspace.md`) | sans objet (DEC-013) | les 4 lots fusionnés dans `develop` | C-1 publié (`bench/resultats/P0/`) | en cours | — |
+| P0 | Squelette | B (1) | — | 1, BROUILLON (`workspace.md`) | sans objet (DEC-013) | les 4 lots fusionnés dans `develop` | C-1 publié (`bench/resultats/P0/`) | déposé (`RAPPORT-P0.md`) | — |
 | P1 | Cœur | B (5) | 2 | — (0/7) | — | — | — | — | — |
 | P2 | Couche GPU et présentation | B (4) | — | — (0/4) | — | — | — | — | — |
 | P3 | Renderer et niveaux de rendu | B (3) | 3 | — (0/4) | — | — | — | — | — |
@@ -320,7 +320,7 @@ Un seul critère a un relevé : C-1, sur le squelette vide de P0 (une ligne de b
 
 | Critère | Dernier relevé | Rapport |
 |---------|----------------|---------|
-| C-1 build incrémental | 0,110 s (seuil : 5 s), médiane de 5 essais sur le squelette, commit `25c918e` (`bench/resultats/P0/build-time-moteur-incremental.json`) ; bruit de 21 % entre séries identiques | `RAPPORT-P0.md`, en cours |
+| C-1 build incrémental | 0,110 s (seuil : 5 s), médiane de 5 essais sur le squelette, commit `25c918e` (`bench/resultats/P0/build-time-moteur-incremental.json`) ; bruit de 21 % entre séries identiques | `RAPPORT-P0.md` |
 | C-2 zéro allocation par frame | non mesuré | — |
 | C-3 zéro compilation de pipeline | non mesuré | — |
 | C-4 scaling de l'ordonnanceur | non mesuré | — |
