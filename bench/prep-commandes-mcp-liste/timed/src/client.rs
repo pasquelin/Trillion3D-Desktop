@@ -1,7 +1,7 @@
-//! The client of a run: it starts each server (a process of its own: `rmcp` or the witness, over
+//! The client of a run: it starts each server (a process of its own: `rmcp` or a witness, over
 //! standard input and output or over HTTP), sends the requests one after the other, times each
-//! round trip, reads the server's records, and checks that `rmcp` and the witness gave the same
-//! answers.
+//! round trip, reads the server's records, and checks that each witness gave the same answers
+//! as `rmcp`.
 //!
 //! The kinds of request:
 //! - `page`: `tools/list`, the first page;
@@ -14,21 +14,30 @@
 //! metadata (`_meta`), and over HTTP the headers `MCP-Protocol-Version`, `Mcp-Method` and
 //! `Mcp-Name`.
 
-use crate::catalog::{self, ECHO};
+use crate::catalog::{self, ECHO, PROTOCOL};
+use crate::server::SERVERS;
 use prep_commandes_probe::{Args, Series, Spawned, nanos, write_output};
 use serde_json::{Value, json};
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::TcpStream;
-use std::process::{Child, ChildStdin, ChildStdout, Command, Stdio};
+use std::process::{ChildStdin, ChildStdout};
 use std::time::Instant;
 
-const PROTOCOL: &str = "2026-07-28";
-const META: &str = r#""_meta":{"io.modelcontextprotocol/protocolVersion":"2026-07-28","io.modelcontextprotocol/clientCapabilities":{}}"#;
+/// The bytes the client reads at once, over both transports: the buffer of standard output,
+/// and the step by which the buffer of an HTTP answer grows (once, to the largest answer).
+const READ_CHUNK_BYTES: usize = 64 * 1024;
+
+/// The head of an answer where its `result` (or its error) and the cursor of the next page
+/// are: `jsonrpc`, the identifier, then, in a page, `resultType` and `nextCursor` before the
+/// tools.
+const HEAD_LOOK_BYTES: usize = 256;
 
 /// What a run measures.
 pub struct Plan {
     output: String,
     scratch: String,
+    servers: Vec<String>,
+    meta: String,
     transports: Vec<String>,
     catalogues: Vec<u64>,
     kinds: Vec<String>,
@@ -50,9 +59,20 @@ impl Plan {
         {
             return Err(format!("unknown kind '{k}'"));
         }
+        let servers = args.list("servers")?;
+        if let Some(s) = servers.iter().find(|s| !SERVERS.contains(&s.as_str())) {
+            return Err(format!("unknown server '{s}'"));
+        }
+        if !servers.iter().any(|s| s == "rmcp") || servers.len() < 2 {
+            return Err("--servers: rmcp and at least one witness".into());
+        }
         Ok(Self {
             output: args.text("output")?.to_owned(),
             scratch: args.text("scratch")?.to_owned(),
+            servers,
+            meta: format!(
+                r#""_meta":{{"io.modelcontextprotocol/protocolVersion":"{PROTOCOL}","io.modelcontextprotocol/clientCapabilities":{{}}}}"#
+            ),
             transports: args.list("transports")?,
             catalogues: args.numbers("tools")?,
             kinds,
@@ -79,8 +99,10 @@ impl Plan {
         let mut checks = Vec::new();
         for (transport, tools) in groups {
             let mean = catalog::mean_tool_bytes(&catalog::catalogue(tools, self.seed));
-            let mut modes = vec!["rmcp", "bytes"];
-            modes.rotate_left(self.run % 2);
+            // Each server opens the order in turn, from one run to the next.
+            let mut modes: Vec<&str> = self.servers.iter().map(String::as_str).collect();
+            let count = modes.len();
+            modes.rotate_left(self.run % count);
             let mut answers: Vec<(&str, Answers)> = Vec::new();
             for mode in modes {
                 let (measured, first) = self.group(&transport, tools, mode)?;
@@ -122,7 +144,8 @@ impl Plan {
 
     /// Every series of one server mode on one transport and catalogue: a server whose pages
     /// hold `page_size` tools (`page`, `cursor`, `call`), then one whose page holds them all
-    /// (`full`). Also the first timed answer of each kind, for the comparison of the modes.
+    /// (`full`). Also the first timed answers of each kind (every page of the first timed walk,
+    /// for `cursor`), for the comparison of the servers.
     fn group(&self, transport: &str, tools: u64, mode: &str) -> Result<Measured, String> {
         let (full, paged): (Vec<String>, Vec<String>) =
             self.kinds.iter().cloned().partition(|k| k == "full");
@@ -194,7 +217,9 @@ impl Plan {
     }
 
     /// The requests of one kind: warm-up, then timed; one sample per request, or per walk
-    /// through the catalogue for `cursor`.
+    /// through the catalogue for `cursor`. Between two requests, untimed: the answer's head is
+    /// looked at for its `result` (an error fails the run) and, for `cursor`, for the next
+    /// cursor.
     fn kind(
         &self,
         link: &mut Link,
@@ -216,6 +241,7 @@ impl Plan {
             per_sample,
         };
         let arguments = self.arguments();
+        let meta = &self.meta;
         for n in 0..self.warmup + self.requests {
             let (mut sum_ns, mut sum_bytes) = (0u64, 0u64);
             let mut cursor: Option<String> = None;
@@ -226,7 +252,7 @@ impl Plan {
                         "tools/call",
                         Some(ECHO),
                         format!(
-                            r#"{{"jsonrpc":"2.0","id":{id},"method":"tools/call","params":{{"name":"{ECHO}","arguments":{arguments},{META}}}}}"#
+                            r#"{{"jsonrpc":"2.0","id":{id},"method":"tools/call","params":{{"name":"{ECHO}","arguments":{arguments},{meta}}}}}"#
                         ),
                     ),
                     _ => {
@@ -238,7 +264,7 @@ impl Plan {
                             "tools/list",
                             None,
                             format!(
-                                r#"{{"jsonrpc":"2.0","id":{id},"method":"tools/list","params":{{{at}{META}}}}}"#
+                                r#"{{"jsonrpc":"2.0","id":{id},"method":"tools/list","params":{{{at}{meta}}}}}"#
                             ),
                         )
                     }
@@ -250,20 +276,23 @@ impl Plan {
                 sum_bytes += total;
                 timed.requests += 1;
                 let answer = link.answer();
-                if position(answer, b"\"error\"").is_some() {
+                let head = &answer[..answer.len().min(HEAD_LOOK_BYTES)];
+                if position(head, b"\"result\"").is_none() {
                     return Err(format!(
-                        "{kind}: the server answered an error: {}",
-                        String::from_utf8_lossy(&answer[..answer.len().min(400)])
+                        "{kind}: the server answered no result: {}",
+                        String::from_utf8_lossy(head)
                     ));
                 }
-                if n == self.warmup && p == 0 {
-                    first.push((kind.to_owned(), answer.to_vec()));
+                if n == self.warmup {
+                    first.push((format!("{kind} answer {p}"), answer.to_vec()));
                 }
-                cursor = next_cursor(answer);
-                if kind == "cursor" && (cursor.is_none() != (p + 1 == per_sample)) {
-                    return Err(format!(
-                        "cursor: the pages did not end after {per_sample} requests"
-                    ));
+                if kind == "cursor" {
+                    cursor = next_cursor(head);
+                    if cursor.is_none() != (p + 1 == per_sample) {
+                        return Err(format!(
+                            "cursor: the pages did not end after {per_sample} requests"
+                        ));
+                    }
                 }
             }
             if n >= self.warmup {
@@ -275,7 +304,7 @@ impl Plan {
     }
 }
 
-/// The first timed answer of each kind of a group, by kind.
+/// The first timed answers of each kind of a group, by kind and place in the walk.
 type Answers = Vec<(String, Vec<u8>)>;
 
 /// The series of a group, and its first answers.
@@ -301,33 +330,38 @@ fn next_cursor(answer: &[u8]) -> Option<String> {
     String::from_utf8(answer[at..at + end].to_vec()).ok()
 }
 
-/// The answers of `rmcp` and of the witness compared, kind by kind: their `result` must be the
-/// same JSON value.
+/// The `result` of an answer, `null` when it has none.
+fn result_of(bytes: &[u8]) -> Value {
+    serde_json::from_slice::<Value>(bytes)
+        .ok()
+        .and_then(|mut v| v.get_mut("result").map(Value::take))
+        .unwrap_or(Value::Null)
+}
+
+/// The answers of each witness compared with those of `rmcp`, answer by answer: their
+/// `result` must be the same JSON value, and a witness must have every answer `rmcp` has.
 fn compare(transport: &str, tools: u64, answers: &[(&str, Answers)]) -> Result<Vec<Value>, String> {
-    let [(_, a), (_, b)] = answers else {
-        return Ok(Vec::new());
+    let Some((_, ours)) = answers.iter().find(|(mode, _)| *mode == "rmcp") else {
+        return Err(format!("{transport}/{tools}: no answer of rmcp to compare"));
     };
     let mut out = Vec::new();
-    for (kind, answer) in a {
-        let Some((_, other)) = b.iter().find(|(k, _)| k == kind) else {
-            continue;
-        };
-        let parse = |bytes: &[u8]| -> Value {
-            serde_json::from_slice::<Value>(bytes)
-                .ok()
-                .and_then(|mut v| v.get_mut("result").map(Value::take))
-                .unwrap_or(Value::Null)
-        };
-        let result = parse(answer);
-        let same = result != Value::Null && result == parse(other);
-        if !same {
-            return Err(format!(
-                "{transport}/{tools}/{kind}: rmcp and the witness gave different answers"
-            ));
+    for (witness, theirs) in answers.iter().filter(|(mode, _)| *mode != "rmcp") {
+        for (kind, answer) in ours {
+            let result = result_of(answer);
+            let same = theirs
+                .iter()
+                .find(|(k, _)| k == kind)
+                .is_some_and(|(_, other)| result != Value::Null && result == result_of(other));
+            if !same {
+                return Err(format!(
+                    "{transport}/{tools}/{kind}: rmcp and {witness} gave different answers"
+                ));
+            }
+            out.push(
+                json!({ "transport": transport, "tools": tools, "witness": witness,
+                             "answer": kind, "same_result": same }),
+            );
         }
-        out.push(
-            json!({ "transport": transport, "tools": tools, "kind": kind, "same_result": same }),
-        );
     }
     Ok(out)
 }
@@ -335,7 +369,7 @@ fn compare(transport: &str, tools: u64, answers: &[(&str, Answers)]) -> Result<V
 /// The connection to a server.
 enum Link {
     Stdio {
-        child: Child,
+        server: Spawned,
         input: Option<ChildStdin>,
         output: BufReader<ChildStdout>,
         stats: String,
@@ -348,7 +382,7 @@ enum Link {
         stream: TcpStream,
         host: String,
         request: Vec<u8>,
-        received: Vec<u8>,
+        inbox: Inbox,
         body: std::ops::Range<usize>,
         id: u64,
     },
@@ -384,20 +418,11 @@ impl Link {
                 );
                 args[0] = "serve-stdio".into();
                 args.extend(["--stats".into(), stats.clone()]);
-                let program = std::env::current_exe().map_err(|e| e.to_string())?;
-                let mut child = Command::new(program)
-                    .args(&args)
-                    .stdin(Stdio::piped())
-                    .stdout(Stdio::piped())
-                    .spawn()
-                    .map_err(|e| format!("serve-stdio: {e}"))?;
-                let (Some(input), Some(output)) = (child.stdin.take(), child.stdout.take()) else {
-                    return Err("serve-stdio: no pipes".into());
-                };
+                let (server, input, output) = Spawned::piped(&args)?;
                 Ok(Self::Stdio {
-                    child,
+                    server,
                     input: Some(input),
-                    output: BufReader::new(output),
+                    output: BufReader::with_capacity(READ_CHUNK_BYTES, output),
                     stats,
                     request: Vec::new(),
                     answer: Vec::new(),
@@ -419,7 +444,7 @@ impl Link {
                     stream,
                     host: address,
                     request: Vec::new(),
-                    received: Vec::new(),
+                    inbox: Inbox::default(),
                     body: 0..0,
                     id: 0,
                 })
@@ -484,13 +509,13 @@ impl Link {
             Self::Http {
                 stream,
                 request,
-                received,
+                inbox,
                 body,
                 ..
             } => {
                 stream.write_all(request).map_err(|e| e.to_string())?;
-                *body = read_response(stream, received)?;
-                Ok(received.len() as u64)
+                *body = read_response(stream, inbox)?;
+                Ok(inbox.filled as u64)
             }
         }
     }
@@ -499,7 +524,7 @@ impl Link {
     fn answer(&self) -> &[u8] {
         match self {
             Self::Stdio { answer, .. } => answer.strip_suffix(b"\n").unwrap_or(answer),
-            Self::Http { received, body, .. } => &received[body.clone()],
+            Self::Http { inbox, body, .. } => &inbox.data[body.clone()],
         }
     }
 
@@ -507,13 +532,13 @@ impl Link {
     fn records(&mut self) -> Result<Value, String> {
         match self {
             Self::Stdio {
-                child,
+                server,
                 input,
                 stats,
                 ..
             } => {
                 drop(input.take());
-                let status = child.wait().map_err(|e| e.to_string())?;
+                let status = server.wait()?;
                 if !status.success() {
                     return Err(format!("serve-stdio ended with {status}"));
                 }
@@ -524,7 +549,7 @@ impl Link {
             Self::Http {
                 stream,
                 host,
-                received,
+                inbox,
                 body,
                 ..
             } => {
@@ -532,96 +557,119 @@ impl Link {
                 stream
                     .write_all(get.as_bytes())
                     .map_err(|e| e.to_string())?;
-                *body = read_response(stream, received)?;
-                serde_json::from_slice(&received[body.clone()]).map_err(|e| e.to_string())
+                *body = read_response(stream, inbox)?;
+                serde_json::from_slice(&inbox.data[body.clone()]).map_err(|e| e.to_string())
             }
         }
     }
 }
 
-impl Drop for Link {
-    fn drop(&mut self) {
-        if let Self::Stdio { child, input, .. } = self {
-            drop(input.take());
-            let _ = child.kill();
-            let _ = child.wait();
-        }
+/// What the client has read of an HTTP answer: a buffer kept from one answer to the next, grown
+/// to the largest, never zeroed again; `filled` bytes of it read.
+#[derive(Default)]
+struct Inbox {
+    data: Vec<u8>,
+    filled: usize,
+}
+
+impl Inbox {
+    /// The bytes read.
+    fn read(&self) -> &[u8] {
+        &self.data[..self.filled]
     }
 }
 
 /// The error of an answer that ends before its body does.
 const CUT: &str = "the answer was cut";
 
-/// Reads what `stream` has next onto the end of `received`; an error (`ended`) when the
-/// stream has ended.
-fn read_more(
-    stream: &mut TcpStream,
-    chunk: &mut [u8],
-    received: &mut Vec<u8>,
-    ended: &str,
-) -> Result<(), String> {
-    let n = stream.read(chunk).map_err(|e| e.to_string())?;
+/// Reads what `stream` has next onto the end of `inbox`, straight into its buffer; an error
+/// (`ended`) when the stream has ended.
+fn read_more(stream: &mut TcpStream, inbox: &mut Inbox, ended: &str) -> Result<(), String> {
+    if inbox.filled == inbox.data.len() {
+        let more = inbox.data.len().max(READ_CHUNK_BYTES);
+        inbox.data.resize(inbox.data.len() + more, 0);
+    }
+    let n = stream
+        .read(&mut inbox.data[inbox.filled..])
+        .map_err(|e| e.to_string())?;
     if n == 0 {
         return Err(ended.into());
     }
-    received.extend_from_slice(&chunk[..n]);
+    inbox.filled += n;
     Ok(())
 }
 
-/// Reads one HTTP/1.1 answer into `received` (its length given, or in chunks); the range of
-/// its body, its chunks put end to end.
+/// Where `needle` first starts in `haystack`, the case of ASCII letters ignored.
+fn position_ignoring_case(haystack: &[u8], needle: &[u8]) -> Option<usize> {
+    haystack
+        .windows(needle.len())
+        .position(|w| w.eq_ignore_ascii_case(needle))
+}
+
+/// The value of the header `name` (with its colon) in `head`, trimmed.
+fn header_value<'a>(head: &'a [u8], name: &[u8]) -> Option<&'a [u8]> {
+    let at = position_ignoring_case(head, name)? + name.len();
+    let end = position(&head[at..], b"\r\n")?;
+    Some(head[at..at + end].trim_ascii())
+}
+
+/// Reads one HTTP/1.1 answer into `inbox` (its length given, or in chunks); the range of its
+/// body, its chunks put end to end.
 fn read_response(
     stream: &mut TcpStream,
-    received: &mut Vec<u8>,
+    inbox: &mut Inbox,
 ) -> Result<std::ops::Range<usize>, String> {
-    received.clear();
-    let mut chunk = [0u8; 64 * 1024];
+    inbox.filled = 0;
     let head_end = loop {
-        if let Some(at) = position(received, b"\r\n\r\n") {
+        if let Some(at) = position(inbox.read(), b"\r\n\r\n") {
             break at + 4;
         }
-        read_more(
-            stream,
-            &mut chunk,
-            received,
-            "the server closed the connection",
-        )?;
+        read_more(stream, inbox, "the server closed the connection")?;
     };
-    let head = String::from_utf8_lossy(&received[..head_end]).to_ascii_lowercase();
-    if !head.starts_with("http/1.1 200") {
-        return Err(format!("answer: {}", head.lines().next().unwrap_or("")));
+    let head = &inbox.data[..head_end];
+    let status = b"HTTP/1.1 200";
+    if !head
+        .get(..status.len())
+        .is_some_and(|h| h.eq_ignore_ascii_case(status))
+    {
+        let line = head.split(|b| *b == b'\r').next().unwrap_or(head);
+        return Err(format!("answer: {}", String::from_utf8_lossy(line)));
     }
-    let length = head
-        .lines()
-        .find_map(|l| l.strip_prefix("content-length:"))
-        .and_then(|v| v.trim().parse::<usize>().ok());
+    let length = header_value(head, b"\r\ncontent-length:")
+        .and_then(|v| std::str::from_utf8(v).ok())
+        .and_then(|v| v.parse::<usize>().ok());
+    let chunked = header_value(head, b"\r\ntransfer-encoding:")
+        .is_some_and(|v| v.eq_ignore_ascii_case(b"chunked"));
     match length {
         Some(length) => {
-            while received.len() < head_end + length {
-                read_more(stream, &mut chunk, received, CUT)?;
+            while inbox.filled < head_end + length {
+                read_more(stream, inbox, CUT)?;
             }
             Ok(head_end..head_end + length)
         }
-        None if head.contains("transfer-encoding: chunked") => {
+        None if chunked => {
             // Chunks: the data of each moved in place, after the head.
             let mut read_at = head_end;
             let mut write_at = head_end;
             loop {
                 let line_end = loop {
-                    if let Some(p) = position(&received[read_at..], b"\r\n") {
+                    if let Some(p) = position(&inbox.read()[read_at..], b"\r\n") {
                         break read_at + p;
                     }
-                    read_more(stream, &mut chunk, received, CUT)?;
+                    read_more(stream, inbox, CUT)?;
                 };
-                let size_text = String::from_utf8_lossy(&received[read_at..line_end]).to_string();
-                let size =
-                    usize::from_str_radix(size_text.split(';').next().unwrap_or("").trim(), 16)
-                        .map_err(|_| format!("a chunk size '{size_text}'"))?;
+                let size_text = &inbox.data[read_at..line_end];
+                let size = std::str::from_utf8(size_text)
+                    .ok()
+                    .and_then(|t| usize::from_str_radix(t.split(';').next()?.trim(), 16).ok())
+                    .ok_or_else(|| {
+                        format!("a chunk size '{}'", String::from_utf8_lossy(size_text))
+                    })?;
                 let data_at = line_end + 2;
-                while received.len() < data_at + size + 2 {
-                    read_more(stream, &mut chunk, received, CUT)?;
+                while inbox.filled < data_at + size + 2 {
+                    read_more(stream, inbox, CUT)?;
                 }
-                received.copy_within(data_at..data_at + size, write_at);
+                inbox.data.copy_within(data_at..data_at + size, write_at);
                 write_at += size;
                 read_at = data_at + size + 2;
                 if size == 0 {
@@ -636,6 +684,34 @@ fn read_response(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn headers_are_read_whatever_their_case() {
+        let head = b"HTTP/1.1 200 OK\r\nContent-Length: 12 \r\ntransfer-encoding: chunked\r\n\r\n";
+        assert_eq!(header_value(head, b"\r\ncontent-length:"), Some(&b"12"[..]));
+        assert_eq!(
+            header_value(head, b"\r\nTransfer-Encoding:"),
+            Some(&b"chunked"[..])
+        );
+        assert_eq!(header_value(head, b"\r\nhost:"), None);
+    }
+
+    #[test]
+    fn the_answers_are_compared_with_those_of_rmcp() {
+        let answer = |r: &str| vec![("page answer 0".to_owned(), r.as_bytes().to_vec())];
+        let same = [
+            ("bytes", answer(r#"{"result":{"a":1}}"#)),
+            ("rmcp", answer(r#"{"result":{"a":1}}"#)),
+            ("serialize", answer(r#"{"id":2,"result":{"a":1}}"#)),
+        ];
+        assert_eq!(compare("http", 1, &same).map(|c| c.len()), Ok(2));
+        let other = [
+            ("rmcp", answer(r#"{"result":{"a":1}}"#)),
+            ("serialize", answer(r#"{"result":{"a":2}}"#)),
+        ];
+        assert!(compare("http", 1, &other).is_err());
+        assert!(compare("http", 1, &same[..1]).is_err());
+    }
 
     #[test]
     fn the_next_cursor_is_found_or_not() {

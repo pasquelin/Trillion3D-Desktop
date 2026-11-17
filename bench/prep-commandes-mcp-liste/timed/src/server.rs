@@ -4,9 +4,16 @@
 //!   from the catalogue in memory), and whose `call_tool` answers the echo tool; over HTTP, the
 //!   service of `rmcp` (`StreamableHttpService`, without session, answers in JSON) served by
 //!   `hyper`;
-//! - `bytes`: the witness, the same answers serialized once (pages of `tools/list`), served by
-//!   `hyper` on the same path, or written on the same output; it reads the request (method,
-//!   identifier, cursor or arguments) and writes the page's bytes, without a copy.
+//! - `bytes`: the plan B, the same answers serialized once (pages of `tools/list`, each with its
+//!   closing brace), served by `hyper` on the same path (the head of the answer, then the page,
+//!   not copied), or written on the same output (head and page in one buffer kept from a
+//!   request to the next, written at once);
+//! - `serialize`: a witness of ours, without `rmcp`, that builds the page asked for and
+//!   serializes it by `serde_json` at each request, from the same types, in a buffer of its
+//!   own, on the same paths.
+//!
+//! Our two servers read the request (method, identifier, cursor or tool and arguments,
+//! metadata) and check what `rmcp` checks of it.
 //!
 //! Every request is timed on the server's side: from its first byte read (standard input) or
 //! from the call of the service (HTTP) to the last byte of its answer handed to the output
@@ -31,11 +38,12 @@ use rmcp::transport::StreamableHttpService;
 use rmcp::transport::streamable_http_server::StreamableHttpServerConfig;
 use rmcp::transport::streamable_http_server::session::never::NeverSessionManager;
 use rmcp::{ErrorData, RoleServer, ServerHandler, ServiceExt};
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::borrow::Cow;
 use std::collections::{HashMap, VecDeque};
 use std::convert::Infallible;
+use std::io::Write as _;
 use std::pin::Pin;
 use std::sync::{Arc, Mutex, PoisonError};
 use std::task::{Context, Poll};
@@ -149,7 +157,7 @@ impl ServerHandler for Catalogue {
     }
 }
 
-/// The request as the witness reads it: borrowed where it can.
+/// The request as our servers read it: borrowed where it can.
 #[derive(Deserialize)]
 struct Rpc<'a> {
     id: Value,
@@ -163,76 +171,197 @@ struct Rpc<'a> {
 struct Params<'a> {
     #[serde(borrow, default)]
     cursor: Option<Cow<'a, str>>,
+    #[serde(borrow, default)]
+    name: Option<Cow<'a, str>>,
     #[serde(default)]
     arguments: Option<Value>,
+    #[serde(borrow, default, rename = "_meta")]
+    meta: Option<Meta<'a>>,
 }
 
-/// The witness: the pages serialized once, by their cursor.
-pub struct Witness {
-    pages: HashMap<Option<String>, Bytes>,
+/// The metadata a request of the protocol `2026-07-28` carries, without session.
+#[derive(Deserialize)]
+struct Meta<'a> {
+    #[serde(borrow, default, rename = "io.modelcontextprotocol/protocolVersion")]
+    protocol_version: Option<Cow<'a, str>>,
 }
 
-impl Witness {
-    pub fn new(tools: &[Tool], page: usize, ttl_ms: u64) -> Result<Self, String> {
-        Ok(Self {
-            pages: catalog::serialized_pages(tools, page, ttl_ms)?
-                .into_iter()
-                .collect(),
-        })
+/// An answer of JSON-RPC, serialized from borrowed parts.
+#[derive(Serialize)]
+struct Answered<'a, T: Serialize> {
+    jsonrpc: &'static str,
+    id: &'a Value,
+    result: &'a T,
+}
+
+/// The headers of an HTTP request that `rmcp` checks against its body.
+pub struct Headers<'a> {
+    protocol: Option<&'a [u8]>,
+    method: Option<&'a [u8]>,
+    name: Option<&'a [u8]>,
+}
+
+/// What our servers answer.
+pub enum Reply<'a> {
+    /// A page serialized once (its closing brace included), after a head written for the
+    /// request: the identifier's.
+    Page { id: Value, page: &'a Bytes },
+    /// A whole answer, serialized for this request in a buffer of its own.
+    Whole(Vec<u8>),
+}
+
+/// How one of our servers has its lists.
+enum Lists {
+    /// `bytes`, the plan B: every page serialized once, its closing brace after it; the first
+    /// apart, the others by their cursor.
+    Bytes {
+        first: Bytes,
+        by_cursor: HashMap<String, Bytes>,
+    },
+    /// `serialize`: the page built from the catalogue (cloned, as `rmcp`'s handler does) and
+    /// serialized by `serde_json` at each request, in a buffer of its own.
+    Serialize {
+        tools: Vec<Tool>,
+        page: usize,
+        ttl_ms: u64,
+    },
+}
+
+/// Our servers, without `rmcp`: the witnesses `bytes` and `serialize`. Each checks what
+/// `rmcp` checks of a request: the version of the protocol in its metadata (and, over HTTP, in
+/// its header), the method and the tool's name against their headers, the tool's name.
+pub struct Plain {
+    lists: Lists,
+}
+
+impl Plain {
+    pub fn new(mode: Mode, tools: Vec<Tool>, page: usize, ttl_ms: u64) -> Result<Self, String> {
+        let lists = match mode {
+            Mode::Serialize => Lists::Serialize {
+                tools,
+                page,
+                ttl_ms,
+            },
+            Mode::Rmcp => return Err("rmcp is not one of our servers".into()),
+            Mode::Bytes => {
+                let mut first = None;
+                let mut by_cursor = HashMap::new();
+                for (cursor, mut text) in catalog::serialized_pages(&tools, page, ttl_ms)? {
+                    text.push(b'}');
+                    let text = Bytes::from(text);
+                    match cursor {
+                        None => first = Some(text),
+                        Some(cursor) => {
+                            by_cursor.insert(cursor, text);
+                        }
+                    }
+                }
+                Lists::Bytes {
+                    first: first.ok_or("no first page")?,
+                    by_cursor,
+                }
+            }
+        };
+        Ok(Self { lists })
     }
 
-    /// The answer to `request`, in parts written one after the other (the page itself is
-    /// not copied).
-    fn answer(&self, request: &[u8]) -> Vec<Bytes> {
+    /// The answer to `request`; `headers`, over HTTP.
+    fn answer(&self, request: &[u8], headers: Option<&Headers>) -> Reply<'_> {
         let rpc: Rpc = match serde_json::from_slice(request) {
             Ok(rpc) => rpc,
-            Err(e) => return vec![error(&Value::Null, &e.to_string())],
+            Err(e) => return Reply::Whole(error(&Value::Null, &e.to_string())),
         };
+        if let Err(message) = checked(&rpc, headers) {
+            return Reply::Whole(error(&rpc.id, message));
+        }
+        let params = rpc.params.as_ref();
         match rpc.method.as_ref() {
             "tools/list" => {
-                let cursor = rpc
-                    .params
-                    .as_ref()
-                    .and_then(|p| p.cursor.as_ref())
-                    .map(|c| c.to_string());
-                match self.pages.get(&cursor) {
-                    Some(page) => vec![
-                        Bytes::from(format!(
-                            "{{\"jsonrpc\":\"2.0\",\"id\":{},\"result\":",
-                            rpc.id
-                        )),
-                        page.clone(),
-                        Bytes::from_static(b"}"),
-                    ],
-                    None => vec![error(&rpc.id, "unknown cursor")],
+                let cursor = params.and_then(|p| p.cursor.as_deref());
+                match &self.lists {
+                    Lists::Bytes { first, by_cursor } => {
+                        match cursor.map_or(Some(first), |c| by_cursor.get(c)) {
+                            Some(page) => Reply::Page { id: rpc.id, page },
+                            None => Reply::Whole(error(&rpc.id, "unknown cursor")),
+                        }
+                    }
+                    Lists::Serialize {
+                        tools,
+                        page,
+                        ttl_ms,
+                    } => match catalog::page(tools, cursor, *page, *ttl_ms) {
+                        Ok(result) => Reply::Whole(answered(&rpc.id, &result)),
+                        Err(e) => Reply::Whole(error(&rpc.id, &e)),
+                    },
                 }
             }
             "tools/call" => {
+                if params.and_then(|p| p.name.as_deref()) != Some(ECHO) {
+                    return Reply::Whole(error(&rpc.id, "unknown tool"));
+                }
                 let arguments = rpc
                     .params
                     .and_then(|p| p.arguments)
                     .unwrap_or_else(|| json!({}));
-                let message =
-                    json!({ "jsonrpc": "2.0", "id": rpc.id, "result": echo_result(arguments) });
-                vec![Bytes::from(message.to_string())]
+                Reply::Whole(answered(&rpc.id, &echo_result(arguments)))
             }
-            _ => vec![error(&rpc.id, "unknown method")],
+            _ => Reply::Whole(error(&rpc.id, "unknown method")),
         }
     }
 }
 
-fn error(id: &Value, message: &str) -> Bytes {
-    Bytes::from(
-        json!({ "jsonrpc": "2.0", "id": id, "error": { "code": -32602, "message": message } })
-            .to_string(),
-    )
+/// What `rmcp` checks of a request without session: the version of the protocol in its
+/// metadata; over HTTP, the version in its header, the same as in its metadata, and the method
+/// and the tool's name the same in their headers as in the body.
+fn checked(rpc: &Rpc, headers: Option<&Headers>) -> Result<(), &'static str> {
+    let params = rpc.params.as_ref();
+    let version = params
+        .and_then(|p| p.meta.as_ref())
+        .and_then(|m| m.protocol_version.as_deref());
+    if version != Some(catalog::PROTOCOL) {
+        return Err("the request lacks the protocol's version in its metadata");
+    }
+    let Some(headers) = headers else {
+        return Ok(());
+    };
+    if headers.protocol != Some(catalog::PROTOCOL.as_bytes()) {
+        return Err("MCP-Protocol-Version does not match the request's metadata");
+    }
+    if headers.method != Some(rpc.method.as_bytes()) {
+        return Err("Mcp-Method does not match the request's method");
+    }
+    let name = params.and_then(|p| p.name.as_deref()).map(str::as_bytes);
+    if headers.name != name {
+        return Err("Mcp-Name does not match the request's tool");
+    }
+    Ok(())
 }
+
+/// An answer of JSON-RPC to `id`, serialized in a buffer of its own.
+fn answered<T: Serialize>(id: &Value, result: &T) -> Vec<u8> {
+    serde_json::to_vec(&Answered {
+        jsonrpc: "2.0",
+        id,
+        result,
+    })
+    .unwrap_or_else(|e| error(id, &e.to_string()))
+}
+
+fn error(id: &Value, message: &str) -> Vec<u8> {
+    json!({ "jsonrpc": "2.0", "id": id, "error": { "code": -32602, "message": message } })
+        .to_string()
+        .into_bytes()
+}
+
+/// The servers of the bench, by the names of its settings: `rmcp` first, then the witnesses.
+pub const SERVERS: [&str; 3] = ["rmcp", "bytes", "serialize"];
 
 /// The server's mode.
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum Mode {
     Rmcp,
     Bytes,
+    Serialize,
 }
 
 impl Mode {
@@ -240,6 +369,7 @@ impl Mode {
         match text {
             "rmcp" => Ok(Self::Rmcp),
             "bytes" => Ok(Self::Bytes),
+            "serialize" => Ok(Self::Serialize),
             _ => Err(format!("unknown mode '{text}'")),
         }
     }
@@ -275,7 +405,8 @@ impl<R: AsyncRead + Unpin> AsyncRead for TimedRead<R> {
 
 /// Standard output, the end of an answer noted when its line break is handed to the output.
 /// (Not at the flush that follows: the client may already have the line and have sent the next
-/// request.)
+/// request.) An answer ends with its line break, and no byte of JSON is one: the last byte
+/// written tells.
 struct TimedWrite<W> {
     inner: W,
     records: Arc<Records>,
@@ -291,7 +422,7 @@ impl<W: AsyncWrite + Unpin> AsyncWrite for TimedWrite<W> {
         let polled = Pin::new(&mut self.inner).poll_write(cx, buf);
         if let Poll::Ready(Ok(n)) = polled {
             self.written += n as u64;
-            if buf[..n].contains(&b'\n') {
+            if buf[..n].last() == Some(&b'\n') {
                 let written = std::mem::take(&mut self.written);
                 self.records.end(written);
             }
@@ -309,6 +440,9 @@ impl<W: AsyncWrite + Unpin> AsyncWrite for TimedWrite<W> {
 }
 
 /// Serves over standard input and output until its end; then writes the records to `stats`.
+/// Our servers write each answer in one piece, as `rmcp` does: `bytes` copies its page into
+/// one buffer kept from a request to the next (emptied, never given back); `serialize` writes
+/// the buffer it serialized the answer in.
 pub fn serve_stdio(
     mode: Mode,
     tools: Vec<Tool>,
@@ -325,53 +459,55 @@ pub fn serve_stdio(
         records: Arc::clone(&records),
         written: 0,
     };
-    let witness = Witness::new(&tools, page, ttl_ms)?;
     runtime()?.block_on(async {
-        match mode {
-            Mode::Rmcp => {
-                let handler = Catalogue {
-                    tools: Arc::new(tools),
-                    page,
-                    ttl_ms,
-                };
-                let running = handler
-                    .serve((reader, writer))
-                    .await
-                    .map_err(|e| format!("serve: {e}"))?;
-                running.waiting().await.map_err(|e| format!("serve: {e}"))?;
-            }
-            Mode::Bytes => {
-                let mut reader = tokio::io::BufReader::new(reader);
-                let mut line = Vec::new();
-                loop {
-                    line.clear();
-                    let read = reader
-                        .read_until(b'\n', &mut line)
-                        .await
-                        .map_err(|e| format!("read: {e}"))?;
-                    if read == 0 {
-                        break;
-                    }
-                    for part in witness.answer(&line) {
-                        writer
-                            .write_all(&part)
-                            .await
-                            .map_err(|e| format!("write: {e}"))?;
-                    }
-                    writer
-                        .write_all(b"\n")
-                        .await
-                        .map_err(|e| format!("write: {e}"))?;
-                    writer.flush().await.map_err(|e| format!("write: {e}"))?;
-                }
-            }
+        if mode == Mode::Rmcp {
+            let handler = Catalogue {
+                tools: Arc::new(tools),
+                page,
+                ttl_ms,
+            };
+            let running = handler
+                .serve((reader, writer))
+                .await
+                .map_err(|e| format!("serve: {e}"))?;
+            running.waiting().await.map_err(|e| format!("serve: {e}"))?;
+            return Ok(());
         }
-        Ok::<(), String>(())
+        let plain = Plain::new(mode, tools, page, ttl_ms)?;
+        let mut reader = tokio::io::BufReader::new(reader);
+        let (mut line, mut kept) = (Vec::new(), Vec::new());
+        loop {
+            line.clear();
+            let read = reader
+                .read_until(b'\n', &mut line)
+                .await
+                .map_err(|e| format!("read: {e}"))?;
+            if read == 0 {
+                return Ok::<(), String>(());
+            }
+            let answer = match plain.answer(&line, None) {
+                Reply::Page { id, page } => {
+                    kept.clear();
+                    let _ = write!(kept, "{{\"jsonrpc\":\"2.0\",\"id\":{id},\"result\":");
+                    kept.extend_from_slice(page);
+                    kept.push(b'\n');
+                    writer.write_all(&kept).await
+                }
+                Reply::Whole(mut whole) => {
+                    whole.push(b'\n');
+                    writer.write_all(&whole).await
+                }
+            };
+            answer.map_err(|e| format!("write: {e}"))?;
+            writer.flush().await.map_err(|e| format!("write: {e}"))?;
+        }
     })?;
     std::fs::write(stats, records.take_json().to_string()).map_err(|e| format!("{stats}: {e}"))
 }
 
-/// A body made of parts handed one after the other, its length known: the witness's answer.
+/// A body made of parts handed one after the other, its length known: the answer of `bytes`,
+/// its head then its page (the page, with its closing brace, the last part: nothing is sent
+/// after it).
 struct Parts(VecDeque<Bytes>);
 
 impl Body for Parts {
@@ -451,11 +587,20 @@ impl Drop for TimedBody {
 
 type Answer = Response<BoxBody<Bytes, Infallible>>;
 
+/// The server over HTTP: `rmcp`'s service, or one of ours.
+enum Served {
+    Rmcp(StreamableHttpService<Catalogue, NeverSessionManager>),
+    Plain(Plain),
+}
+
 struct Http {
-    mode: Mode,
-    rmcp: StreamableHttpService<Catalogue, NeverSessionManager>,
-    witness: Witness,
+    served: Served,
     records: Arc<Records>,
+}
+
+/// The value of a header, as bytes.
+fn header_bytes<'a>(head: &'a http::HeaderMap, name: &str) -> Option<&'a [u8]> {
+    head.get(name).map(header::HeaderValue::as_bytes)
 }
 
 async fn handle(
@@ -469,21 +614,32 @@ async fn handle(
         ));
     }
     http.records.begin();
-    let response = match http.mode {
-        Mode::Rmcp => {
+    let response = match &http.served {
+        Served::Rmcp(rmcp) => {
             use tower_service::Service;
-            let mut service = http.rmcp.clone();
+            let mut service = rmcp.clone();
             service.call(request).await?
         }
-        Mode::Bytes => {
-            let body = request
-                .into_body()
+        Served::Plain(plain) => {
+            let (head, body) = request.into_parts();
+            let body = body
                 .collect()
                 .await
                 .map(|c| c.to_bytes())
                 .unwrap_or_default();
-            let parts = http.witness.answer(&body);
-            let mut response = Response::new(Parts(parts.into()).boxed());
+            let headers = Headers {
+                protocol: header_bytes(&head.headers, "mcp-protocol-version"),
+                method: header_bytes(&head.headers, "mcp-method"),
+                name: header_bytes(&head.headers, "mcp-name"),
+            };
+            let body = match plain.answer(&body, Some(&headers)) {
+                Reply::Page { id, page } => {
+                    let head = format!("{{\"jsonrpc\":\"2.0\",\"id\":{id},\"result\":");
+                    Parts(VecDeque::from([Bytes::from(head), page.clone()])).boxed()
+                }
+                Reply::Whole(whole) => http_body_util::Full::new(Bytes::from(whole)).boxed(),
+            };
+            let mut response = Response::new(body);
             response.headers_mut().insert(
                 header::CONTENT_TYPE,
                 header::HeaderValue::from_static("application/json"),
@@ -508,26 +664,27 @@ pub fn serve_http(
     tools: Vec<Tool>,
     (page, ttl_ms): (usize, u64),
 ) -> Result<(), String> {
-    let witness = Witness::new(&tools, page, ttl_ms)?;
-    let handler = Catalogue {
-        tools: Arc::new(tools),
-        page,
-        ttl_ms,
-    };
     let config = StreamableHttpServerConfig::default()
         .with_legacy_session_mode(false)
         .with_json_response(true)
         .with_sse_keep_alive(None);
     runtime()?.block_on(async move {
-        let rmcp = StreamableHttpService::new(
-            move || Ok(handler.clone()),
-            Arc::new(NeverSessionManager::default()),
-            config,
-        );
+        let served = if mode == Mode::Rmcp {
+            let handler = Catalogue {
+                tools: Arc::new(tools),
+                page,
+                ttl_ms,
+            };
+            Served::Rmcp(StreamableHttpService::new(
+                move || Ok(handler.clone()),
+                Arc::new(NeverSessionManager::default()),
+                config,
+            ))
+        } else {
+            Served::Plain(Plain::new(mode, tools, page, ttl_ms)?)
+        };
         let http = Arc::new(Http {
-            mode,
-            rmcp,
-            witness,
+            served,
             records: Arc::new(Records::default()),
         });
         let listener = tokio::net::TcpListener::bind(("127.0.0.1", 0))
@@ -557,28 +714,61 @@ pub fn serve_http(
 mod tests {
     use super::*;
 
-    #[test]
-    fn the_witness_answers_a_page_and_a_call() {
-        let tools = catalog::catalogue(30, 1);
-        let witness = Witness::new(&tools, 10, 1);
-        assert!(witness.is_ok());
-        let Ok(witness) = witness else { return };
-        let joined = |parts: Vec<Bytes>| -> Value {
-            let all: Vec<u8> = parts.iter().flat_map(|p| p.iter().copied()).collect();
-            serde_json::from_slice(&all).unwrap_or(Value::Null)
+    /// The answer as a client reads it.
+    fn joined(reply: Reply) -> Value {
+        let all = match reply {
+            Reply::Page { id, page } => {
+                let mut all = format!("{{\"jsonrpc\":\"2.0\",\"id\":{id},\"result\":").into_bytes();
+                all.extend_from_slice(page);
+                all
+            }
+            Reply::Whole(whole) => whole,
         };
-        let page =
-            joined(witness.answer(
-                br#"{"jsonrpc":"2.0","id":7,"method":"tools/list","params":{"cursor":"10"}}"#,
-            ));
-        assert_eq!(page["id"], 7);
-        assert_eq!(page["result"]["tools"].as_array().map(Vec::len), Some(10));
-        assert_eq!(page["result"]["nextCursor"], "20");
-        let call = joined(witness.answer(
-            br#"{"jsonrpc":"2.0","id":"x","method":"tools/call","params":{"name":"bench.echo","arguments":{"a":1}}}"#,
-        ));
-        assert_eq!(call["result"]["structuredContent"]["a"], 1);
-        let unknown = joined(witness.answer(br#"{"jsonrpc":"2.0","id":1,"method":"nope"}"#));
-        assert!(unknown.get("error").is_some());
+        serde_json::from_slice(&all).unwrap_or(Value::Null)
+    }
+
+    const META: &str = r#""_meta":{"io.modelcontextprotocol/protocolVersion":"2026-07-28"}"#;
+
+    #[test]
+    fn our_servers_answer_a_page_and_a_call_alike() {
+        let tools = catalog::catalogue(30, 1);
+        let mut pages = Vec::new();
+        for mode in [Mode::Bytes, Mode::Serialize] {
+            let plain = Plain::new(mode, tools.clone(), 10, 1);
+            assert!(plain.is_ok());
+            let Ok(plain) = plain else { return };
+            let list = format!(
+                r#"{{"jsonrpc":"2.0","id":7,"method":"tools/list","params":{{"cursor":"10",{META}}}}}"#
+            );
+            let page = joined(plain.answer(list.as_bytes(), None));
+            assert_eq!(page["id"], 7);
+            assert_eq!(page["result"]["tools"].as_array().map(Vec::len), Some(10));
+            assert_eq!(page["result"]["nextCursor"], "20");
+            pages.push(page);
+            let call = format!(
+                r#"{{"jsonrpc":"2.0","id":"x","method":"tools/call","params":{{"name":"bench.echo","arguments":{{"a":1}},{META}}}}}"#
+            );
+            let answer = joined(plain.answer(call.as_bytes(), None));
+            assert_eq!(answer["result"]["structuredContent"]["a"], 1);
+            let headers = Headers {
+                protocol: Some(b"2026-07-28"),
+                method: Some(b"tools/call"),
+                name: None,
+            };
+            let unnamed = joined(plain.answer(call.as_bytes(), Some(&headers)));
+            assert!(unnamed.get("error").is_some(), "Mcp-Name is checked");
+            let no_meta =
+                joined(plain.answer(br#"{"jsonrpc":"2.0","id":1,"method":"tools/list"}"#, None));
+            assert!(no_meta.get("error").is_some(), "the metadata is checked");
+            let unknown = joined(
+                plain.answer(
+                    format!(r#"{{"jsonrpc":"2.0","id":1,"method":"nope","params":{{{META}}}}}"#)
+                        .as_bytes(),
+                    None,
+                ),
+            );
+            assert!(unknown.get("error").is_some());
+        }
+        assert_eq!(pages[0], pages[1]);
     }
 }

@@ -148,16 +148,21 @@ pub struct Spawned {
 }
 
 impl Spawned {
+    /// This program started again with `args`, its output in a pipe, its input as given.
+    fn spawn(args: &[String], input: std::process::Stdio) -> Result<std::process::Child, String> {
+        let program = std::env::current_exe().map_err(|e| format!("current_exe: {e}"))?;
+        Command::new(program)
+            .args(args)
+            .stdin(input)
+            .stdout(std::process::Stdio::piped())
+            .spawn()
+            .map_err(|e| format!("{}: {e}", args.join(" ")))
+    }
+
     /// Starts this program again with `args`, and waits for its line `ready <text>`.
     pub fn start(args: &[String]) -> Result<Self, String> {
         use std::io::BufRead;
-        let program = std::env::current_exe().map_err(|e| format!("current_exe: {e}"))?;
-        let mut child = Command::new(program)
-            .args(args)
-            .stdin(std::process::Stdio::null())
-            .stdout(std::process::Stdio::piped())
-            .spawn()
-            .map_err(|e| format!("{}: {e}", args.join(" ")))?;
+        let mut child = Self::spawn(args, std::process::Stdio::null())?;
         let mut line = String::new();
         let read = match child.stdout.take() {
             Some(out) => std::io::BufReader::new(out).read_line(&mut line),
@@ -176,6 +181,36 @@ impl Spawned {
                 ))
             }
         }
+    }
+}
+
+impl Spawned {
+    /// Starts this program again with `args`, its input and its output in pipes, given back;
+    /// without waiting for a line (a server over standard input and output).
+    pub fn piped(
+        args: &[String],
+    ) -> Result<(Self, std::process::ChildStdin, std::process::ChildStdout), String> {
+        let mut child = Self::spawn(args, std::process::Stdio::piped())?;
+        match (child.stdin.take(), child.stdout.take()) {
+            (Some(input), Some(output)) => Ok((
+                Self {
+                    child,
+                    ready: String::new(),
+                },
+                input,
+                output,
+            )),
+            _ => {
+                let _ = child.kill();
+                let _ = child.wait();
+                Err(format!("{}: no pipes", args.join(" ")))
+            }
+        }
+    }
+
+    /// Waits for the child to end; its status.
+    pub fn wait(&mut self) -> Result<std::process::ExitStatus, String> {
+        self.child.wait().map_err(|e| format!("wait: {e}"))
     }
 }
 

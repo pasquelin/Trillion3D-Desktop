@@ -1,7 +1,8 @@
 //! The synthetic catalogue: `count` tools with realistic schemas, input and output (about
 //! 1.5 KiB a tool once serialized: nested objects, enumerations, bounds), drawn from a seed;
 //! plus the echo tool that `tools/call` calls. The same catalogue for `rmcp` and for the
-//! witness; its pages serialized once for the witness, from the same types `rmcp` serializes.
+//! witnesses; its pages serialized once for `bytes`, at each request for `serialize`, from the
+//! same types `rmcp` serializes.
 
 use rmcp::model::{CacheScope, ListToolsResult, Tool};
 use serde_json::{Map, Value, json};
@@ -9,6 +10,10 @@ use std::sync::Arc;
 
 /// The name of the echo tool.
 pub const ECHO: &str = "bench.echo";
+
+/// The version of the protocol the client asks for and our servers check, without session
+/// (the demand).
+pub const PROTOCOL: &str = "2026-07-28";
 
 /// SplitMix64: a small generator, the same sequence from the same seed.
 struct Draw(u64);
@@ -203,19 +208,22 @@ pub fn page(
     })
 }
 
+/// A page serialized, by its cursor (`None`: the first).
+pub type SerializedPage = (Option<String>, Vec<u8>);
+
 /// Every page of the catalogue, serialized as `rmcp` serializes a result, by its cursor:
-/// the witness's answers, made once.
+/// the answers of `bytes`, made once.
 pub fn serialized_pages(
     tools: &[Tool],
     page_size: usize,
     ttl_ms: u64,
-) -> Result<Vec<(Option<String>, bytes::Bytes)>, String> {
+) -> Result<Vec<SerializedPage>, String> {
     let mut pages = Vec::new();
     let mut at: Option<String> = None;
     loop {
         let result = page(tools, at.as_deref(), page_size, ttl_ms)?;
         let text = serde_json::to_vec(&result).map_err(|e| e.to_string())?;
-        pages.push((at, bytes::Bytes::from(text)));
+        pages.push((at, text));
         match result.next_cursor {
             Some(c) => at = Some(c),
             None => return Ok(pages),

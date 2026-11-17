@@ -1,9 +1,9 @@
 //! The measured program of `prep-commandes-mcp-liste`. Its modes:
 //!
 //! - `describe`: what the build is (level, debug assertions, allocations counted), as JSON;
-//! - `serve-stdio --mode <rmcp|bytes> --tools <n> --seed <s> --page-size <n> --ttl-ms <ms>
+//! - `serve-stdio --mode <rmcp|bytes|serialize> --tools <n> --seed <s> --page-size <n> --ttl-ms <ms>
 //!   --stats <file>`: a server over standard input and output (module [`server`]);
-//! - `serve-http --mode <rmcp|bytes> --tools <n> --seed <s> --page-size <n> --ttl-ms <ms>`: a
+//! - `serve-http --mode <rmcp|bytes|serialize> --tools <n> --seed <s> --page-size <n> --ttl-ms <ms>`: a
 //!   server over HTTP in streams on `127.0.0.1`;
 //! - `run --output <file> …` (options in [`client::Plan::read`]): the client that starts the
 //!   servers and times the requests.

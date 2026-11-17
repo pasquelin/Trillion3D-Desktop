@@ -1,6 +1,7 @@
 //! The command of the preparatory bench `prep-commandes-mcp-liste`: what `rmcp` costs to list a
-//! catalogue of tools and to call one, against a witness that serves the same answers already
-//! serialized (README.md of the bench; demand: bench 3 of
+//! catalogue of tools and to call one, against the plan B that serves the same answers already
+//! serialized, and a witness that serializes them at each request (README.md of the bench;
+//! demand: bench 3 of
 //! `docs/plan/P1-bancs-preparatoires/commandes.md`).
 //!
 //! From the root of the repository:
@@ -11,18 +12,20 @@
 //!
 //! The machine side is `bench-runner`'s. This command builds the measured program twice (timed;
 //! with the counting allocator), runs the timed build several times and the counting build
-//! once, merges, and reads the demand's rule.
+//! once, merges, and reads the demand's rule (its version with the « Réponses à l'auteur des
+//! bancs »).
 //!
 //! Settings, besides those of `bench-runner`:
 //!
 //! | Variable | Default | Meaning |
 //! |----------|---------|---------|
+//! | `T3DD_PREP_MCP_LISTE_SERVERS` | `rmcp,bytes,serialize` | `rmcp`, the plan B, the witness serialized at each request; `rmcp` and at least one other |
 //! | `T3DD_PREP_MCP_LISTE_TRANSPORTS` | `stdio,http` | standard input and output; HTTP in streams |
 //! | `T3DD_PREP_MCP_LISTE_TOOLS` | `50,500,2000` | tools of the synthetic catalogues |
 //! | `T3DD_PREP_MCP_LISTE_KINDS` | `page,cursor,full,call` | requests (README.md) |
 //! | `T3DD_PREP_MCP_LISTE_REQUESTS` | 1000 | timed samples per series, over all the runs |
 //! | `T3DD_PREP_MCP_LISTE_WARMUP` | 50 | samples before each series of each run, not timed |
-//! | `T3DD_PREP_MCP_LISTE_PAGE_SIZE` | 100 | tools per page of `page` and `cursor` |
+//! | `T3DD_PREP_MCP_LISTE_PAGE_SIZE` | 100 | tools per page of `page` and `cursor` (`mcp.list_page_size`) |
 //! | `T3DD_PREP_MCP_LISTE_TTL_MS` | 3600000 | `ttlMs` of a list (the design: long) |
 //! | `T3DD_PREP_MCP_LISTE_ARGUMENTS_BYTES` | 200 | arguments of `tools/call`, serialized |
 //! | `T3DD_PREP_MCP_LISTE_RUNS` | 3 | runs of the timed build |
@@ -56,16 +59,22 @@ const COUNTING: Build = Build {
 
 const MEASURED_PROGRAMS: &[&str] = &["prep-commandes-mcp-liste-timed"];
 
-/// The demand's rule: `tools/list` of 2 000 tools past this at the 99th percentile takes plan B.
-const LIST_P99_NS: f64 = 2_000_000.0;
+/// The servers, by the names of the measured program (`timed/src/server.rs`).
+const SERVERS: [&str; 3] = ["rmcp", "bytes", "serialize"];
+/// The demand's rule: `rmcp` serving one page of 2 000 tools past this at the 99th percentile,
+/// on one transport, takes plan B if plan B does better there beyond the noise.
+const PAGE_P99_NS: f64 = 2_000_000.0;
+/// The demand's rule: the same for the whole walk through the pages by the cursor.
+const WALK_P99_NS: f64 = 20_000_000.0;
 /// The catalogue the rule reads.
 const RULE_TOOLS: u64 = 2000;
-/// The demand's rule: allocations growing more than this many times faster than the witness's.
-const GROWTH_RATIO: f64 = 2.0;
+/// The transports the rule reads: each of the two, whatever the settings.
+const RULE_TRANSPORTS: [&str; 2] = ["stdio", "http"];
 /// The result of `prep-commandes-socket`, for the cost of `tools/call` beside it.
 const SOCKET_RESULT: &str = "bench/resultats/P1/prep-commandes-socket.json";
 
 struct Params {
+    servers: Vec<String>,
     transports: Vec<String>,
     tools: Vec<u64>,
     kinds: Vec<String>,
@@ -102,7 +111,19 @@ fn read_params(root: &Path, trial: bool) -> Result<Params, Stop> {
             "T3DD_PREP_MCP_LISTE_RUNS must not exceed T3DD_PREP_MCP_LISTE_REQUESTS".into(),
         ));
     }
+    let servers = list_setting(
+        "T3DD_PREP_MCP_LISTE_SERVERS",
+        &SERVERS.join(","),
+        &SERVERS,
+        EmptyList::Refused,
+    )?;
+    if !servers.iter().any(|s| s == "rmcp") || servers.len() < 2 {
+        return Err(Stop::Usage(
+            "T3DD_PREP_MCP_LISTE_SERVERS: rmcp and at least one witness".into(),
+        ));
+    }
     Ok(Params {
+        servers,
         transports: list_setting(
             "T3DD_PREP_MCP_LISTE_TRANSPORTS",
             "stdio,http",
@@ -147,6 +168,7 @@ fn words(p: &Params, scratch: &Path, requests: u64, run: u64, output: &Path) -> 
     for (name, value) in [
         ("output", output.display().to_string()),
         ("scratch", scratch.display().to_string()),
+        ("servers", p.servers.join(",")),
         ("transports", p.transports.join(",")),
         ("tools", joined(&p.tools)),
         ("kinds", p.kinds.join(",")),
@@ -188,6 +210,7 @@ impl Bench for PrepCommandesMcpListe {
     fn settings(&mut self, root: &Path, trial: bool) -> Result<Value, Stop> {
         let p = read_params(root, trial)?;
         let written = json!({
+            "servers": p.servers,
             "transports": p.transports,
             "tools": p.tools,
             "kinds": p.kinds,
@@ -210,8 +233,8 @@ impl Bench for PrepCommandesMcpListe {
         self.toolchain = common::toolchain(&context.root)?;
         self.versions = common::resolved_versions(
             &context.root,
-            TIMED.manifest,
-            TIMED.features,
+            COUNTING.manifest,
+            COUNTING.features,
             &[
                 "rmcp",
                 "tokio",
@@ -254,9 +277,8 @@ impl Bench for PrepCommandesMcpListe {
         drop(scratch);
         let series = timed.summarised();
         let counted_series = counted.summarised();
-        let list = list_rule(&series, p);
-        let growth = growth_rule(&counted_series, p);
-        let plan_b = list["takes_plan_b"] == json!(true) || growth["takes_plan_b"] == json!(true);
+        let list = list_rule(&series);
+        let plan_b = list["takes_plan_b"].clone();
         let socket = std::fs::read_to_string(context.root.join(SOCKET_RESULT))
             .ok()
             .and_then(|t| serde_json::from_str::<Value>(&t).ok());
@@ -270,7 +292,7 @@ impl Bench for PrepCommandesMcpListe {
             "counting_runs": counted.log,
             "rules": {
                 "list_time": list,
-                "allocation_growth": growth,
+                "allocation_growth": allocations_published(&counted_series, p),
                 "plan_b_pre_serialized_pages": plan_b,
                 "call": call_costs(&series, &counted_series, p, socket.as_ref()),
             },
@@ -281,114 +303,105 @@ impl Bench for PrepCommandesMcpListe {
     }
 }
 
-/// `tools/list` of 2 000 tools, by `rmcp`: its server time at the 99th percentile, against 2 ms,
-/// for the whole catalogue in one answer (`full`, read by the rule) and through its pages
-/// (`cursor`, published).
-fn list_rule(series: &[Value], p: &Params) -> Value {
-    let mut out = Vec::new();
-    let mut over = false;
-    for transport in &p.transports {
-        for kind in ["full", "cursor", "page"] {
-            if !p.kinds.iter().any(|k| k == kind) {
-                continue;
-            }
-            let id = format!("{transport}/rmcp/{RULE_TOOLS}/{kind}");
-            let server = metric(series, &id, "server_ns");
-            let round_trip = metric(series, &id, "round_trip_ns");
-            let witness = metric(
-                series,
-                &format!("{transport}/bytes/{RULE_TOOLS}/{kind}"),
-                "server_ns",
-            );
-            let p99 = server["p99"].as_f64();
-            let read = kind == "full";
-            if read {
-                over |= p99.is_none_or(|v| v > LIST_P99_NS);
-            }
-            out.push(json!({
-                "series": id,
-                "read_by_the_rule": read,
-                "server_ns": { "p50": server["p50"], "p99": server["p99"], "max": server["max"] },
-                "round_trip_ns": { "p50": round_trip["p50"], "p99": round_trip["p99"], "max": round_trip["max"] },
-                "witness_server_ns": { "p50": witness["p50"], "p99": witness["p99"] },
-                "over_2_ms_at_p99": p99.map(|v| v > LIST_P99_NS),
+/// The median, the 99th percentile and the largest value of a metric.
+fn spread(metric: &Value) -> Value {
+    json!({ "p50": metric["p50"], "p99": metric["p99"], "max": metric["max"] })
+}
+
+/// The identifier of a series.
+fn id(transport: &str, mode: &str, tools: u64, kind: &str) -> String {
+    format!("{transport}/{mode}/{tools}/{kind}")
+}
+
+/// `tools/list` in a catalogue of 2 000 tools, on each transport: `rmcp`'s server time at the
+/// 99th percentile, one page against 2 ms, the walk by the cursor against 20 ms; past it, plan B
+/// if its pages do better than `rmcp` beyond the noise (DEC-103, on the medians) in that same
+/// case. A case that lacks a series it reads is `not measured`; plan B is taken by one case,
+/// otherwise the rule is `not measured` if one case is, `false` else. The one answer of 2 000
+/// tools (`full`) is published without a threshold, with the witnesses.
+fn list_rule(series: &[Value]) -> Value {
+    let mut cases = Vec::new();
+    let mut decided: Vec<Option<bool>> = Vec::new();
+    for transport in RULE_TRANSPORTS {
+        for (kind, limit) in [("page", PAGE_P99_NS), ("cursor", WALK_P99_NS)] {
+            let server =
+                |mode: &str| metric(series, &id(transport, mode, RULE_TOOLS, kind), "server_ns");
+            let (rmcp, plan_b) = (server("rmcp"), server("bytes"));
+            let over = rmcp["p99"].as_f64().map(|v| v > limit);
+            let gap = common::noise_verdict(rmcp, plan_b);
+            let plan_b_better = match gap {
+                "b faster" => Some(true),
+                "not measured" => None,
+                _ => Some(false),
+            };
+            let takes = match over {
+                Some(true) => plan_b_better,
+                other => other,
+            };
+            decided.push(takes);
+            cases.push(json!({
+                "transport": transport,
+                "kind": kind,
+                "series": id(transport, "rmcp", RULE_TOOLS, kind),
+                "limit_ns": limit,
+                "rmcp_server_ns": spread(rmcp),
+                "rmcp_round_trip_ns": spread(metric(series, &id(transport, "rmcp", RULE_TOOLS, kind), "round_trip_ns")),
+                "bytes_server_ns": spread(plan_b),
+                "serialize_server_ns": spread(server("serialize")),
+                "rmcp_over_the_limit_at_p99": over,
+                "rmcp_against_plan_b": gap,
+                "takes_plan_b": takes.map_or(json!("not measured"), |t| json!(t)),
             }));
         }
     }
+    let takes = if decided.contains(&Some(true)) {
+        json!(true)
+    } else if decided.contains(&None) {
+        json!("not measured")
+    } else {
+        json!(false)
+    };
+    let full: Vec<Value> = RULE_TRANSPORTS
+        .iter()
+        .map(|transport| {
+            let server = |mode: &str| spread(metric(series, &id(transport, mode, RULE_TOOLS, "full"), "server_ns"));
+            json!({ "transport": transport, "rmcp_server_ns": server("rmcp"),
+                    "bytes_server_ns": server("bytes"), "serialize_server_ns": server("serialize") })
+        })
+        .collect();
     json!({
-        "rule": "pre-serialized pages (plan B) if tools/list of 2 000 tools takes more than 2 ms at the 99th percentile; read here on the server's time of the whole catalogue in one answer (`full`), on every transport; the walk through the pages (`cursor`) and one page are published",
-        "series": out,
-        "takes_plan_b": over,
+        "rule": "pre-serialized pages (plan B) if, in a catalogue of 2 000 tools, rmcp serves one page of 100 tools in more than 2 ms at the 99th percentile, or the whole walk by the cursor in more than 20 ms at the 99th percentile, on one of the transports (server time), and if plan B does better than rmcp beyond the noise in that same case; a case that lacks a series it reads is not measured; the one answer of 2 000 tools is published without a threshold",
+        "cases": cases,
+        "full_published": full,
+        "takes_plan_b": takes,
     })
 }
 
-/// The slope of `y` over `x`, by least squares.
-fn slope(points: &[(f64, f64)]) -> Option<f64> {
-    let n = points.len() as f64;
-    if points.len() < 2 {
-        return None;
-    }
-    let (mx, my) = (
-        points.iter().map(|p| p.0).sum::<f64>() / n,
-        points.iter().map(|p| p.1).sum::<f64>() / n,
-    );
-    let sxx: f64 = points.iter().map(|p| (p.0 - mx).powi(2)).sum();
-    let sxy: f64 = points.iter().map(|p| (p.0 - mx) * (p.1 - my)).sum();
-    (sxx > 0.0).then(|| sxy / sxx)
-}
-
-/// How the allocations of `tools/list` grow with the number of tools, `rmcp` against the
-/// witness: the slope of the mean allocations per request over the catalogues, by least
-/// squares; plan B if `rmcp`'s is more than twice the witness's.
-fn growth_rule(counted: &[Value], p: &Params) -> Value {
+/// The allocations of each server, per request (the counting build's server side): number and
+/// bytes, by transport, kind and catalogue; published without a threshold.
+fn allocations_published(counted: &[Value], p: &Params) -> Value {
     let mut out = Vec::new();
-    let mut faster = false;
     for transport in &p.transports {
-        for kind in ["full", "cursor"] {
-            if !p.kinds.iter().any(|k| k == kind) {
-                continue;
-            }
-            let points = |mode: &str| -> Vec<(f64, f64)> {
-                p.tools
+        for kind in &p.kinds {
+            for &tools in &p.tools {
+                let by_server: Map<String, Value> = p
+                    .servers
                     .iter()
-                    .filter_map(|&n| {
-                        let m = metric(
-                            counted,
-                            &format!("{transport}/{mode}/{n}/{kind}"),
-                            "server_allocations",
-                        );
-                        m["mean"].as_f64().map(|a| (n as f64, a))
+                    .map(|mode| {
+                        let series = id(transport, mode, tools, kind);
+                        let count = metric(counted, &series, "server_allocations");
+                        let bytes = metric(counted, &series, "server_bytes_allocated");
+                        (mode.clone(), json!({ "allocations_mean": count["mean"], "allocations_p50": count["p50"],
+                                               "bytes_mean": bytes["mean"], "bytes_p50": bytes["p50"] }))
                     })
-                    .collect()
-            };
-            let (ours, witness) = (points("rmcp"), points("bytes"));
-            let (s_rmcp, s_witness) = (slope(&ours), slope(&witness));
-            let ratio = s_rmcp.zip(s_witness).map(|(a, b)| a / b);
-            let grows_faster = match (s_rmcp, s_witness) {
-                (Some(a), Some(b)) if b > 0.0 => a > GROWTH_RATIO * b,
-                (Some(a), Some(_)) => a > 0.0,
-                _ => true,
-            };
-            if kind == "full" {
-                faster |= grows_faster;
+                    .collect();
+                out.push(json!({ "transport": transport, "kind": kind, "tools": tools, "per_request": by_server }));
             }
-            out.push(json!({
-                "transport": transport,
-                "kind": kind,
-                "read_by_the_rule": kind == "full",
-                "rmcp_allocations_per_request": ours.iter().map(|(n, a)| json!({ "tools": n, "mean": a })).collect::<Vec<_>>(),
-                "witness_allocations_per_request": witness.iter().map(|(n, a)| json!({ "tools": n, "mean": a })).collect::<Vec<_>>(),
-                "rmcp_slope_per_tool": s_rmcp,
-                "witness_slope_per_tool": s_witness,
-                "ratio": ratio.filter(|r| r.is_finite()),
-                "grows_more_than_twice_as_fast": grows_faster,
-            }));
         }
     }
     json!({
-        "rule": "pre-serialized pages (plan B) if the allocations of tools/list grow with the number of tools more than twice as fast as the witness's; slopes by least squares of the mean allocations per request (server, counting build) over the catalogues; a witness slope of zero or less makes any growth of rmcp's read as faster; read on the whole catalogue in one answer (`full`), the walk through the pages published",
+        "rule": "published without a threshold (the demand): number and bytes allocated per request on the server's side, for rmcp and for the witnesses (a walk by the cursor: the sum over its pages)",
         "series": out,
-        "takes_plan_b": faster,
     })
 }
 
@@ -402,15 +415,29 @@ fn call_costs(series: &[Value], counted: &[Value], p: &Params, socket: Option<&V
             .as_array()
             .map_or(&[][..], Vec::as_slice)
     });
+    if !p.kinds.iter().any(|k| k == "call") {
+        return json!({
+            "rule": "published without a threshold: it enters the latency budget of the design",
+            "series": "not measured: T3DD_PREP_MCP_LISTE_KINDS has no call",
+        });
+    }
     let mut out = Vec::new();
     for transport in &p.transports {
         for &n in &p.tools {
-            let id = |mode: &str| format!("{transport}/{mode}/{n}/call");
-            let (rt, server, witness) = (
+            let id = |mode: &str| id(transport, mode, n, "call");
+            let (rt, server) = (
                 metric(series, &id("rmcp"), "round_trip_ns"),
                 metric(series, &id("rmcp"), "server_ns"),
-                metric(series, &id("bytes"), "round_trip_ns"),
             );
+            let witnesses: Map<String, Value> = p
+                .servers
+                .iter()
+                .filter(|m| *m != "rmcp")
+                .map(|m| {
+                    let w = metric(series, &id(m), "round_trip_ns");
+                    (m.clone(), json!({ "p50": w["p50"], "p99": w["p99"] }))
+                })
+                .collect();
             let allocations = metric(counted, &id("rmcp"), "server_allocations");
             let socket_series = if transport == "http" {
                 "idle/c/tcp/1hop/1c/256"
@@ -432,7 +459,7 @@ fn call_costs(series: &[Value], counted: &[Value], p: &Params, socket: Option<&V
                 "round_trip_ns": { "p50": rt["p50"], "p99": rt["p99"] },
                 "server_ns": { "p50": server["p50"], "p99": server["p99"] },
                 "server_allocations_mean": allocations["mean"],
-                "witness_round_trip_ns": { "p50": witness["p50"], "p99": witness["p99"] },
+                "witnesses_round_trip_ns": witnesses,
                 "socket_bench": beside,
             }));
         }
@@ -447,11 +474,12 @@ fn call_costs(series: &[Value], counted: &[Value], p: &Params, socket: Option<&V
 mod tests {
     use super::*;
 
-    fn params() -> Params {
+    fn params(kinds: &[&str]) -> Params {
         Params {
+            servers: SERVERS.map(str::to_owned).to_vec(),
             transports: vec!["http".into()],
             tools: vec![50, 500, 2000],
-            kinds: vec!["full".into()],
+            kinds: kinds.iter().map(|k| (*k).to_owned()).collect(),
             requests: 1,
             warmup: 0,
             page_size: 100,
@@ -465,51 +493,85 @@ mod tests {
         }
     }
 
-    fn counted(mode: &str, n: u64, mean: f64) -> Value {
-        json!({ "id": format!("http/{mode}/{n}/full"),
-                "metrics": { "server_allocations": { "mean": mean } } })
+    #[test]
+    fn the_servers_are_those_of_the_measured_program() {
+        let source = include_str!("../timed/src/server.rs");
+        assert_eq!(
+            bench_runner::listed_in_source(source, "SERVERS"),
+            Some(SERVERS.map(str::to_owned).to_vec())
+        );
+    }
+
+    fn server(id: &str, p50: f64, iqr: f64, p99: f64) -> Value {
+        json!({ "id": id, "metrics": { "server_ns": { "p50": p50, "iqr": iqr, "p99": p99 } } })
+    }
+
+    /// Every case of the rule, `rmcp` at `rmcp_p99` for one page, under its limits otherwise,
+    /// the plan B at a median of `plan_b`.
+    fn cases(rmcp_p99: f64, plan_b: f64) -> Vec<Value> {
+        let mut all = Vec::new();
+        for transport in RULE_TRANSPORTS {
+            for kind in ["page", "cursor"] {
+                let p99 = if kind == "page" && transport == "http" {
+                    rmcp_p99
+                } else {
+                    1.0
+                };
+                all.push(server(
+                    &id(transport, "rmcp", RULE_TOOLS, kind),
+                    1_000_000.0,
+                    10_000.0,
+                    p99,
+                ));
+                all.push(server(
+                    &id(transport, "bytes", RULE_TOOLS, kind),
+                    plan_b,
+                    10_000.0,
+                    1.0,
+                ));
+            }
+        }
+        all
     }
 
     #[test]
-    fn slopes_are_least_squares() {
-        assert_eq!(slope(&[(0.0, 1.0), (10.0, 21.0)]), Some(2.0));
-        assert_eq!(slope(&[(1.0, 1.0)]), None);
+    fn plan_b_past_the_limit_only_if_it_does_better_beyond_the_noise() {
+        assert_eq!(list_rule(&cases(2_000_000.0, 1.0))["takes_plan_b"], false);
+        assert_eq!(list_rule(&cases(2_000_001.0, 1.0))["takes_plan_b"], true);
+        // Past the limit, but plan B in the noise of rmcp: rmcp serves.
+        assert_eq!(
+            list_rule(&cases(2_000_001.0, 990_000.0))["takes_plan_b"],
+            false
+        );
+        assert_eq!(list_rule(&[])["takes_plan_b"], "not measured");
+        // One case missing, the others under their limits: not measured.
+        let mut lacking = cases(1.0, 1.0);
+        lacking.retain(|s| s["id"] != id("stdio", "rmcp", RULE_TOOLS, "cursor"));
+        assert_eq!(list_rule(&lacking)["takes_plan_b"], "not measured");
+        // Past the limit without plan B to compare: not measured.
+        let mut alone = cases(3_000_000.0, 1.0);
+        alone.retain(|s| s["id"] != id("http", "bytes", RULE_TOOLS, "page"));
+        assert_eq!(list_rule(&alone)["takes_plan_b"], "not measured");
     }
 
     #[test]
-    fn growth_past_twice_the_witness_takes_plan_b() {
-        let p = params();
-        let list = |rmcp: f64| {
-            vec![
-                counted("rmcp", 50, 50.0 * rmcp),
-                counted("rmcp", 500, 500.0 * rmcp),
-                counted("rmcp", 2000, 2000.0 * rmcp),
-                counted("bytes", 50, 50.0),
-                counted("bytes", 500, 500.0),
-                counted("bytes", 2000, 2000.0),
-            ]
-        };
-        assert_eq!(growth_rule(&list(2.0), &p)["takes_plan_b"], false);
-        assert_eq!(growth_rule(&list(2.1), &p)["takes_plan_b"], true);
-        // A flat witness: any growth of rmcp is faster.
-        let flat = vec![
-            counted("rmcp", 50, 10.0),
-            counted("rmcp", 2000, 11.0),
-            counted("bytes", 50, 5.0),
-            counted("bytes", 2000, 5.0),
-        ];
-        assert_eq!(growth_rule(&flat, &p)["takes_plan_b"], true);
+    fn the_call_is_not_measured_without_its_kind() {
+        let p = params(&["page"]);
+        assert!(call_costs(&[], &[], &p, None)["series"].is_string());
+        let p = params(&["call"]);
+        assert!(call_costs(&[], &[], &p, None)["series"].is_array());
     }
 
     #[test]
-    fn a_list_over_2_ms_takes_plan_b() {
-        let p = params();
-        let s = |p99: f64| {
-            vec![json!({ "id": "http/rmcp/2000/full",
-                         "metrics": { "server_ns": { "p50": 1.0, "p99": p99 } } })]
-        };
-        assert_eq!(list_rule(&s(2_000_000.0), &p)["takes_plan_b"], false);
-        assert_eq!(list_rule(&s(2_000_001.0), &p)["takes_plan_b"], true);
-        assert_eq!(list_rule(&[], &p)["takes_plan_b"], true);
+    fn the_allocations_are_published_for_every_server() {
+        let p = params(&["page"]);
+        let counted = vec![json!({ "id": "http/serialize/50/page",
+            "metrics": { "server_allocations": { "mean": 3.0 } } })];
+        let published = allocations_published(&counted, &p);
+        assert_eq!(
+            published["series"][0]["per_request"]["serialize"]["allocations_mean"],
+            3.0
+        );
+        assert_eq!(published["series"].as_array().map(Vec::len), Some(3));
     }
 }
