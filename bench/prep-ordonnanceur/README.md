@@ -1,0 +1,811 @@
+# Banc — prep-ordonnanceur
+
+Banc préparatoire de P1 (`docs/regles/03-techniques-de-pointe.md`, « Mesurer avant la
+porte »), demandé par l'architecte de `docs/design/ordonnanceur.md` le 2026-11-17
+(`docs/plan/P1-bancs-preparatoires/ordonnanceur.md`, parties A à F : la demande fait foi).
+Il ne mesure que des bibliothèques tierces et des appels de la plateforme passés par elles :
+aucune logique du moteur (ni graphe de frame, ni file de travail, ni boucle de workers à
+nous), aucun `unsafe` écrit dans le banc. Il n'entre dans aucune crate.
+
+| | |
+|---|---|
+| **Critères couverts** | aucun critère chiffré ; questions Q-S1 à Q-S10 de `ordonnanceur.md` (`[à mesurer : prep-ordonnanceur …]`) |
+| **Chantier d'introduction** | P1 |
+| **Commandes** | deux, depuis la racine du dépôt, dans un Terminal au premier plan (voir « Commandes de la mesure ») : la mesure principale (parties A, A5, B, B4, C, D, E, F), puis, **le mode basse consommation basculé par le mainteneur**, la seconde moitié de la partie E (E2) |
+| **Sorties** | `bench/resultats/P1/prep-ordonnanceur.json` (mesure principale) et `bench/resultats/P1/prep-ordonnanceur-basse-consommation.json` (E2) ; sorties brutes (un JSON par lancement du programme mesuré, journaux de build, rapports `--timings`) dans `bench/resultats/brut/prep-ordonnanceur/<date>/`, ignoré par git |
+| **Durée** | estimée, pas mesurée : mesure principale 30 à 45 min (build, pause d'une minute, attente réglée, environ 29 min de mesure) ; E2 environ 4 min (voir « Durée ») |
+
+**Résultats : pas encore mesurés.** Aucun chiffre de ce banc n'est publié avant la mesure
+réelle, lancée après la relecture complète du code (DEC-078) et la conformité. Les essais à
+blanc faits à l'écriture ne sont pas des mesures et ne sont pas versés.
+
+## Ce que le banc mesure
+
+Pour l'ordonnanceur du moteur, avant son code : où le système place un thread selon sa
+classe (A, A5), ce que coûte un réveil et si l'étalonnage prévu au démarrage est juste (B,
+B4), les files de référence (C), la vitesse de deux bibliothèques de tâches comme barre à
+franchir (D), le coût et la stabilité de la lecture de la topologie et de l'état d'énergie,
+mode basse consommation compris (E, E2), et le poids des dépendances du design (F). Pour
+chaque partie, la règle de la demande est appliquée par la commande et écrite dans le
+résultat (`result.verdicts`), avec les chiffres qu'elle lit.
+
+Il ne mesure pas : le code de l'ordonnanceur (sa file fixe, son graphe, son sommeil : banc
+annoncé `bench/ordonnanceur`, demande « Ce qui se mesure après l'implémentation ») ; une
+autre machine que la machine de référence (demande, « Conçu, non mesuré ») ; l'étiquette
+d'affinité, la recommandation de taille d'un groupe de travail, la numérotation des cœurs
+(demande, « Ce qui n'est pas demandé »).
+
+### Structure
+
+| Dossier | Rôle |
+|---------|------|
+| `bench/prep-ordonnanceur/` (`src/main.rs`, `params.rs`, `rules.rs`, `weight.rs`) | la commande : réglages, build du programme mesuré, lancements partie par partie, partie F, règles de la demande ; la partie « machine » vient de `bench/shared` (`bench-runner`), non recopiée |
+| `probe/` | le programme mesuré (`prep-ordonnanceur-probe`), bâti en release au niveau `apple-m2`, lancé une ou plusieurs fois par partie ; chaque lancement écrit un JSON dans le dossier brut |
+| `weight/` | le témoin de la partie F (trois jeux de features) ; jamais bâti en place : la commande le copie sous `target/` |
+
+Trois projets Cargo hors du workspace, chacun avec son `[workspace]` et son `Cargo.lock`.
+
+### Versions
+
+Celles de la demande, épinglées (`=`) dans `probe/Cargo.toml` et `weight/Cargo.toml`, figées
+par les `Cargo.lock`, toutes compilées avec la toolchain 1.100.0 (DEC-118 ; la demande dit encore
+1.99.1, voir « Écarts à la demande ») :
+
+| Paquet | Version | Options | Licence |
+|--------|---------|---------|---------|
+| `gdt-cpus` | 0.2606.1 | `default-features = false` | MIT OR Apache-2.0 |
+| `objc2-foundation` | 0.3.2 | `default-features = false`, `std`, `NSThread`, `NSObjCRuntime`, `NSProcessInfo` | MIT |
+| `objc2` | 0.6.5 | `default-features = false`, `std` | MIT |
+| `sysctl` | 0.7.1 | défaut | MIT |
+| `rayon-core` | 1.13.0 | défaut | MIT OR Apache-2.0 |
+| `chili` | 0.2.1 | défaut | MIT OR Apache-2.0 |
+| `crossbeam-deque` | 0.8.8 | défaut | MIT OR Apache-2.0 |
+| `crossbeam-queue` | 0.3.14 | défaut | MIT OR Apache-2.0 |
+| `crossbeam-utils` | 0.8.23 | défaut | MIT OR Apache-2.0 |
+| `stats_alloc` | 0.1.10 | défaut | MIT |
+| `serde_json` | 1.0.154 | défaut | MIT OR Apache-2.0 (écriture des résultats) |
+
+`cargo deny check bans licenses sources` (cargo-deny 0.21.0) avec le `deny.toml` du dépôt,
+refait par `tools/check.sh bench` sur les trois projets le 2026-11-17, avec Cargo 1.100.0 :
+**bans ok, licenses ok, sources ok** pour chacun. Un avertissement, pas une erreur, pour le programme mesuré et le
+témoin : deux versions de `syn`. La 2.0.119 est tirée par `enum-as-inner`, que `sysctl`
+tire sur toutes les plateformes, et aussi par `windows-implement` (dépendance de `gdt-cpus`
+sous Windows seulement) ; la 3.0.10, par `thiserror-impl`, que `sysctl` tire aussi. Le
+`Cargo.lock` du programme mesuré nomme en plus `serde_derive` (qui prendrait `syn` 3) :
+`serde_core` ne le demande que sous une condition de plateforme qui n'est jamais vraie, et il
+n'est pas bâti ; le témoin n'a pas de `serde`. Le graphe du programme mesuré sous macOS
+compte 30 paquets, le programme compris (`cargo tree --locked -e normal --target
+aarch64-apple-darwin --prefix none`, chaque paquet une fois) ; celui du témoin, 14 en (a),
+15 en (b) et 18 en (c) (même commande, avec `--features` de la variante) ; recomptés avec
+Cargo 1.100.0, inchangés.
+
+Le résultat écrit les versions résolues et leurs licences (`result.resolved_versions`).
+
+### Aucun `unsafe` chez nous
+
+Tout passe par des interfaces sûres : la classe d'un thread par `gdt_cpus::set_thread_priority`,
+sa relecture par `NSThread::currentThread().qualityOfService()`, l'état d'énergie par
+`NSProcessInfo`, les clés de topologie par `sysctl`, le comptage des allocations par
+`stats_alloc` (l'allocateur global se déclare `static GLOBAL: &StatsAlloc<System> =
+&INSTRUMENTED_SYSTEM;`, une référence partagée, sans `unsafe`). Le numéro du cœur courant
+n'a pas d'interface sûre : la partie A reconnaît le type de cœur à la vitesse (méthode de la
+demande). Le bridage de A5 passe par la commande du système `taskpolicy`, qui lance le
+programme mesuré : elle ne touche qu'à ce processus, jamais aux réglages du système.
+
+Pièges connus du contrôle de conformité : il refuse le suffixe `_unchecked` et prend
+`&'static mut` pour un `static mut`. Le banc n'emploie ni l'un ni l'autre ; aucune forme
+mesurée n'en a été désavantagée (aucune fonction `_unchecked` des bibliothèques mesurées
+n'est appelée).
+
+## Partie A — où le système place un thread selon sa classe
+
+**Question.** Classe des workers de frame, de service et des travaux de fond ; le
+tourniquet POSIX 47 face à la classe interactive ; le processus bridé (A5).
+
+**Méthode.** Chaque thread exécute un noyau de multiplications-additions qui ne touche pas
+la mémoire, par tranches de 200 µs de temps réel (`A_SLICE_US`), et note les itérations de
+chaque tranche. Une tranche est classée « performance » ou « efficacité » par la plus proche
+(écart absolu) de deux vitesses de référence. Une tranche qui dure plus de deux fois le
+temps demandé (`A_INTERRUPT_FACTOR`) est « interrompue » (le thread a quitté son cœur) : non
+classée, sa vitesse compte quand même dans les vitesses du thread.
+
+**Étalonnage.** Les trois méthodes de la demande (amendée le 2026-11-17), essayées dans cet
+ordre :
+
+1. un thread seul en classe interactive (référence « performance ») et un thread seul en
+   classe arrière-plan (référence « efficacité »), noyau `chain` (la chaîne dépendante) ;
+2. mêmes références, noyau `throughput` (le noyau de débit) : 64 multiplications-additions
+   indépendantes par itération (seize vecteurs de quatre, tenus en registres), dont la
+   vitesse suit le nombre d'unités de calcul du cœur et non la seule latence ;
+3. étalonnage « saturé » avec le même noyau : autant de threads interactifs que de
+   processeurs logiques (`A_SATURATION_THREADS`, `auto`), tous les cœurs occupés ; les
+   vitesses des tranches sont coupées en deux groupes par la coupure qui laisse le moins de
+   dispersion dans chacun (sur le logarithme de la vitesse) ; la médiane du groupe rapide est
+   la référence « performance », celle du groupe lent la référence « efficacité ». La part
+   des tranches du groupe lent est publiée.
+
+La première qui sépare d'au moins 1,5 (`A_LEAST_SEPARATION`, seuil de la demande) est
+gardée ; toutes celles qui ont été essayées sont publiées (`calibrations`), avec le noyau
+retenu (`kernel_used`). Si aucune ne sépare, la partie A s'arrête et le dit (« méthode
+inopérante »), et le repli s'applique. `T3DD_PREP_ORDONNANCEUR_A_KERNEL=chain` et
+`T3DD_PREP_ORDONNANCEUR_A_SATURATION_THREADS=0` rendent la première méthode seule. Les
+chiffres d'essai à blanc qui ont fait choisir cet ordre (rapport de 1,00 entre les deux
+threads seuls, de 3,8 à 4,0 tous cœurs occupés, pris en 1.99.1 ; à l'essai du 2026-11-18 en
+1.100.0 : 0,98 et 0,97 seuls, 4,02 tous cœurs occupés) sont **indicatifs** : des essais sur
+machine chargée, pas des mesures.
+
+**Charges.** N threads identiques, N ∈ {1, 4, 8, 12, 16}, 10 s de mesure après 2 s
+d'échauffement, une pause d'une seconde entre deux séries, pour chaque mode ; les séries
+(mode × N) tournent dans un ordre tiré de la graine `ORDER_SEED`, écrite dans le résultat
+(`order_seed`), pour qu'aucun mode ne passe toujours le premier :
+
+| Mode | Comment (niveau de `gdt-cpus` 0.2606.1) |
+|------|-----------------------------------------|
+| `none` | thread créé par `std::thread`, rien d'autre |
+| `interactive` | `Highest` (interactive, décalage 0) |
+| `interactive-4` | `AboveNormal` (interactive, décalage −4) |
+| `user-initiated` | `Normal` |
+| `default` | `BelowNormal` |
+| `utility` | `Lowest` |
+| `background` | `Background` |
+| `round-robin-47` | `TimeCritical` (tourniquet POSIX 47) |
+
+Puis le mélange « moteur » : 8 interactifs + 4 utilitaires, puis 8 interactifs + 4
+arrière-plan, chacun à côté d'une série de ses 8 threads interactifs seuls (`frame-alone`),
+contre laquelle il se lit. De quel côté passe cette série, avant ou après son mélange, est
+tiré une fois par mélange d'une suite à part, dérivée de la graine `ORDER_SEED` (et non de
+celle qui mélange les modes) : aucun mélange ne passe toujours juste après sa série
+« seuls ». La série « seuls » dit à côté de quel mélange elle a tourné
+(`beside`) et de quel côté (`side`) ; l'ordre des mélanges et de leurs séries est publié
+(`mix_order`).
+
+**Ce qui se mesure.** Par mode et par N : part des tranches sur cœur performance (par thread
+et en tout), itérations par seconde (médiane, p10 et dispersion par thread, et sur toutes les
+tranches mises ensemble), migrations apparentes (changement de type entre deux tranches
+classées), tranches interrompues, tranches par seconde ; la classe relue par
+`objc2-foundation` au début et à la fin de chaque thread, et ce que `gdt-cpus` dit avoir
+appliqué. Le test `platform::tests::a_posed_class_reads_back` vérifie le fait que la demande
+demande de confirmer (classe posée par `gdt-cpus`, relue par `NSThread`).
+
+**Règle de décision** (recopiée de la demande amendée) :
+- Classe des workers de frame : la classe interactive (0), sauf si le tourniquet 47 donne
+  **à la fois** une part sur cœur performance au moins égale à N = 8 **et** une vitesse
+  p10 par thread meilleure d'au moins 10 % hors du bruit ; même alors, la classe du système
+  reste le défaut (réponse du mainteneur à la question 2, DEC-108) : le tourniquet reste un
+  réglage de `tasks.frame_class`, et son chiffre est publié.
+- Classe des workers de service : `utilitaire` si, dans le mélange « moteur », la vitesse
+  des 8 threads de frame ne baisse pas de plus de 3 % avec les 4 threads de service à
+  côté ; sinon `arrière-plan`, à condition que les threads arrière-plan avancent (au moins
+  une tranche par seconde : l'exposé d'Apple prévient qu'ils peuvent ne pas tourner du
+  tout pendant longtemps).
+- Ce que la classe dit au système : si, en mode `utilitaire` à N = 4, au moins 90 % des
+  tranches sont sur cœur efficacité, la classe oriente bien le service sur cette machine ;
+  sinon le design l'écrit comme un risque. Le **nombre** de workers de service n'est pas
+  décidé ici : c'est une règle sur la topologie (DEC-105, §3.3 du design), que ce banc ne
+  change pas.
+- Processus bridé (cas A5 ci-dessous) : si les threads relisent toujours « interactive »
+  alors que leur vitesse tombe à celle des cœurs efficacité, le design ajoute la détection
+  du bridage aux faits qu'il lit ; sinon la relecture de classe suffit à le voir.
+- **Repli si dans le bruit ou méthode inopérante** : interactive (0) pour la frame,
+  utilitaire pour le service (documentation d'Apple : classe interactive pour le travail
+  que l'utilisateur attend, utilitaire pour l'équilibre vitesse et énergie) ; pour le
+  processus bridé, la relecture de classe seule.
+
+Lecture faite par la commande : la vitesse p10 comparée est le 10ᵉ centile de toutes les
+tranches des 8 threads mises ensemble, et le bruit, deux fois le plus grand de leurs écarts
+interquartiles ; la baisse du mélange compare les médianes des tranches des threads de
+frame, celles du mélange contre celles de sa série « seuls » (`beside`). Si aucune des deux
+conditions de la règle de service ne tient, la règle ne répond pas : le résultat le dit et
+applique le repli. Une mesure refuse des réglages qui ôtent une série que la règle lit (N = 8
+et N = 4, les modes `interactive`, `round-robin-47` et `utility`, le mélange de 8 threads de
+frame et 4 de service : `A_MIX_FRAME_THREADS` = 8 et `A_MIX_SERVICE_THREADS` = 4, que lisent
+aussi A5 et la règle du processus bridé).
+
+**A5 — processus bridé.** Le mélange 8 interactifs + 4 utilitaires, relancé deux fois avec
+le programme mesuré sous un plafond posé par `taskpolicy` : `taskpolicy -b` (arrière-plan)
+et `taskpolicy -c utility` (plafond de classe utilitaire), dans un ordre tiré de la même
+graine. Les tranches sont classées avec les références et le noyau de la partie A du même
+lancement (A5 exige A). Mesuré pour chaque thread : la classe relue au début et à la fin,
+la part sur cœur performance, la vitesse p10. **Règle** : si les threads relisent toujours
+« interactive » (au début **et** à la fin de chaque thread de frame) alors que leur vitesse
+tombe à celle des cœurs efficacité (la médiane de leurs tranches est plus proche de la
+référence « efficacité »), le design ajoute la détection du bridage aux faits qu'il lit ;
+sinon la relecture de classe suffit. Si la partie A est inopérante (aucune référence), le
+repli de la demande s'applique : la relecture de classe seule.
+
+## Partie B — coût d'un réveil
+
+**Candidates.** B1 `std::thread::park` / `Thread::unpark` ; B2
+`crossbeam_utils::sync::Parker` (témoin négatif : verrou et variable de condition) ; B3
+attente active sur une valeur atomique avec `std::hint::spin_loop` (le plancher, à cœur
+plein).
+
+**Protocole.** Le dormeur annonce qu'il va dormir, puis dort ; le réveilleur le voit, attend
+le temps demandé (le dormeur dort depuis ce temps), lit l'horloge, le réveille, relit
+l'horloge (coût de l'appel) ; le dormeur lit l'horloge dès qu'il tourne (latence, sur
+l'horloge monotone unique du processus). Le réveilleur passe la dernière milliseconde
+(`B_WAKER_SPIN_US`) de son attente à tourner, pour être éveillé, et non en train de se
+réveiller lui-même, au moment du réveil. Paires de classes (réveilleur → dormeur) : frame →
+frame (interactive → interactive), frame → service (interactive → utilitaire), service →
+frame. Les cas (paire × durée × primitive), puis les rafales, tournent dans un ordre tiré de
+la graine `ORDER_SEED`, écrite dans le résultat. Allocations par réveil : celles de tout le
+processus pendant les réveils gardés, divisées par leur nombre.
+
+**Nombre de réveils.** Des réglages, aux défauts de la demande : 100 000 réveils à 50 µs,
+20 000 à 1 ms, 1 250 à 16 ms et 100 à 200 ms (`B_WAKES`, un nombre par durée de
+`B_SLEEPS_US`, dans le même ordre), après 100, 100, 10 et 5 réveils d'échauffement non gardés
+(`B_WARMUP_WAKES`) : une vingtaine de secondes par cas. Un centile que le nombre de
+réveils ne permet pas de lire (moins de 10 réveils au-delà : le p99 de 100 réveils, le p99,9
+de moins de 10 000) est publié comme **indicatif**, et aucune règle ne le lit.
+
+**Rafales** (B1 seulement, tout interactif) : un réveilleur réveille k ∈ {1, 2, 4, 7}
+dormeurs endormis depuis 1 ms, (a) tous d'un coup (`burst`), (b) en chaîne (`chain` :
+chaque réveillé réveille le suivant) ; 5 000 rondes après 100 d'échauffement ; mesuré : le
+temps entre le premier appel du réveilleur et le moment où le dernier dormeur tourne.
+
+**Ce qui se mesure.** Durée de l'appel côté réveilleur (ns : p50, p99, max et le reste),
+latence jusqu'au réveillé (ns), allocations par réveil, temps jusqu'à ce que les k tournent.
+Le coût de deux lectures de l'horloge à la suite (10 000 paires) est publié à côté
+(`clock_overhead_ns`), jamais soustrait.
+
+**Règle de décision** (recopiée de la demande amendée) :
+- Primitive de sommeil : B1 si elle tient ≤ 5 µs au p99 côté réveilleur, sans
+  allocation ; ce p99 est le pire des trois paires aux durées de 50 µs, 1 ms et 16 ms (le
+  p99 de 100 réveils à 200 ms est indicatif, publié à part). B2 est écartée quel que soit
+  son temps (verrou sur le chemin d'une frame, `07-conventions-rust.md`). Si B1 dépasse, le
+  design le dit et la question devient un dossier de crate-frontière (DEC-083), sans rien
+  décider ici.
+- Durée de rotation avant sommeil : le design ne la fixe plus par un nombre (DEC-105) ; il
+  l'étalonne au démarrage sur la machine où il tourne (§3.9 du design), et la plafonne par
+  une fraction de la période d'image visée (1/256 par défaut). Ce banc dit si ce plafond
+  est au-dessus du p99 d'un réveil, à la période de 120 images par seconde (DEC-116 : 1/256
+  donne 33 µs) ; s'il est dessous, le défaut passe à 1/128. Ce banc dit si l'étalonnage est
+  juste : voir B4 ci-dessous. Pour les workers de service sur une machine à cœurs lents : 0
+  (aucune rotation) sauf si leur latence de réveil dépasse 1 ms au p50.
+- Politique de réveil (`tasks.wake_policy`) : « en chaîne » si le temps pour que 7 workers
+  tournent n'est pas plus de 20 % au-dessus de « d'un coup » ; sinon « d'un coup » jusqu'au
+  nombre de tâches poussées.
+- **Repli si dans le bruit** : B1, étalonnage gardé pour la frame et 0 pour le service,
+  réveil en chaîne.
+
+Lectures faites par la commande : la primitive lit le pire p99 de l'appel de B1 sur les
+trois paires à 50 µs, 1 ms et 16 ms, chacun lisible à son nombre de réveils ; s'il en manque
+un, ou s'il n'est qu'indicatif, la règle ne tranche pas et dit lequel ; les cas à 200 ms
+sont publiés à part (`indicative`). « Sans allocation » (`allocates`) se lit, lui, sur tous
+les cas de B1 : toutes les paires à toutes les durées mesurées, **200 ms compris** (une
+allocation se compte quel que soit le nombre de réveils : la demande dit « sans
+allocation » sans durée) ; un cas dont le nombre d'allocations manque compte comme un cas
+qui alloue. Le plafond se lit contre la latence p99 frame → frame après **1 ms** de
+sommeil : la demande ne le change pas quand B4 passe à 50 µs, et la
+commande le lit à part (une constante pour chacun). Le texte du verdict reprend la cadence
+et la fraction réglées (`FRAME_RATE`, `SPIN_FRACTION_DENOMINATOR`). La rotation du service
+se lit sur le pire p50 frame → service des durées mesurées dont le p50 est lisible à son
+nombre de réveils (au moins 10 réveils au-delà, donc 20) ; les autres sont publiées comme
+indicatives (`indicative`) ; si aucune n'est lisible : « non mesuré ». La politique compare
+les médianes à 7 dormeurs, bruit compris. Une mesure refuse des réglages qui ôtent une série
+que ces lectures prennent (B1, les trois paires, les durées de 50 µs, 1 ms et 16 ms, 7
+dormeurs).
+
+**B4 — l'étalonnage au démarrage.** Un lancement du programme mesuré par démarrage : deux
+threads fraîchement créés, de classe interactive, se réveillent l'un l'autre par
+`park`/`unpark`, 200 puis 400 allers et retours à chaque démarrage (`B4_ROUND_TRIPS` ; une
+mesure refuse une liste sans 200 et 400). Chaque réveil est mesuré de l'envoi au réveillé
+sur l'horloge commune. Valeur étalonnée : la médiane, ou le 10ᵉ centile si le p90 dépasse 4
+fois la médiane ; plafonnée par 1/256 de la période d'image à 120 par seconde (la valeur
+plafonnée est publiée, la comparaison se fait **avant** le plafond). Durée : de la création
+des deux threads à leur fin. 30 démarrages sur la machine telle qu'elle est, puis 30 sous
+une charge que le banc ajoute lui-même : autant de threads qui calculent sans classe posée
+que de processeurs logiques (`B4_LOAD_THREADS`), lancés une seconde avant
+(`B4_LOAD_SETTLE_MS`) et arrêtés après. La charge est surveillée : finie avant le premier
+démarrage chargé ou après l'un d'eux, la mesure échoue ; une limite (`B4_LOAD_LIMIT_S`) plus
+courte que le délai de départ est refusée.
+**Règle** (recopiée de la demande amendée) : l'étalonnage est gardé si, sur machine calme,
+il tombe à ± 30 % de la médiane de B1 frame → frame après 50 µs dans 90 % des démarrages et
+dure moins de 20 ms ; sinon le design passe à 400 allers et retours ; si cela ne suffit pas,
+le design le dit par amendement, avec l'écart mesuré à 50 µs et à 1 ms. Le banc publie
+aussi la part des démarrages où le 10ᵉ centile a remplacé la médiane, et l'écart entre ce
+centile et la médiane de B1. **Repli si dans le bruit** : étalonnage gardé.
+
+Lecture faite par la commande : la règle de bruit d'abord (la médiane des valeurs étalonnées
+à 200 allers et retours, sur machine calme, contre la médiane de B1 frame → frame après
+50 µs, et deux fois le plus grand de leurs écarts interquartiles). La règle de bruit ne
+couvre que l'écart, pas la durée : dans le bruit, l'étalonnage n'est gardé que s'il dure
+moins de 20 ms dans au moins 90 % des démarrages calmes (`share_under_the_duration`) ; sinon,
+et hors du bruit, les autres cas, dans l'ordre de la règle. Ce que donnerait la lecture
+« ± 30 % dans 90 % des démarrages et moins de 20 ms » sans la règle de bruit est publié à
+côté, sans verdict (`without_the_noise_rule`). Les étalonnages de
+chaque démarrage sont retrouvés par leur nombre d'allers et retours, pas par leur place.
+L'écart à la médiane de B1 après 1 ms est publié à côté. B4 exige B dans le même lancement
+pour sa comparaison (sinon : « non mesuré »). Les démarrages « calmes » ne comptent comme tels
+que sur une machine au repos autour d'eux, jugée comme `bench-runner` juge un lancement
+(`calm_machine`) : pas un essai à blanc ; avant la partie et juste après ces démarrages, la
+charge des autres programmes sous `T3DD_BENCH_LOAD_LIMIT_PERCENT`, la pression thermique au
+plus `T3DD_BENCH_THERMAL_PRESSURE_LIMIT`, ni compilateur, ni Cargo, ni autre banc ; une valeur
+illisible n'est jamais au repos. Sinon, la règle ne tranche pas : « non mesuré », avec les
+raisons, et ce que donnerait la lecture sur cette machine est publié à côté, sans verdict
+(`calm_machine.reading_on_this_machine`).
+
+## Partie C — files de référence
+
+Tous les threads interactifs. Chaque opération de C2 et C3 est mesurée seule par deux
+lectures de l'horloge, rangées dans un histogramme fait avant la boucle (aucune allocation
+du banc dans une fenêtre comptée ; résolution 1/32, maximum exact). C1, dont les opérations
+durent moins d'un pas de l'horloge (41,67 ns), est mesurée **par paquets** de frames.
+
+- **C1** : `crossbeam_deque::Worker<u64>` (LIFO) et 7 `Stealer`s ; par « frame », le
+  propriétaire pousse puis dépile n ∈ {32, 64, 200, 1 000} éléments pendant que les voleurs
+  volent ; 10 000 frames après 100 d'échauffement. Les frames gardées sont prises par
+  paquets **pleins** d'au moins 1 000 éléments (`C_PACKET_ITEMS` : 32 frames à n = 32, une
+  seule à n = 1 000 ; `frames_per_packet` dans le résultat) : le temps par poussée et par
+  retrait est la somme des temps du paquet divisée par le nombre d'éléments (une frame dont
+  les voleurs ont tout pris n'a aucun retrait à compter) ; le temps par vol (réussi, à vide, à
+  refaire) est, pour chaque voleur, la somme des temps de ses vols du paquet divisée par leur
+  nombre. Les frames d'après le dernier paquet plein tournent sans être gardées, leurs
+  allocations comprises (`frames_kept`, `frames_not_kept_after_the_last_full_packet` : 16 à
+  n = 32 sur 10 000 frames) ; quand C est demandée, la commande refuse un `C_FRAMES` plus petit
+  qu'un paquet à la plus petite taille. Les statistiques portent sur ces valeurs par paquet (`timing`), jamais
+  sur un vol seul ; le nombre de vols gardés est publié (`steal_attempts_kept`). Chaque vol
+  est chronométré seul, par sa propre paire de lectures de l'horloge ; dans une frame, les
+  poussées partagent une paire (de `start` à `pushed`), les retraits une autre (de `pushed`
+  à `done`). Le coût d'une paire (10 000 paires) est mesuré dans chaque voleur et dans le
+  propriétaire, à leur classe et par une même fonction (`end.duration_since(start)`, ce
+  qu'est aussi `start.elapsed()`), avant la barrière de départ (`steal_clock_overhead_ns`,
+  `owner_clock_overhead_ns` ; la classe relue, `stealer_classes_read`, `owner_class_read`) :
+  de 16 à 19 ns aux essais (1.99.1 et 1.100.0), indicatif, environ 5 % d'un vol, du même
+  ordre que la marge de 10 % de la règle. Un écart de plus de 250 ns (`cut_ns`) n'est pas le
+  coût des lectures mais une interruption entre elles (machine chargée) : il est écarté de la
+  moyenne retranchée (`kept_mean`), compté et publié à part (`left_out` : nombre et plus
+  grand écart). La commande en retranche cette moyenne du p50 des vols réussis, la moyenne
+  ÷ n du p50 de la poussée par élément, et la moyenne ÷ le nombre d'éléments retirés par
+  frame qui en a retiré (`popped_kept` ÷ `pop_frames_kept`) du p50 du retrait, avant d'en tirer les seuils ;
+  elle publie chaque valeur et chaque seuil avec et sans l'horloge
+  (`engine_queue_at_most_push_plus_pop_ns`, `engine_queue_at_most_steal_ns`, et leurs
+  `…_with_the_clock`). Allocations par frame (tout le
+  processus) ; contrôle que chaque élément est pris une fois.
+- **C2** : `crossbeam_deque::Injector<u64>`, 1, 4 et 12 producteurs, 8 consommateurs,
+  1 200 000 éléments en tout ; allocations par 1 000 éléments, ns par opération.
+- **C3** : `crossbeam_queue::ArrayQueue<u64>` de capacité 1 024, mêmes charges ; chaque
+  poussée est chronométrée seule (`push_ns`) ; un essai refusé parce que la file est pleine
+  est compté et chronométré à part (`push_refused_full`, `push_refused_full_ns`) ; l'attente
+  d'une place, du premier essai d'un élément refusé à sa poussée acceptée, est publiée à part
+  (`wait_for_room_ns`) et n'entre dans aucune règle ; p99 et p99,9.
+
+Les séries (C1 à chaque taille, C2 et C3 à chaque nombre de producteurs) tournent dans un
+ordre tiré de la graine `ORDER_SEED` : ni C2 toujours avant C3, ni les tailles de C1 toujours
+croissantes. L'ordre est publié (`order_seed`, `order`).
+
+**Règle de décision** (recopiée de la demande amendée) :
+- Si C1 montre des allocations en régime établi (au moins une sur les 10 000 frames
+  gardées) pour n = 200 **ou** n = 1 000, et C2 pour tout nombre de producteurs, le design
+  garde sa file fixe à nous et sa file globale bornée (confirmation de §10) ; sinon
+  `crossbeam-deque` redevient candidate pour la file locale, départagée par le banc
+  annoncé. n = 32 et n = 64 sont publiés sans entrer dans la règle : la question est de
+  savoir si la file alloue **quand elle doit grandir**, ce que seules les tailles au-delà de
+  son tampon initial montrent.
+- Seuil pour la file fixe du moteur (banc annoncé `bench/ordonnanceur`) : poussée + retrait
+  local au plus 10 % au-dessus de C1 ; vol au plus 10 % au-dessus de C1.
+- Si C3 a un p99.9 au-dessus de 20 µs à 12 producteurs, le design ajoute une file globale
+  par famille de workers (déjà prévue) et réduit le nombre de producteurs qui partagent la
+  même file ; **repli** : C3 gardée.
+
+Lecture : la règle de C1 lit `c1_steady_allocations` à n = 200 et n = 1 000 seulement
+(« alloue » dès une allocation sur les frames gardées) ; n = 32 et 64 y sont publiés sans
+verdict (`read_by_the_rule`). Indicatif, essai à blanc : n = 64 tient dans le tampon initial
+de la file et alloue tantôt, tantôt non. Les seuils sont publiés par n, lus sur les valeurs
+par paquet plein, sans le coût de l'horloge (publiés aussi avec). Le p99,9 de C3 est le pire de la
+poussée acceptée et du retrait, à 12 producteurs exactement, lisible au nombre d'éléments
+(sinon indicatif). Une mesure refuse des réglages sans n = 200 et 1 000 ou sans 12
+producteurs.
+
+## Partie D — bibliothèques de tâches
+
+**Charges** (identiques pour chaque candidate ; tableaux de `f32` en 1 024 morceaux de 256
+éléments, découpés en arbre binaire de `join` jusqu'à une feuille d'un morceau) :
+D1 « boucle large » (16 multiplications-additions par élément) ; D2 « graphe de frame » (D1,
+puis deux passes indépendantes qui lisent son résultat) ; D3 « petites tâches » (200 tâches
+vides par frame en 8 chaînes de 25) ; D4 « repos entre frames » (D2 avec 8 ms de pause entre
+frames). 1 000 frames après 100 d'échauffement ; 1, 2, 4, 8 et 12 threads. Les candidates
+et leurs nombres de threads tournent dans un ordre tiré de la graine `ORDER_SEED` ; les
+charges d'une candidate, dans l'ordre demandé.
+
+| Candidate | Forme |
+|-----------|-------|
+| `rayon-core` 1.13.0 | `ThreadPoolBuilder` avec `spawn_handler` (threads créés par le banc), nombre de threads réglé ; la boucle des frames tourne dans un seul `install`, sur un worker du pool ; D3 en chaînes de `join` |
+| `rayon-core-scope` | D3 seulement : chaînes de `spawn` dans un `scope` (chaque tâche lance la suivante) |
+| `chili` 0.2.1 | `ThreadPool::with_config` (le fil appelant compte dans le nombre de threads ; `chili` ajoute un fil à lui pour son battement, intervalle publié) et `Scope::join` ; D3 en chaînes de `join` |
+| témoin séquentiel | un seul thread, mêmes calculs |
+
+**Équité.** Même nombre de threads qui calculent pour chaque candidate ; chaque candidate
+part d'un thread pilote neuf, posé interactif, dont ses threads sont créés (ou qu'il est) :
+ils héritent de sa classe de la même façon ; la classe de chacun est relue par une passe non
+mesurée et publiée (`pool_classes_read`). Le temps d'une frame est pris autour de la frame,
+par le pilote.
+
+**Ce qui se mesure.** Temps de frame (ns : p50, p99 et le reste), allocations par frame en
+régime établi (tout le processus), efficacité à 8 threads (accélération sur le témoin
+séquentiel ÷ 8) ; pour D4, le temps entre le début de la frame et le moment où
+min(8, threads) threads ont commencé une feuille (une marque par feuille, la même pour
+toutes les candidates ; les 8 de la demande viennent de la commande, `ramp_threads`). Le
+témoin séquentiel n'a qu'un thread : il ne publie pas de montée. Les résultats des trois
+passes (`first`, `second`, `third`) sont consommés (`black_box`) pour chaque candidate.
+
+**Règle de décision** (recopiée) : les chiffres de D deviennent le seuil du banc annoncé :
+l'ordonnanceur du moteur doit faire au moins aussi bien que la meilleure candidate sur D1 à
+D4 (p50 et p99), avec zéro allocation par frame. Repli si dans le bruit : aucun changement
+de choix. Le résultat publie la meilleure candidate par charge, par nombre de threads, en
+p50 et en p99.
+
+## Partie E — topologie et état d'énergie
+
+**E (mesure principale).** Durée (µs : p50, p99 et le reste) et allocations par appel de :
+`gdt_cpus::CpuInfo::detect()`, `std::thread::available_parallelism()`, la lecture de toutes
+les clés `hw.perflevel*` et `hw.cachelinesize` par `sysctl`, de `hw.perflevel0.logicalcpu`
+seule, de la relecture de classe, de l'état thermique, du mode basse consommation, de
+`activeProcessorCount`, et de la relecture complète du design (cœurs disponibles de chaque
+niveau, état thermique, mode basse consommation) ; 1 000 lectures après 10 non gardées.
+
+Sont chronométrées **seules** (une paire de lectures de l'horloge autour d'un appel) les
+lectures dont une règle lit la queue (la relecture complète et
+`hw.perflevel0.logicalcpu`, dont la règle lit le p99) et celles que le design ne fait qu'une
+fois, au démarrage (`detect()`, `available_parallelism()`, toutes les clés). Les autres (la
+relecture de classe, l'état thermique, le mode basse consommation, `activeProcessorCount`)
+durent moins d'un pas de l'horloge ou à peine plus (un pas : 42 ns ; à l'essai du 2026-11-18,
+en 1.100.0, par paquets, p50 de 34 à 36 ns par lecture pour les trois premières, indicatif) : elles sont chronométrées **par paquets** de `E_BATCH_READS` appels
+(100 par défaut : environ 100 pas de l'horloge par échantillon pour une lecture d'un pas,
+assez pour que le pas pèse 1 % ; publié dans chaque entrée, `reads_per_timing`), le temps du
+paquet divisé par son nombre d'appels : **leurs centiles sont ceux de moyennes** sur un
+paquet, pas d'appels seuls. Les allocations sont divisées par le nombre d'appels (lectures
+gardées × appels par paquet). Ces lectures ne font que lire : rien ne change le mode basse
+consommation ni un réglage du système.
+
+Les clés de la relecture (relecture complète, `hw.perflevel0.logicalcpu`) sont nommées et
+ouvertes (`sysctl::Ctl::new`) avant les lectures chronométrées, comme la tâche de service du
+design les garderait ouvertes ; la lecture de démarrage, elle, ouvre ses clés dans le temps
+mesuré (noms préparés avant), comme `detect()` compte toute sa recherche. Lire une clé
+ouverte n'est pas une lecture nue : `Ctl::value()` de `sysctl` 0.7.1 fait trois appels
+système par clé (son type et son format, la taille de sa valeur, la valeur) et environ cinq
+allocations ; le temps publié les comprend. Les valeurs lues sont publiées (`values`).
+
+**Règle** (recopiée) : intervalle par défaut 2 000 ms si la relecture complète coûte au plus
+50 µs au p99 ; sinon seule `hw.perflevel0.logicalcpu` est relue à cette cadence, et le
+reste à la commande ; si même cette clé coûte plus de 50 µs, 10 000 ms. Repli : 2 000 ms.
+
+**E2 (seconde commande, mode basse consommation actif).** Le mainteneur bascule lui-même le
+mode (DEC-108) ; aucun agent ni le banc ne touche aux réglages du système. E2 relit les
+valeurs (`hw.perflevel0.logicalcpu`, `hw.perflevel0.logicalcpu_max`,
+`hw.perflevel1.logicalcpu`, `activeProcessorCount`, état thermique) et rejoue la partie A à
+N = 8 (`E2_A_THREADS`) dans tous les modes, avec son propre étalonnage et, quand le résultat
+principal est trouvé (`E2_MAIN_RESULT`), avec le noyau et les références de la mesure
+principale. Si l'étalonnage du jour ne sépare pas les cœurs (plausible en basse
+consommation) alors que ces références sont là, il est publié comme non concluant
+(`calibration` : `operative` à `false`, et pourquoi dans `why`) et les séries tournent quand
+même, classées par les références de la mesure principale ; sans elles, la partie s'arrête.
+Toute partie A publie cette même forme, `"calibration": {"operative": …, "why": …}` :
+`true` et `null` quand l'étalonnage sépare, `false` et la raison quand il ne sépare pas,
+`null` et `null` quand il n'est pas demandé (A5). **Règle** : si le mode basse
+consommation ne change pas le nombre de cœurs disponibles, le design le dit, et la relecture
+garde l'état thermique pour le journal.
+
+La commande **lit** l'état du mode, sans jamais le changer, au build, au début de la mesure
+(après la pause et l'attente d'une machine calme) et à la fin : la mesure principale refuse
+de partir s'il est actif, E2 refuse s'il ne l'est pas, et un changement pendant le
+lancement met le résultat de côté (échec). Un essai à blanc continue en le disant.
+
+## Partie F — poids des dépendances
+
+Le témoin `weight/` dépend de (a) `sysctl` seul, (b) `sysctl` + `gdt-cpus`, (c) (b) +
+`objc2-foundation` (options de la demande) ; par chaque bibliothèque, il lit ce que le design
+lit par elle : les cœurs disponibles par `sysctl` ; la topologie et une classe posée par
+`gdt-cpus` ; le mode basse consommation, l'état thermique et la classe relue par
+`objc2-foundation`. Chaque build se fait dans une copie neuve du témoin sous
+`target/bench/prep-ordonnanceur-weight/` (ignoré par git, hors des dossiers que le contrôle
+`bench` parcourt), où la configuration Cargo du dépôt s'applique comme au moteur (niveau
+`apple-m1`, plancher de tout build du moteur) ; profils du moteur repris dans son manifeste.
+Build à froid (profil `dev`, `--timings`, rapports gardés dans le dossier brut), puis build
+incrémental après l'ajout d'une ligne à `src/main.rs` ; 5 répétitions, les variantes
+tournant de l'une à l'autre ; puis un build `release` de chaque, pour la taille de
+l'exécutable, qui reçoit lui aussi le profil `release` du moteur redonné par `--config`
+(comme le programme mesuré, voir « Protocole »). Les sources des dépendances sont rapatriées
+pendant le build du banc (`cargo fetch --locked`) : les builds mesurés tournent `--offline`.
+Les copies sont effacées après les builds, et aussi quand un build échoue. Les durées sont
+publiées avec les mêmes statistiques que les autres parties.
+
+**Règle** (recopiée) : publiée seulement ; si (c) ajoute plus de 3 s au build à froid, le
+design le signale au rapport de P1. Lecture : écart des médianes à froid, (c) − (a).
+
+## Protocole
+
+- Build du programme mesuré : profil `release` du moteur redonné par `--config`
+  (`opt-level=3`, `lto="fat"`, `codegen-units=1`, `panic="abort"`, sans assertions de
+  débogage), `-C target-cpu=apple-m2` ; la commande refuse un environnement qui changerait
+  ce build (`RUSTFLAGS`, variables de profil…, mêmes listes que `prep-maths`, tenues contre
+  `xtask` par un test) et vérifie ce que le programme dit avoir été compilé pour
+  (`--describe`). La ligne qui rejoue ce build est dans le résultat (`probe_build`).
+- Machine : `bench-runner` (verrou « un seul banc à la fois », refus, pause d'une minute
+  après le build, attente d'une machine calme, conditions avant et après, masquage des
+  chemins). Les conditions sont relevées aussi avant chaque partie
+  (`parts.<X>.conditions_before`) ; l'état d'énergie (`NSProcessInfo` : mode basse
+  consommation, état thermique, processeurs actifs) au build, au début et à la fin.
+- Une pause de 10 s entre deux parties (`PAUSE_BETWEEN_PARTS_S`) ; F en dernier (ses
+  builds chauffent la machine).
+- Échauffements : écrits partie par partie ci-dessus, exclus des mesures.
+- Ordre : les séries de A (mode × N), de A5 (plafonds), de B (paire × durée × primitive,
+  puis les rafales), de C (C1 par taille, C2 et C3 par nombre de producteurs) et de D
+  (candidate × threads) tournent dans un ordre tiré de la graine `ORDER_SEED` (`auto` : tirée
+  de l'horloge), écrite dans les réglages effectifs et dans chaque partie (`order_seed`) ;
+  redonnée, elle rejoue le même ordre. Chaque mélange de A tourne à côté de sa série
+  « seuls », contre laquelle il se lit, avant ou après lui selon la même graine.
+- Statistiques : médiane et dispersion (p10, q1, p50, q3, p90, p99, p99,9, max, écart
+  interquartile), jamais le meilleur essai. Règle de bruit (DEC-103), écrite dans le
+  résultat : un écart qui ne dépasse pas deux fois le plus grand écart interquartile des deux
+  séries comparées est « dans le bruit », et la règle de repli s'applique.
+
+### D'où lancer
+
+Depuis une fenêtre de **Terminal au premier plan**, sur secteur, mode haute performance
+(mode basse consommation **inactif** pour la mesure principale). Un processus lancé hors du
+premier plan, avec la classe par défaut, peut voir ses minuteries regroupées par le
+système : les sommeils des parties B et D (réveils après un temps donné, pause de D4) en
+seraient faussés. Ne pas la lancer depuis l'outil d'un agent qui tourne en arrière-plan. La
+mesure principale occupe tous les cœurs pendant de longues minutes (partie A jusqu'à 16
+threads, dont 16 au tourniquet 47 pendant 12 s : la machine peut sembler figée pendant ce
+temps) : ne rien utiliser d'autre pendant ce temps.
+
+## Commandes de la mesure
+
+Toutes depuis la racine du dépôt, dans le Terminal au premier plan, après la relecture
+complète et la conformité.
+
+1. **Mesure principale** (mode basse consommation inactif) :
+
+   ```sh
+   cargo run --manifest-path bench/prep-ordonnanceur/Cargo.toml --target-dir target/bench/prep-ordonnanceur --
+   ```
+
+   Sur une machine qui travaille à côté (DEC-103) :
+
+   ```sh
+   T3DD_BENCH_ALLOW_COMPILERS=1 T3DD_BENCH_WAIT_LIMIT_SECONDS=0 \
+     cargo run --manifest-path bench/prep-ordonnanceur/Cargo.toml --target-dir target/bench/prep-ordonnanceur --
+   ```
+
+   Résultat : `bench/resultats/P1/prep-ordonnanceur.json`.
+
+2. **Le moment où le mainteneur bascule le mode** : quand la commande 1 a fini (elle écrit
+   `prep-ordonnanceur: wrote …`), le mainteneur ouvre Réglages du système › Batterie et met
+   le mode basse consommation (« Mode économie d'énergie ») sur **Toujours** (ou « Sur
+   l'adaptateur secteur »), puis attend quelques secondes.
+
+3. **Seconde moitié de la partie E** (mode basse consommation actif) :
+
+   ```sh
+   T3DD_PREP_ORDONNANCEUR_PARTS=E2 cargo run --manifest-path bench/prep-ordonnanceur/Cargo.toml --target-dir target/bench/prep-ordonnanceur --
+   ```
+
+   Même préfixe que ci-dessus sur une machine chargée. Résultat :
+   `bench/resultats/P1/prep-ordonnanceur-basse-consommation.json`. Elle lit le résultat de
+   la commande 1 (`E2_MAIN_RESULT`) pour comparer les valeurs et reprendre ses références.
+
+4. **Le mainteneur remet le mode basse consommation sur « Jamais »**, dès la fin de la
+   commande 3.
+
+Chaque commande refuse de partir si le mode n'est pas dans l'état attendu, et le dit. Rien
+n'est jamais écrasé : rejouée, une commande refuse tant que son résultat existe (donner un
+autre `--output`).
+
+## Réglages
+
+Chacun est une variable `T3DD_PREP_ORDONNANCEUR_<NOM>` ; non posée, elle prend son défaut
+(un défaut plus court pour un essai à blanc) ; posée et incomprise, la commande s'arrête
+avant tout build (sortie 2). Une mesure (pas un essai) refuse aussi des réglages qui ôtent
+une série que lisent les règles des parties lancées (N = 8 et 4, les modes `interactive`,
+`round-robin-47`, `utility` et le mélange de 8 threads de frame et 4 de service en A ; B1,
+les trois paires, 50 µs, 1 ms et 16 ms et 7 dormeurs en B ; 200 et 400 allers et retours en
+B4 ; n = 200 et 1 000 et 12 producteurs en C ; 8 threads, le témoin séquentiel et les quatre
+charges en D). Le résultat écrit tous les réglages
+effectifs et ceux qui ont été posés (`bench_settings`). Ceux de `bench-runner`
+(`T3DD_BENCH_*`) sont dans `bench/shared/README.md`.
+
+| Réglage | Mesure | Essai | Rôle |
+|---------|--------|-------|------|
+| `PARTS` | `A,A5,B,B4,C,D,E,F` | idem | parties lancées, chacune une fois, dans cet ordre (une autre est refusée) ; `E2` seule (commande 3) ; A5 exige A |
+| `PAUSE_BETWEEN_PARTS_S` | 10 | 0 | pause entre deux parties, en s |
+| `ORDER_SEED` | `auto` | `auto` | graine de l'ordre des séries de A, A5, B, C et D, et (par une suite à part qui en dérive) du côté de la série « seuls » de chaque mélange de A ; `auto` = tirée de l'horloge ; le nombre est écrit dans le résultat, et redonné, il rejoue le même ordre |
+| `A_MODES` | les huit modes | idem | modes de la partie A (et de E2) |
+| `A_THREADS` | `1,4,8,12,16` | `1,4,8` | valeurs de N |
+| `A_MIX_FRAME_THREADS` | 8 | 2 | threads de frame des mélanges (une mesure exige 8) |
+| `A_MIX_SERVICE_THREADS` | 4 | 1 | threads de service des mélanges (une mesure exige 4) |
+| `A_WARMUP_MS` | 2000 | 20 | échauffement de chaque série |
+| `A_MEASURE_MS` | 10000 | 100 | mesure de chaque série |
+| `A_SLICE_US` | 200 | 200 | durée d'une tranche |
+| `A_CHUNK` | 256 | 256 | itérations entre deux lectures de l'horloge |
+| `A_INTERRUPT_FACTOR` | 2 | 2 | au-delà de ce multiple de la tranche, une tranche est interrompue ; plus de 1 |
+| `A_PAUSE_MS` | 1000 | 10 | pause entre deux séries |
+| `A_CALIBRATION_MS` | 5000 | 100 | mesure de chaque référence |
+| `A_LEAST_SEPARATION` | 1.5 | 1.5 | écart minimal des deux références (demande) |
+| `A_KERNEL` | `auto` | `auto` | `chain` (demande), `throughput`, ou `auto` (voir « Étalonnage ») |
+| `A_SATURATION_THREADS` | `auto` | `auto` | threads de l'étalonnage saturé ; `auto` = processeurs logiques ; 0 = jamais |
+| `A5_BRIDLES` | `background,utility` | idem | plafonds de A5 (`taskpolicy -b`, `taskpolicy -c utility`) |
+| `E2_A_THREADS` | 8 | 2 | N de la partie A rejouée en E2 |
+| `B_PRIMITIVES` | `std-park,parker,spin` | idem | B1, B2, B3 |
+| `B_PAIRS` | `frame-frame,frame-service,service-frame` | idem | paires de classes |
+| `B_SLEEPS_US` | `50,1000,16000,200000` | `50,1000,16000` | durées de sommeil avant le réveil |
+| `B_WAKES` | `100000,20000,1250,100` | `1000,1000,10` | réveils gardés, par durée (à l'essai, le p99 se lit à 50 µs et 1 ms, il est indicatif à 16 ms) |
+| `B_WARMUP_WAKES` | `100,100,10,5` | `5,5,2` | réveils d'échauffement, par durée |
+| `B_WAKER_SPIN_US` | 1000 | 1000 | fin de l'attente du réveilleur passée à tourner |
+| `B_BURST_SIZES` | `1,2,4,7` | `1,7` | dormeurs des rafales |
+| `B_BURST_ROUNDS` | 5000 | 50 | rondes gardées par rafale |
+| `B_BURST_WARMUP_ROUNDS` | 100 | 5 | rondes d'échauffement |
+| `B_BURST_SLEEP_US` | 1000 | 1000 | sommeil avant chaque ronde |
+| `B4_STARTS` | 30 | 2 | démarrages par état de la machine |
+| `B4_ROUND_TRIPS` | `200,400` | idem | allers et retours étalonnés à chaque démarrage |
+| `B4_SPREAD_FACTOR` | 4 | 4 | p90 au-delà duquel le centile de repli remplace la médiane |
+| `B4_FALLBACK_PERCENTILE` | 10 | 10 | centile de repli |
+| `B4_LOAD_THREADS` | `auto` | `auto` | threads de la charge ajoutée ; `auto` = processeurs logiques |
+| `B4_LOAD_SETTLE_MS` | 1000 | 100 | délai entre le départ de la charge et les démarrages |
+| `B4_LOAD_LIMIT_S` | 600 | 60 | durée maximale de la charge, si la commande ne l'arrête pas ; plus longue que `B4_LOAD_SETTLE_MS` |
+| `FRAME_RATE` | 120 | 120 | cadence visée (DEC-116) |
+| `SPIN_FRACTION_DENOMINATOR` | 256 | 256 | plafond de la rotation : 1/256 de la période |
+| `C_SIZES` | `32,64,200,1000` | idem | éléments par frame de C1 |
+| `C_FRAMES` | 10000 | 200 | frames de C1 après l'échauffement ; gardées par paquets pleins, les dernières qui ne remplissent pas un paquet tournent sans être gardées ; au moins un paquet à la plus petite taille, contrôlé quand C est demandée |
+| `C_WARMUP_FRAMES` | 100 | 10 | frames d'échauffement de C1 |
+| `C_STEALERS` | 7 | 7 | voleurs de C1 |
+| `C_PRODUCERS` | `1,4,12` | idem | producteurs de C2 et C3 |
+| `C_CONSUMERS` | 8 | 8 | consommateurs de C2 et C3 |
+| `C_ITEMS` | 1200000 | 12000 | éléments de chaque série de C2 et C3 |
+| `C_CAPACITY` | 1024 | 1024 | capacité de la file bornée |
+| `C_PACKET_ITEMS` | 1000 | 1000 | éléments, au moins, d'un paquet de frames de C1 (temps par élément et par vol sommés sur le paquet) |
+| `D_THREADS` | `1,2,4,8,12` | `1,2` | threads des candidates |
+| `D_CANDIDATES` | `sequential,rayon-core,rayon-core-scope,chili` | idem | candidates |
+| `D_LOADS` | `D1,D2,D3,D4` | idem | charges |
+| `D_CHUNKS` | 1024 | 64 | morceaux |
+| `D_SHAPE` | `256,16,1,8,25` | idem | éléments par morceau, multiplications-additions par élément, morceaux par feuille, chaînes, tâches par chaîne |
+| `D_FRAMES` | 1000 | 20 | frames gardées |
+| `D_WARMUP_FRAMES` | 100 | 3 | frames d'échauffement |
+| `D_PAUSE_MS` | 8 | 8 | pause entre deux frames de D4 |
+| `E_READS` | `1000,10` | `20,2` | lectures gardées, lectures d'échauffement |
+| `E_BATCH_READS` | 100 | 100 | appels par lecture chronométrée des lectures courtes de E (relecture de classe, état thermique, mode basse consommation, `activeProcessorCount`) ; 100 : environ 100 pas de l'horloge par échantillon |
+| `F_REPEATS` | 5 | 1 | répétitions des builds à froid et incrémentaux |
+| `E2_MAIN_RESULT` | `bench/resultats/P1/prep-ordonnanceur.json` | idem | résultat principal que lit E2 |
+
+Ce qui n'est pas un réglage, et pourquoi (des constantes nommées, chacune à un seul
+endroit) :
+
+| Valeur | Où | Pourquoi |
+|--------|----|----------|
+| les seuils des règles, chacun avec sa règle : 10 % (gain de vitesse p10 du tourniquet, classe de frame, Q-S1) ; 3 % (baisse des threads de frame à côté du service, classe de service, Q-S2) ; 1 tranche par seconde (avance des threads arrière-plan, Q-S2) ; 90 % (part des tranches sur cœur efficacité de l'utilitaire à N = 4, Q-S2) ; 5 µs (p99 de l'appel de B1, primitive, Q-S3) ; 1 ms (p50 du réveil d'un worker de service, rotation du service, Q-S3) ; 20 % (chaîne contre rafale, politique de réveil, Q-S4) ; ± 30 % (écart à la médiane de B1, étalonnage, Q-S9) ; 90 % (part des démarrages calmes dans l'écart et sous la durée, et, dans le bruit, sous la durée, étalonnage, Q-S9) ; 20 ms (durée de l'étalonnage, Q-S9) ; 20 µs (p99,9 de C3, file bornée, Q-S5) ; 10 % (marge des seuils de la file du moteur au-dessus de C1, Q-S5) ; 50 µs (p99 de la relecture, Q-S7) ; 3 s (build à froid ajouté, Q-S8) ; 1/128 (plafond de repli de la rotation, Q-S3) ; 2 000 et 10 000 ms (intervalles de relecture, Q-S7) | `src/rules.rs` | valeurs de la demande : les changer changerait la question, pas la mesure |
+| les séries que lisent les règles : N = 8 (`AT_THREADS`, aussi l'efficacité de D et la montée de D4), N = 4 de l'utilitaire, le mélange de 8 threads de frame et 4 de service (`MIX_FRAME_THREADS`, `MIX_SERVICE_THREADS`), B1, 50 µs, 1 ms et 16 ms pour la primitive, 1 ms pour le plafond, 50 µs (et 1 ms à côté) pour B4, 200 et 400 allers et retours, 7 dormeurs, n = 200 et 1 000, 12 producteurs | `src/rules.rs` | valeurs de la demande ; une mesure refuse des réglages qui les ôtent |
+| un centile se lit s'il a au moins 10 échantillons au-delà | `src/rules.rs` | tiré des exemples de la demande (p99 de 100 réveils, p99,9 de moins de 10 000 : indicatifs) |
+| les 64 voies du noyau de débit (seize vecteurs en registres) | `probe/src/placement.rs` | définissent ce noyau ; publiées dans le résultat |
+| la chaîne : facteur 0,999999, ajout 1e-6, départ 0,5 ; 1 024 pas entre deux lectures de l'horloge dans la charge de B4 | `probe/src/placement.rs`, `probe/src/wake.rs` | définissent la charge (noyau `chain` de A, charge de B4) ; publiées dans le résultat |
+| les constantes des trois passes de D (0,9999 et 0,0001 ; 1,0001 et −0,0001 ; 0,5 et 0,25) | `probe/src/pools.rs` | définissent la charge, la même pour chaque candidate |
+| les données d'entrée de D : l'élément `i` vaut `(i % 1000) × 0,001` (`INPUT_PERIOD`, `INPUT_STEP`), une rampe de 0 à 0,999 répétée | `probe/src/pools.rs` | définissent la charge comme les constantes des passes, les mêmes pour chaque candidate |
+| 256 threads au plus dont la classe est relue dans un pool de D (`SLOTS`) | `probe/src/pools.rs` | taille d'une table fixée à la compilation, d'où une constante ; bien au-dessus des 12 cœurs de la machine et des 12 threads au plus de `D_THREADS` par défaut ; au-delà, les threads en trop ne sont pas relus (`threads_seen` s'arrête à 256) |
+| les limites d'une machine au repos pour les démarrages calmes de B4 (charge 400 %, pression thermique 0) | `src/main.rs` | ce ne sont pas des valeurs du banc : celles de `bench-runner`, lues par ses réglages `T3DD_BENCH_LOAD_LIMIT_PERCENT` et `T3DD_BENCH_THERMAL_PRESSURE_LIMIT` avec ses défauts ; un test compare ces défauts à ceux de `bench/shared/src/lib.rs` |
+| la résolution 1/32 des histogrammes | `probe/src/stats.rs` | définit l'outil de comptage ; publiée avec chaque histogramme |
+| 10 000 paires de lectures pour le coût de l'horloge | `probe/src/stats.rs` | assez pour en lire le p99 ; publié ; sa moyenne n'est retranchée que des vols, des poussées et des retraits de C1, mesurée dans les threads qui les chronomètrent (partie C) |
+| 250 ns, l'écart d'une paire de lectures au-delà duquel c'est une interruption (`CLOCK_GAP_CUT_NS`) | `probe/src/stats.rs` | six pas de l'horloge de la machine (41,67 ns), quand une paire en coûte zéro ou un : ce qui est au-delà n'est pas le coût de l'horloge ; écarté de la moyenne retranchée, compté et publié (`cut_ns`, `left_out`) |
+| la constante qui dérive de la graine la suite des côtés des séries « seuls » de A (`SIDES_SEED`) | `probe/src/placement.rs` | sépare cette suite de celle qui mélange les modes ; toute valeur non nulle conviendrait |
+| la suite pseudo-aléatoire de l'ordre (SplitMix64) | `probe/src/order.rs` | définit le tirage ; la graine, elle, est un réglage |
+
+## Métriques
+
+| Métrique | Unité | Définition |
+|----------|-------|------------|
+| part sur cœur performance | fraction | tranches classées « performance » ÷ tranches classées |
+| itérations par seconde | it/s | itérations d'une tranche ÷ sa durée réelle |
+| migrations apparentes | nombre | changements de type entre deux tranches classées successives d'un thread |
+| appel de réveil | ns | de la lecture de l'horloge avant l'écriture du drapeau à celle après l'appel |
+| latence de réveil | ns | de la lecture avant l'appel à la première lecture du réveillé |
+| tous éveillés | ns | du premier appel au réveil du dernier dormeur |
+| poussée, retrait, vol de C1 | ns | somme des temps d'un paquet plein de frames ÷ leur nombre (par voleur pour les vols) ; pour les seuils, moins la part du coût de deux lectures de l'horloge que porte chacun (vol : la moyenne ; poussée : la moyenne ÷ n ; retrait : la moyenne ÷ les éléments retirés par frame qui en a retiré) |
+| poussée de C3 | ns | autour d'une poussée acceptée, seule ; refus et attente d'une place à part |
+| allocations | nombre | allocations et réallocations de tout le processus (`stats_alloc`) |
+| temps de frame | ns | autour de la frame, par le pilote |
+| montée | ns | du début d'une frame de D4 au moment où min(8, threads) threads ont commencé une feuille |
+| durée de lecture | µs | autour d'un appel ; pour les lectures courtes de E, autour d'un paquet de `E_BATCH_READS` appels, divisée par leur nombre (une moyenne) |
+| build à froid, incrémental | s | du lancement de Cargo à sa fin |
+| taille | octets | exécutable `release` |
+
+## Comparaison avec Unreal
+
+Sans objet : banc préparatoire de bibliothèques tierces.
+
+## Format du résultat
+
+L'enveloppe de `bench-runner` (banc, essai ou non, `machine_at_rest` et ses raisons, date,
+commit, commande, machine et OS, réglages, attente, conditions avant et après, durées), puis
+`result` : `probe_build`, `toolchain`, `resolved_versions` (programme mesuré et témoin),
+`energy` (au build, au début, à la fin), `noise_rule`, `verdicts` (une entrée par question
+Q-S1 à Q-S10 et une pour E2 : verdict, chiffres lus, règle), `parts` (par partie : conditions
+avant, durée, résultat complet du programme mesuré). Le résultat de E2 a la même forme, sa
+seule partie étant `E2`.
+
+## Seuils
+
+Ceux de la demande, recopiés partie par partie ci-dessus et appliqués par `src/rules.rs`.
+
+## Durée
+
+Estimée à l'écriture, pas mesurée (un essai à blanc ne dure qu'environ une minute et quart) :
+
+| Partie | Estimation |
+|--------|-----------|
+| build du programme mesuré, pause, attente | 1 à 2 min, 1 min, 0 à 10 min |
+| A | environ 10 min (étalonnages jusqu'à 40 s ; 40 séries de 13 s ; 4 mélanges) |
+| A5 | 30 s |
+| B | environ 11 min (27 cas d'environ 20 s et 9 de quelques secondes, à 50 µs ; rafales 45 s) |
+| B4 | quelques secondes |
+| C | environ 15 s |
+| D | environ 3 min (D4 : 1 100 frames avec 8 ms de pause par candidate et par nombre de threads) |
+| E | 1 s |
+| F | environ 2 à 3 min |
+| pauses entre parties | 70 s |
+| **mesure principale** | **30 à 45 min** |
+| **E2** | **environ 4 min** (dont 1 min de pause après le build) |
+
+## Pièges connus
+
+- Placement sous charge étrangère : la partie A mesure le placement sous la charge du
+  moment, pas le comportement à vide (demande) ; elle se relance sur une machine calme au
+  rapport de P1 (DEC-103).
+- Un processus hors du premier plan peut voir ses minuteries regroupées : lancer depuis le
+  Terminal au premier plan.
+- Démarrages calmes de B4 sur une machine qui n'est pas au repos : Q-S9 ne tranche pas
+  (« non mesuré », la lecture publiée à côté) ; à relire sur machine calme au rapport de P1, comme
+  la partie A. Un essai à blanc n'est jamais au repos : Q-S9 y sort toujours « non mesuré ».
+- Aucun commit dans l'arbre d'où part la mesure tant qu'elle tourne (DEC-124) : le commit relu à
+  la fin aurait changé, et le résultat serait mis de côté.
+- Le tourniquet 47 à 16 threads occupe toute la machine 12 s.
+- Les allocations sont celles de tout le processus : un fil d'une bibliothèque (le battement
+  de `chili`, les voleurs de C1) compte avec le reste — c'est voulu, c'est ce que paierait le
+  moteur.
+- Les durées sont prises par deux lectures de l'horloge, dont le coût est publié
+  (`clock_overhead_ns` pour B ; `steal_clock_overhead_ns` et `owner_clock_overhead_ns` pour
+  C) : pour C, du même ordre que l'opération mesurée ; il est mesuré dans les threads de C1
+  et retranché de leurs vols, poussées et retraits avant d'en tirer les seuils (le retrait :
+  par la moyenne des éléments retirés par frame, pas paquet par paquet), sans les écarts
+  d'une interruption (au-delà de 250 ns, publiés à part).
+- Indicatif, essai à blanc : à n = 64, `crossbeam-deque` tient dans son tampon initial et
+  alloue tantôt, tantôt non ; publié sans verdict (voir partie C).
+- E2 lu sans le résultat principal : valeurs publiées sans comparaison.
+
+## Essai à blanc
+
+`cargo run --manifest-path bench/prep-ordonnanceur/Cargo.toml --target-dir target/bench/prep-ordonnanceur -- --trial`
+(et `T3DD_PREP_ORDONNANCEUR_PARTS=E2 … -- --trial` pour E2, qui continue alors même si le
+mode n'est pas dans l'état attendu, en le disant). Il prend les défauts courts de la colonne
+« Essai », ne fait ni pause ni attente, écrit `trial.json` dans le dossier brut, et n'est
+jamais une mesure. Ses défauts font passer les règles par les séries qu'elles lisent (N = 8,
+les trois durées de la primitive, 12 producteurs) ; à 10 réveils, le p99 à 16 ms n'est
+qu'indicatif, et la règle de la primitive le dit sans trancher. Un essai n'étant jamais au
+repos, Q-S9 y sort « non mesuré », sa lecture publiée à côté
+(`calm_machine.reading_on_this_machine`).
+
+Dernier essai à blanc, indicatif et pas une mesure : le 2026-11-18, sur le commit `af0400f`,
+toolchain 1.100.0 ; machine chargée par d'autres sessions (385 % au départ, un compilateur
+d'une autre session en marche) ; 53 s de lancement, builds de la partie F compris. Q-S9 sort
+« non mesuré » (essai, compilateur), sa lecture publiée à côté. Les huit threads de C1 (le
+propriétaire et sept voleurs) ont relu la classe interactive. C1, p50 par paquet plein, en
+ns, avec puis sans le coût de l'horloge (la moyenne mesurée dans les voleurs pour le vol,
+dans le propriétaire pour la poussée et le retrait) :
+
+| n | horloge, voleurs | horloge, propriétaire | vol réussi | sans | poussée | sans | retrait | sans |
+|---|------------------|-----------------------|------------|------|---------|------|---------|------|
+| 32 | 18,51 | 16,60 | 571,00 | 552,50 | 107,50 | 106,98 | 159,09 | 158,23 |
+| 64 | 18,24 | 16,43 | 609,79 | 591,56 | 105,49 | 105,23 | 148,55 | 148,12 |
+| 200 | 17,84 | 16,58 | 424,60 | 406,76 | 174,50 | 174,42 | 273,05 | 272,74 |
+| 1 000 | 18,09 | 16,49 | 393,28 | 375,18 | 157,44 | 157,42 | 256,46 | 256,41 |
+
+## Écarts à la demande, en un coup d'œil
+
+La demande amendée le 2026-11-17 reprend l'étalonnage de A en trois méthodes, les réveils
+de B en réglages, B4 avant le plafond avec 200 et 400 allers et retours, un JSON par commande
+et les deux commandes autour du mode basse consommation : ce ne sont plus des écarts. Restent :
+
+| Point | Demande | Banc | Pourquoi |
+|-------|---------|------|----------|
+| `rayon-core`, frames | non précisé | la boucle des frames dans un seul `install` | le pilote est l'un des threads, comme avec `chili` |
+| E, lectures courtes (classe relue, état thermique, mode basse consommation, `activeProcessorCount`) | durée par appel, p50 et p99 | durée par paquet de `E_BATCH_READS` appels ÷ leur nombre : p50 et p99 de moyennes | elles durent un pas de l'horloge ou à peine plus : seules, leur durée ne se lit pas ; aucune règle ne lit leur queue |
+| E2, étalonnage du jour qui ne sépare pas | « si aucune ne sépare, la partie A s'arrête » | avec les références de la mesure principale, E2 publie son étalonnage comme non concluant et lance quand même ses séries ; sans elles, il s'arrête | le mode basse consommation peut empêcher la séparation alors que les références de la mesure principale, faites mode inactif, sont là pour classer les tranches |
+| Toolchain | 1.99.1 (l. 48) | 1.100.0, celle du dépôt | DEC-118 : la toolchain du dépôt est 1.100.0 (`rust-toolchain.toml`) ; manifestes en `rust-version = "1.100"` |

@@ -1,0 +1,74 @@
+# The witness of part F of the preparatory bench `prep-ordonnanceur` (README.md of the
+# bench): a crate that depends on (a) `sysctl` alone, (b) `sysctl` and `gdt-cpus`, (c) (b)
+# and `objc2-foundation`, one build per set of features. The bench's command copies it under
+# the root's target/ and times its builds there; it is never built in place.
+#
+# A project of its own, outside the engine's workspace (its own `[workspace]` table).
+
+[package]
+name = "prep-ordonnanceur-weight"
+version = "0.0.0"
+edition = "2024"
+rust-version = "1.100"
+publish = false
+
+[workspace]
+
+[features]
+with-gdt-cpus = ["dep:gdt-cpus"]
+with-objc2-foundation = ["with-gdt-cpus", "dep:objc2-foundation", "dep:objc2"]
+
+# The versions and options of the demand, as the design takes them.
+[dependencies]
+sysctl = "=0.7.1"
+gdt-cpus = { version = "=0.2606.1", default-features = false, optional = true }
+objc2-foundation = { version = "=0.3.2", default-features = false, features = ["std", "NSThread", "NSObjCRuntime", "NSProcessInfo"], optional = true }
+objc2 = { version = "=0.6.5", default-features = false, features = ["std"], optional = true }
+
+# The profiles of the engine (root Cargo.toml), restated: the profiles of the root do not
+# apply to a project outside the workspace. Its overrides for `cc`, `find-msvc-tools` and
+# `shlex` are left out: the witness depends on none of them. The bench's command gives the
+# release profile again by `--config`.
+[profile.dev]
+opt-level = 1
+debug = "line-tables-only"
+incremental = true
+
+[profile.dev.package."*"]
+opt-level = 3
+debug = false
+
+[profile.release]
+opt-level = 3
+lto = "fat"
+codegen-units = 1
+panic = "abort"
+strip = "symbols"
+
+# The lints of the engine's workspace (root Cargo.toml), restated.
+[lints.rust]
+unsafe_code = "forbid"
+missing_docs = "warn"
+unused_must_use = "deny"
+
+[lints.clippy]
+all = { level = "warn", priority = -1 }
+dbg_macro = "deny"
+todo = "warn"
+unwrap_used = "warn"
+expect_used = "warn"
+allow_attributes_without_reason = "deny"
+mem_forget = "deny"
+undocumented_unsafe_blocks = "deny"
+multiple_unsafe_ops_per_block = "deny"
+
+# A dependency declared in [dependencies] or [build-dependencies] and never used is
+# refused when Cargo compiles every non-test target of this project (check, build,
+# clippy, test, or run without a target filter): the bench step of tools/check.sh
+# (clippy --all-targets) does, and so do the bench command's builds of its copies (cargo
+# build, no filter), an optional dependency only in a build that turns its feature on. A
+# command that selects its targets (--lib, --bin) does not lint [dependencies], nor do
+# doc, fmt, tree or metadata; Cargo never checks [dev-dependencies]. In the workspace,
+# tools/check.sh refuses it through CARGO_BUILD_WARNINGS=deny.
+[lints.cargo]
+unused_dependencies = "deny"

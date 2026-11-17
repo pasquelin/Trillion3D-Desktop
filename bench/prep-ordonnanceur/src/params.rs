@@ -1,0 +1,607 @@
+//! The settings of the bench: one environment variable each, `T3DD_PREP_ORDONNANCEUR_<NAME>`,
+//! with a default for a measure and a shorter one for a trial. All are read and checked before
+//! the lock and the build; one not understood stops the run (exit status 2).
+
+use crate::rules;
+use bench_runner::{Stop, setting_text};
+use serde_json::{Map, Value, json};
+use std::collections::BTreeMap;
+
+/// The prefix of every setting of this bench.
+pub const PREFIX: &str = "T3DD_PREP_ORDONNANCEUR_";
+
+/// What a setting holds.
+#[derive(Clone, Copy)]
+pub enum Kind {
+    /// A whole number, at least this.
+    Whole(u64),
+    /// Whole numbers separated by commas, each at least this; at least one.
+    Wholes(u64),
+    /// A real number, at least the first, at most the second.
+    Real(f64, f64),
+    /// Names separated by commas, each among these; at least one.
+    Names(&'static [&'static str]),
+    /// A whole number at least this, or `auto`: the logical processors given to the process
+    /// (`available_parallelism`).
+    WholeOrAuto(u64),
+    /// A whole number, or `auto`: drawn from the clock when read. Either way the result
+    /// writes the number, so that a run can be replayed in the same order.
+    Seed,
+    /// A path, relative to the root of the repository or absolute.
+    Path,
+}
+
+/// One setting: its name after [`PREFIX`], its default for a measure and for a trial, what it
+/// holds, and what it means (written in README.md, the table « Réglages »).
+pub struct Setting {
+    pub name: &'static str,
+    pub measure: &'static str,
+    pub trial: &'static str,
+    pub kind: Kind,
+}
+
+/// The parts, in the order a run takes them.
+pub const PARTS: [&str; 9] = ["A", "A5", "B", "B4", "C", "D", "E", "F", "E2"];
+/// The modes of part A (the demand's table), by the probe's names.
+pub const MODES: [&str; 8] = [
+    "none",
+    "interactive",
+    "interactive-4",
+    "user-initiated",
+    "default",
+    "utility",
+    "background",
+    "round-robin-47",
+];
+/// The ways A5 bridles the process (`taskpolicy`): background (`-b`), utility clamp
+/// (`-c utility`).
+pub const BRIDLES: [&str; 2] = ["background", "utility"];
+/// The pairs of part B, waker then sleeper.
+pub const PAIRS: [&str; 3] = ["frame-frame", "frame-service", "service-frame"];
+/// The loads of part D.
+pub const LOADS: [&str; 4] = ["D1", "D2", "D3", "D4"];
+
+const SETTINGS: [Setting; 59] = [
+    s(
+        "PARTS",
+        "A,A5,B,B4,C,D,E,F",
+        "A,A5,B,B4,C,D,E,F",
+        Kind::Names(&PARTS),
+    ),
+    s("PAUSE_BETWEEN_PARTS_S", "10", "0", Kind::Whole(0)),
+    s("ORDER_SEED", "auto", "auto", Kind::Seed),
+    // A
+    s(
+        "A_MODES",
+        "none,interactive,interactive-4,user-initiated,default,utility,background,round-robin-47",
+        "none,interactive,interactive-4,user-initiated,default,utility,background,round-robin-47",
+        Kind::Names(&MODES),
+    ),
+    s("A_THREADS", "1,4,8,12,16", "1,4,8", Kind::Wholes(1)),
+    s("A_MIX_FRAME_THREADS", "8", "2", Kind::Whole(1)),
+    s("A_MIX_SERVICE_THREADS", "4", "1", Kind::Whole(1)),
+    s("A_WARMUP_MS", "2000", "20", Kind::Whole(0)),
+    s("A_MEASURE_MS", "10000", "100", Kind::Whole(1)),
+    s("A_SLICE_US", "200", "200", Kind::Whole(1)),
+    s("A_CHUNK", "256", "256", Kind::Whole(1)),
+    s("A_INTERRUPT_FACTOR", "2", "2", Kind::Real(1.0, 1e6)),
+    s("A_PAUSE_MS", "1000", "10", Kind::Whole(0)),
+    s("A_CALIBRATION_MS", "5000", "100", Kind::Whole(1)),
+    s("A_LEAST_SEPARATION", "1.5", "1.5", Kind::Real(1.0, 1e6)),
+    s(
+        "A_KERNEL",
+        "auto",
+        "auto",
+        Kind::Names(&["auto", "chain", "throughput"]),
+    ),
+    s("A_SATURATION_THREADS", "auto", "auto", Kind::WholeOrAuto(0)),
+    s(
+        "A5_BRIDLES",
+        "background,utility",
+        "background,utility",
+        Kind::Names(&BRIDLES),
+    ),
+    s("E2_A_THREADS", "8", "2", Kind::Whole(1)),
+    // B
+    s(
+        "B_PRIMITIVES",
+        "std-park,parker,spin",
+        "std-park,parker,spin",
+        Kind::Names(&["std-park", "parker", "spin"]),
+    ),
+    s(
+        "B_PAIRS",
+        "frame-frame,frame-service,service-frame",
+        "frame-frame,frame-service,service-frame",
+        Kind::Names(&PAIRS),
+    ),
+    s(
+        "B_SLEEPS_US",
+        "50,1000,16000,200000",
+        "50,1000,16000",
+        Kind::Wholes(1),
+    ),
+    s(
+        "B_WAKES",
+        "100000,20000,1250,100",
+        "1000,1000,10",
+        Kind::Wholes(1),
+    ),
+    s("B_WARMUP_WAKES", "100,100,10,5", "5,5,2", Kind::Wholes(1)),
+    s("B_WAKER_SPIN_US", "1000", "1000", Kind::Whole(0)),
+    s("B_BURST_SIZES", "1,2,4,7", "1,7", Kind::Wholes(1)),
+    s("B_BURST_ROUNDS", "5000", "50", Kind::Whole(1)),
+    s("B_BURST_WARMUP_ROUNDS", "100", "5", Kind::Whole(1)),
+    s("B_BURST_SLEEP_US", "1000", "1000", Kind::Whole(1)),
+    // B4
+    s("B4_STARTS", "30", "2", Kind::Whole(1)),
+    s("B4_ROUND_TRIPS", "200,400", "200,400", Kind::Wholes(1)),
+    s("B4_SPREAD_FACTOR", "4", "4", Kind::Real(1.0, 1e6)),
+    s("B4_FALLBACK_PERCENTILE", "10", "10", Kind::Real(0.0, 100.0)),
+    s("B4_LOAD_THREADS", "auto", "auto", Kind::WholeOrAuto(1)),
+    s("B4_LOAD_SETTLE_MS", "1000", "100", Kind::Whole(0)),
+    s("B4_LOAD_LIMIT_S", "600", "60", Kind::Whole(1)),
+    s("FRAME_RATE", "120", "120", Kind::Real(1.0, 1e4)),
+    s(
+        "SPIN_FRACTION_DENOMINATOR",
+        "256",
+        "256",
+        Kind::Real(1.0, 1e9),
+    ),
+    // C
+    s(
+        "C_SIZES",
+        "32,64,200,1000",
+        "32,64,200,1000",
+        Kind::Wholes(1),
+    ),
+    s("C_FRAMES", "10000", "200", Kind::Whole(1)),
+    s("C_WARMUP_FRAMES", "100", "10", Kind::Whole(0)),
+    s("C_STEALERS", "7", "7", Kind::Whole(0)),
+    s("C_PRODUCERS", "1,4,12", "1,4,12", Kind::Wholes(1)),
+    s("C_CONSUMERS", "8", "8", Kind::Whole(1)),
+    s("C_ITEMS", "1200000", "12000", Kind::Whole(1)),
+    s("C_CAPACITY", "1024", "1024", Kind::Whole(1)),
+    s("C_PACKET_ITEMS", "1000", "1000", Kind::Whole(1)),
+    // D
+    s("D_THREADS", "1,2,4,8,12", "1,2", Kind::Wholes(1)),
+    s(
+        "D_CANDIDATES",
+        "sequential,rayon-core,rayon-core-scope,chili",
+        "sequential,rayon-core,rayon-core-scope,chili",
+        Kind::Names(&["sequential", "rayon-core", "rayon-core-scope", "chili"]),
+    ),
+    s("D_LOADS", "D1,D2,D3,D4", "D1,D2,D3,D4", Kind::Names(&LOADS)),
+    s("D_CHUNKS", "1024", "64", Kind::Whole(1)),
+    s("D_SHAPE", "256,16,1,8,25", "256,16,1,8,25", Kind::Wholes(1)),
+    s("D_FRAMES", "1000", "20", Kind::Whole(1)),
+    s("D_WARMUP_FRAMES", "100", "3", Kind::Whole(0)),
+    s("D_PAUSE_MS", "8", "8", Kind::Whole(0)),
+    // E and F
+    s("E_READS", "1000,10", "20,2", Kind::Wholes(1)),
+    s("E_BATCH_READS", "100", "100", Kind::Whole(1)),
+    s("F_REPEATS", "5", "1", Kind::Whole(1)),
+    s(
+        "E2_MAIN_RESULT",
+        "bench/resultats/P1/prep-ordonnanceur.json",
+        "bench/resultats/P1/prep-ordonnanceur.json",
+        Kind::Path,
+    ),
+];
+
+const fn s(name: &'static str, measure: &'static str, trial: &'static str, kind: Kind) -> Setting {
+    Setting {
+        name,
+        measure,
+        trial,
+        kind,
+    }
+}
+
+/// Every setting, in the order of README.md.
+pub fn all() -> impl Iterator<Item = &'static Setting> {
+    SETTINGS.iter()
+}
+
+/// The settings as read: the text of each (its default when unset), already checked.
+pub struct Params {
+    values: BTreeMap<&'static str, String>,
+    /// The settings given by the environment, as given.
+    pub given: Map<String, Value>,
+}
+
+impl Params {
+    /// The text of `name`.
+    pub fn text(&self, name: &str) -> &str {
+        self.values.get(name).map_or("", String::as_str)
+    }
+
+    /// The whole number `name` (checked when read).
+    pub fn whole(&self, name: &str) -> u64 {
+        self.text(name).parse().unwrap_or(0)
+    }
+
+    /// The whole numbers of `name`.
+    pub fn wholes(&self, name: &str) -> Vec<u64> {
+        self.text(name)
+            .split(',')
+            .filter_map(|w| w.trim().parse().ok())
+            .collect()
+    }
+
+    /// The real number `name`.
+    pub fn real(&self, name: &str) -> f64 {
+        self.text(name).parse().unwrap_or(f64::NAN)
+    }
+
+    /// The names of `name`.
+    pub fn names(&self, name: &str) -> Vec<&str> {
+        split_names(self.text(name)).collect()
+    }
+
+    pub fn has_part(&self, part: &str) -> bool {
+        self.names("PARTS").contains(&part)
+    }
+
+    /// Every setting as the result writes it.
+    pub fn to_json(&self) -> Value {
+        let values: Map<String, Value> = self
+            .values
+            .iter()
+            .map(|(k, v)| (format!("{PREFIX}{k}"), json!(v)))
+            .collect();
+        json!({ "effective": values, "given": self.given })
+    }
+}
+
+/// Reads every setting from the environment.
+pub fn read(trial: bool) -> Result<Params, Stop> {
+    read_in(trial, &setting_text)
+}
+
+/// The names of a list separated by commas, trimmed, the empty ones left out.
+fn split_names(text: &str) -> impl Iterator<Item = &str> {
+    text.split(',').map(str::trim).filter(|n| !n.is_empty())
+}
+
+/// [`read`], from `lookup`.
+pub fn read_in(
+    trial: bool,
+    lookup: &dyn Fn(&str) -> Result<Option<String>, Stop>,
+) -> Result<Params, Stop> {
+    let mut values = BTreeMap::new();
+    let mut given = Map::new();
+    for setting in all() {
+        let variable = format!("{PREFIX}{}", setting.name);
+        let text = match lookup(&variable)? {
+            Some(text) => {
+                given.insert(variable.clone(), json!(text));
+                text
+            }
+            None if trial => setting.trial.to_owned(),
+            None => setting.measure.to_owned(),
+        };
+        let text = check(&variable, setting.kind, text.trim())?;
+        values.insert(setting.name, text);
+    }
+    let params = Params { values, given };
+    coherent(&params)?;
+    if !trial {
+        holds_what_the_rules_read(&params)?;
+    }
+    Ok(params)
+}
+
+/// `text` checked against `kind`, normalised (`auto` resolved).
+fn check(variable: &str, kind: Kind, text: &str) -> Result<String, Stop> {
+    let bad = |why: String| Stop::Usage(format!("{variable}: {why}, not '{text}'"));
+    let whole = |item: &str, least: u64| -> Result<u64, Stop> {
+        let value: u64 = item
+            .trim()
+            .parse()
+            .map_err(|_| bad("a whole number is expected".into()))?;
+        if value < least {
+            return Err(bad(format!("each value must be at least {least}")));
+        }
+        Ok(value)
+    };
+    let names = |known: &[&str]| -> Result<String, Stop> {
+        let list: Vec<&str> = split_names(text).collect();
+        if list.is_empty() {
+            return Err(bad("at least one name is expected".into()));
+        }
+        for name in &list {
+            if !known.contains(name) {
+                return Err(bad(format!(
+                    "names among {} are expected",
+                    known.join(", ")
+                )));
+            }
+        }
+        Ok(list.join(","))
+    };
+    match kind {
+        Kind::Whole(least) => Ok(whole(text, least)?.to_string()),
+        Kind::Wholes(least) => {
+            let list = text
+                .split(',')
+                .map(|item| whole(item, least).map(|v| v.to_string()))
+                .collect::<Result<Vec<_>, _>>()?;
+            Ok(list.join(","))
+        }
+        Kind::Real(least, most) => {
+            let value: f64 = text
+                .parse()
+                .map_err(|_| bad("a number is expected".into()))?;
+            if !(least..=most).contains(&value) {
+                return Err(bad(format!("a number from {least} to {most} is expected")));
+            }
+            Ok(value.to_string())
+        }
+        Kind::Names(known) => names(known),
+        Kind::WholeOrAuto(least) => {
+            if text == "auto" {
+                let threads = std::thread::available_parallelism().map_or(1, |n| n.get());
+                return Ok(threads.to_string());
+            }
+            Ok(whole(text, least)?.to_string())
+        }
+        Kind::Seed => {
+            if text == "auto" {
+                // The clock: any number will do, the result writes it.
+                let now = std::time::SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .map_or(0, |d| crate::count::to_u64(d.as_nanos()));
+                return Ok(now.to_string());
+            }
+            Ok(whole(text, 0)?.to_string())
+        }
+        Kind::Path => {
+            if text.is_empty() {
+                return Err(bad("a path is expected".into()));
+            }
+            Ok(text.to_owned())
+        }
+    }
+}
+
+/// What a setting alone cannot check.
+fn coherent(p: &Params) -> Result<(), Stop> {
+    let parts = p.names("PARTS");
+    let places: Vec<Option<usize>> = parts
+        .iter()
+        .map(|part| PARTS.iter().position(|known| known == part))
+        .collect();
+    if places.windows(2).any(|w| w[0] >= w[1]) {
+        return Err(Stop::Usage(format!(
+            "{PREFIX}PARTS: each part once, in the order {}",
+            PARTS.join(",")
+        )));
+    }
+    if parts.contains(&"E2") && parts.len() > 1 {
+        return Err(Stop::Usage(format!(
+            "{PREFIX}PARTS: E2 runs alone, the low power mode on (README.md, « Partie E »)"
+        )));
+    }
+    if parts.contains(&"A5") && !parts.contains(&"A") {
+        return Err(Stop::Usage(format!(
+            "{PREFIX}PARTS: A5 needs A in the same run (its reference speeds)"
+        )));
+    }
+    if p.real("A_INTERRUPT_FACTOR") <= 1.0 {
+        return Err(Stop::Usage(format!(
+            "{PREFIX}A_INTERRUPT_FACTOR must be above 1: at 1, a slice of the asked duration is interrupted"
+        )));
+    }
+    if p.whole("B4_LOAD_LIMIT_S").saturating_mul(1_000) <= p.whole("B4_LOAD_SETTLE_MS") {
+        return Err(Stop::Usage(format!(
+            "{PREFIX}B4_LOAD_LIMIT_S must outlast {PREFIX}B4_LOAD_SETTLE_MS: the load would end before the starts it loads"
+        )));
+    }
+    if p.names("A_KERNEL").len() != 1 {
+        return Err(Stop::Usage(format!(
+            "{PREFIX}A_KERNEL: one name is expected"
+        )));
+    }
+    let sleeps = p.wholes("B_SLEEPS_US").len();
+    if p.wholes("B_WAKES").len() != sleeps || p.wholes("B_WARMUP_WAKES").len() != sleeps {
+        return Err(Stop::Usage(format!(
+            "{PREFIX}B_SLEEPS_US, {PREFIX}B_WAKES and {PREFIX}B_WARMUP_WAKES must have as many items"
+        )));
+    }
+    if p.wholes("D_SHAPE").len() != 5 {
+        return Err(Stop::Usage(format!(
+            "{PREFIX}D_SHAPE: five numbers are expected (elements per chunk, multiply-adds per element, chunks per leaf, chains, tasks per chain)"
+        )));
+    }
+    // When C runs, every size of C1 keeps at least one full packet of frames: the smallest size
+    // has the longest packet.
+    if p.has_part("C")
+        && let Some(least) = p.wholes("C_SIZES").into_iter().min()
+    {
+        let packet_items = p.whole("C_PACKET_ITEMS");
+        let packet_frames = packet_items.div_ceil(least);
+        if p.whole("C_FRAMES") < packet_frames {
+            return Err(Stop::Usage(format!(
+                "{PREFIX}C_FRAMES must hold at least one packet of frames at every size: {packet_frames} frames at {least} items and {PREFIX}C_PACKET_ITEMS = {packet_items}"
+            )));
+        }
+    }
+    if p.wholes("E_READS").len() != 2 {
+        return Err(Stop::Usage(format!(
+            "{PREFIX}E_READS: two numbers are expected (reads kept, reads of warm-up)"
+        )));
+    }
+    Ok(())
+}
+
+/// What the rules read (`rules.rs`), that the settings of a measure must hold: the setting, the
+/// part that reads it, and the items it must contain.
+fn read_by_the_rules() -> Vec<(&'static str, &'static str, Vec<String>)> {
+    let numbers = |list: &[u64]| list.iter().map(u64::to_string).collect::<Vec<_>>();
+    let names = |list: &[&str]| list.iter().map(|n| (*n).to_owned()).collect::<Vec<_>>();
+    let mut sleeps = rules::PRIMITIVE_SLEEPS_US.to_vec();
+    sleeps.extend([
+        rules::ROTATION_CAP_SLEEP_US,
+        rules::CALIBRATION_SLEEP_US,
+        rules::CALIBRATION_SIDE_SLEEP_US,
+    ]);
+    // Several rules read the same sleep: each named once.
+    sleeps.sort_unstable();
+    sleeps.dedup();
+    vec![
+        (
+            "A_THREADS",
+            "A",
+            numbers(&[rules::AT_THREADS, rules::ORIENTATION_THREADS]),
+        ),
+        ("A_MODES", "A", names(&rules::MODES_READ)),
+        (
+            "A_MIX_FRAME_THREADS",
+            "A",
+            numbers(&[rules::MIX_FRAME_THREADS]),
+        ),
+        (
+            "A_MIX_SERVICE_THREADS",
+            "A",
+            numbers(&[rules::MIX_SERVICE_THREADS]),
+        ),
+        ("B_PRIMITIVES", "B", names(&[rules::B1])),
+        ("B_PAIRS", "B", names(&PAIRS)),
+        ("B_SLEEPS_US", "B", numbers(&sleeps)),
+        ("B_BURST_SIZES", "B", numbers(&[rules::CHAIN_SLEEPERS])),
+        (
+            "B4_ROUND_TRIPS",
+            "B4",
+            numbers(&rules::CALIBRATION_ROUND_TRIPS),
+        ),
+        ("C_SIZES", "C", numbers(&rules::C1_RULE_SIZES)),
+        ("C_PRODUCERS", "C", numbers(&[rules::C3_PRODUCERS])),
+        ("D_THREADS", "D", numbers(&[rules::AT_THREADS])),
+        ("D_CANDIDATES", "D", names(&[rules::SEQUENTIAL])),
+        ("D_LOADS", "D", names(&LOADS)),
+    ]
+}
+
+/// A measure refuses settings that leave out a series a rule of its parts reads.
+fn holds_what_the_rules_read(p: &Params) -> Result<(), Stop> {
+    for (setting, part, items) in read_by_the_rules() {
+        if !p.has_part(part) {
+            continue;
+        }
+        let given = p.names(setting);
+        let missing: Vec<&str> = items
+            .iter()
+            .map(String::as_str)
+            .filter(|item| !given.contains(item))
+            .collect();
+        if !missing.is_empty() {
+            return Err(Stop::Usage(format!(
+                "{PREFIX}{setting}: the rules of part {part} read {}; a measure needs them (a trial does not)",
+                missing.join(", ")
+            )));
+        }
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn with(pairs: &[(&str, &str)], trial: bool) -> Result<Params, Stop> {
+        let table: Vec<(String, String)> = pairs
+            .iter()
+            .map(|(k, v)| (format!("{PREFIX}{k}"), (*v).to_owned()))
+            .collect();
+        read_in(trial, &move |name| {
+            Ok(table
+                .iter()
+                .find(|(k, _)| k == name)
+                .map(|(_, v)| v.clone()))
+        })
+    }
+
+    #[test]
+    fn defaults_are_valid_for_a_measure_and_a_trial() {
+        for trial in [false, true] {
+            let read = with(&[], trial);
+            assert!(read.is_ok(), "trial {trial}");
+        }
+        let measure = with(&[], false);
+        assert!(measure.is_ok_and(|p| p.wholes("A_THREADS") == vec![1, 4, 8, 12, 16]));
+    }
+
+    #[test]
+    fn wrong_settings_are_refused() {
+        let usage = |r: Result<Params, Stop>| matches!(r, Err(Stop::Usage(_)));
+        assert!(usage(with(&[("A_THREADS", "1,x")], false)));
+        assert!(usage(with(&[("A_THREADS", "0")], false)));
+        assert!(usage(with(&[("PARTS", "A,Z")], false)));
+        assert!(usage(with(&[("PARTS", "A,E2")], false)));
+        assert!(usage(with(&[("PARTS", "A5")], false)));
+        assert!(usage(with(&[("B_WAKES", "1,2")], false)));
+        assert!(usage(with(&[("A_LEAST_SEPARATION", "0.5")], false)));
+        assert!(usage(with(&[("D_SHAPE", "1,2")], false)));
+        assert!(usage(with(&[("B4_LOAD_THREADS", "0")], false)));
+        assert!(usage(with(&[("PARTS", "A5,A")], false)));
+        assert!(usage(with(&[("PARTS", "B,B")], false)));
+        assert!(usage(with(&[("A_INTERRUPT_FACTOR", "1")], false)));
+        // 1 000 items a packet: 32 frames at 32 items, more than 31.
+        assert!(usage(with(&[("C_FRAMES", "31")], true)));
+        assert!(with(&[("C_FRAMES", "32")], true).is_ok());
+        // Without part C, its frames are not checked.
+        assert!(with(&[("PARTS", "A,B"), ("C_FRAMES", "31")], true).is_ok());
+        assert!(usage(with(
+            &[("B4_LOAD_LIMIT_S", "1"), ("B4_LOAD_SETTLE_MS", "1000")],
+            false
+        )));
+        assert!(with(&[("A_SATURATION_THREADS", "0")], false).is_ok());
+        assert!(with(&[("PARTS", "E2")], false).is_ok());
+        assert!(with(&[("ORDER_SEED", "42")], false).is_ok_and(|p| p.whole("ORDER_SEED") == 42));
+        assert!(usage(with(&[("ORDER_SEED", "x")], false)));
+        assert!(
+            with(&[("B4_LOAD_THREADS", "3")], false).is_ok_and(|p| p.whole("B4_LOAD_THREADS") == 3)
+        );
+    }
+
+    #[test]
+    fn a_measure_holds_what_the_rules_read_and_a_trial_need_not() {
+        let usage = |r: Result<Params, Stop>| matches!(r, Err(Stop::Usage(_)));
+        for (setting, short) in [
+            ("A_THREADS", "1,4,12"),
+            ("A_MODES", "none,interactive,utility"),
+            ("A_MIX_FRAME_THREADS", "4"),
+            ("A_MIX_SERVICE_THREADS", "2"),
+            ("B_SLEEPS_US", "50,1000,200000"),
+            ("B_BURST_SIZES", "1,2,4"),
+            ("B4_ROUND_TRIPS", "200"),
+            ("C_SIZES", "32,64,200"),
+            ("C_PRODUCERS", "1,4,16"),
+            ("D_THREADS", "1,2,4"),
+        ] {
+            let pairs: Vec<(&str, &str)> = match setting {
+                // As many wakes as sleeps.
+                "B_SLEEPS_US" => vec![
+                    (setting, short),
+                    ("B_WAKES", "1,1,1"),
+                    ("B_WARMUP_WAKES", "1,1,1"),
+                ],
+                _ => vec![(setting, short)],
+            };
+            assert!(usage(with(&pairs, false)), "{setting}");
+            assert!(with(&pairs, true).is_ok(), "{setting}");
+        }
+        // A part not run does not need its series.
+        assert!(with(&[("PARTS", "C"), ("A_THREADS", "1")], false).is_ok());
+    }
+
+    #[test]
+    fn the_names_of_the_settings_are_unique() {
+        let mut names: Vec<&str> = all().map(|s| s.name).collect();
+        let count = names.len();
+        names.sort_unstable();
+        names.dedup();
+        assert_eq!(names.len(), count);
+    }
+}
