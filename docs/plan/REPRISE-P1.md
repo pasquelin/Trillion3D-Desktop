@@ -10,8 +10,9 @@
 ## 0. Qui tu es, et ce que tu fais
 
 Tu reprends la **conduite du chantier P1** de Trillion3D Desktop, un moteur de jeu en Rust
-(crates `t3dd_*`). Dépôt : `/Users/pasquelin/Applications/Trillion3D/Trillion3D-Desktop`
-(macOS, MacBook Pro M2 Max, la machine de référence). Le mainteneur est Alban.
+(crates `t3dd_*`), sur la machine de référence (macOS, MacBook Pro M2 Max). Tous les chemins
+de cette page sont relatifs à la racine du dépôt ; les chemins locaux de la machine (source
+d'Unreal, Trillion3D) sont dans `.ue-ref/chemins.md`, non versionné. Le mainteneur est Alban.
 
 **Avant toute action, lis dans cet ordre :** `CLAUDE.md`, `AGENTS.md`, `docs/plan/ETAT.md`,
 `docs/plan/P1-coeur.md`, `docs/agents/README.md`, `docs/plan/decisions.md` (jusqu'à
@@ -38,7 +39,7 @@ DEC-106). Ces règles l'emportent sur cette page. Les plus importantes, à ne ja
   toi, jamais par l'auteur ; les performances y sont prioritaires (DEC-080).
 - **Un seul banc à la fois** sur la machine ; aucun agent ne compile pendant une mesure.
 - **Rien d'Unreal** n'entre dans le dépôt (code, commentaire, nom). Trillion3D (le moteur
-  web, `/Users/pasquelin/Applications/Trillion3D/Trillion3D-Motor` et `-Editor`) se lit,
+  web, `Trillion3D-Motor` et `Trillion3D-Editor`, chemins dans `.ue-ref/chemins.md`) se lit,
   ne se modifie jamais.
 - **`unsafe`** : interdit hors d'une crate-frontière de `tools/frontieres-autorisees.txt`,
   et seulement en dernier recours, après une recherche web écrite (DEC-083, DEC-086).
@@ -119,8 +120,8 @@ Fait : commits `4a52916`, `bd384c7`, `78346a5`, `796bbd6`, `bfe5b0a`, `7852ae4`,
      in lower case ».
    Lis le diff non committé (`git -C <arbre> diff`), termine-le, ajoute à la batterie
    de cas de l'auteur
-   (`/private/tmp/claude-501/-Users-pasquelin-Applications-Trillion3D-Trillion3D-Desktop/7a8c18b1-0b37-494c-be13-7777ed3d1759/scratchpad/conformity-en/`,
-   si elle existe encore ; sinon de petits arbres d'essai) les quatre formes refusées sans
+   (dossier `conformity-en/` du scratchpad de la session précédente, s'il existe encore ;
+   sinon de petits arbres d'essai) les quatre formes refusées sans
    héritage et le manifeste vraiment sans paquet qui passe, rejoue, committe sur la
    branche du lot. Ces retouches ne sont pas relues par un nouveau tour : dis-le au rapport.
    Fais-le faire par un sous-agent `implementeur` (opus) dans cet arbre, ou reprends
