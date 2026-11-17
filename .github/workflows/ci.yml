@@ -1,9 +1,22 @@
-# CI du workspace.
-# Hébergement supposé : GitHub Actions (DEC-043, docs/plan/decisions.md).
+# CI of the workspace, on GitHub Actions (DEC-043, docs/plan/decisions.md).
 #
-# La CI vérifie la conformité, le format, les lints, la compilation et les tests.
-# Elle ne mesure pas la performance : les bancs tournent sur la machine de référence
-# (docs/regles/08-machine-de-reference.md).
+# When it runs (DEC-089): development happens on `develop`, and `main` is the branch of
+# the CI. The CI runs on a push to `main` and on a pull request, nowhere else. `main`
+# moves once per work package: at its end, before the STOP gate, the agent leading it
+# merges `develop` into `main` and pushes, and the result of this run goes into the
+# report. Between two gates nobody watches the CI. A lot branch never goes through it:
+# it passes `tools/check.sh` in its worktree before its merge.
+#
+# What it checks: the steps of `tools/check.sh` it names below, each called by one job
+# only, so that the command lines live in the script.
+#
+# What it does not do: measure performance. No duration it prints is a measure; the
+# benches run on the reference machine (docs/regles/08-machine-de-reference.md).
+#
+# What it follows rather than restates: the toolchain and its components come from
+# rust-toolchain.toml, the compiler options from .cargo/config.toml, the profiles from
+# Cargo.toml. Nothing here overrides them for the workspace (the cargo-deny install
+# lowers the release profile for that tool's own build only).
 
 name: ci
 
@@ -16,56 +29,202 @@ concurrency:
   group: ci-${{ github.ref }}
   cancel-in-progress: true
 
+# The workflow only reads the repository; artifacts and the cache need no permission.
+permissions:
+  contents: read
+
 env:
   CARGO_TERM_COLOR: always
-  RUSTFLAGS: -D warnings
+  # Pinned, and written only here: a new release of cargo-deny may read deny.toml
+  # differently. Raise it on purpose, after checking deny.toml with the new version.
+  # tools/check.sh reads it from this line to say what to install.
+  CARGO_DENY_VERSION: 0.21.0
+
+# One shell on the three systems. On Windows the default would be PowerShell, where a
+# step of several lines only fails on its last command; bash stops at the first failure.
+defaults:
+  run:
+    shell: bash
 
 jobs:
-  conformite:
-    name: Conformité (règles n°1 à n°3)
+  conformity:
+    name: Conformity, licences, crate graph
     runs-on: ubuntu-latest
+    # Time limits, in minutes: each value is written once, at its first use, and given to
+    # the other jobs by a YAML alias. Generous on purpose: they only stop a job that would otherwise wait
+    # until GitHub's default of 360 minutes, a test waiting forever or a dialog box of
+    # the profiler client on Windows.
+    timeout-minutes: &tools-timeout 45
     steps:
-      - uses: actions/checkout@v4
-      - uses: dtolnay/rust-toolchain@stable
-      - name: Installer cargo-deny
-        run: cargo install cargo-deny --locked
-      - name: Contrôle de conformité
-        run: tools/check-conformite.sh
+      - &checkout
+        uses: actions/checkout@v7
+      # With no argument, rustup installs the toolchain rust-toolchain.toml names, with
+      # its components. The minimal profile leaves out what no job uses (the local
+      # documentation); the components the file lists are installed all the same.
+      - &toolchain
+        name: Toolchain of rust-toolchain.toml
+        run: rustup toolchain install --no-self-update --profile minimal
+      # The CI runs once per work package, and GitHub drops a cache unused for a week:
+      # the cache only serves the reruns of the same week. Saved on a push only, so a
+      # pull request does not fill the space of `main`. Here it keeps the cargo-deny
+      # binary (`cache-bin`); it does not keep the build of `xtask`, since the action
+      # leaves the workspace's own crates out of the cache.
+      - &cache
+        uses: Swatinem/rust-cache@v2
+        with:
+          save-if: ${{ github.event_name == 'push' }}
+      # cargo-deny's own release profile asks for fat LTO and one codegen unit, slow to
+      # build on every run that misses the cache; lowered here for this build only.
+      - &install-deny
+        name: Install cargo-deny
+        run: cargo install cargo-deny --version "$CARGO_DENY_VERSION" --locked
+        env:
+          CARGO_PROFILE_RELEASE_LTO: "off"
+          CARGO_PROFILE_RELEASE_CODEGEN_UNITS: "16"
+      # Rules 1 to 3 of the project; also runs `cargo deny check licenses sources`, and
+      # fails if cargo-deny is missing.
+      - name: Conformity
+        run: tools/check.sh conformity
+      # deny.toml without the live data: licences, sources, wildcards, duplicates.
+      - name: Licences, sources, bans
+        run: tools/check.sh deny
+      # Fails if a crate depends on a higher layer, or if crates depend on one another
+      # in a circle.
+      - name: Crate graph
+        run: tools/check.sh crate-graph
+
+  # Security advisories and yanked releases read live data, the advisory database and
+  # the registry: this job can turn red without any commit. It is a job of its own so
+  # that it hides nothing of the rest. When it is red: update the dependency it names,
+  # or, if the advisory does not apply, add an entry to `[advisories] ignore` in
+  # deny.toml with the reason written next to it.
+  advisories:
+    name: Advisories and yanked releases (live data)
+    runs-on: ubuntu-latest
+    timeout-minutes: *tools-timeout
+    steps:
+      - *checkout
+      - *toolchain
+      - *cache
+      - *install-deny
+      - name: Advisories and yanked releases
+        run: tools/check.sh advisories
 
   format:
     name: Format
     runs-on: ubuntu-latest
+    # The only job this quick: its limit has no other user, so no alias.
+    timeout-minutes: 20
     steps:
-      - uses: actions/checkout@v4
-      - uses: dtolnay/rust-toolchain@stable
-        with:
-          components: rustfmt
-      - run: cargo fmt --all --check
+      - *checkout
+      - *toolchain
+      - name: Format
+        run: tools/check.sh fmt
 
   build:
-    name: Build et tests (${{ matrix.os }})
+    name: Lints, tests, documentation (${{ matrix.os }})
     runs-on: ${{ matrix.os }}
+    timeout-minutes: &build-timeout 120
     strategy:
       fail-fast: false
       matrix:
-        # macOS : plateforme de référence (Metal). Linux et Windows : vérification
-        # de compilation des chemins Vulkan et D3D12, non mesurés (DEC-047).
-        os: [macos-latest, ubuntu-latest, windows-latest]
+        # macOS: the reference platform (Metal). Linux and Windows: the Vulkan and
+        # Direct3D 12 paths are compiled, not measured (DEC-047).
+        os: &systems [macos-latest, ubuntu-latest, windows-latest]
     steps:
-      - uses: actions/checkout@v4
-      - uses: dtolnay/rust-toolchain@stable
-        with:
-          components: clippy
-      - uses: Swatinem/rust-cache@v2
+      - *checkout
+      - *toolchain
+      - *cache
       - name: Clippy
-        run: cargo clippy --workspace --all-targets
-      - name: Build
-        run: cargo build --workspace --all-targets
+        run: tools/check.sh clippy
+      # Every feature on: today, the `instrumentation` feature of t3dd_profiling, relayed
+      # by the example, which compiles the profiler client (C++, built by its crate) and
+      # the code that feeds it. A feature off by default is otherwise never compiled nor
+      # tested here; deny.toml reads the graph the same way. Today that feature compiles
+      # on the three systems; the day a feature is tied to one platform, these steps take
+      # a list of features per system instead (see tools/check.sh).
+      - name: Clippy, all features
+        run: tools/check.sh clippy-all-features
       - name: Tests
-        run: cargo test --workspace
+        run: tools/check.sh test
+      - name: Tests, all features
+        run: tools/check.sh test-all-features
+        env:
+          # At start-up the profiler client checks that the processor has an invariant
+          # time-stamp counter, and stops the program if it cannot see one (with a dialog
+          # box on Windows). The virtual machines of GitHub may hide it; the tests check
+          # the instrumentation, not the timer, so the check is skipped here only.
+          TRACY_NO_INVARIANT_CHECK: "1"
+      - name: Documentation
+        run: tools/check.sh doc
 
-  # Ajoutés par P0 (docs/plan/P0-squelette.md) :
-  #   - mesure du temps de build (à froid, incrémental sur une crate feuille, sans changement) ;
-  #   - build du profil release pour vérifier que le profil imposé compile.
-  # Ajouté par P1 :
-  #   - test de parité des surfaces de commande (critère C-8).
+  release:
+    name: Release profile (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: *build-timeout
+    strategy:
+      fail-fast: false
+      matrix:
+        os: *systems
+    steps:
+      - *checkout
+      - *toolchain
+      # Its own job, in parallel with the dev build, without a cache: the release profile
+      # shares no artifact with the other jobs, and a rerun is rare enough. Proves that
+      # the release profile Cargo.toml imposes compiles. Its duration is not a measure.
+      - name: Build, release profile
+        run: tools/check.sh release
+
+  build-time:
+    name: Build-time tool, end to end (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: *build-timeout
+    strategy:
+      fail-fast: false
+      matrix:
+        os: *systems
+    steps:
+      - *checkout
+      - *toolchain
+      # No build cache in this job: each measure builds a copy of the workspace in its
+      # own directory, so there is nothing to reuse.
+      #
+      # THESE ARE NOT MEASURES. The CI publishes no performance figure: a shared runner,
+      # one trial (enough to prove the tool works, nothing to measure with), no warm-up,
+      # no isolation. The JSON files are kept as artifacts of the run to show that the
+      # tool goes from end to end and writes its result; their names say it, since the
+      # name of the archive is lost once it is extracted. The figures of criterion C-1
+      # come from the reference machine (bench/README.md).
+      #
+      # The step `build-time-tool` of tools/check.sh: the three measures always run, and
+      # the step fails at the end if one of them failed. They work and write outside the
+      # checkout: their files neither mark the tree as changed for the next measure, nor
+      # lengthen the paths of the copy.
+      - name: Build-time tool, one trial per measure (not a measure)
+        id: measures
+        run: tools/check.sh build-time-tool
+        env:
+          T3DD_BUILD_TIME_TOOL_DIR: ${{ runner.temp }}/build-time
+      # Whatever exists, even after a failure: a missing file is an error only when every
+      # measure passed.
+      - name: Keep the JSON files (not measures)
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@v7
+        with:
+          name: build-time-not-a-measure-${{ matrix.os }}
+          path: ${{ runner.temp }}/build-time/results/
+          if-no-files-found: ${{ steps.measures.outcome == 'success' && 'error' || 'warn' }}
+          # Days, written once here and reused below: long enough to look at a gate's
+          # run, short enough not to keep files that are not measures.
+          retention-days: &artifact-days 7
+      # A failed measure deletes what it built and keeps what each build printed.
+      - name: Keep the logs of the failed measures
+        if: ${{ failure() && steps.measures.outcome == 'failure' }}
+        uses: actions/upload-artifact@v7
+        with:
+          name: build-time-logs-${{ matrix.os }}
+          path: ${{ runner.temp }}/build-time/build/*/logs/
+          if-no-files-found: warn
+          retention-days: *artifact-days
+
+  # Added by P1: the parity test of the command surfaces (criterion C-8).
