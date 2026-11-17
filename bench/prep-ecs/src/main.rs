@@ -858,7 +858,7 @@ impl Bench for PrepEcs {
             "protocol_of_the_inputs": gathered.protocol,
             "thread_classes": stats::thread_classes(&gathered.merged, &gathered.log),
             "absent": gathered.absent,
-            "noise_rule": "a gap between two medians is read only past twice the larger interquartile range of the two; otherwise: in the noise. Against a threshold (a factor of the other), the other's median and interquartile range are scaled by the factor; a difference of medians takes the larger interquartile range of its terms",
+            "noise_rule": stats::noise_rule(),
             "runs": gathered.log,
             "questions": questions,
             "allocations": gathered.allocations,

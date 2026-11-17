@@ -197,7 +197,7 @@ N ∈ {10 000, 100 000, 1 000 000, 4 000 000} pour A1 à A5.
 | A4 | ajouter puis retirer `Mass` à 10 % des entités (tirées une fois), par la file différée de chaque candidate appliquée en une fois | T1 `DeferredQueue` ; `bevy_ecs` `commands` (`Commands` sur un `CommandQueue`, une commande par entité, `CommandQueue::apply`) et `commands-batch` (les ajouts par un seul `Commands::insert_batch`, qui prend sa liste par valeur et `'static` : la liste gardée derrière un `Arc`, lue par un itérateur qui la tient avec un indice, rien n'est copié, comme T1 et `hecs` gardent la leur ; les retraits par entité) ; `hecs` `CommandBuffer`, `run_on` | ns par changement (ajout ou retrait) ; allocations par passe |
 | A5 | créer 100 000 entités puis en détruire 100 000 tirées au hasard parmi les vivantes, en régime établi (la population revient à N) | T1 `spawn` un par un (il n'a pas de création par lot) ; `bevy_ecs` et `hecs` `one-by-one` et `batch` (`spawn_batch`) ; `despawn` par entité partout | ns par création, ns par destruction (chronométrées à part) ; allocations par passe |
 | A6 | 1 000 000 d'entités ; un écrivain (non chronométré) change `Health` sur 1 % des lignes (tirées une fois) ou sur 0 % ; le lecteur (chronométré) trouve les lignes changées depuis son dernier passage, les copie dans un tampon et les somme | T1 (versions du magasin, puis des colonnes, des blocs, puis marques de ligne) ; `bevy_ecs` `Changed<Health>` ; `bevy_ecs` `summary_tick` (requête contiguë sur `Ref<T>`, table sautée par son résumé) ; `hecs` `ChangeTracker` | ns par entité du monde (`reader`) ; à 0 %, aussi `writer-alone` (les mêmes passes de l'écrivain seul, voir « Chronométrage partiel ») ; le JSON donne aussi ns par passe |
-| A7 | A1 à 1 000 000 et 4 000 000 sur k threads, k ∈ {1, 2, 4, 6, 8} (autre machine : jusqu'au nombre de cœurs du niveau le plus rapide, lu) | T0 et T1 `scope` (k − 1 threads créés, la dernière plage sur le thread appelant) ; T1-B `workers` et `workers-borrows-only` (emprunts seuls, magasins pris dans chaque tâche) ; `hecs` `iter-batched-scope` (`iter_batched`, un paquet par thread fait de blocs entiers de T1, dans `std::thread::scope`, le dernier sur le thread appelant) et `iter-batched-pool` (les mêmes paquets, chacun une tâche sur un réservoir de threads persistants à lui, `bevy_tasks::TaskPool` réglé à k : la forme de la bascule sur des workers) ; `bevy_ecs` `par_iter_mut` et `contiguous_par_iter_mut` sur son `ComputeTaskPool` réglé à k ; deux témoins de surcoût : `scope-empty` (le scope de k − 1 threads qui posent la qualité de service et ne font rien d'autre) et `workers-empty` (un envoi aux workers qui ne font rien) ; **chaque thread qui calcule, dans chaque forme, en qualité de service « interactive pour l'utilisateur »** (voir « Protocole ») | ns par entité ; accélération et efficacité (accélération ÷ k) de chaque forme par rapport à la même forme à k = 1 (`questions.Q-ECS1.a7_scaling`), sans les deux témoins de surcoût, qui ne font rien à accélérer ; la qualité de service posée et relue dans chaque thread (`result.thread_classes`) |
+| A7 | A1 à 1 000 000 et 4 000 000 sur k threads, k ∈ {1, 2, 4, 6, 8} (autre machine : jusqu'au nombre de cœurs du niveau le plus rapide, lu) | T0 et T1 `scope` (k − 1 threads créés, la dernière plage sur le thread appelant) ; T1-B `workers` et `workers-borrows-only` (emprunts seuls, magasins pris dans chaque tâche) ; `hecs` `iter-batched-scope` (`iter_batched`, un paquet par thread fait de blocs entiers de T1, dans `std::thread::scope`, le dernier sur le thread appelant) et `iter-batched-pool` (les mêmes paquets, chacun une tâche sur un réservoir de threads persistants à lui, `bevy_tasks::TaskPool` réglé à k : la forme de la bascule sur des workers) ; `bevy_ecs` `par_iter_mut` et `contiguous_par_iter_mut` sur son `ComputeTaskPool` réglé à k ; trois témoins de surcoût : `scope-empty` (le scope de k − 1 threads qui posent la qualité de service et ne font rien d'autre), `scope-empty-unposed` (le même scope, mêmes réglages, tiré dans le même ordre que les autres cas, sans la pose) et `workers-empty` (un envoi aux workers qui ne font rien) ; **chaque thread qui calcule, dans chaque forme, en qualité de service « interactive pour l'utilisateur »** (voir « Protocole ») | ns par entité ; accélération et efficacité (accélération ÷ k) de chaque forme par rapport à la même forme à k = 1 (`questions.Q-ECS1.a7_scaling`), sans les témoins de surcoût, qui ne font rien à accélérer ; la qualité de service posée et relue dans chaque thread (`result.thread_classes`) |
 | A8 | 1 000 000 d'entités vivantes | T0 (copie exacte des `Vec` tirés), T1, T1-B (`World::reserve` du témoin, puis création une par une : la table des entités, la liste des entités de l'archétype et les listes de blocs de ses colonnes réservées une fois, exactement ; blocs de capacité fixe ; T1-B, ensuite mis derrière ses cellules, garde ses archétypes et leurs listes d'entités à côté pendant la lecture de la mémoire, comme un monde T1-B entier), `bevy_ecs`, `hecs` (`World::spawn_batch` : colonnes réservées une fois, exactement), chacune dans **un processus neuf** | octets résidents par entité (`memory-stats`, différence avant et après la création, les entrées déjà tirées ; le `Vec` des handles que garde le banc est compté) |
 
 ### Partie B — taille de bloc et marquage
@@ -466,22 +466,36 @@ sans connaître les blocs.
   qui le crée (vu sur la machine de référence, et vérifié par un test) : **chaque thread qui
   calcule la pose lui-même, à son début**. Le thread appelant, une fois au début du lancement
   de A7, avant qu'aucun thread soit créé (il calcule la dernière part des formes `scope` et
-  prend des paquets dans les réservoirs de `bevy_tasks`) ; les workers de T1-B et de
-  `workers-empty`, une fois à leur création ; les threads des réservoirs de `bevy_tasks`
+  prend des paquets dans les réservoirs de `bevy_tasks`), sa classe relue avant et après la
+  pose (`read_before`, `read_after`) : lancé depuis un terminal, il a déjà la classe
+  interactive, et la relecture d'après ne prouverait pas la pose à elle seule ; les workers
+  de T1-B et de `workers-empty`, une fois à leur création ; les threads des réservoirs de `bevy_tasks`
   (`ComputeTaskPool` de `bevy_ecs` et réservoir de `hecs` `iter-batched-pool`), une fois à
   leur création, par le crochet de démarrage de thread de `bevy_tasks`
   (`TaskPoolBuilder::on_thread_spawn`) ; les threads d'un `std::thread::scope` (T0, T1,
   `hecs` `iter-batched-scope`, et `scope-empty`), **à chaque passe**, puisqu'ils sont créés à
-  chaque passe : ce coût est dans leur temps, et `scope-empty`, qui le paie aussi, le
-  mesure. Chaque thread relit sa classe juste après l'avoir posée : à leur création pour les
-  threads d'un réservoir, pendant l'échauffement de chaque cas pour ceux d'un scope (aucune
-  passe chronométrée ne paie la lecture). Le résultat publie, cas par cas et lancement par
-  lancement, ce qui a été posé, combien de threads ont relu quelle classe, les poses
-  refusées ou dégradées (`cases[].thread_classes_by_launch`), la classe du thread appelant
-  de chaque lancement (`result.runs[].calling_thread_class`), et le bilan
-  (`result.thread_classes`, `every_a7_thread_read_the_class_asked`). Hors de A7, rien n'est
-  posé (la demande ne le demande pas) : le thread de mesure garde la classe que le système
-  lui donne, relue et publiée de même.
+  chaque passe : ce coût est dans leur temps, alors que les formes à réservoir le paient une
+  fois, à la création. `scope-empty` mesure la création des k − 1 threads **et** la pose ;
+  `scope-empty-unposed`, le même travail sans la pose, mesure la création seule ; leur
+  différence est la pose. Chaque ligne A7 du Q-ECS1 publie, à côté de `t1/scope`, ces trois
+  coûts dans l'unité de la ligne et par passe, et les formes qui les paient à chaque passe
+  (`questions.Q-ECS1.rows[].scope_threads_per_pass`) ; **le verdict du Q-ECS1 garde la
+  pose**, comme le veut la demande (« chaque thread qui calcule »), et T1 la paie face à des
+  bibliothèques qui ne la paient qu'une fois, ce que ne paierait pas l'ordonnanceur du design
+  (workers créés une fois). **Question à l'auteur de la demande** : le verdict du Q-ECS1 en
+  A7 garde-t-il la pose dans le temps de `t1/scope`, ou la retire-t-il (le temps de
+  `t1/scope` moins la pose publiée) ? Le banc ne tranche pas. Chaque thread relit sa classe
+  juste après l'avoir posée : à leur création pour les threads d'un réservoir, pendant une
+  passe non chronométrée avant l'échauffement de chaque cas pour ceux d'un scope ;
+  l'étalonnage, qui fixe le nombre de passes d'un échantillon, se fait relecture éteinte
+  (aucune passe chronométrée ni d'étalonnage ne paie la lecture). Le résultat publie, cas
+  par cas et lancement par lancement, ce qui a été posé, combien de threads ont relu quelle
+  classe, les poses refusées ou dégradées (`cases[].thread_classes_by_launch`), la classe
+  du thread appelant de chaque lancement (`result.runs[].calling_thread_class`), et le
+  bilan (`result.thread_classes`, `every_a7_thread_read_the_class_asked`, `null` quand
+  aucun cas de A7 n'a tourné ; `scope-empty-unposed`, qui ne pose rien exprès, n'y entre
+  pas). Hors de A7, rien n'est posé (la demande ne le demande pas) : le thread de mesure
+  garde la classe que le système lui donne, relue et publiée de même.
 - **Un thread sur un cœur performance : non garanti.** Le système de la machine de
   référence ne fixe pas un thread sur un cœur : sur Apple Silicon, le noyau refuse la
   politique d'affinité (`THREAD_AFFINITY_POLICY`), et `gdt-cpus` le rend en
@@ -495,7 +509,8 @@ sans connaître les blocs.
 - **A7, nombre de threads.** Sur k threads, chaque forme calcule sur k threads au plus.
   `std::thread::scope` (T0, T1, `hecs` `iter-batched-scope`) crée k − 1 threads à chaque
   passe et fait la dernière part sur le thread appelant (à k = 1, aucun thread créé) : leur
-  coût est mesuré à part (`scope-empty`, k − 1 threads vides). Les k workers de T1-B sont
+  coût est mesuré à part (`scope-empty`, k − 1 threads vides qui posent la classe ;
+  `scope-empty-unposed`, les mêmes sans la pose). Les k workers de T1-B sont
   créés une fois, le thread appelant attend (`workers-empty` mesure un envoi à vide) : **à
   k = 1, T1-B contient donc un envoi** à un worker, que les autres formes n'ont pas. Le
   réservoir de `bevy_ecs` est réglé à k (`TaskPoolBuilder::num_threads`) ; son `par_iter`
@@ -628,6 +643,7 @@ programme `prep-ecs-loops` laissé par un lancement interrompu, fait toujours re
 | `part_d.options[].cold_seconds_per_type_over_none` | s | (froid médian − froid médian du témoin) ÷ nombre de types |
 | `part_d.options[].incremental_seconds_per_type_over_none` | s | (incrémental médian − incrémental médian du témoin) ÷ nombre de types : le budget du Q-ECS8 |
 | `cases[].thread_classes_by_launch` | nombre de threads | A7 : par lancement, la classe demandée, qui l'a posée, quand, combien de threads ont relu chaque classe, les poses refusées et dégradées ; bilan dans `thread_classes` |
+| `questions.Q-ECS1.rows[].scope_threads_per_pass` | ns par entité ; ns par passe (`per_pass_ns`) | A7, à chaque nombre de threads : `made_and_posed` (`scope-empty`), `made_unposed` (`scope-empty-unposed`), `pose` (leur différence, avec le plus grand écart interquartile des deux), `threads_made_per_pass` (k − 1), `paid_by` (les cas qui créent et posent leurs threads à chaque passe) |
 | `questions` | — | pour chaque Q-ECS, les chiffres que lit sa règle, rapports de médianes et verdict de bruit de **chaque** comparaison qu'elle lit (contre un seuil : la médiane et l'écart interquartile de l'autre multipliés par le facteur du seuil ; pour une différence de médianes, le plus grand écart interquartile de ses termes) |
 
 ## Comparaison avec Unreal
@@ -691,7 +707,7 @@ et A2 : 10 formes ; A3 : 6 ; A4 : 4 ; A5 : 5, chacune à 4 tailles ; A6 : 8 ; B1
 B2 : 24 ; C : 18 ; E : 52 ; F : 32), chacun environ 0,3 s d'échauffement et 7 échantillons
 dont la partie chronométrée dure au moins 20 ms : 3 à 4 minutes, plus la construction des
 mondes (jusqu'à 4 000 000 d'entités, une par une pour `bevy_ecs` et `hecs` à cause des
-étiquettes) : 1 à 2 minutes. A7 : 20 cas par nombre de threads, cinq lancements, 1 à 2
+étiquettes) : 1 à 2 minutes. A7 : 22 cas par nombre de threads, cinq lancements, 1 à 2
 minutes par tour. A8 : 50 processus d'environ 1 s. Allocations : moins d'une minute. Soit
 20 à 30 minutes pour trois tours. S'y ajoutent les trois builds en LTO complète (environ 2
 minutes à l'essai), la pause après les builds (60 s), l'attente réglée, et la partie D :

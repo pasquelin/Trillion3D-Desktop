@@ -29,8 +29,8 @@ pub struct Tally {
     /// When the threads counted pose and read (a pool's at their start, a scope's at each
     /// pass).
     when: &'static str,
-    /// Whether the threads that pose at each pass read back too: on during the warm-up only,
-    /// so that no timed pass pays the read.
+    /// Whether the threads that pose at each pass read back too: on during one untimed pass
+    /// before the warm-up only, so that no timed or calibrating pass pays the read.
     reading: AtomicBool,
     read: [AtomicU64; READ.len()],
     failed: AtomicU64,
@@ -83,7 +83,7 @@ impl Tally {
         }
     }
 
-    /// Whether the threads that pose at each pass read back (the warm-up of a case).
+    /// Whether the threads that pose at each pass read back (one untimed pass of a case).
     pub fn reading(&self, on: bool) {
         self.reading.store(on, Ordering::Relaxed);
     }
@@ -107,14 +107,20 @@ impl Tally {
     }
 }
 
-/// The calling thread of a launch: in A7 the class posed and read back (it computes a part in
-/// the scoped forms and takes batches in the pools of `bevy_tasks`); otherwise only read, the
-/// class the system gives left as it is (one thread, the demand asks for no class).
+/// The calling thread of a launch: in A7 the class read before the pose, posed and read back
+/// (it computes a part in the scoped forms and takes batches in the pools of `bevy_tasks`; a
+/// program launched from a terminal may already have the class, so the read after alone would
+/// not prove the pose); otherwise only read, the class the system gives left as it is (one
+/// thread, the demand asks for no class).
 pub fn calling_thread(pose: bool) -> Value {
     if pose {
+        let read_before = read_here();
         let tally = Tally::new("once, at the start of the launch, before any thread is made");
         tally.pose_and_read();
-        tally.summary()
+        let mut summary = tally.summary();
+        summary["read_before"] = json!(read_before);
+        summary["read_after"] = json!(read_here());
+        summary
     } else {
         json!({ "posed": "nothing", "read": read_here() })
     }

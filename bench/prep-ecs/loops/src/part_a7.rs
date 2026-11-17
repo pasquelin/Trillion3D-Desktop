@@ -9,7 +9,8 @@
 //! of service « interactive » at its start (`class`): the calling thread once per launch, the
 //! threads of a pool once when the pool is made (the pools of `bevy_tasks` by their hook of a
 //! thread's start), the threads of a scope at each pass, the cost of which the witness
-//! `scope-empty` pays too. Placement on the performance cores is not asked for: the system of
+//! `scope-empty` pays too; `scope-empty-unposed`, the same threads made without the pose, gives
+//! that of the pose apart. Placement on the performance cores is not asked for: the system of
 //! the reference machine does not pin a thread to a core (README.md, « Protocole »).
 
 use crate::class::Tally;
@@ -31,7 +32,7 @@ use std::sync::atomic::{AtomicU32, AtomicU64, AtomicUsize, Ordering};
 /// What the threads of a pool made once read back.
 const AT_A_POOL_START: &str = "once per thread, when its pool is made";
 /// What the threads of a scope read back.
-const AT_EACH_PASS: &str = "at each pass, by each thread the scope makes (read during the warm-up)";
+const AT_EACH_PASS: &str = "at each pass, by each thread the scope makes (read during one untimed pass before the warm-up)";
 
 /// The pool of `bevy_ecs`, sized to `threads` once for the process, each of its threads posing
 /// the class at its start; what they read back. An error if it was already made.
@@ -61,11 +62,11 @@ fn posed_pool(threads: usize, classes: &Arc<Tally>) -> bevy_tasks::TaskPoolBuild
 }
 
 /// `work` on each part of `parts`: the parts but the last on threads made in a scope, each
-/// posing the class of `classes` first, the last on the calling thread (one part: no thread
-/// made).
+/// posing the class of `classes` first (none: no pose), the last on the calling thread (one
+/// part: no thread made).
 fn scoped<P: Send>(
     parts: impl DoubleEndedIterator<Item = P>,
-    classes: &Tally,
+    classes: Option<&Tally>,
     work: impl Fn(P) + Sync,
 ) {
     let mut parts = parts;
@@ -74,7 +75,9 @@ fn scoped<P: Send>(
         for part in parts {
             let work = &work;
             scope.spawn(move || {
-                classes.pose();
+                if let Some(classes) = classes {
+                    classes.pose();
+                }
                 work(part);
             });
         }
@@ -128,12 +131,15 @@ pub fn cases(
         config: json!({ "shape": Shape::Moving.name(), "threads": threads }),
     };
     let mut cases = Vec::new();
-    let mut case =
-        |candidate: &'static str, form: &str, how: &'static str, kernel, classes: &Arc<Tally>| {
-            let mut made = group.case(candidate, format!("{form}@{threads}"), how, kernel);
-            made.classes = Some(Arc::clone(classes));
-            cases.push(made);
-        };
+    let mut case = |candidate: &'static str,
+                    form: &str,
+                    how: &'static str,
+                    kernel,
+                    classes: Option<&Arc<Tally>>| {
+        let mut made = group.case(candidate, format!("{form}@{threads}"), how, kernel);
+        made.classes = classes.cloned();
+        cases.push(made);
+    };
     let scope_classes = || Arc::new(Tally::new(AT_EACH_PASS));
     let pool_classes = || Arc::new(Tally::new(AT_A_POOL_START));
 
@@ -150,7 +156,7 @@ pub fn cases(
                 let per = s.positions.len().div_ceil(threads).max(1);
                 scoped(
                     s.positions.chunks_mut(per).zip(s.velocities.chunks(per)),
-                    &posing,
+                    Some(&posing),
                     |(ps, vs): (&mut [Position], &[Velocity])| {
                         for (p, v) in ps.iter_mut().zip(vs) {
                             *p = p.integrated(v, dt);
@@ -161,7 +167,7 @@ pub fn cases(
             },
             |s: &worlds::T0, i| s.positions.get(i).copied(),
         ),
-        &classes,
+        Some(&classes),
     );
 
     let (w, handles) = worlds::t1(pop, Shape::Moving, rule)?;
@@ -191,7 +197,7 @@ pub fn cases(
                     let per = colp.chunks.len().div_ceil(threads).max(1);
                     scoped(
                         colp.chunks.chunks_mut(per).zip(colv.chunks.chunks(per)),
-                        &posing,
+                        Some(&posing),
                         |(gp, gv): (&mut [t1::Chunk<Position>], &[t1::Chunk<Velocity>])| {
                             for (chp, chv) in gp.iter_mut().zip(gv) {
                                 t1::integrate_chunk(&mut chp.rows, &chv.rows, dt);
@@ -207,7 +213,7 @@ pub fn cases(
             },
             |s, i| t1_position(&s.0, *s.2.get(i)?),
         ),
-        &classes,
+        Some(&classes),
     );
 
     for borrows_only in [false, true] {
@@ -261,7 +267,7 @@ pub fn cases(
                 "reference loop on persistent workers: each task takes the stores shared and each chunk through its cell, one contiguous range of chunks per worker; the versions of the column and the store set once after the pass"
             },
             kernel,
-            &classes,
+            Some(&classes),
         );
     }
 
@@ -303,7 +309,7 @@ pub fn cases(
                 },
                 |s, i| s.0.get::<&Position>(*s.1.get(i)?).ok().map(|p| *p),
             ),
-            &classes,
+            Some(&classes),
         );
     }
     {
@@ -333,7 +339,7 @@ pub fn cases(
                 },
                 |s, i| s.0.get::<&Position>(*s.1.get(i)?).ok().map(|p| *p),
             ),
-            &classes,
+            Some(&classes),
         );
     }
 
@@ -373,7 +379,7 @@ pub fn cases(
                 },
                 bevy_position,
             ),
-            bevy_classes,
+            Some(bevy_classes),
         );
     }
 
@@ -384,10 +390,20 @@ pub fn cases(
         "scope-empty",
         "`std::thread::scope` making the k − 1 threads of a pass, each posing the class and doing nothing else: what the scoped forms pay per pass besides the loop",
         pass_kernel((), n, move |_, _| {
-            scoped(0..threads, &posing, |_| {});
+            scoped(0..threads, Some(&posing), |_| {});
             true
         }),
-        &classes,
+        Some(&classes),
+    );
+    case(
+        "overhead",
+        "scope-empty-unposed",
+        "`scope-empty` less the pose: the same k − 1 threads of a pass, doing nothing, the class not posed; what `scope-empty` costs more is the pose",
+        pass_kernel((), n, move |_, _| {
+            scoped(0..threads, None, |_| {});
+            true
+        }),
+        None,
     );
     {
         struct Nothing;
@@ -402,7 +418,7 @@ pub fn cases(
             "workers-empty",
             "a dispatch to the persistent workers, each doing nothing: what T1-B pays per pass besides its borrows and its loop",
             pass_kernel((pool, task), n, |s, _| s.0.run(&s.1)),
-            &classes,
+            Some(&classes),
         );
     }
     Ok(cases)
@@ -444,7 +460,7 @@ mod tests {
         let on_caller = std::sync::atomic::AtomicUsize::new(0);
         let classes = Tally::new("test");
         classes.reading(true);
-        scoped(0..4, &classes, |_| {
+        scoped(0..4, Some(&classes), |_| {
             if std::thread::current().id() == caller {
                 on_caller.fetch_add(1, Ordering::Relaxed);
             }
@@ -452,7 +468,7 @@ mod tests {
         assert_eq!(on_caller.load(Ordering::Relaxed), 1);
         // Each thread made posed the class and read it back; the calling thread did not.
         assert_eq!(classes.summary()["threads_read"], 3);
-        scoped(0..1, &classes, |_| {
+        scoped(0..1, Some(&classes), |_| {
             assert_eq!(std::thread::current().id(), caller)
         });
         assert_eq!(classes.summary()["threads_read"], 3);

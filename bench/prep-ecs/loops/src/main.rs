@@ -459,7 +459,8 @@ fn calibrate(kernel: &mut dyn kernel::Kernel, warmup: Duration, sample: Duration
 }
 
 /// Measures one group: every case calibrated, then sampled in shuffled rounds. The threads a
-/// case makes at each pass read their class back during its warm-up only.
+/// case makes at each pass read their class back in one untimed pass before its warm-up only:
+/// the calibration, which sets the passes of a sample, does not pay the read.
 fn measure(name: &str, cases: &mut [Case], p: &Value) -> Result<Vec<Value>, String> {
     let samples = whole(&p["samples"], "samples")?;
     let warmup = Duration::from_millis(whole(&p["warmup_ms"], "warmup_ms")? as u64);
@@ -469,10 +470,11 @@ fn measure(name: &str, cases: &mut [Case], p: &Value) -> Result<Vec<Value>, Stri
         .iter_mut()
         .map(|c| {
             let reading = |on| c.classes.iter().for_each(|t| t.reading(on));
+            let mut times = vec![Duration::ZERO; c.kernel.metrics().len()];
             reading(true);
-            let passes = calibrate(&mut *c.kernel, warmup, sample);
+            c.kernel.run(1, &mut times);
             reading(false);
-            passes
+            calibrate(&mut *c.kernel, warmup, sample)
         })
         .collect();
     let metrics: Vec<Vec<kernel::Metric>> = cases.iter().map(|c| c.kernel.metrics()).collect();

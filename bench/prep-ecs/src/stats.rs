@@ -32,6 +32,8 @@ const NO_MARGIN: f64 = 1.0;
 const Q_ECS4_READER_NS: f64 = 1e3;
 /// … for 1 000 000 entities (the threshold scaled to the size measured).
 const Q_ECS4_ENTITIES: f64 = 1e6;
+/// Nanoseconds in a microsecond: the unit the rule of Q-ECS4 writes its threshold in.
+const NS_PER_MICROSECOND: f64 = 1e3;
 /// Q-ECS5: the smallest least batch that reaches 90 % of the efficiency of the largest.
 const Q_ECS5_SHARE_OF_THE_LARGEST: f64 = 0.9;
 /// Q-ECS6: interleaving chosen only if faster by 5 % (a factor of the contiguous time).
@@ -42,6 +44,47 @@ const Q_ECS7_THREE_COLUMNS_SPEEDUP: f64 = 1.3;
 const Q_ECS10_BORROWS_SHARE: f64 = 0.01;
 /// Q-ECS11: (b) stays the form of `ReduceInOrder` if it costs at most 1.5 times (a) per row.
 const Q_ECS11_PAIRWISE_FACTOR: f64 = 1.5;
+
+/// The digits a threshold shows in a rule's text: its float noise rounded off (`1.1 × 100` reads
+/// `110`, not `110.00000000000001`).
+const TEXT_ROUNDING: f64 = 1e9;
+
+/// `x` as a rule's text writes it.
+fn shown(x: f64) -> f64 {
+    (x * TEXT_ROUNDING).round() / TEXT_ROUNDING
+}
+
+/// A share as a rule's text writes it, in percent (`0.1` → `10 %`).
+fn percent(share: f64) -> String {
+    format!("{} %", shown(share * 100.0))
+}
+
+/// A whole number as a rule's text writes it, its thousands spaced (`1 000 000`).
+fn spaced(x: f64) -> String {
+    let digits = shown(x).to_string();
+    let mut out = String::new();
+    for (k, digit) in digits.chars().enumerate() {
+        if k > 0 && (digits.len() - k).is_multiple_of(3) {
+            out.push(' ');
+        }
+        out.push(digit);
+    }
+    out
+}
+
+/// A factor as a rule's text writes it (`2` → `twice`, `1.5` → `1.5 times`).
+fn times(factor: f64) -> String {
+    match shown(factor) {
+        2.0 => "twice".to_owned(),
+        f => format!("{f} times"),
+    }
+}
+
+/// The witnesses of A7 whose threads pose no class, on purpose (`scope-empty` less the pose).
+const UNPOSED_WITNESS: &str = "scope-empty-unposed";
+/// The start of what the threads of a form made at each pass say of their pose (`when`, in
+/// `loops/src/part_a7.rs`).
+const POSED_AT_EACH_PASS: &str = "at each pass";
 
 /// The `q` quantile of sorted values, interpolated between the two nearest ranks.
 pub fn quantile(sorted: &[f64], q: f64) -> f64 {
@@ -70,6 +113,14 @@ pub fn summary(samples: &[f64]) -> Value {
 /// plus grand écart interquartile », DEC-103): a gap is read only past this many times the larger
 /// interquartile range; every question reads it.
 const NOISE_IQR_FACTOR: f64 = 2.0;
+
+/// The noise rule as the result writes it.
+pub fn noise_rule() -> String {
+    format!(
+        "a gap between two medians is read only past {} the larger interquartile range of the two; otherwise: in the noise. Against a threshold (a factor of the other), the other's median and interquartile range are scaled by the factor; a difference of medians takes the larger interquartile range of its terms",
+        times(NOISE_IQR_FACTOR)
+    )
+}
 
 /// The noise rule of the demand: a gap read only past twice the larger interquartile range.
 pub fn verdict(a: (f64, f64), b: (f64, f64)) -> &'static str {
@@ -272,7 +323,8 @@ fn library(c: &&Value) -> bool {
 
 /// Q-ECS1: the witness T1 against the best of `bevy_ecs` and `hecs`, load by load and size by
 /// size (A7 thread count by thread count): hot loads within 10 %, structural changes within 25 %
-/// (the second threshold is the architect's reading, to be confirmed by the maintainer).
+/// (the second threshold is the architect's reading, to be confirmed by the maintainer). Each
+/// row of A7 publishes beside it what the threads made at each pass cost (the verdict keeps it).
 fn q_ecs1(c: &Cases) -> Value {
     let mut rows = Vec::new();
     let loads: [(&str, &str, f64, bool); 7] = [
@@ -310,7 +362,7 @@ fn q_ecs1(c: &Cases) -> Value {
                     continue;
                 };
                 let ratio = ts.median / ls.median;
-                rows.push(json!({
+                let mut row = json!({
                     "op": op, "metric": metric, "n": n, "threads": k,
                     "hot": hot,
                     "t1_best": { "form": tf, "stat": ts.json() },
@@ -321,14 +373,55 @@ fn q_ecs1(c: &Cases) -> Value {
                     "noise": noise(ts, ls),
                     "noise_against_the_margin": noise(ts, ls.scaled(1.0 + margin)),
                     "every_form": c.of("A", op, Some(n)).filter(same).filter_map(|x| Some(json!({ "case": x["id"], "stat": stat(x, metric)?.json() }))).collect::<Vec<_>>(),
-                }));
+                });
+                if let Some(k) = k.filter(|_| op == "A7") {
+                    row["scope_threads_per_pass"] = scope_threads(c, n, k, metric);
+                }
+                rows.push(row);
             }
         }
     }
     json!({
-        "rule": "capacity first (design §10); then T1 is kept if within 10 % of the best library on every hot operation (A1, A2, A3, A7; DEC-114); the architect's reading, to be confirmed: within 25 % on the structural changes (A4, A5); before a switch, the witness is optimised and measured once more",
+        "rule": format!("capacity first (design §10); then T1 is kept if within {} of the best library on every hot operation (A1, A2, A3, A7; DEC-114); the architect's reading, to be confirmed: within {} on the structural changes (A4, A5); before a switch, the witness is optimised and measured once more", percent(Q_ECS1_HOT_MARGIN), percent(Q_ECS1_STRUCTURE_MARGIN)),
         "rows": rows,
         "a7_scaling": a7_scaling(c),
+    })
+}
+
+/// A7 at `n` on `k` threads, beside T1: what the threads made at each pass cost per pass, made
+/// and posed (`scope-empty`), made without the pose (`scope-empty-unposed`), and the pose (their
+/// difference), in the row's unit and per pass; and the forms that pay them (the pools pay the
+/// pose once, at their start).
+fn scope_threads(c: &Cases, n: u64, k: u64, metric: &str) -> Value {
+    let witness = |form: &str| {
+        c.of("A", "A7", Some(n))
+            .find(|x| x["candidate"] == "overhead" && x["form"] == format!("{form}@{k}"))
+            .and_then(|x| stat(x, metric))
+    };
+    let (posed, unposed) = (witness("scope-empty"), witness(UNPOSED_WITNESS));
+    let pose = posed.zip(unposed).map(|(p, u)| p.minus(u));
+    let per_pass = |s: Option<Stat>| s.map(|s| s.scaled(n as f64).json());
+    let paid_by: Vec<&Value> = c
+        .of("A", "A7", Some(n))
+        .filter(|x| x["candidate"] != "overhead" && x["config"]["threads"] == k)
+        .filter(|x| {
+            x["thread_classes_by_launch"][0]["when"]
+                .as_str()
+                .is_some_and(|w| w.starts_with(POSED_AT_EACH_PASS))
+        })
+        .map(|x| &x["id"])
+        .collect();
+    json!({
+        "threads_made_per_pass": k.saturating_sub(1),
+        "paid_by": paid_by,
+        "made_and_posed": posed.map(Stat::json),
+        "made_unposed": unposed.map(Stat::json),
+        "pose": pose.map(Stat::json),
+        "per_pass_ns": {
+            "made_and_posed": per_pass(posed),
+            "made_unposed": per_pass(unposed),
+            "pose": per_pass(pose),
+        },
     })
 }
 
@@ -449,7 +542,7 @@ fn q_ecs2(c: &Cases, fractions: &[(String, Option<f64>)]) -> Value {
     json!({
         "by_load": by_load,
         "by_fraction": by_fraction,
-        "rule": "the smallest fraction whose A1 and A2 are within 5 % of the best time, if A4 there is not more than 10 % above the best; best taken among the fractions (the column without chunks is shown, not chosen); each comparison with its noise verdict against the threshold",
+        "rule": format!("the smallest fraction whose A1 and A2 are within {} of the best time, if A4 there is not more than {} above the best; best taken among the fractions (the column without chunks is shown, not chosen); each comparison with its noise verdict against the threshold", percent(Q_ECS2_TRAVERSAL_FACTOR - NO_MARGIN), percent(Q_ECS2_CHANGES_FACTOR - NO_MARGIN)),
         "smallest_fraction_meeting_the_rule": chosen,
     })
 }
@@ -512,7 +605,7 @@ fn q_ecs3(c: &Cases) -> Value {
         }));
     }
     json!({
-        "rule": "(1) the tracked slice is the default if its writer costs at most 10 % more than the raw slice, or if writer + reader is smaller than the raw slice's at 1 % and at 10 %; (2) marking by row is the default if row by row costs at most 10 % more than unmarked; (3) published: at 100 %, what the tracked slice costs more than the raw slice",
+        "rule": format!("(1) the tracked slice is the default if its writer costs at most {writer} more than the raw slice, or if writer + reader is smaller than the raw slice's at 1 % and at 10 %; (2) marking by row is the default if row by row costs at most {writer} more than unmarked; (3) published: at 100 %, what the tracked slice costs more than the raw slice", writer = percent(Q_ECS3_WRITER_FACTOR - NO_MARGIN)),
         "rows": rows,
     })
 }
@@ -579,7 +672,7 @@ fn q_ecs4(c: &Cases) -> Value {
         })
         .collect();
     json!({
-        "rule": "at 0 % of rows changed, the reader of T1 costs less than 1 µs for 1 000 000 entities (the threshold scaled to the size measured); at 1 %, at least as fast as bevy_ecs with its summary tick",
+        "rule": format!("at 0 % of rows changed, the reader of T1 costs less than {} µs for {} entities (the threshold scaled to the size measured); at 1 %, at least as fast as bevy_ecs with its summary tick", shown(Q_ECS4_READER_NS / NS_PER_MICROSECOND), spaced(Q_ECS4_ENTITIES)),
         "at_0_percent": at_zero,
         "at_each_fraction_written": against_bevy,
         "rows": rows,
@@ -741,8 +834,8 @@ fn q_ecs5_6(c: &Cases) -> Value {
         }));
     }
     json!({
-        "rule_q_ecs5": "information for ordonnanceur.md: the smallest least batch that reaches 90 % of the efficiency of the largest, at each chunk size (contiguous ranges, the scheduler's split); one reference for every least batch, the same scheduler on one worker at the largest least batch (its dispatch and borrows paid as on k), so that m reaches it when its time on k workers is at most that of the largest divided by 0.9; the efficiency of each m over the one worker at its own m published beside, without a verdict (the cost of small batches, paid on both sides, cancels out of it); over T1 on one thread without cells also published",
-        "rule_q_ecs6": "information for ordonnanceur.md: contiguous ranges unless interleaving is faster by 5 % out of the noise",
+        "rule_q_ecs5": format!("information for ordonnanceur.md: the smallest least batch that reaches {} of the efficiency of the largest, at each chunk size (contiguous ranges, the scheduler's split); one reference for every least batch, the same scheduler on one worker at the largest least batch (its dispatch and borrows paid as on k), so that m reaches it when its time on k workers is at most that of the largest divided by {}; the efficiency of each m over the one worker at its own m published beside, without a verdict (the cost of small batches, paid on both sides, cancels out of it); over T1 on one thread without cells also published", percent(Q_ECS5_SHARE_OF_THE_LARGEST), shown(Q_ECS5_SHARE_OF_THE_LARGEST)),
+        "rule_q_ecs6": format!("information for ordonnanceur.md: contiguous ranges unless interleaving is faster by {} out of the noise", percent(NO_MARGIN - Q_ECS6_INTERLEAVED_FACTOR)),
         "by_chunk": by_chunk,
     })
 }
@@ -787,7 +880,7 @@ fn q_ecs7(c: &Cases) -> Value {
     };
     let (wins, wins_out_of_noise) = (at_largest(false), at_largest(true));
     json!({
-        "rule": "one column ([f64; 3] per row) unless three columns are at least 1.3 times faster on two of the three loops at 1 048 576; the cost of f64 over f32 published without threshold",
+        "rule": format!("one column ([f64; 3] per row) unless three columns are at least {} faster on two of the three loops at 1 048 576; the cost of f64 over f32 published without threshold", times(Q_ECS7_THREE_COLUMNS_SPEEDUP)),
         "largest_size": largest,
         "loops_where_three_columns_are_1_3_times_faster_at_the_largest_size": wins,
         "of_them_out_of_the_noise": wins_out_of_noise,
@@ -887,7 +980,7 @@ fn q_ecs10(c: &Cases) -> Value {
         }
     }
     json!({
-        "rule": "the form B stays if it costs at most 1 % of the loop's time at the retained chunk size and batch; otherwise the store is taken at the node, once per run, by amendment; the gap published (E: see Q-ECS5-and-6.by_chunk[].q_ecs10_borrows)",
+        "rule": format!("the form B stays if it costs at most {} of the loop's time at the retained chunk size and batch; otherwise the store is taken at the node, once per run, by amendment; the gap published (E: see Q-ECS5-and-6.by_chunk[].q_ecs10_borrows)", percent(Q_ECS10_BORROWS_SHARE)),
         "a1_one_thread": a1,
         "a7_borrows_net_of_dispatch_over_loop_net_of_dispatch": a7,
         "b1": b1,
@@ -987,13 +1080,14 @@ fn q_ecs11(c: &Cases) -> Value {
         }));
     }
     json!({
-        "rule": "(b) identical bit for bit in the four configurations (otherwise a defect of design, reviewed before the gate); (b) stays the form of ReduceInOrder if it costs at most 1.5 times (a) per row on one thread; the relative errors of (a) and (b) published",
+        "rule": format!("(b) identical bit for bit in the four configurations (otherwise a defect of design, reviewed before the gate); (b) stays the form of ReduceInOrder if it costs at most {} (a) per row on one thread; the relative errors of (a) and (b) published", times(Q_ECS11_PAIRWISE_FACTOR)),
         "rows": rows,
     })
 }
 
 /// A7: the class of service each form's threads posed and read back, over every launch, and
-/// the calling thread of each launch of A7 (`runs`); whether every thread read the class asked.
+/// the calling thread of each launch of A7 (`runs`); whether every thread read the class asked
+/// (`null` when no case of A7 ran). The witness that poses nothing on purpose is left out.
 pub fn thread_classes(cases: &[Value], runs: &[Value]) -> Value {
     let read_only = |read: &Value, asked: &Value| {
         read.as_object()
@@ -1001,7 +1095,11 @@ pub fn thread_classes(cases: &[Value], runs: &[Value]) -> Value {
     };
     let mut every = true;
     let mut by_case = Vec::new();
-    for case in Cases(cases).of("A", "A7", None) {
+    for case in Cases(cases).of("A", "A7", None).filter(|x| {
+        x["form"]
+            .as_str()
+            .is_none_or(|f| !f.starts_with(UNPOSED_WITNESS))
+    }) {
         let launches: Vec<&Value> = case["thread_classes_by_launch"]
             .as_array()
             .into_iter()
@@ -1044,7 +1142,7 @@ pub fn thread_classes(cases: &[Value], runs: &[Value]) -> Value {
         .collect();
     json!({
         "rule": "the demand: A7 in the class of service « interactive for the user » if the frame allows it in safe Rust on our side; every thread that computes poses it at its start and reads it back",
-        "every_a7_thread_read_the_class_asked": every && !by_case.is_empty(),
+        "every_a7_thread_read_the_class_asked": (!by_case.is_empty()).then_some(every),
         "calling_thread_by_launch": calling,
         "by_case": by_case,
     })
@@ -1136,7 +1234,7 @@ mod tests {
         );
         assert_eq!(
             thread_classes(&[], &runs)["every_a7_thread_read_the_class_asked"],
-            false
+            Value::Null
         );
     }
 
