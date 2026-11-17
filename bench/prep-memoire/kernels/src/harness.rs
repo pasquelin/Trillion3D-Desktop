@@ -1,0 +1,381 @@
+//! What every part shares: the settings given by the command, the pseudo-random draws, the
+//! samples bounded by time, the records of the cases, the rounds that interleave the cases of a
+//! group, and the histogram of single timings.
+
+use serde_json::{Map, Value, json};
+use std::hint::black_box;
+use std::sync::Barrier;
+use std::time::{Duration, Instant};
+
+/// The settings of a launch, as the command wrote them (a JSON object, keys in lower case).
+pub struct Params {
+    values: Map<String, Value>,
+}
+
+impl Params {
+    pub fn new(values: Map<String, Value>) -> Self {
+        Self { values }
+    }
+
+    pub fn text(&self, key: &str) -> Result<&str, String> {
+        self.values
+            .get(key)
+            .and_then(Value::as_str)
+            .ok_or_else(|| format!("setting '{key}' missing or not text"))
+    }
+
+    pub fn whole(&self, key: &str) -> Result<u64, String> {
+        self.values
+            .get(key)
+            .and_then(Value::as_u64)
+            .ok_or_else(|| format!("setting '{key}' missing or not a whole number"))
+    }
+
+    /// A whole number used as a count or a size in memory.
+    pub fn size(&self, key: &str) -> Result<usize, String> {
+        usize::try_from(self.whole(key)?).map_err(|_| format!("setting '{key}' too large"))
+    }
+
+    pub fn sizes(&self, key: &str) -> Result<Vec<usize>, String> {
+        self.values
+            .get(key)
+            .and_then(Value::as_array)
+            .ok_or_else(|| format!("setting '{key}' missing or not a list"))?
+            .iter()
+            .map(|v| {
+                v.as_u64()
+                    .and_then(|n| usize::try_from(n).ok())
+                    .ok_or_else(|| format!("setting '{key}': not a whole number"))
+            })
+            .collect()
+    }
+
+    pub fn names(&self, key: &str) -> Result<Vec<String>, String> {
+        self.values
+            .get(key)
+            .and_then(Value::as_array)
+            .ok_or_else(|| format!("setting '{key}' missing or not a list"))?
+            .iter()
+            .map(|v| {
+                v.as_str()
+                    .map(str::to_owned)
+                    .ok_or_else(|| format!("setting '{key}': not text"))
+            })
+            .collect()
+    }
+
+    pub fn millis(&self, key: &str) -> Result<Duration, String> {
+        Ok(Duration::from_millis(self.whole(key)?))
+    }
+
+    pub fn as_json(&self) -> Value {
+        Value::Object(self.values.clone())
+    }
+}
+
+/// SplitMix64: the same draws on every machine for a seed and a label.
+pub struct Rng(u64);
+
+impl Rng {
+    /// A stream of its own for `label`: the seed mixed with the bytes of the label.
+    pub fn new(seed: u64, label: &str) -> Self {
+        let mut state = seed ^ 0x9E37_79B9_7F4A_7C15;
+        for byte in label.bytes() {
+            state = (state ^ u64::from(byte)).wrapping_mul(0x0100_0000_01B3);
+        }
+        Self(state)
+    }
+
+    pub fn next(&mut self) -> u64 {
+        self.0 = self.0.wrapping_add(0x9E37_79B9_7F4A_7C15);
+        let mut z = self.0;
+        z = (z ^ (z >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
+        z = (z ^ (z >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
+        z ^ (z >> 31)
+    }
+
+    /// A draw in `0..bound` (`bound` at least 1); the small bias of the modulo does not matter
+    /// for an order or a choice of keys.
+    pub fn below(&mut self, bound: usize) -> usize {
+        // `bound` fits in u64 on every target this bench builds for; the remainder is below it.
+        (self.next() % bound.max(1) as u64) as usize
+    }
+
+    /// The numbers `0..n` in a shuffled order.
+    pub fn permutation(&mut self, n: usize) -> Vec<usize> {
+        let mut order: Vec<usize> = (0..n).collect();
+        for k in (1..n).rev() {
+            order.swap(k, self.below(k + 1));
+        }
+        order
+    }
+}
+
+/// Runs `step` until `duration` has passed (at least once); returns nothing: a warm-up.
+pub fn warm(duration: Duration, mut step: impl FnMut() -> u64) {
+    let start = Instant::now();
+    loop {
+        black_box(step());
+        if start.elapsed() >= duration {
+            break;
+        }
+    }
+}
+
+/// One sample bounded by time: `step` runs until `duration` has passed (at least once); each
+/// call returns the operations it did. The sample is the elapsed time divided by the
+/// operations, in nanoseconds.
+pub fn sample(duration: Duration, mut step: impl FnMut() -> u64) -> f64 {
+    let start = Instant::now();
+    let mut done = 0u64;
+    loop {
+        done += step();
+        let elapsed = start.elapsed();
+        if elapsed >= duration {
+            return elapsed.as_nanos() as f64 / done.max(1) as f64;
+        }
+    }
+}
+
+/// Runs `body` on `n` threads started together, each given its index and a barrier shared by
+/// all; the results in the order of the indices.
+pub fn on_threads<T: Send>(
+    n: usize,
+    body: impl Fn(usize, &Barrier) -> T + Sync,
+) -> Result<Vec<T>, String> {
+    let barrier = Barrier::new(n);
+    std::thread::scope(|scope| {
+        let handles: Vec<_> = (0..n)
+            .map(|t| {
+                let (barrier, body) = (&barrier, &body);
+                scope.spawn(move || body(t, barrier))
+            })
+            .collect();
+        handles
+            .into_iter()
+            .map(|h| {
+                h.join()
+                    .map_err(|_| "a thread of the load panicked".to_owned())
+            })
+            .collect()
+    })
+}
+
+/// The part `index` of `total` split over `parts`: the first parts take one more when it does
+/// not divide.
+pub fn split(total: usize, parts: usize, index: usize) -> usize {
+    let parts = parts.max(1);
+    total / parts + usize::from(index < total % parts)
+}
+
+/// What the bench learns of one case in one launch.
+pub struct Record {
+    pub id: String,
+    pub part: &'static str,
+    pub candidate: String,
+    pub params: Value,
+    metrics: Map<String, Value>,
+    info: Vec<Value>,
+}
+
+impl Record {
+    pub fn new(part: &'static str, candidate: &str, params: Value) -> Self {
+        let mut id = format!("{part}/{candidate}");
+        if let Some(map) = params.as_object() {
+            for (key, value) in map {
+                id.push_str(&format!("/{key}={value}"));
+            }
+        }
+        Self {
+            id,
+            part,
+            candidate: candidate.to_owned(),
+            params,
+            metrics: Map::new(),
+            info: Vec::new(),
+        }
+    }
+
+    /// Appends samples to the metric `name`, in `unit`.
+    pub fn samples(&mut self, name: &str, unit: &str, values: &[f64]) {
+        let entry = self
+            .metrics
+            .entry(name.to_owned())
+            .or_insert_with(|| json!({ "unit": unit, "samples": [] }));
+        if let Some(list) = entry["samples"].as_array_mut() {
+            list.extend(values.iter().map(|v| json!(v)));
+        }
+    }
+
+    /// Adds the counts of `histogram` to the metric `name`, in nanoseconds.
+    pub fn histogram(&mut self, name: &str, histogram: &Histogram) {
+        let entry = self
+            .metrics
+            .entry(name.to_owned())
+            .or_insert_with(|| json!({ "unit": "ns", "histogram": [] }));
+        if let Some(list) = entry["histogram"].as_array_mut() {
+            list.extend(histogram.buckets());
+        }
+    }
+
+    /// A fact of this launch that is not a sample (a reading, a count, a check).
+    pub fn note(&mut self, value: Value) {
+        self.info.push(value);
+    }
+
+    pub fn to_json(&self) -> Value {
+        json!({
+            "id": self.id,
+            "part": self.part,
+            "candidate": self.candidate,
+            "params": self.params,
+            "metrics": self.metrics,
+            "info": self.info,
+        })
+    }
+}
+
+/// A case of a group: called once per round, with the round's index; it adds its samples to
+/// its record.
+pub type Job<'a> = Box<dyn FnMut(&mut Record, usize) -> Result<(), String> + 'a>;
+
+/// Runs the cases of a group in `rounds` rounds, each case once per round, in an order shuffled
+/// at every round from `order_seed`: a drift of the machine during the group falls on every
+/// case, not on one.
+pub fn interleave(
+    rounds: usize,
+    order_seed: u64,
+    label: &str,
+    cases: Vec<(Record, Job<'_>)>,
+) -> Result<Vec<Record>, String> {
+    let mut cases = cases;
+    let mut shuffle = Rng::new(order_seed, label);
+    for round in 0..rounds {
+        for k in shuffle.permutation(cases.len()) {
+            let (record, job) = &mut cases[k];
+            eprintln!("prep-memoire-kernels: round {round}: {}", record.id);
+            job(record, round)?;
+        }
+    }
+    Ok(cases.into_iter().map(|(record, _)| record).collect())
+}
+
+/// A histogram of single durations in nanoseconds: exact below 1 024 ns, then 64 buckets per
+/// power of two (a relative step under 1.6 %). Its storage is allocated once, before any
+/// timing.
+pub struct Histogram {
+    counts: Vec<u64>,
+}
+
+const EXACT_BELOW: u64 = 1024;
+const EXACT_BITS: u32 = 10;
+const SUB_BUCKETS: u64 = 64;
+const SUB_BITS: u32 = 6;
+/// The largest power of two recorded; longer durations fall in the last bucket.
+const HIGHEST_BIT: u32 = 40;
+
+impl Histogram {
+    pub fn new() -> Self {
+        let len = EXACT_BELOW + u64::from(HIGHEST_BIT - EXACT_BITS + 1) * SUB_BUCKETS;
+        // A few thousand buckets: fits in usize.
+        Self {
+            counts: vec![0; len as usize],
+        }
+    }
+
+    fn index(ns: u64) -> usize {
+        if ns < EXACT_BELOW {
+            return ns as usize;
+        }
+        let bit = (63 - ns.leading_zeros()).min(HIGHEST_BIT);
+        let sub = (ns >> (bit - SUB_BITS)) & (SUB_BUCKETS - 1);
+        (EXACT_BELOW + u64::from(bit - EXACT_BITS) * SUB_BUCKETS + sub) as usize
+    }
+
+    /// The lowest duration of a bucket.
+    fn lower(index: usize) -> u64 {
+        let i = index as u64;
+        if i < EXACT_BELOW {
+            return i;
+        }
+        let bit = (i - EXACT_BELOW) / SUB_BUCKETS + u64::from(EXACT_BITS);
+        let sub = (i - EXACT_BELOW) % SUB_BUCKETS;
+        (1u64 << bit) + (sub << (bit - u64::from(SUB_BITS)))
+    }
+
+    #[inline]
+    pub fn add(&mut self, ns: u64) {
+        let i = Self::index(ns);
+        if let Some(count) = self.counts.get_mut(i) {
+            *count += 1;
+        } else if let Some(last) = self.counts.last_mut() {
+            *last += 1;
+        }
+    }
+
+    pub fn merge(&mut self, other: &Histogram) {
+        for (a, b) in self.counts.iter_mut().zip(&other.counts) {
+            *a += b;
+        }
+    }
+
+    #[cfg(test)]
+    pub fn total(&self) -> u64 {
+        self.counts.iter().sum()
+    }
+
+    /// The buckets that hold a count, as `[lowest ns, count]`.
+    pub fn buckets(&self) -> Vec<Value> {
+        self.counts
+            .iter()
+            .enumerate()
+            .filter(|(_, c)| **c > 0)
+            .map(|(i, c)| json!([Self::lower(i), c]))
+            .collect()
+    }
+}
+
+impl Default for Histogram {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+/// Mebibytes, for the readings of memory.
+pub fn mib(bytes: u64) -> f64 {
+    bytes as f64 / (1024.0 * 1024.0)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn histogram_buckets_hold_their_values() {
+        for ns in [0, 1, 1023, 1024, 1025, 2047, 2048, 1_000_000, 123_456_789] {
+            let i = Histogram::index(ns);
+            assert!(Histogram::lower(i) <= ns, "{ns}");
+            assert!(Histogram::lower(i + 1) > ns, "{ns}");
+        }
+        let mut h = Histogram::new();
+        h.add(5);
+        h.add(5);
+        h.add(u64::MAX);
+        assert_eq!(h.total(), 3);
+        assert_eq!(h.buckets()[0], json!([5, 2]));
+    }
+
+    #[test]
+    fn a_split_adds_up() {
+        assert_eq!((0..3).map(|i| split(10, 3, i)).sum::<usize>(), 10);
+        assert_eq!(split(10, 3, 0), 4);
+        assert_eq!(split(0, 3, 0), 0);
+    }
+
+    #[test]
+    fn a_permutation_holds_every_index_once() {
+        let mut p = Rng::new(1, "x").permutation(100);
+        p.sort_unstable();
+        assert_eq!(p, (0..100).collect::<Vec<_>>());
+    }
+}

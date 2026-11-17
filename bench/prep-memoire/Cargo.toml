@@ -1,0 +1,37 @@
+# The command of the preparatory bench `prep-memoire` (README.md): it builds the timed loads
+# (`kernels/`) once per global allocator, and runs them on a quiet machine through the machine
+# side shared by the benches (`bench/shared/`).
+#
+# A project of its own, outside the engine's workspace (its own `[workspace]` table).
+
+[package]
+name = "prep-memoire"
+version = "0.0.0"
+edition = "2024"
+rust-version = "1.99"
+publish = false
+
+[workspace]
+# The timed loads are a project of their own, built by this command once per allocator.
+exclude = ["kernels"]
+
+[dependencies]
+bench-runner = { path = "../shared" }
+serde_json = "=1.0.154"
+
+# The lints of the engine's workspace (root Cargo.toml), restated.
+[lints.rust]
+unsafe_code = "forbid"
+missing_docs = "warn"
+unused_must_use = "deny"
+
+[lints.clippy]
+all = { level = "warn", priority = -1 }
+dbg_macro = "deny"
+todo = "warn"
+unwrap_used = "warn"
+expect_used = "warn"
+allow_attributes_without_reason = "deny"
+mem_forget = "deny"
+undocumented_unsafe_blocks = "deny"
+multiple_unsafe_ops_per_block = "deny"

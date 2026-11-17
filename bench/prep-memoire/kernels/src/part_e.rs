@@ -1,0 +1,180 @@
+//! Part E: whether the counter of this build counts right. Its cost per allocation is A1 run in
+//! this build, against A1 in the build of the allocator it wraps (the command compares them).
+//!
+//! The work counted is known: `blocks` blocks of known sizes allocated then freed, and one
+//! `Vec<u8>` grown by single pushes to `grow_bytes`, whose capacity changes are watched (the
+//! first one is an allocation, the others reallocations). It runs on the main thread, alone,
+//! then while `others` threads allocate and free without pause.
+
+use crate::global::{self, Count};
+use crate::harness::{Params, Record};
+use serde_json::json;
+use std::hint::{black_box, spin_loop};
+use std::sync::atomic::{AtomicBool, Ordering};
+
+/// What the known work does, counted by the bench itself.
+#[derive(Default, Clone, Copy)]
+struct Known {
+    allocations: u64,
+    reallocations: u64,
+    deallocations: u64,
+    /// The bytes asked for by the allocations.
+    allocated_bytes: u64,
+    /// The new sizes asked for by the reallocations.
+    reallocated_bytes: u64,
+    /// What the reallocations added: the sum of each new size less the old one.
+    grown_bytes: u64,
+}
+
+/// The known work. `holder` is reserved beforehand: pushing into it allocates nothing.
+fn known_work(blocks: usize, grow_bytes: usize, holder: &mut Vec<Vec<u8>>) -> Known {
+    let mut known = Known::default();
+    for i in 0..blocks {
+        let size = 16 + (i % 64) * 16;
+        let mut block = Vec::with_capacity(size);
+        block.push(1u8);
+        holder.push(black_box(block));
+        known.allocations += 1;
+        known.allocated_bytes += size as u64;
+    }
+    for block in holder.drain(..) {
+        drop(black_box(block));
+        known.deallocations += 1;
+    }
+    let mut grown: Vec<u8> = Vec::new();
+    let mut capacity = 0usize;
+    for i in 0..grow_bytes {
+        grown.push(i as u8);
+        if grown.capacity() != capacity {
+            if capacity == 0 {
+                known.allocations += 1;
+                known.allocated_bytes += grown.capacity() as u64;
+            } else {
+                known.reallocations += 1;
+                known.reallocated_bytes += grown.capacity() as u64;
+                known.grown_bytes += (grown.capacity() - capacity) as u64;
+            }
+            capacity = grown.capacity();
+        }
+    }
+    drop(black_box(grown));
+    if capacity > 0 {
+        known.deallocations += 1;
+    }
+    known
+}
+
+/// Counts the known work once: by the thread's counter when the library counts by thread, by
+/// the difference of the process's counts otherwise.
+fn count_once(
+    blocks: usize,
+    grow_bytes: usize,
+    holder: &mut Vec<Vec<u8>>,
+) -> (Known, Option<Count>) {
+    let before = global::process_count();
+    let (known, own) = global::thread_count(|| known_work(blocks, grow_bytes, holder));
+    let after = global::process_count();
+    (
+        known,
+        own.or_else(|| after.zip(before).map(|(a, b)| a.since(&b))),
+    )
+}
+
+/// The verdicts for one count: each field the library gives against the known work, under the
+/// definition the library documents (see README.md, part E).
+fn verdict(known: Known, count: Option<Count>) -> serde_json::Value {
+    let Some(c) = count else {
+        return json!({ "counted": null });
+    };
+    let name = global::COUNTER.unwrap_or("");
+    let exact = match name {
+        // `stats_alloc` adds the bytes of each allocation, and what each reallocation adds.
+        "stats_alloc" => {
+            c.allocations == Some(known.allocations)
+                && c.reallocations == Some(known.reallocations)
+                && c.deallocations == Some(known.deallocations)
+                && c.bytes == Some(known.allocated_bytes + known.grown_bytes)
+        }
+        // `cap` adds the bytes of each allocation, and the new size of each reallocation.
+        "cap" => c.bytes == Some(known.allocated_bytes + known.reallocated_bytes),
+        // `allocation-counter` counts a reallocation as one allocation of the new size (the
+        // trait's default reallocation allocates, copies and frees).
+        "allocation-counter" => {
+            c.allocations == Some(known.allocations + known.reallocations)
+                && c.bytes == Some(known.allocated_bytes + known.reallocated_bytes)
+        }
+        _ => false,
+    };
+    json!({
+        "counted": c.to_json(),
+        "known": {
+            "allocations": known.allocations,
+            "reallocations": known.reallocations,
+            "deallocations": known.deallocations,
+            "allocated_bytes": known.allocated_bytes,
+            "reallocated_bytes": known.reallocated_bytes,
+            "grown_bytes": known.grown_bytes,
+        },
+        "exact": exact,
+    })
+}
+
+/// Part E's exactness, alone and among `others` busy threads.
+pub fn exactness(p: &Params) -> Result<Vec<Record>, String> {
+    let blocks = p.size("e_exact_blocks")?;
+    let grow_bytes = p.size("e_exact_grow_bytes")?;
+    let others = p.size("e_other_threads")?;
+    let busy_bytes = p.size("e_busy_bytes")?.max(1);
+    let counter = global::COUNTER.unwrap_or("none");
+    let mut holder: Vec<Vec<u8>> = Vec::with_capacity(blocks);
+    // Once untimed and uncounted: any allocation made once by the first use of a path is done.
+    known_work(blocks, grow_bytes, &mut holder);
+
+    let mut alone = Record::new("E-exact", counter, json!({ "other_threads": 0 }));
+    let (known, count) = count_once(blocks, grow_bytes, &mut holder);
+    let v = verdict(known, count);
+    alone.samples(
+        "exact",
+        "boolean",
+        &[f64::from(u8::from(v["exact"] == true))],
+    );
+    alone.note(v);
+
+    let mut crowded = Record::new("E-exact", counter, json!({ "other_threads": others }));
+    let stop = AtomicBool::new(false);
+    let started = std::sync::atomic::AtomicUsize::new(0);
+    let mut result = None;
+    let holder_ref = &mut holder;
+    let result_ref = &mut result;
+    std::thread::scope(|scope| {
+        let mut handles = Vec::with_capacity(others);
+        for _ in 0..others {
+            handles.push(scope.spawn(|| {
+                started.fetch_add(1, Ordering::SeqCst);
+                while !stop.load(Ordering::Relaxed) {
+                    let mut block = Vec::with_capacity(busy_bytes);
+                    block.push(1u8);
+                    drop(black_box(block));
+                }
+            }));
+        }
+        while started.load(Ordering::SeqCst) < others {
+            spin_loop();
+        }
+        *result_ref = Some(count_once(blocks, grow_bytes, holder_ref));
+        stop.store(true, Ordering::SeqCst);
+        for h in handles {
+            let _ = h.join();
+        }
+    });
+    if let Some((known, count)) = result {
+        let v = verdict(known, count);
+        crowded.samples(
+            "exact",
+            "boolean",
+            &[f64::from(u8::from(v["exact"] == true))],
+        );
+        crowded.note(v);
+    }
+    Ok(vec![alone, crowded])
+}

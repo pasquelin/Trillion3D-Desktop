@@ -1,0 +1,172 @@
+//! Part D: the clock (`std` against `quanta`) and one reading of the memory pressure by
+//! `sysctl`.
+
+use crate::Timing;
+use crate::global;
+use crate::harness::{Job, Params, Record, on_threads, sample, split, warm};
+use crate::platform;
+use serde_json::json;
+use std::hint::black_box;
+use std::time::Instant;
+use sysctl::Sysctl as _;
+
+/// Calls of a clock per step of a sample.
+const CALLS_PER_STEP: u64 = 1000;
+
+/// The cases of D1 timed per call, as one group: `std` and `quanta` in turn.
+pub fn clock_cases<'a>(timing: &'a Timing) -> Vec<(Record, Job<'a>)> {
+    let std_job: Job<'a> = Box::new(move |record, round| {
+        let samples = split(timing.samples, timing.rounds, round);
+        let mut step = || {
+            for _ in 0..CALLS_PER_STEP {
+                black_box(Instant::now());
+            }
+            CALLS_PER_STEP
+        };
+        warm(timing.warmup, &mut step);
+        let values: Vec<f64> = (0..samples)
+            .map(|_| sample(timing.sample, &mut step))
+            .collect();
+        record.samples("ns_per_call", "ns", &values);
+        Ok(())
+    });
+    let quanta_job: Job<'a> = Box::new(move |record, round| {
+        let samples = split(timing.samples, timing.rounds, round);
+        let mut step = || {
+            for _ in 0..CALLS_PER_STEP {
+                black_box(quanta::Instant::now());
+            }
+            CALLS_PER_STEP
+        };
+        warm(timing.warmup, &mut step);
+        let values: Vec<f64> = (0..samples)
+            .map(|_| sample(timing.sample, &mut step))
+            .collect();
+        record.samples("ns_per_call", "ns", &values);
+        Ok(())
+    });
+    vec![
+        (Record::new("D1", "std", json!({})), std_job),
+        (Record::new("D1", "quanta", json!({})), quanta_job),
+    ]
+}
+
+/// D1, monotony and background threads: the thread count before and after the first call of
+/// `quanta`, then `calls` calls of each clock split over `threads` threads, each thread
+/// counting the readings below its previous one. Run first in its process, before any other
+/// thread was ever made.
+pub fn monotony(p: &Params) -> Result<Vec<Record>, String> {
+    let calls = p.whole("d1_monotony_calls")?;
+    let threads = p.size("d1_monotony_threads")?.max(1);
+    let threads_before = platform::threads();
+    black_box(quanta::Instant::now());
+    let threads_after_first = platform::threads();
+    let mut out = Vec::new();
+    for clock in ["std", "quanta"] {
+        let per_thread = calls / threads as u64;
+        let start = Instant::now();
+        let results = on_threads(threads, |_, barrier| {
+            barrier.wait();
+            let mut backwards = 0u64;
+            match clock {
+                "std" => {
+                    let mut last = Instant::now();
+                    for _ in 0..per_thread {
+                        let now = Instant::now();
+                        backwards += u64::from(now < last);
+                        last = now;
+                    }
+                }
+                _ => {
+                    let mut last = quanta::Instant::now();
+                    for _ in 0..per_thread {
+                        let now = quanta::Instant::now();
+                        backwards += u64::from(now < last);
+                        last = now;
+                    }
+                }
+            }
+            backwards
+        })?;
+        let elapsed = start.elapsed();
+        let mut record = Record::new("D1-monotony", clock, json!({ "threads": threads }));
+        record.samples(
+            "backward_readings",
+            "count",
+            &[results.iter().sum::<u64>() as f64],
+        );
+        record.samples(
+            "ns_per_call_all_threads",
+            "ns",
+            &[elapsed.as_nanos() as f64 * threads as f64
+                / (per_thread * threads as u64).max(1) as f64],
+        );
+        record.note(json!({ "calls": per_thread * threads as u64 }));
+        if clock == "quanta" {
+            record.note(json!({
+                "threads_before_first_call": threads_before,
+                "threads_after_first_call": threads_after_first,
+                "threads_after_all_calls": platform::threads(),
+            }));
+        }
+        out.push(record);
+    }
+    Ok(out)
+}
+
+/// D2: one reading of the pressure level by `sysctl` (`Ctl::new` once, then `value`), in µs per
+/// reading; in a counting build, the global allocations per reading.
+pub fn pressure<'a>(
+    p: &Params,
+    timing: &'a Timing,
+    counting: bool,
+) -> Result<Vec<(Record, Job<'a>)>, String> {
+    let name = p.text("d2_sysctl_name")?.to_owned();
+    let reads = p.size("d2_count_reads")?.max(1);
+    let job: Job<'a> = Box::new(move |record, round| {
+        let ctl = sysctl::Ctl::new(&name).map_err(|e| format!("sysctl {name}: {e}"))?;
+        let value = ctl.value().map_err(|e| format!("sysctl {name}: {e}"))?;
+        if round == 0 {
+            record.note(json!({ "name": name, "first_value": format!("{value:?}") }));
+        }
+        if counting {
+            // Warm: the first readings may allocate once.
+            for _ in 0..reads {
+                black_box(ctl.value().ok());
+            }
+            let before = global::process_count();
+            let (_, own) = global::thread_count(|| {
+                for _ in 0..reads {
+                    black_box(ctl.value().ok());
+                }
+            });
+            let after = global::process_count();
+            let count = own.or_else(|| after.zip(before).map(|(a, b)| a.since(&b)));
+            if let Some(c) = count {
+                if let Some(a) = c.allocations {
+                    record.samples(
+                        "allocations_per_read",
+                        "allocations",
+                        &[a as f64 / reads as f64],
+                    );
+                }
+                if let Some(b) = c.bytes {
+                    record.samples("bytes_per_read", "bytes", &[b as f64 / reads as f64]);
+                }
+            }
+            return Ok(());
+        }
+        let samples = split(timing.samples, timing.rounds, round);
+        let mut step = || {
+            black_box(ctl.value().ok());
+            1
+        };
+        warm(timing.warmup, &mut step);
+        let values: Vec<f64> = (0..samples)
+            .map(|_| sample(timing.sample, &mut step) / 1e3)
+            .collect();
+        record.samples("us_per_read", "us", &values);
+        Ok(())
+    });
+    Ok(vec![(Record::new("D2", "sysctl", json!({})), job)])
+}

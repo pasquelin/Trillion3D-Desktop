@@ -1,0 +1,90 @@
+# The timed loads of the preparatory bench `prep-memoire`, built once per global allocator by
+# the bench's command (`bench/prep-memoire/`, README.md there). Launched alone, it measures one
+# build: its usage is at the head of src/main.rs.
+#
+# A project of its own, outside the engine's workspace (its own `[workspace]` table): the
+# candidates enter neither the engine's Cargo.lock nor its crate checks.
+#
+# The global allocator is chosen by one feature (none: the system's); features unify across a
+# build, so each variant is a build of its own, in a build folder of its own.
+
+[package]
+name = "prep-memoire-kernels"
+version = "0.0.0"
+edition = "2024"
+rust-version = "1.99"
+publish = false
+
+[workspace]
+
+[features]
+# mimalloc 3 (the crate's default version); `extended` only adds the Rust declarations of
+# `version` and `stats_json`, the C library is built the same.
+mimalloc3 = ["dep:mimalloc", "mimalloc/extended"]
+# mimalloc 2, the version the crate embeds besides; `extended` for `version`.
+mimalloc2 = ["dep:mimalloc", "mimalloc/v2", "mimalloc/extended"]
+snmalloc = ["dep:snmalloc-rs"]
+jemalloc = ["dep:tikv-jemallocator"]
+# The counting allocators of part E, each around the allocator it can wrap on stable Rust.
+count-cap = ["dep:cap", "dep:mimalloc", "mimalloc/extended"]
+count-stats-alloc = ["dep:stats_alloc"]
+count-allocation-counter = ["dep:allocation-counter"]
+
+[dependencies]
+# Part A: global allocators.
+mimalloc = { version = "=0.1.52", default-features = false, optional = true }
+snmalloc-rs = { version = "=0.7.6", optional = true }
+tikv-jemallocator = { version = "=0.7.0", optional = true }
+# Part B: arenas.
+bumpalo = { version = "=3.20.4", features = ["collections"] }
+bumpalo-herd = "=0.1.3"
+bump-scope = "=2.4.1"
+blink-alloc = { version = "=0.4.0", features = ["sync"] }
+# Part C: pools.
+slotmap = "=1.1.1"
+slab = "=0.4.12"
+thunderdome = "=0.6.1"
+# Part D: clock and memory pressure.
+quanta = { version = "=0.13.0", default-features = false }
+sysctl = "=0.7.1"
+# Part E: counting allocators.
+cap = { version = "=0.1.2", features = ["stats"], optional = true }
+stats_alloc = { version = "=0.1.10", optional = true }
+allocation-counter = { version = "=0.8.1", optional = true }
+# Part F: hash tables.
+hashbrown = "=0.17.1"
+rustc-hash = "=2.1.3"
+# Parts A2 and G: queues.
+crossbeam-queue = "=0.3.14"
+rtrb = "=0.4.1"
+# Readings of the process: footprint (`phys_footprint`), thread count; resident size.
+libproc = "=0.15.0"
+memory-stats = "=1.2.0"
+serde_json = "=1.0.154"
+
+# The release profile of the engine (root Cargo.toml, T-BUILD-1), restated: the profiles of
+# the root do not apply to a project outside the workspace. Built without instrumentation
+# (DEC-094): no profiler client is a dependency.
+[profile.release]
+opt-level = 3
+lto = "fat"
+codegen-units = 1
+panic = "abort"
+strip = "symbols"
+
+# The lints of the engine's workspace (root Cargo.toml), restated.
+[lints.rust]
+unsafe_code = "forbid"
+missing_docs = "warn"
+unused_must_use = "deny"
+
+[lints.clippy]
+all = { level = "warn", priority = -1 }
+dbg_macro = "deny"
+todo = "warn"
+unwrap_used = "warn"
+expect_used = "warn"
+allow_attributes_without_reason = "deny"
+mem_forget = "deny"
+undocumented_unsafe_blocks = "deny"
+multiple_unsafe_ops_per_block = "deny"
