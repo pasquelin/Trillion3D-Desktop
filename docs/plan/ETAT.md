@@ -424,8 +424,7 @@ par un questionnaire (DEC-088).
 - Points ouverts, écrits, à régler dans les lots : le lot L0 de `core.md` remplace, et ne
   redéclare pas, les clés que le `Cargo.toml` racine porte déjà (`serde`, `clap`, `rmcp`,
   options contraires au §10 de `commandes.md`), et retire `schemars` si aucune crate ne
-  s'en sert ; `reglages.md` déclare le fait `os.user_data_dir` (repli écrit : `t3dd_command`
-  trouve le dossier lui-même) ; `commandes.md` n'offre pas encore de quoi réserver la table
+  s'en sert ; `commandes.md` n'offre pas encore de quoi réserver la table
   d'attente d'une piste (repli écrit dans `frame.md` §13) ; le propriétaire de
   `examples/p1-simulation` est à fixer dans l'ordre des lots ; le vidage des modules au
   nœud S5 se fait dans un nœud exclusif.

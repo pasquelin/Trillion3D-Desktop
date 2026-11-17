@@ -325,6 +325,21 @@ ne peuvent pas dépendre du registre : leurs réglages sont déclarés par la fa
 démarrage et à chaque changement (accordé : `core.md`, `EngineCoreSettings`, §13). Le nom reste celui du
 domaine de la crate (`journal.thread_ring_records`).
 
+**Le même chemin sert à `t3dd_command`** (`P1-lots.md` §4 point 20 ; accordé avec `core.md`
+§3.7 et §9). `t3dd_settings` dépend de `t3dd_command` : la crate des commandes ne peut donc
+pas dépendre du registre, bien qu'elle soit en couche 1. Ses réglages (`command.*`, `job.*`,
+`event.*`, `persist.*` et les autres domaines que `commandes.md` §9.4 range dans
+`t3dd_command`) sont déclarés par la façade (`t3dd_engine`, lot `core-L7`), avec la même macro,
+dans un ensemble à elle, **`CommandCoreSettings`**, à côté d'`EngineCoreSettings` ; la façade
+les passe en valeurs ordinaires à `t3dd_command` : **`CommandSettingsValues` à sa
+construction**, puis **en marche par `Registry::apply_settings`**, appelé depuis
+`settings_changed` (nœud S3 du lot de service, §3.10), comme pour les crates de couche 0
+(accordé avec `commandes.md`). Rien dans ce design ne s'y oppose : la règle est « qui ne peut pas dépendre du
+registre passe par la façade », pas « la couche 0 seulement » ; le nom reste celui du domaine ;
+C-9 les voit comme les autres (§3.15). Les crates qui peuvent dépendre de `t3dd_settings` sans
+cycle déclarent les leurs elles-mêmes : les réglages `link.*` par `t3dd_link` ; ceux de l'outil
+(`http.*`, `mcp.*`, `utcp.*`, `cli.*`) par l'outil (accordé avec `commandes.md`).
+
 **Ce que la macro produit** (rien n'est construit par réflexion à l'exécution, appel par
 appel) : une table statique de déclarations (`SettingSetDecl`) qui nomme le
 `&'static TypeDesc` de la réflexion pour chaque champ, le `Default` de la structure, une
@@ -1123,7 +1138,8 @@ par défaut) ; un défaut dont l'`origin` ne dit pas la vérité.
 **DEC-105 dans C-9, sans exception.** Le test `every_setting_states_machine_dependence`
 parcourt la table figée des déclarations (`SettingSetDecl`) de **toutes** les crates du
 moteur, des trois compositions de modules, **y compris l'ensemble `EngineCoreSettings` que
-la façade déclare pour les crates de couche 0** (`memory.*`, `journal.*`, `name.*`, `id.*`,
+la façade déclare pour les crates de couche 0, et l'ensemble `CommandCoreSettings` qu'elle
+déclare pour `t3dd_command` (§3.3)** (`memory.*`, `journal.*`, `name.*`, `id.*`,
 `module.*`, `engine.*`) et les réglages à clé développés au gel : il **échoue** pour tout
 réglage qui n'a ni `machine = none` ni défaut `derived(…)`, en nommant le réglage, sa crate
 et l'ensemble qui le déclare. La macro le refuse déjà à la compilation ; le test le vérifie
@@ -1132,7 +1148,8 @@ la main par la façade, un réglage à clé, un jeu) ne passe pas à côté. Un 
 aussi tenir dans ses bornes sur chaque machine synthétique (§3.6), dans les mêmes crates.
 
 **Couverture (C-9, REG-13).** Le test `settings_coverage` parcourt toutes les déclarations
-de toutes les crates du moteur, pour les trois compositions de modules du test de parité
+de toutes les crates du moteur, `EngineCoreSettings` et `CommandCoreSettings` de la façade
+comprises, pour les trois compositions de modules du test de parité
 de `commandes.md` (§12) : chaque réglage a un défaut dans ses bornes et son `origin`, des
 bornes, une unité, une description, au moins une source autre que le défaut, un `writer`,
 un moment d'effet (et sa raison s'il n'est pas immédiat), un groupe ou `group = none`,
@@ -1149,7 +1166,7 @@ une mesure sur la machine de référence (à relire, DEC-105).
 | Design | Reçoit d'ici | Lui reste |
 |--------|--------------|-----------|
 | tous | la macro `Settings`, les six sources, les trois moments, les défauts dérivés et la table des machines synthétiques, les codes `setting.*`, le contrôle des valeurs en dur, le test C-9 | la liste de ses réglages, leurs défauts et la règle de chacun qui dépend du matériel, dans sa table « Réglages » |
-| `core.md` | l'ensemble de réglages de la façade pour les crates de couche 0 ; l'appel `settings_changed` (nœud S3) ; la tâche de réglages (nœud S1) et la file des réglages ; les faits du socle, dont la mémoire permise et la pression | voir §13 |
+| `core.md` | l'ensemble de réglages de la façade pour les crates de couche 0 (`EngineCoreSettings`), et `CommandCoreSettings` pour `t3dd_command` (§3.3) ; l'appel `settings_changed` (nœud S3) ; la tâche de réglages (nœud S1) et la file des réglages ; les faits du socle, dont la mémoire permise et la pression | voir §13 |
 | `frame.md` | les versions de réglages à appliquer à l'étape 1c ; l'adresse `nom@piste` ; le relevé des pas d'application | la file datée de chaque piste, l'étape 1c, le rejeu |
 | `ordonnanceur.md` | les défauts dérivés de `tasks.*`, recalculés quand la topologie change | `Scheduler::apply`, la relecture de la topologie |
 | `ecs.md` | des ensembles publiés comme ressources, mis à jour à l'étape 1c | les ressources, leur marque de version, la réflexion et son lecteur de valeurs |
@@ -1748,6 +1765,7 @@ est suivi partout (DEC-108). Aucune mesure n'est faite : les `[à mesurer]` rest
 | Q6 : le code du jeu ne change pas un réglage en pleine partie | « sous réserve de la question 6 » retiré ; le paragraphe « se reprend par amendement » retiré | §3.10, §9, §13 (écarts, réponses, attendu de `commandes.md`) |
 | DEC-116 : un nouveau jeu avance 120 fois par seconde | rien à recalculer : aucun défaut ni budget de ce design n'est exprimé en cadence ; `frame.sim.rate_hz` est déclaré par `frame.md` | — |
 | Point ouvert de `commandes.md` §13 : le fait `os.user_data_dir` | réglé : quatre faits « dossiers de l'utilisateur » déclarés, acceptés par `core.md` (§3.7) ; `settings.user_file` lit `os.user_config_dir` | §3.6 (table des faits), §9 (`settings.user_file`), §13 (réponses, attendu de `core.md`) |
+| `docs/plan/P1-lots.md` §4 (points 1, 9, 12, 13, 17, 18, 20, 21) et l'amendement de `core.md` (`core-L0b`), décisions de l'agent qui conduit le chantier | ligne de `t3dd_settings_macros` dans `tools/crates.tsv` par `core-L0`, sans régénérer de squelette ; clés de `[workspace.dependencies]` par `core-L0b` seulement (les « lignes ajoutées » de L1 tombent), L1 et L2 l'attendent ; dépendances nommées par lot ; L4 se termine sur les déclarations présentes, C-9 sur `p1-simulation` passe à L6 ; L6 ne possède plus que `settings/project.toml` (coquille de `core-L7`) et `tests/settings_integration.rs`, écrit les réglages de projet que demande `frame-L7`, dépend de `ecs-L8`, `core-L7`, `frame-L7` ; le branchement dans la façade, le module et la frame devient une demande écrite à `core-L7`, `core-L6`, `frame-L1`, `L3`, `L4`, `L6` ; réglages de `commandes.md` déclarés par la façade dans `CommandCoreSettings` (`CommandSettingsValues` à la construction, `Registry::apply_settings` en marche), `link.*` par `t3dd_link`, ceux de l'outil par l'outil | §3.3 (« Qui peut déclarer »), §3.15 (C-9), §3.16, §13 (écarts, attendu de `core.md`), §14 |
 | Lecture de conformité : prise d'effet de `frame.sim.rate_hz` | `reload(resource("track_clock"))` confirmé par l'agent qui conduit le chantier ; un défaut `auto` peut lire d'autres réglages, et ceux dérivés de la cadence suivent son rechargement | §3.3 (`default`), §3.10, §13 (réponse « `frame.md` 2 ») |
 
 ### Écarts
@@ -1755,7 +1773,7 @@ est suivi partout (DEC-108). Aucune mesure n'est faite : les `[à mesurer]` rest
 | Écart | Coût | Raison |
 |-------|------|--------|
 | Une crate ajoutée : `t3dd_settings_macros` (couche 1, macros) | une crate de plus au squelette (DEC-015 le permet) ; son build (D14), mesuré au rapport | une macro dérivée vit dans une crate de macros ; la mettre dans celle des commandes mêlerait deux propriétaires |
-| Les réglages des crates de couche 0 sont déclarés par la façade, pas par leur crate | la déclaration n'est pas à côté du code qui lit la valeur | une crate de couche 0 ne peut pas dépendre du registre (couche 1) ; le nom reste celui de son domaine |
+| Les réglages des crates de couche 0, et ceux de `t3dd_command`, sont déclarés par la façade, pas par leur crate | la déclaration n'est pas à côté du code qui lit la valeur | une crate de couche 0 ne peut pas dépendre du registre (couche 1), ni `t3dd_command`, dont `t3dd_settings` dépend ; le nom reste celui de son domaine ; ensemble `CommandCoreSettings`, `CommandSettingsValues` à la construction, puis `Registry::apply_settings` depuis `settings_changed` (§3.3) |
 | Le verbe `reload` est demandé à la grammaire de `commandes.md` | un amendement de ce design | « relire depuis le disque et appliquer » n'a pas de verbe dans la liste ; P4 en aura besoin aussi |
 | Un système ne peut pas envoyer une écriture `setting.*` : `SystemSendable` n'est implémenté que pour les commandes `scope = track` (`commandes.md` `391a616` §3.15), `DeferredWriter::send` (`ecs.md` `5734fe3` §3.8) la refuse à la compilation, `command.not_sendable_from_system` sur les chemins sans type connu | un système ne peut pas écrire un réglage ; décidé par le mainteneur (question 6, DEC-108) | les réglages sont globaux, appliqués par l'écrivain unique (nœud S1 du lot de service), puis à l'étape 1c de chaque monde : un système n'aurait pas la garantie « appliquée au pas suivant » (§3.10) |
 | Les lectures d'état `setting.get`, `setting.source.list` et `setting.pending.list` passent par la tâche de réglages | une latence jusqu'au lot de service suivant de la piste principale, plus le lien | un état cohérent sans seconde copie ni verrou (§11) |
@@ -1821,7 +1839,10 @@ est suivi partout (DEC-108). Aucune mesure n'est faite : les `[à mesurer]` rest
    le socle tourne sur les défauts déclarés et les règles dérivées.
 2. **Réglages de couche 0.** La façade déclare un ensemble (`EngineCoreSettings`, domaines
    `memory`, `journal`, `name`, `id`, `module`, `engine`) pour `t3dd_alloc`,
-   `t3dd_journal`, `t3dd_collections` et `t3dd_base`, et leur passe des valeurs ordinaires
+   `t3dd_journal`, `t3dd_collections` et `t3dd_base` ; à côté, `CommandCoreSettings`, les
+   réglages de `commandes.md` pour `t3dd_command` (accordé, `core.md` §3.7 et §9 ;
+   `CommandSettingsValues` à sa construction, puis `Registry::apply_settings` depuis
+   `settings_changed`, §3.3) ; elle leur passe des valeurs ordinaires
    au démarrage et à chaque version.
 3. **`settings_changed`.** Un appel facultatif de `RunningModule`, au nœud S3 (modules) du
    lot de service, avec son `ServiceContext`, quand le nœud S1 a produit une version
@@ -2112,11 +2133,14 @@ l'auteur d'un jeu.
 
 ## 14. Découpage en lots
 
-Avant le premier lot, l'agent qui conduit le chantier ajoute `t3dd_settings_macros` à
-`tools/crates.tsv` et régénère le squelette et la carte (fichiers à lui). Les versions des
-dépendances de ce design entrent dans `[workspace.dependencies]` par le lot L1, et
-seulement par lui ; `Cargo.lock` et la liste des membres se raccordent à la fusion
-(DEC-082). L1 crée l'arbre des modules de la crate, avec `src/file/mod.rs` et
+Les noms de lots des autres designs sont ceux de `docs/plan/P1-lots.md` §1. La ligne de
+`t3dd_settings_macros` dans `tools/crates.tsv` (et la carte régénérée) est écrite par
+`core-L0`, seul propriétaire de ces fichiers ; aucun squelette n'est régénéré : la crate naît
+entière dans L2, manifeste compris. **Aucun lot de ce design n'écrit
+`[workspace.dependencies]`** : les clés de ce design (`toml_edit` et, s'il les faut, `syn`,
+`quote`, `proc-macro2`) sont écrites une seule fois par la passe `core-L0b` de `core.md`,
+après les sept validations, qui recopie les versions et options du §10 ; tout lot qui en
+emploie une attend `core-L0b`. `Cargo.lock` se raccorde à la fusion (DEC-082). L1 crée l'arbre des modules de la crate, avec `src/file/mod.rs` et
 `src/commands/mod.rs` vides ; une fois L1 fusionné, ces deux dossiers passent à L3 et à L4,
 qui seuls y écrivent, avec leurs tests (`tests/files_*` à L3, `tests/commands_*` à L4). Le
 manifeste de la crate n'a qu'un propriétaire, L1 : il y déclare d'emblée toutes les
@@ -2126,17 +2150,33 @@ s'ajoute par un correctif de L1, jamais par L3 ou L4. Le manifeste de
 
 | Lot | Contenu | Fichiers possédés | Dépend de | Critère de fin |
 |-----|---------|-------------------|-----------|----------------|
-| L1 | `t3dd_settings` : déclarations, valeurs, sources (dont l'adresse `nom@piste`), profils et sélecteurs, faits, défauts dérivés et leur recalcul, limites, résolution globale et par piste, provenance, validation, réponses d'écriture, versions et tampons par piste, `SettingsPublisher`, gel ; table des machines synthétiques ; versions des dépendances | `crates/t3dd_settings/**` sauf `src/file/**`, `src/commands/**`, `tests/files_*` et `tests/commands_*` ; **le manifeste `crates/t3dd_settings/Cargo.toml`**, où L1 déclare toutes les dépendances de la crate, celles dont L3 et L4 se servent comprises (`toml_edit`, `t3dd_command`, `t3dd_reflect` et les crates du socle ; les crates du squelette existent depuis P0, une dépendance vers une crate pas encore écrite compile donc) ; lignes ajoutées à `[workspace.dependencies]` | designs dépendants validés ; `t3dd_base`, `t3dd_collections`, `t3dd_reflect` fusionnées | tests de résolution, de provenance, de profils et de limites ; `same_inputs_same_result` ; `resolves_on_synthetic_machines` ; `settings_task_allocates_nothing_in_steady_state` avec des pistes factices |
-| L2 | `t3dd_settings_macros` : `Settings`, `SettingChoice`, réglages à clé, défauts dérivés, `machine`, `scope`, `simulation`, diagnostics | `crates/t3dd_settings_macros/**` | L1 (interface publiée, DEC-082) ; `t3dd_reflect_macros` | tests de compilation réussie et refusée (dont un défaut fixe sans `machine = none`, une source scène sans `scope = track`, un type à mutabilité intérieure) ; `default_exists_once` |
-| L3 | fichiers : syntaxe par `toml_edit` et sens par le lecteur de valeurs de la réflexion, écriture, édition qui garde la forme, fichier utilisateur, migration, ligne de commande (`--set`, `nom@piste`, `--fact`), table du jeu livré (forme d'échange) | `crates/t3dd_settings/src/file/**`, `crates/t3dd_settings/tests/files_*` | L1 ; lecteur de valeurs de `t3dd_reflect` fusionné ; résultat du banc préparatoire | `parse_never_panics`, `reader_error_has_line_and_column`, `edit_keeps_comments_and_order`, `unknown_name_in_file_reported_with_line`, `user_file_migration_reports_kept_renamed_dropped` |
-| L4 | commandes `setting.*` (`scope = global`), `setting.machine.check`, sujets, codes, schéma, test `settings_coverage`, page de manuel générée `docs/manual/settings.md` | `crates/t3dd_settings/src/commands/**`, `crates/t3dd_settings/tests/commands_*`, `docs/manual/settings.md` | L1, L2 ; `t3dd_command` et `t3dd_command_macros` fusionnées, avec la phase « service » | C-9 sur `p1-simulation` ; `schema_matches_validation` ; `system_cannot_send_setting_command`, `untyped_setting_command_from_system_refused` |
+| L1 | `t3dd_settings` : déclarations, valeurs, sources (dont l'adresse `nom@piste`), profils et sélecteurs, faits, défauts dérivés et leur recalcul, limites, résolution globale et par piste, provenance, validation, réponses d'écriture, versions et tampons par piste, `SettingsPublisher`, gel ; table des machines synthétiques | `crates/t3dd_settings/**` sauf `src/file/**`, `src/commands/**`, `tests/files_*` et `tests/commands_*` ; **le manifeste `crates/t3dd_settings/Cargo.toml`**, où L1 déclare toutes les dépendances de la crate, celles dont L3 et L4 se servent comprises (`toml_edit`, `t3dd_command`, `t3dd_reflect` et les crates du socle, par `workspace = true` ; les crates du squelette existent depuis P0, une dépendance vers une crate pas encore écrite compile donc) | les six autres designs validés ; `core-L1`, `core-L4` ; `ecs-L1` ; `core-L0b` (clé `toml_edit`) | tests de résolution, de provenance, de profils et de limites ; `same_inputs_same_result` ; `resolves_on_synthetic_machines` ; `settings_task_allocates_nothing_in_steady_state` avec des pistes factices |
+| L2 | `t3dd_settings_macros` : `Settings`, `SettingChoice`, réglages à clé, défauts dérivés, `machine`, `scope`, `simulation`, diagnostics | `crates/t3dd_settings_macros/**`, manifeste compris | L1 (interface publiée, DEC-082) ; `ecs-L2` (`t3dd_reflect_macros`) ; `core-L0` (ligne de `tools/crates.tsv`) ; `core-L0b` (clés `syn`, `quote`, `proc-macro2`) | tests de compilation réussie et refusée (dont un défaut fixe sans `machine = none`, une source scène sans `scope = track`, un type à mutabilité intérieure) ; `default_exists_once` |
+| L3 | fichiers : syntaxe par `toml_edit` et sens par le lecteur de valeurs de la réflexion, écriture, édition qui garde la forme, fichier utilisateur, migration, ligne de commande (`--set`, `nom@piste`, `--fact`), table du jeu livré (forme d'échange) | `crates/t3dd_settings/src/file/**`, `crates/t3dd_settings/tests/files_*` | L1 ; `ecs-L1` (lecteur de valeurs de `t3dd_reflect`) ; résultat du banc préparatoire `prep-reglages-formats` | `parse_never_panics`, `reader_error_has_line_and_column`, `edit_keeps_comments_and_order`, `unknown_name_in_file_reported_with_line`, `user_file_migration_reports_kept_renamed_dropped` |
+| L4 | commandes `setting.*` (`scope = global`), `setting.machine.check`, sujets, codes, schéma, test `settings_coverage`, page de manuel générée `docs/manual/settings.md` | `crates/t3dd_settings/src/commands/**`, `crates/t3dd_settings/tests/commands_*`, `docs/manual/settings.md` | L1, L2 ; `commandes-L1`, `commandes-L2` (avec la phase « service ») | C-9 sur les déclarations présentes (celles de `t3dd_settings` et des crates déjà fusionnées ; C-9 sur `p1-simulation` est à L6) ; `schema_matches_validation` ; `system_cannot_send_setting_command`, `untyped_setting_command_from_system_refused` |
 | L5 | **pas un lot de ce design : une demande au lot d'outillage LT de `core.md`** (`ee9006c` §14), seul propriétaire de `xtask/**` et de `tools/check.sh`, qui l'a inscrite : `dev.hardcoded.check` (contrôle des valeurs en dur, §3.15, déclarée avec la macro des commandes), et les étapes `hardcoded` et `settings-coverage` de `tools/check.sh` | aucun fichier : ce design n'écrit ni dans `xtask/**` ni dans `tools/check.sh` ; il fournit la spécification du contrôle (§3.15) et les échantillons positifs et négatifs à tester | L4 (pour `settings-coverage`) ; amendement validé de `workspace.md` | ceux que LT tient pour cette demande : l'étape `hardcoded` **bloquante** (DEC-108, question 5), dès son entrée (choix de l'architecte, conforme à l'option (a)) : un littéral refusé fait échouer `tools/check.sh` et la CI ; taux de fausses alertes publié sur le code de P1 ; échantillons positifs et négatifs testés ; les deux étapes présentes dans `tools/check.sh --help` et dans la CI |
-| L6 | intégration : façade (gel avant les services du socle, faits du socle et de la topologie, ligne de commande, ensemble de couche 0), file des réglages et tâche de réglages (nœud S1), `settings_changed` (nœud S3), copies publiées à la naissance d'un monde et au démarrage d'un module, application des versions à l'étape 1c, copie à l'extraction du rendu, relevé des pas d'application, fichiers de réglages de `p1-simulation` | fichiers de `t3dd_engine`, `t3dd_module` et `t3dd_frame` que `core.md` et `frame.md` attribuent à ce lot ; `examples/p1-simulation/settings/**` | L1 à L4 ; lots de `core.md`, `ecs.md`, `frame.md`, `ordonnanceur.md` | `declared_default_is_running_value`, `tracks_apply_version_concurrently`, `version_applied_at_recorded_tick_on_replay`, `render_slot_keeps_its_settings`, `no_work_when_nothing_changes` sur `p1-simulation` |
+| L6 | intégration sur l'exemple : les réglages de projet de `p1-simulation`, dont ceux que `frame-L7` demande (`frame.output.rate_hz` à 120, et les autres réglages du projet que nomme `frame.md`) ; le test d'intégration de bout en bout ; C-9 sur `p1-simulation`. Le branchement du registre dans la façade, le module et la frame n'est **pas** à ce lot : il est demandé aux lots qui possèdent ces fichiers (ci-dessous) | `examples/p1-simulation/settings/project.toml` (créé vide par `core-L7`, propriétaire de l'exemple, puis à ce lot seul) ; `examples/p1-simulation/tests/settings_integration.rs` (créé par ce lot) ; aucun fichier de `t3dd_engine`, `t3dd_module` ni `t3dd_frame` | L1 à L4 ; `ecs-L8`, `core-L7`, `frame-L7` | C-9 sur `p1-simulation` ; dans `settings_integration.rs` : `declared_default_is_running_value`, `tracks_apply_version_concurrently`, `version_applied_at_recorded_tick_on_replay`, `render_slot_keeps_its_settings`, `no_work_when_nothing_changes` |
 | L7 | banc `bench/reglages` (fiche, commande, résultats), par un agent de mesures | `bench/reglages/**` | L6 | budgets de §6 et §12 mesurés et publiés |
 
 L2 peut démarrer pendant la relecture de L1 (DEC-082) ; L3 et L4 en parallèle après L1 et
 L2. Les réglages des autres designs se déclarent dans leurs propres lots, avec ce
 mécanisme, une fois L1 et L2 fusionnés.
+
+**Ce que ce design demande aux lots qui possèdent la façade, le module et la frame** (le
+branchement du registre ; ce n'était pas à L6, qui ne possède aucun de leurs fichiers). Chacun
+l'écrit dans son propre code, avec l'interface publiée de `t3dd_settings` (L1) :
+
+| Lot | Ce qui lui est demandé | Où ce design le décrit |
+|-----|------------------------|------------------------|
+| `core-L7` (façade, `t3dd_engine`) | lecture des faits du socle et de la topologie, dont les quatre dossiers de l'utilisateur ; ligne de commande (`--set`, `--settings-file`, `--fact`) ; ensembles `EngineCoreSettings` et `CommandCoreSettings`, valeurs passées à la construction (`CommandSettingsValues` pour `t3dd_command`), puis `Registry::apply_settings` depuis `settings_changed` ; lecture des fichiers et gel avant les services du socle ; registre passé au conducteur ; profil de lancement | §3.3, §3.6, §3.11, §3.12, §13 (attendu de `core.md`, points 1, 2, 4, 6, 7) |
+| `core-L6` (`t3dd_module`) | `settings_changed` des modules au nœud S3, seulement pour les ensembles changés, et au `start` avec tous les champs marqués ; copies publiées insérées au `start` d'un module et retirées à son `stop` ; annuaire des modules pour `command.module_absent` | §3.10, §13 (attendu de `core.md`, points 3, 5, 9) |
+| `frame-L1` (temps et pistes) | entrée « version v » dans la file datée de chaque piste, datée au premier pas non commencé, forcée au pas relevé au rejeu ; `frame.sim.rate_hz` en `reload(resource("track_clock"))` et défauts `auto` qui suivent | §3.10, §13 (attendu de `frame.md`, points 1, 4) |
+| `frame-L3` (graphe du pas et service) | nœud S1 « registre des réglages » (la tâche de réglages) et nœud S3 du lot de service ; `track_born(track, scene)` et `track_removed(track)` au nœud S2, copies publiées insérées avant le pas 0 ; application de la version à l'étape 1c de la frontière | §3.9, §3.10, §13 (attendu de `frame.md`, points 1, 2, 6) |
+| `frame-L4` (publication) | copie, à l'extraction, des ensembles lus par la préparation du rendu dont la marque de version a avancé | §3.9, §13 (attendu de `frame.md`, point 3) |
+| `frame-L6` (commandes et réglages de la frame) | pas de commande `frame.set_fixed_step` qui doublerait `setting.set` | §13 (attendu de `frame.md`, point 5) |
+
+Ce qui est demandé à `frame-L7` en retour : rien d'écrit dans `settings/project.toml` ; son test
+de rejeu passe ses valeurs par la source session, et L6 les écrit au projet.
 
 ## 15. Amendements
 

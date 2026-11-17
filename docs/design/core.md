@@ -746,7 +746,12 @@ aussi un travail du lot de service.
    système : table de `reglages.md` §3.6), sans `unsafe` ni dépendance ; un dossier que le
    système ne donne pas est un fait **absent**, jamais deviné.
 2. La façade déclare l'ensemble `EngineCoreSettings` (domaines `memory`, `journal`, `name`,
-   `id`, `module`, `engine` : au singulier, grammaire de `commandes.md` §9.3) pour les crates de couche 0 ; le journal et la mémoire tournent
+   `id`, `module`, `engine` : au singulier, grammaire de `commandes.md` §9.3) pour les crates de couche 0,
+   et, à côté, l'ensemble `CommandCoreSettings` : les réglages de `commandes.md` §9.4 des
+   domaines `command`, `job`, `event`, `session`, `script`, `gesture`, `confirmation`,
+   `history` et `persist`, pour `t3dd_command`, qui les reçoit en valeurs ordinaires
+   (`CommandSettingsValues`, passée à `RegistryBuilder::new` à sa construction ; §9, « Les
+   réglages de `t3dd_command` ») ; le journal et la mémoire tournent
    d'abord sur les **défauts déclarés** (et les règles `derived`).
 3. `declare` de chaque module présent, dans l'ordre du tri : pur et bref, il n'a besoin
    d'aucun worker.
@@ -2006,6 +2011,20 @@ source ; un réglage « à clé » (`<canal>`, `<nom>`) se déclare une fois pou
 Ces réglages forment l'ensemble `EngineCoreSettings` que la façade déclare pour les crates de
 couche 0 (§3.7) ; c'est la façade qui leur passe des valeurs ordinaires.
 
+**Les réglages de `t3dd_command`** (proposition de l'agent qui conduit, acceptée). `t3dd_settings`
+dépend de `t3dd_command` : `t3dd_command` ne peut donc pas déclarer ses réglages par le
+mécanisme de `reglages.md` sans cycle. La façade (`t3dd_engine`, lot L7) les déclare — tels que
+`commandes.md` §9.4 les définit : noms de leurs domaines (`command`, `job`, `event`, `session`,
+`script`, `gesture`, `confirmation`, `history`, `persist`), défauts, bornes, portée, prise
+d'effet — dans l'ensemble **`CommandCoreSettings`**, à côté d'`EngineCoreSettings`. Deux points
+d'entrée dans `t3dd_command`, définis par `commandes.md` §4 : la structure de valeurs
+ordinaires **`CommandSettingsValues`**, passée à `RegistryBuilder::new` à la construction du
+registre ; et **`Registry::apply_settings`**, que la façade appelle depuis son
+`settings_changed`, au nœud S3 du lot de service, avec les valeurs de la nouvelle version et
+l'ensemble des champs changés (la prise d'effet `next_boundary` vaut à la frontière suivante).
+`t3dd_command` ne dépend jamais de `t3dd_settings` ; `t3dd_link` et l'outil `t3dd` déclarent
+les leurs eux-mêmes (`commandes.md` §9.4).
+
 **La cadence du monde (DEC-116).** Le monde d'un nouveau jeu avance 120 fois par seconde
 (défaut de `frame.md`, réglable). Aucun défaut de ce design n'est exprimé à 60 Hz, en nombre
 de pas par seconde ni en durée de pas : aucun ne change. Ce qui suit le pas le suit de
@@ -2284,8 +2303,8 @@ Bibliothèques retenues qui contiennent du `unsafe` :
 
 | Critère | Comment il est mesuré | Banc ou test | Seuil |
 |---------|-----------------------|--------------|-------|
-| `C-2`, garde globale | allocateur de comptage de tout le processus (`stats_alloc` ou `cap`, Q-E1) installé dans le binaire de test (`counting`), fenêtre ouverte du début à la fin d'une frame de `p1-simulation` après échauffement (`AllocationWindow`), services de fond coupés par réglage pour ce test seulement | `bench/alloc-frame` (test bloquant + banc) | 0 allocation |
-| `C-2`, par thread | binaire de test à part avec `allocation-counter` : l'ordonnanceur enveloppe chaque tâche de la frame dans une portée de comptage (sonde du mode de test) ; les threads hors de la frame (point d'entrée de `commandes.md`, services) ne sont pas comptés. Il nomme la tâche fautive et sert le test `boundary_allocates_nothing` de `commandes.md` | test bloquant | 0 allocation par tâche de la frame |
+| `C-2`, garde globale | allocateur de comptage de tout le processus (`stats_alloc` ou `cap`, Q-E1) installé dans le binaire de test (`counting`), fenêtre ouverte du début à la fin d'une frame de `p1-simulation` après échauffement (`AllocationWindow`), services de fond coupés par réglage pour ce test seulement | test bloquant dans le workspace : `examples/p1-simulation/tests/alloc_frame.rs` (L7), passé par `tools/check.sh` ; banc `bench/alloc-frame` (L9) pour la publication | 0 allocation |
+| `C-2`, par thread | binaire de test à part avec `allocation-counter` : l'ordonnanceur enveloppe chaque tâche de la frame dans une portée de comptage (sonde du mode de test) ; les threads hors de la frame (point d'entrée de `commandes.md`, services) ne sont pas comptés. Il nomme la tâche fautive et sert le test `boundary_allocates_nothing` de `commandes.md` | test bloquant : `examples/p1-simulation/tests/alloc_per_task.rs` (L7) | 0 allocation par tâche de la frame |
 | allocations des services, rien de caché | services **allumés** (pression, vidage du journal, minuteurs), 60 s de `p1-simulation` : allocations par seconde hors du graphe de frame, **par service** (la file de service, en mode diagnostic sur un seul thread, relève le compteur avant et après chaque tâche de service) et **par thread** (nom du thread de service sur lequel elles tombent) | `bench/alloc-frame`, publié à chaque rapport | publié ; aucune n'est sur un worker du graphe de frame |
 | coût nul des compteurs | le même test compte les opérations sur les compteurs d'étiquette pendant la frame | test | 0 |
 | journal sans allocation | 10⁶ écritures depuis autant de threads que la machine a de cœurs (12 sur la machine de référence) dans la fenêtre | test | 0 allocation, aucune perte sous la capacité |
@@ -2358,9 +2377,10 @@ plages disjointes de `split`, unicité sur 10⁷), `SequencedRing` (lecteurs con
 voient jamais un enregistrement à moitié écrit), journal (perte comptée quand un anneau est
 plein), tri des modules (départage déterministe, domaines en double refusés).
 
-Exemple : `examples/p1-simulation`, partagé par les designs de P1 ; ce design y apporte
+Exemple : `examples/p1-simulation`, partagé par les designs de P1 ; ce design le crée et en
+possède le manifeste, `main.rs`, le `README.md` et les tests C-2 (lot L7, §14), et y apporte
 l'installation de l'allocateur, la liste générée des modules, `memory.*`, `journal.*` et
-`module.*`.
+`module.*`. Les bancs de ce §12 sont au lot L9.
 
 ## 13. Écarts, risques, questions ouvertes
 
@@ -2393,6 +2413,8 @@ résultats de ses bancs préparatoires (DEC-107), et ses `[à mesurer]` restent 
 | Relecture du banc `prep-memoire` : la règle de Q-A4 ne pouvait pas se calculer sous macOS (avec « réutilisable », le résident ne rend rien) | Q-A4 se lit sur ce qui quitte l'empreinte en restant résident, et sur la part que macOS en tient pour reprenable (`Reclaimable` de `/usr/bin/footprint`, relevé à ajouter au banc) ; seuils : 90 % reprenable, sans objet sous 10 % ; `memory.status` sous macOS compte l'empreinte | §2 (`Q-6`), §12 (Q-A4) ; demande du banc (`docs/plan/P1-bancs-preparatoires/core.md`, Q-A4) |
 | Rotation `wide` de DEC-123 mesurée (`bench/resultats/P1/prep-maths-rotation.json`, commit `7cc865a`, Rust 1.100.0, au repos selon le banc) | la rotation en série prend `wide` : `f32x4` (1,82 à 2,03 fois la méthode réécrite, 3,73 à 4,11 fois glam) et `f64x2` (1,32 à 1,36 ; 1,78 à 1,87), hors du bruit aux quatre tailles ; la rotation isolée reste la méthode réécrite ; la lecture « dans le bruit, la méthode réécrite reste » tombe, sans objet | §3.11 (en tête, 3.11.2, 3.11.3, 3.11.4), §10, §12, §14 (L2) |
 | Demande de l'architecte de `workspace.md` (amendement pour LT, sa question A3) | LT possède aussi `.github/workflows/ci.yml`, `bench/shared/**`, la ligne `members` du `Cargo.toml` racine (raccordée à la fusion, DEC-082) et les tests de listes de variables des bancs ; LT se livre en six passes LT1 à LT6 avec leurs attentes ; `dev.math_usage.measure` défini (éléments publics de `t3dd_math` nommés par crate, et ceux que personne ne nomme) ; deux points signalés : `bench/shared` tenu aussi par les lots de bancs en cours, et la section « Licences » de `tools/check-conformite.sh` que LT4 supprime | §3.11.4, §9, §14 (LT et texte qui suit) |
+| Plan des lots de P1 (`docs/plan/P1-lots.md` §3.3, §4), décisions de l'agent qui conduit | L0 inscrit les six crates de P1 absentes de `tools/crates.tsv` (dont `t3dd_settings_macros`) et attend `core.md` et `commandes.md` validés (#1, #3) ; **L0b** nouveau : seul auteur avec L0 de `[workspace.dependencies]` pour P1, clés des cinq autres designs, après les sept validations, sans bloquer L1 (#13) ; L1 nomme `TickIndex` et `TrackId` (#4) ; L5 « réveil armé » (#22) ; L6 attend `ordonnanceur-L4`, `ecs-L6`, `frame-L3`, `commandes-L2`, `reglages-L2` et prend `module_change_waits_for_graphs`, `stopped_module_node_plans_nothing` (#5) ; L7 crée l'ordonnanceur et attache le conducteur (#23), possède `examples/p1-simulation` (manifeste, `main.rs`, `README.md`, entrée `members`, tests C-2 `tests/alloc_frame.rs` et `tests/alloc_per_task.rs`) et crée vides les fichiers des autres lots, table au §14 (#14, #18) ; L8 ne dépend plus de l'outil `t3dd` (#6) ; **L9** nouveau : les quatre bancs (#14) ; réglages de `t3dd_command` déclarés par la façade (#20, acceptée) | §3.7, §9, §12, §14 |
+| Alignement de `commandes.md` (#20, son §4, §9.4, §14) | l'ensemble déclaré par la façade pour `t3dd_command` s'appelle `CommandCoreSettings` (domaines `command`, `job`, `event`, `session`, `script`, `gesture`, `confirmation`, `history`, `persist`) ; ses deux points d'entrée : `CommandSettingsValues` passée à `RegistryBuilder::new`, `Registry::apply_settings` appelée depuis `settings_changed` au nœud S3 ; L7 crée vides aussi les trois fichiers de `commandes-L8` dans l'exemple (`tests/commands_end_to_end.rs`, `tests/shipped_outputs.rs`, `scripts/commandes-demo.jsonl`) | §3.7, §9, §14 |
 | demandes de `commandes.md` à la même date (DEC-110, DEC-113, son §13) | `project.module.list`, `describe`, `set` ; clé `default-only-in` ; les explications des commandes rattachées à `t3dd-test`, et dites par `check_presence` ; classes de `suggest`, `check`, `check_presence` : `control`, puisqu'elles lancent `cargo`, un processus qui écrit sur le disque (décision de l'agent qui conduit) | §3.2, §3.6, §9 |
 
 **Écarts au brief.**
@@ -2623,18 +2645,41 @@ du système égale mimalloc (Q-A1), garder ou non la dépendance imposée.
 
 | Lot | Contenu | Fichiers possédés | Dépend de | Critère de fin |
 |-----|---------|-------------------|-----------|----------------|
-| L0 inscription | les quatre crates nouvelles, et `t3dd_link` (demande de `commandes.md` `1a9ad54`), inscrites au découpage ; les dépendances de ce design et celles de `commandes.md` (versions de son §10) déclarées pour le workspace | `tools/crates.tsv` (les cinq lignes), `docs/architecture/crates.md` (régénéré par `tools/gen-carte-crates.sh`), les sections « Foundation » et « Commands » de `[workspace.dependencies]` du `Cargo.toml` racine | design validé ; le lot `lot/P1-toolchain-1-100` fusionné (DEC-118) ; fait par l'agent qui conduit le chantier ou un implémenteur, avant les autres | résolution et `cargo-deny` refaits avec Rust 1.100, versions de §10 corrigées si la résolution change ; `tools/check.sh` passe |
-| L1 base | handles et leur forme textuelle, `StableId`, `IdSource`, temps et `UtcClock`, erreurs, `EncodedArgs` et `ErrorMessage` | `crates/t3dd_base/**` | L0 | tests de §12 propres à la crate ; **aucune dépendance** |
+| L0 inscription | les quatre crates nouvelles de ce design, `t3dd_link` (demande de `commandes.md` `1a9ad54`) et `t3dd_settings_macros` (`reglages.md`), inscrites au découpage : ce sont les six crates de P1 absentes de `tools/crates.tsv` (relevé du 2026-11-17 : `t3dd_collections`, `t3dd_journal`, `t3dd_module`, `t3dd_project`, `t3dd_link`, `t3dd_settings_macros`) ; dans `[workspace.dependencies]`, les clés de ce design et de `commandes.md` (versions de leurs §10), `serde` comprise, en **remplaçant** celles déjà présentes (`serde`, `clap`, `rmcp`, `schemars`) | `tools/crates.tsv` (les six lignes), `docs/architecture/crates.md` (régénéré par `tools/gen-carte-crates.sh`), les sections « Foundation » et « Commands » de `[workspace.dependencies]` du `Cargo.toml` racine | `core.md` **et** `commandes.md` validés ; le lot `lot/P1-toolchain-1-100` fusionné (DEC-118) ; fait par un implémenteur, avant les autres | résolution et `cargo-deny` refaits avec Rust 1.100, versions de §10 corrigées si la résolution change ; `tools/check.sh` passe |
+| L0b dépendances de P1 | **seul auteur, pour P1, de ce qui reste de `[workspace.dependencies]`** : les clés de `ordonnanceur.md`, `ecs.md`, `frame.md`, `reglages.md` et `scene.md` (leurs §10), une seule fois chacune — `syn`, `quote`, `proc-macro2`, `toml_edit`, `atomic_refcell`… comprises, et les épinglages que `scene.md` demande (`toml_parser`, `toml_writer` sur les versions que tire `toml_edit`) ; aucun autre lot, ni l'agent qui conduit, n'écrit dans cette table pendant P1 | une section par design de `[workspace.dependencies]` du `Cargo.toml` racine (« Scheduler », « ECS », « Frame », « Settings », « Scene ») | L0 ; **les sept designs de P1 validés** | résolution et `cargo-deny` refaits ; aucune clé écrite deux fois ; `tools/check.sh` passe |
+| L1 base | handles et leur forme textuelle, `StableId`, `IdSource`, temps et `UtcClock`, `TickIndex`, `TrackId`, erreurs, `EncodedArgs` et `ErrorMessage` | `crates/t3dd_base/**` | L0 | tests de §12 propres à la crate ; **aucune dépendance** |
 | L2 maths | nos types (stockés et enveloppes sur glam), projections, volumes et intersections, couleurs, suites, séries (`wide` pour M1 `f32` et `f64`, M5 `f32`, M6 `f32`, M7 `f32`, M8 `f32` et `f64`, M9, DEC-123 ; glam AoS ailleurs ; et la rotation M4-rotate en série, `f32x4` et `f64x2`, mesurée par `prep-maths-rotation.json`) ; **les quatre méthodes réécrites** (DEC-122, §3.11.4, « Les méthodes réécrites ») : rotation par un quaternion (`f32`, `f64`), test rayon contre boîte, marge sphère contre frustum et normalisation en `f32`, écrites chez nous sous nos noms, sur nos types, sans code de Trillion3D ; slerp et interpolation sur glam ; ni voie exacte ni valeurs de référence du web ; rien d'`ultraviolet` | `crates/t3dd_math/**` | L0 ; réponses de `prep-maths` (reçues, §3.11.3) | règles de §3.11 ; tests d'exactitude propres à nos fonctions ; `bench/maths-enveloppe` dans le bruit pour les enveloppes, et la vitesse des méthodes réécrites publiée (§12) ; la relecture de conformité vérifie qu'aucune méthode réécrite ne reprend un code, un nom ou un commentaire de Trillion3D, ni rien qu'elle tiendrait d'Unreal (DEC-071) ; aucune dépendance vers `trillion3d-math` |
 | L3 mémoire | allocateur global, `WorkerArena` et `TaskScratch`, `FrameBuffer`, `Pool` par blocs, étiquettes, lectures de la machine (§6.3), pression et sa simulation, option `counting` | `crates/t3dd_alloc/**` | L1 ; réponses de `prep-memoire` | tests de §12 propres à la crate ; test de compilation qui doit échouer (E0521) ; lectures testées sur la CI des trois systèmes |
 | L4 collections | la crate entière, manifeste compris : `FastMap`, noms internés et `find_name`, `BoundedQueue`, `SpscRing`, `SequencedRing`, `InlineVec`, `BitSet`, `ContentHash` | `crates/t3dd_collections/**` | L0, L1, L3 | tests ; lecteurs concurrents et test `loom` de `SequencedRing` ; zéro allocation des files |
-| L5 journal | la crate entière, manifeste compris : `journal!`, anneaux par thread, service, historique numéroté, lecture, réveil au repos | `crates/t3dd_journal/**` | L4 | test « journal sans allocation » ; `bench/journal` |
-| L6 modules | la crate entière, manifeste compris : `PresentModule`, `KnownModule`, `ModuleDefinition`, déclarations, tri, démarrage en parallèle à sorties privées, allumage, état et historique | `crates/t3dd_module/**` | L1, L4 ; designs `ordonnanceur.md`, `ecs.md`, `frame.md`, `commandes.md`, `reglages.md` validés et leurs crates livrées | tests d'ordre (100 lancements), d'échec, de module éteint |
-| L7 façade | `t3dd_engine`, graine de session, faits de la machine poussés au registre (dont les quatre dossiers de l'utilisateur, absents quand le système n'en donne pas), commandes de ce design, branchement de `p1-simulation` sur l'allocateur, la liste des modules et la marque | `crates/t3dd_engine/**`, `examples/p1-simulation/src/engine_modules.rs` (généré) | L5, L6, L8 ; l'exemple créé par le design qui le porte | C-2 (les deux tests) sur `p1-simulation` ; `project.module.check_presence` ; taille de l'annuaire relevée |
-| L8 projet | la crate entière, manifeste compris : logique des commandes `project.*` de l'outil `t3dd` (liste et description des modules pour la fenêtre de l'éditeur, ajout, retrait avec `cascade`, marque `only_in` à trois valeurs et marque par défaut d'un module, options `t3dd-development` et `t3dd-test`, génération et vérification de la liste, marque de construction, catalogue enrichi, preuve de présence, suggestions dont les modules par défaut absents) | `crates/t3dd_project/**` | L0, L1, L4 ; l'outil `t3dd` (`commandes.md`) pour s'y brancher | tests sur un jeu d'essai avec et sans un module, dans les trois sorties (développement, « test », « production ») ; chaque action de la fenêtre des modules (§9 « Dans l'éditeur ») jouée par sa commande |
+| L5 journal | la crate entière, manifeste compris : `journal!`, anneaux par thread, service, historique numéroté, lecture, réveil armé (§3.5) | `crates/t3dd_journal/**` | L4 | test « journal sans allocation » ; le banc `bench/journal` est à L9 |
+| L6 modules | la crate entière, manifeste compris : `PresentModule`, `KnownModule`, `ModuleDefinition`, déclarations, tri, démarrage en parallèle à sorties privées, allumage, état et historique ; les tests `module_change_waits_for_graphs` et `stopped_module_node_plans_nothing` (repris d'`ordonnanceur.md` et de `frame-L3` : `t3dd_module` dépend de `t3dd_frame`, pas l'inverse) | `crates/t3dd_module/**` | L1, L4 ; `ordonnanceur-L4`, `ecs-L6`, `frame-L3`, `commandes-L2`, `reglages-L2` | tests d'ordre (100 lancements), d'échec, de module éteint ; `module_change_waits_for_graphs`, `stopped_module_node_plans_nothing` |
+| L7 façade | `t3dd_engine`, graine de session, faits de la machine poussés au registre (dont les quatre dossiers de l'utilisateur, absents quand le système n'en donne pas), réglages de couche 0 et de `t3dd_command` (§9), **création de l'ordonnanceur et attache du conducteur** (`ordonnanceur.md` §14), commandes de ce design ; **l'exemple `examples/p1-simulation`** : il le crée, le branche sur l'allocateur, la liste des modules et la marque, et crée vides les fichiers des autres lots (table ci-dessous) ; la partie « test bloquant » de C-2 | `crates/t3dd_engine/**` ; `examples/p1-simulation/Cargo.toml` (toutes les dépendances de l'exemple déclarées d'emblée ; une dépendance qui manque s'ajoute par un correctif de L7, jamais par un autre lot), `src/main.rs`, `README.md`, `src/engine_modules.rs` (généré), `tests/alloc_frame.rs`, `tests/alloc_per_task.rs` ; l'entrée de l'exemple dans la ligne `members` du `Cargo.toml` racine ; les coquilles des autres lots jusqu'à sa fusion | L5, L6, L8 ; `ordonnanceur-L5` (sonde d'allocation, pour C-2 par tâche) ; `frame-L3` | C-2, les deux tests (`tests/alloc_frame.rs`, `tests/alloc_per_task.rs`), sur `p1-simulation` ; `project.module.check_presence` ; taille de l'annuaire relevée |
+| L8 projet | la crate entière, manifeste compris : logique des commandes `project.*` de l'outil `t3dd` (liste et description des modules pour la fenêtre de l'éditeur, ajout, retrait avec `cascade`, marque `only_in` à trois valeurs et marque par défaut d'un module, options `t3dd-development` et `t3dd-test`, génération et vérification de la liste, marque de construction, catalogue enrichi, preuve de présence, suggestions dont les modules par défaut absents) | `crates/t3dd_project/**` | L0, L1, L4 (pas l'outil `t3dd` : c'est lui qui se branche sur cette crate, `commandes-L6`) | tests sur un jeu d'essai avec et sans un module, dans les trois sorties (développement, « test », « production ») ; chaque action de la fenêtre des modules (§9 « Dans l'éditeur ») jouée par sa commande |
+| L9 bancs | les quatre bancs de ce design, par un agent de mesures : `bench/alloc-frame` (C-2 publié, en plus des tests bloquants de L7), `bench/journal`, `bench/maths-enveloppe` (enveloppes et méthodes réécrites, §3.11.4), `bench/demarrage` | `bench/alloc-frame/**`, `bench/journal/**`, `bench/maths-enveloppe/**`, `bench/demarrage/**` | L7 ; `frame-L7` (régime établi de l'exemple) | chiffres et seuils de §12 publiés, avec la machine, la commande et le commit |
 | LT outillage | **le seul lot qui écrit `xtask/**` et `tools/check.sh`** (tranché avec `commandes.md`) ; il reçoit des autres designs des **demandes**, qu'il implémente : de ce design, les contrôles de §3.6 dans `dev.crate_graph.check` (dont les marques `only_in` et la dépendance refusée vers `trillion3d-math`), le **contrôle des features propres à une plateforme** (DEC-117 : la marque du manifeste lue, la feature activée seulement sur ses plateformes dans `tools/check.sh` et la CI, toute autre feature construite sur les trois systèmes), `dev.math_api.check`, `dev.math_usage.measure`, la feature `instrumentation-on-demand` de `t3dd_profiling`, et l'étape qui lance `t3dd project.module.check` et `check_presence` sur `p1-simulation` ; de `commandes.md` (`1a9ad54`, §13) : les commandes `dev.*` déclarées avec sa macro, `cargo xtask catalog` et `cargo xtask call`, le portage de `bench/temps-de-build/measure.sh` (DEC-100) en `dev.build_time.run_series`, l'étape `command-parity`, la page `docs/manual/workspace-tools.md` mise à jour ; de `reglages.md` (son L5) : `dev.hardcoded.check` et les étapes `hardcoded` et `settings-coverage` ; les reports inscrits pour le contrôle de conformité dans `docs/plan/ETAT.md` (lots `P1-conformity-script-fixes` et `P1-conformity-quoted-names`) ; de tout autre design, ce qu'il y inscrit de la même façon | `xtask/**`, `tools/check.sh`, `tools/check-conformite.sh` (hors de sa section « Licences », qui reste au lot de la CI de P0), `crates/t3dd_profiling/**`, `bench/temps-de-build/**`, `docs/manual/workspace-tools.md`, `.github/workflows/ci.yml`, `bench/shared/**`, la ligne `members` du `Cargo.toml` racine (raccordée à la fusion par l'agent qui conduit le chantier, DEC-082), et les tests de listes de variables des projets de `bench/` (`the_lists_shared_with_xtask_are_the_same`, `the_variable_lists_follow_xtask` et leurs pareils, dans `bench/*/src/main.rs`), retirés avec leurs copies (`workspace.md` §15.5) | amendement validé de `docs/design/workspace.md` ; L0 ; pour chaque demande, le lot qui fournit ce qu'elle appelle (L7 et L8 pour l'étape `project.module.*`, L1 et L2 de `commandes.md` pour les commandes `dev.*`) ; passe par passe, les attentes de `workspace.md` §14 (ci-dessous) | contrôles de §12 ; chaque étape demandée présente dans `tools/check.sh --help` et dans la CI ; ceux de chaque passe (`workspace.md` §14) |
 
-L1 et L2 partent en parallèle ; L3 attend L1 ; L4 attend L3 ; L5 attend L4 ; L8 attend L4.
+**Les fichiers de l'exemple que L7 crée vides** (une fonction d'entrée vide et un commentaire
+de module, appelés par `main.rs` avec une signature que fixe la façade) ; chacun appartient,
+dès la fusion de L7, au lot nommé, et L7 n'y touche plus :
+
+| Fichier | Lot propriétaire |
+|---------|------------------|
+| `examples/p1-simulation/src/world_demo/mod.rs` | `ecs-L8` |
+| `examples/p1-simulation/src/scene_demo/mod.rs` | `scene-L7` |
+| `examples/p1-simulation/scenes/` (dossier, porté par un fichier vide `scenes/.gitkeep`) | `scene-L7` |
+| `examples/p1-simulation/src/output_stage.rs` | `frame-L7` |
+| `examples/p1-simulation/settings/project.toml` | `reglages-L6` |
+| `examples/p1-simulation/tests/commands_end_to_end.rs` | `commandes-L8` |
+| `examples/p1-simulation/tests/shipped_outputs.rs` | `commandes-L8` |
+| `examples/p1-simulation/scripts/commandes-demo.jsonl` | `commandes-L8` |
+
+`frame-L7` crée lui-même ses fichiers neufs de l'exemple (`scripts/frame-replay.jsonl`,
+`tests/replay.rs`), que L7 ne touche pas. `ecs-L8`, `frame-L7`,
+`scene-L7`, `reglages-L6` et `commandes-L8` attendent la fusion de L7.
+
+L0b ne bloque pas L1 : L1 à L4 et L8 ne prennent que des clés de L0 ; tout lot qui emploie
+une clé de L0b l'attend (les lots des cinq autres designs, `commandes-L2` pour `syn`, `quote`,
+`proc-macro2`, et LT4 pour `toml_parser` et `syn`). L1 et L2 partent en parallèle ; L3 attend L1 ; L4 attend L3 ; L5 attend L4 ; L8 attend L4.
 L6 et L7 attendent les autres designs de P1. **LT se livre en six passes, LT1 à LT6, jamais en
 parallèle avec lui-même** (détail, fichiers et critères : `docs/design/workspace.md` §14),
 chacune partie de `develop` après la fusion de la précédente, sur sa propre branche, relue,
@@ -2645,7 +2690,7 @@ contrôlée et fusionnée avant que la suivante parte :
 | LT1 graphe et features | contrôles de §3.6, features propres à une plateforme (DEC-117), `instrumentation-on-demand` | ce design et `workspace.md` validés ; L0 |
 | LT2 série et bancs | `bench-runner` (`bench/shared`) membre du workspace, listes de variables uniques, `dev.build_time.run_series` (fin de `measure.sh`), étape `bench` en Rust ; la ligne `members` et les tests de listes des bancs | LT1 ; `serde_json` déclaré par L0 (section « Commands ») |
 | LT3 commandes `dev.*` | macro de `commandes.md`, `catalog`, `call`, `dev.math_api.check`, `dev.math_usage.measure`, étapes `command-parity` et `math-api` | LT2 ; L1 et L2 de `commandes.md` |
-| LT4 conformité en Rust | `dev.conformity.check`, ses reports (`ETAT.md`), corpus de cas | LT3 ; `toml_parser` et `syn` déclarés (L0 de `reglages.md` ou de `scene.md`) ; réponses A1, A2, A6 de `workspace.md` |
+| LT4 conformité en Rust | `dev.conformity.check`, ses reports (`ETAT.md`), corpus de cas | LT3 ; `toml_parser` et `syn` déclarés (L0b) ; réponses A1, A2, A6 de `workspace.md` |
 | LT5 réglages | `dev.hardcoded.check`, étapes `hardcoded` et `settings-coverage` | LT4 ; L1 à L4 de `reglages.md` |
 | LT6 modules | étape `module-presence` (`project.module.check`, `check_presence` sur `p1-simulation`) | LT5 ; L7 et L8 de ce design ; `t3dd_cli` (`commandes.md`) |
 
@@ -2661,11 +2706,13 @@ cette section à la suppression est à dire par `workspace.md`.
 crate nouvelle naît entière, manifeste et `src/lib.rs` compris, dans le lot qui la possède
 (L4, L5, L6, L8) ; tant qu'elle n'existe pas, sa ligne de `tools/crates.tsv` est seule, ce que
 les contrôles admettent (ils vérifient les crates présentes contre la table, pas l'inverse,
-`tools/check-conformite.sh`, étape 4). Parmi les lots de ce design, deux touchent le
-`Cargo.toml` racine, chacun sa partie : L0 ses sections de `[workspace.dependencies]`, LT2
-la ligne `members` (`bench/shared` y entre) ; le motif `crates/*` des membres prend chaque
-crate à sa naissance ; les
-sections d'autres designs (« Scheduler » d'`ordonnanceur.md`…) sont à leur L0 ; `Cargo.lock` est raccordé par l'agent qui conduit le chantier à chaque fusion
+`tools/check-conformite.sh`, étape 4). Parmi les lots de ce design, quatre touchent le
+`Cargo.toml` racine, chacun sa partie et jamais deux à la fois : L0 les sections
+« Foundation » et « Commands », L0b les sections des cinq autres designs (seul auteur de
+`[workspace.dependencies]` pour P1 avec L0 : aucun autre lot, ni l'agent qui conduit, n'y
+écrit) ; L7 et LT2 la ligne `members`, chacun **son entrée** (l'exemple, `bench/shared`),
+raccordée à la fusion par l'agent qui conduit le chantier (DEC-082) ; le motif `crates/*`
+des membres prend chaque crate à sa naissance ; `Cargo.lock` est raccordé par l'agent qui conduit le chantier à chaque fusion
 (DEC-082). Les autres designs n'écrivent ni `xtask/**` ni `tools/check.sh` : ils y inscrivent
 des demandes au lot LT.
 
