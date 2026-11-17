@@ -219,9 +219,11 @@ Deux options : **`t3dd-development`**, que l'outil `t3dd` active pour tout build
 développement ; **`t3dd-test`**, que `t3dd-development` implique et que la préparation en
 sortie « test » active seule. La sortie « production » n'active aucune des deux. Un module
 marqué `development` dépend de `t3dd-development`, un module marqué `test` de `t3dd-test`.
-L'auteur choisit la sortie à chaque préparation (P7) ; il ajuste la marque module par module
-par `project.module.set` (§9), ou par la fenêtre des modules de l'éditeur (DEC-110, §9
-« Dans l'éditeur »).
+L'auteur choisit la sortie à chaque préparation (P7). DEC-113 veut aussi qu'il puisse
+« ajuster module par module » : **lecture des architectes, à confirmer par le mainteneur**,
+il ajuste en changeant la marque d'un module dans le projet, par `project.module.set` (§9) ou
+par la fenêtre des modules de l'éditeur (DEC-110, §9 « Dans l'éditeur »), et non par une
+option de préparation propre à chaque module.
 
 **La marque par défaut d'un module à sa prise.** Un module peut la déclarer dans son
 manifeste, `default-only-in` (§3.6, point 1) ; `link` y écrit `test`. `project.create` et
@@ -2005,7 +2007,7 @@ Bibliothèques retenues qui contiennent du `unsafe` :
 | **Noms internés insensibles à la casse, en double table** | comme chez Unreal | double mémoire et double recherche (`core-memoire-conteneurs.md` §12) ; normaliser à la surface suffit |
 | **Publier la bibliothèque de maths de Trillion3D sous une licence permissive et la prendre en dépendance** (conseil de la quatrième passe, question 1 du §13) | une version fixée, une seule crate qui en dépend | le mainteneur a choisi de la verser (DEC-109) : le code entre sous nos noms et nos règles, chaque emprunt relu, aucune dépendance hors du dépôt, et rien de ce qu'elle tiendrait d'Unreal ne peut entrer par une mise à jour (§3.11.4) |
 | **Une seule option `t3dd-development` pour tout ce qui ne va pas dans le jeu livré** (quatrième passe) | une marque à deux valeurs, plus simple | ne distingue pas les deux sorties « test » et « production » de DEC-113 : le pilotage (`link`) doit rester dans un jeu de test et partir d'un jeu de production ; d'où la marque `test` et l'option `t3dd-test` (§3.2) |
-| **Une option du jeu par module marqué** (`t3dd-dev-<module>`, envisagée à la cinquième passe) | ajuster chaque préparation module par module | la marque, changée par `project.module.set` ou dans la fenêtre des modules, ajuste déjà module par module ; une option par module multiplie les combinaisons à construire et à prouver (DEC-099) pour un réglage que la marque tient (`commandes.md` §3.2.3) |
+| **Une option du jeu par module marqué** (`t3dd-dev-<module>`, envisagée à la cinquième passe) | ajuster chaque préparation module par module | écartée **sous réserve** : elle tient à la lecture de « ajuster module par module » (DEC-113) par les architectes, à confirmer par le mainteneur (§3.2). Si cette lecture tient, la marque, changée par `project.module.set` ou dans la fenêtre des modules, ajuste déjà module par module, et une option par module multiplie les combinaisons à construire et à prouver (DEC-099) ; si le mainteneur veut ajuster une préparation sans toucher au projet, cette alternative revient (`commandes.md` §3.2.3) |
 | **Promettre des temps de compilation avant la mesure** (conseil de la quatrième passe, question 5 du §13) | un objectif écrit dès le design | sans mesure sur du vrai code, un chiffre n'est qu'une supposition ; le mainteneur veut le plus rapide possible, avec des seuils fixés au rapport de P1 après la première mesure (DEC-111) |
 | **Laisser la lumière indirecte hors du jeu de modules par défaut** (conseil de la quatrième passe, question 6 du §13) | le module le plus coûteux pour la carte graphique | le mainteneur la prend par défaut (DEC-112) : l'image est plus belle sans réglage ; l'auteur la retire d'une commande ou d'un clic s'il n'en veut pas |
 
@@ -2101,7 +2103,7 @@ résultats de ses bancs préparatoires (DEC-107), et ses `[à mesurer]` restent 
 | Q5 → DEC-111 : aucun temps de compilation promis avant la mesure ; le plus rapide possible | les seuils proposés (socle, sans changement, froid) sont retirés ; le rapport de P1 les proposera | §2 (EX-10), §7 (`BLD-F1`), §11, §12 (EX-10) |
 | Q6 → DEC-112 : la liste conseillée, plus la lumière indirecte | la liste par défaut est écrite, lumière indirecte comprise, nommée par une ligne de table jusqu'à P10 | §3.2, §3.10, §9 (`project.module.suggest`), §11 |
 | Q7, Q8 → DEC-108 : conseils suivis | lecture de DEC-102 confirmée ; la pression se lit, sans `unsafe` | §3.11, §6.4 |
-| Q9 → DEC-108, avec DEC-113 : marque par module, posée par commande ; deux sorties d'un jeu livré, « test » et « production » | la marque a trois valeurs (`all`, `test`, `development`) et deux options du jeu (`t3dd-development`, `t3dd-test`) ; `link` pris avec la marque `test` (clé `default-only-in`) ; les explications des commandes suivent `t3dd-test` | §3.2, §3.6 (marque de construction, contrôles), §9, §11, §12, §14 (L8, LT) |
+| Q9 → DEC-108, avec DEC-113 : marque par module, posée par commande ; deux sorties d'un jeu livré, « test » et « production » | conçu ici pour servir DEC-113 : la marque a trois valeurs (`all`, `test`, `development`) et deux options du jeu (`t3dd-development`, `t3dd-test`) ; « ajuster module par module » lu comme un changement de marque dans le projet, lecture des architectes à confirmer par le mainteneur ; `link` pris avec la marque `test` (clé `default-only-in`) ; les explications des commandes suivent `t3dd-test` | §3.2, §3.6 (marque de construction, contrôles), §9, §11, §12, §14 (L8, LT) |
 | DEC-116 : le monde avance 120 fois par seconde | aucun défaut de ce design n'était à 60 Hz ; ce qui suit le pas est dit | §9 (« La cadence du monde ») |
 | DEC-117 : une feature propre à une plateforme le dit | aucune feature de ce design ne l'est ; le contrôle va au lot LT | §3.6 (contrôles), §10, §14 (LT) |
 | DEC-118 : Rust 1.100 | L0 refait la résolution et `cargo-deny` avec 1.100 | §10, §12, §14 (L0) |
@@ -2308,9 +2310,13 @@ change pour l'auteur d'un jeu) :
    pris l'est partout.
 
    **Réponse du mainteneur (2026-11-17, DEC-108)** : (a). Une marque par module, posée par
-   commande. Elle sert aussi les deux sorties d'un jeu livré, « test » et « production »
-   (DEC-113) : la marque prend une troisième valeur, `test`, pour ce qui reste en test et part
-   en production, comme le pilotage et les explications des commandes (§3.2).
+   commande.
+
+   *Conçu ici pour servir DEC-113* (pas une réponse du mainteneur) : la marque prend une
+   troisième valeur, `test`, pour ce qui reste en sortie « test » et part en sortie
+   « production », comme le pilotage et les explications des commandes (§3.2). La lecture de
+   « ajuster module par module » (changer la marque dans le projet) est celle des
+   architectes, à confirmer par le mainteneur.
 
 À poser seulement selon les bancs : si mimalloc 3 ne rend pas 90 % de la mémoire libérée
 dans son délai de purge (Q-A3), une crate-frontière pour forcer le retour ; si l'allocateur

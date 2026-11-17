@@ -2159,7 +2159,7 @@ une autre machine.
 | `ecs.change.default_tracking` | choix : `rows`, `chunks` | `rows`, à mesurer (`prep-ecs` Q-ECS3) | `none` : ce que voient les lecteurs en aval ne dépend pas de la machine | — | — | projet | build (la déclaration d'un type) | — |
 | `ecs.apply.batch_budget_fraction` | réel | 0,125 de la durée nominale du pas que donne `frame.md` (à 120 pas par seconde, le défaut d'un nouveau jeu (DEC-116), environ 1 ms ; à 60, environ 2 ms ; à 240, environ 0,5 ms), à mesurer avec `scene.md` | `none` : une fraction du pas | 0,01 à 1 | fraction du pas | projet, scène | immédiat | — |
 | `ecs.log.max_bytes` | entier | règle : 1/1 024 de la mémoire permise au processus, bornée entre 1 Mio et 256 Mio (16 Mio pour 16 Gio permis, soit un million d'enregistrements) ; la part qu'un historique peut prendre sans peser sur le jeu, et assez pour garder cinq pas du banc `bench/ecs-structure` (200 000 enregistrements, 3,2 Mio par pas) sur une machine de 16 Gio ; le pas en cours n'est jamais coupé (§3.6) | `derived(log_max_bytes, reads = ["memory.allowed_bytes"])` | 1 Mio à 4 Gio | octets | moteur, projet | immédiat | — |
-| `ecs.log.retained_ticks` | entier ou `auto` | `auto` = 2 × `frame.sim.max_backlog_ticks` : un lecteur hors du pas (la scène au lot de service, `world.change.list`) passe au moins une fois par lot, un lot ne joue jamais plus de `max_backlog_ticks` pas, et la marge double couvre un lot en retard ; P9 y ajoutera sa fenêtre d'acquittement. Borné par `ecs.log.max_bytes` | `none` : un nombre de pas, tiré d'un réglage de `frame.md`, pas de la machine | 2 à 65 536 | pas | projet | immédiat | — |
+| `ecs.log.retained_ticks` | entier ou `auto` | `auto` = 2 × `frame.sim.max_backlog_ticks` : un lecteur hors du pas (la scène au lot de service, `world.change.list`) passe au moins une fois par lot, un lot ne joue jamais plus de `max_backlog_ticks` pas, et la marge double couvre un lot en retard ; P9 y ajoutera sa fenêtre d'acquittement. Borné par `ecs.log.max_bytes`. **À 120 pas par seconde** (défaut d'un nouveau jeu, DEC-116), `max_backlog_ticks` = `auto` vaut 16 pas (`frame.md` §9), donc **32 pas retenus** (16 à 60) : la même durée qu'avant, environ 267 ms, en deux fois plus de segments. Effet sur le plafond `ecs.log.max_bytes` : pour un jeu dont les changements de structure suivent le temps (tant de créations par seconde), chaque pas en porte deux fois moins, les octets retenus ne changent pas, et le plafond n'est **pas** atteint plus souvent ; pour un jeu qui en fait autant à chaque pas, les octets retenus doublent et le plafond est atteint **deux fois plus tôt** — c'est le cas de `bench/ecs-structure` (3,2 Mio par pas : 102 Mio pour 32 pas, 51 Mio pour 16, au-dessus des 16 Mio d'une machine de 16 Gio dans les deux cas) ; le plafond retire alors les plus vieux segments, jamais celui du pas en cours (§3.6) | `none` : un nombre de pas, tiré d'un réglage de `frame.md`, pas de la machine | 2 à 65 536 | pas | projet | immédiat | — |
 | `ecs.entity.max` | entier | 16 777 216 (2²⁴) : réserve la table des blocs (8 octets par bloc), pas les entités | `none` : un choix du projet | 2¹⁰ à 2³² − 1 | entités | projet | rechargement | — |
 | `ecs.entity.block_entries` | entier | 16 384 (192 Kio par bloc de 12 octets par entrée) : à `ecs.entity.max` = 2²⁴, la table des blocs fait 1 024 entrées (8 Kio, réservée d'un coup) ; et un bloc de 192 Kio reste petit devant les composants des 16 384 entités qu'il sert (au moins 16 octets chacune, donc au moins 256 Kio) | `none` : une granularité d'allocation, sans lien avec un cache | 1 024 à 2²⁰ | entrées | moteur | rechargement | — |
 | `ecs.archetype.warn_tail_fraction` | réel | 0,25 : un avertissement au journal, qui nomme les archétypes et les types qui fragmentent, quand les lignes **vides** des derniers blocs d'archétypes dépassent un quart de la mémoire des blocs : la fragmentation coûte alors autant qu'un quart de mémoire en plus à parcourir. Remplace le nombre fixe d'archétypes de la passe précédente, qui ne disait rien de ce qu'ils coûtent | `none` : un rapport de mémoires | 0,05 à 1 | part de la mémoire des blocs | projet | immédiat | — |
@@ -2175,8 +2175,10 @@ Retirés depuis la première passe : `ecs.parallel.min_rows_per_task` et
 la première écriture de la seconde passe, devient `ecs.log.retained_ticks`, en pas, comme
 `frame.md` le demande) ; `ecs.spatial.min_rows_per_task`
 (découpage de l'ordonnanceur aussi). Aucun réglage de ce design ne suppose plus une cadence :
-le défaut d'un nouveau jeu est passé de 60 à 120 pas par seconde (DEC-116) sans qu'aucun
-défaut ici ne change. Retirés à la relecture de conformité :
+le défaut d'un nouveau jeu est passé de 60 à 120 pas par seconde (DEC-116) sans qu'aucune
+règle ici ne change ; ce que la règle `auto` de `ecs.log.retained_ticks` donne, lui, passe de
+16 à 32 pas (même durée), avec l'effet sur `ecs.log.max_bytes` écrit dans sa ligne. Retirés à
+la relecture de conformité :
 `ecs.log.capacity_records` (un anneau fixe qui débordait dans un seul pas ; remplacé par des
 segments par pas et `ecs.log.max_bytes`), `ecs.apply.parallel_min_moves` (l'ordonnanceur décide,
 sur l'estimation du plan), `ecs.spatial.level_pass_ratio` (remplacé par un choix étalonné et
@@ -2241,15 +2243,19 @@ lue ici seulement par sa page de publication.
 la vitesse.
 
 **Rapide.** `[à mesurer : banc préparatoire prep-ecs, Q-ECS1]` : notre forme de stockage (un
-témoin en Rust sûr, écrit dans le banc) face à `bevy_ecs` et `hecs`. Règle (DEC-114) : retenue
-si elle est à 10 % près de la meilleure sur chaque opération chaude (parcours, lecture par
-handle, parcours parallèle) et à 25 % près sur les changements de structure ; au-delà,
-optimiser le témoin et remesurer, une fois ; un écart qui reste au-delà de son seuil fait
-**basculer le seul stockage** vers une bibliothèque éprouvée (ci-dessous). Il ne remonte plus
-au mainteneur : il a tranché (§13, question 4). Aucun `unsafe` chez nous pour combler l'écart
-(DEC-086). Les changements de structure ne sont pas des opérations chaudes au sens de
-DEC-114 ; ce design leur applique la même issue au-delà de leur propre seuil, plutôt qu'une
-question de plus : le stockage est un seul choix, il ne se coupe pas en deux.
+témoin en Rust sûr, écrit dans le banc) face à `bevy_ecs` et `hecs`.
+
+- **Décidé (DEC-114)** : notre stockage est retenu s'il est à 10 % près de la meilleure sur
+  chaque opération chaude (parcours, lecture par handle, parcours parallèle). Au-delà, **le
+  seul stockage est pris à une bibliothèque éprouvée** (ci-dessous). Aucun `unsafe` chez nous
+  pour combler l'écart (DEC-086). L'écart ne remonte plus au mainteneur pour ce cas : il a
+  tranché (§13, question 4).
+- **Lecture de l'architecte, à confirmer par le mainteneur** (DEC-114 ne le dit pas) :
+  (a) les changements de structure gardent leur seuil de 25 %, et au-delà, la même bascule
+  s'applique, parce que le stockage est un seul choix qui ne se coupe pas en deux ;
+  (c) avant la bascule, le témoin est optimisé et remesuré une fois. La règle de choix de la
+  candidate (lecture (c) aussi) et le cas où aucune ne fait mieux (lecture (b)) sont
+  ci-dessous.
 
 **Si le seul stockage bascule (DEC-114).** Ce qui change de main, c'est le rangement des
 données : archétypes, colonnes, place d'une entité, déplacement d'une ligne d'un archétype à
@@ -2263,10 +2269,12 @@ la réplication et les commandes restent les nôtres, écrits au-dessus de nos t
 | le stockage de `bevy_ecs` 0.20.1 | colonnes et tables les plus complètes ; marques par ligne et par colonne | son accès concurrent sur nos workers passe par `UnsafeWorldCell`, donc par `unsafe` chez nous (table ci-dessus) : **non admissible** tant que cela tient ; par sa seule interface sûre, les systèmes d'un monde tourneraient l'un après l'autre (C-4 perdu) |
 | `shipyard` 0.11.5 | stockage par type, emprunts vérifiés | ensembles épars, pas de parcours linéaire en mémoire (EX-5, §11) : **écartée** |
 
-La bascule prend la candidate admissible la plus rapide sur l'opération en cause, d'après
-`prep-ecs`, si elle n'est pas plus lente de plus de 10 % que notre témoin sur les autres
-opérations chaudes. Si aucune candidate admissible ne fait mieux que notre témoin optimisé,
-notre stockage reste : l'écart est publié au rapport de P1 et remesuré à chaque chantier.
+**Lecture de l'architecte, à confirmer par le mainteneur** (c) : la bascule prend la candidate
+admissible la plus rapide sur l'opération en cause, d'après `prep-ecs`, si elle n'est pas plus
+lente de plus de 10 % que notre témoin sur les autres opérations chaudes. **Lecture de
+l'architecte, à confirmer par le mainteneur** (b) : si aucune candidate admissible ne fait mieux
+que notre témoin optimisé, notre stockage reste ; l'écart est publié au rapport de P1 et
+remesuré à chaque chantier.
 Comme les bancs passent avant la porte (DEC-107), une bascule s'écrit dans ce design avant
 qu'il soit représenté (§10, §12, §14 et la table des réglages : `ecs.chunk.*` ne réglerait
 plus que nos marques) ; ce n'est pas un amendement après validation.
@@ -2497,7 +2505,7 @@ Q-ECS…]` du design renvoie ici ; la règle complète, avec ses charges, est da
 
 | Question | Choix | Règle de décision, en une phrase | Où |
 |----------|-------|----------------------------------|----|
-| Q-ECS1 | écrire notre stockage en Rust sûr, ou partir d'une bibliothèque | notre forme est retenue si elle est à 10 % près de la meilleure de `bevy_ecs` et `hecs` sur chaque opération chaude et à 25 % près sur les changements de structure ; au-delà, optimisation et seconde mesure ; un écart qui reste au-delà fait prendre le seul stockage à la candidate admissible la plus rapide, derrière nos types (DEC-114) | §3.1, §10 |
+| Q-ECS1 | écrire notre stockage en Rust sûr, ou partir d'une bibliothèque | notre forme est retenue si elle est à 10 % près de la meilleure de `bevy_ecs` et `hecs` sur chaque opération chaude ; au-delà, le seul stockage est pris à une bibliothèque éprouvée, derrière nos types (DEC-114). Lectures de l'architecte, à confirmer par le mainteneur : la même bascule au-delà de 25 % sur les changements de structure ; un tour d'optimisation et une seconde mesure avant elle ; la candidate admissible la plus rapide ; aucune ne fait mieux, notre stockage reste (§10) | §3.1, §10 |
 | Q-ECS2 | la fraction du cache L1 que vise un bloc (`ecs.chunk.l1_fraction`) | la plus petite fraction dont le parcours (un et 64 archétypes) est à 5 % du meilleur temps, si l'ajout et le retrait n'y sont pas plus de 10 % au-dessus du meilleur | §3.5, §9 |
 | Q-ECS3 | la tranche suivie par défaut, et le marquage par ligne par défaut (`ecs.change.default_tracking`) | tranche suivie par défaut si son écrivain coûte au plus 10 % de plus que la tranche brute, ou si écrivain plus lecteur aval coûtent moins à 1 % et 10 % de lignes changées ; marquage par ligne par défaut s'il coûte au plus 10 % de plus que sans marques | §3.6, §9 |
 | Q-ECS4 | la forme des marques à quatre niveaux | à 0 % de lignes changées, le lecteur coûte moins d'1 µs pour un million d'entités, et à 1 % au moins aussi peu que `bevy_ecs` avec son résumé par colonne ; sinon la forme est revue avant la porte | §3.6 |
@@ -2554,9 +2562,10 @@ d'un nouveau jeu). Aucune mesure n'est faite : les `[à mesurer]` attendent touj
 | Q1 (DEC-108) : notre ECS en Rust sûr, si le banc confirme sa vitesse | rien : c'était le conseil | — |
 | Q2 (DEC-108) : positions en double précision partout | rien : c'était le conseil | — |
 | Q3 (DEC-108) : suivi objet par objet par défaut, si son coût reste sous 10 % à l'écriture | rien : c'était le conseil (Q-ECS3) | — |
-| Q4 (DEC-114) : au-delà de 10 % sur une opération chaude, le seul stockage est pris à une bibliothèque éprouvée | règle de décision du banc ; candidates pour le seul stockage, règle de choix, ce que la bascule toucherait ; alternatives ; risques ; lots | §3.1, §10 (« Rapide », « Si le seul stockage bascule », « Réversible », « Frontières non Rust »), §11, §12 (Q-ECS1), §13 (risques), §14 |
+| Q4 (DEC-114) : au-delà de 10 % sur une opération chaude, le seul stockage est pris à une bibliothèque éprouvée | règle de décision du banc ; candidates pour le seul stockage, ce que la bascule toucherait ; alternatives ; risques ; lots | §3.1, §10 (« Rapide », « Si le seul stockage bascule », « Réversible », « Frontières non Rust »), §11, §12 (Q-ECS1), §13 (risques), §14 |
+| Q4, **lectures de l'architecte, à confirmer par le mainteneur** (DEC-114 ne les dit pas) | (a) la même bascule au-delà de 25 % sur un changement de structure ; (b) si aucune candidate admissible ne fait mieux que notre témoin optimisé, notre stockage reste et l'écart est publié ; (c) un tour d'optimisation et une seconde mesure avant la bascule, puis la candidate admissible la plus rapide sur l'opération en cause, si elle n'est pas plus lente de plus de 10 % sur les autres | §10 (« Rapide », « Si le seul stockage bascule »), §12 (Q-ECS1), §13 (risques) ; `docs/plan/P1-bancs-preparatoires/ecs.md` (Q-ECS1) |
 | Q5 (DEC-115) : possession partagée d'infrastructure admise à trois conditions ; règle amendée | plus d'écart à la règle ; la part de stockage cite la règle | §3.9 (« La part de stockage »), §7 (D1) |
-| DEC-116 : un nouveau jeu avance 120 fois par seconde | exemple du budget de chargement recalculé à 120 ; aucun autre défaut de ce design n'est exprimé en cadence (budgets en fraction du pas, rétention en pas) | §9 (`ecs.apply.batch_budget_fraction`, réglages retirés) |
+| DEC-116 : un nouveau jeu avance 120 fois par seconde | exemple du budget de chargement recalculé à 120 ; `ecs.log.retained_ticks` (`auto`) vaut 32 pas à 120 au lieu de 16 à 60, la même durée (environ 267 ms) ; le plafond `ecs.log.max_bytes` n'est pas atteint plus souvent si les changements suivent le temps, deux fois plus tôt s'ils sont les mêmes à chaque pas (`bench/ecs-structure` le dépassait déjà à 60) ; aucune règle ne change (budgets en fraction du pas, rétention en pas) | §9 (`ecs.apply.batch_budget_fraction`, `ecs.log.retained_ticks`, réglages retirés) |
 
 ### Seconde passe (2026-11-17) : ce qui a changé, et où
 
@@ -2662,14 +2671,16 @@ crée son monde. L'identité se réserve donc avant lui (`WorldId::reserve`, `Re
 ### Risques
 
 - **Le Rust sûr trop lent** sur une opération chaude (Q-ECS1). Moyen de le lever : le banc
-  avant la porte ; l'issue est tranchée (DEC-114) : au-delà de 10 % après optimisation, le
-  seul stockage est pris à une bibliothèque éprouvée (§10).
+  avant la porte ; l'issue est tranchée (DEC-114) : au-delà de 10 %, le seul stockage est pris
+  à une bibliothèque éprouvée (§10) ; le tour d'optimisation qui la précède est une lecture de
+  l'architecte, à confirmer par le mainteneur.
 - **La bascule du stockage elle-même** (si elle a lieu). Avec `hecs`, une colonne qui grandit
   est recopiée entière : un pic au moment où un archétype dépasse sa capacité (D15). Moyen :
   capacité réservée au chargement, pire temps publié par `bench/ecs-structure`. Et les marques
   de changement, tenues par nous à côté de colonnes qui ne sont pas à nous, doivent suivre
   chaque déplacement de ligne : le modèle naïf de L5 et `same_world_any_machine` le vérifient.
-  Si aucune candidate admissible ne comble l'écart, notre stockage reste et l'écart est publié.
+  Si aucune candidate admissible ne comble l'écart, notre stockage reste et l'écart est publié
+  (lecture de l'architecte, à confirmer par le mainteneur, §10).
 - **Le nœud exclusif** est maintenant fourni par `ordonnanceur.md` (§3.7, §3.8) et essayé
   (`r1-essai`) ; le risque qui reste est son coût par pas (quatre barrières au moins), mesuré
   par le banc « un pas » de `ordonnanceur.md` et par `bench/ecs-structure`.
