@@ -2,31 +2,34 @@
 # Checks that the repository follows the project's rules.
 #
 #   1. Provenance: no C, C++ or Unreal-specific file in the repository.
-#   2. Documentation: no C++ excerpt and no Unreal path in docs/; no local path of the
+#   2. Languages: no source file in a language other than Rust and Slang (Objective-C,
+#      Swift, Metal, WGSL, HLSL, GLSL), wherever it is.
+#   3. Documentation: no C++ excerpt and no Unreal path in docs/; no local path of the
 #      machine; no code block in docs/specs/.
-#   3. Structure: the required sections of the specs and of the designs.
-#   4. Validation gate: no crate contains code (Rust or shader) while its design is not
+#   4. Structure: the required sections of the specs and of the designs.
+#   5. Validation gate: no crate contains code (Rust or shader) while its design is not
 #      "Statut : VALIDÉ". Only the crates of the fixed list `gate_exempt` are exempt
 #      (work package P0, DEC-013). The work package and the design of a crate are those
-#      of tools/crates.tsv: a manifest that says otherwise, a crate listed twice, or a
-#      crate moved to "P0" outside the fixed list are errors. A design whose header
-#      reads AMENDÉ blocks the code of its crate until the maintainer has validated it
-#      again (DEC-087).
-#   5. Vocabulary: no Unreal name in the code of the repository, wherever it is (crates,
-#      examples, benches, tools), nor in its file names or its manifests (DEC-018,
-#      DEC-027).
-#   6. Clean code: no `unsafe` outside the boundary crates that the agent leading the
-#      work package lists in tools/frontieres-autorisees.txt (DEC-083, DEC-086), and no
-#      escape hatch from the compiler, in all the Rust of the repository (DEC-042).
-#   7. Licences: cargo deny. When it is missing, it is skipped locally and is an error in
+#      of tools/crates.tsv: a missing list, a manifest that says otherwise, a crate
+#      listed twice, or a crate moved to "P0" outside the fixed list are errors. A design
+#      whose header reads AMENDÉ blocks the code of its crate until the maintainer has
+#      validated it again (DEC-087).
+#   6. Vocabulary: no Unreal name in the code of the repository, wherever it is (crates,
+#      examples, benches, tools), nor in its file names, its manifests or its list of
+#      crates (DEC-018, DEC-027).
+#   7. Clean code: no `unsafe` outside the boundary crates that the agent leading the
+#      work package lists in tools/frontieres-autorisees.txt, and no escape hatch from
+#      the compiler, in all the Rust of the repository; no lint level lowered by a Cargo
+#      configuration (DEC-042, DEC-083, DEC-086).
+#   8. Licences: cargo deny. When it is missing, it is skipped locally and is an error in
 #      CI (when $CI is set).
 #
-# What the gate (4) does not cover: code placed outside `crates/` (examples, benches,
-# tools) needs no design; it remains subject to checks 1, 5 and 6. A bench written
+# What the gate (5) does not cover: code placed outside `crates/` (examples, benches,
+# tools) needs no design; it remains subject to checks 1, 2, 6 and 7. A bench written
 # before a design contains no engine logic: the review checks that.
 #
 # Rules: docs/regles/01-lire-specifier-concevoir.md, 04-stack-imposee.md,
-# 09-tout-pilotable.md.
+# 07-conventions-rust.md.
 #
 # Usage: tools/check-conformite.sh          (exit status 0 when the repository conforms)
 #
@@ -74,9 +77,10 @@ files_matching() {
 }
 
 # All the code of the repository, wherever it is: crates, examples, benches, tools. The
-# results of the benches are data, not code.
+# results of the benches are data, not code. The source files of the languages that
+# check 2 refuses count as code too.
 code_files() {
-    files_matching -E '\.(rs|slang|toml)$' | grep -vE '^\./bench/.*/resultats/' || true
+    files_matching -E '\.(rs|slang|toml|m|mm|swift|metal|wgsl|hlsl|glsl)$' | grep -vE '^\./bench/.*/resultats/' || true
 }
 
 # ---------------------------------------------------------------------------
@@ -92,8 +96,24 @@ else
 fi
 
 # ---------------------------------------------------------------------------
-title "2. Documentation: no C++, no Unreal path"
+title "2. Languages: Rust, and Slang for shaders"
 
+# Everything is written in Rust; shaders in Slang or in Rust, and Slang is the only
+# language allowed besides Rust (docs/regles/04-stack-imposee.md, "Langage"). C and C++
+# are refused by check 1 already.
+other_languages="$(files_matching -E '\.(m|mm|swift|metal|wgsl|hlsl|glsl)$')"
+if [ -n "$other_languages" ]; then
+    while IFS= read -r f; do
+        error "source file in a language other than Rust or Slang (docs/regles/04-stack-imposee.md, \"Langage\"): $f"
+    done <<< "$other_languages"
+else
+    printf 'ok\n'
+fi
+
+# ---------------------------------------------------------------------------
+title "3. Documentation: no C++, no Unreal path"
+
+before=$errors
 if [ -d docs ]; then
     # Blocks of C, C++ or shader code anywhere in the documentation.
     r="$(grep -rnE '^[[:space:]]*```[[:space:]]*(c|cc|cpp|c\+\+|cxx|h|hpp|hlsl|usf|ush|glsl)[[:space:]]*$' docs || true)"
@@ -120,19 +140,21 @@ if [ -d docs ]; then
 
     # Identifiers in the Unreal format (a one-letter prefix, then a name with a capital
     # initial). Warning only: check by hand. The public names of systems are allowed.
+    # A match reads "<file>:<line>:<one character or none><identifier>": only an
+    # identifier that is exactly UObject or UObjects is let through.
     if [ -d docs/specs ] || [ -d docs/design ]; then
         r="$(grep -rnoE '(^|[^A-Za-z0-9_])[FUAETSI][A-Z][a-z]{2,}[A-Za-z0-9]*' docs/specs docs/design 2>/dev/null \
-            | grep -vE '[^A-Za-z0-9_]?(UObject|UObjects|ASTC|ETC2)$' || true)"
+            | grep -vE ':[0-9]+:[^A-Za-z0-9_]?(UObject|UObjects)$' || true)"
         if [ -n "$r" ]; then
             printf '%s\n' "$r" | head -40
             warning "identifiers that look like Unreal's in the specs or designs: check by hand ($(printf '%s\n' "$r" | wc -l | tr -d ' ') occurrence(s))"
         fi
     fi
 fi
-[ "$errors" -eq 0 ] && printf 'ok\n'
+[ "$errors" -eq "$before" ] && printf 'ok\n'
 
 # ---------------------------------------------------------------------------
-title "3. Spec and design structure"
+title "4. Spec and design structure"
 
 # Prints what the files named after its two first arguments lack: each required section
 # (a line of $2), then, when $1 is `rows`, each row D1 to D16 of "Défauts évités". One
@@ -196,7 +218,7 @@ fi
 [ "$errors" -eq "$before" ] && printf 'ok\n'
 
 # ---------------------------------------------------------------------------
-title "4. Validation gate: no code without a validated design"
+title "5. Validation gate: no code without a validated design"
 
 before=$errors
 
@@ -233,15 +255,18 @@ if [ -f tools/crates.tsv ]; then
             *) error "tools/crates.tsv: crate \"$c\" is declared in P0 but is not in the list of crates exempt from the gate" ;;
         esac
     done
+else
+    # Without the list, no crate can be checked against it: one error, not one per crate.
+    error "tools/crates.tsv: missing: the gate cannot tell the work package and the design of any crate"
 fi
 
-# The manifest's keys are named in French: `chantier` is the work package. A value is
-# what lies between the first and the last double quote of the line, followed by what
-# comes after the last one.
+# The manifest key `chantier` is French for the work package. A value is what lies
+# between the first and the last double quote of the line, followed by what comes after
+# the last one.
 work_package_line='^chantier *= *"(.*)"'
 design_line='^design *= *"(.*)"'
 
-if [ -d crates ]; then
+if [ -d crates ] && [ -f tools/crates.tsv ]; then
     # The files of the crates that hold code: a line of Rust or shader that is neither
     # empty nor a comment. One search for all the crates.
     files_with_code="$nl$(find crates \( -name '*.rs' -o -name '*.slang' \) -exec grep -lvE '^[[:space:]]*(//.*)?$' {} + 2>/dev/null || true)"
@@ -302,15 +327,16 @@ fi
 [ "$errors" -eq "$before" ] && printf 'ok\n'
 
 # ---------------------------------------------------------------------------
-title "5. Vocabulary: no Unreal name in the engine"
+title "6. Vocabulary: no Unreal name in the engine"
 
 # Unreal is a subject of study and a point of comparison (DEC-018). It may be cited in
-# docs/ and in the bench sheets and results, never in the engine: not in the
-# code, not in a file name, not in a manifest, not in the user documentation
-# (docs/manual/).
+# docs/ and in the bench sheets and results, never in the engine: not in the code, not
+# in a file name, not in a manifest, not in the list of crates, not in the user
+# documentation (docs/manual/).
 before=$errors
 names='unreal([^i]|$)|(^|[^a-z0-9])ue[45]([^a-z0-9]|$)|uobject|uclass|ustruct|uproperty|ufunction|blueprint|kismet|nanite|niagara|megalights|taskgraph|iostore|uasset|epicgames'
-# "lumen" is also a unit of light: it is refused only as the name of a system.
+# "lumen" is also a unit of light: it is refused only as the name of a system, in a text
+# as in a file name (`lumens.rs` passes, `lumen_scene.rs` does not).
 # "RHI" is Unreal's word for the GPU layer: it names nothing here (DEC-027).
 case_sensitive_names='Lumen[A-Z]|lumen_(scene|gi|card|probe|trace|reflection)|Rhi([^a-z]|$)|(^|[^A-Za-z])RHI([^A-Za-z]|$)|(^|[^A-Za-z])rhi([^a-z]|$)'
 
@@ -325,9 +351,12 @@ names_in_files() {
     return 0
 }
 
-# Prints the paths read on its input whose name holds a forbidden name.
+# Prints the paths of $1 (one per line) whose name holds a forbidden name, in the order
+# of the list: the names in any case, and the case-sensitive ones.
 names_in_paths() {
-    grep -iE "$names|lumen" || true
+    [ -n "$1" ] || return 0
+    { printf '%s\n' "$1" | grep -niE "$names"; printf '%s\n' "$1" | grep -nE "$case_sensitive_names"; } \
+        | sort -t: -k1,1n -u | cut -d: -f2-
 }
 
 # The code, wherever it is: crates, examples, benches, tools, manifests. The sheets of
@@ -343,19 +372,19 @@ fi
 
 # Names of files and folders: the whole repository, except the development
 # documentation, where Unreal is studied and compared.
-r="$(files_matching -vE '^\./docs/|^\./bench/.*\.md$|^\./bench/.*/resultats/' | names_in_paths)"
-r2="$(files_matching -E '^\./docs/manual/' | names_in_paths)"
+r="$(names_in_paths "$(files_matching -vE '^\./docs/|^\./bench/.*\.md$|^\./bench/.*/resultats/')")"
+r2="$(names_in_paths "$(files_matching -E '^\./docs/manual/')")"
 [ -n "$r$r2" ] && { printf '%s\n' "$r" "$r2" | grep -v '^$' | head -20; error "Unreal name in an engine file or folder name"; }
 
-r="$(grep -niE "$names" tools/crates.tsv 2>/dev/null || true)"
+r="$(names_in_files -n tools/crates.tsv)"
 [ -n "$r" ] && { printf '%s\n' "$r"; error "Unreal name in the crate list"; }
 
 [ "$errors" -eq "$before" ] && printf 'ok\n'
 
 # ---------------------------------------------------------------------------
-title "6. Clean code: no unsafe, nothing that gets around the compiler"
+title "7. Clean code: no unsafe, nothing that gets around the compiler"
 
-# DEC-042, DEC-086. `unsafe` is allowed only in the boundary crates listed in
+# DEC-042, DEC-083, DEC-086. `unsafe` is allowed only in the boundary crates listed in
 # tools/frontieres-autorisees.txt by the agent leading the work package, once the case
 # for it is made. Everywhere else: neither unsafe nor an escape hatch.
 before=$errors
@@ -368,14 +397,14 @@ for c in $allowed; do
 done
 
 escape_hatches='(^|[^A-Za-z0-9_])unsafe([^A-Za-z0-9_]|$)|transmute|static[[:space:]]+mut[[:space:]]|_unchecked[[:space:]]*\(|UnsafeCell|mem::forget|ManuallyDrop|\*(const|mut)[[:space:]]|#!?\[allow\('
-comment_line='^[0-9]+:[[:space:]]*//'
 
-# Prints the offending lines of the files of $1 (one per line), as
-# "<file>:<line number>:<text>", comment lines left out. One search for all the files.
-escape_hatches_in() {
-    local list="$1" matches line path rest
+# Prints the lines of the files of $3 (one per line) that match the pattern $1, as
+# "<file>:<line number>:<text>", leaving out the comment lines: those whose text starts
+# with $2 after blanks. One search for all the files.
+lines_matching() {
+    local pattern="$1" comment_line="^[0-9]+:[[:space:]]*$2" list="$3" matches line path rest
     [ -n "$list" ] || return 0
-    matches="$(printf '%s\n' "$list" | tr '\n' '\0' | xargs -0 grep -HnE "$escape_hatches" 2>/dev/null)"
+    matches="$(printf '%s\n' "$list" | tr '\n' '\0' | xargs -0 grep -HnE "$pattern" 2>/dev/null)"
     [ -n "$matches" ] || return 0
     while IFS= read -r line; do
         # The file is the shortest prefix, up to a colon, that names a file of the list.
@@ -404,7 +433,7 @@ if [ -d crates ]; then
         set -- "$@" "$d"
     done
     hits=""
-    [ "$#" -gt 0 ] && hits="$(escape_hatches_in "$(find "$@" -name '*.rs' 2>/dev/null)")"
+    [ "$#" -gt 0 ] && hits="$(lines_matching "$escape_hatches" // "$(find "$@" -name '*.rs' 2>/dev/null)")"
     if [ -n "$hits" ]; then
         for d in "$@"; do
             c="${d%/}"
@@ -419,12 +448,19 @@ if [ -d crates ]; then
     fi
 fi
 # Rust placed outside `crates/` (examples, benches, tools) never has a boundary.
-r="$(escape_hatches_in "$(files_matching -E '\.rs$' | grep -vE '^\./crates/' || true)")"
+r="$(lines_matching "$escape_hatches" // "$(files_matching -E '\.rs$' | grep -vE '^\./crates/' || true)")"
 [ -n "$r" ] && { printf '%s\n' "$r" | head -20; error "unsafe or escape hatch in Rust outside crates/"; }
+
+# A Cargo configuration, wherever Cargo would read it, lowers no lint level: no `-A`,
+# `--allow` or `--cap-lints` among the flags it gives the compiler (`rustflags`, or an
+# environment variable it sets). Comment lines are left out.
+lowered_lints='(^|[^A-Za-z0-9_-])(-A|--allow|--cap-lints)'
+r="$(lines_matching "$lowered_lints" '#' "$(files_matching -E '(^|/)\.cargo/config(\.toml)?$')")"
+[ -n "$r" ] && { printf '%s\n' "$r" | head -20; error "lint level lowered in a Cargo configuration (-A, --allow or --cap-lints)"; }
 [ "$errors" -eq "$before" ] && printf 'ok\n'
 
 # ---------------------------------------------------------------------------
-title "7. Licences"
+title "8. Licences"
 
 # The version of cargo-deny is pinned in one place, the CI workflow, and read in one
 # place, tools/check.sh: the install command comes from it, asked for only when
