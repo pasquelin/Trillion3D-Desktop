@@ -1,5 +1,6 @@
 //! The components of the loads, the same types for every candidate: `Position`, `Velocity`,
-//! `Health`, `Mass` (the demand also names `Flags`, which no load of the bench reads: left out), and the 64 empty tags of the fragmentation (`Tag0` … `Tag63`).
+//! `Health`, `Mass` (the demand also names `Flags`, which no load of the bench reads: left
+//! out), and the 64 empty tags of the fragmentation (`Tag0` … `Tag63`).
 //! Each derives the component trait of `bevy_ecs`; `hecs` takes any `Send + Sync + 'static`
 //! type; the witnesses know them by their key ([`crate::t1::Stored`]).
 

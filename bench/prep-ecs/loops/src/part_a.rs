@@ -113,6 +113,15 @@ impl T1Form {
     }
 }
 
+/// The name of a form, followed by `@label` when the group has a chunk label (B1).
+fn labelled(form: &str, label: &str) -> String {
+    if label.is_empty() {
+        form.to_owned()
+    } else {
+        format!("{form}@{label}")
+    }
+}
+
 /// The integration cases of one group: every form asked, on the same population.
 pub fn integration_cases(
     part: &'static str,
@@ -132,11 +141,7 @@ pub fn integration_cases(
         op,
         n,
         candidate,
-        form: if label.is_empty() {
-            form.to_owned()
-        } else {
-            format!("{form}@{label}")
-        },
+        form: labelled(form, label),
         how,
         config: config.clone(),
         kernel,
@@ -233,7 +238,7 @@ type HecsIntegrate = (
     Vec<hecs::Entity>,
 );
 
-fn bevy_position(s: &BevyIntegrate, i: usize) -> Option<Position> {
+pub(crate) fn bevy_position(s: &BevyIntegrate, i: usize) -> Option<Position> {
     s.0.get::<Position>(*s.2.get(i)?).copied()
 }
 
@@ -241,7 +246,7 @@ fn hecs_position(s: &HecsIntegrate, i: usize) -> Option<Position> {
     s.0.get::<&Position>(*s.2.get(i)?).ok().map(|p| *p)
 }
 
-fn bevy_state(pop: &Population, shape: Shape) -> Result<BevyIntegrate, String> {
+pub(crate) fn bevy_state(pop: &Population, shape: Shape) -> Result<BevyIntegrate, String> {
     let (mut w, entities) = worlds::bevy(pop, shape)?;
     let state = w.query::<(&mut Position, &Velocity)>();
     Ok((w, state, entities))
@@ -424,11 +429,7 @@ pub fn read_cases(
         op: "A3",
         n,
         candidate,
-        form: if label.is_empty() {
-            form.to_owned()
-        } else {
-            format!("{form}@{label}")
-        },
+        form: labelled(form, label),
         how,
         config: config.clone(),
         kernel,
@@ -646,11 +647,7 @@ pub fn change_cases(
         op: "A4",
         n,
         candidate,
-        form: if label.is_empty() {
-            form.to_owned()
-        } else {
-            format!("{form}@{label}")
-        },
+        form: labelled(form, label),
         how,
         config: config.clone(),
         kernel,
@@ -873,15 +870,19 @@ pub fn lifecycle_cases(
         );
     }
     for batch in [false, true] {
+        let (form, how) = if batch {
+            ("batch", "`World::spawn_batch`, `World::despawn` per entity")
+        } else {
+            (
+                "one-by-one",
+                "`World::spawn` per entity, `World::despawn` per entity",
+            )
+        };
         let (w, entities) = worlds::bevy(pop, Shape::Living)?;
         case(
             "bevy_ecs",
-            if batch { "batch" } else { "one-by-one" },
-            if batch {
-                "`World::spawn_batch`, `World::despawn` per entity"
-            } else {
-                "`World::spawn` per entity, `World::despawn` per entity"
-            },
+            form,
+            how,
             boxed_lifecycle(
                 (w, entities),
                 move |s: &mut (bevy_ecs::world::World, Vec<bevy_ecs::entity::Entity>),
@@ -923,12 +924,8 @@ pub fn lifecycle_cases(
         let (w, entities) = worlds::hecs(pop, Shape::Living)?;
         case(
             "hecs",
-            if batch { "batch" } else { "one-by-one" },
-            if batch {
-                "`World::spawn_batch`, `World::despawn` per entity"
-            } else {
-                "`World::spawn` per entity, `World::despawn` per entity"
-            },
+            form,
+            how,
             boxed_lifecycle(
                 (w, entities),
                 move |s: &mut (hecs::World, Vec<hecs::Entity>), f: &Population| {
@@ -1154,9 +1151,8 @@ pub fn change_detection_cases(
         );
     }
     {
-        let (w, entities) = worlds::bevy(pop, Shape::Living)?;
+        let (mut w, entities) = worlds::bevy(pop, Shape::Living)?;
         let es: Vec<_> = picked.iter().map(|&i| entities[i]).collect();
-        let mut w = w;
         let state = w.query_filtered::<&Health, bevy_ecs::query::Changed<Health>>();
         case(
             "bevy_ecs",
@@ -1290,38 +1286,21 @@ fn resident() -> Result<usize, String> {
 pub fn memory(candidate: &str, n: usize, seed: u64, rule: ChunkRule) -> Result<Value, String> {
     let pop = Population::draw(n, seed, "A8");
     let before = resident()?;
+    // The resident memory while `world` is alive (it is dropped after the read).
+    fn resident_with<W>(world: &W) -> Result<usize, String> {
+        let after = resident()?;
+        black_box(world);
+        Ok(after)
+    }
     let after = match candidate {
-        "t0" => {
-            let w = worlds::t0(&pop, Shape::Living);
-            let after = resident()?;
-            black_box(&w);
-            after
-        }
-        "t1" => {
-            let w = worlds::t1(&pop, Shape::Living, rule)?;
-            let after = resident()?;
-            black_box(&w);
-            after
-        }
+        "t0" => resident_with(&worlds::t0(&pop, Shape::Living))?,
+        "t1" => resident_with(&worlds::t1(&pop, Shape::Living, rule)?)?,
         "t1b" => {
             let (w, handles) = worlds::t1(&pop, Shape::Living, rule)?;
-            let cells = CellWorld::from_world(w);
-            let after = resident()?;
-            black_box((&cells, &handles));
-            after
+            resident_with(&(CellWorld::from_world(w), handles))?
         }
-        "bevy_ecs" => {
-            let w = worlds::bevy(&pop, Shape::Living)?;
-            let after = resident()?;
-            black_box(&w);
-            after
-        }
-        "hecs" => {
-            let w = worlds::hecs(&pop, Shape::Living)?;
-            let after = resident()?;
-            black_box(&w);
-            after
-        }
+        "bevy_ecs" => resident_with(&worlds::bevy(&pop, Shape::Living)?)?,
+        "hecs" => resident_with(&worlds::hecs(&pop, Shape::Living)?)?,
         other => return Err(format!("A8: unknown candidate '{other}'")),
     };
     Ok(json!({

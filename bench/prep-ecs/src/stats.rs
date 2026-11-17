@@ -44,6 +44,11 @@ pub fn verdict(a: (f64, f64), b: (f64, f64)) -> &'static str {
 /// Adds the cases of a launch to `merged`, by id: the samples of each metric appended, the
 /// passes per sample kept per launch. A case that failed its check stops the merge.
 pub fn merge(merged: &mut Vec<Value>, launch: &Value) -> Result<(), String> {
+    // What each launch adds to a list of its own: the merged key, the key of the launch.
+    const PER_LAUNCH: [(&str, &str); 2] = [
+        ("passes_per_sample", "passes_per_sample"),
+        ("facts_by_launch", "facts"),
+    ];
     for case in launch["cases"].as_array().ok_or("a launch has no cases")? {
         if !case["check_failed"].is_null() {
             return Err(format!("{}: {}", case["id"], case["check_failed"]));
@@ -51,8 +56,9 @@ pub fn merge(merged: &mut Vec<Value>, launch: &Value) -> Result<(), String> {
         match merged.iter_mut().find(|m| m["id"] == case["id"]) {
             None => {
                 let mut first = case.clone();
-                first["passes_per_sample"] = json!([case["passes_per_sample"]]);
-                first["facts_by_launch"] = json!([case["facts"]]);
+                for (key, from) in PER_LAUNCH {
+                    first[key] = json!([case[from]]);
+                }
                 merged.push(first);
             }
             Some(m) => {
@@ -65,25 +71,17 @@ pub fn merge(merged: &mut Vec<Value>, launch: &Value) -> Result<(), String> {
                     return Err(format!("{}: two launches differ", case["id"]));
                 }
                 for (a, b) in mine.iter_mut().zip(theirs) {
-                    let more = b["samples_ns_per_unit"]
-                        .as_array()
-                        .ok_or("no samples")?
-                        .clone();
+                    let more = b["samples_ns_per_unit"].as_array().ok_or("no samples")?;
                     a["samples_ns_per_unit"]
                         .as_array_mut()
                         .ok_or("no samples")?
-                        .extend(more);
+                        .extend_from_slice(more);
                 }
-                for key in ["passes_per_sample", "facts_by_launch"] {
-                    let value = if key == "facts_by_launch" {
-                        &case["facts"]
-                    } else {
-                        &case[key]
-                    };
+                for (key, from) in PER_LAUNCH {
                     m[key]
                         .as_array_mut()
                         .ok_or("a merged case lacks a list")?
-                        .push(value.clone());
+                        .push(case[from].clone());
                 }
             }
         }
@@ -124,11 +122,10 @@ impl Stat {
 
 impl<'a> Cases<'a> {
     /// The cases of part `part`, load `op`, at `n` (any when `None`).
-    fn of(&self, part: &str, op: &str, n: Option<u64>) -> impl Iterator<Item = &'a Value> + '_ {
-        let (part, op) = (part.to_owned(), op.to_owned());
-        self.0.iter().filter(move |c| {
-            c["part"] == part.as_str() && c["op"] == op.as_str() && n.is_none_or(|n| c["n"] == n)
-        })
+    fn of(&self, part: &str, op: &str, n: Option<u64>) -> impl Iterator<Item = &'a Value> {
+        self.0
+            .iter()
+            .filter(move |c| c["part"] == part && c["op"] == op && n.is_none_or(|n| c["n"] == n))
     }
 
     /// The sizes of a load, in order.
@@ -234,7 +231,6 @@ fn q_ecs1(c: &Cases) -> Value {
 /// Q-ECS2: the median of each load of B1 at each chunk size, and the smallest fraction whose
 /// A1 and A2 are within 5 % of the best while A4 is within 10 % of its best.
 fn q_ecs2(c: &Cases, fractions: &[(String, Option<f64>)]) -> Value {
-    let mut table = Map::new();
     let mut by_load: Map<String, Value> = Map::new();
     for op in ["A1", "A2", "A3", "A4"] {
         let mut row = Map::new();
@@ -249,31 +245,33 @@ fn q_ecs2(c: &Cases, fractions: &[(String, Option<f64>)]) -> Value {
         by_load.insert(op.to_owned(), Value::Object(row));
     }
     let median = |op: &str, label: &str| by_load[op][label]["median"].as_f64();
+    // The fractions with chunks, smallest first (the column without chunks is left out).
+    let mut ordered: Vec<(&String, f64)> = fractions
+        .iter()
+        .filter_map(|(label, fraction)| Some((label, (*fraction)?)))
+        .collect();
+    ordered.sort_by(|a, b| a.1.total_cmp(&b.1));
     let best_of = |op: &str| {
-        fractions
+        ordered
             .iter()
-            .filter(|f| f.1.is_some())
             .filter_map(|(l, _)| median(op, l))
             .fold(f64::INFINITY, f64::min)
     };
     let (b1, b2, b4) = (best_of("A1"), best_of("A2"), best_of("A4"));
-    let mut chosen = Value::Null;
-    let mut ordered: Vec<&(String, Option<f64>)> =
-        fractions.iter().filter(|f| f.1.is_some()).collect();
-    ordered.sort_by(|a, b| a.1.unwrap_or(f64::MAX).total_cmp(&b.1.unwrap_or(f64::MAX)));
-    for (label, fraction) in ordered {
-        let ok = |op: &str, best: f64, margin: f64| {
-            median(op, label).is_some_and(|m| m <= best * (1.0 + margin))
-        };
-        if ok("A1", b1, 0.05) && ok("A2", b2, 0.05) && ok("A4", b4, 0.10) {
-            chosen = json!({ "label": label, "fraction": fraction });
-            break;
-        }
-    }
-    table.insert("by_load".into(), Value::Object(by_load));
-    table.insert("rule".into(), json!("the smallest fraction whose A1 and A2 are within 5 % of the best time, if A4 there is not more than 10 % above the best; best taken among the fractions (the column without chunks is shown, not chosen)"));
-    table.insert("smallest_fraction_meeting_the_rule".into(), chosen);
-    Value::Object(table)
+    let chosen = ordered
+        .iter()
+        .find(|(label, _)| {
+            let ok = |op: &str, best: f64, margin: f64| {
+                median(op, label).is_some_and(|m| m <= best * (1.0 + margin))
+            };
+            ok("A1", b1, 0.05) && ok("A2", b2, 0.05) && ok("A4", b4, 0.10)
+        })
+        .map(|(label, fraction)| json!({ "label": label, "fraction": fraction }));
+    json!({
+        "by_load": by_load,
+        "rule": "the smallest fraction whose A1 and A2 are within 5 % of the best time, if A4 there is not more than 10 % above the best; best taken among the fractions (the column without chunks is shown, not chosen)",
+        "smallest_fraction_meeting_the_rule": chosen,
+    })
 }
 
 /// Q-ECS3: B2, per fraction of rows really changed: the writer, the reader and their sum of each
@@ -443,9 +441,9 @@ fn q_ecs5_6(c: &Cases) -> Value {
             list.sort_by_key(|v| v["least_chunks_per_batch"].as_u64());
             spreads.insert(spread.into(), json!(list));
         }
-        let contiguous = spreads["contiguous"]
+        let contiguous: &[Value] = spreads["contiguous"]
             .as_array()
-            .cloned()
+            .map(Vec::as_slice)
             .unwrap_or_default();
         let largest = contiguous.last().and_then(|v| v["efficiency"].as_f64());
         let q5 = largest.and_then(|top| {
@@ -595,26 +593,20 @@ fn q_ecs10(c: &Cases) -> Value {
                 .is_some_and(|f| f.starts_with("workers@"))
     }) {
         let k = &x["config"]["threads"];
-        let borrows = c.of("A", "A7", x["n"].as_u64()).find(|y| {
-            y["candidate"] == "t1b"
-                && y["config"]["threads"] == *k
-                && y["form"]
-                    .as_str()
-                    .is_some_and(|f| f.starts_with("workers-borrows-only"))
-        });
-        let empty = c.of("A", "A7", x["n"].as_u64()).find(|y| {
-            y["candidate"] == "overhead"
-                && y["config"]["threads"] == *k
-                && y["form"]
-                    .as_str()
-                    .is_some_and(|f| f.starts_with("workers-empty"))
-        });
-        let (Some(l), Some(b)) = (stat(x, "pass"), borrows.and_then(|b| stat(b, "pass"))) else {
+        // The pass of `candidate` at the same size and threads, in the form that starts so.
+        let alongside = |candidate: &str, form: &str| {
+            c.of("A", "A7", x["n"].as_u64())
+                .find(|y| {
+                    y["candidate"] == candidate
+                        && y["config"]["threads"] == *k
+                        && y["form"].as_str().is_some_and(|f| f.starts_with(form))
+                })
+                .and_then(|y| stat(y, "pass"))
+        };
+        let (Some(l), Some(b)) = (stat(x, "pass"), alongside("t1b", "workers-borrows-only")) else {
             continue;
         };
-        let e = empty
-            .and_then(|e| stat(e, "pass"))
-            .map_or(0.0, |s| s.median);
+        let e = alongside("overhead", "workers-empty").map_or(0.0, |s| s.median);
         a7.push(json!({ "n": x["n"], "threads": k, "borrows_over_loop": (b.median - e) / (l.median - e), "loop": l.json(), "borrows_only": b.json(), "dispatch_only_median": e }));
     }
     let mut b1 = Vec::new();
@@ -684,14 +676,13 @@ fn q_ecs11(c: &Cases) -> Value {
             .filter_map(|a| {
                 let chunk = &a["config"]["chunk"];
                 let sa = stat(a, "pass")?;
-                let lv = levels
-                    .iter()
-                    .find(|b| b["config"]["threads"] == 1 && b["config"]["chunk"] == *chunk)
-                    .and_then(|b| stat(b, "pass"));
-                let sv = simple
-                    .iter()
-                    .find(|b| b["config"]["threads"] == 1 && b["config"]["chunk"] == *chunk)
-                    .and_then(|b| stat(b, "pass"));
+                let at_chunk = |cases: &[&Value]| {
+                    cases
+                        .iter()
+                        .find(|b| b["config"]["threads"] == 1 && b["config"]["chunk"] == *chunk)
+                        .and_then(|b| stat(b, "pass"))
+                };
+                let (lv, sv) = (at_chunk(&levels), at_chunk(&simple));
                 Some(json!({
                     "chunk": chunk,
                     "levels_over_sequential": lv.map(|b| b.median / sa.median),
@@ -704,12 +695,13 @@ fn q_ecs11(c: &Cases) -> Value {
             .of("F", "F", Some(n))
             .map(|x| json!({ "case": x["id"], "relative_error": x["facts"]["relative_error"], "result_bits": x["facts"]["result_bits"] }))
             .collect();
+        let (pairwise_bits, sequential_bits) = (bits(&pairwise_all), bits(&seq));
         rows.push(json!({
             "n": n,
-            "pairwise_results_bits": bits(&pairwise_all),
-            "pairwise_identical_in_every_configuration": bits(&pairwise_all).len() == 1,
-            "sequential_results_bits": bits(&seq),
-            "sequential_differs_between_chunk_sizes": bits(&seq).len() > 1,
+            "pairwise_identical_in_every_configuration": pairwise_bits.len() == 1,
+            "pairwise_results_bits": pairwise_bits,
+            "sequential_differs_between_chunk_sizes": sequential_bits.len() > 1,
+            "sequential_results_bits": sequential_bits,
             "one_thread": { "a": one_thread(&seq), "b_levels": one_thread(&levels), "b_simple": one_thread(&simple) },
             "b_over_a_one_thread": ratio_b_over_a,
             "errors": errors,

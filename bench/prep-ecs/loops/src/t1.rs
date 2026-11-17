@@ -30,7 +30,7 @@ pub const TAG_FIRST: Key = 5;
 pub const KEY_COUNT: Key = TAG_FIRST + TAGS;
 
 /// No column of a store for an archetype.
-const NO_COLUMN: u32 = u32::MAX;
+pub(crate) const NO_COLUMN: u32 = u32::MAX;
 /// The shift of a column without chunks: every row below 2³² is in its single chunk.
 const CONTIGUOUS_SHIFT: u32 = 32;
 /// Past this many versions after its epoch, a chunk is rebased (the offsets are 32 bits).
@@ -219,7 +219,7 @@ impl<T: Copy> Column<T> {
     }
 
     /// Appends a row whose version is `version`.
-    fn push(&mut self, value: T, version: u64, spare_per_column: usize) {
+    fn push(&mut self, value: T, version: u64) {
         let full = self
             .chunks
             .last()
@@ -238,7 +238,6 @@ impl<T: Copy> Column<T> {
             };
             self.chunks.push(chunk);
         }
-        let _ = spare_per_column;
         let tracked = self.tracked;
         if let Some(chunk) = self.chunks.last_mut() {
             chunk.rows.push(value);
@@ -345,8 +344,7 @@ impl<T: Copy> Store<T> {
 
     fn push(&mut self, archetype: usize, value: T, version: u64) -> Option<()> {
         let c = self.column_index(archetype)?;
-        let spare = self.spare_per_column;
-        self.columns.get_mut(c)?.push(value, version, spare);
+        self.columns.get_mut(c)?.push(value, version);
         self.version = self.version.max(version);
         Some(())
     }
@@ -377,7 +375,7 @@ impl<T: Stored> ErasedStore for Store<T> {
         let (a, b) = (self.column_index(from)?, self.column_index(to)?);
         let [source, target] = self.columns.get_disjoint_mut([a, b]).ok()?;
         let (value, version) = source.swap_remove(row, self.spare_per_column)?;
-        target.push(value, version, self.spare_per_column);
+        target.push(value, version);
         Some(())
     }
 
@@ -393,7 +391,7 @@ impl<T: Stored> ErasedStore for Store<T> {
 }
 
 impl<T> Store<T> {
-    /// The column indices by archetype, for T1-B.
+    /// Its column indices by archetype, its columns and its version, for T1-B.
     pub(crate) fn into_parts(self) -> (Vec<u32>, Vec<Column<T>>, u64) {
         (self.column_of, self.columns, self.version)
     }

@@ -8,7 +8,9 @@
 use crate::components::{Position, Velocity};
 use crate::data::Population;
 use crate::kernel::{Case, Kernel, Metric, timed_whole};
-use crate::part_a::{t1_position, t1b_position};
+use crate::part_a::{
+    BevyIntegrate, bevy_position, bevy_state, integrate_kernel, t1_position, t1b_position,
+};
 use crate::pool::{Pool, Task};
 use crate::t1::{self, ChunkRule, Handle};
 use crate::t1b::{self, CellWorld};
@@ -102,13 +104,12 @@ pub fn cases(pop: &Population, threads: usize, rule: ChunkRule) -> Result<Vec<Ca
             kernel,
         });
     };
-    let check_entities = |s: &worlds::T0, i: usize| s.positions.get(i).copied();
 
     case(
         "t0",
         "scope",
         "reference loop: the two Vecs cut into one contiguous part per thread, `std::thread::scope`",
-        crate::part_a::integrate_kernel(
+        integrate_kernel(
             worlds::t0(pop, Shape::Moving),
             pop,
             move |s: &mut worlds::T0, dt| {
@@ -124,7 +125,7 @@ pub fn cases(pop: &Population, threads: usize, rule: ChunkRule) -> Result<Vec<Ca
                 });
                 true
             },
-            check_entities,
+            |s: &worlds::T0, i| s.positions.get(i).copied(),
         ),
     );
 
@@ -134,7 +135,7 @@ pub fn cases(pop: &Population, threads: usize, rule: ChunkRule) -> Result<Vec<Ca
         "t1",
         "scope",
         "reference loop: the chunks of the column cut into one contiguous range per thread, `std::thread::scope`, each chunk marked at once",
-        crate::part_a::integrate_kernel(
+        integrate_kernel(
             (w, archetypes, handles),
             pop,
             move |s: &mut T1State, dt| {
@@ -198,7 +199,7 @@ pub fn cases(pop: &Population, threads: usize, rule: ChunkRule) -> Result<Vec<Ca
                 n,
             })
         } else {
-            crate::part_a::integrate_kernel(
+            integrate_kernel(
                 (pool, task, world, handles),
                 pop,
                 |s: &mut (Pool, Arc<RangesTask>, Arc<CellWorld>, Vec<Handle>), dt| {
@@ -236,7 +237,7 @@ pub fn cases(pop: &Population, threads: usize, rule: ChunkRule) -> Result<Vec<Ca
             "hecs",
             "iter-batched-scope",
             "its query on `&World` cut by `iter_batched` (batches of the rows of a T1 chunk), the batches cut into one contiguous range per thread, `std::thread::scope`",
-            crate::part_a::integrate_kernel(
+            integrate_kernel(
                 (w, entities),
                 pop,
                 move |s: &mut (hecs::World, Vec<hecs::Entity>), dt| {
@@ -262,8 +263,6 @@ pub fn cases(pop: &Population, threads: usize, rule: ChunkRule) -> Result<Vec<Ca
     }
 
     for contiguous in [false, true] {
-        let (mut w, entities) = worlds::bevy(pop, Shape::Moving)?;
-        let state = w.query::<(&mut Position, &Velocity)>();
         case(
             "bevy_ecs",
             if contiguous {
@@ -276,10 +275,10 @@ pub fn cases(pop: &Population, threads: usize, rule: ChunkRule) -> Result<Vec<Ca
             } else {
                 "its parallel query (`QueryState::par_iter_mut`) on its `ComputeTaskPool` sized to the threads"
             },
-            crate::part_a::integrate_kernel(
-                (w, state, entities),
+            integrate_kernel(
+                bevy_state(pop, Shape::Moving)?,
                 pop,
-                move |s: &mut crate::part_a::BevyIntegrate, dt| {
+                move |s: &mut BevyIntegrate, dt| {
                     if contiguous {
                         let Ok(par) = s.1.contiguous_par_iter_mut(&mut s.0) else {
                             return false;
@@ -297,7 +296,7 @@ pub fn cases(pop: &Population, threads: usize, rule: ChunkRule) -> Result<Vec<Ca
                     }
                     true
                 },
-                |s, i| s.0.get::<Position>(*s.2.get(i)?).copied(),
+                bevy_position,
             ),
         );
     }

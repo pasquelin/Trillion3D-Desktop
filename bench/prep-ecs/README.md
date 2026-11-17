@@ -76,10 +76,12 @@ elle demande donc quelque chose hors de Cargo. Le résultat le dit (`result.abse
 
 Outils du banc : `glam` 0.34.3 (partie C, `features = ["std", "f64"]`), `memory-stats`
 1.2.0 (A8), `stats_alloc` 0.1.10 (compte des allocations, build `count-allocations`
-seulement), `serde_json` 1.0.154. Partie D : `serde` 1.0.229 (`derive`), `bevy_reflect`
-0.20.1 (`default-features = false`, `std`), `facet` 0.46.5 (dernière version stable : les
-suivantes sont des `0.50.0-rc`). Toutes épinglées (`=`), figées par les `Cargo.lock`
-committés. **Licences** : `cargo deny check bans licenses sources` avec le `deny.toml` du
+seulement), `serde_json` 1.0.154 ; `atomic_refcell` sert aussi aux tampons par worker de
+la partie F. Partie D : `serde` 1.0.229 (`derive`), `bevy_reflect` 0.20.1
+(`default-features = false`, `std`), `facet` 0.46.5 (options par défaut, dont `doc`, qui
+garde dans sa description les commentaires de documentation de chaque type et de chaque
+champ ; dernière version stable : les suivantes sont des `0.50.0-rc`). Toutes épinglées
+(`=`), figées par les `Cargo.lock` committés. **Licences** : `cargo deny check bans licenses sources` avec le `deny.toml` du
 dépôt (`cargo-deny` 0.21.0), **toutes options activées** (`--all-features`), sur les trois
 projets le 2026-11-17 : `bans ok, licenses ok, sources ok`. `tools/check.sh bench` refait
 le contrôle avec les options par défaut.
@@ -207,7 +209,9 @@ option à tour de rôle (ordre décalé à chaque répétition) :
 
 Profil dev **du workspace du moteur**, redit dans `derive/Cargo.toml` (`opt-level = 1`,
 `debug = "line-tables-only"`, `incremental = true`, dépendances en `opt-level = 3` sans
-débogage). Médiane de 5, comme `bench/temps-de-build/`. Publiés : médiane et écart
+débogage) ; la copie, sous la racine du dépôt, reçoit aussi le niveau de CPU plancher de
+`.cargo/config.toml` (`apple-m1`), comme un build dev du moteur, et pareil pour chaque
+option. Médiane de 5, comme `bench/temps-de-build/`. Publiés : médiane et écart
 interquartile de chaque build, temps par type de chaque dérivation au-dessus du témoin
 (`(froid médian − froid médian sans dérivation) ÷ 200`), et le graphe de chaque option par
 `cargo tree -e normal,build` : versions majeures de `syn` (vu à l'essai : `serde` tire
@@ -499,11 +503,11 @@ haut ; le banc donne les chiffres, les rapports et le verdict de bruit.
 
 ## Durée
 
-Estimée sur la construction du banc, **pas mesurée**. Par lancement `main`, environ 310 cas
-(A1 et A2 : 10 formes à 4 tailles ; A3 : 6 ; A4 : 3 ; A5 : 5 ; A6 : 8 ; B1 : 30 ; B2 : 24 ;
-C : 18 ; E : 42 ; F : 32), chacun environ 0,3 s d'échauffement et 7 échantillons d'au moins
-20 ms : 3 à 4 minutes, plus la construction des mondes (jusqu'à 4 000 000 d'entités, une
-par une pour `bevy_ecs` et `hecs` à cause des étiquettes) : 1 à 2 minutes. A7 : 18 cas par
+Estimée sur la construction du banc, **pas mesurée**. Par lancement `main`, 290 cas
+(A1 et A2 : 10 formes ; A3 : 6 ; A4 : 3 ; A5 : 5, chacune à 4 tailles ; A6 : 8 ; B1 : 30 ;
+B2 : 24 ; C : 18 ; E : 42 ; F : 32), chacun environ 0,3 s d'échauffement et 7 échantillons
+d'au moins 20 ms : 3 à 4 minutes, plus la construction des mondes (jusqu'à 4 000 000
+d'entités, une par une pour `bevy_ecs` et `hecs` à cause des étiquettes) : 1 à 2 minutes. A7 : 18 cas par
 nombre de threads, cinq lancements, 1 à 2 minutes par tour. A8 : 50 processus d'environ 1
 s. Allocations : moins d'une minute. Soit 20 à 30 minutes pour trois tours. S'y ajoutent
 les trois builds en LTO complète (environ 2 minutes à l'essai), 60 s de pause, l'attente

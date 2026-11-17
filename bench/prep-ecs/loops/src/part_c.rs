@@ -47,27 +47,22 @@ struct Positions {
 
 impl Positions {
     fn new(pop: &Population, layout: Layout, with_out: bool) -> Positions {
-        let wide = |i: usize| {
-            let p = pop.positions[i];
-            DVec3::new(f64::from(p.x), f64::from(p.y), f64::from(p.z))
-        };
-        let n = pop.len();
+        let (ps, n) = (&pop.positions, pop.len());
         let (mut one, mut x, mut y, mut z, mut single) =
             (Vec::new(), Vec::new(), Vec::new(), Vec::new(), Vec::new());
         match layout {
-            Layout::OneColumn => one = (0..n).map(wide).collect(),
-            Layout::ThreeColumns => {
-                x = (0..n).map(|i| wide(i).x).collect();
-                y = (0..n).map(|i| wide(i).y).collect();
-                z = (0..n).map(|i| wide(i).z).collect();
-            }
-            Layout::SingleF32 => {
-                single = pop
-                    .positions
+            Layout::OneColumn => {
+                one = ps
                     .iter()
-                    .map(|p| Vec3::new(p.x, p.y, p.z))
+                    .map(|p| DVec3::new(f64::from(p.x), f64::from(p.y), f64::from(p.z)))
                     .collect()
             }
+            Layout::ThreeColumns => {
+                x = ps.iter().map(|p| f64::from(p.x)).collect();
+                y = ps.iter().map(|p| f64::from(p.y)).collect();
+                z = ps.iter().map(|p| f64::from(p.z)).collect();
+            }
+            Layout::SingleF32 => single = ps.iter().map(|p| Vec3::new(p.x, p.y, p.z)).collect(),
         }
         Positions {
             one,
@@ -263,9 +258,8 @@ pub fn cases(op: &'static str, n: usize, seed: u64) -> Result<Vec<Case>, String>
                     true
                 },
                 move |s, _| {
-                    for i in 0..s.out.len() / 3 {
-                        let got = DVec3::new(s.out[3 * i], s.out[3 * i + 1], s.out[3 * i + 2]);
-                        if Some(got) != s.at(layout, i) {
+                    for (i, row) in s.out.as_chunks::<3>().0.iter().enumerate() {
+                        if Some(DVec3::from_array(*row)) != s.at(layout, i) {
                             return Err(format!("row {i} not extracted"));
                         }
                     }

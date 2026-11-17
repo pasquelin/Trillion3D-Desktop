@@ -201,10 +201,10 @@ fn groups(p: &Value) -> Result<Vec<Group>, String> {
     for part in &parts {
         match part.as_str() {
             "A1" | "A2" => {
-                let (op, shape, stream): (&'static str, Shape, &'static str) = if part == "A1" {
-                    ("A1", Shape::Moving, "A1")
+                let (op, shape): (&'static str, Shape) = if part == "A1" {
+                    ("A1", Shape::Moving)
                 } else {
-                    ("A2", Shape::Tagged, "A2")
+                    ("A2", Shape::Tagged)
                 };
                 for &n in &sizes {
                     out.push((
@@ -213,7 +213,7 @@ fn groups(p: &Value) -> Result<Vec<Group>, String> {
                             part_a::integration_cases(
                                 "A",
                                 op,
-                                &Population::draw(n, seed, stream),
+                                &Population::draw(n, seed, op),
                                 shape,
                                 default_rule,
                                 &part_a::Forms {
@@ -337,8 +337,9 @@ fn groups(p: &Value) -> Result<Vec<Group>, String> {
                 }
             }
             "C" => {
+                let c_sizes = wholes(&p["c_sizes"], "c_sizes")?;
                 for op in ["C1", "C2", "C3"] {
-                    for n in wholes(&p["c_sizes"], "c_sizes")? {
+                    for &n in &c_sizes {
                         out.push((
                             format!("{op} n={n}"),
                             Box::new(move || part_c::cases(op, n, seed)),
@@ -445,7 +446,7 @@ fn measure(name: &str, cases: &mut [Case], p: &Value) -> Result<Vec<Value>, Stri
             let mut times = vec![Duration::ZERO; metrics[k].len()];
             let kernel = &mut cases[k].kernel;
             kernel.run(1, &mut times);
-            times.iter_mut().for_each(|t| *t = Duration::ZERO);
+            times.fill(Duration::ZERO);
             kernel.run(passes[k], &mut times);
             for ((t, m), out) in times.iter().zip(&metrics[k]).zip(&mut taken[k]) {
                 out.push(t.as_nanos() as f64 / (passes[k] as f64 * m.per_pass.max(1) as f64));
@@ -463,10 +464,7 @@ fn measure(name: &str, cases: &mut [Case], p: &Value) -> Result<Vec<Value>, Stri
             .zip(samples)
             .map(|(m, s)| json!({ "name": m.name, "unit": m.unit, "units_per_pass": m.per_pass, "samples_ns_per_unit": s }))
             .collect::<Vec<_>>());
-        record["check_failed"] = match check {
-            Ok(()) => Value::Null,
-            Err(e) => json!(e),
-        };
+        record["check_failed"] = json!(check.err());
         record["facts"] = case.kernel.facts();
         records.push(record);
     }
@@ -563,10 +561,7 @@ fn allocations(p: &Value) -> Result<(Value, bool), String> {
             r["group"] = json!(name);
             r["warmup_passes"] = json!(warmup);
             r["allocations"] = json!(counted);
-            r["check_failed"] = match check {
-                Ok(()) => Value::Null,
-                Err(e) => json!(e),
-            };
+            r["check_failed"] = json!(check.err());
             records.push(r);
         }
     }

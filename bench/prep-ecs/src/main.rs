@@ -153,15 +153,19 @@ const RECORDED_VARIABLES: [&str; 6] = [
     "CI",
 ];
 
-/// A list setting of whole numbers.
-fn wholes_setting(name: &str, default: &str, least: u64) -> Result<Vec<u64>, Stop> {
+/// A list setting, its values separated by commas.
+fn list_setting<T: std::str::FromStr>(name: &str, default: &str) -> Result<Vec<T>, Stop> {
     let text = setting_text(name)?.unwrap_or_else(|| default.to_owned());
-    let list: Vec<u64> = text
-        .split(',')
+    text.split(',')
         .map(|s| s.trim().parse())
         .collect::<Result<_, _>>()
-        .map_err(|_| Stop::Usage(format!("{name}: cannot read '{text}'")))?;
-    if list.is_empty() || list.iter().any(|&x| x < least) {
+        .map_err(|_| Stop::Usage(format!("{name}: cannot read '{text}'")))
+}
+
+/// A list setting of whole numbers.
+fn wholes_setting(name: &str, default: &str, least: u64) -> Result<Vec<u64>, Stop> {
+    let list: Vec<u64> = list_setting(name, default)?;
+    if list.iter().any(|&x| x < least) {
         return Err(Stop::Usage(format!(
             "{name}: every value must be at least {least}"
         )));
@@ -171,13 +175,8 @@ fn wholes_setting(name: &str, default: &str, least: u64) -> Result<Vec<u64>, Sto
 
 /// A list setting of numbers, each in `[low, high]`.
 fn reals_setting(name: &str, default: &str, low: f64, high: f64) -> Result<Vec<f64>, Stop> {
-    let text = setting_text(name)?.unwrap_or_else(|| default.to_owned());
-    let list: Vec<f64> = text
-        .split(',')
-        .map(|s| s.trim().parse())
-        .collect::<Result<_, _>>()
-        .map_err(|_| Stop::Usage(format!("{name}: cannot read '{text}'")))?;
-    if list.is_empty() || list.iter().any(|x| !(low..=high).contains(x)) {
+    let list: Vec<f64> = list_setting(name, default)?;
+    if list.iter().any(|x| !(low..=high).contains(x)) {
         return Err(Stop::Usage(format!(
             "{name}: every value must be in [{low}, {high}]"
         )));
@@ -494,7 +493,7 @@ fn built_as_asked(variant: &Variant, cpu: &str, compiled: &Value) -> bool {
 /// The order of the launches in run `run`: rotated by one at each run.
 fn rotated<T: Clone>(list: &[T], run: usize) -> Vec<T> {
     let n = list.len();
-    (0..n).map(|k| list[(k + run) % n.max(1)].clone()).collect()
+    (0..n).map(|k| list[(k + run) % n].clone()).collect()
 }
 
 /// The samples of run `run` of `total` split over `runs`.
@@ -625,14 +624,6 @@ impl Bench for PrepEcs {
     fn build(&mut self, context: &Context) -> Result<(), Stop> {
         let root = &context.root;
         let loops = root.join(LOOPS);
-        let metadata = text_in(
-            &loops,
-            "cargo",
-            &["metadata", "--format-version", "1", "--locked"],
-        )
-        .map_err(Stop::Failed)?;
-        let metadata: Value =
-            serde_json::from_str(&metadata).map_err(|e| Stop::Failed(e.to_string()))?;
         let wanted = [
             "bevy_ecs",
             "bevy_tasks",
@@ -647,18 +638,15 @@ impl Bench for PrepEcs {
             "facet",
         ];
         let mut versions: Vec<Value> = Vec::new();
-        for folder in [loops.clone(), root.join(derive::PROJECT)] {
-            let meta = if folder == loops {
-                metadata.clone()
-            } else {
-                let t = text_in(
-                    &folder,
-                    "cargo",
-                    &["metadata", "--format-version", "1", "--locked"],
-                )
-                .map_err(Stop::Failed)?;
-                serde_json::from_str(&t).map_err(|e| Stop::Failed(e.to_string()))?
-            };
+        for folder in [&loops, &root.join(derive::PROJECT)] {
+            let meta = text_in(
+                folder,
+                "cargo",
+                &["metadata", "--format-version", "1", "--locked"],
+            )
+            .map_err(Stop::Failed)?;
+            let meta: Value =
+                serde_json::from_str(&meta).map_err(|e| Stop::Failed(e.to_string()))?;
             versions.extend(
                 meta["packages"]
                     .as_array()
@@ -751,8 +739,8 @@ impl Bench for PrepEcs {
         for run in 0..p.runs {
             let samples = samples_of_run(p.samples, p.runs, run);
             let memory_launches = samples_of_run(p.a8_samples, p.runs, run);
+            let order_seed = seed.wrapping_add(run);
             for launch in rotated(&launches, run as usize) {
-                let order_seed = seed.wrapping_add(run);
                 let (variant, name, params, repeats) = match &launch {
                     Launch::Main => {
                         let mut v = base(samples, order_seed);

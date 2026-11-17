@@ -1,7 +1,7 @@
 //! The worlds of each candidate, filled with the same population in the same order. Which
 //! components an entity carries is one of three shapes.
 
-use crate::components::{Health, Position, Tag, TagVisitor, Velocity, with_tag};
+use crate::components::{Health, Mass, Position, Tag, TagVisitor, Velocity, with_tag};
 use crate::data::Population;
 use crate::t1::{self, ChunkRule, Handle};
 
@@ -36,7 +36,7 @@ pub fn t1(
     w.register::<Position>(true);
     w.register::<Velocity>(false);
     w.register::<Health>(true);
-    w.register::<crate::components::Mass>(true);
+    w.register::<Mass>(true);
     let mut handles = Vec::with_capacity(pop.len());
     for i in 0..pop.len() {
         let (p, v, h) = (pop.positions[i], pop.velocities[i], pop.healths[i]);

@@ -61,7 +61,7 @@ impl<T> CellStore<T> {
     #[inline(always)]
     pub fn column(&self, archetype: usize) -> Option<&CellColumn<T>> {
         match self.column_of.get(archetype) {
-            Some(&c) if c != u32::MAX => self.columns.get(c as usize),
+            Some(&c) if c != t1::NO_COLUMN => self.columns.get(c as usize),
             _ => None,
         }
     }

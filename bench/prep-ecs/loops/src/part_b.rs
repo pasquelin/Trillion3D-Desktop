@@ -26,13 +26,15 @@ pub fn chunk_size_cases(
     sizes: &[ChunkSize],
     fraction_a4: f64,
 ) -> Result<Vec<Case>, String> {
+    // The same population at every size: drawn once.
+    let pop = Population::draw(n, seed, op);
     let mut cases = Vec::new();
     for size in sizes {
         let more = match op {
             "A1" => part_a::integration_cases(
                 "B1",
                 "A1",
-                &Population::draw(n, seed, "A1"),
+                &pop,
                 Shape::Moving,
                 size.rule,
                 &Forms {
@@ -46,7 +48,7 @@ pub fn chunk_size_cases(
             "A2" => part_a::integration_cases(
                 "B1",
                 "A2",
-                &Population::draw(n, seed, "A2"),
+                &pop,
                 Shape::Tagged,
                 size.rule,
                 &Forms {
@@ -57,23 +59,10 @@ pub fn chunk_size_cases(
                 },
                 &size.label,
             )?,
-            "A3" => part_a::read_cases(
-                "B1",
-                &Population::draw(n, seed, "A3"),
-                seed,
-                size.rule,
-                &size.label,
-                false,
-            )?,
-            "A4" => part_a::change_cases(
-                "B1",
-                &Population::draw(n, seed, "A4"),
-                fraction_a4,
-                seed,
-                size.rule,
-                &size.label,
-                false,
-            )?,
+            "A3" => part_a::read_cases("B1", &pop, seed, size.rule, &size.label, false)?,
+            "A4" => {
+                part_a::change_cases("B1", &pop, fraction_a4, seed, size.rule, &size.label, false)?
+            }
             other => return Err(format!("B1: no load {other}")),
         };
         cases.extend(more);
@@ -380,6 +369,14 @@ impl Kernel for WriterReader {
     }
 }
 
+/// The start pose of an entity of the second form: its position widened, no rotation.
+fn start_pose(p: Position) -> PoseF64 {
+    PoseF64 {
+        position: [f64::from(p.x), f64::from(p.y), f64::from(p.z)],
+        rotation: [0.0, 0.0, 0.0, 1.0],
+    }
+}
+
 /// B2 at one fraction of rows really changed: every form of writing, on the same entities.
 pub fn marking_cases(
     n: usize,
@@ -403,12 +400,7 @@ pub fn marking_cases(
         for i in 0..n {
             let v = pop.velocities[i];
             let h = if form.pose() {
-                let p = pop.positions[i];
-                let pose = PoseF64 {
-                    position: [f64::from(p.x), f64::from(p.y), f64::from(p.z)],
-                    rotation: [0.0, 0.0, 0.0, 1.0],
-                };
-                world.spawn((pose, v), 0)
+                world.spawn((start_pose(pop.positions[i]), v), 0)
             } else {
                 world.spawn((pop.positions[i], v), 0)
             };
@@ -445,17 +437,7 @@ pub fn marking_cases(
         let step = (n / 64).max(1);
         let poses = (0..n)
             .step_by(step)
-            .map(|i| {
-                let p = pop.positions[i];
-                (
-                    i,
-                    PoseF64 {
-                        position: [f64::from(p.x), f64::from(p.y), f64::from(p.z)],
-                        rotation: [0.0, 0.0, 0.0, 1.0],
-                    },
-                    pop.velocities[i],
-                )
-            })
+            .map(|i| (i, start_pose(pop.positions[i]), pop.velocities[i]))
             .collect();
         let rows_per_chunk = 1usize
             << rule.shift(

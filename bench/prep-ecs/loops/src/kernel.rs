@@ -76,7 +76,7 @@ where
     fn run(&mut self, passes: u64, times: &mut [Duration]) {
         let (state, pass, failed) = (&mut self.state, &mut self.pass, &mut self.failed);
         timed_whole(times, passes, &mut self.passes, |p| {
-            *failed |= !pass(state, crate::components::step_of_pass(p));
+            *failed |= !pass(state, step_of_pass(p));
         });
     }
 

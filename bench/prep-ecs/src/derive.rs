@@ -182,8 +182,7 @@ fn syn_versions(folder: &Path, feature: &str) -> Result<Value, Stop> {
 
 /// Runs part D: per repeat, every option in turn (rotated), a cold then an incremental build.
 pub fn run(root: &Path, raw: &Path, settings: &Settings) -> Result<Value, Stop> {
-    let mut results: Vec<(Vec<f64>, Vec<f64>)> =
-        OPTIONS.iter().map(|_| (Vec::new(), Vec::new())).collect();
+    let mut results: Vec<(Vec<f64>, Vec<f64>)> = vec![(Vec::new(), Vec::new()); OPTIONS.len()];
     let mut mark = 0u32;
     for repeat in 0..settings.repeats {
         for k in 0..OPTIONS.len() {
