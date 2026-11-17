@@ -32,8 +32,10 @@
 # or when a file of the series already exists. The compiler and the tree are checked
 # again after the wait. A refused run leaves no file and no folder behind. Exit status 2
 # for a command line or a setting that is not understood, or a results folder that cannot
-# be created; 4 when the load of the machine cannot be read before the series; otherwise
-# the exit status of the measure. The loads written in the conditions before and after the
+# be created, or for a home directory, a user's name or a results folder that holds a
+# line break; 4 when the load of the machine cannot be read before the series; 5 when
+# hiding the paths fails, which leaves a file of the series incomplete; otherwise the
+# exit status of the measure. The loads written in the conditions before and after the
 # series are read in a subshell: one that cannot be read leaves its message in the
 # conditions, and does not stop the measure.
 #
@@ -171,15 +173,32 @@ results_folder_of() {
 }
 results_folder="$(results_folder_of "$results_given")" || exit 2
 
+# The three values hidden below are matched line by line: a line break in one of them
+# cannot be hidden, and is refused.
+case "${HOME:-}${USER:-}${results_folder}" in
+  *'
+'*)
+    echo "measure.sh: the home directory, the user's name and the results folder may not hold a line break" >&2
+    exit 2
+    ;;
+esac
+
+# Writes `$1` with a backslash before each character a basic regular expression of sed
+# reads as special, and before `#`, the separator of the scripts below: the value is then
+# matched as it is written. The replacements are fixed words, with no `&` or `\`.
+sed_literal() {
+  printf '%s\n' "$1" | sed 's/[[\\.*^$#]/\\&/g'
+}
+
 # Writes its input with the home directory and the user's name hidden, after the sed
 # script `$1` when one is given.
 hide_home() {
   local script="${1:-}"
   if [ -n "${HOME:-}" ]; then
-    script="${script}s#${HOME}#<home>#g;"
+    script="${script}s#$(sed_literal "$HOME")#<home>#g;"
   fi
   if [ -n "${USER:-}" ]; then
-    script="${script}s#${USER}#<user>#g;"
+    script="${script}s#$(sed_literal "$USER")#<user>#g;"
   fi
   sed -e "${script}s#^##"
 }
@@ -187,8 +206,15 @@ hide_home() {
 # Writes its input with the results folder hidden too: what goes into the files of the
 # series, which are read without that folder. One sed for the three.
 hide_user() {
-  hide_home "s#${results_folder}#<results folder>#g;"
+  hide_home "s#$(sed_literal "$results_folder")#<results folder>#g;"
 }
+
+# A masking that fails would leave the files of the series empty or cut: it stops the
+# series. Tried once here, before anything is measured.
+if ! hide_user < /dev/null > /dev/null; then
+  echo "measure.sh: the paths to hide cannot be written as a sed script; nothing measured" >&2
+  exit 5
+fi
 
 case "$results_folder/" in
   "$root"/*)
@@ -285,17 +311,30 @@ snapshot() {
   pmset -g | grep -i powermode
   snapshot before
 } 2>&1 | hide_user > "$conditions"
+if [ "${PIPESTATUS[1]}" -ne 0 ]; then
+  echo "measure.sh: hiding the paths in the conditions failed: $conditions is incomplete; nothing measured" >&2
+  exit 5
+fi
 
 start=$(date +%s)
 (cd "$root" && exec cargo xtask build-time "$measure" --output "$result" "$@") 2>&1 \
   | hide_user > "$log"
-status=${PIPESTATUS[0]}
+statuses=("${PIPESTATUS[@]}")
+status=${statuses[0]}
 end=$(date +%s)
+if [ "${statuses[1]}" -ne 0 ]; then
+  echo "measure.sh: hiding the paths in the log failed: $log is incomplete, the series is not to be published" >&2
+  exit 5
+fi
 
 {
   echo "-- exit status: $status, wall time of the whole measure: $((end - start)) s"
   snapshot after
 } 2>&1 | hide_user >> "$conditions"
+if [ "${PIPESTATUS[1]}" -ne 0 ]; then
+  echo "measure.sh: hiding the paths in the conditions failed: $conditions is incomplete, the series is not to be published" >&2
+  exit 5
+fi
 
 grep -E "trial|warning|error|stopped" "$log"
 exit "$status"

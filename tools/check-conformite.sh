@@ -19,8 +19,10 @@
 #      crates (DEC-018, DEC-027).
 #   7. Clean code: no `unsafe` outside the boundary crates that the agent leading the
 #      work package lists in tools/frontieres-autorisees.txt, and no escape hatch from
-#      the compiler, in all the Rust of the repository; no lint level lowered by a Cargo
-#      configuration (DEC-042, DEC-083, DEC-086).
+#      the compiler (`#[allow]` in any of its forms among them), in all the Rust of the
+#      repository; no lint level lowered by a Cargo configuration; every member of the
+#      workspace takes the workspace's lints and sets none of its own (DEC-042, DEC-083,
+#      DEC-086).
 #   8. Licences: cargo deny. When it is missing, it is skipped locally and is an error in
 #      CI (when $CI is set).
 #
@@ -396,7 +398,43 @@ for c in $allowed; do
     [ -d "crates/$c" ] || error "$allow_list: unknown crate \"$c\""
 done
 
-escape_hatches='(^|[^A-Za-z0-9_])unsafe([^A-Za-z0-9_]|$)|transmute|static[[:space:]]+mut[[:space:]]|_unchecked[[:space:]]*\(|UnsafeCell|mem::forget|ManuallyDrop|\*(const|mut)[[:space:]]|#!?\[allow\('
+# The last branch finds the lint attribute `allow` (docs/regles/07-conventions-rust.md:
+# no `#[allow]`; `#[expect(..., reason = "...")]` stays allowed, and is not looked for).
+# It finds `allow(` at the start of a line or after `[` or `,`, blanks between:
+# `#[allow(`, `#![allow (`, `#[ allow(`, `#[cfg_attr(test, allow(` and a `cfg_attr` cut
+# over several lines, `allow(` alone at the start of its line. It lets through
+# `x.allow(`, `path::allow(`, `fn allow(`, `disallow(`. It does not find an `allow` put
+# after a block comment in an attribute, or an `allow` cut from its `(` by a line break
+# (rustfmt joins them). It finds wrongly a function named `allow` called at the start of
+# a line or after a comma (`f(a, allow(b))`), or the same text inside a string: the gate
+# then fails on the safe side.
+escape_hatches='(^|[^A-Za-z0-9_])unsafe([^A-Za-z0-9_]|$)|transmute|static[[:space:]]+mut[[:space:]]|_unchecked[[:space:]]*\(|UnsafeCell|mem::forget|ManuallyDrop|\*(const|mut)[[:space:]]|(^|[[,])[[:space:]]*allow[[:space:]]*\('
+
+# The pattern is tried first on lines it must find and lines it must let through: an edit
+# that blinds it fails here, on every run.
+must_find='#[allow(dead_code)]
+#![allow(unused)]
+#[ allow(dead_code)]
+#[allow (dead_code)]
+#[cfg_attr(all(), allow(dead_code, reason = "probe"))]
+#![cfg_attr(test, allow(unused))]
+    allow(dead_code, reason = "probe"),
+fn f() { unsafe { g() } }
+let x: u32 = std::mem::transmute(y);
+static mut COUNT: u32 = 0;
+let p: *const u8 = q;'
+must_let_through='#[expect(dead_code, reason = "probe")]
+#[cfg_attr(test, expect(unused, reason = "probe"))]
+registry.disallow(x);
+policy.allow(x);
+rules::allow(x);
+fn allow(x: u8) {}
+let allowance = 1;
+fn not_unsafe_at_all() {}'
+r="$(printf '%s\n' "$must_find" | grep -vE "$escape_hatches")"
+[ -n "$r" ] && { printf '%s\n' "$r"; error "the escape-hatch pattern of this script no longer finds the lines above"; }
+r="$(printf '%s\n' "$must_let_through" | grep -E "$escape_hatches")"
+[ -n "$r" ] && { printf '%s\n' "$r"; error "the escape-hatch pattern of this script now finds the lines above, which it must let through"; }
 
 # Prints the lines of the files of $3 (one per line) that match the pattern $1, as
 # "<file>:<line number>:<text>", leaving out the comment lines: those whose text starts
@@ -457,6 +495,65 @@ r="$(lines_matching "$escape_hatches" // "$(files_matching -E '\.rs$' | grep -vE
 lowered_lints='(^|[^A-Za-z0-9_-])(-A|--allow|--cap-lints)'
 r="$(lines_matching "$lowered_lints" '#' "$(files_matching -E '(^|/)\.cargo/config(\.toml)?$')")"
 [ -n "$r" ] && { printf '%s\n' "$r" | head -20; error "lint level lowered in a Cargo configuration (-A, --allow or --cap-lints)"; }
+
+# Lints of the manifests. A member of the workspace takes the workspace's lints and sets
+# none of its own: its `[lints]` table, written as a table, holds `workspace = true` and nothing else, and it
+# has no `[lints.*]` table nor a `lints` key elsewhere. The boundary crates are left to
+# their review (DEC-086): their `unsafe` needs a level of their own. A project with a
+# `[workspace]` of its own (a bench outside the workspace) has lints of its own, on
+# purpose: it declares them, and `unsafe_code` is "forbid" or "deny" there. The root
+# manifest, which sets the workspace's lints, and the results of the benches are not read.
+blank_or_comment='^[[:space:]]*(#.*)?$'
+table_header='^[[:space:]]*\[([^]]*)\][[:space:]]*(#.*)?$'
+workspace_true='^[[:space:]]*workspace[[:space:]]*=[[:space:]]*true[[:space:]]*(#.*)?$'
+lints_key='^[[:space:]]*"?lints"?[[:space:]]*[.=]'
+unsafe_code_kept='^[[:space:]]*(rust\.)?unsafe_code[[:space:]]*=[[:space:]]*("(forbid|deny)"|\{.*level[[:space:]]*=[[:space:]]*"(forbid|deny)")'
+
+# Reports what is wrong with the lints of the manifest $1, if anything.
+manifest_lints_fault() {
+    local line table="" own_workspace="" lints_table="" inherits="" own_keys="" kept=""
+    while IFS= read -r line || [ -n "$line" ]; do
+        if [[ $line =~ $table_header ]]; then
+            table="${BASH_REMATCH[1]//[[:space:]]/}"
+            case "$table" in
+                workspace) own_workspace=yes ;;
+                lints|workspace.lints) lints_table=yes ;;
+                lints.*|workspace.lints.*) lints_table=yes; own_keys=yes ;;
+            esac
+            continue
+        fi
+        [[ $line =~ $blank_or_comment ]] && continue
+        if [ "$table" = lints ]; then
+            if [[ $line =~ $workspace_true ]]; then inherits=yes; else own_keys=yes; fi
+        elif [ -z "$table" ] && [[ $line =~ $lints_key ]]; then
+            own_keys=yes
+        fi
+        if [[ $line =~ $unsafe_code_kept ]]; then
+            case "$table:${BASH_REMATCH[1]}" in
+                lints.rust:|workspace.lints.rust:|lints:rust.|workspace.lints:rust.) kept=yes ;;
+            esac
+        fi
+    done < "$1"
+    if [ -n "$own_workspace" ]; then
+        [ -n "$lints_table" ] && [ -n "$kept" ] && return 0
+        error "$1: a project outside the workspace declares its lints, with unsafe_code at \"forbid\" or \"deny\""
+    elif [ -z "$lints_table" ]; then
+        error "$1: no [lints] table: the crate does not take the workspace's lints (workspace = true)"
+    elif [ -z "$inherits" ] || [ -n "$own_keys" ]; then
+        error "$1: the crate sets lints of its own: its [lints] table holds workspace = true and nothing else"
+    fi
+}
+
+while IFS= read -r manifest; do
+    [ -n "$manifest" ] || continue
+    case "$manifest" in
+        ./crates/*/Cargo.toml)
+            c="${manifest#./crates/}"
+            c="${c%%/*}"
+            case " $allowed " in *" $c "*) continue ;; esac ;;
+    esac
+    manifest_lints_fault "$manifest"
+done <<< "$(files_matching -E '(^|/)Cargo\.toml$' | grep -vE '^\./Cargo\.toml$|^\./bench/.*/resultats/' || true)"
 [ "$errors" -eq "$before" ] && printf 'ok\n'
 
 # ---------------------------------------------------------------------------
