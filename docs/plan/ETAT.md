@@ -425,8 +425,8 @@ par un questionnaire (DEC-088).
   redéclare pas, les clés que le `Cargo.toml` racine porte déjà (`serde`, `clap`, `rmcp`,
   options contraires au §10 de `commandes.md`), et retire `schemars` si aucune crate ne
   s'en sert ; `commandes.md` n'offre pas encore de quoi réserver la table
-  d'attente d'une piste (repli écrit dans `frame.md` §13) ; le propriétaire de
-  `examples/p1-simulation` est à fixer dans l'ordre des lots ; le vidage des modules au
+  d'attente d'une piste (repli écrit dans `frame.md` §13) ; `examples/p1-simulation` appartient à `core-L7`, qui crée vides les fichiers des autres lots
+  (`docs/plan/P1-lots.md`) ; le vidage des modules au
   nœud S5 se fait dans un nœud exclusif.
 - Choix faits par l'agent qui conduit pendant l'accord des designs, à relire à la porte :
   une seule copie de secours, au socle (`commandes.md` §3.4.1), que les réglages et la
