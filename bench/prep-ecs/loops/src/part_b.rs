@@ -329,7 +329,10 @@ impl Kernel for WriterReader {
 
     /// `writer+reader` alone: it contains the two others.
     fn timed(&self, times: &[Duration]) -> Duration {
-        times.get(2).copied().unwrap_or_default()
+        match times {
+            [_, _, both, ..] => *both,
+            _ => Duration::ZERO,
+        }
     }
 
     fn check(&mut self) -> Result<(), String> {
