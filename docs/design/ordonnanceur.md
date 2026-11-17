@@ -765,8 +765,8 @@ un accès.
   sauté, les suivants libérés ; remis à « présent », le nœud tourne de nouveau) et
   `refused_bind_keeps_absent_nodes_idle` (une liaison refusée après la pose à « absent » :
   l'ancien graphe tourne 10³ pas sans exécuter aucun nœud marqué absent). **Au lot L3 de
-  `frame.md`**, qui a S3, S6, le conducteur et l'hôte des modules, et qui porte déjà
-  `stopped_module_runs_no_node` : `module_change_waits_for_graphs` (un module allumé pendant
+  `frame.md`**, qui a S3, S6, le conducteur et l'hôte des modules (ces deux tests y
+  remplacent le sien) : `module_change_waits_for_graphs` (un module allumé pendant
   que ses graphes compilent : rien ne bouge avant qu'ils soient prêts ; au point de service
   suivant, S3, S6 et le conducteur agissent ensemble ; aucun pas ne joue un nœud du module
   arrêté, aucun pas n'en oublie un du module installé ; une liaison refusée à S6 après

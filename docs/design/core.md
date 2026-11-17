@@ -597,11 +597,25 @@ Un module a **six étapes**, les mêmes dans tous les scénarios ; `start` est c
 | `declare` | dit, par données, ses commandes, ses réglages, ses étiquettes mémoire, ses canaux de journal, ses codes d'erreur, ses types de composants (réflexion) | **seulement sa propre valeur de déclarations**, rendue à la façade : ni le monde, ni l'ordonnanceur, ni fichier, ni état global. Pure : deux appels donnent la même chose | le thread de la façade, au démarrage | aucun (pure et brève) |
 | `prepare` | tout ce qui est long et ne demande **pas** le monde : lire ses fichiers, décoder, allouer ses réserves, construire ses tables, lancer ses propres tâches de fond | lecture des registres **gelés** ; l'ordonnanceur pour ses propres tâches (`spawn_fixed`, `open_lane`, `arm_timer`) ; ses fichiers et ses I/O ; sa propre valeur préparée. **Jamais le monde**, jamais un registre en écriture | **tâche en boîte de la bande `Deferred`** de l'ordonnanceur (`spawn_boxed`, `ordonnanceur.md`), hors de tout lot de pas ; les modules d'un même rang en parallèle ; les pistes continuent pendant ce temps | pas de budget de pas ; le seuil d'avertissement `engine.module_prepare_warn_ms` signale une préparation lente au journal |
 | `install` | met en place ce que `prepare` a préparé : ressources dans le monde, systèmes et nœuds à inscrire, ensembles de réglages publiés | sa valeur préparée (consommée) ; **sa propre** `StartOutput` ; le monde des pistes rentrées, par le `ServiceContext` | **nœud exclusif S3 (modules) du lot de service** (ci-dessous), après les `stop` | **une fraction du pas** visé de la piste (`module.install_budget_fraction`) ; un dépassement est un défaut du module, journalisé avec sa durée |
-| `trim` | rend ce qu'il garde en réserve, selon la portée demandée (§6.4) | **seulement ce qu'il possède** (`&mut self`) ; pas le monde : ce qu'un module garde dans le monde (magasins, ressources) est vidé par `World::trim` de `ecs.md`, un autre nœud de S5 | **nœud parallèle de S5 (vidage des caches)**, un par module servi, à côté d'un nœud par magasin du monde | ce qui reste du budget du lot ; un `trim` inachevé le dit dans son `TrimReport` et reprend au service suivant |
+| `trim` | rend ce qu'il garde en réserve, selon la portée demandée (§6.4) | **seulement ce qu'il possède** (`&mut self`) ; pas le monde : ce qu'un module garde dans le monde (magasins, ressources) est vidé par `World::trim` de `ecs.md`, dans les nœuds parallèles de S5 | **nœud exclusif de S5 (vidage des caches)**, qui a l'entrée du lot en `&mut` et appelle le `trim` des modules servis, module après module ; à côté, un nœud parallèle par magasin du monde | ce qui reste du budget du lot ; un `trim` inachevé le dit dans son `TrimReport` et reprend au service suivant |
 | `settings_changed` | prend en compte un ensemble de réglages changé (`reglages.md` §3.10) | ce qu'il possède ; le monde par le `ServiceContext` | nœud exclusif S3, après les `install` | la même fraction du pas |
 | `stop` | rend tout ce que `prepare` et `install` ont pris | ce qu'il possède, le monde par le `ServiceContext` ; après `stop`, ses étiquettes mémoire valent zéro et il n'a aucun système ordonnancé (test, §12) | nœud exclusif S3, avant les `install` | la même fraction du pas |
 
 Ce qui est déclaré existe et se lit même quand le module est éteint (`commandes.md` §3.2).
+
+**L'indicateur de présence de chaque module** (`ordonnanceur.md` `277d128`, §3.7). L'hôte
+des modules (`t3dd_module`, possédé par la façade) crée, à l'étape `declare` de chaque module,
+un `ModulePresence` à « absent » (`ModulePresence::new_absent()`, un type de `t3dd_tasks` qui
+ne sait rien des modules), et le **garde toute la vie du moteur**, à côté de l'état du module.
+Il le passe à chaque nœud du module par `NodeSpec::presence` quand les nœuds du module entrent
+dans un graphe. Le nœud S3, et lui seul, le pose à « présent » (`set_present`) quand `install`
+a réussi, et à « absent » (`set_absent`) au début de `stop`, avant que `stop` ne rende quoi que
+ce soit. Tout nœud d'un module absent, de pas ou de service, a un plan nul et ne prend aucun
+accès : le pas suivant ne joue jamais un nœud d'un module arrêté, même si le nouveau graphe n'a
+pas pu s'installer. Un changement du jeu de modules attend que ses graphes soient compilés,
+hors de la frame ; S3 n'arrête ou n'installe le module qu'à ce point de service.
+`t3dd_module` dépend déjà de `t3dd_tasks` (§3.1) et `t3dd_tasks` ne dépend d'aucun module ni
+de `t3dd_module` : aucune boucle.
 
 **L'ordre, total et reproductible.** Le socle démarre dans l'ordre de ses couches, fixé par
 le graphe des crates. Puis les modules présents : **rang** = longueur du plus long chemin
@@ -683,7 +697,7 @@ d'un graphe, relecture de la topologie — tourne dans un **lot de service poss�
 | S2 commandes globales | commandes de portée globale ; création et retrait des pistes | exclusif |
 | S3 modules | `stop` des modules qui s'éteignent (ordre inverse du tri), puis `install` des modules préparés (ordre du tri), puis `settings_changed` des modules dont un ensemble a changé | exclusif, un `ServiceContext` par appel |
 | S4 projection de scène | `apply_pending` de `t3dd_scene` (`scene.md`) | exclusif |
-| S5 vidage des caches | `trim` de chaque module servi (§6.4), `World::trim` par magasin (`ecs.md`), `release_capacity` des emplacements de frame | **parallèle** : un nœud par module ou par magasin, chacun avec l'accès exclusif à ce qu'il vide |
+| S5 vidage des caches | `trim` de chaque module servi (§6.4), `World::trim` par magasin (`ecs.md`), `release_capacity` des emplacements de frame | un nœud parallèle par magasin pour `World::trim` ; le vidage des modules servis (`RunningModule::trim(&mut self, …)`) se fait dans un nœud **exclusif**, qui a l'entrée du lot en `&mut`, module après module (un nœud parallèle ne touche jamais l'entrée du lot, où vivent les modules servis : `ordonnanceur.md` §3.8) |
 | S6 installation | le graphe recompilé de la piste | exclusif | **L'entrée possédée du lot**
 contient les mondes des pistes rentrées et les `RunningModule` que la façade prête ; elle
 revient au conducteur par le port de fin. Le **`ServiceContext`** est ce que reçoit un nœud
@@ -1049,7 +1063,7 @@ pub struct StartOutput { /* systems (&'static SystemDecl), graph nodes, resource
 pub struct StopContext<'a> { /* remove own systems, resources, runtime components; close lanes; disarm timers */ }
 pub struct ServiceContext<'a> { /* what an exclusive node of the service batch receives: &mut of the batch's owned input (worlds of the tracks at home, lent modules) */ }
 pub trait RunningModule: Send {
-    fn trim(&mut self, scope: TrimScope, report: &mut TrimReport);    // parallel node of S5: own possessions only, never the world
+    fn trim(&mut self, scope: TrimScope, report: &mut TrimReport);    // S5's exclusive node, module after module: own possessions only, never the world
     fn settings_changed(&mut self, set: &'static SettingSetDecl, changed: &FieldBits,
                         values: &dyn SettingSetValue, ctx: &mut ServiceContext<'_>) {}           // reglages.md; optional
     fn stop(self: Box<Self>, context: &mut StopContext<'_>);
@@ -1087,12 +1101,12 @@ réglages) ; ce design fixe leur existence, leur place et leurs droits (§3.7).
 | Écriture du journal | tout thread inscrit | n'importe quand | l'anneau du thread : un producteur, un lecteur ; aucune donnée partagée entre écrivains |
 | Vidage du journal | tâche de service, postée par le conducteur | au point de service quand un anneau est non vide ; au repos, sur le réveil d'un écrivain (§3.5) | une lecture atomique par anneau ; rien si tout est vide ; aucun minuteur |
 | Lecture de la pression du système et de la mémoire permise | tâche de service | toutes les `memory.pressure.poll_interval_ms` ; au repos, intervalle multiplié par `memory.pressure.idle_backoff_factor` jusqu'à `memory.pressure.idle_poll_max_ms` | une valeur atomique publiée ; événement si elle change ; la façade pousse les faits `memory.pressure` et `memory.allowed_bytes` au registre quand ils changent |
-| Vidage des caches (`memory.trim`, pression) | **nœuds parallèles de S5 du lot de service** (`run_graph_owned`, `frame.md` §3.8) : l'étape `trim` de chaque module en marche, sur ce qu'il possède ; `World::trim` par magasin (`ecs.md`) ; les arènes, par leur worker, à sa prochaine fin d'étape | sur commande, sur pression, sur réglage | accès exclusif de chaque propriétaire ; pour les arènes, un numéro de demande atomique lu une fois par étape |
+| Vidage des caches (`memory.trim`, pression) | **nœud S5 du lot de service** (`run_graph_owned`, `frame.md` §3.8) : l'étape `trim` de chaque module en marche, sur ce qu'il possède, dans un nœud exclusif, module après module ; `World::trim` dans un nœud parallèle par magasin (`ecs.md`) ; les arènes, par leur worker, à sa prochaine fin d'étape | sur commande, sur pression, sur réglage | accès exclusif de chaque propriétaire ; pour les arènes, un numéro de demande atomique lu une fois par étape |
 | `declare` des modules | le thread de la façade, dans l'ordre du tri, avant que l'ordonnanceur existe | démarrage | valeurs privées, fusionnées dans l'ordre du tri |
 | `prepare` des modules | tâches de fond sur les workers, modules d'un même rang en parallèle, hors de tout lot de pas ; au démarrage, la façade attend de façon coopérative | démarrage ; allumage, dès l'acceptation de `module.enable` | lectures des registres gelés ; valeur préparée privée ; jamais le monde |
 | `install` des modules | nœud exclusif S3 du lot de service, dans l'ordre du tri | démarrage ; au point de service qui suit la fin de `prepare` | `ServiceContext` (`&mut` de l'entrée possédée du lot) ; budget : une fraction du pas |
 | `stop`, `settings_changed` des modules | nœud exclusif S3 du lot de service ; jamais sur le thread du conducteur | sur demande, sur changement de réglage ; arrêt dans l'ordre inverse du tri | `ServiceContext` : `&mut` de l'entrée possédée du lot (mondes des pistes rentrées, modules prêtés) |
-| `trim` des modules | nœuds parallèles de S5 | sur commande, sur pression | `&mut` de son seul module |
+| `trim` des modules | nœud exclusif de S5, module après module | sur commande, sur pression | `&mut` de l'entrée du lot ; chaque `trim` ne touche que son module |
 | Lecture de l'état d'un module | tout thread (porte des commandes) | à chaque appel | un octet atomique |
 | Lecture d'un nom (`name.get`) | le thread qui traite la commande | sur commande | lecture sans verrou du texte ; recherche d'un texte sous le verrou lecteur d'un fragment, sans internement |
 | Internement d'un nom | le thread qui charge ou traite une commande | jamais dans une frame | verrou lecteur-écrivain d'un fragment (hors du chemin d'une frame) |
@@ -1288,9 +1302,10 @@ threads, ni message aux abonnés).
   - les **`FrameBuffer`** des emplacements de frame appartiennent à `frame.md`, qui les
     traite à son étape `trim`.
   L'allocateur global rend ensuite au système ce qui est libre, après son délai de purge
-  (1 s par défaut dans mimalloc 3, lu dans `options.c` de la version embarquée). Chaque
-  `trim` de module est un nœud parallèle de S5 (§3.7) ; ce qu'un module garde **dans le
-  monde** est vidé par `World::trim` (`ecs.md`), un autre nœud de S5.
+  (1 s par défaut dans mimalloc 3, lu dans `options.c` de la version embarquée). Les
+  `trim` des modules passent dans le nœud exclusif de S5, module après module (§3.7) ; ce
+  qu'un module garde **dans le monde** est vidé par `World::trim` (`ecs.md`), dans les nœuds
+  parallèles de S5, un par magasin.
 - **Qui le déclenche.** La commande `memory.trim` (portée : arènes, pools, tampons,
   tout) ; la pression du système quand elle atteint le niveau réglé ; jamais une opération
   de conteneur. Le vidage se fait au point de service de la frontière de frame, jamais au
@@ -1913,7 +1928,7 @@ contrôles de §3.6 dans `dev.crate_graph.check` ; `dev.math_api.check` et
 | `ecs.md` 1 : `define_handle!`, `RawHandle`, génération retirée au bout du compteur | **acceptée** (§3.3) |
 | `ecs.md` 2 : `FrameBuffer`, `RetainedVec`, `TaskScratch`, `CacheAligned`, `BitSet`, `FastMap`, `ContentHash`, `NameId` | **acceptée** |
 | `ecs.md` 3 : constructeurs et accesseurs publics de `WorldPosition`, `Vec3`, `Quat` ; « position plus décalage local tourné » en `f64` | **acceptée** : `from_array`, `to_array`, champs publics des types stockés, `WorldPosition::offset_rotated` (§4) |
-| `ecs.md` 4 : `ModuleDeclarations::components`, `StartOutput` (systèmes, ressources, changements différés), `StopContext`, `RunningModule::trim` qui atteint le monde | **acceptée, la dernière partie remplacée** (§4) : `install`, `settings_changed` et `stop` reçoivent le monde par le `ServiceContext` (nœud S3) ; `trim` ne le reçoit plus : c'est un nœud parallèle de S5, sur ce que le module possède, et ce qu'un module garde dans le monde est vidé par `World::trim` de `ecs.md`, un autre nœud de S5 (`frame.md` §3.8). Qui assemble les nœuds : **tranché** (tour d'accord final, point 1) : `frame.md` fournit le gabarit du pas, `ecs.md` les nœuds de systèmes et d'application, `ordonnanceur.md` compile (§3.7) |
+| `ecs.md` 4 : `ModuleDeclarations::components`, `StartOutput` (systèmes, ressources, changements différés), `StopContext`, `RunningModule::trim` qui atteint le monde | **acceptée, la dernière partie remplacée** (§4) : `install`, `settings_changed` et `stop` reçoivent le monde par le `ServiceContext` (nœud S3) ; `trim` ne le reçoit plus : il passe dans le nœud exclusif de S5, module après module, sur ce que le module possède, et ce qu'un module garde dans le monde est vidé par `World::trim` de `ecs.md`, dans les nœuds parallèles de S5 (`frame.md` §3.8). Qui assemble les nœuds : **tranché** (tour d'accord final, point 1) : `frame.md` fournit le gabarit du pas, `ecs.md` les nœuds de systèmes et d'application, `ordonnanceur.md` compile (§3.7) |
 | `ecs.md` 5 : étiquettes `ecs.storage`, `ecs.entities`, `ecs.deferred`, `ecs.log`, `ecs.index`, canal `ecs` | **acceptée** : `ecs.md` les déclare à son étape `declare` ; rien à ajouter ici |
 | `ecs.md` 6 : comptage des allocations par thread | **acceptée** (`allocation-counter`, §10, §12) |
 | `ordonnanceur.md` 1 : `WorkerArena`, `TaskScratch`, `end_stage`, `trim_requested_epoch` ; niveau (a) honoré, (b) non offert | **acceptée** ; §6.1 le dit comme un fait |
@@ -1922,7 +1937,7 @@ contrôles de §3.6 dans `dev.crate_graph.check` ; `dev.math_api.check` et
 | `ordonnanceur.md` 6 : le contexte de démarrage donne l'ordonnanceur (`spawn_fixed`, `open_lane`, `arm_timer`) ; `StopContext` ferme voies et minuteurs ; `StartOutput` porte ses nœuds | **acceptée** : c'est `PrepareContext` depuis que `start` est coupé en `prepare` et `install` (§3.7, §4) ; l'assemblage des nœuds est tranché (ligne `ecs.md` 4) |
 | `ordonnanceur.md` 7 et 8 : démarrage d'un rang par `spawn_boxed` et attente coopérative ; ordonnanceur créé avant tout module, arrêté en dernier | **acceptée** (§3.7, ordre de démarrage, étapes 5 et 7) |
 | `frame.md` 1 et 2 : types de temps et conteneurs ; `SimInstant` chez lui | **acceptée** |
-| `frame.md` 3 : `RunningModule::trim` reçoit un `ServiceContext` qui prête le monde de chaque piste | **remplacée par `frame.md` lui-même** (§3.8, `425f3ad`) : les étapes de service sont les nœuds S1 à S6 d'un lot de service `run_graph_owned` ; `stop`, `install`, `settings_changed` au nœud exclusif S3, avec un `ServiceContext` ; `trim` au nœud parallèle S5, sans le monde (§3.7) |
+| `frame.md` 3 : `RunningModule::trim` reçoit un `ServiceContext` qui prête le monde de chaque piste | **remplacée par `frame.md` lui-même** (§3.8, `425f3ad`) : les étapes de service sont les nœuds S1 à S6 d'un lot de service `run_graph_owned` ; `stop`, `install`, `settings_changed` au nœud exclusif S3, avec un `ServiceContext` ; `trim` au nœud exclusif de S5, module après module, sans le monde ; `World::trim` aux nœuds parallèles de S5 (§3.7) |
 | `frame.md` 4 : allumage et extinction acceptés à la frontière, exécutés au point de service qui suit | **acceptée** (§3.7) |
 | `frame.md` 5 : le conducteur lit « anneau non vide ? » et ne poste le service que s'il y a quelque chose ; intervalle de vidage à vide qui s'allonge | **acceptée pour la première moitié ; la seconde est remplacée** : plus de minuteur ; l'écrivain qui remplit un anneau vide réveille le conducteur seulement si la boucle est au repos, par la valeur « réveil armé » que pose le conducteur (tour d'accord final, point 4 ; §3.5) : 0 réveil au repos, aucun pendant le jeu |
 | `frame.md` §3.8 : `start` coupé en deux, pour qu'un module qui lit ses fichiers n'arrête pas sa piste | **acceptée** : `prepare` (tâche de fond, sans le monde) et `install` (nœud exclusif du lot de service, budget en fraction du pas) (§3.7, §4) |
