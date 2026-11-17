@@ -59,7 +59,7 @@ use self::result::{Compiled, Outcome, ResultDocument, Trial, Trials};
 use crate::cli::{BUILD_TIME_COMMAND, MODIFIED_CRATE_OPTION};
 use crate::error::{Error, Result};
 use crate::json::Value;
-use crate::provenance::Provenance;
+use crate::provenance::{self, Provenance};
 use crate::workspace::Workspace;
 
 /// Number of timed builds of a measure, unless `--trials` says otherwise. The build-time
@@ -164,6 +164,9 @@ pub fn run(
     let _lock = layout.lock()?;
     // Read before the measure writes anything: the result describes the tree as found.
     let provenance = Provenance::collect(layout.root())?;
+    for warning in provenance.condition_warnings() {
+        announce(progress, format_args!("warning: {warning}"))?;
+    }
     if let Some(output) = &output {
         output.prepare()?;
     }
@@ -320,6 +323,8 @@ fn measure(
     let owners = builder::members_of_units(&units, &layout.path(&layout.snapshot), workspace)?;
     let built: BTreeSet<usize> = owners.iter().flatten().copied().collect();
     let mut watch = Watch::start(&units);
+    // The thermal state, read outside the clock, before the trials and after them.
+    let thermal_before = provenance::thermal_state();
     let (trials, dependents_built) = match protocol {
         Protocol::Cold => (
             cold(builder, units.len(), &mut watch, progress)?,
@@ -338,8 +343,10 @@ fn measure(
             (trials, dependents_built)
         }
     };
+    let thermal_after = provenance::thermal_state();
     Ok(Outcome {
         trials,
+        thermal_state: [thermal_before, thermal_after],
         units: units.len(),
         members_built: built.len(),
         dependents_built,
@@ -585,6 +592,14 @@ mod tests {
         result.get("workspace")?.get(key)
     }
 
+    /// A path of `tree_changes`, as a result writes it.
+    fn tree_change(path: &str, fingerprint: Option<&str>) -> Value {
+        Value::object([
+            ("path", Value::string(path)),
+            ("fingerprint", Value::optional_string(fingerprint)),
+        ])
+    }
+
     fn parameter<'a>(result: &'a Value, key: &str) -> Option<&'a Value> {
         result.get("parameters")?.get(key)
     }
@@ -655,6 +670,24 @@ mod tests {
             test_support::git(&directory, &["rev-parse", "HEAD"])?.trim()
         );
         assert_eq!(result.get("tree_changes"), Some(&Value::Array(Vec::new())));
+        // The settings that hold are written for a machine to read.
+        assert_eq!(
+            parameter(&result, "keep_build_directory"),
+            Some(&Value::Bool(true))
+        );
+        // The thermal state is read before and after the trials: lines as printed, or
+        // `null` where it is not read.
+        let thermal = result.get("thermal_state");
+        for moment in ["before_trials", "after_trials"] {
+            let read = thermal.and_then(|thermal| thermal.get(moment));
+            assert!(
+                matches!(read, Some(Value::Null | Value::Array(_))),
+                "{moment}: {read:?}"
+            );
+            if cfg!(not(target_os = "macos")) {
+                assert_eq!(read, Some(&Value::Null), "{moment}");
+            }
+        }
         // A cold trial compiles everything: it says how many units, not which.
         assert_eq!(rebuilt(&result), [None, None]);
         assert_eq!(
@@ -757,7 +790,7 @@ mod tests {
         let result = result?;
         assert_eq!(
             result.get("tree_changes"),
-            Some(&Value::strings(["results/"]))
+            Some(&Value::Array(vec![tree_change("results/", None)]))
         );
         assert_eq!(printed, result.to_pretty_string());
         Ok(())
@@ -821,6 +854,10 @@ mod tests {
         options.allow_dependents = true;
         let result = measure(&directory, &options)?;
         assert_eq!(rebuilt(&result), [Some(vec!["app (bin)", "base", "leaf"])]);
+        assert_eq!(
+            parameter(&result, "allow_dependents"),
+            Some(&Value::Bool(true))
+        );
         assert!(text(&result, "command").contains("--modified-crate=base --allow-dependents"));
         Ok(())
     }
@@ -883,6 +920,7 @@ mod tests {
             options: &options,
         };
         let outcome = Outcome {
+            thermal_state: [None, None],
             trials: Trials::run(NonZeroUsize::MIN, |_| {
                 Ok(Trial {
                     duration: std::time::Duration::ZERO,
@@ -1064,13 +1102,31 @@ mod tests {
         let mut options = options(Measure::NoChange);
         options.keep_build_directory = true;
         let result = measure(&directory, &options)?;
+        let changed_path = "crates/leaf/src/lib.rs";
+        let fingerprint = provenance::fingerprint(changed.as_bytes());
         assert_eq!(
             result.get("tree_changes"),
-            Some(&Value::strings(["crates/leaf/src/lib.rs"]))
+            Some(&Value::Array(vec![tree_change(
+                changed_path,
+                Some(&fingerprint)
+            )]))
         );
         // What is measured is the tree as it is, not the commit.
         let copy = "target/xtask/build-time/no-change/workspace/crates/leaf/src/lib.rs";
         assert_eq!(directory.read(copy)?, changed);
+
+        // Changed another way, the same file has another fingerprint.
+        let again = format!("{changed}// Again.\n");
+        directory.write(changed_path, &again)?;
+        let other = measure(&directory, &options)?;
+        let fingerprint = provenance::fingerprint(again.as_bytes());
+        assert_eq!(
+            other.get("tree_changes"),
+            Some(&Value::Array(vec![tree_change(
+                changed_path,
+                Some(&fingerprint)
+            )]))
+        );
 
         test_support::commit(&directory)?;
         let result = measure(&directory, &options)?;

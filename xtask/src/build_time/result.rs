@@ -65,6 +65,9 @@ impl Trials {
 pub(super) struct Outcome {
     /// The timed builds.
     pub(super) trials: Trials,
+    /// The lines the system printed on the thermal state of the machine, before the
+    /// trials and after them; `None` where it is not read.
+    pub(super) thermal_state: [Option<Vec<String>>; 2],
     /// Number of units of a full build.
     pub(super) units: usize,
     /// Number of members of the workspace a full build covers.
@@ -147,9 +150,14 @@ impl ResultDocument<'_> {
                     "modified_crate_dependents",
                     Value::strings(dependents.iter().map(String::as_str)),
                 ),
+                ("allow_dependents", Value::Bool(options.allow_dependents)),
             ]);
         }
         parameters.extend([
+            (
+                "keep_build_directory",
+                Value::Bool(options.keep_build_directory),
+            ),
             (
                 "build_directory",
                 Value::string(without_home(text_of(&self.builder.layout.build)?, home)),
@@ -226,6 +234,13 @@ impl ResultDocument<'_> {
             ),
             ("trials", Value::Array(trials)),
             (
+                "thermal_state",
+                Value::object([
+                    ("before_trials", lines(&outcome.thermal_state[0])),
+                    ("after_trials", lines(&outcome.thermal_state[1])),
+                ]),
+            ),
+            (
                 "seconds",
                 Value::object([
                     ("median", Value::seconds(summary.median)),
@@ -236,6 +251,13 @@ impl ResultDocument<'_> {
         ]);
         Ok(Value::object(result))
     }
+}
+
+/// Lines read from the system, as they were printed; `null` when they were not read.
+fn lines(read: &Option<Vec<String>>) -> Value {
+    read.as_ref().map_or(Value::Null, |lines| {
+        Value::strings(lines.iter().map(String::as_str))
+    })
 }
 
 #[cfg(test)]

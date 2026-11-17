@@ -97,7 +97,7 @@ const FINGERPRINT_PRIME: u64 = 0x0100_0000_01b3;
 pub struct Provenance {
     date: String,
     commit: String,
-    tree_changes: Vec<String>,
+    tree_changes: Vec<TreeChange>,
     machine: Machine,
     toolchain: Toolchain,
     environment: Vec<(String, String)>,
@@ -113,7 +113,10 @@ impl Provenance {
         let repository = Repository::of(root)?;
         Ok(Self {
             date: utc_date(elapsed.as_secs()),
-            tree_changes: tree_changes(root)?,
+            tree_changes: tree_changes(root)?
+                .into_iter()
+                .map(|path| TreeChange::of(&repository.top, path))
+                .collect(),
             configuration_files: configuration_files(root, cargo_home().as_deref(), &repository)?,
             commit: repository.commit,
             machine: Machine::describe(),
@@ -139,13 +142,73 @@ impl Provenance {
             ("commit", Value::string(self.commit.as_str())),
             (
                 "tree_changes",
-                Value::strings(self.tree_changes.iter().map(String::as_str)),
+                Value::Array(self.tree_changes.iter().map(TreeChange::to_json).collect()),
             ),
             ("machine", self.machine.to_json()),
             ("toolchain", self.toolchain.to_json()),
             ("environment", environment),
             ("cargo_configuration_files", Value::Array(files)),
         ]
+    }
+}
+
+impl Provenance {
+    /// What makes the conditions of the measure other than those a measure asks for: a
+    /// machine that does not run on mains, or runs in its low-power mode. The result
+    /// already records both; these are said before the measure, which goes on.
+    pub fn condition_warnings(&self) -> Vec<String> {
+        let platform = &self.machine.platform;
+        let mut warnings = Vec::new();
+        if let Some(source) = platform
+            .power_source
+            .as_deref()
+            .filter(|source| *source != MAINS_POWER_SOURCE)
+        {
+            warnings.push(format!(
+                "the machine runs on {source}, not on mains: trials may be slower"
+            ));
+        }
+        if platform.low_power_mode == Some(true) {
+            warnings.push("the low-power mode is on: trials may be slower".to_owned());
+        }
+        warnings
+    }
+}
+
+/// How a result names the mains as the power source of the machine.
+const MAINS_POWER_SOURCE: &str = "mains";
+
+/// A path that differs between the working tree and its commit.
+#[derive(Debug, PartialEq)]
+struct TreeChange {
+    /// The path, as git writes it, relative to the top of the working tree.
+    path: String,
+    /// The fingerprint of its content as the measure found it: two measures of the same
+    /// commit with a file changed two ways are told apart. `None` for a path that is not
+    /// a file, deleted or a directory.
+    fingerprint: Option<String>,
+}
+
+impl TreeChange {
+    /// The change of `path`, relative to the top of the working tree `top`.
+    fn of(top: &Path, path: String) -> Self {
+        let file = top.join(&path);
+        let fingerprint = fs::symlink_metadata(&file)
+            .is_ok_and(|metadata| metadata.is_file())
+            .then(|| fs::read(&file).ok())
+            .flatten()
+            .map(|content| fingerprint(&content));
+        Self { path, fingerprint }
+    }
+
+    fn to_json(&self) -> Value {
+        Value::object([
+            ("path", Value::string(self.path.as_str())),
+            (
+                "fingerprint",
+                Value::optional_string(self.fingerprint.as_deref()),
+            ),
+        ])
     }
 }
 
@@ -305,13 +368,76 @@ struct PlatformFacts {
 mod platform {
     //! The reference machine runs macOS: the facts come from the system's own tools. Each
     //! line they print names its fact, so a fact the system does not give stays unknown.
-    //! The thermal state is not recorded: on the reference machine, the power tool only
-    //! says that no thermal warning was recorded, which tells nothing reliable.
 
-    use std::process::Command;
+    use std::process::{Command, Stdio};
 
     use super::PlatformFacts;
     use crate::process;
+
+    /// What the power tool is asked for the thermal state of the machine.
+    const THERMAL_STATE_QUERY: [&str; 2] = ["-g", "therm"];
+
+    /// The tool that runs a developer tool of the system, and what it runs: the linker,
+    /// asked for its version.
+    const DEVELOPER_TOOL_RUNNER: &str = "xcrun";
+    const LINKER_VERSION_QUERY: [&str; 2] = ["ld", "-v"];
+
+    /// The C compiler of the system, and what asks it for its version.
+    const C_COMPILER: &str = "cc";
+    const C_COMPILER_VERSION_QUERY: &str = "--version";
+
+    /// Where a command prints the line that is read.
+    #[derive(Clone, Copy)]
+    enum Stream {
+        /// Its standard output.
+        Output,
+        /// Its error stream, where some tools print their version.
+        Error,
+    }
+
+    /// The first line a command prints on `stream`, for a fact that is recorded when it
+    /// can be read and left unknown otherwise: `None` when the command is absent, fails or
+    /// prints nothing there.
+    fn first_line(command: &mut Command, stream: Stream) -> Option<String> {
+        let output = command.stdin(Stdio::null()).output().ok()?;
+        if !output.status.success() {
+            return None;
+        }
+        let printed = match stream {
+            Stream::Output => output.stdout,
+            Stream::Error => output.stderr,
+        };
+        let line = String::from_utf8(printed).ok()?;
+        let line = line.lines().next()?.trim();
+        (!line.is_empty()).then(|| line.to_owned())
+    }
+
+    /// The lines the power tool prints on the thermal state, as it prints them; `None`
+    /// when it prints nothing.
+    pub(super) fn thermal_state() -> Option<Vec<String>> {
+        let answer = process::lenient_output(Command::new(POWER_TOOL).args(THERMAL_STATE_QUERY))?;
+        let lines: Vec<String> = answer
+            .lines()
+            .map(str::trim)
+            .filter(|line| !line.is_empty())
+            .map(str::to_owned)
+            .collect();
+        (!lines.is_empty()).then_some(lines)
+    }
+
+    /// The first line of the version of the system's linker and of its C compiler.
+    pub(super) fn native_tools() -> (Option<String>, Option<String>) {
+        (
+            first_line(
+                Command::new(DEVELOPER_TOOL_RUNNER).args(LINKER_VERSION_QUERY),
+                Stream::Error,
+            ),
+            first_line(
+                Command::new(C_COMPILER).arg(C_COMPILER_VERSION_QUERY),
+                Stream::Output,
+            ),
+        )
+    }
 
     /// Names asked from the kernel: the model of the machine, its processor, its memory.
     const KERNEL_STATE_NAMES: [&str; 3] = ["hw.model", "machdep.cpu.brand_string", "hw.memsize"];
@@ -329,7 +455,10 @@ mod platform {
     const POWER_SETTINGS_QUERY: [&str; 1] = ["-g"];
 
     /// The power sources the power tool names, and how a result names them.
-    const POWER_SOURCES: [(&str, &str); 2] = [("AC Power", "mains"), ("Battery Power", "battery")];
+    const POWER_SOURCES: [(&str, &str); 2] = [
+        ("AC Power", super::MAINS_POWER_SOURCE),
+        ("Battery Power", "battery"),
+    ];
 
     /// The settings that select the energy mode, by the release of the system that prints
     /// them, and the value of each that means the low-power mode.
@@ -339,7 +468,10 @@ mod platform {
         let kernel = process::lenient_output(Command::new("sysctl").args(KERNEL_STATE_NAMES))
             .unwrap_or_default();
         let version = process::lenient_output(&mut Command::new("sw_vers")).unwrap_or_default();
-        let source = process::first_line(Command::new(POWER_TOOL).args(POWER_SOURCE_QUERY));
+        let source = first_line(
+            Command::new(POWER_TOOL).args(POWER_SOURCE_QUERY),
+            Stream::Output,
+        );
         let settings = process::lenient_output(Command::new(POWER_TOOL).args(POWER_SETTINGS_QUERY))
             .unwrap_or_default();
         read_facts(&kernel, &version, source.as_deref(), &settings)
@@ -397,6 +529,50 @@ mod platform {
     #[cfg(test)]
     mod tests {
         use super::*;
+
+        #[test]
+        fn reads_the_first_line_a_command_prints_where_it_prints_it() {
+            let line = first_line(Command::new("cargo").arg("--version"), Stream::Output);
+            assert!(
+                line.as_deref()
+                    .is_some_and(|line| line.starts_with("cargo ")),
+                "{line:?}"
+            );
+            // Nothing on the error stream, a command that fails, a command that is absent.
+            assert_eq!(
+                first_line(Command::new("cargo").arg("--version"), Stream::Error),
+                None
+            );
+            assert_eq!(
+                first_line(
+                    Command::new("cargo").arg("xtask-test-no-such-subcommand"),
+                    Stream::Error
+                ),
+                None
+            );
+            assert_eq!(
+                first_line(
+                    &mut Command::new("xtask-test-no-such-program"),
+                    Stream::Output
+                ),
+                None
+            );
+        }
+
+        #[test]
+        fn reads_the_tools_and_the_thermal_state_of_this_machine() {
+            let (linker, c_compiler) = native_tools();
+            assert!(linker.is_some(), "no linker version");
+            assert!(c_compiler.is_some(), "no C compiler version");
+            // The thermal state is read as it is printed, when it is printed.
+            if let Some(lines) = thermal_state() {
+                assert!(
+                    lines
+                        .iter()
+                        .all(|line| !line.is_empty() && line.trim() == line)
+                );
+            }
+        }
 
         #[test]
         fn reads_each_fact_by_its_name() {
@@ -457,15 +633,36 @@ mod platform {
     pub(super) fn facts() -> PlatformFacts {
         PlatformFacts::default()
     }
+
+    pub(super) fn thermal_state() -> Option<Vec<String>> {
+        None
+    }
+
+    pub(super) fn native_tools() -> (Option<String>, Option<String>) {
+        (None, None)
+    }
+}
+
+/// The lines the system prints on the thermal state of the machine, as it prints them;
+/// `None` where it is not read: on another system than the reference one, or when the
+/// system says nothing. Read before the first trial and after the last, outside the
+/// clock.
+pub fn thermal_state() -> Option<Vec<String>> {
+    platform::thermal_state()
 }
 
 /// The toolchain that builds the workspace.
 #[derive(Debug)]
 struct Toolchain {
     cargo: String,
-    compiler: String,
+    compiler: Option<String>,
     host: Option<String>,
     code_generator: Option<String>,
+    /// The first line of the version of the system's linker.
+    linker: Option<String>,
+    /// The first line of the version of the system's C compiler, which builds the C and
+    /// C++ of build scripts.
+    c_compiler: Option<String>,
 }
 
 impl Toolchain {
@@ -480,30 +677,43 @@ impl Toolchain {
                 .find_map(|line| line.strip_prefix(name))
                 .map(|v| v.trim().to_owned())
         };
+        // Their versions name no path; the home directory is hidden all the same.
+        let home = env::home_dir();
+        let hidden = |line: Option<String>| line.map(|line| without_home(&line, home.as_deref()));
+        let (linker, c_compiler) = platform::native_tools();
         Ok(Self {
             cargo: cargo.trim().to_owned(),
-            compiler: compiler
-                .lines()
-                .next()
-                .unwrap_or_default()
-                .trim()
-                .to_owned(),
+            compiler: first_text_line(&compiler),
             host: field("host:"),
             code_generator: field("LLVM version:"),
+            linker: hidden(linker),
+            c_compiler: hidden(c_compiler),
         })
     }
 
     fn to_json(&self) -> Value {
         Value::object([
             ("cargo", Value::string(self.cargo.as_str())),
-            ("compiler", Value::string(self.compiler.as_str())),
+            ("compiler", Value::optional_string(self.compiler.as_deref())),
             ("host", Value::optional_string(self.host.as_deref())),
             (
                 "llvm",
                 Value::optional_string(self.code_generator.as_deref()),
             ),
+            ("linker", Value::optional_string(self.linker.as_deref())),
+            (
+                "c_compiler",
+                Value::optional_string(self.c_compiler.as_deref()),
+            ),
         ])
     }
+}
+
+/// The first line of `text`, trimmed; `None` when there is none, or it is empty: a fact
+/// left unknown rather than guessed.
+fn first_text_line(text: &str) -> Option<String> {
+    let line = text.lines().next()?.trim();
+    (!line.is_empty()).then(|| line.to_owned())
 }
 
 /// `path` without a final separator, and with no separator doubled after its first
@@ -623,7 +833,7 @@ impl ConfigurationFile {
 }
 
 /// The fingerprint of a content, named after its algorithm.
-fn fingerprint(content: &[u8]) -> String {
+pub fn fingerprint(content: &[u8]) -> String {
     let hash = content.iter().fold(FINGERPRINT_OFFSET_BASIS, |hash, byte| {
         (hash ^ u64::from(*byte)).wrapping_mul(FINGERPRINT_PRIME)
     });
@@ -845,6 +1055,53 @@ mod tests {
     }
 
     #[test]
+    fn leaves_unknown_a_version_that_says_nothing() {
+        assert_eq!(first_text_line(""), None);
+        assert_eq!(first_text_line("  \nrustc 1.0"), None);
+        assert_eq!(
+            first_text_line(" rustc 1.0 \nhost: x"),
+            Some("rustc 1.0".to_owned())
+        );
+    }
+
+    #[test]
+    fn fingerprints_each_changed_file_as_it_is() -> Result<()> {
+        let directory = TemporaryDirectory::create("tree-change")?;
+        directory.write("changed.rs", "one")?;
+        directory.write("untracked/inside.rs", "")?;
+        let change = |path: &str| TreeChange::of(directory.path(), path.to_owned());
+        assert_eq!(change("changed.rs").fingerprint, Some(fingerprint(b"one")));
+        // Another content of the same file is told apart.
+        directory.write("changed.rs", "two")?;
+        assert_eq!(change("changed.rs").fingerprint, Some(fingerprint(b"two")));
+        // A deleted file and a directory have no fingerprint.
+        assert_eq!(change("deleted.rs").fingerprint, None);
+        assert_eq!(change("untracked/").fingerprint, None);
+        Ok(())
+    }
+
+    #[test]
+    fn warns_of_a_machine_that_does_not_run_at_full_power() -> Result<()> {
+        let mut provenance = Provenance::collect(Path::new(env!("CARGO_MANIFEST_DIR")))?;
+        let platform = &mut provenance.machine.platform;
+        platform.power_source = Some(MAINS_POWER_SOURCE.to_owned());
+        platform.low_power_mode = Some(false);
+        assert!(provenance.condition_warnings().is_empty());
+        let platform = &mut provenance.machine.platform;
+        platform.power_source = Some("battery".to_owned());
+        platform.low_power_mode = Some(true);
+        let warnings = provenance.condition_warnings();
+        assert_eq!(warnings.len(), 2, "{warnings:?}");
+        assert!(warnings.iter().any(|warning| warning.contains("battery")));
+        // What is not known is not warned of.
+        let platform = &mut provenance.machine.platform;
+        platform.power_source = None;
+        platform.low_power_mode = None;
+        assert!(provenance.condition_warnings().is_empty());
+        Ok(())
+    }
+
+    #[test]
     fn fingerprints_a_content_with_its_algorithm() {
         assert_eq!(fingerprint(b""), "fnv1a-64:cbf29ce484222325");
         assert_eq!(fingerprint(b"a"), "fnv1a-64:af63dc4c8601ec8c");
@@ -862,7 +1119,13 @@ mod tests {
                 .all(|digit| digit.is_ascii_hexdigit())
         );
         assert!(provenance.commit.len() >= 40, "{}", provenance.commit);
-        assert!(provenance.toolchain.compiler.starts_with("rustc "));
+        assert!(
+            provenance
+                .toolchain
+                .compiler
+                .as_deref()
+                .is_some_and(|compiler| compiler.starts_with("rustc "))
+        );
         assert!(provenance.toolchain.cargo.starts_with("cargo "));
         assert!(provenance.toolchain.host.is_some());
         let json = Value::object(provenance.to_json());

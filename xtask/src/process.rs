@@ -111,24 +111,6 @@ pub fn lenient_output(command: &mut Command) -> Option<String> {
     String::from_utf8(quiet_output(command)?.stdout).ok()
 }
 
-/// The first line a command prints, for a fact that is recorded when it can be read and
-/// left unknown otherwise: `None` when the command is absent, fails or prints nothing.
-// Only the description of the machine reads facts this way, and only on the system
-// it describes.
-#[cfg(any(target_os = "macos", test))]
-pub fn first_line(command: &mut Command) -> Option<String> {
-    let output = quiet_output(command)?;
-    if !output.status.success() {
-        return None;
-    }
-    let line = std::str::from_utf8(&output.stdout)
-        .ok()?
-        .lines()
-        .next()?
-        .trim();
-    (!line.is_empty()).then(|| line.to_owned())
-}
-
 /// Runs a command that reads a fact, to its end: `None` when it cannot be started.
 ///
 /// No error is built here, unlike `capture`: a failure only makes the fact unknown, so
@@ -233,7 +215,6 @@ mod tests {
     fn reports_a_program_that_does_not_exist() {
         let mut command = Command::new("xtask-test-no-such-program");
         assert!(matches!(capture(&mut command), Err(Error::Spawn { .. })));
-        assert_eq!(first_line(&mut command), None);
         assert_eq!(lenient_output(&mut command), None);
     }
 
@@ -252,20 +233,6 @@ mod tests {
             }
             other => panic!("expected a failed command, got {other:?}"),
         }
-        // A fact read from a command that fails is unknown.
-        assert_eq!(first_line(&mut command), None);
-    }
-
-    #[test]
-    fn reads_the_first_line_of_a_command_that_succeeds() {
-        let mut command = cargo();
-        command.arg("--version");
-        let line = first_line(&mut command);
-        assert!(
-            line.as_deref()
-                .is_some_and(|line| line.starts_with("cargo ")),
-            "{line:?}"
-        );
     }
 
     #[test]
