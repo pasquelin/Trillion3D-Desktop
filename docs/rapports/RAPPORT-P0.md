@@ -4,7 +4,7 @@
 |---|---|
 | **Chantier** | P0 |
 | **Date** | 2026-11-17 |
-| **Commit** | `ddca713` (`develop`). Les chiffres de C-1 viennent du commit `25c918e` (section 3). |
+| **Commit** | `044d406` (`develop`, après le lot de correction de la CI). Les chiffres de C-1 viennent du commit `25c918e` (section 3). |
 | **Machine** | MacBook Pro 16 pouces `Mac14,6`, Apple M2 Max, 96 Go, macOS 27.0, Xcode 27.2, Rust 1.99.1 (`docs/regles/08-machine-de-reference.md`). Écarts : sur secteur, mode haute performance (`powermode 2`), aucune alerte thermique avant ni après chaque série. **La machine n'était pas au repos** : les applications du mainteneur étaient ouvertes et d'autres agents travaillaient. Détail : `bench/temps-de-build/README.md`, « Conditions réelles de cette nuit ». |
 | **Designs validés couverts** | Aucun. P0 est dispensé de la porte de design (DEC-013). `docs/design/workspace.md` est écrit, statut BROUILLON : il attend le mainteneur. |
 
@@ -15,7 +15,7 @@
 - Résultat principal : C-1 est tenu, 0,110 s pour un seuil de 5 s. C'est une ligne de base sur un squelette vide, pas une preuve. Le bruit mesuré est fort (21 à 34 % entre séries identiques pour les builds du moteur) et la machine n'était pas au repos.
 - Un seul gain du lot dépasse le bruit : les crates des scripts de build compilées sans optimisation (−29 % sur le build à froid de l'exemple).
 - Les relectures complètes ont atteint le plafond de trois tours sur les quatre lots. Les dernières corrections de chaque lot n'ont pas été relues par un tour de plus (section 6).
-- CI de fin de chantier : [à compléter : CI de fin de chantier]
+- CI de fin de chantier : le premier passage a échoué sur un test de `xtask`, sur les trois systèmes ; le test est corrigé par un lot de correction (section 2). Second passage : [à compléter : CI de fin de chantier]
 - À faire par le mainteneur : constater l'affichage dans Tracy, et trancher les décisions de la section 9.
 
 ## 2. Ce qui est fait
@@ -26,10 +26,18 @@
 | 2 `lot/P0-outillage` (tâches 3, 7), fusionné `7c38233` | terminé | `xtask` (hors de `crates/`, sans dépendance) | 102 tests | — |
 | 4 `lot/P0-ci` (tâche 9), fusionné `7962888` | terminé ; le workflow n'a pas encore tourné sur GitHub depuis DEC-089 | aucune | — | — |
 | 3 `lot/P0-mesures` (tâches 4, 5, 6, 8, 11), fusionné `f6f4eeb` | terminé, avec les écarts de la section 6 | aucune ; profils, `.cargo/config.toml`, `rust-toolchain.toml` | aucun test ajouté | — |
+| correction `lot/P0-test-couleur`, fusionné `044d406` | terminé | `xtask` : trois lignes dans un test, l'outil est inchangé | aucun test ajouté ; toujours 102 | — |
 
 Ordre de fusion : 1, 2, 4, 3. Le lot 4 passe avant les mesures, parce qu'une mesure se fait seule sur la machine (`ETAT.md`, « Choix faits en l'absence du mainteneur »).
 
-Contrôles sur `develop`, lancés par l'agent qui conduit le chantier : `tools/check.sh` passe en entier (format, lints sans et avec toutes les features, tests sans et avec, documentation, conformité, licences, graphe de crates, profil release) après la fusion du lot 3 (commit `f6f4eeb`), puis de nouveau une fois ce rapport déposé, juste avant la fusion dans `main`. 143 tests sans l'instrumentation, 147 avec. Les deux étapes qui ne tournent que nommées ont été relancées après la fusion du lot 3 (commit `ddca713`) : `tools/check.sh build-time-tool` tourne de bout en bout (trois mesures, un essai chacune, aucun chiffre publié, aucun chemin du dossier personnel dans les résultats) et `tools/check.sh advisories` passe. Résultat de la CI sur `main` : [à compléter : CI de fin de chantier].
+Contrôles sur `develop`, lancés par l'agent qui conduit le chantier : `tools/check.sh` passe en entier (format, lints sans et avec toutes les features, tests sans et avec, documentation, conformité, licences, graphe de crates, profil release) après la fusion du lot 3 (commit `f6f4eeb`), puis de nouveau une fois ce rapport déposé, juste avant la fusion dans `main`. 143 tests sans l'instrumentation, 147 avec. Les deux étapes qui ne tournent que nommées ont été relancées après la fusion du lot 3 (commit `ddca713`) : `tools/check.sh build-time-tool` tourne de bout en bout (trois mesures, un essai chacune, aucun chiffre publié, aucun chemin du dossier personnel dans les résultats) et `tools/check.sh advisories` passe. Après la fusion du lot de correction (commit `044d406`), `tools/check.sh` repasse en entier, puis ses étapes de tests et de documentation avec `CARGO_TERM_COLOR=always`, le réglage de la CI.
+
+**CI de fin de chantier, sur `main`.**
+
+- Premier passage (exécution 44011310719, commit `4f6499e`, le 2026-11-17 de 03:35 à 03:38 UTC) : **échec**. Neuf jobs sur douze passent : format ; conformité, licences et graphe de crates ; avis de sécurité ; profil release sur macOS, Ubuntu et Windows ; outil de mesure de bout en bout sur les trois. Les trois jobs « lints, tests, documentation » passent leurs lints, sans et avec toutes les features, puis échouent à l'étape des tests sur un seul test, `build_time::tests::cold_measure_compiles_every_unit_at_each_trial`, le même sur les trois systèmes. Les étapes suivantes de ces jobs (tests avec toutes les features, documentation) n'ont donc pas tourné.
+- Cause : le test cherchait le texte nu `Compiling <nom>` dans le journal d'un build mesuré. La CI pose `CARGO_TERM_COLOR=always` ; le journal portait des séquences de couleur. Les contrôles locaux ne posent pas cette variable : ils passaient. L'outil lui-même ne lit jamais ce texte ; seul le test était en cause.
+- Correction : le lot `lot/P0-test-couleur`. Le test passe `--color never` au build qu'il lit ; il ne dépend plus de l'environnement de qui le lance. Un tour de relecture complète, propre, a ramené une première correction de 72 lignes à trois ; conformité sans écart. L'outil de mesure n'est pas touché : les séries publiées n'en sont pas affectées.
+- Second passage : [à compléter : CI de fin de chantier]
 
 « Terminé quand » du brief (`docs/plan/P0-squelette.md`), ligne par ligne :
 
@@ -41,7 +49,7 @@ Contrôles sur `develop`, lancés par l'agent qui conduit le chantier : `tools/c
 | Le test du graphe de crates passe | tenu : `cargo xtask crate-graph`, étape de `tools/check.sh` |
 | `docs/design/workspace.md` et `docs/rapports/RAPPORT-P0.md` sont déposés | tenu : le design est en BROUILLON, 1 257 lignes (écart 11) |
 | `tools/check.sh` passe | tenu sur `develop` après la fusion du lot 3 |
-| La CI passe sur `main` à la fin du chantier | [à compléter : CI de fin de chantier] |
+| La CI passe sur `main` à la fin du chantier | premier passage en échec, corrigé ; second passage : [à compléter : CI de fin de chantier] |
 | Les choix du lot 3 (éditeur de liens, niveaux de CPU, profils, tâches 8 et 11) sont faits, chacun avec sa mesure | tenu en partie : éditeur de liens choisi sur un refus de lld, pas sur un chiffre ; niveaux de CPU : sélection au lancement non livrée (écart 1) ; profil release : pas de dispersion mesurée (écart 14) |
 | La CI fait tourner l'outil de mesure de bout en bout sans rien publier, et construit le profil release ; `cargo deny` tourne en local ; une branche de lot passe `tools/check.sh` avant sa fusion | écrit et vérifié en local (`tools/check.sh build-time-tool`, `advisories`, etc.) ; passage sur GitHub : [à compléter : CI de fin de chantier] |
 
@@ -176,11 +184,12 @@ Aucun n'est minimisé. Aucun n'est un amendement validé : le design n'a pas de 
 | 9 | Le lot 4 est fusionné avant le lot 3, et ses fichiers dépassent le brief (`tools/check.sh`, section « Licences » de `tools/check-conformite.sh`, `.gitattributes`). | Choix consigné dans `ETAT.md`. |
 | 10 | Mesures prises sur une machine qui n'était pas au repos, contre `bench/README.md` et `05-criteres-chiffres.md` (« applications fermées »). Les conditions ne sont pas les mêmes d'une série à l'autre. | Bruit mesuré et appliqué à chaque comparaison (section 3). C-1 se refait sur machine au repos en P1. |
 | 11 | Le design fait 1 257 lignes : plus que le « léger » du brief. Ses troisième et quatrième passes n'ont pas été relues par la conformité. | Lecture plus longue pour le mainteneur. |
-| 12 | Relectures complètes (DEC-078) : plafond de trois tours atteint sur chaque lot. Les dernières corrections n'ont pas été relues par un tour de plus (tableau ci-dessous). 82 cas rares sont notés dans `.claude/full-review-notes.md`, fichier hors dépôt sur la machine du mainteneur, et ne sont pas corrigés. | Défauts résiduels possibles, non connus. |
+| 12 | Relectures complètes (DEC-078) : plafond de trois tours atteint sur chaque lot. Les dernières corrections n'ont pas été relues par un tour de plus (tableau ci-dessous). 84 cas rares sont notés dans `.claude/full-review-notes.md`, fichier hors dépôt sur la machine du mainteneur, et ne sont pas corrigés. | Défauts résiduels possibles, non connus. |
 | 13 | Les six séries de C-1 sortent de la version `2f6a5f7` de `measure.sh`, lancée sur `25c918e`. Le script a été retouché trois fois depuis, sans reprise des séries : `e5d4741` (nettoyage), `46754db` (verrou, refus de l'outil de mesure, lecture des réglages), `b9888dc` (en-tête seul). | `docs/agents/mesures.md` dit qu'un chiffre sorti d'un banc corrigé depuis ne se publie pas. Prise à la lettre, la règle demande une reprise. L'agent conducteur ne l'a pas faite, en l'absence du mainteneur (DEC-090) : deux comparaisons avec un faux `cargo`, pour une série lancée seule avec les réglages par défaut, n'ont montré aucune différence (statut, sorties, relevé, journal, commande reçue par `cargo`), et aucune des 75 séries n'en chevauche une autre. Limites : la boucle d'attente n'a pas été comparée sous une charge au-dessus de la limite ; les scripts de comparaison ne sont pas versionnés. Question 9. |
 | 14 | Le profil `release` n'a pas de série identique ni de mesure de dispersion : une série pour chaque durée citée. | Aucun choix ne repose sur un écart de release. |
 | 15 | La commande du banc est un script bash, alors que DEC-010 dit que les outils s'écrivent en Rust ; ses conditions et réglages ne sortent qu'en texte (PIL-6, REG-10). `tools/check.sh` en est un précédent. | Question 8. |
 | 16 | Les variantes qui portent un choix (`cc` au niveau 0, `lld`, Cranelift, `-Zthreads=8`, release, niveaux de CPU) ont été lancées par les premières versions du protocole (sans attente, puis attente sur le seul processus le plus occupé, puis la première version de `measure.sh`), corrigées depuis ; elles n'ont pas été reprises. | Atténué : l'outil qui chronomètre n'a pas changé, et chaque variante a tourné à côté de son témoin. Fiche, « Protocole ». |
+| 17 | La CI de fin de chantier a échoué à son premier passage, sur un défaut du lot 2 que ni ses trois tours de relecture, ni la relecture du lot 4, ni les contrôles locaux n'ont vu : la CI pose une variable d'environnement (`CARGO_TERM_COLOR=always`) que `tools/check.sh` ne pose pas. | Un lot de correction et un second passage de la CI. La différence d'environnement reste, et elle est écrite (`docs/design/workspace.md`, §3.6) : la CI garde la couleur, comme le font d'ordinaire les workflows Rust sur GitHub. Si quelqu'un retire un jour le `--color never` du test, seuls la CI ou un poste réglé de même le verront. |
 
 Relectures complètes, lot par lot. Un tour = un nettoyage, puis une recherche de bugs, tri par l'agent conducteur, corrections par l'implémenteur ; le tour suivant ne relit que les corrections. Puis la relecture de conformité, puis les contrôles. Chaque relecteur n'avait rien écrit du lot.
 
@@ -190,6 +199,7 @@ Relectures complètes, lot par lot. Un tour = un nettoyage, puis une recherche d
 | 2 | 33, 16, 10 | aucun écart bloquant, 9 corrections | les 10 corrections du 3e tour, les 9 de la conformité |
 | 4 | 9, 6, 1 | aucun écart bloquant, 6 retouches | la correction du 3e tour, les 6 retouches ; rien du workflow n'avait tourné sur GitHub, Linux ou Windows |
 | 3 | 19, 16, 10 | aucun écart bloquant ; 6 corrections, 7 remarques reprises ; les chiffres des 75 résultats relus par la conformité sont justes | les 10 corrections du 3e tour, celles de la conformité ; les séries publiées sont reprises après le 2e tour, pas après le 3e (écart 13) |
+| correction | un seul tour, sans défaut réel : le nettoyage a réduit la correction, la recherche de bugs n'a rien trouvé | aucun écart | rien : arrêt sur un tour propre |
 
 Défauts relevés par ces relectures, ce qu'un utilisateur aurait vu :
 
@@ -228,7 +238,7 @@ Le design : écrit en quatre passes, relu par l'agent conducteur à chacune ; la
 | Le profil `profiling` hérite de la LTO complète du release : il n'a pas été chronométré, et le release coûte déjà 2,112 s après une ligne changée dans l'exemple | moyenne | faible | chronométrer un build `profiling` en P1 |
 | La toolchain est épinglée à 1.99.1 : Cargo 1.100 change la disposition du dossier de build | moyenne | moyen | l'épinglage avance quand les tests de l'outil passent avec la nouvelle disposition, puis les chiffres se refont |
 | Le profileur doit rester à la version du client embarqué (0.14.1) | moyenne | faible | recompiler Tracy quand `tracy-client` passera à 0.15.0 |
-| La CI n'a pas tourné sur GitHub depuis DEC-089 : un échec est possible à la fin du chantier | moyenne | faible | résultat à la section 1, corrigé s'il échoue |
+| La CI ne tourne qu'à la fin d'un chantier (DEC-089) : un défaut que seul son environnement révèle n'apparaît qu'à la porte. C'est arrivé en P0 (écart 17) | moyenne | faible | corrigé avant la porte ; la différence d'environnement est écrite au design, §3.6 |
 | Un avis de sécurité publié entre deux portes fait échouer la CI sans commit | faible | faible | job à part pour les avis |
 
 ## 9. Prochaine étape proposée
@@ -264,7 +274,8 @@ Le design : écrit en quatre passes, relu par l'agent conducteur à chacune ; la
 - les mesures à refaire : éditeur de liens, Cranelift, liaison dynamique des crates du moteur, profil dev (dont le niveau des crates de macros), frontal parallèle, gain d'exécution de `apple-m2`, coût d'un build `profiling` ;
 - l'exposition par commande de l'outillage de P0 et de l'état de l'instrumentation ; le passage de ses options au registre de réglages ;
 - si le mainteneur l'accepte, le contrôle « pas de script de build » dans `crate-graph` ;
-- dans un résultat de mesure, le champ `toolchain.linker` donne l'éditeur de liens du système même quand la série en emploie un autre par `-C linker=` (fiche, « Format du résultat ») : à corriger dans l'outil.
+- dans un résultat de mesure, le champ `toolchain.linker` donne l'éditeur de liens du système même quand la série en emploie un autre par `-C linker=` (fiche, « Format du résultat ») : à corriger dans l'outil ;
+- l'outil de mesure laisse la couleur de ses builds à l'environnement : quand elle est forcée, le message d'erreur d'un build qui échoue reprend les dernières lignes du journal avec leurs séquences de couleur (relevé par la conformité du lot de correction). Imposer ou non la couleur des builds mesurés : à trancher au design, puis reprendre les mesures.
 
 Plus loin : le coût des verrous du client Tracy avec de vraies zones GPU (P2) ; la sélection du niveau de CPU et les chemins de sources du build livré (P7).
 
