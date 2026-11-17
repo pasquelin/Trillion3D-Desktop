@@ -1,0 +1,37 @@
+waited for a quieter machine: 0 s (top process then at 96 %)
+date_utc: 2026-11-17T01:32:37Z
+commit: fb2c882dd4b8c6b417ac583ccaf1bfe26cc75e51
+env: RUSTUP_TOOLCHAIN= SDKROOT= CI=
+command: cargo xtask build-time incremental --modified-crate p0-profilage -- --package p0-profilage --features instrumentation
+-- pmset -g batt
+Now drawing from 'AC Power'
+ -InternalBattery-0 (id=22610019)	80%; AC attached; not charging present: true
+-- pmset -g | grep powermode
+ powermode            2
+-- pmset -g therm
+Note: No thermal warning level has been recorded
+Note: No performance warning level has been recorded
+Note: No CPU power status has been recorded
+-- ps -Ao %cpu,comm -r | head -8 (before)
+ %CPU COMM
+ 96.8 grep
+ 89.7 /System/Library/Frameworks/CoreServices.framework/Versions/A/Frameworks/Metadata.framework/Versions/A/Support/corespotlightd
+ 35.3 /Applications/Warp.app/Contents/MacOS/stable
+ 28.7 /System/Library/Frameworks/CoreServices.framework/Versions/A/Frameworks/FSEvents.framework/Versions/A/Support/fseventsd
+ 10.1 /System/Library/Frameworks/Virtualization.framework/Versions/A/XPCServices/com.apple.Virtualization.VirtualMachine.xpc/Contents/MacOS/com.apple.Virtualization.VirtualMachine
+  8.6 /usr/libexec/sysmond
+  7.6 /System/Library/PrivateFrameworks/SkyLight.framework/Resources/WindowServer
+-- exit status: 0, wall time of the whole measure: 7 s
+-- pmset -g therm (after)
+Note: No thermal warning level has been recorded
+Note: No performance warning level has been recorded
+Note: No CPU power status has been recorded
+-- ps -Ao %cpu,comm -r | head -8 (after)
+ %CPU COMM
+109.1 /System/Library/Frameworks/CoreServices.framework/Versions/A/Frameworks/Metadata.framework/Versions/A/Support/corespotlightd
+ 98.9 grep
+ 33.8 /Applications/Warp.app/Contents/MacOS/stable
+ 33.2 /System/Library/Frameworks/CoreServices.framework/Versions/A/Frameworks/FSEvents.framework/Versions/A/Support/fseventsd
+ 29.8 /sbin/launchd
+ 20.6 /System/Library/Frameworks/Virtualization.framework/Versions/A/XPCServices/com.apple.Virtualization.VirtualMachine.xpc/Contents/MacOS/com.apple.Virtualization.VirtualMachine
+ 17.0 /System/Library/Frameworks/CoreServices.framework/Versions/A/Frameworks/Metadata.framework/Versions/A/Support/mds

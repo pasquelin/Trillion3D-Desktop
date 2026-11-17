@@ -1,0 +1,36 @@
+date_utc: 2026-11-17T01:15:04Z
+commit: ff7bc3cf6cfdf883f4e718a680b297a4e6e0a462
+env: RUSTUP_TOOLCHAIN= SDKROOT=/Library/Developer/CommandLineTools/SDKs/MacOSX26.5.sdk CI=
+command: cargo xtask build-time cold -- --package p0-profilage --features instrumentation
+-- pmset -g batt
+Now drawing from 'AC Power'
+ -InternalBattery-0 (id=22610019)	80%; AC attached; not charging present: true
+-- pmset -g | grep powermode
+ powermode            2
+-- pmset -g therm
+Note: No thermal warning level has been recorded
+Note: No performance warning level has been recorded
+Note: No CPU power status has been recorded
+-- ps -Ao %cpu,comm -r | head -8 (before)
+ %CPU COMM
+ 96.4 /System/Library/Frameworks/CoreSpotlight.framework/spotlightknowledged
+ 13.5 /System/Library/Frameworks/Virtualization.framework/Versions/A/XPCServices/com.apple.Virtualization.VirtualMachine.xpc/Contents/MacOS/com.apple.Virtualization.VirtualMachine
+  9.5 <home>/.local/bin/claude
+  8.7 /System/Library/PrivateFrameworks/SkyLight.framework/Resources/WindowServer
+  8.5 /sbin/launchd
+  7.2 /Applications/Warp.app/Contents/MacOS/stable
+  5.8 com.macpaw.CleanMyMac5.HealthMonitor
+-- exit status: 0, wall time of the whole measure: 35 s
+-- pmset -g therm (after)
+Note: No thermal warning level has been recorded
+Note: No performance warning level has been recorded
+Note: No CPU power status has been recorded
+-- ps -Ao %cpu,comm -r | head -8 (after)
+ %CPU COMM
+116.8 /System/Library/Frameworks/CoreServices.framework/Versions/A/Frameworks/Metadata.framework/Versions/A/Support/corespotlightd
+ 17.4 /System/Library/Frameworks/Virtualization.framework/Versions/A/XPCServices/com.apple.Virtualization.VirtualMachine.xpc/Contents/MacOS/com.apple.Virtualization.VirtualMachine
+ 10.2 /System/Library/Frameworks/CoreServices.framework/Versions/A/Frameworks/FSEvents.framework/Versions/A/Support/fseventsd
+  7.6 <home>/.local/bin/claude
+  7.0 /System/Library/PrivateFrameworks/SkyLight.framework/Resources/WindowServer
+  6.3 /Applications/Warp.app/Contents/MacOS/stable
+  4.4 /System/Library/ExtensionKit/Extensions/WallpaperSonomaExtension.appex/Contents/MacOS/WallpaperSonomaExtension

@@ -1,0 +1,36 @@
+date_utc: 2026-11-17T01:23:57Z
+commit: ff7bc3cf6cfdf883f4e718a680b297a4e6e0a462
+env: RUSTUP_TOOLCHAIN=nightly-2026-11-16 SDKROOT= CI=
+command: cargo xtask build-time incremental -- --config target.aarch64-apple-darwin.rustflags=["-Z","threads=8"]
+-- pmset -g batt
+Now drawing from 'AC Power'
+ -InternalBattery-0 (id=22610019)	80%; AC attached; not charging present: true
+-- pmset -g | grep powermode
+ powermode            2
+-- pmset -g therm
+Note: No thermal warning level has been recorded
+Note: No performance warning level has been recorded
+Note: No CPU power status has been recorded
+-- ps -Ao %cpu,comm -r | head -8 (before)
+ %CPU COMM
+151.6 /Applications/WebStorm.app/Contents/MacOS/webstorm
+121.5 /System/Library/Frameworks/Virtualization.framework/Versions/A/XPCServices/com.apple.Virtualization.VirtualMachine.xpc/Contents/MacOS/com.apple.Virtualization.VirtualMachine
+105.1 node
+ 89.7 /System/Library/Frameworks/CoreServices.framework/Versions/A/Frameworks/FSEvents.framework/Versions/A/Support/fseventsd
+ 66.5 /Applications/Warp.app/Contents/MacOS/stable
+ 12.7 gh
+ 12.3 gh
+-- exit status: 0, wall time of the whole measure: 1 s
+-- pmset -g therm (after)
+Note: No thermal warning level has been recorded
+Note: No performance warning level has been recorded
+Note: No CPU power status has been recorded
+-- ps -Ao %cpu,comm -r | head -8 (after)
+ %CPU COMM
+139.6 /System/Library/Frameworks/CoreServices.framework/Versions/A/Frameworks/FSEvents.framework/Versions/A/Support/fseventsd
+138.7 /Applications/WebStorm.app/Contents/MacOS/webstorm
+124.5 node
+ 78.9 /Applications/Warp.app/Contents/MacOS/stable
+ 76.8 rm
+ 32.3 /System/Library/Frameworks/Virtualization.framework/Versions/A/XPCServices/com.apple.Virtualization.VirtualMachine.xpc/Contents/MacOS/com.apple.Virtualization.VirtualMachine
+ 24.7 /System/Library/Frameworks/CoreServices.framework/Versions/A/Frameworks/Metadata.framework/Versions/A/Support/mds_stores
