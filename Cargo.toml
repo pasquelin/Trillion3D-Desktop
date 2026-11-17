@@ -14,7 +14,7 @@ default-members = ["crates/*"]
 [workspace.package]
 version = "0.0.0"
 edition = "2024"
-rust-version = "1.99"
+rust-version = "1.100"
 publish = false
 
 # --- Lints ------------------------------------------------------------------
@@ -36,6 +36,16 @@ allow_attributes_without_reason = "deny"
 mem_forget = "deny"
 undocumented_unsafe_blocks = "deny"
 multiple_unsafe_ops_per_block = "deny"
+
+# Lints of Cargo itself (stable since Cargo 1.100).
+[workspace.lints.cargo]
+# `[workspace.dependencies]` below is, by rule, the one place where the imposed stack
+# and its versions are declared, before any crate uses them
+# (docs/regles/04-stack-imposee.md): the work package that first needs a crate inherits
+# it, and the first lot of a design declares the dependencies of all its lots. Entries
+# not yet inherited are the expected state, not a mistake; the other lints of Cargo stay
+# at their default level.
+unused_workspace_dependencies = "allow"
 
 # --- Imposed stack ----------------------------------------------------------
 # docs/regles/04-stack-imposee.md. Versions read on crates.io on 2026-11-16: a starting
