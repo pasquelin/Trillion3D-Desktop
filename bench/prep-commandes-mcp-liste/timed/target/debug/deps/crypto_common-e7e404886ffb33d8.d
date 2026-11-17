@@ -1,9 +1,0 @@
-/Users/pasquelin/Applications/Trillion3D/Trillion3D-Desktop/.claude/worktrees/p1-prep-commandes/bench/prep-commandes-mcp-liste/timed/target/debug/deps/crypto_common-e7e404886ffb33d8.d: /Users/pasquelin/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/crypto-common-0.2.2/src/lib.rs /Users/pasquelin/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/crypto-common-0.2.2/src/hazmat.rs /Users/pasquelin/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/crypto-common-0.2.2/src/../README.md
-
-/Users/pasquelin/Applications/Trillion3D/Trillion3D-Desktop/.claude/worktrees/p1-prep-commandes/bench/prep-commandes-mcp-liste/timed/target/debug/deps/libcrypto_common-e7e404886ffb33d8.rlib: /Users/pasquelin/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/crypto-common-0.2.2/src/lib.rs /Users/pasquelin/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/crypto-common-0.2.2/src/hazmat.rs /Users/pasquelin/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/crypto-common-0.2.2/src/../README.md
-
-/Users/pasquelin/Applications/Trillion3D/Trillion3D-Desktop/.claude/worktrees/p1-prep-commandes/bench/prep-commandes-mcp-liste/timed/target/debug/deps/libcrypto_common-e7e404886ffb33d8.rmeta: /Users/pasquelin/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/crypto-common-0.2.2/src/lib.rs /Users/pasquelin/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/crypto-common-0.2.2/src/hazmat.rs /Users/pasquelin/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/crypto-common-0.2.2/src/../README.md
-
-/Users/pasquelin/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/crypto-common-0.2.2/src/lib.rs:
-/Users/pasquelin/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/crypto-common-0.2.2/src/hazmat.rs:
-/Users/pasquelin/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/crypto-common-0.2.2/src/../README.md:
