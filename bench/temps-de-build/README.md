@@ -341,9 +341,8 @@ cargo build --profile release --target-dir target/apple-m2 \
   --config 'target.aarch64-apple-darwin.rustflags=["-C","target-cpu=apple-m2"]'
 ```
 
-Pas de `RUSTFLAGS` : il remplacerait le plancher au lieu de s'y ajouter. Les deux builds
-durent autant ; le gain d'exécution de `apple-m2` n'est **pas mesuré** (aucun banc
-d'exécution en P0) : à mesurer sur les bancs de P1.
+Les deux builds durent autant ; le gain d'exécution de `apple-m2` n'est **pas mesuré**
+(aucun banc d'exécution en P0) : à mesurer sur les bancs de P1.
 
 ### Profil release (tâche 8)
 
@@ -391,8 +390,7 @@ pas ses noms de fonctions.
 
 `rust-toolchain.toml` épingle `channel = "1.99.1"`, mêmes composants. Dans l'arbre :
 `rustc 1.99.1 (58cf8f9c3 2026-10-13)`, `cargo 1.99.1 (5f94df478 2026-08-27)`, et
-`tools/check.sh` passe en entier. La 1.100.0 n'est pas prise : elle change la disposition
-du dossier de build de Cargo, et l'outil de mesure n'a été testé qu'avec la 1.99.
+`tools/check.sh` passe en entier. La 1.100.0 n'est pas prise : voir « Pièges connus ».
 
 Ce que la nightly ferait gagner (`nightly-2026-11-16`, rustc 1.102.0-nightly) :
 
@@ -499,14 +497,13 @@ parent dont Cargo lit la configuration (seule son empreinte y est).
   le `.cargo/config.toml` du dépôt principal, celui de la branche qui y est extraite :
   Cargo remonte les dossiers parents. Ses tableaux s'ajoutent à ceux de l'arbre : le
   compilateur reçoit deux fois `-C target-cpu=apple-m1` (vu dans `cargo build -v`), sans
-  effet. Une configuration différente sur
-  l'autre branche se mélangerait à celle du lot. Le résultat liste le fichier et son
-  empreinte.
+  effet. Une configuration différente sur l'autre branche se mélangerait à celle du lot.
+  Le résultat liste le fichier et son empreinte.
 - **`RUSTFLAGS`** remplace les options de `.cargo/config.toml` au lieu de s'y ajouter :
   une variante se passe par `--config`, jamais par lui.
 - **Une machine qui n'est pas au repos** : un build à froid de l'exemple est surtout en
   série (le client C++ est une seule unité), mais une série lancée pendant que deux
-  processus prenaient 300 % chacun a été écartée, puis refaite (`nightly-exemple-cold-temoin-native`).
-  Lire les écarts de moins de 3 % comme du bruit.
+  processus prenaient 300 % chacun a été écartée, puis refaite
+  (`nightly-exemple-cold-temoin-native`).
 - **rustup se met à jour lui-même** quand on installe une toolchain sans
   `--no-self-update` : c'est arrivé cette nuit (1.29.1 vers 1.29.3).

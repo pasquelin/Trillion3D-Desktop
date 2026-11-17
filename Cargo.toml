@@ -124,7 +124,7 @@ opt-level = 0
 # release: imposed by the brief (T-BUILD-1). Not to be changed without a decision of the
 # maintainer. `strip`: shipped code is not readable, the symbols are removed (DEC-067).
 # The profile of a shipped game belongs to the game's project: `application-native.md`
-# (P7) sets it the same way. The `profiling` profile keeps its symbols, for Tracy.
+# (P7) sets it the same way.
 # Checked in P0 on the example (bench/temps-de-build/README.md): no symbol of the engine
 # is left in a release executable, a profiling one keeps them all.
 [profile.release]
