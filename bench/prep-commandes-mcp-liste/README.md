@@ -65,9 +65,11 @@ suivants à chaque requête :
 | HTTP : `Mcp-Param-*` | pour les arguments annotés dans le schéma de l'outil (l'outil d'écho n'en a aucun) | non |
 | le nom de l'outil d'écho | oui | oui |
 
-Les témoins restent un peu plus stricts sur `Mcp-Name` (pas de Base64) et
-`MCP-Protocol-Version` (une seule version), sans effet sur le banc : le client envoie toujours
-ces en-têtes, en clair et à `2026-07-28`, la forme que les deux côtés acceptent. Le test
+Les témoins restent un peu plus stricts sur `Mcp-Name` (pas de Base64),
+`MCP-Protocol-Version` (une seule version) et un `Host` mal formé (`rmcp` ne vérifie pas le
+port : `127.0.0.1:x` passe chez lui, les témoins le refusent par 400), sans effet sur le banc :
+le client envoie toujours ces en-têtes, en clair, à `2026-07-28` et `Host` à
+`127.0.0.1:<port>`, la forme que les deux côtés acceptent. Le test
 `our_servers_check_the_transport_as_rmcp_does` vérifie les contrôles de `Host`, de la méthode,
 d'`Accept` et de `Content-Type` des témoins.
 

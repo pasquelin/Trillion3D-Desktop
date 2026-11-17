@@ -6,12 +6,14 @@
 //! - `idle --output <file> …` (options in [`idle`]): one form of the entry point at rest, alone
 //!   in this process: its threads and the CPU time it takes.
 //!
-//! A wake, paced: the waker (the frame thread, in its class) checks that the receiver saw the
-//! previous wake, then sleeps until the wake's slot (a frame boundary: one slot every
-//! `1 / rate`; a slot already passed, while it slept or waited for the receiver, is skipped, the
-//! wake goes to the next one and is counted late), reads the clock, writes the time and the
-//! wake's number, calls the candidate, reads the clock again (the cost of the call). The receiver (the entry point, in its class), back from its wait,
-//! reads the clock: the latency is the time since the waker began its call.
+//! A wake, paced: the waker (the frame thread, in its class) sleeps until the wake's slot (a
+//! frame boundary: one slot every `1 / rate`; a slot already passed before the waker sleeps is
+//! skipped, the wake goes to the next one and is counted late). At the boundary, if the
+//! receiver has not seen the previous wake, the waker waits until it has, counts this wake late
+//! and sleeps until the next boundary. Then it reads the clock, writes the time and the wake's
+//! number, calls the candidate, reads the clock again (the cost of the call). The receiver (the
+//! entry point, in its class), back from its wait, reads the clock: the latency is the time
+//! since the waker began its call. While the receiver wakes, the waker sleeps.
 
 mod idle;
 mod wake;
@@ -27,8 +29,8 @@ use std::time::{Duration, Instant};
 use wake::{Seen, Shared, Started};
 
 /// The pause between two looks of the waker at whether the receiver saw a wake: short beside
-/// the latencies looked for, and taken only when the receiver has not seen it yet (outside the
-/// timed call).
+/// the latencies looked for, and taken only when a boundary finds the previous wake unseen
+/// (that wake is then late) or at the end of a series.
 const SEEN_LOOK: Duration = Duration::from_micros(20);
 
 fn main() -> ExitCode {
@@ -229,6 +231,9 @@ impl Plan {
         let slot_time = |start: Instant, slot: u64| start + Duration::from_nanos(period * slot);
         shared.wait_ready(&started.thread, self.ack_timeout)?;
         let start = Instant::now();
+        let sleep_to = |slot: u64| {
+            thread::sleep(slot_time(start, slot).saturating_duration_since(Instant::now()));
+        };
         let mut slot = 0u64;
         for number in 1..=total {
             let timed = number > self.warmup;
@@ -237,19 +242,24 @@ impl Plan {
             if number == self.warmup + 1 {
                 before = allocations();
             }
-            slot += 1;
-            // The previous wake seen first: a wait for it that passes the slot makes this wake
-            // late, counted, instead of sent past its boundary unseen.
-            if !self.wait_seen(shared, &started.thread, number - 1)? {
-                unseen += u64::from(number - 1 > self.warmup);
+            // A boundary passed before the waker reaches it (the previous wake's call, or the
+            // sleep, overran it) is skipped: the wake goes to the next one, late.
+            let (ahead, missed) = slot_ahead(slot + 1, nanos(start.elapsed()), period);
+            slot = ahead;
+            let mut is_late = missed;
+            sleep_to(slot);
+            // At the boundary, the previous wake not yet seen: the waker waits for it (the
+            // only wait of the loop that looks again and again), then sends this wake, late,
+            // at the next boundary instead of past this one unseen.
+            if shared.seen() < number - 1 {
+                if !self.wait_seen(shared, &started.thread, number - 1)? {
+                    unseen += u64::from(number - 1 > self.warmup);
+                }
+                is_late = true;
+                slot = slot_ahead(slot, nanos(start.elapsed()), period).0;
+                sleep_to(slot);
             }
-            let now = Instant::now();
-            if slot_time(start, slot) <= now {
-                // Late: the slots passed are skipped, the wake goes to the next boundary.
-                late += u64::from(timed);
-                slot = nanos(now - start) / period.max(1) + 1;
-            }
-            thread::sleep(slot_time(start, slot).saturating_duration_since(Instant::now()));
+            late += u64::from(timed && is_late);
             let begin = Instant::now();
             shared.issue(number, begin);
             let given = started.waker.wake();
@@ -370,7 +380,8 @@ impl Plan {
 struct Paced {
     /// The cost of each timed call, in ns.
     costs: Vec<u64>,
-    /// Timed wakes whose slot had passed: sent at the next one.
+    /// Timed wakes whose slot had passed, or whose slot found the previous wake unseen: sent
+    /// at the next one.
     late: u64,
     /// Timed wakes the receiver had not seen within the timeout.
     unseen: u64,
@@ -392,6 +403,17 @@ struct Contended {
     refused: u64,
     /// The waker's class, as `gdt-cpus` says it applied it.
     class: Value,
+}
+
+/// The slot a wake goes to, `elapsed` ns after the first boundary's origin, slots `period` ns
+/// apart: `slot` while its boundary is still ahead; otherwise the first boundary after
+/// `elapsed`, and true (the wake is late).
+fn slot_ahead(slot: u64, elapsed: u64, period: u64) -> (u64, bool) {
+    if period.saturating_mul(slot) > elapsed {
+        (slot, false)
+    } else {
+        (elapsed / period.max(1) + 1, true)
+    }
 }
 
 /// The series with the allocations of the whole process between two reads of the counting
@@ -485,6 +507,16 @@ mod tests {
                 );
             }
         }
+    }
+
+    /// A boundary still ahead keeps its slot; one reached or passed sends the wake, late, to
+    /// the first boundary after the time read.
+    #[test]
+    fn a_passed_boundary_sends_the_wake_late_to_the_next() {
+        assert_eq!(slot_ahead(3, 2_999, 1_000), (3, false));
+        assert_eq!(slot_ahead(3, 3_000, 1_000), (4, true));
+        assert_eq!(slot_ahead(3, 5_400, 1_000), (6, true));
+        assert_eq!(slot_ahead(1, 0, 1_000), (1, false));
     }
 
     /// A receiver that ends before it is set up stops the series at once, with an error.

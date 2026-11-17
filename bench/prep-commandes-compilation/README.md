@@ -118,7 +118,7 @@ Ce que le résultat en écrit (`result.rules`) :
 |---------|--------|------|
 | `T3DD_PREP_COMPILATION_LEAVES` | les 17 feuilles | feuilles mesurées, par leur nom sans `leaf-` |
 | `T3DD_PREP_COMPILATION_TRIALS` | `5` | essais de chaque build |
-| `T3DD_PREP_COMPILATION_RULE_MIN_TRIALS` | `3` | essais de chaque feuille dont la règle (a) a besoin ; en dessous, elle dit `not measured` ; au moins 2 |
+| `T3DD_PREP_COMPILATION_RULE_MIN_TRIALS` | `3` | essais de chaque feuille dont la règle (a) a besoin ; en dessous, elle dit `not measured` ; au moins 2 ; si `T3DD_PREP_COMPILATION_TRIALS` est en dessous, le banc le dit au départ par un avertissement (il fait tous ses builds, et la règle (a) ne peut dire que `not measured`) |
 | `T3DD_PREP_COMPILATION_RELEASE_LEAVES` | celles de `h-a,h-b,h-c,witness` qui sont mesurées (aucune si aucune ne l'est) | feuilles construites aussi en `release` et pesées, parmi ces quatre et parmi les feuilles mesurées (une liste donnée qui en nomme une autre est refusée) ; vide (`""`) : aucune |
 | `T3DD_PREP_COMPILATION_SEED` | `20261117` | graine de l'ordre des feuilles, écrite dans le résultat |
 | `T3DD_PREP_COMMANDES_TMPDIR` | `$TMPDIR`, sinon `/tmp` | dossier des copies et de leurs builds, hors du dépôt, retiré à la fin |

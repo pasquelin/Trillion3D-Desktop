@@ -26,7 +26,7 @@
 //! | `T3DD_PREP_COMPILATION_LEAVES` | all of them | the leaves, by name without `leaf-` |
 //! | `T3DD_PREP_COMPILATION_TRIALS` | 5 | trials of each build |
 //! | `T3DD_PREP_COMPILATION_RELEASE_LEAVES` | those of `h-a,h-b,h-c,witness` measured | leaves also built in release and weighed, among these four and the leaves measured; empty (`""`): none |
-//! | `T3DD_PREP_COMPILATION_RULE_MIN_TRIALS` | 3 | trials of each leaf rule (a) needs; fewer: `not measured` |
+//! | `T3DD_PREP_COMPILATION_RULE_MIN_TRIALS` | 3 | trials of each leaf rule (a) needs; fewer: `not measured`, and a warning at the start when `T3DD_PREP_COMPILATION_TRIALS` is under it |
 //! | `T3DD_PREP_COMPILATION_SEED` | 20261117 | seed of the order of the leaves |
 //! | `T3DD_PREP_COMMANDES_TMPDIR` | `$TMPDIR` | folder of the copies and their build folders, outside the repository |
 
@@ -180,19 +180,36 @@ fn read_params(root: &Path) -> Result<Params, Stop> {
              (T3DD_PREP_COMPILATION_LEAVES)"
         )));
     }
+    let trials = whole_setting("T3DD_PREP_COMPILATION_TRIALS", 5, 1)?;
+    // At least two: one trial has no spread.
+    let rule_min_trials = whole_setting(
+        "T3DD_PREP_COMPILATION_RULE_MIN_TRIALS",
+        DEFAULT_RULE_MIN_TRIALS,
+        2,
+    )?;
+    if let Some(warning) = trials_warning(trials, rule_min_trials) {
+        eprintln!("prep-commandes-compilation: {warning}");
+    }
     Ok(Params {
         leaves,
-        trials: whole_setting("T3DD_PREP_COMPILATION_TRIALS", 5, 1)?,
-        // At least two: one trial has no spread.
-        rule_min_trials: whole_setting(
-            "T3DD_PREP_COMPILATION_RULE_MIN_TRIALS",
-            DEFAULT_RULE_MIN_TRIALS,
-            2,
-        )?,
+        trials,
+        rule_min_trials,
         release_leaves,
         seed: whole_setting("T3DD_PREP_COMPILATION_SEED", 20_261_117, 0)?,
         temporary: common::temporary_folder(root)?,
         recorded: common::build_environment()?,
+    })
+}
+
+/// The warning when the trials are fewer than rule (a) needs: every build is made, and rule (a)
+/// can only say `not measured`.
+fn trials_warning(trials: u64, rule_min_trials: u64) -> Option<String> {
+    (trials < rule_min_trials).then(|| {
+        format!(
+            "T3DD_PREP_COMPILATION_TRIALS = {trials} is under \
+             T3DD_PREP_COMPILATION_RULE_MIN_TRIALS = {rule_min_trials}: every build is made, \
+             and rule (a) can only say `not measured`"
+        )
     })
 }
 
@@ -415,26 +432,28 @@ fn trial_once_again(
     number: u64,
     release: bool,
 ) -> Result<(Trial, bool), Stop> {
-    match trial(context, scratch, leaf, number, release) {
-        Ok(one) => Ok((one, false)),
-        Err(Refused::Stop(stop)) => Err(stop),
-        Err(Refused::LockWait(log)) => {
-            eprintln!(
-                "leaf-{leaf}, trial {}: a build waited for the lock of Cargo's package cache \
-                 (another Cargo ran), its time holds the wait: this trial of the leaf is made \
-                 again, once, in a fresh copy; its log: {}",
-                number + 1,
-                log.display()
-            );
-            match trial(context, scratch, leaf, number, release) {
-                Ok(one) => Ok((one, true)),
-                Err(Refused::Stop(stop)) => Err(stop),
-                Err(Refused::LockWait(log)) => Err(Stop::Failed(format!(
+    let mut again = false;
+    loop {
+        match trial(context, scratch, leaf, number, release) {
+            Ok(one) => return Ok((one, again)),
+            Err(Refused::Stop(stop)) => return Err(stop),
+            Err(Refused::LockWait(log)) if !again => {
+                eprintln!(
+                    "leaf-{leaf}, trial {}: a build waited for the lock of Cargo's package cache \
+                     (another Cargo ran), its time holds the wait: this trial of the leaf is \
+                     made again, once, in a fresh copy; its log: {}",
+                    number + 1,
+                    log.display()
+                );
+                again = true;
+            }
+            Err(Refused::LockWait(log)) => {
+                return Err(Stop::Failed(format!(
                     "leaf-{leaf}, trial {}: a build waited again for the lock of Cargo's package \
                      cache: another Cargo keeps running, the bench stops; its log: {}",
                     number + 1,
                     log.display()
-                ))),
+                )));
             }
         }
     }
@@ -834,6 +853,13 @@ mod tests {
         assert_eq!(manifest.matches("\"leaf-").count(), LEAVES.len());
         assert!(WEIGHED_LEAVES.iter().all(|l| LEAVES.contains(l)));
         assert!(HOST_FORMS.iter().all(|(_, l)| WEIGHED_LEAVES.contains(l)));
+    }
+
+    #[test]
+    fn too_few_trials_for_rule_a_warn() {
+        assert!(trials_warning(5, DEFAULT_RULE_MIN_TRIALS).is_none());
+        assert!(trials_warning(3, 3).is_none());
+        assert!(trials_warning(2, 3).is_some_and(|w| w.contains("TRIALS = 2")));
     }
 
     #[test]

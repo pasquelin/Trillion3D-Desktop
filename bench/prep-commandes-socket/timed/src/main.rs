@@ -14,7 +14,8 @@
 mod relay;
 
 use prep_commandes_echo::{
-    Client, Config, Endpoint, Form, REPORT_POLL_WAKES, REPORT_VALUES, announce, serve,
+    Client, Config, Endpoint, Form, REPORT_POLL_WAKES, REPORT_USAGE_VALUES, REPORT_VALUES,
+    announce, serve,
 };
 use prep_commandes_probe::{Args, Load, Series, Spawned, Usage, nanos, set_class, write_output};
 use serde_json::json;
@@ -444,7 +445,10 @@ impl Plan {
 /// What the server used between two reports: its resources, and the wakes of its wait for
 /// events when its form counts them (form B).
 fn server_use(before: &[u64; REPORT_VALUES], after: &[u64; REPORT_VALUES]) -> (Usage, Option<u64>) {
-    let usage = |r: &[u64; REPORT_VALUES]| Usage::from_array([r[0], r[1], r[2], r[3]]);
+    let usage = |r: &[u64; REPORT_VALUES]| {
+        let values: [u64; REPORT_USAGE_VALUES] = std::array::from_fn(|k| r[k]);
+        Usage::from_array(values)
+    };
     let (first, second) = (before[REPORT_POLL_WAKES], after[REPORT_POLL_WAKES]);
     let counted = first != u64::MAX && second != u64::MAX;
     // Each report counts the wake that read it: the first one's is before the timed round

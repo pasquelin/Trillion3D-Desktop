@@ -35,12 +35,16 @@ mod form_c;
 
 /// Bytes of the length that prefixes a message.
 pub const HEADER: usize = 4;
-/// The values of the answer to a message of length 0 under `report`.
-pub const REPORT_VALUES: usize = 5;
-/// The place, among those values, of the wakes of the server's wait for events: after the four
-/// of the resources of the process.
-pub const REPORT_POLL_WAKES: usize = 4;
-/// Bytes of the answer to a message of length 0 under `report`: five `u64`.
+/// The values of the resources of the process that open the answer to a message of length 0
+/// under `report`: user and system time, voluntary and involuntary context switches.
+pub const REPORT_USAGE_VALUES: usize = 4;
+/// The place, among the values of that answer, of the wakes of the server's wait for events:
+/// after those of the resources of the process.
+pub const REPORT_POLL_WAKES: usize = REPORT_USAGE_VALUES;
+/// The values of the answer to a message of length 0 under `report`: the resources, then the
+/// wakes.
+pub const REPORT_VALUES: usize = REPORT_POLL_WAKES + 1;
+/// Bytes of the answer to a message of length 0 under `report`: one `u64` per value.
 pub const REPORT_BYTES: usize = 8 * REPORT_VALUES;
 /// Bytes of the answer to a message of length 0, its header included: the report under
 /// `report`, the empty message itself otherwise.
@@ -212,7 +216,7 @@ fn empty_answer(poll_wakes: Option<u64>) -> [u8; EMPTY_ANSWER_BYTES] {
     {
         let mut answer = [0u8; EMPTY_ANSWER_BYTES];
         let mut values = [0u64; REPORT_VALUES];
-        values[..REPORT_POLL_WAKES].copy_from_slice(&usage());
+        values[..REPORT_USAGE_VALUES].copy_from_slice(&usage());
         values[REPORT_POLL_WAKES] = poll_wakes.unwrap_or(u64::MAX);
         answer[..HEADER].copy_from_slice(&(REPORT_BYTES as u32).to_le_bytes());
         for (k, value) in values.iter().enumerate() {
@@ -231,10 +235,10 @@ fn empty_answer(poll_wakes: Option<u64>) -> [u8; EMPTY_ANSWER_BYTES] {
 /// The resources of the process: user and system time in ns, voluntary and involuntary
 /// context switches.
 #[cfg(feature = "report")]
-fn usage() -> [u64; REPORT_POLL_WAKES] {
+fn usage() -> [u64; REPORT_USAGE_VALUES] {
     use nix::sys::resource::{UsageWho, getrusage};
     let Ok(usage) = getrusage(UsageWho::RUSAGE_SELF) else {
-        return [u64::MAX; REPORT_POLL_WAKES];
+        return [u64::MAX; REPORT_USAGE_VALUES];
     };
     let ns = |t: nix::sys::time::TimeVal| {
         u64::try_from(t.tv_sec()).unwrap_or(0) * 1_000_000_000

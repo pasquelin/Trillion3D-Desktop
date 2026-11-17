@@ -899,10 +899,15 @@ fn forms_rule(candidates: &[Value], rest: &[Value], p: &Params) -> Value {
             .collect();
         let holding: Vec<&Value> = holds.iter().map(|c| &c["candidate"]).collect();
         let at_rest: Vec<&Value> = rest.iter().filter(|r| r["info"]["form"] == name).collect();
+        let (that_hold, has_one) = if idle_measured {
+            (json!(holding), json!(!holding.is_empty()))
+        } else {
+            (json!("not measured"), json!("not measured"))
+        };
         forms.push(json!({
             "form": form,
-            "candidates_that_hold": holding,
-            "has_a_candidate_that_holds": if idle_measured { json!(!holding.is_empty()) } else { json!("not measured") },
+            "candidates_that_hold": that_hold,
+            "has_a_candidate_that_holds": has_one,
             "candidates_that_hold_under_saturated_cores": if idle_measured && saturated_measured { json!(saturated) } else { json!("not measured") },
             "at_rest": at_rest,
         }));
@@ -1155,6 +1160,7 @@ mod tests {
         assert_eq!(v[1]["holds"], false, "C2 takes a lock");
         assert_eq!(v[0]["control"], "not run: idle cores are not measured");
         let forms = forms_rule(&v, &[], &p);
+        assert_eq!(forms["forms"][0]["candidates_that_hold"], "not measured");
         assert_eq!(
             forms["forms"][0]["has_a_candidate_that_holds"],
             "not measured"

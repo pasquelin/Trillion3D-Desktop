@@ -48,6 +48,19 @@ fn pose_class(role: &str) {
     }
 }
 
+/// The classes posed, sorted by role (then by what was applied): the threads start in an order
+/// that changes from one run to the next, and the merge of the runs would take that for an
+/// `info` that changes (`info_by_run`).
+fn by_role(mut posed: Vec<Value>) -> Vec<Value> {
+    posed.sort_by(|a, b| {
+        a["role"]
+            .as_str()
+            .cmp(&b["role"].as_str())
+            .then_with(|| a["applied"].to_string().cmp(&b["applied"].to_string()))
+    });
+    posed
+}
+
 fn note_ready(_: &Endpoint) {
     READY.store(true, Ordering::Release);
 }
@@ -139,7 +152,9 @@ pub fn main(args: &Args) -> Result<(), String> {
     drop(clients);
     let _ = std::fs::remove_file(&path);
     let cpu_ns = used.user_ns + used.system_ns;
-    let posed = std::mem::take(&mut *POSED.lock().unwrap_or_else(PoisonError::into_inner));
+    let posed = by_role(std::mem::take(
+        &mut *POSED.lock().unwrap_or_else(PoisonError::into_inner),
+    ));
     let series = Series::new(format!("rest/{form}/{connections}conn"))
         .info("form", json!(form))
         .info(
@@ -162,4 +177,30 @@ pub fn main(args: &Args) -> Result<(), String> {
             "series": [series.to_json()],
         }),
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Two runs whose threads started in another order write the same classes.
+    #[test]
+    fn the_classes_posed_do_not_depend_on_the_order_of_the_threads() {
+        let posed = |role: &str| json!({ "role": role, "applied": "economy" });
+        let one = by_role(vec![
+            posed("writer"),
+            posed("reader"),
+            posed("accept"),
+            posed("reader"),
+        ]);
+        let other = by_role(vec![
+            posed("reader"),
+            posed("accept"),
+            posed("reader"),
+            posed("writer"),
+        ]);
+        assert_eq!(one, other);
+        assert_eq!(one[0]["role"], "accept");
+        assert_eq!(one[3]["role"], "writer");
+    }
 }

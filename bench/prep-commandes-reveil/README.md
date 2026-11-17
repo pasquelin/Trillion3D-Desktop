@@ -44,7 +44,9 @@ toujours au point d'entrée, `link.thread_class`), sur cœurs libres comme satur
 `gdt-cpus` avant tout autre code ; le réveilleur dans la classe `critical` (celle des workers
 de frame qui exécutent la frontière et appellent le réveil). Toutes deux sont des réglages ; la
 classe que `gdt-cpus` dit avoir appliquée est écrite dans l'info de chaque série
-(`waker_class`, `receiver_class` ; `classes_posed` pour les formes au repos). L'info d'une série
+(`waker_class`, `receiver_class` ; `classes_posed` pour les formes au repos, rangée par rôle
+de thread : l'ordre de démarrage des threads, qui change d'un lancement à l'autre, n'y paraît
+pas). L'info d'une série
 fusionnée est celle du premier lancement ; si un autre lancement l'écrit autrement (une classe
 appliquée autrement), la série porte `info_by_run`, l'info de chaque lancement dans l'ordre.
 
@@ -84,12 +86,16 @@ résultat écrit ce tableau ; la règle de décision le lit.
   build qui compte les allocations (ses compteurs atomiques touchent chaque allocation : il
   ne sert qu'aux comptes).
 - **Un réveil cadencé** : un réveil par frontière de frame, à heure fixe (une frontière toutes
-  les `1 / cadence`). Le réveilleur vérifie d'abord que le réveillé a vu le réveil précédent
-  (sinon il attend, au plus `T3DD_PREP_REVEIL_ACK_TIMEOUT_MS`, et le compte : `unseen_wakes`),
-  puis dort jusqu'à la frontière de son réveil ; si elle est déjà passée (pendant cette attente
-  ou avant), il ne rattrape pas : il saute les frontières passées, vise la prochaine, et
-  compte le réveil en retard (`late_wakes`). Aucun réveil ne part donc après sa frontière
-  sans être compté en retard. Il lit l'horloge, écrit l'heure et le numéro du réveil, appelle la candidate, relit l'horloge.
+  les `1 / cadence`). Le réveilleur dort d'abord jusqu'à la frontière de son réveil ; si elle
+  est déjà passée avant qu'il ne s'endorme (l'appel précédent ou le sommeil l'ont dépassée), il
+  ne rattrape pas : il saute les frontières passées, vise la prochaine, et compte le réveil en
+  retard (`late_wakes`). À la frontière, si le réveillé n'a pas encore vu le réveil précédent,
+  le réveilleur attend qu'il l'ait vu (au plus `T3DD_PREP_REVEIL_ACK_TIMEOUT_MS`, sinon il le
+  compte : `unseen_wakes`), compte ce réveil en retard, vise la frontière suivante et y dort.
+  Aucun réveil ne part donc après sa frontière sans être compté en retard, et le réveilleur
+  n'attend activement que dans ce cas : pendant que le réveillé se réveille, il dort, sans
+  prendre de cœur à la charge. Il lit l'horloge, écrit l'heure et le numéro du réveil, appelle
+  la candidate, relit l'horloge.
   Le réveillé, de retour de son attente, regarde d'abord s'il doit s'arrêter (le réveil qui
   l'arrête n'est pas un réveil de la série), lit l'horloge, puis le numéro : un numéro nouveau
   donne une latence, sinon c'est un retour à vide (`empty_returns`) ; il vide ensuite ce que
@@ -146,8 +152,8 @@ Ce que le résultat en écrit (`result.rules`), sans trancher à la place du des
   lecture des réveils non vus ; `null` si les cœurs saturés ne sont pas mesurés) ; `control` :
   la série de contrôle, ou pourquoi il n'y en a pas (pas de classe de contrôle, réveillé déjà
   dans cette classe, cœurs libres non mesurés, latence qui tient à toutes les cadences) ;
-- `forms` : pour A, B, C, les candidates qui tiennent (`has_a_candidate_that_holds` : `not
-  measured` sans cœurs libres), celles qui tiennent aussi sous cœurs saturés (`not measured`
+- `forms` : pour A, B, C, les candidates qui tiennent (`candidates_that_hold`) et
+  `has_a_candidate_that_holds` (tous deux `not measured` sans cœurs libres), celles qui tiennent aussi sous cœurs saturés (`not measured`
   sans l'une des deux charges), et la forme au repos (part d'un cœur par lancement et leur
   médiane, temps utilisateur et système et changements de contexte forcés par lancement et
   leur médiane, threads par lancement, réveils volontaires par seconde) ;
@@ -192,7 +198,7 @@ Ce que le résultat en écrit (`result.rules`), sans trancher à la place du des
 |----------|-------|------------|
 | `series[].metrics.call_ns` | ns | durée de l'appel côté réveilleur : `count`, `min`, `q1`, `p50`, `q3`, `iqr`, `p99`, `p999`, `max`, `mean`, tous lancements réunis |
 | `series[].metrics.latency_ns` | ns | du début de l'appel au retour du réveillé de son attente ; mêmes statistiques |
-| `series[].counters` | nombre | réveils chronométrés, réveils en retard sur leur frontière (`late_wakes` : frontière passée avant que le réveilleur, une fois le réveil précédent vu, ne l'atteigne ; envoyés à la suivante), réveils non vus à temps (`unseen_wakes`), refusés (canal ou socket pleins), retours à vide ; l'échauffement exclu |
+| `series[].counters` | nombre | réveils chronométrés, réveils en retard sur leur frontière (`late_wakes` : frontière passée avant que le réveilleur ne s'endorme pour elle, ou atteinte avant que le réveil précédent ne soit vu ; envoyés à la suivante), réveils non vus à temps (`unseen_wakes`), refusés (canal ou socket pleins), retours à vide ; l'échauffement exclu |
 | `series[].metrics.block_ns`, `refused_block_ns` | ns | contention : durée d'un bloc de `info.calls_per_block` appels, tous donnés ou avec un refus |
 | `counting_series[].counters.allocations_all_threads` | nombre | allocations du processus entier pendant les réveils chronométrés du build qui compte (et `bytes_allocated_all_threads`, `reallocations_all_threads`) |
 | `rest[].share_of_one_core_by_run` | part | temps CPU du processus (utilisateur et système, résolution 1 µs) ÷ durée du repos, par lancement ; `share_of_one_core` : leur médiane, min, max |
