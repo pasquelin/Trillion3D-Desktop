@@ -119,6 +119,9 @@ conformité les relit.
   le rapport. Personne ne la surveille entre deux portes.
 - **Les mesures ne se parallélisent pas** : deux bancs simultanés sur la même machine se
   faussent l'un l'autre.
+- **Jamais plus de cinq sous-agents en même temps** (DEC-106) : l'agent qui conduit le
+  chantier compte ceux qui tournent avant d'en lancer ou d'en réveiller un ; au-delà de
+  cinq, le suivant attend. Un sous-agent qui en lance lui-même compte pour autant.
 - **`docs/plan/ETAT.md` est modifié par un seul agent à la fois**, à la fin de son étape,
   et jamais dans un arbre de lot : l'implémenteur rend sa mise à jour dans son message.
 - Un agent qui a besoin d'un changement dans le lot d'un autre le demande ; il ne le fait
