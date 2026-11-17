@@ -126,8 +126,9 @@ Pour chaque thread, la classe relue par `objc2-foundation` au début et à la fi
 **Règle de décision.**
 - Classe des workers de frame : la classe interactive (0), sauf si le tourniquet 47 donne
   **à la fois** une part sur cœur performance au moins égale à N = 8 **et** une vitesse
-  p10 par thread meilleure d'au moins 10 % hors du bruit ; alors le tourniquet devient le
-  défaut de `tasks.frame_class`, et la question 2 du design est posée au mainteneur.
+  p10 par thread meilleure d'au moins 10 % hors du bruit ; même alors, la classe du système
+  reste le défaut (réponse du mainteneur à la question 2, DEC-108) : le tourniquet reste un
+  réglage de `tasks.frame_class`, et son chiffre est publié.
 - Classe des workers de service : `utilitaire` si, dans le mélange « moteur », la vitesse
   des 8 threads de frame ne baisse pas de plus de 3 % avec les 4 threads de service à
   côté ; sinon `arrière-plan`, à condition que les threads arrière-plan avancent (au moins
@@ -193,7 +194,9 @@ tournent.
   il l'**étalonne au démarrage** sur la machine où il tourne (§3.9 du design), et la plafonne
   par une fraction de la période d'image visée (1/256 par défaut). Ce banc dit si ce plafond
   est au-dessus du p99 d'un réveil (la rotation ne serait sinon jamais assez longue pour
-  éviter un sommeil). Ce banc
+  éviter un sommeil), **à la période de 120 images par seconde** (DEC-116 : 1/256 donne
+  33 µs) ; s'il est dessous, le défaut passe à 1/128 (`ordonnanceur.md` §9,
+  `tasks.spin_before_sleep_max_fraction`). Ce banc
   dit si l'étalonnage est juste : voir B4 ci-dessous. Pour les workers de service sur une
   machine à cœurs lents : 0 (aucune rotation) sauf si leur latence de réveil dépasse 1 ms
   au p50.
@@ -208,7 +211,7 @@ tournent.
 bibliothèque standard : deux threads fraîchement créés, de classe interactive, se réveillent
 l'un l'autre 200 fois par `park`/`unpark` (aller et retour) ; la valeur étalonnée est la
 médiane d'un réveil, plafonnée par la fraction de la période d'image visée (pour le banc :
-1/256 de 16,7 ms) ; si le p90 dépasse 4 fois la médiane, le design prend le 10ᵉ centile au
+1/256 de la période d'image, 33 µs à 120 images par seconde, DEC-116) ; si le p90 dépasse 4 fois la médiane, le design prend le 10ᵉ centile au
 lieu de la médiane. Ces trois nombres (200, 4, 10ᵉ centile) sont des réglages du design ;
 le banc dit s'ils conviennent. À mesurer : durée totale de l'étalonnage (ms) ; valeur étalonnée sur
 30 démarrages, machine calme et machine chargée ; écart entre la valeur étalonnée et la
@@ -305,9 +308,9 @@ la spec (mode basse consommation).
 (dont `hw.perflevelN.logicalcpu` seul : c'est ce que la relecture de la tâche de service lit), de la relecture de classe par `objc2-foundation`, de la
 lecture de l'état thermique et du mode basse consommation (µs, p50, p99), et leurs
 allocations (elles ne sont jamais sur le chemin d'une frame : le chiffre sert à fixer
-l'intervalle de relecture). Puis, **si le mainteneur l'autorise** (il faut basculer le
-mode basse consommation à la main dans les réglages du système ; aucun agent ne le
-fait seul) : les valeurs de `hw.perflevel0.logicalcpu` et `hw.perflevel0.logicalcpu_max`,
+l'intervalle de relecture). Puis, **le mainteneur bascule lui-même** le mode basse
+consommation dans les réglages du système, quand l'agent qui conduit le lui demande (il
+l'a accepté, DEC-108 ; aucun agent ne le fait) : les valeurs de `hw.perflevel0.logicalcpu` et `hw.perflevel0.logicalcpu_max`,
 de `activeProcessorCount` et de la partie A à N = 8, mode basse consommation actif.
 
 **Règle de décision.** L'intervalle par défaut de relecture

@@ -4,7 +4,7 @@
 |---|---|
 | **Chantier** | P1 |
 | **Statut** | SOUMIS |
-| **Date** | 2026-11-17 (seconde passe : relecture de l'agent qui conduit le chantier, DEC-105, accord avec les brouillons de `ordonnanceur.md`, `frame.md` et `reglages.md` ; puis tour d'accord final entre les sept designs de P1 ; puis corrections de la relecture de conformité (commandes des événements, part de stockage, lots, journal par segments, réglages sans valeur supposée, noms à nous). Les choix marqués `[à mesurer : banc préparatoire prep-ecs, Q-ECS…]` attendent le banc demandé (règles au §12 et dans `docs/plan/P1-bancs-preparatoires/ecs.md`) ; il ne reste aucun point à accorder avec un autre design) |
+| **Date** | 2026-11-17 (seconde passe : relecture de l'agent qui conduit le chantier, DEC-105, accord avec les brouillons de `ordonnanceur.md`, `frame.md` et `reglages.md` ; puis tour d'accord final entre les sept designs de P1 ; puis corrections de la relecture de conformité (commandes des événements, part de stockage, lots, journal par segments, réglages sans valeur supposée, noms à nous). Les choix marqués `[à mesurer : banc préparatoire prep-ecs, Q-ECS…]` attendent le banc demandé (règles au §12 et dans `docs/plan/P1-bancs-preparatoires/ecs.md`) ; il ne reste aucun point à accorder avec un autre design ; puis les réponses du mainteneur du 2026-11-17 reportées, DEC-108, DEC-114 à DEC-116, §13) |
 | **Specs d'entrée** | `docs/specs/core-modele-objet.md` ; pour D12 : `docs/specs/reseau.md` (flux 6, EX-21 à EX-28), `docs/specs/monde.md` (4.4, EX-19 à EX-26) ; à connaître : `core-boucle-de-frame.md`, `core-taches-threads.md` (6.9, machine de référence) |
 | **Crates concernées** | `t3dd_ecs`, `t3dd_ecs_macros`, `t3dd_reflect`, `t3dd_reflect_macros` |
 | **Designs dont celui-ci dépend** | les six autres designs de P1, dans leur état aux commits : `core.md` `d740c20`, `commandes.md` `1773564`, `frame.md` `d740c20`, `ordonnanceur.md` `d740c20`, `reglages.md` `2b6b613`, `scene.md` `d26ac42` (qui s'appuie sur celui-ci, §3.15) ; les sept designs de P1 sont soumis ensemble, leur accord conduit par l'agent du chantier (tour de clôture) et vérifié par les relectures de conformité |
@@ -215,6 +215,9 @@ changement, ni ordre fixé des changements différés ; et aucune ne porte la r�
 versions de type et la description unique dont les commandes, les réglages, la scène et le
 réseau ont besoin.
 La vitesse du Rust sûr se mesure avant la porte (`prep-ecs`, Q-ECS1), avec une règle écrite.
+Si notre stockage reste plus lent de plus de 10 % sur une opération chaude, le **seul
+rangement des données** est pris à une bibliothèque éprouvée, enfermée derrière nos types ;
+tout le reste de `t3dd_ecs` reste le nôtre (DEC-114, §10).
 
 ### 3.2 Module au choix ou socle (DEC-101)
 
@@ -1098,8 +1101,12 @@ emprunts eux-mêmes restent vérifiés, à chaque prise. Ce qui le borne :
   graphe rend toutes les parts ; lot L6) ; `storage_share_is_not_clone` et
   `storage_binding_is_not_clone` (tests de compilation refusée ; lot L3).
 
-La règle écrite ne dit pas si ce cas — un comptage de références d'infrastructure, imposé par des
-tâches `'static` — est admis ; la question 5 du §13 le demande au mainteneur.
+Ce cas — un comptage de références d'infrastructure, imposé par des tâches `'static` — est
+admis par la règle depuis DEC-115 (`07-conventions-rust.md`, « Données et mémoire ») : la
+règle reste entière pour les données de jeu, et l'exception vaut pour l'infrastructure d'un
+monde à trois conditions, que ce qui précède tient — **une par monde** (`WorldCells`),
+**prise hors d'une image** (à la liaison, dans le lot de service ; refusée dans un pas),
+**visible par commande** (`world.status` : `storage_shares`, `storage_binding_open`).
 
 **Retenue : la forme B**, parce qu'elle tient avec un ordonnanceur qui possède ses boucles,
 ses bandes de priorité et ses classes de qualité de service, sans `unsafe` et sans
@@ -1964,7 +1971,7 @@ l'ordonnanceur est dans son propre budget. Un pas immobile n'est d'ailleurs souv
 
 | # | S'applique ? | Réponse du design | Vérification |
 |---|:---:|---|---|
-| D1 | oui | Monde par archétypes, entités par handles générationnels (génération retirée au bout du compteur), aucun ramasse-miettes : une entité meurt au point d'application de sa destruction. Les références entre entités sont des handles vérifiés à chaque lecture. Aucun `Rc`/`Arc` dans les données de jeu (composants, ressources, événements). **Une seule** possession partagée par monde, son stockage (`WorldCells`), prise hors d'un pas par les nœuds à la liaison de leur graphe (`StorageBinding`, lot de service), jamais clonée pendant un pas, et qui ne sort de la crate que sous une part opaque sans `Clone` (§3.9) ; question 5 au mainteneur | tests : handle périmé → `Stale`, jamais l'entité suivante, y compris au bout du compteur ; `storage_binding_refused_in_step`, `step_refused_while_binding_open`, `one_share_per_bound_node`, `storage_shares_released_with_graph`, `storage_share_is_not_clone`, `storage_binding_is_not_clone` ; revue : un seul `Arc` dans `t3dd_ecs`, celui de `WorldCells` ; C-6 (P2) sans pic périodique |
+| D1 | oui | Monde par archétypes, entités par handles générationnels (génération retirée au bout du compteur), aucun ramasse-miettes : une entité meurt au point d'application de sa destruction. Les références entre entités sont des handles vérifiés à chaque lecture. Aucun `Rc`/`Arc` dans les données de jeu (composants, ressources, événements). **Une seule** possession partagée par monde, son stockage (`WorldCells`), prise hors d'un pas par les nœuds à la liaison de leur graphe (`StorageBinding`, lot de service), jamais clonée pendant un pas, et qui ne sort de la crate que sous une part opaque sans `Clone` (§3.9) ; admise par DEC-115 (`07-conventions-rust.md`, « Données et mémoire ») | tests : handle périmé → `Stale`, jamais l'entité suivante, y compris au bout du compteur ; `storage_binding_refused_in_step`, `step_refused_while_binding_open`, `one_share_per_bound_node`, `storage_shares_released_with_graph`, `storage_share_is_not_clone`, `storage_binding_is_not_clone` ; revue : un seul `Arc` dans `t3dd_ecs`, celui de `WorldCells` ; C-6 (P2) sans pic périodique |
 | D2 | oui | Systèmes parallèles par défaut : le parallélisme se déduit des accès déclarés ; les conflits sont refusés à la construction du graphe ; chaque emprunt est contrôlé à l'exécution sans attente (forme B) ; parcours parallèle par plages de blocs découpées par l'ordonnanceur ; application des changements différés en parallèle, un nœud par magasin. | C-4, `bench/ecs-scaling` (≥ 80 % pour les N workers de frame ; N = 8 sur la machine de référence) ; essais A et B (§10) ; test : un système qui écrit un type non déclaré reçoit `task.access_conflict`, aucune donnée n'est touchée |
 | D3 | oui | Le monde est à l'étage de simulation ; la préparation du rendu lit une copie extraite, jamais le monde ; aucune attente entre étages ne vient d'ici. | revue de `frame.md` contre §5 ; test : la préparation du rendu ne tient aucun emprunt du monde (type) |
 | D4 | oui | Zéro allocation en régime établi : blocs de capacité fixe et blocs de réserve, voies à capacité gardée, tables de travail dans l'arène de tâche (§6.3). | C-2 (`bench/alloc-frame`, test bloquant) sur `p1-simulation` avec créations, destructions, ajouts et retraits à chaque pas |
@@ -2150,7 +2157,7 @@ une autre machine.
 | `ecs.chunk.max_rows` | entier | 16 384 : au-delà, un bloc d'un archétype aux composants minuscules devient une unité de travail trop grosse pour se partager | `none` : une borne en lignes, que la règle d'octets ci-dessus atteint rarement | 64 à 1 048 576 | lignes | moteur | archétypes créés ensuite | — |
 | `ecs.chunk.spare_per_column` | entier | 1 : une population qui oscille autour d'une frontière de bloc n'alloue rien | `none` : un compte de blocs | 0 à 64 | blocs | moteur, projet | immédiat | — |
 | `ecs.change.default_tracking` | choix : `rows`, `chunks` | `rows`, à mesurer (`prep-ecs` Q-ECS3) | `none` : ce que voient les lecteurs en aval ne dépend pas de la machine | — | — | projet | build (la déclaration d'un type) | — |
-| `ecs.apply.batch_budget_fraction` | réel | 0,125 de la durée nominale du pas que donne `frame.md` (à 60 pas par seconde, environ 2 ms ; à 240, environ 0,5 ms), à mesurer avec `scene.md` | `none` : une fraction du pas | 0,01 à 1 | fraction du pas | projet, scène | immédiat | — |
+| `ecs.apply.batch_budget_fraction` | réel | 0,125 de la durée nominale du pas que donne `frame.md` (à 120 pas par seconde, le défaut d'un nouveau jeu (DEC-116), environ 1 ms ; à 60, environ 2 ms ; à 240, environ 0,5 ms), à mesurer avec `scene.md` | `none` : une fraction du pas | 0,01 à 1 | fraction du pas | projet, scène | immédiat | — |
 | `ecs.log.max_bytes` | entier | règle : 1/1 024 de la mémoire permise au processus, bornée entre 1 Mio et 256 Mio (16 Mio pour 16 Gio permis, soit un million d'enregistrements) ; la part qu'un historique peut prendre sans peser sur le jeu, et assez pour garder cinq pas du banc `bench/ecs-structure` (200 000 enregistrements, 3,2 Mio par pas) sur une machine de 16 Gio ; le pas en cours n'est jamais coupé (§3.6) | `derived(log_max_bytes, reads = ["memory.allowed_bytes"])` | 1 Mio à 4 Gio | octets | moteur, projet | immédiat | — |
 | `ecs.log.retained_ticks` | entier ou `auto` | `auto` = 2 × `frame.sim.max_backlog_ticks` : un lecteur hors du pas (la scène au lot de service, `world.change.list`) passe au moins une fois par lot, un lot ne joue jamais plus de `max_backlog_ticks` pas, et la marge double couvre un lot en retard ; P9 y ajoutera sa fenêtre d'acquittement. Borné par `ecs.log.max_bytes` | `none` : un nombre de pas, tiré d'un réglage de `frame.md`, pas de la machine | 2 à 65 536 | pas | projet | immédiat | — |
 | `ecs.entity.max` | entier | 16 777 216 (2²⁴) : réserve la table des blocs (8 octets par bloc), pas les entités | `none` : un choix du projet | 2¹⁰ à 2³² − 1 | entités | projet | rechargement | — |
@@ -2167,7 +2174,9 @@ Retirés depuis la première passe : `ecs.parallel.min_rows_per_task` et
 `ecs.log.retained_versions`, qui supposaient une cadence de 60 Hz (`ecs.log.retained_sim_ms`, de
 la première écriture de la seconde passe, devient `ecs.log.retained_ticks`, en pas, comme
 `frame.md` le demande) ; `ecs.spatial.min_rows_per_task`
-(découpage de l'ordonnanceur aussi). Retirés à la relecture de conformité :
+(découpage de l'ordonnanceur aussi). Aucun réglage de ce design ne suppose plus une cadence :
+le défaut d'un nouveau jeu est passé de 60 à 120 pas par seconde (DEC-116) sans qu'aucun
+défaut ici ne change. Retirés à la relecture de conformité :
 `ecs.log.capacity_records` (un anneau fixe qui débordait dans un seul pas ; remplacé par des
 segments par pas et `ecs.log.max_bytes`), `ecs.apply.parallel_min_moves` (l'ordonnanceur décide,
 sur l'estimation du plan), `ecs.spatial.level_pass_ratio` (remplacé par un choix étalonné et
@@ -2232,18 +2241,46 @@ lue ici seulement par sa page de publication.
 la vitesse.
 
 **Rapide.** `[à mesurer : banc préparatoire prep-ecs, Q-ECS1]` : notre forme de stockage (un
-témoin en Rust sûr, écrit dans le banc) face à `bevy_ecs` et `hecs`. Règle : retenue si elle
-est à 10 % près de la meilleure sur chaque opération chaude (parcours, lecture par handle,
-parcours parallèle) et à 25 % près sur les changements de structure ; au-delà, optimiser et
-remesurer ; un écart qui reste au-delà de 10 % remonte au mainteneur (§13, question 4).
+témoin en Rust sûr, écrit dans le banc) face à `bevy_ecs` et `hecs`. Règle (DEC-114) : retenue
+si elle est à 10 % près de la meilleure sur chaque opération chaude (parcours, lecture par
+handle, parcours parallèle) et à 25 % près sur les changements de structure ; au-delà,
+optimiser le témoin et remesurer, une fois ; un écart qui reste au-delà de son seuil fait
+**basculer le seul stockage** vers une bibliothèque éprouvée (ci-dessous). Il ne remonte plus
+au mainteneur : il a tranché (§13, question 4). Aucun `unsafe` chez nous pour combler l'écart
+(DEC-086). Les changements de structure ne sont pas des opérations chaudes au sens de
+DEC-114 ; ce design leur applique la même issue au-delà de leur propre seuil, plutôt qu'une
+question de plus : le stockage est un seul choix, il ne se coupe pas en deux.
+
+**Si le seul stockage bascule (DEC-114).** Ce qui change de main, c'est le rangement des
+données : archétypes, colonnes, place d'une entité, déplacement d'une ligne d'un archétype à
+un autre. L'interface, les noms, la détection de changement, les changements différés et leur
+ordre, les systèmes et leurs accès, la réflexion, les identités, les empreintes, la hiérarchie,
+la réplication et les commandes restent les nôtres, écrits au-dessus de nos types.
+
+| Candidate pour le seul stockage | Ce qu'elle offre ici | Ce qui la borne |
+|---------------------------------|----------------------|-----------------|
+| `hecs` 0.11.2 (MIT OR Apache-2.0, chaîne déjà contrôlée pour le banc) | archétypes et colonnes contiguës ; accès concurrent par `&World` avec emprunts vérifiés à l'exécution, sans `unsafe` chez nous ; parcours par paquets (`iter_batched`) sur nos workers | pas de blocs : une colonne qui grandit est recopiée entière (`grow_exact`), donc D15 n'est tenu que par une capacité réservée au chargement ; marques de changement tenues par nous dans des colonnes parallèles, rangées comme les siennes ; ordre des changements différés gardé par nos voies (§3.8), appliqué par ses insertions et retraits |
+| le stockage de `bevy_ecs` 0.20.1 | colonnes et tables les plus complètes ; marques par ligne et par colonne | son accès concurrent sur nos workers passe par `UnsafeWorldCell`, donc par `unsafe` chez nous (table ci-dessus) : **non admissible** tant que cela tient ; par sa seule interface sûre, les systèmes d'un monde tourneraient l'un après l'autre (C-4 perdu) |
+| `shipyard` 0.11.5 | stockage par type, emprunts vérifiés | ensembles épars, pas de parcours linéaire en mémoire (EX-5, §11) : **écartée** |
+
+La bascule prend la candidate admissible la plus rapide sur l'opération en cause, d'après
+`prep-ecs`, si elle n'est pas plus lente de plus de 10 % que notre témoin sur les autres
+opérations chaudes. Si aucune candidate admissible ne fait mieux que notre témoin optimisé,
+notre stockage reste : l'écart est publié au rapport de P1 et remesuré à chaque chantier.
+Comme les bancs passent avant la porte (DEC-107), une bascule s'écrit dans ce design avant
+qu'il soit représenté (§10, §12, §14 et la table des réglages : `ecs.chunk.*` ne réglerait
+plus que nos marques) ; ce n'est pas un amendement après validation.
 
 **Réversible.** Le jeu et les autres crates du moteur ne voient que nos types : `World`,
 `EntityHandle`, `Query`, `TrackedMut`, `DeferredWriter`, `SystemDecl`, la
-réflexion. Changer le stockage (le nôtre, ou une bibliothèque dessous si la mesure l'imposait)
-toucherait l'intérieur de `t3dd_ecs` (`storage`, `deferred`, `stage`) et le code que génère
-`t3dd_ecs_macros` ; pas le code des systèmes, ni les formats (les clés de type et les
-empreintes ne dépendent pas du stockage). Ce qui le contrôle : aucune signature publique de
-`t3dd_ecs` ne nomme un type d'une bibliothèque (test, comme `dev.math_api.check` de `core.md`).
+réflexion. Changer le stockage (le nôtre, ou une bibliothèque dessous si DEC-114 l'impose)
+toucherait l'intérieur de `t3dd_ecs` (`storage`, `deferred` pour l'application des
+déplacements, `stage` pour la prise des emprunts, `change` pour la place des marques) et le
+code que génère `t3dd_ecs_macros` ; pas le code des systèmes, ni les formats (les clés de type
+et les empreintes ne dépendent pas du stockage). Ce qui le contrôle : aucune signature
+publique de `t3dd_ecs` ne nomme un type d'une bibliothèque (test, comme `dev.math_api.check`
+de `core.md`) ; et les tests d'invariance et d'empreinte (§12) passent à l'identique avant et
+après le changement.
 
 ### Les trois critères pour la réflexion
 
@@ -2358,8 +2395,9 @@ workers persistants ; dans la forme A, aucune, mais il faudrait une portée que 
 n'offre pas ; (f) un conflit d'accès se règle par le graphe avant l'étape, ce qui est de
 toute façon la règle (`07-conventions-rust.md`, « Concurrence ») ; le contrôle à l'exécution
 n'est qu'un filet. La mesure dira si (a) à (c) et (e) pèsent
-`[à mesurer : banc préparatoire prep-ecs, Q-ECS1]` ; si oui, la seule issue admise est le
-dossier de DEC-086 (§13, question 4), jamais un `unsafe` glissé dans `t3dd_ecs`.
+`[à mesurer : banc préparatoire prep-ecs, Q-ECS1]` ; si oui, l'issue est celle de DEC-114 :
+le seul stockage pris à une bibliothèque éprouvée, enfermée derrière nos types (ci-dessus,
+« Rapide »), jamais un `unsafe` glissé dans `t3dd_ecs`.
 
 Bibliothèques tierces à `unsafe` interne : à l'exécution, `atomic_refcell` 0.1.14 (15
 occurrences du mot `unsafe` dans son source, une cellule à emprunt dynamique dont le compteur
@@ -2378,8 +2416,8 @@ derniers jours selon le registre, lu le 2026-11-17).
 
 | Alternative | Pourquoi elle était envisageable | Pourquoi elle est rejetée |
 |-------------|----------------------------------|---------------------------|
-| `bevy_ecs` comme stockage, derrière nos types | la plus complète des bibliothèques Rust ; marques par ligne et par colonne | son parallélisme passe par ses propres threads ou par `UnsafeWorldCell` chez nous ; colonnes réallouées ; passe périodique de rebouclage ; interface qui change à chaque version 0.x ; implémentations sur n-uplets coûteuses à compiler (§10) |
-| `hecs` comme stockage | petit, stable, requêtes concurrentes sur `&World` | conflits détectés à l'exécution (panique en jeu) ; pas de blocs, pas de détection de changement, pas d'ordre fixé des changements différés ; ce qui manque est le cœur de ce design (§10) |
+| `bevy_ecs` comme stockage, derrière nos types | la plus complète des bibliothèques Rust ; marques par ligne et par colonne | son parallélisme passe par ses propres threads ou par `UnsafeWorldCell` chez nous ; colonnes réallouées ; passe périodique de rebouclage ; interface qui change à chaque version 0.x ; implémentations sur n-uplets coûteuses à compiler (§10) ; même pour le seul stockage (DEC-114), son accès concurrent demanderait `unsafe` chez nous |
+| `hecs` comme stockage | petit, stable, requêtes concurrentes sur `&World` | conflits détectés à l'exécution (panique en jeu) ; pas de blocs, pas de détection de changement, pas d'ordre fixé des changements différés ; ce qui manque est le cœur de ce design (§10). **Rejetée tant que notre stockage tient le seuil** ; c'est la première candidate pour le seul stockage si DEC-114 le fait basculer (§10) |
 | Flecs par sa liaison Rust | le plus riche (relations, stockage épars, enfants ordonnés) | bibliothèque C (script de build, chaîne C pour WebAssembly), liaison Rust jeune (0.2.2, dernière publication en 2025) ; écart à « tout en Rust » sans chiffre qui le justifie |
 | Tables par archétype (une table, toutes ses colonnes) écrites chez nous | la forme la plus répandue ; un accès de moins par handle | deux systèmes qui écrivent deux colonnes d'une même table demandent des emprunts dynamiques par colonne : `unsafe` ou verrou (§3.5) |
 | Emprunts dynamiques par colonne avec verrous de la bibliothèque standard (`RwLock` par colonne) | Rust sûr, forme connue | un verrou par colonne et par système sur le chemin d'une frame (interdit, `07-conventions-rust.md`) ; conflit découvert pendant le jeu au lieu de la construction du graphe |
@@ -2459,7 +2497,7 @@ Q-ECS…]` du design renvoie ici ; la règle complète, avec ses charges, est da
 
 | Question | Choix | Règle de décision, en une phrase | Où |
 |----------|-------|----------------------------------|----|
-| Q-ECS1 | écrire notre stockage en Rust sûr, ou partir d'une bibliothèque | notre forme est retenue si elle est à 10 % près de la meilleure de `bevy_ecs` et `hecs` sur chaque opération chaude et à 25 % près sur les changements de structure ; au-delà, optimisation puis question 4 au mainteneur | §3.1, §10 |
+| Q-ECS1 | écrire notre stockage en Rust sûr, ou partir d'une bibliothèque | notre forme est retenue si elle est à 10 % près de la meilleure de `bevy_ecs` et `hecs` sur chaque opération chaude et à 25 % près sur les changements de structure ; au-delà, optimisation et seconde mesure ; un écart qui reste au-delà fait prendre le seul stockage à la candidate admissible la plus rapide, derrière nos types (DEC-114) | §3.1, §10 |
 | Q-ECS2 | la fraction du cache L1 que vise un bloc (`ecs.chunk.l1_fraction`) | la plus petite fraction dont le parcours (un et 64 archétypes) est à 5 % du meilleur temps, si l'ajout et le retrait n'y sont pas plus de 10 % au-dessus du meilleur | §3.5, §9 |
 | Q-ECS3 | la tranche suivie par défaut, et le marquage par ligne par défaut (`ecs.change.default_tracking`) | tranche suivie par défaut si son écrivain coûte au plus 10 % de plus que la tranche brute, ou si écrivain plus lecteur aval coûtent moins à 1 % et 10 % de lignes changées ; marquage par ligne par défaut s'il coûte au plus 10 % de plus que sans marques | §3.6, §9 |
 | Q-ECS4 | la forme des marques à quatre niveaux | à 0 % de lignes changées, le lecteur coûte moins d'1 µs pour un million d'entités, et à 1 % au moins aussi peu que `bevy_ecs` avec son résumé par colonne ; sinon la forme est revue avant la porte | §3.6 |
@@ -2505,6 +2543,20 @@ monde, quelques composants et systèmes témoins (mouvement, hiérarchie, créat
 destructions), et les commandes `entity.*`, `component.*`, `world.*`, `system.*`.
 
 ## 13. Écarts, risques, questions ouvertes
+
+### Réponses du mainteneur (2026-11-17) : ce qui a changé, et où
+
+Réponses aux cinq questions ci-dessous (« Questions pour le mainteneur »), et DEC-116 (cadence
+d'un nouveau jeu). Aucune mesure n'est faite : les `[à mesurer]` attendent toujours `prep-ecs`.
+
+| Réponse | Ce qui a changé | Sections touchées |
+|---------|-----------------|-------------------|
+| Q1 (DEC-108) : notre ECS en Rust sûr, si le banc confirme sa vitesse | rien : c'était le conseil | — |
+| Q2 (DEC-108) : positions en double précision partout | rien : c'était le conseil | — |
+| Q3 (DEC-108) : suivi objet par objet par défaut, si son coût reste sous 10 % à l'écriture | rien : c'était le conseil (Q-ECS3) | — |
+| Q4 (DEC-114) : au-delà de 10 % sur une opération chaude, le seul stockage est pris à une bibliothèque éprouvée | règle de décision du banc ; candidates pour le seul stockage, règle de choix, ce que la bascule toucherait ; alternatives ; risques ; lots | §3.1, §10 (« Rapide », « Si le seul stockage bascule », « Réversible », « Frontières non Rust »), §11, §12 (Q-ECS1), §13 (risques), §14 |
+| Q5 (DEC-115) : possession partagée d'infrastructure admise à trois conditions ; règle amendée | plus d'écart à la règle ; la part de stockage cite la règle | §3.9 (« La part de stockage »), §7 (D1) |
+| DEC-116 : un nouveau jeu avance 120 fois par seconde | exemple du budget de chargement recalculé à 120 ; aucun autre défaut de ce design n'est exprimé en cadence (budgets en fraction du pas, rétention en pas) | §9 (`ecs.apply.batch_budget_fraction`, réglages retirés) |
 
 ### Seconde passe (2026-11-17) : ce qui a changé, et où
 
@@ -2610,7 +2662,14 @@ crée son monde. L'identité se réserve donc avant lui (`WorldId::reserve`, `Re
 ### Risques
 
 - **Le Rust sûr trop lent** sur une opération chaude (Q-ECS1). Moyen de le lever : le banc
-  avant la porte ; l'issue est écrite (§10, question 4).
+  avant la porte ; l'issue est tranchée (DEC-114) : au-delà de 10 % après optimisation, le
+  seul stockage est pris à une bibliothèque éprouvée (§10).
+- **La bascule du stockage elle-même** (si elle a lieu). Avec `hecs`, une colonne qui grandit
+  est recopiée entière : un pic au moment où un archétype dépasse sa capacité (D15). Moyen :
+  capacité réservée au chargement, pire temps publié par `bench/ecs-structure`. Et les marques
+  de changement, tenues par nous à côté de colonnes qui ne sont pas à nous, doivent suivre
+  chaque déplacement de ligne : le modèle naïf de L5 et `same_world_any_machine` le vérifient.
+  Si aucune candidate admissible ne comble l'écart, notre stockage reste et l'écart est publié.
 - **Le nœud exclusif** est maintenant fourni par `ordonnanceur.md` (§3.7, §3.8) et essayé
   (`r1-essai`) ; le risque qui reste est son coût par pas (quatre barrières au moins), mesuré
   par le banc « un pas » de `ordonnanceur.md` et par `bench/ecs-structure`.
@@ -2784,6 +2843,9 @@ Recommandation en premier ; pour chacune, ce que le choix change pour l'auteur d
    sur une grosse machine. Avec (b), le moteur devrait réécrire autour de la bibliothèque
    presque tout ce qui fait gagner du temps, en subissant ses choix. Avec (c), le moteur
    suivrait les changements d'un autre projet tous les quelques mois.
+
+   **Réponse du mainteneur (2026-11-17, DEC-108)** : conseil suivi, (a). Nous écrivons notre
+   ECS en Rust sûr, si le banc confirme sa vitesse ; sinon, la réponse à la question 4 s'applique.
 2. **Les positions du monde en double précision, partout, sans recentrage de l'origine.**
    (a) **recommandé** — oui ; (b) positions plus compactes, relatives à une origine qui se
    déplace avec la caméra.
@@ -2791,6 +2853,9 @@ Recommandation en premier ; pour chacune, ce que le choix change pour l'auteur d
    des objets loin du centre, ni moment où toutes les positions sont réécrites, et une partie
    en réseau voit les mêmes coordonnées partout ; cela coûte un peu de mémoire par objet. Avec
    (b), un peu moins de mémoire, mais des recentrages à gérer.
+
+   **Réponse du mainteneur (2026-11-17, DEC-108)** : conseil suivi, (a). Les positions sont en
+   double précision partout, sans recentrage de l'origine.
 3. **Savoir, pour chaque objet, ce qui a vraiment changé, par défaut.**
    (a) **recommandé** — oui : chaque donnée garde la trace de sa dernière modification, et
    même les calculs les plus rapides ne marquent que ce qu'ils changent vraiment, si le banc
@@ -2801,6 +2866,9 @@ Recommandation en premier ; pour chacune, ce que le choix change pour l'auteur d
    sauvegarde et le réseau ne s'occupent que de cet objet, sans qu'il ait rien à signaler ;
    cela coûte 4 octets par donnée suivie. Avec (b), le jeu est un peu plus léger, mais un seul
    objet qui bouge fait retravailler tout son paquet.
+
+   **Réponse du mainteneur (2026-11-17, DEC-108)** : conseil suivi, (a). Le suivi objet par
+   objet est le défaut si son coût mesuré reste sous 10 % à l'écriture (`prep-ecs` Q-ECS3).
 4. **À ne poser que si le banc montre que le Rust sûr est plus lent de plus de 10 % sur une
    opération chaude, après optimisation** (DEC-086).
    (a) **recommandé** — accepter l'écart s'il reste sous 25 %, et le remesurer à chaque
@@ -2818,6 +2886,12 @@ Recommandation en premier ; pour chacune, ce que le choix change pour l'auteur d
    peuplées ; (b) le réduit en confiant une pièce du moteur à un autre projet, dont il suivra
    les changements ; (c) le réduit au prix d'un endroit du moteur où le compilateur ne vérifie
    plus tout.
+
+   **Réponse du mainteneur (2026-11-17, DEC-114)** : (b), et non le conseil (a). Au-delà de 10 %
+   sur une opération chaude, le seul rangement des données est pris à une bibliothèque
+   éprouvée ; l'interface, les noms et le reste de `t3dd_ecs` restent les nôtres, la
+   bibliothèque enfermée derrière nos types, et aucun `unsafe` chez nous pour combler l'écart
+   (§10, « Si le seul stockage bascule »).
 5. **Une « possession partagée » d'infrastructure est-elle admise dans le moteur ?** La règle dit :
    pas de comptage de références dans les données de jeu, et pas de comptage de références pour
    contourner le compilateur. Le stockage d'un monde en a un (§3.9) : les tâches du moteur
@@ -2835,6 +2909,10 @@ Recommandation en premier ; pour chacune, ce que le choix change pour l'auteur d
    jamais, et son jeu tourne sur tous les cœurs. Avec (b), son jeu n'utilise plus qu'un cœur
    pour la logique : plusieurs fois plus lent sur une machine à huit cœurs. Avec (c), le moteur a un
    endroit de plus où le compilateur ne vérifie plus tout.
+
+   **Réponse du mainteneur (2026-11-17, DEC-115)** : conseil suivi, (a). La possession partagée
+   d'une infrastructure est admise à trois conditions : une par monde, prise hors d'une image,
+   visible par commande ; `07-conventions-rust.md` (« Données et mémoire ») le dit déjà (§3.9).
 
 ### Ce qui n'a pas pu être vérifié
 
@@ -2875,6 +2953,16 @@ Avant le premier lot, l'agent qui conduit le chantier ajoute à `[workspace.depe
 `Cargo.lock` se raccorde à la fusion (DEC-082). `atomic_refcell` (0.1.14) n'est pas ajoutée ici :
 elle entre par le lot L0 de `ordonnanceur.md` (accord de sa seconde passe), dont le lot L3 de ce
 design dépend.
+
+**Si `prep-ecs` fait basculer le seul stockage (DEC-114, §10).** Les lots et leurs fichiers ne
+changent pas : la bibliothèque n'entre que dans `src/storage/**` (L3), derrière nos types. Ce qui
+change, écrit dans ce design avant sa représentation (DEC-107) : la bibliothèque retenue s'ajoute
+à `[workspace.dependencies]` avant L3, chaîne de licences contrôlée ; L3 enveloppe ses
+archétypes et ses colonnes, et ses tests de croissance des colonnes deviennent ceux de la
+capacité réservée ; L4 tient les marques à côté de ses colonnes ; L5 applique les déplacements
+par ses insertions et retraits, dans l'ordre de nos voies ; L6 prend ses emprunts au lieu de
+ceux d'`atomic_refcell`, si elle a les siens. Critères de fin inchangés, plus le test
+« aucune signature publique ne nomme un type de la bibliothèque » à L3.
 
 | Lot | Contenu | Fichiers possédés | Dépend de | Critère de fin |
 |-----|---------|-------------------|-----------|----------------|

@@ -4,7 +4,7 @@
 |---|---|
 | **Chantier** | P1 |
 | **Statut** | SOUMIS |
-| **Date** | 2026-11-17 (relecture de conformité de `13e9e7f` reprise ; seconde passe : DEC-105, plusieurs mondes et la frontière comme nœud du graphe du pas, un seul lecteur de texte, réponses aux « Attendu de `reglages.md` » des autres designs) |
+| **Date** | 2026-11-17 (relecture de conformité de `13e9e7f` reprise ; seconde passe : DEC-105, plusieurs mondes et la frontière comme nœud du graphe du pas, un seul lecteur de texte, réponses aux « Attendu de `reglages.md` » des autres designs ; puis les réponses du mainteneur du 2026-11-17 reportées, DEC-108 et DEC-116, et le fait `os.user_data_dir` demandé par `commandes.md`, §13) |
 | **Specs d'entrée** | `docs/specs/pilotage-et-automatisation.md` (flux 5 et 6, INV-11 à INV-15, CL-21 à CL-34, EX-16 à EX-25, Q-13 à Q-18 ; relue et corrigée deux fois) ; `docs/regles/10-tout-reglable.md` (REG-1 à REG-14) ; étude `docs/references/trillion3d-niveaux-de-rendu.md` (§1.4, §3.5, §4, §8, §10) ; DEC-105 (`docs/plan/decisions.md`) |
 | **Crates concernées** | `t3dd_settings` (couche 1) ; **demandée par ce design** : `t3dd_settings_macros` (couche 1, macros) |
 | **Designs dont celui-ci dépend** | `core.md` (`d740c20`), `commandes.md` (`1773564`), `ecs.md` (`d26ac42`), `frame.md` (`d740c20`), `ordonnanceur.md` (`d740c20`), `scene.md` (`d26ac42`) ; les sept designs de P1 sont soumis ensemble, leur accord conduit par l'agent du chantier (tour de clôture) et vérifié par les relectures de conformité. Ce que ce design attend de chacun et ce qu'il répond à leurs attentes sont en §13 ; après le tour d'accord final, il ne reste de marque `[à accorder]` que ce qui attend une mesure ou le mainteneur |
@@ -114,7 +114,7 @@ Questions de la spec :
 | `Q-13` niveau de qualité : profil comme les autres, ou axe à part ? Le choix de l'utilisateur face à un profil qui impose ? | **Un niveau est un profil, choisi par un sélecteur.** Un sélecteur est un réglage de choix dont chaque valeur nomme un profil ; il y a un sélecteur par groupe (un axe), et un sélecteur global dont les profils posent les sélecteurs de groupe (§3.5). Ce qu'un profil d'appareil voulait **imposer** pour protéger la machine devient une **limite** (§3.6), qui borne toutes les sources ; ce qu'il **préfère** est une valeur de la source « plateforme », que le choix de l'utilisateur bat. Le joueur qui baisse un groupe voit donc toujours l'effet (contraire de CL-22), dans les limites de sa machine, et la réponse le dit quand une limite a joué |
 | `Q-14` deux profils actifs sur le même réglage : ordre, priorité déclarée ou erreur ? | **Erreur au chargement, sauf préséance écrite.** Les profils d'un sélecteur de groupe ne touchent que les réglages de leur groupe, déclaré à côté de chaque réglage : deux groupes ne peuvent pas se chevaucher. Deux profils libres qui posent le même réglage sont refusés au chargement, sauf si l'un déclare passer après l'autre (`after`). Deux profils de plateforme suivent l'ordre écrit dans le projet (§3.5, §3.6) |
 | `Q-15` retour en arrière d'un profil, retour au défaut, sans écraser un niveau posé plus haut entre-temps | Il n'y a **ni pile de sauvegarde ni restauration** : chaque source garde ses valeurs à part, et la valeur effective se recalcule. Retirer un choix (`setting.clear` sur la source qui l'a fait) fait reparaître ce qui est dessous ; ce qu'une source plus haute a posé n'est jamais touché, puisque rien n'a été écrasé (§3.7) |
-| `Q-16` une préférence égale au défaut est-elle une préférence ? Que garde le fichier quand le défaut change ? | **Oui**, si l'utilisateur l'a choisie : le fichier garde chaque choix explicite, pas une différence avec le défaut du moment. Quand un défaut change dans une version suivante, le choix reste ; ce qui n'a pas été choisi suit le nouveau défaut. La migration dit ce qui est gardé, renommé ou abandonné (§3.11). Question au mainteneur pour confirmer (§13, question 2) |
+| `Q-16` une préférence égale au défaut est-elle une préférence ? Que garde le fichier quand le défaut change ? | **Oui**, si l'utilisateur l'a choisie : le fichier garde chaque choix explicite, pas une différence avec le défaut du moment. Quand un défaut change dans une version suivante, le choix reste ; ce qui n'a pas été choisi suit le nouveau défaut. La migration dit ce qui est gardé, renommé ou abandonné (§3.11). Confirmé par le mainteneur (§13, question 2, DEC-108) |
 | `Q-17` la ligne de commande : une source ordinaire, ou toujours au-dessus ? | Elle écrit dans la source **session**, la plus forte, et y reste : une couche relue plus tard (fichier modifié, faits nouveaux) ne la dépasse jamais, puisqu'aucune source ne s'ajoute au-dessus. Dans la session, l'ordre est celui des appels (ligne de commande d'abord, puis les commandes dans l'ordre où l'écrivain unique du registre les applique, §3.10) ; la provenance distingue les deux (§3.12). Une valeur de session peut viser un seul monde (`nom@piste`), et bat alors la valeur de session commune à tous (§3.4) |
 | `Q-18` un réglage peut-il changer d'effet sans être réécrit, et comment le consommateur le sait-il ? | Oui : un profil choisi plus bas, un fait de l'appareil, un fichier relu ou une limite peuvent changer la valeur effective. Le consommateur est prévenu de la même façon que pour une écriture, puisque la notification suit la **valeur effective**, pas l'écriture ; l'événement `setting.changed` en porte la cause (§3.10) |
 
@@ -122,7 +122,7 @@ Questions de la spec :
 
 | Exigence | Prise en compte |
 |----------|-----------------|
-| `REG-1` rien en dur | §3.15 : contrôle automatique des littéraux dans le code du moteur ; ce qui reste à la relecture de conformité est dit |
+| `REG-1` rien en dur | §3.15 : contrôle automatique des littéraux dans le code du moteur, bloquant (DEC-108) ; ce qui reste à la relecture de conformité est dit |
 | `REG-2` une déclaration, une fois | §3.3 : la structure de réglages est la déclaration ; le défaut du code n'existe qu'à cet endroit (le constructeur par défaut de la structure en est tiré) |
 | `REG-3` toujours un défaut justifié ; démarrage sans aucun fichier | §3.3 : `origin` obligatoire (mesure, indice de Trillion3D, norme, fait de l'appareil, ou « à mesurer » avec son banc) ; test `starts_without_any_file` |
 | `REG-4` fichier, ligne de commande, commande, éditeur : même registre | §3.8 : une seule fonction de validation et d'écriture ; l'éditeur n'a pas d'autre voie que les commandes (P3b) |
@@ -147,7 +147,7 @@ Points que la règle laisse au design :
 | Comment s'exprime la dépendance entre un réglage et ce qu'il invalide | §3.10 : par la structure que lit le consommateur, les bits par champ, et une étiquette de coût déclarée (`rebuilds`) |
 | Le contrôle des valeurs en dur | §3.15 |
 | Frontière entre réglage à chaud et réglage de build, et sa mesure | §3.13 |
-| Les droits dans un jeu livré | §3.8 : `writer = player` ou `author`, déclaré par réglage ; question au mainteneur (§13, question 4) |
+| Les droits dans un jeu livré | §3.8 : `writer = player` ou `author`, déclaré par réglage ; seuls les réglages « au joueur » s'y changent, par le menu, le fichier du joueur et la ligne de commande (§13, question 4, DEC-108) |
 
 ### Décision DEC-105 : le moteur ne suppose jamais la machine
 
@@ -394,7 +394,7 @@ Conséquences, écrites pour qu'un auteur les devine :
   player`) : un joueur qui baisse les ombres voit l'effet. Ce qui doit protéger la machine
   est une **limite** (§3.6), pas une valeur ; ce qui fait l'ambiance d'une scène est
   déclaré `writer = author` et le joueur ne peut pas le toucher. Ce rang de l'utilisateur
-  au-dessus de la scène est une question au mainteneur (§13, question 1).
+  au-dessus de la scène est décidé par le mainteneur (§13, question 1, DEC-108).
 - **La plateforme bat le projet** : un fichier de plateforme précise le projet pour une
   famille d'appareils. **La scène bat la plateforme** : ce qu'une scène pose lui est
   propre.
@@ -470,6 +470,7 @@ trois ou plus), jamais « performance » et « efficacité » comme deux cases f
 | Fait | Type | Fournisseur | Change en marche ? |
 |------|------|-------------|:---:|
 | `os`, `os.version`, `arch` | texte, version, texte | façade (`core.md`) | non |
+| `os.user_config_dir`, `os.user_data_dir`, `os.user_cache_dir`, `os.user_runtime_dir` | chemin, ou absent : les dossiers de l'utilisateur que le système définit — configuration (macOS : `~/Library/Application Support` ; Windows : `%APPDATA%` ; Linux : `$XDG_CONFIG_HOME`, sinon `$HOME/.config`), données (`~/Library/Application Support` ; `%LOCALAPPDATA%` ; `$XDG_DATA_HOME`, sinon `$HOME/.local/share`), cache (`~/Library/Caches` ; `%LOCALAPPDATA%` ; `$XDG_CACHE_HOME`, sinon `$HOME/.cache`), exécution (`$TMPDIR` ; `%LOCALAPPDATA%` ; `$XDG_RUNTIME_DIR`). Lus une fois au démarrage, par la bibliothèque standard (variables d'environnement et dossier personnel), sans `unsafe`. **Absent** quand le système n'en donne aucun : une règle qui le lit rend alors un chemin vide, et chaque consommateur refuse d'écrire avec son propre code (`persist.no_data_dir` de `commandes.md`) ; pour `settings.user_file`, le fichier utilisateur n'est ni lu ni écrit, et `setting.file.list` le montre sans chemin | façade (`core.md`) | non |
 | `cpu.model` | texte | `t3dd_topology` | non |
 | `cpu.levels` | liste, du niveau le plus rapide au plus lent : pour chacun, `name`, `available` (unités que le processus a le droit d'utiliser : mode d'énergie, masque d'affinité, quota), `max`, `l1d_bytes`, `l2_bytes`, `cores_per_l2` | `t3dd_topology` (`CpuTopology`) | oui (`available`) |
 | `cpu.allowed_units`, `cpu.quota` | entier ; fraction de temps processeur accordée au processus (conteneur, système) | idem | oui |
@@ -806,8 +807,7 @@ qui changent le résultat de la simulation se déclarent `simulation` (§3.3) : 
 leurs valeurs viennent du relevé, pas de la machine qui rejoue ; les autres (nombre de
 workers…) se recalculent sur elle, ce que `frame.md` §3.11 admet.
 
-**Un système ne change pas un réglage** (appliqué, sous réserve de la réponse à la
-question 6, §13). Une commande `setting.*` est de portée `global`, pas une commande de
+**Un système ne change pas un réglage** (décidé : §13, question 6, DEC-108). Une commande `setting.*` est de portée `global`, pas une commande de
 frontière de piste : un système qui en enverrait une ne pourrait pas avoir la garantie de
 `frame.md` (« appliquée à la frontière du pas k »), puisque la valeur ne s'applique qu'au
 pas où la version arrive. D'où, dans la forme de `commandes.md` (`391a616`, §3.15 et §4) et
@@ -822,8 +822,7 @@ d'`ecs.md` (`5734fe3`, §3.8) :
   `command.not_sendable_from_system`.
 
 Ce qui doit changer pendant la partie, sous le contrôle du jeu (une difficulté qui
-s'adapte), est une donnée du monde, pas un réglage. Si le mainteneur choisit l'autre
-réponse à la question 6, ce paragraphe se reprend par amendement.
+s'adapte), est une donnée du monde, pas un réglage.
 
 | Qui est prévenu | Comment | Quand |
 |-----------------|---------|-------|
@@ -1013,7 +1012,7 @@ l'ordre des arguments, par la même fonction que les autres chemins (§3.8) : un
 fausse fait échouer le lancement avec le statut 2 de `commandes.md` §3.12.1 et un message
 qui donne la plage admise. Choisir un profil est un `--set` de son sélecteur. La provenance
 dit « session, ligne de commande, argument n » (Q-17). Dans un jeu livré, seuls les
-réglages `writer = player` sont acceptés (§3.8 ; question au mainteneur, §13).
+réglages `writer = player` sont acceptés (§3.8 ; décidé par le mainteneur, §13, question 4).
 
 ### 3.13 Les réglages de build
 
@@ -1092,9 +1091,13 @@ numérique** en position d'expression, sauf :
 | le code de test (`#[cfg(test)]`, `tests/`), les bancs et les exemples | hors du moteur livré |
 
 Un tableau de taille littérale dans un type (`[u8; 32]`) doit passer par une constante
-nommée et justifiée. Le taux de fausses alertes sur le code de P1 se mesure au premier lot
-qui l'active `[à mesurer : dev.hardcoded.check sur le code de P1]` ; la liste admise est un
-réglage, donc chaque élevé se discute et se trace.
+nommée et justifiée. **Le contrôle bloque** (DEC-108, question 5) : un littéral refusé fait
+échouer l'étape `hardcoded` de `tools/check.sh` et la CI, donc la fusion du lot ; il entre
+bloquant au lot d'outillage LT de `core.md`, sans période où il ne ferait qu'avertir. Le taux
+de fausses alertes sur le code de P1 se mesure au premier lot qui l'active `[à mesurer :
+dev.hardcoded.check sur le code de P1]` ; il ne retarde pas le blocage : une fausse alerte se
+lève par une constante nommée et justifiée, ou par la liste admise, qui est un réglage, donc
+chaque ajout se discute et se trace.
 
 **Humain : la relecture de conformité** garde ce qu'un outil ne peut pas juger : une
 constante nommée « structure » qui est en fait un choix de comportement ; une valeur cachée
@@ -1493,8 +1496,8 @@ Portée : les commandes qui lisent ou changent l'état du registre sont `scope =
 (`commandes.md` §3.15) : acceptées à la frontière de la piste principale, appliquées par
 la tâche de réglages, au nœud S1 du lot de service qui suit (§3.10). Un système ne peut pas envoyer une écriture : `DeferredWriter::send` exige
 `SystemSendable`, que les commandes `scope = global` n'ont pas (refus à la compilation) ;
-`command.not_sendable_from_system` sur les chemins sans type connu (§3.10 ; appliqué, sous
-réserve de la réponse à la question 6).
+`command.not_sendable_from_system` sur les chemins sans type connu (§3.10 ; décidé, §13,
+question 6).
 
 Sujets d'événements : `setting.changed {name, track?, source, cause, version, invocation, old?, new?}` ;
 `setting.pending.changed {name, target, state}` ; `setting.file.changed {path, source,
@@ -1518,7 +1521,7 @@ mais il se lit, et sa commande d'écriture existe dans l'outil `t3dd`.
 | Réglage | Type | Défaut, et d'où il vient | Bornes | Unité | Portée | Prise d'effet | Valeur par niveau de rendu |
 |---------|------|--------------------------|--------|-------|--------|:---:|----------------------------|
 | `settings.strict_files` | booléen | faux ; `reasoning:` un jeu ne doit pas refuser de démarrer pour une ligne fausse, la CI doit la refuser (elle le pose à vrai par `--set`) ; `machine = none` : une politique, pas une capacité | — | — | `global`, `group = none` ; projet, session ; auteur | `reload(resource("settings_files"))` : au prochain chargement des fichiers | — |
-| `settings.user_file` | chemin | `derived(user_config_dir, reads = ["os"])` ; `standard:` le dossier de configuration de l'utilisateur que chaque système définit (macOS : `Application Support` ; Windows : dossier connu `%APPDATA%` ; Linux : `$XDG_CONFIG_HOME` de la spécification XDG Base Directory), §3.11 | longueur ≤ `settings.max_text_bytes` | — | `global`, `group = none` ; projet, session ; auteur | `reload(host)` | — |
+| `settings.user_file` | chemin | `derived(user_config_dir, reads = ["os.user_config_dir"])` (fait du §3.6), puis `<studio>/<jeu>/settings.toml` ; `standard:` le dossier de configuration de l'utilisateur que chaque système définit (macOS : `Application Support` ; Windows : dossier connu `%APPDATA%` ; Linux : `$XDG_CONFIG_HOME` de la spécification XDG Base Directory), §3.11 | longueur ≤ `settings.max_text_bytes` | — | `global`, `group = none` ; projet, session ; auteur | `reload(host)` | — |
 | `settings.user_save_delay_ms` | entier | 500 ; `reasoning:` un curseur qu'on fait glisser écrit à chaque frame ; une demi-seconde sans écriture marque la fin du geste, et une fermeture brutale juste après ne perd que ce geste ; `to_measure: bench/reglages, scénario « rafale »` (nombre d'écritures de fichier pour un glissé de 2 s) ; `machine = none` : le rythme d'un geste humain, pas une capacité | 0 à 60 000 | ms | `global`, `group = none` ; projet, utilisateur, session ; joueur | immédiat | — |
 | `settings.unreadable_user_file_suffix` | texte | `".unreadable"` ; `reasoning:` un fichier utilisateur illisible est mis de côté sous son nom suivi de ce suffixe et de la date (§3.11) : jamais relu, jamais effacé, et son nom dit pourquoi ; `machine = none` | longueur 1 à 32, mêmes caractères | — | `global`, `group = none` ; projet ; auteur | immédiat | — |
 | `settings.max_text_bytes` | entier | 4 096 ; `standard:` la longueur de chemin la plus grande des systèmes visés (`PATH_MAX` de Linux, 4 096 octets) ; un texte de réglage plus long n'est pas un réglage mais une donnée ; `machine = none` | 16 à 1 048 576 | octets | `global`, `group = none` ; projet ; auteur | immédiat | — |
@@ -1715,6 +1718,22 @@ utilisateur, relance et retrouve la valeur.
 
 ## 13. Écarts, risques, questions ouvertes
 
+### Réponses du mainteneur (2026-11-17) : ce qui a changé, et où
+
+Les six questions ci-dessous (« Questions pour le mainteneur ») sont tranchées : le conseil
+est suivi partout (DEC-108). Aucune mesure n'est faite : les `[à mesurer]` restent.
+
+| Réponse | Ce qui a changé | Sections touchées |
+|---------|-----------------|-------------------|
+| Q1 : le joueur l'emporte, sauf ce qui est réservé à l'auteur | « question au mainteneur » devient « décidé » | §3.4 (conséquences), §13 (risques) |
+| Q2 : tout choix du joueur est gardé, même égal au défaut | idem | §2 (Q-16) |
+| Q3 : fichier du joueur en texte lisible | rien : c'était le conseil | — |
+| Q4 : dans un jeu livré, seulement les réglages « au joueur », par menu, fichier et ligne de commande | « question au mainteneur » devient « décidé » | §2 (points laissés au design), §3.12 |
+| Q5 : le contrôle des valeurs en dur bloque | dit en clair : bloquant dès son entrée au lot d'outillage LT, sans période d'avertissement ; une fausse alerte se lève par une constante nommée ou la liste admise | §2 (REG-1), §3.15, §13 (risques) |
+| Q6 : le code du jeu ne change pas un réglage en pleine partie | « sous réserve de la question 6 » retiré ; le paragraphe « se reprend par amendement » retiré | §3.10, §9, §13 (écarts, réponses, attendu de `commandes.md`) |
+| DEC-116 : un nouveau jeu avance 120 fois par seconde | rien à recalculer : aucun défaut ni budget de ce design n'est exprimé en cadence ; `frame.sim.rate_hz` est déclaré par `frame.md` | — |
+| Point ouvert de `commandes.md` §13 : le fait `os.user_data_dir` | réglé : quatre faits « dossiers de l'utilisateur » déclarés ; `settings.user_file` lit `os.user_config_dir` | §3.6 (table des faits), §9 (`settings.user_file`), §13 (réponses, attendu de `core.md`) |
+
 ### Écarts
 
 | Écart | Coût | Raison |
@@ -1722,7 +1741,7 @@ utilisateur, relance et retrouve la valeur.
 | Une crate ajoutée : `t3dd_settings_macros` (couche 1, macros) | une crate de plus au squelette (DEC-015 le permet) ; son build (D14), mesuré au rapport | une macro dérivée vit dans une crate de macros ; la mettre dans celle des commandes mêlerait deux propriétaires |
 | Les réglages des crates de couche 0 sont déclarés par la façade, pas par leur crate | la déclaration n'est pas à côté du code qui lit la valeur | une crate de couche 0 ne peut pas dépendre du registre (couche 1) ; le nom reste celui de son domaine |
 | Le verbe `reload` est demandé à la grammaire de `commandes.md` | un amendement de ce design | « relire depuis le disque et appliquer » n'a pas de verbe dans la liste ; P4 en aura besoin aussi |
-| Un système ne peut pas envoyer une écriture `setting.*` : `SystemSendable` n'est implémenté que pour les commandes `scope = track` (`commandes.md` `391a616` §3.15), `DeferredWriter::send` (`ecs.md` `5734fe3` §3.8) la refuse à la compilation, `command.not_sendable_from_system` sur les chemins sans type connu | un système ne peut pas écrire un réglage ; appliqué, sous réserve de la réponse à la question 6 | les réglages sont globaux, appliqués par l'écrivain unique (nœud S1 du lot de service), puis à l'étape 1c de chaque monde : un système n'aurait pas la garantie « appliquée au pas suivant » (§3.10) |
+| Un système ne peut pas envoyer une écriture `setting.*` : `SystemSendable` n'est implémenté que pour les commandes `scope = track` (`commandes.md` `391a616` §3.15), `DeferredWriter::send` (`ecs.md` `5734fe3` §3.8) la refuse à la compilation, `command.not_sendable_from_system` sur les chemins sans type connu | un système ne peut pas écrire un réglage ; décidé par le mainteneur (question 6, DEC-108) | les réglages sont globaux, appliqués par l'écrivain unique (nœud S1 du lot de service), puis à l'étape 1c de chaque monde : un système n'aurait pas la garantie « appliquée au pas suivant » (§3.10) |
 | Les lectures d'état `setting.get`, `setting.source.list` et `setting.pending.list` passent par la tâche de réglages | une latence jusqu'au lot de service suivant de la piste principale, plus le lien | un état cohérent sans seconde copie ni verrou (§11) |
 | Un attribut de plus sur chaque réglage à défaut fixe (`machine = none`) | un mot par réglage | DEC-105 tenue par la compilation et par C-9 (§3.3) |
 | `xtask` prend `syn` pour le contrôle des valeurs en dur | build de l'outillage ; amendement de `workspace.md` | aucun contrôle des littéraux sans analyse du code ; les lints du compilateur stable ne le font pas |
@@ -1742,10 +1761,13 @@ utilisateur, relance et retrouve la valeur.
 - Si l'ECS n'a pas de marque de version des ressources, ou si elle coûte, le repli est un
   compteur de génération par ensemble, lu par le système en début d'exécution.
 - `toml_edit` publie souvent : version épinglée exactement, montée dans un lot à part.
-- Le contrôle des valeurs en dur peut donner des fausses alertes : la liste admise est un
-  réglage, mesurée sur le code de P1 avant d'être bloquante.
-- Le rang de l'utilisateur au-dessus de la scène peut ne pas convenir à un auteur
-  (question 1) ; changer cet ordre après P3 toucherait tous les fichiers.
+- Le contrôle des valeurs en dur peut donner des fausses alertes, et il bloque dès son
+  entrée (question 5) : une fausse alerte arrête une fusion jusqu'à ce qu'une constante
+  nommée ou la liste admise la lève. Le taux est mesuré sur le code de P1 et publié ; s'il
+  gêne, on corrige l'outil, pas le blocage.
+- Le rang de l'utilisateur au-dessus de la scène est tranché (question 1) ; un auteur qui
+  oublie la marque « réservé à l'auteur » laisse le joueur changer l'ambiance d'une scène.
+  Changer cet ordre après P3 toucherait tous les fichiers.
 - Une règle dérivée mal écrite peut donner une valeur absurde sur une machine que la table
   synthétique n'a pas prévue : la valeur est ramenée dans les bornes et l'erreur se voit
   au journal ; la table s'enrichit à chaque fait nouveau (P2, P3).
@@ -1768,10 +1790,11 @@ utilisateur, relance et retrouve la valeur.
 | `ordonnanceur.md` (troisième passe) : la topologie relue en marche, avec unités permises et quota ; `t3dd_tasks` dépend de `t3dd_settings` (repli : la façade) ; droit « auteur » pour `tasks.topology.override` | **acceptée** pour la relecture (tâche du lot de service, chaque fait changé poussé au registre, défauts dérivés de `tasks.*` recalculés, §3.6) ; **acceptée** pour la dépendance (pas de repli) ; **tranchée** pour l'override (accord final, point 7) : un seul mécanisme, les faits donnés (`settings.facts_override`, `--fact`, `setting.fact.simulate`, `writer = author`), d'où la façade construit `CpuTopology::from_description` ; `tasks.topology.override` disparaît |
 | `ordonnanceur.md` (`13a337d`, §13) : le fait `cpu.occupied_units`, fourni par `t3dd_tasks` (unités qu'occupent les threads attachés ou dédiés), qui vaut 0 en P1 | **acceptée** : ligne ajoutée à la table des faits (§3.6), fournisseur `t3dd_tasks`, **change en marche** (un thread attaché qui arrive ou part, à partir de P2) ; poussé au registre comme les autres faits, il recalcule les défauts dérivés qui le lisent (le nombre de workers de frame en premier) |
 | `core.md` (troisième passe) : défauts dérivés pour les arènes, les pools et les anneaux du journal ; table à la forme de ce design ; `EngineCoreSettings` ; `settings_changed`, `start`, `stop`, `trim` en tâches de service ; ordre de démarrage | **acceptée** ; l'ordre de démarrage de `core.md` §3.7 fixe la lecture des fichiers au démarrage sur le thread de la façade (§3.11) ; `settings_changed` en tâche de service avec son `ServiceContext` (§3.10) |
-| `commandes.md` (troisième passe) : table refaite, `link.enabled` retiré, verbe `reload`, domaine `setting`, avertissements en codes `domaine.raison`, lecture pilotée par la réflexion, §3.15 « plusieurs pistes », `scope = track \| global` | **acceptée** : les écritures de réglages sont `scope = global`, acceptées à la frontière de la piste principale, exécutées par le nœud S1 du lot de service (§3.10) ; un système ne peut pas envoyer d'écriture de réglage : `SystemSendable` n'est implémenté que pour les commandes `scope = track`, donc `DeferredWriter::send` la refuse à la compilation, et `command.not_sendable_from_system` couvre les chemins sans type connu (appliqué, sous réserve de la réponse à la question 6) |
+| `commandes.md` (troisième passe) : table refaite, `link.enabled` retiré, verbe `reload`, domaine `setting`, avertissements en codes `domaine.raison`, lecture pilotée par la réflexion, §3.15 « plusieurs pistes », `scope = track \| global` | **acceptée** : les écritures de réglages sont `scope = global`, acceptées à la frontière de la piste principale, exécutées par le nœud S1 du lot de service (§3.10) ; un système ne peut pas envoyer d'écriture de réglage : `SystemSendable` n'est implémenté que pour les commandes `scope = track`, donc `DeferredWriter::send` la refuse à la compilation, et `command.not_sendable_from_system` couvre les chemins sans type connu (décidé, question 6, DEC-108) |
 | `ordonnanceur.md` 6 : la portée « moteur » est le défaut, chaque réglage nomme une autre portée | **acceptée** ; à quoi s'ajoute DEC-105 : `tasks.service_workers_max` (« 4, les cœurs efficacité des puces Apple courantes ») devient une règle dérivée ou passe `machine = none` avec une raison qui ne tient pas à la machine ; de même `tasks.max_participants = auto` est dérivé, `tasks.service.max_blocking` (« la moitié des workers de service ici ») est dérivé du nombre de workers de service |
 | `commandes.md` §3.11 et §13 (« `reglages.md` : §3.11 ») | **acceptée** : domaine `setting`, commandes génériques, `unchanged`, avertissements dans `warnings`, `setting.changed` seulement sur changement effectif, classes d'effet, `module_absent` et `module_off` (§3.2, §3.8, §9) |
 | `core.md` §3.9 (ligne `reglages.md`) : sa table de réglages ; l'étape `declare` qui inscrit les réglages d'un module ; réglage d'un module absent inexistant, d'un module éteint lisible | **acceptée** (§3.2) ; ce que sa table doit changer est ci-dessous |
+| `commandes.md` §13 : déclarer le fait `os.user_data_dir` (dossier de données de l'utilisateur, jamais un cache), à côté de `os.user_cache_dir` et `os.user_runtime_dir` ; repli écrit chez lui en attendant | **acceptée** (2026-11-17, après la porte) : les quatre dossiers de l'utilisateur sont des faits du §3.6 (`os.user_config_dir`, `os.user_data_dir`, `os.user_cache_dir`, `os.user_runtime_dir`), fournis par la façade, absents quand le système n'en donne pas ; `persist.backup_dir` dérive d'`os.user_data_dir` et `persist.no_data_dir` couvre le cas absent. Son repli (calcul dans `t3dd_command`) peut tomber dès que `core.md` les fournit |
 
 ### Attendu de `core.md`
 
@@ -1800,6 +1823,11 @@ utilisateur, relance et retrouve la valeur.
    P1 (aucune interface sûre), la mémoire permise y vaut la physique. Le contrat : `os`, `os.version`, `arch`, `memory.total_bytes`,
    `memory.page_bytes`, `cpu.cache_line_bytes`, `host.*` ; les niveaux de cœurs et
    l'énergie viennent de `t3dd_topology`. La façade pousse un fait qui change.
+   **Quatre faits de plus, ajoutés après la porte (2026-11-17)** : `os.user_config_dir`,
+   `os.user_data_dir`, `os.user_cache_dir`, `os.user_runtime_dir` (§3.6), que la façade lit
+   au démarrage avec les autres faits `os.*` ; demandés par `commandes.md` §13 pour
+   `persist.backup_dir`, `link.socket_dir` et `cli.catalog_cache_dir`, et lus ici par
+   `settings.user_file`. `core.md` ne les a pas encore acceptés : à lui demander.
    **Deux faits mémoire de plus, demandés à `t3dd_alloc`** (DEC-105 : la mémoire comme le
    processeur, ce que le processus a le droit d'utiliser, pas ce que l'hôte possède) :
    (a) `memory.allowed_bytes`, la plus petite de la mémoire physique et de la limite posée
@@ -1849,7 +1877,7 @@ utilisateur, relance et retrouve la valeur.
    ne peut pas envoyer d'écriture de réglage (accordé, `391a616` §3.15 et §4 : `SystemSendable`
    implémenté par la macro pour les seules commandes `scope = track`, d'où un refus à la
    compilation par `DeferredWriter::send`, et `command.not_sendable_from_system` sur les
-   chemins sans type connu). Appliqué ici, sous réserve de la réponse à la question 6.
+   chemins sans type connu). Appliqué ici ; décidé par le mainteneur (question 6, DEC-108).
 3. **Le verbe `reload`** ajouté à la liste de §9.3 : « relire depuis le disque et
    appliquer ».
 4. **Avertissements typés** dans l'enveloppe (§9).
@@ -1978,12 +2006,18 @@ l'auteur d'un jeu.
    *Pour l'auteur d'un jeu :* avec (a), un joueur qui baisse la qualité voit toujours
    l'effet, et l'auteur protège ce qui compte pour lui en un mot ; avec (b), une scène peut
    annuler sans le dire un choix du joueur.
+
+   **Réponse du mainteneur (2026-11-17, DEC-108)** : conseil suivi, (a). Le choix du joueur
+   l'emporte sur la scène et le projet, sauf pour ce que l'auteur marque « réservé à l'auteur ».
 2. **Une préférence du joueur égale au réglage par défaut** :
    (a) **recommandé** — tout choix du joueur est gardé, même égal au défaut du moment ;
    (b) seules les différences avec le défaut sont gardées.
    *Pour l'auteur d'un jeu :* avec (a), une mise à jour du jeu qui change un réglage par
    défaut ne change pas ce que le joueur avait choisi ; avec (b), le fichier est plus
    court, mais le joueur peut voir ses choix changer après une mise à jour.
+
+   **Réponse du mainteneur (2026-11-17, DEC-108)** : conseil suivi, (a). Tout choix du joueur
+   est gardé, même égal au défaut du moment.
 3. **Le fichier de réglages du joueur dans un jeu livré** :
    (a) **recommandé** — un fichier texte lisible, que le joueur peut ouvrir et modifier ;
    chaque ligne est vérifiée, une ligne fausse est signalée et ignorée, jamais de
@@ -1992,6 +2026,9 @@ l'auteur d'un jeu.
    *Pour l'auteur d'un jeu :* avec (a), ses joueurs peuvent régler à la main ce que le menu
    ne propose pas, dans les limites qu'il a fixées ; avec (b), seul le menu du jeu change
    les réglages.
+
+   **Réponse du mainteneur (2026-11-17, DEC-108)** : conseil suivi, (a). Le fichier du joueur
+   est un texte lisible ; une ligne fausse est signalée et ignorée, jamais un plantage.
 4. **Ce qu'un joueur peut changer dans un jeu livré, y compris par la ligne de commande** :
    (a) **recommandé** — seulement les réglages que l'auteur marque « au joueur », par le
    menu, par son fichier et par la ligne de commande ;
@@ -2000,6 +2037,10 @@ l'auteur d'un jeu.
    *Pour l'auteur d'un jeu :* avec (a), il décide réglage par réglage de ce qui est ouvert,
    et un lanceur ou un outil de test peut passer ces réglages au lancement ; avec (c), un
    joueur peut changer des réglages qui touchent le jeu lui-même.
+
+   **Réponse du mainteneur (2026-11-17, DEC-108)** : conseil suivi, (a). Dans un jeu livré,
+   seuls les réglages marqués « au joueur » se changent, par le menu, le fichier et la ligne
+   de commande.
 5. **Le contrôle automatique des valeurs écrites en dur dans le moteur** :
    (a) **recommandé** — il bloque la fusion d'un lot, avec une courte liste de valeurs
    admises (0 et 1) et les constantes nommées et justifiées ;
@@ -2007,6 +2048,9 @@ l'auteur d'un jeu.
    *Pour l'auteur d'un jeu :* avec (a), tout ce que le moteur fait se règle, garanti par la
    CI ; avec (b), une valeur figée peut passer et ne se découvrir que quand il voudra la
    changer.
+
+   **Réponse du mainteneur (2026-11-17, DEC-108)** : conseil suivi, (a). Le contrôle bloque la
+   fusion d'un lot ; il entre au lot d'outillage LT de `core.md` (§3.15, §14 ligne L5).
 6. **Le code du jeu peut-il changer un réglage en pleine partie, depuis la simulation ?**
    (a) **recommandé** — non : un réglage change par le menu, l'éditeur, un outil ou la ligne
    de commande, et prend effet au pas suivant de chaque monde ; ce qui doit changer pendant
@@ -2020,6 +2064,10 @@ l'auteur d'un jeu.
    *En attendant la réponse*, le design applique (a), comme `commandes.md` et `ecs.md` :
    le code de la simulation qui tente d'écrire un réglage ne compile pas (§3.10). Choisir (b)
    se ferait par amendement de ces trois designs.
+
+   **Réponse du mainteneur (2026-11-17, DEC-108)** : conseil suivi, (a). Le code du jeu ne
+   change pas un réglage en pleine partie ; ce qui doit varier sous son contrôle est une donnée
+   du jeu. Ce que le design appliquait en attendant est donc la règle (§3.10).
 
 ### Ce qui n'a pas pu être vérifié
 
@@ -2064,7 +2112,7 @@ s'ajoute par un correctif de L1, jamais par L3 ou L4. Le manifeste de
 | L2 | `t3dd_settings_macros` : `Settings`, `SettingChoice`, réglages à clé, défauts dérivés, `machine`, `scope`, `simulation`, diagnostics | `crates/t3dd_settings_macros/**` | L1 (interface publiée, DEC-082) ; `t3dd_reflect_macros` | tests de compilation réussie et refusée (dont un défaut fixe sans `machine = none`, une source scène sans `scope = track`, un type à mutabilité intérieure) ; `default_exists_once` |
 | L3 | fichiers : syntaxe par `toml_edit` et sens par le lecteur de valeurs de la réflexion, écriture, édition qui garde la forme, fichier utilisateur, migration, ligne de commande (`--set`, `nom@piste`, `--fact`), table du jeu livré (forme d'échange) | `crates/t3dd_settings/src/file/**`, `crates/t3dd_settings/tests/files_*` | L1 ; lecteur de valeurs de `t3dd_reflect` fusionné ; résultat du banc préparatoire | `parse_never_panics`, `reader_error_has_line_and_column`, `edit_keeps_comments_and_order`, `unknown_name_in_file_reported_with_line`, `user_file_migration_reports_kept_renamed_dropped` |
 | L4 | commandes `setting.*` (`scope = global`), `setting.machine.check`, sujets, codes, schéma, test `settings_coverage`, page de manuel générée `docs/manual/settings.md` | `crates/t3dd_settings/src/commands/**`, `crates/t3dd_settings/tests/commands_*`, `docs/manual/settings.md` | L1, L2 ; `t3dd_command` et `t3dd_command_macros` fusionnées, avec la phase « service » | C-9 sur `p1-simulation` ; `schema_matches_validation` ; `system_cannot_send_setting_command`, `untyped_setting_command_from_system_refused` |
-| L5 | **pas un lot de ce design : une demande au lot d'outillage LT de `core.md`** (`ee9006c` §14), seul propriétaire de `xtask/**` et de `tools/check.sh`, qui l'a inscrite : `dev.hardcoded.check` (contrôle des valeurs en dur, §3.15, déclarée avec la macro des commandes), et les étapes `hardcoded` et `settings-coverage` de `tools/check.sh` | aucun fichier : ce design n'écrit ni dans `xtask/**` ni dans `tools/check.sh` ; il fournit la spécification du contrôle (§3.15) et les échantillons positifs et négatifs à tester | L4 (pour `settings-coverage`) ; amendement validé de `workspace.md` | ceux que LT tient pour cette demande : taux de fausses alertes publié sur le code de P1 ; échantillons positifs et négatifs testés ; les deux étapes présentes dans `tools/check.sh --help` et dans la CI |
+| L5 | **pas un lot de ce design : une demande au lot d'outillage LT de `core.md`** (`ee9006c` §14), seul propriétaire de `xtask/**` et de `tools/check.sh`, qui l'a inscrite : `dev.hardcoded.check` (contrôle des valeurs en dur, §3.15, déclarée avec la macro des commandes), et les étapes `hardcoded` et `settings-coverage` de `tools/check.sh` | aucun fichier : ce design n'écrit ni dans `xtask/**` ni dans `tools/check.sh` ; il fournit la spécification du contrôle (§3.15) et les échantillons positifs et négatifs à tester | L4 (pour `settings-coverage`) ; amendement validé de `workspace.md` | ceux que LT tient pour cette demande : l'étape `hardcoded` **bloquante** dès son entrée (DEC-108, question 5) : un littéral refusé fait échouer `tools/check.sh` et la CI ; taux de fausses alertes publié sur le code de P1 ; échantillons positifs et négatifs testés ; les deux étapes présentes dans `tools/check.sh --help` et dans la CI |
 | L6 | intégration : façade (gel avant les services du socle, faits du socle et de la topologie, ligne de commande, ensemble de couche 0), file des réglages et tâche de réglages (nœud S1), `settings_changed` (nœud S3), copies publiées à la naissance d'un monde et au démarrage d'un module, application des versions à l'étape 1c, copie à l'extraction du rendu, relevé des pas d'application, fichiers de réglages de `p1-simulation` | fichiers de `t3dd_engine`, `t3dd_module` et `t3dd_frame` que `core.md` et `frame.md` attribuent à ce lot ; `examples/p1-simulation/settings/**` | L1 à L4 ; lots de `core.md`, `ecs.md`, `frame.md`, `ordonnanceur.md` | `declared_default_is_running_value`, `tracks_apply_version_concurrently`, `version_applied_at_recorded_tick_on_replay`, `render_slot_keeps_its_settings`, `no_work_when_nothing_changes` sur `p1-simulation` |
 | L7 | banc `bench/reglages` (fiche, commande, résultats), par un agent de mesures | `bench/reglages/**` | L6 | budgets de §6 et §12 mesurés et publiés |
 

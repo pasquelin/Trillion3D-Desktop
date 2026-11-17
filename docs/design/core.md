@@ -4,9 +4,9 @@
 |---|---|
 | **Chantier** | P1 |
 | **Statut** | SOUMIS |
-| **Date** | 2026-11-17 (quatrième passe : relecture de conformité, alignement final avec les six autres designs ; les choix marqués `[à mesurer : banc préparatoire …]` attendent les résultats des bancs, dont la demande est versée à `docs/plan/P1-bancs-preparatoires/core.md`) |
+| **Date** | 2026-11-17 (quatrième passe : relecture de conformité, alignement final avec les six autres designs ; cinquième passe, le même jour : les réponses du mainteneur aux questions du §13 sont reportées, DEC-108 à DEC-113, DEC-116 à DEC-118, table en tête du §13 ; les choix marqués `[à mesurer : banc préparatoire …]` attendent les résultats des bancs, dont la demande est versée à `docs/plan/P1-bancs-preparatoires/core.md` ; le design est représenté au mainteneur avec ses mesures, DEC-107) |
 | **Specs d'entrée** | `docs/specs/core.md` (chapeau), `docs/specs/core-memoire-conteneurs.md` ; pour ce que P0 lègue : `docs/specs/modules-et-build.md` ; à connaître : `core-taches-threads.md` (6.9, machine de référence), `core-modele-objet.md` (identités), `pilotage-et-automatisation.md` (journal, codes d'erreur) |
-| **Crates concernées** | `t3dd_base`, `t3dd_math`, `t3dd_alloc`, `t3dd_engine` ; nouvelles, demandées ici (§3.1) : `t3dd_collections`, `t3dd_journal` (couche 0), `t3dd_module` (couche 1), `t3dd_project` (outil, couche 5) |
+| **Crates concernées** | `t3dd_base`, `t3dd_math`, `t3dd_alloc`, `t3dd_engine` ; nouvelles, demandées ici et acceptées par le mainteneur (§3.1, DEC-108) : `t3dd_collections`, `t3dd_journal` (couche 0), `t3dd_module` (couche 1), `t3dd_project` (outil, couche 5) |
 | **Designs dont celui-ci dépend** | `docs/design/workspace.md` (P0, BROUILLON, livré et accepté : DEC-091) ; les six autres designs de P1, dans leur état aux commits : `commandes.md` `1773564`, `ecs.md` `d26ac42`, `frame.md` `d740c20`, `ordonnanceur.md` `d740c20`, `reglages.md` `2b6b613`, `scene.md` `d26ac42` ; les sept designs de P1 sont soumis ensemble, leur accord conduit par l'agent du chantier (tour de clôture) et vérifié par les relectures de conformité. Ils dépendent aussi de celui-ci (§3.9). |
 
 Sources de ce design, lues le 2026-11-17 : les specs ci-dessus ; `docs/plan/P1-coeur.md` (y
@@ -116,7 +116,7 @@ sur les bancs `cmp-*` à partir de P3 ; en P1 il se montre par les critères ci-
 | `EX-7` pas de génération de code séparée et bloquante | la liste des modules d'un jeu est un fichier généré **et versionné** par `project.module.generate` (outil `t3dd`), jamais par un script de build (§3.6) |
 | `EX-8` itération à chaud | renvoi P7 |
 | `EX-9` un rappel de cycle de vie identique dans tous les scénarios | §3.7 : six étapes, `declare`, `prepare`, `install`, `trim`, `settings_changed`, `stop`, les mêmes au démarrage, à l'allumage par commande, et (P7) au rechargement |
-| `EX-10` froid, incrémental, socle, sans changement : mesurés, seuils fixés | §12 : seuils proposés, première mesure « socle » au rapport de P1 |
+| `EX-10` froid, incrémental, socle, sans changement : mesurés, seuils fixés | §12 : **aucun seuil promis avant la mesure** (DEC-111) ; l'objectif est le plus rapide possible ; la première mesure sur du vrai code (« socle » comprise) se publie au rapport de P1, qui propose alors les seuils au mainteneur. C-1 (5 s en incrémental) reste le critère du brief |
 | `EX-11` cache partageable | renvoi : rapport de P1 (« Reçu de P0 ») |
 | `EX-12` définitions déclaratives, analysables sans exécuter de code | §3.6 : tout ce que `xtask` lit vient de `cargo metadata` |
 
@@ -156,7 +156,7 @@ couche 5  t3dd_engine       façade : socle + modules que le jeu lui passe (socl
 ```
 
 Quatre crates s'ajoutent au découpage provisoire (DEC-015), chacune pour une raison
-chiffrable :
+chiffrable ; le mainteneur les a acceptées (DEC-108, question 4 du §13) :
 
 | Crate demandée | Couche | Pourquoi une crate à part |
 |----------------|:---:|---------------------------|
@@ -186,29 +186,55 @@ compris la fenêtre et le GPU : un serveur de jeu sans rendu ne les prend pas. E
 modules :
 
 - **`link`** (`t3dd_link`, couche 5), le point d'entrée par lequel un outil pilote un hôte
-  (`commandes.md` §3.2) : pris par défaut, allumé au lancement d'un hôte de développement,
-  éteint au lancement d'un jeu livré ;
+  (`commandes.md` §3.2) : pris par défaut **avec la marque `test`** (ci-dessous, DEC-113 ;
+  `commandes.md` §3.2.3) : présent et allumé au lancement d'un hôte de développement,
+  présent et éteint au lancement d'un jeu préparé en sortie « test », absent d'un jeu
+  préparé en sortie « production » ;
 - **`scene`** (`t3dd_scene`, couche 1), le document de scène : **module au choix, actif par
   défaut**, hôtes `editor`, `tool`, `game` (tour d'accord final, point 11 ; `scene.md` §3.2),
-  **sous réserve de la réponse du mainteneur** à la question 1 de `scene.md`. Un serveur ou
+  comme le mainteneur l'a décidé (question 1 de `scene.md`, DEC-108). Un serveur ou
   un jeu qui ne charge que des données cuites (P4) peut s'en passer. Le domaine de commandes
   `scene` lui appartient ; l'historique d'annulation générique (`history.*`) reste au socle,
   dans `t3dd_command`.
 
 **Un module présent en développement et absent du jeu livré** (`scene.md`, attente 3 ; la
-conception revient à ce design, la commande de livraison à `application-native.md` en P7).
+conception revient à ce design, la commande de préparation d'un jeu livré à
+`application-native.md` en P7). Le mainteneur a retenu une marque par module, posée par
+commande (DEC-108, question 9 du §13). Elle sert aussi les **deux sorties d'un jeu livré**,
+« test » et « production » (DEC-113, `commandes.md` §3.2.3) : en « test », le pilotage
+(`link`) est présent, éteint au lancement, avec les explications des commandes ; en
+« production », il est retiré avec elles, pour que le jeu reste léger.
+
+La marque d'un module pris, `only_in`, a trois valeurs :
+
+| Marque | Développement (outil `t3dd`, éditeur) | Jeu livré, sortie « test » | Jeu livré, sortie « production » |
+|--------|:---:|:---:|:---:|
+| `all` (défaut) | présent | présent | présent |
+| `test` | présent | présent | **absent** |
+| `development` | présent | **absent** | **absent** |
+
 Le choix est une donnée du manifeste du jeu, comme tout choix de module : la dépendance
-Cargo du module y est **facultative** et rattachée à une option du jeu,
-`t3dd-development`, que l'outil `t3dd` active pour tout build de développement et que la
-commande de livraison de P7 n'active jamais.
+Cargo d'un module marqué y est **facultative** et rattachée à une option du jeu.
+Deux options : **`t3dd-development`**, que l'outil `t3dd` active pour tout build de
+développement ; **`t3dd-test`**, que `t3dd-development` implique et que la préparation en
+sortie « test » active seule. La sortie « production » n'active aucune des deux. Un module
+marqué `development` dépend de `t3dd-development`, un module marqué `test` de `t3dd-test`.
+L'auteur choisit la sortie à chaque préparation (P7) ; il ajuste la marque module par module
+par `project.module.set` (§9), ou par la fenêtre des modules de l'éditeur (DEC-110, §9
+« Dans l'éditeur »).
+
+**La marque par défaut d'un module à sa prise.** Un module peut la déclarer dans son
+manifeste, `default-only-in` (§3.6, point 1) ; `link` y écrit `test`. `project.create` et
+`project.module.add` sans `only_in` l'appliquent ; à défaut de la clé, `all`.
 
 | Ce qui le porte | Comment |
 |-----------------|---------|
-| le manifeste du jeu | `project.module.add {"name": "scene", "only_in": "development"}` écrit la dépendance en `optional = true` et l'ajoute à l'option `t3dd-development` |
-| la liste générée | `project.module.generate` écrit l'entrée de ce module sous `#[cfg(feature = "t3dd-development")]` ; l'annuaire, lui, le nomme toujours (une commande `scene.*` dans un jeu livré répond « module absent », pas « commande inconnue ») |
-| la preuve | `project.module.check_presence` sur le binaire livré : il lit dans le binaire la marque des modules et des options avec lesquelles il a été construit (§3.6), puis le graphe résolu pour ces options ; le module est absent **sans** l'option, présent avec |
-| le jeu livré | n'est jamais construit avec l'option (P7) ; la règle DEC-099 tient : l'option compile sur les trois systèmes |
-| `crate-graph` | refuse qu'un module déclaré `only_in = development` soit requis (`requires`) par un module pris dans le jeu livré |
+| le manifeste du jeu | `project.module.add {"name": "scene", "only_in": "development"}` écrit la dépendance en `optional = true` et l'ajoute à l'option `t3dd-development` ; `only_in: "test"` l'ajoute à `t3dd-test` ; `project.module.set {"name", "only_in"}` fait passer un module déjà pris d'une marque à l'autre |
+| la liste générée | `project.module.generate` écrit l'entrée de ce module sous `#[cfg(feature = "t3dd-development")]` ou `#[cfg(feature = "t3dd-test")]` ; l'annuaire, lui, le nomme toujours (une commande `scene.*` dans un jeu livré répond « module absent », pas « commande inconnue ») |
+| la preuve | `project.module.check_presence` sur le binaire livré : il lit dans le binaire la marque de construction (§3.6 : modules présents et options avec lesquelles il a été construit), puis le graphe résolu pour ces options ; un module marqué est absent **sans** son option, présent avec ; la réponse dit aussi si les **textes des commandes** sont présents ou absents (ligne suivante) |
+| ce qui n'est pas un module : les explications des commandes | `commandes.md` (§3.2.3) les rattache à **`t3dd-test`** : cette option du jeu active l'option `descriptions` de `t3dd_reflect`. Elles sont donc présentes en développement et en sortie « test », absentes en sortie « production » ; la marque de construction le porte, et `project.module.check_presence` le rend (« textes : présents » ou « absents ») |
+| le jeu livré | la sortie « production » n'est jamais construite avec l'une des deux options, la sortie « test » seulement avec `t3dd-test` (P7) ; la règle DEC-099, précisée par DEC-117, tient : les deux options compilent sur les trois systèmes, aucune n'est propre à une plateforme |
+| `crate-graph` et `project.module.check` | refusent qu'un module marqué `development` soit requis (`requires`) par un module marqué `test` ou `all`, et qu'un module marqué `test` soit requis par un module marqué `all` |
 
 Pourquoi une option du jeu et pas un profil de compilation : un profil de Cargo ne règle que
 la compilation (optimisation, informations de débogage, édition de liens…) et ne choisit
@@ -227,11 +253,12 @@ Cargo : (1) une dépendance facultative inactive n'est ni compilée ni dans le g
 (2) les options s'unifient entre paquets construits **dans une même invocation**
 (https://doc.rust-lang.org/cargo/reference/resolver.html, « Features », même date) : le jeu
 livré se construit donc seul, jamais avec `--workspace` à côté d'un outil qui active
-`t3dd-development` ; (3) le profil ne choisit pas de dépendance. Si (1) changeait, la preuve
-passerait à la marque inscrite dans le binaire seule (§3.6) ; si (2) s'élargissait, la
-commande de livraison de P7 garderait une invocation par jeu, ce qu'elle fait déjà ; si (3)
-changeait (des dépendances par profil), le profil pourrait remplacer l'option, sans rien
-changer pour l'auteur, qui ne voit que `project.module.add {"only_in": "development"}`.
+`t3dd-development` ou `t3dd-test` ; (3) le profil ne choisit pas de dépendance. Si (1)
+changeait, la preuve passerait à la marque inscrite dans le binaire seule (§3.6) ; si (2)
+s'élargissait, la commande de préparation de P7 garderait une invocation par jeu et par
+sortie, ce qu'elle fait déjà ; si (3) changeait (des dépendances par profil), le profil
+pourrait remplacer les options, sans rien changer pour l'auteur, qui ne voit que la marque
+`only_in` d'un module.
 
 **Les outils ne sont pas des modules.** `t3dd_cli`, `t3dd_mcp` et `t3dd_utcp` vivent dans le
 programme `t3dd`, jamais dans un hôte (`commandes.md` §3.1) ; de même `t3dd_cook`,
@@ -243,7 +270,48 @@ déclarent l'hôte « éditeur ».
 main** : c'est l'ensemble des crates de module dont les métadonnées portent
 `active-by-default = true` pour l'hôte « jeu ». Chaque design dit si son module l'est, et
 pourquoi (gabarit, §3). Ce que ce jeu doit contenir est une **décision de produit** du
-mainteneur : la proposition de départ, module par module, est en §13 (question 6).
+mainteneur, prise le 2026-11-17 : la liste conseillée, **plus la lumière indirecte**
+(DEC-112, question 6 du §13). La table ci-dessous est la liste décidée ; chaque design
+qu'elle nomme pose `active-by-default = true` sur son module, et sa relecture de conformité
+le vérifie contre cette table. Un module qui n'est pas dans la table n'est pas pris par
+défaut, sauf amendement de ce design.
+
+| Pris par défaut dans un nouveau projet (hôte « jeu ») | Design qui pose `active-by-default = true` | Chantier |
+|--------------------------------------------------------|---------------------------------------------|:---:|
+| document de scène (`scene`) | `scene.md` | P1 |
+| pilotage par un outil (`link`), marque `test` (§3.2 ci-dessus) | `commandes.md` | P1 |
+| fenêtre, entrées, présentation | `presentation.md` | P2 |
+| carte graphique et son backend de la plateforme | `gpu.md` | P2 |
+| shaders | `shaders-et-pipelines.md` | P2 |
+| rendu et géométrie | `renderer.md` | P3 |
+| matériaux et éclairage | `eclairage.md` | P3 |
+| mise à l'échelle de l'image | `upscaling.md` | P3 |
+| niveaux de rendu | `niveaux-de-rendu.md` | P3 |
+| ombres | `ombres.md` | P3c |
+| ciel | `ciel-et-atmosphere.md` | P3c |
+| image finale | `image-finale.md` | P3c |
+| interface des jeux | `interface-de-jeu.md` | P3b |
+| assets, lecture des fichiers, chargement progressif | `assets.md`, `io-et-streaming.md` | P4 |
+| physique | `physique.md` | P5 |
+| animation | `animation.md` | P6b |
+| son | `audio.md` | P6b |
+| code de jeu | `code-de-jeu.md` | P7 |
+| **lumière indirecte** (module de `t3dd_gi`) | `illumination-globale.md` | P10 |
+
+Ce qu'un module de la table requiert (`requires`, le render graph par exemple) vient avec
+lui : `project.create` prend les modules requis comme `project.module.add`. Laissés hors du
+défaut, avec la raison : la table de la question 6 du §13 (la lumière indirecte en sort,
+DEC-112).
+
+**La lumière indirecte, d'ici P10.** Son module n'existe qu'en P10 ; d'ici là, aucune crate
+ne porte encore `active-by-default` pour elle, et c'est **la ligne de la table ci-dessus qui
+la nomme** dans la liste par défaut. Son design, `illumination-globale.md`, pose
+`active-by-default = true` et dit le coût du module éteint et son poids (DEC-112). Un projet
+créé avant l'arrivée d'un module de la table ne peut pas le prendre (il n'y a pas de crate à
+dépendre) : `project.module.suggest` le signale ensuite, comme « pris par défaut dans un
+nouveau projet, absent de celui-ci », à titre d'information ; l'auteur l'ajoute d'une
+commande, ou d'un clic dans la fenêtre des modules (DEC-110). Il en va de même des autres
+modules de la table tant que leur chantier n'est pas livré.
 ### 3.3 `t3dd_base` : handles, identifiants, temps, erreurs
 
 `t3dd_base` n'a **aucune dépendance**, ni du moteur ni tierce : la bibliothèque standard
@@ -491,6 +559,7 @@ dépend des modules qu'il choisit, et qui les passe à la façade.**
    requires = ["renderer"]             # modules dont il a besoin : sous-ensemble de ses dépendances Cargo
    active-by-default = true            # dans un nouveau projet (DEC-101)
    initial-state = { development = "on", shipped = "on" }   # pris : allumé ou éteint, selon le profil de lancement
+   default-only-in = "all"             # facultatif : marque à la prise, `all`, `test` ou `development` (§3.2 ; `link` : `test`)
    switch-scope = "admin"              # facultatif : l'allumer ou l'éteindre exige la portée `admin` (`link` le déclare, commandes.md)
    provides = ["ScatteringSky"]        # types de composants qu'une scène peut nommer de lui (§3.10)
    ```
@@ -498,7 +567,10 @@ dépend des modules qu'il choisit, et qui les passe à la façade.**
 2. **Ce que choisit un projet, par des données.** Le manifeste du jeu : ses dépendances
    Cargo vers les crates de module **sont** le choix, sans seconde liste. Ajouter ou retirer
    un module se fait par commande (`project.module.add`, `project.module.remove`), qui édite
-   le manifeste et régénère la liste.
+   le manifeste et régénère la liste. Dans l'éditeur, c'est **une fenêtre qui liste les
+   modules avec un interrupteur chacun** (DEC-110) : derrière elle, ces mêmes commandes et
+   cette même liste générée ; le moteur ne se recompile pas, seul le jeu se relie (exigence
+   pour `editeur.md`, §9 « Dans l'éditeur »).
 3. **La liste que la façade reçoit.** `project.module.generate` lit `cargo metadata` du jeu,
    **pour sa cible et ses options**, trouve les crates `kind = "module"` de son graphe résolu,
    les ordonne (§3.7) et écrit un fichier Rust **versionné** dans le jeu
@@ -510,7 +582,9 @@ dépend des modules qu'il choisit, et qui les passe à la façade.**
 
    **La marque de construction lie le binaire aux options vérifiées.** Le fichier généré
    porte un texte constant, préfixé d'une marque de format (`t3dd.build_mark.v1`), qui dit :
-   les noms des modules présents, l'état de l'option `t3dd-development`, le système et
+   les noms des modules présents, l'état des options `t3dd-development` et `t3dd-test`
+   (donc la sortie, développement, « test » ou « production », et la présence des textes
+   des commandes, §3.2), le système et
    l'architecture visés, et l'empreinte (`ContentHash`) du graphe résolu que
    `project.module.generate` a lu pour ces options. Les entrées propres à une option sont
    écrites sous leur `#[cfg(feature = …)]`, si bien que le texte compilé est celui des
@@ -555,7 +629,9 @@ absent » sans lier le module, tout exécutable porte l'annuaire de **tous** les
 moteur : `&'static [KnownModule { name, extra_domains }]`. C'est une **donnée**, pas une
 dépendance : `project.module.export_catalog` la tire des métadonnées de toutes les crates
 `kind = "module"` du dépôt du moteur dans un **catalogue des modules** versionné
-(`t3dd.modules.v1`, qui porte aussi `requires`, hôtes et `provides` pour les outils), livré
+(`t3dd.modules.v1`, qui porte aussi, pour les outils et la fenêtre des modules de
+l'éditeur, la description du module — le champ `description` de son manifeste —,
+`requires`, hôtes, plateformes, `provides`, `active-by-default` et son chantier), livré
 avec l'outil ; `project.module.generate` en écrit la partie nécessaire (noms et domaines) dans
 la liste du jeu. Le socle ne dépend ainsi d'aucun module. Poids : moins de 4 Kio de données
 constantes (de l'ordre de 60 modules × une cinquantaine d'octets) ; la taille réelle se
@@ -582,6 +658,9 @@ d'outillage de P1, §14) :
 | `public-deps` | une dépendance publique déclarée qui n'est pas une dépendance (EX-2) |
 | script de build | une de nos crates qui a un script de build sans clé `build-script = "<design>#<section>"` qui le justifie (DEC-094, « Reçu de P0 ») |
 | hôtes | une crate `kind = "tool"`, ou un module d'hôte « éditeur », dans le graphe d'un jeu |
+| marques `only_in` | dans un jeu du workspace (`p1-simulation`), un module marqué `development` requis par un module marqué `test` ou `all`, ou un module marqué `test` requis par un module marqué `all` (§3.2) ; hors du workspace, `project.module.check` fait le même contrôle |
+| `default-only-in` | une valeur autre que `all`, `test` ou `development` |
+| features propres à une plateforme (DEC-117) | une marque « propre à une plateforme » (`[package.metadata.t3dd.platform-features] <feature> = { platforms = ["macos"], design = "<design>#<section>" }`) qui nomme une feature inexistante, ou qui ne renvoie pas à la section du design qui la justifie (comme la clé `build-script`) ; la CI et `tools/check.sh` lisent cette marque pour n'activer la feature que sur ses plateformes, et construisent toute autre feature sur les trois systèmes. Aucune feature de ce design n'est propre à une plateforme (§10) |
 
 Alternatives pesées : §11 (une feature Cargo par module sur la façade, l'inscription au
 moment de l'édition de liens, les bibliothèques dynamiques, tout compiler et éteindre).
@@ -658,7 +737,12 @@ aussi un travail du lot de service.
    permise et la pression sont ensuite relues à l'intervalle de la pression (§6.4) ; `t3dd_topology` lit la topologie avec elles
    (`read_topology(line, page)`). Des faits fournis au lieu d'être lus
    (`settings.facts_override`, `--fact`, `reglages.md`) remplacent cette lecture : c'est le
-   seul moyen de forcer une machine (tour d'accord final, point 7).
+   seul moyen de forcer une machine (tour d'accord final, point 7). Avec ces faits, la façade
+   lit **une fois** les quatre dossiers de l'utilisateur que demande `reglages.md` (§3.6) :
+   `os.user_config_dir`, `os.user_data_dir`, `os.user_cache_dir`, `os.user_runtime_dir`, par
+   la bibliothèque standard seule (variables d'environnement et dossier personnel, selon le
+   système : table de `reglages.md` §3.6), sans `unsafe` ni dépendance ; un dossier que le
+   système ne donne pas est un fait **absent**, jamais deviné.
 2. La façade déclare l'ensemble `EngineCoreSettings` (domaines `memory`, `journal`, `name`,
    `id`, `module`, `engine` : au singulier, grammaire de `commandes.md` §9.3) pour les crates de couche 0 ; le journal et la mémoire tournent
    d'abord sur les **défauts déclarés** (et les règles `derived`).
@@ -757,7 +841,7 @@ design ; il ne naît pas dans une crate de rendu ou de jeu.
 | `ecs.md` | `RawHandle`, `define_handle!`, `Pool<T>` par blocs et sa règle de génération ; l'arène de tâche pour les données de travail d'un système ; `FastMap` ; `WorldPosition` (f64) et les maths ; l'étiquette mémoire par module | disposition des entités, format de l'identifiant d'entité pour la réplication (D12), détection de changement ; un module éteint n'a aucun système (DEC-101) ; `World::trim`, nœud de S5, pour ses magasins ; son journal de structure, borné par une règle qui lit `memory.allowed_bytes` (§6.3) |
 | `frame.md` | `Nanos`, `NanoDuration`, `FrameIndex`, `TickIndex`, `MonotonicClock`, `UtcTime` ; `FrameBuffer<T>` pour ce qui traverse les étages ou attend la frontière ; le **point de service** à la frontière de frame où passent le vidage des caches, le vidage du journal et l'allumage d'un module | anneau des frames en vol (profondeur réglable), pas fixe, interpolation, pause |
 | `commandes.md` | `ErrorCode` et `EngineError` à son enveloppe ; `RawHandle` et sa forme textuelle ; `IdSource` ; `UtcTime` ; le journal du moteur et ses commandes `journal.*` (§3.5, §9) ; `SequencedRing` pour ses anneaux d'événements et son journal de session ; `BoundedQueue` pour ses files ; l'annuaire, l'état et l'historique des modules (§3.6) ; l'étape `declare` ; `ContentHash` pour l'empreinte du catalogue | forme de la déclaration, transports, schémas, codes généraux ; « module absent » et « module éteint » comme réponses (DEC-101) ; le module `link` |
-| `reglages.md` | la table des réglages de ce design (§9) ; l'étape `declare` qui inscrit les réglages d'un module | registre, portées, profils ; un réglage d'un module absent n'existe pas, celui d'un module éteint se lit et dit qu'il est éteint |
+| `reglages.md` | la table des réglages de ce design (§9) ; l'étape `declare` qui inscrit les réglages d'un module ; les faits du socle, dont les quatre dossiers de l'utilisateur (`os.user_*_dir`, §3.7) | registre, portées, profils ; un réglage d'un module absent n'existe pas, celui d'un module éteint se lit et dit qu'il est éteint |
 | `scene.md` | `StableId` et `IdSource` (la source des objets d'un document vit chez lui) ; `ContentHash`, `NameId` ; l'**annuaire des modules** (§3.6) pour nommer un module manquant | format, versions, migration ; état restaurable de la source d'identifiants ; ce qui est gardé tel quel d'un composant dont le module est absent (rien n'est perdu en silence) |
 
 Conventions communes que ces designs suivent sans les redéfinir : temps en entiers de
@@ -765,10 +849,12 @@ nanosecondes ; alignement des données partagées par `CacheAligned` ; aucune do
 frame hors d'une arène de tâche ou d'un `FrameBuffer` ; aucune `HashMap` de la bibliothèque standard
 dans le moteur (`FastMap`) ; une étiquette mémoire par module au moins.
 
-### 3.10 Un moteur qui aide l'auteur (proposition, à confirmer par le mainteneur)
+### 3.10 Un moteur qui aide l'auteur (décidé : DEC-108)
 
 Lecture de « on doit être intelligent » (DEC-101) par l'agent qui conduit le chantier,
-reprise ici comme **proposition** (§13, question 2) :
+**confirmée par le mainteneur** (DEC-108, question 2 du §13) : le moteur conseille dans les
+deux sens, retirer un module qui ne sert pas et ajouter celui qui manque. Les conseils se
+lisent par `project.module.suggest` et dans la fenêtre des modules de l'éditeur (DEC-110) :
 
 - **Un module pris qui ne sert à rien.** `project.module.suggest` croise ce que chaque
   module déclare fournir (`provides` : types de composants, sortes d'assets, familles de
@@ -783,12 +869,24 @@ reprise ici comme **proposition** (§13, question 2) :
   dans les outils. Quand une scène nomme un type qu'aucun module présent ne fournit, le
   chargement le garde tel quel (`scene.md`), émet `scene.module_missing` avec le nom du
   module qui le fournit, et `project.module.suggest` le liste.
+- **Un module pris par défaut qui manque au projet** (§3.2) : par exemple un module arrivé
+  après la création du projet, comme la lumière indirecte en P10. `project.module.suggest`
+  le liste à part, à titre d'information, sans le compter comme un manque.
 
 ### 3.11 `t3dd_math` : ce dont le moteur a besoin, l'interface commune, ce qu'il y a dessous
 
 Le choix se fait sur les trois critères de DEC-102, dans cet ordre : **capable** (ce dont le
 moteur aura besoin, chantiers à venir compris), **rapide** (la mesure), **réversible** (ce
-que changer de bibliothèque toucherait).
+que changer de bibliothèque toucherait). Cette lecture de DEC-102 est confirmée par le
+mainteneur (DEC-108, question 7 du §13).
+
+**La bibliothèque de maths de Trillion3D n'est jamais une dépendance** (DEC-109, question 1
+du §13). Si `prep-maths` la retient, pour la voie exacte (Q-M2) ou pour une famille de
+boucles (Q-M1), **son code est versé dans `t3dd_math`** : il devient du code du moteur, sous
+nos noms et nos règles, et seul ce que la mesure retient y entre (§3.11.4, « Verser »). Si
+elle n'est pas retenue, rien n'est versé et ce qui manque s'écrit chez nous. Dans les tables
+qui suivent, « Trillion3D » désigne donc une **source de code à verser**, comparée aux
+bibliothèques ; jamais une crate dont le moteur dépendrait.
 
 #### 3.11.1 Capable : les besoins, et ce que chaque candidate offre
 
@@ -810,7 +908,7 @@ commit `4daee7ff4c`). « Offert » veut dire : la candidate le fait telle quelle
 | demi-flottants et formats compressés pour le GPU : `f16`, `snorm`/`unorm`, normales octaédriques, formats partagés (P3, P4) | absent | normales octaédriques sur deux octets, octet unitaire | — | absent | les conversions, chez nous ; `f16` par la crate `half` (MIT OR Apache-2.0) si la bibliothèque standard ne l'offre pas encore en stable |
 | géométrie des triangles : normales, aires, barycentriques, normale de Newell (P3, P4) | absent | **offert** | — | absent | chez nous, ou par la voie exacte |
 | décomposition d'une matrice, Euler, inverse (P1, P3b) | offert | offert (décomposition, ordres d'Euler) | — | partiel | — |
-| résultats identiques au bit près à ceux du moteur web (P4 cook, P8b export) | **non garanti** : ordre des opérations à lui ; l'option `libm` rend les fonctions transcendantes déterministes, pas l'ordre | **offert, par construction** | les opérations de base sont IEEE, pas les fonctions transcendantes | non garanti | la voie exacte (`exact`), sur Trillion3D si la licence le permet (§13, question 1) ; sinon chez nous, à l'ordre du web, avec ses tests de référence |
+| résultats identiques au bit près à ceux du moteur web (P4 cook, P8b export) | **non garanti** : ordre des opérations à lui ; l'option `libm` rend les fonctions transcendantes déterministes, pas l'ordre | **offert, par construction** | les opérations de base sont IEEE, pas les fonctions transcendantes | non garanti | la voie exacte (`exact`) : le code de Trillion3D versé dans `t3dd_math` si `prep-maths` le retient (DEC-109) ; sinon écrite chez nous, à l'ordre du web ; dans les deux cas, avec ses tests de référence |
 | mêmes résultats d'une machine à l'autre (rejeu, réseau en P9) | avec l'option `libm` | offert | opérations de base | non établi | choisir la voie déterministe dans `t3dd_math` (réglage de build) |
 | cibles : x86-64 (SSE2, AVX2), aarch64 (NEON), WebAssembly (`simd128`) | SSE2, NEON, `simd128` ; pas d'AVX | scalaire ; `simd128` pour le produit de matrices | **SSE2, AVX, AVX2, NEON, `simd128`** | par `wide` 0.7 | les lots AVX2 passent par `wide` |
 | sérialisation par notre réflexion (P1 `scene.md`, P4) | options `serde`, `rkyv` | — | — | options | nos types portent notre dérivation de réflexion ; rien à demander à la bibliothèque |
@@ -832,7 +930,7 @@ seule vitesse. Concrètement, avant la mesure :
 |---------|-----------------|----------|
 | types de base, projections, entiers, décompositions | glam (`f32` et `f64`) | le seul qui couvre tout cela sur toutes les cibles ; vitesse confirmée par Q-M1 |
 | lots vectorisés | `wide` (ou `ultraviolet` selon Q-M4) | les seuls qui couvrent les lots, et `wide` seul couvre AVX2 ; Q-M3 dit pour quelles boucles un lot gagne |
-| voie exacte (cook, export) | Trillion3D, si la licence le permet ; sinon chez nous | le seul qui couvre l'identité avec le web |
+| voie exacte (cook, export) | le code de Trillion3D, versé dans `t3dd_math` (DEC-109), pour les boucles où Q-M2 l'exige ; sinon chez nous | le seul qui couvre l'identité avec le web |
 | volumes et intersections, couleurs, bruit, formats GPU, quaternion double | chez nous, sur les types ci-dessus | aucune candidate ne les offre |
 
 #### 3.11.3 Rapide : ce que tranche la mesure
@@ -842,8 +940,8 @@ Les questions du banc préparatoire `prep-maths` (demande versée à
 
 | Question | Règle de décision | État |
 |----------|-------------------|------|
-| sous chaque famille de boucles chaudes (M1 à M11), quelle candidate ? | **parmi les candidates qui couvrent la famille** (§3.11.1) : la plus rapide si elle l'est d'au moins 10 % hors du bruit ; dans le bruit, celle qui couvre le plus de besoins (glam) | `[à mesurer : banc préparatoire prep-maths, Q-M1]` |
-| Trillion3D est-il indispensable là où l'identité avec le web compte ? | non pour une boucle où glam `f64` donne 100 % de résultats identiques au bit près ; sinon la voie exacte de cette boucle passe par Trillion3D (ou par notre réécriture à l'ordre du web), quelle que soit sa vitesse | `[à mesurer : banc préparatoire prep-maths, Q-M2]` |
+| sous chaque famille de boucles chaudes (M1 à M11), quelle candidate ? | **parmi les candidates qui couvrent la famille** (§3.11.1) : la plus rapide si elle l'est d'au moins 10 % hors du bruit ; dans le bruit, celle qui couvre le plus de besoins (glam). Si c'est Trillion3D, le code de cette famille est **versé** dans `t3dd_math` (DEC-109), il n'est pas pris en dépendance | `[à mesurer : banc préparatoire prep-maths, Q-M1]` |
+| Trillion3D est-il indispensable là où l'identité avec le web compte ? | non pour une boucle où glam `f64` donne 100 % de résultats identiques au bit près ; sinon la voie exacte de cette boucle se fait sur le code de Trillion3D **versé** dans `t3dd_math` (DEC-109), quelle que soit sa vitesse ; notre réécriture à l'ordre du web ne reste qu'une solution de repli, si l'étude d'un élément le refuse (§3.11.4) | `[à mesurer : banc préparatoire prep-maths, Q-M2]` |
 | une voie SoA par `wide` dans les lots (T-CPU-2) ? | pour une boucle, si au moins 1,5 fois plus rapide que glam AoS à partir de 1 024 éléments ; les lots existent de toute façon (seule candidate qui couvre AVX2 et les tranches) | `[à mesurer : banc préparatoire prep-maths, Q-M3]` |
 | `ultraviolet` plutôt que `wide` direct ? | seulement s'il est au moins 10 % plus rapide **et** qu'il couvre ce que les lots demandent ; il tire `wide` 0.7 : deux versions de `wide` dans l'arbre, à peser | `[à mesurer : banc préparatoire prep-maths, Q-M4]` |
 
@@ -886,11 +984,45 @@ l'enveloppe (même nombre d'instructions).
    de la bibliothèque. Limite : c'est une lecture du texte ; Cargo ne vérifie pas encore les
    dépendances privées (§2, EX-2), il le fera quand l'option sera stable.
 
-**La voie exacte**, si la mesure la garde, est un module de `t3dd_math` (`exact`) qui
-enveloppe la bibliothèque de Trillion3D derrière nos noms. Elle bute aujourd'hui sur deux
-faits : la licence que déclare son manifeste (`PolyForm-Noncommercial-1.0.0`) n'est pas dans
-la liste blanche, et la crate vit hors du dépôt, ce que `crate-graph` refuse (§13,
-question 1).
+**La voie exacte**, si la mesure la garde, est un module de `t3dd_math` (`exact`) fait du
+code de Trillion3D **versé dans ce dépôt** (DEC-109). Ni la licence que déclare son manifeste
+(`PolyForm-Noncommercial-1.0.0`), ni le fait que la crate vive hors du dépôt ne bloquent
+plus : le mainteneur, auteur de Trillion3D, verse lui-même ce code dans le moteur (DEC-038,
+DEC-109) ; il n'y a aucune dépendance vers la crate `trillion3d-math`.
+
+**Verser (DEC-109) : ce que cela veut dire.**
+
+1. **Seulement ce que la mesure retient.** Les boucles où Q-M2 exige la voie exacte, et les
+   familles où Q-M1 donne Trillion3D gagnant ; avec ce qu'elles appellent. Rien d'autre :
+   pas de copie de toute la bibliothèque.
+2. **D'une version fixée.** Le versement part d'un commit nommé du dépôt du moteur web (celui
+   que `prep-maths` a mesuré, `4daee7ff4c`, sauf amendement), écrit dans le rapport du lot.
+3. **Étudié avant d'entrer.** Un lecteur de spec classe, élément par élément, ce que le lot
+   versera (§8, « Ce que la bibliothèque de maths de Trillion3D tiendrait d'Unreal ») :
+   origine (algorithme public, du mainteneur, ou venu d'Unreal). **Rien de ce qu'elle tient
+   d'Unreal n'entre** (DEC-071) ; un élément refusé est réécrit chez nous, à l'ordre du web,
+   et vérifié par les mêmes tests de référence.
+4. **Sous nos noms et nos règles.** Le code versé prend nos noms (types, fonctions,
+   modules), opère sur nos types stockés (`Vec3`, `Quat`, `Mat4`, `WorldPosition` : §3.11.4,
+   R2), suit `07-conventions-rust.md` (Rust sûr, aucune valeur en dur, commentaires en
+   anglais) et ne garde **aucun identifiant de Trillion3D** qui ne soit un terme générique du
+   métier. Le calcul, lui, garde son ordre d'opérations : c'est ce qui donne l'identité au
+   bit près.
+5. **Relu à son entrée, chaque emprunt.** Le rapport du lot porte une table : élément
+   source (chemin et commit), notre nom, classement de l'étude, verdict de la relecture.
+   La relecture complète (DEC-078) et la conformité du lot vérifient chaque ligne ; le
+   contrôle de conformité (`tools/check-conformite.sh`) passe sur `t3dd_math` comme sur
+   toute crate.
+6. **Contrôlé ensuite.** Des **valeurs de référence** produites par le moteur web au commit
+   du versement (par un projet hors du workspace, comme `prep-maths`, qui seul peut lier la
+   bibliothèque) sont versionnées comme données de test de `t3dd_math` ; un test bloquant
+   exige 100 % de résultats identiques au bit près pour chaque fonction de `exact`.
+   `cargo-deny` refuse la licence de la crate, et `crate-graph` refuse toute dépendance vers
+   elle, partout dans le workspace : le versement est la seule voie.
+7. **Ensuite, deux codes qui vivent chacun leur vie.** Le code versé est celui du moteur ; il
+   ne suit pas les changements de Trillion3D. Si le moteur web change un calcul, l'identité
+   se revérifie à l'export (`export-web.md`, P8b), par les mêmes valeurs de référence
+   régénérées.
 
 `std::simd` n'est toujours pas stable en 2026 (suivi https://github.com/rust-lang/rust/issues/86656,
 lu le 2026-11-17) : la voie SIMD portable reste `wide` sur le canal stable (DEC-097).
@@ -957,7 +1089,7 @@ pub struct Aabb { pub min: Vec3, pub max: Vec3 }  pub struct Sphere;  pub struct
 pub mod lanes { pub fn transform_points(m: &Affine, points: &[Vec3], out: &mut [Vec3]); /* one entry per hot loop family */ }
 pub mod projection { pub fn perspective_infinite_reverse(fov_y: f32, aspect: f32, near: f32) -> Mat4; }
 pub mod color { pub enum ColorCurve { Srgb, Pq, Hlg, Linear } }
-pub mod exact { /* bit-identical to the web engine; §13 question 1 */ }
+pub mod exact { /* bit-identical to the web engine; code brought into this crate, our names (§3.11.4) */ }
 
 // t3dd_alloc
 #[macro_export] macro_rules! install_engine_allocator { () => { /* #[global_allocator] static …: mimalloc::MiMalloc */ } }
@@ -1170,7 +1302,8 @@ jusqu'à la frontière de commandes, au-delà de la tâche. Ils voyagent dans le
 du système, rang de bloc, ligne, rang de l'enregistrement) : un seul mécanisme, un seul ordre
 déterministe, des tampons à capacité gardée, zéro allocation en régime établi (tour d'accord
 final, point 5). Un système ne peut pas envoyer une écriture de réglage : refus nommé
-(question 6 de `reglages.md` au mainteneur).
+(question 6 de `reglages.md`, tranchée par le mainteneur : le code du jeu ne change pas un
+réglage en pleine partie, DEC-108).
 
 Ce qui fait défaut chez Unreal et ce qui le remplace : une pile mémoire dont une donnée
 peut survivre à sa marque sans que rien ne le voie (`MEM-F6`, CL-12) ; ici c'est une erreur
@@ -1351,8 +1484,8 @@ threads, ni message aux abonnés).
   `memory.pressure.idle_poll_max_ms` (10 s), et revient à 1 s dès que le moteur se réveille
   ou que le niveau change. La même lecture relit `memory.allowed_bytes` (§6.3). Au repos, cela fait **0,1 réveil par
   seconde**. La source d'événements du système ferait 0 : c'est une crate-frontière que ce
-  design ne demande pas (on peut faire autrement, DEC-083), posée au mainteneur comme
-  question (§13, question 8).
+  design ne demande pas (on peut faire autrement, DEC-083). Le mainteneur a retenu la
+  lecture, sans aucun `unsafe` (DEC-108, question 8 du §13).
 - **Une pression simulée : un seul moyen** (accord avec `reglages.md` §3.6). `t3dd_alloc`
   garde **une** valeur de remplacement (`simulate_pressure`). `memory.pressure.simulate
   {level}` est un **alias** de `setting.fact.simulate {facts: {"memory.pressure": level}}` :
@@ -1458,7 +1591,7 @@ Défauts locaux relevés par les specs :
 | `MEM-F12` un nœud par message dans les files | `BoundedQueue` à tableau fixe | test : 10⁶ messages, zéro allocation |
 | `MEM-F13` table à chaînage, surcoût par élément | `FastMap` | `prep-memoire` F |
 | `MEM-F14` pression lue mais inexploitée | §6.4 | test : pression simulée par `memory.pressure.simulate`, étape `trim` de chaque module en marche appelée |
-| `BLD-F1` en-têtes publics larges : un changement du socle recompile presque tout | `t3dd_base` sans aucune dépendance, API stable et sans générique lourd ; dépendances publiques déclarées et contrôlées (`public-deps`) ; la mesure « socle » est léguée à ce design | mesure « socle » de `dev.build_time.measure` (§12, seuil proposé : < 20 s), publiée au rapport de P1 |
+| `BLD-F1` en-têtes publics larges : un changement du socle recompile presque tout | `t3dd_base` sans aucune dépendance, API stable et sans générique lourd ; dépendances publiques déclarées et contrôlées (`public-deps`) ; la mesure « socle » est léguée à ce design | mesure « socle » de `dev.build_time.measure` (§12), publiée au rapport de P1 ; aucun seuil promis avant cette mesure, le rapport en propose un au mainteneur (DEC-111) |
 | `BLD-F2` génération de code de réflexion, étape séparée et bloquante | aucune étape avant compilation : la réflexion par macros dérivées (`ecs.md`) ; la liste des modules générée par une commande, versionnée, jamais pendant le build (EX-7) | `crate-graph` : aucun script de build sans justification ; `project.module.check` |
 | `BLD-F4` cycles tolérés | aucun, y compris entre modules (`requires` sans cycle) | `crate-graph` |
 | `BLD-F9` règles de build en code | métadonnées de module en données, lues sans rien exécuter | `project.module.check` |
@@ -1515,7 +1648,7 @@ quand même, lues dans leurs sources :
 |-----------------------------------------------------|--------------------------|---------------------------------------|
 | Des modules qu'on éteint : un module éteint est gratuit, ne récupère aucun code, et une demande qui le vise est refusée avec un code (`docs/references/trillion3d-niveaux-de-rendu.md`, « Modules ») | **dépassé** : en natif, un module non choisi n'est même pas compilé ; un module éteint n'a aucun système ni mémoire ; la réponse « éteint » est un code stable (`commandes.md`) | test « module éteint » ; `project.module.check_presence` |
 | Un module actif par défaut que l'hôte peut couper (le module de mesure du matériel, même étude) | **retenu** : `active-by-default` par module, que l'auteur retire | `project.create` : test du jeu par défaut |
-| La bibliothèque de maths calcule au bit près comme le moteur web (source, `packages/math/rust`) | **retenu comme voie exacte**, si la mesure et la licence le permettent (§3.11, §13) | `prep-maths` Q-M2 |
+| La bibliothèque de maths calcule au bit près comme le moteur web (source, `packages/math/rust`) | **retenu comme voie exacte**, si la mesure la garde : son code est alors versé dans `t3dd_math`, sous nos noms (DEC-109, §3.11.4) | `prep-maths` Q-M2 ; test bloquant des valeurs de référence (§12) |
 
 **Ce que la bibliothèque de maths de Trillion3D tiendrait d'Unreal (DEC-071, T3D-10).** Vérifié
 le 2026-11-17 au commit `4daee7ff4c` : aucune étude du dépôt ne la couvre ; une recherche dans
@@ -1524,8 +1657,9 @@ noms de types ou de modules ; les origines qu'elle déclare sont des algorithmes
 fonctions transcendantes de fdlibm (Sun Microsystems), les générateurs xorshift, le hachage
 Murmur3, la suite de Sobol brouillée d'Owen, la normale de Newell. Elle se range donc « du
 mainteneur » au sens de DEC-073, ce que dit déjà DEC-077 (« la lecture n'a rien trouvé
-d'Unreal »). Si la question 1 du §13 la fait entrer, une étude par un lecteur de spec la
-classera élément par élément avant le lot L2.
+d'Unreal »). Si `prep-maths` la retient, son code est versé (DEC-109) : une étude par un
+lecteur de spec classera, élément par élément, ce que le lot L2 versera, avant que L2
+commence (§3.11.4, point 3).
 
 ### Export web
 
@@ -1572,17 +1706,20 @@ déclare** : la façade pour `journal.*`, `memory.*`, `error.*`, `name.*`, `engi
 | `module.enable` | `control` | `name`, `dry_run` | modules allumés, dans l'ordre | accepté à la frontière de commandes : `prepare` en tâche de fond, puis `install` au nœud S3 du point de service qui suit (§3.7) | `module.started` |
 | `module.disable` | `control` | `name`, `cascade`, `dry_run` | modules éteints, dans l'ordre | accepté à la frontière de commandes : `stop` au nœud S3 du point de service qui suit | `module.stopped` |
 | `project.create` | `persist` | `path`, `host`, `platform`, `modules` (option, sinon le jeu par défaut) | manifeste écrit, liste générée | crée un projet | `project.created` |
-| `project.module.add` | `persist` | `name`, `only_in` (`all` par défaut, ou `development` : §3.2), `dry_run` | modules ajoutés (requis compris), liste régénérée | édite le manifeste du jeu | `project.module.changed` |
-| `project.module.remove` | `persist` | `name`, `dry_run` | modules retirés, ce qui les nommait dans le projet | édite le manifeste du jeu ; récupérable (copie du manifeste) | `project.module.changed` |
-| `project.module.suggest` | `observe` | — | modules inutiles, modules manquants, liste non régénérée, raisons (§3.10) | aucun | — |
+| `project.module.list` | `observe` | jeu visé ; `filter` (option : pris, non pris, par défaut, conseillés) | chaque module du catalogue (`t3dd.modules.v1`) : description, pris ou non par le projet, marque `only_in`, requis par quels modules pris, pris par défaut dans un nouveau projet, hôtes et plateformes, chantier ; et, si un hôte du projet tourne, son état (`module.list`) | aucun ; c'est la liste que montre la fenêtre des modules de l'éditeur (DEC-110) | — |
+| `project.module.describe` | `observe` | jeu visé, `name` | la ligne de `project.module.list`, plus `requires`, `provides`, domaines de commandes, et les conseils de `project.module.suggest` qui le concernent | aucun | — |
+| `project.module.add` | `persist` | `name`, `only_in` (`all`, `test` ou `development` ; sinon la marque par défaut du module, `default-only-in`, à défaut `all` : §3.2), `dry_run` | modules ajoutés (requis compris), liste régénérée | édite le manifeste du jeu | `project.module.changed` |
+| `project.module.remove` | `persist` | `name`, `cascade`, `dry_run` | modules retirés, dans l'ordre ; ce qui les nommait dans le projet | édite le manifeste du jeu ; refuse si un module pris le requiert (la réponse les nomme), ou, avec `cascade`, les retire aussi ; récupérable (copie du manifeste) | `project.module.changed` |
+| `project.module.set` | `persist` | `name`, `only_in` (`all`, `test`, `development`), `dry_run` | marque appliquée, options du jeu et liste régénérées | fait passer un module pris d'une marque à l'autre (§3.2) ; refuse ce que `project.module.check` refuserait, un module requis par un module de marque plus large (la réponse les nomme) ; récupérable | `project.module.changed` |
+| `project.module.suggest` | `control` (lance `cargo`, `commandes.md` §3.4) | — | modules inutiles, modules manquants, liste non régénérée, raisons (§3.10) ; à part, pour information, les modules pris par défaut dans un nouveau projet et absents de celui-ci (§3.2) | aucun | — |
 | `project.module.generate` | `persist` | jeu visé | `engine_modules.rs` écrit (modules présents et annuaire) | génère | — |
-| `project.module.check` | `observe` | jeu visé | écarts entre la liste et le graphe | aucun | — |
+| `project.module.check` | `control` (lance `cargo`, `commandes.md` §3.4) | jeu visé | écarts entre la liste et le graphe | aucun | — |
 | `project.module.export_catalog` | `persist` | — | catalogue `t3dd.modules.v1` écrit | tiré des manifestes du dépôt du moteur | — |
-| `project.module.check_presence` | `observe` | binaire (chemin) | marque de construction lue dans le binaire ; modules présents, absents, intrus ; empreinte du graphe recalculée pour les options et la cible de la marque (§3.6, §12) | aucun | — |
+| `project.module.check_presence` | `control` (lance `cargo`, `commandes.md` §3.4) | binaire (chemin) | marque de construction lue dans le binaire ; modules présents, absents, intrus ; textes des commandes présents ou non (`t3dd-test`) ; empreinte du graphe recalculée pour les options et la cible de la marque (§3.6, §12) | aucun | — |
 | `dev.math_api.check`, `dev.math_usage.measure` | `observe` | — | signatures fautives ; appels par crate | aucun (§3.11.4) ; fournisseur `xtask` | — |
 
 **Écrire un fichier garde la copie précédente** (règle de `commandes.md` `1a9ad54`, §3.4.1) :
-`project.create`, `project.module.add`, `project.module.remove`, `project.module.generate` et
+`project.create`, `project.module.add`, `project.module.remove`, `project.module.set`, `project.module.generate` et
 `project.module.export_catalog` écrivent par `PersistCtx::replace_file` ; `backup.list` et
 `backup.restore` rendent la version d'avant. Le fichier du journal (`journal.file`) est un
 ajout, pas un remplacement : il n'en relève pas.
@@ -1602,6 +1739,17 @@ portée « moteur » est le défaut que tout réglage a ; chaque réglage nomme 
 source ; un réglage « à clé » (`<canal>`, `<nom>`) se déclare une fois pour toutes ses clés.
 Ces réglages forment l'ensemble `EngineCoreSettings` que la façade déclare pour les crates de
 couche 0 (§3.7) ; c'est la façade qui leur passe des valeurs ordinaires.
+
+**La cadence du monde (DEC-116).** Le monde d'un nouveau jeu avance 120 fois par seconde
+(défaut de `frame.md`, réglable). Aucun défaut de ce design n'est exprimé à 60 Hz, en nombre
+de pas par seconde ni en durée de pas : aucun ne change. Ce qui suit le pas le suit de
+lui-même : le budget d'`install`, `settings_changed` et `stop` reste un quart du pas
+(`module.install_budget_fraction`), soit environ 2,1 ms à 120 pas par seconde au lieu de
+4,2 ms à 60 — `bench/demarrage` dit si les modules de `p1-simulation` y tiennent ; et les
+points de service, où le journal se vide et où le conducteur lit la pression publiée, sont
+deux fois plus fréquents : les anneaux du journal se vident plus souvent, rien ne grossit.
+La lecture de la pression garde son propre intervalle, en millisecondes, indépendant de la
+cadence.
 
 | Réglage | Type | Défaut, et d'où il vient (`origin`) | Bornes | Unité | Portée | Prise d'effet | Valeur par niveau de rendu |
 |---------|------|-------------------------------------|--------|-------|--------|:---:|----------------------------|
@@ -1659,8 +1807,32 @@ Constantes gardées en dur :
 
 ### Dans l'éditeur
 
-Sans objet : P1 précède le premier éditeur (P3b, DEC-063). Le panneau « mémoire et
-modules » viendra avec P3c ; il n'appellera que les commandes ci-dessus.
+P1 précède le premier éditeur (P3b, DEC-063) : rien n'y est livré par ce design. Deux
+choses y viendront, et n'appelleront que les commandes ci-dessus.
+
+**La fenêtre des modules : exigence pour `editeur.md` (P3b), DEC-110.** Le mainteneur veut
+qu'un projet choisisse ses modules dans une fenêtre de l'éditeur, qui les liste avec un
+interrupteur chacun. Ce que `editeur.md` doit tenir :
+
+| Ce que fait la fenêtre | Commande derrière (règle n°3 : aussi depuis un terminal, par MCP et par UTCP) |
+|------------------------|------------------------------------------------------------------------------|
+| lister les modules du moteur, avec leur description, pris ou non, pris par défaut, requis par qui, hôtes, plateformes, chantier ; filtrer | `project.module.list` (et `project.module.describe` pour le détail d'un module) |
+| **l'interrupteur** : prendre un module dans le projet | `project.module.add` (requis compris ; `dry_run` pour montrer avant le clic ce qui viendra avec lui) |
+| **l'interrupteur** : retirer un module du projet | `project.module.remove` (refus qui nomme les modules qui le requièrent, ou `cascade` ; `dry_run` pour montrer ce qui partira) |
+| la marque `all`, `test` ou `development`, qui décide de ce qui reste en « test » et en « production » (§3.2, DEC-113) | `project.module.add {name, only_in}` à la prise, `project.module.set` ensuite |
+| l'état d'un module dans l'hôte en marche : absent, éteint, allumé ; l'allumer, l'éteindre sans le retirer du projet | `module.list`, `module.describe`, `module.enable`, `module.disable` |
+| les conseils : modules pris qui ne servent pas, modules qui manquent à une scène, modules par défaut absents (§3.10) | `project.module.suggest` |
+| se mettre à jour quand un autre outil change les modules | sujets `project.module.changed`, `module.started`, `module.stopped` |
+
+Derrière la fenêtre, **la liste générée par l'outil** (§3.6) : un clic édite le manifeste du
+jeu et régénère `engine_modules.rs`, **sans recompiler le moteur** ; seul le jeu (et
+l'éditeur du projet, construit avec les modules du projet : `modules-et-build` Q-8) se
+relie. La fenêtre dit qu'un nouveau lien est nécessaire pour qu'un module pris ou retiré
+prenne effet dans l'éditeur en marche ; comment l'éditeur se relie et se relance, c'est
+`editeur.md` qui le conçoit. La fenêtre a nos noms et suit le style de l'éditeur web
+(DEC-081). Aucune action de la fenêtre n'existe sans sa commande.
+
+**Le panneau « mémoire »** viendra avec P3c ; il appellera `memory.*` et `journal.*`.
 
 ## 10. Stack et dépendances
 
@@ -1710,6 +1882,28 @@ notification de ressource mémoire (appels `unsafe`, §6.3 et §6.4).
 
 Aucun écart à la stack imposée : mimalloc, bumpalo, glam et wide sont retenus. Un écart ne
 viendrait que des règles de §3.11 et de `prep-memoire` Q-A1, chiffres à l'appui.
+
+**La bibliothèque de maths de Trillion3D n'est pas dans cette table** (DEC-109) : ce n'est
+jamais une dépendance. Si `prep-maths` la retient, son code est versé dans `t3dd_math`
+(§3.11.4) et devient du code du moteur ; il n'ajoute aucun paquet au fichier de
+verrouillage, et `cargo-deny` n'a rien à en dire. La crate `trillion3d-math` n'est liée que
+par les projets de banc hors du workspace (`prep-maths`, et celui qui produit les valeurs de
+référence de la voie exacte).
+
+**Les features de ce design (DEC-117).** `counting` (`t3dd_alloc`), `deterministic`
+(`t3dd_math`), `instrumentation-on-demand` (`t3dd_profiling`, lot LT), et, dans un jeu,
+`t3dd-development` et `t3dd-test` (§3.2) : **aucune n'est propre à une plateforme**, toutes
+compilent sur macOS, Linux et Windows. Les dépendances limitées à un système (`sysctl`,
+`page_size`, `sysinfo`, `raw-cpuid`) le sont par une cible (`[target.'cfg(…)'.dependencies]`),
+pas par une feature : elles n'entrent pas dans la règle.
+
+**La toolchain (DEC-118).** Les résolutions et les essais de ce design ont été faits avec
+1.99.1. La toolchain passe à Rust 1.100 par le lot `lot/P1-toolchain-1-100`, avant tout lot
+de ce design : le lot L0 refait la résolution et le contrôle `cargo-deny` des dépendances
+ci-dessus avec 1.100, et corrige une version si la résolution change ; les essais compilés
+(§6.1, §10) sont repris par les tests des lots L3 et L7 (le test de compilation qui doit
+échouer, la déclaration de l'allocateur global sous `unsafe_code = "forbid"`), donc sous
+1.100.
 
 **Les trois critères de DEC-102, par choix.** Pour les maths, la table complète est en
 §3.11.1. Pour les autres :
@@ -1809,6 +2003,11 @@ Bibliothèques retenues qui contiennent du `unsafe` :
 | **Forcer mimalloc à rendre (`mi_collect`) par une crate-frontière dès P1** | rendre tout de suite | appel C donc `unsafe` ; sa nécessité n'est pas établie (Q-A3) |
 | **`tracing` comme journal du moteur** | standard de l'écosystème | formatage et allocations chez les abonnés courants, génériques lourds à la compilation ; un raccord froid suffit pour les bibliothèques tierces |
 | **Noms internés insensibles à la casse, en double table** | comme chez Unreal | double mémoire et double recherche (`core-memoire-conteneurs.md` §12) ; normaliser à la surface suffit |
+| **Publier la bibliothèque de maths de Trillion3D sous une licence permissive et la prendre en dépendance** (conseil de la quatrième passe, question 1 du §13) | une version fixée, une seule crate qui en dépend | le mainteneur a choisi de la verser (DEC-109) : le code entre sous nos noms et nos règles, chaque emprunt relu, aucune dépendance hors du dépôt, et rien de ce qu'elle tiendrait d'Unreal ne peut entrer par une mise à jour (§3.11.4) |
+| **Une seule option `t3dd-development` pour tout ce qui ne va pas dans le jeu livré** (quatrième passe) | une marque à deux valeurs, plus simple | ne distingue pas les deux sorties « test » et « production » de DEC-113 : le pilotage (`link`) doit rester dans un jeu de test et partir d'un jeu de production ; d'où la marque `test` et l'option `t3dd-test` (§3.2) |
+| **Une option du jeu par module marqué** (`t3dd-dev-<module>`, envisagée à la cinquième passe) | ajuster chaque préparation module par module | la marque, changée par `project.module.set` ou dans la fenêtre des modules, ajuste déjà module par module ; une option par module multiplie les combinaisons à construire et à prouver (DEC-099) pour un réglage que la marque tient (`commandes.md` §3.2.3) |
+| **Promettre des temps de compilation avant la mesure** (conseil de la quatrième passe, question 5 du §13) | un objectif écrit dès le design | sans mesure sur du vrai code, un chiffre n'est qu'une supposition ; le mainteneur veut le plus rapide possible, avec des seuils fixés au rapport de P1 après la première mesure (DEC-111) |
+| **Laisser la lumière indirecte hors du jeu de modules par défaut** (conseil de la quatrième passe, question 6 du §13) | le module le plus coûteux pour la carte graphique | le mainteneur la prend par défaut (DEC-112) : l'image est plus belle sans réglage ; l'auteur la retire d'une commande ou d'un clic s'il n'en veut pas |
 
 ## 12. Plan de tests et de mesures
 
@@ -1830,13 +2029,14 @@ Bibliothèques retenues qui contiennent du `unsafe` :
 | vidage des caches | allouer, libérer, `memory.trim`, puis `memory.status` | test | le résident baisse de ce que les propriétaires disent avoir rendu, à la purge de l'allocateur près |
 | pression | `memory.pressure.simulate warning` | test | étape `trim` de chaque module en marche appelée ; arènes ramenées à leur plus haut niveau ; événement émis |
 | module éteint (DEC-101) | `module.disable` d'un module témoin, puis `memory.tag.list`, liste des systèmes | test | ses étiquettes à zéro, aucun système ordonnancé |
-| module non choisi (DEC-101) : **preuve première** | `p1-simulation` construit avec et sans un module, et avec et sans l'option `t3dd-development` ; `project.module.check_presence` lit dans **chaque binaire construit** sa marque de construction (§3.6 : modules, options, cible, empreinte du graphe), puis recalcule le graphe résolu par `cargo metadata` pour ces options (`--features`, `--no-default-features`) et cette cible (`--filter-platform`) — `cargo metadata` ne prend pas de profil, et n'en a pas besoin : un profil ne choisit aucune dépendance (§3.2). Une crate absente de ce graphe n'est pas compilée pour ce build, donc pas dans l'exécutable | contrôle de `tools/check.sh` (lot LT) | marque présente et empreinte égale ; le module non choisi est absent de la marque et du graphe ; chaque module choisi est présent ; un binaire dont la marque ne correspond pas est refusé |
+| module non choisi (DEC-101) : **preuve première** | `p1-simulation` construit avec et sans un module, et dans les trois sorties (développement : `t3dd-development` ; « test » : `t3dd-test` seule ; « production » : aucune des deux, §3.2, DEC-113) ; `project.module.check_presence` lit dans **chaque binaire construit** sa marque de construction (§3.6 : modules, options, cible, empreinte du graphe), puis recalcule le graphe résolu par `cargo metadata` pour ces options (`--features`, `--no-default-features`) et cette cible (`--filter-platform`) — `cargo metadata` ne prend pas de profil, et n'en a pas besoin : un profil ne choisit aucune dépendance (§3.2). Une crate absente de ce graphe n'est pas compilée pour ce build, donc pas dans l'exécutable | contrôle de `tools/check.sh` (lot LT) | marque présente et empreinte égale ; le module non choisi est absent de la marque et du graphe ; chaque module choisi est présent ; un module marqué `test` est absent de la sortie « production », un module marqué `development` des sorties « test » et « production » ; textes des commandes présents avec `t3dd-test`, absents sans ; un binaire dont la marque ne correspond pas est refusé |
 | module non choisi : **contrôle second** | la table des symboles du binaire en profil `profiling` (mêmes optimisations que `release`, symboles gardés) | même contrôle | ce qu'il ajoute : il confirme que le code d'un module **choisi** est bien là et attribue la taille par crate ; il ne prouve jamais une absence (l'édition de liens peut vider les symboles d'un module présent) |
 | poids d'un module ; poids de l'annuaire | taille de l'exécutable `release` de `p1-simulation` avec et sans le module ; taille des données de l'annuaire | relevé du rapport de P1 ; la mesure officielle est en P7 (`bench/build-application`) | publié, pas de seuil |
 | ordre de démarrage | modules témoins avec `requires` ; ordre relevé sur 100 lancements, avec des `prepare` de durées tirées au hasard ; démarrage qui échoue au milieu | test | même ordre à chaque lancement : rang puis nom ; arrêt dans l'ordre inverse du tri ; mêmes registres et même monde quel que soit l'ordre des fins de `prepare` ; échec : arrêt de ceux déjà démarrés |
 | budget de démarrage (`modules-et-build` Q-7) | durée des étapes `declare`, `prepare` et `install` sur `p1-simulation` ; durée de chaque `install` face à sa fraction de pas | banc annoncé `bench/demarrage` (une ligne JSON de l'exemple suffit en P1) | **sur la machine de référence seulement** : 20 ms proposés ; ailleurs, publié sans seuil (la durée dépend de la machine, DEC-105) |
 | enveloppes des maths sans coût | les boucles M1 à M11 avec nos types et avec glam directement ; code machine de fonctions témoins | banc annoncé `bench/maths-enveloppe` ; test | dans le bruit ; même nombre d'instructions |
-| EX-10 | `dev.build_time.measure` : froid, incrémental (`t3dd_engine`), socle (`t3dd_base`, dépendants permis), sans changement ; plus une charge qui relie `p1-simulation` | outillage de P0, rapport de P1 | proposés : C-1 < 5 s ; socle < 20 s ; sans changement < 0,5 s ; froid < 90 s (profil dev, machine au repos) — confirmés ou corrigés par la première mesure |
+| EX-10 | `dev.build_time.measure` : froid, incrémental (`t3dd_engine`), socle (`t3dd_base`, dépendants permis), sans changement ; plus une charge qui relie `p1-simulation` ; toolchain 1.100 (DEC-118) | outillage de P0, rapport de P1 | **aucun seuil promis avant la mesure** (DEC-111) : objectif, le plus rapide possible ; C-1 (5 s en incrémental) reste le critère du brief ; les autres seuils (socle, sans changement, froid) sont proposés au mainteneur par le rapport de P1, après la première mesure sur du vrai code |
+| voie exacte des maths (si `prep-maths` la retient) | chaque fonction de `exact` sur les valeurs de référence produites par le moteur web au commit du versement (§3.11.4, point 6) | test bloquant de `t3dd_math` | 100 % de résultats identiques au bit près |
 | maths | banc préparatoire | `bench/prep-maths` | règles de §3.11 |
 | mémoire | banc préparatoire | `bench/prep-memoire` | règles de §6, §3.5 et §10 |
 
@@ -1884,6 +2084,30 @@ l'installation de l'allocateur, la liste générée des modules, `memory.*`, `jo
 `module.*`.
 
 ## 13. Écarts, risques, questions ouvertes
+
+### Réponses du mainteneur (2026-11-17) : ce qui a changé, et où
+
+Le mainteneur a répondu aux neuf questions de ce design (DEC-108 à DEC-112) ; d'autres
+réponses du même jour touchent aussi ce design (DEC-113, DEC-116 à DEC-118). Chaque réponse
+est écrite sous sa question, plus bas. Le design reste soumis : il sera représenté avec les
+résultats de ses bancs préparatoires (DEC-107), et ses `[à mesurer]` restent ouverts.
+
+| Réponse | Ce qu'elle change | Sections touchées |
+|---------|-------------------|-------------------|
+| Q1 → DEC-109 : la bibliothèque de maths de Trillion3D, si `prep-maths` la retient, est **versée** dans `t3dd_math`, pas publiée ni prise en dépendance | ce que verser veut dire (sept points), règles de Q-M1 et Q-M2, test des valeurs de référence, aucune dépendance | §3.11 (en tête, 3.11.1, 3.11.2, 3.11.3, 3.11.4), §4 (`exact`), §8 (notions de Trillion3D), §10, §11, §12, §14 (L2) |
+| Q2 → DEC-108 : conseil suivi, le moteur conseille dans les deux sens | §3.10 n'est plus une proposition | §3.10 |
+| Q3 → DEC-110 : une fenêtre de l'éditeur liste les modules, un interrupteur chacun, chaque clic est une commande | exigence pour `editeur.md` ; commandes `project.module.list`, `project.module.describe`, `project.module.set` ajoutées, `cascade` sur `project.module.remove` ; catalogue enrichi pour la fenêtre | §3.6, §9 (table et « Dans l'éditeur »), §14 (L8) |
+| Q4 → DEC-108 : les quatre crates acceptées | aucun changement de fond | en-tête, §3.1 |
+| Q5 → DEC-111 : aucun temps de compilation promis avant la mesure ; le plus rapide possible | les seuils proposés (socle, sans changement, froid) sont retirés ; le rapport de P1 les proposera | §2 (EX-10), §7 (`BLD-F1`), §11, §12 (EX-10) |
+| Q6 → DEC-112 : la liste conseillée, plus la lumière indirecte | la liste par défaut est écrite, lumière indirecte comprise, nommée par une ligne de table jusqu'à P10 | §3.2, §3.10, §9 (`project.module.suggest`), §11 |
+| Q7, Q8 → DEC-108 : conseils suivis | lecture de DEC-102 confirmée ; la pression se lit, sans `unsafe` | §3.11, §6.4 |
+| Q9 → DEC-108, avec DEC-113 : marque par module, posée par commande ; deux sorties d'un jeu livré, « test » et « production » | la marque a trois valeurs (`all`, `test`, `development`) et deux options du jeu (`t3dd-development`, `t3dd-test`) ; `link` pris avec la marque `test` (clé `default-only-in`) ; les explications des commandes suivent `t3dd-test` | §3.2, §3.6 (marque de construction, contrôles), §9, §11, §12, §14 (L8, LT) |
+| DEC-116 : le monde avance 120 fois par seconde | aucun défaut de ce design n'était à 60 Hz ; ce qui suit le pas est dit | §9 (« La cadence du monde ») |
+| DEC-117 : une feature propre à une plateforme le dit | aucune feature de ce design ne l'est ; le contrôle va au lot LT | §3.6 (contrôles), §10, §14 (LT) |
+| DEC-118 : Rust 1.100 | L0 refait la résolution et `cargo-deny` avec 1.100 | §10, §12, §14 (L0) |
+| demande de `reglages.md` (§3.6) : quatre faits « dossiers de l'utilisateur » | la façade les lit et les fournit avec les faits `os.*` | §3.7 (étape 1), §3.9, §13 (attentes de `reglages.md`) |
+| `scene.md` Q1 → DEC-108 : module `scene` au choix, pris par défaut | la réserve tombe | §3.2, §13 (attentes de `scene.md`) |
+| demandes de `commandes.md` à la même date (DEC-110, DEC-113, son §13) | `project.module.list`, `describe`, `set` ; clé `default-only-in` ; les explications des commandes rattachées à `t3dd-test`, et dites par `check_presence` ; classes de `suggest`, `check`, `check_presence` : `control`, puisqu'elles lancent `cargo`, un processus qui écrit sur le disque (décision de l'agent qui conduit) | §3.2, §3.6, §9 |
 
 **Écarts au brief.**
 
@@ -1948,6 +2172,7 @@ contrôles de §3.6 dans `dev.crate_graph.check` ; `dev.math_api.check` et
 | `reglages.md` 3 : `settings_changed` sur `RunningModule` | **acceptée** (§4) ; il tourne avec `trim`, en tâche de service |
 | `reglages.md` 4 : le contexte de démarrage donne le registre en lecture ; `StartOutput` publie les ensembles ; `stop` les retire | **acceptée** (§4) : ce contexte est `PrepareContext` depuis que `start` est coupé en `prepare` et `install` |
 | `reglages.md` 5 et 6 : faits du socle (système, architecture, puce, mémoire, page, profil, hôte) ; `HostProfile` et `HostKind` passés au `SettingsBuilder` | **acceptée** : la façade les réunit (la mémoire et la page par `read_machine_memory_facts`, les cœurs par `ordonnanceur.md`) |
+| `reglages.md` (après la porte, 2026-11-17, §3.6) : quatre faits « dossiers de l'utilisateur », `os.user_config_dir`, `os.user_data_dir`, `os.user_cache_dir`, `os.user_runtime_dir`, fournis par la façade avec les autres faits `os.*`, lus par la bibliothèque standard, sans `unsafe`, absents quand le système n'en donne pas | **acceptée** (§3.7, ordre de démarrage, étape 1) : la façade les lit une fois au démarrage et les passe au registre avec les autres faits du socle ; un dossier absent reste absent (chaque consommateur refuse d'écrire avec son propre code, comme `persist.no_data_dir` de `commandes.md`) ; `t3dd_command` peut retirer son repli dès L7 |
 | `reglages.md` 6 (`0ccf7b2`) : deux faits mémoire de plus, `memory.allowed_bytes` (relue à l'intervalle de la pression) et `memory.pressure` (poussée au registre quand elle change, sans seconde lecture) ; toute règle « par Gio » lit `memory.allowed_bytes` ; `memory.pressure.simulate` et `setting.fact.simulate` ne font qu'une chose | **acceptée en entier** (§6.3, §6.4, §9) : `memory.pressure.simulate` est un alias de `setting.fact.simulate` sur `memory.pressure` ; une seule valeur simulée, dans `t3dd_alloc`. Écart dit : sous Windows, la limite d'objet de tâche n'est pas lue en P1 (aucune interface sûre), la mémoire permise y vaut la physique et `memory.status` le dit |
 | `reglages.md` 8 (g) : `memory.cache_line_check` reçoit une origine | **retiré** (§9) : un contrôle d'une comparaison au démarrage n'a pas à s'éteindre |
 | `reglages.md` 7 : la table « Réglages » à sa forme (sources, prises d'effet, réglages à clé, `id.session_seed` en session, `math.deterministic` au build) | **acceptée** (§9) ; « un rédacteur pour chacun » se lit dans la colonne « Portée » |
@@ -1959,7 +2184,7 @@ contrôles de §3.6 dans `dev.crate_graph.check` ; `dev.math_api.check` et
 | `commandes.md`, version en cours : `SequencedRing`, `BoundedQueue`, `SessionCounter` pour les numéros d'invocation par source, `ContentHash` | **acceptée** (§3.3, §3.4) |
 | `ecs.md` (seconde passe, placement global affine) : `Mat3` (`f32`) à accesseurs publics, et le produit d'une `Mat3` par un décalage appliqué à une `WorldPosition` en `f64` | **acceptée** : `Mat3` stockée (`x_axis`, `y_axis`, `z_axis`, `from_cols_array`, `to_cols_array`) et `WorldPosition::offset_linear` (somme en `f64`) (§4) |
 | `scene.md` 1 et 2 : forme textuelle de `StableId` ; bit de poids fort à 0 pour une graine tirée ou fixée, 1 pour une identité dérivée | **acceptée** (§3.3) |
-| `scene.md` 3 : `t3dd_scene` sort du socle, module `scene` actif par défaut ; un moyen d'avoir un module en développement et absent d'un jeu livré | **acceptée**, sous réserve de la réponse du mainteneur (question 1 de `scene.md`) ; le moyen est conçu ici (§3.2 : option `t3dd-development` du jeu, `only_in = development`) ; la commande de livraison qui ne l'active jamais est à `application-native.md` (P7) |
+| `scene.md` 3 : `t3dd_scene` sort du socle, module `scene` actif par défaut ; un moyen d'avoir un module en développement et absent d'un jeu livré | **acceptée** ; le mainteneur a confirmé le module au choix pris par défaut (question 1 de `scene.md`, DEC-108) ; le moyen est conçu ici (§3.2 : marque `only_in`, options `t3dd-development` et `t3dd-test` du jeu, DEC-113) ; la commande de préparation d'un jeu livré, qui choisit la sortie « test » ou « production », est à `application-native.md` (P7) |
 | `scene.md` 4 : `scan_types`, liée par l'outil pour `project.module.suggest` | **acceptée, avec la précision de `scene.md` `35b7bf8`** (§3.10) : `scan_types(file: &[u8])` prend les octets ; `t3dd_project` lit le fichier et la lie |
 | `ecs.md` `15dd586` : `Mat3` et `WorldPosition::offset_linear` ; plafond de son journal de structure lu sur `memory.allowed_bytes` ; noms de son API changés (`EntityHandle`…) | **acceptée** : le fait est fourni par `t3dd_alloc` (§6.3) ; le seul nom de `ecs.md` cité ici est passé à `EntityHandle` (§3.3) |
 | `scene.md` 5 : `ContentHash` par morceaux | **acceptée** : `ContentHasher` (§3.4, §4) |
@@ -1995,22 +2220,43 @@ change pour l'auteur d'un jeu) :
    Apache-2.0), à une version fixée, et seul le module de maths en dépend ; (b) vous la versez
    dans ce dépôt comme une partie du moteur, sous nos noms et nos règles ; (c) on s'en passe et
    on réécrit chez nous le calcul identique au web.
+
+   **Réponse du mainteneur (2026-11-17, DEC-109)** : (b). Si le banc des maths la garde, il
+   la verse dans ce dépôt, dans `t3dd_math`, sous nos noms et nos règles, chaque emprunt relu
+   et rien de ce qu'elle tient d'Unreal ; elle n'est ni publiée sous licence libre ni prise
+   en dépendance (§3.11.4, « Verser »).
 2. **« On doit être intelligent »** (DEC-101). *Pour l'auteur d'un jeu* : le moteur lui dit
    quels modules il peut retirer pour un jeu plus léger, et lequel ajouter quand une scène en
    a besoin. (a) **recommandé** : les deux ; (b) seulement le module manquant, au chargement
    d'une scène ; (c) rien de plus que le jeu par défaut.
+
+   **Réponse du mainteneur (2026-11-17, DEC-108)** : (a). Le moteur conseille dans les deux
+   sens : retirer un module qui ne sert pas, ajouter celui qui manque (§3.10).
 3. **Comment un projet choisit ses modules.** *Pour l'auteur d'un jeu* : avec (a), ajouter un
    module, c'est une commande, et le moteur n'a pas à être recompilé ; avec (b), c'est cocher
    une option du moteur, qui se recompile à chaque changement. (a) **recommandé** : le jeu
    dépend des modules qu'il choisit, par une liste que l'outil `t3dd` génère ; (b) une option
    par module dans le moteur.
+
+   **Réponse du mainteneur (2026-11-17, DEC-110)** : (a), et dans l'éditeur, une fenêtre qui
+   liste les modules avec un interrupteur chacun. Derrière elle, la liste générée par
+   l'outil, sans recompiler le moteur ; chaque clic est une commande (§3.6, §9 « Dans
+   l'éditeur »).
 4. **Quatre parties de plus dans le socle et l'outillage.** *Pour l'auteur d'un jeu* : rien ne
    change dans ce qu'il écrit ; avec (a), une modification du cœur du moteur se recompile plus
    vite. (a) **recommandé** : les accepter ; (b) tout regrouper.
+
+   **Réponse du mainteneur (2026-11-17, DEC-108)** : (a). Les quatre crates sont acceptées :
+   `t3dd_collections`, `t3dd_journal`, `t3dd_module`, `t3dd_project`.
 5. **Les temps de compilation promis.** *Pour l'auteur d'un jeu* : c'est l'attente entre une
    modification et un moteur prêt à relancer. (a) **recommandé** : moteur complet en moins de
    90 s, cœur en moins de 20 s, une partie isolée en moins de 5 s, corrigés au rapport de P1
    sur la première mesure ; (b) n'en promettre qu'après la mesure.
+
+   **Réponse du mainteneur (2026-11-17, DEC-111)** : (b). Aucun temps n'est promis avant
+   d'être mesuré ; l'objectif est « le plus rapide possible ». Les seuils se fixent au
+   rapport de P1, après la première mesure, et lui sont soumis ; C-1 reste le critère du
+   brief (§12).
 6. **Les modules pris par défaut dans un nouveau projet.** *Pour l'auteur d'un jeu* : c'est
    ce qu'il a sans rien faire ; il retire ce dont il n'a pas besoin. (a) **recommandé** :
    fenêtre, entrées, carte graphique, shaders, rendu, géométrie, matériaux, éclairage,
@@ -2031,10 +2277,17 @@ change pour l'auteur d'un jeu) :
 
    (b) la même chose, avec la lumière indirecte prise par défaut (l'image est plus belle sans
    réglage, au prix de la carte graphique) ; (c) un jeu minimal où l'auteur ajoute tout.
+
+   **Réponse du mainteneur (2026-11-17, DEC-112)** : (b). La liste conseillée, plus la
+   lumière indirecte active par défaut ; l'auteur la retire s'il n'en veut pas. Jusqu'à son
+   arrivée en P10, c'est la table de §3.2 qui la nomme.
 7. **Lecture de DEC-102** (par l'agent qui conduit le chantier). *En mots simples* : on choisit
    une bibliothèque d'abord parce qu'elle sait faire tout ce dont le moteur aura besoin,
    ensuite parce qu'elle est la plus rapide, et on l'enferme derrière nos propres types pour
    pouvoir en changer sans toucher au reste. (a) **recommandé** : confirmer ; (b) préciser.
+
+   **Réponse du mainteneur (2026-11-17, DEC-108)** : (a). Lecture confirmée : capable
+   d'abord, puis rapide, toujours derrière nos types.
 8. **Être prévenu de la mémoire qui manque** (DEC-105, réveils au repos). *Pour l'auteur d'un
    jeu* : quand l'ordinateur manque de mémoire, le moteur libère ce qu'il garde en réserve. Il
    le découvre en regardant toutes les 1 à 10 secondes au repos (environ un réveil toutes les
@@ -2042,6 +2295,9 @@ change pour l'auteur d'un jeu) :
    demande une petite partie écrite avec le mot « non sûr » de Rust. (a) **recommandé** :
    regarder (aucune partie « non sûre » n'est nécessaire, DEC-083) ; (b) être prévenu, par une
    crate-frontière dédiée à ce seul appel.
+
+   **Réponse du mainteneur (2026-11-17, DEC-108)** : (a). Le moteur regarde lui-même la
+   pression mémoire, sans aucun `unsafe` (§6.4).
 
 9. **Un module présent pendant le développement, absent du jeu livré** (par exemple le
    document de scène, si un jeu livré ne charge que des données préparées : question 1 de
@@ -2051,6 +2307,11 @@ change pour l'auteur d'un jeu) :
    à chaque build (§3.2) ; (b) pas de module « seulement en développement » : un module
    pris l'est partout.
 
+   **Réponse du mainteneur (2026-11-17, DEC-108)** : (a). Une marque par module, posée par
+   commande. Elle sert aussi les deux sorties d'un jeu livré, « test » et « production »
+   (DEC-113) : la marque prend une troisième valeur, `test`, pour ce qui reste en test et part
+   en production, comme le pilotage et les explications des commandes (§3.2).
+
 À poser seulement selon les bancs : si mimalloc 3 ne rend pas 90 % de la mémoire libérée
 dans son délai de purge (Q-A3), une crate-frontière pour forcer le retour ; si l'allocateur
 du système égale mimalloc (Q-A1), garder ou non la dépendance imposée.
@@ -2059,21 +2320,21 @@ du système égale mimalloc (Q-A1), garder ou non la dépendance imposée.
 
 | Lot | Contenu | Fichiers possédés | Dépend de | Critère de fin |
 |-----|---------|-------------------|-----------|----------------|
-| L0 inscription | les quatre crates nouvelles, et `t3dd_link` (demande de `commandes.md` `1a9ad54`), inscrites au découpage ; les dépendances de ce design et celles de `commandes.md` (versions de son §10) déclarées pour le workspace | `tools/crates.tsv` (les cinq lignes), `docs/architecture/crates.md` (régénéré par `tools/gen-carte-crates.sh`), les sections « Foundation » et « Commands » de `[workspace.dependencies]` du `Cargo.toml` racine | design validé ; fait par l'agent qui conduit le chantier ou un implémenteur, avant les autres | `tools/check.sh` passe |
+| L0 inscription | les quatre crates nouvelles, et `t3dd_link` (demande de `commandes.md` `1a9ad54`), inscrites au découpage ; les dépendances de ce design et celles de `commandes.md` (versions de son §10) déclarées pour le workspace | `tools/crates.tsv` (les cinq lignes), `docs/architecture/crates.md` (régénéré par `tools/gen-carte-crates.sh`), les sections « Foundation » et « Commands » de `[workspace.dependencies]` du `Cargo.toml` racine | design validé ; le lot `lot/P1-toolchain-1-100` fusionné (DEC-118) ; fait par l'agent qui conduit le chantier ou un implémenteur, avant les autres | résolution et `cargo-deny` refaits avec Rust 1.100, versions de §10 corrigées si la résolution change ; `tools/check.sh` passe |
 | L1 base | handles et leur forme textuelle, `StableId`, `IdSource`, temps et `UtcClock`, erreurs, `EncodedArgs` et `ErrorMessage` | `crates/t3dd_base/**` | L0 | tests de §12 propres à la crate ; **aucune dépendance** |
-| L2 maths | nos types (stockés et enveloppes), projections, volumes et intersections, couleurs, suites, lots, voie exacte si retenue | `crates/t3dd_math/**` | L0 ; réponses de `prep-maths` | règles de §3.11 ; tests d'exactitude ; `bench/maths-enveloppe` dans le bruit |
+| L2 maths | nos types (stockés et enveloppes), projections, volumes et intersections, couleurs, suites, lots ; **si `prep-maths` retient Trillion3D, le versement** (DEC-109, §3.11.4) : le code des seules boucles retenues, sous nos noms, sur nos types, avec les valeurs de référence comme données de test | `crates/t3dd_math/**` (code versé et données de test compris) | L0 ; réponses de `prep-maths` ; pour le versement : l'étude élément par élément faite par un lecteur de spec et relue en conformité, et le commit de la source fixé | règles de §3.11 ; tests d'exactitude ; `bench/maths-enveloppe` dans le bruit ; pour le versement : test des valeurs de référence à 100 % au bit près, table du versement au rapport du lot (élément source, notre nom, classement, verdict), chaque ligne vérifiée par la relecture complète et la conformité, aucune dépendance vers `trillion3d-math` |
 | L3 mémoire | allocateur global, `WorkerArena` et `TaskScratch`, `FrameBuffer`, `Pool` par blocs, étiquettes, lectures de la machine (§6.3), pression et sa simulation, option `counting` | `crates/t3dd_alloc/**` | L1 ; réponses de `prep-memoire` | tests de §12 propres à la crate ; test de compilation qui doit échouer (E0521) ; lectures testées sur la CI des trois systèmes |
 | L4 collections | la crate entière, manifeste compris : `FastMap`, noms internés et `find_name`, `BoundedQueue`, `SpscRing`, `SequencedRing`, `InlineVec`, `BitSet`, `ContentHash` | `crates/t3dd_collections/**` | L0, L1, L3 | tests ; lecteurs concurrents et test `loom` de `SequencedRing` ; zéro allocation des files |
 | L5 journal | la crate entière, manifeste compris : `journal!`, anneaux par thread, service, historique numéroté, lecture, réveil au repos | `crates/t3dd_journal/**` | L4 | test « journal sans allocation » ; `bench/journal` |
 | L6 modules | la crate entière, manifeste compris : `PresentModule`, `KnownModule`, `ModuleDefinition`, déclarations, tri, démarrage en parallèle à sorties privées, allumage, état et historique | `crates/t3dd_module/**` | L1, L4 ; designs `ordonnanceur.md`, `ecs.md`, `frame.md`, `commandes.md`, `reglages.md` validés et leurs crates livrées | tests d'ordre (100 lancements), d'échec, de module éteint |
-| L7 façade | `t3dd_engine`, graine de session, faits de la machine poussés au registre, commandes de ce design, branchement de `p1-simulation` sur l'allocateur, la liste des modules et la marque | `crates/t3dd_engine/**`, `examples/p1-simulation/src/engine_modules.rs` (généré) | L5, L6, L8 ; l'exemple créé par le design qui le porte | C-2 (les deux tests) sur `p1-simulation` ; `project.module.check_presence` ; taille de l'annuaire relevée |
-| L8 projet | la crate entière, manifeste compris : logique des commandes `project.*` de l'outil `t3dd` (génération et vérification de la liste, marque de construction, catalogue, preuve de présence, suggestions) | `crates/t3dd_project/**` | L0, L1, L4 ; l'outil `t3dd` (`commandes.md`) pour s'y brancher | tests sur un jeu d'essai avec et sans un module, avec et sans l'option `t3dd-development` |
-| LT outillage | **le seul lot qui écrit `xtask/**` et `tools/check.sh`** (tranché avec `commandes.md`) ; il reçoit des autres designs des **demandes**, qu'il implémente : de ce design, les contrôles de §3.6 dans `dev.crate_graph.check`, `dev.math_api.check`, `dev.math_usage.measure`, la feature `instrumentation-on-demand` de `t3dd_profiling`, et l'étape qui lance `t3dd project.module.check` et `check_presence` sur `p1-simulation` ; de `commandes.md` (`1a9ad54`, §13) : les commandes `dev.*` déclarées avec sa macro, `cargo xtask catalog` et `cargo xtask call`, le portage de `bench/temps-de-build/measure.sh` (DEC-100) en `dev.build_time.run_series`, l'étape `command-parity`, la page `docs/manual/workspace-tools.md` mise à jour ; de `reglages.md` (son L5) : `dev.hardcoded.check` et les étapes `hardcoded` et `settings-coverage` ; de tout autre design, ce qu'il y inscrit de la même façon | `xtask/**`, `tools/check.sh`, `crates/t3dd_profiling/**`, `bench/temps-de-build/**`, `docs/manual/workspace-tools.md` | amendement validé de `docs/design/workspace.md` ; L0 ; pour chaque demande, le lot qui fournit ce qu'elle appelle (L7 et L8 pour l'étape `project.module.*`, L1 et L2 de `commandes.md` pour les commandes `dev.*`) | contrôles de §12 ; chaque étape demandée présente dans `tools/check.sh --help` et dans la CI |
+| L7 façade | `t3dd_engine`, graine de session, faits de la machine poussés au registre (dont les quatre dossiers de l'utilisateur, absents quand le système n'en donne pas), commandes de ce design, branchement de `p1-simulation` sur l'allocateur, la liste des modules et la marque | `crates/t3dd_engine/**`, `examples/p1-simulation/src/engine_modules.rs` (généré) | L5, L6, L8 ; l'exemple créé par le design qui le porte | C-2 (les deux tests) sur `p1-simulation` ; `project.module.check_presence` ; taille de l'annuaire relevée |
+| L8 projet | la crate entière, manifeste compris : logique des commandes `project.*` de l'outil `t3dd` (liste et description des modules pour la fenêtre de l'éditeur, ajout, retrait avec `cascade`, marque `only_in` à trois valeurs et marque par défaut d'un module, options `t3dd-development` et `t3dd-test`, génération et vérification de la liste, marque de construction, catalogue enrichi, preuve de présence, suggestions dont les modules par défaut absents) | `crates/t3dd_project/**` | L0, L1, L4 ; l'outil `t3dd` (`commandes.md`) pour s'y brancher | tests sur un jeu d'essai avec et sans un module, dans les trois sorties (développement, « test », « production ») ; chaque action de la fenêtre des modules (§9 « Dans l'éditeur ») jouée par sa commande |
+| LT outillage | **le seul lot qui écrit `xtask/**` et `tools/check.sh`** (tranché avec `commandes.md`) ; il reçoit des autres designs des **demandes**, qu'il implémente : de ce design, les contrôles de §3.6 dans `dev.crate_graph.check` (dont les marques `only_in` et la dépendance refusée vers `trillion3d-math`), le **contrôle des features propres à une plateforme** (DEC-117 : la marque du manifeste lue, la feature activée seulement sur ses plateformes dans `tools/check.sh` et la CI, toute autre feature construite sur les trois systèmes), `dev.math_api.check`, `dev.math_usage.measure`, la feature `instrumentation-on-demand` de `t3dd_profiling`, et l'étape qui lance `t3dd project.module.check` et `check_presence` sur `p1-simulation` ; de `commandes.md` (`1a9ad54`, §13) : les commandes `dev.*` déclarées avec sa macro, `cargo xtask catalog` et `cargo xtask call`, le portage de `bench/temps-de-build/measure.sh` (DEC-100) en `dev.build_time.run_series`, l'étape `command-parity`, la page `docs/manual/workspace-tools.md` mise à jour ; de `reglages.md` (son L5) : `dev.hardcoded.check` et les étapes `hardcoded` et `settings-coverage` ; de tout autre design, ce qu'il y inscrit de la même façon | `xtask/**`, `tools/check.sh`, `crates/t3dd_profiling/**`, `bench/temps-de-build/**`, `docs/manual/workspace-tools.md` | amendement validé de `docs/design/workspace.md` ; L0 ; pour chaque demande, le lot qui fournit ce qu'elle appelle (L7 et L8 pour l'étape `project.module.*`, L1 et L2 de `commandes.md` pour les commandes `dev.*`) | contrôles de §12 ; chaque étape demandée présente dans `tools/check.sh --help` et dans la CI |
 
 L1 et L2 partent en parallèle ; L3 attend L1 ; L4 attend L3 ; L5 attend L4 ; L8 attend L4.
 L6 et L7 attendent les autres designs de P1. **LT se livre en passes successives, jamais en
 parallèle avec lui-même** : une passe par groupe de demandes dont les dépendances sont
-fusionnées (d'abord les contrôles de §3.6 et la fédération `dev.*`, ensuite les étapes de
+fusionnées (d'abord les contrôles de §3.6, celui des features propres à une plateforme et la fédération `dev.*`, ensuite les étapes de
 `reglages.md`, enfin l'étape `project.module.*`), chacune partie de `develop` après la fusion
 de la précédente, sur sa propre branche.
 

@@ -4,7 +4,7 @@
 |---|---|
 | **Chantier** | P1 |
 | **Statut** | SOUMIS |
-| **Date** | 2026-11-17 (troisième passe, après la relecture de conformité du commit `35b7bf8` ; ce qui a changé à chaque passe est listé en §13 ; les choix marqués `[à mesurer : banc préparatoire, Q-SC…]` attendent le banc préparatoire, dont la table et les règles sont en §12, ceux marqués `[à mesurer : bench/…]` les bancs annoncés ; aucun point ne reste à accorder avec un autre design, §13) |
+| **Date** | 2026-11-17 (troisième passe, après la relecture de conformité du commit `35b7bf8` ; ce qui a changé à chaque passe est listé en §13 ; les choix marqués `[à mesurer : banc préparatoire, Q-SC…]` attendent le banc préparatoire, dont la table et les règles sont en §12, ceux marqués `[à mesurer : bench/…]` les bancs annoncés ; aucun point ne reste à accorder avec un autre design, §13 ; puis les réponses du mainteneur du 2026-11-17 reportées, DEC-108 et DEC-116, §13) |
 | **Specs d'entrée** | `docs/specs/core-modele-objet.md` (4.7 à 4.10, S12 à S16, §7, CL-21 à CL-35, `OBJ-F25` à `OBJ-F37`, EX-21 à EX-31, Q-15 à Q-22) ; `docs/specs/pilotage-et-automatisation.md` (EX-8, EX-10, EX-11, Q-3, Q-5, Q-10, Q-12) ; à connaître : `assets-registre-et-cook.md`, `assets-chargement-et-streaming.md`, `monde.md` ; étude `docs/references/trillion3d-actions-et-mcp.md` (§3.4, §4, §5) |
 | **Crates concernées** | `t3dd_scene` |
 | **Designs dont celui-ci dépend** | `ecs.md` (sa base : §3.15 ; `d26ac42`), `frame.md` (`d740c20`), `reglages.md` (`2b6b613`), `ordonnanceur.md` (`d740c20`), `core.md` (`d740c20`) et `commandes.md` (`1773564`) ; les sept designs de P1 sont soumis ensemble, leur accord conduit par l'agent du chantier (tour de clôture) et vérifié par les relectures de conformité, avec les treize points tranchés au tour d'accord final ; ce que ce design attend de chacun et lui fournit est en §13 |
@@ -206,9 +206,10 @@ commandes `scene.*` à vivre dans deux domaines.
 
 ### 3.2 Module au choix ou socle (DEC-101)
 
-**Le document de scène est un module, pas le socle**, sous réserve de la réponse du mainteneur
-(question 1 de §13 ; point 11 du tour d'accord : les sept designs l'écrivent ainsi ; `core.md`
-§3.2 l'a accepté sous la même réserve, `1d68a3f`). La raison : le socle est
+**Le document de scène est un module, pas le socle**, pris par défaut dans chaque nouveau
+projet : décidé par le mainteneur (question 1 de §13, DEC-108 ; point 11 du tour d'accord : les
+sept designs l'écrivent ainsi ; `core.md` §3.2 l'avait accepté sous cette réserve, `1d68a3f`).
+La raison : le socle est
 ce sans quoi « un projet n'a ni monde, ni boucle, ni pilotage ». Un projet sans document de
 scène a tout cela : il crée ses entités par code ou par commandes `entity.*`, et, à partir de P4,
 il charge des scènes **cuites** par le chargeur d'assets, qui ne dépend que du monde
@@ -860,7 +861,8 @@ règles :
 1. il est **écrit en pas** : chaque appel traite des blocs **un par un** et rend `Continue` dès que
    `should_yield()` le demande, sinon `Done` à la fin de sa tranche ; un bloc n'est jamais coupé ;
 2. la durée d'un pas est bornée par `tasks.background_step_budget_fraction` (`ordonnanceur.md`
-   §3.13 : un seizième de la période d'image visée, 1,04 ms à 60 images par seconde) : le test de
+   §3.13 : un seizième de la période d'image visée, environ 0,52 ms à 120 images par seconde,
+   1,04 ms à 60) : le test de
    `should_yield()` se fait **à chaque objet**, entre deux blocs (la règle de `ordonnanceur.md` :
    « au moins à chaque objet ou à chaque millier d'octets »), et un bloc se décode en quelques
    microsecondes `[à mesurer : banc préparatoire, Q-SC1]` ; un bloc plus gros
@@ -1856,7 +1858,7 @@ budget qui dépend de la cadence s'écrit en fraction du pas nominal de la piste
 | `scene.documents.limit` | entier | `machine = none` : 65 536 : une borne de sûreté contre une ouverture sans fin, pas une capacité ; aucune scène connue n'en approche, et la dépasser est une erreur nommée (`scene.too_many_documents`) | 1 024 à 16 777 216 | documents | moteur, projet ; auteur | immédiat | — |
 | `scene.projection.outbox_max_bytes` | entier ou `auto` | `derived(outbox_bytes, reads = ["memory.allowed_bytes"])` : un soixante-quatrième de la mémoire que le processus a le droit d'utiliser, au plus 64 Mio ; au-delà, reprojeter la cible depuis un instantané coûte moins que lui envoyer les paquets en retard. 1 Gio permis : 16 Mio ; 4 Gio et plus : 64 Mio ; `to_measure` (`bench/scene-document` B6) | 1 Mio à 4 Gio | octets par cible | moteur, projet ; auteur | immédiat | — |
 | `scene.edit.gesture_wait_ms` | entier | `machine = none` : 3 000 ; d'où il vient : la valeur de Trillion3D (étude §4.4), un indice à mesurer (T3D-9) ; un délai à l'échelle d'un geste humain, pas de la machine ; `to_measure` (`bench/scene-document` B6, attente des appels pendant un geste simulé ; puis P3b, gestes réels) | 0 à 60 000 | ms | moteur, session ; auteur | immédiat | — |
-| `scene.save.snapshot_budget_fraction` | réel | `machine = none` : 0,03 du pas nominal de la piste d'édition (à 60 pas par seconde, 0,5 ms ; à 240, 0,13 ms), dans le budget de la frontière de `commandes.md` ; `to_measure` (`bench/scene-document` B7) ; le reste passe aux lots de service | 0,001 à 0,5 | fraction du pas | moteur, projet ; auteur | immédiat | — |
+| `scene.save.snapshot_budget_fraction` | réel | `machine = none` : 0,03 du pas nominal de la piste d'édition (à 120 pas par seconde, le défaut d'un nouveau jeu (DEC-116), 0,25 ms ; à 60, 0,5 ms ; à 240, 0,13 ms), dans le budget de la frontière de `commandes.md` ; `to_measure` (`bench/scene-document` B7) ; le reste passe aux lots de service | 0,001 à 0,5 | fraction du pas | moteur, projet ; auteur | immédiat | — |
 | `scene.save.snapshot_page_objects` | entier | `machine = none` : 4 096 objets par page d'instantané : le grain de la copie avant écriture (§3.13) ; une page copiée coûte de l'ordre de quelques centaines de Kio `[à mesurer : bench/scene-document, B7]`, assez petit pour tenir dans le budget de la frontière, assez gros pour que la table des pages reste courte ; une taille de structure, pas de machine ; `to_measure` (B7) | 64 à 1 048 576 | objets | moteur, projet ; auteur | prochain enregistrement | — |
 | `scene.file.shard_warn_bytes` | entier | `machine = none` : 8 Mio : au-delà, un fichier se lit et se compare mal dans un éditeur de texte et dans git ; une affaire d'outils, pas de machine | 64 Kio à 1 Gio | octets | projet ; auteur | immédiat | — |
 | `scene.file.default_shard_count` | entier (puissance de deux) | `machine = none` : 256, à confirmer par Q-SC7 (tranches de l'ordre du mégaoctet pour 10⁶ objets) ; une disposition de fichiers du projet, identique pour tous ceux qui le partagent | 2 à 65 536 | tranches | projet ; auteur | à la commande `scene.layout.set` | — |
@@ -2045,7 +2047,7 @@ vectorisées) : bibliothèque éprouvée, sous `regex` et une grande part de l'�
 | B9 ouverture face à Unreal (règle 2) | la même scène de comparaison des deux côtés (les scènes `cmp-*` de P3, DEC-050 : un agent les prépare, le mainteneur lance Unreal) : temps de l'ordre d'ouverture à la scène complète et interactive, en édition (le niveau ouvert dans l'éditeur d'Unreal ; `scene.open {mode: "edit"}` ici) et en jeu (chargement du niveau jusqu'à la première image complète ; `scene.open {mode: "play"}`), médiane de 5 ouvertures, cache du système vidé, même machine | banc annoncé `bench/cmp-scene-files`, mesuré en P3 avec les scènes de comparaison, puis en P4 avec le format cuit | plancher : strictement plus rapide qu'Unreal, en édition et en jeu ; cible : deux fois plus rapide ; publié avec la mémoire par objet (B4) des deux côtés |
 | B11 enregistrement face à Unreal (règle 2) | la même scène de comparaison des deux côtés (10⁵ objets), un objet changé : temps de la commande d'enregistrement jusqu'à ce qu'elle rende la main, octets écrits, fichiers touchés, et si chaque côté synchronise ses fichiers (relevé par l'outil de traçage des appels système de la machine) ; puis tous les objets changés | `bench/cmp-scene-files`, avec B9 | plancher : strictement plus rapide qu'Unreal ; si les deux côtés ne synchronisent pas de la même façon, l'écart est publié avec ce que chacun synchronise, pour juger à garantie égale ; cible : deux fois plus rapide |
 | B12 fusion face à Unreal | **par construction**, pas par un banc : le format par défaut des documents d'Unreal est **binaire** (spec `core-modele-objet.md` 4.7, point 8) ; git ne fusionne pas un fichier binaire ligne à ligne : deux auteurs qui changent le même fichier ont un conflit entier, à trancher en prenant l'une des deux versions ; avec un fichier par objet de jeu, renommer un objet change le chemin de son fichier (spec 4.9), ce que git voit comme une suppression et un ajout. Ici, deux auteurs qui changent deux objets, ou deux champs d'un même objet, fusionnent ligne à ligne | banc préparatoire Q-SC5 (notre côté) ; la spec (le côté d'Unreal) | Q-SC5 : aucun conflit pour des objets disjoints dans au moins 99 % des essais (règle 5) |
-| B10 travail de fond en pas | sur un écran de chargement, puis pendant un rythme de 60 images par seconde : durée de chaque pas de décodage, retard du début d'étape, temps total de chargement à 1 travailleur et avec tous | `bench/scene-document` (avec la partie « fond » de `bench/ordonnanceur`) | aucun pas au-delà de `tasks.background_step_budget_fraction` de la période d'image hors des blocs déclarés gros ; aucun travail rangé à la famille de service pour trois dépassements ; temps de chargement sur écran de chargement au moins divisé par deux face à la seule famille de service (seuil de `ordonnanceur.md` §3.13) |
+| B10 travail de fond en pas | sur un écran de chargement, puis pendant un jeu qui tourne au pas par défaut d'un nouveau jeu (120 par seconde, DEC-116) et à 120 images par seconde : durée de chaque pas de décodage, retard du début d'étape, temps total de chargement à 1 travailleur et avec tous | `bench/scene-document` (avec la partie « fond » de `bench/ordonnanceur`) | aucun pas au-delà de `tasks.background_step_budget_fraction` de la période d'image hors des blocs déclarés gros ; aucun travail rangé à la famille de service pour trois dépassements ; temps de chargement sur écran de chargement au moins divisé par deux face à la seule famille de service (seuil de `ordonnanceur.md` §3.13) |
 
 **Tests unitaires et d'intégration** (dans la crate) :
 
@@ -2176,6 +2178,18 @@ interquartile des deux mesures s'écrit « dans le bruit » et ne tranche rien.
 
 ## 13. Écarts, risques, questions ouvertes
 
+### Réponses du mainteneur (2026-11-17) : ce qui a changé, et où
+
+Les sept questions ci-dessous (« Questions pour le mainteneur ») sont tranchées : le conseil est
+suivi partout (DEC-108). Aucune mesure n'est faite : les `[à mesurer]` restent.
+
+| Réponse | Ce qui a changé | Sections touchées |
+|---------|-----------------|-------------------|
+| Q1 : module au choix, pris par défaut | « sous réserve de la réponse » devient « décidé » | §3.2, §13 (écarts, points qui attendaient) |
+| Q2 à Q6 : valeur égale au défaut écrite ; chargement petit à petit ; chacun annule le sien ; la dernière modification l'emporte, contrôle à la demande ; un fichier sauf demande | rien dans le corps : c'était déjà le défaut écrit | §13 (points qui attendaient) |
+| Q7 : un champ ajouté prend le défaut, sans version | « question au mainteneur » devient « décidé » | §13 (écarts) |
+| DEC-116 : un nouveau jeu avance 120 fois par seconde | exemples de budget recalculés à 120 (instantané : 0,25 ms ; pas de fond : 0,52 ms à 120 images par seconde) ; B10 joué au pas par défaut et à 120 images par seconde ; les défauts restent des fractions du pas, inchangés | §3.12 (règle 2), §9 (`scene.save.snapshot_budget_fraction`), §12 (B10) |
+
 ### Troisième passe (2026-11-17) : la relecture de conformité de `35b7bf8`
 
 | Écart relevé | Ce qui a changé | Où |
@@ -2220,8 +2234,8 @@ la passe, lues sur `develop` : `core.md` `1d68a3f`, `reglages.md` `41e2b07` et `
 
 | Écart | Coût | Raison |
 |-------|------|--------|
-| `t3dd_scene` n'est pas dans le socle mais un **module** (`scene`), contre la première version de `core.md` §3.2 ; proposé au mainteneur (question 1), accepté sous réserve par `core.md` et `commandes.md` | un `ObjectRef` en chemin rend `module_absent` dans un projet sans le module | DEC-101 : un projet a monde, boucle et pilotage sans lui ; un jeu livré lira des scènes cuites (§3.2) |
-| Un champ ajouté ou retiré ne demande pas de version de type (§3.5) | une fenêtre où un défaut agit encore, dite et fermable par un geste | l'itération rapide de l'auteur d'un jeu (D10), sans retirer les valeurs gravées ; question 7 au mainteneur |
+| `t3dd_scene` n'est pas dans le socle mais un **module** (`scene`), contre la première version de `core.md` §3.2 ; proposé au mainteneur (question 1) et décidé par lui (DEC-108) ; `core.md` et `commandes.md` l'avaient accepté sous cette réserve | un `ObjectRef` en chemin rend `module_absent` dans un projet sans le module | DEC-101 : un projet a monde, boucle et pilotage sans lui ; un jeu livré lira des scènes cuites (§3.2) |
+| Un champ ajouté ou retiré ne demande pas de version de type (§3.5) | une fenêtre où un défaut agit encore, dite et fermable par un geste | l'itération rapide de l'auteur d'un jeu (D10), sans retirer les valeurs gravées ; décidé par le mainteneur (question 7, DEC-108) |
 | `T-CPU-2` (SIMD, MUST) n'est pas appliquée d'office : l'option `simd` de `toml_parser` et le découpage par `memchr::memmem` ne sont pris que si la règle 7 (§12) les retient | si la mesure les écarte, l'analyse du texte reste scalaire | ce sont les deux seules boucles vectorisables du module, et elles ne valent que si elles font gagner au-delà du bruit ; la décision est prise **avant la porte**, par le banc préparatoire, pas reportée |
 | Dépendances directes : `toml_parser`, `toml_writer` ; `zmij` et `memchr` selon la mesure | aucune crate de plus dans le graphe pour les deux premières (déjà sous `toml_edit`) ; `memchr` est déjà dans `Cargo.lock` | lecture en flux d'un format standard |
 
@@ -2359,15 +2373,16 @@ demande au lot qui le possède (§14).
 ### `[à accorder]` qui restent : aucun
 
 Il ne reste aucun point à accorder avec un autre design de P1. Ce qui attend encore attend une
-**mesure** ou le **mainteneur** :
+**mesure** ou une **documentation** ; ce qui attendait le **mainteneur** est tranché depuis le
+2026-11-17 :
 
 | Point | Ce qu'il attend |
 |-------|-----------------|
 | le format de lecture (TOML ou JSON Lines), le lecteur (`toml_parser` ou le nôtre), le formateur des flottants, le grain des tranches, la fusion, la taille des tranches, la synchronisation (`full` ou `once`) | une **mesure** : banc préparatoire `prep-scene-formats`, Q-SC1 à Q-SC7, règles 1 à 6 de la demande |
 | les vitesses (ouverture, édition, enregistrement, mémoire par objet, compositions, travail en pas) et le délai de la réservation | une **mesure** : `bench/scene-document`, B1 à B8 et B10 |
 | ouvrir plus vite qu'Unreal | une **mesure** : `bench/cmp-scene-files`, B9, sur les scènes de comparaison de P3 |
-| le module au choix plutôt qu'au socle | le **mainteneur** : question 1 |
-| les autres choix par défaut (valeurs gravées, apparition progressive, annulation d'un pas précis, dernière écriture qui gagne, une seule tranche par défaut, champ ajouté sans version) | le **mainteneur** : questions 2 à 7 |
+| le module au choix plutôt qu'au socle | **tranché** par le mainteneur (question 1, DEC-108) |
+| les autres choix par défaut (valeurs gravées, apparition progressive, annulation d'un pas précis, dernière écriture qui gagne, une seule tranche par défaut, champ ajouté sans version) | **tranchés** par le mainteneur (questions 2 à 7, DEC-108) |
 | la durabilité d'un renommage sur APFS après synchronisation du dossier | la **documentation d'Apple** (aucun banc ne la prouve) |
 
 ### Attendu des designs à venir
@@ -2395,6 +2410,9 @@ Recommandation en premier ; pour chacune, ce que le choix change pour l'auteur d
    passer ; (b) toujours présente.
    *Pour l'auteur d'un jeu :* avec (a), rien ne change pendant qu'il développe, et son jeu livré est
    plus léger ; avec (b), le jeu livré emporte de quoi éditer des scènes sans jamais s'en servir.
+
+   **Réponse du mainteneur (2026-11-17, DEC-108)** : conseil suivi, (a). Le document de scène est un
+   module au choix, pris par défaut dans chaque nouveau projet ; un jeu livré peut s'en passer.
 2. **Une valeur égale à la valeur par défaut : l'écrire dans le fichier, ou la laisser suivre le
    code ?**
    (a) **recommandé** — l'écrire : le fichier dit exactement ce qu'il y a ; si le moteur change un
@@ -2402,6 +2420,9 @@ Recommandation en premier ; pour chacune, ce que le choix change pour l'auteur d
    (b) ne pas l'écrire : fichiers plus courts, mais un changement de défaut change toutes ses scènes
    sans qu'il le voie.
    *Pour l'auteur d'un jeu :* avec (a), une scène ouverte dans un an est celle qu'il a laissée.
+
+   **Réponse du mainteneur (2026-11-17, DEC-108)** : conseil suivi, (a). Une valeur égale au défaut
+   est écrite dans le fichier.
 3. **Quand le jeu charge une grande scène, par défaut :**
    (a) **recommandé** — les objets apparaissent petit à petit, sans à-coup ; (b) tout d'un coup : la
    partie du jeu qui charge attend le temps de l'installer, le reste continue (adapté à un écran de
@@ -2409,18 +2430,27 @@ Recommandation en premier ; pour chacune, ce que le choix change pour l'auteur d
    partie du jeu est en pause, sinon le moteur charge petit à petit et le dit).
    *Pour l'auteur d'un jeu :* il peut choisir l'autre par un réglage ; la question porte sur le
    défaut d'un nouveau projet.
+
+   **Réponse du mainteneur (2026-11-17, DEC-108)** : conseil suivi, (a). Par défaut, une grande scène
+   se charge petit à petit ; le chargement d'un coup reste un réglage.
 4. **Annuler quand une personne et une IA travaillent sur la même scène :**
    (a) **recommandé** — chacun peut annuler une action précise ; si quelqu'un a modifié les mêmes
    choses depuis, l'annulation est refusée avec la liste de ce qui gêne ; (b) une seule pile : le
    dernier changement, quel qu'en soit l'auteur.
    *Pour l'auteur d'un jeu :* avec (a), son assistant IA ne peut pas défaire son travail en défaisant
    le sien.
+
+   **Réponse du mainteneur (2026-11-17, DEC-108)** : conseil suivi, (a). Chacun annule le sien ; une
+   annulation gênée par un changement plus récent est refusée avec la liste de ce qui gêne.
 5. **Deux personnes ou agents qui modifient en même temps :**
    (a) **recommandé** — la dernière modification d'un même réglage d'un même objet l'emporte, et
    celui qui veut être sûr de partir du bon état le demande (la commande est alors refusée si la
    scène a changé entre-temps) ; (b) exiger ce contrôle de toute IA.
    *Pour l'auteur d'un jeu :* avec (a), les outils restent simples ; (b) protège plus mais oblige
    chaque IA à relire avant chaque modification.
+
+   **Réponse du mainteneur (2026-11-17, DEC-108)** : conseil suivi, (a). La dernière modification
+   l'emporte ; le contrôle de l'état de départ se fait à la demande.
 6. **Les très grandes scènes :**
    (a) **recommandé** — un seul fichier tant que l'auteur ne demande pas de les répartir en plusieurs
    fichiers ; le moteur le lui propose au-delà d'une taille ; (b) répartir automatiquement au-delà
@@ -2428,6 +2458,9 @@ Recommandation en premier ; pour chacune, ce que le choix change pour l'auteur d
    *Pour l'auteur d'un jeu :* avec (a), rien ne bouge dans son dépôt sans qu'il l'ait demandé ; avec
    (b), il n'a rien à faire, mais un enregistrement peut un jour réécrire toute la scène en
    centaines de fichiers.
+
+   **Réponse du mainteneur (2026-11-17, DEC-108)** : conseil suivi, (a). Un seul fichier tant que
+   l'auteur ne demande pas de répartir ; le moteur le lui propose au-delà d'une taille.
 7. **Quand l'auteur ajoute une propriété à un de ses objets de jeu** (un nouveau champ à un
    composant), que deviennent ses scènes déjà écrites ?
    (a) **recommandé** — elles prennent la valeur par défaut de la nouvelle propriété, le moteur le dit
@@ -2440,6 +2473,10 @@ Recommandation en premier ; pour chacune, ce que le choix change pour l'auteur d
    exactes ; avec (b), quatre gestes à chaque fois, pour une garantie à peine plus forte (si l'on
    change le défaut d'une propriété qu'on vient d'ajouter avant d'avoir réenregistré ses scènes,
    celles-ci prennent le nouveau défaut, en le disant).
+
+   **Réponse du mainteneur (2026-11-17, DEC-108)** : conseil suivi, (a). Les scènes déjà écrites
+   prennent le défaut de la nouvelle propriété, le moteur le dit à chaque ouverture, et la valeur
+   est écrite au prochain enregistrement.
 
 ### Ce qui n'a pas pu être vérifié
 

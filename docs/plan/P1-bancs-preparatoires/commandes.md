@@ -10,7 +10,7 @@ du design, table « Choix tranchés par un banc préparatoire ») :
 |-----------------|------|-------------------|
 | forme du point d'entrée de l'hôte : A (bibliothèque standard seule), B (`mio` seul), C (`tokio` `current_thread`) | 1, 2, 4 | **la plus légère — A, puis B, puis C — qui tient les budgets de latence du design** : aller-retour d'un appel immédiat ≤ 100 µs au p50 et ≤ 500 µs au p99, réveil côté frame ≤ 5 µs au p99 sans verrou ni allocation ; la taille de l'exécutable, puis le build à froid, départagent ce qui est dans le bruit |
 | moyen de réveil, pour chaque forme | 1 | tient s'il coûte ≤ 5 µs au p99 côté frame, sans allocation ni verrou, et réveille en ≤ 100 µs au p99 |
-| tenue quand les cœurs sont occupés | 1, 2 (variante « cœurs saturés ») | une forme dont le p99 dépasse 16,7 ms (un pas à 60 Hz) est écartée |
+| tenue quand les cœurs sont occupés | 1, 2 (variante « cœurs saturés ») | une forme dont le p99 dépasse la durée d'un pas à la cadence par défaut (`1 / frame.sim.rate_hz`, 8,3 ms à 120 pas par seconde, DEC-116) est écartée |
 | socket de domaine Unix ou TCP en boucle locale (macOS, Linux) | 2 (b) | domaine Unix, sauf si TCP est plus rapide de 20 % ou plus au p99 pour 256 octets et 64 Kio |
 | relais MCP/HTTP dans un processus à part | 2 (c) | gardé si le saut ajouté coûte ≤ 200 µs au p99 pour 256 octets et ≤ 2 ms pour 64 Kio ; sinon le design est amendé |
 | liste MCP servie par `rmcp` ou pré-sérialisée | 3 | pré-sérialisée si `tools/list` de 2 000 outils dépasse 2 ms au p99, ou si ses allocations croissent plus de deux fois plus vite que le témoin |
@@ -136,11 +136,12 @@ processus serveur par aller-retour s'il se relève (outil du système).
 **Seuil de décision.** (a) Pour chaque forme : tient-elle ≤ 100 µs au p50 et ≤ 500 µs au
 p99 pour 256 octets, un client puis 4 ? La forme se choisit ensuite par la règle commune.
 Variante « cœurs saturés » : chaque forme doit garder un p99 inférieur à la durée d'un
-pas à 60 Hz (16,7 ms) pour 256 octets ; une forme qui ne le tient pas est écartée.
+pas à la cadence par défaut (`1 / frame.sim.rate_hz`, 8,3 ms à 120 pas par seconde, DEC-116)
+pour 256 octets ; une forme qui ne le tient pas est écartée.
 (b) Socket de domaine Unix, sauf si TCP est plus rapide de 20 % ou plus au p99 sur
 256 octets et 64 Kio. (c) Le relais est gardé si le saut ajouté coûte
 ≤ 200 µs au p99 pour 256 octets et ≤ 2 ms pour 64 Kio : c'est petit devant la frontière de
-frame (jusqu'à 16,7 ms à 60 Hz) que toute commande d'écriture attend de toute façon.
+frame (jusqu'à un pas, 8,3 ms à 120 pas par seconde) que toute commande d'écriture attend de toute façon.
 Au-delà, le design est amendé : MCP et HTTP tournent dans l'hôte.
 
 ---
