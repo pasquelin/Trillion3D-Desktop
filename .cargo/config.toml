@@ -29,10 +29,13 @@ rustflags = ["-C", "target-cpu=apple-m1"]
 # --- Iteration in dev (criterion C-1, D10, D14) --------------------------------
 # - Linker: the default Apple linker, nothing to configure. Its older mode is gone from
 #   Xcode 27 (`-ld_classic` is ignored). The lld shipped with the toolchain (`-C
-#   linker=rust-lld`) cannot read the libraries of the macOS 27 SDK; with an older SDK it
-#   links, and gains nothing worth an older SDK. mold does not exist on macOS. The
-#   linker of development builds on Linux and Windows is not measured: the reference
-#   machine is a Mac (docs/regles/08-machine-de-reference.md).
+#   linker=rust-lld`) could not read the libraries of the macOS 27 SDK in 1.99.1 (lld
+#   23.1.1); in 1.100.0 (lld 23.1.5) a trial program linked against the 27.2 SDK (trial
+#   of 2026-11-17, not a measure: bench/resultats/P1/lieurs-1.100.txt). Measured in P0
+#   with an older SDK only, its gain was within the noise; it is measured again in P1
+#   before any change. mold does not exist on macOS. The linker of development builds on Linux
+#   and Windows is not measured: the reference machine is a Mac
+#   (docs/regles/08-machine-de-reference.md).
 # - Cranelift backend: nightly only, so not here while the stable channel is the default
 #   in force; the maintainer decides on the figures of a nightly at the gate of P0
 #   (DEC-045).

@@ -1,5 +1,7 @@
 # Build
 /target/
+# Dossiers de build des projets de bench/, hors du workspace
+/bench/**/target/
 **/*.rs.bk
 
 # Arbres de travail des lots (DEC-062) : chacun a sa branche et son dossier de build

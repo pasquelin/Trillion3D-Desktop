@@ -20,7 +20,7 @@ avec la machine, la commande et le commit, au format JSON des bancs du dépôt.
 
 | Candidate | Version | Options | Rôle visé |
 |-----------|---------|---------|-----------|
-| `toml_edit` | 0.25.19+spec-1.1.0 | sans défaut ; `parse`, `display` (**sans** `serde`) | **la candidate retenue** (même `toml_parser` 1.1.5 que la scène, accord final du 2026-11-17) : lire (arbre de valeurs avec positions), écrire, éditer sans perdre commentaires ni ordre, dans le jeu livré et dans les outils |
+| `toml_edit` | 0.25.19+spec-1.1.0 | sans défaut ; `parse`, `display` (**sans** `serde`) ; **et `toml_parser` avec son option `simd`** (donc `winnow/simd` et `memchr` 2.8.3), la chaîne réelle de `t3dd_settings` : `scene.md` prend `simd` (règle 7 de `prep-scene-formats`) et Cargo unit les options d'une crate partagée (amendement du 2026-11-17, ci-dessous) | **la candidate retenue** (même `toml_parser` 1.1.5 que la scène, accord final du 2026-11-17) : lire (arbre de valeurs avec positions), écrire, éditer sans perdre commentaires ni ordre, dans le jeu livré et dans les outils |
 | `toml` | 1.2.1+spec-1.1.0 | sans défaut ; `std`, `parse`, `serde`, `display` | **témoin** : la lecture par `serde` qu'on n'emploie plus, pour chiffrer ce que coûte le passage par un arbre |
 | `serde_json` | 1.0.154 | défaut | témoin : déjà lié par `t3dd_command` dans chaque hôte |
 | `ron` | 0.12.3 | défaut | candidate écartée sur le papier (pas d'édition qui garde la forme) : mesurée pour que l'écart soit chiffré |
@@ -45,6 +45,15 @@ Fichiers générés par le banc, avec une graine écrite dans le banc :
 - **C4** : un fichier C1 de 1 000 clés où une clé change de valeur.
 
 ### Mesures
+
+**Amendement du 2026-11-17 (après la mesure de `prep-scene-formats`).** F1 à F6 mesurent la
+chaîne réelle de `t3dd_settings` : `toml_edit` avec `toml_parser/simd` (donc `winnow/simd` et
+`memchr`), puisque `scene.md` prend l'option `simd` et que Cargo unit les options du
+`toml_parser` partagé. F5 (temps de build) et F6 (poids) **se lisent sur cette chaîne** : c'est
+elle que les règles de décision ci-dessous comparent à leurs seuils. La variante **sans `simd`**
+est mesurée et publiée à côté, **sans verdict** (aucune règle ne la lit). Les autres candidates
+(`toml`, `kdl`…) sont mesurées comme avant ; `toml`, qui tire le même `toml_parser`, le prend avec
+`simd` dans la mesure principale, comme `toml_edit`.
 
 | Id | Mesure | Ce qu'elle tranche |
 |----|--------|--------------------|
