@@ -54,13 +54,13 @@ nl='
 '
 tab='	'
 
-# One error per line of its argument; an empty argument reports nothing.
+# One error per line of $2, each after the prefix $1; an empty $2 reports nothing.
 errors_from() {
-    local line
-    [ -n "$1" ] || return 0
+    local prefix="$1" line
+    [ -n "$2" ] || return 0
     while IFS= read -r line; do
-        error "$line"
-    done <<< "$1"
+        error "$prefix$line"
+    done <<< "$2"
 }
 
 # Files of the repository, outside the build, git and the local reference. Only the build
@@ -78,24 +78,24 @@ files_matching() {
     printf '%s\n' "$all_files" | grep "$@" || true
 }
 
+# The extensions of the source files in a language that check 2 refuses (C and C++ are
+# refused by check 1).
+other_language_extensions='m|mm|swift|metal|wgsl|hlsl|glsl'
+
 # All the code of the repository, wherever it is: crates, examples, benches, tools. The
 # results of the benches are data, not code. The source files of the languages that
 # check 2 refuses count as code too.
 code_files() {
-    files_matching -E '\.(rs|slang|toml|m|mm|swift|metal|wgsl|hlsl|glsl)$' | grep -vE '^\./bench/.*/resultats/' || true
+    files_matching -E "\\.(rs|slang|toml|$other_language_extensions)\$" | grep -vE '^\./bench/.*/resultats/' || true
 }
 
 # ---------------------------------------------------------------------------
 title "1. Provenance: forbidden files"
 
-forbidden="$(files_matching -E '\.(c|cc|cpp|cxx|h|hh|hpp|hxx|inl|usf|ush|uplugin|uproject|uasset|umap)$|\.(Build|Target)\.cs$')"
-if [ -n "$forbidden" ]; then
-    while IFS= read -r f; do
-        error "C, C++ or Unreal file in the repository: $f"
-    done <<< "$forbidden"
-else
-    printf 'ok\n'
-fi
+before=$errors
+errors_from "C, C++ or Unreal file in the repository: " \
+    "$(files_matching -E '\.(c|cc|cpp|cxx|h|hh|hpp|hxx|inl|usf|ush|uplugin|uproject|uasset|umap)$|\.(Build|Target)\.cs$')"
+[ "$errors" -eq "$before" ] && printf 'ok\n'
 
 # ---------------------------------------------------------------------------
 title "2. Languages: Rust, and Slang for shaders"
@@ -103,14 +103,10 @@ title "2. Languages: Rust, and Slang for shaders"
 # Everything is written in Rust; shaders in Slang or in Rust, and Slang is the only
 # language allowed besides Rust (docs/regles/04-stack-imposee.md, "Langage"). C and C++
 # are refused by check 1 already.
-other_languages="$(files_matching -E '\.(m|mm|swift|metal|wgsl|hlsl|glsl)$')"
-if [ -n "$other_languages" ]; then
-    while IFS= read -r f; do
-        error "source file in a language other than Rust or Slang (docs/regles/04-stack-imposee.md, \"Langage\"): $f"
-    done <<< "$other_languages"
-else
-    printf 'ok\n'
-fi
+before=$errors
+errors_from "source file in a language other than Rust or Slang (docs/regles/04-stack-imposee.md, \"Langage\"): " \
+    "$(files_matching -E "\\.($other_language_extensions)\$")"
+[ "$errors" -eq "$before" ] && printf 'ok\n'
 
 # ---------------------------------------------------------------------------
 title "3. Documentation: no C++, no Unreal path"
@@ -196,7 +192,7 @@ if [ -d docs/specs ]; then
         case "${f##*/}" in README.md|core.md) continue ;; esac
         set -- "$@" "$f"
     done
-    errors_from "$(missing_structure no "## 4. Flux de bout en bout
+    errors_from "" "$(missing_structure no "## 4. Flux de bout en bout
 ## 11. Défauts identifiés
 ## 13. Ce qu
 ## 14. Exigences et questions
@@ -209,7 +205,7 @@ if [ -d docs/design ]; then
         case "${f##*/}" in README.md) continue ;; esac
         set -- "$@" "$f"
     done
-    errors_from "$(missing_structure rows "## 7. Défauts évités
+    errors_from "" "$(missing_structure rows "## 7. Défauts évités
 ## 8. Techniques appliquées
 ### État de l'art
 ## 9. Surface de commande

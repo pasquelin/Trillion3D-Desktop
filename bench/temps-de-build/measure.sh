@@ -190,23 +190,26 @@ sed_literal() {
   printf '%s\n' "$1" | sed 's/[[\\.*^$#]/\\&/g'
 }
 
-# Writes its input with the home directory and the user's name hidden, after the sed
-# script `$1` when one is given.
+# The sed scripts of the two functions below, built once: the values they hide do not
+# change during the run.
+home_script=""
+if [ -n "${HOME:-}" ]; then
+  home_script="s#$(sed_literal "$HOME")#<home>#g;"
+fi
+if [ -n "${USER:-}" ]; then
+  home_script="${home_script}s#$(sed_literal "$USER")#<user>#g;"
+fi
+user_script="s#$(sed_literal "$results_folder")#<results folder>#g;${home_script}"
+
+# Writes its input with the home directory and the user's name hidden.
 hide_home() {
-  local script="${1:-}"
-  if [ -n "${HOME:-}" ]; then
-    script="${script}s#$(sed_literal "$HOME")#<home>#g;"
-  fi
-  if [ -n "${USER:-}" ]; then
-    script="${script}s#$(sed_literal "$USER")#<user>#g;"
-  fi
-  sed -e "${script}s#^##"
+  sed -e "${home_script}s#^##"
 }
 
 # Writes its input with the results folder hidden too: what goes into the files of the
 # series, which are read without that folder. One sed for the three.
 hide_user() {
-  hide_home "s#$(sed_literal "$results_folder")#<results folder>#g;"
+  sed -e "${user_script}s#^##"
 }
 
 # A masking that fails would leave the files of the series empty or cut: it stops the
@@ -282,6 +285,15 @@ refuse_unless_alone
 
 mkdir -p "$results_folder" || exit 2
 
+# Stops the series (exit status 5) when hiding the paths in a file of the series failed:
+# `$1` is the exit status of the masking, `$2` what the file is, `$3` its path, `$4` what
+# follows for the series.
+stop_unless_hidden() {
+  [ "$1" -eq 0 ] && return 0
+  echo "measure.sh: hiding the paths in the $2 failed: $3 is incomplete$4" >&2
+  exit 5
+}
+
 snapshot() {
   echo "-- total load of the other programs ($1): $(read_load) %"
   echo "-- pmset -g therm ($1)"
@@ -311,10 +323,7 @@ snapshot() {
   pmset -g | grep -i powermode
   snapshot before
 } 2>&1 | hide_user > "$conditions"
-if [ "${PIPESTATUS[1]}" -ne 0 ]; then
-  echo "measure.sh: hiding the paths in the conditions failed: $conditions is incomplete; nothing measured" >&2
-  exit 5
-fi
+stop_unless_hidden "${PIPESTATUS[1]}" conditions "$conditions" "; nothing measured"
 
 start=$(date +%s)
 (cd "$root" && exec cargo xtask build-time "$measure" --output "$result" "$@") 2>&1 \
@@ -322,19 +331,13 @@ start=$(date +%s)
 statuses=("${PIPESTATUS[@]}")
 status=${statuses[0]}
 end=$(date +%s)
-if [ "${statuses[1]}" -ne 0 ]; then
-  echo "measure.sh: hiding the paths in the log failed: $log is incomplete, the series is not to be published" >&2
-  exit 5
-fi
+stop_unless_hidden "${statuses[1]}" log "$log" ", the series is not to be published"
 
 {
   echo "-- exit status: $status, wall time of the whole measure: $((end - start)) s"
   snapshot after
 } 2>&1 | hide_user >> "$conditions"
-if [ "${PIPESTATUS[1]}" -ne 0 ]; then
-  echo "measure.sh: hiding the paths in the conditions failed: $conditions is incomplete, the series is not to be published" >&2
-  exit 5
-fi
+stop_unless_hidden "${PIPESTATUS[1]}" conditions "$conditions" ", the series is not to be published"
 
 grep -E "trial|warning|error|stopped" "$log"
 exit "$status"
