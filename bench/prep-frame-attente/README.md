@@ -147,9 +147,9 @@ Une série par réveil (B1, B2, B3), par état du réveilleur et par état du co
 - **Conducteur endormi** (`asleep`) : il dit qu'il est prêt, puis attend ; les 200 µs du
   réveilleur lui laissent le temps d'entrer dans le noyau. Le réveilleur écrit l'heure et le
   numéro du réveil, puis appelle. Un réveil trouvé émis avant que le conducteur attende est
-  compté (`issued_before_waiting`) et sa latence écartée ; comme le numéro part avant
-  l'appel, le conducteur qui le voit attend pour de bon ce que l'appel laisse (le jeton, le
-  message, le drapeau) au lieu de le prendre sans attendre.
+  compté hors échauffement (`issued_before_waiting`) et sa latence écartée ; comme le numéro
+  part avant l'appel, le conducteur qui le voit attend pour de bon ce que l'appel laisse (le
+  jeton, le message, le drapeau) au lieu de le prendre sans attendre.
 - **Conducteur éveillé** (`awake`) : il tourne sur le numéro du réveil ; le réveilleur
   appelle, **puis** écrit le numéro ; le conducteur prend ce que l'appel a laissé (le jeton,
   le message, le drapeau) sans attendre, et se dit prêt pour le suivant.
@@ -473,7 +473,7 @@ prouve.
 | `latency_ns` (B, endormi) | ns | reprise du conducteur − heure écrite par le réveilleur avant l'appel |
 | `waker_cost_ns`, `clock_pair_ns`, `waker_cost_mean_less_clock_ns` (B) | ns | durée de l'appel de réveil vue par le réveilleur ; paire vide de lectures d'horloge ; moyenne de l'un moins moyenne de l'autre (à zéro ou en dessous : sous la résolution de l'horloge) |
 | `clock_tick_ns` (B) | ns | plus petit écart non nul d'une paire vide : le pas de l'horloge |
-| `wakes_refused`, `spurious_returns`, `issued_before_waiting` (B) | nombre | `try_send` refusés ; retours d'attente sans réveil ; réveils émis avant que le conducteur attende |
+| `wakes_refused`, `spurious_returns`, `issued_before_waiting` (B) | nombre | `try_send` refusés ; retours d'attente sans réveil ; réveils émis avant que le conducteur attende, hors échauffement |
 | `process_cpu_ns_per_second` (C) | ns/s | temps CPU du processus entre `start` et `stop` ÷ durée |
 | `thread_returns_per_second` (C) | 1/s | retours du thread qui attend, vus de l'intérieur |
 | `context_switches_per_second`, `idle_wakeups_per_second` (C) | 1/s | `CSW` et `IDLEW` de `top -c e` (mode absolu), du premier au dernier échantillon |
@@ -497,7 +497,9 @@ Un seul JSON, `bench/resultats/P1/prep-frame-attente.json` :
 - `result.toolchain`, `result.resolved_versions` (nom, version, licence), `result.build` (la
   commande de build rejouable depuis la racine), `result.compiled` (ce que `--describe` a
   dit, dont le défaut de `spin_sleep`) ;
-- `result.noise_rule`, `result.questions` (Q-W1 à Q-W7 : règle, chiffres lus, seuils tenus) ;
+- `result.noise_rule` (la règle du bruit, et ce que chaque lecture compare : deux médianes
+  dans le programme mesuré, les moyennes moins l'horloge dans Q-W4), `result.questions`
+  (Q-W1 à Q-W7 : règle, chiffres lus, seuils tenus) ;
 - `result.a[]` (une entrée par charge), `result.b`, `result.c[]` (une par période),
   `result.d` : le résumé de chaque lancement et les conditions de la machine après lui.
 
@@ -575,21 +577,25 @@ temps », classe de qualité de service) sont hors du banc, comme la demande le 
 
 ## Essai à blanc
 
-Le 2026-11-17, sur la machine de référence, sur le commit `5f79392` (les corrections du
-deuxième tour de relecture complète), par la commande du banc avec `--trial` et des réglages
+Le 2026-11-17, sur la machine de référence, sur le commit `2bcf6b1` (les corrections du
+troisième tour de relecture complète), par la commande du banc avec `--trial` et des réglages
 réduits (deux échéances relatives, 1 ms et 8,333 ms, 20 attentes ; une grille de 1 s à
 120 Hz ; 200 réveils en tours de 100 ; deux périodes de 2 s, « aucune » et 16,667 ms ; deux
 tailles, 10³ et 10⁶, sur 1 et 4 threads, plus les 8 workers de frame), environ 66 s de
-lancement, 72 s en tout. Il a montré que le programme se construit et que les trois charges,
-les neuf formes, les trois réveils dans les quatre états, le processus qui dort sous `top`
-et les deux passes tournent jusqu'au bout, sans réveil refusé ni perdu, sans retour sans
-réveil ; que chaque série de 20 attentes se dit sous-échantillonnée et publie son p99,9 à
-`null` ; que chaque grille porte sa place et la pression thermique avant et après elle
-(nominale partout) ; que le pas de l'horloge relevé vaut 41 ns ; que `result.questions` sort
-pour chaque question (Q-W1 liste les 12 échéances et grilles de la règle qui manquaient à
-W1 ; Q-W3 ne liste aucun état manquant ; la règle de Q-W7 écrit la cadence de son réglage) ;
-et que le JSON a tous ses champs. Q-W4 y a lu ses huit comparaisons (B2 et B3 face à B1,
-dans les quatre états) « dans le bruit » : sur 200 réveils, les moyennes moins l'horloge
-s'écartent de 3 à 327 ns, sous deux fois les écarts interquartiles (84 à 2 000 ns). La
-machine n'était pas au repos (d'autres sessions travaillaient : charge de 241 % avant le
-lancement, 224 % après) : aucun de ses chiffres n'est une mesure, aucun n'est publié.
+lancement, 72 s en tout. Ce n'est pas une mesure. Il a montré que le programme se construit
+au niveau `apple-m1` (la commande de build le dit ; `result.compiled` lit `neon` sans `bf16`
+ni `i8mm`, que le niveau de la M2 ajouterait), sans assertion de débogage
+(`debug_assertions: false`) ; que les trois charges, les neuf formes, les trois réveils dans
+les quatre états, le processus qui dort sous `top` et les deux passes tournent jusqu'au bout,
+sans réveil refusé ni perdu, sans retour sans réveil, sans réveil trouvé émis avant
+l'attente ; que chaque série de 20 attentes se dit sous-échantillonnée et publie son p99,9 à
+`null` ; que le pas de l'horloge relevé vaut 41 ns ; que les conditions relevées après chaque
+période de la partie C ne voient plus le programme mesuré (ni dans les bancs en cours, ni
+dans les processus les plus occupés) ; que `result.noise_rule` dit ce que lit Q-W4 et que sa
+note écrit le facteur de la règle ; que `result.questions` sort pour chaque question (Q-W3 ne
+liste aucun état manquant ; Q-W4 lit ses huit comparaisons « dans le bruit ») ; et que le
+JSON a tous ses champs. Il redit, comme les essais précédents, un retard au réveil de W1 et
+de W2 d'environ un quart de l'échéance (médianes de 22 à 26 % sous `A-repos`, à 1 ms et
+8,333 ms ; voir « Pièges connus »). La machine n'était pas au repos (d'autres sessions
+travaillaient : charge de 169 % avant le lancement, 230 % après) : aucun de ses chiffres
+n'est une mesure, aucun n'est publié.
