@@ -50,7 +50,7 @@
 use bench_runner::{Bench, Context, Stop, setting_text, whole_setting};
 use prep_commandes_common::{
     self as common, Build, EmptyList, Scratch, choice_setting, joined, list_setting,
-    numbers_setting,
+    numbers_setting, series_of,
 };
 use serde_json::{Map, Value, json};
 use std::path::{Path, PathBuf};
@@ -124,10 +124,12 @@ fn spread(metric: &Value) -> Value {
     json!({ "p50": metric["p50"], "p99": metric["p99"], "p999": metric["p999"], "max": metric["max"] })
 }
 
-/// [`spread`] of a metric of blocks of `calls` calls, per call.
-fn spread_per_call(metric: &Value, calls: f64) -> Value {
-    let per = |key: &str| metric[key].as_f64().map(|v| v / calls.max(1.0));
-    json!({ "p50": per("p50"), "p99": per("p99"), "p999": per("p999"), "max": per("max") })
+/// The mean cost of one call in blocks of `calls` calls: the median block and the mean block,
+/// each divided by `calls`. The percentiles of the tail are those of the blocks: a call held up
+/// in a block shows there whole, where a division would spread it over the block.
+fn mean_per_call(blocks: &Value, calls: f64) -> Value {
+    let per = |key: &str| blocks[key].as_f64().map(|v| v / calls.max(1.0));
+    json!({ "median_block": per("p50"), "mean_block": per("mean") })
 }
 
 struct Params {
@@ -462,11 +464,9 @@ impl Bench for PrepCommandesReveil {
         // control class; published beside, the verdict unchanged.
         let idle_only = ["idle".to_owned()];
         let (mut control, mut control_runs) = (Vec::new(), Vec::new());
+        // Without a control class, `control_needed` gives none: the class is never `none` here.
+        let class = p.control_class.as_deref().unwrap_or(NO_CONTROL);
         for (candidate, rates) in control_needed(&series, p) {
-            // Always there: without a control class, none is needed.
-            let Some(class) = p.control_class.as_deref() else {
-                break;
-            };
             let one = [candidate];
             let args = RunArgs {
                 p,
@@ -608,17 +608,30 @@ fn rest_summary(merged: &Value) -> Value {
         .collect();
     let share = common::summary(&mut shares);
     let switches = common::summary(&mut switches);
-    json!({
+    // Each run's value of `metric` over the whole rest, and their median.
+    let by_run_and_median = |metric: &str| {
+        let mut values = samples_of(merged, metric);
+        let by_run = values.clone();
+        json!({ "by_run": by_run, "p50": common::summary(&mut values)["p50"] })
+    };
+    let mut out = json!({
         "id": merged["id"],
         "info": merged["info"],
         "runs": merged["runs"],
         "share_of_one_core_by_run": by_run,
         "share_of_one_core": { "p50": share["p50"], "min": share["min"], "max": share["max"] },
         "cpu_ns_per_second_p50": share["p50"].as_f64().map(|s| s * 1e9),
+        "user_ns": by_run_and_median("user_ns"),
+        "system_ns": by_run_and_median("system_ns"),
+        "involuntary_switches": by_run_and_median("involuntary_switches"),
         "threads_of_process_by_run": threads,
         "same_threads_every_run": threads.windows(2).all(|w| w[0] == w[1]),
         "voluntary_switches_per_second": { "p50": switches["p50"], "min": switches["min"], "max": switches["max"] },
-    })
+    });
+    if let Some(by_run) = merged.get("info_by_run") {
+        out["info_by_run"] = by_run.clone();
+    }
+    out
 }
 
 /// For each contention series, the share of its blocks shorter than one step of the clock
@@ -638,12 +651,6 @@ fn shares_under_one_step(merged: &[Value], resolution: Option<f64>) -> Map<Strin
             Some((id.to_owned(), json!(share)))
         })
         .collect()
-}
-
-/// The series of identifier `id`, `null` when absent.
-fn series_of<'a>(series: &'a [Value], id: &str) -> &'a Value {
-    static ABSENT: Value = Value::Null;
-    series.iter().find(|s| s["id"] == id).unwrap_or(&ABSENT)
 }
 
 /// What the rules read of one paced series: its cost, its latency, and whether every timed
@@ -757,15 +764,20 @@ fn control_of(read: &Read, p: &Params, candidate: &str) -> Value {
         })
         .collect();
     if rates.is_empty() {
-        return json!(
-            "not run: the latency holds on idle cores, or the receiver is already in the control class, or idle cores are not measured"
-        );
+        return json!(if class == p.endpoint_class {
+            "not run: the receiver is already in the control class"
+        } else if !p.measures("idle") {
+            "not run: idle cores are not measured"
+        } else {
+            "not run: the latency holds on idle cores at every rate"
+        });
     }
     json!({ "receiver_class": class, "rates": rates })
 }
 
-/// What the contention series of `candidate` gives, per call: the blocks where every call was
-/// given apart from those with a refusal; the share of blocks under one step of the clock.
+/// What the contention series of `candidate` gives: the blocks where every call was given apart
+/// from those with a refusal, each by its blocks (median, 99th and 99.9th percentiles, largest)
+/// and by the mean cost of a call; the share of blocks under one step of the clock.
 fn contention_of(read: &Read, p: &Params, candidate: &str) -> Value {
     let id = format!("contention/{candidate}/{}threads", p.contention_threads);
     let s = series_of(read.series, &id);
@@ -773,11 +785,14 @@ fn contention_of(read: &Read, p: &Params, candidate: &str) -> Value {
         return json!("not measured");
     }
     let calls = s["info"]["calls_per_block"].as_f64().unwrap_or(1.0);
+    let (given, refused) = (&s["metrics"]["block_ns"], &s["metrics"]["refused_block_ns"]);
     json!({
         "series": id,
         "calls_per_block": s["info"]["calls_per_block"],
-        "call_ns_blocks_all_given": spread_per_call(&s["metrics"]["block_ns"], calls),
-        "call_ns_blocks_with_a_refusal": spread_per_call(&s["metrics"]["refused_block_ns"], calls),
+        "block_ns_all_given": spread(given),
+        "block_ns_with_a_refusal": spread(refused),
+        "mean_per_call_ns_all_given": mean_per_call(given, calls),
+        "mean_per_call_ns_with_a_refusal": mean_per_call(refused, calls),
         "blocks_all_given": s["metrics"]["block_ns"]["count"],
         "blocks_with_a_refusal": s["metrics"]["refused_block_ns"]["count"],
         "refused_calls": s["counters"]["refused_wakes"],
@@ -789,8 +804,10 @@ fn contention_of(read: &Read, p: &Params, candidate: &str) -> Value {
 /// allocations (none, counting build), its lock (read in the source; the contention series
 /// published beside), its latency (p99 ≤ 100 µs at every rate, idle cores, every timed wake
 /// seen); under saturated cores, a 99th percentile past one step, or a wake unseen, sets it
-/// aside (`null`: saturated cores not measured). The control series published beside.
+/// aside. A load not measured gives `null` to what reads it: `holds` is then `false` only for
+/// a lock, an allocation or T, `null` otherwise. The control series published beside.
 fn candidates_rule(read: &Read, p: &Params, step: f64) -> Vec<Value> {
+    let idle_measured = p.measures("idle");
     let saturated_measured = p.measures("saturated");
     let mut out = Vec::new();
     for candidate in &p.candidates {
@@ -806,7 +823,7 @@ fn candidates_rule(read: &Read, p: &Params, step: f64) -> Vec<Value> {
             saturated_ok &= saturated.latency_within(step);
             rates.push(json!({
                 "rate_hz": rate,
-                "idle": idle.json(),
+                "idle": if idle_measured { idle.json() } else { json!("not measured") },
                 "saturated": if saturated_measured { saturated.json() } else { json!("not measured") },
             }));
         }
@@ -822,13 +839,27 @@ fn candidates_rule(read: &Read, p: &Params, step: f64) -> Vec<Value> {
                 .iter()
                 .any(|a| a["allocations_all_threads"].as_u64().is_none_or(|n| n > 0));
         let (takes_lock, source) = lock_read_in_source(candidate);
-        let holds = candidate != "T" && cost_ok && latency_ok && !allocates && !takes_lock;
+        let set_aside = candidate == "T" || allocates || takes_lock;
+        let holds = if set_aside {
+            json!(false)
+        } else if idle_measured {
+            json!(cost_ok && latency_ok)
+        } else {
+            Value::Null
+        };
+        let on_idle = |held: bool| {
+            if idle_measured {
+                json!(held)
+            } else {
+                Value::Null
+            }
+        };
         out.push(json!({
             "candidate": candidate,
             "form": form_of(candidate),
             "rates": rates,
-            "waker_p99_at_most_5_us": cost_ok,
-            "latency_p99_at_most_100_us": latency_ok,
+            "waker_p99_at_most_5_us": on_idle(cost_ok),
+            "latency_p99_at_most_100_us": on_idle(latency_ok),
             "allocations": allocations,
             "allocates": allocates,
             "lock": { "takes_a_lock": takes_lock, "read": source },
@@ -851,10 +882,11 @@ fn form_of(candidate: &str) -> &'static str {
     }
 }
 
-/// For each form: whether one of its candidates holds (idle cores, then saturated cores, `null`
-/// when not measured); and its cost at rest. T: not kept if its cost at rest (the median of its
+/// For each form: whether one of its candidates holds (idle cores, then saturated cores, `not
+/// measured` when a load they read is not); and its cost at rest. T: not kept if its cost at rest (the median of its
 /// runs) passes 0.1 % of one core.
 fn forms_rule(candidates: &[Value], rest: &[Value], p: &Params) -> Value {
+    let idle_measured = p.measures("idle");
     let saturated_measured = p.measures("saturated");
     let mut forms = Vec::new();
     for (form, name) in [("A", "a"), ("B", "b"), ("C", "c")] {
@@ -872,8 +904,8 @@ fn forms_rule(candidates: &[Value], rest: &[Value], p: &Params) -> Value {
         forms.push(json!({
             "form": form,
             "candidates_that_hold": holding,
-            "has_a_candidate_that_holds": !holding.is_empty(),
-            "candidates_that_hold_under_saturated_cores": if saturated_measured { json!(saturated) } else { json!("not measured") },
+            "has_a_candidate_that_holds": if idle_measured { json!(!holding.is_empty()) } else { json!("not measured") },
+            "candidates_that_hold_under_saturated_cores": if idle_measured && saturated_measured { json!(saturated) } else { json!("not measured") },
             "at_rest": at_rest,
         }));
     }
@@ -1049,7 +1081,10 @@ mod tests {
             v[0]["control"]["rates"][0]["latency_p99_at_most_100_us"],
             true
         );
-        assert!(v[1]["control"].is_string());
+        assert_eq!(
+            v[1]["control"],
+            "not run: the latency holds on idle cores at every rate"
+        );
         let off = Params {
             control_class: None,
             ..params(&["idle"])
@@ -1066,24 +1101,69 @@ mod tests {
     fn a_form_at_rest_is_read_run_by_run() {
         let merged = json!({ "id": "rest/t/0conn", "info": { "form": "t" }, "runs": 3,
             "samples": { "cpu_ns": [1.0, 3.0, 100.0], "wall_ns": [1000.0, 1000.0, 1000.0],
-                         "voluntary_switches": [1.0, 1.0, 1.0], "threads_of_process": [2.0, 2.0, 3.0] } });
+                         "voluntary_switches": [1.0, 1.0, 1.0], "threads_of_process": [2.0, 2.0, 3.0],
+                         "user_ns": [4.0, 1.0, 9.0] } });
         let r = rest_summary(&merged);
         assert_eq!(r["share_of_one_core"]["p50"], 0.003);
         assert_eq!(r["share_of_one_core"]["max"], 0.1);
         assert_eq!(r["threads_of_process_by_run"], json!([2, 2, 3]));
         assert_eq!(r["same_threads_every_run"], false);
+        assert!(r.get("info_by_run").is_none());
+        assert_eq!(r["user_ns"]["by_run"], json!([4.0, 1.0, 9.0]));
+        assert_eq!(r["user_ns"]["p50"], 4.0);
         let forms = forms_rule(&[], &[r], &params(&["idle"]));
         assert_eq!(forms["poll_witness"]["never_kept"], true);
     }
 
+    /// The tail of the contention is that of the blocks, never divided; the median and the
+    /// mean block give the mean cost of a call.
     #[test]
-    fn contention_blocks_are_read_per_call() {
+    fn contention_blocks_keep_their_tail() {
         let merged = vec![json!({ "id": "contention/A1/8threads",
             "samples": { "block_ns": [10.0, 100.0], "refused_block_ns": [] } })];
         let shares = shares_under_one_step(&merged, Some(41.0));
         assert_eq!(shares["contention/A1/8threads"], 0.5);
-        let per = spread_per_call(&json!({ "p50": 64.0, "p99": 320.0 }), 32.0);
-        assert_eq!(per["p50"], 2.0);
-        assert_eq!(per["p99"], 10.0);
+        let per = mean_per_call(&json!({ "p50": 64.0, "mean": 96.0, "p99": 320.0 }), 32.0);
+        assert_eq!(per["median_block"], 2.0);
+        assert_eq!(per["mean_block"], 3.0);
+        assert!(per.get("p99").is_none());
+        let p = params(&["idle"]);
+        let blocks = json!({ "p50": 64.0, "mean": 96.0, "p99": 320.0, "p999": 400.0,
+                             "max": 10_000.0 });
+        let series = vec![json!({ "id": "contention/A1/8threads",
+            "info": { "calls_per_block": 32 },
+            "metrics": { "block_ns": blocks, "refused_block_ns": { "count": 0 } } })];
+        let read = Read {
+            series: &series,
+            counted: &[],
+            control: &[],
+            under_one_step: &Map::new(),
+        };
+        let c = contention_of(&read, &p, "A1");
+        assert_eq!(c["block_ns_all_given"]["p99"], 320.0);
+        assert_eq!(c["block_ns_all_given"]["max"], 10_000.0);
+        assert_eq!(c["mean_per_call_ns_all_given"]["median_block"], 2.0);
+    }
+
+    /// Idle cores not measured: no verdict on them, never « does not hold » for want of them.
+    #[test]
+    fn idle_cores_not_measured_give_no_verdict() {
+        let p = params(&["saturated"]);
+        let v = rule(&[s("saturated/A1/60hz", 1.0, 1.0, 0)], &[], &p);
+        assert_eq!(v[0]["holds"], Value::Null);
+        assert_eq!(v[0]["waker_p99_at_most_5_us"], Value::Null);
+        assert_eq!(v[0]["latency_p99_at_most_100_us"], Value::Null);
+        assert_eq!(v[0]["rates"][0]["idle"], "not measured");
+        assert_eq!(v[1]["holds"], false, "C2 takes a lock");
+        assert_eq!(v[0]["control"], "not run: idle cores are not measured");
+        let forms = forms_rule(&v, &[], &p);
+        assert_eq!(
+            forms["forms"][0]["has_a_candidate_that_holds"],
+            "not measured"
+        );
+        assert_eq!(
+            forms["forms"][0]["candidates_that_hold_under_saturated_cores"],
+            "not measured"
+        );
     }
 }

@@ -442,12 +442,14 @@ pub fn run_and_merge(
 /// A value that is absent.
 static ABSENT: Value = Value::Null;
 
+/// The series of identifier `id` in `series`, `null` when absent.
+pub fn series_of<'a>(series: &'a [Value], id: &str) -> &'a Value {
+    series.iter().find(|s| s["id"] == id).unwrap_or(&ABSENT)
+}
+
 /// The statistics of `metric` in the series `id` of `series`, `null` when absent.
 pub fn metric<'a>(series: &'a [Value], id: &str, metric: &str) -> &'a Value {
-    series
-        .iter()
-        .find(|s| s["id"] == id)
-        .map_or(&ABSENT, |s| &s["metrics"][metric])
+    &series_of(series, id)["metrics"][metric]
 }
 
 /// The share of run `run` of `total` split over `runs`: the first runs take one more when it
@@ -457,8 +459,11 @@ pub fn share_of_run(total: u64, runs: u64, run: u64) -> u64 {
 }
 
 /// The series of several runs merged by their identifier: samples put end to end, counters
-/// summed, the description of the first run kept, the number of runs counted. The runs are
-/// taken whole: their samples move into the merge instead of being copied.
+/// summed, the description of the first run kept, the number of runs counted. When a run
+/// describes a series otherwise than the first (its `info`: the classes a run applied, say), the
+/// merge says so: `info_by_run` holds the `info` of each run that has the series, in the order
+/// of the runs. The runs are taken whole: their samples move into the merge instead of being
+/// copied.
 fn merge_runs(runs: Vec<Value>) -> Result<Vec<Value>, String> {
     let mut merged: Vec<Value> = Vec::new();
     for mut run in runs {
@@ -476,7 +481,18 @@ fn merge_runs(runs: Vec<Value>) -> Result<Vec<Value>, String> {
                     merged.push(series);
                 }
                 Some(base) => {
-                    base["runs"] = json!(base["runs"].as_u64().unwrap_or(0) + 1);
+                    let merged_runs = base["runs"].as_u64().unwrap_or(0);
+                    base["runs"] = json!(merged_runs + 1);
+                    let info = series["info"].take();
+                    if base.get("info_by_run").is_none() && info != base["info"] {
+                        let first = vec![base["info"].clone(); merged_runs as usize];
+                        base["info_by_run"] = Value::Array(first);
+                    }
+                    // Looked up, not indexed: indexing would insert the key.
+                    if let Some(by_run) = base.get_mut("info_by_run").and_then(Value::as_array_mut)
+                    {
+                        by_run.push(info);
+                    }
                     let samples = match series["samples"].take() {
                         Value::Object(samples) => samples,
                         _ => Map::new(),
@@ -747,6 +763,19 @@ mod tests {
         let s = summarised(&merged[0]);
         assert_eq!(s["metrics"]["rt_ns"]["p50"], json!(2.0));
         assert!(s.get("samples").is_none());
+        assert!(merged[0].get("info_by_run").is_none());
+        // A run that describes the series otherwise: every run's description kept, in order.
+        let classed = |class: &str| {
+            json!({ "series": [{ "id": "s", "info": { "class": class },
+                "samples": { "rt_ns": [1] }, "counters": {} }] })
+        };
+        let runs = vec![classed("economy"), classed("economy"), classed("standard")];
+        let differing = merge_runs(runs).unwrap_or_default();
+        assert_eq!(differing[0]["info"]["class"], "economy");
+        assert_eq!(
+            differing[0]["info_by_run"],
+            json!([{ "class": "economy" }, { "class": "economy" }, { "class": "standard" }])
+        );
         let lacking = json!({ "series": [{ "id": "s", "samples": {}, "counters": {} }] });
         let other = json!({ "series": [{ "id": "s", "samples": { "x": [1] }, "counters": {} }] });
         assert!(merge_runs(vec![lacking, other]).is_err());

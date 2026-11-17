@@ -387,10 +387,12 @@ pub fn start(candidate: &str, shared: &Arc<Shared>, r: &Receiving) -> Result<Sta
     }
 }
 
-/// The `current_thread` runtime of the entry point in form C: it creates no thread.
+/// The `current_thread` runtime of the entry point in form C: it creates no thread. The sockets
+/// alone, as the echo server's form C: no timer is used, and an enabled one is looked at on
+/// every wait.
 fn runtime() -> Result<tokio::runtime::Runtime, String> {
     tokio::runtime::Builder::new_current_thread()
-        .enable_all()
+        .enable_io()
         .build()
         .map_err(|e| format!("runtime: {e}"))
 }

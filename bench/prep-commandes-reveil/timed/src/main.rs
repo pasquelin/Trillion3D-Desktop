@@ -6,11 +6,11 @@
 //! - `idle --output <file> …` (options in [`idle`]): one form of the entry point at rest, alone
 //!   in this process: its threads and the CPU time it takes.
 //!
-//! A wake, paced: the waker (the frame thread, in its class) sleeps until the wake's slot (a
-//! frame boundary: one slot every `1 / rate`; a slot already passed is skipped, the wake goes
-//! to the next one and is counted late), checks that the receiver saw the previous wake, reads
-//! the clock, writes the time and the wake's number, calls the candidate, reads the clock again
-//! (the cost of the call). The receiver (the entry point, in its class), back from its wait,
+//! A wake, paced: the waker (the frame thread, in its class) checks that the receiver saw the
+//! previous wake, then sleeps until the wake's slot (a frame boundary: one slot every
+//! `1 / rate`; a slot already passed, while it slept or waited for the receiver, is skipped, the
+//! wake goes to the next one and is counted late), reads the clock, writes the time and the
+//! wake's number, calls the candidate, reads the clock again (the cost of the call). The receiver (the entry point, in its class), back from its wait,
 //! reads the clock: the latency is the time since the waker began its call.
 
 mod idle;
@@ -238,6 +238,11 @@ impl Plan {
                 before = allocations();
             }
             slot += 1;
+            // The previous wake seen first: a wait for it that passes the slot makes this wake
+            // late, counted, instead of sent past its boundary unseen.
+            if !self.wait_seen(shared, &started.thread, number - 1)? {
+                unseen += u64::from(number - 1 > self.warmup);
+            }
             let now = Instant::now();
             if slot_time(start, slot) <= now {
                 // Late: the slots passed are skipped, the wake goes to the next boundary.
@@ -245,9 +250,6 @@ impl Plan {
                 slot = nanos(now - start) / period.max(1) + 1;
             }
             thread::sleep(slot_time(start, slot).saturating_duration_since(Instant::now()));
-            if !self.wait_seen(shared, &started.thread, number - 1)? {
-                unseen += u64::from(number - 1 > self.warmup);
-            }
             let begin = Instant::now();
             shared.issue(number, begin);
             let given = started.waker.wake();
