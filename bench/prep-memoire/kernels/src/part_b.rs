@@ -5,7 +5,7 @@
 //! and close it, as a frame of the engine would.
 
 use crate::global::{self, Count};
-use crate::harness::{Job, Params, Record, mib_or_nan, split};
+use crate::harness::{Job, Params, Record, growth_mib, split};
 use crate::platform::memory;
 use crate::{Timing, with_words};
 use serde_json::json;
@@ -486,8 +486,8 @@ impl Run<'_> {
                             reset_sum += reset;
                             member_sum += spent.member;
                             summed += 1;
-                            let last = frame + 1 == total;
-                            if summed == frames.per_sample || (last && summed > 0) {
+                            // The last frame closes a sample of fewer frames.
+                            if summed == frames.per_sample || frame + 1 == total {
                                 let per = |d: Duration| d.as_secs_f64() * 1e6 / summed as f64;
                                 if !shared_reset || k == 0 {
                                     out.reset_us.push(per(reset_sum));
@@ -545,8 +545,8 @@ impl Run<'_> {
                 }
             }
         }
-        outcome.footprint_kept_mib = mib_or_nan(after.footprint) - mib_or_nan(before.footprint);
-        outcome.resident_kept_mib = mib_or_nan(after.resident) - mib_or_nan(before.resident);
+        outcome.footprint_kept_mib = growth_mib(after.footprint, before.footprint);
+        outcome.resident_kept_mib = growth_mib(after.resident, before.resident);
         outcome.live_bytes_kept = live_after.zip(live_before).map(|(a, b)| a - b);
         drop(workers);
         drop(shared);

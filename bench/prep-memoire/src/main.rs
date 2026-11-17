@@ -557,6 +557,10 @@ impl Params {
     fn has(&self, part: &str) -> bool {
         self.parts.contains(&part)
     }
+    /// Whether `variant` runs `part` and the settings ask for it.
+    fn runs(&self, variant: &Variant, part: &str) -> bool {
+        variant.parts.contains(&part) && self.has(part)
+    }
 }
 
 #[derive(Default)]
@@ -685,15 +689,16 @@ fn read_params(
     }
     // A total split between the launches, then between the rounds of a launch, leaves at least
     // one to each; the processes, at least one to each launch.
-    let (runs, rounds) = (get("runs"), get("rounds"));
+    let runs = get("runs");
+    let runs_rounds = runs * get("rounds");
     for (variable, key, least) in [
-        ("T3DD_PREP_MEMOIRE_SAMPLES", "samples_total", runs * rounds),
-        ("T3DD_PREP_MEMOIRE_A3_CYCLES", "a3_cycles", runs * rounds),
-        ("T3DD_PREP_MEMOIRE_B_FRAMES", "b_frames", runs * rounds),
+        ("T3DD_PREP_MEMOIRE_SAMPLES", "samples_total", runs_rounds),
+        ("T3DD_PREP_MEMOIRE_A3_CYCLES", "a3_cycles", runs_rounds),
+        ("T3DD_PREP_MEMOIRE_B_FRAMES", "b_frames", runs_rounds),
         (
             "T3DD_PREP_MEMOIRE_B_COUNT_FRAMES",
             "b_count_frames",
-            runs * rounds,
+            runs_rounds,
         ),
         ("T3DD_PREP_MEMOIRE_A5_PROCESSES", "a5_processes", runs),
         (
@@ -902,6 +907,12 @@ impl Rng {
     }
 }
 
+/// The sets of the loads of A (`a_set` in a launch's parameters, `set` in a case's): the launch
+/// every allocator runs alike, and A1 at the counting threads, run alike by the counters and the
+/// allocators they wrap.
+const SET_ALLOCATORS: &str = "allocators";
+const SET_COUNTING: &str = "counting";
+
 /// One launch of the loads: a build, its parts, and what sets it apart from the other launches.
 struct Launch {
     variant: &'static Variant,
@@ -909,7 +920,7 @@ struct Launch {
     parts: Vec<&'static str>,
     /// The mode of A5, for a launch of A5.
     mode: &'static str,
-    /// The set of the loads of A (`allocators`, or `counting`: A1 at the counting threads).
+    /// The set of the loads of A: [`SET_ALLOCATORS`] or [`SET_COUNTING`].
     set: &'static str,
     /// A fresh process (A5, A6, monotony of D1): no pause before it.
     fresh: bool,
@@ -925,7 +936,7 @@ fn plan_launches(p: &Params, run: u64) -> Vec<Launch> {
         among
             .iter()
             .copied()
-            .filter(|x| variant.parts.contains(x) && p.has(x))
+            .filter(|x| p.runs(variant, x))
             .collect()
     };
     let mut out = Vec::new();
@@ -942,24 +953,29 @@ fn plan_launches(p: &Params, run: u64) -> Vec<Launch> {
         if !variant.counting {
             let parts = picked(variant, &ALLOCATOR_LOADS);
             if !parts.is_empty() {
-                out.push(launch("allocators".into(), parts, "allocators", false));
+                out.push(launch("allocators".into(), parts, SET_ALLOCATORS, false));
             }
         }
-        if variant.counting_a1 && variant.parts.contains(&"A1") && p.has("A1") {
-            out.push(launch("counting-a1".into(), vec!["A1"], "counting", false));
+        if variant.counting_a1 && p.runs(variant, "A1") {
+            out.push(launch(
+                "counting-a1".into(),
+                vec!["A1"],
+                SET_COUNTING,
+                false,
+            ));
         }
         let others = picked(variant, &OTHER_PARTS);
         if !others.is_empty() {
-            out.push(launch("parts".into(), others, "allocators", false));
+            out.push(launch("parts".into(), others, SET_ALLOCATORS, false));
         }
-        if variant.parts.contains(&"D1") && p.has("D1") {
+        if p.runs(variant, "D1") {
             let total = p.whole("d1_monotony_processes");
             let first: u64 = (0..run).map(|r| split(total, runs, r)).sum();
             for i in 0..split(total, runs, run) {
                 let mut l = launch(
                     format!("d1-monotony-{i}"),
                     vec!["D1-monotony"],
-                    "allocators",
+                    SET_ALLOCATORS,
                     true,
                 );
                 l.monotony_process = first + i;
@@ -971,12 +987,12 @@ fn plan_launches(p: &Params, run: u64) -> Vec<Launch> {
                 if p.has("A5") {
                     for &mode in &p.a5_modes {
                         let mut l =
-                            launch(format!("a5-{mode}-{i}"), vec!["A5"], "allocators", true);
+                            launch(format!("a5-{mode}-{i}"), vec!["A5"], SET_ALLOCATORS, true);
                         l.mode = mode;
                         out.push(l);
                     }
                 } else {
-                    out.push(launch(format!("a6-{i}"), vec!["A6"], "allocators", true));
+                    out.push(launch(format!("a6-{i}"), vec!["A6"], SET_ALLOCATORS, true));
                 }
             }
         }
@@ -1005,7 +1021,7 @@ fn launch_params(p: &Params, launch: &Launch, run: u64) -> Value {
             launch.monotony_process
         )),
     );
-    let threads = if launch.set == "counting" {
+    let threads = if launch.set == SET_COUNTING {
         "counting_threads"
     } else {
         "a_threads"
@@ -1215,21 +1231,18 @@ impl Bench for PrepMemoire {
                     "parts": launch.parts,
                     "conditions_after": context.machine.conditions(),
                 });
-                match status {
+                let why = match status {
                     Ok(status) if status.success() => {
                         runs_log.push(entry);
                         outputs.push((launch.variant, label.clone(), output));
+                        continue;
                     }
-                    // Written down; the other launches go on, and the result says what is missing.
-                    other => {
-                        let why = match other {
-                            Ok(status) => status.to_string(),
-                            Err(e) => e.to_string(),
-                        };
-                        eprintln!("prep-memoire: the launch {label} failed ({why}); going on");
-                        failed.push(json!({ "launch": entry, "why": why, "params": params_path }));
-                    }
-                }
+                    Ok(status) => status.to_string(),
+                    Err(e) => e.to_string(),
+                };
+                // Written down; the other launches go on, and the result says what is missing.
+                eprintln!("prep-memoire: the launch {label} failed ({why}); going on");
+                failed.push(json!({ "launch": entry, "why": why, "params": params_path }));
             }
         }
         let mut merged: BTreeMap<(String, String), Merged> = BTreeMap::new();
@@ -1477,7 +1490,7 @@ impl Stats {
             }
             f64::NAN
         };
-        let (first, last) = (h.iter().next()?, h.iter().next_back()?);
+        let (first, last) = (h.first_key_value()?, h.last_key_value()?);
         Some(Self {
             median: at(0.5),
             q1: at(0.25),
@@ -1543,12 +1556,19 @@ impl Pin {
             Pin::Text(t) => value.as_str() == Some(t),
         }
     }
+
+    fn value(self) -> Value {
+        match self {
+            Pin::Whole(n) => json!(n),
+            Pin::Text(t) => json!(t),
+        }
+    }
 }
 
 /// The loads of A in the launch every allocator runs alike.
-const ALLOCATORS: (&str, Pin) = ("set", Pin::Text("allocators"));
+const ALLOCATORS: (&str, Pin) = ("set", Pin::Text(SET_ALLOCATORS));
 /// A1 at the counting threads, in the launch the counters and their allocators run alike.
-const COUNTING: (&str, Pin) = ("set", Pin::Text("counting"));
+const COUNTING: (&str, Pin) = ("set", Pin::Text(SET_COUNTING));
 /// The thread count the demand reads for Q-A1 and Q-A2.
 const AT_8: (&str, Pin) = ("threads", Pin::Whole(8));
 
@@ -1925,24 +1945,16 @@ const READINGS: &[Reading] = &[
         "G-clock",
         &[],
     ),
-    (
-        "A3, A4: footprint over the reading before the round",
-        "A3",
-        &[
-            "footprint_growth_at_full_mib",
-            "footprint_kept_after_mib",
-            "resident_kept_after_mib",
-        ],
-    ),
-    (
-        "A3, A4: footprint over the reading before the round",
-        "A4",
-        &[
-            "footprint_growth_at_full_mib",
-            "footprint_kept_after_mib",
-            "resident_kept_after_mib",
-        ],
-    ),
+    (A_FOOTPRINT_QUESTION, "A3", A_FOOTPRINT),
+    (A_FOOTPRINT_QUESTION, "A4", A_FOOTPRINT),
+];
+
+/// The footprints of A3 and A4, read the same way in both.
+const A_FOOTPRINT_QUESTION: &str = "A3, A4: footprint over the reading before the round";
+const A_FOOTPRINT: &[&str] = &[
+    "footprint_growth_at_full_mib",
+    "footprint_kept_after_mib",
+    "resident_kept_after_mib",
 ];
 
 /// The readings of [`READINGS`]: for each case, the median, 99th centile, extremes, count and
@@ -2025,13 +2037,7 @@ fn compare(cases: &[&Merged]) -> (Vec<Value>, Vec<Value>) {
             let only: Map<String, Value> = pairing
                 .only
                 .iter()
-                .map(|(key, pin)| {
-                    let value = match pin {
-                        Pin::Whole(n) => json!(n),
-                        Pin::Text(t) => json!(t),
-                    };
-                    ((*key).to_owned(), value)
-                })
+                .map(|(key, pin)| ((*key).to_owned(), pin.value()))
                 .collect();
             unanswered.push(json!({
                 "question": pairing.question,
@@ -2515,7 +2521,7 @@ mod tests {
     }
 
     #[test]
-    fn the_builds_take_turns_and_samples_split() {
+    fn the_launch_order_is_drawn_from_the_seed_and_samples_split() {
         let mut order: Vec<u32> = (0..8).collect();
         Rng(1).shuffle(&mut order);
         let mut again: Vec<u32> = (0..8).collect();

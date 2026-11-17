@@ -310,10 +310,8 @@ fn run(started: Startup) -> Result<(), String> {
             records.extend(part_e::exactness(&p)?);
         }
     }
-    let mut compiled = compiled();
-    compiled["clock_step_ns"] = json!(clock_step_ns);
     let result = json!({
-        "compiled": compiled,
+        "compiled": compiled(clock_step_ns),
         "params": p.as_json(),
         "cases": records.iter().map(Record::to_json).collect::<Vec<_>>(),
     });
@@ -321,11 +319,12 @@ fn run(started: Startup) -> Result<(), String> {
     std::fs::write(&output, text + "\n").map_err(|e| format!("{}: {e}", output.display()))
 }
 
-/// What this build was compiled for, and the allocator it runs.
-fn compiled() -> Value {
+/// What this build was compiled for, the allocator it runs, and the step of its clock.
+fn compiled(clock_step_ns: f64) -> Value {
     json!({
         "allocator": global::ALLOCATOR,
         "counter": global::COUNTER,
+        "clock_step_ns": clock_step_ns,
         "mimalloc_version": global::mimalloc_version(),
         "target_features": {
             "neon": cfg!(target_feature = "neon"),
@@ -336,14 +335,13 @@ fn compiled() -> Value {
     })
 }
 
-/// [`compiled`], the step of the clock, the malloc zones of the process once it holds one block
-/// of each of `sizes` (the sizes the loads allocate), and one reading of the pressure `sysctl`
-/// names (D2), or why it failed.
+/// [`compiled`], the malloc zones of the process once it holds one block of each of `sizes`
+/// (the sizes the loads allocate), and one reading of the pressure `sysctl` names (D2), or why
+/// it failed.
 fn describe(sizes: &[usize], sysctl: &str) -> Value {
     let blocks: Vec<Vec<u8>> = sizes.iter().map(|&n| vec![1u8; n]).collect();
     black_box(&blocks);
-    let mut out = compiled();
-    out["clock_step_ns"] = json!(harness::clock_step_ns());
+    let mut out = compiled(harness::clock_step_ns());
     out["malloc_zones"] = platform::malloc_zones();
     out["pressure_reading"] = match part_d::read_pressure(sysctl) {
         Ok(value) => json!({ "name": sysctl, "value": value }),

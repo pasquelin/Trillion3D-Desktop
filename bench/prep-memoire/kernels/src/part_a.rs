@@ -1,7 +1,7 @@
 //! Part A: the global allocator of this build, under the loads A1 to A5 (A6 is read at the
 //! start of `main`).
 
-use crate::harness::{Job, Params, Record, mib, mib_or_nan, on_threads, sample, split, warm};
+use crate::harness::{Job, Params, Record, growth_mib, on_threads, sample, split, warm};
 use crate::platform::{footprint, memory};
 use crate::{Timing, global};
 use crossbeam_queue::ArrayQueue;
@@ -254,7 +254,6 @@ fn a3<'a>(target: Target, keep: bool, threads: usize, c: Cycles, t: &'a Timing) 
     Box::new(move |record, round| {
         let cycles = split(c.per_run, t.rounds, round);
         let before = memory();
-        let base = before.footprint;
         let per_thread = on_threads(threads, |k, barrier| {
             let chunk = vec![1u8; c.push_bytes];
             let mut kept: Vec<u8> = Vec::new();
@@ -281,7 +280,7 @@ fn a3<'a>(target: Target, keep: bool, threads: usize, c: Cycles, t: &'a Timing) 
                 if recording {
                     barrier.wait();
                     if k == 0 {
-                        full.push(growth(footprint(), base));
+                        full.push(growth_mib(footprint(), before.footprint));
                     }
                     barrier.wait();
                 }
@@ -307,22 +306,17 @@ fn a3<'a>(target: Target, keep: bool, threads: usize, c: Cycles, t: &'a Timing) 
         record.samples(
             "footprint_kept_after_mib",
             "MiB",
-            &[growth(after.footprint, before.footprint)],
+            &[growth_mib(after.footprint, before.footprint)],
         );
         record.samples(
             "resident_kept_after_mib",
             "MiB",
-            &[growth(after.resident, before.resident)],
+            &[growth_mib(after.resident, before.resident)],
         );
         record
             .note(json!({ "round": round, "before": before.to_json(), "after": after.to_json() }));
         Ok(())
     })
-}
-
-/// `now` less `base`, in MiB; NaN when either reading failed.
-fn growth(now: Option<u64>, base: Option<u64>) -> f64 {
-    mib_or_nan(now) - mib_or_nan(base)
 }
 
 /// A5's settings.
@@ -401,10 +395,6 @@ pub fn a5(r: &Release) -> Record {
             _ => f64::NAN,
         }
     };
-    let back = |peak: Option<u64>, now: Option<u64>| match (peak, now) {
-        (Some(p), Some(n)) => mib(p) - mib(n),
-        _ => f64::NAN,
-    };
     let mut readings = Vec::new();
     for (ms, read_at, now) in &series {
         let returned_footprint = share(peak.footprint, before.footprint, now.footprint);
@@ -420,12 +410,12 @@ pub fn a5(r: &Release) -> Record {
         record.samples(
             &format!("returned_mib_footprint_at_{ms}ms"),
             "MiB",
-            &[back(peak.footprint, now.footprint)],
+            &[growth_mib(peak.footprint, now.footprint)],
         );
         record.samples(
             &format!("returned_mib_resident_at_{ms}ms"),
             "MiB",
-            &[back(peak.resident, now.resident)],
+            &[growth_mib(peak.resident, now.resident)],
         );
         record.samples(
             &format!("returned_share_footprint_at_{ms}ms"),

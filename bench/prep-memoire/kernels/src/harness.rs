@@ -368,6 +368,12 @@ impl Histogram {
     }
 }
 
+impl Default for Histogram {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
 /// The step of `Instant` on this machine, in ns: the smallest change seen between two
 /// readings, over [`CLOCK_PROBES`] pairs. A duration timed alone is a whole number of steps.
 pub fn clock_step_ns() -> f64 {
@@ -387,12 +393,6 @@ pub fn clock_step_ns() -> f64 {
 /// « Restent des constantes »), enough for the smallest change to show at least once.
 const CLOCK_PROBES: u32 = 1000;
 
-impl Default for Histogram {
-    fn default() -> Self {
-        Self::new()
-    }
-}
-
 /// Mebibytes, for the readings of memory.
 pub fn mib(bytes: u64) -> f64 {
     bytes as f64 / (1024.0 * 1024.0)
@@ -401,6 +401,11 @@ pub fn mib(bytes: u64) -> f64 {
 /// [`mib`] of a reading, NaN where the reading failed.
 pub fn mib_or_nan(bytes: Option<u64>) -> f64 {
     bytes.map_or(f64::NAN, mib)
+}
+
+/// `now` less `base`, in MiB; NaN when either reading failed.
+pub fn growth_mib(now: Option<u64>, base: Option<u64>) -> f64 {
+    mib_or_nan(now) - mib_or_nan(base)
 }
 
 #[cfg(test)]
