@@ -97,6 +97,9 @@ reste.
 | `glam` | imposée par le brief ; types `f32` et `f64` ; voies SIMD, dont NEON d'après sa documentation `[à vérifier dans core.md]` | les boucles chaudes du natif, à confirmer par la mesure |
 | la bibliothèque de maths de Trillion3D | lue dans son source le 2026-11-16 : écrite pour donner les mêmes résultats au bit près que ses jumeaux du moteur web et sur tout hôte ; calcul scalaire, surtout en `f64` ; aucune voie SIMD en natif ; aucun `unsafe` ; aucun banc de vitesse | ce qui exige l'identité des résultats : préparation des assets, export web ; ailleurs si la mesure la donne gagnante |
 
+Le choix se fait sur les trois critères de DEC-102 (« Ajouter ou changer une dépendance »,
+point 5) : ce que chaque candidate sait faire face à ce dont le moteur aura besoin, sa
+vitesse, et la liberté d'en changer. Pour la vitesse,
 `core.md` les fait mesurer sur la machine de référence, boucle chaude par boucle chaude,
 par un banc préparatoire (`03-techniques-de-pointe.md`, « Mesurer avant la porte ») : il
 compare deux bibliothèques, sans code du moteur. Le design écrit laquelle sert où. Le
@@ -160,6 +163,18 @@ résolution change avec le temps.
    crates l'héritent avec `workspace = true`. Aucune version n'est écrite dans une crate.
 4. Un écart à la stack imposée (remplacer une crate imposée, s'en passer) exige des
    chiffres : mesure comparée, sur la machine de référence, dans le design.
+5. Un choix entre plusieurs candidates se fait sur trois critères, pas sur la vitesse
+   seule (DEC-102) :
+   - **capable** : le design dresse la liste de ce dont le moteur aura besoin, chantiers à
+     venir compris, et dit pour chaque candidate ce qu'elle offre, ce qui lui manque et ce
+     que coûterait de le compléter. Une candidate qui ne couvre pas un besoin ne gagne pas
+     sur sa seule vitesse ;
+   - **rapide** : la mesure comparée, sur la machine de référence ;
+   - **réversible** : le reste du moteur ne dépend que de notre interface. Le design dit ce
+     que changer de bibliothèque toucherait, et comment cela se contrôle.
+   Quand aucune candidate ne gagne partout, on ne tranche pas par un compromis : chacune
+   sert là où elle est la meilleure, derrière la même interface, et ce qui manque s'écrit
+   chez nous.
 
 ## SDK propriétaires
 

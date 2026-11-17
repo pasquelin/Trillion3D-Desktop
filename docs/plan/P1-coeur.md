@@ -76,7 +76,11 @@ calcule en scalaire, surtout en `f64`, sans voie SIMD en natif, et sans `unsafe`
 (`docs/regles/04-stack-imposee.md`, « Les maths »). `core.md` mesure les deux sur la
 machine de référence, boucle chaude par boucle chaude, et écrit laquelle sert où. Le
 résultat attendu n'est pas un compromis : le plus rapide là où la vitesse compte, le plus
-exact là où l'identité des résultats compte.
+exact là où l'identité des résultats compte. La vitesse ne suffit pas (DEC-102) : `core.md`
+dresse d'abord ce dont le moteur aura besoin en maths, chantiers à venir compris, et ce
+que chaque candidate offre ou non ; et il garde le choix réversible — le reste du moteur
+ne voit que l'interface de `t3dd_math`, et le design dit ce qu'un changement de
+bibliothèque toucherait.
 
 ## Des modules que le projet choisit (DEC-101)
 

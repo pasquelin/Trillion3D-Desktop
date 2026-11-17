@@ -202,6 +202,14 @@ table ci-dessus.
 Dépendances utilisées, versions, licences. Tout écart à la stack imposée
 (`docs/regles/04-stack-imposee.md`) porte une **justification chiffrée**.
 
+Quand le design choisit entre plusieurs candidates, il le fait sur trois critères
+(DEC-102) : ce que chacune sait faire face à ce dont le moteur aura besoin, chantiers à
+venir compris ; sa vitesse mesurée ; et ce que changer de bibliothèque toucherait.
+
+| Besoin du moteur (et le chantier où il arrive) | Candidate A | Candidate B | Si cela manque : ce que coûte de le compléter |
+|-----------------------------------------------|-------------|-------------|-----------------------------------------------|
+| | offert · absent | offert · absent | |
+
 La licence se contrôle sur toute la chaîne, avec les options retenues (DEC-061) :
 
 | Dépendance | Version | Options activées | Licence | Licences tirées par sa chaîne | Verdict |
