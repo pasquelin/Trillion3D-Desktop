@@ -18,7 +18,8 @@
 # tree has changes (a measure is taken on a commit), or when the results folder is inside
 # the workspace (a result written there would be a change of the tree for the next
 # measure, and would be copied with the workspace). Exit status 2 for a command line that
-# is not understood; otherwise the exit status of the measure.
+# is not understood or a results folder that cannot be created; otherwise the exit status
+# of the measure.
 #
 # Environment variables that select a toolchain or an SDK (`RUSTUP_TOOLCHAIN`, `SDKROOT`)
 # pass through to the measure, which records them.
@@ -43,9 +44,12 @@ readonly QUIET_POLL_SECONDS=10
 
 # Number of processes written in the conditions, the busiest first.
 readonly LISTED_PROCESSES=7
+# Lines of `ps` that hold them, under its header line.
+readonly LISTED_LINES=$((LISTED_PROCESSES + 1))
 
+# The header of this file, from its second line up to the note on the bash it is written for.
 usage() {
-  sed -n '2,25p' "$0" | sed 's/^# \{0,1\}//'
+  sed -n '/^# Written for/q;2,$s/^# \{0,1\}//p' "$0"
 }
 
 if [ $# -lt 3 ]; then
@@ -90,7 +94,7 @@ esac
 mkdir -p "$results_folder" || exit 2
 results_folder="$(cd "$results_folder" && pwd)"
 
-if pgrep -x rustc >/dev/null || pgrep -x cargo >/dev/null; then
+if pgrep -x 'rustc|cargo' >/dev/null; then
   echo "measure.sh: a compiler or Cargo is running; a measure runs alone" >&2
   exit 3
 fi
@@ -106,12 +110,11 @@ busiest_percent() {
 }
 
 waited=0
-busiest="$(busiest_percent)"
-while [ "${busiest:-0}" -ge "$QUIET_THRESHOLD_PERCENT" ] \
+while busiest="$(busiest_percent)"
+  [ "${busiest:-0}" -ge "$QUIET_THRESHOLD_PERCENT" ] \
   && [ "$waited" -lt "$QUIET_WAIT_LIMIT_SECONDS" ]; do
   sleep "$QUIET_POLL_SECONDS"
   waited=$((waited + QUIET_POLL_SECONDS))
-  busiest="$(busiest_percent)"
 done
 
 conditions="$results_folder/$name.conditions.txt"
@@ -120,8 +123,8 @@ log="$results_folder/$name.log"
 snapshot() {
   echo "-- pmset -g therm ($1)"
   pmset -g therm
-  echo "-- ps -Ao %cpu,comm -r | head -$((LISTED_PROCESSES + 1)) ($1)"
-  ps -Ao %cpu,comm -r | head -$((LISTED_PROCESSES + 1))
+  echo "-- ps -Ao %cpu,comm -r | head -$LISTED_LINES ($1)"
+  ps -Ao %cpu,comm -r | head -"$LISTED_LINES"
 }
 
 {

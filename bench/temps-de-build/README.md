@@ -599,7 +599,6 @@ parent dont Cargo lit la configuration (seule son empreinte y est).
 - **`RUSTFLAGS`** remplace les options de `.cargo/config.toml` au lieu de s'y ajouter :
   une variante se passe par `--config`, jamais par lui.
 - **Une machine qui n'est pas au repos** : voir « Conditions réelles » et « Le bruit ».
-  Une série écartée et refaite (`nightly-exemple-cold-temoin-native`).
 - **rustup se met à jour lui-même** quand on installe une toolchain sans
   `--no-self-update` : c'est arrivé cette nuit, de 1.29.1 à 1.29.3 (**observation de la
   séance, non rangée** ; `rustup --version` donne aujourd'hui 1.29.3).
