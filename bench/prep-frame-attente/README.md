@@ -573,21 +573,22 @@ temps », classe de qualité de service) sont hors du banc, comme la demande le 
 
 ## Essai à blanc
 
-Le 2026-11-17, sur la machine de référence, sur le commit `a69027f` (les corrections du
-premier tour de relecture complète), par la commande du banc avec `--trial` et des réglages
+Le 2026-11-17, sur la machine de référence, sur le commit `5f79392` (les corrections du
+deuxième tour de relecture complète), par la commande du banc avec `--trial` et des réglages
 réduits (deux échéances relatives, 1 ms et 8,333 ms, 20 attentes ; une grille de 1 s à
 120 Hz ; 200 réveils en tours de 100 ; deux périodes de 2 s, « aucune » et 16,667 ms ; deux
 tailles, 10³ et 10⁶, sur 1 et 4 threads, plus les 8 workers de frame), environ 66 s de
-lancement, 72 s en tout. Il a montré que le programme se construit au niveau `apple-m1`,
-sans assertion de débogage, avec le profil redit ; que les trois charges, les neuf formes,
-les trois réveils dans les quatre états, le processus qui dort sous `top` et les deux passes
-tournent jusqu'au bout, sans réveil refusé ni perdu ; que chaque série de 20 attentes se dit
-sous-échantillonnée et publie son p99,9 à `null` ; que chaque grille porte sa place et la
-pression thermique avant et après elle (nominale partout) ; que le pas de l'horloge relevé
-vaut 41 ns ; que les conditions de la partie C ne voient plus le programme mesuré ; que
-`result.questions` sort pour chaque question (Q-W1 liste les 12 échéances et grilles de la
-règle qui manquaient à W1) ; et que le JSON a tous ses champs. La machine n'était pas au
-repos (d'autres sessions compilaient, charge de 442 % après le lancement) : aucun de ses
-chiffres n'est une mesure, aucun n'est publié. Il redit seulement, comme le premier essai, un
-retard au réveil de W1 et de W2 d'environ un quart de l'échéance au repos (voir « Pièges
-connus »).
+lancement, 72 s en tout. Il a montré que le programme se construit et que les trois charges,
+les neuf formes, les trois réveils dans les quatre états, le processus qui dort sous `top`
+et les deux passes tournent jusqu'au bout, sans réveil refusé ni perdu, sans retour sans
+réveil ; que chaque série de 20 attentes se dit sous-échantillonnée et publie son p99,9 à
+`null` ; que chaque grille porte sa place et la pression thermique avant et après elle
+(nominale partout) ; que le pas de l'horloge relevé vaut 41 ns ; que `result.questions` sort
+pour chaque question (Q-W1 liste les 12 échéances et grilles de la règle qui manquaient à
+W1 ; Q-W3 ne liste aucun état manquant ; la règle de Q-W7 écrit la cadence de son réglage) ;
+et que le JSON a tous ses champs. Q-W4 y a lu ses huit comparaisons (B2 et B3 face à B1,
+dans les quatre états) « dans le bruit » : sur 200 réveils, les moyennes moins l'horloge
+s'écartent de 3 à 327 ns, sous deux fois les écarts interquartiles (84 à 2 000 ns). Ce n'est
+pas une mesure. La machine n'était pas au repos (d'autres sessions travaillaient : charge de
+241 % avant le lancement, 224 % après) : aucun de ses chiffres n'est une mesure, aucun n'est
+publié.
