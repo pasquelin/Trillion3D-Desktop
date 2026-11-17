@@ -96,7 +96,7 @@ fn lock_read_in_source(candidate: &str) -> (bool, &'static str) {
     match candidate {
         "A1" => (
             false,
-            "std 1.99.1 (58cf8f9c35), library/std/src/sys/sync/thread_parking/darwin.rs, as read by the architect of commandes.md (§3.1.1): an atomic swap, then dispatch_semaphore_signal only if the thread sleeps; no lock (the source of the toolchain is not installed on the machine of this bench: not read again)",
+            "std 1.99.1 (58cf8f9c35), library/std/src/sys/sync/thread_parking/darwin.rs, as read by the architect of commandes.md (§3.1.1): an atomic swap, then dispatch_semaphore_signal only if the thread sleeps; no lock. Read in 1.99.1 and not read again in 1.100.0, the toolchain of this bench (DEC-118): the source of the standard library is not installed on its machine",
         ),
         "B1" => (
             false,

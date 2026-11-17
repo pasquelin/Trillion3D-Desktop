@@ -4,6 +4,10 @@
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
+// The leaf compiles serde_json without using it: it names it, so that Cargo sees every
+// declared dependency used (lint `unused_dependencies`). What it compiles is unchanged.
+use serde_json as _;
+
 /// The line the bench edits for an incremental build.
 pub const REVISION: u32 = 0;
 

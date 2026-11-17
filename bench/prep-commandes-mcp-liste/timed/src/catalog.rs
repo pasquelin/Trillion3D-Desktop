@@ -36,18 +36,24 @@ impl Draw {
     }
 }
 
+/// The domains a tool's name starts with (`<domain>.<verb>_<index>`).
 const DOMAINS: [&str; 12] = [
     "scene", "entity", "asset", "render", "physics", "audio", "frame", "settings", "module",
     "project", "job", "event",
 ];
+/// The verbs of a tool's name and of its description.
 const VERBS: [&str; 10] = [
     "list", "get", "set", "create", "destroy", "move", "inspect", "rename", "import", "export",
 ];
+/// The nouns of the string arguments of a tool's input schema.
 const NOUNS: [&str; 12] = [
     "target", "layer", "source", "name", "path", "group", "filter", "anchor", "parent", "variant",
     "profile", "channel",
 ];
+/// The values of the `mode` enumeration of an input schema: a tool offers the first ones.
 const MODES: [&str; 6] = ["fast", "exact", "preview", "deferred", "strict", "lenient"];
+/// The values of the `code` enumeration of an output schema: a tool answers with the first
+/// ones.
 const CODES: [&str; 8] = [
     "ok",
     "invalid_argument",
@@ -58,6 +64,12 @@ const CODES: [&str; 8] = [
     "conflict",
     "internal",
 ];
+/// The fewest modes a tool offers, and the spread drawn above it (2 to 5 of the six).
+const MODES_FEWEST: usize = 2;
+const MODES_SPREAD: u64 = 4;
+/// The fewest codes a tool answers with, and the spread drawn above it (3 to 7 of the eight).
+const CODES_FEWEST: usize = 3;
+const CODES_SPREAD: u64 = 5;
 
 fn string_property(draw: &mut Draw, noun: &str) -> Value {
     json!({
@@ -80,7 +92,7 @@ fn input_schema(draw: &mut Draw) -> Map<String, Value> {
             required.push(json!(key));
         }
     }
-    let modes = &MODES[..2 + draw.below(4) as usize];
+    let modes = &MODES[..MODES_FEWEST + draw.below(MODES_SPREAD) as usize];
     properties.insert(
         "mode".into(),
         json!({ "type": "string", "enum": modes, "default": modes[0],
@@ -121,7 +133,7 @@ fn input_schema(draw: &mut Draw) -> Map<String, Value> {
 }
 
 fn output_schema(draw: &mut Draw) -> Map<String, Value> {
-    let codes = &CODES[..3 + draw.below(5) as usize];
+    let codes = &CODES[..CODES_FEWEST + draw.below(CODES_SPREAD) as usize];
     let mut schema = Map::new();
     schema.insert("type".into(), json!("object"));
     schema.insert(

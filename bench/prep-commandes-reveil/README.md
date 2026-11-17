@@ -69,7 +69,7 @@ réveil de la boucle de jeu en pause (`frame.md`), qui est un autre chemin.
 
 | Candidate | Verrou côté réveilleur | Où (versions épinglées) |
 |-----------|:---:|-------------------------|
-| A1 | non | bibliothèque standard 1.99.1 (`58cf8f9c35`), `library/std/src/sys/sync/thread_parking/darwin.rs` : un échange atomique, puis `dispatch_semaphore_signal` si le thread dort. **Lecture de l'architecte** (§3.1.1 du design) : le source de la toolchain n'est pas installé sur la machine de ce banc, il n'a pas été relu ici |
+| A1 | non | bibliothèque standard 1.99.1 (`58cf8f9c35`), `library/std/src/sys/sync/thread_parking/darwin.rs` : un échange atomique, puis `dispatch_semaphore_signal` si le thread dort. **Lecture de l'architecte** (§3.1.1 du design), faite en 1.99.1 et **pas refaite en 1.100.0**, la toolchain du banc (DEC-118) : le source de la bibliothèque standard n'est pas installé sur la machine de ce banc |
 | B1 | non | `mio` 1.2.5, `src/waker.rs:93`, puis `src/sys/unix/selector/kqueue.rs:253-264` : un `kevent` (`EVFILT_USER`, `NOTE_TRIGGER`) |
 | C1 | non | une écriture de la bibliothèque standard sur une socket non bloquante : un appel au système ; la lisibilité atteint `tokio` par son `kqueue` |
 | C2 | **oui** | `tokio` 1.54.1, `src/sync/notify.rs:696` : `notify_one` prend le mutex des attentes quand une tâche attend ; la tâche est alors planifiée depuis l'extérieur du runtime, `src/runtime/scheduler/current_thread/mod.rs:736` puis `src/runtime/scheduler/inject.rs:57`, le mutex de la file d'injection |
@@ -84,7 +84,8 @@ résultat écrit ce tableau ; la règle de décision le lit.
 - **Builds** : deux, au profil `release` du moteur redit par `--config`, niveau `apple-m2`,
   contrôlés par ce que le programme dit de lui (`describe`) : le build chronométré, et le
   build qui compte les allocations (ses compteurs atomiques touchent chaque allocation : il
-  ne sert qu'aux comptes).
+  ne sert qu'aux comptes). Toolchain : Rust 1.100.0 (DEC-118), `rust-version = "1.100"` dans
+  les manifestes ; écart à la demande, qui dit 1.99.1 (écrite avant DEC-118).
 - **Un réveil cadencé** : un réveil par frontière de frame, à heure fixe (une frontière toutes
   les `1 / cadence`). Le réveilleur dort d'abord jusqu'à la frontière de son réveil ; si elle
   est déjà passée avant qu'il ne s'endorme (l'appel précédent ou le sommeil l'ont dépassée), il
@@ -103,7 +104,8 @@ résultat écrit ce tableau ; la règle de décision le lit.
   qu'il a vu le réveil : le réveil suivant ne peut pas être vidé sans être vu. Les retards et
   les réveils non vus ne comptent que les réveils chronométrés. Les valeurs partagées sont
   chacune seule sur sa ligne de cache (128 octets). Horloge : `Instant`, résolution relevée
-  dans `describe` (41 ns sur la machine de référence).
+  dans `describe` (sur la machine de référence, le compteur de temps avance à 24 MHz,
+  `sysctl hw.tbfrequency` = 24 000 000, soit un pas de 41,67 ns).
 - **Un réveillé neuf par série** (candidate, cadence, charge), attendu prêt (runtime construit,
   tampons faits) avant le premier réveil, au plus `T3DD_PREP_REVEIL_ACK_TIMEOUT_MS`. Un
   réveillé qui s'arrête (une erreur) arrête le réveilleur aussitôt, et son erreur est rendue ;
@@ -226,11 +228,15 @@ les durées réelles (`seconds`, `runs[].seconds`, `control_runs`).
 
 ## Limites et choix faits sans la demande
 
+- **La toolchain** : Rust 1.100.0 (DEC-118), et non 1.99.1 comme la demande, écrite avant ; la
+  lecture du verrou de A1 date de 1.99.1 et n'a pas été refaite (« Verrou : lecture du
+  source »).
 - **Allocations** : comptées pour tout le processus, faute d'un compteur par thread sans
   `unsafe` (un allocateur qui compte par thread s'écrirait avec `unsafe impl GlobalAlloc` ;
   la demande exige une bibliothèque éprouvée, `stats_alloc` ne compte que globalement). Le
-  compte borne donc l'appel côté réveilleur ; à l'essai, il est nul pour A1, B1, C1, C2 et T,
-  et non nul pour C3 (blocs de la liste du canal, cadencé et sous contention).
+  compte borne donc l'appel côté réveilleur ; à l'essai, il s'est lu pour chaque candidate,
+  cadencé et sous contention (C3 peut allouer : un bloc de la liste du canal quand un bloc est
+  plein, d'après la lecture du source).
 - **T** n'a pas de série de contention, et son « appel » est une écriture du compteur : son
   `call_ns` vaut la lecture de l'horloge.
 - **Classe des threads** : ce que `gdt-cpus` dit avoir appliqué est écrit dans l'info de
@@ -259,12 +265,12 @@ Sans objet : un banc préparatoire compare des bibliothèques tierces.
   processus de classe par défaut peut voir ses minuteries regroupées par le noyau (une
   latitude proportionnelle au délai : le banc voisin `prep-frame-attente` l'a vue à l'essai).
   Ici, cela touche l'heure des réveils cadencés (comptés `late_wakes`) et surtout T, qui
-  dort 1 ms à chaque tour : à l'essai, lancé depuis une session d'agent, sa latence médiane
-  était de 2 ms et plus. Le banc pose les classes des threads qu'il mesure, pas celle du
+  dort 1 ms à chaque tour : à l'essai, lancé depuis une session d'agent, sa latence s'en est
+  allongée. Le banc pose les classes des threads qu'il mesure, pas celle du
   processus. Les latences des autres candidates ne dépendent pas d'une minuterie.
 - La machine qui travaille à côté (DEC-103) : à l'essai, sur une machine occupée, l'appel
-  côté réveilleur dépassait 5 µs au p99 pour toutes les candidates ; une mesure sur machine
-  calme est ce qui tranche.
+  côté réveilleur s'est allongé pour toutes les candidates ; une mesure sur machine calme est
+  ce qui tranche.
 - La limitation thermique : la variante saturée occupe tous les cœurs pendant environ 26 min
   aux défauts ; la pression thermique est relevée avant, après chaque lancement et après, et
   l'alternance des charges d'un lancement à l'autre répartit une dérive.

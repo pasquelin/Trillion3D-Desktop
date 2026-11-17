@@ -408,7 +408,7 @@ impl Client {
             x ^= x << 13;
             x ^= x >> 7;
             x ^= x << 17;
-            x as u8
+            x.to_le_bytes()[0]
         }));
         if self.received.len() < self.sent.len() {
             self.received.resize(self.sent.len(), 0);

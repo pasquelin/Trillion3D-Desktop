@@ -60,7 +60,7 @@ build incrémental.
 |------------|---------------------|
 | build à froid, build incrémental après la modification d'une ligne (crate de 50 types, ou exécutable d'écho), build sans changement | pour chaque feuille : build `dev` dans un dossier de build vide ; puis la ligne `REVISION` changée (dans la crate de 50 types pour A et B, dans `main.rs` pour H, dans la feuille elle-même pour les autres) et build ; puis build sans changement. Durée murale du processus `cargo` ; paquets compilés comptés dans sa sortie (« Compiling ») : la modification doit en compiler au moins un, le build sans changement aucun, sinon le banc échoue |
 | médiane de 5 essais | 5 essais (`T3DD_PREP_COMPILATION_TRIALS`) ; médiane, quartiles, écart interquartile, min, max ; l'ordre des feuilles est **tiré d'une graine** (`T3DD_PREP_COMPILATION_SEED`, écrite dans le résultat), tiré à nouveau à chaque essai (graine + numéro de l'essai), et écrit pour chaque essai (`trials[].order`) : aucune feuille ne suit toujours la même. Un build à froid doit compiler à chaque essai le même nombre de paquets, non nul, qu'au premier, sinon le banc échoue |
-| profil `dev`, toolchain 1.99.1 | le profil `dev` du moteur (`opt-level = 1`, `debug = "line-tables-only"`, incrémental, dépendances en `opt-level = 3` sans débogage), redit par `--config` ; le serveur d'écho des feuilles H, hors du workspace des feuilles, est une crate du genre du moteur : il prend en `dev` le profil d'une crate du moteur (`opt-level = 1`, `debug = "line-tables-only"`), pas celui d'une dépendance ; niveau de CPU `apple-m1`, celui que `.cargo/config.toml` du dépôt donne aux builds `dev` (une copie hors du dépôt ne lit pas ce fichier) ; toolchain du dépôt : son `rust-toolchain.toml` est copié dans chaque copie, si bien que les builds prennent la toolchain que le résultat relève |
+| profil `dev`, toolchain 1.99.1 | le profil `dev` du moteur (`opt-level = 1`, `debug = "line-tables-only"`, incrémental, dépendances en `opt-level = 3` sans débogage), redit par `--config` ; le serveur d'écho des feuilles H, hors du workspace des feuilles, est une crate du genre du moteur : il prend en `dev` le profil d'une crate du moteur (`opt-level = 1`, `debug = "line-tables-only"`), pas celui d'une dépendance ; niveau de CPU `apple-m1`, celui que `.cargo/config.toml` du dépôt donne aux builds `dev` (une copie hors du dépôt ne lit pas ce fichier) ; toolchain du dépôt, Rust 1.100.0 (DEC-118), et non 1.99.1 comme la demande, écrite avant : son `rust-toolchain.toml` est copié dans chaque copie, si bien que les builds prennent la toolchain que le résultat relève |
 | avec la commande du banc `bench/temps-de-build` si elle s'y prête | **elle ne s'y prête pas** : `measure.sh` et `cargo xtask build-time` mesurent le workspace du moteur dans une copie de l'arbre, pas un projet arbitraire ; le banc chronomètre `cargo build` lui-même, avec les mêmes refus (variables qui changeraient un build, compilateurs qui tournent) et les mêmes relevés de la machine (`bench/shared/`) |
 | H-A, H-B, H-C : build `release` à froid, taille de l'exécutable `release` (symboles retirés comme le profil du dépôt), différence avec un exécutable témoin | build `release` à froid (profil `release` du moteur redit par `--config`, `strip = "symbols"`, niveau `apple-m2`) de chaque feuille H et du témoin, 5 essais ; taille en octets de l'exécutable produit **à chaque essai**, si elle est la même à chaque essai (sinon la règle (c) ne la lit pas : `null`), et sa différence avec le témoin |
 
@@ -146,13 +146,18 @@ leur licence), `noise_rule`, `seed`, `trials` (ordre, durée et conditions aprè
 
 ## Durée
 
-Estimée sur l'essai à blanc (7 feuilles, un essai : 44 s, machine occupée) et le poids connu
-des autres, pas mesurée : environ 165 s par essai des 17 feuilles (dont environ 40 s chacune
-pour `leaf-c` et `leaf-d-rmcp`), soit **15 à 25 min** pour 5 essais. Le champ `seconds` du
+Estimée, pas mesurée, sur les essais à blanc et le poids connu des autres feuilles (`leaf-c`
+et `leaf-d-rmcp` sont les plus lourdes) : environ 3 min par essai des 17 feuilles, soit
+**15 à 25 min** pour 5 essais. Le champ `seconds` du
 résultat et `trials[].seconds` donneront la durée réelle.
 
 ## Limites et choix faits sans la demande
 
+- **La toolchain** : Rust 1.100.0 (DEC-118), et non 1.99.1 comme la demande, écrite avant.
+- **Les feuilles vides nomment leurs dépendances** (`use serde as _;`…, dans leur source, et
+  `serde_json` dans les deux crates de 50 types) : `[workspace.lints.cargo]
+  unused_dependencies = "deny"` refuse sinon une dépendance qu'aucun code ne nomme. Ce nom
+  n'ajoute aucun paquet ni aucun code : ce que la feuille compile ne change pas.
 - **Une seule fonction pour H** : le serveur d'écho de `prep-commandes-socket`, appelé par
   `host_main()` ; une ligne `std::hint::black_box(REVISION)` de plus dans chaque `main`, la même
   pour les trois formes et le témoin.

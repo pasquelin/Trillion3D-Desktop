@@ -64,3 +64,13 @@ allow_attributes_without_reason = "deny"
 mem_forget = "deny"
 undocumented_unsafe_blocks = "deny"
 multiple_unsafe_ops_per_block = "deny"
+
+# A dependency declared in [dependencies] or [build-dependencies] of a leaf and never used
+# is refused when Cargo compiles every non-test target of that leaf (check, build, clippy,
+# test, or run without a target filter): the bench step of tools/check.sh (clippy
+# --all-targets on each leaf) does, and so does the bench command (a build of one leaf by
+# --package, no target filter). A command that selects its targets (--lib, --bin) does not
+# lint [dependencies], nor do doc, fmt, tree or metadata; Cargo never checks
+# [dev-dependencies]. The empty leaves name their dependencies in their source for it.
+[workspace.lints.cargo]
+unused_dependencies = "deny"

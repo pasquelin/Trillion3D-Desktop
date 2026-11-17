@@ -50,10 +50,13 @@ entrée-sortie standard ou HTTP, ce que mesure `prep-commandes-mcp-liste`.
   code, `panic = "abort"`, symboles retirés), redit par `--config` ; niveau de CPU
   `apple-m2` ; refus de `RUSTFLAGS` et des variables qui changeraient le build ; le
   programme dit ce pour quoi il a été compilé (`describe`), et la commande refuse un build
-  qui n'a pas `bf16`/`i8mm` ou qui a des assertions de débogage.
+  qui n'a pas `bf16`/`i8mm` ou qui a des assertions de débogage. Toolchain : Rust 1.100.0
+  (DEC-118), `rust-version = "1.100"` dans les manifestes ; écart à la demande, qui dit
+  1.99.1 (écrite avant DEC-118).
 - **Un aller-retour** est chronométré de juste avant l'écriture du message à juste après la
-  lecture de la réponse entière (`Instant`, résolution relevée : `describe.clock_resolution_ns`,
-  41 ns sur la machine de référence). La réponse est comparée octet par octet **après** la
+  lecture de la réponse entière (`Instant`, résolution relevée : `describe.clock_resolution_ns` ;
+  sur la machine de référence, le compteur de temps avance à 24 MHz, `sysctl hw.tbfrequency`
+  = 24 000 000, soit un pas de 41,67 ns). La réponse est comparée octet par octet **après** la
   lecture de l'horloge (une sur `T3DD_PREP_SOCKET_CHECK_EVERY`) ; une seule réponse
   différente fait échouer le banc.
 - **Ordre** : un groupe = une forme sur un transport (son serveur, son relais) ; dans un
@@ -179,17 +182,18 @@ Les chemins sous le dossier personnel y sont écrits `<home>`.
 ## Durée
 
 Estimée sur l'essai à blanc et un essai de mise au point (machine occupée), pas mesurée.
-Ce qui domine : les messages de 4 Mio sur la socket de domaine Unix (à l'essai, 6 ms
-l'aller-retour à un client, 14 ms à deux sauts, 15 à 27 ms à quatre clients), soit environ
-10 min par forme pour 10 000 allers-retours de chaque série de 4 Mio ; TCP, 2 min ; les
-autres tailles, moins d'une minute par forme. La variante saturée en TCP peut atteindre
-plusieurs millisecondes par aller-retour (jusqu'à 10 min en tout). **Total : 45 à 60 min**,
+Ce qui domine : les messages de 4 Mio sur la socket de domaine Unix, les plus lents à
+l'essai (à un client, à deux sauts, à quatre clients), soit environ 10 min par forme pour
+10 000 allers-retours de chaque série de 4 Mio ; TCP, 2 min ; les autres tailles, moins
+d'une minute par forme. La variante saturée en TCP est la plus lente des autres (jusqu'à
+10 min en tout). **Total : 45 à 60 min**,
 plus le build (environ 1 min), la pause de 60 s et l'attente réglée. Le champ `seconds` du
 résultat et `result.runs[].seconds` donneront la durée réelle. Pour une mesure plus courte :
 `T3DD_PREP_SOCKET_SIZES=256,4096,65536` (le résultat dit alors que 4 Mio n'est pas mesuré).
 
 ## Limites et choix faits sans la demande
 
+- **La toolchain** : Rust 1.100.0 (DEC-118), et non 1.99.1 comme la demande, écrite avant.
 - **Où tourne la charge saturée** : dans le processus du client, pas dans celui du serveur ;
   elle occupe tous les cœurs logiques de la machine, comme le demande la demande, et le
   serveur (classe `economy`) doit trouver sa place parmi eux.

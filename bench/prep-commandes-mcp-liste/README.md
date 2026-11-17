@@ -120,6 +120,8 @@ session `2025-11-25`.
 
 - **Builds** : deux, au profil `release` du moteur redit par `--config`, niveau `apple-m2`,
   contrôlés par `describe` : le build chronométré et le build qui compte les allocations.
+  Toolchain : Rust 1.100.0 (DEC-118), `rust-version = "1.100"` dans les manifestes ; écart à
+  la demande, qui dit 1.99.1 (écrite avant DEC-118).
 - **Séries** : pour chaque transport et chaque catalogue, `rmcp` et les deux témoins (chaque
   serveur ouvre l'ordre à son tour d'un lancement à l'autre, A, B, C puis B, C, A… ; l'ordre
   des transports et des catalogues tourne de même). Chaque serveur n'ouvre l'ordre le même
@@ -220,14 +222,15 @@ arrête le banc.
 ## Durée
 
 Estimée sur l'essai à blanc et un essai de mise au point (machine occupée), pas mesurée. Ce
-qui domine : `rmcp` et `serialize` à 2 000 outils, `full` et `cursor`, 6 à 14 ms par
-échantillon, soit environ 20 s par transport et par serveur pour 1 000 échantillons ; le
+qui domine : `rmcp` et `serialize` à 2 000 outils, `full` et `cursor`, les plus lents à
+l'essai, soit environ 20 s par transport et par serveur pour 1 000 échantillons ; le
 reste, une dizaine de secondes par transport. **Mesure : environ 3 à 5 min** ; avant, deux
 builds (2 à 4 min), la pause de 60 s et l'attente réglée. La durée réelle sera dans `seconds`
 et `runs[].seconds`.
 
 ## Limites et choix faits sans la demande
 
+- **La toolchain** : Rust 1.100.0 (DEC-118), et non 1.99.1 comme la demande, écrite avant.
 - **Dépendances de liaison** : `http`, `http-body`, `http-body-util`, `bytes`,
   `tower-service`, que `rmcp` tire déjà, épinglées aux versions qu'il résout : il faut les
   nommer pour servir le service de `rmcp` par `hyper` (le paquet `hyper-util` aurait offert
@@ -251,7 +254,10 @@ et `runs[].seconds`.
 `cargo deny` avec le `deny.toml` de la racine, sans exclusion (`tools/check.sh bench`).
 `rmcp` 3.10.0 (Apache-2.0), `tokio` 1.54.1 (MIT), `hyper` 1.12.0 (MIT), `hyper-util`
 0.1.21 (MIT), `serde` 1.0.229 et `serde_json` 1.0.154 (MIT OR Apache-2.0), `stats_alloc`
-0.1.10 (MIT) ; le résultat écrit la licence de chaque paquet nommé.
+0.1.10 (MIT) ; pour la liaison, `http` 1.5.0 (MIT OR Apache-2.0), `http-body` 1.1.0,
+`http-body-util` 0.1.5, `bytes` 1.12.1 et `tower-service` 0.3.3 (MIT) ; par la partie
+commune (`prep-commandes-probe`), `gdt-cpus` 0.2606.1 (MIT OR Apache-2.0) et `nix` 0.32.0
+(MIT). Le résultat écrit la licence de chaque paquet nommé.
 
 ## Comparaison avec Unreal
 
@@ -259,9 +265,9 @@ Sans objet : un banc préparatoire compare des bibliothèques tierces.
 
 ## Pièges connus
 
-- La machine qui travaille à côté (DEC-103) : les grandes réponses (3,4 Mo à 2 000 outils)
-  sont sensibles à la charge ; à l'essai, sur une machine chargée à 900 %, le p99 était
-  plusieurs fois la médiane.
+- La machine qui travaille à côté (DEC-103) : les grandes réponses (environ 1,5 Kio par
+  outil d'après le catalogue, quelques Mo à 2 000 outils) sont sensibles à la charge ; à
+  l'essai, sur une machine chargée, leur queue s'est allongée bien au-delà de la médiane.
 - `cursor` somme 21 allers-retours à 2 000 outils (pages de 100) : ses variations s'ajoutent.
 
 ## Essai à blanc
