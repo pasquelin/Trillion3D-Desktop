@@ -75,8 +75,10 @@ construit (le chemin absolu du serveur d'écho, dépendance par chemin, restait 
 l'exécutable `release`). Les paquets sont téléchargés et décompressés une fois, avant la mesure
 (`cargo fetch --locked`) : « à froid » veut dire un dossier de build vide, le cache des sources
 de Cargo étant déjà rempli. **Un build qui attend le verrou du cache de paquets de Cargo** (« Blocking
-waiting for file lock » : un autre Cargo tourne) **est refusé** : le banc échoue, cette attente
-étant dans son temps.
+waiting for file lock » : un autre Cargo tourne) **est refusé**, cette attente étant dans son
+temps : l'essai de cette feuille est refait une fois, à la même place dans l'ordre, dans une
+copie neuve (le message le dit, et `trials[].made_again_after_a_lock_wait` nomme la feuille) ;
+si le build refait attend encore, le banc s'arrête.
 
 **Ce qui n'est pas mesuré** : le build d'un vrai jeu qui prend `link` (aucun code du moteur
 n'existe) ; Linux et Windows ; le temps de lien seul ; un autre lieur.
@@ -94,12 +96,14 @@ build à froid).
 Ce que le résultat en écrit (`result.rules`) :
 
 - `a_schemars` : pour les 50 types, B − A à froid (secondes, médianes) et B ÷ A − 1 à
-  l'incrémental, chacun avec le verdict de bruit de DEC-103 et sa lecture (`Justified` : le
-  seuil passé au-delà du bruit ; `InTheNoise` : le seuil passé dans le bruit ; `Under` ;
-  `NotMeasured`) ; les mêmes chiffres pour les feuilles vides ; `justified_by_the_build_too` :
-  `true` si l'un des deux écarts passe son seuil **et** sort du bruit (DEC-103 : l'écart des
-  médianes dépasse deux fois le plus grand écart interquartile), sinon `null` si une mesure
-  manque, sinon `in the noise` si un écart passe son seuil dans le bruit, sinon `false`. **À
+  l'incrémental, chacun avec le verdict de bruit de DEC-103 et sa lecture (`justified` : le
+  seuil passé au-delà du bruit ; `in the noise` : le seuil passé dans le bruit ; `under the
+  threshold` ; `not measured` : une mesure manque, ou une feuille a moins d'essais que
+  `T3DD_PREP_COMPILATION_RULE_MIN_TRIALS`, écrit dans `min_trials`) ; les mêmes chiffres pour
+  les feuilles vides ; `justified_by_the_build_too` : `true` si l'un des deux écarts passe son
+  seuil **et** sort du bruit (DEC-103 : l'écart des médianes dépasse deux fois le plus grand
+  écart interquartile), sinon `null` si une mesure manque ou si les essais sont trop peu
+  nombreux (un seul essai n'a pas d'écart interquartile), sinon `in the noise` si un écart passe son seuil dans le bruit, sinon `false`. **À
   confirmer par l'auteur de la demande** : la demande compare B − A au seuil ; le banc lit
   DEC-103 comme s'appliquant aussi à ce seuil (un écart dans le bruit ne justifie rien) ;
 - `c_host_forms` : la taille du témoin, et pour A, B, C la taille (lue seulement si elle est la
@@ -114,7 +118,8 @@ Ce que le résultat en écrit (`result.rules`) :
 |---------|--------|------|
 | `T3DD_PREP_COMPILATION_LEAVES` | les 17 feuilles | feuilles mesurées, par leur nom sans `leaf-` |
 | `T3DD_PREP_COMPILATION_TRIALS` | `5` | essais de chaque build |
-| `T3DD_PREP_COMPILATION_RELEASE_LEAVES` | `h-a,h-b,h-c,witness` | feuilles construites aussi en `release` et pesées, parmi ces quatre et parmi les feuilles mesurées (une autre est refusée) ; vide (`""`) : aucune |
+| `T3DD_PREP_COMPILATION_RULE_MIN_TRIALS` | `3` | essais de chaque feuille dont la règle (a) a besoin ; en dessous, elle dit `not measured` ; au moins 2 |
+| `T3DD_PREP_COMPILATION_RELEASE_LEAVES` | celles de `h-a,h-b,h-c,witness` qui sont mesurées (aucune si aucune ne l'est) | feuilles construites aussi en `release` et pesées, parmi ces quatre et parmi les feuilles mesurées (une liste donnée qui en nomme une autre est refusée) ; vide (`""`) : aucune |
 | `T3DD_PREP_COMPILATION_SEED` | `20261117` | graine de l'ordre des feuilles, écrite dans le résultat |
 | `T3DD_PREP_COMMANDES_TMPDIR` | `$TMPDIR`, sinon `/tmp` | dossier des copies et de leurs builds, hors du dépôt, retiré à la fin |
 | `T3DD_BENCH_*` | voir `bench/shared/README.md` | verrou, refus, pause, attente, relevés |
@@ -179,9 +184,10 @@ Sans objet : un banc préparatoire compare des bibliothèques tierces.
 - **D'autres compilations sur la machine faussent directement la mesure** (elles prennent les
   mêmes cœurs que Cargo). DEC-103 permet de lancer quand même : le résultat dit la charge avant,
   après chaque essai et après ; une mesure sur machine calme reste ce qui tranche.
-- **Un autre Cargo qui prend le verrou du cache de paquets** pendant un build mesuré fait échouer
-  le banc (le build l'attendait, dans son temps) : `T3DD_BENCH_ALLOW_COMPILERS=1` laisse lancer
-  le banc à côté d'autres compilations, pas mesurer à travers leur verrou.
+- **Un autre Cargo qui prend le verrou du cache de paquets** pendant un build mesuré fait refaire
+  l'essai de la feuille une fois, dans une copie neuve ; une seconde attente arrête le banc (le
+  build l'attendait, dans son temps) : `T3DD_BENCH_ALLOW_COMPILERS=1` laisse lancer le banc à
+  côté d'autres compilations, pas mesurer à travers leur verrou.
 - La limitation thermique : 15 à 25 min de builds sur tous les cœurs ; la pression thermique
   est relevée après chaque essai, et l'ordre des feuilles est tiré à nouveau à chaque essai.
 - Le cache de fichiers du système : les sources des paquets sont lues depuis le cache de Cargo,

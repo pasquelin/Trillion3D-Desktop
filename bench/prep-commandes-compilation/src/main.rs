@@ -15,8 +15,9 @@
 //! repository (the same path for every copy, its path also remapped out of what is compiled),
 //! then built there: in `dev`, cold (an empty build folder), after a one-line edit, with no
 //! change; the host-side leaves and the witness also in `release`, cold, and their executable
-//! weighed. Every build is offline, locked, and runs alone: one that waits for the lock of
-//! Cargo's package cache is refused.
+//! weighed. Every build is offline, locked, and runs alone: a trial whose build waits for the
+//! lock of Cargo's package cache is made again once, in a fresh copy; a second wait stops the
+//! bench.
 //!
 //! Settings, besides those of `bench-runner`:
 //!
@@ -24,7 +25,8 @@
 //! |----------|---------|---------|
 //! | `T3DD_PREP_COMPILATION_LEAVES` | all of them | the leaves, by name without `leaf-` |
 //! | `T3DD_PREP_COMPILATION_TRIALS` | 5 | trials of each build |
-//! | `T3DD_PREP_COMPILATION_RELEASE_LEAVES` | `h-a,h-b,h-c,witness` | leaves also built in release and weighed, among these four and the leaves measured; empty (`""`): none |
+//! | `T3DD_PREP_COMPILATION_RELEASE_LEAVES` | those of `h-a,h-b,h-c,witness` measured | leaves also built in release and weighed, among these four and the leaves measured; empty (`""`): none |
+//! | `T3DD_PREP_COMPILATION_RULE_MIN_TRIALS` | 3 | trials of each leaf rule (a) needs; fewer: `not measured` |
 //! | `T3DD_PREP_COMPILATION_SEED` | 20261117 | seed of the order of the leaves |
 //! | `T3DD_PREP_COMMANDES_TMPDIR` | `$TMPDIR` | folder of the copies and their build folders, outside the repository |
 
@@ -130,9 +132,16 @@ const EDITED_LINE: &str = "REVISION: u32 = 0;";
 const SCHEMARS_COLD_S: f64 = 1.0;
 const SCHEMARS_INCREMENTAL_SHARE: f64 = 0.10;
 
+/// The setting of the leaves built in release and weighed.
+const RELEASE_LEAVES_SETTING: &str = "T3DD_PREP_COMPILATION_RELEASE_LEAVES";
+/// The default of the trials rule (a) needs: under it, the interquartile range of the noise
+/// rule rests on too few builds (none with one).
+const DEFAULT_RULE_MIN_TRIALS: u64 = 3;
+
 struct Params {
     leaves: Vec<String>,
     trials: u64,
+    rule_min_trials: u64,
     release_leaves: Vec<String>,
     seed: u64,
     temporary: PathBuf,
@@ -157,26 +166,45 @@ fn read_params(root: &Path) -> Result<Params, Stop> {
         &LEAVES,
         EmptyList::Refused,
     )?;
+    // By default, the weighed leaves that are measured (none, when none is); a list given by
+    // hand names only leaves measured.
     let release_leaves = list_setting(
-        "T3DD_PREP_COMPILATION_RELEASE_LEAVES",
-        &WEIGHED_LEAVES.join(","),
+        RELEASE_LEAVES_SETTING,
+        &default_release_leaves(&leaves),
         &WEIGHED_LEAVES,
         EmptyList::Allowed,
     )?;
     if let Some(leaf) = release_leaves.iter().find(|l| !leaves.contains(l)) {
         return Err(Stop::Usage(format!(
-            "T3DD_PREP_COMPILATION_RELEASE_LEAVES: '{leaf}' is not among the leaves measured \
+            "{RELEASE_LEAVES_SETTING}: '{leaf}' is not among the leaves measured \
              (T3DD_PREP_COMPILATION_LEAVES)"
         )));
     }
     Ok(Params {
         leaves,
         trials: whole_setting("T3DD_PREP_COMPILATION_TRIALS", 5, 1)?,
+        // At least two: one trial has no spread.
+        rule_min_trials: whole_setting(
+            "T3DD_PREP_COMPILATION_RULE_MIN_TRIALS",
+            DEFAULT_RULE_MIN_TRIALS,
+            2,
+        )?,
         release_leaves,
         seed: whole_setting("T3DD_PREP_COMPILATION_SEED", 20_261_117, 0)?,
         temporary: common::temporary_folder(root)?,
         recorded: common::build_environment()?,
     })
+}
+
+/// The default of the leaves built in release: the weighed leaves among `leaves`, in their
+/// order, separated by commas; empty when none is measured.
+fn default_release_leaves(leaves: &[String]) -> String {
+    WEIGHED_LEAVES
+        .iter()
+        .copied()
+        .filter(|w| leaves.iter().any(|l| l == w))
+        .collect::<Vec<_>>()
+        .join(",")
 }
 
 impl PrepCommandesCompilation {
@@ -225,6 +253,21 @@ fn build_args(copy: &Path, target: &Path, leaf: &str, release: bool) -> Vec<Stri
     args
 }
 
+/// Why a trial gave no measure.
+enum Refused {
+    /// A build waited for the lock of Cargo's package cache (another Cargo ran): its time holds
+    /// the wait. Its log.
+    LockWait(PathBuf),
+    /// Anything else: the bench stops.
+    Stop(Stop),
+}
+
+impl From<Stop> for Refused {
+    fn from(stop: Stop) -> Self {
+        Self::Stop(stop)
+    }
+}
+
 /// One build: its wall time, and the packages Cargo says it compiled.
 #[derive(Clone, Copy)]
 struct Built {
@@ -234,7 +277,7 @@ struct Built {
 
 /// Runs one build of `cargo`, timed; refused when it waited for the lock of Cargo's package
 /// cache (that wait is in its time).
-fn timed_build(folder: &Path, args: &[String], log: &Path) -> Result<Built, Stop> {
+fn timed_build(folder: &Path, args: &[String], log: &Path) -> Result<Built, Refused> {
     let start = Instant::now();
     let output = Command::new("cargo")
         .args(args)
@@ -252,17 +295,10 @@ fn timed_build(folder: &Path, args: &[String], log: &Path) -> Result<Built, Stop
         .and_then(|mut file| write!(file, "$ cargo {}\n{errors}", args.join(" ")))
         .map_err(|e| Stop::Failed(format!("{}: {e}", log.display())))?;
     if !output.status.success() {
-        return Err(Stop::Failed(format!(
-            "a build failed; its log: {}",
-            log.display()
-        )));
+        return Err(Stop::Failed(format!("a build failed; its log: {}", log.display())).into());
     }
     if errors.contains(LOCK_WAIT) {
-        return Err(Stop::Failed(format!(
-            "a build waited for the lock of Cargo's package cache (another Cargo ran): its time \
-             holds the wait, the trial is refused; its log: {}",
-            log.display()
-        )));
+        return Err(Refused::LockWait(log.to_path_buf()));
     }
     let compiled = errors
         .lines()
@@ -298,15 +334,19 @@ struct Trial {
     release: Option<(Built, u64)>,
 }
 
-/// One trial of one leaf, in the copy.
+/// One trial of one leaf, in a fresh copy (what a trial refused left of it is removed first).
 fn trial(
     context: &Context,
     scratch: &Path,
     leaf: &str,
     number: u64,
     release: bool,
-) -> Result<Trial, Stop> {
+) -> Result<Trial, Refused> {
     let copy = scratch.join(COPY_FOLDER);
+    if copy.exists() {
+        std::fs::remove_dir_all(&copy)
+            .map_err(|e| Stop::Failed(format!("{}: {e}", copy.display())))?;
+    }
     copy_tree(&context.root.join(LEAVES_FOLDER), &copy.join(LEAVES_FOLDER))?;
     copy_tree(&context.root.join(ECHO_FOLDER), &copy.join(ECHO_FOLDER))?;
     let toolchain = context.root.join(TOOLCHAIN_FILE);
@@ -319,7 +359,8 @@ fn trial(
         return Err(Stop::Failed(format!(
             "leaf-{leaf}: the cold build compiled nothing; its log: {}",
             log.display()
-        )));
+        ))
+        .into());
     }
     let source = LEAF_SOURCES
         .iter()
@@ -329,9 +370,7 @@ fn trial(
     let text = std::fs::read_to_string(&source)
         .map_err(|e| Stop::Failed(format!("{}: {e}", source.display())))?;
     if !text.contains(EDITED_LINE) {
-        return Err(Stop::Failed(format!(
-            "leaf-{leaf}: no line `{EDITED_LINE}` to edit"
-        )));
+        return Err(Stop::Failed(format!("leaf-{leaf}: no line `{EDITED_LINE}` to edit")).into());
     }
     let edited = text.replacen(EDITED_LINE, &format!("REVISION: u32 = {};", number + 1), 1);
     std::fs::write(&source, edited)
@@ -344,7 +383,8 @@ fn trial(
             incremental.compiled,
             no_change.compiled,
             log.display()
-        )));
+        ))
+        .into());
     }
     let release = if release {
         let target = copy.join("target-release");
@@ -364,6 +404,40 @@ fn trial(
         no_change,
         release,
     })
+}
+
+/// One trial of one leaf; made again once, in a fresh copy, when a build waited for the lock of
+/// Cargo's package cache, and the bench stopped at a second wait. Whether it was made again.
+fn trial_once_again(
+    context: &Context,
+    scratch: &Path,
+    leaf: &str,
+    number: u64,
+    release: bool,
+) -> Result<(Trial, bool), Stop> {
+    match trial(context, scratch, leaf, number, release) {
+        Ok(one) => Ok((one, false)),
+        Err(Refused::Stop(stop)) => Err(stop),
+        Err(Refused::LockWait(log)) => {
+            eprintln!(
+                "leaf-{leaf}, trial {}: a build waited for the lock of Cargo's package cache \
+                 (another Cargo ran), its time holds the wait: this trial of the leaf is made \
+                 again, once, in a fresh copy; its log: {}",
+                number + 1,
+                log.display()
+            );
+            match trial(context, scratch, leaf, number, release) {
+                Ok(one) => Ok((one, true)),
+                Err(Refused::Stop(stop)) => Err(stop),
+                Err(Refused::LockWait(log)) => Err(Stop::Failed(format!(
+                    "leaf-{leaf}, trial {}: a build waited again for the lock of Cargo's package \
+                     cache: another Cargo keeps running, the bench stops; its log: {}",
+                    number + 1,
+                    log.display()
+                ))),
+            }
+        }
+    }
 }
 
 /// A cold build compiles as many packages at every trial as at the first.
@@ -434,6 +508,7 @@ impl Bench for PrepCommandesCompilation {
         let written = json!({
             "leaves": p.leaves,
             "trials": p.trials,
+            "rule_min_trials": p.rule_min_trials,
             "release_leaves": p.release_leaves,
             "seed": p.seed,
             "dev_cpu": DEV_CPU,
@@ -488,11 +563,16 @@ impl Bench for PrepCommandesCompilation {
         for number in 0..p.trials {
             let started = Instant::now();
             let order = drawn_order(measured.len(), p.seed.wrapping_add(number));
+            let mut made_again = Vec::new();
             for &at in &order {
                 let (leaf, trials) = &mut measured[at];
                 eprintln!("trial {} of {}: leaf-{leaf}", number + 1, p.trials);
                 let release = p.release_leaves.contains(leaf);
-                let one = trial(context, scratch.path(), leaf, number, release)?;
+                let (one, again) =
+                    trial_once_again(context, scratch.path(), leaf, number, release)?;
+                if again {
+                    made_again.push(format!("leaf-{leaf}"));
+                }
                 if let Some(first) = trials.first() {
                     same_packages_cold(leaf, first, &one)?;
                 }
@@ -501,6 +581,7 @@ impl Bench for PrepCommandesCompilation {
             log.push(json!({
                 "trial": number,
                 "order": order.iter().map(|&at| format!("leaf-{}", measured[at].0)).collect::<Vec<_>>(),
+                "made_again_after_a_lock_wait": made_again,
                 "seconds": started.elapsed().as_secs_f64(),
                 "conditions_after": context.machine.conditions(),
             }));
@@ -513,7 +594,7 @@ impl Bench for PrepCommandesCompilation {
             "seed": p.seed,
             "trials": log,
             "rules": {
-                "a_schemars": schemars_rule(&measured),
+                "a_schemars": schemars_rule(&measured, p.rule_min_trials),
                 "c_host_forms": host_forms(&measured),
             },
             "leaves": measured.iter().map(|(leaf, trials)| leaf_json(leaf, trials)).collect::<Vec<_>>(),
@@ -608,24 +689,39 @@ enum Reading {
     InTheNoise,
     /// Under the threshold.
     Under,
-    /// A measure missing.
+    /// A measure missing, or too few trials.
     NotMeasured,
+}
+
+impl Reading {
+    /// Its name in the result.
+    fn as_str(self) -> &'static str {
+        match self {
+            Self::Justified => "justified",
+            Self::InTheNoise => "in the noise",
+            Self::Under => "under the threshold",
+            Self::NotMeasured => "not measured",
+        }
+    }
 }
 
 /// (a) B − A, at the crate of fifty types: past 1.0 s cold or 10 % incremental **and** beyond
 /// the noise (DEC-103), the gap of the stack (no `schemars` in the core) is justified by the
-/// build too; past a threshold in the noise, `in the noise`; a measure missing, `null`. The
-/// empty leaves published.
-fn schemars_rule(measured: &[(String, Vec<Trial>)]) -> Value {
+/// build too; past a threshold in the noise, `in the noise`; a measure missing, or fewer than
+/// `min_trials` trials of a leaf, `null`. The empty leaves published.
+fn schemars_rule(measured: &[(String, Vec<Trial>)], min_trials: u64) -> Value {
     let pair = |a: &str, b: &str| {
         let (ta, tb) = (trials_of(measured, a), trials_of(measured, b));
+        let enough = ta
+            .zip(tb)
+            .is_some_and(|(x, y)| x.len().min(y.len()) as u64 >= min_trials);
         let build = |pick: fn(&Trial) -> Option<f64>| {
             let (sa, sb) = (
                 ta.map(|t| stats(&seconds(t, pick))),
                 tb.map(|t| stats(&seconds(t, pick))),
             );
             let verdict = match (&sa, &sb) {
-                (Some(x), Some(y)) => common::noise_verdict(x, y),
+                (Some(x), Some(y)) if enough => common::noise_verdict(x, y),
                 _ => "not measured",
             };
             let medians = sa
@@ -641,6 +737,7 @@ fn schemars_rule(measured: &[(String, Vec<Trial>)]) -> Value {
         // `a faster`: A's median is under B's beyond the noise, B − A is no noise.
         let read = |gap: Option<f64>, threshold: f64, verdict: &str| match gap {
             None => Reading::NotMeasured,
+            Some(_) if verdict == "not measured" => Reading::NotMeasured,
             Some(g) if g < threshold => Reading::Under,
             Some(_) if verdict == "a faster" => Reading::Justified,
             Some(_) => Reading::InTheNoise,
@@ -655,10 +752,10 @@ fn schemars_rule(measured: &[(String, Vec<Trial>)]) -> Value {
                 "b": format!("leaf-{b}"),
                 "cold_b_minus_a_seconds": cold_gap,
                 "cold_verdict": cold_verdict,
-                "cold_reading": format!("{:?}", readings[0]),
+                "cold_reading": readings[0].as_str(),
                 "incremental_b_over_a_share": incr_share,
                 "incremental_verdict": incr_verdict,
-                "incremental_reading": format!("{:?}", readings[1]),
+                "incremental_reading": readings[1].as_str(),
             }),
             readings,
         )
@@ -674,7 +771,8 @@ fn schemars_rule(measured: &[(String, Vec<Trial>)]) -> Value {
         json!(false)
     };
     json!({
-        "rule": "if B − A ≥ 1.0 s cold or ≥ 10 % on the incremental build of the crate of fifty types, beyond the noise (DEC-103: the gap of the medians past twice the larger interquartile range), the gap of the stack (no schemars in the core) is justified by the build too (true); past a threshold within the noise: in the noise; otherwise by the unity of the reflection alone (false); null when a measure is missing (medians of the trials; the empty leaves published)",
+        "rule": "if B − A ≥ 1.0 s cold or ≥ 10 % on the incremental build of the crate of fifty types, beyond the noise (DEC-103: the gap of the medians past twice the larger interquartile range), the gap of the stack (no schemars in the core) is justified by the build too (true); past a threshold within the noise: in the noise; otherwise by the unity of the reflection alone (false); null when a measure is missing or a leaf has fewer trials than min_trials (medians of the trials; the empty leaves published)",
+        "min_trials": min_trials,
         "fifty_types": types,
         "empty": pair("a-empty", "b-empty").0,
         "justified_by_the_build_too": justified,
@@ -848,7 +946,7 @@ mod tests {
                 ),
                 ("b-types".to_owned(), trials(b_cold, b_incr, None)),
             ];
-            schemars_rule(&measured)["justified_by_the_build_too"].clone()
+            schemars_rule(&measured, DEFAULT_RULE_MIN_TRIALS)["justified_by_the_build_too"].clone()
         };
         assert_eq!(rule(&[10.9, 10.9, 10.9], &[1.05, 1.05, 1.05]), json!(false));
         assert_eq!(rule(&[11.0, 11.0, 11.0], &[1.0, 1.0, 1.0]), json!(true));
@@ -859,8 +957,44 @@ mod tests {
             json!("in the noise")
         );
         assert_eq!(
-            schemars_rule(&[])["justified_by_the_build_too"],
+            schemars_rule(&[], DEFAULT_RULE_MIN_TRIALS)["justified_by_the_build_too"],
             Value::Null
+        );
+        // One trial each: no spread, no verdict, whatever the gap.
+        let one = vec![
+            ("a-types".to_owned(), trials(&[10.0], &[1.0], None)),
+            ("b-types".to_owned(), trials(&[20.0], &[2.0], None)),
+        ];
+        let rule = schemars_rule(&one, 2);
+        assert_eq!(rule["justified_by_the_build_too"], Value::Null);
+        assert_eq!(rule["fifty_types"]["cold_reading"], "not measured");
+        assert_eq!(rule["fifty_types"]["cold_verdict"], "not measured");
+        assert_eq!(rule["fifty_types"]["cold_b_minus_a_seconds"], 10.0);
+        let three = vec![
+            ("a-types".to_owned(), trials(&[10.0; 3], &[1.0; 3], None)),
+            ("b-types".to_owned(), trials(&[20.0; 3], &[1.0; 3], None)),
+        ];
+        let rule = schemars_rule(&three, 3);
+        assert_eq!(rule["fifty_types"]["cold_reading"], "justified");
+        assert_eq!(
+            rule["fifty_types"]["incremental_reading"],
+            "under the threshold"
+        );
+    }
+
+    /// By default, the leaves weighed are those of the four that are measured, none when none
+    /// is.
+    #[test]
+    fn the_release_leaves_default_to_those_measured() {
+        let names = |list: &[&str]| list.iter().map(|l| (*l).to_owned()).collect::<Vec<_>>();
+        assert_eq!(default_release_leaves(&names(&["a-types", "b-types"])), "");
+        assert_eq!(
+            default_release_leaves(&names(&["witness", "c", "h-a"])),
+            "h-a,witness"
+        );
+        assert_eq!(
+            default_release_leaves(&names(&LEAVES)),
+            WEIGHED_LEAVES.join(",")
         );
     }
 
@@ -887,12 +1021,22 @@ mod tests {
             .collect();
         assert_eq!(order, vec!["C", "B", "A"]);
         assert_eq!(ranked["lightest_first"][2]["over_witness_bytes"], 200);
-        if let Some((_, t)) = measured.get_mut(1) {
-            t[1].release = Some((built(1.0), 301));
+        // The size of C, first by size, moves: it is not read, and C goes last.
+        if let Some((_, t)) = measured.get_mut(3) {
+            t[1].release = Some((built(1.0), 201));
         }
         let moved = host_forms(&measured);
-        assert_eq!(moved["lightest_first"][2]["form"], "A");
-        assert_eq!(moved["lightest_first"][2]["executable_bytes"], Value::Null);
+        let order: Vec<&str> = moved["lightest_first"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(|f| f["form"].as_str())
+            .collect();
+        assert_eq!(order, vec!["B", "A", "C"]);
+        let c = &moved["lightest_first"][2];
+        assert_eq!(c["executable_bytes"], Value::Null);
+        assert_eq!(c["over_witness_bytes"], Value::Null);
+        assert_eq!(c["executable_bytes_by_trial"], json!([200, 201]));
     }
 
     #[test]
