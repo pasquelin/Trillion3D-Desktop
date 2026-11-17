@@ -188,7 +188,7 @@ Légende : `—` pas commencé · `B` brouillon · `S` soumis · `V` validé · 
 | # | Chantier | Specs | Références Trillion3D | Designs | Validation designs | Code | Mesures | Rapport | Validation chantier |
 |:---:|----------|:---:|:---:|:---:|:---:|:---:|:---:|:---:|:---:|
 | P0 | Squelette | B (1) | — | 1, BROUILLON (`workspace.md`) | sans objet (DEC-013) | les 4 lots fusionnés dans `develop` | C-1 publié (`bench/resultats/P0/`) | déposé (`RAPPORT-P0.md`) | accord du mainteneur le 2026-11-17 (DEC-091) |
-| P1 | Cœur | B (5), relecture en cours | 2 | B (4/7 en brouillon) | — | — | — | — | — |
+| P1 | Cœur | B (5), relecture en cours | 2 | B (5/7 en brouillon) | — | — | — | — | — |
 | P2 | Couche GPU et présentation | B (4) | — | — (0/4) | — | — | — | — | — |
 | P3 | Renderer et niveaux de rendu | B (3) | 3 | — (0/4) | — | — | — | — | — |
 | P3b | Premier éditeur | B (2), lecture à compléter | 2 | — (0/2) | — | — | — | — | — |
@@ -294,7 +294,7 @@ Trente-sept designs à produire.
 |--------|:---:|:---:|-----------------------|
 | `workspace.md` | P0 | — | `t3dd_profiling` (dispensée de la porte, DEC-013) |
 | `core.md` | P1 | B | `t3dd_base`, `t3dd_math`, `t3dd_alloc`, `t3dd_engine` ; demandées par le design : `t3dd_collections`, `t3dd_journal`, `t3dd_module`, `t3dd_project` |
-| `ordonnanceur.md` | P1 | — | `t3dd_topology`, `t3dd_tasks` |
+| `ordonnanceur.md` | P1 | B | `t3dd_topology`, `t3dd_tasks` |
 | `ecs.md` | P1 | — | `t3dd_ecs`, `t3dd_ecs_macros`, `t3dd_reflect`, `t3dd_reflect_macros` |
 | `scene.md` | P1 | — | `t3dd_scene` |
 | `frame.md` | P1 | B | `t3dd_frame` |
@@ -403,7 +403,11 @@ par un questionnaire (DEC-088).
   défaut ; le fichier de réglages du joueur lisible ; les droits du joueur dans un jeu
   livré ; le contrôle des valeurs en dur, bloquant ou non ; `frame.md` §13, trois questions (la cadence
   à laquelle le monde d'un nouveau jeu avance ; le jeu qui s'endort de lui-même quand rien
-  ne bouge ; ce que le ralenti change à la simulation).
+  ne bouge ; ce que le ralenti change à la simulation ; `ordonnanceur.md` §13, quatre
+  questions (à quoi servent les cœurs efficacité ; une priorité fixe pour les workers de
+  l'image, seulement si le banc la trouve meilleure ; une bibliothèque d'un an pour poser la
+  classe d'un thread ; combien de cœurs performance pour le jeu), et son accord pour
+  basculer le mode basse consommation pendant une partie de son banc.
 - À la porte de chaque chantier : relire les crates-frontière que l'agent a inscrites
   (DEC-086) ; le rapport les cite, avec leur dossier. Aucune pour l'instant.
 - Plus tard : la mesure d'écart et la mesure de stabilité de l'image (O-18), à la porte
@@ -503,3 +507,4 @@ Ce que les décisions du 2026-11-17 laissent à faire, sans attendre le maintene
 | 2026-11-17 | Banc `bench/prep-maths/` écrit (branche `lot/P1-prep-maths`) avec la partie « machine » commune aux bancs en Rust (`bench/shared/`) ; essai à blanc passé, aucune mesure. Relecture complète lancée, en trois zones. Décision du mainteneur (DEC-103) : les bancs préparatoires de P1 se mesurent dès qu'ils sont prêts, même si d'autres sessions travaillent sur la machine ; chaque résultat le dit, charge relevée à l'appui, et un écart dans la dispersion ne tranche rien. |
 | 2026-11-17 | Lot `lot/P1-conformity-script-en` fusionné dans `develop` (commit `2c570ad`, DEC-098) : relecture complète en un tour, aucun défaut dû à la traduction, comportement inchangé prouvé par 88 cas rejoués ; conformité : conforme avec remarques ; contrôles passés sur le commit de fusion. Avant le push, l'historique local de `develop` a été nettoyé à la demande du mainteneur (DEC-104) : 27 commits deviennent 17, les specs n'y paraissent que dans leur état final, contenu final identique. Design `reglages.md` : premier brouillon committé (six sources dans un ordre fixe, profils choisis par sélecteur, lecture d'un réglage au prix d'une lecture de champ, trois moments de prise d'effet ; une crate demandée, `t3dd_settings_macros` ; un banc préparatoire demandé, `prep-reglages-formats`). |
 | 2026-11-17 | `develop` poussé (`d09dc89`), historique nettoyé (DEC-104), lot DEC-098 compris ; copie de secours locale supprimée. Design `frame.md` : premier brouillon committé (un conducteur qui ne bloque jamais et des données qui changent de propriétaire ; temps de simulation en entiers, indépendant de l'affichage ; la simulation s'endort quand rien ne change ; il tranche le point ouvert entre `core.md` et `commandes.md` : les arguments d'une commande envoyée par un système vivent dans un tampon par système ; un banc préparatoire demandé, `prep-frame-attente`). |
+| 2026-11-17 | Banc `prep-maths` : premier tour de relecture complète, en trois zones (six relecteurs). Défauts réels renvoyés à l'auteur, avant toute mesure : une candidate désavantagée par des appels indirects et par des constantes reconstruites dans la boucle, des formes qui ne font pas le même travail, des entrées de tailles différentes, des quaternions non unitaires en double précision qui faussaient l'exactitude publiée, une alternance qui ne changeait jamais de voisin, une comparaison Q-M1 entre précisions différentes, des variantes mesurées à des minutes d'écart, le dépôt voisin de Trillion3D écrit par `git status`, l'environnement de build non filtré ; plus le réglage qui applique DEC-103. Lot `lot/P1-conformity-script-fixes` lancé (vitesse, puis corrections de comportement). Design `ordonnanceur.md` : premier brouillon committé (notre propre boucle de workers, zéro allocation par tâche, essai à l'appui ; pas de portée : emprunts vérifiés à l'exécution ; 8 workers de frame et 4 de service, classe de qualité de service posée et relue par des bibliothèques à interface sûre ; aucune crate-frontière ; un banc préparatoire demandé, `prep-ordonnanceur`). Une autre session du mainteneur a déposé un audit de P0 dans `docs/audits/` (non suivi par git) : l'agent qui conduit P1 n'y touche pas. |
