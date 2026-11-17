@@ -589,3 +589,8 @@ lecture `sysctl` rend un entier ; que le JSON se forme avec ses comparaisons et 
 relevés pour chaque question. La machine n'était pas au repos (des compilateurs
 tournaient) : aucun de ses chiffres n'est une mesure, aucun n'est publié, et son résultat
 n'est pas committé.
+
+Relancé le même jour sur le commit `a968ed7`, arbre propre, à 1 et 8 threads (A, E, G) :
+mêmes constats, et les comparaisons à 8 threads de Q-A1, Q-A2 et Q-G1 sortent. Il a dû
+attendre que le verrou de la machine se libère : le banc d'un autre lot tournait (refus,
+sortie 3, comme prévu).
