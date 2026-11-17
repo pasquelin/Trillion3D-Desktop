@@ -56,10 +56,15 @@ pub fn summary(sorted: &[f64]) -> Value {
     })
 }
 
-/// The noise rule of the demand (DEC-103): a gap between two medians is read only past twice
-/// the larger interquartile range of the two.
+/// The noise rule of the demand (DEC-103): a gap is read only past this many times the larger
+/// interquartile range of the two. Written by `--describe` (`noise_iqrs`); the command checks
+/// it equals its own.
+pub const NOISE_IQRS: f64 = 2.0;
+
+/// The noise rule between two medians: their gap is read only past `NOISE_IQRS` times the
+/// larger interquartile range of the two.
 pub fn noise_verdict(median_a: f64, iqr_a: f64, median_b: f64, iqr_b: f64) -> &'static str {
-    if (median_a - median_b).abs() <= 2.0 * iqr_a.max(iqr_b) {
+    if (median_a - median_b).abs() <= NOISE_IQRS * iqr_a.max(iqr_b) {
         "in the noise"
     } else if median_a < median_b {
         "a lower"

@@ -167,13 +167,14 @@ fn program(root: &Path) -> PathBuf {
 }
 
 /// Whether the build is the one asked for: the level of the repository (no extension of the
-/// M2), no debug assertions.
+/// M2), no debug assertions, and the factor of the noise rule the command publishes.
 fn built_as_asked(compiled: &Value) -> bool {
     let features = &compiled["target_features"];
     features["bf16"] == json!(false)
         && features["i8mm"] == json!(false)
         && features["neon"] == json!(true)
         && compiled["debug_assertions"] == json!(false)
+        && compiled["noise_iqrs"] == json!(rules::NOISE_IQRS)
 }
 
 impl PrepFrame {
@@ -506,8 +507,9 @@ impl Bench for PrepFrame {
             serde_json::from_str(&described).map_err(|e| Stop::Failed(e.to_string()))?;
         if !built_as_asked(&compiled) {
             return Err(Stop::Failed(format!(
-                "the build is not the one asked for (level {CPU}, no debug assertions): it was \
-                 compiled for {compiled}"
+                "the build is not the one asked for (level {CPU}, no debug assertions, noise \
+                 rule at {} interquartile ranges): it was compiled for {compiled}",
+                rules::NOISE_IQRS
             )));
         }
         self.compiled = compiled;
@@ -646,15 +648,18 @@ mod tests {
 
     #[test]
     fn a_build_is_checked_against_what_was_asked() {
-        let compiled = |m2: bool, debug: bool| {
+        let compiled = |m2: bool, debug: bool, noise_iqrs: f64| {
             json!({
                 "target_features": { "neon": true, "bf16": m2, "i8mm": m2 },
                 "debug_assertions": debug,
+                "noise_iqrs": noise_iqrs,
             })
         };
-        assert!(built_as_asked(&compiled(false, false)));
-        assert!(!built_as_asked(&compiled(true, false)));
-        assert!(!built_as_asked(&compiled(false, true)));
+        let rule = rules::NOISE_IQRS;
+        assert!(built_as_asked(&compiled(false, false, rule)));
+        assert!(!built_as_asked(&compiled(true, false, rule)));
+        assert!(!built_as_asked(&compiled(false, true, rule)));
+        assert!(!built_as_asked(&compiled(false, false, rule + 1.0)));
         assert!(!built_as_asked(&json!({})));
     }
 

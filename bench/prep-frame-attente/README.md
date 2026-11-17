@@ -95,8 +95,9 @@ annulée n'entre dans leur latence. B2 garde `recv_timeout`, que la demande impo
 | `serde_json` | 1.0.154 | les deux projets | MIT OR Apache-2.0 (et ses dépendances, déjà admises) |
 | `bench-runner` | `bench/shared/` | la commande | celle du dépôt |
 
-Les trois paquets du registre sont épinglés (`=`), et toute la chaîne figée par les deux `Cargo.lock` ; `cargo deny check bans licenses
-sources` passe sur les deux projets (`tools/check.sh bench`). `cpu-time` lit le temps CPU par
+Les trois paquets du registre sont épinglés (`=`), et toute la chaîne figée par les deux
+`Cargo.lock` ; `cargo deny check bans licenses sources` passe sur les deux projets
+(`tools/check.sh bench`). `cpu-time` lit le temps CPU par
 `clock_gettime(CLOCK_THREAD_CPUTIME_ID)` et `CLOCK_PROCESS_CPUTIME_ID` ; le banc ne le lit
 que hors des appels mesurés (avant et après une tranche d'attentes). La demande laissait le
 choix entre `cpu-time` et `ps` : `ps` donne le temps CPU au centième de seconde, trop
@@ -192,9 +193,8 @@ contexte du processus) : (dernier − premier) / durée entre le premier et le d
 échantillon, lue sur les lignes d'heure de `top` (à la seconde ; la première attente de
 `top` dure plus que les autres). La colonne `IDLEW` (réveils d'un cœur au repos) est relevée
 de même, `INSTRS` et `CYCLES` telles que `top` les écrit (par intervalle). Pourquoi `CSW` et
-pas `IDLEW` : à l'essai, sur une machine occupée, `IDLEW` est restée à 0 pour un processus
-réveillé 120 fois par seconde, alors que `CSW` montait d'environ un par réveil ; `IDLEW` ne
-compte que les réveils d'un cœur qui dormait. Les deux sont publiés ; le compte de retours du
+pas `IDLEW` : à l'essai, sur une machine occupée, `IDLEW` n'a pas bougé pour un processus
+réveillé à chaque période, alors que `CSW` suivait les réveils ; `IDLEW` ne compte que les réveils d'un cœur qui dormait. Les deux sont publiés ; le compte de retours du
 thread, vu de l'intérieur, aussi (`thread_returns_per_second`).
 
 ### Partie D
@@ -231,11 +231,10 @@ ramène le temps à 152 octets.
   programmes qui tournent) et les conditions qu'il exige avant de mesurer sont ceux de
   `bench/shared/` (sa fiche, `bench/shared/README.md`), écrits dans le résultat.
 - **Exécutions.** Une seule exécution de la commande fait la mesure : un build, le lancement
-  `--describe` qui dit pour quoi le programme a été compilé, puis 3
-  lancements du programme mesuré pour A (un par charge), 1 pour B, 6 pour C (un par
-  période), 1 pour D, soit 11 lancements avec les réglages par défaut (le nombre suit les
-  réglages des charges et des périodes). Dans chaque lancement, les séries et leurs tours
-  sont décrits plus bas.
+  `--describe` qui dit pour quoi le programme a été compilé, puis 3 lancements du programme
+  mesuré pour A (un par charge), 1 pour B, 6 pour C (un par période), 1 pour D, soit 11
+  lancements avec les réglages par défaut (le nombre suit les réglages des charges et des
+  périodes). Dans chaque lancement, les séries et leurs tours sont décrits plus bas.
 - **Toolchain.** Rust 1.100.0 (DEC-118), `rust-version = "1.100"` dans les deux manifestes.
   Écart à la demande, qui dit 1.99.1 (écrite avant DEC-118).
 - **Où vit le banc.** Deux projets Cargo autonomes, chacun avec sa table `[workspace]`, hors
@@ -258,13 +257,14 @@ ramène le temps à 152 octets.
   'target.aarch64-apple-darwin.rustflags=["-C","target-cpu=apple-m1"]'`). Les clés du profil
   sont redites par `--config`, comme dans `prep-maths`, et un test vérifie qu'elles sont
   celles du manifeste ; toutes sauf `strip`, qui retire les symboles une fois le programme
-  construit et ne change aucune instruction (le test la saute). Sans instrumentation (DEC-094). La commande refuse (sortie 2) une
-  variable qui changerait le build derrière ces `--config` (`RUSTFLAGS`, `RUSTC` et ses
-  enveloppes, toute `CARGO_BUILD_*`, `CARGO_PROFILE_*`, `CARGO_TARGET_*`, `CARGO_UNSTABLE_*`…)
+  construit et ne change aucune instruction (le test la saute). Sans instrumentation
+  (DEC-094). La commande refuse (sortie 2) une variable qui changerait le build derrière ces
+  `--config` (`RUSTFLAGS`, `RUSTC` et ses enveloppes, toute `CARGO_BUILD_*`, `CARGO_PROFILE_*`, `CARGO_TARGET_*`, `CARGO_UNSTABLE_*`…)
   et relève celles qui le situent ; les deux listes suivent `xtask/src/provenance.rs` (un
   test les compare). Après le build, le programme dit pour quoi il a été compilé
   (`--describe`) : ni `bf16` ni `i8mm` (extensions du M2, absentes à `apple-m1`), NEON, aucune
-  assertion de débogage ; sinon le lancement s'arrête. Ce que le niveau change ici : rien
+  assertion de débogage, et le facteur de la règle du bruit (`noise_iqrs`) égal à celui de la
+  commande ; sinon le lancement s'arrête. Ce que le niveau change ici : rien
   pour les attentes (appels au système) ; pour D, que le code vectorisé soit le même à
   `apple-m1` et à `apple-m2` n'est **pas vérifié** (aucun build n'a été comparé). **Question
   à l'auteur de la demande** : la demande fixe `apple-m1`, le niveau du dépôt, alors que
@@ -299,18 +299,17 @@ ramène le temps à 152 octets.
   aucune ne grandit entre deux réveils.
 - **L'horloge.** `Instant` avance par pas ; le banc relève ce pas sur la machine
   (`clock_tick_ns`, plus bas), et la note de Q-W4 le donne tel qu'il l'a mesuré, aucun chiffre
-  écrit d'avance (l'essai à blanc en 1.100.0 a relevé 41 ns : pas une mesure). Un appel isolé
-  plus court est donc chronométré au pas près : les médianes du coût côté
-  réveilleur avancent par pas entiers. La moyenne, elle, n'a pas ce biais (le départ tombe au
-  hasard dans un pas) : le banc publie la moyenne du coût, moins la moyenne d'une paire vide
-  de lectures d'horloge mesurée sur le même thread (`clock_pair_ns`,
-  `T3DD_PREP_FRAME_B_CLOCK_PAIRS` par tour, écrit `bench_settings.b.clock_pairs`), et c'est elle que lisent Q-W3 et Q-W4. Le pas
-  de l'horloge est relevé, le plus petit écart non nul des paires vides (`clock_tick_ns`).
-  Une moyenne moins l'horloge à zéro ou en dessous (un appel qui ne coûte pas plus qu'une
-  paire vide) est dite « sous la résolution de l'horloge ». Conducteur endormi,
-  la fenêtre chronométrée ne contient que l'appel ; la latence part de l'heure écrite juste
-  avant l'écriture du numéro du réveil (deux écritures et une lecture d'horloge de plus,
-  moins de 0,1 µs).
+  écrit d'avance. Un appel isolé plus court est donc chronométré au pas près : les médianes
+  du coût côté réveilleur avancent par pas entiers. La moyenne, elle, n'a pas ce biais (le
+  départ tombe au hasard dans un pas) : le banc publie la moyenne du coût, moins la moyenne
+  d'une paire vide de lectures d'horloge mesurée sur le même thread (`clock_pair_ns`,
+  `T3DD_PREP_FRAME_B_CLOCK_PAIRS` par tour, écrit `bench_settings.b.clock_pairs`), et c'est
+  elle que lisent Q-W3 et Q-W4. Le pas de l'horloge est relevé, le plus petit écart non nul
+  des paires vides (`clock_tick_ns`). Une moyenne moins l'horloge à zéro ou en dessous (un
+  appel qui ne coûte pas plus qu'une paire vide) est dite « sous la résolution de
+  l'horloge ». Conducteur endormi, la fenêtre chronométrée ne contient que l'appel ; la
+  latence part de l'heure écrite juste avant l'écriture du numéro du réveil (deux écritures
+  et une lecture d'horloge de plus, moins de 0,1 µs).
 - **Statistique.** Retards et latences : p50, p90, p99, p99,9, maximum, moyenne, quartiles,
   sur tous les échantillons (rangs voisins interpolés, comme `prep-maths`) ; jamais le
   meilleur essai. Les échantillons bruts vont dans le dossier brut. Partie D :
@@ -530,7 +529,7 @@ Un seul JSON, `bench/resultats/P1/prep-frame-attente.json` :
   vus, durées ;
 - `result.toolchain`, `result.resolved_versions` (nom, version, licence), `result.build` (la
   commande de build rejouable depuis la racine), `result.compiled` (ce que `--describe` a
-  dit, dont le défaut de `spin_sleep`) ;
+  dit, dont le défaut de `spin_sleep` et le facteur de la règle du bruit) ;
 - `result.noise_rule` (la règle du bruit, et ce que chaque lecture compare : deux médianes
   dans le programme mesuré, les moyennes moins l'horloge dans Q-W4), `result.questions`
   (Q-W1 à Q-W7 : règle, chiffres lus, seuils tenus) ;
@@ -553,8 +552,8 @@ donneront.
   + 8,3 + 16,7 + 33,3 + 40 s), plus le retard au réveil, soit 16 à 24 min pour les neuf
   formes ; sur les grilles, 9 formes × 4 cadences × 60 s = 36 min. Trois charges : **2 h 35 à
   3 h**.
-- **B** : 4 états × 3 réveils × 10⁵ réveils, environ 0,27 ms chacun d'après l'essai
-  (200 µs de pause plus le réveil) : **5 à 6 min**.
+- **B** : 4 états × 3 réveils × 10⁵ réveils, chacun les 200 µs de pause plus le réveil :
+  **5 à 6 min**.
 - **C** : 6 périodes × (2 + 60 s + la lecture des conditions) : **environ 6,5 min**.
 - **D** : 2 passes × 12 nombres de threads × 4 tailles × 3 tours × (0,1 s d'échauffement +
   7 échantillons de 20 ms) : **environ 1,2 min**, plus le tirage des données.
@@ -568,17 +567,17 @@ fiche de la demande fixe 60 s.
 ## Pièges connus
 
 - **La latitude des minuteries.** À chaque essai à blanc, lancé depuis la session d'un agent
-  sur une machine occupée, le retard au réveil de W1 et celui de W2 valait, au repos, environ
-  **un quart de l'échéance** en médiane (les chiffres du dernier essai, et son commit :
-  « Essai à blanc »). Un plafond aussi régulier, le même pour `park_timeout` (W1) et
-  `nanosleep` (W2), ressemble à une latitude que le système laisse aux minuteries d'un
+  sur une machine occupée (pas des mesures, aucun chiffre publié), le retard au réveil de W1
+  et celui de W2 a semblé, au repos, suivre l'échéance en médiane, comme une part à peu près
+  fixe de celle-ci. Un plafond aussi régulier, le même pour `park_timeout` (W1) et
+  `nanosleep` (W2), ressemblerait à une latitude que le système laisse aux minuteries d'un
   processus selon sa classe (regroupement des réveils) : c'est **une hypothèse**, non
-  vérifiée, et non un défaut de `park_timeout`. W3 n'y change rien tant que sa marge est plus
-  petite que cette latitude. Ces chiffres ne sont pas des mesures ; ils disent que **la façon
-  de lancer le banc compte** : depuis le Terminal, au premier plan. Le banc ne pose aucune
-  classe (la demande l'exclut ; voir « Protocole ») ; Q-W2 dit déjà quoi faire si le retard
-  reste trop grand. `taskpolicy -l 0 -t 0` (niveaux de latence et de débit) n'a rien changé
-  à un premier essai (commit non relevé ; aucun de ses chiffres n'est gardé).
+  vérifiée, et non un défaut de `park_timeout`. W3 n'y changerait rien tant que sa marge est
+  plus petite que cette latitude. Cela dirait que **la façon de lancer le banc compte** :
+  depuis le Terminal, au premier plan. Le banc ne pose aucune classe (la demande l'exclut ;
+  voir « Protocole ») ; Q-W2 dit déjà quoi faire si le retard reste trop grand.
+  `taskpolicy -l 0 -t 0` (niveaux de latence et de débit) n'a rien changé à un premier essai
+  (commit non relevé ; aucun de ses chiffres n'est gardé).
 - La machine qui travaille à côté (DEC-103), plus sensible ici qu'ailleurs (voir plus haut).
 - La limitation thermique : trois heures, dont plus d'une heure sous 8 à 12 threads de calcul ;
   la pression thermique est relevée avant, après chaque lancement et après.
@@ -634,15 +633,11 @@ tout. Ce n'est pas une mesure. Il a montré que le programme se construit au niv
 les quatre états, le processus qui dort sous `top` et les deux passes tournent jusqu'au bout,
 sans réveil refusé ni perdu, sans retour sans réveil, sans réveil trouvé émis avant
 l'attente ; que chaque série de 20 attentes se dit sous-échantillonnée et publie son p99,9 à
-`null` ; que le pas de l'horloge relevé vaut 41 ns, et que la note de Q-W4 écrit ce pas
-relevé ; que le nombre de paires d'horloge est écrit `bench_settings.b.clock_pairs` ; que
+`null` ; que le pas de l'horloge est relevé, et que la note de Q-W4 écrit ce pas relevé ; que le nombre de paires d'horloge est écrit `bench_settings.b.clock_pairs` ; que
 les conditions relevées après chaque période de la partie C ne voient plus le programme
 mesuré (ni dans les bancs en cours, ni dans les processus les plus occupés) ; que
 `result.noise_rule` dit ce que lit Q-W4 et que sa note écrit le facteur de la règle ; que
 `result.questions` sort pour chaque question (Q-W3 ne liste aucun état manquant ; Q-W4 lit
-ses huit comparaisons « dans le bruit ») ; et que le JSON a tous ses champs. Le retard au
-réveil de W1 et de W2 y vaut environ un quart de l'échéance (médianes de 25 à 26 % sous
-`A-repos`, à 1 ms et 8,333 ms ; 21 à 26 % sous les deux autres charges ; voir « Pièges
-connus »). La machine n'était pas au repos (d'autres sessions travaillaient : charge de
-117 % avant le lancement, 75 % après) : aucun de ses chiffres n'est une mesure, aucun n'est
-publié.
+ses huit comparaisons « dans le bruit ») ; et que le JSON a tous ses champs. La machine
+n'était pas au repos (d'autres sessions travaillaient) : aucun de ses chiffres n'est une
+mesure, aucun n'est publié.

@@ -27,8 +27,9 @@ const B1_LATENCY_P99_NS: f64 = 50_000.0;
 const B1_COST_ASLEEP_NS: f64 = 1_000.0;
 const B1_COST_AWAKE_NS: f64 = 50.0;
 /// Q-W4: the noise rule of the demand (DEC-103): a gap is read only past this many times the
-/// larger interquartile range of the two.
-const NOISE_IQRS: f64 = 2.0;
+/// larger interquartile range of the two. The timed program has its own, which the command
+/// checks equals this one (`built_as_asked`).
+pub const NOISE_IQRS: f64 = 2.0;
 
 /// The noise rule as the result publishes it (`result.noise_rule`), its factor `NOISE_IQRS`:
 /// the timed program reads it between two medians, Q-W4 between the means less the clock.

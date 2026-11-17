@@ -238,7 +238,7 @@ fn params(r: &Reader) -> Result<Params, String> {
 struct Series {
     seen: Seen,
     costs: Vec<u64>,
-    timer: Vec<u64>,
+    clock_pairs_ns: Vec<u64>,
     refused: u64,
     rounds: u64,
 }
@@ -256,7 +256,7 @@ impl Series {
                 ..Seen::default()
             },
             costs: Vec::with_capacity(wakes),
-            timer: Vec::with_capacity(size(p.clock_pairs.saturating_mul(rounds))?),
+            clock_pairs_ns: Vec::with_capacity(size(p.clock_pairs.saturating_mul(rounds))?),
             ..Series::default()
         })
     }
@@ -283,7 +283,7 @@ fn round(
     for _ in 0..p.clock_pairs {
         let a = shared.now();
         let b = shared.now();
-        series.timer.push(b - a);
+        series.clock_pairs_ns.push(b - a);
     }
     let (shared, pair, timeout) = (&shared, &pair, p.timeout);
     // The conductor writes into the series' own lists, reserved for every round.
@@ -375,13 +375,13 @@ pub fn run(r: &Reader) -> Result<(Value, Value), String> {
                     "latency_ns": s.seen.latencies, "cost_ns": s.costs,
                 }));
                 let cost = stats::durations(&mut s.costs);
-                let timer = stats::durations(&mut s.timer);
+                let clock_pairs_ns = stats::durations(&mut s.clock_pairs_ns);
                 // Sorted by `durations`: the first step above zero is one tick of the clock.
-                if let Some(&step) = s.timer.iter().find(|&&t| t > 0) {
+                if let Some(&step) = s.clock_pairs_ns.iter().find(|&&t| t > 0) {
                     tick = Some(tick.map_or(step, |t: u64| t.min(step)));
                 }
-                let corrected =
-                    cost["mean"].as_f64().unwrap_or(0.0) - timer["mean"].as_f64().unwrap_or(0.0);
+                let corrected = cost["mean"].as_f64().unwrap_or(0.0)
+                    - clock_pairs_ns["mean"].as_f64().unwrap_or(0.0);
                 out.push(json!({
                     "wake": id,
                     "waker": waker_state,
@@ -390,7 +390,7 @@ pub fn run(r: &Reader) -> Result<(Value, Value), String> {
                     "rounds": s.rounds,
                     "latency_ns": if awake { Value::Null } else { stats::durations(&mut s.seen.latencies) },
                     "waker_cost_ns": cost,
-                    "clock_pair_ns": timer,
+                    "clock_pair_ns": clock_pairs_ns,
                     "waker_cost_mean_less_clock_ns": corrected,
                     "wakes_refused": s.refused,
                     "spurious_returns": s.seen.spurious,

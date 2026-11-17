@@ -360,8 +360,8 @@ fn grid_offset_ns(n: u64, hz: u64) -> u64 {
 /// tenth, 6 s of a 60 s grid (360 deadlines at 60 Hz), enough deadlines for a median and its
 /// interquartile range at each end, and the two ends far apart. The demand fixes no share: the
 /// default of the bench's author, fixed by the commit; the result names it in its fields
-/// (`first_tenth_median_ns`, `last_tenth_median_ns`). A grid of fewer deadlines than this has
-/// no drift verdict.
+/// (`first_tenth_median_ns`, `last_tenth_median_ns`), as does `tenth` in `drift`: a change of
+/// this value means renaming them. A grid of fewer deadlines than this has no drift verdict.
 const DRIFT_PARTS: usize = 10;
 
 /// Whether the delays accumulate over a grid: the median of the first tenth of the deadlines
