@@ -2285,6 +2285,7 @@ suivi partout (DEC-108). Aucune mesure n'est faite : les `[à mesurer]` restent.
 
 | Réponse | Ce qui a changé | Sections touchées |
 |---------|-----------------|-------------------|
+| Réponses du mainteneur aux questions 8 à 11 (DEC-125) | conseil suivi partout | §13 |
 | Q1 : module au choix, pris par défaut | « sous réserve de la réponse » devient « décidé » | §3.2, §13 (écarts, points qui attendaient) |
 | Q2 à Q6 : valeur égale au défaut écrite ; chargement petit à petit ; chacun annule le sien ; la dernière modification l'emporte, contrôle à la demande ; un fichier sauf demande | rien dans le corps : c'était déjà le défaut écrit | §13 (points qui attendaient) |
 | Q7 : un champ ajouté prend le défaut, sans version | « question au mainteneur » devient « décidé » | §13 (écarts) |
@@ -2609,12 +2610,16 @@ design applique en attendant ; aucune ne change un chiffre, chacune dit sur quoi
    conflit (51 contre 73) ; (b) la liste des enfants dans le parent.
    *Pour l'auteur d'un jeu :* avec (a), deux personnes qui ajoutent un enfant au même objet touchent
    deux lignes différentes.
+
+   **Réponse du mainteneur (2026-11-17, DEC-125)** : (a). Une clé d'ordre par enfant.
 9. **L'accélération du texte par le processeur** (option `simd`, règle 7). Une seule des quatre
    lectures mesurées est plus rapide au-delà du bruit, celle que le moteur utilise (7 % de mieux : 6,7 %).
    (a) **recommandé** — la retenir, en lisant la règle sur la lecture du moteur ; (b) ne pas la
    retenir : la lecture tomberait juste au seuil de vitesse de la règle 1 (152,9 Mo/s pour 150), dans
    le bruit, et la règle 1 ne dit pas quoi faire dans ce cas.
    *Pour l'auteur d'un jeu :* avec (a), une grosse scène s'ouvre un peu plus vite, sans rien à faire.
+
+   **Réponse du mainteneur (2026-11-17, DEC-125)** : (a). `simd` pris.
 10. **Le découpage du fichier en blocs** (règle 7). La règle dit « si le découpage pèse plus de 5 % »
     : la façon simple pèse 29 % de la lecture, la façon rapide 4,8 %.
     (a) **recommandé** — lire la règle sur la façon simple, celle qu'on remplacerait : la façon
@@ -2623,6 +2628,8 @@ design applique en attendant ; aucune ne change un chiffre, chacune dit sur quoi
     *Pour l'auteur d'un jeu :* avec (a), une scène d'un million d'objets se lit en 0,73 s (réglage par défaut,
     tranches de 1 Mio) au lieu de 0,98 s, calculé (lecture 693,8 ms plus découpage simple 283,2 ms),
     pour cette étape.
+
+    **Réponse du mainteneur (2026-11-17, DEC-125)** : (a). Découpage par `memmem` pris.
 11. **Le formateur des nombres à virgule** (règle 4). La règle ne prend `ryu` que s'il bat les deux
     autres ; il les bat sur un seul des quatre jeux (les nombres de rotation et d'échelle : 25,3
     contre 27,6 milliardièmes de seconde par nombre), perd sur les trois autres, et sur le fichier
@@ -2630,6 +2637,8 @@ design applique en attendant ; aucune ne change un chiffre, chacune dit sur quoi
     (a) **recommandé** — garder `zmij` : sur le seul critère d'ensemble, le fichier entier, rien ne
     les distingue ; (b) prendre `ryu`.
     *Pour l'auteur d'un jeu :* aucune différence visible ; les deux écrivent les mêmes nombres, exacts.
+
+    **Réponse du mainteneur (2026-11-17, DEC-125)** : (a). `zmij` gardé.
 
 ### Ce qui n'a pas pu être vérifié
 
