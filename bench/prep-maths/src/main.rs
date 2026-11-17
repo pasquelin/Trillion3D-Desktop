@@ -114,7 +114,7 @@ const LEAST_WARMUP_MS: u64 = 1;
 const DEFAULT_SEED: u64 = 20_261_117;
 
 /// The loops of `kernels/src/cases.rs` (`LOOPS`), by name, in the order of the demand: a test
-/// (`the_loop_names_are_those_of_the_loops`) reads that file and fails when the two part.
+/// (`the_loop_names_are_those_of_the_loops`) reads that file and fails when the two differ.
 const LOOP_NAMES: [&str; 12] = [
     "M1",
     "M2",
@@ -129,13 +129,16 @@ const LOOP_NAMES: [&str; 12] = [
     "M10",
     "M11",
 ];
+/// The loop of the rotation of a series of vectors, which `wide` measures alone and compares to
+/// the method of trillion3d-math (DEC-123). A test checks it is one of `LOOP_NAMES`.
+const ROTATION_LOOP: &str = "M4-rotate";
 /// The result file of a measure of every loop.
 const FULL_OUTPUT: &str = "bench/resultats/P1/prep-maths.json";
 /// The result file of a measure of some loops only, by the loops measured: so that it never
 /// takes the place of the full result. The rotation of a series of vectors by `wide` (DEC-123)
 /// is measured alone.
 const PARTIAL_OUTPUTS: [(&[&str], &str); 1] = [(
-    &["M4-rotate"],
+    &[ROTATION_LOOP],
     "bench/resultats/P1/prep-maths-rotation.json",
 )];
 /// The result file of a measure of any other part of the loops.
@@ -938,7 +941,7 @@ fn compare(runs: &[(&Variant, Value)]) -> Vec<Value> {
                 // The rotation of a series by `wide` against the method of trillion3d-math, the
                 // fastest of the forms admitted (DEC-123); against glam, it is Q-M3.
                 (("apple-m2", "apple-m2"), ("wide", "trillion3d-math"))
-                    if alike && a.field("op") == "M4-rotate" =>
+                    if alike && a.field("op") == ROTATION_LOOP =>
                 {
                     "DEC-123"
                 }
@@ -1056,7 +1059,8 @@ mod tests {
                 case(&format!("{op}/f64/trillion3d-math/t"), op, "f64", "trillion3d-math", 1.0, 0.0),
             ]})
         };
-        let found = compare(&[(variant("apple-m2"), cases("M4-rotate"))]);
+        assert!(LOOP_NAMES.contains(&ROTATION_LOOP));
+        let found = compare(&[(variant("apple-m2"), cases(ROTATION_LOOP))]);
         assert_eq!(
             named(&found, "DEC-123"),
             vec![(

@@ -577,7 +577,7 @@ fn m4_rotate(n: usize, seed: u64, want: &Want) -> Vec<Case> {
             "Rotor3x8 * Vec3x8",
             Offered,
             || {
-                let (quats, vectors) = split_pairs(&pairs);
+                let (quats, vectors) = split_pairs(&pairs, |q| q);
                 let rotors = soa(&quats, uv_f32x8_of)
                     .into_iter()
                     .map(ultraviolet::Rotor3x8::from_quaternion_array);
@@ -592,7 +592,7 @@ fn m4_rotate(n: usize, seed: u64, want: &Want) -> Vec<Case> {
             },
         ),
         want.case(f32_, Wide, SoaLayout, "f32x4 SoA", Reference(11), || {
-            let (quats, vectors) = split_pairs(&pairs);
+            let (quats, vectors) = split_pairs(&pairs, |q| q);
             reference_rotate_soa(
                 soa(&quats, f32x4_of),
                 soa(&vectors, f32x4_of),
@@ -600,7 +600,7 @@ fn m4_rotate(n: usize, seed: u64, want: &Want) -> Vec<Case> {
             )
         }),
         want.case(f32_, Wide, SoaLayout, "f32x8 SoA", Reference(11), || {
-            let (quats, vectors) = split_pairs(&pairs);
+            let (quats, vectors) = split_pairs(&pairs, |q| q);
             reference_rotate_soa(
                 soa(&quats, f32x8_of),
                 soa(&vectors, f32x8_of),
@@ -621,39 +621,44 @@ fn m4_rotate(n: usize, seed: u64, want: &Want) -> Vec<Case> {
             "quaternion::rotate",
             Offered,
             || {
-                map(unit_pairs(pairs.clone()), |(q, v)| {
+                map(all(&pairs, |(q, v)| (unit64(*q), *v)), |(q, v)| {
                     quaternion::rotate(*q, *v)
                 })
             },
         ),
         want.case(f64_, Wide, SoaLayout, "f64x2 SoA", Reference(11), || {
-            let (quats, vectors) = split_pairs(&unit_pairs(pairs.clone()));
+            let (quats, vectors) = split_pairs(&pairs, unit64);
             reference_rotate_soa(
                 soa(&quats, f64x2_of),
                 soa(&vectors, f64x2_of),
                 f64x2::splat(2.0),
             )
         }),
-        want.case(f64_, Wide, SoaLayout, "f64x4 SoA", Reference(11), || {
-            let (quats, vectors) = split_pairs(&unit_pairs(pairs.clone()));
-            reference_rotate_soa(
-                soa(&quats, f64x4_of),
-                soa(&vectors, f64x4_of),
-                f64x4::splat(2.0),
-            )
-        }),
+        want.case(
+            f64_,
+            Wide,
+            SoaLayout,
+            "f64x4 SoA",
+            Reference(11),
+            move || {
+                let (quats, vectors) = split_pairs(&pairs, unit64);
+                reference_rotate_soa(
+                    soa(&quats, f64x4_of),
+                    soa(&vectors, f64x4_of),
+                    f64x4::splat(2.0),
+                )
+            },
+        ),
     ]
 }
 
-/// The quaternions and the vectors of the pairs of M4-rotate, in two arrays.
-fn split_pairs(pairs: &[([f64; 4], [f64; 3])]) -> (Vec<[f64; 4]>, Vec<[f64; 3]>) {
-    (all(pairs, |p| p.0), all(pairs, |p| p.1))
-}
-
-/// The pairs of M4-rotate with their quaternions renormalised, in place.
-fn unit_pairs(mut pairs: Vec<([f64; 4], [f64; 3])>) -> Vec<([f64; 4], [f64; 3])> {
-    pairs.iter_mut().for_each(|(q, _)| *q = unit64(*q));
-    pairs
+/// The quaternions of the pairs of M4-rotate, each passed through `quat` (as drawn, or
+/// renormalised by `unit64`), and their vectors, in two arrays read from the pairs in place.
+fn split_pairs(
+    pairs: &[([f64; 4], [f64; 3])],
+    quat: impl Fn([f64; 4]) -> [f64; 4],
+) -> (Vec<[f64; 4]>, Vec<[f64; 3]>) {
+    (all(pairs, |p| quat(p.0)), all(pairs, |p| p.1))
 }
 
 /// The slerp of the library, as the animation sampler of the web engine calls it, without the
