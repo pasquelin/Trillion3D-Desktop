@@ -33,6 +33,9 @@ pub fn git(directory: &TemporaryDirectory, arguments: &[&str]) -> Result<String>
             .args(["-c", "user.email=xtask@test.invalid"])
             .args(["-c", "commit.gpgsign=false"])
             .args(["-c", "init.defaultBranch=main"])
+            // No maintenance after a commit: it would go on writing in the repository,
+            // racing the next command of the test and the removal of its directory.
+            .args(["-c", "maintenance.auto=false", "-c", "gc.auto=0"])
             .args(arguments),
     )
 }
