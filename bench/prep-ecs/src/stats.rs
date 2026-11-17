@@ -42,6 +42,11 @@ pub fn verdict(a: (f64, f64), b: (f64, f64)) -> &'static str {
     }
 }
 
+/// What a case that failed its check says ("id: reason"); `None` when it passed.
+pub fn check_failure(case: &Value) -> Option<String> {
+    (!case["check_failed"].is_null()).then(|| format!("{}: {}", case["id"], case["check_failed"]))
+}
+
 /// Adds the cases of a launch to `merged`, by id: the samples of each metric appended, the
 /// passes per sample kept per launch. The cases that passed their check are merged; then the
 /// merge is refused if one failed its check, or if one id came twice in the launch (two cases
@@ -59,8 +64,8 @@ pub fn merge(merged: &mut Vec<Value>, launch: &Value) -> Result<(), String> {
             refused.push(format!("{}: twice in one launch", case["id"]));
             continue;
         }
-        if !case["check_failed"].is_null() {
-            refused.push(format!("{}: {}", case["id"], case["check_failed"]));
+        if let Some(failure) = check_failure(case) {
+            refused.push(failure);
             continue;
         }
         match merged.iter_mut().find(|m| m["id"] == case["id"]) {
@@ -286,7 +291,8 @@ fn q_ecs1(c: &Cases) -> Value {
 }
 
 /// A7, the speedup of each form on k threads over the same form on one, and its efficiency
-/// (the speedup over k), at each size: the metric of the demand.
+/// (the speedup over k), at each size: the metric of the demand. The witnesses of overhead
+/// (`scope-empty`, `workers-empty`) do no work to speed up: they are left out.
 fn a7_scaling(c: &Cases) -> Vec<Value> {
     // The form without its count of threads (`scope@4` → `scope`).
     let base_form = |x: &Value| {
@@ -295,14 +301,16 @@ fn a7_scaling(c: &Cases) -> Vec<Value> {
             .and_then(|f| f.rsplit_once('@'))
             .map(|(f, _)| f.to_owned())
     };
+    let working = |x: &&Value| x["candidate"] != "overhead";
     let mut out = Vec::new();
     for n in c.sizes("A", "A7") {
         let one_thread: Vec<(&Value, String, Stat)> = c
             .of("A", "A7", Some(n))
+            .filter(working)
             .filter(|x| x["config"]["threads"] == 1)
             .filter_map(|x| Some((&x["candidate"], base_form(x)?, stat(x, "pass")?)))
             .collect();
-        for x in c.of("A", "A7", Some(n)) {
+        for x in c.of("A", "A7", Some(n)).filter(working) {
             let (Some(form), Some(k), Some(tk)) = (
                 base_form(x),
                 x["config"]["threads"].as_f64(),
@@ -533,8 +541,9 @@ fn q_ecs4(c: &Cases) -> Value {
 }
 
 /// Q-ECS5 and Q-ECS6: E, efficiency of each spread and least batch at each chunk size, over two
-/// baselines: the same scheduler on one worker at the same least batch (the efficiency the
-/// rule reads), and T1 on one thread without cells.
+/// baselines: the same scheduler on one worker, contiguous, at the same least batch, and T1 on
+/// one thread without cells. Q-ECS5 reads one reference for every least batch: the one worker
+/// at the largest. The probes have a time, no efficiency.
 fn q_ecs5_6(c: &Cases) -> Value {
     let mut by_chunk = Vec::new();
     let mut labels: Vec<String> = c
@@ -583,14 +592,9 @@ fn q_ecs5_6(c: &Cases) -> Value {
             .collect();
         batches.sort_unstable();
         batches.dedup();
-        // The same scheduler on one worker at least batch `m`; at k = 1, the case `s` itself.
-        let one_worker = |m: u64, s: Stat| {
-            if k > 1 {
-                scheduler("contiguous", "loop", 1, m)
-            } else {
-                Some(s)
-            }
-        };
+        // The same scheduler on one worker, contiguous, at least batch `m`, for every form
+        // (at k = 1, the contiguous case on k workers is that case).
+        let one_worker = |m: u64| scheduler("contiguous", "loop", 1, m);
         let kf = k as f64;
         let mut spreads = Map::new();
         for (name, spread, probe) in [
@@ -599,44 +603,53 @@ fn q_ecs5_6(c: &Cases) -> Value {
             ("contiguous-borrows-only", "contiguous", "borrows-only"),
             ("contiguous-claims-only", "contiguous", "claims-only"),
         ] {
+            // A probe leaves the loop out: over the whole loop, an efficiency would mean
+            // nothing; its time alone is read (Q-ECS10).
+            let whole_loop = probe == "loop";
             let list: Vec<Value> = batches
                 .iter()
                 .filter_map(|&m| {
                     let s = scheduler(spread, probe, k, m)?;
-                    let one = one_worker(m, s);
+                    let one = if whole_loop { one_worker(m) } else { None };
                     Some(json!({
                         "least_chunks_per_batch": m,
                         "stat": s.json(),
                         "one_worker": one.map(Stat::json),
                         "efficiency": one.map(|o| o.median / s.median / kf),
-                        "efficiency_over_t1_one_thread": base.median / s.median / kf,
+                        "efficiency_over_t1_one_thread": whole_loop.then(|| base.median / s.median / kf),
                     }))
                 })
                 .collect();
             spreads.insert(name.into(), json!(list));
         }
-        let contiguous: Vec<(u64, Stat, Option<Stat>)> = batches
+        let contiguous: Vec<(u64, Stat)> = batches
             .iter()
-            .filter_map(|&m| {
-                let s = scheduler("contiguous", "loop", k, m)?;
-                Some((m, s, one_worker(m, s)))
-            })
+            .filter_map(|&m| Some((m, scheduler("contiguous", "loop", k, m)?)))
             .collect();
-        // Q-ECS5: the efficiency of each least batch against 90 % of that of the largest; on
-        // the times, `m` reaches it when t(m) ≤ t(top) × (one(m) / one(top)) / 0.9.
+        // Q-ECS5: one reference for every least batch, the same scheduler on one worker at
+        // the largest: the efficiency of `m` is one(top) ÷ (k × t(m)), and it reaches 90 % of
+        // that of the largest when t(m) ≤ t(top) ÷ 0.9. A reference per `m` would cancel the
+        // cost of small batches, paid on one worker as on k, out of the ratio; that value is
+        // published beside, without a verdict.
         let q5_rows: Vec<Value> = contiguous
             .last()
-            .map(|&(_, top, top_one)| {
+            .map(|&(top_m, top)| {
+                let top_one = one_worker(top_m);
                 contiguous
                     .iter()
-                    .filter_map(|&(m, s, one)| {
-                        let (one, top_one) = (one?, top_one?);
-                        let factor = one.median / top_one.median / 0.9;
-                        Some(json!({
+                    .map(|&(m, s)| {
+                        let each_over_its_own = one_worker(m)
+                            .zip(top_one)
+                            .map(|(one, top_one)| {
+                                (one.median / s.median) / (top_one.median / top.median)
+                            });
+                        json!({
                             "least_chunks_per_batch": m,
-                            "efficiency_over_the_largest": (one.median / s.median) / (top_one.median / top.median),
-                            "reaches_90_percent": against(s, top, factor),
-                        }))
+                            "efficiency": top_one.map(|o| o.median / s.median / kf),
+                            "efficiency_over_the_largest": top.median / s.median,
+                            "reaches_90_percent": against(s, top, 1.0 / 0.9),
+                            "efficiency_over_the_largest_each_over_its_own_one_worker": each_over_its_own,
+                        })
                     })
                     .collect()
             })
@@ -647,7 +660,7 @@ fn q_ecs5_6(c: &Cases) -> Value {
             .map(|v| v["least_chunks_per_batch"].clone());
         let q6: Vec<Value> = contiguous
             .iter()
-            .filter_map(|&(m, cv, _)| {
+            .filter_map(|&(m, cv)| {
                 let iv = scheduler("interleaved", "loop", k, m)?;
                 Some(json!({
                     "least_chunks_per_batch": m,
@@ -658,7 +671,7 @@ fn q_ecs5_6(c: &Cases) -> Value {
             .collect();
         let q10: Vec<Value> = contiguous
             .iter()
-            .filter_map(|&(m, whole, _)| {
+            .filter_map(|&(m, whole)| {
                 let borrows = scheduler("contiguous", "borrows-only", k, m)?;
                 let claims = scheduler("contiguous", "claims-only", k, m)?;
                 let (net, loop_net) = (borrows.minus(claims), whole.minus(claims));
@@ -682,7 +695,7 @@ fn q_ecs5_6(c: &Cases) -> Value {
         }));
     }
     json!({
-        "rule_q_ecs5": "information for ordonnanceur.md: the smallest least batch that reaches 90 % of the efficiency of the largest, at each chunk size (contiguous ranges, the scheduler's split); the efficiency over the same scheduler on one worker at the same least batch (its dispatch and borrows paid as on k); over T1 on one thread without cells also published",
+        "rule_q_ecs5": "information for ordonnanceur.md: the smallest least batch that reaches 90 % of the efficiency of the largest, at each chunk size (contiguous ranges, the scheduler's split); one reference for every least batch, the same scheduler on one worker at the largest least batch (its dispatch and borrows paid as on k), so that m reaches it when its time on k workers is at most that of the largest divided by 0.9; the efficiency of each m over the one worker at its own m published beside, without a verdict (the cost of small batches, paid on both sides, cancels out of it); over T1 on one thread without cells also published",
         "rule_q_ecs6": "information for ordonnanceur.md: contiguous ranges unless interleaving is faster by 5 % out of the noise",
         "by_chunk": by_chunk,
     })
@@ -1120,5 +1133,56 @@ mod tests {
         ];
         let q = q_ecs2(&Cases(&cases), &fractions);
         assert_eq!(q["smallest_fraction_meeting_the_rule"]["label"], "0.25");
+    }
+
+    #[test]
+    fn q_ecs5_reads_one_reference_for_every_least_batch() {
+        let scheduler = |m: u64, threads: u64, probe: &str, median: f64| {
+            let config = json!({ "chunk": "x", "spread": "contiguous", "probe": probe, "threads": threads, "least_chunks_per_batch": m });
+            case(
+                &format!("{m}{threads}{probe}"),
+                "E",
+                "A1",
+                10,
+                "t1b",
+                "f",
+                config,
+                median,
+            )
+        };
+        // At m = 1, everything 67 % slower than at m = 16, on one worker as on two: over its
+        // own one worker, as efficient as the largest; over the common reference, not.
+        let mut cases = vec![
+            case(
+                "t1",
+                "E",
+                "A1",
+                10,
+                "t1",
+                "1-thread",
+                json!({ "chunk": "1-thread@x" }),
+                1.0,
+            ),
+            scheduler(1, 1, "loop", 1.67),
+            scheduler(1, 2, "loop", 0.835),
+            scheduler(16, 1, "loop", 1.0),
+            scheduler(16, 2, "loop", 0.5),
+            scheduler(16, 2, "borrows-only", 0.1),
+        ];
+        summarise(&mut cases);
+        let q = q_ecs5_6(&Cases(&cases));
+        let chunk = &q["by_chunk"][0];
+        assert_eq!(
+            chunk["q_ecs5_smallest_least_batch_at_90_percent_of_the_largest"],
+            16
+        );
+        let first = &chunk["q_ecs5_by_least_batch"][0];
+        assert_eq!(first["reaches_90_percent"]["within"], false);
+        let own = first["efficiency_over_the_largest_each_over_its_own_one_worker"].as_f64();
+        assert!(own.is_some_and(|e| (e - 1.0).abs() < 1e-9), "{own:?}");
+        // A probe has its time, no efficiency.
+        let probe = &chunk["spreads"]["contiguous-borrows-only"][0];
+        assert!(probe["efficiency"].is_null() && probe["one_worker"].is_null());
+        assert!(probe["stat"]["median"].is_number());
     }
 }

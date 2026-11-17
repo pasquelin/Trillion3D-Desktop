@@ -25,7 +25,8 @@
 //! the raw folder (`partial-summary.json`) before the run stops on the error.
 //!
 //! Settings, besides those of `bench-runner` (each an environment variable; a list is written
-//! with commas, and a list of numbers is read sorted, each value once):
+//! with commas, and a list of numbers is read sorted, each value once; a setting of one number
+//! refuses a list):
 //!
 //! | Variable | Default | Meaning |
 //! |----------|---------|---------|
@@ -38,10 +39,10 @@
 //! | `T3DD_PREP_ECS_SEED` | 20261117 | seed of the inputs and of the order of the samples |
 //! | `T3DD_PREP_ECS_CPU` | `apple-m2` | the CPU level of the builds |
 //! | `T3DD_PREP_ECS_L1D_BYTES` | read on the machine | L1 data cache of the fastest level of cores |
-//! | `T3DD_PREP_ECS_PAGE_BYTES` | read on the machine | the memory page |
+//! | `T3DD_PREP_ECS_PAGE_BYTES` | read on the machine | the memory page, a power of two |
 //! | `T3DD_PREP_ECS_FAST_CORES` | read on the machine | cores of the fastest level |
 //! | `T3DD_PREP_ECS_CHUNK_FRACTION` | 0.5 | fraction of the L1 cache a chunk targets, outside B1 |
-//! | `T3DD_PREP_ECS_CHUNK_CEILING_BYTES` | 1048576 | the most a chunk targets (the page is the least) |
+//! | `T3DD_PREP_ECS_CHUNK_CEILING_BYTES` | 1048576 | the most a chunk targets, a power of two, not below the page (the least) |
 //! | `T3DD_PREP_ECS_MIN_ROWS` | 64 | least rows of a chunk |
 //! | `T3DD_PREP_ECS_MAX_ROWS` | 16384 | most rows of a chunk |
 //! | `T3DD_PREP_ECS_SPARE_PER_COLUMN` | 1 | empty chunks a column keeps |
@@ -52,7 +53,7 @@
 //! | `T3DD_PREP_ECS_A6_ENTITIES` | 1000000 | entities of A6 |
 //! | `T3DD_PREP_ECS_A6_FRACTIONS` | `0.01,0` | rows written before each reader of A6 |
 //! | `T3DD_PREP_ECS_A7_SIZES` | `1000000,4000000` | entities of A7 |
-//! | `T3DD_PREP_ECS_A7_THREADS` | 1, 2, 4, 6, 8 up to the fastest cores, and their number | threads of A7 |
+//! | `T3DD_PREP_ECS_A7_THREADS` | 1, 2, 4, 6, 8 up to the fastest cores, and their number | threads of A7; 1 among them |
 //! | `T3DD_PREP_ECS_A8_ENTITIES` | 1000000 | entities of A8 |
 //! | `T3DD_PREP_ECS_A8_SAMPLES` | 10 | launches per candidate in A8 over all runs; at least 10 for a measure |
 //! | `T3DD_PREP_ECS_B2_FRACTIONS` | `0.01,0.1,1` | rows really changed in B2 |
@@ -203,8 +204,12 @@ fn reals_setting(name: &str, default: &str, low: f64, high: f64) -> Result<Vec<f
     Ok(list)
 }
 
+/// A setting of one number in `[low, high]`; a list is refused.
 fn real_setting(name: &str, default: f64, low: f64, high: f64) -> Result<f64, Stop> {
-    Ok(reals_setting(name, &default.to_string(), low, high)?[0])
+    match reals_in_order(name, &default.to_string(), low, high)?[..] {
+        [x] => Ok(x),
+        _ => Err(Stop::Usage(format!("{name}: one value is required"))),
+    }
 }
 
 /// A fact of the machine: the setting when given, otherwise read; how it was found.
@@ -330,6 +335,14 @@ fn read_params(trial: bool) -> Result<Params, Stop> {
     let page = machine_fact("T3DD_PREP_ECS_PAGE_BYTES", read_page)?;
     let fast_cores = machine_fact("T3DD_PREP_ECS_FAST_CORES", read_fast_cores)?;
     let fast = fast_cores.0;
+    // The least target of a chunk: a power of two, as every target is (the rows of F are its
+    // bytes over 4).
+    if !page.0.is_power_of_two() {
+        return Err(Stop::Usage(format!(
+            "T3DD_PREP_ECS_PAGE_BYTES: the page ({}, {}) must be a power of two",
+            page.0, page.1
+        )));
+    }
 
     let chunk_fraction = real_setting("T3DD_PREP_ECS_CHUNK_FRACTION", 0.5, 0.001, 64.0)?;
     let chunk_ceiling = whole_setting("T3DD_PREP_ECS_CHUNK_CEILING_BYTES", 1 << 20, 1)?;
@@ -337,6 +350,12 @@ fn read_params(trial: bool) -> Result<Params, Stop> {
         return Err(Stop::Usage(
             "T3DD_PREP_ECS_CHUNK_CEILING_BYTES must be a power of two".into(),
         ));
+    }
+    if chunk_ceiling < page.0 {
+        return Err(Stop::Usage(format!(
+            "T3DD_PREP_ECS_CHUNK_CEILING_BYTES ({chunk_ceiling}) must not be below the page ({})",
+            page.0
+        )));
     }
     let min_rows = whole_setting("T3DD_PREP_ECS_MIN_ROWS", 64, 1)?;
     let max_rows = whole_setting("T3DD_PREP_ECS_MAX_ROWS", 16384, 1)?;
@@ -377,6 +396,12 @@ fn read_params(trial: bool) -> Result<Params, Stop> {
         .map(|k| k.to_string())
         .collect();
     let a7_threads = wholes_setting("T3DD_PREP_ECS_A7_THREADS", &default_threads.join(","), 1)?;
+    // The speedup of A7 is read over one thread.
+    if !a7_threads.contains(&1) {
+        return Err(Stop::Usage(
+            "T3DD_PREP_ECS_A7_THREADS: 1 is required (the speedup is read over one thread)".into(),
+        ));
+    }
     let c2_point = reals_in_order("T3DD_PREP_ECS_C2_POINT", "100,-200,300", -1e9, 1e9)?;
     if c2_point.len() != 3 {
         return Err(Stop::Usage(
@@ -636,8 +661,7 @@ impl PrepEcs {
         // 1: a case failed its check, the output written; any other failure wrote nothing.
         if !status.success() && status.code() != Some(1) {
             return Err(Stop::Failed(format!(
-                "the launch {name} failed ({status}); its output: {}",
-                output.display()
+                "the launch {name} failed ({status}) and wrote no output; what it said is on the error output above (prep-ecs-loops: …)"
             )));
         }
         let read = std::fs::read_to_string(&output)
@@ -796,9 +820,13 @@ impl Bench for PrepEcs {
                 "part_d": gathered.part_d,
                 "cases": gathered.merged,
             });
+            // Personal paths hidden, as in `failed.json` beside it.
             let kept = serde_json::to_string_pretty(&partial)
                 .map_err(|e| e.to_string())
-                .and_then(|t| std::fs::write(&path, t + "\n").map_err(|e| e.to_string()));
+                .and_then(|t| {
+                    std::fs::write(&path, bench_runner::hide_personal(&t) + "\n")
+                        .map_err(|e| e.to_string())
+                });
             let fate = match kept {
                 Ok(()) => format!("what passed is in {}", path.display()),
                 Err(e) => format!("what passed could not be kept ({e})"),
@@ -943,8 +971,7 @@ impl PrepEcs {
                 .as_array()
                 .into_iter()
                 .flatten()
-                .filter(|c| !c["check_failed"].is_null())
-                .map(|c| format!("{}: {}", c["id"], c["check_failed"]))
+                .filter_map(stats::check_failure)
                 .collect();
             if !failed.is_empty() {
                 return Err(Stop::Failed(format!(

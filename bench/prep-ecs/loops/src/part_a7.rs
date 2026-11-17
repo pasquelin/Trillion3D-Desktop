@@ -176,10 +176,8 @@ pub fn cases(pop: &Population, threads: usize, rule: ChunkRule) -> Result<Vec<Ca
         });
         let pool = Pool::new(threads)?;
         let dispatch = |s: &mut (Pool, Arc<RangesTask>, Arc<CellWorld>, Vec<Handle>), dt: f32| {
-            s.1.step.store(dt.to_bits(), Ordering::Relaxed);
-            let version = s.1.version.fetch_add(1, Ordering::Relaxed) + 1;
-            let dispatched: Arc<dyn Task> = s.1.clone();
-            (s.0.run(&dispatched) && s.1.refused.load(Ordering::Relaxed) == 0).then_some(version)
+            let task = &s.1;
+            t1b::dispatch_pass(&s.0, task, &task.step, &task.version, &task.refused, dt)
         };
         let state = (pool, task, world, handles);
         let kernel: Box<dyn Kernel> = if borrows_only {
@@ -191,11 +189,8 @@ pub fn cases(pop: &Population, threads: usize, rule: ChunkRule) -> Result<Vec<Ca
                 move |s, dt| {
                     // The versions of the column and the store set once, after the pass, by
                     // the one who dispatched it.
-                    dispatch(s, dt).is_some_and(|version| {
-                        s.2.integration_stores()
-                            .and_then(|stores| stores.mark_written(&[s.1.archetype], version))
-                            .is_ok()
-                    })
+                    let version = dispatch(s, dt);
+                    t1b::mark_pass_written(&s.2, s.1.archetype, version)
                 },
                 |s, i| t1b_position(&s.2, *s.3.get(i)?),
             )

@@ -72,7 +72,7 @@ impl Stored for PoseF64 {
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct ChunkRule {
     /// The target size of a chunk in bytes, already a power of two bounded by the page and
-    /// 1 MiB (the command computes it); `None`: no chunks.
+    /// the ceiling setting (the command computes it); `None`: no chunks.
     pub target_bytes: Option<usize>,
     pub min_rows: usize,
     pub max_rows: usize,
@@ -255,6 +255,14 @@ impl<T: Copy> Column<T> {
         self.version = self.version.max(version);
     }
 
+    /// Room for `additional` more rows in the list of chunks, exactly (the chunks themselves
+    /// are allocated at their fixed capacity; a column without chunks still grows as a `Vec`).
+    fn reserve(&mut self, additional: usize) {
+        let wanted = (self.len + additional).div_ceil(self.rows_per_chunk());
+        self.chunks
+            .reserve_exact(wanted.saturating_sub(self.chunks.len()));
+    }
+
     /// Removes row `row`, the last row taking its place; returns its value and its version.
     fn swap_remove(&mut self, row: usize, spare_per_column: usize) -> Option<(T, u64)> {
         if row >= self.len {
@@ -357,6 +365,8 @@ impl<T: Copy> Store<T> {
 /// A store with its type erased: what moves rows does not need to know it.
 pub trait ErasedStore: Any + Send + Sync {
     fn add_column(&mut self, archetype: usize, shift: u32);
+    /// Room for `additional` more rows in the column of `archetype`.
+    fn reserve_rows(&mut self, archetype: usize, additional: usize) -> Option<()>;
     /// Moves row `row` of `from` to the end of `to`, the last row of `from` taking its place.
     fn move_row(&mut self, from: usize, row: usize, to: usize) -> Option<()>;
     /// Drops row `row` of `archetype`, the last row taking its place.
@@ -373,6 +383,12 @@ impl<T: Stored> ErasedStore for Store<T> {
         // Fewer than 2³² columns: one per archetype.
         self.column_of[archetype] = u32::try_from(self.columns.len()).unwrap_or(NO_COLUMN);
         self.columns.push(Column::new(shift, self.tracked));
+    }
+
+    fn reserve_rows(&mut self, archetype: usize, additional: usize) -> Option<()> {
+        let c = self.column_index(archetype)?;
+        self.columns.get_mut(c)?.reserve(additional);
+        Some(())
     }
 
     fn move_row(&mut self, from: usize, row: usize, to: usize) -> Option<()> {
@@ -565,6 +581,24 @@ impl World {
         });
         self.by_bits.insert(bits, id);
         id
+    }
+
+    /// Room for `additional` more entities of the components of `B` and the tags of `tags`,
+    /// reserved once, exactly: the entity table, the archetype's list of entities and each of
+    /// its columns' lists of chunks (what a fill of known size would otherwise grow by
+    /// doubling).
+    pub fn reserve<B: Bundle>(&mut self, tags: u128, additional: usize) -> Option<()> {
+        let archetype = self.archetype_of(B::BITS | tags);
+        self.entities.reserve_exact(additional);
+        let a = self.archetypes.get_mut(archetype)?;
+        a.entities.reserve_exact(additional);
+        for &k in &a.data_keys {
+            self.stores
+                .get_mut(k)?
+                .as_mut()?
+                .reserve_rows(archetype, additional)?;
+        }
+        Some(())
     }
 
     /// Creates an entity of the components of `bundle` and the tags of `tags`.

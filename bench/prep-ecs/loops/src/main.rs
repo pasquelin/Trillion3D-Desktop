@@ -379,6 +379,7 @@ fn groups(p: &Value) -> Result<Vec<Group>, String> {
                     .into_iter()
                     .map(|s| {
                         let bytes = s.rule.target_bytes.ok_or("f_chunks: a size is required")?;
+                        // A power of two: the command refuses a page that is not one.
                         Ok(((bytes / size_of::<f32>()).max(1), s.label))
                     })
                     .collect::<Result<_, String>>()?;
@@ -406,9 +407,12 @@ fn groups(p: &Value) -> Result<Vec<Group>, String> {
 /// Passes per sample. The warm-up runs a first, cold pass, then batches of passes, doubling,
 /// each batch cut so that it ends near the end of the warm-up at the pace measured so far on
 /// the wall clock: the warm-up lasts its setting plus at most one pass. A sample then runs as
-/// many passes as make its timed part (the sum of its metrics: what the clock reads) last its
-/// least duration, at the timed pace of the passes after the cold one; the wall pace stands in
-/// when nothing was timed.
+/// many passes as make its timed part (what the case says the clock read, [`Kernel::timed`]:
+/// the sum of its metrics, or in B2 `writer+reader` alone, which contains the two others) last
+/// its least duration, at the timed pace of the passes after the cold one; the wall pace
+/// stands in when nothing was timed.
+///
+/// [`Kernel::timed`]: kernel::Kernel::timed
 fn calibrate(kernel: &mut dyn kernel::Kernel, warmup: Duration, sample: Duration) -> u64 {
     let mut timed = vec![Duration::ZERO; kernel.metrics().len()];
     let start = Instant::now();
@@ -440,7 +444,7 @@ fn calibrate(kernel: &mut dyn kernel::Kernel, warmup: Duration, sample: Duration
         kernel.run(batch, &mut timed);
         done += batch;
     }
-    let timed_pace = timed.iter().sum::<Duration>().as_secs_f64() / done as f64;
+    let timed_pace = kernel.timed(&timed).as_secs_f64() / done as f64;
     let pace = if timed_pace > 0.0 {
         timed_pace
     } else {
@@ -528,6 +532,11 @@ const ABSENT: &[(&str, &str, &str)] = &[
         "A6",
         "t1b",
         "the same marks as T1; the reader takes the store shared once",
+    ),
+    (
+        "A7",
+        "hecs",
+        "on our workers (`loops/src/pool.rs`): a `'static` task cannot hold a batch of `iter_batched` (it borrows the query); the form of the switch on persistent workers is measured on a pool of its own (`iter-batched-pool`, a `bevy_tasks::TaskPool` apart), and by the queries on `&World` in A1 to A3",
     ),
     (
         "all",

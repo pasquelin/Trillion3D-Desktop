@@ -202,23 +202,17 @@ pub fn cases(
             // One pass: the cursors reset, the step and the version given, the pass dispatched;
             // its version when every task did its work.
             let dispatch = |s: &mut (Pool, Arc<Stealing>, Arc<CellWorld>, Vec<Handle>), dt: f32| {
-                s.1.reset();
-                s.1.step.store(dt.to_bits(), Ordering::Relaxed);
-                let version = s.1.version.fetch_add(1, Ordering::Relaxed) + 1;
-                let dispatched: Arc<dyn Task> = s.1.clone();
-                (s.0.run(&dispatched) && s.1.refused.load(Ordering::Relaxed) == 0)
-                    .then_some(version)
+                let task = &s.1;
+                task.reset();
+                t1b::dispatch_pass(&s.0, task, &task.step, &task.version, &task.refused, dt)
             };
             let kernel: Box<dyn Kernel> = if probe == Probe::Loop {
                 part_a::integrate_kernel(
                     state,
                     &pop,
                     move |s, dt| {
-                        dispatch(s, dt).is_some_and(|version| {
-                            s.2.integration_stores()
-                                .and_then(|stores| stores.mark_written(&[s.1.archetype], version))
-                                .is_ok()
-                        })
+                        let version = dispatch(s, dt);
+                        t1b::mark_pass_written(&s.2, s.1.archetype, version)
                     },
                     |s, i| t1b_position(&s.2, *s.3.get(i)?),
                 )

@@ -13,6 +13,7 @@ use crate::t1b::{self, CellWorld};
 use crate::worlds::{self, Shape};
 use serde_json::{Value, json};
 use std::hint::black_box;
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 // --- Integration: `p += v * dt` (A1, A2, B1) -------------------------------------------------
@@ -151,6 +152,14 @@ fn labelled(form: &str, label: &str) -> String {
     }
 }
 
+/// The cases of `group`, each form followed by `label` as [`labelled`] writes it.
+fn labelled_case<'a>(
+    group: &'a GroupFields,
+    label: &'a str,
+) -> impl Fn(&'static str, &str, &'static str, Box<dyn Kernel>) -> Case + 'a {
+    move |candidate, form, how, kernel| group.case(candidate, labelled(form, label), how, kernel)
+}
+
 /// The integration cases of one group: every form asked, on the same population.
 pub fn integration_cases(
     part: &'static str,
@@ -170,9 +179,7 @@ pub fn integration_cases(
         config: json!({ "shape": shape.name(), "chunk": label }),
     };
     let mut cases = Vec::new();
-    let case = |candidate: &'static str, form: &str, how: &'static str, kernel: Box<dyn Kernel>| {
-        group.case(candidate, labelled(form, label), how, kernel)
-    };
+    let case = labelled_case(&group, label);
     if forms.t0 {
         let t0 = worlds::t0(pop, shape);
         cases.push(case(
@@ -457,9 +464,7 @@ pub fn read_cases(
         n,
         config: json!({ "shape": Shape::Tagged.name(), "order": "shuffled", "chunk": label }),
     };
-    let case = |candidate: &'static str, form: &str, how: &'static str, kernel: Box<dyn Kernel>| {
-        group.case(candidate, labelled(form, label), how, kernel)
-    };
+    let case = labelled_case(&group, label);
     let mut cases = Vec::new();
     {
         let (w, handles) = worlds::t1(pop, Shape::Tagged, rule)?;
@@ -672,9 +677,7 @@ pub fn change_cases(
         n,
         config: json!({ "shape": Shape::Living.name(), "fraction": fraction, "changed_entities": count, "chunk": label }),
     };
-    let case = |candidate: &'static str, form: &str, how: &'static str, kernel: Box<dyn Kernel>| {
-        group.case(candidate, labelled(form, label), how, kernel)
-    };
+    let case = labelled_case(&group, label);
     let mut cases = Vec::new();
     {
         let (w, handles) = worlds::t1(pop, Shape::Living, rule)?;
@@ -734,22 +737,25 @@ pub fn change_cases(
             ),
         ));
         let (w, entities) = worlds::bevy(pop, Shape::Living)?;
-        let es: Vec<_> = picked.iter().map(|&i| (entities[i], mass_of(i))).collect();
+        let es: Arc<[(bevy_ecs::entity::Entity, Mass)]> =
+            picked.iter().map(|&i| (entities[i], mass_of(i))).collect();
         cases.push(case(
             "bevy_ecs",
             "commands-batch",
-            "its command queue: the additions by one `Commands::insert_batch` (which takes its list by value: the list is copied at each pass, an allocation counted), the removals by `remove` per entity; applied by `CommandQueue::apply`",
+            "its command queue: the additions by one `Commands::insert_batch` (which takes its list by value, `'static`: the list kept behind an `Arc`, read by an iterator over it, nothing copied), the removals by `remove` per entity; applied by `CommandQueue::apply`",
             changes(
                 (w, es, bevy_ecs::world::CommandQueue::default()),
                 count,
-                |s: &mut (bevy_ecs::world::World, Vec<(bevy_ecs::entity::Entity, Mass)>, bevy_ecs::world::CommandQueue), add| {
+                |s: &mut (bevy_ecs::world::World, Arc<[(bevy_ecs::entity::Entity, Mass)]>, bevy_ecs::world::CommandQueue), add| {
                     let (w, es, q) = (&mut s.0, &s.1, &mut s.2);
                     {
                         let mut commands = bevy_ecs::system::Commands::new(q, w);
                         if add {
-                            commands.insert_batch(es.clone());
+                            // The list shared, not copied: an atomic increment.
+                            let list = Arc::clone(es);
+                            commands.insert_batch((0..list.len()).map(move |i| list[i]));
                         } else {
-                            for &(e, _) in es {
+                            for &(e, _) in es.iter() {
                                 commands.entity(e).remove::<Mass>();
                             }
                         }
@@ -1074,8 +1080,10 @@ impl<S, W: FnMut(&mut S), R: FnMut(&mut S) -> (usize, f32)> Kernel for ChangeRea
         if self.writes == 0 {
             let [t, alone, ..] = times else { return };
             let start = Instant::now();
+            // The writer called as in `writer-alone` below, behind the same barrier: the one
+            // is taken from the other.
             for _ in 0..passes {
-                (self.write)(&mut self.state);
+                (self.write)(black_box(&mut self.state));
                 self.last = black_box((self.read)(&mut self.state));
             }
             *t += start.elapsed();
@@ -1344,9 +1352,9 @@ pub fn memory(candidate: &str, n: usize, seed: u64, rule: ChunkRule) -> Result<V
     }
     let after = match candidate {
         "t0" => resident_with(&worlds::t0(&pop, Shape::Living))?,
-        "t1" => resident_with(&worlds::t1(&pop, Shape::Living, rule)?)?,
+        "t1" => resident_with(&worlds::t1_reserved(&pop, rule)?)?,
         "t1b" => {
-            let (w, handles) = worlds::t1(&pop, Shape::Living, rule)?;
+            let (w, handles) = worlds::t1_reserved(&pop, rule)?;
             resident_with(&(CellWorld::from_world(w), handles))?
         }
         "bevy_ecs" => resident_with(&worlds::bevy_batch(&pop))?,
@@ -1363,7 +1371,7 @@ pub fn memory(candidate: &str, n: usize, seed: u64, rule: ChunkRule) -> Result<V
         "filled": match candidate {
             "bevy_ecs" | "hecs" => "World::spawn_batch: the columns reserved once, exactly",
             "t0" => "the drawn Vecs copied, exactly",
-            _ => "spawn per entity, the chunks of a fixed capacity",
+            _ => "World::reserve, then spawn per entity: the entity table, the archetype's list of entities and its lists of chunks reserved once, exactly; the chunks of a fixed capacity",
         },
     }))
 }

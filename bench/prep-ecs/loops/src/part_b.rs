@@ -327,6 +327,11 @@ impl Kernel for WriterReader {
         }
     }
 
+    /// `writer+reader` alone: it contains the two others.
+    fn timed(&self, times: &[Duration]) -> Duration {
+        times.get(2).copied().unwrap_or_default()
+    }
+
     fn check(&mut self) -> Result<(), String> {
         if self.failed {
             return Err("a pass failed".into());

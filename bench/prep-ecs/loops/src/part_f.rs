@@ -111,20 +111,18 @@ pub fn exact_sum(values: &[f32]) -> Option<f64> {
         };
         (if bits >> 31 == 1 { -mantissa } else { mantissa }, power)
     };
-    let Some(least) = values
+    // The least and the most power among the values that are not zero, in one pass.
+    let Some((least, most)) = values
         .iter()
         .filter(|x| **x != 0.0)
         .map(|&x| parts(x).1)
-        .min()
+        .fold(None, |range: Option<(i32, i32)>, p| {
+            Some(range.map_or((p, p), |(low, high)| (low.min(p), high.max(p))))
+        })
     else {
         // No value but zeros (or none at all): the sum is zero, exactly.
         return Some(0.0);
     };
-    let most = values
-        .iter()
-        .filter(|x| **x != 0.0)
-        .map(|&x| parts(x).1)
-        .max()?;
     // 24 bits of mantissa, the spread of powers, and room for the count of values.
     if (most - least) + 24 + 64 - (values.len() as u64).leading_zeros() as i32 >= 126 {
         return None;
@@ -219,7 +217,8 @@ struct SumKernel {
     scratch: (Vec<f32>, Vec<f32>),
     n: usize,
     expected: f64,
-    exact: Option<f64>,
+    /// The exact sum, read outside the timed region (the facts).
+    exact: f64,
     last: Option<f64>,
 }
 
@@ -271,7 +270,7 @@ impl Kernel for SumKernel {
             "result": r,
             "result_bits": format!("{:016x}", r.to_bits()),
             "exact": self.exact,
-            "relative_error": self.exact.map(|e| ((r - e) / e).abs()),
+            "relative_error": ((r - self.exact) / self.exact).abs(),
         })
     }
 }
@@ -349,7 +348,7 @@ pub fn cases(
                     scratch: (Vec::with_capacity(rows), Vec::with_capacity(rows)),
                     n,
                     expected: expected(&values, rows, sum),
-                    exact: Some(exact),
+                    exact,
                     last: None,
                 }),
             });

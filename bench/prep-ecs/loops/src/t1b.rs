@@ -10,13 +10,14 @@
 //! without an atomic operation.
 
 use crate::components::{Health, Position, Velocity};
-use crate::pool::CacheLine;
+use crate::pool::{CacheLine, Pool, Task};
 use crate::t1::{self, Chunk, Handle, Slot, Store, World};
 use atomic_refcell::{AtomicRef, AtomicRefCell};
 use std::any::Any;
 use std::hint::black_box;
 use std::ops::Range;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicU32, AtomicU64, AtomicUsize, Ordering};
 
 /// A column whose chunks are each behind a cell, each cell on its own line of cache: two
 /// workers that take two neighbouring chunks never write the same line.
@@ -186,6 +187,37 @@ impl IntegrationStores<'_> {
         self.positions.version.fetch_max(version, Ordering::Relaxed);
         Ok(())
     }
+}
+
+/// One pass of a task of T1-B on the workers (A7 and E): the step and the next version given
+/// to the task through its `step` and `version`, the task run by every worker; the pass's
+/// version when every worker answered and none counted a refused borrow in `refused`.
+#[inline]
+pub fn dispatch_pass<T: Task + 'static>(
+    pool: &Pool,
+    task: &Arc<T>,
+    step: &AtomicU32,
+    version: &AtomicU64,
+    refused: &AtomicUsize,
+    dt: f32,
+) -> Option<u64> {
+    step.store(dt.to_bits(), Ordering::Relaxed);
+    let version = version.fetch_add(1, Ordering::Relaxed) + 1;
+    let dispatched: Arc<dyn Task> = task.clone();
+    (pool.run(&dispatched) && refused.load(Ordering::Relaxed) == 0).then_some(version)
+}
+
+/// After a pass of the positions of `archetype` (`version`: its version, `None` when it
+/// failed): the versions of the column and the store set once, by the one who dispatched it;
+/// whether the pass did its work.
+#[inline]
+pub fn mark_pass_written(world: &CellWorld, archetype: usize, version: Option<u64>) -> bool {
+    version.is_some_and(|version| {
+        world
+            .integration_stores()
+            .and_then(|stores| stores.mark_written(&[archetype], version))
+            .is_ok()
+    })
 }
 
 /// The number of chunks of the column of `archetype` in the store of `Position`.

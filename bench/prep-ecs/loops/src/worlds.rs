@@ -26,17 +26,40 @@ impl Shape {
     }
 }
 
-/// The world of T1, `Position` and `Health` tracked by row, `Velocity` read only.
-pub fn t1(
-    pop: &Population,
-    shape: Shape,
-    rule: ChunkRule,
-) -> Result<(t1::World, Vec<Handle>), String> {
+/// The empty world of T1, `Position` and `Health` tracked by row, `Velocity` read only.
+fn t1_world(rule: ChunkRule) -> t1::World {
     let mut w = t1::World::new(rule);
     w.register::<Position>(true);
     w.register::<Velocity>(false);
     w.register::<Health>(true);
     w.register::<Mass>(true);
+    w
+}
+
+/// The world of T1.
+pub fn t1(
+    pop: &Population,
+    shape: Shape,
+    rule: ChunkRule,
+) -> Result<(t1::World, Vec<Handle>), String> {
+    fill_t1(t1_world(rule), pop, shape)
+}
+
+/// The world of T1 of living entities, its room reserved once, exactly, before they are
+/// created one by one (`World::reserve`: A8, beside the batches of `bevy_ecs` and `hecs`).
+pub fn t1_reserved(pop: &Population, rule: ChunkRule) -> Result<(t1::World, Vec<Handle>), String> {
+    let mut w = t1_world(rule);
+    w.reserve::<(Position, Velocity, Health)>(0, pop.len())
+        .ok_or("the witness T1 refused a reserve")?;
+    fill_t1(w, pop, Shape::Living)
+}
+
+/// `pop` created in `w`, one entity at a time.
+fn fill_t1(
+    mut w: t1::World,
+    pop: &Population,
+    shape: Shape,
+) -> Result<(t1::World, Vec<Handle>), String> {
     let mut handles = Vec::with_capacity(pop.len());
     for i in 0..pop.len() {
         let (p, v, h) = (pop.positions[i], pop.velocities[i], pop.healths[i]);

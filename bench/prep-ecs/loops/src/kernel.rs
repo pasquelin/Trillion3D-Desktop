@@ -33,6 +33,12 @@ pub trait Kernel {
     /// Runs `passes` passes, adding the time of each metric to `times` (in the order of
     /// [`Kernel::metrics`]).
     fn run(&mut self, passes: u64, times: &mut [Duration]);
+    /// The time the clock read in `times` (as [`Kernel::run`] fills them), on which a sample
+    /// is calibrated: by default the sum of the metrics, each timed apart; a load whose
+    /// metric contains others counts that one alone.
+    fn timed(&self, times: &[Duration]) -> Duration {
+        times.iter().sum()
+    }
     /// Whether the passes did the work announced, checked outside the timed region.
     fn check(&mut self) -> Result<(), String>;
     /// Facts the load publishes beside its times (a result to compare between candidates).
