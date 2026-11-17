@@ -184,7 +184,8 @@ const CLOCK_OVERHEAD_READS: usize = 10_000;
 
 /// The cost of reading the clock twice in a row (ns, the [`summary`] of
 /// [`CLOCK_OVERHEAD_READS`] pairs): what each timing taken around one operation carries on top
-/// of it. Published, never subtracted.
+/// of it. Published; the bench's command subtracts its mean from the steals of C1 alone, timed
+/// one by one, before it draws their threshold (README.md, « Partie C »).
 pub fn clock_overhead() -> Value {
     let mut gaps: Vec<f64> = Vec::with_capacity(CLOCK_OVERHEAD_READS);
     for _ in 0..CLOCK_OVERHEAD_READS {

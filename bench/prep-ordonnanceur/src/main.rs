@@ -20,7 +20,8 @@
 //!   E »), at the build and again at the start of the run;
 //! - it runs the parts asked, in order, each by one or more launches of the probe, the
 //!   conditions of the machine read before each; A5 launches the probe under `taskpolicy`;
-//!   the series of A, A5, B and D run in an order drawn from a seed the result writes;
+//!   the series of A, A5, B, C and D run in an order drawn from a seed the result writes,
+//!   and so does the side of the run of the frame threads alone next to each mix of A;
 //! - part F copies the witness (`weight/`) under the root's `target/` and times its builds;
 //! - it applies the demand's rules to what was measured (`rules.rs`).
 
@@ -355,9 +356,9 @@ fn placement_args(p: &Params) -> Vec<(&'static str, String)> {
     )
 }
 
-/// The mixes of part A: frame threads alone just before each mix, so that each mix is read
-/// against the run next to it.
-const MIX_ORDER: &str = "frame-alone,mix-utility,frame-alone,mix-background";
+/// The mixes of part A, each run next to its frame threads alone (the probe draws the side from
+/// the seed), so that each mix is read against the run beside it.
+const MIXES: &str = "mix-utility,mix-background";
 
 /// The kernel and the two reference speeds of a part A result, as the probe's `--kernel` and
 /// `--references` take them: those of its operative calibration.
@@ -412,7 +413,8 @@ impl PrepOrdonnanceur {
             ],
         ));
         args.extend([
-            ("mixes", MIX_ORDER.to_owned()),
+            ("mixes", MIXES.to_owned()),
+            ("frame-alone-beside-mixes", "yes".to_owned()),
             ("calibrate", "yes".to_owned()),
             seed(p),
         ]);
@@ -436,6 +438,7 @@ impl PrepOrdonnanceur {
                 ("modes", String::new()),
                 ("threads", String::new()),
                 ("mixes", "mix-utility".to_owned()),
+                ("frame-alone-beside-mixes", "no".to_owned()),
                 ("calibrate", "no".to_owned()),
                 ("kernel", kernel.clone()),
                 ("saturation-threads", "0".to_owned()),
@@ -549,7 +552,7 @@ impl PrepOrdonnanceur {
     }
 
     fn part_c(&self, context: &Context, p: &Params) -> Result<Value, Stop> {
-        let args = forwarded(
+        let mut args = forwarded(
             p,
             &[
                 ("sizes", "C_SIZES"),
@@ -563,6 +566,7 @@ impl PrepOrdonnanceur {
                 ("packet-items", "C_PACKET_ITEMS"),
             ],
         );
+        args.push(seed(p));
         probe(context, "c-queues", "queues", &args, &[])
     }
 
@@ -600,6 +604,7 @@ impl PrepOrdonnanceur {
                 "warmup-reads",
                 reads.get(1).copied().unwrap_or(0).to_string(),
             ),
+            ("batch-reads", p.text("E_BATCH_READS").to_owned()),
             ("costs", if costs { "yes" } else { "no" }.to_owned()),
         ];
         let label = if costs { "e-topology" } else { "e2-topology" };
@@ -629,6 +634,7 @@ impl PrepOrdonnanceur {
         ));
         args.extend([
             ("mixes", String::new()),
+            ("frame-alone-beside-mixes", "no".to_owned()),
             ("calibrate", "yes".to_owned()),
             seed(p),
         ]);

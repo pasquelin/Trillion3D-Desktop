@@ -44,6 +44,14 @@ const ROUND_ROBIN: &str = "round-robin-47";
 const UTILITY: &str = "utility";
 /// The modes of part A the rules read.
 pub const MODES_READ: [&str; 3] = [INTERACTIVE, ROUND_ROBIN, UTILITY];
+/// The mix "engine" the rules of the service class and of A5 read: 8 frame threads, 4 service
+/// threads.
+pub const MIX_FRAME_THREADS: u64 = 8;
+pub const MIX_SERVICE_THREADS: u64 = 4;
+/// The run of the frame threads alone beside a mix, and the mixes.
+const FRAME_ALONE: &str = "frame-alone";
+const MIX_UTILITY: &str = "mix-utility";
+const MIX_BACKGROUND: &str = "mix-background";
 /// B1, the primitive the rules of part B read.
 pub const B1: &str = "std-park";
 /// The sleeps whose p99 on the waker's side the primitive rule reads, for each pair (a case
@@ -199,17 +207,18 @@ fn service_class(a: &Value) -> Value {
     let Some(runs) = a["runs"].as_array() else {
         return not_measured("part A has no runs");
     };
-    // Each mix is read against the frame threads alone, run just before it.
+    // Each mix is read against the run of its frame threads alone, beside it.
     let pair = |mix: &str| {
-        let at = runs.iter().position(|r| r["mode"] == mix)?;
-        let alone = runs[..at]
+        let with = runs.iter().find(|r| r["mode"] == mix)?;
+        let alone = runs
             .iter()
-            .rev()
-            .find(|r| r["mode"] == "frame-alone")?;
-        Some((alone, &runs[at]))
+            .find(|r| r["mode"] == FRAME_ALONE && r["beside"] == mix)?;
+        Some((alone, with))
     };
-    let Some((alone, with_utility)) = pair("mix-utility") else {
-        return not_measured("part A has no mix-utility run after a frame-alone run");
+    let Some((alone, with_utility)) = pair(MIX_UTILITY) else {
+        return not_measured(&format!(
+            "part A has no {MIX_UTILITY} run with its {FRAME_ALONE} run beside it"
+        ));
     };
     let frame = |run: &Value| {
         (
@@ -218,14 +227,14 @@ fn service_class(a: &Value) -> Value {
         )
     };
     let (Some(m_alone), Some(i_alone)) = frame(alone) else {
-        return not_measured("the frame-alone run lacks its figures");
+        return not_measured(&format!("the {FRAME_ALONE} run lacks its figures"));
     };
     let (Some(m_with), Some(i_with)) = frame(with_utility) else {
-        return not_measured("the mix-utility run lacks its figures");
+        return not_measured(&format!("the {MIX_UTILITY} run lacks its figures"));
     };
     let slowdown = 1.0 - m_with / m_alone;
     let beyond = past_noise(m_alone, m_with, i_alone, i_with);
-    let background = pair("mix-background").map(|(alone_b, with_b)| {
+    let background = pair(MIX_BACKGROUND).map(|(alone_b, with_b)| {
         let progress = with_b["roles"]["service"]["least_slices_per_second"].as_f64();
         let (m_a, _) = frame(alone_b);
         let (m_b, _) = frame(with_b);
@@ -246,7 +255,7 @@ fn service_class(a: &Value) -> Value {
         "background".to_owned()
     } else {
         format!(
-            "neither condition holds (the frame slows by more than {} with utility service threads, and background service threads do not progress): the rule gives no answer; fallback, utility",
+            "neither condition holds (the {MIX_FRAME_THREADS} frame threads slow by more than {} with {MIX_SERVICE_THREADS} utility service threads, and {MIX_SERVICE_THREADS} background service threads do not progress): the rule gives no answer; fallback, utility",
             percent(FRAME_SLOWDOWN)
         )
     };
@@ -271,7 +280,7 @@ fn service_class(a: &Value) -> Value {
         "background": background,
         "orientation": orientation,
         "rule": format!(
-            "utility if the frame threads slow by at most {} beside the service threads; otherwise background, if background threads progress (at least {BACKGROUND_PROGRESS_PER_SECOND} slice a second); the number of service workers is not decided here",
+            "utility if, in the mix of {MIX_FRAME_THREADS} frame threads and {MIX_SERVICE_THREADS} service threads, the frame threads slow by at most {} beside the service threads (against their run alone beside the mix); otherwise background, if background threads progress (at least {BACKGROUND_PROGRESS_PER_SECOND} slice a second); the number of service workers is not decided here",
             percent(FRAME_SLOWDOWN)
         ),
     })
@@ -301,7 +310,7 @@ fn bridled(a5: &Value) -> Value {
     for run in runs {
         let Some(mix) = run["result"]["runs"]
             .as_array()
-            .and_then(|r| r.iter().find(|x| x["mode"] == "mix-utility"))
+            .and_then(|r| r.iter().find(|x| x["mode"] == MIX_UTILITY))
         else {
             continue;
         };
@@ -322,14 +331,19 @@ fn bridled(a5: &Value) -> Value {
         }));
     }
     if seen.is_empty() {
-        return not_measured("A5 has no mix-utility run");
+        return not_measured(&format!("A5 has no {MIX_UTILITY} run"));
     }
+    let verdict = if needs_detection {
+        format!(
+            "the threads still read interactive, at the start and at the end, while running at the speed of the efficiency cores (the {MIX_FRAME_THREADS} frame threads of the mix with {MIX_SERVICE_THREADS} utility threads, under a bridle): the design adds the detection of a bridled process to the facts it reads"
+        )
+    } else {
+        format!(
+            "the class read back shows the bridle (or the speed does not fall) for the {MIX_FRAME_THREADS} frame threads of the mix with {MIX_SERVICE_THREADS} utility threads, under each bridle: reading the class back is enough"
+        )
+    };
     json!({
-        "verdict": if needs_detection {
-            "the threads still read interactive, at the start and at the end, while running at the speed of the efficiency cores: the design adds the detection of a bridled process to the facts it reads"
-        } else {
-            "the class read back shows the bridle (or the speed does not fall): reading the class back is enough"
-        },
+        "verdict": verdict,
         "runs": seen,
     })
 }
@@ -416,7 +430,7 @@ fn primitive(park: &[&Value]) -> Value {
         "read": read,
         "indicative": indicative,
         "rule": format!(
-            "B1 if it holds {limit_us} µs at p99 on the waker's side, without allocation; the p99 is the worst of the three pairs asleep {sleeps} µs; a p99 that its number of wakes does not let one read is indicative, and so is the one of another sleep (200 ms)"
+            "B1 if it holds {limit_us} µs at p99 on the waker's side, without allocation; the p99 is the worst of the three pairs asleep {sleeps} µs; a p99 that its number of wakes does not let one read is indicative, and so is the one of another sleep (200 ms); \"without allocation\" reads every case of B1, every pair at every sleep measured, 200 ms included, and a case without its count of allocations counts as allocating"
         ),
     })
 }
@@ -458,11 +472,27 @@ fn spin(b: &Value, p: &Params) -> Value {
             "no {B1} frame-frame case asleep {ROTATION_CAP_SLEEP_US} µs"
         )),
     };
-    let service_p50 = cases(b, B1, "frame-service")
-        .filter_map(|c| c["result"]["latency_ns"]["p50"].as_f64())
-        .fold(f64::NAN, f64::max);
+    // The worst p50 frame to service over the sleeps whose p50 can be read; the others,
+    // indicative.
+    let mut service_p50 = f64::NAN;
+    let mut service_indicative = Vec::new();
+    for c in cases(b, B1, "frame-service") {
+        let latency = &c["result"]["latency_ns"];
+        match latency["p50"].as_f64() {
+            Some(p50) if readable(latency, 0.5) => service_p50 = service_p50.max(p50),
+            p50 => service_indicative.push(json!({
+                "asleep_us": c["asleep_us"],
+                "wakes": latency["count"],
+                "latency_p50_ns": p50,
+                "why": "indicative: the p50 of this number of wakes cannot be read",
+            })),
+        }
+    }
     let service = if service_p50.is_nan() {
-        not_measured(&format!("no {B1} frame-service case"))
+        json!({
+            "verdict": format!("not measured: no {B1} frame-service case whose p50 can be read"),
+            "indicative": service_indicative,
+        })
     } else {
         let limit_ms = SERVICE_WAKE_P50_NS / 1e6;
         json!({
@@ -472,6 +502,7 @@ fn spin(b: &Value, p: &Params) -> Value {
                 "0: service workers do not spin".to_owned()
             },
             "worst_p50_latency_ns_over_the_sleeps": service_p50,
+            "indicative": service_indicative,
         })
     };
     json!({
@@ -479,7 +510,7 @@ fn spin(b: &Value, p: &Params) -> Value {
         "rotation_cap": cap,
         "service_spin": service,
         "reading": format!(
-            "the cap is read against the frame-to-frame wake latency p99 asleep {ROTATION_CAP_SLEEP_US} µs (the demand does not move it with B4); the service rotation, against the worst frame-to-service p50 over the sleeps; the other figures are in the result"
+            "the cap is read against the frame-to-frame wake latency p99 asleep {ROTATION_CAP_SLEEP_US} µs (the demand does not move it with B4); the service rotation, against the worst frame-to-service p50 over the sleeps whose p50 can be read (the others indicative); the other figures are in the result"
         ),
     })
 }
@@ -583,6 +614,7 @@ fn calibration(b4: &Value, b: &Value) -> Value {
             .filter_map(|v| v["duration_ms"].as_f64())
             .collect();
         durations.sort_by(f64::total_cmp);
+        let under_the_duration = durations.iter().filter(|d| **d < CALIBRATION_MS).count();
         let mut found: Vec<f64> = values
             .iter()
             .filter_map(|v| v["value_ns"].as_f64())
@@ -600,6 +632,7 @@ fn calibration(b4: &Value, b: &Value) -> Value {
             "round_trips": trips,
             "starts": total,
             "share_within_the_gap_of_b1_and_under_the_duration": within.map(|w| w as f64 / total.max(1) as f64),
+            "share_under_the_duration": under_the_duration as f64 / total.max(1) as f64,
             "share_using_the_fallback_percentile": fallback as f64 / total.max(1) as f64,
             "value_ns": {
                 "p50": median,
@@ -618,11 +651,9 @@ fn calibration(b4: &Value, b: &Value) -> Value {
     let loaded = b4["loaded"]
         .as_array()
         .map(|l| json!([per_round_trips(l, first), per_round_trips(l, second)]));
-    let holds = |x: &Value| {
-        x["share_within_the_gap_of_b1_and_under_the_duration"]
-            .as_f64()
-            .is_some_and(|s| s >= CALIBRATION_SHARE)
-    };
+    let share_at_least =
+        |x: &Value, key: &str| x[key].as_f64().is_some_and(|s| s >= CALIBRATION_SHARE);
+    let holds = |x: &Value| share_at_least(x, "share_within_the_gap_of_b1_and_under_the_duration");
     // The noise rule first: the median of the calm calibrations against B1's median.
     let calm_median = calm_first["value_ns"]["p50"].as_f64();
     let calm_iqr = calm_first["value_ns"]["iqr"].as_f64();
@@ -630,15 +661,9 @@ fn calibration(b4: &Value, b: &Value) -> Value {
         (Some(v), Some(vi), Some(m), Some(mi)) => Some(!past_noise(v, m, vi, mi)),
         _ => None,
     };
-    let verdict = if b1_median.is_none() {
-        format!(
-            "not measured: part B gave no {B1} frame-frame median asleep {CALIBRATION_SLEEP_US} µs to compare with"
-        )
-    } else if calm_first["starts"] == json!(0) {
-        format!("not measured: no calibration of {first} round trips")
-    } else if in_the_noise == Some(true) {
-        format!("in the noise: fallback, the calibration is kept ({first} round trips)")
-    } else if holds(&calm_first) {
+    // The reading of the gap (within ±30 % of B1 in 90 % of the starts, under the duration),
+    // without the noise rule.
+    let by_the_gap = if holds(&calm_first) {
         format!("the calibration is kept ({first} round trips)")
     } else if holds(&calm_second) {
         format!("the design moves to {second} round trips")
@@ -646,6 +671,24 @@ fn calibration(b4: &Value, b: &Value) -> Value {
         format!(
             "neither {first} nor {second} round trips hold: the design says so by amendment, with the gaps asleep {CALIBRATION_SLEEP_US} µs and {CALIBRATION_SIDE_SLEEP_US} µs"
         )
+    };
+    let readable_starts = b1_median.is_some() && calm_first["starts"] != json!(0);
+    // The noise rule does not cover the duration: in the noise, the calibration is kept only if
+    // it lasts under the duration in 90 % of the calm starts; otherwise the other cases.
+    let verdict = if b1_median.is_none() {
+        format!(
+            "not measured: part B gave no {B1} frame-frame median asleep {CALIBRATION_SLEEP_US} µs to compare with"
+        )
+    } else if !readable_starts {
+        format!("not measured: no calibration of {first} round trips")
+    } else if in_the_noise == Some(true) && share_at_least(&calm_first, "share_under_the_duration")
+    {
+        format!(
+            "in the noise: fallback, the calibration is kept ({first} round trips; it lasts under {CALIBRATION_MS} ms in at least {} of the calm starts)",
+            percent(CALIBRATION_SHARE)
+        )
+    } else {
+        by_the_gap.clone()
     };
     json!({
         "verdict": verdict,
@@ -656,15 +699,23 @@ fn calibration(b4: &Value, b: &Value) -> Value {
             "b1_iqr_ns": b1_iqr,
             "in_the_noise": in_the_noise,
         },
+        "without_the_noise_rule": {
+            "reading": readable_starts.then_some(by_the_gap),
+            "note": format!(
+                "published beside, no verdict: what the reading of ±{} in {} of the calm starts, under {CALIBRATION_MS} ms, gives without the noise rule",
+                percent(CALIBRATION_GAP),
+                percent(CALIBRATION_SHARE)
+            ),
+        },
         "calm": [calm_first, calm_second],
         "loaded": loaded,
         "reading": format!(
             "the value compared is the one before the cap (the cap would hide the gap); compared with B1 frame to frame asleep {CALIBRATION_SLEEP_US} µs, the gap asleep {CALIBRATION_SIDE_SLEEP_US} µs published beside; each start's calibrations found by their count of round trips"
         ),
         "rule": format!(
-            "in the noise (the median of the calm calibrations against B1's): kept; otherwise kept if, on a calm machine, it falls within ±{} of B1's median in {} of the starts and lasts under {CALIBRATION_MS} ms; otherwise {second} round trips; otherwise an amendment",
+            "in the noise (the median of the calm calibrations against B1's): kept, if it lasts under {CALIBRATION_MS} ms in {share} of the calm starts (the noise rule does not cover the duration; otherwise the cases that follow); otherwise kept if, on a calm machine, it falls within ±{} of B1's median in {share} of the starts and lasts under {CALIBRATION_MS} ms; otherwise {second} round trips; otherwise an amendment",
             percent(CALIBRATION_GAP),
-            percent(CALIBRATION_SHARE)
+            share = percent(CALIBRATION_SHARE)
         ),
     })
 }
@@ -741,18 +792,25 @@ fn queues(c: &Value) -> Value {
         .flatten()
         .map(|x| json!({ "producers": x["producers"], "allocations_per_1000_items": x["allocations_per_1000_items"] }))
         .collect();
+    // Each steal is timed alone: its pair of reads of the clock, whose mean the probe measured in
+    // the same run, is taken off before the threshold is drawn. A push or a pop shares its pair
+    // with the whole frame: nothing is taken off.
+    let clock_mean = c["clock_overhead_ns"]["mean"].as_f64();
     let thresholds: Vec<Value> = c1
         .iter()
         .map(|x| {
             let push = x["push_ns_per_item"]["p50"].as_f64();
             let pop = x["pop_ns_per_item"]["p50"].as_f64();
             let steal = x["steal_success_ns"]["p50"].as_f64();
+            let steal_less_clock = steal.zip(clock_mean).map(|(s, k)| s - k);
             json!({
                 "items_per_frame": x["items_per_frame"],
                 "push_plus_pop_p50_ns": push.zip(pop).map(|(a, b)| a + b),
                 "steal_success_p50_ns": steal,
+                "steal_success_p50_less_the_clock_ns": steal_less_clock,
                 "engine_queue_at_most_push_plus_pop_ns": push.zip(pop).map(|(a, b)| (a + b) * QUEUE_THRESHOLD),
-                "engine_queue_at_most_steal_ns": steal.map(|s| s * QUEUE_THRESHOLD),
+                "engine_queue_at_most_steal_ns": steal_less_clock.map(|s| s * QUEUE_THRESHOLD),
+                "engine_queue_at_most_steal_ns_with_the_clock": steal.map(|s| s * QUEUE_THRESHOLD),
             })
         })
         .collect();
@@ -770,10 +828,11 @@ fn queues(c: &Value) -> Value {
         "c2_allocates_for_every_producer_count": c2_allocates,
         "c1_steady_allocations": by_items,
         "c2_allocations": c2_by_producers,
+        "clock_overhead_mean_ns": clock_mean,
         "thresholds_for_bench_ordonnanceur": thresholds,
         "c3": bounded_queue(c),
         "rule": format!(
-            "C1 allocates if at least one allocation falls on the frames kept at {sizes} items (the other sizes published without a verdict); the design keeps its own queues if C1 allocates and C2 does for every producer count; the thresholds are {} of C1's, per item and per steal, each read per packet of frames",
+            "C1 allocates if at least one allocation falls on the frames kept at {sizes} items (the other sizes published without a verdict); the design keeps its own queues if C1 allocates and C2 does for every producer count; the thresholds are {} of C1's, per item and per steal, each read per full packet of frames; the steal's, its p50 less the mean cost of its pair of reads of the clock (the threshold with that cost published beside)",
             percent(QUEUE_THRESHOLD)
         ),
     })
@@ -979,22 +1038,40 @@ mod tests {
         }})
     }
 
+    /// The run of the frame threads alone beside `mix`.
+    fn alone_beside(mix: &str, p50: f64) -> Value {
+        let mut run = frame_run(FRAME_ALONE, p50, 0.1, 0.0);
+        run["beside"] = json!(mix);
+        run
+    }
+
     #[test]
-    fn q_s2_reads_each_mix_against_the_run_before_it() {
+    fn q_s2_reads_each_mix_against_the_run_beside_it() {
+        // The utility mix's run alone after it, the background's before it: each found by
+        // `beside`, not by its place.
         let a = json!({ "method_operative": true, "runs": [
-            frame_run("frame-alone", 100.0, 0.1, 0.0),
-            frame_run("mix-utility", 98.0, 0.1, 0.0),
-            frame_run("frame-alone", 100.0, 0.1, 0.0),
-            frame_run("mix-background", 99.0, 0.1, 2.0),
+            frame_run(MIX_UTILITY, 98.0, 0.1, 0.0),
+            alone_beside(MIX_UTILITY, 100.0),
+            alone_beside(MIX_BACKGROUND, 50.0),
+            frame_run(MIX_BACKGROUND, 49.0, 0.1, 2.0),
         ]});
-        assert_eq!(service_class(&a)["verdict"], "utility");
+        let v = service_class(&a);
+        assert_eq!(v["verdict"], "utility");
+        assert_eq!(v["frame_p50_iterations_per_second"]["alone"], 100.0);
+        assert_eq!(v["background"]["frame_slowdown"], 1.0 - 49.0 / 50.0);
         let a = json!({ "method_operative": true, "runs": [
-            frame_run("frame-alone", 100.0, 0.1, 0.0),
-            frame_run("mix-utility", 90.0, 0.1, 0.0),
-            frame_run("frame-alone", 100.0, 0.1, 0.0),
-            frame_run("mix-background", 99.0, 0.1, 2.0),
+            alone_beside(MIX_UTILITY, 100.0),
+            frame_run(MIX_UTILITY, 90.0, 0.1, 0.0),
+            alone_beside(MIX_BACKGROUND, 100.0),
+            frame_run(MIX_BACKGROUND, 99.0, 0.1, 2.0),
         ]});
         assert_eq!(service_class(&a)["verdict"], "background");
+        // A run alone that is not beside the mix is not read against it.
+        let a = json!({ "method_operative": true, "runs": [
+            frame_run(FRAME_ALONE, 100.0, 0.1, 0.0),
+            frame_run(MIX_UTILITY, 98.0, 0.1, 0.0),
+        ]});
+        assert_eq!(service_class(&a)["verdict"], "not measured");
     }
 
     #[test]
@@ -1119,6 +1196,22 @@ mod tests {
                 .as_str()
                 .is_some_and(|t| t.ends_with("1/256 stays"))
         );
+        // The service rotation reads only the p50 it can: 10 wakes asleep 200 ms, a p50 of
+        // 2 ms, is indicative and moves nothing.
+        let mut b = part_b(|_| 3_000.0);
+        if let Some(list) = b["cases"].as_array_mut() {
+            for c in list
+                .iter_mut()
+                .filter(|c| c["pair"] == "frame-service" && c["asleep_us"] == 200_000)
+            {
+                c["result"]["latency_ns"]["count"] = json!(10);
+                c["result"]["latency_ns"]["p50"] = json!(2_000_000.0);
+            }
+        }
+        let service = &spin(&b, &p)["service_spin"];
+        assert_eq!(service["verdict"], "0: service workers do not spin");
+        assert_eq!(service["worst_p50_latency_ns_over_the_sleeps"], 1_000.0);
+        assert_eq!(service["indicative"].as_array().map(Vec::len), Some(1));
         // A pair missing at a sleep of the rule: not read.
         let mut b = part_b(|_| 3_000.0);
         if let Some(list) = b["cases"].as_array_mut() {
@@ -1132,8 +1225,12 @@ mod tests {
     }
 
     fn start(values: &[(u64, f64)]) -> Value {
+        start_lasting(values, 1.0)
+    }
+
+    fn start_lasting(values: &[(u64, f64)], duration_ms: f64) -> Value {
         json!({ "calibrations": values.iter().map(|(trips, value)| json!({
-            "round_trips": trips, "value_ns": value, "duration_ms": 1.0, "used_fallback": false,
+            "round_trips": trips, "value_ns": value, "duration_ms": duration_ms, "used_fallback": false,
             "fallback_percentile_ns": value,
         })).collect::<Vec<_>>() })
     }
@@ -1186,6 +1283,24 @@ mod tests {
                 .as_str()
                 .is_some_and(|t| t.starts_with("in the noise"))
         );
+        // Beside, without a verdict: the gap alone (3 600 ns against 1 000) would not keep it.
+        assert!(
+            v["without_the_noise_rule"]["reading"]
+                .as_str()
+                .is_some_and(|t| t.starts_with("neither"))
+        );
+        // In the noise, but lasting 25 ms: the noise rule does not keep it, the other cases read.
+        let calm: Vec<Value> = spread
+            .iter()
+            .map(|v| start_lasting(&[(200, v * 3.0), (400, 5_000.0)], 25.0))
+            .collect();
+        let v = calibration(&json!({ "calm": calm }), &b);
+        assert_eq!(v["noise"]["in_the_noise"], true);
+        assert!(
+            v["verdict"]
+                .as_str()
+                .is_some_and(|t| t.starts_with("neither"))
+        );
     }
 
     fn c1(n: u64, frames_with_allocations: u64) -> Value {
@@ -1200,10 +1315,21 @@ mod tests {
             "push_ns": { "count": 1_200_000, "p999": p999 }, "pop_item_ns": { "count": 1_200_000, "p999": 100.0 } })
         };
         // 64 does not allocate, 1000 does: the rule holds.
-        let c = json!({ "c1_worker_and_stealers": [c1(32, 0), c1(64, 0), c1(200, 0), c1(1000, 3)],
-            "c2_injector": c2, "c3_array_queue": { "runs": [c3(12, 30_000.0), c3(16, 100.0)] } });
+        let mut at_1000 = c1(1000, 3);
+        at_1000["steal_success_ns"] = json!({ "p50": 116.5 });
+        let c = json!({ "c1_worker_and_stealers": [c1(32, 0), c1(64, 0), c1(200, 0), at_1000],
+            "c2_injector": c2, "c3_array_queue": { "runs": [c3(12, 30_000.0), c3(16, 100.0)] },
+            "clock_overhead_ns": { "mean": 16.5 } });
         let v = queues(&c);
         assert_eq!(v["c1_allocates_in_steady_state_where_it_must_grow"], true);
+        // The steal's threshold: 110 % of its p50 less the mean cost of the clock.
+        let steal = &v["thresholds_for_bench_ordonnanceur"][3];
+        assert_eq!(steal["steal_success_p50_less_the_clock_ns"], 100.0);
+        assert!(
+            steal["engine_queue_at_most_steal_ns"]
+                .as_f64()
+                .is_some_and(|t| (t - 110.0).abs() < 1e-9)
+        );
         assert!(
             v["verdict"]
                 .as_str()

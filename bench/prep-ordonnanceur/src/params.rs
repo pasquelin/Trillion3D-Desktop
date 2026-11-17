@@ -61,7 +61,7 @@ pub const PAIRS: [&str; 3] = ["frame-frame", "frame-service", "service-frame"];
 /// The loads of part D.
 pub const LOADS: [&str; 4] = ["D1", "D2", "D3", "D4"];
 
-const SETTINGS: [Setting; 58] = [
+const SETTINGS: [Setting; 59] = [
     s(
         "PARTS",
         "A,A5,B,B4,C,D,E,F",
@@ -179,6 +179,7 @@ const SETTINGS: [Setting; 58] = [
     s("D_PAUSE_MS", "8", "8", Kind::Whole(0)),
     // E and F
     s("E_READS", "1000,10", "20,2", Kind::Wholes(1)),
+    s("E_BATCH_READS", "100", "100", Kind::Whole(1)),
     s("F_REPEATS", "5", "1", Kind::Whole(1)),
     s(
         "E2_MAIN_RESULT",
@@ -413,6 +414,16 @@ fn coherent(p: &Params) -> Result<(), Stop> {
             "{PREFIX}D_SHAPE: five numbers are expected (elements per chunk, multiply-adds per element, chunks per leaf, chains, tasks per chain)"
         )));
     }
+    // Every size of C1 keeps at least one full packet of frames.
+    let packet_items = p.whole("C_PACKET_ITEMS");
+    if let Some(least) = p.wholes("C_SIZES").into_iter().min()
+        && p.whole("C_FRAMES") < packet_items.div_ceil(least)
+    {
+        return Err(Stop::Usage(format!(
+            "{PREFIX}C_FRAMES must hold at least one packet of frames at every size: {} frames at {least} items and {PREFIX}C_PACKET_ITEMS = {packet_items}",
+            packet_items.div_ceil(least)
+        )));
+    }
     if p.wholes("E_READS").len() != 2 {
         return Err(Stop::Usage(format!(
             "{PREFIX}E_READS: two numbers are expected (reads kept, reads of warm-up)"
@@ -442,6 +453,16 @@ fn read_by_the_rules() -> Vec<(&'static str, &'static str, Vec<String>)> {
             numbers(&[rules::AT_THREADS, rules::ORIENTATION_THREADS]),
         ),
         ("A_MODES", "A", names(&rules::MODES_READ)),
+        (
+            "A_MIX_FRAME_THREADS",
+            "A",
+            numbers(&[rules::MIX_FRAME_THREADS]),
+        ),
+        (
+            "A_MIX_SERVICE_THREADS",
+            "A",
+            numbers(&[rules::MIX_SERVICE_THREADS]),
+        ),
         ("B_PRIMITIVES", "B", names(&[rules::B1])),
         ("B_PAIRS", "B", names(&PAIRS)),
         ("B_SLEEPS_US", "B", numbers(&sleeps)),
@@ -523,6 +544,9 @@ mod tests {
         assert!(usage(with(&[("PARTS", "A5,A")], false)));
         assert!(usage(with(&[("PARTS", "B,B")], false)));
         assert!(usage(with(&[("A_INTERRUPT_FACTOR", "1")], false)));
+        // 1 000 items a packet: 32 frames at 32 items, more than 31.
+        assert!(usage(with(&[("C_FRAMES", "31")], true)));
+        assert!(with(&[("C_FRAMES", "32")], true).is_ok());
         assert!(usage(with(
             &[("B4_LOAD_LIMIT_S", "1"), ("B4_LOAD_SETTLE_MS", "1000")],
             false
@@ -542,6 +566,8 @@ mod tests {
         for (setting, short) in [
             ("A_THREADS", "1,4,12"),
             ("A_MODES", "none,interactive,utility"),
+            ("A_MIX_FRAME_THREADS", "4"),
+            ("A_MIX_SERVICE_THREADS", "2"),
             ("B_SLEEPS_US", "50,1000,200000"),
             ("B_BURST_SIZES", "1,2,4"),
             ("B4_ROUND_TRIPS", "200"),

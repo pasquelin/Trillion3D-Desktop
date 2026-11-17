@@ -22,7 +22,9 @@
 //! that does not separate is published as such and the series run against the references
 //! given.
 //!
-//! The series of the modes run in an order drawn from the seed the command gives.
+//! The series of the modes run in an order drawn from the seed the command gives. When asked,
+//! each mix runs next to a run of its frame threads alone (`frame-alone`), which the rule reads
+//! it against; whether that run comes before or after the mix is drawn from the same seed.
 
 use crate::args::Args;
 use crate::order;
@@ -33,9 +35,11 @@ use std::hint::black_box;
 use std::sync::Barrier;
 use std::time::{Duration, Instant};
 
-/// The groups of threads of a mix, by name: frame threads alone, frame threads with service
-/// threads in the utility class, and with service threads in the background class.
-const MIXES: [&str; 3] = ["frame-alone", "mix-utility", "mix-background"];
+/// The mixes, by name: frame threads with service threads in the utility class, and with
+/// service threads in the background class.
+const MIXES: [&str; 2] = ["mix-utility", "mix-background"];
+/// The run of the frame threads alone next to a mix, against which the mix is read.
+const FRAME_ALONE: &str = "frame-alone";
 
 /// What each thread computes.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -136,6 +140,7 @@ pub fn run(args: &mut Args) -> Result<Value, String> {
             return Err(format!("unknown mix '{mix}'; known: {}", MIXES.join(", ")));
         }
     }
+    let beside_mixes = args.flag("frame-alone-beside-mixes")?;
     let frame_threads: usize = args.value("mix-frame-threads")?;
     let service_threads: usize = args.value("mix-service-threads")?;
     let asked_kernel = Kernel::named(&args.text("kernel")?)?;
@@ -177,8 +182,8 @@ pub fn run(args: &mut Args) -> Result<Value, String> {
 
     let mut calibrations = Vec::new();
     let mut references: Vec<References> = Vec::new();
-    // Whether this run's calibration separates the references; none asked: null.
-    let mut calibration_operative = Value::Null;
+    // Whether this run's calibration separates the references (none asked: null), and why not.
+    let mut calibration = json!({ "operative": null, "why": null });
     if calibrate {
         let kernels: &[Kernel] = match asked_kernel {
             Some(Kernel::Chain) => &[Kernel::Chain],
@@ -232,22 +237,23 @@ pub fn run(args: &mut Args) -> Result<Value, String> {
                     efficiency: e,
                     source: "this run's calibration",
                 });
-                calibration_operative = json!(true);
+                calibration["operative"] = json!(true);
             }
             // The references given still class the slices (E2): the series run, and the
             // result says the calibration of the day did not separate.
             None if given.is_some() => {
-                calibration_operative = json!({
+                calibration = json!({
                     "operative": false,
                     "why": format!("{not_separated}; the series are classed by the references given only"),
                 });
             }
             None => {
+                let why = format!("{not_separated}; part A stops here");
                 return Ok(json!({
                     "calibrations": calibrations,
-                    "calibration_operative": false,
+                    "calibration": { "operative": false, "why": why },
                     "method_operative": false,
-                    "why": format!("{not_separated}; part A stops here"),
+                    "why": why,
                     "runs": [],
                 }));
             }
@@ -274,31 +280,47 @@ pub fn run(args: &mut Args) -> Result<Value, String> {
         let group = run_group(&[("thread", mode, n)], shape);
         runs.push(describe(mode.name(), n, &group, &references, &shape));
     }
-    for mix in &mixes {
-        let groups: Vec<(&'static str, Class, usize)> = match mix.as_str() {
-            "frame-alone" => vec![("frame", Class::Interactive, frame_threads)],
-            "mix-utility" => vec![
-                ("frame", Class::Interactive, frame_threads),
-                ("service", Class::Utility, service_threads),
-            ],
-            _ => vec![
-                ("frame", Class::Interactive, frame_threads),
-                ("service", Class::Background, service_threads),
-            ],
+    // The side of each mix's frame-alone run, drawn from the seed: the two places of each mix
+    // in one shuffle; in a shuffle, the orders of disjoint pairs are independent, each as likely.
+    let mut places: Vec<usize> = (0..2 * mixes.len()).collect();
+    order::shuffle(&mut places, seed);
+    let mut mix_order = Vec::new();
+    for (index, mix) in mixes.iter().enumerate() {
+        let alone_after = places[2 * index] < places[2 * index + 1];
+        let service = match mix.as_str() {
+            "mix-utility" => Class::Utility,
+            _ => Class::Background,
         };
-        std::thread::sleep(pause);
-        let group = run_group(&groups, shape);
-        let asked: usize = groups.iter().map(|(_, _, n)| n).sum();
-        runs.push(describe(mix, asked, &group, &references, &shape));
+        let mut steps = vec![(mix.as_str(), true)];
+        if beside_mixes {
+            steps.insert(usize::from(alone_after), (FRAME_ALONE, false));
+        }
+        for (mode, with_service) in steps {
+            let mut groups = vec![("frame", Class::Interactive, frame_threads)];
+            if with_service {
+                groups.push(("service", service, service_threads));
+            }
+            std::thread::sleep(pause);
+            let group = run_group(&groups, shape);
+            let asked: usize = groups.iter().map(|(_, _, n)| n).sum();
+            let mut run = describe(mode, asked, &group, &references, &shape);
+            if !with_service {
+                run["beside"] = json!(mix);
+                run["side"] = json!(if alone_after { "after" } else { "before" });
+            }
+            mix_order.push(mode);
+            runs.push(run);
+        }
     }
     Ok(json!({
         "calibrations": calibrations,
-        "calibration_operative": calibration_operative,
+        "calibration": calibration,
         "kernel_used": shape.kernel.name(),
         "throughput_lanes": LANES,
         "chain": { "multiplier": CHAIN_MULTIPLIER, "addend": CHAIN_ADDEND, "start": CHAIN_START },
         "order_seed": seed,
-        "order": "the series of the modes in the order they ran (drawn from the seed), then the mixes in the order asked",
+        "order": "the series of the modes in the order they ran (drawn from the seed), then the mixes in the order asked, each with its frame-alone run (beside) before or after it, the side drawn from the seed",
+        "mix_order": mix_order,
         "method_operative": true,
         "references": references.iter().map(|r| json!({
             "performance_iterations_per_second": r.performance,

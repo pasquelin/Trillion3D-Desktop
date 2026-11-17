@@ -198,8 +198,15 @@ pub fn run(args: &mut Args) -> Result<Value, String> {
         .collect();
     order::shuffle(&mut runs, seed);
     let mut bursts = Vec::new();
-    for (k, (policy, chain)) in runs {
-        let result = burst(k, chain, burst_sleep, burst_warmup, burst_rounds, spin_tail);
+    for (k, (policy, chained)) in runs {
+        let result = burst(
+            k,
+            chained,
+            burst_sleep,
+            burst_warmup,
+            burst_rounds,
+            spin_tail,
+        );
         bursts.push(json!({
             "primitive": "std-park",
             "sleepers": k,

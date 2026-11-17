@@ -1,10 +1,18 @@
 //! Part E: what reading the topology and the energy state costs, and what it reads.
 //!
-//! Each read is timed alone, many times, after a few reads not kept; its allocations are
-//! those of the whole process over the kept reads, divided by their number. The keys of
-//! `sysctl` a timed read takes are named and opened before it (as the design's service task
-//! would hold them): the time is that of reading them. The values read are published too: E2
-//! compares them with the low power mode on.
+//! Each read is timed many times, after a few reads not kept; its allocations are those of the
+//! whole process over the kept reads, divided by their number. A read whose tail a rule reads,
+//! and a read the design makes once at start-up, is timed alone (one pair of reads of the clock
+//! around one read); the others, shorter than a step of the clock, are timed in batches (one
+//! pair around `batch` reads, the time divided by `batch`): their centiles are those of means.
+//!
+//! The reread of the keys of `sysctl` by the design's service task holds its keys opened: those
+//! two reads open their keys before they are timed. The reading at start-up opens its keys
+//! once: it is timed with the opening, as the detection of `gdt-cpus` is with its whole search.
+//! Reading an opened key is not a bare read: `Ctl::value()` of `sysctl` 0.7.1 makes three
+//! system calls (its type and format, the size of its value, the value) and about five
+//! allocations per key. The values read are published too: E2 compares them with the low power
+//! mode on. Nothing here changes the low power mode or any setting of the system: it is read.
 
 use crate::args::Args;
 use crate::platform;
@@ -82,9 +90,10 @@ fn reread(available: &Keys) -> bool {
     ok
 }
 
-/// `reads` timings of `read`, after `warmup` not kept, and the allocations per read.
-fn time(reads: usize, warmup: usize, read: &mut dyn FnMut() -> bool) -> Value {
-    for _ in 0..warmup {
+/// `reads` timings of `batch` reads each (`batch` at least 1), after `warmup` timings not kept:
+/// each timing is the time of its batch divided by `batch`, and the allocations are per read.
+fn time(reads: usize, warmup: usize, batch: usize, read: &mut dyn FnMut() -> bool) -> Value {
+    for _ in 0..warmup * batch {
         black_box(read());
     }
     let mut took = Vec::with_capacity(reads);
@@ -92,22 +101,28 @@ fn time(reads: usize, warmup: usize, read: &mut dyn FnMut() -> bool) -> Value {
     let before = allocations();
     for _ in 0..reads {
         let start = Instant::now();
-        let ok = read();
-        took.push(start.elapsed().as_nanos() as f64 / 1e3);
-        failed += usize::from(!ok);
+        for _ in 0..batch {
+            failed += usize::from(!read());
+        }
+        took.push(start.elapsed().as_nanos() as f64 / 1e3 / batch as f64);
     }
     let allocated = allocations() - before;
     json!({
         "reads": reads,
+        "reads_per_timing": batch,
         "failed": failed,
         "microseconds": summary(&mut took),
-        "allocations_per_read": allocated as f64 / reads.max(1) as f64,
+        "allocations_per_read": allocated as f64 / (reads * batch).max(1) as f64,
     })
 }
 
 pub fn run(args: &mut Args) -> Result<Value, String> {
     let reads: usize = args.value("reads")?;
     let warmup: usize = args.value("warmup-reads")?;
+    let batch: usize = args.value("batch-reads")?;
+    if batch == 0 {
+        return Err("--batch-reads must be positive".into());
+    }
     let measure_costs = args.flag("costs")?;
     let levels = levels();
     // The names, made once: the cores available on each level, and every key of every level.
@@ -152,22 +167,23 @@ pub fn run(args: &mut Args) -> Result<Value, String> {
 
     let costs = if measure_costs {
         // What the start-up reads: the count of levels, the cache line, every key of every
-        // level.
+        // level, named before the timing; the keys are opened in it.
         let mut start_up_names = vec!["hw.nperflevels".to_owned(), "hw.cachelinesize".to_owned()];
         start_up_names.extend(every_level_key.iter().cloned());
-        let start_up = Keys::open(&start_up_names);
+        // The keys of the reread, opened before: the service task holds them.
         let level0 = Keys::open(&["hw.perflevel0.logicalcpu".to_owned()]);
         let available = Keys::open(&level_keys);
+        // Alone: the reads made once at start-up, and those whose p99 the rule of E reads.
         json!({
-            "gdt_cpus_detect": time(reads, warmup, &mut || gdt_cpus::CpuInfo::detect().is_ok()),
-            "available_parallelism": time(reads, warmup, &mut || std::thread::available_parallelism().is_ok()),
-            "sysctl_all_level_keys": time(reads, warmup, &mut || start_up.read()),
-            "sysctl_perflevel0_logicalcpu": time(reads, warmup, &mut || level0.read()),
-            "class_read_back": time(reads, warmup, &mut || black_box(platform::read_class_raw()) != i64::MIN as isize),
-            "thermal_state": time(reads, warmup, &mut || black_box(platform::thermal_state_raw()) >= 0),
-            "low_power_mode": time(reads, warmup, &mut || { black_box(platform::low_power_mode()); true }),
-            "active_processor_count": time(reads, warmup, &mut || black_box(platform::active_processors()) > 0),
-            "full_reread": time(reads, warmup, &mut || reread(&available)),
+            "gdt_cpus_detect": time(reads, warmup, 1, &mut || gdt_cpus::CpuInfo::detect().is_ok()),
+            "available_parallelism": time(reads, warmup, 1, &mut || std::thread::available_parallelism().is_ok()),
+            "sysctl_all_level_keys": time(reads, warmup, 1, &mut || Keys::open(&start_up_names).read()),
+            "sysctl_perflevel0_logicalcpu": time(reads, warmup, 1, &mut || level0.read()),
+            "full_reread": time(reads, warmup, 1, &mut || reread(&available)),
+            "class_read_back": time(reads, warmup, batch, &mut || black_box(platform::read_class_raw()) != i64::MIN as isize),
+            "thermal_state": time(reads, warmup, batch, &mut || black_box(platform::thermal_state_raw()) >= 0),
+            "low_power_mode": time(reads, warmup, batch, &mut || { black_box(platform::low_power_mode()); true }),
+            "active_processor_count": time(reads, warmup, batch, &mut || black_box(platform::active_processors()) > 0),
         })
     } else {
         Value::Null
@@ -178,7 +194,8 @@ pub fn run(args: &mut Args) -> Result<Value, String> {
             "keys": level_keys,
             "and": ["thermal state", "low power mode"],
         },
-        "timed_keys": "named and opened before the timed reads (sysctl::Ctl::new), read by value",
+        "timed_keys": "the keys of the reread (full_reread, sysctl_perflevel0_logicalcpu) named and opened before the timed reads, those of the start-up (sysctl_all_level_keys) named before and opened in them (sysctl::Ctl::new); each read by value, which in sysctl 0.7.1 makes three system calls and about five allocations per key",
+        "timed_in_batches": "class_read_back, thermal_state, low_power_mode and active_processor_count: one pair of reads of the clock around reads_per_timing reads, the time divided by it; their centiles are those of means",
         "values": values,
         "costs": costs,
     }))
