@@ -18,7 +18,7 @@
 #   6. Code propre : aucun `unsafe` hors des crates-frontière autorisées par le
 #      mainteneur, aucune échappatoire au compilateur, dans tout le Rust du dépôt
 #      (DEC-042).
-#   7. Licences : cargo deny, s'il est installé.
+#   7. Licences : cargo deny. Absent, il est sauté en local et refusé en CI (variable CI).
 #
 # Ce que la porte (4) ne couvre pas : le code placé hors de `crates/` (exemples, bancs,
 # outils) n'attend pas de design ; il reste soumis aux contrôles 1, 5 et 6. Un banc
@@ -292,14 +292,23 @@ r="$(lister | grep -E '\.rs$' | grep -vE '^\./crates/' | echappatoires_de)"
 # ---------------------------------------------------------------------------
 titre "7. Licences"
 
+# La version de cargo-deny est épinglée à un seul endroit : le workflow de la CI.
+version_deny="$(sed -n 's/^[[:space:]]*CARGO_DENY_VERSION:[[:space:]]*\([0-9][0-9.]*\).*/\1/p' \
+    .github/workflows/ci.yml 2>/dev/null | head -1)"
+installer_deny="cargo install cargo-deny --version ${version_deny:-<voir .github/workflows/ci.yml>} --locked"
+
 if command -v cargo-deny >/dev/null 2>&1; then
-    if cargo deny check licenses sources >/dev/null 2>&1; then
+    if sortie_deny="$(cargo deny check licenses sources 2>&1)"; then
         printf 'ok\n'
     else
-        erreur "cargo deny check a échoué : lancer « cargo deny check licenses sources »"
+        printf '%s\n' "$sortie_deny"
+        erreur "cargo deny check licenses sources a échoué (sortie ci-dessus)"
     fi
+elif [ -n "${CI:-}" ]; then
+    # En CI, un contrôle sauté ne doit pas passer pour un contrôle réussi.
+    erreur "cargo-deny absent alors que CI est posée : $installer_deny"
 else
-    printf 'non exécuté : cargo-deny absent (cargo install cargo-deny). La CI le lance.\n'
+    printf 'non exécuté : cargo-deny absent (%s). La CI le lance.\n' "$installer_deny"
 fi
 
 # ---------------------------------------------------------------------------
