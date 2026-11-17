@@ -4,7 +4,7 @@
 |---|---|
 | **Chantier** | P1 |
 | **Statut** | BROUILLON |
-| **Date** | 2026-11-17 |
+| **Date** | 2026-11-17 (troisième passe : accord avec `core.md`, `reglages.md`, `frame.md`, `ordonnanceur.md`, `ecs.md` au commit `c10b979` ; DEC-105) |
 | **Specs d'entrée** | `docs/specs/pilotage-et-automatisation.md` (relue le 2026-11-17 ; en cours de reprise de forme, voir §2) ; `docs/references/trillion3d-actions-et-mcp.md` ; `docs/specs/core-boucle-de-frame.md` (Q-9, `FRM-F14`) ; `docs/design/workspace.md` (§9, surface provisoire de P0) |
 | **Crates concernées** | `t3dd_command`, `t3dd_command_macros` (couche 1) ; `t3dd_link` (couche 5, **ajoutée par ce design**), `t3dd_cli`, `t3dd_mcp`, `t3dd_utcp` (couche 5) |
 | **Designs dont celui-ci dépend** | `core.md` (types de base, mémoire, façade, mécanisme des modules : DEC-101), `ecs.md` (réflexion, accès au monde), `ordonnanceur.md` (thread dédié, tâches de fond), `frame.md` (place de la frontière de commandes), `scene.md` (pas d'annulation, identités stables) : tous en rédaction ; ce que ce design attend de chacun est listé en §13 |
@@ -276,6 +276,7 @@ réflexion à l'exécution, appel par appel.
 | `details` | ce que fait la commande, unités, ce qu'elle rend, effets de bord, quoi appeler ensuite | test (non vide, sans répéter `summary`) |
 | `effect` | classe d'effet (§3.4) | le type du contexte que reçoit la fonction (§3.4) |
 | `phase` | `immediate`, `frame_boundary` (défaut), `background` | macro |
+| `scope` | `track` (défaut : agit sur le monde d'une piste) ou `global` (modules, réglages, moteur, point d'entrée : accepté à la frontière de la piste principale, exécuté au point de service, §3.15) | macro ; test de parité |
 | `args`, `result` | types Rust, décrits par la réflexion du moteur ; schémas JSON 2020-12 dérivés | §3.3.1 |
 | `examples` | au moins un appel d'exemple, avec son résultat attendu quand il est déterministe | test : chaque exemple se valide contre le schéma et s'exécute dans l'hôte de test |
 | `errors` | liste fermée des codes que la commande peut rendre, en plus des codes généraux | test `every_outcome_has_declared_code` ; assertion dans les builds de test |
@@ -314,31 +315,59 @@ moteur est présent**. Aucune collecte par sections de l'éditeur de liens ni pa
 constructeur avant `main` (§11) : l'inscription est un appel explicite, dans l'ordre de
 démarrage tiré du graphe des modules présents.
 
-#### 3.3.1 Schémas : de la réflexion du moteur, une seule fois
+#### 3.3.1 Une seule description, un seul lecteur : la réflexion pilote `serde_json`
 
-`#[command_args]` et `#[command_result]` ajoutent au type la dérivation de réflexion de
-`t3dd_reflect` (`ecs.md`) et les dérivations `serde` avec `deny_unknown_fields` et des noms
-en `snake_case`. Les mêmes attributs (`range`, `length`, `pattern`, `unit`, doc des champs)
-donnent :
+`#[command_args]` et `#[command_result]` n'ajoutent au type **qu'une** dérivation : celle de
+la réflexion de `t3dd_reflect` (`ecs.md` §3.14). Aucune dérivation `serde` sur nos types.
+Les attributs de la réflexion (`range`, `length`, `pattern`, `unit`, `default`, `rename`,
+documentation des champs) sont la seule source des noms et des bornes, pour :
 
-- le **schéma JSON 2020-12**, écrit par un seul rédacteur de schéma dans `t3dd_command`,
-  qui parcourt les descripteurs statiques de la réflexion ;
-- la **validation** générée par la macro (bornes, longueurs, motifs), exécutée par la
-  porte avant le gestionnaire : une valeur hors bornes est refusée avec le chemin du champ
-  et la plage admise (`invalid_arguments`) ;
-- la **désérialisation** par `serde` : une valeur non convertible est refusée, jamais
-  convertie en zéro (`AUT-F21`).
+- le **schéma JSON 2020-12**, écrit par un seul rédacteur dans `t3dd_command`, qui lit les
+  descripteurs statiques (`TypeDesc`, `FieldDesc`) ; construit une fois au gel, mis en
+  cache avec le catalogue ; il accepte les mots-clés d'annotation `x-t3dd-*` que
+  `reglages.md` déclare pour ses réglages ;
+- la **lecture** des arguments : `serde_json` reste le lecteur (éprouvé, rapide), piloté
+  par la réflexion. `t3dd_command` écrit **une fois** un `DeserializeSeed` et un `Serialize`
+  pour « une valeur réfléchie d'un type donné » : le lecteur parcourt les champs du
+  descripteur, refuse un champ inconnu (avec les noms proches), écrit chaque champ par
+  `field_mut` (rang, conversion vérifiée), **vérifie les bornes au moment où il lit la
+  valeur**, et tient un ensemble de bits des champs vus pour refuser un champ requis
+  absent. Une valeur non convertible est refusée, jamais convertie en zéro (`AUT-F21`) ;
+- l'**écriture** des résultats : le même `Serialize` réfléchi, sur le thread du point
+  d'entrée.
 
-Un test tire des valeurs valides et invalides de chaque schéma et vérifie que la
-validation générée et un validateur JSON Schema indépendant (`jsonschema`, dépendance de
-test seulement) donnent le même verdict : le schéma ne peut pas mentir sur la validation.
+Ce que cela change, par rapport au premier brouillon (dérivation `serde` à côté) :
+
+| | Effet |
+|--|-------|
+| schémas | aucun changement : ils venaient déjà de la réflexion |
+| validation | elle n'est plus générée par une macro à part : elle a lieu pendant la lecture, une seule passe, avec le chemin exact du champ (`/spawn/count`) et la plage admise ; le test `validator_agrees_with_schema` (validateur JSON Schema indépendant, `jsonschema`, test seulement) reste et compare son verdict à celui du lecteur |
+| messages d'erreur | même enveloppe ; les erreurs de syntaxe JSON gardent la ligne et la colonne de `serde_json`, les erreurs de forme et de bornes donnent le chemin du champ |
+| un type d'argument | doit offrir une valeur de départ (`Default`, ou `default` par champ) dans laquelle le lecteur écrit ; la dérivation le vérifie |
+| latence | une lecture par la réflexion fait, par champ, un appel par rang et une conversion vérifiée au lieu du code en ligne d'une dérivation : plus lente, sur le thread du point d'entrée seulement, jamais dans la frame. Budget proposé : ≤ 20 µs pour 1 Kio d'arguments et ≤ 2 µs de plus que le témoin `serde` dérivé pour un argument de 5 champs `[à mesurer : banc annoncé bench/commandes-latence, partie « lecture »]` — c'est du code du moteur (la réflexion), donc un banc annoncé, pas préparatoire |
+| compilation | une dérivation de moins par type (`bench/macros-expansion` d'`ecs.md` le lit) |
+
+C'est la troisième forme demandée par l'agent qui conduit le chantier, accordée avec
+`ecs.md` §3.14 (sa voie (a) y propose un lecteur écrit chez nous ; ce design garde
+`serde_json` dessous) `[à accorder avec ecs.md : un `TypeDesc` qui offre la valeur de
+départ, et `field_mut` par rang pour tout type d'argument]`.
+
+**Le niveau « textes » absent d'un jeu livré.** Si un jeu livré prend `link` sans la
+feature `descriptions` de `t3dd_reflect`, ses schémas gardent noms, types, bornes, unités et
+valeurs par défaut — la validation en a besoin — mais **pas** les phrases de documentation
+des champs ; `summary` et `details` des commandes suivent le même niveau. Le catalogue le
+dit (`texts: "absent"`). Ce que voit alors un agent : des commandes et des champs bien
+typés et bornés, sans explication. L'outil `t3dd` comble le manque s'il a le catalogue
+**avec textes** de la même version du moteur (fichier `t3dd.catalog.v1` produit au build,
+reconnu par l'empreinte du catalogue sans textes) ; sinon l'agent voit le catalogue nu. Le
+choix d'embarquer les textes est celui du projet (question 6, §13).
 
 Pourquoi pas `schemars` dans les crates du moteur : une seule réflexion sert la scène,
 l'éditeur, les réglages et les commandes (D5) ; un type d'argument porte une seule
-dérivation de description au lieu de deux qui peuvent diverger ; les bornes et les unités
-des réglages et des commandes ont la même source. `schemars` reste dans l'arbre par
-`rmcp`, dans l'outil `t3dd` seulement. C'est un écart à la stack (§10, §13) ; son coût de
-build évité est `[à mesurer : banc préparatoire prep-commandes-compilation]`.
+dérivation de description ; les bornes et les unités des réglages et des commandes ont la
+même source. `schemars` reste dans l'arbre par `rmcp`, dans l'outil `t3dd` seulement. C'est
+un écart à la stack (§10, §13) ; son coût de build évité est `[à mesurer : banc préparatoire
+prep-commandes-compilation]`.
 
 ### 3.4 Classes d'effet : le risque se déduit de ce que la commande peut toucher
 
@@ -397,7 +426,7 @@ Format `t3dd.result.v1`, identique sur toutes les surfaces :
 | `result` | valeur typée selon le schéma de résultat ; pour une écriture : **l'état effectif après application**, relu, jamais la valeur demandée |
 | `error` | `{code, message, hint?, field?, hint_command?, retryable, details}` |
 | `invocation` | numéro d'appel de la session ; `request_key` rendue si fournie |
-| `applied_at_frame` | indice de la frame dont la frontière a appliqué la commande |
+| `track`, `applied_at_tick` | la piste et le **numéro de pas** (`TickIndex`) avant lequel la commande a été appliquée (`frame.md` §3.7) ; jamais un indice d'image, qui dépend de l'écran |
 | `undo` | `{document, step}` si un pas a été poussé ; `null` sinon, et `undoable: false` |
 | `job` | identifiant du travail de fond si `pending` |
 | `dry_run` | vrai pour un essai à blanc ; `result` est alors un `Plan` |
@@ -496,13 +525,20 @@ ni condition, ni variable hors des références de pas (D9 : rien n'est interpr�
 Un **sujet** est un flux nommé (`job.progress`, `scene.changed`…), déclaré comme une
 commande, avec le schéma de sa charge. Chaque sujet a un anneau de capacité fixe
 (`event.ring_capacity`), alloué au premier abonné. Chaque événement porte un numéro de
-séquence global, l'indice de frame et l'invocation qui l'a causé.
+séquence global, la piste, le numéro de pas et l'invocation qui l'a causé.
 
 - **Émettre ne coûte rien sans abonné** : le site d'émission lit le compteur d'abonnés du
   sujet (une lecture atomique) et s'arrête à zéro ; la charge n'est même pas construite.
-- Avec abonnés, la charge est un enregistrement de taille fixe écrit dans l'anneau, sans
-  allocation ; ce qui est grand se lit par une commande (l'événement porte l'identifiant).
-  La sérialisation en JSON se fait sur le thread du point d'entrée, jamais dans la frame.
+- Avec abonnés, la charge est un enregistrement de taille fixe, **poussé** dans une file
+  sans verrou à plusieurs producteurs (`BoundedQueue`, `core.md`) : plusieurs frontières
+  de pistes différentes, des travaux de fond et le service du journal peuvent émettre en
+  même temps. Un **seul rangeur** par hôte vide ces files, pose le numéro de séquence
+  global et range dans l'anneau du sujet (`SequencedRing` de `core.md`, un écrivain,
+  lecteurs sans verrou) : le thread du point d'entrée s'il est allumé, sinon la boucle de
+  l'interface (P3b) qui seule a alors des abonnés. Ce qui est grand se lit par une
+  commande (l'événement porte l'identifiant). La sérialisation en JSON se fait chez le
+  rangeur, jamais dans la frame. File pleine : l'événement est compté perdu, et le rangeur
+  émet `event.gap`.
 - **Garantie** : ordonné par sujet, au moins une fois tant que l'événement est dans
   l'anneau ; un abonné en retard reçoit `event.gap {first, last}`, jamais un silence.
 - Transports : `event.subscribe` sur la socket locale (poussée) ; `event.read {topics,
@@ -545,7 +581,7 @@ pub trait StepSink {
 ```
 
 `EditCtx` porte la `StepScope` et le `&mut dyn StepSink` ; la forme d'une `UndoEntry` et
-la pile par document sont à `scene.md`.
+la pile par document sont à `scene.md` `[à accorder avec scene.md]`.
 
 #### 3.8.2 Relevé des appels et scripts
 
@@ -558,9 +594,9 @@ en continu dans un fichier par une tâche de fond (jamais par la frame).
 
 Un **script** (`t3dd.script.v1`, JSON Lines) est une suite d'appels : un en-tête (niveau
 d'API, empreinte du catalogue, modules présents, graine d'identifiants, document de
-départ), puis une ligne par appel, avec sa frame relative facultative et un résultat
-attendu facultatif. `session.export_script` écrit le relevé en script ; `script.run` le
-rejoue, frame par frame si les frames sont données, avec arrêt sur erreur au choix, et rend
+départ), puis une ligne par appel, avec sa piste, son **numéro de pas** relatif au début du
+script (facultatif) et un résultat attendu facultatif. `session.export_script` écrit le relevé en script ; `script.run` le
+rejoue en remettant chaque appel dans la file datée de sa piste, à son pas (`frame.md` §3.11), avec arrêt sur erreur au choix, et rend
 un rapport : résultats, écarts aux résultats attendus, statut d'ensemble. Un script qui
 nomme une commande d'un module absent échoue à la validation (`script.validate`), avant
 toute exécution.
@@ -593,8 +629,9 @@ sert pour les objets d'un document est l'affaire de `scene.md`.
 Les commandes acceptent une **référence d'objet** (`ObjectRef`) : identifiant stable,
 chemin dans le document, ou poignée de session générationnelle (valide le temps du
 processus ; périmée, elle rend `stale_reference`, jamais un autre objet). Les résultats
-rendent l'identifiant stable **et** la poignée. La forme textuelle de ces trois références
-et la source d'identifiants sont à `scene.md` et `core.md` (§13).
+rendent l'identifiant stable **et** la poignée. Un identifiant stable se résout dans le
+monde de la piste visée (`World::find_stable`, `ecs.md`), un chemin par `scene.md`. La
+forme textuelle de ces trois références `[à accorder avec scene.md]`.
 
 ### 3.9 Sécurité
 
@@ -800,6 +837,41 @@ La ligne de commande actuelle de `cargo xtask` change : c'est un amendement de
 `workspace.md`, lot d'outillage de P1 (§14). `xtask` ne prend ni `tokio`, ni `rmcp`, ni
 `clap`.
 
+### 3.15 Plusieurs pistes : plusieurs frontières en même temps, un écrivain par donnée
+
+`frame.md` (§3.4) a une **piste** par monde (jeu, aperçu, éditeur, essai) ; leurs lots
+tournent en parallèle, donc deux frontières de commandes peuvent s'exécuter au même
+instant sur deux workers. Chaque frontière tient **le monde de sa piste** en exclusif
+(`BoundaryInput`) et rien d'autre. Tout ce qu'elle écrit hors du monde a donc un seul
+écrivain, ou est propre à la piste, **sans verrou** :
+
+| Donnée | Qui l'écrit | Comment c'est sans verrou |
+|--------|-------------|---------------------------|
+| file d'entrée datée | les producteurs (point d'entrée, interface, systèmes, script) ; **une file par piste**, consommée par la seule frontière de cette piste | `BoundedQueue` à plusieurs producteurs, un consommateur |
+| file de sortie (enveloppes) | toutes les frontières, les commandes immédiates, les travaux de fond | `BoundedQueue` à plusieurs producteurs ; un seul consommateur, le point d'entrée (ou l'interface) |
+| numéro d'invocation | celui qui accepte l'appel : `InvocationId { source, seq }`, où `source` est une connexion du point d'entrée, l'interface, une piste (commandes de ses systèmes) ou un script, et `seq` le compteur de cette source | un compteur par source, un seul propriétaire (`SessionCounter` de `core.md`) : aucun compteur partagé |
+| ordre d'application | la frontière de la piste : `(piste, pas, rang)` (`frame.md` §3.7) | propre à la piste |
+| table des travaux de fond | **une table par piste**, écrite par sa frontière à la création ; l'état d'un travail est un mot atomique que la tâche fait avancer (en cours → fini ou annulé), son résultat est posé une fois par la tâche ; une table à part, au point de service, pour les commandes globales | un écrivain par emplacement à chaque instant : la frontière, puis la tâche qui le finit ; `job.status` lit sans verrou |
+| abonnements aux sujets | le point d'entrée (ou l'interface), seul : `event.subscribe` est une commande `immediate` | compteur d'abonnés par sujet, un seul écrivain, lu par une lecture atomique aux sites d'émission |
+| anneaux des sujets | le rangeur unique (§3.7.3) | files à plusieurs producteurs devant, un écrivain dans l'anneau |
+| relevé des appels | **un anneau par piste**, écrit par sa frontière ; un anneau global, écrit au point de service | l'export fusionne par `(piste, pas, rang)` |
+| historique d'annulation d'un document | la frontière de la piste qui tient ce document (un document est édité par un seul monde) | propre à la piste `[à accorder avec scene.md]` |
+| gestes ouverts, portées de pas | la frontière de la piste | propres à la piste |
+| clés de requête gardées, confirmations en attente | le point d'entrée (ou l'interface) | un seul écrivain |
+| catalogue, annuaire des modules | personne après le gel | lecture seule |
+
+**Nommer sa piste.** L'enveloppe d'appel porte `track` (facultatif ; nom ou identifiant
+lu par `frame.track.list`) ; par défaut, la piste principale. Une commande `scope = track`
+vise le monde de cette piste, et ses références d'objets se résolvent dans ce monde. Une
+piste inconnue rend `frame.unknown_track`.
+
+**Les commandes globales** (`scope = global` : `module.*`, `setting.*` qui touchent une
+source partagée, `engine.*`, `link.*`) sont **acceptées à la frontière de la piste
+principale** (elles prennent leur numéro de pas et leur rang dans son ordre total) et
+**exécutées au point de service** qui suit ce lot, là où le conducteur tient tous les
+mondes et les modules (`frame.md` §3.8). Leur réponse part après l'exécution. Ainsi
+aucune frontière ne touche une donnée partagée entre pistes.
+
 ## 4. API publique
 
 Esquisses de signatures. Les génériques n'apparaissent que dans de minces fonctions en
@@ -829,21 +901,33 @@ impl Registry {
     pub fn catalog(&self) -> &CatalogBytes;                                       // cached
     pub fn describe(&self, name: &str) -> Result<&[u8], CommandError>;           // cached bytes
     pub fn fingerprint(&self) -> CatalogFingerprint;
-    pub fn sender(&self) -> CommandSender;                                        // for systems and UI
+    pub fn client(&self) -> CommandClient;                                        // for the UI and tools
 }
 
-/// Typed submission from a system or the UI: zero allocation (frame arena).
-pub struct CommandSender;
-impl CommandSender {
-    #[inline]
-    pub fn send<C: TypedCommand>(&self, args: C::Args) -> Ticket { self.send_erased(C::ID, &args) }
-    pub fn send_erased(&self, id: CommandId, args: &dyn ErasedArgs) -> Ticket;
+/// A system parameter (ecs.md): one `FrameBuffer<C::Args>` per system and per lane,
+/// drained by the next boundary in (tick, system rank, lane, send number) order (frame.md §3.7).
+pub struct CommandSender<'s, C: TypedCommand> { /* &'s mut FrameBuffer<C::Args> */ }
+impl<C: TypedCommand> CommandSender<'_, C> { pub fn send(&mut self, args: C::Args); } // no allocation in steady state
+
+/// The UI and tools (not systems) submit by name or by `CommandRef`, outside the frame.
+pub struct CommandClient;
+impl CommandClient { pub fn submit(&self, call: CallRequest) -> Ticket; }
+
+/// Defined here, implemented by the ECS world (ecs.md): typed access through `Any`.
+pub trait WorldAccess: Send + Sync {
+    fn resource(&self, id: std::any::TypeId) -> Option<&dyn std::any::Any>;
+    fn resource_mut(&mut self, id: std::any::TypeId) -> Option<&mut dyn std::any::Any>;
+    fn as_any(&self) -> &dyn std::any::Any;            // &World, for reads
+    fn as_any_mut(&mut self) -> &mut dyn std::any::Any; // &mut World, for writes
 }
 
-/// Called by the frame loop at the command boundary (frame.md places it).
+/// Two graph nodes of a track's step (frame.md §3.7, ordonnanceur.md §3.7), see §5.
 pub struct BoundaryInput<'w> { pub world: &'w mut dyn WorldAccess, pub steps: &'w mut dyn StepSink,
-                               pub frame: FrameIndex, pub budget: BoundaryBudget }
-pub fn apply_boundary(registry: &Registry, input: BoundaryInput<'_>) -> BoundaryReport;
+                               pub tick: TickIndex, pub track: TrackId, pub budget: BoundaryBudget }
+pub fn apply_boundary_writes(registry: &Registry, input: BoundaryInput<'_>) -> BoundaryReport; // exclusive node
+pub fn boundary_read_items(registry: &Registry, track: TrackId) -> u32;                         // plan of the read node
+pub fn apply_boundary_reads(registry: &Registry, world: &dyn WorldAccess, track: TrackId,
+                            range: core::ops::Range<u32>);                                      // shared node, a range
 
 /// Provided by the façade (core.md) on top of the scheduler (ordonnanceur.md).
 pub trait BackgroundRunner: Send + Sync { fn spawn(&self, job: JobTask) -> Result<(), CommandError>; }
@@ -871,17 +955,51 @@ pub fn cli_tree(catalog: &CatalogSnapshot) -> clap::Command;                    
 ```
 
 `Arc` n'apparaît que dans l'outil `t3dd` et le point d'entrée, jamais dans les données de
-jeu (D1).
+jeu (D1). `CommandSender` est générique sur la commande envoyée : c'est un conteneur typé
+(`FrameBuffer<C::Args>`), la justification D14 des conteneurs de `core.md` ; tout le reste
+de l'API efface le type.
 
 ## 5. Modèle d'exécution
 
 | Travail | Où | Quand |
 |---------|----|-------|
-| commandes `immediate` (catalogue, description, recherche, journal, état des modules, lecture d'événements) | le thread de l'appelant : thread du point d'entrée, ou thread de l'interface | tout de suite ; elles ne lisent que des données figées ou lisibles sans verrou |
-| commandes `frame_boundary` | la **frontière de commandes**, un point de synchronisation au début de chaque pas de simulation, avant les systèmes (proposé à `frame.md`) | dans l'ordre total (frame, numéro d'arrivée) ; les lectures de la frontière peuvent tourner en parallèle sur les workers (accès en lecture déclaré), les écritures ensuite, l'une après l'autre |
-| commandes `background` | tâches de l'ordonnanceur (`BackgroundRunner`) | dès que l'ordonnanceur les prend ; jamais dans la frame |
-| point d'entrée `link` | **threads dédiés** `t3dd-link-*`, créés par l'ordonnanceur (threads dédiés listés ici, `07-conventions-rust.md`), qualité de service « utilitaire » sous macOS : selon la forme de §3.1.1, un thread (B, C) ou un thread d'accueil, un lecteur par connexion et un écrivain (A, au plus 2 + `link.max_connections`) | seulement si le module `link` est allumé ; au repos, ils dorment dans une attente du système, zéro CPU |
+| commandes `immediate` (catalogue, description, recherche, état des modules, lecture d'événements, `frame.status`, `job.status`) | le thread de l'appelant : un thread du point d'entrée, ou celui de l'interface | tout de suite ; elles ne lisent que des données figées ou publiées sans verrou |
+| commandes `frame_boundary`, `scope = track` | la **frontière de commandes** de la piste visée : étape 1 de chaque pas, **dans** le lot de simulation de la piste (`frame.md` §3.7) ; en pause, un lot à zéro pas | deux nœuds du graphe du pas, décrits ci-dessous |
+| commandes `frame_boundary`, `scope = global` | acceptées à la frontière de la piste principale, exécutées au **point de service** qui suit (`frame.md` §3.8), sur le conducteur | entre deux lots, quand le conducteur tient tous les mondes |
+| commandes `background` | tâches de l'ordonnanceur (`BackgroundRunner`, implémenté par `JobRunner` d'`ordonnanceur.md` §3.13, bande `Deferred`) | dès que l'ordonnanceur les prend ; jamais dans la frame |
+| point d'entrée `link` | **threads dédiés** `t3dd-link-*`, créés par `spawn_dedicated` d'`ordonnanceur.md` (`DedicatedSpec { name, class: Economy, stack_bytes }`), bornés par `tasks.max_dedicated_threads` : selon la forme de §3.1.1, un thread (B, C) ou un thread d'accueil, un lecteur par connexion et un écrivain (A, au plus 2 + `link.max_connections`) | seulement si le module `link` est allumé ; au repos, ils dorment dans une attente du système, zéro CPU |
 | outil `t3dd` | un autre processus | — |
+
+**La frontière d'une piste : deux nœuds.** Le lot de simulation possède le monde de la
+piste (`run_graph_owned`, `ordonnanceur.md` §3.7). La frontière y est :
+
+1. un **nœud exclusif d'écriture** (accès en écriture à tout le monde), sur un worker :
+   les commandes envoyées par les systèmes au pas précédent, toujours toutes ; puis les
+   commandes venues des surfaces, dans leur ordre d'arrivée, **sous le budget**
+   `command.boundary_budget_permille` (ce budget ne vaut que pour elles, `frame.md` §3.7 ;
+   celles d'un script ne sont prises qu'à leur pas daté) ;
+2. puis un **nœud de lecture en accès partagé** (lecture de tout le monde), avant les
+   systèmes : son plan est le nombre de lectures en attente (zéro : fini sur place, sans
+   tâche ni réveil, `ordonnanceur.md` §3.7) ; sinon les lectures sont découpées en lots
+   et jouées **en parallèle** sur les participants.
+
+**Pourquoi deux nœuds, et pas les lectures en série dans le nœud exclusif.** Les deux
+formes ont été pesées :
+
+| Forme | Coût quand il n'y a aucune lecture | Coût avec R lectures de durée t sur P participants | Ce que voit une lecture |
+|-------|-------------------------------------|----------------------------------------------------|-------------------------|
+| lectures en série dans le nœud exclusif | rien | R × t, sur un seul worker, avant les systèmes | l'état après les écritures de la frontière |
+| **nœud de lecture partagé après le nœud d'écriture** (retenue) | un plan nul évalué sur place : de l'ordre de 10 à 20 ns (ordre de grandeur de l'essai d'`ordonnanceur.md`, pas une mesure) | environ R × t ÷ P, plus le coût d'un lot | la même chose |
+
+Le nœud de lecture coûte un plan nul quand personne ne lit, et gagne dès qu'un agent pose
+plusieurs lectures lourdes dans le même pas (une requête sur le monde, une liste
+d'entités). Sur une machine à un cœur (DEC-105), P = 1 et les deux formes coûtent la même
+chose. **Toutes les lectures d'une frontière voient l'état après ses écritures** : c'est
+l'état que les systèmes du pas verront ; un client qui écrit puis lit dans le même pas lit
+ce qu'il a écrit. L'enveloppe le dit par `applied_at_tick`. `[à accorder avec
+ordonnanceur.md : un nœud dont l'accès est « tout le monde en écriture », puis un nœud
+« tout le monde en lecture » dont le plan vient de la file ; avec frame.md : l'étape 1 du
+pas devient ces deux nœuds]`
 
 **Les threads du point d'entrée** lisent les messages de la socket, désérialisent et
 valident les arguments (allocations permises : ce n'est pas la frame), posent l'appel prêt
@@ -892,8 +1010,9 @@ thread de blocage.
 
 **Frame ↔ point d'entrée, sans verrou ni attente** :
 
-1. entrée : file bornée sans verrou, à plusieurs producteurs (point d'entrée, interface,
-   systèmes) et un consommateur (la frontière) ; pleine, l'appel rend `busy` avec un délai
+1. entrée : une file bornée sans verrou **par piste**, à plusieurs producteurs (point
+   d'entrée, interface, script) et un consommateur (la frontière de la piste) ; les
+   systèmes n'y passent pas, ils ont leur `CommandSender` (§6) ; pleine, l'appel rend `busy` avec un délai
    conseillé — jamais d'attente du producteur ;
 2. frontière : une lecture atomique de « file vide ? » ; vide, elle ne fait rien d'autre ;
 3. sortie : la frontière pose les enveloppes dans une file bornée sans verrou, puis, **une
@@ -905,17 +1024,30 @@ thread de blocage.
 4. réveil de la boucle en pause : quand la boucle dort (pause, scène immobile), le point
    d'entrée appelle la poignée de réveil de `frame.md` après avoir posé un appel.
 
-**Budget par frontière** (`command.boundary_budget_us`) : la frontière applique les
-commandes tant que le budget n'est pas dépassé ; la suivante attend la frontière suivante.
-Une commande n'est jamais coupée, l'ordre n'est jamais changé, et la frame d'application
-réelle est écrite au journal (le rejeu la respecte). Un hôte sans fenêtre de CI peut
+**Budget par frontière** (`command.boundary_budget_permille`, en millièmes de la durée
+d'un pas de la piste) : la frontière applique les commandes **venues des surfaces** tant que
+le budget n'est pas dépassé ; les suivantes attendent la frontière suivante. Les commandes
+des systèmes ne sont jamais différées : les différer selon le temps réel rendrait la
+simulation dépendante de l'heure (`frame.md` §3.7).
+Une commande n'est jamais coupée, l'ordre n'est jamais changé, et le pas d'application
+réel est écrit au relevé (le rejeu le respecte). Un hôte sans fenêtre de CI peut
 mettre le budget à « sans limite ». Une commande qui dépasse seule le budget est signalée
 au journal (avertissement « commande lente à la frontière », avec sa durée) : c'est un
 défaut de cette commande, qui doit passer en `background`.
 
-**Place dans le pipelining** : la frontière précède la simulation du pas N+1 ; elle ne
-touche ni la préparation du rendu N ni le GPU N-1 (D3). Les lectures d'état faites à la
-frontière voient l'état stable de fin du pas N.
+**Place dans le pipelining** : la frontière précède les systèmes de chaque pas ; elle ne
+touche ni la préparation du rendu ni le GPU (D3). Plusieurs pistes ont chacune leur
+frontière, en même temps, sans donnée partagée (§3.15).
+
+**Sur une petite machine (DEC-105).** Le nombre de threads du point d'entrée ne dépend pas
+du nombre de cœurs : il dépend des connexions (forme A) ou vaut un (B, C). Sur une machine à
+un ou deux cœurs, ces threads partagent le cœur du jeu **seulement quand un appel arrive** :
+au repos, ils dorment. Le travail par appel (lire le JSON, l'écrire) est le même dans les
+trois formes ; la forme A ajoute un passage d'un thread à l'autre par réponse (lecteur,
+frontière, écrivain), donc un changement de contexte de plus sur un seul cœur. Leur classe
+`Economy` laisse le système passer le thread du jeu avant eux. Le choix de la forme est un
+choix de construction, pas de démarrage : il ne dépend pas de la machine, et il est fait
+pour tenir aussi quand les cœurs sont pris (banc 2, variante « cœurs saturés »).
 
 ## 6. Mémoire
 
@@ -925,14 +1057,21 @@ frontière voient l'état stable de fin du pas N.
 | octets du catalogue (index compact, descriptions complètes) | un bloc alloué au gel du registre | jusqu'au prochain gel (rechargement à chaud, P7) | non |
 | file d'entrée, file de sortie | anneaux de capacité fixe, alloués au démarrage du point d'entrée (ou de l'interface) | session | oui : écriture et lecture sans allocation |
 | appel venu d'une surface : arguments typés | alloués par le thread du point d'entrée ; la boîte traverse la file, revient avec le résultat et est libérée par le point d'entrée | un appel | la frame ne fait ni allocation ni libération pour router |
-| appel interne d'un système (`CommandSender`) | aréna de frame (`core.md`) | jusqu'à la frontière | oui : zéro allocation du tas |
+| appel interne d'un système (`CommandSender`) | un `FrameBuffer<C::Args>` possédé par l'état du système, un par système et par voie (`frame.md` §3.7, `core.md` §6.1), vidé (`recycle`) par la frontière qui le consomme ; capacité gardée | jusqu'à la frontière suivante | oui : zéro allocation en régime établi (le tampon ne grandit qu'au-delà de son plus haut niveau, une fois) |
 | résultat typé | alloué par le gestionnaire s'il le faut (par exemple une liste) | un appel | dépend de la commande : une commande déclarée `alloc_free` n'alloue rien (test) ; les autres sont comptées à part (ci-dessous) |
 | erreur rendue à la frontière | texte statique et arguments de taille fixe, formatés à la sérialisation (§3.5.3) | un appel | aucune allocation |
 | anneaux d'événements | un par sujet, alloué au premier abonné, enregistrements de taille fixe | tant qu'un abonné existe, plus la rétention | écriture sans allocation |
 | relevé des appels | anneau alloué au premier appel | session | une écriture d'enregistrement fixe par commande appliquée |
 | table des travaux, clés de requête gardées | tables de capacité fixe (réglages) | session | non |
 
-**Budgets proposés** (à confirmer par `bench/commandes-latence`, banc annoncé) :
+**Budgets proposés** (à confirmer par `bench/commandes-latence`, banc annoncé). **Ils
+valent sur la machine de référence** (DEC-105) : c'est là qu'ils se mesurent et qu'un
+dépassement fait échouer le banc. Ailleurs, les tests de la CI ne vérifient que ce qui ne
+dépend pas du matériel (zéro allocation sur la frame, aucun verrou, nombre de threads,
+ordre) ; les durées sont relevées et publiées, et ce qui tient lieu de seuil est relatif :
+la frontière doit tenir dans son budget en millièmes du pas de la piste, et un appel
+`frame_boundary` doit répondre en moins d'un pas plus la latence du lien mesurée sur la
+même machine.
 
 | Mesure | Budget |
 |--------|--------|
@@ -977,9 +1116,9 @@ reconstruit à une demande : un compteur `catalog_builds` le prouve (test).
 | # | S'applique ? | Réponse du design | Vérification |
 |---|:---:|---|---|
 | D1 | oui | Le registre est fait de données statiques, adressées par index (`CommandId`) ; travaux et abonnements par poignées générationnelles ; références d'objets par identifiant stable ou poignée (§3.8.3) ; aucun `Rc`/`Arc` dans les données de jeu (seulement dans l'outil `t3dd` et le point d'entrée). | Relecture ; `stale_reference` testé sur une poignée périmée |
-| D2 | oui | Les commandes s'appliquent à un point de synchronisation du graphe de frame ; les lectures de la frontière tournent en parallèle ; les travaux longs vont à l'ordonnanceur ; les seuls threads hors du graphe de frame sont ceux du point d'entrée (`t3dd-link-*`), listés ici, en nombre borné (§3.1.1), créés par l'ordonnanceur. | Test `no_link_thread_when_off` ; compte des threads de l'hôte, module allumé : celui de la forme retenue (§12) |
+| D2 | oui | Les commandes s'appliquent dans le graphe du pas : un nœud exclusif d'écriture puis un nœud de lecture partagé dont les lectures tournent en parallèle (§5) ; plusieurs pistes ont leurs frontières en même temps sans donnée partagée (§3.15) ; les travaux longs vont à l'ordonnanceur ; les seuls threads hors du graphe de frame sont ceux du point d'entrée (`t3dd-link-*`), listés ici, en nombre borné (§3.1.1), créés par l'ordonnanceur. | Test `no_link_thread_when_off` ; compte des threads de l'hôte, module allumé : celui de la forme retenue (§12) |
 | D3 | oui | La frontière précède la simulation du pas N+1 et n'attend ni le rendu ni le GPU. | Relecture de l'intégration dans `frame.md` ; banc `bench/commandes-latence` |
-| D4 | oui | Routage sans allocation côté frame (§6) ; appels internes dans l'aréna de frame ; anneaux préalloués. | Test d'allocation C-2 avec commandes en vol (`boundary_allocates_nothing`) |
+| D4 | oui | Routage sans allocation côté frame (§6) ; appels internes dans un `FrameBuffer` par système ; anneaux préalloués. | Test d'allocation C-2 avec commandes en vol (`boundary_allocates_nothing`) |
 | D5 | oui | Déclarations par macros dérivées à la compilation ; schémas écrits une fois depuis les descripteurs statiques de la réflexion ; aucune recherche par nom ni réflexion à l'appel (index). | Compteur `catalog_builds` ; relecture des macros |
 | D6 | non | Sans objet : aucun pipeline GPU. | — |
 | D7 | non | Sans objet : aucun rendu. | — |
@@ -1038,7 +1177,7 @@ Défauts locaux relevés par la spec :
 | `T-PIL-3` test de parité en CI | MUST | oui | §12 | mesurable |
 | `T-CPU-5` files sans verrou, pas de mutex sur le chemin d'une frame | MUST | oui | §5 : files bornées, octet de réveil | mesurable |
 | `T-LAT-6` rien de bloquant dans une frame | MUST | oui | §5, D13 | mesurable |
-| `T-CPU-3` mimalloc, arènas de frame, pools | MUST | oui (usage) | appels internes dans l'aréna de frame ; tables de capacité fixe | mesurable |
+| `T-CPU-3` mimalloc, arènas de frame, pools | MUST | oui (usage) | appels internes dans des `FrameBuffer` par système ; tables de capacité fixe | mesurable |
 | `T-CPU-8` changements différés appliqués en lot | SHOULD | oui | la frontière de commandes est un point de synchronisation ; les changements de structure passent par les tampons de l'ECS | mesurable |
 | `T-CPU-1` SoA, alignement, faux partage | MUST | oui (ce qui le concerne) | têtes et queues des files sur des lignes de 128 octets distinctes | mesurable |
 | `T-CPU-4` ordonnanceur conscient de la topologie | MUST | oui (usage) | les threads `t3dd-link-*` en qualité de service « utilitaire », pour qu'ils ne prennent pas un cœur performance au repos | adaptée |
@@ -1157,11 +1296,11 @@ colonne de gauche remplacent ceux, provisoires, de `core.md` §9 (correspondance
 | `engine.info`, `engine.stop` ; sujet `engine.stopping` | la façade `t3dd_engine` | `stop` : `control` (arrêt propre, ordre inverse) |
 | `profiling.status` | la façade `t3dd_engine` (`t3dd_profiling`, couche 0) | reçu de P0 |
 | `project.create`, `project.module.add`, `project.module.remove`, `project.module.suggest` (modules pris inutiles, modules manquants), `project.module.generate` (écrit la liste des modules du jeu), `project.module.check` (la liste correspond au manifeste ; l'annuaire n'est pas périmé ; un domaine par module), `project.module.export_catalog`, `project.module.check_presence` (un exécutable ne contient que les modules choisis) ; sujets `project.created`, `project.module.changed` | **l'outil `t3dd`** : ces commandes travaillent sur les fichiers d'un projet, avec ou sans hôte, dans le dépôt d'un jeu comme dans celui du moteur ; leur logique est spécifiée par `core.md` | `add`, `remove`, `generate`, `create`, `export_catalog` : `persist` ; `check`, `check_presence`, `suggest` : `observe` |
-| `task.worker.list`, `task.graph.get` | `ordonnanceur.md` | état des workers |
+| `task.*` (`task.thread.list`, `task.worker.list`…) et les codes du domaine `task` (`task.access_conflict`, `task.graph_cycle`…) | `t3dd_tasks` lui-même (`ordonnanceur.md`) : il dépend de `t3dd_command` et de ses macros, sans cycle puisque `t3dd_command` ne dépend pas de lui | ses codes entrent dans la liste fermée par sa déclaration |
 | `entity.*`, `component.*`, `world.*`, `system.*` | `ecs.md` | — |
 | `scene.*`, `history.*` | `scene.md` | annulation par document |
-| `frame.step`, `frame.pause`, `frame.resume`, `frame.set_fixed_step` | `frame.md` | — |
-| `setting.*` ; sujet `setting.changed` | `reglages.md` | §3.11 |
+| `frame.status`, `frame.pause`, `frame.resume`, `frame.step`, `frame.wait`, `frame.history.read`, `frame.track.list`, `frame.track.describe`, `frame.idle.check` | `t3dd_frame` (`frame.md` §9) | la cadence du pas n'est pas une commande : c'est le réglage `frame.sim.rate_hz` (`setting.set`) |
+| `setting.*` (dont `setting.file.reload`), `scene.setting.*` ; sujet `setting.changed` | `t3dd_settings` (`reglages.md`), domaine `setting` du socle ; `scene.setting.*` dans le domaine `scene` | §3.11 ; les réglages globaux ont `scope = global` |
 | `dev.*` | `xtask` (amendement de `workspace.md`) | §3.14 ; propres au dépôt du moteur |
 
 ### 9.3 Grammaire des noms (pour tous les designs)
@@ -1171,8 +1310,9 @@ colonne de gauche remplacent ceux, provisoires, de `core.md` §9 (correspondance
 - **Domaine au singulier.** Un domaine appartient à un seul module ou au socle (§3.2). Le
   domaine d'un module est son nom. Domaines du socle : `command`, `job`, `event`,
   `session`, `script`, `gesture`, `confirmation`, `module`, `journal`, `memory`, `error`,
-  `name`, `engine`, `profiling`, `task`, `entity`, `component`, `world`, `system`, `scene`,
-  `history`, `frame`, `setting`. Domaines de l'outil `t3dd` : `project`, `mcp`, `utcp`.
+  `name`, `engine`, `profiling`, `task` (possédé par `t3dd_tasks`), `entity`, `component`,
+  `world`, `system`, `scene`, `history`, `frame`, `setting` (possédé par `t3dd_settings`),
+  `ids`. Domaines de l'outil `t3dd` : `project`, `mcp`, `utcp`, `http`, `cli`.
   Domaine de l'outillage du dépôt : `dev`.
 - **Sous-domaine ou verbe et objet** : un sous-domaine quand l'objet est une collection
   ou une chose qui a plusieurs verbes (`memory.pressure.get`, `memory.pressure.simulate` ;
@@ -1183,7 +1323,8 @@ colonne de gauche remplacent ceux, provisoires, de `core.md` §9 (correspondance
   (poser une valeur), `create`, `destroy`, `add`, `remove` (appartenance à une
   collection), `open`, `close`, `save`, `save_as`, `run`, `stop`, `pause`, `resume`,
   `step`, `wait`, `cancel`, `enable`, `disable`, `export`, `import`, `generate` (écrire un
-  fichier dérivé), `diff`, `migrate`, `validate`, `check`, `measure`, `trim` (rendre de la
+  fichier dérivé), `reload` (relire depuis le disque et appliquer), `diff`, `migrate`,
+  `validate`, `check`, `measure`, `trim` (rendre de la
   mémoire gardée), `clear` (vider), `simulate`, `suggest`, `subscribe`, `unsubscribe`,
   `approve`, `reject`, `status`, `info`. La liste ne s'allonge que par amendement de ce
   design. Une forme au pluriel n'existe pas : une commande prend un ou plusieurs éléments.
@@ -1196,43 +1337,54 @@ colonne de gauche remplacent ceux, provisoires, de `core.md` §9 (correspondance
 
 ### 9.4 Réglages
 
-Ces réglages seront déclarés par le mécanisme de `reglages.md` une fois validé ; ce
-design en fixe la liste et les défauts.
+Déclarés par le mécanisme de `reglages.md` (§3.3 de ce design-là) : la colonne « Portée »
+donne les **sources** où une valeur peut être posée (défaut, projet, plateforme, scène,
+utilisateur, session) et l'**écrivain** (`author` ou `player`) ; la colonne « Prise
+d'effet » emploie ses mots (`next_boundary`, `reload(<cible>)` avec sa raison). Les
+réglages de l'outil `t3dd` (domaines `http`, `mcp`, `utcp`, `cli`) vivent dans l'outil, qui
+lie `t3dd_settings` avec ses propres sources (défaut, utilisateur, session). Aucun défaut
+ici ne dépend du matériel (DEC-105) : le seul qui en dépendait, le budget de la frontière,
+est maintenant une fraction du pas.
 
 | Réglage | Type | Défaut, et d'où il vient | Bornes | Unité | Portée | Prise d'effet | Valeur par niveau de rendu |
 |---------|------|--------------------------|--------|-------|--------|:---:|----------------------------|
-| `command.boundary_budget_us` | entier | 500 : 3 % d'une frame de 16,7 ms ; à mesurer (`bench/commandes-latence`) ; 0 = sans limite | 0 à 16 667 | µs | moteur, projet, session | immédiat | — |
-| `command.inbound_capacity` | entier | 1 024 appels : une rafale d'agent de quelques centaines d'appels tient ; à mesurer | 16 à 65 536 | appels | moteur | rechargement (redémarrage du point d'entrée) | — |
-| `command.outbound_capacity` | entier | 1 024 enveloppes, même raison | 16 à 65 536 | enveloppes | moteur | rechargement | — |
-| `job.wait_max_ms` | entier | 50 000 : indice Trillion3D (attente sous un délai de transport de 60 s) | 0 à `link.call_timeout_ms` − 1 000 | ms | moteur | immédiat | — |
-| `job.finished_kept` | entier | 20 : indice Trillion3D | 0 à 4 096 | travaux | moteur | immédiat | — |
-| `event.ring_capacity` | entier | 1 024 enregistrements par sujet : quelques secondes d'événements fréquents ; à mesurer | 64 à 1 048 576 | enregistrements | moteur | au prochain abonnement | — |
-| `event.max_subscriptions` | entier | 64 | 1 à 4 096 | abonnements | moteur | immédiat | — |
-| `session.calls_capacity` | entier | 4 096 appels | 0 à 1 048 576 | appels | moteur, projet | rechargement | — |
-| `session.calls_file` | chemin ou vide | vide (pas de copie sur disque) | — | — | utilisateur, session | immédiat | — |
-| `link.enabled` | booléen | vrai pour un hôte de développement, faux pour un jeu livré (§3.2) | — | — | projet, plateforme, session | immédiat | — |
-| `link.socket_dir` | chemin | dossier d'exécution propre à l'utilisateur (`$TMPDIR` sous macOS, `$XDG_RUNTIME_DIR` sous Linux) | — | — | utilisateur | redémarrage du point d'entrée | — |
-| `link.max_connections` | entier | 4 : l'outil `t3dd`, qui rassemble les agents, plus trois appels directs d'un terminal ; au-delà, `busy` | 1 à 64 | connexions | moteur | immédiat (nouvelles connexions) | — |
-| `link.thread_stack_bytes` | entier | 128 Kio, à mesurer (le plus haut niveau de pile relevé, doublé) | 16 Kio à 8 Mio | octets | moteur | redémarrage du point d'entrée | — |
-| `link.max_message_bytes` | entier | 64 Mio : indice Trillion3D (images, fichiers) | 64 Kio à 1 Gio | octets | moteur | immédiat | — |
-| `link.call_timeout_ms` | entier | 60 000 : indice Trillion3D | 1 000 à 3 600 000 | ms | outil `t3dd`, session | immédiat | — |
-| `link.request_keys_kept` | entier | 256 | 0 à 65 536 | clés | moteur | immédiat | — |
-| `link.thread_qos` | choix | `utility` : ne réclame pas un cœur performance au repos | `user_interactive`, `user_initiated`, `utility`, `background` | — | plateforme | redémarrage du point d'entrée | — |
-| `link.grants.local` | ensemble de portées | `observe, control, edit, persist` | portées sauf `approve` | — | utilisateur, session | nouvelles connexions | — |
-| `surface.confirm.local`, `surface.confirm.mcp`, `surface.confirm.http` | ensemble de classes | `destroy, external` | classes | — | utilisateur, session | immédiat | — |
-| `http.port` | entier | 0 (choisi au lancement, écrit dans le fichier d'annonce) | 0 à 65 535 | — | utilisateur, session | au lancement de `t3dd serve --http` | — |
-| `http.allowed_origins` | liste | vide : toute requête de navigateur refusée | origines | — | utilisateur | immédiat | — |
-| `http.max_requests_per_s` | entier | 200 par connexion | 1 à 100 000 | requêtes/s | utilisateur | immédiat | — |
-| `mcp.exposure` | choix | `search` (§3.12.2) | `search`, `domains`, `all` | — | utilisateur, projet | à la prochaine liste | — |
-| `mcp.pinned` | liste de noms | `session.info`, `command.list`, `command.search`, `command.describe`, `command.call`, `event.read`, `job.wait` | noms du catalogue | — | utilisateur, projet | à la prochaine liste | — |
-| `mcp.domains` | liste | vide | domaines du catalogue | — | utilisateur, projet | à la prochaine liste | — |
-| `mcp.list_ttl_ms` | entier | 3 600 000 : le catalogue ne change qu'au rechargement à chaud, qui notifie | 0 à 86 400 000 | ms | utilisateur | immédiat | — |
-| `mcp.text_mirror` | choix | `json` : recommandation de compatibilité de la spécification | `json`, `summary`, `none` | — | utilisateur | immédiat | — |
-| `utcp.templates` | ensemble | `cli` ; plus `http` quand HTTP est allumé | `cli`, `http`, `sse` | — | utilisateur | à la génération | — |
-| `cli.output` | choix | `auto` (JSON hors terminal, humain sinon) | `auto`, `json`, `human` | — | utilisateur, session | immédiat | — |
-| `cli.color` | choix | `auto` | `auto`, `always`, `never` | — | utilisateur, session | immédiat | — |
-| `script.stop_on_error` | booléen | vrai | — | — | session | immédiat | — |
-| `command.catalog_cache_dir` | chemin | dossier de cache de l'utilisateur | — | — | utilisateur | immédiat | — |
+| `command.boundary_budget_permille` | entier | 30 (3 % de la durée d'un pas) : `reasoning` — laisse 97 % du pas aux systèmes ; `to_measure: bench/commandes-latence` ; 0 = sans limite (hôte de CI) | 0 à 1 000 | ‰ du pas | projet, plateforme, session ; `author` | `next_boundary` | — |
+| `command.inbound_capacity` | entier | 1 024 appels par piste : `reasoning` (une rafale d'agent de quelques centaines d'appels tient) ; `to_measure` | 16 à 65 536 | appels | projet, plateforme ; `author` | `reload(resource("track_command_queue"))` : la file d'une piste est allouée à sa création | — |
+| `command.outbound_capacity` | entier | 1 024 enveloppes : même raison | 16 à 65 536 | enveloppes | projet, plateforme ; `author` | `reload(module)` de `link` : la file est allouée à son démarrage | — |
+| `job.wait_max_ms` | entier | 50 000 : `trillion3d: trillion3d-actions-et-mcp.md §3.6` (attente sous un délai de transport de 60 s) | 0 à 3 599 000, et sous `cli.call_timeout_ms` − 1 000 (vérifié par `check`) | ms | projet, utilisateur, session ; `author` | `next_boundary` | — |
+| `job.finished_kept` | entier | 20 : `trillion3d: même section` | 0 à 4 096 | travaux par piste | projet ; `author` | `next_boundary` | — |
+| `event.ring_capacity` | entier | 1 024 enregistrements par sujet : `reasoning` (quelques secondes d'événements fréquents) ; `to_measure` | 64 à 1 048 576 | enregistrements | projet, plateforme ; `author` | `next_boundary` (anneaux créés ensuite) | — |
+| `event.max_subscriptions` | entier | 64 : `reasoning` | 1 à 4 096 | abonnements | projet ; `author` | `next_boundary` | — |
+| `session.calls_capacity` | entier | 4 096 appels par piste : `reasoning` | 0 à 1 048 576 | appels | projet, utilisateur ; `author` | `reload(resource("call_record"))` : l'anneau est alloué au premier appel | — |
+| `session.calls_file` | chemin ou vide | vide : `reasoning` (pas de copie sur disque sans demande) | — | — | utilisateur, session ; `author` | `next_boundary` | — |
+| `link.socket_dir` | chemin | `from_fact` : le dossier d'exécution propre à l'utilisateur (`$TMPDIR` sous macOS, `$XDG_RUNTIME_DIR` sous Linux) | — | — | utilisateur ; `author` | `reload(module)` | — |
+| `link.max_connections` | entier | 4 : `reasoning` (l'outil `t3dd`, qui rassemble les agents, plus trois appels directs) ; au-delà, `busy` | 1 à 64 | connexions | projet, utilisateur, session ; `author` | `next_boundary` (connexions suivantes) | — |
+| `link.thread_stack_bytes` | entier | 128 Kio : `to_measure` (le plus haut niveau de pile relevé, doublé) | 16 Kio à 8 Mio | octets | projet ; `author` | `reload(module)` | — |
+| `link.thread_class` | choix | `economy` : `reasoning` (ne réclame pas un cœur performance au repos ; laisse passer le thread du jeu sur une petite machine) | classes d'`ordonnanceur.md` | — | projet, plateforme ; `author` | `reload(module)` | — |
+| `link.max_message_bytes` | entier | 64 Mio : `trillion3d: trillion3d-actions-et-mcp.md §6.3` | 64 Kio à 1 Gio | octets | projet ; `author` | `next_boundary` | — |
+| `link.request_keys_kept` | entier | 256 : `reasoning` | 0 à 65 536 | clés | projet ; `author` | `next_boundary` | — |
+| `link.grants` | ensemble de portées | `observe, control, edit, persist` : `reasoning` (§3.9.2) | portées sauf `approve` | — | utilisateur, session ; `author` | `next_boundary` (connexions suivantes) | — |
+| `link.confirm_classes` | ensemble de classes | `destroy, external` : `reasoning` | classes | — | utilisateur, session ; `author` | `next_boundary` | — |
+| `http.port` | entier | 0 (choisi au lancement, écrit dans le fichier d'annonce) | 0 à 65 535 | — | utilisateur, session ; `author` | `reload(host)` de l'outil | — |
+| `http.allowed_origins` | liste | vide : toute requête de navigateur refusée | origines | — | utilisateur ; `author` | `next_boundary` | — |
+| `http.max_requests_per_s` | entier | 200 par connexion : `reasoning` | 1 à 100 000 | requêtes/s | utilisateur ; `author` | `next_boundary` | — |
+| `http.confirm_classes`, `mcp.confirm_classes` | ensemble de classes | `destroy, external` | classes | — | utilisateur, session ; `author` | `next_boundary` | — |
+| `mcp.exposure` | choix | `search` (§3.12.2) | `search`, `domains`, `all` | — | utilisateur, projet ; `author` | `next_boundary` (liste suivante) | — |
+| `mcp.pinned` | liste de noms | `session.info`, `command.list`, `command.search`, `command.describe`, `command.call`, `event.read`, `job.wait` | noms du catalogue | — | utilisateur, projet ; `author` | `next_boundary` | — |
+| `mcp.domains` | liste | vide | domaines du catalogue | — | utilisateur, projet ; `author` | `next_boundary` | — |
+| `mcp.list_ttl_ms` | entier | 3 600 000 : `reasoning` (le catalogue ne change qu'au rechargement à chaud, qui notifie) | 0 à 86 400 000 | ms | utilisateur ; `author` | `next_boundary` | — |
+| `mcp.text_mirror` | choix | `json` : `standard: MCP 2026-07-28, « Structured Content »` | `json`, `summary`, `none` | — | utilisateur ; `author` | `next_boundary` | — |
+| `utcp.templates` | ensemble | `cli` ; plus `http` quand HTTP est allumé | `cli`, `http`, `sse` | — | utilisateur ; `author` | `reload(host)` de l'outil | — |
+| `cli.output` | choix | `auto` (JSON hors terminal, humain sinon) | `auto`, `json`, `human` | — | utilisateur, session ; `author` | `next_boundary` | — |
+| `cli.color` | choix | `auto` | `auto`, `always`, `never` | — | utilisateur, session ; `author` | `next_boundary` | — |
+| `cli.call_timeout_ms` | entier | 60 000 : `trillion3d: trillion3d-actions-et-mcp.md §3.6` | 1 000 à 3 600 000 | ms | utilisateur, session ; `author` | `next_boundary` | — |
+| `cli.catalog_cache_dir` | chemin | `from_fact` : le dossier de cache de l'utilisateur | — | — | utilisateur ; `author` | `next_boundary` | — |
+| `script.stop_on_error` | booléen | vrai : `reasoning` | — | — | session ; `author` | `next_boundary` | — |
+
+**Pas de `link.enabled`.** L'état du module au lancement est le réglage de `core.md`,
+`module.link.initial_state`, dont le défaut est `by_host(development = on, shipped = off)`
+(`reglages.md` §3.3) ; une option de lancement (`--link`) le pose en source session. Un seul
+réglage, comme `reglages.md` le demande.
 
 Constantes gardées en dur, et pourquoi chacune ne peut pas être un réglage :
 
@@ -1270,7 +1422,7 @@ LGPL-2.1-or-later, déjà cité par `deny.toml`).
 
 | Dépendance | Version | Options activées | Licence | Licences tirées par sa chaîne | Verdict | Utilisée par |
 |------------|---------|------------------|---------|-------------------------------|---------|--------------|
-| `serde` | 1.0.229 | `derive` | MIT OR Apache-2.0 | toutes dans la liste blanche | admise | `t3dd_command` et tout le reste |
+| `serde` | 1.0.229 | sans `derive` dans `t3dd_command` : ses traits seulement, pour le `DeserializeSeed` et le `Serialize` réfléchis (§3.3.1) | MIT OR Apache-2.0 | toutes dans la liste blanche | admise | `t3dd_command` ; l'outil `t3dd` (ses propres messages) |
 | `serde_json` | 1.0.154 | `preserve_order` | MIT OR Apache-2.0 | idem | admise | idem |
 | `tokio` | 1.54.1 | sans défaut ; `rt`, `net`, `io-util`, `time`, `sync` ; `io-std` dans l'outil seulement | MIT | idem | admise | outil `t3dd` ; `t3dd_link` seulement si la forme C est retenue (§3.1.1) |
 | `mio` | 1.2.5 | sans défaut ; `os-poll`, `net`, `os-ext` | MIT | `libc` : MIT OR Apache-2.0 ; `cargo deny` : ok | admise | `t3dd_link` si la forme B est retenue |
@@ -1350,6 +1502,9 @@ suites de conformité en CI), `getrandom` (éprouvée, interface sûre).
 | Coût, latence, réveil | budgets de §6 : frontière vide, routage, réveil, `describe`, gel du catalogue, allers-retours `immediate` et `frame_boundary`, rafale de 1 000 appels | `bench/commandes-latence` (annoncé, après implémentation) | budgets §6 |
 | Threads | hôte avec module `link` éteint : aucun thread de plus ; allumé : ceux de la forme retenue, pas un de plus (A : 2 + connexions ouvertes ; B, C : 1) | `no_link_thread_when_off`, `link_threads_match_form` | exact |
 | Module pris, éteint : ne coûte rien (DEC-101) | `link` éteint : aucune allocation du module, aucun thread, aucune socket ; poids de `p1-simulation` avec et sans le module ; présence vérifiée par `project.module.check_presence` | tests ci-dessus ; mesure de taille dans le rapport de P1 ; `bench/build-application` en P7 | rien éteint ; poids publié |
+| Plusieurs pistes | deux pistes dont les frontières tournent en même temps, chacune avec des commandes d'écriture, des lectures, un travail de fond et des émissions d'événements ; puis une commande globale | `tracks_boundaries_share_nothing` (aucune donnée écrite par deux frontières ; ordre `(piste, pas, rang)` respecté ; la commande globale s'exécute au point de service, pas dans une frontière) | exact |
+| Lectures en parallèle à la frontière | une frontière avec 0, 1 et 64 lectures | `bench/commandes-latence`, partie « frontière » | plan nul ≤ 20 ns ; 64 lectures plus rapides qu'en série dès 2 participants |
+| Lecture des arguments par la réflexion | arguments de 5 champs et de 1 Kio, contre le témoin `serde` dérivé | `bench/commandes-latence`, partie « lecture » | ≤ 20 µs pour 1 Kio ; ≤ 2 µs d'écart pour 5 champs |
 | Forme du point d'entrée | bancs préparatoires (réveil, socket, compilation et taille) sur les trois formes | `prep-commandes-reveil`, `prep-commandes-socket`, `prep-commandes-compilation` | la plus légère qui tient les budgets de §6 |
 
 Tests unitaires et d'intégration prévus, outre la table : `call_never_panics` et
@@ -1395,100 +1550,87 @@ de démonstration le rejoue deux fois avec les mêmes identifiants.
   directes, les threads croissent ; `link.max_connections` le borne, et l'outil `t3dd`
   rassemble les agents sur une seule connexion.
 
-### Attendu de `core.md`
+### Accord avec `core.md`
 
-Mise en accord faite le 2026-11-17 sur le brouillon de `core.md` (§3.2 à §3.10, §4, §9).
+Relu le 2026-11-17 dans sa seconde passe (sa table « Accord avec `commandes.md` », §13) :
+`core.md` a repris les dix points demandés par la passe précédente de ce design — surfaces
+en outils et `link` seul module, noms et sujets, classes d'effet, outillage des modules
+dans l'outil `t3dd` (logique dans `t3dd_project`), métadonnées (`extra-domains`, état
+initial par profil) et annuaire, `IdSource` et `ids.session_seed`, `UtcTime`, journal
+(numéro au rangement, lecture sans verrou partagé avec la frame, crochet du service),
+`ErrorCode` et message sans allocation, comptage par thread (`allocation-counter`),
+`ModuleDeclarations::commands`. Le seul point qu'il laissait ouvert, **où vivent les
+arguments de `CommandSender`**, est tranché ici comme `frame.md` le propose : un
+`FrameBuffer` par système et par voie (§4, §6), plus aucune arène de frame.
 
-1. **Erreurs.** `ErrorCode` (texte pointé, `domaine.raison`) et `EngineError { code,
-   message, hint }` conviennent : ce design en fait sa forme de code (§3.5.3). Ce qu'il
-   faut en plus : un message qui **n'alloue pas** quand une erreur naît à la frontière de
-   frame — un texte statique avec quelques arguments de taille fixe, formaté à la
-   lecture, comme le journal (`MessageText`, §3.5.3) — et la conversion `From<EngineError>`
-   vers `CommandError`. Les codes généraux des commandes vivent dans le domaine `command`.
-2. **Identifiants.** `RawHandle` et `StableId(u128)` (64 bits de session, 64 bits de
-   compteur) conviennent. Ce qu'il faut : (a) la part de session **donnée au démarrage**
-   par un réglage `ids.session_seed` (entier de 64 bits, 16 chiffres hexadécimaux), à
-   défaut l'entropie du système ; (b) une **source d'identifiants instanciable**,
-   `IdSource { seed: u64, next: u64 }`, dans `t3dd_base`, dont l'état se lit et se
-   restaure, et dont on peut créer plusieurs instances (celle du relevé des appels, celle
-   d'un script en cours, d'autres pour le chargement) : un compteur unique pour tout le
-   processus ne permet pas le rejeu (§3.8.3) ; (c) une forme textuelle de `StableId`
-   stable entre versions.
-3. **Temps.** Les temps monotones en nanosecondes conviennent pour tout ce qui ordonne.
-   Ce qu'il faut en plus, **dans le socle** (`t3dd_base`) : `UtcTime(i64)`, nanosecondes
-   depuis l'époque Unix, en temps universel, et `UtcClock::now()` sur
-   `std::time::SystemTime`. Usage : l'horodatage d'audit d'un appel externe, l'en-tête d'un
-   script, le relevé des appels. Jamais pour ordonner (l'heure du système peut reculer),
-   jamais lu dans une frame.
-4. **Journal.** La forme de `core.md` §3.5 (enregistrements de 128 octets, file bornée sans
-   verrou, service qui vide dans un historique borné, formatage à la lecture) **suffit**,
-   avec trois précisions : (a) un **numéro de séquence** croissant posé à chaque
-   enregistrement quand le service le range, pour que `journal.read {since}` reprenne sans
-   doublon ni trou caché ; (b) la lecture (`t3dd_journal::read`) appelable depuis un
-   thread du point d'entrée, sans jamais prendre un verrou que la frame prend (un verrou
-   entre le service et le lecteur est admis : aucun des deux n'est la frame) ; (c) un
-   **crochet** appelé par le service à chaque lot rangé, pour émettre le sujet
-   `journal.record` quand il a un abonné, et les pertes par écrasement, pour émettre
-   `event.gap`. Le coût reste chez le service, jamais chez celui qui écrit. Le retard
-   d'un événement de journal est celui du service (`journal.drain_interval_ms`, 100 ms).
-5. **Mémoire.** L'aréna de frame (`FrameScratch`) pour `CommandSender` ; `BoundedQueue`
-   pour les files d'entrée et de sortie ; un anneau à enregistrements de taille fixe pour
-   les sujets d'événements et le relevé des appels (dans `t3dd_collections`) ; et un
-   **allocateur de comptage qui compte par thread** (ou qui filtre par ensemble de
-   threads), pour que `boundary_allocates_nothing` sépare les threads du graphe de frame
-   des threads du point d'entrée (§6).
-6. **Empreinte de contenu** : `ContentHash` (BLAKE3) pour l'empreinte du catalogue ; ce
-   design en est un premier utilisateur, en P1.
-7. **Modules (DEC-101).** Le mécanisme de `core.md` §3.6 et §3.7 convient. Ce qu'il faut
-   en plus : (a) une clé `domains` facultative dans `[package.metadata.t3dd.module]`
-   (domaines de commandes et de réglages possédés en plus du nom du module) ; (b)
-   l'**annuaire des modules du moteur** (§3.2.1 : nom et domaines de chaque module, moins
-   de 4 Kio), écrit comme donnée constante dans la liste que `project.module.generate`
-   produit pour le jeu, et passé par la façade au registre ; (c) l'état d'un module lisible
-   **sans verrou** à chaque appel (une valeur atomique par module) ; (d) l'historique de ce
-   qui l'a allumé ou éteint ; (e) un état initial qui dépend du profil de lancement, pour
-   `link` : allumé pour un hôte de développement, éteint pour un jeu livré
-   (`initial-state` par hôte, ou un défaut de `module.link.initial_state` qui dépend du
-   profil).
-8. **Façade et modules.** Tous les modules présents passent par `declare` avant le gel du
-   registre, allumés ou éteints (§3.2) ; la façade appelle `add_set` pour le socle et
-   chaque module présent dans l'ordre de démarrage ; elle fournit le `BackgroundRunner`,
-   annonce les capacités de l'hôte (`gpu`, `window`, `editor`…) et déclare les commandes
-   de la couche 0 (§9.2). `link` démarre et s'arrête comme tout module (`start`, `stop`).
-9. **Le jeu de modules actifs par défaut** d'un nouveau projet comprend `link`
-   (`active-by-default = true`), éteint au lancement d'un jeu livré (§3.2, question 2).
+Ce que ce design attend encore du socle : `SequencedRing` (un écrivain, lecteurs sans
+verrou) pour les anneaux des sujets et le relevé des appels ; `BoundedQueue` pour les
+files ; `SessionCounter` pour les compteurs d'invocation par source (§3.15) ;
+`ContentHash` pour l'empreinte du catalogue.
 
-### Ce que `core.md` doit changer pour s'aligner
+### Réponses aux « Attendu de `commandes.md` » des autres designs
 
-| Point | Ce que `core.md` écrit aujourd'hui | Ce qu'il doit écrire |
-|-------|------------------------------------|----------------------|
-| Surfaces | §3.2 : `t3dd_cli`, `t3dd_mcp`, `t3dd_utcp` proposés comme modules | ce sont des **outils** du programme `t3dd` (hôte « outil »), jamais dans un jeu ; le seul module est `link` (`t3dd_link`, couche 5), pris par défaut, éteint au lancement d'un jeu livré |
-| Noms des commandes | §9 : noms provisoires | ceux de §9.2 de ce design : `journal.channels` → `journal.channel.list` ; `journal.subscribe` → supprimée (`event.subscribe` sur le sujet `journal.record`) ; `memory.tags`, `memory.arenas`, `memory.pools` → `memory.tag.list`, `memory.arena.list`, `memory.pool.list` ; `memory.allocator` → `memory.info` ; `memory.pressure` → `memory.pressure.get` ; `memory.pressure.simulate` gardé ; `names.stats` → `name.status` ; `errors.list` → `error.list` ; `engine.shutdown` → `engine.stop` ; `module.state` → `module.describe` ; ajout de `module.list_changes` ; `project.modules.add`, `remove`, `audit` → `project.module.add`, `project.module.remove`, `project.module.suggest` ; inchangés : `journal.read`, `journal.clear`, `memory.status`, `memory.trim`, `engine.info`, `module.list`, `module.enable`, `module.disable`, `project.create` |
-| Sujets d'événements | `memory.pressure_changed`, `project.modules_changed` | `memory.pressure.changed`, `project.module.changed` ; inchangés : `memory.trimmed`, `module.started`, `module.stopped`, `journal.cleared`, `journal.record`, `engine.stopping`, `project.created` |
-| Classes d'effet | colonne « Destructrice ? » | la classe de §3.4 pour chaque commande : `journal.clear` → `destroy` ; `module.disable`, `engine.stop`, `memory.trim`, `memory.pressure.simulate` → `control` ; `project.module.remove` → `persist` (le manifeste se récupère par le contrôle de version) |
-| Outillage des modules | `cargo xtask modules generate \| check \| catalog`, `cargo xtask module-presence` | commandes de l'outil `t3dd`, utilisables dans le dépôt d'un jeu : `project.module.generate`, `project.module.check`, `project.module.export_catalog`, `project.module.check_presence` ; `cargo xtask` ne garde que `dev.*` |
-| Métadonnées d'un module | `name`, `requires`, `provides`, `hosts`… | ajouter `domains` (facultatif) et un état initial par profil de lancement |
-| `StableId` | 64 bits d'entropie au démarrage + compteur | part de session donnée par `ids.session_seed` ; `IdSource` instanciable et restaurable (point 2) |
-| Temps | monotone seulement | ajouter `UtcTime` et `UtcClock` (point 3) |
-| Journal | §3.5 | numéro de séquence au rangement, lecture depuis un autre thread, crochet du service (point 4) |
-| `EngineError` | `message: Box<str>` | message sans allocation quand l'erreur naît à la frontière de frame (point 1) |
-| Allocateur de comptage | fenêtre globale | compte par thread, ou filtre par ensemble de threads (point 5) |
+**`frame.md` (§13, huit points).**
+
+| # | Demande | Réponse |
+|:---:|---------|---------|
+| 1 | frontière = étape 1 du pas, dans le lot ; en pause, lot à zéro pas | acceptée (§5) ; l'étape 1 devient deux nœuds, écriture exclusive puis lecture partagée `[à accorder]` |
+| 2 | `WakeHandle::wake()` comme poignée de réveil | acceptée |
+| 3 | `applied_at_tick`, `BoundaryInput { tick, track }` | acceptée (§3.5.2, §4) |
+| 4 | budget pour les seules commandes des surfaces | acceptée (§5) ; le budget devient une fraction du pas (DEC-105) |
+| 5 | `CommandSender` = paramètre de système avec un `FrameBuffer` par système et par voie | acceptée (§4, §6) |
+| 6 | une commande nomme sa piste ; les globales acceptées à la piste principale, exécutées au point de service | acceptée (§3.15) |
+| 7 | un script rejoué remet chaque appel à son pas | acceptée (§3.8.2) |
+| 8 | `frame.set_fixed_step` remplacé par `frame.sim.rate_hz` | acceptée (§9.2) |
+
+**`ordonnanceur.md` (§13, six points).**
+
+| # | Demande | Réponse |
+|:---:|---------|---------|
+| 1 | `BackgroundRunner` implémenté par `JobRunner` ; `JobTask` porte la fermeture, l'annulation, la progression ; `should_yield` | acceptée (§5) |
+| 2 | threads `t3dd-link-*` par `spawn_dedicated` (`Economy`, pile), un par connexion en forme A, bornés par `tasks.max_dedicated_threads` | acceptée (§5, §9.4 `link.thread_class`, `link.thread_stack_bytes`) ; `link.max_connections` + 2 doit rester sous `tasks.max_dedicated_threads` (vérifié au démarrage du module) |
+| 3 | réveil de la boucle en pause par `WakeHandle` | acceptée |
+| 4 | `CommandSender` dans un `FrameBuffer` (`WorkerLocal` proposé) | tranché par `frame.md` : un tampon **par système et par voie**, pas par participant (l'ordre de vidage doit être déterministe) ; `WorkerLocal` n'est pas employé ici |
+| 5 | `t3dd_tasks` dépend de `t3dd_command` pour déclarer `task.*` | acceptée (§9.2) : `t3dd_command` ne dépend d'aucune crate de couche 1 qui déclare des commandes, donc pas de cycle |
+| 6 | ses codes du domaine `task` dans la liste fermée | acceptée : déclarés par `t3dd_tasks` avec ses commandes |
+| — | la frontière en nœud exclusif, les lectures en nœud partagé dont le plan vient de la file | `[à accorder]` (§5) |
+
+**`ecs.md` (§13, six points).**
+
+| # | Demande | Réponse |
+|:---:|---------|---------|
+| 1 | `WorldAccess` défini dans `t3dd_command`, conversion vers `Any` ; lectures parallèles sur `&World`, écritures en série | acceptée (§4) ; les lectures parallèles passent par le nœud de lecture partagé (§5) |
+| 2 | le rédacteur de schémas lit `TypeDesc` et `FieldDesc` ; documentation au niveau « textes » seulement | acceptée (§3.3.1) |
+| 3 | une seule source des noms : lecture par la réflexion (voie a) ou `serde` à côté (voie b) | **troisième forme retenue** : `serde_json` comme lecteur, piloté par la réflexion, sans dérivation `serde` sur nos types (§3.3.1) `[à accorder : la valeur de départ d'un type et `field_mut` par rang pour tout type d'argument]` |
+| 4 | niveau « textes » dans un jeu livré : choix du projet, le catalogue le dit | acceptée (§3.3.1, question 6) |
+| 5 | `control` pour le monde vivant, `edit` pour `scene.*` ; `ObjectRef` résolu par `World::find_stable` ou par `scene.md` | acceptée pour les classes ; la forme d'`ObjectRef` `[à accorder avec scene.md]` |
+| 6 | commandes `alloc_free` de l'ECS : `system.enable`, `system.disable`, `component.enable`, `component.disable` sur une entité | acceptée : elles entrent dans `boundary_allocates_nothing` |
+
+**`reglages.md` (§13, huit points).**
+
+| # | Demande | Réponse |
+|:---:|---------|---------|
+| 1 | domaine `setting` du socle, possédé par `t3dd_settings` ; `scene.setting.*` dans `scene` | acceptée (§9.3) |
+| 2 | un gestionnaire `control` ou `persist` atteint `&mut SettingsRegistry` et le publieur par l'accès au monde (ressource) | acceptée : par `WorldAccess::resource_mut` ; les écritures de réglages globaux sont `scope = global` et passent au point de service (§3.15) `[à accorder avec ecs.md]` |
+| 3 | verbe `reload` | accepté (§9.3) |
+| 4 | avertissements typés `setting.masked`, `setting.clamped`, `setting.module_off`, `setting.pending_reload`, `setting.lost_at_close`, `setting.module_absent_kept`, `setting.profile_replaced` | acceptée : `warnings` de l'enveloppe porte des codes `domaine.raison`, déclarés comme les codes d'erreur, dans la même liste fermée |
+| 5 | mots-clés `x-t3dd-*` au rédacteur de schémas ; schéma des réglages construit une fois, en cache par empreinte | acceptée (§3.3.1) |
+| 6 | le banc de parité permet d'appeler une commande par chacune des trois surfaces dans un test | acceptée : `t3dd_cli` expose aux tests un appel par surface (terminal, MCP, UTCP) sur un hôte de test ; il sert C-8 et l'aller-retour de C-9 |
+| 7 | table des réglages : sources et écrivain, prises d'effet dans ses mots, `link.enabled` en double, domaine `surface` absent, un `writer` pour chacun | acceptée (§9.4) : table refaite, `link.enabled` retiré (`module.link.initial_state` avec `by_host`), `surface.*` devient `link.confirm_classes`, `http.confirm_classes`, `mcp.confirm_classes` |
+| 8 | l'outil `t3dd` lie `t3dd_settings` avec ses propres sources | acceptée (§9.4) |
+
+**`core.md`.** Tout est accordé (ci-dessus).
 
 ### Attendu des autres designs de P1
 
-- `ordonnanceur.md` : une interface de **thread dédié** avec sa qualité de service et la
-  taille de sa pile, pour les threads `t3dd-link-*` (créés au démarrage du module et à
-  l'arrivée d'une connexion en forme A) ; un lancement de tâche de fond annulable, pour `BackgroundRunner`.
-- `frame.md` : la **frontière de commandes** au début de chaque pas, avant les systèmes ;
-  une frontière « commandes seules » en pause ; une **poignée de réveil** appelable d'un
-  autre thread sans verrou ; l'indice de frame.
-- `ecs.md` : `t3dd_reflect` porte la doc des champs, les bornes, les unités, les motifs, et
-  des noms identiques à ceux de `serde` ; le monde implémente `WorldAccess` (accès par type
-  en lecture et en écriture, lectures parallèles à la frontière).
-- `scene.md` : `StepSink` et `UndoEntry` (§3.8.1) ; l'édition pure qui sert le plan d'un
-  essai à blanc ; la forme textuelle d'`ObjectRef` ; la source d'identifiants à graine et
-  son état restaurable ; `history.*`.
-- `reglages.md` : §3.11.
+- `scene.md` (en rédaction) : `StepSink` et `UndoEntry` (§3.8.1), la forme textuelle
+  d'`ObjectRef`, la source d'identifiants d'un document, l'historique propre à la piste qui
+  tient le document (§3.15), l'édition pure qui sert le plan d'un essai à blanc
+  `[à accorder avec scene.md]`.
+- `ordonnanceur.md` : le nœud exclusif d'écriture et le nœud de lecture partagé (§5).
+- `ecs.md` : la valeur de départ d'un type et `field_mut` par rang (§3.3.1) ; le paramètre
+  de système qui porte `CommandSender`.
+- `frame.md` : l'étape 1 du pas en deux nœuds.
 
 ### Questions pour le mainteneur
 
@@ -1538,6 +1680,18 @@ l'auteur d'un jeu.
    pilotage reste protégé par un secret que seul l'utilisateur peut lire ; avec (b), il
    est protégé deux fois.
 
+6. **Un jeu livré qu'on pilote : avec ou sans les explications des commandes**
+   (§3.3.1) :
+   (a) **recommandé** — sans, par défaut : le jeu livré garde les noms, les types et les
+   limites de chaque commande, et l'outil `t3dd` retrouve les explications dans le
+   catalogue de la même version du moteur qu'il a avec lui ;
+   (b) avec, toujours, dès que le jeu prend `link` ;
+   (c) le projet choisit, sans défaut.
+   *Pour l'auteur d'un jeu :* avec (a), son jeu livré est un peu plus léger et un peu
+   moins facile à décortiquer, et son assistant IA a quand même les explications tant
+   qu'il passe par l'outil du moteur ; avec (b), l'IA les a même sans cet outil, au prix
+   de quelques dizaines de kilo-octets.
+
 ### Ce qui n'a pas pu être vérifié
 
 - La conformité du manuel à UTCP n'est vérifiée que contre notre lecture des pages de la
@@ -1545,7 +1699,14 @@ l'auteur d'un jeu.
 - L'API de `rmcp` 3.10.0 n'a été lue qu'en partie (méthodes du gestionnaire, configuration
   du serveur HTTP, transport standard) ; la façon dont un outil émet une progression et
   dont l'extension des travaux se branche est à confirmer au premier lot de `t3dd_mcp`.
-- Les chiffres de §6 sont des budgets proposés, non mesurés.
+- Les chiffres de §6 sont des budgets proposés, non mesurés, et ne valent que sur la
+  machine de référence (DEC-105).
+- Le coût du nœud de lecture partagé (« 10 à 20 ns » pour un plan nul) est l'ordre de
+  grandeur de l'essai d'`ordonnanceur.md`, fait sur une machine chargée : pas une mesure.
+- La lecture des arguments par la réflexion n'a pas été essayée : elle dépend de la forme
+  finale de `t3dd_reflect` (valeur de départ, `field_mut` par rang).
+- `scene.md` n'est pas encore écrit : `ObjectRef`, `StepSink`, `UndoEntry` et la source
+  d'identifiants d'un document restent à accorder.
 - Que `nix::unistd::getpeereid` (ou `peer_cred` de `tokio`) rende l'identifiant
   d'utilisateur du pair sous macOS 27 : documenté, non essayé.
 - Le source de `Thread::unpark` a été lu au commit de la toolchain 1.99.1 ; son coût réel
@@ -1562,8 +1723,8 @@ seulement par lui ; `Cargo.lock` et la liste des membres se raccordent à la fus
 
 | Lot | Contenu | Fichiers possédés | Dépend de | Critère de fin |
 |-----|---------|-------------------|-----------|----------------|
-| L1 | `t3dd_command` : déclarations, registre et gel, annuaire de modules, catalogue et cache, porte, enveloppe et codes, rédacteur de schémas, frontière et files, travaux, événements, journal et scripts, lots, essai à blanc, contextes par classe ; les versions de toutes les dépendances du design | `crates/t3dd_command/**` ; les lignes ajoutées à `[workspace.dependencies]` du `Cargo.toml` racine | designs dépendants validés ; crates de `core.md` (`t3dd_base`, `t3dd_alloc`) et `t3dd_reflect` fusionnées | tests du registre, C-2 sur la frontière, `call_never_panics`, `replay_twice_same_results_and_ids` avec un monde factice |
-| L2 | `t3dd_command_macros` : `#[command_set]`, `#[command]`, `#[plan]`, `#[command_args]`, `#[command_result]`, `#[event_topic]` ; diagnostics de compilation (plan manquant, nom hors grammaire) | `crates/t3dd_command_macros/**` | L1 | tests de compilation réussie et refusée ; `names_follow_grammar` |
+| L1 | `t3dd_command` : déclarations, registre et gel, annuaire de modules, catalogue et cache, porte, enveloppe et codes, rédacteur de schémas, lecteur et écrivain JSON pilotés par la réflexion, frontière (nœud d'écriture, nœud de lecture) et files par piste, travaux par piste, événements et rangeur, relevé des appels et scripts, lots, essai à blanc, contextes par classe, `WorldAccess`, `CommandSender` ; les versions de toutes les dépendances du design | `crates/t3dd_command/**` ; les lignes ajoutées à `[workspace.dependencies]` du `Cargo.toml` racine | designs dépendants validés ; crates de `core.md` (`t3dd_base`, `t3dd_alloc`, `t3dd_collections`) et `t3dd_reflect` fusionnées | tests du registre, C-2 sur la frontière, `call_never_panics`, `replay_twice_same_results_and_ids` et `tracks_boundaries_share_nothing` avec deux mondes factices |
+| L2 | `t3dd_command_macros` : `#[command_set]`, `#[command]`, `#[plan]`, `#[command_args]` et `#[command_result]` (qui ne posent que la dérivation de la réflexion), `#[event_topic]` ; diagnostics de compilation (plan manquant, nom hors grammaire) | `crates/t3dd_command_macros/**` | L1 | tests de compilation réussie et refusée ; `names_follow_grammar` |
 | L3 | `t3dd_link` : le module `link` (`declare`, `start`, `stop`), point d'entrée dans la forme retenue par les bancs (§3.1.1 : threads, socket locale, pair, jeton, fichier d'annonce, réveil), fil `t3dd.link.v1`, client | `crates/t3dd_link/**` | L1, L2 ; résultats des bancs préparatoires ; `t3dd_module` fusionnée | `no_link_thread_when_off`, `link_threads_match_form`, `link_rejects_*`, `malformed_wire_never_panics`, `retry_with_same_key_does_not_reapply` |
 | L4 | `t3dd_mcp` : serveur sur `rmcp`, modes d'exposition, schémas, résultats, progression, travaux, confirmation par saisie | `crates/t3dd_mcp/**` | L1, L2 | `parity_mcp_schemas`, `mcp_search_mode_under_8k`, test d'intégration en entrée-sortie standard |
 | L5 | `t3dd_utcp` : manuel 1.1, notre schéma du manuel, gabarits `cli`, `http`, `sse` | `crates/t3dd_utcp/**` | L1, L2 | `utcp_manual_conforms`, `parity_utcp` |
