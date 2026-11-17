@@ -20,6 +20,21 @@ Détail : `docs/regles/05-criteres-chiffres.md` et `docs/regles/08-machine-de-re
 - Profil release au niveau de CPU de la machine ; médiane de plusieurs exécutions ;
   échauffement exclu.
 - Les sorties brutes volumineuses vont dans `bench/resultats/brut/`, ignoré par git.
+- La partie « machine » d'un banc (verrou, refus, attente d'une machine calme, conditions
+  avant et après, un seul JSON) est écrite une fois, dans `bench/shared/` : un nouveau
+  banc s'en sert au lieu de la refaire (sa fiche dit comment).
+- Les projets Cargo de `bench/` sont hors du workspace : aucune étape par défaut de
+  `tools/check.sh` ne les voit ; l'étape nommée `tools/check.sh bench` les contrôle
+  (format, lints, tests, licences). **Cette étape a été écrite par le lot de P1 qui a
+  construit `prep-maths` et `bench/shared`, avant le lot d'outillage LT.** Selon la table
+  des lots de `docs/design/core.md`, LT est le seul lot qui écrit `tools/check.sh` ;
+  `docs/design/workspace.md` donnait ce fichier au lot 4 de P0. LT devient donc propriétaire
+  de cette étape : il la reprend, la change ou la remplace. Elle ne tourne jamais en CI :
+  seule la machine de référence a la bibliothèque de Trillion3D que lisent les boucles. Les avertissements y sont refusés dans le code du
+  projet, pas dans ses dépendances par chemin hors du dépôt. Le format est contrôlé pour
+  tous les projets. Un projet qui n'a pas son lien vers la bibliothèque de Trillion3D est
+  dit « NOT VERIFIED » pour le reste ; tout autre échec à lire ses dépendances fait échouer
+  l'étape.
 
 ## Bancs prévus
 

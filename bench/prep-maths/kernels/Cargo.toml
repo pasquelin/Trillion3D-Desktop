@@ -1,0 +1,61 @@
+# The timed loops of the preparatory bench `prep-maths`, built once per CPU level and per
+# set of options by the bench's command (`bench/prep-maths/`, README.md there). Launched
+# alone, it measures one build: its usage is at the head of src/main.rs.
+#
+# A project of its own, outside the engine's workspace (its own `[workspace]` table): the
+# candidates enter neither the engine's Cargo.lock nor its crate checks.
+
+[package]
+name = "prep-maths-kernels"
+version = "0.0.0"
+edition = "2024"
+rust-version = "1.99"
+publish = false
+
+[workspace]
+# The maths library of Trillion3D is reached through a link that the bench's command makes
+# (`trillion3d-math`, ignored by git): a path dependency inside this folder would otherwise
+# become a member of this workspace, and Cargo commands run here would reach into its code.
+exclude = ["trillion3d-math"]
+
+[features]
+# glam without its SIMD paths, in a build of its own: features unify across a build.
+glam-scalar = ["glam/scalar-math"]
+
+[dependencies]
+glam = { version = "=0.34.3", default-features = false, features = ["std", "f64"] }
+wide = { version = "=1.7.1", default-features = false, features = ["std"] }
+ultraviolet = "=0.10.0"
+# The SIMD types of ultraviolet come from wide 0.7 (a second version of wide in the graph);
+# named here only for its comparison trait, nothing more is built.
+wide-for-ultraviolet = { package = "wide", version = "=0.7.33" }
+# Read only. The library's code never enters this repository: see README.md of the bench.
+trillion3d-math = { path = "trillion3d-math" }
+serde_json = "=1.0.154"
+
+# The release profile of the engine (root Cargo.toml, T-BUILD-1), restated: the profiles of
+# the root do not apply to a project outside the workspace. Built without instrumentation
+# (DEC-094): no profiler client is a dependency.
+[profile.release]
+opt-level = 3
+lto = "fat"
+codegen-units = 1
+panic = "abort"
+strip = "symbols"
+
+# The lints of the engine's workspace (root Cargo.toml), restated.
+[lints.rust]
+unsafe_code = "forbid"
+missing_docs = "warn"
+unused_must_use = "deny"
+
+[lints.clippy]
+all = { level = "warn", priority = -1 }
+dbg_macro = "deny"
+todo = "warn"
+unwrap_used = "warn"
+expect_used = "warn"
+allow_attributes_without_reason = "deny"
+mem_forget = "deny"
+undocumented_unsafe_blocks = "deny"
+multiple_unsafe_ops_per_block = "deny"

@@ -1,0 +1,169 @@
+# La partie « machine » des bancs — `bench-runner`
+
+Ce que tout banc qui tourne seul sur la machine de référence doit faire, écrit une fois, en
+Rust (DEC-100 : aucun nouvel outil hors de Rust ; seuls les trois scripts bash existants
+sont admis jusqu'à leur portage). Une bibliothèque, pas un banc : elle ne mesure rien.
+
+## Comment un banc s'en sert
+
+1. Son projet dépend d'elle par chemin : `bench-runner = { path = "../shared" }`.
+2. Son programme implémente le trait `Bench` (nom, fichier de résultat par défaut, commande
+   de lancement, dossier de son manifeste, noms des programmes qu'il mesure, `settings`,
+   `build`, `run`) et appelle `bench_runner::main(&mut mon_banc)`.
+3. Il se lance depuis la racine du dépôt :
+   `cargo run --manifest-path bench/<nom>/Cargo.toml --target-dir target/bench/<nom> -- [--trial] [--output <fichier>]`.
+
+Exemple complet : `bench/prep-maths/src/main.rs`.
+
+## Ce qu'elle fait, dans l'ordre
+
+1. Lit la ligne de commande (`--trial`, `--output <fichier>` ; `--output` sans fichier est
+   une erreur d'usage), ses réglages puis ceux du banc (`Bench::settings`) : un réglage
+   incompris arrête tout (sortie 2) avant le verrou et le moindre build.
+2. Trouve la racine du dépôt **depuis le manifeste du banc**, pas depuis le dossier courant :
+   lancée depuis ailleurs, la commande mesure quand même la copie qu'elle nomme.
+3. Normalise le chemin de sortie (`..` et `.` retirés) ; refuse un fichier qui existe déjà,
+   et un essai écrit sous `bench/resultats/` ailleurs que dans `brut/`. Sans `--output`,
+   une mesure écrit dans le fichier par défaut du banc, un essai dans
+   `bench/resultats/brut/<banc>/<date>/trial.json`.
+4. Prend les verrous de la machine (voir « Un seul banc à la fois »).
+5. Refuse si un autre banc tourne (`T3DD_BENCH_TOOLS`, l'outil de temps de build `xtask`
+   par défaut), si un des programmes que le banc mesure tourne déjà (`Bench::programs` :
+   un programme laissé par un lancement interrompu, par exemple après un arrêt forcé de la
+   commande), si un compilateur ou Cargo tourne (`T3DD_BENCH_COMPILERS`, sauf ceux qui ont
+   lancé le banc, et sauf `T3DD_BENCH_ALLOW_COMPILERS=1`), ou si l'arbre de travail a des
+   changements ; lit le commit (`HEAD`) à ce moment.
+6. Appelle `build` du banc, fait une pause (`T3DD_BENCH_COOLDOWN_SECONDS`) pour que la puce
+   refroidisse, attend une machine calme (la charge totale des autres programmes, somme des
+   `%cpu` de `ps`, sous une limite, au plus une attente maximale), puis refait les refus du
+   point 5.
+7. Relève les conditions, appelle `run`, relève les conditions à nouveau. Le banc peut
+   relever les conditions entre ses parties (`Context::machine.conditions()`).
+8. Relit le commit et l'arbre, et regarde les programmes du point 5 : si le commit a
+   changé, si l'arbre est devenu sale (hors essai), ou si un autre banc ou un programme
+   mesuré tourne à la fin, le résultat est rangé en échec dans le dossier brut
+   (`failed.json`), jamais à la place du résultat (`integrity_problems`).
+9. Écrit un seul JSON, **sans jamais écraser un fichier** apparu entre-temps
+   (`create_new`) : banc, essai ou non, **`machine_at_rest`** et ses raisons, date, commit,
+   changements de l'arbre, commande, variables `T3DD_*` posées, machine et OS, réglages,
+   programmes mesurés, attente, conditions avant et après, compilateurs vus avant et
+   après, durées, et le résultat du banc. Le dossier personnel y est écrit `<home>`, le nom
+   d'utilisateur `<user>`. Une ligne d'avertissement le dit sur la sortie d'erreur quand la
+   machine n'était pas au repos. Si le fichier ne peut pas être écrit, une copie est
+   tentée dans le dossier brut (`unwritten.json`) ; le message d'erreur dit si elle a été
+   écrite ou si le résultat est perdu.
+
+La commande écrite dans le résultat (`command`) se lance depuis la racine du dépôt : le
+fichier de sortie y est écrit relatif à la racine quand il est dessous, à partir de
+`"$HOME"` quand il est sous le dossier personnel (masqué dans le résultat, la ligne reste
+exécutable), absolu sinon. Un chemin absolu qui contient le nom d'utilisateur reste
+masqué (`<user>`) : le masquage passe avant le rejeu. Rien n'est jamais écrasé : rejouée
+telle quelle après une mesure écrite, la commande est refusée (le résultat existe déjà,
+sortie 3). Pour la rejouer, donner un autre `--output`, ou déplacer d'abord le résultat
+existant.
+
+Les conditions relevées : charge par `ps`, moyennes de charge sur 1, 5 et 15 minutes
+(`sysctl -n vm.loadavg`), niveau de pression thermique (`notifyutil -g
+com.apple.system.thermalpressurelevel` : 0 nominal ; `pmset -g therm` est gardé, mais ne dit
+rien sur cette machine), alimentation (`pmset -g batt`), mode d'énergie (`pmset -g`), les
+programmes les plus actifs, les compilateurs qui tournent (`compilers_running`), les
+autres bancs et les programmes mesurés qui tournent (`benches_or_measured_programs_running`
+: un programme mesuré qui tourne n'est pas forcément un autre banc).
+
+`machine_at_rest` n'est vrai que si la charge était sous la limite au départ, qu'aucun
+compilateur ni Cargo n'a été vu avant ni après, que la charge d'après est sous la limite,
+et que la pression thermique n'a pas dépassé `T3DD_BENCH_THERMAL_PRESSURE_LIMIT` (0,
+nominale, par défaut) avant et après, lue les deux fois ; un essai n'est jamais au repos.
+
+Les sorties brutes d'un lancement vont dans `bench/resultats/brut/<banc>/<date>/`, ignoré
+par git (`Context::raw`).
+
+## Un seul banc à la fois
+
+- **Entre bancs de cette bibliothèque** : un fichier, `/tmp/t3dd-bench.flock`, verrouillé par
+  le système (`std::fs::File::try_lock`, stable depuis Rust 1.89). Le système le rend à la
+  fin du processus, quelle qu'elle soit (Ctrl-C ou arrêt forcé compris) : aucun verrou
+  laissé par un mort. Le fichier porte le numéro du processus qui le tient, pour le message
+  de refus. Son chemin n'est pas un réglage : deux bancs réglés sur des chemins différents
+  ne s'excluraient plus.
+- **Avec le banc de temps de build de P0** (`bench/temps-de-build/measure.sh`, inchangé) :
+  la bibliothèque **tient aussi le dossier verrou de ce script**
+  (`/tmp/t3dd-build-time-bench.lock`) pendant tout le lancement, son numéro de processus
+  dans `pid`, comme le script le fait. Le script refuse de partir tant que ce dossier
+  existe ; la bibliothèque refuse tant qu'il est tenu par un processus vivant, ou qu'il ne
+  nomme aucun processus (le script peut être en train de le prendre). Laissé par un
+  processus mort, elle le reprend et le résultat le note (`lock`). Elle le retire à la fin
+  s'il porte encore son numéro. Ce retrait passe par la fin normale du programme : après
+  un Ctrl-C **ou** un arrêt forcé, le dossier reste, contrairement au verrou par fichier.
+  Le lancement suivant de la bibliothèque le reprend alors, puisque le processus qu'il
+  nomme ne tourne plus. `measure.sh`, lui, refuse de partir et donne la commande pour le
+  retirer. Aucun gestionnaire de signaux n'est posé : il demanderait une dépendance de
+  plus. Le seul refus du script
+  quand un `cargo` tourne ne suffisait pas : `cargo run` se remplace par le banc, et plus
+  aucun `cargo` ne tourne pendant le lancement. Pendant une mesure de P0, son outil `xtask`
+  fait aussi refuser la bibliothèque (point 5).
+
+## Essai à blanc (`--trial`)
+
+Il prouve qu'un banc tourne ; ce n'est pas une mesure. Il ne fait ni pause ni attente,
+accepte un arbre modifié et un compilateur en cours (son résultat liste les changements de
+l'arbre et les compilateurs vus), écrit `"trial": true`, et refuse d'écrire sous
+`bench/resultats/` ailleurs que dans `brut/` ; sans `--output`, il écrit `trial.json` dans
+le dossier brut de son lancement. Un autre banc ou un programme mesuré qui tourne le fait
+refuser aussi.
+
+## Réglages
+
+| Variable | Défaut | Rôle |
+|----------|--------|------|
+| `T3DD_BENCH_LOAD_LIMIT_PERCENT` | 400 | charge des autres programmes sous laquelle la mesure part, en % d'un cœur |
+| `T3DD_BENCH_WAIT_LIMIT_SECONDS` | 600 | attente maximale ; passée, la mesure part et son résultat dit pourquoi la machine n'était pas au repos |
+| `T3DD_BENCH_POLL_SECONDS` | 10 | pause entre deux lectures de la charge ; au moins 1 |
+| `T3DD_BENCH_COOLDOWN_SECONDS` | 60 | pause après les builds, avant l'attente |
+| `T3DD_BENCH_ALLOW_COMPILERS` | 0 | 1 : un compilateur ou Cargo qui tourne n'arrête pas la mesure (DEC-103) ; toute autre valeur est refusée |
+| `T3DD_BENCH_COMPILERS` | `rustc,cargo,clippy-driver` | programmes qui arrêtent une mesure, sauf si permis |
+| `T3DD_BENCH_TOOLS` | `xtask` | programmes qui arrêtent toujours un lancement : un autre banc |
+| `T3DD_BENCH_LISTED_PROCESSES` | 7 | programmes les plus actifs écrits dans les conditions |
+| `T3DD_BENCH_THERMAL_PRESSURE_LIMIT` | 0 | plus haut niveau de pression thermique (`com.apple.system.thermalpressurelevel`, 0 nominal) qu'une machine au repos peut montrer avant et après le lancement ; un niveau illisible n'est jamais au repos |
+
+La limite de charge, l'attente et la pause reprennent les noms et les défauts de
+`bench/temps-de-build/measure.sh` quand ils existent (la machine a 12 cœurs dont 4
+d'efficacité ; plus bas, le fond de la machine retiendrait la plupart des séries jusqu'au
+bout de l'attente). Pour mesurer tout de suite sur une machine chargée :
+`T3DD_BENCH_ALLOW_COMPILERS=1 T3DD_BENCH_WAIT_LIMIT_SECONDS=0` ; le résultat dit alors
+`"machine_at_rest": false` et pourquoi.
+
+Codes de sortie : 0 mesuré ; 1 le banc a échoué ; 2 ligne de commande ou réglage
+incompris ; 3 refusé ; 4 charge illisible.
+
+## Recouvrement avec le lot LT et avec `xtask`
+
+Cette bibliothèque fait, en Rust, une partie de ce que DEC-100 confie au lot d'outillage
+LT : porter la logique de `bench/temps-de-build/measure.sh` dans `cargo xtask`. Elle a été
+écrite avant LT, pour les bancs préparatoires de P1. LT s'appuiera sur elle ou
+l'absorbera ; c'est à lui d'en décider.
+
+Elle garde des listes qui doublent celles de `xtask` :
+- les variables qui redirigeraient git (`GIT_REDIRECTING_VARIABLES`) et la ponctuation
+  qu'un shell prend telle quelle (`SHELL_PLAIN`), comme `xtask/src/process.rs` ;
+- dans la commande de `prep-maths`, les variables qui changent ou situent un build, comme
+  `xtask/src/provenance.rs`.
+
+Ces doubles ne sont plus seulement « à rafraîchir ensemble ». Des tests lisent les
+fichiers de `xtask` comme du texte, depuis la racine du dépôt
+(`the_lists_shared_with_xtask_are_the_same` ici, `the_variable_lists_follow_xtask` dans
+la commande), et échouent dès que les deux listes divergent. Une variable que `xtask`
+ajoute doit alors être refusée, relevée, ou écartée avec sa raison (le test nomme la
+liste `LEFT_OUT_OF_XTASK`).
+
+## Ce qu'elle reprend du banc de P0
+
+Les principes de `bench/temps-de-build/measure.sh`, réécrits en Rust, pas son code : les
+refus (compilateur, arbre modifié), la lecture de la charge par `ps` en locale C, l'attente
+avec limite, le relevé des conditions avant et après, le masquage du dossier personnel.
+Ce qui diffère : entre bancs de cette bibliothèque, le verrou est un verrou du système (le
+script de P0 prend un dossier, qui reste après un arrêt forcé ; la bibliothèque le tient
+aussi, pour l'exclure) ; le script de P0 exige un dossier de résultats hors du dépôt
+(il copie l'arbre à mesurer), ici le résultat va dans `bench/resultats/`. Quand la logique
+du banc de P0 sera portée dans `cargo xtask` (DEC-100), elle pourra s'appuyer sur cette
+bibliothèque.

@@ -1,0 +1,5 @@
+# The link to the maths library of Trillion3D, made by the bench's command: it names a
+# folder of the machine, never part of the repository.
+/trillion3d-math
+# A build run by hand here; the bench's command builds under the root's target/.
+/target/
