@@ -868,13 +868,18 @@ mod tests {
     #[test]
     fn counts_as_dependents_only_the_members_the_build_compiles() -> Result<()> {
         let directory = fixture("dependents-built")?;
-        // `tool`, which a plain build leaves out, depends on `leaf`.
+        // `tool`, which a plain build leaves out, depends on `leaf`, and uses it: since
+        // Cargo 1.100, a dependency left unused is a warning, refused where warnings are.
         directory.write(
             "tool/Cargo.toml",
             &test_support::package_manifest(
                 "tool",
                 "[dependencies]\nleaf = { path = \"../crates/leaf\" }\n",
             ),
+        )?;
+        directory.write(
+            "tool/src/lib.rs",
+            "//! Tool.\n\n/// Three.\npub fn three() -> u32 {\n    leaf::two() + 1\n}\n",
         )?;
         test_support::commit(&directory)?;
 

@@ -1,0 +1,2941 @@
+{
+  "bench": "prep-maths",
+  "bench_settings": {
+    "build_environment": {
+      "CARGO_HOME": "<home>/.cargo",
+      "RUSTUP_TOOLCHAIN": "1.100.0-aarch64-apple-darwin"
+    },
+    "loops": [
+      "M4-rotate"
+    ],
+    "runs": 3,
+    "sample_ms": 20,
+    "samples": 21,
+    "seed": 20261117,
+    "sizes": [
+      16,
+      1024,
+      65536,
+      1048576
+    ],
+    "trillion3d_located_by": "beside the main working tree",
+    "variants": [
+      "apple-m2"
+    ],
+    "warmup_ms": 300
+  },
+  "command": "cargo run --manifest-path bench/prep-maths/Cargo.toml --target-dir target/bench/prep-maths --",
+  "commit": "7cc865a5885ddb73d46d7d968e6f786667fb4229",
+  "compiler_or_cargo_running": {
+    "after": [],
+    "before": []
+  },
+  "conditions": {
+    "after": {
+      "benches_or_measured_programs_running": [],
+      "busiest_processes": [
+        "26.0 /System/Library/PrivateFrameworks/SkyLight.framework/Resources/WindowServer",
+        "20.7 /System/Library/Frameworks/Virtualization.framework/Versions/A/XPCServices/com.apple.Virtualization.VirtualMachine.xpc/Contents/MacOS/com.apple.Virtualization.VirtualMachine",
+        "20.1 node",
+        "18.4 /Applications/Warp.app/Contents/MacOS/stable",
+        "6.6 com.macpaw.CleanMyMac5.HealthMonitor",
+        "2.8 opencode",
+        "1.5 target/bench/prep-maths/debug/prep-maths"
+      ],
+      "compilers_running": [],
+      "energy_mode": [
+        " powermode            2"
+      ],
+      "load_averages_1_5_15_minutes": [
+        3.87,
+        7.35,
+        6.99
+      ],
+      "load_percent": 111,
+      "power": [
+        "Now drawing from 'AC Power'",
+        " -InternalBattery-0 (id=22610019)\t80%; AC attached; not charging present: true"
+      ],
+      "thermal": [
+        "Note: No thermal warning level has been recorded",
+        "Note: No performance warning level has been recorded",
+        "Note: No CPU power status has been recorded"
+      ],
+      "thermal_pressure_level": 0
+    },
+    "before": {
+      "benches_or_measured_programs_running": [],
+      "busiest_processes": [
+        "20.8 /System/Library/PrivateFrameworks/SkyLight.framework/Resources/WindowServer",
+        "20.8 /System/Library/Frameworks/Virtualization.framework/Versions/A/XPCServices/com.apple.Virtualization.VirtualMachine.xpc/Contents/MacOS/com.apple.Virtualization.VirtualMachine",
+        "15.9 /Applications/Warp.app/Contents/MacOS/stable",
+        "8.3 /Applications/Docker.app/Contents/MacOS/Docker Desktop.app/Contents/Frameworks/Docker Desktop Helper (Renderer).app/Contents/MacOS/Docker Desktop Helper (Renderer)",
+        "3.2 <home>/.local/bin/claude",
+        "1.8 <home>/.local/bin/claude",
+        "1.4 /System/Library/DriverExtensions/com.apple.DriverKit-AppleBCMWLAN.dext/com.apple.DriverKit-AppleBCMWLAN"
+      ],
+      "compilers_running": [],
+      "energy_mode": [
+        " powermode            2"
+      ],
+      "load_averages_1_5_15_minutes": [
+        3.41,
+        8.0,
+        7.18
+      ],
+      "load_percent": 80,
+      "power": [
+        "Now drawing from 'AC Power'",
+        " -InternalBattery-0 (id=22610019)\t80%; AC attached; not charging present: true"
+      ],
+      "thermal": [
+        "Note: No thermal warning level has been recorded",
+        "Note: No performance warning level has been recorded",
+        "Note: No CPU power status has been recorded"
+      ],
+      "thermal_pressure_level": 0
+    }
+  },
+  "date_utc": "2026-11-17T16:33:09Z",
+  "environment": {
+    "T3DD_BENCH_ALLOW_COMPILERS": "1",
+    "T3DD_BENCH_WAIT_LIMIT_SECONDS": "0",
+    "T3DD_PREP_MATHS_LOOPS": "M4-rotate",
+    "T3DD_PREP_MATHS_VARIANTS": "apple-m2"
+  },
+  "integrity_problems": [],
+  "lock": null,
+  "machine": {
+    "chip": "Apple M2 Max",
+    "efficiency_cores": "4",
+    "memory_bytes": "103079215104",
+    "model": "Mac14,6",
+    "os": {
+      "build": "26A428",
+      "name": "macOS",
+      "version": "27.0"
+    },
+    "performance_cores": "8"
+  },
+  "machine_at_rest": true,
+  "measured_programs": [
+    "prep-maths-kernels"
+  ],
+  "not_at_rest_because": [],
+  "result": {
+    "comparisons": [
+      {
+        "a": "apple-m2:M4-rotate/f32/glam/Quat * Vec3A",
+        "b": "apple-m2:M4-rotate/f32/trillion3d-math/vec3::cross, vecn::scale, vecn::add (rotate's formula)",
+        "median_a": 2.374234922241455,
+        "median_b": 1.199211355641674,
+        "n": 16,
+        "noise_threshold": 0.09044311058784604,
+        "question": "Q-M1",
+        "ratio_b_over_a": 0.5050938070229077,
+        "verdict": "b faster"
+      },
+      {
+        "a": "apple-m2:M4-rotate/f32/glam/Quat * Vec3A",
+        "b": "apple-m2:M4-rotate/f32/trillion3d-math/vec3::cross, vecn::scale, vecn::add (rotate's formula)",
+        "median_a": 2.3853489037465367,
+        "median_b": 1.167256919001974,
+        "n": 1024,
+        "noise_threshold": 0.03745125234467661,
+        "question": "Q-M1",
+        "ratio_b_over_a": 0.4893443123429983,
+        "verdict": "b faster"
+      },
+      {
+        "a": "apple-m2:M4-rotate/f32/glam/Quat * Vec3A",
+        "b": "apple-m2:M4-rotate/f32/trillion3d-math/vec3::cross, vecn::scale, vecn::add (rotate's formula)",
+        "median_a": 2.36862663208969,
+        "median_b": 1.1717332446848163,
+        "n": 65536,
+        "noise_threshold": 0.06873882930676878,
+        "question": "Q-M1",
+        "ratio_b_over_a": 0.49468887532142203,
+        "verdict": "b faster"
+      },
+      {
+        "a": "apple-m2:M4-rotate/f32/glam/Quat * Vec3A",
+        "b": "apple-m2:M4-rotate/f32/trillion3d-math/vec3::cross, vecn::scale, vecn::add (rotate's formula)",
+        "median_a": 2.3767550786336265,
+        "median_b": 1.1594903048347025,
+        "n": 1048576,
+        "noise_threshold": 0.14827876620822433,
+        "question": "Q-M1",
+        "ratio_b_over_a": 0.4878459355186409,
+        "verdict": "b faster"
+      },
+      {
+        "a": "apple-m2:M4-rotate/f32/ultraviolet/Rotor3x8 * Vec3x8",
+        "b": "apple-m2:M4-rotate/f32/wide/f32x4 SoA",
+        "median_a": 0.8387717830483407,
+        "median_b": 0.6024078580305916,
+        "n": 16,
+        "noise_threshold": 0.02719122302078869,
+        "question": "Q-M4",
+        "ratio_b_over_a": 0.7182023408575646,
+        "verdict": "b faster"
+      },
+      {
+        "a": "apple-m2:M4-rotate/f32/ultraviolet/Rotor3x8 * Vec3x8",
+        "b": "apple-m2:M4-rotate/f32/wide/f32x4 SoA",
+        "median_a": 0.8041408636710794,
+        "median_b": 0.5806631301516589,
+        "n": 1024,
+        "noise_threshold": 0.03869267450440117,
+        "question": "Q-M4",
+        "ratio_b_over_a": 0.7220913105955148,
+        "verdict": "b faster"
+      },
+      {
+        "a": "apple-m2:M4-rotate/f32/ultraviolet/Rotor3x8 * Vec3x8",
+        "b": "apple-m2:M4-rotate/f32/wide/f32x4 SoA",
+        "median_a": 0.7994418538411459,
+        "median_b": 0.5773861792779738,
+        "n": 65536,
+        "noise_threshold": 0.04644022359476474,
+        "question": "Q-M4",
+        "ratio_b_over_a": 0.7222366160887844,
+        "verdict": "b faster"
+      },
+      {
+        "a": "apple-m2:M4-rotate/f32/ultraviolet/Rotor3x8 * Vec3x8",
+        "b": "apple-m2:M4-rotate/f32/wide/f32x4 SoA",
+        "median_a": 0.7976508935292562,
+        "median_b": 0.6376927898776147,
+        "n": 1048576,
+        "noise_threshold": 0.0645981470743815,
+        "question": "Q-M4",
+        "ratio_b_over_a": 0.7994635185025658,
+        "verdict": "b faster"
+      },
+      {
+        "a": "apple-m2:M4-rotate/f32/ultraviolet/Rotor3x8 * Vec3x8",
+        "b": "apple-m2:M4-rotate/f32/wide/f32x8 SoA",
+        "median_a": 0.8387717830483407,
+        "median_b": 0.6543139535926501,
+        "n": 16,
+        "noise_threshold": 0.02719122302078869,
+        "question": "Q-M4",
+        "ratio_b_over_a": 0.7800857954647483,
+        "verdict": "b faster"
+      },
+      {
+        "a": "apple-m2:M4-rotate/f32/ultraviolet/Rotor3x8 * Vec3x8",
+        "b": "apple-m2:M4-rotate/f32/wide/f32x8 SoA",
+        "median_a": 0.8041408636710794,
+        "median_b": 0.6037917410852055,
+        "n": 1024,
+        "noise_threshold": 0.03869267450440117,
+        "question": "Q-M4",
+        "ratio_b_over_a": 0.7508532004315311,
+        "verdict": "b faster"
+      },
+      {
+        "a": "apple-m2:M4-rotate/f32/ultraviolet/Rotor3x8 * Vec3x8",
+        "b": "apple-m2:M4-rotate/f32/wide/f32x8 SoA",
+        "median_a": 0.7994418538411459,
+        "median_b": 0.6036721169948578,
+        "n": 65536,
+        "noise_threshold": 0.04644022359476474,
+        "question": "Q-M4",
+        "ratio_b_over_a": 0.7551169782947231,
+        "verdict": "b faster"
+      },
+      {
+        "a": "apple-m2:M4-rotate/f32/ultraviolet/Rotor3x8 * Vec3x8",
+        "b": "apple-m2:M4-rotate/f32/wide/f32x8 SoA",
+        "median_a": 0.7976508935292562,
+        "median_b": 0.6433566411336263,
+        "n": 1048576,
+        "noise_threshold": 0.0674405620944114,
+        "question": "Q-M4",
+        "ratio_b_over_a": 0.806564182843267,
+        "verdict": "b faster"
+      },
+      {
+        "a": "apple-m2:M4-rotate/f32/wide/f32x4 SoA",
+        "b": "apple-m2:M4-rotate/f32/glam/Quat * Vec3A",
+        "median_a": 0.6024078580305916,
+        "median_b": 2.374234922241455,
+        "n": 16,
+        "noise_threshold": 0.09044311058784604,
+        "question": "Q-M3",
+        "ratio_b_over_a": 3.941241619927352,
+        "verdict": "a faster"
+      },
+      {
+        "a": "apple-m2:M4-rotate/f32/wide/f32x4 SoA",
+        "b": "apple-m2:M4-rotate/f32/glam/Quat * Vec3A",
+        "median_a": 0.5806631301516589,
+        "median_b": 2.3853489037465367,
+        "n": 1024,
+        "noise_threshold": 0.03745125234467661,
+        "question": "Q-M3",
+        "ratio_b_over_a": 4.10797376290023,
+        "verdict": "a faster"
+      },
+      {
+        "a": "apple-m2:M4-rotate/f32/wide/f32x4 SoA",
+        "b": "apple-m2:M4-rotate/f32/glam/Quat * Vec3A",
+        "median_a": 0.5773861792779738,
+        "median_b": 2.36862663208969,
+        "n": 65536,
+        "noise_threshold": 0.06873882930676878,
+        "question": "Q-M3",
+        "ratio_b_over_a": 4.102326514035506,
+        "verdict": "a faster"
+      },
+      {
+        "a": "apple-m2:M4-rotate/f32/wide/f32x4 SoA",
+        "b": "apple-m2:M4-rotate/f32/glam/Quat * Vec3A",
+        "median_a": 0.6376927898776147,
+        "median_b": 2.3767550786336265,
+        "n": 1048576,
+        "noise_threshold": 0.14827876620822433,
+        "question": "Q-M3",
+        "ratio_b_over_a": 3.7271161229371446,
+        "verdict": "a faster"
+      },
+      {
+        "a": "apple-m2:M4-rotate/f32/wide/f32x4 SoA",
+        "b": "apple-m2:M4-rotate/f32/trillion3d-math/vec3::cross, vecn::scale, vecn::add (rotate's formula)",
+        "median_a": 0.6024078580305916,
+        "median_b": 1.199211355641674,
+        "n": 16,
+        "noise_threshold": 0.048242236949885164,
+        "question": "DEC-123",
+        "ratio_b_over_a": 1.9906967342062383,
+        "verdict": "a faster"
+      },
+      {
+        "a": "apple-m2:M4-rotate/f32/wide/f32x4 SoA",
+        "b": "apple-m2:M4-rotate/f32/trillion3d-math/vec3::cross, vecn::scale, vecn::add (rotate's formula)",
+        "median_a": 0.5806631301516589,
+        "median_b": 1.167256919001974,
+        "n": 1024,
+        "noise_threshold": 0.03531797332560416,
+        "question": "DEC-123",
+        "ratio_b_over_a": 2.0102135961294927,
+        "verdict": "a faster"
+      },
+      {
+        "a": "apple-m2:M4-rotate/f32/wide/f32x4 SoA",
+        "b": "apple-m2:M4-rotate/f32/trillion3d-math/vec3::cross, vecn::scale, vecn::add (rotate's formula)",
+        "median_a": 0.5773861792779738,
+        "median_b": 1.1717332446848163,
+        "n": 65536,
+        "noise_threshold": 0.04817787807137153,
+        "question": "DEC-123",
+        "ratio_b_over_a": 2.029375289429474,
+        "verdict": "a faster"
+      },
+      {
+        "a": "apple-m2:M4-rotate/f32/wide/f32x4 SoA",
+        "b": "apple-m2:M4-rotate/f32/trillion3d-math/vec3::cross, vecn::scale, vecn::add (rotate's formula)",
+        "median_a": 0.6376927898776147,
+        "median_b": 1.1594903048347025,
+        "n": 1048576,
+        "noise_threshold": 0.0645981470743815,
+        "question": "DEC-123",
+        "ratio_b_over_a": 1.8182584517808813,
+        "verdict": "a faster"
+      },
+      {
+        "a": "apple-m2:M4-rotate/f32/wide/f32x8 SoA",
+        "b": "apple-m2:M4-rotate/f32/glam/Quat * Vec3A",
+        "median_a": 0.6543139535926501,
+        "median_b": 2.374234922241455,
+        "n": 16,
+        "noise_threshold": 0.09044311058784604,
+        "question": "Q-M3",
+        "ratio_b_over_a": 3.628586719273237,
+        "verdict": "a faster"
+      },
+      {
+        "a": "apple-m2:M4-rotate/f32/wide/f32x8 SoA",
+        "b": "apple-m2:M4-rotate/f32/glam/Quat * Vec3A",
+        "median_a": 0.6037917410852055,
+        "median_b": 2.3853489037465367,
+        "n": 1024,
+        "noise_threshold": 0.03745125234467661,
+        "question": "Q-M3",
+        "ratio_b_over_a": 3.950615322195874,
+        "verdict": "a faster"
+      },
+      {
+        "a": "apple-m2:M4-rotate/f32/wide/f32x8 SoA",
+        "b": "apple-m2:M4-rotate/f32/glam/Quat * Vec3A",
+        "median_a": 0.6036721169948578,
+        "median_b": 2.36862663208969,
+        "n": 65536,
+        "noise_threshold": 0.06873882930676878,
+        "question": "Q-M3",
+        "ratio_b_over_a": 3.923697261157196,
+        "verdict": "a faster"
+      },
+      {
+        "a": "apple-m2:M4-rotate/f32/wide/f32x8 SoA",
+        "b": "apple-m2:M4-rotate/f32/glam/Quat * Vec3A",
+        "median_a": 0.6433566411336263,
+        "median_b": 2.3767550786336265,
+        "n": 1048576,
+        "noise_threshold": 0.14827876620822433,
+        "question": "Q-M3",
+        "ratio_b_over_a": 3.6943041023803938,
+        "verdict": "a faster"
+      },
+      {
+        "a": "apple-m2:M4-rotate/f32/wide/f32x8 SoA",
+        "b": "apple-m2:M4-rotate/f32/trillion3d-math/vec3::cross, vecn::scale, vecn::add (rotate's formula)",
+        "median_a": 0.6543139535926501,
+        "median_b": 1.199211355641674,
+        "n": 16,
+        "noise_threshold": 0.048242236949885164,
+        "question": "DEC-123",
+        "ratio_b_over_a": 1.8327766801504821,
+        "verdict": "a faster"
+      },
+      {
+        "a": "apple-m2:M4-rotate/f32/wide/f32x8 SoA",
+        "b": "apple-m2:M4-rotate/f32/trillion3d-math/vec3::cross, vecn::scale, vecn::add (rotate's formula)",
+        "median_a": 0.6037917410852055,
+        "median_b": 1.167256919001974,
+        "n": 1024,
+        "noise_threshold": 0.03531797332560416,
+        "question": "DEC-123",
+        "ratio_b_over_a": 1.9332111381716526,
+        "verdict": "a faster"
+      },
+      {
+        "a": "apple-m2:M4-rotate/f32/wide/f32x8 SoA",
+        "b": "apple-m2:M4-rotate/f32/trillion3d-math/vec3::cross, vecn::scale, vecn::add (rotate's formula)",
+        "median_a": 0.6036721169948578,
+        "median_b": 1.1717332446848163,
+        "n": 65536,
+        "noise_threshold": 0.04817787807137153,
+        "question": "DEC-123",
+        "ratio_b_over_a": 1.9410093852235972,
+        "verdict": "a faster"
+      },
+      {
+        "a": "apple-m2:M4-rotate/f32/wide/f32x8 SoA",
+        "b": "apple-m2:M4-rotate/f32/trillion3d-math/vec3::cross, vecn::scale, vecn::add (rotate's formula)",
+        "median_a": 0.6433566411336263,
+        "median_b": 1.1594903048347025,
+        "n": 1048576,
+        "noise_threshold": 0.0674405620944114,
+        "question": "DEC-123",
+        "ratio_b_over_a": 1.8022512409161162,
+        "verdict": "a faster"
+      },
+      {
+        "a": "apple-m2:M4-rotate/f64/glam/DQuat * DVec3",
+        "b": "apple-m2:M4-rotate/f64/trillion3d-math/quaternion::rotate",
+        "median_a": 2.177765158962278,
+        "median_b": 1.583918083546057,
+        "n": 16,
+        "noise_threshold": 0.0759791224847266,
+        "question": "Q-M1",
+        "ratio_b_over_a": 0.7273135383894223,
+        "verdict": "b faster"
+      },
+      {
+        "a": "apple-m2:M4-rotate/f64/glam/DQuat * DVec3",
+        "b": "apple-m2:M4-rotate/f64/trillion3d-math/quaternion::rotate",
+        "median_a": 2.1584941112066143,
+        "median_b": 1.56423620556204,
+        "n": 1024,
+        "noise_threshold": 0.07990317455632567,
+        "question": "Q-M1",
+        "ratio_b_over_a": 0.7246886602287834,
+        "verdict": "b faster"
+      },
+      {
+        "a": "apple-m2:M4-rotate/f64/glam/DQuat * DVec3",
+        "b": "apple-m2:M4-rotate/f64/trillion3d-math/quaternion::rotate",
+        "median_a": 2.1461298767949493,
+        "median_b": 1.5620300450275857,
+        "n": 65536,
+        "noise_threshold": 0.07367362057091009,
+        "question": "Q-M1",
+        "ratio_b_over_a": 0.7278357483939119,
+        "verdict": "b faster"
+      },
+      {
+        "a": "apple-m2:M4-rotate/f64/glam/DQuat * DVec3",
+        "b": "apple-m2:M4-rotate/f64/trillion3d-math/quaternion::rotate",
+        "median_a": 2.1434977849324546,
+        "median_b": 1.5844106674194336,
+        "n": 1048576,
+        "noise_threshold": 0.14795218573676205,
+        "question": "Q-M1",
+        "ratio_b_over_a": 0.7391706576778017,
+        "verdict": "b faster"
+      },
+      {
+        "a": "apple-m2:M4-rotate/f64/wide/f64x2 SoA",
+        "b": "apple-m2:M4-rotate/f64/glam/DQuat * DVec3",
+        "median_a": 1.167086374684167,
+        "median_b": 2.177765158962278,
+        "n": 16,
+        "noise_threshold": 0.0759791224847266,
+        "question": "Q-M3",
+        "ratio_b_over_a": 1.865984563097669,
+        "verdict": "a faster"
+      },
+      {
+        "a": "apple-m2:M4-rotate/f64/wide/f64x2 SoA",
+        "b": "apple-m2:M4-rotate/f64/glam/DQuat * DVec3",
+        "median_a": 1.163472207837451,
+        "median_b": 2.1584941112066143,
+        "n": 1024,
+        "noise_threshold": 0.07990317455632567,
+        "question": "Q-M3",
+        "ratio_b_over_a": 1.855217594942481,
+        "verdict": "a faster"
+      },
+      {
+        "a": "apple-m2:M4-rotate/f64/wide/f64x2 SoA",
+        "b": "apple-m2:M4-rotate/f64/glam/DQuat * DVec3",
+        "median_a": 1.181005040031463,
+        "median_b": 2.1461298767949493,
+        "n": 65536,
+        "noise_threshold": 0.060719591505983495,
+        "question": "Q-M3",
+        "ratio_b_over_a": 1.8172063658066817,
+        "verdict": "a faster"
+      },
+      {
+        "a": "apple-m2:M4-rotate/f64/wide/f64x2 SoA",
+        "b": "apple-m2:M4-rotate/f64/glam/DQuat * DVec3",
+        "median_a": 1.204197645187378,
+        "median_b": 2.1434977849324546,
+        "n": 1048576,
+        "noise_threshold": 0.14795218573676205,
+        "question": "Q-M3",
+        "ratio_b_over_a": 1.7800215716240815,
+        "verdict": "a faster"
+      },
+      {
+        "a": "apple-m2:M4-rotate/f64/wide/f64x2 SoA",
+        "b": "apple-m2:M4-rotate/f64/trillion3d-math/quaternion::rotate",
+        "median_a": 1.167086374684167,
+        "median_b": 1.583918083546057,
+        "n": 16,
+        "noise_threshold": 0.03357328256571046,
+        "question": "DEC-123",
+        "ratio_b_over_a": 1.3571558351666058,
+        "verdict": "a faster"
+      },
+      {
+        "a": "apple-m2:M4-rotate/f64/wide/f64x2 SoA",
+        "b": "apple-m2:M4-rotate/f64/trillion3d-math/quaternion::rotate",
+        "median_a": 1.163472207837451,
+        "median_b": 1.56423620556204,
+        "n": 1024,
+        "noise_threshold": 0.05152515812736125,
+        "question": "DEC-123",
+        "ratio_b_over_a": 1.3444551533117324,
+        "verdict": "a faster"
+      },
+      {
+        "a": "apple-m2:M4-rotate/f64/wide/f64x2 SoA",
+        "b": "apple-m2:M4-rotate/f64/trillion3d-math/quaternion::rotate",
+        "median_a": 1.181005040031463,
+        "median_b": 1.5620300450275857,
+        "n": 65536,
+        "noise_threshold": 0.07367362057091009,
+        "question": "DEC-123",
+        "ratio_b_over_a": 1.322627755243087,
+        "verdict": "a faster"
+      },
+      {
+        "a": "apple-m2:M4-rotate/f64/wide/f64x2 SoA",
+        "b": "apple-m2:M4-rotate/f64/trillion3d-math/quaternion::rotate",
+        "median_a": 1.204197645187378,
+        "median_b": 1.5844106674194336,
+        "n": 1048576,
+        "noise_threshold": 0.070174584021935,
+        "question": "DEC-123",
+        "ratio_b_over_a": 1.3157397157780466,
+        "verdict": "a faster"
+      },
+      {
+        "a": "apple-m2:M4-rotate/f64/wide/f64x4 SoA",
+        "b": "apple-m2:M4-rotate/f64/glam/DQuat * DVec3",
+        "median_a": 1.2530816778082103,
+        "median_b": 2.177765158962278,
+        "n": 16,
+        "noise_threshold": 0.0759791224847266,
+        "question": "Q-M3",
+        "ratio_b_over_a": 1.737927540981566,
+        "verdict": "a faster"
+      },
+      {
+        "a": "apple-m2:M4-rotate/f64/wide/f64x4 SoA",
+        "b": "apple-m2:M4-rotate/f64/glam/DQuat * DVec3",
+        "median_a": 1.197248044848813,
+        "median_b": 2.1584941112066143,
+        "n": 1024,
+        "noise_threshold": 0.07990317455632567,
+        "question": "Q-M3",
+        "ratio_b_over_a": 1.802879629241062,
+        "verdict": "a faster"
+      },
+      {
+        "a": "apple-m2:M4-rotate/f64/wide/f64x4 SoA",
+        "b": "apple-m2:M4-rotate/f64/glam/DQuat * DVec3",
+        "median_a": 1.2135084551784832,
+        "median_b": 2.1461298767949493,
+        "n": 65536,
+        "noise_threshold": 0.060719591505983495,
+        "question": "Q-M3",
+        "ratio_b_over_a": 1.768533105506295,
+        "verdict": "a faster"
+      },
+      {
+        "a": "apple-m2:M4-rotate/f64/wide/f64x4 SoA",
+        "b": "apple-m2:M4-rotate/f64/glam/DQuat * DVec3",
+        "median_a": 1.2313053011894226,
+        "median_b": 2.1434977849324546,
+        "n": 1048576,
+        "noise_threshold": 0.14795218573676205,
+        "question": "Q-M3",
+        "ratio_b_over_a": 1.7408337175693693,
+        "verdict": "a faster"
+      },
+      {
+        "a": "apple-m2:M4-rotate/f64/wide/f64x4 SoA",
+        "b": "apple-m2:M4-rotate/f64/trillion3d-math/quaternion::rotate",
+        "median_a": 1.2530816778082103,
+        "median_b": 1.583918083546057,
+        "n": 16,
+        "noise_threshold": 0.03357328256571046,
+        "question": "DEC-123",
+        "ratio_b_over_a": 1.2640182292957303,
+        "verdict": "a faster"
+      },
+      {
+        "a": "apple-m2:M4-rotate/f64/wide/f64x4 SoA",
+        "b": "apple-m2:M4-rotate/f64/trillion3d-math/quaternion::rotate",
+        "median_a": 1.197248044848813,
+        "median_b": 1.56423620556204,
+        "n": 1024,
+        "noise_threshold": 0.05152515812736125,
+        "question": "DEC-123",
+        "ratio_b_over_a": 1.306526423068471,
+        "verdict": "a faster"
+      },
+      {
+        "a": "apple-m2:M4-rotate/f64/wide/f64x4 SoA",
+        "b": "apple-m2:M4-rotate/f64/trillion3d-math/quaternion::rotate",
+        "median_a": 1.2135084551784832,
+        "median_b": 1.5620300450275857,
+        "n": 65536,
+        "noise_threshold": 0.07367362057091009,
+        "question": "DEC-123",
+        "ratio_b_over_a": 1.287201616405583,
+        "verdict": "a faster"
+      },
+      {
+        "a": "apple-m2:M4-rotate/f64/wide/f64x4 SoA",
+        "b": "apple-m2:M4-rotate/f64/trillion3d-math/quaternion::rotate",
+        "median_a": 1.2313053011894226,
+        "median_b": 1.5844106674194336,
+        "n": 1048576,
+        "noise_threshold": 0.070174584021935,
+        "question": "DEC-123",
+        "ratio_b_over_a": 1.2867732039234432,
+        "verdict": "a faster"
+      }
+    ],
+    "coverage": [
+      {
+        "candidate": "glam",
+        "forms": [
+          {
+            "form": "Quat * Vec3A",
+            "provided": {
+              "how": "offered by the library, one call per element"
+            }
+          }
+        ],
+        "op": "M4-rotate",
+        "precision": "f32"
+      },
+      {
+        "candidate": "trillion3d-math",
+        "forms": [
+          {
+            "form": "vec3::cross, vecn::scale, vecn::add (rotate's formula)",
+            "provided": {
+              "how": "reference loop written with the library's operations",
+              "lines": 3
+            }
+          }
+        ],
+        "op": "M4-rotate",
+        "precision": "f32"
+      },
+      {
+        "candidate": "wide",
+        "forms": [
+          {
+            "form": "f32x4 SoA",
+            "provided": {
+              "how": "reference loop written with the library's operations",
+              "lines": 11
+            }
+          },
+          {
+            "form": "f32x8 SoA",
+            "provided": {
+              "how": "reference loop written with the library's operations",
+              "lines": 11
+            }
+          }
+        ],
+        "op": "M4-rotate",
+        "precision": "f32"
+      },
+      {
+        "candidate": "ultraviolet",
+        "forms": [
+          {
+            "form": "Rotor3x8 * Vec3x8",
+            "provided": {
+              "how": "offered by the library, one call per element"
+            }
+          }
+        ],
+        "op": "M4-rotate",
+        "precision": "f32"
+      },
+      {
+        "candidate": "glam",
+        "forms": [
+          {
+            "form": "DQuat * DVec3",
+            "provided": {
+              "how": "offered by the library, one call per element"
+            }
+          }
+        ],
+        "op": "M4-rotate",
+        "precision": "f64"
+      },
+      {
+        "candidate": "trillion3d-math",
+        "forms": [
+          {
+            "form": "quaternion::rotate",
+            "provided": {
+              "how": "offered by the library, one call per element"
+            }
+          }
+        ],
+        "op": "M4-rotate",
+        "precision": "f64"
+      },
+      {
+        "candidate": "wide",
+        "forms": [
+          {
+            "form": "f64x2 SoA",
+            "provided": {
+              "how": "reference loop written with the library's operations",
+              "lines": 11
+            }
+          },
+          {
+            "form": "f64x4 SoA",
+            "provided": {
+              "how": "reference loop written with the library's operations",
+              "lines": 11
+            }
+          }
+        ],
+        "op": "M4-rotate",
+        "precision": "f64"
+      },
+      {
+        "absent": "not requested by the demand; not checked whether ultraviolet offers it",
+        "candidate": "ultraviolet",
+        "op": "M4-rotate",
+        "precision": "f64"
+      }
+    ],
+    "noise_rule": "a gap between two medians is read only past twice the larger interquartile range of the two; otherwise: in the noise",
+    "protocol": {
+      "box_half_side": [
+        0.1,
+        10.0
+      ],
+      "frustum_depth": [
+        1.0,
+        150.0
+      ],
+      "point_half": 100.0,
+      "quaternion_kept_squared_length": [
+        0.01,
+        1.0
+      ],
+      "quaternion_most_draws": 100000,
+      "quaternion_unit_tolerance": 1e-9,
+      "ray_box_distance": [
+        1.0,
+        50.0
+      ],
+      "ray_component_floor": 0.05,
+      "ray_direction_least_length": 0.1,
+      "ray_hit_chance": 0.5,
+      "ray_hit_offset": 0.5,
+      "ray_limit": 1000.0,
+      "ray_miss_margin": 1.0,
+      "scale": [
+        0.5,
+        2.0
+      ],
+      "sphere_radius": [
+        0.5,
+        5.0
+      ],
+      "sphere_z": [
+        -160.0,
+        10.0
+      ],
+      "vector_least_squared_length": 1e-6,
+      "weight": [
+        0.0,
+        1.0
+      ],
+      "world_half": 10000000.0,
+      "world_span": 5000.0
+    },
+    "resolved_versions": [
+      {
+        "license": "MIT OR Apache-2.0 OR Zlib",
+        "name": "ultraviolet",
+        "version": "0.10.0"
+      },
+      {
+        "license": "MIT OR Apache-2.0",
+        "name": "glam",
+        "version": "0.34.3"
+      },
+      {
+        "license": "MIT OR Apache-2.0",
+        "name": "serde_json",
+        "version": "1.0.154"
+      },
+      {
+        "license": "MIT",
+        "name": "libm",
+        "version": "0.2.16"
+      },
+      {
+        "license": "PolyForm-Noncommercial-1.0.0",
+        "name": "trillion3d-math",
+        "version": "0.1.0"
+      },
+      {
+        "license": "Zlib OR Apache-2.0 OR MIT",
+        "name": "wide",
+        "version": "0.7.33"
+      },
+      {
+        "license": "Zlib OR Apache-2.0 OR MIT",
+        "name": "wide",
+        "version": "1.7.1"
+      }
+    ],
+    "runs": [
+      {
+        "conditions_after": {
+          "benches_or_measured_programs_running": [],
+          "busiest_processes": [
+            "32.6 /opt/homebrew/Cellar/node/26.9.0/bin/node",
+            "25.6 /System/Library/PrivateFrameworks/SkyLight.framework/Resources/WindowServer",
+            "23.8 /System/Library/Frameworks/Virtualization.framework/Versions/A/XPCServices/com.apple.Virtualization.VirtualMachine.xpc/Contents/MacOS/com.apple.Virtualization.VirtualMachine",
+            "16.0 /Applications/Warp.app/Contents/MacOS/stable",
+            "4.9 /Applications/Docker.app/Contents/MacOS/com.docker.backend",
+            "2.3 /Applications/Docker.app/Contents/MacOS/Docker Desktop.app/Contents/Frameworks/Docker Desktop Helper (Renderer).app/Contents/MacOS/Docker Desktop Helper (Renderer)",
+            "1.8 <home>/.local/bin/claude"
+          ],
+          "compilers_running": [],
+          "energy_mode": [
+            " powermode            2"
+          ],
+          "load_averages_1_5_15_minutes": [
+            3.51,
+            7.72,
+            7.1
+          ],
+          "load_percent": 116,
+          "power": [
+            "Now drawing from 'AC Power'",
+            " -InternalBattery-0 (id=22610019)\t80%; AC attached; not charging present: true"
+          ],
+          "thermal": [
+            "Note: No thermal warning level has been recorded",
+            "Note: No performance warning level has been recorded",
+            "Note: No CPU power status has been recorded"
+          ],
+          "thermal_pressure_level": 0
+        },
+        "run": 0,
+        "samples": 7,
+        "variant": "apple-m2"
+      },
+      {
+        "conditions_after": {
+          "benches_or_measured_programs_running": [],
+          "busiest_processes": [
+            "55.9 /System/Library/Frameworks/Virtualization.framework/Versions/A/XPCServices/com.apple.Virtualization.VirtualMachine.xpc/Contents/MacOS/com.apple.Virtualization.VirtualMachine",
+            "38.8 /opt/homebrew/Cellar/node/26.9.0/bin/node",
+            "24.5 /System/Library/PrivateFrameworks/SkyLight.framework/Resources/WindowServer",
+            "20.2 /Applications/Warp.app/Contents/MacOS/stable",
+            "2.4 <home>/.local/bin/claude",
+            "2.4 /Applications/Docker.app/Contents/MacOS/com.docker.backend",
+            "2.0 <home>/.local/bin/claude"
+          ],
+          "compilers_running": [],
+          "energy_mode": [
+            " powermode            2"
+          ],
+          "load_averages_1_5_15_minutes": [
+            3.69,
+            7.55,
+            7.05
+          ],
+          "load_percent": 155,
+          "power": [
+            "Now drawing from 'AC Power'",
+            " -InternalBattery-0 (id=22610019)\t80%; AC attached; not charging present: true"
+          ],
+          "thermal": [
+            "Note: No thermal warning level has been recorded",
+            "Note: No performance warning level has been recorded",
+            "Note: No CPU power status has been recorded"
+          ],
+          "thermal_pressure_level": 0
+        },
+        "run": 1,
+        "samples": 7,
+        "variant": "apple-m2"
+      },
+      {
+        "conditions_after": {
+          "benches_or_measured_programs_running": [],
+          "busiest_processes": [
+            "26.0 /System/Library/PrivateFrameworks/SkyLight.framework/Resources/WindowServer",
+            "21.2 /System/Library/Frameworks/Virtualization.framework/Versions/A/XPCServices/com.apple.Virtualization.VirtualMachine.xpc/Contents/MacOS/com.apple.Virtualization.VirtualMachine",
+            "18.4 /Applications/Warp.app/Contents/MacOS/stable",
+            "6.6 com.macpaw.CleanMyMac5.HealthMonitor",
+            "2.7 opencode",
+            "1.9 <home>/.local/bin/claude",
+            "1.7 <home>/.local/bin/claude"
+          ],
+          "compilers_running": [],
+          "energy_mode": [
+            " powermode            2"
+          ],
+          "load_averages_1_5_15_minutes": [
+            3.87,
+            7.35,
+            6.99
+          ],
+          "load_percent": 92,
+          "power": [
+            "Now drawing from 'AC Power'",
+            " -InternalBattery-0 (id=22610019)\t80%; AC attached; not charging present: true"
+          ],
+          "thermal": [
+            "Note: No thermal warning level has been recorded",
+            "Note: No performance warning level has been recorded",
+            "Note: No CPU power status has been recorded"
+          ],
+          "thermal_pressure_level": 0
+        },
+        "run": 2,
+        "samples": 7,
+        "variant": "apple-m2"
+      }
+    ],
+    "toolchain": {
+      "cargo": "cargo 1.100.0 (3acc79c0c 2026-11-05)",
+      "rustc": "rustc 1.100.0 (0ef1bc386 2026-11-09)\nbinary: rustc\ncommit-hash: 0ef1bc386059596dada8fb65b50425aab2ea637a\ncommit-date: 2026-11-09\nhost: aarch64-apple-darwin\nrelease: 1.100.0\nLLVM version: 23.1.5"
+    },
+    "trillion3d": {
+      "commit": "4daee7ff4c15542f9ca551e409a1e1b7b178f0f3",
+      "located_by": "beside the main working tree",
+      "package": "packages/math/rust",
+      "package_changes": [],
+      "package_tree": "dc437a0c6cd3e1fb9e5f5e9f527d5f0bb2202083",
+      "repository": "Trillion3D-Motor"
+    },
+    "variants": [
+      {
+        "build": "(cd bench/prep-maths/kernels && cargo build --release --locked --target-dir ../../../target/bench/prep-maths-kernels/apple-m2 --config 'target.aarch64-apple-darwin.rustflags=[\"-C\",\"target-cpu=apple-m2\"]' --config profile.release.opt-level=3 --config 'profile.release.lto=\"fat\"' --config profile.release.codegen-units=1 --config 'profile.release.panic=\"abort\"' --config profile.release.debug-assertions=false --config profile.release.overflow-checks=false --config profile.release.incremental=false)",
+        "cpu": "apple-m2",
+        "features": "",
+        "name": "apple-m2",
+        "result": {
+          "cases": [
+            {
+              "candidate": "glam",
+              "check_failed": [],
+              "exactness": [
+                {
+                  "against": "M4-rotate/f64/trillion3d-math/quaternion::rotate",
+                  "elements": 1048576,
+                  "identical_share": 0.055461883544921875,
+                  "max_relative_error": 5.095993595355249e-7,
+                  "measure": "relative error against the reference rounded to f32"
+                }
+              ],
+              "form": "Quat * Vec3A",
+              "id": "M4-rotate/f32/glam/Quat * Vec3A",
+              "layout": "one element after another",
+              "op": "M4-rotate",
+              "precision": "f32",
+              "provided": {
+                "how": "offered by the library, one call per element"
+              },
+              "reference_only": false,
+              "timed_in_this_build": true,
+              "timings": [
+                {
+                  "bytes_read_per_pass": 512,
+                  "bytes_written_per_pass": 256,
+                  "n": 16,
+                  "ns_per_element": {
+                    "iqr": 0.04522155529392302,
+                    "median": 2.374234922241455,
+                    "q1": 2.3487314311210947,
+                    "q3": 2.3939529864150177
+                  },
+                  "padding_bytes_per_pass": 0,
+                  "passes_per_sample": [
+                    527203,
+                    521679,
+                    519956
+                  ],
+                  "samples_ns_per_element": [
+                    2.3680049478094776,
+                    2.3579578217498764,
+                    2.312049272291698,
+                    2.4073684614844755,
+                    2.352874865089918,
+                    2.343751481877,
+                    2.366157462116111,
+                    2.342925798239914,
+                    2.3939529864150177,
+                    2.374234922241455,
+                    2.347208963749739,
+                    2.4034825534476183,
+                    2.4006420854586823,
+                    2.378008914485728,
+                    2.407034681780766,
+                    2.379773721237951,
+                    2.4262269307402935,
+                    2.3893798225234444,
+                    2.3380584126349153,
+                    2.374815368992761,
+                    2.3487314311210947
+                  ],
+                  "samples_per_run": [
+                    7,
+                    7,
+                    7
+                  ]
+                },
+                {
+                  "bytes_read_per_pass": 32768,
+                  "bytes_written_per_pass": 16384,
+                  "n": 1024,
+                  "ns_per_element": {
+                    "iqr": 0.018725626172338306,
+                    "median": 2.3853489037465367,
+                    "q1": 2.3733835720093963,
+                    "q3": 2.3921091981817346
+                  },
+                  "padding_bytes_per_pass": 0,
+                  "passes_per_sample": [
+                    8301,
+                    8174,
+                    8156
+                  ],
+                  "samples_ns_per_element": [
+                    2.4261125353873028,
+                    2.3937849167269003,
+                    2.391152633154138,
+                    2.4557196375060233,
+                    2.4098286115754126,
+                    2.3853489037465367,
+                    2.3733835720093963,
+                    2.384020001491008,
+                    2.3936473976174457,
+                    2.3718090276715804,
+                    2.390093111542696,
+                    2.380326291824688,
+                    2.3908349119540615,
+                    2.3921091981817346,
+                    2.3589883741647255,
+                    2.37417981202489,
+                    2.3376455264912335,
+                    2.333045648908779,
+                    2.3773777069795243,
+                    2.3909427779395536,
+                    2.3637628260636343
+                  ],
+                  "samples_per_run": [
+                    7,
+                    7,
+                    7
+                  ]
+                },
+                {
+                  "bytes_read_per_pass": 2097152,
+                  "bytes_written_per_pass": 1048576,
+                  "n": 65536,
+                  "ns_per_element": {
+                    "iqr": 0.03436941465338439,
+                    "median": 2.36862663208969,
+                    "q1": 2.35733813774295,
+                    "q3": 2.3917075523963343
+                  },
+                  "padding_bytes_per_pass": 0,
+                  "passes_per_sample": [
+                    127,
+                    123,
+                    130
+                  ],
+                  "samples_ns_per_element": [
+                    2.36862663208969,
+                    2.3624990868756153,
+                    2.414117647906927,
+                    2.460044200026144,
+                    2.3889216625784324,
+                    2.352837149552473,
+                    2.3574628454493727,
+                    2.320400703244093,
+                    2.365494766855627,
+                    2.35733813774295,
+                    2.3578653723243774,
+                    2.374964396158854,
+                    2.4320452930481453,
+                    2.3320360881526296,
+                    2.415652113694411,
+                    2.3793783334585337,
+                    2.4229196401742787,
+                    2.3512864332932693,
+                    2.375196838378906,
+                    2.3917075523963343,
+                    2.3567247830904448
+                  ],
+                  "samples_per_run": [
+                    7,
+                    7,
+                    7
+                  ]
+                },
+                {
+                  "bytes_read_per_pass": 33554432,
+                  "bytes_written_per_pass": 16777216,
+                  "n": 1048576,
+                  "ns_per_element": {
+                    "iqr": 0.07413938310411217,
+                    "median": 2.3767550786336265,
+                    "q1": 2.3406699498494468,
+                    "q3": 2.414809332953559
+                  },
+                  "padding_bytes_per_pass": 0,
+                  "passes_per_sample": [
+                    9,
+                    9,
+                    9
+                  ],
+                  "samples_ns_per_element": [
+                    2.4230965508355036,
+                    2.4171272913614907,
+                    2.3086998197767468,
+                    2.3045937220255532,
+                    2.3406699498494468,
+                    2.414809332953559,
+                    2.444090631273058,
+                    2.344157960679796,
+                    2.3314070171780057,
+                    2.401290045844184,
+                    2.438607109917535,
+                    2.3777749803331165,
+                    2.394561449686686,
+                    2.415718820359972,
+                    2.3707283867730036,
+                    2.334418084886339,
+                    2.3371819390190973,
+                    2.3567853503757052,
+                    2.4081910451253257,
+                    2.3767550786336265,
+                    2.3672315809461804
+                  ],
+                  "samples_per_run": [
+                    7,
+                    7,
+                    7
+                  ]
+                }
+              ]
+            },
+            {
+              "candidate": "trillion3d-math",
+              "check_failed": [],
+              "exactness": [
+                {
+                  "against": "M4-rotate/f64/trillion3d-math/quaternion::rotate",
+                  "elements": 1048576,
+                  "identical_share": 0.04920005798339844,
+                  "max_relative_error": 4.735130978457996e-7,
+                  "measure": "relative error against the reference rounded to f32"
+                }
+              ],
+              "form": "vec3::cross, vecn::scale, vecn::add (rotate's formula)",
+              "id": "M4-rotate/f32/trillion3d-math/vec3::cross, vecn::scale, vecn::add (rotate's formula)",
+              "layout": "one element after another",
+              "op": "M4-rotate",
+              "precision": "f32",
+              "provided": {
+                "how": "reference loop written with the library's operations",
+                "lines": 3
+              },
+              "reference_only": false,
+              "timed_in_this_build": true,
+              "timings": [
+                {
+                  "bytes_read_per_pass": 448,
+                  "bytes_written_per_pass": 192,
+                  "n": 16,
+                  "ns_per_element": {
+                    "iqr": 0.024121118474942582,
+                    "median": 1.199211355641674,
+                    "q1": 1.1908592722218083,
+                    "q3": 1.214980390696751
+                  },
+                  "padding_bytes_per_pass": 0,
+                  "passes_per_sample": [
+                    1007175,
+                    1051266,
+                    1023091
+                  ],
+                  "samples_ns_per_element": [
+                    1.188762317869288,
+                    1.1908592722218083,
+                    1.2022281381090674,
+                    1.2235181324000295,
+                    1.2426025144587585,
+                    1.214980390696751,
+                    1.2238619778092188,
+                    1.188378642988549,
+                    1.1936649477867638,
+                    1.1907889511313026,
+                    1.1920597403511577,
+                    1.20139871830726,
+                    1.1889310721549065,
+                    1.199211355641674,
+                    1.2108399937053498,
+                    1.2106515940419766,
+                    1.238342923552255,
+                    1.1778491600453918,
+                    1.1927422633959246,
+                    1.1917622674815829,
+                    1.2155082001503288
+                  ],
+                  "samples_per_run": [
+                    7,
+                    7,
+                    7
+                  ]
+                },
+                {
+                  "bytes_read_per_pass": 28672,
+                  "bytes_written_per_pass": 12288,
+                  "n": 1024,
+                  "ns_per_element": {
+                    "iqr": 0.01765898666280208,
+                    "median": 1.167256919001974,
+                    "q1": 1.1617102263001609,
+                    "q3": 1.179369212962963
+                  },
+                  "padding_bytes_per_pass": 0,
+                  "passes_per_sample": [
+                    16875,
+                    16718,
+                    16796
+                  ],
+                  "samples_ns_per_element": [
+                    1.1793716435185184,
+                    1.4504461226851852,
+                    1.166075925925926,
+                    1.1643566550925926,
+                    1.1696614583333331,
+                    1.179369212962963,
+                    1.183253761574074,
+                    1.1503534153868584,
+                    1.158614124745783,
+                    1.167256919001974,
+                    1.168875449552877,
+                    1.163881066627288,
+                    1.1798889109044144,
+                    1.2059511781836942,
+                    1.1570249240890689,
+                    1.170702904058258,
+                    1.1524050322621455,
+                    1.1658625937723268,
+                    1.1740897665366754,
+                    1.1607436061785543,
+                    1.1617102263001609
+                  ],
+                  "samples_per_run": [
+                    7,
+                    7,
+                    7
+                  ]
+                },
+                {
+                  "bytes_read_per_pass": 1835008,
+                  "bytes_written_per_pass": 786432,
+                  "n": 65536,
+                  "ns_per_element": {
+                    "iqr": 0.024088939035685764,
+                    "median": 1.1717332446848163,
+                    "q1": 1.1583693809951134,
+                    "q3": 1.1824583200307992
+                  },
+                  "padding_bytes_per_pass": 0,
+                  "passes_per_sample": [
+                    260,
+                    259,
+                    262
+                  ],
+                  "samples_ns_per_element": [
+                    1.1824583200307992,
+                    1.1722980205829328,
+                    1.19629393357497,
+                    1.1736062856820912,
+                    1.1585137587327223,
+                    1.1727455139160157,
+                    1.1846737788273738,
+                    1.1479096283783785,
+                    1.1583693809951134,
+                    1.151731689924439,
+                    1.1641626542139238,
+                    1.1710113761047598,
+                    1.1851827849752654,
+                    1.157291721653294,
+                    1.185618568012733,
+                    1.1515604849080092,
+                    1.1821654807520277,
+                    1.1717332446848163,
+                    1.1844659470419847,
+                    1.1685276759489802,
+                    1.1524535317457358
+                  ],
+                  "samples_per_run": [
+                    7,
+                    7,
+                    7
+                  ]
+                },
+                {
+                  "bytes_read_per_pass": 29360128,
+                  "bytes_written_per_pass": 12582912,
+                  "n": 1048576,
+                  "ns_per_element": {
+                    "iqr": 0.02576794343836175,
+                    "median": 1.1594903048347025,
+                    "q1": 1.1470715017879711,
+                    "q3": 1.1728394452263329
+                  },
+                  "padding_bytes_per_pass": 0,
+                  "passes_per_sample": [
+                    17,
+                    17,
+                    17
+                  ],
+                  "samples_ns_per_element": [
+                    1.1294753130744486,
+                    1.1801182242000805,
+                    1.146802677827723,
+                    1.1392434064079733,
+                    1.1624354755177218,
+                    1.152728136848001,
+                    1.1330235425163715,
+                    1.1549673641429228,
+                    1.1302092496086569,
+                    1.20697301976821,
+                    1.1802584704230814,
+                    1.1643732295316809,
+                    1.1728394452263329,
+                    1.210848471697639,
+                    1.1736107433543486,
+                    1.1594903048347025,
+                    1.1593313778147978,
+                    1.1622905731201172,
+                    1.1626645256491268,
+                    1.1470715017879711,
+                    1.1512391707476448
+                  ],
+                  "samples_per_run": [
+                    7,
+                    7,
+                    7
+                  ]
+                }
+              ]
+            },
+            {
+              "candidate": "ultraviolet",
+              "check_failed": [],
+              "exactness": [
+                {
+                  "against": "M4-rotate/f64/trillion3d-math/quaternion::rotate",
+                  "elements": 1048576,
+                  "identical_share": 0.07508659362792969,
+                  "max_relative_error": 3.430258331611534e-7,
+                  "measure": "relative error against the reference rounded to f32"
+                },
+                {
+                  "against": "M4-rotate/f32/glam/Quat * Vec3A",
+                  "elements": 1048576,
+                  "identical_share": 0.04278373718261719,
+                  "max_relative_error": 4.6142466711670955e-7,
+                  "max_ulp": 1069056,
+                  "measure": "bits, f32"
+                }
+              ],
+              "form": "Rotor3x8 * Vec3x8",
+              "id": "M4-rotate/f32/ultraviolet/Rotor3x8 * Vec3x8",
+              "layout": "structure of arrays",
+              "op": "M4-rotate",
+              "precision": "f32",
+              "provided": {
+                "how": "offered by the library, one call per element"
+              },
+              "reference_only": false,
+              "timed_in_this_build": true,
+              "timings": [
+                {
+                  "bytes_read_per_pass": 448,
+                  "bytes_written_per_pass": 192,
+                  "n": 16,
+                  "ns_per_element": {
+                    "iqr": 0.013595611510394345,
+                    "median": 0.8387717830483407,
+                    "q1": 0.8279915735999678,
+                    "q3": 0.8415871851103621
+                  },
+                  "padding_bytes_per_pass": 0,
+                  "passes_per_sample": [
+                    1486037,
+                    1492904,
+                    1488180
+                  ],
+                  "samples_ns_per_element": [
+                    0.8337559478667086,
+                    0.8481626382788585,
+                    0.8402784553816628,
+                    0.839372438236733,
+                    0.8368489899645837,
+                    0.8273192810811575,
+                    0.8321279180801017,
+                    0.8387717830483407,
+                    0.8464713739128571,
+                    0.885067166073639,
+                    0.82263117722238,
+                    0.82476975244222,
+                    0.8415871851103621,
+                    0.8205536407565389,
+                    0.8223674219516456,
+                    0.8519739715625798,
+                    0.8645137432971818,
+                    0.8353149484605357,
+                    0.8409828196185946,
+                    0.8279915735999678,
+                    0.8403668827023613
+                  ],
+                  "samples_per_run": [
+                    7,
+                    7,
+                    7
+                  ]
+                },
+                {
+                  "bytes_read_per_pass": 28672,
+                  "bytes_written_per_pass": 12288,
+                  "n": 1024,
+                  "ns_per_element": {
+                    "iqr": 0.019346337252200585,
+                    "median": 0.8041408636710794,
+                    "q1": 0.7892063449631349,
+                    "q3": 0.8085526822153355
+                  },
+                  "padding_bytes_per_pass": 0,
+                  "passes_per_sample": [
+                    24564,
+                    24550,
+                    24549
+                  ],
+                  "samples_ns_per_element": [
+                    0.8085526822153355,
+                    1.2079282610603932,
+                    0.8010603360100147,
+                    0.8114515191820347,
+                    0.8104046285977446,
+                    0.8051800351250814,
+                    0.8077641648474393,
+                    0.8072883783095723,
+                    0.8044707071028513,
+                    0.78971120799389,
+                    0.8005342652113034,
+                    0.7868902351705702,
+                    0.7886570773930753,
+                    0.8041408636710794,
+                    0.7892063449631349,
+                    0.8089687970996782,
+                    0.7853244801850381,
+                    0.7873217611333455,
+                    0.8103760193261437,
+                    0.7841261036600269,
+                    0.7928628155041957
+                  ],
+                  "samples_per_run": [
+                    7,
+                    7,
+                    7
+                  ]
+                },
+                {
+                  "bytes_read_per_pass": 1835008,
+                  "bytes_written_per_pass": 786432,
+                  "n": 65536,
+                  "ns_per_element": {
+                    "iqr": 0.02322011179738237,
+                    "median": 0.7994418538411459,
+                    "q1": 0.7890445461520901,
+                    "q3": 0.8122646579494724
+                  },
+                  "padding_bytes_per_pass": 0,
+                  "passes_per_sample": [
+                    381,
+                    385,
+                    375
+                  ],
+                  "samples_ns_per_element": [
+                    0.801788970867167,
+                    0.8156476759222235,
+                    0.7917215742777026,
+                    0.8150803373241675,
+                    0.7835197949346908,
+                    0.8330708100726911,
+                    0.8064330093503937,
+                    0.7890445461520901,
+                    0.7880652489600244,
+                    0.80513892235694,
+                    0.7823415780996348,
+                    0.806942233791599,
+                    0.7776912936916599,
+                    0.8122646579494724,
+                    0.7844967041015625,
+                    0.7928975423177084,
+                    0.817230224609375,
+                    0.7922803955078125,
+                    0.8196818033854166,
+                    0.7994418538411459,
+                    0.797426025390625
+                  ],
+                  "samples_per_run": [
+                    7,
+                    7,
+                    7
+                  ]
+                },
+                {
+                  "bytes_read_per_pass": 29360128,
+                  "bytes_written_per_pass": 12582912,
+                  "n": 1048576,
+                  "ns_per_element": {
+                    "iqr": 0.028395016988118416,
+                    "median": 0.7976508935292562,
+                    "q1": 0.783446749051412,
+                    "q3": 0.8118417660395304
+                  },
+                  "padding_bytes_per_pass": 0,
+                  "passes_per_sample": [
+                    24,
+                    24,
+                    25
+                  ],
+                  "samples_ns_per_element": [
+                    0.7801850636800131,
+                    0.8118417660395304,
+                    0.7904751300811768,
+                    0.8102622429529825,
+                    0.783446749051412,
+                    0.8256187041600546,
+                    0.8397433360417684,
+                    0.7815476655960083,
+                    0.8207840919494629,
+                    0.7732013861338297,
+                    0.7820543448130289,
+                    0.7976508935292562,
+                    0.8017487128575643,
+                    0.8250292936960856,
+                    0.7960192489624024,
+                    0.8036947250366211,
+                    0.7970523834228516,
+                    0.8010132980346679,
+                    0.7896232604980469,
+                    0.8127610015869141,
+                    0.7811594009399414
+                  ],
+                  "samples_per_run": [
+                    7,
+                    7,
+                    7
+                  ]
+                }
+              ]
+            },
+            {
+              "candidate": "wide",
+              "check_failed": [],
+              "exactness": [
+                {
+                  "against": "M4-rotate/f64/trillion3d-math/quaternion::rotate",
+                  "elements": 1048576,
+                  "identical_share": 0.04920005798339844,
+                  "max_relative_error": 4.735130978457996e-7,
+                  "measure": "relative error against the reference rounded to f32"
+                },
+                {
+                  "against": "M4-rotate/f32/glam/Quat * Vec3A",
+                  "elements": 1048576,
+                  "identical_share": 0.04117107391357422,
+                  "max_relative_error": 5.146666617258667e-7,
+                  "max_ulp": 1130496,
+                  "measure": "bits, f32"
+                }
+              ],
+              "form": "f32x4 SoA",
+              "id": "M4-rotate/f32/wide/f32x4 SoA",
+              "layout": "structure of arrays",
+              "op": "M4-rotate",
+              "precision": "f32",
+              "provided": {
+                "how": "reference loop written with the library's operations",
+                "lines": 11
+              },
+              "reference_only": false,
+              "timed_in_this_build": true,
+              "timings": [
+                {
+                  "bytes_read_per_pass": 448,
+                  "bytes_written_per_pass": 192,
+                  "n": 16,
+                  "ns_per_element": {
+                    "iqr": 0.006353772369993682,
+                    "median": 0.6024078580305916,
+                    "q1": 0.5995817615569646,
+                    "q3": 0.6059355339269583
+                  },
+                  "padding_bytes_per_pass": 0,
+                  "passes_per_sample": [
+                    2071229,
+                    2055795,
+                    2055981
+                  ],
+                  "samples_ns_per_element": [
+                    0.6055231579897732,
+                    0.6042230844585509,
+                    0.6001230127137076,
+                    0.602843800709627,
+                    0.6059355339269583,
+                    0.6044167194935953,
+                    0.6009880486416519,
+                    0.6548358724970146,
+                    0.5995817615569646,
+                    0.6115423716858928,
+                    0.6002480792102325,
+                    0.6078041888904292,
+                    0.5990915314999793,
+                    0.6024078580305916,
+                    0.5918732955216999,
+                    0.595721306519856,
+                    0.6621142474079283,
+                    0.5948739312279637,
+                    0.6000595032249811,
+                    0.6138974229333831,
+                    0.5939480350256156
+                  ],
+                  "samples_per_run": [
+                    7,
+                    7,
+                    7
+                  ]
+                },
+                {
+                  "bytes_read_per_pass": 28672,
+                  "bytes_written_per_pass": 12288,
+                  "n": 1024,
+                  "ns_per_element": {
+                    "iqr": 0.00791362571206311,
+                    "median": 0.5806631301516589,
+                    "q1": 0.5764774500580914,
+                    "q3": 0.5843910757701545
+                  },
+                  "padding_bytes_per_pass": 0,
+                  "passes_per_sample": [
+                    33727,
+                    33783,
+                    33419
+                  ],
+                  "samples_ns_per_element": [
+                    0.5790066482806802,
+                    0.5843910757701545,
+                    0.588958713993981,
+                    0.5806631301516589,
+                    0.5829023007809025,
+                    0.5838783420923889,
+                    0.5850775389524713,
+                    0.5744503811550928,
+                    0.5791875027750644,
+                    0.5747394214545778,
+                    0.577300112112601,
+                    0.5764774500580914,
+                    0.5849507911708551,
+                    0.5999233908789184,
+                    0.5808290369531554,
+                    0.5726238255184176,
+                    0.5693729030454233,
+                    0.5918748679175768,
+                    0.5824666836698436,
+                    0.5763264581899519,
+                    0.580076576245923
+                  ],
+                  "samples_per_run": [
+                    7,
+                    7,
+                    7
+                  ]
+                },
+                {
+                  "bytes_read_per_pass": 1835008,
+                  "bytes_written_per_pass": 786432,
+                  "n": 65536,
+                  "ns_per_element": {
+                    "iqr": 0.00440550123984218,
+                    "median": 0.5773861792779738,
+                    "q1": 0.5756436524837925,
+                    "q3": 0.5800491537236346
+                  },
+                  "padding_bytes_per_pass": 0,
+                  "passes_per_sample": [
+                    527,
+                    525,
+                    523
+                  ],
+                  "samples_ns_per_element": [
+                    0.5840853957116491,
+                    0.5858118104301322,
+                    0.5793079759861984,
+                    0.5944207786835122,
+                    0.5799329203944052,
+                    0.5792078528503766,
+                    0.5773861792779738,
+                    0.575373796735491,
+                    0.5716039457775297,
+                    0.5876038469587054,
+                    0.5733199346633184,
+                    0.578434070405506,
+                    0.5731806873139881,
+                    0.5764758591424851,
+                    0.5640853094097306,
+                    0.576092225871624,
+                    0.5800491537236346,
+                    0.5756849649987302,
+                    0.5845531222925131,
+                    0.5767462531649588,
+                    0.5756436524837925
+                  ],
+                  "samples_per_run": [
+                    7,
+                    7,
+                    7
+                  ]
+                },
+                {
+                  "bytes_read_per_pass": 29360128,
+                  "bytes_written_per_pass": 12582912,
+                  "n": 1048576,
+                  "ns_per_element": {
+                    "iqr": 0.03229907353719075,
+                    "median": 0.6376927898776147,
+                    "q1": 0.6212141990661622,
+                    "q3": 0.6535132726033529
+                  },
+                  "padding_bytes_per_pass": 0,
+                  "passes_per_sample": [
+                    30,
+                    30,
+                    31
+                  ],
+                  "samples_ns_per_element": [
+                    0.6154338518778483,
+                    0.6744583447774252,
+                    0.6061805725097656,
+                    0.6165014266967773,
+                    0.6900376637776693,
+                    0.6535132726033529,
+                    0.6721059481302897,
+                    0.6165080706278483,
+                    0.6171305974324545,
+                    0.6454149881998698,
+                    0.6553742408752441,
+                    0.6524271329243978,
+                    0.6310648600260417,
+                    0.6212141990661622,
+                    0.6376927898776147,
+                    0.6367378234863281,
+                    0.6490663713024508,
+                    0.6582441945229808,
+                    0.6401436098160282,
+                    0.6295955411849483,
+                    0.6328475090765184
+                  ],
+                  "samples_per_run": [
+                    7,
+                    7,
+                    7
+                  ]
+                }
+              ]
+            },
+            {
+              "candidate": "wide",
+              "check_failed": [],
+              "exactness": [
+                {
+                  "against": "M4-rotate/f64/trillion3d-math/quaternion::rotate",
+                  "elements": 1048576,
+                  "identical_share": 0.04920005798339844,
+                  "max_relative_error": 4.735130978457996e-7,
+                  "measure": "relative error against the reference rounded to f32"
+                },
+                {
+                  "against": "M4-rotate/f32/glam/Quat * Vec3A",
+                  "elements": 1048576,
+                  "identical_share": 0.04117107391357422,
+                  "max_relative_error": 5.146666617258667e-7,
+                  "max_ulp": 1130496,
+                  "measure": "bits, f32"
+                }
+              ],
+              "form": "f32x8 SoA",
+              "id": "M4-rotate/f32/wide/f32x8 SoA",
+              "layout": "structure of arrays",
+              "op": "M4-rotate",
+              "precision": "f32",
+              "provided": {
+                "how": "reference loop written with the library's operations",
+                "lines": 11
+              },
+              "reference_only": false,
+              "timed_in_this_build": true,
+              "timings": [
+                {
+                  "bytes_read_per_pass": 448,
+                  "bytes_written_per_pass": 192,
+                  "n": 16,
+                  "ns_per_element": {
+                    "iqr": 0.012722915702691684,
+                    "median": 0.6543139535926501,
+                    "q1": 0.6501509735953215,
+                    "q3": 0.6628738892980132
+                  },
+                  "padding_bytes_per_pass": 0,
+                  "passes_per_sample": [
+                    1890635,
+                    1918713,
+                    1895648
+                  ],
+                  "samples_ns_per_element": [
+                    0.6504318324266715,
+                    0.6518229986221561,
+                    0.6681934574891505,
+                    0.6797512145390305,
+                    0.6742457560555052,
+                    0.6451095465280183,
+                    0.644581979070524,
+                    0.6466262150722907,
+                    0.6657755745648255,
+                    0.6556044012314505,
+                    0.6535128951020814,
+                    0.6548837032948649,
+                    0.6501509735953215,
+                    0.6557129701002703,
+                    0.6543139535926501,
+                    0.6607926089126251,
+                    0.6628738892980132,
+                    0.6662107429754891,
+                    0.6451317372740086,
+                    0.6525734208038623,
+                    0.6421053644980502
+                  ],
+                  "samples_per_run": [
+                    7,
+                    7,
+                    7
+                  ]
+                },
+                {
+                  "bytes_read_per_pass": 28672,
+                  "bytes_written_per_pass": 12288,
+                  "n": 1024,
+                  "ns_per_element": {
+                    "iqr": 0.01163010284799515,
+                    "median": 0.6037917410852055,
+                    "q1": 0.5964624129775974,
+                    "q3": 0.6080925158255925
+                  },
+                  "padding_bytes_per_pass": 0,
+                  "passes_per_sample": [
+                    32575,
+                    32404,
+                    31224
+                  ],
+                  "samples_ns_per_element": [
+                    0.6097457489927092,
+                    0.6484497613679969,
+                    0.6091711435149655,
+                    0.6063568747601689,
+                    0.6121852815617805,
+                    0.609284823484267,
+                    0.6065067692344589,
+                    0.6037917410852055,
+                    0.5999190939486637,
+                    0.6008847468194513,
+                    0.596444527729987,
+                    0.6012828277373163,
+                    0.6051529132205901,
+                    0.6080925158255925,
+                    0.5934937868306431,
+                    0.6038213793876506,
+                    0.5940372077068121,
+                    0.5915859495099923,
+                    0.5928317672803772,
+                    0.600034384858202,
+                    0.5964624129775974
+                  ],
+                  "samples_per_run": [
+                    7,
+                    7,
+                    7
+                  ]
+                },
+                {
+                  "bytes_read_per_pass": 1835008,
+                  "bytes_written_per_pass": 786432,
+                  "n": 65536,
+                  "ns_per_element": {
+                    "iqr": 0.011065929193122659,
+                    "median": 0.6036721169948578,
+                    "q1": 0.5959284603595734,
+                    "q3": 0.606994389552696
+                  },
+                  "padding_bytes_per_pass": 0,
+                  "passes_per_sample": [
+                    511,
+                    510,
+                    512
+                  ],
+                  "samples_ns_per_element": [
+                    0.6057443040224437,
+                    0.6219536469640564,
+                    0.6116629225400563,
+                    0.605755531624572,
+                    0.5966455269233122,
+                    0.5984919001211626,
+                    0.5920507203342863,
+                    0.6046033373066023,
+                    0.606994389552696,
+                    0.5918153650620405,
+                    0.5872689041436887,
+                    0.6135678758808211,
+                    0.5940431183459712,
+                    0.5931131101122089,
+                    0.6049498915672302,
+                    0.6036721169948578,
+                    0.6221743822097778,
+                    0.5959284603595734,
+                    0.621722400188446,
+                    0.5985038876533508,
+                    0.6027581691741943
+                  ],
+                  "samples_per_run": [
+                    7,
+                    7,
+                    7
+                  ]
+                },
+                {
+                  "bytes_read_per_pass": 29360128,
+                  "bytes_written_per_pass": 12582912,
+                  "n": 1048576,
+                  "ns_per_element": {
+                    "iqr": 0.0337202810472057,
+                    "median": 0.6433566411336263,
+                    "q1": 0.6297601699829102,
+                    "q3": 0.6634804510301159
+                  },
+                  "padding_bytes_per_pass": 0,
+                  "passes_per_sample": [
+                    30,
+                    30,
+                    31
+                  ],
+                  "samples_ns_per_element": [
+                    0.7669819831848145,
+                    0.6500217755635579,
+                    0.6189703941345215,
+                    0.6172498067220052,
+                    0.6156616846720377,
+                    0.6297601699829102,
+                    0.6601678212483724,
+                    0.6261030832926432,
+                    0.6928682327270508,
+                    0.6787631034851074,
+                    0.6376809438069662,
+                    0.6386836369832357,
+                    0.6433566411336263,
+                    0.6449355125427246,
+                    0.6929674456196446,
+                    0.6655146998743857,
+                    0.6554152273362682,
+                    0.6271254631780809,
+                    0.6366429790373771,
+                    0.6634804510301159,
+                    0.6421099324380198
+                  ],
+                  "samples_per_run": [
+                    7,
+                    7,
+                    7
+                  ]
+                }
+              ]
+            },
+            {
+              "candidate": "glam",
+              "check_failed": [],
+              "exactness": [
+                {
+                  "against": "M4-rotate/f64/trillion3d-math/quaternion::rotate",
+                  "elements": 1048576,
+                  "identical_share": 0.03888702392578125,
+                  "max_relative_error": 1.315605162519073e-15,
+                  "max_ulp": 1146880,
+                  "measure": "bits, f64"
+                }
+              ],
+              "form": "DQuat * DVec3",
+              "id": "M4-rotate/f64/glam/DQuat * DVec3",
+              "layout": "one element after another",
+              "op": "M4-rotate",
+              "precision": "f64",
+              "provided": {
+                "how": "offered by the library, one call per element"
+              },
+              "reference_only": false,
+              "timed_in_this_build": true,
+              "timings": [
+                {
+                  "bytes_read_per_pass": 896,
+                  "bytes_written_per_pass": 384,
+                  "n": 16,
+                  "ns_per_element": {
+                    "iqr": 0.0379895612423633,
+                    "median": 2.177765158962278,
+                    "q1": 2.1642151889224883,
+                    "q3": 2.2022047501648516
+                  },
+                  "padding_bytes_per_pass": 0,
+                  "passes_per_sample": [
+                    579047,
+                    574759,
+                    574078
+                  ],
+                  "samples_ns_per_element": [
+                    2.1741587902191015,
+                    2.147422186800035,
+                    2.1690047396843433,
+                    2.1686675477120163,
+                    2.188973002191532,
+                    2.145209499401603,
+                    2.1642151889224883,
+                    2.1894094959800543,
+                    2.189128617385722,
+                    2.2004013856242355,
+                    2.206300597293822,
+                    2.177765158962278,
+                    2.2022047501648516,
+                    2.205566702739757,
+                    2.1360790693947513,
+                    2.209652695278342,
+                    2.285426479502785,
+                    2.134691082919046,
+                    2.14645363957511,
+                    2.211939078835977,
+                    2.1776267771975237
+                  ],
+                  "samples_per_run": [
+                    7,
+                    7,
+                    7
+                  ]
+                },
+                {
+                  "bytes_read_per_pass": 57344,
+                  "bytes_written_per_pass": 24576,
+                  "n": 1024,
+                  "ns_per_element": {
+                    "iqr": 0.03995158727816284,
+                    "median": 2.1584941112066143,
+                    "q1": 2.1270150528337153,
+                    "q3": 2.166966640111878
+                  },
+                  "padding_bytes_per_pass": 0,
+                  "passes_per_sample": [
+                    9123,
+                    9162,
+                    8983
+                  ],
+                  "samples_ns_per_element": [
+                    2.182114401786693,
+                    2.2277509025950892,
+                    2.1594033024361505,
+                    2.1588279408843034,
+                    2.1775650313767403,
+                    2.1505231454839415,
+                    2.1880419638208375,
+                    2.136998757606145,
+                    2.1270150528337153,
+                    2.159946377530834,
+                    2.164787300807684,
+                    2.1808643420172995,
+                    2.12943983130048,
+                    2.1584941112066143,
+                    2.1253116781350885,
+                    2.1108439204608707,
+                    2.1187527395497048,
+                    2.1261497411777803,
+                    2.166966640111878,
+                    2.132975894571691,
+                    2.124645815359568
+                  ],
+                  "samples_per_run": [
+                    7,
+                    7,
+                    7
+                  ]
+                },
+                {
+                  "bytes_read_per_pass": 3670016,
+                  "bytes_written_per_pass": 1572864,
+                  "n": 65536,
+                  "ns_per_element": {
+                    "iqr": 0.030359795752991747,
+                    "median": 2.1461298767949493,
+                    "q1": 2.1347649756898273,
+                    "q3": 2.165124771442819
+                  },
+                  "padding_bytes_per_pass": 0,
+                  "passes_per_sample": [
+                    142,
+                    141,
+                    142
+                  ],
+                  "samples_ns_per_element": [
+                    2.1370766868054027,
+                    2.179530828771457,
+                    2.1854633814852003,
+                    2.2081499771333077,
+                    2.1892646467182,
+                    2.125484842649648,
+                    2.164863049144476,
+                    2.126351106251385,
+                    2.1429580796694925,
+                    2.1126974119362254,
+                    2.1347649756898273,
+                    2.132073152149822,
+                    2.165124771442819,
+                    2.1049599072611924,
+                    2.1461298767949493,
+                    2.1359215319996148,
+                    2.164576570752641,
+                    2.1449792351521237,
+                    2.172577549034441,
+                    2.159638095909441,
+                    2.146358221349582
+                  ],
+                  "samples_per_run": [
+                    7,
+                    7,
+                    7
+                  ]
+                },
+                {
+                  "bytes_read_per_pass": 58720256,
+                  "bytes_written_per_pass": 25165824,
+                  "n": 1048576,
+                  "ns_per_element": {
+                    "iqr": 0.07397609286838103,
+                    "median": 2.1434977849324546,
+                    "q1": 2.118896484375,
+                    "q3": 2.192872577243381
+                  },
+                  "padding_bytes_per_pass": 0,
+                  "passes_per_sample": [
+                    9,
+                    9,
+                    9
+                  ],
+                  "samples_ns_per_element": [
+                    2.111567391289605,
+                    2.2024534013536243,
+                    2.1926385031806097,
+                    2.090613047281901,
+                    2.0854031244913735,
+                    2.099893675910102,
+                    2.102525075276693,
+                    2.118896484375,
+                    2.1788676579793296,
+                    2.1434977849324546,
+                    2.211473676893446,
+                    2.209274927775065,
+                    2.2325426737467446,
+                    2.1429503758748374,
+                    2.1616705788506403,
+                    2.127492904663086,
+                    2.192872577243381,
+                    2.14797486199273,
+                    2.292721430460612,
+                    2.1376477347479925,
+                    2.1419833501180015
+                  ],
+                  "samples_per_run": [
+                    7,
+                    7,
+                    7
+                  ]
+                }
+              ]
+            },
+            {
+              "candidate": "trillion3d-math",
+              "check_failed": [],
+              "exactness": [],
+              "form": "quaternion::rotate",
+              "id": "M4-rotate/f64/trillion3d-math/quaternion::rotate",
+              "layout": "one element after another",
+              "op": "M4-rotate",
+              "precision": "f64",
+              "provided": {
+                "how": "offered by the library, one call per element"
+              },
+              "reference_only": false,
+              "timed_in_this_build": true,
+              "timings": [
+                {
+                  "bytes_read_per_pass": 896,
+                  "bytes_written_per_pass": 384,
+                  "n": 16,
+                  "ns_per_element": {
+                    "iqr": 0.01678664128285523,
+                    "median": 1.583918083546057,
+                    "q1": 1.578810961587109,
+                    "q3": 1.5955976028699643
+                  },
+                  "padding_bytes_per_pass": 0,
+                  "passes_per_sample": [
+                    782706,
+                    788860,
+                    786966
+                  ],
+                  "samples_ns_per_element": [
+                    1.5859576424608983,
+                    1.583918083546057,
+                    1.5905490056291889,
+                    1.578810961587109,
+                    1.5835820697682144,
+                    1.6041270604799247,
+                    1.591943127432267,
+                    1.6217528300332125,
+                    1.5723441104885532,
+                    1.580455102933347,
+                    1.5835780429987576,
+                    1.5955976028699643,
+                    1.6022098344446416,
+                    1.5849447303704078,
+                    1.564486823445994,
+                    1.599053834600224,
+                    1.6342828025607206,
+                    1.5705325897179805,
+                    1.5837095408187902,
+                    1.5749634514070494,
+                    1.577676958089676
+                  ],
+                  "samples_per_run": [
+                    7,
+                    7,
+                    7
+                  ]
+                },
+                {
+                  "bytes_read_per_pass": 57344,
+                  "bytes_written_per_pass": 24576,
+                  "n": 1024,
+                  "ns_per_element": {
+                    "iqr": 0.025762579063680624,
+                    "median": 1.56423620556204,
+                    "q1": 1.554113265749008,
+                    "q3": 1.5798758448126886
+                  },
+                  "padding_bytes_per_pass": 0,
+                  "passes_per_sample": [
+                    12637,
+                    12586,
+                    12600
+                  ],
+                  "samples_ns_per_element": [
+                    1.5901726453074303,
+                    1.56423620556204,
+                    2.2057758683577986,
+                    1.5954274742571417,
+                    1.5698323715824565,
+                    1.561357598841695,
+                    1.5923621638096463,
+                    1.5608531273587716,
+                    1.5798758448126886,
+                    1.5524182685622914,
+                    1.570183465879747,
+                    1.5565015816184649,
+                    1.57965602902034,
+                    1.5683115788375974,
+                    1.5524372209821429,
+                    1.538027808779762,
+                    1.541861049107143,
+                    1.557119838169643,
+                    1.554113265749008,
+                    1.591612800719246,
+                    1.5119441344246032
+                  ],
+                  "samples_per_run": [
+                    7,
+                    7,
+                    7
+                  ]
+                },
+                {
+                  "bytes_read_per_pass": 3670016,
+                  "bytes_written_per_pass": 1572864,
+                  "n": 65536,
+                  "ns_per_element": {
+                    "iqr": 0.036836810285455046,
+                    "median": 1.5620300450275857,
+                    "q1": 1.5454465243482838,
+                    "q3": 1.5822833346337388
+                  },
+                  "padding_bytes_per_pass": 0,
+                  "passes_per_sample": [
+                    194,
+                    193,
+                    193
+                  ],
+                  "samples_ns_per_element": [
+                    1.5822833346337388,
+                    1.5428779051475918,
+                    1.6281285236791236,
+                    1.633617912371134,
+                    1.552568651966213,
+                    1.5620300450275857,
+                    1.556150692025411,
+                    1.5453641426995628,
+                    1.5882482182794284,
+                    1.5511883355175276,
+                    1.535471624660986,
+                    1.57249529744677,
+                    1.5885842278831364,
+                    1.5567390560486156,
+                    1.5740797606156898,
+                    1.5414802669861156,
+                    1.5454465243482838,
+                    1.5433085545357028,
+                    1.6183672494838892,
+                    1.5764516721735349,
+                    1.576033280921106
+                  ],
+                  "samples_per_run": [
+                    7,
+                    7,
+                    7
+                  ]
+                },
+                {
+                  "bytes_read_per_pass": 58720256,
+                  "bytes_written_per_pass": 25165824,
+                  "n": 1048576,
+                  "ns_per_element": {
+                    "iqr": 0.0350872920109675,
+                    "median": 1.5844106674194336,
+                    "q1": 1.5699955133291392,
+                    "q3": 1.6050828053401067
+                  },
+                  "padding_bytes_per_pass": 0,
+                  "passes_per_sample": [
+                    13,
+                    13,
+                    13
+                  ],
+                  "samples_ns_per_element": [
+                    1.5375399956336389,
+                    1.6050949830275316,
+                    1.550533808194674,
+                    1.5699955133291392,
+                    1.5835976233849158,
+                    1.5488129395705004,
+                    1.599764163677509,
+                    1.5935745239257812,
+                    1.5798134436974158,
+                    1.566501764150766,
+                    1.53887572655311,
+                    1.6199656266432545,
+                    1.6091480988722582,
+                    1.6183425463162937,
+                    1.5844106674194336,
+                    1.5716736133282,
+                    1.6050828053401067,
+                    1.579501665555514,
+                    1.6203568531916692,
+                    1.5886074946476862,
+                    1.5856761198777418
+                  ],
+                  "samples_per_run": [
+                    7,
+                    7,
+                    7
+                  ]
+                }
+              ]
+            },
+            {
+              "candidate": "wide",
+              "check_failed": [],
+              "exactness": [
+                {
+                  "against": "M4-rotate/f64/trillion3d-math/quaternion::rotate",
+                  "elements": 1048576,
+                  "identical_share": 1.0,
+                  "max_relative_error": 0.0,
+                  "max_ulp": 0,
+                  "measure": "bits, f64"
+                },
+                {
+                  "against": "M4-rotate/f64/glam/DQuat * DVec3",
+                  "elements": 1048576,
+                  "identical_share": 0.03888702392578125,
+                  "max_relative_error": 1.3156051625190733e-15,
+                  "max_ulp": 1146880,
+                  "measure": "bits, f64"
+                }
+              ],
+              "form": "f64x2 SoA",
+              "id": "M4-rotate/f64/wide/f64x2 SoA",
+              "layout": "structure of arrays",
+              "op": "M4-rotate",
+              "precision": "f64",
+              "provided": {
+                "how": "reference loop written with the library's operations",
+                "lines": 11
+              },
+              "reference_only": false,
+              "timed_in_this_build": true,
+              "timings": [
+                {
+                  "bytes_read_per_pass": 896,
+                  "bytes_written_per_pass": 384,
+                  "n": 16,
+                  "ns_per_element": {
+                    "iqr": 0.013874312241881404,
+                    "median": 1.167086374684167,
+                    "q1": 1.1622805918642305,
+                    "q3": 1.176154904106112
+                  },
+                  "padding_bytes_per_pass": 0,
+                  "passes_per_sample": [
+                    1059343,
+                    1057675,
+                    1040108
+                  ],
+                  "samples_ns_per_element": [
+                    1.1570383718965431,
+                    1.1566475046325884,
+                    1.167021505310367,
+                    1.179868442043795,
+                    1.1867836361782726,
+                    1.1548037911233662,
+                    1.1745512312820303,
+                    1.173261812466022,
+                    1.187333065450162,
+                    1.190967215827168,
+                    1.1654641075944878,
+                    1.175664842697426,
+                    1.1620048100787104,
+                    1.1622805918642305,
+                    1.1624218350402074,
+                    1.165396285770324,
+                    1.1827347496606122,
+                    1.161450361404777,
+                    1.176154904106112,
+                    1.167086374684167,
+                    1.1710647476031335
+                  ],
+                  "samples_per_run": [
+                    7,
+                    7,
+                    7
+                  ]
+                },
+                {
+                  "bytes_read_per_pass": 57344,
+                  "bytes_written_per_pass": 24576,
+                  "n": 1024,
+                  "ns_per_element": {
+                    "iqr": 0.013834199226814059,
+                    "median": 1.163472207837451,
+                    "q1": 1.1580825231481482,
+                    "q3": 1.1719167223749622
+                  },
+                  "padding_bytes_per_pass": 0,
+                  "passes_per_sample": [
+                    16391,
+                    16875,
+                    16595
+                  ],
+                  "samples_ns_per_element": [
+                    1.178689846466811,
+                    1.1735412512011163,
+                    1.1618835698706609,
+                    1.1609948270964248,
+                    1.1939918080997194,
+                    1.1691274460832164,
+                    1.1737125413717897,
+                    1.148058912037037,
+                    1.168041087962963,
+                    1.1551142939814816,
+                    1.1554591435185184,
+                    1.1753978587962963,
+                    1.171790625,
+                    1.1580825231481482,
+                    1.163472207837451,
+                    1.158693318770714,
+                    1.159301382664206,
+                    1.1698594974013257,
+                    1.1719167223749622,
+                    1.137582032426936,
+                    1.14093877109069
+                  ],
+                  "samples_per_run": [
+                    7,
+                    7,
+                    7
+                  ]
+                },
+                {
+                  "bytes_read_per_pass": 3670016,
+                  "bytes_written_per_pass": 1572864,
+                  "n": 65536,
+                  "ns_per_element": {
+                    "iqr": 0.01690638204492978,
+                    "median": 1.181005040031463,
+                    "q1": 1.1776084454606943,
+                    "q3": 1.194514827505624
+                  },
+                  "padding_bytes_per_pass": 0,
+                  "passes_per_sample": [
+                    257,
+                    261,
+                    249
+                  ],
+                  "samples_ns_per_element": [
+                    1.1776084454606943,
+                    1.194514827505624,
+                    1.2152853642920112,
+                    1.2051573282085968,
+                    1.1437734166008025,
+                    1.181005040031463,
+                    1.1477068593066029,
+                    1.1914838885895591,
+                    1.1919394306752873,
+                    1.1708879141971982,
+                    1.1626763471698396,
+                    1.2040850759922772,
+                    1.1787974624341475,
+                    1.1782152899380387,
+                    1.1824974458380395,
+                    1.1807764505286773,
+                    1.2185225888907192,
+                    1.1800666410760228,
+                    1.1943092192990712,
+                    1.1679637862975338,
+                    1.207318531940261
+                  ],
+                  "samples_per_run": [
+                    7,
+                    7,
+                    7
+                  ]
+                },
+                {
+                  "bytes_read_per_pass": 58720256,
+                  "bytes_written_per_pass": 25165824,
+                  "n": 1048576,
+                  "ns_per_element": {
+                    "iqr": 0.025115907192230225,
+                    "median": 1.204197645187378,
+                    "q1": 1.1999830603599548,
+                    "q3": 1.225098967552185
+                  },
+                  "padding_bytes_per_pass": 0,
+                  "passes_per_sample": [
+                    16,
+                    16,
+                    16
+                  ],
+                  "samples_ns_per_element": [
+                    1.1999830603599548,
+                    1.2021834254264832,
+                    1.19475519657135,
+                    1.180705964565277,
+                    1.2179290056228638,
+                    1.180085003376007,
+                    1.2404173612594604,
+                    1.184170484542847,
+                    1.1683602929115295,
+                    1.2443115711212158,
+                    1.2800942063331604,
+                    1.2085288763046265,
+                    1.2068375945091248,
+                    1.2440358400344849,
+                    1.225098967552185,
+                    1.2023746967315674,
+                    1.2128676176071167,
+                    1.204197645187378,
+                    1.2010459899902344,
+                    1.203569233417511,
+                    1.2463480234146118
+                  ],
+                  "samples_per_run": [
+                    7,
+                    7,
+                    7
+                  ]
+                }
+              ]
+            },
+            {
+              "candidate": "wide",
+              "check_failed": [],
+              "exactness": [
+                {
+                  "against": "M4-rotate/f64/trillion3d-math/quaternion::rotate",
+                  "elements": 1048576,
+                  "identical_share": 1.0,
+                  "max_relative_error": 0.0,
+                  "max_ulp": 0,
+                  "measure": "bits, f64"
+                },
+                {
+                  "against": "M4-rotate/f64/glam/DQuat * DVec3",
+                  "elements": 1048576,
+                  "identical_share": 0.03888702392578125,
+                  "max_relative_error": 1.3156051625190733e-15,
+                  "max_ulp": 1146880,
+                  "measure": "bits, f64"
+                }
+              ],
+              "form": "f64x4 SoA",
+              "id": "M4-rotate/f64/wide/f64x4 SoA",
+              "layout": "structure of arrays",
+              "op": "M4-rotate",
+              "precision": "f64",
+              "provided": {
+                "how": "reference loop written with the library's operations",
+                "lines": 11
+              },
+              "reference_only": false,
+              "timed_in_this_build": true,
+              "timings": [
+                {
+                  "bytes_read_per_pass": 896,
+                  "bytes_written_per_pass": 384,
+                  "n": 16,
+                  "ns_per_element": {
+                    "iqr": 0.013012065095327152,
+                    "median": 1.2530816778082103,
+                    "q1": 1.2470376869232898,
+                    "q3": 1.260049752018617
+                  },
+                  "padding_bytes_per_pass": 0,
+                  "passes_per_sample": [
+                    995236,
+                    997468,
+                    1005683
+                  ],
+                  "samples_ns_per_element": [
+                    1.266502367277711,
+                    1.260049752018617,
+                    1.248178070327038,
+                    1.2399409537034431,
+                    1.2534349264897977,
+                    1.239930466241173,
+                    1.2564649866966229,
+                    1.2530816778082103,
+                    1.2470376869232898,
+                    1.251828504774088,
+                    1.241312315282295,
+                    1.2501392901827426,
+                    1.2510139423019084,
+                    1.26248824523694,
+                    1.2396426110414511,
+                    1.2762626245049384,
+                    1.2577325558849062,
+                    1.2454144969140375,
+                    1.3095836361955009,
+                    1.2603841120909869,
+                    1.2583021936335803
+                  ],
+                  "samples_per_run": [
+                    7,
+                    7,
+                    7
+                  ]
+                },
+                {
+                  "bytes_read_per_pass": 57344,
+                  "bytes_written_per_pass": 24576,
+                  "n": 1024,
+                  "ns_per_element": {
+                    "iqr": 0.015232618174529033,
+                    "median": 1.197248044848813,
+                    "q1": 1.191080093500183,
+                    "q3": 1.206312711674712
+                  },
+                  "padding_bytes_per_pass": 0,
+                  "passes_per_sample": [
+                    16055,
+                    16387,
+                    16295
+                  ],
+                  "samples_ns_per_element": [
+                    1.2112852426230147,
+                    1.2143315945188415,
+                    1.2022068913500468,
+                    1.206312711674712,
+                    1.2192863642556837,
+                    1.1992061590042042,
+                    1.219141963173466,
+                    1.191412805310612,
+                    1.1964881651614083,
+                    1.191080093500183,
+                    1.1886664877265516,
+                    1.1867768896457558,
+                    1.2001656348210472,
+                    1.197248044848813,
+                    1.191691937231513,
+                    1.1870273305653574,
+                    1.1980619774087142,
+                    1.207878063631482,
+                    1.1853093716439091,
+                    1.1970956030415771,
+                    1.181363927297484
+                  ],
+                  "samples_per_run": [
+                    7,
+                    7,
+                    7
+                  ]
+                },
+                {
+                  "bytes_read_per_pass": 3670016,
+                  "bytes_written_per_pass": 1572864,
+                  "n": 65536,
+                  "ns_per_element": {
+                    "iqr": 0.014892278933057668,
+                    "median": 1.2135084551784832,
+                    "q1": 1.2027092428768382,
+                    "q3": 1.217601521809896
+                  },
+                  "padding_bytes_per_pass": 0,
+                  "passes_per_sample": [
+                    253,
+                    255,
+                    255
+                  ],
+                  "samples_ns_per_element": [
+                    1.218182590167984,
+                    1.2135084551784832,
+                    1.2246259003288662,
+                    1.2244701159330225,
+                    1.2116262564074851,
+                    1.2031399572319663,
+                    1.211126154119318,
+                    1.195072368547028,
+                    1.2219049191942402,
+                    1.2140137317133886,
+                    1.2160681032666971,
+                    1.1930129107306986,
+                    1.211505485983456,
+                    1.2027092428768382,
+                    1.217601521809896,
+                    1.2142131730621937,
+                    1.1996649050245098,
+                    1.1887095731847426,
+                    1.238305544385723,
+                    1.2142356124578737,
+                    1.1984956030752143
+                  ],
+                  "samples_per_run": [
+                    7,
+                    7,
+                    7
+                  ]
+                },
+                {
+                  "bytes_read_per_pass": 58720256,
+                  "bytes_written_per_pass": 25165824,
+                  "n": 1048576,
+                  "ns_per_element": {
+                    "iqr": 0.03411877155303933,
+                    "median": 1.2313053011894226,
+                    "q1": 1.2177029848098757,
+                    "q3": 1.251821756362915
+                  },
+                  "padding_bytes_per_pass": 0,
+                  "passes_per_sample": [
+                    16,
+                    16,
+                    16
+                  ],
+                  "samples_ns_per_element": [
+                    1.2313053011894226,
+                    1.251821756362915,
+                    1.2752935290336609,
+                    1.18960440158844,
+                    1.1823798418045044,
+                    1.2526561617851255,
+                    1.2177352905273438,
+                    1.2977470755577087,
+                    1.1982247233390808,
+                    1.2430126667022705,
+                    1.237096905708313,
+                    1.222339749336243,
+                    1.2536843419075012,
+                    1.2525643110275269,
+                    1.2446517944335938,
+                    1.2239540219306946,
+                    1.2390191555023191,
+                    1.2205292582511902,
+                    1.21018785238266,
+                    1.2131755352020264,
+                    1.2177029848098757
+                  ],
+                  "samples_per_run": [
+                    7,
+                    7,
+                    7
+                  ]
+                }
+              ]
+            }
+          ],
+          "compiled": {
+            "debug_assertions": false,
+            "glam_scalar_math": false,
+            "target_features": {
+              "bf16": true,
+              "dotprod": true,
+              "fp16": true,
+              "i8mm": true,
+              "neon": true
+            }
+          },
+          "params": {
+            "exactness_measured_at": 1048576,
+            "loops": [
+              "M4-rotate"
+            ],
+            "order_seed": 20261117,
+            "sample_ms": 20,
+            "samples": 7,
+            "seed": 20261117,
+            "sizes": [
+              16,
+              1024,
+              65536,
+              1048576
+            ],
+            "timed": "all",
+            "warmup_ms": 300
+          },
+          "variant": "apple-m2"
+        },
+        "timed": "all"
+      }
+    ]
+  },
+  "seconds": {
+    "build_cooldown_and_wait": 72.321309333,
+    "run": 54.121118
+  },
+  "settings": {
+    "allow_compilers": true,
+    "compilers": [
+      "rustc",
+      "cargo",
+      "clippy-driver"
+    ],
+    "cooldown_seconds": 60,
+    "listed_processes": 7,
+    "load_limit_percent": 400,
+    "poll_seconds": 10,
+    "thermal_pressure_limit": 0,
+    "tools": [
+      "xtask"
+    ],
+    "wait_limit_seconds": 0
+  },
+  "tree_changes": {
+    "end": [],
+    "start": []
+  },
+  "trial": false,
+  "wait": {
+    "load_percent_at_start": 190,
+    "quiet": true,
+    "waited_seconds": 0
+  }
+}

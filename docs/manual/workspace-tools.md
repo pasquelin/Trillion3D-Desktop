@@ -428,7 +428,8 @@ step does not stop the others: the script runs them all, prints `== <step>: pass
 | `2` | the command line was not understood, for instance a step that does not exist |
 
 Warnings are refused. The script sets `CARGO_BUILD_WARNINGS=deny`, so a warning from the
-compiler, Clippy or the documentation tool fails its step.
+compiler, Clippy, the documentation tool or Cargo's own lints, such as an unused
+dependency, fails its step.
 
 ### Default steps
 
