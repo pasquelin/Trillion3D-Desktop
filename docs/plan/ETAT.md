@@ -34,7 +34,7 @@ de P1 ne démarrent qu'après la validation de P0.
 |:---:|---------|--------|------|
 | 1 | `lot/P0-profilage` | 1, 2, 10 | **fusionné** le 2026-11-17 (commit `f829e93`, dans `main` avant DEC-089 ; `develop` en part), après trois tours de relecture complète, la conformité et les contrôles |
 | 2 | `lot/P0-outillage` | 3, 7 | **fusionné** le 2026-11-17 (commit `7c38233`), après trois tours de relecture complète, la conformité et les contrôles |
-| 3 | `lot/P0-mesures` | 4, 5, 6, 8, 11 | livré sur sa branche le 2026-11-17 (parti de `develop` au commit `b34c6ea`) : 61 résultats dans `bench/resultats/P0/`, fiche du banc `bench/temps-de-build/README.md` ; relecture complète en cours, premier tour : la configuration et les médianes sont justes, 19 corrections sur ce que la fiche en déduit |
+| 3 | `lot/P0-mesures` | 4, 5, 6, 8, 11 | livré sur sa branche le 2026-11-17 (parti de `develop` au commit `b34c6ea`) : 61 résultats dans `bench/resultats/P0/`, fiche du banc `bench/temps-de-build/README.md` ; relecture complète en trois tours, plafond atteint : 19 corrections, puis 16 (dont le script du banc, après quoi les séries publiées ont été reprises), puis 10 dernières chez son implémenteur ; conformité et fusion ensuite |
 | 4 | `lot/P0-ci` | 9 | **fusionné** le 2026-11-17 (commit `7962888`), juste après le lot 2, après trois tours de relecture complète, la conformité et les contrôles |
 
 Un arbre de travail part du dernier commit de `develop` (DEC-062, DEC-089) : ce qui n'y est pas
@@ -45,23 +45,32 @@ par défaut.
 
 ### Lot 3 : ce qui est mesuré
 
-C-1, médianes de 5 essais, commit `1703784`, machine de référence sur secteur et en mode
-haute performance, **mais pas au repos** (applications du mainteneur ouvertes, non
-fermées). Le squelette est vide : ce sont des lignes de base, pas une épreuve.
+C-1, médianes de 5 essais, commit `25c918e`, toolchain 1.99.1, séries lancées par la
+commande du banc (`bench/temps-de-build/measure.sh`). Machine de référence sur secteur, en
+mode haute performance, **mais pas au repos** : les applications du mainteneur étaient
+ouvertes et n'ont pas été fermées ; chaque série est partie sous une charge totale de
+400 %, après 10 à 170 s d'attente, et la charge est remontée jusqu'à 756 % autour de
+plusieurs séries. Le squelette est vide : ce sont des lignes de base, pas une épreuve.
 
 | Charge | À froid | Incrémental | Sans changement | Fichiers |
 |--------|--------:|------------:|----------------:|----------|
-| moteur : `cargo build` simple, aucun exécutable lié (ce que C-1 chronomètre) | 0,636 s | **0,103 s** | 0,059 s | `bench/resultats/P0/build-time-moteur-*.json` |
-| exemple : `-- --package p0-profilage --features instrumentation`, un exécutable lié | 4,048 s | 0,161 s | 0,027 s | `bench/resultats/P0/build-time-exemple-*.json` |
+| moteur : `cargo build` simple, aucun exécutable lié (ce que C-1 chronomètre) | 0,611 s | **0,110 s** | 0,057 s | `bench/resultats/P0/build-time-moteur-*.json` |
+| exemple : `-- --package p0-profilage --features instrumentation`, un exécutable lié | 4,454 s | 0,178 s | 0,030 s | `bench/resultats/P0/build-time-exemple-*.json` |
 
-C-1 est tenu (seuil : 5 s). La dispersion d'une série à l'autre est forte : sur les builds
-de moins d'une seconde, le même build à froid du moteur a donné de 0,48 à 0,64 s dans la
-nuit ; sur le build à froid de l'exemple, deux séries identiques ont différé de 8,4 %.
-Aucun choix ne repose sur un écart plus petit que cela. Choix sortis des mesures : éditeur de liens d'Apple, rien à configurer ; pas de
-Cranelift ; aucune liaison dynamique activée ; profil dev inchangé sauf les crates des
-scripts de build, compilées sans optimisation ; toolchain épinglée à 1.99.1 ; seul le
-plancher `apple-m1` activé. Détail, commandes et commits : `bench/temps-de-build/README.md`
-(dans la branche du lot jusqu'à sa fusion) et `docs/design/workspace.md`, §3.5.
+C-1 est tenu (seuil : 5 s). **Le bruit est fort**, et il est mesuré : entre séries
+identiques de la même nuit, les médianes diffèrent jusqu'à 16 % pour le build à froid de
+l'exemple, 11 % pour son incrémental, et de 21 à 34 % pour les builds du moteur, tous sous
+la seconde. Aucun écart plus petit ne se lit, et aucun choix ne repose sur un tel écart.
+Un seul gain du lot dépasse le bruit : les crates des scripts de build compilées sans
+optimisation (−29 % sur le build à froid de l'exemple).
+
+Choix sortis des mesures : éditeur de liens d'Apple, rien à configurer (`lld` ne lit pas le
+SDK de macOS 27) ; pas de Cranelift (nightly, plancher de CPU refusé, gain à froid non
+établi, perte en incrémental sur la charge du moteur) ; aucune liaison dynamique activée ;
+profil dev inchangé sauf les crates des scripts de build ; toolchain épinglée à 1.99.1 ;
+seul le plancher `apple-m1` activé. Détail, commandes et commits :
+`bench/temps-de-build/README.md` (dans la branche du lot jusqu'à sa fusion) et
+`docs/design/workspace.md`, §3.5.
 
 ### Lots 2 et 4 : ce qui est livré
 
@@ -414,6 +423,8 @@ d'agent qui attendaient ont été tranchés par le second questionnaire du 2026-
 | 2026-11-17 | Le mécanisme de sélection du niveau de CPU au lancement n'est pas livré en P0 : seul le plancher `apple-m1` est activé, et la recette d'un build au niveau de la machine est écrite. Recommandation du lot 3, à trancher en P7 : sur Apple, un seul exécutable au plancher et des noyaux choisis à l'exécution ; sur x86-64, un exécutable par niveau et un lanceur. | Brief P0, tâche 5 : « décrire le mécanisme de sélection ». Vérifié sur la machine : la détection à l'exécution répond juste sous macOS. C'est un écart à T-BUILD-2, déclaré dans le design. |
 | 2026-11-17 | La toolchain est épinglée à 1.99.1, la version de la machine de référence, et non à la stable du jour (1.100.0, sortie le 2026-11-12). | Brief P0, tâche 6. Cargo 1.100 change la disposition de son dossier de build, et les tests de l'outil de mesure n'ont tourné qu'avec 1.99 ; l'épinglage avance quand ils passent avec la nouvelle disposition, et les chiffres se refont alors. |
 | 2026-11-17 | Pas de cache de build partagé entre arbres de travail pour l'instant. | Mesure du lot 3 : le premier build d'un arbre neuf coûte moins d'une seconde pour le moteur, quatre pour l'exemple. La question se repose en P1 et se tranche avant P2, à l'arrivée des grosses dépendances. |
+| 2026-11-17 | Le verrou « un seul banc à la fois sur la machine » est tenu par la commande du banc (`bench/temps-de-build/measure.sh`), qui refuse aussi de partir quand un compilateur ou une mesure tourne, attend une machine calme et relève les conditions. Ses seuils sont des réglages : charge totale 400 %, attente 600 s. L'outil `cargo xtask build-time`, lancé directement, ne tient que le verrou de son dossier de build. | `bench/README.md` : un seul banc à la fois ; relecture complète du lot 3. La limite de 400 % est un raisonnement (quatre cœurs sur douze), pas une mesure. |
+| 2026-11-17 | Les séries publiées ont été reprises après la correction du script du banc au second tour de relecture, qui changeait la règle d'attente. Elles n'ont **pas** été reprises après les retouches du troisième tour (verrou, lecture des réglages, nettoyage). | `docs/agents/mesures.md` : « un chiffre sorti d'un banc corrigé depuis ne se publie pas ». Un relecteur a comparé les deux versions du script avec un faux `cargo` : pour une série lancée seule, mêmes refus, mêmes attentes, même relevé ; et aucune des 75 séries rangées n'en chevauche une autre. La règle prise à la lettre demanderait une reprise : une commande par série, si le mainteneur la veut. |
 
 ## Journal
 
