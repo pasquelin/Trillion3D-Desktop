@@ -78,9 +78,20 @@ files_matching() {
     printf '%s\n' "$all_files" | grep "$@" || true
 }
 
-# The extensions of the source files in a language that check 2 refuses (C and C++ are
-# refused by check 1).
-other_language_extensions='m|mm|swift|metal|wgsl|hlsl|glsl'
+# A pattern this script builds is checked before it is used: grep answers 2 to a pattern
+# it cannot read, and a search that cannot run would pass for a search that finds
+# nothing.
+valid_pattern() {
+    printf '' | grep -E -- "$1" > /dev/null 2>&1
+    [ "$?" -lt 2 ] && return 0
+    error "a pattern of this script is not a valid extended regular expression: $1"
+    return 1
+}
+
+# The extensions of the source files in a language that check 2 refuses, in any case (C
+# and C++ are refused by check 1): Objective-C, Swift, Metal, WGSL, HLSL, GLSL and the
+# stages of a shader written in GLSL, effect files.
+other_language_extensions='m|mm|swift|metal|wgsl|hlsl|hlsli|fx|glsl|vert|frag|comp|geom|tesc|tese'
 
 # All the code of the repository, wherever it is: crates, examples, benches, tools. The
 # results of the benches are data, not code. The source files of the languages that
@@ -104,8 +115,9 @@ title "2. Languages: Rust, and Slang for shaders"
 # language allowed besides Rust (docs/regles/04-stack-imposee.md, "Langage"). C and C++
 # are refused by check 1 already.
 before=$errors
-errors_from "source file in a language other than Rust or Slang (docs/regles/04-stack-imposee.md, \"Langage\"): " \
-    "$(files_matching -E "\\.($other_language_extensions)\$")"
+valid_pattern "\\.($other_language_extensions)\$" \
+    && errors_from "source file in a language other than Rust or Slang (docs/regles/04-stack-imposee.md, \"Langage\"): " \
+        "$(files_matching -iE "\\.($other_language_extensions)\$")"
 [ "$errors" -eq "$before" ] && printf 'ok\n'
 
 # ---------------------------------------------------------------------------
@@ -333,10 +345,28 @@ title "6. Vocabulary: no Unreal name in the engine"
 # documentation (docs/manual/).
 before=$errors
 names='unreal([^i]|$)|(^|[^a-z0-9])ue[45]([^a-z0-9]|$)|uobject|uclass|ustruct|uproperty|ufunction|blueprint|kismet|nanite|niagara|megalights|taskgraph|iostore|uasset|epicgames'
-# "lumen" is also a unit of light: it is refused only as the name of a system, in a text
-# as in a file name (`lumens.rs` passes, `lumen_scene.rs` does not).
+# "lumen" is also a unit of light: in a text, it is refused only as the name of a system.
 # "RHI" is Unreal's word for the GPU layer: it names nothing here (DEC-027).
 case_sensitive_names='Lumen[A-Z]|lumen_(scene|gi|card|probe|trace|reflection)|Rhi([^a-z]|$)|(^|[^A-Za-z])RHI([^A-Za-z]|$)|(^|[^A-Za-z])rhi([^a-z]|$)'
+# In a file or folder name, "lumen" is refused in any case unless an `s` follows it: the
+# unit, plural, passes (`lumens.rs`); `lumen.rs`, `lumen/`, `t3dd_lumen`, `LUMEN` do not.
+path_names="$names|lumen([^s]|\$)"
+valid_pattern "$names"
+valid_pattern "$case_sensitive_names"
+valid_pattern "$path_names"
+
+# Checks a filter, `$1`, a function that prints the lines of its argument it keeps: it
+# must keep every line of `$2`, and none of `$3`. `$4` says what the filter is. A filter
+# edited into blindness, or into a pattern grep cannot read, fails here on every run.
+filter_selftest() {
+    local kept missed
+    kept="$("$1" "$2")"
+    missed="$(printf '%s\n' "$2" | grep -vxF -e "$kept")"
+    [ -n "$missed" ] && { printf '%s\n' "$missed"; error "the $4 of this script no longer finds the lines above"; }
+    kept="$("$1" "$3")"
+    [ -n "$kept" ] && { printf '%s\n' "$kept"; error "the $4 of this script now finds the lines above, which it must let through"; }
+    return 0
+}
 
 # Prints the lines that hold a forbidden name in the files or folders of $2 (one per
 # line), searched with the grep options of $1: the names in any case, then the
@@ -350,12 +380,24 @@ names_in_files() {
 }
 
 # Prints the paths of $1 (one per line) whose name holds a forbidden name, in the order
-# of the list: the names in any case, and the case-sensitive ones.
+# of the list: the names of a path in any case, and the case-sensitive ones.
 names_in_paths() {
     [ -n "$1" ] || return 0
-    { printf '%s\n' "$1" | grep -niE "$names"; printf '%s\n' "$1" | grep -nE "$case_sensitive_names"; } \
+    { printf '%s\n' "$1" | grep -niE "$path_names"; printf '%s\n' "$1" | grep -nE "$case_sensitive_names"; } \
         | sort -t: -k1,1n -u | cut -d: -f2-
 }
+
+filter_selftest names_in_paths './crates/t3dd_lumen/src/lib.rs
+./crates/t3dd_ecs/src/lumen/mod.rs
+./crates/t3dd_ecs/src/lumen.rs
+./crates/t3dd_ecs/src/lumen_scene.rs
+./tools/LUMEN-notes.txt
+./tools/RhiDevice.txt
+./tools/nanite.txt
+./tools/unreal' './crates/t3dd_ecs/src/lumens.rs
+./crates/t3dd_ecs/src/illuminance.rs
+./crates/t3dd_ecs/src/unrealistic.rs
+./tools/rhino.txt' "file-name check"
 
 # The code, wherever it is: crates, examples, benches, tools, manifests. The sheets of
 # the benches (.md) and their results may cite Unreal, since that is where we compare.
@@ -396,66 +438,67 @@ done
 
 # The last branch finds the lint attribute `allow` (docs/regles/07-conventions-rust.md:
 # no `#[allow]`; `#[expect(..., reason = "...")]` stays allowed, and is not looked for).
-# It finds `allow(` at the start of a line or after `[` or `,`, blanks between:
-# `#[allow(`, `#![allow (`, `#[ allow(`, `#[cfg_attr(test, allow(` and a `cfg_attr` cut
-# over several lines, `allow(` alone at the start of its line. It lets through
+# It finds `allow(` or its raw form `r#allow(` at the start of a line or after `[` or
+# `,`, blanks between: `#[allow(`, `#![allow (`, `#[ allow(`, `#[r#allow(`,
+# `#[cfg_attr(test, allow(` and a `cfg_attr` cut over several lines, `allow(` alone at
+# the start of its line. It lets through
 # `x.allow(`, `path::allow(`, `fn allow(`, `disallow(`. It does not find an `allow` put
 # after a block comment in an attribute, or an `allow` cut from its `(` by a line break
 # (rustfmt joins them). It finds wrongly a function named `allow` called at the start of
 # a line or after a comma (`f(a, allow(b))`), or the same text inside a string: the gate
 # then fails on the safe side.
-escape_hatches='(^|[^A-Za-z0-9_])unsafe([^A-Za-z0-9_]|$)|transmute|static[[:space:]]+mut[[:space:]]|_unchecked[[:space:]]*\(|UnsafeCell|mem::forget|ManuallyDrop|\*(const|mut)[[:space:]]|(^|[[,])[[:space:]]*allow[[:space:]]*\('
+escape_hatches='(^|[^A-Za-z0-9_])unsafe([^A-Za-z0-9_]|$)|transmute|static[[:space:]]+mut[[:space:]]|_unchecked[[:space:]]*\(|UnsafeCell|mem::forget|ManuallyDrop|\*(const|mut)[[:space:]]|(^|[[,])[[:space:]]*(r#)?allow[[:space:]]*\('
+valid_pattern "$escape_hatches"
 
-# The pattern is tried first on lines it must find and lines it must let through: an edit
-# that blinds it fails here, on every run.
-must_find='#[allow(dead_code)]
+# The lines of $1 that hold an escape hatch.
+escape_hatch_lines() {
+    printf '%s\n' "$1" | grep -E "$escape_hatches"
+}
+
+filter_selftest escape_hatch_lines '#[allow(dead_code)]
 #![allow(unused)]
 #[ allow(dead_code)]
 #[allow (dead_code)]
+#[r#allow(dead_code)]
 #[cfg_attr(all(), allow(dead_code, reason = "probe"))]
+#[cfg_attr(test, r#allow(unused))]
 #![cfg_attr(test, allow(unused))]
     allow(dead_code, reason = "probe"),
 fn f() { unsafe { g() } }
 let x: u32 = std::mem::transmute(y);
 static mut COUNT: u32 = 0;
-let p: *const u8 = q;'
-must_let_through='#[expect(dead_code, reason = "probe")]
+let p: *const u8 = q;' '#[expect(dead_code, reason = "probe")]
 #[cfg_attr(test, expect(unused, reason = "probe"))]
 registry.disallow(x);
 policy.allow(x);
 rules::allow(x);
 fn allow(x: u8) {}
 let allowance = 1;
-fn not_unsafe_at_all() {}'
-r="$(printf '%s\n' "$must_find" | grep -vE "$escape_hatches")"
-[ -n "$r" ] && { printf '%s\n' "$r"; error "the escape-hatch pattern of this script no longer finds the lines above"; }
-r="$(printf '%s\n' "$must_let_through" | grep -E "$escape_hatches")"
-[ -n "$r" ] && { printf '%s\n' "$r"; error "the escape-hatch pattern of this script now finds the lines above, which it must let through"; }
+fn not_unsafe_at_all() {}' "escape-hatch pattern"
 
 # Prints the lines of the files of $3 (one per line) that match the pattern $1, as
 # "<file>:<line number>:<text>", leaving out the comment lines: those whose text starts
-# with $2 after blanks. One search for all the files.
+# with $2 after blanks. One search for all the files, then one awk that reads the list,
+# an empty line, and the lines found: the file of a line is the shortest prefix, up to a
+# colon, that names a file of the list. Its cost follows the lines found.
 lines_matching() {
-    local pattern="$1" comment_line="^[0-9]+:[[:space:]]*$2" list="$3" matches line path rest
+    local pattern="$1" comment="$2" list="$3"
     [ -n "$list" ] || return 0
-    matches="$(printf '%s\n' "$list" | tr '\n' '\0' | xargs -0 grep -HnE "$pattern" 2>/dev/null)"
-    [ -n "$matches" ] || return 0
-    while IFS= read -r line; do
-        # The file is the shortest prefix, up to a colon, that names a file of the list.
-        path=""
-        rest="$line"
-        while :; do
-            case "$rest" in *:*) ;; *) path=""; break ;; esac
-            path="$path${rest%%:*}"
-            rest="${rest#*:}"
-            case "$nl$list$nl" in *"$nl$path$nl"*) break ;; esac
-            path="$path:"
-        done
-        if [ -n "$path" ] && [[ $rest =~ $comment_line ]]; then
-            continue
-        fi
-        printf '%s\n' "$line"
-    done <<< "$matches"
+    { printf '%s\n\n' "$list"; printf '%s\n' "$list" | tr '\n' '\0' | xargs -0 grep -HnE "$pattern" 2>/dev/null; } \
+        | COMMENT_MARK="$comment" LC_ALL=C awk '
+            BEGIN { listing = 1; comment_line = "^[0-9]+:[ \t\r\f\v]*" ENVIRON["COMMENT_MARK"] }
+            listing { if ($0 == "") listing = 0; else listed[$0] = 1; next }
+            {
+                rest = $0; path = ""; found = 0
+                while ((i = index(rest, ":")) > 0) {
+                    path = path substr(rest, 1, i - 1)
+                    rest = substr(rest, i + 1)
+                    if (path in listed) { found = 1; break }
+                    path = path ":"
+                }
+                if (found && rest ~ comment_line) next
+                print
+            }'
 }
 
 if [ -d crates ]; then
@@ -489,25 +532,28 @@ r="$(lines_matching "$escape_hatches" // "$(files_matching -E '\.rs$' | grep -vE
 # `--allow` or `--cap-lints` among the flags it gives the compiler (`rustflags`, or an
 # environment variable it sets). Comment lines are left out.
 lowered_lints='(^|[^A-Za-z0-9_-])(-A|--allow|--cap-lints)'
+valid_pattern "$lowered_lints"
 r="$(lines_matching "$lowered_lints" '#' "$(files_matching -E '(^|/)\.cargo/config(\.toml)?$')")"
 [ -n "$r" ] && { printf '%s\n' "$r" | head -20; error "lint level lowered in a Cargo configuration (-A, --allow or --cap-lints)"; }
 
 # Lints of the manifests. A member of the workspace takes the workspace's lints and sets
-# none of its own: its `[lints]` table, written as a table, holds `workspace = true` and nothing else, and it
-# has no `[lints.*]` table nor a `lints` key elsewhere. The boundary crates are left to
-# their review (DEC-086): their `unsafe` needs a level of their own. A project with a
-# `[workspace]` of its own (a bench outside the workspace) has lints of its own, on
-# purpose: it declares them, and `unsafe_code` is "forbid" or "deny" there. The root
-# manifest, which sets the workspace's lints, and the results of the benches are not read.
+# none of its own: its `[lints]` table, written as a table, holds `workspace = true` and
+# nothing else, and it has no `[lints.*]` table nor a `lints` key elsewhere. The boundary
+# crates are left to their review (DEC-086): their `unsafe` needs a level of their own.
+# A project with a `[workspace]` of its own (a bench outside the workspace) has lints of
+# its own, on purpose: it declares them, and `unsafe_code` is "forbid" or "deny" for its
+# code, in `[lints.rust]`, or in `[workspace.lints.rust]` with `[lints] workspace = true`.
+# The root manifest, which sets the workspace's lints, and the results of the benches are
+# not read. A header in double brackets (`[[bench]]`) opens a table like any other.
 blank_or_comment='^[[:space:]]*(#.*)?$'
-table_header='^[[:space:]]*\[([^]]*)\][[:space:]]*(#.*)?$'
+table_header='^[[:space:]]*\[\[?([^]]*)\]\]?[[:space:]]*(#.*)?$'
 workspace_true='^[[:space:]]*workspace[[:space:]]*=[[:space:]]*true[[:space:]]*(#.*)?$'
 lints_key='^[[:space:]]*"?lints"?[[:space:]]*[.=]'
 unsafe_code_kept='^[[:space:]]*(rust\.)?unsafe_code[[:space:]]*=[[:space:]]*("(forbid|deny)"|\{.*level[[:space:]]*=[[:space:]]*"(forbid|deny)")'
 
 # Reports what is wrong with the lints of the manifest $1, if anything.
 manifest_lints_fault() {
-    local line table="" own_workspace="" lints_table="" inherits="" own_keys="" kept=""
+    local line table="" own_workspace="" lints_table="" inherits="" own_keys="" kept="" kept_by_workspace=""
     while IFS= read -r line || [ -n "$line" ]; do
         if [[ $line =~ $table_header ]]; then
             table="${BASH_REMATCH[1]//[[:space:]]/}"
@@ -526,10 +572,13 @@ manifest_lints_fault() {
         fi
         if [[ $line =~ $unsafe_code_kept ]]; then
             case "$table:${BASH_REMATCH[1]}" in
-                lints.rust:|workspace.lints.rust:|lints:rust.|workspace.lints:rust.) kept=yes ;;
+                lints.rust:|lints:rust.) kept=yes ;;
+                workspace.lints.rust:|workspace.lints:rust.) kept_by_workspace=yes ;;
             esac
         fi
     done < "$1"
+    # The workspace's lints apply to the project's own code only through the inheritance.
+    [ -n "$kept_by_workspace" ] && [ -n "$inherits" ] && kept=yes
     if [ -n "$own_workspace" ]; then
         [ -n "$lints_table" ] && [ -n "$kept" ] && return 0
         error "$1: a project outside the workspace declares its lints, with unsafe_code at \"forbid\" or \"deny\""

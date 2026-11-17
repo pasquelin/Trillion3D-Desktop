@@ -185,9 +185,11 @@ esac
 
 # Writes `$1` with a backslash before each character a basic regular expression of sed
 # reads as special, and before `#`, the separator of the scripts below: the value is then
-# matched as it is written. The replacements are fixed words, with no `&` or `\`.
+# matched as it is written. The replacements are fixed words, with no `&` or `\`. sed runs
+# in the C locale, here and below: the values and the text are matched as bytes, and a
+# byte that is not UTF-8 does not stop it.
 sed_literal() {
-  printf '%s\n' "$1" | sed 's/[[\\.*^$#]/\\&/g'
+  printf '%s\n' "$1" | LC_ALL=C sed 's/[[\\.*^$#]/\\&/g'
 }
 
 # The sed scripts of the two functions below, built once: the values they hide do not
@@ -203,13 +205,13 @@ user_script="s#$(sed_literal "$results_folder")#<results folder>#g;${home_script
 
 # Writes its input with the home directory and the user's name hidden.
 hide_home() {
-  sed -e "${home_script}s#^##"
+  LC_ALL=C sed -e "${home_script}s#^##"
 }
 
 # Writes its input with the results folder hidden too: what goes into the files of the
 # series, which are read without that folder. One sed for the three.
 hide_user() {
-  sed -e "${user_script}s#^##"
+  LC_ALL=C sed -e "${user_script}s#^##"
 }
 
 # A masking that fails would leave the files of the series empty or cut: it stops the
@@ -287,10 +289,18 @@ mkdir -p "$results_folder" || exit 2
 
 # Stops the series (exit status 5) when hiding the paths in a file of the series failed:
 # `$1` is the exit status of the masking, `$2` what the file is, `$3` its path, `$4` what
-# follows for the series.
+# follows for the series. The file is named under `<results folder>`, as elsewhere. With
+# `$5` set to `remove`, the file is removed: nothing was measured, and the series can be
+# run again under the same name.
 stop_unless_hidden() {
   [ "$1" -eq 0 ] && return 0
-  echo "measure.sh: hiding the paths in the $2 failed: $3 is incomplete$4" >&2
+  local shown="<results folder>/${3##*/}"
+  if [ "${5:-}" = remove ]; then
+    rm -f "$3"
+    echo "measure.sh: hiding the paths in the $2 failed: $shown is removed$4" >&2
+  else
+    echo "measure.sh: hiding the paths in the $2 failed: $shown is incomplete$4" >&2
+  fi
   exit 5
 }
 
@@ -323,7 +333,7 @@ snapshot() {
   pmset -g | grep -i powermode
   snapshot before
 } 2>&1 | hide_user > "$conditions"
-stop_unless_hidden "${PIPESTATUS[1]}" conditions "$conditions" "; nothing measured"
+stop_unless_hidden "${PIPESTATUS[1]}" conditions "$conditions" "; nothing measured" remove
 
 start=$(date +%s)
 (cd "$root" && exec cargo xtask build-time "$measure" --output "$result" "$@") 2>&1 \
