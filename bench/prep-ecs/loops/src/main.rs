@@ -535,8 +535,8 @@ const ABSENT: &[(&str, &str, &str)] = &[
     ),
     (
         "A7",
-        "hecs",
-        "on our workers (`loops/src/pool.rs`): a `'static` task cannot hold a batch of `iter_batched` (it borrows the query); the form of the switch on persistent workers is measured on a pool of its own (`iter-batched-pool`, a `bevy_tasks::TaskPool` apart), and by the queries on `&World` in A1 to A3",
+        "hecs, on our workers (`loops/src/pool.rs`)",
+        "a `'static` task cannot hold a batch of `iter_batched` (it borrows the query); the form of the switch on persistent workers is measured on a pool of its own (`iter-batched-pool`, a `bevy_tasks::TaskPool` apart), and by the queries on `&World` in A1 to A3",
     ),
     (
         "all",

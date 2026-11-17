@@ -742,7 +742,7 @@ pub fn change_cases(
         cases.push(case(
             "bevy_ecs",
             "commands-batch",
-            "its command queue: the additions by one `Commands::insert_batch` (which takes its list by value, `'static`: the list kept behind an `Arc`, read by an iterator over it, nothing copied), the removals by `remove` per entity; applied by `CommandQueue::apply`",
+            "its command queue: the additions by one `Commands::insert_batch` (which takes its list by value, `'static`: the list kept behind an `Arc`, read by an iterator that holds it and an index, nothing copied), the removals by `remove` per entity; applied by `CommandQueue::apply`",
             changes(
                 (w, es, bevy_ecs::world::CommandQueue::default()),
                 count,
@@ -753,7 +753,7 @@ pub fn change_cases(
                         if add {
                             // The list shared, not copied: an atomic increment.
                             let list = Arc::clone(es);
-                            commands.insert_batch((0..list.len()).map(move |i| list[i]));
+                            commands.insert_batch(SharedList { list, at: 0 });
                         } else {
                             for &(e, _) in es.iter() {
                                 commands.entity(e).remove::<Mass>();
@@ -796,6 +796,32 @@ pub fn change_cases(
     }
     Ok(cases)
 }
+
+/// A list shared behind an `Arc`, given by value one element after another: what an API that
+/// takes its iterator by value and `'static` reads, without the list being copied.
+struct SharedList<T> {
+    list: Arc<[T]>,
+    at: usize,
+}
+
+impl<T: Copy> Iterator for SharedList<T> {
+    type Item = T;
+
+    #[inline]
+    fn next(&mut self) -> Option<T> {
+        let x = *self.list.get(self.at)?;
+        self.at += 1;
+        Some(x)
+    }
+
+    #[inline]
+    fn size_hint(&self) -> (usize, Option<usize>) {
+        let left = self.list.len().saturating_sub(self.at);
+        (left, Some(left))
+    }
+}
+
+impl<T: Copy> ExactSizeIterator for SharedList<T> {}
 
 // --- A5: creations and destructions in steady state ------------------------------------------
 
@@ -1354,8 +1380,11 @@ pub fn memory(candidate: &str, n: usize, seed: u64, rule: ChunkRule) -> Result<V
         "t0" => resident_with(&worlds::t0(&pop, Shape::Living))?,
         "t1" => resident_with(&worlds::t1_reserved(&pop, rule)?)?,
         "t1b" => {
-            let (w, handles) = worlds::t1_reserved(&pop, rule)?;
-            resident_with(&(CellWorld::from_world(w), handles))?
+            let (mut w, handles) = worlds::t1_reserved(&pop, rule)?;
+            // `from_world` drops the archetypes, which a whole world of T1-B keeps: they stay
+            // alive beside the cells while the memory is read, as in T1.
+            let archetypes = std::mem::take(&mut w.archetypes);
+            resident_with(&(CellWorld::from_world(w), archetypes, handles))?
         }
         "bevy_ecs" => resident_with(&worlds::bevy_batch(&pop))?,
         "hecs" => resident_with(&worlds::hecs_batch(&pop))?,
@@ -1371,7 +1400,8 @@ pub fn memory(candidate: &str, n: usize, seed: u64, rule: ChunkRule) -> Result<V
         "filled": match candidate {
             "bevy_ecs" | "hecs" => "World::spawn_batch: the columns reserved once, exactly",
             "t0" => "the drawn Vecs copied, exactly",
-            _ => "World::reserve, then spawn per entity: the entity table, the archetype's list of entities and its lists of chunks reserved once, exactly; the chunks of a fixed capacity",
+            "t1" => "World::reserve, then spawn per entity: the entity table, the archetype's list of entities and its lists of chunks reserved once, exactly; the chunks of a fixed capacity",
+            _ => "as T1, then its stores and chunks put behind cells; its archetypes (with their lists of entities) kept alive beside them, as a whole world of T1-B keeps them",
         },
     }))
 }
@@ -1449,6 +1479,22 @@ mod tests {
             assert_eq!(readers.len(), 4);
             run_and_check(&mut readers, 3);
         }
+    }
+
+    #[test]
+    fn a_shared_list_gives_each_element_once_and_its_exact_size() {
+        let list: Arc<[u32]> = (10..15).collect();
+        let mut it = SharedList {
+            list: Arc::clone(&list),
+            at: 0,
+        };
+        assert_eq!(it.len(), 5);
+        assert_eq!(it.next(), Some(10));
+        assert_eq!(it.size_hint(), (4, Some(4)));
+        assert_eq!(it.collect::<Vec<_>>(), [11, 12, 13, 14]);
+        let mut done = SharedList { list, at: 5 };
+        assert_eq!(done.next(), None);
+        assert_eq!(done.size_hint(), (0, Some(0)));
     }
 
     #[test]
