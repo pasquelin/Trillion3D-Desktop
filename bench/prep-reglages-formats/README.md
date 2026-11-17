@@ -169,12 +169,16 @@ La demande compare le programme avec `serde_json` et `toml_edit` au programme av
 que `serde_json` n'emploie jamais : l'écriture d'un flottant en texte (`Display` de `f64`, par
 `toml_writer`), la lecture d'un flottant (`str::parse`), et une table de hachage à graine
 aléatoire (celle d'`IndexMap`) ; `serde_json` a son propre écrivain de flottants (`zmij`), son
-propre lecteur et des `BTreeMap`. Vus à l'essai à blanc (pas une mesure), ces morceaux pèsent
-environ 32 Kio dans le fichier du programme avec `serde_json` seul (environ 38 Kio de
-sections) ; avec eux dans la base, ce que `toml_edit` ajoute baisse d'environ 34,5 Kio en
-taille des sections, et de 16 Kio (une page) en taille du fichier. Sans la base, ils sont
-comptés contre `toml_edit` alors qu'un jeu qui lit des réglages, ou fait quoi que ce soit
-avec des flottants et des tables, les a déjà : un jeu livré n'est pas `serde_json` seul.
+propre lecteur et des `BTreeMap`. Vus à l'essai à blanc (pas une mesure : le cinquième essai,
+sur le commit `5e65120`, l'arbre propre, lancé depuis la racine par
+`cargo run --manifest-path bench/prep-reglages-formats/Cargo.toml --target-dir
+target/bench/prep-reglages-formats -- --trial --output <fichier>`), ces morceaux pèsent
+33 200 o dans le fichier du programme avec `serde_json` seul (38 699 o de sections) ; avec eux
+dans la base, ce que `toml_edit` ajoute baisse de 35 293 o en taille des sections, et de
+16 672 o en taille du fichier (une page de 16 Kio, plus 288 o de la fin du fichier). Sans la
+base, ils sont comptés contre `toml_edit` alors qu'un jeu qui lit des réglages, ou fait quoi
+que ce soit avec des flottants et des tables, les a déjà : un jeu livré n'est pas `serde_json`
+seul.
 
 Le programme minimal a donc une option `common-std` : avant les candidates, il lit un flottant
 depuis le texte du fichier de l'utilisateur, l'écrit en texte, et compte les mots du fichier
@@ -484,6 +488,8 @@ trois builds du programme mesuré, chacun avec l'option `simd` du `toml_parser` 
 (`describe`), les huit ensembles de F5 et les seize builds de F6. Un quatrième essai, après
 les corrections du deuxième tour (mêmes défauts, la machine pas au repos, environ 2 min 20 s),
 a montré le verdict de la règle 2 rendu sur le chiffre sans la base commune, et le chiffre sur
-la base commune publié à côté, sans verdict. Les tailles de ces essais ne sont pas publiées
-ici, hors l'ordre de grandeur de la base commune (voir « F6 : la base commune ») : ce ne sont
-pas des mesures.
+la base commune publié à côté, sans verdict. Un cinquième essai, après les corrections du
+troisième tour, sur le commit `5e65120` et l'arbre propre (mêmes défauts, la machine pas au
+repos, environ 2 min), a redonné les mêmes tailles de F6 que les deux précédents, et les mêmes
+chiffres de la règle 2 que le quatrième. Les tailles de ces essais ne sont pas publiées ici,
+hors celles de la base commune (voir « F6 : la base commune ») : ce ne sont pas des mesures.
