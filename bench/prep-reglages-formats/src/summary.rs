@@ -289,24 +289,34 @@ pub fn rules(
     };
     // F6 against `serde_json` alone, the letter of the demand; the figures on the common part
     // of the standard library beside, without a verdict (README of the bench).
-    let of_set = |set: &str, base: &str, field: &str| {
-        sizes["sets"]
+    // What the build of `set` on `base` adds to `serde_json` alone: in the file, in its sections.
+    let of_set = |set: &str, base: &str| {
+        let one = sizes["sets"]
             .as_array()
             .into_iter()
             .flatten()
             .find(|s| s["set"] == set)
-            .and_then(|s| s[base][field].as_i64())
+            .map(|s| &s[base]);
+        let added = |field: &str| one.and_then(|o| o[field].as_i64());
+        (
+            added("bytes_added_to_serde_json_alone"),
+            added("section_bytes_added_to_serde_json_alone"),
+        )
     };
     let added_by = |set: &str, base: &str| {
+        let (bytes, sections) = of_set(set, base);
         json!({
-            "bytes_added_by_toml_edit": of_set(set, base, "bytes_added_to_serde_json_alone"),
-            "section_bytes_added_by_toml_edit": of_set(set, base, "section_bytes_added_to_serde_json_alone"),
+            "bytes_added_by_toml_edit": bytes,
+            "section_bytes_added_by_toml_edit": sections,
         })
     };
-    let mut f6_judged = added_by(F6_TOML_EDIT, F6_JUDGED_BASE);
-    let added = f6_judged["bytes_added_by_toml_edit"].as_i64();
-    f6_judged["budget_bytes"] = json!(BUDGET_F6_BYTES);
-    f6_judged["within_budget"] = json!(added.map(|a| a <= BUDGET_F6_BYTES as i64));
+    let (judged_bytes, judged_sections) = of_set(F6_TOML_EDIT, F6_JUDGED_BASE);
+    let f6_judged = json!({
+        "bytes_added_by_toml_edit": judged_bytes,
+        "section_bytes_added_by_toml_edit": judged_sections,
+        "budget_bytes": BUDGET_F6_BYTES,
+        "within_budget": judged_bytes.map(|a| a <= BUDGET_F6_BYTES as i64),
+    });
     let f3_of = |result: Option<&Value>| {
         result.map_or(Value::Null, |r| {
             let id = r["cases"]
@@ -445,6 +455,10 @@ mod tests {
             "set": "serde_json+toml_edit",
             "with_common_std": { "bytes_added_to_serde_json_alone": 140 * 1024 },
             "without_common_std": { "bytes_added_to_serde_json_alone": 160 * 1024 },
+        }, {
+            "set": "serde_json+toml_edit-no-simd",
+            "with_common_std": { "bytes_added_to_serde_json_alone": 120 * 1024 },
+            "without_common_std": { "bytes_added_to_serde_json_alone": 130 * 1024 },
         }]});
         let r = rules(
             [Some(&base), None, Some(&base)],
@@ -460,6 +474,7 @@ mod tests {
         let r2 = &r["rule_2_user_file_of_a_shipped_game"];
         let judged = &r2["f6_judged_without_common_std"];
         assert_eq!(judged["bytes_added_by_toml_edit"], 160 * 1024);
+        assert_eq!(judged["budget_bytes"], 153600);
         assert_eq!(judged["within_budget"], false);
         let information = &r2["f6_with_common_std_no_verdict"];
         assert_eq!(information["bytes_added_by_toml_edit"], 140 * 1024);
@@ -469,6 +484,13 @@ mod tests {
         assert_eq!(no_simd["f1"][0]["median_ns"], 1.5e6);
         assert!(no_simd["f1"][0].get("median_within_budget").is_none());
         assert!(no_simd["f3"].get("median_within_budget").is_none());
+        let no_simd_judged = &no_simd["f6_without_common_std"];
+        assert_eq!(no_simd_judged["bytes_added_by_toml_edit"], 130 * 1024);
+        assert!(no_simd_judged.get("within_budget").is_none());
+        assert_eq!(
+            no_simd["f6_with_common_std"]["bytes_added_by_toml_edit"],
+            120 * 1024
+        );
         let other = rules([Some(&base), None, None], &[], &sizes, &[], 30);
         let f3 = &other["rule_2_user_file_of_a_shipped_game"]["f3_toml_edit"];
         assert_eq!(f3["median_within_budget"], Value::Null);

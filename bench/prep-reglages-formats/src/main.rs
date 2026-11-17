@@ -709,8 +709,8 @@ impl PrepReglagesFormats {
         Ok(json!({
             "cpu": self.floor_cpu,
             "size": "bytes: the length of the file, which the linker lays out in whole pages of 16 KiB; section_bytes: the sections of its segments, from `size -m`, to the byte",
-            "without_common_std": "each set does only its candidates' work: against serde_json alone, the letter of the demand, which the rule 2 reads",
-            "with_common_std": "each set also does what a game already takes from the standard library (a float read and written as text, a hash map with a random seed): for information, no rule reads these",
+            (summary::F6_JUDGED_BASE): "each set does only its candidates' work: against serde_json alone, the letter of the demand, which the rule 2 reads",
+            (summary::F6_INFORMATION_BASE): "each set also does what a game already takes from the standard library (a float read and written as text, a hash map with a random seed): for information, no rule reads these",
             "sets": sets,
         }))
     }
