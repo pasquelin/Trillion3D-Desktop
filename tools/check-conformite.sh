@@ -292,10 +292,9 @@ r="$(lister | grep -E '\.rs$' | grep -vE '^\./crates/' | echappatoires_de)"
 # ---------------------------------------------------------------------------
 titre "7. Licences"
 
-# La version de cargo-deny est épinglée à un seul endroit : le workflow de la CI.
-version_deny="$(sed -n 's/^[[:space:]]*CARGO_DENY_VERSION:[[:space:]]*\([0-9][0-9.]*\).*/\1/p' \
-    .github/workflows/ci.yml 2>/dev/null | head -1)"
-installer_deny="cargo install cargo-deny --version ${version_deny:-<voir .github/workflows/ci.yml>} --locked"
+# La version de cargo-deny est épinglée à un seul endroit, le workflow de la CI, et lue
+# à un seul endroit, tools/check.sh : la commande d'installation vient de lui.
+installer_deny="$(tools/check.sh --cargo-deny-install)"
 
 if command -v cargo-deny >/dev/null 2>&1; then
     if sortie_deny="$(cargo deny check licenses sources 2>&1)"; then

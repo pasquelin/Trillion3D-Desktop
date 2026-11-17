@@ -4,9 +4,13 @@
 # restate the command lines.
 #
 # Usage:
-#   tools/check.sh              run every step; report at the end the ones that failed
-#   tools/check.sh <step>...    run only the named steps, in the order given
+#   tools/check.sh              run the default steps; report at the end the ones that
+#                               failed
+#   tools/check.sh <step>...    run only the named steps, in the order given, on-demand
+#                               steps included
 #   tools/check.sh --help       list the steps
+#   tools/check.sh --cargo-deny-install
+#                               print the command that installs the pinned cargo-deny
 #
 # A failed step does not stop the others. The exit status is 0 when every step run
 # passed, 1 when one failed, 2 when the command line is not understood.
@@ -23,8 +27,28 @@ cd "$root" || exit 2
 # the `rustflags` of .cargo/config.toml and does not change what is compiled.
 export CARGO_BUILD_WARNINGS=deny
 
-# The steps, in the order a full run takes them.
-all_steps="fmt clippy clippy-all-features test test-all-features doc conformity deny advisories crate-graph release"
+# The steps a run without argument takes, in this order. They are what a lot passes
+# before its merge: none of them depends on data that changes without a commit.
+default_steps="fmt clippy clippy-all-features test test-all-features doc conformity deny crate-graph release"
+
+# Steps that run only when named. `advisories` reads live data, the advisory database
+# and the registry, through the network: an advisory published on an unrelated
+# dependency, or a tree without network, would block a lot. The CI runs it in a job of
+# its own.
+on_demand_steps="advisories"
+
+# The file that pins the version of cargo-deny, written once there.
+pinned_in=.github/workflows/ci.yml
+
+# Prints the command that installs the cargo-deny version the CI pins. The value may be
+# written bare or between single or double quotes. tools/check-conformite.sh asks for
+# this line too (`--cargo-deny-install`): one reading of the version.
+cargo_deny_install_command() {
+    local version
+    version="$(sed -n "s/^[[:space:]]*CARGO_DENY_VERSION:[[:space:]]*[\"']\{0,1\}\([0-9][0-9.]*\)[\"']\{0,1\}[[:space:]]*\(#.*\)\{0,1\}$/\1/p" \
+        "$pinned_in" 2>/dev/null | head -1)"
+    printf 'cargo install cargo-deny --version %s --locked\n' "${version:-<see $pinned_in>}"
+}
 
 # Features: a feature is additive and compiles on the three systems. What belongs to one
 # platform goes through `cfg`, not through a feature. So the workspace builds with every
@@ -52,8 +76,8 @@ step() {
             description="tests, every feature on, without xtask"
             set -- cargo test --workspace --all-features --exclude xtask ;;
         doc)
-            description="documentation of the workspace's crates, warnings refused"
-            set -- cargo doc --workspace --no-deps ;;
+            description="documentation of the workspace's crates, every feature on, warnings refused"
+            set -- cargo doc --workspace --no-deps --all-features ;;
         conformity)
             description="rules of the project (licences and sources included)"
             set -- tools/check-conformite.sh ;;
@@ -75,21 +99,31 @@ step() {
     esac
     case "$action" in
         describe) printf '%-20s %s\n%-20s %s\n' "$name" "$description" "" "$*" ;;
-        run) "$@" ;;
+        run)
+            if [ "$1" = cargo ] && [ "$2" = deny ] && ! command -v cargo-deny >/dev/null 2>&1; then
+                printf 'cargo-deny is missing. Install the pinned version: %s\n' \
+                    "$(cargo_deny_install_command)" >&2
+                return 1
+            fi
+            "$@" ;;
     esac
 }
 
 usage() {
-    printf 'Usage: tools/check.sh [--help] [<step>...]\n\n'
-    printf 'Without a step, runs them all. Steps:\n\n'
-    for step_name in $all_steps; do
+    printf 'Usage: tools/check.sh [--help | --cargo-deny-install | <step>...]\n\n'
+    printf 'Without a step, runs the default steps:\n\n'
+    for step_name in $default_steps; do
+        step "$step_name" describe
+    done
+    printf '\nRun only when named (live data, network):\n\n'
+    for step_name in $on_demand_steps; do
         step "$step_name" describe
     done
 }
 
 # Reads the command line before running anything: a misspelt step fails at once.
 if [ "$#" -eq 0 ]; then
-    requested="$all_steps"
+    requested="$default_steps"
 else
     requested=""
     for argument in "$@"; do
@@ -97,9 +131,13 @@ else
             -h|--help|help)
                 usage
                 exit 0 ;;
+            --cargo-deny-install)
+                cargo_deny_install_command
+                exit 0 ;;
         esac
         if ! step "$argument" describe >/dev/null; then
-            printf 'unknown step `%s`. Steps: %s\n' "$argument" "$all_steps" >&2
+            printf 'unknown step `%s`. Steps: %s %s\n' "$argument" "$default_steps" \
+                "$on_demand_steps" >&2
             exit 2
         fi
         requested="$requested $argument"
