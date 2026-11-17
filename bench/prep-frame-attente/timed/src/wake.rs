@@ -472,7 +472,7 @@ mod tests {
             let (sender, receiver) = sync_channel::<()>(1);
             let (shared, pair) = (&shared, &pair);
             let mut seen = Seen::default();
-            let given = &mut seen;
+            let written = &mut seen;
             let done = thread::scope(|scope| {
                 let conductor = scope.spawn(move || {
                     conduct(
@@ -482,7 +482,7 @@ mod tests {
                         shared,
                         (pair, &receiver),
                         Duration::from_millis(100),
-                        given,
+                        written,
                     )
                 });
                 while shared.ready.0.load(Ordering::Acquire) != 0 {

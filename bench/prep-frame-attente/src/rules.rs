@@ -26,6 +26,9 @@ const FULL_LOAD_P99_NS: f64 = 1_000_000.0;
 const B1_LATENCY_P99_NS: f64 = 50_000.0;
 const B1_COST_ASLEEP_NS: f64 = 1_000.0;
 const B1_COST_AWAKE_NS: f64 = 50.0;
+/// Q-W4: the noise rule of the demand (DEC-103): a gap is read only past this many times the
+/// larger interquartile range of the two.
+const NOISE_IQRS: f64 = 2.0;
 /// Q-W5: the time threshold of C-5 (`frame.md` §3.10): 1 ms of CPU per second.
 const C5_CPU_NS_PER_SECOND: f64 = 1_000_000.0;
 /// Q-W7: the publication of 10⁶ entities on the frame workers.
@@ -286,13 +289,10 @@ fn q_w3(b: &Value) -> Value {
     let cost_asleep = all_at_most(&asleep, &cost, B1_COST_ASLEEP_NS);
     let cost_awake = all_at_most(&awake, &cost, B1_COST_AWAKE_NS);
     // The states of the rule B1 did not run in: any one missing, and the rule is not measured.
-    let missing: Vec<Value> = WAKER_STATES
-        .iter()
-        .flat_map(|w| CONDUCTOR_STATES.iter().map(move |c| (w, c)))
-        .filter(|(w, c)| {
-            !b1.iter()
-                .any(|s| s["waker"] == **w && s["conductor"] == **c)
-        })
+    let lacks: Vec<Value> = WAKER_STATES
+        .into_iter()
+        .flat_map(|w| CONDUCTOR_STATES.into_iter().map(move |c| (w, c)))
+        .filter(|&(w, c)| !b1.iter().any(|s| s["waker"] == w && s["conductor"] == c))
         .map(|(w, c)| json!({ "waker": w, "conductor": c }))
         .collect();
     let figures: Vec<Value> = b1
@@ -310,12 +310,12 @@ fn q_w3(b: &Value) -> Value {
     json!({
         "rule": "B1 kept if its latency p99 <= 50 us and its cost on the waker's side <= 1 us conductor asleep, <= 50 ns awake; beyond, the design wakes less and publishes the figure",
         "figures": figures,
-        "missing": missing,
+        "missing": lacks,
         "latency_p99_at_most_50_us": latency,
         "cost_asleep_at_most_1_us": cost_asleep,
         "cost_awake_at_most_50_ns": cost_awake,
         "holds": match (latency, cost_asleep, cost_awake) {
-            (Some(l), Some(s), Some(w)) if missing.is_empty() => json!(l && s && w),
+            (Some(l), Some(s), Some(w)) if lacks.is_empty() => json!(l && s && w),
             _ => Value::Null,
         },
     })
@@ -331,7 +331,7 @@ fn means_verdict(b1: (f64, f64), other: (f64, f64), tick: Option<f64>) -> &'stat
     let within_a_tick = tick.is_some_and(|t| iqr1 == 0.0 && iqr == 0.0 && gap <= t);
     if (m1 <= 0.0 && m <= 0.0) || within_a_tick {
         "below the clock's resolution"
-    } else if gap <= 2.0 * iqr1.max(iqr) {
+    } else if gap <= NOISE_IQRS * iqr1.max(iqr) {
         "in the noise"
     } else if m1 < m {
         "B1 cheaper"

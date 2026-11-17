@@ -342,14 +342,15 @@ Comment le banc lit chaque règle :
   que si toutes les plus petites sont connues pour manquer la règle.
 - **Q-W3** : la latence p99 lue conducteur endormi, réveilleur inoccupé et occupé ; le coût,
   la moyenne moins la paire d'horloge, dans les quatre états. Les états sont des réglages :
-  il manque à B1 un des quatre (`missing`), et la réponse est « non mesurée » (`null`).
+  s'il manque à B1 un des quatre (listés dans `missing`), la réponse est « non mesurée »
+  (`null`).
 - **Q-W4** : le verdict se lit sur les moyennes moins l'horloge, qui n'ont pas le biais du
   pas : « sous la résolution de l'horloge » quand les deux sont à zéro ou en dessous, ou
   quand aucune médiane ne bouge (écarts interquartiles nuls) et que les moyennes ne
   s'écartent que d'un pas au plus ; sinon « dans le bruit » (DEC-103) quand les moyennes ne
   s'écartent que de deux fois le plus grand des deux écarts interquartiles au plus ; sinon la
-  plus basse. Les médianes et leurs écarts interquartiles sont publiés à côté. Le banc ne peut pas dire si B2 prend un verrou dans le
-  cas mesuré : il donne son coût.
+  plus basse. Les médianes et leurs écarts interquartiles sont publiés à côté. Le banc ne
+  peut pas dire si B2 prend un verrou dans le cas mesuré : il donne son coût.
 - **Q-W5** : CPU du processus par seconde, réveils par seconde (`CSW`), et le coût d'un
   réveil, (CPU − CPU sans échéance) ÷ (réveils − réveils sans échéance), par période ; ce
   coût est `null` quand la période ne coûte pas plus que « aucune », ou qu'elle n'a pas, sur
@@ -423,7 +424,8 @@ essai (il tient à la définition du p99,9 : un échantillon sur mille ; écrit 
 sont figées par le commit, comme les bornes des tirages de `prep-maths`, chacune écrite dans
 le résultat (paragraphe suivant) ; la ligne de cache de 128 octets où vivent les valeurs
 partagées (celle des cœurs de la machine de référence, le double de la plupart des autres :
-jamais trop petite) ; les constantes du générateur (SplitMix64) et du calcul de charge (celles du générateur MMIX de Knuth).
+jamais trop petite) ; les constantes du générateur (SplitMix64) et du calcul de charge
+(celles du générateur MMIX de Knuth).
 
 ### Constantes de la charge
 
@@ -588,7 +590,6 @@ pour chaque question (Q-W1 liste les 12 échéances et grilles de la règle qui 
 W1 ; Q-W3 ne liste aucun état manquant ; la règle de Q-W7 écrit la cadence de son réglage) ;
 et que le JSON a tous ses champs. Q-W4 y a lu ses huit comparaisons (B2 et B3 face à B1,
 dans les quatre états) « dans le bruit » : sur 200 réveils, les moyennes moins l'horloge
-s'écartent de 3 à 327 ns, sous deux fois les écarts interquartiles (84 à 2 000 ns). Ce n'est
-pas une mesure. La machine n'était pas au repos (d'autres sessions travaillaient : charge de
-241 % avant le lancement, 224 % après) : aucun de ses chiffres n'est une mesure, aucun n'est
-publié.
+s'écartent de 3 à 327 ns, sous deux fois les écarts interquartiles (84 à 2 000 ns). La
+machine n'était pas au repos (d'autres sessions travaillaient : charge de 241 % avant le
+lancement, 224 % après) : aucun de ses chiffres n'est une mesure, aucun n'est publié.
