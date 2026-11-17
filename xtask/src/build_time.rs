@@ -56,7 +56,7 @@ pub(crate) use self::layout::{IGNORE_FILE, IGNORE_TEXT};
 use self::layout::{Layout, Output};
 use self::probe::{Modification, Probe};
 use self::result::{Compiled, Outcome, ResultDocument, Trial, Trials};
-use crate::cli::MODIFIED_CRATE_OPTION;
+use crate::cli::{BUILD_TIME_COMMAND, MODIFIED_CRATE_OPTION};
 use crate::error::{Error, Result};
 use crate::json::Value;
 use crate::provenance::Provenance;
@@ -81,6 +81,10 @@ pub const DEFAULT_MODIFIED_CRATE: &str = "t3dd_engine";
 /// Where a measure works, under the target directory of the workspace, unless
 /// `--build-dir` says otherwise.
 pub const DEFAULT_BUILD_SUBDIRECTORY: &str = "xtask/build-time";
+
+/// What names a timed build: its log is `trial-<number>`, its messages say `trial
+/// <number>`.
+const TRIAL_STEP: &str = "trial";
 
 /// Name of the log of the untimed build that adds the probe function.
 const PROBE_STEP: &str = "probe";
@@ -256,7 +260,8 @@ fn publish(
 
 /// Writes one line of progress.
 fn announce(progress: &mut dyn Write, line: fmt::Arguments<'_>) -> Result<()> {
-    writeln!(progress, "build-time: {line}").map_err(Error::io("write", "the progress stream"))
+    writeln!(progress, "{BUILD_TIME_COMMAND}: {line}")
+        .map_err(Error::io("write", "the progress stream"))
 }
 
 /// The error for a build that did work its measure does not allow.
@@ -355,13 +360,13 @@ fn run_trials<'w>(
     let count = builder.options.trials;
     Trials::run(count, |index| {
         prepare(index, &mut *watch)?;
-        let duration = builder.timed_build(&format!("trial-{index}"))?;
+        let duration = builder.timed_build(&format!("{TRIAL_STEP}-{index}"))?;
         let rebuilt = watch.rebuilt_since_last_look();
-        let compiled = check(&format!("trial {index}"), &*watch, &rebuilt)?;
+        let compiled = check(&format!("{TRIAL_STEP} {index}"), &*watch, &rebuilt)?;
         let (seconds, milliseconds) = (duration.as_secs(), duration.subsec_millis());
         announce(
             progress,
-            format_args!("trial {index}/{count}: {seconds}.{milliseconds:03} s"),
+            format_args!("{TRIAL_STEP} {index}/{count}: {seconds}.{milliseconds:03} s"),
         )?;
         Ok(Trial { duration, compiled })
     })

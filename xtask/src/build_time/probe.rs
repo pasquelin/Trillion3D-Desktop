@@ -5,6 +5,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 use super::Options;
+use super::builder::LIBRARY_KINDS;
 use super::layout::Layout;
 use crate::error::{Error, Result};
 use crate::workspace::{Member, Workspace};
@@ -12,9 +13,9 @@ use crate::workspace::{Member, Workspace};
 /// Name of the function the incremental measure adds to the modified crate.
 const PROBE_FUNCTION: &str = "xtask_build_time_probe";
 
-/// Kinds of Cargo target that can hold the probe function, in order of preference.
-/// A procedural-macro crate cannot: it exports nothing but its macros.
-const PROBE_TARGET_KINDS: [&str; 6] = ["lib", "rlib", "dylib", "cdylib", "staticlib", "bin"];
+/// Kind of Cargo target of a binary: it holds the probe function when the crate has no
+/// library. A procedural-macro crate cannot: it exports nothing but its macros.
+const BINARY_KIND: &str = "bin";
 
 /// Which crate the incremental measure modifies, and where.
 #[derive(Debug)]
@@ -78,14 +79,19 @@ pub(super) fn names(workspace: &Workspace, indices: &[usize]) -> Vec<String> {
 }
 
 /// The root source file of the target of a crate that can hold the probe function.
+///
+/// A library is preferred, then a binary.
 fn probe_file(member: &Member) -> Option<&Path> {
-    PROBE_TARGET_KINDS.iter().find_map(|wanted| {
-        member
-            .targets
-            .iter()
-            .find(|target| target.kinds.iter().any(|kind| kind == wanted))
-            .map(|target| target.source.as_path())
-    })
+    LIBRARY_KINDS
+        .iter()
+        .chain([&BINARY_KIND])
+        .find_map(|wanted| {
+            member
+                .targets
+                .iter()
+                .find(|target| target.kinds.iter().any(|kind| kind == wanted))
+                .map(|target| target.source.as_path())
+        })
 }
 
 /// A path of the workspace, relative to its root. Both come from the same description

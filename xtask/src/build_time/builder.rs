@@ -35,8 +35,13 @@ const TEST_QUALIFIER: &str = "test";
 /// What a label says of a build script.
 const BUILD_SCRIPT_QUALIFIER: &str = "build script";
 
-/// Kinds of Cargo target that are a library: a unit of one is named by its crate alone.
-const LIBRARY_KINDS: [&str; 6] = ["lib", "rlib", "dylib", "cdylib", "staticlib", "proc-macro"];
+/// Kinds of Cargo target that are a library other crates link: a unit of one is named by
+/// its crate alone, and the probe function of the incremental measure can be written in it.
+pub(super) const LIBRARY_KINDS: [&str; 5] = ["lib", "rlib", "dylib", "cdylib", "staticlib"];
+
+/// Kind of Cargo target of a procedural-macro crate: a library too, built for the machine
+/// that builds.
+const PROC_MACRO_KIND: &str = "proc-macro";
 
 /// What starts the identifier of a package that lives at a path, as Cargo writes it. Any
 /// other package comes from a registry or a repository, where two versions of it can be
@@ -263,7 +268,10 @@ fn units_of(messages: &str) -> Result<Vec<Unit>> {
             label(package, package_name, &[BUILD_SCRIPT_QUALIFIER])
         } else {
             let mut qualifiers: Vec<&str> = Vec::new();
-            if !kinds.iter().any(|kind| LIBRARY_KINDS.contains(kind)) {
+            if !kinds
+                .iter()
+                .any(|kind| LIBRARY_KINDS.contains(kind) || *kind == PROC_MACRO_KIND)
+            {
                 qualifiers.extend(&kinds);
             }
             // A test target already says it is a test.
@@ -508,6 +516,8 @@ mod tests {
             artifact(new, "dep", "lib", false),
             // An integration test says once that it is a test.
             artifact(leaf, "flow", "test", true),
+            // A procedural-macro crate is a library.
+            artifact(leaf, "macros", "proc-macro", false),
             // Build scripts are named by their package, wherever it lives.
             artifact(leaf, "build-script-build", "custom-build", false),
             artifact(
@@ -538,6 +548,7 @@ mod tests {
                 "dep 1.0.0",
                 "dep 2.1.0",
                 "flow (test)",
+                "macros",
                 "leaf (build script)",
                 "alpha (build script)",
                 "beta (build script)",

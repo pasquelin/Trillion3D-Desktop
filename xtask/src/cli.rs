@@ -119,8 +119,9 @@ pub fn usage() -> String {
     ]
     .concat();
     format!(
-        "Workspace tooling. Every command runs without interaction and answers in JSON on\n\
-         standard output; progress and errors go to standard error.\n\
+        "Workspace tooling. Every command runs without interaction. The measures and the\n\
+         check answer in JSON on standard output, the help in text; progress and errors go\n\
+         to standard error.\n\
          \n\
          Usage:\n\
          \x20 cargo {TOOL_ALIAS} {BUILD_TIME_COMMAND} <{measures}> [options] [{CARGO_ARGUMENTS_SEPARATOR} <cargo build arguments>]\n\
@@ -369,9 +370,9 @@ fn parse_trials(text: &str) -> Result<NonZeroUsize> {
 ///
 /// Every option that takes a value is written as one word, `--name=value`: a value that
 /// starts like an option is read back as a value. The home directory `home` is written as
-/// a label in each word, before the word is quoted: the label is then quoted with it. The output file is left out: it does
-/// not change what is measured, and a replay that wrote to it would overwrite the result
-/// it replays.
+/// a label in each word, before the word is quoted: the label is then quoted with it. The
+/// output file is left out: it does not change what is measured, and a replay that wrote
+/// to it would overwrite the result it replays.
 pub fn replay_command(options: &Options, build_directory: &str, home: Option<&Path>) -> String {
     let valued = |option: &str, value: &str| format!("{option}{INLINE_VALUE_SEPARATOR}{value}");
     let mut words = vec![
@@ -546,6 +547,8 @@ mod tests {
     #[test]
     fn documents_every_option_measure_and_default() {
         let usage = usage();
+        // The help says that it alone answers in text.
+        assert!(usage.contains("the help in text"), "{usage}");
         for measure in Measure::ALL {
             assert!(usage.contains(measure.name()), "{}", measure.name());
         }

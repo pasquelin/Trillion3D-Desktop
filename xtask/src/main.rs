@@ -5,8 +5,9 @@
 //! - `crate-graph` verifies that the crates form layers, that nothing depends in a
 //!   circle, and that no crate depends on a path where no member of the workspace lives.
 //!
-//! Every command runs from a terminal without interaction and answers in JSON on standard
-//! output. Progress and errors go to standard error. The exit statuses are those
+//! Every command runs from a terminal without interaction. The measures and the check
+//! answer in JSON on standard output, the help in text. Progress and errors go to
+//! standard error. The exit statuses are those
 //! `error.rs` declares, which the help lists.
 //!
 //! The tool has no dependency. It is a member of the workspace, though not a default one:
