@@ -1,0 +1,489 @@
+//! Part D: the memory throughput of the processor, on the two passes the design sizes in
+//! bytes (`frame.md` §3.9). Plain arithmetic of the standard library, no logic of the engine.
+//!
+//! - D1: read two state arrays in structure-of-arrays form (previous and last: positions in
+//!   `f64`, rotations and scales in `f32`, 52 bytes per entity each), write a third (40 bytes:
+//!   the position in `f32`, the rotation, the scale), by interpolating between the two.
+//! - D2: read 56 bytes per entity (the same state, and a 4-byte index), write one record of 64
+//!   bytes aligned on 16 per entity (index, flags, the position split in a high and a low
+//!   `f32` part, rotation, scale, padding) into preallocated buffers.
+//!
+//! On `t` threads, the entities are split into `t` disjoint ranges, one per thread, in
+//! `std::thread::scope`. The threads live for a whole series: between two passes they spin on a
+//! counter, no lock; the main thread takes the first range and times each sample from the
+//! release of its first pass to the end of the last range of its last pass.
+
+use crate::nanos;
+use crate::params::Reader;
+use crate::stats::{self, Rng};
+use serde_json::{Value, json};
+use std::hint::black_box;
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::thread;
+use std::time::{Duration, Instant};
+
+/// The state of an entity, in columns: 24 + 16 + 12 = 52 bytes per entity.
+struct States {
+    position: [Vec<f64>; 3],
+    rotation: [Vec<f32>; 4],
+    scale: [Vec<f32>; 3],
+}
+
+/// D2's input: a state and an index, 56 bytes per entity.
+struct Source {
+    state: States,
+    index: Vec<u32>,
+}
+
+/// One record of D2: 64 bytes, aligned on 16.
+#[repr(C, align(16))]
+#[derive(Clone, Copy, Default, PartialEq, Debug)]
+struct Record {
+    index: u32,
+    flags: u32,
+    high: [f32; 3],
+    low: [f32; 3],
+    rotation: [f32; 4],
+    scale: [f32; 3],
+    reserve: u32,
+}
+
+const STATE_BYTES: u64 = 52;
+const OUTPUT_BYTES: u64 = 40;
+const SOURCE_BYTES: u64 = 56;
+const RECORD_BYTES: u64 = 64;
+
+impl States {
+    /// `n` states drawn from `rng`: positions within ±10 km, unit rotations, scales in
+    /// [0.5, 2].
+    fn drawn(n: usize, rng: &mut Rng) -> Self {
+        let mut s = States {
+            position: std::array::from_fn(|_| Vec::with_capacity(n)),
+            rotation: std::array::from_fn(|_| Vec::with_capacity(n)),
+            scale: std::array::from_fn(|_| Vec::with_capacity(n)),
+        };
+        for _ in 0..n {
+            for column in &mut s.position {
+                column.push((rng.unit() - 0.5) * 20_000.0);
+            }
+            let q: [f64; 4] = std::array::from_fn(|_| rng.unit() - 0.5);
+            let length = q.iter().map(|x| x * x).sum::<f64>().sqrt().max(1e-6);
+            for (column, x) in s.rotation.iter_mut().zip(q) {
+                column.push((x / length) as f32);
+            }
+            for column in &mut s.scale {
+                column.push((0.5 + 1.5 * rng.unit()) as f32);
+            }
+        }
+        s
+    }
+}
+
+/// D1's output in columns, one range of it: position, rotation, scale.
+type Columns<'a> = [&'a mut [f32]; 10];
+
+/// D1 on the entities `lo..lo + out.len()`.
+fn interpolate(previous: &States, last: &States, lo: usize, out: &mut Columns, alpha: f32) {
+    let n = out[0].len();
+    let a = f64::from(alpha);
+    for ((o, p), l) in out[..3]
+        .iter_mut()
+        .zip(&previous.position)
+        .zip(&last.position)
+    {
+        let (p, l) = (&p[lo..lo + n], &l[lo..lo + n]);
+        for ((o, p), l) in o[..n].iter_mut().zip(p).zip(l) {
+            *o = (p + (l - p) * a) as f32;
+        }
+    }
+    let pr: [&[f32]; 4] = std::array::from_fn(|k| &previous.rotation[k][lo..lo + n]);
+    let lr: [&[f32]; 4] = std::array::from_fn(|k| &last.rotation[k][lo..lo + n]);
+    let [_, _, _, ox, oy, oz, ow, ..] = out;
+    let (ox, oy, oz, ow) = (&mut ox[..n], &mut oy[..n], &mut oz[..n], &mut ow[..n]);
+    for i in 0..n {
+        let dot =
+            pr[0][i] * lr[0][i] + pr[1][i] * lr[1][i] + pr[2][i] * lr[2][i] + pr[3][i] * lr[3][i];
+        let sign = if dot < 0.0 { -1.0 } else { 1.0 };
+        let q = [0, 1, 2, 3].map(|k| pr[k][i] + (sign * lr[k][i] - pr[k][i]) * alpha);
+        let inverse = 1.0 / (q[0] * q[0] + q[1] * q[1] + q[2] * q[2] + q[3] * q[3]).sqrt();
+        ox[i] = q[0] * inverse;
+        oy[i] = q[1] * inverse;
+        oz[i] = q[2] * inverse;
+        ow[i] = q[3] * inverse;
+    }
+    for ((o, p), l) in out[7..].iter_mut().zip(&previous.scale).zip(&last.scale) {
+        let (p, l) = (&p[lo..lo + n], &l[lo..lo + n]);
+        for ((o, p), l) in o[..n].iter_mut().zip(p).zip(l) {
+            *o = p + (l - p) * alpha;
+        }
+    }
+}
+
+/// D2 on the entities `lo..lo + out.len()`.
+fn publish(source: &Source, lo: usize, out: &mut [Record]) {
+    let n = out.len();
+    let s = &source.state;
+    let [px, py, pz] = &s.position;
+    let (px, py, pz) = (&px[lo..lo + n], &py[lo..lo + n], &pz[lo..lo + n]);
+    let r: [&[f32]; 4] = std::array::from_fn(|k| &s.rotation[k][lo..lo + n]);
+    let c: [&[f32]; 3] = std::array::from_fn(|k| &s.scale[k][lo..lo + n]);
+    let index = &source.index[lo..lo + n];
+    for (i, record) in out.iter_mut().enumerate() {
+        let p = [px[i], py[i], pz[i]];
+        let high = p.map(|v| v as f32);
+        *record = Record {
+            index: index[i],
+            flags: 0,
+            high,
+            low: [0, 1, 2].map(|k| (p[k] - f64::from(high[k])) as f32),
+            rotation: [r[0][i], r[1][i], r[2][i], r[3][i]],
+            scale: [c[0][i], c[1][i], c[2][i]],
+            reserve: 0,
+        };
+    }
+}
+
+/// `n` entities split into `t` ranges as even as can be: the first `n % t` take one more.
+fn ranges(n: usize, t: usize) -> Vec<(usize, usize)> {
+    let (base, extra) = (n / t, n % t);
+    let mut lo = 0;
+    (0..t)
+        .map(|k| {
+            let len = base + usize::from(k < extra);
+            let range = (lo, len);
+            lo += len;
+            range
+        })
+        .collect()
+}
+
+/// Cuts `slice` into consecutive pieces of the given lengths.
+fn cut<'a, T>(mut slice: &'a mut [T], lengths: &[(usize, usize)]) -> Vec<&'a mut [T]> {
+    let mut pieces = Vec::with_capacity(lengths.len());
+    for &(_, len) in lengths {
+        let (head, tail) = slice.split_at_mut(len);
+        pieces.push(head);
+        slice = tail;
+    }
+    pieces
+}
+
+/// A value alone on its cache line (see `wake.rs`).
+#[repr(align(128))]
+struct Line(AtomicU64);
+
+/// How a series is timed.
+struct Plan {
+    samples: u64,
+    sample: Duration,
+    warmup: Duration,
+}
+
+/// What a series gives: ns per pass, one per sample, and the passes of a sample.
+struct Timed {
+    ns_per_pass: Vec<f64>,
+    passes_per_sample: u64,
+}
+
+/// Times `kernel` over the chunks, one thread per chunk, the main thread on the first.
+fn timed<C: Send>(
+    chunks: Vec<(usize, C)>,
+    kernel: &(dyn Fn(usize, &mut C, f32) + Sync),
+    plan: &Plan,
+) -> Timed {
+    let go = Line(AtomicU64::new(0));
+    let done = Line(AtomicU64::new(0));
+    let quit = AtomicBool::new(false);
+    let helpers = chunks.len() as u64 - 1;
+    let mut chunks = chunks.into_iter();
+    let Some((lo0, mut first)) = chunks.next() else {
+        return Timed {
+            ns_per_pass: Vec::new(),
+            passes_per_sample: 0,
+        };
+    };
+    thread::scope(|scope| {
+        for (lo, mut chunk) in chunks {
+            let (go, done, quit) = (&go, &done, &quit);
+            scope.spawn(move || {
+                let mut seen = 0;
+                loop {
+                    let asked = go.0.load(Ordering::Acquire);
+                    if asked == seen {
+                        if quit.load(Ordering::Acquire) {
+                            break;
+                        }
+                        std::hint::spin_loop();
+                        continue;
+                    }
+                    while seen < asked {
+                        kernel(lo, &mut chunk, black_box(0.375));
+                        black_box(&mut chunk);
+                        seen += 1;
+                        done.0.fetch_add(1, Ordering::AcqRel);
+                    }
+                }
+            });
+        }
+        let mut issued = 0u64;
+        let mut passes = |count: u64| {
+            let start = Instant::now();
+            for _ in 0..count {
+                issued += 1;
+                go.0.store(issued, Ordering::Release);
+                kernel(lo0, &mut first, black_box(0.375));
+                black_box(&mut first);
+                while done.0.load(Ordering::Acquire) < issued * helpers {
+                    std::hint::spin_loop();
+                }
+            }
+            start.elapsed()
+        };
+        // Warm-up by doubling batches, until it has lasted its time; its pace sets the passes of
+        // a sample.
+        let (mut batch, mut spent, mut warmed) = (1u64, Duration::ZERO, 0u64);
+        while spent < plan.warmup {
+            spent += passes(batch);
+            warmed += batch;
+            batch *= 2;
+        }
+        let per_pass = spent.as_secs_f64() / warmed.max(1) as f64;
+        // At least one pass; the quotient of two finite positive numbers, rounded up.
+        let passes_per_sample = (plan.sample.as_secs_f64() / per_pass.max(1e-12))
+            .ceil()
+            .max(1.0) as u64;
+        let ns_per_pass = (0..plan.samples)
+            .map(|_| nanos(passes(passes_per_sample)) as f64 / passes_per_sample as f64)
+            .collect();
+        quit.store(true, Ordering::Release);
+        Timed {
+            ns_per_pass,
+            passes_per_sample,
+        }
+    })
+}
+
+/// The data of one size.
+struct Data {
+    previous: States,
+    last: States,
+    out: [Vec<f32>; 10],
+    source: Source,
+    records: Vec<Record>,
+}
+
+impl Data {
+    fn new(n: usize, rng: &mut Rng) -> Self {
+        let previous = States::drawn(n, rng);
+        let last = States::drawn(n, rng);
+        // The index is a whole number below `n`, which a u32 holds for every size the command
+        // accepts.
+        let index = (0..n)
+            .map(|i| u32::try_from(i).unwrap_or(u32::MAX))
+            .collect();
+        Data {
+            source: Source {
+                state: States::drawn(n, rng),
+                index,
+            },
+            previous,
+            last,
+            out: std::array::from_fn(|_| vec![0.0; n]),
+            records: vec![Record::default(); n],
+        }
+    }
+
+    /// One series of `pass` on `threads` threads.
+    fn series(&mut self, pass: &str, threads: usize, plan: &Plan) -> Timed {
+        let n = self.records.len();
+        let split = ranges(n, threads);
+        if pass == "D1" {
+            let mut columns: Vec<Vec<&mut [f32]>> = self
+                .out
+                .iter_mut()
+                .map(|c| cut(c.as_mut_slice(), &split))
+                .collect();
+            let chunks: Vec<(usize, Columns)> = split
+                .iter()
+                .enumerate()
+                .map(|(k, &(lo, _))| {
+                    let cols: Columns = std::array::from_fn(|c| std::mem::take(&mut columns[c][k]));
+                    (lo, cols)
+                })
+                .collect();
+            let (previous, last) = (&self.previous, &self.last);
+            timed(
+                chunks,
+                &|lo, cols: &mut Columns, alpha| interpolate(previous, last, lo, cols, alpha),
+                plan,
+            )
+        } else {
+            let pieces = cut(self.records.as_mut_slice(), &split);
+            let chunks: Vec<(usize, &mut [Record])> =
+                split.iter().map(|&(lo, _)| lo).zip(pieces).collect();
+            let source = &self.source;
+            timed(
+                chunks,
+                &|lo, out: &mut &mut [Record], _| publish(source, lo, out),
+                plan,
+            )
+        }
+    }
+}
+
+/// Bytes read and written by one pass over one entity.
+fn bytes(pass: &str) -> (u64, u64) {
+    if pass == "D1" {
+        (2 * STATE_BYTES, OUTPUT_BYTES)
+    } else {
+        (SOURCE_BYTES, RECORD_BYTES)
+    }
+}
+
+pub fn run(r: &Reader) -> Result<(Value, Value), String> {
+    let passes = r.texts("passes")?;
+    if let Some(bad) = passes.iter().find(|p| *p != "D1" && *p != "D2") {
+        return Err(format!("unknown pass '{bad}'"));
+    }
+    let sizes = r.wholes("sizes")?;
+    let threads = r.wholes("threads")?;
+    if sizes.contains(&0) || threads.contains(&0) || passes.is_empty() {
+        return Err("part D needs passes, sizes and thread counts above zero".into());
+    }
+    let runs = r.whole("runs")?.max(1);
+    let samples = r.whole("samples")?;
+    let sample = Duration::from_millis(r.whole("sample_ms")?);
+    let warmup = Duration::from_millis(r.whole("warmup_ms")?);
+    let mut rng = Rng::new(r.whole("seed")?);
+    let to_usize = |v: u64| usize::try_from(v).map_err(|e| e.to_string());
+    let mut out = Vec::new();
+    let mut raw = Vec::new();
+    for &n in &sizes {
+        let mut data = Data::new(to_usize(n)?, &mut rng);
+        let cases: Vec<(&str, u64)> = passes
+            .iter()
+            .flat_map(|p| threads.iter().map(move |&t| (p.as_str(), t)))
+            .collect();
+        let mut gathered: Vec<(Vec<f64>, Vec<u64>)> = vec![(Vec::new(), Vec::new()); cases.len()];
+        for run in 0..runs {
+            for k in rng.order(cases.len()) {
+                let (pass, t) = cases[k];
+                eprintln!("D: {pass}, n = {n}, {t} threads, run {run}");
+                let plan = Plan {
+                    // The samples of a run: the first runs take one more when it does not divide.
+                    samples: samples / runs + u64::from(run < samples % runs),
+                    sample,
+                    warmup,
+                };
+                let timed = data.series(pass, to_usize(t)?, &plan);
+                gathered[k].0.extend(timed.ns_per_pass);
+                gathered[k].1.push(timed.passes_per_sample);
+            }
+        }
+        let mut medians: Vec<(f64, f64)> = Vec::new();
+        for ((pass, t), (mut ns, per_sample)) in cases.iter().zip(gathered) {
+            raw.push(json!({ "pass": pass, "n": n, "threads": t, "ns_per_pass": ns }));
+            ns.sort_by(f64::total_cmp);
+            let summary = stats::summary(&ns);
+            let median = stats::quantile(&ns, 0.5);
+            medians.push((median, summary["iqr"].as_f64().unwrap_or(0.0)));
+            let (read, written) = bytes(pass);
+            out.push(json!({
+                "pass": pass,
+                "n": n,
+                "threads": t,
+                "ns_per_pass": summary,
+                "passes_per_sample": per_sample,
+                "bytes_read_per_pass": read * n,
+                "bytes_written_per_pass": written * n,
+                "bytes_per_second_at_median": if median > 0.0 { ((read + written) * n) as f64 * 1e9 / median } else { 0.0 },
+            }));
+        }
+        // Where the throughput stops rising: the fewest threads whose median time per pass is in
+        // the noise of the best one.
+        for pass in &passes {
+            let of_pass: Vec<usize> = (0..cases.len()).filter(|&k| cases[k].0 == pass).collect();
+            let Some(&best) = of_pass
+                .iter()
+                .min_by(|&&a, &&b| medians[a].0.total_cmp(&medians[b].0))
+            else {
+                continue;
+            };
+            let mut by_threads = of_pass.clone();
+            by_threads.sort_by_key(|&k| cases[k].1);
+            let flat = by_threads.iter().find(|&&k| {
+                stats::noise_verdict(medians[k].0, medians[k].1, medians[best].0, medians[best].1)
+                    == "in the noise"
+            });
+            out.push(json!({
+                "pass": pass,
+                "n": n,
+                "fastest_threads": cases[best].1,
+                "fewest_threads_in_the_noise_of_the_fastest": flat.map(|&k| cases[k].1),
+            }));
+        }
+        black_box(&data.out);
+        black_box(&data.records);
+    }
+    Ok((
+        json!({
+            "bytes_per_entity": {
+                "D1": { "read": 2 * STATE_BYTES, "written": OUTPUT_BYTES },
+                "D2": { "read": SOURCE_BYTES, "written": RECORD_BYTES },
+            },
+            "record_size": std::mem::size_of::<Record>(),
+            "record_align": std::mem::align_of::<Record>(),
+            "series": out,
+        }),
+        json!(raw),
+    ))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_record_is_64_bytes_aligned_on_16() {
+        assert_eq!(std::mem::size_of::<Record>() as u64, RECORD_BYTES);
+        assert_eq!(std::mem::align_of::<Record>(), 16);
+    }
+
+    #[test]
+    fn the_ranges_cover_every_entity_once() {
+        assert_eq!(ranges(10, 3), vec![(0, 4), (4, 3), (7, 3)]);
+        assert_eq!(ranges(2, 4), vec![(0, 1), (1, 1), (2, 0), (2, 0)]);
+    }
+
+    #[test]
+    fn every_thread_count_writes_the_same_output() {
+        let plan = Plan {
+            samples: 1,
+            sample: Duration::from_micros(10),
+            warmup: Duration::from_micros(10),
+        };
+        let mut data = Data::new(1001, &mut Rng::new(5));
+        data.series("D1", 1, &plan);
+        data.series("D2", 1, &plan);
+        let (out, records) = (data.out.clone(), data.records.clone());
+        for t in [2, 3, 8] {
+            data.out.iter_mut().for_each(|c| c.fill(0.0));
+            data.records.fill(Record::default());
+            let timed = data.series("D1", t, &plan);
+            assert_eq!(timed.ns_per_pass.len(), 1);
+            data.series("D2", t, &plan);
+            assert_eq!(data.out, out, "{t}");
+            assert_eq!(data.records, records, "{t}");
+        }
+        // The output is the interpolation: unit rotations, positions between the two states.
+        let i = 500;
+        let q: f32 = (3..7).map(|c| out[c][i] * out[c][i]).sum();
+        assert!((q - 1.0).abs() < 1e-5);
+        let (p, l) = (data.previous.position[0][i], data.last.position[0][i]);
+        assert!((f64::from(out[0][i]) - (p + (l - p) * 0.375)).abs() < 1e-2);
+        let r = records[i];
+        assert_eq!(r.index, 500);
+        let x = data.source.state.position[0][i];
+        assert!((f64::from(r.high[0]) + f64::from(r.low[0]) - x).abs() < 1e-6);
+    }
+}

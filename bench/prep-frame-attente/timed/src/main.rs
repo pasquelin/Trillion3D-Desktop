@@ -1,0 +1,120 @@
+//! The timed program of the preparatory bench `prep-frame-attente`, for one part and one launch.
+//! The bench's command (`bench/prep-frame-attente/`) owns the settings and their defaults,
+//! builds this program, and runs it part by part (part A once per load, part C once per period);
+//! launched alone, it is not a measure.
+//!
+//! ```text
+//! prep-frame-attente-timed --describe
+//! prep-frame-attente-timed --part waits|wakes|memory --params <json> --output <file> --raw <file>
+//! prep-frame-attente-timed --part sleeper --params <json>
+//! ```
+//!
+//! `--describe` prints what the build was compiled for. `--output` receives the summary of the
+//! part, `--raw` every sample. The sleeper (part C) talks with the command on its standard
+//! input and output (`sleeper.rs`).
+
+mod load;
+mod memory;
+mod params;
+mod sleeper;
+mod stats;
+mod waits;
+mod wake;
+
+use params::Reader;
+use serde_json::{Value, json};
+use std::process::ExitCode;
+use std::time::Duration;
+
+/// A duration in whole nanoseconds; a duration past 584 years is held at the largest.
+pub fn nanos(d: Duration) -> u64 {
+    u64::try_from(d.as_nanos()).unwrap_or(u64::MAX)
+}
+
+/// The CPU time of the calling thread.
+pub fn thread_cpu() -> Result<Duration, String> {
+    cpu_time::ThreadTime::try_now()
+        .map(|t| t.as_duration())
+        .map_err(|e| format!("thread CPU time: {e}"))
+}
+
+/// What this build was compiled for.
+fn compiled() -> Value {
+    json!({
+        "debug_assertions": cfg!(debug_assertions),
+        "target_features": {
+            "neon": cfg!(target_feature = "neon"),
+            "bf16": cfg!(target_feature = "bf16"),
+            "i8mm": cfg!(target_feature = "i8mm"),
+        },
+        "spin_sleep_default": {
+            "native_accuracy_ns": spin_sleep::SpinSleeper::default().native_accuracy_ns(),
+            "spin_strategy": format!("{:?}", spin_sleep::SpinSleeper::default().spin_strategy()),
+        },
+        "available_parallelism": std::thread::available_parallelism().map(usize::from).ok(),
+    })
+}
+
+fn arguments() -> Result<Vec<(String, String)>, String> {
+    let mut args = std::env::args().skip(1);
+    let mut given = Vec::new();
+    while let Some(arg) = args.next() {
+        match arg.as_str() {
+            "--describe" => given.push((arg, String::new())),
+            "--part" | "--params" | "--output" | "--raw" => {
+                let value = args.next().ok_or(format!("{arg} needs a value"))?;
+                given.push((arg, value));
+            }
+            _ => {
+                return Err(format!(
+                    "unknown argument '{arg}'; see the head of src/main.rs"
+                ));
+            }
+        }
+    }
+    Ok(given)
+}
+
+fn run() -> Result<(), String> {
+    let given = arguments()?;
+    let get = |name: &str| {
+        given
+            .iter()
+            .find(|(k, _)| k == name)
+            .map(|(_, v)| v.clone())
+            .ok_or(format!("{name} is required"))
+    };
+    if given.iter().any(|(k, _)| k == "--describe") {
+        println!("{}", compiled());
+        return Ok(());
+    }
+    let part = get("--part")?;
+    let params: Value =
+        serde_json::from_str(&get("--params")?).map_err(|e| format!("--params: {e}"))?;
+    let reader = Reader(&params);
+    let (summary, raw) = match part.as_str() {
+        "sleeper" => return sleeper::run(&reader),
+        "waits" => waits::run(&reader)?,
+        "wakes" => wake::run(&reader)?,
+        "memory" => memory::run(&reader)?,
+        _ => return Err(format!("unknown part '{part}'")),
+    };
+    let write = |path: String, value: &Value| {
+        std::fs::write(&path, value.to_string()).map_err(|e| format!("{path}: {e}"))
+    };
+    write(
+        get("--output")?,
+        &json!({ "compiled": compiled(), "params": params, "result": summary }),
+    )?;
+    write(get("--raw")?, &raw)
+}
+
+fn main() -> ExitCode {
+    match run() {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(message) => {
+            eprintln!("prep-frame-attente-timed: {message}");
+            ExitCode::FAILURE
+        }
+    }
+}
