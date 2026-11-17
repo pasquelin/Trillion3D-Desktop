@@ -97,10 +97,10 @@ quaternion ; il se lance par `cargo test --manifest-path
 bench/prep-maths/kernels/Cargo.toml the_keep_rate`. Les deux
 précisions lisent donc le même quaternion à 1e-9 près. Seule exception, **M4-rotate en
 `f64`** : ses formes (glam, Trillion3D, et `wide` depuis DEC-123) lisent le quaternion
-renormalisé en `f64` (`unit64`). Pour faire
-tourner un vecteur, glam (`DQuat * DVec3`) suppose un quaternion unitaire et
-`quaternion::rotate` ne le suppose pas. Les deux écartent donc de (|q|² − 1)·v, et
-l'exactitude en `f64` mesurerait cet écart d'unité, des millions d'ULP, au lieu du calcul.
+renormalisé en `f64` (`unit64`). Pour faire tourner un vecteur, glam (`DQuat * DVec3`)
+suppose un quaternion unitaire et `quaternion::rotate` ne le suppose pas. Les deux écartent
+donc de (|q|² − 1)·v, et l'exactitude en `f64` mesurerait cet écart d'unité, des millions
+d'ULP, au lieu du calcul.
 Un test vérifie qu'après renormalisation les deux formes s'accordent à 1e-14 près en
 relatif. M3, M4-slerp et M10 lisent le quaternion tiré tel quel : les deux bibliothèques y
 traitent l'écart de la même façon. Au-delà de 100 000 tirages pour un quaternion, le
@@ -139,8 +139,9 @@ La table de couverture (DEC-102) est aussi dans le JSON, champ `result.coverage`
   Comme le veut la demande, toute fonction qui écrit une telle boucle porte le préfixe
   `reference_` dans `kernels/src/cases.rs`. Les formes par structure de tableaux de `wide`
   et `ultraviolet` y sont comprises (`reference_affine_soa`, `reference_cull_soa`,
-  `reference_normalize_soa`, `reference_rotate_soa`). Une seule fonction de boucle n'a pas ce préfixe : `ray_t3d`,
-  qui appelle pour chaque boîte le test offert par la bibliothèque (`ray_box::ray_aabb`).
+  `reference_normalize_soa`, `reference_rotate_soa`). Une seule fonction de boucle n'a pas
+  ce préfixe : `ray_t3d`, qui appelle pour chaque boîte le test offert par la bibliothèque
+  (`ray_box::ray_aabb`).
   Ces noms n'apparaissent pas dans les résultats ; seuls les noms des formes y sont
   écrits, et ils n'ont pas changé.
 - « Absente » : la case est retirée, sans maths écrites par le banc pour la combler ; la
