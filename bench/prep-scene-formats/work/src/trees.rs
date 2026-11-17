@@ -124,7 +124,7 @@ mod tests {
         data::write_toml(&scene, &scene.by_id(), None, &mut StdDebug, &mut toml);
         assert_eq!(read_toml(&toml), expected);
         let mut kdl = String::new();
-        data::write_kdl(&scene, &mut kdl);
+        data::write_kdl(&scene, &scene.by_id(), &mut kdl);
         assert_eq!(read_kdl(&kdl), expected);
     }
 }

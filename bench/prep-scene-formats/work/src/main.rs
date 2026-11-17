@@ -146,20 +146,17 @@ fn generate(dir: &Path, sizes: &[usize], seed: u64) -> Result<Value, String> {
         let scene = data::generate(n, seed);
         let expected = scene.checksum();
         let mut bytes = serde_json::Map::new();
+        let order = scene.by_id();
         let mut text = String::new();
         for form in read::FORMS {
             text.clear();
             match form {
-                "toml" => data::write_toml(
-                    &scene,
-                    &scene.by_id(),
-                    None,
-                    &mut floats::StdDebug,
-                    &mut text,
-                ),
-                "jsonl" => data::write_jsonl(&scene, &mut text),
-                "ron" => data::write_ron(&scene, &mut text),
-                _ => data::write_kdl(&scene, &mut text),
+                "toml" => {
+                    data::write_toml(&scene, &order, None, &mut floats::StdDebug, &mut text);
+                }
+                "jsonl" => data::write_jsonl(&scene, &order, &mut text),
+                "ron" => data::write_ron(&scene, &order, &mut text),
+                _ => data::write_kdl(&scene, &order, &mut text),
             }
             let path = read::file(dir, n, form);
             std::fs::write(&path, &text).map_err(|e| format!("{}: {e}", path.display()))?;
@@ -193,7 +190,8 @@ fn run(part: &str, a: &Args) -> Result<Option<Value>, String> {
                 a.text("case")?,
                 a.positive("chunk")?,
             )?;
-            println!("{value}");
+            // On the output, not in a file: nothing written after the reading adds to its peak.
+            println!("{}", json!({ "compiled": compiled(), "result": value }));
             return Ok(None);
         }
         "parallel" => parallel::parallel(

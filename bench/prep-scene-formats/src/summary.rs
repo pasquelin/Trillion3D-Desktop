@@ -3,7 +3,7 @@
 //! décision »). The rules are the design's to apply: what is written here is a reading aid,
 //! the numbers next to the threshold each rule names.
 
-use crate::{FORMS, READ_CASES, form_of};
+use crate::{FORMS, PARSER_CASES, READ_CASES, form_of};
 use serde_json::{Map, Value, json};
 use std::collections::BTreeMap;
 
@@ -36,6 +36,15 @@ const RULE6_FILES: u64 = 16;
 const RULE6_BYTES: u64 = 1_048_576;
 /// Rule 7: the cut weighs more than this share of the parallel reading.
 const RULE7_SHARE: f64 = 0.05;
+
+/// The formatters compared by rule 4, per value and on the whole file: (a, b).
+const RULE4_PAIRS: [(&str, &str); 5] = [
+    ("zmij", "std-debug"),
+    ("zmij", "std-display"),
+    ("ryu", "zmij"),
+    ("ryu", "std-debug"),
+    ("ryu", "std-display"),
+];
 
 /// The `q` quantile of sorted values, interpolated between the two nearest ranks.
 pub fn quantile(sorted: &[f64], q: f64) -> f64 {
@@ -157,7 +166,7 @@ fn samples_of(timing: &Value, key: &str) -> Vec<f64> {
 }
 
 /// The bytes of each form at each size, from the generation.
-fn bytes_of(generated: &Value, objects: u64, form: &str) -> Option<f64> {
+pub(crate) fn bytes_of(generated: &Value, objects: u64, form: &str) -> Option<f64> {
     generated["sizes"]
         .as_array()?
         .iter()
@@ -204,7 +213,7 @@ fn q_sc1(raw: &Value, generated: &Value, comparisons: &mut Vec<Value>) -> Value 
     }
     for &n in sizes.keys() {
         let get = |key: &str| entries.get(&(n, key.to_owned()));
-        for id in READ_CASES.iter().filter(|c| c.starts_with("toml_parser/")) {
+        for id in READ_CASES.iter().filter(|c| c.starts_with(PARSER_CASES)) {
             if let (Some(a), Some(b)) = (get(&format!("simd:{id}")), get(&format!("base:{id}"))) {
                 comparisons.extend(compare("Q-SC1 rule 7: simd against base", a, b));
             }
@@ -280,6 +289,10 @@ fn q_sc2(raw: &Value, comparisons: &mut Vec<Value>) -> Value {
             &b,
         ));
     }
+    // The parallel pass of toml_parser cuts by memmem in its own time (as JSON Lines cuts at
+    // the line ends in its own): the share of each cut is read against that pass, the memmem
+    // cut of the pass replaced by the cut named.
+    let memmem = by_id.get("cut/memmem").and_then(median);
     let cut_medians =
         ["lines", "memmem"].map(|cut| (cut, by_id.get(&format!("cut/{cut}")).and_then(median)));
     let mut forms = Vec::new();
@@ -302,7 +315,10 @@ fn q_sc2(raw: &Value, comparisons: &mut Vec<Value>) -> Value {
                 });
                 if form.starts_with("toml_parser") {
                     for (cut, cut_median) in cut_medians {
-                        let share = cut_median.zip(median(s)).map(|(c, r)| c / (c + r));
+                        let share = cut_median
+                            .zip(memmem)
+                            .zip(median(s))
+                            .map(|((c, m), pass)| c / (pass - m + c));
                         row[format!("share_of_cut_by_{cut}")] = json!(share);
                     }
                 }
@@ -312,20 +328,27 @@ fn q_sc2(raw: &Value, comparisons: &mut Vec<Value>) -> Value {
         }
         forms.push(json!({ "form": form, "chunks": per_chunk }));
     }
-    // Rule 3, on toml_parser at the most threads.
-    let at_most: Vec<(u64, f64, Entry)> = chunks
+    // Rule 3, on toml_parser at the most threads. The real speed-up is against the best time on
+    // the fewest threads, whatever its slice size; the one against the same slice size on the
+    // fewest threads is kept beside it.
+    let parallel =
+        |c: u64, t: u64| by_id.get(&format!("toml_parser/value-events/parallel/{c}/{t}"));
+    let best_fewest = chunks
+        .iter()
+        .filter_map(|&c| parallel(c, fewest).and_then(median))
+        .reduce(f64::min);
+    // (slice size, real speed-up, speed-up against the same size, entry at the most threads).
+    let at_most: Vec<(u64, f64, f64, Entry)> = chunks
         .iter()
         .filter_map(|&c| {
-            let s = by_id.get(&format!("toml_parser/value-events/parallel/{c}/{most}"))?;
-            let base = by_id
-                .get(&format!("toml_parser/value-events/parallel/{c}/{fewest}"))
-                .and_then(median)?;
-            let speedup = base / median(s)?;
+            let s = parallel(c, most)?;
+            let at = median(s)?;
+            let same_size = parallel(c, fewest).and_then(median)? / at;
             let entry = Entry {
                 label: format!("toml chunk {c}"),
                 stats: s.clone(),
             };
-            Some((c, speedup, entry))
+            Some((c, best_fewest? / at, same_size, entry))
         })
         .collect();
     let best = at_most.iter().map(|x| x.1).fold(f64::NAN, f64::max);
@@ -338,7 +361,7 @@ fn q_sc2(raw: &Value, comparisons: &mut Vec<Value>) -> Value {
     let mut readable_gap = false;
     for (i, a) in at_most.iter().enumerate() {
         for b in &at_most[i + 1..] {
-            if let Some(c) = compare(&question, &a.2, &b.2) {
+            if let Some(c) = compare(&question, &a.3, &b.3) {
                 readable_gap |= c["verdict"] != "in the noise";
                 comparisons.push(c);
             }
@@ -357,7 +380,14 @@ fn q_sc2(raw: &Value, comparisons: &mut Vec<Value>) -> Value {
         "rule_3_inputs": {
             "threads": most,
             "rule_reads_threads": RULE_THREADS,
-            "speedup_per_chunk": at_most.iter().map(|x| json!({ "chunk": x.0, "speedup": x.1 })).collect::<Vec<_>>(),
+            "fewest_threads": fewest,
+            "best_time_on_the_fewest_threads_ns": best_fewest,
+            "speedup_per_chunk": at_most.iter().map(|x| json!({
+                "chunk": x.0,
+                "speedup": x.1,
+                "speedup_over_the_same_chunk_on_the_fewest_threads": x.2,
+            })).collect::<Vec<_>>(),
+            "speedup_is_against": "the best time on the fewest threads, any slice size",
             "best_speedup": best,
             "smallest_chunk_within_10_percent_of_the_best": within,
             "a_gap_between_chunks_past_the_noise": readable_gap,
@@ -367,7 +397,7 @@ fn q_sc2(raw: &Value, comparisons: &mut Vec<Value>) -> Value {
 }
 
 /// Q-SC3: each case's peak against the peak of the same file loaded and not read.
-fn q_sc3(raw: &Value, generated: &Value, largest: u64) -> Value {
+fn q_sc3(raw: &Value, kdl_by_size: &Value, generated: &Value, largest: u64) -> Value {
     let baseline = |form: &str| {
         raw["baselines"]
             .as_array()
@@ -377,7 +407,7 @@ fn q_sc3(raw: &Value, generated: &Value, largest: u64) -> Value {
             .and_then(|b| median(&b["measured"]["footprint"]))
     };
     let mut cases: Vec<Value> = raw["cases"].as_array().cloned().unwrap_or_default();
-    for k in raw["kdl"].as_array().into_iter().flatten() {
+    for k in kdl_by_size.as_array().into_iter().flatten() {
         if k["objects"].as_u64() == Some(largest) {
             cases.push(json!({ "case": "kdl/tree", "objects": largest, "measured": k["measured"], "skipped": k["skipped"] }));
         }
@@ -408,7 +438,7 @@ fn q_sc3(raw: &Value, generated: &Value, largest: u64) -> Value {
     json!({
         "measure": "peak memory footprint of the process (time -l), median of the launches; baseline: the same file loaded, not read",
         "cases": rows,
-        "kdl_by_size": raw["kdl"],
+        "kdl_by_size": kdl_by_size,
         "forms": FORMS,
     })
 }
@@ -438,13 +468,7 @@ fn q_sc4(floats: &Value, write: &Value, comparisons: &mut Vec<Value>) -> Value {
     };
     for kind in ["f32", "f64"] {
         for set in ["scene", "any-finite"] {
-            for (a, b) in [
-                ("zmij", "std-debug"),
-                ("zmij", "std-display"),
-                ("ryu", "zmij"),
-                ("ryu", "std-debug"),
-                ("ryu", "std-display"),
-            ] {
+            for (a, b) in RULE4_PAIRS {
                 if let (Some(ea), Some(eb)) = (
                     entry(&format!("{kind}/{set}/{a}")),
                     entry(&format!("{kind}/{set}/{b}")),
@@ -471,12 +495,7 @@ fn q_sc4(floats: &Value, write: &Value, comparisons: &mut Vec<Value>) -> Value {
         files.insert(id, ns);
     }
     let file = |name: &str| Entry::of(&files, &format!("toml-file/{name}"));
-    for (a, b) in [
-        ("zmij", "std-debug"),
-        ("zmij", "std-display"),
-        ("ryu", "zmij"),
-        ("ryu", "std-debug"),
-    ] {
+    for (a, b) in RULE4_PAIRS {
         if let (Some(ea), Some(eb)) = (file(a), file(b)) {
             comparisons.extend(compare("Q-SC4 rule 4: whole TOML file", &ea, &eb));
         }
@@ -522,6 +541,11 @@ fn q_sc6(raw: &Value, comparisons: &mut Vec<Value>) -> Value {
         for (a, b, question) in [
             ("once", "full", "Q-SC6 rule 6: once against full"),
             (
+                "once+folder",
+                "full+folder",
+                "Q-SC6 rule 6: once+folder against full+folder",
+            ),
+            (
                 "full+folder",
                 "full",
                 "Q-SC6: cost of making the folder durable after full",
@@ -560,7 +584,10 @@ fn items(list: &Value) -> &[Value] {
 
 /// The numbers each rule reads, next to its thresholds.
 fn reading_aid(results: &Map<String, Value>, comparisons: &[Value], largest: u64) -> Value {
-    let sc1 = &results["q_sc1"];
+    // A part not run leaves its result out: what it would give reads as nothing.
+    let none = Value::Null;
+    let result = |key: &str| results.get(key).unwrap_or(&none);
+    let sc1 = result("q_sc1");
     let at_largest = items(&sc1["sizes"])
         .iter()
         .find(|s| s["objects"].as_u64() == Some(largest))
@@ -571,7 +598,7 @@ fn reading_aid(results: &Map<String, Value>, comparisons: &[Value], largest: u64
             .find(|c| c["build"] == build && c["case"] == case)
             .map(|c| c["mb_per_s"]["median"].clone())
     };
-    let sc3 = items(&results["q_sc3"]["cases"]);
+    let sc3 = items(&result("q_sc3")["cases"]);
     let memory = |case: &str| {
         find(sc3, "case", case).map(|c| {
             json!({
@@ -603,7 +630,7 @@ fn reading_aid(results: &Map<String, Value>, comparisons: &[Value], largest: u64
             })
             .collect()
     };
-    let sc2 = &results["q_sc2"];
+    let sc2 = result("q_sc2");
     let most = sc2["rule_3_inputs"]["threads"]
         .as_u64()
         .unwrap_or(RULE_THREADS);
@@ -619,10 +646,10 @@ fn reading_aid(results: &Map<String, Value>, comparisons: &[Value], largest: u64
             .filter_map(|t| median(&t["ns_per_pass"]))
             .reduce(f64::min)
     };
-    let sc6 = items(&results["q_sc6"]["cases"]);
-    let full_16 =
-        find(sc6, "case", &format!("full/{RULE6_FILES}/{RULE6_BYTES}")).map(|c| c["ms"].clone());
-    let sc5 = &results["q_sc5"];
+    let sc6 = items(&result("q_sc6")["cases"]);
+    let rule6_config = format!("/{RULE6_FILES}/{RULE6_BYTES}");
+    let full_16 = find(sc6, "case", &format!("full{rule6_config}")).map(|c| c["ms"].clone());
+    let sc5 = result("q_sc5");
     let layouts = items(&sc5["layouts"]);
     let fewest = layouts
         .iter()
@@ -637,7 +664,7 @@ fn reading_aid(results: &Map<String, Value>, comparisons: &[Value], largest: u64
                 .collect()
         })
         .unwrap_or_default();
-    let exactness: Vec<Value> = results["q_sc4"]["exactness"]
+    let exactness: Vec<Value> = result("q_sc4")["exactness"]
         .as_array()
         .into_iter()
         .flatten()
@@ -665,6 +692,7 @@ fn reading_aid(results: &Map<String, Value>, comparisons: &[Value], largest: u64
             "seconds_on_8_threads": RULE2_SECONDS,
             "jsonl_against_best_toml_one_thread": verdicts_at_largest("Q-SC1 rule 2"),
             "threads_measured": most,
+            "parallel_pass": "the cut included, in both forms",
             "toml_best_seconds_on_most_threads": best_parallel("toml_parser/value-events").map(|ns| ns * 1e-9),
             "jsonl_best_seconds_on_most_threads": best_parallel("serde_json/jsonl").map(|ns| ns * 1e-9),
         },
@@ -682,7 +710,12 @@ fn reading_aid(results: &Map<String, Value>, comparisons: &[Value], largest: u64
         "rule_6": {
             "threshold_ms": RULE6_MS,
             "full_16_files_of_1_mib_ms": full_16,
-            "once_against_full": verdicts("Q-SC6 rule 6"),
+            "files": RULE6_FILES,
+            "bytes_per_file": RULE6_BYTES,
+            "once_against_full": verdicts("Q-SC6 rule 6")
+                .into_iter()
+                .filter(|c| c["a"].as_str().is_some_and(|a| a.ends_with(&rule6_config)))
+                .collect::<Vec<_>>(),
         },
         "rule_7": {
             "cut_share_threshold": RULE7_SHARE,
@@ -703,11 +736,15 @@ pub fn summarise(raw: &Map<String, Value>, generated: &Value, largest: u64) -> V
     if let Some(r) = raw.get("q_sc2_raw") {
         results.insert("q_sc2".into(), q_sc2(r, &mut comparisons));
     }
+    let none = Value::Null;
+    let kdl_by_size = raw.get("kdl_by_size").unwrap_or(&none);
     if let Some(r) = raw.get("q_sc3_raw") {
-        results.insert("q_sc3".into(), q_sc3(r, generated, largest));
+        results.insert("q_sc3".into(), q_sc3(r, kdl_by_size, generated, largest));
+    }
+    if !kdl_by_size.is_null() {
+        results.insert("kdl_by_size".into(), kdl_by_size.clone());
     }
     if raw.contains_key("q_sc4_floats_raw") || raw.contains_key("q_sc4_write_raw") {
-        let none = Value::Null;
         let floats = raw.get("q_sc4_floats_raw").unwrap_or(&none);
         let write = raw.get("q_sc4_write_raw").unwrap_or(&none);
         results.insert("q_sc4".into(), q_sc4(floats, write, &mut comparisons));
@@ -776,6 +813,44 @@ mod tests {
         assert_eq!(t["median"], json!(100.0));
         assert_eq!(t["q1"], json!(50.0));
         assert_eq!(t["q3"], json!(200.0));
+    }
+
+    #[test]
+    fn a_part_measured_alone_is_summarised() {
+        let largest = 1000;
+        let empty = summarise(&Map::new(), &Value::Null, largest);
+        assert!(empty["reading_aid"].is_object());
+        let mut raw = Map::new();
+        raw.insert(
+            "q_sc4_floats_raw".into(),
+            json!({ "timing_values": 10, "timings": [], "exactness": [] }),
+        );
+        let floats = summarise(&raw, &Value::Null, largest);
+        assert!(floats["q_sc4"].is_object());
+        assert!(floats["reading_aid"]["rule_4"].is_object());
+    }
+
+    #[test]
+    fn rule_3_reads_the_speedup_against_the_best_single_thread_time() {
+        let timing = |chunk: u64, threads: u64, ns: f64| json!({ "id": format!("toml_parser/value-events/parallel/{chunk}/{threads}"), "samples_ns_per_pass": [ns, ns, ns] });
+        let raw = json!({
+            "chunks": [1, 2],
+            "threads": [1, 8],
+            "timings": [timing(1, 1, 200.0), timing(1, 8, 50.0), timing(2, 1, 100.0), timing(2, 8, 40.0)],
+        });
+        let out = q_sc2(&raw, &mut Vec::new());
+        let speedups = &out["rule_3_inputs"]["speedup_per_chunk"];
+        // Against the best on one thread (100), not against its own size's (200 for chunk 1).
+        assert_eq!(speedups[0]["speedup"], json!(2.0));
+        assert_eq!(
+            speedups[0]["speedup_over_the_same_chunk_on_the_fewest_threads"],
+            json!(4.0)
+        );
+        assert_eq!(speedups[1]["speedup"], json!(2.5));
+        assert_eq!(
+            out["rule_3_inputs"]["smallest_chunk_within_10_percent_of_the_best"],
+            json!(2)
+        );
     }
 
     #[test]

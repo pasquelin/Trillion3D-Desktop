@@ -42,18 +42,21 @@ impl Protocol {
 
 /// Passes per sample. The warm-up runs batches of passes, doubling, each batch cut to end near
 /// the end of the warm-up at the pace measured so far: it lasts its setting plus at most one
-/// pass, and at least one pass. A sample then runs as many passes as fill its least duration.
+/// pass, and at least one pass. A sample then runs as many passes as fill its least duration,
+/// at the pace of the last batch (the first, cold pass left out once a later batch ran).
 fn calibrate(case: &mut Timed, warmup: Duration, sample: Duration) -> Result<(u64, f64), String> {
     let start = Instant::now();
     let (mut done, mut batch) = (0u64, 1u64);
-    loop {
+    let last_pace = loop {
+        let batch_start = Instant::now();
         for _ in 0..batch {
             (case.pass)()?;
         }
+        let batch_pace = batch_start.elapsed().as_secs_f64() / batch as f64;
         done += batch;
         let elapsed = start.elapsed();
         if elapsed >= warmup {
-            break;
+            break batch_pace;
         }
         let per_pass = elapsed.as_secs_f64() / done as f64;
         let room = warmup.saturating_sub(elapsed).as_secs_f64();
@@ -64,12 +67,12 @@ fn calibrate(case: &mut Timed, warmup: Duration, sample: Duration) -> Result<(u6
             u64::MAX
         };
         batch = batch.saturating_mul(2).min(fits).max(1);
-    }
+    };
     let spent = start.elapsed().as_secs_f64();
-    let per_pass = spent / done as f64;
-    // Rounded up on purpose (a sample lasts at least its setting), at least one pass.
+    // Rounded up on purpose (a sample lasts at least its setting), at least one pass; `as`
+    // saturates when a pass is too short for the clock.
     Ok((
-        (sample.as_secs_f64() / per_pass).ceil().max(1.0) as u64,
+        (sample.as_secs_f64() / last_pace).ceil().max(1.0) as u64,
         spent * 1e3,
     ))
 }
@@ -81,10 +84,9 @@ pub fn draw_order(order: &mut [usize], rng: &mut Rng) {
     }
 }
 
-/// The samples of `cases`, in nanoseconds per pass, one entry per case in the order given.
-/// When a sample holds more than one pass, an untimed pass precedes it, so that it starts from
-/// its own data in the caches whatever ran before; a sample of one pass reads data far larger
-/// than the caches.
+/// The samples of `cases`, in nanoseconds per pass, one entry per case in the order given. An
+/// untimed pass precedes every sample, so that it starts from its own data in the caches and
+/// its own buffers grown, whatever ran before.
 pub fn measure(cases: &mut [Timed], p: Protocol, label: &str) -> Result<Vec<Value>, String> {
     let mut passes = Vec::with_capacity(cases.len());
     for case in cases.iter_mut() {
@@ -102,9 +104,7 @@ pub fn measure(cases: &mut [Timed], p: Protocol, label: &str) -> Result<Vec<Valu
         for &k in &order {
             let case = &mut cases[k];
             let count = passes[k].0;
-            if count > 1 {
-                (case.pass)()?;
-            }
+            (case.pass)()?;
             let start = Instant::now();
             for _ in 0..count {
                 (case.pass)()?;

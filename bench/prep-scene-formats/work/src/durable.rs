@@ -42,48 +42,65 @@ fn io(path: &Path, e: std::io::Error) -> String {
     format!("{}: {e}", path.display())
 }
 
+/// The extensions of a file of a save: written under the first, renamed to the second.
+const TEMPORARY: &str = "tmp";
+const SAVED: &str = "toml";
+
+fn slice(dir: &Path, k: usize, extension: &str) -> PathBuf {
+    dir.join(format!("slice-{k}.{extension}"))
+}
+
 /// One save: the time from the first file created to the last rename (and the folder made
-/// durable), in nanoseconds.
+/// durable), in nanoseconds. Each file is closed as soon as it is written and made durable, so
+/// that a save holds one file open at a time whatever its count.
 fn save(dir: &Path, way: Way, count: usize, content: &[u8]) -> Result<f64, String> {
-    let temporary: Vec<PathBuf> = (0..count)
-        .map(|k| dir.join(format!("slice-{k}.tmp")))
-        .collect();
-    let last: Vec<PathBuf> = (0..count)
-        .map(|k| dir.join(format!("slice-{k}.toml")))
-        .collect();
+    let temporary: Vec<PathBuf> = (0..count).map(|k| slice(dir, k, TEMPORARY)).collect();
+    let last: Vec<PathBuf> = (0..count).map(|k| slice(dir, k, SAVED)).collect();
     let start = Instant::now();
-    let mut files = Vec::with_capacity(count);
-    for path in &temporary {
+    for (k, path) in temporary.iter().enumerate() {
         let mut file = File::create(path).map_err(|e| io(path, e))?;
         file.write_all(content).map_err(|e| io(path, e))?;
         match way {
             Way::Full | Way::FullAndFolder => file.sync_all().map_err(|e| io(path, e))?,
             Way::Once | Way::OnceAndFolder => {
-                rustix::fs::fsync(&file).map_err(|e| io(path, e.into()))?
+                rustix::fs::fsync(&file).map_err(|e| io(path, e.into()))?;
+                // The last file is made durable in full: the barrier for the plain `fsync`s
+                // before it.
+                if k + 1 == count {
+                    file.sync_all().map_err(|e| io(path, e))?;
+                }
             }
             Way::None => {}
         }
-        files.push(file);
     }
-    if matches!(way, Way::Once | Way::OnceAndFolder)
-        && let (Some(file), Some(path)) = (files.last(), temporary.last())
-    {
-        file.sync_all().map_err(|e| io(path, e))?;
-    }
-    drop(files);
     for (from, to) in temporary.iter().zip(&last) {
         fs::rename(from, to).map_err(|e| io(from, e))?;
     }
     if way.folder() {
-        File::open(dir)
-            .and_then(|d| d.sync_all())
-            .map_err(|e| io(dir, e))?;
+        sync_folder(dir).map_err(|e| io(dir, e))?;
     }
     let elapsed = start.elapsed().as_nanos() as f64;
-    for path in &last {
-        fs::remove_file(path).map_err(|e| io(path, e))?;
-    }
     Ok(elapsed)
+}
+
+/// The folder made durable: `sync_all` on it, opened for reading.
+fn sync_folder(dir: &Path) -> std::io::Result<()> {
+    File::open(dir).and_then(|d| d.sync_all())
+}
+
+/// After a save, untimed: its files removed, then everything the system still holds written
+/// out (`sync`) and the folder made durable, so that the next save starts from a clean disk,
+/// whatever this one left in the caches (a `none` save leaves all of its data there).
+fn clean_up(dir: &Path, count: usize, folder_syncs: bool) -> Result<(), String> {
+    for k in 0..count {
+        let path = slice(dir, k, SAVED);
+        fs::remove_file(&path).map_err(|e| io(&path, e))?;
+    }
+    rustix::fs::sync();
+    if folder_syncs {
+        sync_folder(dir).map_err(|e| io(dir, e))?;
+    }
+    Ok(())
 }
 
 pub fn durable(
@@ -97,7 +114,7 @@ pub fn durable(
     fs::create_dir_all(dir).map_err(|e| io(dir, e))?;
     // Whether the folder can be made durable at all: when it cannot, the ways (iv) are left
     // out and the result says why.
-    let folder = File::open(dir).and_then(|d| d.sync_all());
+    let folder = sync_folder(dir);
     let ways: Vec<(&str, Way)> = WAYS
         .iter()
         .copied()
@@ -122,6 +139,7 @@ pub fn durable(
         for &k in &order {
             let (_, way, count, size, samples) = &mut configs[k];
             let ns = save(dir, *way, *count, &content[..*size])?;
+            clean_up(dir, *count, folder.is_ok())?;
             if round >= warmup_rounds {
                 samples.push(ns);
             }
@@ -134,7 +152,7 @@ pub fn durable(
         "warmup_rounds": warmup_rounds,
         "order_seed": order_seed,
         "content": "pseudo-random bytes, the same for every save",
-        "after_each_save": "the files are removed, untimed",
+        "after_each_save": "untimed: the files removed, then sync() and the folder made durable (sync_all on it, when it can be), so that the next save starts from a clean disk",
         "timings": configs.iter().map(|(name, _, count, size, samples)| json!({
             "id": format!("{name}/{count}/{size}"),
             "way": name,

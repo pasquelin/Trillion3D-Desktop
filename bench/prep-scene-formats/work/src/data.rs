@@ -15,16 +15,34 @@ const SESSIONS: usize = 8;
 const ROOT_EVERY: u64 = 100;
 /// One object in this many has a one-line comment before it.
 const COMMENT_EVERY: u64 = 100;
-/// The number of words of a comment.
+/// The number of words of a comment, least and most.
 const COMMENT_LENGTHS: (usize, usize) = (2, 5);
+/// The characters of a name, least and most (the demand).
 const NAME_LENGTHS: (usize, usize) = (6, 24);
+/// The characters of an order key, least and most (the demand).
 const ORDER_LENGTHS: (usize, usize) = (2, 6);
 /// At most this many blocks besides the placement.
 const MOST_EXTRA_BLOCKS: usize = 3;
+/// The materials of a mesh reference, least and most (the demand).
 const MATERIALS: (usize, usize) = (1, 4);
+/// The `{ t, v }` pairs of a curve, least and most (the demand).
 const CURVE_KEYS: (usize, usize) = (4, 16);
 /// Half the side of the cube positions are drawn in, in metres.
-const POSITION_RANGE: f64 = 5000.0;
+pub const POSITION_RANGE: f64 = 5000.0;
+/// The range the four components of a rotation are drawn in, before the quaternion is normed.
+pub const ROTATION_RANGE: (f64, f64) = (-1.0, 1.0);
+/// A drawn quaternion shorter than this is drawn again: normed, it would magnify the rounding.
+const SHORTEST_QUATERNION: f64 = 1e-3;
+/// The range of each scale component, [low, high].
+pub const SCALE_RANGE: (f32, f32) = (0.1, 10.0);
+/// The ranges of the numbers of the other blocks, [low, high]: mass in kilograms, friction,
+/// health points, and the value of a curve key (its time is its rank).
+const MASS_RANGE: (f32, f32) = (0.1, 1000.0);
+const FRICTION_RANGE: (f32, f32) = (0.0, 1.0);
+const POINTS_RANGE: (f32, f32) = (0.0, 500.0);
+const CURVE_VALUE_RANGE: (f32, f32) = (-1.0, 1.0);
+/// The characters of an identifier as written: two 16-digit hexadecimal numbers and a `-`.
+const ID_TEXT_LENGTH: usize = 33;
 const BODY_KINDS: [&str; 4] = ["static", "dynamic", "kinematic", "trigger"];
 /// The alphabet of the order keys, in byte order (design §3.8).
 pub const ORDER_ALPHABET: &[u8] = b"0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz";
@@ -85,9 +103,9 @@ impl Rng {
         low + (high - low) * self.unit()
     }
 
-    /// An f32 in [low, high) whose shortest text, read as f64 then rounded to f32, gives it
-    /// back: every candidate reads it the same.
-    pub fn robust_f32(&mut self, low: f32, high: f32) -> f32 {
+    /// An f32 in [low, high] (the rounding to f32 can reach `high`) whose shortest text, read
+    /// as f64 then rounded to f32, gives it back: every candidate reads it the same.
+    pub fn robust_f32(&mut self, (low, high): (f32, f32)) -> f32 {
         loop {
             let value = self.range(f64::from(low), f64::from(high)) as f32;
             if robust_f32(value) {
@@ -116,12 +134,6 @@ impl Id {
     pub fn write(&self, out: &mut String) {
         // Writing to a String does not fail.
         let _ = write!(out, "{:016x}-{:016x}", self.session, self.counter);
-    }
-
-    pub fn text(&self) -> String {
-        let mut out = String::with_capacity(33);
-        self.write(&mut out);
-        out
     }
 }
 
@@ -207,9 +219,9 @@ impl Ids {
 pub fn placement(rng: &mut Rng) -> ([f64; 3], [f32; 4], [f32; 3]) {
     let position = [0; 3].map(|_| rng.range(-POSITION_RANGE, POSITION_RANGE));
     let rotation = loop {
-        let raw = [0; 4].map(|_| rng.range(-1.0, 1.0));
+        let raw = [0; 4].map(|_| rng.range(ROTATION_RANGE.0, ROTATION_RANGE.1));
         let norm = raw.iter().map(|c| c * c).sum::<f64>().sqrt();
-        if norm < 1e-3 {
+        if norm < SHORTEST_QUATERNION {
             continue;
         }
         let unit = raw.map(|c| (c / norm) as f32);
@@ -217,7 +229,7 @@ pub fn placement(rng: &mut Rng) -> ([f64; 3], [f32; 4], [f32; 3]) {
             break unit;
         }
     };
-    let scale = [0; 3].map(|_| rng.robust_f32(0.1, 10.0));
+    let scale = [0; 3].map(|_| rng.robust_f32(SCALE_RANGE));
     (position, rotation, scale)
 }
 
@@ -269,15 +281,15 @@ pub fn object(rng: &mut Rng, ids: &mut Ids, which: usize, parents: &[Id]) -> Obj
             }
             1 => {
                 object.body = Some(Body {
-                    mass: rng.robust_f32(0.1, 1000.0),
-                    friction: rng.robust_f32(0.0, 1.0),
+                    mass: rng.robust_f32(MASS_RANGE),
+                    friction: rng.robust_f32(FRICTION_RANGE),
                     flags: (rng.next_u64() >> 32) as u32,
                     kind: BODY_KINDS[rng.below(BODY_KINDS.len())],
                 });
             }
             2 => {
                 object.health = Some(Health {
-                    points: rng.robust_f32(0.0, 500.0),
+                    points: rng.robust_f32(POINTS_RANGE),
                     lives: (rng.next_u64() >> 32) as u32 as i32,
                 });
             }
@@ -285,7 +297,7 @@ pub fn object(rng: &mut Rng, ids: &mut Ids, which: usize, parents: &[Id]) -> Obj
                 let keys = rng.between(CURVE_KEYS);
                 object.curve = Some(
                     (0..keys)
-                        .map(|k| (k as f32, rng.robust_f32(-1.0, 1.0)))
+                        .map(|k| (k as f32, rng.robust_f32(CURVE_VALUE_RANGE)))
                         .collect(),
                 );
             }
@@ -315,14 +327,15 @@ impl Scene {
     /// The checksum every right reading of this scene gives.
     pub fn checksum(&self) -> Checksum {
         let mut sum = Checksum::default();
+        let id = |sum: &mut Checksum| sum.text_of_length(ID_TEXT_LENGTH);
         sum.text(FORMAT);
-        sum.text(&self.id.text());
+        id(&mut sum);
         for o in &self.objects {
             sum.objects += 1;
-            sum.text(&o.id.text());
+            id(&mut sum);
             sum.text(&o.name);
-            if let Some(parent) = o.parent {
-                sum.text(&parent.text());
+            if o.parent.is_some() {
+                id(&mut sum);
             }
             sum.text(&o.order);
             sum.blocks += 1;
@@ -330,8 +343,8 @@ impl Scene {
             o.rotation.iter().chain(&o.scale).for_each(|&v| sum.f32(v));
             if let Some(m) = &o.mesh {
                 sum.blocks += 1;
-                sum.text(&m.asset.text());
-                m.materials.iter().for_each(|id| sum.text(&id.text()));
+                id(&mut sum);
+                m.materials.iter().for_each(|_| id(&mut sum));
             }
             if let Some(b) = &o.body {
                 sum.blocks += 1;
@@ -427,7 +440,7 @@ pub fn key_between(low: &str, high: Option<&str>) -> String {
             out.push(ORDER_ALPHABET[(lo + hi) / 2]);
             break;
         }
-        out.push(ORDER_ALPHABET[lo.min(top - 1)]);
+        out.push(ORDER_ALPHABET[lo]);
         if hi > lo {
             below_high = true;
         }
@@ -470,19 +483,14 @@ fn quoted_ids(out: &mut String, ids: &[Id], separator: &str) {
     }
 }
 
-fn toml_list(out: &mut String, floats: &mut dyn FloatText, wide: &[f64], narrow: &[f32]) {
+/// A TOML list of `values`, each written by `write`, and the line end.
+fn toml_list<T: Copy>(out: &mut String, values: &[T], mut write: impl FnMut(&mut String, T)) {
     out.push('[');
-    for (k, &v) in wide.iter().enumerate() {
+    for (k, &v) in values.iter().enumerate() {
         if k > 0 {
             out.push_str(", ");
         }
-        floats.f64(out, v);
-    }
-    for (k, &v) in narrow.iter().enumerate() {
-        if k > 0 {
-            out.push_str(", ");
-        }
-        floats.f32(out, v);
+        write(out, v);
     }
     out.push_str("]\n");
 }
@@ -585,22 +593,17 @@ pub fn write_toml(
             out.push_str("\"]\nasset = ");
             quoted_id(out, &m.asset);
             out.push_str("\nmaterials = [");
-            for (k, id) in m.materials.iter().enumerate() {
-                if k > 0 {
-                    out.push_str(", ");
-                }
-                quoted_id(out, id);
-            }
+            quoted_ids(out, &m.materials, ", ");
             out.push_str("]\n");
         }
         out.push_str("\n[object.\"");
         out.push_str(PLACEMENT);
         out.push_str("\"]\nposition = ");
-        toml_list(out, floats, &o.position, &[]);
+        toml_list(out, &o.position, |out, v| floats.f64(out, v));
         out.push_str("rotation = ");
-        toml_list(out, floats, &[], &o.rotation);
+        toml_list(out, &o.rotation, |out, v| floats.f32(out, v));
         out.push_str("scale = ");
-        toml_list(out, floats, &[], &o.scale);
+        toml_list(out, &o.scale, |out, v| floats.f32(out, v));
     }
 }
 
@@ -617,15 +620,15 @@ fn number_list<T: std::fmt::Debug>(out: &mut String, open: &str, values: &[T], c
     out.push_str(close);
 }
 
-/// The scene in JSON Lines: a head line, then one object per line. JSON has no comments: the
+/// The scene in JSON Lines, objects in `order`: a head line, then one object per line. JSON has no comments: the
 /// comments of the data set are not written (a loss of the form, said in README.md).
-pub fn write_jsonl(scene: &Scene, out: &mut String) {
+pub fn write_jsonl(scene: &Scene, order: &[usize], out: &mut String) {
     out.push_str("{\"format\":");
     quoted(out, FORMAT);
     out.push_str(",\"id\":");
     quoted_id(out, &scene.id);
     out.push_str("}\n");
-    for i in scene.by_id() {
+    for &i in order {
         let o = &scene.objects[i];
         out.push_str("{\"id\":");
         quoted_id(out, &o.id);
@@ -683,14 +686,15 @@ pub const RON_BODY: &str = "physics_body_v1";
 pub const RON_MESH: &str = "render_mesh_ref_v4";
 pub const RON_PLACEMENT: &str = "spatial_placement_v1";
 
-/// The scene in RON: one structure, its objects in a list, one field per line.
-pub fn write_ron(scene: &Scene, out: &mut String) {
+/// The scene in RON, objects in `order`: one structure, its objects in a list, one field per
+/// line.
+pub fn write_ron(scene: &Scene, order: &[usize], out: &mut String) {
     out.push_str("(\n  format: ");
     quoted(out, FORMAT);
     out.push_str(",\n  id: ");
     quoted_id(out, &scene.id);
     out.push_str(",\n  objects: [\n");
-    for i in scene.by_id() {
+    for &i in order {
         let o = &scene.objects[i];
         if let Some(comment) = &o.comment {
             out.push_str("    // ");
@@ -757,15 +761,15 @@ fn kdl_args<T: std::fmt::Debug>(out: &mut String, name: &str, values: &[T]) {
     out.push('\n');
 }
 
-/// The scene in KDL 2: an `object` node per object, its own fields as properties, a child node
+/// The scene in KDL 2, objects in `order`: an `object` node per object, its own fields as properties, a child node
 /// per block.
-pub fn write_kdl(scene: &Scene, out: &mut String) {
+pub fn write_kdl(scene: &Scene, order: &[usize], out: &mut String) {
     out.push_str("format ");
     quoted(out, FORMAT);
     out.push_str("\nid ");
     quoted_id(out, &scene.id);
     out.push('\n');
-    for i in scene.by_id() {
+    for &i in order {
         let o = &scene.objects[i];
         if let Some(comment) = &o.comment {
             out.push_str("// ");

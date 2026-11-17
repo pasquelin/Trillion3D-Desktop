@@ -8,8 +8,8 @@ use memchr::memmem;
 use std::borrow::Cow;
 use toml_parser::decoder::{IntegerRadix, ScalarKind};
 use toml_parser::lexer::Token;
-use toml_parser::parser::{EventReceiver, parse_document};
-use toml_parser::{ErrorSink, ParseError, Raw, Source, Span};
+use toml_parser::parser::{Event, EventKind, parse_document};
+use toml_parser::{ErrorSink, ParseError, Source, Span};
 
 /// The line that opens a block, and what the vectorised search looks for.
 const BLOCK_LINE: &[u8] = b"[[object]]";
@@ -24,7 +24,7 @@ pub enum Form {
     ValueEvents,
 }
 
-/// Counts the errors of the parser.
+/// Counts the errors of the parser and of the decoder.
 #[derive(Default)]
 struct Errors(u64);
 
@@ -43,60 +43,30 @@ enum Decoded<'s> {
     Other,
 }
 
-/// The text of the source behind the spans of the events. An event says whether its text is
-/// quoted, but a `Raw` that knows it is built only from the token of that span (or by a
-/// constructor the conformity check refuses by its name): the quoted texts are matched to the
-/// tokens the parser reads, by a cursor that moves forward with the events (they come in the
-/// order of the tokens), with a search over the list when an event comes before it. An
-/// unquoted text is read from its span alone.
-struct Text<'s, 't> {
+/// The text of the source behind the events. Both forms take the parser's events through the
+/// crate's closure receiver (`FnMut(Event)`): each event carries its span and, for a key or a
+/// scalar, its encoding, and `Source::get(&event)` gives the `Raw` that holds both, so that a
+/// quoted text decodes by its own encoding with nothing more to look up.
+struct Text<'s> {
     source: Source<'s>,
-    tokens: &'t [Token],
-    at: usize,
+    /// The errors of the decoder.
+    errors: Errors,
 }
 
-impl<'s, 't> Text<'s, 't> {
-    fn new(source: Source<'s>, tokens: &'t [Token]) -> Self {
+impl<'s> Text<'s> {
+    fn new(source: Source<'s>) -> Self {
         Text {
             source,
-            tokens,
-            at: 0,
+            errors: Errors::default(),
         }
     }
 
-    fn raw(&mut self, span: Span, quoted: bool) -> Option<Raw<'s>> {
-        if !quoted {
-            return self.source.get(span);
-        }
-        while self
-            .tokens
-            .get(self.at)
-            .is_some_and(|t| t.span().start() < span.start())
-        {
-            self.at += 1;
-        }
-        if self
-            .tokens
-            .get(self.at)
-            .is_some_and(|t| t.span().start() > span.start())
-            && let Ok(k) = self
-                .tokens
-                .binary_search_by_key(&span.start(), |t| t.span().start())
-        {
-            self.at = k;
-        }
-        match self.tokens.get(self.at) {
-            Some(token) if token.span() == span => self.source.get(token),
-            _ => None,
-        }
-    }
-
-    fn scalar(&mut self, span: Span, quoted: bool, error: &mut dyn ErrorSink) -> Decoded<'s> {
-        let Some(raw) = self.raw(span, quoted) else {
+    fn scalar(&mut self, event: &Event) -> Decoded<'s> {
+        let Some(raw) = self.source.get(event) else {
             return Decoded::Other;
         };
         let mut text: Cow<'s, str> = Cow::Borrowed("");
-        match raw.decode_scalar(&mut text, error) {
+        match raw.decode_scalar(&mut text, &mut self.errors) {
             ScalarKind::String => Decoded::Text(text),
             ScalarKind::Float => text.parse().map_or(Decoded::Other, Decoded::Float),
             ScalarKind::Integer(IntegerRadix::Dec) => {
@@ -107,10 +77,10 @@ impl<'s, 't> Text<'s, 't> {
         }
     }
 
-    fn key(&mut self, span: Span, quoted: bool, error: &mut dyn ErrorSink) -> Cow<'s, str> {
+    fn key(&mut self, event: &Event) -> Cow<'s, str> {
         let mut key: Cow<'s, str> = Cow::Borrowed("");
-        if let Some(raw) = self.raw(span, quoted) {
-            raw.decode_key(&mut key, error);
+        if let Some(raw) = self.source.get(event) {
+            raw.decode_key(&mut key, &mut self.errors);
         }
         key
     }
@@ -136,78 +106,77 @@ impl Head {
 }
 
 /// The direct form: the reference receiver inside toml_parser's receiver.
-struct Direct<'s, 't> {
-    text: Text<'s, 't>,
+struct Direct<'s> {
+    text: Text<'s>,
     head: Head,
     class: KeyClass,
     sum: Checksum,
 }
 
-impl<'s, 't> Direct<'s, 't> {
-    fn new(source: Source<'s>, tokens: &'t [Token]) -> Self {
+impl<'s> Direct<'s> {
+    fn new(source: Source<'s>) -> Self {
         Direct {
-            text: Text::new(source, tokens),
+            text: Text::new(source),
             head: Head::default(),
             class: KeyClass::Other,
             sum: Checksum::default(),
         }
     }
-}
 
-impl EventReceiver for Direct<'_, '_> {
-    fn std_table_open(&mut self, _span: Span, _error: &mut dyn ErrorSink) {
-        self.head = Head::opened();
-    }
-    fn std_table_close(&mut self, _span: Span, _error: &mut dyn ErrorSink) {
-        self.head.open = false;
-        if self.head.object && self.head.keys == 2 {
-            self.sum.blocks += 1;
-        } else {
-            self.sum.errors += 1;
-        }
-    }
-    fn array_table_open(&mut self, _span: Span, _error: &mut dyn ErrorSink) {
-        self.head = Head::opened();
-    }
-    fn array_table_close(&mut self, _span: Span, _error: &mut dyn ErrorSink) {
-        self.head.open = false;
-        if self.head.object && self.head.keys == 1 {
-            self.sum.objects += 1;
-        } else {
-            self.sum.errors += 1;
-        }
-    }
-    fn simple_key(
-        &mut self,
-        span: Span,
-        kind: Option<toml_parser::decoder::Encoding>,
-        error: &mut dyn ErrorSink,
-    ) {
-        let key = self.text.key(span, kind.is_some(), error);
-        if self.head.open {
-            self.head.keys += 1;
-            if self.head.keys == 1 {
-                self.head.object = key == "object";
+    fn on(&mut self, event: Event) {
+        match event.kind() {
+            EventKind::StdTableOpen | EventKind::ArrayTableOpen => self.head = Head::opened(),
+            EventKind::StdTableClose => {
+                self.head.open = false;
+                if self.head.object && self.head.keys == 2 {
+                    self.sum.blocks += 1;
+                } else {
+                    self.sum.errors += 1;
+                }
             }
-        } else {
-            self.class = KeyClass::of(&key);
+            EventKind::ArrayTableClose => {
+                self.head.open = false;
+                if self.head.object && self.head.keys == 1 {
+                    self.sum.objects += 1;
+                } else {
+                    self.sum.errors += 1;
+                }
+            }
+            EventKind::SimpleKey => {
+                let key = self.text.key(&event);
+                if self.head.open {
+                    self.head.keys += 1;
+                    if self.head.keys == 1 {
+                        self.head.object = key == "object";
+                    }
+                } else {
+                    self.class = KeyClass::of(&key);
+                }
+            }
+            EventKind::Scalar => match self.text.scalar(&event) {
+                Decoded::Float(v) => self.sum.float(self.class, v),
+                Decoded::Int(v) => self.sum.int(self.class, v),
+                Decoded::Text(t) => self.sum.text(&t),
+                Decoded::Bool | Decoded::Other => self.sum.errors += 1,
+            },
+            EventKind::Error => self.sum.errors += 1,
+            EventKind::InlineTableOpen
+            | EventKind::InlineTableClose
+            | EventKind::ArrayOpen
+            | EventKind::ArrayClose
+            | EventKind::KeySep
+            | EventKind::KeyValSep
+            | EventKind::ValueSep
+            | EventKind::Whitespace
+            | EventKind::Comment
+            | EventKind::Newline => {}
         }
     }
-    fn scalar(
-        &mut self,
-        span: Span,
-        kind: Option<toml_parser::decoder::Encoding>,
-        error: &mut dyn ErrorSink,
-    ) {
-        match self.text.scalar(span, kind.is_some(), error) {
-            Decoded::Float(v) => self.sum.float(self.class, v),
-            Decoded::Int(v) => self.sum.int(self.class, v),
-            Decoded::Text(t) => self.sum.text(&t),
-            Decoded::Bool | Decoded::Other => self.sum.errors += 1,
-        }
-    }
-    fn error(&mut self, _span: Span, _error: &mut dyn ErrorSink) {
-        self.sum.errors += 1;
+
+    /// The sum, the errors of the decoder in it.
+    fn finish(mut self) -> Checksum {
+        self.sum.errors += self.text.errors.0;
+        self.sum
     }
 }
 
@@ -257,8 +226,8 @@ impl ValueReader for ChecksumReader {
 }
 
 /// The translation layer: toml_parser's events in, value events out.
-struct Translate<'s, 't, 'r> {
-    text: Text<'s, 't>,
+struct Translate<'s, 'r> {
+    text: Text<'s>,
     reader: &'r mut dyn ValueReader,
     head: Head,
     /// The second key of a block head (`[object."<name>"]`): the block's name.
@@ -268,10 +237,10 @@ struct Translate<'s, 't, 'r> {
     errors: u64,
 }
 
-impl<'s, 't, 'r> Translate<'s, 't, 'r> {
-    fn new(source: Source<'s>, tokens: &'t [Token], reader: &'r mut dyn ValueReader) -> Self {
+impl<'s, 'r> Translate<'s, 'r> {
+    fn new(source: Source<'s>, reader: &'r mut dyn ValueReader) -> Self {
         Translate {
-            text: Text::new(source, tokens),
+            text: Text::new(source),
             reader,
             head: Head::default(),
             block_name: Cow::Borrowed(""),
@@ -287,111 +256,91 @@ impl<'s, 't, 'r> Translate<'s, 't, 'r> {
         }
     }
 
-    /// Closes the tables left open at the end of the text (their end has no span of its own).
+    fn on(&mut self, event: Event) {
+        let span = event.span();
+        match event.kind() {
+            EventKind::StdTableOpen | EventKind::ArrayTableOpen => self.head = Head::opened(),
+            EventKind::StdTableClose => {
+                self.head.open = false;
+                if !(self.head.object && self.head.keys == 2 && self.open >= 1) {
+                    self.errors += 1;
+                    return;
+                }
+                self.close_to(1, span);
+                let name = std::mem::take(&mut self.block_name);
+                self.reader.push(ValueEvent::TableBegin(&name), span);
+                self.open = 2;
+            }
+            EventKind::ArrayTableClose => {
+                self.head.open = false;
+                if !(self.head.object && self.head.keys == 1) {
+                    self.errors += 1;
+                    return;
+                }
+                self.close_to(0, span);
+                self.reader.push(ValueEvent::TableBegin("object"), span);
+                self.open = 1;
+            }
+            EventKind::InlineTableOpen => self.reader.push(ValueEvent::TableBegin(""), span),
+            EventKind::InlineTableClose => self.reader.push(ValueEvent::TableEnd, span),
+            EventKind::ArrayOpen => self.reader.push(ValueEvent::ListBegin, span),
+            EventKind::ArrayClose => self.reader.push(ValueEvent::ListEnd, span),
+            EventKind::SimpleKey => {
+                let key = self.text.key(&event);
+                if self.head.open {
+                    self.head.keys += 1;
+                    match self.head.keys {
+                        1 => self.head.object = key == "object",
+                        2 => self.block_name = key,
+                        _ => {}
+                    }
+                } else {
+                    self.reader.push(ValueEvent::Key(&key), span);
+                }
+            }
+            EventKind::Scalar => match self.text.scalar(&event) {
+                Decoded::Float(v) => self.reader.push(ValueEvent::Scalar(Scalar::Float(v)), span),
+                Decoded::Int(v) => self.reader.push(ValueEvent::Scalar(Scalar::Int(v)), span),
+                Decoded::Text(t) => self.reader.push(ValueEvent::Scalar(Scalar::Text(&t)), span),
+                Decoded::Bool | Decoded::Other => self.errors += 1,
+            },
+            EventKind::Error => self.errors += 1,
+            EventKind::KeySep
+            | EventKind::KeyValSep
+            | EventKind::ValueSep
+            | EventKind::Whitespace
+            | EventKind::Comment
+            | EventKind::Newline => {}
+        }
+    }
+
+    /// Closes the tables left open at the end of the text (their end has no span of its own);
+    /// the errors of the layer and of the decoder.
     fn finish(mut self, end: Span) -> u64 {
         self.close_to(0, end);
-        self.errors
+        self.errors + self.text.errors.0
     }
 }
 
-impl EventReceiver for Translate<'_, '_, '_> {
-    fn std_table_open(&mut self, _span: Span, _error: &mut dyn ErrorSink) {
-        self.head = Head::opened();
-    }
-    fn std_table_close(&mut self, span: Span, _error: &mut dyn ErrorSink) {
-        self.head.open = false;
-        if !(self.head.object && self.head.keys == 2 && self.open >= 1) {
-            self.errors += 1;
-            return;
-        }
-        self.close_to(1, span);
-        let name = std::mem::take(&mut self.block_name);
-        self.reader.push(ValueEvent::TableBegin(&name), span);
-        self.open = 2;
-    }
-    fn array_table_open(&mut self, _span: Span, _error: &mut dyn ErrorSink) {
-        self.head = Head::opened();
-    }
-    fn array_table_close(&mut self, span: Span, _error: &mut dyn ErrorSink) {
-        self.head.open = false;
-        if !(self.head.object && self.head.keys == 1) {
-            self.errors += 1;
-            return;
-        }
-        self.close_to(0, span);
-        self.reader.push(ValueEvent::TableBegin("object"), span);
-        self.open = 1;
-    }
-    fn inline_table_open(&mut self, span: Span, _error: &mut dyn ErrorSink) -> bool {
-        self.reader.push(ValueEvent::TableBegin(""), span);
-        true
-    }
-    fn inline_table_close(&mut self, span: Span, _error: &mut dyn ErrorSink) {
-        self.reader.push(ValueEvent::TableEnd, span);
-    }
-    fn array_open(&mut self, span: Span, _error: &mut dyn ErrorSink) -> bool {
-        self.reader.push(ValueEvent::ListBegin, span);
-        true
-    }
-    fn array_close(&mut self, span: Span, _error: &mut dyn ErrorSink) {
-        self.reader.push(ValueEvent::ListEnd, span);
-    }
-    fn simple_key(
-        &mut self,
-        span: Span,
-        kind: Option<toml_parser::decoder::Encoding>,
-        error: &mut dyn ErrorSink,
-    ) {
-        let key = self.text.key(span, kind.is_some(), error);
-        if self.head.open {
-            self.head.keys += 1;
-            match self.head.keys {
-                1 => self.head.object = key == "object",
-                2 => self.block_name = key,
-                _ => {}
-            }
-        } else {
-            self.reader.push(ValueEvent::Key(&key), span);
-        }
-    }
-    fn scalar(
-        &mut self,
-        span: Span,
-        kind: Option<toml_parser::decoder::Encoding>,
-        error: &mut dyn ErrorSink,
-    ) {
-        match self.text.scalar(span, kind.is_some(), error) {
-            Decoded::Float(v) => self.reader.push(ValueEvent::Scalar(Scalar::Float(v)), span),
-            Decoded::Int(v) => self.reader.push(ValueEvent::Scalar(Scalar::Int(v)), span),
-            Decoded::Text(t) => self.reader.push(ValueEvent::Scalar(Scalar::Text(&t)), span),
-            Decoded::Bool | Decoded::Other => self.errors += 1,
-        }
-    }
-    fn error(&mut self, _span: Span, _error: &mut dyn ErrorSink) {
-        self.errors += 1;
-    }
-}
-
-/// Reads `text` in `form`, its tokens lexed into `tokens` (cleared first, its capacity kept);
-/// adds to `sum`.
-pub fn read_into(text: &str, form: Form, tokens: &mut Vec<Token>, sum: &mut Checksum) {
+/// Analyses `text` in `form`, from `tokens`, its tokens already lexed; adds to `sum`.
+fn analyse(text: &str, form: Form, tokens: &[Token], sum: &mut Checksum) {
     let source = Source::new(text);
-    tokens.clear();
-    tokens.extend(source.lex());
     let mut errors = Errors::default();
     match form {
         Form::Direct => {
-            let mut receiver = Direct::new(source, tokens);
+            let mut direct = Direct::new(source);
+            let mut receiver = |event: Event| direct.on(event);
             parse_document(tokens, &mut receiver, &mut errors);
-            sum.add(&receiver.sum);
+            sum.add(&direct.finish());
         }
         Form::ValueEvents => {
             let mut reader = ChecksumReader::default();
             // Through `black_box`, the compiler cannot see which reader it is: every push stays
             // an indirect call, as with the engine's reader of values.
-            let dynamic: &mut dyn ValueReader = std::hint::black_box(&mut reader);
-            let mut translate = Translate::new(source, tokens, dynamic);
-            parse_document(tokens, &mut translate, &mut errors);
+            let dynamic = std::hint::black_box(&mut reader as &mut dyn ValueReader);
+            let mut translate = Translate::new(source, dynamic);
+            let mut receiver = |event: Event| translate.on(event);
+            parse_document(tokens, &mut receiver, &mut errors);
             sum.errors += translate.finish(Span::default());
             sum.add(&reader.sum);
         }
@@ -399,13 +348,20 @@ pub fn read_into(text: &str, form: Form, tokens: &mut Vec<Token>, sum: &mut Chec
     sum.errors += errors.0;
 }
 
+/// Reads `text` in `form`, its tokens lexed into `tokens` (cleared first, its capacity kept);
+/// adds to `sum`.
+pub fn read_into(text: &str, form: Form, tokens: &mut Vec<Token>, sum: &mut Checksum) {
+    tokens.clear();
+    tokens.extend(Source::new(text).lex());
+    analyse(text, form, tokens, sum);
+}
+
 /// The whole document at once, as the crate reads it: every token of the file in one list,
-/// allocated by this pass.
+/// allocated by this pass (the crate's own reservation), lexed once.
 pub fn read_whole(text: &str, form: Form) -> Checksum {
-    let source = Source::new(text);
-    let mut tokens = source.lex().into_vec();
+    let tokens = Source::new(text).lex().into_vec();
     let mut sum = Checksum::default();
-    read_into(text, form, &mut tokens, &mut sum);
+    analyse(text, form, &tokens, &mut sum);
     sum
 }
 
@@ -569,8 +525,10 @@ mod tests {
         assert_eq!(a, b);
         assert_eq!(a.len() as u64, expected.objects);
         assert!(a.iter().any(|&s| text.as_bytes()[s] == b'#'));
-        // Every block alone is a valid TOML document.
-        for w in a.windows(2) {
+        // Every block alone is a valid TOML document, the last one too.
+        let mut bounds = a.clone();
+        bounds.push(text.len());
+        for w in bounds.windows(2) {
             let alone = read_whole(&text[w[0]..w[1]], Form::Direct);
             assert_eq!((alone.errors, alone.objects), (0, 1));
         }

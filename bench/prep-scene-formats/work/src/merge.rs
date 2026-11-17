@@ -43,19 +43,57 @@ pub struct Params {
     pub threads: usize,
 }
 
-fn text_of(scene: &Scene, order: Order, siblings: data::Siblings) -> String {
-    let needs_tree = order == Order::Hierarchy || siblings == data::Siblings::List;
-    let tree = needs_tree.then(|| Tree::of(scene));
-    let indices = match (order, &tree) {
-        (Order::Hierarchy, Some(tree)) => tree.hierarchy_order(scene),
-        (Order::Creation, _) => (0..scene.objects.len()).collect(),
-        _ => scene.by_id(),
-    };
-    let mut out = String::with_capacity(scene.objects.len() * 700);
-    let list = tree.as_ref().filter(|_| siblings == data::Siblings::List);
-    data::write_toml(scene, &indices, list, &mut StdDebug, &mut out);
+/// The room a scene file takes per object, about (the writer grows it past this).
+const BYTES_PER_OBJECT: usize = 700;
+
+/// A scene ready to be written in every layout: its tree and its three orders, made once.
+struct Laid<'a> {
+    scene: &'a Scene,
+    tree: Tree,
+    by_id: Vec<usize>,
+    hierarchy: Vec<usize>,
+    creation: Vec<usize>,
+}
+
+impl<'a> Laid<'a> {
+    fn new(scene: &'a Scene) -> Self {
+        Self::with_tree(scene, Tree::of(scene))
+    }
+
+    fn with_tree(scene: &'a Scene, tree: Tree) -> Self {
+        Laid {
+            scene,
+            by_id: scene.by_id(),
+            hierarchy: tree.hierarchy_order(scene),
+            creation: (0..scene.objects.len()).collect(),
+            tree,
+        }
+    }
+
+    fn text(&self, order: Order, siblings: data::Siblings) -> String {
+        let indices = match order {
+            Order::ById => &self.by_id,
+            Order::Hierarchy => &self.hierarchy,
+            Order::Creation => &self.creation,
+        };
+        let list = (siblings == data::Siblings::List).then_some(&self.tree);
+        let mut out = String::with_capacity(self.scene.objects.len() * BYTES_PER_OBJECT);
+        data::write_toml(self.scene, indices, list, &mut StdDebug, &mut out);
+        out
+    }
+}
+
+/// A scene in layout (a)+(d), by identifier with an order key per child: no tree needed.
+fn text_by_id(scene: &Scene) -> String {
+    let mut out = String::with_capacity(scene.objects.len() * BYTES_PER_OBJECT);
+    data::write_toml(scene, &scene.by_id(), None, &mut StdDebug, &mut out);
     out
 }
+
+/// The configuration files git reads, set aside for every merge: the system's and the user's
+/// (an option there, `merge.conflictStyle` for one, would change what is counted).
+const GIT_NO_SYSTEM_CONFIG: (&str, &str) = ("GIT_CONFIG_NOSYSTEM", "1");
+const GIT_NO_USER_CONFIG: (&str, &str) = ("GIT_CONFIG_GLOBAL", "/dev/null");
 
 fn change(object: &mut Object, field: &str, rng: &mut Rng) {
     let (position, rotation, scale) = data::placement(rng);
@@ -117,6 +155,8 @@ fn merge_file(
     }
     let output = Command::new(git)
         .current_dir(dir)
+        .env(GIT_NO_SYSTEM_CONFIG.0, GIT_NO_SYSTEM_CONFIG.1)
+        .env(GIT_NO_USER_CONFIG.0, GIT_NO_USER_CONFIG.1)
         .args([
             "merge-file",
             "-p",
@@ -254,7 +294,8 @@ fn layouts() -> Vec<(String, Order, data::Siblings)> {
 /// One trial, its files written in `dir`.
 fn trial(p: &Params, number: usize, dir: &Path, tallies: &mut Tallies) -> Result<(), String> {
     let base = data::generate(p.base_objects, p.seed.wrapping_add(number as u64));
-    let tree = Tree::of(&base);
+    let base_laid = Laid::with_tree(&base, Tree::of(&base));
+    let tree = &base_laid.tree;
     let mut rng = Rng::new(p.seed, &format!("merge trial {number}"));
     // 2 × changed distinct objects: the first half for one author, the rest for the other.
     let mut picked: Vec<usize> = (0..base.objects.len()).collect();
@@ -274,7 +315,7 @@ fn trial(p: &Params, number: usize, dir: &Path, tallies: &mut Tallies) -> Result
             change(&mut scene.objects[i], field, rng);
             union.objects[i] = scene.objects[i].clone();
         }
-        let added = additions(&base, &tree, p.added, rng);
+        let added = additions(&base, tree, p.added, rng);
         scene.objects.extend(added.iter().cloned());
         (scene, added)
     };
@@ -287,20 +328,29 @@ fn trial(p: &Params, number: usize, dir: &Path, tallies: &mut Tallies) -> Result
     other_union.objects.extend(theirs_added);
     other_union.objects.extend(ours_added);
     let objects = union.objects.len() as u64;
+    let (ours, theirs) = (Laid::new(&ours), Laid::new(&theirs));
+    let (union, other_union) = (Laid::new(&union), Laid::new(&other_union));
+    // The base in layout (a)+(d), kept for the neighbouring fields below.
+    let mut base_by_id = None;
     for ((_, order, siblings), tally) in layouts().into_iter().zip(&mut tallies.layouts) {
-        let mut expected = vec![text_of(&union, order, siblings)];
+        let mut expected = vec![union.text(order, siblings)];
         if order == Order::Creation {
-            expected.push(text_of(&other_union, order, siblings));
+            expected.push(other_union.text(order, siblings));
         }
+        let base_text = base_laid.text(order, siblings);
         let outcome = merge_file(
             &p.git,
             dir,
-            &text_of(&ours, order, siblings),
-            &text_of(&base, order, siblings),
-            &text_of(&theirs, order, siblings),
+            &ours.text(order, siblings),
+            &base_text,
+            &theirs.text(order, siblings),
         )?;
         tally.add(&outcome, &expected, objects);
+        if (order, siblings) == (Order::ById, data::Siblings::Key) {
+            base_by_id = Some(base_text);
+        }
     }
+    let base_by_id = base_by_id.unwrap_or_else(|| text_by_id(&base));
     // Two neighbouring fields of the same block, layout (a), one object, nothing else.
     let target = picked[0];
     let (mut a, mut b, mut both) = (base.clone(), base.clone(), base.clone());
@@ -308,15 +358,8 @@ fn trial(p: &Params, number: usize, dir: &Path, tallies: &mut Tallies) -> Result
     change(&mut b.objects[target], "rotation", &mut rng);
     both.objects[target].position = a.objects[target].position;
     both.objects[target].rotation = b.objects[target].rotation;
-    let key = data::Siblings::Key;
-    let outcome = merge_file(
-        &p.git,
-        dir,
-        &text_of(&a, Order::ById, key),
-        &text_of(&base, Order::ById, key),
-        &text_of(&b, Order::ById, key),
-    )?;
-    let expected = [text_of(&both, Order::ById, key)];
+    let outcome = merge_file(&p.git, dir, &text_by_id(&a), &base_by_id, &text_by_id(&b))?;
+    let expected = [text_by_id(&both)];
     tallies
         .neighbours
         .add(&outcome, &expected, base.objects.len() as u64);
@@ -377,6 +420,10 @@ pub fn merge(p: &Params) -> Result<Value, String> {
     Ok(json!({
         "git": version,
         "command": "git merge-file -p -L ours -L base -L theirs ours.toml base.toml theirs.toml",
+        "command_environment": format!(
+            "{}={} {}={}: the system's and the user's git configuration set aside",
+            GIT_NO_SYSTEM_CONFIG.0, GIT_NO_SYSTEM_CONFIG.1, GIT_NO_USER_CONFIG.0, GIT_NO_USER_CONFIG.1
+        ),
         "trials": p.trials,
         "threads": p.threads,
         "base_objects": p.base_objects,

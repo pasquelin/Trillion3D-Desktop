@@ -11,8 +11,8 @@ il ne contient aucune logique du moteur et n'entre dans aucune crate.
 | **Critères couverts** | aucun critère chiffré ; questions Q-SC1 à Q-SC7 de `scene.md` §12 (`[à mesurer : banc préparatoire, …]`) |
 | **Chantier d'introduction** | P1 |
 | **Commande** | depuis la racine du dépôt : `cargo run --manifest-path bench/prep-scene-formats/Cargo.toml --target-dir target/bench/prep-scene-formats --` ; sur une machine qui travaille à côté (DEC-103), voir « Mesurer tout de suite sur une machine chargée » |
-| **Sortie** | `bench/resultats/P1/prep-scene-formats.json` ; sorties brutes (logs des builds, un JSON par partie et par lancement) dans `bench/resultats/brut/prep-scene-formats/<date>/`, ignoré par git |
-| **Durée** | estimée, pas mesurée : 1 à 2 min de builds, 1 min de pause, l'attente réglée (0 à 10 min), puis 50 à 70 min de mesure (voir « Durée ») |
+| **Sortie** | `bench/resultats/P1/prep-scene-formats.json` ; sorties brutes (logs des builds, un JSON par partie et par lancement, un par relevé de mémoire, le journal des parties) dans `bench/resultats/brut/prep-scene-formats/<date>/`, ignoré par git, écrites au fur et à mesure |
+| **Durée** | estimée, pas mesurée : 1 à 2 min de builds, 1 min de pause, l'attente réglée (0 à 10 min), puis 65 à 90 min de mesure (voir « Durée ») |
 | **Mémoire** | environ 25 Gio au plus haut (l'arbre de `toml` à 10⁶ objets) ; la machine de référence en a 96 |
 
 **Résultats : pas encore mesurés.** Aucun chiffre de ce banc n'est publié avant la mesure
@@ -38,7 +38,7 @@ build, le poids dans l'exécutable et les messages d'erreur des bibliothèques T
 | Candidate | Version résolue | Options | Licence |
 |-----------|-----------------|---------|---------|
 | `toml_parser` | 1.1.5+spec-1.1.0 | `default-features = false`, `std` ; dans le build `simd`, en plus `simd` (`winnow/simd`) ; option `unsafe` **non activée** | MIT OR Apache-2.0 |
-| `toml` | 1.2.1+spec-1.1.0 | `default-features = false`, `std`, `parse`, `serde`, `display` | MIT OR Apache-2.0 |
+| `toml` | 1.2.1+spec-1.1.0 | `default-features = false`, `std`, `parse`, `serde`, `display` (`display` ne sert à rien ici — le banc écrit le TOML lui-même —, mais la demande la nomme : elle est gardée) | MIT OR Apache-2.0 |
 | `serde_json` | 1.0.154 | défaut **et `float_roundtrip`** (voir « Équité ») | MIT OR Apache-2.0 |
 | `ron` | 0.12.3 | défaut | MIT OR Apache-2.0 |
 | `kdl` | 6.7.1 | `default-features = false` | Apache-2.0 |
@@ -59,9 +59,9 @@ avertissement attendu (deux versions de `winnow`, l'une sous `kdl`, l'autre sous
 
 **Compression (Q-SC7) : non mesurée.** La demande veut `zstd` niveau 3 « si disponible en
 Rust sûr sans nouvelle licence ». `zstd` lie la bibliothèque C ; `ruzstd` 0.9.1 (MIT), en
-Rust, n'implémente pas le niveau qui correspond au 3 (`CompressionLevel::Default` est marqué
-« UNIMPLEMENTED » dans son source) et contient des blocs `unsafe`. Le banc publie la taille
-brute seule, comme la demande le prévoit.
+Rust, n'implémente pas le niveau 3 (`CompressionLevel::Default` est marqué « UNIMPLEMENTED »
+dans son source) ; son niveau `Fastest` existe, mais la demande veut le 3. Le banc publie la
+taille brute seule, comme la demande le prévoit.
 
 ## Jeu de données
 
@@ -74,7 +74,7 @@ Généré par le banc depuis une graine (`T3DD_PREP_SCENE_FORMATS_SEED`, 2026111
   parent tiré parmi les objets déjà créés (aucun pour 1 objet sur 100, et pour le premier),
   une clé d'ordre de 2 à 6 caractères sur `0-9A-Za-z` ;
 - `spatial.placement@1` : position (3 × `f64` dans [-5000, 5000) m), rotation (quaternion
-  normé, 4 × `f32`), échelle (3 × `f32` dans [0,1, 10)) ;
+  normé, 4 × `f32`), échelle (3 × `f32` dans [0,1, 10]) ;
 - 0 à 3 blocs de plus (chaque nombre également probable, blocs distincts), parmi
   `render.mesh_ref@4` (identifiant d'asset, 1 à 4 matières), `physics.body@1` (masse,
   frottement, drapeaux `u32`, sorte parmi 4 textes), `game.health@1` (`points` `f32`, `lives`
@@ -119,21 +119,23 @@ longueur des textes, nombre d'objets et de blocs, erreurs). Le générateur calc
 attendue ; **chaque passe chronométrée compare la sienne et arrête le banc si elle diffère**.
 
 - `toml_parser`, **lecture directe** : le récepteur de référence est le récepteur
-  d'événements de la crate (`EventReceiver`) ; clés et scalaires décodés par le décodeur de la
-  crate (`Raw::decode_key`, `Raw::decode_scalar`), puis `str::parse`. Un texte entre
-  guillemets ne se décode qu'avec son encodage ; la crate le met dans un `Raw` par le jeton de
-  même empan, ou par un constructeur dont le nom finit par `_unchecked` (une fonction sûre,
-  que le contrôle de conformité refuse sur son nom). Le banc prend le jeton : un curseur
-  avance sur la liste des jetons avec les événements. Ce curseur est un petit coût de plus,
-  payé par les seules lectures `toml_parser`, contre elles.
+  d'événements de la crate ; clés et scalaires décodés par le décodeur de la crate
+  (`Raw::decode_key`, `Raw::decode_scalar`), puis `str::parse`. Un texte entre guillemets ne
+  se décode qu'avec son encodage : le banc reçoit les événements par la forme « fermeture » du
+  récepteur de la crate (`impl<F: FnMut(Event)> EventReceiver for F`), dont chaque événement
+  porte son empan et son encodage, et `Source::get(&event)` rend le `Raw` qui porte les deux.
+  Aucun travail de plus que ce que fait la crate : chaque événement passe, comme avec un
+  récepteur à méthodes, par un appel indirect ; les blancs et les séparateurs y passent aussi
+  et n'y font rien.
 - `toml_parser`, **événements de valeur** (la forme du moteur, §3.4) : une couche traduit les
   événements de la crate en événements de valeur (début et fin de table, clé, début et fin de
   liste, scalaire typé, chacun avec son empan) et les pousse, **un appel indirect par
   événement**, à un lecteur derrière `&mut dyn` (un trait à une méthode `push(event, span)`) ;
   le lecteur fait la somme. Le lecteur passe par `std::hint::black_box` : le compilateur ne
   peut pas voir lequel il est, l'appel reste indirect.
-- `toml_parser`, **document entier** (`whole`) : tout le fichier lexé en une liste de jetons
-  (`Lexer::into_vec`, allouée à chaque passe), puis analysé — l'usage simple de la crate.
+- `toml_parser`, **document entier** (`whole`) : tout le fichier lexé une fois en une liste de
+  jetons (`Lexer::into_vec`, la réservation de la crate, allouée à chaque passe), puis analysé
+  — l'usage simple de la crate.
 - `toml_parser`, **bloc par bloc** (`blocks`) : le fichier découpé en blocs (`memmem`), puis
   lu par tranches d'au moins `T3DD_PREP_SCENE_FORMATS_BLOCK_CHUNK` octets (1 Mio, le repli de
   la règle 3), chacune lexée et analysée seule, sur un thread ; la liste de jetons est gardée
@@ -163,12 +165,12 @@ Chaque partie tourne dans le programme mesuré (`work/`), lancé par la commande
 
 | Id | Ce que le banc fait | Écart à la demande |
 |----|---------------------|--------------------|
-| **Q-SC1** | lecture sur un thread, aux trois tailles : temps par passe, Mo/s (10⁶ octets par seconde) et ns par objet, pour les huit lectures ci-dessus ; les quatre lectures `toml_parser` **avec et sans `simd`** (deux builds, lancés à tour de rôle, voir « Protocole ») | lectures `whole` et `blocks` ajoutées (voir plus haut) ; `kdl` n'est pas lu à une taille dont la mémoire prévue passe 8 Gio (voir Q-SC3) |
-| **Q-SC2** | à la plus grande taille : le découpage seul, par une boucle sur les lignes et par `memchr::memmem` (`\n[[object]]`), commentaires rattachés au bloc suivant ; puis la lecture par tranches de `chunk` ∈ {64 Kio, 256 Kio, 1 Mio, 4 Mio} sur 1, 2, 4, 6 et 8 threads (`std::thread::scope`, chaque tranche prise par le prochain thread libre, un compteur atomique, aucun verrou), `toml_parser` en événements de valeur, et JSON Lines par `serde_json` pour comparer. La passe comprend le regroupement des blocs en tranches, l'en-tête, la création des threads et la lecture ; le découpage, mesuré à part, est rapporté au total (`share_of_cut_by_*`) | le découpage d'une passe parallèle est pris une fois, hors passe (son coût est publié à part et rapporté) ; la lecture parallèle se fait dans la forme du moteur (événements de valeur) |
-| **Q-SC3** | à la plus grande taille : la mémoire de pointe de chaque lecture de Q-SC1, par le relevé du processus (`/usr/bin/time -l` : `peak memory footprint` et `maximum resident set size`), une lecture par processus, médiane de 3 lancements ; puis la même chose pour le fichier chargé et non lu (référence par forme). Publié : la mémoire ajoutée par la lecture, rapportée à la taille du fichier, seule et avec le texte du fichier | relevé du processus (la demande le permet) plutôt que le compteur de `divan` : un compteur d'allocations demanderait un allocateur global, donc un `unsafe impl` |
-| **Q-SC4** | ns par valeur `f32` et `f64` pour `{}`, `{:?}`, `ryu`, `zmij`, sur deux jeux de 2²⁰ valeurs (valeurs de scène ; motifs de bits quelconques finis) ; exactitude sur 10⁷ valeurs par type (valeurs spéciales, puis 70 % de motifs quelconques, NaN et infinis compris, 20 % de sous-normales, 10 % de valeurs de scène) écrites puis relues par `str::parse` du même type, au bit près ; NaN relus NaN et charges perdues comptés ; textes qui ne sont pas un flottant TOML tel quel comptés (`1` pour 1.0, `NaN`). Puis le fichier TOML entier de la plus grande taille écrit par chaque formateur, Mo/s ; chaque fichier relu par `toml_parser` contre la somme attendue | `{:?}` ajouté : `{}` écrit `1` pour 1.0, que TOML lit comme un entier ; l'écrivain par `{}` ajoute alors `.0` (ce que l'écrivain canonique devrait faire) |
-| **Q-SC5** | 1 000 essais ; une base de 10⁴ objets ; deux auteurs (une graine de session neuve chacun) ajoutent 20 objets (parent tiré dans la base, clé d'ordre placée entre deux frères) et changent un champ (nom, position, rotation ou échelle) de 50 objets disjoints ; les trois fichiers écrits dans chacune des six dispositions (a) triés par identifiant, (b) hiérarchie, (c) création, croisées avec (d) une clé d'ordre par enfant, (e) une liste des enfants dans le parent (une ligne par enfant, et une liste `roots` dans l'en-tête) ; `git merge-file -p` ; essais en conflit, blocs en conflit, intervalle de Wilson à 95 %, et pour une fusion propre : valide (relue par `toml_parser`) et identique au fichier écrit depuis les deux jeux de changements. Puis, sur (a)+(d), deux auteurs qui changent la position et la rotation du même objet (lignes voisines) | aucun ; les essais tournent sur plusieurs threads (rien n'y est chronométré) |
-| **Q-SC6** | sur le volume de la machine (le dossier temporaire, APFS, relevé dans le résultat) : N ∈ {1, 16, 256} fichiers de {64 Kio, 1 Mio} écrits sous un nom temporaire, rendus durables, renommés ; (i) `full` : `File::sync_all` par fichier ; (ii) `once` : `rustix::fs::fsync` par fichier, puis un `sync_all` sur le dernier, avant les renommages ; (iii) `none` ; (iv) `full+folder` et `once+folder` : (i) et (ii) suivis d'un `sync_all` sur le dossier ouvert en lecture, écartés si le dossier ne peut pas être synchronisé (le résultat dit pourquoi : `folder_sync`). Durée totale, médiane, quartiles et p95, 11 échantillons après un tour d'échauffement ; les fichiers sont effacés après chaque enregistrement, hors mesure | aucun. Le banc mesure le coût de (iv), il ne prouve pas qu'un renommage soit durable |
+| **Q-SC1** | lecture sur un thread, aux trois tailles : temps par passe, Mo/s (10⁶ octets par seconde) et ns par objet, pour les huit lectures ci-dessus ; les quatre lectures `toml_parser` **avec et sans `simd`** (deux builds, lancés à tour de rôle avec exactement la même liste de cas, voir « Protocole ») ; les quatre autres lectures dans le build `base`, dans un lancement à elles | lectures `whole` et `blocks` ajoutées (voir plus haut) ; `kdl` n'est pas lu à une taille dont la mémoire prévue passe 8 Gio (voir Q-SC3) |
+| **Q-SC2** | à la plus grande taille : le découpage seul, par une boucle sur les lignes et par `memchr::memmem` (`\n[[object]]`), commentaires rattachés au bloc suivant ; puis la lecture par tranches de `chunk` ∈ {64 Kio, 256 Kio, 1 Mio, 4 Mio} sur 1, 2, 4, 6 et 8 threads (`std::thread::scope`, chaque tranche prise par le prochain thread libre, un compteur atomique, aucun verrou), `toml_parser` en événements de valeur, et JSON Lines par `serde_json` pour comparer. Les deux lectures parallèles ont le même traitement : la passe comprend le découpage (par `memmem` pour TOML, aux fins de ligne pour JSON Lines, sur un thread), le regroupement en tranches, l'en-tête, la création des threads et la lecture. La part du découpage (`share_of_cut_by_*`) : le temps du découpage nommé, rapporté à la passe dont le découpage par `memmem` est remplacé par lui | la lecture parallèle se fait dans la forme du moteur (événements de valeur) |
+| **Q-SC3** | à la plus grande taille : la mémoire de pointe de chaque lecture de Q-SC1, par le relevé du processus (`/usr/bin/time -l` : `peak memory footprint` et `maximum resident set size`), une lecture par processus, médiane de 3 lancements, chaque lancement vérifié venir du build `base` ; puis la même chose pour le fichier chargé et non lu (référence par forme). Publié : la mémoire ajoutée par la lecture, rapportée à la taille du fichier, seule et avec le texte du fichier | relevé du processus (la demande le permet) plutôt que le compteur de `divan` : un compteur d'allocations demanderait un allocateur global, donc un `unsafe impl`. Pics relevés dans le build `base` seulement : l'option `simd` change la façon dont le lexeur cherche les octets, pas ce qu'il alloue (la même liste de jetons, les mêmes textes) ; la demande veut la mémoire « de toutes les candidates de Q-SC1 », le banc ne la relève pas pour `simd` |
+| **Q-SC4** | ns par valeur `f32` et `f64` pour `{}`, `{:?}`, `ryu`, `zmij`, sur deux jeux de 2²⁰ valeurs (valeurs de scène : `f32` une fois sur deux une composante de rotation dans [-1, 1), sinon une échelle dans [0,1, 10) ; `f64` une composante de position dans [-5000, 5000) ; et motifs de bits quelconques finis) ; exactitude sur 10⁷ valeurs par type (valeurs spéciales, puis 70 % de motifs quelconques, NaN et infinis compris, 20 % de sous-normales, 10 % de valeurs de scène) écrites puis relues par `str::parse` du même type, au bit près ; NaN relus NaN et charges perdues comptés ; textes qui ne sont pas un flottant TOML tel quel comptés (`1` pour 1.0, `NaN`). Puis le fichier TOML entier de la plus grande taille écrit par chaque formateur, Mo/s ; chaque fichier relu par `toml_parser` contre la somme attendue | `{:?}` ajouté : `{}` écrit `1` pour 1.0, que TOML lit comme un entier ; l'écrivain par `{}` ajoute alors `.0` (ce que l'écrivain canonique devrait faire) |
+| **Q-SC5** | 1 000 essais ; une base de 10⁴ objets ; deux auteurs (une graine de session neuve chacun) ajoutent 20 objets (parent tiré dans la base, clé d'ordre placée entre deux frères) et changent un champ (nom, position, rotation ou échelle) de 50 objets disjoints ; les trois fichiers écrits dans chacune des six dispositions (a) triés par identifiant, (b) hiérarchie, (c) création, croisées avec (d) une clé d'ordre par enfant, (e) une liste des enfants dans le parent (une ligne par enfant, et une liste `roots` dans l'en-tête) ; `git merge-file -p`, lancé sans la configuration du système ni celle de l'utilisateur (`GIT_CONFIG_NOSYSTEM=1`, `GIT_CONFIG_GLOBAL=/dev/null` : une option comme `merge.conflictStyle` changerait ce qui est compté) ; essais en conflit, blocs en conflit, intervalle de Wilson à 95 %, et pour une fusion propre : valide (relue par `toml_parser`) et identique au fichier écrit depuis les deux jeux de changements. Puis, sur (a)+(d), deux auteurs qui changent la position et la rotation du même objet (lignes voisines) | aucun ; les essais tournent sur plusieurs threads (rien n'y est chronométré) |
+| **Q-SC6** | sur le volume de la machine (`T3DD_PREP_SCENE_FORMATS_DURABLE_DIR`, par défaut le dossier temporaire du système, APFS ; volume relevé dans le résultat) : N ∈ {1, 16, 256} fichiers de {64 Kio, 1 Mio} écrits sous un nom temporaire, chacun rendu durable et fermé avant le suivant, puis renommés ; (i) `full` : `File::sync_all` par fichier ; (ii) `once` : `rustix::fs::fsync` par fichier, et en plus un `sync_all` sur le dernier, avant les renommages ; (iii) `none` ; (iv) `full+folder` et `once+folder` : (i) et (ii) suivis d'un `sync_all` sur le dossier ouvert en lecture, écartés si le dossier ne peut pas être synchronisé (le résultat dit pourquoi : `folder_sync`). Durée totale, médiane, quartiles et p95, 11 échantillons après un tour d'échauffement. Après chaque enregistrement, hors mesure : les fichiers effacés, puis `sync()` et un `sync_all` sur le dossier, pour que le suivant parte d'un disque propre | aucun. Le banc mesure le coût de (iv), il ne prouve pas qu'un renommage soit durable |
 | **Q-SC7** | taille de chaque forme à chaque taille (le fichier de 10⁶ objets compris) | taille brute seule (voir « Candidates ») |
 
 ## Règles de décision, recopiées de la demande
@@ -213,7 +215,14 @@ plus grand écart interquartile des deux s'écrit « dans le bruit » et ne tran
 
 Le banc **ne tranche pas** : il publie, pour chaque règle, les chiffres qu'elle lit à côté de
 ses seuils (`result.results.reading_aid`), et chaque comparaison avec son verdict de bruit
-(`result.results.comparisons`). Le design applique la règle.
+(`result.results.comparisons`). Le design applique la règle. Deux lectures y sont précisées :
+
+- règle 3 : « l'accélération réelle » est rapportée au meilleur temps sur le moins de threads
+  mesuré, toutes tailles de tranche confondues (`speedup`), et c'est sur elle que se lit le
+  seuil de 10 % ; l'accélération rapportée à la même taille de tranche est publiée à côté ;
+- règle 6 : les verdicts lus sont ceux de la configuration que le seuil nomme (16 fichiers de
+  1 Mio) : `once` contre `full`, et `once+folder` contre `full+folder` ; ceux des autres
+  configurations restent dans `comparisons`.
 
 ## Protocole
 
@@ -243,24 +252,61 @@ ses seuils (`result.results.reading_aid`), et chaque comparaison avec son verdic
   Chaque build dit pour quoi il a été compilé (`describe` : option `simd`, extensions de
   l'M2, aucune assertion de débogage), et la commande vérifie par `cargo tree -e features -i
   winnow@1.0.5` que la feature `simd` de `winnow` est allumée dans `simd` et éteinte dans
-  `base` ; chaque partie revérifie le build qu'elle a lancé.
-- **Fichiers.** La commande crée `run-<pid>` dans le dossier de travail
-  (`T3DD_PREP_SCENE_FORMATS_SCRATCH`, par défaut `t3dd-prep-scene-formats` dans le dossier
-  temporaire du système ; refusé s'il est dans le dépôt), y écrit les fichiers de scène, ceux
-  de la fusion et de l'enregistrement, et l'efface à la fin, quelle que soit la fin du
-  programme (y compris en erreur) ; un dossier laissé par un lancement tué est effacé au
-  lancement suivant. Le dépôt ne reçoit que les JSON du dossier brut et le résultat.
+  `base` ; chaque partie, et chaque lancement d'un relevé de mémoire, revérifie le build
+  qu'elle a lancé.
+- **Fichiers.** Sous le dossier donné par `T3DD_PREP_SCENE_FORMATS_SCRATCH` (par défaut le
+  dossier temporaire du système ; refusé s'il est dans le dépôt), la commande travaille
+  toujours dans un dossier à elle, `t3dd-prep-scene-formats/`, et n'efface rien ailleurs. Elle
+  y crée `run-<pid>`, y écrit les fichiers de scène et ceux de la fusion, et l'efface à la fin,
+  quelle que soit la fin du programme (y compris en erreur), puis son dossier s'il est vide ;
+  un `run-*` laissé là par un lancement tué est effacé au lancement suivant. Les
+  enregistrements de Q-SC6 se font de même sous `T3DD_PREP_SCENE_FORMATS_DURABLE_DIR` (même
+  défaut, même dossier à elle, le même `run-<pid>` quand les deux dossiers sont les mêmes). Le
+  dépôt ne reçoit que les JSON du dossier brut et le résultat.
 - **Échauffement.** Chaque cas tourne au moins `T3DD_PREP_SCENE_FORMATS_WARMUP_MS` (500 ms)
   et au moins une passe avant ses échantillons ; le nombre de passes par échantillon est
-  calibré pour durer au moins `T3DD_PREP_SCENE_FORMATS_SAMPLE_MS` (200 ms). À 10⁶ objets, une
-  passe dure plus : un échantillon est une passe. Une passe non chronométrée précède un
-  échantillon de plusieurs passes (pour qu'il parte de ses propres données en cache). La
-  durée réelle d'échauffement est écrite (`warmup_spent_ms`).
+  calibré, à l'allure du dernier lot de l'échauffement (la première passe, froide, n'y compte
+  plus dès qu'un autre lot a tourné), pour durer au moins `T3DD_PREP_SCENE_FORMATS_SAMPLE_MS`
+  (200 ms). À 10⁶ objets, une passe dure plus : un échantillon est une passe. Une passe non
+  chronométrée précède chaque échantillon (pour qu'il parte de ses propres données en cache et
+  de ses tampons déjà grandis). La durée réelle d'échauffement est écrite (`warmup_spent_ms`).
 - **Échantillons.** 15 par cas (au moins 10 pour une mesure), pris par tours : à chaque tour,
-  un échantillon de chaque cas, dans un ordre tiré à nouveau. Pour Q-SC1, les deux builds sont
-  lancés à tour de rôle, trois fois chacun (`base`, `simd`, puis `simd`, `base`…), les
-  échantillons répartis sur les lancements. Q-SC6 : 11 échantillons par configuration, un
-  tour d'échauffement, ordre des configurations tiré à chaque tour.
+  un échantillon de chaque cas, dans un ordre tiré à nouveau. Pour Q-SC1, les quatre lectures
+  `toml_parser` sont lancées dans les deux builds à tour de rôle, trois fois chacun (`base`,
+  `simd`, puis `simd`, `base`…), avec exactement la même liste de cas (les mêmes voisins dans
+  le même processus, pour la règle 7) ; les quatre autres lectures, dans `base`, ont leur
+  propre lancement à chaque tour ; les échantillons sont répartis sur les lancements. Q-SC6 :
+  11 échantillons par configuration, un tour d'échauffement, ordre des configurations tiré à
+  chaque tour.
+- **Cadre de mesure : diffère de la demande.** La demande nomme `criterion` 0.8.2 ou `divan`
+  0.1.21 (contraintes communes). Le banc a son propre chronométrage : `calibrate` et `measure`
+  dans `work/src/timing.rs`, les statistiques par `stats` et `quantile` dans
+  `src/summary.rs`, comme `prep-maths`.
+
+  *Pourquoi.* Le protocole demande ce qu'aucun des deux n'offre :
+  - les cas d'une même partie **alternés échantillon par échantillon**, dans un ordre mélangé
+    à chaque tour, chaque échantillon précédé d'une passe non chronométrée. `criterion` et
+    `divan` mesurent un banc après l'autre : une dérive de la machine tomberait sur une seule
+    candidate ;
+  - les échantillons d'une lecture **répartis sur plusieurs processus**, les deux builds
+    alternés, avec des statistiques sur leur ensemble ; ni l'un ni l'autre ne fusionne des
+    échantillons venus de plusieurs processus ;
+  - le **contrôle de chaque passe** (la somme de contrôle comparée à l'attendue, ce qui sert
+    aussi de barrière : le résultat de la passe est lu), dans le même JSON que les temps ;
+  - des parties qui ne se chronomètrent pas par passe : le relevé de mémoire d'un processus
+    entier (Q-SC3), les enregistrements de Q-SC6 (une durée par enregistrement, suivie d'un
+    nettoyage hors mesure).
+
+  *Ce que l'outil maison garantit à la place :* une horloge monotone (`std::time::Instant`) ;
+  un échauffement par cas et par taille ; un nombre de passes calibré pour qu'un échantillon
+  dure au moins `T3DD_PREP_SCENE_FORMATS_SAMPLE_MS` ; la médiane, les quartiles et l'écart
+  interquartile de tous les échantillons, au moins 10 pour une mesure, jamais le meilleur ;
+  les échantillons bruts publiés ; le calcul des quantiles testé
+  (`quantiles_of_one_an_even_count_and_twenty_one`).
+
+  *Ce qu'il ne donne pas :* l'analyse de `criterion` (intervalles de confiance par
+  rééchantillonnage, repérage des valeurs aberrantes). La règle de bruit de la demande en
+  tient lieu.
 - **Statistique.** Médiane, quartiles (interpolés entre rangs voisins), écart interquartile,
   p95, extrêmes, sur tous les échantillons d'un cas, tous lancements. Jamais le meilleur
   essai. Chaque échantillon est publié.
@@ -276,7 +322,7 @@ Variables d'environnement, lues avant tout build ; un réglage incompris arrête
 
 | Variable | Défaut (mesure / essai) | Rôle |
 |----------|-------------------------|------|
-| `T3DD_PREP_SCENE_FORMATS_PARTS` | toutes | parties lancées : `read,peak,parallel,floats,write,merge,durable` (toujours dans cet ordre) |
+| `T3DD_PREP_SCENE_FORMATS_PARTS` | toutes | parties lancées, parmi `read,peak,parallel,floats,write,merge,durable` ; quel que soit l'ordre donné, elles tournent dans celui-ci : la mémoire de `kdl` (dès que `read` ou `peak` est choisie), `peak`, `read`, `parallel`, `floats`, `write`, `merge`, `durable` |
 | `T3DD_PREP_SCENE_FORMATS_SIZES` | `10000,100000,1000000` / `1000,5000` | tailles des fichiers de scène ; la plus grande sert à Q-SC2, Q-SC3, Q-SC4 (fichier entier) et Q-SC7 |
 | `T3DD_PREP_SCENE_FORMATS_SAMPLES` | 15 / 2 | échantillons par cas ; au moins 10 pour une mesure |
 | `T3DD_PREP_SCENE_FORMATS_RUNS` | 3 / 2 | lancements de Q-SC1 par build, à tour de rôle ; au plus les échantillons |
@@ -287,7 +333,8 @@ Variables d'environnement, lues avant tout build ; un réglage incompris arrête
 | `T3DD_PREP_SCENE_FORMATS_THREADS` | `1,2,4,6,8` / `1,2` | nombres de threads de Q-SC2 |
 | `T3DD_PREP_SCENE_FORMATS_BLOCK_CHUNK` | 1048576 | tranche de la lecture bloc par bloc sur un thread (Q-SC1, Q-SC3) |
 | `T3DD_PREP_SCENE_FORMATS_PEAK_RUNS` | 3 / 1 | lancements par cas de Q-SC3 |
-| `T3DD_PREP_SCENE_FORMATS_KDL_MEMORY_LIMIT` | 8589934592 (8 Gio) | `kdl` n'est pas lu à une taille dont la mémoire, prévue depuis la taille d'en dessous, la dépasse |
+| `T3DD_PREP_SCENE_FORMATS_KDL_MEMORY_LIMIT` | 8589934592 (8 Gio) | `kdl` n'est pas lu à une taille dont la mémoire prévue la dépasse : le pic de `kdl` à la taille d'en dessous, mis à l'échelle des objets, plus les octets des autres formes de la taille, que la lecture de Q-SC1 garde en même temps |
+| `T3DD_PREP_SCENE_FORMATS_KDL_FIRST_FACTOR` | 100 | à la plus petite taille, où aucun pic n'a encore été relevé : le pic de `kdl` prévu, en fois la taille de son fichier (une borne haute prudente pour un lecteur en arbre ; elle ne sert qu'à cette taille) |
 | `T3DD_PREP_SCENE_FORMATS_FLOAT_TIMING_VALUES` | 1048576 / 10000 | valeurs par passe de Q-SC4 |
 | `T3DD_PREP_SCENE_FORMATS_FLOAT_EXACT_VALUES` | 10000000 / 100000 | valeurs par type de l'exactitude |
 | `T3DD_PREP_SCENE_FORMATS_MERGE_TRIALS` | 1000 / 5 | essais de Q-SC5 |
@@ -299,7 +346,8 @@ Variables d'environnement, lues avant tout build ; un réglage incompris arrête
 | `T3DD_PREP_SCENE_FORMATS_DURABLE_BYTES` | `65536,1048576` | tailles de fichier de Q-SC6 |
 | `T3DD_PREP_SCENE_FORMATS_DURABLE_SAMPLES` | 11 / 2 | échantillons par configuration de Q-SC6 ; au moins 10 pour une mesure |
 | `T3DD_PREP_SCENE_FORMATS_DURABLE_WARMUP_ROUNDS` | 1 | tours non chronométrés de Q-SC6 |
-| `T3DD_PREP_SCENE_FORMATS_SCRATCH` | `t3dd-prep-scene-formats` dans le dossier temporaire | dossier des écritures ; hors du dépôt |
+| `T3DD_PREP_SCENE_FORMATS_SCRATCH` | le dossier temporaire du système | dossier sous lequel le banc écrit, dans un dossier à lui (`t3dd-prep-scene-formats/`) ; hors du dépôt ; peut être un disque en mémoire |
+| `T3DD_PREP_SCENE_FORMATS_DURABLE_DIR` | le dossier temporaire du système | la même chose pour les enregistrements de Q-SC6, qui chronomètrent le disque : à garder sur le volume de la machine ; hors du dépôt |
 | `T3DD_PREP_SCENE_FORMATS_TIME` | `/usr/bin/time` | programme qui relève la mémoire de pointe (`-l`) |
 | `T3DD_PREP_SCENE_FORMATS_GIT` | `git` | le git de Q-SC5 |
 
@@ -330,15 +378,24 @@ Un seul JSON, `bench/resultats/P1/prep-scene-formats.json` :
   après, durées) ;
 - `result.builds` (commande de build rejouable, ce que le build dit de lui, `winnow/simd`),
   `result.toolchain`, `result.resolved_versions` (nom, version, licence) ;
-- `result.scratch` (dossier, volume : ligne `df` et ligne `mount` de son disque) ;
+- `result.scratch` (dossier, volume : ligne `df` et ligne `mount` de son disque) et
+  `result.durable` (la même chose pour le dossier de Q-SC6) ;
 - `result.dataset` (graine, tailles en octets par forme et par taille, sommes attendues) ;
 - `result.parts` (durée de chaque partie et conditions après elle) ;
-- `result.results` : `q_sc1` à `q_sc7` (statistiques et échantillons), `comparisons` (chaque
+- `result.results` : `q_sc1` à `q_sc7` (statistiques et échantillons), `kdl_by_size` (à chaque
+  taille, la mémoire prévue de `kdl`, d'où elle est prévue, et le pic relevé ou la taille
+  sautée ; écrit dès que la partie `read` ou `peak` tourne), `comparisons` (chaque
   paire comparée : médianes, rapport, seuil de bruit, verdict `a faster`, `b faster` ou `in
   the noise`), `reading_aid` (règle par règle, les chiffres lus et les seuils).
 
 Les sorties de chaque partie, telles que le programme mesuré les écrit, restent dans le
-dossier brut. Les chemins sous le dossier personnel sont écrits `<home>`.
+dossier brut, écrites au fur et à mesure : un JSON par partie et par lancement, un par relevé
+de mémoire (`peak-<cas>-<objets>.json`), `kdl-by-size.json` et le journal des parties
+(`parts.json`), réécrit après chaque partie. Si une partie échoue, la commande écrit en plus
+`measured-before-the-failure.json` (tout ce qui a été mesuré avant, et le journal) ; le
+résultat mis de côté (`failed.json`, écrit par `bench/shared/`) ne porte que le message
+d'arrêt, qui nomme les parties faites et ce fichier. Les chemins sous le dossier personnel sont
+écrits `<home>`.
 
 ## Comparaison avec Unreal
 
@@ -351,17 +408,23 @@ Estimée, pas mesurée : à partir de lectures faites à la main pendant l'écri
 (aucune n'est une mesure ni n'est publiée) ; la durée réelle de chaque partie sera écrite
 (`result.parts[].seconds`).
 
+La passe non chronométrée avant chaque échantillon double à peu près le temps des cas dont
+l'échantillon tient en une passe (la plupart à 10⁶ objets) ; les estimations ci-dessous l'ont
+ajoutée aux lectures faites à la main avant elle.
+
 | Partie | Estimation |
 |--------|------------|
 | builds, pause, attente | 1 à 2 min, 60 s, 0 à 10 min |
 | génération des fichiers (10⁴ à 10⁶, quatre formes) | moins d'une minute |
 | mémoire de `kdl` (10⁴, 10⁵ ; 10⁶ prévu au-delà de 8 Gio, non lu) | environ 1 min |
 | Q-SC3 à 10⁶ (sept lectures et quatre références, trois fois) | 2 à 3 min |
-| Q-SC1 (deux builds, trois tailles, 15 échantillons) | 20 à 25 min |
-| Q-SC2 (deux découpages, 40 lectures parallèles) | environ 10 min |
-| Q-SC4 (valeurs, exactitude, fichier entier) | 3 à 4 min |
+| Q-SC1 (deux builds, trois tailles, 15 échantillons, neuf lancements) | 35 à 45 min |
+| Q-SC2 (deux découpages, 40 lectures parallèles) | 15 à 20 min |
+| Q-SC4 (valeurs, exactitude, fichier entier) | 4 à 6 min |
 | Q-SC5 (1 000 essais, sept fusions chacun, sur tous les cœurs) | environ 5 min |
-| Q-SC6 (30 configurations, 12 tours) | 2 à 4 min |
+| Q-SC6 (30 configurations, 12 tours, un nettoyage synchronisé après chaque enregistrement) | 3 à 6 min |
+
+Total de la mesure : 65 à 90 min, après les builds, la pause et l'attente.
 
 ## Limites et pièges connus
 
@@ -371,19 +434,21 @@ Estimée, pas mesurée : à partir de lectures faites à la main pendant l'écri
   fusions par essai : de l'ordre de 125 Go réécrits en place sur 1 000 essais, la plupart
   remplacés dans le cache avant d'atteindre le SSD ; Q-SC6 en écrit environ 18 Go (273
   fichiers de 64 Kio et autant de 1 Mio par manière, cinq manières, douze tours). Un disque
-  en mémoire peut être donné par `T3DD_PREP_SCENE_FORMATS_SCRATCH`, mais Q-SC6 doit rester sur
-  le volume de la machine.
+  en mémoire peut être donné par `T3DD_PREP_SCENE_FORMATS_SCRATCH` ; Q-SC6 écrit ailleurs,
+  sous `T3DD_PREP_SCENE_FORMATS_DURABLE_DIR`, qui doit rester sur le volume de la machine.
 - **Q-SC6 et le cache du disque.** `F_FULLFSYNC` vide toute la file du disque : un
-  enregistrement `none` laisse des données en cache, qu'un `full` suivant peut payer ; les
-  fichiers sont effacés après chaque enregistrement (des données jamais écrites ne sont plus à
-  vider), et l'ordre des configurations est tiré à chaque tour, pour répartir ce report.
+  enregistrement `none` laisse des données en cache, qu'un `full` suivant paierait. Après
+  chaque enregistrement, hors mesure, ses fichiers sont effacés, puis `sync()` fait écrire ce
+  que le système garde encore et un `sync_all` sur le dossier vide la file du disque : chaque
+  enregistrement part d'un disque propre. L'ordre des configurations reste tiré à chaque tour.
 - **Q-SC3** mesure le processus entier : la référence (le fichier chargé, non lu) retire le
   programme et le texte ; ce qui reste comprend aussi ce que l'allocateur garde sans le
   rendre. La règle 1 dit « mémoire de pointe ≤ 1,5 fois la taille du fichier » sans dire si le
   texte du fichier compte : les deux rapports sont publiés.
-- **`kdl`** lit très lentement et construit un arbre de l'ordre de 50 fois le fichier (lecture
-  faite à la main à 10⁵, non publiée) : à 10⁶, la règle de la demande l'arrête ; le résultat le
-  dit (`kdl_skipped_at`, `kdl_by_size`).
+- **`kdl`** lit très lentement et construit un arbre bien plus gros que son fichier : sa
+  mémoire est attendue bien au-delà de 8 Gio à 10⁶, mesurée par le banc (`kdl_by_size`) ; à
+  10⁶, la règle de la demande l'arrête alors, et le résultat le dit (`kdl_skipped_at`,
+  `kdl_by_size`).
 - **Le découpage** reconnaît une ligne qui commence par `[[object]]` ; une chaîne multiligne
   qui contiendrait cette ligne n'existe pas dans la forme canonique et n'est pas traitée.
 - **Q-SC5** ne dit que ce que fait `git merge-file` (algorithme par défaut, version relevée)
@@ -402,3 +467,11 @@ chaque lecture de chaque forme redonne la somme attendue ; que les sept parties 
 forment le JSON (statistiques, comparaisons, aide à la lecture) ; que le dossier de travail
 est effacé à la fin. Aucun de ses chiffres n'est une mesure, aucun n'est publié ; son résultat
 n'est pas committé.
+
+Refait le même jour après les corrections de la première relecture complète, mêmes défauts
+d'essai, dossiers de travail et de Q-SC6 donnés hors du dépôt, machine chargée : les sept
+parties tournent, les lectures `toml_parser` des deux builds ont la même liste de cas, la
+mémoire prévue de `kdl` est écrite à chaque taille, les dossiers propres au banc sont effacés à
+la fin. Un essai réduit à la seule partie `floats` forme son JSON (aide à la lecture
+comprise) ; un essai dont la partie `merge` échoue écrit `measured-before-the-failure.json` et
+le nomme dans son message.

@@ -236,8 +236,10 @@ impl<'de> Visitor<'de> for RonScene<'_> {
 
 pub fn read_ron(text: &str) -> Checksum {
     let mut sum = Checksum::default();
-    let read = ron::Deserializer::from_str(text)
-        .is_ok_and(|mut d| RonScene { sum: &mut sum }.deserialize(&mut d).is_ok());
+    // The scene, then nothing but blanks after it.
+    let read = ron::Deserializer::from_str(text).is_ok_and(|mut d| {
+        RonScene { sum: &mut sum }.deserialize(&mut d).is_ok() && d.end().is_ok()
+    });
     if !read {
         sum.errors += 1;
     }
@@ -253,11 +255,12 @@ mod tests {
         let scene = data::generate(300, 5);
         let expected = scene.checksum();
         let mut jsonl = String::new();
-        data::write_jsonl(&scene, &mut jsonl);
+        data::write_jsonl(&scene, &scene.by_id(), &mut jsonl);
         assert_eq!(read_jsonl(&jsonl), expected);
         let mut ron = String::new();
-        data::write_ron(&scene, &mut ron);
+        data::write_ron(&scene, &scene.by_id(), &mut ron);
         assert_eq!(read_ron(&ron), expected);
         assert_eq!(read_ron("(format: 1)").errors, 1);
+        assert_eq!(read_ron(&format!("{ron} (format: \"x\")")).errors, 1);
     }
 }

@@ -118,7 +118,13 @@ impl Kind for f32 {
         f32::from_bits(((bits >> 32) as u32) & 0x807F_FFFF)
     }
     fn scene(rng: &mut Rng) -> Self {
-        rng.range(-1000.0, 1000.0) as f32
+        // As the scene's f32 are: a rotation component or a scale, one in two each.
+        if rng.one_in(2) {
+            rng.range(data::ROTATION_RANGE.0, data::ROTATION_RANGE.1) as f32
+        } else {
+            let (low, high) = data::SCALE_RANGE;
+            rng.range(f64::from(low), f64::from(high)) as f32
+        }
     }
     fn specials() -> Vec<Self> {
         let mut out = vec![
@@ -165,7 +171,8 @@ impl Kind for f64 {
         f64::from_bits(bits & 0x800F_FFFF_FFFF_FFFF)
     }
     fn scene(rng: &mut Rng) -> Self {
-        rng.range(-5000.0, 5000.0)
+        // As the scene's f64 are: a position component.
+        rng.range(-data::POSITION_RANGE, data::POSITION_RANGE)
     }
     fn specials() -> Vec<Self> {
         let mut out = vec![
@@ -194,17 +201,19 @@ impl Kind for f64 {
     }
 }
 
-/// Shares of the exactness set, in percent, after the special values: any bit pattern,
-/// subnormals, values as the scene holds them.
+/// Shares of the exactness set, in percent, after the special values (the demand names the
+/// kinds, not their shares): any bit pattern, 70 %; subnormals, 20 %; values as the scene holds
+/// them, the rest. Written once here; the result quotes them.
 const ANY_PERCENT: u64 = 70;
 const SUBNORMAL_PERCENT: u64 = 20;
+const ALL_PERCENT: u64 = 100;
 
 fn exactness_set<T: Kind>(count: usize, seed: u64) -> Vec<T> {
     let mut rng = Rng::new(seed, &format!("exactness {}", T::NAME));
     let mut out = T::specials();
     out.truncate(count);
     while out.len() < count {
-        let pick = rng.next_u64() % 100;
+        let pick = rng.next_u64() % ALL_PERCENT;
         let bits = rng.next_u64();
         out.push(if pick < ANY_PERCENT {
             T::any(bits)
@@ -411,13 +420,20 @@ pub fn floats(
         "protocol": p.to_json(),
         "timing_values": timing_values,
         "timing_sets": {
-            "scene": "f32 uniform in [-1000, 1000); f64 uniform in [-5000, 5000)",
+            "scene": format!(
+                "f32: one in two a rotation component uniform in [{}, {}), else a scale uniform in [{}, {}); f64: a position component uniform in [-{p}, {p})",
+                data::ROTATION_RANGE.0,
+                data::ROTATION_RANGE.1,
+                data::SCALE_RANGE.0,
+                data::SCALE_RANGE.1,
+                p = data::POSITION_RANGE,
+            ),
             "any-finite": "uniform over the bit patterns, non-finite values drawn again",
         },
         "exactness_set": {
             "values_per_type": exact_values,
             "special_values_first": "zeros of both signs, ±1, smallest normal, largest finite, epsilon, smallest and largest subnormal, infinities, NaN with and without payload, the neighbours of MAX, MIN_POSITIVE, 1 and 0.1",
-            "then_percent": { "any_bit_pattern": ANY_PERCENT, "subnormal": SUBNORMAL_PERCENT, "scene": 100 - ANY_PERCENT - SUBNORMAL_PERCENT },
+            "then_percent": { "any_bit_pattern": ANY_PERCENT, "subnormal": SUBNORMAL_PERCENT, "scene": ALL_PERCENT - ANY_PERCENT - SUBNORMAL_PERCENT },
             "read_back_by": "str::parse of the same type",
         },
         "timings": timings,

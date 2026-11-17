@@ -1,7 +1,8 @@
 //! Q-SC2: reading in parallel. The cutting into blocks timed alone (a loop over the lines, and
 //! `memchr::memmem`), then the slices of `chunk` bytes read on 1 to 8 threads
 //! (`std::thread::scope`), by toml_parser in the value-events form and, to compare, JSON Lines
-//! by serde_json.
+//! by serde_json. Both parallel readings cut their text in their own pass, on one thread before
+//! the others start: toml_parser by `memmem`, JSON Lines at the line ends.
 
 use crate::checksum::Checksum;
 use crate::events::{self, Cut, Form};
@@ -70,13 +71,15 @@ pub fn parallel(
     let toml = load(&file(dir, n, "toml"))?;
     let jsonl = load(&file(dir, n, "jsonl"))?;
     let finder = events::finder();
+    // The blocks counted once, for the result; every parallel pass cuts again.
     let mut starts = Vec::new();
     events::cut(toml.as_bytes(), Cut::Memmem, &finder, &mut starts);
+    let blocks = starts.len();
     let jsonl_head = jsonl.find('\n').map_or(jsonl.len(), |p| p + 1);
-    let (toml, jsonl, starts, expected, finder) = (&toml, &jsonl, &starts, &expected, &finder);
+    let (toml, jsonl, expected, finder) = (&toml, &jsonl, &expected, &finder);
     let mut cases = Vec::new();
     for how in [Cut::Lines, Cut::Memmem] {
-        let mut found = Vec::with_capacity(starts.len());
+        let mut found = Vec::with_capacity(blocks);
         let objects = expected.objects;
         cases.push(Timed::new(format!("cut/{}", how.name()), move || {
             events::cut(toml.as_bytes(), how, finder, &mut found);
@@ -91,11 +94,13 @@ pub fn parallel(
         for &count in threads {
             let mut workers: Vec<Vec<Token>> = vec![Vec::new(); count];
             let mut head_tokens = Vec::new();
+            let mut starts = Vec::with_capacity(blocks);
             let mut slices = Vec::new();
             let id = format!("toml_parser/value-events/parallel/{chunk}/{count}");
             let label = id.clone();
             cases.push(Timed::new(id, move || {
-                let head = events::slices(toml.len(), starts, chunk, &mut slices);
+                events::cut(toml.as_bytes(), Cut::Memmem, finder, &mut starts);
+                let head = events::slices(toml.len(), &starts, chunk, &mut slices);
                 let mut sum = Checksum::default();
                 events::read_into(&toml[..head], Form::ValueEvents, &mut head_tokens, &mut sum);
                 let read = |tokens: &mut Vec<Token>, from: usize, to: usize, s: &mut Checksum| {
@@ -124,7 +129,8 @@ pub fn parallel(
         "protocol": p.to_json(),
         "objects": n,
         "bytes": { "toml": toml.len(), "jsonl": jsonl.len() },
-        "blocks": starts.len(),
+        "blocks": blocks,
+        "cut_in_the_pass": "each parallel pass cuts its text first, on one thread: toml_parser by memmem (`\\n[[object]]`), JSON Lines at the line ends",
         "chunks": chunks,
         "threads": threads,
         "timings": timings,

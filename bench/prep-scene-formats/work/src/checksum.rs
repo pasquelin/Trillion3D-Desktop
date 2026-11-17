@@ -57,9 +57,9 @@ impl Checksum {
         match class {
             KeyClass::Wide => self.f64(value),
             KeyClass::Other => {
-                // The decimal text of an f32 decoded as f64 first, as every candidate but the
-                // events path does; the generator draws only values for which this rounds back
-                // to the value written (`data::robust_f32`).
+                // The decimal text of an f32 decoded as f64, then rounded, as serde_json, toml,
+                // kdl and the readings by events do; RON reads the f32 directly.
+                // `data::robust_f32` makes the two ways agree on every value of the data set.
                 self.f32(value as f32);
             }
             KeyClass::U32 | KeyClass::I32 => self.errors += 1,
@@ -103,8 +103,13 @@ impl Checksum {
     }
 
     pub fn text(&mut self, text: &str) {
+        self.text_of_length(text.len());
+    }
+
+    /// A text seen, known by its length alone.
+    pub fn text_of_length(&mut self, length: usize) {
         self.texts += 1;
-        self.text_bytes += text.len() as u64;
+        self.text_bytes += length as u64;
     }
 
     pub fn add(&mut self, other: &Checksum) {
