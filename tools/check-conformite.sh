@@ -1,9 +1,8 @@
 #!/usr/bin/env bash
 # Checks that the repository follows the project's rules.
 #
-#   1. Provenance: no C, C++ or Unreal-specific file in the repository.
-#   2. Languages: no source file in a language other than Rust and Slang (Objective-C,
-#      Swift, Metal, WGSL, HLSL, GLSL), wherever it is.
+#   1. Provenance: no C, C++ or Unreal-specific file in the repository, in any case.
+#   2. Languages: only Rust and Slang, `.rs` and `.slang` in lower case (list below).
 #   3. Documentation: no C++ excerpt and no Unreal path in docs/; no local path of the
 #      machine; no code block in docs/specs/.
 #   4. Structure: the required sections of the specs and of the designs.
@@ -89,9 +88,9 @@ valid_pattern() {
 }
 
 # The extensions of the source files in a language that check 2 refuses, in any case (C
-# and C++ are refused by check 1): Objective-C, Swift, Metal, WGSL, HLSL, GLSL and the
-# stages of a shader written in GLSL, effect files.
-other_language_extensions='m|mm|swift|metal|wgsl|hlsl|hlsli|fx|glsl|vert|frag|comp|geom|tesc|tese'
+# and C++ are refused by check 1): Objective-C, Swift, Metal, WGSL, HLSL, GLSL, the
+# stages of a shader written in GLSL, ray tracing stages included, and effect files.
+other_language_extensions='m|mm|swift|metal|wgsl|hlsl|hlsli|fx|glsl|vert|frag|comp|geom|tesc|tese|rgen|rint|rahit|rchit|rmiss|rcall'
 
 # All the code of the repository, wherever it is: crates, examples, benches, tools. The
 # results of the benches are data, not code. The source files of the languages that
@@ -105,7 +104,7 @@ title "1. Provenance: forbidden files"
 
 before=$errors
 errors_from "C, C++ or Unreal file in the repository: " \
-    "$(files_matching -E '\.(c|cc|cpp|cxx|h|hh|hpp|hxx|inl|usf|ush|uplugin|uproject|uasset|umap)$|\.(Build|Target)\.cs$')"
+    "$(files_matching -iE '\.(c|cc|cpp|cxx|h|hh|hpp|hxx|inl|usf|ush|uplugin|uproject|uasset|umap)$|\.(Build|Target)\.cs$')"
 [ "$errors" -eq "$before" ] && printf 'ok\n'
 
 # ---------------------------------------------------------------------------
@@ -119,6 +118,10 @@ other_language_files="\\.($other_language_extensions)\$"
 valid_pattern "$other_language_files" \
     && errors_from "source file in a language other than Rust or Slang (docs/regles/04-stack-imposee.md, \"Langage\"): " \
         "$(files_matching -iE "$other_language_files")"
+# A Rust or Slang file is named in lower case: the other checks look for `.rs` and
+# `.slang` only, and a disk that ignores case would compile `b.RS` all the same.
+errors_from "extension of a Rust or Slang file not in lower case: " \
+    "$(files_matching -iE '\.(rs|slang)$' | grep -vE '\.(rs|slang)$' || true)"
 [ "$errors" -eq "$before" ] && printf 'ok\n'
 
 # ---------------------------------------------------------------------------
@@ -349,9 +352,11 @@ names='unreal([^i]|$)|(^|[^a-z0-9])ue[45]([^a-z0-9]|$)|uobject|uclass|ustruct|up
 # "lumen" is also a unit of light: in a text, it is refused only as the name of a system.
 # "RHI" is Unreal's word for the GPU layer: it names nothing here (DEC-027).
 case_sensitive_names='Lumen[A-Z]|lumen_(scene|gi|card|probe|trace|reflection)|Rhi([^a-z]|$)|(^|[^A-Za-z])RHI([^A-Za-z]|$)|(^|[^A-Za-z])rhi([^a-z]|$)'
-# In a file or folder name, "lumen" is refused in any case unless an `s` follows it: the
-# unit, plural, passes (`lumens.rs`); `lumen.rs`, `lumen/`, `t3dd_lumen`, `LUMEN` do not.
-path_names="$names|lumen([^s]|\$)"
+# In a file or folder name, "lumen" is refused in any case, except as the unit, plural:
+# an `s` that ends a word (`lumens.rs`, `lumens_per_watt.rs`) passes; `lumen.rs`,
+# `lumen/`, `t3dd_lumen`, `LUMEN`, `lumenscene.rs` do not. The price of the plural:
+# `lumens_gi` passes too.
+path_names="$names|lumen([^s]|s[a-z0-9]|\$)"
 valid_pattern "$names"
 valid_pattern "$case_sensitive_names"
 valid_pattern "$path_names"
@@ -392,10 +397,13 @@ filter_selftest names_in_paths './crates/t3dd_lumen/src/lib.rs
 ./crates/t3dd_ecs/src/lumen/mod.rs
 ./crates/t3dd_ecs/src/lumen.rs
 ./crates/t3dd_ecs/src/lumen_scene.rs
+./crates/t3dd_ecs/src/lumenscene.rs
+./crates/t3dd_lumensurface/Cargo.toml
 ./tools/LUMEN-notes.txt
 ./tools/RhiDevice.txt
 ./tools/nanite.txt
 ./tools/unreal' './crates/t3dd_ecs/src/lumens.rs
+./crates/t3dd_ecs/src/lumens_per_watt.rs
 ./crates/t3dd_ecs/src/illuminance.rs
 ./crates/t3dd_ecs/src/unrealistic.rs
 ./tools/rhino.txt' "file-name check"
@@ -481,7 +489,8 @@ fn not_unsafe_at_all() {}' "escape-hatch pattern"
 # "<file>:<line number>:<text>", leaving out the comment lines: those whose text starts
 # with $2 after blanks. One search for all the files, then one awk that reads the list,
 # an empty line, and the lines found: the file of a line is the shortest prefix, up to a
-# colon, that names a file of the list. Its cost follows the lines found.
+# colon, that names a file of the list. Its cost follows the lines found. Its exit status
+# is the awk's: a search that could not run is not a search that found nothing.
 lines_matching() {
     local pattern="$1" comment="$2" list="$3"
     [ -n "$list" ] || return 0
@@ -500,7 +509,23 @@ lines_matching() {
                 if (found && rest ~ comment_line) next
                 print
             }'
+    return "${PIPESTATUS[1]}"
 }
+
+# lines_matching is tried first on a file of two lines, one of code and one of comment:
+# it must succeed and give back the line of code alone.
+temporary_folder="${TMPDIR:-/tmp}"
+if probe_file="$(mktemp "${temporary_folder%/}/t3dd-conformity.XXXXXX")"; then
+    printf 'fn f() { unsafe { g() } }\n    // unsafe in a comment\n' > "$probe_file"
+    if ! r="$(lines_matching "$escape_hatches" // "$probe_file")" \
+        || [ "$r" != "$probe_file:1:fn f() { unsafe { g() } }" ]; then
+        printf '%s\n' "$r"
+        error "the search for escape hatches of this script (lines_matching) no longer works"
+    fi
+    rm -f "$probe_file"
+else
+    error "no temporary file to try the search for escape hatches of this script"
+fi
 
 if [ -d crates ]; then
     set --
@@ -511,7 +536,9 @@ if [ -d crates ]; then
         set -- "$@" "$d"
     done
     hits=""
-    [ "$#" -gt 0 ] && hits="$(lines_matching "$escape_hatches" // "$(find "$@" -name '*.rs' 2>/dev/null)")"
+    if [ "$#" -gt 0 ] && ! hits="$(lines_matching "$escape_hatches" // "$(find "$@" -name '*.rs' 2>/dev/null)")"; then
+        error "the search for escape hatches in crates/ could not run"
+    fi
     if [ -n "$hits" ]; then
         for d in "$@"; do
             c="${d%/}"
@@ -526,7 +553,8 @@ if [ -d crates ]; then
     fi
 fi
 # Rust placed outside `crates/` (examples, benches, tools) never has a boundary.
-r="$(lines_matching "$escape_hatches" // "$(files_matching -E '\.rs$' | grep -vE '^\./crates/' || true)")"
+r="$(lines_matching "$escape_hatches" // "$(files_matching -E '\.rs$' | grep -vE '^\./crates/' || true)")" \
+    || error "the search for escape hatches in Rust outside crates/ could not run"
 [ -n "$r" ] && { printf '%s\n' "$r" | head -20; error "unsafe or escape hatch in Rust outside crates/"; }
 
 # A Cargo configuration, wherever Cargo would read it, lowers no lint level: no `-A`,
@@ -534,7 +562,8 @@ r="$(lines_matching "$escape_hatches" // "$(files_matching -E '\.rs$' | grep -vE
 # environment variable it sets). Comment lines are left out.
 lowered_lints='(^|[^A-Za-z0-9_-])(-A|--allow|--cap-lints)'
 valid_pattern "$lowered_lints"
-r="$(lines_matching "$lowered_lints" '#' "$(files_matching -E '(^|/)\.cargo/config(\.toml)?$')")"
+r="$(lines_matching "$lowered_lints" '#' "$(files_matching -E '(^|/)\.cargo/config(\.toml)?$')")" \
+    || error "the search for lowered lint levels in the Cargo configurations could not run"
 [ -n "$r" ] && { printf '%s\n' "$r" | head -20; error "lint level lowered in a Cargo configuration (-A, --allow or --cap-lints)"; }
 
 # Lints of the manifests. A member of the workspace takes the workspace's lints and sets
@@ -543,9 +572,11 @@ r="$(lines_matching "$lowered_lints" '#' "$(files_matching -E '(^|/)\.cargo/conf
 # crates are left to their review (DEC-086): their `unsafe` needs a level of their own.
 # A project with a `[workspace]` of its own (a bench outside the workspace) has lints of
 # its own, on purpose: it declares them, and `unsafe_code` is "forbid" or "deny" for its
-# code, in `[lints.rust]`, or in `[workspace.lints.rust]` with `[lints] workspace = true`.
-# The root manifest, which sets the workspace's lints, and the results of the benches are
-# not read. A header in double brackets (`[[bench]]`) opens a table like any other.
+# code, in `[lints.rust]`, or in `[workspace.lints.rust]` with `[lints] workspace = true`;
+# a virtual manifest (no `[package]`, so no code of its own) needs only
+# `[workspace.lints.rust]`, and each of its members is checked on its own. The root
+# manifest, which sets the workspace's lints, and the results of the benches are not
+# read. A header in double brackets (`[[bench]]`) opens a table like any other.
 blank_or_comment='^[[:space:]]*(#.*)?$'
 table_header='^[[:space:]]*\[\[?([^]]*)\]\]?[[:space:]]*(#.*)?$'
 workspace_true='^[[:space:]]*workspace[[:space:]]*=[[:space:]]*true[[:space:]]*(#.*)?$'
@@ -554,12 +585,13 @@ unsafe_code_kept='^[[:space:]]*(rust\.)?unsafe_code[[:space:]]*=[[:space:]]*("(f
 
 # Reports what is wrong with the lints of the manifest $1, if anything.
 manifest_lints_fault() {
-    local line table="" own_workspace="" lints_table="" inherits="" own_keys="" kept="" kept_by_workspace=""
+    local line table="" own_workspace="" package="" lints_table="" inherits="" own_keys="" kept="" kept_by_workspace=""
     while IFS= read -r line || [ -n "$line" ]; do
         if [[ $line =~ $table_header ]]; then
             table="${BASH_REMATCH[1]//[[:space:]]/}"
             case "$table" in
                 workspace) own_workspace=yes ;;
+                package) package=yes ;;
                 lints|workspace.lints) lints_table=yes ;;
                 lints.*|workspace.lints.*) lints_table=yes; own_keys=yes ;;
             esac
@@ -578,8 +610,9 @@ manifest_lints_fault() {
             esac
         fi
     done < "$1"
-    # The workspace's lints apply to the project's own code only through the inheritance.
-    [ -n "$kept_by_workspace" ] && [ -n "$inherits" ] && kept=yes
+    # The workspace's lints apply to the project's own code only through the inheritance;
+    # a virtual manifest has no code of its own.
+    [ -n "$kept_by_workspace" ] && { [ -n "$inherits" ] || [ -z "$package" ]; } && kept=yes
     if [ -n "$own_workspace" ]; then
         [ -n "$lints_table" ] && [ -n "$kept" ] && return 0
         error "$1: a project outside the workspace declares its lints, with unsafe_code at \"forbid\" or \"deny\""
