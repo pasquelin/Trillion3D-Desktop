@@ -5,7 +5,7 @@
 //! and close it, as a frame of the engine would.
 
 use crate::global::{self, Count};
-use crate::harness::{Job, Params, Record, growth_mib, split};
+use crate::harness::{Job, Params, Record, difference_mib, split};
 use crate::platform::memory;
 use crate::{Timing, with_words};
 use serde_json::json;
@@ -25,13 +25,13 @@ impl<const W: usize> Obj<W> {
 }
 
 /// What a frame allocates on each thread.
-pub struct Plan {
+pub struct Plan<'a> {
     objects: usize,
     /// The lengths of the slices, in bytes: the small ones, then the large one.
     slices: Vec<usize>,
-    /// The bytes every slice is copied from (the longest slice, filled once, before any
-    /// frame): every candidate makes its slices the same way, by one copy.
-    source: Vec<u8>,
+    /// The bytes every slice is copied from ([`source`]): every candidate makes its slices the
+    /// same way, by one copy.
+    source: &'a [u8],
 }
 
 #[derive(Clone, Copy)]
@@ -41,6 +41,15 @@ struct Frames {
     /// Frames whose resets (and takings of a shared arena) are added up into one sample: one
     /// of them alone lasts less than a few steps of the clock.
     per_sample: usize,
+}
+
+impl Frames {
+    /// The frames a sample of the resets adds up in a round: `per_sample`, or all the frames of
+    /// the round when they are fewer. Every sample holds as many: the frames left after the
+    /// last whole sample are not written.
+    fn per_sample_made(&self) -> usize {
+        self.per_run.min(self.per_sample).max(1)
+    }
 }
 
 const CANDIDATES: [&str; 7] = [
@@ -53,12 +62,8 @@ const CANDIDATES: [&str; 7] = [
     "kept-capacity",
 ];
 
-/// The cases of part B, as one group: every candidate at every count, size and thread count.
-pub fn cases<'a>(
-    p: &Params,
-    timing: &'a Timing,
-    counting: bool,
-) -> Result<Vec<(Record, Job<'a>)>, String> {
+/// The lengths of the slices of a frame, in bytes: the small ones, then the large one.
+fn slice_lengths(p: &Params) -> Result<Vec<usize>, String> {
     let small = p.size("b_small_slices")?;
     let (low, high) = (p.size("b_small_slice_min")?, p.size("b_small_slice_max")?);
     if low > high {
@@ -68,9 +73,29 @@ pub fn cases<'a>(
         .map(|j| low + (high - low) * j / small.saturating_sub(1).max(1))
         .collect();
     slices.push(p.size("b_large_slice")?);
-    let longest = slices.iter().copied().max().unwrap_or(0);
+    Ok(slices)
+}
+
+/// The bytes every slice of part B is copied from, as long as the longest slice: made once per
+/// launch, before any frame, and lent to every case.
+pub fn source(p: &Params) -> Result<Vec<u8>, String> {
+    let longest = slice_lengths(p)?.into_iter().max().unwrap_or(0);
     // Non-zero bytes, so that no page of a copy can stay a page of zeros.
-    let source: Vec<u8> = (0..longest).map(|i| (i % 255 + 1) as u8).collect();
+    Ok((0..longest).map(|i| (i % 255 + 1) as u8).collect())
+}
+
+/// The cases of part B, as one group: every candidate at every count, size and thread count,
+/// their slices copied from `source` ([`source`]).
+pub fn cases<'a>(
+    p: &Params,
+    timing: &'a Timing,
+    source: &'a [u8],
+    counting: bool,
+) -> Result<Vec<(Record, Job<'a>)>, String> {
+    let slices = slice_lengths(p)?;
+    if slices.iter().any(|&len| len > source.len()) {
+        return Err("part B: a slice is longer than the source of the slices".into());
+    }
     let frames = Frames {
         per_run: p.size(if counting {
             "b_count_frames"
@@ -90,7 +115,7 @@ pub fn cases<'a>(
                     let plan = Plan {
                         objects,
                         slices: slices.clone(),
-                        source: source.clone(),
+                        source,
                     };
                     let job = with_words!(bytes / 8, W, {
                         job::<W>(candidate, plan, threads, frames, timing)
@@ -105,7 +130,6 @@ pub fn cases<'a>(
 
 /// The timings of one frame on one thread: the objects, the slices, and the taking and giving
 /// back of a member of a shared arena (zero for an arena the thread owns).
-#[derive(Clone, Copy, Default)]
 struct Spent {
     objects: Duration,
     slices: Duration,
@@ -114,7 +138,7 @@ struct Spent {
 
 fn job<'a, const W: usize>(
     candidate: &'static str,
-    plan: Plan,
+    plan: Plan<'a>,
     threads: usize,
     frames: Frames,
     t: &'a Timing,
@@ -318,13 +342,13 @@ fn job<'a, const W: usize>(
             ),
             other => return Err(format!("unknown candidate of part B: {other}")),
         }?;
-        outcome.write(record, candidate, round, &frames, t.clock_step_ns);
+        outcome.write(record, candidate, round, &frames, &plan, t.clock_step_ns);
         Ok(())
     })
 }
 
 struct Run<'p> {
-    plan: &'p Plan,
+    plan: &'p Plan<'p>,
     threads: usize,
     frames: Frames,
 }
@@ -334,7 +358,7 @@ struct Run<'p> {
 struct Outcome {
     ns_per_object: Vec<f64>,
     slices_us: Vec<f64>,
-    /// Per sample: the resets of `per_sample` frames added up, divided by them.
+    /// Per sample: the resets of [`Frames::per_sample_made`] frames added up, divided by them.
     reset_us: Vec<f64>,
     /// Per sample, for a shared arena: the takings and givings back of a member, likewise.
     member_us: Vec<f64>,
@@ -350,12 +374,23 @@ struct Outcome {
 }
 
 impl Outcome {
-    fn write(self, record: &mut Record, candidate: &str, round: usize, frames: &Frames, step: f64) {
+    fn write(
+        self,
+        record: &mut Record,
+        candidate: &str,
+        round: usize,
+        frames: &Frames,
+        plan: &Plan<'_>,
+        step: f64,
+    ) {
+        // Each a timing of the objects of one thread in one frame, and of its slices.
         record.samples("ns_per_object", "ns", &self.ns_per_object);
+        record.resolution("ns_per_object", step / plan.objects.max(1) as f64);
         record.samples("slices_us_per_frame", "us", &self.slices_us);
+        record.resolution("slices_us_per_frame", step / 1e3);
         record.samples("reset_us_per_frame", "us", &self.reset_us);
-        // A sample adds up `per_sample` durations, each a whole number of steps.
-        let summed = step / 1e3 / frames.per_sample as f64;
+        // A sample adds up the durations of its frames, each a whole number of steps.
+        let summed = step / 1e3 / frames.per_sample_made() as f64;
         record.resolution("reset_us_per_frame", summed);
         if self.shared_reset {
             record.samples(
@@ -393,7 +428,7 @@ impl Outcome {
                 "reset": if self.shared_reset { "shared, by one thread" } else { "per thread" },
                 "counter": global::COUNTER,
                 "candidate": candidate,
-                "frames_per_reset_sample": frames.per_sample,
+                "frames_per_reset_sample": frames.per_sample_made(),
             }));
         }
     }
@@ -420,7 +455,7 @@ impl Run<'_> {
         shared: S,
         shared_reset: bool,
         mut workers: Vec<W>,
-        alloc: impl Fn(&S, &mut W, &Plan) -> Spent + Sync,
+        alloc: impl Fn(&S, &mut W, &Plan<'_>) -> Spent + Sync,
         reset_shared: impl Fn(&mut S) + Sync,
         reset_worker: impl Fn(&mut W) + Sync,
     ) -> Result<Outcome, String> {
@@ -441,6 +476,7 @@ impl Run<'_> {
                     let (shared, barrier, alloc, reset_shared, reset_worker) =
                         (&shared, &barrier, &alloc, &reset_shared, &reset_worker);
                     let (plan, frames) = (self.plan, self.frames);
+                    let group = frames.per_sample_made();
                     scope.spawn(move || {
                         let (mut reset_sum, mut member_sum, mut summed) =
                             (Duration::ZERO, Duration::ZERO, 0usize);
@@ -486,8 +522,8 @@ impl Run<'_> {
                             reset_sum += reset;
                             member_sum += spent.member;
                             summed += 1;
-                            // The last frame closes a sample of fewer frames.
-                            if summed == frames.per_sample || frame + 1 == total {
+                            // The frames left after the last whole sample close none.
+                            if summed == group {
                                 let per = |d: Duration| d.as_secs_f64() * 1e6 / summed as f64;
                                 if !shared_reset || k == 0 {
                                     out.reset_us.push(per(reset_sum));
@@ -545,8 +581,8 @@ impl Run<'_> {
                 }
             }
         }
-        outcome.footprint_kept_mib = growth_mib(after.footprint, before.footprint);
-        outcome.resident_kept_mib = growth_mib(after.resident, before.resident);
+        outcome.footprint_kept_mib = difference_mib(after.footprint, before.footprint);
+        outcome.resident_kept_mib = difference_mib(after.resident, before.resident);
         outcome.live_bytes_kept = live_after.zip(live_before).map(|(a, b)| a - b);
         drop(workers);
         drop(shared);
@@ -566,7 +602,7 @@ struct ThreadOut {
 
 impl ThreadOut {
     fn with_capacity(frames: &Frames) -> Self {
-        let samples = frames.per_run.div_ceil(frames.per_sample);
+        let samples = frames.per_run / frames.per_sample_made();
         Self {
             ns_per_object: Vec::with_capacity(frames.per_run),
             slices_us: Vec::with_capacity(frames.per_run),

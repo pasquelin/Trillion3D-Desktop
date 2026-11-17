@@ -271,6 +271,9 @@ fn job<'a, const W: usize, P: Pool<Obj<W>> + 'a>(
         let (n, half) = (shape.n, shape.n / 2);
         let per = [n, n, half, half, n - half, half, half].map(|c| c.max(1) as f64);
         let mut growing = Histogram::new();
+        // The fewest sequences a sample held: its operations, each a sum of whole timings, give
+        // the resolution of the coarsest sample.
+        let mut fewest = u32::MAX;
         for _ in 0..samples {
             // A sample: whole sequences, each on a fresh pool, until `sample` has passed.
             let mut total = [Duration::ZERO; OPERATIONS.len()];
@@ -286,6 +289,7 @@ fn job<'a, const W: usize, P: Pool<Obj<W>> + 'a>(
                 reps += 1;
             }
             answered.push(stale_answered as f64);
+            fewest = fewest.min(reps);
             for ((list, d), count) in per_op.iter_mut().zip(total).zip(per) {
                 list.push(d.as_nanos() as f64 / (f64::from(reps) * count));
             }
@@ -294,8 +298,10 @@ fn job<'a, const W: usize, P: Pool<Obj<W>> + 'a>(
             worst_growing.push(wg);
             growths.push(g);
         }
-        for (name, list) in OPERATIONS.iter().zip(&per_op) {
-            record.samples(&format!("{name}_ns_per_op"), "ns", list);
+        for ((name, list), count) in OPERATIONS.iter().zip(&per_op).zip(per) {
+            let metric = format!("{name}_ns_per_op");
+            record.samples(&metric, "ns", list);
+            record.resolution(&metric, t.clock_step_ns / (f64::from(fewest) * count));
         }
         record.samples("worst_insert_us", "us", &worst);
         record.samples("worst_growing_insert_us", "us", &worst_growing);

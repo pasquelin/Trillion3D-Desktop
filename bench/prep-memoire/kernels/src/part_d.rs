@@ -40,10 +40,10 @@ pub fn clock_cases<'a>(timing: &'a Timing) -> Vec<(Record, Job<'a>)> {
             CALLS_PER_STEP
         };
         warm(timing.warmup, &mut step);
-        let values: Vec<f64> = (0..samples)
+        let taken: Vec<(f64, u64)> = (0..samples)
             .map(|_| sample(timing.sample, &mut step))
             .collect();
-        record.samples("ns_per_call", "ns", &values);
+        record.timed_samples("ns_per_call", "ns", &taken, timing.clock_step_ns);
         Ok(())
     });
     let quanta_job: Job<'a> = Box::new(move |record, round| {
@@ -55,10 +55,10 @@ pub fn clock_cases<'a>(timing: &'a Timing) -> Vec<(Record, Job<'a>)> {
             CALLS_PER_STEP
         };
         warm(timing.warmup, &mut step);
-        let values: Vec<f64> = (0..samples)
+        let taken: Vec<(f64, u64)> = (0..samples)
             .map(|_| sample(timing.sample, &mut step))
             .collect();
-        record.samples("ns_per_call", "ns", &values);
+        record.timed_samples("ns_per_call", "ns", &taken, timing.clock_step_ns);
         Ok(())
     });
     vec![
@@ -177,10 +177,13 @@ pub fn pressure<'a>(
             1
         };
         warm(timing.warmup, &mut step);
-        let values: Vec<f64> = (0..samples)
-            .map(|_| sample(timing.sample, &mut step) / 1e3)
+        let taken: Vec<(f64, u64)> = (0..samples)
+            .map(|_| {
+                let (ns, reads) = sample(timing.sample, &mut step);
+                (ns / 1e3, reads)
+            })
             .collect();
-        record.samples("us_per_read", "us", &values);
+        record.timed_samples("us_per_read", "us", &taken, timing.clock_step_ns / 1e3);
         Ok(())
     });
     Ok(vec![(Record::new("D2", "sysctl", json!({})), job)])

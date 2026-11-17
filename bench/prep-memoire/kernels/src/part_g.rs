@@ -8,7 +8,9 @@
 //! `single_every` is timed write by write instead, for the 99th centile of one write, accepted
 //! or lost. A ring that is full refuses the record (lost by the writer); the shared queue,
 //! full, drops its oldest (lost too). The reader visits the queues without pause, taking at
-//! most what a ring holds at its visit, and, once every writer is done, empties them.
+//! most what a ring holds at its visit, and, once every writer is done, empties them. Like the
+//! writers, it counts from the end of the warm-up: its count and its time start again once
+//! every writer has ended its warm-up.
 //!
 //! A sample is one window: the median of its packets, per write. The cost of a clock pair is
 //! measured apart (`clock_pair`), to be read beside the writes timed alone.
@@ -140,8 +142,14 @@ impl Outcome {
 }
 
 /// Writes for the warm-up, untimed, then for the window: `push` returns whether a record was
-/// lost (the one refused, or the oldest dropped).
-fn write_for(window: Window, id: usize, mut push: impl FnMut(Entry) -> bool) -> Written {
+/// lost (the one refused, or the oldest dropped). The end of the warm-up is told to the reader
+/// by `warmed`.
+fn write_for(
+    window: Window,
+    id: usize,
+    warmed: &AtomicUsize,
+    mut push: impl FnMut(Entry) -> bool,
+) -> Written {
     let mut w = Written::default();
     let mut seq = 0u64;
     let entry = |seq: u64| {
@@ -156,6 +164,7 @@ fn write_for(window: Window, id: usize, mut push: impl FnMut(Entry) -> bool) -> 
             seq += 1;
         }
     }
+    warmed.fetch_add(1, Ordering::Release);
     let end = Instant::now() + window.duration;
     for packet in 0.. {
         if packet % window.single_every == window.single_every - 1 {
@@ -196,21 +205,56 @@ enum Side {
     Reader(u64, Duration),
 }
 
+/// The reader's count and time, started again once every writer has ended its warm-up, so
+/// that they cover what the writers count.
+struct Reading<'a> {
+    warmed: &'a AtomicUsize,
+    writers: usize,
+    start: Instant,
+    read: u64,
+    counting: bool,
+}
+
+impl<'a> Reading<'a> {
+    fn new(warmed: &'a AtomicUsize, writers: usize) -> Self {
+        Self {
+            warmed,
+            writers,
+            start: Instant::now(),
+            read: 0,
+            counting: false,
+        }
+    }
+
+    /// Starts the count again at the end of the warm-up of every writer, once.
+    fn at_visit(&mut self) {
+        if !self.counting && self.warmed.load(Ordering::Acquire) == self.writers {
+            self.counting = true;
+            self.read = 0;
+            self.start = Instant::now();
+        }
+    }
+
+    fn done(self) -> Side {
+        Side::Reader(self.read, self.start.elapsed())
+    }
+}
+
 fn rings(writers: usize, window: Window) -> Result<Outcome, String> {
     let (producers, consumers): (Vec<_>, Vec<_>) = (0..writers)
         .map(|_| rtrb::RingBuffer::<Entry>::new(window.per_writer))
         .unzip();
     let producers: Vec<_> = producers.into_iter().map(Mutex::new).collect();
     let consumers = Mutex::new(consumers);
-    let done = AtomicUsize::new(0);
+    let (done, warmed) = (AtomicUsize::new(0), AtomicUsize::new(0));
     let results = on_threads(writers + 1, |k, barrier| {
         barrier.wait();
         if k == writers {
             let mut consumers = consumers.lock().unwrap_or_else(PoisonError::into_inner);
-            let start = Instant::now();
-            let mut read = 0u64;
+            let mut reading = Reading::new(&warmed, writers);
             let mut sum = 0u64;
             loop {
+                reading.at_visit();
                 let finished = done.load(Ordering::Acquire) == writers;
                 let mut any = false;
                 for c in consumers.iter_mut() {
@@ -218,7 +262,7 @@ fn rings(writers: usize, window: Window) -> Result<Outcome, String> {
                     for _ in 0..c.slots() {
                         let Ok(entry) = c.pop() else { break };
                         sum = sum.wrapping_add(entry.0[1]);
-                        read += 1;
+                        reading.read += 1;
                         any = true;
                     }
                 }
@@ -229,12 +273,11 @@ fn rings(writers: usize, window: Window) -> Result<Outcome, String> {
                     spin_loop();
                 }
             }
-            let elapsed = start.elapsed();
             black_box(sum);
-            return Side::Reader(read, elapsed);
+            return reading.done();
         }
         let mut producer = producers[k].lock().unwrap_or_else(PoisonError::into_inner);
-        let written = write_for(window, k, |entry| producer.push(entry).is_err());
+        let written = write_for(window, k, &warmed, |entry| producer.push(entry).is_err());
         done.fetch_add(1, Ordering::Release);
         Side::Writer(written)
     })?;
@@ -243,19 +286,21 @@ fn rings(writers: usize, window: Window) -> Result<Outcome, String> {
 
 fn shared_queue(writers: usize, window: Window) -> Result<Outcome, String> {
     let queue = ArrayQueue::<Entry>::new(window.per_writer * writers);
-    let done = AtomicUsize::new(0);
+    let (done, warmed) = (AtomicUsize::new(0), AtomicUsize::new(0));
     let results = on_threads(writers + 1, |k, barrier| {
         barrier.wait();
         if k == writers {
-            let start = Instant::now();
-            let mut read = 0u64;
+            let mut reading = Reading::new(&warmed, writers);
             let mut sum = 0u64;
             loop {
+                reading.at_visit();
                 let finished = done.load(Ordering::Acquire) == writers;
                 let mut any = false;
                 while let Some(entry) = queue.pop() {
+                    // The queue may never be empty while the writers write: checked here too.
+                    reading.at_visit();
                     sum = sum.wrapping_add(entry.0[1]);
-                    read += 1;
+                    reading.read += 1;
                     any = true;
                 }
                 if finished && !any {
@@ -265,11 +310,12 @@ fn shared_queue(writers: usize, window: Window) -> Result<Outcome, String> {
                     spin_loop();
                 }
             }
-            let elapsed = start.elapsed();
             black_box(sum);
-            return Side::Reader(read, elapsed);
+            return reading.done();
         }
-        let written = write_for(window, k, |entry| queue.force_push(entry).is_some());
+        let written = write_for(window, k, &warmed, |entry| {
+            queue.force_push(entry).is_some()
+        });
         done.fetch_add(1, Ordering::Release);
         Side::Writer(written)
     })?;

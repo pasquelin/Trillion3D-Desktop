@@ -127,15 +127,17 @@ pub fn warm(duration: Duration, mut step: impl FnMut() -> u64) {
 
 /// One sample bounded by time: `step` runs until `duration` has passed (at least once); each
 /// call returns the operations it did. The sample is the elapsed time divided by the
-/// operations, in nanoseconds.
-pub fn sample(duration: Duration, mut step: impl FnMut() -> u64) -> f64 {
+/// operations, in nanoseconds; it comes with the operations, over which the step of the clock
+/// gives its resolution ([`Record::timed_samples`]).
+pub fn sample(duration: Duration, mut step: impl FnMut() -> u64) -> (f64, u64) {
     let start = Instant::now();
     let mut done = 0u64;
     loop {
         done += step();
         let elapsed = start.elapsed();
         if elapsed >= duration {
-            return elapsed.as_nanos() as f64 / done.max(1) as f64;
+            let done = done.max(1);
+            return (elapsed.as_nanos() as f64 / done as f64, done);
         }
     }
 }
@@ -212,6 +214,17 @@ impl Record {
     pub fn samples(&mut self, name: &str, unit: &str, values: &[f64]) {
         if let Some(list) = self.metric(name, unit, "samples") {
             list.extend(values.iter().map(|v| json!(v)));
+        }
+    }
+
+    /// Appends samples bounded by time to the metric `name`, in `unit`, each given with the
+    /// operations it held ([`sample`]); its resolution is that of the coarsest sample: `step`,
+    /// the step of the clock in `unit`, over the fewest operations.
+    pub fn timed_samples(&mut self, name: &str, unit: &str, taken: &[(f64, u64)], step: f64) {
+        let values: Vec<f64> = taken.iter().map(|&(value, _)| value).collect();
+        self.samples(name, unit, &values);
+        if let Some(fewest) = taken.iter().map(|&(_, ops)| ops).min() {
+            self.resolution(name, step / fewest as f64);
         }
     }
 
@@ -338,8 +351,8 @@ impl Histogram {
         self.counts.iter().sum()
     }
 
-    /// The middle of the bucket that holds the `q` quantile (its rank rounded down), in ns;
-    /// `None` when the histogram is empty.
+    /// The bucket that holds the `q` quantile (its rank rounded down), read by [`bucket_value`],
+    /// in ns; `None` when the histogram is empty.
     pub fn quantile(&self, q: f64) -> Option<f64> {
         let total = self.total();
         if total == 0 {
@@ -350,14 +363,14 @@ impl Histogram {
         for (i, &n) in self.counts.iter().enumerate() {
             seen += n;
             if seen > rank {
-                return Some((Self::lower(i) + Self::lower(i + 1)) as f64 / 2.0);
+                return Some(bucket_value(Self::lower(i), Self::lower(i + 1)));
             }
         }
         None
     }
 
     /// The buckets that hold a count, as `[lowest ns, first ns above the bucket, count]`: the
-    /// command reads each bucket at its middle.
+    /// command reads each bucket as [`bucket_value`] does.
     pub fn buckets(&self) -> Vec<Value> {
         self.counts
             .iter()
@@ -371,6 +384,17 @@ impl Histogram {
 impl Default for Histogram {
     fn default() -> Self {
         Self::new()
+    }
+}
+
+/// The value a bucket of a histogram stands for, from `lower` to `upper` (excluded): an exact
+/// bucket (one ns wide) is its own value; a wider one, its middle. The command reads the
+/// buckets of the output the same way.
+pub fn bucket_value(lower: u64, upper: u64) -> f64 {
+    if upper - lower == 1 {
+        lower as f64
+    } else {
+        (lower + upper) as f64 / 2.0
     }
 }
 
@@ -403,9 +427,10 @@ pub fn mib_or_nan(bytes: Option<u64>) -> f64 {
     bytes.map_or(f64::NAN, mib)
 }
 
-/// `now` less `base`, in MiB; NaN when either reading failed.
-pub fn growth_mib(now: Option<u64>, base: Option<u64>) -> f64 {
-    mib_or_nan(now) - mib_or_nan(base)
+/// `a` less `b`, in MiB (a growth: now less before; given back: peak less now); NaN when either
+/// reading failed.
+pub fn difference_mib(a: Option<u64>, b: Option<u64>) -> f64 {
+    mib_or_nan(a) - mib_or_nan(b)
 }
 
 #[cfg(test)]
@@ -430,7 +455,9 @@ mod tests {
         let last = Histogram::index(u64::MAX);
         assert_eq!(last, Histogram::index(1 << 41));
         assert_eq!(last + 1, Histogram::new().counts.len());
-        assert_eq!(h.quantile(0.0), Some(5.5));
+        // An exact bucket is its own value; a wider one, its middle.
+        assert_eq!(h.quantile(0.0), Some(5.0));
+        assert_eq!(bucket_value(1024, 1040), 1032.0);
     }
 
     #[test]

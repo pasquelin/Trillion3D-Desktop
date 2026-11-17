@@ -281,6 +281,12 @@ fn run(started: Startup) -> Result<(), String> {
         // A process of its own, before any other thread is made: whether `quanta` starts one.
         records.extend(part_d::monotony(&p)?);
     } else {
+        // The bytes the slices of B are copied from: made once, lent to every case.
+        let source = if has("B") {
+            part_b::source(&p)?
+        } else {
+            Vec::new()
+        };
         let mut group = |label: &str, cases| -> Result<(), String> {
             records.extend(interleave(timing.rounds, order_seed, label, cases)?);
             Ok(())
@@ -289,7 +295,7 @@ fn run(started: Startup) -> Result<(), String> {
             group("part A", part_a::cases(&p, &parts, &timing)?)?;
         }
         if has("B") {
-            group("part B", part_b::cases(&p, &timing, counting)?)?;
+            group("part B", part_b::cases(&p, &timing, &source, counting)?)?;
         }
         if has("C") {
             group("part C", part_c::cases(&p, &timing)?)?;

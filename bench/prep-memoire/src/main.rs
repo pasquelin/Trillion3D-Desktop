@@ -197,7 +197,7 @@ const RECORDED_VARIABLES: [&str; 8] = [
 
 /// Beyond `xtask`'s lists: what else changes the build of a C allocator, or an allocator while
 /// it runs (its options read from the environment, a library put before it). Refused.
-const ALLOCATOR_CHANGING_VARIABLES: [&str; 21] = [
+const ALLOCATOR_CHANGING_VARIABLES: [&str; 25] = [
     "CPPFLAGS",
     "LDFLAGS",
     "ARFLAGS",
@@ -214,19 +214,30 @@ const ALLOCATOR_CHANGING_VARIABLES: [&str; 21] = [
     "TARGET_CFLAGS",
     "TARGET_CXXFLAGS",
     "TARGET_AR",
+    "TARGET_ARFLAGS",
+    "TARGET_RANLIB",
+    "TARGET_CXXSTDLIB",
     "CRATE_CC_NO_DEFAULTS",
+    // Read by `bindgen` (through `clang-sys`) for the bindings of `libproc`.
+    "LIBCLANG_PATH",
     "MALLOC_CONF",
     "_RJEM_MALLOC_CONF",
     "DYLD_INSERT_LIBRARIES",
     "DYLD_LIBRARY_PATH",
 ];
-const ALLOCATOR_CHANGING_PREFIXES: [&str; 12] = [
+const ALLOCATOR_CHANGING_PREFIXES: [&str; 16] = [
     "AARCH64_APPLE_DARWIN_",
     "CC_",
     "CXX_",
     "CFLAGS_",
     "CXXFLAGS_",
     "AR_",
+    "ARFLAGS_",
+    "RANLIB_",
+    // `CXXSTDLIB` and `CXXSTDLIB_<target>`, read by `cc` for snmalloc, which is C++.
+    "CXXSTDLIB",
+    // `BINDGEN_EXTRA_CLANG_ARGS` and its forms by target.
+    "BINDGEN_",
     "HOST_",
     "CMAKE_",
     "JEMALLOC_",
@@ -665,60 +676,6 @@ fn read_params(
     for s in &SETTINGS {
         values.insert(s.key.to_owned(), read_setting(lookup, s)?);
     }
-    let get = |key: &str| whole_in(&values, key);
-    let least_samples = if trial {
-        LEAST_TRIAL_SAMPLES
-    } else {
-        LEAST_SAMPLES
-    };
-    // Each of them gives one sample per case, or per process.
-    for (variable, key) in [
-        ("T3DD_PREP_MEMOIRE_SAMPLES", "samples_total"),
-        ("T3DD_PREP_MEMOIRE_A5_PROCESSES", "a5_processes"),
-        (
-            "T3DD_PREP_MEMOIRE_D1_MONOTONY_PROCESSES",
-            "d1_monotony_processes",
-        ),
-    ] {
-        if get(key) < least_samples {
-            return Err(Stop::Usage(format!(
-                "{variable} must be at least {least_samples}{}",
-                if trial { "" } else { " for a measure" }
-            )));
-        }
-    }
-    // A total split between the launches, then between the rounds of a launch, leaves at least
-    // one to each; the processes, at least one to each launch.
-    let runs = get("runs");
-    let runs_rounds = runs * get("rounds");
-    for (variable, key, least) in [
-        ("T3DD_PREP_MEMOIRE_SAMPLES", "samples_total", runs_rounds),
-        ("T3DD_PREP_MEMOIRE_A3_CYCLES", "a3_cycles", runs_rounds),
-        ("T3DD_PREP_MEMOIRE_B_FRAMES", "b_frames", runs_rounds),
-        (
-            "T3DD_PREP_MEMOIRE_B_COUNT_FRAMES",
-            "b_count_frames",
-            runs_rounds,
-        ),
-        ("T3DD_PREP_MEMOIRE_A5_PROCESSES", "a5_processes", runs),
-        (
-            "T3DD_PREP_MEMOIRE_D1_MONOTONY_PROCESSES",
-            "d1_monotony_processes",
-            runs,
-        ),
-        (
-            "T3DD_PREP_MEMOIRE_D1_MONOTONY_CALLS",
-            "d1_monotony_calls",
-            get("d1_monotony_processes") * get("d1_monotony_threads"),
-        ),
-    ] {
-        if get(key) < least {
-            return Err(Stop::Usage(format!(
-                "{variable} must be at least {least} (RUNS × ROUNDS, RUNS, or PROCESSES × \
-                 THREADS): each launch, round, process and thread takes a share"
-            )));
-        }
-    }
     for key in ["b_sizes", "c_sizes"] {
         if values
             .get(key)
@@ -741,7 +698,7 @@ fn read_params(
             "T3DD_PREP_MEMOIRE_A3_ALTERNATE: two sizes".into(),
         ));
     }
-    if get("b_small_slice_min") > get("b_small_slice_max") {
+    if whole_in(&values, "b_small_slice_min") > whole_in(&values, "b_small_slice_max") {
         return Err(Stop::Usage(
             "T3DD_PREP_MEMOIRE_B_SMALL_SLICE_MIN is above T3DD_PREP_MEMOIRE_B_SMALL_SLICE_MAX"
                 .into(),
@@ -765,7 +722,103 @@ fn read_params(
                 .into(),
         ));
     }
+    check_floors(&p, trial)?;
     Ok(p)
+}
+
+/// The parts that take a share of the samples per case ([`check_floors`]).
+const SAMPLED_PARTS: &[&str] = &["A1", "A2", "C", "D1", "D2", "F", "G"];
+
+/// The least values of the totals split between launches, rounds, processes and threads, each
+/// checked only when a part it concerns runs (a build chosen runs a part chosen).
+fn check_floors(p: &Params, trial: bool) -> Result<(), Stop> {
+    let runs_any = |parts: &[&str]| {
+        p.variants
+            .iter()
+            .any(|v| parts.iter().any(|part| p.runs(v, part)))
+    };
+    let least_samples = if trial {
+        LEAST_TRIAL_SAMPLES
+    } else {
+        LEAST_SAMPLES
+    };
+    // Each of them gives one sample per case, or per process.
+    for (variable, key, parts) in [
+        ("T3DD_PREP_MEMOIRE_SAMPLES", "samples_total", SAMPLED_PARTS),
+        (
+            "T3DD_PREP_MEMOIRE_A5_PROCESSES",
+            "a5_processes",
+            &["A5", "A6"][..],
+        ),
+        (
+            "T3DD_PREP_MEMOIRE_D1_MONOTONY_PROCESSES",
+            "d1_monotony_processes",
+            &["D1"][..],
+        ),
+    ] {
+        if runs_any(parts) && p.whole(key) < least_samples {
+            return Err(Stop::Usage(format!(
+                "{variable} must be at least {least_samples}{}",
+                if trial { "" } else { " for a measure" }
+            )));
+        }
+    }
+    // A total split between the launches, then between the rounds of a launch, leaves at least
+    // one to each; the processes, at least one to each launch.
+    let runs = p.whole("runs");
+    let runs_rounds = runs * p.whole("rounds");
+    for (variable, key, least, parts) in [
+        (
+            "T3DD_PREP_MEMOIRE_SAMPLES",
+            "samples_total",
+            runs_rounds,
+            SAMPLED_PARTS,
+        ),
+        (
+            "T3DD_PREP_MEMOIRE_A3_CYCLES",
+            "a3_cycles",
+            runs_rounds,
+            &["A3", "A4"][..],
+        ),
+        (
+            "T3DD_PREP_MEMOIRE_B_FRAMES",
+            "b_frames",
+            runs_rounds,
+            &["B"][..],
+        ),
+        (
+            "T3DD_PREP_MEMOIRE_B_COUNT_FRAMES",
+            "b_count_frames",
+            runs_rounds,
+            &["B"][..],
+        ),
+        (
+            "T3DD_PREP_MEMOIRE_A5_PROCESSES",
+            "a5_processes",
+            runs,
+            &["A5", "A6"][..],
+        ),
+        (
+            "T3DD_PREP_MEMOIRE_D1_MONOTONY_PROCESSES",
+            "d1_monotony_processes",
+            runs,
+            &["D1"][..],
+        ),
+        (
+            "T3DD_PREP_MEMOIRE_D1_MONOTONY_CALLS",
+            "d1_monotony_calls",
+            p.whole("d1_monotony_processes") * p.whole("d1_monotony_threads"),
+            &["D1"][..],
+        ),
+    ] {
+        if runs_any(parts) && p.whole(key) < least {
+            return Err(Stop::Usage(format!(
+                "{variable} must be at least {least} (RUNS × ROUNDS, RUNS, or PROCESSES × \
+                 THREADS): each launch, round, process and thread takes a share"
+            )));
+        }
+    }
+    Ok(())
 }
 
 /// The environment of the builds and the runs: refused when it would change a build or an
@@ -922,7 +975,7 @@ struct Launch {
     mode: &'static str,
     /// The set of the loads of A: [`SET_ALLOCATORS`] or [`SET_COUNTING`].
     set: &'static str,
-    /// A fresh process (A5, A6, monotony of D1): no pause before it.
+    /// A fresh process (A5, A6, monotony of D1): no pause before it after another fresh one.
     fresh: bool,
     /// For the monotony of D1: the index of the process over all runs, for its share of the
     /// calls.
@@ -1207,6 +1260,9 @@ impl Bench for PrepMemoire {
         let mut outputs: Vec<(&'static Variant, String, PathBuf)> = Vec::new();
         let mut runs_log = Vec::new();
         let mut failed = Vec::new();
+        // A fresh process needs no pause after another fresh one; after a launch of the loads
+        // (A3 at 64 MiB on 12 threads, say), it waits as any launch does.
+        let mut after_fresh = true;
         for run in 0..runs {
             for launch in plan_launches(p, run) {
                 let label = &launch.label;
@@ -1214,9 +1270,10 @@ impl Bench for PrepMemoire {
                 let output = context.raw.join(format!("{label}.json"));
                 std::fs::write(&params_path, launch_params(p, &launch, run).to_string())
                     .map_err(|e| Stop::Failed(format!("{}: {e}", params_path.display())))?;
-                if !launch.fresh {
+                if !(launch.fresh && after_fresh) {
                     std::thread::sleep(pause);
                 }
+                after_fresh = launch.fresh;
                 eprintln!("prep-memoire: launch {label}");
                 let status = Command::new(program(&context.root, launch.variant))
                     .arg("--params")
@@ -1279,7 +1336,7 @@ impl Bench for PrepMemoire {
         let (comparisons, unanswered) = compare(&cases);
         let readings = readings(&cases);
         let summaries: Vec<Value> = cases.iter().map(|c| c.summary()).collect();
-        Ok(json!({
+        let result = json!({
             "toolchain": self.toolchain,
             "resolved_versions": self.versions,
             "builds": p.variants.iter().map(|v| json!({
@@ -1297,9 +1354,35 @@ impl Bench for PrepMemoire {
             "unanswered_comparisons": unanswered,
             "readings": readings,
             "cases": summaries,
-        }))
+        });
+        if context.trial || failed.is_empty() {
+            return Ok(result);
+        }
+        // A measure with a launch missing is not a result: what merged is kept beside the raw
+        // outputs, and the run fails (its result then says only why).
+        let partial = context.raw.join(PARTIAL_RESULT);
+        std::fs::write(&partial, result.to_string() + "\n")
+            .map_err(|e| Stop::Failed(format!("{}: {e}", partial.display())))?;
+        let labels: Vec<String> = failed
+            .iter()
+            .map(|f| {
+                let launch = &f["launch"];
+                let label = launch["launch"].as_str().or(launch.as_str()).unwrap_or("?");
+                format!("{label} ({})", f["why"].as_str().unwrap_or("?"))
+            })
+            .collect();
+        Err(Stop::Failed(format!(
+            "{} launch(es) failed: {}; the result merged from the others: {}",
+            labels.len(),
+            labels.join(", "),
+            partial.display()
+        )))
     }
 }
+
+/// The result merged from the launches that ran, written in the raw folder when a measure has
+/// a launch missing.
+const PARTIAL_RESULT: &str = "partial-result.json";
 
 /// A case of one build, its samples merged over every launch.
 struct Merged {
@@ -1395,7 +1478,7 @@ impl Merged {
         let from_histograms = self
             .histograms
             .iter()
-            .filter_map(|(name, h)| Some((name.clone(), Stats::of_histogram(h)?)));
+            .map(|(name, h)| (name.clone(), Stats::of_histogram(h)));
         self.stats = from_samples.chain(from_histograms).collect();
     }
 
@@ -1439,6 +1522,20 @@ struct Stats {
 }
 
 impl Stats {
+    /// No reading to sum up: the count 0, the figures not numbers, `failed` readings that failed.
+    fn nothing(failed: u64) -> Self {
+        Self {
+            median: f64::NAN,
+            q1: f64::NAN,
+            q3: f64::NAN,
+            p99: f64::NAN,
+            min: f64::NAN,
+            max: f64::NAN,
+            count: 0,
+            failed,
+        }
+    }
+
     /// `None` for no value at all.
     fn of_samples(values: &[f64]) -> Option<Self> {
         if values.is_empty() {
@@ -1448,16 +1545,7 @@ impl Stats {
         let failed = (values.len() - sorted.len()) as u64;
         sorted.sort_by(f64::total_cmp);
         let (Some(&first), Some(&last)) = (sorted.first(), sorted.last()) else {
-            return Some(Self {
-                median: f64::NAN,
-                q1: f64::NAN,
-                q3: f64::NAN,
-                p99: f64::NAN,
-                min: f64::NAN,
-                max: f64::NAN,
-                count: 0,
-                failed,
-            });
+            return Some(Self::nothing(failed));
         };
         Some(Self {
             median: quantile(&sorted, 0.5),
@@ -1471,13 +1559,16 @@ impl Stats {
         })
     }
 
-    /// From a histogram: each quantile is the middle of the bucket that holds its rank.
-    fn of_histogram(h: &BTreeMap<u64, (u64, u64)>) -> Option<Self> {
+    /// From a histogram: each quantile is the bucket that holds its rank, read by
+    /// [`bucket_value`]. An empty histogram (no write lost, say) is kept, its count 0.
+    fn of_histogram(h: &BTreeMap<u64, (u64, u64)>) -> Self {
         let count: u64 = h.values().map(|&(_, n)| n).sum();
+        let (Some(first), Some(last)) = (h.first_key_value(), h.last_key_value()) else {
+            return Self::nothing(0);
+        };
         if count == 0 {
-            return None;
+            return Self::nothing(0);
         }
-        let middle = |lower: u64, upper: u64| (lower + upper) as f64 / 2.0;
         let at = |q: f64| -> f64 {
             // The rank of the quantile, rounded down; within 0..count.
             let rank = (q * (count - 1) as f64) as u64;
@@ -1485,22 +1576,21 @@ impl Stats {
             for (&lower, &(upper, n)) in h {
                 seen += n;
                 if seen > rank {
-                    return middle(lower, upper);
+                    return bucket_value(lower, upper);
                 }
             }
             f64::NAN
         };
-        let (first, last) = (h.first_key_value()?, h.last_key_value()?);
-        Some(Self {
+        Self {
             median: at(0.5),
             q1: at(0.25),
             q3: at(0.75),
             p99: at(0.99),
-            min: middle(*first.0, first.1.0),
-            max: middle(*last.0, last.1.0),
+            min: bucket_value(*first.0, first.1.0),
+            max: bucket_value(*last.0, last.1.0),
             count,
             failed: 0,
-        })
+        }
     }
 
     fn iqr(&self) -> f64 {
@@ -1519,6 +1609,17 @@ impl Stats {
             "count": self.count,
             "failed_readings": self.failed,
         })
+    }
+}
+
+/// The value a bucket of a histogram stands for, from `lower` to `upper` (excluded): an exact
+/// bucket (one ns wide) is its own value; a wider one, its middle (as the loads read them,
+/// `kernels/src/harness.rs`).
+fn bucket_value(lower: u64, upper: u64) -> f64 {
+    if upper.saturating_sub(lower) == 1 {
+        lower as f64
+    } else {
+        (lower + upper) as f64 / 2.0
     }
 }
 
@@ -1676,7 +1777,7 @@ const PAIRINGS: &[Pairing] = &[
         ("snmalloc", "snmalloc"),
         ("mimalloc3", "mimalloc3"),
         A_TIME,
-        &[],
+        &[ALLOCATORS],
     ),
     pairing(
         "A, references",
@@ -2149,6 +2250,20 @@ mod tests {
             assert!(read_params(&lookup(bad), false).is_err(), "{bad:?}");
         }
         assert!(read_params(&lookup(&[("T3DD_PREP_MEMOIRE_SAMPLES", "6")]), true).is_ok());
+        // A floor holds only when a part it concerns runs: A1 alone takes no share of the
+        // processes of D1's monotony.
+        let a1_over = |parts: &str| {
+            read_params(
+                &lookup(&[
+                    ("T3DD_PREP_MEMOIRE_PARTS", parts),
+                    ("T3DD_PREP_MEMOIRE_RUNS", "11"),
+                    ("T3DD_PREP_MEMOIRE_ROUNDS", "1"),
+                ]),
+                false,
+            )
+        };
+        assert!(a1_over("A1").is_ok());
+        assert!(a1_over("A1,D1").is_err());
         // Two sizes in turn: read in their order, equal ones kept.
         for (given, read) in [
             ("139264,122880", [139_264, 122_880]),
@@ -2323,15 +2438,25 @@ mod tests {
                 ("CMAKE", "/opt/cmake"),
                 ("AARCH64_APPLE_DARWIN_CC", "clang"),
                 ("CPATH", "/include"),
+                ("TARGET_RANLIB", "ranlib"),
+                ("RANLIB_aarch64-apple-darwin", "ranlib"),
+                ("CXXSTDLIB", "c++"),
+                ("BINDGEN_EXTRA_CLANG_ARGS", "-I/x"),
+                ("LIBCLANG_PATH", "/lib"),
             ])),
             Err(vec![
                 "AARCH64_APPLE_DARWIN_CC".to_owned(),
+                "BINDGEN_EXTRA_CLANG_ARGS".to_owned(),
                 "CC".to_owned(),
                 "CMAKE".to_owned(),
                 "CPATH".to_owned(),
+                "CXXSTDLIB".to_owned(),
+                "LIBCLANG_PATH".to_owned(),
                 "MIMALLOC_PURGE_DELAY".to_owned(),
                 "MallocNanoZone".to_owned(),
+                "RANLIB_aarch64-apple-darwin".to_owned(),
                 "RUSTFLAGS".to_owned(),
+                "TARGET_RANLIB".to_owned(),
             ])
         );
     }
@@ -2450,13 +2575,12 @@ mod tests {
         let h: BTreeMap<u64, (u64, u64)> = [(10, (11, 50)), (20, (22, 49)), (1000, (1016, 1))]
             .into_iter()
             .collect();
+        // An exact bucket (one ns wide) is its own value; a wider one, its middle.
         let s = Stats::of_histogram(&h);
-        assert!(
-            s.as_ref().is_some_and(|s| s.median == 10.5
-                && s.q3 == 21.0
-                && s.p99 == 21.0
-                && s.max == 1008.0)
-        );
+        assert!(s.median == 10.0 && s.q3 == 21.0 && s.p99 == 21.0 && s.max == 1008.0);
+        // An empty histogram (no write lost) is kept, its count 0.
+        let s = Stats::of_histogram(&BTreeMap::new());
+        assert!(s.count == 0 && s.median.is_nan());
         // Every reading failed: kept, its count 0.
         let s = Stats::of_samples(&[f64::NAN]);
         assert!(s.as_ref().is_some_and(|s| s.count == 0 && s.failed == 1));

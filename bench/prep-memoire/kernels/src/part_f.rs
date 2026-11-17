@@ -126,6 +126,8 @@ fn job<'a, K: Hash + Eq + Copy + 'a, T: Table<K> + 'a>(
         }
         let mut per_op: Vec<Vec<f64>> = vec![Vec::with_capacity(samples); OPERATIONS.len()];
         let n = keys.present.len().max(1) as f64;
+        // The fewest sequences a sample held: the resolution of the coarsest sample.
+        let mut fewest = u32::MAX;
         for _ in 0..samples {
             let mut total = [Duration::ZERO; OPERATIONS.len()];
             let mut reps = 0u32;
@@ -136,12 +138,15 @@ fn job<'a, K: Hash + Eq + Copy + 'a, T: Table<K> + 'a>(
                 }
                 reps += 1;
             }
+            fewest = fewest.min(reps);
             for (list, d) in per_op.iter_mut().zip(total) {
                 list.push(d.as_nanos() as f64 / (f64::from(reps) * n));
             }
         }
         for (name, list) in OPERATIONS.iter().zip(&per_op) {
-            record.samples(&format!("{name}_ns_per_op"), "ns", list);
+            let metric = format!("{name}_ns_per_op");
+            record.samples(&metric, "ns", list);
+            record.resolution(&metric, t.clock_step_ns / (f64::from(fewest) * n));
         }
         Ok(())
     })

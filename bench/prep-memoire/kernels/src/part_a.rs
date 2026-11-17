@@ -1,7 +1,7 @@
 //! Part A: the global allocator of this build, under the loads A1 to A5 (A6 is read at the
 //! start of `main`).
 
-use crate::harness::{Job, Params, Record, growth_mib, on_threads, sample, split, warm};
+use crate::harness::{Job, Params, Record, difference_mib, on_threads, sample, split, warm};
 use crate::platform::{footprint, memory};
 use crate::{Timing, global};
 use crossbeam_queue::ArrayQueue;
@@ -139,7 +139,7 @@ fn a1<'a>(size: usize, batch: usize, order: FreeOrder, threads: usize, t: &'a Ti
             }
             out
         })?;
-        record.samples("ns_per_pair", "ns", &per_thread.concat());
+        record.timed_samples("ns_per_pair", "ns", &per_thread.concat(), t.clock_step_ns);
         Ok(())
     })
 }
@@ -196,6 +196,11 @@ fn a2<'a>(size: usize, pairs: usize, load: CrossLoad, t: &'a Timing) -> Job<'a> 
             out
         })?;
         record.samples("ns_per_pair", "ns", &per_thread.concat());
+        // A sample is one timing of `per_sample` blocks.
+        record.resolution(
+            "ns_per_pair",
+            t.clock_step_ns / load.per_sample.max(1) as f64,
+        );
         Ok(())
     })
 }
@@ -245,11 +250,14 @@ fn fill(buffer: &mut Vec<u8>, bytes: usize, chunk: &[u8]) {
     }
 }
 
-/// A3 (`keep` false) and A4 (`keep` true): on each of `threads` independent threads, cycles
-/// that fill a buffer to the target, then free it (A3) or clear it keeping its capacity (A4).
-/// A sample is one cycle of one thread, in µs. Once every buffer of a cycle is full, thread 0
-/// reads the footprint, between two barriers that no time counts: the reading sees every
-/// buffer full. The footprints are written as growths over the reading before the round.
+/// A3 (`keep` false) and A4 (`keep` true): on each of `threads` threads, cycles that fill a
+/// buffer to the target, then free it (A3) or clear it keeping its capacity (A4). The threads
+/// are synchronized at every cycle: once every buffer of a cycle is full, thread 0 reads the
+/// footprint between two barriers that no time counts, so that the reading sees every buffer
+/// full. A sample is one cycle of one thread, in µs. The footprint at full is written as a
+/// growth over thread 0's reading at the end of the warm-up, between two barriers too, once the
+/// threads and what they hold besides the cycle (their chunk, and in A4 the capacity kept) are
+/// made; the memory kept after the round, over the reading before it.
 fn a3<'a>(target: Target, keep: bool, threads: usize, c: Cycles, t: &'a Timing) -> Job<'a> {
     Box::new(move |record, round| {
         let cycles = split(c.per_run, t.rounds, round);
@@ -259,8 +267,13 @@ fn a3<'a>(target: Target, keep: bool, threads: usize, c: Cycles, t: &'a Timing) 
             let mut kept: Vec<u8> = Vec::new();
             let mut times = Vec::with_capacity(cycles);
             let mut full = Vec::with_capacity(if k == 0 { cycles } else { 0 });
+            let mut base = None;
             for cycle in 0..c.warmup + cycles {
                 if cycle == c.warmup {
+                    barrier.wait();
+                    if k == 0 {
+                        base = footprint();
+                    }
                     barrier.wait();
                 }
                 let bytes = target.bytes(cycle);
@@ -280,7 +293,7 @@ fn a3<'a>(target: Target, keep: bool, threads: usize, c: Cycles, t: &'a Timing) 
                 if recording {
                     barrier.wait();
                     if k == 0 {
-                        full.push(growth_mib(footprint(), before.footprint));
+                        full.push(difference_mib(footprint(), base));
                     }
                     barrier.wait();
                 }
@@ -306,12 +319,12 @@ fn a3<'a>(target: Target, keep: bool, threads: usize, c: Cycles, t: &'a Timing) 
         record.samples(
             "footprint_kept_after_mib",
             "MiB",
-            &[growth_mib(after.footprint, before.footprint)],
+            &[difference_mib(after.footprint, before.footprint)],
         );
         record.samples(
             "resident_kept_after_mib",
             "MiB",
-            &[growth_mib(after.resident, before.resident)],
+            &[difference_mib(after.resident, before.resident)],
         );
         record
             .note(json!({ "round": round, "before": before.to_json(), "after": after.to_json() }));
@@ -410,12 +423,12 @@ pub fn a5(r: &Release) -> Record {
         record.samples(
             &format!("returned_mib_footprint_at_{ms}ms"),
             "MiB",
-            &[growth_mib(peak.footprint, now.footprint)],
+            &[difference_mib(peak.footprint, now.footprint)],
         );
         record.samples(
             &format!("returned_mib_resident_at_{ms}ms"),
             "MiB",
-            &[growth_mib(peak.resident, now.resident)],
+            &[difference_mib(peak.resident, now.resident)],
         );
         record.samples(
             &format!("returned_share_footprint_at_{ms}ms"),
