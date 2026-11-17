@@ -69,7 +69,11 @@ squelette, son chiffre est trivial. La charge « exemple » est la seule du dép
   attend ensuite que la **charge totale** des autres programmes (la somme de leurs
   `%cpu`, lus par `ps` dans la locale C) passe sous une limite (voir « Réglages »), puis
   refait les contrôles des processus et de l'arbre avant de lancer la mesure. Un refus ne
-  laisse ni fichier ni dossier. **Les séries publiées ont tourné sans le verrou ni le
+  laisse ni fichier ni dossier. Il sort aussi en statut 2 quand le dossier personnel, le
+  nom de l'utilisateur ou le dossier de résultats contient un retour à la ligne, en
+  statut 4 quand la charge ne se lit pas avant la série, et en statut 5 quand le masquage
+  des chemins échoue (avant la série, rien n'est écrit ; pendant, un fichier de la série
+  est retiré ou laissé incomplet). **Les séries publiées ont tourné sans le verrou ni le
   refus de `xtask`** : la version `2f6a5f7` qui les a lancées ne les avait pas.
 - **Ce que vaut la charge lue** : sous macOS, le `%cpu` de `ps` est une moyenne
   décroissante sur une minute au plus, pas une charge instantanée. La lecture qui laisse
@@ -107,6 +111,17 @@ squelette, son chiffre est trivial. La charge « exemple » est la seule du dép
   relevé (horodatages, numéros de processus et charges mis de côté), journal, et ligne
   de commande exacte reçue par `cargo` ; aucune différence. Les scripts de comparaison ne
   sont pas versionnés.
+
+  Puis, en P1, le lot `lot/P1-conformity-script-fixes` (commits `78346a5`, `796bbd6`,
+  `bfe5b0a`, `7852ae4`, fusionné par `3bd8267`) : le masquage des chemins prend les
+  caractères `.`, `*`, `[`, `^`, `$` et `#` à la lettre (avant, il pouvait cacher plus de
+  texte qu'il ne fallait, ou échouer et laisser les conditions vides), `sed` tourne en
+  locale C, un chemin qui contient un retour à la ligne est refusé (statut 2) et un
+  masquage qui échoue arrête la série (statut 5). Pour une série dont les chemins n'ont
+  aucun de ces caractères, ce qui est mesuré et écrit ne change pas : les remplacements
+  se font dans le même ordre, et `sed` en locale C compare les mêmes octets pour un
+  chemin ASCII (lecture du code par la relecture de conformité du lot ; aucune
+  comparaison exécutée). Les séries publiées ne sont pas reprises (DEC-092).
 
   **La règle et le choix.** `docs/agents/mesures.md` dit qu'un chiffre sorti d'un banc
   corrigé depuis ne se publie pas. Prise à la lettre, la règle demande de reprendre les

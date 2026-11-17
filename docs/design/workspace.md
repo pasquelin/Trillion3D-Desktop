@@ -338,13 +338,20 @@ xtask build-time` :
   dans le workspace (chemins résolus), ou si un fichier de la série existe déjà ;
 - elle attend que la **charge totale des autres programmes** (somme de leurs `%cpu`, lue
   par `ps` sous `LC_ALL=C`) passe sous une limite, puis refait ses refus avant de lancer ;
-- elle relève les conditions avant et après (`<nom>.conditions.txt`), dossier personnel
-  et nom de l'utilisateur masqués ;
+- elle relève les conditions avant et après (`<nom>.conditions.txt`), dossier personnel,
+  nom de l'utilisateur et dossier de résultats masqués, chaque chemin pris à la lettre ;
 - elle lit trois réglages dans l'environnement (§9), en base 10 ; une variable posée
-  mais vide est refusée.
+  mais vide est refusée ;
+- elle sort en statut 2 sur une ligne de commande ou un réglage mal compris, ou un
+  dossier personnel, un nom d'utilisateur ou un dossier de résultats qui contient un
+  retour à la ligne ; en 4 quand la charge ne se lit pas avant la série ; en 5 quand le
+  masquage des chemins échoue. Ces statuts dépassent le « 0, 1 ou 2 » du §9, qui vaut
+  pour `tools/check.sh` et `cargo xtask` : l'écart est inscrit au §13, à régler au
+  portage de la commande en Rust (DEC-100).
 
 Elle a pris sa forme actuelle après la plupart des séries : son historique est dans la
-fiche (« Protocole »). Les six séries publiées de C-1 ont été reprises avec sa version
+fiche (« Protocole »), retouches de P1 comprises (`lot/P1-conformity-script-fixes` :
+masquage à la lettre, locale C, statuts 2 et 5). Les six séries publiées de C-1 ont été reprises avec sa version
 `2f6a5f7`, qui a corrigé la règle d'attente ; le verrou, le refus de l'outil de mesure et
 la lecture des réglages sont venus après, sans reprise des séries (§3.5, et l'écart
 déclaré au §13). C'est un script bash, comme `tools/check.sh` : la question qu'il pose
@@ -1153,6 +1160,7 @@ pour l'instrumentation.
 | 2026-11-17 | Les séries publiées ont été reprises après la correction du script du banc au second tour de relecture, qui changeait la règle d'attente : elles sortent de sa version `2f6a5f7`, lancée sur le commit `25c918e`. Elles n'ont **pas** été reprises après les trois retouches suivantes du script : le nettoyage du troisième tour (`e5d4741`), le verrou pour toute la machine, le refus quand l'outil de mesure tourne et la lecture des réglages (`46754db`), puis l'en-tête seul (`b9888dc`). Les variantes, qui portent les choix du lot, sortent elles des premières versions du protocole (sans attente, puis attente sur le seul processus le plus occupé) et n'ont pas été reprises non plus. | `docs/agents/mesures.md` : « un chiffre sorti d'un banc corrigé depuis ne se publie pas ». Deux comparaisons avec un faux `cargo`, pour une série lancée seule avec les réglages par défaut : le relecteur du troisième tour entre la version `2f6a5f7` et le nettoyage ; l'implémenteur entre la version `2f6a5f7` et la version finale, sur les trois mesures (statut, sorties, relevé, journal, commande reçue par `cargo`) : aucune différence. Aucune des 75 séries n'en chevauche une autre. Limites : la boucle d'attente n'a pas été comparée sous une charge au-dessus de la limite, et les scripts de comparaison ne sont pas versionnés. Pour les variantes : l'outil qui chronomètre n'a pas changé, et chaque variante a tourné à côté de son témoin. La règle prise à la lettre demande une reprise : une commande par série, si le mainteneur la veut (fiche du banc, « La règle et le choix »). |
 | 2026-11-17 | La CI de fin de chantier a échoué à son premier passage ; sa correction passe par un lot de correction (`lot/P0-test-couleur`) : un implémenteur, la relecture complète, la conformité, les contrôles, la fusion dans `develop`, puis `develop` dans `main` une seconde fois. Seul le test est corrigé : l'outil de mesure n'est pas touché. | DEC-078 : toute livraison de code est relue, même petite ; DEC-089 : l'agent corrige si la CI échoue. L'outil ne lit jamais le texte du journal de Cargo, seul le test le faisait ; toucher à l'outil obligerait à reprendre les séries publiées. |
 | 2026-11-17 | La CI garde `CARGO_TERM_COLOR=always`, que les contrôles locaux ne posent pas. La différence est écrite au design (§3.6) ; le test fautif fixe lui-même la couleur du build qu'il lit. | Pratique des autres projets : les workflows Rust sur GitHub posent cette variable, parce que la CI n'a pas de terminal ; en local, Cargo choisit seul. Un test ne dépend pas de l'environnement de qui le lance. Limite : si le `--color never` du test est retiré, seuls la CI ou un poste réglé de même le verront. |
+| 2026-11-17 | La commande du banc sort en statut 3, 4 ou 5 en plus de 0, 1 et 2 (refus, charge illisible, masquage échoué) ; le §9 ne promet « 0, 1 ou 2 » que pour `tools/check.sh` et `cargo xtask`. Écart laissé tel quel jusqu'au portage de la commande en Rust (DEC-100), qui fixera un seul jeu de statuts. | Relecture de conformité du lot `P1-conformity-script-fixes`. |
 | 2026-11-17 | Étape `bench` ajoutée à `tools/check.sh` par le lot `P1-prep-maths`, en avance sur le lot d'outillage LT de `core.md`, qui la reprend : elle contrôle les projets de `bench/`, hors du workspace, et seule la machine de référence la lance. | Relecture de conformité du lot `P1-prep-maths` : un banc est du code, contrôlé avant sa fusion (DEC-078, DEC-089) ; ses boucles lisent la bibliothèque de maths de Trillion3D par un lien local. |
 
 **Propositions de règles de ce design.** DEC-090 permet de trancher un doute, pas d'écrire
