@@ -271,15 +271,15 @@ sont publiés à part (`indicative`). « Sans allocation » (`allocates`) se lit
 les cas de B1 : toutes les paires à toutes les durées mesurées, **200 ms compris** (une
 allocation se compte quel que soit le nombre de réveils : la demande dit « sans
 allocation » sans durée) ; un cas dont le nombre d'allocations manque compte comme un cas
-qui alloue. Le plafond se lit contre la latence p99 frame → frame
-après **1 ms** de sommeil : la demande ne le change pas quand B4 passe à 50 µs, et la
+qui alloue. Le plafond se lit contre la latence p99 frame → frame après **1 ms** de
+sommeil : la demande ne le change pas quand B4 passe à 50 µs, et la
 commande le lit à part (une constante pour chacun). Le texte du verdict reprend la cadence
 et la fraction réglées (`FRAME_RATE`, `SPIN_FRACTION_DENOMINATOR`). La rotation du service
 se lit sur le pire p50 frame → service des durées mesurées dont le p50 est lisible à son
 nombre de réveils (au moins 10 réveils au-delà, donc 20) ; les autres sont publiées comme
-indicatives (`indicative`), et aucune ne trouve de cas lisible : « non mesuré ». La politique
-compare les médianes à 7 dormeurs, bruit compris. Une mesure refuse des réglages qui ôtent une série que
-ces lectures prennent (B1, les trois paires, les durées de 50 µs, 1 ms et 16 ms, 7
+indicatives (`indicative`) ; si aucune n'est lisible : « non mesuré ». La politique compare
+les médianes à 7 dormeurs, bruit compris. Une mesure refuse des réglages qui ôtent une série
+que ces lectures prennent (B1, les trois paires, les durées de 50 µs, 1 ms et 16 ms, 7
 dormeurs).
 
 **B4 — l'étalonnage au démarrage.** Un lancement du programme mesuré par démarrage : deux
@@ -372,9 +372,10 @@ Lecture : la règle de C1 lit `c1_steady_allocations` à n = 200 et n = 1 000 se
 (« alloue » dès une allocation sur les frames gardées) ; n = 32 et 64 y sont publiés sans
 verdict (`read_by_the_rule`). Indicatif, essai à blanc : n = 64 tient dans le tampon initial
 de la file et alloue tantôt, tantôt non. Les seuils sont publiés par n, lus sur les valeurs
-par paquet plein, celui du vol sans le coût de l'horloge. Le p99,9 de C3 est le pire de la poussée acceptée et du retrait, à 12
-producteurs exactement, lisible au nombre d'éléments (sinon indicatif). Une mesure refuse
-des réglages sans n = 200 et 1 000 ou sans 12 producteurs.
+par paquet plein, celui du vol sans le coût de l'horloge. Le p99,9 de C3 est le pire de la
+poussée acceptée et du retrait, à 12 producteurs exactement, lisible au nombre d'éléments
+(sinon indicatif). Une mesure refuse des réglages sans n = 200 et 1 000 ou sans 12
+producteurs.
 
 ## Partie D — bibliothèques de tâches
 
@@ -578,9 +579,10 @@ Chacun est une variable `T3DD_PREP_ORDONNANCEUR_<NOM>` ; non posée, elle prend 
 (un défaut plus court pour un essai à blanc) ; posée et incomprise, la commande s'arrête
 avant tout build (sortie 2). Une mesure (pas un essai) refuse aussi des réglages qui ôtent
 une série que lisent les règles des parties lancées (N = 8 et 4, les modes `interactive`,
-`round-robin-47`, `utility` et le mélange de 8 threads de frame et 4 de service en A ; B1, les trois paires, 50 µs, 1 ms et 16 ms et 7 dormeurs en
-B ; 200 et 400 allers et retours en B4 ; n = 200 et 1 000 et 12 producteurs en C ; 8 threads,
-le témoin séquentiel et les quatre charges en D). Le résultat écrit tous les réglages
+`round-robin-47`, `utility` et le mélange de 8 threads de frame et 4 de service en A ; B1,
+les trois paires, 50 µs, 1 ms et 16 ms et 7 dormeurs en B ; 200 et 400 allers et retours en
+B4 ; n = 200 et 1 000 et 12 producteurs en C ; 8 threads, le témoin séquentiel et les quatre
+charges en D). Le résultat écrit tous les réglages
 effectifs et ceux qui ont été posés (`bench_settings`). Ceux de `bench-runner`
 (`T3DD_BENCH_*`) sont dans `bench/shared/README.md`.
 

@@ -414,15 +414,16 @@ fn coherent(p: &Params) -> Result<(), Stop> {
             "{PREFIX}D_SHAPE: five numbers are expected (elements per chunk, multiply-adds per element, chunks per leaf, chains, tasks per chain)"
         )));
     }
-    // Every size of C1 keeps at least one full packet of frames.
+    // Every size of C1 keeps at least one full packet of frames: the smallest size has the
+    // longest packet.
     let packet_items = p.whole("C_PACKET_ITEMS");
-    if let Some(least) = p.wholes("C_SIZES").into_iter().min()
-        && p.whole("C_FRAMES") < packet_items.div_ceil(least)
-    {
-        return Err(Stop::Usage(format!(
-            "{PREFIX}C_FRAMES must hold at least one packet of frames at every size: {} frames at {least} items and {PREFIX}C_PACKET_ITEMS = {packet_items}",
-            packet_items.div_ceil(least)
-        )));
+    if let Some(least) = p.wholes("C_SIZES").into_iter().min() {
+        let packet_frames = packet_items.div_ceil(least);
+        if p.whole("C_FRAMES") < packet_frames {
+            return Err(Stop::Usage(format!(
+                "{PREFIX}C_FRAMES must hold at least one packet of frames at every size: {packet_frames} frames at {least} items and {PREFIX}C_PACKET_ITEMS = {packet_items}"
+            )));
+        }
     }
     if p.wholes("E_READS").len() != 2 {
         return Err(Stop::Usage(format!(
