@@ -54,9 +54,10 @@ typage implicite est le défaut que le design évite, `AUT-F21`).
 | `serde` | 1.0.229 | celles que `ron` lui donne (`std`, `alloc`) ; plus déclarée par le banc | MIT OR Apache-2.0 | commune, tirée par `ron` (`toml` et `serde_json` tirent `serde_core`) ; aucun fichier n'en dérive rien (les témoins lisent dans des tables). La demande l'épingle avec `derive` pour figer la version de la chaîne : `Cargo.lock` le fait, et la version reste celle de la demande. Elle n'est plus nommée dans `work/Cargo.toml`, où rien ne l'employait ; `derive` n'est donc plus demandé, ce qui ne change rien de mesuré (`ron` tire `serde_derive` de lui-même) |
 
 Versions épinglées (`=`) dans `work/Cargo.toml` et `minimal/Cargo.toml`, figées par leurs
-`Cargo.lock`. Chaînes tirées : `toml_parser` 1.1.5, `toml_writer` 1.2.0, `toml_datetime`
-1.1.3, `winnow` 1.0.5 (`toml_edit`, `toml`), et avec `simd` `memchr` 2.8.3 (Unlicense OR MIT ;
-déjà tiré par `serde_json` seulement : le `winnow` de `kdl` est pris sans `simd`, donc sans
+`Cargo.lock`, sauf `serde`, qu'aucun des deux ne nomme : leurs `Cargo.lock` seuls la
+figent. Chaînes tirées : `toml_parser` 1.1.5, `toml_writer` 1.2.0, `toml_datetime` 1.1.3,
+`winnow` 1.0.5 (`toml_edit`, `toml`), et avec `simd` `memchr` 2.8.3 (Unlicense OR MIT ; déjà
+tiré par `serde_json` seulement : le `winnow` de `kdl` est pris sans `simd`, donc sans
 `memchr`) ; `winnow` 0.7.15 et `miette` 7.6.0 (`kdl`) ; `serde_core` 1.0.229. Les versions
 communes sont celles de `prep-scene-formats` (comparées aux `Cargo.lock` de sa branche).
 `tools/check.sh bench` passe `cargo deny check bans licenses sources` avec le `deny.toml` du

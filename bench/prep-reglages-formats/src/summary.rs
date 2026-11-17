@@ -310,13 +310,10 @@ pub fn rules(
             "section_bytes_added_by_toml_edit": sections,
         })
     };
-    let (judged_bytes, judged_sections) = of_set(F6_TOML_EDIT, F6_JUDGED_BASE);
-    let f6_judged = json!({
-        "bytes_added_by_toml_edit": judged_bytes,
-        "section_bytes_added_by_toml_edit": judged_sections,
-        "budget_bytes": BUDGET_F6_BYTES,
-        "within_budget": judged_bytes.map(|a| a <= BUDGET_F6_BYTES as i64),
-    });
+    let mut f6_judged = added_by(F6_TOML_EDIT, F6_JUDGED_BASE);
+    let judged_bytes = f6_judged["bytes_added_by_toml_edit"].as_i64();
+    f6_judged["budget_bytes"] = json!(BUDGET_F6_BYTES);
+    f6_judged["within_budget"] = json!(judged_bytes.map(|a| a <= BUDGET_F6_BYTES as i64));
     let f3_of = |result: Option<&Value>| {
         result.map_or(Value::Null, |r| {
             let id = r["cases"]
