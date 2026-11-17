@@ -54,9 +54,10 @@ fermées). Le squelette est vide : ce sont des lignes de base, pas une épreuve.
 | moteur : `cargo build` simple, aucun exécutable lié (ce que C-1 chronomètre) | 0,636 s | **0,103 s** | 0,059 s | `bench/resultats/P0/build-time-moteur-*.json` |
 | exemple : `-- --package p0-profilage --features instrumentation`, un exécutable lié | 4,048 s | 0,161 s | 0,027 s | `bench/resultats/P0/build-time-exemple-*.json` |
 
-C-1 est tenu (seuil : 5 s). Sur les builds de moins d'une seconde, la dispersion d'une
-série à l'autre est forte : le même build à froid du moteur a donné de 0,48 à 0,64 s dans
-la nuit. Choix sortis des mesures : éditeur de liens d'Apple, rien à configurer ; pas de
+C-1 est tenu (seuil : 5 s). La dispersion d'une série à l'autre est forte : sur les builds
+de moins d'une seconde, le même build à froid du moteur a donné de 0,48 à 0,64 s dans la
+nuit ; sur le build à froid de l'exemple, deux séries identiques ont différé de 8,4 %.
+Aucun choix ne repose sur un écart plus petit que cela. Choix sortis des mesures : éditeur de liens d'Apple, rien à configurer ; pas de
 Cranelift ; aucune liaison dynamique activée ; profil dev inchangé sauf les crates des
 scripts de build, compilées sans optimisation ; toolchain épinglée à 1.99.1 ; seul le
 plancher `apple-m1` activé. Détail, commandes et commits : `bench/temps-de-build/README.md`
@@ -346,6 +347,19 @@ d'agent qui attendaient ont été tranchés par le second questionnaire du 2026-
   dans `docs/manual/profiling.md`. Tracy 0.14.1 est installé (voir le journal) ; un
   agent a prouvé la connexion par des captures sans fenêtre, il ne juge pas de
   l'affichage.
+- À la porte de P0, **quatre exceptions demandées pour les seuls builds instrumentés**
+  (`docs/design/workspace.md`, §5 et §13). `07-conventions-rust.md` n'admet un thread hors
+  de l'ordonnanceur que « listé dans un design validé », et ne prévoit aucune exception à
+  « pas de mutex sur le chemin d'une frame » ; le design de P0 n'a pas de porte de design
+  (DEC-013), donc rien n'est acquis : les trois threads que crée le client Tracy ; ses
+  verrous sur le chemin d'une frame (un par marque de fin de frame, quatre par zone GPU,
+  coût en temps non mesuré en P0) ; le client hors de l'ordonnanceur ; les threads de
+  travail de l'exemple. Recommandation : les admettre pour les builds instrumentés, jamais
+  dans un build publié ni dans un banc qui publie un chiffre.
+- À la porte de P0, **deux règles proposées par le design**, qu'un agent ne peut pas
+  écrire seul : les chiffres publiés d'allocations (C-2) et de comparaison (C-10) viennent
+  toujours de builds sans instrumentation ; aucune de nos crates n'a de script de build
+  sans justification dans son design (EX-12, BLD-F9).
 - À la porte de P0, relevé par les mesures du lot 3 : **l'exécutable `release` garde 68
   chemins de fichiers sources**, dont 3 sous le dossier personnel de qui l'a construit
   (`bench/resultats/P0/symboles-release-profiling.txt`). Aucun symbole du moteur n'y
@@ -398,8 +412,8 @@ d'agent qui attendaient ont été tranchés par le second questionnaire du 2026-
 | 2026-11-17 | Les crates `cc`, `shlex` et `find-msvc-tools`, qui ne servent qu'aux scripts de build, passent à `opt-level = 0` en dev. C'est le seul changement de valeur du lot 3. | Mesure : −29 % sur le build à froid de l'exemple (`bench/resultats/P0/variantes/exemple-cold-cc-o0.json` contre `exemple-cold-temoin-2.json`). |
 | 2026-11-17 | Éditeur de liens d'Apple par défaut ; pas de Cranelift ; aucune liaison dynamique activée ; `debug = "line-tables-only"` gardé. | Mesures du lot 3 (`bench/temps-de-build/README.md`) : `lld` ne lit pas le SDK de macOS 27 ; Cranelift demande la nightly (DEC-045), refuse le plancher `apple-m1` et ne gagne rien en incrémental ; les autres écarts sont dans le bruit. Pratique des autres moteurs en Rust sous macOS : éditeur de liens du système. |
 | 2026-11-17 | Le mécanisme de sélection du niveau de CPU au lancement n'est pas livré en P0 : seul le plancher `apple-m1` est activé, et la recette d'un build au niveau de la machine est écrite. Recommandation du lot 3, à trancher en P7 : sur Apple, un seul exécutable au plancher et des noyaux choisis à l'exécution ; sur x86-64, un exécutable par niveau et un lanceur. | Brief P0, tâche 5 : « décrire le mécanisme de sélection ». Vérifié sur la machine : la détection à l'exécution répond juste sous macOS. C'est un écart à T-BUILD-2, déclaré dans le design. |
-| 2026-11-17 | Les chiffres publiés d'allocations (C-2) et de comparaison (C-10) viennent de builds sans instrumentation ; le profil `profiling` sert à comprendre, pas à publier. | Design `workspace.md`, §13 ; `07-conventions-rust.md` : coût nul quand l'instrumentation est coupée ; un build instrumenté alloue et prend des verrous par construction. |
-| 2026-11-17 | Aucune de nos crates n'a de script de build sans justification dans son design. Aucun contrôle automatique ne le tient encore. | Design `workspace.md`, §13 ; spec `modules-et-build.md`, EX-12 et BLD-F9 : des règles de build en données, analysables sans exécuter de code. |
+| 2026-11-17 | La toolchain est épinglée à 1.99.1, la version de la machine de référence, et non à la stable du jour (1.100.0, sortie le 2026-11-12). | Brief P0, tâche 6. Cargo 1.100 change la disposition de son dossier de build, et les tests de l'outil de mesure n'ont tourné qu'avec 1.99 ; l'épinglage avance quand ils passent avec la nouvelle disposition, et les chiffres se refont alors. |
+| 2026-11-17 | Pas de cache de build partagé entre arbres de travail pour l'instant. | Mesure du lot 3 : le premier build d'un arbre neuf coûte moins d'une seconde pour le moteur, quatre pour l'exemple. La question se repose en P1 et se tranche avant P2, à l'arrivée des grosses dépendances. |
 
 ## Journal
 
