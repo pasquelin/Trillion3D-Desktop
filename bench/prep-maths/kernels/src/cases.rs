@@ -269,7 +269,7 @@ fn uv_vec3x8(p: [ultraviolet::f32x8; 3]) -> ultraviolet::Vec3x8 {
 // --- M1: N points by one affine transform --------------------------------------------------
 
 /// The affine transform by structure of arrays: `((c₀·x + c₁·y) + c₂·z) + t`, row by row.
-fn affine_soa<V>(points: Vec<[V; 3]>, c: [[V; 3]; 4]) -> Box<dyn Kernel>
+fn reference_affine_soa<V>(points: Vec<[V; 3]>, c: [[V; 3]; 4]) -> Box<dyn Kernel>
 where
     V: Copy + Add<Output = V> + Mul<Output = V> + Lanes + Wrong + Packed + 'static,
 {
@@ -318,10 +318,10 @@ fn m1(n: usize, seed: u64, want: &Want) -> Vec<Case> {
             },
         ),
         want.case(f32_, Wide, SoaLayout, "f32x4 SoA", Reference(3), || {
-            affine_soa(soa(&points, f32x4_of), single.map(|c| c.map(f32x4::splat)))
+            reference_affine_soa(soa(&points, f32x4_of), single.map(|c| c.map(f32x4::splat)))
         }),
         want.case(f32_, Wide, SoaLayout, "f32x8 SoA", Reference(3), || {
-            affine_soa(soa(&points, f32x8_of), single.map(|c| c.map(f32x8::splat)))
+            reference_affine_soa(soa(&points, f32x8_of), single.map(|c| c.map(f32x8::splat)))
         }),
         want.case(
             f32_,
@@ -358,10 +358,10 @@ fn m1(n: usize, seed: u64, want: &Want) -> Vec<Case> {
             || map(points.clone(), move |p| matrix::transform_point(&m16, *p)),
         ),
         want.case(f64_, Wide, SoaLayout, "f64x2 SoA", Reference(3), || {
-            affine_soa(soa(&points, f64x2_of), cols.map(|c| c.map(f64x2::splat)))
+            reference_affine_soa(soa(&points, f64x2_of), cols.map(|c| c.map(f64x2::splat)))
         }),
         want.case(f64_, Wide, SoaLayout, "f64x4 SoA", Reference(3), || {
-            affine_soa(soa(&points, f64x4_of), cols.map(|c| c.map(f64x4::splat)))
+            reference_affine_soa(soa(&points, f64x4_of), cols.map(|c| c.map(f64x4::splat)))
         }),
     ]
 }
@@ -870,12 +870,12 @@ type RayGlam<V> = (V, V, [(V, V); 4]);
 /// is the compiler's choice (in the `f64` forms of M6 and M10 it is not, for glam and
 /// trillion3d-math alike: README.md, generated-code section).
 #[inline(always)]
-fn ray_glam_f32((o, inv, boxes): &RayGlam<Vec3A>) -> [bool; 4] {
+fn reference_ray_glam_f32((o, inv, boxes): &RayGlam<Vec3A>) -> [bool; 4] {
     boxes.map(|b| reference_slab_f32(*o, *inv, b))
 }
 
 #[inline(always)]
-fn ray_glam_f64((o, inv, boxes): &RayGlam<DVec3>) -> [bool; 4] {
+fn reference_ray_glam_f64((o, inv, boxes): &RayGlam<DVec3>) -> [bool; 4] {
     boxes.map(|b| reference_slab_f64(*o, *inv, b))
 }
 
@@ -883,10 +883,12 @@ fn ray_glam_f64((o, inv, boxes): &RayGlam<DVec3>) -> [bool; 4] {
 type RayT3d32 = ([f32; 3], [f32; 3], [[[f32; 3]; 2]; 4]);
 
 #[inline(always)]
-fn ray_t3d_f32((o, inv, boxes): &RayT3d32) -> [bool; 4] {
+fn reference_ray_t3d_f32((o, inv, boxes): &RayT3d32) -> [bool; 4] {
     boxes.map(|b| reference_slab_t3d_f32(*o, *inv, b))
 }
 
+/// Not a reference loop, hence its name: the library's own test, `ray_box::ray_aabb`, called
+/// once for each of the four boxes of an element.
 #[inline(always)]
 fn ray_t3d(r: &RayBoxes) -> [bool; 4] {
     r.boxes
@@ -908,7 +910,7 @@ fn m6(n: usize, seed: u64, want: &Want) -> Vec<Case> {
                     let boxes = r.boxes.map(|b| (v3a(&b[0]), v3a(&b[1])));
                     (v3a(&r.origin), v3a(&r.inverse), boxes)
                 };
-                map(all(&rays, glam32), ray_glam_f32)
+                map(all(&rays, glam32), reference_ray_glam_f32)
             },
         ),
         want.case(
@@ -925,7 +927,7 @@ fn m6(n: usize, seed: u64, want: &Want) -> Vec<Case> {
                         r.boxes.map(|b| b.map(f32s)),
                     )
                 };
-                map(all(&rays, t32), ray_t3d_f32)
+                map(all(&rays, t32), reference_ray_t3d_f32)
             },
         ),
         want.case(
@@ -956,7 +958,7 @@ fn m6(n: usize, seed: u64, want: &Want) -> Vec<Case> {
                     let boxes = r.boxes.map(|b| (dv3(&b[0]), dv3(&b[1])));
                     (dv3(&r.origin), dv3(&r.inverse), boxes)
                 };
-                map(all(&rays, glam64), ray_glam_f64)
+                map(all(&rays, glam64), reference_ray_glam_f64)
             },
         ),
         want.case(
@@ -989,7 +991,7 @@ fn m6(n: usize, seed: u64, want: &Want) -> Vec<Case> {
 //   `+ r + d`.
 
 /// The cull by structure of arrays.
-fn cull_soa<V, const L: usize>(
+fn reference_cull_soa<V, const L: usize>(
     spheres: Vec<[V; 4]>,
     planes: [([V; 4], V); 6],
     least: impl Fn(V, V) -> V + 'static,
@@ -1051,7 +1053,7 @@ fn m7(n: usize, seed: u64, want: &Want) -> Vec<Case> {
             || {
                 let x4_planes =
                     planes.map(|(n, d)| (f32s(n).map(f32x4::splat), f32x4::splat(d as f32)));
-                cull_soa::<_, 4>(soa(&spheres, f32x4_of), x4_planes, f32x4::min, |m| {
+                reference_cull_soa::<_, 4>(soa(&spheres, f32x4_of), x4_planes, f32x4::min, |m| {
                     m.simd_ge(f32x4::ZERO).to_bitmask()
                 })
             },
@@ -1065,7 +1067,7 @@ fn m7(n: usize, seed: u64, want: &Want) -> Vec<Case> {
             || {
                 let x8_planes =
                     planes.map(|(n, d)| (f32s(n).map(f32x8::splat), f32x8::splat(d as f32)));
-                cull_soa::<_, 8>(soa(&spheres, f32x8_of), x8_planes, f32x8::min, |m| {
+                reference_cull_soa::<_, 8>(soa(&spheres, f32x8_of), x8_planes, f32x8::min, |m| {
                     m.simd_ge(f32x8::ZERO).to_bitmask()
                 })
             },
@@ -1116,7 +1118,7 @@ fn m7(n: usize, seed: u64, want: &Want) -> Vec<Case> {
 
 /// The normalisation by structure of arrays, as glam does it: each axis times the reciprocal of
 /// the length.
-fn normalize_soa<V>(
+fn reference_normalize_soa<V>(
     vectors: Vec<[V; 3]>,
     one: V,
     root: impl Fn(V) -> V + 'static,
@@ -1158,10 +1160,10 @@ fn m8(n: usize, seed: u64, want: &Want) -> Vec<Case> {
             },
         ),
         want.case(f32_, Wide, SoaLayout, "f32x4 SoA", Reference(2), || {
-            normalize_soa(soa(&vectors, f32x4_of), f32x4::ONE, f32x4::sqrt)
+            reference_normalize_soa(soa(&vectors, f32x4_of), f32x4::ONE, f32x4::sqrt)
         }),
         want.case(f32_, Wide, SoaLayout, "f32x8 SoA", Reference(2), || {
-            normalize_soa(soa(&vectors, f32x8_of), f32x8::ONE, f32x8::sqrt)
+            reference_normalize_soa(soa(&vectors, f32x8_of), f32x8::ONE, f32x8::sqrt)
         }),
         want.case(f64_, Glam, OneByOne, "DVec3::normalize", Offered, || {
             map(all(&vectors, dv3), |v| v.normalize())
@@ -1175,10 +1177,10 @@ fn m8(n: usize, seed: u64, want: &Want) -> Vec<Case> {
             || map(vectors.clone(), |v| vec3::normalize(*v)),
         ),
         want.case(f64_, Wide, SoaLayout, "f64x2 SoA", Reference(2), || {
-            normalize_soa(soa(&vectors, f64x2_of), f64x2::ONE, f64x2::sqrt)
+            reference_normalize_soa(soa(&vectors, f64x2_of), f64x2::ONE, f64x2::sqrt)
         }),
         want.case(f64_, Wide, SoaLayout, "f64x4 SoA", Reference(2), || {
-            normalize_soa(soa(&vectors, f64x4_of), f64x4::ONE, f64x4::sqrt)
+            reference_normalize_soa(soa(&vectors, f64x4_of), f64x4::ONE, f64x4::sqrt)
         }),
     ]
 }
@@ -1241,7 +1243,7 @@ fn m9(n: usize, seed: u64, want: &Want) -> Vec<Case> {
 type Rest<V, W> = ([V; 4], W);
 
 #[inline(always)]
-fn interpolate_glam_f32(
+fn reference_interpolate_glam_f32(
     (ra, rb): &(Quat, Quat),
     ([ta, sa, tb, sb], w): &Rest<Vec3, f32>,
 ) -> Affine3A {
@@ -1249,7 +1251,7 @@ fn interpolate_glam_f32(
 }
 
 #[inline(always)]
-fn interpolate_glam_f64(
+fn reference_interpolate_glam_f64(
     (ra, rb): &(DQuat, DQuat),
     ([ta, sa, tb, sb], w): &Rest<DVec3, f64>,
 ) -> DAffine3 {
@@ -1257,7 +1259,7 @@ fn interpolate_glam_f64(
 }
 
 #[inline(always)]
-fn interpolate_t3d(
+fn reference_interpolate_t3d(
     rotations: &([f64; 4], [f64; 4]),
     ([ta, sa, tb, sb], w): &Rest<[f64; 3], f64>,
 ) -> Affine16<f64> {
@@ -1286,7 +1288,7 @@ fn m10(n: usize, seed: u64, want: &Want) -> Vec<Case> {
                         let (v, w) = rest(x);
                         (v.map(|p| v3(&p)), w as f32)
                     }),
-                    interpolate_glam_f32,
+                    reference_interpolate_glam_f32,
                 )
             },
         ),
@@ -1303,7 +1305,7 @@ fn m10(n: usize, seed: u64, want: &Want) -> Vec<Case> {
                         let (v, w) = rest(x);
                         (v.map(|p| dv3(&p)), w)
                     }),
-                    interpolate_glam_f64,
+                    reference_interpolate_glam_f64,
                 )
             },
         ),
@@ -1317,7 +1319,7 @@ fn m10(n: usize, seed: u64, want: &Want) -> Vec<Case> {
                 map2(
                     all(&input, |(a, b, _)| (a.r, b.r)),
                     all(&input, rest),
-                    interpolate_t3d,
+                    reference_interpolate_t3d,
                 )
             },
         ),

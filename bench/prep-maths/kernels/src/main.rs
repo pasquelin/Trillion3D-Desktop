@@ -257,6 +257,7 @@ fn run(p: &Params) -> Result<bool, String> {
             "exactness_measured_at": p.exactness.then_some(largest),
         },
         "coverage": coverage,
+        "protocol": data::protocol(),
         "cases": records.into_iter().map(|r| {
             let mut out = r.case_meta;
             out["id"] = json!(r.id);
@@ -372,6 +373,8 @@ fn calibrate(kernel: &mut dyn kernel::Kernel, warmup: Duration, sample: Duration
         let per_pass = elapsed.as_secs_f64() / done as f64;
         let room = warmup.saturating_sub(elapsed).as_secs_f64();
         let fits = if per_pass > 0.0 {
+            // Truncated on purpose: the whole passes that fit; `as` saturates, a ratio past
+            // `u64::MAX` gives `u64::MAX`, cut by the doubling below.
             (room / per_pass) as u64
         } else {
             u64::MAX
@@ -379,6 +382,8 @@ fn calibrate(kernel: &mut dyn kernel::Kernel, warmup: Duration, sample: Duration
         batch = batch.saturating_mul(2).min(fits).max(1);
     }
     let per_pass = start.elapsed().as_secs_f64() / done as f64;
+    // Rounded up on purpose (a sample lasts at least its setting), at least one pass; `as`
+    // saturates, it never wraps.
     (sample.as_secs_f64() / per_pass).ceil().max(1.0) as u64
 }
 

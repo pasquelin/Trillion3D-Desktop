@@ -11,7 +11,7 @@ moteur et n'entre dans aucune crate.
 | **Chantier d'introduction** | P1 |
 | **Commande** | depuis la racine du dépôt : `cargo run --manifest-path bench/prep-maths/Cargo.toml --target-dir target/bench/prep-maths --` ; sur une machine qui travaille à côté (DEC-103), voir « Mesurer tout de suite sur une machine chargée » |
 | **Sortie** | `bench/resultats/P1/prep-maths.json` ; sorties brutes (logs des builds, un JSON par lancement) dans `bench/resultats/brut/prep-maths/<date>/`, ignoré par git |
-| **Durée** | estimée, pas encore mesurée : 1 à 3 min de builds, 1 min de pause, l'attente réglée (0 à 10 min), puis 16 à 21 min de mesure et environ 2,6 min de génération des données (voir « Durée ») |
+| **Durée** | estimée, pas encore mesurée : 1 à 3 min de builds, 1 min de pause, l'attente réglée (0 à 10 min), puis 16 à 21 min de mesure et environ 2,6 min de génération des données, estimées sur une seule lecture (voir « Durée ») |
 
 **Résultats : pas encore mesurés.** Aucun chiffre de ce banc n'est publié avant la mesure
 réelle, lancée après la relecture complète du code (DEC-078).
@@ -33,7 +33,7 @@ machine que la machine de référence.
 |-----------|-----------------|---------|---------|
 | `glam` | 0.34.3 | `default-features = false`, `features = ["std", "f64"]` | MIT OR Apache-2.0 |
 | `glam`, sans SIMD | 0.34.3 | idem + `scalar-math`, dans un build à part (feature `glam-scalar` du banc) | idem |
-| `trillion3d-math` | 0.1.0, du dépôt `Trillion3D-Motor` ; le commit est relevé dans le résultat | aucune feature ; `libm` 0.2.16, la version du `Cargo.lock` de son dépôt | PolyForm-Noncommercial-1.0.0 (voir « Licence ») |
+| `trillion3d-math` | 0.1.0, du dépôt `Trillion3D-Motor`, au commit où il se trouve (`HEAD`), relevé dans le résultat : diffère de la demande, qui fixe le commit `4daee7ff4c` (voir « Accès à la bibliothèque de Trillion3D ») | aucune feature ; `libm` 0.2.16, la version du `Cargo.lock` de son dépôt | PolyForm-Noncommercial-1.0.0 (voir « Licence ») |
 | `wide` | 1.7.1 | `default-features = false`, `features = ["std"]` | Zlib OR Apache-2.0 OR MIT |
 | `ultraviolet` | 0.10.0 | aucune option : la demande nommait `f64`, qu'aucune case ne lit (les cases `ultraviolet` demandées sont en `f32`) ; retirée. Tire `wide` 0.7.33 (doublon signalé par `cargo deny`, avec `safe_arch`, que seule la cible x86 compile) | MIT OR Apache-2.0 OR Zlib |
 
@@ -89,8 +89,12 @@ Les quaternions sont tirés pour que leur arrondi en `f32` soit unitaire à 1e-9
 somme des carrés, calculée en `f64`) : un tirage qui ne l'est pas est rejeté. Le tri est
 sévère : **0,66 % des points tirés donnent un quaternion gardé**, soit environ 151 points
 par quaternion (un point du cube tombe dans la coquille gardée 31 % du temps, puis son
-arrondi passe la tolérance environ 2 % du temps). Ce chiffre a été mesuré par un test sur
-10 000 quaternions, à la graine par défaut, le 2026-11-17 (`kernels/src/data.rs`). Les deux
+arrondi passe la tolérance environ 2 % du temps). C'est un compte, pas un temps : le tirage
+est déterministe à graine fixe, et le chiffre ne dépend pas de la machine. Le test versionné
+`the_keep_rate_of_quaternions_is_the_documented_one` (`kernels/src/data.rs`) fait ce compte
+sur 10 000 quaternions, à la graine par défaut, et le borne entre 140 et 160 points par
+quaternion ; il se lance par `cargo test --manifest-path
+bench/prep-maths/kernels/Cargo.toml the_keep_rate`. Les deux
 précisions lisent donc le même quaternion à 1e-9 près. Seule exception, **M4-rotate en
 `f64`** : ses deux formes lisent le quaternion renormalisé en `f64` (`unit64`). Pour faire
 tourner un vecteur, glam (`DQuat * DVec3`) suppose un quaternion unitaire et
@@ -103,6 +107,11 @@ générateur s'arrête en erreur plutôt que de rendre un quaternion hors protoc
 
 Les bornes des tirages sont des constantes nommées, en tête de `kernels/src/data.rs`
 (bloc « Protocol ») ; un test vérifie que les nommer n'a pas changé un bit des tirages.
+Le résultat les écrit toutes (`result.protocol`). Ce ne sont pas des réglages, et c'est
+voulu : elles définissent la charge elle-même. Elles sont figées par le commit et par le
+test `the_draws_are_those_of_the_protocol`, pour que deux mesures du même commit
+comparent la même charge. Les réglages du banc (tailles, échantillons, graine…) changent
+la façon de mesurer, pas ce qui est mesuré.
 
 | Donnée | Tirage |
 |--------|--------|
@@ -126,6 +135,13 @@ La table de couverture (DEC-102) est aussi dans le JSON, champ `result.coverage`
   précision**, les opérations dont elle est faite ; le banc écrit la boucle la plus courte
   avec elles. n est le nombre de lignes du corps par élément, fonctions d'aide et fermetures
   passées comprises, tel que rustfmt l'écrit (largeur 100). Cette règle vaut partout.
+  Comme le veut la demande, toute fonction qui écrit une telle boucle porte le préfixe
+  `reference_` dans `kernels/src/cases.rs`. Les formes par structure de tableaux de `wide`
+  et `ultraviolet` y sont comprises (`reference_affine_soa`, `reference_cull_soa`,
+  `reference_normalize_soa`). Une seule fonction de boucle n'a pas ce préfixe : `ray_t3d`,
+  qui appelle pour chaque boîte le test offert par la bibliothèque (`ray_box::ray_aabb`).
+  Ces noms n'apparaissent pas dans les résultats ; seuls les noms des formes y sont
+  écrits, et ils n'ont pas changé.
 - « Absente » : la case est retirée, sans maths écrites par le banc pour la combler ; la
   raison est donnée.
 
@@ -341,6 +357,37 @@ affines de glam.
   `wide` ; Q-M5 un même cas glam avec et sans SIMD ; Q-M6 un même cas `f32` à `apple-m2` et
   `apple-m1`. Il donne les médianes, leur rapport et le verdict de bruit ; il n'applique pas
   les seuils de décision (10 %, 1,5 fois) : c'est le design qui les lit.
+- **Cadre de mesure : diffère de la demande.** La demande nomme `criterion` 0.8.2 ou `divan`
+  0.1.21. Le banc a son propre chronométrage : `calibrate` et `measure` dans
+  `kernels/src/main.rs`, les statistiques par `summarise` et `quantile` dans `src/main.rs`.
+
+  *Pourquoi.* Le protocole demande trois choses qu'aucun des deux n'offre :
+  - les cas d'une même boucle **alternés échantillon par échantillon**, dans un ordre
+    mélangé à chaque tour, chaque échantillon précédé d'une passe non chronométrée.
+    `criterion` et `divan` mesurent un banc après l'autre : une dérive de la machine
+    tomberait sur une seule candidate ;
+  - les échantillons d'une variante **répartis sur plusieurs processus alternés** (A, B, C
+    puis B, C, A), avec des statistiques sur leur ensemble. Ni l'un ni l'autre ne fusionne
+    des échantillons venus de plusieurs processus ;
+  - le **contrôle des sorties** (valeurs fausses par construction, puis recalcul) et
+    l'exactitude, dans le même JSON, sur les mêmes tampons que les temps.
+
+  Le comptage des allocations de `divan` sert la partie B de `prep-memoire`, pas ce banc.
+
+  *Ce que l'outil maison garantit à la place :*
+  - une horloge monotone (`std::time::Instant`) ;
+  - un échauffement par cas et par taille ;
+  - un nombre de passes calibré pour qu'un échantillon dure au moins
+    `T3DD_PREP_MATHS_SAMPLE_MS` ;
+  - une barrière `black_box` par passe ;
+  - la médiane, les quartiles et l'écart interquartile de tous les échantillons, au moins
+    10 pour une mesure, jamais le meilleur ;
+  - les échantillons bruts publiés ;
+  - le calcul des quantiles testé (`quantiles_of_one_an_even_count_and_twenty_one`).
+
+  *Ce qu'il ne donne pas :* l'analyse de `criterion` (intervalles de confiance par
+  rééchantillonnage, repérage des valeurs aberrantes). La règle de bruit de la demande en
+  tient lieu.
 
 ### Validité de la mesure
 
@@ -375,7 +422,7 @@ Vérifié le 2026-11-17, de nouveau après le troisième tour de relecture, sur 
 - M5, M6 et M7 `wide` (`f32x4` et `f32x8`), et les formes `f32` de Trillion3D écrites par
   le banc (M3, M5, M6) : **aucun appel** dans la boucle, ni direct, ni indirect, ni
   `memset_pattern16` (les vecteurs constants sont des constantes, les fermetures passées à
-  `cull_soa` sont des paramètres génériques intégrés) ;
+  `reference_cull_soa` sont des paramètres génériques intégrés) ;
 - toutes les boucles : **aucun appel indirect** (`blr`) ;
 - appels directs restants, tous vers une bibliothèque mesurée ou vers une fonction par
   élément : `multiply_matrix4_batch` et `box_transform_batch` (formes « par lot »),
@@ -400,6 +447,23 @@ Elle se lit, ne se modifie jamais, et son code n'entre pas dans le dépôt.
   `Trillion3D-Motor` à côté de la copie principale de ce dépôt, trouvée par `git rev-parse
   --git-common-dir` : ainsi le banc le trouve aussi depuis un arbre de travail de lot, rangé
   plus profond, ce qu'un chemin relatif écrit dans le manifeste ne permettrait pas.
+- **Diffère de la demande : le commit.** La demande fixe le commit `4daee7ff4c` du dépôt
+  de Trillion3D ; le banc lit le dépôt **à son `HEAD`**. Se placer sur un autre commit
+  écrirait dans ce dépôt (un `checkout`, ou un arbre de travail de plus), et il ne
+  s'écrit jamais. Le commit complet lu est écrit dans le résultat
+  (`result.trillion3d.commit`) ; s'il n'est pas `4daee7ff4c`, le rapport le dit. À l'essai
+  à blanc du 2026-11-17, c'était `4daee7ff4c15542f9ca551e409a1e1b7b178f0f3`, le commit
+  demandé.
+- **Diffère de la demande : où le dépôt est trouvé.** La demande prévoit le fichier local des
+  chemins des bases d'étude (ignoré par git) ; le banc prend `T3DD_TRILLION3D_MOTOR`, ou
+  à défaut le dépôt voisin de la copie principale. Deux raisons :
+  - ce fichier est du texte écrit pour une personne, sans format qu'un programme puisse
+    lire sans risque ;
+  - ignoré par git, il n'existe pas dans un arbre de travail de lot (vérifié dans celui de
+    ce lot).
+
+  Une variable se règle comme tout autre réglage du banc et s'écrit dans le résultat
+  (`environment`, `bench_settings.trillion3d_located_by`).
 - `[workspace] exclude = ["trillion3d-math"]` : sans cela, une dépendance par chemin
   placée dans le dossier deviendrait membre du workspace du banc, et une commande Cargo
   lancée là (`cargo fmt --all`…) toucherait son code.
@@ -438,6 +502,12 @@ cargo deny --manifest-path bench/shared/Cargo.toml --config deny.toml --locked c
 Sans `--exclude`, le contrôle échoue sur `trillion3d-math` seulement. L'étape
 `tools/check.sh bench` lance ces trois contrôles.
 
+**Le trou que cela laisse, assumé.** `--exclude` retire aussi tout ce que seule
+`trillion3d-math` tire, donc la licence de ces paquets n'est pas contrôlée. Aujourd'hui,
+c'est `libm` seul, sous MIT, et le résultat l'écrit avec sa licence
+(`result.resolved_versions`). Une dépendance que cette bibliothèque ajouterait passerait
+sans contrôle. Elle n'entre que dans ce banc, jamais dans le moteur.
+
 ## Réglages
 
 Le banc ne fait tourner aucun code du moteur : aucun réglage du moteur ne s'applique, et
@@ -456,6 +526,11 @@ résultat (`environment`), les valeurs effectives aussi (`bench_settings`, `sett
 | `T3DD_PREP_MATHS_VARIANTS` | les trois | variantes à construire et à lancer |
 | `T3DD_TRILLION3D_MOTOR` | `Trillion3D-Motor` à côté de la copie principale | dépôt de Trillion3D |
 | `T3DD_BENCH_*` | voir `bench/shared/README.md` | verrou, refus, pause, attente, relevés |
+
+La commande compile et tourne **sous macOS seulement**. Sous Windows, elle ne compile pas
+(le lien vers la bibliothèque est un lien symbolique Unix, `std::os::unix::fs::symlink`).
+Sous Linux, elle compilerait, mais ses relevés (`pmset`, `notifyutil`, `sysctl -n
+vm.loadavg`) n'y existent pas.
 
 Options de la commande : `--trial` (essai à blanc, voir `bench/shared/README.md` ; sans
 `--output`, il écrit `trial.json` dans le dossier brut de son lancement) et
@@ -519,6 +594,7 @@ Un seul JSON, `bench/resultats/P1/prep-maths.json` :
 - `result.trillion3d` : dépôt, paquet, comment il a été trouvé, commit, arbre du paquet,
   changements du paquet au départ (un écart ensuite arrête le lancement, voir plus haut) ;
 - `result.toolchain`, `result.resolved_versions` (nom, version, licence des candidates) ;
+- `result.protocol` (les bornes des tirages, voir « Données ») ;
 - `result.coverage` (la table ci-dessus), `result.noise_rule`, `result.runs` (ordre des
   lancements et conditions après chacun), `result.comparisons` ;
 - `result.variants[]` : nom, niveau, options, la commande de build telle qu'elle se rejoue
@@ -545,16 +621,22 @@ couple prend environ 0,3 s d'échauffement et 7 échantillons d'au moins 20 ms p
 passe non chronométrée (davantage quand une passe est longue, à N = 1 048 576). Trois
 tours : 16 à 21 minutes de mesure.
 
-**Génération des données**, refaite dans chacun des neuf lancements (un processus chacun) :
-environ 17,5 s par lancement. C'est la somme des quatre tailles, dont 16,5 s à N = 1 048 576.
-Le chiffre vient d'un test sur la machine de référence, en `release`, machine chargée, le
-2026-11-17 : la construction de toutes les boucles à chaque taille. Presque tout ce temps
-va aux quaternions : environ 10 millions par lancement à la plus grande taille (M2, M3,
-M4, M5, M10, M11), à environ 1,5 µs chacun du fait du tri par rejet. Total : environ
-2,6 minutes sur les neuf lancements. Générer une seule fois, à la plus grande taille, et
-prendre le début pour les petites (les données d'une taille sont bien le début de celles
-d'une plus grande : vérifié dans chaque boucle) n'économiserait qu'environ 1 s par
-lancement, la part des trois petites tailles : ce n'est pas fait.
+**Génération des données**, refaite dans chacun des neuf lancements (un processus
+chacun). **Estimation, non mesurée** : environ 17,5 s par lancement pour les quatre tailles,
+dont 16,5 s à N = 1 048 576, soit environ 2,6 minutes sur les neuf lancements. Ce chiffre
+vient d'une seule lecture, le 2026-11-17, sur une machine occupée par d'autres
+compilations, par un test temporaire qui n'est pas dans le dépôt (la construction de
+toutes les boucles à chaque taille, en `release`). Il n'a ni commande ni commit qui le
+rejouent : les champs `seconds` de la vraie mesure le confirmeront ou non.
+
+Presque tout ce temps va aux quaternions : environ 10 millions par lancement à la plus
+grande taille (M2, M3, M4, M5, M10, M11). Ce nombre est un compte des tirages du code. Le
+coût de chacun, environ 1,5 µs du fait du tri par rejet, vient de la même lecture.
+
+Générer une seule fois, à la plus grande taille, et prendre le début pour les petites
+n'est pas fait. Les données d'une taille sont bien le début de celles d'une plus grande
+(vérifié dans chaque boucle), mais d'après la même estimation, cela n'économiserait
+qu'environ 1 s par lancement : la part des trois petites tailles.
 
 S'y ajoutent l'exactitude, au premier lancement de chaque variante, et, avant tout cela,
 1 à 3 minutes de builds, 60 s de pause et l'attente réglée. La durée réelle sera écrite ici

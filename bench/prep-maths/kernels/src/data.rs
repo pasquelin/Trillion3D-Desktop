@@ -59,6 +59,33 @@ pub const WORLD_SPAN: f64 = 5000.0;
 /// Interpolation weights.
 pub const WEIGHT: (f64, f64) = (0.0, 1.0);
 
+/// The bounds above, as the result writes them (`protocol`). They define the workload: fixed by
+/// the commit and by the test of the draws, they are not settings.
+pub fn protocol() -> serde_json::Value {
+    serde_json::json!({
+        "point_half": POINT_HALF,
+        "scale": SCALE,
+        "box_half_side": BOX_HALF_SIDE,
+        "quaternion_kept_squared_length": QUATERNION_KEPT_SQUARED_LENGTH,
+        "quaternion_unit_tolerance": QUATERNION_UNIT_TOLERANCE,
+        "quaternion_most_draws": QUATERNION_MOST_DRAWS,
+        "vector_least_squared_length": VECTOR_LEAST_SQUARED_LENGTH,
+        "ray_direction_least_length": RAY_DIRECTION_LEAST_LENGTH,
+        "ray_component_floor": RAY_COMPONENT_FLOOR,
+        "ray_box_distance": RAY_BOX_DISTANCE,
+        "ray_hit_chance": RAY_HIT_CHANCE,
+        "ray_hit_offset": RAY_HIT_OFFSET,
+        "ray_miss_margin": RAY_MISS_MARGIN,
+        "ray_limit": RAY_LIMIT,
+        "frustum_depth": FRUSTUM_DEPTH,
+        "sphere_z": SPHERE_Z,
+        "sphere_radius": SPHERE_RADIUS,
+        "world_half": WORLD_HALF,
+        "world_span": WORLD_SPAN,
+        "weight": WEIGHT,
+    })
+}
+
 // --- The generator ----------------------------------------------------------------------------
 
 /// FNV-1a, which mixes a loop's name into the seed.
@@ -133,8 +160,9 @@ impl Rng {
     /// [`Rng::unit_quaternion`], and the number of points of the cube it drew for it. Measured
     /// by a test on 10 000 quaternions: 0.66 % of the points drawn give a quaternion kept (a
     /// point of the cube falls in the kept shell 31 % of the times, then its rounding is unit
-    /// to the tolerance about 2 % of the times), so about 151 points per quaternion, some
-    /// 1.5 µs in a release build on the reference machine.
+    /// to the tolerance about 2 % of the times), so about 151 points per quaternion. Its cost,
+    /// about 1.5 µs a quaternion in a release build, is an estimate, not a measure: one reading
+    /// on a busy machine, by a test not kept in the repository.
     fn unit_quaternion_drawn(&mut self) -> ([f64; 4], u32) {
         let (least, most) = QUATERNION_KEPT_SQUARED_LENGTH;
         for draw in 1..=QUATERNION_MOST_DRAWS {

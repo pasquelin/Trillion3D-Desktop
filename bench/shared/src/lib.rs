@@ -154,7 +154,7 @@ const DEFAULT_THERMAL_PRESSURE_LIMIT: u64 = 0;
 
 /// Variables that would point git at another repository or another index: removed from every
 /// git command. The list is the one `git rev-parse --local-env-vars` prints (git 2.54), the
-/// same as in `xtask/src/process.rs`: refresh both together.
+/// same as in `xtask/src/process.rs`; a test compares the two.
 const GIT_REDIRECTING_VARIABLES: [&str; 15] = [
     "GIT_ALTERNATE_OBJECT_DIRECTORIES",
     "GIT_CONFIG",
@@ -1077,7 +1077,7 @@ fn collect(program: &str, child: Result<Child, String>) -> Result<String, String
 
 /// Punctuation a POSIX shell takes literally outside quotes, besides ASCII letters and digits:
 /// a word made of them only is not quoted. The same set as `xtask/src/process.rs`, so that the
-/// two tools write a command line the same way.
+/// two tools write a command line the same way; a test compares the two.
 const SHELL_PLAIN: &str = "_-./=:,@+";
 
 /// The words of a command line, each quoted for a POSIX shell when it needs it: the line runs
@@ -1114,9 +1114,79 @@ pub fn hide_personal(text: &str) -> String {
     hidden
 }
 
+/// The list `name` as a Rust source declares it (`const NAME: [&str; N] = ["A", OTHER];`), each
+/// item a string or the name of a `const OTHER: &str` of the same source; `None` when it is not
+/// found so. For the tests that keep a list of a bench together with its twin elsewhere in the
+/// repository, read as text: a list copied by hand drifts without one.
+pub fn listed_in_source(source: &str, name: &str) -> Option<Vec<String>> {
+    let body = declared(source, name)?;
+    let inner = body.strip_prefix('[')?.strip_suffix(']')?;
+    let without_comments: Vec<&str> = inner
+        .lines()
+        .map(|line| line.split("//").next().unwrap_or(""))
+        .collect();
+    without_comments
+        .join("\n")
+        .split(',')
+        .map(str::trim)
+        .filter(|item| !item.is_empty())
+        .map(|item| match item.strip_prefix('"') {
+            Some(quoted) => quoted.strip_suffix('"').map(str::to_owned),
+            None => string_in_source(source, item),
+        })
+        .collect()
+}
+
+/// The string `name` as a Rust source declares it (`const NAME: &str = "...";`), `None` when it
+/// is not found so.
+pub fn string_in_source(source: &str, name: &str) -> Option<String> {
+    let body = declared(source, name)?;
+    Some(body.strip_prefix('"')?.strip_suffix('"')?.to_owned())
+}
+
+/// What follows `const NAME: <type> =` up to the `;` that ends it, trimmed.
+fn declared<'a>(source: &'a str, name: &str) -> Option<&'a str> {
+    let from = &source[source.find(&format!("const {name}:"))?..];
+    let value = &from[from.find('=')? + 1..];
+    Some(value[..value.find(';')?].trim())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn lists_are_read_from_a_source() {
+        let source = "const ONE: &str = \"a=b,c\";\nconst LIST: [&str; 3] = [\n    \"x\", // first\n    ONE,\n    \"y\",\n];\n";
+        assert_eq!(string_in_source(source, "ONE").as_deref(), Some("a=b,c"));
+        assert_eq!(
+            listed_in_source(source, "LIST"),
+            Some(names(&["x", "a=b,c", "y"]))
+        );
+        assert_eq!(listed_in_source(source, "MISSING"), None);
+        assert_eq!(
+            listed_in_source("const L: [&str; 1] = [NOWHERE];", "L"),
+            None
+        );
+    }
+
+    /// The lists this library shares with `xtask/src/process.rs`, read from the root of the
+    /// repository: the same, item for item.
+    #[test]
+    fn the_lists_shared_with_xtask_are_the_same() {
+        let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../xtask/src/process.rs");
+        let source = fs::read_to_string(&path);
+        assert!(source.is_ok(), "{}", path.display());
+        let source = source.unwrap_or_default();
+        assert_eq!(
+            listed_in_source(&source, "GIT_REDIRECTING_VARIABLES"),
+            Some(names(&GIT_REDIRECTING_VARIABLES))
+        );
+        assert_eq!(
+            string_in_source(&source, "SHELL_PLAIN_PUNCTUATION").as_deref(),
+            Some(SHELL_PLAIN)
+        );
+    }
 
     #[test]
     fn output_needs_a_value() {

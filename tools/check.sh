@@ -1,9 +1,12 @@
 #!/usr/bin/env bash
 # Every check of the workspace, in one place. What a lot passes before its merge is what
-# the CI runs at each gate, with three differences:
+# the CI runs at each gate, with four differences:
 #   - `advisories` runs only when named: it reads live data;
 #   - `build-time-tool` runs only when named: it builds the workspace three times and
 #     holds the machine;
+#   - `bench` runs only when named, and only on the reference machine, never in the CI:
+#     the loops of prep-maths read the maths library of Trillion3D, which only that
+#     machine has;
 #   - the CI also runs on Linux and Windows, which only it sees.
 # The CI calls this script step by step; it does not restate the command lines.
 #
@@ -35,7 +38,8 @@ export CARGO_BUILD_WARNINGS=deny
 # before its merge: none of them depends on data that changes without a commit.
 default_steps="fmt clippy clippy-all-features test test-all-features doc conformity deny crate-graph release"
 
-# Steps that run only when named, each in a job of its own in the CI. `advisories`
+# Steps that run only when named: `advisories` and `build-time-tool` each in a job of its
+# own in the CI, `bench` never in the CI (see the head of this file). `advisories`
 # reads live data, the advisory database and the registry, through the network: an
 # advisory published on an unrelated dependency, or a tree without network, would block
 # a lot. `build-time-tool` builds a copy of the workspace three times and holds the
@@ -97,6 +101,8 @@ build_time_tool() {
     fi
 }
 
+# Written by the lot P1-prep-maths ahead of the tooling lot LT, which owns this file and
+# takes this step over (bench/README.md).
 # Checks every project of bench/ that has a manifest. They are outside the workspace (each
 # has its own `[workspace]`): no other step reaches them. For each: format, lints and tests,
 # and the licences with the deny.toml of the root, less `$bench_licence_exclusion`.

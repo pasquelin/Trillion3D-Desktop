@@ -136,6 +136,26 @@ bout de l'attente). Pour mesurer tout de suite sur une machine chargée :
 Codes de sortie : 0 mesuré ; 1 le banc a échoué ; 2 ligne de commande ou réglage
 incompris ; 3 refusé ; 4 charge illisible.
 
+## Recouvrement avec le lot LT et avec `xtask`
+
+Cette bibliothèque fait, en Rust, une partie de ce que DEC-100 confie au lot d'outillage
+LT : porter la logique de `bench/temps-de-build/measure.sh` dans `cargo xtask`. Elle a été
+écrite avant LT, pour les bancs préparatoires de P1. LT s'appuiera sur elle ou
+l'absorbera ; c'est à lui d'en décider.
+
+Elle garde des listes qui doublent celles de `xtask` :
+- les variables qui redirigeraient git (`GIT_REDIRECTING_VARIABLES`) et la ponctuation
+  qu'un shell prend telle quelle (`SHELL_PLAIN`), comme `xtask/src/process.rs` ;
+- dans la commande de `prep-maths`, les variables qui changent ou situent un build, comme
+  `xtask/src/provenance.rs`.
+
+Ces doubles ne sont plus seulement « à rafraîchir ensemble ». Des tests lisent les
+fichiers de `xtask` comme du texte, depuis la racine du dépôt
+(`the_lists_shared_with_xtask_are_the_same` ici, `the_variable_lists_follow_xtask` dans
+la commande), et échouent dès que les deux listes divergent. Une variable que `xtask`
+ajoute doit alors être refusée, relevée, ou écartée avec sa raison (le test nomme la
+liste `LEFT_OUT_OF_XTASK`).
+
 ## Ce qu'elle reprend du banc de P0
 
 Les principes de `bench/temps-de-build/measure.sh`, réécrits en Rust, pas son code : les
