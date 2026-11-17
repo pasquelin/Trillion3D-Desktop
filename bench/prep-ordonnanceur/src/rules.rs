@@ -1,10 +1,12 @@
 //! The demand's rules (`docs/plan/P1-bancs-preparatoires/ordonnanceur.md`), applied to what was
 //! measured: one verdict per question of the design (Q-S1 to Q-S10), with the figures it reads.
-//! The thresholds are the demand's, not settings of the bench: changing one changes the
-//! question, not the measure. A rule whose figures are missing says "not measured".
+//! The thresholds, and the series the rules read, are the demand's, not settings of the bench:
+//! changing one changes the question, not the measure. A rule whose figures are missing says
+//! "not measured". A centile that the number of its samples does not let one read is
+//! "indicative": no rule reads it.
 
 use crate::params::{LOADS, PAIRS, Params};
-use serde_json::{Value, json};
+use serde_json::{Map, Value, json};
 
 /// DEC-103, written in every result.
 pub const NOISE_RULE: &str = "a gap that does not exceed twice the larger interquartile range of the two series compared is in the noise; the design then applies the question's fallback";
@@ -17,19 +19,51 @@ const UTILITY_EFFICIENCY_SHARE: f64 = 0.90;
 const WAKE_CALL_P99_NS: f64 = 5_000.0;
 const SERVICE_WAKE_P50_NS: f64 = 1_000_000.0;
 const CHAIN_OVER_BURST: f64 = 1.20;
-const CHAIN_SLEEPERS: u64 = 7;
 const CALIBRATION_GAP: f64 = 0.30;
 const CALIBRATION_SHARE: f64 = 0.90;
 const CALIBRATION_MS: f64 = 20.0;
 const QUEUE_P999_NS: f64 = 20_000.0;
 const QUEUE_THRESHOLD: f64 = 1.10;
-const STEADY_ALLOCATION_FROM: u64 = 64;
 const REREAD_P99_US: f64 = 50.0;
 const WEIGHT_COLD_SECONDS: f64 = 3.0;
-/// The thread count at which the demand reads part A and the efficiency of part D.
-const AT_THREADS: u64 = 8;
-/// The sleep of part B the rotation cap and B4 read (1 ms, the demand's B4).
-const REFERENCE_SLEEP_US: u64 = 1_000;
+/// The fraction of the frame period the rotation cap moves to when under a wake (1/128).
+const FALLBACK_SPIN_DENOMINATOR: u64 = 128;
+/// The intervals of the reread of the topology.
+const REREAD_INTERVAL_MS: u64 = 2_000;
+const SLOW_REREAD_INTERVAL_MS: u64 = 10_000;
+/// A centile is read by a rule only when at least this many samples lie beyond it: the demand
+/// calls indicative the p99 of 100 wakes and the p99.9 of fewer than 10 000.
+const SAMPLES_BEYOND_A_CENTILE: f64 = 10.0;
+
+/// The series the rules read (the settings of a measure must hold them: `params.rs`).
+/// Part A, and the efficiency of part D, at 8 threads; the orientation of the service at 4.
+pub const AT_THREADS: u64 = 8;
+pub const ORIENTATION_THREADS: u64 = 4;
+const INTERACTIVE: &str = "interactive";
+const ROUND_ROBIN: &str = "round-robin-47";
+const UTILITY: &str = "utility";
+/// The modes of part A the rules read.
+pub const MODES_READ: [&str; 3] = [INTERACTIVE, ROUND_ROBIN, UTILITY];
+/// B1, the primitive the rules of part B read.
+pub const B1: &str = "std-park";
+/// The sleeps whose p99 on the waker's side the primitive rule reads, for each pair (a case
+/// at another sleep, 200 ms, is published apart, indicative).
+pub const PRIMITIVE_SLEEPS_US: [u64; 3] = [50, 1_000, 16_000];
+/// The sleep the rotation cap (Q-S3) is read at: 1 ms, which the demand does not move with B4.
+pub const ROTATION_CAP_SLEEP_US: u64 = 1_000;
+/// The sleep of B1 frame to frame whose median B4 is compared with, and the one published
+/// beside.
+pub const CALIBRATION_SLEEP_US: u64 = 50;
+pub const CALIBRATION_SIDE_SLEEP_US: u64 = 1_000;
+/// The round trips of B4: the design's, then its fallback.
+pub const CALIBRATION_ROUND_TRIPS: [u64; 2] = [200, 400];
+/// The sleepers of a burst the wake policy reads.
+pub const CHAIN_SLEEPERS: u64 = 7;
+/// The sizes of C1 the rule reads, where the queue must grow; the others are published without
+/// a verdict.
+pub const C1_RULE_SIZES: [u64; 2] = [200, 1_000];
+/// The producers of C3 the rule reads.
+pub const C3_PRODUCERS: u64 = 12;
 
 /// The `q` quantile of sorted values, interpolated between the two nearest ranks.
 pub fn quantile(sorted: &[f64], q: f64) -> f64 {
@@ -45,6 +79,28 @@ pub fn quantile(sorted: &[f64], q: f64) -> f64 {
 /// Whether `a` and `b` are apart by more than twice the larger of their interquartile ranges.
 fn past_noise(a: f64, b: f64, iqr_a: f64, iqr_b: f64) -> bool {
     (a - b).abs() > 2.0 * iqr_a.max(iqr_b)
+}
+
+/// Whether the `q` quantile of `summary` can be read at its count: at least
+/// [`SAMPLES_BEYOND_A_CENTILE`] samples beyond it.
+fn readable(summary: &Value, q: f64) -> bool {
+    summary["count"]
+        .as_f64()
+        .is_some_and(|n| n >= SAMPLES_BEYOND_A_CENTILE / (1.0 - q))
+}
+
+/// `share` as a percentage, for the texts.
+fn percent(share: f64) -> String {
+    format!("{:.0} %", share * 100.0)
+}
+
+/// Numbers joined by commas, for the texts.
+fn listed(numbers: &[u64]) -> String {
+    numbers
+        .iter()
+        .map(u64::to_string)
+        .collect::<Vec<_>>()
+        .join(", ")
 }
 
 fn not_measured(why: &str) -> Value {
@@ -96,10 +152,12 @@ fn frame_class(a: &Value) -> Value {
         return v;
     }
     let (Some(interactive), Some(round_robin)) = (
-        run_of(a, "interactive", AT_THREADS),
-        run_of(a, "round-robin-47", AT_THREADS),
+        run_of(a, INTERACTIVE, AT_THREADS),
+        run_of(a, ROUND_ROBIN, AT_THREADS),
     ) else {
-        return not_measured("part A has no run of interactive and round-robin-47 at 8 threads");
+        return not_measured(&format!(
+            "part A has no run of {INTERACTIVE} and {ROUND_ROBIN} at {AT_THREADS} threads"
+        ));
     };
     let figures = |run: &Value| {
         let role = &run["roles"]["thread"];
@@ -125,7 +183,10 @@ fn frame_class(a: &Value) -> Value {
         "performance_share": { "interactive": share_i, "round_robin_47": share_r },
         "p10_iterations_per_second": { "interactive": p10_i, "round_robin_47": p10_r },
         "p10_gain_of_round_robin": gain,
-        "rule": "round robin only if its performance share at 8 threads is at least the interactive one AND its p10 speed per thread is better by at least 10 % beyond the noise; even then the system's class stays the default",
+        "rule": format!(
+            "round robin only if its performance share at {AT_THREADS} threads is at least the interactive one AND its p10 speed per thread is better by at least {} beyond the noise; even then the system's class stays the default",
+            percent(ROUND_ROBIN_GAIN)
+        ),
     })
 }
 
@@ -182,17 +243,21 @@ fn service_class(a: &Value) -> Value {
     {
         "background".to_owned()
     } else {
-        "neither condition holds (the frame slows by more than 3 % with utility service threads, and background service threads do not progress): the rule gives no answer; fallback, utility".to_owned()
+        format!(
+            "neither condition holds (the frame slows by more than {} with utility service threads, and background service threads do not progress): the rule gives no answer; fallback, utility",
+            percent(FRAME_SLOWDOWN)
+        )
     };
-    let orientation = run_of(a, "utility", 4).map(|run| {
+    let orientation = run_of(a, UTILITY, ORIENTATION_THREADS).map(|run| {
         let share = run["roles"]["thread"]["classification"][0]["performance_share"].as_f64();
         let efficiency = share.map(|s| 1.0 - s);
         json!({
-            "efficiency_share_at_4_threads": efficiency,
+            "threads": ORIENTATION_THREADS,
+            "efficiency_share": efficiency,
             "verdict": match efficiency {
-                Some(e) if e >= UTILITY_EFFICIENCY_SHARE => "the utility class steers the service to the efficiency cores on this machine",
-                Some(_) => "under 90 %: the design writes it as a risk",
-                None => "not measured",
+                Some(e) if e >= UTILITY_EFFICIENCY_SHARE => "the utility class steers the service to the efficiency cores on this machine".to_owned(),
+                Some(_) => format!("under {}: the design writes it as a risk", percent(UTILITY_EFFICIENCY_SHARE)),
+                None => "not measured".to_owned(),
             },
         })
     });
@@ -203,13 +268,31 @@ fn service_class(a: &Value) -> Value {
         "in_the_noise": !beyond,
         "background": background,
         "orientation": orientation,
-        "rule": "utility if the 8 frame threads slow by at most 3 % beside the 4 service threads; otherwise background, if background threads progress (at least one slice a second); the number of service workers is not decided here",
+        "rule": format!(
+            "utility if the frame threads slow by at most {} beside the service threads; otherwise background, if background threads progress (at least {BACKGROUND_PROGRESS_PER_SECOND} slice a second); the number of service workers is not decided here",
+            percent(FRAME_SLOWDOWN)
+        ),
     })
 }
 
+/// Whether every class of `list` reads interactive (an empty list does not).
+fn all_interactive(list: &Value) -> bool {
+    list.as_array()
+        .is_some_and(|c| !c.is_empty() && c.iter().all(|x| x == INTERACTIVE))
+}
+
 fn bridled(a5: &Value) -> Value {
+    if a5.is_null() {
+        return not_measured("A5 did not run");
+    }
+    if let Some(why) = a5.get("method_inoperative") {
+        return json!({
+            "verdict": "method inoperative: fallback, reading the class back alone",
+            "why": why,
+        });
+    }
     let Some(runs) = a5["runs"].as_array() else {
-        return not_measured("A5 did not run, or part A had no reference speeds");
+        return not_measured("A5 has no runs");
     };
     let mut seen = Vec::new();
     let mut needs_detection = false;
@@ -221,14 +304,15 @@ fn bridled(a5: &Value) -> Value {
             continue;
         };
         let frame = &mix["roles"]["frame"];
-        let all_interactive = frame["classes_read_at_end"]
-            .as_array()
-            .is_some_and(|c| !c.is_empty() && c.iter().all(|x| x == "interactive"));
+        // "Still read interactive": at the start and at the end of every frame thread.
+        let still_interactive = all_interactive(&frame["classes_read_at_start"])
+            && all_interactive(&frame["classes_read_at_end"]);
         let at_efficiency_speed =
             frame["classification"][0]["pooled_median_is_performance"] == json!(false);
-        needs_detection |= all_interactive && at_efficiency_speed;
+        needs_detection |= still_interactive && at_efficiency_speed;
         seen.push(json!({
             "bridle": run["bridle"],
+            "frame_classes_read_at_start": frame["classes_read_at_start"],
             "frame_classes_read_at_end": frame["classes_read_at_end"],
             "frame_performance_share": frame["classification"][0]["performance_share"],
             "frame_pooled_p10_iterations_per_second": frame["pooled_iterations_per_second"]["p10"],
@@ -240,7 +324,7 @@ fn bridled(a5: &Value) -> Value {
     }
     json!({
         "verdict": if needs_detection {
-            "the threads still read interactive while running at the speed of the efficiency cores: the design adds the detection of a bridled process to the facts it reads"
+            "the threads still read interactive, at the start and at the end, while running at the speed of the efficiency cores: the design adds the detection of a bridled process to the facts it reads"
         } else {
             "the class read back shows the bridle (or the speed does not fall): reading the class back is enough"
         },
@@ -257,9 +341,82 @@ fn cases<'a>(b: &'a Value, primitive: &'a str, pair: &'a str) -> impl Iterator<I
         .filter(move |c| c["primitive"] == primitive && c["pair"] == pair)
 }
 
-/// The case of part B of `std-park` frame to frame, asleep `asleep_us`.
+/// The case of part B of B1 frame to frame, asleep `asleep_us`.
 fn park_frame_case(b: &Value, asleep_us: u64) -> Option<&Value> {
-    cases(b, "std-park", "frame-frame").find(|c| c["asleep_us"].as_u64() == Some(asleep_us))
+    cases(b, B1, "frame-frame").find(|c| c["asleep_us"].as_u64() == Some(asleep_us))
+}
+
+/// The primitive rule: the worst p99 on the waker's side of B1 over the three pairs at the
+/// sleeps of [`PRIMITIVE_SLEEPS_US`], each readable; what it does not read, published apart.
+fn primitive(park: &[&Value]) -> Value {
+    let sleeps = listed(&PRIMITIVE_SLEEPS_US);
+    let mut worst = f64::NAN;
+    let mut read = Vec::new();
+    let mut indicative = Vec::new();
+    for case in park {
+        let call = &case["result"]["call_ns"];
+        let mut entry = json!({
+            "pair": case["pair"],
+            "asleep_us": case["asleep_us"],
+            "wakes": call["count"],
+            "call_p99_ns": call["p99"],
+        });
+        let in_rule = case["asleep_us"]
+            .as_u64()
+            .is_some_and(|a| PRIMITIVE_SLEEPS_US.contains(&a));
+        match call["p99"].as_f64() {
+            Some(p99) if in_rule && readable(call, 0.99) => {
+                worst = worst.max(p99);
+                read.push(entry);
+            }
+            _ => {
+                entry["why"] = json!(if in_rule {
+                    "indicative: the p99 of this number of wakes cannot be read"
+                } else {
+                    "indicative: a sleep the rule does not read, published apart"
+                });
+                indicative.push(entry);
+            }
+        }
+    }
+    let missing: Vec<String> = PAIRS
+        .into_iter()
+        .flat_map(|pair| PRIMITIVE_SLEEPS_US.map(|sleep| (pair, sleep)))
+        .filter(|&(pair, sleep)| {
+            !read
+                .iter()
+                .any(|e| e["pair"] == pair && e["asleep_us"].as_u64() == Some(sleep))
+        })
+        .map(|(pair, sleep)| format!("{pair} asleep {sleep} µs"))
+        .collect();
+    let allocating = park.iter().any(|c| {
+        c["result"]["allocations_per_wake"]
+            .as_f64()
+            .is_none_or(|a| a > 0.0)
+    });
+    let limit_us = WAKE_CALL_P99_NS / 1e3;
+    let verdict = if !missing.is_empty() {
+        format!(
+            "not read: the rule takes the worst p99 of the three pairs asleep {sleeps} µs, each readable at its number of wakes; missing or indicative: {}",
+            missing.join(", ")
+        )
+    } else if worst <= WAKE_CALL_P99_NS && !allocating {
+        format!("B1 ({B1}): it holds {limit_us} µs at p99 on the waker's side, without allocation")
+    } else {
+        format!(
+            "B1 exceeds {limit_us} µs at p99 or allocates: the design says so and the question becomes a boundary-crate case (DEC-083); nothing is decided here"
+        )
+    };
+    json!({
+        "verdict": verdict,
+        "worst_call_p99_ns": (missing.is_empty()).then_some(worst),
+        "allocates": allocating,
+        "read": read,
+        "indicative": indicative,
+        "rule": format!(
+            "B1 if it holds {limit_us} µs at p99 on the waker's side, without allocation; the p99 is the worst of the three pairs asleep {sleeps} µs; a p99 that its number of wakes does not let one read is indicative, and so is the one of another sleep (200 ms)"
+        ),
+    })
 }
 
 fn spin(b: &Value, p: &Params) -> Value {
@@ -268,53 +425,60 @@ fn spin(b: &Value, p: &Params) -> Value {
     }
     let park: Vec<&Value> = PAIRS
         .into_iter()
-        .flat_map(|pair| cases(b, "std-park", pair))
+        .flat_map(|pair| cases(b, B1, pair))
         .collect();
     if park.is_empty() {
-        return not_measured("part B has no case of std-park");
+        return not_measured(&format!("part B has no case of {B1}"));
     }
-    let worst_call_p99 = park
-        .iter()
-        .filter_map(|c| c["result"]["call_ns"]["p99"].as_f64())
-        .fold(0.0, f64::max);
-    let allocating = park.iter().any(|c| {
-        c["result"]["allocations_per_wake"]
-            .as_f64()
-            .is_none_or(|a| a > 0.0)
-    });
-    let primitive = if worst_call_p99 <= WAKE_CALL_P99_NS && !allocating {
-        "B1 (std::thread::park): it holds 5 µs at p99 on the waker's side, without allocation"
-    } else {
-        "B1 exceeds 5 µs at p99 or allocates: the design says so and the question becomes a boundary-crate case (DEC-083); nothing is decided here"
-    };
-    let cap_ns = 1e9 / p.real("FRAME_RATE") / p.real("SPIN_FRACTION_DENOMINATOR");
-    let frame_p99 = park_frame_case(b, REFERENCE_SLEEP_US)
-        .and_then(|c| c["result"]["latency_ns"]["p99"].as_f64());
-    let cap = match frame_p99 {
-        Some(p99) if cap_ns > p99 => {
-            json!({ "verdict": "the cap (1/256 of the frame period at 120 per second) is above the p99 of a wake: 1/256 stays", "cap_ns": cap_ns, "wake_latency_p99_ns": p99 })
+    let (rate, denominator) = (p.real("FRAME_RATE"), p.real("SPIN_FRACTION_DENOMINATOR"));
+    let cap_ns = 1e9 / rate / denominator;
+    let latency = park_frame_case(b, ROTATION_CAP_SLEEP_US).map(|c| &c["result"]["latency_ns"]);
+    let cap = match latency.map(|l| (l, l["p99"].as_f64())) {
+        Some((l, Some(p99))) if readable(l, 0.99) => {
+            let verdict = if cap_ns > p99 {
+                format!(
+                    "the cap (1/{denominator} of the frame period at {rate} frames a second) is above the p99 of a wake asleep {ROTATION_CAP_SLEEP_US} µs: 1/{denominator} stays"
+                )
+            } else {
+                format!(
+                    "the cap (1/{denominator} of the frame period at {rate} frames a second) is under the p99 of a wake asleep {ROTATION_CAP_SLEEP_US} µs: the default of tasks.spin_before_sleep_max_fraction becomes 1/{FALLBACK_SPIN_DENOMINATOR}"
+                )
+            };
+            json!({ "verdict": verdict, "cap_ns": cap_ns, "wake_latency_p99_ns": p99 })
         }
-        Some(p99) => {
-            json!({ "verdict": "the cap is under the p99 of a wake: the default of tasks.spin_before_sleep_max_fraction becomes 1/128", "cap_ns": cap_ns, "wake_latency_p99_ns": p99 })
-        }
-        None => not_measured("no std-park frame-frame case asleep 1 ms"),
+        Some((l, Some(p99))) => json!({
+            "verdict": "indicative: the p99 of this number of wakes cannot be read; no verdict",
+            "cap_ns": cap_ns,
+            "wake_latency_p99_ns": p99,
+            "wakes": l["count"],
+        }),
+        _ => not_measured(&format!(
+            "no {B1} frame-frame case asleep {ROTATION_CAP_SLEEP_US} µs"
+        )),
     };
-    let service_p50 = cases(b, "std-park", "frame-service")
+    let service_p50 = cases(b, B1, "frame-service")
         .filter_map(|c| c["result"]["latency_ns"]["p50"].as_f64())
         .fold(f64::NAN, f64::max);
     let service = if service_p50.is_nan() {
-        not_measured("no std-park frame-service case")
+        not_measured(&format!("no {B1} frame-service case"))
     } else {
+        let limit_ms = SERVICE_WAKE_P50_NS / 1e6;
         json!({
-            "verdict": if service_p50 > SERVICE_WAKE_P50_NS { "the wake of a service worker exceeds 1 ms at p50: service workers spin (ratio 1)" } else { "0: service workers do not spin" },
+            "verdict": if service_p50 > SERVICE_WAKE_P50_NS {
+                format!("the wake of a service worker exceeds {limit_ms} ms at p50: service workers spin (ratio 1)")
+            } else {
+                "0: service workers do not spin".to_owned()
+            },
             "worst_p50_latency_ns_over_the_sleeps": service_p50,
         })
     };
     json!({
-        "primitive": { "verdict": primitive, "worst_call_p99_ns": worst_call_p99, "allocates": allocating },
+        "primitive": primitive(&park),
         "rotation_cap": cap,
         "service_spin": service,
-        "reading": "the cap is read against the frame-to-frame wake asleep 1 ms (the sleep of B4); the other sleeps are in the result",
+        "reading": format!(
+            "the cap is read against the frame-to-frame wake latency p99 asleep {ROTATION_CAP_SLEEP_US} µs (the demand does not move it with B4); the service rotation, against the worst frame-to-service p50 over the sleeps; the other figures are in the result"
+        ),
     })
 }
 
@@ -326,7 +490,7 @@ fn wake_policy(b: &Value) -> Value {
             .find(|x| x["policy"] == policy && x["sleepers"].as_u64() == Some(CHAIN_SLEEPERS))
     };
     let (Some(burst), Some(chain)) = (find("burst"), find("chain")) else {
-        return not_measured("part B has no burst of 7 sleepers");
+        return not_measured(&format!("part B has no burst of {CHAIN_SLEEPERS} sleepers"));
     };
     let figure = |x: &Value, key: &str| x["result"]["all_running_ns"][key].as_f64();
     let (Some(mb), Some(ib), Some(mc), Some(ic)) = (
@@ -350,27 +514,44 @@ fn wake_policy(b: &Value) -> Value {
         "all_running_p50_ns": { "burst": mb, "chain": mc },
         "chain_over_burst": mc / mb,
         "in_the_noise": !beyond,
-        "rule": "chain if 7 workers run at most 20 % later than when woken all at once",
+        "rule": format!(
+            "chain if {CHAIN_SLEEPERS} workers run at most {} later than when woken all at once",
+            percent(CHAIN_OVER_BURST - 1.0)
+        ),
     })
+}
+
+/// The key of a figure of B1 asleep `asleep_us`.
+fn asleep(asleep_us: u64) -> String {
+    format!("asleep_{asleep_us}_us")
 }
 
 fn calibration(b4: &Value, b: &Value) -> Value {
     let Some(calm) = b4["calm"].as_array() else {
         return not_measured("B4 did not run");
     };
-    let b1 = park_frame_case(b, REFERENCE_SLEEP_US)
-        .and_then(|c| c["result"]["latency_ns"]["p50"].as_f64());
-    let per_round_trips = |starts: &[Value], index: usize| {
+    let latency = |asleep_us| park_frame_case(b, asleep_us).map(|c| &c["result"]["latency_ns"]);
+    let b1 = latency(CALIBRATION_SLEEP_US);
+    let b1_median = b1.and_then(|l| l["p50"].as_f64());
+    let b1_iqr = b1.and_then(|l| l["iqr"].as_f64());
+    let side_median = latency(CALIBRATION_SIDE_SLEEP_US).and_then(|l| l["p50"].as_f64());
+    // The calibrations of `trips` round trips of each start, found by their count.
+    let per_round_trips = |starts: &[Value], trips: u64| {
         let values: Vec<&Value> = starts
             .iter()
-            .filter_map(|s| s["calibrations"].get(index))
+            .filter_map(|s| {
+                s["calibrations"]
+                    .as_array()?
+                    .iter()
+                    .find(|c| c["round_trips"].as_u64() == Some(trips))
+            })
             .collect();
         let total = values.len();
         let fallback = values
             .iter()
             .filter(|v| v["used_fallback"] == json!(true))
             .count();
-        let within = b1.map(|m| {
+        let within = b1_median.map(|m| {
             values
                 .iter()
                 .filter(|v| {
@@ -393,49 +574,125 @@ fn calibration(b4: &Value, b: &Value) -> Value {
             .filter_map(|v| v["value_ns"].as_f64())
             .collect();
         found.sort_by(f64::total_cmp);
-        let p10_gap = b1.map(|m| {
+        let median = quantile(&found, 0.5);
+        let p10_gap = b1_median.map(|m| {
             values
                 .iter()
                 .filter_map(|v| v["fallback_percentile_ns"].as_f64())
                 .map(|x| x - m)
                 .collect::<Vec<_>>()
         });
+        let mut gaps = Map::new();
+        for (sleep, m) in [
+            (CALIBRATION_SLEEP_US, b1_median),
+            (CALIBRATION_SIDE_SLEEP_US, side_median),
+        ] {
+            gaps.insert(asleep(sleep), json!(m.map(|m| median - m)));
+        }
         json!({
-            "round_trips": values.first().map(|v| v["round_trips"].clone()),
+            "round_trips": trips,
             "starts": total,
-            "share_within_30_percent_of_b1_and_under_20_ms": within.map(|w| w as f64 / total.max(1) as f64),
+            "share_within_the_gap_of_b1_and_under_the_duration": within.map(|w| w as f64 / total.max(1) as f64),
             "share_using_the_fallback_percentile": fallback as f64 / total.max(1) as f64,
-            "value_ns": { "p50": quantile(&found, 0.5), "min": found.first(), "max": found.last() },
+            "value_ns": {
+                "p50": median,
+                "iqr": quantile(&found, 0.75) - quantile(&found, 0.25),
+                "min": found.first(),
+                "max": found.last(),
+            },
+            "median_value_minus_b1_median_ns": gaps,
             "duration_ms": { "p50": quantile(&durations, 0.5), "p90": quantile(&durations, 0.9), "max": durations.last() },
             "fallback_percentile_minus_b1_ns": p10_gap,
         })
     };
-    let calm_first = per_round_trips(calm, 0);
-    let calm_second = per_round_trips(calm, 1);
+    let [first, second] = CALIBRATION_ROUND_TRIPS;
+    let calm_first = per_round_trips(calm, first);
+    let calm_second = per_round_trips(calm, second);
     let loaded = b4["loaded"]
         .as_array()
-        .map(|l| json!([per_round_trips(l, 0), per_round_trips(l, 1)]));
+        .map(|l| json!([per_round_trips(l, first), per_round_trips(l, second)]));
     let holds = |x: &Value| {
-        x["share_within_30_percent_of_b1_and_under_20_ms"]
+        x["share_within_the_gap_of_b1_and_under_the_duration"]
             .as_f64()
             .is_some_and(|s| s >= CALIBRATION_SHARE)
     };
-    let verdict = if b1.is_none() {
-        "not measured: part B gave no std-park frame-frame median asleep 1 ms to compare with"
-    } else if holds(&calm_first) {
-        "the calibration is kept (200 round trips)"
-    } else if holds(&calm_second) {
-        "the design moves to 400 round trips"
-    } else {
-        "neither 200 nor 400 round trips hold: the design says so by amendment"
+    // The noise rule first: the median of the calm calibrations against B1's median.
+    let calm_median = calm_first["value_ns"]["p50"].as_f64();
+    let calm_iqr = calm_first["value_ns"]["iqr"].as_f64();
+    let in_the_noise = match (calm_median, calm_iqr, b1_median, b1_iqr) {
+        (Some(v), Some(vi), Some(m), Some(mi)) => Some(!past_noise(v, m, vi, mi)),
+        _ => None,
     };
+    let verdict = if b1_median.is_none() {
+        format!(
+            "not measured: part B gave no {B1} frame-frame median asleep {CALIBRATION_SLEEP_US} µs to compare with"
+        )
+    } else if calm_first["starts"] == json!(0) {
+        format!("not measured: no calibration of {first} round trips")
+    } else if in_the_noise == Some(true) {
+        format!("in the noise: fallback, the calibration is kept ({first} round trips)")
+    } else if holds(&calm_first) {
+        format!("the calibration is kept ({first} round trips)")
+    } else if holds(&calm_second) {
+        format!("the design moves to {second} round trips")
+    } else {
+        format!(
+            "neither {first} nor {second} round trips hold: the design says so by amendment, with the gaps asleep {CALIBRATION_SLEEP_US} µs and {CALIBRATION_SIDE_SLEEP_US} µs"
+        )
+    };
+    let mut b1_medians = Map::new();
+    b1_medians.insert(asleep(CALIBRATION_SLEEP_US), json!(b1_median));
+    b1_medians.insert(asleep(CALIBRATION_SIDE_SLEEP_US), json!(side_median));
     json!({
         "verdict": verdict,
-        "b1_median_latency_ns_asleep_1_ms": b1,
+        "b1_frame_frame_median_latency_ns": b1_medians,
+        "noise": {
+            "calm_median_value_ns": calm_median,
+            "calm_value_iqr_ns": calm_iqr,
+            "b1_iqr_ns": b1_iqr,
+            "in_the_noise": in_the_noise,
+        },
         "calm": [calm_first, calm_second],
         "loaded": loaded,
-        "reading": "the value compared is the one before the cap (the cap would hide the gap); the order of the round trips is that of the setting",
-        "rule": "kept if, on a calm machine, it falls within ±30 % of B1's median in 90 % of the starts and lasts under 20 ms; otherwise 400 round trips; otherwise an amendment",
+        "reading": format!(
+            "the value compared is the one before the cap (the cap would hide the gap); compared with B1 frame to frame asleep {CALIBRATION_SLEEP_US} µs, the gap asleep {CALIBRATION_SIDE_SLEEP_US} µs published beside; each start's calibrations found by their count of round trips"
+        ),
+        "rule": format!(
+            "in the noise (the median of the calm calibrations against B1's): kept; otherwise kept if, on a calm machine, it falls within ±{} of B1's median in {} of the starts and lasts under {CALIBRATION_MS} ms; otherwise {second} round trips; otherwise an amendment",
+            percent(CALIBRATION_GAP),
+            percent(CALIBRATION_SHARE)
+        ),
+    })
+}
+
+/// The C3 series at [`C3_PRODUCERS`] producers: the worst p99.9 of a push and of a pop.
+fn bounded_queue(c: &Value) -> Value {
+    let Some(x) = c["c3_array_queue"]["runs"].as_array().and_then(|runs| {
+        runs.iter()
+            .find(|x| x["producers"].as_u64() == Some(C3_PRODUCERS))
+    }) else {
+        return not_measured(&format!("no C3 series at {C3_PRODUCERS} producers"));
+    };
+    let (push, pop) = (&x["push_ns"], &x["pop_item_ns"]);
+    let (Some(push_p999), Some(pop_p999)) = (push["p999"].as_f64(), pop["p999"].as_f64()) else {
+        return not_measured("the C3 series lacks its figures");
+    };
+    let worst = push_p999.max(pop_p999);
+    let limit_us = QUEUE_P999_NS / 1e3;
+    let verdict = if !readable(push, 0.999) || !readable(pop, 0.999) {
+        "indicative: the p99.9 of this number of items cannot be read; no verdict".to_owned()
+    } else if worst > QUEUE_P999_NS {
+        format!(
+            "above {limit_us} µs at {C3_PRODUCERS} producers: the design adds a global queue per family of workers and cuts the producers sharing one"
+        )
+    } else {
+        "the bounded queue is kept".to_owned()
+    };
+    json!({
+        "producers": C3_PRODUCERS,
+        "worst_p999_ns_of_push_and_pop": worst,
+        "verdict": verdict,
+        "reading": "a push is timed alone; the refusals of a full queue and the wait for room are published apart, read by no rule",
     })
 }
 
@@ -443,22 +700,17 @@ fn queues(c: &Value) -> Value {
     let Some(c1) = c["c1_worker_and_stealers"].as_array() else {
         return not_measured("part C did not run");
     };
-    let c1_allocates = c1
-        .iter()
-        .filter(|x| {
-            x["items_per_frame"]
-                .as_u64()
-                .is_some_and(|n| n >= STEADY_ALLOCATION_FROM)
-        })
-        .all(|x| {
-            x["allocations_steady"]["frames_with_allocations"]
-                .as_u64()
-                .is_some_and(|f| f > 0)
-        });
-    let c1_large = c1.iter().any(|x| {
+    let sizes = listed(&C1_RULE_SIZES);
+    let in_rule = |x: &Value| {
         x["items_per_frame"]
             .as_u64()
-            .is_some_and(|n| n >= STEADY_ALLOCATION_FROM)
+            .is_some_and(|n| C1_RULE_SIZES.contains(&n))
+    };
+    let read: Vec<&Value> = c1.iter().filter(|x| in_rule(x)).collect();
+    let c1_allocates = read.iter().any(|x| {
+        x["allocations_steady"]["frames_with_allocations"]
+            .as_u64()
+            .is_some_and(|f| f > 0)
     });
     let c2 = c["c2_injector"].as_array();
     let c2_allocates = c2.is_some_and(|runs| {
@@ -469,12 +721,12 @@ fn queues(c: &Value) -> Value {
                     .is_some_and(|a| a > 0.0)
             })
     });
-    let own_queues = c1_large && c1_allocates && c2_allocates;
     let by_items: Vec<Value> = c1
         .iter()
         .map(|x| {
             json!({
                 "items_per_frame": x["items_per_frame"],
+                "read_by_the_rule": in_rule(x),
                 "frames_with_allocations": x["allocations_steady"]["frames_with_allocations"],
                 "allocations_per_frame_mean": x["allocations_steady"]["per_frame"]["mean"],
             })
@@ -500,37 +752,26 @@ fn queues(c: &Value) -> Value {
             })
         })
         .collect();
-    let c3_runs = c["c3_array_queue"]["runs"].as_array();
-    let most = c3_runs.and_then(|runs| {
-        runs.iter()
-            .max_by_key(|x| x["producers"].as_u64().unwrap_or(0))
-    });
-    let c3 = most.map(|x| {
-        let worst = x["push_ns"]["p999"].as_f64()
-            .unwrap_or(0.0)
-            .max(x["pop_item_ns"]["p999"].as_f64().unwrap_or(0.0));
-        json!({
-            "producers": x["producers"],
-            "worst_p999_ns_of_push_and_pop": worst,
-            "verdict": if worst > QUEUE_P999_NS {
-                "above 20 µs: the design adds a global queue per family of workers and cuts the producers sharing one"
-            } else {
-                "the bounded queue is kept"
-            },
-        })
-    });
+    let verdict = if read.is_empty() {
+        format!("not measured: C1 has no series at {sizes} items")
+    } else if c1_allocates && c2_allocates {
+        "the work-stealing queue and the injector allocate in steady state: the design keeps its own fixed queue and its bounded global queue".to_owned()
+    } else {
+        "no steady allocation where the demand expected one: crossbeam-deque is a candidate again for the local queue, to be decided by the announced bench".to_owned()
+    };
     json!({
-        "verdict": if own_queues {
-            "the work-stealing queue and the injector allocate in steady state: the design keeps its own fixed queue and its bounded global queue"
-        } else {
-            "no steady allocation where the demand expected one: crossbeam-deque is a candidate again for the local queue, to be decided by the announced bench"
-        },
-        "c1_allocates_in_steady_state_for_64_items_and_more": c1_allocates && c1_large,
+        "verdict": verdict,
+        "c1_sizes_read": C1_RULE_SIZES,
+        "c1_allocates_in_steady_state_where_it_must_grow": c1_allocates,
         "c2_allocates_for_every_producer_count": c2_allocates,
         "c1_steady_allocations": by_items,
         "c2_allocations": c2_by_producers,
         "thresholds_for_bench_ordonnanceur": thresholds,
-        "c3": c3,
+        "c3": bounded_queue(c),
+        "rule": format!(
+            "C1 allocates if at least one allocation falls on the frames kept at {sizes} items (the other sizes published without a verdict); the design keeps its own queues if C1 allocates and C2 does for every producer count; the thresholds are {} of C1's, per item and per steal, each read per packet of frames",
+            percent(QUEUE_THRESHOLD)
+        ),
     })
 }
 
@@ -594,7 +835,8 @@ fn speed_bar(d: &Value) -> Value {
                 Some(json!({
                     "candidate": r["candidate"],
                     "load": load,
-                    "efficiency_at_8_threads": alone / own / AT_THREADS as f64,
+                    "threads": AT_THREADS,
+                    "efficiency": alone / own / AT_THREADS as f64,
                 }))
             })
         })
@@ -614,18 +856,20 @@ fn reread(e: &Value) -> Value {
     let full = costs["full_reread"]["microseconds"]["p99"].as_f64();
     let key = costs["sysctl_perflevel0_logicalcpu"]["microseconds"]["p99"].as_f64();
     let verdict = match (full, key) {
-        (Some(f), _) if f <= REREAD_P99_US => "2000 ms, the full reading",
-        (_, Some(k)) if k <= REREAD_P99_US => {
-            "2000 ms for hw.perflevel0.logicalcpu alone; the rest on command"
-        }
-        (Some(_), Some(_)) => "10000 ms",
-        _ => "not measured",
+        (Some(f), _) if f <= REREAD_P99_US => format!("{REREAD_INTERVAL_MS} ms, the full reading"),
+        (_, Some(k)) if k <= REREAD_P99_US => format!(
+            "{REREAD_INTERVAL_MS} ms for hw.perflevel0.logicalcpu alone; the rest on command"
+        ),
+        (Some(_), Some(_)) => format!("{SLOW_REREAD_INTERVAL_MS} ms"),
+        _ => "not measured".to_owned(),
     };
     json!({
         "verdict": verdict,
         "full_reread_p99_us": full,
         "perflevel0_logicalcpu_p99_us": key,
-        "rule": "2000 ms if the full reading costs at most 50 µs at p99; otherwise hw.perflevel0.logicalcpu alone at that cadence; if even it costs more than 50 µs, 10000 ms",
+        "rule": format!(
+            "{REREAD_INTERVAL_MS} ms if the full reading costs at most {REREAD_P99_US} µs at p99; otherwise hw.perflevel0.logicalcpu alone at that cadence; if even it costs more than {REREAD_P99_US} µs, {SLOW_REREAD_INTERVAL_MS} ms"
+        ),
     })
 }
 
@@ -677,9 +921,9 @@ fn weight(f: &Value) -> Value {
     let added = cold("c-").zip(cold("a-")).map(|(c, a)| c - a);
     json!({
         "verdict": match added {
-            Some(s) if s > WEIGHT_COLD_SECONDS => "the dependencies add more than 3 s to a cold build: the design signals it in the report of P1",
-            Some(_) => "published",
-            None => "not measured",
+            Some(s) if s > WEIGHT_COLD_SECONDS => format!("the dependencies add more than {WEIGHT_COLD_SECONDS} s to a cold build: the design signals it in the report of P1"),
+            Some(_) => "published".to_owned(),
+            None => "not measured".to_owned(),
         },
         "cold_seconds_added_by_c_over_a_p50": added,
         "cold_seconds_added_by_b_over_a_p50": cold("b-").zip(cold("a-")).map(|(b, a)| b - a),
@@ -787,5 +1031,220 @@ mod tests {
     fn quantiles() {
         assert_eq!(quantile(&[1.0, 2.0, 3.0, 4.0], 0.5), 2.5);
         assert!(quantile(&[], 0.5).is_nan());
+    }
+
+    #[test]
+    fn a_centile_is_read_with_ten_samples_beyond_it() {
+        let count = |n: u64| json!({ "count": n });
+        assert!(!readable(&count(100), 0.99));
+        assert!(readable(&count(1_000), 0.99));
+        assert!(readable(&count(1_250), 0.99));
+        assert!(!readable(&count(9_999), 0.999));
+        assert!(readable(&count(10_000), 0.999));
+        assert!(!readable(&json!({}), 0.99));
+    }
+
+    fn params() -> Params {
+        match crate::params::read_in(false, &|_| Ok(None)) {
+            Ok(p) => p,
+            Err(_) => panic!("the defaults of a measure are valid"),
+        }
+    }
+
+    fn wake_case(
+        pair: &str,
+        asleep_us: u64,
+        wakes: u64,
+        call_p99: f64,
+        latency: (f64, f64, f64),
+    ) -> Value {
+        json!({ "primitive": B1, "pair": pair, "asleep_us": asleep_us, "result": {
+            "call_ns": { "count": wakes, "p99": call_p99 },
+            "latency_ns": { "count": wakes, "p50": latency.0, "iqr": latency.1, "p99": latency.2 },
+            "allocations_per_wake": 0.0,
+        }})
+    }
+
+    /// Every pair at every sleep of the demand, the call p99 given per sleep.
+    fn part_b(call_p99: impl Fn(u64) -> f64) -> Value {
+        let mut list = Vec::new();
+        for pair in PAIRS {
+            for (sleep, wakes) in [
+                (50, 100_000),
+                (1_000, 20_000),
+                (16_000, 1_250),
+                (200_000, 100),
+            ] {
+                list.push(wake_case(
+                    pair,
+                    sleep,
+                    wakes,
+                    call_p99(sleep),
+                    (1_000.0, 100.0, 9_000.0),
+                ));
+            }
+        }
+        json!({ "cases": list })
+    }
+
+    #[test]
+    fn q_s3_reads_the_three_pairs_at_three_sleeps_and_publishes_200_ms_apart() {
+        let p = params();
+        // A slow p99 at 200 ms is indicative and moves nothing.
+        let b = part_b(|sleep| if sleep == 200_000 { 50_000.0 } else { 3_000.0 });
+        let v = spin(&b, &p);
+        let primitive = &v["primitive"];
+        assert_eq!(primitive["worst_call_p99_ns"], 3_000.0);
+        assert!(
+            primitive["verdict"]
+                .as_str()
+                .is_some_and(|t| t.starts_with("B1 ("))
+        );
+        assert_eq!(primitive["read"].as_array().map(Vec::len), Some(9));
+        assert_eq!(primitive["indicative"].as_array().map(Vec::len), Some(3));
+        // A slow p99 at 16 ms counts.
+        let b = part_b(|sleep| if sleep == 16_000 { 6_000.0 } else { 3_000.0 });
+        assert!(
+            spin(&b, &p)["primitive"]["verdict"]
+                .as_str()
+                .is_some_and(|t| t.starts_with("B1 exceeds"))
+        );
+        // The cap reads 1 ms: 33 µs above a p99 of 9 µs.
+        assert!(
+            spin(&b, &p)["rotation_cap"]["verdict"]
+                .as_str()
+                .is_some_and(|t| t.ends_with("1/256 stays"))
+        );
+        // A pair missing at a sleep of the rule: not read.
+        let mut b = part_b(|_| 3_000.0);
+        if let Some(list) = b["cases"].as_array_mut() {
+            list.retain(|c| !(c["pair"] == "service-frame" && c["asleep_us"] == 16_000));
+        }
+        assert!(
+            spin(&b, &p)["primitive"]["verdict"]
+                .as_str()
+                .is_some_and(|t| t.starts_with("not read"))
+        );
+    }
+
+    fn start(values: &[(u64, f64)]) -> Value {
+        json!({ "calibrations": values.iter().map(|(trips, value)| json!({
+            "round_trips": trips, "value_ns": value, "duration_ms": 1.0, "used_fallback": false,
+            "fallback_percentile_ns": value,
+        })).collect::<Vec<_>>() })
+    }
+
+    #[test]
+    fn q_s9_compares_with_b1_asleep_50_us_found_by_round_trips() {
+        let mut b = part_b(|_| 3_000.0);
+        // B1 frame to frame: 1 000 ns asleep 50 µs (iqr 10), 8 000 ns asleep 1 ms.
+        if let Some(list) = b["cases"].as_array_mut() {
+            for c in list.iter_mut().filter(|c| c["pair"] == "frame-frame") {
+                let (p50, iqr) = if c["asleep_us"] == 50 {
+                    (1_000.0, 10.0)
+                } else {
+                    (8_000.0, 10.0)
+                };
+                c["result"]["latency_ns"]["p50"] = json!(p50);
+                c["result"]["latency_ns"]["iqr"] = json!(iqr);
+            }
+        }
+        // The 400 given first: found by its count, not its place.
+        // Apart from B1 beyond the noise, within 30 %.
+        let spread = [1_200.0, 1_201.0, 1_202.0, 1_203.0];
+        let calm: Vec<Value> = spread
+            .iter()
+            .map(|v| start(&[(400, 5_000.0), (200, *v)]))
+            .collect();
+        let b4 = json!({ "calm": calm, "loaded": [] });
+        let v = calibration(&b4, &b);
+        assert_eq!(v["verdict"], "the calibration is kept (200 round trips)");
+        assert_eq!(
+            v["b1_frame_frame_median_latency_ns"]["asleep_50_us"],
+            1_000.0
+        );
+        // Within the noise of a wide B1: kept by the fallback, before the other cases.
+        if let Some(list) = b["cases"].as_array_mut() {
+            for c in list
+                .iter_mut()
+                .filter(|c| c["pair"] == "frame-frame" && c["asleep_us"] == 50)
+            {
+                c["result"]["latency_ns"]["iqr"] = json!(3_000.0);
+            }
+        }
+        let calm: Vec<Value> = spread
+            .iter()
+            .map(|v| start(&[(200, v * 3.0), (400, 5_000.0)]))
+            .collect();
+        let v = calibration(&json!({ "calm": calm }), &b);
+        assert!(
+            v["verdict"]
+                .as_str()
+                .is_some_and(|t| t.starts_with("in the noise"))
+        );
+    }
+
+    fn c1(n: u64, frames_with_allocations: u64) -> Value {
+        json!({ "items_per_frame": n, "allocations_steady": { "frames_with_allocations": frames_with_allocations } })
+    }
+
+    #[test]
+    fn q_s5_reads_200_and_1000_and_c3_at_12_producers() {
+        let c2 = json!([{ "producers": 1, "allocations_per_1000_items": 16.0 }]);
+        let c3 = |producers: u64, p999: f64| {
+            json!({ "producers": producers,
+            "push_ns": { "count": 1_200_000, "p999": p999 }, "pop_item_ns": { "count": 1_200_000, "p999": 100.0 } })
+        };
+        // 64 does not allocate, 1000 does: the rule holds.
+        let c = json!({ "c1_worker_and_stealers": [c1(32, 0), c1(64, 0), c1(200, 0), c1(1000, 3)],
+            "c2_injector": c2, "c3_array_queue": { "runs": [c3(12, 30_000.0), c3(16, 100.0)] } });
+        let v = queues(&c);
+        assert_eq!(v["c1_allocates_in_steady_state_where_it_must_grow"], true);
+        assert!(
+            v["verdict"]
+                .as_str()
+                .is_some_and(|t| t.starts_with("the work-stealing queue"))
+        );
+        // The series at 12 producers, not the largest.
+        assert!(
+            v["c3"]["verdict"]
+                .as_str()
+                .is_some_and(|t| t.starts_with("above"))
+        );
+        let c = json!({ "c1_worker_and_stealers": [c1(64, 5), c1(200, 0), c1(1000, 0)], "c2_injector": c2 });
+        assert_eq!(
+            queues(&c)["c1_allocates_in_steady_state_where_it_must_grow"],
+            false
+        );
+        assert_eq!(queues(&c)["c3"]["verdict"], "not measured");
+    }
+
+    #[test]
+    fn q_s10_falls_back_when_part_a_is_inoperative() {
+        let v = bridled(&json!({ "method_inoperative": "no reference speeds" }));
+        assert!(
+            v["verdict"]
+                .as_str()
+                .is_some_and(|t| t.starts_with("method inoperative"))
+        );
+        let run = |start: &str| {
+            json!({ "bridle": "utility", "result": { "runs": [{ "mode": "mix-utility", "roles": { "frame": {
+                "classes_read_at_start": [start, "interactive"],
+                "classes_read_at_end": ["interactive", "interactive"],
+                "classification": [{ "pooled_median_is_performance": false }],
+            }}}]}})
+        };
+        let v = bridled(&json!({ "runs": [run("interactive")] }));
+        assert!(
+            v["verdict"]
+                .as_str()
+                .is_some_and(|t| t.starts_with("the threads still read"))
+        );
+        let v = bridled(&json!({ "runs": [run("utility")] }));
+        assert!(
+            v["verdict"]
+                .as_str()
+                .is_some_and(|t| t.starts_with("the class read back"))
+        );
     }
 }

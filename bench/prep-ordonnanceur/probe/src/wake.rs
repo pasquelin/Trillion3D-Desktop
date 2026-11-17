@@ -12,9 +12,12 @@
 //! time (asleep that long), then reads the clock, wakes it and reads the clock again (the
 //! cost of the call); the sleeper reads the clock as soon as it runs (the latency, on the
 //! one clock of the process). The waker waits the last part of the asked time spinning, so
-//! that it is running, not waking itself, when it wakes the other.
+//! that it is running, not waking itself, when it wakes the other. The cases and the bursts
+//! run in an order drawn from the seed the bench's command gives.
 
 use crate::args::Args;
+use crate::order;
+use crate::placement::{CHAIN_ADDEND, CHAIN_MULTIPLIER, CHAIN_START, chain};
 use crate::platform::{self, Class};
 use crate::stats::{allocations, clock_overhead, now_ns, quantile, summary, summary_u64};
 use crossbeam_utils::sync::{Parker, Unparker};
@@ -100,6 +103,16 @@ fn spin_until(value: &AtomicU64, round: u64) {
     }
 }
 
+/// The value of `cell` once another thread has set it, spinning until then.
+fn spin_get<T>(cell: &OnceLock<T>) -> &T {
+    loop {
+        if let Some(value) = cell.get() {
+            return value;
+        }
+        spin_loop();
+    }
+}
+
 /// Waits `asleep` from `since`: sleeping all but the last `spin_tail`, spinning that.
 fn wait_from(since: Instant, asleep: Duration, spin_tail: Duration) {
     if asleep > spin_tail {
@@ -146,48 +159,62 @@ pub fn run(args: &mut Args) -> Result<Value, String> {
         })
         .collect::<Result<Vec<_>, _>>()?;
 
-    let mut cases = Vec::new();
-    for &(pair, waker_class, sleeper_class) in &chosen_pairs {
+    let seed: u64 = args.value("seed")?;
+
+    // Every pair at every sleep with every primitive, then every burst, each in the order
+    // drawn from the seed.
+    let mut series = Vec::new();
+    for pair in &chosen_pairs {
         for ((&sleep_us, &count), &warmup) in sleeps_us.iter().zip(&wakes).zip(&warmups) {
             for primitive in &primitives {
-                let asleep = Duration::from_micros(sleep_us);
-                let case = one_pair(
-                    primitive,
-                    (waker_class, sleeper_class),
-                    asleep,
-                    warmup,
-                    count,
-                    spin_tail,
-                );
-                cases.push(json!({
-                    "primitive": primitive,
-                    "pair": pair,
-                    "asleep_us": sleep_us,
-                    "warmup_wakes": warmup,
-                    "wakes": count,
-                    "result": case,
-                }));
+                series.push((pair, (sleep_us, count, warmup), primitive));
             }
         }
     }
+    order::shuffle(&mut series, seed);
+    let mut cases = Vec::new();
+    for (&(pair, waker_class, sleeper_class), (sleep_us, count, warmup), primitive) in series {
+        let asleep = Duration::from_micros(sleep_us);
+        let case = one_pair(
+            primitive,
+            (waker_class, sleeper_class),
+            asleep,
+            warmup,
+            count,
+            spin_tail,
+        );
+        cases.push(json!({
+            "primitive": primitive,
+            "pair": pair,
+            "asleep_us": sleep_us,
+            "warmup_wakes": warmup,
+            "wakes": count,
+            "result": case,
+        }));
+    }
+    let mut runs: Vec<(usize, (&str, bool))> = burst_sizes
+        .iter()
+        .flat_map(|&k| POLICIES.into_iter().map(move |policy| (k, policy)))
+        .collect();
+    order::shuffle(&mut runs, seed);
     let mut bursts = Vec::new();
-    for &k in &burst_sizes {
-        for (policy, chain) in POLICIES {
-            let result = burst(k, chain, burst_sleep, burst_warmup, burst_rounds, spin_tail);
-            bursts.push(json!({
-                "primitive": "std-park",
-                "sleepers": k,
-                "policy": policy,
-                "asleep_us": burst_sleep.as_micros() as u64,
-                "warmup_rounds": burst_warmup,
-                "rounds": burst_rounds,
-                "result": result,
-            }));
-        }
+    for (k, (policy, chain)) in runs {
+        let result = burst(k, chain, burst_sleep, burst_warmup, burst_rounds, spin_tail);
+        bursts.push(json!({
+            "primitive": "std-park",
+            "sleepers": k,
+            "policy": policy,
+            "asleep_us": burst_sleep.as_micros() as u64,
+            "warmup_rounds": burst_warmup,
+            "rounds": burst_rounds,
+            "result": result,
+        }));
     }
     Ok(json!({
         "waker_spin_tail_us": spin_tail.as_micros() as u64,
-        "clock_overhead_ns": clock_overhead(10_000),
+        "clock_overhead_ns": clock_overhead(),
+        "order_seed": seed,
+        "order": "the cases, then the bursts, in the order they ran (drawn from the seed)",
         "cases": cases,
         "bursts": bursts,
     }))
@@ -296,12 +323,7 @@ fn burst(
                 scope.spawn(move || {
                     let _posed = platform::pose(Class::Interactive);
                     let read = platform::read_class();
-                    let all = loop {
-                        if let Some(all) = threads.get() {
-                            break all;
-                        }
-                        spin_loop();
-                    };
+                    let all = spin_get(threads);
                     for round in 1..=total {
                         slots[i].sleep_until_go(round, &Sleep::Park);
                         if chain && i + 1 < k {
@@ -428,12 +450,7 @@ fn ping_pong(round_trips: u64) -> Vec<u64> {
                 scope.spawn(move || {
                     let _posed = platform::pose(Class::Interactive);
                     let _set = players[me].set(std::thread::current());
-                    let other = loop {
-                        if let Some(other) = players[1 - me].get() {
-                            break other;
-                        }
-                        spin_loop();
-                    };
+                    let other = spin_get(&players[1 - me]);
                     let mut latencies =
                         Vec::with_capacity(usize::try_from(round_trips).unwrap_or(0));
                     let receive = |number: u64, latencies: &mut Vec<u64>| {
@@ -467,8 +484,12 @@ fn ping_pong(round_trips: u64) -> Vec<u64> {
     })
 }
 
-/// The load of B4 on a busy machine: threads that spin, of no class asked, for `seconds`
-/// (the bench's command stops it sooner).
+/// The steps of the chain between two reads of the clock in the load of B4. Part of the load's
+/// definition, not a setting (README.md, « Ce qui n'est pas un réglage »).
+const BURN_STEPS: u64 = 1024;
+
+/// The load of B4 on a busy machine: threads that run the chain kernel of part A, of no class
+/// asked, for `seconds` (the bench's command stops it sooner).
 pub fn burn(args: &mut Args) -> Result<Value, String> {
     let threads: usize = args.value("threads")?;
     let seconds: u64 = args.value("seconds")?;
@@ -477,17 +498,14 @@ pub fn burn(args: &mut Args) -> Result<Value, String> {
         for _ in 0..threads {
             scope.spawn(move || {
                 let start = Instant::now();
-                let mut x = std::hint::black_box(0.5_f64);
+                let mut x = std::hint::black_box(CHAIN_START);
                 while start.elapsed() < until {
-                    for _ in 0..1024 {
-                        x = x.mul_add(0.999_999, 1e-6);
-                    }
-                    x = std::hint::black_box(x);
+                    x = std::hint::black_box(chain(x, CHAIN_MULTIPLIER, CHAIN_ADDEND, BURN_STEPS));
                 }
             });
         }
     });
-    Ok(json!({ "threads": threads, "seconds": seconds }))
+    Ok(json!({ "threads": threads, "seconds": seconds, "steps_between_clock_reads": BURN_STEPS }))
 }
 
 #[cfg(test)]

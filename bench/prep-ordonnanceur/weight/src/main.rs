@@ -1,5 +1,7 @@
-//! The witness of part F: it reads what the design reads, through each library its build
-//! includes, so that each is linked and its weight shows in the executable.
+//! The witness of part F: through each library its build includes, it reads what the design
+//! reads by it, so that each is linked and its weight shows in the executable: the cores
+//! available by `sysctl`; the topology and a class posed by `gdt-cpus`; the low power mode, the
+//! thermal state and the class read back by `objc2-foundation`.
 
 use sysctl::Sysctl;
 
@@ -16,14 +18,16 @@ fn main() {
     }
     #[cfg(feature = "with-objc2-foundation")]
     {
-        let (low_power, class) = objc2::rc::autoreleasepool(|_| {
+        let (low_power, thermal, class) = objc2::rc::autoreleasepool(|_| {
+            let process = objc2_foundation::NSProcessInfo::processInfo();
             (
-                objc2_foundation::NSProcessInfo::processInfo().isLowPowerModeEnabled(),
+                process.isLowPowerModeEnabled(),
+                process.thermalState().0,
                 objc2_foundation::NSThread::currentThread()
                     .qualityOfService()
                     .0,
             )
         });
-        println!("objc2-foundation {low_power} {class}");
+        println!("objc2-foundation {low_power} {thermal} {class}");
     }
 }

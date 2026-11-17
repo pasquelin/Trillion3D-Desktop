@@ -178,11 +178,16 @@ impl Histogram {
     }
 }
 
-/// The cost of reading the clock twice in a row (ns, the [`summary`] of `reads`): what each timing
-/// taken around one operation carries on top of it. Published, never subtracted.
-pub fn clock_overhead(reads: usize) -> Value {
-    let mut gaps: Vec<f64> = Vec::with_capacity(reads);
-    for _ in 0..reads {
+/// The pairs of reads of [`clock_overhead`]: enough for its p99 to be read. Part of what the
+/// figure is, not a setting (README.md, « Ce qui n'est pas un réglage »).
+const CLOCK_OVERHEAD_READS: usize = 10_000;
+
+/// The cost of reading the clock twice in a row (ns, the [`summary`] of
+/// [`CLOCK_OVERHEAD_READS`] pairs): what each timing taken around one operation carries on top
+/// of it. Published, never subtracted.
+pub fn clock_overhead() -> Value {
+    let mut gaps: Vec<f64> = Vec::with_capacity(CLOCK_OVERHEAD_READS);
+    for _ in 0..CLOCK_OVERHEAD_READS {
         let start = Instant::now();
         let end = Instant::now();
         gaps.push(end.duration_since(start).as_nanos() as f64);

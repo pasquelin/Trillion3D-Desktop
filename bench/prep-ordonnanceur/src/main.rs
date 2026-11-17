@@ -15,22 +15,27 @@
 //! - it builds the measured program (`probe/`) once, at the level of the reference machine,
 //!   with the release profile of the engine given by `--config`, and checks what it was built
 //!   for; it refuses an environment that would change a build behind that;
-//! - it reads the low power mode: off for a measure of every part but E2, on for E2 (the
-//!   maintainer switches it himself, between two commands: README.md, « Partie E »);
+//! - it reads the low power mode, never changes it: off for a measure of every part but E2, on
+//!   for E2 (the maintainer switches it himself, between two commands: README.md, « Partie
+//!   E »), at the build and again at the start of the run;
 //! - it runs the parts asked, in order, each by one or more launches of the probe, the
 //!   conditions of the machine read before each; A5 launches the probe under `taskpolicy`;
+//!   the series of A, A5, B and D run in an order drawn from a seed the result writes;
 //! - part F copies the witness (`weight/`) under the root's `target/` and times its builds;
 //! - it applies the demand's rules to what was measured (`rules.rs`).
 
+// The probe's shuffle, one file for both: the order of A5 is drawn the same way.
+#[path = "../probe/src/order.rs"]
+mod order;
 mod params;
 mod rules;
 mod weight;
 
 use bench_runner::{Bench, Context, Stop, command_line, output_of, text_in};
-use params::Params;
+use params::{PREFIX, Params};
 use serde_json::{Map, Value, json};
 use std::path::{Path, PathBuf};
-use std::process::{Command, ExitCode};
+use std::process::{Child, Command, ExitCode};
 use std::time::{Duration, Instant};
 
 /// The folder of the measured program, relative to the root, and its build folder.
@@ -139,7 +144,6 @@ const WANTED: [&str; 13] = [
 #[derive(Default)]
 struct PrepOrdonnanceur {
     params: Option<Params>,
-    recorded: Map<String, Value>,
     versions: Value,
     toolchain: Value,
     energy_at_build: Value,
@@ -167,6 +171,30 @@ impl PrepOrdonnanceur {
         self.params
             .as_ref()
             .ok_or_else(|| Stop::Failed("the settings were not read".into()))
+    }
+
+    /// Whether the low power mode read in `state` is the one this command measures with; when
+    /// not, refused, but for a trial, which goes on and says so. The mode is only read: the
+    /// maintainer alone switches it.
+    fn low_power_as_wanted(&self, state: &Value, trial: bool) -> Result<(), Stop> {
+        let low_power = state["low_power_mode"] == json!(true);
+        let wants_low_power = self.low_power_command();
+        if low_power == wants_low_power {
+            return Ok(());
+        }
+        let message = if wants_low_power {
+            "E2 measures with the low power mode on, and it is off: switch it on (System \
+             Settings, Battery, Low Power Mode: Always), then launch again; switch it off \
+             afterwards (README.md, « Partie E »)"
+        } else {
+            "the low power mode is on: every part but E2 measures with it off (System \
+             Settings, Battery, Low Power Mode: Never); switch it off, then launch again"
+        };
+        if !trial {
+            return Err(Stop::Refused(message.to_owned()));
+        }
+        eprintln!("prep-ordonnanceur: trial: {message}");
+        Ok(())
     }
 }
 
@@ -355,6 +383,22 @@ fn bridle(name: &str) -> &'static [&'static str] {
     }
 }
 
+/// The seed of the order of the series, as the probe's `--seed` takes it.
+fn seed(p: &Params) -> (&'static str, String) {
+    ("seed", p.text("ORDER_SEED").to_owned())
+}
+
+/// What a load of B4 still running is; ended, the run fails: its starts would not be loaded.
+fn still_running(load: &mut Child) -> Result<(), Stop> {
+    match load.try_wait() {
+        Ok(None) => Ok(()),
+        Ok(Some(status)) => Err(Stop::Failed(format!(
+            "the load of B4 ended before its starts were done ({status}): raise {PREFIX}B4_LOAD_LIMIT_S"
+        ))),
+        Err(e) => Err(Stop::Failed(format!("the load of B4: {e}"))),
+    }
+}
+
 impl PrepOrdonnanceur {
     fn part_a(&self, context: &Context, p: &Params) -> Result<Value, Stop> {
         let mut args = placement_args(p);
@@ -370,6 +414,7 @@ impl PrepOrdonnanceur {
         args.extend([
             ("mixes", MIX_ORDER.to_owned()),
             ("calibrate", "yes".to_owned()),
+            seed(p),
         ]);
         probe(context, "a-placement", "placement", &args, &[])
     }
@@ -377,11 +422,14 @@ impl PrepOrdonnanceur {
     fn part_a5(&self, context: &Context, p: &Params, a: &Value) -> Result<Value, Stop> {
         let Some((kernel, references)) = references_of(a) else {
             return Ok(json!({
-                "not_measured": "part A found no reference speeds (method not operative): A5 has none to class its slices"
+                "method_inoperative": "part A found no reference speeds (method not operative): A5 has none to class its slices"
             }));
         };
+        let mut bridles = p.names("A5_BRIDLES");
+        let order_seed: u64 = p.whole("ORDER_SEED");
+        order::shuffle(&mut bridles, order_seed);
         let mut runs = Vec::new();
-        for name in p.names("A5_BRIDLES") {
+        for name in &bridles {
             let prefix = bridle(name);
             let mut args = placement_args(p);
             args.extend([
@@ -392,6 +440,7 @@ impl PrepOrdonnanceur {
                 ("kernel", kernel.clone()),
                 ("saturation-threads", "0".to_owned()),
                 ("references", references.clone()),
+                seed(p),
             ]);
             let result = probe(context, &format!("a5-{name}"), "placement", &args, prefix)?;
             runs.push(json!({
@@ -400,11 +449,17 @@ impl PrepOrdonnanceur {
                 "result": result,
             }));
         }
-        Ok(json!({ "kernel": kernel, "references": references, "runs": runs }))
+        Ok(json!({
+            "kernel": kernel,
+            "references": references,
+            "order_seed": order_seed,
+            "order": "the bridles in the order they ran (drawn from the seed)",
+            "runs": runs,
+        }))
     }
 
     fn part_b(&self, context: &Context, p: &Params) -> Result<Value, Stop> {
-        let args = forwarded(
+        let mut args = forwarded(
             p,
             &[
                 ("primitives", "B_PRIMITIVES"),
@@ -419,6 +474,7 @@ impl PrepOrdonnanceur {
                 ("burst-sleep-us", "B_BURST_SLEEP_US"),
             ],
         );
+        args.push(seed(p));
         probe(context, "b-wake", "wake", &args, &[])
     }
 
@@ -457,28 +513,26 @@ impl PrepOrdonnanceur {
             .spawn()
             .map_err(|e| Stop::Failed(format!("{PROBE_PROGRAM} burn: {e}")))?;
         std::thread::sleep(Duration::from_millis(p.whole("B4_LOAD_SETTLE_MS")));
+        // The load is watched: still running before the first loaded start and after each.
         let mut loaded = Vec::new();
-        let mut failure = None;
-        for start in 0..starts {
-            match probe(
-                context,
-                &format!("b4-loaded-{start}"),
-                "calibrate",
-                &args,
-                &[],
-            ) {
-                Ok(v) => loaded.push(v),
-                Err(stop) => {
-                    failure = Some(stop);
-                    break;
-                }
+        let mut started = || -> Result<(), Stop> {
+            still_running(&mut load)?;
+            for start in 0..starts {
+                loaded.push(probe(
+                    context,
+                    &format!("b4-loaded-{start}"),
+                    "calibrate",
+                    &args,
+                    &[],
+                )?);
+                still_running(&mut load)?;
             }
-        }
+            Ok(())
+        };
+        let outcome = started();
         let conditions_under_load = context.machine.conditions();
         let stopped = load.kill().and_then(|()| load.wait());
-        if let Some(stop) = failure {
-            return Err(stop);
-        }
+        outcome?;
         stopped.map_err(|e| Stop::Failed(format!("the load of B4 could not be stopped: {e}")))?;
         Ok(json!({
             "starts_per_machine_state": starts,
@@ -506,6 +560,7 @@ impl PrepOrdonnanceur {
                 ("consumers", "C_CONSUMERS"),
                 ("items", "C_ITEMS"),
                 ("capacity", "C_CAPACITY"),
+                ("packet-items", "C_PACKET_ITEMS"),
             ],
         );
         probe(context, "c-queues", "queues", &args, &[])
@@ -532,6 +587,8 @@ impl PrepOrdonnanceur {
                 .zip(p.wholes("D_SHAPE"))
                 .map(|(option, value)| (option, value.to_string())),
         );
+        // The demand's ramp: until 8 threads work (or all, when fewer).
+        args.extend([("ramp-threads", rules::AT_THREADS.to_string()), seed(p)]);
         probe(context, "d-pools", "pools", &args, &[])
     }
 
@@ -570,7 +627,11 @@ impl PrepOrdonnanceur {
                 ("saturation-threads", "A_SATURATION_THREADS"),
             ],
         ));
-        args.extend([("mixes", String::new()), ("calibrate", "yes".to_owned())]);
+        args.extend([
+            ("mixes", String::new()),
+            ("calibrate", "yes".to_owned()),
+            seed(p),
+        ]);
         // The kernel of the main result, when found, so that the two read the same speeds.
         match &main_references {
             Some((kernel, references)) => {
@@ -630,9 +691,9 @@ impl Bench for PrepOrdonnanceur {
 
     fn settings(&mut self, _root: &Path, trial: bool) -> Result<Value, Stop> {
         let p = params::read(trial)?;
-        self.recorded = build_environment()?;
+        let recorded = build_environment()?;
         let mut written = p.to_json();
-        written["build_environment"] = json!(self.recorded);
+        written["build_environment"] = json!(recorded);
         self.params = Some(p);
         Ok(written)
     }
@@ -673,29 +734,17 @@ impl Bench for PrepOrdonnanceur {
         self.versions = versions;
 
         let state = energy(context, "build")?;
-        let low_power = state["low_power_mode"] == json!(true);
-        let wants_low_power = self.params()?.has_part("E2");
-        if low_power != wants_low_power {
-            let message = if wants_low_power {
-                "E2 measures with the low power mode on, and it is off: switch it on (System \
-                 Settings, Battery, Low Power Mode: Always), then launch again; switch it off \
-                 afterwards (README.md, « Partie E »)"
-            } else {
-                "the low power mode is on: every part but E2 measures with it off (System \
-                 Settings, Battery, Low Power Mode: Never); switch it off, then launch again"
-            };
-            if !context.trial {
-                return Err(Stop::Refused(message.to_owned()));
-            }
-            eprintln!("prep-ordonnanceur: trial: {message}");
-        }
+        self.low_power_as_wanted(&state, context.trial)?;
         self.energy_at_build = state;
         Ok(())
     }
 
     fn run(&mut self, context: &Context) -> Result<Value, Stop> {
-        let p = self.params()?;
         let energy_at_start = energy(context, "start")?;
+        // Read again after the pause and the wait of the machine side: the mode may have been
+        // switched since the build.
+        self.low_power_as_wanted(&energy_at_start, context.trial)?;
+        let p = self.params()?;
         let pause = Duration::from_secs(p.whole("PAUSE_BETWEEN_PARTS_S"));
         let mut parts = Map::new();
         // What A5 reads when part A gave nothing.

@@ -1,8 +1,10 @@
 //! Part E: what reading the topology and the energy state costs, and what it reads.
 //!
 //! Each read is timed alone, many times, after a few reads not kept; its allocations are
-//! those of the whole process over the kept reads, divided by their number. The values read
-//! are published too: E2 compares them with the low power mode on.
+//! those of the whole process over the kept reads, divided by their number. The keys of
+//! `sysctl` a timed read takes are named and opened before it (as the design's service task
+//! would hold them): the time is that of reading them. The values read are published too: E2
+//! compares them with the low power mode on.
 
 use crate::args::Args;
 use crate::platform;
@@ -38,9 +40,30 @@ fn shown(read: Result<String, String>) -> Value {
     }
 }
 
-/// The value of a key, as the timed reads take it (`value`, not turned to text).
-fn read_value(name: &str) -> bool {
-    sysctl::Ctl::new(name).and_then(|ctl| ctl.value()).is_ok()
+/// Keys of `sysctl`, opened before they are timed; those that do not open, counted.
+struct Keys {
+    opened: Vec<sysctl::Ctl>,
+    missing: usize,
+}
+
+impl Keys {
+    fn open(names: &[String]) -> Keys {
+        let opened: Vec<sysctl::Ctl> = names
+            .iter()
+            .filter_map(|name| sysctl::Ctl::new(name).ok())
+            .collect();
+        let missing = names.len() - opened.len();
+        Keys { opened, missing }
+    }
+
+    /// Reads every key (`value`, not turned to text); whether all were there and read.
+    fn read(&self) -> bool {
+        let mut ok = self.missing == 0;
+        for ctl in &self.opened {
+            ok &= ctl.value().is_ok();
+        }
+        ok
+    }
 }
 
 fn levels() -> usize {
@@ -50,24 +73,10 @@ fn levels() -> usize {
         .unwrap_or(0)
 }
 
-/// Every key of every level, and the cache line: what the topology reads at start-up.
-fn read_all_keys(levels: usize) -> bool {
-    let mut ok = read_value("hw.nperflevels") && read_value("hw.cachelinesize");
-    for level in 0..levels {
-        for key in LEVEL_KEYS {
-            ok &= read_value(&format!("hw.perflevel{level}.{key}"));
-        }
-    }
-    ok
-}
-
 /// The reading the design's service task does at its cadence: the cores available on each
 /// level, the thermal state, the low power mode.
-fn reread(level_keys: &[String]) -> bool {
-    let mut ok = true;
-    for key in level_keys {
-        ok &= read_value(key);
-    }
+fn reread(available: &Keys) -> bool {
+    let ok = available.read();
     black_box(platform::thermal_state_raw());
     black_box(platform::low_power_mode());
     ok
@@ -101,8 +110,12 @@ pub fn run(args: &mut Args) -> Result<Value, String> {
     let warmup: usize = args.value("warmup-reads")?;
     let measure_costs = args.flag("costs")?;
     let levels = levels();
+    // The names, made once: the cores available on each level, and every key of every level.
     let level_keys: Vec<String> = (0..levels)
         .map(|l| format!("hw.perflevel{l}.logicalcpu"))
+        .collect();
+    let every_level_key: Vec<String> = (0..levels)
+        .flat_map(|level| LEVEL_KEYS.map(|key| format!("hw.perflevel{level}.{key}")))
         .collect();
 
     let mut values = serde_json::Map::new();
@@ -114,11 +127,8 @@ pub fn run(args: &mut Args) -> Result<Value, String> {
     ] {
         values.insert(key.to_owned(), shown(read_key(key)));
     }
-    for level in 0..levels {
-        for key in LEVEL_KEYS {
-            let name = format!("hw.perflevel{level}.{key}");
-            values.insert(name.clone(), shown(read_key(&name)));
-        }
+    for name in &every_level_key {
+        values.insert(name.clone(), shown(read_key(name)));
     }
     let detected = gdt_cpus::CpuInfo::detect();
     values.insert(
@@ -141,16 +151,23 @@ pub fn run(args: &mut Args) -> Result<Value, String> {
     values.insert("energy".to_owned(), platform::energy());
 
     let costs = if measure_costs {
+        // What the start-up reads: the count of levels, the cache line, every key of every
+        // level.
+        let mut start_up_names = vec!["hw.nperflevels".to_owned(), "hw.cachelinesize".to_owned()];
+        start_up_names.extend(every_level_key.iter().cloned());
+        let start_up = Keys::open(&start_up_names);
+        let level0 = Keys::open(&["hw.perflevel0.logicalcpu".to_owned()]);
+        let available = Keys::open(&level_keys);
         json!({
             "gdt_cpus_detect": time(reads, warmup, &mut || gdt_cpus::CpuInfo::detect().is_ok()),
             "available_parallelism": time(reads, warmup, &mut || std::thread::available_parallelism().is_ok()),
-            "sysctl_all_level_keys": time(reads, warmup, &mut || read_all_keys(levels)),
-            "sysctl_perflevel0_logicalcpu": time(reads, warmup, &mut || read_value("hw.perflevel0.logicalcpu")),
+            "sysctl_all_level_keys": time(reads, warmup, &mut || start_up.read()),
+            "sysctl_perflevel0_logicalcpu": time(reads, warmup, &mut || level0.read()),
             "class_read_back": time(reads, warmup, &mut || black_box(platform::read_class_raw()) != i64::MIN as isize),
             "thermal_state": time(reads, warmup, &mut || black_box(platform::thermal_state_raw()) >= 0),
             "low_power_mode": time(reads, warmup, &mut || { black_box(platform::low_power_mode()); true }),
             "active_processor_count": time(reads, warmup, &mut || black_box(platform::active_processors()) > 0),
-            "full_reread": time(reads, warmup, &mut || reread(&level_keys)),
+            "full_reread": time(reads, warmup, &mut || reread(&available)),
         })
     } else {
         Value::Null
@@ -161,6 +178,7 @@ pub fn run(args: &mut Args) -> Result<Value, String> {
             "keys": level_keys,
             "and": ["thermal state", "low power mode"],
         },
+        "timed_keys": "named and opened before the timed reads (sysctl::Ctl::new), read by value",
         "values": values,
         "costs": costs,
     }))

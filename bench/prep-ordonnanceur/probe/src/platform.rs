@@ -98,6 +98,11 @@ pub fn read_class() -> &'static str {
     })
 }
 
+/// The name of a raw class, as [`read_class_raw`] gives it (part D reads them in its leaves).
+pub fn class_name_raw(raw: isize) -> &'static str {
+    class_name(NSQualityOfService(raw))
+}
+
 fn class_name(class: NSQualityOfService) -> &'static str {
     match class {
         NSQualityOfService::UserInteractive => "interactive",

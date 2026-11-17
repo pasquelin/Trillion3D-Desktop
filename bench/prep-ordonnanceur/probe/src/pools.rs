@@ -14,9 +14,11 @@
 //! loop runs inside one `install`, on a worker of the pool (its threads are made by the bench,
 //! through `spawn_handler`); with `chili`, on the driver, which is one of the pool's threads
 //! (`chili` counts the calling thread in its thread count, and makes one more thread of its
-//! own for its heartbeat).
+//! own for its heartbeat). The candidates and their thread counts run in an order drawn from
+//! the seed the bench's command gives.
 
 use crate::args::Args;
+use crate::order;
 use crate::platform::{self, Class};
 use crate::stats::{allocations, now_ns, summary};
 use serde_json::{Value, json};
@@ -24,10 +26,41 @@ use std::cell::Cell;
 use std::hint::black_box;
 use std::num::NonZero;
 use std::sync::atomic::{AtomicI64, AtomicU64, AtomicUsize, Ordering};
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
-/// The loads, by name.
-const LOADS: [&str; 4] = ["D1", "D2", "D3", "D4"];
+/// A load of the part, read once from its name.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum Load {
+    D1,
+    D2,
+    D3,
+    D4,
+}
+
+/// The loads, with their names.
+const LOADS: [(Load, &str); 4] = [
+    (Load::D1, "D1"),
+    (Load::D2, "D2"),
+    (Load::D3, "D3"),
+    (Load::D4, "D4"),
+];
+
+impl Load {
+    fn named(name: &str) -> Result<Load, String> {
+        LOADS
+            .iter()
+            .find(|(_, n)| *n == name)
+            .map(|(l, _)| *l)
+            .ok_or_else(|| format!("unknown load '{name}'"))
+    }
+
+    fn name(self) -> &'static str {
+        LOADS
+            .iter()
+            .find(|(l, _)| *l == self)
+            .map_or("?", |(_, n)| n)
+    }
+}
 /// The candidates, by name. `rayon-core-scope` runs D3 only, as chains of `spawn` in a
 /// `scope` (each task spawns the next); the others run D3 as chains of `join`.
 const CANDIDATES: [&str; 4] = ["sequential", "rayon-core", "rayon-core-scope", "chili"];
@@ -149,28 +182,22 @@ impl Data {
 
 // ---- sequential ----
 
-fn seq_frame(load: &str, data: &mut Data, shape: &Shape) {
+fn seq_frame(load: Load, data: &mut Data, shape: &Shape) {
     match load {
-        "D1" => kernel(
+        Load::D1 => kernel(
             &data.input,
             &mut data.first,
             shape.fmas,
             PASS_1,
             Watch::Nothing,
         ),
-        "D3" => {
+        Load::D3 => {
             for _ in 0..shape.chains * shape.chain_len {
                 black_box(());
             }
         }
-        _ => {
-            kernel(
-                &data.input,
-                &mut data.first,
-                shape.fmas,
-                PASS_1,
-                Watch::Nothing,
-            );
+        Load::D2 | Load::D4 => {
+            seq_frame(Load::D1, data, shape);
             kernel(
                 &data.first,
                 &mut data.second,
@@ -231,17 +258,17 @@ fn rayon_link<'s>(scope: &rayon_core::Scope<'s>, left: usize) {
     }
 }
 
-fn rayon_frame(load: &str, data: &mut Data, shape: &Shape, watch: Watch, scoped: bool) {
+fn rayon_frame(load: Load, data: &mut Data, shape: &Shape, watch: Watch, scoped: bool) {
     match load {
-        "D1" => rayon_map(&data.input, &mut data.first, shape, PASS_1, watch),
-        "D3" if scoped => rayon_core::scope(|s| {
+        Load::D1 => rayon_map(&data.input, &mut data.first, shape, PASS_1, watch),
+        Load::D3 if scoped => rayon_core::scope(|s| {
             for _ in 0..shape.chains {
                 s.spawn(|s| rayon_link(s, shape.chain_len));
             }
         }),
-        "D3" => rayon_chains(shape.chains, shape.chain_len),
-        _ => {
-            rayon_map(&data.input, &mut data.first, shape, PASS_1, watch);
+        Load::D3 => rayon_chains(shape.chains, shape.chain_len),
+        Load::D2 | Load::D4 => {
+            rayon_frame(Load::D1, data, shape, watch, scoped);
             let (first, second, third) = (&data.first, &mut data.second, &mut data.third);
             rayon_core::join(
                 || rayon_map(first, second, shape, PASS_2, watch),
@@ -295,16 +322,16 @@ fn chili_chains(scope: &mut chili::Scope<'_>, chains: usize, len: usize) {
 
 fn chili_frame(
     scope: &mut chili::Scope<'_>,
-    load: &str,
+    load: Load,
     data: &mut Data,
     shape: &Shape,
     watch: Watch,
 ) {
     match load {
-        "D1" => chili_map(scope, &data.input, &mut data.first, shape, PASS_1, watch),
-        "D3" => chili_chains(scope, shape.chains, shape.chain_len),
-        _ => {
-            chili_map(scope, &data.input, &mut data.first, shape, PASS_1, watch);
+        Load::D1 => chili_map(scope, &data.input, &mut data.first, shape, PASS_1, watch),
+        Load::D3 => chili_chains(scope, shape.chains, shape.chain_len),
+        Load::D2 | Load::D4 => {
+            chili_frame(scope, Load::D1, data, shape, watch);
             let (first, second, third) = (&data.first, &mut data.second, &mut data.third);
             scope.join(
                 |s| chili_map(s, first, second, shape, PASS_2, watch),
@@ -317,20 +344,27 @@ fn chili_frame(
 // ---- the frames ----
 
 /// Runs `warmup` then `frames` frames of `load` through `frame`, keeping the frames after the
-/// warm-up, and what they measured. D4 waits `pause` between frames and watches the arrivals
-/// of `ramp_target` threads.
-fn frames(load: &str, shape: &Shape, ramp_target: usize, frame: &mut dyn FnMut(Watch)) -> Value {
-    let rest = load == "D4";
+/// warm-up, and what they measured. D4 waits `pause` between frames and, given a ramp target
+/// (not for the sequential witness, which has one thread), watches the arrivals of that many
+/// threads.
+fn frames(
+    load: Load,
+    shape: &Shape,
+    ramp_target: Option<usize>,
+    frame: &mut dyn FnMut(Watch),
+) -> Value {
+    let rest = load == Load::D4;
+    let ramp = if rest { ramp_target } else { None };
     let mut frame_ns = Vec::with_capacity(shape.frames);
     let mut allocated = Vec::with_capacity(shape.frames);
     let mut ramp_ns = Vec::with_capacity(shape.frames);
     let mut ramp_not_reached = 0_usize;
-    let watch = if rest {
+    let watch = if ramp.is_some() {
         Watch::Arrivals
     } else {
         Watch::Nothing
     };
-    TARGET.store(ramp_target, Ordering::Relaxed);
+    TARGET.store(ramp.unwrap_or(0), Ordering::Relaxed);
     for index in 0..shape.warmup + shape.frames {
         if rest {
             std::thread::sleep(shape.pause);
@@ -340,14 +374,13 @@ fn frames(load: &str, shape: &Shape, ramp_target: usize, frame: &mut dyn FnMut(W
         }
         let before = allocations();
         let start_ns = now_ns();
-        let start = Instant::now();
         frame(watch);
-        let took = start.elapsed().as_nanos() as f64;
+        let took = now_ns() - start_ns;
         let after = allocations();
         if index >= shape.warmup {
-            frame_ns.push(took);
+            frame_ns.push(took as f64);
             allocated.push((after - before) as f64);
-            if rest {
+            if ramp.is_some() {
                 match RAMP_END_NS.load(Ordering::Acquire) {
                     0 => ramp_not_reached += 1,
                     end => ramp_ns.push(end.saturating_sub(start_ns) as f64),
@@ -357,12 +390,12 @@ fn frames(load: &str, shape: &Shape, ramp_target: usize, frame: &mut dyn FnMut(W
     }
     let frames_allocating = allocated.iter().filter(|a| **a > 0.0).count();
     let mut result = json!({
-        "load": load,
+        "load": load.name(),
         "frame_ns": summary(&mut frame_ns),
         "allocations_per_frame": summary(&mut allocated),
         "frames_with_allocations": frames_allocating,
     });
-    if rest {
+    if let Some(ramp_target) = ramp {
         result["ramp_target_threads"] = json!(ramp_target);
         result["ramp_ns"] = summary(&mut ramp_ns);
         result["ramp_not_reached"] = json!(ramp_not_reached);
@@ -376,14 +409,8 @@ fn classes_seen() -> Value {
     let seen = NEXT_SLOT.load(Ordering::Relaxed).min(SLOTS);
     let mut names: Vec<&str> = CLASS_OF_SLOT[..seen]
         .iter()
-        .map(|c| match c.load(Ordering::Relaxed) {
-            0x21 => "interactive",
-            0x19 => "user-initiated",
-            0x11 => "utility",
-            0x09 => "background",
-            -1 => "default",
-            _ => "other",
-        })
+        // Each stored from an `isize` (a slot never written: "other").
+        .map(|c| platform::class_name_raw(c.load(Ordering::Relaxed) as isize))
         .collect();
     names.sort_unstable();
     json!({ "threads_seen": seen, "classes": names })
@@ -397,9 +424,16 @@ fn reset_classes() {
     }
 }
 
-/// One candidate at `threads` threads, every asked load, on a fresh interactive driver.
-fn candidate(name: &str, threads: usize, loads: &[String], shape: &Shape) -> Result<Value, String> {
-    let ramp_target = threads.min(8);
+/// One candidate at `threads` threads, every asked load, on a fresh interactive driver; D4
+/// watches until `min(threads, ramp_threads)` threads work.
+fn candidate(
+    name: &str,
+    threads: usize,
+    loads: &[Load],
+    shape: &Shape,
+    ramp_threads: usize,
+) -> Result<Value, String> {
+    let ramp_target = Some(threads.min(ramp_threads));
     std::thread::scope(|scope| {
         scope
             .spawn(move || -> Result<Value, String> {
@@ -410,8 +444,8 @@ fn candidate(name: &str, threads: usize, loads: &[String], shape: &Shape) -> Res
                 let mut classes = Value::Null;
                 match name {
                     "sequential" => {
-                        for load in loads {
-                            results.push(frames(load, shape, 1, &mut |_| {
+                        for &load in loads {
+                            results.push(frames(load, shape, None, &mut |_| {
                                 seq_frame(load, &mut data, shape);
                             }));
                         }
@@ -429,10 +463,10 @@ fn candidate(name: &str, threads: usize, loads: &[String], shape: &Shape) -> Res
                             .map_err(|e| e.to_string())?;
                         pool.install(|| {
                             reset_classes();
-                            rayon_frame("D1", &mut data, shape, Watch::Classes, false);
+                            rayon_frame(Load::D1, &mut data, shape, Watch::Classes, false);
                             classes = classes_seen();
-                            for load in loads {
-                                if scoped && load != "D3" {
+                            for &load in loads {
+                                if scoped && load != Load::D3 {
                                     continue;
                                 }
                                 results.push(frames(load, shape, ramp_target, &mut |watch| {
@@ -456,9 +490,9 @@ fn candidate(name: &str, threads: usize, loads: &[String], shape: &Shape) -> Res
                         let pool = chili::ThreadPool::with_config(config);
                         let mut s = pool.scope();
                         reset_classes();
-                        chili_frame(&mut s, "D1", &mut data, shape, Watch::Classes);
+                        chili_frame(&mut s, Load::D1, &mut data, shape, Watch::Classes);
                         classes = classes_seen();
-                        for load in loads {
+                        for &load in loads {
                             results.push(frames(load, shape, ramp_target, &mut |watch| {
                                 chili_frame(&mut s, load, &mut data, shape, watch);
                             }));
@@ -467,6 +501,7 @@ fn candidate(name: &str, threads: usize, loads: &[String], shape: &Shape) -> Res
                         drop(pool);
                     }
                 }
+                black_box(&data.first);
                 black_box(&data.second);
                 black_box(&data.third);
                 Ok(json!({
@@ -486,7 +521,13 @@ fn candidate(name: &str, threads: usize, loads: &[String], shape: &Shape) -> Res
 pub fn run(args: &mut Args) -> Result<Value, String> {
     let threads: Vec<usize> = args.list("threads")?;
     let loads: Vec<String> = args.list("loads")?;
+    let loads = loads
+        .iter()
+        .map(|l| Load::named(l))
+        .collect::<Result<Vec<_>, _>>()?;
     let candidates: Vec<String> = args.list("candidates")?;
+    let ramp_threads: usize = args.value("ramp-threads")?;
+    let seed: u64 = args.value("seed")?;
     let shape = Shape {
         chunk_len: args.value("chunk-len")?,
         chunks: args.value("chunks")?,
@@ -501,23 +542,24 @@ pub fn run(args: &mut Args) -> Result<Value, String> {
     if shape.chunk_len == 0 || shape.chunks == 0 || shape.leaf_chunks == 0 || shape.chains == 0 {
         return Err("chunk-len, chunks, leaf-chunks and chains must be positive".into());
     }
-    for load in &loads {
-        if !LOADS.contains(&load.as_str()) {
-            return Err(format!("unknown load '{load}'"));
-        }
-    }
     for c in &candidates {
         if !CANDIDATES.contains(&c.as_str()) {
             return Err(format!("unknown candidate '{c}'"));
         }
     }
     let heartbeat = chili::Config::default().heartbeat_interval;
+    // Every candidate at each of its thread counts, in the order drawn from the seed.
+    let mut series: Vec<(&str, usize)> = candidates
+        .iter()
+        .flat_map(|c| {
+            let counts: &[usize] = if c == "sequential" { &[1] } else { &threads };
+            counts.iter().map(move |&t| (c.as_str(), t))
+        })
+        .collect();
+    order::shuffle(&mut series, seed);
     let mut runs = Vec::new();
-    for c in &candidates {
-        let counts: &[usize] = if c == "sequential" { &[1] } else { &threads };
-        for &t in counts {
-            runs.push(candidate(c, t, &loads, &shape)?);
-        }
+    for (c, t) in series {
+        runs.push(candidate(c, t, &loads, &shape, ramp_threads)?);
     }
     Ok(json!({
         "elements_per_chunk": shape.chunk_len,
@@ -530,6 +572,9 @@ pub fn run(args: &mut Args) -> Result<Value, String> {
         "frames": shape.frames,
         "warmup_frames": shape.warmup,
         "chili_heartbeat_interval_us": heartbeat.as_micros() as u64,
+        "ramp_threads": ramp_threads,
+        "order_seed": seed,
+        "order": "the runs in the order they ran (drawn from the seed); the loads of a run in the order asked",
         "runs": runs,
     }))
 }
@@ -556,12 +601,12 @@ mod tests {
     fn every_candidate_computes_the_sequential_result() {
         let shape = small();
         let mut expected = Data::new(&shape);
-        seq_frame("D2", &mut expected, &shape);
+        seq_frame(Load::D2, &mut expected, &shape);
         let mut data = Data::new(&shape);
         let pool = rayon_core::ThreadPoolBuilder::new().num_threads(3).build();
         assert!(pool.is_ok());
         if let Ok(pool) = pool {
-            pool.install(|| rayon_frame("D2", &mut data, &shape, Watch::Nothing, false));
+            pool.install(|| rayon_frame(Load::D2, &mut data, &shape, Watch::Nothing, false));
         }
         assert_eq!(data.second, expected.second);
         assert_eq!(data.third, expected.third);
@@ -571,7 +616,7 @@ mod tests {
             ..chili::Config::default()
         });
         let mut s = pool.scope();
-        chili_frame(&mut s, "D2", &mut data, &shape, Watch::Nothing);
+        chili_frame(&mut s, Load::D2, &mut data, &shape, Watch::Nothing);
         assert_eq!(data.second, expected.second);
         assert_eq!(data.third, expected.third);
     }
@@ -588,10 +633,23 @@ mod tests {
     #[test]
     fn each_candidate_runs_every_load() {
         let shape = small();
-        let loads: Vec<String> = LOADS.iter().map(|l| (*l).to_owned()).collect();
+        let loads: Vec<Load> = LOADS.iter().map(|(l, _)| *l).collect();
         for c in CANDIDATES {
-            let result = candidate(c, 2, &loads, &shape);
+            let result = candidate(c, 2, &loads, &shape, 8);
             assert!(result.is_ok(), "{c}");
+            let d4 = result.ok().and_then(|r| {
+                r["loads"]
+                    .as_array()?
+                    .iter()
+                    .find(|l| l["load"] == "D4")
+                    .cloned()
+            });
+            // The witness has one thread: no ramp; the pools watch theirs.
+            if c == "sequential" {
+                assert!(d4.is_some_and(|l| l.get("ramp_ns").is_none()));
+            } else if c != "rayon-core-scope" {
+                assert!(d4.is_some_and(|l| l["ramp_target_threads"] == 2), "{c}");
+            }
         }
     }
 }

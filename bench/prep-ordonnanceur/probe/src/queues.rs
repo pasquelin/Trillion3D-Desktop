@@ -6,9 +6,12 @@
 //! - C2: `crossbeam_deque::Injector`, producers and consumers.
 //! - C3: `crossbeam_queue::ArrayQueue`, bounded, the same loads as C2.
 //!
-//! Every thread is interactive. Each operation of C2, C3 and each steal of C1 is timed by two
-//! reads of the clock around it, kept in a histogram made before the loop (no allocation of
-//! the bench's own in a counted window); the cost of the two reads is published beside.
+//! Every thread is interactive. Each operation of C2 and C3 is timed alone by two reads of the
+//! clock around it, kept in a histogram made before the loop (no allocation of the bench's own
+//! in a counted window): a push refused by a full queue is counted apart, and so is the wait
+//! for room of an item that met a full queue. C1 takes its frames in packets: its times per
+//! push, per pop and per steal are sums over a packet, divided by their count. The cost of two
+//! reads of the clock is published beside.
 
 use crate::args::Args;
 use crate::platform::{self, Class};
@@ -30,13 +33,17 @@ pub fn run(args: &mut Args) -> Result<Value, String> {
     let consumers: usize = args.value("consumers")?;
     let items: u64 = args.value("items")?;
     let capacity: usize = args.value("capacity")?;
+    let packet_items: u64 = args.value("packet-items")?;
     if producers.contains(&0) || consumers == 0 || capacity == 0 || frames == 0 {
         return Err("producers, consumers, capacity and frames must be positive".into());
+    }
+    if sizes.contains(&0) || packet_items == 0 {
+        return Err("sizes and packet-items must be positive".into());
     }
 
     let c1: Vec<Value> = sizes
         .iter()
-        .map(|&n| worker_and_stealers(n, frames, warmup, stealers))
+        .map(|&n| worker_and_stealers(n, frames, warmup, stealers, packet_items))
         .collect();
     let mut c2 = Vec::new();
     let mut c3 = Vec::new();
@@ -66,55 +73,113 @@ pub fn run(args: &mut Args) -> Result<Value, String> {
         ));
     }
     Ok(json!({
-        "clock_overhead_ns": crate::stats::clock_overhead(10_000),
+        "clock_overhead_ns": crate::stats::clock_overhead(),
+        "c1_packet_items": packet_items,
         "c1_worker_and_stealers": c1,
         "c2_injector": c2,
         "c3_array_queue": { "capacity": capacity, "runs": c3 },
     }))
 }
 
-/// C1 at `n` items per frame.
-fn worker_and_stealers(n: u64, frames: u64, warmup: u64, stealers: usize) -> Value {
+/// The packet of a frame of warm-up: nothing it times is kept.
+const NOT_KEPT: u64 = u64::MAX;
+
+/// The outcomes of a steal, as C1 counts them: success, empty, retry.
+const OUTCOMES: usize = 3;
+
+/// Nanoseconds and count of the timings of one packet.
+#[derive(Clone, Copy, Default)]
+struct Sum {
+    nanoseconds: u64,
+    count: u64,
+}
+
+impl Sum {
+    fn add(&mut self, nanoseconds: u64, count: u64) {
+        self.nanoseconds += nanoseconds;
+        self.count += count;
+    }
+
+    /// The time per item of the packet into `into` when it has any, then a new packet.
+    fn flush(&mut self, into: &mut Vec<f64>) {
+        if self.count > 0 {
+            into.push(self.nanoseconds as f64 / self.count as f64);
+        }
+        *self = Sum::default();
+    }
+}
+
+/// C1 at `n` items per frame. The frames kept are taken in packets of at least `packet_items`
+/// items: the time per push, per pop and per steal is the sum of a packet's timings divided
+/// by their count, so that no figure rests on one operation shorter than a step of the clock.
+fn worker_and_stealers(
+    n: u64,
+    frames: u64,
+    warmup: u64,
+    stealers: usize,
+    packet_items: u64,
+) -> Value {
+    let frames_per_packet = packet_items.div_ceil(n.max(1)).max(1);
+    let packets = usize::try_from(frames.div_ceil(frames_per_packet)).unwrap_or(0);
     let worker: Worker<u64> = Worker::new_lifo();
     let in_frame = AtomicBool::new(false);
-    let measuring = AtomicBool::new(false);
+    let packet_of_frame = AtomicU64::new(NOT_KEPT);
     let stop = AtomicBool::new(false);
     let barrier = Barrier::new(stealers + 1);
     let handles_of_stealers: Vec<_> = (0..stealers).map(|_| worker.stealer()).collect();
     std::thread::scope(|scope| {
-        let (in_frame, measuring, stop, barrier) = (&in_frame, &measuring, &stop, &barrier);
+        let (in_frame, packet_of_frame, stop, barrier) =
+            (&in_frame, &packet_of_frame, &stop, &barrier);
         let thieves: Vec<_> = handles_of_stealers
             .into_iter()
             .map(|stealer| {
                 scope.spawn(move || {
                     let _posed = platform::pose(Class::Interactive);
-                    let (mut success, mut empty, mut retry) =
-                        (Histogram::new(), Histogram::new(), Histogram::new());
+                    // The time per steal of each packet, by outcome; at most one per packet.
+                    let mut per_steal: [Vec<f64>; OUTCOMES] =
+                        std::array::from_fn(|_| Vec::with_capacity(packets));
+                    let mut attempts = [0_u64; OUTCOMES];
+                    let mut sums = [Sum::default(); OUTCOMES];
+                    let mut current = NOT_KEPT;
                     let mut stolen = 0_u64;
+                    let mut flush =
+                        |sums: &mut [Sum; OUTCOMES], per_steal: &mut [Vec<f64>; OUTCOMES]| {
+                            for ((sum, into), attempted) in
+                                sums.iter_mut().zip(per_steal.iter_mut()).zip(&mut attempts)
+                            {
+                                *attempted += sum.count;
+                                sum.flush(into);
+                            }
+                        };
                     barrier.wait();
                     while !stop.load(Ordering::Acquire) {
                         if !in_frame.load(Ordering::Acquire) {
                             spin_loop();
                             continue;
                         }
-                        let kept = measuring.load(Ordering::Relaxed);
+                        let packet = packet_of_frame.load(Ordering::Relaxed);
+                        if packet != current {
+                            flush(&mut sums, &mut per_steal);
+                            current = packet;
+                        }
                         let start = Instant::now();
                         let outcome = stealer.steal();
                         let took = start.elapsed().as_nanos() as u64;
-                        match outcome {
+                        let kind = match outcome {
                             Steal::Success(v) => {
                                 black_box(v);
                                 stolen += 1;
-                                if kept {
-                                    success.record(took);
-                                }
+                                0
                             }
-                            Steal::Empty if kept => empty.record(took),
-                            Steal::Retry if kept => retry.record(took),
-                            _ => {}
+                            Steal::Empty => 1,
+                            Steal::Retry => 2,
+                        };
+                        if current != NOT_KEPT {
+                            sums[kind].add(took, 1);
                         }
                     }
-                    (success, empty, retry, stolen, platform::read_class())
+                    flush(&mut sums, &mut per_steal);
+                    (per_steal, attempts, stolen, platform::read_class())
                 })
             })
             .collect();
@@ -123,15 +188,21 @@ fn worker_and_stealers(n: u64, frames: u64, warmup: u64, stealers: usize) -> Val
             let class = platform::read_class();
             let kept = usize::try_from(frames).unwrap_or(0);
             let (mut pushes, mut pops, mut allocated) = (
-                Vec::with_capacity(kept),
-                Vec::with_capacity(kept),
+                Vec::with_capacity(packets),
+                Vec::with_capacity(packets),
                 Vec::with_capacity(kept),
             );
+            let (mut push_sum, mut pop_sum) = (Sum::default(), Sum::default());
             let mut popped_total = 0_u64;
             barrier.wait();
             for frame in 0..warmup + frames {
                 let keep = frame >= warmup;
-                measuring.store(keep, Ordering::Relaxed);
+                let packet = if keep {
+                    (frame - warmup) / frames_per_packet
+                } else {
+                    NOT_KEPT
+                };
+                packet_of_frame.store(packet, Ordering::Relaxed);
                 let before = allocations();
                 in_frame.store(true, Ordering::Release);
                 let start = Instant::now();
@@ -149,11 +220,14 @@ fn worker_and_stealers(n: u64, frames: u64, warmup: u64, stealers: usize) -> Val
                 let after = allocations();
                 popped_total += popped;
                 if keep {
-                    pushes.push(pushed.duration_since(start).as_nanos() as f64 / n as f64);
-                    if popped > 0 {
-                        pops.push(done.duration_since(pushed).as_nanos() as f64 / popped as f64);
-                    }
+                    push_sum.add(pushed.duration_since(start).as_nanos() as u64, n);
+                    pop_sum.add(done.duration_since(pushed).as_nanos() as u64, popped);
                     allocated.push((after - before) as f64);
+                    let last_of_packet = (frame - warmup + 1).is_multiple_of(frames_per_packet);
+                    if last_of_packet || frame + 1 == warmup + frames {
+                        push_sum.flush(&mut pushes);
+                        pop_sum.flush(&mut pops);
+                    }
                 }
             }
             stop.store(true, Ordering::Release);
@@ -173,27 +247,40 @@ fn worker_and_stealers(n: u64, frames: u64, warmup: u64, stealers: usize) -> Val
             (result, popped_total)
         });
         let (mut result, popped) = owner.join().unwrap_or((Value::Null, 0));
-        let (mut success, mut empty, mut retry) =
-            (Histogram::new(), Histogram::new(), Histogram::new());
+        let mut per_steal: [Vec<f64>; OUTCOMES] = Default::default();
+        let mut attempts = [0_u64; OUTCOMES];
         let mut stolen = 0;
         let mut classes = Vec::new();
         for thief in thieves {
-            if let Ok((s, e, r, count, class)) = thief.join() {
-                success.merge(&s);
-                empty.merge(&e);
-                retry.merge(&r);
+            if let Ok((values, attempted, count, class)) = thief.join() {
+                for (all, theirs) in per_steal.iter_mut().zip(values) {
+                    all.extend(theirs);
+                }
+                for (all, theirs) in attempts.iter_mut().zip(attempted) {
+                    *all += theirs;
+                }
                 stolen += count;
                 classes.push(class);
             }
         }
+        let [success, empty, retry] = &mut per_steal;
         result["items_per_frame"] = json!(n);
         result["frames"] = json!(frames);
         result["warmup_frames"] = json!(warmup);
         result["stealers"] = json!(stealers);
+        result["frames_per_packet"] = json!(frames_per_packet);
+        result["timing"] = json!(
+            "per packet of frames: the sum of the packet's timings divided by their count (per stealer for the steals); the statistics are over the packets"
+        );
         result["stealer_classes_read"] = json!(classes);
-        result["steal_success_ns"] = success.summary();
-        result["steal_empty_ns"] = empty.summary();
-        result["steal_retry_ns"] = retry.summary();
+        result["steal_success_ns"] = summary(success);
+        result["steal_empty_ns"] = summary(empty);
+        result["steal_retry_ns"] = summary(retry);
+        result["steal_attempts_kept"] = json!({
+            "success": attempts[0],
+            "empty": attempts[1],
+            "retry": attempts[2],
+        });
         result["stolen"] = json!(stolen);
         result["every_item_taken_once"] = json!(popped + stolen == n * (warmup + frames));
         result
@@ -235,19 +322,32 @@ fn shared_queue(
                 let count = share + u64::from(k == 0) * (items % producers as u64);
                 scope.spawn(move || {
                     let _posed = platform::pose(Class::Interactive);
-                    let mut pushes = Histogram::new();
-                    let mut refused = 0_u64;
+                    let (mut pushes, mut refusals, mut waits) =
+                        (Histogram::new(), Histogram::new(), Histogram::new());
                     ready.wait();
                     wait_for(go);
                     for item in 0..count {
-                        let start = Instant::now();
-                        while !push(item) {
-                            refused += 1;
+                        let first = Instant::now();
+                        let mut start = first;
+                        let mut refused = false;
+                        loop {
+                            let accepted = push(item);
+                            let end = Instant::now();
+                            let took = end.duration_since(start).as_nanos() as u64;
+                            if accepted {
+                                pushes.record(took);
+                                if refused {
+                                    waits.record(end.duration_since(first).as_nanos() as u64);
+                                }
+                                break;
+                            }
+                            refusals.record(took);
+                            refused = true;
                             spin_loop();
+                            start = Instant::now();
                         }
-                        pushes.record(start.elapsed().as_nanos() as u64);
                     }
-                    (pushes, refused)
+                    (pushes, refusals, waits)
                 })
             })
             .collect();
@@ -278,18 +378,19 @@ fn shared_queue(
             })
             .collect();
         // The histograms the results are merged into, made before the count starts.
-        let mut pushes = Histogram::new();
+        let (mut pushes, mut refusals, mut waits) =
+            (Histogram::new(), Histogram::new(), Histogram::new());
         let (mut got, mut empty, mut retry) =
             (Histogram::new(), Histogram::new(), Histogram::new());
         ready.wait();
         let before = allocations();
         let started = Instant::now();
         go.store(true, Ordering::Release);
-        let mut refused = 0;
         for maker in makers {
-            if let Ok((h, r)) = maker.join() {
-                pushes.merge(&h);
-                refused += r;
+            if let Ok((p, r, w)) = maker.join() {
+                pushes.merge(&p);
+                refusals.merge(&r);
+                waits.merge(&w);
             }
         }
         for taker in takers {
@@ -309,7 +410,10 @@ fn shared_queue(
             "items": items,
             "seconds": seconds,
             "push_ns": pushes.summary(),
-            "push_refused_full": refused,
+            "push_refused_full": refusals.count(),
+            "push_refused_full_ns": refusals.summary(),
+            "wait_for_room_ns": waits.summary(),
+            "wait_for_room": "from the first try of an item that met a full queue to its accepted push; published, read by no rule",
             "pop_item_ns": got.summary(),
             "pop_empty_ns": empty.summary(),
             "pop_retry_ns": retry.summary(),
@@ -325,9 +429,12 @@ mod tests {
 
     #[test]
     fn c1_takes_every_item_once() {
-        let result = worker_and_stealers(64, 20, 2, 2);
+        let result = worker_and_stealers(64, 20, 2, 2, 256);
         assert_eq!(result["every_item_taken_once"], true);
-        assert_eq!(result["push_ns_per_item"]["count"], 20);
+        // 256 items a packet: 4 frames of 64, 5 packets of the 20 frames.
+        assert_eq!(result["frames_per_packet"], 4);
+        assert_eq!(result["push_ns_per_item"]["count"], 5);
+        assert_eq!(result["allocations_steady"]["per_frame"]["count"], 20);
     }
 
     #[test]

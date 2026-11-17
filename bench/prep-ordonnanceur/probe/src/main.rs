@@ -16,6 +16,7 @@
 //! all its threads together.
 
 mod args;
+mod order;
 mod placement;
 mod platform;
 mod pools;

@@ -67,12 +67,24 @@ fn build_args(folder: &Path, features: &str, release: bool) -> Vec<String> {
     args
 }
 
+/// The folder of a run's copies, removed when dropped: after the builds, and when one fails
+/// (its copies and their `target/` would stay otherwise).
+struct Copies(PathBuf);
+
+impl Drop for Copies {
+    fn drop(&mut self) {
+        let _absent = std::fs::remove_dir_all(&self.0);
+    }
+}
+
 /// One build, timed from the start of Cargo to its end; its output kept in `log`.
 fn build(folder: &Path, features: &str, release: bool, log: &Path) -> Result<f64, Stop> {
     let args = build_args(folder, features, release);
     cargo_build(folder, &args, log, "a build of part F")
 }
 
+/// The statistics of `values`, with the keys of the other parts' (the probe's `summary`), and
+/// the samples in the order they were taken.
 fn statistics(values: &[f64]) -> Value {
     let mut sorted = values.to_vec();
     sorted.sort_by(f64::total_cmp);
@@ -80,10 +92,15 @@ fn statistics(values: &[f64]) -> Value {
     json!({
         "count": sorted.len(),
         "samples": values,
+        "mean": values.iter().sum::<f64>() / values.len().max(1) as f64,
         "min": sorted.first(),
-        "p50": q(0.5),
-        "p90": q(0.9),
+        "p10": q(0.10),
+        "q1": q(0.25),
+        "p50": q(0.50),
+        "q3": q(0.75),
+        "p90": q(0.90),
         "p99": q(0.99),
+        "p999": q(0.999),
         "max": sorted.last(),
         "iqr": q(0.75) - q(0.25),
     })
@@ -94,7 +111,8 @@ pub fn run(context: &Context, p: &Params) -> Result<Value, Stop> {
         .raw
         .file_name()
         .map_or_else(|| "run".to_owned(), |n| n.to_string_lossy().into_owned());
-    let base: PathBuf = context.root.join(BUILDS).join(stamp);
+    let copies = Copies(context.root.join(BUILDS).join(stamp));
+    let base = &copies.0;
     let repeats = usize::try_from(p.whole("F_REPEATS")).unwrap_or(1);
     let mut cold: Vec<Vec<f64>> = vec![Vec::new(); VARIANTS.len()];
     let mut incremental: Vec<Vec<f64>> = vec![Vec::new(); VARIANTS.len()];
@@ -139,7 +157,7 @@ pub fn run(context: &Context, p: &Params) -> Result<Value, Stop> {
             "release_executable_bytes": bytes,
         }));
     }
-    let _removed = std::fs::remove_dir_all(&base);
+    drop(copies);
     Ok(json!({
         "repeats": repeats,
         "copies_built_under": BUILDS,
