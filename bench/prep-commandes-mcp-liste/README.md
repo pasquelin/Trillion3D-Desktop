@@ -201,10 +201,12 @@ Sans objet : un banc préparatoire compare des bibliothèques tierces.
 
 ## Essai à blanc
 
-Le 2026-11-17, sur la machine de référence chargée par d'autres compilations (charge 1 073 %
-au départ), sur le code de ce lot avant son commit : `T3DD_PREP_MCP_LISTE_REQUESTS=40
+Le 2026-11-17, sur la machine de référence chargée par d'autres compilations, d'abord sur le
+code de ce lot avant son commit (charge 1 073 % au départ ; 19 s de mesure après 51 s de
+builds), puis sur le commit `9335cd2`, arbre propre, après la dernière retouche du catalogue
+(1 599 octets par outil en moyenne ; 10 s de mesure) : `T3DD_PREP_MCP_LISTE_REQUESTS=40
 T3DD_PREP_MCP_LISTE_WARMUP=3 T3DD_PREP_MCP_LISTE_RUNS=2 T3DD_PREP_MCP_LISTE_ALLOC_REQUESTS=10`,
-`--trial` (19 s de mesure après 51 s de builds). Il a montré que les deux builds ont le niveau
+`--trial`. Il a montré que les deux builds ont le niveau
 demandé ; que `rmcp` répond sans session en `2026-07-28` sur les deux transports, sans
 initialisation ; que ses réponses sont identiques à celles du témoin pour chaque type de
 requête ; que les relevés du serveur s'alignent sur les requêtes ; que les allocations se

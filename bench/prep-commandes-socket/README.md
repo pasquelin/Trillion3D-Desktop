@@ -202,8 +202,9 @@ Sans objet : un banc préparatoire compare des bibliothèques tierces.
 
 ## Essai à blanc
 
-Le 2026-11-17, sur la machine de référence occupée par d'autres compilations, sur le code de
-ce lot avant son commit : `T3DD_PREP_SOCKET_ROUND_TRIPS=60`,
+Le 2026-11-17, sur la machine de référence occupée par d'autres compilations, sur le commit
+`9335cd2` de ce lot, arbre propre (un premier essai, avant le commit, avait précédé la
+dernière retouche des règles) : `T3DD_PREP_SOCKET_ROUND_TRIPS=60`,
 `T3DD_PREP_SOCKET_SATURATED_ROUND_TRIPS=30`, `T3DD_PREP_SOCKET_WARMUP=5`,
 `T3DD_PREP_SOCKET_SIZES=256,65536`, `T3DD_PREP_SOCKET_RUNS=2`, `--trial`. Il a montré que le
 programme se construit au niveau demandé, que les trois formes servent sur les deux
