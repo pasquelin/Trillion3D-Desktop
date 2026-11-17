@@ -4,7 +4,7 @@
 |---|---|
 | **Chantier** | P1 |
 | **Statut** | BROUILLON |
-| **Date** | 2026-11-17 (seconde passe : relecture de l'agent qui conduit le chantier, DEC-105, accord avec les brouillons de `ordonnanceur.md`, `frame.md` et `reglages.md` ; les choix marqués `[à mesurer : banc préparatoire prep-ecs, Q-ECS…]` attendent le banc demandé, ceux marqués `[à accorder avec …]` attendent l'accord avec les designs écrits en même temps) |
+| **Date** | 2026-11-17 (seconde passe : relecture de l'agent qui conduit le chantier, DEC-105, accord avec les brouillons de `ordonnanceur.md`, `frame.md` et `reglages.md` ; puis tour d'accord final entre les sept designs de P1. Les choix marqués `[à mesurer : banc préparatoire prep-ecs, Q-ECS…]` attendent le banc demandé ; il ne reste aucun `[à accorder]`) |
 | **Specs d'entrée** | `docs/specs/core-modele-objet.md` ; pour D12 : `docs/specs/reseau.md` (flux 6, EX-21 à EX-28), `docs/specs/monde.md` (4.4, EX-19 à EX-26) ; à connaître : `core-boucle-de-frame.md`, `core-taches-threads.md` (6.9, machine de référence) |
 | **Crates concernées** | `t3dd_ecs`, `t3dd_ecs_macros`, `t3dd_reflect`, `t3dd_reflect_macros` |
 | **Designs dont celui-ci dépend** | `docs/design/core.md` (BROUILLON, seconde passe) et `docs/design/commandes.md` (BROUILLON, seconde passe), versions committées sur `develop` le 2026-11-17 ; écrits en même temps : `ordonnanceur.md`, `frame.md`, `reglages.md` (§13, « Attendu de… ») ; `scene.md` s'écrit après celui-ci et s'appuie sur lui (§3.15) |
@@ -176,7 +176,7 @@ relèvent de P9.
 
 | Attendu (`commandes.md` §3.3.1, §13) | Réponse |
 |--------------------------------------|---------|
-| la réflexion porte la documentation des champs, les bornes, les unités, les motifs, et des noms identiques à ceux de `serde` | §3.14 : `FieldDesc` porte `doc` (niveau « textes »), `range`, `length`, `pattern`, `unit` ; noms en `snake_case` ; l'identité avec `serde` se garantit par une seule source (§3.14, à accorder) |
+| la réflexion porte la documentation des champs, les bornes, les unités, les motifs, et des noms identiques à ceux de `serde` | §3.14 : `FieldDesc` porte `doc` (niveau « textes »), `range`, `length`, `pattern`, `unit` ; noms en `snake_case` ; une seule source des noms, la réflexion, lue par un seul lecteur (§3.14) |
 | le monde implémente `WorldAccess` : accès par type en lecture et en écriture, lectures parallèles à la frontière | §3.16 |
 | l'empreinte du monde pour les tests (`effect_matches_reach`) | §3.16 : `World::fingerprint` |
 
@@ -187,7 +187,7 @@ relèvent de P9.
 ```text
 couche 0  t3dd_base, t3dd_alloc, t3dd_collections, t3dd_journal, t3dd_math   (core.md)
 couche 1  t3dd_tasks                                                         (ordonnanceur.md)
-          t3dd_reflect         description statique des types           ← base, collections, math ; serde (optionnelle, sans dérivation)
+          t3dd_reflect         description, lecteur à événements, écrivain ← base, collections, math ; serde (option, sans dérivation)
           t3dd_reflect_macros  #[derive(Reflect)]                         ← syn 3, quote, proc-macro2
           t3dd_command         (commandes.md)                             ← reflect, …
           t3dd_settings        (reglages.md)                              ← reflect, command
@@ -201,8 +201,9 @@ Sans cycle : `t3dd_reflect` ne connaît ni le monde ni les commandes ; `t3dd_com
 réflexion pour ses schémas et définit le trait `WorldAccess` que le monde implémente
 (§3.16) ; `t3dd_ecs` dépend de `t3dd_command` pour déclarer ses commandes, de
 `t3dd_settings` pour ses réglages, de `t3dd_tasks` pour ses nœuds de graphe et le contexte
-de tâche par lequel une tâche atteint le monde (§3.9). `t3dd_settings` ne doit pas dépendre de `t3dd_ecs` `[à accorder avec
-reglages.md]`. Aucune de ces quatre crates n'a de script de build (DEC-094) ; les deux crates
+de tâche par lequel une tâche atteint le monde (§3.9). `t3dd_settings` ne dépend pas de
+`t3dd_ecs` (accepté par `reglages.md` §13) : il déclare le trait `SettingsPublisher`, que le
+monde implémente (§3.10). Aucune de ces quatre crates n'a de script de build (DEC-094) ; les deux crates
 de macros sont des crates `proc-macro` légères (`07-conventions-rust.md`).
 
 **Le choix structurant : notre ECS, en Rust sûr, rangé par type de composant.** Il est pesé
@@ -279,6 +280,27 @@ des entités provisoires remplacées à l'application (§8). La première passe 
 réservait les index par une opération atomique ; elle est retirée : l'ordre des réservations
 suivait celui des threads.
 
+**Réserver d'un coup, dans un nœud exclusif** (`scene.md` §3.11). Ce que la seconde passe a
+retiré, c'est la réservation **depuis des tâches parallèles**, dont l'ordre suivait les threads.
+Dans un nœud exclusif — la frontière, un nœud du lot de service —, un seul thread touche la table :
+`World::reserve_entities(n, out)` y prend n index (liste libre, puis bout de la table), dans un
+ordre qui ne dépend que de l'état de la table, donc le même d'une partie à l'autre. Les handles
+rendus sont de vrais `EntityRef`, utilisables tout de suite **comme valeurs** : la scène peut
+remplir avec eux les champs `entity_ref` et `ChildOf` de n'importe quel objet, avant ou après
+lui, puis remplir les colonnes d'un `SpawnBatch` hors de la frame. Tant que l'entité n'est pas
+créée, une lecture par ce handle rend `EcsError::Reserved` (ni `Stale`, ni une entité vide) ; une
+requête ne la voit pas. Un lot de chargement annulé rend ses réservations restantes à la liste
+libre, avec une génération avancée : un handle gardé par erreur devient périmé. Réserver coûte
+une écriture de 12 octets par entité ; aucune allocation tant que la table a de la place
+(`ecs.entity.max`). Deux formes, donc, chacune à sa place : `PendingEntity` pour un système
+(parallèle, rangée à l'application), handles réservés pour un chargeur (exclusif, connus d'avance).
+
+**La référence pendante** (`scene.md` §3.8, attente 3). `EntityRef::DANGLING` est une constante :
+index `u32::MAX`, que la table ne donne jamais (`ecs.entity.max` vaut au plus 2³² − 1 entités, donc le plus grand index donné est `u32::MAX − 1`),
+génération 1. Toute lecture par lui rend `Stale`, comme un handle périmé, sans cas particulier
+dans le chemin de lecture (l'index est hors de la table) ; l'empreinte de contenu l'écrit
+« pendante » ; un champ `Option<EntityRef>` garde, lui, `None`.
+
 **Détruire.** Au point d'application, la génération de l'index passe à la suivante : toute
 lecture par un handle gardé rend `Stale` (EX-12, EX-13). Avant le point d'application,
 l'entité vit et se lit (Q-8). Il n'y a pas d'état « détruite mais encore là ».
@@ -291,6 +313,18 @@ l'entité vit et se lit (Q-8). Il n'y a pas d'état « détruite mais encore là
 | `StableId` | 128 bits (`core.md` §3.3) | les objets d'un document (`scene.md`) | composant `StableIdentity` ; **index** `StableId → EntityRef` (table à adressage ouvert, `FastMap`) tenu par le monde, mis à jour au point d'application, pour les seules entités qui portent le composant |
 | `NetIdentity` | 64 bits, jamais réutilisé dans une session (P9) | les entités répliquées | composant posé par le module réseau ; index tenu de la même façon |
 | `Name` | nom interné (`NameId` de `core.md`) | les entités qui ont un nom lisible | composant ; aucune unicité imposée (le chemin et l'unicité dans un parent sont à `scene.md`) |
+| `ObjectLink` | `{ document: StableId, object: StableId }`, 32 octets | un champ de composant de jeu qui désigne un objet d'**un autre document** (une porte vers le point d'arrivée d'une autre scène) | type du socle, dans `t3dd_ecs` (module `identity`), décrit par la réflexion (genre `object_link`) : un jeu s'en sert sans dépendre du module `scene` ; il se résout par `World::find_stable(object)` quand le document visé est chargé ; « non chargé » est un état que `scene.md` nomme |
+
+**L'index des identités stables ne remplace jamais** (`scene.md` §3.8, attente 6). Une identité
+déjà présente dans le monde est refusée, jamais écrasée :
+
+- dans un nœud exclusif (`insert_now`, `spawn_now`, `spawn_batch`, `insert_reflected`) :
+  `EcsError::IdentityTaken { existing }`, rien n'est créé ni posé — la scène donne alors à la
+  seconde entité son identité dérivée, comme son §3.8 le prévoit ;
+- par un changement différé, qui ne peut pas rendre d'erreur à son auteur : le nœud de plan, qui
+  tient l'index, retire l'ajout de `StableIdentity` (l'entité est créée, ou garde ses composants,
+  sans cette identité), dans l'ordre de la clé, donc de la même façon à chaque partie ; il émet
+  `world.identity_refused { entity, existing, system }` et le compte.
 
 ### 3.4 Le registre des types
 
@@ -319,7 +353,11 @@ mêmes modules, donc pas les mêmes clés. Elle ne sort donc jamais du processus
 empreinte (§3.16 range par nom stable), ni dans un document (`scene.md` écrit le nom stable),
 ni sur le réseau (P9 négociera une table de correspondance par noms stables et empreintes de
 forme, §3.13). Un doublon de nom
-stable fait échouer le démarrage en nommant les deux modules. Un type n'entre plus après le
+stable fait échouer le démarrage en nommant les deux modules. **Le nom stable commence par le
+nom du module qui le déclare** (`physics.rigid_body` appartient au module `physics`) : le gel
+le vérifie contre le champ `module` de l'ensemble (`ComponentSet::module`) et refuse un type
+dont le préfixe ne correspond pas, en nommant le type et le module. `scene.md` §3.6 s'en sert
+pour nommer un module absent sans autre table (confirmation de son attente 8). Un type n'entre plus après le
 gel ; le rechargement à chaud de P7 regèle à une frontière de frame (nouvelles clés, ancien
 monde converti par la réflexion) — c'est à `code-de-jeu.md` de le concevoir, ce design rend
 le gel recommençable.
@@ -474,16 +512,16 @@ Le rang est le `NodeRank` que donne `TaskContext` (`ordonnanceur.md` §3.7, acce
 avec la version du graphe, quand le graphe est recompilé ; comme la base de chaque pas avance
 du nombre de nœuds du graphe qui vient de tourner, les versions restent croissantes même quand
 le graphe change
-`[à accorder avec frame.md : la base par pas]`.
+La base par pas appartient à la piste, dans l'entrée du lot (`frame.md` §13, accepté).
 
 **Quatre niveaux, un seul mécanisme.** Le premier niveau répond à la contestation B3 : une
 décision ne doit pas coûter en proportion du nombre d'archétypes quand rien n'a changé.
 
 | Niveau | Ce qui est gardé | Qui l'écrit | Qui le lit |
 |--------|------------------|-------------|-----------|
-| **type** | version du dernier changement d'un type de composant ou d'une ressource, dans tout le monde (une valeur atomique de 64 bits par magasin, sur sa propre ligne de cache) | toute écriture d'une colonne de ce type, au rendu de l'emprunt du bloc (une écriture par tâche et par type, pas par ligne) | l'étape « plan » d'un système, **en premier** : si aucun type lu n'a bougé depuis sa dernière exécution, il ne tourne pas, sans lire une seule colonne |
+| **type** | version du dernier changement d'un type de composant ou d'une ressource, dans tout le monde (une valeur atomique de 64 bits par magasin, **sur la ligne de cache de son compteur d'emprunt**, que toute tâche qui touche ce type prend déjà) | toute écriture d'une colonne de ce type **qui a vraiment changé au moins une ligne**, au rendu de l'emprunt du magasin (une écriture par tâche et par type, pas par ligne ; une tranche suivie qui n'a rien changé n'écrit rien) | l'étape « plan » d'un système, **en premier** : si aucun type lu n'a bougé depuis sa dernière exécution, il ne tourne pas, sans lire une seule colonne |
 | colonne | version du dernier changement d'une colonne (un archétype, un type) | idem | la même étape, **seulement** pour les types qui ont bougé ; une requête, pour sauter la colonne |
-| bloc | `changed` (dernier changement d'une ligne du bloc), `bulk_changed` (toutes les lignes écrites d'un coup), et le **nombre de lignes marquées depuis la dernière publication** | la première écriture d'une ligne dans le bloc ; l'écriture d'une tranche entière | une requête filtrée par changement, pour sauter le bloc ; l'extraction, pour réserver sa place (`frame.md` §3.9, « compte par tranche ») |
+| bloc | `changed` (dernier changement d'une ligne du bloc), `bulk_changed` (toutes les lignes écrites d'un coup) | la première écriture d'une ligne dans le bloc ; l'écriture d'une tranche entière | une requête filtrée par changement, pour sauter le bloc ; l'extraction, pour sauter un bloc où rien n'a bougé |
 | ligne | décalage de 32 bits depuis l'**époque** du bloc (`u64`) | l'écriture d'une ligne, **quand elle la change vraiment** (ci-dessous) | une requête filtrée par changement ; la réplication ; la scène ; l'extraction |
 
 Une ligne a changé depuis `v` si `bulk_changed > v` ou si `époque + décalage > v`. Une **ligne
@@ -552,16 +590,34 @@ déduite de ce qu'il déclare :
 | **à une échéance** | le système reçoit le paramètre `WakeAt`, où il pose le pas où il veut être rappelé ; la plus proche échéance de tous les systèmes est réduite en fin de pas pour `frame.md` | zéro plage avant l'échéance, sauf si un type lu a bougé |
 | `always` (déclaré) | un système sans entrée qui doit tourner à chaque passage | ses plages, toujours ; il garde la piste éveillée |
 
-**Le compteur de changements du monde** (`frame.md` §3.10) : une `WorldVersion` « dernière
-écriture » par monde, posée par tout rendu d'emprunt en écriture et par tout point
-d'application qui applique quelque chose. Le bilan du pas compare sa valeur au début et à la
-fin du pas : « le pas a-t-il écrit quoi que ce soit ? » coûte une lecture.
+**« Le pas a-t-il écrit ? » sans compteur partagé** (`frame.md` §3.10). La première passe
+proposait une version « dernière écriture » par monde, posée par toute tâche qui écrit : une
+ligne de cache que toutes les tâches de tous les systèmes se seraient disputée. Elle est retirée.
+À la place, `World::written_in(pas, nœuds exécutés) -> bool`, appelée par le nœud de bilan
+(exclusif) :
+
+- `pas` est la plage de versions du pas (de sa base à la base plus le nombre de nœuds du graphe) ;
+  `nœuds exécutés` est l'ensemble de bits que rend le bilan de l'ordonnanceur (`RunReport`) ;
+- pour chaque nœud exécuté, la liste de ses **types écrits** (tirée de ses accès à la compilation
+  du graphe, rangée dans un tableau plat) ; pour chacun, une lecture de la version de type :
+  est-elle dans la plage du pas ? Le premier « oui » arrête la recherche ;
+- plus la tête du journal de structure (un point d'application a-t-il appliqué quelque chose ?)
+  et les versions des ressources écrites par les nœuds exclusifs (horloge exclue : `SimClock`
+  change à chaque pas et ne compte pas comme une écriture du jeu).
+
+Coût : O(types écrits par les nœuds exécutés), au pire quelques centaines de lectures, à une
+barrière ; **aucune écriture partagée de plus pendant les tâches** : la version de type est
+écrite par une tâche qui a vraiment changé une ligne, sur la ligne de cache du compteur
+d'emprunt de ce magasin qu'elle vient de prendre. Un système qui récrit les mêmes valeurs par
+une tranche suivie n'écrit pas la version : le pas reste « sans écriture », et la piste peut
+s'endormir. `World::change_counter` de la première passe disparaît.
 
 **Le journal de structure.** Chaque point d'application ajoute, pour chaque changement de
 structure, un enregistrement de taille fixe `{ version, entity, kind }` où `kind` est
 création, destruction, ajout de `K` ou retrait de `K`. C'est un anneau de capacité fixe
-(`ecs.log.capacity_records`), gardé sur une durée de jeu simulé (`ecs.log.retained_sim_ms`,
-convertie en versions avec la cadence que donne `frame.md`) ; un lecteur en retard reçoit
+(`ecs.log.capacity_records`), gardé sur un nombre de **pas** (`ecs.log.retained_ticks`, converti
+en versions par le nombre de versions d'un pas, que le monde connaît : celui des nœuds du graphe
+installé) ; un lecteur en retard reçoit
 « trou » (première et dernière version perdues) au lieu d'un silence, et refait alors un
 parcours complet. Lecteurs : la scène, la réplication, les réactions, l'extraction, les
 commandes `world.change.list`.
@@ -609,7 +665,7 @@ Pendant les systèmes, aucun ne change la structure du monde : il **enregistre**
 changements. Ils sont appliqués en lot par les nœuds d'application du pas (ci-dessous).
 
 **Enregistrer.** Un système qui crée, détruit, ajoute ou retire déclare le paramètre
-`Deferred` (accès `Structural`, §3.9). Sa tâche y écrit, sans aucune opération partagée :
+`DeferredWriter` (accès `Structural`, §3.9). Sa tâche y écrit, sans aucune opération partagée :
 
 - une suite d'enregistrements de taille fixe : `Spawn { pending }`, `Despawn { entity }`,
   `Add { target, key }`, `Remove { entity, key }`, `SetRef { entity, key, field, pending }`
@@ -617,22 +673,24 @@ changements. Ils sont appliqués en lot par les nœuds d'application du pas (ci-
   pas un : c'est une écriture (§3.5) ;
 - les **valeurs** à insérer, dans une file typée par type de composant, dans l'ordre
   d'enregistrement ;
-- et, pour `frame.md` §3.7, les **arguments des commandes** que le système envoie, dans une
-  file typée par commande (`FrameBuffer<C::Args>`), avec la même clé d'ordre : c'est le même
-  paramètre qui les porte `[à accorder avec frame.md et commandes.md : `CommandSender` devient
-  ce paramètre]`.
+- et les **arguments des commandes** que le système envoie (`frame.md` §3.7, tour d'accord,
+  point 5), dans une file typée par commande (`FrameBuffer<C::Args>`), avec la même clé d'ordre :
+  c'est le même paramètre qui les porte ; `CommandSender` de la première écriture de
+  `commandes.md` n'est pas un second paramètre, c'est `DeferredWriter::send`.
 
 **Où vivent ces tampons.** Dans le monde, et non dans l'état du système : les nœuds
 d'application et la barrière de frontière (qui vide les commandes) doivent les atteindre, et
 un nœud ne peut pas atteindre l'état d'un autre nœud. Le monde tient, par système qui déclare
-`Deferred` :
+`DeferredWriter` :
 
 - une **voie par participant** de l'ordonnanceur (une voie est un tampon : enregistrements,
   et une cellule par type de valeur ou de commande, créée au premier usage) ; c'est un
   **rangement**, pas une réduction : l'ordre ne se lit jamais dans les voies ;
 - une **sortie rangée par bloc** (`BlockOutput` de `ordonnanceur.md` §3.18) : une case par
   bloc du plan, où le lot qui traite ce bloc écrit où sont ses enregistrements (participant,
-  début, fin, dans chaque file de la voie).
+  début, fin, dans chaque file de la voie). Elle est rangée **dans le monde** (`WorldCells`),
+  pas dans l'état du nœud du système, pour la même raison que les voies : le nœud de plan et le
+  nœud de frontière du pas suivant doivent la lire.
 
 Le nombre de voies suit le nombre de participants lu au démarrage ; une voie de plus est créée
 (et comptée par C-2) quand la règle des workers en ajoute un, puis gardée. Une tâche emprunte
@@ -644,7 +702,7 @@ fois) ; chaque file garde sa capacité (`FrameBuffer`, `recycle` à l'applicatio
 lot.** La clé d'un enregistrement est `(rang du système dans le graphe, rang du bloc dans le
 plan du système, ligne dans le bloc, rang de l'enregistrement pour cette ligne)` — la clé que
 `ordonnanceur.md` §3.18 écrit « rang du nœud, rang du bloc, rang dans la tâche ». La ligne est
-celle que la tâche traitait quand elle a enregistré : le paramètre `Deferred` ne s'obtient que
+celle que la tâche traitait quand elle a enregistré : le paramètre `DeferredWriter` ne s'obtient que
 par la vue d'un bloc ou d'une ligne, qui la connaît ; un système à un seul élément (sans
 requête) a un seul bloc et la ligne zéro. Le nœud de plan lit les cases de la sortie rangée
 **dans l'ordre des blocs**, et dans chaque case les enregistrements dans l'ordre où la tâche
@@ -652,6 +710,25 @@ les a écrits : il n'y a **rien à trier ni à fusionner**. Une tâche écrit le
 d'un bloc dans l'ordre de ses lignes ; si elle s'en écarte (une boucle à rebours), sa case le
 note et ce bloc se trie avant l'application (tri par paquets sur la clé, dans l'arène de
 tâche).
+
+**Les commandes qu'un système envoie, et ce que lit la frontière du pas suivant.**
+`DeferredWriter::send::<C>(args)` range `args` dans la file de `C` de la voie du participant, et
+note sa place dans la case du bloc en cours, comme un enregistrement de structure ; la clé est
+la même (rang du système, rang de bloc, ligne dans le bloc, rang de l'enregistrement), donc les
+commandes et les changements d'un même système gardent leur ordre relatif. Le point
+d'application qui suit le système **ne touche pas** aux files de commandes : il rejoue la
+structure et laisse les commandes en place. Au **nœud 1 du pas suivant** (frontière, exclusif),
+`World::drain_sent_commands(sink)` parcourt les systèmes par rang, puis leurs cases dans l'ordre
+des blocs, et pour chaque commande appelle la fonction de vidage monomorphisée de `C`, inscrite à
+la déclaration de la commande (`commandes.md`), avec `&C::Args` : elle exécute la commande sur
+`&mut World`, sans sérialisation et sans effacement de type par valeur. Puis les files se
+vident sans rendre leur capacité. Une commande qu'un système n'a pas le droit d'envoyer (par
+exemple `setting.*`, tour d'accord, point 5) est refusée **à la compilation** : la déclaration de
+la commande porte une constante « envoyable par un système », et `send` la vérifie par une
+assertion évaluée à la compilation (bloc `const`, stable depuis Rust 1.79) ; l'erreur montre la
+règle et l'appel fautif, avec le type de la commande.
+Ainsi toutes les commandes envoyées au pas k sont appliquées au nœud 1 du pas k+1, avant les
+commandes des surfaces, dans un ordre qui ne dépend ni des workers ni du découpage.
 
 **Invariance : le monde est le même quelle que soit la machine** (point A2). La clé ne
 contient ni le worker, ni le rang du lot : le regroupement des blocs en lots, et qui prend
@@ -748,17 +825,52 @@ types (P7).
 `exclusive`, le chargement — `World::spawn_now`, `insert_now`, `despawn_now` changent la structure
 tout de suite, sans tampon : rien d'autre ne tourne.
 
-**Chargement en masse sous budget (EX-31, pour `scene.md`).** `SpawnBatch` crée d'un coup
-N entités d'un même archétype en remplissant les colonnes par tranches, magasin par magasin ;
-il s'applique dans la barrière de frontière, en plusieurs pas si besoin, sous un budget qui est
-une **fraction de la durée nominale du pas** (`ecs.apply.batch_budget_fraction`, `frame.md`
-donne la durée), sans jamais couper une entité. L'ordre de mise en place et ce qui se voit
-pendant le chargement sont à `scene.md`.
+**Chargement en masse sous budget (EX-31, pour `scene.md` §3.11, §3.12).** Un `SpawnBatch` se
+remplit **hors de la frame** (travail de fond du chargeur), puis s'applique dans un nœud
+exclusif qui tient le monde — le nœud de frontière (`frame.md` §3.7, 1e) ou un nœud du lot de
+service (`frame.md` §3.8) —, en plusieurs pas si besoin. Ce qu'il porte :
+
+- des **sections**, une par archétype : l'ensemble trié des types, et une **colonne détachée**
+  par type (ci-dessous), remplie par copie de lignes ;
+- les **handles** des entités, réservés d'avance en bloc (§3.3, `reserve_entities`), une par
+  ligne de section ; ou, à défaut, des handles pris à l'application, et alors les références
+  entre objets du lot s'écrivent comme une **liste de références locales** (`set_local_ref` :
+  ligne, champ, ligne visée du lot), posées à l'application par la réflexion (genre
+  `entity_ref`), comme `set_ref` pour une entité en attente ;
+- une **table des groupes** : chaque groupe est une suite de plages (section, première ligne,
+  nombre de lignes), dans l'ordre où elles s'appliquent (parents avant enfants). Un groupe — un
+  objet et son sous-arbre, ou un ensemble que la scène déclare — **ne se coupe jamais**.
+
+Application : `World::spawn_batch(&mut batch, budget)` applique des groupes entiers tant que le
+budget n'est pas atteint (une lecture d'horloge par groupe), et rend où il s'est arrêté. Le
+budget est une **fraction de la durée nominale du pas** (`ecs.apply.batch_budget_fraction`,
+`frame.md` donne la durée), jamais une durée fixe. Un groupe plus gros que le budget s'applique
+entier, seul dans son pas, et se compte (`ecs.apply.oversized_groups`, dans `world.status`) :
+la scène sait ainsi qu'elle doit couper ses groupes autrement. Pour chaque plage, les lignes
+sont **déplacées** des colonnes détachées vers les blocs de l'archétype (une copie de tranche
+par type, sans conversion par valeur) ; les entités reçoivent leur place dans la table, le
+journal de structure et la table de hiérarchie sont tenus comme à un point d'application ; les
+lignes sont marquées ajoutées. L'ordre de mise en place et ce qui se voit pendant le chargement
+sont à `scene.md`.
+
+**La colonne détachée** (`scene.md` attente 1). Une colonne typée d'un type de composant, **hors
+de tout archétype**, créée depuis la déclaration du composant (`ComponentDecl::detached`, comme
+`erased` crée un magasin), derrière le trait `DetachedColumn` : pousser une valeur depuis
+`&dyn Reflect` (conversion vérifiée, bornes vérifiées), lire et écrire une ligne par la
+réflexion, retirer par échange, **copier des lignes** vers une autre colonne détachée du même
+type (dont celles d'un `SpawnBatch`). Le document de la scène y range les valeurs de ses objets :
+une allocation par colonne, pas par valeur, et aucune conversion par valeur à la projection. La
+copie est monomorphisée par type (une copie de tranche pour un type `Copy`, `clone` ligne à ligne
+sinon) ; c'est pourquoi la dérivation exige `Clone` pour un composant de rôle `authored`
+(`scene.md` attente 7), avec un message lisible (`#[diagnostic::on_unimplemented]`). Un
+composant `runtime` ou `derived` a aussi sa colonne détachée (un jeu peut charger en masse ses
+propres composants), mais sans `Clone` exigé : on y pousse et on en déplace, et sa copie rend
+`EcsError::NotCopyable`.
 
 ### 3.9 Les systèmes, leurs accès, et l'accès au monde depuis les tâches
 
 **Déclarer un système.** Un système est une fonction annotée par `#[system]` ; ses paramètres
-sont de vrais types du moteur : `Query<'w, D, F>`, `Res<T>`, `ResMut<T>`, `Deferred`,
+sont de vrais types du moteur : `Query<'w, D, F>`, `Res<T>`, `ResMut<T>`, `DeferredWriter`,
 `EventReader<E>`, `EventWriter<E>`, `WakeAt`, ou une structure qui dérive `SystemParams` (un
 regroupement de paramètres). La macro ne lit pas la signature pour en deviner les accès :
 elle génère un appel au trait `SystemParam` de chaque paramètre, qui écrit ses accès dans la
@@ -798,7 +910,8 @@ minimale de lot : un bloc est déjà taillé pour le cache (§3.5), et rien dans
 combien de blocs valent la peine d'être volés. Ce qu'il sait et peut donner, sans l'exiger :
 le **nombre de lignes occupées** du plan (les derniers blocs d'un archétype sont partiels), qui
 estime le coût d'un bloc mieux que leur nombre seul ; l'ordonnanceur s'en sert ou non pour son
-`tasks.min_blocks_per_batch` `[à accorder avec ordonnanceur.md : un champ facultatif du plan]`.
+`tasks.min_blocks_per_batch` (proposé à `ordonnanceur.md` dans le tour d'accord ; rien ici n'en
+dépend).
 
 **Réduire en parallèle : ce que l'auteur peut utiliser, et ce que le socle utilise.** Le contrat
 de `ordonnanceur.md` §3.18 entre dans la documentation de `Query` et de `ReduceInOrder` :
@@ -813,8 +926,8 @@ nœuds du socle :
 |------|-------------------------------|----------|
 | systèmes `Structural` | leurs enregistrements différés et arguments de commandes | voies par participant (rangement) + `BlockOutput` (où sont les enregistrements de chaque bloc) : l'ordre vient des cases (§3.8) |
 | propagation du placement (§3.12) | le placement global, écrit en place dans les blocs ; la liste des arbres sales à reprendre au niveau suivant ; le nombre de lignes recalculées | la liste : `BlockOutput` (une case par bloc de la table de hiérarchie, lue dans l'ordre) ; le nombre : `WorkerLocal<u64>` (somme d'entiers) |
-| extraction vers le rendu (`frame.md` §3.9) | le nombre de lignes marquées de chaque bloc, puis les lignes copiées | `BlockOutput<u32>` : le nœud suivant fait la somme préfixe **dans l'ordre des blocs** et donne à chaque bloc sa place dans le tampon de sortie ; le tampon est donc rangé de la même façon à 1 ou à 64 workers |
-| bilan du pas | « quelque chose a changé ? », la plus proche échéance (`WakeAt`) | **ni l'un ni l'autre** : le bilan est un nœud exclusif qui lit le monde (`&mut`) — les versions de type (§3.6) et la file des échéances, ressource du monde ; s'il faut un jour un minimum calculé en parallèle, c'est un minimum d'entiers (numéro de pas) par `WorkerLocal` |
+| extraction vers le rendu (`frame.md` §3.9, nœud 9 ; nœud de `frame.md`, pas de ce design) | les enregistrements des lignes marquées de chaque bloc | le `BlockOutput` du nœud de publication, une case par bloc ; le bilan échange chaque case contre une voie de l'emplacement de frame, dans l'ordre des blocs : rien à compter d'avance, rien à additionner (la somme préfixe de la passe précédente disparaît) |
+| bilan du pas | « le pas a-t-il écrit ? », la plus proche échéance (`WakeAt`) | **ni l'un ni l'autre** : le bilan est un nœud exclusif qui appelle `World::written_in` (§3.6) et lit la file des échéances, ressource du monde ; s'il faut un jour un minimum calculé en parallèle, c'est un minimum d'entiers (numéro de pas) par `WorkerLocal` |
 | statistiques de nœud (lignes vues, blocs sautés) | compteurs | `WorkerLocal<u64>` |
 
 **Écrire un système, vu par l'auteur d'un jeu** (contestation B9). Parce que les paramètres sont
@@ -837,7 +950,8 @@ déclarative de quatre lignes) ; `SystemParam` n'a pas d'implémentation sur des
 banc annoncé `bench/macros-expansion`.
 
 **Qui fait quoi** — direction R1 de l'agent qui conduit le chantier, acceptée par
-`ordonnanceur.md` (§3.7, §3.8) `[à accorder avec frame.md : la suite des barrières d'un pas]` :
+`ordonnanceur.md` (§3.7, §3.8) ; la suite des barrières d'un pas est celle de `frame.md` §3.7
+(tour d'accord, point 1 ; §5 ici) :
 
 | Rôle | Qui |
 |------|-----|
@@ -894,10 +1008,24 @@ appartient à un module : elle est créée par son `start` et rendue par son `st
 peut être déclarée `changes_every_step` (l'horloge du pas de `frame.md`) : la lire rend le
 système « à chaque pas » (§3.6).
 
+**Les réglages, vus du monde** (`reglages.md` §3.9, §4 ; tour d'accord, point 8). `t3dd_settings`
+ne dépend pas de `t3dd_ecs` : il déclare le trait `SettingsPublisher` (`apply_delta(&mut self,
+delta: &mut TrackDelta)`), que **le monde implémente**. Chaque ensemble de réglages qu'un
+système du monde lit est une ressource du monde (sa **copie publiée**), insérée à
+l'installation de son module (lot de service). Une version de réglages prête est appliquée à
+l'**étape 1c** du pas, dans le nœud de frontière (exclusif) : `apply_delta` écrit les champs
+changés de chaque copie par `field_mut` (réflexion), pose la version de type de la ressource à la
+version du nœud de frontière — ce qui réveille, et seulement eux, les systèmes réactifs qui la
+lisent —, et rend les anciens textes dans le delta pour qu'ils repartent hors de la frame. Aucune
+résolution, aucune recherche par nom à cet endroit : le delta est déjà rangé par ressource et par
+rang de champ. Un système qui veut écrire un réglage ne le peut pas par son `DeferredWriter` :
+`setting.*` y est refusé, avec le nom de la commande (tour d'accord, point 5).
+
 **Événements (EX-11, Q-7).** Un type d'événement (`#[derive(Event)]`, taille fixe conseillée)
 a, par monde, deux files tournantes (`FrameBuffer`, capacité gardée). Un système qui émet
 écrit dans sa voie (même clé d'ordre que les changements différés, §3.8) ; au nœud de plan,
-les voies sont fusionnées dans la file courante, dans l'ordre de la clé. Un lecteur garde son
+les voies sont recopiées dans la file courante, dans l'ordre de la clé (cases rangées dans
+l'ordre des blocs). Un lecteur garde son
 curseur : il voit chaque événement une fois, à partir du nœud qui suit le point d'application
 où il a été rangé, jusqu'à la fin du pas suivant ; au-delà, il est perdu et le
 lecteur le sait (compteur de pertes). Coût par émission : une écriture dans un tampon de la
@@ -981,7 +1109,13 @@ géométrie l'exige, au lieu d'un objet faussement tourné ou étiré dans le ma
 l'interpolation et la publication (`frame.md` §3.9), une matrice sans cisaillement (colonnes
 orthogonales, à la tolérance du réglage `ecs.spatial.shear_tolerance`) se publie en position,
 rotation et échelle, exactes ; une matrice cisaillée se publie telle quelle, avec un drapeau,
-et s'interpole colonne par colonne `[à accorder avec frame.md]`.
+et s'interpole colonne par colonne. `frame.md` §3.9 publie, lui, position, rotation et échelle
+(64 octets) : une matrice cisaillée publiée telle quelle demande une forme d'enregistrement de
+plus, qui ne tient pas dans ses 64 octets. Tranché ici pour P1, sans rien changer à sa taille :
+une ligne cisaillée se publie par la décomposition la plus proche (rotation et échelle tirées de la
+décomposition polaire de la matrice), avec un bit « cisaillé » dans le champ de drapeaux de
+l'enregistrement, et se compte (`ecs.spatial.sheared_rows`, dans `world.status`) ; la forme
+matrice exacte de l'enregistrement est au design du rendu (P3), qui lira ce bit.
 
 **Téléportation** (`frame.md` §3.9). Un saut voulu (réapparition, chargement) se marque par un
 bit de commutateur du magasin de `Placement`, posé par `Mut<Placement>::mark_jump()` ou par la
@@ -989,7 +1123,13 @@ commande qui pose une position ; l'extraction le lit avec la ligne et l'efface a
 publication. Rien de plus par ligne que ce bit.
 
 **La propagation** (contestations B4 et EX-6, EX-10) est un système du socle, sur changement,
-placé par `frame.md` après la simulation et avant la publication `[à accorder avec frame.md]`.
+de la phase **`react`** de `frame.md` §3.7 (nœud 7) : après le point d'application de
+`simulate`, donc elle voit les rattachements, créations et destructions du pas, et avant la
+publication. Elle écrit `GlobalPlacement` par **`set_if_changed`** (ou la tranche suivie, qui
+compare de même) : une ligne n'est marquée que si sa valeur change vraiment, quelle que soit la
+façon dont le jeu a écrit `Placement` (tranche entière ou ligne à ligne). L'extraction, qui lit
+les marques de `GlobalPlacement`, ne copie donc que ce qui a bougé (`frame.md` §3.9) ; le coût
+est une comparaison de 64 octets par ligne recalculée, sans branche dans la tranche suivie.
 Elle ne parcourt **pas** les listes chaînées : par nœud, un lien suivi coûte une lecture par
 handle (quatre accès dépendants) plus une lecture de `Placement` au hasard ; une foule de
 10 000 personnages qui portent chacun 20 entités attachées, tous en mouvement, ferait 200 000
@@ -999,8 +1139,8 @@ Elle s'appuie sur une **table de hiérarchie en ordre de parcours**, tenue par l
 
 - par arbre (une racine et ses descendants), un segment contigu de lignes
   `{ entité, rang du parent dans le segment, archétype, ligne }`, parents avant enfants ;
-- tenue au point d'application : un rattachement ou un détachement reconstruit les segments
-  des arbres touchés (coût proportionnel à leur taille, une fois, pas à chaque pas) ; les
+- tenue au point d'application de `simulate` (nœud « entités et journal ») : un rattachement
+  ou un détachement reconstruit les segments des arbres touchés (coût proportionnel à leur taille, une fois, pas à chaque pas) ; les
   segments vivent dans des blocs, comme les colonnes ;
 - l'archétype et la ligne y sont tenus à jour par le nœud « entités et journal » quand une
   entité change de place (déplacement ou échange).
@@ -1046,7 +1186,7 @@ mécanisme (`NET-F1`).
 | Besoin de P9 | Ce que le monde porte dès P1 |
 |--------------|------------------------------|
 | ce qui est répliqué (EX-24, Q-1) | `replicated` sur la déclaration du composant, dérogation par champ (`#[reflect(replicate = false)]`), et le **nom d'un réglage de quantification** par champ (`#[reflect(quantize = "net.position")]`) : la précision est un réglage, pas une constante (EX-27) |
-| ce qui a changé, par destinataire (EX-25, Q-2, Q-16, Q-17) | marques de ligne (§3.6) comparées à la **dernière version acquittée** par chaque destinataire ; masque par champ calculé à l'envoi, sur les seules lignes marquées ; journal de structure gardé sur `ecs.log.retained_sim_ms` de temps simulé ; un destinataire plus ancien que la fenêtre reçoit un état complet |
+| ce qui a changé, par destinataire (EX-25, Q-2, Q-16, Q-17) | marques de ligne (§3.6) comparées à la **dernière version acquittée** par chaque destinataire ; masque par champ calculé à l'envoi, sur les seules lignes marquées ; journal de structure gardé sur `ecs.log.retained_ticks` pas ; un destinataire plus ancien que la fenêtre reçoit un état complet |
 | identité réseau (EX-22) | `NetIdentity` (64 bits) posé par P9, et son index ; pour une entité venue d'un document, dérivée de son `StableId`, donc la même sur toutes les machines sans échange ; un handle de session ne circule jamais sur le réseau |
 | autorité (EX-23) | `Authority { owner: MachineId }` sur l'entité, et une petite table de dérogations par type de composant, en données ; le monde ne l'impose pas (P9 refuse une écriture non autorisée à l'arrivée) |
 | atomicité (EX-26) | ce qui arrive pour une entité s'applique au même point d'application ; un **groupe** déclaré d'entités (`ReplicationGroup`) s'applique au même point ; une référence pas encore résolue (handle d'une entité pas encore reçue) reste en attente dans le champ, le reste s'applique |
@@ -1077,7 +1217,7 @@ cinq consommateurs, sans seconde dérivation :
 | Niveau | Contenu | Présent |
 |--------|---------|---------|
 | exécution | nom stable, version, alias, genre (structure, énumération, n-uplet, valeur opaque), champs : nom, genre de valeur, bornes, longueur, motif, unité, drapeaux (`saved`, `replicated`, `read_only`, `entity_ref`, `world_position`), défaut, empreinte de forme | partout, jeu livré compris (sauvegarde, réseau, commandes) |
-| textes | documentation de chaque type et de chaque champ, titre, catégorie, indications d'éditeur | seulement si la feature `descriptions` de `t3dd_reflect` est active : éditeur, outils, hôtes de développement ; un jeu livré ne l'a que si son projet le demande (par exemple pour piloter le jeu livré par `link` avec des schémas documentés) `[à accorder avec commandes.md]` |
+| textes | documentation de chaque type et de chaque champ, titre, catégorie, indications d'éditeur | seulement si la feature `descriptions` de `t3dd_reflect` est active : éditeur, outils, hôtes de développement ; un jeu livré ne l'a que si son projet le demande (par exemple pour piloter le jeu livré par `link` avec des schémas documentés) ; accepté par `commandes.md` (son catalogue dit `texts: "absent"`) |
 
 **L'accès aux valeurs, en Rust sûr.** Le trait `Reflect` (objet de trait, `Any` comme
 super-trait) offre : la description, la lecture et l'écriture d'un champ par rang
@@ -1100,9 +1240,14 @@ commentaires `///`, gardés seulement au niveau « textes ».
 **Noms et versions (EX-25, pour `scene.md`).** Le nom stable d'un type est `module.nom` en
 `snake_case` ; un renommage garde l'ancien nom en alias, consulté seulement quand un nom
 lu est inconnu : une construction qui n'ouvre que des documents à jour ne paie rien. Chaque
-type porte une **version** (entier, posée par l'auteur) et une **empreinte de forme**
-calculée à la compilation à partir des noms et genres de ses champs : un test refuse une
-empreinte qui change sans que la version change (la migration elle-même est à `scene.md`).
+type porte une **version** (entier, posée par l'auteur) et une **forme** calculée à la
+compilation : pour chaque champ, son nom, ses alias et son genre, plus une empreinte du tout. Le
+contrôle (un test qui compare à la forme enregistrée dans le dépôt) refuse ce qui est
+dangereux, et seulement cela (accord avec `scene.md` §3.5) : un champ **existant** — retrouvé par
+son nom ou un alias — dont le **genre** ou l'**unité** change sans que la version change (le sens, lui, ne se voit pas : c'est à l'auteur). Ajouter ou retirer un
+champ, ajouter une variante, renommer avec un alias passent sans version : la scène remplit un
+champ ajouté par le défaut actuel et garde un champ retiré comme inconnu. La migration elle-même
+est à `scene.md`.
 
 **Les types fournis** : entiers, flottants, booléen, `String`, `Option<T>`, `Vec<T>`,
 tableaux, énumérations sans et avec données ; `NameId`, `StableId`, `Nanos` (`core.md`) ;
@@ -1114,45 +1259,77 @@ Trois voies :
 
 | Voie | Ce qu'elle donne | Ce qu'elle coûte |
 |------|------------------|------------------|
-| **(c) recommandée** — garder les formats de `serde` (`serde_json` pour les commandes, le format des fichiers de réglages, celui du texte de la scène) comme **lecteurs et écrivains**, pilotés par la réflexion : `Serialize` pour une valeur réfléchie et `DeserializeSeed` qui remplit une valeur réfléchie (construite depuis son défaut) champ par champ, **écrits une fois** dans `t3dd_reflect` (feature `serde`), sans aucune dérivation `serde` sur nos types | une seule source des noms, des bornes et des champs inconnus (refusés pour une commande ; pour la scène, la graine peut les garder dans un réceptacle, au choix de `scene.md`) ; des lecteurs éprouvés ; rien à écrire par format ni par type | un appel indirect par champ (lecture hors des frames : commandes, fichiers) ; `serde` sans dérivation dans `t3dd_reflect` (`serde` 1.0.229 tire seulement `serde_core`, licences contrôlées : ok) ; les messages d'erreur sont écrits une fois, avec le chemin du champ et la plage admise. Essai D (§10) : aller-retour JSON exact, valeur hors bornes et champ inconnu refusés, sans dérivation |
+| **(c) retenue** — garder des analyseurs éprouvés pour la syntaxe (`serde_json` pour les commandes, `toml_edit` pour les réglages, `toml_parser` pour la scène), et **un seul lecteur et un seul écrivain du sens**, pilotés par la réflexion, **écrits une fois** dans `t3dd_reflect` (ci-dessous : lecteur à événements, adaptateurs `serde` en option), sans aucune dérivation `serde` sur nos types | une seule source des noms, des bornes et des champs inconnus (refusés pour une commande ; pour la scène, la graine peut les garder dans un réceptacle, au choix de `scene.md`) ; des lecteurs éprouvés ; rien à écrire par format ni par type | un appel indirect par champ (lecture hors des frames : commandes, fichiers) ; `serde` sans dérivation dans `t3dd_reflect` (`serde` 1.0.229 tire seulement `serde_core`, licences contrôlées : ok) ; les messages d'erreur sont écrits une fois, avec le chemin du champ et la plage admise. Essai D (§10) : aller-retour JSON exact, valeur hors bornes et champ inconnu refusés, sans dérivation |
 | (a) un lecteur et un écrivain JSON à nous, pilotés par la réflexion | une seule dérivation | réécrire un lecteur JSON, puis un par format (réglages, scène) |
 | (b) garder la dérivation `serde` à côté | rien à écrire | deux dérivations par type qui peuvent diverger ; un test `reflect_names_match_serde` ; deux coûts de compilation |
 
-Proposée à `commandes.md` (arguments et résultats), `reglages.md` (fichiers de réglages) et
-`scene.md` (texte de la scène). **`commandes.md` l'a retenue** (sa troisième passe, §3.3.1) :
-`serde_json` lit et écrit, piloté par la réflexion, sans dérivation `serde` sur nos types
-`[à accorder avec reglages.md et scene.md]`. Ce qu'il demande, et ce que ce design donne :
+**Retenue** (tour d'accord, point 6) : aucune dérivation `serde` sur nos types ; **un seul
+lecteur de valeurs et un seul écrivain, pilotés par la réflexion, dans `t3dd_reflect`** ;
+`t3dd_command` (JSON par `serde_json`), `t3dd_settings` (TOML par `toml_edit`) et `t3dd_scene`
+(TOML en flux par `toml_parser`) l'emploient.
+
+**Un lecteur à événements, deux entrées.** Les trois formats n'arrivent pas sous la même forme :
+`serde_json` pilote un visiteur `serde` ; `toml_parser` 1.1.5 est un analyseur « qui pousse » des
+événements avec leur empan, sans arbre ni `serde` (sa documentation :
+https://docs.rs/toml_parser/latest/toml_parser/) ; `toml_edit` 0.25.19 rend un arbre dont chaque
+valeur garde sa position (et n'offre `serde` que par une option, qui tire `serde_core` et
+`serde_spanned` : https://docs.rs/crate/toml_edit/latest/features). Le cœur est donc un **lecteur à
+événements**, sans `serde` :
+
+| Pièce | Où | Ce qu'elle fait | Qui l'emploie |
+|-------|----|-----------------|---------------|
+| `ReflectReader` | `t3dd_reflect`, toujours | remplit une `&mut dyn Reflect` (partie de sa valeur de départ) à partir d'**événements de valeur** : début et fin de table, clé, début et fin de liste, scalaire avec son genre (entier, flottant, booléen, texte) et son **empan** dans le texte. Typage strict (un texte n'est jamais un nombre, un flottant jamais un entier), bornes, longueurs et motifs vérifiés pendant la lecture, une seule passe ; noms de champ et de variante, puis leurs **alias** seulement si le nom est inconnu ; champs inconnus refusés, ou gardés selon l'appelant : le lecteur saute alors la valeur et rend au réceptacle de l'appelant le chemin du champ et l'**empan de toute la valeur**, dont l'appelant tire le **texte d'origine** (`scene.md` §3.4 : l'écrivain le remet à l'identique). Ni nom de structure réservé ni `serde_spanned` : les événements portent déjà les empans. Chaque erreur donne le chemin du champ (`/spawn/count`), la plage admise et l'empan | `t3dd_scene` (événements de `toml_parser`, en flux, sans arbre) ; `t3dd_settings` (parcours de l'arbre de `toml_edit`, positions comprises) |
+| `ReflectSeed` | `t3dd_reflect`, option `serde` | adaptateur : un `serde::de::DeserializeSeed` qui traduit les appels du visiteur `serde` en événements pour `ReflectReader` ; les erreurs sont les mêmes, plus la ligne et la colonne de `serde_json` | `t3dd_command` (JSON) |
+| écrivain : `Reflect::visit` et `ValueVisitor` | `t3dd_reflect`, toujours | parcourt une valeur, champ par champ, dans l'ordre de déclaration, avec les noms stables | `t3dd_scene` et `t3dd_settings` écrivent leur TOML par ce parcours (`toml_writer`, `toml_edit`) |
+| `ReflectSer` | `t3dd_reflect`, option `serde` | adaptateur : `serde::Serialize` pour une `&dyn Reflect`, au-dessus du même parcours | `t3dd_command` (résultats JSON) |
+
+L'option `serde` n'expose que ces deux adaptateurs et la conversion de `ReflectError` en erreur
+`serde` ; elle tire `serde` 1.0.229 sans dérivation (qui ne tire que `serde_core`). `t3dd_settings`
+et `t3dd_scene` n'ont pas besoin de `serde` du tout. Deux couches de syntaxe TOML coexistent
+(`toml_edit` pour les réglages, qui réécrit un fichier en gardant sa forme ; `toml_parser` seul
+pour la scène, en flux) et partagent le même analyseur de base (`toml_edit` lit par
+`toml_parser`) : le point 6 du tour d'accord l'admet ; chacun dit pourquoi dans son design.
+
+**Les alias sur les variantes d'énumération** (`scene.md` attente 4) : `#[reflect(alias("ancien"))]`
+se pose aussi sur une variante ; `VariantDesc` porte ses alias ; le lecteur ne les consulte que si
+le nom lu est inconnu, comme pour les champs et les types (EX-25).
+
+**Ce que `commandes.md` demande en plus, et ce que ce design donne :**
 
 - **une valeur de départ pour tout type d'argument** : `TypeDesc::default_value` (§4). Elle
   est facultative en général (un handle d'entité n'a pas de défaut qui ait un sens) ; la
   dérivation la remplit quand le type implémente `Default` ou quand chaque champ a un
   `#[reflect(default = …)]` ou un type qui en a une. Un type sans valeur de départ ne peut
   pas servir d'argument : c'est l'enregistrement de la commande qui le refuse, en nommant le
-  champ fautif, avant tout démarrage (`commandes.md` y ajoute sa vérification de dérivation) ;
+  champ fautif, avant tout démarrage ;
 - **`field_mut` par rang pour tout type d'argument** : déjà dans le trait `Reflect`, pour
   tout type dérivé ; les types fournis (`Option`, `Vec`, tableaux, énumérations) l'ont aussi,
   par rang d'élément ou de variante ;
-- **un seul endroit pour la graine et l'écrivain** : `ReflectSeed` et `ReflectSer` sont
-  écrits une fois, dans `t3dd_reflect` (feature `serde`) ; `t3dd_command` les emploie au lieu
-  d'écrire les siens, ce qui garde les messages d'erreur (chemin du champ, plage admise)
-  identiques pour les commandes, les réglages et la scène `[à accorder avec commandes.md :
-  son §3.3.1 place la graine dans `t3dd_command`]`.
+- **un seul endroit pour la graine et l'écrivain** : `t3dd_reflect`, tranché par le tour
+  d'accord ; `t3dd_command` n'écrit pas les siens.
 
 ### 3.15 Ce que le monde fournit à `scene.md`, et ce qu'il lui laisse
 
 | `scene.md` aura besoin de | Ce design le fournit | Où |
 |---------------------------|----------------------|-----|
 | retrouver un type de composant par le nom écrit dans un document, même ancien | registre par nom stable, alias, version et empreinte de forme de chaque type ; module propriétaire, pour nommer un module absent | §3.4, §3.14 |
-| créer et lire un composant sans connaître son type à la compilation | `World::insert_reflected(entity, key, &dyn Reflect)` et `read_reflected(entity, key)` (une valeur réfléchie empruntée), avec l'accès exclusif ; `World::type_by_name` (nom stable, alias, module absent nommé) ; valeurs construites depuis le défaut du type puis remplies champ par champ | §3.14, §4 |
+| créer et lire un composant sans connaître son type à la compilation | `World::insert_reflected(entity, key, &dyn Reflect)` — qui **marque la ligne changée** à la version du nœud qui l'appelle, comme toute écriture (attente 8) — et `read_reflected(entity, key)` (une valeur réfléchie empruntée), avec l'accès exclusif ; `World::type_by_name` (nom stable, alias, module absent nommé par le préfixe du nom) ; valeurs construites depuis le défaut du type puis remplies champ par champ | §3.4, §3.14, §4 |
+| ranger les valeurs du document sans une allocation par valeur, et les projeter sans conversion par valeur (attente 1) | colonne détachée par type (`DetachedColumn`), hors archétype, qui copie des lignes vers une autre colonne détachée, dont celles d'un `SpawnBatch` ; `Clone` exigé des composants `authored` (attente 7) | §3.8 |
+| réserver les handles de tous les objets avant la création, pour remplir les références (`scene.md` §3.11) | `World::reserve_entities`, dans un nœud exclusif (frontière ou lot de service) : de vrais `EntityRef`, connus d'avance, dans un ordre déterministe ; `EcsError::Reserved` tant que l'entité n'est pas créée | §3.3 |
+| une référence pendante (attente 3) | `EntityRef::DANGLING`, toujours `Stale` | §3.3 |
+| un lien vers un objet d'un autre document (attente 5) | `ObjectLink { document, object }`, type du socle | §3.3 |
+| des identités qui ne s'écrasent pas (attente 6) | l'index des identités stables refuse une identité présente (`IdentityTaken`, ou ajout retiré et signalé pour un changement différé) | §3.3 |
 | retrouver une entité par son identité de document | composant `StableIdentity` et son index | §3.3 |
 | un nom lisible séparé de l'identité (Q-22) | composant `Name` | §3.3 |
 | la hiérarchie et le placement | `ChildOf`, `HierarchyLinks`, `Placement`, `GlobalPlacement` | §3.12 |
-| charger beaucoup d'entités sans bloquer la frame (EX-31) | `SpawnBatch`, appliqué dans la barrière de frontière sous un budget en fraction du pas | §3.8 |
+| charger beaucoup d'entités sans bloquer la frame (EX-31 ; attente 2) | `SpawnBatch` : sections par archétype en colonnes détachées, handles réservés en bloc, **groupes jamais coupés** ; appliqué dans un nœud exclusif (frontière ou lot de service) sous un budget en fraction du pas ; un groupe trop gros est appliqué entier et compté | §3.8 |
 | savoir ce qui a changé dans le monde pour mettre le document à jour (jeu dans l'éditeur, enregistrement incrémental) | marques de ligne par composant et journal de structure, par version | §3.6 |
 | savoir ce qui s'enregistre | le rôle de chaque type (`authored` seulement) et le drapeau `saved` de chaque champ | §3.2, §3.14 |
 | remapper les références entre entités à l'enregistrement et au chargement | champs de genre `entity_ref` décrits par la réflexion | §3.14 |
 | vérifier qu'un monde rechargé est le même | empreinte de **contenu** (§3.16) : entités rangées par `StableIdentity`, composants par nom stable, références d'entité remplacées par l'identité stable de leur cible ; la même d'une construction et d'une machine à l'autre | §3.16 |
 | le défaut d'un type (EX-8, EX-24, Q-17) | `TypeDesc::default_value` | §3.14 |
+| relire un ancien nom de variante (EX-25 ; attente 4) | alias sur les variantes d'énumération | §3.14 |
+| lire et écrire le texte de la scène en flux | `ReflectReader` (événements de `toml_parser`, sans `serde`) et le parcours `visit` pour écrire | §3.14 |
 
 Ce que ce design **laisse** à `scene.md` : le format du document en source et sa forme
 textuelle ; les versions du document et leur migration (EX-21, EX-22) ; les renommages
@@ -1172,9 +1349,13 @@ commandes ne dépend pas du monde, §3.1) ; `t3dd_ecs` l'implémente pour `World
 monde y met : une conversion vers `&World` et `&mut World` (par `Any`), pour que les
 commandes `entity.*`, `component.*`, `world.*`, `system.*` de ce design reçoivent le vrai
 type ; les lectures par la réflexion pour les commandes d'autres domaines. `&World` est
-`Sync` (tous les magasins le sont) : plusieurs commandes de lecture peuvent tourner **en
-parallèle** dans la barrière de frontière (un nœud exclusif, §3.8), ce que `commandes.md` §5
-prévoit ; les écritures prennent `&mut World`, l'une après l'autre `[à accorder avec commandes.md : les méthodes du trait]`.
+`Sync` (tous les magasins le sont) : les commandes de lecture tournent **en parallèle** dans le
+nœud de lecture de la frontière (nœud 2 de `frame.md` §3.7, qui tient `WorldCells` et emprunte en
+partagé, sans attente) ; les écritures prennent `&mut World` dans le nœud 1, l'une après l'autre.
+L'accès à une ressource par son type passe par une **fermeture** (`with_resource`,
+`with_resource_mut`), et non par une référence rendue : une ressource vit dans une cellule à
+emprunt contrôlé que les nœuds tiennent aussi, et la garde d'emprunt doit vivre le temps de
+l'accès (§13, réponse à `commandes.md`).
 
 **Classes d'effet.** Les commandes de ce design agissent sur le **monde vivant** : leur
 classe est `control` (`commandes.md` §3.4 : « monde vivant en jeu ») ou `observe`. Modifier
@@ -1236,22 +1417,55 @@ pub struct FieldPath { /* fixed-size inline path: field indices */ }
 pub fn resolve_mut<'a>(root: &'a mut dyn Reflect, path: &FieldPath) -> Result<&'a mut dyn Reflect, ReflectError>;
 pub fn check_bounds(field: &FieldDesc, value: &dyn Reflect) -> Result<(), ReflectError>;
 pub enum ReflectError { TypeMismatch, NoSuchField, OutOfRange, TooLong, PatternMismatch, ReadOnly }
-#[cfg(feature = "serde")] pub struct ReflectSer<'a>(pub &'a dyn Reflect);              // impl serde::Serialize
-#[cfg(feature = "serde")] pub struct ReflectSeed<'a> { pub target: &'a mut dyn Reflect,   // impl serde::de::DeserializeSeed
-                                                       pub unknown: UnknownFields }       // Refuse, or Keep into a bag (scene.md)
+pub struct VariantDesc { pub name: &'static str, pub aliases: &'static [&'static str], pub fields: &'static [FieldDesc] }
+/// One reader of meaning for every format: fed value events, no serde needed (toml_parser, toml_edit).
+pub struct ReflectReader<'a> { /* target: &'a mut dyn Reflect, path stack, unknown-field policy */ }
+impl<'a> ReflectReader<'a> {
+    pub fn new(target: &'a mut dyn Reflect, unknown: UnknownFields<'a>) -> Self;  // Refuse | Keep(&mut dyn UnknownSink)
+    pub fn push(&mut self, event: ValueEvent<'_>, span: TextSpan) -> Result<(), ReadError>;  // path, range, span
+    pub fn finish(self) -> Result<(), ReadError>;
+}
+pub trait UnknownSink { fn keep(&mut self, path: &FieldPath, name: &str, value_span: TextSpan); }  // caller slices its text
+pub enum ValueEvent<'t> { TableStart, TableEnd, Key(&'t str), ListStart, ListEnd,
+                          Int(i64), Float(f64), Bool(bool), Text(&'t str) }
+#[cfg(feature = "serde")] pub struct ReflectSer<'a>(pub &'a dyn Reflect);              // impl serde::Serialize, over visit
+#[cfg(feature = "serde")] pub struct ReflectSeed<'a> { pub target: &'a mut dyn Reflect,   // impl serde::de::DeserializeSeed,
+                                                       pub unknown: UnknownFields }       // translates to ReflectReader events
 // t3dd_reflect_macros
 // #[derive(Reflect)] with #[reflect(name, version, alias, rename, skip, default, range, length,
 //                                   pattern, unit, replicate, quantize, read_only, editor(..))]
+// alias(..) is accepted on types, fields and enum variants
 
 // ---- t3dd_ecs ----
 t3dd_base::define_handle! { pub struct EntityRef; }
+impl EntityRef { pub const DANGLING: EntityRef; }   // index u32::MAX, never handed out: always Stale
 pub struct PendingEntity(/* rank in the writer's lane: no EntityRef until applied */);
+pub struct ObjectLink { pub document: StableId, pub object: StableId }   // reflected, kind object_link
 pub struct ComponentKey(u16);  pub struct ArchetypeId(u32);  pub struct WorldVersion(pub u64);
 pub enum Storage { Dense, Keyed }  pub enum Tracking { Rows, Chunks }  pub enum Role { Authored, Runtime, Derived }
 #[diagnostic::on_unimplemented(message = "`{Self}` is not a component", note = "derive `Component` on it")]
 pub trait Component: Reflect + Sized { const DECL: &'static ComponentDecl; }
 pub struct ComponentDecl { pub desc: &'static TypeDesc, pub storage: Storage, pub tracking: Tracking,
-                           pub toggle: bool, pub role: Role, pub replicated: bool, pub erased: fn() -> Box<dyn ErasedStore> }
+                           pub toggle: bool, pub role: Role, pub replicated: bool, pub erased: fn() -> Box<dyn ErasedStore>,
+                           pub detached: fn() -> Box<dyn DetachedColumn> }
+/// A typed column outside any archetype (scene documents, spawn batches).
+pub trait DetachedColumn: std::any::Any + Send + Sync {
+    fn push_reflected(&mut self, value: &dyn Reflect) -> Result<u32, EcsError>;
+    fn row(&self, row: u32) -> &dyn Reflect;
+    fn row_mut(&mut self, row: u32) -> &mut dyn Reflect;
+    fn swap_remove(&mut self, row: u32);
+    fn copy_rows_to(&self, rows: &[u32], dest: &mut dyn DetachedColumn) -> Result<(), EcsError>;  // NotCopyable unless Clone
+    fn len(&self) -> u32;
+}
+pub struct SpawnBatch { /* sections (archetype, one DetachedColumn per type), handles, group table */ }
+impl SpawnBatch {
+    pub fn section(&mut self, types: &[ComponentKey]) -> SectionId;
+    pub fn column(&mut self, section: SectionId, key: ComponentKey) -> &mut dyn DetachedColumn;
+    pub fn use_reserved(&mut self, section: SectionId, handles: &[EntityRef]);
+    pub fn group(&mut self, spans: &[(SectionId, u32, u32)]);   // never cut; applied in this order
+    pub fn set_local_ref(&mut self, section: SectionId, row: u32, key: ComponentKey, field: FieldPath, target: BatchRow);
+    // a reference to another row of this batch, written into the field at application (no EntityRef needed in advance)
+}
 pub struct ResourceDecl { pub desc: &'static TypeDesc, pub changes_every_step: bool, /* … */ }
 pub struct ComponentSet { pub module: &'static str, pub components: &'static [&'static ComponentDecl],
                           pub resources: &'static [&'static ResourceDecl], pub events: &'static [&'static EventDecl] }
@@ -1266,11 +1480,13 @@ impl World {
     pub fn despawn_now(&mut self, entity: EntityRef) -> Result<(), EcsError>;
     pub fn insert_reflected(&mut self, entity: EntityRef, key: ComponentKey, value: &dyn Reflect) -> Result<(), EcsError>;
     pub fn read_reflected(&self, entity: EntityRef, key: ComponentKey) -> Result<ReflectRef<'_>, EcsError>;
-    pub fn spawn_batch(&mut self, batch: &mut SpawnBatch, budget: NanoDuration) -> BatchProgress;
+    pub fn reserve_entities(&mut self, count: u32, out: &mut Vec<EntityRef>) -> Result<(), EcsError>;  // exclusive: deterministic
+    pub fn spawn_batch(&mut self, batch: &mut SpawnBatch, budget: StepFraction) -> BatchProgress;  // whole groups only
     pub fn find_stable(&self, id: StableId) -> Option<EntityRef>;
     pub fn type_by_name(&self, stable_name: &str) -> Result<ComponentKey, EcsError>;   // aliases, then ModuleAbsent
     pub fn fingerprint(&self, form: FingerprintForm) -> ContentHash;   // Layout | Content; by stable names
-    pub fn change_counter(&self) -> WorldVersion;                      // "did step k write anything?"
+    pub fn written_in(&self, step: VersionRange, executed: &NodeSet) -> bool;   // bilan: O(types written), no shared counter
+    pub fn drain_sent_commands(&mut self, sink: &mut dyn SentCommandSink);       // boundary of step k+1, key order
     pub fn status(&self) -> WorldStatus;
     pub fn trim(&mut self, scope: TrimScope, report: &mut TrimReport); // conductor's service point only
     // without a scheduler (tests, tools): the same nodes, one after the other, on this thread
@@ -1278,9 +1494,11 @@ impl World {
     pub fn apply_deferred_now(&mut self) -> Result<ApplyReport, EcsError>;
 }
 /// The nodes this design gives to the step graph (ordonnanceur.md: FrameTask; exclusive nodes per R1).
-pub fn apply_nodes(world: &World) -> ApplyNodes;   // plan (exclusive), one per store, entities and journal (exclusive)
-pub enum EcsError { Stale, NoComponent, UnknownType, ModuleAbsent { module: &'static str }, Reflect(ReflectError),
-                    Full, Busy, AccessConflict { system: &'static str, other: &'static str } }
+pub fn apply_nodes(world: &World, point: ApplyPoint) -> ApplyNodes;   // AfterSimulate | AfterReact: plan ▪, stores, entities ▪
+impl t3dd_settings::SettingsPublisher for World { /* step 1c: field_mut writes, type version, old texts moved out */ }
+pub enum EcsError { Stale, Reserved, NoComponent, UnknownType, ModuleAbsent { module: &'static str }, Reflect(ReflectError),
+                    IdentityTaken { existing: EntityRef }, NotCopyable, Full, Busy,
+                    AccessConflict { system: &'static str, other: &'static str } }
 
 /// Form B (§3.9): shared once per world; every borrow is checked and never waits.
 pub struct WorldCells { /* stores: [AtomicRefCell<Box<dyn ErasedStore>>], type versions, chunk cells,
@@ -1292,7 +1510,7 @@ pub trait ErasedStore: std::any::Any + Send + Sync {
     fn release_spare_chunks(&mut self, keep: usize) -> usize;
 }
 pub struct ComponentStore<T> { /* column_of_archetype, columns: Vec<Column<T>> */ }
-pub struct Mut<'a, T> { /* &'a mut T, &'a mut u32 row mark, version offset, &'a Cell<u32> marked-rows count */ }
+pub struct Mut<'a, T> { /* &'a mut T, &'a mut u32 row mark, version offset, &'a mut bool "store changed" for the task */ }
 impl<T> std::ops::DerefMut for Mut<'_, T> { /* marks the row only here */ }
 impl<T: PartialEq> Mut<'_, T> { pub fn set_if_changed(&mut self, value: T) -> bool; }
 impl Mut<'_, Placement> { pub fn mark_jump(&mut self); }                // teleport bit (frame.md §3.9)
@@ -1318,14 +1536,14 @@ impl<'w, D: QueryData, F: QueryFilter> Query<'w, D, F> {
 pub struct Res<'w, T>;  pub struct ResMut<'w, T>;  pub struct EventReader<'w, E>;  pub struct EventWriter<'w, E>;
 pub struct WakeAt<'w>;                                         // pose the step at which to be called back
 pub struct ReduceInOrder<'w, V>;                               // float sums, pairwise tree aligned on row rank (§3.8)
-pub struct Deferred<'w> { /* this participant's lane and this chunk's cell; obtained through a chunk or row view */ }
-impl Deferred<'_> {
+pub struct DeferredWriter<'w> { /* this participant's lane and this chunk's cell; obtained through a chunk or row view */ }
+impl DeferredWriter<'_> {
     pub fn spawn(&mut self, values: &mut dyn ComponentBundle) -> PendingEntity;
     pub fn despawn(&mut self, entity: EntityRef);
     pub fn insert<T: Component>(&mut self, target: EntityTarget, value: T);   // EntityRef or PendingEntity
     pub fn remove(&mut self, entity: EntityRef, key: ComponentKey);
     pub fn set_ref(&mut self, entity: EntityRef, field: FieldPath, pending: PendingEntity);
-    pub fn send<C: TypedCommand>(&mut self, args: C::Args);   // frame.md §3.7: same lane, same order
+    pub fn send<C: TypedCommand>(&mut self, args: C::Args);   // same lane, same key; const-checked: C sendable by systems
 }
 pub enum AccessKey { Component(ComponentKey), Resource(ResourceKey), Event(EventKey), Structural }
 pub enum AccessMode { Read, Write }
@@ -1378,22 +1596,29 @@ fn integrate_moves_only_moving_bodies() {
 
 ## 5. Modèle d'exécution
 
-Un pas est **un seul graphe** (forme R1, acceptée par `ordonnanceur.md` §3.8 ; la suite des
-barrières `[à accorder avec frame.md]`) ; le monde part dans le lot de simulation comme entrée
-possédée, par `run_graph_owned`, et revient avec lui par le port de fin, même en cas de faute
-(`frame.md` §3.6, `ordonnanceur.md` §3.8). Dans ce graphe :
+Un pas est **un seul graphe**, celui de `frame.md` §3.7 (forme R1, acceptée par
+`ordonnanceur.md` §3.8, tranchée par le tour d'accord) ; le monde part dans le lot de simulation
+comme entrée possédée, par `run_graph_owned`, et revient avec lui par le port de fin, même en cas
+de faute. **Qui fournit quoi** : `frame.md` le gabarit (phases `boundary`, `simulate`, `react`,
+`publish`, et ses nœuds 1, 2, 9, 10) ; ce design les **nœuds de systèmes** de chaque phase, avec
+leurs accès, et la **fabrique des nœuds d'application** (`apply_nodes(world, point)`, une suite
+plan ▪ → un nœud par magasin → entités et journal ▪ par point d'application) ; `ordonnanceur.md`
+compile et exécute. Un système déclare sa phase (`#[system(phase = "react")]`) ; à défaut,
+`simulate`.
 
-| Nœud | Exclusif ? | Ce qu'il fait ici | Ce qu'il emprunte |
-|------|:---:|-------------------|-------------------|
-| barrière **frontière** | oui | commandes envoyées par les systèmes au pas précédent (lues par les cases de la sortie rangée, dans l'ordre de la clé), commandes des surfaces, réglages résolus, `SpawnBatch` sous budget | `&mut World` |
-| **systèmes** | non | « plan » (versions par type, puis par colonne), puis « run » par plages de blocs ; écritures suivies ; enregistrements différés dans les voies | magasins en partagé, blocs en exclusif ou partagé, sa voie en exclusif ; sans attente |
-| systèmes `exclusive` | oui | ce qu'il leur faut avec `&mut World` | `&mut World` |
-| barrière **plan** | oui | lecture des enregistrements dans l'ordre de la clé (systèmes par rang, puis cases de la sortie rangée dans l'ordre des blocs : ni tri ni fusion), plan des déplacements, handles des entités en attente | `&mut World` |
-| **un nœud par magasin** | non | rejoue sa liste de déplacements, prend ses valeurs dans les voies | son magasin et les files de son type, en exclusif |
-| barrière **entités et journal** | oui | table des entités, générations, index des identités, journal de structure, compteur de changements | `&mut World` |
-| propagation du placement | non | arbres sales ou niveaux (§3.12) | `Placement` et la table de hiérarchie en lecture, `GlobalPlacement` en écriture |
-| **publication** | non | extraction des lignes marquées, réservée par les comptes de lignes marquées par bloc (`frame.md` §3.9) | magasins lus en partagé ; l'emplacement de frame |
-| barrière **bilan** | oui | compteur de changements du monde, échéances `WakeAt` réduites, systèmes « à chaque pas » actifs | `&mut World` (lecture) |
+| # (`frame.md`) | Nœud | Exclusif ? | Ce que le monde y fait | Ce qu'il emprunte |
+|:---:|------|:---:|-------------------|-------------------|
+| 1 | **frontière et horloge** | oui | (a) commandes envoyées par les systèmes au pas précédent, lues par les cases rangées de leurs `DeferredWriter`, dans l'ordre de la clé (§3.8) ; (c) la version de réglages, appliquée par l'implémentation de `SettingsPublisher` (§3.10) ; (e) `SpawnBatch` sous budget, avec des handles réservés en bloc (§3.8) ; (f) `SimClock` et la base de versions du pas ; rotation des files d'événements | `&mut World` |
+| 2 | lectures de la frontière | non | lectures des commandes `entity.*`, `component.*`, `world.*` (`commandes.md`) | tout le monde en lecture, par `WorldCells` |
+| 3 | systèmes de `simulate` | non | « plan » (versions par type, puis par colonne), puis « run » par plages de blocs ; écritures suivies ; enregistrements différés dans les voies | magasins en partagé, blocs en exclusif ou partagé, sa voie en exclusif ; sans attente |
+| 3 | systèmes `exclusive` | oui | ce qu'il leur faut avec `&mut World` | `&mut World` |
+| 4 | **plan** (point d'application de `simulate`) | oui | enregistrements des systèmes de `simulate` dans l'ordre de la clé (systèmes par rang, puis cases rangées dans l'ordre des blocs : ni tri ni fusion), plan des déplacements, handles des entités en attente ; les files de commandes restent pour le nœud 1 du pas suivant | `&mut World` |
+| 5 | un nœud par magasin | non | rejoue sa liste de déplacements, prend ses valeurs dans les voies | son magasin et les files de son type, en exclusif |
+| 6 | **entités et journal** | oui | table des entités, générations, index des identités, journal de structure, table de hiérarchie des arbres touchés | `&mut World` |
+| 7 | systèmes de `react` | non | réactions (lecteurs du journal de structure), **propagation du placement** par `set_if_changed` (§3.12) ; et tout système déclaré dans cette phase | comme 3 |
+| 8 | **point d'application de `react`** | oui, puis non, puis oui | la même suite que 4 à 6, pour les enregistrements des systèmes de `react` ; son plan est nul et sauté s'il n'y en a aucun | comme 4 à 6 |
+| 9 | publication (`frame.md`) | non | ses tâches lisent les lignes de `GlobalPlacement` marquées pendant le pas, bloc par bloc (`Query` filtrée par changement), et écrivent dans le `BlockOutput` du nœud de publication ; le monde ne leur fournit que la lecture | magasins lus en partagé |
+| 10 | **bilan** (`frame.md`) | oui | `World::written_in` (§3.6), plus proche échéance de la file des `WakeAt`, systèmes « à chaque pas » actifs | `&mut World` (lecture) |
 
 **Au point de service du conducteur**, entre deux lots (`frame.md` §3.8) : allumage et extinction
 d'un module (le graphe change), `trim` du monde (blocs de réserve, voies au-delà du plus haut
@@ -1618,7 +1843,7 @@ Recherches du 2026-11-17.
 | Composants activables (un bit par entité, pas de changement de structure ; Unity Entities 1.x) | https://docs.unity3d.com/Packages/com.unity.entities@1.3/manual/components-enableable-intro.html | EX-16 : un état fréquent coûte un bit | **oui** : commutateurs, avec en plus le saut des blocs où aucune ligne n'est allumée | `bench/ecs-structure` |
 | Marque de changement par bloc posée à toute prise en écriture (Unity Entities : « la version change même si la donnée ne change pas ») | https://docs.unity3d.com/Packages/com.unity.entities@1.0/api/Unity.Entities.ArchetypeChunk.DidChange.html | — | **dépassée** : la marque par tranche ne se pose que si l'on choisit l'écriture par tranche ; l'écriture ligne par ligne ne marque que ce qui est écrit | test « lecture à travers `Mut` ne marque rien » |
 | Ordre déterministe des commandes différées enregistrées en parallèle, par une clé de tri que l'auteur fournit (Unity, `ParallelWriter`, clé conseillée : rang du bloc dans la requête ; rejeu sur un seul thread) | https://docs.unity3d.com/Packages/com.unity.entities@1.3/manual/systems-entity-command-buffer-playback.html | rejeu, réseau | **dépassée** : la clé est posée par le monde (rang du système, rang de bloc, ligne dans le bloc, rang pour la ligne), lue dans l'ordre des blocs sans tri, et l'ordre qu'elle donne ne dépend ni de la taille des blocs ni du découpage ; l'auteur n'a rien à fournir ; application des données en parallèle par magasin | test d'invariance (§12) |
-| Ordre faible entre systèmes, mélange aléatoire de l'ordre des systèmes en conflit pour trouver les dépendances cachées (`bevy_ecs` 0.20) | https://bevy.org/news/bevy-0-20/ | trouver un ordre implicite | **plus tard**, proposé à `ordonnanceur.md` : un mode de test qui mélange l'ordre des systèmes non contraints, pour vérifier que le résultat ne dépend pas d'un ordre implicite `[à accorder avec ordonnanceur.md]` | — |
+| Ordre faible entre systèmes, mélange aléatoire de l'ordre des systèmes en conflit pour trouver les dépendances cachées (`bevy_ecs` 0.20) | https://bevy.org/news/bevy-0-20/ | trouver un ordre implicite | **oui** : `tasks.test.shuffle_seed` de `ordonnanceur.md` mélange l'ordre des nœuds prêts et des lots ; le test d'invariance le joue sur dix graines (§12) | — |
 | Conversion d'un objet de trait vers `dyn Any` (« trait upcasting ») et emprunts mutables disjoints dans une tranche (`get_disjoint_mut`), stables depuis Rust 1.86 | https://blog.rust-lang.org/2025/04/03/Rust-1.86.0/ | stockage typé et déplacements entre colonnes **sans `unsafe`** | **oui** : c'est ce qui rend le magasin par type écrivable en Rust sûr | essai compilé (§10) |
 | ECS sans `unsafe` publiés (`secs` 0.1.0 : ensembles épars et cellules à emprunt dynamique, un seul thread) | https://github.com/wick3dr0se/secs ; source `secs` 0.1.0 | — | **non** : ni archétypes, ni parallélisme ; ce design obtient les deux par le partage statique par étape | §10 |
 | Réflexion par descripteurs constants (`facet` 0.46, dérivation sur `unsynn`) | https://github.com/facet-rs/facet | description statique, nombreux formats | **non** comme dépendance (accès par pointeurs typés effacés, version 0.x qui change souvent, « buyer beware » sur sa page) ; **retenue comme idée** : nos descripteurs sont statiques aussi | `prep-ecs` Q-ECS8 (coût de sa dérivation, pour référence) |
@@ -1697,32 +1922,40 @@ marquage et son rôle sont des choix de compilation : ils se **lisent** par
 
 ### Réglages
 
-Déclarés par le mécanisme de `reglages.md` une fois validé.
+Déclarés par le mécanisme de `reglages.md` (§3.3) : chaque réglage dit s'il dépend du matériel
+(tour d'accord, point 8). **Machine** : `none` — la bonne valeur ne dépend pas de la machine, avec
+la raison — ou `derived(fonction, reads = [faits])`, une règle sur les faits lus (DEC-105), qui
+accepte `auto` dans toute source. Aucun budget n'est une durée fixe : il est en fraction du pas.
+Les réglages `none` dont le défaut sort d'une mesure sur la machine de référence sont marqués
+« à mesurer » : C-9 les liste à part, et la raison écrite ici dit pourquoi le résultat vaut sur
+une autre machine.
 
-| Réglage | Type | Défaut, et d'où il vient | Bornes | Unité | Portée | Prise d'effet | Valeur par niveau de rendu |
-|---------|------|--------------------------|--------|-------|--------|:---:|----------------------------|
-| `ecs.chunk.target_bytes` | `auto` ou entier | `auto` : la règle de §3.5 (fraction du cache L1 de données des cœurs de frame, lu sur la machine) ; 64 Kio sur la machine de référence, 16 Kio avec un cache de 32 Kio | 1 page à 1 Mio | octets | moteur, projet | archétypes créés ensuite | — |
-| `ecs.chunk.l1_fraction` | réel | 0,5, à mesurer (`prep-ecs` Q-ECS2 tranche la fraction, pas un nombre d'octets) | 0,125 à 4 | fraction du cache L1 | moteur | archétypes créés ensuite | — |
-| `ecs.chunk.min_rows` | entier | 64 : sous ce nombre, l'en-tête de bloc pèse plus de 1 % pour une ligne de 32 octets | 1 à 65 536 | lignes | moteur | archétypes créés ensuite | — |
-| `ecs.chunk.max_rows` | entier | 16 384 : au-delà, un bloc d'une colonne d'un octet dépasse une page de 16 Kio, et la granularité du parallélisme se perd | 64 à 1 048 576 | lignes | moteur | archétypes créés ensuite | — |
-| `ecs.chunk.spare_per_column` | entier | 1 : une population qui oscille autour d'une frontière de bloc n'alloue rien | 0 à 64 | blocs | moteur, projet | immédiat | — |
-| `ecs.change.default_tracking` | choix : `rows`, `chunks` | `rows`, à mesurer (`prep-ecs` Q-ECS3) | — | — | projet | build (la déclaration d'un type) | — |
-| `ecs.apply.parallel_min_moves` | entier | 1 024, à mesurer (`bench/ecs-structure`) | 0 à 10⁷ | déplacements | moteur | immédiat | — |
-| `ecs.apply.batch_budget_fraction` | réel | 0,125 de la durée nominale du pas que donne `frame.md` (à 60 pas par seconde, environ 2 ms ; à 240, environ 0,5 ms), à mesurer avec `scene.md` | 0,01 à 1 | fraction du pas | projet, scène | immédiat | — |
-| `ecs.log.capacity_records` | entier | 65 536 (1 Mio) | 1 024 à 2²⁴ | enregistrements | moteur, projet | rechargement | — |
-| `ecs.log.retained_sim_ms` | entier | 2 000 ms de temps **simulé**, converties en pas par la cadence de `frame.md`, puis en versions par le nombre de nœuds du graphe ; à confirmer par P9 (fenêtre d'acquittement) | 16 à 600 000 | ms simulées | projet | immédiat | — |
-| `ecs.entity.max` | entier | 16 777 216 (2²⁴) : réserve la table des blocs (8 octets par bloc), pas les entités | 2¹⁰ à 2³² − 1 | entités | projet | rechargement | — |
-| `ecs.entity.block_entries` | entier | 16 384 (192 Kio par bloc) | 1 024 à 2²⁰ | entrées | moteur | rechargement | — |
-| `ecs.archetype.warn_count` | entier | 4 096 : au-delà, un avertissement au journal nomme les types qui fragmentent | 16 à 2²⁰ | archétypes | projet | immédiat | — |
-| `ecs.spatial.level_pass_ratio` | réel | 0,3 (le seuil que `bevy_transform` 0.18 a retenu), à mesurer : le point de croisement de `bench/ecs-hierarchie` | 0 à 1 | part des nœuds à recalculer | moteur | immédiat | — |
-| `ecs.spatial.shear_tolerance` | réel | 1e-5 sur le produit scalaire des colonnes normées, à mesurer contre l'image | 0 à 1e-2 | — | moteur | immédiat | — |
-| `ecs.events.retention_steps` | entier | 2 : le pas de l'émission et le suivant (Q-7) | 1 à 16 | pas | moteur | rechargement | — |
-| `reflect.descriptions` | booléen (feature `descriptions`) | vrai pour l'éditeur, les outils et les hôtes de développement ; faux pour un jeu livré, sauf choix du projet | — | — | projet | build | — |
+| Réglage | Type | Défaut, et d'où il vient | Machine | Bornes | Unité | Portée | Prise d'effet | Valeur par niveau de rendu |
+|---------|------|--------------------------|---------|--------|-------|--------|:---:|----------------------------|
+| `ecs.chunk.target_bytes` | entier | la règle de §3.5 : plus grande puissance de deux sous `l1_fraction` × le plus petit cache L1 de données des niveaux qui portent des workers de frame, bornée entre une page et 1 Mio ; 64 Kio sur la machine de référence, 16 Kio avec un cache de 32 Kio | `derived(chunk_target_bytes, reads = ["cpu.levels", "memory.page_bytes"])` | 1 page à 1 Mio | octets | moteur, projet | archétypes créés ensuite | — |
+| `ecs.chunk.l1_fraction` | réel | 0,5, à mesurer (`prep-ecs` Q-ECS2 tranche la fraction, pas un nombre d'octets) | `none` : une part du cache, pas une taille ; elle laisse la place aux autres colonnes et à la pile du système dans **ce** cache, quelle que soit sa taille | 0,125 à 4 | fraction du cache L1 | moteur | archétypes créés ensuite | — |
+| `ecs.chunk.min_rows` | entier | 64 : sous ce nombre, l'en-tête de bloc pèse plus de 1 % pour une ligne de 32 octets | `none` : un rapport de tailles de format | 1 à 65 536 | lignes | moteur | archétypes créés ensuite | — |
+| `ecs.chunk.max_rows` | entier | 16 384 : au-delà, un bloc d'un archétype aux composants minuscules devient une unité de travail trop grosse pour se partager | `none` : une borne en lignes, que la règle d'octets ci-dessus atteint rarement | 64 à 1 048 576 | lignes | moteur | archétypes créés ensuite | — |
+| `ecs.chunk.spare_per_column` | entier | 1 : une population qui oscille autour d'une frontière de bloc n'alloue rien | `none` : un compte de blocs | 0 à 64 | blocs | moteur, projet | immédiat | — |
+| `ecs.change.default_tracking` | choix : `rows`, `chunks` | `rows`, à mesurer (`prep-ecs` Q-ECS3) | `none` : ce que voient les lecteurs en aval ne dépend pas de la machine | — | — | projet | build (la déclaration d'un type) | — |
+| `ecs.apply.parallel_min_moves` | entier | 1 024, à mesurer (`bench/ecs-structure`) | `none`, à mesurer : le seuil compare le coût d'un nœud de plus au coût d'un déplacement, deux coûts de la même machine ; la mesure dit si leur rapport tient d'une machine à l'autre, sinon le défaut devient `derived` par amendement | 0 à 10⁷ | déplacements | moteur | immédiat | — |
+| `ecs.apply.batch_budget_fraction` | réel | 0,125 de la durée nominale du pas que donne `frame.md` (à 60 pas par seconde, environ 2 ms ; à 240, environ 0,5 ms), à mesurer avec `scene.md` | `none` : une fraction du pas | 0,01 à 1 | fraction du pas | projet, scène | immédiat | — |
+| `ecs.log.capacity_records` | entier | 65 536 (1 Mio) | `none` : 1 Mio est négligeable sur toute machine admise | 1 024 à 2²⁴ | enregistrements | moteur, projet | rechargement | — |
+| `ecs.log.retained_ticks` | entier | 128 pas : la fenêtre du lecteur le plus lent connu (l'enregistrement incrémental de la scène) ; P9 la confirme pour l'acquittement réseau. Converti en versions par le nombre de nœuds du graphe installé | `none` : un nombre de pas | 2 à 65 536 | pas | projet | immédiat | — |
+| `ecs.entity.max` | entier | 16 777 216 (2²⁴) : réserve la table des blocs (8 octets par bloc), pas les entités | `none` : un choix du projet | 2¹⁰ à 2³² − 1 | entités | projet | rechargement | — |
+| `ecs.entity.block_entries` | entier | 16 384 (192 Kio par bloc) | `none` : une granularité d'allocation, sans lien avec un cache | 1 024 à 2²⁰ | entrées | moteur | rechargement | — |
+| `ecs.archetype.warn_count` | entier | 4 096 : au-delà, un avertissement au journal nomme les types qui fragmentent | `none` | 16 à 2²⁰ | archétypes | projet | immédiat | — |
+| `ecs.spatial.level_pass_ratio` | réel | 0,3 (le seuil que `bevy_transform` 0.18 a retenu), à mesurer : le point de croisement de `bench/ecs-hierarchie` | `none`, à mesurer : un rapport entre deux formes de parcours, l'une et l'autre bornées par la mémoire ; la mesure dit si le croisement bouge avec la machine | 0 à 1 | part des nœuds à recalculer | moteur | immédiat | — |
+| `ecs.spatial.shear_tolerance` | réel | 1e-5 sur le produit scalaire des colonnes normées, à mesurer contre l'image | `none` : une tolérance numérique | 0 à 1e-2 | — | moteur | immédiat | — |
+| `ecs.events.retention_steps` | entier | 2 : le pas de l'émission et le suivant (Q-7) | `none` | 1 à 16 | pas | moteur | rechargement | — |
+| `reflect.descriptions` | booléen (feature `descriptions`) | vrai pour l'éditeur, les outils et les hôtes de développement ; faux pour un jeu livré, sauf choix du projet | `none` | — | — | projet | build | — |
 
 Retirés depuis la première passe : `ecs.parallel.min_rows_per_task` et
 `ecs.parallel.max_tasks_per_worker` (le découpage est à l'ordonnanceur : `tasks.min_blocks_per_batch`,
 `tasks.batches_per_participant`, §3.7) ; `ecs.apply.batch_budget_us` et
-`ecs.log.retained_versions`, qui supposaient une cadence de 60 Hz ; `ecs.spatial.min_rows_per_task`
+`ecs.log.retained_versions`, qui supposaient une cadence de 60 Hz (`ecs.log.retained_sim_ms`, de
+la première écriture de la seconde passe, devient `ecs.log.retained_ticks`, en pas, comme
+`frame.md` le demande) ; `ecs.spatial.min_rows_per_task`
 (découpage de l'ordonnanceur aussi).
 
 Constantes gardées en dur :
@@ -1788,7 +2021,7 @@ parcours parallèle) et à 25 % près sur les changements de structure ; au-del�
 remesurer ; un écart qui reste au-delà de 10 % remonte au mainteneur (§13, question 4).
 
 **Réversible.** Le jeu et les autres crates du moteur ne voient que nos types : `World`,
-`EntityRef`, `Query`, `Mut`, `Deferred`, `SystemDecl`, la
+`EntityRef`, `Query`, `Mut`, `DeferredWriter`, `SystemDecl`, la
 réflexion. Changer le stockage (le nôtre, ou une bibliothèque dessous si la mesure l'imposait)
 toucherait l'intérieur de `t3dd_ecs` (`storage`, `deferred`, `stage`) et le code que génère
 `t3dd_ecs_macros` ; pas le code des systèmes, ni les formats (les clés de type et les
@@ -1980,6 +2213,12 @@ derniers jours selon le registre, lu le 2026-11-17).
 | rebasage | 10⁷ versions simulées sur quelques blocs écrits et des blocs jamais écrits | test | aucun faux négatif ; aucun bloc non écrit touché |
 | marquage | une lecture à travers `Mut` ne marque rien ; `set_if_changed` d'une valeur égale ne marque rien ; une tranche suivie qui récrit les mêmes valeurs ne marque rien ; sous `Enabled<T>`, les lignes éteintes ne sont ni lues ni marquées | tests | — |
 | système seul | un système exécuté par `run_system_once` sans ordonnanceur, et le même dans le graphe : même monde | test | — |
+| pas sans écriture | `written_in` sur des pas où : rien ne tourne ; un système récrit les mêmes valeurs par tranche suivie ; un seul système écrit une ligne ; seul un point d'application change la structure ; seule `SimClock` avance | test | « non », « non », « oui », « oui », « non » ; aucune écriture partagée pendant les tâches hors des lignes d'emprunt (relecture du code généré) |
+| commandes envoyées par des systèmes | trois systèmes envoient des commandes et des changements mêlés, à 1, 2, 3, 8, 64 participants et dix graines de mélange ; une commande `setting.*` envoyée par un système | test ; test de compilation refusée | même suite de commandes appliquées au nœud 1 du pas suivant, dans le même ordre, dans toutes les configurations ; la commande interdite ne compile pas |
+| chargement en masse | `reserve_entities` dans un nœud exclusif, deux parties identiques ; `SpawnBatch` avec handles réservés, références croisées avant et après, groupes de tailles mêlées sous un petit budget ; références locales (`set_local_ref`) ; lecture d'un handle réservé non encore créé ; annulation | test | mêmes handles aux deux parties ; aucun groupe coupé ; un groupe plus gros que le budget appliqué seul et compté ; références justes ; `Reserved` ; réservations rendues, handles gardés périmés |
+| colonne détachée | pousser, lire, écrire par la réflexion, retirer par échange, copier vers une autre colonne et vers un `SpawnBatch` ; copie d'un type `runtime` sans `Clone` | test ; test de compilation refusée (`authored` sans `Clone`) | valeurs identiques ; `NotCopyable` ; message lisible |
+| identités | identité déjà présente par `insert_now` et par un changement différé ; `EntityRef::DANGLING` | test | `IdentityTaken` ; ajout retiré, `world.identity_refused` émis, même résultat à 1 et 8 participants ; `Stale` |
+| lecteur de valeurs | `ReflectReader` nourri par `toml_parser` et par l'arbre de `toml_edit`, `ReflectSeed` par `serde_json`, sur les mêmes valeurs ; ancien nom de type, de champ et de variante ; texte à la place d'un nombre, flottant à la place d'un entier, valeur hors bornes | test | même valeur par les trois entrées ; alias résolus ; erreurs avec chemin du champ, plage et position |
 | paramètres | alias, fonction auxiliaire, regroupement ; paramètre faux (message vérifié) | tests de compilation réussie et refusée | — |
 | formats pilotés par la réflexion | aller-retour JSON de chaque type de commande et de réglage ; champ inconnu, valeur hors bornes refusés avec le chemin du champ | tests | — |
 | positions | erreur de `relative_to` et d'aller-retour de la propagation à 2⁴² unités de l'origine | test | sous le seuil d'EX-24 (réglage du monde, `monde.md`) |
@@ -2016,7 +2255,7 @@ de `ordonnanceur.md`, `frame.md` et `reglages.md`.
 |-------|-----------------|-----|
 | A1 taille de bloc | `auto` : une fraction du cache L1 de données des cœurs de frame, lu sur la machine ; la mesure tranche la fraction | §3.5, §9 |
 | A2 invariance | la clé d'ordre porte sur le rang de bloc et la ligne dans le bloc, jamais sur le lot ni le worker, et l'ordre qu'elle donne ne dépend pas de la taille des blocs ; les handles des entités créées sont donnés à l'application ; somme de flottants par paires alignées sur les rangs de ligne ; test à deux tailles de bloc, 1, 2, 3, 8, 64 participants et dix graines de mélange | §3.3, §3.8, §3.16, §12 |
-| A3 cadence supposée | budget de chargement en fraction du pas ; rétention du journal en temps simulé | §3.8, §3.6, §9 |
+| A3 cadence supposée | budget de chargement en fraction du pas ; rétention du journal en pas | §3.8, §3.6, §9 |
 | A4 machine de référence | règles pour N workers et une très petite ou très grosse machine ; page d'index qui suit la page mémoire | §6.4, §3.5, §9 |
 | A5 un seul découpage | l'ordonnanceur découpe ; deux réglages du monde retirés | §3.7, §9 |
 | B1 sections exclusives | nœuds exclusifs dans le graphe du pas (R1) ; tampons dans le monde ; ce qui reste au conducteur ; sans ordonnanceur | §3.8, §3.9, §5, §4 |
@@ -2035,6 +2274,14 @@ de `ordonnanceur.md`, `frame.md` et `reglages.md`.
 | … : même worker, groupes de cache | promesse retirée ; conçue pour Linux et Windows seulement, par `tasks.range_affinity` | §3.5, §6.4 |
 | … : `NodeRank`, `shuffle_seed`, `atomic_refcell` par son L0 | acceptés | §3.6, §12, §14 |
 | `commandes.md` (`1125d30`) et `core.md` (`428e254`) | valeur de départ d'un type d'argument et `field_mut` par rang donnés ; graine réfléchie unique dans `t3dd_reflect` ; acceptations de `core.md` notées, `Mat3` encore attendu | §3.14, §13 |
+| Tour d'accord final : graphe du pas | phases `boundary`, `simulate`, `react`, `publish` ; propagation en `react` ; fabrique des nœuds d'application par point | §5, §3.12 |
+| … : « le pas a-t-il écrit ? » | `World::written_in`, en O(types écrits), sans compteur partagé ; version de type écrite seulement si une ligne a changé ; `change_counter` et le compte de lignes marquées par bloc retirés | §3.6, §4, §5 |
+| … : commandes des systèmes | `DeferredWriter::send` (le paramètre `Deferred` est renommé), même clé ; `drain_sent_commands` au nœud 1 du pas suivant ; commande interdite refusée à la compilation | §3.8, §4 |
+| … : un seul lecteur de valeurs | `ReflectReader` à événements dans `t3dd_reflect`, adaptateurs `serde` en option ; alias de variantes | §3.14, §4 |
+| … : `scene.md` | colonne détachée, `SpawnBatch` à sections, handles réservés et groupes, références locales, `EntityRef::DANGLING`, `ObjectLink`, index qui refuse, préfixe de module vérifié ; réservation en bloc dans un nœud exclusif | §3.3, §3.4, §3.8, §3.15, §13 |
+| … : réglages | `SettingsPublisher` implémenté par le monde, étape 1c ; colonne « Machine » dans la table ; `ecs.log.retained_ticks` en pas | §3.1, §3.10, §9 |
+| … : `WorldAccess` | accès aux ressources par fermeture, pas par référence nue (raison écrite) | §3.16, §13 |
+| … : cisaillement publié | décomposition la plus proche et bit « cisaillé » en P1 ; forme matrice au rendu (P3) | §3.12 |
 
 ### Écarts au brief et aux règles
 
@@ -2073,26 +2320,34 @@ de `ordonnanceur.md`, `frame.md` et `reglages.md`.
   taille de l'arbre. Moyen : le banc `bench/ecs-hierarchie` ajoute cette charge ; si elle
   pèse, la reconstruction se limite au sous-arbre déplacé, par amendement.
 - **Le niveau « textes » absent d'un jeu livré piloté par `link`** : le projet choisit (réglage
-  de build) ; à accorder avec `commandes.md`.
+  de build) ; `commandes.md` l'a accepté, son catalogue le dit (`texts: "absent"`).
 
 ### Réponses aux attentes des autres designs
 
-Lues sur `develop` le 2026-11-17 : `frame.md` §13 (« Attendu de `ecs.md` ») et §3.4, §3.7, §3.9,
-§3.10 ; `ordonnanceur.md` §13 ; `reglages.md` §13 ; `commandes.md` §13 ; `core.md` §3.9.
+Lues sur `develop` le 2026-11-17, puis au tour d'accord final (page de l'agent qui conduit le
+chantier, treize points) : `frame.md` (`55080b6`) §3.7, §3.9, §3.10 et §13 ; `ordonnanceur.md`
+(`7a8bf74`) §13 ; `reglages.md` (`89b2829`) §13 ; `commandes.md` (`1125d30`) §13 ; `core.md`
+(`428e254`) ; `scene.md` (`26b08a8`) §13.
 
-**`frame.md`**
+**`frame.md`** (seconde passe et tour d'accord)
 
 | Attente | Réponse |
 |---------|---------|
 | 1. Le monde est une valeur possédée, `Send`, déplaçable, sans état global ; plusieurs mondes | **acceptée** : `World` (§4) ; les nœuds tiennent une possession partagée de `WorldCells`, prise à leur construction ; le monde se déplace dans le lot avec elle |
-| 2. Compteur de changements du monde en fin de pas ; détection par composant, compte par tranche pour l'extraction | **acceptée** : `World::change_counter` ; nombre de lignes marquées par bloc depuis la dernière publication (§3.6) |
-| 3. Activation des systèmes : `SimClock` « à chaque pas », `WakeAt` « à une échéance », sinon « sur changement » ; `SimClock` marquée sans que l'ECS dépende de `t3dd_frame` | **acceptée** : ressource déclarée `changes_every_step`, paramètre `WakeAt` (dans `t3dd_ecs`), réduction de l'échéance au bilan (§3.6) |
-| 4. Type de la transformation, marquage de téléportation | **acceptée avec un changement** : le placement **global** est affine (position `f64`, matrice 3 × 3 `f32`) pour porter le cisaillement ; publié en position, rotation, échelle quand il n'y a pas de cisaillement, en matrice sinon (§3.12) `[à accorder : l'interpolateur reçoit les deux formes]` ; téléportation : un bit par ligne de `Placement`, effacé après publication |
-| 5. Tampons différés appliqués à l'étape 4 ; paramètre de système différé qui porte les commandes par système et par voie, même ordre | **acceptée** : `Deferred` porte enregistrements, valeurs et arguments de commandes ; ses voies (une par participant) vivent dans le monde pour que la barrière de frontière les atteigne ; l'ordre est celui de la clé (rang du système, rang de bloc, ligne dans le bloc), lu par la sortie rangée par bloc, jamais par lot ni par worker (§3.8) `[à accorder : « par voie » devient « par bloc, dans l'ordre des blocs »]` |
-| 6. Aucun système de simulation ne reçoit le temps réel | **acceptée** : aucune ressource de temps réel n'est déclarée par le monde |
-| 7. L'étape `trim` du monde au point de service | **acceptée** : `World::trim`, au point de service seulement (§5) |
-| §3.4 : une piste naît avec son monde ; la commande qui crée un monde crée sa piste | **acceptée, proposition** : la commande vit chez `frame.md` (il possède les pistes) ou chez `scene.md` (`scene.open` crée le monde et sa piste) ; ce design fournit `World::new` et ne déclare pas de `world.create` `[à accorder avec frame.md et scene.md]` |
-| §3.9 : qui garde le placement précédent | **acceptée** : l'interpolateur de `frame.md` ; le monde ne le garde pas |
+| Graphe du pas : phases `boundary`, `simulate`, `react`, `publish` ; la fabrique des nœuds d'application | **acceptée** (§5) : les systèmes déclarent leur phase (défaut `simulate`) ; la propagation et les réactions sont en `react` ; `apply_nodes(world, point)` fabrique la suite plan ▪ → magasins → entités et journal ▪ pour chacun des deux points d'application (après `simulate`, après `react`) ; le plan du second est nul et sauté s'il n'y a rien |
+| (a) `World::written_in(versions du pas, nœuds exécutés)`, en O(colonnes écrites), sans compteur partagé pendant les tâches | **acceptée, mieux** : en O(**types** écrits par les nœuds exécutés), à partir des versions de type (§3.6) ; une version de type n'est écrite que par une tâche qui a vraiment changé une ligne, sur la ligne de cache du compteur d'emprunt qu'elle a déjà prise ; `change_counter` disparaît |
+| (b) rien pour l'extraction : les voies remplacent le compte par tranche | **acceptée** : le compte de lignes marquées par bloc est retiré (§3.6) ; les tâches d'extraction lisent les marques de `GlobalPlacement` et écrivent dans le `BlockOutput` du nœud de publication ; le bilan échange les cases contre les voies (§3.9, tableau « Réduire en parallèle ») |
+| (c) `DeferredWriter` porte aussi les commandes des systèmes | **acceptée** (tour d'accord, point 5) : `DeferredWriter::send`, même clé ; lues au nœud 1 du pas suivant par `World::drain_sent_commands`, dans l'ordre de la clé (§3.8). Le nom du paramètre devient `DeferredWriter` (il s'appelait `Deferred`, qui est aussi le nom d'une bande de `ordonnanceur.md`). **À aligner chez `frame.md`** : son §3.7 écrit encore « un tampon par plage de parcours, possédé par l'état du système, fusion des k listes triées » ; la forme retenue est celle de §3.8 ici (voies par participant et cases par bloc, dans le monde ; ni tri ni fusion) |
+| (d) la fabrique des nœuds d'application | **acceptée** : ci-dessus |
+| (e) la propagation écrit `GlobalPlacement` avec `set_if_changed` | **acceptée** (§3.12) |
+| `ecs.log.retained_versions` exprimé en pas | **acceptée** : `ecs.log.retained_ticks`, défaut 128 pas, `machine = none` (§9). Sa proposition `auto` = 2 × `max_pending_ticks` ne couvre que les lecteurs de la publication ; le journal sert aussi la scène et, en P9, le réseau : la fenêtre est celle du lecteur le plus lent |
+| Personne ne garde le placement précédent | **acceptée** : la règle « dernier publié » de son interpolateur suffit (son §3.9) ; le monde ne garde rien |
+| 3. Activation des systèmes : `SimClock` « à chaque pas », `WakeAt`, sinon « sur changement » | **acceptée** (§3.6) ; `SimClock` n'est pas comptée par `written_in` |
+| 4. Type de la transformation, téléportation | **acceptée avec un changement** : placement global affine ; une ligne cisaillée est publiée par sa décomposition la plus proche, avec un bit « cisaillé » dans ses drapeaux, et comptée ; la forme matrice exacte est au rendu (P3) (§3.12). Téléportation : un bit par ligne de `Placement`, effacé après publication |
+| 5. Tampons différés appliqués au point d'application ; même ordre | **acceptée** (§3.8) |
+| 6. Aucun système de simulation ne reçoit le temps réel | **acceptée** |
+| 7. L'étape `trim` du monde | **acceptée** : dans le lot de service (`frame.md` §3.8), un nœud par magasin |
+| §3.4 : qui crée un monde et sa piste | **tranché chez lui** (`scene.open {into: new_track}`, piste créée au lot de service) ; ce design fournit `World::new` et ne déclare pas de `world.create` |
 
 **`ordonnanceur.md`**
 
@@ -2120,10 +2375,22 @@ design en fait :
 | 8. `atomic_refcell` par son lot L0 | **accepté** : ce design ne l'ajoute pas lui-même ; son lot L3 dépend du L0 de `ordonnanceur.md` (§14) |
 | 9. Le contrat de son §3.18 dans la documentation des systèmes qui réduisent | **accepté** : §3.9 (« Réduire en parallèle ») ; et ce que les nœuds du socle utilisent : voies + `BlockOutput` pour les changements différés, `BlockOutput` pour la liste de propagation et pour l'extraction, `WorkerLocal<u64>` pour les compteurs, ni l'un ni l'autre pour le bilan (nœud exclusif) ; l'ordre des changements différés porte sur le **rang de bloc** (§3.8), et une somme de flottants qui entre dans le monde suit un arbre fixé par les rangs de ligne, pour ne pas dépendre de la taille des blocs, qui suit la machine (§3.8) |
 
-Ce que ce design attend encore de lui : l'arène de tâche pour la table de travail de la
-propagation ; `BlockOutput<T>` avec des cases dont le contenu est choisi par le monde (une
-plage dans une voie, une somme partielle, un compte) ; un champ facultatif du plan pour le
-nombre de lignes occupées (§3.9).
+Ce que ce design lui transmet dans le tour d'accord (par l'agent qui conduit le chantier) :
+
+- `BlockOutput<T>` doit pouvoir être **construit par le monde et rangé dans `WorldCells`**, pas
+  seulement tenu par un nœud : la sortie rangée d'un `DeferredWriter` est lue par d'autres nœuds
+  (plan, frontière du pas suivant), et un nœud ne voit pas l'état d'un autre (§3.8) ; ses cases
+  ont un contenu choisi par le monde (une plage dans une voie, un nœud de l'arbre de somme) ;
+- un champ **facultatif** du plan, le **nombre de lignes occupées** (§3.9), qui estime le coût
+  d'un bloc mieux que le nombre de blocs ; il s'en sert ou non pour `tasks.min_blocks_per_batch`,
+  sans que rien ne change ici ;
+- **la ligne du compteur d'emprunt d'un magasin** (§13, risques) : partagée par toutes les tâches
+  qui touchent ce type, et portant aussi la version de type (§3.6) ; sur une très grosse machine,
+  des centaines de lots la font passer d'un cœur à l'autre. Son banc « emprunts » la mesure ; si
+  elle coûte plus de 1 % du temps d'un système, la prise du magasin passe au nœud (une fois par
+  exécution), ce qui lui demanderait un rappel « fin du nœud » sur le thread qui finit le dernier
+  lot ;
+- l'arène de tâche pour la table de travail de la propagation.
 
 **`reglages.md`**
 
@@ -2131,18 +2398,19 @@ nombre de lignes occupées (§3.9).
 |---------|---------|
 | 1. Une structure de réglages publiée comme ressource, lue par `&` ; coût d'obtention par exécution d'un système | **acceptée** : une ressource ; coût par tâche : un emprunt partagé du magasin de la ressource (deux opérations atomiques) et une conversion de type vérifiée |
 | 2. Une version par écriture ; un système « seulement si changé » | **acceptée** : version de type (§3.6) ; un système qui lit la ressource est « sur changement » |
-| 3. Réflexion : descripteurs statiques, `range`, `length`, `pattern`, `unit`, documentation, variantes en `snake_case` identiques à `serde` | **acceptée** ; et proposé : lire les fichiers de réglages par `serde` piloté par la réflexion, sans dérivation (§3.14) `[à accorder]` |
-| 4. Le registre lui-même est une ressource du monde, atteinte par la frontière | **à accorder, proposition** : le registre est unique pour le processus et plusieurs mondes coexistent ; chaque monde reçoit une ressource des **valeurs résolues** pour sa piste, écrite à la frontière ; le registre reste à la façade, et la barrière de frontière l'atteint par le contexte de commande, pas par le monde |
-| `t3dd_settings` ne dépend pas de `t3dd_ecs` | attendu de lui (§3.1) |
+| 3. Réflexion : descripteurs statiques, `range`, `length`, `pattern`, `unit`, documentation, variantes en `snake_case` | **acceptée** ; les fichiers de réglages se lisent par `toml_edit` pour la syntaxe et par `ReflectReader` pour le sens, sans `serde` (§3.14, tour d'accord point 6) ; le défaut s'écrit une fois dans `#[setting(default = …)]`, et `TypeDesc::default_value` le reprend du `Default` du type |
+| 4. Le registre est-il une ressource du monde ? | **réglé chez lui** (son §3.9) : le registre a un seul écrivain, une tâche du lot de service ; chaque monde tient sa **copie publiée** par ensemble, ressource du monde, mise à jour à l'étape 1c par `SettingsPublisher`, que le monde implémente (§3.10) |
+| `t3dd_settings` ne dépend pas de `t3dd_ecs` | **accepté par lui** (§3.1) |
+| Chaque réglage dit s'il dépend du matériel (`machine = none` ou `derived`) | **fait** : table de §9 ; seul `ecs.chunk.target_bytes` est dérivé (faits `cpu.levels`, `memory.page_bytes`) ; trois réglages `none` sortent d'une mesure (`l1_fraction`, `parallel_min_moves`, `level_pass_ratio`) et disent pourquoi leur valeur vaut ailleurs |
 
 **`commandes.md`**
 
 | Attente | Réponse |
 |---------|---------|
-| La réflexion porte la documentation, les bornes, les unités, les motifs, des noms identiques à ceux de `serde` | **acceptée** ; proposé : plus de dérivation `serde` sur les types de commandes, mais `serde_json` piloté par la réflexion (§3.14) `[à accorder]` |
-| Le monde implémente `WorldAccess` ; lectures parallèles à la frontière | **acceptée** : `&World` est `Sync` ; la barrière de frontière est un nœud exclusif, ses lectures parallèles sont celles que `commandes.md` y organise `[à accorder : les méthodes du trait]` |
-| `CommandSender` | **devient** le paramètre `Deferred` (`frame.md` §3.7) : arguments typés dans les voies, même ordre que les changements différés `[à accorder]` |
-| (troisième passe) la valeur de départ d'un type et `field_mut` par rang pour tout type d'argument | **donnés** : `TypeDesc::default_value`, exigée pour un type d'argument et refusée à l'enregistrement de la commande sinon ; `field_mut` dans le trait `Reflect` pour tout type dérivé et tout type fourni (§3.14) ; proposé : la graine et l'écrivain réfléchis restent dans `t3dd_reflect`, `t3dd_command` les emploie `[à accorder]` |
+| La réflexion porte la documentation, les bornes, les unités, les motifs | **acceptée** ; aucune dérivation `serde` sur les types de commandes : `serde_json` lit par `ReflectSeed` et écrit par `ReflectSer`, les deux dans `t3dd_reflect`, option `serde` (§3.14, tour d'accord point 6) |
+| Le monde implémente `WorldAccess` ; lectures parallèles à la frontière | **acceptée pour `as_any` et `as_any_mut`** (le monde lui-même, que le gestionnaire convertit en `World`). **Refusée telle qu'écrite pour `resource` et `resource_mut`**, avec la raison : une ressource vit dans une cellule à emprunt contrôlé de `WorldCells`, que les nœuds tiennent aussi ; même `&mut World` ne donne pas de référence nue sans garde d'emprunt, et une garde ne peut pas être rendue derrière `&dyn Any` sans allocation. Forme que ce design implémente : `with_resource(&self, id, f: &mut dyn FnMut(&dyn Any)) -> bool` et `with_resource_mut(&mut self, id, f: &mut dyn FnMut(&mut dyn Any)) -> bool` (une fermeture, ni allocation ni attente) ; `commandes.md` reprend ces deux signatures dans son §4 |
+| `CommandSender` | **devient** `DeferredWriter::send` (tour d'accord, point 5 ; §3.8) |
+| (troisième passe) la valeur de départ d'un type et `field_mut` par rang pour tout type d'argument | **donnés** : `TypeDesc::default_value`, exigée pour un type d'argument et refusée à l'enregistrement de la commande sinon ; `field_mut` dans le trait `Reflect` pour tout type dérivé et tout type fourni (§3.14) |
 | `applied_at_frame` et l'indice de pas (`frame.md` §3.7) | sans objet ici |
 
 **`core.md`** (§3.9, ligne `ecs.md`) : handles, `define_handle!`, pools par blocs, arène de
@@ -2150,13 +2418,14 @@ tâche, `FastMap`, `WorldPosition`, étiquette par module — **acceptés**. Sa 
 accepte les six demandes de ce design : `from_array` et `to_array` sur `WorldPosition`,
 `Vec3`, `Quat`, et `WorldPosition::offset_rotated` (la propagation, §3.12, s'en sert) ; les
 collections du socle ; `ModuleDeclarations::components` ; les étiquettes `ecs.*` ; le comptage
-des allocations par thread. Reste ouvert chez lui : qui assemble les nœuds de `StartOutput` en
-graphe `[à accorder avec core.md et frame.md : ce design propose `frame.md`, qui fixe les
-phases, avec les déclarations de ce design]`. Ce que ce design attend
-encore de lui, né de la seconde passe (placement global affine, §3.12) : dans `t3dd_math`, un
-type `Mat3` (`f32`) avec ses accesseurs publics et le produit d'une `Mat3` par un décalage
-appliqué à une `WorldPosition` en `f64` ; sa troisième passe ne le nomme pas encore
-`[à accorder avec core.md]`.
+des allocations par thread. Qui assemble les nœuds de `StartOutput` en graphe : **tranché**
+(tour d'accord, point 1) — `frame.md` fournit le gabarit, ce design les nœuds,
+`ordonnanceur.md` compile. Ce que ce design demande encore, né de la seconde passe (placement
+global affine, §3.12), et que l'agent qui conduit le chantier lui transmet dans ce même tour :
+dans `t3dd_math`, un type `Mat3` (`f32`) avec ses accesseurs publics, et le produit d'une `Mat3`
+par un décalage `f64` ajouté à une `WorldPosition` (neuf multiplications en `f64`). Sans lui, la
+propagation ne peut pas s'écrire avec les seules maths du socle (règle : les maths viennent de
+`t3dd_math`, et de là seulement).
 
 ### Ce que ce design fournit à `scene.md`, et ce qu'il lui laisse
 
@@ -2164,9 +2433,27 @@ appliqué à une `WorldPosition` en `f64` ; sa troisième passe ne le nomme pas 
 `read_reflected` rend une valeur réfléchie empruntée (`ReflectRef`), le temps d'un emprunt ;
 `World::type_by_name` résout un nom stable, ses alias, et nomme le module absent ; le
 composant d'identité s'appelle `StableIdentity` ; les empreintes rangent par noms stables ; le
-texte de la scène peut se lire par un format `serde` piloté par la réflexion, avec une graine
-qui garde les champs inconnus dans un réceptacle (§3.14) ; `SpawnBatch` a un budget en fraction
-du pas ; une entité créée dans un pas est une entité en attente jusqu'à l'application.
+texte de la scène se lit par `ReflectReader`, nourri des événements de `toml_parser`, sans
+`serde`, qui garde au besoin les champs inconnus dans un réceptacle (§3.14) ; `SpawnBatch` a un
+budget en fraction du pas ; une entité créée **par un système** est une entité en attente
+jusqu'à l'application.
+
+**Réponses à son §13 « Attendu de `ecs.md` » (huit points, `26b08a8`) :**
+
+| # | Demande | Réponse |
+|:---:|---------|---------|
+| 1 | une colonne typée par type de composant, hors archétype, qui copie vers les colonnes d'un `SpawnBatch` | **acceptée** : `DetachedColumn`, créée par `ComponentDecl::detached` (§3.8, §4) |
+| 2 | `SpawnBatch` avec des handles réservés en bloc et des groupes jamais coupés | **acceptée** (§3.8) ; un groupe plus gros que le budget s'applique entier, seul dans son pas, et se compte |
+| 3 | un `EntityRef` sentinelle, toujours périmé | **acceptée** : `EntityRef::DANGLING` (§3.3) |
+| 4 | des alias sur les variantes d'énumération | **acceptée** (§3.14) |
+| 5 | `ObjectLink { document, object }`, type du socle | **acceptée** : dans `t3dd_ecs`, module `identity`, genre de réflexion `object_link` (§3.3) |
+| 6 | l'index des identités stables rend une erreur au lieu de remplacer | **acceptée** : `IdentityTaken` dans un nœud exclusif ; pour un changement différé, l'ajout de l'identité est retiré, signalé et compté (§3.3) |
+| 7 | les composants `authored` se copient | **acceptée** : `Clone` exigé par la dérivation pour ce rôle, copie monomorphisée (§3.8) |
+| 8 | `insert_reflected` marque la ligne ; le nom stable commence par le nom du module | **confirmé** : les deux (§3.4, §3.15) ; le gel refuse un préfixe qui ne correspond pas au module |
+| §3.11 | « réserver d'un coup les `EntityRef` de tous les objets, pour remplir les références avant la création » reste-t-il possible, puisque la seconde passe donne les handles des entités créées par un système à l'application ? | **oui, sous cette forme** : `World::reserve_entities(n)` dans un **nœud exclusif** (la frontière, ou un nœud du lot de service), où un seul thread touche la table, donc dans un ordre déterministe. Ce que la seconde passe a retiré, c'est la réservation depuis des tâches parallèles. Conséquence pour son étape 2 : la réservation se fait au lot de service (ou à la frontière), **avant** le travail de fond qui remplit les colonnes ; elle ne peut pas se faire dans le travail de fond lui-même, qui ne tient pas le monde. Coût : un aller et retour de plus entre le lot de service et le travail de fond, une fois par chargement (§3.3). **Autre forme, sans aller et retour** : le chargeur note ses références entre objets du lot (`SpawnBatch::set_local_ref` : ligne, champ, ligne visée), que l'application écrit avec les vrais handles, par la réflexion, comme pour une entité en attente ; elle coûte une écriture réfléchie par référence notée. Au choix de `scene.md` ; les deux sont fournies |
+| §3.4 | un réceptacle des champs inconnus qui reçoit le texte d'origine | **acceptée** : `UnknownFields::Keep` rend le chemin et l'empan de toute la valeur ; la scène tire le texte de son tampon (§3.14) |
+| §3.5 | le contrôle de version ne refuse que le genre changé d'un champ existant | **acceptée** (§3.14) |
+| budget | son §3.11 cite `ecs.apply.batch_budget_us` | le réglage est `ecs.apply.batch_budget_fraction`, en fraction du pas (DEC-105) |
 
 ### Questions pour le mainteneur
 
@@ -2218,6 +2505,12 @@ Recommandation en premier ; pour chacune, ce que le choix change pour l'auteur d
   design est une proposition ou un seuil.
 - **La forme R1 entière** a été essayée par `ordonnanceur.md` (`r1-essai`), pas par ce
   design : ses chiffres sont les siens, indicatifs, sur une machine chargée.
+- **Le tour d'accord final n'a pas d'essai compilé** : `ReflectReader` nourri par `toml_parser`
+  (lu dans sa documentation 1.1.5 : analyseur qui pousse des événements avec leur empan, sans
+  `serde`) et par l'arbre de `toml_edit` 0.25.19 ; le refus d'une commande interdite par un
+  bloc `const` dans une fonction générique (erreur levée à l'instanciation : son message exact
+  n'est pas vérifié) ; l'accès aux ressources par fermeture derrière `WorldAccess`. Chacun est
+  repris en test au lot qui le porte (§12, §14).
 - **La somme par paires alignées** (§3.8) : son invariance découle de l'alignement des blocs en
   puissances de deux, raisonnement écrit mais pas encore essayé ; que le compilateur en fasse
   des additions par paires vectorielles (`faddp`) n'est pas vérifié ; `prep-ecs` partie F,
@@ -2247,13 +2540,13 @@ design dépend.
 
 | Lot | Contenu | Fichiers possédés | Dépend de | Critère de fin |
 |-----|---------|-------------------|-----------|----------------|
-| L1 réflexion | `TypeDesc`, `FieldDesc`, `Reflect`, visiteur, chemins, bornes, types fournis (std, socle, maths), niveau « textes » (feature), `ReflectSer` et `ReflectSeed` (feature `serde`) | `crates/t3dd_reflect/**` | lots L1 (base), L2 (maths), L4 (collections) de `core.md` fusionnés ; design validé | tests de §12 propres à la crate ; aller-retour JSON par la réflexion (essai D repris en test) |
+| L1 réflexion | `TypeDesc`, `FieldDesc`, `VariantDesc` et alias, `Reflect`, visiteur, chemins, bornes, types fournis (std, socle, maths), niveau « textes » (feature), `ReflectReader` (lecteur à événements), `ReflectSer` et `ReflectSeed` (option `serde`) | `crates/t3dd_reflect/**` | lots L1 (base), L2 (maths), L4 (collections) de `core.md` fusionnés ; design validé | tests de §12 propres à la crate ; aller-retour JSON par la réflexion (essai D repris en test) |
 | L2 dérivation | `#[derive(Reflect)]`, attributs, empreinte de forme, diagnostics | `crates/t3dd_reflect_macros/**` | L1 | tests de compilation réussie et refusée ; un type de chaque genre |
-| L3 monde : entités et stockage | `lib.rs` du monde (il déclare tous les modules de la crate, vides sauf les siens), table des entités, entités en attente, registre et gel, archétypes et arêtes, magasins par type en blocs (taille par la règle `auto`), magasin par clé, commutateurs, `WorldCells` et ses emprunts, `insert_reflected`, `read_reflected`, `type_by_name`, `trim` | `crates/t3dd_ecs/Cargo.toml`, `crates/t3dd_ecs/src/lib.rs`, `src/entity/**`, `src/registry/**`, `src/storage/**` | L1 ; lot L3 (mémoire) de `core.md` ; lot L0 de `ordonnanceur.md` (`atomic_refcell`) | tests de §12 (handles, blocs, échange, réserve) ; essai du §10 repris en tests |
-| L4 changements | versions par type, colonne, bloc, ligne ; tranches suivies, suites allumées ; rebasage ; activations ; compteur de changements ; journal de structure ; requêtes (`Query`, `QueryData` jusqu'à 8), correspondance incrémentale, parcours | `crates/t3dd_ecs/src/change/**`, `src/query/**` | L3 ; `t3dd_tasks` fusionnée (nœuds, contexte de tâche) | tests de rebasage, de marquage, de requêtes ; `bench/ecs-changement` écrit |
-| L5 différé | `Deferred`, voies par participant dans le monde et sortie rangée par bloc, clé par rang de bloc, remplacement des entités en attente, nœuds plan / magasins / entités et journal, `apply_deferred_now`, `SpawnBatch`, `ReduceInOrder`, ressources, événements, arguments de commandes | `crates/t3dd_ecs/src/deferred/**`, `src/resource/**`, `src/event/**` | L3 (L4 pour le journal) ; le nœud exclusif et `BlockOutput` de `t3dd_tasks` | **test d'invariance** (deux tailles de bloc ; 1, 2, 3, 8, 64 participants ; dix graines de mélange) ; modèle naïf comparé sur une suite aléatoire ; C-2 sur les changements |
+| L3 monde : entités et stockage | `lib.rs` du monde (il déclare tous les modules de la crate, vides sauf les siens), table des entités, entités en attente, réservation en bloc, `EntityRef::DANGLING`, registre et gel (préfixe de module vérifié), archétypes et arêtes, magasins par type en blocs (taille par la règle `auto`), magasin par clé, commutateurs, colonnes détachées, `WorldCells` et ses emprunts, `insert_reflected`, `read_reflected`, `type_by_name`, `trim` | `crates/t3dd_ecs/Cargo.toml`, `crates/t3dd_ecs/src/lib.rs`, `src/entity/**`, `src/registry/**`, `src/storage/**` | L1 ; lot L3 (mémoire) de `core.md` ; lot L0 de `ordonnanceur.md` (`atomic_refcell`) | tests de §12 (handles, blocs, échange, réserve) ; essai du §10 repris en tests |
+| L4 changements | versions par type, colonne, bloc, ligne ; tranches suivies, suites allumées ; rebasage ; activations ; `written_in` ; journal de structure ; requêtes (`Query`, `QueryData` jusqu'à 8), correspondance incrémentale, parcours | `crates/t3dd_ecs/src/change/**`, `src/query/**` | L3 ; `t3dd_tasks` fusionnée (nœuds, contexte de tâche) | tests de rebasage, de marquage, de requêtes ; `bench/ecs-changement` écrit |
+| L5 différé | `DeferredWriter`, voies par participant dans le monde et sortie rangée par bloc, clé par rang de bloc, remplacement des entités en attente, nœuds plan / magasins / entités et journal, `apply_nodes` par point d'application, `apply_deferred_now`, `SpawnBatch` (sections, handles réservés, groupes, références locales), `ReduceInOrder`, ressources et `SettingsPublisher`, événements, arguments de commandes et `drain_sent_commands` | `crates/t3dd_ecs/src/deferred/**`, `src/resource/**`, `src/event/**` | L3 (L4 pour le journal) ; le nœud exclusif et `BlockOutput` de `t3dd_tasks` ; le trait `SettingsPublisher` (lot L1 de `reglages.md`) | **test d'invariance** (deux tailles de bloc ; 1, 2, 3, 8, 64 participants ; dix graines de mélange) ; modèle naïf comparé sur une suite aléatoire ; C-2 sur les changements |
 | L6 systèmes et macros | `SystemDecl`, `SystemParam`, accès, `conflicts`, nœuds de graphe (`FrameTask`) des systèmes, `run_system_once`, `TestWorld` ; `#[derive(Component)]`, `#[derive(Resource)]`, `#[derive(Event)]`, `#[derive(SystemParams)]`, `component_set!`, `#[system]`, diagnostics | `crates/t3dd_ecs/src/stage/**`, `crates/t3dd_ecs_macros/**` | L4, L5 ; L2 ; `t3dd_tasks` fusionnée | tests d'accès contrôlés (§12) ; alias, fonction auxiliaire, regroupement ; messages d'erreur vérifiés ; un système de chaque activation |
-| L7 placement | `Placement`, `GlobalPlacement` affine, `ChildOf`, `HierarchyLinks`, table de hiérarchie, propagation par arbres sales et par niveaux, téléportation, `Name`, `StableIdentity` et son index, `Authority`, `ReplicationGroup` | `crates/t3dd_ecs/src/spatial/**`, `src/identity/**` | L6 | propagation comparée au calcul récursif dans les deux formes ; cisaillement ; exactitude à 2⁴² |
+| L7 placement | `Placement`, `GlobalPlacement` affine, `ChildOf`, `HierarchyLinks`, table de hiérarchie, propagation par arbres sales et par niveaux, téléportation, `Name`, `StableIdentity` et son index qui refuse, `ObjectLink`, `Authority`, `ReplicationGroup` | `crates/t3dd_ecs/src/spatial/**`, `src/identity/**` | L6 | propagation comparée au calcul récursif dans les deux formes ; cisaillement ; exactitude à 2⁴² |
 | L8 commandes et intégration | commandes de §9, `WorldAccess`, empreintes, déclaration des réglages, branchement dans `p1-simulation` (composants et systèmes témoins) | `crates/t3dd_ecs/src/commands/**`, `src/fingerprint/**`, `src/settings/**`, `examples/p1-simulation/src/world_demo/**` | L7 ; lots L1 et L2 de `commandes.md` ; `reglages.md` livré ; l'exemple créé par le design qui le porte | parité (C-8), couverture (C-9), C-2 sur `p1-simulation` |
 | L9 bancs | `bench/ecs-scaling`, `bench/ecs-structure`, `bench/ecs-changement`, `bench/ecs-hierarchie`, `bench/reflect`, `bench/macros-expansion` (fiches, commandes, résultats), par un agent de mesures | `bench/ecs-scaling/**`, `bench/ecs-structure/**`, `bench/ecs-changement/**`, `bench/ecs-hierarchie/**`, `bench/reflect/**`, `bench/macros-expansion/**` | L8 | C-4 mesuré ; seuils de §12 publiés ; seuil `ecs.spatial.level_pass_ratio` fixé |
 
