@@ -7,7 +7,7 @@
 //! then while `others` threads allocate and free without pause.
 
 use crate::global::{self, Count};
-use crate::harness::{Params, Record};
+use crate::harness::{Params, Record, low_byte};
 use serde_json::json;
 use std::hint::{black_box, spin_loop};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
@@ -50,7 +50,7 @@ fn known_work(blocks: usize, grow_bytes: usize, holder: &mut Vec<Vec<u8>>) -> Kn
     let mut grown: Vec<u8> = Vec::new();
     let mut capacity = 0usize;
     for i in 0..grow_bytes {
-        grown.push(i as u8);
+        grown.push(low_byte(i));
         if grown.capacity() != capacity {
             if capacity == 0 {
                 known.allocations += 1;

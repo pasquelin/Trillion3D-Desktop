@@ -429,6 +429,17 @@ pub fn clock_step_ns() -> f64 {
 /// « Restent des constantes »), enough for the smallest change to show at least once.
 const CLOCK_PROBES: u32 = 1000;
 
+/// The low byte of `i` (`i` modulo 256), the value a load writes into a block it touches.
+pub fn low_byte(i: usize) -> u8 {
+    i.to_le_bytes()[0]
+}
+
+/// A duration in whole nanoseconds, for a histogram; held at `u64::MAX` beyond it (some 584
+/// years).
+pub fn whole_nanos(d: Duration) -> u64 {
+    u64::try_from(d.as_nanos()).unwrap_or(u64::MAX)
+}
+
 /// Mebibytes, for the readings of memory.
 pub fn mib(bytes: u64) -> f64 {
     bytes as f64 / (1024.0 * 1024.0)

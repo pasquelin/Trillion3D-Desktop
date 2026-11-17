@@ -16,7 +16,7 @@
 //! measured apart (`clock_pair`), to be read beside the writes timed alone.
 
 use crate::Timing;
-use crate::harness::{Histogram, Job, Params, Record, on_threads, split};
+use crate::harness::{Histogram, Job, Params, Record, on_threads, split, whole_nanos};
 use crossbeam_queue::ArrayQueue;
 use serde_json::json;
 use std::hint::{black_box, spin_loop};
@@ -78,7 +78,7 @@ pub fn cases<'a>(p: &Params, t: &'a Timing) -> Result<Vec<(Record, Job<'a>)>, St
         while Instant::now() < end {
             let start = Instant::now();
             let took = start.elapsed();
-            h.add(took.as_nanos() as u64);
+            h.add(whole_nanos(took));
         }
         record.histogram("clock_pair_ns", &h);
         record.resolution("clock_pair_ns", t.clock_step_ns);
@@ -172,7 +172,7 @@ fn write_for(
                 let record = entry(seq);
                 let start = Instant::now();
                 let dropped = push(record);
-                let took = start.elapsed().as_nanos() as u64;
+                let took = whole_nanos(start.elapsed());
                 if dropped {
                     w.lost_writes.add(took);
                 } else {
@@ -188,7 +188,7 @@ fn write_for(
                 dropped += u64::from(push(entry(seq)));
                 seq += 1;
             }
-            w.packets.add(start.elapsed().as_nanos() as u64);
+            w.packets.add(whole_nanos(start.elapsed()));
             w.lost += dropped;
         }
         w.pushes += window.packet as u64;

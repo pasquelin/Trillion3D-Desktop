@@ -4,6 +4,10 @@
 //! and its start time by `libproc` (`proc_pidinfo`), the malloc zones the system gives it by
 //! `vmmap`, and the totals of its memory by kind, among them what the system holds reclaimable,
 //! by `footprint`.
+//!
+//! The bench runs on macOS only (README.md): elsewhere this module is left out, and the build
+//! stops on what needs it.
+#![cfg(target_os = "macos")]
 
 use crate::harness::mib;
 use libproc::bsd_info::BSDInfo;

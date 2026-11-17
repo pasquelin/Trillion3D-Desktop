@@ -1,7 +1,9 @@
 //! Part A: the global allocator of this build, under the loads A1 to A5 (A6 is read at the
 //! start of `main`).
 
-use crate::harness::{Job, Params, Record, difference_mib, mib, on_threads, sample, split, warm};
+use crate::harness::{
+    Job, Params, Record, difference_mib, low_byte, mib, on_threads, sample, split, warm,
+};
 use crate::platform::{Kinds, Memory, footprint, kinds, memory};
 use crate::{Timing, global};
 use crossbeam_queue::ArrayQueue;
@@ -116,7 +118,7 @@ fn a1<'a>(size: usize, batch: usize, order: FreeOrder, threads: usize, t: &'a Ti
             let mut step = || {
                 for i in 0..batch {
                     let mut block = Vec::with_capacity(size);
-                    block.push(i as u8);
+                    block.push(low_byte(i));
                     holder.push(black_box(block));
                 }
                 match order {
@@ -170,7 +172,7 @@ fn a2<'a>(size: usize, pairs: usize, load: CrossLoad, t: &'a Timing) -> Job<'a> 
                 if producer {
                     for i in 0..load.per_sample {
                         let mut block = Vec::with_capacity(size);
-                        block.push(i as u8);
+                        block.push(low_byte(i));
                         let mut item = black_box(block);
                         while let Err(back) = queue.push(item) {
                             item = back;

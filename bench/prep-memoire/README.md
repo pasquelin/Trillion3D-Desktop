@@ -122,39 +122,21 @@ sans outil du système ; le banc publie le temps par cycle, qui les contient, et
 
 #### mimalloc 3 en A1 : une hypothèse, non prouvée
 
-Aux essais à blanc, A1 a donné pour mimalloc 3 des paires bien plus lentes que pour
-mimalloc 2 (de l'ordre de 70 ns contre 13 ns, machine pas au repos, réglages réduits : pas
-une mesure). La relecture du banc n'y trouve aucun traitement à part de mimalloc 3, hors la
-monotonie de D1 qui passait avant A dans le même processus et a maintenant ses processus à
-elle. L'hypothèse la plus probable vient de l'allocateur : dans la version 3, une page
-libérée retourne à l'arène commune, et cette remise lit l'horloge à chaque page ; quand un
-lot de 1 000 blocs dépasse une page de 64 Kio (blocs de 256 et 1 024 octets), chaque lot
-ferait aller et venir des pages. **Non prouvé.** Pour trancher, sur une machine au repos :
-A1 taille par taille (l'écart doit naître à 256 octets) ; faire varier
-`T3DD_PREP_MEMOIRE_A1_BATCH` (100, 1 000, 10 000 : l'écart doit suivre le passage d'une page) ;
-un profil (`sample` ou Instruments) de A1 à 1 024 octets ; hors du banc, qui la refuse, la
-variable `MIMALLOC_PURGE_DELAY`. Si l'hypothèse tient, l'écart est réel pour ce motif
-(proche de celui d'une frame) et pèse sur Q-A2.
-
-Essai restreint du 2026-11-17 (`T3DD_PREP_MEMOIRE_PARTS=A1`,
-`T3DD_PREP_MEMOIRE_VARIANTS=mimalloc3,mimalloc2`, réglages par défaut, `--trial`, après les
-corrections de la première relecture : la monotonie de D1 n'est plus dans le lancement de
-A). **La machine n'était pas au repos** (le banc d'un autre lot venait de tourner, des
-compilateurs à côté) : ce ne sont pas des mesures. Médianes de `ns_per_pair`, ordre
-inverse, mimalloc 3 / mimalloc 2 :
-
-| Threads | 16 o | 64 o | 256 o | 1 024 o |
-|--------:|-----:|-----:|------:|--------:|
-| 1 | 5,4 / 7,1 | 5,4 / 7,1 | 8,6 / 9,2 | 16,4 / 12,9 |
-| 4 | 5,6 / 7,2 | 5,5 / 7,2 | 14,5 / 9,2 | 42,1 / 13,0 |
-| 8 | 6,0 / 7,9 | 6,2 / 7,8 | 18,9 / 9,6 | 79,4 / 13,5 |
-| 12 | 8,5 / 9,4 | 7,8 / 9,6 | 28,4 / 11,8 | 125,2 / 16,5 |
-
-L'écart persiste sans la monotonie de D1 ; il naît à 256 octets, là où un lot dépasse une
-page de 64 Kio, et **grandit avec le nombre de threads** (×1,3 à 1 thread, ×6 à 8, ×8 à 12
-pour 1 024 octets), ce qui va dans le sens d'une ressource partagée entre threads (l'arène
-commune) plutôt que d'un coût propre à chaque thread. Cela reste à prouver par les mesures
-ci-dessus.
+Aux essais à blanc (machine pas au repos, réglages réduits : pas des mesures, aucun chiffre
+publié), A1 a semblé donner pour mimalloc 3 des paires plus lentes que pour mimalloc 2 à
+partir de 256 octets, d'autant plus que les threads étaient nombreux. La relecture du banc
+n'y trouve aucun traitement à part de mimalloc 3. Une hypothèse viendrait de l'allocateur :
+dans la version 3, une page libérée retournerait à l'arène commune, et cette remise lirait
+l'horloge à chaque page ; quand un lot de 1 000 blocs dépasse une page de 64 Kio (blocs de
+256 et 1 024 octets), chaque lot ferait aller et venir des pages. **Non prouvé.** Pour
+trancher, sur une machine au repos : A1 taille par taille (l'écart devrait naître à
+256 octets) ; faire varier `T3DD_PREP_MEMOIRE_A1_BATCH` (100, 1 000, 10 000 : l'écart
+devrait suivre le passage d'une page) ; A1 à 1, 4, 8 et 12 threads (un écart qui grandirait
+avec les threads irait dans le sens d'une ressource partagée, l'arène commune, plutôt que
+d'un coût propre à chaque thread) ; un profil (`sample` ou Instruments) de A1 à
+1 024 octets ; hors du banc, qui la refuse, la variable `MIMALLOC_PURGE_DELAY`. Si
+l'hypothèse tenait, l'écart serait réel pour ce motif (proche de celui d'une frame) et
+pèserait sur Q-A2.
 
 ### Partie B — arènes de tâche
 
@@ -359,6 +341,10 @@ threads.
 
   `T3DD_PREP_MEMOIRE_VARIANTS` choisit les builds, `T3DD_PREP_MEMOIRE_PARTS` les parties
   (toutes par défaut).
+- **Compilateur.** Rust 1.100.0, celui que fixe `rust-toolchain.toml` à la racine (DEC-118) ;
+  les deux manifestes le demandent (`rust-version = "1.100"`) et refusent une dépendance
+  déclarée qui ne sert pas (`[lints.cargo] unused_dependencies = "deny"`, comme
+  `bench/shared/`). La version lue est écrite dans le résultat (`result.toolchain`).
 - **Build.** Profil `release` du moteur redit dans `kernels/Cargo.toml` et redit à chaque
   build par `--config` (`opt-level=3`, `lto="fat"`, `codegen-units=1`, `panic="abort"`,
   `debug-assertions=false`, `overflow-checks=false`, `incremental=false`) ; un test exige
@@ -472,6 +458,12 @@ threads.
   charges à plusieurs threads synchronisés par barrières, les processus neufs de A5, les
   allocateurs globaux par build. Les comptes d'allocations que `divan` aurait donnés
   viennent des trois allocateurs de comptage de la partie E.
+- **Machine.** Celles de la partie commune des bancs : `bench/shared/README.md`, « Ce qu'elle
+  fait, dans l'ordre » (refus d'un autre banc, d'un compilateur ou d'un arbre modifié, pause
+  après les builds, attente d'une machine calme ; alimentation, mode d'énergie, pression
+  thermique et charge relevées avant et après, et `machine_at_rest`), plus les conditions
+  relevées après chaque lancement (ci-dessus, « Lancements »).
+- **Affichage : sans objet.** Aucune charge ne dessine ni ne présente d'image.
 
 ### Ce que le système donne (Q-A1)
 
@@ -647,7 +639,7 @@ Recopiées de la demande ; le banc donne les chiffres, le design applique la rè
 |----------|----------------------|-----------------------------|
 | Q-A1 : mimalloc (imposé) reste-t-il le défaut ? | `comparisons` « Q-A1 » (système face à mimalloc 3, A1 à A3, 8 threads) ; `readings` A5 | mimalloc reste, sauf si l'allocateur du système est **dans le bruit ou plus rapide** sur A1 à A3 à 8 threads **et** rend la mémoire au moins aussi vite (A5) : la question remonte alors au mainteneur |
 | Q-A2 : version 3 ou version 2 ? | « Q-A2 » (A1, A2 à 8 threads) ; A5 des deux | la 3, sauf si la 2 est **au moins 10 % plus rapide** sur A1 et A2 à 8 threads sans rendre la mémoire moins vite |
-| Q-A3 : forcer le retour au système ? | A5 de mimalloc 3, `returned_share_footprint_at_1000ms` et `_at_1500ms` (l'empreinte, pas le résident : voir « Q-A4 »), deux modes : le relevé de 1 000 ms tombe sur le délai de purge lui-même, celui de 1 500 ms le passe | non si mimalloc 3 rend **au moins 90 %** de la mémoire libérée dans son délai de purge par défaut (1 s, `options.c` de la 3.3.2 embarquée, relu pour ce banc) ; sinon la demande remonte au mainteneur |
+| Q-A3 : forcer le retour au système ? | A5 de mimalloc 3, `returned_share_footprint_at_1000ms` et `_at_1500ms` (l'empreinte, pas le résident : voir « Q-A4 »), deux modes : le relevé de 1 000 ms tombe sur le délai de purge lui-même, celui de 1 500 ms le passe | non si mimalloc 3 rend **au moins 90 %** de la mémoire libérée dans son délai de purge par défaut (1 s : `purge_delay` vaut 1 000 ms dans `c_src/mimalloc/v3/src/options.c` du paquet `libmimalloc-sys` 0.1.49, qui embarque la 3.3.2 ; relu pour ce banc) ; sinon la demande remonte au mainteneur |
 | Q-A4 : « réutilisable » suffit-il ? | `result.q_a4` : A5 de mimalloc 3, mode `active`, à 5 000 ms, par processus G = F − R (`returned_mib_footprint_at_5000ms` moins `returned_mib_resident_at_5000ms`), la hausse de `Reclaimable` (`reclaimable_at_5000ms_mib` moins `reclaimable_before_allocation_mib`) et la part de G qu'elle couvre ; leurs médianes et la règle appliquée (le mode `idle` pour information) ; voir plus bas | « réutilisable » reste si la hausse de `Reclaimable` couvre **au moins 90 %** de G ; sinon la question remonte au mainteneur ; **sans objet** si G est sous **10 %** de la mémoire libérée, et le résultat le dit |
 | Q-B1 : bumpalo suffit-elle ? | « Q-B1 » (`ns_per_object` face à bumpalo) ; `readings` des allocations par frame | oui, sauf si une autre est **au moins 20 % plus rapide** par allocation **et** n'alloue rien dans le tas global en régime établi |
 | Q-B2 : coût des arènes partagées | « Q-B1, Q-B2 » | information, aucun choix |
@@ -661,15 +653,20 @@ Recopiées de la demande ; le banc donne les chiffres, le design applique la rè
 | Q-F1 : quel hachage par défaut ? | « Q-F1 » | le plus rapide hors du bruit sur la recherche ; à égalité, `foldhash` |
 | Q-G1 : anneau par thread ou file partagée ? | « Q-G1 » (`write_ns`, un échantillon par fenêtre) ; `readings` G (99e centile d'une écriture seule, acceptée ou perdue ; pertes ; lecteur) | l'anneau par thread, sauf si la file partagée est **à 10 % près** par écriture à 8 et à 12 écrivains |
 
-**Q-A4 : la règle de la demande, appliquée par le banc.** Sur macOS, mimalloc rend la
-mémoire en « réutilisable » (`MADV_FREE_REUSABLE`) : l'empreinte baisse, la mémoire résidente
-reste tant que le système ne la reprend pas. La formule de l'ancienne demande (« de ce que le
-résident a rendu, la part que l'empreinte garde ») n'avait donc pas de dénominateur : elle
-valait `null` à l'essai à blanc, partout, et ne servait plus ; le banc ne la calcule plus. La
-demande l'a remplacée (2026-11-17) par une règle sur ce que macOS expose : G = F − R, ce qui a
-quitté l'empreinte en restant résident, 5 s après la libération (F, l'empreinte rendue ; R, le
-résident rendu) ; et la mémoire que le système tient pour **reprenable** dans le processus,
-qu'il reprend sans l'écrire ni la compresser.
+**Q-A4 : la règle de la demande, appliquée par le banc.** Sur macOS, mimalloc rendrait la
+mémoire en « réutilisable » (`MADV_FREE_REUSABLE`) : l'empreinte baisserait, la mémoire
+résidente resterait tant que le système ne la reprend pas. C'est **attendu d'après la lecture
+de mimalloc, à confirmer par A5** : dans le paquet `libmimalloc-sys` 0.1.49,
+`c_src/mimalloc/v3/src/prim/unix/prim.c` (`_mi_prim_decommit`, `madvise` avec
+`MADV_FREE_REUSABLE` sous macOS, commentaire « immediate rss accounting ») et
+`c_src/mimalloc/v3/src/options.c` (`purge_decommits` à 1 par défaut) ; la version 2 fait de
+même (`c_src/mimalloc/v2/src/prim/unix/prim.c` et `c_src/mimalloc/v2/src/options.c`). La
+formule de l'ancienne demande (« de ce que le résident a rendu, la part que l'empreinte
+garde ») n'aurait alors pas de dénominateur ; elle ne servait plus, et le banc ne la calcule
+plus. La demande l'a remplacée (2026-11-17) par une règle sur ce que macOS expose : G = F − R,
+ce qui a quitté l'empreinte en restant résident, 5 s après la libération (F, l'empreinte
+rendue ; R, le résident rendu) ; et la mémoire que le système tient pour **reprenable** dans
+le processus, qu'il reprend sans l'écrire ni la compresser.
 
 - **Le relevé.** Dans chaque processus neuf de A5, de chaque build et dans les deux modes, le
   programme mesuré lance `/usr/bin/footprint --pid <son pid> -f bytes -w --json <fichier>`
@@ -717,32 +714,22 @@ Les relevés de `footprint` sont faits aussi dans les autres builds (dans `readi
 information.
 
 **Q-A3 se lit sur l'empreinte, pas sur le résident** : `returned_share_footprint_at_1000ms` et
-`_at_1500ms`. Sous macOS, la mémoire rendue en « réutilisable » sort de l'empreinte (ce que le
-système compte au processus) sans sortir du résident ; `returned_share_resident_*` ne dit
-donc pas ce que mimalloc rend, il est publié pour information.
+`_at_1500ms`. Sous macOS, la mémoire rendue en « réutilisable » sortirait de l'empreinte (ce
+que le système compte au processus) sans sortir du résident — attendu d'après la lecture de
+mimalloc (les fichiers cités plus haut, « Q-A4 »), à confirmer par A5 ;
+`returned_share_resident_*` ne dirait donc pas ce que mimalloc rend : il est publié pour
+information.
 
-**Essai restreint de Q-A4, le 2026-11-17** (`--trial`, `T3DD_PREP_MEMOIRE_PARTS=A5`,
-`T3DD_PREP_MEMOIRE_VARIANTS=mimalloc3,mimalloc2,system`, 1 passe, 3 processus par mode, les
-autres réglages par défaut : 1 Gio en blocs de 64 Kio). **La machine n'était pas au repos**
-(les bancs et les contrôles d'autres lots tournaient avant et à côté) : ce ne sont pas des
-mesures. Médianes sur les 3 processus, à 5 000 ms :
-
-| Build, mode | empreinte rendue F | résident rendu R | `Reclaimable` avant → à 5 s | `Dirty` à 5 s | G | verdict |
-|-------------|-------------------:|-----------------:|----------------------------:|--------------:|--:|---------|
-| mimalloc 3, `active` | 0,0 Mio | −0,02 Mio | 0 → 0 Mio | 1 029 Mio | 0,02 Mio | sans objet |
-| mimalloc 3, `idle` | 0,0 Mio | −0,02 Mio | 0 → 0 Mio | 1 029 Mio | 0,02 Mio | sans objet |
-| mimalloc 2, `active` | 0,6 Mio | −0,02 Mio | 0 → 29,6 Mio | 999 Mio | 0,6 Mio | (sans objet) |
-| système, `active` | −0,03 Mio | −0,03 Mio | 0 → 0 Mio | 1 030 Mio | 0 | (sans objet) |
-
-**Sous mimalloc 3, `Reclaimable` reste à zéro dans les deux modes : rien n'est rendu, ni en
-empreinte ni en résident, 5 s après la libération** (de même à 1 500 ms, et de même avec
-64 Mio au lieu de 1 Gio). La règle de Q-A4 est donc sans objet à cet essai, et Q-A3, qui se
-lit sur l'empreinte, n'y trouverait pas ses 90 %. Les essais à blanc précédents ne relevaient
-que jusqu'à 100 ms : ce que la fiche disait de la mémoire « réutilisable » (« l'empreinte
-baisse ») venait de la lecture du code de mimalloc, pas d'un relevé. À la vraie mesure de
-trancher. Dans chaque relevé, le total d'empreinte de `footprint` égale le `phys_footprint`
-qu'il lit (écart de 0 octet, avant l'allocation et à 5 s), et vaut le total de la colonne
-`Dirty`. Un relevé de `footprint` dure de l'ordre de 25 ms (lu de 5 000,3 à 5 026,8 ms).
+**Essai restreint de Q-A4** (`--trial`, `T3DD_PREP_MEMOIRE_PARTS=A5`,
+`T3DD_PREP_MEMOIRE_VARIANTS=mimalloc3,mimalloc2,system`, 3 processus par mode, machine pas au
+repos : pas une mesure, aucun chiffre publié). Il a vérifié que le relevé de `footprint` se
+fait dans chaque processus et que la règle s'applique de bout en bout. Ce que la fiche disait
+avant de la mémoire « réutilisable » venait de la lecture du code de mimalloc, pas d'un
+relevé : les essais à blanc d'avant ne relevaient que jusqu'à 100 ms. Si la vraie mesure
+trouvait que mimalloc 3 ne rend rien, ni en empreinte ni en résident, 5 s après la
+libération, la règle de Q-A4 serait sans objet et Q-A3, qui se lit sur l'empreinte, ne
+trouverait pas ses 90 % : les deux questions seraient alors à reprendre par l'auteur de la
+demande.
 
 ## Ce qui manque, ou diffère de la demande
 
@@ -756,11 +743,13 @@ qu'il lit (écart de 0 octet, avant l'allocation et à 5 s), et vaut le total de
   se mesure pas sans s'insérer avant lui. Le temps du lancement à `main`
   (`start_to_main_us`) contient ce qui s'y fait, dont l'initialisation de mimalloc.
 - **Q-A4, la mémoire rendue « fermement »** : le banc mesure le défaut de mimalloc, comme la
-  demande. Aucune option de mimalloc ne la rend fermement sur macOS : `MIMALLOC_PURGE_DECOMMITS`
-  vaut déjà 1 par défaut, et la purge y passe par `MADV_FREE_REUSABLE`, qui laisse au
-  système le soin de reprendre les pages. La rendre fermement demanderait un autre appel au
-  système, hors des options de mimalloc, donc du code `unsafe` dans une crate-frontière :
-  hors de ce banc. Voir aussi plus haut, « Q-A4 : la règle de la demande, appliquée par le
+  demande. D'après la lecture de mimalloc (à confirmer par A5), aucune de ses options ne la
+  rendrait fermement sur macOS : `purge_decommits` (`MIMALLOC_PURGE_DECOMMITS`) vaut déjà 1
+  par défaut (`c_src/mimalloc/v3/src/options.c`), et la purge y passerait par
+  `MADV_FREE_REUSABLE` (`c_src/mimalloc/v3/src/prim/unix/prim.c`, dans le paquet
+  `libmimalloc-sys` 0.1.49), qui laisse au système le soin de reprendre les pages. La rendre fermement
+  demanderait un autre appel au système, hors des options de mimalloc, donc du code `unsafe`
+  dans une crate-frontière : hors de ce banc. Voir aussi plus haut, « Q-A4 : la règle de la demande, appliquée par le
   banc ».
 - **Forcer la purge (`mi_collect`)** : appel C, donc `unsafe` ; non mesuré, et Q-A3 n'en a
   pas besoin (elle demande ce que le défaut rend).
@@ -787,6 +776,18 @@ qu'il lit (écart de 0 octet, avant l'allocation et à 5 s), et vaut le total de
 - **Q-E, surcoût d'un compteur** : comparé dans le lancement `counting-a1` (A1 à 1 et 8
   threads), le même pour le compteur et pour l'allocateur qu'il enveloppe ; A1 du lancement
   `allocators` ne sert qu'à Q-A1, Q-A2 et aux références.
+- **Rust 1.100.0 au lieu de 1.99.1** : le banc a été écrit et relu en 1.99.1 ; il passe en
+  1.100.0 avec le dépôt (DEC-118), et ses contrôles sont refaits dans cette version. La
+  demande ne nomme pas de version.
+- **`extended` pour mimalloc 2** : la demande ne prend `extended` que pour mimalloc 3 (lire
+  `stats_json`) ; le banc l'allume aussi pour mimalloc 2 (et pour `count-cap`), afin que le
+  programme lise la version qu'il exécute (`version`, voir « Après chaque build »). Dans le
+  paquet `libmimalloc-sys` 0.1.49, `extended` n'ajoute que des déclarations côté Rust
+  (`src/extended.rs`, et la dépendance `cty`) : `build.rs` ne la lit pas, le code C construit
+  est le même.
+- **`libmimalloc-sys` 0.1.49** : `kernels/Cargo.lock` résout `libmimalloc-sys` 0.1.49 (la
+  version dont dépend `mimalloc` 0.1.52) ; la demande croyait à relire une 0.1.52 : le code C
+  construit est celui qu'elle a lu.
 - **Témoins de la partie C** : une centaine de lignes chacun, plus que la « quarantaine de
   lignes » annoncée, parce qu'ils offrent aussi le parcours, la capacité et les tests ; leur
   forme est celle de la demande.
@@ -836,8 +837,8 @@ Estimée sur la construction du banc et l'essai à blanc, **pas mesurée** ; les
 
 - **Builds** : huit builds en LTO complète avec leurs bibliothèques C, sur un dossier de
   build partagé (les dépendances communes ne se construisent qu'une fois) ; 3 min 30 s à
-  l'essai à blanc du 2026-11-17, avant ce partage, sur une machine où d'autres sessions
-  compilaient. Puis 60 s de pause et l'attente réglée.
+  l'essai à blanc du 2026-11-17, en Rust 1.99.1, avant ce partage, sur une machine où
+  d'autres sessions compilaient. Puis 60 s de pause et l'attente réglée.
 - **Mesure**, par ordre de poids :
   - A3 et A4 : environ 25 à 30 min pour les cinq allocateurs. Le cas de 64 Mio domine :
     1 000 cycles par thread, chacun de l'ordre de 10 à 100 ms selon le nombre de threads,
@@ -909,8 +910,8 @@ Q-A4, sur l'arbre de travail non committé, avec les mêmes réglages réduits (
 un pas de 41 ns ; les 50 lancements tournent, aucun n'échoue ; 582 comparaisons, aucune sans
 réponse, chacune avec la résolution de ses deux grandeurs ; un histogramme vide (`lost_write_ns`
 à 1 écrivain) reste dans le résumé, `count` 0 ; `footprint` est lu dans chaque processus de A5 ;
-`result.q_a4` dit « sans objet » dans les deux modes. La machine n'était pas au repos (charge
-de 405 % au départ, les bancs et contrôles d'autres lots à côté) : aucun chiffre n'est une
+`result.q_a4` dit « sans objet » dans les deux modes. La machine n'était pas au repos (les
+bancs et contrôles d'autres lots à côté) : aucun chiffre n'est une
 mesure. Puis l'essai restreint de Q-A4 (voir « Q-A4 : la règle de la demande »).
 
 Relancé le même jour après les corrections de la troisième relecture complète, sur l'arbre de
@@ -918,22 +919,16 @@ travail non committé, avec les mêmes réglages réduits, sauf A1, A3 et A4 à 
 A3 et A4 jusqu'à 64 Mio (`grow-67108864`) sur 4 cycles, B à 4 frames en groupes de 2, C et F à
 N = 1 024 et 65 536, G à 1 et 8 écrivains : les huit builds se construisent ; les 50 lancements
 tournent, aucun n'échoue ; 613 comparaisons, aucune sans réponse ; `footprint` est lu dans
-chacun des 10 processus de A5 de mimalloc 3 (écart de 0 octet avec `phys_footprint`) ;
+chacun des processus de A5 de mimalloc 3, et son total y passe le contrôle du banc (égal à
+`phys_footprint`) ;
 `result.q_a4` dit « sans objet » dans les deux modes, le mode `active` jugé. La machine n'était
 pas au repos (les bancs et contrôles d'autres lots à côté) : aucun chiffre n'est une mesure.
 
 `footprint_growth_at_full_mib` part maintenant du relevé fait au cycle 0, avant l'échauffement
 (il partait de la fin de l'échauffement) : en A3, c'est ce qu'un cycle plein ajoute à
 l'empreinte, ce que l'allocateur a gardé des cycles d'échauffement compris ; en A4, c'est la
-capacité que les threads gardent. À cet essai, en A3 `grow-67108864`, médianes sur 4 cycles,
-**pas des mesures** :
-
-| Threads | mimalloc 3 | système |
-|--------:|-----------:|--------:|
-| 1 | 0,75 Mio | 132,1 Mio |
-| 8 | 568,0 Mio | 832,8 Mio |
-| 12 | 1 277,7 Mio | 1 338,5 Mio |
-
-Ces valeurs dépendent aussi des cas lancés avant dans le même processus (l'ordre est tiré) : à
-1 thread, mimalloc 3 remplit ses 64 Mio dans de la mémoire qu'il gardait déjà d'un cas
-précédent, d'où presque rien d'ajouté (voir « Pièges connus »).
+capacité que les threads gardent. Cet essai l'a relevée ; ses valeurs ne sont pas publiées
+(pas des mesures). Elles
+pourraient dépendre aussi des cas lancés avant dans le même processus (l'ordre est tiré) : un
+allocateur qui remplirait son tampon dans de la mémoire gardée d'un cas précédent n'ajouterait
+presque rien (voir « Pièges connus »).

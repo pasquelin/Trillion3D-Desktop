@@ -1,7 +1,7 @@
 //! Part C: pools of generational handles, the libraries against the two witnesses in safe Rust
 //! (`pools.rs`).
 
-use crate::harness::{Histogram, Job, Params, Record, Rng, split};
+use crate::harness::{Histogram, Job, Params, Record, Rng, split, whole_nanos};
 use crate::part_b::Obj;
 use crate::pools::{BlockPool, FlatPool, Handle};
 use crate::{Timing, with_words};
@@ -408,7 +408,7 @@ fn growth<const W: usize, P: Pool<Obj<W>>>(
         if pool.capacity() != capacity {
             growths += 1;
             worst_growing = worst_growing.max(took);
-            growing.add(took.as_nanos() as u64);
+            growing.add(whole_nanos(took));
         }
     }
     (
