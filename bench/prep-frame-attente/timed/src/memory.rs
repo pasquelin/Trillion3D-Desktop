@@ -15,7 +15,7 @@
 
 use crate::params::Reader;
 use crate::stats::{self, Rng};
-use crate::{Line, nanos};
+use crate::{Line, NS_PER_SECOND, nanos};
 use serde_json::{Value, json};
 use std::hint::black_box;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
@@ -405,7 +405,7 @@ pub fn run(r: &Reader) -> Result<(Value, Value), String> {
                 "passes_per_sample": per_sample,
                 "bytes_read_per_pass": read * n,
                 "bytes_written_per_pass": written * n,
-                "bytes_per_second_at_median": if median > 0.0 { ((read + written) * n) as f64 * 1e9 / median } else { 0.0 },
+                "bytes_per_second_at_median": if median > 0.0 { ((read + written) * n) as f64 * NS_PER_SECOND as f64 / median } else { 0.0 },
             }));
         }
         // Where the throughput stops rising: the fewest threads whose median time per pass is in

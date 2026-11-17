@@ -9,8 +9,8 @@
 //! result as one JSON line, then ends. Between `start` and `stop`, the main thread is blocked on
 //! its input and the waiting thread is the only one to wake.
 
-use crate::nanos;
 use crate::params::Reader;
+use crate::{NS_PER_SECOND, nanos};
 use cpu_time::ProcessTime;
 use serde_json::json;
 use std::io::{BufRead, Write};
@@ -111,7 +111,7 @@ pub fn run(r: &Reader) -> Result<(), String> {
         "period_ns": period_ns,
         "wall_ns": nanos(wall),
         "process_cpu_ns": nanos(cpu1.saturating_sub(cpu0)),
-        "process_cpu_ns_per_second": cpu1.saturating_sub(cpu0).as_secs_f64() * 1e9 / seconds,
+        "process_cpu_ns_per_second": cpu1.saturating_sub(cpu0).as_secs_f64() * NS_PER_SECOND as f64 / seconds,
         "thread_returns": returns,
         "thread_returns_per_second": returns as f64 / seconds,
         "early_returns": early,

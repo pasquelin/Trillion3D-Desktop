@@ -33,6 +33,12 @@ use std::time::Duration;
 #[repr(align(128))]
 pub struct Line(pub AtomicU64);
 
+/// Nanoseconds in a second: the one conversion of seconds to nanoseconds of the timed program.
+pub const NS_PER_SECOND: u64 = 1_000_000_000;
+/// Nanoseconds in a microsecond: the one conversion of nanoseconds to microseconds of the timed
+/// program.
+pub const NS_PER_US: u64 = 1_000;
+
 /// A duration in whole nanoseconds; a duration past 584 years is held at the largest.
 pub fn nanos(d: Duration) -> u64 {
     u64::try_from(d.as_nanos()).unwrap_or(u64::MAX)

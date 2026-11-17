@@ -32,7 +32,9 @@ use std::time::Duration;
 const TIMED: &str = "bench/prep-frame-attente/timed";
 const TIMED_TO_ROOT: &str = "../../..";
 const BUILD_FOLDER: &str = "target/bench/prep-frame-attente-timed";
-/// The CPU level of the repository (`.cargo/config.toml`), which the demand asks for.
+/// The CPU level of the repository (`.cargo/config.toml`), which the demand asks for. The rule
+/// of the reference machine names `apple-m2` for the benches: a question to the demand's author,
+/// written in the README (« Protocole », Build).
 const CPU: &str = "apple-m1";
 
 /// The release profile of `timed/Cargo.toml`, given again by `--config` (see the same list in

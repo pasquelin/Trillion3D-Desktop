@@ -12,7 +12,7 @@
 
 use crate::params::Reader;
 use crate::stats::{self, Rng};
-use crate::{Line, load, nanos};
+use crate::{Line, NS_PER_US, load, nanos};
 use serde_json::{Value, json};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc::{Receiver, RecvTimeoutError, SyncSender, sync_channel};
@@ -194,7 +194,7 @@ struct Params {
     settle: Duration,
     channel_capacity: usize,
     timeout: Duration,
-    timer_pairs: u64,
+    clock_pairs: u64,
     seed: u64,
 }
 
@@ -222,7 +222,7 @@ fn params(r: &Reader) -> Result<Params, String> {
         channel_capacity: usize::try_from(r.whole("channel_capacity")?)
             .map_err(|e| e.to_string())?,
         timeout: Duration::from_millis(r.whole("timeout_ms")?),
-        timer_pairs: r.whole("timer_pairs")?,
+        clock_pairs: r.whole("clock_pairs")?,
         seed: r.whole("seed")?,
     };
     if p.mechanisms.is_empty() || p.wakes == 0 || p.round_wakes == 0 || p.channel_capacity == 0 {
@@ -256,7 +256,7 @@ impl Series {
                 ..Seen::default()
             },
             costs: Vec::with_capacity(wakes),
-            timer: Vec::with_capacity(size(p.timer_pairs.saturating_mul(rounds))?),
+            timer: Vec::with_capacity(size(p.clock_pairs.saturating_mul(rounds))?),
             ..Series::default()
         })
     }
@@ -280,7 +280,7 @@ fn round(
     let pair = (Mutex::new(false), Condvar::new());
     let (sender, receiver) = sync_channel::<()>(p.channel_capacity);
     let total = count + p.warmup_wakes;
-    for _ in 0..p.timer_pairs {
+    for _ in 0..p.clock_pairs {
         let a = shared.now();
         let b = shared.now();
         series.timer.push(b - a);
@@ -401,7 +401,7 @@ pub fn run(r: &Reader) -> Result<(Value, Value), String> {
     }
     Ok((
         json!({
-            "settle_us": nanos(p.settle) / 1000,
+            "settle_us": nanos(p.settle) / NS_PER_US,
             "channel_capacity": p.channel_capacity,
             "clock_tick_ns": tick,
             "load_rounds_per_look": load::ROUNDS_PER_LOOK,
@@ -429,7 +429,7 @@ mod tests {
             settle: Duration::from_micros(50),
             channel_capacity: 1,
             timeout: Duration::from_millis(100),
-            timer_pairs: 4,
+            clock_pairs: 4,
             seed: 1,
         }
     }

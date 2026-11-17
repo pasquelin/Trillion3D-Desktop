@@ -71,6 +71,12 @@ const LARGEST_D_SIZE: u64 = u32::MAX as u64;
 /// "auto": a count read on the machine (DEC-105).
 const AUTO: &str = "auto";
 
+/// Nanoseconds in a second: the one conversion of seconds to nanoseconds of the command.
+pub const NS_PER_SECOND: u64 = 1_000_000_000;
+/// Nanoseconds in a millisecond: the one conversion of nanoseconds to milliseconds of the
+/// command.
+pub const NS_PER_MS: u64 = 1_000_000;
+
 /// The settings, as read.
 pub struct Settings {
     pub parts: Vec<String>,
@@ -204,7 +210,7 @@ pub fn read(trial: bool) -> Result<Settings, Stop> {
         "deadlines_ns": wholes("T3DD_PREP_FRAME_A_DEADLINES_NS", DEFAULT_DEADLINES_NS, 1)?,
         "waits": whole_setting("T3DD_PREP_FRAME_A_WAITS", DEFAULT_WAITS, least_waits)?,
         "series_limit_ns": whole_setting("T3DD_PREP_FRAME_A_SERIES_LIMIT_S", DEFAULT_SERIES_LIMIT_S, 1)?
-            .saturating_mul(1_000_000_000),
+            .saturating_mul(NS_PER_SECOND),
         "round_waits": whole_setting("T3DD_PREP_FRAME_A_ROUND_WAITS", DEFAULT_ROUND_WAITS, 1)?,
         "grid_hz": wholes("T3DD_PREP_FRAME_A_GRID_HZ", DEFAULT_GRID_HZ, 1)?,
         "grid_seconds": whole_setting("T3DD_PREP_FRAME_A_GRID_SECONDS", DEFAULT_GRID_SECONDS, 1)?,
@@ -226,7 +232,7 @@ pub fn read(trial: bool) -> Result<Settings, Stop> {
         "settle_us": whole_setting("T3DD_PREP_FRAME_B_SETTLE_US", DEFAULT_B_SETTLE_US, 1)?,
         "channel_capacity": whole_setting("T3DD_PREP_FRAME_B_CHANNEL_CAPACITY", DEFAULT_B_CHANNEL_CAPACITY, 1)?,
         "timeout_ms": whole_setting("T3DD_PREP_FRAME_B_TIMEOUT_MS", DEFAULT_B_TIMEOUT_MS, 1)?,
-        "timer_pairs": whole_setting("T3DD_PREP_FRAME_B_CLOCK_PAIRS", DEFAULT_B_CLOCK_PAIRS, 1)?,
+        "clock_pairs": whole_setting("T3DD_PREP_FRAME_B_CLOCK_PAIRS", DEFAULT_B_CLOCK_PAIRS, 1)?,
         "seed": seed,
     });
 

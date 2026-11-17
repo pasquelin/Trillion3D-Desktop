@@ -9,7 +9,7 @@
 
 use crate::params::Reader;
 use crate::stats::{self, Rng};
-use crate::{load, nanos, thread_cpu};
+use crate::{NS_PER_SECOND, load, nanos, thread_cpu};
 use serde_json::{Value, json};
 use spin_sleep::{SpinSleeper, SpinStrategy};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -353,14 +353,22 @@ fn thermal_pressure() -> Option<u64> {
 /// `n · 10⁹ / hz`, computed from `n` each time, never by adding steps, so that the grid itself
 /// does not drift.
 fn grid_offset_ns(n: u64, hz: u64) -> u64 {
-    n * 1_000_000_000 / hz
+    n * NS_PER_SECOND / hz
 }
+
+/// The drift of a grid compares its first and its last `1 / DRIFT_PARTS` of the deadlines: a
+/// tenth, 6 s of a 60 s grid (360 deadlines at 60 Hz), enough deadlines for a median and its
+/// interquartile range at each end, and the two ends far apart. The demand fixes no share: the
+/// default of the bench's author, fixed by the commit; the result names it in its fields
+/// (`first_tenth_median_ns`, `last_tenth_median_ns`). A grid of fewer deadlines than this has
+/// no drift verdict.
+const DRIFT_PARTS: usize = 10;
 
 /// Whether the delays accumulate over a grid: the median of the first tenth of the deadlines
 /// against that of the last tenth, read by the noise rule; and the least-squares slope of the
 /// delay over time, in ns per second.
 fn drift(lateness: &[u64], hz: u64) -> Value {
-    let tenth = lateness.len() / 10;
+    let tenth = lateness.len() / DRIFT_PARTS;
     if tenth == 0 {
         return Value::Null;
     }
@@ -418,7 +426,7 @@ mod tests {
     fn the_grid_is_whole_nanoseconds_from_its_start() {
         assert_eq!(grid_offset_ns(1, 60), 16_666_666);
         assert_eq!(grid_offset_ns(3, 60), 50_000_000);
-        assert_eq!(grid_offset_ns(144, 144), 1_000_000_000);
+        assert_eq!(grid_offset_ns(144, 144), NS_PER_SECOND);
         // Never the sum of rounded steps.
         assert_ne!(grid_offset_ns(3, 60), 3 * grid_offset_ns(1, 60));
     }

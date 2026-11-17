@@ -3,7 +3,7 @@
 //! demand's, not settings: changing one would change the question. The bench gives the figures
 //! and says whether each threshold is met; the architect of `frame.md` decides.
 
-use crate::settings::{CONDUCTOR_STATES, Settings, WAKER_STATES};
+use crate::settings::{CONDUCTOR_STATES, NS_PER_MS, NS_PER_SECOND, Settings, WAKER_STATES};
 use serde_json::{Value, json};
 
 /// Q-W1: the deadlines the rule reads, 1 to 33 ms (33.333 ms written in whole nanoseconds).
@@ -39,6 +39,10 @@ pub fn noise_rule() -> String {
 }
 /// Q-W5: the time threshold of C-5 (`frame.md` §3.10): 1 ms of CPU per second.
 const C5_CPU_NS_PER_SECOND: f64 = 1_000_000.0;
+/// Q-W5: the period of part C at one wake per second, the most C-5 allows the whole process
+/// (`frame.md` §3.10): the time threshold is tenable if this period costs no more than
+/// `C5_CPU_NS_PER_SECOND`. The demand's, like the thresholds: not a setting.
+const C5_PERIOD_NS: u64 = NS_PER_SECOND;
 /// Q-W7: the publication of 10⁶ entities on the frame workers.
 const Q_W7_ENTITIES: u64 = 1_000_000;
 const PUBLICATION_NS: f64 = 1_500_000.0;
@@ -377,9 +381,14 @@ fn q_w4(b: &Value) -> Value {
             "verdict_on_the_means": verdict,
         }));
     }
+    // The tick of this run's clock, as part B measured it, not a figure of a given machine.
+    let measured_tick = tick.map_or_else(
+        || "not measured".to_owned(),
+        |t| format!("{t} ns as measured here"),
+    );
     json!({
         "rule": "witnesses: B1 must be at least as fast on the waker's side; if B2 were faster and lock-free in the measured case, the design reconsiders (it is not, from the source)",
-        "note": format!("the clock of the machine ticks every clock_tick_ns (41.7 ns at 24 MHz): a single call is timed to the tick, the medians of the cheap calls move by whole ticks; the verdict reads the means, less the mean of an empty pair of clock reads, and says 'below the clock's resolution' when both are at or under zero, or when neither median moves and the means part by one tick at most; then 'in the noise' (DEC-103) when the means part by at most {NOISE_IQRS} times the larger of the two interquartile ranges; otherwise the lower mean"),
+        "note": format!("the clock of the machine ticks every clock_tick_ns ({measured_tick}): a single call is timed to the tick, the medians of the cheap calls move by whole ticks; the verdict reads the means, less the mean of an empty pair of clock reads, and says 'below the clock's resolution' when both are at or under zero, or when neither median moves and the means part by one tick at most; then 'in the noise' (DEC-103) when the means part by at most {NOISE_IQRS} times the larger of the two interquartile ranges; otherwise the lower mean"),
         "clock_tick_ns": tick,
         "comparisons": out,
     })
@@ -429,7 +438,7 @@ fn q_w5(s: &Settings, c: &[Value]) -> Value {
             })
         })
         .collect();
-    let one_second = rows.iter().find(|r| r.0 == 1_000_000_000).and_then(|r| r.1);
+    let one_second = rows.iter().find(|r| r.0 == C5_PERIOD_NS).and_then(|r| r.1);
     json!({
         "rule": "checks the threshold of C-5 (frame.md §3.10: <= 1 wake per second for the whole process, <= 1 ms of CPU per second): if the measured wake makes the time threshold untenable at the wakes allowed, the time threshold is revised in the report of P1; the thresholds in counts do not move",
         "least_wake_gap": s.c_least_wake_gap,
@@ -481,7 +490,8 @@ fn q_w7(s: &Settings, d: &Value) -> Value {
             })
             .and_then(|x| x["fastest_threads"].as_u64())
     };
-    let per_second = |ns: Option<f64>| ns.map(|v| v * s.images_per_second as f64 / 1e6);
+    let per_second =
+        |ns: Option<f64>| ns.map(|v| v * s.images_per_second as f64 / NS_PER_MS as f64);
     let d1 = |threads: Option<u64>| {
         let ns = threads.and_then(|t| at("D1", t));
         json!({ "threads": threads, "ns_per_pass_median": ns, "ms_per_second_at_image_rate": per_second(ns) })
@@ -547,7 +557,7 @@ mod tests {
     }
 
     fn grid(form: &str, hz: u64, p99: f64, cpu: f64, drift: &str) -> Value {
-        json!({ "form": form, "kind": "grid", "grid_hz": hz, "step_ns": 1_000_000_000 / hz,
+        json!({ "form": form, "kind": "grid", "grid_hz": hz, "step_ns": NS_PER_SECOND / hz,
                 "lateness_ns": { "p99": p99, "p99_9": p99 }, "cpu_share_of_a_core": cpu,
                 "drift": { "verdict": drift } })
     }
@@ -671,7 +681,7 @@ mod tests {
         };
         let c = vec![
             row(0, 100.0, 0.0),
-            row(1_000_000_000, 600.0, 1.0),
+            row(C5_PERIOD_NS, 600.0, 1.0),
             // 6 wakes in 60 s: too few to divide by.
             row(10_000_000_000, 200.0, 0.1),
             // Cheaper than no deadline: no cost.
