@@ -11,14 +11,13 @@ design : c'est elle que le mainteneur lit pour savoir ce que la mesure tranchera
 
 | Fichier | Design | Bancs demandés |
 |---------|--------|----------------|
+| `core.md` | `docs/design/core.md` | `bench/prep-maths/`, `bench/prep-memoire/` |
 | `commandes.md` | `docs/design/commandes.md` | `bench/prep-commandes-reveil/`, `bench/prep-commandes-socket/`, `bench/prep-commandes-mcp-liste/`, `bench/prep-commandes-compilation/` |
 | `ecs.md` | `docs/design/ecs.md` | `bench/prep-ecs/` |
 | `frame.md` | `docs/design/frame.md` | `bench/prep-frame-attente/` |
 | `ordonnanceur.md` | `docs/design/ordonnanceur.md` | `bench/prep-ordonnanceur/` (parties A à F) |
 | `reglages.md` | `docs/design/reglages.md` | `bench/prep-reglages-formats/` |
 | `scene.md` | `docs/design/scene.md` | `bench/prep-scene-formats/` |
-
-La demande du dernier design (`core.md`) y entre quand il a passé sa relecture de conformité.
 
 Une demande n'est pas un résultat : aucun chiffre n'y est mesuré. Quand un banc est écrit, sa
 fiche (`bench/<banc>/README.md`) fait foi pour ce qu'il mesure vraiment, et ses résultats
