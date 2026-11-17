@@ -1,8 +1,11 @@
 //! Part A: how precisely, and at what CPU cost, each form waits until a deadline, under one
 //! load. Every form runs on the same thread (the main thread of this process), with the same
-//! deadlines, the same measuring code and the same load around it; the forms take turns in
-//! rounds whose order is shuffled at every round, so that a drift of the machine falls on all
-//! of them.
+//! deadlines, the same measuring code and the same load around it. At the relative deadlines,
+//! the forms take turns in rounds whose order is shuffled at every round, so that a drift of
+//! the machine falls on all of them. On a grid, a form runs its whole series in one piece (the
+//! drift is read over all of it): the forms follow one another, in an order drawn once per
+//! rate, and the thermal pressure of the machine is read before and after each of them, so
+//! that a form that ran on a hotter machine shows it.
 
 use crate::params::Reader;
 use crate::stats::{self, Rng};
@@ -120,15 +123,21 @@ impl Series {
         }
     }
 
-    /// The summary, the raw delays taken out for the raw file.
-    fn finish(mut self, id: &str, form: Form, more: Value) -> (Value, Value) {
+    /// The summary, the raw delays taken out for the raw file. Below `least` waits, the 99.9th
+    /// percentile is not published (null) and the series says it is under-sampled.
+    fn finish(mut self, id: &str, form: Form, least: u64, more: Value) -> (Value, Value) {
         let spins = matches!(form, Form::ParkThenSpin { .. });
         let raw = json!(self.lateness);
-        let lateness = stats::durations(&mut self.lateness);
+        let mut lateness = stats::durations(&mut self.lateness);
+        let under_sampled = (self.lateness.len() as u64) < least;
+        if under_sampled {
+            lateness["p99_9"] = Value::Null;
+        }
         let wall = self.wall.as_secs_f64();
         let mut out = json!({
             "form": id,
             "waits": self.lateness.len(),
+            "under_sampled_for_p99_9": under_sampled,
             "lateness_ns": lateness,
             "early_returns": self.tally.early,
             "earliness_ns": stats::durations(&mut self.tally.earliness),
@@ -158,6 +167,8 @@ struct Params {
     grid_seconds: u64,
     warmup_waits: u64,
     settle_ms: u64,
+    /// The fewest waits of a series whose 99.9th percentile is published.
+    p99_9_least_waits: u64,
     seed: u64,
 }
 
@@ -179,6 +190,7 @@ fn params(r: &Reader) -> Result<Params, String> {
         grid_seconds: r.whole("grid_seconds")?,
         warmup_waits: r.whole("warmup_waits")?,
         settle_ms: r.whole("settle_ms")?,
+        p99_9_least_waits: r.whole("p99_9_least_waits")?,
         seed: r.whole("seed")?,
     };
     if p.forms.is_empty() || p.round_waits == 0 || p.waits == 0 {
@@ -212,6 +224,7 @@ pub fn run(r: &Reader) -> Result<(Value, Value), String> {
         json!({
             "load": p.load,
             "load_threads": p.load_threads,
+            "load_rounds_per_look": load::ROUNDS_PER_LOOK,
             "settle_ms": p.settle_ms,
             "series": series,
         }),
@@ -264,16 +277,18 @@ fn measure(
             let (out, samples) = s.finish(
                 id,
                 *form,
+                p.p99_9_least_waits,
                 json!({ "kind": "relative", "deadline_ns": deadline_ns }),
             );
             series.push(out);
             raw.push(json!({ "form": id, "deadline_ns": deadline_ns, "lateness_ns": samples }));
         }
     }
+    let mut pressure = thermal_pressure();
     for &hz in &p.grid_hz {
         let steps = p.grid_seconds * hz;
         let capacity = usize::try_from(steps).map_err(|e| e.to_string())?;
-        for k in rng.order(p.forms.len()) {
+        for (position, k) in rng.order(p.forms.len()).into_iter().enumerate() {
             let (id, form) = &p.forms[k];
             eprintln!("{}: grid {hz} Hz, {id}", p.load);
             let mut s = Series::new(capacity);
@@ -295,16 +310,22 @@ fn measure(
             s.cpu = thread_cpu()?.saturating_sub(cpu);
             let missed = s.lateness.iter().filter(|&&l| l >= step_ns).count();
             let drift = drift(&s.lateness, hz);
+            // Read once the series is over, outside the timed waits.
+            let before = std::mem::replace(&mut pressure, thermal_pressure());
             let (out, samples) = s.finish(
                 id,
                 *form,
+                p.p99_9_least_waits,
                 json!({
                     "kind": "grid",
                     "grid_hz": hz,
                     "grid_seconds": p.grid_seconds,
                     "step_ns": step_ns,
+                    "position_at_this_rate": position,
                     "missed_deadlines": missed,
                     "drift": drift,
+                    "thermal_pressure_level_before": before,
+                    "thermal_pressure_level_after": pressure,
                 }),
             );
             series.push(out);
@@ -312,6 +333,20 @@ fn measure(
         }
     }
     Ok(())
+}
+
+/// The thermal pressure level of the machine (0: nominal), as the system notifies it; `None`
+/// where it cannot be read. The same reading as the conditions of the bench's command.
+fn thermal_pressure() -> Option<u64> {
+    let out = std::process::Command::new("notifyutil")
+        .args(["-g", "com.apple.system.thermalpressurelevel"])
+        .output()
+        .ok()?;
+    String::from_utf8_lossy(&out.stdout)
+        .split_whitespace()
+        .last()?
+        .parse()
+        .ok()
 }
 
 /// The offset of deadline `n` of a grid at `hz` from its start, in whole nanoseconds:

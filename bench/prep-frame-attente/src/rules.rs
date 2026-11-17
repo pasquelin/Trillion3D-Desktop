@@ -8,6 +8,11 @@ use serde_json::{Value, json};
 
 /// Q-W1: the deadlines the rule reads, 1 to 33 ms (33.333 ms written in whole nanoseconds).
 const WINDOW_NS: (u64, u64) = (1_000_000, 33_333_334);
+/// Q-W1: the relative deadlines of the demand in that window, each of which the rule needs.
+const RULE_RELATIVE_NS: [u64; 5] = [1_000_000, 4_000_000, 8_333_333, 16_666_667, 33_333_333];
+/// Q-W1: the grids of the demand, each of which the rule needs (their steps, 16.7 to 4.2 ms,
+/// fall in the window).
+const RULE_GRID_HZ: [u64; 4] = [60, 120, 144, 240];
 /// Q-W1: the loads the rule reads.
 const Q_W1_LOADS: [&str; 2] = ["A-repos", "A-charge"];
 const W1_P99_NS: f64 = 250_000.0;
@@ -70,6 +75,50 @@ fn worst<'a>(series: &[(&'a str, &'a Value)], key: &str) -> Value {
         })
 }
 
+/// Every answer known and true: `Some(true)`; one false: `Some(false)`; otherwise unknown.
+fn all_known(items: impl IntoIterator<Item = Option<bool>>) -> Option<bool> {
+    let mut unknown = false;
+    for item in items {
+        match item {
+            Some(false) => return Some(false),
+            None => unknown = true,
+            Some(true) => {}
+        }
+    }
+    (!unknown).then_some(true)
+}
+
+/// The deadlines and grids of the rule that `form` lacks on a load of the rule.
+fn missing(all: &[(&str, &Value)], form: &str) -> Vec<Value> {
+    let has = |load: &str, test: &dyn Fn(&Value) -> bool| {
+        all.iter()
+            .any(|(l, s)| *l == load && s["form"] == form && test(s))
+    };
+    let mut out = Vec::new();
+    for load in Q_W1_LOADS {
+        for d in RULE_RELATIVE_NS {
+            if !has(load, &|s| s["kind"] == "relative" && s["deadline_ns"] == d) {
+                out.push(json!({ "load": load, "kind": "relative", "deadline_ns": d }));
+            }
+        }
+        for hz in RULE_GRID_HZ {
+            if !has(load, &|s| s["kind"] == "grid" && s["grid_hz"] == hz) {
+                out.push(json!({ "load": load, "kind": "grid", "grid_hz": hz }));
+            }
+        }
+    }
+    out
+}
+
+/// The drift of a grid against the rule: only growing delays are an accumulation; unknown when
+/// the grid has no verdict.
+fn no_accumulation(s: &Value) -> Option<bool> {
+    if s["kind"] != "grid" {
+        return Some(true);
+    }
+    s["drift"]["verdict"].as_str().map(|v| v != "delays grow")
+}
+
 fn q_w1(s: &Settings, a: &[Value]) -> Value {
     let all = a_series(a);
     let read: Vec<(&str, &Value)> = all
@@ -83,19 +132,27 @@ fn q_w1(s: &Settings, a: &[Value]) -> Value {
             .copied()
             .collect()
     };
-    let loads_read: Vec<&str> = Q_W1_LOADS
-        .iter()
-        .filter(|l| all.iter().any(|(load, _)| load == *l))
-        .copied()
-        .collect();
+    let at_most = |s: &Value, key: &str, limit: f64| f(&s["lateness_ns"][key]).map(|v| v <= limit);
     let w1 = of("W1");
-    let w1_holds = (!w1.is_empty() && loads_read.len() == Q_W1_LOADS.len()).then(|| {
-        w1.iter().all(|(_, s)| {
-            f(&s["lateness_ns"]["p99"]).is_some_and(|v| v <= W1_P99_NS)
-                && f(&s["lateness_ns"]["p99_9"]).is_some_and(|v| v <= W1_P99_9_NS)
-                && (s["kind"] != "grid" || s["drift"]["verdict"] == "no accumulation")
-        })
-    });
+    let w1_missing = missing(&all, "W1");
+    // A load, a deadline or a grid missing, or a figure unknown (a 99.9th percentile under a
+    // thousand waits, a grid with no drift verdict): not measured, unless a figure misses.
+    let w1_holds = all_known(
+        w1.iter()
+            .flat_map(|(_, s)| {
+                [
+                    at_most(s, "p99", W1_P99_NS),
+                    at_most(s, "p99_9", W1_P99_9_NS),
+                    no_accumulation(s),
+                ]
+            })
+            .chain([w1_missing.is_empty().then_some(true)]),
+    );
+    let grids_by = |verdict: Option<&str>| {
+        w1.iter()
+            .filter(|(_, s)| s["kind"] == "grid" && s["drift"]["verdict"].as_str() == verdict)
+            .count()
+    };
     let mut margins: Vec<(u64, String)> = read
         .iter()
         .filter_map(|(_, s)| s["form"].as_str())
@@ -107,60 +164,99 @@ fn q_w1(s: &Settings, a: &[Value]) -> Value {
         .collect();
     margins.sort_unstable();
     margins.dedup();
-    let w3: Vec<Value> = margins
+    let w3: Vec<(Option<bool>, Value)> = margins
         .iter()
         .map(|(margin, id)| {
             let series = of(id);
-            let p99_holds = series
+            let lacks = missing(&all, id);
+            let p99_holds = all_known(
+                series
+                    .iter()
+                    .map(|(_, s)| at_most(s, "p99", W3_P99_NS))
+                    .chain([lacks.is_empty().then_some(true)]),
+            );
+            // The grid at the step rate, on both loads; unknown when it was not run.
+            let cost: Vec<Option<f64>> = Q_W1_LOADS
                 .iter()
-                .all(|(_, s)| f(&s["lateness_ns"]["p99"]).is_some_and(|v| v <= W3_P99_NS));
-            let cost: Vec<f64> = all
-                .iter()
-                .filter(|(load, x)| {
-                    Q_W1_LOADS.contains(load)
-                        && x["form"] == id.as_str()
-                        && x["grid_hz"].as_u64() == Some(s.steps_per_second)
+                .map(|load| {
+                    all.iter()
+                        .find(|(l, x)| {
+                            l == load
+                                && x["form"] == id.as_str()
+                                && x["grid_hz"].as_u64() == Some(s.steps_per_second)
+                        })
+                        .and_then(|(_, x)| f(&x["cpu_share_of_a_core"]))
                 })
-                .filter_map(|(_, x)| f(&x["cpu_share_of_a_core"]))
                 .collect();
-            let cost_max = cost.iter().copied().reduce(f64::max);
-            json!({
+            let cost_max = cost
+                .iter()
+                .copied()
+                .collect::<Option<Vec<f64>>>()
+                .and_then(|c| c.into_iter().reduce(f64::max));
+            let cost_holds = cost_max.map(|c| c <= W3_CPU_SHARE);
+            let holds = all_known([p99_holds, cost_holds]);
+            let row = json!({
                 "form": id,
                 "margin_us": margin,
                 "worst_p99": worst(&series, "p99"),
+                "missing": lacks,
                 "p99_at_most_50_us": p99_holds,
                 "cpu_share_of_a_core_at_step_rate": cost_max,
-                "cpu_at_most_2_percent": cost_max.map(|c| c <= W3_CPU_SHARE),
-                "holds": p99_holds && cost_max.is_some_and(|c| c <= W3_CPU_SHARE),
-            })
+                "cpu_at_most_2_percent": cost_holds,
+                "holds": holds,
+            });
+            (holds, row)
         })
         .collect();
-    let smallest = w3
-        .iter()
-        .find(|x| x["holds"] == json!(true))
-        .map(|x| x["form"].clone());
+    // The smallest margin that meets the rule, once every smaller one is known to miss it.
+    let mut smallest: Option<Option<Value>> = (!w3.is_empty()).then_some(None);
+    for (holds, row) in &w3 {
+        match holds {
+            Some(true) => {
+                smallest = Some(Some(row["form"].clone()));
+                break;
+            }
+            Some(false) => {}
+            None => {
+                smallest = None;
+                break;
+            }
+        }
+    }
     let reading = match (w1_holds, &smallest) {
-        (None, _) => "not measured: W1 or one of the loads A-repos and A-charge was not run",
+        (None, _) => {
+            "not measured: W1 lacks a load, a deadline or a grid of the rule, or one of its figures is unknown (see w1.missing, the 99.9th percentiles and the drifts)"
+        }
         (Some(true), _) => "W1 meets the rule",
-        (Some(false), Some(_)) => {
+        (Some(false), Some(Some(_))) => {
             "W1 misses the rule; the smallest W3 margin that meets it is named"
         }
         (Some(false), None) => {
+            "W1 misses the rule; whether a W3 margin meets it is not measured (a deadline, the grid at the step rate or a figure is missing for a margin)"
+        }
+        (Some(false), Some(None)) => {
             "W1 misses the rule and no W3 margin meets it: W1 all the same, its precision written as a limit"
         }
     };
     json!({
         "rule": "W1 if, on A-repos and A-charge, p99 <= 250 us and p99.9 <= 1 ms for every deadline of 1 to 33 ms (relative and grid), and no accumulation on the grids; otherwise W3 with the smallest margin giving p99 <= 50 us, if its CPU cost at the step rate stays <= 2 % of a core; otherwise W1 all the same",
-        "loads_read": loads_read,
+        "deadlines_of_the_rule": { "relative_ns": RULE_RELATIVE_NS, "grid_hz": RULE_GRID_HZ },
+        "loads_read": Q_W1_LOADS
+            .iter()
+            .filter(|l| all.iter().any(|(load, _)| load == *l))
+            .collect::<Vec<_>>(),
         "step_rate_hz": s.steps_per_second,
         "w1": {
             "worst_p99": worst(&w1, "p99"),
             "worst_p99_9": worst(&w1, "p99_9"),
-            "grids_with_accumulation": w1.iter().filter(|(_, s)| s["kind"] == "grid" && s["drift"]["verdict"] != "no accumulation").count(),
+            "missing": w1_missing,
+            "grids_with_growing_delays": grids_by(Some("delays grow")),
+            "grids_with_shrinking_delays": grids_by(Some("delays shrink")),
+            "grids_with_no_drift_verdict": grids_by(None),
             "holds": w1_holds,
         },
-        "w3": w3,
-        "smallest_w3_meeting_the_rule": smallest,
+        "w3": w3.into_iter().map(|(_, row)| row).collect::<Vec<_>>(),
+        "smallest_w3_meeting_the_rule": smallest.flatten(),
         "reading": reading,
     })
 }
@@ -204,6 +300,8 @@ fn q_w3(b: &Value) -> Value {
                 "waker": s["waker"], "conductor": s["conductor"],
                 "latency_p99_ns": s["latency_ns"]["p99"],
                 "waker_cost_mean_less_clock_ns": s["waker_cost_mean_less_clock_ns"],
+                // At or under zero, the call costs no more than an empty pair of clock reads.
+                "below_the_clock_resolution": cost(s).map(|c| c <= 0.0),
             })
         })
         .collect();
@@ -220,8 +318,26 @@ fn q_w3(b: &Value) -> Value {
     })
 }
 
+/// Q-W4 on the means less the clock pair: below the clock's resolution when both calls cost
+/// no more than the empty pair, or when neither median moves (both interquartile ranges zero)
+/// and the means part by one tick at most; otherwise the lower mean.
+fn means_verdict(b1: (f64, f64), other: (f64, f64), tick: Option<f64>) -> &'static str {
+    let ((m1, iqr1), (m, iqr)) = (b1, other);
+    let within_a_tick = tick.is_some_and(|t| iqr1 == 0.0 && iqr == 0.0 && (m1 - m).abs() <= t);
+    if (m1 <= 0.0 && m <= 0.0) || within_a_tick {
+        "below the clock's resolution"
+    } else if m1 < m {
+        "B1 cheaper"
+    } else if m1 > m {
+        "B1 dearer"
+    } else {
+        "equal"
+    }
+}
+
 fn q_w4(b: &Value) -> Value {
     let all = launch_series(b);
+    let tick = f(&b["result"]["clock_tick_ns"]);
     let mut out = Vec::new();
     for s in all.iter().filter(|s| s["wake"] != "B1") {
         let Some(b1) = all.iter().find(|x| {
@@ -229,59 +345,65 @@ fn q_w4(b: &Value) -> Value {
         }) else {
             continue;
         };
-        let (c1, c) = (&b1["waker_cost_ns"], &s["waker_cost_ns"]);
-        let verdict = match (f(&c1["p50"]), f(&c1["iqr"]), f(&c["p50"]), f(&c["iqr"])) {
-            (Some(m1), Some(i1), Some(m), Some(i)) => json!(match noise_verdict(m1, i1, m, i) {
-                "a lower" => "B1 cheaper",
-                "b lower" => "B1 dearer",
-                other => other,
-            }),
+        let read = |x: &Value| {
+            Some((
+                f(&x["waker_cost_mean_less_clock_ns"])?,
+                f(&x["waker_cost_ns"]["iqr"])?,
+            ))
+        };
+        let verdict = match (read(b1), read(s)) {
+            (Some(one), Some(other)) => json!(means_verdict(one, other, tick)),
             _ => Value::Null,
         };
         out.push(json!({
             "wake": s["wake"], "waker": s["waker"], "conductor": s["conductor"],
             "b1_mean_less_clock_ns": b1["waker_cost_mean_less_clock_ns"],
             "mean_less_clock_ns": s["waker_cost_mean_less_clock_ns"],
-            "b1_median_ns": c1["p50"], "median_ns": c["p50"],
-            "medians_by_the_noise_rule": verdict,
+            "b1_median_ns": b1["waker_cost_ns"]["p50"], "median_ns": s["waker_cost_ns"]["p50"],
+            "b1_iqr_ns": b1["waker_cost_ns"]["iqr"], "iqr_ns": s["waker_cost_ns"]["iqr"],
+            "verdict_on_the_means": verdict,
         }));
     }
     json!({
         "rule": "witnesses: B1 must be at least as fast on the waker's side; if B2 were faster and lock-free in the measured case, the design reconsiders (it is not, from the source)",
-        "note": "the clock of the machine ticks every 41.7 ns (24 MHz): a single call is timed to the tick, the medians of the cheap calls move by whole ticks; the means, less the mean of an empty pair of clock reads, are the figures to read below a microsecond",
+        "note": "the clock of the machine ticks every clock_tick_ns (41.7 ns at 24 MHz): a single call is timed to the tick, the medians of the cheap calls move by whole ticks; the verdict reads the means, less the mean of an empty pair of clock reads, and says 'below the clock's resolution' when both are at or under zero, or when neither median moves and the means part by one tick at most",
+        "clock_tick_ns": tick,
         "comparisons": out,
     })
 }
 
-/// The noise rule (DEC-103), as in the timed program (`timed/src/stats.rs`, another crate).
-fn noise_verdict(a: f64, iqr_a: f64, b: f64, iqr_b: f64) -> &'static str {
-    if (a - b).abs() <= 2.0 * iqr_a.max(iqr_b) {
-        "in the noise"
-    } else if a < b {
-        "a lower"
-    } else {
-        "b lower"
-    }
-}
+/// What Q-W5 reads of one period of part C: the period, the CPU of the process per second, its
+/// wakes per second, and the span `top` saw in seconds.
+type Period = (u64, Option<f64>, Option<f64>, Option<f64>);
 
-fn q_w5(c: &[Value]) -> Value {
-    let rows: Vec<(u64, Option<f64>, Option<f64>)> = c
+fn q_w5(s: &Settings, c: &[Value]) -> Value {
+    let rows: Vec<Period> = c
         .iter()
         .map(|x| {
             (
                 x["period_ns"].as_u64().unwrap_or(0),
                 f(&x["sleeper"]["process_cpu_ns_per_second"]),
                 f(&x["top"]["context_switches_per_second"]),
+                f(&x["top"]["span_seconds"]),
             )
         })
         .collect();
     let base = rows.iter().find(|r| r.0 == 0);
+    let gap = s.c_least_wake_gap as f64;
     let per_wake: Vec<Value> = rows
         .iter()
         .filter(|r| r.0 != 0)
-        .map(|&(period, cpu, wakes)| {
-            let cost = match (base, cpu, wakes) {
-                (Some(&(_, Some(c0), Some(w0))), Some(c), Some(w)) if w > w0 => {
+        .map(|&(period, cpu, wakes, span)| {
+            let wake_gap = match (base, wakes, span) {
+                (Some(&(_, _, Some(w0), _)), Some(w), Some(span)) => Some((w - w0) * span),
+                _ => None,
+            };
+            // Null when the period costs no more than no deadline, or outnumbers it by too few
+            // wakes to divide by.
+            let cost = match (base, cpu, wakes, wake_gap) {
+                (Some(&(_, Some(c0), Some(w0), _)), Some(c), Some(w), Some(g))
+                    if c > c0 && g >= gap =>
+                {
                     json!((c - c0) / (w - w0))
                 }
                 _ => Value::Null,
@@ -290,6 +412,7 @@ fn q_w5(c: &[Value]) -> Value {
                 "period_ns": period,
                 "process_cpu_ns_per_second": cpu,
                 "context_switches_per_second": wakes,
+                "wakes_over_no_deadline_in_the_span": wake_gap,
                 "cpu_ns_per_wake_over_no_deadline": cost,
             })
         })
@@ -297,6 +420,7 @@ fn q_w5(c: &[Value]) -> Value {
     let one_second = rows.iter().find(|r| r.0 == 1_000_000_000).and_then(|r| r.1);
     json!({
         "rule": "checks the threshold of C-5 (frame.md §3.10: <= 1 wake per second for the whole process, <= 1 ms of CPU per second): if the measured wake makes the time threshold untenable at the wakes allowed, the time threshold is revised in the report of P1; the thresholds in counts do not move",
+        "least_wake_gap": s.c_least_wake_gap,
         "no_deadline": base.map(|r| json!({ "process_cpu_ns_per_second": r.1, "context_switches_per_second": r.2 })),
         "per_period": per_wake,
         "process_cpu_ns_per_second_at_one_wake_per_second": one_second,
@@ -345,16 +469,16 @@ fn q_w7(s: &Settings, d: &Value) -> Value {
             })
             .and_then(|x| x["fastest_threads"].as_u64())
     };
-    let per_second = |ns: Option<f64>| ns.map(|v| v * s.steps_per_second as f64 / 1e6);
+    let per_second = |ns: Option<f64>| ns.map(|v| v * s.images_per_second as f64 / 1e6);
     let d1 = |threads: Option<u64>| {
         let ns = threads.and_then(|t| at("D1", t));
-        json!({ "threads": threads, "ns_per_pass_median": ns, "ms_per_second_at_step_rate": per_second(ns) })
+        json!({ "threads": threads, "ns_per_pass_median": ns, "ms_per_second_at_image_rate": per_second(ns) })
     };
     let publication = at("D2", s.frame_workers);
     let d2_fastest = fastest("D2");
     json!({
-        "rule": "the time of the 'processor at every image' path at 10^6 entities, times the step rate, is published; the publication of 10^6 entities must hold under 1.5 ms on all the frame workers, otherwise the design says so before the gate and proposes the 'double-buffered columns' amendment",
-        "step_rate_hz": s.steps_per_second,
+        "rule": "the time of the 'processor at every image' path at 10^6 entities, times 120 images per second, is published; the publication of 10^6 entities must hold under 1.5 ms on all the frame workers, otherwise the design says so before the gate and proposes the 'double-buffered columns' amendment",
+        "image_rate_hz": s.images_per_second,
         "frame_workers": s.frame_workers,
         "d1_processor_at_every_image": {
             "one_thread": d1(Some(1)),
@@ -374,7 +498,7 @@ pub fn read(s: &Settings, a: &[Value], b: &Value, c: &[Value], d: &Value) -> Val
         "Q-W2": q_w2(a),
         "Q-W3": q_w3(b),
         "Q-W4": q_w4(b),
-        "Q-W5": q_w5(c),
+        "Q-W5": q_w5(s, c),
         "Q-W6": q_w6(a),
         "Q-W7": q_w7(s, d),
     })
@@ -383,12 +507,14 @@ pub fn read(s: &Settings, a: &[Value], b: &Value, c: &[Value], d: &Value) -> Val
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::settings;
 
     fn settings() -> Settings {
         Settings {
             parts: vec![],
             seed: 0,
             steps_per_second: 120,
+            images_per_second: 120,
             a: Value::Null,
             loads: vec![],
             b: Value::Null,
@@ -396,6 +522,7 @@ mod tests {
             c_seconds: 1,
             c_top_interval_s: 1,
             c_settle_s: 0,
+            c_least_wake_gap: 50,
             d: Value::Null,
             frame_workers: 8,
             frame_workers_from: String::new(),
@@ -417,26 +544,45 @@ mod tests {
         json!({ "result": { "load": name, "series": series } })
     }
 
+    /// Every deadline and grid of the rule for `form`.
+    fn every(form: &str, p99: f64, p999: f64, cpu: f64, drift: &str) -> Vec<Value> {
+        let mut out: Vec<Value> = RULE_RELATIVE_NS
+            .iter()
+            .map(|&d| series(form, d, p99, p999))
+            .collect();
+        out.extend(
+            RULE_GRID_HZ
+                .iter()
+                .map(|&hz| grid(form, hz, p99, cpu, drift)),
+        );
+        out
+    }
+
+    fn both_loads(series: impl Fn() -> Vec<Value>) -> Vec<Value> {
+        Q_W1_LOADS.map(|l| load(l, series())).to_vec()
+    }
+
+    #[test]
+    fn the_defaults_hold_every_deadline_of_the_rule() {
+        let read =
+            |text: &str| -> Vec<u64> { text.split(',').filter_map(|v| v.parse().ok()).collect() };
+        let deadlines = read(settings::DEFAULT_DEADLINES_NS);
+        assert!(RULE_RELATIVE_NS.iter().all(|d| deadlines.contains(d)));
+        let grids = read(settings::DEFAULT_GRID_HZ);
+        assert!(RULE_GRID_HZ.iter().all(|hz| grids.contains(hz)));
+    }
+
     #[test]
     fn q_w1_keeps_w1_when_it_holds_and_reads_the_window_only() {
         let a = |w1_p99: f64| {
-            ["A-repos", "A-charge"]
-                .map(|l| {
-                    load(
-                        l,
-                        vec![
-                            series("W1", 1_000_000, w1_p99, 900_000.0),
-                            // Outside the window: not read.
-                            series("W1", 100_000_000, 9e9, 9e9),
-                            grid("W1", 120, w1_p99, 0.001, "no accumulation"),
-                            series("W3-25", 1_000_000, 60_000.0, 0.0),
-                            series("W3-50", 1_000_000, 40_000.0, 0.0),
-                            grid("W3-25", 120, 40_000.0, 0.01, "no accumulation"),
-                            grid("W3-50", 120, 40_000.0, 0.01, "no accumulation"),
-                        ],
-                    )
-                })
-                .to_vec()
+            both_loads(|| {
+                let mut s = every("W1", w1_p99, 900_000.0, 0.001, "no accumulation");
+                // Outside the window: not read.
+                s.push(series("W1", 100_000_000, 9e9, 9e9));
+                s.extend(every("W3-25", 60_000.0, 0.0, 0.01, "no accumulation"));
+                s.extend(every("W3-50", 40_000.0, 0.0, 0.01, "no accumulation"));
+                s
+            })
         };
         let held = q_w1(&settings(), &a(200_000.0));
         assert_eq!(held["w1"]["holds"], json!(true));
@@ -448,34 +594,82 @@ mod tests {
     }
 
     #[test]
+    fn q_w1_says_not_measured_when_a_deadline_or_a_figure_is_missing() {
+        // A deadline of the rule left out.
+        let partial = both_loads(|| every("W1", 1.0, 1.0, 0.001, "no accumulation")[1..].to_vec());
+        let read = q_w1(&settings(), &partial);
+        assert_eq!(read["w1"]["holds"], Value::Null);
+        assert_eq!(read["w1"]["missing"].as_array().map(Vec::len), Some(2));
+        // A 99.9th percentile under a thousand waits is null.
+        let unknown = both_loads(|| {
+            let mut s = every("W1", 1.0, 1.0, 0.001, "no accumulation");
+            s[0]["lateness_ns"]["p99_9"] = Value::Null;
+            s
+        });
+        assert_eq!(q_w1(&settings(), &unknown)["w1"]["holds"], Value::Null);
+    }
+
+    #[test]
+    fn q_w1_counts_only_growing_delays_as_an_accumulation() {
+        let shrink = both_loads(|| every("W1", 1.0, 1.0, 0.001, "delays shrink"));
+        let read = q_w1(&settings(), &shrink);
+        assert_eq!(read["w1"]["holds"], json!(true));
+        assert_eq!(read["w1"]["grids_with_shrinking_delays"], json!(8));
+        let grow = both_loads(|| every("W1", 1.0, 1.0, 0.001, "delays grow"));
+        assert_eq!(q_w1(&settings(), &grow)["w1"]["holds"], json!(false));
+    }
+
+    #[test]
     fn q_w1_refuses_a_w3_that_costs_too_much_or_a_drifting_grid() {
-        let a: Vec<Value> = ["A-repos", "A-charge"]
-            .map(|l| {
-                load(
-                    l,
-                    vec![
-                        grid("W1", 120, 1.0, 0.001, "delays grow"),
-                        grid("W3-25", 120, 1.0, 0.05, "no accumulation"),
-                    ],
-                )
-            })
-            .to_vec();
+        let a = both_loads(|| {
+            vec![
+                grid("W1", 120, 1.0, 0.001, "delays grow"),
+                grid("W3-25", 120, 1.0, 0.05, "no accumulation"),
+            ]
+        });
         let read = q_w1(&settings(), &a);
         assert_eq!(read["w1"]["holds"], json!(false));
         assert_eq!(read["smallest_w3_meeting_the_rule"], Value::Null);
     }
 
     #[test]
-    fn q_w5_gives_the_cost_of_a_wake() {
-        let c = vec![
-            json!({ "period_ns": 0, "sleeper": { "process_cpu_ns_per_second": 100.0 }, "top": { "context_switches_per_second": 0.0 } }),
-            json!({ "period_ns": 1_000_000_000u64, "sleeper": { "process_cpu_ns_per_second": 600.0 }, "top": { "context_switches_per_second": 1.0 } }),
-        ];
-        let read = q_w5(&c);
-        assert_eq!(
-            read["per_period"][0]["cpu_ns_per_wake_over_no_deadline"],
-            json!(500.0)
+    fn q_w1_does_not_judge_a_w3_without_the_grid_at_the_step_rate() {
+        let a = both_loads(|| {
+            let mut s = every("W1", 300_000.0, 1.0, 0.001, "no accumulation");
+            s.extend(every("W3-25", 1.0, 1.0, 0.001, "no accumulation"));
+            s
+        });
+        let mut other_rate = settings();
+        other_rate.steps_per_second = 90;
+        let read = q_w1(&other_rate, &a);
+        assert_eq!(read["w3"][0]["holds"], Value::Null);
+        assert_eq!(read["smallest_w3_meeting_the_rule"], Value::Null);
+        assert!(
+            read["reading"]
+                .as_str()
+                .is_some_and(|r| r.contains("not measured"))
         );
+    }
+
+    #[test]
+    fn q_w5_gives_the_cost_of_a_wake_only_over_enough_wakes() {
+        let row = |period: u64, cpu: f64, wakes: f64| {
+            json!({ "period_ns": period, "sleeper": { "process_cpu_ns_per_second": cpu },
+                    "top": { "context_switches_per_second": wakes, "span_seconds": 60.0 } })
+        };
+        let c = vec![
+            row(0, 100.0, 0.0),
+            row(1_000_000_000, 600.0, 1.0),
+            // 6 wakes in 60 s: too few to divide by.
+            row(10_000_000_000, 200.0, 0.1),
+            // Cheaper than no deadline: no cost.
+            row(100_000_000, 50.0, 10.0),
+        ];
+        let read = q_w5(&settings(), &c);
+        let cost = |k: usize| read["per_period"][k]["cpu_ns_per_wake_over_no_deadline"].clone();
+        assert_eq!(cost(0), json!(500.0));
+        assert_eq!(cost(1), Value::Null);
+        assert_eq!(cost(2), Value::Null);
         assert_eq!(
             read["time_threshold_tenable_at_one_wake_per_second"],
             json!(true)
@@ -492,7 +686,7 @@ mod tests {
         let read = q_w7(&settings(), &d);
         assert_eq!(read["d2_publication_at_most_1_5_ms"], json!(true));
         assert_eq!(
-            read["d1_processor_at_every_image"]["one_thread"]["ms_per_second_at_step_rate"],
+            read["d1_processor_at_every_image"]["one_thread"]["ms_per_second_at_image_rate"],
             json!(240.0)
         );
         assert_eq!(
@@ -508,14 +702,30 @@ mod tests {
                     "latency_ns": { "p99": 10_000.0 }, "waker_cost_mean_less_clock_ns": cost,
                     "waker_cost_ns": { "p50": cost, "iqr": 1.0 } })
         };
-        let b = json!({ "result": { "series": [
+        let b = json!({ "result": { "clock_tick_ns": 41, "series": [
             s("B1", "asleep", 900.0), s("B1", "awake", 40.0), s("B2", "awake", 400.0),
         ]}});
         assert_eq!(q_w3(&b)["holds"], json!(true));
         let w4 = q_w4(&b);
         assert_eq!(
-            w4["comparisons"][0]["medians_by_the_noise_rule"],
+            w4["comparisons"][0]["verdict_on_the_means"],
             json!("B1 cheaper")
         );
+    }
+
+    #[test]
+    fn q_w4_says_when_the_clock_cannot_tell() {
+        let tick = Some(41.0);
+        assert_eq!(
+            means_verdict((-3.0, 0.0), (-1.0, 41.0), tick),
+            "below the clock's resolution"
+        );
+        assert_eq!(
+            means_verdict((10.0, 0.0), (40.0, 0.0), tick),
+            "below the clock's resolution"
+        );
+        assert_eq!(means_verdict((10.0, 0.0), (40.0, 1.0), tick), "B1 cheaper");
+        assert_eq!(means_verdict((10.0, 0.0), (60.0, 0.0), tick), "B1 cheaper");
+        assert_eq!(means_verdict((60.0, 0.0), (10.0, 0.0), None), "B1 dearer");
     }
 }

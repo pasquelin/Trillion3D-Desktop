@@ -250,7 +250,11 @@ fn sleeper(context: &Context, s: &Settings, period_ns: u64) -> Result<Value, Sto
     // Ended in every case: a sleeper with no deadline never ends by itself.
     let _ = child.kill();
     let _ = child.wait();
-    watched
+    // Read once the sleeper is gone, so that the conditions do not see it as a measured program
+    // still running.
+    let mut watched = watched?;
+    watched["conditions_after"] = context.machine.conditions();
+    Ok(watched)
 }
 
 fn watch(
@@ -301,8 +305,27 @@ fn watch(
         "period_ns": period_ns,
         "sleeper": said,
         "top": seen,
-        "conditions_after": context.machine.conditions(),
     }))
+}
+
+/// The order `0..count`, shuffled from `seed`: SplitMix64 and Fisher-Yates, as `Rng::order` of
+/// the timed program (`timed/src/stats.rs`, another crate).
+fn shuffled(count: usize, seed: u64) -> Vec<usize> {
+    let mut state = seed;
+    let mut next = || {
+        state = state.wrapping_add(0x9E37_79B9_7F4A_7C15);
+        let mut z = state;
+        z = (z ^ (z >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
+        z = (z ^ (z >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
+        z ^ (z >> 31)
+    };
+    let mut order: Vec<usize> = (0..count).collect();
+    for i in (1..count).rev() {
+        // `i + 1` fits in a u64, and the remainder is at most `i`: no loss either way.
+        let j = (next() % (i as u64 + 1)) as usize;
+        order.swap(i, j);
+    }
+    order
 }
 
 /// The columns asked of `top`; `read_top` reads them by these names.
@@ -336,7 +359,8 @@ fn top_count(word: &str) -> Option<f64> {
 }
 
 /// What `top` saw of the process `pid`: its samples, and per second, from the first sample to
-/// the last, the context switches and the idle wakeups (cumulative counts in `-c e`).
+/// the last, the context switches and the idle wakeups (counts since the process began, in
+/// the absolute mode `-c e`).
 fn read_top(text: &str, pid: u32, interval_s: u64) -> Value {
     let names: Vec<&str> = TOP_STATS.split(',').collect();
     let pid = pid.to_string();
@@ -502,8 +526,11 @@ impl Bench for PrepFrame {
                     }
                 }
                 "B" => b = self.run_part(context, "wakes", "b", &s.b)?,
+                // The periods in an order drawn from the seed: the one with no deadline, which
+                // every other is read against, is not always first.
                 "C" => {
-                    for &period in &s.c_periods_ns {
+                    for k in shuffled(s.c_periods_ns.len(), s.seed) {
+                        let period = s.c_periods_ns[k];
                         eprintln!("C: period {period} ns (0: no deadline)");
                         c.push(sleeper(context, s, period)?);
                     }
@@ -650,6 +677,15 @@ mod tests {
                 "RUSTFLAGS".to_owned()
             ])
         );
+    }
+
+    #[test]
+    fn a_shuffled_order_holds_every_index_once_and_follows_its_seed() {
+        let mut order = shuffled(6, 20_261_117);
+        assert_eq!(order, shuffled(6, 20_261_117));
+        order.sort_unstable();
+        assert_eq!(order, (0..6).collect::<Vec<_>>());
+        assert!(shuffled(0, 1).is_empty());
     }
 
     #[test]

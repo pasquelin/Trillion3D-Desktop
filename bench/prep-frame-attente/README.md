@@ -75,17 +75,20 @@ W2 et W4 ne reviennent jamais en avance d'après leur source ; elles passent par
 |----|--------------------------|-----------------------|
 | B1 | `std::thread::park()` | `Thread::unpark` |
 | B2 | `Receiver::recv_timeout` sur `std::sync::mpsc::sync_channel(n)`, n = 1 par défaut | `SyncSender::try_send(())` |
-| B3 | `Condvar::wait_timeout` sur un `Mutex<bool>`, tant que le drapeau est faux | pose le drapeau sous le verrou, le rend, puis `notify_one` |
+| B3 | `Condvar::wait` sur un `Mutex<bool>`, sans échéance, tant que le drapeau est faux | pose le drapeau sous le verrou, le rend, puis `notify_one` |
 
-Le délai de B2 et B3 (1 s par défaut) ne sert qu'à ne jamais rester bloqué : un retour sans
-réveil est compté (`spurious_returns`) et le conducteur se rendort.
+B1 et B3 attendent sans échéance, chacun dans sa meilleure forme : aucune minuterie armée puis
+annulée n'entre dans leur latence. B2 garde `recv_timeout`, que la demande impose ; son délai
+(1 s par défaut) ne sert qu'à ne jamais rester bloqué. Un retour sans réveil (un retour de
+`park` ou de `wait` sans le jeton ou le drapeau, un délai de B2 écoulé) est compté
+(`spurious_returns`) et le conducteur se rendort.
 
 ### Dépendances
 
 | Paquet | Version | Où | Licence (toute la chaîne, options comprises) |
 |--------|---------|----|----------------------------------------------|
 | `spin_sleep` | 1.3.3 | `timed/` (W4) | Apache-2.0 ; sous Windows seulement : `windows-sys` 0.61.2, `windows-link` 0.2.1 (MIT OR Apache-2.0) |
-| `cpu-time` | 1.0.0 | `timed/` (temps CPU d'un thread : A, B ; du processus : C) | MIT/Apache-2.0 ; `libc` 0.2.191 (MIT OR Apache-2.0) ; sous Windows seulement : `winapi` 0.3.9 et ses deux paquets d'appoint (MIT/Apache-2.0) |
+| `cpu-time` | 1.0.0 | `timed/` (temps CPU d'un thread : A ; du processus : C) | MIT/Apache-2.0 ; `libc` 0.2.191 (MIT OR Apache-2.0) ; sous Windows seulement : `winapi` 0.3.9 et ses deux paquets d'appoint (MIT/Apache-2.0) |
 | `serde_json` | 1.0.154 | les deux projets | MIT OR Apache-2.0 (et ses dépendances, déjà admises) |
 | `bench-runner` | `bench/shared/` | la commande | celle du dépôt |
 
@@ -119,6 +122,9 @@ machine sont relevées après chacune.
 `Instant::now() + d`, lue juste avant l'attente. Par forme et par échéance,
 `T3DD_PREP_FRAME_A_WAITS` attentes (1 000), au plus ce qui tient dans
 `T3DD_PREP_FRAME_A_SERIES_LIMIT_S` (40 s) : 400 attentes à 100 ms, 1 000 partout ailleurs.
+Un p99,9 demande 1 000 attentes : une série qui en a moins (100 ms par défaut, ou une échéance
+ou une grille réglée plus courte) publie son p99,9 à `null` et le dit
+(`under_sampled_for_p99_9`) ; ses autres centiles restent publiés.
 
 **Grille absolue** : 60, 120, 144 et 240 Hz (`T3DD_PREP_FRAME_A_GRID_HZ`) pendant 60 s
 (`T3DD_PREP_FRAME_A_GRID_SECONDS`) par forme et par charge. L'échéance n est
@@ -126,7 +132,7 @@ machine sont relevées après chacune.
 somme de pas : la grille elle-même ne dérive pas, ce qui dérive vient de l'attente. Aucune
 cadence d'écran n'est supposée (DEC-105). Une échéance déjà passée au retour de la
 précédente est attendue quand même (retour immédiat) et comptée manquée si son retard
-dépasse un pas.
+atteint ou dépasse un pas.
 
 ### Partie B
 
@@ -141,30 +147,44 @@ Une série par réveil (B1, B2, B3), par état du réveilleur et par état du co
 - **Conducteur endormi** (`asleep`) : il dit qu'il est prêt, puis attend ; les 200 µs du
   réveilleur lui laissent le temps d'entrer dans le noyau. Le réveilleur écrit l'heure et le
   numéro du réveil, puis appelle. Un réveil trouvé émis avant que le conducteur attende est
-  compté (`issued_before_waiting`) et sa latence écartée.
+  compté (`issued_before_waiting`) et sa latence écartée ; comme le numéro part avant
+  l'appel, le conducteur qui le voit attend pour de bon ce que l'appel laisse (le jeton, le
+  message, le drapeau) au lieu de le prendre sans attendre.
 - **Conducteur éveillé** (`awake`) : il tourne sur le numéro du réveil ; le réveilleur
   appelle, **puis** écrit le numéro ; le conducteur prend ce que l'appel a laissé (le jeton,
   le message, le drapeau) sans attendre, et se dit prêt pour le suivant.
 
-Les valeurs partagées sont chacune seules sur une ligne de cache de 128 octets.
+Les trois valeurs que le réveilleur et le conducteur se partagent (`issued`, le numéro du
+dernier réveil émis ; `ready`, celui que le conducteur attend ; `sent_at`, l'heure du réveil)
+sont chacune seules sur une ligne de cache de 128 octets ; le verrou, la variable de condition
+et le canal de B2 sont ceux de la bibliothèque standard, tels quels. Les états du réveilleur
+et du conducteur se règlent (`T3DD_PREP_FRAME_B_WAKER_STATES`,
+`T3DD_PREP_FRAME_B_CONDUCTOR_STATES`) ; par défaut, les quatre combinaisons.
 
 ### Partie C
 
 Périodes : aucune (attente sans fin, `park()`), 10 s, 1 s, 100 ms, 16,667 ms, 8,333 ms
 (`T3DD_PREP_FRAME_C_PERIODS_NS`, `none` pour « aucune »), 60 s chacune
-(`T3DD_PREP_FRAME_C_SECONDS`). Les échéances sont sur une grille `t0 + n · période`.
+(`T3DD_PREP_FRAME_C_SECONDS`). Les échéances sont sur une grille `t0 + n · période`. Les
+périodes passent dans un ordre tiré de la graine (`T3DD_PREP_FRAME_SEED`) : « aucune », à
+laquelle Q-W5 compare toutes les autres, n'est pas toujours la première.
 
 Le processus a deux threads : celui qui attend, et le fil principal, bloqué sur la lecture de
-son entrée. La commande et lui se parlent par une ligne : `ready` quand le thread qui attend
-tourne ; la commande attend `T3DD_PREP_FRAME_C_SETTLE_S` (2 s) puis écrit `start` ; le
+son entrée. La commande et lui se parlent par une ligne : `ready` dès que le thread qui attend
+est lancé (lancé ne veut pas dire qu'il attend déjà : la pause qui suit le couvre) ; la
+commande attend `T3DD_PREP_FRAME_C_SETTLE_S` (2 s) puis écrit `start` ; le
 processus lit son temps CPU (`CLOCK_PROCESS_CPUTIME_ID`) et le compte des retours de son
 thread, répond `started` et se rebloque ; la commande lance
 `top -l <60/intervalle + 1> -s <intervalle> -c e -pid <pid> -stats pid,cpu,csw,idlew,instrs,cycles`
-(intervalle : `T3DD_PREP_FRAME_C_TOP_INTERVAL_S`, 1 s), puis écrit `stop` ; le processus relit
-son temps CPU et son compte, écrit son résultat en une ligne JSON et finit. Entre `start` et
-`stop`, seul le thread qui attend se réveille.
+(intervalle : `T3DD_PREP_FRAME_C_TOP_INTERVAL_S`, 1 s, qui doit diviser la durée : sinon `top`
+verrait moins de secondes qu'annoncé, et la commande refuse le réglage), puis écrit `stop` ;
+le processus relit son temps CPU et son compte, écrit son résultat en une ligne JSON et finit.
+Entre `start` et `stop`, seul le thread qui attend se réveille. Les conditions de la machine
+de chaque période sont relevées une fois le processus fini, pour qu'elles ne le comptent pas
+parmi les programmes qui tournent.
 
-**Réveils vus du système** : `top` en mode cumulatif (`-c e`), colonne `CSW` (changements de
+**Réveils vus du système** : `top` en mode absolu (`-c e` : les comptes depuis le début du
+processus), colonne `CSW` (changements de
 contexte du processus) : (dernier − premier) / durée entre le premier et le dernier
 échantillon, lue sur les lignes d'heure de `top` (à la seconde ; la première attente de
 `top` dure plus que les autres). La colonne `IDLEW` (réveils d'un cœur au repos) est relevée
@@ -177,7 +197,8 @@ thread, vu de l'intérieur, aussi (`thread_returns_per_second`).
 ### Partie D
 
 Données tirées par SplitMix64 à la graine `T3DD_PREP_FRAME_SEED` : positions dans
-±10 km (`f64`), rotations unitaires (`f32`), échelles dans [0,5 ; 2] (`f32`).
+±10 km (`f64`), rotations unitaires (`f32`), échelles dans [0,5 ; 2] (`f32`) (voir
+« Constantes de la charge »).
 
 | Passe | Lit par entité | Écrit par entité | Calcul |
 |-------|---------------:|-----------------:|--------|
@@ -191,7 +212,9 @@ frame (`T3DD_PREP_FRAME_D_FRAME_WORKERS`, `auto` = les cœurs performance,
 plages disjointes, une par thread, dans `std::thread::scope` ; les threads vivent toute une
 série et tournent sur un compteur entre deux passes, sans verrou ; le fil principal prend la
 première plage, lance chaque passe et attend la fin de toutes. Un échantillon est le temps de
-ses passes divisé par leur nombre.
+ses passes divisé par leur nombre. Les plages sont égales, comme la demande le veut : au-delà
+de 8 threads (les cœurs performance de la machine de référence), une plage tombe sur un cœur
+efficacité, plus lent, et la passe entière va à son pas.
 
 **La demande compte 52 + 52 + 40 = 144 octets par entité pour D1 ; le §3.9 du design compte
 ≈ 152 octets** (l'index de l'état et le pas du dernier état en plus). Le banc suit la
@@ -219,7 +242,8 @@ ramène le temps à 152 octets.
   niveau de CPU du dépôt, `apple-m1`**, comme la demande le veut (`--config
   'target.aarch64-apple-darwin.rustflags=["-C","target-cpu=apple-m1"]'`). Les clés du profil
   sont redites par `--config`, comme dans `prep-maths`, et un test vérifie qu'elles sont
-  celles du manifeste. Sans instrumentation (DEC-094). La commande refuse (sortie 2) une
+  celles du manifeste ; toutes sauf `strip`, qui retire les symboles une fois le programme
+  construit et ne change aucune instruction (le test la saute). Sans instrumentation (DEC-094). La commande refuse (sortie 2) une
   variable qui changerait le build derrière ces `--config` (`RUSTFLAGS`, `RUSTC` et ses
   enveloppes, toute `CARGO_BUILD_*`, `CARGO_PROFILE_*`, `CARGO_TARGET_*`, `CARGO_UNSTABLE_*`…)
   et relève celles qui le situent ; les deux listes suivent `xtask/src/provenance.rs` (un
@@ -229,8 +253,8 @@ ramène le temps à 152 octets.
   pour les attentes (appels au système) ; pour D, l'auto-vectorisation NEON est la même aux
   deux niveaux.
 - **Ordre.** Les parties dans l'ordre de `T3DD_PREP_FRAME_PARTS` (A, B, C, D) ; A une charge
-  après l'autre ; les conditions de la machine sont relevées après chaque lancement
-  (`conditions_after`).
+  après l'autre ; C dans un ordre de périodes tiré de la graine ; les conditions de la machine
+  sont relevées après chaque lancement (`conditions_after`).
 - **Équité dans A.** Toutes les formes tournent sur le même thread (le fil principal du
   programme), avec le même code de mesure, sous la même charge. Aux échéances relatives, elles
   prennent leur tour **par tranches** de `T3DD_PREP_FRAME_A_ROUND_WAITS` attentes (20), dans
@@ -239,16 +263,30 @@ ramène le temps à 152 octets.
   chaque tranche. Avant chaque série, `T3DD_PREP_FRAME_A_WARMUP_WAITS` (10) attentes de chaque
   forme, non comptées. Sur la grille, une série doit durer 60 s d'un seul tenant (la dérive se
   lit sur toute la durée) : les formes s'y suivent, dans un ordre mélangé pour chaque
-  cadence ; c'est la seule partie où elles ne s'entrelacent pas.
+  cadence ; c'est la seule partie où elles ne s'entrelacent pas. Une forme passée tard dans
+  une cadence (jusqu'à 36 min après le début des grilles sous une charge) pourrait tourner
+  sur une machine plus chaude : chaque grille publie sa place dans sa cadence
+  (`position_at_this_rate`) et la pression thermique avant et après elle
+  (`thermal_pressure_level_before`, `_after`, lue par `notifyutil` comme les conditions de la
+  commande, hors des attentes chronométrées). Le banc ne repasse pas les grilles dans un
+  second ordre : cela doublerait les 36 min de grilles de chaque charge (A passerait à plus
+  de 4 h), et ces heures de plus sous 8 à 12 threads de calcul feraient chauffer la machine,
+  ce que la correction devait éviter ; la pression relevée à chaque grille dit si une forme
+  a tourné sur une machine qui avait changé.
 - **Équité dans B.** Les réveils prennent leur tour par tranches de
   `T3DD_PREP_FRAME_B_ROUND_WAKES` (10⁴), dans un ordre mélangé ; chaque tranche a un
-  conducteur neuf. Le même code entoure les trois appels.
+  conducteur neuf. Le même code entoure les trois appels. Les listes d'une série (coûts,
+  latences, paires d'horloge) sont réservées pour toutes ses tranches avant la première :
+  aucune ne grandit entre deux réveils.
 - **L'horloge.** Sur la machine de référence, `Instant` avance par pas de 41,7 ns (24 MHz).
   Un appel isolé plus court est donc chronométré au pas près : les médianes du coût côté
   réveilleur avancent par pas entiers. La moyenne, elle, n'a pas ce biais (le départ tombe au
   hasard dans un pas) : le banc publie la moyenne du coût, moins la moyenne d'une paire vide
   de lectures d'horloge mesurée sur le même thread (`clock_pair_ns`,
-  `T3DD_PREP_FRAME_B_CLOCK_PAIRS` par tour), et c'est elle que lit Q-W3. Conducteur endormi,
+  `T3DD_PREP_FRAME_B_CLOCK_PAIRS` par tour), et c'est elle que lisent Q-W3 et Q-W4. Le pas
+  de l'horloge est relevé, le plus petit écart non nul des paires vides (`clock_tick_ns`).
+  Une moyenne moins l'horloge à zéro ou en dessous (un appel qui ne coûte pas plus qu'une
+  paire vide) est dite « sous la résolution de l'horloge ». Conducteur endormi,
   la fenêtre chronométrée ne contient que l'appel ; la latence part de l'heure écrite juste
   avant l'écriture du numéro du réveil (deux écritures et une lecture d'horloge de plus,
   moins de 0,1 µs).
@@ -266,15 +304,16 @@ ramène le temps à 152 octets.
   `delays grow` / `delays shrink` ; la pente des moindres carrés est publiée aussi), au
   « nombre de threads au-delà duquel le débit ne monte plus » (le plus petit nombre de
   threads dont la médiane est dans le bruit de la plus rapide), et aux comparaisons de Q-W4.
-- **Qualité de service.** Aucune n'est posée : le programme garde la classe par défaut d'un
-  programme lancé depuis le terminal (la poser demande un appel C).
+- **Qualité de service.** Aucune n'est posée : le programme garde la classe que le système
+  lui donne au lancement (la poser demande un appel C ; voir « Pièges connus »).
 
 ## Questions et règles de décision
 
 Recopiées de la demande ; `result.questions` donne, pour chacune, les chiffres qu'elle lit et
 si chaque seuil est tenu. Les seuils sont ceux de la demande, pas des réglages : les changer
-changerait la question. La cadence des pas (120 par seconde, DEC-116) est un réglage
-(`T3DD_PREP_FRAME_STEPS_PER_SECOND`).
+changerait la question. La cadence des pas (120 par seconde, DEC-116 : celle où Q-W1 lit le
+coût de W3) et celle des images (120 par seconde, celle de la règle de Q-W7) sont des
+réglages (`T3DD_PREP_FRAME_STEPS_PER_SECOND`, `T3DD_PREP_FRAME_IMAGES_PER_SECOND`).
 
 | Question | Ce que la mesure tranche | Règle de décision |
 |----------|--------------------------|-------------------|
@@ -289,21 +328,35 @@ changerait la question. La cadence des pas (120 par seconde, DEC-116) est un ré
 Comment le banc lit chaque règle :
 
 - **Q-W1** : « les échéances de 1 à 33 ms » = les échéances relatives de 1 à 33,333 ms **et**
-  les grilles dont le pas y tombe (60 à 240 Hz : 16,7 à 4,2 ms) ; « dérive nulle » = verdict
-  `no accumulation` sur chaque grille de W1 ; « coût CPU à 120 Hz » = la part d'un cœur
-  (temps CPU du thread ÷ temps écoulé) sur la grille à la cadence des pas, la plus forte des
-  deux charges. Faute d'une des deux charges ou de W1, la question est « non mesurée ».
+  les grilles dont le pas y tombe (60 à 240 Hz : 16,7 à 4,2 ms). La règle a besoin de chacune
+  de celles de la demande (1 ; 4 ; 8,333 ; 16,667 ; 33,333 ms et les grilles à 60, 120, 144 et
+  240 Hz) sur les deux charges : il en manque une (`missing`), ou un chiffre est inconnu (un
+  p99,9 sous 1 000 attentes, une grille sans verdict de dérive), et la réponse est « non
+  mesurée », sauf si un chiffre connu manque déjà le seuil. « Aucune accumulation » = aucune
+  grille de W1 dont la dérive soit `delays grow`, sur chaque grille dont le pas tombe dans la
+  fenêtre (toutes celles de la demande) ; `delays shrink` n'est pas une accumulation, ces
+  grilles sont comptées à part. « Coût CPU à 120 Hz » = la part d'un cœur (temps CPU du
+  thread ÷ temps écoulé) sur la grille à la cadence des pas, la plus forte des deux charges ;
+  sans cette grille, le coût de W3 est « non mesuré », et la plus petite marge n'est nommée
+  que si toutes les plus petites sont connues pour manquer la règle.
 - **Q-W3** : la latence p99 lue conducteur endormi, réveilleur inoccupé et occupé ; le coût,
   la moyenne moins la paire d'horloge, dans les quatre états.
-- **Q-W4** : moyennes moins horloge, et verdict de la règle de bruit sur les médianes (au pas
-  de l'horloge près). Le banc ne peut pas dire si B2 prend un verrou dans le cas mesuré : il
-  donne son coût.
+- **Q-W4** : le verdict se lit sur les moyennes moins l'horloge, qui n'ont pas le biais du
+  pas : « sous la résolution de l'horloge » quand les deux sont à zéro ou en dessous, ou
+  quand aucune médiane ne bouge (écarts interquartiles nuls) et que les moyennes ne
+  s'écartent que d'un pas au plus ; sinon la plus basse. Les médianes et leurs écarts
+  interquartiles sont publiés à côté. Le banc ne peut pas dire si B2 prend un verrou dans le
+  cas mesuré : il donne son coût.
 - **Q-W5** : CPU du processus par seconde, réveils par seconde (`CSW`), et le coût d'un
-  réveil, (CPU − CPU sans échéance) ÷ (réveils − réveils sans échéance), par période ; le
-  seuil en temps est dit tenable à 1 réveil par seconde si la période de 1 s coûte ≤ 1 ms de
-  CPU par seconde.
+  réveil, (CPU − CPU sans échéance) ÷ (réveils − réveils sans échéance), par période ; ce
+  coût est `null` quand la période ne coûte pas plus que « aucune », ou qu'elle n'a pas, sur
+  la durée vue par `top`, au moins `T3DD_PREP_FRAME_C_LEAST_WAKE_GAP` (50) réveils de plus
+  qu'elle (à 10 s : 6 en 60 s ; diviser par si peu porterait le bruit du temps CPU de base sur
+  chaque réveil). Le seuil en temps est dit tenable à 1 réveil par seconde si la période de
+  1 s coûte ≤ 1 ms de CPU par seconde.
 - **Q-W7** : D1 à 10⁶ entités sur 1 thread, sur les workers de frame et sur le nombre le plus
-  rapide, en ns par passe et en ms par seconde à la cadence des pas ; D2 à 10⁶ sur les
+  rapide, en ns par passe et en ms par seconde à 120 images par seconde, comme la demande le
+  dit (`T3DD_PREP_FRAME_IMAGES_PER_SECOND`, distinct de la cadence des pas) ; D2 à 10⁶ sur les
   workers de frame contre 1,5 ms. « À partir de combien d'entités une petite population coûte
   moins sur le processeur » se lit dans les séries par taille ; le banc ne le tranche pas, il
   manque le coût côté carte graphique (P3).
@@ -319,14 +372,15 @@ dans le résultat (`environment`), les valeurs effectives aussi (`bench_settings
 |---------|--------|------|
 | `T3DD_PREP_FRAME_PARTS` | `A,B,C,D` | parties à lancer, dans cet ordre |
 | `T3DD_PREP_FRAME_SEED` | `20261117` | graine des ordres de passage et des données de D |
-| `T3DD_PREP_FRAME_STEPS_PER_SECOND` | `120` | cadence des pas (DEC-116) lue par Q-W1 et Q-W7 |
+| `T3DD_PREP_FRAME_STEPS_PER_SECOND` | `120` | cadence des pas (DEC-116), où Q-W1 lit le coût de W3 (la grille à cette cadence doit être mesurée) |
+| `T3DD_PREP_FRAME_IMAGES_PER_SECOND` | `120` | images par seconde par lesquelles Q-W7 multiplie le temps de D1 |
 | `T3DD_PREP_FRAME_A_LOADS` | `A-repos,A-charge,A-charge-12` | charges de A |
 | `T3DD_PREP_FRAME_A_LOAD_THREADS` | `8` | threads de calcul de `A-charge` |
 | `T3DD_PREP_FRAME_A_FULL_LOAD_THREADS` | `auto` (`available_parallelism`) | threads de calcul de `A-charge-12` |
 | `T3DD_PREP_FRAME_A_FORMS` | `W1,W2,W3,W4-default,W4-spin-hint` | formes ; `W3` vaut une forme par marge |
 | `T3DD_PREP_FRAME_A_MARGINS_US` | `25,50,100,200,500` | marges de W3, en µs |
 | `T3DD_PREP_FRAME_A_DEADLINES_NS` | `500000,1000000,4000000,8333333,16666667,33333333,100000000` | échéances relatives, en ns |
-| `T3DD_PREP_FRAME_A_WAITS` | `1000` | attentes par forme et échéance relative ; au moins 1 000 hors essai (un p99,9) |
+| `T3DD_PREP_FRAME_A_WAITS` | `1000` | attentes par forme et échéance relative ; au moins 1 000 hors essai ; une série qui en a moins publie son p99,9 à `null` |
 | `T3DD_PREP_FRAME_A_SERIES_LIMIT_S` | `40` | durée au plus des attentes d'une forme à une échéance relative |
 | `T3DD_PREP_FRAME_A_ROUND_WAITS` | `20` | attentes d'une forme par tour |
 | `T3DD_PREP_FRAME_A_GRID_HZ` | `60,120,144,240` | cadences des grilles |
@@ -334,17 +388,20 @@ dans le résultat (`environment`), les valeurs effectives aussi (`bench_settings
 | `T3DD_PREP_FRAME_A_WARMUP_WAITS` | `10` | attentes d'échauffement par forme avant chaque série |
 | `T3DD_PREP_FRAME_A_SETTLE_MS` | `2000` | pause après le départ des threads de charge |
 | `T3DD_PREP_FRAME_B_WAKES_COMPARED` | `B1,B2,B3` | réveils comparés |
+| `T3DD_PREP_FRAME_B_WAKER_STATES` | `idle,computing` | états du réveilleur entre deux réveils |
+| `T3DD_PREP_FRAME_B_CONDUCTOR_STATES` | `asleep,awake` | états du conducteur quand le réveil arrive |
 | `T3DD_PREP_FRAME_B_WAKES` | `100000` | réveils gardés par série ; au moins 1 000 hors essai |
 | `T3DD_PREP_FRAME_B_ROUND_WAKES` | `10000` | réveils d'un tour |
 | `T3DD_PREP_FRAME_B_WARMUP_WAKES` | `100` | réveils écartés au début de chaque tour |
 | `T3DD_PREP_FRAME_B_SETTLE_US` | `200` | temps laissé au conducteur avant un réveil (dormi ou calculé) |
 | `T3DD_PREP_FRAME_B_CHANNEL_CAPACITY` | `1` | n de `sync_channel(n)` |
-| `T3DD_PREP_FRAME_B_TIMEOUT_MS` | `1000` | délai de garde de B2 et B3 |
+| `T3DD_PREP_FRAME_B_TIMEOUT_MS` | `1000` | délai de garde de B2 (B1 et B3 attendent sans échéance) |
 | `T3DD_PREP_FRAME_B_CLOCK_PAIRS` | `1000` | paires de lectures d'horloge mesurées par tour |
 | `T3DD_PREP_FRAME_C_PERIODS_NS` | `none,10000000000,1000000000,100000000,16666667,8333333` | périodes de C, en ns |
 | `T3DD_PREP_FRAME_C_SECONDS` | `60` | durée relevée par période |
-| `T3DD_PREP_FRAME_C_TOP_INTERVAL_S` | `1` | intervalle des échantillons de `top` |
+| `T3DD_PREP_FRAME_C_TOP_INTERVAL_S` | `1` | intervalle des échantillons de `top` ; doit diviser `T3DD_PREP_FRAME_C_SECONDS` |
 | `T3DD_PREP_FRAME_C_SETTLE_S` | `2` | pause entre le départ du processus et `start` |
+| `T3DD_PREP_FRAME_C_LEAST_WAKE_GAP` | `50` | réveils de plus que « aucune », sur la durée vue par `top`, en dessous desquels Q-W5 ne divise pas |
 | `T3DD_PREP_FRAME_D_PASSES` | `D1,D2` | passes |
 | `T3DD_PREP_FRAME_D_SIZES` | `1000,10000,100000,1000000` | tailles |
 | `T3DD_PREP_FRAME_D_THREADS` | `auto` (1 à `available_parallelism`) | nombres de threads ; celui des workers de frame y est toujours ajouté |
@@ -355,15 +412,27 @@ dans le résultat (`environment`), les valeurs effectives aussi (`bench_settings
 | `T3DD_PREP_FRAME_D_WARMUP_MS` | `100` | échauffement par tour |
 | `T3DD_BENCH_*` | voir `bench/shared/README.md` | verrou, refus, pause, attente, relevés |
 
-**Ce qui n'est pas un réglage, et pourquoi** : les seuils des règles (ceux de la demande) ;
-les constantes du protocole, qui définissent la charge et sont figées par le commit, comme
-les bornes des tirages de `prep-maths` — les bornes des données de D (±10 km, échelles 0,5 à
-2, `t = 0,375`), les 4 096 pas de calcul entre deux regards sur le drapeau d'arrêt, la ligne
-de cache de 128 octets où vivent les valeurs partagées, les constantes du générateur.
+**Ce qui n'est pas un réglage, et pourquoi** : les seuils des règles (ceux de la demande), et
+les échéances et grilles que Q-W1 exige (celles de la demande) ; les constantes de la charge,
+qui la définissent et sont figées par le commit, comme les bornes des tirages de
+`prep-maths`, chacune écrite dans le résultat (paragraphe suivant) ; la ligne de cache de
+128 octets où vivent les valeurs partagées (celle des cœurs de la machine de référence, le
+double de la plupart des autres : jamais trop petite) ; les constantes du générateur
+(SplitMix64) et du calcul de charge (celles du générateur MMIX de Knuth).
 
-La commande compile et tourne **sous macOS seulement** : ses relevés (`top -c e`,
-`sysctl hw.perflevel0.logicalcpu`, `pmset`, `notifyutil`) n'existent pas ailleurs. Le
-programme mesuré compile sous Linux et Windows, sans y être mesuré.
+### Constantes de la charge
+
+| Constante | Valeur | Écrite dans | Pourquoi cette valeur |
+|-----------|--------|-------------|-----------------------|
+| `ROUNDS_PER_LOOK` (`timed/src/load.rs`) | 4 096 pas | `result.a[].result.load_rounds_per_look`, `result.b.result.load_rounds_per_look` | quelques microsecondes de calcul entre deux regards sur le drapeau d'arrêt ou l'horloge : un arrêt se voit aussitôt, et l'horloge n'est pas lue assez souvent pour peser |
+| `POSITION_HALF_RANGE_M` (`timed/src/memory.rs`) | ±10 km | `result.d.result.constants.position_half_range_m` | un monde de 20 km, où un `f32` seul perd le millimètre : la découpe en partie haute et basse de D2 y a un sens |
+| `SCALE_RANGE` | [0,5 ; 2] | `result.d.result.constants.scale_range` | des objets réduits et grandis, aucun aplati |
+| `INTERPOLATION_T` | 0,375 | `result.d.result.constants.interpolation_t` | ni l'un ni l'autre bout (aucun raccourci sur un des deux états), et une fraction exacte en binaire, la même à chaque passe |
+
+La commande **tourne sous macOS seulement** : elle compile ailleurs, mais ses relevés
+(`top -c e`, `sysctl hw.perflevel0.logicalcpu`, `pmset`, `notifyutil`) n'y existent pas. Le
+programme mesuré compile sous Linux et Windows, sans y être mesuré (la pression thermique de
+chaque grille y vaut `null`).
 
 ## Mesurer tout de suite sur une machine chargée (DEC-103)
 
@@ -388,16 +457,19 @@ prouve.
 |----------|-------|-------------------|
 | `lateness_ns` (A) | ns | `Instant::now()` au retour de la forme − échéance : p50, p90, p99, p99,9, max, moyenne, quartiles |
 | `early_returns`, `earliness_ns` (A) | nombre, ns | appels qui dorment revenus avant l'instant demandé, et de combien |
+| `under_sampled_for_p99_9` (A) | oui/non | moins de 1 000 attentes : le p99,9 de la série est `null` |
 | `calls` (A) | nombre | appels qui dorment |
 | `cpu_share_of_a_core` (A) | part | temps CPU du thread qui attend ÷ temps écoulé de la série |
 | `spin_share` (A, W3) | part | temps passé à tourner ÷ temps écoulé de la série |
-| `missed_deadlines`, `drift` (A, grille) | nombre, ns | échéances dont le retard dépasse un pas ; premier et dernier dixièmes (médiane, écart interquartile, verdict), pente en ns par seconde |
+| `missed_deadlines`, `drift` (A, grille) | nombre, ns | échéances dont le retard atteint ou dépasse un pas ; premier et dernier dixièmes (médiane, écart interquartile, verdict), pente en ns par seconde |
+| `position_at_this_rate`, `thermal_pressure_level_before`, `_after` (A, grille) | rang, niveau | place de la forme dans l'ordre de sa cadence ; pression thermique avant et après sa grille (0 : nominale) |
 | `latency_ns` (B, endormi) | ns | reprise du conducteur − heure écrite par le réveilleur avant l'appel |
-| `waker_cost_ns`, `clock_pair_ns`, `waker_cost_mean_less_clock_ns` (B) | ns | durée de l'appel de réveil vue par le réveilleur ; paire vide de lectures d'horloge ; moyenne de l'un moins moyenne de l'autre |
+| `waker_cost_ns`, `clock_pair_ns`, `waker_cost_mean_less_clock_ns` (B) | ns | durée de l'appel de réveil vue par le réveilleur ; paire vide de lectures d'horloge ; moyenne de l'un moins moyenne de l'autre (à zéro ou en dessous : sous la résolution de l'horloge) |
+| `clock_tick_ns` (B) | ns | plus petit écart non nul d'une paire vide : le pas de l'horloge |
 | `wakes_refused`, `spurious_returns`, `issued_before_waiting` (B) | nombre | `try_send` refusés ; retours d'attente sans réveil ; réveils émis avant que le conducteur attende |
 | `process_cpu_ns_per_second` (C) | ns/s | temps CPU du processus entre `start` et `stop` ÷ durée |
 | `thread_returns_per_second` (C) | 1/s | retours du thread qui attend, vus de l'intérieur |
-| `context_switches_per_second`, `idle_wakeups_per_second` (C) | 1/s | `CSW` et `IDLEW` de `top -c e`, du premier au dernier échantillon |
+| `context_switches_per_second`, `idle_wakeups_per_second` (C) | 1/s | `CSW` et `IDLEW` de `top -c e` (mode absolu), du premier au dernier échantillon |
 | `ns_per_pass` (D) | ns | médiane, quartiles, écart interquartile du temps d'une passe |
 | `bytes_per_second_at_median` (D) | octets/s | (octets lus + écrits par passe) ÷ médiane |
 | `fewest_threads_in_the_noise_of_the_fastest` (D) | nombre | nombre de threads au-delà duquel le débit ne monte plus |
@@ -442,7 +514,7 @@ donneront.
   (200 µs de pause plus le réveil) : **5 à 6 min**.
 - **C** : 6 périodes × (2 + 60 s + la lecture des conditions) : **environ 6,5 min**.
 - **D** : 2 passes × 12 nombres de threads × 4 tailles × 3 tours × (0,1 s d'échauffement +
-  7 échantillons de 20 ms) : **environ 1,5 min**, plus le tirage des données.
+  7 échantillons de 20 ms) : **environ 1,2 min**, plus le tirage des données.
 - Avant : le build (quelques dizaines de secondes, LTO complète), la pause de 60 s et
   l'attente réglée.
 
@@ -452,14 +524,18 @@ fiche de la demande fixe 60 s.
 
 ## Pièges connus
 
-- **La classe de qualité de service du processus.** À l'essai à blanc, lancé depuis la
-  session d'un agent sur une machine occupée, le retard au réveil de W1 valait environ la
-  moitié de l'échéance (le noyau d'Apple regroupe les minuteries d'un thread de classe par
-  défaut en leur laissant une latitude proportionnelle à leur délai). W3 n'y change rien
-  tant que la marge est plus petite que cette latitude. Ce chiffre n'est pas une mesure ; il
-  dit que **la façon de lancer le banc compte** : depuis le Terminal, au premier plan. Le
-  banc ne pose aucune classe (appel C) ; Q-W2 dit déjà quoi faire si le retard reste trop
-  grand. `taskpolicy -l 0 -t 0` (niveaux de latence et de débit) n'a rien changé à l'essai.
+- **La latitude des minuteries.** Au premier essai à blanc (sur le code d'avant le lot,
+  lancé depuis la session d'un agent sur une machine occupée), le retard au réveil de W1 et
+  celui de W2 valaient, au repos, environ **un quart de l'échéance**, en médiane comme au
+  p99 (253 µs pour 1 ms, 2,08 ms pour 8,33 ms) ; sous charge, le p99 allait de 44 à 114 % de
+  l'échéance. Un plafond aussi régulier, le même pour `park_timeout` (W1) et `nanosleep`
+  (W2), ressemble à une latitude que le système laisse aux minuteries d'un processus selon
+  sa classe (regroupement des réveils) : c'est **une hypothèse**, non vérifiée, et non un
+  défaut de `park_timeout`. W3 n'y change rien tant que sa marge est plus petite que cette
+  latitude. Ces chiffres ne sont pas des mesures ; ils disent que **la façon de lancer le
+  banc compte** : depuis le Terminal, au premier plan. Le banc ne pose aucune classe (appel
+  C) ; Q-W2 dit déjà quoi faire si le retard reste trop grand. `taskpolicy -l 0 -t 0`
+  (niveaux de latence et de débit) n'a rien changé à l'essai.
 - La machine qui travaille à côté (DEC-103), plus sensible ici qu'ailleurs (voir plus haut).
 - La limitation thermique : trois heures, dont plus d'une heure sous 8 à 12 threads de calcul ;
   la pression thermique est relevée avant, après chaque lancement et après.

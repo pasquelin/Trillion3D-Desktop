@@ -48,14 +48,25 @@ struct Record {
     reserve: u32,
 }
 
+// The constants of the load of part D, fixed by the commit like the bounds of the draws of
+// `prep-maths`, and written in the result (`constants`):
+/// Positions are drawn within ±this many metres: a world of 20 km, where an `f32` alone loses
+/// the millimetre and D2's split into a high and a low part matters.
+const POSITION_HALF_RANGE_M: f64 = 10_000.0;
+/// Scales are drawn in this range: shrunk and grown objects, none flat.
+const SCALE_RANGE: (f64, f64) = (0.5, 2.0);
+/// Where D1 interpolates between the two states: neither end (no shortcut on either state),
+/// and a fraction exact in binary, the same at every pass.
+const INTERPOLATION_T: f32 = 0.375;
+
 const STATE_BYTES: u64 = 52;
 const OUTPUT_BYTES: u64 = 40;
 const SOURCE_BYTES: u64 = 56;
 const RECORD_BYTES: u64 = 64;
 
 impl States {
-    /// `n` states drawn from `rng`: positions within ±10 km, unit rotations, scales in
-    /// [0.5, 2].
+    /// `n` states drawn from `rng`: positions within ±`POSITION_HALF_RANGE_M`, unit rotations,
+    /// scales in `SCALE_RANGE`.
     fn drawn(n: usize, rng: &mut Rng) -> Self {
         let mut s = States {
             position: std::array::from_fn(|_| Vec::with_capacity(n)),
@@ -64,7 +75,7 @@ impl States {
         };
         for _ in 0..n {
             for column in &mut s.position {
-                column.push((rng.unit() - 0.5) * 20_000.0);
+                column.push((2.0 * rng.unit() - 1.0) * POSITION_HALF_RANGE_M);
             }
             let q: [f64; 4] = std::array::from_fn(|_| rng.unit() - 0.5);
             let length = q.iter().map(|x| x * x).sum::<f64>().sqrt().max(1e-6);
@@ -72,7 +83,8 @@ impl States {
                 column.push((x / length) as f32);
             }
             for column in &mut s.scale {
-                column.push((0.5 + 1.5 * rng.unit()) as f32);
+                let (low, high) = SCALE_RANGE;
+                column.push((low + (high - low) * rng.unit()) as f32);
             }
         }
         s
@@ -214,7 +226,7 @@ fn timed<C: Send>(
                         continue;
                     }
                     while seen < asked {
-                        kernel(lo, &mut chunk, black_box(0.375));
+                        kernel(lo, &mut chunk, black_box(INTERPOLATION_T));
                         black_box(&mut chunk);
                         seen += 1;
                         done.0.fetch_add(1, Ordering::AcqRel);
@@ -228,7 +240,7 @@ fn timed<C: Send>(
             for _ in 0..count {
                 issued += 1;
                 go.0.store(issued, Ordering::Release);
-                kernel(lo0, &mut first, black_box(0.375));
+                kernel(lo0, &mut first, black_box(INTERPOLATION_T));
                 black_box(&mut first);
                 while done.0.load(Ordering::Acquire) < issued * helpers {
                     std::hint::spin_loop();
@@ -431,6 +443,11 @@ pub fn run(r: &Reader) -> Result<(Value, Value), String> {
             "bytes_per_entity": { "D1": per_entity("D1"), "D2": per_entity("D2") },
             "record_size": std::mem::size_of::<Record>(),
             "record_align": std::mem::align_of::<Record>(),
+            "constants": {
+                "position_half_range_m": POSITION_HALF_RANGE_M,
+                "scale_range": [SCALE_RANGE.0, SCALE_RANGE.1],
+                "interpolation_t": INTERPOLATION_T,
+            },
             "series": out,
         }),
         json!(raw),
@@ -478,7 +495,8 @@ mod tests {
         let q: f32 = (3..7).map(|c| out[c][i] * out[c][i]).sum();
         assert!((q - 1.0).abs() < 1e-5);
         let (p, l) = (data.previous.position[0][i], data.last.position[0][i]);
-        assert!((f64::from(out[0][i]) - (p + (l - p) * 0.375)).abs() < 1e-2);
+        let t = f64::from(INTERPOLATION_T);
+        assert!((f64::from(out[0][i]) - (p + (l - p) * t)).abs() < 1e-2);
         let r = records[i];
         assert_eq!(r.index, 500);
         let x = data.source.state.position[0][i];

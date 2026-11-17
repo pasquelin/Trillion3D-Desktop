@@ -11,24 +11,32 @@ pub const LOADS: [&str; 3] = ["A-repos", "A-charge", "A-charge-12"];
 /// The forms of part A; `W3` stands for one form per margin.
 pub const FORMS: [&str; 5] = ["W1", "W2", "W3", "W4-default", "W4-spin-hint"];
 pub const WAKES: [&str; 3] = ["B1", "B2", "B3"];
+/// The states of the waker of part B: sleeping, or computing, between two wakes.
+pub const WAKER_STATES: [&str; 2] = ["idle", "computing"];
+/// The states of the conductor of part B when the wake comes: in its wait, or spinning.
+pub const CONDUCTOR_STATES: [&str; 2] = ["asleep", "awake"];
 pub const PASSES: [&str; 2] = ["D1", "D2"];
 /// "No deadline" in the list of periods of part C.
 pub const NO_DEADLINE: &str = "none";
 
 const DEFAULT_SEED: u64 = 20_261_117;
 /// The steps per second of a new game (DEC-116): the rate at which Q-W1 reads the CPU cost of
-/// W3 and Q-W7 multiplies the time of a pass.
+/// W3.
 const DEFAULT_STEPS_PER_SECOND: u64 = 120;
+/// The images per second by which Q-W7 multiplies the time of a pass: the demand's 120.
+const DEFAULT_IMAGES_PER_SECOND: u64 = 120;
 
 const DEFAULT_LOAD_THREADS: u64 = 8;
 const DEFAULT_MARGINS_US: &str = "25,50,100,200,500";
-const DEFAULT_DEADLINES_NS: &str = "500000,1000000,4000000,8333333,16666667,33333333,100000000";
+pub const DEFAULT_DEADLINES_NS: &str = "500000,1000000,4000000,8333333,16666667,33333333,100000000";
 const DEFAULT_WAITS: u64 = 1000;
-/// The least waits per series of a measure: a 99.9th percentile needs a thousand.
-const LEAST_WAITS: u64 = 1000;
+/// The least waits per series of a measure: a 99.9th percentile needs a thousand. A series
+/// with fewer (a long deadline cut by the series limit, a short grid) publishes no 99.9th
+/// percentile.
+pub const LEAST_WAITS: u64 = 1000;
 const DEFAULT_SERIES_LIMIT_S: u64 = 40;
 const DEFAULT_ROUND_WAITS: u64 = 20;
-const DEFAULT_GRID_HZ: &str = "60,120,144,240";
+pub const DEFAULT_GRID_HZ: &str = "60,120,144,240";
 const DEFAULT_GRID_SECONDS: u64 = 60;
 const DEFAULT_WARMUP_WAITS: u64 = 10;
 const DEFAULT_SETTLE_MS: u64 = 2000;
@@ -46,6 +54,10 @@ const DEFAULT_C_PERIODS_NS: &str = "none,10000000000,1000000000,100000000,166666
 const DEFAULT_C_SECONDS: u64 = 60;
 const DEFAULT_C_TOP_INTERVAL_S: u64 = 1;
 const DEFAULT_C_SETTLE_S: u64 = 2;
+/// The fewest wakes, over the span `top` saw, by which a period must outnumber the period with
+/// no deadline for Q-W5 to divide by them: below, one count of `top` weighs 2 % or more, and
+/// the CPU time of the process at rest falls on a handful of wakes (10 s: 6 wakes in 60 s).
+const DEFAULT_C_LEAST_WAKE_GAP: u64 = 50;
 
 const DEFAULT_D_SIZES: &str = "1000,10000,100000,1000000";
 const DEFAULT_D_RUNS: u64 = 3;
@@ -64,6 +76,7 @@ pub struct Settings {
     pub parts: Vec<String>,
     pub seed: u64,
     pub steps_per_second: u64,
+    pub images_per_second: u64,
     pub a: Value,
     pub loads: Vec<(String, u64)>,
     pub b: Value,
@@ -71,6 +84,7 @@ pub struct Settings {
     pub c_seconds: u64,
     pub c_top_interval_s: u64,
     pub c_settle_s: u64,
+    pub c_least_wake_gap: u64,
     pub d: Value,
     pub frame_workers: u64,
     pub frame_workers_from: String,
@@ -150,6 +164,11 @@ pub fn read(trial: bool) -> Result<Settings, Stop> {
         DEFAULT_STEPS_PER_SECOND,
         1,
     )?;
+    let images_per_second = whole_setting(
+        "T3DD_PREP_FRAME_IMAGES_PER_SECOND",
+        DEFAULT_IMAGES_PER_SECOND,
+        1,
+    )?;
     let cores = available_parallelism();
 
     // Part A.
@@ -191,6 +210,7 @@ pub fn read(trial: bool) -> Result<Settings, Stop> {
         "grid_seconds": whole_setting("T3DD_PREP_FRAME_A_GRID_SECONDS", DEFAULT_GRID_SECONDS, 1)?,
         "warmup_waits": whole_setting("T3DD_PREP_FRAME_A_WARMUP_WAITS", DEFAULT_WARMUP_WAITS, 0)?,
         "settle_ms": whole_setting("T3DD_PREP_FRAME_A_SETTLE_MS", DEFAULT_SETTLE_MS, 0)?,
+        "p99_9_least_waits": LEAST_WAITS,
         "seed": seed,
     });
 
@@ -198,8 +218,8 @@ pub fn read(trial: bool) -> Result<Settings, Stop> {
     let least_wakes = if trial { 1 } else { LEAST_B_WAKES };
     let b = json!({
         "mechanisms": names("T3DD_PREP_FRAME_B_WAKES_COMPARED", &WAKES, &WAKES)?,
-        "waker_states": ["idle", "computing"],
-        "conductor_states": ["asleep", "awake"],
+        "waker_states": names("T3DD_PREP_FRAME_B_WAKER_STATES", &WAKER_STATES, &WAKER_STATES)?,
+        "conductor_states": names("T3DD_PREP_FRAME_B_CONDUCTOR_STATES", &CONDUCTOR_STATES, &CONDUCTOR_STATES)?,
         "wakes": whole_setting("T3DD_PREP_FRAME_B_WAKES", DEFAULT_B_WAKES, least_wakes)?,
         "round_wakes": whole_setting("T3DD_PREP_FRAME_B_ROUND_WAKES", DEFAULT_B_ROUND_WAKES, 1)?,
         "warmup_wakes": whole_setting("T3DD_PREP_FRAME_B_WARMUP_WAKES", DEFAULT_B_WARMUP_WAKES, 0)?,
@@ -238,12 +258,20 @@ pub fn read(trial: bool) -> Result<Settings, Stop> {
         DEFAULT_C_TOP_INTERVAL_S,
         1,
     )?;
-    if c_top_interval_s > c_seconds {
-        return Err(Stop::Usage(
-            "T3DD_PREP_FRAME_C_TOP_INTERVAL_S must not exceed T3DD_PREP_FRAME_C_SECONDS".into(),
-        ));
+    // `top` takes `seconds / interval + 1` samples: the interval must divide the duration, or
+    // fewer seconds would be watched than announced.
+    if c_seconds % c_top_interval_s != 0 {
+        return Err(Stop::Usage(format!(
+            "T3DD_PREP_FRAME_C_TOP_INTERVAL_S ({c_top_interval_s}) must divide \
+             T3DD_PREP_FRAME_C_SECONDS ({c_seconds})"
+        )));
     }
     let c_settle_s = whole_setting("T3DD_PREP_FRAME_C_SETTLE_S", DEFAULT_C_SETTLE_S, 0)?;
+    let c_least_wake_gap = whole_setting(
+        "T3DD_PREP_FRAME_C_LEAST_WAKE_GAP",
+        DEFAULT_C_LEAST_WAKE_GAP,
+        1,
+    )?;
 
     // Part D.
     let mut threads: Vec<u64> = match setting_text("T3DD_PREP_FRAME_D_THREADS")?.as_deref() {
@@ -300,6 +328,7 @@ pub fn read(trial: bool) -> Result<Settings, Stop> {
         parts,
         seed,
         steps_per_second,
+        images_per_second,
         a,
         loads,
         b,
@@ -307,6 +336,7 @@ pub fn read(trial: bool) -> Result<Settings, Stop> {
         c_seconds,
         c_top_interval_s,
         c_settle_s,
+        c_least_wake_gap,
         d,
         frame_workers,
         frame_workers_from,
@@ -320,6 +350,7 @@ impl Settings {
             "parts": self.parts,
             "seed": self.seed,
             "steps_per_second": self.steps_per_second,
+            "images_per_second": self.images_per_second,
             "a": self.a,
             "a_loads": self.loads.iter().map(|(l, t)| json!({ "load": l, "load_threads": t })).collect::<Vec<_>>(),
             "b": self.b,
@@ -328,6 +359,7 @@ impl Settings {
                 "seconds": self.c_seconds,
                 "top_interval_s": self.c_top_interval_s,
                 "settle_s": self.c_settle_s,
+                "least_wake_gap": self.c_least_wake_gap,
             },
             "d": self.d,
             "d_frame_workers": self.frame_workers,

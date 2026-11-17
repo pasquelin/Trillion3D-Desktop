@@ -2,7 +2,8 @@
 //! a grid (or with no deadline at all, by `park`). The command watches it from outside (`top`)
 //! and tells it, on its standard input, when to start and when to stop counting.
 //!
-//! The dialogue, one line each way: this process prints `ready` once its waiting thread runs;
+//! The dialogue, one line each way: this process prints `ready` once its waiting thread is
+//! started (spawned: not proof that it already waits; the command's settle time covers that);
 //! the command writes `start`, this process reads its CPU time and the thread's wake count and
 //! prints `started`; the command writes `stop`, this process reads them again and prints its
 //! result as one JSON line, then ends. Between `start` and `stop`, the main thread is blocked on

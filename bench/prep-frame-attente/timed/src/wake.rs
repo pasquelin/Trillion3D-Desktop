@@ -24,9 +24,10 @@ use std::time::{Duration, Instant};
 enum Mechanism {
     /// B1: `Thread::unpark`, the conductor in `park`.
     Unpark,
-    /// B2: `sync_channel(n)`, `try_send` by the waker, `recv_timeout` by the conductor.
+    /// B2: `sync_channel(n)`, `try_send` by the waker, `recv_timeout` by the conductor (the
+    /// demand's form; its deadline only keeps the conductor from staying stuck).
     Channel,
-    /// B3: a `Mutex<bool>` and a `Condvar`.
+    /// B3: a `Mutex<bool>` and a `Condvar`, waited on with no deadline.
     Condvar,
 }
 
@@ -109,15 +110,24 @@ fn conduct(
         latencies: Vec::with_capacity(usize::try_from(count).unwrap_or(0)),
         ..Seen::default()
     };
-    // Takes what a wake left without waiting: the token, the message, the flag.
-    let take = || -> Result<(), String> {
+    // Takes what a wake left: the token, the message, the flag. `given`: the wake was given
+    // before it was announced (conductor awake), so it is there, and its absence is an error.
+    // Otherwise (conductor asleep) the waker announces the wake before it calls, and a conductor
+    // that sees the announcement may run ahead of the call: it waits for it for good.
+    let take = |given: bool| -> Result<(), String> {
         match mechanism {
             Mechanism::Unpark => thread::park(),
-            Mechanism::Channel => receiver
+            Mechanism::Channel if given => receiver
                 .try_recv()
                 .map_err(|e| format!("B2: no message after a wake ({e})"))?,
+            Mechanism::Channel => receiver
+                .recv()
+                .map_err(|_| "B2: the waker went away".to_owned())?,
             Mechanism::Condvar => {
                 let mut flag = lock(&pair.0);
+                while !given && !*flag {
+                    flag = pair.1.wait(flag).unwrap_or_else(PoisonError::into_inner);
+                }
                 if !*flag {
                     return Err("B3: no flag after a wake".into());
                 }
@@ -132,12 +142,12 @@ fn conduct(
             while shared.issued.0.load(Ordering::Acquire) <= i {
                 std::hint::spin_loop();
             }
-            take()?;
+            take(true)?;
             continue;
         }
         if shared.issued.0.load(Ordering::Acquire) > i {
             seen.issued_before_waiting += 1;
-            take()?;
+            take(false)?;
             continue;
         }
         loop {
@@ -149,17 +159,13 @@ fn conduct(
                         return Err("B2: the waker went away".into());
                     }
                 },
+                // With no deadline, as B1 in `park`: the waker always wakes it. A return with
+                // the flag still down is a return with no wake.
                 Mechanism::Condvar => {
                     let mut flag = lock(&pair.0);
                     while !*flag {
-                        let (back, result) = pair
-                            .1
-                            .wait_timeout(flag, timeout)
-                            .unwrap_or_else(PoisonError::into_inner);
-                        flag = back;
-                        if result.timed_out() {
-                            break;
-                        }
+                        flag = pair.1.wait(flag).unwrap_or_else(PoisonError::into_inner);
+                        seen.spurious += u64::from(!*flag);
                     }
                     *flag = false;
                 }
@@ -237,6 +243,23 @@ struct Series {
     timer: Vec<u64>,
     refused: u64,
     rounds: u64,
+}
+
+impl Series {
+    /// A series whose lists hold all its rounds: none grows between two wakes.
+    fn new(p: &Params) -> Result<Self, String> {
+        let rounds = p.wakes.div_ceil(p.round_wakes);
+        let size = |n: u64| usize::try_from(n).map_err(|e| e.to_string());
+        Ok(Series {
+            seen: Seen {
+                latencies: Vec::with_capacity(size(p.wakes)?),
+                ..Seen::default()
+            },
+            costs: Vec::with_capacity(size(p.wakes)?),
+            timer: Vec::with_capacity(size(p.timer_pairs.saturating_mul(rounds))?),
+            ..Series::default()
+        })
+    }
 }
 
 /// One round: a fresh conductor, `count` wakes of which the first `warmup` are not kept.
@@ -327,11 +350,17 @@ pub fn run(r: &Reader) -> Result<(Value, Value), String> {
     let p = params(r)?;
     let mut rng = Rng::new(p.seed);
     let (mut out, mut raw) = (Vec::new(), Vec::new());
+    // The smallest step of the clock seen in the empty pairs of clock reads.
+    let mut tick: Option<u64> = None;
     for waker_state in &p.waker_states {
         for conductor_state in &p.conductor_states {
             let (computing, awake) = (waker_state == "computing", conductor_state == "awake");
             eprintln!("B: waker {waker_state}, conductor {conductor_state}");
-            let mut all: Vec<Series> = p.mechanisms.iter().map(|_| Series::default()).collect();
+            let mut all: Vec<Series> = p
+                .mechanisms
+                .iter()
+                .map(|_| Series::new(&p))
+                .collect::<Result<_, _>>()?;
             let done = |s: &Series| s.costs.len() as u64;
             while all.iter().any(|s| done(s) < p.wakes) {
                 for k in rng.order(p.mechanisms.len()) {
@@ -348,6 +377,10 @@ pub fn run(r: &Reader) -> Result<(Value, Value), String> {
                 }));
                 let cost = stats::durations(&mut s.costs);
                 let timer = stats::durations(&mut s.timer);
+                // Sorted by `durations`: the first step above zero is one tick of the clock.
+                if let Some(&step) = s.timer.iter().find(|&&t| t > 0) {
+                    tick = Some(tick.map_or(step, |t: u64| t.min(step)));
+                }
                 let corrected =
                     cost["mean"].as_f64().unwrap_or(0.0) - timer["mean"].as_f64().unwrap_or(0.0);
                 out.push(json!({
@@ -371,6 +404,8 @@ pub fn run(r: &Reader) -> Result<(Value, Value), String> {
         json!({
             "settle_us": nanos(p.settle) / 1000,
             "channel_capacity": p.channel_capacity,
+            "clock_tick_ns": tick,
+            "load_rounds_per_look": load::ROUNDS_PER_LOOK,
             "series": out,
         }),
         json!(raw),
@@ -422,6 +457,53 @@ mod tests {
                     }
                 }
             }
+        }
+    }
+
+    #[test]
+    fn a_wake_announced_before_it_is_given_is_waited_for() {
+        for m in [Mechanism::Unpark, Mechanism::Channel, Mechanism::Condvar] {
+            // The waker has announced wake 0 (as it does, asleep, before it calls), not given it.
+            let shared = Shared {
+                issued: Line(AtomicU64::new(1)),
+                ready: Line(AtomicU64::new(u64::MAX)),
+                sent_at: Line(AtomicU64::new(0)),
+                base: Instant::now(),
+            };
+            let pair = (Mutex::new(false), Condvar::new());
+            let (sender, receiver) = sync_channel::<()>(1);
+            let (shared, pair) = (&shared, &pair);
+            let seen = thread::scope(|scope| {
+                let conductor = scope.spawn(move || {
+                    conduct(
+                        m,
+                        false,
+                        (1, 0),
+                        shared,
+                        pair,
+                        &receiver,
+                        Duration::from_millis(100),
+                    )
+                });
+                while shared.ready.0.load(Ordering::Acquire) != 0 {
+                    std::hint::spin_loop();
+                }
+                // The conductor has seen the announcement; the call comes after it.
+                thread::sleep(Duration::from_millis(20));
+                let waker = match m {
+                    Mechanism::Unpark => Waker::Unpark(conductor.thread().clone()),
+                    Mechanism::Channel => Waker::Channel(sender),
+                    Mechanism::Condvar => Waker::Condvar(pair),
+                };
+                assert!(waker.wake(), "{m:?}");
+                conductor.join()
+            });
+            assert!(
+                matches!(&seen, Ok(Ok(s)) if s.issued_before_waiting == 1),
+                "{m:?}: {:?}",
+                seen.as_ref()
+                    .map(|r| r.as_ref().map(|s| s.issued_before_waiting))
+            );
         }
     }
 

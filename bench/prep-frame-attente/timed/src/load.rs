@@ -8,7 +8,7 @@ use std::time::{Duration, Instant};
 
 /// Rounds of the loop between two looks at the stop flag or at the clock: a few microseconds,
 /// so that a stop is seen at once and the clock is not read often enough to matter.
-const ROUNDS_PER_LOOK: u32 = 4096;
+pub const ROUNDS_PER_LOOK: u32 = 4096;
 
 /// One round of arithmetic: a linear congruential step and a shift mix (Knuth's MMIX
 /// constants), so that the compiler can neither fold nor vectorise the chain.
