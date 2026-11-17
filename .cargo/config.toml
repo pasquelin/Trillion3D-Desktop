@@ -1,12 +1,14 @@
 # Cargo configuration of the workspace.
 #
-# Every choice below was measured in P0; the figures, the commands and the commits are in
-# bench/temps-de-build/README.md. The skeleton links one small executable only: each
-# choice is to be measured again in P1, once the engine has code.
+# Each choice below either comes from the measures of P0 or says that it was not
+# measured; the figures, the commands and the commits are in bench/temps-de-build/README.md.
+# The skeleton links one small executable only: each choice is to be measured again in
+# P1, once the engine has code.
 
 # --- CPU levels (T-BUILD-2) --------------------------------------------------
 # One build per level. What is turned on here is the floor of each target, nothing else:
-# `apple-m1` runs on every Apple silicon Mac.
+# `apple-m1` runs on every Apple silicon Mac. For Apple, P0 recommends instead one
+# executable at the floor with kernels chosen at run time; P7 decides.
 #
 # A bench builds at the level of the reference machine (an M2 Max: `apple-m2`, which is
 # also what `native` selects there). Arrays given by `--config` are added after the ones
@@ -28,7 +30,9 @@ rustflags = ["-C", "target-cpu=apple-m1"]
 # - Linker: the default Apple linker, nothing to configure. Its older mode is gone from
 #   Xcode 27 (`-ld_classic` is ignored). The lld shipped with the toolchain (`-C
 #   linker=rust-lld`) cannot read the libraries of the macOS 27 SDK; with an older SDK it
-#   links, and gains nothing worth an older SDK. mold does not exist on macOS.
+#   links, and gains nothing worth an older SDK. mold does not exist on macOS. The
+#   linker of development builds on Linux and Windows is not measured, the reference
+#   machine runs macOS only: it is to be described in docs/design/workspace.md.
 # - Cranelift backend: nightly only, so not here (DEC-045).
 # - Dynamic linking of the engine's crates: no crate of the engine has code to link yet;
 #   the mechanism to try in P1 is written in bench/temps-de-build/README.md.

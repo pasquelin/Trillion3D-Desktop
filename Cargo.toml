@@ -93,9 +93,9 @@ wgpu = "30"
 # --- Profiles ---------------------------------------------------------------
 # dev: fast iteration. Criterion C-1: incremental build of a leaf crate under 5 s.
 # Measured in P0 (bench/temps-de-build/README.md): full debug information instead of line
-# tables costs the example a little (1.4 % cold, 4 ms incremental) and buys nothing the
-# skeleton needs, so the profile stays as prepared. To be measured again in P1, on code
-# that gives debug information weight.
+# tables gives the example no measurable gain, its difference staying within the noise,
+# so the profile stays as prepared. To be measured again in P1, on code that gives debug
+# information weight.
 [profile.dev]
 opt-level = 1
 debug = "line-tables-only"
@@ -106,12 +106,16 @@ incremental = true
 opt-level = 3
 debug = false
 
-# Except the crates that only drive a build script: they run once per build, for a few
-# milliseconds, and optimising them is paid on every cold build. `build-override` cannot
-# say it, since the table above takes precedence over it. Measured in P0: at level 3,
-# `cc` alone took 2.2 s of the 5.6 s of a cold build of the instrumented example, on its
-# critical path; at level 0 the cold build is 29 % shorter. To be measured again in P1,
-# when procedural macros bring their own build-time crates.
+# Except the crates that only drive a build script: optimising them is paid on every
+# cold build, and buys nothing the script needs. `build-override` cannot say it, since
+# the table above takes precedence over it. In P0, one build with `--timings` per setting
+# (a breakdown, bench/resultats/P0/timings-exemple-cold.txt) showed `cc` at level 3
+# taking 2.2 s of the 5.6 s of a cold build of the instrumented example, on its critical
+# path, and the run of the script, which compiles the C++ of the profiler client, taking
+# 2.5 s at level 3 and 2.6 s at level 0. Measured: at level 0 the cold build is
+# 29 % shorter (bench/resultats/P0/variantes/exemple-cold-cc-o0.json against
+# exemple-cold-temoin-2.json). To be measured again in P1, when procedural macros bring
+# their own build-time crates.
 [profile.dev.package.cc]
 opt-level = 0
 
@@ -125,8 +129,9 @@ opt-level = 0
 # maintainer. `strip`: shipped code is not readable, the symbols are removed (DEC-067).
 # The profile of a shipped game belongs to the game's project: `application-native.md`
 # (P7) sets it the same way.
-# Checked in P0 on the example (bench/temps-de-build/README.md): no symbol of the engine
-# is left in a release executable, a profiling one keeps them all.
+# Checked in P0 on the example (bench/resultats/P0/symboles-release-profiling.txt): no
+# symbol of the engine is left in a release executable; a profiling one keeps a symbol
+# table, 997 defined symbols after the link-time optimisation.
 [profile.release]
 opt-level = 3
 lto = "fat"
