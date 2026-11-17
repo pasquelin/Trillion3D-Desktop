@@ -39,8 +39,9 @@ default_steps="fmt clippy clippy-all-features test test-all-features doc conform
 # reads live data, the advisory database and the registry, through the network: an
 # advisory published on an unrelated dependency, or a tree without network, would block
 # a lot. `build-time-tool` builds a copy of the workspace three times and holds the
-# machine.
-on_demand_steps="advisories build-time-tool"
+# machine. `bench` checks the projects of bench/, outside the workspace; the loops of
+# prep-maths read the maths library of Trillion3D, present on the reference machine only.
+on_demand_steps="advisories build-time-tool bench"
 
 # The measures `build-time-tool` runs, one trial each. Their results are not measures.
 build_time_measures="cold incremental no-change"
@@ -78,6 +79,55 @@ build_time_tool() {
     if [ -n "$failed" ]; then
         printf 'the build-time tool failed for:%s; logs under %s/build/*/logs\n' \
             "$failed" "$build_time_folder" >&2
+        return 1
+    fi
+}
+
+# Checks every project of bench/ that has a manifest. They are outside the workspace (each
+# has its own `[workspace]`): no other step reaches them. For each: format, lints and tests
+# (warnings refused, as everywhere), and the licences with the deny.toml of the root; the
+# maths library of Trillion3D, read by a preparatory bench and never part of the engine, is
+# the only exclusion (bench/prep-maths/README.md, « Licence »). A project whose dependencies
+# cannot be read (the loops of prep-maths without the link to that library) is said NOT
+# VERIFIED and does not count as checked; it does not fail the step.
+bench_projects() {
+    local manifest folder exclude failed="" unverified=""
+    if ! command -v cargo-deny >/dev/null 2>&1; then
+        printf 'cargo-deny is missing. Install the pinned version: %s\n' \
+            "$(cargo_deny_install_command)" >&2
+        return 1
+    fi
+    while IFS= read -r manifest; do
+        folder="$(dirname "$manifest")"
+        printf -- '-- %s\n' "$folder"
+        if ! (cd "$folder" && cargo metadata --locked --format-version 1 >/dev/null 2>&1); then
+            printf 'NOT VERIFIED: %s: its dependencies cannot be read. The loops of prep-maths read the maths library of Trillion3D through a link that the bench command makes (bench/prep-maths/README.md).\n' "$folder"
+            unverified="$unverified $folder"
+            continue
+        fi
+        exclude=""
+        if grep -q '^trillion3d-math[[:space:]]*=' "$manifest"; then
+            exclude="--exclude trillion3d-math"
+        fi
+        if ! (cd "$folder" \
+            && cargo fmt --check \
+            && cargo clippy --locked --all-targets --target-dir "$root/target/bench/check" \
+            && cargo test --locked --target-dir "$root/target/bench/check"); then
+            failed="$failed $folder"
+        fi
+        # shellcheck disable=SC2086 # the exclusion is two words, or none
+        if ! cargo deny --manifest-path "$manifest" --config "$root/deny.toml" --locked \
+            $exclude check bans licenses sources; then
+            failed="$failed $folder(licences)"
+        fi
+    done <<EOF
+$(find bench -name Cargo.toml -not -path '*/target/*' | sort)
+EOF
+    if [ -n "$unverified" ]; then
+        printf 'NOT VERIFIED:%s\n' "$unverified"
+    fi
+    if [ -n "$failed" ]; then
+        printf 'the checks of bench/ failed for:%s\n' "$failed" >&2
         return 1
     fi
 }
@@ -131,6 +181,10 @@ step() {
             description="the build-time tool works end to end, one trial per measure (not a measure)"
             shown="cargo xtask build-time <$(printf '%s' "$build_time_measures" | tr ' ' '|')> --trials 1, in \$T3DD_BUILD_TIME_TOOL_DIR"
             set -- build_time_tool ;;
+        bench)
+            description="the projects of bench/, outside the workspace: format, lints, tests, licences"
+            shown="for each bench/**/Cargo.toml: cargo fmt --check, clippy --all-targets, test; cargo deny check bans licenses sources"
+            set -- bench_projects ;;
         *)
             return 3 ;;
     esac
