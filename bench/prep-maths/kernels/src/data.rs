@@ -39,8 +39,9 @@ pub const RAY_MISS_MARGIN: f64 = 1.0;
 pub const RAY_LIMIT: f64 = 1000.0;
 /// The near and far planes of the frustum of M7.
 pub const FRUSTUM_DEPTH: (f64, f64) = (1.0, 150.0);
-/// Sphere centres (z) and radii of M7.
+/// Sphere centres (z) of M7.
 pub const SPHERE_Z: (f64, f64) = (-160.0, 10.0);
+/// Sphere radii of M7.
 pub const SPHERE_RADIUS: (f64, f64) = (0.5, 5.0);
 /// The camera of M9 is drawn in `[-WORLD_HALF, WORLD_HALF]` on each axis (metres): up to about
 /// 17 300 km from the origin.
@@ -58,8 +59,15 @@ const FNV_PRIME: u64 = 0x0000_0100_0000_01B3;
 /// SplitMix64's step and mixing constants.
 const SPLITMIX_STEP: u64 = 0x9E37_79B9_7F4A_7C15;
 const SPLITMIX_MIX: (u64, u64) = (0xBF58_476D_1CE4_E5B9, 0x94D0_49BB_1331_11EB);
-/// Bits of an `f64` mantissa, and the scale that maps them into `[0, 1)`.
+/// Bits of an `f64` mantissa: a draw in `[0, 1)` keeps this many high bits.
 const UNIT_BITS: u32 = 53;
+
+/// `state` with `bytes` mixed in, one FNV-1a step per byte.
+fn fnv1a(state: u64, bytes: impl IntoIterator<Item = u8>) -> u64 {
+    bytes.into_iter().fold(state, |h, byte| {
+        (h ^ u64::from(byte)).wrapping_mul(FNV_PRIME)
+    })
+}
 
 /// SplitMix64: the generator of the inputs and of the order of the samples, nothing else.
 pub struct Rng(u64);
@@ -67,11 +75,7 @@ pub struct Rng(u64);
 impl Rng {
     /// The stream `stream`: the seed mixed with its name (FNV-1a).
     pub fn new(seed: u64, stream: &str) -> Self {
-        let mut state = seed ^ FNV_OFFSET_BASIS;
-        for byte in stream.bytes() {
-            state = (state ^ u64::from(byte)).wrapping_mul(FNV_PRIME);
-        }
-        Rng(state)
+        Rng(fnv1a(seed ^ FNV_OFFSET_BASIS, stream.bytes()))
     }
 
     fn next(&mut self) -> u64 {
@@ -304,9 +308,7 @@ mod tests {
         let mut hash = FNV_OFFSET_BASIS;
         let mut eat = |values: &[f64]| {
             for v in values {
-                for byte in v.to_bits().to_le_bytes() {
-                    hash = (hash ^ u64::from(byte)).wrapping_mul(FNV_PRIME);
-                }
+                hash = fnv1a(hash, v.to_bits().to_le_bytes());
             }
         };
         let mut rng = Rng::new(20_261_117, "digest");

@@ -65,6 +65,20 @@ cargo_deny_install_command() {
     printf 'cargo install cargo-deny --version %s --locked\n' "${version:-<see $pinned_in>}"
 }
 
+# Fails, saying how to install it, when cargo-deny is missing.
+require_cargo_deny() {
+    if ! command -v cargo-deny >/dev/null 2>&1; then
+        printf 'cargo-deny is missing. Install the pinned version: %s\n' \
+            "$(cargo_deny_install_command)" >&2
+        return 1
+    fi
+}
+
+# The only dependency the licence check of bench/ leaves out: the maths library of
+# Trillion3D, read by a preparatory bench and never part of the engine
+# (bench/prep-maths/README.md, « Licence »).
+bench_licence_exclusion=trillion3d-math
+
 # Runs every measure of the build-time tool with one trial, all of them even when one
 # fails, and fails at the end if one failed. A failed measure keeps its logs.
 build_time_tool() {
@@ -85,29 +99,24 @@ build_time_tool() {
 
 # Checks every project of bench/ that has a manifest. They are outside the workspace (each
 # has its own `[workspace]`): no other step reaches them. For each: format, lints and tests
-# (warnings refused, as everywhere), and the licences with the deny.toml of the root; the
-# maths library of Trillion3D, read by a preparatory bench and never part of the engine, is
-# the only exclusion (bench/prep-maths/README.md, « Licence »). A project whose dependencies
-# cannot be read (the loops of prep-maths without the link to that library) is said NOT
-# VERIFIED and does not count as checked; it does not fail the step.
+# (warnings refused, as everywhere), and the licences with the deny.toml of the root, less
+# `$bench_licence_exclusion`. A project whose dependencies cannot be read (the loops of
+# prep-maths without the link to that library) is said NOT VERIFIED and does not count as
+# checked; it does not fail the step.
 bench_projects() {
     local manifest folder exclude failed="" unverified=""
-    if ! command -v cargo-deny >/dev/null 2>&1; then
-        printf 'cargo-deny is missing. Install the pinned version: %s\n' \
-            "$(cargo_deny_install_command)" >&2
-        return 1
-    fi
+    require_cargo_deny || return 1
     while IFS= read -r manifest; do
         folder="$(dirname "$manifest")"
         printf -- '-- %s\n' "$folder"
         if ! (cd "$folder" && cargo metadata --locked --format-version 1 >/dev/null 2>&1); then
-            printf 'NOT VERIFIED: %s: its dependencies cannot be read. The loops of prep-maths read the maths library of Trillion3D through a link that the bench command makes (bench/prep-maths/README.md).\n' "$folder"
+            printf 'NOT VERIFIED: %s: its dependencies cannot be read\n' "$folder"
             unverified="$unverified $folder"
             continue
         fi
         exclude=""
-        if grep -q '^trillion3d-math[[:space:]]*=' "$manifest"; then
-            exclude="--exclude trillion3d-math"
+        if grep -q "^$bench_licence_exclusion[[:space:]]*=" "$manifest"; then
+            exclude="--exclude $bench_licence_exclusion"
         fi
         if ! (cd "$folder" \
             && cargo fmt --check \
@@ -124,7 +133,8 @@ bench_projects() {
 $(find bench -name Cargo.toml -not -path '*/target/*' | sort)
 EOF
     if [ -n "$unverified" ]; then
-        printf 'NOT VERIFIED:%s\n' "$unverified"
+        printf 'NOT VERIFIED:%s. The loops of prep-maths read the maths library of Trillion3D through a link that the bench command makes (bench/prep-maths/README.md).\n' \
+            "$unverified"
     fi
     if [ -n "$failed" ]; then
         printf 'the checks of bench/ failed for:%s\n' "$failed" >&2
@@ -191,10 +201,8 @@ step() {
     case "$action" in
         describe) printf '%-20s %s\n%-20s %s\n' "$name" "$description" "" "${shown:-$*}" ;;
         run)
-            if [ "$1" = cargo ] && [ "$2" = deny ] && ! command -v cargo-deny >/dev/null 2>&1; then
-                printf 'cargo-deny is missing. Install the pinned version: %s\n' \
-                    "$(cargo_deny_install_command)" >&2
-                return 1
+            if [ "$1" = cargo ] && [ "$2" = deny ]; then
+                require_cargo_deny || return 1
             fi
             "$@" ;;
     esac

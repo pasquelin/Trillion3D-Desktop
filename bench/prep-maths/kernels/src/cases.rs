@@ -13,7 +13,7 @@
 
 use crate::data::{Affine, RAY_LIMIT, RayBoxes, Rng, Trs, frustum, unit64};
 use crate::kernel::{
-    Affine16, Kernel, Lanes, Mask, Soa, affine_view, batch, map, map2, plain_view,
+    Affine16, Kernel, Lanes, Mask, Soa, Wrong, affine_view, batch, map, map2, plain_view,
 };
 use crate::model::{Candidate, Case, Layout, Loop, Precision, Provided};
 use Candidate::{Glam, Trillion3d, Ultraviolet, Wide};
@@ -35,6 +35,8 @@ const T3D_NO_F32_MIN_MAX: &str = "offered in f64 only, and the library has no f3
      (its Real trait has none) to write it";
 const T3D_SLERP_F64_ONLY: &str = "no slerp as such in any precision: its parts (slerp_arc, \
      slerp_weights, on fdlibm's arc cosine and sine) are f64 only";
+const T3D_NO_INVERSE: &str = "no inverse: matrix::linear offers determinants, the cofactor \
+     and decompose_trs, not an inverse";
 
 /// The loops, in the order of the demand, with every fact the bench uses about each.
 pub const LOOPS: [Loop; 12] = [
@@ -190,18 +192,8 @@ pub const LOOPS: [Loop; 12] = [
         precisions: BOTH,
         build: m11,
         absent: &[
-            (
-                F32,
-                Trillion3d,
-                "no inverse: matrix::linear offers determinants, the cofactor and \
-                 decompose_trs, not an inverse",
-            ),
-            (
-                F64,
-                Trillion3d,
-                "no inverse: matrix::linear offers determinants, the cofactor and \
-                 decompose_trs, not an inverse",
-            ),
+            (F32, Trillion3d, T3D_NO_INVERSE),
+            (F64, Trillion3d, T3D_NO_INVERSE),
             (F32, Wide, NOT_ASKED_WIDE),
             (
                 F32,
@@ -302,7 +294,7 @@ fn uv_vec3x8(p: [ultraviolet::f32x8; 3]) -> ultraviolet::Vec3x8 {
 /// The affine transform by structure of arrays: `((c₀·x + c₁·y) + c₂·z) + t`, row by row.
 fn affine_soa<V>(points: Vec<[V; 3]>, c: [[V; 3]; 4]) -> Box<dyn Kernel>
 where
-    V: Copy + Add<Output = V> + Mul<Output = V> + Lanes + 'static,
+    V: Copy + Add<Output = V> + Mul<Output = V> + Lanes + Wrong + 'static,
 {
     map(points, move |p: &[V; 3]| {
         Soa::<V, 3>(core::array::from_fn(|r| {
@@ -425,7 +417,6 @@ fn m2(n: usize, seed: u64) -> Vec<Case> {
             .collect()
     };
     let (a, b) = (flat(|p| &p.0), flat(|p| &p.1));
-    let read = (a.len() + b.len()) * size_of::<f64>();
     let (f32_, f64_) = (("M2", F32), ("M2", F64));
     vec![
         case(
@@ -488,7 +479,6 @@ fn m2(n: usize, seed: u64) -> Vec<Case> {
             OfferedBatch,
             batch(
                 (a, b),
-                read,
                 16 * n,
                 |(a, b): &(Vec<f64>, Vec<f64>), out: &mut [f64]| {
                     matrix::multiply_matrix4_batch(out, a, b, a.len() / 16);
@@ -730,7 +720,6 @@ fn m5(n: usize, seed: u64) -> Vec<Case> {
         .flat_map(|(b, _)| b.iter().flatten().copied())
         .collect();
     let mats: Vec<f64> = input.iter().flat_map(|(_, m)| m.matrix16()).collect();
-    let read = (boxes.len() + mats.len()) * size_of::<f64>();
     let soa_input: Vec<BoxesSoa> = input
         .as_chunks::<4>()
         .0
@@ -785,7 +774,6 @@ fn m5(n: usize, seed: u64) -> Vec<Case> {
             OfferedBatch,
             batch(
                 (boxes, mats),
-                read,
                 6 * n,
                 |(b, m): &(Vec<f64>, Vec<f64>), out: &mut [f64]| {
                     box_transform::box_transform_batch(out, b, m, b.len() / 6);
@@ -929,7 +917,7 @@ fn m6(n: usize, seed: u64) -> Vec<Case> {
 fn cull_soa<V, const L: usize>(
     spheres: Vec<[V; 4]>,
     planes: [([V; 4], V); 6],
-    least: impl Fn(V, V) -> V + Copy + 'static,
+    least: impl Fn(V, V) -> V + 'static,
     visible: impl Fn(V) -> u32 + 'static,
 ) -> Box<dyn Kernel>
 where
@@ -1049,7 +1037,7 @@ fn normalize_soa<V>(
     root: impl Fn(V) -> V + 'static,
 ) -> Box<dyn Kernel>
 where
-    V: Copy + Add<Output = V> + Mul<Output = V> + Div<Output = V> + Lanes + 'static,
+    V: Copy + Add<Output = V> + Mul<Output = V> + Div<Output = V> + Lanes + Wrong + 'static,
 {
     map(vectors, move |[x, y, z]: &[V; 3]| {
         let inverse = one / root(*x * *x + *y * *y + *z * *z);

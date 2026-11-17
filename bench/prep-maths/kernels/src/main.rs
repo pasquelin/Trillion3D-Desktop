@@ -191,13 +191,17 @@ fn run(p: &Params) -> Result<bool, String> {
                 ));
             }
             let mut timings = measure(&mut cases, n, lp.name, p);
-            for (case, timing) in cases.iter_mut().zip(&timings) {
-                if timing.is_none() {
-                    case.kernel.run(1);
+            // A case not timed here is computed only to serve the exactness measure.
+            let exact_here = p.exactness && n == largest;
+            if exact_here {
+                for (case, timing) in cases.iter_mut().zip(&timings) {
+                    if timing.is_none() {
+                        case.kernel.run(1);
+                    }
                 }
             }
-            let exactness = if p.exactness && n == largest {
-                exact::exactness(lp, &cases)
+            let exactness = if exact_here {
+                exact::exactness(lp, &cases, n)
             } else {
                 vec![Vec::new(); cases.len()]
             };
@@ -207,9 +211,10 @@ fn run(p: &Params) -> Result<bool, String> {
                 .zip(exactness)
                 .zip(timings.iter_mut())
             {
+                let ran = timing.is_some() || exact_here;
                 record.timings.extend(timing.take());
                 record.exactness.extend(exact);
-                if !case.kernel.check() {
+                if ran && !case.kernel.check() {
                     record.check_failed.push(n);
                 }
             }
@@ -228,7 +233,7 @@ fn run(p: &Params) -> Result<bool, String> {
             "seed": p.seed,
             "order_seed": p.order_seed,
             "timed": p.timed.name(),
-            "exactness_measured_at": if p.exactness { Some(largest) } else { None },
+            "exactness_measured_at": p.exactness.then_some(largest),
         },
         "coverage": coverage,
         "cases": records.into_iter().map(|r| {
@@ -344,7 +349,7 @@ fn calibrate(kernel: &mut dyn kernel::Kernel, warmup: Duration, sample: Duration
             break;
         }
         let per_pass = elapsed.as_secs_f64() / done as f64;
-        let room = (warmup.saturating_sub(elapsed)).as_secs_f64();
+        let room = warmup.saturating_sub(elapsed).as_secs_f64();
         let fits = if per_pass > 0.0 {
             (room / per_pass) as u64
         } else {

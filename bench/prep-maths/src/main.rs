@@ -153,7 +153,7 @@ struct Params {
 }
 
 /// The package of Trillion3D, as read.
-#[derive(PartialEq, Eq, Clone, Default)]
+#[derive(PartialEq, Eq, Default)]
 struct PackageState {
     /// The tree of the package in the commit (`HEAD:packages/math/rust`).
     tree: String,
@@ -172,10 +172,6 @@ struct PrepMaths {
 
 fn main() -> ExitCode {
     bench_runner::main(&mut PrepMaths::default())
-}
-
-fn usage(message: String) -> Stop {
-    Stop::Usage(message)
 }
 
 impl PrepMaths {
@@ -204,16 +200,14 @@ impl PrepMaths {
         })
     }
 
-    /// The package read again: its state, or a failure when it differs from the one read before
-    /// the build.
-    fn unchanged(&self, when: &str) -> Result<PackageState, Stop> {
-        let now = Self::package_state(&self.params()?.motor)?;
-        if now != self.package {
+    /// The package read again: a failure when it differs from the one read before the build.
+    fn unchanged(&self, when: &str) -> Result<(), Stop> {
+        if Self::package_state(&self.params()?.motor)? != self.package {
             return Err(Stop::Failed(format!(
                 "the maths package of Trillion3D changed {when}; it is read only"
             )));
         }
-        Ok(now)
+        Ok(())
     }
 }
 
@@ -234,15 +228,17 @@ fn locate(root: &Path) -> Result<(PathBuf, &'static str), Stop> {
         }
     };
     let motor = given.canonicalize().map_err(|e| {
-        usage(format!(
+        Stop::Usage(format!(
             "cannot find the repository of Trillion3D at {} ({e}); set T3DD_TRILLION3D_MOTOR",
             given.display()
         ))
     })?;
     let manifest = std::fs::read_to_string(motor.join(PACKAGE).join("Cargo.toml"))
-        .map_err(|e| usage(format!("cannot read the maths package of Trillion3D ({e})")))?;
+        .map_err(|e| Stop::Usage(format!("cannot read the maths package of Trillion3D ({e})")))?;
     if !manifest.contains("name = \"trillion3d-math\"") {
-        return Err(usage("the package found is not trillion3d-math".into()));
+        return Err(Stop::Usage(
+            "the package found is not trillion3d-math".into(),
+        ));
     }
     Ok((motor, located_by))
 }
@@ -263,7 +259,7 @@ fn build_environment() -> Result<Map<String, Value>, Stop> {
     }
     if !changing.is_empty() {
         changing.sort();
-        return Err(usage(format!(
+        return Err(Stop::Usage(format!(
             "these variables would change the builds behind the bench's level and profile; unset \
              them: {}",
             changing.join(", ")
@@ -278,7 +274,7 @@ fn read_params(root: &Path, trial: bool) -> Result<Params, Stop> {
         .split(',')
         .map(|s| s.trim().parse())
         .collect::<Result<_, _>>()
-        .map_err(|_| usage(format!("T3DD_PREP_MATHS_SIZES: cannot read '{sizes_text}'")))?;
+        .map_err(|_| Stop::Usage(format!("T3DD_PREP_MATHS_SIZES: cannot read '{sizes_text}'")))?;
     sizes.sort_unstable();
     sizes.dedup();
     if sizes.is_empty()
@@ -286,7 +282,7 @@ fn read_params(root: &Path, trial: bool) -> Result<Params, Stop> {
             .iter()
             .any(|n| *n < 2 * WIDEST_GROUP || n % WIDEST_GROUP != 0)
     {
-        return Err(usage(format!(
+        return Err(Stop::Usage(format!(
             "T3DD_PREP_MATHS_SIZES: every size must be a multiple of {WIDEST_GROUP}, at least {}",
             2 * WIDEST_GROUP
         )));
@@ -295,7 +291,7 @@ fn read_params(root: &Path, trial: bool) -> Result<Params, Stop> {
     let samples = whole_setting("T3DD_PREP_MATHS_SAMPLES", DEFAULT_SAMPLES, least_samples)?;
     let runs = whole_setting("T3DD_PREP_MATHS_RUNS", DEFAULT_RUNS, 1)?;
     if runs > samples {
-        return Err(usage(format!(
+        return Err(Stop::Usage(format!(
             "T3DD_PREP_MATHS_RUNS ({runs}) must not exceed T3DD_PREP_MATHS_SAMPLES ({samples})"
         )));
     }
@@ -306,7 +302,7 @@ fn read_params(root: &Path, trial: bool) -> Result<Params, Stop> {
             let mut picked = Vec::new();
             for name in list.split(',').map(str::trim) {
                 let variant = VARIANTS.iter().find(|v| v.name == name).ok_or_else(|| {
-                    usage(format!(
+                    Stop::Usage(format!(
                         "T3DD_PREP_MATHS_VARIANTS: unknown variant '{name}'; known: {}",
                         VARIANTS.map(|v| v.name).join(", ")
                     ))
@@ -415,7 +411,7 @@ impl Bench for PrepMaths {
     }
 
     fn build(&mut self, context: &Context) -> Result<(), Stop> {
-        let root = context.root.clone();
+        let root = &context.root;
         let motor = self.params()?.motor.clone();
         self.commit = git(&motor, &["rev-parse", "HEAD"]).map_err(Stop::Failed)?;
         self.package = Self::package_state(&motor)?;
@@ -471,8 +467,7 @@ impl Bench for PrepMaths {
             "cargo": text_in(&kernels, "cargo", &["-V"]).map_err(Stop::Failed)?,
         });
 
-        let variants = self.params()?.variants.clone();
-        for variant in variants {
+        for &variant in &self.params()?.variants {
             eprintln!("prep-maths: building {}", variant.name);
             let output = Command::new("cargo")
                 .args(build_args(variant))
@@ -493,7 +488,7 @@ impl Bench for PrepMaths {
             }
             let described = output_of(
                 "prep-maths-kernels",
-                Command::new(program(&root, variant)).arg("--describe"),
+                Command::new(program(root, variant)).arg("--describe"),
             )
             .map_err(Stop::Failed)?;
             let compiled: Value =
@@ -511,7 +506,7 @@ impl Bench for PrepMaths {
                 )));
             }
         }
-        self.unchanged("during the build").map(|_| ())
+        self.unchanged("during the build")
     }
 
     fn run(&mut self, context: &Context) -> Result<Value, Stop> {
@@ -545,7 +540,7 @@ impl Bench for PrepMaths {
                     .args(["--sample-ms", &p.sample_ms.to_string()])
                     .args(["--warmup-ms", &p.warmup_ms.to_string()])
                     .args(["--seed", &p.seed.to_string()])
-                    .args(["--order-seed", &(p.seed + run).to_string()])
+                    .args(["--order-seed", &p.seed.wrapping_add(run).to_string()])
                     .arg("--output")
                     .arg(&output);
                 if run == 0 {
@@ -570,19 +565,18 @@ impl Bench for PrepMaths {
                 outputs.push((variant, output));
             }
         }
-        let after_run = self.unchanged("during the run")?;
+        self.unchanged("during the run")?;
 
         let mut merged: Vec<(&'static Variant, Value)> = Vec::new();
         for (variant, output) in outputs {
             let read = std::fs::read_to_string(&output)
                 .map_err(|e| Stop::Failed(format!("{}: {e}", output.display())))?;
-            let result: Value =
+            let mut result: Value =
                 serde_json::from_str(&read).map_err(|e| Stop::Failed(e.to_string()))?;
             match merged.iter_mut().find(|(v, _)| v.name == variant.name) {
                 Some((_, base)) => merge_run(base, &result).map_err(Stop::Failed)?,
                 None => {
-                    let mut result = result;
-                    first_runs(&mut result);
+                    timings_mut(&mut result).for_each(first_run);
                     merged.push((variant, result));
                 }
             }
@@ -620,8 +614,10 @@ impl Bench for PrepMaths {
                 "commit": self.commit,
                 "package_tree": self.package.tree,
                 "package_changes": self.package.changes,
-                "package_unchanged_after_build_and_run": after_run == self.package,
-                "package_after_run": { "tree": after_run.tree, "changes": after_run.changes },
+                // `unchanged` has refused any difference: the package read again after the build
+                // and after the run is the one read before the build.
+                "package_unchanged_after_build_and_run": true,
+                "package_after_run": { "tree": self.package.tree, "changes": self.package.changes },
             },
             "toolchain": self.toolchain,
             "resolved_versions": self.versions,
@@ -634,13 +630,13 @@ impl Bench for PrepMaths {
     }
 }
 
-/// Adds the samples of `next`, a later run of the same variant, to `base`: case by case, size
-/// by size; the checks failed in either are kept.
+/// Adds the samples of `next`, a later run of the same variant, to `base` (already in the merged
+/// form, see [`first_run`]): case by case, size by size. A missing part is a failure, not a skip.
 fn merge_run(base: &mut Value, next: &Value) -> Result<(), String> {
-    let Some(cases) = base["cases"].as_array_mut() else {
+    let (Some(cases), Some(others)) = (base["cases"].as_array_mut(), next["cases"].as_array())
+    else {
         return Err("a run has no cases".into());
     };
-    let others = next["cases"].as_array().ok_or("a run has no cases")?;
     if cases.len() != others.len() {
         return Err("two runs of a variant have different cases".into());
     }
@@ -651,88 +647,93 @@ fn merge_run(base: &mut Value, next: &Value) -> Result<(), String> {
                 case["id"], other["id"]
             ));
         }
-        let failed = other["check_failed"].clone();
-        if let (Some(mine), Some(theirs)) = (case["check_failed"].as_array_mut(), failed.as_array())
+        // A run that fails a check exits in error and stops the bench before any merge: the
+        // `check_failed` of the first run stands for all of them.
+        if other["check_failed"]
+            .as_array()
+            .is_none_or(|f| !f.is_empty())
         {
-            mine.extend(theirs.iter().cloned());
+            return Err(format!("{}: a run failed its result check", case["id"]));
         }
         let Some(timings) = case["timings"].as_array_mut() else {
-            continue;
+            return Err(format!("{}: a run has no timings", case["id"]));
         };
         for timing in timings {
-            let n = timing["n"].clone();
             let Some(more) = other["timings"]
                 .as_array()
                 .into_iter()
                 .flatten()
-                .find(|t| t["n"] == n)
+                .find(|t| t["n"] == timing["n"])
             else {
-                return Err(format!("{}: a run lacks n = {n}", case["id"]));
+                return Err(format!("{}: a run lacks n = {}", other["id"], timing["n"]));
             };
-            let mut more = more.clone();
-            first_run(&mut more);
-            for key in [
-                "samples_ns_per_element",
+            let samples = more["samples_ns_per_element"]
+                .as_array()
+                .ok_or_else(|| format!("{}: a timing has no samples", other["id"]))?;
+            append(timing, "samples_ns_per_element", samples.iter().cloned())?;
+            append(
+                timing,
                 "passes_per_sample",
-                "samples_per_run",
-            ] {
-                if let (Some(list), Some(extra)) =
-                    (timing[key].as_array_mut(), more[key].as_array())
-                {
-                    list.extend(extra.iter().cloned());
-                }
-            }
+                [more["passes_per_sample"].clone()],
+            )?;
+            append(timing, "samples_per_run", [json!(samples.len())])?;
         }
     }
     Ok(())
 }
 
-/// A timing of one run as the merged form holds it: the passes per sample and the number of
-/// samples as lists, one entry per run.
-fn first_run(timing: &mut Value) {
-    if !timing["passes_per_sample"].is_array() {
-        let passes = std::mem::take(&mut timing["passes_per_sample"]);
-        timing["passes_per_sample"] = json!([passes]);
-    }
-    if timing["samples_per_run"].is_null() {
-        let count = timing["samples_ns_per_element"]
-            .as_array()
-            .map_or(0, Vec::len);
-        timing["samples_per_run"] = json!([count]);
-    }
+/// Appends `values` to the list `key` of a merged `timing`.
+fn append(
+    timing: &mut Value,
+    key: &str,
+    values: impl IntoIterator<Item = Value>,
+) -> Result<(), String> {
+    timing[key]
+        .as_array_mut()
+        .ok_or_else(|| format!("a merged timing has no list {key}"))?
+        .extend(values);
+    Ok(())
 }
 
-/// [`first_run`] for every timing of a run.
-fn first_runs(result: &mut Value) {
-    for case in result["cases"].as_array_mut().into_iter().flatten() {
-        for timing in case["timings"].as_array_mut().into_iter().flatten() {
-            first_run(timing);
-        }
-    }
+/// A timing of the first run of a variant put in the merged form: the passes per sample and the
+/// number of samples as lists, one entry per run.
+fn first_run(timing: &mut Value) {
+    let passes = timing["passes_per_sample"].take();
+    let count = timing["samples_ns_per_element"]
+        .as_array()
+        .map_or(0, Vec::len);
+    timing["passes_per_sample"] = json!([passes]);
+    timing["samples_per_run"] = json!([count]);
+}
+
+/// Every timing of every case of a run.
+fn timings_mut(result: &mut Value) -> impl Iterator<Item = &mut Value> {
+    result["cases"]
+        .as_array_mut()
+        .into_iter()
+        .flatten()
+        .flat_map(|case| case["timings"].as_array_mut().into_iter().flatten())
 }
 
 /// The statistics of every timing of `result`, over all its samples.
 fn summarise(result: &mut Value) {
-    for case in result["cases"].as_array_mut().into_iter().flatten() {
-        for timing in case["timings"].as_array_mut().into_iter().flatten() {
-            let mut samples: Vec<f64> = timing["samples_ns_per_element"]
-                .as_array()
-                .into_iter()
-                .flatten()
-                .filter_map(Value::as_f64)
-                .collect();
-            samples.sort_by(f64::total_cmp);
-            if samples.is_empty() {
-                continue;
-            }
-            let (q1, median, q3) = (
-                quantile(&samples, 0.25),
-                quantile(&samples, 0.5),
-                quantile(&samples, 0.75),
-            );
-            timing["ns_per_element"] =
-                json!({ "median": median, "q1": q1, "q3": q3, "iqr": q3 - q1 });
+    for timing in timings_mut(result) {
+        let mut samples: Vec<f64> = timing["samples_ns_per_element"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(Value::as_f64)
+            .collect();
+        samples.sort_by(f64::total_cmp);
+        if samples.is_empty() {
+            continue;
         }
+        let (q1, median, q3) = (
+            quantile(&samples, 0.25),
+            quantile(&samples, 0.5),
+            quantile(&samples, 0.75),
+        );
+        timing["ns_per_element"] = json!({ "median": median, "q1": q1, "q3": q3, "iqr": q3 - q1 });
     }
 }
 
@@ -958,15 +959,31 @@ mod tests {
             ]}]})
         };
         let mut base = run(json!([3.0, 1.0]), json!([]));
-        first_runs(&mut base);
-        assert!(merge_run(&mut base, &run(json!([2.0]), json!([16]))).is_ok());
+        timings_mut(&mut base).for_each(first_run);
+        assert!(merge_run(&mut base, &run(json!([2.0]), json!([]))).is_ok());
         summarise(&mut base);
         let timing = &base["cases"][0]["timings"][0];
         assert_eq!(timing["samples_ns_per_element"], json!([3.0, 1.0, 2.0]));
         assert_eq!(timing["passes_per_sample"], json!([7, 7]));
         assert_eq!(timing["samples_per_run"], json!([2, 1]));
         assert_eq!(timing["ns_per_element"]["median"], json!(2.0));
-        assert_eq!(base["cases"][0]["check_failed"], json!([16]));
+        assert!(merge_run(&mut base, &run(json!([2.0]), json!([16]))).is_err());
+        assert!(
+            merge_run(
+                &mut base,
+                &json!({ "cases": [{ "id": "k", "check_failed": [] }] })
+            )
+            .is_err()
+        );
+    }
+
+    #[test]
+    fn the_way_back_to_the_root_matches_the_folder_of_the_loops() {
+        assert_eq!(
+            KERNELS_TO_ROOT.split('/').count(),
+            Path::new(KERNELS).components().count()
+        );
+        assert!(KERNELS_TO_ROOT.split('/').all(|part| part == ".."));
     }
 
     #[test]

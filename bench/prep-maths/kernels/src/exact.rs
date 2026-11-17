@@ -14,7 +14,7 @@
 //! Only the references are flattened; a case's outputs are read element by element.
 
 use crate::data::single;
-use crate::kernel::values;
+use crate::kernel::{same_bits, values};
 use crate::model::{Candidate, Case, Layout, Loop, Precision};
 use serde_json::{Value, json};
 use std::collections::HashMap;
@@ -34,19 +34,19 @@ enum Kind {
 /// ones): the size of the buffer a comparison reads an element into.
 const MAX_ITEM: usize = 16;
 
-/// The exactness measures of every case of `lp`, in the order of `cases`.
-pub fn exactness(lp: &Loop, cases: &[Case]) -> Vec<Vec<Value>> {
+/// The exactness measures of every case of `lp`, `n` elements each, in the order of `cases`.
+pub fn exactness(lp: &Loop, cases: &[Case], n: usize) -> Vec<Vec<Value>> {
     let find = |precision: Precision, candidate: Candidate| {
         cases
             .iter()
             .position(|c| c.precision == precision && c.candidate == candidate)
     };
+    let t3d_f64 = find(Precision::F64, Candidate::Trillion3d);
     let plan: Vec<Vec<(usize, Kind)>> = cases
         .iter()
         .enumerate()
         .map(|(i, case)| {
             let mut wanted = Vec::new();
-            let t3d_f64 = find(Precision::F64, Candidate::Trillion3d);
             let main = if lp.decides {
                 t3d_f64.map(|r| (r, Kind::Decisions))
             } else {
@@ -61,11 +61,12 @@ pub fn exactness(lp: &Loop, cases: &[Case]) -> Vec<Vec<Value>> {
             };
             wanted.extend(main);
             if case.layout == Layout::Soa {
-                let kind = match (lp.decides, case.precision) {
-                    (true, _) => Kind::Decisions,
-                    (false, precision) => Kind::Bits {
-                        single: precision.single_output(),
-                    },
+                let kind = if lp.decides {
+                    Kind::Decisions
+                } else {
+                    Kind::Bits {
+                        single: case.precision.single_output(),
+                    }
                 };
                 wanted.extend(find(case.precision, Candidate::Glam).map(|r| (r, kind)));
             }
@@ -77,18 +78,27 @@ pub fn exactness(lp: &Loop, cases: &[Case]) -> Vec<Vec<Value>> {
     for &(r, _) in plan.iter().flatten() {
         references
             .entry(r)
-            .or_insert_with(|| values(cases[r].kernel.as_ref()));
+            .or_insert_with(|| values(cases[r].kernel.as_ref(), lp.item_len * n));
     }
     plan.iter()
         .zip(cases)
         .map(|(wanted, case)| {
-            wanted
+            // One reading of the case's outputs feeds every comparison it has.
+            let mut tallies: Vec<(Tally, &[f64])> = wanted
                 .iter()
-                .map(|&(r, kind)| {
-                    let reference = &references[&r];
-                    let mut tally = Tally::new(kind, lp.item_len);
-                    case.kernel
-                        .visit(&mut |numbers| tally.feed(numbers, reference));
+                .map(|&(r, kind)| (Tally::new(kind, lp.item_len), references[&r].as_slice()))
+                .collect();
+            if !tallies.is_empty() {
+                case.kernel.visit(&mut |numbers| {
+                    for (tally, reference) in &mut tallies {
+                        tally.feed(numbers, reference);
+                    }
+                });
+            }
+            tallies
+                .into_iter()
+                .zip(wanted)
+                .map(|((tally, reference), &(r, _))| {
                     let mut measure = tally.finish(reference.len());
                     measure["against"] = json!(cases[r].id());
                     measure
@@ -105,8 +115,9 @@ struct Tally {
     /// Numbers of the reference consumed.
     at: usize,
     elements: usize,
+    /// Elements equal to the reference to the bit: for a loop that decides, the agreeing ones
+    /// (a decision is written 1 or 0).
     identical: usize,
-    agreeing: usize,
     positives: usize,
     max_ulp: Option<u64>,
     worst_relative: Option<f64>,
@@ -121,21 +132,21 @@ impl Tally {
             at: 0,
             elements: 0,
             identical: 0,
-            agreeing: 0,
             positives: 0,
             max_ulp: Some(0),
             worst_relative: Some(0.0),
-            misaligned: false,
+            misaligned: item > MAX_ITEM,
         }
     }
 
     /// The numbers of one output (one element or several), against the reference from where
     /// the last one stopped.
     fn feed(&mut self, numbers: &[f64], reference: &[f64]) {
-        if self.item > MAX_ITEM || !numbers.len().is_multiple_of(self.item) {
+        if self.misaligned || !numbers.len().is_multiple_of(self.item) {
             self.misaligned = true;
             return;
         }
+        let rounded = self.kind == Kind::Rounded;
         let mut buffer = [0.0f64; MAX_ITEM];
         for element in numbers.chunks(self.item) {
             let Some(found) = reference.get(self.at..self.at + self.item) else {
@@ -144,7 +155,6 @@ impl Tally {
             };
             self.at += self.item;
             self.elements += 1;
-            let rounded = self.kind == Kind::Rounded;
             let expected = &mut buffer[..self.item];
             for (e, q) in expected.iter_mut().zip(found) {
                 *e = if rounded { single(*q) } else { *q };
@@ -155,7 +165,6 @@ impl Tally {
             }
             match self.kind {
                 Kind::Decisions => {
-                    self.agreeing += usize::from(element == expected);
                     self.positives += expected.iter().filter(|v| **v == 1.0).count();
                 }
                 Kind::Bits { single } => {
@@ -190,7 +199,7 @@ impl Tally {
             Kind::Decisions => json!({
                 "measure": "decisions",
                 "elements": self.elements,
-                "agreeing_share": share(self.agreeing),
+                "agreeing_share": share(self.identical),
                 "positive_share_of_reference": share(self.positives),
             }),
             Kind::Bits { single } => json!({
@@ -208,10 +217,6 @@ impl Tally {
             }),
         }
     }
-}
-
-fn same_bits(a: &[f64], b: &[f64]) -> bool {
-    a.len() == b.len() && a.iter().zip(b).all(|(x, y)| x.to_bits() == y.to_bits())
 }
 
 /// Units in the last place between `a` and `b`, read in single precision when `single` is

@@ -6,8 +6,8 @@
 //! end, so no pass can be merged with another or dropped, while the loop over the elements
 //! stays free to be compiled as it would be in an application.
 
+use std::convert::identity;
 use std::hint::black_box;
-use std::mem::size_of;
 
 /// One loop of one candidate, ready to be timed.
 pub trait Kernel {
@@ -70,8 +70,7 @@ impl<I, O: Flat, F: Fn(&I) -> O> Kernel for Map<I, O, F> {
     }
 
     fn check(&self) -> bool {
-        self.input.len() == self.output.len()
-            && check_outputs(self.input.iter().map(&self.f), &self.output)
+        check_outputs(self.input.iter().map(&self.f), &self.output)
     }
 
     fn bytes(&self) -> (usize, usize) {
@@ -151,40 +150,52 @@ fn check_outputs<O: Flat>(expected: impl Iterator<Item = O>, outputs: &[O]) -> b
     })
 }
 
+/// The input buffers of a batch function, which a pass reads whole.
+pub trait Buffers {
+    /// Bytes of every buffer.
+    fn bytes(&self) -> usize;
+}
+
+impl Buffers for Vec<f64> {
+    fn bytes(&self) -> usize {
+        self.len() * size_of::<f64>()
+    }
+}
+
+impl<A: Buffers, B: Buffers> Buffers for (A, B) {
+    fn bytes(&self) -> usize {
+        self.0.bytes() + self.1.bytes()
+    }
+}
+
+/// Hands an output buffer to a visitor in the canonical order of the loop.
+pub type View = fn(&[f64], &mut dyn FnMut(&[f64]));
+
 /// A loop over whole buffers, for a candidate that offers its own batch function.
 struct Batch<I, F> {
     input: I,
-    read: usize,
     output: Vec<f64>,
     f: F,
-    view: fn(&[f64]) -> Vec<f64>,
+    view: View,
 }
 
 /// A kernel calling `f(&input, &mut output)` once per pass, `output` of `len` floats, NaN
-/// first; `read` the bytes of `input` a pass reads; `view` turns an output buffer into the
-/// canonical order of the loop.
-pub fn batch<I, F>(
-    input: I,
-    read: usize,
-    len: usize,
-    f: F,
-    view: fn(&[f64]) -> Vec<f64>,
-) -> Box<dyn Kernel>
+/// first; `view` reads an output buffer in the canonical order of the loop.
+pub fn batch<I, F>(input: I, len: usize, f: F, view: View) -> Box<dyn Kernel>
 where
-    I: 'static,
+    I: Buffers + 'static,
     F: Fn(&I, &mut [f64]) + 'static,
 {
     let output = vec![f64::NAN; len];
     Box::new(Batch {
         input,
-        read,
         output,
         f,
         view,
     })
 }
 
-impl<I, F: Fn(&I, &mut [f64])> Kernel for Batch<I, F> {
+impl<I: Buffers, F: Fn(&I, &mut [f64])> Kernel for Batch<I, F> {
     fn run(&mut self, passes: u64) {
         for _ in 0..passes {
             let input = black_box(&self.input);
@@ -194,7 +205,7 @@ impl<I, F: Fn(&I, &mut [f64])> Kernel for Batch<I, F> {
     }
 
     fn visit(&self, visit: &mut dyn FnMut(&[f64])) {
-        visit(&(self.view)(&self.output));
+        (self.view)(&self.output, visit);
     }
 
     fn check(&self) -> bool {
@@ -206,18 +217,19 @@ impl<I, F: Fn(&I, &mut [f64])> Kernel for Batch<I, F> {
     }
 
     fn bytes(&self) -> (usize, usize) {
-        (self.read, self.output.len() * size_of::<f64>())
+        (self.input.bytes(), self.output.len() * size_of::<f64>())
     }
 }
 
 /// Whether `a` and `b` hold the same numbers, bit for bit.
-fn same_bits(a: &[f64], b: &[f64]) -> bool {
+pub fn same_bits(a: &[f64], b: &[f64]) -> bool {
     a.len() == b.len() && a.iter().zip(b).all(|(x, y)| x.to_bits() == y.to_bits())
 }
 
-/// The numbers of every output of `kernel`, flattened: for a reference only.
-pub fn values(kernel: &dyn Kernel) -> Vec<f64> {
-    let mut all = Vec::new();
+/// The numbers of every output of `kernel`, flattened: for a reference only. `len` is how many
+/// there are, so that the buffer is allocated once.
+pub fn values(kernel: &dyn Kernel, len: usize) -> Vec<f64> {
+    let mut all = Vec::with_capacity(len);
     kernel.visit(&mut |numbers| all.extend_from_slice(numbers));
     all
 }
@@ -300,23 +312,22 @@ impl<T: Wrong> Wrong for Affine16<T> {
     }
 }
 
-/// `values` of a buffer of column-major 4×4 matrices, as [`Affine16`] writes one.
-pub fn affine_view(values: &[f64]) -> Vec<f64> {
-    let mut out = Vec::with_capacity(values.len() / 16 * 12);
+/// A buffer of column-major 4×4 matrices, each handed as [`Affine16`] writes one.
+pub fn affine_view(values: &[f64], visit: &mut dyn FnMut(&[f64])) {
+    let mut numbers = Vec::with_capacity(AFFINE_NUMBERS);
     for matrix in values.as_chunks::<16>().0 {
-        Affine16(*matrix).flat(&mut out);
+        numbers.clear();
+        Affine16(*matrix).flat(&mut numbers);
+        visit(&numbers);
     }
-    out
 }
 
-/// A buffer read as it is.
-pub fn plain_view(values: &[f64]) -> Vec<f64> {
-    values.to_vec()
-}
+/// The numbers of an affine transform [`Affine16`] writes.
+const AFFINE_NUMBERS: usize = 12;
 
-/// The numbers of a glam type as they are.
-fn as_is<T>(numbers: T) -> T {
-    numbers
+/// A buffer handed as it is.
+pub fn plain_view(values: &[f64], visit: &mut dyn FnMut(&[f64])) {
+    visit(values);
 }
 
 /// glam's types, through their arrays of numbers, read through `$view`: a 4×4 matrix through
@@ -337,25 +348,23 @@ macro_rules! glam_type {
 }
 
 glam_type!(
-    glam::Vec3 => to_array, from_slice, as_is;
-    glam::Vec3A => to_array, from_slice, as_is;
-    glam::DVec3 => to_array, from_slice, as_is;
-    glam::Quat => to_array, from_slice, as_is;
-    glam::DQuat => to_array, from_slice, as_is;
-    glam::Affine3A => to_cols_array, from_cols_array, as_is;
-    glam::DAffine3 => to_cols_array, from_cols_array, as_is;
+    glam::Vec3 => to_array, from_slice, identity;
+    glam::Vec3A => to_array, from_slice, identity;
+    glam::DVec3 => to_array, from_slice, identity;
+    glam::Quat => to_array, from_slice, identity;
+    glam::DQuat => to_array, from_slice, identity;
+    glam::Affine3A => to_cols_array, from_cols_array, identity;
+    glam::DAffine3 => to_cols_array, from_cols_array, identity;
     glam::Mat4 => to_cols_array, from_cols_array, Affine16;
     glam::DMat4 => to_cols_array, from_cols_array, Affine16;
 );
 
 /// The lanes of a SIMD vector, in order.
-pub trait Lanes: Sized {
+pub trait Lanes {
     /// One number per lane.
     type Array: AsRef<[f64]>;
     /// Every lane, widened to `f64`.
     fn lanes(&self) -> Self::Array;
-    /// A vector differing from `self` in every lane.
-    fn wrong_lanes(&self) -> Self;
 }
 
 macro_rules! lanes {
@@ -365,7 +374,9 @@ macro_rules! lanes {
             fn lanes(&self) -> [f64; $count] {
                 self.to_array().map(f64::from)
             }
-            fn wrong_lanes(&self) -> Self {
+        }
+        impl Wrong for $ty {
+            fn wrong(&self) -> Self {
                 <$ty>::from(self.to_array().wrong())
             }
         })*
@@ -395,9 +406,9 @@ impl<V: Lanes, const K: usize> Flat for Soa<V, K> {
     }
 }
 
-impl<V: Lanes, const K: usize> Wrong for Soa<V, K> {
+impl<V: Wrong, const K: usize> Wrong for Soa<V, K> {
     fn wrong(&self) -> Self {
-        Soa(self.0.each_ref().map(Lanes::wrong_lanes))
+        Soa(self.0.wrong())
     }
 }
 
@@ -442,7 +453,6 @@ mod tests {
     fn a_batch_that_writes_nothing_fails_its_check() {
         let lazy = batch(
             vec![1.0f64; 8],
-            64,
             8,
             |_: &Vec<f64>, _: &mut [f64]| {},
             plain_view,
@@ -450,7 +460,6 @@ mod tests {
         assert!(!lazy.check());
         let mut busy = batch(
             vec![1.0f64; 8],
-            64,
             8,
             |i: &Vec<f64>, o: &mut [f64]| o.copy_from_slice(i),
             plain_view,
@@ -465,7 +474,6 @@ mod tests {
         // Half the outputs written: the other half keeps its first, wrong, value.
         let mut half = batch(
             vec![1.0f64; 8],
-            64,
             8,
             |i: &Vec<f64>, o: &mut [f64]| o[..4].copy_from_slice(&i[..4]),
             plain_view,

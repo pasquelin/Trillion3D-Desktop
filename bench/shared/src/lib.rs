@@ -97,6 +97,25 @@ pub enum Stop {
     Failed(String),
 }
 
+impl Stop {
+    /// The exit status of the process for this stop.
+    fn code(&self) -> u8 {
+        match self {
+            Stop::Failed(_) => 1,
+            Stop::Usage(_) => 2,
+            Stop::Refused(_) => 3,
+            Stop::Load(_) => 4,
+        }
+    }
+
+    /// What stopped the run.
+    fn message(&self) -> &str {
+        match self {
+            Stop::Usage(m) | Stop::Refused(m) | Stop::Load(m) | Stop::Failed(m) => m,
+        }
+    }
+}
+
 /// The lock of the machine, shared by every bench of this library: a file locked by the
 /// system (`File::try_lock`), released when the process ends, however it ends. Its path is
 /// fixed, not a setting: two benches given different paths would not exclude each other.
@@ -114,7 +133,8 @@ const RESULTS: &str = "bench/resultats";
 const RAW: &str = "brut";
 
 /// Variables that would point git at another repository or another index: removed from every
-/// git command (the same list as `xtask/src/process.rs`).
+/// git command. The list is the one `git rev-parse --local-env-vars` prints (git 2.54), the
+/// same as in `xtask/src/process.rs`: refresh both together.
 const GIT_REDIRECTING_VARIABLES: [&str; 15] = [
     "GIT_ALTERNATE_OBJECT_DIRECTORIES",
     "GIT_CONFIG",
@@ -147,14 +167,8 @@ pub fn main(bench: &mut dyn Bench) -> ExitCode {
     match drive(bench) {
         Ok(()) => ExitCode::SUCCESS,
         Err(stop) => {
-            let (code, message) = match stop {
-                Stop::Failed(m) => (1, m),
-                Stop::Usage(m) => (2, m),
-                Stop::Refused(m) => (3, m),
-                Stop::Load(m) => (4, m),
-            };
-            eprintln!("{}: {}", bench.name(), hide_personal(&message));
-            ExitCode::from(code)
+            eprintln!("{}: {}", bench.name(), hide_personal(stop.message()));
+            ExitCode::from(stop.code())
         }
     }
 }
@@ -309,10 +323,14 @@ fn drive(bench: &mut dyn Bench) -> Result<(), Stop> {
         tools: settings.tools.clone(),
         listed: settings.listed,
     };
-    let (_, compilers, tools) = machine.read();
-    refuse_unless_alone(&root, trial, &settings, &compilers, &tools)?;
-    let commit = git(&root, &["rev-parse", "HEAD"]).map_err(Stop::Failed)?;
     let tree_start = tree_changes(&root);
+    refuse_unless_alone(
+        trial,
+        settings.allow_compilers,
+        &machine.running(&listing),
+        &tree_start,
+    )?;
+    let commit = git(&root, &["rev-parse", "HEAD"]).map_err(Stop::Failed)?;
 
     let stamp = text("date", &["-u", "+%Y%m%dT%H%M%SZ"]).map_err(Stop::Failed)?;
     let raw = root.join(RESULTS).join(RAW).join(bench.name()).join(&stamp);
@@ -330,14 +348,20 @@ fn drive(bench: &mut dyn Bench) -> Result<(), Stop> {
         thread::sleep(Duration::from_secs(settings.cooldown));
     }
     let wait = wait_for_quiet(&settings, trial)?;
-    let (before, compilers_before, tools_before) = context.machine.read();
-    refuse_unless_alone(&root, trial, &settings, &compilers_before, &tools_before)?;
+    let (before, running_before) = context.machine.read();
+    refuse_unless_alone(
+        trial,
+        settings.allow_compilers,
+        &running_before,
+        &tree_changes(&root),
+    )?;
 
     let date = text("date", &["-u", "+%Y-%m-%dT%H:%M:%SZ"]).map_err(Stop::Failed)?;
     let measured = Instant::now();
     let result = bench.run(&context);
     let run_seconds = measured.elapsed().as_secs_f64();
-    let (after, compilers_after, _) = context.machine.read();
+    let (after, running_after) = context.machine.read();
+    let (compilers_before, compilers_after) = (running_before.compilers, running_after.compilers);
 
     // The commit and the tree, read again: a measure is of the commit read at the start.
     let commit_end = git(&root, &["rev-parse", "HEAD"]).unwrap_or_else(|e| e);
@@ -357,10 +381,10 @@ fn drive(bench: &mut dyn Bench) -> Result<(), Stop> {
     if trial {
         not_at_rest.push("a trial does not wait for a quiet machine".to_owned());
     }
-    if !wait["quiet"].as_bool().unwrap_or(false) {
+    if !wait.quiet {
         not_at_rest.push(format!(
             "the load was {} % when the run started, over the limit of {} %",
-            wait["load_percent_at_start"], settings.load_limit
+            wait.load_at_start, settings.load_limit
         ));
     }
     if !compilers_before.is_empty() || !compilers_after.is_empty() {
@@ -382,12 +406,7 @@ fn drive(bench: &mut dyn Bench) -> Result<(), Stop> {
         .collect();
     let (result, error) = match result {
         Ok(value) => (value, None),
-        Err(stop) => {
-            let message = match &stop {
-                Stop::Usage(m) | Stop::Refused(m) | Stop::Load(m) | Stop::Failed(m) => m.clone(),
-            };
-            (json!({ "error": &message }), Some(stop))
-        }
+        Err(stop) => (json!({ "error": stop.message() }), Some(stop)),
     };
     let envelope = json!({
         "bench": bench.name(),
@@ -398,13 +417,13 @@ fn drive(bench: &mut dyn Bench) -> Result<(), Stop> {
         "commit": commit,
         "tree_changes": { "start": tree_start, "end": tree_end },
         "integrity_problems": integrity,
-        "command": format!("{} {}", bench.launch(), args.join(" ")),
+        "command": format!("{} {}", bench.launch(), command_line(&args)),
         "environment": t3dd,
         "machine": machine_facts(),
         "settings": settings.to_json(),
         "bench_settings": bench_settings,
         "lock": lock_note,
-        "wait": wait,
+        "wait": wait.to_json(),
         "conditions": { "before": before, "after": after },
         "compiler_or_cargo_running": { "before": compilers_before, "after": compilers_after },
         "seconds": {
@@ -622,29 +641,27 @@ fn tree_changes(root: &Path) -> Vec<String> {
 /// A trial goes on and its result lists what ran; a measure refuses when another bench runs,
 /// when a compiler runs and is not allowed, or when the tree has changes.
 fn refuse_unless_alone(
-    root: &Path,
     trial: bool,
-    settings: &Settings,
-    compilers: &[String],
-    tools: &[String],
+    allow_compilers: bool,
+    running: &Running,
+    changes: &[String],
 ) -> Result<(), Stop> {
-    if !tools.is_empty() {
+    if !running.tools.is_empty() {
         return Err(Stop::Refused(format!(
             "the build-time tool or another bench is running; one bench at a time: {}",
-            tools.join(", ")
+            running.tools.join(", ")
         )));
     }
     if trial {
         return Ok(());
     }
-    if !compilers.is_empty() && !settings.allow_compilers {
+    if !running.compilers.is_empty() && !allow_compilers {
         return Err(Stop::Refused(format!(
             "a compiler or Cargo is running: {}; to measure all the same (DEC-103), set \
              T3DD_BENCH_ALLOW_COMPILERS=1",
-            compilers.join(", ")
+            running.compilers.join(", ")
         )));
     }
-    let changes = tree_changes(root);
     if !changes.is_empty() {
         return Err(Stop::Refused(format!(
             "the working tree has changes; a measure is taken on a commit:\n{}",
@@ -664,8 +681,25 @@ fn load(listing: &[Process]) -> u64 {
     sum as u64
 }
 
+/// What the wait for a quiet machine saw.
+struct Wait {
+    waited_seconds: u64,
+    load_at_start: u64,
+    quiet: bool,
+}
+
+impl Wait {
+    fn to_json(&self) -> Value {
+        json!({
+            "waited_seconds": self.waited_seconds,
+            "load_percent_at_start": self.load_at_start,
+            "quiet": self.quiet,
+        })
+    }
+}
+
 /// Waits for the load under its limit, at most the longest wait; a trial does not wait.
-fn wait_for_quiet(settings: &Settings, trial: bool) -> Result<Value, Stop> {
+fn wait_for_quiet(settings: &Settings, trial: bool) -> Result<Wait, Stop> {
     let read = || {
         processes()
             .map(|listing| load(&listing))
@@ -678,11 +712,19 @@ fn wait_for_quiet(settings: &Settings, trial: bool) -> Result<Value, Stop> {
         waited += settings.poll;
         load = read()?;
     }
-    Ok(json!({
-        "waited_seconds": waited,
-        "load_percent_at_start": load,
-        "quiet": load < settings.load_limit,
-    }))
+    Ok(Wait {
+        waited_seconds: waited,
+        load_at_start: load,
+        quiet: load < settings.load_limit,
+    })
+}
+
+/// The programs running that make a run refuse, launchers of this run excepted.
+struct Running {
+    /// Compilers and Cargo: they stop a measure unless allowed.
+    compilers: Vec<String>,
+    /// The build-time tool or another bench: they always stop a run.
+    tools: Vec<String>,
 }
 
 /// The machine a run measures on, and what it watches there.
@@ -700,8 +742,16 @@ impl Machine {
         self.read().0
     }
 
-    /// The conditions, the compilers running and the benches running.
-    fn read(&self) -> (Value, Vec<String>, Vec<String>) {
+    /// The programs of `listing` that make a run refuse.
+    fn running(&self, listing: &[Process]) -> Running {
+        Running {
+            compilers: running(listing, &self.ancestors, &self.compilers),
+            tools: running(listing, &self.ancestors, &self.tools),
+        }
+    }
+
+    /// The conditions, and the programs running that make a run refuse.
+    fn read(&self) -> (Value, Running) {
         let pmset = |args: &[&str]| start("pmset", Command::new("pmset").args(args));
         let (energy, power, thermal) = (
             pmset(&["-g"]),
@@ -726,28 +776,30 @@ impl Machine {
                 .collect::<Vec<_>>()
                 .join("\n")
         });
-        let (load_percent, busiest, compilers, tools) = match &listing {
+        let (load_percent, busiest, running) = match &listing {
             Ok(all) => {
-                let mut sorted: Vec<&Process> = all.iter().collect();
-                sorted.sort_by(|a, b| b.cpu.total_cmp(&a.cpu));
-                let busiest: Value = sorted
+                // Only the busiest few are sorted: the listing holds every process.
+                let busiest_first = |a: &&Process, b: &&Process| b.cpu.total_cmp(&a.cpu);
+                let mut busiest: Vec<&Process> = all.iter().collect();
+                if self.listed < busiest.len() {
+                    busiest.select_nth_unstable_by(self.listed, busiest_first);
+                    busiest.truncate(self.listed);
+                }
+                busiest.sort_by(busiest_first);
+                let busiest: Value = busiest
                     .iter()
-                    .take(self.listed)
                     .map(|p| format!("{:.1} {}", p.cpu, p.program))
                     .collect();
-                (
-                    json!(load(all)),
-                    busiest,
-                    running(all, &self.ancestors, &self.compilers),
-                    running(all, &self.ancestors, &self.tools),
-                )
+                (json!(load(all)), busiest, self.running(all))
             }
             // Unread, the programs running are not known to be none: a measure refuses.
             Err(error) => (
                 Value::Null,
                 json!({ "error": error }),
-                vec![format!("unknown: {error}")],
-                vec![format!("unknown: {error}")],
+                Running {
+                    compilers: vec![format!("unknown: {error}")],
+                    tools: vec![format!("unknown: {error}")],
+                },
             ),
         };
         let conditions = json!({
@@ -758,10 +810,10 @@ impl Machine {
             "energy_mode": lines(energy),
             "thermal": lines(collect("pmset", thermal)),
             "busiest_processes": busiest,
-            "compilers_running": compilers,
-            "benches_running": tools,
+            "compilers_running": running.compilers,
+            "benches_running": running.tools,
         });
-        (conditions, compilers, tools)
+        (conditions, running)
     }
 }
 
@@ -843,8 +895,10 @@ fn collect(program: &str, child: Result<Child, String>) -> Result<String, String
     Ok(String::from_utf8_lossy(&output.stdout).trim().to_owned())
 }
 
-/// Characters a POSIX shell does not split nor read: a word made of them only is not quoted.
-const SHELL_PLAIN: &str = "-_./:=,@%+";
+/// Punctuation a POSIX shell takes literally outside quotes, besides ASCII letters and digits:
+/// a word made of them only is not quoted. The same set as `xtask/src/process.rs`, so that the
+/// two tools write a command line the same way.
+const SHELL_PLAIN: &str = "_-./=:,@+";
 
 /// The words of a command line, each quoted for a POSIX shell when it needs it: the line runs
 /// again as it is written.
@@ -853,7 +907,7 @@ pub fn command_line(words: &[String]) -> String {
 }
 
 /// One word, quoted for a POSIX shell when it needs it.
-pub fn quote(word: &str) -> String {
+fn quote(word: &str) -> String {
     let plain = !word.is_empty()
         && word
             .chars()
