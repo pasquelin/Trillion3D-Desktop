@@ -13,8 +13,8 @@
 //! - it reads and checks every setting before anything is built;
 //! - it builds the measured program (`work/`) three times: without and with the `span` option
 //!   of kdl, the parser of TOML with its `simd` option (the chain the engine links), then
-//!   without that option, for information; at the level of the reference machine, the release profile restated by `--config`, and
-//!   checks each build;
+//!   without that option, for information; at the level of the reference machine, the release
+//!   profile restated by `--config`, and checks each build;
 //! - it copies the minimal program (`minimal/`) into a scratch folder outside the repository,
 //!   with the toolchain file and the Cargo configuration of the root, and builds it there in
 //!   release twice per set of candidates, with and without the common part of the standard
@@ -132,8 +132,11 @@ const SIZE_SETS: [(&str, &str); 8] = [
 ];
 
 /// The two builds of each set of F6: with the common part of the standard library, and
-/// without it.
-const BASES: [(&str, bool); 2] = [("with_common_std", true), ("without_common_std", false)];
+/// without it: the option each adds to the set.
+const BASES: [(&str, Option<&str>); 2] = [
+    ("with_common_std", Some(COMMON_STD)),
+    ("without_common_std", None),
+];
 
 /// The release profile of `work/Cargo.toml` and `minimal/Cargo.toml`, given again by
 /// `--config`: a configuration file of Cargo would change it otherwise, while `--config`
@@ -567,10 +570,7 @@ fn floor_cpu(config: &str) -> Option<&str> {
     config
         .lines()
         .filter(|l| !l.trim_start().starts_with('#'))
-        .find_map(|l| {
-            let rest = &l[l.find("target-cpu=")? + "target-cpu=".len()..];
-            Some(&rest[..rest.find('"')?])
-        })
+        .find_map(|l| Some(l.split_once("target-cpu=")?.1.split_once('"')?.0))
 }
 
 /// The sizes of the sections of the program at `path`, segment by segment, as `size -m` gives
@@ -585,13 +585,13 @@ fn section_sizes(path: &Path) -> Result<(Map<String, Value>, u64), Stop> {
 
 /// The bytes of the sections of each segment, in the output of `size -m`.
 fn sections_of(text: &str) -> Map<String, Value> {
-    let mut out = Map::new();
-    let mut segment: Option<String> = None;
+    let mut bytes_of = std::collections::BTreeMap::<&str, u64>::new();
+    let mut segment = None;
     for line in text.lines() {
         if let Some(rest) = line.strip_prefix("Segment ") {
-            segment = rest.split(':').next().map(str::to_owned);
+            segment = rest.split(':').next();
         } else if let (Some(segment), Some(rest)) =
-            (&segment, line.trim_start().strip_prefix("Section "))
+            (segment, line.trim_start().strip_prefix("Section "))
         {
             let Some((_, value)) = rest.split_once(": ") else {
                 continue;
@@ -604,11 +604,13 @@ fn sections_of(text: &str) -> Map<String, Value> {
                 .next()
                 .and_then(|n| n.parse::<u64>().ok())
                 .unwrap_or_default();
-            let entry = out.entry(segment.clone()).or_insert(json!(0));
-            *entry = json!(entry.as_u64().unwrap_or_default() + bytes);
+            *bytes_of.entry(segment).or_default() += bytes;
         }
     }
-    out
+    bytes_of
+        .into_iter()
+        .map(|(segment, bytes)| (segment.to_owned(), json!(bytes)))
+        .collect()
 }
 
 /// One build, timed: its wall time in seconds, and its log.
@@ -661,9 +663,9 @@ impl PrepReglagesFormats {
         let mut sets = Vec::new();
         for (set, features) in SIZE_SETS {
             let mut of_set = json!({ "set": set, "features": features });
-            for (base, with_common) in BASES {
+            for (base, common) in BASES {
                 eprintln!("prep-reglages-formats: F6, release build of {set}, {base}");
-                let features = with_option(features, with_common.then_some(COMMON_STD));
+                let features = with_option(features, common);
                 timed_build(&copy, &minimal_build_args(&features, true, &target))?;
                 let bytes = std::fs::metadata(&program)
                     .map_err(failed_at(&program))?
@@ -894,8 +896,8 @@ impl Bench for PrepReglagesFormats {
         let folder = own.join(format!("{RUN_PREFIX}{}", std::process::id()));
         std::fs::create_dir_all(&folder).map_err(failed_at(&folder))?;
         self.removed_left_runs = removed;
-        self.run_folder = Some(RunFolder(folder.clone()));
         let marker = folder.join(RUN_MARKER);
+        self.run_folder = Some(RunFolder(folder));
         std::fs::write(&marker, "").map_err(failed_at(&marker))?;
 
         let work = root.join(WORK);

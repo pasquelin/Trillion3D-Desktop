@@ -169,8 +169,9 @@ que `serde_json` n'emploie jamais : l'écriture d'un flottant en texte (`Display
 `toml_writer`), la lecture d'un flottant (`str::parse`), et une table de hachage à graine
 aléatoire (celle d'`IndexMap`) ; `serde_json` a son propre écrivain de flottants (`zmij`), son
 propre lecteur et des `BTreeMap`. Ces morceaux pèsent, selon la relecture du code, de l'ordre
-de 20 à 30 Kio (une estimation, pas une mesure), comptés contre `toml_edit` alors qu'un jeu qui lit des réglages, ou fait quoi que ce soit avec
-des flottants et des tables, les a déjà : un jeu livré n'est pas `serde_json` seul.
+de 20 à 30 Kio (une estimation, pas une mesure), comptés contre `toml_edit` alors qu'un jeu
+qui lit des réglages, ou fait quoi que ce soit avec des flottants et des tables, les a déjà :
+un jeu livré n'est pas `serde_json` seul.
 
 Le programme minimal a donc une option `common-std` : avant les candidates, il lit un flottant
 depuis le texte du fichier de l'utilisateur, l'écrit en texte, et compte les mots du fichier
@@ -185,8 +186,9 @@ F5 se construit sans cette option.
 pour son code et ses données, par pages de 16 Kio : l'éditeur de liens d'Apple aligne chaque
 segment sur une page, et seule la fin du fichier (`__LINKEDIT` : tables de liens et signature)
 varie à l'octet. Un écart de quelques Kio dans le code peut donc la faire bouger de 0 ou de
-16 Kio ; près du seuil de 150 Kio, c'est de l'ordre de l'écart lu. La taille des sections (`section_bytes`, la somme des sections de chaque
-segment, sans celles remplies de zéros, qui ne prennent pas de place dans le fichier) est
+16 Kio ; près du seuil de 150 Kio, c'est de l'ordre de l'écart lu. La taille des sections
+(`section_bytes`, la somme des sections de chaque segment, sans celles remplies de zéros, qui
+ne prennent pas de place dans le fichier) est
 exacte à l'octet ; elle est publiée à côté. La règle garde la taille du fichier, comme la
 demande.
 
@@ -291,8 +293,8 @@ ce ne sont pas des réglages du banc. L'architecte lit ces chiffres avec la règ
   lancement sont l'échauffement, non gardés. **30 échantillons gardés** par cas
   (`…_SAMPLES`, au moins 10 pour une mesure), répartis sur `…_RUNS` (3) lancements de chaque
   build, les trois builds à tour de rôle (`base`, `kdl-span`, `no-simd`, puis `kdl-span`,
-  `no-simd`, `base`…) ; les
-  conditions de la machine sont relevées après chaque lancement (`result.runs`).
+  `no-simd`, `base`…) ; les conditions de la machine sont relevées après chaque lancement
+  (`result.runs`).
 - **Échantillons de F5.** `…_BUILD_WARMUP` (5) tours d'échauffement non gardés, puis
   `…_BUILD_SAMPLES` (30) tours gardés ; à chaque tour, chaque ensemble à froid puis en
   incrémental, les ensembles dans un ordre tiré à nouveau ; les conditions de la machine
@@ -306,8 +308,8 @@ ce ne sont pas des réglages du banc. L'architecte lit ces chiffres avec la règ
   `in the noise`. Les comparaisons (`result.comparisons`) se font **toujours dans un même
   build**, même mesure, même charge et même forme : chaque candidate contre `toml_edit`.
 - **Machine.** Conditions relevées avant, après chaque lancement du programme mesuré, après
-  chaque tour de F5, et à la fin. Mesure lancée même si la machine travaille à côté (DEC-103) : le résultat
-  dit alors `"machine_at_rest": false` et pourquoi.
+  chaque tour de F5, et à la fin. Mesure lancée même si la machine travaille à côté
+  (DEC-103) : le résultat dit alors `"machine_at_rest": false` et pourquoi.
 
 ## Réglages
 
