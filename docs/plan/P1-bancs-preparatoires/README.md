@@ -16,8 +16,9 @@ design : c'est elle que le mainteneur lit pour savoir ce que la mesure tranchera
 | `frame.md` | `docs/design/frame.md` | `bench/prep-frame-attente/` |
 | `ordonnanceur.md` | `docs/design/ordonnanceur.md` | `bench/prep-ordonnanceur/` (parties A à F) |
 | `reglages.md` | `docs/design/reglages.md` | `bench/prep-reglages-formats/` |
+| `scene.md` | `docs/design/scene.md` | `bench/prep-scene-formats/` |
 
-Les demandes des deux autres designs (`core.md`, `scene.md`) y entrent quand leur design a passé sa relecture de conformité.
+La demande du dernier design (`core.md`) y entre quand il a passé sa relecture de conformité.
 
 Une demande n'est pas un résultat : aucun chiffre n'y est mesuré. Quand un banc est écrit, sa
 fiche (`bench/<banc>/README.md`) fait foi pour ce qu'il mesure vraiment, et ses résultats
