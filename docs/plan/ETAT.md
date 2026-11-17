@@ -404,10 +404,6 @@ par un questionnaire (DEC-088).
   (`core.md` §3.2) ; les fondus de l'interpolation laissés en pas, donc deux fois plus courts
   à 120 (`frame.md`) ; la durée de rattrapage de 67 ms, reprise de Trillion3D, d'origine non
   établie (`frame.md` §9).
-- Résultats de `prep-maths` (`core.md` §3.11.3), lectures de l'architecte à confirmer :
-  pour M1 `f32`, le gain des paquets se compare à la forme de glam que le design emploie
-  (`Affine3A`, 1,33 à 1,38 : pas de paquets) et non à `Mat4` (1,58 à 1,62) ; pour M9, le
-  seuil de 1,5 doit tenir à toutes les tailles (1,355 à 1 048 576 : pas de paquets).
 - **Relectures complètes dans Claude Code** (DEC-121) : pour chaque livraison de code
   (passage à Rust 1.100, chaque banc préparatoire, puis chaque lot), l'agent qui conduit
   lui donne le texte à coller dans Claude Code.
@@ -564,3 +560,4 @@ Ce que les décisions du 2026-11-17 laissent à faire, sans attendre le maintene
 | 2026-11-17 | Lot `lot/P1-conformity-script-fixes` fusionné dans `develop` (commit `3bd8267`) : dernières retouches finies par un implémenteur (`869db8a`, 204 cas rejoués, non relues par un tour de plus), conformité conforme avec remarques, `tools/check.sh` passé dans l'arbre du lot et sur la fusion d'essai. Trois documents raccordés à la fusion (`04-stack-imposee.md`, la fiche du banc de temps de build, `workspace.md` §3.4) ; le reste des remarques part au lot LT. Le mainteneur peut relancer son audit sur `develop`. |
 | 2026-11-17 | Banc `prep-maths` mesuré, seul sur la machine (commit `0d8b7af`, toolchain 1.99.1, machine au repos d'après le résultat ; le message du commit `1cf20c2` qui verse le résultat dit le contraire, à tort). Lancés ensuite : l'architecte de `core.md` sur ces résultats ; le lot `lot/P1-toolchain-1-100` (DEC-118) ; l'écriture des bancs `prep-ecs`, `prep-scene-formats` et `prep-memoire`, chacun dans son arbre de travail, sans vraie mesure. |
 | 2026-11-17 | Décision du mainteneur sur les résultats de `prep-maths` (DEC-122, remplace DEC-109) : la performance avant tout, la forme la plus rapide mesurée calcul par calcul ; la bibliothèque de Trillion3D n'est pas versée, seules ses méthodes qui gagnent hors du bruit sont réécrites sous nos noms ; le code d'origine Sun n'entre pas ; l'égalité avec le web se traite à l'export. `core.md` amendé en conséquence. |
+| 2026-11-17 | Questionnaire sur les maths (DEC-123) : `wide` partout où il gagne hors du bruit, le seuil de 1,5 fois tombe ; une rotation par paquets avec `wide` s'ajoute au banc des maths et se mesure. |
