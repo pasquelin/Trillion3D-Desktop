@@ -53,7 +53,7 @@ Non-objectifs, et où ils sont traités :
 | Ce que ce design ne fait pas | Où |
 |------------------------------|-----|
 | Le registre de réglages : stockage, sources et priorité, profils, fichiers, lecture sans coût, test C-9. Ce design lui fournit la grammaire des noms, les schémas, les événements, les classes d'effet et l'enveloppe (§3.11) | `reglages.md` |
-| Les historiques d'annulation par document et les commandes `history.*` ; la forme des identités stables et des références d'objets | `scene.md` (interface en §3.8) |
+| Le contenu des pas d'annulation d'une scène, sa révision par objet, la source d'identifiants d'un document ; la résolution d'un chemin d'objet (l'historique générique et `history.*` sont ici, §3.8.2) | `scene.md` |
 | Le mécanisme des modules : déclaration par le projet, présence, état allumé ou éteint, ordre de démarrage, preuve qu'un module absent n'est pas lié | `core.md` (ce que ce design fournit et attend : §3.2, §13) |
 | La place exacte de la frontière de commandes dans le pipelining | `frame.md` (ce design la demande en §5) |
 | Les commandes de chaque système (monde, scène, frame, tâches…) | le design de chaque système ; ce design fixe la forme et les règles |
@@ -99,7 +99,7 @@ les renvoie à `reglages.md`, qui conçoit l'ordre de nos sources à partir de R
 | `EX-8` destructrices marquées, essai à blanc, transaction ; client externe transactionnel par défaut | §3.4 (classes d'effet), §3.6 (essai à blanc universel), §3.7 (lots atomiques), §3.8 (un appel = un pas), §3.9 (confirmation) |
 | `EX-9` local par défaut ; distant authentifié à portées ; aucune restriction par case à cocher ; pas d'identité déclarée | §3.9 : jeton toujours exigé (constante, pas un réglage), portées par surface, identité tirée du transport |
 | `EX-10` événements abonnables numérotés sur tous les transports | §3.7.3 |
-| `EX-11` suite enregistrée rejouable, arrêt sur erreur, export d'une session | §3.8.2 |
+| `EX-11` suite enregistrée rejouable, arrêt sur erreur, export d'une session | §3.8.3 |
 | `EX-12` liste, schémas et documentation par commande, outillage compris | `command.list`, `command.search`, `command.describe`, `command.get_catalog` ; outillage fédéré (§3.14) |
 | `EX-13` aucun coût sur le chemin chaud pour un client connecté | §5, §6 ; test d'allocation C-2 avec commandes en vol |
 | `EX-14` test de parité des surfaces | §12, `parity_*` |
@@ -119,7 +119,7 @@ Questions de la spec :
 | `Q-7` compatibilité avec la ligne de commande d'Unreal | Rupture complète : nos noms, nos arguments typés, aucune syntaxe reprise |
 | `Q-8` découvrabilité dans un jeu livré | Le jeu livré garde son registre (socle) ; le point d'entrée externe est un module, éteint par défaut au lancement d'un jeu livré ; allumé, le catalogue complet se lit (§3.2, §3.9) |
 | `Q-9` forme des événements, garantie | Sujets abonnables, anneau par sujet, numéro de séquence global ; livraison ordonnée par sujet, au moins une fois dans la rétention ; un trou est signalé, jamais tu (§3.7.3) |
-| `Q-10` référence stable à une entité pour une IA | Union `ObjectRef` : identifiant stable du document, chemin, ou poignée de session générationnelle ; les résultats rendent l'identifiant stable et la poignée (§3.8.3) ; formes arrêtées par `scene.md` |
+| `Q-10` référence stable à une entité pour une IA | Union `ObjectRef` : identifiant stable du document, chemin, ou poignée de session générationnelle ; les résultats rendent l'identifiant stable et la poignée (§3.8.4) ; formes arrêtées par `scene.md` |
 | `Q-11` version UTCP | **UTCP 1.1**, dernière version publiée de la spécification (instantané `versions.json` du dépôt, re-coupé le 2026-09-16) ; conçu contre les règles de sécurité de la bibliothèque de référence 1.2.0 du même jour (§3.12.3) |
 | `Q-12` essai à blanc d'un effet qui dépend de la simulation | L'essai à blanc décrit le changement immédiat (document, monde, fichiers) sans rien appliquer ; il ne simule pas les frames suivantes. Un aperçu simulé sur une copie du monde en tâche de fond est une piste, hors P1 (§13) |
 | `Q-13` niveau de qualité : profil ou axe à part ; choix de l'utilisateur face au profil | renvoi à `reglages.md`, question ouverte |
@@ -276,7 +276,7 @@ réflexion à l'exécution, appel par appel.
 | `details` | ce que fait la commande, unités, ce qu'elle rend, effets de bord, quoi appeler ensuite | test (non vide, sans répéter `summary`) |
 | `effect` | classe d'effet (§3.4) | le type du contexte que reçoit la fonction (§3.4) |
 | `phase` | `immediate`, `frame_boundary` (défaut), `background` | macro |
-| `scope` | `track` (défaut : agit sur le monde d'une piste) ou `global` (modules, réglages, moteur, point d'entrée : accepté à la frontière de la piste principale, exécuté au point de service, §3.15) | macro ; test de parité |
+| `scope` | `track` (défaut : agit sur le monde d'une piste) ou `global` (modules, réglages, moteur, point d'entrée : accepté à la frontière de la piste principale, exécuté dans le lot de service, §3.15) ; seules les commandes `track` peuvent être envoyées par un système (§4) | macro ; test de parité |
 | `args`, `result` | types Rust, décrits par la réflexion du moteur ; schémas JSON 2020-12 dérivés | §3.3.1 |
 | `examples` | au moins un appel d'exemple, avec son résultat attendu quand il est déterministe | test : chaque exemple se valide contre le schéma et s'exécute dans l'hôte de test |
 | `errors` | liste fermée des codes que la commande peut rendre, en plus des codes généraux | test `every_outcome_has_declared_code` ; assertion dans les builds de test |
@@ -327,8 +327,11 @@ documentation des champs) sont la seule source des noms et des bornes, pour :
   cache avec le catalogue ; il accepte les mots-clés d'annotation `x-t3dd-*` que
   `reglages.md` déclare pour ses réglages ;
 - la **lecture** des arguments : `serde_json` reste le lecteur (éprouvé, rapide), piloté
-  par la réflexion. `t3dd_command` écrit **une fois** un `DeserializeSeed` et un `Serialize`
-  pour « une valeur réfléchie d'un type donné » : le lecteur parcourt les champs du
+  par la réflexion. La graine de lecture et l'écrivain (`ReflectSeed`, `ReflectSer`) sont
+  écrits **une fois, dans `t3dd_reflect`** (son option `serde`, sans aucune dérivation),
+  parce que `t3dd_settings` (TOML par `toml_edit`) et `t3dd_scene` (TOML par
+  `toml_parser`) s'en servent aussi ; `t3dd_command` les branche sur `serde_json`. Pour
+  « une valeur réfléchie d'un type donné », le lecteur parcourt les champs du
   descripteur, refuse un champ inconnu (avec les noms proches), écrit chaque champ par
   `field_mut` (rang, conversion vérifiée), **vérifie les bornes au moment où il lit la
   valeur**, et tient un ensemble de bits des champs vus pour refuser un champ requis
@@ -343,14 +346,13 @@ Ce que cela change, par rapport au premier brouillon (dérivation `serde` à cô
 | schémas | aucun changement : ils venaient déjà de la réflexion |
 | validation | elle n'est plus générée par une macro à part : elle a lieu pendant la lecture, une seule passe, avec le chemin exact du champ (`/spawn/count`) et la plage admise ; le test `validator_agrees_with_schema` (validateur JSON Schema indépendant, `jsonschema`, test seulement) reste et compare son verdict à celui du lecteur |
 | messages d'erreur | même enveloppe ; les erreurs de syntaxe JSON gardent la ligne et la colonne de `serde_json`, les erreurs de forme et de bornes donnent le chemin du champ |
-| un type d'argument | doit offrir une valeur de départ (`Default`, ou `default` par champ) dans laquelle le lecteur écrit ; la dérivation le vérifie |
+| un type d'argument | doit offrir une valeur de départ, `TypeDesc::default_value` (`ecs.md` §3.14), dans laquelle le lecteur écrit ; un type d'argument qui n'en a pas est **refusé à l'enregistrement de la commande**, avec le champ fautif, avant tout démarrage, et `#[command_args]` le vérifie déjà à la compilation |
 | latence | une lecture par la réflexion fait, par champ, un appel par rang et une conversion vérifiée au lieu du code en ligne d'une dérivation : plus lente, sur le thread du point d'entrée seulement, jamais dans la frame. Budget proposé : ≤ 20 µs pour 1 Kio d'arguments et ≤ 2 µs de plus que le témoin `serde` dérivé pour un argument de 5 champs `[à mesurer : banc annoncé bench/commandes-latence, partie « lecture »]` — c'est du code du moteur (la réflexion), donc un banc annoncé, pas préparatoire |
 | compilation | une dérivation de moins par type (`bench/macros-expansion` d'`ecs.md` le lit) |
 
-C'est la troisième forme demandée par l'agent qui conduit le chantier, accordée avec
-`ecs.md` §3.14 (sa voie (a) y propose un lecteur écrit chez nous ; ce design garde
-`serde_json` dessous) `[à accorder avec ecs.md : un `TypeDesc` qui offre la valeur de
-départ, et `field_mut` par rang pour tout type d'argument]`.
+C'est la forme tranchée au tour d'accord final (point 6) et accordée avec `ecs.md` §3.14 :
+la valeur de départ (`TypeDesc::default_value`) et `field_mut` par rang sont donnés par la
+réflexion pour tout type d'argument.
 
 **Le niveau « textes » absent d'un jeu livré.** Si un jeu livré prend `link` sans la
 feature `descriptions` de `t3dd_reflect`, ses schémas gardent noms, types, bornes, unités et
@@ -459,6 +461,7 @@ préfixe. Seul `link.interrupted` appartient au module `link`. Codes généraux 
 | `limit_exceeded` | taille de message, nombre d'éléments, budget |
 | `link.interrupted` | le lien avec l'hôte est tombé pendant un appel qui écrit : rappeler avec la même clé de requête |
 | `io_failed` | erreur d'entrée-sortie, avec sa cause |
+| `not_sendable_from_system` | une commande de portée `global` (une écriture de réglage, par exemple) envoyée par un système. Refusée à la compilation par le type (§4) ; ce code couvre les chemins où le type n'est pas connu à la compilation (un identifiant de commande lu dans une donnée, du code de jeu rechargé) : « les réglages sont globaux et s'appliquent dans le lot de service ; un système ne peut pas en écrire un — passez par une donnée du monde » |
 | `internal` | défaut du moteur ; un rapport est écrit au journal |
 
 **Correspondance avec `EngineError` de `core.md`, sans allocation sur la frame.** Une
@@ -508,6 +511,16 @@ travail tourne sur l'ordonnanceur du moteur (§5), jamais sur un thread à lui.
   le travail a fini) ; ce qui est déjà écrit reste, et le résultat le dit.
 - Les `job.finished_kept` dernières fins sont gardées : un agent qui revient tard lit la
   fin au lieu de « travail inconnu ».
+- **Un travail dont la fin touche le monde ou un module** (`scene.md` §13, point 5 :
+  `scene.open` décode en fond, puis applique au document et au monde). La tâche de fond ne
+  touche jamais le monde : quand elle finit, elle pose dans la file datée de la piste une
+  **suite interne** (un appel de la commande, marqué « fin du travail J », avec ce que la
+  tâche a produit) ; la frontière suivante de la piste l'applique (`scope = track`), ou
+  le lot de service suivant si la commande est `global`. Ce n'est qu'après cette
+  application que le travail passe à « fini » et que l'enveloppe part, avec le pas
+  d'application. Une application longue se découpe en suites successives, une par
+  frontière, sous le budget de la frontière : le pas d'annulation reste un seul pas (même
+  portée, §3.8.1).
 
 #### 3.7.2 Lots
 
@@ -555,7 +568,7 @@ séquence global, la piste, le numéro de pas et l'invocation qui l'a causé.
 |--------|----------------|:---:|:---:|:---:|
 | la commande | l'unité de pilotage : un appel typé, d'une surface ou de l'intérieur | oui | oui | selon sa classe |
 | le tampon différé de l'ECS | les changements de structure qu'un système produit pendant une frame, appliqués au point de synchronisation (`ecs.md`, T-CPU-8) | non | non | non |
-| le pas d'annulation | ce qu'une commande `edit` laisse dans l'historique d'un document (`scene.md`) | par `history.*` | par la commande qui l'a produit | oui |
+| le pas d'annulation | ce qu'une commande `edit` laisse dans l'historique d'un document (§3.8.2, ici) | par `history.*` | par la commande qui l'a produit | oui |
 
 **Règle du pas** : un appel externe produit au plus **un pas par document touché**, nommé
 d'après la commande la plus extérieure. L'identité d'un pas est celle de l'**appel** (son
@@ -567,23 +580,89 @@ relevée dans Trillion3D (étude §4.6, fusion par identifiant de contenu) ; le 
 pas ; un agent n'en a que s'il en ouvre un. Une commande sans effet rend `unchanged` et ne
 pousse rien.
 
-Interface avec `scene.md` (esquisse) :
+Le contexte d'une commande d'édition (esquisse) :
 
 ```rust
 pub struct StepScope { pub invocation: InvocationId, pub group: StepGroup, pub label: CommandName }
 pub enum StepGroup { Call, Batch(BatchId), Gesture(GestureId) }
 
-/// Implemented by the owner of a document history (scene.md).
-pub trait StepSink {
-    fn record(&mut self, scope: &StepScope, document: DocumentId, entry: UndoEntry) -> Result<(), CommandError>;
-    fn rollback_scope(&mut self, scope: &StepScope) -> Result<(), CommandError>; // atomic batch failure
+/// What an `edit` handler receives (scene.md §13, point 4).
+pub struct EditCtx<'a> { /* track world, step sink, id source, gesture, module state */ }
+impl EditCtx<'_> {
+    pub fn world(&mut self) -> &mut dyn WorldAccess;                 // the world of the targeted track
+    pub fn module_state<T: 'static>(&mut self) -> Result<&mut T, CommandError>; // a resource of that world
+    pub fn ids(&mut self) -> &mut IdSource;                          // the session's, or the replayed script's
+    pub fn gesture(&self, document: DocumentId) -> Option<GestureId>; // open gesture on this document
+    pub fn steps(&mut self) -> &mut dyn StepSink;
+    pub fn scope(&self) -> &StepScope;
 }
 ```
 
-`EditCtx` porte la `StepScope` et le `&mut dyn StepSink` ; la forme d'une `UndoEntry` et
-la pile par document sont à `scene.md` `[à accorder avec scene.md]`.
+L'état de session d'un module (la session de scène, par exemple) est une **ressource du
+monde** de la piste visée, atteinte par `module_state` (`WorldAccess::resource_mut`) : une
+commande `scope = track` n'atteint que ce que sa frontière tient. Une commande `global`
+atteint les modules prêtés au lot de service par son propre contexte.
 
-#### 3.8.2 Relevé des appels et scripts
+#### 3.8.2 L'historique d'annulation : générique, au socle
+
+Tranché au tour d'accord final (point 10) : **l'historique d'annulation vit dans
+`t3dd_command`**, domaine `history`, parce que les scènes, les matières (P3) et les
+interfaces (P3b) en auront chacune un, avec les mêmes règles. `t3dd_scene` fournit les
+pas de scène ; les autres modules de documents fourniront les leurs. La forme reprend celle
+que `scene.md` propose (§3.14, §4), avec ce qui suit.
+
+```rust
+/// One undo step of one document kind. Object-safe: the history store is generic.
+pub trait UndoEntry: Send {
+    fn label(&self) -> CommandName;
+    fn bytes(&self) -> usize;                                         // counted against history bounds
+    fn keys(&self) -> &[ChangeKey];                                   // what it touched, for selective undo
+    fn revert(&self, target: &mut dyn DocumentAccess, ctx: &mut UndoCtx<'_>) -> Result<(), CommandError>;
+    fn reapply(&self, target: &mut dyn DocumentAccess, ctx: &mut UndoCtx<'_>) -> Result<(), CommandError>;
+    fn absorb(&mut self, next: &dyn UndoEntry) -> bool;               // gesture coalescing, in place
+}
+pub struct ChangeKey { pub object: StableId, pub component: u32, pub field: u32 }
+
+/// The document side, implemented by the module that owns the document kind (scene.md…).
+pub trait DocumentAccess {
+    fn revision(&self) -> Revision;
+    fn check_expectations(&self, expect: &EditExpectations) -> Result<(), CommandError>; // command.conflict
+}
+
+/// The history side, implemented here: one stack per document.
+pub trait StepSink {
+    fn record(&mut self, scope: &StepScope, document: DocumentId, entry: Box<dyn UndoEntry>)
+        -> Result<RecordedStep, CommandError>;                        // the step number goes into the envelope
+    fn rollback_scope(&mut self, scope: &StepScope) -> Result<(), CommandError>; // atomic batch failure
+}
+pub struct NoDocuments; // impl StepSink: records nothing; used when no module provides documents
+```
+
+| Règle | Ce que fait l'historique |
+|-------|---------------------------|
+| une pile par document | `HistoryStore` : une pile de pas par `DocumentId`, chacun avec son numéro (`StepNumber`, croissant dans le document, le même au rejeu), le nom de la commande la plus extérieure, la révision du document |
+| identité d'un pas | l'appel, le lot ou le geste (§3.8.1), jamais le contenu ; dans un geste, `absorb` remplace en place la nouvelle valeur d'un même champ (un glisser reste un pas de quelques dizaines d'octets) |
+| annuler un pas précis | `history.undo {document, step}` défait ce pas **si aucun pas plus récent n'a touché les mêmes clés** (`keys`) ; sinon `history.step_conflict` liste les pas en cause, et `cascade: true` les défait aussi, du plus récent au plus ancien. Un agent annule ainsi **son** pas (son numéro est dans l'enveloppe) sans défaire ce qu'une personne a fait entre-temps |
+| refaire | `history.redo {document}` refait le dernier pas défait ; une nouvelle édition vide ce qui pouvait être refait |
+| bornes annoncées | `history.max_steps` et `history.max_bytes` par document (réglages, §9.4) ; au-delà, les plus anciens pas partent, la commande qui l'a causé le dit dans ses avertissements (`history.trimmed`) et le sujet `history.trimmed` est émis ; un pas plus gros que la borne à lui seul est gardé seul, et c'est dit |
+| propre ou modifié | un document est propre quand le pas courant **est** le pas de l'enregistrement (identité du pas, pas un compteur) : défaire jusqu'à l'état enregistré le rend propre |
+| un écrivain | la frontière de la piste qui tient le document (§3.15) |
+| mémoire | les pas sont alloués par la frontière qui applique une commande `edit` : une commande d'édition n'est pas `alloc_free` (§6) ; les octets de chaque pas sont comptés sous une étiquette mémoire du socle |
+| aucun module de documents | `NoDocuments` : `BoundaryInput` se construit toujours ; les commandes `history.*` rendent `not_found` pour un document inconnu |
+
+Les commandes `history.*` (§9.1) sont du socle. `scene.md` garde ce qui est propre aux
+scènes : le contenu des pas (`ChangeSet` et son inverse), le plan d'un essai à blanc,
+`DocumentAccess` pour une scène, la révision par objet.
+
+**Révisions attendues, pour toute commande `edit`** (`scene.md` §13, point 7). L'enveloppe
+d'appel d'une commande `edit` accepte deux champs généraux, hors de ses arguments :
+`expect_revision` (la révision du document vaut celle donnée) et `expect_objects
+{objet: révision}` (ces objets n'ont pas changé). La porte les passe au document par
+`DocumentAccess::check_expectations` avant d'appliquer ; un échec rend `conflict` avec la
+révision courante et les pas survenus depuis. C'est la forme des requêtes conditionnelles
+de HTTP, offerte à tout document, pas seulement aux scènes.
+
+#### 3.8.3 Relevé des appels et scripts
 
 Chaque commande appliquée, quelle qu'en soit l'origine (interface comprise), entre au
 **relevé des appels** de la session : nom, arguments validés, statut, frame
@@ -601,7 +680,7 @@ un rapport : résultats, écarts aux résultats attendus, statut d'ensemble. Un 
 nomme une commande d'un module absent échoue à la validation (`script.validate`), avant
 toute exécution.
 
-#### 3.8.3 Identités dans un script rejoué
+#### 3.8.4 Identités dans un script rejoué
 
 Les objets créés par commande reçoivent un **identifiant stable** (`StableId` de
 `core.md` : 64 bits de part de session, 64 bits de compteur) tiré d'une **source
@@ -629,9 +708,14 @@ sert pour les objets d'un document est l'affaire de `scene.md`.
 Les commandes acceptent une **référence d'objet** (`ObjectRef`) : identifiant stable,
 chemin dans le document, ou poignée de session générationnelle (valide le temps du
 processus ; périmée, elle rend `stale_reference`, jamais un autre objet). Les résultats
-rendent l'identifiant stable **et** la poignée. Un identifiant stable se résout dans le
-monde de la piste visée (`World::find_stable`, `ecs.md`), un chemin par `scene.md`. La
-forme textuelle de ces trois références `[à accorder avec scene.md]`.
+rendent l'identifiant stable **et** la poignée. Formes textuelles (`scene.md` §3.8, accordées
+au tour final) :
+
+| Forme | Exemple | Résolue par |
+|-------|---------|-------------|
+| identifiant stable | `9f2c4a1b7e3d5f60-000000000000002a` (16 chiffres hexadécimaux, un tiret, 16 chiffres ; le bit de poids fort de la première moitié distingue une identité tirée d'une identité dérivée, `core.md`) | le monde de la piste visée (`World::find_stable`, `ecs.md`) |
+| chemin | `/Level/Props/Crate`, depuis la racine du document visé | `scene.md` ; si le module `scene` est absent : `module_absent` |
+| poignée de session | `17v3` (`EntityRef` d'`ecs.md`) | le monde de la piste ; périmée : `stale_reference` |
 
 ### 3.9 Sécurité
 
@@ -851,11 +935,13 @@ instant sur deux workers. Chaque frontière tient **le monde de sa piste** en ex
 | file de sortie (enveloppes) | toutes les frontières, les commandes immédiates, les travaux de fond | `BoundedQueue` à plusieurs producteurs ; un seul consommateur, le point d'entrée (ou l'interface) |
 | numéro d'invocation | celui qui accepte l'appel : `InvocationId { source, seq }`, où `source` est une connexion du point d'entrée, l'interface, une piste (commandes de ses systèmes) ou un script, et `seq` le compteur de cette source | un compteur par source, un seul propriétaire (`SessionCounter` de `core.md`) : aucun compteur partagé |
 | ordre d'application | la frontière de la piste : `(piste, pas, rang)` (`frame.md` §3.7) | propre à la piste |
-| table des travaux de fond | **une table par piste**, écrite par sa frontière à la création ; l'état d'un travail est un mot atomique que la tâche fait avancer (en cours → fini ou annulé), son résultat est posé une fois par la tâche ; une table à part, au point de service, pour les commandes globales | un écrivain par emplacement à chaque instant : la frontière, puis la tâche qui le finit ; `job.status` lit sans verrou |
+| table des travaux de fond | **une table par piste**, écrite par sa frontière à la création ; l'état d'un travail est un mot atomique que la tâche fait avancer (en cours → fini ou annulé), son résultat est posé une fois par la tâche ; une table à part, écrite par la tâche du lot de service, pour les commandes globales | un écrivain par emplacement à chaque instant : la frontière, puis la tâche qui le finit ; `job.status` lit sans verrou |
 | abonnements aux sujets | le point d'entrée (ou l'interface), seul : `event.subscribe` est une commande `immediate` | compteur d'abonnés par sujet, un seul écrivain, lu par une lecture atomique aux sites d'émission |
 | anneaux des sujets | le rangeur unique (§3.7.3) | files à plusieurs producteurs devant, un écrivain dans l'anneau |
-| relevé des appels | **un anneau par piste**, écrit par sa frontière ; un anneau global, écrit au point de service | l'export fusionne par `(piste, pas, rang)` |
-| historique d'annulation d'un document | la frontière de la piste qui tient ce document (un document est édité par un seul monde) | propre à la piste `[à accorder avec scene.md]` |
+| relevé des appels | **un anneau par piste**, écrit par sa frontière ; un anneau global, écrit par la tâche du lot de service qui exécute les commandes globales | l'export fusionne par `(piste, pas, rang)` |
+| historique d'annulation d'un document | la frontière de la piste qui tient ce document (§3.8.2) | propre à la piste qui tient le document |
+| document de scène | la règle que ce design propose à `scene.md`, qui l'écrit dans ce même tour : le document est édité par la seule frontière de la piste dont le monde le projette ; une commande globale qui le touche (enregistrement, migration) passe par le lot de service, quand ce monde est rentré | un écrivain : la frontière de sa piste, ou la tâche du lot de service ; la ligne définitive est celle de `scene.md` |
+| registre des réglages | **une tâche du lot de service** (`reglages.md` §3.9) : seule à écrire le registre et à résoudre ; les frontières des pistes ne font que lire la structure publiée (étape 1c du pas) | un écrivain ; les écritures de réglages sont `scope = global`, jamais envoyées par un système (§4) |
 | gestes ouverts, portées de pas | la frontière de la piste | propres à la piste |
 | clés de requête gardées, confirmations en attente | le point d'entrée (ou l'interface) | un seul écrivain |
 | catalogue, annuaire des modules | personne après le gel | lecture seule |
@@ -868,8 +954,9 @@ piste inconnue rend `frame.unknown_track`.
 **Les commandes globales** (`scope = global` : `module.*`, `setting.*` qui touchent une
 source partagée, `engine.*`, `link.*`) sont **acceptées à la frontière de la piste
 principale** (elles prennent leur numéro de pas et leur rang dans son ordre total) et
-**exécutées au point de service** qui suit ce lot, là où le conducteur tient tous les
-mondes et les modules (`frame.md` §3.8). Leur réponse part après l'exécution. Ainsi
+**exécutées dans le lot de service** qui suit (`frame.md` §3.8) : un lot possédé, sur les
+workers, dont l'entrée contient les mondes des pistes rentrées et les modules prêtés. Le
+conducteur ne fait que décider de le lancer ; il n'exécute aucune commande. Leur réponse part après l'exécution. Ainsi
 aucune frontière ne touche une donnée partagée entre pistes.
 
 ## 4. API publique
@@ -904,10 +991,13 @@ impl Registry {
     pub fn client(&self) -> CommandClient;                                        // for the UI and tools
 }
 
-/// A system parameter (ecs.md): one `FrameBuffer<C::Args>` per system and per lane,
-/// drained by the next boundary in (tick, system rank, lane, send number) order (frame.md §3.7).
-pub struct CommandSender<'s, C: TypedCommand> { /* &'s mut FrameBuffer<C::Args> */ }
-impl<C: TypedCommand> CommandSender<'_, C> { pub fn send(&mut self, args: C::Args); } // no allocation in steady state
+/// Systems send commands through ecs.md's `Deferred` parameter (the deferred writer): typed
+/// argument queues in the world, one lane per participant, with the order key of deferred
+/// changes (system rank, block rank, row, record rank). Only track-scoped commands are
+/// sendable: the macro implements `SystemSendable` for `scope = track` commands only, so a
+/// setting write (or any global command) sent by a system does not compile.
+pub trait SystemSendable: TypedCommand {}
+// in ecs.md: impl Deferred<'_> { pub fn send<C: SystemSendable>(&mut self, args: C::Args); }
 
 /// The UI and tools (not systems) submit by name or by `CommandRef`, outside the frame.
 pub struct CommandClient;
@@ -921,13 +1011,13 @@ pub trait WorldAccess: Send + Sync {
     fn as_any_mut(&mut self) -> &mut dyn std::any::Any; // &mut World, for writes
 }
 
-/// Two graph nodes of a track's step (frame.md §3.7, ordonnanceur.md §3.7), see §5.
+/// Two nodes of a track's step graph (frame.md §3.7, ordonnanceur.md §3.8), see §5.
 pub struct BoundaryInput<'w> { pub world: &'w mut dyn WorldAccess, pub steps: &'w mut dyn StepSink,
                                pub tick: TickIndex, pub track: TrackId, pub budget: BoundaryBudget }
-pub fn apply_boundary_writes(registry: &Registry, input: BoundaryInput<'_>) -> BoundaryReport; // exclusive node
-pub fn boundary_read_items(registry: &Registry, track: TrackId) -> u32;                         // plan of the read node
-pub fn apply_boundary_reads(registry: &Registry, world: &dyn WorldAccess, track: TrackId,
-                            range: core::ops::Range<u32>);                                      // shared node, a range
+/// The work of the exclusive "boundary and clock" node (its ExclusiveTask calls it with the run input).
+pub fn apply_boundary_writes(registry: &Registry, input: BoundaryInput<'_>, reads: &mut ReadTable) -> BoundaryReport;
+/// The parallel "boundary reads" node: a FrameTask holding Arc<WorldCells> and the track's ReadTable.
+pub struct BoundaryReadTask; // plan() = reads queued this step; run(range) plays them with checked shared borrows
 
 /// Provided by the façade (core.md) on top of the scheduler (ordonnanceur.md).
 pub trait BackgroundRunner: Send + Sync { fn spawn(&self, job: JobTask) -> Result<(), CommandError>; }
@@ -955,9 +1045,9 @@ pub fn cli_tree(catalog: &CatalogSnapshot) -> clap::Command;                    
 ```
 
 `Arc` n'apparaît que dans l'outil `t3dd` et le point d'entrée, jamais dans les données de
-jeu (D1). `CommandSender` est générique sur la commande envoyée : c'est un conteneur typé
-(`FrameBuffer<C::Args>`), la justification D14 des conteneurs de `core.md` ; tout le reste
-de l'API efface le type.
+jeu (D1). L'envoi par un système est générique sur la commande envoyée : c'est l'ajout à
+une file typée (`FrameBuffer<C::Args>` d'`ecs.md`), la justification D14 des conteneurs de
+`core.md` ; tout le reste de l'API efface le type.
 
 ## 5. Modèle d'exécution
 
@@ -965,23 +1055,35 @@ de l'API efface le type.
 |---------|----|-------|
 | commandes `immediate` (catalogue, description, recherche, état des modules, lecture d'événements, `frame.status`, `job.status`) | le thread de l'appelant : un thread du point d'entrée, ou celui de l'interface | tout de suite ; elles ne lisent que des données figées ou publiées sans verrou |
 | commandes `frame_boundary`, `scope = track` | la **frontière de commandes** de la piste visée : étape 1 de chaque pas, **dans** le lot de simulation de la piste (`frame.md` §3.7) ; en pause, un lot à zéro pas | deux nœuds du graphe du pas, décrits ci-dessous |
-| commandes `frame_boundary`, `scope = global` | acceptées à la frontière de la piste principale, exécutées au **point de service** qui suit (`frame.md` §3.8), sur le conducteur | entre deux lots, quand le conducteur tient tous les mondes |
+| commandes `frame_boundary`, `scope = global` | acceptées à la frontière de la piste principale, exécutées dans le **lot de service** qui suit (`frame.md` §3.8) : une tâche de ce lot, sur les workers, jamais sur le conducteur | entre deux lots de simulation, quand les mondes sont rentrés et prêtés au lot de service |
 | commandes `background` | tâches de l'ordonnanceur (`BackgroundRunner`, implémenté par `JobRunner` d'`ordonnanceur.md` §3.13, bande `Deferred`) | dès que l'ordonnanceur les prend ; jamais dans la frame |
 | point d'entrée `link` | **threads dédiés** `t3dd-link-*`, créés par `spawn_dedicated` d'`ordonnanceur.md` (`DedicatedSpec { name, class: Economy, stack_bytes }`), bornés par `tasks.max_dedicated_threads` : selon la forme de §3.1.1, un thread (B, C) ou un thread d'accueil, un lecteur par connexion et un écrivain (A, au plus 2 + `link.max_connections`) | seulement si le module `link` est allumé ; au repos, ils dorment dans une attente du système, zéro CPU |
 | outil `t3dd` | un autre processus | — |
 
-**La frontière d'une piste : deux nœuds.** Le lot de simulation possède le monde de la
-piste (`run_graph_owned`, `ordonnanceur.md` §3.7). La frontière y est :
+**La frontière d'une piste : deux nœuds du graphe du pas.** Le lot de simulation reçoit le
+monde de la piste en entrée possédée (`run_graph_owned`, `ordonnanceur.md` §3.7). Le graphe
+d'un pas est celui de `frame.md` §3.7 : frontière et horloge ▪ → **lectures de la
+frontière** → systèmes → plan d'application ▪ → … ▪ (▪ : nœud exclusif). La frontière y
+tient deux places :
 
-1. un **nœud exclusif d'écriture** (accès en écriture à tout le monde), sur un worker :
-   les commandes envoyées par les systèmes au pas précédent, toujours toutes ; puis les
-   commandes venues des surfaces, dans leur ordre d'arrivée, **sous le budget**
+1. **le nœud exclusif « frontière et horloge »** : un `NodeKind::Exclusive`, dont la tâche
+   implémente `ExclusiveTask` (`ordonnanceur.md` §3.8 et §4) et reçoit l'entrée de
+   l'exécution en `&mut` (`run(&self, ctx, input: &mut dyn RunInput)` : le monde, la file
+   de commandes datées, l'emplacement de frame) par un emprunt contrôlé qui n'attend
+   jamais. C'est une **barrière** : rien d'autre ne tourne pendant qu'il tourne. Il
+   applique les commandes envoyées par les systèmes au pas précédent, toujours toutes ;
+   puis celles des surfaces, dans leur ordre d'arrivée, **sous le budget**
    `command.boundary_budget_permille` (ce budget ne vaut que pour elles, `frame.md` §3.7 ;
-   celles d'un script ne sont prises qu'à leur pas daté) ;
-2. puis un **nœud de lecture en accès partagé** (lecture de tout le monde), avant les
-   systèmes : son plan est le nombre de lectures en attente (zéro : fini sur place, sans
-   tâche ni réveil, `ordonnanceur.md` §3.7) ; sinon les lectures sont découpées en lots
-   et jouées **en parallèle** sur les participants.
+   celles d'un script ne sont prises qu'à leur pas daté). Enfin il **range les lectures**
+   du pas dans la table de lectures de la piste (voir 2) ;
+2. **le nœud parallèle « lectures de la frontière »** : un `NodeKind::Parallel` dont la
+   tâche implémente `FrameTask`. Comme tout nœud parallèle, il ne touche pas l'entrée : il
+   tient, depuis sa construction et hors de toute frame, la possession partagée des
+   cellules du monde (`WorldCells`, `ecs.md`) et celle de la table de lectures de la piste.
+   Son **plan** est le nombre de lectures rangées : zéro, le nœud est fini sur place sans
+   tâche ni réveil ; sinon les lectures sont découpées en lots et jouées **en parallèle**,
+   chacune empruntant en lecture les blocs qu'elle lit (emprunts contrôlés sans attente,
+   `ordonnanceur.md` §3.8). Les systèmes suivent.
 
 **Pourquoi deux nœuds, et pas les lectures en série dans le nœud exclusif.** Les deux
 formes ont été pesées :
@@ -989,17 +1091,17 @@ formes ont été pesées :
 | Forme | Coût quand il n'y a aucune lecture | Coût avec R lectures de durée t sur P participants | Ce que voit une lecture |
 |-------|-------------------------------------|----------------------------------------------------|-------------------------|
 | lectures en série dans le nœud exclusif | rien | R × t, sur un seul worker, avant les systèmes | l'état après les écritures de la frontière |
-| **nœud de lecture partagé après le nœud d'écriture** (retenue) | un plan nul évalué sur place : de l'ordre de 10 à 20 ns (ordre de grandeur de l'essai d'`ordonnanceur.md`, pas une mesure) | environ R × t ÷ P, plus le coût d'un lot | la même chose |
+| **nœud parallèle de lecture après le nœud exclusif** (retenue) | un plan nul évalué sur place : de l'ordre de 10 à 20 ns (ordre de grandeur de l'essai d'`ordonnanceur.md`, pas une mesure) | environ R × t ÷ P, plus le coût d'un lot | la même chose |
 
 Le nœud de lecture coûte un plan nul quand personne ne lit, et gagne dès qu'un agent pose
 plusieurs lectures lourdes dans le même pas (une requête sur le monde, une liste
 d'entités). Sur une machine à un cœur (DEC-105), P = 1 et les deux formes coûtent la même
 chose. **Toutes les lectures d'une frontière voient l'état après ses écritures** : c'est
 l'état que les systèmes du pas verront ; un client qui écrit puis lit dans le même pas lit
-ce qu'il a écrit. L'enveloppe le dit par `applied_at_tick`. `[à accorder avec
-ordonnanceur.md : un nœud dont l'accès est « tout le monde en écriture », puis un nœud
-« tout le monde en lecture » dont le plan vient de la file ; avec frame.md : l'étape 1 du
-pas devient ces deux nœuds]`
+ce qu'il a écrit. L'enveloppe le dit par `applied_at_tick`. Accordé avec `ordonnanceur.md`
+§3.8 et `frame.md` §3.7 (graphe d'un pas fixé au tour d'accord final). Le coût de la
+barrière elle-même est celui d'`ordonnanceur.md` : ≤ 5 µs au p50 et ≤ 30 µs au p99 sur la
+machine de référence `[à mesurer : bench/ordonnanceur, « barrière »]`.
 
 **Les threads du point d'entrée** lisent les messages de la socket, désérialisent et
 valident les arguments (allocations permises : ce n'est pas la frame), posent l'appel prêt
@@ -1012,7 +1114,7 @@ thread de blocage.
 
 1. entrée : une file bornée sans verrou **par piste**, à plusieurs producteurs (point
    d'entrée, interface, script) et un consommateur (la frontière de la piste) ; les
-   systèmes n'y passent pas, ils ont leur `CommandSender` (§6) ; pleine, l'appel rend `busy` avec un délai
+   systèmes n'y passent pas, ils envoient par le paramètre `Deferred` d'`ecs.md` (§6) ; pleine, l'appel rend `busy` avec un délai
    conseillé — jamais d'attente du producteur ;
 2. frontière : une lecture atomique de « file vide ? » ; vide, elle ne fait rien d'autre ;
 3. sortie : la frontière pose les enveloppes dans une file bornée sans verrou, puis, **une
@@ -1057,7 +1159,7 @@ pour tenir aussi quand les cœurs sont pris (banc 2, variante « cœurs saturés
 | octets du catalogue (index compact, descriptions complètes) | un bloc alloué au gel du registre | jusqu'au prochain gel (rechargement à chaud, P7) | non |
 | file d'entrée, file de sortie | anneaux de capacité fixe, alloués au démarrage du point d'entrée (ou de l'interface) | session | oui : écriture et lecture sans allocation |
 | appel venu d'une surface : arguments typés | alloués par le thread du point d'entrée ; la boîte traverse la file, revient avec le résultat et est libérée par le point d'entrée | un appel | la frame ne fait ni allocation ni libération pour router |
-| appel interne d'un système (`CommandSender`) | un `FrameBuffer<C::Args>` possédé par l'état du système, un par système et par voie (`frame.md` §3.7, `core.md` §6.1), vidé (`recycle`) par la frontière qui le consomme ; capacité gardée | jusqu'à la frontière suivante | oui : zéro allocation en régime établi (le tampon ne grandit qu'au-delà de son plus haut niveau, une fois) |
+| appel interne d'un système (paramètre `Deferred` d'`ecs.md`) | files typées par commande dans le monde, une voie par participant, avec la clé d'ordre des changements différés (rang du système, rang de bloc, ligne, rang de l'enregistrement) ; capacité gardée, vidées (`recycle`) par la frontière qui les consomme | jusqu'à la frontière suivante | oui : zéro allocation en régime établi |
 | résultat typé | alloué par le gestionnaire s'il le faut (par exemple une liste) | un appel | dépend de la commande : une commande déclarée `alloc_free` n'alloue rien (test) ; les autres sont comptées à part (ci-dessous) |
 | erreur rendue à la frontière | texte statique et arguments de taille fixe, formatés à la sérialisation (§3.5.3) | un appel | aucune allocation |
 | anneaux d'événements | un par sujet, alloué au premier abonné, enregistrements de taille fixe | tant qu'un abonné existe, plus la rétention | écriture sans allocation |
@@ -1115,10 +1217,10 @@ reconstruit à une demande : un compteur `catalog_builds` le prouve (test).
 
 | # | S'applique ? | Réponse du design | Vérification |
 |---|:---:|---|---|
-| D1 | oui | Le registre est fait de données statiques, adressées par index (`CommandId`) ; travaux et abonnements par poignées générationnelles ; références d'objets par identifiant stable ou poignée (§3.8.3) ; aucun `Rc`/`Arc` dans les données de jeu (seulement dans l'outil `t3dd` et le point d'entrée). | Relecture ; `stale_reference` testé sur une poignée périmée |
-| D2 | oui | Les commandes s'appliquent dans le graphe du pas : un nœud exclusif d'écriture puis un nœud de lecture partagé dont les lectures tournent en parallèle (§5) ; plusieurs pistes ont leurs frontières en même temps sans donnée partagée (§3.15) ; les travaux longs vont à l'ordonnanceur ; les seuls threads hors du graphe de frame sont ceux du point d'entrée (`t3dd-link-*`), listés ici, en nombre borné (§3.1.1), créés par l'ordonnanceur. | Test `no_link_thread_when_off` ; compte des threads de l'hôte, module allumé : celui de la forme retenue (§12) |
+| D1 | oui | Le registre est fait de données statiques, adressées par index (`CommandId`) ; travaux et abonnements par poignées générationnelles ; références d'objets par identifiant stable ou poignée (§3.8.4) ; aucun `Rc`/`Arc` dans les données de jeu (seulement dans l'outil `t3dd` et le point d'entrée). | Relecture ; `stale_reference` testé sur une poignée périmée |
+| D2 | oui | Les commandes s'appliquent dans le graphe du pas : le nœud exclusif « frontière et horloge » puis le nœud parallèle des lectures (§5) ; plusieurs pistes ont leurs frontières en même temps sans donnée partagée (§3.15) ; les travaux longs vont à l'ordonnanceur ; les seuls threads hors du graphe de frame sont ceux du point d'entrée (`t3dd-link-*`), listés ici, en nombre borné (§3.1.1), créés par l'ordonnanceur. | Test `no_link_thread_when_off` ; compte des threads de l'hôte, module allumé : celui de la forme retenue (§12) |
 | D3 | oui | La frontière précède la simulation du pas N+1 et n'attend ni le rendu ni le GPU. | Relecture de l'intégration dans `frame.md` ; banc `bench/commandes-latence` |
-| D4 | oui | Routage sans allocation côté frame (§6) ; appels internes dans un `FrameBuffer` par système ; anneaux préalloués. | Test d'allocation C-2 avec commandes en vol (`boundary_allocates_nothing`) |
+| D4 | oui | Routage sans allocation côté frame (§6) ; appels internes dans les files du paramètre `Deferred` (`ecs.md`) ; anneaux préalloués. | Test d'allocation C-2 avec commandes en vol (`boundary_allocates_nothing`) |
 | D5 | oui | Déclarations par macros dérivées à la compilation ; schémas écrits une fois depuis les descripteurs statiques de la réflexion ; aucune recherche par nom ni réflexion à l'appel (index). | Compteur `catalog_builds` ; relecture des macros |
 | D6 | non | Sans objet : aucun pipeline GPU. | — |
 | D7 | non | Sans objet : aucun rendu. | — |
@@ -1177,7 +1279,7 @@ Défauts locaux relevés par la spec :
 | `T-PIL-3` test de parité en CI | MUST | oui | §12 | mesurable |
 | `T-CPU-5` files sans verrou, pas de mutex sur le chemin d'une frame | MUST | oui | §5 : files bornées, octet de réveil | mesurable |
 | `T-LAT-6` rien de bloquant dans une frame | MUST | oui | §5, D13 | mesurable |
-| `T-CPU-3` mimalloc, arènas de frame, pools | MUST | oui (usage) | appels internes dans des `FrameBuffer` par système ; tables de capacité fixe | mesurable |
+| `T-CPU-3` mimalloc, arènas de frame, pools | MUST | oui (usage) | appels internes dans les files du paramètre `Deferred` ; tables de capacité fixe | mesurable |
 | `T-CPU-8` changements différés appliqués en lot | SHOULD | oui | la frontière de commandes est un point de synchronisation ; les changements de structure passent par les tampons de l'ECS | mesurable |
 | `T-CPU-1` SoA, alignement, faux partage | MUST | oui (ce qui le concerne) | têtes et queues des files sur des lignes de 128 octets distinctes | mesurable |
 | `T-CPU-4` ordonnanceur conscient de la topologie | MUST | oui (usage) | les threads `t3dd-link-*` en qualité de service « utilitaire », pour qu'ils ne prennent pas un cœur performance au repos | adaptée |
@@ -1262,6 +1364,10 @@ par la frontière (§5).
 | `script.validate` | `path` ou `steps` | erreurs par ligne : nom, module absent, arguments | `observe` | non | — |
 | `script.run` | `path` ou `steps`, `stop_on_error?`, `timing: recorded\|asap`, `dry_run?` | rapport : résultats, écarts aux attendus, statut | la plus forte des classes du script | selon le script | ceux des appels, `job.*` |
 | `gesture.open` / `gesture.close` | `label` / `id` | identifiant de geste | `control` | non | — |
+| `history.list` | `document`, `cursor?` | pas : numéro, commande, révision, objets touchés, appliqué ou défait ; bornes et pas retirés | `observe` | non | — |
+| `history.undo` | `document`, `step?`, `cascade?`, `dry_run?` | pas défaits, révision | `edit` | non | `history.changed` |
+| `history.redo` | `document`, `dry_run?` | pas refait, révision | `edit` | non | `history.changed` |
+| `history.clear` | `document`, `dry_run?` | nombre de pas oubliés | `destroy` | **oui** | `history.changed` |
 | `confirmation.list` | — | confirmations en attente : jeton, commande, plan | `observe` | non | — |
 | `confirmation.approve` / `confirmation.reject` | `token` | résultat de la commande confirmée, ou refus | portée `approve` (jamais MCP ni HTTP) | selon la commande | `confirmation.resolved` |
 | `link.status` | — | point d'entrée allumé ou non, forme, socket, connexions, portées par transport | `observe` | non | — |
@@ -1276,7 +1382,11 @@ Les commandes `link.*` appartiennent au module `link` (`link.status` se déclare
 `utcp.*`, `mcp.*` et les commandes du terminal sont servies par l'outil `t3dd`, hors de
 tout hôte ; les autres sont du socle.
 
-Sujets d'événements de ce design : `command.catalog_changed {fingerprint}`,
+Codes du domaine `history` : `history.step_conflict`, `history.nothing_to_undo` (rendu en
+`unchanged` avec ce code en avertissement, pas en échec), `history.unknown_step`.
+
+Sujets d'événements de ce design : `history.changed {document, step, revision}`,
+`history.trimmed {document, removed_steps, bytes}`, `command.catalog_changed {fingerprint}`,
 `command.applied {invocation, name, status, frame}` (sur abonnement explicite, volume
 élevé), `job.progress`, `job.finished`, `confirmation.requested`, `confirmation.resolved`,
 `link.connected`, `link.disconnected`, `event.gap`.
@@ -1298,7 +1408,7 @@ colonne de gauche remplacent ceux, provisoires, de `core.md` §9 (correspondance
 | `project.create`, `project.module.add`, `project.module.remove`, `project.module.suggest` (modules pris inutiles, modules manquants), `project.module.generate` (écrit la liste des modules du jeu), `project.module.check` (la liste correspond au manifeste ; l'annuaire n'est pas périmé ; un domaine par module), `project.module.export_catalog`, `project.module.check_presence` (un exécutable ne contient que les modules choisis) ; sujets `project.created`, `project.module.changed` | **l'outil `t3dd`** : ces commandes travaillent sur les fichiers d'un projet, avec ou sans hôte, dans le dépôt d'un jeu comme dans celui du moteur ; leur logique est spécifiée par `core.md` | `add`, `remove`, `generate`, `create`, `export_catalog` : `persist` ; `check`, `check_presence`, `suggest` : `observe` |
 | `task.*` (`task.thread.list`, `task.worker.list`…) et les codes du domaine `task` (`task.access_conflict`, `task.graph_cycle`…) | `t3dd_tasks` lui-même (`ordonnanceur.md`) : il dépend de `t3dd_command` et de ses macros, sans cycle puisque `t3dd_command` ne dépend pas de lui | ses codes entrent dans la liste fermée par sa déclaration |
 | `entity.*`, `component.*`, `world.*`, `system.*` | `ecs.md` | — |
-| `scene.*`, `history.*` | `scene.md` | annulation par document |
+| `scene.*` | le **module** `scene` (`t3dd_scene`), sous réserve de la réponse du mainteneur à la question 1 de `scene.md` (tour d'accord final, point 11) ; s'il reste au socle, rien ne change ici que la colonne « socle ou module » | ses pas d'annulation passent par l'historique générique (§3.8.2) |
 | `frame.status`, `frame.pause`, `frame.resume`, `frame.step`, `frame.wait`, `frame.history.read`, `frame.track.list`, `frame.track.describe`, `frame.idle.check` | `t3dd_frame` (`frame.md` §9) | la cadence du pas n'est pas une commande : c'est le réglage `frame.sim.rate_hz` (`setting.set`) |
 | `setting.*` (dont `setting.file.reload`), `scene.setting.*` ; sujet `setting.changed` | `t3dd_settings` (`reglages.md`), domaine `setting` du socle ; `scene.setting.*` dans le domaine `scene` | §3.11 ; les réglages globaux ont `scope = global` |
 | `dev.*` | `xtask` (amendement de `workspace.md`) | §3.14 ; propres au dépôt du moteur |
@@ -1311,8 +1421,9 @@ colonne de gauche remplacent ceux, provisoires, de `core.md` §9 (correspondance
   domaine d'un module est son nom. Domaines du socle : `command`, `job`, `event`,
   `session`, `script`, `gesture`, `confirmation`, `module`, `journal`, `memory`, `error`,
   `name`, `engine`, `profiling`, `task` (possédé par `t3dd_tasks`), `entity`, `component`,
-  `world`, `system`, `scene`, `history`, `frame`, `setting` (possédé par `t3dd_settings`),
-  `ids`. Domaines de l'outil `t3dd` : `project`, `mcp`, `utcp`, `http`, `cli`.
+  `world`, `system`, `history` (possédé par `t3dd_command`), `frame`, `setting` (possédé
+  par `t3dd_settings`), `ids`. Le domaine `scene` appartient au module `scene` (sous
+  réserve de la réponse du mainteneur, ci-dessus). Domaines de l'outil `t3dd` : `project`, `mcp`, `utcp`, `http`, `cli`.
   Domaine de l'outillage du dépôt : `dev`.
 - **Sous-domaine ou verbe et objet** : un sous-domaine quand l'objet est une collection
   ou une chose qui a plusieurs verbes (`memory.pressure.get`, `memory.pressure.simulate` ;
@@ -1323,7 +1434,8 @@ colonne de gauche remplacent ceux, provisoires, de `core.md` §9 (correspondance
   (poser une valeur), `create`, `destroy`, `add`, `remove` (appartenance à une
   collection), `open`, `close`, `save`, `save_as`, `run`, `stop`, `pause`, `resume`,
   `step`, `wait`, `cancel`, `enable`, `disable`, `export`, `import`, `generate` (écrire un
-  fichier dérivé), `reload` (relire depuis le disque et appliquer), `diff`, `migrate`,
+  fichier dérivé), `reload` (relire depuis le disque et appliquer), `undo` (défaire un pas
+  d'annulation), `redo` (le refaire), `diff`, `migrate`,
   `validate`, `check`, `measure`, `trim` (rendre de la
   mémoire gardée), `clear` (vider), `simulate`, `suggest`, `subscribe`, `unsubscribe`,
   `approve`, `reject`, `status`, `info`. La liste ne s'allonge que par amendement de ce
@@ -1337,49 +1449,55 @@ colonne de gauche remplacent ceux, provisoires, de `core.md` §9 (correspondance
 
 ### 9.4 Réglages
 
-Déclarés par le mécanisme de `reglages.md` (§3.3 de ce design-là) : la colonne « Portée »
-donne les **sources** où une valeur peut être posée (défaut, projet, plateforme, scène,
-utilisateur, session) et l'**écrivain** (`author` ou `player`) ; la colonne « Prise
-d'effet » emploie ses mots (`next_boundary`, `reload(<cible>)` avec sa raison). Les
-réglages de l'outil `t3dd` (domaines `http`, `mcp`, `utcp`, `cli`) vivent dans l'outil, qui
-lie `t3dd_settings` avec ses propres sources (défaut, utilisateur, session). Aucun défaut
-ici ne dépend du matériel (DEC-105) : le seul qui en dépendait, le budget de la frontière,
-est maintenant une fraction du pas.
+Déclarés par le mécanisme de `reglages.md` §3.3, dans sa forme finale (tour d'accord, point
+8). « Défaut » donne la valeur, puis `machine = none` (la bonne valeur ne dépend pas de la
+machine, DEC-105) ou un défaut `derived(fonction, reads = [faits])` ; puis l'origine.
+« Portée » donne la portée du réglage (`global`, ou `track` : une valeur par monde), les
+**sources** où une valeur peut être posée (défaut, projet, plateforme, scène, utilisateur,
+session) et l'**écrivain** (`author` ou `player`). « Prise d'effet » emploie ses mots
+(`next_boundary`, `reload(<cible>)` avec sa raison). Les réglages de l'outil `t3dd`
+(domaines `http`, `mcp`, `utcp`, `cli`) vivent dans l'outil, qui lie `t3dd_settings` avec
+ses propres sources (défaut, utilisateur, session). **Aucun réglage de ce design ne
+dépend du matériel** : le budget de la frontière est une fraction du pas, les deux dossiers
+par défaut sont des faits du système d'exploitation, pas du matériel ; aucun n'est
+`simulation` (aucun ne change le résultat d'une simulation).
 
 | Réglage | Type | Défaut, et d'où il vient | Bornes | Unité | Portée | Prise d'effet | Valeur par niveau de rendu |
 |---------|------|--------------------------|--------|-------|--------|:---:|----------------------------|
-| `command.boundary_budget_permille` | entier | 30 (3 % de la durée d'un pas) : `reasoning` — laisse 97 % du pas aux systèmes ; `to_measure: bench/commandes-latence` ; 0 = sans limite (hôte de CI) | 0 à 1 000 | ‰ du pas | projet, plateforme, session ; `author` | `next_boundary` | — |
-| `command.inbound_capacity` | entier | 1 024 appels par piste : `reasoning` (une rafale d'agent de quelques centaines d'appels tient) ; `to_measure` | 16 à 65 536 | appels | projet, plateforme ; `author` | `reload(resource("track_command_queue"))` : la file d'une piste est allouée à sa création | — |
-| `command.outbound_capacity` | entier | 1 024 enveloppes : même raison | 16 à 65 536 | enveloppes | projet, plateforme ; `author` | `reload(module)` de `link` : la file est allouée à son démarrage | — |
-| `job.wait_max_ms` | entier | 50 000 : `trillion3d: trillion3d-actions-et-mcp.md §3.6` (attente sous un délai de transport de 60 s) | 0 à 3 599 000, et sous `cli.call_timeout_ms` − 1 000 (vérifié par `check`) | ms | projet, utilisateur, session ; `author` | `next_boundary` | — |
-| `job.finished_kept` | entier | 20 : `trillion3d: même section` | 0 à 4 096 | travaux par piste | projet ; `author` | `next_boundary` | — |
-| `event.ring_capacity` | entier | 1 024 enregistrements par sujet : `reasoning` (quelques secondes d'événements fréquents) ; `to_measure` | 64 à 1 048 576 | enregistrements | projet, plateforme ; `author` | `next_boundary` (anneaux créés ensuite) | — |
-| `event.max_subscriptions` | entier | 64 : `reasoning` | 1 à 4 096 | abonnements | projet ; `author` | `next_boundary` | — |
-| `session.calls_capacity` | entier | 4 096 appels par piste : `reasoning` | 0 à 1 048 576 | appels | projet, utilisateur ; `author` | `reload(resource("call_record"))` : l'anneau est alloué au premier appel | — |
-| `session.calls_file` | chemin ou vide | vide : `reasoning` (pas de copie sur disque sans demande) | — | — | utilisateur, session ; `author` | `next_boundary` | — |
-| `link.socket_dir` | chemin | `from_fact` : le dossier d'exécution propre à l'utilisateur (`$TMPDIR` sous macOS, `$XDG_RUNTIME_DIR` sous Linux) | — | — | utilisateur ; `author` | `reload(module)` | — |
-| `link.max_connections` | entier | 4 : `reasoning` (l'outil `t3dd`, qui rassemble les agents, plus trois appels directs) ; au-delà, `busy` | 1 à 64 | connexions | projet, utilisateur, session ; `author` | `next_boundary` (connexions suivantes) | — |
-| `link.thread_stack_bytes` | entier | 128 Kio : `to_measure` (le plus haut niveau de pile relevé, doublé) | 16 Kio à 8 Mio | octets | projet ; `author` | `reload(module)` | — |
-| `link.thread_class` | choix | `economy` : `reasoning` (ne réclame pas un cœur performance au repos ; laisse passer le thread du jeu sur une petite machine) | classes d'`ordonnanceur.md` | — | projet, plateforme ; `author` | `reload(module)` | — |
-| `link.max_message_bytes` | entier | 64 Mio : `trillion3d: trillion3d-actions-et-mcp.md §6.3` | 64 Kio à 1 Gio | octets | projet ; `author` | `next_boundary` | — |
-| `link.request_keys_kept` | entier | 256 : `reasoning` | 0 à 65 536 | clés | projet ; `author` | `next_boundary` | — |
-| `link.grants` | ensemble de portées | `observe, control, edit, persist` : `reasoning` (§3.9.2) | portées sauf `approve` | — | utilisateur, session ; `author` | `next_boundary` (connexions suivantes) | — |
-| `link.confirm_classes` | ensemble de classes | `destroy, external` : `reasoning` | classes | — | utilisateur, session ; `author` | `next_boundary` | — |
-| `http.port` | entier | 0 (choisi au lancement, écrit dans le fichier d'annonce) | 0 à 65 535 | — | utilisateur, session ; `author` | `reload(host)` de l'outil | — |
-| `http.allowed_origins` | liste | vide : toute requête de navigateur refusée | origines | — | utilisateur ; `author` | `next_boundary` | — |
-| `http.max_requests_per_s` | entier | 200 par connexion : `reasoning` | 1 à 100 000 | requêtes/s | utilisateur ; `author` | `next_boundary` | — |
-| `http.confirm_classes`, `mcp.confirm_classes` | ensemble de classes | `destroy, external` | classes | — | utilisateur, session ; `author` | `next_boundary` | — |
-| `mcp.exposure` | choix | `search` (§3.12.2) | `search`, `domains`, `all` | — | utilisateur, projet ; `author` | `next_boundary` (liste suivante) | — |
-| `mcp.pinned` | liste de noms | `session.info`, `command.list`, `command.search`, `command.describe`, `command.call`, `event.read`, `job.wait` | noms du catalogue | — | utilisateur, projet ; `author` | `next_boundary` | — |
-| `mcp.domains` | liste | vide | domaines du catalogue | — | utilisateur, projet ; `author` | `next_boundary` | — |
-| `mcp.list_ttl_ms` | entier | 3 600 000 : `reasoning` (le catalogue ne change qu'au rechargement à chaud, qui notifie) | 0 à 86 400 000 | ms | utilisateur ; `author` | `next_boundary` | — |
-| `mcp.text_mirror` | choix | `json` : `standard: MCP 2026-07-28, « Structured Content »` | `json`, `summary`, `none` | — | utilisateur ; `author` | `next_boundary` | — |
-| `utcp.templates` | ensemble | `cli` ; plus `http` quand HTTP est allumé | `cli`, `http`, `sse` | — | utilisateur ; `author` | `reload(host)` de l'outil | — |
-| `cli.output` | choix | `auto` (JSON hors terminal, humain sinon) | `auto`, `json`, `human` | — | utilisateur, session ; `author` | `next_boundary` | — |
-| `cli.color` | choix | `auto` | `auto`, `always`, `never` | — | utilisateur, session ; `author` | `next_boundary` | — |
-| `cli.call_timeout_ms` | entier | 60 000 : `trillion3d: trillion3d-actions-et-mcp.md §3.6` | 1 000 à 3 600 000 | ms | utilisateur, session ; `author` | `next_boundary` | — |
-| `cli.catalog_cache_dir` | chemin | `from_fact` : le dossier de cache de l'utilisateur | — | — | utilisateur ; `author` | `next_boundary` | — |
-| `script.stop_on_error` | booléen | vrai : `reasoning` | — | — | session ; `author` | `next_boundary` | — |
+| `command.boundary_budget_permille` | entier | 30, `machine = none` ; `reasoning` : 3 % de la durée d'un pas, 97 % laissés aux systèmes ; `to_measure: bench/commandes-latence` ; 0 = sans limite (hôte de CI) | 0 à 1 000 | ‰ du pas | `track` ; projet, plateforme, session ; `author` | `next_boundary` | — |
+| `command.inbound_capacity` | entier | 1 024, `machine = none` ; `reasoning` (une rafale d'agent de quelques centaines d'appels tient) ; `to_measure` | 16 à 65 536 | appels par piste | `global` ; projet, plateforme ; `author` | `reload(resource("track_command_queue"))` : la file d'une piste est allouée à sa création | — |
+| `command.outbound_capacity` | entier | 1 024, `machine = none` ; même raison | 16 à 65 536 | enveloppes | `global` ; projet, plateforme ; `author` | `reload(module)` de `link` : la file est allouée à son démarrage | — |
+| `job.wait_max_ms` | entier | 50 000, `machine = none` ; `trillion3d: trillion3d-actions-et-mcp.md §3.6` (attente sous un délai de transport de 60 s) | 0 à 3 599 000, et sous `cli.call_timeout_ms` − 1 000 (vérifié par `check`) | ms | `global` ; projet, utilisateur, session ; `author` | `next_boundary` | — |
+| `job.finished_kept` | entier | 20, `machine = none` ; `trillion3d: même section` | 0 à 4 096 | travaux par piste | `global` ; projet ; `author` | `next_boundary` | — |
+| `event.ring_capacity` | entier | 1 024, `machine = none` ; `reasoning` (quelques secondes d'événements fréquents) ; `to_measure` | 64 à 1 048 576 | enregistrements par sujet | `global` ; projet, plateforme ; `author` | `next_boundary` (anneaux créés ensuite) | — |
+| `event.max_subscriptions` | entier | 64, `machine = none` ; `reasoning` | 1 à 4 096 | abonnements | `global` ; projet ; `author` | `next_boundary` | — |
+| `history.max_steps` | entier | 1 000, `machine = none` ; `reasoning` (la vraie borne est en octets ; repris de `scene.md`) | 1 à 1 000 000 | pas par document | `global` ; projet, utilisateur, session ; `author` | `next_boundary` | — |
+| `history.max_bytes` | entier | 64 Mio, `machine = none` ; `to_measure: bench/scene-document` (repris de `scene.md`) | 1 Mio à 16 Gio | octets par document | `global` ; projet, utilisateur, session ; `author` | `next_boundary` | — |
+| `session.calls_capacity` | entier | 4 096, `machine = none` ; `reasoning` | 0 à 1 048 576 | appels par piste | `global` ; projet, utilisateur ; `author` | `reload(resource("call_record"))` : l'anneau est alloué au premier appel | — |
+| `session.calls_file` | chemin ou vide | vide, `machine = none` ; `reasoning` (pas de copie sur disque sans demande) | — | — | `global` ; utilisateur, session ; `author` | `next_boundary` | — |
+| `link.socket_dir` | chemin | `derived(user_runtime_dir, reads = ["os.user_runtime_dir"])` : le dossier d'exécution propre à l'utilisateur (`$TMPDIR` sous macOS, `$XDG_RUNTIME_DIR` sous Linux) ; `fact` | — | — | `global` ; utilisateur ; `author` | `reload(module)` | — |
+| `link.max_connections` | entier | 4, `machine = none` ; `reasoning` (l'outil `t3dd`, qui rassemble les agents, plus trois appels directs) ; au-delà, `busy` | 1 à 64 | connexions | `global` ; projet, utilisateur, session ; `author` | `next_boundary` (connexions suivantes) | — |
+| `link.thread_stack_bytes` | entier | 128 Kio, `machine = none` ; `to_measure` (le plus haut niveau de pile relevé, doublé) | 16 Kio à 8 Mio | octets | `global` ; projet ; `author` | `reload(module)` | — |
+| `link.thread_class` | choix | `economy`, `machine = none` ; `reasoning` (ne réclame pas un cœur performance au repos ; laisse passer le thread du jeu sur une petite machine) | classes d'`ordonnanceur.md` | — | `global` ; projet, plateforme ; `author` | `reload(module)` | — |
+| `link.max_message_bytes` | entier | 64 Mio, `machine = none` ; `trillion3d: trillion3d-actions-et-mcp.md §6.3` | 64 Kio à 1 Gio | octets | `global` ; projet ; `author` | `next_boundary` | — |
+| `link.request_keys_kept` | entier | 256, `machine = none` ; `reasoning` | 0 à 65 536 | clés | `global` ; projet ; `author` | `next_boundary` | — |
+| `link.grants` | ensemble de portées | `observe, control, edit, persist`, `machine = none` ; `reasoning` (§3.9.2) | portées sauf `approve` | — | `global` ; utilisateur, session ; `author` | `next_boundary` (connexions suivantes) | — |
+| `link.confirm_classes` | ensemble de classes | `destroy, external`, `machine = none` ; `reasoning` | classes | — | `global` ; utilisateur, session ; `author` | `next_boundary` | — |
+| `http.port` | entier | 0 (choisi au lancement, écrit dans le fichier d'annonce), `machine = none` | 0 à 65 535 | — | `global` ; utilisateur, session ; `author` | `reload(host)` de l'outil | — |
+| `http.allowed_origins` | liste | vide, `machine = none` : toute requête de navigateur refusée | origines | — | `global` ; utilisateur ; `author` | `next_boundary` | — |
+| `http.max_requests_per_s` | entier | 200 par connexion, `machine = none` ; `reasoning` | 1 à 100 000 | requêtes/s | `global` ; utilisateur ; `author` | `next_boundary` | — |
+| `http.confirm_classes`, `mcp.confirm_classes` | ensemble de classes | `destroy, external`, `machine = none` | classes | — | `global` ; utilisateur, session ; `author` | `next_boundary` | — |
+| `mcp.exposure` | choix | `search`, `machine = none` (§3.12.2) | `search`, `domains`, `all` | — | `global` ; utilisateur, projet ; `author` | `next_boundary` (liste suivante) | — |
+| `mcp.pinned` | liste de noms | `session.info`, `command.list`, `command.search`, `command.describe`, `command.call`, `event.read`, `job.wait`, `machine = none` | noms du catalogue | — | `global` ; utilisateur, projet ; `author` | `next_boundary` | — |
+| `mcp.domains` | liste | vide, `machine = none` | domaines du catalogue | — | `global` ; utilisateur, projet ; `author` | `next_boundary` | — |
+| `mcp.list_ttl_ms` | entier | 3 600 000, `machine = none` ; `reasoning` (le catalogue ne change qu'au rechargement à chaud, qui notifie) | 0 à 86 400 000 | ms | `global` ; utilisateur ; `author` | `next_boundary` | — |
+| `mcp.text_mirror` | choix | `json`, `machine = none` ; `standard: MCP 2026-07-28, « Structured Content »` | `json`, `summary`, `none` | — | `global` ; utilisateur ; `author` | `next_boundary` | — |
+| `utcp.templates` | ensemble | `cli`, plus `http` quand HTTP est allumé, `machine = none` | `cli`, `http`, `sse` | — | `global` ; utilisateur ; `author` | `reload(host)` de l'outil | — |
+| `cli.output` | choix | `auto` (JSON hors terminal, humain sinon), `machine = none` | `auto`, `json`, `human` | — | `global` ; utilisateur, session ; `author` | `next_boundary` | — |
+| `cli.color` | choix | `auto`, `machine = none` | `auto`, `always`, `never` | — | `global` ; utilisateur, session ; `author` | `next_boundary` | — |
+| `cli.call_timeout_ms` | entier | 60 000, `machine = none` ; `trillion3d: trillion3d-actions-et-mcp.md §3.6` | 1 000 à 3 600 000 | ms | `global` ; utilisateur, session ; `author` | `next_boundary` | — |
+| `cli.catalog_cache_dir` | chemin | `derived(user_cache_dir, reads = ["os.user_cache_dir"])` ; `fact` | — | — | `global` ; utilisateur ; `author` | `next_boundary` | — |
+| `script.stop_on_error` | booléen | vrai, `machine = none` ; `reasoning` | — | — | `global` ; session ; `author` | `next_boundary` | — |
 
 **Pas de `link.enabled`.** L'état du module au lancement est le réglage de `core.md`,
 `module.link.initial_state`, dont le défaut est `by_host(development = on, shipped = off)`
@@ -1502,7 +1620,7 @@ suites de conformité en CI), `getrandom` (éprouvée, interface sûre).
 | Coût, latence, réveil | budgets de §6 : frontière vide, routage, réveil, `describe`, gel du catalogue, allers-retours `immediate` et `frame_boundary`, rafale de 1 000 appels | `bench/commandes-latence` (annoncé, après implémentation) | budgets §6 |
 | Threads | hôte avec module `link` éteint : aucun thread de plus ; allumé : ceux de la forme retenue, pas un de plus (A : 2 + connexions ouvertes ; B, C : 1) | `no_link_thread_when_off`, `link_threads_match_form` | exact |
 | Module pris, éteint : ne coûte rien (DEC-101) | `link` éteint : aucune allocation du module, aucun thread, aucune socket ; poids de `p1-simulation` avec et sans le module ; présence vérifiée par `project.module.check_presence` | tests ci-dessus ; mesure de taille dans le rapport de P1 ; `bench/build-application` en P7 | rien éteint ; poids publié |
-| Plusieurs pistes | deux pistes dont les frontières tournent en même temps, chacune avec des commandes d'écriture, des lectures, un travail de fond et des émissions d'événements ; puis une commande globale | `tracks_boundaries_share_nothing` (aucune donnée écrite par deux frontières ; ordre `(piste, pas, rang)` respecté ; la commande globale s'exécute au point de service, pas dans une frontière) | exact |
+| Plusieurs pistes | deux pistes dont les frontières tournent en même temps, chacune avec des commandes d'écriture, des lectures, un travail de fond et des émissions d'événements ; puis une commande globale | `tracks_boundaries_share_nothing` (aucune donnée écrite par deux frontières ; ordre `(piste, pas, rang)` respecté ; la commande globale s'exécute dans le lot de service, sur un worker, pas dans une frontière ni sur le conducteur) | exact |
 | Lectures en parallèle à la frontière | une frontière avec 0, 1 et 64 lectures | `bench/commandes-latence`, partie « frontière » | plan nul ≤ 20 ns ; 64 lectures plus rapides qu'en série dès 2 participants |
 | Lecture des arguments par la réflexion | arguments de 5 champs et de 1 Kio, contre le témoin `serde` dérivé | `bench/commandes-latence`, partie « lecture » | ≤ 20 µs pour 1 Kio ; ≤ 2 µs d'écart pour 5 champs |
 | Forme du point d'entrée | bancs préparatoires (réveil, socket, compilation et taille) sur les trois formes | `prep-commandes-reveil`, `prep-commandes-socket`, `prep-commandes-compilation` | la plus légère qui tient les budgets de §6 |
@@ -1560,8 +1678,9 @@ initial par profil) et annuaire, `IdSource` et `ids.session_seed`, `UtcTime`, jo
 (numéro au rangement, lecture sans verrou partagé avec la frame, crochet du service),
 `ErrorCode` et message sans allocation, comptage par thread (`allocation-counter`),
 `ModuleDeclarations::commands`. Le seul point qu'il laissait ouvert, **où vivent les
-arguments de `CommandSender`**, est tranché ici comme `frame.md` le propose : un
-`FrameBuffer` par système et par voie (§4, §6), plus aucune arène de frame.
+arguments de `CommandSender`**, est tranché au tour d'accord final (point 5) : ils voyagent
+dans le paramètre `Deferred` d'`ecs.md`, avec la clé d'ordre des changements différés
+(§4, §6) ; plus aucune arène de frame.
 
 Ce que ce design attend encore du socle : `SequencedRing` (un écrivain, lecteurs sans
 verrou) pour les anneaux des sujets et le relevé des appels ; `BoundedQueue` pour les
@@ -1574,13 +1693,13 @@ files ; `SessionCounter` pour les compteurs d'invocation par source (§3.15) ;
 
 | # | Demande | Réponse |
 |:---:|---------|---------|
-| 1 | frontière = étape 1 du pas, dans le lot ; en pause, lot à zéro pas | acceptée (§5) ; l'étape 1 devient deux nœuds, écriture exclusive puis lecture partagée `[à accorder]` |
+| 1 | frontière = étape 1 du pas, dans le lot ; en pause, lot à zéro pas | acceptée (§5) : nœud exclusif « frontière et horloge », puis nœud parallèle « lectures de la frontière », dans le graphe du pas fixé au tour d'accord final |
 | 2 | `WakeHandle::wake()` comme poignée de réveil | acceptée |
 | 3 | `applied_at_tick`, `BoundaryInput { tick, track }` | acceptée (§3.5.2, §4) |
 | 4 | budget pour les seules commandes des surfaces | acceptée (§5) ; le budget devient une fraction du pas (DEC-105) |
-| 5 | `CommandSender` = paramètre de système avec un `FrameBuffer` par système et par voie | acceptée (§4, §6) |
-| 6 | une commande nomme sa piste ; les globales acceptées à la piste principale, exécutées au point de service | acceptée (§3.15) |
-| 7 | un script rejoué remet chaque appel à son pas | acceptée (§3.8.2) |
+| 5 | `CommandSender` = paramètre de système avec un `FrameBuffer` par système et par voie | acceptée dans la forme du tour final : le paramètre `Deferred` d'`ecs.md` (§4, §6) |
+| 6 | une commande nomme sa piste ; les globales acceptées à la piste principale, exécutées au point de service | acceptée (§3.15), dans la forme du tour d'accord final : exécutées dans le lot de service, sur les workers |
+| 7 | un script rejoué remet chaque appel à son pas | acceptée (§3.8.3) |
 | 8 | `frame.set_fixed_step` remplacé par `frame.sim.rate_hz` | acceptée (§9.2) |
 
 **`ordonnanceur.md` (§13, six points).**
@@ -1590,20 +1709,20 @@ files ; `SessionCounter` pour les compteurs d'invocation par source (§3.15) ;
 | 1 | `BackgroundRunner` implémenté par `JobRunner` ; `JobTask` porte la fermeture, l'annulation, la progression ; `should_yield` | acceptée (§5) |
 | 2 | threads `t3dd-link-*` par `spawn_dedicated` (`Economy`, pile), un par connexion en forme A, bornés par `tasks.max_dedicated_threads` | acceptée (§5, §9.4 `link.thread_class`, `link.thread_stack_bytes`) ; `link.max_connections` + 2 doit rester sous `tasks.max_dedicated_threads` (vérifié au démarrage du module) |
 | 3 | réveil de la boucle en pause par `WakeHandle` | acceptée |
-| 4 | `CommandSender` dans un `FrameBuffer` (`WorkerLocal` proposé) | tranché par `frame.md` : un tampon **par système et par voie**, pas par participant (l'ordre de vidage doit être déterministe) ; `WorkerLocal` n'est pas employé ici |
+| 4 | `CommandSender` dans un `FrameBuffer` (`WorkerLocal` proposé) | tranché au tour final : le paramètre `Deferred` d'`ecs.md`, une voie par participant avec une clé d'ordre déterministe ; `WorkerLocal` n'est pas employé ici |
 | 5 | `t3dd_tasks` dépend de `t3dd_command` pour déclarer `task.*` | acceptée (§9.2) : `t3dd_command` ne dépend d'aucune crate de couche 1 qui déclare des commandes, donc pas de cycle |
 | 6 | ses codes du domaine `task` dans la liste fermée | acceptée : déclarés par `t3dd_tasks` avec ses commandes |
-| — | la frontière en nœud exclusif, les lectures en nœud partagé dont le plan vient de la file | `[à accorder]` (§5) |
+| — | la frontière en nœud exclusif, les lectures en nœud parallèle | acceptée : `NodeKind::Exclusive` (`ExclusiveTask`, `&mut` sur l'entrée) puis `NodeKind::Parallel` (`FrameTask`, `WorldCells` tenues depuis la construction) (§5) ; le coût de la barrière attend sa mesure (`bench/ordonnanceur`) |
 
 **`ecs.md` (§13, six points).**
 
 | # | Demande | Réponse |
 |:---:|---------|---------|
-| 1 | `WorldAccess` défini dans `t3dd_command`, conversion vers `Any` ; lectures parallèles sur `&World`, écritures en série | acceptée (§4) ; les lectures parallèles passent par le nœud de lecture partagé (§5) |
+| 1 | `WorldAccess` défini dans `t3dd_command`, conversion vers `Any` ; lectures parallèles sur `&World`, écritures en série | acceptée (§4) pour le nœud exclusif ; les lectures parallèles passent par le nœud parallèle, qui tient `WorldCells` et emprunte ses blocs (§5), pas par `&World` |
 | 2 | le rédacteur de schémas lit `TypeDesc` et `FieldDesc` ; documentation au niveau « textes » seulement | acceptée (§3.3.1) |
-| 3 | une seule source des noms : lecture par la réflexion (voie a) ou `serde` à côté (voie b) | **troisième forme retenue** : `serde_json` comme lecteur, piloté par la réflexion, sans dérivation `serde` sur nos types (§3.3.1) `[à accorder : la valeur de départ d'un type et `field_mut` par rang pour tout type d'argument]` |
+| 3 | une seule source des noms : lecture par la réflexion (voie a) ou `serde` à côté (voie b) | tranché au tour final (point 6) : `ReflectSeed` et `ReflectSer` dans `t3dd_reflect`, `serde_json` dessous ; `TypeDesc::default_value` exigée, refus à l'enregistrement (§3.3.1) |
 | 4 | niveau « textes » dans un jeu livré : choix du projet, le catalogue le dit | acceptée (§3.3.1, question 6) |
-| 5 | `control` pour le monde vivant, `edit` pour `scene.*` ; `ObjectRef` résolu par `World::find_stable` ou par `scene.md` | acceptée pour les classes ; la forme d'`ObjectRef` `[à accorder avec scene.md]` |
+| 5 | `control` pour le monde vivant, `edit` pour `scene.*` ; `ObjectRef` résolu par `World::find_stable` ou par `scene.md` | acceptée ; formes d'`ObjectRef` de `scene.md` §3.8, reprises en §3.8.4 |
 | 6 | commandes `alloc_free` de l'ECS : `system.enable`, `system.disable`, `component.enable`, `component.disable` sur une entité | acceptée : elles entrent dans `boundary_allocates_nothing` |
 
 **`reglages.md` (§13, huit points).**
@@ -1611,7 +1730,7 @@ files ; `SessionCounter` pour les compteurs d'invocation par source (§3.15) ;
 | # | Demande | Réponse |
 |:---:|---------|---------|
 | 1 | domaine `setting` du socle, possédé par `t3dd_settings` ; `scene.setting.*` dans `scene` | acceptée (§9.3) |
-| 2 | un gestionnaire `control` ou `persist` atteint `&mut SettingsRegistry` et le publieur par l'accès au monde (ressource) | acceptée : par `WorldAccess::resource_mut` ; les écritures de réglages globaux sont `scope = global` et passent au point de service (§3.15) `[à accorder avec ecs.md]` |
+| 2 | un gestionnaire `control` ou `persist` atteint `&mut SettingsRegistry` et le publieur | acceptée dans la forme du tour final : les écritures de réglages sont `scope = global`, exécutées par la tâche de réglages du lot de service, seule à écrire le registre (§3.15) ; un système ne peut pas en envoyer une (refus à la compilation, et `not_sendable_from_system` sur les chemins dynamiques, §3.5.3, §4) ; l'enveloppe d'une écriture de réglage porte le numéro de version du registre (champ `warnings`/`result` défini par `reglages.md`) |
 | 3 | verbe `reload` | accepté (§9.3) |
 | 4 | avertissements typés `setting.masked`, `setting.clamped`, `setting.module_off`, `setting.pending_reload`, `setting.lost_at_close`, `setting.module_absent_kept`, `setting.profile_replaced` | acceptée : `warnings` de l'enveloppe porte des codes `domaine.raison`, déclarés comme les codes d'erreur, dans la même liste fermée |
 | 5 | mots-clés `x-t3dd-*` au rédacteur de schémas ; schéma des réglages construit une fois, en cache par empreinte | acceptée (§3.3.1) |
@@ -1621,21 +1740,37 @@ files ; `SessionCounter` pour les compteurs d'invocation par source (§3.15) ;
 
 **`core.md`.** Tout est accordé (ci-dessus).
 
-### Attendu des autres designs de P1
+**`scene.md` (§13, sept points).**
 
-- `scene.md` (en rédaction) : `StepSink` et `UndoEntry` (§3.8.1), la forme textuelle
-  d'`ObjectRef`, la source d'identifiants d'un document, l'historique propre à la piste qui
-  tient le document (§3.15), l'édition pure qui sert le plan d'un essai à blanc
-  `[à accorder avec scene.md]`.
-- `ordonnanceur.md` : le nœud exclusif d'écriture et le nœud de lecture partagé (§5).
-- `ecs.md` : la valeur de départ d'un type et `field_mut` par rang (§3.3.1) ; le paramètre
-  de système qui porte `CommandSender`.
-- `frame.md` : l'étape 1 du pas en deux nœuds.
+| # | Demande | Réponse |
+|:---:|---------|---------|
+| 1 | `StepSink`, `UndoEntry`, la pile par document générique et `history.*` dans `t3dd_command` | acceptée (§3.8.2, tour final point 10) : la forme d'`UndoEntry` est la sienne (§4 de `scene.md`), plus `DocumentAccess`, `RecordedStep` et `NoDocuments` |
+| 2 | le domaine `scene` au module `scene` | acceptée sous réserve de la réponse du mainteneur à la question 1 de `scene.md` (§9.2, §9.3) |
+| 3 | les verbes `undo`, `redo` | acceptée (§9.3) |
+| 4 | `EditCtx` : source d'identifiants du contexte, état du module, monde de la piste visée, geste ouvert | acceptée (§3.8.1) ; l'état du module est une ressource du monde de la piste |
+| 5 | une commande de fond dont la fin passe par la frontière et le lot de service avant de répondre | acceptée (§3.7.1, « suite interne ») |
+| 6 | un `StepSink` vide sans module de documents | acceptée : `NoDocuments` (§3.8.2) |
+| 7 | `expect_revision` et `expect_objects`, généraux pour toute commande `edit` | acceptée : champs de l'enveloppe d'appel, vérifiés par `DocumentAccess::check_expectations` (§3.8.2) |
+| — | formes textuelles d'`ObjectRef` | acceptées telles quelles (§3.8.4) |
+
+### Ce qui reste `[à accorder]`, et ce que chacun attend
+
+| Point | Attend |
+|-------|--------|
+| la forme du point d'entrée de l'hôte (§3.1.1) | une **mesure** : bancs préparatoires `prep-commandes-reveil`, `prep-commandes-socket`, `prep-commandes-compilation` |
+| le coût de la barrière du nœud exclusif et du nœud de lecture (§5) | une **mesure** : `bench/ordonnanceur` (« barrière ») et `bench/commandes-latence` (« frontière ») |
+| la latence de la lecture des arguments par la réflexion (§3.3.1) | une **mesure** : `bench/commandes-latence` (« lecture »), banc annoncé |
+| le domaine `scene` au module `scene` (§9.2, §9.3) | une **réponse du mainteneur** : question 1 de `scene.md` |
+| un système ne peut pas écrire un réglage (§4, §3.5.3) | une **réponse du mainteneur** : question 6 de `reglages.md` ; ce design applique déjà le refus |
+| la ligne « document de scène » de §3.15 | le texte de `scene.md`, demandé dans ce même tour ; ce design y a écrit la règle qu'il lui propose |
 
 ### Questions pour le mainteneur
 
 Formulées comme des choix, la recommandation en premier, avec ce que le choix change pour
 l'auteur d'un jeu.
+Deux réponses attendues par ce design sont posées ailleurs : le module `scene` (question 1
+de `scene.md`) et le refus d'une écriture de réglage par un système (question 6 de
+`reglages.md`).
 
 1. **Vérifier que nos serveurs MCP et UTCP s'entendent avec les outils de référence**,
    qui ne sont pas en Rust (suite de conformité MCP en TypeScript, bibliothèque UTCP de
@@ -1703,10 +1838,11 @@ l'auteur d'un jeu.
   machine de référence (DEC-105).
 - Le coût du nœud de lecture partagé (« 10 à 20 ns » pour un plan nul) est l'ordre de
   grandeur de l'essai d'`ordonnanceur.md`, fait sur une machine chargée : pas une mesure.
-- La lecture des arguments par la réflexion n'a pas été essayée : elle dépend de la forme
-  finale de `t3dd_reflect` (valeur de départ, `field_mut` par rang).
-- `scene.md` n'est pas encore écrit : `ObjectRef`, `StepSink`, `UndoEntry` et la source
-  d'identifiants d'un document restent à accorder.
+- La lecture des arguments par `ReflectSeed` (dans `t3dd_reflect`) n'a pas été essayée.
+- `scene.md` est en première passe : la ligne « document de scène » de §3.15 est la règle
+  que ce design lui propose, pas encore la sienne.
+- La forme d'`ExclusiveTask` et de `FrameTask` est lue dans `ordonnanceur.md` (`7a8bf74`),
+  non essayée avec une frontière de commandes.
 - Que `nix::unistd::getpeereid` (ou `peer_cred` de `tokio`) rende l'identifiant
   d'utilisateur du pair sous macOS 27 : documenté, non essayé.
 - Le source de `Thread::unpark` a été lu au commit de la toolchain 1.99.1 ; son coût réel
