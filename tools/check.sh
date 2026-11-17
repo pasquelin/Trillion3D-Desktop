@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # Every check of the workspace, in one place: what a lot passes before its merge is
-# what the CI runs at each gate. The CI calls this script step by step; it does not
-# restate the command lines.
+# what the CI runs at each gate, except `advisories`, which reads live data and runs
+# only when named. The CI calls this script step by step; it does not restate the
+# command lines.
 #
 # Usage:
 #   tools/check.sh              run the default steps; report at the end the ones that
