@@ -474,23 +474,13 @@ pub fn a5(r: &Release) -> Record {
         ("before_allocation".to_owned(), &kinds_before),
         (format!("at_{last}ms"), &kinds_after),
     ] {
-        let figure = |pick: fn(&Kinds) -> u64| reading.as_ref().map_or(f64::NAN, |k| mib(pick(k)));
-        record.samples(
-            &format!("reclaimable_{when}_mib"),
-            "MiB",
-            &[figure(|k| k.reclaimable)],
-        );
-        record.samples(&format!("dirty_{when}_mib"), "MiB", &[figure(|k| k.dirty)]);
-        record.samples(
-            &format!("swapped_{when}_mib"),
-            "MiB",
-            &[figure(|k| k.swapped)],
-        );
-        record.samples(
-            &format!("footprint_by_tool_{when}_mib"),
-            "MiB",
-            &[figure(|k| k.footprint)],
-        );
+        let figures = reading.as_ref().map_or([f64::NAN; 4], |k| {
+            [k.reclaimable, k.dirty, k.swapped, k.footprint].map(mib)
+        });
+        let names = ["reclaimable", "dirty", "swapped", "footprint_by_tool"];
+        for (name, figure) in names.into_iter().zip(figures) {
+            record.samples(&format!("{name}_{when}_mib"), "MiB", &[figure]);
+        }
         // The tool's total footprint less the `phys_footprint` it reads: zero when they agree.
         let gap = reading.as_ref().ok().and_then(|k| {
             k.phys_footprint

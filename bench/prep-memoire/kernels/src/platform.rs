@@ -91,15 +91,9 @@ pub struct Kinds {
 /// stays with the raw outputs); or why it could not be read. It runs a program: read outside
 /// any timing.
 pub fn kinds(file: &Path) -> Result<Kinds, String> {
+    let pid = std::process::id();
     let out = Command::new("/usr/bin/footprint")
-        .args([
-            "--pid",
-            &std::process::id().to_string(),
-            "-f",
-            "bytes",
-            "-w",
-        ])
-        .arg("--json")
+        .args(["--pid", &pid.to_string(), "-f", "bytes", "-w", "--json"])
         .arg(file)
         .output()
         .map_err(|e| format!("footprint: {e}"))?;
@@ -113,7 +107,7 @@ pub fn kinds(file: &Path) -> Result<Kinds, String> {
     }
     let text = std::fs::read_to_string(file).map_err(|e| format!("{}: {e}", file.display()))?;
     let json: Value = serde_json::from_str(&text).map_err(|e| format!("footprint: {e}"))?;
-    kinds_of(&json, std::process::id())
+    kinds_of(&json, pid)
 }
 
 /// The totals of the process `pid` in the JSON of `footprint`: its entry of `processes`, each

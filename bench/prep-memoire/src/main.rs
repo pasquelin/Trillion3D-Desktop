@@ -2180,7 +2180,8 @@ fn reusable_rule(cases: &[&Merged], p: &Params) -> Value {
         .values
         .get("a5_times_ms")
         .and_then(Value::as_array)
-        .and_then(|times| times.iter().filter_map(Value::as_u64).max())
+        .and_then(|times| times.last())
+        .and_then(Value::as_u64)
         .unwrap_or(0);
     let freed_mib = p.whole("a5_bytes") as f64 / MIB;
     let rows: Vec<Value> = cases
