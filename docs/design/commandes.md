@@ -580,13 +580,18 @@ sont **conçus sans être mesurés**.
 **La reprise d'une écriture coupée.** Au premier usage du mécanisme dans un processus, le
 dossier `pending/` est listé une fois. Une fiche qui y reste est une écriture coupée ; elle
 est traitée **à la prochaine écriture** d'un de ses fichiers par le mécanisme, ou par
-`persist.pending.resume`, jamais en lisant :
+`persist.pending.resume`, jamais en lisant. Pour chaque fichier de la fiche, la reprise
+regarde d'abord **le fichier d'arrivée** : s'il porte l'empreinte nouvelle, il est **déjà
+renommé** ; s'il porte encore l'empreinte ancienne (ou s'il est absent alors que la fiche dit
+« absent »), il **n'est pas renommé** et n'a jamais quitté sa version précédente. Seul un
+fichier déjà renommé a besoin de sa copie gardée pour revenir ; seul un fichier pas encore
+renommé a besoin de son temporaire pour se terminer :
 
 | Ce que la fiche et le disque disent | Ce qui est fait | Comment c'est dit |
 |-------------------------------------|-----------------|-------------------|
-| temporaires synchronisés (`full`, `once`), chacun présent avec l'empreinte nouvelle, ou déjà renommé | l'écriture est **terminée** : renommages restants (copies gardées d'abord), synchronisation des dossiers, fiche retirée | sujet `persist.write_resumed {batch, files, outcome: "completed"}` ; avertissement `persist.write_interrupted` dans l'enveloppe de la commande qui l'a déclenchée |
-| un temporaire absent ou abîmé, ou temporaires non synchronisés (`none`) | l'écriture **revient**, si chaque copie gardée a l'empreinte ancienne que dit la fiche : chaque fichier déjà renommé reprend sa version précédente depuis la réserve, les temporaires sont retirés, la fiche aussi ; une copie gardée abîmée (possible après une coupure avec `none`) : rien n'est touché, c'est la ligne suivante | `persist.write_resumed {…, outcome: "rolled_back"}` ; même avertissement |
-| un fichier qui n'a ni l'empreinte ancienne ni la nouvelle (changé par un autre outil depuis, ou abîmé par une coupure avec `none`), ou une copie gardée abîmée | rien n'est touché ; la fiche reste | code `persist.write_torn` : la commande échoue, avec `backup.restore` et `persist.pending.resume {batch, accept: true}` (garder le disque tel qu'il est, explicitement) dans `hint_command` |
+| temporaires synchronisés (`full`, `once`), et chaque fichier pas encore renommé a son temporaire, présent avec l'empreinte nouvelle | l'écriture est **terminée** : pour chaque fichier pas encore renommé, sa copie gardée est faite d'abord si elle manque (elle est prise sur le fichier d'arrivée, intact), puis le renommage ; synchronisation des dossiers ; fiche retirée. Les copies des fichiers déjà renommés ne sont pas lues | sujet `persist.write_resumed {batch, files, outcome: "completed"}` ; avertissement `persist.write_interrupted` dans l'enveloppe de la commande qui l'a déclenchée |
+| un fichier pas encore renommé dont le temporaire est absent ou abîmé, ou temporaires non synchronisés (`none`) ; et chaque fichier **déjà renommé** a sa copie gardée, présente avec l'empreinte ancienne | l'écriture **revient** : chaque fichier déjà renommé reprend sa version précédente depuis sa copie (un fichier que la fiche dit « absent » avant le lot est retiré) ; un fichier pas encore renommé est déjà revenu, et sa copie, présente ou non, ne sert pas ; les temporaires restants et la fiche sont retirés. C'est le cas d'une coupure entre les temps 3 et 4 : fiche présente, un temporaire et une copie disparus, aucun renommage ; tout revient, rien n'est abîmé | `persist.write_resumed {…, outcome: "rolled_back"}` ; même avertissement |
+| un fichier qui n'a ni l'empreinte ancienne ni la nouvelle (changé par un autre outil depuis, ou abîmé par une coupure avec `none`) ; ou un fichier **déjà renommé** dont la copie gardée est **absente** ou **abîmée**, quand l'écriture ne peut pas se terminer | rien n'est touché ; la fiche reste | code `persist.write_torn` : la commande échoue, avec `backup.restore` et `persist.pending.resume {batch, accept: true}` (garder le disque tel qu'il est, explicitement) dans `hint_command` |
 
 **Lire n'écrit rien.** Un lecteur qui passe par le mécanisme (`persist::pending_write(path)`,
 une lecture du dossier `pending/`) apprend qu'une écriture coupée concerne son fichier, et
@@ -619,6 +624,11 @@ versions intactes, reprise : retour, temporaires retirés) ;
 `persist_cut_between_renames_completes` (`full` : l'écriture est terminée à la reprise) ;
 `persist_cut_between_renames_unsynced_rolls_back` (`none`, arrêt du processus seul : retour aux versions gardées) ;
 `persist_cut_after_last_rename_closes_record` (fiche retirée, rien d'autre) ;
+`persist_cut_between_record_and_folders_rolls_back` (coupure entre les temps 3 et 4 : fiche
+présente, un temporaire et une copie gardée absents, aucun renommage ; la reprise retire la
+fiche et les temporaires restants, aucun `persist.write_torn`) ;
+`persist_renamed_without_copy_is_torn` (un fichier déjà renommé sans copie intacte et un
+temporaire manquant : `persist.write_torn`, rien n'est touché) ;
 `persist_orphan_temp_removed` (retiré seulement si son verrou se prend ; un temporaire verrouillé reste) ;
 `persist_read_reports_without_writing` (une lecture signale et n'écrit rien) ;
 `persist_torn_file_untouched`.
@@ -2095,7 +2105,7 @@ LGPL-2.1-or-later, déjà cité par `deny.toml`).
 | `hyper` | 1.12.0 | sans défaut ; `server`, `http1` | MIT | idem | admise | `t3dd_cli` (serveur HTTP de l'outil) |
 | `hyper-util` | 0.1.21 | sans défaut ; `tokio`, `server`, `http1` | MIT | idem | admise | idem |
 | `clap` | 4.6.8 | sans défaut ; `std`, `help`, `usage`, `error-context`, `suggestions` (construction dynamique, pas de `derive`) | MIT OR Apache-2.0 | idem | admise | `t3dd_cli` |
-| `getrandom` | 0.4.3 (déjà dans l'arbre par `uuid`) | défaut | MIT OR Apache-2.0 | idem | admise | `t3dd_link` (jeton) |
+| `getrandom` | 0.4.3 (déjà dans l'arbre par `uuid` ; clé déclarée une seule fois dans `[workspace.dependencies]`, par la section « Foundation » de `core.md`, et reprise ici par `workspace = true`) | défaut | MIT OR Apache-2.0 | idem | admise | `t3dd_link` (jeton) |
 | `rustix` (**seulement si la règle 6 retient `once`**) | 1.1.6 (2026-10-27) | sans défaut ; `std`, `fs` ; dépendance des seules plateformes Apple (`once` vaut `full` ailleurs) | Apache-2.0 WITH LLVM-exception OR Apache-2.0 OR MIT | sur Apple : `libc`, `errno`, `bitflags` : MIT OR Apache-2.0 (vérifié par `scene.md`, `67355ac` §10) | admise | `t3dd_command` : `rustix::fs::fsync`, un `fsync` simple que la bibliothèque standard n'offre pas sur une plateforme Apple (`sync_all` et `sync_data` y font `F_FULLFSYNC`) ; interface sûre, bibliothèque éprouvée et largement tirée par l'écosystème : son `unsafe` n'est pas le nôtre |
 | `jsonschema` | 0.61.2 | **sans défaut** (les options par défaut tirent la résolution HTTP et `rustls`) | MIT | idem | admise, **dépendance de test seulement** | tests de `t3dd_command`, `t3dd_mcp`, `t3dd_utcp` |
 | `schemars` | 1.2.3 | — | MIT | — | **non utilisée par nos crates** (écart, ci-dessous) ; présente par `rmcp` | — |
@@ -2199,7 +2209,8 @@ Tests unitaires et d'intégration prévus, outre la table : `call_never_panics` 
 `command_status_counts`, `no_hardcoded_text`, `greying_follows_reason`, et les tests
 d'écriture de fichier par injection de faute de §3.4.1 (`persist_cut_before_first_rename_keeps_old`,
 `persist_cut_between_renames_completes`, `persist_cut_between_renames_unsynced_rolls_back`,
-`persist_cut_after_last_rename_closes_record`, `persist_orphan_temp_removed`,
+`persist_cut_after_last_rename_closes_record`, `persist_cut_between_record_and_folders_rolls_back`,
+`persist_renamed_without_copy_is_torn`, `persist_orphan_temp_removed`,
 `persist_read_reports_without_writing`, `persist_torn_file_untouched`).
 
 **Choix tranchés par un banc préparatoire.** Chacun avec sa question et sa règle ; la

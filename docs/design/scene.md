@@ -984,12 +984,14 @@ la documentation de `FlushFileBuffers`
 que des fichiers et des volumes (ce dernier réservé à un administrateur), pas des dossiers. Linux et
 Windows sont **conçus sans être mesurés** (machine de référence : macOS seul).
 
-**Comment la scène écrit ses fichiers : par le mécanisme commun** (`commandes.md` §3.4.1,
-`1b13345` ; DEC-072). Un enregistrement écrit toutes ses tranches sales par **un seul**
-`PersistCtx::replace_files` : temporaires sous verrou, synchronisés selon `persist.sync`, une fiche
-de reprise, la version précédente de chaque tranche gardée dans la réserve commune (par **lien
-dur** quand le système le permet, sinon par copie, jamais zéro copie), les renommages, la
-synchronisation des dossiers, puis la fiche retirée. La scène n'a ni fiche, ni réglage de
+**Comment la scène écrit ses fichiers : par le mécanisme commun** (`commandes.md` §3.4.1 ;
+DEC-072). Un enregistrement écrit toutes ses tranches sales par **un seul**
+`PersistCtx::replace_files`, dans l'ordre de ce mécanisme : temporaires sous verrou, synchronisés
+selon `persist.sync` ; la version précédente de chaque tranche gardée dans la réserve commune (par
+**lien dur** quand le système le permet, sinon par copie, jamais zéro copie) ; une fiche de
+reprise ; avec `full` et `once`, sous macOS et Linux, les dossiers des temporaires, de la réserve
+et des fiches synchronisés **avant le premier renommage** ; les renommages, puis la synchronisation
+des dossiers d'arrivée ; enfin la fiche retirée. La scène n'a ni fiche, ni réglage de
 synchronisation, ni réglage ou commande de copie à elle : `persist.sync`, `persist.backups_kept`,
 `persist.backup_dir`, `backup.list`, `backup.restore`, `persist.pending.list` et
 `persist.pending.resume` sont communs. Ce que promet chaque valeur de `persist.sync` après une
@@ -1008,7 +1010,7 @@ version que la reprise laissera, et dit ce qu'elle a trouvé, au niveau du docum
 | rien pour aucun fichier du document | les fichiers | normalement | — |
 | une écriture coupée qui se **terminera** (temporaires synchronisés et intacts) | les versions nouvelles, que la reprise mettra en place | **éditable** : le prochain `scene.save` passe par le mécanisme, qui termine d'abord l'écriture coupée (`persist.write_interrupted` dans sa réponse) | avertissement et événement `scene.save_interrupted {document, batch, tranches, outcome: "completes"}` |
 | une écriture coupée qui **reviendra** (un temporaire absent ou abîmé, ou temporaires non synchronisés : `persist.sync = none`, quand la fiche de reprise a survécu) | les versions précédentes, que la reprise remettra | **éditable**, pour la même raison | `scene.save_interrupted {…, outcome: "rolls_back"}` : les éditions du dernier enregistrement sont perdues, et la réponse le dit |
-| un fichier qui n'a ni l'empreinte ancienne ni la nouvelle (changé par un autre outil depuis : l'état `persist.write_torn` du mécanisme) | les fichiers tels qu'ils sont | **en lecture seule** : écrire par-dessus mélangerait trois versions | `scene.save_torn {document, batch, tranches}` ; on en sort par `persist.pending.resume {batch, accept: true}` (garder le disque tel qu'il est) puis `scene.reload`, ou par `scene.reload {backup: n}` (remettre dans le document la version gardée de chaque tranche) |
+| un fichier qui n'a ni l'empreinte ancienne ni la nouvelle (changé par un autre outil depuis), ou une tranche déjà renommée dont la copie gardée est absente ou abîmée, quand l'écriture ne peut pas se terminer : l'état `persist.write_torn` du mécanisme | les fichiers tels qu'ils sont | **en lecture seule** : écrire par-dessus mélangerait trois versions | `scene.save_torn {document, batch, tranches}` ; on en sort par `persist.pending.resume {batch, accept: true}` (garder le disque tel qu'il est) puis `scene.reload`, ou par `scene.reload {backup: n}` (remettre dans le document la version gardée de chaque tranche) |
 
 **Avec `persist.sync = none`**, la promesse est celle de `commandes.md` §3.4.1, et la même ici :
 après un arrêt du processus seul, une écriture coupée se termine ou revient ; après une coupure de
@@ -1181,7 +1183,8 @@ propre.
 Tout le reste (créer, retirer, changer, surcharger, instancier, inclure, réglages de scène,
 identités) est `edit` : un pas par appel.
 
-**Pourquoi `scene.changes.clear` reste `destroy`**, alors que `commandes.md` n'en a aucune en P1 :
+**Pourquoi `scene.changes.clear` reste `destroy`**, la seule commande de cette classe en P1
+(`commandes.md` §3.4.1 le dit aussi) :
 ce qu'elle abandonne ne peut pas aller dans la réserve de `history.clear`, parce que
 `history.restore` y remet des pas **faits**, sous les pas faits depuis, alors que les pas abandonnés
 sont **défaits** (les remettre ainsi ferait défaire plus tard ce qui n'est plus appliqué), et parce
@@ -2249,7 +2252,9 @@ la passe, lues sur `develop` : `core.md` `1d68a3f`, `reglages.md` `41e2b07` et `
   terminer ou revenir au prochain enregistrement ; l'ouverture lit la version que la reprise
   laissera et le dit (`scene.save_interrupted`) ; seul un fichier changé entre-temps par un autre
   outil ouvre le document en lecture seule (`scene.save_torn`, §3.13). Avec `persist.sync = none`,
-  rien ne se répare, la coupure est seulement détectée. Sous Windows, la durabilité d'un renommage n'est pas
+  la promesse est celle du §3.13 : après un arrêt du processus seul, l'écriture coupée se termine
+  ou revient ; après une coupure de courant ou un arrêt du système, rien n'est promis, ni le
+  contenu ni la détection. Sous Windows, la durabilité d'un renommage n'est pas
   promise `[à vérifier : documentation de Microsoft]` ; sous macOS, celle d'un renommage après la
   synchronisation du dossier `[à vérifier : documentation d'Apple]`.
 - **Une édition longue** occupe la file de son document plusieurs frontières : les autres commandes
