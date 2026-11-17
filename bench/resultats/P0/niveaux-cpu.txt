@@ -1,3 +1,4 @@
+commit: fb2c882 (added after the fact, at the conformity review of P0: the last commit of the branch before date_utc, from git log, committed at 01:31:04Z, the next one at 01:34:01Z; the commands below read no file of the tree)
 date_utc: 2026-11-17T01:31:33Z
 machine: Mac14,6, Apple M2 Max, macOS 27.0 (26A428)
 rustc: rustc 1.99.1 (58cf8f9c3 2026-10-13)

@@ -1,3 +1,7 @@
+date_utc: between 2026-11-17T01:12:49Z and 2026-11-17T01:31:04Z (added after the fact, at the conformity review of P0: the commit ff7bc3c written below was the head of the branch, from git log)
+machine: Mac14,6, Apple M2 Max, macOS 27.0 (26A428) (added after the fact: the machine of every result of the lot, the same night)
+toolchain: rustc 1.99.1 (58cf8f9c3 2026-10-13) (added after the fact: the toolchain rust-toolchain.toml pins at ff7bc3c)
+titles of the nm -m counts corrected after the fact: grep external also matches non-external; the counts are unchanged
 commit: ff7bc3cf6cfdf883f4e718a680b297a4e6e0a462
 
 === release-apple-m1: cargo build -p p0-profilage --features instrumentation --profile release 
@@ -14,9 +18,9 @@ nm -a first lines:
 nm -a | grep -c t3dd_profiling: 0
 nm -a | grep -c p0_profilage: 0
 nm -a | grep -c tracy (any case): 4
-nm -m | grep -c external (exported or imported): 137
-nm -m external defined (not undefined): 5
-nm -m external defined list:
+nm -m | grep -c external (lines of nm -m that say external or non-external, defined or not): 137
+nm -m | grep external | grep -vc undefined (defined symbols, external or non-external): 5
+nm -m | grep external | grep -v undefined (first lines: defined symbols, external or non-external):
 00000001000401b4 (__TEXT,__text) weak external __ZN5tracy6Thread6LaunchEPv
 0000000100034ac4 (__TEXT,__text) weak external __ZN5tracy8Profiler12LaunchWorkerEPv
 0000000100034acc (__TEXT,__text) weak external __ZN5tracy8Profiler18LaunchSymbolWorkerEPv
@@ -46,9 +50,9 @@ nm -a first lines:
 nm -a | grep -c t3dd_profiling: 0
 nm -a | grep -c p0_profilage: 0
 nm -a | grep -c tracy (any case): 4
-nm -m | grep -c external (exported or imported): 137
-nm -m external defined (not undefined): 5
-nm -m external defined list:
+nm -m | grep -c external (lines of nm -m that say external or non-external, defined or not): 137
+nm -m | grep external | grep -vc undefined (defined symbols, external or non-external): 5
+nm -m | grep external | grep -v undefined (first lines: defined symbols, external or non-external):
 0000000100040470 (__TEXT,__text) weak external __ZN5tracy6Thread6LaunchEPv
 0000000100034d80 (__TEXT,__text) weak external __ZN5tracy8Profiler12LaunchWorkerEPv
 0000000100034d88 (__TEXT,__text) weak external __ZN5tracy8Profiler18LaunchSymbolWorkerEPv
@@ -78,9 +82,9 @@ nm -a first lines:
 nm -a | grep -c t3dd_profiling: 2
 nm -a | grep -c p0_profilage: 62
 nm -a | grep -c tracy (any case): 467
-nm -m | grep -c external (exported or imported): 1133
-nm -m external defined (not undefined): 997
-nm -m external defined list:
+nm -m | grep -c external (lines of nm -m that say external or non-external, defined or not): 1133
+nm -m | grep external | grep -vc undefined (defined symbols, external or non-external): 997
+nm -m | grep external | grep -v undefined (first lines: defined symbols, external or non-external):
 00000001000552c4 (__TEXT,__gcc_except_tab) non-external GCC_except_table100
 0000000100054204 (__TEXT,__gcc_except_tab) non-external GCC_except_table102
 0000000100055440 (__TEXT,__gcc_except_tab) non-external GCC_except_table117

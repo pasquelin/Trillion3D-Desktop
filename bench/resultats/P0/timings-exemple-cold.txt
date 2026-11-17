@@ -1,3 +1,5 @@
+date_utc: between 2026-11-17T01:36:19Z and 2026-11-17T01:44:27Z (added after the fact, at the conformity review of P0: the commit 68e1c23 written below was the head of the branch, from git log)
+machine: Mac14,6, Apple M2 Max, macOS 27.0 (26A428) (added after the fact: the machine of every result of the lot, the same night)
 commit: 68e1c233e2b3316db0b09270cccfd92dbf63172e, tree changes: 0
 rustc: rustc 1.99.1 (58cf8f9c3 2026-10-13)
 
