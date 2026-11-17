@@ -121,14 +121,14 @@ Détail et consignes de lancement : `docs/agents/README.md`.
 ## Commandes
 
 ```
-cargo check --workspace --all-targets     # compile
-cargo fmt --all --check                   # format
-cargo clippy --workspace --all-targets    # lints
-cargo test --workspace                    # tests
-tools/check-conformite.sh                 # règles du projet
+tools/check.sh                       # tous les contrôles d'un lot : ceux de la CI, sauf ce qui ne tourne que nommé
+tools/check.sh --help                # les étapes et leurs commandes
+tools/check.sh <étape>...            # une ou plusieurs étapes (fmt, clippy, test, conformity, deny…)
+tools/check.sh --cargo-deny-install  # la commande qui installe la version épinglée de cargo-deny
 ```
 
-Tout doit passer avant de rendre la main.
+`tools/check.sh` doit passer avant de rendre la main ; la CI appelle les mêmes étapes, à chaque porte
+(DEC-089).
 
 ## Livraison
 

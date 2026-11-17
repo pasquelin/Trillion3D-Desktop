@@ -115,13 +115,11 @@ pas.
 ## Avant de rendre
 
 ```
-cargo fmt --all --check
-cargo clippy --workspace --all-targets
-cargo test --workspace
-tools/check-conformite.sh
+tools/check.sh
 ```
 
-- [ ] les quatre commandes passent, dans ton arbre de travail ;
+- [ ] `tools/check.sh` passe, dans ton arbre de travail (cargo-deny installé :
+      `tools/check.sh --cargo-deny-install`) ;
 - [ ] ton travail est committé sur la branche du lot, et sur elle seule ;
 - [ ] seuls les fichiers du lot sont modifiés ;
 - [ ] chaque système chaud a son test d'allocation ;
@@ -143,7 +141,7 @@ livraison »). Tu ne fais pas cette relecture toi-même.
   sans être committées. Elles te reviennent avec leur raison.
 - Tu relis chacune. Une correction qui casse le design ou le brief ne se garde pas : tu
   la retires et tu dis pourquoi.
-- Tu repasses les quatre commandes de « Avant de rendre », puis tu committes sur la
+- Tu repasses `tools/check.sh` (« Avant de rendre »), puis tu committes sur la
   branche de ton lot.
 - La conformité relit ensuite le code final.
 

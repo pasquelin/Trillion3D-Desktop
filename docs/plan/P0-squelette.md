@@ -30,13 +30,13 @@ La préparation a livré (DEC-002) :
 |---|-------|--------|------|
 | 1 | **Tracy CPU** | `t3dd_profiling` enveloppe `tracy-client` : zones, tracés, noms de threads, marqueur de frame. Coût nul quand l'instrumentation est désactivée à la compilation. | brief |
 | 2 | **Tracy GPU** | L'API des zones GPU à horodatage est définie ici ; elle sera branchée sur Metal en P2, quand la couche GPU existera. Le rapport dit clairement ce qui est livré et ce qui attend P2. | brief |
-| 3 | **Mesure du temps de build** | Crate `xtask` : build à froid, build incrémental après modification d'une crate feuille, build sans changement. Médiane de 5 essais, résultat en JSON. Tâche de CI associée. | C-1 |
+| 3 | **Mesure du temps de build** | Crate `xtask` : build à froid, build incrémental après modification d'une crate feuille, build sans changement. Médiane de 5 essais, résultat en JSON. Tâche de CI associée : l'outil y tourne de bout en bout, un essai par mesure, sans qu'aucun chiffre en soit une mesure (`08-machine-de-reference.md`). | C-1 |
 | 4 | **Itération en dev** | Mesurer, puis choisir : éditeur de liens, backend Cranelift, liaison dynamique des crates du moteur. Chaque choix porte son chiffre. Sur macOS, mold n'existe pas : comparer l'éditeur de liens Apple et lld. | D14, D10 |
 | 5 | **Niveaux de CPU** | Produire un build au plancher `apple-m1` et un build au niveau de la machine ; décrire le mécanisme de sélection au lancement. Le niveau x86-64-v3 est décrit, non mesuré. | T-BUILD-2 |
 | 6 | **Toolchain** | Rester sur la version stable et épingler la version exacte dans `rust-toolchain.toml`. Chiffrer ce que la version expérimentale ferait gagner : le mainteneur décide sur ces chiffres. | DEC-045 |
 | 7 | **Graphe de crates vérifié** | Un test échoue si une crate dépend d'une couche supérieure ou si un cycle apparaît. | D14, EX-1 de la spec |
 | 8 | **Profil release** | Vérifier que le profil imposé compile et mesurer sa durée, pour savoir ce que coûtera un build de banc. Le profil retire les symboles (DEC-067) : vérifier que l'exécutable n'en contient plus, et que le profil `profiling` les garde pour Tracy. | T-BUILD-1, DEC-067 |
-| 9 | **CI et licences** | GitHub Actions, dépôt privé (DEC-043, DEC-044) : le workflow a déjà tourné une fois sur le squelette. Installer `cargo-deny` localement ; ajouter à la CI la mesure du temps de build et le build du profil release. Deux points relevés à la relecture du 2026-11-16, à régler ici : la CI pose les options du compilateur par une variable d'environnement, qui remplace celles de `.cargo/config.toml` (le niveau de CPU `apple-m1` n'y est donc pas appliqué) ; elle ne se déclenche que sur `main` et sur les demandes de fusion, et `main` n'avance qu'à la fin du chantier, avant la porte : la CI tourne alors une fois (DEC-089). | DEC-043, DEC-061, DEC-062 |
+| 9 | **CI et licences** | GitHub Actions, dépôt privé (DEC-043, DEC-044) : le workflow a déjà tourné une fois sur le squelette. Installer `cargo-deny` localement ; ajouter à la CI l'outil de mesure du temps de build, lancé de bout en bout sans valeur de mesure, et le build du profil release. Deux points relevés à la relecture du 2026-11-16, à régler ici : la CI pose les options du compilateur par une variable d'environnement, qui remplace celles de `.cargo/config.toml` (le niveau de CPU `apple-m1` n'y est donc pas appliqué) ; elle ne se déclenche que sur `main` et sur les demandes de fusion, et `main` n'avance qu'à la fin du chantier, avant la porte : la CI tourne alors une fois (DEC-089). | DEC-043, DEC-061, DEC-062 |
 | 10 | **Exemple** | `examples/p0-profilage` : un programme minimal qui émet des zones et un marqueur de frame visibles dans Tracy. | livrable |
 | 11 | **Arbres de travail** | Les lots s'implémentent chacun dans son arbre de travail git (DEC-062), donc chacun avec son dossier de build. Mesurer le coût d'un premier build dans un arbre neuf, et dire s'il faut un cache de build partagé entre arbres. | DEC-062, D14 |
 
@@ -83,7 +83,7 @@ en P1.
    (`docs/agents/implementeur.md`, « Exception : le chantier P0 »).
 3. Rédiger `docs/design/workspace.md` : choix faits, chiffres, alternatives rejetées,
    réponse à chaque `BLD-F#`, sections « Défauts évités » et « Techniques appliquées ».
-4. Lancer `tools/check-conformite.sh` et les contrôles de `AGENTS.md`. La CI ne part que
+4. Lancer `tools/check.sh`. La CI ne part que
    sur `main` et sur une demande de fusion : l'agent qui conduit le chantier fusionne
    `develop` dans `main` et pousse `main` à la fin du chantier, avant la porte ; il
    regarde le résultat, corrige si elle échoue, et l'écrit dans le rapport (DEC-089).
@@ -131,10 +131,11 @@ vocabulaire et de code propre.
 - [ ] Le choix d'itération en dev est fait, chiffres à l'appui.
 - [ ] Le test du graphe de crates passe.
 - [ ] `docs/design/workspace.md` et `docs/rapports/RAPPORT-P0.md` sont déposés.
-- [ ] `tools/check-conformite.sh` passe ; la CI passe sur `main` à la fin du chantier, avant
+- [ ] `tools/check.sh` passe ; la CI passe sur `main` à la fin du chantier, avant
       la porte (DEC-089).
 - [ ] Les choix du lot 3 (éditeur de liens, niveaux de CPU, profils, tâches 8 et 11) sont
       faits, chacun avec sa mesure.
-- [ ] La CI mesure le temps de build et construit le profil release ; `cargo deny` tourne
-      en local ; la façon dont une branche de lot passe la CI avant sa fusion est
-      proposée au mainteneur.
+- [ ] La CI fait tourner l'outil de mesure du temps de build de bout en bout, sans rien en
+      publier comme mesure, et construit le profil release ; `cargo deny` tourne en local
+      par `tools/check.sh` ; une branche de lot ne passe pas la CI : elle passe
+      `tools/check.sh` avant sa fusion (DEC-089).

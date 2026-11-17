@@ -141,7 +141,7 @@ résolution change avec le temps.
 
 | Interdit | Vérification |
 |----------|--------------|
-| Toute dépendance GPL, LGPL, MPL ou CDLA, directe ou transitive : toute licence absente de la liste blanche (DEC-061) | `cargo deny check licenses`, configuration `deny.toml`, en CI |
+| Toute dépendance GPL, LGPL, MPL ou CDLA, directe ou transitive : toute licence absente de la liste blanche (DEC-061) | `cargo deny check bans licenses sources` (étape `deny` de `tools/check.sh`) et la section 7 de `tools/check-conformite.sh`, configuration `deny.toml`, avant chaque fusion de lot et en CI |
 | Tout code repris d'Unreal | règle n°1, relecture de conformité, `tools/check-conformite.sh` |
 | C++ ou script visuel dans les projets | `tools/check-conformite.sh` refuse les fichiers C et C++ dans le dépôt |
 | Tout nom venu d'Unreal dans le moteur | `tools/check-conformite.sh`, contrôle du vocabulaire |

@@ -22,8 +22,7 @@ Design et lot : $ARGUMENTS
    performance relevé se corrige. Renvoie ses corrections à l'implémenteur, qui les
    vérifie et les committe sur sa branche.
 4. Confie ensuite la relecture du code final au sous-agent `conformite`.
-5. Lance `cargo fmt --all --check`, `cargo clippy --workspace --all-targets`,
-   `cargo test --workspace` et `tools/check-conformite.sh` dans l'arbre du lot.
+5. Lance `tools/check.sh` dans l'arbre du lot.
 6. Si tout passe, fusionne la branche du lot dans `develop` (DEC-079, DEC-089), repasse les
    contrôles sur `develop`, mets `docs/plan/ETAT.md` à jour dans le dossier principal et committe.
    Rends compte : la branche du lot et ses commits, fichiers touchés, tests, compte rendu

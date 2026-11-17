@@ -159,7 +159,9 @@ l'agent qui conduit le chantier qui tranche, en inscrivant ou non la crate-front
 
 ## Lints et format
 
-- `cargo fmt` et `cargo clippy` passent sans avertissement en CI. La configuration est au
+- `cargo fmt` et `cargo clippy` passent sans avertissement dans `tools/check.sh` : avant
+  chaque fusion de lot, et en CI à chaque porte (DEC-089). Les avertissements sont refusés
+  par le réglage `build.warnings` de Cargo, jamais par `RUSTFLAGS`. La configuration est au
   niveau du workspace.
 - Aucun `#[allow]`. Si un avertissement ne peut pas être corrigé, `#[expect(..., reason = "…")]`,
   relu par la conformité.
@@ -176,7 +178,7 @@ l'agent qui conduit le chantier qui tranche, en inscrivant ou non la crate-front
   `docs/agents/README.md`). Ses corrections reviennent à l'implémenteur, qui les committe
   sur la branche du lot.
 - Rien n'est fusionné sans relecture complète, sans relecture de conformité, ni sans
-  passer `tools/check-conformite.sh` et les contrôles de `AGENTS.md`. Un lot relu est
+  passer `tools/check.sh`, qui comprend `tools/check-conformite.sh`. Un lot relu est
   fusionné par l'agent qui conduit le chantier, sans attendre de demande (DEC-079), dans
   `develop` ; il pousse ensuite `develop` (DEC-085, DEC-089), jamais en force, jamais une
   branche de lot. `main` est la branche de la CI : elle n'avance qu'à la fin de chaque

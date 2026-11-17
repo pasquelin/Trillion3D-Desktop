@@ -164,8 +164,7 @@ Tout agent termine par un message court :
 
 - ce qui est fait, fichier par fichier ;
 - ce qui ne l'est pas, et pourquoi ;
-- les contrôles lancés et leur résultat (`tools/check-conformite.sh`, `cargo check`,
-  tests) ;
+- les contrôles lancés et leur résultat (`tools/check.sh`, étape par étape) ;
 - les écarts, doutes et questions pour le mainteneur ;
 - pour une livraison de code, le compte rendu de sa relecture complète (DEC-078), rendu
   par l'agent qui l'a lancée ;
@@ -232,8 +231,7 @@ Textes à donner tels quels à un agent. Remplacer ce qui est entre chevrons.
 > La relecture complète de ton lot (DEC-078) a modifié des fichiers dans ton arbre de
 > travail, sans rien committer : <liste des corrections, `fichier:ligne` et raison>.
 > Relis chaque correction. Si l'une casse le design ou le brief, ne la garde pas et dis
-> pourquoi. Repasse `cargo fmt --all --check`, `cargo clippy --workspace --all-targets`,
-> `cargo test --workspace` et `tools/check-conformite.sh`, puis committe sur la branche de
+> pourquoi. Repasse `tools/check.sh`, puis committe sur la branche de
 > ton lot ; ni sur `develop` ni sur `main`, aucun push.
 
 ### Mesurer et rapporter
