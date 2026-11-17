@@ -392,6 +392,18 @@ par un questionnaire (DEC-088).
   préparatoires** (DEC-107). Les 41 questions sont tranchées (DEC-108 à DEC-116) ; chaque
   design lui sera représenté avec ses résultats (`docs/plan/P1-designs-en-mots-simples.md`
   mis à jour). Seul le mainteneur écrit `Statut : VALIDÉ`.
+- Lectures des architectes à confirmer à la représentation de leur design (report des
+  réponses, 2026-11-17) : « ajuster module par module » (DEC-113) = changer la marque d'un
+  module dans le projet, et non une option par préparation (`core.md` §3.2,
+  `commandes.md` §3.2.3) ; la marque à trois valeurs `all`, `test`, `development`, conçue
+  pour servir DEC-113 ; la bascule du stockage de l'ECS appliquée aussi aux changements de
+  structure au-delà de 25 %, après un tour d'optimisation, et notre stockage gardé si aucune
+  candidate ne fait mieux (`ecs.md` §10) ; le contrôle des valeurs en dur bloquant dès son
+  entrée, sans période d'avertissement (`reglages.md` §3.15) ; le nom du module de lumière
+  indirecte laissé à `illumination-globale.md`, et un projet créé avant P10 qui ne l'a pas
+  (`core.md` §3.2) ; les fondus de l'interpolation laissés en pas, donc deux fois plus courts
+  à 120 (`frame.md`) ; la durée de rattrapage de 67 ms, reprise de Trillion3D, d'origine non
+  établie (`frame.md` §9).
 - **Relectures complètes dans Claude Code** (DEC-121) : pour chaque livraison de code
   (passage à Rust 1.100, chaque banc préparatoire, puis chaque lot), l'agent qui conduit
   lui donne le texte à coller dans Claude Code.
