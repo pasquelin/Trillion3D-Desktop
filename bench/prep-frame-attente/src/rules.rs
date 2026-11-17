@@ -175,8 +175,8 @@ fn q_w1(s: &Settings, a: &[Value]) -> Value {
                     .map(|(_, s)| at_most(s, "p99", W3_P99_NS))
                     .chain([lacks.is_empty().then_some(true)]),
             );
-            // The grid at the step rate, on both loads; unknown when it was not run.
-            let cost: Vec<Option<f64>> = Q_W1_LOADS
+            // The grid at the step rate, on both loads; unknown when it was not run on one.
+            let cost_max = Q_W1_LOADS
                 .iter()
                 .map(|load| {
                     all.iter()
@@ -187,10 +187,6 @@ fn q_w1(s: &Settings, a: &[Value]) -> Value {
                         })
                         .and_then(|(_, x)| f(&x["cpu_share_of_a_core"]))
                 })
-                .collect();
-            let cost_max = cost
-                .iter()
-                .copied()
                 .collect::<Option<Vec<f64>>>()
                 .and_then(|c| c.into_iter().reduce(f64::max));
             let cost_holds = cost_max.map(|c| c <= W3_CPU_SHARE);
@@ -208,21 +204,14 @@ fn q_w1(s: &Settings, a: &[Value]) -> Value {
             (holds, row)
         })
         .collect();
-    // The smallest margin that meets the rule, once every smaller one is known to miss it.
-    let mut smallest: Option<Option<Value>> = (!w3.is_empty()).then_some(None);
-    for (holds, row) in &w3 {
-        match holds {
-            Some(true) => {
-                smallest = Some(Some(row["form"].clone()));
-                break;
-            }
-            Some(false) => {}
-            None => {
-                smallest = None;
-                break;
-            }
-        }
-    }
+    // The smallest margin that meets the rule, once every smaller one is known to miss it;
+    // `None` (not measured) when a smaller one is unknown, or when no margin was run.
+    let first_not_known_to_miss = w3.iter().find(|(holds, _)| *holds != Some(false));
+    let smallest: Option<Option<Value>> = match first_not_known_to_miss {
+        Some((Some(true), row)) => Some(Some(row["form"].clone())),
+        Some(_) => None,
+        None => (!w3.is_empty()).then_some(None),
+    };
     let reading = match (w1_holds, &smallest) {
         (None, _) => {
             "not measured: W1 lacks a load, a deadline or a grid of the rule, or one of its figures is unknown (see w1.missing, the 99.9th percentiles and the drifts)"
@@ -389,21 +378,20 @@ fn q_w5(s: &Settings, c: &[Value]) -> Value {
         })
         .collect();
     let base = rows.iter().find(|r| r.0 == 0);
+    let (cpu0, wakes0) = (base.and_then(|r| r.1), base.and_then(|r| r.2));
     let gap = s.c_least_wake_gap as f64;
     let per_wake: Vec<Value> = rows
         .iter()
         .filter(|r| r.0 != 0)
         .map(|&(period, cpu, wakes, span)| {
-            let wake_gap = match (base, wakes, span) {
-                (Some(&(_, _, Some(w0), _)), Some(w), Some(span)) => Some((w - w0) * span),
+            let wake_gap = match (wakes0, wakes, span) {
+                (Some(w0), Some(w), Some(span)) => Some((w - w0) * span),
                 _ => None,
             };
             // Null when the period costs no more than no deadline, or outnumbers it by too few
             // wakes to divide by.
-            let cost = match (base, cpu, wakes, wake_gap) {
-                (Some(&(_, Some(c0), Some(w0), _)), Some(c), Some(w), Some(g))
-                    if c > c0 && g >= gap =>
-                {
+            let cost = match (cpu0, cpu, wakes0, wakes, wake_gap) {
+                (Some(c0), Some(c), Some(w0), Some(w), Some(g)) if c > c0 && g >= gap => {
                     json!((c - c0) / (w - w0))
                 }
                 _ => Value::Null,
@@ -507,7 +495,7 @@ pub fn read(s: &Settings, a: &[Value], b: &Value, c: &[Value], d: &Value) -> Val
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::settings;
+    use crate::settings::{DEFAULT_DEADLINES_NS, DEFAULT_GRID_HZ};
 
     fn settings() -> Settings {
         Settings {
@@ -566,9 +554,9 @@ mod tests {
     fn the_defaults_hold_every_deadline_of_the_rule() {
         let read =
             |text: &str| -> Vec<u64> { text.split(',').filter_map(|v| v.parse().ok()).collect() };
-        let deadlines = read(settings::DEFAULT_DEADLINES_NS);
+        let deadlines = read(DEFAULT_DEADLINES_NS);
         assert!(RULE_RELATIVE_NS.iter().all(|d| deadlines.contains(d)));
-        let grids = read(settings::DEFAULT_GRID_HZ);
+        let grids = read(DEFAULT_GRID_HZ);
         assert!(RULE_GRID_HZ.iter().all(|hz| grids.contains(hz)));
     }
 

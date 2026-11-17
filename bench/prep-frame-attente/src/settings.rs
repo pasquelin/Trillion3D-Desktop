@@ -33,7 +33,7 @@ const DEFAULT_WAITS: u64 = 1000;
 /// The least waits per series of a measure: a 99.9th percentile needs a thousand. A series
 /// with fewer (a long deadline cut by the series limit, a short grid) publishes no 99.9th
 /// percentile.
-pub const LEAST_WAITS: u64 = 1000;
+const LEAST_WAITS: u64 = 1000;
 const DEFAULT_SERIES_LIMIT_S: u64 = 40;
 const DEFAULT_ROUND_WAITS: u64 = 20;
 pub const DEFAULT_GRID_HZ: &str = "60,120,144,240";

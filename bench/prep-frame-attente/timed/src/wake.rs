@@ -250,12 +250,13 @@ impl Series {
     fn new(p: &Params) -> Result<Self, String> {
         let rounds = p.wakes.div_ceil(p.round_wakes);
         let size = |n: u64| usize::try_from(n).map_err(|e| e.to_string());
+        let wakes = size(p.wakes)?;
         Ok(Series {
             seen: Seen {
-                latencies: Vec::with_capacity(size(p.wakes)?),
+                latencies: Vec::with_capacity(wakes),
                 ..Seen::default()
             },
-            costs: Vec::with_capacity(size(p.wakes)?),
+            costs: Vec::with_capacity(wakes),
             timer: Vec::with_capacity(size(p.timer_pairs.saturating_mul(rounds))?),
             ..Series::default()
         })
