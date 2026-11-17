@@ -2,7 +2,7 @@
 
 > À lire avant toute action. À mettre à jour à la fin de chaque étape, par un seul agent à
 > la fois. Dernière mise à jour : 2026-11-17 (P0 : lots 1, 2 et 4 fusionnés,
-> mesures du lot 3 en cours ; branche `develop` pour le développement, `main` pour la CI, DEC-089 ;
+> lot 3 mesuré et livré, en relecture complète ; design `workspace.md` écrit, en relecture ; branche `develop` pour le développement, `main` pour la CI, DEC-089 ;
 > en l'absence du mainteneur, pas de question, DEC-090 ; relecture complète de chaque livraison, DEC-078 ; agent conducteur autonome, DEC-079 ;
 > performances prioritaires dans la relecture, DEC-080 ; interface de l'éditeur reprise de
 > l'éditeur web, DEC-081 ; lot suivant lancé pendant la relecture du précédent, DEC-082 ;
@@ -13,9 +13,9 @@
 ## Où on en est
 
 **P0 est lancé par le mainteneur, le 2026-11-16. Trois lots sur quatre sont fusionnés
-dans `develop` : le profilage, l'outillage et la CI. Le lot des mesures tourne, seul sur
-la machine ; le design `docs/design/workspace.md` s'écrit en parallèle, sans rien
-compiler.**
+dans `develop` : le profilage, l'outillage et la CI. Le lot des mesures est livré sur sa
+branche et passe sa relecture complète ; le design `docs/design/workspace.md` est écrit
+(statut BROUILLON) et passe sa relecture de conformité.**
 
 **Le développement se fait sur la branche `develop` depuis le 2026-11-17 (DEC-089).**
 `main` est la branche de la CI : elle n'avance qu'à la fin d'un chantier, juste avant la
@@ -34,7 +34,7 @@ de P1 ne démarrent qu'après la validation de P0.
 |:---:|---------|--------|------|
 | 1 | `lot/P0-profilage` | 1, 2, 10 | **fusionné** le 2026-11-17 (commit `f829e93`, dans `main` avant DEC-089 ; `develop` en part), après trois tours de relecture complète, la conformité et les contrôles |
 | 2 | `lot/P0-outillage` | 3, 7 | **fusionné** le 2026-11-17 (commit `7c38233`), après trois tours de relecture complète, la conformité et les contrôles |
-| 3 | `lot/P0-mesures` | 4, 5, 6, 8, 11 | lancé le 2026-11-17, parti de `develop` après la fusion des lots 2 et 4 ; il mesure seul sur la machine, une mesure à la fois |
+| 3 | `lot/P0-mesures` | 4, 5, 6, 8, 11 | livré sur sa branche le 2026-11-17 (parti de `develop` au commit `b34c6ea`) : 61 résultats dans `bench/resultats/P0/`, fiche du banc `bench/temps-de-build/README.md` ; relecture complète en cours, premier tour : la configuration et les médianes sont justes, 19 corrections sur ce que la fiche en déduit |
 | 4 | `lot/P0-ci` | 9 | **fusionné** le 2026-11-17 (commit `7962888`), juste après le lot 2, après trois tours de relecture complète, la conformité et les contrôles |
 
 Un arbre de travail part du dernier commit de `develop` (DEC-062, DEC-089) : ce qui n'y est pas
@@ -42,6 +42,25 @@ committé n'existe pas pour lui. À la fusion du lot 2, la liste des membres du 
 et `Cargo.lock`, que les lots 1 et 2 modifiaient tous les deux, ont été raccordés
 (DEC-082) : l'exemple et `xtask` sont membres, seules les crates du moteur sont membres
 par défaut.
+
+### Lot 3 : ce qui est mesuré
+
+C-1, médianes de 5 essais, commit `1703784`, machine de référence sur secteur et en mode
+haute performance, **mais pas au repos** (applications du mainteneur ouvertes, non
+fermées). Le squelette est vide : ce sont des lignes de base, pas une épreuve.
+
+| Charge | À froid | Incrémental | Sans changement | Fichiers |
+|--------|--------:|------------:|----------------:|----------|
+| moteur : `cargo build` simple, aucun exécutable lié (ce que C-1 chronomètre) | 0,636 s | **0,103 s** | 0,059 s | `bench/resultats/P0/build-time-moteur-*.json` |
+| exemple : `-- --package p0-profilage --features instrumentation`, un exécutable lié | 4,048 s | 0,161 s | 0,027 s | `bench/resultats/P0/build-time-exemple-*.json` |
+
+C-1 est tenu (seuil : 5 s). Sur les builds de moins d'une seconde, la dispersion d'une
+série à l'autre est forte : le même build à froid du moteur a donné de 0,48 à 0,64 s dans
+la nuit. Choix sortis des mesures : éditeur de liens d'Apple, rien à configurer ; pas de
+Cranelift ; aucune liaison dynamique activée ; profil dev inchangé sauf les crates des
+scripts de build, compilées sans optimisation ; toolchain épinglée à 1.99.1 ; seul le
+plancher `apple-m1` activé. Détail, commandes et commits : `bench/temps-de-build/README.md`
+(dans la branche du lot jusqu'à sa fusion) et `docs/design/workspace.md`, §3.5.
 
 ### Lots 2 et 4 : ce qui est livré
 
@@ -327,6 +346,16 @@ d'agent qui attendaient ont été tranchés par le second questionnaire du 2026-
   dans `docs/manual/profiling.md`. Tracy 0.14.1 est installé (voir le journal) ; un
   agent a prouvé la connexion par des captures sans fenêtre, il ne juge pas de
   l'affichage.
+- À la porte de P0, relevé par les mesures du lot 3 : **l'exécutable `release` garde 68
+  chemins de fichiers sources**, dont 3 sous le dossier personnel de qui l'a construit
+  (`bench/resultats/P0/symboles-release-profiling.txt`). Aucun symbole du moteur n'y
+  reste, mais DEC-067 (code livré non lisible) n'est pas entièrement tenu, et le nom de
+  l'utilisateur partirait avec un build livré. Le profil `release` est imposé : la
+  correction (remplacer les préfixes de chemins au build, ou l'option `trim-paths`
+  annoncée stable en Rust 1.101) est à décider, pour le design `application-native.md` (P7).
+- À la porte de P0 : la décision DEC-045 sur la version expérimentale, sur les chiffres du
+  lot 3 (rien en incrémental ; au plus 9 % à froid avec Cranelift, qui refuse le plancher
+  de CPU) ; et la sélection du niveau de CPU au lancement, renvoyée à P7 (écart à T-BUILD-2).
 - À la porte de P0, deux points relevés par la conformité du lot 4 : `tools/check-conformite.sh`
   est écrit en français depuis la préparation (identifiants, commentaires, messages), ce
   que `07-conventions-rust.md` ne permet pas pour du code, et son en-tête dit encore
@@ -365,6 +394,12 @@ d'agent qui attendaient ont été tranchés par le second questionnaire du 2026-
 | 2026-11-17 | Le lot 3 possède, en plus des fichiers du brief, la fiche du banc `bench/temps-de-build/README.md`, et traduit en anglais les commentaires français des trois fichiers de configuration. | `bench/README.md` : un banc a sa fiche ; `07-conventions-rust.md` : commentaires en anglais. |
 | 2026-11-17 | Pour chiffrer ce que la version expérimentale ferait gagner (tâche 6), le lot 3 installe une nightly datée par rustup, hors de `rust-toolchain.toml`. | Brief P0, tâche 6 ; DEC-045 : le canal reste stable, le mainteneur décide sur les chiffres. |
 | 2026-11-17 | La liaison dynamique des crates du moteur n'est mesurée que dans ce que le squelette permet : aucune crate du moteur n'a encore de code à lier. Le lot 3 décrit le mécanisme et la commande à relancer en P1. | Brief P0, tâche 4 : « chaque choix porte son chiffre » ; un chiffre sur des crates vides ne dirait rien. Pratique des autres moteurs : liaison statique par défaut, liaison dynamique en option de développement. |
+| 2026-11-17 | Deux charges de mesure : « moteur » (`cargo build` simple, ce que C-1 chronomètre, sans édition de liens) et « exemple » (l'exemple instrumenté, seul exécutable du dépôt qui lie du code). En incrémental, la crate modifiée de la charge « exemple » est l'exemple lui-même. | `05-criteres-chiffres.md`, C-1 ; un éditeur de liens ou un backend ne se compare que là où quelque chose se lie. |
+| 2026-11-17 | Les crates `cc`, `shlex` et `find-msvc-tools`, qui ne servent qu'aux scripts de build, passent à `opt-level = 0` en dev. C'est le seul changement de valeur du lot 3. | Mesure : −29 % sur le build à froid de l'exemple (`bench/resultats/P0/variantes/exemple-cold-cc-o0.json` contre `exemple-cold-temoin-2.json`). |
+| 2026-11-17 | Éditeur de liens d'Apple par défaut ; pas de Cranelift ; aucune liaison dynamique activée ; `debug = "line-tables-only"` gardé. | Mesures du lot 3 (`bench/temps-de-build/README.md`) : `lld` ne lit pas le SDK de macOS 27 ; Cranelift demande la nightly (DEC-045), refuse le plancher `apple-m1` et ne gagne rien en incrémental ; les autres écarts sont dans le bruit. Pratique des autres moteurs en Rust sous macOS : éditeur de liens du système. |
+| 2026-11-17 | Le mécanisme de sélection du niveau de CPU au lancement n'est pas livré en P0 : seul le plancher `apple-m1` est activé, et la recette d'un build au niveau de la machine est écrite. Recommandation du lot 3, à trancher en P7 : sur Apple, un seul exécutable au plancher et des noyaux choisis à l'exécution ; sur x86-64, un exécutable par niveau et un lanceur. | Brief P0, tâche 5 : « décrire le mécanisme de sélection ». Vérifié sur la machine : la détection à l'exécution répond juste sous macOS. C'est un écart à T-BUILD-2, déclaré dans le design. |
+| 2026-11-17 | Les chiffres publiés d'allocations (C-2) et de comparaison (C-10) viennent de builds sans instrumentation ; le profil `profiling` sert à comprendre, pas à publier. | Design `workspace.md`, §13 ; `07-conventions-rust.md` : coût nul quand l'instrumentation est coupée ; un build instrumenté alloue et prend des verrous par construction. |
+| 2026-11-17 | Aucune de nos crates n'a de script de build sans justification dans son design. Aucun contrôle automatique ne le tient encore. | Design `workspace.md`, §13 ; spec `modules-et-build.md`, EX-12 et BLD-F9 : des règles de build en données, analysables sans exécuter de code. |
 
 ## Journal
 
