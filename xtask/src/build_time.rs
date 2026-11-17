@@ -51,6 +51,7 @@ use std::num::NonZeroUsize;
 use std::path::{Path, PathBuf};
 
 use self::builder::{Builder, Unit, Watch};
+pub(crate) use self::layout::{IGNORE_FILE, IGNORE_TEXT};
 use self::layout::{Layout, Output};
 use self::probe::{Modification, Probe};
 use self::result::{Compiled, Outcome, ResultDocument, Trial, Trials};

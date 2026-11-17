@@ -29,10 +29,10 @@ fn marker_text() -> String {
 /// File that tells git to ignore a build directory the tool creates, or finds empty: git
 /// neither walks it when the workspace is copied nor counts it as a change of the tree.
 /// It is written into no other directory.
-const IGNORE_FILE: &str = ".gitignore";
+pub(crate) const IGNORE_FILE: &str = ".gitignore";
 
 /// What the ignore file says: everything in the directory, itself included.
-const IGNORE_TEXT: &str = "*\n";
+pub(crate) const IGNORE_TEXT: &str = "*\n";
 
 /// File of the build directory that a run holds locked for as long as it runs.
 const LOCK_FILE: &str = ".xtask-build-time.lock";
@@ -585,14 +585,14 @@ mod tests {
         // what a measure writes.
         directory.write(
             "notes/.gitignore",
-            "/.xtask-build-time.lock\n/cold/\n/cold.deleting/\n",
+            "/.gitignore\n/.xtask-build-time.lock\n/cold/\n/cold.deleting/\n",
         )?;
         directory.write("notes/draft.txt", "")?;
         options.build_directory = Some(PathBuf::from("notes"));
-        assert!(matches!(
-            Layout::locate(&workspace, root, &options),
-            Err(Error::BuildDirectoryHoldsSources { .. })
-        ));
+        match Layout::locate(&workspace, root, &options) {
+            Err(Error::BuildDirectoryHoldsSources { file, .. }) => assert_eq!(file, "draft.txt"),
+            other => panic!("expected a refusal, got {other:?}"),
+        }
         Ok(())
     }
 

@@ -5,6 +5,7 @@ use std::io;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
+use crate::build_time::{IGNORE_FILE, IGNORE_TEXT};
 use crate::cli::{ALLOW_DEPENDENTS_OPTION, BUILD_DIR_OPTION, MODIFIED_CRATE_OPTION};
 use crate::json;
 
@@ -278,9 +279,11 @@ impl fmt::Display for Error {
             Self::BuildDirectoryNotIgnored { directory, file } => write!(
                 formatter,
                 "git does not ignore `{file}` in the build directory `{}`, where a measure \
-                 writes it: add there a `.gitignore` that holds `*`, or empty the directory \
-                 and let the measure create its own, or choose another {BUILD_DIR_OPTION}",
-                directory.display()
+                 writes it: add there a `{IGNORE_FILE}` that holds `{}`, or empty the \
+                 directory and let the measure create its own, or choose another \
+                 {BUILD_DIR_OPTION}",
+                directory.display(),
+                IGNORE_TEXT.trim_end()
             ),
             Self::BuildDirectoryHoldsSources { directory, file } => write!(
                 formatter,
@@ -329,7 +332,7 @@ mod tests {
     fn failed(output: FailureOutput) -> String {
         Error::CommandFailed {
             command: "cargo build".to_owned(),
-            code: Some(EXIT_USAGE.into()),
+            code: Some(2),
             output,
         }
         .to_string()
