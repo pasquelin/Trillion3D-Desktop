@@ -96,20 +96,17 @@ struct Seen {
     issued_before_waiting: u64,
 }
 
-/// The conductor's side: `count` wakes, the first `warmup` left out of the latencies.
+/// The conductor's side: `count` wakes, the first `warmup` left out of the latencies, added to
+/// what the series has seen.
 fn conduct(
     mechanism: Mechanism,
     awake: bool,
     (count, warmup): (u64, u64),
     shared: &Shared,
-    pair: &(Mutex<bool>, Condvar),
-    receiver: &Receiver<()>,
+    (pair, receiver): (&(Mutex<bool>, Condvar), &Receiver<()>),
     timeout: Duration,
-) -> Result<Seen, String> {
-    let mut seen = Seen {
-        latencies: Vec::with_capacity(usize::try_from(count).unwrap_or(0)),
-        ..Seen::default()
-    };
+    seen: &mut Seen,
+) -> Result<(), String> {
     // Takes what a wake left: the token, the message, the flag. `given`: the wake was given
     // before it was announced (conductor awake), so it is there, and its absence is an error.
     // Otherwise (conductor asleep) the waker announces the wake before it calls, and a conductor
@@ -182,7 +179,7 @@ fn conduct(
         }
     }
     shared.ready.0.store(count, Ordering::Release);
-    Ok(seen)
+    Ok(())
 }
 
 /// The settings of part B, as the command gives them.
@@ -246,14 +243,15 @@ struct Series {
 }
 
 impl Series {
-    /// A series whose lists hold all its rounds: none grows between two wakes.
-    fn new(p: &Params) -> Result<Self, String> {
+    /// A series whose lists hold all its rounds: none grows between two wakes. Latencies are
+    /// kept with the conductor asleep only.
+    fn new(p: &Params, awake: bool) -> Result<Self, String> {
         let rounds = p.wakes.div_ceil(p.round_wakes);
         let size = |n: u64| usize::try_from(n).map_err(|e| e.to_string());
         let wakes = size(p.wakes)?;
         Ok(Series {
             seen: Seen {
-                latencies: Vec::with_capacity(wakes),
+                latencies: Vec::with_capacity(if awake { 0 } else { wakes }),
                 ..Seen::default()
             },
             costs: Vec::with_capacity(wakes),
@@ -287,16 +285,18 @@ fn round(
         series.timer.push(b - a);
     }
     let (shared, pair, timeout) = (&shared, &pair, p.timeout);
-    let seen = thread::scope(|scope| {
+    // The conductor writes into the series' own lists, reserved for every round.
+    let seen = &mut series.seen;
+    thread::scope(|scope| {
         let conductor = scope.spawn(move || {
             conduct(
                 mechanism,
                 awake,
                 (total, p.warmup_wakes),
                 shared,
-                pair,
-                &receiver,
+                (pair, &receiver),
                 timeout,
+                seen,
             )
         });
         let waker = match mechanism {
@@ -340,9 +340,6 @@ fn round(
             .join()
             .map_err(|_| "the conductor thread panicked".to_owned())?
     })?;
-    series.seen.latencies.extend(seen.latencies);
-    series.seen.spurious += seen.spurious;
-    series.seen.issued_before_waiting += seen.issued_before_waiting;
     series.rounds += 1;
     Ok(())
 }
@@ -360,7 +357,7 @@ pub fn run(r: &Reader) -> Result<(Value, Value), String> {
             let mut all: Vec<Series> = p
                 .mechanisms
                 .iter()
-                .map(|_| Series::new(&p))
+                .map(|_| Series::new(&p, awake))
                 .collect::<Result<_, _>>()?;
             let done = |s: &Series| s.costs.len() as u64;
             while all.iter().any(|s| done(s) < p.wakes) {
@@ -474,16 +471,18 @@ mod tests {
             let pair = (Mutex::new(false), Condvar::new());
             let (sender, receiver) = sync_channel::<()>(1);
             let (shared, pair) = (&shared, &pair);
-            let seen = thread::scope(|scope| {
+            let mut seen = Seen::default();
+            let given = &mut seen;
+            let done = thread::scope(|scope| {
                 let conductor = scope.spawn(move || {
                     conduct(
                         m,
                         false,
                         (1, 0),
                         shared,
-                        pair,
-                        &receiver,
+                        (pair, &receiver),
                         Duration::from_millis(100),
+                        given,
                     )
                 });
                 while shared.ready.0.load(Ordering::Acquire) != 0 {
@@ -500,10 +499,9 @@ mod tests {
                 conductor.join()
             });
             assert!(
-                matches!(&seen, Ok(Ok(s)) if s.issued_before_waiting == 1),
-                "{m:?}: {:?}",
-                seen.as_ref()
-                    .map(|r| r.as_ref().map(|s| s.issued_before_waiting))
+                matches!(&done, Ok(Ok(()))) && seen.issued_before_waiting == 1,
+                "{m:?}: {done:?}, {} issued before waiting",
+                seen.issued_before_waiting
             );
         }
     }

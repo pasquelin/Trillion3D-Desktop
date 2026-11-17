@@ -3,7 +3,7 @@
 //! demand's, not settings: changing one would change the question. The bench gives the figures
 //! and says whether each threshold is met; the architect of `frame.md` decides.
 
-use crate::settings::Settings;
+use crate::settings::{CONDUCTOR_STATES, Settings, WAKER_STATES};
 use serde_json::{Value, json};
 
 /// Q-W1: the deadlines the rule reads, 1 to 33 ms (33.333 ms written in whole nanoseconds).
@@ -220,6 +220,9 @@ fn q_w1(s: &Settings, a: &[Value]) -> Value {
         (Some(false), Some(Some(_))) => {
             "W1 misses the rule; the smallest W3 margin that meets it is named"
         }
+        (Some(false), None) if w3.is_empty() => {
+            "W1 misses the rule; no W3 margin was run, so whether one meets it is not measured"
+        }
         (Some(false), None) => {
             "W1 misses the rule; whether a W3 margin meets it is not measured (a deadline, the grid at the step rate or a figure is missing for a margin)"
         }
@@ -282,6 +285,16 @@ fn q_w3(b: &Value) -> Value {
     let latency = all_at_most(&asleep, &|s| f(&s["latency_ns"]["p99"]), B1_LATENCY_P99_NS);
     let cost_asleep = all_at_most(&asleep, &cost, B1_COST_ASLEEP_NS);
     let cost_awake = all_at_most(&awake, &cost, B1_COST_AWAKE_NS);
+    // The states of the rule B1 did not run in: any one missing, and the rule is not measured.
+    let missing: Vec<Value> = WAKER_STATES
+        .iter()
+        .flat_map(|w| CONDUCTOR_STATES.iter().map(move |c| (w, c)))
+        .filter(|(w, c)| {
+            !b1.iter()
+                .any(|s| s["waker"] == **w && s["conductor"] == **c)
+        })
+        .map(|(w, c)| json!({ "waker": w, "conductor": c }))
+        .collect();
     let figures: Vec<Value> = b1
         .iter()
         .map(|s| {
@@ -297,11 +310,12 @@ fn q_w3(b: &Value) -> Value {
     json!({
         "rule": "B1 kept if its latency p99 <= 50 us and its cost on the waker's side <= 1 us conductor asleep, <= 50 ns awake; beyond, the design wakes less and publishes the figure",
         "figures": figures,
+        "missing": missing,
         "latency_p99_at_most_50_us": latency,
         "cost_asleep_at_most_1_us": cost_asleep,
         "cost_awake_at_most_50_ns": cost_awake,
         "holds": match (latency, cost_asleep, cost_awake) {
-            (Some(l), Some(s), Some(w)) => json!(l && s && w),
+            (Some(l), Some(s), Some(w)) if missing.is_empty() => json!(l && s && w),
             _ => Value::Null,
         },
     })
@@ -309,18 +323,20 @@ fn q_w3(b: &Value) -> Value {
 
 /// Q-W4 on the means less the clock pair: below the clock's resolution when both calls cost
 /// no more than the empty pair, or when neither median moves (both interquartile ranges zero)
-/// and the means part by one tick at most; otherwise the lower mean.
+/// and the means part by one tick at most; then in the noise (DEC-103) when the means part by
+/// at most twice the larger interquartile range; otherwise the lower mean.
 fn means_verdict(b1: (f64, f64), other: (f64, f64), tick: Option<f64>) -> &'static str {
     let ((m1, iqr1), (m, iqr)) = (b1, other);
-    let within_a_tick = tick.is_some_and(|t| iqr1 == 0.0 && iqr == 0.0 && (m1 - m).abs() <= t);
+    let gap = (m1 - m).abs();
+    let within_a_tick = tick.is_some_and(|t| iqr1 == 0.0 && iqr == 0.0 && gap <= t);
     if (m1 <= 0.0 && m <= 0.0) || within_a_tick {
         "below the clock's resolution"
+    } else if gap <= 2.0 * iqr1.max(iqr) {
+        "in the noise"
     } else if m1 < m {
         "B1 cheaper"
-    } else if m1 > m {
-        "B1 dearer"
     } else {
-        "equal"
+        "B1 dearer"
     }
 }
 
@@ -355,7 +371,7 @@ fn q_w4(b: &Value) -> Value {
     }
     json!({
         "rule": "witnesses: B1 must be at least as fast on the waker's side; if B2 were faster and lock-free in the measured case, the design reconsiders (it is not, from the source)",
-        "note": "the clock of the machine ticks every clock_tick_ns (41.7 ns at 24 MHz): a single call is timed to the tick, the medians of the cheap calls move by whole ticks; the verdict reads the means, less the mean of an empty pair of clock reads, and says 'below the clock's resolution' when both are at or under zero, or when neither median moves and the means part by one tick at most",
+        "note": "the clock of the machine ticks every clock_tick_ns (41.7 ns at 24 MHz): a single call is timed to the tick, the medians of the cheap calls move by whole ticks; the verdict reads the means, less the mean of an empty pair of clock reads, and says 'below the clock's resolution' when both are at or under zero, or when neither median moves and the means part by one tick at most; then 'in the noise' (DEC-103) when the means part by at most twice the larger of the two interquartile ranges; otherwise the lower mean",
         "clock_tick_ns": tick,
         "comparisons": out,
     })
@@ -465,7 +481,7 @@ fn q_w7(s: &Settings, d: &Value) -> Value {
     let publication = at("D2", s.frame_workers);
     let d2_fastest = fastest("D2");
     json!({
-        "rule": "the time of the 'processor at every image' path at 10^6 entities, times 120 images per second, is published; the publication of 10^6 entities must hold under 1.5 ms on all the frame workers, otherwise the design says so before the gate and proposes the 'double-buffered columns' amendment",
+        "rule": format!("the time of the 'processor at every image' path at 10^6 entities, times {} images per second (image_rate_hz; the demand says 120), is published; the publication of 10^6 entities must hold under 1.5 ms on all the frame workers, otherwise the design says so before the gate and proposes the 'double-buffered columns' amendment", s.images_per_second),
         "image_rate_hz": s.images_per_second,
         "frame_workers": s.frame_workers,
         "d1_processor_at_every_image": {
@@ -685,19 +701,75 @@ mod tests {
 
     #[test]
     fn q_w3_and_q_w4_read_part_b() {
-        let s = |wake: &str, conductor: &str, cost: f64| {
-            json!({ "wake": wake, "waker": "idle", "conductor": conductor,
+        let s = |wake: &str, waker: &str, conductor: &str, cost: f64| {
+            json!({ "wake": wake, "waker": waker, "conductor": conductor,
                     "latency_ns": { "p99": 10_000.0 }, "waker_cost_mean_less_clock_ns": cost,
                     "waker_cost_ns": { "p50": cost, "iqr": 1.0 } })
         };
-        let b = json!({ "result": { "clock_tick_ns": 41, "series": [
-            s("B1", "asleep", 900.0), s("B1", "awake", 40.0), s("B2", "awake", 400.0),
-        ]}});
-        assert_eq!(q_w3(&b)["holds"], json!(true));
-        let w4 = q_w4(&b);
+        let b = |series: Vec<Value>| json!({ "result": { "clock_tick_ns": 41, "series": series }});
+        let idle = vec![
+            s("B1", "idle", "asleep", 900.0),
+            s("B1", "idle", "awake", 40.0),
+            s("B2", "idle", "awake", 400.0),
+        ];
+        let mut every_state = idle.clone();
+        every_state.extend([
+            s("B1", "computing", "asleep", 900.0),
+            s("B1", "computing", "awake", 40.0),
+        ]);
+        let read = q_w3(&b(every_state));
+        assert_eq!(read["holds"], json!(true));
+        assert_eq!(read["missing"], json!([]));
+        // The waker computing never ran: the rule is not measured.
+        let read = q_w3(&b(idle.clone()));
+        assert_eq!(read["holds"], Value::Null);
+        assert_eq!(read["missing"].as_array().map(Vec::len), Some(2));
+        let w4 = q_w4(&b(idle));
         assert_eq!(
             w4["comparisons"][0]["verdict_on_the_means"],
             json!("B1 cheaper")
+        );
+    }
+
+    #[test]
+    fn q_w4_reads_a_gap_within_twice_the_interquartile_range_as_noise() {
+        let tick = Some(41.0);
+        // B1 awake at +3.4 ns, B2 at +3.1 ns, calls of 0 or 1 tick.
+        assert_eq!(
+            means_verdict((3.4, 41.0), (3.1, 41.0), tick),
+            "in the noise"
+        );
+        // Under a tick apart, on either side of the empty pair.
+        assert_eq!(
+            means_verdict((3.0, 41.0), (-5.0, 41.0), tick),
+            "in the noise"
+        );
+        assert_eq!(
+            means_verdict((10.0, 41.0), (400.0, 41.0), tick),
+            "B1 cheaper"
+        );
+    }
+
+    #[test]
+    fn q_w1_says_when_no_w3_margin_ran() {
+        let a = both_loads(|| every("W1", 300_000.0, 1.0, 0.001, "no accumulation"));
+        let read = q_w1(&settings(), &a);
+        assert_eq!(read["w1"]["holds"], json!(false));
+        assert!(
+            read["reading"]
+                .as_str()
+                .is_some_and(|r| r.contains("no W3 margin was run"))
+        );
+    }
+
+    #[test]
+    fn q_w7_writes_the_image_rate_of_its_setting() {
+        let mut s = settings();
+        s.images_per_second = 90;
+        let rule = q_w7(&s, &json!({ "result": { "series": [] } }))["rule"].clone();
+        assert!(
+            rule.as_str()
+                .is_some_and(|r| r.contains("times 90 images per second"))
         );
     }
 
@@ -713,6 +785,10 @@ mod tests {
             "below the clock's resolution"
         );
         assert_eq!(means_verdict((10.0, 0.0), (40.0, 1.0), tick), "B1 cheaper");
+        assert_eq!(
+            means_verdict((10.0, 0.0), (10.0, 0.0), None),
+            "in the noise"
+        );
         assert_eq!(means_verdict((10.0, 0.0), (60.0, 0.0), tick), "B1 cheaper");
         assert_eq!(means_verdict((60.0, 0.0), (10.0, 0.0), None), "B1 dearer");
     }

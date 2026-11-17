@@ -303,7 +303,8 @@ ramène le temps à 152 octets.
   grille (premier dixième contre dernier dixième des échéances : `no accumulation` sinon
   `delays grow` / `delays shrink` ; la pente des moindres carrés est publiée aussi), au
   « nombre de threads au-delà duquel le débit ne monte plus » (le plus petit nombre de
-  threads dont la médiane est dans le bruit de la plus rapide), et aux comparaisons de Q-W4.
+  threads dont la médiane est dans le bruit de la plus rapide), et aux comparaisons de Q-W4,
+  où elle se lit sur les moyennes moins l'horloge (voir plus bas).
 - **Qualité de service.** Aucune n'est posée : le programme garde la classe que le système
   lui donne au lancement (la poser demande un appel C ; voir « Pièges connus »).
 
@@ -340,12 +341,14 @@ Comment le banc lit chaque règle :
   sans cette grille, le coût de W3 est « non mesuré », et la plus petite marge n'est nommée
   que si toutes les plus petites sont connues pour manquer la règle.
 - **Q-W3** : la latence p99 lue conducteur endormi, réveilleur inoccupé et occupé ; le coût,
-  la moyenne moins la paire d'horloge, dans les quatre états.
+  la moyenne moins la paire d'horloge, dans les quatre états. Les états sont des réglages :
+  il manque à B1 un des quatre (`missing`), et la réponse est « non mesurée » (`null`).
 - **Q-W4** : le verdict se lit sur les moyennes moins l'horloge, qui n'ont pas le biais du
   pas : « sous la résolution de l'horloge » quand les deux sont à zéro ou en dessous, ou
   quand aucune médiane ne bouge (écarts interquartiles nuls) et que les moyennes ne
-  s'écartent que d'un pas au plus ; sinon la plus basse. Les médianes et leurs écarts
-  interquartiles sont publiés à côté. Le banc ne peut pas dire si B2 prend un verrou dans le
+  s'écartent que d'un pas au plus ; sinon « dans le bruit » (DEC-103) quand les moyennes ne
+  s'écartent que de deux fois le plus grand des deux écarts interquartiles au plus ; sinon la
+  plus basse. Les médianes et leurs écarts interquartiles sont publiés à côté. Le banc ne peut pas dire si B2 prend un verrou dans le
   cas mesuré : il donne son coût.
 - **Q-W5** : CPU du processus par seconde, réveils par seconde (`CSW`), et le coût d'un
   réveil, (CPU − CPU sans échéance) ÷ (réveils − réveils sans échéance), par période ; ce
@@ -413,12 +416,14 @@ dans le résultat (`environment`), les valeurs effectives aussi (`bench_settings
 | `T3DD_BENCH_*` | voir `bench/shared/README.md` | verrou, refus, pause, attente, relevés |
 
 **Ce qui n'est pas un réglage, et pourquoi** : les seuils des règles (ceux de la demande), et
-les échéances et grilles que Q-W1 exige (celles de la demande) ; les constantes de la charge,
-qui la définissent et sont figées par le commit, comme les bornes des tirages de
-`prep-maths`, chacune écrite dans le résultat (paragraphe suivant) ; la ligne de cache de
-128 octets où vivent les valeurs partagées (celle des cœurs de la machine de référence, le
-double de la plupart des autres : jamais trop petite) ; les constantes du générateur
-(SplitMix64) et du calcul de charge (celles du générateur MMIX de Knuth).
+les échéances et grilles que Q-W1 exige (celles de la demande) ; le plancher de 1 000
+attentes par série, sous lequel le p99,9 est `null` et `T3DD_PREP_FRAME_A_WAITS` refusé hors
+essai (il tient à la définition du p99,9 : un échantillon sur mille ; écrit dans
+`bench_settings.a.p99_9_least_waits`) ; les constantes de la charge, qui la définissent et
+sont figées par le commit, comme les bornes des tirages de `prep-maths`, chacune écrite dans
+le résultat (paragraphe suivant) ; la ligne de cache de 128 octets où vivent les valeurs
+partagées (celle des cœurs de la machine de référence, le double de la plupart des autres :
+jamais trop petite) ; les constantes du générateur (SplitMix64) et du calcul de charge (celles du générateur MMIX de Knuth).
 
 ### Constantes de la charge
 
