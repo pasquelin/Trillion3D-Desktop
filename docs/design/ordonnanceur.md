@@ -637,10 +637,35 @@ graphe de **service** (§3.12) ; ils ne tournent jamais en même temps (le monde
 est dans l'entrée de l'un ou de l'autre), mais les graphes de pistes différentes, oui.
 
 **Changer le graphe à chaud : le mécanisme, en Rust sûr et sans verrou.** Un graphe est
-compilé hors de la frame (une tâche de service). Il est installé par le nœud exclusif S6 du
-**lot de service** de la piste (`frame.md` §3.8) : à ce moment, aucune exécution du graphe
-de pas de cette piste n'est en vol, puisque le monde de la piste est dans l'entrée du lot de
-service. Un module éteint n'a plus aucun nœud (DEC-101).
+compilé hors de la frame (une tâche de service). Un module éteint n'a plus aucun nœud
+(DEC-101). Qui installe quoi, et quand :
+
+- **Le graphe de pas** est installé par le nœud exclusif S6 du **lot de service** de la piste
+  (`frame.md` §3.8) : à ce moment, aucune exécution du graphe de pas de cette piste n'est en
+  vol, puisque le monde de la piste est dans l'entrée du lot de service. **Le nœud S6 ne
+  remplace que le graphe de pas.**
+- **Le graphe de service d'une piste est installé par le conducteur, entre deux lots de cette
+  piste : avant son premier lot, puis au retour de son lot de service, quand aucun de ses
+  lots n'est en vol.** S6 ne le remplace jamais : il appartient lui-même au graphe de service,
+  qui est en vol à ce moment-là. Le graphe de service change de forme quand un magasin ou un
+  module servi apparaît ou disparaît (le nœud S5 a un nœud par magasin et par module servi,
+  `frame.md` §3.8) : sur ce signal, que le lot de service relève et rend dans son bilan, une
+  tâche de service le recompile, hors de la frame, comme le graphe de pas. Ses nœuds n'ont pas
+  encore leur part du stockage : au lot de service suivant, **S6 fait seulement prendre leurs
+  `StorageShare` aux nœuds de ce graphe** (le monde est dans l'entrée du lot, hors d'un pas,
+  là où `ecs.md` permet `share_storage`) ; le graphe est alors prêt. Le conducteur l'installe
+  **au cycle où ce lot de service rentre, avant de lancer le lot suivant de la piste** :
+  `install_graph` sur l'emplacement du graphe de service, la même prise exclusive de la
+  cellule et un échange de pointeur, sans allocation ni compilation ; la prise réussit, puisque
+  le monde de la piste est revenu chez lui et qu'aucune exécution de cet emplacement n'est en
+  vol. Un graphe pas encore prêt (compilé trop tard pour ce lot, ou parts pas encore prises)
+  attend le retour suivant ; l'ancien graphe, complet, sert d'ici là : un magasin neuf attend
+  le service suivant pour son vidage, ce qui ne coûte rien. L'ancien graphe part dans la même
+  liste de retraits (ci-dessous).
+- **Naissance d'une piste** (`frame.md` §3.8, « Créer et retirer une piste ») : S2, qui tient le
+  monde neuf, fait prendre leurs `StorageShare` aux nœuds du premier graphe de service de la
+  piste ; le conducteur installe ce graphe au retour de ce lot, avant le premier lot de la
+  piste, qui est un lot de service ; le S6 de ce premier lot installe le premier graphe de pas.
 
 | Pièce | Forme | Qui y touche, quand |
 |-------|-------|---------------------|
@@ -658,7 +683,13 @@ une frame », comme l'écrivait la passe précédente. Une bibliothèque d'écha
 sans régler la libération hors des workers : écartée (§11). Tests :
 `graph_reinstall_under_load` (10⁴ installations pendant que d'autres pistes tournent, chaque
 tâche voit un graphe complet, l'ancien est libéré par une tâche de service),
-`graph_count_steady` (compte inchangé sur 1 000 frames sans installation).
+`graph_count_steady` (compte inchangé sur 1 000 frames sans installation),
+`service_graph_replaced_between_lots` (côté ordonnanceur, lot L3 : le graphe de service
+d'une piste remplacé 10³ fois par le conducteur entre deux lots, un magasin de plus puis de
+moins à chaque fois, pendant que d'autres pistes tournent : jamais `task.graph_busy`, le lot
+suivant part avec le nouveau graphe, un graphe pas prêt attend le retour suivant, l'ancien est
+libéré par une tâche de service ; `frame.md` a son propre test,
+`service_graph_installed_between_lots`, dans son lot L3).
 
 **La table des graphes grandit hors exécution, sans plafond fixé au démarrage.** Elle part de
 `tasks.graphs.initial` emplacements ; quand il en faut plus, un **segment** de taille double
@@ -917,7 +948,9 @@ créé s'arrête. C'est la seule façon de créer un thread dans le moteur
   ses nœuds parallèles (vidage des caches, un nœud par magasin) tiennent les cellules du monde
   depuis leur construction, comme ceux d'un pas (§3.8). Le lot part en bande `Service` ; ses
   graphes et son budget sont ceux de `frame.md` §3.8 (six nœuds, S1 à S6 ;
-  `frame.service.budget`, une fraction du pas) ; tout revient par le port de fin, faute comprise. Ce design n'en connaît que la
+  `frame.service.budget`, une fraction du pas). Son nœud S6 installe le graphe de **pas** ;
+  le graphe de **service** lui-même est installé par le conducteur, entre deux lots de la
+  piste (§3.7) ; tout revient par le port de fin, faute comprise. Ce design n'en connaît que la
   forme : une entrée possédée, des nœuds, un port.
 - **Sans monde**, au même cycle du conducteur (retour d'un lot, qui a lieu de toute façon :
   aucun réveil n'est ajouté) : le conducteur pose en bande `Service` des **tâches à charge
@@ -1305,7 +1338,7 @@ impl Scheduler {
     pub fn reserve_graph_slot(&self) -> Result<GraphSlot, TaskError>;        // may grow the table by a segment: off-frame (§3.7)
     pub fn release_graph_slot(&self, slot: GraphSlot) -> Result<(), TaskError>; // a removed track's graphs; generation bumped
     pub fn compile_graph(&self, spec: GraphSpec) -> Result<CompiledGraph, GraphError>;      // allocates: never in a frame
-    pub fn install_graph(&self, slot: GraphSlot, graph: CompiledGraph) -> Result<(), TaskError>; // at the track's service point
+    pub fn install_graph(&self, slot: GraphSlot, graph: CompiledGraph) -> Result<(), TaskError>; // step graph: node S6; service graph: the conductor, between two lots of the track
     pub fn attach_current_thread(&self, role: AttachedRole, occupancy: CoreOccupancy) -> Result<AttachedThread, TaskError>;
     pub fn spawn_dedicated(&self, spec: DedicatedSpec,
                            body: Box<dyn FnOnce(&DedicatedContext) + Send>) -> Result<DedicatedThread, TaskError>;
@@ -1768,7 +1801,7 @@ bandes se feraient par plusieurs pools.
 | file locale de vol | `crossbeam-deque` `Worker` (grandit et rétrécit en allouant) ; la nôtre, fixe, sur `AtomicU64` | **la nôtre** : zéro allocation garantie, rien de `unsafe` (essai) ; `prep-ordonnanceur` C donne le temps de `crossbeam-deque` comme barre | un module de `t3dd_tasks` |
 | sommeil et réveil | `std::thread::park`/`unpark` ; `crossbeam-utils` `Parker` (verrou et condition) ; `parking_lot_core` (verrou de la plateforme sous macOS) | **la bibliothèque standard** : sans verrou (§3.9) | un module de `t3dd_tasks` |
 | emprunts vérifiés à l'exécution dans l'ECS | `atomic_refcell` 0.1.14 (essai : refus sans attente) ; `RwLock::try_read`/`try_write` de la bibliothèque standard (sans attente aussi, mais c'est un verrou par son nom et son type) | **`atomic_refcell`**, acceptée par `ecs.md` (entrée par le lot L0 de ce design) | l'intérieur du stockage de l'ECS |
-| vérification des files sans verrou | `loom` (vérificateur de modèle des entrelacements), en dépendance de test seulement | **retenue**, 0.7.3, en dépendance de développement seulement (tests de la file fixe, du protocole de sommeil, du cache de graphes ; §12) ; chaîne contrôlée (tableau suivant) ; entre par le lot L0, dans `[workspace.dependencies]`, une seule version pour tout le dépôt (le test de l'anneau du journal de `core.md` prend la même) | tests seulement |
+| vérification des files sans verrou | `loom` (vérificateur de modèle des entrelacements), en dépendance de test seulement | **retenue**, 0.7.3, en dépendance de développement seulement (tests de la file fixe, du protocole de sommeil, du cache de graphes ; §12) ; chaîne contrôlée (tableau suivant) ; déclarée une fois, par la section « Foundation » de `core.md`, et reprise ici par `workspace = true` | tests seulement |
 
 La licence se contrôle sur toute la chaîne, avec les options retenues (DEC-061). Résolu le
 2026-11-17 dans un projet d'essai hors du dépôt, toolchain 1.99.1 ; `cargo deny` 0.21.0
@@ -1881,7 +1914,7 @@ Bibliothèques retenues qui contiennent du `unsafe` :
 | base de versions | versions croissantes sur 1 000 pas, à travers les réarmements, les lots, et un graphe recompilé avec un autre nombre de nœuds | test | strictement croissantes |
 | table des graphes et port | 20 000 pistes créées et retirées (deux graphes chacune) : la table grandit par segments hors exécution, reprend les emplacements, refuse au-delà de `tasks.graphs.limit` ; le compte de l'`Arc` du port inchangé pendant 1 000 frames | test | exact ; 0 allocation pendant les frames |
 | débordements | files globales réduites à 4 emplacements par un réglage de test : une tâche de frame posée par un participant s'exécute sur place ; une tâche de fond posée par un worker de frame est refusée à l'appelant, jamais exécutée sur place ; le conducteur reçoit `RunRefused` avec son entrée ; un nœud lié ne perd aucun lot sur 10⁵ exécutions, boîte à la taille juste ; l'installation refuse une boîte trop petite | tests `frame_overflow_runs_inline`, `background_never_runs_on_frame_worker`, `overflow_never_runs_on_conductor`, `bound_batch_never_lost` | exact |
-| installation d'un graphe | 10⁴ installations pendant que d'autres pistes tournent : chaque tâche voit un graphe complet ; l'ancien est libéré par une tâche de service, jamais par un worker ; compte inchangé sur 1 000 frames sans installation | tests `graph_reinstall_under_load`, `graph_count_steady` (sous `loom` pour le cache et la liste de retraits) | exact |
+| installation d'un graphe | 10⁴ installations pendant que d'autres pistes tournent : chaque tâche voit un graphe complet ; l'ancien est libéré par une tâche de service, jamais par un worker ; compte inchangé sur 1 000 frames sans installation ; le graphe de service d'une piste remplacé par le conducteur entre deux lots, jamais `task.graph_busy` | tests `graph_reinstall_under_load`, `graph_count_steady`, `service_graph_replaced_between_lots` (sous `loom` pour le cache et la liste de retraits) | exact |
 | réveiller ou garder | cent nœuds de magasin d'une ligne : aucun réveil ; huit nœuds de 10⁵ déplacements : au moins deux participants | tests `light_nodes_stay_on_one_worker`, `heavy_nodes_spread` | exact |
 | barrière | surcoût d'une barrière **précédée de travail parallèle** sur la machine de référence | `bench/ordonnanceur`, « barrière » | ≤ 5 µs p50, ≤ 30 µs p99 |
 | pas vide | graphe du pas de `frame.md` (cinq nœuds exclusifs, nœuds parallèles à plan nul), lots de 1 à 64 pas, à 1, 2, 4, 8, 12 participants : CPU de tous les threads par pas (temps processeur du processus, lu par le côté machine commun des bancs, `bench/shared`), réveils par lot, dépôts en file par pas ; avec l'enchaînement, puis en le coupant (`tasks.chain_exclusive = off`, réglage de banc) pour chiffrer ce qu'il gagne | `bench/ordonnanceur`, « pas vide » | ≤ 25 µs de CPU par pas (seuil de `frame.md`) ; un réveil par lot |
@@ -2179,8 +2212,9 @@ le démarrage de l'ordonnanceur, l'attache du conducteur, l'exécution des graph
    (`run_graph_owned`, entrée : les mondes rentrés, les modules prêtés, le registre ; graphe
    de six nœuds de `frame.md` `425f3ad` §3.8 : S1 registre des réglages ▪, S2 commandes
    globales ▪, S3 modules ▪, S4 projection de scène ▪, S5 vidage des caches, un nœud par
-   magasin, S6 installation ▪) ; l'installation d'un graphe recompilé se fait au nœud S6,
-   par le mécanisme sans verrou de §3.7 ; la capacité du port de fin de `frame.md` vaut
+   magasin, S6 installation ▪) ; le graphe de pas recompilé s'installe au nœud S6, le graphe
+   de service par le conducteur entre deux lots de la piste, tous deux par le mécanisme sans
+   verrou de §3.7 ; la capacité du port de fin de `frame.md` vaut
    `frame.tracks.limit` + 1 (une piste n'a qu'un lot en vol), ce que ce design n'a pas à
    connaître : un port est une file à son propriétaire ; la relecture de la topologie est une tâche de service posée
    au plus toutes les `tasks.topology.reread_interval_ms`, à un cycle qui a lieu de toute
@@ -2317,6 +2351,18 @@ change pour l'auteur d'un jeu) :
    huitième de calcul en moins sur un ordinateur comme celui du mainteneur. C'est un réglage
    dans les deux cas, et le joueur peut le changer : la question porte sur le défaut.
 
+**Seconde lecture de conformité (`0cd5196`).** Les neuf écarts majeurs de la première
+lecture sont confirmés corrigés ; la correction en avait ouvert deux, corrigés ici. (A) Le
+lot L0 ne déclare plus que les clés qu'il ajoute (`gdt-cpus`, `objc2`, `objc2-foundation`,
+`atomic_refcell`) ; `loom`, `crossbeam-queue`, `sysctl` et `allocation-counter` viennent de
+la section « Foundation » de `core.md`, aux mêmes versions, reprises par `workspace = true`
+(§14, §10). (B) Le nœud S6 ne remplace que le graphe de pas ; pour le graphe de service, il
+fait seulement prendre leurs `StorageShare` aux nœuds du graphe suivant ; le conducteur
+installe ce graphe au cycle où le lot de service rentre, avant le lot suivant de la piste ;
+à la naissance d'une piste, S2 fait prendre les parts du premier graphe de service ; graphe
+recompilé hors de la frame quand un magasin ou un module servi apparaît ou disparaît ; test
+`service_graph_replaced_between_lots` (§3.7, §3.12, §4, §12), accordé avec `frame.md` §3.8.
+
 **Ce qui n'a pas pu être vérifié.**
 
 - L'effet réel des classes sur le placement, sous charge et à vide ; le coût d'un réveil ;
@@ -2345,7 +2391,7 @@ change pour l'auteur d'un jeu) :
 
 | Lot | Contenu | Fichiers possédés | Dépend de | Critère de fin |
 |-----|---------|-------------------|-----------|----------------|
-| L0 dépendances | les versions de §10 dans `[workspace.dependencies]` (section « Scheduler »), `atomic_refcell` comprise (`ecs.md` s'en sert aussi), et `loom` 0.7.3 en dépendance de développement des deux crates (une seule version pour le dépôt : le test de l'anneau de `core.md` la prend aussi) ; les manifestes des deux crates (dépendances déclarées pour tous les lots) | la section « Scheduler » de `[workspace.dependencies]` du `Cargo.toml` racine ; `crates/t3dd_topology/Cargo.toml` ; `crates/t3dd_tasks/Cargo.toml` | design validé ; L0 de `core.md` ; fait par l'agent qui conduit le chantier ou un implémenteur | `tools/check.sh` passe ; `cargo deny` passe |
+| L0 dépendances | dans `[workspace.dependencies]` (section « Scheduler »), **exactement** les clés que ce design ajoute : `gdt-cpus` 0.2606.1, `objc2` 0.6.5, `objc2-foundation` 0.3.2, `atomic_refcell` 0.1.14 (qu'`ecs.md` reprend), avec les options de §10. `loom` 0.7.3, `crossbeam-queue` 0.3.14, `sysctl` 0.7.1 et `allocation-counter` 0.8.1 sont déjà déclarées par la section « Foundation » de `core.md` (son L0), aux mêmes versions : les deux crates les reprennent par `workspace = true`, sans les redéclarer (une clé écrite deux fois rendrait le `Cargo.toml` racine illisible) ; les manifestes des deux crates (dépendances déclarées pour tous les lots) | la section « Scheduler » de `[workspace.dependencies]` du `Cargo.toml` racine ; `crates/t3dd_topology/Cargo.toml` ; `crates/t3dd_tasks/Cargo.toml` | design validé ; L0 de `core.md` ; fait par l'agent qui conduit le chantier ou un implémenteur | `tools/check.sh` passe ; `cargo deny` passe |
 | L1 topologie | `read_topology` (unités permises, quota, masque, capacités, maximum), `from_description`, `plan_workers`, `read_energy_state`, `ThreadClass`, `apply_class_to_current_thread`, `current_thread_class` ; macOS mesuré, Linux et Windows compilés | `crates/t3dd_topology/src/**`, `crates/t3dd_topology/tests/**` | L0 ; L1 de `core.md` (`t3dd_base`) ; réponses de `prep-ordonnanceur` A et E | test de la règle sur la table de §3.3 et sur topologies tirées au hasard ; « classe relue » ; relevé de la machine identique à §3.3 |
 | L2 noyau d'exécution | file fixe, files globales, masques, participants, ordre de prise, vol, sommeil et réveil, étalonnage de la rotation, gardien du temps, tâches à charge fixe et en boîte, threads attachés et dédiés (occupation déclarée), arène de tâche, `WorkerLocal`, compteurs, familles qui suivent la topologie (§3.15), budgets de lot et de pas ; `lib.rs` déclare tous les modules de la crate, et crée vides les fichiers des lots L3 à L5, qui leur appartiennent ensuite | `crates/t3dd_tasks/src/lib.rs`, `src/queue/**`, `src/participant/**`, `src/sleep.rs`, `src/threads.rs`, `src/fixed.rs`, `src/local.rs`, `src/counters.rs`, `crates/t3dd_tasks/tests/l2_*.rs` | L0, L1 ; L3, L4, L5 de `core.md` (`t3dd_alloc`, `t3dd_collections`, `t3dd_journal`) ; réponses de `prep-ordonnanceur` B et C | file fixe : chaque tâche exécutée une fois sous 8 voleurs, essais sous vérificateur de modèle ; aucun réveil perdu ; 0 allocation en régime établi |
 | L3 graphe | compilation (barrières, rangs), arêtes depuis les accès, réduction, tableaux plats, plages coupées à la demande, nœuds exclusifs, entrée possédée, ports inscrits une fois, tâche de départ, plans par le worker qui libère et plage de nœuds à planifier, enchaînement par l'emplacement de suite, réarmement des pas, fin anticipée (`EndRun`), base de versions, `finish` des nœuds parallèles, imbrication, jalons, `run_graph_after`, table qui grandit par segments, installation au point de service, attente coopérative, `BlockOutput`, ordre mélangé | `crates/t3dd_tasks/src/graph/**`, `src/wait.rs`, `src/output.rs`, `crates/t3dd_tasks/tests/l3_*.rs` | L2 | tests du graphe, des nœuds exclusifs, du réarmement, de la fin anticipée, de l'enchaînement, de la base de versions, de la table et du port, et « mêmes résultats » de §12 ; tests de compilation qui doivent échouer (E0597, E0382) ; suite jouée à 1, 2, 3, 64 et 256 participants |

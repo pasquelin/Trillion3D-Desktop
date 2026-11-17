@@ -1011,7 +1011,8 @@ version que la reprise laissera, et dit ce qu'elle a trouvé, au niveau du docum
 | un fichier qui n'a ni l'empreinte ancienne ni la nouvelle (changé par un autre outil depuis : l'état `persist.write_torn` du mécanisme) | les fichiers tels qu'ils sont | **en lecture seule** : écrire par-dessus mélangerait trois versions | `scene.save_torn {document, batch, tranches}` ; on en sort par `persist.pending.resume {batch, accept: true}` (garder le disque tel qu'il est) puis `scene.reload`, ou par `scene.reload {backup: n}` (remettre dans le document la version gardée de chaque tranche) |
 
 **Avec `persist.sync = none`**, la promesse est celle de `commandes.md` §3.4.1, et la même ici :
-après une coupure de courant, **rien n'est promis**, ni le contenu ni la détection ; quand la fiche
+après un arrêt du processus seul, une écriture coupée se termine ou revient ; après une coupure de
+courant ou un arrêt du système, **rien n'est promis**, ni le contenu ni la détection : si la fiche
 de reprise a survécu, l'écriture coupée est signalée (`scene.save_interrupted`), et ramenée à la
 version gardée si celle-ci est intacte. Quand la fiche n'a pas survécu, une tranche vide ou tronquée
 se voit comme une erreur de lecture (`scene.parse_failed`), rien de plus.
