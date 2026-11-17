@@ -1,124 +1,125 @@
 #!/usr/bin/env bash
-# Contrôle de conformité du dépôt aux règles du projet.
+# Checks that the repository follows the rules of the project.
 #
-#   1. Provenance : aucun fichier C, C++ ou propre à Unreal dans le dépôt.
-#   2. Documentation : aucun extrait C++ ni chemin Unreal dans docs/ ; aucun chemin
-#      local de la machine ; aucun bloc de code dans docs/specs/.
-#   3. Structure : sections obligatoires des specs et des designs.
-#   4. Porte de validation : aucune crate ne contient de code (Rust ou shader) tant que
-#      son design n'est pas « Statut : VALIDÉ ». Seules les crates de la liste figée
-#      `sans_porte` en sont dispensées (chantier P0, DEC-013). Le chantier et le design
-#      d'une crate sont ceux de tools/crates.tsv : un manifeste qui dit autre chose, une
-#      crate inscrite deux fois ou une crate passée à « P0 » hors de la liste figée sont
-#      des erreurs. Un design à l'en-tête AMENDÉ bloque le code de sa crate tant que
-#      le mainteneur ne l'a pas revalidé (DEC-087).
-#   5. Vocabulaire : aucun nom d'Unreal dans le code du dépôt, où qu'il soit (crates,
-#      exemples, bancs, outils), ni dans ses noms de fichiers ou ses manifestes
-#      (DEC-018, DEC-027).
-#   6. Code propre : aucun `unsafe` hors des crates-frontière autorisées par le
-#      mainteneur, aucune échappatoire au compilateur, dans tout le Rust du dépôt
-#      (DEC-042).
-#   7. Licences : cargo deny. Absent, il est sauté en local et refusé en CI (variable CI).
+#   1. Provenance: no C, C++ or Unreal-specific file in the repository.
+#   2. Documentation: no C++ excerpt and no Unreal path in docs/; no local path of the
+#      machine; no code block in docs/specs/.
+#   3. Structure: the required sections of the specs and of the designs.
+#   4. Validation gate: no crate holds code (Rust or shader) while its design is not
+#      "Statut : VALIDÉ". Only the crates of the fixed list `gate_exempt` are exempt
+#      (work package P0, DEC-013). The work package and the design of a crate are those
+#      of tools/crates.tsv: a manifest that says otherwise, a crate listed twice, or a
+#      crate moved to "P0" outside the fixed list are errors. A design whose header
+#      reads AMENDÉ blocks the code of its crate until the maintainer has validated it
+#      again (DEC-087).
+#   5. Vocabulary: no Unreal name in the code of the repository, wherever it is (crates,
+#      examples, benches, tools), nor in its file names or its manifests (DEC-018,
+#      DEC-027).
+#   6. Clean code: no `unsafe` outside the boundary crates listed in
+#      tools/frontieres-autorisees.txt by the agent leading the work package, once the
+#      case for it is made (DEC-083, DEC-086), and no escape hatch from the compiler, in
+#      all the Rust of the repository (DEC-042).
+#   7. Licences: cargo deny. When it is missing, it is skipped locally and refused in the
+#      CI (variable CI).
 #
-# Ce que la porte (4) ne couvre pas : le code placé hors de `crates/` (exemples, bancs,
-# outils) n'attend pas de design ; il reste soumis aux contrôles 1, 5 et 6. Un banc
-# écrit avant un design ne contient aucune logique du moteur : c'est la relecture qui
-# le vérifie.
+# What the gate (4) does not cover: code placed outside `crates/` (examples, benches,
+# tools) does not wait for a design; it remains subject to checks 1, 5 and 6. A bench
+# written before a design holds no logic of the engine: the review checks that.
 #
-# Règles : docs/regles/01-lire-specifier-concevoir.md, 04-stack-imposee.md,
+# Rules: docs/regles/01-lire-specifier-concevoir.md, 04-stack-imposee.md,
 # 09-tout-pilotable.md.
 #
-# Usage : tools/check-conformite.sh          (code de sortie 0 si conforme)
+# Usage: tools/check-conformite.sh          (exit status 0 when the repository conforms)
 #
-# Ce script attrape les fautes grossières. Il ne remplace pas la relecture :
-# une traduction déguisée ne se détecte pas par motif.
+# This script catches the gross faults. It does not replace the review: a disguised
+# translation is not detected by a pattern.
 
 set -uo pipefail
 
-racine="$(cd "$(dirname "$0")/.." && pwd)"
-cd "$racine" || exit 2
+root="$(cd "$(dirname "$0")/.." && pwd)"
+cd "$root" || exit 2
 
-erreurs=0
-avertissements=0
+errors=0
+warnings=0
 
-erreur() { printf 'ERREUR  %s\n' "$*"; erreurs=$((erreurs + 1)); }
-avert()  { printf 'AVERT.  %s\n' "$*"; avertissements=$((avertissements + 1)); }
-titre()  { printf '\n== %s\n' "$*"; }
+error()   { printf 'ERROR   %s\n' "$*"; errors=$((errors + 1)); }
+warning() { printf 'WARNING %s\n' "$*"; warnings=$((warnings + 1)); }
+title()   { printf '\n== %s\n' "$*"; }
 
-# Fichiers du dépôt, hors build, git et référence locale. Seul le dossier de build de la
-# racine est écarté : un dossier nommé `target` ailleurs est contrôlé comme le reste. Les
-# arbres de travail des lots (DEC-062) sont écartés en entier : chacun a son propre
-# dossier de build, qui contient des fichiers C produits par des dépendances, et chacun
-# se contrôle depuis sa propre racine.
-lister() {
+# Files of the repository, outside the build, git and the local reference. Only the build
+# folder of the root is left out: a folder named `target` elsewhere is checked like the
+# rest. The working trees of the lots (DEC-062) are left out whole: each has its own
+# build folder, which holds C files produced by dependencies, and each is checked from
+# its own root.
+list_files() {
     find . \
         \( -path ./target -o -path ./.git -o -path ./.ue-ref -o -path ./.cache \
            -o -path ./.claude/worktrees -o -path ./.worktrees \) -prune \
         -o -type f -print
 }
 
-# Tout le code du dépôt, où qu'il soit : crates, exemples, bancs, outils. Les résultats
-# des bancs sont des données, pas du code.
-code_du_depot() {
-    lister | grep -E '\.(rs|slang|toml)$' | grep -vE '^\./bench/.*/resultats/' || true
+# All the code of the repository, wherever it is: crates, examples, benches, tools. The
+# results of the benches are data, not code.
+repository_code() {
+    list_files | grep -E '\.(rs|slang|toml)$' | grep -vE '^\./bench/.*/resultats/' || true
 }
 
 # ---------------------------------------------------------------------------
-titre "1. Provenance : fichiers interdits"
+title "1. Provenance: forbidden files"
 
-interdits="$(lister | grep -E '\.(c|cc|cpp|cxx|h|hh|hpp|hxx|inl|usf|ush|uplugin|uproject|uasset|umap)$|\.(Build|Target)\.cs$' || true)"
-if [ -n "$interdits" ]; then
-    printf '%s\n' "$interdits" | while IFS= read -r f; do
-        printf 'ERREUR  fichier C, C++ ou Unreal dans le dépôt : %s\n' "$f"
+forbidden="$(list_files | grep -E '\.(c|cc|cpp|cxx|h|hh|hpp|hxx|inl|usf|ush|uplugin|uproject|uasset|umap)$|\.(Build|Target)\.cs$' || true)"
+if [ -n "$forbidden" ]; then
+    printf '%s\n' "$forbidden" | while IFS= read -r f; do
+        printf 'ERROR   C, C++ or Unreal file in the repository: %s\n' "$f"
     done
-    erreurs=$((erreurs + $(printf '%s\n' "$interdits" | wc -l)))
+    errors=$((errors + $(printf '%s\n' "$forbidden" | wc -l)))
 else
     printf 'ok\n'
 fi
 
 # ---------------------------------------------------------------------------
-titre "2. Documentation : pas de C++, pas de chemin Unreal"
+title "2. Documentation: no C++, no Unreal path"
 
 if [ -d docs ]; then
-    # Blocs de code C, C++ ou shader dans toute la documentation.
+    # Blocks of C, C++ or shader code anywhere in the documentation.
     r="$(grep -rnE '^[[:space:]]*```[[:space:]]*(c|cc|cpp|c\+\+|cxx|h|hpp|hlsl|usf|ush|glsl)[[:space:]]*$' docs || true)"
-    [ -n "$r" ] && { printf '%s\n' "$r"; erreur "bloc de code C, C++ ou shader dans docs/"; }
+    [ -n "$r" ] && { printf '%s\n' "$r"; error "block of C, C++ or shader code in docs/"; }
 
-    # Marqueurs de code Unreal.
+    # Markers of Unreal code.
     r="$(grep -rnE '#[[:space:]]*include[[:space:]]*[<"]|UCLASS\(|USTRUCT\(|UPROPERTY\(|UFUNCTION\(|GENERATED_BODY|TEXT\("' docs || true)"
-    [ -n "$r" ] && { printf '%s\n' "$r"; erreur "marqueur de code Unreal dans docs/"; }
+    [ -n "$r" ] && { printf '%s\n' "$r"; error "marker of Unreal code in docs/"; }
 
-    # Chemins et noms de fichiers du source Unreal.
+    # Paths and file names of the Unreal source.
     r="$(grep -rnE 'Engine/Source|Source/(Runtime|Editor|Developer|Programs)/|[A-Za-z0-9_]+\.(cpp|hpp|inl|usf|ush)([^A-Za-z0-9_]|$)|[A-Za-z0-9_]{3,}\.h([^A-Za-z0-9_]|$)' docs || true)"
-    [ -n "$r" ] && { printf '%s\n' "$r"; erreur "chemin ou nom de fichier Unreal dans docs/"; }
+    [ -n "$r" ] && { printf '%s\n' "$r"; error "Unreal path or file name in docs/"; }
 
-    # Chemins locaux de la machine : ils vivent dans .ue-ref/, jamais dans le dépôt.
+    # Local paths of the machine: they live in .ue-ref/, never in the repository.
     r="$(grep -rnE '/Users/[A-Za-z0-9._-]+/|/home/[A-Za-z0-9._-]+/|[A-Za-z]:\\Users' docs AGENTS.md CLAUDE.md README.md 2>/dev/null || true)"
-    [ -n "$r" ] && { printf '%s\n' "$r" | head -20; erreur "chemin local de la machine dans un document versionné"; }
+    [ -n "$r" ] && { printf '%s\n' "$r" | head -20; error "local path of the machine in a versioned document"; }
 
-    # Une spec décrit des comportements : aucun bloc de code.
+    # A spec describes behaviours: no code block.
     if [ -d docs/specs ]; then
         r="$(grep -rnE '^[[:space:]]*```' docs/specs || true)"
-        [ -n "$r" ] && { printf '%s\n' "$r"; erreur "bloc de code dans docs/specs/"; }
+        [ -n "$r" ] && { printf '%s\n' "$r"; error "code block in docs/specs/"; }
     fi
 
-    # Identifiants au format Unreal (préfixe d'une lettre + nom en majuscule initiale).
-    # Non bloquant : à relire. Les noms publics de systèmes sont permis.
+    # Identifiers in the Unreal format (a one-letter prefix, then a name with a capital
+    # initial). Not blocking: to re-read. The public names of systems are allowed.
     if [ -d docs/specs ] || [ -d docs/design ]; then
         r="$(grep -rnoE '(^|[^A-Za-z0-9_])[FUAETSI][A-Z][a-z]{2,}[A-Za-z0-9]*' docs/specs docs/design 2>/dev/null \
             | grep -vE '[^A-Za-z0-9_]?(UObject|UObjects|ASTC|ETC2)$' || true)"
         if [ -n "$r" ]; then
             printf '%s\n' "$r" | head -40
-            avert "identifiants d'allure Unreal dans les specs ou designs : à relire ($(printf '%s\n' "$r" | wc -l | tr -d ' ') occurrence(s))"
+            warning "identifiers that look like Unreal's in the specs or designs: to re-read ($(printf '%s\n' "$r" | wc -l | tr -d ' ') occurrence(s))"
         fi
     fi
 fi
-[ "$erreurs" -eq 0 ] && printf 'ok\n'
+[ "$errors" -eq 0 ] && printf 'ok\n'
 
 # ---------------------------------------------------------------------------
-titre "3. Structure des specs et des designs"
+title "3. Structure of the specs and of the designs"
 
-avant=$erreurs
+before=$errors
 if [ -d docs/specs ]; then
     for f in docs/specs/*.md; do
         [ -e "$f" ] || continue
@@ -126,7 +127,7 @@ if [ -d docs/specs ]; then
         for section in '## 4. Flux de bout en bout' '## 11. Défauts identifiés' \
                        '## 13. Ce qu' '## 14. Exigences et questions' \
                        '## 16. Actions et états pilotables'; do
-            grep -qF "$section" "$f" || erreur "$f : section manquante « $section »"
+            grep -qF "$section" "$f" || error "$f: missing section \"$section\""
         done
     done
 fi
@@ -138,178 +139,178 @@ if [ -d docs/design ]; then
                        "### État de l'art" '## 9. Surface de commande' \
                        "### Dans l'éditeur" '## 11. Alternatives rejetées' \
                        '## 16. Validation'; do
-            grep -qF "$section" "$f" || erreur "$f : section manquante « $section »"
+            grep -qF "$section" "$f" || error "$f: missing section \"$section\""
         done
         n=1
         while [ "$n" -le 16 ]; do
-            grep -qE "^\| *D$n *\|" "$f" || erreur "$f : ligne D$n absente de « Défauts évités »"
+            grep -qE "^\| *D$n *\|" "$f" || error "$f: row D$n missing from \"Défauts évités\""
             n=$((n + 1))
         done
     done
 fi
-[ "$erreurs" -eq "$avant" ] && printf 'ok\n'
+[ "$errors" -eq "$before" ] && printf 'ok\n'
 
 # ---------------------------------------------------------------------------
-titre "4. Porte de validation : pas de code sans design validé"
+title "4. Validation gate: no code without a validated design"
 
-avant=$erreurs
+before=$errors
 
-# Crates dispensées de la porte : celles du chantier P0, qui n'a pas de design à valider
-# (DEC-013). La liste est figée ici et seul le mainteneur l'allonge : passer une crate à
-# « P0 » dans son manifeste ou dans tools/crates.tsv ne l'y ajoute pas.
-sans_porte="t3dd_profiling"
+# Crates exempt from the gate: those of work package P0, which has no design to validate
+# (DEC-013). The list is fixed here and only the maintainer lengthens it: moving a crate
+# to "P0" in its manifest or in tools/crates.tsv does not add it.
+gate_exempt="t3dd_profiling"
 
 if [ -f tools/crates.tsv ]; then
-    doublons="$(awk -F'\t' '!/^#/ && NF > 1 { n[$1]++ } END { for (c in n) if (n[c] > 1) print c }' tools/crates.tsv)"
-    for c in $doublons; do
-        erreur "tools/crates.tsv : la crate « $c » est inscrite plusieurs fois"
+    duplicates="$(awk -F'\t' '!/^#/ && NF > 1 { n[$1]++ } END { for (c in n) if (n[c] > 1) print c }' tools/crates.tsv)"
+    for c in $duplicates; do
+        error "tools/crates.tsv: the crate \"$c\" is listed more than once"
     done
     for c in $(awk -F'\t' '!/^#/ && $2 == "P0" { print $1 }' tools/crates.tsv); do
-        case " $sans_porte " in
+        case " $gate_exempt " in
             *" $c "*) ;;
-            *) erreur "tools/crates.tsv : « $c » est déclarée en P0 sans être dans la liste des crates dispensées de la porte" ;;
+            *) error "tools/crates.tsv: \"$c\" is declared in P0 without being in the list of crates exempt from the gate" ;;
         esac
     done
 fi
 
 if [ -d crates ]; then
-    for manifeste in crates/*/Cargo.toml; do
-        [ -e "$manifeste" ] || continue
-        dossier="$(dirname "$manifeste")"
-        nom="$(basename "$dossier")"
+    for manifest in crates/*/Cargo.toml; do
+        [ -e "$manifest" ] || continue
+        folder="$(dirname "$manifest")"
+        name="$(basename "$folder")"
 
-        chantier="$(sed -n 's/^chantier *= *"\(.*\)"/\1/p' "$manifeste" | head -1)"
-        design="$(sed -n 's/^design *= *"\(.*\)"/\1/p' "$manifeste" | head -1)"
+        # The manifest's keys are named in French: `chantier` is the work package.
+        work_package="$(sed -n 's/^chantier *= *"\(.*\)"/\1/p' "$manifest" | head -1)"
+        design="$(sed -n 's/^design *= *"\(.*\)"/\1/p' "$manifest" | head -1)"
 
-        # La liste des crates fait foi : changer le chantier ou le design dans un
-        # manifeste ne déplace pas la porte (une crate déclarée « P0 » y échapperait).
-        chantier_liste="$(awk -F'\t' -v n="$nom" '$1 == n { print $2 }' tools/crates.tsv 2>/dev/null | head -1)"
-        design_liste="$(awk -F'\t' -v n="$nom" '$1 == n { print $4 }' tools/crates.tsv 2>/dev/null | head -1)"
-        if [ -z "$chantier_liste" ]; then
-            erreur "$nom : crate absente de tools/crates.tsv"
+        # The list of crates is authoritative: changing the work package or the design in
+        # a manifest does not move the gate (a crate declared "P0" would escape it).
+        listed_work_package="$(awk -F'\t' -v n="$name" '$1 == n { print $2 }' tools/crates.tsv 2>/dev/null | head -1)"
+        listed_design="$(awk -F'\t' -v n="$name" '$1 == n { print $4 }' tools/crates.tsv 2>/dev/null | head -1)"
+        if [ -z "$listed_work_package" ]; then
+            error "$name: crate missing from tools/crates.tsv"
             continue
         fi
-        if [ "$chantier" != "$chantier_liste" ] || [ "$design" != "$design_liste" ]; then
-            erreur "$nom : le manifeste ($chantier, $design) ne dit pas ce que dit tools/crates.tsv ($chantier_liste, $design_liste)"
+        if [ "$work_package" != "$listed_work_package" ] || [ "$design" != "$listed_design" ]; then
+            error "$name: the manifest ($work_package, $design) does not say what tools/crates.tsv says ($listed_work_package, $listed_design)"
             continue
         fi
 
-        # Du code = une ligne de Rust ou de shader qui n'est ni vide ni un commentaire.
-        code="$(find "$dossier" \( -name '*.rs' -o -name '*.slang' \) -exec grep -lvE '^[[:space:]]*(//.*)?$' {} + 2>/dev/null || true)"
+        # Code = a line of Rust or shader that is neither empty nor a comment.
+        code="$(find "$folder" \( -name '*.rs' -o -name '*.slang' \) -exec grep -lvE '^[[:space:]]*(//.*)?$' {} + 2>/dev/null || true)"
         [ -z "$code" ] && continue
 
-        case " $sans_porte " in *" $nom "*) continue ;; esac
+        case " $gate_exempt " in *" $name "*) continue ;; esac
 
         if [ "$design" = "-" ] || [ ! -f "$design" ]; then
-            erreur "$nom : contient du code, mais son design est absent ($design)"
+            error "$name: holds code, but its design is missing ($design)"
         elif ! grep -qE '^- Statut : VALIDÉ' "$design"; then
-            erreur "$nom : contient du code, mais $design n'est pas « Statut : VALIDÉ »"
+            error "$name: holds code, but $design is not \"Statut : VALIDÉ\""
         elif grep -qE '^\| \*\*Statut\*\* \| *AMENDÉ *\|' "$design"; then
-            # Bloquant (DEC-087) : du code ne continue pas sur un amendement non validé.
-            erreur "$nom : $design porte « AMENDÉ » : un amendement attend la validation du mainteneur"
+            # Blocking (DEC-087): code does not go on over an amendment not yet validated.
+            error "$name: $design reads \"AMENDÉ\": an amendment waits for the maintainer's validation"
         fi
     done
 fi
-[ "$erreurs" -eq "$avant" ] && printf 'ok\n'
+[ "$errors" -eq "$before" ] && printf 'ok\n'
 
 # ---------------------------------------------------------------------------
-titre "5. Vocabulaire : aucun nom d'Unreal dans le moteur"
+title "5. Vocabulary: no Unreal name in the engine"
 
-# Unreal est une base d'étude et un point de comparaison (DEC-018). Il peut être cité
-# dans docs/ et dans les fiches et résultats de bancs, jamais dans le moteur : ni dans le
-# code, ni dans un nom de fichier, ni dans un manifeste, ni dans la documentation
-# d'utilisation (docs/manual/).
-avant=$erreurs
-noms='unreal([^i]|$)|(^|[^a-z0-9])ue[45]([^a-z0-9]|$)|uobject|uclass|ustruct|uproperty|ufunction|blueprint|kismet|nanite|niagara|megalights|taskgraph|iostore|uasset|epicgames'
-# « lumen » est aussi une unité de lumière : on ne le refuse qu'en nom de système.
-# « RHI » est le mot d'Unreal pour la couche GPU : il ne désigne rien ici (DEC-027).
-noms_composes='Lumen[A-Z]|lumen_(scene|gi|card|probe|trace|reflection)|Rhi([^a-z]|$)|(^|[^A-Za-z])RHI([^A-Za-z]|$)|(^|[^A-Za-z])rhi([^a-z]|$)'
+# Unreal is a basis of study and a point of comparison (DEC-018). It may be cited in
+# docs/ and in the sheets and results of the benches, never in the engine: not in the
+# code, not in a file name, not in a manifest, not in the user documentation
+# (docs/manual/).
+before=$errors
+names='unreal([^i]|$)|(^|[^a-z0-9])ue[45]([^a-z0-9]|$)|uobject|uclass|ustruct|uproperty|ufunction|blueprint|kismet|nanite|niagara|megalights|taskgraph|iostore|uasset|epicgames'
+# "lumen" is also a unit of light: it is refused only as the name of a system.
+# "RHI" is Unreal's word for the GPU layer: it names nothing here (DEC-027).
+compound_names='Lumen[A-Z]|lumen_(scene|gi|card|probe|trace|reflection)|Rhi([^a-z]|$)|(^|[^A-Za-z])RHI([^A-Za-z]|$)|(^|[^A-Za-z])rhi([^a-z]|$)'
 
-# Le code, où qu'il soit : crates, exemples, bancs, outils, manifestes. Les fiches des
-# bancs (.md) et leurs résultats peuvent citer Unreal, puisque c'est là qu'on compare.
-fichiers="$(code_du_depot)"
-if [ -n "$fichiers" ]; then
-    r="$( { printf '%s\n' "$fichiers" | tr '\n' '\0' | xargs -0 grep -HniE "$noms" 2>/dev/null; \
-            printf '%s\n' "$fichiers" | tr '\n' '\0' | xargs -0 grep -HnE "$noms_composes" 2>/dev/null; } || true)"
-    [ -n "$r" ] && { printf '%s\n' "$r" | head -20; erreur "nom d'Unreal dans le code du dépôt"; }
+# The code, wherever it is: crates, examples, benches, tools, manifests. The sheets of
+# the benches (.md) and their results may cite Unreal, since that is where we compare.
+files="$(repository_code)"
+if [ -n "$files" ]; then
+    r="$( { printf '%s\n' "$files" | tr '\n' '\0' | xargs -0 grep -HniE "$names" 2>/dev/null; \
+            printf '%s\n' "$files" | tr '\n' '\0' | xargs -0 grep -HnE "$compound_names" 2>/dev/null; } || true)"
+    [ -n "$r" ] && { printf '%s\n' "$r" | head -20; error "Unreal name in the code of the repository"; }
 fi
 
-# La documentation d'utilisation appartient au moteur.
+# The user documentation belongs to the engine.
 if [ -d docs/manual ]; then
-    r="$( { grep -rniE "$noms" docs/manual 2>/dev/null; grep -rnE "$noms_composes" docs/manual 2>/dev/null; } || true)"
-    [ -n "$r" ] && { printf '%s\n' "$r" | head -20; erreur "nom d'Unreal dans la documentation d'utilisation"; }
+    r="$( { grep -rniE "$names" docs/manual 2>/dev/null; grep -rnE "$compound_names" docs/manual 2>/dev/null; } || true)"
+    [ -n "$r" ] && { printf '%s\n' "$r" | head -20; error "Unreal name in the user documentation"; }
 fi
 
-# Noms de fichiers et de dossiers : tout le dépôt, sauf la documentation de
-# développement, où Unreal est étudié et comparé.
-r="$(lister | grep -vE '^\./docs/|^\./bench/.*\.md$|^\./bench/.*/resultats/' | grep -iE "$noms|lumen" || true)"
-r2="$(lister | grep -E '^\./docs/manual/' | grep -iE "$noms|lumen" || true)"
-[ -n "$r$r2" ] && { printf '%s\n' "$r" "$r2" | grep -v '^$' | head -20; erreur "nom d'Unreal dans un nom de fichier ou de dossier du moteur"; }
+# Names of files and folders: the whole repository, except the development
+# documentation, where Unreal is studied and compared.
+r="$(list_files | grep -vE '^\./docs/|^\./bench/.*\.md$|^\./bench/.*/resultats/' | grep -iE "$names|lumen" || true)"
+r2="$(list_files | grep -E '^\./docs/manual/' | grep -iE "$names|lumen" || true)"
+[ -n "$r$r2" ] && { printf '%s\n' "$r" "$r2" | grep -v '^$' | head -20; error "Unreal name in the name of a file or folder of the engine"; }
 
-r="$(grep -niE "$noms" tools/crates.tsv 2>/dev/null || true)"
-[ -n "$r" ] && { printf '%s\n' "$r"; erreur "nom d'Unreal dans la liste des crates"; }
+r="$(grep -niE "$names" tools/crates.tsv 2>/dev/null || true)"
+[ -n "$r" ] && { printf '%s\n' "$r"; error "Unreal name in the list of crates"; }
 
-[ "$erreurs" -eq "$avant" ] && printf 'ok\n'
+[ "$errors" -eq "$before" ] && printf 'ok\n'
 
 # ---------------------------------------------------------------------------
-titre "6. Code propre : pas d'unsafe, rien qui contourne le compilateur"
+title "6. Clean code: no unsafe, nothing that gets around the compiler"
 
-# DEC-042, DEC-086. `unsafe` n'est admis que dans les crates-frontière inscrites dans
-# tools/frontieres-autorisees.txt par l'agent qui conduit le chantier, dossier fait.
-# Partout ailleurs : ni unsafe, ni échappatoire.
-avant=$erreurs
-liste=tools/frontieres-autorisees.txt
-autorisees=""
-[ -f "$liste" ] && autorisees="$(grep -vE '^[[:space:]]*(#|$)' "$liste" | awk '{print $1}' | tr '\n' ' ')"
+# DEC-042, DEC-086. `unsafe` is allowed only in the boundary crates listed in
+# tools/frontieres-autorisees.txt by the agent leading the work package, once the case
+# for it is made. Everywhere else: neither unsafe nor an escape hatch.
+before=$errors
+allow_list=tools/frontieres-autorisees.txt
+allowed=""
+[ -f "$allow_list" ] && allowed="$(grep -vE '^[[:space:]]*(#|$)' "$allow_list" | awk '{print $1}' | tr '\n' ' ')"
 
-for c in $autorisees; do
-    [ -d "crates/$c" ] || erreur "$liste : crate inconnue « $c »"
+for c in $allowed; do
+    [ -d "crates/$c" ] || error "$allow_list: unknown crate \"$c\""
 done
 
-echappatoires='(^|[^A-Za-z0-9_])unsafe([^A-Za-z0-9_]|$)|transmute|static[[:space:]]+mut[[:space:]]|_unchecked[[:space:]]*\(|UnsafeCell|mem::forget|ManuallyDrop|\*(const|mut)[[:space:]]|#!?\[allow\('
+escape_hatches='(^|[^A-Za-z0-9_])unsafe([^A-Za-z0-9_]|$)|transmute|static[[:space:]]+mut[[:space:]]|_unchecked[[:space:]]*\(|UnsafeCell|mem::forget|ManuallyDrop|\*(const|mut)[[:space:]]|#!?\[allow\('
 
-# Affiche les lignes fautives d'un dossier, hors lignes de commentaire.
-# Lit une liste de fichiers sur son entrée.
-echappatoires_de() {
+# Prints the offending lines of the files read on its input, comment lines left out.
+escape_hatches_in() {
     while IFS= read -r f; do
-        grep -nE "$echappatoires" "$f" 2>/dev/null | grep -vE '^[0-9]+:[[:space:]]*//' | sed "s|^|$f:|"
+        grep -nE "$escape_hatches" "$f" 2>/dev/null | grep -vE '^[0-9]+:[[:space:]]*//' | sed "s|^|$f:|"
     done
 }
 
 if [ -d crates ]; then
     for d in crates/*/; do
         c="$(basename "$d")"
-        case " $autorisees " in *" $c "*) continue ;; esac
-        r="$(find "$d" -name '*.rs' 2>/dev/null | echappatoires_de)"
-        [ -n "$r" ] && { printf '%s\n' "$r" | head -20; erreur "$c : unsafe ou échappatoire hors d'une crate-frontière autorisée"; }
+        case " $allowed " in *" $c "*) continue ;; esac
+        r="$(find "$d" -name '*.rs' 2>/dev/null | escape_hatches_in)"
+        [ -n "$r" ] && { printf '%s\n' "$r" | head -20; error "$c: unsafe or escape hatch outside an allowed boundary crate"; }
     done
 fi
-# Le Rust placé hors de `crates/` (exemples, bancs, outils) n'a jamais de frontière.
-r="$(lister | grep -E '\.rs$' | grep -vE '^\./crates/' | echappatoires_de)"
-[ -n "$r" ] && { printf '%s\n' "$r" | head -20; erreur "unsafe ou échappatoire dans du Rust hors de crates/"; }
-[ "$erreurs" -eq "$avant" ] && printf 'ok\n'
+# Rust placed outside `crates/` (examples, benches, tools) never has a boundary.
+r="$(list_files | grep -E '\.rs$' | grep -vE '^\./crates/' | escape_hatches_in)"
+[ -n "$r" ] && { printf '%s\n' "$r" | head -20; error "unsafe or escape hatch in Rust outside crates/"; }
+[ "$errors" -eq "$before" ] && printf 'ok\n'
 
 # ---------------------------------------------------------------------------
-titre "7. Licences"
+title "7. Licences"
 
-# La version de cargo-deny est épinglée à un seul endroit, le workflow de la CI, et lue
-# à un seul endroit, tools/check.sh : la commande d'installation vient de lui, demandée
-# seulement quand cargo-deny manque.
+# The version of cargo-deny is pinned in one place, the CI workflow, and read in one
+# place, tools/check.sh: the install command comes from it, asked for only when
+# cargo-deny is missing.
 if command -v cargo-deny >/dev/null 2>&1; then
-    if sortie_deny="$(cargo deny check licenses sources 2>&1)"; then
+    if deny_output="$(cargo deny check licenses sources 2>&1)"; then
         printf 'ok\n'
     else
-        printf '%s\n' "$sortie_deny"
-        erreur "cargo deny check licenses sources a échoué (sortie ci-dessus)"
+        printf '%s\n' "$deny_output"
+        error "cargo deny check licenses sources failed (output above)"
     fi
 elif [ -n "${CI:-}" ]; then
-    # En CI, un contrôle sauté ne doit pas passer pour un contrôle réussi.
-    erreur "cargo-deny absent alors que CI est posée : $(tools/check.sh --cargo-deny-install)"
+    # In the CI, a skipped check must not pass for a passed check.
+    error "cargo-deny is missing while CI is set: $(tools/check.sh --cargo-deny-install)"
 else
-    printf 'non exécuté : cargo-deny absent (%s). La CI le lance.\n' \
+    printf 'not run: cargo-deny is missing (%s). The CI runs it.\n' \
         "$(tools/check.sh --cargo-deny-install)"
 fi
 
 # ---------------------------------------------------------------------------
-printf '\n%d erreur(s), %d avertissement(s).\n' "$erreurs" "$avertissements"
-[ "$erreurs" -eq 0 ]
+printf '\n%d error(s), %d warning(s).\n' "$errors" "$warnings"
+[ "$errors" -eq 0 ]
