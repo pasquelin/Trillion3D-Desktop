@@ -182,6 +182,28 @@ pub fn process_count() -> Option<Count> {
     }
 }
 
+/// The bytes of the global heap live now in the whole process, for a library that counts the
+/// whole process (`cap`: bytes allocated and not freed; `stats_alloc`: bytes allocated less
+/// bytes freed, reallocations included); `None` otherwise. It allocates nothing.
+pub fn live_bytes() -> Option<i64> {
+    #[cfg(feature = "count-cap")]
+    {
+        i64::try_from(GLOBAL.allocated()).ok()
+    }
+    #[cfg(feature = "count-stats-alloc")]
+    {
+        let stats = GLOBAL.stats();
+        Some(
+            i64::try_from(stats.bytes_allocated).ok()?
+                - i64::try_from(stats.bytes_deallocated).ok()?,
+        )
+    }
+    #[cfg(not(any(feature = "count-cap", feature = "count-stats-alloc")))]
+    {
+        None
+    }
+}
+
 /// Runs `work` and gives what this thread allocated meanwhile, for a library that counts by
 /// thread (`allocation-counter`: allocations, a reallocation counted as an allocation, and
 /// bytes); `None` otherwise.

@@ -12,7 +12,7 @@ sûr et les bibliothèques éprouvées sous `t3dd_alloc`, `t3dd_base`, `t3dd_col
 | **Chantier d'introduction** | P1 |
 | **Commande** | depuis la racine du dépôt : `cargo run --manifest-path bench/prep-memoire/Cargo.toml --target-dir target/bench/prep-memoire --` ; sur une machine qui travaille à côté (DEC-103), voir « Mesurer tout de suite sur une machine chargée » |
 | **Sortie** | `bench/resultats/P1/prep-memoire.json` ; sorties brutes (logs des builds, paramètres et JSON de chaque lancement, tous les échantillons) dans `bench/resultats/brut/prep-memoire/<date>/`, ignoré par git |
-| **Durée** | estimée, pas encore mesurée : environ 4 min de builds, 1 min de pause, l'attente réglée (0 à 10 min), puis **45 à 60 min de mesure** (voir « Durée ») |
+| **Durée** | estimée, pas encore mesurée : environ 4 min de builds, 1 min de pause, l'attente réglée (0 à 10 min), puis **50 à 65 min de mesure** (voir « Durée ») |
 
 **Résultats : pas encore mesurés.** Aucun chiffre de ce banc n'est publié avant la mesure
 réelle, lancée après la relecture complète du code (DEC-078).
@@ -93,10 +93,21 @@ compilation, par une feature de `kernels/Cargo.toml`). A1 à A4 tournent à 1, 4
 |---|--------|-------------|
 | A1 | par thread, des lots de 1 000 allocations de 16, 64, 256 ou 1 024 octets (chacune touchée par une écriture), puis leur libération en ordre inverse (`reverse`) ou dans l'ordre (`same`) | lots répétés pendant au moins 10 ms ; ns par paire allocation + libération |
 | A2 | 1 et 4 paires producteur → consommateur : le producteur alloue (mêmes tailles que A1), passe le bloc par une `ArrayQueue` bornée (1 024 places) **à lui**, le consommateur le libère ; 2 et 8 threads | temps du consommateur pour recevoir et libérer 10 000 blocs, ÷ 10 000 ; 3 échantillons d'échauffement écartés |
-| A3 | par thread, un `Vec<u8>` qui croît par ajouts de 4 Kio jusqu'à 256 Kio, 4 Mio et 64 Mio, puis est libéré ; et une allocation de 120 Kio puis de 136 Kio à chaque cycle, chacune remplie (autour du seuil de 128 Kio, `MEM-F11`) ; 1 000 cycles par thread sur tous les lancements, 3 cycles d'échauffement par tour | un cycle d'un thread, en µs ; l'empreinte du processus relevée par le thread 0 quand son tampon est plein (hors du temps du cycle), et après chaque tour |
+| A3 | par thread, un `Vec<u8>` qui croît par ajouts de 4 Kio jusqu'à 256 Kio, 4 Mio et 64 Mio, puis est libéré ; et une allocation par cycle, de 120 puis de 136 Kio en alternance, chacune remplie (autour du seuil de 128 Kio, `MEM-F11`) ; 1 000 cycles par thread sur tous les lancements, 3 cycles d'échauffement par tour | un cycle d'un thread, en µs ; quand tous les tampons d'un cycle sont pleins, le thread 0 relève l'empreinte entre deux barrières qu'aucun temps ne compte ; l'empreinte et la mémoire résidente après chaque tour ; toutes écrites comme des croissances sur le relevé d'avant le tour |
 | A4 | A3 en gardant la capacité (`clear()`) : le témoin « rien ne se rend » | idem |
-| A5 | dans un processus neuf : allouer 1 Gio en blocs de 64 Kio, chacun rempli, tout libérer, puis relever l'empreinte (`phys_footprint`, par `libproc`) et la mémoire résidente (`memory-stats`) à 0, 10, 100 ms, 1 s et 5 s après la libération ; en deux modes : `idle` (le processus dort entre les relevés) et `active` (il alloue et libère un bloc de 64 octets toutes les 1 ms, comme un programme qui tourne) ; 10 processus par mode et par allocateur, sur tous les lancements | Mio rendus et part rendue, par grandeur et par instant |
-| A6 | au tout début de `main`, avant de lire les paramètres : l'empreinte et la mémoire résidente, le temps de la première allocation de 16 octets puis d'une de 1 Mio ; relevé dans chaque processus de A5 | µs, Mio |
+| A5 | dans un processus neuf : allouer 1 Gio en blocs de 64 Kio, chacun rempli, tout libérer, puis relever l'empreinte (`phys_footprint`, par `libproc`) et la mémoire résidente (`memory-stats`) à 0, 10, 100 ms, 1 s, 1,5 s et 5 s après la libération ; en deux modes : `idle` (le processus dort entre les relevés) et `active` (il alloue et libère un bloc de 64 octets toutes les 1 ms, comme un programme qui tourne) ; 10 processus par mode et par allocateur, sur tous les lancements (au moins 10 pour une mesure) | Mio rendus et part rendue, par grandeur et par instant |
+| A6 | au tout début de `main`, avant de lire les paramètres : l'empreinte et la mémoire résidente, le temps de la première allocation de 16 octets puis de celle de 1 Mio (l'allocation et une écriture, sans remplir ses pages) ; l'empreinte et la mémoire résidente après elles ; le temps du lancement du processus à l'entrée de `main` ; relevé dans chaque processus de A5 (ou dans des processus à lui, `T3DD_PREP_MEMOIRE_PARTS=A6` seul) | µs, Mio |
+
+A1 à A4 tournent, pour les cinq allocateurs, dans **le même lancement** (`allocators`) ; A1
+tourne en plus, à 1 et 8 threads, dans un lancement à part (`counting-a1`), le même pour le
+système, mimalloc 3 et les trois compteurs de la partie E : Q-E compare ces lancements-là. Le
+paramètre `set` des cas de A (`allocators` ou `counting`) les distingue.
+
+A6 et l'initialisation de l'allocateur : mimalloc (2 et 3) s'initialise dans un constructeur
+qui tourne avant `main` ; jemalloc et snmalloc s'initialisent à leur premier appel, donc dans
+le temps de la première allocation. `start_to_main_us` (du lancement du processus, lu par
+`proc_pidinfo` à la microseconde, à l'entrée de `main`, par l'horloge du système) contient le
+premier ; `first_small_allocation_us` contient le second. Les deux se lisent ensemble.
 
 Pourquoi deux modes en A5 : mimalloc ne purge que lorsqu'il est appelé (il n'a pas de thread
 de fond) ; un processus qui dort après la libération ne rendrait rien, quel que soit le délai
@@ -106,12 +117,49 @@ de purge. Le moteur, lui, alloue à chaque frame : le mode `active` en est l'ima
 Les comptes « par frame » de A3 au sens de `MEM-F11` (appels au système) ne se lisent pas
 sans outil du système ; le banc publie le temps par cycle, qui les contient, et l'empreinte.
 
+#### mimalloc 3 en A1 : une hypothèse, non prouvée
+
+Aux essais à blanc, A1 a donné pour mimalloc 3 des paires bien plus lentes que pour
+mimalloc 2 (de l'ordre de 70 ns contre 13 ns, machine pas au repos, réglages réduits : pas
+une mesure). La relecture du banc n'y trouve aucun traitement à part de mimalloc 3, hors la
+monotonie de D1 qui passait avant A dans le même processus et a maintenant ses processus à
+elle. L'hypothèse la plus probable vient de l'allocateur : dans la version 3, une page
+libérée retourne à l'arène commune, et cette remise lit l'horloge à chaque page ; quand un
+lot de 1 000 blocs dépasse une page de 64 Kio (blocs de 256 et 1 024 octets), chaque lot
+ferait aller et venir des pages. **Non prouvé.** Pour trancher, sur une machine au repos :
+A1 taille par taille (l'écart doit naître à 256 octets) ; faire varier
+`T3DD_PREP_MEMOIRE_A1_BATCH` (100, 1 000, 10 000 : l'écart doit suivre le passage d'une page) ;
+un profil (`sample` ou Instruments) de A1 à 1 024 octets ; hors du banc, qui la refuse, la
+variable `MIMALLOC_PURGE_DELAY`. Si l'hypothèse tient, l'écart est réel pour ce motif
+(proche de celui d'une frame) et pèse sur Q-A2.
+
+Essai restreint du 2026-11-17 (`T3DD_PREP_MEMOIRE_PARTS=A1`,
+`T3DD_PREP_MEMOIRE_VARIANTS=mimalloc3,mimalloc2`, réglages par défaut, `--trial`, après les
+corrections de la première relecture : la monotonie de D1 n'est plus dans le lancement de
+A). **La machine n'était pas au repos** (le banc d'un autre lot venait de tourner, des
+compilateurs à côté) : ce ne sont pas des mesures. Médianes de `ns_per_pair`, ordre
+inverse, mimalloc 3 / mimalloc 2 :
+
+| Threads | 16 o | 64 o | 256 o | 1 024 o |
+|--------:|-----:|-----:|------:|--------:|
+| 1 | 5,4 / 7,1 | 5,4 / 7,1 | 8,6 / 9,2 | 16,4 / 12,9 |
+| 4 | 5,6 / 7,2 | 5,5 / 7,2 | 14,5 / 9,2 | 42,1 / 13,0 |
+| 8 | 6,0 / 7,9 | 6,2 / 7,8 | 18,9 / 9,6 | 79,4 / 13,5 |
+| 12 | 8,5 / 9,4 | 7,8 / 9,6 | 28,4 / 11,8 | 125,2 / 16,5 |
+
+L'écart persiste sans la monotonie de D1 ; il naît à 256 octets, là où un lot dépasse une
+page de 64 Kio, et **grandit avec le nombre de threads** (×1,3 à 1 thread, ×6 à 8, ×8 à 12
+pour 1 024 octets), ce qui va dans le sens d'une ressource partagée entre threads (l'arène
+commune) plutôt que d'un coût propre à chaque thread. Cela reste à prouver par les mesures
+ci-dessus.
+
 ### Partie B — arènes de tâche
 
-Sur mimalloc 3. Une frame, sur chaque thread : K objets de S octets (K ∈ {1 000, 100 000},
-S ∈ {16, 64, 256} ; un objet est `[u64; S/8]`, écrit en entier), puis 16 tranches de 1 à
-4 Kio (longueurs régulièrement espacées) et une tranche de 1 Mio, remplies d'un octet non
-nul ; puis la remise à zéro. 1 000 frames sur tous les lancements, 20 d'échauffement par
+Sur mimalloc 3, dans un lancement à part (avec C, D1, D2, F et G). Une frame, sur chaque
+thread : K objets de S octets (K ∈ {1 000, 100 000}, S ∈ {16, 64, 256} ; un objet est
+`[u64; S/8]`, écrit en entier), puis 16 tranches de 1 à 4 Kio (longueurs régulièrement
+espacées) et une tranche de 1 Mio, chacune copiée d'une même source d'octets non nuls,
+préparée une fois avant toute frame ; puis la remise à zéro. 1 000 frames sur tous les lancements, 20 d'échauffement par
 tour ; 1, 4 et 8 threads. Des barrières ouvrent et ferment chaque frame sur tous les
 threads, comme une frame du moteur ; le temps n'en compte aucune.
 
@@ -126,15 +174,26 @@ threads, comme une frame du moteur ; le temps n'en compte aucune.
 | `kept-capacity` (témoin « capacité gardée ») | un `Vec<Obj>` par thread, un `Vec<u8>` pour les tranches | `clear()` |
 
 Les arènes partagées passent derrière un `RwLock` : chaque frame le lit, la remise à zéro
-l'écrit, hors de tout temps mesuré. Les tranches de `blink-alloc` se remplissent par
-`emplace_no_drop().from_iter(repeat_n(…))` : sa seule façon sûre d'allouer une tranche
-remplie ; les autres remplissent par leur fonction de remplissage. L'écart entre ces deux
-façons pèse sur `slices_us_per_frame`, pas sur `ns_per_object`.
+l'écrit ; le verrou est pris avant que le temps de la remise à zéro ne parte. Chaque
+candidate fait ses tranches de la même façon, par une copie de la source :
+`alloc_slice_copy` (`bumpalo`, `bumpalo-herd`, `bump-scope`), `copy_slice` (`blink-alloc`),
+`Box::<[u8]>::from` (tas), `extend_from_slice` (capacité gardée).
+
+Une remise à zéro seule dure moins de quelques pas de l'horloge (41,67 ns sur la machine de
+référence) : un échantillon de `reset_us_per_frame` est la **somme des remises à zéro de
+`T3DD_PREP_MEMOIRE_B_FRAMES_PER_RESET_SAMPLE` frames consécutives** (20), divisée par elles.
+Pour les arènes partagées, la prise et le rendu d'un membre (`Herd::get`, `BumpPool::get`,
+`Blink::new_in`, puis leur `drop`), que la frame paie et que `ns_per_object` ne compte pas,
+sont chronométrés de même : `member_take_and_give_back_us_per_frame` (Q-B2).
 
 Le nombre d'allocations du tas global par frame se compte dans les **builds de comptage**
 (partie E), pas dans le build chronométré : `allocation-counter` par thread (exact même quand
 d'autres threads allouent), `stats_alloc` et `cap` pour tout le processus. 100 frames sur tous
-les lancements, après le même échauffement.
+les lancements, après le même échauffement. Dans les builds de `cap` et de `stats_alloc`, les
+octets du tas encore vivants après le tour, moins avant lui, sont publiés aussi
+(`live_bytes_kept_after_reset`) : contrairement à l'empreinte, ils ne dépendent pas de ce que
+les cas précédents ont laissé à l'allocateur. Ce où les threads écrivent leurs temps est fait
+avant le premier relevé.
 
 ### Partie C — pools à handles générationnels
 
@@ -143,9 +202,12 @@ un pool neuf, sans réservation : insérer N ; lire par handle valide dans un or
 retirer la moitié au hasard ; lire par ces handles périmés (emplacements libres) ;
 parcourir les vivants ; réinsérer N/2 ; relire les handles périmés (emplacements
 réutilisés). Un échantillon : des séquences répétées pendant au moins 10 ms ; ns par
-opération, opération par opération. Puis un remplissage d'un pool neuf, une insertion
+opération, opération par opération (le parcours se divise par les N − N/2 vivants, les
+opérations sur la moitié par N/2). Puis un remplissage d'un pool neuf, une insertion
 chronométrée à la fois : la pire insertion, la pire de celles qui ont fait grandir le pool
-(µs, **au moment où elle arrive**, Q-C2), le nombre de croissances. Les ordres sont tirés
+(µs, **au moment où elle arrive**, Q-C2), le nombre de croissances, et l'histogramme des
+insertions qui ont fait grandir (`growing_insert_ns`) : la pire peut contenir une
+interruption du système, son 99e centile se lit à côté. Les ordres sont tirés
 une fois par N, les mêmes pour toutes les candidates. Chaque séquence vérifie ce que le
 pool rend (somme des lectures, aucun handle périmé ne trouve de valeur avant réutilisation) ;
 une réponse fausse arrête le banc. `slab`, sans générations, trouve une valeur par un
@@ -158,14 +220,18 @@ Le témoin par blocs prend la plus grande puissance de deux d'emplacements qui t
 ### Partie D — horloge et pression mémoire
 
 D1 : `std::time::Instant::now()` face à `quanta::Instant::now()`, ns par appel (1 000 appels
-par pas, des pas pendant au moins 10 ms) ; puis 10⁸ appels de chaque horloge sur tous les
-lancements, répartis sur 8 threads, chacun comptant les lectures inférieures à sa
-précédente. Le nombre de threads du processus est relevé avant et après le premier appel de
-`quanta` : cette mesure passe en premier dans son processus, avant tout autre thread.
+par pas, des pas pendant au moins 10 ms) ; puis la monotonie : 10⁸ appels de chaque horloge
+sur tous les lancements, répartis entre 10 processus neufs (`D1_MONOTONY_PROCESSES`, au
+moins 10 pour une mesure) et, dans chacun, sur 8 threads, chacun comptant les lectures
+inférieures à sa précédente. Le nombre de threads du processus est relevé avant et après le
+premier appel de `quanta` : la monotonie tourne seule dans son processus, avant tout autre
+thread.
 
 D2 : `sysctl::Ctl::new("kern.memorystatus_vm_pressure_level")` une fois, puis `value()` ;
 µs par lecture dans le build chronométré, allocations et octets par lecture dans les
-builds de comptage (1 000 lectures, après autant d'échauffement).
+builds de comptage (1 000 lectures, après autant d'échauffement). La lecture est essayée par
+chaque build au `--describe`, après son build : un nom que le système ne connaît pas arrête
+le banc là (sortie 2), avant toute mesure.
 
 ### Partie E — allocateurs de comptage
 
@@ -210,17 +276,29 @@ Sur mimalloc 3. Des enregistrements de 128 octets (la taille du format du journa
 visite les files sans pause, puis les vide une fois tous les écrivains finis.
 
 - `rtrb-ring-per-writer` : un anneau de 4 096 enregistrements par écrivain ; plein, il
-  refuse (l'enregistrement est perdu par l'écrivain) ;
+  refuse (l'enregistrement est perdu par l'écrivain) ; à chaque visite d'un anneau, le
+  lecteur n'en prend qu'autant qu'il en contient à cet instant, puis passe au suivant ;
 - `crossbeam-shared-queue` : **une** `ArrayQueue` de 4 096 × écrivains places (la même
   capacité totale) ; pleine, `force_push` écrase le plus ancien (perdu).
 
-Chaque écriture est chronométrée seule (deux lectures de l'horloge autour), dans un
-histogramme (exact sous 1 024 ns, puis 64 cases par puissance de deux : pas relatif sous
-1,6 %). Le coût des deux lectures de l'horloge est mesuré à part (`G-clock`), pour être lu
-en regard. Mesures : ns par écriture (médiane, quartiles, 99e centile), part perdue, débit
-du lecteur.
+Une fenêtre : chaque écrivain écrit d'abord pendant l'échauffement
+(`T3DD_PREP_MEMOIRE_WARMUP_MS`, 100 ms), sans rien compter, puis pendant la fenêtre. Une
+écriture seule dure moins de quelques pas de l'horloge : les écritures sont chronométrées
+**par paquets** de `T3DD_PREP_MEMOIRE_G_PACKET_WRITES` (64), une paire de lectures de
+l'horloge par paquet. **Un échantillon est une fenêtre** : la médiane de ses paquets
+(histogramme exact sous 1 024 ns, puis 64 cases par puissance de deux, lu au milieu de la
+case : pas relatif sous 1,6 %), divisée par le paquet ; 21 fenêtres par cas sur tous les
+lancements, comme `T3DD_PREP_MEMOIRE_SAMPLES`. La règle de bruit porte sur ces
+échantillons. Pour le 99e centile d'une écriture, un paquet sur
+`T3DD_PREP_MEMOIRE_G_SINGLE_EVERY` (16) est chronométré écriture par écriture, à part pour
+les écritures acceptées (`accepted_write_ns`) et perdues (`lost_write_ns`) : sous deux pas de
+l'horloge, c'est le plancher de l'horloge qui se lit ; le coût de deux lectures de l'horloge
+est mesuré à part (`G-clock`), pour être lu en regard. Mesures : ns par écriture, part
+perdue, débit du lecteur.
 
-À 12 écrivains, le lecteur fait un treizième thread sur une machine à 12 cœurs.
+À 12 écrivains, le lecteur fait un treizième thread sur une machine à 12 cœurs (imposé par
+la demande) : les pertes et la queue des temps comptent aussi les préemptions de ces
+threads.
 
 ## Protocole
 
@@ -234,14 +312,24 @@ du lecteur.
   Chacun porte les lints du workspace (`unsafe_code = "forbid"`), son `Cargo.lock` est
   committé, et l'étape `tools/check.sh bench` le contrôle (format, lints, tests, licences).
   **Ce contrôle ne voit que les features par défaut des charges** (l'allocateur du
-  système) ; le code des autres builds passe `clippy` à chaque build du banc, et a été
-  vérifié à la main, build par build (`cargo clippy --all-targets --features <build> --
-  -D warnings`, sans avertissement), au moment de ce lot.
+  système). Le build du banc ne lance pas `clippy` : le code des sept autres builds n'est
+  vu que par le compilateur à chaque build du banc (`forbid(unsafe_code)` et les erreurs),
+  et par `clippy` seulement à la main, build par build (`cargo clippy --all-targets
+  --features <build> -- -D warnings`) : fait sans avertissement à la livraison de ce lot et
+  après chaque correction de sa relecture.
 - **Aucun `unsafe` chez nous.** Déclarer un allocateur global
   (`#[global_allocator] static …`) est du code sûr : chaque bibliothèque implémente elle-même
-  le trait. `forbid(unsafe_code)` le confirme à chaque build.
-- **Huit builds**, chacun dans son dossier (`target/bench/prep-memoire-kernels/<build>`),
-  pour que les features ne s'unifient pas :
+  le trait. `forbid(unsafe_code)` le confirme à chaque build, mais ne couvre que nos deux
+  crates du banc : l'`unsafe` et le C que le banc exécute viennent des dépendances — les
+  crates `-sys` des allocateurs (mimalloc, snmalloc, jemalloc, compilés en C et C++), les
+  arènes, files et pools des candidates, `libc`, et les liaisons que `bindgen` génère pour
+  `libproc`.
+- **Huit builds**, chacun dans son dossier de sortie (`--target-dir
+  target/bench/prep-memoire-kernels/<build>`, qui garde son programme), pour que les
+  features ne s'unifient pas ; tous partagent un même dossier de build intermédiaire
+  (`--config build.build-dir=…/prep-memoire-kernels/shared`, stable depuis Cargo 1.91) où
+  Cargo range à part les artefacts de features différentes et ne construit qu'une fois ce
+  que les builds ont en commun :
 
   | Build | Allocateur global | Parties |
   |-------|-------------------|---------|
@@ -271,28 +359,39 @@ du lecteur.
 - **Après chaque build**, la commande demande au programme ce qu'il est (`--describe`) :
   son allocateur, la version majeure de mimalloc qu'il exécute (3 pour `mimalloc3` et
   `count-cap`, 2 pour `mimalloc2`, aucune ailleurs), les extensions d'`apple-m2` (`bf16`,
-  `i8mm`), aucune assertion de débogage ; sinon le lancement s'arrête (sortie 1). La
-  réponse, avec la table des zones `malloc`, est écrite dans le résultat
-  (`result.builds[].described`).
+  `i8mm`), aucune assertion de débogage ; sinon le lancement s'arrête (sortie 1). Il dit
+  aussi le pas de son horloge (`clock_step_ns`), essaie la lecture de pression de D2 (un nom
+  illisible arrête le banc, sortie 2) et relève la table des zones `malloc` après avoir
+  alloué un bloc de chaque taille des réglages (A1, A3, A4, A5). La réponse est écrite dans
+  le résultat (`result.builds[].described`).
 - **Environnement.** À chaque lancement, essai compris, avant le verrou et le premier
   build, la commande refuse (sortie 2) une variable qui changerait un build ou un
   allocateur : celles de `prep-maths` (`RUSTFLAGS`, `CARGO_ENCODED_RUSTFLAGS`, `RUSTC` et
   ses enveloppes, `RUSTC_BOOTSTRAP`, `CARGO_INCREMENTAL`, toute `CARGO_BUILD_*`,
   `CARGO_PROFILE_*`, `CARGO_TARGET_*`, `CARGO_UNSTABLE_*`) ; les outils C et leurs options
-  (`AR`, `CC`, `CFLAGS`, `CXX`, `CXXFLAGS`, `CPPFLAGS`, `LDFLAGS`, `TARGET_*` de `cc`,
-  `CRATE_CC_NO_DEFAULTS`, et toute `CC_*`, `CXX_*`, `CFLAGS_*`, `CXXFLAGS_*`, `AR_*`,
-  `HOST_*`, `CMAKE_*`, `JEMALLOC_*`) ; les options lues par un allocateur en marche
+  (`AR`, `ARFLAGS`, `RANLIB`, `CC`, `CFLAGS`, `CXX`, `CXXFLAGS`, `CPPFLAGS`, `LDFLAGS`,
+  `EXTRA_CFLAGS`, `EXTRA_LDFLAGS`, `CPATH`, `C_INCLUDE_PATH`, `CPLUS_INCLUDE_PATH`,
+  `LIBRARY_PATH`, `CMAKE`, `TARGET_*` de `cc`, `CRATE_CC_NO_DEFAULTS`, et toute `CC_*`,
+  `CXX_*`, `CFLAGS_*`, `CXXFLAGS_*`, `AR_*`, `HOST_*`, `CMAKE_*`, `JEMALLOC_*`,
+  `AARCH64_APPLE_DARWIN_*`) ; les options lues par un allocateur en marche
   (`MIMALLOC_*`, `SNMALLOC_*`, `MALLOC_CONF`, `_RJEM_MALLOC_CONF`, toute `Malloc*` de
   l'allocateur de macOS, `DYLD_INSERT_LIBRARIES`, `DYLD_LIBRARY_PATH`). Elle relève
   `CARGO_HOME`, `DEVELOPER_DIR`, `MACOSX_DEPLOYMENT_TARGET`, `SDKROOT`, `RUSTUP_TOOLCHAIN`,
   `CI`, `MAKEFLAGS`, `CARGO_MAKEFLAGS` (`bench_settings.build_environment`). Un test
   compare ces listes à celles de `xtask/src/provenance.rs`.
-- **Lancements alternés.** Chaque build est lancé `T3DD_PREP_MEMOIRE_RUNS` fois (3), les
-  builds à tour de rôle dans un ordre décalé à chaque tour ; les échantillons, cycles et
-  frames « sur tous les lancements » y sont répartis, et les statistiques portent sur
-  l'ensemble. Les processus neufs de A5 suivent le lancement principal de leur build, les
-  deux modes en alternance. Les conditions de la machine sont relevées après chaque
-  lancement (`result.launches`).
+- **Lancements.** Chaque build a ses lancements : `allocators` (A1 à A4, les cinq
+  allocateurs), `counting-a1` (A1 aux threads de comptage : système, mimalloc 3 et les trois
+  compteurs), `parts` (B, C, D1, D2, F, G pour mimalloc 3 ; B, D2, E pour un compteur), et
+  des processus neufs : A5 (deux modes), A6 seul s'il est demandé seul, la monotonie de D1.
+  La commande fait `T3DD_PREP_MEMOIRE_RUNS` passes (3) ; à chaque passe, chaque lancement une
+  fois, dans un **ordre tiré de la graine**, différent à chaque passe, avec une pause de
+  `T3DD_PREP_MEMOIRE_LAUNCH_PAUSE_MS` (2 s) avant chaque lancement qui n'est pas un processus
+  neuf. Les échantillons, cycles, frames et processus « sur tous les lancements » sont
+  répartis entre les passes, et les statistiques portent sur l'ensemble. Les conditions de
+  la machine sont relevées après chaque lancement (`result.launches`). **Un lancement qui
+  échoue** est noté (`result.failed_launches` : lequel, pourquoi, ses paramètres) et les
+  autres continuent ; le résultat fusionne ce qui existe (le banc échoue si aucun lancement
+  n'a donné de résultat).
 - **Dans un lancement**, les cas d'une partie sont mesurés **en tours**
   (`T3DD_PREP_MEMOIRE_ROUNDS`, 2) : à chaque tour, chaque cas une fois, dans un ordre mélangé
   à partir de la graine ; chaque cas s'échauffe à chaque tour (`T3DD_PREP_MEMOIRE_WARMUP_MS`,
@@ -302,16 +401,32 @@ du lecteur.
   `prep-maths` : ces comparaisons-là restent plus exposées au bruit.
 - **Échantillons.** `T3DD_PREP_MEMOIRE_SAMPLES` (21, au moins 10 pour une mesure) par cas,
   **et par thread** pour une charge à plusieurs threads, sur tous les lancements ; un
-  échantillon borné par le temps dure au moins `T3DD_PREP_MEMOIRE_SAMPLE_MS` (10 ms).
-  Statistique : médiane, quartiles (interpolés entre rangs voisins), écart interquartile,
-  99e centile, extrêmes ; jamais le meilleur essai. Un relevé qui a échoué (`null`) est
-  compté à part (`failed_readings`), jamais pris pour un zéro.
+  échantillon borné par le temps dure au moins `T3DD_PREP_MEMOIRE_SAMPLE_MS` (10 ms). Les
+  fenêtres de G suivent le même nombre ; A5 et la monotonie de D1 donnent un échantillon par
+  processus neuf (au moins 10 pour une mesure) ; les cycles de A3 et A4 et les frames de B,
+  un par cycle ou par frame (les remises à zéro de B, un par groupe de frames). Un total
+  réparti entre lancements et tours doit en laisser au moins un à chacun (refus sinon, et la
+  fusion refuse un cas sans échantillon). Statistique : médiane, quartiles (interpolés entre
+  rangs voisins), écart interquartile, 99e centile, extrêmes ; jamais le meilleur essai. Un
+  relevé qui a échoué (`null`) est compté à part (`failed_readings`), jamais pris pour un
+  zéro ; une grandeur dont tous les relevés ont échoué reste dans le résumé et les relevés,
+  `count` à 0. Un histogramme se lit au milieu de ses cases.
 - **Règle « dans le bruit »** (celle de la demande) : un écart entre deux médianes ne se lit
   que s'il dépasse deux fois le plus grand des deux écarts interquartiles ; sinon
-  `in the noise`. Le banc calcule les comparaisons que lisent les questions
-  (`result.comparisons`), toujours entre cas de mêmes paramètres, avec les médianes, leur
-  rapport, les 99e centiles et le verdict ; il n'applique pas les seuils de décision (10 %,
-  20 %, 90 %…) : c'est le design qui les lit. Ce qui n'est pas une comparaison de deux
+  `in the noise`. Elle porte sur des valeurs par échantillon (jamais sur des écritures ou des
+  remises à zéro chronométrées une à une). Le banc calcule les comparaisons que lisent les
+  questions (`result.comparisons`), toujours entre cas de mêmes paramètres, avec les
+  médianes, leur rapport, les 99e centiles et le verdict ; il n'applique pas les seuils de
+  décision (10 %, 20 %, 90 %…) : c'est le design qui les lit.
+- **Pas de l'horloge.** Une durée chronométrée seule est un nombre entier de pas de
+  l'horloge (41,67 ns sur la machine de référence, relevé par chaque programme :
+  `clock_step_ns`). Chaque grandeur chronométrée porte sa résolution (`resolution` : le pas
+  divisé par les opérations d'un chronométrage). Le rapport `b/a` n'est écrit que si la
+  médiane de `a` dépasse sa résolution ; sinon il vaut `null` et la comparaison dit pourquoi
+  (`ratio_not_written_because`) ; deux médianes sous leur résolution donnent le verdict
+  `below the clock step`. Une comparaison qu'une question attend et qui n'a pu se faire (un
+  build ou une partie non lancés, ou une valeur absente des réglages, comme 8 threads pour
+  Q-A1 et Q-A2) est listée dans `result.unanswered_comparisons`. Ce qui n'est pas une comparaison de deux
   médianes (A5, A6, comptes de B, exactitude de E, pertes de G…) est rassemblé par question
   dans `result.readings`.
 - **Un seul cœur performance, une classe de qualité de service : non demandés.** Comme
@@ -330,8 +445,8 @@ du lecteur.
 
 L'implémentation de `malloc` que macOS donne au processus ne se lit par aucune interface
 sûre. Le banc relève, sans `unsafe`, la table des zones `malloc` du processus par
-`/usr/bin/vmmap --summary <pid>` (section `MALLOC ZONE`), après quelques allocations de
-chaque classe de taille, dans chaque build (`result.builds[].described.malloc_zones`).
+`/usr/bin/vmmap --summary <pid>` (section `MALLOC ZONE`), après l'allocation d'un bloc de
+chaque taille des réglages (A1, A3, A4, A5), dans chaque build (`result.builds[].described.malloc_zones`).
 Le nom des zones (`DefaultMallocZone`, et selon le système une zone « nano » ou « xzone »)
 dit laquelle sert ; sous un allocateur Rust, elle ne montre que ce que le système alloue
 pour lui-même.
@@ -347,9 +462,10 @@ donne séparée par des virgules.
 | Réglage | Défaut | Rôle |
 |---------|--------|------|
 | `T3DD_PREP_MEMOIRE_VARIANTS` | les huit | builds à construire et lancer |
-| `T3DD_PREP_MEMOIRE_PARTS` | toutes | parties (`A1`…`A6`, `B`, `C`, `D1`, `D2`, `E`, `F`, `G`) ; `A5` ou `A6` lance les processus neufs, qui relèvent les deux |
-| `T3DD_PREP_MEMOIRE_RUNS` | 3 | lancements de chaque build, alternés ; au plus `A5_PROCESSES`, et `RUNS × ROUNDS` au plus `SAMPLES` |
-| `T3DD_PREP_MEMOIRE_SAMPLES` | 21 | échantillons par cas (et par thread) sur tous les lancements ; au moins 10 hors essai |
+| `T3DD_PREP_MEMOIRE_PARTS` | toutes | parties (`A1`…`A6`, `B`, `C`, `D1`, `D2`, `E`, `F`, `G`) ; `A5` lance les processus neufs, qui relèvent A5 et A6 ; `A6` sans `A5`, des processus neufs qui ne relèvent que A6 ; une liste qu'aucun build choisi ne lance est refusée |
+| `T3DD_PREP_MEMOIRE_RUNS` | 3 | passes : chaque lancement de chaque build une fois par passe ; au plus `A5_PROCESSES` et `D1_MONOTONY_PROCESSES`, et `RUNS × ROUNDS` au plus `SAMPLES`, `A3_CYCLES`, `B_FRAMES` et `B_COUNT_FRAMES` |
+| `T3DD_PREP_MEMOIRE_LAUNCH_PAUSE_MS` | 2000 | pause avant chaque lancement qui n'est pas un processus neuf, en ms |
+| `T3DD_PREP_MEMOIRE_SAMPLES` | 21 | échantillons par cas (et par thread), et fenêtres de G, sur tous les lancements ; au moins 10 hors essai |
 | `T3DD_PREP_MEMOIRE_ROUNDS` | 2 | tours qui alternent les cas d'une partie dans un lancement |
 | `T3DD_PREP_MEMOIRE_SAMPLE_MS` | 10 | durée minimale d'un échantillon borné par le temps, en ms |
 | `T3DD_PREP_MEMOIRE_WARMUP_MS` | 100 | échauffement d'un cas à chaque tour, en ms |
@@ -363,14 +479,14 @@ donne séparée par des virgules.
 | `T3DD_PREP_MEMOIRE_A2_OBJECTS_PER_SAMPLE` | 10000 | blocs par échantillon de A2 |
 | `T3DD_PREP_MEMOIRE_A2_WARMUP_SAMPLES` | 3 | échantillons écartés de A2 à chaque tour |
 | `T3DD_PREP_MEMOIRE_A3_TARGETS` | `262144,4194304,67108864` | tailles atteintes par croissance (A3, A4) |
-| `T3DD_PREP_MEMOIRE_A3_ALTERNATE` | `122880,139264` | les deux tailles qui alternent (A3, A4) |
+| `T3DD_PREP_MEMOIRE_A3_ALTERNATE` | `122880,139264` | les deux tailles qui alternent (A3, A4), dans l'ordre donné, égales permises |
 | `T3DD_PREP_MEMOIRE_A3_CYCLES` | 1000 | cycles par thread sur tous les lancements |
 | `T3DD_PREP_MEMOIRE_A3_WARMUP_CYCLES` | 3 | cycles d'échauffement à chaque tour |
 | `T3DD_PREP_MEMOIRE_A3_PUSH_BYTES` | 4096 | octets d'un ajout |
 | `T3DD_PREP_MEMOIRE_A5_BYTES` | 1073741824 | mémoire allouée puis rendue (A5) |
 | `T3DD_PREP_MEMOIRE_A5_BLOCK_BYTES` | 65536 | taille d'un bloc de A5 |
-| `T3DD_PREP_MEMOIRE_A5_TIMES_MS` | `0,10,100,1000,5000` | instants des relevés après la libération |
-| `T3DD_PREP_MEMOIRE_A5_PROCESSES` | 10 | processus neufs par mode et par build, sur tous les lancements |
+| `T3DD_PREP_MEMOIRE_A5_TIMES_MS` | `0,10,100,1000,1500,5000` | instants des relevés après la libération (1 500 ms : au-delà du délai de purge de mimalloc 3, voir Q-A3) |
+| `T3DD_PREP_MEMOIRE_A5_PROCESSES` | 10 | processus neufs par mode et par build, sur tous les lancements ; au moins 10 hors essai |
 | `T3DD_PREP_MEMOIRE_A5_MODES` | `idle,active` | modes de A5 |
 | `T3DD_PREP_MEMOIRE_A5_ACTIVITY_MS` | 1 | pas de l'activité du mode `active` |
 | `T3DD_PREP_MEMOIRE_A5_ACTIVITY_BYTES` | 64 | bloc alloué à chaque pas du mode `active` |
@@ -380,6 +496,7 @@ donne séparée par des virgules.
 | `T3DD_PREP_MEMOIRE_B_FRAMES` | 1000 | frames mesurées sur tous les lancements |
 | `T3DD_PREP_MEMOIRE_B_COUNT_FRAMES` | 100 | frames comptées dans un build de comptage, sur tous les lancements |
 | `T3DD_PREP_MEMOIRE_B_WARMUP_FRAMES` | 20 | frames d'échauffement à chaque tour |
+| `T3DD_PREP_MEMOIRE_B_FRAMES_PER_RESET_SAMPLE` | 20 | frames dont les remises à zéro (et prises de membre) s'additionnent en un échantillon |
 | `T3DD_PREP_MEMOIRE_B_SMALL_SLICES` | 16 | petites tranches par frame |
 | `T3DD_PREP_MEMOIRE_B_SMALL_SLICE_MIN` | 1024 | plus petite tranche |
 | `T3DD_PREP_MEMOIRE_B_SMALL_SLICE_MAX` | 4096 | plus grande petite tranche |
@@ -387,9 +504,10 @@ donne séparée par des virgules.
 | `T3DD_PREP_MEMOIRE_C_SIZES` | `16,64,256` | octets d'un élément (T), parmi 16 à 512 |
 | `T3DD_PREP_MEMOIRE_C_COUNTS` | `1024,65536,1048576` | éléments (N) |
 | `T3DD_PREP_MEMOIRE_C_BLOCK_BYTES` | 65536 | taille visée d'un bloc du témoin par blocs |
-| `T3DD_PREP_MEMOIRE_D1_MONOTONY_CALLS` | 100000000 | appels de chaque horloge pour la monotonie, sur tous les lancements |
+| `T3DD_PREP_MEMOIRE_D1_MONOTONY_CALLS` | 100000000 | appels de chaque horloge pour la monotonie, sur tous les processus |
 | `T3DD_PREP_MEMOIRE_D1_MONOTONY_THREADS` | 8 | threads de la monotonie |
-| `T3DD_PREP_MEMOIRE_D2_SYSCTL_NAME` | `kern.memorystatus_vm_pressure_level` | lecture de D2 |
+| `T3DD_PREP_MEMOIRE_D1_MONOTONY_PROCESSES` | 10 | processus neufs de la monotonie, sur tous les lancements ; au moins 10 hors essai |
+| `T3DD_PREP_MEMOIRE_D2_SYSCTL_NAME` | `kern.memorystatus_vm_pressure_level` | lecture de D2, essayée par chaque build avant la mesure |
 | `T3DD_PREP_MEMOIRE_D2_COUNT_READS` | 1000 | lectures comptées dans un build de comptage |
 | `T3DD_PREP_MEMOIRE_E_EXACT_BLOCKS` | 1000 | blocs du travail connu |
 | `T3DD_PREP_MEMOIRE_E_EXACT_GROW_BYTES` | 1048576 | taille atteinte par le `Vec` du travail connu |
@@ -399,13 +517,32 @@ donne séparée par des virgules.
 | `T3DD_PREP_MEMOIRE_G_WRITERS` | `1,4,8,12` | écrivains |
 | `T3DD_PREP_MEMOIRE_G_WINDOW_MS` | 1000 | durée d'une fenêtre d'écriture |
 | `T3DD_PREP_MEMOIRE_G_RECORDS_PER_WRITER` | 4096 | enregistrements d'un anneau ; la file partagée en a autant par écrivain |
+| `T3DD_PREP_MEMOIRE_G_PACKET_WRITES` | 64 | écritures chronométrées ensemble (un paquet) |
+| `T3DD_PREP_MEMOIRE_G_SINGLE_EVERY` | 16 | un paquet sur autant est chronométré écriture par écriture (au moins 2) |
 | `T3DD_BENCH_*` | voir `bench/shared/README.md` | verrou, refus, pause, attente, relevés |
 
-Restent des constantes, et c'est voulu : la taille d'un enregistrement de G (128 octets, le
-type est dimensionné à la compilation), les tailles des premières allocations de A6
-(16 octets et 1 Mio : elles sont chronométrées avant que les réglages puissent être lus), les
-tailles d'objets que le programme sait construire (16 à 512 octets, puissances de deux), et
-les 1 000 appels d'horloge par pas de D1.
+Restent des constantes, et c'est voulu, chacune pour sa raison :
+
+- la taille d'un enregistrement de G (128 octets) : le type est dimensionné à la
+  compilation ;
+- les tailles des premières allocations de A6 (16 octets et 1 Mio) : elles sont
+  chronométrées avant que les réglages puissent être lus ;
+- les tailles d'objets que le programme sait construire (16 à 512 octets, puissances de
+  deux) : chacune est un type construit à la compilation ;
+- les 1 000 appels d'horloge par pas de D1 (`CALLS_PER_STEP`) : un pas dure des dizaines de
+  µs, loin au-dessus du pas de l'horloge, et un échantillon en tient des centaines ;
+- les tailles des blocs connus de E (16 octets × (1 + i mod 64), de 16 octets à 1 Kio) : la
+  vérification veut des tailles connues et variées dans les petites classes d'un
+  allocateur, pas une taille à régler ;
+- la résolution et l'étendue de l'histogramme (exact sous 1 024 ns, 64 cases par
+  puissance de deux, jusqu'à 2⁴¹ ns) : un pas relatif sous 1,6 % est plus fin que tout écart
+  que lisent les questions (10 % au moins), et 2⁴¹ ns (environ 36 min) dépasse tout
+  chronométrage du banc ;
+- les 1 000 paires de lectures qui trouvent le pas de l'horloge : assez pour que le plus
+  petit changement se montre au moins une fois.
+
+Les tailles allouées avant la table des zones `malloc` (`--describe`) ne sont plus des
+constantes : ce sont celles des réglages (A1, A3, A4, A5).
 
 Options de la commande : `--trial` (essai à blanc, voir `bench/shared/README.md`) et
 `--output <fichier>`. La commande compile et tourne **sous macOS seulement** (`vmmap`,
@@ -434,29 +571,35 @@ pression mémoire peut pousser le système à reprendre plus vite).
 |----------|-------|-------------------|
 | `ns_per_pair` | ns | A1 : durée des lots ÷ paires allocation + libération ; A2 : durée du consommateur ÷ blocs reçus et libérés |
 | `us_per_cycle` | µs | A3, A4 : remplissage + libération (ou `clear`) d'un cycle d'un thread, sans le relevé de l'empreinte |
-| `footprint_at_full_mib` | Mio | empreinte du processus quand le tampon du thread 0 est plein |
-| `footprint_after_mib`, `resident_after_mib` | Mio | après un tour de A3 ou A4 |
+| `footprint_growth_at_full_mib` | Mio | A3, A4 : empreinte du processus quand tous les tampons d'un cycle sont pleins, moins celle d'avant le tour |
+| `footprint_kept_after_mib`, `resident_kept_after_mib` | Mio | A3, A4 : après un tour, moins avant lui (les valeurs absolues sont dans les notes du cas) |
 | `returned_mib_footprint_at_<t>ms`, `returned_mib_resident_at_<t>ms` | Mio | A5 : pic − relevé à l'instant t |
 | `returned_share_footprint_at_<t>ms`, `returned_share_resident_at_<t>ms` | part | A5 : (pic − relevé) ÷ (pic − avant l'allocation) |
 | `footprint_kept_share_of_resident_returned_at_<t>ms` | part | A5 : de ce que la mémoire résidente a rendu, la part que l'empreinte garde encore : (résident rendu − empreinte rendue) ÷ résident rendu ; `null` quand le résident n'a rien rendu |
 | `release_ms` | ms | A5 : durée de la libération des blocs |
-| `first_small_allocation_us`, `first_large_allocation_us` | µs | A6 : première allocation de 16 octets, puis de 1 Mio, faites par `main` |
-| `footprint_at_main_mib`, `resident_at_main_mib`, `footprint_after_first_allocations_mib` | Mio | A6 |
+| `first_small_allocation_us`, `first_large_allocation_us` | µs | A6 : première allocation de 16 octets, puis de 1 Mio (allocation et une écriture), faites par `main` |
+| `start_to_main_us` | µs | A6 : du lancement du processus (`proc_pidinfo`, à la µs) à l'entrée de `main` |
+| `footprint_at_main_mib`, `resident_at_main_mib`, `footprint_after_first_allocations_mib`, `resident_after_first_allocations_mib` | Mio | A6 |
 | `ns_per_object` | ns | B : durée des K allocations d'objets d'un thread dans une frame ÷ K |
-| `slices_us_per_frame`, `reset_us_per_frame` | µs | B : les 17 tranches d'un thread ; la remise à zéro (par thread, ou celle du thread 0 pour une arène partagée) |
+| `slices_us_per_frame`, `reset_us_per_frame` | µs | B : les 17 tranches d'un thread ; la remise à zéro (par thread, ou celle du thread 0 pour une arène partagée), somme sur `B_FRAMES_PER_RESET_SAMPLE` frames ÷ elles |
+| `member_take_and_give_back_us_per_frame` | µs | B, arènes partagées : prise et rendu d'un membre par un thread, somme sur les mêmes frames ÷ elles |
+| `live_bytes_kept_after_reset` | octets | B, builds de `cap` et `stats_alloc` : octets du tas vivants après le tour, moins avant |
 | `global_allocations_per_frame`, `global_bytes_per_frame` | nombre, octets | B, builds de comptage : allocations (et octets) du tas global pendant une frame, tous threads ensemble |
 | `footprint_kept_after_reset_mib`, `resident_kept_after_reset_mib` | Mio | B : après la dernière remise à zéro d'un tour, tout encore vivant, moins avant le tour |
 | `<opération>_ns_per_op` | ns | C, F : durée d'une opération sur toute la séquence ÷ opérations |
 | `worst_insert_us`, `worst_growing_insert_us`, `growths_per_fill` | µs, nombre | C : pire insertion, pire insertion qui fait grandir, croissances d'un remplissage |
+| `growing_insert_ns` | ns | C : histogramme des insertions qui ont fait grandir (99e centile) |
 | `stale_handles_answered_after_reuse` | nombre | C : handles périmés qui trouvent une valeur après réutilisation de leur emplacement |
 | `ns_per_call` | ns | D1 : durée de 1 000 appels ÷ 1 000 |
-| `backward_readings`, `ns_per_call_all_threads` | nombre, ns | D1, monotonie : lectures inférieures à la précédente du même thread ; durée × threads ÷ appels |
+| `backward_readings`, `ns_per_call_all_threads` | nombre, ns | D1, monotonie, un par processus : lectures inférieures à la précédente du même thread ; durée × threads ÷ appels |
 | `us_per_read`, `allocations_per_read`, `bytes_per_read` | µs, nombre, octets | D2 |
 | `exact` | 0 ou 1 | E : le compteur avance de ce que sa bibliothèque documente (voir partie E) |
-| `write_ns` | ns | G : une écriture, médiane, quartiles et 99e centile tirés de l'histogramme |
-| `lost_share`, `reader_records_per_s` | part, enregistrements/s | G : perdus ÷ écrits ; lus ÷ durée du lecteur |
+| `write_ns` | ns | G, un échantillon par fenêtre : médiane des paquets de la fenêtre ÷ écritures d'un paquet |
+| `accepted_write_ns`, `lost_write_ns` | ns | G : histogrammes des écritures chronométrées seules (un paquet sur `G_SINGLE_EVERY`), acceptées ou perdues ; 99e centile |
+| `lost_share`, `reader_records_per_s` | part, enregistrements/s | G, par fenêtre : perdus ÷ écrits ; lus ÷ durée du lecteur |
 | `clock_pair_ns` | ns | G : deux lectures de l'horloge l'une après l'autre |
-| `comparisons[].ratio_b_over_a`, `verdict` | — | rapport des médianes ; `a faster`, `b faster` ou `in the noise` selon la règle de bruit |
+| `comparisons[].ratio_b_over_a`, `verdict` | — | rapport des médianes (`null` si la médiane de `a` est sous sa résolution, avec la raison) ; `a faster`, `b faster`, `in the noise` selon la règle de bruit, ou `below the clock step` |
+| `resolution` (de chaque grandeur) | son unité | pas de l'horloge ÷ opérations d'un chronométrage |
 
 ## Ce que chaque mesure tranche, et la règle qui décidera
 
@@ -466,8 +609,8 @@ Recopiées de la demande ; le banc donne les chiffres, le design applique la rè
 |----------|----------------------|-----------------------------|
 | Q-A1 : mimalloc (imposé) reste-t-il le défaut ? | `comparisons` « Q-A1 » (système face à mimalloc 3, A1 à A3, 8 threads) ; `readings` A5 | mimalloc reste, sauf si l'allocateur du système est **dans le bruit ou plus rapide** sur A1 à A3 à 8 threads **et** rend la mémoire au moins aussi vite (A5) : la question remonte alors au mainteneur |
 | Q-A2 : version 3 ou version 2 ? | « Q-A2 » (A1, A2 à 8 threads) ; A5 des deux | la 3, sauf si la 2 est **au moins 10 % plus rapide** sur A1 et A2 à 8 threads sans rendre la mémoire moins vite |
-| Q-A3 : forcer le retour au système ? | A5 de mimalloc 3, `returned_share_*_at_1000ms`, deux modes | non si mimalloc 3 rend **au moins 90 %** de la mémoire libérée dans son délai de purge par défaut (1 s, `options.c` de la 3.3.2 embarquée, relu pour ce banc) ; sinon la demande remonte au mainteneur |
-| Q-A4 : « réutilisable » suffit-il ? | A5 de mimalloc 3, `footprint_kept_share_of_resident_returned_at_5000ms` | « réutilisable » reste, sauf si l'empreinte garde **plus de 10 %** de ce que le résident a rendu |
+| Q-A3 : forcer le retour au système ? | A5 de mimalloc 3, `returned_share_*_at_1000ms` et `_at_1500ms`, deux modes : le relevé de 1 000 ms tombe sur le délai de purge lui-même, celui de 1 500 ms le passe | non si mimalloc 3 rend **au moins 90 %** de la mémoire libérée dans son délai de purge par défaut (1 s, `options.c` de la 3.3.2 embarquée, relu pour ce banc) ; sinon la demande remonte au mainteneur |
+| Q-A4 : « réutilisable » suffit-il ? | A5 de mimalloc 3 : la formule de la demande, `footprint_kept_share_of_resident_returned_at_5000ms` ; et, pour la lire, `returned_share_footprint_at_5000ms` face à `returned_share_resident_at_5000ms` (voir plus bas) | « réutilisable » reste, sauf si l'empreinte garde **plus de 10 %** de ce que le résident a rendu |
 | Q-B1 : bumpalo suffit-elle ? | « Q-B1 » (`ns_per_object` face à bumpalo) ; `readings` des allocations par frame | oui, sauf si une autre est **au moins 20 % plus rapide** par allocation **et** n'alloue rien dans le tas global en régime établi |
 | Q-B2 : coût des arènes partagées | « Q-B1, Q-B2 » | information, aucun choix |
 | Q-B3 : arène face à la capacité gardée | « Q-B3 » | information, aucun choix |
@@ -478,7 +621,16 @@ Recopiées de la demande ; le banc donne les chiffres, le design applique la rè
 | Q-E1 : quel compteur pour tout le processus ? | `readings` E (`exact`, seul) ; « Q-E1 » (surcoût) | celle qui compte juste ; à exactitude égale, celle qui enveloppe mimalloc |
 | Q-E2 : `allocation-counter` par thread | `readings` E (`exact`, parmi 7 threads) ; « Q-E2 » | il sert les tests par thread s'il compte juste ; son coût est publié, sans seuil |
 | Q-F1 : quel hachage par défaut ? | « Q-F1 » | le plus rapide hors du bruit sur la recherche ; à égalité, `foldhash` |
-| Q-G1 : anneau par thread ou file partagée ? | « Q-G1 » (`write_ns`, médiane et 99e centile) ; `readings` G | l'anneau par thread, sauf si la file partagée est **à 10 % près** par écriture à 8 et à 12 écrivains |
+| Q-G1 : anneau par thread ou file partagée ? | « Q-G1 » (`write_ns`, un échantillon par fenêtre) ; `readings` G (99e centile d'une écriture seule, acceptée ou perdue ; pertes ; lecteur) | l'anneau par thread, sauf si la file partagée est **à 10 % près** par écriture à 8 et à 12 écrivains |
+
+**Q-A4 et sa formule.** Sur macOS, mimalloc rend la mémoire en « réutilisable »
+(`MADV_FREE_REUSABLE`) : l'empreinte baisse, la mémoire résidente reste tant que le système
+ne la reprend pas. Le résident ne rend alors presque rien, et la formule de la demande
+(« de ce que le résident a rendu, la part que l'empreinte garde ») n'a pas de dénominateur :
+elle vaut `null` à l'essai à blanc, partout. Le banc garde la formule de la demande et son
+relevé `null` reste visible (`count` 0, `failed_readings`). **Q-A4 se lit avec
+`returned_share_footprint_at_5000ms` face à `returned_share_resident_at_5000ms`**, et la
+formule de la demande est à revoir par son auteur.
 
 ## Ce qui manque, ou diffère de la demande
 
@@ -489,12 +641,14 @@ Recopiées de la demande ; le banc donne les chiffres, le design applique la rè
   pour les quatre mesurerait surtout la dispute sur la file.
 - **A6, « coût de la première allocation »** : celle que fait `main`, pas la première du
   processus — le démarrage de la bibliothèque standard peut allouer avant `main`, et cela ne
-  se mesure pas sans s'insérer avant lui.
-- **Q-A4, la mémoire rendue « fermement »** : le banc mesure le défaut de mimalloc
-  (« réutilisable »), comme la demande. Mesurer l'autre façon demanderait de changer une
-  option de mimalloc : par un appel C (`mi_option_set`, donc `unsafe`, refusé ici) ou par
-  la variable `MIMALLOC_PURGE_DECOMMITS` (sans `unsafe`, mais le banc refuse toute
-  `MIMALLOC_*` pour mesurer le défaut). C'est une extension possible, non faite.
+  se mesure pas sans s'insérer avant lui. Le temps du lancement à `main`
+  (`start_to_main_us`) contient ce qui s'y fait, dont l'initialisation de mimalloc.
+- **Q-A4, la mémoire rendue « fermement »** : le banc mesure le défaut de mimalloc, comme la
+  demande. Aucune option de mimalloc ne la rend fermement sur macOS : `MIMALLOC_PURGE_DECOMMITS`
+  vaut déjà 1 par défaut, et la purge y passe par `MADV_FREE_REUSABLE`, qui laisse au
+  système le soin de reprendre les pages. La rendre fermement demanderait un autre appel au
+  système, hors des options de mimalloc, donc du code `unsafe` dans une crate-frontière :
+  hors de ce banc. Voir aussi plus haut, « Q-A4 et sa formule ».
 - **Forcer la purge (`mi_collect`)** : appel C, donc `unsafe` ; non mesuré, et Q-A3 n'en a
   pas besoin (elle demande ce que le défaut rend).
 - **Quelle implémentation de `malloc` le système donne** : lue indirectement par la table
@@ -507,10 +661,19 @@ Recopiées de la demande ; le banc donne les chiffres, le design applique la rè
   `mimalloc3` (`readings` A5, dans les notes de chaque cas), pour dire quels champs un build
   sans statistiques de mimalloc remplit (information demandée par `core.md` §6.4).
 - **`criterion` et `divan` ne sont pas employés** (voir « Protocole »).
-- **Les échantillons bruts ne sont pas dans le résultat committé** : A3 et A4 en produisent
-  près d'un million par build (1 000 cycles × 25 threads-cas × 4 tailles × 2 charges). Ils
-  sont dans les JSON de chaque lancement, dans le dossier brut ; le résultat porte leurs
-  statistiques et leur nombre.
+- **Les échantillons bruts ne sont pas dans le résultat committé** : A1 à A4 en produisent
+  environ 230 000 par build d'allocateur (A3 et A4 : 1 000 cycles × 25 threads-cas ×
+  4 tailles × 2 charges ; plus les relevés d'empreinte et A1), plus d'un million sur les cinq
+  builds d'allocateur. Ils sont dans les JSON de chaque lancement, dans le dossier brut ; le
+  résultat porte leurs statistiques et leur nombre.
+- **Moins de 10 relevés** : la mémoire gardée après la remise à zéro de B
+  (`*_kept_after_reset_mib`, `live_bytes_kept_after_reset`) est relevée une fois par tour,
+  soit `RUNS × ROUNDS` fois (6 par défaut). Ce n'est pas une comparaison de médianes : elle
+  est rassemblée dans `result.readings`, et ses 6 relevés ne suffisent pas à la règle de
+  bruit. Toutes les autres grandeurs ont au moins 10 échantillons dans une mesure.
+- **Q-E, surcoût d'un compteur** : comparé dans le lancement `counting-a1` (A1 à 1 et 8
+  threads), le même pour le compteur et pour l'allocateur qu'il enveloppe ; A1 du lancement
+  `allocators` ne sert qu'à Q-A1, Q-A2 et aux références.
 - **Témoins de la partie C** : une centaine de lignes chacun, plus que la « quarantaine de
   lignes » annoncée, parce qu'ils offrent aussi le parcours, la capacité et les tests ; leur
   forme est celle de la demande.
@@ -530,13 +693,17 @@ Un seul JSON, `bench/resultats/P1/prep-memoire.json` :
 - `result.toolchain` (rustc, cargo, compilateur C, cmake), `result.resolved_versions` ;
 - `result.builds[]` : build, feature, parties, commande de build rejouable, et ce que le
   programme dit de lui-même (allocateur, version de mimalloc, extensions, zones `malloc`) ;
-- `result.launches[]` : chaque lancement, son build, ses parties, les conditions après lui ;
+- `result.launches[]` : chaque lancement réussi, son build, ses parties, les conditions
+  après lui ; `result.failed_launches[]` : ceux qui ont échoué, pourquoi, leurs paramètres ;
 - `result.comparisons[]` : question, partie, paramètres, métrique, `a`, `b`, médianes,
-  écarts interquartiles, 99e centiles, rapport, seuil de bruit, verdict ;
-- `result.readings[]` : par question, les relevés qui ne se comparent pas deux à deux ;
+  écarts interquartiles, 99e centiles, résolutions, rapport (ou pourquoi il manque), seuil
+  de bruit, verdict ; `result.unanswered_comparisons[]` : celles qu'une question attend et
+  qui n'ont pu se faire ;
+- `result.readings[]` : par question, les relevés qui ne se comparent pas deux à deux
+  (médiane, 99e centile, extrêmes, nombre, relevés échoués) ;
 - `result.cases[]` : chaque cas de chaque build (`partie/candidate/paramètres`), ses
   métriques résumées (médiane, quartiles, écart interquartile, 99e centile, extrêmes,
-  nombre, relevés échoués, unité) et ses notes.
+  nombre, relevés échoués, unité, résolution) et ses notes.
 
 Les chemins sous le dossier personnel y sont écrits `<home>`, le nom d'utilisateur
 `<user>`.
@@ -551,17 +718,20 @@ plus haut ; le banc donne les chiffres et le verdict de bruit, il ne tranche pas
 Estimée sur la construction du banc et l'essai à blanc, **pas mesurée** ; les champs
 `seconds` de la vraie mesure la diront.
 
-- **Builds** : huit builds en LTO complète avec leurs bibliothèques C ; 3 min 30 s à l'essai
-  à blanc du 2026-11-17, sur une machine où d'autres sessions compilaient. Puis 60 s de
-  pause et l'attente réglée.
+- **Builds** : huit builds en LTO complète avec leurs bibliothèques C, sur un dossier de
+  build partagé (les dépendances communes ne se construisent qu'une fois) ; 3 min 30 s à
+  l'essai à blanc du 2026-11-17, avant ce partage, sur une machine où d'autres sessions
+  compilaient. Puis 60 s de pause et l'attente réglée.
 - **Mesure**, par ordre de poids :
   - A3 et A4 : environ 25 à 30 min pour les cinq allocateurs. Le cas de 64 Mio domine :
     1 000 cycles par thread, chacun de l'ordre de 10 à 100 ms selon le nombre de threads,
     puisque la bande passante mémoire se partage.
   - A5 : environ 9 min (10 processus × 2 modes × 5 allocateurs × environ 5,5 s).
   - B : environ 7 min ; C : environ 3 min.
-  - A1, A2, D, E, F, G et les builds de comptage : environ 5 min ensemble.
-  - **Total : 45 à 60 minutes.**
+  - G : environ 3 min (8 cas × 21 fenêtres × 1,1 s).
+  - A1, A2, D, E, F et les builds de comptage : environ 5 min ensemble.
+  - Pauses entre lancements : environ 1,5 min (14 lancements par passe × 3 passes × 2 s).
+  - **Total : 50 à 65 minutes.**
 - Pour l'abréger, réduire d'abord `T3DD_PREP_MEMOIRE_A3_TARGETS` ou
   `T3DD_PREP_MEMOIRE_A3_CYCLES` (au prix de s'écarter de la demande, ce que le résultat
   écrit).
@@ -576,8 +746,12 @@ Estimée sur la construction du banc et l'essai à blanc, **pas mesurée** ; les
   dans un processus qui a déjà travaillé. Seuls A5 et A6 partent d'un processus neuf.
 - Les échantillons très courts (A1 à 16 octets, D1) : le pas d'un échantillon est de
   1 000 opérations ; la lecture de l'horloge y pèse à égalité pour toutes les candidates.
-- G : chaque écriture porte deux lectures de l'horloge (`clock_pair_ns`, à lire en
-  regard) ; un écart entre les candidates se lit au-delà de ce coût.
+- Le pas de l'horloge (41,67 ns) : tout ce qui se chronomètre seul (une remise à zéro, une
+  écriture de G, une insertion de C) en est un multiple. D'où les sommes sur plusieurs frames
+  de B, les paquets de G, et la résolution écrite avec chaque grandeur.
+- G : une écriture chronométrée seule porte deux lectures de l'horloge (`clock_pair_ns`, à
+  lire en regard) ; ses 99e centiles se lisent au-delà de ce coût. Les paquets n'en portent
+  qu'une paire pour 64 écritures.
 
 ## Essai à blanc
 
@@ -599,3 +773,14 @@ Relancé le même jour sur le commit `a968ed7`, arbre propre, à 1 et 8 threads 
 mêmes constats, et les comparaisons à 8 threads de Q-A1, Q-A2 et Q-G1 sortent. Il a dû
 attendre que le verrou de la machine se libère : le banc d'un autre lot tournait (refus,
 sortie 3, comme prévu).
+
+Relancé le même jour après les corrections de la première relecture complète, sur l'arbre
+de travail non committé, avec les réglages réduits du premier essai (1 et 8 threads pour A
+et G, B en groupes de 2 frames, monotonie de D1 sur 2 processus de 10⁶ appels, aucune pause
+entre lancements) : les huit builds se construisent sur le dossier de build partagé ; chaque
+programme dit un pas d'horloge de 41 ns et lit la pression de D2 ; les 50 lancements
+tournent, aucun n'échoue ; les comparaisons sortent pour chaque question, aucune n'est sans
+réponse ; les rapports sous la résolution sont `null` avec leur raison. Puis un essai
+restreint à A1 de mimalloc 3 et 2 (voir « mimalloc 3 en A1 »). La machine n'était pas au
+repos (le banc d'un autre lot construisait et tournait à côté) : aucun chiffre n'est une
+mesure.

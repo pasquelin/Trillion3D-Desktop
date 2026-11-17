@@ -222,6 +222,14 @@ impl Record {
         }
     }
 
+    /// The resolution of the metric `name`, in its unit: the step of the clock divided by the
+    /// operations one timing holds. The command writes no ratio for a median at or below it.
+    pub fn resolution(&mut self, name: &str, value: f64) {
+        if let Some(metric) = self.metrics.get_mut(name) {
+            metric["resolution"] = json!(value);
+        }
+    }
+
     /// A fact of this launch that is not a sample (a reading, a count, a check).
     pub fn note(&mut self, value: Value) {
         self.info.push(value);
@@ -266,6 +274,10 @@ pub fn interleave(
 /// A histogram of single durations in nanoseconds: exact below 1 024 ns, then 64 buckets per
 /// power of two (a relative step under 1.6 %). Its storage is allocated once, before any
 /// timing.
+///
+/// Its resolution and extent are constants of the bench, not settings (README.md, « Restent
+/// des constantes »): a step under 1.6 % is finer than any gap the questions read (10 % at
+/// least), and 2^41 ns (about 36 minutes) is longer than any timing of the bench.
 pub struct Histogram {
     counts: Vec<u64>,
 }
@@ -274,7 +286,7 @@ const EXACT_BITS: u32 = 10;
 const EXACT_BELOW: u64 = 1 << EXACT_BITS;
 const SUB_BITS: u32 = 6;
 const SUB_BUCKETS: u64 = 1 << SUB_BITS;
-/// The largest power of two recorded; longer durations fall in the last bucket.
+/// The power of two of the last bucket: a duration of 2^41 ns or more is counted in it.
 const HIGHEST_BIT: u32 = 40;
 
 impl Histogram {
@@ -287,10 +299,12 @@ impl Histogram {
     }
 
     fn index(ns: u64) -> usize {
+        // Longer than the last power of two: counted in the last bucket.
+        let ns = ns.min((1 << (HIGHEST_BIT + 1)) - 1);
         if ns < EXACT_BELOW {
             return ns as usize;
         }
-        let bit = (63 - ns.leading_zeros()).min(HIGHEST_BIT);
+        let bit = 63 - ns.leading_zeros();
         let sub = (ns >> (bit - SUB_BITS)) & (SUB_BUCKETS - 1);
         (EXACT_BELOW + u64::from(bit - EXACT_BITS) * SUB_BUCKETS + sub) as usize
     }
@@ -308,11 +322,9 @@ impl Histogram {
 
     #[inline]
     pub fn add(&mut self, ns: u64) {
-        let i = Self::index(ns);
-        if let Some(count) = self.counts.get_mut(i) {
+        // `index` is below the length the histogram was made with.
+        if let Some(count) = self.counts.get_mut(Self::index(ns)) {
             *count += 1;
-        } else if let Some(last) = self.counts.last_mut() {
-            *last += 1;
         }
     }
 
@@ -322,21 +334,58 @@ impl Histogram {
         }
     }
 
-    #[cfg(test)]
     pub fn total(&self) -> u64 {
         self.counts.iter().sum()
     }
 
-    /// The buckets that hold a count, as `[lowest ns, count]`.
+    /// The middle of the bucket that holds the `q` quantile (its rank rounded down), in ns;
+    /// `None` when the histogram is empty.
+    pub fn quantile(&self, q: f64) -> Option<f64> {
+        let total = self.total();
+        if total == 0 {
+            return None;
+        }
+        let rank = (q * (total - 1) as f64) as u64;
+        let mut seen = 0;
+        for (i, &n) in self.counts.iter().enumerate() {
+            seen += n;
+            if seen > rank {
+                return Some((Self::lower(i) + Self::lower(i + 1)) as f64 / 2.0);
+            }
+        }
+        None
+    }
+
+    /// The buckets that hold a count, as `[lowest ns, first ns above the bucket, count]`: the
+    /// command reads each bucket at its middle.
     pub fn buckets(&self) -> Vec<Value> {
         self.counts
             .iter()
             .enumerate()
             .filter(|(_, c)| **c > 0)
-            .map(|(i, c)| json!([Self::lower(i), c]))
+            .map(|(i, c)| json!([Self::lower(i), Self::lower(i + 1), c]))
             .collect()
     }
 }
+
+/// The step of `Instant` on this machine, in ns: the smallest change seen between two
+/// readings, over [`CLOCK_PROBES`] pairs. A duration timed alone is a whole number of steps.
+pub fn clock_step_ns() -> f64 {
+    let mut step = Duration::MAX;
+    for _ in 0..CLOCK_PROBES {
+        let first = Instant::now();
+        let mut next = Instant::now();
+        while next == first {
+            next = Instant::now();
+        }
+        step = step.min(next - first);
+    }
+    step.as_nanos() as f64
+}
+
+/// Pairs of readings that find the step of the clock: a constant of the probe (README.md,
+/// « Restent des constantes »), enough for the smallest change to show at least once.
+const CLOCK_PROBES: u32 = 1000;
 
 impl Default for Histogram {
     fn default() -> Self {
@@ -369,8 +418,20 @@ mod tests {
         h.add(5);
         h.add(5);
         h.add(u64::MAX);
-        assert_eq!(h.total(), 3);
-        assert_eq!(h.buckets()[0], json!([5, 2]));
+        h.add(1 << 41);
+        assert_eq!(h.total(), 4);
+        assert_eq!(h.buckets()[0], json!([5, 6, 2]));
+        // Both of the longest land in the last bucket.
+        let last = Histogram::index(u64::MAX);
+        assert_eq!(last, Histogram::index(1 << 41));
+        assert_eq!(last + 1, Histogram::new().counts.len());
+        assert_eq!(h.quantile(0.0), Some(5.5));
+    }
+
+    #[test]
+    fn the_clock_has_a_step() {
+        let step = clock_step_ns();
+        assert!(step > 0.0 && step < 1e6, "{step}");
     }
 
     #[test]

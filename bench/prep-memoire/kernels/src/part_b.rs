@@ -29,12 +29,18 @@ pub struct Plan {
     objects: usize,
     /// The lengths of the slices, in bytes: the small ones, then the large one.
     slices: Vec<usize>,
+    /// The bytes every slice is copied from (the longest slice, filled once, before any
+    /// frame): every candidate makes its slices the same way, by one copy.
+    source: Vec<u8>,
 }
 
 #[derive(Clone, Copy)]
 struct Frames {
     per_run: usize,
     warmup: usize,
+    /// Frames whose resets (and takings of a shared arena) are added up into one sample: one
+    /// of them alone lasts less than a few steps of the clock.
+    per_sample: usize,
 }
 
 const CANDIDATES: [&str; 7] = [
@@ -62,6 +68,9 @@ pub fn cases<'a>(
         .map(|j| low + (high - low) * j / small.saturating_sub(1).max(1))
         .collect();
     slices.push(p.size("b_large_slice")?);
+    let longest = slices.iter().copied().max().unwrap_or(0);
+    // Non-zero bytes, so that no page of a copy can stay a page of zeros.
+    let source: Vec<u8> = (0..longest).map(|i| (i % 255 + 1) as u8).collect();
     let frames = Frames {
         per_run: p.size(if counting {
             "b_count_frames"
@@ -69,6 +78,7 @@ pub fn cases<'a>(
             "b_frames"
         })?,
         warmup: p.size("b_warmup_frames")?,
+        per_sample: p.size("b_frames_per_reset_sample")?.max(1),
     };
     let (sizes, thread_counts) = (p.sizes("b_sizes")?, p.sizes("b_threads")?);
     let mut out: Vec<(Record, Job<'a>)> = Vec::new();
@@ -80,6 +90,7 @@ pub fn cases<'a>(
                     let plan = Plan {
                         objects,
                         slices: slices.clone(),
+                        source: source.clone(),
                     };
                     let job = with_words!(bytes / 8, W, {
                         job::<W>(candidate, plan, threads, frames, timing)
@@ -92,8 +103,14 @@ pub fn cases<'a>(
     Ok(out)
 }
 
-/// The timings of one frame on one thread: objects, slices.
-type Spent = (Duration, Duration);
+/// The timings of one frame on one thread: the objects, the slices, and the taking and giving
+/// back of a member of a shared arena (zero for an arena the thread owns).
+#[derive(Clone, Copy, Default)]
+struct Spent {
+    objects: Duration,
+    slices: Duration,
+    member: Duration,
+}
 
 fn job<'a, const W: usize>(
     candidate: &'static str,
@@ -105,7 +122,7 @@ fn job<'a, const W: usize>(
     Box::new(move |record, round| {
         let frames = Frames {
             per_run: split(frames.per_run, t.rounds, round),
-            warmup: frames.warmup,
+            ..frames
         };
         let run = Run {
             plan: &plan,
@@ -123,10 +140,14 @@ fn job<'a, const W: usize>(
                         black_box(bump.alloc(Obj::<W>::new(i)));
                     }
                     let objects = start.elapsed();
-                    for (j, &len) in plan.slices.iter().enumerate() {
-                        black_box(bump.alloc_slice_fill_copy(len, (j + 1) as u8));
+                    for &len in &plan.slices {
+                        black_box(bump.alloc_slice_copy(&plan.source[..len]));
                     }
-                    (objects, start.elapsed() - objects)
+                    Spent {
+                        objects,
+                        slices: start.elapsed() - objects,
+                        member: Duration::ZERO,
+                    }
                 },
                 |_| {},
                 |bump| bump.reset(),
@@ -136,16 +157,25 @@ fn job<'a, const W: usize>(
                 true,
                 vec![(); threads],
                 |herd, (), plan| {
+                    let taken = Instant::now();
                     let member = herd.get();
+                    let take = taken.elapsed();
                     let start = Instant::now();
                     for i in 0..plan.objects {
                         black_box(member.alloc(Obj::<W>::new(i)));
                     }
                     let objects = start.elapsed();
-                    for (j, &len) in plan.slices.iter().enumerate() {
-                        black_box(member.alloc_slice_fill_copy(len, (j + 1) as u8));
+                    for &len in &plan.slices {
+                        black_box(member.alloc_slice_copy(&plan.source[..len]));
                     }
-                    (objects, start.elapsed() - objects)
+                    let slices = start.elapsed() - objects;
+                    let given = Instant::now();
+                    drop(member);
+                    Spent {
+                        objects,
+                        slices,
+                        member: take + given.elapsed(),
+                    }
                 },
                 bumpalo_herd::Herd::reset,
                 |()| {},
@@ -162,10 +192,14 @@ fn job<'a, const W: usize>(
                         black_box(bump.alloc(Obj::<W>::new(i)).into_mut());
                     }
                     let objects = start.elapsed();
-                    for (j, &len) in plan.slices.iter().enumerate() {
-                        black_box(bump.alloc_slice_fill(len, (j + 1) as u8).into_mut());
+                    for &len in &plan.slices {
+                        black_box(bump.alloc_slice_copy(&plan.source[..len]).into_mut());
                     }
-                    (objects, start.elapsed() - objects)
+                    Spent {
+                        objects,
+                        slices: start.elapsed() - objects,
+                        member: Duration::ZERO,
+                    }
                 },
                 |_| {},
                 |bump| bump.reset(),
@@ -175,16 +209,25 @@ fn job<'a, const W: usize>(
                 true,
                 vec![(); threads],
                 |pool, (), plan| {
+                    let taken = Instant::now();
                     let bump = pool.get();
+                    let take = taken.elapsed();
                     let start = Instant::now();
                     for i in 0..plan.objects {
                         black_box(bump.alloc(Obj::<W>::new(i)).into_mut());
                     }
                     let objects = start.elapsed();
-                    for (j, &len) in plan.slices.iter().enumerate() {
-                        black_box(bump.alloc_slice_fill(len, (j + 1) as u8).into_mut());
+                    for &len in &plan.slices {
+                        black_box(bump.alloc_slice_copy(&plan.source[..len]).into_mut());
                     }
-                    (objects, start.elapsed() - objects)
+                    let slices = start.elapsed() - objects;
+                    let given = Instant::now();
+                    drop(bump);
+                    Spent {
+                        objects,
+                        slices,
+                        member: take + given.elapsed(),
+                    }
                 },
                 bump_scope::BumpPool::reset,
                 |()| {},
@@ -194,20 +237,25 @@ fn job<'a, const W: usize>(
                 true,
                 vec![(); threads],
                 |shared, (), plan| {
+                    let taken = Instant::now();
                     let blink = blink_alloc::Blink::new_in(shared.local());
+                    let take = taken.elapsed();
                     let start = Instant::now();
                     for i in 0..plan.objects {
                         black_box(blink.put(Obj::<W>::new(i)));
                     }
                     let objects = start.elapsed();
-                    for (j, &len) in plan.slices.iter().enumerate() {
-                        black_box(
-                            blink
-                                .emplace_no_drop()
-                                .from_iter(std::iter::repeat_n((j + 1) as u8, len)),
-                        );
+                    for &len in &plan.slices {
+                        black_box(blink.copy_slice(&plan.source[..len]));
                     }
-                    (objects, start.elapsed() - objects)
+                    let slices = start.elapsed() - objects;
+                    let given = Instant::now();
+                    drop(blink);
+                    Spent {
+                        objects,
+                        slices,
+                        member: take + given.elapsed(),
+                    }
                 },
                 blink_alloc::SyncBlinkAlloc::reset,
                 |()| {},
@@ -224,10 +272,14 @@ fn job<'a, const W: usize>(
                         boxes.push(black_box(Box::new(Obj::<W>::new(i))));
                     }
                     let objects = start.elapsed();
-                    for (j, &len) in plan.slices.iter().enumerate() {
-                        slices.push(black_box(vec![(j + 1) as u8; len].into_boxed_slice()));
+                    for &len in &plan.slices {
+                        slices.push(black_box(Box::<[u8]>::from(&plan.source[..len])));
                     }
-                    (objects, start.elapsed() - objects)
+                    Spent {
+                        objects,
+                        slices: start.elapsed() - objects,
+                        member: Duration::ZERO,
+                    }
                 },
                 |_| {},
                 |(boxes, slices)| {
@@ -248,11 +300,15 @@ fn job<'a, const W: usize>(
                     }
                     black_box(&mut *objects_kept);
                     let objects = start.elapsed();
-                    for (j, &len) in plan.slices.iter().enumerate() {
-                        bytes.resize(bytes.len() + len, (j + 1) as u8);
+                    for &len in &plan.slices {
+                        bytes.extend_from_slice(&plan.source[..len]);
                     }
                     black_box(&mut *bytes);
-                    (objects, start.elapsed() - objects)
+                    Spent {
+                        objects,
+                        slices: start.elapsed() - objects,
+                        member: Duration::ZERO,
+                    }
                 },
                 |_| {},
                 |(objects_kept, bytes)| {
@@ -262,7 +318,7 @@ fn job<'a, const W: usize>(
             ),
             other => return Err(format!("unknown candidate of part B: {other}")),
         }?;
-        outcome.write(record, candidate, round);
+        outcome.write(record, candidate, round, &frames, t.clock_step_ns);
         Ok(())
     })
 }
@@ -278,20 +334,37 @@ struct Run<'p> {
 struct Outcome {
     ns_per_object: Vec<f64>,
     slices_us: Vec<f64>,
+    /// Per sample: the resets of `per_sample` frames added up, divided by them.
     reset_us: Vec<f64>,
+    /// Per sample, for a shared arena: the takings and givings back of a member, likewise.
+    member_us: Vec<f64>,
     /// Allocations of the global heap per frame, all threads together, when the build counts.
     allocations: Vec<f64>,
     bytes: Vec<f64>,
     footprint_kept_mib: f64,
     resident_kept_mib: f64,
+    /// Bytes of the global heap still live after the round, less before it, when the build
+    /// counts the whole process.
+    live_bytes_kept: Option<i64>,
     shared_reset: bool,
 }
 
 impl Outcome {
-    fn write(self, record: &mut Record, candidate: &str, round: usize) {
+    fn write(self, record: &mut Record, candidate: &str, round: usize, frames: &Frames, step: f64) {
         record.samples("ns_per_object", "ns", &self.ns_per_object);
         record.samples("slices_us_per_frame", "us", &self.slices_us);
         record.samples("reset_us_per_frame", "us", &self.reset_us);
+        // A sample adds up `per_sample` durations, each a whole number of steps.
+        let summed = step / 1e3 / frames.per_sample as f64;
+        record.resolution("reset_us_per_frame", summed);
+        if self.shared_reset {
+            record.samples(
+                "member_take_and_give_back_us_per_frame",
+                "us",
+                &self.member_us,
+            );
+            record.resolution("member_take_and_give_back_us_per_frame", summed);
+        }
         if !self.allocations.is_empty() {
             record.samples(
                 "global_allocations_per_frame",
@@ -312,11 +385,15 @@ impl Outcome {
             "MiB",
             &[self.resident_kept_mib],
         );
+        if let Some(live) = self.live_bytes_kept {
+            record.samples("live_bytes_kept_after_reset", "bytes", &[live as f64]);
+        }
         if round == 0 {
             record.note(json!({
                 "reset": if self.shared_reset { "shared, by one thread" } else { "per thread" },
                 "counter": global::COUNTER,
                 "candidate": candidate,
+                "frames_per_reset_sample": frames.per_sample,
             }));
         }
     }
@@ -332,10 +409,12 @@ fn counted(count: Option<Count>) -> (Option<f64>, Option<f64>) {
 
 impl Run<'_> {
     /// Runs the frames. `shared` sits behind a lock that each frame reads; when
-    /// `shared_reset`, thread 0 resets it (`reset_shared`) once all threads have allocated.
-    /// Each thread resets its own `workers` entry (`reset_worker`). Memory is read before the
-    /// first frame and after the last reset, while everything still lives: every candidate is
-    /// made empty, its first chunk taken at its first allocation or, at most, a small one.
+    /// `shared_reset`, thread 0 resets it (`reset_shared`) once all threads have allocated,
+    /// the lock taken before its timing starts. Each thread resets its own `workers` entry
+    /// (`reset_worker`). Memory is read before the first frame and after the last reset, while
+    /// everything still lives: every candidate is made empty, its first chunk taken at its
+    /// first allocation or, at most, a small one; what the threads write their timings in is
+    /// made before the first reading.
     fn drive<S: Send + Sync, W: Send>(
         &self,
         shared: S,
@@ -345,20 +424,26 @@ impl Run<'_> {
         reset_shared: impl Fn(&mut S) + Sync,
         reset_worker: impl Fn(&mut W) + Sync,
     ) -> Result<Outcome, String> {
+        let mut outs: Vec<ThreadOut> = (0..self.threads)
+            .map(|_| ThreadOut::with_capacity(&self.frames))
+            .collect();
+        let live_before = global::live_bytes();
         let before = memory();
         let shared = RwLock::new(shared);
         let barrier = Barrier::new(self.threads);
         let total = self.frames.warmup + self.frames.per_run;
-        let per_thread: Vec<ThreadOut> = std::thread::scope(|scope| {
+        std::thread::scope(|scope| {
             let handles: Vec<_> = workers
                 .iter_mut()
+                .zip(outs.iter_mut())
                 .enumerate()
-                .map(|(k, worker)| {
+                .map(|(k, (worker, out))| {
                     let (shared, barrier, alloc, reset_shared, reset_worker) =
                         (&shared, &barrier, &alloc, &reset_shared, &reset_worker);
-                    let plan = self.plan;
+                    let (plan, frames) = (self.plan, self.frames);
                     scope.spawn(move || {
-                        let mut out = ThreadOut::with_capacity(self.frames.per_run);
+                        let (mut reset_sum, mut member_sum, mut summed) =
+                            (Duration::ZERO, Duration::ZERO, 0usize);
                         for frame in 0..total {
                             barrier.wait();
                             let process_before = if k == 0 {
@@ -374,35 +459,49 @@ impl Run<'_> {
                                     alloc(&guard, worker, plan)
                                 };
                                 barrier.wait();
+                                // The lock of a shared reset is taken before the timing.
+                                let mut guard = (k == 0 && shared_reset).then(|| {
+                                    shared.write().unwrap_or_else(PoisonError::into_inner)
+                                });
                                 let start = Instant::now();
                                 reset_worker(worker);
-                                if k == 0 && shared_reset {
-                                    let mut guard =
-                                        shared.write().unwrap_or_else(PoisonError::into_inner);
-                                    reset_shared(&mut guard);
+                                if let Some(guard) = guard.as_mut() {
+                                    reset_shared(guard);
                                 }
-                                (spent, start.elapsed())
+                                let reset = start.elapsed();
+                                drop(guard);
+                                (spent, reset)
                             });
                             barrier.wait();
                             // Only thread 0 took a count before the frame: only it reads again.
                             let process = process_before.and_then(|then| {
                                 global::process_count().map(|now| now.since(&then))
                             });
-                            if frame < self.frames.warmup {
+                            if frame < frames.warmup {
                                 continue;
                             }
-                            let (objects, slices) = spent;
                             out.ns_per_object
-                                .push(objects.as_nanos() as f64 / plan.objects.max(1) as f64);
-                            out.slices_us.push(slices.as_secs_f64() * 1e6);
-                            if !shared_reset || k == 0 {
-                                out.reset_us.push(reset.as_secs_f64() * 1e6);
+                                .push(spent.objects.as_nanos() as f64 / plan.objects.max(1) as f64);
+                            out.slices_us.push(spent.slices.as_secs_f64() * 1e6);
+                            reset_sum += reset;
+                            member_sum += spent.member;
+                            summed += 1;
+                            let last = frame + 1 == total;
+                            if summed == frames.per_sample || (last && summed > 0) {
+                                let per = |d: Duration| d.as_secs_f64() * 1e6 / summed as f64;
+                                if !shared_reset || k == 0 {
+                                    out.reset_us.push(per(reset_sum));
+                                }
+                                if shared_reset {
+                                    out.member_us.push(per(member_sum));
+                                }
+                                (reset_sum, member_sum, summed) =
+                                    (Duration::ZERO, Duration::ZERO, 0);
                             }
                             let (a, b) = counted(own.or(process));
                             out.allocations.extend(a);
                             out.bytes.extend(b);
                         }
-                        out
                     })
                 })
                 .collect();
@@ -412,9 +511,10 @@ impl Run<'_> {
                     h.join()
                         .map_err(|_| "a thread of part B panicked".to_owned())
                 })
-                .collect::<Result<_, _>>()
+                .collect::<Result<Vec<()>, _>>()
         })?;
         let after = memory();
+        let live_after = global::live_bytes();
         let mut outcome = Outcome {
             shared_reset,
             ..Outcome::default()
@@ -422,10 +522,11 @@ impl Run<'_> {
         // Per frame, the counts by thread add up; a count of the whole process is thread 0's.
         let frames = self.frames.per_run;
         let by_thread = global::process_count().is_none();
-        for (k, out) in per_thread.iter().enumerate() {
+        for (k, out) in outs.iter().enumerate() {
             outcome.ns_per_object.extend(&out.ns_per_object);
             outcome.slices_us.extend(&out.slices_us);
             outcome.reset_us.extend(&out.reset_us);
+            outcome.member_us.extend(&out.member_us);
             if k == 0 || by_thread {
                 for (target, source) in [
                     (&mut outcome.allocations, &out.allocations),
@@ -446,28 +547,33 @@ impl Run<'_> {
         }
         outcome.footprint_kept_mib = mib_or_nan(after.footprint) - mib_or_nan(before.footprint);
         outcome.resident_kept_mib = mib_or_nan(after.resident) - mib_or_nan(before.resident);
+        outcome.live_bytes_kept = live_after.zip(live_before).map(|(a, b)| a - b);
         drop(workers);
         drop(shared);
         Ok(outcome)
     }
 }
 
+/// What one thread writes its timings in, made before the first reading of memory.
 struct ThreadOut {
     ns_per_object: Vec<f64>,
     slices_us: Vec<f64>,
     reset_us: Vec<f64>,
+    member_us: Vec<f64>,
     allocations: Vec<f64>,
     bytes: Vec<f64>,
 }
 
 impl ThreadOut {
-    fn with_capacity(frames: usize) -> Self {
+    fn with_capacity(frames: &Frames) -> Self {
+        let samples = frames.per_run.div_ceil(frames.per_sample);
         Self {
-            ns_per_object: Vec::with_capacity(frames),
-            slices_us: Vec::with_capacity(frames),
-            reset_us: Vec::with_capacity(frames),
-            allocations: Vec::with_capacity(frames),
-            bytes: Vec::with_capacity(frames),
+            ns_per_object: Vec::with_capacity(frames.per_run),
+            slices_us: Vec::with_capacity(frames.per_run),
+            reset_us: Vec::with_capacity(samples),
+            member_us: Vec::with_capacity(samples),
+            allocations: Vec::with_capacity(frames.per_run),
+            bytes: Vec::with_capacity(frames.per_run),
         }
     }
 }

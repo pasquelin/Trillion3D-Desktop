@@ -15,12 +15,14 @@
 //! - it reads and checks every setting before anything is built ([`SETTINGS`]);
 //! - it refuses an environment that would change a build behind the bench's level and profile,
 //!   or change an allocator while it runs;
-//! - it builds the loads (`kernels/`) once per global allocator, each in a build folder of its
-//!   own, at the level `apple-m2`, the release profile restated by `--config`, and checks that
-//!   each build runs the allocator, the level and the options asked for;
-//! - it runs each build several times, the builds in turn (A, B, C…, then B, C, …, A), with the
-//!   conditions of the machine read between two launches; the readings of A5 and A6 are made in
-//!   processes of their own, fresh;
+//! - it builds the loads (`kernels/`) once per global allocator, each in a target folder of its
+//!   own over one shared build folder, at the level `apple-m2`, the release profile restated by
+//!   `--config`, and checks that each build runs the allocator, the level, the options and the
+//!   pressure reading asked for;
+//! - it runs each build several times: in each pass, every launch of every build once, in an
+//!   order drawn from the seed, a pause before each, the conditions of the machine read after
+//!   each; a launch that fails is written down and the others go on; the readings of A5, A6 and
+//!   of the monotony of D1 are made in processes of their own, fresh;
 //! - it merges the samples of every launch of a build, computes their statistics, and the
 //!   comparisons the demand's questions read.
 
@@ -29,6 +31,7 @@ use serde_json::{Map, Value, json};
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::process::{Command, ExitCode};
+use std::time::Duration;
 
 /// One build of the loads: one global allocator.
 struct Variant {
@@ -37,8 +40,11 @@ struct Variant {
     feature: &'static str,
     /// The parts it runs, A5 and A6 in processes of their own.
     parts: &'static [&'static str],
-    /// A build whose allocator counts (part E): its threads for A1 are the counting ones.
+    /// A build whose allocator counts (part E): its A1 runs only at the counting threads.
     counting: bool,
+    /// Whether it runs A1 at the counting threads, in a launch of its own the same in every
+    /// build that Q-E compares (the counters, and the allocators they wrap).
+    counting_a1: bool,
     /// The major version of mimalloc it must run, when it runs mimalloc.
     mimalloc_major: Option<u32>,
 }
@@ -52,6 +58,7 @@ const VARIANTS: [Variant; 8] = [
         feature: "",
         parts: ALLOCATOR_PARTS,
         counting: false,
+        counting_a1: true,
         mimalloc_major: None,
     },
     Variant {
@@ -61,6 +68,7 @@ const VARIANTS: [Variant; 8] = [
             "A1", "A2", "A3", "A4", "A5", "A6", "B", "C", "D1", "D2", "F", "G",
         ],
         counting: false,
+        counting_a1: true,
         mimalloc_major: Some(3),
     },
     Variant {
@@ -68,6 +76,7 @@ const VARIANTS: [Variant; 8] = [
         feature: "mimalloc2",
         parts: ALLOCATOR_PARTS,
         counting: false,
+        counting_a1: false,
         mimalloc_major: Some(2),
     },
     Variant {
@@ -75,6 +84,7 @@ const VARIANTS: [Variant; 8] = [
         feature: "snmalloc",
         parts: ALLOCATOR_PARTS,
         counting: false,
+        counting_a1: false,
         mimalloc_major: None,
     },
     Variant {
@@ -82,6 +92,7 @@ const VARIANTS: [Variant; 8] = [
         feature: "jemalloc",
         parts: ALLOCATOR_PARTS,
         counting: false,
+        counting_a1: false,
         mimalloc_major: None,
     },
     Variant {
@@ -89,6 +100,7 @@ const VARIANTS: [Variant; 8] = [
         feature: "count-cap",
         parts: COUNTING_PARTS,
         counting: true,
+        counting_a1: true,
         mimalloc_major: Some(3),
     },
     Variant {
@@ -96,6 +108,7 @@ const VARIANTS: [Variant; 8] = [
         feature: "count-stats-alloc",
         parts: COUNTING_PARTS,
         counting: true,
+        counting_a1: true,
         mimalloc_major: None,
     },
     Variant {
@@ -103,6 +116,7 @@ const VARIANTS: [Variant; 8] = [
         feature: "count-allocation-counter",
         parts: COUNTING_PARTS,
         counting: true,
+        counting_a1: true,
         mimalloc_major: None,
     },
 ];
@@ -115,10 +129,19 @@ const ALL_PARTS: [&str; 13] = [
 /// The modes of A5: the process sleeps between its readings, or keeps allocating a little.
 const A5_MODES: [&str; 2] = ["idle", "active"];
 
-/// The folder of the loads, relative to the root, and the build folders relative to it.
+/// The parts of A that a launch of the allocators runs together, the same in every build.
+const ALLOCATOR_LOADS: [&str; 4] = ["A1", "A2", "A3", "A4"];
+/// The parts run together in a launch of their own, besides A, in the builds that have them.
+const OTHER_PARTS: [&str; 7] = ["B", "C", "D1", "D2", "E", "F", "G"];
+
+/// The folder of the loads, relative to the root, and the build folders relative to it: one
+/// target folder per build (`<BUILD_FOLDER>/<build>`, which holds its program), over one build
+/// folder of intermediate files shared by every build (`<BUILD_FOLDER>/<SHARED_BUILD>`, where
+/// Cargo keeps the artifacts of different features apart and builds what they share once).
 const KERNELS: &str = "bench/prep-memoire/kernels";
 const KERNELS_TO_ROOT: &str = "../../..";
 const BUILD_FOLDER: &str = "target/bench/prep-memoire-kernels";
+const SHARED_BUILD: &str = "shared";
 /// The level of CPU of every build: the reference machine's.
 const CPU: &str = "apple-m2";
 
@@ -174,9 +197,18 @@ const RECORDED_VARIABLES: [&str; 8] = [
 
 /// Beyond `xtask`'s lists: what else changes the build of a C allocator, or an allocator while
 /// it runs (its options read from the environment, a library put before it). Refused.
-const ALLOCATOR_CHANGING_VARIABLES: [&str; 12] = [
+const ALLOCATOR_CHANGING_VARIABLES: [&str; 21] = [
     "CPPFLAGS",
     "LDFLAGS",
+    "ARFLAGS",
+    "RANLIB",
+    "CPATH",
+    "C_INCLUDE_PATH",
+    "CPLUS_INCLUDE_PATH",
+    "LIBRARY_PATH",
+    "CMAKE",
+    "EXTRA_CFLAGS",
+    "EXTRA_LDFLAGS",
     "TARGET_CC",
     "TARGET_CXX",
     "TARGET_CFLAGS",
@@ -188,7 +220,8 @@ const ALLOCATOR_CHANGING_VARIABLES: [&str; 12] = [
     "DYLD_INSERT_LIBRARIES",
     "DYLD_LIBRARY_PATH",
 ];
-const ALLOCATOR_CHANGING_PREFIXES: [&str; 11] = [
+const ALLOCATOR_CHANGING_PREFIXES: [&str; 12] = [
+    "AARCH64_APPLE_DARWIN_",
     "CC_",
     "CXX_",
     "CFLAGS_",
@@ -213,7 +246,10 @@ struct Setting {
 
 enum SettingDefault {
     Whole(u64),
+    /// A list read sorted, each value once.
     List(&'static [u64]),
+    /// A list read in the order given, as given.
+    Ordered(&'static [u64]),
     Text(&'static str),
 }
 
@@ -249,8 +285,23 @@ const fn list(
     }
 }
 
+const fn ordered_list(
+    variable: &'static str,
+    key: &'static str,
+    default: &'static [u64],
+    least: u64,
+) -> Setting {
+    Setting {
+        variable,
+        key,
+        default: SettingDefault::Ordered(default),
+        least,
+    }
+}
+
 /// The least number of samples of a measure (the demand: median and interquartile range of at
-/// least ten samples), and of a trial.
+/// least ten samples), and of a trial. It holds too for the fresh processes of A5 and of the
+/// monotony of D1, each of which gives one sample.
 const LEAST_SAMPLES: u64 = 10;
 const LEAST_TRIAL_SAMPLES: u64 = 1;
 /// The object sizes the loads build (`with_words!` in `kernels/src/main.rs`).
@@ -259,8 +310,14 @@ const OBJECT_SIZES: [u64; 6] = [16, 32, 64, 128, 256, 512];
 /// Every setting of the bench but the lists of names (`T3DD_PREP_MEMOIRE_VARIANTS`,
 /// `T3DD_PREP_MEMOIRE_PARTS`, `T3DD_PREP_MEMOIRE_A5_MODES`). The whole numbers marked « over
 /// all runs » are split between the launches of a build; the others hold in each launch.
-const SETTINGS: [Setting; 50] = [
+const SETTINGS: [Setting; 55] = [
     whole("T3DD_PREP_MEMOIRE_RUNS", "runs", 3, 1),
+    whole(
+        "T3DD_PREP_MEMOIRE_LAUNCH_PAUSE_MS",
+        "launch_pause_ms",
+        2000,
+        0,
+    ),
     // Over all runs; per case, and per thread for a threaded load. Its least is checked apart
     // (10 for a measure).
     whole("T3DD_PREP_MEMOIRE_SAMPLES", "samples_total", 21, 1),
@@ -312,7 +369,7 @@ const SETTINGS: [Setting; 50] = [
         &[262_144, 4_194_304, 67_108_864],
         1,
     ),
-    list(
+    ordered_list(
         "T3DD_PREP_MEMOIRE_A3_ALTERNATE",
         "a3_alternate",
         &[122_880, 139_264],
@@ -337,7 +394,7 @@ const SETTINGS: [Setting; 50] = [
     list(
         "T3DD_PREP_MEMOIRE_A5_TIMES_MS",
         "a5_times_ms",
-        &[0, 10, 100, 1000, 5000],
+        &[0, 10, 100, 1000, 1500, 5000],
         0,
     ),
     // Over all runs, per build and per mode: fresh processes of A5, each one also reads A6.
@@ -366,6 +423,12 @@ const SETTINGS: [Setting; 50] = [
         "b_warmup_frames",
         20,
         0,
+    ),
+    whole(
+        "T3DD_PREP_MEMOIRE_B_FRAMES_PER_RESET_SAMPLE",
+        "b_frames_per_reset_sample",
+        20,
+        1,
     ),
     whole("T3DD_PREP_MEMOIRE_B_SMALL_SLICES", "b_small_slices", 16, 0),
     whole(
@@ -412,6 +475,13 @@ const SETTINGS: [Setting; 50] = [
         8,
         1,
     ),
+    // Over all runs: fresh processes of the monotony; the calls are split between them.
+    whole(
+        "T3DD_PREP_MEMOIRE_D1_MONOTONY_PROCESSES",
+        "d1_monotony_processes",
+        10,
+        1,
+    ),
     whole(
         "T3DD_PREP_MEMOIRE_D2_COUNT_READS",
         "d2_count_reads",
@@ -451,6 +521,13 @@ const SETTINGS: [Setting; 50] = [
         4096,
         1,
     ),
+    whole(
+        "T3DD_PREP_MEMOIRE_G_PACKET_WRITES",
+        "g_packet_writes",
+        64,
+        1,
+    ),
+    whole("T3DD_PREP_MEMOIRE_G_SINGLE_EVERY", "g_single_every", 16, 2),
     // The one text: the name of the pressure reading of D2.
     text(
         "T3DD_PREP_MEMOIRE_D2_SYSCTL_NAME",
@@ -525,12 +602,19 @@ fn read_setting(
     Ok(match (&s.default, given) {
         (SettingDefault::Whole(d), None) => json!(d),
         (SettingDefault::Whole(_), Some(text)) => json!(number(&text)?),
-        (SettingDefault::List(d), None) => json!(d),
+        (SettingDefault::List(d) | SettingDefault::Ordered(d), None) => json!(d),
         (SettingDefault::List(_), Some(text)) => {
             let mut items: Vec<u64> = text.split(',').map(number).collect::<Result<_, _>>()?;
             items.sort_unstable();
             items.dedup();
             json!(items)
+        }
+        (SettingDefault::Ordered(_), Some(text)) => {
+            json!(
+                text.split(',')
+                    .map(number)
+                    .collect::<Result<Vec<u64>, _>>()?
+            )
         }
         (SettingDefault::Text(d), None) => json!(d),
         (SettingDefault::Text(_), Some(text)) if !text.trim().is_empty() => json!(text.trim()),
@@ -583,21 +667,52 @@ fn read_params(
     } else {
         LEAST_SAMPLES
     };
-    if get("samples_total") < least_samples {
-        return Err(Stop::Usage(format!(
-            "T3DD_PREP_MEMOIRE_SAMPLES must be at least {least_samples} for a measure"
-        )));
+    // Each of them gives one sample per case, or per process.
+    for (variable, key) in [
+        ("T3DD_PREP_MEMOIRE_SAMPLES", "samples_total"),
+        ("T3DD_PREP_MEMOIRE_A5_PROCESSES", "a5_processes"),
+        (
+            "T3DD_PREP_MEMOIRE_D1_MONOTONY_PROCESSES",
+            "d1_monotony_processes",
+        ),
+    ] {
+        if get(key) < least_samples {
+            return Err(Stop::Usage(format!(
+                "{variable} must be at least {least_samples}{}",
+                if trial { "" } else { " for a measure" }
+            )));
+        }
     }
-    if get("runs") * get("rounds") > get("samples_total") {
-        return Err(Stop::Usage(
-            "T3DD_PREP_MEMOIRE_RUNS × T3DD_PREP_MEMOIRE_ROUNDS must not exceed T3DD_PREP_MEMOIRE_SAMPLES"
-                .into(),
-        ));
-    }
-    if get("runs") > get("a5_processes") {
-        return Err(Stop::Usage(
-            "T3DD_PREP_MEMOIRE_RUNS must not exceed T3DD_PREP_MEMOIRE_A5_PROCESSES".into(),
-        ));
+    // A total split between the launches, then between the rounds of a launch, leaves at least
+    // one to each; the processes, at least one to each launch.
+    let (runs, rounds) = (get("runs"), get("rounds"));
+    for (variable, key, least) in [
+        ("T3DD_PREP_MEMOIRE_SAMPLES", "samples_total", runs * rounds),
+        ("T3DD_PREP_MEMOIRE_A3_CYCLES", "a3_cycles", runs * rounds),
+        ("T3DD_PREP_MEMOIRE_B_FRAMES", "b_frames", runs * rounds),
+        (
+            "T3DD_PREP_MEMOIRE_B_COUNT_FRAMES",
+            "b_count_frames",
+            runs * rounds,
+        ),
+        ("T3DD_PREP_MEMOIRE_A5_PROCESSES", "a5_processes", runs),
+        (
+            "T3DD_PREP_MEMOIRE_D1_MONOTONY_PROCESSES",
+            "d1_monotony_processes",
+            runs,
+        ),
+        (
+            "T3DD_PREP_MEMOIRE_D1_MONOTONY_CALLS",
+            "d1_monotony_calls",
+            get("d1_monotony_processes") * get("d1_monotony_threads"),
+        ),
+    ] {
+        if get(key) < least {
+            return Err(Stop::Usage(format!(
+                "{variable} must be at least {least} (RUNS × ROUNDS, RUNS, or PROCESSES × \
+                 THREADS): each launch, round, process and thread takes a share"
+            )));
+        }
     }
     for key in ["b_sizes", "c_sizes"] {
         if values
@@ -629,7 +744,7 @@ fn read_params(
     }
     let variant_names: Vec<&'static str> = VARIANTS.iter().map(|v| v.name).collect();
     let chosen = read_names(lookup, "T3DD_PREP_MEMOIRE_VARIANTS", &variant_names)?;
-    Ok(Params {
+    let p = Params {
         values,
         variants: VARIANTS
             .iter()
@@ -637,7 +752,15 @@ fn read_params(
             .collect(),
         parts: read_names(lookup, "T3DD_PREP_MEMOIRE_PARTS", &ALL_PARTS)?,
         a5_modes: read_names(lookup, "T3DD_PREP_MEMOIRE_A5_MODES", &A5_MODES)?,
-    })
+    };
+    if plan_launches(&p, 0).is_empty() {
+        return Err(Stop::Usage(
+            "no build of T3DD_PREP_MEMOIRE_VARIANTS runs a part of T3DD_PREP_MEMOIRE_PARTS: \
+             nothing would be measured"
+                .into(),
+        ));
+    }
+    Ok(p)
 }
 
 /// The environment of the builds and the runs: refused when it would change a build or an
@@ -693,6 +816,8 @@ fn build_args(variant: &Variant) -> Vec<String> {
         "--target-dir".to_owned(),
         format!("{KERNELS_TO_ROOT}/{BUILD_FOLDER}/{}", variant.name),
         "--config".to_owned(),
+        format!("build.build-dir=\"{KERNELS_TO_ROOT}/{BUILD_FOLDER}/{SHARED_BUILD}\""),
+        "--config".to_owned(),
         format!("target.aarch64-apple-darwin.rustflags=[\"-C\",\"target-cpu={CPU}\"]"),
     ];
     for setting in PINNED_PROFILE {
@@ -729,9 +854,23 @@ fn built_as_asked(variant: &Variant, compiled: &Value) -> bool {
         && compiled["debug_assertions"] == json!(false)
 }
 
-/// The order of the builds in run `run`: A, B, C, then B, C, A…
-fn variant_order(count: usize, run: usize) -> impl Iterator<Item = usize> {
-    (0..count).map(move |k| (k + run) % count)
+/// The sizes the loads allocate (A1, A2, A3, A4, A5), from the settings: `--describe` allocates
+/// one block of each before it reads the malloc zones of the process.
+fn described_sizes(p: &Params) -> String {
+    let mut sizes: Vec<u64> = ["a1_sizes", "a3_alternate", "a3_targets"]
+        .iter()
+        .filter_map(|key| p.values.get(*key).and_then(Value::as_array))
+        .flatten()
+        .filter_map(Value::as_u64)
+        .chain([p.whole("a5_block_bytes")])
+        .collect();
+    sizes.sort_unstable();
+    sizes.dedup();
+    sizes
+        .iter()
+        .map(u64::to_string)
+        .collect::<Vec<_>>()
+        .join(",")
 }
 
 /// The part `index` of `total` split over `parts`: the first parts take one more when it does
@@ -741,30 +880,139 @@ fn split(total: u64, parts: u64, index: u64) -> u64 {
     total / parts + u64::from(index < total % parts)
 }
 
-/// The parameters of one launch of `variant` in run `run`: the settings, the parts, and the
-/// share of this launch of what is counted over all runs.
-fn launch_params(p: &Params, variant: &Variant, run: u64, parts: &[&str], a5_mode: &str) -> Value {
+/// SplitMix64, for the order of the launches: the same order for a seed on every machine.
+struct Rng(u64);
+
+impl Rng {
+    fn next(&mut self) -> u64 {
+        self.0 = self.0.wrapping_add(0x9E37_79B9_7F4A_7C15);
+        let mut z = self.0;
+        z = (z ^ (z >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
+        z = (z ^ (z >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
+        z ^ (z >> 31)
+    }
+
+    /// Shuffles `items` (Fisher and Yates); the small bias of the modulo does not matter for an
+    /// order.
+    fn shuffle<T>(&mut self, items: &mut [T]) {
+        for k in (1..items.len()).rev() {
+            let j = (self.next() % (k as u64 + 1)) as usize;
+            items.swap(k, j);
+        }
+    }
+}
+
+/// One launch of the loads: a build, its parts, and what sets it apart from the other launches.
+struct Launch {
+    variant: &'static Variant,
+    label: String,
+    parts: Vec<&'static str>,
+    /// The mode of A5, for a launch of A5.
+    mode: &'static str,
+    /// The set of the loads of A (`allocators`, or `counting`: A1 at the counting threads).
+    set: &'static str,
+    /// A fresh process (A5, A6, monotony of D1): no pause before it.
+    fresh: bool,
+    /// For the monotony of D1: the index of the process over all runs, for its share of the
+    /// calls.
+    monotony_process: u64,
+}
+
+/// The launches of pass `run`, in the order drawn for it from the seed.
+fn plan_launches(p: &Params, run: u64) -> Vec<Launch> {
+    let runs = p.whole("runs");
+    let picked = |variant: &Variant, among: &[&'static str]| -> Vec<&'static str> {
+        among
+            .iter()
+            .copied()
+            .filter(|x| variant.parts.contains(x) && p.has(x))
+            .collect()
+    };
+    let mut out = Vec::new();
+    for &variant in &p.variants {
+        let launch = |label: String, parts: Vec<&'static str>, set, fresh| Launch {
+            variant,
+            label: format!("{}-run{run}-{label}", variant.name),
+            parts,
+            mode: A5_MODES[0],
+            set,
+            fresh,
+            monotony_process: 0,
+        };
+        if !variant.counting {
+            let parts = picked(variant, &ALLOCATOR_LOADS);
+            if !parts.is_empty() {
+                out.push(launch("allocators".into(), parts, "allocators", false));
+            }
+        }
+        if variant.counting_a1 && variant.parts.contains(&"A1") && p.has("A1") {
+            out.push(launch("counting-a1".into(), vec!["A1"], "counting", false));
+        }
+        let others = picked(variant, &OTHER_PARTS);
+        if !others.is_empty() {
+            out.push(launch("parts".into(), others, "allocators", false));
+        }
+        if variant.parts.contains(&"D1") && p.has("D1") {
+            let total = p.whole("d1_monotony_processes");
+            let first: u64 = (0..run).map(|r| split(total, runs, r)).sum();
+            for i in 0..split(total, runs, run) {
+                let mut l = launch(
+                    format!("d1-monotony-{i}"),
+                    vec!["D1-monotony"],
+                    "allocators",
+                    true,
+                );
+                l.monotony_process = first + i;
+                out.push(l);
+            }
+        }
+        if variant.parts.contains(&"A5") && (p.has("A5") || p.has("A6")) {
+            for i in 0..split(p.whole("a5_processes"), runs, run) {
+                if p.has("A5") {
+                    for &mode in &p.a5_modes {
+                        let mut l =
+                            launch(format!("a5-{mode}-{i}"), vec!["A5"], "allocators", true);
+                        l.mode = mode;
+                        out.push(l);
+                    }
+                } else {
+                    out.push(launch(format!("a6-{i}"), vec!["A6"], "allocators", true));
+                }
+            }
+        }
+    }
+    Rng(p.whole("seed") ^ run.wrapping_mul(0x2545_F491_4F6C_DD1D)).shuffle(&mut out);
+    out
+}
+
+/// The parameters of `launch` in run `run`: the settings, the parts, and the share of this
+/// launch of what is counted over all runs.
+fn launch_params(p: &Params, launch: &Launch, run: u64) -> Value {
     let runs = p.whole("runs");
     let mut values = p.values.clone();
     let share = |key: &str| split(p.whole(key), runs, run);
-    values.insert("allocator".into(), json!(variant.name));
-    values.insert("parts".into(), json!(parts));
+    values.insert("allocator".into(), json!(launch.variant.name));
+    values.insert("parts".into(), json!(launch.parts));
     values.insert("samples".into(), json!(share("samples_total")));
-    for key in [
-        "a3_cycles",
-        "b_frames",
-        "b_count_frames",
-        "d1_monotony_calls",
-    ] {
+    for key in ["a3_cycles", "b_frames", "b_count_frames"] {
         values.insert(key.into(), json!(share(key)));
     }
-    let threads = if variant.counting {
+    values.insert(
+        "d1_monotony_calls".into(),
+        json!(split(
+            p.whole("d1_monotony_calls"),
+            p.whole("d1_monotony_processes"),
+            launch.monotony_process
+        )),
+    );
+    let threads = if launch.set == "counting" {
         "counting_threads"
     } else {
         "a_threads"
     };
     values.insert("a_threads".into(), values[threads].clone());
-    values.insert("a5_mode".into(), json!(a5_mode));
+    values.insert("a_set".into(), json!(launch.set));
+    values.insert("a5_mode".into(), json!(launch.mode));
     values.insert(
         "order_seed".into(),
         json!(p.whole("seed").wrapping_add(run)),
@@ -867,10 +1115,21 @@ impl Bench for PrepMemoire {
             "rustc": text_in(&kernels, "rustc", &["-vV"]).map_err(Stop::Failed)?,
             "cargo": text_in(&kernels, "cargo", &["-V"]).map_err(Stop::Failed)?,
             "cc": text_in(&kernels, "cc", &["--version"]).unwrap_or_else(|e| e),
+            // snmalloc is C++.
+            "c++": text_in(&kernels, "c++", &["--version"]).unwrap_or_else(|e| e),
             "cmake": text_in(&kernels, "cmake", &["--version"]).unwrap_or_else(|e| e),
         });
 
-        let variants = self.params()?.variants.clone();
+        let p = self.params()?;
+        let variants = p.variants.clone();
+        let sizes = described_sizes(p);
+        let sysctl = p
+            .values
+            .get("d2_sysctl_name")
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .to_owned();
+        let reads_pressure = p.has("D2");
         for variant in variants {
             eprintln!("prep-memoire: building {}", variant.name);
             let output = Command::new("cargo")
@@ -892,7 +1151,13 @@ impl Bench for PrepMemoire {
             }
             let described = output_of(
                 "prep-memoire-kernels",
-                Command::new(program(root, variant)).arg("--describe"),
+                Command::new(program(root, variant)).args([
+                    "--describe",
+                    "--sizes",
+                    &sizes,
+                    "--sysctl",
+                    &sysctl,
+                ]),
             )
             .map_err(Stop::Failed)?;
             let compiled: Value =
@@ -904,6 +1169,16 @@ impl Bench for PrepMemoire {
                     variant.name, variant.mimalloc_major
                 )));
             }
+            // A pressure reading that fails would stop D2 after the other parts: refused here.
+            if reads_pressure
+                && variant.parts.contains(&"D2")
+                && compiled["pressure_reading"]["value"].is_null()
+            {
+                return Err(Stop::Usage(format!(
+                    "T3DD_PREP_MEMOIRE_D2_SYSCTL_NAME: the build {} cannot read it: {}",
+                    variant.name, compiled["pressure_reading"]
+                )));
+            }
             self.described.insert(variant.name.to_owned(), compiled);
         }
         Ok(())
@@ -912,83 +1187,63 @@ impl Bench for PrepMemoire {
     fn run(&mut self, context: &Context) -> Result<Value, Stop> {
         let p = self.params()?;
         let runs = p.whole("runs");
-        let mut outputs: Vec<(&'static Variant, PathBuf)> = Vec::new();
+        let pause = Duration::from_millis(p.whole("launch_pause_ms"));
+        let mut outputs: Vec<(&'static Variant, String, PathBuf)> = Vec::new();
         let mut runs_log = Vec::new();
-        let mut launch = |variant: &'static Variant,
-                          run: u64,
-                          label: String,
-                          parts: &[&str],
-                          mode: &str|
-         -> Result<(), Stop> {
-            let params_path = context.raw.join(format!("{label}.params.json"));
-            let output = context.raw.join(format!("{label}.json"));
-            let params = launch_params(p, variant, run, parts, mode);
-            std::fs::write(&params_path, params.to_string())
-                .map_err(|e| Stop::Failed(format!("{}: {e}", params_path.display())))?;
-            let status = Command::new(program(&context.root, variant))
-                .arg("--params")
-                .arg(&params_path)
-                .arg("--output")
-                .arg(&output)
-                .status()
-                .map_err(|e| Stop::Failed(format!("prep-memoire-kernels: {e}")))?;
-            if !status.success() {
-                return Err(Stop::Failed(format!(
-                    "the loads of {label} failed ({status}); their parameters: {}",
-                    params_path.display()
-                )));
-            }
-            runs_log.push(json!({
-                "launch": label,
-                "variant": variant.name,
-                "run": run,
-                "parts": parts,
-                "conditions_after": context.machine.conditions(),
-            }));
-            outputs.push((variant, output));
-            Ok(())
-        };
+        let mut failed = Vec::new();
         for run in 0..runs {
-            for k in variant_order(p.variants.len(), run as usize) {
-                let variant = p.variants[k];
-                let main_parts: Vec<&str> = variant
-                    .parts
-                    .iter()
-                    .copied()
-                    .filter(|x| *x != "A5" && *x != "A6" && p.has(x))
-                    .collect();
-                if !main_parts.is_empty() {
-                    launch(
-                        variant,
-                        run,
-                        format!("{}-run{run}", variant.name),
-                        &main_parts,
-                        "idle",
-                    )?;
+            for launch in plan_launches(p, run) {
+                let label = &launch.label;
+                let params_path = context.raw.join(format!("{label}.params.json"));
+                let output = context.raw.join(format!("{label}.json"));
+                std::fs::write(&params_path, launch_params(p, &launch, run).to_string())
+                    .map_err(|e| Stop::Failed(format!("{}: {e}", params_path.display())))?;
+                if !launch.fresh {
+                    std::thread::sleep(pause);
                 }
-                let fresh = variant.parts.contains(&"A5") && (p.has("A5") || p.has("A6"));
-                if fresh {
-                    let count = split(p.whole("a5_processes"), runs, run);
-                    for i in 0..count {
-                        for mode in &p.a5_modes {
-                            launch(
-                                variant,
-                                run,
-                                format!("{}-run{run}-a5-{mode}-{i}", variant.name),
-                                &["A5"],
-                                mode,
-                            )?;
-                        }
+                eprintln!("prep-memoire: launch {label}");
+                let status = Command::new(program(&context.root, launch.variant))
+                    .arg("--params")
+                    .arg(&params_path)
+                    .arg("--output")
+                    .arg(&output)
+                    .status();
+                let entry = json!({
+                    "launch": label,
+                    "variant": launch.variant.name,
+                    "run": run,
+                    "parts": launch.parts,
+                    "conditions_after": context.machine.conditions(),
+                });
+                match status {
+                    Ok(status) if status.success() => {
+                        runs_log.push(entry);
+                        outputs.push((launch.variant, label.clone(), output));
+                    }
+                    // Written down; the other launches go on, and the result says what is missing.
+                    other => {
+                        let why = match other {
+                            Ok(status) => status.to_string(),
+                            Err(e) => e.to_string(),
+                        };
+                        eprintln!("prep-memoire: the launch {label} failed ({why}); going on");
+                        failed.push(json!({ "launch": entry, "why": why, "params": params_path }));
                     }
                 }
             }
         }
         let mut merged: BTreeMap<(String, String), Merged> = BTreeMap::new();
-        for (variant, output) in &outputs {
+        for (variant, label, output) in &outputs {
             let read = std::fs::read_to_string(output)
-                .map_err(|e| Stop::Failed(format!("{}: {e}", output.display())))?;
-            let result: Value =
-                serde_json::from_str(&read).map_err(|e| Stop::Failed(e.to_string()))?;
+                .map_err(|e| e.to_string())
+                .and_then(|text| serde_json::from_str::<Value>(&text).map_err(|e| e.to_string()));
+            let result = match read {
+                Ok(result) => result,
+                Err(why) => {
+                    failed.push(json!({ "launch": label, "why": format!("its output: {why}") }));
+                    continue;
+                }
+            };
             for case in result["cases"].as_array().into_iter().flatten() {
                 let id = case["id"].as_str().unwrap_or("").to_owned();
                 merged
@@ -998,8 +1253,17 @@ impl Bench for PrepMemoire {
                     .map_err(Stop::Failed)?;
             }
         }
+        if merged.is_empty() {
+            return Err(Stop::Failed(format!(
+                "no launch gave a result; failed: {}",
+                json!(failed)
+            )));
+        }
+        for case in merged.values_mut() {
+            case.finish();
+        }
         let cases: Vec<&Merged> = merged.values().collect();
-        let comparisons = compare(&cases);
+        let (comparisons, unanswered) = compare(&cases);
         let readings = readings(&cases);
         let summaries: Vec<Value> = cases.iter().map(|c| c.summary()).collect();
         Ok(json!({
@@ -1012,10 +1276,12 @@ impl Bench for PrepMemoire {
                 "build": replay_build(v),
                 "described": self.described.get(v.name),
             })).collect::<Vec<_>>(),
-            "noise_rule": "a gap between two medians is read only past twice the larger interquartile range of the two; otherwise: in the noise",
+            "noise_rule": "a gap between two medians is read only past twice the larger interquartile range of the two; otherwise: in the noise. No ratio is written for a median at or below the resolution of its metric (the step of the clock over the operations one timing holds)",
             "raw_samples": "every sample of every launch is in the raw folder of the run (bench/resultats/brut/prep-memoire/<date>/), one JSON per launch; this result holds their statistics",
             "launches": runs_log,
+            "failed_launches": failed,
             "comparisons": comparisons,
+            "unanswered_comparisons": unanswered,
             "readings": readings,
             "cases": summaries,
         }))
@@ -1030,9 +1296,14 @@ struct Merged {
     candidate: String,
     params: Value,
     units: BTreeMap<String, String>,
+    /// The resolution of each metric that has one, in its unit (the largest of the launches).
+    resolutions: BTreeMap<String, f64>,
     samples: BTreeMap<String, Vec<f64>>,
-    histograms: BTreeMap<String, BTreeMap<u64, u64>>,
+    /// By lowest ns of a bucket: the first ns above it, and the count.
+    histograms: BTreeMap<String, BTreeMap<u64, (u64, u64)>>,
     info: Vec<Value>,
+    /// The statistics of each metric, computed once by [`Merged::finish`].
+    stats: BTreeMap<String, Stats>,
 }
 
 impl Merged {
@@ -1044,12 +1315,16 @@ impl Merged {
             candidate: case["candidate"].as_str().unwrap_or("").to_owned(),
             params: case["params"].clone(),
             units: BTreeMap::new(),
+            resolutions: BTreeMap::new(),
             samples: BTreeMap::new(),
             histograms: BTreeMap::new(),
             info: Vec::new(),
+            stats: BTreeMap::new(),
         }
     }
 
+    /// Adds the metrics of one launch. A metric with no sample at all is refused: the shares
+    /// of the settings leave every launch and round at least one.
     fn add(&mut self, case: &Value) -> Result<(), String> {
         let metrics = case["metrics"]
             .as_object()
@@ -1059,7 +1334,14 @@ impl Merged {
                 name.clone(),
                 metric["unit"].as_str().unwrap_or("").to_owned(),
             );
+            if let Some(r) = metric["resolution"].as_f64() {
+                let kept = self.resolutions.entry(name.clone()).or_insert(r);
+                *kept = kept.max(r);
+            }
             if let Some(list) = metric["samples"].as_array() {
+                if list.is_empty() {
+                    return Err(format!("{}: {name} has no sample in a launch", self.id));
+                }
                 // A reading that failed is written `null`: kept apart, never a zero.
                 self.samples
                     .entry(name.clone())
@@ -1068,13 +1350,15 @@ impl Merged {
             } else if let Some(buckets) = metric["histogram"].as_array() {
                 let h = self.histograms.entry(name.clone()).or_default();
                 for b in buckets {
-                    let (Some(lower), Some(count)) = (b[0].as_u64(), b[1].as_u64()) else {
+                    let (Some(lower), Some(upper), Some(count)) =
+                        (b[0].as_u64(), b[1].as_u64(), b[2].as_u64())
+                    else {
                         return Err(format!(
-                            "{}: a bucket of {name} is not two numbers",
+                            "{}: a bucket of {name} is not three numbers",
                             self.id
                         ));
                     };
-                    *h.entry(lower).or_default() += count;
+                    h.entry(lower).or_insert((upper, 0)).1 += count;
                 }
             } else {
                 return Err(format!(
@@ -1089,24 +1373,25 @@ impl Merged {
         Ok(())
     }
 
-    /// The names of its metrics: those of samples, then those of histograms.
-    fn metric_names(&self) -> impl Iterator<Item = &String> {
-        self.samples.keys().chain(self.histograms.keys())
-    }
-
-    /// The statistics of `metric`, from its samples or its histogram.
-    fn stats(&self, metric: &str) -> Option<Stats> {
-        if let Some(values) = self.samples.get(metric) {
-            return Stats::of_samples(values);
-        }
-        self.histograms.get(metric).and_then(Stats::of_histogram)
+    /// Computes the statistics of every metric, once all launches are added.
+    fn finish(&mut self) {
+        let from_samples = self
+            .samples
+            .iter()
+            .filter_map(|(name, values)| Some((name.clone(), Stats::of_samples(values)?)));
+        let from_histograms = self
+            .histograms
+            .iter()
+            .filter_map(|(name, h)| Some((name.clone(), Stats::of_histogram(h)?)));
+        self.stats = from_samples.chain(from_histograms).collect();
     }
 
     fn summary(&self) -> Value {
         let mut metrics = Map::new();
-        for name in self.metric_names() {
-            let mut m = self.stats(name).map_or(json!({}), |s| s.to_json());
+        for (name, stats) in &self.stats {
+            let mut m = stats.to_json();
             m["unit"] = json!(self.units.get(name));
+            m["resolution"] = json!(self.resolutions.get(name));
             m["source"] = json!(if self.samples.contains_key(name) {
                 "samples"
             } else {
@@ -1128,7 +1413,7 @@ impl Merged {
 
 /// The statistics of a metric: median, quartiles (interpolated between the nearest ranks),
 /// interquartile range, 99th centile, extremes, count; the readings that failed are counted
-/// apart.
+/// apart. With every reading failed, the count is 0 and the figures are not numbers (`null`).
 struct Stats {
     median: f64,
     q1: f64,
@@ -1141,11 +1426,26 @@ struct Stats {
 }
 
 impl Stats {
+    /// `None` for no value at all.
     fn of_samples(values: &[f64]) -> Option<Self> {
+        if values.is_empty() {
+            return None;
+        }
         let mut sorted: Vec<f64> = values.iter().copied().filter(|v| v.is_finite()).collect();
         let failed = (values.len() - sorted.len()) as u64;
         sorted.sort_by(f64::total_cmp);
-        let (first, last) = (*sorted.first()?, *sorted.last()?);
+        let (Some(&first), Some(&last)) = (sorted.first(), sorted.last()) else {
+            return Some(Self {
+                median: f64::NAN,
+                q1: f64::NAN,
+                q3: f64::NAN,
+                p99: f64::NAN,
+                min: f64::NAN,
+                max: f64::NAN,
+                count: 0,
+                failed,
+            });
+        };
         Some(Self {
             median: quantile(&sorted, 0.5),
             q1: quantile(&sorted, 0.25),
@@ -1158,31 +1458,33 @@ impl Stats {
         })
     }
 
-    /// From a histogram: each quantile is the lowest value of the bucket that holds its rank.
-    fn of_histogram(h: &BTreeMap<u64, u64>) -> Option<Self> {
-        let count: u64 = h.values().sum();
+    /// From a histogram: each quantile is the middle of the bucket that holds its rank.
+    fn of_histogram(h: &BTreeMap<u64, (u64, u64)>) -> Option<Self> {
+        let count: u64 = h.values().map(|&(_, n)| n).sum();
         if count == 0 {
             return None;
         }
+        let middle = |lower: u64, upper: u64| (lower + upper) as f64 / 2.0;
         let at = |q: f64| -> f64 {
             // The rank of the quantile, rounded down; within 0..count.
             let rank = (q * (count - 1) as f64) as u64;
             let mut seen = 0;
-            for (&lower, &n) in h {
+            for (&lower, &(upper, n)) in h {
                 seen += n;
                 if seen > rank {
-                    return lower as f64;
+                    return middle(lower, upper);
                 }
             }
-            h.keys().last().copied().unwrap_or(0) as f64
+            f64::NAN
         };
+        let (first, last) = (h.iter().next()?, h.iter().next_back()?);
         Some(Self {
             median: at(0.5),
             q1: at(0.25),
             q3: at(0.75),
             p99: at(0.99),
-            min: h.keys().next().copied().unwrap_or(0) as f64,
-            max: h.keys().last().copied().unwrap_or(0) as f64,
+            min: middle(*first.0, first.1.0),
+            max: middle(*last.0, last.1.0),
             count,
             failed: 0,
         })
@@ -1223,9 +1525,32 @@ struct Pairing {
     a: (&'static str, &'static str),
     b: (&'static str, &'static str),
     metrics: &'static [&'static str],
-    /// A parameter that must have this value, or none.
-    only: Option<(&'static str, u64)>,
+    /// The parameters that must have these values.
+    only: &'static [(&'static str, Pin)],
 }
+
+/// The value a parameter must have.
+#[derive(Clone, Copy)]
+enum Pin {
+    Whole(u64),
+    Text(&'static str),
+}
+
+impl Pin {
+    fn holds(self, value: &Value) -> bool {
+        match self {
+            Pin::Whole(n) => value.as_u64() == Some(n),
+            Pin::Text(t) => value.as_str() == Some(t),
+        }
+    }
+}
+
+/// The loads of A in the launch every allocator runs alike.
+const ALLOCATORS: (&str, Pin) = ("set", Pin::Text("allocators"));
+/// A1 at the counting threads, in the launch the counters and their allocators run alike.
+const COUNTING: (&str, Pin) = ("set", Pin::Text("counting"));
+/// The thread count the demand reads for Q-A1 and Q-A2.
+const AT_8: (&str, Pin) = ("threads", Pin::Whole(8));
 
 const fn pairing(
     question: &'static str,
@@ -1233,7 +1558,7 @@ const fn pairing(
     a: (&'static str, &'static str),
     b: (&'static str, &'static str),
     metrics: &'static [&'static str],
-    only: Option<(&'static str, u64)>,
+    only: &'static [(&'static str, Pin)],
 ) -> Pairing {
     Pairing {
         question,
@@ -1273,7 +1598,7 @@ const PAIRINGS: &[Pairing] = &[
         ("system", "system"),
         ("mimalloc3", "mimalloc3"),
         A_TIME,
-        Some(("threads", 8)),
+        &[ALLOCATORS, AT_8],
     ),
     pairing(
         "Q-A1",
@@ -1281,7 +1606,7 @@ const PAIRINGS: &[Pairing] = &[
         ("system", "system"),
         ("mimalloc3", "mimalloc3"),
         A_TIME,
-        Some(("threads", 8)),
+        &[ALLOCATORS, AT_8],
     ),
     pairing(
         "Q-A1",
@@ -1289,7 +1614,7 @@ const PAIRINGS: &[Pairing] = &[
         ("system", "system"),
         ("mimalloc3", "mimalloc3"),
         A_CYCLE,
-        Some(("threads", 8)),
+        &[ALLOCATORS, AT_8],
     ),
     pairing(
         "Q-A1 (information)",
@@ -1297,7 +1622,7 @@ const PAIRINGS: &[Pairing] = &[
         ("system", "system"),
         ("mimalloc3", "mimalloc3"),
         A_CYCLE,
-        Some(("threads", 8)),
+        &[ALLOCATORS, AT_8],
     ),
     // Q-A2: mimalloc 2 against mimalloc 3, at 8 threads.
     pairing(
@@ -1306,7 +1631,7 @@ const PAIRINGS: &[Pairing] = &[
         ("mimalloc2", "mimalloc2"),
         ("mimalloc3", "mimalloc3"),
         A_TIME,
-        Some(("threads", 8)),
+        &[ALLOCATORS, AT_8],
     ),
     pairing(
         "Q-A2",
@@ -1314,7 +1639,7 @@ const PAIRINGS: &[Pairing] = &[
         ("mimalloc2", "mimalloc2"),
         ("mimalloc3", "mimalloc3"),
         A_TIME,
-        Some(("threads", 8)),
+        &[ALLOCATORS, AT_8],
     ),
     pairing(
         "Q-A2 (information)",
@@ -1322,7 +1647,7 @@ const PAIRINGS: &[Pairing] = &[
         ("mimalloc2", "mimalloc2"),
         ("mimalloc3", "mimalloc3"),
         A_CYCLE,
-        Some(("threads", 8)),
+        &[ALLOCATORS, AT_8],
     ),
     // The references, against mimalloc 3, at every thread count: information.
     pairing(
@@ -1331,7 +1656,7 @@ const PAIRINGS: &[Pairing] = &[
         ("snmalloc", "snmalloc"),
         ("mimalloc3", "mimalloc3"),
         A_TIME,
-        None,
+        &[],
     ),
     pairing(
         "A, references",
@@ -1339,7 +1664,7 @@ const PAIRINGS: &[Pairing] = &[
         ("snmalloc", "snmalloc"),
         ("mimalloc3", "mimalloc3"),
         A_TIME,
-        None,
+        &[ALLOCATORS],
     ),
     pairing(
         "A, references",
@@ -1347,7 +1672,7 @@ const PAIRINGS: &[Pairing] = &[
         ("snmalloc", "snmalloc"),
         ("mimalloc3", "mimalloc3"),
         A_CYCLE,
-        None,
+        &[ALLOCATORS],
     ),
     pairing(
         "A, references",
@@ -1355,7 +1680,7 @@ const PAIRINGS: &[Pairing] = &[
         ("jemalloc", "jemalloc"),
         ("mimalloc3", "mimalloc3"),
         A_TIME,
-        None,
+        &[ALLOCATORS],
     ),
     pairing(
         "A, references",
@@ -1363,7 +1688,7 @@ const PAIRINGS: &[Pairing] = &[
         ("jemalloc", "jemalloc"),
         ("mimalloc3", "mimalloc3"),
         A_TIME,
-        None,
+        &[ALLOCATORS],
     ),
     pairing(
         "A, references",
@@ -1371,7 +1696,7 @@ const PAIRINGS: &[Pairing] = &[
         ("jemalloc", "jemalloc"),
         ("mimalloc3", "mimalloc3"),
         A_CYCLE,
-        None,
+        &[ALLOCATORS],
     ),
     // Q-B1 to Q-B3: every arena and witness against bumpalo.
     pairing(
@@ -1380,7 +1705,7 @@ const PAIRINGS: &[Pairing] = &[
         ("mimalloc3", "bump-scope"),
         ("mimalloc3", "bumpalo"),
         B_TIME,
-        None,
+        &[],
     ),
     pairing(
         "Q-B1, Q-B2",
@@ -1388,7 +1713,7 @@ const PAIRINGS: &[Pairing] = &[
         ("mimalloc3", "bumpalo-herd"),
         ("mimalloc3", "bumpalo"),
         B_TIME,
-        None,
+        &[],
     ),
     pairing(
         "Q-B1, Q-B2",
@@ -1396,7 +1721,7 @@ const PAIRINGS: &[Pairing] = &[
         ("mimalloc3", "bump-scope-pool"),
         ("mimalloc3", "bumpalo"),
         B_TIME,
-        None,
+        &[],
     ),
     pairing(
         "Q-B1, Q-B2",
@@ -1404,7 +1729,7 @@ const PAIRINGS: &[Pairing] = &[
         ("mimalloc3", "blink-alloc"),
         ("mimalloc3", "bumpalo"),
         B_TIME,
-        None,
+        &[],
     ),
     pairing(
         "Q-B3",
@@ -1412,7 +1737,7 @@ const PAIRINGS: &[Pairing] = &[
         ("mimalloc3", "kept-capacity"),
         ("mimalloc3", "bumpalo"),
         B_TIME,
-        None,
+        &[],
     ),
     pairing(
         "Q-B (heap witness)",
@@ -1420,7 +1745,7 @@ const PAIRINGS: &[Pairing] = &[
         ("mimalloc3", "heap-box"),
         ("mimalloc3", "bumpalo"),
         B_TIME,
-        None,
+        &[],
     ),
     // Q-C1: the flat witness against slotmap; Q-C2: the blocks against the flat witness.
     pairing(
@@ -1429,7 +1754,7 @@ const PAIRINGS: &[Pairing] = &[
         ("mimalloc3", "witness-flat"),
         ("mimalloc3", "slotmap"),
         C_OPS,
-        None,
+        &[],
     ),
     pairing(
         "Q-C1",
@@ -1437,7 +1762,7 @@ const PAIRINGS: &[Pairing] = &[
         ("mimalloc3", "witness-flat"),
         ("mimalloc3", "slotmap-dense"),
         C_OPS,
-        None,
+        &[],
     ),
     pairing(
         "Q-C (speed reference)",
@@ -1445,7 +1770,7 @@ const PAIRINGS: &[Pairing] = &[
         ("mimalloc3", "witness-flat"),
         ("mimalloc3", "slab"),
         C_OPS,
-        None,
+        &[],
     ),
     pairing(
         "Q-C (information)",
@@ -1453,7 +1778,7 @@ const PAIRINGS: &[Pairing] = &[
         ("mimalloc3", "witness-flat"),
         ("mimalloc3", "thunderdome"),
         C_OPS,
-        None,
+        &[],
     ),
     pairing(
         "Q-C2",
@@ -1461,7 +1786,7 @@ const PAIRINGS: &[Pairing] = &[
         ("mimalloc3", "witness-blocks"),
         ("mimalloc3", "witness-flat"),
         C_OPS,
-        None,
+        &[],
     ),
     // Q-D1: quanta against std.
     pairing(
@@ -1470,7 +1795,7 @@ const PAIRINGS: &[Pairing] = &[
         ("mimalloc3", "quanta"),
         ("mimalloc3", "std"),
         &["ns_per_call"],
-        None,
+        &[],
     ),
     // Q-E: the cost of each counter, against the allocator it wraps.
     pairing(
@@ -1479,7 +1804,7 @@ const PAIRINGS: &[Pairing] = &[
         ("count-cap", "count-cap"),
         ("mimalloc3", "mimalloc3"),
         A_TIME,
-        None,
+        &[COUNTING],
     ),
     pairing(
         "Q-E1",
@@ -1487,7 +1812,7 @@ const PAIRINGS: &[Pairing] = &[
         ("count-stats-alloc", "count-stats-alloc"),
         ("system", "system"),
         A_TIME,
-        None,
+        &[COUNTING],
     ),
     pairing(
         "Q-E2",
@@ -1495,7 +1820,7 @@ const PAIRINGS: &[Pairing] = &[
         ("count-allocation-counter", "count-allocation-counter"),
         ("system", "system"),
         A_TIME,
-        None,
+        &[COUNTING],
     ),
     // Q-F1: the three tables two by two.
     pairing(
@@ -1504,7 +1829,7 @@ const PAIRINGS: &[Pairing] = &[
         ("mimalloc3", "hashbrown-foldhash"),
         ("mimalloc3", "std-siphash"),
         F_OPS,
-        None,
+        &[],
     ),
     pairing(
         "Q-F1",
@@ -1512,7 +1837,7 @@ const PAIRINGS: &[Pairing] = &[
         ("mimalloc3", "hashbrown-foldhash"),
         ("mimalloc3", "hashbrown-rustc-hash"),
         F_OPS,
-        None,
+        &[],
     ),
     pairing(
         "Q-F1",
@@ -1520,7 +1845,7 @@ const PAIRINGS: &[Pairing] = &[
         ("mimalloc3", "hashbrown-rustc-hash"),
         ("mimalloc3", "std-siphash"),
         F_OPS,
-        None,
+        &[],
     ),
     // Q-G1: the shared queue against one ring per writer.
     pairing(
@@ -1529,7 +1854,7 @@ const PAIRINGS: &[Pairing] = &[
         ("mimalloc3", "crossbeam-shared-queue"),
         ("mimalloc3", "rtrb-ring-per-writer"),
         &["write_ns"],
-        None,
+        &[],
     ),
 ];
 
@@ -1550,20 +1875,28 @@ const READINGS: &[Reading] = &[
         &["global_allocations_per_frame", "global_bytes_per_frame"],
     ),
     (
-        "Q-B: memory kept after the reset",
+        "Q-B2: taking and giving back a member of a shared arena, per frame",
+        "B",
+        &["member_take_and_give_back_us_per_frame"],
+    ),
+    (
+        "Q-B: memory kept after the reset (live bytes: counting builds)",
         "B",
         &[
             "footprint_kept_after_reset_mib",
             "resident_kept_after_reset_mib",
+            "live_bytes_kept_after_reset",
         ],
     ),
     (
-        "Q-C1, Q-C2: stale handles answered after reuse, growths, worst insertion",
+        "Q-C1, Q-C2: stale handles answered after reuse, growths, insertions that grew",
         "C",
         &[
             "stale_handles_answered_after_reuse",
             "growths_per_fill",
             "worst_insert_us",
+            "worst_growing_insert_us",
+            "growing_insert_ns",
         ],
     ),
     (
@@ -1578,18 +1911,42 @@ const READINGS: &[Reading] = &[
         &[],
     ),
     (
-        "Q-G1: records lost, reader throughput",
+        "Q-G1: one write timed alone (99th centile; under two steps of the clock is its floor), records lost, reader throughput",
         "G",
-        &["lost_share", "reader_records_per_s"],
+        &[
+            "accepted_write_ns",
+            "lost_write_ns",
+            "lost_share",
+            "reader_records_per_s",
+        ],
     ),
     (
         "Q-G1: cost of two clock readings around a write",
         "G-clock",
         &[],
     ),
+    (
+        "A3, A4: footprint over the reading before the round",
+        "A3",
+        &[
+            "footprint_growth_at_full_mib",
+            "footprint_kept_after_mib",
+            "resident_kept_after_mib",
+        ],
+    ),
+    (
+        "A3, A4: footprint over the reading before the round",
+        "A4",
+        &[
+            "footprint_growth_at_full_mib",
+            "footprint_kept_after_mib",
+            "resident_kept_after_mib",
+        ],
+    ),
 ];
 
-/// The readings of [`READINGS`]: for each case, the median, extremes and count of each metric.
+/// The readings of [`READINGS`]: for each case, the median, 99th centile, extremes, count and
+/// failed readings of each metric (a metric whose readings all failed is kept, its count 0).
 /// Their notes are with the case, in `cases`.
 fn readings(cases: &[&Merged]) -> Vec<Value> {
     READINGS
@@ -1599,18 +1956,24 @@ fn readings(cases: &[&Merged]) -> Vec<Value> {
                 .iter()
                 .filter(|c| c.part == *part)
                 .filter_map(|c| {
-                    let mut picked = Map::new();
-                    for name in c.metric_names() {
-                        if !metrics.is_empty() && !metrics.contains(&name.as_str()) {
-                            continue;
-                        }
-                        if let Some(s) = c.stats(name) {
-                            picked.insert(
+                    let picked: Map<String, Value> = c
+                        .stats
+                        .iter()
+                        .filter(|(name, _)| metrics.is_empty() || metrics.contains(&name.as_str()))
+                        .map(|(name, s)| {
+                            (
                                 name.clone(),
-                                json!({ "median": s.median, "min": s.min, "max": s.max, "count": s.count }),
-                            );
-                        }
-                    }
+                                json!({
+                                    "median": s.median,
+                                    "p99": s.p99,
+                                    "min": s.min,
+                                    "max": s.max,
+                                    "count": s.count,
+                                    "failed_readings": s.failed,
+                                }),
+                            )
+                        })
+                        .collect();
                     (!picked.is_empty()).then(|| {
                         json!({
                             "variant": c.variant,
@@ -1626,41 +1989,90 @@ fn readings(cases: &[&Merged]) -> Vec<Value> {
         .collect()
 }
 
-/// The comparisons of [`PAIRINGS`], always between cases of the same parameters.
-fn compare(cases: &[&Merged]) -> Vec<Value> {
+/// The comparisons of [`PAIRINGS`], always between cases of the same parameters; and the
+/// pairings that gave none (a build or a part not run, or a parameter the question reads, such
+/// as 8 threads, not among the settings), so that a question left without an answer says so.
+fn compare(cases: &[&Merged]) -> (Vec<Value>, Vec<Value>) {
     let mut out = Vec::new();
+    let mut unanswered = Vec::new();
     for pairing in PAIRINGS {
         let find = |(variant, candidate): (&'static str, &'static str)| {
             cases.iter().filter(move |c| {
                 c.variant == variant && c.candidate == candidate && c.part == pairing.part
             })
         };
+        let before = out.len();
         for a in find(pairing.a) {
-            if let Some((key, value)) = pairing.only
-                && a.params[key] != json!(value)
+            if !pairing
+                .only
+                .iter()
+                .all(|(key, pin)| pin.holds(&a.params[*key]))
             {
                 continue;
             }
             for b in find(pairing.b).filter(|b| b.params == a.params) {
                 for metric in pairing.metrics {
-                    if let (Some(sa), Some(sb)) = (a.stats(metric), b.stats(metric)) {
-                        out.push(pair(pairing.question, a, b, metric, &sa, &sb));
+                    if let (Some(sa), Some(sb)) = (a.stats.get(*metric), b.stats.get(*metric))
+                        && sa.count > 0
+                        && sb.count > 0
+                    {
+                        out.push(pair(pairing.question, a, b, metric, sa, sb));
                     }
                 }
             }
         }
+        if out.len() == before {
+            let only: Map<String, Value> = pairing
+                .only
+                .iter()
+                .map(|(key, pin)| {
+                    let value = match pin {
+                        Pin::Whole(n) => json!(n),
+                        Pin::Text(t) => json!(t),
+                    };
+                    ((*key).to_owned(), value)
+                })
+                .collect();
+            unanswered.push(json!({
+                "question": pairing.question,
+                "part": pairing.part,
+                "a": format!("{}:{}", pairing.a.0, pairing.a.1),
+                "b": format!("{}:{}", pairing.b.0, pairing.b.1),
+                "only": only,
+                "why": "no case of a and b with the same parameters and these values: a build or a part not run, or a value missing from the settings",
+            }));
+        }
     }
-    out
+    (out, unanswered)
 }
 
+/// One comparison. Its ratio is written only when the median of `a` is above the resolution of
+/// its metric (the step of the clock over the operations one timing holds); both medians at or
+/// below their resolution are `below the clock step`, whatever their gap.
 fn pair(question: &str, a: &Merged, b: &Merged, metric: &str, sa: &Stats, sb: &Stats) -> Value {
+    let resolution = |c: &Merged| c.resolutions.get(metric).copied().unwrap_or(0.0);
+    let (ra, rb) = (resolution(a), resolution(b));
+    let (a_resolved, b_resolved) = (sa.median > ra, sb.median > rb);
     let noise = 2.0 * sa.iqr().max(sb.iqr());
-    let verdict = if (sa.median - sb.median).abs() <= noise {
+    let verdict = if !a_resolved && !b_resolved {
+        "below the clock step"
+    } else if (sa.median - sb.median).abs() <= noise {
         "in the noise"
     } else if sa.median < sb.median {
         "a faster"
     } else {
         "b faster"
+    };
+    let (ratio, ratio_note) = if a_resolved {
+        (json!(sb.median / sa.median), Value::Null)
+    } else {
+        (
+            Value::Null,
+            json!(format!(
+                "the median of a ({}) is at or below the resolution of {metric} ({ra})",
+                sa.median
+            )),
+        )
     };
     json!({
         "question": question,
@@ -1675,7 +2087,10 @@ fn pair(question: &str, a: &Merged, b: &Merged, metric: &str, sa: &Stats, sb: &S
         "iqr_b": sb.iqr(),
         "p99_a": sa.p99,
         "p99_b": sb.p99,
-        "ratio_b_over_a": sb.median / sa.median,
+        "resolution_a": ra,
+        "resolution_b": rb,
+        "ratio_b_over_a": ratio,
+        "ratio_not_written_because": ratio_note,
         "noise_threshold": noise,
         "verdict": verdict,
     })
@@ -1715,10 +2130,30 @@ mod tests {
             &[("T3DD_PREP_MEMOIRE_PARTS", "Z")],
             &[("T3DD_PREP_MEMOIRE_A1_SIZES", "x")],
             &[("T3DD_PREP_MEMOIRE_RUNS", "11")],
+            &[("T3DD_PREP_MEMOIRE_A5_PROCESSES", "9")],
+            &[("T3DD_PREP_MEMOIRE_D1_MONOTONY_PROCESSES", "9")],
+            &[("T3DD_PREP_MEMOIRE_A3_CYCLES", "5")],
+            &[("T3DD_PREP_MEMOIRE_B_FRAMES", "5")],
+            // Nothing to run: the system's build runs no part B.
+            &[
+                ("T3DD_PREP_MEMOIRE_VARIANTS", "system"),
+                ("T3DD_PREP_MEMOIRE_PARTS", "B"),
+            ],
         ] {
             assert!(read_params(&lookup(bad), false).is_err(), "{bad:?}");
         }
         assert!(read_params(&lookup(&[("T3DD_PREP_MEMOIRE_SAMPLES", "6")]), true).is_ok());
+        // Two sizes in turn: read in their order, equal ones kept.
+        for (given, read) in [
+            ("139264,122880", [139_264, 122_880]),
+            ("4096,4096", [4096, 4096]),
+        ] {
+            let p = read_params(&lookup(&[("T3DD_PREP_MEMOIRE_A3_ALTERNATE", given)]), false);
+            assert_eq!(
+                p.ok().map(|p| p.values["a3_alternate"].clone()),
+                Some(json!(read))
+            );
+        }
     }
 
     #[test]
@@ -1745,17 +2180,73 @@ mod tests {
         let Some(p) = p else {
             panic!("defaults refused");
         };
-        let counting = &VARIANTS[5];
-        let shares: Vec<Value> = (0..3)
-            .map(|run| launch_params(&p, counting, run, &["A1"], "idle"))
+        let launches: Vec<(u64, Launch)> = (0..3)
+            .flat_map(|run| plan_launches(&p, run).into_iter().map(move |l| (run, l)))
             .collect();
-        let total: u64 = shares.iter().filter_map(|v| v["samples"].as_u64()).sum();
+        let of = |variant: &str, label: &str| -> Vec<Value> {
+            launches
+                .iter()
+                .filter(|(_, l)| l.variant.name == variant && l.label.contains(label))
+                .map(|(run, l)| launch_params(&p, l, *run))
+                .collect()
+        };
+        let counting = of("count-cap", "counting-a1");
+        assert_eq!(counting.len(), 3);
+        let total: u64 = counting.iter().filter_map(|v| v["samples"].as_u64()).sum();
         assert_eq!(total, 21);
-        let cycles: u64 = shares.iter().filter_map(|v| v["a3_cycles"].as_u64()).sum();
-        assert_eq!(cycles, 1000);
-        assert_eq!(shares[0]["a_threads"], json!([1, 8]));
-        assert_eq!(shares[0]["allocator"], json!("count-cap"));
-        assert_ne!(shares[0]["order_seed"], shares[1]["order_seed"]);
+        assert_eq!(counting[0]["a_threads"], json!([1, 8]));
+        assert_eq!(counting[0]["a_set"], json!("counting"));
+        assert_eq!(counting[0]["allocator"], json!("count-cap"));
+        assert_ne!(counting[0]["order_seed"], counting[1]["order_seed"]);
+        // The same launch of A1 at the counting threads in the builds Q-E compares.
+        for variant in [
+            "system",
+            "mimalloc3",
+            "count-stats-alloc",
+            "count-allocation-counter",
+        ] {
+            assert_eq!(of(variant, "counting-a1").len(), 3, "{variant}");
+        }
+        assert!(of("mimalloc2", "counting-a1").is_empty());
+        // The same launch of A1 to A4 for the five allocators, none for a counter.
+        for variant in ["system", "mimalloc3", "mimalloc2", "snmalloc", "jemalloc"] {
+            let a = of(variant, "allocators");
+            assert_eq!(a.len(), 3, "{variant}");
+            assert_eq!(a[0]["parts"], json!(["A1", "A2", "A3", "A4"]), "{variant}");
+            let cycles: u64 = a.iter().filter_map(|v| v["a3_cycles"].as_u64()).sum();
+            assert_eq!(cycles, 1000);
+        }
+        assert!(of("count-cap", "allocators").is_empty());
+        // The monotony of D1 in fresh processes of its own, its calls split between them.
+        let monotony = of("mimalloc3", "d1-monotony");
+        assert_eq!(monotony.len(), 10);
+        let calls: u64 = monotony
+            .iter()
+            .filter_map(|v| v["d1_monotony_calls"].as_u64())
+            .sum();
+        assert_eq!(calls, 100_000_000);
+        assert_eq!(
+            of("mimalloc3", "-parts")[0]["parts"],
+            json!(["B", "C", "D1", "D2", "F", "G"])
+        );
+        assert_eq!(of("system", "a5-").len(), 20);
+    }
+
+    #[test]
+    fn a6_alone_runs_no_a5() {
+        let p = read_params(
+            &lookup(&[
+                ("T3DD_PREP_MEMOIRE_VARIANTS", "system"),
+                ("T3DD_PREP_MEMOIRE_PARTS", "A6"),
+            ]),
+            false,
+        );
+        let Some(p) = p.ok() else {
+            panic!("refused");
+        };
+        let launches = plan_launches(&p, 0);
+        assert!(!launches.is_empty());
+        assert!(launches.iter().all(|l| l.parts == ["A6"]));
     }
 
     #[test]
@@ -1823,9 +2314,15 @@ mod tests {
                 ("MIMALLOC_PURGE_DELAY", "0"),
                 ("MallocNanoZone", "0"),
                 ("SDKROOT", "/sdk"),
+                ("CMAKE", "/opt/cmake"),
+                ("AARCH64_APPLE_DARWIN_CC", "clang"),
+                ("CPATH", "/include"),
             ])),
             Err(vec![
+                "AARCH64_APPLE_DARWIN_CC".to_owned(),
                 "CC".to_owned(),
+                "CMAKE".to_owned(),
+                "CPATH".to_owned(),
                 "MIMALLOC_PURGE_DELAY".to_owned(),
                 "MallocNanoZone".to_owned(),
                 "RUSTFLAGS".to_owned(),
@@ -1895,6 +2392,20 @@ mod tests {
     }
 
     #[test]
+    fn the_builds_share_one_build_folder_and_keep_their_programs_apart() {
+        let (system, m3) = (build_args(&VARIANTS[0]), build_args(&VARIANTS[1]));
+        let shared = format!("build.build-dir=\"{KERNELS_TO_ROOT}/{BUILD_FOLDER}/{SHARED_BUILD}\"");
+        assert!(system.contains(&shared) && m3.contains(&shared));
+        let target = |args: &[String]| {
+            args.iter()
+                .position(|a| a == "--target-dir")
+                .and_then(|i| args.get(i + 1).cloned())
+        };
+        assert_ne!(target(&system), target(&m3));
+        assert!(replay_build(&VARIANTS[1]).contains("build.build-dir"));
+    }
+
+    #[test]
     fn every_feature_of_a_variant_is_in_the_manifest_of_the_loads() {
         let manifest = include_str!("../kernels/Cargo.toml");
         for v in &VARIANTS {
@@ -1930,15 +2441,21 @@ mod tests {
             s.as_ref()
                 .is_some_and(|s| s.median == 2.5 && s.count == 4 && s.failed == 1)
         );
-        let h: BTreeMap<u64, u64> = [(10, 50), (20, 49), (1000, 1)].into_iter().collect();
+        let h: BTreeMap<u64, (u64, u64)> = [(10, (11, 50)), (20, (22, 49)), (1000, (1016, 1))]
+            .into_iter()
+            .collect();
         let s = Stats::of_histogram(&h);
         assert!(
-            s.as_ref().is_some_and(|s| s.median == 10.0
-                && s.q3 == 20.0
-                && s.p99 == 20.0
-                && s.max == 1000.0)
+            s.as_ref().is_some_and(|s| s.median == 10.5
+                && s.q3 == 21.0
+                && s.p99 == 21.0
+                && s.max == 1008.0)
         );
-        assert!(Stats::of_samples(&[f64::NAN]).is_none());
+        // Every reading failed: kept, its count 0.
+        let s = Stats::of_samples(&[f64::NAN]);
+        assert!(s.as_ref().is_some_and(|s| s.count == 0 && s.failed == 1));
+        assert!(s.is_some_and(|s| s.to_json()["median"].is_null()));
+        assert!(Stats::of_samples(&[]).is_none());
     }
 
     #[test]
@@ -1948,10 +2465,12 @@ mod tests {
                 variant,
                 &json!({
                     "id": format!("A1/{candidate}/{threads}"), "part": "A1", "candidate": candidate,
-                    "params": { "bytes": 16, "threads": threads },
+                    "params": { "bytes": 16, "set": "allocators", "threads": threads },
                 }),
             );
             m.samples.insert("ns_per_pair".into(), vec![median; 5]);
+            m.resolutions.insert("ns_per_pair".into(), 6.0);
+            m.finish();
             m
         };
         let cases = [
@@ -1959,15 +2478,32 @@ mod tests {
             case("mimalloc3", "mimalloc3", 8, 5.0),
             case("mimalloc3", "mimalloc3", 4, 5.0),
             case("system", "system", 4, 10.0),
+            case("mimalloc2", "mimalloc2", 8, 4.0),
         ];
         let refs: Vec<&Merged> = cases.iter().collect();
-        let found: Vec<Value> = compare(&refs)
-            .into_iter()
+        let (comparisons, unanswered) = compare(&refs);
+        let found: Vec<&Value> = comparisons
+            .iter()
             .filter(|c| c["question"] == "Q-A1")
             .collect();
         assert_eq!(found.len(), 1);
         assert_eq!(found[0]["verdict"], "b faster");
         assert_eq!(found[0]["params"]["threads"], 8);
+        assert_eq!(found[0]["ratio_b_over_a"], json!(0.5));
+        // mimalloc 2 at 4 ns, under the resolution of 6 ns: no ratio, and the reason.
+        let q_a2: Vec<&Value> = comparisons
+            .iter()
+            .filter(|c| c["question"] == "Q-A2")
+            .collect();
+        assert_eq!(q_a2.len(), 1);
+        assert!(q_a2[0]["ratio_b_over_a"].is_null());
+        assert!(q_a2[0]["ratio_not_written_because"].is_string());
+        // Q-A1 on A2 was never run: said, not left out.
+        assert!(
+            unanswered
+                .iter()
+                .any(|u| u["question"] == "Q-A1" && u["part"] == "A2")
+        );
     }
 
     #[test]
@@ -1980,7 +2516,14 @@ mod tests {
 
     #[test]
     fn the_builds_take_turns_and_samples_split() {
-        assert_eq!(variant_order(3, 1).collect::<Vec<_>>(), vec![1, 2, 0]);
+        let mut order: Vec<u32> = (0..8).collect();
+        Rng(1).shuffle(&mut order);
+        let mut again: Vec<u32> = (0..8).collect();
+        Rng(1).shuffle(&mut again);
+        assert_eq!(order, again);
+        let mut sorted = order.clone();
+        sorted.sort_unstable();
+        assert_eq!(sorted, (0..8).collect::<Vec<_>>());
         assert_eq!((0..3).map(|r| split(1000, 3, r)).sum::<u64>(), 1000);
     }
 }

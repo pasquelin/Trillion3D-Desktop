@@ -1,14 +1,17 @@
 //! Readings of this process on macOS, through safe interfaces only: its footprint
 //! (`phys_footprint`, the figure of Activity Monitor) and its lifetime peak by `libproc`
 //! (`proc_pid_rusage`), its resident size by `memory-stats` (`resident_size`), its thread count
-//! by `libproc` (`proc_pidinfo`), and the malloc zones the system gives it by `vmmap`.
+//! and its start time by `libproc` (`proc_pidinfo`), and the malloc zones the system gives it by
+//! `vmmap`.
 
 use crate::harness::mib;
+use libproc::bsd_info::BSDInfo;
 use libproc::pid_rusage::{RUsageInfoV4, pidrusage};
 use libproc::proc_pid::pidinfo;
 use libproc::task_info::TaskAllInfo;
 use serde_json::{Value, json};
 use std::process::Command;
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 /// The memory of the process at one moment, in bytes; `None` where a reading failed.
 #[derive(Clone, Copy, Default)]
@@ -31,6 +34,21 @@ pub fn memory() -> Memory {
         resident: memory_stats::memory_stats().map(|m| m.physical_mem as u64),
         lifetime_peak_footprint: usage.as_ref().map(|u| u.ri_lifetime_max_phys_footprint),
     }
+}
+
+/// The footprint of the process now, alone (`pidrusage`): the reading made during a load.
+pub fn footprint() -> Option<u64> {
+    pidrusage::<RUsageInfoV4>(pid())
+        .ok()
+        .map(|u| u.ri_phys_footprint)
+}
+
+/// When the system started this process (`proc_pidinfo`, to the microsecond).
+pub fn process_start() -> Option<SystemTime> {
+    let info = pidinfo::<BSDInfo>(pid(), 0).ok()?;
+    UNIX_EPOCH.checked_add(
+        Duration::from_secs(info.pbi_start_tvsec) + Duration::from_micros(info.pbi_start_tvusec),
+    )
 }
 
 impl Memory {

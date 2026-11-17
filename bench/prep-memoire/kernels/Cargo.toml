@@ -1,12 +1,13 @@
 # The timed loads of the preparatory bench `prep-memoire`, built once per global allocator by
-# the bench's command (`bench/prep-memoire/`, README.md there). Launched alone, it measures one
-# build: its usage is at the head of src/main.rs.
+# the bench's command (`bench/prep-memoire/`, README.md there). Launched alone, it runs the loads
+# of one build; it is not a measure. Its usage is at the head of src/main.rs.
 #
 # A project of its own, outside the engine's workspace (its own `[workspace]` table): the
 # candidates enter neither the engine's Cargo.lock nor its crate checks.
 #
 # The global allocator is chosen by one feature (none: the system's); features unify across a
-# build, so each variant is a build of its own, in a build folder of its own.
+# build, so each variant is a build of its own, in a target folder of its own (the intermediate
+# files of every build share one build folder, where Cargo keeps different features apart).
 
 [package]
 name = "prep-memoire-kernels"

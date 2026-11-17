@@ -2,7 +2,7 @@
 //! start of `main`).
 
 use crate::harness::{Job, Params, Record, mib, mib_or_nan, on_threads, sample, split, warm};
-use crate::platform::memory;
+use crate::platform::{footprint, memory};
 use crate::{Timing, global};
 use crossbeam_queue::ArrayQueue;
 use serde_json::{Value, json};
@@ -19,12 +19,15 @@ pub fn cases<'a>(
     let candidate = global::ALLOCATOR;
     let mut out: Vec<(Record, Job<'a>)> = Vec::new();
     let threads = p.sizes("a_threads")?;
+    // Which launch: the loads of every allocator (`allocators`), or A1 at the threads of the
+    // counting builds (`counting`), the same launch in each build Q-E compares.
+    let set = p.text("a_set")?.to_owned();
     if has("A1") {
         let batch = p.size("a1_batch")?;
         for &size in &p.sizes("a1_sizes")? {
             for order in [FreeOrder::Lifo, FreeOrder::Fifo] {
                 for &n in &threads {
-                    let params = json!({ "bytes": size, "free_order": order.name(), "threads": n });
+                    let params = json!({ "bytes": size, "free_order": order.name(), "set": set, "threads": n });
                     out.push((
                         Record::new("A1", candidate, params),
                         a1(size, batch, order, n, timing),
@@ -41,7 +44,8 @@ pub fn cases<'a>(
         };
         for &size in &p.sizes("a1_sizes")? {
             for &pairs in &p.sizes("a2_pairs")? {
-                let params = json!({ "bytes": size, "pairs": pairs, "threads": 2 * pairs });
+                let params =
+                    json!({ "bytes": size, "pairs": pairs, "set": set, "threads": 2 * pairs });
                 out.push((
                     Record::new("A2", candidate, params),
                     a2(size, pairs, load, timing),
@@ -71,7 +75,7 @@ pub fn cases<'a>(
         }
         for target in targets {
             for &n in &threads {
-                let params = json!({ "target": target.name(), "threads": n });
+                let params = json!({ "set": set, "target": target.name(), "threads": n });
                 out.push((
                     Record::new(part, candidate, params),
                     a3(target, keep, n, cycles, timing),
@@ -243,12 +247,14 @@ fn fill(buffer: &mut Vec<u8>, bytes: usize, chunk: &[u8]) {
 
 /// A3 (`keep` false) and A4 (`keep` true): on each of `threads` independent threads, cycles
 /// that fill a buffer to the target, then free it (A3) or clear it keeping its capacity (A4).
-/// A sample is one cycle of one thread, in µs, without the reading of the footprint that
-/// thread 0 makes while its buffer is full.
+/// A sample is one cycle of one thread, in µs. Once every buffer of a cycle is full, thread 0
+/// reads the footprint, between two barriers that no time counts: the reading sees every
+/// buffer full. The footprints are written as growths over the reading before the round.
 fn a3<'a>(target: Target, keep: bool, threads: usize, c: Cycles, t: &'a Timing) -> Job<'a> {
     Box::new(move |record, round| {
         let cycles = split(c.per_run, t.rounds, round);
         let before = memory();
+        let base = before.footprint;
         let per_thread = on_threads(threads, |k, barrier| {
             let chunk = vec![1u8; c.push_bytes];
             let mut kept: Vec<u8> = Vec::new();
@@ -272,8 +278,12 @@ fn a3<'a>(target: Target, keep: bool, threads: usize, c: Cycles, t: &'a Timing) 
                 black_box(&buffer);
                 let filled = start.elapsed();
                 let recording = cycle >= c.warmup;
-                if k == 0 && recording {
-                    full.push(mib_or_nan(memory().footprint));
+                if recording {
+                    barrier.wait();
+                    if k == 0 {
+                        full.push(growth(footprint(), base));
+                    }
+                    barrier.wait();
                 }
                 let release = Instant::now();
                 if keep {
@@ -292,13 +302,27 @@ fn a3<'a>(target: Target, keep: bool, threads: usize, c: Cycles, t: &'a Timing) 
         let after = memory();
         let (times, full): (Vec<_>, Vec<_>) = per_thread.into_iter().unzip();
         record.samples("us_per_cycle", "us", &times.concat());
-        record.samples("footprint_at_full_mib", "MiB", &full.concat());
-        record.samples("footprint_after_mib", "MiB", &[mib_or_nan(after.footprint)]);
-        record.samples("resident_after_mib", "MiB", &[mib_or_nan(after.resident)]);
+        record.resolution("us_per_cycle", t.clock_step_ns / 1e3);
+        record.samples("footprint_growth_at_full_mib", "MiB", &full.concat());
+        record.samples(
+            "footprint_kept_after_mib",
+            "MiB",
+            &[growth(after.footprint, before.footprint)],
+        );
+        record.samples(
+            "resident_kept_after_mib",
+            "MiB",
+            &[growth(after.resident, before.resident)],
+        );
         record
             .note(json!({ "round": round, "before": before.to_json(), "after": after.to_json() }));
         Ok(())
     })
+}
+
+/// `now` less `base`, in MiB; NaN when either reading failed.
+fn growth(now: Option<u64>, base: Option<u64>) -> f64 {
+    mib_or_nan(now) - mib_or_nan(base)
 }
 
 /// A5's settings.

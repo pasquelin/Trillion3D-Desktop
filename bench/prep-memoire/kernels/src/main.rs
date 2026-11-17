@@ -1,22 +1,27 @@
 //! The timed loads of the preparatory bench `prep-memoire`, for one build (one global
 //! allocator) and one launch. The bench's command (`bench/prep-memoire/`) owns the settings and
 //! their defaults, builds this program once per allocator, and runs it several times per build,
-//! alternating the builds; launched alone, it is not a measure.
+//! alternating the launches; launched alone, it runs the loads of one build: it is not a
+//! measure.
 //!
 //! ```text
-//! prep-memoire-kernels --describe
+//! prep-memoire-kernels --describe --sizes <bytes,bytes,...> --sysctl <name>
 //! prep-memoire-kernels --params <file.json> --output <file.json>
 //! ```
 //!
 //! `--describe` prints what the build was compiled for and runs (its allocator, the version of
-//! mimalloc, its counter, the malloc zones of the process). The parameters file is a JSON
-//! object written by the command: the parts to run (`parts`), the settings in lower case, and
-//! the samples, rounds and seeds of this launch. The output holds, for each case, its samples
-//! (or histogram) per metric and its readings; the statistics are the command's, over every
-//! launch.
+//! mimalloc, its counter, the step of its clock, the malloc zones of the process once it has
+//! allocated one block of each of `--sizes`, and one reading of the pressure `--sysctl` names).
+//! The parameters file is a JSON object written by the command: the parts to run (`parts`), the
+//! settings in lower case, and the samples, rounds and seeds of this launch. The output holds,
+//! for each case, its samples (or histogram) per metric and its readings; the statistics are
+//! the command's, over every launch.
 //!
 //! Whatever the parts, the first thing `main` does is read the memory of the process and time
 //! its first allocations (A6), before the parameters are read: that reading allocates.
+//!
+//! The parts that need a process of their own run alone in theirs: `A5` (which also writes
+//! A6), `A6` alone, and `D1-monotony` (whether `quanta` starts a thread: before any other).
 
 mod global;
 mod harness;
@@ -35,7 +40,7 @@ use serde_json::{Value, json};
 use std::hint::black_box;
 use std::path::PathBuf;
 use std::process::ExitCode;
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime};
 
 /// Runs `$body` with `$W` a constant equal to `$words`, among the object sizes the bench
 /// builds (16 to 512 bytes, powers of two); `Err` for another size.
@@ -90,10 +95,14 @@ pub struct Timing {
     pub sample: Duration,
     /// Warm-up of a case in each round.
     pub warmup: Duration,
+    /// The step of the clock, in ns: a duration timed alone is a whole number of steps.
+    pub clock_step_ns: f64,
 }
 
 /// A6: the process as `main` finds it, and its first allocations.
 struct Startup {
+    /// When `main` began, by the clock of the system (the one of the start time).
+    main_entered: SystemTime,
     at_main: platform::Memory,
     threads_at_main: Option<u64>,
     first_small: Duration,
@@ -102,18 +111,23 @@ struct Startup {
 }
 
 fn startup() -> Startup {
+    let main_entered = SystemTime::now();
     let at_main = platform::memory();
     let threads_at_main = platform::threads();
     let start = Instant::now();
     let small = black_box(Box::new([1u8; FIRST_SMALL_BYTES]));
     let first_small = start.elapsed();
+    // The allocation alone, and one write: not the filling of its pages.
     let start = Instant::now();
-    let large = black_box(vec![1u8; FIRST_LARGE_BYTES]);
+    let mut large: Vec<u8> = Vec::with_capacity(FIRST_LARGE_BYTES);
+    large.push(1);
+    let large = black_box(large);
     let first_large = start.elapsed();
     let after = platform::memory();
     drop(small);
     drop(large);
     Startup {
+        main_entered,
         at_main,
         threads_at_main,
         first_small,
@@ -123,23 +137,28 @@ fn startup() -> Startup {
 }
 
 impl Startup {
-    fn record(&self) -> Record {
+    fn record(&self, clock_step_ns: f64) -> Record {
         let mut r = Record::new(
             "A6",
             global::ALLOCATOR,
             json!({ "first_small_bytes": FIRST_SMALL_BYTES, "first_large_bytes": FIRST_LARGE_BYTES }),
         );
         let mib = harness::mib_or_nan;
-        r.samples(
-            "first_small_allocation_us",
-            "us",
-            &[self.first_small.as_secs_f64() * 1e6],
-        );
-        r.samples(
-            "first_large_allocation_us",
-            "us",
-            &[self.first_large.as_secs_f64() * 1e6],
-        );
+        // From the start of the process to `main`: an allocator set up by a constructor
+        // (mimalloc) is set up there; one set up at its first call (jemalloc, snmalloc) is set up
+        // in the first allocation.
+        let to_main = platform::process_start()
+            .and_then(|start| self.main_entered.duration_since(start).ok())
+            .map_or(f64::NAN, |d| d.as_secs_f64() * 1e6);
+        r.samples("start_to_main_us", "us", &[to_main]);
+        r.resolution("start_to_main_us", 1.0);
+        for (name, took) in [
+            ("first_small_allocation_us", self.first_small),
+            ("first_large_allocation_us", self.first_large),
+        ] {
+            r.samples(name, "us", &[took.as_secs_f64() * 1e6]);
+            r.resolution(name, clock_step_ns / 1e3);
+        }
         r.samples(
             "footprint_at_main_mib",
             "MiB",
@@ -150,6 +169,11 @@ impl Startup {
             "footprint_after_first_allocations_mib",
             "MiB",
             &[mib(self.after.footprint)],
+        );
+        r.samples(
+            "resident_after_first_allocations_mib",
+            "MiB",
+            &[mib(self.after.resident)],
         );
         r.note(json!({ "threads_at_main": self.threads_at_main }));
         r
@@ -167,14 +191,27 @@ fn main() -> ExitCode {
     }
 }
 
-fn arguments() -> Result<Option<(PathBuf, PathBuf)>, String> {
+/// What the command line asks for.
+enum Asked {
+    /// `--describe`: the sizes of the blocks allocated before the zones are read, and the
+    /// pressure reading to try.
+    Describe { sizes: Vec<usize>, sysctl: String },
+    /// A launch: its parameters and its output.
+    Launch { params: PathBuf, output: PathBuf },
+}
+
+fn arguments() -> Result<Asked, String> {
     let mut args = std::env::args().skip(1);
-    let (mut params, mut output) = (None, None);
+    let (mut describe, mut sizes, mut sysctl, mut params, mut output) =
+        (false, None, None, None, None);
     while let Some(arg) = args.next() {
+        let mut value = || args.next().ok_or(format!("{arg} needs a value"));
         match arg.as_str() {
-            "--describe" => return Ok(None),
-            "--params" => params = Some(args.next().ok_or("--params needs a value")?),
-            "--output" => output = Some(args.next().ok_or("--output needs a value")?),
+            "--describe" => describe = true,
+            "--sizes" => sizes = Some(value()?),
+            "--sysctl" => sysctl = Some(value()?),
+            "--params" => params = Some(value()?),
+            "--output" => output = Some(value()?),
             _ => {
                 return Err(format!(
                     "unknown argument '{arg}'; see the head of src/main.rs"
@@ -182,16 +219,29 @@ fn arguments() -> Result<Option<(PathBuf, PathBuf)>, String> {
             }
         }
     }
-    match (params, output) {
-        (Some(p), Some(o)) => Ok(Some((p.into(), o.into()))),
-        _ => Err("--params and --output are required".into()),
+    match (describe, sizes, sysctl, params, output) {
+        (true, Some(sizes), Some(sysctl), None, None) => Ok(Asked::Describe {
+            sizes: sizes
+                .split(',')
+                .map(|s| s.trim().parse().map_err(|_| format!("--sizes: '{s}'")))
+                .collect::<Result<_, _>>()?,
+            sysctl,
+        }),
+        (false, None, None, Some(p), Some(o)) => Ok(Asked::Launch {
+            params: p.into(),
+            output: o.into(),
+        }),
+        _ => Err("--describe --sizes … --sysctl …, or --params … --output …".into()),
     }
 }
 
 fn run(started: Startup) -> Result<(), String> {
-    let Some((params_path, output)) = arguments()? else {
-        println!("{}", describe());
-        return Ok(());
+    let (params_path, output) = match arguments()? {
+        Asked::Describe { sizes, sysctl } => {
+            println!("{}", describe(&sizes, &sysctl));
+            return Ok(());
+        }
+        Asked::Launch { params, output } => (params, output),
     };
     let text = std::fs::read_to_string(&params_path)
         .map_err(|e| format!("{}: {e}", params_path.display()))?;
@@ -209,11 +259,13 @@ fn run(started: Startup) -> Result<(), String> {
     }
     let parts = p.names("parts")?;
     let has = |name: &str| parts.iter().any(|x| x == name);
+    let clock_step_ns = harness::clock_step_ns();
     let timing = Timing {
         samples: p.size("samples")?,
         rounds: p.size("rounds")?.max(1),
         sample: p.millis("sample_ms")?,
         warmup: p.millis("warmup_ms")?,
+        clock_step_ns,
     };
     let order_seed = p.whole("order_seed")?;
     let counting = global::COUNTER.is_some();
@@ -221,13 +273,14 @@ fn run(started: Startup) -> Result<(), String> {
 
     if has("A5") {
         // A process of its own: nothing else ran before its allocations.
-        records.push(started.record());
+        records.push(started.record(clock_step_ns));
         records.push(part_a::a5(&part_a::Release::read(&p)?));
+    } else if has("A6") {
+        records.push(started.record(clock_step_ns));
+    } else if has("D1-monotony") {
+        // A process of its own, before any other thread is made: whether `quanta` starts one.
+        records.extend(part_d::monotony(&p)?);
     } else {
-        // First, before any other thread is made: whether `quanta` starts one.
-        if has("D1") {
-            records.extend(part_d::monotony(&p)?);
-        }
         let mut group = |label: &str, cases| -> Result<(), String> {
             records.extend(interleave(timing.rounds, order_seed, label, cases)?);
             Ok(())
@@ -251,14 +304,16 @@ fn run(started: Startup) -> Result<(), String> {
             group("part F", part_f::cases(&p, &timing)?)?;
         }
         if has("G") {
-            group("part G", part_g::cases(&p)?)?;
+            group("part G", part_g::cases(&p, &timing)?)?;
         }
         if has("E") {
             records.extend(part_e::exactness(&p)?);
         }
     }
+    let mut compiled = compiled();
+    compiled["clock_step_ns"] = json!(clock_step_ns);
     let result = json!({
-        "compiled": compiled(),
+        "compiled": compiled,
         "params": p.as_json(),
         "cases": records.iter().map(Record::to_json).collect::<Vec<_>>(),
     });
@@ -281,15 +336,18 @@ fn compiled() -> Value {
     })
 }
 
-/// [`compiled`], and the malloc zones of the process after a few allocations of each size class
-/// the loads use.
-fn describe() -> Value {
-    let blocks: Vec<Vec<u8>> = [16usize, 1024, 128 << 10, 4 << 20]
-        .iter()
-        .map(|&n| vec![1u8; n])
-        .collect();
+/// [`compiled`], the step of the clock, the malloc zones of the process once it holds one block
+/// of each of `sizes` (the sizes the loads allocate), and one reading of the pressure `sysctl`
+/// names (D2), or why it failed.
+fn describe(sizes: &[usize], sysctl: &str) -> Value {
+    let blocks: Vec<Vec<u8>> = sizes.iter().map(|&n| vec![1u8; n]).collect();
     black_box(&blocks);
     let mut out = compiled();
+    out["clock_step_ns"] = json!(harness::clock_step_ns());
     out["malloc_zones"] = platform::malloc_zones();
+    out["pressure_reading"] = match part_d::read_pressure(sysctl) {
+        Ok(value) => json!({ "name": sysctl, "value": value }),
+        Err(error) => json!({ "name": sysctl, "error": error }),
+    };
     out
 }

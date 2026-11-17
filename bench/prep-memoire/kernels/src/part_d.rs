@@ -10,8 +10,18 @@ use std::hint::black_box;
 use std::time::Instant;
 use sysctl::Sysctl as _;
 
-/// Calls of a clock per step of a sample.
+/// Calls of a clock per step of a sample: a constant of the load (README.md, « Restent des
+/// constantes »). A step of 1 000 calls lasts tens of µs, far above the step of the clock, and a
+/// sample of at least `sample_ms` holds hundreds of them.
 const CALLS_PER_STEP: u64 = 1000;
+
+/// One reading of the pressure `name` (`Ctl::new`, then `value`), as text; or why it failed.
+/// The command tries it on each build, before any measure.
+pub fn read_pressure(name: &str) -> Result<String, String> {
+    let ctl = sysctl::Ctl::new(name).map_err(|e| format!("sysctl {name}: {e}"))?;
+    let value = ctl.value().map_err(|e| format!("sysctl {name}: {e}"))?;
+    Ok(format!("{value:?}"))
+}
 
 /// The cases of D1 timed per call, as one group: `std` and `quanta` in turn.
 pub fn clock_cases<'a>(timing: &'a Timing) -> Vec<(Record, Job<'a>)> {
@@ -53,8 +63,8 @@ pub fn clock_cases<'a>(timing: &'a Timing) -> Vec<(Record, Job<'a>)> {
 
 /// D1, monotony and background threads: the thread count before and after the first call of
 /// `quanta`, then `calls` calls of each clock split over `threads` threads, each thread
-/// counting the readings below its previous one. Run first in its process, before any other
-/// thread was ever made.
+/// counting the readings below its previous one. Run alone in its process, before any other
+/// thread was ever made (the command gives it a launch of its own).
 pub fn monotony(p: &Params) -> Result<Vec<Record>, String> {
     let calls = p.whole("d1_monotony_calls")?;
     let threads = p.size("d1_monotony_threads")?.max(1);

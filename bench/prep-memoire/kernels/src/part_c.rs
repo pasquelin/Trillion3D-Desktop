@@ -1,7 +1,7 @@
 //! Part C: pools of generational handles, the libraries against the two witnesses in safe Rust
 //! (`pools.rs`).
 
-use crate::harness::{Job, Params, Record, Rng, split};
+use crate::harness::{Histogram, Job, Params, Record, Rng, split};
 use crate::part_b::Obj;
 use crate::pools::{BlockPool, FlatPool, Handle};
 use crate::{Timing, with_words};
@@ -266,17 +266,11 @@ fn job<'a, const W: usize, P: Pool<Obj<W>> + 'a>(
             Vec::with_capacity(samples),
             Vec::with_capacity(samples),
         );
-        // The operations of one sequence, by step of [`OPERATIONS`].
-        let half = (shape.n / 2).max(1) as f64;
-        let per = [
-            shape.n.max(1) as f64,
-            half * 2.0,
-            half,
-            half,
-            half,
-            half,
-            half,
-        ];
+        // The operations of one sequence, by step of [`OPERATIONS`]: N insertions, N reads,
+        // N/2 removals and stale reads, N - N/2 live values visited, N/2 insertions and reads.
+        let (n, half) = (shape.n, shape.n / 2);
+        let per = [n, n, half, half, n - half, half, half].map(|c| c.max(1) as f64);
+        let mut growing = Histogram::new();
         for _ in 0..samples {
             // A sample: whole sequences, each on a fresh pool, until `sample` has passed.
             let mut total = [Duration::ZERO; OPERATIONS.len()];
@@ -295,7 +289,7 @@ fn job<'a, const W: usize, P: Pool<Obj<W>> + 'a>(
             for ((list, d), count) in per_op.iter_mut().zip(total).zip(per) {
                 list.push(d.as_nanos() as f64 / (f64::from(reps) * count));
             }
-            let (w, wg, g) = growth::<W, P>(shape);
+            let (w, wg, g) = growth::<W, P>(shape, &mut growing);
             worst.push(w);
             worst_growing.push(wg);
             growths.push(g);
@@ -305,6 +299,11 @@ fn job<'a, const W: usize, P: Pool<Obj<W>> + 'a>(
         }
         record.samples("worst_insert_us", "us", &worst);
         record.samples("worst_growing_insert_us", "us", &worst_growing);
+        for name in ["worst_insert_us", "worst_growing_insert_us"] {
+            record.resolution(name, t.clock_step_ns / 1e3);
+        }
+        record.histogram("growing_insert_ns", &growing);
+        record.resolution("growing_insert_ns", t.clock_step_ns);
         record.samples("growths_per_fill", "count", &growths);
         record.samples("stale_handles_answered_after_reuse", "count", &answered);
         Ok(())
@@ -385,8 +384,13 @@ fn sequence<const W: usize, P: Pool<Obj<W>>>(
 }
 
 /// Fills a fresh pool one timed insertion at a time: the worst insertion, the worst of those
-/// that made the pool grow (in µs), and how many grew.
-fn growth<const W: usize, P: Pool<Obj<W>>>(shape: Shape) -> (f64, f64, f64) {
+/// that made the pool grow (in µs), and how many grew; each insertion that grew is added to
+/// `growing` (its 99th centile is read beside the worst, which may hold an interruption of the
+/// system).
+fn growth<const W: usize, P: Pool<Obj<W>>>(
+    shape: Shape,
+    growing: &mut Histogram,
+) -> (f64, f64, f64) {
     let mut pool = P::make(shape.block_bytes, shape.reserved);
     let (mut worst, mut worst_growing, mut growths) = (Duration::ZERO, Duration::ZERO, 0u32);
     for i in 0..shape.n {
@@ -398,6 +402,7 @@ fn growth<const W: usize, P: Pool<Obj<W>>>(shape: Shape) -> (f64, f64, f64) {
         if pool.capacity() != capacity {
             growths += 1;
             worst_growing = worst_growing.max(took);
+            growing.add(took.as_nanos() as u64);
         }
     }
     (

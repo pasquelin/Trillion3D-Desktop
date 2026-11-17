@@ -26,11 +26,17 @@ struct Known {
     grown_bytes: u64,
 }
 
+/// The sizes of the known blocks: `BLOCK_STEP × (1 + i mod BLOCK_SIZES)` bytes, 16 B to 1 KiB.
+/// Constants of the load (README.md, « Restent des constantes »): the check needs sizes known
+/// and varied across the small classes of an allocator, not a size to tune.
+const BLOCK_STEP: usize = 16;
+const BLOCK_SIZES: usize = 64;
+
 /// The known work. `holder` is reserved beforehand: pushing into it allocates nothing.
 fn known_work(blocks: usize, grow_bytes: usize, holder: &mut Vec<Vec<u8>>) -> Known {
     let mut known = Known::default();
     for i in 0..blocks {
-        let size = 16 + (i % 64) * 16;
+        let size = BLOCK_STEP * (1 + i % BLOCK_SIZES);
         let mut block = Vec::with_capacity(size);
         block.push(1u8);
         holder.push(black_box(block));
