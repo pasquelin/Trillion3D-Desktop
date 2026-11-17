@@ -8,8 +8,7 @@
 # it passes `tools/check.sh` in its worktree before its merge.
 #
 # What it checks: the steps of `tools/check.sh` it names below, each called by one job
-# only, so that the command lines live in the script; and that the build-time tool
-# works end to end on the three systems.
+# only, so that the command lines live in the script.
 #
 # What it does not do: measure performance. No duration it prints is a measure; the
 # benches run on the reference machine (docs/regles/08-machine-de-reference.md).
@@ -138,8 +137,9 @@ jobs:
       # Every feature on: today, the `instrumentation` feature of t3dd_profiling, relayed
       # by the example, which compiles the profiler client (C++, built by its crate) and
       # the code that feeds it. A feature off by default is otherwise never compiled nor
-      # tested here; deny.toml reads the graph the same way. Why every feature builds on
-      # every system: see tools/check.sh.
+      # tested here; deny.toml reads the graph the same way. Today that feature compiles
+      # on the three systems; the day a feature is tied to one platform, these steps take
+      # a list of features per system instead (see tools/check.sh).
       - name: Clippy, all features
         run: tools/check.sh clippy-all-features
       - name: Tests
@@ -180,10 +180,6 @@ jobs:
       fail-fast: false
       matrix:
         os: *systems
-    # The tool builds the workspace outside `tools/check.sh`, which refuses warnings for
-    # every other step (see there).
-    env:
-      CARGO_BUILD_WARNINGS: deny
     steps:
       - uses: actions/checkout@v7
       - *toolchain
@@ -197,24 +193,15 @@ jobs:
       # name of the archive is lost once it is extracted. The figures of criterion C-1
       # come from the reference machine (bench/README.md).
       #
-      # The measures work and write outside the checkout: their files neither mark the
-      # tree as changed for the next measure, nor lengthen the paths of the copy. The
-      # three always run; the step fails at the end if one of them failed.
+      # The step `build-time-tool` of tools/check.sh: the three measures always run, and
+      # the step fails at the end if one of them failed. They work and write outside the
+      # checkout: their files neither mark the tree as changed for the next measure, nor
+      # lengthen the paths of the copy.
       - name: Build-time tool, one trial per measure (not a measure)
         id: measures
-        run: |
-          failed=""
-          for measure in cold incremental no-change; do
-            cargo xtask build-time "$measure" \
-              --trials 1 \
-              --build-dir "$RUNNER_TEMP/build-time" \
-              --output "$RUNNER_TEMP/build-time-results/$measure.not-a-measure.json" \
-              || failed="$failed $measure"
-          done
-          if [ -n "$failed" ]; then
-            echo "::error::the build-time tool failed for:$failed (its logs are kept as an artifact)"
-            exit 1
-          fi
+        run: tools/check.sh build-time-tool
+        env:
+          T3DD_BUILD_TIME_TOOL_DIR: ${{ runner.temp }}/build-time
       # Whatever exists, even after a failure: a missing file is an error only when every
       # measure passed.
       - name: Keep the JSON files (not measures)
@@ -222,7 +209,7 @@ jobs:
         uses: actions/upload-artifact@v7
         with:
           name: build-time-not-a-measure-${{ matrix.os }}
-          path: ${{ runner.temp }}/build-time-results/
+          path: ${{ runner.temp }}/build-time/results/
           if-no-files-found: ${{ steps.measures.outcome == 'success' && 'error' || 'warn' }}
       # A failed measure deletes what it built and keeps what each build printed.
       - name: Keep the logs of the failed measures
@@ -230,7 +217,7 @@ jobs:
         uses: actions/upload-artifact@v7
         with:
           name: build-time-logs-${{ matrix.os }}
-          path: ${{ runner.temp }}/build-time/*/logs/
+          path: ${{ runner.temp }}/build-time/build/*/logs/
           if-no-files-found: warn
 
   # Added by P1: the parity test of the command surfaces (criterion C-8).
