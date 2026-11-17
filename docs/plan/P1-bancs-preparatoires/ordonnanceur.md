@@ -4,8 +4,10 @@ Demandeur : architecte de `ordonnanceur.md`, 2026-11-17 ; révisée le même jou
 seconde passe du design (DEC-105 : le moteur ne suppose jamais la machine ; les nombres de
 workers sont une règle, rejouée quand le matériel disponible change), puis après la
 relecture de conformité du design (rotation plafonnée par une fraction de la période
-d'image, cas du processus bridé, plus de nombre de workers de service décidé ici). Statut du
-design : BROUILLON. Chaque règle de décision ci-dessous est reprise en une phrase dans le
+d'image, cas du processus bridé, plus de nombre de workers de service décidé ici) ; amendée
+encore le 2026-11-17 sur les écarts signalés par l'auteur du banc (étalonnage de A, nombre
+de réveils de B, référence de B4, règle de C, un JSON par commande). Statut du design :
+SOUMIS. Chaque règle de décision ci-dessous est reprise en une phrase dans le
 design (§12, tableau « Bancs préparatoires demandés »).
 Règle : `docs/regles/03-techniques-de-pointe.md`, « Mesurer avant la porte ». Ce banc ne
 porte que sur des **bibliothèques tierces** et des **appels de la plateforme passés par
@@ -34,8 +36,10 @@ conformité avant toute mesure, comme les autres bancs préparatoires de P1.
   relance sur une machine calme au rapport de P1 (DEC-103 le permet).
 - Profil `release`, `-C target-cpu=apple-m2` (bancs d'exécution) ; profil `dev` pour la
   partie F (compilation). Médiane et dispersion (p50, p90, p99, max, écart
-  interquartile) publiées, jamais le meilleur essai. Résultats JSON dans
-  `bench/resultats/P1/prep-ordonnanceur/`, avec machine, commande exacte, commit et
+  interquartile) publiées, jamais le meilleur essai. Un résultat JSON par commande, comme les
+  autres bancs (amendé le 2026-11-17) : `bench/resultats/P1/prep-ordonnanceur.json` pour la
+  mesure principale, `bench/resultats/P1/prep-ordonnanceur-basse-consommation.json` pour la
+  seconde moitié de la partie E (E2) ; chacun avec machine, commande exacte, commit et
   réglages.
 - **Règle de bruit (DEC-103)** : un écart qui ne dépasse pas deux fois le plus grand
   écart interquartile des deux séries comparées s'écrit « dans le bruit », et le design
@@ -93,12 +97,30 @@ reconnaît le type de cœur à la vitesse : chaque thread exécute une boucle de
 dépendante et calibrée (une chaîne de multiplications-additions flottantes dont chaque
 résultat dépend du précédent : sa vitesse suit la fréquence et le cœur, pas la mémoire),
 par tranches de 200 µs, et note le nombre d'itérations de chaque tranche.
-- Étalonnage, en début de série : un thread seul en classe interactive sur machine aussi
-  calme que possible (référence « performance ») ; un thread seul en classe
-  arrière-plan (référence « efficacité » : le système le garde sur les cœurs efficacité
-  d'après des observations tierces, à confirmer ici). Les deux vitesses de référence et
-  leur dispersion sont publiées ; si elles ne se séparent pas d'au moins un facteur 1,5,
-  la partie A s'arrête et le dit (la méthode ne distingue pas les cœurs).
+- Étalonnage, en début de série, par trois méthodes essayées dans cet ordre (amendé le
+  2026-11-17 sur l'écart signalé par l'auteur du banc) ; la première qui sépare les deux
+  références d'au moins un facteur 1,5 est gardée, et toutes celles essayées sont publiées
+  avec leurs vitesses, leur dispersion et la méthode retenue :
+  1. un thread seul en classe interactive (référence « performance ») et un thread seul en
+     classe arrière-plan (référence « efficacité »), avec la chaîne dépendante ci-dessus ;
+  2. les mêmes références avec un **noyau de débit** (des multiplications-additions
+     indépendantes tenues en registres, dont la vitesse suit les unités de calcul du cœur,
+     pas la seule latence) ;
+  3. un étalonnage **saturé** avec ce noyau : autant de threads interactifs que de
+     processeurs logiques ; les vitesses des tranches sont coupées en deux groupes (la
+     coupure qui laisse le moins de dispersion dans chacun, sur le logarithme de la
+     vitesse) ; la médiane du groupe rapide est la référence « performance », celle du
+     groupe lent la référence « efficacité » ; la part du groupe lent est publiée.
+
+  Pourquoi : l'hypothèse de départ (« un thread seul en arrière-plan reste sur les cœurs
+  efficacité », observations tierces) **ne tient pas** à l'essai à blanc du banc : seul, un
+  tel thread a tourné aussi vite qu'un thread interactif (rapport 1,00), et ne s'est séparé
+  (rapport de 3,8 à 4,0) que tous cœurs occupés. Le système ne place donc un thread sur un
+  cœur lent que si la machine est occupée ; c'est un essai sur machine chargée, que la mesure
+  confirme ou non. Le noyau et le nombre de threads saturants sont des réglages du banc ;
+  réglés sur « chaîne » et 0, ils rendent la première méthode seule. Si aucune ne sépare,
+  la partie A s'arrête et le dit (la méthode ne distingue pas les cœurs), et le repli
+  s'applique.
 - Chaque tranche est classée « performance » ou « efficacité » par la référence la plus
   proche.
 
@@ -176,7 +198,11 @@ le temps que coûte un réveil ») et quelle politique de réveil adopter. Point
 **Charges.** Paires réveilleur → dormeur, classes (frame → frame : interactive →
 interactive ; frame → service : interactive → utilitaire ; service → frame) ; le dormeur
 dort depuis 50 µs, 1 ms, 16 ms et 200 ms avant le réveil (les cœurs entrent plus ou moins
-profondément au repos) ; 100 000 réveils par cas. Puis « rafale » : un réveilleur réveille
+profondément au repos) ; 100 000 réveils à 50 µs, 20 000 à 1 ms, 1 250 à 16 ms et 100 à
+200 ms, soit une vingtaine de secondes par cas (amendé le 2026-11-17 : 100 000 réveils de
+200 ms dureraient 5 h 30 par cas). Un centile au-delà de ce que le nombre de réveils permet
+de lire (le p99 de 100 réveils, le p99,9 de moins de 10 000) est publié comme
+**indicatif** ; aucune règle ne le lit. Puis « rafale » : un réveilleur réveille
 k ∈ {1, 2, 4, 7} dormeurs, (a) tous d'un coup, (b) en chaîne (chaque réveillé réveille le
 suivant).
 
@@ -187,7 +213,8 @@ tournent.
 
 **Règle de décision.**
 - Primitive de sommeil : B1 si elle tient ≤ 5 µs au p99 côté réveilleur, sans
-  allocation. B2 est écartée quel que soit son temps (verrou sur le chemin d'une frame,
+  allocation ; ce p99 est le pire des trois paires aux durées de 50 µs, 1 ms et 16 ms (le p99
+  de 100 réveils à 200 ms est indicatif, publié à part). B2 est écartée quel que soit son temps (verrou sur le chemin d'une frame,
   `07-conventions-rust.md`). Si B1 dépasse, le design le dit et la question devient un
   dossier de crate-frontière (DEC-083), sans rien décider ici.
 - Durée de rotation avant sommeil : **le design ne la fixe plus par un nombre** (DEC-105) ;
@@ -214,11 +241,22 @@ médiane d'un réveil, plafonnée par la fraction de la période d'image visée 
 1/256 de la période d'image, 33 µs à 120 images par seconde, DEC-116) ; si le p90 dépasse 4 fois la médiane, le design prend le 10ᵉ centile au
 lieu de la médiane. Ces trois nombres (200, 4, 10ᵉ centile) sont des réglages du design ;
 le banc dit s'ils conviennent. À mesurer : durée totale de l'étalonnage (ms) ; valeur étalonnée sur
-30 démarrages, machine calme et machine chargée ; écart entre la valeur étalonnée et la
-médiane mesurée par B1 (dormeur endormi depuis 1 ms) ; part des démarrages où le repli se
-déclenche. **Règle** : l'étalonnage est gardé si, sur machine calme, il tombe à ± 30 % de la
-médiane de B1 dans 90 % des démarrages et dure moins de 20 ms ; sinon le design passe à 400
-allers et retours, puis, si cela ne suffit pas, le dit par amendement. Le banc publie aussi
+30 démarrages, machine calme et machine chargée, avec 200 **et** 400 allers et retours à
+chaque démarrage (la règle se lit sans relancer) ; la valeur comparée est celle **d'avant le
+plafond** (le plafond de 33 µs cacherait l'écart), la valeur plafonnée est publiée à côté ;
+écart entre la valeur étalonnée et la médiane mesurée par B1 frame → frame **après 50 µs de
+sommeil** (et, publié à côté, après 1 ms) ; part des démarrages où le repli se déclenche.
+
+Pourquoi 50 µs et non 1 ms (amendé le 2026-11-17, sur l'essai à blanc du banc : un
+aller-retour à chaud se réveille en environ 1 µs, B1 après 1 ms de sommeil en environ 8 µs).
+Un aller-retour enchaîné ne laisse jamais le cœur s'enfoncer dans le repos : il mesure le
+réveil d'un thread qui vient de s'endormir. C'est le cas que la rotation arbitre (un worker
+qui vient de finir de tourner et s'endort), et B1 à 50 µs est la mesure la plus proche ; le
+réveil après 1 ms dit autre chose (le coût du réveil d'un cœur au repos, que la rotation ne
+peut pas éviter). **Règle** : l'étalonnage est gardé si, sur machine calme, il tombe à
+± 30 % de la médiane de B1 frame → frame après 50 µs dans 90 % des démarrages et dure moins
+de 20 ms ; sinon le design passe à 400 allers et retours ; si cela ne suffit pas, le design
+le dit par amendement, avec l'écart mesuré à 50 µs et à 1 ms. Le banc publie aussi
 la part des démarrages où le 10ᵉ centile a remplacé la médiane, et l'écart entre ce centile
 et la médiane de B1. **Repli si dans le bruit** : étalonnage gardé.
 
@@ -245,10 +283,14 @@ retenue sous contention.
   son source : l'exposé d'Apple déconseille de céder le cœur).
 
 **Règle de décision.**
-- Si C1 montre des allocations en régime établi pour n ≥ 64 et C2 pour tout n, le design
+- Si C1 montre des allocations en régime établi (au moins une sur les 10 000 frames
+  gardées) pour n = 200 **ou** n = 1 000, et C2 pour tout nombre de producteurs, le design
   garde sa file fixe à nous et sa file globale bornée (confirmation de §10) ; sinon
   `crossbeam-deque` redevient candidate pour la file locale, départagée par le banc
-  annoncé.
+  annoncé. n = 32 et n = 64 sont publiés sans entrer dans la règle (amendé le 2026-11-17) :
+  à l'essai du banc, n = 64 tient dans le tampon initial de la file et alloue tantôt,
+  tantôt non ; la question est de savoir si la file alloue **quand elle doit grandir**, ce
+  que seules les tailles au-delà de son tampon initial montrent.
 - Seuil pour la file fixe du moteur (banc annoncé `bench/ordonnanceur`) : poussée +
   retrait local au plus 10 % au-dessus de C1 ; vol au plus 10 % au-dessus de C1.
 - Si C3 a un p99.9 au-dessus de 20 µs à 12 producteurs, le design ajoute une file globale
@@ -309,8 +351,10 @@ la spec (mode basse consommation).
 lecture de l'état thermique et du mode basse consommation (µs, p50, p99), et leurs
 allocations (elles ne sont jamais sur le chemin d'une frame : le chiffre sert à fixer
 l'intervalle de relecture). Puis, **le mainteneur bascule lui-même** le mode basse
-consommation dans les réglages du système, quand l'agent qui conduit le lui demande (il
-l'a accepté, DEC-108 ; aucun agent ne le fait) : les valeurs de `hw.perflevel0.logicalcpu` et `hw.perflevel0.logicalcpu_max`,
+consommation dans les réglages du système (il l'a accepté, DEC-108 ; aucun agent ni le banc
+ne le fait), entre deux commandes du banc : la mesure principale, mode inactif, puis une
+seconde commande (E2), mode actif, chacune refusant de partir si le mode n'est pas dans
+l'état attendu (un banc se lance sans interaction, `bench/README.md`). E2 relève : les valeurs de `hw.perflevel0.logicalcpu` et `hw.perflevel0.logicalcpu_max`,
 de `activeProcessorCount` et de la partie A à N = 8, mode basse consommation actif.
 
 **Règle de décision.** L'intervalle par défaut de relecture
