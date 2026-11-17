@@ -346,8 +346,12 @@ Constats de lecture d'Unreal que le design doit dépasser, pas contourner.
    évités », les techniques, la surface de commande, les alternatives rejetées, le
    découpage en lots.
 3. **Relecture de conformité** de chaque design.
-4. **STOP-design.** Statut `SOUMIS`, mise à jour de `ETAT.md`, arrêt.
-5. Après validation : **implémenter par lots**, un agent par lot, sans fichier partagé.
+4. **STOP-design.** Statut `SOUMIS`, mise à jour de `ETAT.md`, arrêt. Le mainteneur
+   répond aux questions des designs, puis valide chaque design **après ses bancs
+   préparatoires** (DEC-107) : bancs écrits, relus, mesurés un à un ; `[à mesurer]`
+   amendés par l'architecte ; design représenté avec ses résultats.
+5. Après validation de chaque design : **implémenter par lots**, un agent par lot, sans
+   fichier partagé ; le code d'un design démarre dès sa validation, plan par plan.
 6. **Mesurer** : bancs, tests d'allocation, test de parité.
 7. **Rapport** `docs/rapports/RAPPORT-P1.md`, puis **STOP-chantier**.
 

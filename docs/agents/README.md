@@ -25,7 +25,9 @@ principale relit et conteste le design avant la porte. `sonnet` pour la recherch
 lecteur-spec —, le travail mécanique et tout texte qu'une personne lit — mesures quand il
 lance des bancs existants et rédige le rapport. `haiku` seulement pour une petite tâche
 qui ne juge rien. Jamais le modèle de la session principale pour un sous-agent, donc
-jamais de fork.
+jamais de fork. Dans OpenCode, où un sous-agent est toujours une session neuve, `opus`
+est Opus 5.5 même quand la session principale tourne sur ce modèle ; `sonnet` est
+Sonnet 5.5, `haiku` Haiku 5.5 (DEC-120).
 
 ## Ce que tout agent lit avant d'agir
 
@@ -76,7 +78,9 @@ conformité les relit.
 - **Qui la lance.** L'agent qui a lancé l'auteur du code, jamais l'auteur : celui qui a
   écrit un code est son plus mauvais relecteur. Avec Claude Code, c'est le skill
   `/full-review`, lancé dans l'arbre du lot, avec pour départ le commit de `develop` d'où le
-  lot est parti.
+  lot est parti. Hors de Claude Code (OpenCode, par exemple), ce skill ne tourne pas :
+  l'agent qui conduit le chantier s'arrête sur la livraison, prévient le mainteneur et lui
+  donne le texte à coller dans Claude Code, qui lance la relecture (DEC-121).
 - **Quand.** Après le message de livraison de l'auteur, avant la relecture de conformité :
   la conformité lit ainsi le code final. Elle s'y ajoute, elle ne la remplace pas.
 - **Les corrections d'un lot** restent dans les fichiers du lot. Elles reviennent à son

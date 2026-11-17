@@ -181,7 +181,8 @@ résolution change avec le temps.
 DLSS, XeSS, Reflex, Anti-Lag 2, DirectStorage, Aftermath, FMOD et Wwise ont leurs propres
 licences. Aucune n'est GPL, mais chacune pose des conditions de redistribution : le design
 qui en intègre une cite sa licence et isole le SDK par un `cfg` de plateforme, pas par
-une feature Cargo : toute feature compile sur les trois systèmes (DEC-099). Il dit aussi
+une feature Cargo : toute feature compile sur les trois systèmes, sauf celle marquée
+explicitement « propre à une plateforme » (DEC-099, DEC-117). Il dit aussi
 comment le code compile sur une machine qui n'a pas le SDK.
 Aucun de ces SDK n'est utilisable sur la machine de référence, à l'exception des
 frameworks Apple (MetalFX, Metal IO), fournis par le système.
