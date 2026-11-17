@@ -1,71 +1,132 @@
 //! The inputs, generated once per loop and per size from a fixed seed, before any timing, and
-//! the same for every candidate. Every input but the world positions of M9 is a number an
-//! `f32` holds exactly: the single- and double-precision forms of a loop read the same values,
-//! and an error measured between them comes from the arithmetic alone. The draws of a loop are
-//! made element after element, so the inputs of a size are the first ones of a larger size.
+//! the same for every candidate. Every input is a number an `f32` holds exactly, with two
+//! exceptions: the world positions of M9 (double precision by purpose), and the quaternions
+//! read by the double-precision forms, which are the `f32` quaternions renormalised in `f64`
+//! ([`unit64`]). The draws of a loop are made element after element, so the inputs of a size
+//! are the first ones of a larger size.
 
 use glam::{DAffine3, DMat4, DQuat, DVec3};
 
-/// SplitMix64: the generator of the inputs, nothing else.
+// --- Protocol: the bounds of the draws, the ones the bench's README documents ---------------
+
+/// Points, vectors, translations, box centres, ray origins and sphere centres (x, y) are drawn
+/// in `[-POINT_HALF, POINT_HALF]` on each axis.
+pub const POINT_HALF: f64 = 100.0;
+/// Scales are drawn in this range on each axis.
+pub const SCALE: (f64, f64) = (0.5, 2.0);
+/// Half sides of a box.
+pub const BOX_HALF_SIDE: (f64, f64) = (0.1, 10.0);
+/// A quaternion is drawn in the cube `[-1, 1]⁴` and kept when its squared length lies in this
+/// range, then normalised: uniform on the sphere, and far from zero.
+pub const QUATERNION_KEPT_SQUARED_LENGTH: (f64, f64) = (0.01, 1.0);
+/// The least squared length of a vector to normalise (M8).
+pub const VECTOR_LEAST_SQUARED_LENGTH: f64 = 1e-6;
+/// A ray's direction is drawn in the cube `[-1, 1]³` and kept when at least this long...
+pub const RAY_DIRECTION_LEAST_LENGTH: f64 = 0.1;
+/// ...and when no component of the unit direction is under this, so that its reciprocal is
+/// finite for every candidate.
+pub const RAY_COMPONENT_FLOOR: f64 = 0.05;
+/// How far along the ray a box is placed.
+pub const RAY_BOX_DISTANCE: (f64, f64) = (1.0, 50.0);
+/// The chance that a box is placed across the ray (a hit) rather than beside it (a miss).
+pub const RAY_HIT_CHANCE: f64 = 0.5;
+/// A box across the ray has its centre moved off the ray by at most this share of each half
+/// side: the ray still crosses it.
+pub const RAY_HIT_OFFSET: f64 = 0.5;
+/// A box beside the ray is moved across it by twice its half diagonal plus this.
+pub const RAY_MISS_MARGIN: f64 = 1.0;
+/// The length of a ray: a box farther than this is missed.
+pub const RAY_LIMIT: f64 = 1000.0;
+/// The near and far planes of the frustum of M7.
+pub const FRUSTUM_DEPTH: (f64, f64) = (1.0, 150.0);
+/// Sphere centres (z) and radii of M7.
+pub const SPHERE_Z: (f64, f64) = (-160.0, 10.0);
+pub const SPHERE_RADIUS: (f64, f64) = (0.5, 5.0);
+/// The camera of M9 is drawn in `[-WORLD_HALF, WORLD_HALF]` on each axis (metres): up to about
+/// 17 300 km from the origin.
+pub const WORLD_HALF: f64 = 1.0e7;
+/// The positions of M9 lie within this of the camera on each axis (metres).
+pub const WORLD_SPAN: f64 = 5000.0;
+/// Interpolation weights.
+pub const WEIGHT: (f64, f64) = (0.0, 1.0);
+
+// --- The generator ----------------------------------------------------------------------------
+
+/// FNV-1a, which mixes a loop's name into the seed.
+const FNV_OFFSET_BASIS: u64 = 0xCBF2_9CE4_8422_2325;
+const FNV_PRIME: u64 = 0x0000_0100_0000_01B3;
+/// SplitMix64's step and mixing constants.
+const SPLITMIX_STEP: u64 = 0x9E37_79B9_7F4A_7C15;
+const SPLITMIX_MIX: (u64, u64) = (0xBF58_476D_1CE4_E5B9, 0x94D0_49BB_1331_11EB);
+/// Bits of an `f64` mantissa, and the scale that maps them into `[0, 1)`.
+const UNIT_BITS: u32 = 53;
+
+/// SplitMix64: the generator of the inputs and of the order of the samples, nothing else.
 pub struct Rng(u64);
 
 impl Rng {
-    /// The stream of a loop: the seed mixed with the loop's name (FNV-1a).
+    /// The stream `stream`: the seed mixed with its name (FNV-1a).
     pub fn new(seed: u64, stream: &str) -> Self {
-        let mut state = seed ^ 0xCBF2_9CE4_8422_2325;
+        let mut state = seed ^ FNV_OFFSET_BASIS;
         for byte in stream.bytes() {
-            state = (state ^ u64::from(byte)).wrapping_mul(0x0000_0100_0000_01B3);
+            state = (state ^ u64::from(byte)).wrapping_mul(FNV_PRIME);
         }
         Rng(state)
     }
 
     fn next(&mut self) -> u64 {
-        self.0 = self.0.wrapping_add(0x9E37_79B9_7F4A_7C15);
+        self.0 = self.0.wrapping_add(SPLITMIX_STEP);
         let mut z = self.0;
-        z = (z ^ (z >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
-        z = (z ^ (z >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
+        z = (z ^ (z >> 30)).wrapping_mul(SPLITMIX_MIX.0);
+        z = (z ^ (z >> 27)).wrapping_mul(SPLITMIX_MIX.1);
         z ^ (z >> 31)
     }
 
     /// Uniform in `[0, 1)`, 53 bits.
     fn unit(&mut self) -> f64 {
-        (self.next() >> 11) as f64 / (1u64 << 53) as f64
+        (self.next() >> (64 - UNIT_BITS)) as f64 / (1u64 << UNIT_BITS) as f64
+    }
+
+    /// Uniform in `0..count`, for `count` small against 2⁵³.
+    pub fn below(&mut self, count: usize) -> usize {
+        ((self.unit() * count as f64) as usize).min(count.saturating_sub(1))
     }
 
     /// Uniform in `[low, high)`, at full double precision.
-    pub fn range_f64(&mut self, low: f64, high: f64) -> f64 {
+    pub fn range_f64(&mut self, (low, high): (f64, f64)) -> f64 {
         low + (high - low) * self.unit()
     }
 
     /// Uniform in `[low, high]`, rounded to a number an `f32` holds.
-    pub fn range(&mut self, low: f64, high: f64) -> f64 {
-        single(self.range_f64(low, high))
+    pub fn range(&mut self, bounds: (f64, f64)) -> f64 {
+        single(self.range_f64(bounds))
     }
 
-    /// A point in the cube `[-half, half]³`.
-    pub fn point(&mut self, half: f64) -> [f64; 3] {
-        [0; 3].map(|_| self.range(-half, half))
+    /// A point of the cube of [`POINT_HALF`].
+    pub fn point(&mut self) -> [f64; 3] {
+        [0; 3].map(|_| self.range((-POINT_HALF, POINT_HALF)))
     }
 
     /// A unit quaternion `(x, y, z, w)`, uniform on the sphere, rounded to `f32`: unit to the
-    /// precision of an `f32`.
+    /// precision of an `f32` (see [`unit64`]).
     pub fn unit_quaternion(&mut self) -> [f64; 4] {
         loop {
-            let q = [0; 4].map(|_| self.range_f64(-1.0, 1.0));
+            let q = [0; 4].map(|_| self.range_f64((-1.0, 1.0)));
             let squared: f64 = q.iter().map(|v| v * v).sum();
-            if (0.01..=1.0).contains(&squared) {
+            let (least, most) = QUATERNION_KEPT_SQUARED_LENGTH;
+            if (least..=most).contains(&squared) {
                 let length = squared.sqrt();
                 return q.map(|v| single(v / length));
             }
         }
     }
 
-    /// A translation, rotation and scale: translation in `[-100, 100]³`, scale in `[0.5, 2]³`.
+    /// A translation, rotation and scale.
     pub fn trs(&mut self) -> Trs {
         Trs {
-            t: self.point(100.0),
+            t: self.point(),
             r: self.unit_quaternion(),
-            s: [0; 3].map(|_| self.range(0.5, 2.0)),
+            s: [0; 3].map(|_| self.range(SCALE)),
         }
     }
 
@@ -77,24 +138,108 @@ impl Rng {
             DQuat::from_array(r),
             DVec3::from_array(t),
         );
-        let cells = m.to_cols_array().map(single);
-        Affine(cells)
+        Affine(m.to_cols_array().map(single))
     }
 
-    /// A box: centre in `[-100, 100]³`, half sides in `[0.1, 10]`.
+    /// A box: centre in the cube of [`POINT_HALF`], half sides in [`BOX_HALF_SIDE`].
     pub fn aabb(&mut self) -> [[f64; 3]; 2] {
-        let centre = self.point(100.0);
-        let half = [0; 3].map(|_| self.range(0.1, 10.0));
+        let centre = self.point();
+        let half = [0; 3].map(|_| self.range(BOX_HALF_SIDE));
         [
             core::array::from_fn(|a| single(centre[a] - half[a])),
             core::array::from_fn(|a| single(centre[a] + half[a])),
         ]
+    }
+
+    /// A ray and its four boxes (see the protocol constants of the ray).
+    pub fn ray_boxes(&mut self) -> RayBoxes {
+        let origin = self.point();
+        let direction = loop {
+            let d = DVec3::from_array([0; 3].map(|_| self.range_f64((-1.0, 1.0))));
+            let length = d.length();
+            let unit = d / length;
+            if length >= RAY_DIRECTION_LEAST_LENGTH
+                && unit
+                    .to_array()
+                    .iter()
+                    .all(|v| v.abs() >= RAY_COMPONENT_FLOOR)
+            {
+                break unit;
+            }
+        };
+        let across = direction.any_orthonormal_vector();
+        let boxes = [0; 4].map(|_| {
+            let half = DVec3::from_array([0; 3].map(|_| self.range(BOX_HALF_SIDE)));
+            let along = self.range_f64(RAY_BOX_DISTANCE);
+            let hit = self.unit() < RAY_HIT_CHANCE;
+            let beside = if hit {
+                let offset = (-RAY_HIT_OFFSET, RAY_HIT_OFFSET);
+                DVec3::from_array([0; 3].map(|_| self.range_f64(offset))) * half
+            } else {
+                across * (2.0 * half.length() + RAY_MISS_MARGIN)
+            };
+            let centre = DVec3::from_array(origin) + direction * along + beside;
+            [
+                (centre - half).to_array().map(single),
+                (centre + half).to_array().map(single),
+            ]
+        });
+        RayBoxes {
+            origin,
+            inverse: direction.to_array().map(|d| single(1.0 / single(d))),
+            boxes,
+        }
+    }
+
+    /// A sphere around the frustum: `(x, y, z, r)`.
+    pub fn sphere(&mut self) -> [f64; 4] {
+        [
+            self.range((-POINT_HALF, POINT_HALF)),
+            self.range((-POINT_HALF, POINT_HALF)),
+            self.range(SPHERE_Z),
+            self.range(SPHERE_RADIUS),
+        ]
+    }
+
+    /// The camera of M9.
+    pub fn camera(&mut self) -> [f64; 3] {
+        [0; 3].map(|_| self.range_f64((-WORLD_HALF, WORLD_HALF)))
+    }
+
+    /// A position of a large world within [`WORLD_SPAN`] of `camera`: double precision, not
+    /// rounded.
+    pub fn world_position(&mut self, camera: [f64; 3]) -> [f64; 3] {
+        camera.map(|c| c + self.range_f64((-WORLD_SPAN, WORLD_SPAN)))
+    }
+
+    /// A vector of the cube of [`POINT_HALF`], long enough to normalise.
+    pub fn vector(&mut self) -> [f64; 3] {
+        loop {
+            let v = self.point();
+            if v.iter().map(|x| x * x).sum::<f64>() >= VECTOR_LEAST_SQUARED_LENGTH {
+                return v;
+            }
+        }
+    }
+
+    /// An interpolation weight.
+    pub fn weight(&mut self) -> f64 {
+        self.range(WEIGHT)
     }
 }
 
 /// A number rounded to the nearest `f32`, widened back.
 pub fn single(value: f64) -> f64 {
     f64::from(value as f32)
+}
+
+/// A quaternion drawn by [`Rng::unit_quaternion`] renormalised in `f64`: what the
+/// double-precision forms read. Unrounded, the `f32` quaternion is unit to 1e-7 only, and glam
+/// and trillion3d-math do not treat a quaternion that is not unit the same way: the exactness
+/// in `f64` would measure that gap, not the arithmetic.
+pub fn unit64(q: [f64; 4]) -> [f64; 4] {
+    let length = q.iter().map(|v| v * v).sum::<f64>().sqrt();
+    q.map(|v| v / length)
 }
 
 /// The twelve numbers of an affine transform, column by column: three columns of the linear
@@ -114,7 +259,7 @@ impl Affine {
     }
 }
 
-/// A translation, a unit quaternion `(x, y, z, w)` and a scale.
+/// A translation, a unit quaternion `(x, y, z, w)` rounded to `f32`, and a scale.
 #[derive(Clone, Copy)]
 pub struct Trs {
     pub t: [f64; 3],
@@ -122,94 +267,94 @@ pub struct Trs {
     pub s: [f64; 3],
 }
 
-/// The length of a ray: a box farther than this is missed.
-pub const RAY_LIMIT: f64 = 1000.0;
-
 /// A ray and the four boxes it is tested against: origin, reciprocal of the direction, boxes.
-/// Each box is placed across the ray (a hit) or beside it (a miss), one chance in two.
 pub struct RayBoxes {
     pub origin: [f64; 3],
     pub inverse: [f64; 3],
     pub boxes: [[[f64; 3]; 2]; 4],
 }
 
-impl Rng {
-    /// A ray from `[-100, 100]³` in a direction none of whose components is under `0.05` in
-    /// magnitude (so its reciprocal is finite for every candidate), and its four boxes.
-    pub fn ray_boxes(&mut self) -> RayBoxes {
-        let origin = self.point(100.0);
-        let direction = loop {
-            let d = DVec3::from_array([0; 3].map(|_| self.range_f64(-1.0, 1.0)));
-            let length = d.length();
-            let unit = d / length;
-            if length >= 0.1 && unit.to_array().iter().all(|v| v.abs() >= 0.05) {
-                break unit;
-            }
-        };
-        let across = direction.any_orthonormal_vector();
-        let boxes = [0; 4].map(|_| {
-            let half = DVec3::from_array([0; 3].map(|_| self.range(0.1, 10.0)));
-            let along = self.range_f64(1.0, 50.0);
-            let hit = self.unit() < 0.5;
-            let beside = if hit {
-                DVec3::from_array([0; 3].map(|_| self.range_f64(-0.5, 0.5))) * half
-            } else {
-                across * (2.0 * half.length() + 1.0)
-            };
-            let centre = DVec3::from_array(origin) + direction * along + beside;
-            [
-                (centre - half).to_array().map(single),
-                (centre + half).to_array().map(single),
-            ]
-        });
-        RayBoxes {
-            origin,
-            inverse: direction.to_array().map(|d| single(1.0 / single(d))),
-            boxes,
-        }
-    }
-}
-
 /// The six planes of a perspective frustum looking down `-z` from the origin, a right angle
-/// wide and high, from 1 to 150 away: `(n, d)`, a point `p` inside when `n · p + d ≥ 0`, each
-/// `n` of unit length, rounded to `f32`.
+/// wide and high, between the depths of [`FRUSTUM_DEPTH`]: `(n, d)`, a point `p` inside when
+/// `n · p + d ≥ 0`, each `n` of unit length, rounded to `f32`.
 pub fn frustum() -> [[f64; 4]; 6] {
     let k = std::f64::consts::FRAC_1_SQRT_2;
+    let (near, far) = FRUSTUM_DEPTH;
     [
         [k, 0.0, -k, 0.0],
         [-k, 0.0, -k, 0.0],
         [0.0, k, -k, 0.0],
         [0.0, -k, -k, 0.0],
-        [0.0, 0.0, -1.0, -1.0],
-        [0.0, 0.0, 1.0, 150.0],
+        [0.0, 0.0, -1.0, -near],
+        [0.0, 0.0, 1.0, far],
     ]
     .map(|plane| plane.map(single))
 }
 
-impl Rng {
-    /// A sphere around the frustum: centre in `[-100, 100]² × [-160, 10]`, radius in `[0.5, 5]`.
-    pub fn sphere(&mut self) -> [f64; 4] {
-        [
-            self.range(-100.0, 100.0),
-            self.range(-100.0, 100.0),
-            self.range(-160.0, 10.0),
-            self.range(0.5, 5.0),
-        ]
-    }
+#[cfg(test)]
+mod tests {
+    use super::*;
 
-    /// A position of a large world, about ten thousand kilometres from its origin, within five
-    /// kilometres of `camera`: double precision, not rounded.
-    pub fn world_position(&mut self, camera: [f64; 3]) -> [f64; 3] {
-        camera.map(|c| c + self.range_f64(-5000.0, 5000.0))
-    }
+    /// The digest of the draws before their bounds became named constants (computed on the
+    /// generator of commit `b3aa68b`): the protocol constants changed nothing.
+    const DIGEST_BEFORE_NAMING: u64 = 0x929d_655a_1313_dc17;
 
-    /// A vector of `[-100, 100]³` at least `0.001` long.
-    pub fn vector(&mut self) -> [f64; 3] {
-        loop {
-            let v = self.point(100.0);
-            if v.iter().map(|x| x * x).sum::<f64>() >= 1e-6 {
-                return v;
+    /// FNV-1a over the bits of every number drawn by every generator, 64 draws each.
+    fn draws_digest() -> u64 {
+        let mut hash = FNV_OFFSET_BASIS;
+        let mut eat = |values: &[f64]| {
+            for v in values {
+                for byte in v.to_bits().to_le_bytes() {
+                    hash = (hash ^ u64::from(byte)).wrapping_mul(FNV_PRIME);
+                }
             }
+        };
+        let mut rng = Rng::new(20_261_117, "digest");
+        for _ in 0..64 {
+            eat(&rng.point());
+            eat(&rng.unit_quaternion());
+            let t = rng.trs();
+            eat(&t.t);
+            eat(&t.r);
+            eat(&t.s);
+            eat(&rng.affine().0);
+            eat(&rng.aabb().concat());
+            let r = rng.ray_boxes();
+            eat(&r.origin);
+            eat(&r.inverse);
+            for b in r.boxes {
+                eat(&b.concat());
+            }
+            eat(&rng.sphere());
+            let camera = rng.camera();
+            eat(&rng.world_position(camera));
+            eat(&rng.vector());
+            eat(&[rng.weight()]);
         }
+        for plane in frustum() {
+            eat(&plane);
+        }
+        hash
+    }
+
+    #[test]
+    fn the_named_bounds_draw_the_same_numbers() {
+        assert_eq!(draws_digest(), DIGEST_BEFORE_NAMING);
+    }
+
+    #[test]
+    fn a_renormalised_quaternion_is_unit_in_f64() {
+        let mut rng = Rng::new(1, "unit");
+        for _ in 0..1000 {
+            let q = unit64(rng.unit_quaternion());
+            let squared: f64 = q.iter().map(|v| v * v).sum();
+            assert!((squared - 1.0).abs() < 4.0 * f64::EPSILON);
+        }
+    }
+
+    #[test]
+    fn below_stays_below() {
+        let mut rng = Rng::new(2, "below");
+        assert!((0..10_000).all(|_| rng.below(7) < 7));
     }
 }

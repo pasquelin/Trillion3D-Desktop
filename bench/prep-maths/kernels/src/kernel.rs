@@ -7,17 +7,21 @@
 //! stays free to be compiled as it would be in an application.
 
 use std::hint::black_box;
+use std::mem::size_of;
 
 /// One loop of one candidate, ready to be timed.
 pub trait Kernel {
     /// Runs `passes` passes over all the elements.
     fn run(&mut self, passes: u64);
-    /// The outputs, flattened in the canonical order of the loop (see [`Flat`]).
-    fn values(&self) -> Vec<f64>;
-    /// Whether the outputs left by the timed passes are, bit for bit, those of the loop's
-    /// function recomputed now, outside the timed region. The outputs start out wrong on
-    /// purpose (see [`map`]): a pass that wrote nothing fails this check.
+    /// Hands each output, in order, flattened in the canonical order of the loop (see
+    /// [`Flat`]); an output laid out by structure of arrays holds several elements.
+    fn visit(&self, visit: &mut dyn FnMut(&[f64]));
+    /// Whether the outputs left by the passes are, bit for bit, those of the loop's function
+    /// recomputed now, outside the timed region. The outputs start out wrong in every number by
+    /// construction ([`Wrong`]; NaN for a batch): an output no pass wrote fails this check.
     fn check(&self) -> bool;
+    /// Bytes of inputs read and of outputs written by one pass.
+    fn bytes(&self) -> (usize, usize);
 }
 
 /// Writes an output in the canonical order of its loop, every number widened to `f64`
@@ -27,6 +31,11 @@ pub trait Flat {
     fn flat(&self, out: &mut Vec<f64>);
 }
 
+/// An output differing from `self` in every number: the starting value of an output buffer.
+pub trait Wrong {
+    fn wrong(&self) -> Self;
+}
+
 /// The loop `output[i] = f(&input[i])`.
 struct Map<I, O, F> {
     input: Vec<I>,
@@ -34,21 +43,14 @@ struct Map<I, O, F> {
     f: F,
 }
 
-/// A kernel computing `f` of each input. The output buffer is first filled with the outputs of
-/// the inputs shifted by one, so that it holds the expected values only once a pass ran.
+/// A kernel computing `f` of each input.
 pub fn map<I, O, F>(input: Vec<I>, f: F) -> Box<dyn Kernel>
 where
     I: 'static,
-    O: Flat + 'static,
+    O: Flat + Wrong + 'static,
     F: Fn(&I) -> O + 'static,
 {
-    let output = input
-        .iter()
-        .cycle()
-        .skip(1)
-        .take(input.len())
-        .map(&f)
-        .collect();
+    let output = input.iter().map(|x| f(x).wrong()).collect();
     Box::new(Map { input, output, f })
 }
 
@@ -56,57 +58,127 @@ impl<I, O: Flat, F: Fn(&I) -> O> Kernel for Map<I, O, F> {
     fn run(&mut self, passes: u64) {
         for _ in 0..passes {
             let input = black_box(self.input.as_slice());
-            for (out, item) in self.output.iter_mut().zip(input) {
-                *out = (self.f)(item);
+            for (out, x) in self.output.iter_mut().zip(input) {
+                *out = (self.f)(x);
             }
             black_box(self.output.as_mut_slice());
         }
     }
 
-    fn values(&self) -> Vec<f64> {
-        let mut values = Vec::new();
-        let mut outputs = self.output.iter();
-        if let Some(first) = outputs.next() {
-            first.flat(&mut values);
-            values.reserve(values.len() * outputs.len());
-        }
-        for out in outputs {
-            out.flat(&mut values);
-        }
-        values
+    fn visit(&self, visit: &mut dyn FnMut(&[f64])) {
+        visit_outputs(&self.output, visit);
     }
 
     fn check(&self) -> bool {
-        // Element by element, through two small buffers: nothing of the loop's size is built.
-        let (mut expected, mut found) = (Vec::new(), Vec::new());
-        self.input.iter().zip(&self.output).all(|(item, out)| {
-            expected.clear();
-            found.clear();
-            (self.f)(item).flat(&mut expected);
-            out.flat(&mut found);
-            same_bits(&expected, &found)
-        })
+        self.input.len() == self.output.len()
+            && check_outputs(self.input.iter().map(&self.f), &self.output)
     }
+
+    fn bytes(&self) -> (usize, usize) {
+        let n = self.output.len();
+        (n * size_of::<I>(), n * size_of::<O>())
+    }
+}
+
+/// The loop `output[i] = f(&a[i], &b[i])`, its inputs in two arrays: so that no tuple of the
+/// bench adds padding to an element.
+struct Map2<A, B, O, F> {
+    a: Vec<A>,
+    b: Vec<B>,
+    output: Vec<O>,
+    f: F,
+}
+
+/// A kernel computing `f` of each pair of inputs, read from two arrays of the same length.
+pub fn map2<A, B, O, F>(a: Vec<A>, b: Vec<B>, f: F) -> Box<dyn Kernel>
+where
+    A: 'static,
+    B: 'static,
+    O: Flat + Wrong + 'static,
+    F: Fn(&A, &B) -> O + 'static,
+{
+    let output = a.iter().zip(&b).map(|(x, y)| f(x, y).wrong()).collect();
+    Box::new(Map2 { a, b, output, f })
+}
+
+impl<A, B, O: Flat, F: Fn(&A, &B) -> O> Kernel for Map2<A, B, O, F> {
+    fn run(&mut self, passes: u64) {
+        for _ in 0..passes {
+            let (a, b) = black_box((self.a.as_slice(), self.b.as_slice()));
+            for ((out, x), y) in self.output.iter_mut().zip(a).zip(b) {
+                *out = (self.f)(x, y);
+            }
+            black_box(self.output.as_mut_slice());
+        }
+    }
+
+    fn visit(&self, visit: &mut dyn FnMut(&[f64])) {
+        visit_outputs(&self.output, visit);
+    }
+
+    fn check(&self) -> bool {
+        let expected = self.a.iter().zip(&self.b).map(|(x, y)| (self.f)(x, y));
+        self.a.len() == self.output.len()
+            && self.b.len() == self.output.len()
+            && check_outputs(expected, &self.output)
+    }
+
+    fn bytes(&self) -> (usize, usize) {
+        let n = self.output.len();
+        (n * (size_of::<A>() + size_of::<B>()), n * size_of::<O>())
+    }
+}
+
+fn visit_outputs<O: Flat>(outputs: &[O], visit: &mut dyn FnMut(&[f64])) {
+    let mut numbers = Vec::new();
+    for out in outputs {
+        numbers.clear();
+        out.flat(&mut numbers);
+        visit(&numbers);
+    }
+}
+
+/// Whether `outputs` are, bit for bit, the `expected` ones; element by element, through two
+/// small buffers: nothing of the loop's size is built.
+fn check_outputs<O: Flat>(expected: impl Iterator<Item = O>, outputs: &[O]) -> bool {
+    let (mut want, mut found) = (Vec::new(), Vec::new());
+    expected.zip(outputs).all(|(e, out)| {
+        want.clear();
+        found.clear();
+        e.flat(&mut want);
+        out.flat(&mut found);
+        same_bits(&want, &found)
+    })
 }
 
 /// A loop over whole buffers, for a candidate that offers its own batch function.
 struct Batch<I, F> {
     input: I,
+    read: usize,
     output: Vec<f64>,
     f: F,
     view: fn(&[f64]) -> Vec<f64>,
 }
 
-/// A kernel calling `f(&input, &mut output)` once per pass, `output` of `len` floats, zeroed
-/// first; `view` turns the output into the canonical order of the loop.
-pub fn batch<I, F>(input: I, len: usize, f: F, view: fn(&[f64]) -> Vec<f64>) -> Box<dyn Kernel>
+/// A kernel calling `f(&input, &mut output)` once per pass, `output` of `len` floats, NaN
+/// first; `read` the bytes of `input` a pass reads; `view` turns an output buffer into the
+/// canonical order of the loop.
+pub fn batch<I, F>(
+    input: I,
+    read: usize,
+    len: usize,
+    f: F,
+    view: fn(&[f64]) -> Vec<f64>,
+) -> Box<dyn Kernel>
 where
     I: 'static,
     F: Fn(&I, &mut [f64]) + 'static,
 {
+    let output = vec![f64::NAN; len];
     Box::new(Batch {
         input,
-        output: vec![0.0; len],
+        read,
+        output,
         f,
         view,
     })
@@ -121,16 +193,20 @@ impl<I, F: Fn(&I, &mut [f64])> Kernel for Batch<I, F> {
         }
     }
 
-    fn values(&self) -> Vec<f64> {
-        (self.view)(&self.output)
+    fn visit(&self, visit: &mut dyn FnMut(&[f64])) {
+        visit(&(self.view)(&self.output));
     }
 
     fn check(&self) -> bool {
-        // The whole buffer, not only its view: the same check, and the cells the view leaves
-        // out are compared too.
+        // The expected buffer starts at zero, the output at NaN: a function that writes nothing
+        // leaves them different.
         let mut expected = vec![0.0; self.output.len()];
         (self.f)(&self.input, &mut expected);
         same_bits(&expected, &self.output)
+    }
+
+    fn bytes(&self) -> (usize, usize) {
+        (self.read, self.output.len() * size_of::<f64>())
     }
 }
 
@@ -139,23 +215,41 @@ fn same_bits(a: &[f64], b: &[f64]) -> bool {
     a.len() == b.len() && a.iter().zip(b).all(|(x, y)| x.to_bits() == y.to_bits())
 }
 
-// --- Canonical orders ------------------------------------------------------------------
-
-impl Flat for f32 {
-    fn flat(&self, out: &mut Vec<f64>) {
-        out.push(f64::from(*self));
-    }
+/// The numbers of every output of `kernel`, flattened: for a reference only.
+pub fn values(kernel: &dyn Kernel) -> Vec<f64> {
+    let mut all = Vec::new();
+    kernel.visit(&mut |numbers| all.extend_from_slice(numbers));
+    all
 }
 
-impl Flat for f64 {
-    fn flat(&self, out: &mut Vec<f64>) {
-        out.push(*self);
-    }
+// --- Canonical orders and wrong values -----------------------------------------------------
+
+macro_rules! float {
+    ($($ty:ty),*) => {
+        $(impl Flat for $ty {
+            fn flat(&self, out: &mut Vec<f64>) {
+                out.push(f64::from(*self));
+            }
+        }
+        impl Wrong for $ty {
+            fn wrong(&self) -> Self {
+                if self.is_nan() { 0.0 } else { <$ty>::NAN }
+            }
+        })*
+    };
 }
+
+float!(f32, f64);
 
 impl Flat for bool {
     fn flat(&self, out: &mut Vec<f64>) {
         out.push(if *self { 1.0 } else { 0.0 });
+    }
+}
+
+impl Wrong for bool {
+    fn wrong(&self) -> Self {
+        !*self
     }
 }
 
@@ -167,10 +261,22 @@ impl<T: Flat, const K: usize> Flat for [T; K] {
     }
 }
 
+impl<T: Wrong, const K: usize> Wrong for [T; K] {
+    fn wrong(&self) -> Self {
+        self.each_ref().map(Wrong::wrong)
+    }
+}
+
 impl<A: Flat, B: Flat> Flat for (A, B) {
     fn flat(&self, out: &mut Vec<f64>) {
         self.0.flat(out);
         self.1.flat(out);
+    }
+}
+
+impl<A: Wrong, B: Wrong> Wrong for (A, B) {
+    fn wrong(&self) -> Self {
+        (self.0.wrong(), self.1.wrong())
     }
 }
 
@@ -188,6 +294,12 @@ impl<T: Flat> Flat for Affine16<T> {
     }
 }
 
+impl<T: Wrong> Wrong for Affine16<T> {
+    fn wrong(&self) -> Self {
+        Affine16(self.0.wrong())
+    }
+}
+
 /// `values` of a buffer of column-major 4×4 matrices, as [`Affine16`] writes one.
 pub fn affine_view(values: &[f64]) -> Vec<f64> {
     let mut out = Vec::with_capacity(values.len() / 16 * 12);
@@ -202,40 +314,48 @@ pub fn plain_view(values: &[f64]) -> Vec<f64> {
     values.to_vec()
 }
 
-macro_rules! flat_glam {
-    ($($ty:ty => $to:ident),* $(,)?) => {
+/// The numbers of a glam type as they are.
+fn as_is<T>(numbers: T) -> T {
+    numbers
+}
+
+/// glam's types, through their arrays of numbers, read through `$view`: a 4×4 matrix through
+/// [`Affine16`], the others as they are.
+macro_rules! glam_type {
+    ($($ty:ty => $to:ident, $from:ident, $view:path);* $(;)?) => {
         $(impl Flat for $ty {
             fn flat(&self, out: &mut Vec<f64>) {
-                self.$to().flat(out);
+                $view(self.$to()).flat(out);
+            }
+        }
+        impl Wrong for $ty {
+            fn wrong(&self) -> Self {
+                <$ty>::$from(&self.$to().wrong())
             }
         })*
     };
 }
 
-flat_glam!(
-    glam::Vec3 => to_array, glam::Vec3A => to_array, glam::DVec3 => to_array,
-    glam::Quat => to_array, glam::DQuat => to_array,
-    glam::Affine3A => to_cols_array, glam::DAffine3 => to_cols_array,
+glam_type!(
+    glam::Vec3 => to_array, from_slice, as_is;
+    glam::Vec3A => to_array, from_slice, as_is;
+    glam::DVec3 => to_array, from_slice, as_is;
+    glam::Quat => to_array, from_slice, as_is;
+    glam::DQuat => to_array, from_slice, as_is;
+    glam::Affine3A => to_cols_array, from_cols_array, as_is;
+    glam::DAffine3 => to_cols_array, from_cols_array, as_is;
+    glam::Mat4 => to_cols_array, from_cols_array, Affine16;
+    glam::DMat4 => to_cols_array, from_cols_array, Affine16;
 );
 
-impl Flat for glam::Mat4 {
-    fn flat(&self, out: &mut Vec<f64>) {
-        Affine16(self.to_cols_array()).flat(out);
-    }
-}
-
-impl Flat for glam::DMat4 {
-    fn flat(&self, out: &mut Vec<f64>) {
-        Affine16(self.to_cols_array()).flat(out);
-    }
-}
-
 /// The lanes of a SIMD vector, in order.
-pub trait Lanes {
+pub trait Lanes: Sized {
     /// One number per lane.
     type Array: AsRef<[f64]>;
     /// Every lane, widened to `f64`.
     fn lanes(&self) -> Self::Array;
+    /// A vector differing from `self` in every lane.
+    fn wrong_lanes(&self) -> Self;
 }
 
 macro_rules! lanes {
@@ -244,6 +364,9 @@ macro_rules! lanes {
             type Array = [f64; $count];
             fn lanes(&self) -> [f64; $count] {
                 self.to_array().map(f64::from)
+            }
+            fn wrong_lanes(&self) -> Self {
+                <$ty>::from(self.to_array().wrong())
             }
         })*
     };
@@ -272,6 +395,12 @@ impl<V: Lanes, const K: usize> Flat for Soa<V, K> {
     }
 }
 
+impl<V: Lanes, const K: usize> Wrong for Soa<V, K> {
+    fn wrong(&self) -> Self {
+        Soa(self.0.each_ref().map(Lanes::wrong_lanes))
+    }
+}
+
 /// `L` decisions held as the low bits of a mask, lane 0 first.
 pub struct Mask<const L: usize>(pub u32);
 
@@ -280,5 +409,85 @@ impl<const L: usize> Flat for Mask<L> {
         for lane in 0..L {
             (self.0 >> lane & 1 == 1).flat(out);
         }
+    }
+}
+
+impl<const L: usize> Wrong for Mask<L> {
+    fn wrong(&self) -> Self {
+        Mask(!self.0 & ((1u32 << L) - 1))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_map_that_ran_passes_its_check_and_one_that_did_not_fails() {
+        let mut kernel = map((0..16).map(|i| i as f32).collect::<Vec<_>>(), |x| x * 2.0);
+        assert!(!kernel.check(), "outputs start wrong");
+        kernel.run(1);
+        assert!(kernel.check());
+    }
+
+    #[test]
+    fn decisions_start_wrong_too() {
+        let mut kernel = map((0..16).collect::<Vec<u32>>(), |x| x % 3 == 0);
+        assert!(!kernel.check());
+        kernel.run(1);
+        assert!(kernel.check());
+    }
+
+    #[test]
+    fn a_batch_that_writes_nothing_fails_its_check() {
+        let lazy = batch(
+            vec![1.0f64; 8],
+            64,
+            8,
+            |_: &Vec<f64>, _: &mut [f64]| {},
+            plain_view,
+        );
+        assert!(!lazy.check());
+        let mut busy = batch(
+            vec![1.0f64; 8],
+            64,
+            8,
+            |i: &Vec<f64>, o: &mut [f64]| o.copy_from_slice(i),
+            plain_view,
+        );
+        assert!(!busy.check());
+        busy.run(1);
+        assert!(busy.check());
+    }
+
+    #[test]
+    fn a_loop_that_writes_only_part_fails_its_check() {
+        // Half the outputs written: the other half keeps its first, wrong, value.
+        let mut half = batch(
+            vec![1.0f64; 8],
+            64,
+            8,
+            |i: &Vec<f64>, o: &mut [f64]| o[..4].copy_from_slice(&i[..4]),
+            plain_view,
+        );
+        half.run(1);
+        assert!(!half.check());
+    }
+
+    #[test]
+    fn bytes_count_inputs_and_outputs() {
+        let kernel = map2(vec![[0f32; 3]; 10], vec![0f32; 10], |a, b| a[0] + b);
+        assert_eq!(kernel.bytes(), (10 * 16, 10 * 4));
+    }
+
+    #[test]
+    fn wrong_values_differ_in_every_number() {
+        let soa = Soa([wide::f32x4::from([1.0, f32::NAN, 0.0, -2.0]); 2]);
+        let mut a = Vec::new();
+        let mut b = Vec::new();
+        soa.flat(&mut a);
+        soa.wrong().flat(&mut b);
+        assert!(a.iter().zip(&b).all(|(x, y)| x.to_bits() != y.to_bits()));
+        assert_eq!(Mask::<4>(0b0101).wrong().0, 0b1010);
     }
 }

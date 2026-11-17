@@ -25,7 +25,7 @@ glam-scalar = ["glam/scalar-math"]
 [dependencies]
 glam = { version = "=0.34.3", default-features = false, features = ["std", "f64"] }
 wide = { version = "=1.7.1", default-features = false, features = ["std"] }
-ultraviolet = { version = "=0.10.0", features = ["f64"] }
+ultraviolet = "=0.10.0"
 # The SIMD types of ultraviolet come from wide 0.7 (a second version of wide in the graph);
 # named here only for its comparison trait, nothing more is built.
 wide-for-ultraviolet = { package = "wide", version = "=0.7.33" }

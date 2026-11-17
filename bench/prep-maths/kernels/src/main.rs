@@ -1,100 +1,77 @@
-//! The timed loops of the preparatory bench `prep-maths`, for one build: one CPU level, one set
-//! of options. The bench's command (`bench/prep-maths/`) builds this program at each level and
-//! runs it on a quiet machine; launched alone, it is not a measure.
+//! The timed loops of the preparatory bench `prep-maths`, for one build (one CPU level, one set
+//! of options) and one launch. The bench's command (`bench/prep-maths/`) owns the settings and
+//! their defaults, builds this program at each level, and runs it several times per build,
+//! alternating the builds; launched alone, it is not a measure.
 //!
-//! Usage: `prep-maths-kernels --variant <name> --output <file> [--timed all|glam|f32] [--trial]`
+//! ```text
+//! prep-maths-kernels --describe
+//! prep-maths-kernels --variant <name> --timed all|glam|f32 --sizes <n,n,…> --samples <k>
+//!                    --sample-ms <ms> --warmup-ms <ms> --seed <s> --order-seed <s>
+//!                    --output <file> [--exactness]
+//! ```
 //!
-//! Settings, environment variables with a default each:
-//!
-//! | Variable | Default | Meaning |
-//! |----------|---------|---------|
-//! | `T3DD_PREP_MATHS_SIZES` | `16,1024,65536,1048576` | element counts, each a multiple of 8 |
-//! | `T3DD_PREP_MATHS_SAMPLES` | `21` | timed samples per case and size, at least 10 for a measure |
-//! | `T3DD_PREP_MATHS_SAMPLE_MS` | `20` | least duration of one sample, in milliseconds |
-//! | `T3DD_PREP_MATHS_WARMUP_MS` | `300` | warm-up of each case and size before its samples, untimed |
-//! | `T3DD_PREP_MATHS_SEED` | `20261117` | seed of the inputs |
+//! `--describe` prints what the build was compiled for. Each size is a multiple of 8 and at
+//! least 16 (the widest group of a structure-of-arrays loop is 8).
 //!
 //! For each loop and each size, every case is built (inputs laid out for its candidate), warmed
-//! up and calibrated (passes per sample); then the samples of all the timed cases of the loop
-//! are taken in turns, one sample of each case per round, the order shifted every round, so that
-//! a drift of the machine falls on every candidate alike. A sample is the time of its passes
-//! divided by the elements they computed.
+//! up and calibrated (passes per sample). Then the samples of the timed cases of the loop are
+//! taken in rounds, one sample of each case per round, in an order shuffled at every round from
+//! `--order-seed`; each sample is preceded by one untimed pass of its case, so that it starts
+//! from its own data in the caches whatever ran before. A sample is the time of its passes
+//! divided by the elements they computed. The statistics are the command's, over the samples
+//! of every launch.
 
 mod cases;
 mod data;
 mod exact;
 mod kernel;
+mod model;
 
-use cases::{CANDIDATES, Case, LOOPS, Provided, absent_reason, precisions};
+use cases::LOOPS;
+use data::Rng;
+use model::{Candidate, Case, Provided, Timed};
 use serde_json::{Value, json};
 use std::path::PathBuf;
 use std::process::ExitCode;
 use std::time::{Duration, Instant};
 
-const DEFAULT_SIZES: [usize; 4] = [16, 1024, 65_536, 1_048_576];
-const DEFAULT_SAMPLES: usize = 21;
-const DEFAULT_SAMPLE_MS: u64 = 20;
-const DEFAULT_WARMUP_MS: u64 = 300;
-const DEFAULT_SEED: u64 = 20_261_117;
-/// The least number of samples of a measure (the demand: median and interquartile range of at
-/// least ten samples).
-const LEAST_SAMPLES: usize = 10;
-/// The widest SIMD group of the loops: every size is a multiple of it.
+/// The widest group of elements a structure-of-arrays loop takes at once: every size is a
+/// multiple of it, and holds at least two groups.
 const WIDEST_GROUP: usize = 8;
 
 struct Params {
+    variant: String,
+    timed: Timed,
     sizes: Vec<usize>,
     samples: usize,
-    sample_ms: u64,
-    warmup_ms: u64,
+    sample: Duration,
+    warmup: Duration,
     seed: u64,
-    variant: String,
-    timed: String,
+    order_seed: u64,
     output: PathBuf,
-    trial: bool,
+    exactness: bool,
 }
 
-fn setting<T: std::str::FromStr>(name: &str, default: T) -> Result<T, String> {
-    match std::env::var(name) {
-        Err(_) => Ok(default),
-        Ok(value) => value
-            .trim()
-            .parse()
-            .map_err(|_| format!("{name}: cannot read '{value}'")),
-    }
+fn number<T: std::str::FromStr>(name: &str, text: &str) -> Result<T, String> {
+    text.trim()
+        .parse()
+        .map_err(|_| format!("{name}: cannot read '{text}'"))
 }
 
-fn params() -> Result<Params, String> {
-    let sizes = match std::env::var("T3DD_PREP_MATHS_SIZES") {
-        Err(_) => DEFAULT_SIZES.to_vec(),
-        Ok(list) => list
-            .split(',')
-            .map(|s| {
-                s.trim()
-                    .parse()
-                    .map_err(|_| format!("T3DD_PREP_MATHS_SIZES: cannot read '{s}'"))
-            })
-            .collect::<Result<_, _>>()?,
-    };
-    let mut p = Params {
-        sizes,
-        samples: setting("T3DD_PREP_MATHS_SAMPLES", DEFAULT_SAMPLES)?,
-        sample_ms: setting("T3DD_PREP_MATHS_SAMPLE_MS", DEFAULT_SAMPLE_MS)?,
-        warmup_ms: setting("T3DD_PREP_MATHS_WARMUP_MS", DEFAULT_WARMUP_MS)?,
-        seed: setting("T3DD_PREP_MATHS_SEED", DEFAULT_SEED)?,
-        variant: String::new(),
-        timed: "all".into(),
-        output: PathBuf::new(),
-        trial: false,
-    };
+/// The arguments, or `None` for `--describe`.
+fn params() -> Result<Option<Params>, String> {
     let mut args = std::env::args().skip(1);
+    let mut given: Vec<(String, String)> = Vec::new();
+    let mut exactness = false;
     while let Some(arg) = args.next() {
-        let mut value = || args.next().ok_or(format!("{arg} needs a value"));
         match arg.as_str() {
-            "--variant" => p.variant = value()?,
-            "--timed" => p.timed = value()?,
-            "--output" => p.output = value()?.into(),
-            "--trial" => p.trial = true,
+            "--describe" => return Ok(None),
+            "--exactness" => exactness = true,
+            "--variant" | "--timed" | "--sizes" | "--samples" | "--sample-ms" | "--warmup-ms"
+            | "--seed" | "--order-seed" | "--output" => {
+                let value = args.next().ok_or(format!("{arg} needs a value"))?;
+                given.push((arg, value));
+            }
             _ => {
                 return Err(format!(
                     "unknown argument '{arg}'; see the head of src/main.rs"
@@ -102,17 +79,22 @@ fn params() -> Result<Params, String> {
             }
         }
     }
-    if p.variant.is_empty() || p.output.as_os_str().is_empty() {
-        return Err("--variant and --output are required".into());
-    }
-    if !["all", "glam", "f32"].contains(&p.timed.as_str()) {
-        return Err(format!(
-            "--timed must be all, glam or f32, not '{}'",
-            p.timed
-        ));
-    }
-    if p.sizes.is_empty()
-        || p.sizes
+    let get = |name: &str| {
+        given
+            .iter()
+            .find(|(k, _)| k == name)
+            .map(|(_, v)| v.clone())
+            .ok_or(format!("{name} is required"))
+    };
+    let timed = get("--timed")?;
+    let mut sizes: Vec<usize> = get("--sizes")?
+        .split(',')
+        .map(|s| number("--sizes", s))
+        .collect::<Result<_, _>>()?;
+    sizes.sort_unstable();
+    sizes.dedup();
+    if sizes.is_empty()
+        || sizes
             .iter()
             .any(|n| *n < 2 * WIDEST_GROUP || n % WIDEST_GROUP != 0)
     {
@@ -121,16 +103,35 @@ fn params() -> Result<Params, String> {
             2 * WIDEST_GROUP
         ));
     }
-    if p.samples < 1 || (!p.trial && p.samples < LEAST_SAMPLES) {
-        return Err(format!("a measure takes at least {LEAST_SAMPLES} samples"));
+    let samples = number("--samples", &get("--samples")?)?;
+    let sample_ms: u64 = number("--sample-ms", &get("--sample-ms")?)?;
+    let warmup_ms: u64 = number("--warmup-ms", &get("--warmup-ms")?)?;
+    if samples == 0 || sample_ms == 0 || warmup_ms == 0 {
+        return Err("--samples, --sample-ms and --warmup-ms must be at least 1".into());
     }
-    p.sizes.sort_unstable();
-    p.sizes.dedup();
-    Ok(p)
+    Ok(Some(Params {
+        variant: get("--variant")?,
+        timed: Timed::parse(&timed).ok_or(format!("--timed: unknown '{timed}'"))?,
+        sizes,
+        samples,
+        sample: Duration::from_millis(sample_ms),
+        warmup: Duration::from_millis(warmup_ms),
+        seed: number("--seed", &get("--seed")?)?,
+        order_seed: number("--order-seed", &get("--order-seed")?)?,
+        output: get("--output")?.into(),
+        exactness,
+    }))
 }
 
 fn main() -> ExitCode {
-    match run() {
+    let outcome = params().and_then(|p| match p {
+        None => {
+            println!("{}", compiled());
+            Ok(true)
+        }
+        Some(p) => run(&p),
+    });
+    match outcome {
         Ok(true) => ExitCode::SUCCESS,
         Ok(false) => {
             eprintln!(
@@ -145,78 +146,58 @@ fn main() -> ExitCode {
     }
 }
 
-fn timed_here(case: &Case, timed: &str) -> bool {
-    !case.reference_only
-        && match timed {
-            "glam" => case.candidate == cases::GLAM,
-            "f32" => case.precision == "f32",
-            _ => true,
-        }
-}
-
 /// What the bench learns of one case over every size.
 struct Record {
     id: String,
-    op: &'static str,
-    precision: &'static str,
-    candidate: &'static str,
+    case_meta: Value,
     reference_only: bool,
-    meta: Value,
+    precision: model::Precision,
+    candidate: Candidate,
     timings: Vec<Value>,
     exactness: Vec<Value>,
     check_failed: Vec<usize>,
 }
 
-impl Record {
-    fn new(case: &Case, timed: &str) -> Self {
-        Record {
-            id: case.id(),
-            op: case.op,
-            precision: case.precision,
-            candidate: case.candidate,
-            reference_only: case.reference_only,
-            meta: meta(case, timed),
-            timings: Vec::new(),
-            exactness: Vec::new(),
-            check_failed: Vec::new(),
-        }
-    }
-}
-
-fn run() -> Result<bool, String> {
-    let p = params()?;
+fn run(p: &Params) -> Result<bool, String> {
     let largest = p.sizes.iter().copied().max().unwrap_or(0);
     let mut records: Vec<Record> = Vec::new();
-    for (name, build) in LOOPS {
+    let mut coverage = Vec::new();
+    for lp in &LOOPS {
         // A loop's builder gives the same cases in the same order at every size: the records
         // of the loop are those of its first size, read by index afterwards.
         let first = records.len();
         for &n in &p.sizes {
-            eprintln!("prep-maths-kernels {}: {name}, n = {n}", p.variant);
-            let mut cases = build(n, p.seed);
+            eprintln!("prep-maths-kernels {}: {}, n = {n}", p.variant, lp.name);
+            let mut cases = (lp.build)(n, p.seed);
             if records.len() == first {
-                records.extend(cases.iter().map(|case| Record::new(case, &p.timed)));
+                records.extend(cases.iter().map(|case| Record {
+                    id: case.id(),
+                    case_meta: meta(case, p.timed),
+                    reference_only: case.reference_only,
+                    precision: case.precision,
+                    candidate: case.candidate,
+                    timings: Vec::new(),
+                    exactness: Vec::new(),
+                    check_failed: Vec::new(),
+                }));
             }
             let loop_records = &mut records[first..];
             if loop_records.len() != cases.len()
                 || loop_records.iter().zip(&cases).any(|(r, c)| r.id != c.id())
             {
                 return Err(format!(
-                    "{name}: the cases at n = {n} differ from the first size"
+                    "{}: the cases at n = {n} differ from the first size",
+                    lp.name
                 ));
             }
-            let timed: Vec<usize> = (0..cases.len())
-                .filter(|&i| timed_here(&cases[i], &p.timed))
-                .collect();
-            let mut timings = measure(&mut cases, &timed, n, &p);
+            let mut timings = measure(&mut cases, n, lp.name, p);
             for (case, timing) in cases.iter_mut().zip(&timings) {
                 if timing.is_none() {
                     case.kernel.run(1);
                 }
             }
-            let exactness = if n == largest {
-                let values: Vec<Vec<f64>> = cases.iter().map(|c| c.kernel.values()).collect();
-                exact::exactness(&cases, &values)
+            let exactness = if p.exactness && n == largest {
+                exact::exactness(lp, &cases)
             } else {
                 vec![Vec::new(); cases.len()]
             };
@@ -233,24 +214,25 @@ fn run() -> Result<bool, String> {
                 }
             }
         }
+        coverage.extend(loop_coverage(lp, &records[first..])?);
     }
     let passed = records.iter().all(|r| r.check_failed.is_empty());
     let result = json!({
         "variant": p.variant,
-        "trial": p.trial,
         "compiled": compiled(),
         "params": {
             "sizes": p.sizes,
             "samples": p.samples,
-            "sample_ms": p.sample_ms,
-            "warmup_ms": p.warmup_ms,
+            "sample_ms": p.sample.as_millis() as u64,
+            "warmup_ms": p.warmup.as_millis() as u64,
             "seed": p.seed,
-            "timed": p.timed,
-            "exactness_measured_at": largest,
+            "order_seed": p.order_seed,
+            "timed": p.timed.name(),
+            "exactness_measured_at": if p.exactness { Some(largest) } else { None },
         },
-        "coverage": coverage(&records),
+        "coverage": coverage,
         "cases": records.into_iter().map(|r| {
-            let mut out = r.meta;
+            let mut out = r.case_meta;
             out["id"] = json!(r.id);
             out["timings"] = json!(r.timings);
             out["exactness"] = json!(r.exactness);
@@ -265,53 +247,71 @@ fn run() -> Result<bool, String> {
 
 fn provided(case: &Case) -> Value {
     match case.provided {
-        Provided::Offered => json!({ "how": "offered by the library" }),
-        Provided::Reference(lines) => {
-            json!({ "how": "reference loop written with the library's operations", "lines": lines })
+        Provided::Offered => json!({ "how": "offered by the library, one call per element" }),
+        Provided::OfferedBatch => {
+            json!({ "how": "offered by the library, one call per pass over whole buffers" })
         }
+        Provided::Reference(lines) => json!({
+            "how": "reference loop written with the library's operations",
+            "lines": lines,
+        }),
     }
 }
 
-fn meta(case: &Case, timed: &str) -> Value {
+fn meta(case: &Case, timed: Timed) -> Value {
     json!({
         "op": case.op,
-        "precision": case.precision,
-        "candidate": case.candidate,
+        "precision": case.precision.name(),
+        "candidate": case.candidate.name(),
         "form": case.form,
-        "layout": if case.soa() { "structure of arrays" } else { "one element after another" },
+        "layout": case.layout.name(),
         "provided": provided(case),
         "reference_only": case.reference_only,
-        "timed_in_this_build": timed_here(case, timed),
+        "timed_in_this_build": timed.times(case),
     })
 }
 
-/// For each loop, precision and candidate: the forms the bench measures, or why there is none.
-fn coverage(records: &[Record]) -> Vec<Value> {
+/// For each precision and candidate of `lp`: the forms the bench measures, or why there is
+/// none. A cell with neither is an error: a case or a reason was forgotten.
+fn loop_coverage(lp: &model::Loop, records: &[Record]) -> Result<Vec<Value>, String> {
     let mut table = Vec::new();
-    for (op, _) in LOOPS {
-        for &precision in precisions(op) {
-            for candidate in CANDIDATES {
-                let forms: Vec<Value> = records
-                    .iter()
-                    .filter(|r| {
-                        r.op == op
-                            && r.precision == precision
-                            && r.candidate == candidate
-                            && !r.reference_only
-                    })
-                    .map(|r| json!({ "form": r.meta["form"], "provided": r.meta["provided"] }))
-                    .collect();
-                let mut cell = json!({ "op": op, "precision": precision, "candidate": candidate });
-                if forms.is_empty() {
-                    cell["absent"] = json!(absent_reason(op, precision, candidate));
-                } else {
-                    cell["forms"] = json!(forms);
+    for &precision in lp.precisions {
+        for candidate in Candidate::ALL {
+            let forms: Vec<Value> = records
+                .iter()
+                .filter(|r| {
+                    r.precision == precision && r.candidate == candidate && !r.reference_only
+                })
+                .map(
+                    |r| json!({ "form": r.case_meta["form"], "provided": r.case_meta["provided"] }),
+                )
+                .collect();
+            let mut cell = json!({
+                "op": lp.name,
+                "precision": precision.name(),
+                "candidate": candidate.name(),
+            });
+            match (forms.is_empty(), lp.absent_reason(precision, candidate)) {
+                (false, None) => cell["forms"] = json!(forms),
+                (true, Some(reason)) => cell["absent"] = json!(reason),
+                (empty, _) => {
+                    return Err(format!(
+                        "{} {} {}: {}",
+                        lp.name,
+                        precision.name(),
+                        candidate.name(),
+                        if empty {
+                            "neither a case nor a reason"
+                        } else {
+                            "both a case and a reason"
+                        }
+                    ));
                 }
-                table.push(cell);
             }
+            table.push(cell);
         }
     }
-    table
+    Ok(table)
 }
 
 /// The CPU features this build was compiled for, and its options: proof of the level asked for.
@@ -329,64 +329,71 @@ fn compiled() -> Value {
     })
 }
 
-/// Passes per sample: the warm-up runs batches of passes, doubling, until its duration is spent;
-/// a sample then runs as many passes as fill its least duration at the warm-up's pace.
+/// Passes per sample. The warm-up runs batches of passes, doubling, each batch cut so that it
+/// ends near the end of the warm-up at the pace measured so far: the warm-up lasts its setting
+/// plus at most one pass. It goes on while the clock has not moved. A sample then runs as many
+/// passes as fill its least duration at the warm-up's pace.
 fn calibrate(kernel: &mut dyn kernel::Kernel, warmup: Duration, sample: Duration) -> u64 {
     let start = Instant::now();
     let (mut done, mut batch) = (0u64, 1u64);
     loop {
         kernel.run(batch);
         done += batch;
-        if start.elapsed() >= warmup {
+        let elapsed = start.elapsed();
+        if elapsed >= warmup && !elapsed.is_zero() {
             break;
         }
-        batch = batch.saturating_mul(2);
+        let per_pass = elapsed.as_secs_f64() / done as f64;
+        let room = (warmup.saturating_sub(elapsed)).as_secs_f64();
+        let fits = if per_pass > 0.0 {
+            (room / per_pass) as u64
+        } else {
+            u64::MAX
+        };
+        batch = batch.saturating_mul(2).min(fits).max(1);
     }
     let per_pass = start.elapsed().as_secs_f64() / done as f64;
     (sample.as_secs_f64() / per_pass).ceil().max(1.0) as u64
 }
 
-/// The timings of the cases `timed`, indexed by case: `None` for a case not timed here.
-fn measure(cases: &mut [Case], timed: &[usize], n: usize, p: &Params) -> Vec<Option<Value>> {
-    let (warmup, sample) = (
-        Duration::from_millis(p.warmup_ms),
-        Duration::from_millis(p.sample_ms),
-    );
+/// The samples of the timed cases, indexed by case: `None` for a case not timed here.
+fn measure(cases: &mut [Case], n: usize, name: &str, p: &Params) -> Vec<Option<Value>> {
+    let timed: Vec<usize> = (0..cases.len())
+        .filter(|&i| p.timed.times(&cases[i]))
+        .collect();
     let passes: Vec<u64> = timed
         .iter()
-        .map(|&i| calibrate(cases[i].kernel.as_mut(), warmup, sample))
+        .map(|&i| calibrate(cases[i].kernel.as_mut(), p.warmup, p.sample))
         .collect();
     let mut samples: Vec<Vec<f64>> = timed
         .iter()
         .map(|_| Vec::with_capacity(p.samples))
         .collect();
-    for round in 0..p.samples {
-        for j in 0..timed.len() {
-            let k = (j + round) % timed.len();
+    let mut order: Vec<usize> = (0..timed.len()).collect();
+    let mut shuffle = Rng::new(p.order_seed, &format!("order {name} {n}"));
+    for _ in 0..p.samples {
+        for k in (1..order.len()).rev() {
+            order.swap(k, shuffle.below(k + 1));
+        }
+        for &k in &order {
+            let kernel = cases[timed[k]].kernel.as_mut();
+            kernel.run(1);
             let start = Instant::now();
-            cases[timed[k]].kernel.run(passes[k]);
+            kernel.run(passes[k]);
             let elapsed = start.elapsed().as_nanos() as f64;
             samples[k].push(elapsed / (passes[k] as f64 * n as f64));
         }
     }
     let mut timings = vec![None; cases.len()];
-    for ((&i, mut s), passes) in timed.iter().zip(samples).zip(passes) {
-        let raw = s.clone();
-        s.sort_by(f64::total_cmp);
-        let (q1, median, q3) = (quantile(&s, 0.25), quantile(&s, 0.5), quantile(&s, 0.75));
+    for ((&i, s), passes) in timed.iter().zip(samples).zip(passes) {
+        let (read, written) = cases[i].kernel.bytes();
         timings[i] = Some(json!({
             "n": n,
             "passes_per_sample": passes,
-            "ns_per_element": { "median": median, "q1": q1, "q3": q3, "iqr": q3 - q1 },
-            "samples_ns_per_element": raw,
+            "bytes_read_per_pass": read,
+            "bytes_written_per_pass": written,
+            "samples_ns_per_element": s,
         }));
     }
     timings
-}
-
-/// The `q` quantile of sorted values, interpolated between the two nearest ranks.
-fn quantile(sorted: &[f64], q: f64) -> f64 {
-    let at = q * (sorted.len().saturating_sub(1)) as f64;
-    let (low, high) = (at.floor() as usize, at.ceil() as usize);
-    sorted[low] + (sorted[high] - sorted[low]) * (at - at.floor())
 }

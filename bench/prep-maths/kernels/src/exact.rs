@@ -6,72 +6,213 @@
 //! - A single-precision case is compared to the double-precision result of trillion3d-math
 //!   rounded to `f32` (of glam when trillion3d-math has no such loop): share of elements
 //!   identical to the bit, largest relative error of an element.
+//! - M9 (`f64` to `f32`) is compared to trillion3d-math to the bit, in ULP of `f32`.
 //! - A loop that decides (M6, M7) is compared decision by decision.
 //! - A structure-of-arrays case is compared besides to the first glam case of its precision,
 //!   its scalar form.
+//!
+//! Only the references are flattened; a case's outputs are read element by element.
 
-use crate::cases::{Case, GLAM, T3D, decides, item_len};
 use crate::data::single;
+use crate::kernel::values;
+use crate::model::{Candidate, Case, Layout, Loop, Precision};
 use serde_json::{Value, json};
+use std::collections::HashMap;
 
-/// The exactness measures of every case, in the order of `cases`; `values` are their outputs.
-pub fn exactness(cases: &[Case], values: &[Vec<f64>]) -> Vec<Vec<Value>> {
-    let find = |op: &str, precision: &str, candidate: &str| {
+/// How a case is compared to a reference.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum Kind {
+    /// To the bit, gaps in ULP of `f32` when `single`, of `f64` otherwise.
+    Bits { single: bool },
+    /// Against the reference rounded to `f32`.
+    Rounded,
+    /// Decision by decision.
+    Decisions,
+}
+
+/// The most numbers an element's output holds (a 4×4 matrix is read as its 12 meaningful
+/// ones): the size of the buffer a comparison reads an element into.
+const MAX_ITEM: usize = 16;
+
+/// The exactness measures of every case of `lp`, in the order of `cases`.
+pub fn exactness(lp: &Loop, cases: &[Case]) -> Vec<Vec<Value>> {
+    let find = |precision: Precision, candidate: Candidate| {
         cases
             .iter()
-            .position(|c| c.op == op && c.precision == precision && c.candidate == candidate)
+            .position(|c| c.precision == precision && c.candidate == candidate)
     };
-    let bits_f64: Measure = |a, r, item| bits(a, r, item, false);
-    let bits_f32: Measure = |a, r, item| bits(a, r, item, true);
-    cases
+    let plan: Vec<Vec<(usize, Kind)>> = cases
         .iter()
         .enumerate()
         .map(|(i, case)| {
-            let (op, item) = (case.op, item_len(case.op));
-            let mut found = Vec::new();
-            let mut against = |reference: Option<usize>, how: Measure| {
-                if let Some(r) = reference.filter(|&r| r != i) {
-                    let (a, b) = (&values[i], &values[r]);
-                    let mut measure = if a.len() == b.len() {
-                        how(a, b, item)
-                    } else {
-                        json!({ "error": format!("{} outputs against {}", a.len(), b.len()) })
-                    };
-                    measure["against"] = json!(cases[r].id());
-                    found.push(measure);
-                }
-            };
-            if decides(op) {
-                against(find(op, "f64", T3D), decisions);
+            let mut wanted = Vec::new();
+            let t3d_f64 = find(Precision::F64, Candidate::Trillion3d);
+            let main = if lp.decides {
+                t3d_f64.map(|r| (r, Kind::Decisions))
             } else {
                 match case.precision {
-                    "f64" if case.candidate != T3D => against(find(op, "f64", T3D), bits_f64),
-                    "f32" => against(
-                        find(op, "f64", T3D).or(find(op, "f64", GLAM)),
-                        relative_to_rounded,
-                    ),
-                    "f64-to-f32" if case.candidate != T3D => {
-                        against(find(op, case.precision, T3D), bits_f32)
-                    }
-                    _ => {}
+                    Precision::F64 => t3d_f64.map(|r| (r, Kind::Bits { single: false })),
+                    Precision::F32 => t3d_f64
+                        .or(find(Precision::F64, Candidate::Glam))
+                        .map(|r| (r, Kind::Rounded)),
+                    Precision::F64ToF32 => find(Precision::F64ToF32, Candidate::Trillion3d)
+                        .map(|r| (r, Kind::Bits { single: true })),
                 }
+            };
+            wanted.extend(main);
+            if case.layout == Layout::Soa {
+                let kind = match (lp.decides, case.precision) {
+                    (true, _) => Kind::Decisions,
+                    (false, precision) => Kind::Bits {
+                        single: precision.single_output(),
+                    },
+                };
+                wanted.extend(find(case.precision, Candidate::Glam).map(|r| (r, kind)));
             }
-            if case.soa() {
-                let scalar = find(op, case.precision, GLAM);
-                match (decides(op), case.precision) {
-                    (true, _) => against(scalar, decisions),
-                    (false, "f64") => against(scalar, bits_f64),
-                    _ => against(scalar, bits_f32),
-                }
-            }
-            found
+            wanted.retain(|(r, _)| *r != i);
+            wanted
+        })
+        .collect();
+    let mut references: HashMap<usize, Vec<f64>> = HashMap::new();
+    for &(r, _) in plan.iter().flatten() {
+        references
+            .entry(r)
+            .or_insert_with(|| values(cases[r].kernel.as_ref()));
+    }
+    plan.iter()
+        .zip(cases)
+        .map(|(wanted, case)| {
+            wanted
+                .iter()
+                .map(|&(r, kind)| {
+                    let reference = &references[&r];
+                    let mut tally = Tally::new(kind, lp.item_len);
+                    case.kernel
+                        .visit(&mut |numbers| tally.feed(numbers, reference));
+                    let mut measure = tally.finish(reference.len());
+                    measure["against"] = json!(cases[r].id());
+                    measure
+                })
+                .collect()
         })
         .collect()
 }
 
-/// A comparison of a case's outputs `a` with a reference's `r`, of the same length, `item`
-/// numbers per element.
-type Measure = fn(&[f64], &[f64], usize) -> Value;
+/// A comparison accumulated element by element.
+struct Tally {
+    kind: Kind,
+    item: usize,
+    /// Numbers of the reference consumed.
+    at: usize,
+    elements: usize,
+    identical: usize,
+    agreeing: usize,
+    positives: usize,
+    max_ulp: Option<u64>,
+    worst_relative: Option<f64>,
+    misaligned: bool,
+}
+
+impl Tally {
+    fn new(kind: Kind, item: usize) -> Self {
+        Tally {
+            kind,
+            item,
+            at: 0,
+            elements: 0,
+            identical: 0,
+            agreeing: 0,
+            positives: 0,
+            max_ulp: Some(0),
+            worst_relative: Some(0.0),
+            misaligned: false,
+        }
+    }
+
+    /// The numbers of one output (one element or several), against the reference from where
+    /// the last one stopped.
+    fn feed(&mut self, numbers: &[f64], reference: &[f64]) {
+        if self.item > MAX_ITEM || !numbers.len().is_multiple_of(self.item) {
+            self.misaligned = true;
+            return;
+        }
+        let mut buffer = [0.0f64; MAX_ITEM];
+        for element in numbers.chunks(self.item) {
+            let Some(found) = reference.get(self.at..self.at + self.item) else {
+                self.misaligned = true;
+                return;
+            };
+            self.at += self.item;
+            self.elements += 1;
+            let rounded = self.kind == Kind::Rounded;
+            let expected = &mut buffer[..self.item];
+            for (e, q) in expected.iter_mut().zip(found) {
+                *e = if rounded { single(*q) } else { *q };
+            }
+            let expected = &*expected;
+            if same_bits(element, expected) {
+                self.identical += 1;
+            }
+            match self.kind {
+                Kind::Decisions => {
+                    self.agreeing += usize::from(element == expected);
+                    self.positives += expected.iter().filter(|v| **v == 1.0).count();
+                }
+                Kind::Bits { single } => {
+                    for (x, y) in element.iter().zip(expected) {
+                        self.max_ulp = self
+                            .max_ulp
+                            .zip(ulps(*x, *y, single))
+                            .map(|(a, b)| a.max(b));
+                    }
+                    self.relative(element, expected);
+                }
+                Kind::Rounded => self.relative(element, expected),
+            }
+        }
+    }
+
+    fn relative(&mut self, element: &[f64], expected: &[f64]) {
+        self.worst_relative = self
+            .worst_relative
+            .zip(element_relative(element, expected))
+            .map(|(a, b)| a.max(b));
+    }
+
+    fn finish(self, reference_len: usize) -> Value {
+        if self.misaligned || self.at != reference_len {
+            return json!({
+                "error": format!("{} numbers read against {reference_len}", self.at),
+            });
+        }
+        let share = |count: usize| count as f64 / self.elements.max(1) as f64;
+        match self.kind {
+            Kind::Decisions => json!({
+                "measure": "decisions",
+                "elements": self.elements,
+                "agreeing_share": share(self.agreeing),
+                "positive_share_of_reference": share(self.positives),
+            }),
+            Kind::Bits { single } => json!({
+                "measure": if single { "bits, f32" } else { "bits, f64" },
+                "elements": self.elements,
+                "identical_share": share(self.identical),
+                "max_ulp": self.max_ulp,
+                "max_relative_error": self.worst_relative,
+            }),
+            Kind::Rounded => json!({
+                "measure": "relative error against the reference rounded to f32",
+                "elements": self.elements,
+                "identical_share": share(self.identical),
+                "max_relative_error": self.worst_relative,
+            }),
+        }
+    }
+}
+
+fn same_bits(a: &[f64], b: &[f64]) -> bool {
+    a.len() == b.len() && a.iter().zip(b).all(|(x, y)| x.to_bits() == y.to_bits())
+}
 
 /// Units in the last place between `a` and `b`, read in single precision when `single` is
 /// set; `None` when one is not finite and they differ.
@@ -92,75 +233,77 @@ fn ulps(a: f64, b: f64, single: bool) -> Option<u64> {
     Some(key(a).abs_diff(key(b)))
 }
 
-/// The reference as it is.
-fn exactly(value: f64) -> f64 {
-    value
-}
-
-/// The share of elements of `a` identical to the bit to those of `r`, each number of `r` read
-/// through `reference`.
-fn identical_share(a: &[f64], r: &[f64], item: usize, reference: fn(f64) -> f64) -> f64 {
-    let items = a.chunks(item).zip(r.chunks(item));
-    let same = items
-        .filter(|(x, y)| {
-            x.iter()
-                .zip(*y)
-                .all(|(p, q)| p.to_bits() == reference(*q).to_bits())
-        })
-        .count();
-    same as f64 / (a.len() / item).max(1) as f64
-}
-
-fn bits(a: &[f64], r: &[f64], item: usize, single: bool) -> Value {
-    let max_ulp = a.iter().zip(r).try_fold(0, |worst, (x, y)| {
-        ulps(*x, *y, single).map(|g| g.max(worst))
-    });
-    json!({
-        "measure": if single { "bits, f32" } else { "bits, f64" },
-        "elements": a.len() / item,
-        "identical_share": identical_share(a, r, item, exactly),
-        "max_ulp": max_ulp,
-        "max_relative_error": worst_relative(a, r, item, exactly),
-    })
-}
-
-/// The largest relative error of an element: its largest gap over the largest magnitude of the
+/// The relative error of an element: its largest gap over the largest magnitude of the
 /// reference element, so that a component near zero does not inflate it (as it does a gap in
-/// ULP); each number of `r` read through `reference`. `None` when an error is not finite.
-fn worst_relative(a: &[f64], r: &[f64], item: usize, reference: fn(f64) -> f64) -> Option<f64> {
-    let mut worst = 0.0f64;
-    for (x, y) in a.chunks(item).zip(r.chunks(item)) {
-        let gap = x
-            .iter()
-            .zip(y)
-            .map(|(p, q)| (p - reference(*q)).abs())
-            .fold(0.0, f64::max);
-        let scale = y.iter().map(|q| reference(*q).abs()).fold(0.0, f64::max);
-        let error = if gap == 0.0 { 0.0 } else { gap / scale };
-        if !error.is_finite() {
-            return None;
-        }
-        worst = worst.max(error);
+/// ULP). `None` when a number of either is NaN, or the error is not finite.
+fn element_relative(element: &[f64], expected: &[f64]) -> Option<f64> {
+    if element.iter().chain(expected).any(|v| v.is_nan()) {
+        return None;
     }
-    Some(worst)
+    let gap = element
+        .iter()
+        .zip(expected)
+        .map(|(p, q)| (p - q).abs())
+        .fold(0.0, f64::max);
+    let scale = expected.iter().map(|q| q.abs()).fold(0.0, f64::max);
+    let error = if gap == 0.0 { 0.0 } else { gap / scale };
+    error.is_finite().then_some(error)
 }
 
-/// Against the reference rounded to `f32`, rounded as it is read: no copy of it is made.
-fn relative_to_rounded(a: &[f64], r: &[f64], item: usize) -> Value {
-    json!({
-        "measure": "relative error against the reference rounded to f32",
-        "elements": a.len() / item,
-        "identical_share": identical_share(a, r, item, single),
-        "max_relative_error": worst_relative(a, r, item, single),
-    })
-}
+#[cfg(test)]
+mod tests {
+    use super::*;
 
-fn decisions(a: &[f64], r: &[f64], _item: usize) -> Value {
-    let agree = a.iter().zip(r).filter(|(x, y)| x == y).count();
-    json!({
-        "measure": "decisions",
-        "elements": a.len(),
-        "agreeing_share": agree as f64 / a.len().max(1) as f64,
-        "positive_share_of_reference": r.iter().filter(|v| **v == 1.0).count() as f64 / r.len().max(1) as f64,
-    })
+    #[test]
+    fn ulps_of_zeros_exponents_signs_and_nan() {
+        assert_eq!(ulps(0.0, -0.0, false), Some(0));
+        assert_eq!(ulps(0.0, -0.0, true), Some(0));
+        // Across a change of exponent: 1 and the float just below it.
+        assert_eq!(ulps(1.0, 1.0 - f64::EPSILON / 2.0, false), Some(1));
+        assert_eq!(
+            ulps(1.0, f64::from(1.0f32 - f32::EPSILON / 2.0), true),
+            Some(1)
+        );
+        // Opposite signs: the smallest subnormals on each side of zero.
+        let tiny = f64::from_bits(1);
+        assert_eq!(ulps(tiny, -tiny, false), Some(2));
+        assert_eq!(ulps(f64::NAN, 1.0, false), None);
+        assert_eq!(ulps(f64::NAN, f64::NAN, false), Some(0));
+    }
+
+    #[test]
+    fn a_nan_is_never_an_exact_result() {
+        assert_eq!(element_relative(&[f64::NAN, 1.0], &[1.0, 1.0]), None);
+        assert_eq!(element_relative(&[1.0, 1.0], &[f64::NAN, 1.0]), None);
+        assert_eq!(element_relative(&[1.0, 2.0], &[1.0, 2.0]), Some(0.0));
+        assert_eq!(element_relative(&[1.0, 2.5], &[1.0, 2.0]), Some(0.25));
+        assert_eq!(element_relative(&[1.0], &[0.0]), None);
+    }
+
+    #[test]
+    fn the_identical_share_counts_whole_elements() {
+        let mut tally = Tally::new(Kind::Bits { single: false }, 2);
+        let reference = [1.0, 2.0, 3.0, 4.0];
+        tally.feed(&[1.0, 2.0], &reference);
+        tally.feed(&[3.0, 4.5], &reference);
+        let measure = tally.finish(reference.len());
+        assert_eq!(measure["identical_share"], json!(0.5));
+        assert_eq!(measure["elements"], json!(2));
+    }
+
+    #[test]
+    fn a_short_output_is_an_error_not_a_measure() {
+        let mut tally = Tally::new(Kind::Rounded, 1);
+        tally.feed(&[1.0], &[1.0, 2.0]);
+        assert!(tally.finish(2).get("error").is_some());
+    }
+
+    #[test]
+    fn decisions_count_agreements() {
+        let mut tally = Tally::new(Kind::Decisions, 1);
+        tally.feed(&[1.0, 0.0, 1.0, 1.0], &[1.0, 0.0, 0.0, 1.0]);
+        let measure = tally.finish(4);
+        assert_eq!(measure["agreeing_share"], json!(0.75));
+        assert_eq!(measure["positive_share_of_reference"], json!(0.5));
+    }
 }

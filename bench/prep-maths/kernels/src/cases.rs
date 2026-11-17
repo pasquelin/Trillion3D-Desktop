@@ -1,66 +1,224 @@
 //! The loops M1 to M11 of the demand, one description per loop and per candidate.
 //!
-//! Where a candidate offers the operation, the loop calls it. Where it does not, the bench
-//! writes the shortest loop with the candidate's own operations (`reference_*` and the SoA
-//! closures), the same for every candidate, and says how many lines it takes (`Provided`).
-//! No maths of the bench's own fills a missing operation: the cell is left out, and
-//! [`absent_reason`] says why.
+//! Where a candidate offers the operation, the loop calls it. Where it does not but offers, in
+//! that precision, the operations the loop is made of, the bench writes the shortest loop with
+//! them (`reference_*` and the closures), and says in how many lines (`Provided::Reference`).
+//! Otherwise the cell is left out, and the loop's `absent` table says why: no maths of the
+//! bench's own fills a missing operation.
+//!
+//! Every candidate of a loop reads the same values and does the same work: the inputs are laid
+//! out before any timing, in the candidate's types, with no padding added by a tuple of the
+//! bench (two arrays where a tuple would pad); the constants of a structure-of-arrays loop are
+//! built before it.
 
-use crate::data::{Affine, RAY_LIMIT, RayBoxes, Rng, Trs, frustum};
-use crate::kernel::{Affine16, Kernel, Lanes, Mask, Soa, affine_view, batch, map, plain_view};
-use Provided::{Offered, Reference};
+use crate::data::{Affine, RAY_LIMIT, RayBoxes, Rng, Trs, frustum, unit64};
+use crate::kernel::{
+    Affine16, Kernel, Lanes, Mask, Soa, affine_view, batch, map, map2, plain_view,
+};
+use crate::model::{Candidate, Case, Layout, Loop, Precision, Provided};
+use Candidate::{Glam, Trillion3d, Ultraviolet, Wide};
+use Layout::{OneByOne, Soa as SoaLayout};
+use Precision::{F32, F64, F64ToF32};
+use Provided::{Offered, OfferedBatch, Reference};
 use glam::{Affine3A, DAffine3, DMat4, DQuat, DVec3, Mat4, Quat, Vec3, Vec3A, Vec4};
-use std::ops::{Add, Mul};
+use std::ops::{Add, Div, Mul};
 use trillion3d_math::geometry::{box_transform, ray_box};
 use trillion3d_math::{matrix, quaternion, vector::vec3, vector::vecn};
 use wide::{f32x4, f32x8, f64x2, f64x4};
 use wide_for_ultraviolet::CmpGe;
 
-pub const GLAM: &str = "glam";
-pub const T3D: &str = "trillion3d-math";
-pub const WIDE: &str = "wide";
-pub const UV: &str = "ultraviolet";
-pub const CANDIDATES: [&str; 4] = [GLAM, T3D, WIDE, UV];
+const BOTH: &[Precision] = &[F32, F64];
+const NOT_ASKED_WIDE: &str = "not requested by the demand; wide offers lanes only (no vector, \
+     matrix or quaternion type): a reference loop would have to be written";
+const NOT_ASKED_UV: &str = "not requested by the demand; not checked whether ultraviolet offers it";
+const T3D_NO_F32_MIN_MAX: &str = "offered in f64 only, and the library has no f32 min or max \
+     (its Real trait has none) to write it";
+const T3D_SLERP_F64_ONLY: &str = "no slerp as such in any precision: its parts (slerp_arc, \
+     slerp_weights, on fdlibm's arc cosine and sine) are f64 only";
 
-/// How the candidate gives the loop's operation.
-#[derive(Clone, Copy)]
-pub enum Provided {
-    /// One call of the library per element.
-    Offered,
-    /// A loop written by the bench with the library's operations: the lines of its body per
-    /// element (helper functions included), as rustfmt writes them.
-    Reference(u32),
-}
-
-/// One loop of one candidate.
-pub struct Case {
-    pub op: &'static str,
-    pub precision: &'static str,
-    pub candidate: &'static str,
-    pub form: &'static str,
-    pub provided: Provided,
-    /// Computed once, untimed, to serve as the reference of an exactness measure.
-    pub reference_only: bool,
-    pub kernel: Box<dyn Kernel>,
-}
-
-impl Case {
-    pub fn id(&self) -> String {
-        format!(
-            "{}/{}/{}/{}",
-            self.op, self.precision, self.candidate, self.form
-        )
-    }
-
-    /// Whether the elements are laid out by structure of arrays.
-    pub fn soa(&self) -> bool {
-        self.candidate == WIDE || self.candidate == UV
-    }
-}
+/// The loops, in the order of the demand, with every fact the bench uses about each.
+pub const LOOPS: [Loop; 12] = [
+    Loop {
+        name: "M1",
+        item_len: 3,
+        decides: false,
+        precisions: BOTH,
+        build: m1,
+        absent: &[(
+            F64,
+            Ultraviolet,
+            "not requested by the demand (ultraviolet has DVec3x2 and DVec3x4)",
+        )],
+    },
+    Loop {
+        name: "M2",
+        item_len: 12,
+        decides: false,
+        precisions: BOTH,
+        build: m2,
+        absent: &[
+            (F32, Wide, NOT_ASKED_WIDE),
+            (F32, Ultraviolet, NOT_ASKED_UV),
+            (F64, Wide, NOT_ASKED_WIDE),
+            (F64, Ultraviolet, NOT_ASKED_UV),
+        ],
+    },
+    Loop {
+        name: "M3",
+        item_len: 12,
+        decides: false,
+        precisions: BOTH,
+        build: m3,
+        absent: &[
+            (
+                F32,
+                Trillion3d,
+                "compose_trs is f64 only; in f32 the library offers rotation_matrix and \
+                 scaling but no translation: composing them would be writing compose_trs again",
+            ),
+            (F32, Wide, NOT_ASKED_WIDE),
+            (F32, Ultraviolet, NOT_ASKED_UV),
+            (F64, Wide, NOT_ASKED_WIDE),
+            (F64, Ultraviolet, NOT_ASKED_UV),
+        ],
+    },
+    Loop {
+        name: "M4-rotate",
+        item_len: 3,
+        decides: false,
+        precisions: BOTH,
+        build: m4_rotate,
+        absent: &[
+            (F32, Wide, NOT_ASKED_WIDE),
+            (F64, Wide, NOT_ASKED_WIDE),
+            (F64, Ultraviolet, NOT_ASKED_UV),
+        ],
+    },
+    Loop {
+        name: "M4-slerp",
+        item_len: 4,
+        decides: false,
+        precisions: BOTH,
+        build: m4_slerp,
+        absent: &[
+            (F32, Trillion3d, T3D_SLERP_F64_ONLY),
+            (F32, Wide, NOT_ASKED_WIDE),
+            (
+                F32,
+                Ultraviolet,
+                "offered (the Slerp trait for Rotor3x8), not measured: not requested by the demand",
+            ),
+            (F64, Wide, NOT_ASKED_WIDE),
+            (F64, Ultraviolet, NOT_ASKED_UV),
+        ],
+    },
+    Loop {
+        name: "M5",
+        item_len: 6,
+        decides: false,
+        precisions: BOTH,
+        build: m5,
+        absent: &[
+            (F32, Trillion3d, T3D_NO_F32_MIN_MAX),
+            (F32, Ultraviolet, NOT_ASKED_UV),
+            (F64, Wide, NOT_ASKED_WIDE),
+            (F64, Ultraviolet, NOT_ASKED_UV),
+        ],
+    },
+    Loop {
+        name: "M6",
+        item_len: 1,
+        decides: true,
+        precisions: BOTH,
+        build: m6,
+        absent: &[
+            (F32, Trillion3d, T3D_NO_F32_MIN_MAX),
+            (F32, Ultraviolet, NOT_ASKED_UV),
+            (F64, Wide, NOT_ASKED_WIDE),
+            (F64, Ultraviolet, NOT_ASKED_UV),
+        ],
+    },
+    Loop {
+        name: "M7",
+        item_len: 1,
+        decides: true,
+        precisions: &[F32],
+        build: m7,
+        absent: &[],
+    },
+    Loop {
+        name: "M8",
+        item_len: 3,
+        decides: false,
+        precisions: BOTH,
+        build: m8,
+        absent: &[
+            (
+                F32,
+                Ultraviolet,
+                "offered (Vec3x8::normalized), not measured: not requested by the demand",
+            ),
+            (F64, Ultraviolet, NOT_ASKED_UV),
+        ],
+    },
+    Loop {
+        name: "M9",
+        item_len: 3,
+        decides: false,
+        precisions: &[F64ToF32],
+        build: m9,
+        absent: &[(F64ToF32, Ultraviolet, NOT_ASKED_UV)],
+    },
+    Loop {
+        name: "M10",
+        item_len: 12,
+        decides: false,
+        precisions: BOTH,
+        build: m10,
+        absent: &[
+            (F32, Trillion3d, T3D_SLERP_F64_ONLY),
+            (F32, Wide, NOT_ASKED_WIDE),
+            (F32, Ultraviolet, NOT_ASKED_UV),
+            (F64, Wide, NOT_ASKED_WIDE),
+            (F64, Ultraviolet, NOT_ASKED_UV),
+        ],
+    },
+    Loop {
+        name: "M11",
+        item_len: 12,
+        decides: false,
+        precisions: BOTH,
+        build: m11,
+        absent: &[
+            (
+                F32,
+                Trillion3d,
+                "no inverse: matrix::linear offers determinants, the cofactor and \
+                 decompose_trs, not an inverse",
+            ),
+            (
+                F64,
+                Trillion3d,
+                "no inverse: matrix::linear offers determinants, the cofactor and \
+                 decompose_trs, not an inverse",
+            ),
+            (F32, Wide, NOT_ASKED_WIDE),
+            (
+                F32,
+                Ultraviolet,
+                "offered (Mat4x8::inversed, a general 4x4 inverse), not measured: not \
+                 requested by the demand",
+            ),
+            (F64, Wide, NOT_ASKED_WIDE),
+            (F64, Ultraviolet, NOT_ASKED_UV),
+        ],
+    },
+];
 
 fn case(
-    (op, precision): (&'static str, &'static str),
-    candidate: &'static str,
+    (op, precision): (&'static str, Precision),
+    candidate: Candidate,
+    layout: Layout,
     form: &'static str,
     provided: Provided,
     kernel: Box<dyn Kernel>,
@@ -69,74 +227,11 @@ fn case(
         op,
         precision,
         candidate,
+        layout,
         form,
         provided,
         reference_only: false,
         kernel,
-    }
-}
-
-/// A loop builder: the cases of one loop for `n` elements, inputs drawn from `seed`.
-pub type Builder = fn(usize, u64) -> Vec<Case>;
-
-/// The loops, in the order of the demand.
-pub const LOOPS: [(&str, Builder); 12] = [
-    ("M1", m1),
-    ("M2", m2),
-    ("M3", m3),
-    ("M4-rotate", m4_rotate),
-    ("M4-slerp", m4_slerp),
-    ("M5", m5),
-    ("M6", m6),
-    ("M7", m7),
-    ("M8", m8),
-    ("M9", m9),
-    ("M10", m10),
-    ("M11", m11),
-];
-
-/// Numbers of one element's output, in the canonical order.
-pub fn item_len(op: &str) -> usize {
-    match op {
-        "M1" | "M4-rotate" | "M8" | "M9" => 3,
-        "M4-slerp" => 4,
-        "M5" => 6,
-        "M6" | "M7" => 1,
-        _ => 12,
-    }
-}
-
-/// Whether the outputs of `op` are decisions (1 or 0), not numbers.
-pub fn decides(op: &str) -> bool {
-    op == "M6" || op == "M7"
-}
-
-/// The precisions a loop is measured in.
-pub fn precisions(op: &str) -> &'static [&'static str] {
-    match op {
-        "M7" => &["f32"],
-        "M9" => &["f64-to-f32"],
-        _ => &["f32", "f64"],
-    }
-}
-
-/// Why a cell of the coverage table has no case.
-pub fn absent_reason(op: &str, precision: &str, candidate: &str) -> &'static str {
-    match (op, precision, candidate) {
-        ("M11", _, T3D) => {
-            "no inverse: matrix::linear offers determinants, the cofactor and decompose_trs, not an inverse"
-        }
-        ("M8", "f32", T3D) => {
-            "offers vec3::normalize_finite_f32 (an Option), not requested by the demand"
-        }
-        (_, "f32", T3D) => "offered in f64 only",
-        ("M1", "f64", UV) => "not requested by the demand (ultraviolet has DVec3x2 and DVec3x4)",
-        (_, _, WIDE) => {
-            "not requested by the demand; wide offers lanes only (no vector, matrix or quaternion type): \
-             a reference loop would have to be written"
-        }
-        (_, _, UV) => "not requested by the demand; whether ultraviolet offers it was not checked",
-        _ => "not requested by the demand",
     }
 }
 
@@ -157,8 +252,9 @@ fn dv3(p: &[f64; 3]) -> DVec3 {
 fn q32(q: &[f64; 4]) -> Quat {
     Quat::from_array(f32s(*q))
 }
+/// The double-precision forms read the quaternion renormalised in `f64` (`data::unit64`).
 fn q64(q: &[f64; 4]) -> DQuat {
-    DQuat::from_array(*q)
+    DQuat::from_array(unit64(*q))
 }
 fn a32(a: &Affine) -> Affine3A {
     Affine3A::from_cols_array(&f32s(a.0))
@@ -182,22 +278,22 @@ fn soa<V, const L: usize, const K: usize>(
         .map(|group| core::array::from_fn(|k| lane(core::array::from_fn(|l| group[l][k]))))
         .collect()
 }
-fn x4(a: [f64; 4]) -> f32x4 {
+fn f32x4_of(a: [f64; 4]) -> f32x4 {
     f32x4::from(f32s(a))
 }
-fn x8(a: [f64; 8]) -> f32x8 {
+fn f32x8_of(a: [f64; 8]) -> f32x8 {
     f32x8::from(f32s(a))
 }
-fn d2(a: [f64; 2]) -> f64x2 {
+fn f64x2_of(a: [f64; 2]) -> f64x2 {
     f64x2::from(a)
 }
-fn d4(a: [f64; 4]) -> f64x4 {
+fn f64x4_of(a: [f64; 4]) -> f64x4 {
     f64x4::from(a)
 }
-fn u8x(a: [f64; 8]) -> ultraviolet::f32x8 {
+fn uv_f32x8_of(a: [f64; 8]) -> ultraviolet::f32x8 {
     ultraviolet::f32x8::from(f32s(a))
 }
-fn uv3(p: [ultraviolet::f32x8; 3]) -> ultraviolet::Vec3x8 {
+fn uv_vec3x8(p: [ultraviolet::f32x8; 3]) -> ultraviolet::Vec3x8 {
     ultraviolet::Vec3x8::new(p[0], p[1], p[2])
 }
 
@@ -218,7 +314,7 @@ where
 fn m1(n: usize, seed: u64) -> Vec<Case> {
     let mut rng = Rng::new(seed, "M1");
     let m = rng.affine();
-    let points: Vec<[f64; 3]> = (0..n).map(|_| rng.point(100.0)).collect();
+    let points: Vec<[f64; 3]> = (0..n).map(|_| rng.point()).collect();
     let (g32, g64, m16, cols) = (a32(&m), a64(&m), m.matrix16(), m.columns());
     let g4 = Mat4::from(g32);
     let single = cols.map(f32s);
@@ -227,25 +323,28 @@ fn m1(n: usize, seed: u64) -> Vec<Case> {
         ultraviolet::Mat3x8::new(uv(single[0]), uv(single[1]), uv(single[2])),
         uv(single[3]),
     );
-    let (f32_, f64_) = (("M1", "f32"), ("M1", "f64"));
+    let (f32_, f64_) = (("M1", F32), ("M1", F64));
     vec![
         case(
             f32_,
-            GLAM,
+            Glam,
+            OneByOne,
             "Affine3A::transform_point3a",
             Offered,
             map(all(&points, v3a), move |p| g32.transform_point3a(*p)),
         ),
         case(
             f32_,
-            GLAM,
+            Glam,
+            OneByOne,
             "Mat4::transform_point3",
             Offered,
             map(all(&points, v3), move |p| g4.transform_point3(*p)),
         ),
         case(
             f32_,
-            T3D,
+            Trillion3d,
+            OneByOne,
             "matrix::transform_point_f32",
             Offered,
             map(all(&points, |p| f32s(*p)), move |p| {
@@ -254,55 +353,62 @@ fn m1(n: usize, seed: u64) -> Vec<Case> {
         ),
         case(
             f32_,
-            WIDE,
+            Wide,
+            SoaLayout,
             "f32x4 SoA",
             Reference(3),
-            affine_soa(soa(&points, x4), single.map(|c| c.map(f32x4::splat))),
+            affine_soa(soa(&points, f32x4_of), single.map(|c| c.map(f32x4::splat))),
         ),
         case(
             f32_,
-            WIDE,
+            Wide,
+            SoaLayout,
             "f32x8 SoA",
             Reference(3),
-            affine_soa(soa(&points, x8), single.map(|c| c.map(f32x8::splat))),
+            affine_soa(soa(&points, f32x8_of), single.map(|c| c.map(f32x8::splat))),
         ),
         case(
             f32_,
-            UV,
+            Ultraviolet,
+            SoaLayout,
             "Mat3x8 * Vec3x8 + Vec3x8",
             Reference(2),
-            map(soa(&points, u8x), move |p| {
-                let q = uv_linear * uv3(*p) + uv_t;
+            map(soa(&points, uv_f32x8_of), move |p| {
+                let q = uv_linear * uv_vec3x8(*p) + uv_t;
                 Soa([q.x, q.y, q.z])
             }),
         ),
         case(
             f64_,
-            GLAM,
+            Glam,
+            OneByOne,
             "DAffine3::transform_point3",
             Offered,
             map(all(&points, dv3), move |p| g64.transform_point3(*p)),
         ),
         case(
             f64_,
-            T3D,
+            Trillion3d,
+            OneByOne,
             "matrix::transform_point",
             Offered,
             map(points.clone(), move |p| matrix::transform_point(&m16, *p)),
         ),
         case(
             f64_,
-            WIDE,
+            Wide,
+            SoaLayout,
             "f64x2 SoA",
             Reference(3),
-            affine_soa(soa(&points, d2), cols.map(|c| c.map(f64x2::splat))),
+            affine_soa(soa(&points, f64x2_of), cols.map(|c| c.map(f64x2::splat))),
         ),
         case(
             f64_,
-            WIDE,
+            Wide,
+            SoaLayout,
             "f64x4 SoA",
             Reference(3),
-            affine_soa(soa(&points, d4), cols.map(|c| c.map(f64x4::splat))),
+            affine_soa(soa(&points, f64x4_of), cols.map(|c| c.map(f64x4::splat))),
         ),
     ]
 }
@@ -319,11 +425,13 @@ fn m2(n: usize, seed: u64) -> Vec<Case> {
             .collect()
     };
     let (a, b) = (flat(|p| &p.0), flat(|p| &p.1));
-    let (f32_, f64_) = (("M2", "f32"), ("M2", "f64"));
+    let read = (a.len() + b.len()) * size_of::<f64>();
+    let (f32_, f64_) = (("M2", F32), ("M2", F64));
     vec![
         case(
             f32_,
-            GLAM,
+            Glam,
+            OneByOne,
             "Mat4 * Mat4",
             Offered,
             map(
@@ -333,14 +441,16 @@ fn m2(n: usize, seed: u64) -> Vec<Case> {
         ),
         case(
             f32_,
-            GLAM,
+            Glam,
+            OneByOne,
             "Affine3A * Affine3A",
             Offered,
             map(all(&pairs, |(a, b)| (a32(a), a32(b))), |(a, b)| *a * *b),
         ),
         case(
             f32_,
-            T3D,
+            Trillion3d,
+            OneByOne,
             "matrix::multiply_matrix4::<f32>",
             Offered,
             map(
@@ -350,7 +460,8 @@ fn m2(n: usize, seed: u64) -> Vec<Case> {
         ),
         case(
             f64_,
-            GLAM,
+            Glam,
+            OneByOne,
             "DMat4 * DMat4",
             Offered,
             map(
@@ -360,11 +471,24 @@ fn m2(n: usize, seed: u64) -> Vec<Case> {
         ),
         case(
             f64_,
-            T3D,
-            "matrix::multiply_matrix4_batch",
+            Trillion3d,
+            OneByOne,
+            "matrix::multiply_matrix4::<f64>",
             Offered,
+            map(
+                all(&pairs, |(a, b)| (a.matrix16(), b.matrix16())),
+                |(a, b)| Affine16(matrix::multiply_matrix4(a, b)),
+            ),
+        ),
+        case(
+            f64_,
+            Trillion3d,
+            OneByOne,
+            "matrix::multiply_matrix4_batch",
+            OfferedBatch,
             batch(
                 (a, b),
+                read,
                 16 * n,
                 |(a, b): &(Vec<f64>, Vec<f64>), out: &mut [f64]| {
                     matrix::multiply_matrix4_batch(out, a, b, a.len() / 16);
@@ -382,18 +506,21 @@ fn m3(n: usize, seed: u64) -> Vec<Case> {
     let trs: Vec<Trs> = (0..n).map(|_| rng.trs()).collect();
     vec![
         case(
-            ("M3", "f32"),
-            GLAM,
+            ("M3", F32),
+            Glam,
+            OneByOne,
             "Affine3A::from_scale_rotation_translation",
             Offered,
-            map(
-                all(&trs, |x| (v3(&x.s), q32(&x.r), v3(&x.t))),
-                |(s, r, t)| Affine3A::from_scale_rotation_translation(*s, *r, *t),
+            map2(
+                all(&trs, |x| q32(&x.r)),
+                all(&trs, |x| (v3(&x.s), v3(&x.t))),
+                |r, (s, t)| Affine3A::from_scale_rotation_translation(*s, *r, *t),
             ),
         ),
         case(
-            ("M3", "f64"),
-            GLAM,
+            ("M3", F64),
+            Glam,
+            OneByOne,
             "DAffine3::from_scale_rotation_translation",
             Offered,
             map(
@@ -402,42 +529,72 @@ fn m3(n: usize, seed: u64) -> Vec<Case> {
             ),
         ),
         case(
-            ("M3", "f64"),
-            T3D,
+            ("M3", F64),
+            Trillion3d,
+            OneByOne,
             "matrix::compose_trs",
             Offered,
-            map(trs, |x| Affine16(matrix::compose_trs(x.t, x.r, x.s))),
+            map(
+                all(&trs, |x| Trs {
+                    r: unit64(x.r),
+                    ..*x
+                }),
+                |x| Affine16(matrix::compose_trs(x.t, x.r, x.s)),
+            ),
         ),
     ]
 }
 
 // --- M4: N rotations of N vectors; N slerps --------------------------------------------------
 
+/// `quaternion::rotate` written in `f32` with the library's generic operations: `v + w t +
+/// u × t`, `u` the vector part of `q`, `t = 2 u × v`.
+#[inline(always)]
+fn reference_rotate_t3d_f32((q, v): &([f32; 4], [f32; 3])) -> [f32; 3] {
+    let u = [q[0], q[1], q[2]];
+    let t = vecn::scale(vec3::cross(u, *v), 2.0);
+    vecn::add(vecn::add(*v, vecn::scale(t, q[3])), vec3::cross(u, t))
+}
+
 fn m4_rotate(n: usize, seed: u64) -> Vec<Case> {
     let mut rng = Rng::new(seed, "M4-rotate");
     let pairs: Vec<([f64; 4], [f64; 3])> = (0..n)
-        .map(|_| (rng.unit_quaternion(), rng.point(100.0)))
+        .map(|_| (rng.unit_quaternion(), rng.point()))
         .collect();
     let quats: Vec<[f64; 4]> = all(&pairs, |p| p.0);
     let vectors: Vec<[f64; 3]> = all(&pairs, |p| p.1);
-    let rotors = soa(&quats, u8x)
+    let rotors = soa(&quats, uv_f32x8_of)
         .into_iter()
         .map(ultraviolet::Rotor3x8::from_quaternion_array);
     let uv_input: Vec<_> = rotors
-        .zip(soa(&vectors, u8x))
-        .map(|(r, v)| (r, uv3(v)))
+        .zip(soa(&vectors, uv_f32x8_of))
+        .map(|(r, v)| (r, uv_vec3x8(v)))
         .collect();
+    let (f32_, f64_) = (("M4-rotate", F32), ("M4-rotate", F64));
     vec![
         case(
-            ("M4-rotate", "f32"),
-            GLAM,
+            f32_,
+            Glam,
+            OneByOne,
             "Quat * Vec3A",
             Offered,
             map(all(&pairs, |(q, v)| (q32(q), v3a(v))), |(q, v)| *q * *v),
         ),
         case(
-            ("M4-rotate", "f32"),
-            UV,
+            f32_,
+            Trillion3d,
+            OneByOne,
+            "vec3::cross, vecn::scale, vecn::add (rotate's formula)",
+            Reference(3),
+            map(
+                all(&pairs, |(q, v)| (f32s(*q), f32s(*v))),
+                reference_rotate_t3d_f32,
+            ),
+        ),
+        case(
+            f32_,
+            Ultraviolet,
+            SoaLayout,
             "Rotor3x8 * Vec3x8",
             Offered,
             map(uv_input, |(r, v)| {
@@ -446,71 +603,77 @@ fn m4_rotate(n: usize, seed: u64) -> Vec<Case> {
             }),
         ),
         case(
-            ("M4-rotate", "f64"),
-            GLAM,
+            f64_,
+            Glam,
+            OneByOne,
             "DQuat * DVec3",
             Offered,
             map(all(&pairs, |(q, v)| (q64(q), dv3(v))), |(q, v)| *q * *v),
         ),
         case(
-            ("M4-rotate", "f64"),
-            T3D,
+            f64_,
+            Trillion3d,
+            OneByOne,
             "quaternion::rotate",
             Offered,
-            map(pairs, |(q, v)| quaternion::rotate(*q, *v)),
+            map(all(&pairs, |(q, v)| (unit64(*q), *v)), |(q, v)| {
+                quaternion::rotate(*q, *v)
+            }),
         ),
     ]
 }
 
-/// The slerp of the library's animation sampler: the arc, its weights, the weighted sum, then
-/// the normalisation of the web engine's `normalizeQuaternion`.
-fn reference_slerp_t3d(a: [f64; 4], b: [f64; 4], w: f64) -> [f64; 4] {
-    let mut q = vecn::weighted_sum(
-        [a, b],
-        quaternion::slerp_weights(w, quaternion::slerp_arc(a, b)),
-    );
-    quaternion::normalize(&mut q);
-    q
+/// The slerp of the library, as the animation sampler of the web engine calls it, without the
+/// normalisation that follows it there (glam's slerp does not normalise either): the arc, its
+/// weights, the weighted sum.
+#[inline(always)]
+fn reference_slerp_t3d((a, b): &([f64; 4], [f64; 4]), w: &f64) -> [f64; 4] {
+    let weights = quaternion::slerp_weights(*w, quaternion::slerp_arc(*a, *b));
+    vecn::weighted_sum([*a, *b], weights)
 }
 
 fn m4_slerp(n: usize, seed: u64) -> Vec<Case> {
     let mut rng = Rng::new(seed, "M4-slerp");
     let input: Vec<([f64; 4], [f64; 4], f64)> = (0..n)
-        .map(|_| {
-            (
-                rng.unit_quaternion(),
-                rng.unit_quaternion(),
-                rng.range(0.0, 1.0),
-            )
-        })
+        .map(|_| (rng.unit_quaternion(), rng.unit_quaternion(), rng.weight()))
         .collect();
+    let weights: Vec<f64> = all(&input, |x| x.2);
     vec![
         case(
-            ("M4-slerp", "f32"),
-            GLAM,
+            ("M4-slerp", F32),
+            Glam,
+            OneByOne,
             "Quat::slerp",
             Offered,
-            map(
-                all(&input, |(a, b, w)| (q32(a), q32(b), *w as f32)),
-                |(a, b, w)| a.slerp(*b, *w),
+            map2(
+                all(&input, |(a, b, _)| (q32(a), q32(b))),
+                all(&weights, |w| *w as f32),
+                |(a, b), w| a.slerp(*b, *w),
             ),
         ),
         case(
-            ("M4-slerp", "f64"),
-            GLAM,
+            ("M4-slerp", F64),
+            Glam,
+            OneByOne,
             "DQuat::slerp",
             Offered,
-            map(
-                all(&input, |(a, b, w)| (q64(a), q64(b), *w)),
-                |(a, b, w)| a.slerp(*b, *w),
+            map2(
+                all(&input, |(a, b, _)| (q64(a), q64(b))),
+                weights.clone(),
+                |(a, b), w| a.slerp(*b, *w),
             ),
         ),
         case(
-            ("M4-slerp", "f64"),
-            T3D,
-            "slerp_arc + slerp_weights + weighted_sum + normalize",
-            Reference(6),
-            map(input, |(a, b, w)| reference_slerp_t3d(*a, *b, *w)),
+            ("M4-slerp", F64),
+            Trillion3d,
+            OneByOne,
+            "slerp_arc + slerp_weights + weighted_sum",
+            Reference(2),
+            map2(
+                all(&input, |(a, b, _)| (unit64(*a), unit64(*b))),
+                weights,
+                reference_slerp_t3d,
+            ),
         ),
     ]
 }
@@ -519,6 +682,7 @@ fn m4_slerp(n: usize, seed: u64) -> Vec<Case> {
 
 /// A box moved by an affine transform, by its centre and its half extent: the centre
 /// transformed, the extent by the absolute values of the linear part.
+#[inline(always)]
 fn reference_box_f32((lo, hi, m): &(Vec3A, Vec3A, Affine3A)) -> (Vec3A, Vec3A) {
     let centre = (*lo + *hi) * 0.5;
     let extent = (*hi - *lo) * 0.5;
@@ -528,6 +692,7 @@ fn reference_box_f32((lo, hi, m): &(Vec3A, Vec3A, Affine3A)) -> (Vec3A, Vec3A) {
 }
 
 /// [`reference_box_f32`] in double precision.
+#[inline(always)]
 fn reference_box_f64((lo, hi, m): &(DVec3, DVec3, DAffine3)) -> (DVec3, DVec3) {
     let centre = (*lo + *hi) * 0.5;
     let extent = (*hi - *lo) * 0.5;
@@ -539,10 +704,13 @@ fn reference_box_f64((lo, hi, m): &(DVec3, DVec3, DAffine3)) -> (DVec3, DVec3) {
 /// Four boxes and their four transforms, by structure of arrays: the same method.
 type BoxesSoa = ([f32x4; 3], [f32x4; 3], [[f32x4; 3]; 4]);
 
+/// One half in every lane, built once: a vector made in the loop would be built at each pass.
+const HALF_X4: f32x4 = f32x4::splat(0.5);
+
+#[inline(always)]
 fn reference_box_soa((lo, hi, c): &BoxesSoa) -> Soa<f32x4, 6> {
-    let half = f32x4::splat(0.5);
-    let centre: [f32x4; 3] = core::array::from_fn(|a| (lo[a] + hi[a]) * half);
-    let extent: [f32x4; 3] = core::array::from_fn(|a| (hi[a] - lo[a]) * half);
+    let centre: [f32x4; 3] = core::array::from_fn(|a| (lo[a] + hi[a]) * HALF_X4);
+    let extent: [f32x4; 3] = core::array::from_fn(|a| (hi[a] - lo[a]) * HALF_X4);
     let mid: [f32x4; 3] = core::array::from_fn(|r| {
         centre[0] * c[0][r] + centre[1] * c[1][r] + centre[2] * c[2][r] + c[3][r]
     });
@@ -562,13 +730,14 @@ fn m5(n: usize, seed: u64) -> Vec<Case> {
         .flat_map(|(b, _)| b.iter().flatten().copied())
         .collect();
     let mats: Vec<f64> = input.iter().flat_map(|(_, m)| m.matrix16()).collect();
+    let read = (boxes.len() + mats.len()) * size_of::<f64>();
     let soa_input: Vec<BoxesSoa> = input
         .as_chunks::<4>()
         .0
         .iter()
         .map(|g| {
             let cols = g.each_ref().map(|(_, m)| m.columns());
-            let lane = |f: &dyn Fn(usize) -> f64| x4(core::array::from_fn(f));
+            let lane = |f: &dyn Fn(usize) -> f64| f32x4_of(core::array::from_fn(f));
             let side = |s: usize| core::array::from_fn(|a| lane(&|l| g[l].0[s][a]));
             (
                 side(0),
@@ -579,8 +748,9 @@ fn m5(n: usize, seed: u64) -> Vec<Case> {
         .collect();
     vec![
         case(
-            ("M5", "f32"),
-            GLAM,
+            ("M5", F32),
+            Glam,
+            OneByOne,
             "reference_box_f32 (Vec3A, Mat3A::abs)",
             Reference(5),
             map(
@@ -589,15 +759,17 @@ fn m5(n: usize, seed: u64) -> Vec<Case> {
             ),
         ),
         case(
-            ("M5", "f32"),
-            WIDE,
+            ("M5", F32),
+            Wide,
+            SoaLayout,
             "f32x4 SoA, 4 boxes",
-            Reference(12),
+            Reference(11),
             map(soa_input, reference_box_soa),
         ),
         case(
-            ("M5", "f64"),
-            GLAM,
+            ("M5", F64),
+            Glam,
+            OneByOne,
             "reference_box_f64 (DVec3, DMat3::abs)",
             Reference(5),
             map(
@@ -606,12 +778,14 @@ fn m5(n: usize, seed: u64) -> Vec<Case> {
             ),
         ),
         case(
-            ("M5", "f64"),
-            T3D,
+            ("M5", F64),
+            Trillion3d,
+            OneByOne,
             "box_transform::box_transform_batch",
-            Offered,
+            OfferedBatch,
             batch(
                 (boxes, mats),
+                read,
                 6 * n,
                 |(b, m): &(Vec<f64>, Vec<f64>), out: &mut [f64]| {
                     box_transform::box_transform_batch(out, b, m, b.len() / 6);
@@ -626,6 +800,7 @@ fn m5(n: usize, seed: u64) -> Vec<Case> {
 
 /// The slab test: the entry is the largest near distance (at least 0), the exit the smallest
 /// far distance (at most the ray's length); a hit when the entry is not past the exit.
+#[inline(always)]
 fn reference_slab_f32(o: Vec3A, inv: Vec3A, (lo, hi): (Vec3A, Vec3A)) -> bool {
     let (near, far) = ((lo - o) * inv, (hi - o) * inv);
     let entry = near.min(far).max_element().max(0.0);
@@ -634,6 +809,7 @@ fn reference_slab_f32(o: Vec3A, inv: Vec3A, (lo, hi): (Vec3A, Vec3A)) -> bool {
 }
 
 /// [`reference_slab_f32`] in double precision.
+#[inline(always)]
 fn reference_slab_f64(o: DVec3, inv: DVec3, (lo, hi): (DVec3, DVec3)) -> bool {
     let (near, far) = ((lo - o) * inv, (hi - o) * inv);
     let entry = near.min(far).max_element().max(0.0);
@@ -644,8 +820,13 @@ fn reference_slab_f64(o: DVec3, inv: DVec3, (lo, hi): (DVec3, DVec3)) -> bool {
 /// One ray, its four boxes by structure of arrays.
 type RaySoa = ([f32; 3], [f32; 3], [f32x4; 3], [f32x4; 3]);
 
+/// The bounds of a ray's span in every lane, built once.
+const ZERO_X4: f32x4 = f32x4::splat(0.0);
+const RAY_LIMIT_X4: f32x4 = f32x4::splat(RAY_LIMIT as f32);
+
+#[inline(always)]
 fn reference_slab_soa((o, inv, lo, hi): &RaySoa) -> Mask<4> {
-    let (mut entry, mut exit) = (f32x4::splat(0.0), f32x4::splat(RAY_LIMIT as f32));
+    let (mut entry, mut exit) = (ZERO_X4, RAY_LIMIT_X4);
     for a in 0..3 {
         let (origin, inverse) = (f32x4::splat(o[a]), f32x4::splat(inv[a]));
         let (near, far) = ((lo[a] - origin) * inverse, (hi[a] - origin) * inverse);
@@ -653,6 +834,29 @@ fn reference_slab_soa((o, inv, lo, hi): &RaySoa) -> Mask<4> {
         exit = exit.min(near.max(far));
     }
     Mask(entry.simd_le(exit).to_bitmask())
+}
+
+/// A ray and its four boxes, in glam's types.
+type RayGlam<V> = (V, V, [(V, V); 4]);
+
+/// One ray against its four boxes, for each form. The functions of the bench are marked to be
+/// inlined into their caller; whether the per-element function itself is inlined into the loop
+/// is the compiler's choice (in the `f64` forms of M6 and M10 it is not, for glam and
+/// trillion3d-math alike: README.md, « Code généré »).
+#[inline(always)]
+fn ray_glam_f32((o, inv, boxes): &RayGlam<Vec3A>) -> [bool; 4] {
+    boxes.map(|b| reference_slab_f32(*o, *inv, b))
+}
+
+#[inline(always)]
+fn ray_glam_f64((o, inv, boxes): &RayGlam<DVec3>) -> [bool; 4] {
+    boxes.map(|b| reference_slab_f64(*o, *inv, b))
+}
+
+#[inline(always)]
+fn ray_t3d(r: &RayBoxes) -> [bool; 4] {
+    r.boxes
+        .map(|b| ray_box::ray_aabb(b[0], b[1], r.origin, r.inverse, RAY_LIMIT))
 }
 
 fn m6(n: usize, seed: u64) -> Vec<Case> {
@@ -673,69 +877,69 @@ fn m6(n: usize, seed: u64) -> Vec<Case> {
         )
     };
     let side = |r: &RayBoxes, s: usize| {
-        core::array::from_fn(|a| x4(core::array::from_fn(|k| r.boxes[k][s][a])))
+        core::array::from_fn(|a| f32x4_of(core::array::from_fn(|k| r.boxes[k][s][a])))
     };
     let wide_input = all(&rays, |r| {
         (f32s(r.origin), f32s(r.inverse), side(r, 0), side(r, 1))
     });
     vec![
         case(
-            ("M6", "f32"),
-            GLAM,
+            ("M6", F32),
+            Glam,
+            OneByOne,
             "reference_slab_f32 (Vec3A)",
             Reference(5),
-            map(all(&rays, glam32), |(o, inv, boxes)| {
-                boxes.map(|b| reference_slab_f32(*o, *inv, b))
-            }),
+            map(all(&rays, glam32), ray_glam_f32),
         ),
         case(
-            ("M6", "f32"),
-            WIDE,
+            ("M6", F32),
+            Wide,
+            SoaLayout,
             "f32x4 SoA, 4 boxes per ray",
             Reference(8),
             map(wide_input, reference_slab_soa),
         ),
         case(
-            ("M6", "f64"),
-            GLAM,
+            ("M6", F64),
+            Glam,
+            OneByOne,
             "reference_slab_f64 (DVec3)",
             Reference(5),
-            map(all(&rays, glam64), |(o, inv, boxes)| {
-                boxes.map(|b| reference_slab_f64(*o, *inv, b))
-            }),
+            map(all(&rays, glam64), ray_glam_f64),
         ),
         case(
-            ("M6", "f64"),
-            T3D,
+            ("M6", F64),
+            Trillion3d,
+            OneByOne,
             "ray_box::ray_aabb",
             Offered,
-            map(rays, |r| {
-                r.boxes
-                    .map(|b| ray_box::ray_aabb(b[0], b[1], r.origin, r.inverse, RAY_LIMIT))
-            }),
+            map(rays, ray_t3d),
         ),
     ]
 }
 
 // --- M7: N spheres against the six planes of a frustum ---------------------------------------
+//
+// Every form reads a sphere as four numbers `(x, y, z, r)` (16 bytes in single precision) and a
+// plane as its normal with a fourth number 1, and its distance `d`; the margin of a plane is
+// `((nx·x + ny·y) + nz·z) + 1·r`, then `+ d`; the least margin starts from the first plane and
+// takes the five others (five `min`); visible when it is not negative. No early exit.
 
-/// The cull by structure of arrays: the smallest of `n · c + d + r` over the planes, visible
-/// when it is not negative.
+/// The cull by structure of arrays.
 fn cull_soa<V, const L: usize>(
     spheres: Vec<[V; 4]>,
-    planes: [[V; 4]; 6],
-    least: fn(V, V) -> V,
-    visible: fn(V) -> u32,
+    planes: [([V; 4], V); 6],
+    least: impl Fn(V, V) -> V + Copy + 'static,
+    visible: impl Fn(V) -> u32 + 'static,
 ) -> Box<dyn Kernel>
 where
     V: Copy + Add<Output = V> + Mul<Output = V> + 'static,
 {
     map(spheres, move |s: &[V; 4]| {
-        let margin = |p: &[V; 4]| p[0] * s[0] + p[1] * s[1] + p[2] * s[2] + p[3] + s[3];
+        let margin = |(n, d): &([V; 4], V)| n[0] * s[0] + n[1] * s[1] + n[2] * s[2] + s[3] + *d;
+        let first = margin(&planes[0]);
         Mask::<L>(visible(
-            planes[1..]
-                .iter()
-                .fold(margin(&planes[0]), |m, p| least(m, margin(p))),
+            planes[1..].iter().fold(first, |m, p| least(m, margin(p))),
         ))
     })
 }
@@ -743,99 +947,92 @@ where
 fn m7(n: usize, seed: u64) -> Vec<Case> {
     let mut rng = Rng::new(seed, "M7");
     let spheres: Vec<[f64; 4]> = (0..n).map(|_| rng.sphere()).collect();
-    let planes = frustum();
-    let g_planes = planes.map(|p| Vec4::from_array(f32s(p)));
-    let t32 = planes.map(f32s);
-    let uv_planes = planes.map(|p| {
+    let planes = frustum().map(|p| ([p[0], p[1], p[2], 1.0], p[3]));
+    let g_planes = planes.map(|(n, d)| (Vec4::from_array(f32s(n)), d as f32));
+    let t32 = planes.map(|(n, d)| (f32s(n), d as f32));
+    let x4_planes = planes.map(|(n, d)| (f32s(n).map(f32x4::splat), f32x4::splat(d as f32)));
+    let x8_planes = planes.map(|(n, d)| (f32s(n).map(f32x8::splat), f32x8::splat(d as f32)));
+    let uv_planes = planes.map(|(n, d)| {
         (
-            uv3(f32s([p[0], p[1], p[2]]).map(ultraviolet::f32x8::splat)),
-            ultraviolet::f32x8::splat(p[3] as f32),
+            uv_vec3x8(f32s([n[0], n[1], n[2]]).map(ultraviolet::f32x8::splat)),
+            ultraviolet::f32x8::splat(d as f32),
         )
     });
-    let uv_input: Vec<_> = soa(&spheres, u8x)
+    let uv_input: Vec<_> = soa(&spheres, uv_f32x8_of)
         .into_iter()
-        .map(|s| (uv3([s[0], s[1], s[2]]), s[3]))
+        .map(|s| (uv_vec3x8([s[0], s[1], s[2]]), s[3]))
         .collect();
-    let with_w = |s: &[f64; 4]| [s[0], s[1], s[2], 1.0];
     vec![
         case(
-            ("M7", "f32"),
-            GLAM,
-            "Vec4::dot, fold of the least margin",
-            Reference(4),
-            map(
-                all(&spheres, |s| {
-                    (Vec4::from_array(f32s(with_w(s))), s[3] as f32)
-                }),
-                move |(c, r)| {
-                    g_planes
-                        .iter()
-                        .fold(f32::INFINITY, |m, p| m.min(p.dot(*c) + r))
-                        >= 0.0
-                },
-            ),
-        ),
-        case(
-            ("M7", "f32"),
-            T3D,
-            "vecn::dot, fold of the least margin",
+            ("M7", F32),
+            Glam,
+            OneByOne,
+            "Vec4::dot, the least margin",
             Reference(3),
-            map(all(&spheres, |s| f32s(*s)), move |s| {
-                t32.iter().fold(f32::INFINITY, |m, p| {
-                    m.min(vecn::dot(*p, [s[0], s[1], s[2], 1.0]) + s[3])
-                }) >= 0.0
+            map(all(&spheres, |s| Vec4::from_array(f32s(*s))), move |s| {
+                let margin = |(n, d): &(Vec4, f32)| n.dot(*s) + d;
+                let first = margin(&g_planes[0]);
+                g_planes[1..].iter().fold(first, |m, p| m.min(margin(p))) >= 0.0
             }),
         ),
         case(
-            ("M7", "f32"),
-            WIDE,
+            ("M7", F32),
+            Trillion3d,
+            OneByOne,
+            "vecn::dot, the least margin",
+            Reference(3),
+            map(all(&spheres, |s| f32s(*s)), move |s| {
+                let margin = |(n, d): &([f32; 4], f32)| vecn::dot(*n, *s) + d;
+                let first = margin(&t32[0]);
+                t32[1..].iter().fold(first, |m, p| m.min(margin(p))) >= 0.0
+            }),
+        ),
+        case(
+            ("M7", F32),
+            Wide,
+            SoaLayout,
             "f32x4 SoA",
             Reference(6),
-            cull_soa::<_, 4>(
-                soa(&spheres, x4),
-                planes.map(|p| f32s(p).map(f32x4::splat)),
-                f32x4::min,
-                |m| m.simd_ge(f32x4::ZERO).to_bitmask(),
-            ),
+            cull_soa::<_, 4>(soa(&spheres, f32x4_of), x4_planes, f32x4::min, |m| {
+                m.simd_ge(f32x4::ZERO).to_bitmask()
+            }),
         ),
         case(
-            ("M7", "f32"),
-            WIDE,
+            ("M7", F32),
+            Wide,
+            SoaLayout,
             "f32x8 SoA",
             Reference(6),
-            cull_soa::<_, 8>(
-                soa(&spheres, x8),
-                planes.map(|p| f32s(p).map(f32x8::splat)),
-                f32x8::min,
-                |m| m.simd_ge(f32x8::ZERO).to_bitmask(),
-            ),
+            cull_soa::<_, 8>(soa(&spheres, f32x8_of), x8_planes, f32x8::min, |m| {
+                m.simd_ge(f32x8::ZERO).to_bitmask()
+            }),
         ),
         case(
-            ("M7", "f32"),
-            UV,
+            ("M7", F32),
+            Ultraviolet,
+            SoaLayout,
             "Vec3x8::dot SoA",
-            Reference(6),
+            Reference(5),
             map(uv_input, move |(c, r)| {
                 let margin =
-                    |(n, d): &(ultraviolet::Vec3x8, ultraviolet::f32x8)| c.dot(*n) + *d + *r;
-                let least = uv_planes[1..]
-                    .iter()
-                    .fold(margin(&uv_planes[0]), |m, p| m.min(margin(p)));
+                    |(n, d): &(ultraviolet::Vec3x8, ultraviolet::f32x8)| c.dot(*n) + *r + *d;
+                let first = margin(&uv_planes[0]);
+                let least = uv_planes[1..].iter().fold(first, |m, p| m.min(margin(p)));
                 Mask::<8>(least.cmp_ge(ultraviolet::f32x8::ZERO).move_mask() as u32)
             }),
         ),
         Case {
             reference_only: true,
             ..case(
-                ("M7", "f64"),
-                T3D,
-                "vecn::dot, fold of the least margin",
-                Reference(4),
+                ("M7", F64),
+                Trillion3d,
+                OneByOne,
+                "vecn::dot, the least margin",
+                Reference(3),
                 map(spheres, move |s| {
-                    planes
-                        .iter()
-                        .fold(f64::INFINITY, |m, p| m.min(vecn::dot(*p, with_w(s)) + s[3]))
-                        >= 0.0
+                    let margin = |(n, d): &([f64; 4], f64)| vecn::dot(*n, *s) + d;
+                    let first = margin(&planes[0]);
+                    planes[1..].iter().fold(first, |m, p| m.min(margin(p))) >= 0.0
                 }),
             )
         },
@@ -844,50 +1041,92 @@ fn m7(n: usize, seed: u64) -> Vec<Case> {
 
 // --- M8: N normalisations --------------------------------------------------------------------
 
+/// The normalisation by structure of arrays, as glam does it: each axis times the reciprocal of
+/// the length.
+fn normalize_soa<V>(
+    vectors: Vec<[V; 3]>,
+    one: V,
+    root: impl Fn(V) -> V + 'static,
+) -> Box<dyn Kernel>
+where
+    V: Copy + Add<Output = V> + Mul<Output = V> + Div<Output = V> + Lanes + 'static,
+{
+    map(vectors, move |[x, y, z]: &[V; 3]| {
+        let inverse = one / root(*x * *x + *y * *y + *z * *z);
+        Soa([*x * inverse, *y * inverse, *z * inverse])
+    })
+}
+
 fn m8(n: usize, seed: u64) -> Vec<Case> {
     let mut rng = Rng::new(seed, "M8");
     let vectors: Vec<[f64; 3]> = (0..n).map(|_| rng.vector()).collect();
+    let (f32_, f64_) = (("M8", F32), ("M8", F64));
     vec![
         case(
-            ("M8", "f32"),
-            GLAM,
+            f32_,
+            Glam,
+            OneByOne,
             "Vec3A::normalize",
             Offered,
             map(all(&vectors, v3a), |v| v.normalize()),
         ),
         case(
-            ("M8", "f32"),
-            WIDE,
-            "f32x4 SoA",
-            Reference(2),
-            map(soa(&vectors, x4), |[x, y, z]| {
-                let inverse = f32x4::ONE / (*x * *x + *y * *y + *z * *z).sqrt();
-                Soa([*x * inverse, *y * inverse, *z * inverse])
+            f32_,
+            Trillion3d,
+            OneByOne,
+            "vec3::divide by vecn::length",
+            Reference(1),
+            map(all(&vectors, |v| f32s(*v)), |v| {
+                vec3::divide(*v, vecn::length(*v))
             }),
         ),
         case(
-            ("M8", "f64"),
-            GLAM,
+            f32_,
+            Wide,
+            SoaLayout,
+            "f32x4 SoA",
+            Reference(2),
+            normalize_soa(soa(&vectors, f32x4_of), f32x4::ONE, f32x4::sqrt),
+        ),
+        case(
+            f32_,
+            Wide,
+            SoaLayout,
+            "f32x8 SoA",
+            Reference(2),
+            normalize_soa(soa(&vectors, f32x8_of), f32x8::ONE, f32x8::sqrt),
+        ),
+        case(
+            f64_,
+            Glam,
+            OneByOne,
             "DVec3::normalize",
             Offered,
             map(all(&vectors, dv3), |v| v.normalize()),
         ),
         case(
-            ("M8", "f64"),
-            T3D,
+            f64_,
+            Trillion3d,
+            OneByOne,
             "vec3::normalize",
             Offered,
             map(vectors.clone(), |v| vec3::normalize(*v)),
         ),
         case(
-            ("M8", "f64"),
-            WIDE,
+            f64_,
+            Wide,
+            SoaLayout,
             "f64x2 SoA",
             Reference(2),
-            map(soa(&vectors, d2), |[x, y, z]| {
-                let inverse = f64x2::ONE / (*x * *x + *y * *y + *z * *z).sqrt();
-                Soa([*x * inverse, *y * inverse, *z * inverse])
-            }),
+            normalize_soa(soa(&vectors, f64x2_of), f64x2::ONE, f64x2::sqrt),
+        ),
+        case(
+            f64_,
+            Wide,
+            SoaLayout,
+            "f64x4 SoA",
+            Reference(2),
+            normalize_soa(soa(&vectors, f64x4_of), f64x4::ONE, f64x4::sqrt),
         ),
     ]
 }
@@ -896,21 +1135,23 @@ fn m8(n: usize, seed: u64) -> Vec<Case> {
 
 fn m9(n: usize, seed: u64) -> Vec<Case> {
     let mut rng = Rng::new(seed, "M9");
-    let camera = [0; 3].map(|_| rng.range_f64(-1.0e7, 1.0e7));
+    let camera = rng.camera();
     let positions: Vec<[f64; 3]> = (0..n).map(|_| rng.world_position(camera)).collect();
     let (g_camera, w_camera) = (dv3(&camera), camera.map(f64x4::splat));
-    let p = ("M9", "f64-to-f32");
+    let at = ("M9", F64ToF32);
     vec![
         case(
-            p,
-            GLAM,
+            at,
+            Glam,
+            OneByOne,
             "(DVec3 - DVec3).as_vec3()",
             Offered,
             map(all(&positions, dv3), move |v| (*v - g_camera).as_vec3()),
         ),
         case(
-            p,
-            T3D,
+            at,
+            Trillion3d,
+            OneByOne,
             "vecn::sub, then each axis as f32",
             Reference(1),
             map(positions.clone(), move |v| {
@@ -918,74 +1159,102 @@ fn m9(n: usize, seed: u64) -> Vec<Case> {
             }),
         ),
         case(
-            p,
-            WIDE,
+            at,
+            Wide,
+            SoaLayout,
             "f64x4 SoA, then each lane as f32",
             Reference(3),
-            map(soa(&positions, d4), move |v: &[f64x4; 3]| {
-                let narrow =
+            map(soa(&positions, f64x4_of), move |v: &[f64x4; 3]| {
+                let to_single =
                     |a: usize| f32x4::from((v[a] - w_camera[a]).to_array().map(|x| x as f32));
-                Soa([narrow(0), narrow(1), narrow(2)])
+                Soa([to_single(0), to_single(1), to_single(2)])
             }),
         ),
     ]
 }
 
 // --- M10: N transforms interpolated, then composed -------------------------------------------
+//
+// The rotations of a pair in one array, the translations, scales and weight in another: no
+// tuple of the bench pads an element.
+
+/// The translations and scales of a pair (`[ta, sa, tb, sb]`), and the weight.
+type Rest<V, W> = ([V; 4], W);
+
+#[inline(always)]
+fn interpolate_glam_f32(
+    (ra, rb): &(Quat, Quat),
+    ([ta, sa, tb, sb], w): &Rest<Vec3, f32>,
+) -> Affine3A {
+    Affine3A::from_scale_rotation_translation(sa.lerp(*sb, *w), ra.slerp(*rb, *w), ta.lerp(*tb, *w))
+}
+
+#[inline(always)]
+fn interpolate_glam_f64(
+    (ra, rb): &(DQuat, DQuat),
+    ([ta, sa, tb, sb], w): &Rest<DVec3, f64>,
+) -> DAffine3 {
+    DAffine3::from_scale_rotation_translation(sa.lerp(*sb, *w), ra.slerp(*rb, *w), ta.lerp(*tb, *w))
+}
+
+#[inline(always)]
+fn interpolate_t3d(
+    rotations: &([f64; 4], [f64; 4]),
+    ([ta, sa, tb, sb], w): &Rest<[f64; 3], f64>,
+) -> Affine16<f64> {
+    let r = reference_slerp_t3d(rotations, w);
+    let (t, s) = (vecn::lerp(*ta, *tb, *w), vecn::lerp(*sa, *sb, *w));
+    Affine16(matrix::compose_trs(t, r, s))
+}
 
 fn m10(n: usize, seed: u64) -> Vec<Case> {
     let mut rng = Rng::new(seed, "M10");
     let input: Vec<(Trs, Trs, f64)> = (0..n)
-        .map(|_| (rng.trs(), rng.trs(), rng.range(0.0, 1.0)))
+        .map(|_| (rng.trs(), rng.trs(), rng.weight()))
         .collect();
-    let g32 = |x: &Trs| (v3a(&x.t), q32(&x.r), v3a(&x.s));
-    let g64 = |x: &Trs| (dv3(&x.t), q64(&x.r), dv3(&x.s));
+    let rest = |(a, b, w): &(Trs, Trs, f64)| ([a.t, a.s, b.t, b.s], *w);
     vec![
         case(
-            ("M10", "f32"),
-            GLAM,
-            "Vec3A::lerp, Quat::slerp, Affine3A::from_scale_rotation_translation",
-            Reference(5),
-            map(
-                all(&input, |(a, b, w)| (g32(a), g32(b), *w as f32)),
-                |((ta, ra, sa), (tb, rb, sb), w)| {
-                    Affine3A::from_scale_rotation_translation(
-                        Vec3::from(sa.lerp(*sb, *w)),
-                        ra.slerp(*rb, *w),
-                        Vec3::from(ta.lerp(*tb, *w)),
-                    )
-                },
+            ("M10", F32),
+            Glam,
+            OneByOne,
+            "Vec3::lerp, Quat::slerp, Affine3A::from_scale_rotation_translation",
+            Reference(1),
+            map2(
+                all(&input, |(a, b, _)| (q32(&a.r), q32(&b.r))),
+                all(&input, |x| {
+                    let (v, w) = rest(x);
+                    (v.map(|p| v3(&p)), w as f32)
+                }),
+                interpolate_glam_f32,
             ),
         ),
         case(
-            ("M10", "f64"),
-            GLAM,
+            ("M10", F64),
+            Glam,
+            OneByOne,
             "DVec3::lerp, DQuat::slerp, DAffine3::from_scale_rotation_translation",
-            Reference(5),
-            map(
-                all(&input, |(a, b, w)| (g64(a), g64(b), *w)),
-                |((ta, ra, sa), (tb, rb, sb), w)| {
-                    DAffine3::from_scale_rotation_translation(
-                        sa.lerp(*sb, *w),
-                        ra.slerp(*rb, *w),
-                        ta.lerp(*tb, *w),
-                    )
-                },
+            Reference(1),
+            map2(
+                all(&input, |(a, b, _)| (q64(&a.r), q64(&b.r))),
+                all(&input, |x| {
+                    let (v, w) = rest(x);
+                    (v.map(|p| dv3(&p)), w)
+                }),
+                interpolate_glam_f64,
             ),
         ),
         case(
-            ("M10", "f64"),
-            T3D,
-            "vecn::lerp, slerp as in M4, matrix::compose_trs",
-            Reference(12),
-            map(input, |(a, b, w)| {
-                let r = reference_slerp_t3d(a.r, b.r, *w);
-                Affine16(matrix::compose_trs(
-                    vecn::lerp(a.t, b.t, *w),
-                    r,
-                    vecn::lerp(a.s, b.s, *w),
-                ))
-            }),
+            ("M10", F64),
+            Trillion3d,
+            OneByOne,
+            "vecn::lerp, the slerp of M4-slerp, matrix::compose_trs",
+            Reference(5),
+            map2(
+                all(&input, |(a, b, _)| (unit64(a.r), unit64(b.r))),
+                all(&input, rest),
+                interpolate_t3d,
+            ),
         ),
     ]
 }
@@ -997,18 +1266,64 @@ fn m11(n: usize, seed: u64) -> Vec<Case> {
     let mats: Vec<Affine> = (0..n).map(|_| rng.affine()).collect();
     vec![
         case(
-            ("M11", "f32"),
-            GLAM,
+            ("M11", F32),
+            Glam,
+            OneByOne,
             "Affine3A::inverse",
             Offered,
             map(all(&mats, a32), |m| m.inverse()),
         ),
         case(
-            ("M11", "f64"),
-            GLAM,
+            ("M11", F64),
+            Glam,
+            OneByOne,
             "DAffine3::inverse",
             Offered,
             map(all(&mats, a64), |m| m.inverse()),
         ),
     ]
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Every cell of the coverage table has a case or a reason, never both; every case belongs
+    /// to its loop and to one of its precisions.
+    #[test]
+    fn every_cell_is_covered_once() {
+        for lp in &LOOPS {
+            let cases = (lp.build)(16, 1);
+            for case in &cases {
+                assert_eq!(case.op, lp.name);
+                assert!(case.reference_only || lp.precisions.contains(&case.precision));
+            }
+            for &precision in lp.precisions {
+                for candidate in Candidate::ALL {
+                    let has_case = cases.iter().any(|c| {
+                        !c.reference_only && c.precision == precision && c.candidate == candidate
+                    });
+                    let has_reason = lp.absent_reason(precision, candidate).is_some();
+                    assert!(
+                        has_case != has_reason,
+                        "{} {} {}: case {has_case}, reason {has_reason}",
+                        lp.name,
+                        precision.name(),
+                        candidate.name()
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn every_case_starts_wrong_and_is_right_after_a_pass() {
+        for lp in &LOOPS {
+            for mut case in (lp.build)(16, 1) {
+                assert!(!case.kernel.check(), "{} starts right", case.id());
+                case.kernel.run(1);
+                assert!(case.kernel.check(), "{} is wrong after a pass", case.id());
+            }
+        }
+    }
 }
