@@ -454,15 +454,6 @@ pub fn metric<'a>(series: &'a [Value], id: &str, metric: &str) -> &'a Value {
         .map_or(&ABSENT, |s| &s["metrics"][metric])
 }
 
-/// The items in the order of run `run`: A, B, C, then B, C, A… so that each opens the order in
-/// turn and takes every place. A turn keeps each item's predecessor, except for the item that
-/// opens: B always follows A, unless B opens.
-pub fn rotated<T: Clone>(items: &[T], run: usize) -> Vec<T> {
-    // No item, no turn of the closure: `n` is never zero where it divides.
-    let n = items.len();
-    (0..n).map(|k| items[(k + run) % n].clone()).collect()
-}
-
 /// The share of run `run` of `total` split over `runs`: the first runs take one more when it
 /// does not divide.
 pub fn share_of_run(total: u64, runs: u64, run: u64) -> u64 {
@@ -766,9 +757,7 @@ mod tests {
     }
 
     #[test]
-    fn orders_rotate_and_shares_add_up() {
-        assert_eq!(rotated(&[1, 2, 3], 1), vec![2, 3, 1]);
-        assert_eq!(rotated(&[1, 2, 3], 3), vec![1, 2, 3]);
+    fn shares_add_up() {
         assert_eq!((0..3).map(|r| share_of_run(10, 3, r)).sum::<u64>(), 10);
     }
 
