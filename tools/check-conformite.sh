@@ -587,9 +587,13 @@ r="$(lines_matching "$lowered_lints" '#' "$(files_matching -E '(^|/)\.cargo/conf
 # `["p\u0061ckage"]` is `[package]`; this reading does not decode them. A bare name
 # holds only `A-Za-z0-9_-`.
 blank_or_comment='^[[:space:]]*(#.*)?$'
-table_header='^[[:space:]]*\[\[?(([^]"'\'']|"([^"\\]|\\.)*"|'\''[^'\'']*'\'')*)\]\]?[[:space:]]*(#.*)?$'
-quoted_header='^[[:space:]]*\[\[?[[:space:]]*((workspace|lints)[[:space:]]*\.[[:space:]]*)*["'\'']'
-quoted_root_key='^[[:space:]]*((workspace|lints)[[:space:]]*\.[[:space:]]*)*("([^"\\]|\\.)*"|'\''[^'\'']*'\'')[[:space:]]*[.=]'
+# A quoted part of a name, in double quotes (with escapes) or single quotes; and the
+# bare `workspace.` or `lints.` before the name that counts.
+quoted_part='"([^"\\]|\\.)*"|'\''[^'\'']*'\'''
+counting_prefix='((workspace|lints)[[:space:]]*\.[[:space:]]*)*'
+table_header='^[[:space:]]*\[\[?(([^]"'\'']|'"$quoted_part"')*)\]\]?[[:space:]]*(#.*)?$'
+quoted_header='^[[:space:]]*\[\[?[[:space:]]*'"$counting_prefix"'["'\'']'
+quoted_root_key='^[[:space:]]*'"$counting_prefix"'('"$quoted_part"')[[:space:]]*[.=]'
 workspace_true='^[[:space:]]*workspace[[:space:]]*=[[:space:]]*true[[:space:]]*(#.*)?$'
 lints_key='^[[:space:]]*lints[[:space:]]*[.=]'
 package_key='^[[:space:]]*(package|project)[[:space:]]*[.=]'
@@ -668,12 +672,13 @@ if probe_folder="$(mktemp -d "${temporary_folder%/}/t3dd-conformity.XXXXXX")"; t
         > "$probe_folder/target-table.toml"
     for probe in not-inherited:refused quoted-table:refused quoted-key:refused virtual:accepted target-table:accepted; do
         probe_file="$probe_folder/${probe%%:*}.toml"
+        expected="${probe#*:}"
         r="$(manifest_lints_fault "$probe_file")"
         if [ -n "$r" ]; then verdict=refused; else verdict=accepted; fi
-        if [ "$verdict" != "${probe#*:}" ]; then
+        if [ "$verdict" != "$expected" ]; then
             sed 's/^/    /' "$probe_file"
             [ -n "$r" ] && printf '%s\n' "$r"
-            error "the reading of the manifests' lints of this script (manifest_lints_fault) no longer works: the manifest above is $verdict, it should be ${probe#*:}"
+            error "the reading of the manifests' lints of this script (manifest_lints_fault) no longer works: the manifest above is $verdict, it should be $expected"
         fi
     done
     rm -rf "$probe_folder"
