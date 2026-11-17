@@ -4,10 +4,10 @@
 |---|---|
 | **Chantier** | P1 |
 | **Statut** | BROUILLON |
-| **Date** | 2026-11-17 (seconde passe : DEC-105, contestations de l'agent qui conduit le chantier, accord avec `ecs.md` et `ordonnanceur.md` ; les choix marqués `[à mesurer : …]` attendent un banc, ceux marqués `[à accorder avec …]` l'accord avec les designs écrits en même temps) |
+| **Date** | 2026-11-17 (seconde passe : DEC-105, contestations de l'agent qui conduit le chantier ; puis tour d'accord final entre les sept designs de P1 : lot de service, registre des réglages, prise d'effet d'une cadence, table des réglages à la forme de `reglages.md` §3.3 ; les choix marqués `[à mesurer : …]` attendent un banc ; aucun point n'attend plus l'accord d'un autre design) |
 | **Specs d'entrée** | `docs/specs/core-boucle-de-frame.md` ; à connaître : `docs/specs/presentation-et-latence.md` (ce que P2 reprend), `docs/specs/core-taches-threads.md` (6.9), `docs/specs/pilotage-et-automatisation.md` |
 | **Crates concernées** | `t3dd_frame` |
-| **Designs dont celui-ci dépend** | `core.md` (BROUILLON, troisième passe, `428e254`), `commandes.md` (BROUILLON, troisième passe, `1125d30`), `ordonnanceur.md` (BROUILLON, seconde passe, `7a8bf74`), `ecs.md` (BROUILLON, `c10b979`), `reglages.md` (BROUILLON) ; en aval : `scene.md` (P1), `presentation.md`, `gpu.md`, `render-graph.md` (P2), `renderer.md` (P3) |
+| **Designs dont celui-ci dépend** | `core.md` (BROUILLON, troisième passe, `428e254`), `commandes.md` (BROUILLON, troisième passe, `1125d30`), `ordonnanceur.md` (BROUILLON, seconde passe, `7a8bf74`), `ecs.md` (BROUILLON, seconde passe, `dca7ceb`), `reglages.md` (BROUILLON, seconde passe, `89b2829`) ; en aval : `scene.md` (P1, première passe, `26b08a8`), `presentation.md`, `gpu.md`, `render-graph.md` (P2), `renderer.md` (P3) |
 
 Sources de ce design, lues le 2026-11-17 : la spec ci-dessus en entier, sans s'appuyer sur ce
 qu'elle marque `[à vérifier]` ; `docs/plan/P1-coeur.md` ; les décisions DEC-083, DEC-086,
@@ -125,7 +125,7 @@ changé, jamais à chaque image.
 | DEC-101 : un module éteint ne coûte rien ; l'allumer par commande | §3.2, §3.8 |
 | DEC-105 : rien ne suppose la machine ni l'écran | §3.14 ; défauts en pas ou en règles (§9) |
 | Reçu de P0 (DEC-093) | §3.13 |
-| Point ouvert `core.md` / `commandes.md` : où vivent les arguments d'une commande envoyée par un système | **tranché** (§3.7) : dans les tampons différés du système, exactement comme ses changements de structure (`ecs.md` §3.8), même clé d'ordre, même fusion |
+| Point ouvert `core.md` / `commandes.md` : où vivent les arguments d'une commande envoyée par un système | **tranché** (§3.7, point 5 du tour d'accord) : dans le paramètre `Deferred` de `ecs.md`, avec la clé par rang de bloc des changements différés |
 | Sections « Attendu de `frame.md` » de `core.md`, `commandes.md`, `ordonnanceur.md`, `ecs.md`, `reglages.md` | réponses point par point en §13 |
 
 ## 3. Architecture
@@ -187,8 +187,19 @@ Cinq idées portent tout le design :
 **L'instant d'un pas, exact.** Une piste garde une ancre de cadence `(k₀, instant₀, cadence_hz)` ;
 le pas k mène de `t_k = instant₀ + ⌊(k − k₀)·10⁹ / cadence_hz⌋` à `t_{k+1}`, en entiers de 128
 bits. À 60 Hz, deux durées seulement (16 666 666 et 16 666 667 ns) et le pas 60 tombe sur 1 s
-exactement (essai compilé du 2026-11-17). Changer la cadence pose une nouvelle ancre au pas
-courant.
+exactement (essai compilé du 2026-11-17).
+
+**Le pas où une nouvelle cadence prend effet** (demandé par `reglages.md`). Une version de
+réglages qui change `frame.sim.rate_hz` (ou `frame.sim.step_mode`) est appliquée à l'étape 1c du
+pas k ; le pas k **tourne encore entièrement à l'ancienne cadence** : son `SimClock` (début et fin)
+et son `SimStep` sont déjà fixés par l'ancre en cours, et ses systèmes voient la nouvelle valeur
+du réglage sans qu'elle change leur pas. Le **nœud de bilan du pas k** pose la nouvelle ancre
+`(k+1, t_{k+1}, nouvelle cadence)` et le nouveau `SimStep` : **le pas k+1 est le premier à la
+nouvelle cadence**. Le bilan le fait lui-même, dans le lot, et non au point de service : sinon le
+pas où la cadence change dépendrait de l'endroit où un lot de plusieurs pas s'arrête, donc du
+temps réel, et le rejeu ne le reproduirait pas. Le bilan termine ensuite le lot, pour que le
+conducteur repose l'ancre réelle (le rythme seulement) à son retour. Le relevé écrit « v
+appliquée au pas k » ; le rejeu en tire la même ancre au pas k+1.
 
 **Ce que reçoivent les systèmes** (ressources du monde) :
 
@@ -239,12 +250,14 @@ pas : la croissance se fait chez le conducteur, entre deux cycles, en une alloca
 quelques centaines d'octets, comptée par C-2 comme un événement hors régime (comme la création
 d'un archétype dans `ecs.md`). Chaque piste demande à l'ordonnanceur **deux graphes**, son pas et
 son service, compilés par une tâche de service et installés au point de service ; `ordonnanceur.md`
-fait grandir sa table de graphes de la même façon `[à accorder avec ordonnanceur.md : plus de
-plafond `tasks.max_graphs` fixé au démarrage ; une capacité initiale et une croissance hors
-exécution]`. La seule borne, `frame.tracks.limit`, est une garde contre une boucle qui créerait des
+(§3.7, `7a8bf74`) fait grandir sa table de graphes de la même façon, par blocs de 16 à la
+compilation, hors exécution ; `tasks.max_graphs` n'y est qu'une borne réglable, plus un plafond
+fixé au démarrage (accepté). La seule borne, `frame.tracks.limit`, est une garde contre une boucle qui créerait des
 mondes sans fin ; elle se change à chaud.
 
-Une piste naît avec son monde et meurt avec lui `[à accorder avec ecs.md et scene.md]`.
+Une piste naît avec son monde et meurt avec lui (tranché, §3.8) : `scene.open` avec
+`into: new_track` crée le monde (`World::new` de `ecs.md`) et la piste dans le lot de service
+(nœud S2), en pause ; la fermeture de la scène retire l'une et l'autre au même nœud.
 
 ### 3.5 Le conducteur
 
@@ -393,7 +406,7 @@ accès) :
 
 | # | Nœud | Genre | Ce qu'il fait | Fourni par |
 |---|------|-------|---------------|------------|
-| 1 | **frontière et horloge ▪** | exclusif | (a) les commandes envoyées par les systèmes au pas k-1, dans l'ordre de leur clé, toutes ; (b) les commandes des surfaces qui écrivent, par ordre d'arrivée, sous le budget `command.boundary_budget_permille` (millièmes du pas nominal, défaut 30, `commandes.md`), celles d'un script à leur pas daté ; (c) les réglages résolus (`reglages.md`) ; (d) en P2, les entrées datées de ce pas ; (e) un `SpawnBatch` de chargement sous son budget (`ecs.md`) ; (f) écrit `SimClock` et la base de versions du pas. Si une pause est appliquée, il **termine l'exécution** sans jouer le pas | ce design |
+| 1 | **frontière et horloge ▪** | exclusif | (a) les commandes envoyées par les systèmes au pas k-1, dans l'ordre de leur clé, toutes ; (b) les commandes des surfaces qui écrivent, par ordre d'arrivée, sous le budget `command.boundary_budget_permille` (millièmes du pas nominal, défaut 30, `commandes.md`), celles d'un script à leur pas daté ; (c) la version de réglages déposée pour ce pas, déjà résolue (`reglages.md` §3.9 : écritures de champs, aucune résolution) ; (d) en P2, les entrées datées de ce pas ; (e) les éditions de scène des commandes `scene.*` et leurs petites projections, par le `&mut World` que porte `EditCtx` (`scene.md`) ; un `SpawnBatch` sous `ecs.apply.batch_budget_fraction` du pas (`ecs.md`) ; (f) écrit `SimClock` et la base de versions du pas. Si une pause est appliquée, il **termine l'exécution** sans jouer le pas | ce design |
 | 2 | lectures de la frontière | parallèle, lecture de tout le monde par `WorldCells` | les commandes de lecture en `frame_boundary` ; elles voient l'état **après** les écritures du nœud 1, celui que verront les systèmes ; plan = nombre de lectures en attente, nul le plus souvent (fini sur place) | `commandes.md` (gestionnaires), ce design (place) |
 | 3 | systèmes de simulation | parallèle | phase `simulate` | `ecs.md` (nœuds, accès), compilés par `ordonnanceur.md` |
 | 4 | **plan d'application ▪** | exclusif | plan des changements différés (`World::apply_deferred`, phase 1) | `ecs.md` |
@@ -415,10 +428,17 @@ placement doit voir les changements de structure du pas et précéder l'extracti
 parallèle la précède. Quand tous les nœuds parallèles entre deux nœuds exclusifs ont un plan nul —
 un pas où rien ne change, ou une phase `react` vide —, ce design demande que les nœuds exclusifs
 s'enchaînent **sur le même worker, sans s'endormir** : le pas vide coûte alors la somme des
-sections exclusives et des plans, pas cinq barrières `[à accorder avec ordonnanceur.md]`. C'est
-la condition du seuil « ≤ 25 µs par pas où rien ne change » (§3.10).
+sections exclusives et des plans, pas cinq barrières. Demande transmise à `ordonnanceur.md` (§13,
+« Transmis », b). Si elle n'est pas retenue, le repli est écrit en deux parts. À la compilation,
+les sections exclusives voisines entre lesquelles aucun nœud parallèle n'existe fusionnent en un
+seul nœud (1 avec 4 quand la phase `simulate` n'a aucun système actif, 6 avec 8 quand `react`
+n'a aucune réaction), ce que `ordonnanceur.md` prévoit aussi dans ses risques (§13). À
+l'exécution, quand des nœuds parallèles existent mais que leurs plans valent zéro, les barrières
+restent : le pas vide les paie, et le banc les chiffre `[à mesurer : bench/ordonnanceur, coût
+d'une barrière sans travail parallèle ; bench/scene-immobile-cpu, coût d'un pas où rien ne
+change]`. C'est la condition du seuil « ≤ 25 µs par pas où rien ne change » (§3.10).
 
-**Qui assemble le graphe** `[à accorder avec ecs.md et ordonnanceur.md]` :
+**Qui assemble le graphe** (tranché, point 1 du tour d'accord) :
 
 - ce design fournit le **gabarit** du pas : les phases nommées (`boundary`, `simulate`, `react`,
   `publish`), ses nœuds 1, 2, 9 et 10, et les points d'application (après `simulate`, après
@@ -429,7 +449,10 @@ la condition du seuil « ≤ 25 µs par pas où rien ne change » (§3.10).
   phase, phases enchaînées par les nœuds exclusifs) et l'exécute. Il offre, essai à l'appui,
   l'entrée en `&mut` à un nœud exclusif et le **réarmement** du même graphe par le nœud de bilan ;
   ce design lui demande en plus que le nœud de frontière puisse **terminer l'exécution** avant les
-  nœuds restants (une pause appliquée au pas k) `[à accorder avec ordonnanceur.md]`.
+  nœuds restants (une pause appliquée au pas k) : demande transmise (§13, « Transmis », a). Le
+  repli, si elle n'est pas retenue, ne change rien au résultat : le nœud de frontière pose « pas
+  annulé » dans l'entrée, les plans des nœuds suivants valent alors zéro, et le bilan rend le monde
+  sans avancer `SimClock` ; le prix est celui de barrières sans travail, une fois par pause.
 
 La compilation se fait hors de toute frame (tâche de service), quand un module s'allume ou
 s'éteint ou qu'un système s'ajoute ; l'installation, au point de service de la piste.
@@ -453,23 +476,29 @@ dépendre la simulation de l'heure. Les commandes des surfaces peuvent attendre 
 suivante : leur pas réel est relevé et le rejeu le respecte.
 
 **Où vivent les arguments d'une commande qu'un système envoie** (le point ouvert entre `core.md` et
-`commandes.md`). **Dans les tampons différés du système**, exactement comme ses changements de
-structure (`ecs.md` §3.8) : un tampon par plage de parcours, possédé par l'état du système,
-`FrameBuffer` vidé sans rendre sa capacité, **même clé d'ordre** (rang du système dans le graphe,
-rang du premier bloc de la plage, rang de l'enregistrement), même fusion des k listes triées, au
-nœud 1 du pas suivant au lieu du nœud 4 (`core.md` et `commandes.md` l'ont repris). Le résultat ne dépend ni du worker ni de l'ordre de fin
-des tâches.
+`commandes.md`, tranché par le point 5 du tour d'accord). **Dans le paramètre `Deferred` du système
+(`ecs.md` §3.8, `dca7ceb`)**, exactement comme ses changements de structure : une file typée par
+commande (`FrameBuffer<C::Args>`) dans la voie de son participant, que le monde tient (et non
+l'état du système : la barrière de frontière doit l'atteindre, et un nœud n'atteint pas l'état
+d'un autre) ; la tâche écrit dans la case de son bloc de la sortie rangée où sont ses
+enregistrements. **Même clé d'ordre** que les changements différés : `(rang du système dans le
+graphe, rang du bloc dans le plan du système, ligne dans le bloc, rang de l'enregistrement pour
+cette ligne)` — rang de bloc, jamais rang de lot ni worker. Le nœud 1 du pas suivant lit les cases
+**dans l'ordre des blocs**, sans tri ni fusion, comme le nœud de plan (nœud 4) le fait pour les
+changements de structure. Le résultat ne dépend ni du worker, ni du regroupement des blocs en lots,
+ni de la taille des blocs (`ecs.md` §3.8, invariance). Les files gardent leur capacité (`recycle`
+au vidage).
 
 | Forme | Durée de vie | Ordre | Verdict |
 |-------|--------------|-------|---------|
 | arène de tâche (`commandes.md`, première forme) | la tâche : une donnée d'arène ne survit pas à la tâche en Rust sûr (essai de `core.md`) | — | impossible sans `unsafe` |
-| `WorkerLocal` par participant (`core.md`, `ordonnanceur.md` attente 4 de `commandes.md`) | jusqu'à la frontière | dépend du worker qui a exécuté la tâche : avec le vol de travail, change d'une partie à l'autre | **rejeté** : rejeu faux sans tri |
-| **tampons différés du système** | jusqu'à la frontière | clé de `ecs.md`, la même à chaque partie | **retenu** : zéro allocation en régime, aucun tri, un seul mécanisme pour les changements et les commandes |
+| `WorkerLocal` réduit par participant | jusqu'à la frontière | l'ordre des cellules dépend du worker qui a exécuté la tâche : avec le vol de travail, il change d'une partie à l'autre | **rejeté** : rejeu faux |
+| **`Deferred` de `ecs.md`** : voies par participant, lues par la sortie rangée par bloc | jusqu'à la frontière | clé par rang de bloc, la même à chaque partie et sur toute machine | **retenu** : zéro allocation en régime, aucun tri, un seul mécanisme pour les changements et les commandes |
 
-Le tampon est typé par la commande envoyée : ni effacement de type, ni sérialisation ; une
-fonction de vidage monomorphisée par commande est inscrite à la déclaration `[à accorder avec
-ecs.md : `DeferredWriter` porte aussi les commandes ; avec commandes.md : `CommandSender` est ce
-paramètre ; avec core.md et ordonnanceur.md : retirer « par worker »]`.
+Le tampon est typé par la commande envoyée : ni effacement de type, ni sérialisation ; une fonction
+de vidage monomorphisée par commande est inscrite à la déclaration. Un système ne peut pas envoyer
+une commande `setting.*` qui écrit : `CommandSender` la refuse par sa déclaration (point 5 du tour
+d'accord ; question 6 de `reglages.md` au mainteneur).
 
 ### 3.8 Le point de service : un lot, pas le conducteur
 
@@ -489,15 +518,55 @@ fin) ; le `ServiceContext` est ce que reçoit un nœud exclusif de ce lot. C'est
 Rust sûr, de prêter `&mut World` à une tâche sur un worker : le monde doit lui être déplacé. Une
 piste dont le lot de pas est en vol est servie à son retour, par un lot à elle.
 
-**Le lot de service** — graphe :
+**Le lot de service** — graphe, dans cet ordre (une dépendance du nœud suivant sur le précédent,
+pour que l'ordre soit le même à chaque partie et que le relevé le reproduise) :
 
-| Nœud | Genre | Ce qu'il fait |
-|------|-------|---------------|
-| installation et retrait de modules ▪ | exclusif | `stop` ; l'**installation** d'un module allumé : la part de `start` qui touche le monde (ressources, systèmes à inscrire), à partir de ce qu'un travail de fond a préparé avant (§ ci-dessous) |
-| vidage des caches | parallèle | l'étape `trim` du monde, un nœud par magasin (`ecs.md`) ; `trim` des modules servis ; `release_capacity` des emplacements de la piste |
-| réglages ▪ | exclusif | `settings_changed` des modules servis (`core.md`, `reglages.md`) ; changement de cadence (nouvelle ancre) |
-| commandes globales ▪ | exclusif | les commandes de portée globale acceptées à la frontière de la piste principale (`commandes.md` §5), qui touchent plusieurs mondes ou les modules ; leur réponse part ensuite |
-| installation du graphe ▪ | exclusif | le graphe recompilé de la piste (échange de pointeur) ; redimensionnement de l'anneau si demandé |
+| # | Nœud | Genre | Ce qu'il fait | Budget |
+|---|------|-------|---------------|--------|
+| S1 | **registre des réglages ▪** | exclusif ; seulement dans le lot de la piste principale, quand des entrées attendent | l'unique écrivain du registre (`reglages.md` §3.10, point 12 du tour d'accord) : le registre et les entrées partent dans l'entrée possédée du lot ; validation, résolution, version v ; v est déposée dans la file datée de chaque piste, au premier pas qu'elle n'a pas commencé ; elle s'applique à l'étape 1c (§3.7) | ≤ 1 µs par réglage scalaire changé (`reglages.md`) ; hors du budget de la piste quand aucune autre tâche n'attend |
+| S2 | **commandes globales ▪** | exclusif ; lot de la piste principale | les commandes de portée globale acceptées à la frontière de la piste principale (`commandes.md` §3.15), qui touchent plusieurs mondes, les modules ou les pistes : **création et retrait de pistes** (ci-dessous) ; leur réponse part ensuite | sous le budget du lot |
+| S3 | **modules ▪** | exclusif | `stop`, puis `install` d'un module allumé (la part de `start` qui pose dans le monde ce que `prepare` a construit en travail de fond, point 3 du tour d'accord), puis `settings_changed` des modules dont un ensemble a changé, chacun avec son `ServiceContext` | sous le budget du lot ; un module qui ne tient pas reste `pending` et continue au service suivant |
+| S4 | **projection de scène ▪** | exclusif | `SceneSession::apply_pending(track, &mut World, budget)` (`scene.md`), seulement si la scène a annoncé du travail pour cette piste (une lecture atomique sinon) ; une tranche de groupes entiers | `ecs.apply.batch_budget_fraction` × pas nominal (`ecs.md`, 0,125), borné par ce qui reste du budget du lot ; mode `at_once` : ci-dessous |
+| S5 | vidage des caches | parallèle, un nœud par magasin | `World::trim` (`ecs.md`), `trim` des modules servis, `release_capacity` des emplacements de la piste | ce qui reste du budget ; un `trim` inachevé reprend au service suivant, magasin par magasin |
+| S6 | **installation ▪** | exclusif | le graphe recompilé de la piste (échange de pointeur) ; redimensionnement de l'anneau ou de l'historique si demandé | — |
+
+Un nœud sans travail a un plan nul et ne coûte qu'un appel. **Pourquoi cet ordre** : les réglages
+d'abord, pour que l'installation et la projection voient les valeurs de la version qu'ils
+accompagnent ; les pistes avant les modules, pour qu'un module allumé au même point de service
+soit installé aussi dans un monde qui vient de naître ; les modules avant la projection, pour qu'une
+scène qui nomme les composants d'un module allumé par la même commande les trouve ; le vidage des
+caches après tout ce qui alloue ; l'installation du graphe en dernier, quand les systèmes à
+inscrire sont connus.
+
+**Créer et retirer une piste** (demande de `scene.md`). `scene.open {into: new_track}` est un
+travail de fond qui décode et prépare ; à sa fin, une commande globale « piste nouvelle pour ce
+document » passe au nœud S2 : un monde neuf est créé (`World::new`, `ecs.md`), la piste est
+ajoutée à la table du conducteur au retour du lot (la table grandit, §3.4), **en pause**, et sa
+projection initiale arrive par S4 aux points de service suivants. Quand la reprendre (dès la
+première tranche, ou à la fin du chargement) est l'affaire de `scene.md` (`frame.resume` ou sa
+politique `scene.load.reveal`). À la fermeture d'un document qui l'a créée, une commande globale
+retire la piste : son lot de pas n'est plus relancé ; au retour de son monde, S2 l'arrête (les
+modules en retirent leurs copies, `reglages.md` §3.9) et le monde est rendu par une tâche de fond.
+Ce design ne déclare donc ni `world.create` ni `frame.track.create` : une piste naît avec un monde,
+et c'est la commande qui crée le monde (`scene.open`, ou un outil de test) qui la demande.
+
+**Le mode `at_once` de `scene.md`** (« tout appliquer en une fois, au-delà du budget », pour un
+écran de chargement). Le lot de service le permet sans rien bloquer d'autre : S4 reçoit alors un
+budget **illimité** pour cette piste, et applique toute la projection en un lot. Ce que cela
+coûte, et à qui :
+- **la piste chargée** ne joue aucun pas pendant ce lot (elle est de toute façon en pause tant
+  qu'elle charge) : c'est la « frame longue » annoncée, mesurée et relevée
+  (`frame.service.overrun`, durée) ;
+- **les autres pistes** continuent leurs lots ; elles ne partagent que les workers : sur une
+  machine à peu de cœurs, leurs pas peuvent prendre du retard, qui est compté comme tout retard
+  (rattrapage, puis abandon) ;
+- **l'étage d'images** continue : il présente les autres pistes et, pour la piste chargée, son
+  dernier état publié (rien, si elle vient de naître) ; P2 peut y montrer un écran de chargement.
+  Aucune image n'attend le lot ;
+- le conducteur n'est pas touché : il dort et décide comme d'habitude.
+
+`at_once` n'est permis que pour une piste en pause (une piste qui joue passe en `progressive`, et
+la réponse le dit) : un monde qui simule ne doit pas sauter de temps pour un chargement.
 
 Hors du lot, sans monde : le conducteur poste la tâche de vidage du journal si un anneau est non
 vide, et, au plus une fois par `tasks.topology.reread_interval_ms` (2 s par défaut,
@@ -506,23 +575,21 @@ vide, et, au plus une fois par `tasks.topology.reread_interval_ms` (2 s par déf
 ces deux constats ne se font qu'à un cycle qui a lieu de toute façon (retour d'un lot) ; quand tout
 dort, rien n'est relu, et la relecture se fait au premier lot qui suit le réveil.
 
-`commandes.md` §5 écrit que les commandes globales s'exécutent « au point de service, sur le
-conducteur » : **pas sur son thread** — dans le lot de service, comme ci-dessus
-`[à accorder avec commandes.md]`.
+**Sa borne.** Hors du mode `at_once`, un lot de service s'arrête de lui-même au budget
+`frame.service.budget_fraction` (un quart du pas nominal de la piste) ; ce qui reste continue au
+point de service suivant. Les pas de la piste attendent donc au plus ce budget ; c'est compté et
+relevé (`frame.service.deferred_ticks`).
 
-**Sa borne.** Un lot de service s'arrête de lui-même au budget `frame.service.budget`, exprimé en
-fraction du pas nominal de la piste (défaut : un quart, §9) ; ce qui reste — un `trim` d'un très
-grand monde, magasin par magasin — continue au point de service suivant. Les pas de la piste
-attendent donc au plus ce budget ; c'est compté et relevé (`frame.service.deferred_ticks`).
+**Ce qui ne passe jamais au point de service** : ce qui lit un fichier ou compile. C'est la coupe de
+`start` en `prepare` (travail de fond, bande `Deferred`, sans le monde) et `install` (nœud S3, sous
+le budget), retenue par le tour d'accord (point 3) : `module.enable` rend `pending` jusqu'à
+l'installation.
 
-**Ce qui ne passe jamais au point de service** : ce qui lit un fichier ou compile. Une tâche de
-service qui tient le monde d'une piste arrête cette piste tant qu'elle tourne ; `core.md` accepte
-que `start` y tourne, mais ne le coupe pas. Ce design maintient sa demande `[à accorder avec
-core.md]` : **`prepare`**, en travail de fond (bande `Deferred`), sans accès au monde, qui charge et
-construit ; puis **`install`**, au lot de service, qui ne fait que poser dans le monde ce que
-`prepare` a construit, sous le budget. `module.enable` rend `pending` jusqu'à l'installation. Sans
-cette coupe, un module qui lit ses données dans `start` arrêterait sa piste le temps de la lecture
-(D13, D15).
+**Un document de scène et ses pistes** (point 12 du tour d'accord). Un document peut avoir
+plusieurs mondes cibles, donc plusieurs pistes ; qui tient le document entre les lots de ces
+pistes est à `scene.md`. Ce que ce design offre déjà : S4 reçoit la seule piste servie et la
+session de scène prêtée par la façade, comme un module ; si `scene.md` répond par ce lot de
+service, sa forme reviendra à la conformité.
 
 **Pendant ce temps** : les autres pistes continuent leurs lots ; l'étage de sortie continue ses
 images, avec les emplacements déjà publiés, et l'interpolation de la piste servie reste sur son
@@ -539,8 +606,8 @@ octets, alignés sur 16 ; le bilan échange ensuite chaque case contre une voie 
 
 | Champ | Taille | Pourquoi |
 |-------|-------:|----------|
-| indice d'instance | 4 | indice dense que le rendu attribue (P3) ; en P1, l'index de l'entité `[à accorder avec renderer.md]` |
-| drapeaux | 4 | téléportation, apparition, disparition |
+| indice d'instance | 4 | indice dense que le rendu attribue (P3) ; en P1, l'index de l'entité ; l'attribution est une exigence transmise au design du rendu (P3) |
+| drapeaux | 4 | téléportation, cisaillé, apparition, disparition |
 | position, partie haute | 12 | `f32` de la position `f64` |
 | position, partie basse | 12 | `f32` du reste (`p − haute`) : la carte graphique, qui n'a pas de `f64` sous Metal, reconstruit une position relative à la caméra exacte au millimètre loin de l'origine, en soustrayant d'abord les parties hautes |
 | rotation | 16 | quaternion `f32` |
@@ -586,8 +653,9 @@ dans une passe qui lit déjà les transformations.
   range les changements dans deux tableaux d'instances (précédent, dernier) ; par image, le
   processeur ne pose que l'instant affiché, et le nuanceur qui lit les transformations des
   instances interpole. Coût processeur par image : **constant**, quel que soit le nombre
-  d'entités. Sur une carte graphique séparée (spécifié), les voies sont copiées une fois par pas
-  `[à accorder avec gpu.md et renderer.md]`.
+  d'entités. Sur une carte graphique séparée (spécifié), les voies sont copiées une fois par pas ;
+  la forme de la copie est une exigence transmise aux designs de la carte graphique (P2) et du
+  rendu (P3), qui n'existent pas encore.
 - **Le processeur interpole seulement ce dont le jeu a besoin de ce côté** : la caméra, l'écouteur
   et les sources du son (P6b), les points d'ancrage d'interface au-dessus d'objets (P3b), ce que
   le curseur peut désigner (P3b), et l'étage de sortie d'essai de P1. Un consommateur s'inscrit
@@ -599,13 +667,20 @@ dans une passe qui lit déjà les transformations.
   qu'un envoi à la carte graphique : P3 mesure le seuil et peut faire de `auto` une règle à seuil,
   sans changer ce que publie l'emplacement.
 
-**L'extraction ne copie que ce qui a vraiment bougé (B5).** `ecs.md` marque **tout un bloc** quand un
-système écrit par tranche. L'extraction ne lit pas le placement écrit par le jeu mais
-`GlobalPlacement`, écrit par la propagation : ce design demande que la propagation écrive avec
-`set_if_changed` (comparer 56 octets avant d'écrire), pour qu'une ligne ne soit marquée que si sa
-valeur change, quelle que soit la façon dont le jeu a écrit `Placement` `[à accorder avec ecs.md]`.
-Sans cela, un mouvement de 10 % des entités écrit par tranches ferait copier 100 % des blocs
-touchés.
+**L'extraction ne copie que ce qui a vraiment bougé (B5), accordé avec `ecs.md` (`dca7ceb`,
+§3.12).** La propagation écrit `GlobalPlacement` par `set_if_changed` ou par la tranche suivie, qui
+compare de même : une ligne n'est marquée que si sa valeur change, quelle que soit la façon dont le
+jeu a écrit `Placement`. L'extraction lit ces marques : un mouvement de 10 % des entités écrit par
+tranches ne fait copier que ces 10 %. Le saut voulu se lit par le bit de téléportation du magasin
+de `Placement`, effacé après la publication.
+
+**Le placement global est affine** (`ecs.md` : position `f64` et matrice 3 × 3 `f32`, pour porter le
+cisaillement d'un enfant tourné sous un parent étiré). L'enregistrement de 64 octets garde sa forme
+(position haute et basse, rotation, échelle) : une matrice sans cisaillement se publie exacte ; une
+matrice cisaillée se publie par sa décomposition polaire la plus proche, avec le bit « cisaillé »
+dans le champ des drapeaux, et se compte (`ecs.spatial.sheared_rows`). La forme matrice exacte
+d'un enregistrement cisaillé est au design du rendu (P3), qui lira ce bit ; l'interpolation du
+processeur l'interpole comme les autres, ce qui est exact pour tout ce qui n'est pas cisaillé.
 
 **L'instant affiché et le mode `auto` (A2, B3).** L'image montre l'instant `τ = début de
 l'image − D`, où **D est le retard de publication** : du moment où un pas est dû au moment où sa
@@ -652,11 +727,12 @@ recalcule le cas au prochain cycle ; D et le verrouillage passent à la nouvelle
 
 Au nœud 10, la piste **s'endort** si : le pas n'a rien écrit, aucun système « à chaque pas » n'est
 actif, aucune commande n'a été appliquée, et `frame.idle.sleep` est vrai. « Le pas n'a rien écrit »
-se lit sans compteur partagé : le bilan de l'ordonnanceur donne les nœuds exécutés ; pour chacun,
-les versions des colonnes de son ensemble d'écriture ont-elles atteint la plage de versions du
-pas ? Et la tête du journal de structure a-t-elle bougé ? `[à accorder avec ecs.md : une fonction
-`World::written_in(versions, nœuds exécutés) -> bool` qui fait ce calcul en O(colonnes écrites
-par les systèmes exécutés)]`.
+se lit par le **compteur de changements du monde** que fournit `ecs.md` (`World::change_counter`,
+seconde passe `dca7ceb`, §3.6) : le nœud de bilan, qui tient le monde, compare sa valeur à celle
+du début du pas. Ce compteur ne compte que les **vrais** changements (une lecture à travers `Mut`,
+`set_if_changed` d'une valeur égale, une tranche récrite avec les mêmes valeurs ne marquent rien,
+`ecs.md` §3.6) : un système « réactif » qui tourne sans rien changer n'empêche donc pas la piste de
+s'endormir. La demande `written_in` de la passe précédente est retirée.
 
 Sauter les pas k+1 … d-1 revient à les jouer : sans entrée changée, sans commande et sans système
 qui dépende du temps, ils ne changent rien. Le numéro de pas saute, le temps simulé avance comme
@@ -674,12 +750,10 @@ qui ont écrit) et par `frame.idle.check`.
 
 **Le journal sans interrogation (B6), retenu par `core.md` (`428e254`, §3.5).** Plus aucun
 minuteur de vidage : celui qui écrit dans un anneau **vide** réveille le conducteur par
-`WakeHandle`, et le conducteur poste la tâche de vidage. **Une correction est nécessaire**
-`[à accorder avec core.md]` : `core.md` conditionne le réveil à « conducteur endormi » et écrit que
-« pendant le jeu, le conducteur ne dort pas ». Ce n'est pas vrai ici : le conducteur dort **entre
-chaque réveil**, pendant le jeu aussi (§3.5). Avec cette condition, la première écriture après
-chaque vidage le réveillerait, jusqu'à une fois par pas et par thread écrivain. La condition juste
-est **« la boucle est au repos »** : une valeur atomique « réveil armé », alignée, posée par le
+`WakeHandle`, et le conducteur poste la tâche de vidage. La condition du réveil est **tranchée**
+(point 4 du tour d'accord) : pas « le conducteur dort », puisqu'il dort entre chaque réveil,
+pendant le jeu aussi (§3.5) — la première écriture après chaque vidage le réveillerait, jusqu'à
+une fois par pas et par thread écrivain —, mais **« la boucle est au repos »** : une valeur atomique « réveil armé », alignée, posée par le
 conducteur quand plus aucun lot n'est en vol (toutes les pistes dorment ou sont en pause) et
 retirée quand il en lance un ; l'écrivain qui voit son anneau passer de vide à non vide la lit
 (une lecture relâchée) et, si elle est posée, l'échange contre « non armé » avant d'appeler
@@ -1102,43 +1176,50 @@ construction de l'hôte ; il se lit dans `frame.status`.
 
 ### Réglages
 
-Aucun défaut n'est une durée calculée pour une cadence ou un écran (DEC-105) : les bornes sont en
-pas, ou des règles sur `frame.sim.rate_hz` ; `auto` désigne une règle écrite ici.
+Forme finale de `reglages.md` §3.3 (point 8 du tour d'accord) : chaque réglage dit s'il dépend du
+matériel — `machine = none` (la bonne valeur ne dépend pas de la machine) ou un défaut
+`derived(règle, reads = [faits])` —, d'où vient son défaut (`trillion3d:`, `reasoning:`,
+`to_measure:`, `fact:`), qui peut l'écrire (`player` ou `author`), s'il vaut pour tout l'hôte
+(`global`) ou pour chaque monde (`track`, seule portée qui admet la source « scène »), et s'il
+change le résultat de la simulation (`simulation` : au rejeu, sa valeur vient du relevé). Aucun
+budget n'est une durée fixe quand il dépend de la cadence : il est en pas ou en fraction du pas.
+Prise d'effet : `next_boundary` (étape 1c du pas suivant de chaque piste), `reload(…)` avec sa
+raison, ou `build`.
 
-| Réglage | Type | Défaut, et d'où il vient | Bornes | Unité | Portée | Prise d'effet | Valeur par niveau de rendu |
-|---------|------|--------------------------|--------|-------|--------|:---:|----------------------------|
-| `frame.sim.rate_hz` | entier | 60 : indice Trillion3D (DEC-073), cadence de la cible web ; revu en P2 sur C-7 (§3.12, question 1) ; choix de gameplay, pas de machine | 1 à 1 000 | Hz | projet, scène, session | immédiat (point de service) | — |
-| `frame.sim.step_mode` | choix | `fixed` (EX-11) | `fixed`, `variable` | — | projet, session | immédiat | — |
-| `frame.sim.max_ticks_per_job` | entier | 4 : indice Trillion3D, à mesurer | 1 à 64 | pas | projet, session | immédiat | — |
-| `frame.sim.max_backlog_ticks` | entier ou `auto` | `auto` = 2 × `max_ticks_per_job` | 1 à 4 096 | pas | projet, session | immédiat | — |
-| `frame.sim.variable.max_step_ticks` | entier ou `auto` | `auto` = `max_ticks_per_job` pas nominaux : un pas variable n'avance jamais plus qu'un lot de rattrapage | 1 à 64 | pas nominaux | projet | immédiat | — |
-| `frame.sim.variable.min_step_fraction` | entier | 64 : un pas variable dure au moins 1/64 du pas nominal | 1 à 4 096 | diviseur | projet | immédiat | — |
-| `frame.time_scale` | réel | 1,0 | 0,001 à 64 | — | scène, session | immédiat | — |
-| `frame.clock_mode` | choix | `realtime` ; `script.run` sans temps relevé : `as_fast_as_possible` | — | — | session | immédiat | — |
-| `frame.pipeline.slots` | entier | 3 : un en écriture, un en lecture, un publié | 2 à 16 | emplacements | moteur, projet | point de service | — |
-| `frame.pipeline.max_pending_ticks` | entier ou `auto` | `auto` = `max_backlog_ticks` : contre-pression et abandon ensemble | 1 à 4 096 | pas | projet | immédiat | — |
-| `frame.idle.sleep` | booléen | vrai (C-5, D16 ; question 2) | — | — | projet, session | immédiat | — |
-| `frame.idle.verify` | booléen | faux | — | — | session | immédiat | — |
-| `frame.interpolation.mode` | choix | `auto` (§3.9) | `auto`, `interpolate`, `latest`, `extrapolate` | — | projet, utilisateur, session | immédiat | — |
-| `frame.interpolation.render_path` | choix | `auto` : carte graphique s'il y a un rendu, processeur sinon ; P3 peut y ajouter un seuil mesuré | `auto`, `gpu`, `cpu` | — | projet, plateforme | rechargement de la sortie | — |
-| `frame.interpolation.delay_window_ticks` | entier | 256 pas : fenêtre du p99 du retard de publication | 16 à 65 536 | pas | projet | immédiat | — |
-| `frame.interpolation.delay_margin_fraction` | entier | 16 : marge = 1/16 du pas nominal au-dessus du p99 | 1 à 1 024 | diviseur | projet, plateforme | immédiat | — |
-| `frame.interpolation.blend_ticks` | entier | 8 pas pour passer d'un cas `auto` ou d'un D à l'autre | 1 à 1 024 | pas | projet | immédiat | — |
-| `frame.interpolation.snap_distance_m` | réel | 0 = coupé : seule la téléportation marquée coupe l'interpolation | 0 à 10⁶ | m | projet | immédiat | — |
-| `frame.cadence.lock` | choix | `auto` : verrouillage de phase quand les cadences s'accordent | `auto`, `off` | — | projet, utilisateur | immédiat | — |
-| `frame.cadence.lock_tolerance_ppm` | entier | 2 000 : couvre 59,94 Hz face à 60 (1 000 ppm) avec marge | 0 à 50 000 | ppm | projet | immédiat | — |
-| `frame.late.blend_ticks` | entier | 4 pas pour résorber l'écart d'une présentation tardive | 1 à 256 | pas | projet | immédiat | — |
-| `frame.wait.method` | choix | `park` `[à mesurer : Q-W1]` | `park`, `park_then_spin` | — | plateforme | immédiat | — |
-| `frame.wait.spin_margin_us` | entier | 0 `[à mesurer : Q-W1]` | 0 à 2 000 | µs | plateforme | immédiat | — |
-| `frame.service.budget_fraction` | entier | 4 : un lot de service dure au plus 1/4 du pas nominal de sa piste, le reste continue au service suivant | 1 à 64 | diviseur | projet | immédiat | — |
-| `frame.output.rate_hz` | entier | 0 : hôte sans fenêtre sans sortie ; 120 dans le projet de `p1-simulation` ; en P2, la cadence vient de l'écran | 0 à 1 000 | Hz | projet, session | immédiat | — |
-| `frame.background.sim` | choix | `run` | `run`, `pause` | — | projet, utilisateur | immédiat | — |
-| `frame.history.span_ms` | entier | 16 000 : 16 s d'historique, quelle que soit la cadence ; capacités = durée × cadence, recalculées au point de service quand une cadence change | 1 000 à 600 000 | ms | moteur | point de service | — |
-| `frame.tracks.initial` | entier | 4 | 1 à 64 | pistes | moteur | démarrage (la table grandit ensuite, §3.4) | — |
-| `frame.tracks.limit` | entier | 256 : garde contre une création sans fin | 1 à 65 535 | pistes | moteur | immédiat | — |
-| `frame.wait_requests.max` | entier | 64 conditions `frame.wait` : table fixe, parce que l'inscription se fait au nœud de frontière, sur le chemin du pas, où rien ne s'alloue ; au-delà, `frame.wait_limit` | 1 à 4 096 | conditions | moteur | démarrage | — |
-| `frame.run.stop_after_ticks` | entier | 0 = jamais | 0 à 2⁶³ | pas | session | immédiat | — |
-| `frame.run.stop_after_ms` | entier | 0 = jamais | 0 à 2⁶³ | ms | session | immédiat | — |
+| Réglage | Type | Défaut ; matériel ; origine | Bornes | Unité | Sources ; écrivain | Monde | Prise d'effet | Niveau de rendu |
+|---------|------|------------------------------|--------|-------|--------------------|:---:|:---:|:---:|
+| `frame.sim.rate_hz` | entier | 60 ; `machine = none` (choix de gameplay) ; `trillion3d:` export web §4.4 (DEC-073), revu en P2 sur C-7 (question 1) ; **`simulation`** | 1 à 1 000 | Hz | projet, scène, session ; author | `track` | `next_boundary` : appliqué à l'étape 1c du pas k, **la nouvelle cadence vaut à partir du pas k+1** (§3.3) | — |
+| `frame.sim.step_mode` | choix | `fixed` ; `machine = none` ; `reasoning:` rejeu exact (EX-11) ; **`simulation`** | `fixed`, `variable` | — | projet, session ; author | `track` | `next_boundary`, même règle que la cadence | — |
+| `frame.sim.max_ticks_per_job` | entier | 4 ; `machine = none` ; `trillion3d:` rattrapage de 4 pas, `to_measure: bench/frame-pipeline` | 1 à 64 | pas | projet, session ; author | `track` | `next_boundary` | — |
+| `frame.sim.max_backlog_ticks` | entier ou `auto` | `auto` = 2 × `max_ticks_per_job` ; `machine = none` ; `reasoning:` deux lots de rattrapage | 1 à 4 096 | pas | projet, session ; author | `track` | `next_boundary` | — |
+| `frame.sim.variable.max_step_ticks` | entier ou `auto` | `auto` = `max_ticks_per_job` ; `machine = none` ; `reasoning:` jamais plus qu'un lot de rattrapage ; **`simulation`** | 1 à 64 | pas nominaux | projet ; author | `track` | `next_boundary` | — |
+| `frame.sim.variable.min_step_fraction` | entier | 64 ; `machine = none` ; `reasoning:` un pas d'au moins 1/64 du pas nominal ; **`simulation`** | 1 à 4 096 | diviseur | projet ; author | `track` | `next_boundary` | — |
+| `frame.time_scale` | réel | 1,0 ; `machine = none` ; `reasoning:` vitesse normale (ne change que l'heure de départ des pas) | 0,001 à 64 | — | scène, session ; author | `track` | `next_boundary` (nouvelle ancre réelle au retour du lot) | — |
+| `frame.clock_mode` | choix | `realtime` ; `machine = none` ; `reasoning:` un hôte suit le temps réel, `script.run` sans temps relevé passe en `as_fast_as_possible` | `realtime`, `as_fast_as_possible` | — | session ; author | `global` | `next_boundary` | — |
+| `frame.pipeline.slots` | entier | 3 ; `machine = none` ; `reasoning:` un en écriture, un en lecture, un publié | 2 à 16 | emplacements | projet ; author | `global` | `reload(resource("frame_slots"), reason = "the ring is resized at a service point")` | — |
+| `frame.pipeline.max_pending_ticks` | entier ou `auto` | `auto` = `max_backlog_ticks` ; `machine = none` ; `reasoning:` contre-pression et abandon ensemble | 1 à 4 096 | pas | projet ; author | `track` | `next_boundary` | — |
+| `frame.idle.sleep` | booléen | vrai ; `machine = none` ; `reasoning:` C-5, D16 (question 2) | — | — | projet, session ; author | `track` | `next_boundary` | — |
+| `frame.idle.verify` | booléen | faux ; `machine = none` ; `reasoning:` développement seulement | — | — | session ; author | `track` | `next_boundary` | — |
+| `frame.interpolation.mode` | choix | `auto` ; `machine = none` (la règle lit la cadence de l'écran en marche, §3.9) ; `reasoning:` suit tout écran | `auto`, `interpolate`, `latest`, `extrapolate` | — | projet, utilisateur, session ; player | `global` | `next_boundary` | — |
+| `frame.interpolation.render_path` | choix | `derived(render_path_rule, reads = ["gpu.present"])` : carte graphique si un rendu existe, processeur sinon ; P3 peut y ajouter un seuil mesuré | `auto`, `gpu`, `cpu` | — | projet, plateforme ; author | `global` | `reload(resource("output_stage"), reason = "the output graph is rebuilt")` | — |
+| `frame.interpolation.delay_window_ticks` | entier | 256 ; `machine = none` ; `to_measure: bench/frame-pipeline` | 16 à 65 536 | pas | projet ; author | `global` | `next_boundary` | — |
+| `frame.interpolation.delay_margin_fraction` | entier | 16 ; `machine = none` (D lui-même est mesuré en marche) ; `to_measure: bench/frame-pipeline` | 1 à 1 024 | diviseur du pas | projet, plateforme ; author | `global` | `next_boundary` | — |
+| `frame.interpolation.blend_ticks` | entier | 8 ; `machine = none` ; `reasoning:` passage sans saut visible | 1 à 1 024 | pas | projet ; author | `global` | `next_boundary` | — |
+| `frame.interpolation.snap_distance_m` | réel | 0 = coupé ; `machine = none` ; `reasoning:` seule la téléportation marquée coupe | 0 à 10⁶ | m | projet ; author | `track` | `next_boundary` | — |
+| `frame.cadence.lock` | choix | `auto` ; `machine = none` ; `reasoning:` verrouiller quand les cadences s'accordent | `auto`, `off` | — | projet, utilisateur ; player | `global` | `next_boundary` | — |
+| `frame.cadence.lock_tolerance_ppm` | entier | 2 000 ; `machine = none` ; `reasoning:` couvre 59,94 Hz face à 60 (1 000 ppm) | 0 à 50 000 | ppm | projet ; author | `global` | `next_boundary` | — |
+| `frame.late.blend_ticks` | entier | 4 ; `machine = none` ; `to_measure: bench/latence-entree` (P2) | 1 à 256 | pas | projet ; author | `track` | `next_boundary` | — |
+| `frame.wait.method` | choix | `derived(wait_method_rule, reads = ["os.family"])` : `park` partout tant que la mesure de la plateforme ne dit pas mieux ; `to_measure: bench/prep-frame-attente` (Q-W1) | `park`, `park_then_spin` | — | plateforme ; author | `global` | `next_boundary` | — |
+| `frame.wait.spin_margin_us` | entier | `derived(wait_margin_rule, reads = ["os.family"])` : 0 tant que la mesure ne dit pas mieux ; `to_measure: bench/prep-frame-attente` (Q-W1) | 0 à 2 000 | µs | plateforme ; author | `global` | `next_boundary` | — |
+| `frame.service.budget_fraction` | entier | 4 ; `machine = none` ; `reasoning:` un lot de service dure au plus 1/4 du pas nominal de sa piste | 1 à 64 | diviseur du pas | projet ; author | `track` | `next_boundary` | — |
+| `frame.output.rate_hz` | entier | 0 ; `machine = none` ; `reasoning:` un hôte sans fenêtre n'a pas de sortie (120 dans le projet de `p1-simulation`) ; en P2, la cadence vient de l'écran | 0 à 1 000 | Hz | projet, session ; author | `global` | `next_boundary` | — |
+| `frame.background.sim` | choix | `run` ; `machine = none` ; `reasoning:` un jeu en réseau ou un serveur ne s'arrête pas | `run`, `pause` | — | projet, utilisateur ; player | `track` | `next_boundary` | — |
+| `frame.history.span_ms` | entier | 16 000 ; `machine = none` ; `reasoning:` une durée, convertie en capacité par les cadences lues | 1 000 à 600 000 | ms | projet ; author | `global` | `reload(resource("frame_history"), reason = "rings are reallocated at a service point")` | — |
+| `frame.tracks.initial` | entier | 4 ; `machine = none` ; `reasoning:` jeu, aperçu, éditeur, essai ; la table grandit ensuite (§3.4) | 1 à 64 | pistes | projet ; author | `global` | `reload(host, reason = "initial capacity")` | — |
+| `frame.tracks.limit` | entier | 256 ; `machine = none` ; `reasoning:` garde contre une création sans fin | 1 à 65 535 | pistes | projet ; author | `global` | `next_boundary` | — |
+| `frame.wait_requests.max` | entier | 64 ; `machine = none` ; `reasoning:` table fixe, inscrite au nœud de frontière où rien ne s'alloue | 1 à 4 096 | conditions | projet ; author | `global` | `reload(host, reason = "fixed table on the boundary path")` | — |
+| `frame.run.stop_after_ticks` | entier | 0 = jamais ; `machine = none` | 0 à 2⁶³ | pas | session ; author | `global` | `next_boundary` | — |
+| `frame.run.stop_after_ms` | entier | 0 = jamais ; `machine = none` | 0 à 2⁶³ | ms | session ; author | `global` | `next_boundary` | — |
 
 Constantes gardées en dur :
 
@@ -1284,38 +1365,42 @@ d'essai, les réglages de projet de l'exemple et un script de rejeu.
   sur le banc.
 - **Le coût des barrières** : cinq nœuds exclusifs par pas, à 5 µs au p50 chacun si les workers
   s'endorment entre eux, dépasseraient le seuil d'un pas vide ; levé si l'ordonnanceur enchaîne
-  les nœuds exclusifs sans sommeil quand rien de parallèle ne les sépare (§3.7), et par la fusion
-  des nœuds 4 et 6, ou 8, quand une phase n'a aucun changement différé. Le nœud exclusif et le
+  les nœuds exclusifs sans sommeil quand rien de parallèle ne les sépare (§3.7) ; sinon, réduit
+  par la fusion à la compilation des nœuds exclusifs qu'aucun nœud parallèle ne sépare (1 et 4,
+  6 et 8), et rappelé par la règle de §3.10 : une piste dont les pas ne changent rien s'endort, et
+  le pas vide n'est payé que par une piste éveillée. Le nœud exclusif et le
   réarmement sont, eux, prouvés par l'essai de `ordonnanceur.md` ; la fin anticipée ne l'est pas.
 - **La boucle d'événements de macOS en P2** : une boucle modale du système pourrait priver le
   conducteur de réveils s'il restait sur le thread principal `[à vérifier en P2]`.
-- Ce design dépend de designs écrits en même temps : les points `[à accorder]` ci-dessous se
-  règlent avant la porte.
+- Après le tour d'accord final, aucun point n'attend plus l'accord d'un autre design de P1. Deux
+  demandes transmises à `ordonnanceur.md` (fin anticipée, enchaînement sans sommeil) ont chacune
+  un repli écrit (§3.7) ; le choix entre la demande et le repli se fait sur mesure.
 
 ### Réponses aux sections « Attendu de `frame.md` »
 
-**`ecs.md`** :
+**`ecs.md`** (seconde passe, `dca7ceb`) :
 
 | # | Attente | Réponse |
 |---|---------|---------|
 | 1 | phases et points d'application | **accepté** : phases `boundary`, `simulate`, `react`, `publish` ; points d'application après `simulate` et après `react` (§3.7) |
-| 2 | base des versions par frame, versions par frame | **accepté, en pas** : la base appartient à la piste et avance, à chaque pas, du nombre de nœuds et de points d'application du graphe du pas ; elle est dans l'entrée du lot. Proposition : `ecs.log.retained_versions` devient `ecs.log.retained_ticks` (une durée en pas, défaut `auto` = 2 × `max_pending_ticks`), converti en versions par le nombre de versions par pas `[à accorder]` |
-| 3 | propagation, extraction, qui garde le précédent | **accepté** : propagation en phase `react`, extraction en phase `publish`, en fin de pas, lecture seule du monde ; personne ne garde le précédent dans le monde, le consommateur garde le dernier publié (§3.9). **Demandé** : la propagation écrit `GlobalPlacement` avec `set_if_changed` `[à accorder]` |
-| 4 | ressource d'horloge | **accepté** : `SimClock { tick, start, end }`, ressource du monde écrite par le nœud de frontière, inchangée en pause |
-| 5 | frontière avec `&mut World`, chargement sous budget, modules au point de service | **accepté** : nœud exclusif 2 ; `SpawnBatch` sous `ecs.apply.batch_budget_us` au même nœud ; modules au lot de service (§3.8) |
+| 2 | base des versions par frame, versions par frame | **accepté, en pas** : la base appartient à la piste et avance, à chaque pas, du nombre de nœuds et de points d'application du graphe du pas ; elle est dans l'entrée du lot. `ecs.log.retained_versions` s'exprime en pas (demandé à `ecs.md` dans ce tour par l'agent qui conduit) |
+| 3 | propagation, extraction, qui garde le précédent | **accepté et fermé** : propagation en phase `react` par `set_if_changed`, extraction en `publish`, lecture des marques réelles ; personne ne garde le précédent dans le monde (§3.9) |
+| 4 | ressource d'horloge ; placement affine (l'interpolateur reçoit les deux formes) | **accepté** : `SimClock` déclarée `changes_every_step` ; le placement affine se publie en position, rotation, échelle, et une ligne cisaillée par sa décomposition polaire avec le bit « cisaillé » ; la forme matrice exacte est à P3 (§3.9) — **fermé** |
+| 5 | `Deferred` porte les commandes ; « par voie » devient « par bloc, dans l'ordre des blocs » | **accepté et fermé** : §3.7 décrit les voies par participant lues par la sortie rangée, clé par rang de bloc |
+| 6 | aucun temps réel pour les systèmes de simulation | accepté |
+| 7 | `World::trim` au point de service | accepté : nœud S5 du lot de service (§3.8) |
+| §3.4 | qui crée un monde et sa piste | **tranché** : la commande qui crée un monde (`scene.open {into: new_track}`, un outil de test) demande sa piste, créée au nœud S2 du lot de service ; ce design ne déclare ni `world.create` ni `frame.track.create` (§3.8) |
 
-**Demandé à `ecs.md`**, précisément, au lieu du « compteur de changements » et du « compte par
-tranche » de la première passe : (a) `World::written_in(versions du pas, nœuds exécutés) -> bool`,
-en O(colonnes écrites par les systèmes exécutés), sans compteur partagé écrit pendant les tâches ;
-(b) rien pour l'extraction : les voies remplacent le compte par tranche ; (c) `DeferredWriter`
-porte aussi les commandes des systèmes (§3.7) ; (d) la fabrique des nœuds d'application ; (e)
-`set_if_changed` dans la propagation.
+Ce que la passe précédente demandait à `ecs.md` est fermé : `World::change_counter`, qui ne compte
+que les vrais changements, remplace `written_in` (§3.10) ; les sorties rangées par bloc remplacent
+le compte par tranche ; `Deferred` porte les commandes ; la propagation écrit par
+`set_if_changed`. La fabrique des nœuds d'application reste à `ecs.md` (L5 de son découpage).
 
 **`ordonnanceur.md`** (troisième lecture, `7a8bf74`, son §13 en douze points) :
 
 | # | Attente | Réponse |
 |---|---------|---------|
-| 1 | lot possédé ; la suite des barrières d'un pas `[à accorder]` | **accepté** ; la suite est **confirmée et complétée** en §3.7 (lecture partagée de la frontière, phase `react` et son point d'application, échange des sorties rangées au bilan). Forme du port : une référence `&'static` demande une donnée statique (un seul moteur par processus) ou une fuite volontaire, interdite (`07-conventions-rust.md`) ; proposition : le port inscrit une fois comme possession partagée d'infrastructure (`Arc<dyn CompletionPort>`), comme `WorldCells` `[à accorder]` |
+| 1 | lot possédé ; la suite des barrières d'un pas | **accepté** ; la suite est **confirmée et complétée** en §3.7 (lecture partagée de la frontière, phase `react` et son point d'application, échange des sorties rangées au bilan). Forme du port : une référence `&'static` demande une donnée statique (un seul moteur par processus) ou une fuite volontaire, interdite (`07-conventions-rust.md`) ; le port est inscrit une fois comme possession partagée d'infrastructure (`Arc<dyn CompletionPort>`), comme `WorldCells` (tranché, point 9) |
 | 2 | le conducteur n'est pas un worker | accepté |
 | 3 | classe `Critical` | accepté |
 | 4 | bilan par le nœud de bilan, en `&mut` | accepté : c'est le nœud 10 |
@@ -1329,48 +1414,50 @@ porte aussi les commandes des systèmes (§3.7) ; (d) la fabrique des nœuds d'a
 | 12 | l'emplacement de frame et ses lecteurs parallèles | accepté sous cette forme : l'emplacement reste dans l'entrée possédée ; les tâches parallèles n'y touchent pas ; elles écrivent dans un `BlockOutput` tenu depuis la construction, que le nœud exclusif de bilan échange contre les voies (§3.6, §3.9) ; dans le lot d'image, un nœud exclusif prend les emplacements, les nœuds parallèles tiennent l'état de l'interpolateur depuis leur construction |
 | §3.19 | déclaration d'occupation | le conducteur déclare `CoreOccupancy::Sleeping` (§3.5) |
 
-**Demandé à `ordonnanceur.md`** : (a) que le nœud exclusif de frontière puisse **terminer
-l'exécution** avant les nœuds restants (pause) ; (b) que des nœuds exclusifs séparés seulement
-par des nœuds parallèles à plan nul s'enchaînent **sur le même worker sans s'endormir** (§3.7, coût
-d'un pas vide) ; (c) une table de graphes qui grandit hors exécution, deux graphes par piste (A3) ;
-(d) le paramètre `frame: FrameIndex` de `run_graph_owned` remplacé par la base de versions de la
-piste ; (e) `set_target_frame_period` (§3.5).
+**Transmis à `ordonnanceur.md` par l'agent qui conduit, dans ce tour** : (a) la fin anticipée de
+l'exécution par le nœud de frontière (pause) ; (b) l'enchaînement sur le même worker, sans sommeil,
+de nœuds exclusifs que ne séparent que des nœuds à plan nul (coût d'un pas vide, §3.7) ; (c) une
+table de graphes qui grandit hors exécution, deux graphes par piste (§3.4) ; (d) la base de
+versions de la piste au lieu de `frame: FrameIndex` dans `run_graph_owned` ; (e)
+`set_target_frame_period` (§3.5) ; (f) le port de fin inscrit une fois en possession partagée
+(point 9, tranché).
 
-**`reglages.md`** :
+**`reglages.md`** (seconde passe, `89b2829`) :
 
 | # | Attente | Réponse |
 |---|---------|---------|
-| 1 | « immédiat » à la frontière ; en pause, frontière seule | accepté (nœud 1, lot à zéro pas) |
-| 2 | copie des ensembles de réglages dont le tic a avancé, dans l'emplacement | accepté : un canal de publication à lui (§3.9) |
-| 3 | réglages de la frame déclarés ici, pas de `frame.set_fixed_step` | accepté |
-| 4 | point de service pour `settings_changed` et le rechargement d'un module | accepté : nœud « réglages » du lot de service (§3.8) |
-
-**Demandé à `reglages.md`** : des réglages par piste (`frame.time_scale`, `frame.sim.rate_hz`),
-proposition d'une clé suffixée par le nom de la piste `[à accorder]` ; la forme `auto` d'un défaut
-(une règle nommée, affichée par `setting.describe`).
+| 1 | « immédiat » : une version déjà résolue, appliquée à l'étape 1c du pas suivant de chaque piste ; en pause, frontière seule | accepté (nœud 1, lot à zéro pas) |
+| 2 | copie des ensembles de réglages dont la marque a avancé, dans l'emplacement | **accepté et fermé** : un canal de publication à lui ; le nœud 9 copie les seuls ensembles dont la marque de version a avancé depuis la dernière publication de la piste (§3.9) |
+| 3 | réglages de la frame déclarés ici, pas de `frame.set_fixed_step` | accepté ; table de §9 à la forme finale de §3.3 (`machine`, `scope`, `simulation`, `writer`, `origin`) |
+| 4 | point de service pour `settings_changed` et le rechargement d'un module | accepté : nœud S3 du lot de service ; l'unique écrivain du registre est le nœud S1 (§3.8) |
+| — | le pas où une nouvelle cadence prend effet | **tranché** (§3.3) : appliquée à l'étape 1c du pas k, la nouvelle cadence vaut **à partir du pas k+1** ; l'ancre est posée par le bilan du pas k, dans le lot, pas au point de service |
+| — | `nom@piste` n'est qu'une adresse ; `scope = track` | accepté : `frame.sim.rate_hz`, `frame.sim.step_mode`, `frame.time_scale` et les autres réglages par monde sont `scope = track` (§9) |
 
 **`commandes.md`** (troisième passe, `1125d30`) : ses huit réponses sont prises. La frontière en
 deux nœuds — **écriture exclusive, puis lecture partagée** — est retenue (§3.7, nœuds 1 et 2) ;
 `applied_at_tick` et `track` dans l'enveloppe ; budget en millièmes du pas
-(`command.boundary_budget_permille`, 30) pour les seules commandes des surfaces ; `CommandSender`
-dans les tampons différés par système et par voie ; script daté par numéro de pas ;
-`frame.set_fixed_step` retiré. **Une correction** `[à accorder]` : les commandes globales
-s'exécutent au point de service **dans le lot de service, sur les workers**, et non « sur le
-conducteur » comme l'écrit son §5 (§3.8).
+(`command.boundary_budget_permille`, 30) pour les seules commandes des surfaces ; `CommandSender` =
+paramètre `Deferred` de `ecs.md` ; script daté par numéro de pas ; `frame.set_fixed_step` retiré ;
+commandes globales exécutées dans le lot de service, sur les workers (point 2, tranché).
 
 **`core.md`** (troisième passe, `428e254`) : **confirmé par écrit** — `start`, `stop`, `trim` et
 `settings_changed` acceptés à la frontière et exécutés au point de service suivant comme tâches de
 service sur les workers, jamais sur le thread du conducteur, chacune avec un `ServiceContext` qui
-prête le `&mut World` des pistes rentrées qu'elle touche, les autres pistes continuant ; la forme
-en est le lot de service de §3.8. Restent `[à accorder]` : (1) la coupe de `start` en `prepare`
-(travail de fond, sans le monde) et `install` (lot de service, sous budget), sans laquelle un
-module qui lit ses fichiers dans `start` arrête sa piste ; (2) la condition du réveil du journal :
-« la boucle est au repos » (plus aucun lot en vol), et non « le conducteur dort », qui serait vrai
-entre chaque pas (§3.10). Accepté : la pression relue toutes les 10 s au repos (0,1 réveil par
-seconde), et les tampons de commandes des systèmes (`core.md` §6.1).
+prête le `&mut World` des pistes rentrées qu'elle touche ; la forme en est le lot de service de
+§3.8. Tranchés par le tour d'accord : `start` coupé en `prepare` et `install` (point 3) ; le
+réveil du journal conditionné à « la boucle est au repos » (point 4). Accepté : la pression relue
+toutes les 10 s au repos.
 
-**`scene.md`** : sa demande viendra ; en attendant, le chargement passe par `SpawnBatch` au nœud de
-frontière, sous budget, et une piste naît avec son monde.
+**`scene.md`** (première passe, `26b08a8`, « Attendu de `frame.md` ») :
+
+| # | Attente | Réponse |
+|---|---------|---------|
+| 1 | un crochet de service `apply_pending(track, &mut World, budget)` | **accepté** : c'est le nœud S4 du lot de service, après les modules et avant le vidage des caches ; budget : `ecs.apply.batch_budget_fraction` du pas nominal, dans la limite de ce qui reste du budget du lot ; mode `at_once` : budget illimité pour une piste en pause, ce que voient les autres pistes et l'étage d'images est écrit en §3.8 |
+| 2 | créer une piste à l'ouverture (`into: new_track`), la retirer à la fermeture | **accepté** : nœud S2, piste créée en pause, retirée au retour de son monde (§3.8) |
+| 3 | la frontière donne `&mut World` à `EditCtx` ; une édition au pas k est visible des systèmes du pas k | **confirmé** : le nœud 1 est exclusif et tient le monde ; les petites projections s'y font ; les systèmes du pas k viennent après lui (§3.7) |
+
+**Un écrivain par donnée pour un document** (point 12) : à `scene.md` ; s'il passe par ce lot de
+service, sa forme reviendra à la conformité (§3.8).
 
 **`presentation.md`, `renderer.md`, `gpu.md` (P2, P3)** : cadence de l'écran, instant de
 présentation prévu et événement de changement d'écran (§3.9) ; attente du conducteur sur un thread
@@ -1442,9 +1529,9 @@ manifeste.
 | L2 conducteur | cycle, `ConductorWaiter`, `ParkWaiter`, `WakeHandle`, port, lots, anneau, contre-pression, constat du service | `src/conductor/**`, `src/ring/**` | L1 ; `t3dd_tasks` fusionnée avec le nœud exclusif | `tracks_run_concurrently`, `output_stall_bounded`, C-2 sur les passages |
 | L3 graphe du pas et service | gabarit du pas, nœuds 1, 2, 9, 10, réarmement, graphe et lot de service, budget | `src/step/**`, `src/service/**` | L2 ; `t3dd_ecs` fusionnée (nœuds de systèmes, d'application) | `step_order_is_fixed`, `system_commands_order_is_total`, `service_does_not_stop_other_tracks`, `service_respects_budget` |
 | L4 publication et interpolation | voies, enregistrement de 64 octets, canaux, interpolation processeur, D, mode `auto`, verrouillage, présentation tardive (interface) | `src/publish/**`, `src/interp/**`, `src/cadence/**` | L0 ; `t3dd_ecs`, `t3dd_math` fusionnées | `interpolation_*`, `publish_copies_only_moved` |
-| L5 sommeil | bilan, activations, `WakeAt`, sommeil, réveil, vérification, réveil armé du journal | `src/idle/**` | L3 ; `World::written_in` de `ecs.md` ; amendement du journal de `core.md` | `skipped_ticks_change_nothing`, `clock_reader_keeps_awake`, `wake_at_wakes_on_tick` |
+| L5 sommeil | bilan, activations, `WakeAt`, sommeil, réveil, vérification, réveil armé du journal | `src/idle/**` | L3 ; `World::change_counter` de `ecs.md` ; réveil armé du journal de `core.md` | `skipped_ticks_change_nothing`, `clock_reader_keeps_awake`, `wake_at_wakes_on_tick` |
 | L6 commandes, réglages, historique | §9, historique, état lisible, événements, page de manuel | `src/commands/**`, `src/settings.rs`, `src/history/**`, `docs/manual/frame.md` | L2 à L5 ; `t3dd_command`, `t3dd_settings` fusionnées | C-8, C-9 pour le domaine `frame` |
-| L7 exemple et rejeu | piste principale et sortie d'essai dans `p1-simulation`, réglages du projet, script, rejeu | `examples/p1-simulation/src/output_stage.rs`, `examples/p1-simulation/scripts/frame-replay.jsonl`, `examples/p1-simulation/tests/replay.rs` | L6 ; l'exemple créé par le lot qui le porte `[à accorder]` ; la façade | rejeu exact ; C-2 |
+| L7 exemple et rejeu | piste principale et sortie d'essai dans `p1-simulation`, réglages du projet, script, rejeu | `examples/p1-simulation/src/output_stage.rs`, `examples/p1-simulation/scripts/frame-replay.jsonl`, `examples/p1-simulation/tests/replay.rs` | L6 ; l'exemple, créé par le premier lot de P1 qui le touche, dans l'ordre des lots que fixe l'agent qui conduit le chantier ; la façade | rejeu exact ; C-2 |
 | L8 bancs annoncés | `bench/scene-immobile-cpu/`, `bench/frame-pipeline/`, par un agent de mesures | `bench/scene-immobile-cpu/**`, `bench/frame-pipeline/**` | L7 | C-5 CPU et seuils de §6 mesurés et publiés |
 
 L1 et L4 partent en parallèle après L0 ; L2 attend L1 ; L3 attend L2 ; L5 attend L3 ; L6 attend L2
