@@ -39,7 +39,8 @@ machine que la machine de référence.
 
 Les versions sont celles de la demande, toutes résolues et compilées avec la toolchain
 1.99.1 ; elles sont épinglées (`=`) dans `kernels/Cargo.toml` et figées par
-`kernels/Cargo.lock`.
+`kernels/Cargo.lock`. Les séries publiées ont été prises en 1.99.1 ; la toolchain est
+1.100.0 depuis (DEC-118). On les reproduit au commit des résultats (`0d8b7af`).
 
 ## Charge
 
