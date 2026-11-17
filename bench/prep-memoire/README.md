@@ -786,8 +786,8 @@ demande.
   (`src/extended.rs`, et la dépendance `cty`) : `build.rs` ne la lit pas, le code C construit
   est le même.
 - **`libmimalloc-sys` 0.1.49** : `kernels/Cargo.lock` résout `libmimalloc-sys` 0.1.49 (la
-  version dont dépend `mimalloc` 0.1.52) ; la demande croyait à relire une 0.1.52 : le code C
-  construit est celui qu'elle a lu.
+  version dont dépend `mimalloc` 0.1.52), et non une 0.1.52 à relire comme le pense la
+  demande : le code C construit est celui qu'elle a lu.
 - **Témoins de la partie C** : une centaine de lignes chacun, plus que la « quarantaine de
   lignes » annoncée, parce qu'ils offrent aussi le parcours, la capacité et les tests ; leur
   forme est celle de la demande.
