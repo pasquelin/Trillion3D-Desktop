@@ -23,6 +23,9 @@ Détail : `docs/regles/05-criteres-chiffres.md` et `docs/regles/08-machine-de-re
 - La partie « machine » d'un banc (verrou, refus, attente d'une machine calme, conditions
   avant et après, un seul JSON) est écrite une fois, dans `bench/shared/` : un nouveau
   banc s'en sert au lieu de la refaire (sa fiche dit comment).
+- Les projets Cargo de `bench/` sont hors du workspace : aucune étape par défaut de
+  `tools/check.sh` ne les voit ; l'étape nommée `tools/check.sh bench` les contrôle
+  (format, lints, tests, licences).
 
 ## Bancs prévus
 
