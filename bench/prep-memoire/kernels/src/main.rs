@@ -100,9 +100,8 @@ pub struct Timing {
     pub sample: Duration,
     /// Warm-up of a case in each round.
     pub warmup: Duration,
-    /// The step of the clock, in ns: a duration timed alone is a whole number of steps. The
-    /// median over 1 000 probes of the time 30 successive changes of the clock span, over the
-    /// ticks they hold ([`harness::ClockStep::median_ns`]), not the smallest gap.
+    /// The step of the clock, in ns: a duration timed alone is a whole number of steps. It is
+    /// [`harness::ClockStep::median_ns`], not the smallest gap.
     pub clock_step_ns: f64,
 }
 
