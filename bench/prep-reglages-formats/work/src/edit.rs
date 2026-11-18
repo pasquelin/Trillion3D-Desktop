@@ -149,12 +149,13 @@ fn written_in_place(
     })
 }
 
-/// The index of the line of `key` in a text the generator wrote in TOML or KDL: the key is
-/// dotted, so quoted, and a space follows it.
-fn line_of(text: &str, key: &str) -> Option<usize> {
+/// The index and the text of the line of `key` in a text the generator wrote in TOML or KDL:
+/// the key is dotted, so quoted, and a space follows it.
+fn line_of<'a>(text: &'a str, key: &str) -> Option<(usize, &'a str)> {
     let quoted = format!("\"{key}\" ");
     text.lines()
-        .position(|l| l.trim_start().starts_with(&quoted))
+        .enumerate()
+        .find(|(_, l)| l.trim_start().starts_with(&quoted))
 }
 
 /// The tally of `load` once `key` holds `new` instead of `old`, without positions.
@@ -283,8 +284,8 @@ pub fn checks(load: &Load) -> Result<Value, String> {
             let read = reader(&after, &mut tally);
             let tail = after_value(format, trailing.as_deref(), "");
             let at = line_of(before, &key);
-            let line_before = at.and_then(|n| before.lines().nth(n));
-            let line_after = at.and_then(|n| after.lines().nth(n));
+            let line_before = at.map(|(_, line)| line);
+            let line_after = at.and_then(|(n, _)| after.lines().nth(n));
             let in_place = line_before
                 .zip(line_after)
                 .is_some_and(|(a, b)| written_in_place(a, b, (&old, &new), format, &tail));
@@ -299,7 +300,7 @@ pub fn checks(load: &Load) -> Result<Value, String> {
                 "value_written_in_place": in_place,
                 "trailing_comment_kept": trailing
                     .as_ref()
-                    .map(|_| line_after.is_some_and(|l| l.ends_with(tail.as_str()))),
+                    .map(|_| line_after.is_some_and(|l| l.ends_with(&*tail))),
                 "reads_back": read.is_ok(),
                 "holds_the_new_value": read.is_ok() && tally.without_positions() == expected,
                 "line_before": line_before,
@@ -440,8 +441,9 @@ mod tests {
     #[test]
     fn the_line_of_a_key_is_that_key_and_not_a_longer_one() {
         let text = "[values]\n\"a.b_12\" = 1\n\"a.b_1\" = 2\n";
-        assert_eq!(line_of(text, "a.b_1"), Some(2));
-        assert_eq!(line_of(text, "a.b_12"), Some(1));
-        assert_eq!(line_of("    \"a.b_1\" 2\n", "a.b_1"), Some(0));
+        assert_eq!(line_of(text, "a.b_1"), Some((2, "\"a.b_1\" = 2")));
+        assert_eq!(line_of(text, "a.b_12"), Some((1, "\"a.b_12\" = 1")));
+        let kdl = "    \"a.b_1\" 2\n";
+        assert_eq!(line_of(kdl, "a.b_1"), Some((0, "    \"a.b_1\" 2")));
     }
 }

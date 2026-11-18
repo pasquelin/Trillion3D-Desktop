@@ -6,6 +6,7 @@
 //! the protocol, written once.
 
 use crate::tally::{Position, ROOT, SPLITMIX_GAMMA, Scalar, Sink, Tally, extend, finalise};
+use std::borrow::Cow;
 
 // --- Protocol ---------------------------------------------------------------------------
 /// The format line at the head of every settings file (design `reglages.md` §3.11).
@@ -180,11 +181,12 @@ impl Item {
 
 /// What follows the value on its line in `format`: the separator `nested` writes (`comma`),
 /// then the comment at the end of the line, when there is one and the format has comments.
-pub fn after_value(format: Format, trailing: Option<&str>, comma: &str) -> String {
+/// Borrowed, without a new string, when there is no comment to write: most values.
+pub fn after_value<'a>(format: Format, trailing: Option<&str>, comma: &'a str) -> Cow<'a, str> {
     match (format, trailing) {
-        (Format::Toml, Some(c)) => format!("{comma} # {c}"),
-        (Format::Kdl | Format::Ron, Some(c)) => format!("{comma} // {c}"),
-        (Format::Json, _) | (_, None) => comma.to_owned(),
+        (Format::Toml, Some(c)) => Cow::Owned(format!("{comma} # {c}")),
+        (Format::Kdl | Format::Ron, Some(c)) => Cow::Owned(format!("{comma} // {c}")),
+        (Format::Json, _) | (_, None) => Cow::Borrowed(comma),
     }
 }
 

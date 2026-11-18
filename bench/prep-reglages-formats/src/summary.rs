@@ -225,17 +225,23 @@ fn edits_hold(checks: &Value, candidate: &str) -> Value {
         .copied()
         .filter(|c| c["trailing_comment"].is_string())
         .collect();
+    let kinds_kept = kinds(&kept);
     json!({
-        "kinds_checked": kinds(&kept).len(),
+        "kinds_checked": kinds_kept.len(),
         "edits_checked": kept.len(),
         "edits_with_a_trailing_comment": commented.len(),
-        "trailing_comment_kept_for_every_kind": !commented.is_empty()
-            && kinds(&commented) == kinds(&kept)
-            && commented.iter().all(|c| c["trailing_comment_kept"] == true),
-        "one_line_changed_for_every_kind": !kept.is_empty() && kept.iter().all(|c| c["lines_changed"] == 1),
-        "value_written_in_place_for_every_kind": !kept.is_empty() && kept.iter().all(|c| c["value_written_in_place"] == true),
-        "new_value_read_back_for_every_kind": !kept.is_empty() && kept.iter().all(|c| c["holds_the_new_value"] == true),
+        "trailing_comment_kept_for_every_kind": kinds(&commented) == kinds_kept
+            && every(&commented, |c| c["trailing_comment_kept"] == true),
+        "one_line_changed_for_every_kind": every(&kept, |c| c["lines_changed"] == 1),
+        "value_written_in_place_for_every_kind": every(&kept, |c| c["value_written_in_place"] == true),
+        "new_value_read_back_for_every_kind": every(&kept, |c| c["holds_the_new_value"] == true),
     })
+}
+
+/// Whether `items` has at least one item and `property` holds for all: a property read on
+/// nothing is false, never true by default.
+fn every(items: &[&Value], property: impl Fn(&Value) -> bool) -> bool {
+    !items.is_empty() && items.iter().all(|v| property(v))
 }
 
 /// What the record of F7 says of `candidate`: the position of every syntax error on the line
@@ -250,26 +256,31 @@ fn faults_hold(faults: &Value, candidate: &str) -> Value {
         .flatten()
         .filter(|f| f["candidate"] == candidate)
         .collect();
-    let syntax: Vec<&&Value> = of.iter().filter(|f| f["parsed"] == false).collect();
-    let typed: Vec<&&Value> = of
+    let syntax: Vec<&Value> = of
         .iter()
+        .copied()
+        .filter(|f| f["parsed"] == false)
+        .collect();
+    let typed: Vec<&Value> = of
+        .iter()
+        .copied()
         .filter(|f| f["parsed"] == true && f["setting"]["expected_kind"].is_string())
         .collect();
-    let wrong_kind: Vec<&&&Value> = typed.iter().filter(|f| f["duplicate"] != true).collect();
+    let wrong_kind: Vec<&Value> = typed
+        .iter()
+        .copied()
+        .filter(|f| f["duplicate"] != true)
+        .collect();
     json!({
         "faults": of.len(),
         "syntax_errors": syntax.len(),
-        "syntax_errors_on_their_line": !syntax.is_empty()
-            && syntax.iter().all(|f| f["error"]["names_the_fault_line"] == true),
+        "syntax_errors_on_their_line": every(&syntax, |f| f["error"]["names_the_fault_line"] == true),
         "parsed": typed.len(),
-        "kinds_differ_for_every_value": !wrong_kind.is_empty()
-            && wrong_kind
-                .iter()
-                .all(|f| f["setting"]["kind_differs_so_a_strict_reader_refuses"] == true),
-        "values_with_a_position": !typed.is_empty()
-            && typed.iter().all(|f| f["setting"]["value_position_given"] == true),
-        "values_on_the_fault_line": !typed.is_empty()
-            && typed.iter().all(|f| f["setting"]["points_to_fault_line"] == true),
+        "kinds_differ_for_every_value": every(&wrong_kind, |f| {
+            f["setting"]["kind_differs_so_a_strict_reader_refuses"] == true
+        }),
+        "values_with_a_position": every(&typed, |f| f["setting"]["value_position_given"] == true),
+        "values_on_the_fault_line": every(&typed, |f| f["setting"]["points_to_fault_line"] == true),
         "duplicates_kept_in_silence": of.iter().any(|f| f["setting"]["duplicate_kept_in_silence"] == true),
         "walks_refused": of.iter().filter(|f| f["walk_refused"].is_string()).count(),
     })
