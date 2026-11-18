@@ -242,11 +242,11 @@ fn warm_up(
         .or_else(|| fastest(Duration::ZERO))
 }
 
-/// The passes of a sample at the pace of `per_pass` seconds: enough to last `sample`, one at
-/// least.
+/// The passes of a sample at the pace of `per_pass` seconds, which [`warm_up`] never gives at
+/// zero: enough to last `sample`, one at least.
 fn passes_to_last(sample: Duration, per_pass: f64) -> u64 {
     // The quotient of two finite positive numbers, rounded up.
-    (sample.as_secs_f64() / per_pass.max(1e-12)).ceil().max(1.0) as u64
+    (sample.as_secs_f64() / per_pass).ceil().max(1.0) as u64
 }
 
 /// Times `kernel` over the chunks, one thread per chunk, the main thread on the first.
