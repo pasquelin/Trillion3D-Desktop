@@ -60,7 +60,8 @@
 mod summary;
 
 use bench_runner::{
-    Bench, Context, Stop, command_line, output_of, setting_text, text_in, whole_setting,
+    Bench, Context, Resolved, RunFolder, Stop, bench_folder, command_line, given_folder, output_of,
+    setting_text, text_in, whole_setting,
 };
 use serde_json::{Map, Value, json};
 use std::path::{Path, PathBuf};
@@ -207,8 +208,8 @@ struct Params {
     durable_samples: u64,
     durable_warmup_rounds: u64,
     /// The bench's own folders under the folders given: the files, and the saves of Q-SC6.
-    scratch: PathBuf,
-    durable_dir: PathBuf,
+    scratch: Resolved,
+    durable_dir: Resolved,
     time: String,
     git: String,
     recorded: Map<String, Value>,
@@ -402,60 +403,13 @@ fn read_params(root: &Path, trial: bool) -> Result<Params, Stop> {
             1,
             0,
         )?,
-        scratch: bench_folder(root, "T3DD_PREP_SCENE_FORMATS_SCRATCH")?,
-        durable_dir: bench_folder(root, "T3DD_PREP_SCENE_FORMATS_DURABLE_DIR")?,
+        scratch: own_folder(root, "T3DD_PREP_SCENE_FORMATS_SCRATCH")?,
+        durable_dir: own_folder(root, "T3DD_PREP_SCENE_FORMATS_DURABLE_DIR")?,
         time: setting_text("T3DD_PREP_SCENE_FORMATS_TIME")?
             .unwrap_or_else(|| "/usr/bin/time".into()),
         git: setting_text("T3DD_PREP_SCENE_FORMATS_GIT")?.unwrap_or_else(|| "git".into()),
         recorded: build_environment()?,
     })
-}
-
-/// The bench's own folder under the folder the setting `name` gives (by default, the system's
-/// temporary folder), placed by [`nearest_existing`]; refused inside the repository.
-fn bench_folder(root: &Path, name: &str) -> Result<PathBuf, Stop> {
-    let given = match setting_text(name)? {
-        Some(path) => PathBuf::from(path),
-        None => std::env::temp_dir(),
-    };
-    let absolute = if given.is_absolute() {
-        given
-    } else {
-        std::env::current_dir()
-            .map_err(|e| Stop::Failed(e.to_string()))?
-            .join(given)
-    };
-    let placed = nearest_existing(&absolute.join(BENCH_FOLDER));
-    let canonical_root = root.canonicalize().unwrap_or_else(|_| root.to_path_buf());
-    if placed.starts_with(&canonical_root) {
-        return Err(Stop::Usage(format!(
-            "{name} must be outside the repository, not {}",
-            absolute.display()
-        )));
-    }
-    Ok(placed)
-}
-
-/// The canonical form of the deepest existing folder of `path`, with the rest appended: a
-/// folder not made yet is compared with the repository as it will be.
-fn nearest_existing(path: &Path) -> PathBuf {
-    let mut existing = path.to_path_buf();
-    let mut rest = Vec::new();
-    while !existing.exists() {
-        match (
-            existing.file_name().map(ToOwned::to_owned),
-            existing.parent(),
-        ) {
-            (Some(name), Some(parent)) => {
-                rest.push(name);
-                existing = parent.to_path_buf();
-            }
-            _ => break,
-        }
-    }
-    let mut out = existing.canonicalize().unwrap_or(existing);
-    out.extend(rest.iter().rev());
-    out
 }
 
 /// The environment of the builds: refused when it would change a build, recorded otherwise.
@@ -558,42 +512,20 @@ fn samples_of_run(total: u64, runs: u64, run: u64) -> u64 {
     total / runs + u64::from(run < total % runs)
 }
 
-/// A run folder in the bench's own folder: made by the run, removed when dropped whatever the
-/// end of the run, and the bench's folder with it when nothing else is left there.
-struct RunFolder {
-    run: PathBuf,
-    bench: PathBuf,
+/// The bench's own folder under the folder the setting `name` gives (by default, the system's
+/// temporary folder), resolved and compared with the repository (bench/shared,
+/// `bench_folder`).
+fn own_folder(root: &Path, name: &str) -> Result<Resolved, Stop> {
+    bench_folder(root, name, &given_folder(name)?, BENCH_FOLDER)
 }
 
-impl RunFolder {
-    /// Removes the run folders an interrupted run left in `bench`, then makes this run's:
-    /// returns it and the names removed.
-    fn make(bench: &Path) -> Result<(Self, Vec<String>), Stop> {
-        std::fs::create_dir_all(bench)
-            .map_err(|e| Stop::Failed(format!("{}: {e}", bench.display())))?;
-        let left = remove_left_runs(bench)?;
-        let run = bench.join(format!("run-{}", std::process::id()));
-        std::fs::create_dir(&run).map_err(|e| Stop::Failed(format!("{}: {e}", run.display())))?;
-        let folder = RunFolder {
-            run,
-            bench: bench.to_path_buf(),
-        };
-        Ok((folder, left))
-    }
+/// The name of this run's folder in the bench's own folder.
+fn run_name() -> String {
+    format!("run-{}", std::process::id())
 }
 
-impl Drop for RunFolder {
-    fn drop(&mut self) {
-        if let Err(e) = std::fs::remove_dir_all(&self.run) {
-            eprintln!(
-                "prep-scene-formats: could not remove {}: {e}",
-                bench_runner::hide_personal(&self.run.display().to_string())
-            );
-        }
-        // The bench's own folder, when nothing else is left in it.
-        let _ = std::fs::remove_dir(&self.bench);
-    }
-}
+/// The bench, as its messages name it.
+const WHO: &str = "prep-scene-formats";
 
 /// The run folders an interrupted run left in the bench's own folder: this bench holds the
 /// machine's lock, no other run of it is going on. Nothing outside that folder is touched.
@@ -758,8 +690,8 @@ impl Bench for PrepSceneFormats {
             "durable_bytes": p.durable_bytes,
             "durable_samples": p.durable_samples,
             "durable_warmup_rounds": p.durable_warmup_rounds,
-            "scratch": p.scratch.display().to_string(),
-            "durable_dir": p.durable_dir.display().to_string(),
+            "scratch": p.scratch.folder.display().to_string(),
+            "durable_dir": p.durable_dir.folder.display().to_string(),
             "time": p.time,
             "git": p.git,
             "cpu": CPU,
@@ -959,21 +891,23 @@ impl PrepSceneFormats {
     /// The parts, in turn; each raw result kept in `progress` and in the raw folder as it comes.
     fn measure(&self, context: &Context, progress: &mut Progress) -> Result<Value, Stop> {
         let p = self.params()?;
-        let (scratch_run, left) = RunFolder::make(&p.scratch)?;
+        let (scratch_run, left) = RunFolder::make(&p.scratch, &run_name(), WHO, remove_left_runs)?;
         // Q-SC6's own run folder, unless its folder is the scratch's.
-        let (durable_run, durable_left) = if p.runs_part("durable") && p.durable_dir != p.scratch {
-            let (folder, left) = RunFolder::make(&p.durable_dir)?;
-            (Some(folder), left)
-        } else {
-            (None, Vec::new())
-        };
+        let (durable_run, durable_left) =
+            if p.runs_part("durable") && p.durable_dir.folder != p.scratch.folder {
+                let (folder, left) =
+                    RunFolder::make(&p.durable_dir, &run_name(), WHO, remove_left_runs)?;
+                (Some(folder), left)
+            } else {
+                (None, Vec::new())
+            };
         let runner = Runner {
             context,
-            run_folder: scratch_run.run.clone(),
+            run_folder: scratch_run.path().to_path_buf(),
             sample_ms: p.sample_ms,
             warmup_ms: p.warmup_ms,
         };
-        let filesystem = filesystem_of(&p.scratch);
+        let filesystem = filesystem_of(&p.scratch.folder);
         let base = &VARIANTS[0];
         progress.clock = Instant::now();
 
@@ -1200,7 +1134,7 @@ impl PrepSceneFormats {
             let run_folder = durable_run.as_ref().unwrap_or(&scratch_run);
             let args = vec![
                 "--dir".into(),
-                run_folder.run.join("durable").display().to_string(),
+                run_folder.path().join("durable").display().to_string(),
                 "--counts".into(),
                 words(&p.durable_counts),
                 "--sizes".into(),
@@ -1212,7 +1146,7 @@ impl PrepSceneFormats {
                 "--order-seed".into(),
                 p.seed.to_string(),
             ];
-            let filesystem = filesystem_of(&p.durable_dir);
+            let filesystem = filesystem_of(&p.durable_dir.folder);
             let value = runner.part(base, "durable", &args, "durable")?;
             progress.out.insert("q_sc6_raw".into(), value);
             progress.done(context, json!({ "part": "durable" }))?;
@@ -1229,13 +1163,13 @@ impl PrepSceneFormats {
             "toolchain": self.toolchain,
             "resolved_versions": self.versions,
             "scratch": {
-                "folder": p.scratch.display().to_string(),
+                "folder": p.scratch.folder.display().to_string(),
                 "filesystem": filesystem,
                 "left_by_an_interrupted_run_and_removed": left,
                 "removed_at_the_end": true,
             },
             "durable": {
-                "folder": p.durable_dir.display().to_string(),
+                "folder": p.durable_dir.folder.display().to_string(),
                 "filesystem": durable_filesystem,
                 "left_by_an_interrupted_run_and_removed": durable_left,
             },
@@ -1385,6 +1319,37 @@ mod tests {
     }
 
     #[test]
+    fn both_projects_take_the_toolchain_of_the_root_and_refuse_an_unused_dependency() {
+        let toolchain = include_str!("../../../rust-toolchain.toml");
+        let channel = toolchain
+            .lines()
+            .find_map(|l| l.trim().strip_prefix("channel = "))
+            .map(|c| c.trim_matches('"'))
+            .unwrap_or("");
+        // `1.100.0` gives `1.100`, the form of `rust-version`.
+        let minor: Vec<&str> = channel.split('.').take(2).collect();
+        assert_eq!(minor.len(), 2, "{channel}");
+        let rust_version = format!("\nrust-version = \"{}\"\n", minor.join("."));
+        for (name, manifest) in [
+            ("Cargo.toml", include_str!("../Cargo.toml")),
+            ("work/Cargo.toml", include_str!("../work/Cargo.toml")),
+        ] {
+            assert!(manifest.contains(&rust_version), "{name}: {rust_version}");
+            let cargo_lints = manifest
+                .split("\n[lints.cargo]\n")
+                .nth(1)
+                .and_then(|rest| rest.split("\n[").next())
+                .unwrap_or("");
+            assert!(
+                cargo_lints
+                    .lines()
+                    .any(|l| l.trim() == "unused_dependencies = \"deny\""),
+                "{name}"
+            );
+        }
+    }
+
+    #[test]
     fn the_variable_lists_are_those_of_prep_maths() {
         let source = include_str!("../../prep-maths/src/main.rs");
         for (name, ours) in [
@@ -1479,12 +1444,5 @@ mod tests {
             WORK_TO_ROOT.split('/').count(),
             Path::new(WORK).components().count()
         );
-    }
-
-    #[test]
-    fn a_folder_not_made_yet_is_placed() {
-        let here = std::env::temp_dir().canonicalize().unwrap_or_default();
-        let deep = nearest_existing(&std::env::temp_dir().join("not-made/yet"));
-        assert_eq!(deep, here.join("not-made/yet"));
     }
 }

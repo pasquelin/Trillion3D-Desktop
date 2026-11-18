@@ -22,7 +22,7 @@
       16,
       256
     ],
-    "durable_dir": "/private/var/folders/xz/y64chh_d7x3c4gzpkfn0kqsw0000gn/T/t3dd-prep-scene-formats",
+    "durable_dir": "<temp>/t3dd-prep-scene-formats",
     "durable_samples": 11,
     "durable_warmup_rounds": 1,
     "float_exact_values": 10000000,
@@ -49,7 +49,7 @@
     "runs": 3,
     "sample_ms": 200,
     "samples": 15,
-    "scratch": "/private/var/folders/xz/y64chh_d7x3c4gzpkfn0kqsw0000gn/T/t3dd-prep-scene-formats",
+    "scratch": "<temp>/t3dd-prep-scene-formats",
     "seed": 20261117,
     "sizes": [
       10000,
@@ -264,7 +264,7 @@
         "df": "Filesystem   512-blocks       Used Available Capacity  Mounted on\n/dev/disk3s5 1942700360 1290545704 565668784    70%    /System/Volumes/Data",
         "mount": "/dev/disk3s5 on /System/Volumes/Data (apfs, local, journaled, nobrowse, protect, root data)"
       },
-      "folder": "/private/var/folders/xz/y64chh_d7x3c4gzpkfn0kqsw0000gn/T/t3dd-prep-scene-formats",
+      "folder": "<temp>/t3dd-prep-scene-formats",
       "left_by_an_interrupted_run_and_removed": []
     },
     "noise_rule": "a gap between two medians is read only past twice the larger interquartile range of the two; otherwise: in the noise",
@@ -7381,7 +7381,7 @@
             "way": "once+folder"
           }
         ],
-        "folder": "/private/var/folders/xz/y64chh_d7x3c4gzpkfn0kqsw0000gn/T/t3dd-prep-scene-formats/run-65730/durable",
+        "folder": "<temp>/t3dd-prep-scene-formats/run-65730/durable",
         "folder_sync": "ok",
         "warmup_rounds": 1
       },
@@ -7904,7 +7904,7 @@
         "df": "Filesystem   512-blocks       Used Available Capacity  Mounted on\n/dev/disk3s5 1942700360 1284804744 571409872    70%    /System/Volumes/Data",
         "mount": "/dev/disk3s5 on /System/Volumes/Data (apfs, local, journaled, nobrowse, protect, root data)"
       },
-      "folder": "/private/var/folders/xz/y64chh_d7x3c4gzpkfn0kqsw0000gn/T/t3dd-prep-scene-formats",
+      "folder": "<temp>/t3dd-prep-scene-formats",
       "left_by_an_interrupted_run_and_removed": [],
       "removed_at_the_end": true
     },

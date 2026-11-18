@@ -14,8 +14,9 @@ publish = false
 
 [workspace]
 # The measured program and the minimal program are projects of their own, built by this
-# command.
-exclude = ["work", "minimal"]
+# command; work-kdl-span, the measured program as its build `kdl-span` makes it, is a project
+# of its own for the checks of bench/, never built by this command.
+exclude = ["work", "work-kdl-span", "minimal"]
 
 [dependencies]
 bench-runner = { path = "../shared" }

@@ -203,7 +203,8 @@ fn against(result: &Value, id: &str, budget_ns: f64) -> Value {
 
 /// What the edit checks of a build say of the kept form of `candidate`: one line changed, the
 /// new value written in place of the old in the file's form, and the new value read back, for
-/// every kind of value.
+/// every kind of value; and the comment at the end of the line kept, for every kind checked on
+/// a value that has one.
 fn edits_hold(checks: &Value, candidate: &str) -> Value {
     let kept: Vec<&Value> = checks
         .as_array()
@@ -213,17 +214,41 @@ fn edits_hold(checks: &Value, candidate: &str) -> Value {
             c["candidate"] == candidate && !c["way"].as_str().unwrap_or("").contains("not timed")
         })
         .collect();
+    fn kinds<'a>(of: &[&'a Value]) -> Vec<&'a str> {
+        let mut kinds: Vec<&str> = of.iter().filter_map(|c| c["kind"].as_str()).collect();
+        kinds.sort_unstable();
+        kinds.dedup();
+        kinds
+    }
+    let commented: Vec<&Value> = kept
+        .iter()
+        .copied()
+        .filter(|c| c["trailing_comment"].is_string())
+        .collect();
+    let kinds_kept = kinds(&kept);
     json!({
-        "kinds_checked": kept.len(),
-        "one_line_changed_for_every_kind": !kept.is_empty() && kept.iter().all(|c| c["lines_changed"] == 1),
-        "value_written_in_place_for_every_kind": !kept.is_empty() && kept.iter().all(|c| c["value_written_in_place"] == true),
-        "new_value_read_back_for_every_kind": !kept.is_empty() && kept.iter().all(|c| c["holds_the_new_value"] == true),
+        "kinds_checked": kinds_kept.len(),
+        "edits_checked": kept.len(),
+        "edits_with_a_trailing_comment": commented.len(),
+        "trailing_comment_kept_for_every_kind": kinds(&commented) == kinds_kept
+            && every(&commented, |c| c["trailing_comment_kept"] == true),
+        "one_line_changed_for_every_kind": every(&kept, |c| c["lines_changed"] == 1),
+        "value_written_in_place_for_every_kind": every(&kept, |c| c["value_written_in_place"] == true),
+        "new_value_read_back_for_every_kind": every(&kept, |c| c["holds_the_new_value"] == true),
     })
+}
+
+/// Whether `items` has at least one item and `property` holds for all: a property read on
+/// nothing is false, never true by default.
+fn every(items: &[&Value], property: impl Fn(&Value) -> bool) -> bool {
+    !items.is_empty() && items.iter().all(|v| property(v))
 }
 
 /// What the record of F7 says of `candidate`: the position of every syntax error on the line
 /// of its fault, and, for every value of the wrong kind read, a kind that differs (a duplicate
-/// key aside: its values are of the right kind) and a position on that line.
+/// key aside: its values are of the right kind) and a position on that line. A property read
+/// on no fault at all is false, never true by default: a record missing or renamed must not read
+/// as holding (as [`edits_hold`]).
 fn faults_hold(faults: &Value, candidate: &str) -> Value {
     let of: Vec<&Value> = faults
         .as_array()
@@ -231,22 +256,31 @@ fn faults_hold(faults: &Value, candidate: &str) -> Value {
         .flatten()
         .filter(|f| f["candidate"] == candidate)
         .collect();
-    let syntax: Vec<&&Value> = of.iter().filter(|f| f["parsed"] == false).collect();
-    let typed: Vec<&&Value> = of
+    let syntax: Vec<&Value> = of
         .iter()
+        .copied()
+        .filter(|f| f["parsed"] == false)
+        .collect();
+    let typed: Vec<&Value> = of
+        .iter()
+        .copied()
         .filter(|f| f["parsed"] == true && f["setting"]["expected_kind"].is_string())
+        .collect();
+    let wrong_kind: Vec<&Value> = typed
+        .iter()
+        .copied()
+        .filter(|f| f["duplicate"] != true)
         .collect();
     json!({
         "faults": of.len(),
         "syntax_errors": syntax.len(),
-        "syntax_errors_on_their_line": syntax.iter().all(|f| f["error"]["names_the_fault_line"] == true),
+        "syntax_errors_on_their_line": every(&syntax, |f| f["error"]["names_the_fault_line"] == true),
         "parsed": typed.len(),
-        "kinds_differ_for_every_value": typed
-            .iter()
-            .filter(|f| f["duplicate"] != true)
-            .all(|f| f["setting"]["kind_differs_so_a_strict_reader_refuses"] == true),
-        "values_with_a_position": typed.iter().all(|f| f["setting"]["value_position_given"] == true),
-        "values_on_the_fault_line": typed.iter().all(|f| f["setting"]["points_to_fault_line"] == true),
+        "kinds_differ_for_every_value": every(&wrong_kind, |f| {
+            f["setting"]["kind_differs_so_a_strict_reader_refuses"] == true
+        }),
+        "values_with_a_position": every(&typed, |f| f["setting"]["value_position_given"] == true),
+        "values_on_the_fault_line": every(&typed, |f| f["setting"]["points_to_fault_line"] == true),
         "duplicates_kept_in_silence": of.iter().any(|f| f["setting"]["duplicate_kept_in_silence"] == true),
         "walks_refused": of.iter().filter(|f| f["walk_refused"].is_string()).count(),
     })
@@ -492,6 +526,75 @@ mod tests {
         let f3 = &other["rule_2_user_file_of_a_shipped_game"]["f3_toml_edit"];
         assert_eq!(f3["median_within_budget"], Value::Null);
         assert_eq!(f3["user_keys"], 30);
+    }
+
+    #[test]
+    fn the_trailing_comment_is_read_for_every_kind_checked() {
+        let edit = |kind: &str, trailing: bool, kept: bool| {
+            json!({ "candidate": "toml_edit", "way": "kept decor", "kind": kind,
+                "lines_changed": 1, "value_written_in_place": true, "holds_the_new_value": true,
+                "trailing_comment": trailing.then_some("by hand"),
+                "trailing_comment_kept": trailing.then_some(kept) })
+        };
+        let plain = json!({ "candidate": "toml_edit", "way": "plain (not timed)", "kind": "text",
+            "trailing_comment": "by hand", "trailing_comment_kept": false });
+        let all = json!([
+            edit("integer", true, true),
+            edit("integer", false, false),
+            edit("text", true, true),
+            plain
+        ]);
+        let held = edits_hold(&all, "toml_edit");
+        assert_eq!(held["kinds_checked"], 2);
+        assert_eq!(held["edits_checked"], 3);
+        assert_eq!(held["edits_with_a_trailing_comment"], 2);
+        assert_eq!(held["trailing_comment_kept_for_every_kind"], true);
+        let lost = json!([edit("integer", true, true), edit("text", true, false)]);
+        assert_eq!(
+            edits_hold(&lost, "toml_edit")["trailing_comment_kept_for_every_kind"],
+            false
+        );
+        // A kind checked only on a value without a comment: the decor kept is not shown for it.
+        let missing = json!([edit("integer", true, true), edit("text", false, false)]);
+        assert_eq!(
+            edits_hold(&missing, "toml_edit")["trailing_comment_kept_for_every_kind"],
+            false
+        );
+        let none = json!([edit("integer", false, false)]);
+        assert_eq!(
+            edits_hold(&none, "toml_edit")["trailing_comment_kept_for_every_kind"],
+            false
+        );
+    }
+
+    #[test]
+    fn faults_hold_nothing_on_an_empty_record() {
+        for faults in [json!([]), Value::Null, json!([{ "candidate": "toml" }])] {
+            let held = faults_hold(&faults, "toml_edit");
+            assert_eq!(held["faults"], 0, "{faults}");
+            for property in [
+                "syntax_errors_on_their_line",
+                "kinds_differ_for_every_value",
+                "values_with_a_position",
+                "values_on_the_fault_line",
+            ] {
+                assert_eq!(held[property], false, "{property} on {faults}");
+            }
+        }
+        // A record with only syntax errors: those hold, the properties of the values read do
+        // not.
+        let syntax = json!([{ "candidate": "toml_edit", "parsed": false,
+            "error": { "names_the_fault_line": true } }]);
+        let held = faults_hold(&syntax, "toml_edit");
+        assert_eq!(held["syntax_errors_on_their_line"], true);
+        assert_eq!(held["values_with_a_position"], false);
+        // Only the duplicate key read: no value of the wrong kind to differ.
+        let duplicate = json!([{ "candidate": "kdl", "parsed": true, "duplicate": true,
+            "setting": { "expected_kind": "integer", "value_position_given": true,
+                "points_to_fault_line": true } }]);
+        let held = faults_hold(&duplicate, "kdl");
+        assert_eq!(held["kinds_differ_for_every_value"], false);
+        assert_eq!(held["values_with_a_position"], true);
     }
 
     #[test]

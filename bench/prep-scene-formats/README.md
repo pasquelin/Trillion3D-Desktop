@@ -12,12 +12,20 @@ il ne contient aucune logique du moteur et n'entre dans aucune crate.
 | **Chantier d'introduction** | P1 |
 | **Commande** | depuis la racine du dépôt : `cargo run --manifest-path bench/prep-scene-formats/Cargo.toml --target-dir target/bench/prep-scene-formats --` ; sur une machine qui travaille à côté (DEC-103), voir « Mesurer tout de suite sur une machine chargée » |
 | **Sortie** | `bench/resultats/P1/prep-scene-formats.json` ; sorties brutes (logs des builds, un JSON par partie et par lancement, un par relevé de mémoire, le journal des parties) dans `bench/resultats/brut/prep-scene-formats/<date>/`, ignoré par git, écrites au fur et à mesure |
-| **Durée** | estimée, pas mesurée : 1 à 2 min de builds, 1 min de pause, l'attente réglée (0 à 10 min), puis 65 à 90 min de mesure (voir « Durée ») |
-| **Mémoire** | estimée, pas mesurée : environ 25 Gio au plus haut (l'arbre de `toml` à 10⁶ objets), tirés de lectures faites à la main à 10⁵ objets, extrapolées, sur une machine chargée ; le pic réel sera publié dans le résultat ; la machine de référence a 96 Gio |
+| **Durée** | mesurée sur `6515a8d`, la machine au repos : 4 440 s de mesure (`seconds.run`, 74 min), plus 96 s de builds, de pause et d'attente (`seconds.build_cooldown_and_wait`) ; l'estimation d'avant (65 à 90 min de mesure) est dans « Durée » |
+| **Mémoire** | mesurée sur `6515a8d` : pic de 21 527 985 632 o (20,05 Gio) pour l'arbre de `toml` à 10⁶ objets (`result.results.q_sc3`, `peak_footprint_median`) ; `kdl` à cette taille n'a pas été lu, sa mémoire prévue passant la limite réglée ; l'estimation d'avant était d'environ 25 Gio ; la machine de référence a 96 Gio |
 | **Seuils** | voir « Règles de décision » |
 
-**Résultats : pas encore mesurés.** Aucun chiffre de ce banc n'est publié avant la mesure
-réelle, lancée après la relecture complète du code (DEC-078).
+**Résultats : mesurés le 2026-11-17** (`bench/resultats/P1/prep-scene-formats.json`), publiés
+sous le commit `6515a8d`, **la machine au repos** (`machine_at_rest: true`, 92 % de charge
+des autres programmes au départ, aucune attente). Des documents ont été committés pendant la
+mesure : le résultat a été mis de côté par le banc, puis publié sous le commit de départ par
+DEC-124, la preuve dans `publication_note` (rien de ce que le banc construit ou lit n'avait
+changé). Chemin du dossier temporaire masqué le 2026-11-18 (`<temp>`), aucun chiffre changé.
+
+Le lot de la relecture de `prep-reglages-formats` (2026-11-18) **ne change aucun code
+mesuré** de ce banc : seulement le garde du dossier de travail (pris dans `bench/shared`),
+`rust-version` et le lint des dépendances inutilisées. **Le résultat tient**, sans remesure.
 
 ## La question
 
@@ -45,7 +53,7 @@ build, le poids dans l'exécutable et les messages d'erreur des bibliothèques T
 | `kdl` | 6.7.1 | `default-features = false` | Apache-2.0 |
 | `zmij` | 1.0.23 | défaut | MIT |
 | `ryu` | 1.0.23 | défaut | Apache-2.0 OR BSL-1.0 |
-| bibliothèque standard | toolchain 1.99.1 | `write!(out, "{}", x)` et `write!(out, "{:?}", x)` | — |
+| bibliothèque standard | toolchain 1.100.0 (celle de la mesure publiée, `result.toolchain`) | `write!(out, "{}", x)` et `write!(out, "{:?}", x)` | — |
 | `memchr` | 2.8.3 | défaut ; `memchr::memmem` pour le découpage | Unlicense OR MIT |
 | `rustix` | 1.1.6 | `default-features = false`, `std`, `fs` ; `rustix::fs::fsync` | Apache-2.0 WITH LLVM-exception OR Apache-2.0 OR MIT |
 | `serde` | 1.0.229 | `derive` : la structure des lecteurs `serde` | MIT OR Apache-2.0 |
@@ -234,8 +242,20 @@ ses seuils (`result.results.reading_aid`), et chaque comparaison avec son verdic
   - `bench/prep-scene-formats/work/` : le programme mesuré et les candidates, construit deux
     fois ; il reçoit ses réglages de la commande.
   La partie « machine » (verrou, refus, pause, attente, conditions, JSON) est celle de
-  `bench/shared/`, inchangée. Chaque projet porte les lints du workspace
-  (`unsafe_code = "forbid"`) ; son `Cargo.lock` est committé.
+  `bench/shared/`, inchangée ; le dossier de travail en vient aussi désormais : son choix,
+  son contrôle hors du dépôt et le dossier de lancement avec son nettoyage
+  (`given_folder`, `bench_folder`, `RunFolder` : voir sa fiche, « Le dossier de travail hors
+  du dépôt »). Chaque projet porte les lints du workspace
+  (`unsafe_code = "forbid"`), et, comme les autres bancs, `rust-version = "1.100"` (la
+  toolchain du dépôt, DEC-118) et `[lints.cargo] unused_dependencies = "deny"` : une
+  dépendance déclarée et jamais employée est refusée quand Cargo compile toutes les cibles
+  hors tests (`tools/check.sh bench` le fait, par `clippy --all-targets`). Ce lint, posé le
+  2026-11-18, n'a rien relevé : chaque dépendance déclarée est employée. Vu à l'essai sur une
+  copie hors du dépôt dont le programme ne nomme plus rien : Cargo relève alors `kdl`, `ron`,
+  `rustix`, `ryu`, `serde_json` et `toml`, pas `serde`, `memchr`, `toml_parser` ni
+  `zmij`, que d'autres dépendances tirent aussi ; ces quatre-là sont employées, vu dans les
+  sources de `work/src`. Un test tient les deux
+  réglages dans les deux manifestes. Son `Cargo.lock` est committé.
 - **Build.** Profil `release` du moteur redit dans `work/Cargo.toml` (`opt-level = 3`, `lto =
   "fat"`, `codegen-units = 1`, `panic = "abort"`, `strip = "symbols"`), et ses clés redites à
   chaque build par `--config`, comme `prep-maths` (toutes sauf `strip`, qui ne change aucune
@@ -259,8 +279,11 @@ ses seuils (`result.results.reading_aid`), et chaque comparaison avec son verdic
   dossier temporaire du système ; refusé s'il est dans le dépôt), la commande travaille
   toujours dans un dossier à elle, `t3dd-prep-scene-formats/`, et n'efface rien ailleurs. Elle
   y crée `run-<pid>`, y écrit les fichiers de scène et ceux de la fusion, et l'efface à la fin,
-  quelle que soit la fin du programme (y compris en erreur), puis son dossier s'il est vide ;
-  un `run-*` laissé là par un lancement tué est effacé au lancement suivant. Les
+  quelle que soit la fin du programme (y compris en erreur), puis son dossier et les dossiers
+  que sa création a créés au-dessus de lui (un dossier donné qui n'existait pas encore), tant
+  qu'ils sont vides, **seulement si c'est le lancement qui les a créés** : son dossier, s'il
+  existait avant, reste
+  (`RunFolder` de `bench/shared`) ; un `run-*` laissé là par un lancement tué est effacé au lancement suivant. Les
   enregistrements de Q-SC6 se font de même sous `T3DD_PREP_SCENE_FORMATS_DURABLE_DIR` (même
   défaut, même dossier à elle, le même `run-<pid>` quand les deux dossiers sont les mêmes). Le
   dépôt ne reçoit que les JSON du dossier brut et le résultat.
@@ -348,8 +371,8 @@ Variables d'environnement, lues avant tout build ; un réglage incompris arrête
 | `T3DD_PREP_SCENE_FORMATS_DURABLE_BYTES` | `65536,1048576` | tailles de fichier de Q-SC6 |
 | `T3DD_PREP_SCENE_FORMATS_DURABLE_SAMPLES` | 11 / 2 | échantillons par configuration de Q-SC6 ; au moins 10 pour une mesure |
 | `T3DD_PREP_SCENE_FORMATS_DURABLE_WARMUP_ROUNDS` | 1 | tours non chronométrés de Q-SC6 |
-| `T3DD_PREP_SCENE_FORMATS_SCRATCH` | le dossier temporaire du système | dossier sous lequel le banc écrit, dans un dossier à lui (`t3dd-prep-scene-formats/`) ; hors du dépôt ; peut être un disque en mémoire |
-| `T3DD_PREP_SCENE_FORMATS_DURABLE_DIR` | le dossier temporaire du système | la même chose pour les enregistrements de Q-SC6, qui chronomètrent le disque : à garder sur le volume de la machine ; hors du dépôt |
+| `T3DD_PREP_SCENE_FORMATS_SCRATCH` | le dossier temporaire du système | dossier sous lequel le banc écrit, dans un dossier à lui (`t3dd-prep-scene-formats/`) ; hors du dépôt, refusé s'il porte un `..` après un dossier qui n'existe pas encore (garde commun de `bench/shared`, `resolved` et `in_repository` : voir sa fiche) ; le banc travaille dans le chemin résolu ; peut être un disque en mémoire |
+| `T3DD_PREP_SCENE_FORMATS_DURABLE_DIR` | le dossier temporaire du système | la même chose pour les enregistrements de Q-SC6, qui chronomètrent le disque : à garder sur le volume de la machine ; hors du dépôt, avec le même garde |
 | `T3DD_PREP_SCENE_FORMATS_TIME` | `/usr/bin/time` | programme qui relève la mémoire de pointe (`-l`) |
 | `T3DD_PREP_SCENE_FORMATS_GIT` | `git` | le git de Q-SC5 |
 
@@ -420,10 +443,13 @@ Sans objet : un banc préparatoire compare des bibliothèques tierces.
 
 ## Durée
 
-Estimée, pas mesurée : à partir de lectures faites à la main pendant l'écriture du banc, à
-10⁵ objets, sur une machine occupée par d'autres compilations, extrapolées linéairement
-(aucune n'est une mesure ni n'est publiée) ; la durée réelle de chaque partie sera écrite
-(`result.parts[].seconds`).
+**Mesurée** sur `6515a8d`, la machine au repos : `seconds.run` = 4 440 s (74 min) et
+`seconds.build_cooldown_and_wait` = 96 s ; la durée de chaque partie est dans
+`result.parts[].seconds`.
+
+L'estimation faite avant la mesure reste ci-dessous : à partir de lectures faites à la main
+pendant l'écriture du banc, à 10⁵ objets, sur une machine occupée par d'autres compilations,
+extrapolées linéairement (aucune n'est une mesure ni n'est publiée).
 
 La passe non chronométrée avant chaque échantillon double à peu près le temps des cas dont
 l'échantillon tient en une passe (la plupart à 10⁶ objets) ; les estimations ci-dessous l'ont
@@ -510,3 +536,15 @@ témoin réécrit avant chaque `sync_all` et efface ses fichiers. Un essai rédu
 le git est introuvable, échoue sans écrire `measured-before-the-failure.json` (rien n'a été
 mesuré) ; un essai `floats,merge` qui échoue de même l'écrit et le nomme, avec `floats` et
 son résultat.
+
+Les essais du lot de la relecture de `prep-reglages-formats` (2026-11-18), sur le commit
+`d1fb68d` et l'arbre propre, en Rust 1.100.0 : deux essais à blanc (`--trial`, ses défauts),
+réduits par `T3DD_PREP_SCENE_FORMATS_SIZES=1000,2000`, `SCRATCH` et `DURABLE_DIR` sur le même
+dossier, la machine pas au repos (charge des autres programmes de 347 % et 221 % au départ,
+d'autres agents compilant à côté), une dizaine de secondes de mesure chacun. Le premier avec
+un dossier de travail qui n'existait pas encore (`$TMPDIR/aec77-new-s/a/b`), le second avec le
+dossier du banc déjà là. Ils ont montré, de bout en bout, toutes les parties sur le garde du
+dossier de travail et `RunFolder` de `bench/shared` : le banc a travaillé dans le dossier
+résolu, écrit `<temp>/…` dans le résultat ; le dossier neuf et ceux créés au-dessus de lui
+effacés à la fin, rien laissé dans `$TMPDIR` ; le dossier du banc déjà là gardé, vide. Aucun
+chiffre de ces essais n'est une mesure, aucun n'est publié ; leurs sorties sont effacées.

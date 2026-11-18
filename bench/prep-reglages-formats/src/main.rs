@@ -46,7 +46,8 @@
 mod summary;
 
 use bench_runner::{
-    Bench, Context, Stop, command_line, output_of, setting_text, text_in, whole_setting,
+    Bench, Context, Resolved, RunFolder, Stop, bench_folder, command_line, given_folder, output_of,
+    setting_text, text_in, whole_setting,
 };
 use serde_json::{Map, Value, json};
 use std::path::{Path, PathBuf};
@@ -210,7 +211,8 @@ struct Params {
     build_samples: u64,
     build_warmup: u64,
     seed: u64,
-    scratch: PathBuf,
+    /// The bench's own folder in the scratch folder, and the folders making it makes.
+    scratch: Resolved,
     recorded: Map<String, Value>,
 }
 
@@ -230,20 +232,6 @@ impl Params {
             "edit_keys": self.edit_keys,
         })
         .to_string()
-    }
-}
-
-/// The run folder in the scratch folder, removed when dropped, whatever the end of the run.
-struct RunFolder(PathBuf);
-
-impl Drop for RunFolder {
-    fn drop(&mut self) {
-        if let Err(e) = std::fs::remove_dir_all(&self.0) {
-            eprintln!(
-                "prep-reglages-formats: could not remove {}: {e}",
-                bench_runner::hide_personal(&self.0.display().to_string())
-            );
-        }
     }
 }
 
@@ -275,27 +263,13 @@ fn mode_setting(
     whole_setting(name, if trial { in_trial } else { measure }, least)
 }
 
-/// The canonical form of the deepest existing folder of `path`, with the rest appended: a
-/// folder not made yet is compared with the repository as it will be.
-fn nearest_existing(path: &Path) -> PathBuf {
-    let mut existing = path.to_path_buf();
-    let mut rest = Vec::new();
-    while !existing.exists() {
-        match (
-            existing.file_name().map(ToOwned::to_owned),
-            existing.parent(),
-        ) {
-            (Some(name), Some(parent)) => {
-                rest.push(name);
-                existing = parent.to_path_buf();
-            }
-            _ => break,
-        }
-    }
-    let mut out = existing.canonicalize().unwrap_or(existing);
-    out.extend(rest.iter().rev());
-    out
-}
+/// The fewest keys of C4: two values of each kind, one with a comment at the end of its line
+/// and one without, as the edit checks of F4 need (`EDIT_KEYS_LEAST` of `work/src/data.rs`,
+/// held equal by a test).
+const EDIT_KEYS_LEAST: u64 = 12;
+
+/// The setting of the scratch folder.
+const SCRATCH_SETTING: &str = "T3DD_PREP_REGLAGES_FORMATS_SCRATCH";
 
 fn read_params(root: &Path, trial: bool) -> Result<Params, Stop> {
     let name = "T3DD_PREP_REGLAGES_FORMATS_FLAT_SIZES";
@@ -329,31 +303,24 @@ fn read_params(root: &Path, trial: bool) -> Result<Params, Stop> {
     } else {
         LEAST_BUILD_SAMPLES
     };
-    let scratch = match setting_text("T3DD_PREP_REGLAGES_FORMATS_SCRATCH")? {
-        Some(path) => PathBuf::from(path),
-        None => std::env::temp_dir(),
-    };
-    let absolute = if scratch.is_absolute() {
-        scratch
-    } else {
-        std::env::current_dir()
-            .map_err(|e| Stop::Failed(e.to_string()))?
-            .join(scratch)
-    };
-    let canonical_root = root.canonicalize().unwrap_or_else(|_| root.to_path_buf());
-    if nearest_existing(&absolute).starts_with(&canonical_root) {
-        return Err(Stop::Usage(format!(
-            "T3DD_PREP_REGLAGES_FORMATS_SCRATCH must be outside the repository, not {}",
-            absolute.display()
-        )));
-    }
+    // The bench's own folder in the scratch folder, resolved and compared with the repository
+    // (bench/shared, `bench_folder`).
+    let own = bench_folder(
+        root,
+        SCRATCH_SETTING,
+        &given_folder(SCRATCH_SETTING)?,
+        SCRATCH_FOLDER,
+    )?;
     Ok(Params {
         flat_sizes,
         profiles: whole_setting("T3DD_PREP_REGLAGES_FORMATS_PROFILES", 50, 1)?,
         profile_keys: whole_setting("T3DD_PREP_REGLAGES_FORMATS_PROFILE_KEYS", 200, 1)?,
         user_keys: whole_setting("T3DD_PREP_REGLAGES_FORMATS_USER_KEYS", 200, 6)?,
-        // At least six keys: the edit checks need one value of each kind.
-        edit_keys: whole_setting("T3DD_PREP_REGLAGES_FORMATS_EDIT_KEYS", 1000, 6)?,
+        edit_keys: whole_setting(
+            "T3DD_PREP_REGLAGES_FORMATS_EDIT_KEYS",
+            1000,
+            EDIT_KEYS_LEAST,
+        )?,
         samples,
         warmup_samples: mode_setting("T3DD_PREP_REGLAGES_FORMATS_WARMUP_SAMPLES", trial, 5, 1, 0)?,
         runs,
@@ -367,7 +334,7 @@ fn read_params(root: &Path, trial: bool) -> Result<Params, Stop> {
         )?,
         build_warmup: mode_setting("T3DD_PREP_REGLAGES_FORMATS_BUILD_WARMUP", trial, 5, 0, 0)?,
         seed: whole_setting("T3DD_PREP_REGLAGES_FORMATS_SEED", 20_261_117, 0)?,
-        scratch: absolute,
+        scratch: own,
         recorded: build_environment()?,
     })
 }
@@ -643,7 +610,7 @@ impl PrepReglagesFormats {
     fn run_folder(&self) -> Result<&Path, Stop> {
         self.run_folder
             .as_ref()
-            .map(|f| f.0.as_path())
+            .map(RunFolder::path)
             .ok_or_else(|| Stop::Failed("no run folder".into()))
     }
 
@@ -878,7 +845,7 @@ impl Bench for PrepReglagesFormats {
             "build_samples": p.build_samples,
             "build_warmup": p.build_warmup,
             "seed": p.seed,
-            "scratch": bench_runner::hide_personal(&p.scratch.display().to_string()),
+            "scratch": bench_runner::hide_personal(&p.scratch.folder.display().to_string()),
             "build_environment": p.recorded,
         });
         self.params = Some(p);
@@ -890,14 +857,15 @@ impl Bench for PrepReglagesFormats {
         let p = self.params()?;
         // The bench's folder in the scratch folder: its run folder, marked, removed at the end
         // whatever happens; the run folders an interrupted run left, removed first.
-        let own = p.scratch.join(SCRATCH_FOLDER);
-        std::fs::create_dir_all(&own).map_err(failed_at(&own))?;
-        let removed = remove_left_runs(&own)?;
-        let folder = own.join(format!("{RUN_PREFIX}{}", std::process::id()));
-        std::fs::create_dir_all(&folder).map_err(failed_at(&folder))?;
+        let (folder, removed) = RunFolder::make(
+            &p.scratch,
+            &format!("{RUN_PREFIX}{}", std::process::id()),
+            "prep-reglages-formats",
+            remove_left_runs,
+        )?;
+        let marker = folder.path().join(RUN_MARKER);
         self.removed_left_runs = removed;
-        let marker = folder.join(RUN_MARKER);
-        self.run_folder = Some(RunFolder(folder));
+        self.run_folder = Some(folder);
         std::fs::write(&marker, "").map_err(failed_at(&marker))?;
 
         let work = root.join(WORK);
@@ -1129,6 +1097,126 @@ mod tests {
             let source = std::fs::read_to_string(&path).unwrap_or_default();
             assert!(with_mark(&source, 1).is_some(), "{file}");
         }
+    }
+
+    /// The lines of the table `header` of `manifest`, comments and blank lines left out.
+    fn table(manifest: &str, header: &str) -> Vec<String> {
+        manifest
+            .split(&format!("\n{header}\n"))
+            .nth(1)
+            .unwrap_or("")
+            .lines()
+            .take_while(|l| !l.starts_with('['))
+            .map(str::trim)
+            .filter(|l| !l.is_empty() && !l.starts_with('#'))
+            .map(ToOwned::to_owned)
+            .collect()
+    }
+
+    /// The options of a build, sorted.
+    fn options(set: &str) -> Vec<String> {
+        let mut all: Vec<String> = set
+            .split(',')
+            .map(str::trim)
+            .filter(|o| !o.is_empty())
+            .map(ToOwned::to_owned)
+            .collect();
+        all.sort();
+        all
+    }
+
+    /// The default options a `[features]` table names, sorted.
+    fn defaults(features: &[String]) -> Vec<String> {
+        let line = features
+            .iter()
+            .find_map(|l| l.strip_prefix("default = "))
+            .unwrap_or("");
+        options(&line.replace(['[', ']', '"'], ""))
+    }
+
+    #[test]
+    fn the_build_with_kdl_positions_is_checked_as_the_bench_builds_it() {
+        let read = |path: &str| {
+            std::fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join(path))
+                .unwrap_or_default()
+        };
+        let (work, span) = (read("work/Cargo.toml"), read("work-kdl-span/Cargo.toml"));
+        let variant = |name: &str| {
+            VARIANTS
+                .iter()
+                .find(|v| v.name == name)
+                .map_or_else(Vec::new, |v| options(v.features))
+        };
+        // The same sources, edition, toolchain, dependencies, options and lints as the
+        // measured program.
+        assert!(span.contains("\npath = \"../work/src/main.rs\"\n"));
+        let package = |manifest: &str| -> Vec<String> {
+            table(manifest, "[package]")
+                .into_iter()
+                .filter(|l| l.starts_with("edition = ") || l.starts_with("rust-version = "))
+                .collect()
+        };
+        assert_eq!(package(&work).len(), 2);
+        assert_eq!(package(&span), package(&work));
+        for header in [
+            "[dependencies]",
+            "[lints.rust]",
+            "[lints.clippy]",
+            "[lints.cargo]",
+        ] {
+            assert!(!table(&work, header).is_empty(), "{header}");
+            assert_eq!(table(&span, header), table(&work, header), "{header}");
+        }
+        let without_default = |manifest: &str| -> Vec<String> {
+            table(manifest, "[features]")
+                .into_iter()
+                .filter(|l| !l.starts_with("default = "))
+                .collect()
+        };
+        assert_eq!(without_default(&span), without_default(&work));
+        // The checks build each project with its defaults: those of the measured program are
+        // the build `base`, those of this one the build `kdl-span`.
+        assert_eq!(defaults(&table(&work, "[features]")), variant("base"));
+        assert_eq!(defaults(&table(&span, "[features]")), variant("kdl-span"));
+        assert_eq!(VARIANTS.len(), 3);
+        // The build `no-simd` compiles no item the build `base` does not: no source of the
+        // measured program, in any of its folders, names the parser's option but through
+        // `cfg!(…)`, a value both builds compile.
+        let mut folders = vec![Path::new(env!("CARGO_MANIFEST_DIR")).join("work/src")];
+        let mut read_sources = 0;
+        while let Some(folder) = folders.pop() {
+            for entry in std::fs::read_dir(&folder).into_iter().flatten().flatten() {
+                let path = entry.path();
+                if path.is_dir() {
+                    folders.push(path);
+                    continue;
+                }
+                let source = std::fs::read_to_string(&path).unwrap_or_default();
+                read_sources += 1;
+                let named = source.matches("feature = \"simd\"").count();
+                let as_a_value = source.matches("cfg!(feature = \"simd\")").count();
+                assert_eq!(named, as_a_value, "{}", path.display());
+            }
+        }
+        assert!(read_sources > 0);
+        assert!(variant("no-simd").is_empty());
+        // The same locked versions.
+        let lock = |path: &str| {
+            read(path).replace(
+                "prep-reglages-formats-work-kdl-span",
+                "prep-reglages-formats-work",
+            )
+        };
+        assert!(!lock("work/Cargo.lock").is_empty());
+        assert_eq!(lock("work-kdl-span/Cargo.lock"), lock("work/Cargo.lock"));
+    }
+
+    #[test]
+    fn the_least_keys_of_the_edit_file_are_those_of_the_measured_program() {
+        assert_eq!(
+            bench_runner::whole_in_source(include_str!("../work/src/data.rs"), "EDIT_KEYS_LEAST"),
+            Some(EDIT_KEYS_LEAST)
+        );
     }
 
     #[test]

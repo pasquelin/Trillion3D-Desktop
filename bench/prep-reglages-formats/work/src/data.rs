@@ -6,6 +6,7 @@
 //! the protocol, written once.
 
 use crate::tally::{Position, ROOT, SPLITMIX_GAMMA, Scalar, Sink, Tally, extend, finalise};
+use std::borrow::Cow;
 
 // --- Protocol ---------------------------------------------------------------------------
 /// The format line at the head of every settings file (design `reglages.md` §3.11).
@@ -25,6 +26,19 @@ const TEXT_CHARACTERS: &[u8] =
 /// A comment every COMMENT_EVERY entries of a table, before the entry (the demand: one every
 /// ten lines).
 pub const COMMENT_EVERY: usize = 10;
+/// C4 only: a comment at the end of the line of the first value of each kind, and of every
+/// TRAILING_COMMENT_EVERY-th entry from TRAILING_COMMENT_FIRST but the second value of a kind,
+/// so that the edit of F4 meets the decor an author leaves after a value, and every kind with
+/// two values or more has one without it. JSON has no comments.
+///
+/// A constant, not a setting: it fixes the shape of the C4 load, so that two measures of the
+/// same commit and the same seed edit the same file (`docs/regles/10-tout-reglable.md`, « Ce
+/// qui reste une constante » : an invariant of the load's structure).
+pub const TRAILING_COMMENT_EVERY: usize = 10;
+/// The first entry of C4, counted from 0, that the every-[`TRAILING_COMMENT_EVERY`] comments
+/// fall on. A constant for the same reason: the fixed shape of the C4 load, the same file for
+/// two measures of one commit and one seed.
+const TRAILING_COMMENT_FIRST: usize = 5;
 /// The words of a dotted key `domain.group.name`.
 const DOMAINS: [&str; 12] = [
     "render",
@@ -99,6 +113,20 @@ pub enum Val {
 }
 
 impl Val {
+    /// The count of kinds of value: the only one (the kinds the edit checks are an array of
+    /// this length, and [`Val::kind_index`] gives an index below it).
+    pub const KINDS: usize = 4;
+
+    /// The index of its kind, below [`Val::KINDS`], in the order the draws give them (`kinds`).
+    pub fn kind_index(&self) -> usize {
+        match self {
+            Val::Int(_) => 0,
+            Val::Float(_) => 1,
+            Val::Bool(_) => 2,
+            Val::Text(_) => 3,
+        }
+    }
+
     /// The value as a reader gives it.
     pub fn scalar(&self) -> Scalar<'_> {
         match self {
@@ -147,6 +175,8 @@ pub struct Item {
     pub key: String,
     /// A comment line before it, when the file has one.
     pub comment: Option<String>,
+    /// A comment at the end of its line, after its value, when the file has one.
+    pub trailing: Option<String>,
     /// What it holds.
     pub node: Node,
 }
@@ -156,6 +186,7 @@ impl Item {
         Item {
             key: key.into(),
             comment: None,
+            trailing: None,
             node: Node::Leaf(value),
         }
     }
@@ -164,8 +195,20 @@ impl Item {
         Item {
             key: key.into(),
             comment: None,
+            trailing: None,
             node: Node::Branch(items),
         }
+    }
+}
+
+/// What follows the value on its line in `format`: the separator `nested` writes (`comma`),
+/// then the comment at the end of the line, when there is one and the format has comments.
+/// Borrowed, without a new string, when there is no comment to write: most values.
+pub fn after_value<'a>(format: Format, trailing: Option<&str>, comma: &'a str) -> Cow<'a, str> {
+    match (format, trailing) {
+        (Format::Toml, Some(c)) => Cow::Owned(format!("{comma} # {c}")),
+        (Format::Kdl | Format::Ron, Some(c)) => Cow::Owned(format!("{comma} // {c}")),
+        (Format::Json, _) | (_, None) => Cow::Borrowed(comma),
     }
 }
 
@@ -299,7 +342,7 @@ fn format_item() -> Item {
     Item::leaf(FORMAT_KEY, Val::Text(FORMAT_VALUE.into()))
 }
 
-/// C1 (and C4): a settings file of `keys` dotted keys under `[values]`, a comment every ten.
+/// C1: a settings file of `keys` dotted keys under `[values]`, a comment every ten.
 pub fn flat(seed: u64, keys: usize, name: &str) -> Load {
     let mut rng = Rng::new(seed, name);
     Load {
@@ -310,6 +353,40 @@ pub fn flat(seed: u64, keys: usize, name: &str) -> Load {
         ],
     }
 }
+
+/// C4: the C1 file of `keys` keys named `name`, the same values, with a comment at the end of
+/// the line of the first value of each kind and of every [`TRAILING_COMMENT_EVERY`]-th value,
+/// never on the second value of a kind: from [`EDIT_KEYS_LEAST`] keys, every kind has a value
+/// with that comment and one without. The comments are added after the draws: the values are
+/// those of C1 with the same seed.
+pub fn edit_file(seed: u64, keys: usize, name: &str) -> Load {
+    let mut load = flat(seed, keys, name);
+    // The count of values of each kind seen so far.
+    let mut seen = [0usize; Val::KINDS];
+    for item in load.root.iter_mut() {
+        let Node::Branch(values) = &mut item.node else {
+            continue;
+        };
+        for (i, entry) in values.iter_mut().enumerate() {
+            let Node::Leaf(v) = &entry.node else {
+                continue;
+            };
+            let count = &mut seen[v.kind_index()];
+            let before = *count;
+            *count += 1;
+            let every = i % TRAILING_COMMENT_EVERY == TRAILING_COMMENT_FIRST;
+            if before == 0 || (before > 1 && every) {
+                entry.trailing = Some(format!("tuned {i} by hand"));
+            }
+        }
+    }
+    load
+}
+
+/// The fewest keys of C4 with two values of each kind (a sixth are booleans, a sixth or more
+/// texts: 12 / 6 = 2), so that each kind has a value with a comment at the end of its line
+/// and one without, as the edit checks need. The command holds its least setting to it.
+pub const EDIT_KEYS_LEAST: usize = 12;
 
 /// C2: `profiles` profiles of `keys` keys each, in `[profiles.<selector>.<name>]` tables, each
 /// with an `extends` key; the selectors take the profiles in turn.
@@ -411,7 +488,7 @@ fn bare(key: &str) -> bool {
 }
 
 /// A key as TOML and KDL write it: bare when it can be, quoted otherwise.
-fn key_text(key: &str) -> String {
+pub fn key_text(key: &str) -> String {
     if bare(key) {
         key.to_owned()
     } else {
@@ -456,7 +533,8 @@ fn toml<'a>(out: &mut Out, items: &'a [Item], path: u64, header: &mut Vec<&'a st
                 out.line(&format!("# {c}"));
             }
             let prefix = format!("{} = ", key_text(&item.key));
-            out.value(extend(path, &item.key), &prefix, v, Format::Toml, "");
+            let suffix = after_value(Format::Toml, item.trailing.as_deref(), "");
+            out.value(extend(path, &item.key), &prefix, v, Format::Toml, &suffix);
         }
     }
     for item in items {
@@ -484,7 +562,8 @@ fn kdl(out: &mut Out, items: &[Item], path: u64, depth: usize) {
         match &item.node {
             Node::Leaf(v) => {
                 let prefix = format!("{pad}{} ", key_text(&item.key));
-                out.value(here, &prefix, v, Format::Kdl, "");
+                let suffix = after_value(Format::Kdl, item.trailing.as_deref(), "");
+                out.value(here, &prefix, v, Format::Kdl, &suffix);
             }
             Node::Branch(children) => {
                 if depth == 0 {
@@ -514,7 +593,10 @@ fn nested(out: &mut Out, items: &[Item], path: u64, depth: usize, format: Format
         let here = extend(path, &item.key);
         let prefix = format!("{pad}\"{}\": ", item.key);
         match &item.node {
-            Node::Leaf(v) => out.value(here, &prefix, v, format, comma),
+            Node::Leaf(v) => {
+                let suffix = after_value(format, item.trailing.as_deref(), comma);
+                out.value(here, &prefix, v, format, &suffix);
+            }
             Node::Branch(children) => {
                 out.line(&format!("{prefix}{{"));
                 nested(out, children, here, depth + 1, format);
@@ -555,6 +637,15 @@ mod tests {
     }
 
     #[test]
+    fn the_index_of_a_kind_is_the_one_its_draw_takes() {
+        let mut rng = Rng::new(2, "kinds");
+        for kind in 0..Val::KINDS {
+            let drawn = u8::try_from(kind).map(|k| value_of_kind(&mut rng, k));
+            assert_eq!(drawn.map(|v| v.kind_index()), Ok(kind));
+        }
+    }
+
+    #[test]
     fn floats_are_written_with_a_point_and_read_back_exactly() {
         let mut rng = Rng::new(1, "floats");
         for _ in 0..10_000 {
@@ -589,8 +680,45 @@ mod tests {
     }
 
     #[test]
+    fn the_edit_file_has_trailing_comments_where_the_format_has_comments() {
+        let load = edit_file(5, 100, "edit");
+        let values = load.section("values").unwrap_or_default();
+        // The values of C1 with the same seed and name, a comment added after some.
+        let same = flat(5, 100, "edit");
+        let plain = same.section("values").unwrap_or_default();
+        assert!(values.iter().zip(plain).all(|(a, b)| a.key == b.key
+            && matches!((&a.node, &b.node), (Node::Leaf(x), Node::Leaf(y)) if x == y)));
+        let trailing: Vec<&Item> = values.iter().filter(|i| i.trailing.is_some()).collect();
+        assert!(
+            trailing.len() >= 100 / TRAILING_COMMENT_EVERY,
+            "{}",
+            trailing.len()
+        );
+        for kind in ["integer", "float", "boolean", "text"] {
+            let first = values.iter().find(|i| match &i.node {
+                Node::Leaf(v) => v.scalar().kind() == kind,
+                Node::Branch(_) => false,
+            });
+            assert!(first.is_some_and(|i| i.trailing.is_some()), "{kind}");
+        }
+        let text = |f| write(&load, f).text;
+        let count = trailing.len();
+        assert_eq!(text(Format::Toml).matches(" # tuned ").count(), count);
+        assert_eq!(text(Format::Kdl).matches(" // tuned ").count(), count);
+        assert_eq!(text(Format::Ron).matches(", // tuned ").count(), count);
+        assert!(!text(Format::Json).contains("tuned"));
+        // C1 keeps none.
+        assert!(!write(&same, Format::Toml).text.contains("tuned"));
+    }
+
+    #[test]
     fn every_format_holds_the_same_values() {
-        for load in [flat(9, 60, "flat"), profiles(9, 6, 20), user(9, 30)] {
+        for load in [
+            flat(9, 60, "flat"),
+            edit_file(9, 60, "edit"),
+            profiles(9, 6, 20),
+            user(9, 30),
+        ] {
             let expected = load.tally();
             for format in Format::ALL {
                 let written = write(&load, format);

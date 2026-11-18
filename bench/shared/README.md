@@ -15,6 +15,58 @@ sont admis jusqu'à leur portage). Une bibliothèque, pas un banc : elle ne mesu
 
 Exemple complet : `bench/prep-maths/src/main.rs`.
 
+## Le dossier de travail hors du dépôt
+
+Un banc qui écrit hors du dépôt (des builds, des fichiers de mesure) prend son dossier d'un
+réglage et passe par ce qui suit, la seule source de ce garde et de ce nettoyage pour les
+bancs qui s'en servent (`prep-reglages-formats`, `prep-scene-formats`) :
+
+- `given_folder(réglage)` lit le dossier donné : le texte du réglage, ou le dossier temporaire
+  du système quand il n'est pas posé, rendu absolu contre le dossier courant.
+- `bench_folder(racine, réglage, donné, nom)` rend le dossier propre du banc, `<donné>/<nom>`,
+  résolu par `resolved` et refusé par `in_repository` s'il est dans le dépôt : c'est ce
+  dossier-là qui est contrôlé, celui que le banc crée et où il travaille (un lien de ce nom
+  posé dans le dossier donné pourrait mener dans le dépôt).
+- `RunFolder::make(dossier du banc, nom, banc, restes)` crée le dossier du banc, y efface ce
+  que `restes` désigne (les dossiers de lancement d'un lancement interrompu, selon la règle
+  du banc), puis y crée le dossier de lancement. Il est tenu dès le début : quelle que soit
+  l'étape qui échoue, ce qui a été créé est effacé quand il est lâché. Lâché (`Drop`), il
+  efface le dossier de lancement, puis les dossiers que la création a faits
+  (`Resolved::remove_made`), dossier du banc compris s'il en est : **jamais un dossier du
+  banc qui existait avant** (effacer la cible d'un lien de ce nom casserait le lien, et le
+  refus d'un lien cassé bloquerait les lancements suivants).
+
+- `resolved(chemin)` donne le dossier tel que le système le résoudra une fois ses dossiers
+  manquants créés : composant par composant depuis la racine, un dossier existant sous sa
+  forme canonique (liens suivis), un dossier manquant ajouté tel quel, `..` le parent de ce
+  qui est déjà résolu. Elle **refuse un `..` qui suit un dossier manquant** : créer le chemin
+  créerait ce dossier en passant et l'y laisserait (`<dépôt>/nouveau/../../dehors` laisserait
+  `nouveau` vide dans le dépôt ; `<dehors>/manquant/../../<dépôt>` arriverait dans le dépôt).
+  Un composant qui est là mais ne se résout pas (un lien qui ne mène nulle part, un fichier
+  traversé, un dossier illisible) est **refusé tout de suite, avec sa vraie erreur** : seul
+  un composant absent, sans rien à ce nom, est un dossier à créer.
+  Les dossiers créés sont donc toujours les derniers composants du chemin rendu, que le banc
+  garde comme son dossier. Elle rend une valeur `Resolved` : le dossier (`folder`) et le
+  premier de ses dossiers qui n'existait pas encore (`first_missing`, absent quand le dossier
+  existait), c'est-à-dire celui à partir duquel la création du dossier crée tout ce qui est
+  dessous.
+- `Resolved::remove_made()`, à la fin du lancement, efface ces dossiers créés, du plus profond
+  à `first_missing`, **tant qu'ils sont vides** (un dossier qui contient quelque chose reste,
+  et ceux du dessus avec lui), **jamais un dossier qui existait avant** ; un dossier déjà
+  effacé est passé ; elle rend le nombre de dossiers effacés. `RunFolder` l'appelle : un
+  dossier de travail donné qui n'existait pas ne reste pas vide sur la machine (DEC-131).
+- `in_repository(racine, résolu)` dit si ce chemin est dans le dépôt : sa forme canonique
+  commence par celle de la racine, **ou** l'un des dossiers existants qu'il traverse est le
+  dossier de la racine, comparé par son identité (périphérique et numéro d'inode, sans
+  `unsafe`). Une forme canonique ne ramène pas les deux noms d'un même dossier que macOS
+  donne au volume des données (`/System/Volumes/Data/Users/…` est `/Users/…`) ; l'identité,
+  si. Hors Unix, seule la forme canonique est comparée.
+
+Les tests tiennent les cas d'un dossier manquant suivi de `..`, d'un lien, et, sur une
+machine qui a ce second nom, le dépôt atteint par `/System/Volumes/Data` (lu à l'exécution,
+aucun chemin de machine écrit dans le dépôt). `prep-reglages-formats` et `prep-scene-formats`
+s'en servent.
+
 ## Ce qu'elle fait, dans l'ordre
 
 1. Lit la ligne de commande (`--trial`, `--output <fichier>` ; `--output` sans fichier est
@@ -47,17 +99,25 @@ Exemple complet : `bench/prep-maths/src/main.rs`.
    (`create_new`) : banc, essai ou non, **`machine_at_rest`** et ses raisons, date, commit,
    changements de l'arbre, commande, variables `T3DD_*` posées, machine et OS, réglages,
    programmes mesurés, attente, conditions avant et après, compilateurs vus avant et
-   après, durées, et le résultat du banc. Le dossier personnel y est écrit `<home>`, le nom
-   d'utilisateur `<user>`. Une ligne d'avertissement le dit sur la sortie d'erreur quand la
-   machine n'était pas au repos. Si le fichier ne peut pas être écrit, une copie est
-   tentée dans le dossier brut (`unwritten.json`) ; le message d'erreur dit si elle a été
-   écrite ou si le résultat est perdu.
+   après, durées, et le résultat du banc. Le dossier temporaire du système (`$TMPDIR`) y
+   est écrit `<temp>`, comme dans les messages du terminal (sous ses deux noms : tel que le
+   système le donne et sous sa forme canonique, `/var/folders/…` et `/private/var/folders/…`
+   sur macOS, là où il est un dossier entier, ni le début ni la fin d'un nom plus long), le
+   dossier personnel `<home>`, le nom d'utilisateur `<user>`. Une ligne d'avertissement le
+   dit sur la sortie d'erreur quand la machine n'était pas au repos.
+   Si le fichier ne peut pas être écrit, une copie est tentée dans le dossier brut
+   (`unwritten.json`) ; le message d'erreur dit si elle a été écrite ou si le résultat est
+   perdu.
 
-La commande écrite dans le résultat (`command`) se lance depuis la racine du dépôt : le
-fichier de sortie y est écrit relatif à la racine quand il est dessous, à partir de
+La commande écrite dans le résultat (`command`) se lance depuis la racine du dépôt, dans un
+shell POSIX (sh, bash, zsh : elle emploie `"$HOME"`, `${…:-…}` et `$(…)`) : le fichier de
+sortie y est écrit relatif à la racine quand il est dessous, à partir de
 `"$HOME"` quand il est sous le dossier personnel (masqué dans le résultat, la ligne reste
-exécutable), absolu sinon. Un chemin absolu qui contient le nom d'utilisateur reste
-masqué (`<user>`) : le masquage passe avant le rejeu. Rien n'est jamais écrasé : rejouée
+exécutable), à partir de `"${TMPDIR:-…}"` quand il est sous le dossier temporaire du système
+(masqué `<temp>` dans le résultat ; quand `TMPDIR` n'est pas posé, la ligne prend le dossier
+que le système prend alors : `$(getconf DARWIN_USER_TEMP_DIR)` sur macOS, `/tmp` ailleurs),
+absolu sinon. Un chemin absolu qui contient le nom d'utilisateur reste masqué (`<user>`) :
+le masquage passe avant le rejeu. Rien n'est jamais écrasé : rejouée
 telle quelle après une mesure écrite, la commande est refusée (le résultat existe déjà,
 sortie 3). Pour la rejouer, donner un autre `--output`, ou déplacer d'abord le résultat
 existant.

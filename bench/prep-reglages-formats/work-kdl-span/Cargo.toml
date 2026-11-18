@@ -1,0 +1,62 @@
+# The measured program of the preparatory bench `prep-reglages-formats` (README.md of the
+# bench), as its build `kdl-span` makes it: the same sources (../work/src), with the `span`
+# option of kdl on by default. It exists for the checks of bench/ only (tools/check.sh, bench
+# step), which build every manifest of bench/ with its default options: without it, the code
+# of the build with kdl's positions would be linted and tested by no check. The bench never
+# builds it: it builds ../work with `--features simd,kdl-span`.
+#
+# Its dependencies and its Cargo.lock are those of ../work, and its default options those of
+# the build `kdl-span`: the command's tests hold them so (src/main.rs).
+#
+# No [profile.release]: the bench never builds this manifest, in release or otherwise; the
+# checks build it in the dev and test profiles only. The release profile of the measured build
+# is that of ../work.
+#
+# A project of its own, outside the engine's workspace (its own `[workspace]` table).
+
+[package]
+name = "prep-reglages-formats-work-kdl-span"
+version = "0.0.0"
+edition = "2024"
+rust-version = "1.100"
+publish = false
+
+[workspace]
+
+[[bin]]
+name = "prep-reglages-formats-work-kdl-span"
+path = "../work/src/main.rs"
+
+[features]
+# The options of the build `kdl-span` of the bench, on by default.
+default = ["simd", "kdl-span"]
+simd = ["dep:toml_parser", "toml_parser/simd"]
+kdl-span = ["kdl/span"]
+
+[dependencies]
+toml_edit = { version = "=0.25.19", default-features = false, features = ["parse", "display"] }
+toml_parser = { version = "=1.1.5", default-features = false, optional = true }
+toml = { version = "=1.2.1", default-features = false, features = ["std", "parse", "serde", "display"] }
+serde_json = "=1.0.154"
+ron = "=0.12.3"
+kdl = { version = "=6.7.1", default-features = false }
+
+# The lints of the engine's workspace (root Cargo.toml), restated.
+[lints.rust]
+unsafe_code = "forbid"
+missing_docs = "warn"
+unused_must_use = "deny"
+
+[lints.clippy]
+all = { level = "warn", priority = -1 }
+dbg_macro = "deny"
+todo = "warn"
+unwrap_used = "warn"
+expect_used = "warn"
+allow_attributes_without_reason = "deny"
+mem_forget = "deny"
+undocumented_unsafe_blocks = "deny"
+multiple_unsafe_ops_per_block = "deny"
+
+[lints.cargo]
+unused_dependencies = "deny"

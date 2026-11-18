@@ -50,6 +50,7 @@
 //! 3 refused; 4 the load of the machine cannot be read.
 
 use serde_json::{Map, Value, json};
+use std::borrow::Cow;
 use std::collections::{HashMap, HashSet};
 use std::fs::{self, File, OpenOptions, TryLockError};
 use std::io::Write as _;
@@ -568,7 +569,8 @@ fn verdicts(seen: &Observed) -> (Vec<String>, Vec<String>) {
 /// The command that runs the bench again from the root of the repository: the launch, then the
 /// arguments as read. The result file is written relative to the root when it is under it,
 /// from `"$HOME"` when it is under the home directory (the home is hidden in the result, the
-/// line still runs), absolute otherwise.
+/// line still runs), from `"${TMPDIR:-…}"` ([`TEMP_IN_A_SHELL`]) when it is under the system's
+/// temporary folder (hidden as well), absolute otherwise.
 fn replay_command(
     launch: &str,
     trial: bool,
@@ -587,6 +589,14 @@ fn replay_command(
             && let Ok(inside) = path.strip_prefix(home)
         {
             format!("\"$HOME\"/{}", quote(&inside.to_string_lossy()))
+        } else if let Some(inside) = temp_names()
+            .iter()
+            .find_map(|temp| path.strip_prefix(temp).ok())
+        {
+            // Under the temporary folder: written through its variable, so that the line
+            // replays where `hide_personal` would write `<temp>`, which a shell reads as a
+            // redirection.
+            format!("\"{TEMP_IN_A_SHELL}\"/{}", quote(&inside.to_string_lossy()))
         } else {
             quote(&path.to_string_lossy())
         };
@@ -595,6 +605,16 @@ fn replay_command(
     }
     line
 }
+
+/// The system's temporary folder as a shell writes it in a replayed command: `TMPDIR`, or,
+/// when it is not set, the folder the system takes then. On macOS that is still the user's own
+/// folder (`/var/folders/…/T/`, which `getconf DARWIN_USER_TEMP_DIR` gives), not `/tmp`.
+#[cfg(target_os = "macos")]
+const TEMP_IN_A_SHELL: &str = "${TMPDIR:-$(getconf DARWIN_USER_TEMP_DIR)}";
+/// The system's temporary folder as a shell writes it in a replayed command: `TMPDIR`, or `/tmp`
+/// when it is not set.
+#[cfg(not(target_os = "macos"))]
+const TEMP_IN_A_SHELL: &str = "${TMPDIR:-/tmp}";
 
 /// `text` into a file that does not exist yet: never over a file that appeared meanwhile.
 fn write_new(target: &Path, text: &str) -> Result<(), String> {
@@ -1098,9 +1118,16 @@ fn quote(word: &str) -> String {
     format!("'{}'", word.replace('\'', "'\\''"))
 }
 
-/// `text` with the home directory written `<home>` and the user's name `<user>`.
+/// `text` with the system's temporary folder written `<temp>` (under both of its names: as the
+/// system gives it and in its canonical form, `/var/folders/…` and `/private/var/folders/…` on
+/// macOS), the home directory `<home>` and the user's name `<user>`.
 pub fn hide_personal(text: &str) -> String {
     let mut hidden = text.to_owned();
+    for temp in temp_names() {
+        if let Cow::Owned(masked) = mask_folder(&hidden, temp, "<temp>") {
+            hidden = masked;
+        }
+    }
     if let Ok(home) = env::var("HOME")
         && !home.is_empty()
     {
@@ -1112,6 +1139,311 @@ pub fn hide_personal(text: &str) -> String {
         hidden = hidden.replace(&user, "<user>");
     }
     hidden
+}
+
+/// `text` with the folder `name` written `mask` where it stands as a whole folder: not inside a
+/// longer name (`…/target/tmp/…` holds `/tmp` without being it, nor is `/tmp` in `/tmpfiles` or
+/// `/tmp.d`), so not after a character of a path, and not before a character of a name. A JSON
+/// escape before it (`\n`, `\t`, `\r`) is not a character of a path.
+/// A text without the name is given back as it is, not copied.
+fn mask_folder<'a>(text: &'a str, name: &str, mask: &str) -> Cow<'a, str> {
+    if name.is_empty() || !text.contains(name) {
+        return Cow::Borrowed(text);
+    }
+    let part_of_a_name = |c: char| c.is_alphanumeric() || "_-.~".contains(c);
+    let part_of_a_path = |c: char| part_of_a_name(c) || std::path::is_separator(c);
+    // What comes before: nothing, a character that is not of a path, or a JSON escape.
+    let starts_a_folder = |before: &str| {
+        let mut last = before.chars().rev();
+        match (last.next(), last.next()) {
+            (None, _) => true,
+            (Some(c), Some('\\')) if "nrt".contains(c) => true,
+            (Some(c), _) => !part_of_a_path(c),
+        }
+    };
+    let mut out = String::with_capacity(text.len());
+    let mut from = 0;
+    while let Some(found) = text[from..].find(name) {
+        let at = from + found;
+        let end = at + name.len();
+        // The character before the name in the whole text, not in what follows the previous
+        // match: right after a match, the name may go on a path (`/tmp/tmp`).
+        let whole =
+            starts_a_folder(&text[..at]) && !text[end..].chars().next().is_some_and(part_of_a_name);
+        out.push_str(&text[from..at]);
+        out.push_str(if whole { mask } else { name });
+        from = end;
+    }
+    out.push_str(&text[from..]);
+    Cow::Owned(out)
+}
+
+/// The names of the system's temporary folder, without a final separator (`/`, or `\` on
+/// Windows), the longest first (one may hold the other: the canonical form `/private/var/…`
+/// holds `/var/…`); none that is the root.
+/// Computed once: every result and every message masks with the same list.
+fn temp_names() -> &'static [String] {
+    static NAMES: std::sync::OnceLock<Vec<String>> = std::sync::OnceLock::new();
+    NAMES.get_or_init(|| {
+        let given = env::temp_dir();
+        let mut names: Vec<String> = [given.canonicalize().ok(), Some(given)]
+            .into_iter()
+            .flatten()
+            .map(|p| {
+                p.display()
+                    .to_string()
+                    .trim_end_matches(std::path::is_separator)
+                    .to_owned()
+            })
+            .filter(|name| !name.is_empty())
+            .collect();
+        names.sort_by_key(|name| std::cmp::Reverse(name.len()));
+        names.dedup();
+        names
+    })
+}
+
+/// A folder given by a setting, as [`resolved`] gives it: the folder, and the first of its
+/// folders that did not exist then, which making it will make (`None` when it existed).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Resolved {
+    /// The folder, as the system will resolve it.
+    pub folder: PathBuf,
+    /// The first of its folders not made yet: it and the folders under it, down to `folder`, are
+    /// the ones making it makes.
+    pub first_missing: Option<PathBuf>,
+}
+
+impl Resolved {
+    /// Removes, from the deepest to [`Resolved::first_missing`], the folders of `folder` that did
+    /// not exist when it was resolved, while they are empty: never a folder that existed before,
+    /// never one that holds something (`fs::remove_dir` removes an empty folder only). A folder
+    /// already gone is passed over. Gives the count of folders removed.
+    pub fn remove_made(&self) -> usize {
+        let mut removed = 0;
+        let Some(first) = &self.first_missing else {
+            return removed;
+        };
+        for folder in self.folder.ancestors() {
+            if !folder.starts_with(first) {
+                break;
+            }
+            match fs::remove_dir(folder) {
+                Ok(()) => removed += 1,
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+                Err(_) => break,
+            }
+        }
+        removed
+    }
+}
+
+/// The folder the setting `setting` gives for a bench's files: its text, or the system's
+/// temporary folder when it is not set, made absolute against the current folder.
+pub fn given_folder(setting: &str) -> Result<PathBuf, Stop> {
+    let given = match setting_text(setting)? {
+        Some(path) => PathBuf::from(path),
+        None => env::temp_dir(),
+    };
+    if given.is_absolute() {
+        return Ok(given);
+    }
+    Ok(env::current_dir()
+        .map_err(|e| Stop::Failed(e.to_string()))?
+        .join(given))
+}
+
+/// The bench's own folder `name` in the folder `given` (absolute) that the setting `setting`
+/// gives, as the system will resolve it ([`resolved`]): refused with a `..` after a folder not
+/// made yet, or inside the repository at `root`. The bench's folder is the one compared, the one
+/// the bench makes and works in: a link of that name in `given` could lead into the repository.
+pub fn bench_folder(
+    root: &Path,
+    setting: &str,
+    given: &Path,
+    name: &str,
+) -> Result<Resolved, Stop> {
+    let own = resolved(&given.join(name)).map_err(|e| Stop::Usage(format!("{setting}: {e}")))?;
+    if in_repository(root, &own.folder) {
+        return Err(Stop::Usage(format!(
+            "{setting} must be outside the repository, not {}",
+            own.folder.display()
+        )));
+    }
+    Ok(own)
+}
+
+/// What a bench removes in its own folder before making its run folder (the run folders an
+/// interrupted run left): the names removed.
+pub type LeftRuns = fn(&Path) -> Result<Vec<String>, Stop>;
+
+/// A run folder in a bench's own folder, removed when dropped, whatever the end of the run;
+/// then the folders that making the bench's folder made, the bench's folder among them, while
+/// they are empty ([`Resolved::remove_made`]): never a bench's folder that was there before.
+pub struct RunFolder {
+    run: PathBuf,
+    /// Whether the run folder was made: a folder never made is not one to remove.
+    run_made: bool,
+    bench: Resolved,
+    who: &'static str,
+}
+
+impl RunFolder {
+    /// Makes the bench's folder, removes there what `left_runs` names, then makes the run
+    /// folder `run_name` in it; `who` names the bench in a message. Held from the start: whatever
+    /// step fails, what was made is removed when it is dropped. Gives the folder and the names
+    /// `left_runs` removed.
+    pub fn make(
+        bench: &Resolved,
+        run_name: &str,
+        who: &'static str,
+        left_runs: LeftRuns,
+    ) -> Result<(RunFolder, Vec<String>), Stop> {
+        let own = &bench.folder;
+        let mut folder = RunFolder {
+            run: own.join(run_name),
+            run_made: false,
+            bench: bench.clone(),
+            who,
+        };
+        fs::create_dir_all(own).map_err(|e| Stop::Failed(format!("{}: {e}", own.display())))?;
+        let left = left_runs(own)?;
+        fs::create_dir(&folder.run)
+            .map_err(|e| Stop::Failed(format!("{}: {e}", folder.run.display())))?;
+        folder.run_made = true;
+        Ok((folder, left))
+    }
+
+    /// Removes the run folder if it was made, then the folders that making the bench's folder
+    /// made; gives what to say when the run folder could not be removed.
+    fn remove(&self) -> Option<String> {
+        let failed = if self.run_made {
+            fs::remove_dir_all(&self.run).err().map(|e| {
+                format!(
+                    "{}: could not remove {}: {e}",
+                    self.who,
+                    hide_personal(&self.run.display().to_string())
+                )
+            })
+        } else {
+            None
+        };
+        // The bench's folder with the folders made above it, only if the run made it: a folder
+        // that was there (a link of that name to a folder, say) stays.
+        self.bench.remove_made();
+        failed
+    }
+
+    /// The run folder.
+    pub fn path(&self) -> &Path {
+        &self.run
+    }
+}
+
+impl Drop for RunFolder {
+    fn drop(&mut self) {
+        if let Some(message) = self.remove() {
+            eprintln!("{message}");
+        }
+    }
+}
+
+/// The folder `path`, an absolute path, names once its missing folders are made, as the system
+/// will resolve it: component by component from the root, an existing folder in its canonical
+/// form (its links followed), a missing one appended as it is, `..` the parent of what is
+/// resolved so far, `.` nothing. Refused: a `..` after a missing folder, since making the path
+/// would make that folder on the way and leave it behind (`<a>/new/../b` makes `<a>/new`); so
+/// the folders made are always the last components of what this gives, from
+/// [`Resolved::first_missing`] down.
+pub fn resolved(path: &Path) -> Result<Resolved, String> {
+    let mut out = PathBuf::new();
+    let mut first_missing: Option<PathBuf> = None;
+    for component in path.components() {
+        match component {
+            Component::Prefix(_) | Component::RootDir => out.push(component),
+            Component::CurDir => {}
+            Component::ParentDir if first_missing.is_some() => {
+                return Err(format!(
+                    "{}: `..` after a folder not made yet, {}",
+                    path.display(),
+                    out.display()
+                ));
+            }
+            // What is resolved so far is canonical: its parent is the system's.
+            Component::ParentDir => {
+                out.pop();
+            }
+            Component::Normal(name) => {
+                out.push(name);
+                if first_missing.is_some() {
+                    continue;
+                }
+                let e = match out.canonicalize() {
+                    Ok(canonical) => {
+                        out = canonical;
+                        continue;
+                    }
+                    Err(e) => e,
+                };
+                let there = fs::symlink_metadata(&out);
+                // Nothing there at all: a folder not made yet.
+                if e.kind() == std::io::ErrorKind::NotFound && there.is_err() {
+                    first_missing = Some(out.clone());
+                    continue;
+                }
+                // Something there that does not resolve (a link to nothing, a file gone through,
+                // a folder that cannot be read): its own error, not a folder to make.
+                let what = if there.is_ok_and(|m| m.is_symlink()) {
+                    " (a link that leads nowhere)"
+                } else {
+                    ""
+                };
+                return Err(format!(
+                    "{}: {} cannot be resolved{what}: {e}",
+                    path.display(),
+                    out.display()
+                ));
+            }
+        }
+    }
+    Ok(Resolved {
+        folder: out,
+        first_missing,
+    })
+}
+
+/// Whether `resolved`, given by [`resolved`], is in the repository at `root` or will be once its
+/// missing folders are made: its canonical form starts with the root's, or one of the existing
+/// folders it goes through is the root's own folder, compared by identity (device and inode), so
+/// that two names of one folder count as one (on macOS, `/System/Volumes/Data/Users` is the
+/// folder `/Users`, and a canonical form keeps either name).
+pub fn in_repository(root: &Path, resolved: &Path) -> bool {
+    let canonical_root = root.canonicalize().unwrap_or_else(|_| root.to_path_buf());
+    if resolved.starts_with(&canonical_root) {
+        return true;
+    }
+    let Some(of_root) = identity(root) else {
+        return false;
+    };
+    // The folders made are the last components (`resolved` refuses `..` after a missing one):
+    // every existing ancestor is a folder the path goes through.
+    resolved
+        .ancestors()
+        .filter_map(identity)
+        .any(|of| of == of_root)
+}
+
+/// The device and inode of an existing folder.
+#[cfg(unix)]
+fn identity(path: &Path) -> Option<(u64, u64)> {
+    use std::os::unix::fs::MetadataExt as _;
+    fs::metadata(path).ok().map(|m| (m.dev(), m.ino()))
+}
+
+/// No identity outside Unix: the canonical form alone is compared.
+#[cfg(not(unix))]
+fn identity(_path: &Path) -> Option<(u64, u64)> {
+    None
 }
 
 /// The list `name` as a Rust source declares it (`const NAME: [&str; N] = ["A", OTHER];`), each
@@ -1144,6 +1476,12 @@ pub fn string_in_source(source: &str, name: &str) -> Option<String> {
     Some(body.strip_prefix('"')?.strip_suffix('"')?.to_owned())
 }
 
+/// The whole number `name` as a Rust source declares it (`const NAME: usize = 12;`), `None`
+/// when it is not found so.
+pub fn whole_in_source(source: &str, name: &str) -> Option<u64> {
+    declared(source, name)?.parse().ok()
+}
+
 /// What follows `const NAME: <type> =` up to the `;` that ends it, trimmed.
 fn declared<'a>(source: &'a str, name: &str) -> Option<&'a str> {
     let from = &source[source.find(&format!("const {name}:"))?..];
@@ -1155,10 +1493,390 @@ fn declared<'a>(source: &'a str, name: &str) -> Option<&'a str> {
 mod tests {
     use super::*;
 
+    /// Where a scratch setting `path` lands against the repository at `repo`: `None` refused,
+    /// `Some(true)` inside, `Some(false)` outside.
+    #[cfg(unix)]
+    fn placed(repo: &Path, path: &Path) -> Option<bool> {
+        resolved(path).ok().map(|r| in_repository(repo, &r.folder))
+    }
+
+    #[test]
+    #[cfg(unix)]
+    fn a_scratch_folder_is_compared_with_the_repository_as_the_system_resolves_it() {
+        let base =
+            env::temp_dir().join(format!("bench-runner-test-resolve-{}", std::process::id()));
+        let (repo, outside) = (base.join("repo"), base.join("outside"));
+        let link = base.join("link");
+        let made = fs::create_dir_all(&repo)
+            .and_then(|()| fs::create_dir_all(&outside))
+            .and_then(|()| std::os::unix::fs::symlink(&repo, &link));
+        let cases: Vec<(PathBuf, Option<bool>)> = vec![
+            // `..` after a folder not made yet: refused, whether it would land in the
+            // repository, outside it, or leave a folder made on the way in it.
+            (outside.join("missing/../../repo/x"), None),
+            (outside.join("missing/more/../../../repo"), None),
+            (outside.join("missing/../x"), None),
+            (repo.join("new/../../outside"), None),
+            (link.join("missing/../../outside"), None),
+            // `..` after existing folders only.
+            (repo.join("../outside/x"), Some(false)),
+            (repo.join("./a/b"), Some(true)),
+            (outside.join("../repo/x"), Some(true)),
+            (repo.clone(), Some(true)),
+            (outside.join("x/y"), Some(false)),
+            // A link is followed before its `..`, as the system does.
+            (link.join("x"), Some(true)),
+            (link.join("../outside/x"), Some(false)),
+        ];
+        let found: Vec<(PathBuf, Option<bool>)> = cases
+            .iter()
+            .map(|(path, _)| (path.clone(), placed(&repo, path)))
+            .collect();
+        let back = resolved(&base.join("./repo/.."));
+        let canonical_base = base.canonicalize();
+        // Folders not made yet are appended, as they are, to the canonical form.
+        let deep = resolved(&outside.join("not-made/yet"));
+        let canonical_outside = outside.canonicalize();
+        let _ = fs::remove_dir_all(&base);
+        assert!(made.is_ok(), "{made:?}");
+        assert_eq!(found, cases);
+        assert_eq!(back.map(|r| r.folder).ok(), canonical_base.ok());
+        assert_eq!(
+            deep.ok(),
+            canonical_outside.ok().map(|o| Resolved {
+                folder: o.join("not-made/yet"),
+                first_missing: Some(o.join("not-made")),
+            })
+        );
+    }
+
+    #[test]
+    #[cfg(unix)]
+    fn what_is_there_but_does_not_resolve_is_refused_with_its_own_error() {
+        let base = env::temp_dir().join(format!("bench-runner-test-broken-{}", std::process::id()));
+        let made = fs::create_dir_all(&base)
+            .and_then(|()| std::os::unix::fs::symlink(base.join("nowhere"), base.join("dangling")))
+            .and_then(|()| fs::write(base.join("file"), ""));
+        let dangling = resolved(&base.join("dangling/x"));
+        let through_a_file = resolved(&base.join("file/x"));
+        let missing = resolved(&base.join("nowhere/x"));
+        let _ = fs::remove_dir_all(&base);
+        assert!(made.is_ok(), "{made:?}");
+        assert!(
+            dangling
+                .as_ref()
+                .is_err_and(|e| e.contains("dangling") && e.contains("a link that leads nowhere")),
+            "{dangling:?}"
+        );
+        assert!(
+            through_a_file
+                .as_ref()
+                .is_err_and(|e| e.contains("cannot be resolved")
+                    && !e.contains("a link that leads nowhere")),
+            "{through_a_file:?}"
+        );
+        // A folder that is not there at all is one to make.
+        assert!(missing.is_ok_and(|r| r.first_missing.is_some_and(|f| f.ends_with("nowhere"))),);
+    }
+
+    #[test]
+    fn the_folders_made_are_removed_when_empty_and_never_one_that_existed() {
+        let base = env::temp_dir().join(format!("bench-runner-test-made-{}", std::process::id()));
+        let made = fs::create_dir_all(base.join("kept"));
+        let given = resolved(&base.join("kept/new/deeper/bench"));
+        let folder = given.as_ref().map(|r| r.folder.clone()).unwrap_or_default();
+        let made_too = fs::create_dir_all(&folder);
+        let first = given.as_ref().ok().and_then(|r| r.first_missing.clone());
+        let removed = given
+            .as_ref()
+            .map(Resolved::remove_made)
+            .unwrap_or_default();
+        let kept_stays = base.join("kept").is_dir();
+        let new_gone = !base.join("kept/new").exists();
+        // A folder made that holds something stays, and the folders above it.
+        let again = resolved(&base.join("kept/new/deeper/bench"));
+        let again_folder = again.as_ref().map(|r| r.folder.clone()).unwrap_or_default();
+        let held = fs::create_dir_all(&again_folder)
+            .and_then(|()| fs::write(again_folder.join("left"), ""));
+        let none = again
+            .as_ref()
+            .map(Resolved::remove_made)
+            .unwrap_or_default();
+        let holding_stays = again_folder.join("left").is_file();
+        // A folder that existed: nothing is made, nothing removed.
+        let existing =
+            resolved(&base.join("kept")).map(|r| (r.first_missing.is_none(), r.remove_made()));
+        let _ = fs::remove_dir_all(&base);
+        assert!(
+            made.is_ok() && made_too.is_ok() && held.is_ok(),
+            "{made:?} {made_too:?} {held:?}"
+        );
+        assert!(first.is_some_and(|f| f.ends_with("kept/new")));
+        assert_eq!(removed, 3);
+        assert!(kept_stays && new_gone);
+        assert!(none == 0 && holding_stays);
+        assert_eq!(existing, Ok((true, 0)));
+    }
+
+    /// No run folder left by an interrupted run.
+    fn none_left(_own: &Path) -> Result<Vec<String>, Stop> {
+        Ok(Vec::new())
+    }
+
+    #[test]
+    #[cfg(unix)]
+    fn the_folder_of_the_bench_is_the_one_compared_with_the_repository() {
+        let base = env::temp_dir().join(format!("bench-runner-test-own-{}", std::process::id()));
+        let (repo, given) = (base.join("repo"), base.join("given"));
+        let made = fs::create_dir_all(&repo)
+            .and_then(|()| fs::create_dir_all(&given))
+            .and_then(|()| std::os::unix::fs::symlink(&repo, given.join("own")));
+        // The folder given is outside, the bench's folder in it a link into the repository.
+        let through_a_link = match bench_folder(&repo, "SETTING", &given, "own") {
+            Err(Stop::Usage(message)) => Some(message),
+            _ => None,
+        };
+        let canonical_repo = repo.canonicalize();
+        let elsewhere = bench_folder(&repo, "SETTING", &base.join("other"), "own");
+        let canonical_base = base.canonicalize();
+        let _ = fs::remove_dir_all(&base);
+        assert!(made.is_ok(), "{made:?}");
+        // The message says why, and names the folder compared, where the link leads, not the
+        // folder given.
+        assert!(
+            through_a_link
+                .as_ref()
+                .is_some_and(|m| m.contains("must be outside the repository")
+                    && canonical_repo
+                        .as_ref()
+                        .is_ok_and(|r| m.ends_with(&r.display().to_string()))),
+            "{through_a_link:?}"
+        );
+        assert_eq!(
+            elsewhere.ok().map(|r| r.folder),
+            canonical_base.ok().map(|b| b.join("other").join("own"))
+        );
+    }
+
+    #[test]
+    fn a_run_folder_leaves_nothing_it_made() {
+        let base = env::temp_dir().join(format!("bench-runner-test-run-{}", std::process::id()));
+        let made = fs::create_dir_all(&base);
+        let bench = resolved(&base.join("new/own"));
+        let run = bench
+            .as_ref()
+            .map_err(|e| Stop::Failed(e.clone()))
+            .and_then(|b| RunFolder::make(b, "run-1", "test", none_left));
+        let inside = run.as_ref().is_ok_and(|(r, _)| r.path().is_dir());
+        drop(run);
+        let gone = !base.join("new").exists();
+        // A step that fails after the bench's folder is made: nothing made is left either.
+        let failing: LeftRuns = |_| Err(Stop::Failed("left runs".into()));
+        let failed = bench
+            .as_ref()
+            .map_err(|e| Stop::Failed(e.clone()))
+            .and_then(|b| RunFolder::make(b, "run-1", "test", failing))
+            .is_err();
+        let gone_again = !base.join("new").exists();
+        let _ = fs::remove_dir_all(&base);
+        assert!(made.is_ok(), "{made:?}");
+        assert!(inside && gone);
+        assert!(failed && gone_again);
+    }
+
+    #[test]
+    #[cfg(unix)]
+    fn a_bench_folder_that_was_there_stays() {
+        let base = env::temp_dir().join(format!("bench-runner-test-there-{}", std::process::id()));
+        let (plain, target, link) = (base.join("plain"), base.join("target"), base.join("link"));
+        let made = fs::create_dir_all(&plain)
+            .and_then(|()| fs::create_dir_all(&target))
+            .and_then(|()| std::os::unix::fs::symlink(&target, &link));
+        let mut stayed = Vec::new();
+        for (given, kept) in [(&plain, &plain), (&link, &target)] {
+            let run = resolved(given)
+                .map_err(Stop::Failed)
+                .and_then(|b| RunFolder::make(&b, "run-1", "test", none_left));
+            let ran = run.is_ok();
+            drop(run);
+            stayed.push(ran && kept.is_dir() && !kept.join("run-1").exists());
+        }
+        // The link still leads to its folder, which a later run resolves.
+        let resolves = resolved(&link).is_ok();
+        let _ = fs::remove_dir_all(&base);
+        assert!(made.is_ok(), "{made:?}");
+        assert_eq!(stayed, [true, true]);
+        assert!(resolves);
+    }
+
+    #[test]
+    fn a_run_folder_never_made_is_not_reported() {
+        let base = env::temp_dir().join(format!("bench-runner-test-file-{}", std::process::id()));
+        let made = fs::create_dir_all(&base).and_then(|()| fs::write(base.join("own"), ""));
+        // The bench's folder is a file: the run folder in it is never made.
+        let bench = resolved(&base.join("own"));
+        let failed = bench
+            .as_ref()
+            .map_err(|e| Stop::Failed(e.clone()))
+            .and_then(|b| RunFolder::make(b, "run-1", "test", none_left))
+            .is_err();
+        let folder = |run_made| RunFolder {
+            run: base.join("own/run-1"),
+            run_made,
+            bench: Resolved {
+                folder: base.join("own"),
+                first_missing: None,
+            },
+            who: "test",
+        };
+        let never_made = folder(false);
+        let silent = never_made.remove();
+        let mut made_once = folder(true);
+        let said = made_once.remove();
+        // Said once: not again when it is dropped.
+        made_once.run_made = false;
+        let file_stays = base.join("own").is_file();
+        let _ = fs::remove_dir_all(&base);
+        assert!(made.is_ok(), "{made:?}");
+        assert!(failed && file_stays);
+        assert_eq!(silent, None);
+        assert!(said.is_some_and(|m| m.contains("could not remove")));
+    }
+
+    #[test]
+    fn a_second_name_of_the_repository_is_the_repository() {
+        // On macOS, `/System/Volumes/Data` holds the folders of the data volume under a second
+        // name, which a canonical form keeps; read on this machine, never written here.
+        // When the case does not arise on this machine, the test says so and checks nothing.
+        let not_here = |why: &str| eprintln!("a_second_name_of_the_repository: not checked: {why}");
+        let Ok(root) = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../..")
+            .canonicalize()
+        else {
+            return not_here("the root of the repository does not resolve");
+        };
+        let data = Path::new("/System/Volumes/Data");
+        let Ok(relative) = root.strip_prefix("/") else {
+            return not_here("the root is not an absolute path");
+        };
+        let second = data.join(relative);
+        let of_second = identity(&second);
+        if of_second.is_none() || of_second != identity(&root) {
+            return not_here("no second name of the repository under /System/Volumes/Data");
+        }
+        let inside = resolved(&second.join("not-made-yet"));
+        if inside.as_ref().is_ok_and(|r| r.folder.starts_with(&root)) {
+            return not_here("this macOS gives the canonical form the first name");
+        }
+        assert!(inside.is_ok_and(|r| in_repository(&root, &r.folder)));
+        assert!(
+            resolved(&data.join("not-made-yet")).is_ok_and(|r| !in_repository(&root, &r.folder))
+        );
+    }
+
+    #[test]
+    fn a_folder_is_masked_only_where_it_is_a_whole_folder() {
+        fn mask(text: &str) -> Cow<'_, str> {
+            mask_folder(text, "/tmp", "<temp>")
+        }
+        // Without the name: the text itself, not a copy.
+        assert!(matches!(mask("/var/x"), Cow::Borrowed("/var/x")));
+        assert_eq!(mask("/tmp/x"), "<temp>/x");
+        assert_eq!(mask("/tmp"), "<temp>");
+        assert_eq!(mask("\"/tmp\""), "\"<temp>\"");
+        assert_eq!(
+            mask("--output /tmp/r.json and /tmp"),
+            "--output <temp>/r.json and <temp>"
+        );
+        // Inside a longer name: not the folder.
+        assert_eq!(mask("/r/target/tmp/x"), "/r/target/tmp/x");
+        assert_eq!(mask("/tmpfiles/x"), "/tmpfiles/x");
+        assert_eq!(mask("/tmp.d/x"), "/tmp.d/x");
+        assert_eq!(
+            mask("/r/target/tmp/x and /tmp/y"),
+            "/r/target/tmp/x and <temp>/y"
+        );
+        assert_eq!(mask_folder("/tmp/x", "", "<temp>"), "/tmp/x");
+        // Right after a match, the next one is read against the whole text.
+        assert_eq!(mask("/tmp/tmp/x"), "<temp>/tmp/x");
+        // Before any character that is not of a name, as a plain replace did.
+        assert_eq!(mask("/tmp: denied"), "<temp>: denied");
+        assert_eq!(mask("(/tmp), /tmp; /tmp"), "(<temp>), <temp>; <temp>");
+        // In the text of a JSON file, escapes on either side.
+        assert_eq!(
+            mask(r#"{"error": "\"/tmp\" is full\n/tmp/x: denied"}"#),
+            r#"{"error": "\"<temp>\" is full\n<temp>/x: denied"}"#
+        );
+        assert_eq!(mask(r#"["/tmp\n"]"#), r#"["<temp>\n"]"#);
+        assert_eq!(mask("/r/target/tmp/tmp/x"), "/r/target/tmp/tmp/x");
+        // The fallback of a replayed line stays as it is: `/tmp` inside it is not masked, and
+        // the line as this system writes it goes through the mask of its real temp names.
+        let replay = "--output \"${TMPDIR:-/tmp}\"/r.json";
+        assert_eq!(mask(replay), replay);
+        let replay = format!("--output \"{TEMP_IN_A_SHELL}\"/r.json");
+        assert_eq!(hide_personal(&replay), replay);
+    }
+
+    #[test]
+    #[cfg(target_os = "macos")]
+    fn the_replayed_temporary_folder_is_the_one_the_system_takes() {
+        let _alone = NO_SHELL_BESIDE
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let expand = |tmpdir: Option<&str>| {
+            let mut shell = Command::new("sh");
+            shell.args(["-c", &format!("printf %s \"{TEMP_IN_A_SHELL}\"")]);
+            match tmpdir {
+                Some(value) => shell.env("TMPDIR", value),
+                None => shell.env_remove("TMPDIR"),
+            };
+            shell
+                .output()
+                .ok()
+                .and_then(|o| String::from_utf8(o.stdout).ok())
+                .map(PathBuf::from)
+                .and_then(|p| p.canonicalize().ok())
+        };
+        // Set, the variable wins.
+        let given = env::temp_dir();
+        assert_eq!(
+            expand(Some(&given.display().to_string())),
+            given.canonicalize().ok()
+        );
+        // Unset, the folder the system then takes: the per-user one, which this process has as
+        // its temporary folder unless TMPDIR names another one.
+        let unset = expand(None);
+        assert!(unset.is_some());
+        if env::var_os("TMPDIR").is_some() && unset != given.canonicalize().ok() {
+            eprintln!(
+                "the_replayed_temporary_folder: not checked unset: TMPDIR names another folder"
+            );
+            return;
+        }
+        assert_eq!(unset, given.canonicalize().ok());
+    }
+
+    #[test]
+    fn the_temporary_folder_is_masked_under_both_its_names() {
+        let given = env::temp_dir();
+        // As the system gives it (with its final `/`) and in its canonical form.
+        let raw = given.join("x").display().to_string();
+        assert_eq!(hide_personal(&raw), "<temp>/x");
+        if let Ok(canonical) = given.canonicalize() {
+            assert_eq!(
+                hide_personal(&canonical.join("x").display().to_string()),
+                "<temp>/x"
+            );
+        }
+        assert_eq!(hide_personal("12.5 ms"), "12.5 ms");
+    }
+
     #[test]
     fn lists_are_read_from_a_source() {
         let source = "const ONE: &str = \"a=b,c\";\nconst LIST: [&str; 3] = [\n    \"x\", // first\n    ONE,\n    \"y\",\n];\n";
         assert_eq!(string_in_source(source, "ONE").as_deref(), Some("a=b,c"));
+        assert_eq!(whole_in_source("pub const N: usize = 12;\n", "N"), Some(12));
+        assert_eq!(whole_in_source(source, "ONE"), None);
         assert_eq!(
             listed_in_source(source, "LIST"),
             Some(names(&["x", "a=b,c", "y"]))
@@ -1426,8 +2144,16 @@ mod tests {
         let _cleaned = fs::remove_dir_all(&folder);
     }
 
+    /// Held by the tests that must not run beside a shell started by another test: a process
+    /// started while a lock file is open can keep that lock for a moment (seen: the take-over of
+    /// a dead holder refused about one run in four).
+    static NO_SHELL_BESIDE: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
     #[test]
     fn the_locks_are_taken_once_and_released() {
+        let _alone = NO_SHELL_BESIDE
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         let folder = scratch("lock");
         let (file, lock_folder) = (folder.join("bench.flock"), folder.join("build-time.lock"));
         let holder = lock_folder.join(BUILD_TIME_LOCK_HOLDER);
@@ -1579,6 +2305,13 @@ mod tests {
             replay("/elsewhere/x.json"),
             "cargo run -- --trial --output /elsewhere/x.json"
         );
+        for temp in temp_names() {
+            assert_eq!(
+                replay(&format!("{temp}/r.json")),
+                format!("cargo run -- --trial --output \"{TEMP_IN_A_SHELL}\"/r.json"),
+                "{temp}"
+            );
+        }
         assert_eq!(replay_command(launch, false, None, root, home), launch);
     }
 }

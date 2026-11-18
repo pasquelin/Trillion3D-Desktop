@@ -2,7 +2,7 @@
 //! kept; then the text produced. `toml_edit` against `kdl` only: the others do not keep the
 //! form of a file.
 
-use crate::data::{Format, Load, Node, Val, write};
+use crate::data::{EDIT_KEYS_LEAST, Format, Load, Node, Val, after_value, key_text};
 use crate::read::Reader;
 use crate::tally::{ROOT, Scalar, Tally, entry_hash, extend};
 use serde_json::{Value, json};
@@ -112,18 +112,51 @@ pub fn changed_lines(before: &str, after: &str) -> Option<usize> {
 /// The first key of the settings table holding a value of `kind` (as [`Scalar::kind`] names
 /// it), and its value.
 pub fn first_of_kind(load: &Load, kind: &str) -> Option<(String, Val)> {
+    first_where(load, kind, |_| true).map(|(key, value, _)| (key, value))
+}
+
+/// The first entry of the settings table holding a value of `kind` whose comment at the end of
+/// the line passes `trailing`: its key, its value and that comment.
+fn first_where(
+    load: &Load,
+    kind: &str,
+    trailing: impl Fn(Option<&str>) -> bool,
+) -> Option<(String, Val, Option<String>)> {
     load.section(SECTION)?.iter().find_map(|i| match &i.node {
-        Node::Leaf(v) if v.scalar().kind() == kind => Some((i.key.clone(), v.clone())),
+        Node::Leaf(v) if v.scalar().kind() == kind && trailing(i.trailing.as_deref()) => {
+            Some((i.key.clone(), v.clone(), i.trailing.clone()))
+        }
         _ => None,
     })
 }
 
-/// Whether `after` is `before` with the text of `old` at its end replaced by that of `new`, in
+/// Whether `after` is `before` with the text of `old` replaced by that of `new`, `tail` (what
+/// follows the value on its line: the comment at its end, or nothing) kept after it, in
 /// `format`: the value written in place, in the form the file gives it.
-fn written_in_place(before: &str, after: &str, old: &Val, new: &Val, format: Format) -> bool {
-    before
-        .strip_suffix(old.text(format).as_str())
-        .is_some_and(|start| after.strip_prefix(start) == Some(new.text(format).as_str()))
+fn written_in_place(
+    before: &str,
+    after: &str,
+    (old, new): (&Val, &Val),
+    format: Format,
+    tail: &str,
+) -> bool {
+    let start = before
+        .strip_suffix(tail)
+        .and_then(|b| b.strip_suffix(old.text(format).as_str()));
+    start.is_some_and(|start| {
+        after.strip_prefix(start).and_then(|a| a.strip_suffix(tail))
+            == Some(new.text(format).as_str())
+    })
+}
+
+/// The index and the text of the line of `key` in a text the generator wrote in TOML or KDL:
+/// the key as both write it ([`key_text`]: bare when it can be, quoted otherwise), then a
+/// space.
+fn line_of<'a>(text: &'a str, key: &str) -> Option<(usize, &'a str)> {
+    let written = format!("{} ", key_text(key));
+    text.lines()
+        .enumerate()
+        .find(|(_, l)| l.trim_start().starts_with(&written))
 }
 
 /// The tally of `load` once `key` holds `new` instead of `old`, without positions.
@@ -137,8 +170,9 @@ fn tally_after(load: &Load, key: &str, old: &Val, new: &Val) -> Tally {
     tally
 }
 
-/// The kinds of value an edit is checked on, as [`Scalar::kind`] names them: one of each.
-const KINDS: [Scalar<'static>; 4] = [
+/// The kinds of value an edit is checked on, as [`Scalar::kind`] names them: one of each, as
+/// many as [`Val::KINDS`] (the length of the array is that count, so the two cannot differ).
+const KINDS: [Scalar<'static>; Val::KINDS] = [
     Scalar::Int(0),
     Scalar::Float(0.0),
     Scalar::Bool(false),
@@ -170,93 +204,136 @@ pub fn kdl_from_text(text: &str, key: &str, value: &Val) -> Result<String, Strin
     Ok(doc.to_string())
 }
 
-/// One way of editing, checked: the candidate, the way, the format, the text before, the reader
-/// of the candidate, and the text written.
-type Form<'a> = (
-    &'a str,
-    &'a str,
-    Format,
-    &'a str,
-    Reader,
-    Result<String, String>,
-);
+/// One way of editing, checked.
+struct Form<'a> {
+    /// The candidate.
+    candidate: &'a str,
+    /// The way of editing.
+    way: &'a str,
+    /// The format of the file.
+    format: Format,
+    /// The text before.
+    before: &'a str,
+    /// The line of the key in `before`: its index and its text.
+    at: Option<(usize, &'a str)>,
+    /// The reader of the candidate.
+    reader: Reader,
+    /// The text written.
+    after: Result<String, String>,
+}
 
-/// What each way of editing does to the file, for each kind of value: lines changed (the
-/// demand: one), whether that line is the old one with the new value written in place of the
-/// old, in the form the file gives it (a quoted text stays quoted), and whether the text
-/// written reads back to the file with that one value changed. Read on the load of F4, outside
-/// any timing.
-pub fn checks(load: &Load) -> Result<Value, String> {
-    let toml = write(load, Format::Toml).text;
-    let kdl_text = write(load, Format::Kdl).text;
-    let mut out = Vec::new();
+/// What each way of editing does to the file, for each kind of value, on the first value of the
+/// kind (it has a comment at the end of its line, C4) and on the first one without such a
+/// comment: lines changed (the demand: one), whether that line is the old one with the new value
+/// written in place of the old, in the form the file gives it (a quoted text stays quoted), the
+/// comment at its end kept, and whether the text written reads back to the file with that one
+/// value changed. Read on the load of F4 and its texts in TOML and in KDL (`toml`, `kdl_text`,
+/// those the timed edits read), outside any timing. A kind without a value that has a
+/// comment at the end of its line, or without one that has none, is an error: one of the two
+/// cases would go unchecked.
+pub fn checks(load: &Load, toml: &str, kdl_text: &str) -> Result<Value, String> {
+    let mut targets = Vec::new();
     for kind in KINDS.map(|s| s.kind()) {
-        let (key, old) = first_of_kind(load, kind).ok_or_else(|| format!("no {kind} value"))?;
+        for (commented, what) in [(true, "with"), (false, "without")] {
+            targets.push(
+                first_where(load, kind, |t| t.is_some() == commented).ok_or_else(|| {
+                    format!(
+                        "no {kind} value {what} a comment at the end of its line \
+                         (C4 needs at least {EDIT_KEYS_LEAST} keys)"
+                    )
+                })?,
+            );
+        }
+    }
+    let mut out = Vec::new();
+    for (key, old, trailing) in targets {
+        // The line of the key in each text, found once.
+        let at_toml = line_of(toml, &key);
+        let at_kdl = line_of(kdl_text, &key);
+        let kind = old.scalar().kind();
         let new = old.changed();
         let expected = tally_after(load, &key, &old, &new);
-        let plain_toml = toml_edit_parse(&toml).map(|mut doc| {
+        let plain_toml = toml_edit_parse(toml).map(|mut doc| {
             toml_edit_set_plainly(&mut doc, &key, &new);
             doc.to_string()
         });
-        let plain_kdl = kdl_parse(&kdl_text).and_then(|mut doc| {
+        let plain_kdl = kdl_parse(kdl_text).and_then(|mut doc| {
             kdl_set_plainly(&mut doc, &key, &new)?;
             Ok(doc.to_string())
         });
         let forms: [Form<'_>; 4] = [
-            (
-                "toml_edit",
-                "kept decor",
-                Format::Toml,
-                &toml,
-                crate::read::toml_edit,
-                toml_edit_from_text(&toml, &key, &new),
-            ),
-            (
-                crate::read::KDL,
-                "value_repr written again",
-                Format::Kdl,
-                &kdl_text,
-                crate::read::kdl,
-                kdl_from_text(&kdl_text, &key, &new),
-            ),
-            (
-                "toml_edit",
-                "plain assignment (not timed)",
-                Format::Toml,
-                &toml,
-                crate::read::toml_edit,
-                plain_toml,
-            ),
-            (
-                crate::read::KDL,
-                "set_value alone (not timed)",
-                Format::Kdl,
-                &kdl_text,
-                crate::read::kdl,
-                plain_kdl,
-            ),
+            Form {
+                candidate: "toml_edit",
+                way: "kept decor",
+                format: Format::Toml,
+                before: toml,
+                at: at_toml,
+                reader: crate::read::toml_edit,
+                after: toml_edit_from_text(toml, &key, &new),
+            },
+            Form {
+                candidate: crate::read::KDL,
+                way: "value_repr written again",
+                format: Format::Kdl,
+                before: kdl_text,
+                at: at_kdl,
+                reader: crate::read::kdl,
+                after: kdl_from_text(kdl_text, &key, &new),
+            },
+            Form {
+                candidate: "toml_edit",
+                way: "plain assignment (not timed)",
+                format: Format::Toml,
+                before: toml,
+                at: at_toml,
+                reader: crate::read::toml_edit,
+                after: plain_toml,
+            },
+            Form {
+                candidate: crate::read::KDL,
+                way: "set_value alone (not timed)",
+                format: Format::Kdl,
+                before: kdl_text,
+                at: at_kdl,
+                reader: crate::read::kdl,
+                after: plain_kdl,
+            },
         ];
-        for (candidate, way, format, before, reader, after) in forms {
+        for Form {
+            candidate,
+            way,
+            format,
+            before,
+            at,
+            reader,
+            after,
+        } in forms
+        {
             let after = after?;
             let mut tally = Tally::default();
             let read = reader(&after, &mut tally);
-            let in_place = before
-                .lines()
-                .zip(after.lines())
-                .find(|(a, b)| a != b)
-                .is_some_and(|(a, b)| written_in_place(a, b, &old, &new, format));
+            let tail = after_value(format, trailing.as_deref(), "");
+            let line_before = at.map(|(_, line)| line);
+            let line_after = at.and_then(|(n, _)| after.lines().nth(n));
+            let in_place = line_before
+                .zip(line_after)
+                .is_some_and(|(a, b)| written_in_place(a, b, (&old, &new), format, &tail));
             out.push(json!({
                 "candidate": candidate,
                 "way": way,
                 "kind": kind,
                 "key": key,
+                "trailing_comment": trailing,
                 "lines": before.lines().count(),
                 "lines_changed": changed_lines(before, &after),
                 "value_written_in_place": in_place,
+                "trailing_comment_kept": trailing
+                    .as_ref()
+                    .map(|_| line_after.is_some_and(|l| l.ends_with(&*tail))),
                 "reads_back": read.is_ok(),
                 "holds_the_new_value": read.is_ok() && tally.without_positions() == expected,
-                "line_before": before.lines().find(|l| l.contains(key.as_str())),
-                "line_after": after.lines().find(|l| l.contains(key.as_str())),
+                "line_before": line_before,
+                "line_after": line_after,
             }));
         }
     }
@@ -266,7 +343,16 @@ pub fn checks(load: &Load) -> Result<Value, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::data::flat;
+    use crate::data::{edit_file, flat, write};
+
+    /// The checks of `load`, on its texts as the generator writes them.
+    fn checked(load: &Load) -> Result<Value, String> {
+        let (toml, kdl) = (
+            write(load, Format::Toml).text,
+            write(load, Format::Kdl).text,
+        );
+        checks(load, &toml, &kdl)
+    }
 
     #[test]
     fn lines_changed_are_counted() {
@@ -276,22 +362,145 @@ mod tests {
         assert_eq!(changed_lines("a\nb\n", "a\nb"), None);
     }
 
+    fn ways<'a>(checks: &'a Value, way: &str) -> Vec<&'a Value> {
+        checks
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter(|c| c["way"] == way)
+            .collect()
+    }
+
     #[test]
-    fn the_kept_forms_change_one_line_and_the_value() {
-        let load = flat(17, 200, "edit");
-        let checks = checks(&load).unwrap_or_default();
+    fn the_kept_forms_change_one_line_and_the_value_and_keep_the_comment() {
+        let load = edit_file(17, 200, "edit");
+        let checks = checked(&load).unwrap_or_default();
         let kept: Vec<&Value> = checks
             .as_array()
             .into_iter()
             .flatten()
             .filter(|c| !c["way"].as_str().unwrap_or("").contains("not timed"))
             .collect();
-        assert_eq!(kept.len(), 8);
+        // Two candidates, four kinds, a value with a comment at the end of its line and one
+        // without.
+        assert_eq!(kept.len(), 16);
+        let commented = kept.iter().filter(|c| c["trailing_comment"].is_string());
+        assert_eq!(commented.count(), 8);
         for check in kept {
             assert_eq!(check["lines_changed"], 1, "{check}");
             assert_eq!(check["value_written_in_place"], true, "{check}");
             assert_eq!(check["holds_the_new_value"], true, "{check}");
+            let kept_comment = check["trailing_comment"].is_string().then_some(true);
+            assert_eq!(
+                check["trailing_comment_kept"],
+                json!(kept_comment),
+                "{check}"
+            );
         }
+    }
+
+    #[test]
+    fn the_plain_forms_drop_the_comment_or_change_nothing() {
+        let checks = checked(&edit_file(17, 200, "edit")).unwrap_or_default();
+        // `toml_edit`, the decor of the old value dropped: the comment at the end of the line
+        // goes, so the value is no longer written in place; without a comment, the line is the
+        // same as with the kept decor.
+        for check in ways(&checks, "plain assignment (not timed)") {
+            let commented = check["trailing_comment"].is_string();
+            assert_eq!(check["lines_changed"], 1, "{check}");
+            assert_eq!(check["value_written_in_place"], !commented, "{check}");
+            let kept_comment = commented.then_some(false);
+            assert_eq!(
+                check["trailing_comment_kept"],
+                json!(kept_comment),
+                "{check}"
+            );
+        }
+        // kdl, `set_value` alone: the old text stays, nothing changes.
+        for check in ways(&checks, "set_value alone (not timed)") {
+            assert_eq!(check["lines_changed"], 0, "{check}");
+            assert_eq!(check["value_written_in_place"], false, "{check}");
+        }
+    }
+
+    #[test]
+    fn from_the_least_keys_every_kind_has_a_value_with_and_without_a_comment() {
+        for keys in EDIT_KEYS_LEAST..EDIT_KEYS_LEAST + 40 {
+            for seed in 0..50 {
+                let load = edit_file(seed, keys, "edit");
+                for kind in KINDS.map(|s| s.kind()) {
+                    assert!(first_where(&load, kind, |t| t.is_some()).is_some());
+                    assert!(
+                        first_where(&load, kind, |t| t.is_none()).is_some(),
+                        "{kind}, {keys} keys, seed {seed}"
+                    );
+                }
+            }
+        }
+        let load = edit_file(3, EDIT_KEYS_LEAST, "edit");
+        assert!(checked(&load).is_ok_and(|c| c.as_array().map_or(0, Vec::len) == 32));
+    }
+
+    #[test]
+    fn the_checks_read_the_texts_they_are_given() {
+        let load = edit_file(5, 60, "edit");
+        let toml = format!(
+            "# a line of the author\n{}",
+            write(&load, Format::Toml).text
+        );
+        let kdl = write(&load, Format::Kdl).text;
+        let found = checks(&load, &toml, &kdl).unwrap_or_default();
+        let lines = |candidate: &str| -> Vec<&Value> {
+            found
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter(|c| c["candidate"] == candidate)
+                .map(|c| &c["lines"])
+                .collect()
+        };
+        assert!(!lines("toml_edit").is_empty());
+        assert!(
+            lines("toml_edit")
+                .iter()
+                .all(|n| **n == toml.lines().count())
+        );
+        assert!(
+            lines(crate::read::KDL)
+                .iter()
+                .all(|n| **n == kdl.lines().count())
+        );
+        // On the shifted TOML, the kept form still changes one line, the value written in
+        // place: the line of the key is read in the text given, not in one written again.
+        let kept: Vec<&Value> = found
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter(|c| c["candidate"] == "toml_edit" && c["way"] == "kept decor")
+            .collect();
+        assert_eq!(kept.len(), 8);
+        for check in kept {
+            assert_eq!(check["lines_changed"], 1, "{check}");
+            assert_eq!(check["value_written_in_place"], true, "{check}");
+        }
+    }
+
+    #[test]
+    fn a_kind_without_a_value_lacking_a_comment_is_refused() {
+        // Six keys: one boolean and one text, each the first of its kind, so commented.
+        let load = edit_file(3, 6, "edit");
+        let refused = checked(&load);
+        assert!(
+            refused
+                .as_ref()
+                .is_err_and(|e| e.contains("without a comment")),
+            "{refused:?}"
+        );
+    }
+
+    #[test]
+    fn an_edit_file_without_a_comment_at_the_end_of_a_line_is_refused() {
+        assert!(checked(&flat(17, 200, "edit")).is_err());
     }
 
     #[test]
@@ -310,19 +519,58 @@ mod tests {
     #[test]
     fn a_value_in_place_is_the_old_line_with_the_new_text() {
         let (old, new) = (Val::Text("ab".into()), Val::Text("abx".into()));
+        let values = (&old, &new);
         assert!(written_in_place(
             "k = \"ab\"",
             "k = \"abx\"",
-            &old,
-            &new,
-            Format::Toml
+            values,
+            Format::Toml,
+            ""
         ));
         assert!(!written_in_place(
             "k \"ab\"",
             "k abx",
-            &old,
-            &new,
-            Format::Kdl
+            values,
+            Format::Kdl,
+            ""
         ));
+        let tail = " # by hand";
+        assert!(written_in_place(
+            "k = \"ab\" # by hand",
+            "k = \"abx\" # by hand",
+            values,
+            Format::Toml,
+            tail
+        ));
+        assert!(!written_in_place(
+            "k = \"ab\" # by hand",
+            "k = \"abx\"",
+            values,
+            Format::Toml,
+            tail
+        ));
+    }
+
+    #[test]
+    fn the_line_of_a_key_is_that_key_and_not_a_longer_one() {
+        let text = "[values]\n\"a.b_12\" = 1\n\"a.b_1\" = 2\n";
+        assert_eq!(line_of(text, "a.b_1"), Some((2, "\"a.b_1\" = 2")));
+        assert_eq!(line_of(text, "a.b_12"), Some((1, "\"a.b_12\" = 1")));
+        let kdl = "    \"a.b_1\" 2\n";
+        assert_eq!(line_of(kdl, "a.b_1"), Some((0, "    \"a.b_1\" 2")));
+        // A key every format takes bare is found bare, as the generator writes it.
+        let bare = "format_version = 2\nformat = \"t3dd.settings.v1\"\n";
+        assert_eq!(
+            line_of(bare, "format"),
+            Some((1, "format = \"t3dd.settings.v1\""))
+        );
+        assert_eq!(
+            line_of(bare, "format_version"),
+            Some((0, "format_version = 2"))
+        );
+        assert_eq!(
+            line_of("    format 1\n", "format"),
+            Some((0, "    format 1"))
+        );
     }
 }
