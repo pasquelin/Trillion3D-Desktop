@@ -2889,13 +2889,9 @@ fn in_q_a2_rule(c: &Value) -> bool {
     {
         return false;
     }
+    // A1 runs both orders of release and no other: every order is one of the rule's.
     match c["part"].as_str() {
-        Some("A1") => {
-            at("batch", Q_A2_RULE_A1_BATCH)
-                && Q_A2_RULE_A1_ORDERS
-                    .iter()
-                    .any(|o| params["free_order"].as_str() == Some(o))
-        }
+        Some("A1") => at("batch", Q_A2_RULE_A1_BATCH),
         Some("A2") => at("pairs", Q_A2_RULE_A2_PAIRS),
         _ => false,
     }
