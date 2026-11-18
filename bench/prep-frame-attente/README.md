@@ -327,9 +327,12 @@ ramène le temps à 152 octets.
   doublent depuis une. Le rythme **le plus rapide des
   `T3DD_PREP_FRAME_D_WARMUP_BATCHES_COMPARED` (3) derniers lots** fixe le nombre de passes
   d'un échantillon. Un rythme lu plus lent que celui des échantillons donnerait moins de
-  passes, donc des échantillons plus courts que leurs 20 ms ; deux choses le ralentissent :
+  passes, donc des échantillons plus courts que leurs 20 ms ; trois choses le ralentissent :
   la première passe, froide (caches, pages, prédiction des branchements), qui est dans le
-  premier lot, et, sur une machine chargée, un thread préempté pendant un lot. Les lots
+  premier lot ; sur une machine chargée, un thread préempté pendant un lot ; et, pour tous
+  les derniers lots à la fois, une machine chargée tout l'échauffement ou un processeur qui
+  monte encore en fréquence pendant celui-ci. Seule la troisième échappe au choix du plus
+  rapide (plus bas). Les lots
   doublent : les trois derniers portent les sept huitièmes des passes de l'échauffement,
   sans la passe froide dès qu'il y a quatre lots ; un lot ralenti par une préemption est
   battu par les deux autres. Parmi les lots comparés, le plus rapide donne les échantillons
@@ -354,7 +357,7 @@ ramène le temps à 152 octets.
   finit l'échauffement) : il y en a toujours un. Si une seule passe dure plus que
   l'échauffement, c'est le seul lot. La durée d'un échantillon se lit `passes_per_sample` ×
   `ns_per_pass`, publiés pour chaque série : elle reste plus courte que visé si les derniers
-  lots ont tous été ralentis. Rien n'est ajouté au code chronométré (aucune lecture
+  lots ont tous été ralentis (la troisième cause, plus haut). Rien n'est ajouté au code chronométré (aucune lecture
   d'horloge par passe). L'ordre des (passe, threads) est mélangé à chaque tour. Médiane,
   quartiles, écart interquartile.
 - **Règle « dans le bruit »** (DEC-103) : un écart entre deux médianes ne se lit que s'il
@@ -631,8 +634,9 @@ donneront.
 - **B** : 4 états × 3 réveils × 10⁵ réveils, chacun les 200 µs de pause plus le réveil :
   **5 à 6 min**.
 - **C** : 6 périodes × (2 + 60 s + la lecture des conditions) : **environ 6,5 min**.
-- **D** : 2 passes × 12 nombres de threads × 4 tailles, soit 96 séries de 3 tours, soit 288
-  échauffements, chacun suivi de 7 échantillons visant 20 ms. À rythme régulier, entre 288 ×
+- **D** : 2 passes × 12 nombres de threads × 4 tailles, soit 96 séries de 3 tours
+  (`result.d.result.series` en porte 96, plus 8 entrées de synthèse, `fastest_threads`, une
+  par passe et par taille), soit 288 échauffements, chacun suivi de 7 échantillons visant 20 ms. À rythme régulier, entre 288 ×
   (0,1 s + 7 × 20 ms), **environ 1,2 min**, et 288 × (0,2 s + 7 × 20 ms), **environ 1,6
   min** : le dernier lot de l'échauffement dure à peu près autant que tous les précédents,
   donc l'échauffement reste sous le double de `T3DD_PREP_FRAME_D_WARMUP_MS`. Plus le tirage
@@ -647,8 +651,10 @@ fiche de la demande fixe 60 s.
 
 ## Pièges connus
 
-- **La latitude des minuteries.** À chaque essai à blanc, lancé depuis la session d'un agent
-  sur une machine occupée (pas des mesures, aucun chiffre publié), le retard au réveil de W1
+- **La latitude des minuteries.** Ces observations viennent d'essais à blanc sur un code
+  antérieur à celui-ci ; elles tiennent au système (les minuteries de macOS), pas au code du
+  banc. À chaque essai à blanc, lancé depuis la session d'un agent sur une machine occupée
+  (pas des mesures, aucun chiffre publié), le retard au réveil de W1
   et celui de W2 a semblé, au repos, suivre l'échéance en médiane, comme une part à peu près
   fixe de celle-ci. Un plafond aussi régulier, le même pour `park_timeout` (W1) et
   `nanosleep` (W2), ressemblerait à une latitude que le système laisse aux minuteries d'un
