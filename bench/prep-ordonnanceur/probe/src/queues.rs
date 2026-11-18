@@ -393,56 +393,72 @@ enum Got {
     Retry,
 }
 
-/// The time per operation of one outcome on one thread, over full packets of `size` operations
-/// of that outcome: each operation is still timed alone, its timing added to the packet, and the
-/// packet's mean kept once it holds `size`; the operations after the last full packet are not
-/// kept. A timing alone of an operation shorter than a step of the clock reads none or one; their
-/// mean over a packet reads what a timing alone cannot (each carries one pair of reads of the
-/// clock, measured apart in the same thread). The room for the means is made before the counted
-/// window: a packet beyond it is counted (`beyond_room`), not kept, so that nothing allocates in
-/// the window.
+/// The time per operation of one outcome on one thread, over full packets of operations of that
+/// outcome: each operation is still timed alone, its timing added to the packet, and the
+/// packet's mean kept once it is full; the operations after the last full packet are not kept. A
+/// timing alone of an operation shorter than a step of the clock reads none or one; their mean
+/// over a packet reads what a timing alone cannot (each carries one pair of reads of the clock,
+/// measured apart in the same thread). The room for the means is made before the counted window
+/// and never grows, so that nothing allocates in the window: when it is full, the means are
+/// folded two by two in place (each the mean of two packets) and the packets that follow are
+/// twice as long, so that the means kept cover the whole series, every operation with the same
+/// weight, however long the series (a refusal, an empty or a retry may outnumber the items by
+/// far). The room is even, at least two, so that every mean folds with another.
 struct Packets {
+    /// The operations of a packet now: the first size, doubled at each fold.
     size: u64,
     packet: Sum,
     means: Vec<f64>,
-    beyond_room: u64,
+    room: usize,
 }
 
 impl Packets {
     fn new(size: u64, room: usize) -> Packets {
+        let room = room.max(2).next_multiple_of(2);
         Packets {
             size,
             packet: Sum::default(),
             means: Vec::with_capacity(room),
-            beyond_room: 0,
+            room,
         }
     }
 
     fn add(&mut self, nanoseconds: u64) {
         self.packet.add(nanoseconds, 1);
         if self.packet.count == self.size {
-            if self.means.len() < self.means.capacity() {
-                self.packet.flush(&mut self.means);
-            } else {
-                self.beyond_room += 1;
-                self.packet = Sum::default();
+            // Under the room, which is folded as soon as it is full: no allocation.
+            self.packet.flush(&mut self.means);
+            if self.means.len() == self.room {
+                self.fold();
             }
         }
+    }
+
+    /// Each pair of means made one, in place, and the packets that follow twice as long.
+    fn fold(&mut self) {
+        let half = self.means.len() / 2;
+        for i in 0..half {
+            self.means[i] = (self.means[2 * i] + self.means[2 * i + 1]) / 2.0;
+        }
+        self.means.truncate(half);
+        self.size = self.size.saturating_mul(2);
     }
 }
 
 /// The packets of one outcome from every thread that timed it: the statistics of their means,
-/// the packets beyond the room, and the median less `clock`, the mean cost of a pair of reads in
-/// those threads (`kept_mean`).
+/// the operations of a packet at the end of the series (the first size, or a multiple of it after
+/// folds; the least and the most over the threads), and the median less `clock`, the mean cost
+/// of a pair of reads in those threads (`kept_mean`).
 fn per_operation(packets: &mut [Packets], clock: Option<f64>) -> Value {
+    let least = packets.iter().map(|p| p.size).min();
+    let most = packets.iter().map(|p| p.size).max();
     let mut means: Vec<f64> = packets.iter_mut().flat_map(|p| p.means.drain(..)).collect();
-    let beyond_room: u64 = packets.iter().map(|p| p.beyond_room).sum();
     let figures = summary(&mut means);
     let less = figures["p50"].as_f64().zip(clock).map(|(m, k)| m - k);
     json!({
         "per_packet_ns": figures,
         "p50_less_the_clock_ns": less,
-        "packets_beyond_room": beyond_room,
+        "packet_operations_at_the_end": { "least": least, "most": most },
     })
 }
 
@@ -483,7 +499,7 @@ fn shared_queue(
     let go = AtomicBool::new(false);
     let share = items / producers as u64;
     // Room for the packets of any outcome on one thread: as many as the items make (no thread
-    // pushes or takes more items than that; a refusal, an empty or a retry beyond it is counted).
+    // pushes or takes more items than that; refusals, empties or retries beyond it fold).
     let room = usize::try_from(items / packet_ops + 1).unwrap_or(0);
     std::thread::scope(|scope| {
         let (consumed, ready, go) = (&consumed, &ready, &go);
@@ -745,22 +761,52 @@ mod tests {
     fn a_packet_is_the_mean_of_its_operations_and_never_outgrows_its_room() {
         // Timings of none or one step of 41.67 ns: one in four reads a step. Alone, the median
         // reads 0; over packets of 100, each mean reads the quarter of a step.
-        let mut packets = Packets::new(100, 2);
+        let mut packets = Packets::new(100, 4);
         for i in 0..250_u64 {
             packets.add(if i % 4 == 0 { 42 } else { 0 });
         }
+        // The third packet is not full: not kept.
         assert_eq!(packets.means, vec![10.5, 10.5]);
-        // The third packet is not full: not kept; once full, it is beyond the room of two.
-        assert_eq!(packets.beyond_room, 0);
-        for _ in 0..50 {
-            packets.add(0);
-        }
-        assert_eq!(packets.means.len(), 2);
-        assert_eq!(packets.means.capacity(), 2);
-        assert_eq!(packets.beyond_room, 1);
         let v = per_operation(&mut [packets], Some(0.5));
         assert_eq!(v["per_packet_ns"]["p50"], 10.5);
         assert_eq!(v["p50_less_the_clock_ns"], 10.0);
-        assert_eq!(v["packets_beyond_room"], 1);
+        assert_eq!(v["packet_operations_at_the_end"]["most"], 100);
+    }
+
+    /// The mean of the means of `packets`, each of the same weight.
+    fn mean_of(packets: &Packets) -> f64 {
+        packets.means.iter().sum::<f64>() / packets.means.len() as f64
+    }
+
+    #[test]
+    fn a_series_longer_than_the_room_is_covered_whole_by_folding() {
+        // A ramp of 64 operations, 16 times a room of 4 packets of 1: the means kept are those of
+        // the whole series (31.5), not of its first packets (1.5).
+        let mut packets = Packets::new(1, 4);
+        for i in 0..64_u64 {
+            packets.add(i);
+        }
+        assert_eq!(packets.means, vec![15.5, 47.5]);
+        assert!((mean_of(&packets) - 31.5).abs() < 1e-12);
+        assert_eq!(packets.size, 32);
+        assert_eq!(packets.means.capacity(), 4);
+        // Ten times the room: every operation but those of the last packet, not full, each with
+        // the same weight (the mean of the first 96 of 100: 47.5).
+        let mut packets = Packets::new(1, 10);
+        for i in 0..100_u64 {
+            packets.add(i);
+        }
+        assert_eq!(packets.size, 16);
+        assert_eq!(packets.means.len(), 6);
+        assert!((mean_of(&packets) - 47.5).abs() < 1e-12);
+        assert_eq!(packets.means.capacity(), 10);
+        let v = per_operation(&mut [packets, Packets::new(1, 10)], None);
+        assert_eq!(
+            v["packet_operations_at_the_end"],
+            json!({ "least": 1, "most": 16 })
+        );
+        // An odd room is made even, and at least two.
+        assert_eq!(Packets::new(1, 3).room, 4);
+        assert_eq!(Packets::new(1, 0).room, 2);
     }
 }

@@ -412,10 +412,16 @@ C1 est mesurée par paquets de frames ; C2 et C3 par paquets d'opérations (ci-d
   mesuré dans chaque producteur et chaque consommateur, à leur classe, avant la barrière
   (`producer_clock_overhead_ns`, `consumer_clock_overhead_ns`), et la médiane est publiée aussi
   sans sa moyenne (`p50_less_the_clock_ns`). Les opérations d'après le dernier paquet plein
-  d'un thread ne sont pas gardées. La place des moyennes est faite avant la fenêtre comptée :
-  autant de paquets par issue et par thread que les éléments en font ; un paquet au-delà (des
-  refus, des retraits à vide ou à refaire plus nombreux que les éléments) est compté
-  (`packets_beyond_room`), pas gardé.
+  d'un thread ne sont pas gardées. La place des moyennes est faite avant la fenêtre comptée et
+  ne grandit jamais : autant de paquets par issue et par thread que les éléments en font
+  (arrondi au pair, au moins deux). Pleine (des refus, des retraits à vide ou à refaire bien
+  plus nombreux que les éléments : 13 909 paquets de plus que la place pour les retraits à vide
+  de C3 à 12 producteurs à l'essai du 2026-11-18), elle se **replie** : les moyennes sont
+  fondues deux à deux sur place, et les paquets suivants sont deux fois plus longs ; les
+  moyennes couvrent ainsi toute la série, chaque opération avec le même poids, et non ses
+  premiers paquets seulement. La taille des paquets à la fin, la plus petite et la plus grande
+  sur les threads, est publiée par issue (`packet_operations_at_the_end`) : les moyennes d'un
+  thread replié portent sur des paquets plus longs que celles d'un autre.
 
 Les séries (C1 à chaque taille, C2 et C3 à chaque nombre de producteurs) tournent dans un
 ordre tiré de la graine `ORDER_SEED` : ni C2 toujours avant C3, ni les tailles de C1 toujours
@@ -876,7 +882,8 @@ le pas de l'horloge mesuré à 41,67 ns (9 945 changements d'un pas, de 41 ou 42
 grands) ; en C2 et C3, la médiane d'une opération seule est un multiple du pas (42, 82, 84,
 248, 328 ns), celle des paquets ne l'est plus (poussée de C3 à 1, 4 et 12 producteurs : 35,6,
 90,2 et 99,6 ns, soit 9,5, 66,3 et 77,8 ns sans la paire de lectures) ; à 12 producteurs, des
-retraits à vide au-delà de la place (13 909 paquets pour C3), comptés ; chaque démarrage de B4
+retraits à vide au-delà de la place (13 909 paquets pour C3), alors comptés et jetés, depuis
+repliés (relecture complète, tour 1 : voir « Partie C ») ; chaque démarrage de B4
 fait de deux processus, dans l'ordre 200 puis 400, puis 400 puis 200 ; aucune pose en échec
 (`pose_failures` à 0 partout), donc aucune règle rendue « non mesuré » par là ; Q-S2 lu sur les
 médianes des 2 threads de frame de l'essai : bruit de 0,21 M it/s contre 37 M it/s sur les
