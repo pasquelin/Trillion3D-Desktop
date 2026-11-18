@@ -527,7 +527,7 @@ fn q_w7(s: &Settings, d: &Value) -> Value {
 }
 
 /// The reading of the class by DEC-130 (no threshold between two measured options).
-const CLASS_RULE: &str = "DEC-130: the waiting threads of part A are made by the timed program, one per class, born before the load threads; a series runs in both classes in the same launch, in turn (relative deadlines: a round in each class, A-B-A-B, the first drawn from the seed; grids: each class's whole grid, one after the other, the first drawn from the seed). The class critical wins a series (same load, form, kind and deadline) when its median delay is lower than in the class unset beyond the noise (DEC-103, the noise rule of bench/shared: medians apart by more than twice the larger interquartile range; never when both ranges are zero and the medians one step of the clock apart at most, the step read in the launch), whatever the gap; a gap in the noise keeps the class unset. A pose the system degraded gives no verdict. Read on the medians; the 99th and 99.9th percentiles, which Q-W1 and Q-W2 guard, are published beside";
+const CLASS_RULE: &str = "DEC-130: the waiting threads of part A are made by the timed program, one per class, born before the load threads; a series runs in both classes in the same launch, in turn (relative deadlines: a round in each class, the class that goes first turning at every round, A-B, B-A, A-B, the first drawn from the seed; grids: each class's whole grid, one after the other, the class that goes first turning from one form to the next at a rate; a pair of grids not run under the same thermal pressure, before and after, gets no verdict). The class critical wins a series (same load, form, kind and deadline) when its median delay is lower than in the class unset beyond the noise (DEC-103, the noise rule of bench/shared: medians apart by more than twice the larger interquartile range; never when both ranges are zero and the medians one step of the clock apart at most, the step read in the launch), whatever the gap; a gap in the noise keeps the class unset. A pose the system degraded gives no verdict. Read on the medians; the 99th and 99.9th percentiles, which Q-W1 and Q-W2 guard, are published beside";
 
 /// The class read against `unset`: the highest.
 const POSED_CLASS: &str = "critical";
@@ -556,12 +556,31 @@ fn part_a_by_class(s: &Settings, a: &[Value]) -> [Value; 3] {
         serde_json::Map::new(),
     );
     for class in &s.conductor_classes {
+        // A pose the system degraded in one launch: the class asked was not the one measured.
+        if degraded_in_a_launch(a, class) {
+            let said = json!(format!("not measured: the pose of {class} was degraded"));
+            for question in [&mut w1, &mut w2, &mut w6] {
+                question.insert(class.clone(), said.clone());
+            }
+            continue;
+        }
         let launches = of_class(a, class);
         w1.insert(class.clone(), q_w1(s, &launches));
         w2.insert(class.clone(), q_w2(&launches));
         w6.insert(class.clone(), q_w6(&launches));
     }
     [w1.into(), w2.into(), w6.into()]
+}
+
+/// Whether the system degraded the pose of `class` on the waiting thread of a launch of part A.
+fn degraded_in_a_launch(a: &[Value], class: &str) -> bool {
+    a.iter().any(|l| {
+        l["result"]["conductor_classes"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .any(|c| c["class"] == class && c["born"]["degraded"] == true)
+    })
 }
 
 /// Adds one to the count of `verdict`.
@@ -596,13 +615,7 @@ pub fn conductor_class(s: &Settings, a: &[Value]) -> Value {
     let both = [POSED_CLASS, UNPOSED_CLASS]
         .iter()
         .all(|c| s.conductor_classes.iter().any(|k| k == c));
-    let degraded = a.iter().any(|l| {
-        l["result"]["conductor_classes"]
-            .as_array()
-            .into_iter()
-            .flatten()
-            .any(|c| c["born"]["degraded"] == true)
-    });
+    let degraded = degraded_in_a_launch(a, POSED_CLASS);
     let against = if !both {
         json!("not read: the classes critical and unset are not both measured")
     } else if degraded {
@@ -623,7 +636,19 @@ pub fn conductor_class(s: &Settings, a: &[Value]) -> Value {
                 }) else {
                     continue;
                 };
-                let verdict = class_verdict(&x["lateness_ns"], &y["lateness_ns"], tick);
+                // Two grids, one after the other: under another thermal pressure, the class is
+                // not what they compare.
+                let pressure = |s: &Value| {
+                    (
+                        s["thermal_pressure_level_before"].clone(),
+                        s["thermal_pressure_level_after"].clone(),
+                    )
+                };
+                let verdict = if x["kind"] == "grid" && pressure(x) != pressure(y) {
+                    "not read: the thermal pressure differed between the two grids"
+                } else {
+                    class_verdict(&x["lateness_ns"], &y["lateness_ns"], tick)
+                };
                 tally(&mut counts, verdict);
                 if x["form"] == "W1" {
                     tally(&mut w1_counts, verdict);
@@ -635,6 +660,8 @@ pub fn conductor_class(s: &Settings, a: &[Value]) -> Value {
                     "unset_p50_ns": y["lateness_ns"]["p50"], "unset_iqr_ns": y["lateness_ns"]["iqr"],
                     "critical_p99_ns": x["lateness_ns"]["p99"], "unset_p99_ns": y["lateness_ns"]["p99"],
                     "critical_p99_9_ns": x["lateness_ns"]["p99_9"], "unset_p99_9_ns": y["lateness_ns"]["p99_9"],
+                    "critical_thermal_pressure_before_after": [x["thermal_pressure_level_before"], x["thermal_pressure_level_after"]],
+                    "unset_thermal_pressure_before_after": [y["thermal_pressure_level_before"], y["thermal_pressure_level_after"]],
                     "clock_tick_ns": tick,
                     "verdict": verdict,
                 }));
@@ -1049,9 +1076,34 @@ mod tests {
         );
         assert_eq!(against["verdicts_of_w1"]["lower in critical"], 1);
         assert_eq!(against["verdicts"]["in the noise"], 1);
-        // A degraded pose: no verdict.
+        // A degraded pose: no verdict, and the questions of that class are not measured.
         let degraded = conductor_class(&s, &[launch_in(series.clone(), true)]);
         assert!(degraded["critical_against_unset"].is_string());
+        let [w1, w2, w6] = part_a_by_class(&s, &[launch_in(series.clone(), true)]);
+        for question in [&w1, &w2, &w6] {
+            assert_eq!(
+                question["critical"],
+                "not measured: the pose of critical was degraded"
+            );
+            assert!(question["unset"].is_object());
+        }
+        // Two grids under another thermal pressure: no verdict for the pair.
+        let grid = |class: &str, after: u64| {
+            json!({ "class": class, "form": "W1", "kind": "grid", "step_ns": 8_333_333,
+                    "thermal_pressure_level_before": 0, "thermal_pressure_level_after": after,
+                    "lateness_ns": { "p50": 1.0, "iqr": 1.0 } })
+        };
+        let hotter = conductor_class(
+            &s,
+            &[launch_in(
+                vec![grid("critical", 1), grid("unset", 0)],
+                false,
+            )],
+        );
+        assert_eq!(
+            hotter["critical_against_unset"]["pairs"][0]["verdict"],
+            "not read: the thermal pressure differed between the two grids"
+        );
         // One class only: nothing to read.
         let alone = conductor_class(&settings(), &[launch_in(series.clone(), false)]);
         assert!(alone["critical_against_unset"].is_string());

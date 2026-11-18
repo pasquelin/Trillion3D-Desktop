@@ -141,22 +141,22 @@ fn variant_parts(series: &[String]) -> Vec<String> {
     run.into_iter().map(str::to_owned).collect()
 }
 
-/// What the two settings that used to turn a series off now say: the series is taken out of
-/// `T3DD_PREP_REVEIL_SERIES` instead, one switch for every series. `applies`: whether the
-/// series is still in it.
+/// What the two settings that used to turn a series off now say: a series is taken out of
+/// `T3DD_PREP_REVEIL_SERIES` instead, one switch for every series. `needed_by`: the series of
+/// `T3DD_PREP_REVEIL_SERIES` that needs the setting, if one does.
 fn refuse_former_switch(
     name: &str,
     set_to: Option<&str>,
     off: &str,
-    (series, applies): (&str, bool),
+    needed_by: Option<&str>,
 ) -> Result<(), Stop> {
-    if applies && set_to.map(str::trim) == Some(off) {
-        return Err(Stop::Usage(format!(
-            "{name}={off} no longer turns its series off: take '{series}' out of \
-             T3DD_PREP_REVEIL_SERIES"
-        )));
+    match needed_by {
+        Some(series) if set_to.map(str::trim) == Some(off) => Err(Stop::Usage(format!(
+            "{name}={off} no longer turns a series off, and '{series}' in \
+             T3DD_PREP_REVEIL_SERIES needs it: take '{series}' out of the series"
+        ))),
+        _ => Ok(()),
     }
-    Ok(())
 }
 
 /// Whether a candidate takes a lock on the waker's side, as read in the source of the pinned
@@ -310,13 +310,17 @@ fn read_params(root: &Path, trial: bool) -> Result<Params, Stop> {
         "T3DD_PREP_REVEIL_CONTROL_CLASS",
         setting_text("T3DD_PREP_REVEIL_CONTROL_CLASS")?.as_deref(),
         "none",
-        (CONTROL, true),
+        Some(CONTROL),
     )?;
     refuse_former_switch(
         "T3DD_PREP_REVEIL_CONTENTION_THREADS",
         setting_text("T3DD_PREP_REVEIL_CONTENTION_THREADS")?.as_deref(),
         "0",
-        (CONTENTION, runs_series(CONTENTION)),
+        // The contention series, and the counting build, which counts the allocations under
+        // contention too.
+        [CONTENTION, COUNTING_SERIES]
+            .into_iter()
+            .find(|series| runs_series(series)),
     )?;
     Ok(Params {
         candidates: list_setting(
@@ -601,6 +605,7 @@ impl Bench for PrepCommandesReveil {
         // beside, the verdict unchanged.
         let (mut control, mut replays, mut control_runs) = (Vec::new(), Vec::new(), Vec::new());
         let class = p.control_class.as_str();
+        let paired = paired_runs(p.runs);
         for (load, candidate, rates) in control_needed(&series, p, step) {
             let loads = [load.to_owned()];
             let one = [candidate];
@@ -613,7 +618,7 @@ impl Bench for PrepCommandesReveil {
                 wakes: p.wakes,
                 contention_threads: 0,
                 contention_calls: 0,
-                runs: p.runs,
+                runs: paired,
                 load_threads,
             };
             let (replay_args, control_args) = (args_in(&p.endpoint_class), args_in(class));
@@ -625,7 +630,7 @@ impl Bench for PrepCommandesReveil {
                 context,
                 [&labels[0], &labels[1]],
                 &program,
-                p.runs,
+                paired,
                 [
                     &|run, output| replay_args.words(run, output),
                     &|run, output| control_args.words(run, output),
@@ -728,6 +733,11 @@ impl Bench for PrepCommandesReveil {
             "noise_rule": common::NOISE_RULE,
             "runs": timed_runs,
             "control_runs": control_runs,
+            "control_runs_per_series": {
+                "runs": paired,
+                "asked": p.runs,
+                "why": "a control series and its replay take turns, each first as often as the other: an odd T3DD_PREP_REVEIL_RUNS gets one launch more; the wakes are split over them",
+            },
             "counting_runs": counting_runs,
             "rest_runs": rest_runs,
             "rules": {
@@ -754,6 +764,13 @@ fn renamed(runs: &common::Runs, prefix: &str) -> Vec<Value> {
             s
         })
         .collect()
+}
+
+/// The launches of a control series and of its replay: `T3DD_PREP_REVEIL_RUNS`, one more when
+/// it is odd, so that each goes first as often as the other (`common::run_and_merge_paired`).
+/// The wakes of a series are split over them: only the launches are added.
+fn paired_runs(runs: u64) -> u64 {
+    runs + runs % 2
 }
 
 /// The thermal pressure level of the machine after each run of `log` (0: nominal).
@@ -1184,19 +1201,26 @@ fn forms_rule(candidates: &[Value], rest: &[Value], p: &Params) -> Value {
         let undecided = candidates
             .iter()
             .any(|c| c["form"] == form && c["holds"].is_null());
+        let asked = candidates.iter().any(|c| c["form"] == form);
         let at_rest: Vec<&Value> = rest.iter().filter(|r| r["info"]["form"] == name).collect();
-        // No candidate holds and one is undecided (its allocations not counted): no list either.
-        let decided = idle_measured && !(holding.is_empty() && undecided);
+        // No candidate of the form asked, or none holds and one is undecided (its allocations
+        // not counted): no list either.
+        let decided = idle_measured && asked && !(holding.is_empty() && undecided);
+        let why_not = if asked {
+            json!("not measured")
+        } else {
+            json!("not measured: no candidate of the form in T3DD_PREP_REVEIL_CANDIDATES")
+        };
         let (that_hold, has_one) = if decided {
             (json!(holding), json!(!holding.is_empty()))
         } else {
-            (json!("not measured"), json!("not measured"))
+            (why_not.clone(), why_not.clone())
         };
         forms.push(json!({
             "form": form,
             "candidates_that_hold": that_hold,
             "has_a_candidate_that_holds": has_one,
-            "candidates_that_hold_under_saturated_cores": if decided && saturated_measured { json!(saturated) } else { json!("not measured") },
+            "candidates_that_hold_under_saturated_cores": if decided && saturated_measured { json!(saturated) } else { why_not },
             "at_rest": at_rest,
         }));
     }
@@ -1579,6 +1603,28 @@ mod tests {
         assert_eq!(forms["poll_witness"]["never_kept"], "not measured");
     }
 
+    /// A form none of whose candidates was asked says so in its three fields (B1 not asked here).
+    #[test]
+    fn a_form_without_a_candidate_asked_says_so() {
+        let p = params(&["idle", "saturated"]);
+        let v = rule(&[s("idle/A1/60hz", 1.0, 1.0, 0)], &[], &p);
+        let forms = forms_rule(&v, &[], &p);
+        let b = &forms["forms"][1];
+        assert_eq!(b["form"], "B");
+        let said = "not measured: no candidate of the form in T3DD_PREP_REVEIL_CANDIDATES";
+        assert_eq!(b["candidates_that_hold"], said);
+        assert_eq!(b["has_a_candidate_that_holds"], said);
+        assert_eq!(b["candidates_that_hold_under_saturated_cores"], said);
+    }
+
+    /// A control series and its replay each go first as often as the other.
+    #[test]
+    fn the_paired_launches_are_even() {
+        assert_eq!(paired_runs(1), 2);
+        assert_eq!(paired_runs(2), 2);
+        assert_eq!(paired_runs(3), 4);
+    }
+
     #[test]
     fn a_choice_of_series_never_takes_the_published_name() {
         let parts = |list: &[&str]| {
@@ -1595,13 +1641,18 @@ mod tests {
     #[test]
     fn the_former_switches_say_where_the_series_went() {
         assert!(matches!(
-            refuse_former_switch("X", Some("none"), "none", (CONTROL, true)),
+            refuse_former_switch("X", Some("none"), "none", Some(CONTROL)),
             Err(Stop::Usage(m)) if m.contains("T3DD_PREP_REVEIL_SERIES")
         ));
-        assert!(refuse_former_switch("X", Some("standard"), "none", (CONTROL, true)).is_ok());
-        assert!(refuse_former_switch("X", None, "0", (CONTENTION, true)).is_ok());
-        // Contention out of the series: 0 only turns the counting build's contention off.
-        assert!(refuse_former_switch("X", Some("0"), "0", (CONTENTION, false)).is_ok());
+        assert!(refuse_former_switch("X", Some("standard"), "none", Some(CONTROL)).is_ok());
+        assert!(refuse_former_switch("X", None, "0", Some(CONTENTION)).is_ok());
+        // The counting build counts under contention: 0 is refused while it runs.
+        assert!(matches!(
+            refuse_former_switch("X", Some("0"), "0", Some(COUNTING_SERIES)),
+            Err(Stop::Usage(m)) if m.contains("'counting'")
+        ));
+        // Neither runs: nothing reads the setting.
+        assert!(refuse_former_switch("X", Some("0"), "0", None).is_ok());
     }
 
     #[test]

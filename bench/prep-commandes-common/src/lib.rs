@@ -419,8 +419,9 @@ pub fn run_and_merge(
 
 /// Two settings of `program`, each run `runs` times as [`run_and_merge`] runs one, in turn:
 /// run `r` puts the first before the second when `r` is even, after it when `r` is odd (A-B,
-/// B-A, A-B…), so that a drift of the machine falls on both. Each keeps its label, outputs and
-/// logs, and is merged apart.
+/// B-A, A-B…), so that a drift of the machine falls on both. `runs` must be even, above zero: an
+/// odd count would put one of them first once more than the other. Each keeps its label,
+/// outputs and logs, and is merged apart.
 pub fn run_and_merge_paired(
     context: &Context,
     labels: [&str; 2],
@@ -428,6 +429,13 @@ pub fn run_and_merge_paired(
     runs: u64,
     args_of: [ArgsOf; 2],
 ) -> Result<[Runs; 2], Stop> {
+    if runs == 0 || runs % 2 == 1 {
+        return Err(Stop::Failed(format!(
+            "{} and {}: {runs} launches; paired runs take an even number, so that each goes first \
+             as often as the other",
+            labels[0], labels[1]
+        )));
+    }
     let (mut outputs, mut logs) = ([Vec::new(), Vec::new()], [Vec::new(), Vec::new()]);
     for run in 0..runs {
         let order: [usize; 2] = if run % 2 == 0 { [0, 1] } else { [1, 0] };
