@@ -237,6 +237,7 @@ impl Plan {
             thread::sleep(slot_time(start, slot).saturating_duration_since(Instant::now()));
         };
         let mut slot = 0u64;
+        let issue_alone = started.waker.is_issue_alone();
         for number in 1..=total {
             let timed = number > self.warmup;
             // Counted from the first timed wake: the warm-up wakes take what a first use
@@ -262,8 +263,13 @@ impl Plan {
                 sleep_to(slot);
             }
             late += u64::from(timed && is_late);
-            let (given, cost) =
-                issue_then_call(|at| shared.issue(number, at), || started.waker.wake());
+            // Chosen before any clock is read: the timed region holds the call alone, or for T,
+            // which has no call, the issue that is all its waker does.
+            let (given, cost) = if issue_alone {
+                issue_timed(|at| shared.issue(number, at))
+            } else {
+                issue_then_call(|at| shared.issue(number, at), || started.waker.wake())
+            };
             if timed {
                 costs.push(cost);
                 refused += u64::from(!given);
@@ -416,6 +422,16 @@ fn issue_then_call(issue: impl FnOnce(Instant), call: impl FnOnce() -> bool) -> 
     (given, nanos(begin.elapsed()))
 }
 
+/// One wake of T, which has no call: its issue (the time and the number written for the
+/// receiver) is all its waker does, and is timed as its call. The clock read that begins it is
+/// the time issued, where the latency starts.
+#[inline]
+fn issue_timed(issue: impl FnOnce(Instant)) -> (bool, u64) {
+    let begin = Instant::now();
+    issue(begin);
+    (true, nanos(begin.elapsed()))
+}
+
 /// The slot a wake goes to, `elapsed` ns after the first boundary's origin, slots `period` ns
 /// apart: `slot` while its boundary is still ahead; otherwise the first boundary after
 /// `elapsed`, and true (the wake is late).
@@ -539,6 +555,23 @@ mod tests {
         assert!(given);
         assert!(cost < nanos(Duration::from_millis(10)), "{cost} ns");
         assert!(issued_at.zip(called_at).is_some_and(|(i, c)| i <= c));
+    }
+
+    /// T has no call: its issue is what its cost times (an issue of 20 ms is in it), from the
+    /// time issued; every other candidate has a call, timed alone.
+    #[test]
+    fn the_cost_of_t_is_its_issue() {
+        let mut issued_at = None;
+        let before = Instant::now();
+        let (given, cost) = issue_timed(|at| {
+            issued_at = Some(at);
+            thread::sleep(Duration::from_millis(20));
+        });
+        assert!(given);
+        assert!(cost >= nanos(Duration::from_millis(20)), "{cost} ns");
+        assert!(issued_at.is_some_and(|at| at >= before));
+        assert!(wake::Waker::Poll.is_issue_alone());
+        assert!(!wake::Waker::Unpark(thread::current()).is_issue_alone());
     }
 
     /// A boundary still ahead keeps its slot; one reached or passed sends the wake, late, to

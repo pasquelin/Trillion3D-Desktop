@@ -208,6 +208,12 @@ impl Waker {
             Self::Poll => true,
         }
     }
+
+    /// Whether the waker has no call of its own (T): the issue of a wake is then all it does,
+    /// and what is timed as its call.
+    pub fn is_issue_alone(&self) -> bool {
+        matches!(self, Self::Poll)
+    }
 }
 
 /// What a receiver is given.
