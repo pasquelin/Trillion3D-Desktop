@@ -149,8 +149,8 @@ sans verdict et qui manque porte `"measured": false`.
   64 Kio, et le choix : `unix` dès qu'une taille lue ne donne pas à TCP ses 20 %, sinon `not
   measured` dès qu'une taille manque sur l'un des transports, sinon `tcp` ; à côté, `dec_130`
   (par forme : le verdict de bruit à chaque taille, `tcp faster`, `unix faster` ou `in the
-  noise`, sur les médianes, avec les médianes et les 99e centiles des deux transports, à lire
-  à côté, et le choix `tcp`, `unix`, `mixed` ou `not measured`),
+  noise`, sur les médianes, avec les médianes et les écarts interquartiles sur lesquels il est
+  pris, et les 99e centiles des deux transports, à lire à côté, et le choix `tcp`, `unix`, `mixed` ou `not measured`),
   `dec_130_rule` et `decided_by` (l'architecte, entre la règle de la demande et sa lecture par
   DEC-130) ;
 - `c_relay` : pour chaque forme, sur le domaine Unix, le saut ajouté au p50 et au p99 à

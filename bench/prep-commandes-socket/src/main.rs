@@ -637,6 +637,7 @@ fn unix_or_tcp_beyond_noise(series: &[Value], form: &str) -> Value {
         // guards, are published beside for the architect.
         sizes.push(json!({ "bytes": size,
             "tcp_p50_ns": tcp["p50"], "unix_p50_ns": unix["p50"],
+            "tcp_iqr_ns": tcp["iqr"], "unix_iqr_ns": unix["iqr"],
             "tcp_p99_ns": tcp["p99"], "unix_p99_ns": unix["p99"],
             "verdict": verdict }));
     }
@@ -823,6 +824,9 @@ mod tests {
         assert_eq!(small_gain["dec_130"]["sizes"][0]["tcp_p50_ns"], 97.0);
         assert_eq!(small_gain["dec_130"]["sizes"][0]["unix_p99_ns"], 100.0);
         assert!(small_gain["dec_130"]["sizes"][1]["tcp_p99_ns"].is_number());
+        // The interquartile ranges the verdict is taken on.
+        assert_eq!(small_gain["dec_130"]["sizes"][0]["tcp_iqr_ns"], 1.0);
+        assert_eq!(small_gain["dec_130"]["sizes"][0]["unix_iqr_ns"], 1.0);
         assert_eq!(rule(97.0, 99.0)["dec_130"]["choice"], "tcp");
         assert_eq!(rule(97.0, 103.0)["dec_130"]["choice"], "mixed");
         assert_eq!(rule(99.0, 101.0)["dec_130"]["choice"], "unix");
