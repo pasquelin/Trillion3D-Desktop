@@ -106,10 +106,13 @@ lues avec DEC-130 ») fait foi. Ce que le banc publie pour elle :
 Les constantes de seuil relatif (« Seuils ») ne décident plus rien : les champs qui les lisent
 (`within…`, `meets_the_rule`, `reaches_90_percent`…) restent publiés **pour comparaison avec
 le premier tour**, et chaque question le dit (`thresholds`, `first_round_rule`). Une
-exception, que `thresholds` nomme : dans le Q-ECS1, `margin`, `within_margin`,
-`noise_against_the_margin` et `library_faster_beyond_the_noise_and_the_margin` suivent la marge
+exception, que le seul Q-ECS1 nomme (`run_margin_fields`) : dans le Q-ECS1, `margin`,
+`within_margin`, `noise_against_the_margin` et `library_faster_beyond_the_noise_and_the_margin` suivent la marge
 réglée pour le lancement (0 par défaut), pas celle du premier tour (`margin: 0.1` dans
-`bench/resultats/P1/prep-ecs.json`) : ils ne se comparent pas à lui. Ce qui se compare au
+`bench/resultats/P1/prep-ecs.json`) : ils ne se comparent pas à lui. `noise_against_the_margin`
+(contre `library_best`) garde le sens d'un seuil : `a faster` y dit T1 sous la meilleure
+bibliothèque augmentée de la marge, ce qui, avec une marge non nulle, peut contredire `gap` ;
+seul `t1_against_hecs.verdict` lit la marge du côté de `hecs` seulement. Ce qui se compare au
 premier tour, ce sont `first_round_margin` (10 % sur une ligne courante, 25 % sur une ligne de
 structure), `within_the_first_round_margin` et `noise_against_the_first_round_margin`.
 

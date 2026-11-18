@@ -412,7 +412,9 @@ fn q_ecs1(c: &Cases, margins: Q1Margins) -> Value {
                     "gap": gap(ts, ls),
                     "noise": noise(ts, ls),
                     // The margin set for this run (0 by default, DEC-130): not the first
-                    // round's, whose fields follow.
+                    // round's, whose fields follow. `noise_against_the_margin` keeps the
+                    // sense of a threshold: `a faster` is T1 under the library scaled by the
+                    // margin, which with a margin set may contradict `gap`.
                     "margin": margin,
                     "within_margin": ratio <= 1.0 + margin,
                     "noise_against_the_margin": against_margin,
@@ -459,17 +461,18 @@ fn q_ecs1(c: &Cases, margins: Q1Margins) -> Value {
             "2: hecs faster beyond the noise (and the margin) on at least one hot row, T1 on none: the storage is taken from hecs",
         ),
         (true, true, true) => Some(
-            "3: each faster beyond the noise on different hot rows: combination first (DEC-130), designed by the architect",
+            "3: each faster beyond the noise on different hot rows (hecs beyond the noise and the margin): combination first (DEC-130), designed by the architect",
         ),
         (true, false, _) => Some(
             "4: no hot row reads beyond the noise (and the margin) in favour of hecs: our storage stays",
         ),
     };
     json!({
-        "rule": format!("capacity first (design §10); then DEC-128 read with DEC-130, without a relative threshold: (1) each hot row (A1, A2, A3, A7) compares the best form of T1 (first round or corrected) with the best form of hecs, the admissible library: ratio of the medians, the two interquartile ranges, and the verdict beyond the noise (DEC-103: the gap past {} the larger interquartile range) or in it; (2) hecs faster beyond the noise on at least one hot row, T1 on none: the storage is taken from hecs; (3) each faster on different rows: combination first; (4) none in favour of hecs: our storage stays; (5) the structural rows (A4, A5) published alike, a readable gain of hecs or bevy_ecs handled by combination, never switching the storage alone. Margins (settings of the bench, DEC-130: 0 by default) {} on the hot rows, {} on the structural rows. `library_best` (the best of bevy_ecs and hecs) published beside, for comparison with the first round", times(NOISE_IQR_FACTOR), percent(margins.hot), percent(margins.structure)),
+        "rule": format!("capacity first (design §10); then DEC-128 read with DEC-130, without a relative threshold: (1) each hot row (A1, A2, A3, A7) compares the best form of T1 (first round or corrected) with the best form of hecs, the admissible library: ratio of the medians, the two interquartile ranges, and the verdict beyond the noise (DEC-103: the gap past {} the larger interquartile range) or in it; (2) hecs faster beyond the noise on at least one hot row, T1 on none: the storage is taken from hecs; (3) each faster on different rows: combination first; (4) none in favour of hecs: our storage stays; (5) the structural rows (A4, A5) published alike, a readable gain of hecs or bevy_ecs handled by combination, never switching the storage alone. Margins (settings of the bench, DEC-130: 0 by default) {} on the hot rows, {} on the structural rows; the margin spares T1 only: hecs faster counts beyond the noise and the margin, T1 faster beyond the noise alone. `library_best` (the best of bevy_ecs and hecs) published beside, for comparison with the first round", times(NOISE_IQR_FACTOR), percent(margins.hot), percent(margins.structure)),
         "margins": margins.json(),
         "first_round_margins": first.json(),
         "first_round_rule": format!("T1 kept if within {} of the best library on every hot operation (A1, A2, A3, A7; DEC-114); the architect's reading: within {} on the structural changes (A4, A5); read again in `rows[].first_round_margin`, `within_the_first_round_margin`, `noise_against_the_first_round_margin`", percent(first.hot), percent(first.structure)),
+        "run_margin_fields": Q_ECS1_RUN_MARGIN_FIELDS,
         "thresholds": FIRST_ROUND_THRESHOLDS,
         "hot_rows_against_hecs": {
             "hecs_faster_beyond_the_noise_and_the_margin": hecs_wins,
@@ -547,7 +550,10 @@ fn unbeaten(stats: &[Option<Stat>]) -> Vec<usize> {
 }
 
 /// What every question says of the thresholds of its first-round rule (DEC-130).
-const FIRST_ROUND_THRESHOLDS: &str = "DEC-130: the fields read against a relative threshold of the first round (`within…`, `…_within_…`, `…first_round_margin…`, `meets_the_rule`, `smallest_fraction_meeting_the_rule`, `reaches_90_percent`, `q_ecs5_smallest_least_batch_at_90_percent_of_the_largest`, `…_at_least_1_3_times_faster…`, `noise_against_1_3_times`, `loops_where_three_columns_are_1_3_times_faster_at_the_largest_size`, `of_them_out_of_the_noise`, `three_columns_on_two_loops_of_three`, `interleaved_faster_by_5_percent`, `within_1_percent`, `…_within_1_5_times`) are published for comparison with the first round only: they decide nothing; the verdict is read from the noise (`dec_130`, `noise`, `gap`). Apart: Q-ECS1's `margin`, `within_margin`, `noise_against_the_margin` and `library_faster_beyond_the_noise_and_the_margin` follow the margins set for the run (0 by default), not the first round's (its `first_round_margin` fields do)";
+const FIRST_ROUND_THRESHOLDS: &str = "DEC-130: the fields read against a relative threshold of the first round (`within…`, `…_within_…`, `…first_round_margin…`, `meets_the_rule`, `smallest_fraction_meeting_the_rule`, `reaches_90_percent`, `q_ecs5_smallest_least_batch_at_90_percent_of_the_largest`, `…_at_least_1_3_times_faster…`, `noise_against_1_3_times`, `loops_where_three_columns_are_1_3_times_faster_at_the_largest_size`, `of_them_out_of_the_noise`, `three_columns_on_two_loops_of_three`, `interleaved_faster_by_5_percent`, `within_1_percent`, `…_within_1_5_times`) are published for comparison with the first round only: they decide nothing; the verdict is read from the noise (`dec_130`, `noise`, `gap`)";
+
+/// Q-ECS1 alone: its fields read against the margins set for the run, not the first round's.
+const Q_ECS1_RUN_MARGIN_FIELDS: &str = "`margin`, `within_margin`, `noise_against_the_margin` and `library_faster_beyond_the_noise_and_the_margin` follow the margins set for the run (0 by default), not the first round's (its `first_round_margin` fields do): they do not compare with the first round";
 
 /// A7 at `n` on `k` threads, beside T1: what the threads made at each pass cost per pass, made
 /// and posed (`scope-empty`), made without the pose (`scope-empty-unposed`), and the pose (their
@@ -1803,8 +1809,8 @@ mod tests {
                 .map(Vec::len),
             Some(2)
         );
-        // A3 measured too: the fractions unbeaten on all four loads are read (all equal here
-        // but A4 at 1/4, beaten beyond the noise).
+        // A3 measured too: the fractions unbeaten on all four loads are read (1/4 beaten
+        // beyond the noise on A1, A2 and A4).
         for label in ["0.125", "0.25", "0.5"] {
             cases.push(case(
                 &format!("A3{label}"),

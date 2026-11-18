@@ -116,7 +116,6 @@ impl<T: Copy> SegmentedColumn<T> {
             versions: &mut self.chunks,
             rows_per_chunk: 1usize << self.chunk_shift,
             per: chunks_per_part.max(1),
-            next_chunk: 0,
         }
     }
 
@@ -141,24 +140,15 @@ pub struct Part<'a, T> {
     middle: &'a mut [Vec<T>],
     last: &'a mut [T],
     pub versions: &'a mut [ChunkVersions],
-    /// The rank of its first chunk in the column.
-    pub first_chunk: usize,
 }
 
 impl<'a, T> Part<'a, T> {
-    /// Its runs of rows in order, each starting on a chunk; the versions of its chunks; the
-    /// rank of its first chunk.
-    pub fn split(
-        self,
-    ) -> (
-        impl Iterator<Item = &'a mut [T]>,
-        &'a mut [ChunkVersions],
-        usize,
-    ) {
+    /// Its runs of rows in order, each starting on a chunk; the versions of its chunks.
+    pub fn split(self) -> (impl Iterator<Item = &'a mut [T]>, &'a mut [ChunkVersions]) {
         let runs = std::iter::once(self.first)
             .chain(self.middle.iter_mut().map(Vec::as_mut_slice))
             .chain(std::iter::once(self.last));
-        (runs, self.versions, self.first_chunk)
+        (runs, self.versions)
     }
 }
 
@@ -171,7 +161,6 @@ pub struct Cuts<'a, T> {
     versions: &'a mut [ChunkVersions],
     rows_per_chunk: usize,
     per: usize,
-    next_chunk: usize,
 }
 
 impl<'a, T> Iterator for Cuts<'a, T> {
@@ -184,8 +173,6 @@ impl<'a, T> Iterator for Cuts<'a, T> {
         let count = self.per.min(self.versions.len());
         let (versions, others) = std::mem::take(&mut self.versions).split_at_mut(count);
         self.versions = others;
-        let first_chunk = self.next_chunk;
-        self.next_chunk += count;
         // The rows of `count` chunks (fewer in the last chunk of the column: its slices end).
         let mut need = count * self.rows_per_chunk;
         let taken = need.min(self.pending.len());
@@ -216,7 +203,6 @@ impl<'a, T> Iterator for Cuts<'a, T> {
             middle,
             last,
             versions,
-            first_chunk,
         })
     }
 }
@@ -425,7 +411,7 @@ pub fn integrate_part(
     dt: f32,
     version: u64,
 ) -> bool {
-    let (runs, versions, _) = part.split();
+    let (runs, versions) = part.split();
     let mut versions = versions.iter_mut();
     let mut velocities = velocities.chunks();
     for run in runs {
@@ -543,8 +529,8 @@ mod tests {
             let mut written = Vec::new();
             let mut next = 0;
             for part in column.cut(per) {
-                let (runs, versions, first) = part.split();
-                assert_eq!(first, next);
+                let (runs, versions) = part.split();
+                let first = next;
                 let chunks = versions.len();
                 assert!(chunks <= per);
                 next += chunks;
