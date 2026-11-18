@@ -725,7 +725,7 @@ mod tests {
         assert_eq!(into, [12, 10, 13, 11]);
         laid_out(&from, &[1, 1], &mut into);
         assert_eq!(into, [11, 11]);
-        // Laid out again within its capacity: the storage kept, never grown.
+        // Laid out again within its capacity: never grown.
         assert_eq!(into.capacity(), 8);
     }
 
