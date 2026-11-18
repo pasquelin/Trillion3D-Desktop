@@ -623,14 +623,6 @@ mod tests {
             windows
         };
         for threads in [1, 3] {
-            // The counter is on: the threads a scope makes at three threads allocate.
-            if threads > 1 {
-                let witness = count("overhead/scope-empty", threads);
-                assert!(
-                    !witness.is_empty() && witness.iter().all(|w| w.0 > 0),
-                    "no allocation counted where std's scope allocates: {witness:?}"
-                );
-            }
             for (form, witness) in WITNESS_OF {
                 // Every window of the form is every window of its witness. Std's channels,
                 // which carry the dispatch of the workers, allocate a few times now and then
@@ -642,6 +634,14 @@ mod tests {
                 let mut seen = Vec::new();
                 let held = (0..ATTEMPTS).any(|_| {
                     let (got, expected) = (count(form, threads), count(witness, threads));
+                    // The counter is on: the threads a scope makes, at more than one thread,
+                    // allocate in every window.
+                    if threads > 1 && witness == "overhead/scope-empty" {
+                        assert!(
+                            !expected.is_empty() && expected.iter().all(|w| w.0 > 0),
+                            "no allocation counted where std's scope allocates: {expected:?}"
+                        );
+                    }
                     let first = expected.first().copied();
                     let steady =
                         first.is_some() && got.iter().chain(&expected).all(|w| Some(*w) == first);

@@ -569,8 +569,8 @@ sans connaître les blocs.
   et crée ses entités dans le même ordre, celui du tirage ; le test
   `part_a::tests::a8_fills_every_candidate_with_the_same_rows_in_the_same_order` vérifie, rang
   par rang, que l'entité de chaque rang porte la même position, la même vitesse et la même
-  santé dans les cinq, et qu'elle est
-  à la ligne de son rang dans T0 et T1. (2) Les façons de remplir diffèrent (copie pour T0,
+  santé dans les cinq, et qu'elle est à la ligne de son rang dans T0 et T1. (2) Les façons de
+  remplir diffèrent (copie pour T0,
   réserve puis création une par une pour T1 et T1-B, `spawn_batch` pour `bevy_ecs` et `hecs`,
   chacune la meilleure qu'elle offre, toutes réservées une fois, exactement) : c'est la
   méthode, pas l'ordre. (3) La mémoire d'avant est lue après le tirage et avant tout
@@ -601,15 +601,18 @@ sans connaître les blocs.
   vérifie que chaque forme alloue exactement ce qu'alloue son témoin (`scope-empty` ou
   `workers-empty`), à 1 et à 3 threads. Chaque compte garde **chaque** fenêtre de 8 passes,
   5 fenêtres après 3 passes d'échauffement : toutes les fenêtres de la forme et de son témoin
-  doivent être égales. Une allocation de la forme qui revient au moins une fois toutes les 40
-  passes fait donc échouer le test (vérifié : une allocation ajoutée exprès toutes les 20
-  passes de `t1/scope` le fait échouer). Le test échoue aussi si un compte manque, ou si
-  `scope-empty` à 3 threads ne compte rien (le compteur serait éteint). Les files de la
-  bibliothèque standard, qui portent l'envoi aux workers, allouent 2 ou 3 fois de temps en
-  temps quand la machine est chargée (vu avec douze tests lancés ensemble, dans la forme
-  comme dans son témoin) : une forme et son témoin sont alors recomptés, 5 fois au plus,
-  jusqu'à un compte stable des deux. Chaque forme est comptée seule dans le processus.
-  Pourquoi seule : créer un thread
+  doivent être égales. Le test échoue aussi si un compte manque, ou si `scope-empty` à 3
+  threads ne compte rien (le compteur serait éteint). Les files de la bibliothèque standard,
+  qui portent l'envoi aux workers, allouent 2 ou 3 fois de temps en temps quand la machine
+  est chargée (vu avec douze tests lancés ensemble, dans la forme comme dans son témoin) : une
+  forme et son témoin sont alors recomptés, 5 fois au plus, jusqu'à un compte stable des
+  deux. **Ce que le test attrape** : une allocation régulière de la forme, qui revient au
+  moins une fois toutes les 40 passes après l'échauffement, est dans chacune des cinq
+  tentatives et fait échouer le test (vérifié : une allocation ajoutée exprès toutes les 20
+  passes de `t1/scope` le fait échouer). Une allocation de la forme qui dépend du moment
+  (de l'ordre où les threads tournent) pourrait passer, si une seule des cinq tentatives
+  tombe stable : un cas rare, noté, et le test reste tel quel. Chaque forme est comptée seule
+  dans le processus. Pourquoi seule : créer un thread
   alloue un peu plus quand d'autres threads vivent dans le processus (vu : 9 à 11 allocations
   par passe au lieu de 7 avec neuf threads au repos à côté, quelle que soit la forme) ; dans
   un lancement, toutes les formes d'un groupe vivent ensemble et paient ce surplus de la même

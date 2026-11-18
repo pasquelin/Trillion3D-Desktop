@@ -1759,8 +1759,8 @@ mod tests {
 
     /// A8 fills every candidate with the same drawn rows in the same order (the order of
     /// creation): the entity of each rank carries the same position, velocity and health in all
-    /// five, and in T0 and
-    /// T1 it sits at the row of its rank. No order of filling favours one of them.
+    /// five, and in T0 and T1 it sits at the row of its rank. No order of filling favours one
+    /// of them.
     #[test]
     fn a8_fills_every_candidate_with_the_same_rows_in_the_same_order() {
         let pop = Population::draw(1000, 1, "A8");
@@ -1815,11 +1815,16 @@ mod tests {
                 *hecs.get::<&Health>(e).ok()?,
             ))
         };
+        // Every candidate holds the whole population, no more.
+        assert_eq!(t0.positions.len(), pop.len());
+        assert_eq!(t1_handles.len(), pop.len());
+        assert_eq!(t1b_handles.len(), pop.len());
+        assert_eq!(bevy_entities.len(), pop.len());
+        assert_eq!(hecs_entities.len(), pop.len());
         for (i, &h) in t1_handles.iter().enumerate() {
             let got = [in_t0(i), in_t1(i), in_t1b(i), in_bevy(i), in_hecs(i)];
             assert!(got.iter().all(|g| *g == want(i)), "rank {i}: {got:?}");
             assert_eq!(t1.locate(h).map(|(_, row)| row), Some(i));
         }
-        assert_eq!(t1_handles.len(), pop.len());
     }
 }

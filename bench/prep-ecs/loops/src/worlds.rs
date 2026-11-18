@@ -66,7 +66,8 @@ pub fn chunk_layout(rule: ChunkRule, shape: Shape, with_mass: bool) -> Result<Ch
         .and_then(|c| ps.columns.get(c))
         .ok_or("the chunk layout: no column")?;
     Ok(ChunkLayout {
-        rows_per_chunk: rule.target_bytes.map(|_| column.rows_per_chunk()),
+        // A column without chunks is one `Vec` that grows: no rows per chunk.
+        rows_per_chunk: (column.shift() != t1::CONTIGUOUS_SHIFT).then(|| column.rows_per_chunk()),
         row_bytes: w.row_bytes(a).ok_or("the chunk layout: no archetype")?,
     })
 }
