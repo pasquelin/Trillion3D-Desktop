@@ -56,6 +56,9 @@ pub fn summary(sorted: &[f64]) -> Value {
     })
 }
 
+/// A share in percent is at most the whole.
+pub const WHOLE_PERCENT: usize = 100;
+
 /// The mean of the lowest `kept_percent` % of sorted durations (the count kept rounded up, one
 /// at least when there is any): the mean less the rare long calls a preemption makes, which a
 /// mean of every call takes in whole. The median cannot stand for it on a cheap call: it moves
@@ -63,8 +66,8 @@ pub fn summary(sorted: &[f64]) -> Value {
 pub fn lowest_mean(sorted: &[u64], kept_percent: usize) -> f64 {
     let kept = sorted
         .len()
-        .saturating_mul(kept_percent.min(100))
-        .div_ceil(100);
+        .saturating_mul(kept_percent.min(WHOLE_PERCENT))
+        .div_ceil(WHOLE_PERCENT);
     match sorted.get(..kept) {
         Some(lowest) if !lowest.is_empty() => {
             lowest.iter().map(|&x| x as f64).sum::<f64>() / lowest.len() as f64

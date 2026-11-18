@@ -307,26 +307,26 @@ ramène le temps à 152 octets.
   elle que lit Q-W4. Les portes de coût de Q-W3 lisent la moyenne des
   `T3DD_PREP_FRAME_B_KEPT_PERCENT` (99) % d'appels les moins chers, moins la même moyenne des
   paires vides (`waker_cost_lowest_mean_less_clock_ns`), la moyenne de tous les appels
-  publiée à côté (voir « Comment le banc lit chaque règle », Q-W3). Le pas de l'horloge est relevé, le plus petit écart non nul
-  des paires vides (`clock_tick_ns`). Une moyenne moins l'horloge à zéro ou en dessous (un
-  appel qui ne coûte pas plus qu'une paire vide) est dite « sous la résolution de
-  l'horloge ». Conducteur endormi, la fenêtre chronométrée ne contient que l'appel ; la
+  publiée à côté (voir « Comment le banc lit chaque règle », Q-W3). Le pas de l'horloge est
+  relevé, le plus petit écart non nul des paires vides (`clock_tick_ns`). Une moyenne moins
+  l'horloge à zéro ou en dessous (un appel qui ne coûte pas plus qu'une paire vide) est dite
+  « sous la résolution de l'horloge ». Conducteur endormi, la fenêtre chronométrée ne contient que l'appel ; la
   latence part de l'heure écrite juste avant l'écriture du numéro du réveil (deux écritures
   et une lecture d'horloge de plus, moins de 0,1 µs).
 - **Statistique.** Retards et latences : p50, p90, p99, p99,9, maximum, moyenne, quartiles,
   sur tous les échantillons (rangs voisins interpolés, comme `prep-maths`) ; jamais le
   meilleur essai. Les échantillons bruts vont dans le dossier brut. Partie D :
   `T3DD_PREP_FRAME_D_SAMPLES` (21) échantillons d'au moins `T3DD_PREP_FRAME_D_SAMPLE_MS`
-  (20 ms) au rythme de l'échauffement, répartis en `T3DD_PREP_FRAME_D_RUNS` (3) tours ; chaque tour reprend un
-  échauffement de `T3DD_PREP_FRAME_D_WARMUP_MS` (100 ms), par lots de passes qui doublent
-  depuis une. Le rythme **le plus rapide des
+  (20 ms) au rythme de l'échauffement, répartis en `T3DD_PREP_FRAME_D_RUNS` (3) tours ;
+  chaque tour reprend un échauffement de `T3DD_PREP_FRAME_D_WARMUP_MS` (100 ms), par lots
+  de passes qui doublent depuis une. Le rythme **le plus rapide des
   `T3DD_PREP_FRAME_D_WARMUP_BATCHES_COMPARED` (3) derniers lots** fixe le nombre de passes
   d'un échantillon. Un rythme lu plus lent que celui des échantillons donnerait moins de
   passes, donc des échantillons plus courts que leurs 20 ms ; deux choses le ralentissent :
   la première passe, froide (caches, pages, prédiction des branchements), qui est dans le
   premier lot, et, sur une machine chargée, un thread préempté pendant un lot. Les lots
-  doublent : les trois derniers portent les sept huitièmes des passes de l'échauffement et
-  plus la passe froide dès qu'il y a quatre lots ; un lot ralenti par une préemption est
+  doublent : les trois derniers portent les sept huitièmes des passes de l'échauffement,
+  sans la passe froide dès qu'il y a quatre lots ; un lot ralenti par une préemption est
   battu par les deux autres. Le plus rapide ne raccourcit pas les échantillons ; il peut les
   allonger, sans fausser le temps par passe. Si une seule passe dure plus que l'échauffement,
   c'est le seul lot. La durée d'un échantillon se lit `passes_per_sample` × `ns_per_pass`,

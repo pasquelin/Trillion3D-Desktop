@@ -233,10 +233,11 @@ fn params(r: &Reader) -> Result<Params, String> {
             "part B needs mechanisms, wakes, round wakes and a channel of one at least".into(),
         );
     }
-    if !(1..=100).contains(&p.kept_percent) {
+    if !(1..=stats::WHOLE_PERCENT).contains(&p.kept_percent) {
         return Err(format!(
-            "part B: kept_percent is {}, not a share of 1 to 100 %",
-            p.kept_percent
+            "part B: kept_percent is {}, not a share of 1 to {} %",
+            p.kept_percent,
+            stats::WHOLE_PERCENT
         ));
     }
     Ok(p)

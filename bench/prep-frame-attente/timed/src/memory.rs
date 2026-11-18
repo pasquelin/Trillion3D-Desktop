@@ -390,13 +390,12 @@ pub fn run(r: &Reader) -> Result<(Value, Value), String> {
     let samples = r.whole("samples")?;
     let sample = Duration::from_millis(r.whole("sample_ms")?);
     let warmup = Duration::from_millis(r.whole("warmup_ms")?);
-    let compared =
-        usize::try_from(r.whole("warmup_batches_compared")?).map_err(|e| e.to_string())?;
+    let to_usize = |v: u64| usize::try_from(v).map_err(|e| e.to_string());
+    let compared = to_usize(r.whole("warmup_batches_compared")?)?;
     if compared == 0 {
         return Err("part D compares one warm-up batch at least".into());
     }
     let mut rng = Rng::new(r.whole("seed")?);
-    let to_usize = |v: u64| usize::try_from(v).map_err(|e| e.to_string());
     let mut out = Vec::new();
     let mut raw = Vec::new();
     for &n in &sizes {
