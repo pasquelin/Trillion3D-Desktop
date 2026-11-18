@@ -93,15 +93,15 @@ fn noise_bar(iqr_a: f64, iqr_b: f64) -> f64 {
 
 /// The noise rule (DEC-103) read on two series, `a` and `b`, each given by its median and its
 /// interquartile range and named by `names`: whether their gap is past the noise, and the block a
-/// rule publishes (`iqrs`: the two ranges by name; the bar; the gap), from one computation.
+/// rule publishes (`iqrs`: the two ranges by name; the bar; the gap). The answer is
+/// [`past_noise`]'s, the one comparison of the gap with the bar.
 fn noise_read(a: (f64, f64), b: (f64, f64), names: [&str; 2], iqrs: &str) -> (bool, Value) {
-    let (gap, bar) = ((a.0 - b.0).abs(), noise_bar(a.1, b.1));
     let block = json!({
         iqrs: { names[0]: a.1, names[1]: b.1 },
-        "twice_the_larger_iqr": bar,
-        "gap": gap,
+        "twice_the_larger_iqr": noise_bar(a.1, b.1),
+        "gap": (a.0 - b.0).abs(),
     });
-    (gap > bar, block)
+    (past_noise(a.0, b.0, a.1, b.1), block)
 }
 
 /// Whether `a` and `b` are apart by more than the noise of their series ([`noise_bar`]).
