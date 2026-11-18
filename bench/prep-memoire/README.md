@@ -108,11 +108,16 @@ tourne en plus, à 1 et 8 threads, dans un lancement à part (`counting-a1`), le
 système, mimalloc 3 et les trois compteurs de la partie E : Q-E compare ces lancements-là. Le
 paramètre `set` des cas de A (`allocators` ou `counting`) les distingue.
 
-A6 et l'initialisation de l'allocateur : mimalloc (2 et 3) s'initialise dans un constructeur
-qui tourne avant `main` ; jemalloc et snmalloc s'initialisent à leur premier appel, donc dans
-le temps de la première allocation. `start_to_main_us` (du lancement du processus, lu par
-`proc_pidinfo` à la microseconde, à l'entrée de `main`, par l'horloge du système) contient le
-premier ; `first_small_allocation_us` contient le second. Les deux se lisent ensemble.
+A6 et l'initialisation de l'allocateur (corrigé après le constat ME-4 de l'audit du
+2026-11-18) : mimalloc (2 et 3) s'initialise dans un constructeur qui tourne avant `main` ;
+jemalloc et snmalloc s'initialisent à leur premier appel, et ce premier appel vient du
+démarrage de Rust, **avant `main`** : relevé sur la machine de référence le 2026-11-18, en
+Rust 1.100.0, par un programme d'essai hors du dépôt dont l'allocateur global est `cap` autour de
+celui du système, 612 octets sont déjà alloués à la première ligne de `main`. Les deux
+initialisations tombent donc dans `start_to_main_us` (du lancement du processus, lu par
+`proc_pidinfo` à la microseconde, à l'entrée de `main`, par l'horloge du système), aucune dans
+`first_small_allocation_us`, qui ne compte que la première allocation que fait `main`, sur un
+allocateur déjà prêt. Les deux temps se lisent ensemble.
 
 La mémoire libérée de A5 est celle que ses blocs entiers ont allouée (constat ME-3 de l'audit du
 2026-11-18) : `T3DD_PREP_MEMOIRE_A5_BYTES` ÷ `T3DD_PREP_MEMOIRE_A5_BLOCK_BYTES` blocs, arrondi
@@ -965,7 +970,9 @@ demande.
 - **A6, « coût de la première allocation »** : celle que fait `main`, pas la première du
   processus — le démarrage de la bibliothèque standard peut allouer avant `main`, et cela ne
   se mesure pas sans s'insérer avant lui. Le temps du lancement à `main`
-  (`start_to_main_us`) contient ce qui s'y fait, dont l'initialisation de mimalloc.
+  (`start_to_main_us`) contient ce qui s'y fait, dont l'initialisation de chaque allocateur :
+  celle de mimalloc par son constructeur, celle de jemalloc et de snmalloc par la première
+  allocation du démarrage de Rust.
 - **Q-A4, la mémoire rendue « fermement »** : le banc mesure le défaut de mimalloc, comme la
   demande. D'après la lecture de mimalloc (à confirmer par A5), aucune de ses options ne la
   rendrait fermement sur macOS : `purge_decommits` (`MIMALLOC_PURGE_DECOMMITS`) vaut déjà 1

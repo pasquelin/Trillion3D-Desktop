@@ -155,9 +155,10 @@ impl Startup {
         }
         let mut r = Record::new("A6", global::ALLOCATOR, params);
         let mib = harness::mib_or_nan;
-        // From the start of the process to `main`: an allocator set up by a constructor
-        // (mimalloc) is set up there; one set up at its first call (jemalloc, snmalloc) is set up
-        // in the first allocation.
+        // From the start of the process to `main`: every allocator is set up there. One set up
+        // by a constructor (mimalloc) before `main`; one set up at its first call (jemalloc,
+        // snmalloc) by the first allocation of Rust's start-up, which comes before `main` too
+        // (README.md, « Partie A »). The first allocation `main` makes finds it ready.
         let to_main = platform::process_start()
             .and_then(|start| self.main_entered.duration_since(start).ok())
             .map_or(f64::NAN, |d| d.as_secs_f64() * 1e6);

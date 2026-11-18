@@ -3734,6 +3734,20 @@ mod tests {
     }
 
     #[test]
+    fn the_sheet_sets_every_allocator_up_before_main() {
+        // Rust's start-up allocates before `main` (612 bytes on the reference machine, README.md,
+        // « Partie A »): an allocator set up at its first call is set up there, not in the first
+        // allocation `main` times (ME-4 of the audit).
+        let sheet = include_str!("../README.md");
+        let flat = sheet.split_whitespace().collect::<Vec<_>>().join(" ");
+        assert!(!flat.contains("donc dans le temps de la première allocation"));
+        assert!(flat.contains("Les deux initialisations tombent donc dans `start_to_main_us`"));
+        let loads = include_str!("../kernels/src/main.rs");
+        assert!(!loads.contains("is set up\n        // in the first allocation"));
+        assert!(loads.contains("comes before `main` too"));
+    }
+
+    #[test]
     fn the_memory_freed_by_a5_is_what_its_whole_blocks_allocated() {
         let freed = |bytes: &str, block: &str| {
             read_params(
