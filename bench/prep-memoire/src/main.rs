@@ -268,7 +268,9 @@ const ALLOCATOR_CHANGING_VARIABLES: [&str; 29] = [
     "DYLD_INSERT_LIBRARIES",
     "DYLD_LIBRARY_PATH",
 ];
-const ALLOCATOR_CHANGING_PREFIXES: [&str; 16] = [
+/// The beginnings of the names refused, as written (case counts). The options of mimalloc are
+/// refused apart, whatever their case ([`MIMALLOC_PREFIX`]).
+const ALLOCATOR_CHANGING_PREFIXES: [&str; 15] = [
     "AARCH64_APPLE_DARWIN_",
     "CC_",
     "CXX_",
@@ -284,12 +286,11 @@ const ALLOCATOR_CHANGING_PREFIXES: [&str; 16] = [
     "HOST_",
     "CMAKE_",
     "JEMALLOC_",
-    MIMALLOC_PREFIX,
     "SNMALLOC_",
     "Malloc",
 ];
-/// The options of mimalloc: refused whatever their case too, since mimalloc reads their names
-/// so (`_mi_strnicmp` in `prim.c` of the copy `libmimalloc-sys` 0.1.49 embeds), and
+/// The options of mimalloc: refused whatever their case, apart from
+/// [`ALLOCATOR_CHANGING_PREFIXES`], since mimalloc reads their names so (`_mi_strnicmp` in `prim.c` of the copy `libmimalloc-sys` 0.1.49 embeds), and
 /// `mimalloc_purge_delay=0` would change every launch.
 const MIMALLOC_PREFIX: &str = "MIMALLOC_";
 
