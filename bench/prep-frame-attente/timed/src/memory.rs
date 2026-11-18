@@ -237,28 +237,24 @@ fn warm_up(
         batch *= 2;
     }
     // The fastest pace of the last batches that lasted at least `floor`, and more than zero.
-    let fastest = |floor: Duration| {
+    let fastest = |floor: Duration, under_least_batch| {
         let floor = floor.max(Duration::from_nanos(1));
         batches
             .iter()
             .rev()
             .take(compared)
             .filter(|&&(took, _)| took >= floor)
-            .map(|&(took, count)| (took.as_secs_f64() / count as f64, took))
-            .reduce(|a, b| if b.0 < a.0 { b } else { a })
+            .map(|&(took, count)| Pace {
+                per_pass: took.as_secs_f64() / count as f64,
+                batch: took,
+                under_least_batch,
+            })
+            .reduce(|a, b| if b.per_pass < a.per_pass { b } else { a })
     };
-    let pace = |under_least_batch| {
-        move |(per_pass, batch)| Pace {
-            per_pass,
-            batch,
-            under_least_batch,
-        }
-    };
-    fastest(least_batch)
-        .map(pace(false))
+    fastest(least_batch, false)
         // None lasted `least_batch`: the fastest that lasted more than zero, which the last batch
         // did; marked, so the result says so.
-        .or_else(|| fastest(Duration::ZERO).map(pace(true)))
+        .or_else(|| fastest(Duration::ZERO, true))
 }
 
 /// The passes of a sample at the pace of `per_pass` seconds, which [`warm_up`] never gives at
@@ -325,8 +321,8 @@ fn timed<C: Send>(
             start.elapsed()
         };
         // The fastest pace of the last batches of the warm-up sets the passes of a sample.
-        let pace = warm_up(plan.warmup, (plan.compared, plan.least_batch), &mut passes);
-        let Some(pace) = pace else {
+        let Some(pace) = warm_up(plan.warmup, (plan.compared, plan.least_batch), &mut passes)
+        else {
             quit.store(true, Ordering::Release);
             return Err("part D: a warm-up of zero gives no pace".to_owned());
         };
@@ -698,11 +694,11 @@ mod tests {
                 let stop = if count == stop_in { 90 } else { 0 };
                 Duration::from_micros(count) + Duration::from_millis(stop)
             };
-            let per_pass = paced(Duration::from_millis(100), (3, TEST_LEAST_BATCH), stopped);
-            assert_eq!(per_pass, 1e-6, "stop in {stop_in}");
-            // The batch that set it lasted the least batch: not the fallback.
             let pace = warm_up(Duration::from_millis(100), (3, TEST_LEAST_BATCH), stopped);
-            assert_eq!(pace.map(|p| p.under_least_batch), Some(false));
+            // The batch that set it lasted the least batch: not the fallback.
+            let read = pace.map(|p| (p.per_pass, p.under_least_batch));
+            assert_eq!(read, Some((1e-6, false)), "stop in {stop_in}");
+            let per_pass = pace.map_or(f64::NAN, |p| p.per_pass);
             let passes = passes_to_last(Duration::from_millis(20), per_pass);
             assert!((20_000..=20_001).contains(&passes), "{stop_in}: {passes}");
         }
