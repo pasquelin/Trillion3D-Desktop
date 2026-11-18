@@ -517,10 +517,12 @@ le lit. Une mesure refuse des réglages sans n = 200 et 1 000 ou sans 12 product
 D1 « boucle large » (16 multiplications-additions par élément) ; D2 « graphe de frame » (D1,
 puis deux passes indépendantes qui lisent son résultat) ; D3 « petites tâches » (200 tâches
 vides par frame en 8 chaînes de 25) ; D4 « repos entre frames » (D2 avec 8 ms de pause entre
-frames). 1 000 frames après 100 d'échauffement ; 1, 2, 4, 8 et 12 threads. L'échauffement de
-`chili` compte en plus, avant ses frames, jusqu'à `D_POSE_PASSES` frames de D1 non
-chronométrées, les passes qui posent la classe sur ses threads (voir « Équité »), et pour
-chaque pool deux frames de D1 de relecture de la classe, avant et après. Les candidates
+frames). 1 000 frames après 100 d'échauffement ; 1, 2, 4, 8 et 12 threads. Avant les frames,
+hors mesure, s'ajoutent : pour `chili`, jusqu'à `D_POSE_PASSES` frames de D1, les passes qui
+posent la classe sur ses threads (voir « Équité ») ; pour `rayon-core`, l'attente
+`D_SETTLE_MS` ; pour chaque pool, une frame de D1 de relecture de la classe. Après les frames
+mesurées, hors de l'échauffement, chaque pool fait encore une frame de D1 de relecture. Les
+candidates
 et leurs nombres de threads tournent dans un ordre tiré de la graine `ORDER_SEED` ; les
 charges d'une candidate, dans l'ordre demandé.
 
@@ -845,7 +847,7 @@ effectifs et ceux qui ont été posés (`bench_settings`). Ceux de `bench-runner
 | `D_CHUNKS` | 1024 | 64 | morceaux |
 | `D_SHAPE` | `256,16,1,8,25` | idem | éléments par morceau, multiplications-additions par élément, morceaux par feuille, chaînes, tâches par chaîne |
 | `D_FRAMES` | 1000 | 20 | frames gardées |
-| `D_WARMUP_FRAMES` | 100 | 3 | frames d'échauffement (celui de `chili` compte en plus jusqu'à `D_POSE_PASSES` frames de D1 non chronométrées, ses passes de pose) |
+| `D_WARMUP_FRAMES` | 100 | 3 | frames d'échauffement (s'y ajoutent, hors mesure : pour `chili`, jusqu'à `D_POSE_PASSES` frames de D1, ses passes de pose ; pour `rayon-core`, `D_SETTLE_MS` ; la relecture de classe d'avant les frames ; celle d'après vient après les frames mesurées) |
 | `D_SETTLE_MS` | 100 | 100 | ms d'attente, hors mesure, après le démarrage d'un pool de `rayon-core` et avant ses frames, pool sans travail, pour que chaque thread s'endorme une fois et fasse son verrou et sa condition (voir « Pièges connus ») ; 0 : pas d'attente |
 | `D_POSE_PASSES` | 100 | 100 | frames de D1 au plus, hors mesure, pour que chaque thread du pool de `chili` pose la classe interactive (une feuille la pose une fois sur son thread) ; elles s'arrêtent dès que tous l'ont posée |
 | `D_PAUSE_MS` | 8 | 8 | pause entre deux frames de D4 |
@@ -926,7 +928,7 @@ Estimée à l'écriture, pas mesurée (un essai à blanc ne dure qu'environ une 
 | B | environ 11 min (27 cas d'environ 20 s et 9 de quelques secondes, à 50 µs ; rafales 45 s) |
 | B4 | quelques secondes (120 lancements du programme mesuré : 30 démarrages × 2 nombres d'allers et retours × 2 états de la machine, et la charge) |
 | C | environ 15 s (le pas de l'horloge et le coût de ses lectures dans chaque thread : moins d'une milliseconde chacun) |
-| D | environ 3 min (D4 : 1 100 frames avec 8 ms de pause par candidate et par nombre de threads ; les passes de pose de `chili`, jusqu'à 100 frames de D1 par nombre de threads, et les relectures de classe, quelques millisecondes chacune ; l'attente `D_SETTLE_MS` de chaque pool de `rayon-core`, 100 ms, dix pools) |
+| D | environ 3 min (D4 : 1 100 frames avec 8 ms de pause par candidate et par nombre de threads ; les passes de pose de `chili`, jusqu'à 100 frames de D1 par nombre de threads, et la relecture de classe d'avant les frames, quelques millisecondes ; l'attente `D_SETTLE_MS` de chaque pool de `rayon-core`, 100 ms, dix pools ; après les frames, la relecture de classe de chaque pool, quelques millisecondes) |
 | E | 1 s |
 | F | environ 2 à 3 min |
 | pauses entre parties | 70 s |
