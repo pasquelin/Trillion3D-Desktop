@@ -77,8 +77,9 @@ pub struct ChunkRule {
     pub min_rows: usize,
     pub max_rows: usize,
     /// Empty chunks a column keeps for later, so that a population going back and forth over
-    /// a chunk's edge allocates nothing; once [`World::keep_emptied_chunks`] is called, every
-    /// emptied chunk is kept.
+    /// a chunk's edge allocates nothing; `usize::MAX`: every emptied chunk is kept, without a
+    /// ceiling (the corrected forms of A4 and A5: the design gives memory back at its step
+    /// `trim` only; the bench has no `trim`, a group's world is dropped whole when it ends).
     pub spare_per_column: usize,
     /// Chunks side by side in one allocation, a power of two (the arrangement by segments of
     /// `crate::segmented`; 1 gives one allocation per chunk, the arrangement of this module).
@@ -460,11 +461,12 @@ pub trait ErasedStore: Any + Send + Sync {
     fn move_row(&mut self, from: usize, row: usize, to: usize) -> Option<()>;
     /// Drops row `row` of `archetype`, the last row taking its place.
     fn drop_row(&mut self, archetype: usize, row: usize) -> Option<()>;
-    /// Drops the rows of `archetype` named in `rows` (pairs of an archetype and a row, the rows
-    /// in decreasing order), each by a swap with the last row: none of them is ever moved.
-    fn drop_rows(&mut self, archetype: usize, rows: &[(u32, u32)]) -> Option<()>;
-    /// The empty chunks each column keeps, at most.
-    fn set_spare_limit(&mut self, limit: usize);
+    /// Drops the rows `rows` of `archetype` (in decreasing order), each by a swap with the last
+    /// row: none of them is ever moved.
+    fn drop_rows(&mut self, archetype: usize, rows: &[u32]) -> Option<()>;
+    /// The rows of the column of `archetype` counted in its chunks, and the count the column
+    /// keeps; `None` where it has no column (a check, outside the timing).
+    fn column_rows(&self, archetype: usize) -> Option<(usize, usize)>;
     /// The same store with each chunk behind a cell checked at run time (witness T1-B).
     fn into_cells(self: Box<Self>) -> Box<dyn Any + Send + Sync>;
 }
@@ -499,18 +501,20 @@ impl<T: Stored> ErasedStore for Store<T> {
         self.columns.get_mut(c)?.swap_remove(row, spare).map(|_| ())
     }
 
-    fn drop_rows(&mut self, archetype: usize, rows: &[(u32, u32)]) -> Option<()> {
+    fn drop_rows(&mut self, archetype: usize, rows: &[u32]) -> Option<()> {
         let c = self.column_index(archetype)?;
         let spare = self.spare_per_column;
         let column = self.columns.get_mut(c)?;
-        for &(_, row) in rows {
+        for &row in rows {
             column.swap_remove(row as usize, spare)?;
         }
         Some(())
     }
 
-    fn set_spare_limit(&mut self, limit: usize) {
-        self.spare_per_column = limit;
+    fn column_rows(&self, archetype: usize) -> Option<(usize, usize)> {
+        let column = self.columns.get(self.column_index(archetype)?)?;
+        let counted = column.chunks.iter().map(|c| c.rows.len()).sum();
+        Some((counted, column.len))
     }
 
     fn into_cells(self: Box<Self>) -> Box<dyn Any + Send + Sync> {
@@ -638,6 +642,8 @@ pub struct World {
     /// The plan of a grouped destruction, kept from one to the next (no allocation once it
     /// has grown): an archetype and a row per entity.
     plan: Vec<(u32, u32)>,
+    /// The rows of one archetype of the plan, kept alike: what each store drops.
+    plan_rows: Vec<u32>,
 }
 
 impl World {
@@ -652,16 +658,7 @@ impl World {
             rule,
             version: 1,
             plan: Vec::new(),
-        }
-    }
-
-    /// From now on, every chunk a column empties stays in its reserve, without a ceiling (the
-    /// design gives memory back at its step `trim` only). The bench has no `trim`: it would
-    /// never call it during the passes of a group, and a group's world is dropped whole when the
-    /// group ends.
-    pub fn keep_emptied_chunks(&mut self) {
-        for store in self.stores.iter_mut().flatten() {
-            store.set_spare_limit(usize::MAX);
+            plan_rows: Vec::new(),
         }
     }
 
@@ -848,12 +845,19 @@ impl World {
     /// is refused before anything changes.
     pub fn destroy_batch(&mut self, handles: &[Handle]) -> Option<()> {
         let mut plan = std::mem::take(&mut self.plan);
-        let done = self.destroy_planned(handles, &mut plan);
+        let mut rows = std::mem::take(&mut self.plan_rows);
+        let done = self.destroy_planned(handles, &mut plan, &mut rows);
         self.plan = plan;
+        self.plan_rows = rows;
         done
     }
 
-    fn destroy_planned(&mut self, handles: &[Handle], plan: &mut Vec<(u32, u32)>) -> Option<()> {
+    fn destroy_planned(
+        &mut self,
+        handles: &[Handle],
+        plan: &mut Vec<(u32, u32)>,
+        rows: &mut Vec<u32>,
+    ) -> Option<()> {
         plan.clear();
         for &h in handles {
             let (a, row) = self.locate(h)?;
@@ -871,10 +875,12 @@ impl World {
         }
         for run in plan.chunk_by(|x, y| x.0 == y.0) {
             let a = run.first()?.0 as usize;
+            rows.clear();
+            rows.extend(run.iter().map(|&(_, row)| row));
             for &k in &self.archetypes.get(a)?.data_keys {
-                self.stores.get_mut(k)?.as_mut()?.drop_rows(a, run)?;
+                self.stores.get_mut(k)?.as_mut()?.drop_rows(a, rows)?;
             }
-            for &(_, row) in run {
+            for &row in rows.iter() {
                 self.leave(a, row as usize)?;
             }
         }
@@ -985,6 +991,39 @@ impl World {
     /// The number of live entities.
     pub fn len(&self) -> usize {
         self.archetypes.iter().map(Archetype::len).sum()
+    }
+
+    /// What is wrong with the layout of the world, if anything (a check, outside the timing):
+    /// each entity of an archetype sits at its row in the entity table, and each column of each
+    /// store holds as many rows as its archetype has entities, counted in its chunks and kept.
+    pub fn layout_error(&self) -> Option<String> {
+        for (a, archetype) in self.archetypes.iter().enumerate() {
+            if let Some((row, h)) = archetype
+                .entities
+                .iter()
+                .enumerate()
+                .find(|&(row, &h)| self.locate(h) != Some((a, row)))
+            {
+                return Some(format!(
+                    "archetype {a}, row {row}: {h:?} is located at {:?}",
+                    self.locate(*h)
+                ));
+            }
+            for &k in &archetype.data_keys {
+                let rows = self
+                    .stores
+                    .get(k)
+                    .and_then(Option::as_ref)
+                    .and_then(|store| store.column_rows(a));
+                if rows != Some((archetype.len(), archetype.len())) {
+                    return Some(format!(
+                        "archetype {a}, {} entities: the column of key {k} holds {rows:?} rows (counted, kept)",
+                        archetype.len()
+                    ));
+                }
+            }
+        }
+        None
     }
 }
 
@@ -1466,6 +1505,8 @@ mod tests {
         assert_eq!(batch.len(), 18);
         assert!(gone.iter().all(|&h| batch.locate(h).is_none()));
         assert_eq!(healths(&one, &by_one), healths(&batch, &by_batch));
+        assert_eq!(batch.layout_error(), None);
+        assert_eq!(one.layout_error(), None);
         // A handle no longer live, or given twice, is refused, nothing changed.
         assert!(batch.destroy_batch(&[by_batch[1], by_batch[3]]).is_none());
         assert!(batch.destroy_batch(&[by_batch[1], by_batch[1]]).is_none());
@@ -1480,16 +1521,38 @@ mod tests {
                 .all(|h| gone.iter().any(|g| g.index == h.index))
         );
         assert!(again.iter().all(|h| h.generation == 1));
+        assert_eq!(batch.layout_error(), None);
         // Slices of different lengths are refused.
         let columns = (&ps[..2], &vs[..1], &hs_values[..2]);
         assert!(batch.create_batch(columns, 0, &mut again).is_none());
+        // A layout broken behind the world's back is seen: an entity out of its row, then a
+        // column one row short.
+        let mut broken = world(Some(64));
+        let columns = (ps.as_slice(), vs.as_slice(), hs_values.as_slice());
+        let mut made = Vec::new();
+        assert!(broken.create_batch(columns, 0, &mut made).is_some());
+        broken.archetypes[0].entities.swap(0, 1);
+        assert!(broken.layout_error().is_some());
+        broken.archetypes[0].entities.swap(0, 1);
+        assert_eq!(broken.layout_error(), None);
+        let column = broken
+            .store_mut::<Health>()
+            .and_then(|s| s.columns.first_mut());
+        assert!(column.is_some_and(|c| c.swap_remove(0, 0).is_some()));
+        assert!(broken.layout_error().is_some());
     }
 
     #[test]
     fn emptied_chunks_are_kept_without_a_ceiling_and_taken_again() {
         let spare = |w: &World| w.store::<Health>().map(|s| s.columns[0].spare.len());
-        let mut w = world(Some(64));
-        w.keep_emptied_chunks();
+        let mut w = World::new(ChunkRule {
+            spare_per_column: usize::MAX,
+            ..rule(Some(64))
+        });
+        w.register::<Position>(true);
+        w.register::<Velocity>(false);
+        w.register::<Health>(true);
+        w.register::<Mass>(true);
         let hs: Vec<Handle> = (0..40)
             .filter_map(|i| w.spawn((p(i as f32), Velocity::default(), Health(1.0)), 0))
             .collect();

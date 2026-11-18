@@ -205,29 +205,38 @@ pub fn integration_cases(
         ));
     }
     for &form in forms.t1 {
-        if form == T1Form::RawSlicesSegmented && rule.target_bytes.is_none() {
-            continue;
-        }
+        // The tracking of the forms that run on T1's own world; the form arranged by segments
+        // is built on its world converted, and not at all without chunks.
+        let tracking = match form {
+            T1Form::RawSlicesSegmented => {
+                if rule.target_bytes.is_none() {
+                    continue;
+                }
+                let (w, handles) = worlds::t1(pop, shape, rule)?;
+                let archetypes = w.matching(bits);
+                let s = SegmentedWorld::from_world(w, rule.segment_blocks)
+                    .ok_or("the witness T1 could not be arranged by segments")?;
+                cases.push(case(
+                    "t1",
+                    form.name(),
+                    "reference loop over the chunks of the witness, the chunks of a column side by side in segments of a fixed capacity, each chunk a range of its segment cut by `chunks_mut`, marked at once",
+                    integrate_kernel(
+                        (s, archetypes, handles),
+                        pop,
+                        |s: &mut (SegmentedWorld, Vec<usize>, Vec<Handle>), dt| {
+                            segmented::integrate_raw(&mut s.0, &s.1, dt).is_some()
+                        },
+                        |s, i| s.0.position(*s.2.get(i)?),
+                    ),
+                ));
+                continue;
+            }
+            T1Form::RawSlices => None,
+            T1Form::TrackedSlices => Some(t1::Tracking::Slice),
+            T1Form::Rows => Some(t1::Tracking::Rows),
+        };
         let (w, handles) = worlds::t1(pop, shape, rule)?;
         let archetypes = w.matching(bits);
-        if form == T1Form::RawSlicesSegmented {
-            let s = SegmentedWorld::from_world(w, rule.segment_blocks)
-                .ok_or("the witness T1 could not be arranged by segments")?;
-            cases.push(case(
-                "t1",
-                form.name(),
-                "reference loop over the chunks of the witness, the chunks of a column side by side in segments of a fixed capacity, each chunk a range of its segment cut by `chunks_mut`, marked at once",
-                integrate_kernel(
-                    (s, archetypes, handles),
-                    pop,
-                    |s: &mut (SegmentedWorld, Vec<usize>, Vec<Handle>), dt| {
-                        segmented::integrate_raw(&mut s.0, &s.1, dt).is_some()
-                    },
-                    |s, i| s.0.position(*s.2.get(i)?),
-                ),
-            ));
-            continue;
-        }
         cases.push(case(
             "t1",
             form.name(),
@@ -236,16 +245,14 @@ pub fn integration_cases(
                 (w, archetypes, handles),
                 pop,
                 move |s: &mut (t1::World, Vec<usize>, Vec<Handle>), dt| {
-                    match form {
-                        T1Form::RawSlices => t1::integrate_raw(&mut s.0, &s.1, dt),
-                        T1Form::TrackedSlices => {
+                    match tracking {
+                        None => t1::integrate_raw(&mut s.0, &s.1, dt),
+                        Some(t1::Tracking::Slice) => {
                             t1::integrate_tracked(&mut s.0, &s.1, dt, t1::Tracking::Slice)
                         }
-                        T1Form::Rows => {
+                        Some(t1::Tracking::Rows) => {
                             t1::integrate_tracked(&mut s.0, &s.1, dt, t1::Tracking::Rows)
                         }
-                        // Built above, on its own world.
-                        T1Form::RawSlicesSegmented => None,
                     }
                     .is_some()
                 },
@@ -742,6 +749,15 @@ fn changes<S: 'static>(
 /// count of the allocations reads it (`main.rs`).
 pub const ALLOCATIONS_EXPECTED: &str = "allocations_expected_per_pass";
 
+/// `rule` with every chunk a column empties kept in its reserve, without a ceiling (second
+/// round, correction 3: the design gives memory back at its step `trim` only).
+fn keeping(rule: ChunkRule) -> ChunkRule {
+    ChunkRule {
+        spare_per_column: usize::MAX,
+        ..rule
+    }
+}
+
 /// The value of `Mass` given to the entity of rank `i`.
 fn mass_of(i: usize) -> Mass {
     Mass(1.0 + (i % 7) as f32)
@@ -771,10 +787,7 @@ pub fn change_cases(
     let case = labelled_case(&group, label);
     let mut cases = Vec::new();
     for kept in [false, true] {
-        let (mut w, handles) = worlds::t1(pop, Shape::Living, rule)?;
-        if kept {
-            w.keep_emptied_chunks();
-        }
+        let (w, handles) = worlds::t1(pop, Shape::Living, if kept { keeping(rule) } else { rule })?;
         let hs: Vec<(Handle, Mass)> = picked.iter().map(|&i| (handles[i], mass_of(i))).collect();
         let (form, how) = if kept {
             (
@@ -1031,13 +1044,12 @@ pub fn lifecycle_cases(
         config: json!({ "shape": Shape::Living.name(), "created_and_destroyed_per_pass": churn }),
     };
     let mut cases = Vec::new();
-    let mut case =
-        |candidate: &'static str, form: &str, how: &'static str, kernel: Box<dyn Kernel>| {
-            cases.push(group.case(candidate, form.to_owned(), how, kernel));
-        };
+    let case = |candidate: &'static str, form: &str, how: &'static str, kernel: Box<dyn Kernel>| {
+        group.case(candidate, form.to_owned(), how, kernel)
+    };
     {
         let (w, handles) = worlds::t1(pop, Shape::Living, rule)?;
-        case(
+        cases.push(case(
             "t1",
             "one-by-one",
             "reference loop: `spawn` per entity (the witness has no batch creation), `despawn` per entity",
@@ -1077,13 +1089,12 @@ pub fn lifecycle_cases(
                 &picks,
                 n,
             ),
-        );
+        ));
     }
     {
-        let (mut w, handles) = worlds::t1(pop, Shape::Living, rule)?;
-        w.keep_emptied_chunks();
+        let (w, handles) = worlds::t1(pop, Shape::Living, keeping(rule))?;
         let gone: Vec<Handle> = Vec::with_capacity(churn);
-        case(
+        let mut made = case(
             "t1",
             "batch",
             "reference loop (second round, correction 3): creation by batch (the handles taken in order in one pass over the entity table, then each store pushes its rows at once); the entities to destroy drawn as in the other forms, then destroyed grouped by store (the rows placed and sorted from the last, each store drops them by swaps that never move one still to drop); every chunk a column empties kept in its reserve, without a ceiling",
@@ -1108,14 +1119,26 @@ pub fn lifecycle_cases(
                 |s: &(t1::World, Vec<Handle>, Vec<Handle>)| {
                     let alive = s.1.iter().filter(|&&h| s.0.locate(h).is_some()).count();
                     let dead = s.2.iter().all(|&h| s.0.locate(h).is_none());
-                    if alive == s.1.len() && s.0.len() == alive && dead {
-                        Ok(alive)
-                    } else {
-                        Err(format!(
+                    if alive != s.1.len() || s.0.len() != alive || !dead {
+                        return Err(format!(
                             "{alive} of {} handles alive, {} entities, the last destroyed all dead: {dead}",
                             s.1.len(),
                             s.0.len()
-                        ))
+                        ));
+                    }
+                    // Each live handle at the row of its archetype the entity table gives, each
+                    // entity of an archetype where the table puts it, and each column of each
+                    // store as long as its archetype.
+                    if let Some(&h) = s.1.iter().find(|&&h| {
+                        s.0.locate(h).is_none_or(|(a, row)| {
+                            s.0.archetypes.get(a).and_then(|x| x.entities.get(row)) != Some(&h)
+                        })
+                    }) {
+                        return Err(format!("{h:?} is not at the row the entity table gives"));
+                    }
+                    match s.0.layout_error() {
+                        None => Ok(alive),
+                        Some(wrong) => Err(wrong),
                     }
                 },
                 &fresh,
@@ -1123,6 +1146,9 @@ pub fn lifecycle_cases(
                 n,
             ),
         );
+        // The corrected form of T1 must allocate nothing in steady state.
+        made.config[ALLOCATIONS_EXPECTED] = json!(0);
+        cases.push(made);
     }
     for batch in [false, true] {
         let (form, how) = if batch {
@@ -1134,7 +1160,7 @@ pub fn lifecycle_cases(
             )
         };
         let (w, entities) = worlds::bevy(pop, Shape::Living)?;
-        case(
+        cases.push(case(
             "bevy_ecs",
             form,
             how,
@@ -1175,9 +1201,9 @@ pub fn lifecycle_cases(
                 &picks,
                 n,
             ),
-        );
+        ));
         let (w, entities) = worlds::hecs(pop, Shape::Living)?;
-        case(
+        cases.push(case(
             "hecs",
             form,
             how,
@@ -1219,13 +1245,7 @@ pub fn lifecycle_cases(
                 &picks,
                 n,
             ),
-        );
-    }
-    // The corrected form of T1 must allocate nothing in steady state.
-    for made in &mut cases {
-        if made.candidate == "t1" && made.form == "batch" {
-            made.config[ALLOCATIONS_EXPECTED] = json!(0);
-        }
+        ));
     }
     Ok(cases)
 }
