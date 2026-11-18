@@ -470,6 +470,19 @@ fn coherent(p: &Params) -> Result<(), Stop> {
             )));
         }
     }
+    // And every consumer, on its share of the items taken (they take them as they come: the
+    // share is what each takes on average).
+    if p.has_part("C") {
+        let consumers = p.whole("C_CONSUMERS").max(1);
+        let share = p.whole("C_ITEMS") / consumers;
+        let packet_ops = p.whole("C_PACKET_OPS");
+        if packet_ops > share {
+            return Err(Stop::Usage(format!(
+                "{PREFIX}C_PACKET_OPS must be at most the share of a consumer of C2 and C3: {share} items at {consumers} consumers and {PREFIX}C_ITEMS = {}, not {packet_ops}",
+                p.whole("C_ITEMS")
+            )));
+        }
+    }
     if p.wholes("E_READS").len() != 2 {
         return Err(Stop::Usage(format!(
             "{PREFIX}E_READS: two numbers are expected (reads kept, reads of warm-up)"
@@ -599,6 +612,15 @@ mod tests {
         assert!(with(&[("C_PACKET_OPS", "1000")], true).is_ok());
         assert!(usage(with(&[("C_PACKET_OPS", "100001")], false)));
         assert!(with(&[("PARTS", "A,B"), ("C_PACKET_OPS", "1001")], true).is_ok());
+        // Longer than a consumer's share: one producer leaves each producer 12 000 items, but 8
+        // consumers take 1 500 each.
+        let one_producer = |ops: &str| with(&[("C_PRODUCERS", "1"), ("C_PACKET_OPS", ops)], true);
+        assert!(usage(one_producer("1501")));
+        assert!(one_producer("1500").is_ok());
+        assert!(usage(with(
+            &[("C_CONSUMERS", "16"), ("C_PACKET_OPS", "751")],
+            true
+        )));
         // Without part C, its frames are not checked.
         assert!(with(&[("PARTS", "A,B"), ("C_FRAMES", "31")], true).is_ok());
         assert!(usage(with(
