@@ -565,10 +565,11 @@ fn median(values: &mut [f64]) -> f64 {
 }
 
 /// Probes that find the step of the clock, and the changes each one times: constants of the
-/// probe (README.md, « Restent des constantes »). A thousand probes give a median that a few
-/// interrupted ones do not move; thirty changes are a whole number of the three ticks in which a
-/// clock of 24 MHz counts a whole number of nanoseconds (125 ns), so that the mean of a probe
-/// that sees every tick is exactly the step there, and the whole probe lasts a few milliseconds.
+/// probe (README.md, « Restent des constantes »), on which what it gives hangs no further than
+/// this, whatever the clock. Each gap counts as the ticks it holds ([`ticks_in`]), so the mean
+/// of a probe, a span in whole nanoseconds over at least thirty ticks, is right to within 1/30
+/// ns; thirty makes it exact at 24 MHz, where three ticks are 125 whole nanoseconds. A thousand
+/// probes give a median that a few interrupted ones do not move, in a few milliseconds.
 const CLOCK_PROBES: usize = 1000;
 const CLOCK_SPAN_STEPS: u32 = 30;
 
