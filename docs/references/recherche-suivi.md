@@ -34,7 +34,7 @@ Dès lors, la relecture de conformité refuse tout design qui l'ignore.
 | 2 | `etude-brevets-rendu.md` | brevets des études GPU, affichage, matières et ombres (génération d'images, reprojection, ombres à pages, peau, cheveux, transparence, tirage de lumières) | P2, P3, P3c, P10 | verrouillée (DEC-166, DEC-167); brevets « non tranchés » à finir |
 | 3 | `etude-assets-streaming.md` | `assets-registre-et-cook.md`, `assets-chargement-et-streaming.md`, `texturing-virtuel.md` ; compression des textures, entrées-sorties | P4 | verrouillée (DEC-167); brevets « non tranchés » à finir |
 | 3 | `etude-physique.md` | `physique.md` ; personnage, véhicules, destruction, tissu, fluides | P5 | écrite, décisions DEC-174 à DEC-176 ; à verrouiller ; brevets à faire relire |
-| 3 | `etude-animation.md` | `animation.md` ; motion matching, cinématique inverse, visages | P6b | écrite, questions à trancher ; brevets à faire relire |
+| 3 | `etude-animation.md` | `animation.md` ; motion matching, cinématique inverse, visages | P6b | écrite, décisions DEC-178 à DEC-180 ; à verrouiller ; brevets à faire relire |
 | 3 | `etude-audio.md` | `audio.md` ; son spatial, propagation, mixage | P6b | à lancer |
 | 3 | `etude-interface-jeu.md` | `interface-en-jeu.md` ; texte, mise en page, accessibilité | P6b | à lancer |
 | 4 | `etude-pnj-navigation.md` | PNJ et IA de jeu, perception, navigation, foules (O-3) | P6d | verrouillée (DEC-170 à DEC-172) ; brevets à lire |
