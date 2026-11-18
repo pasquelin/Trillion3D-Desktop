@@ -20,8 +20,9 @@
   crates du dépôt, pas les poids.
 - **Squelette et poids de peau automatiques** : un algorithme classique d'abord, rapide, sans
   téléchargement. Un modèle d'IA ne le remplace que s'il fait mieux à la mesure (DEC-130).
-  Un modèle connu pour avoir été entraîné sur des données dont l'usage est interdit reste
-  écarté tant que le litige n'est pas levé.
+  Make-It-Animatable entre au catalogue (« remets Make-It-Animatable dans le catalogue ») :
+  le catalogue montre sa licence déclarée et sa provenance (données Mixamo, dont Adobe
+  interdit cet usage), et la personne décide. L'algorithme reste le défaut.
 - **Exécution** : un banc de préparation choisit le moteur, comme pour la physique (DEC-134).
   Les modèles tournent toujours dans un processus séparé, sans réseau, qu'on arrête pour
   rendre la mémoire.
@@ -53,7 +54,7 @@ sans être mesuré » : seule la famille Apple est exécutable.
 |-------|-----------------|
 | Catalogue | Données livrées avec l'éditeur, signées s'il devient un jour distant. Par modèle : usage, format, moteur, licence déclarée et source, provenance connue, fichiers (adresse épinglée à une version, octets, SHA-256), disque, mémoire annoncée. Un outil en Rust le fabrique à partir de la source, rien n'est tapé à la main. |
 | Téléchargeur | Fichier provisoire, reprise après coupure, empreinte vérifiée au fil du flux, renommage atomique, annulation, progression, plafond de débit. **Refusé avant de commencer** si cela ne tient pas sur le disque (le provisoire compte). Jamais sans geste de la personne ; confirmation au-delà d'un seuil réglable. Réseau coupé : état « en attente ». |
-| Format | Liste blanche stricte de formats sans code exécutable (GGUF, safetensors) ; jamais de pickle ni de code Python ; aucun fichier de code ou bibliothèque native à côté des poids ; analyse bornée de l'en-tête. |
+| Format | Liste blanche stricte de formats sans code exécutable (GGUF, safetensors) ; jamais de pickle ouvert en exécutant son code ni de code Python (les poids d'un modèle livré en pickle, comme Make-It-Animatable, passent par un lecteur restreint qui n'en garde que les tenseurs et les convertit une fois en safetensors au téléchargement) ; aucun fichier de code ou bibliothèque native à côté des poids ; analyse bornée de l'en-tête. |
 | Stockage | Dossier réglable ; liste de ce qui occupe l'espace ; suppression en un geste avec l'espace rendu affiché ; vérification complète sur demande ; fichiers provisoires abandonnés purgés après un délai réglable (DEC-131). |
 | Verdict de la machine | Pour chaque modèle : tient, lent, pas assez de mémoire, pas assez de disque, matériel absent. Mémoire lue sur la machine, un seul pot sur Apple Silicon (DEC-105). |
 | Exécution | Processus enfant sans réseau (preuve par le graphe des crates), mémoire et durée plafonnées, priorité basse, chargement paresseux, déchargement à l'inactivité, libération du moins récemment utilisé, arrêt du processus pour rendre la mémoire. |
