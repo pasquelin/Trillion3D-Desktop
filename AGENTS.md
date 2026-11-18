@@ -142,6 +142,12 @@ lance, jamais l'auteur.
 Les performances y sont prioritaires (DEC-080) : un défaut de performance relevé se
 corrige avant de rendre, il ne part pas dans une note.
 
+Rien ne traîne sur la machine, dont le disque est limité (DEC-131) : le code mort se
+retire à chaque livraison ; un résultat de banc remplacé, un résultat d'essai et les
+sorties brutes d'un résultat versé s'effacent ; les journaux, diffs et fichiers d'essai
+d'une étape s'effacent à sa fin ; un lot fusionné perd son arbre de travail et ses
+dossiers de build (`target/`).
+
 Un lot relu — relecture complète, conformité, contrôles — est fusionné dans `develop` par
 l'agent qui conduit le chantier, sans attendre de demande (DEC-079), puis `develop` est
 poussé (DEC-085, DEC-089). `main` est la branche de la CI : à la fin de chaque chantier,
@@ -197,6 +203,8 @@ vient d'un banc de `bench/`, avec la machine, la commande et le commit.
   chantier, ou sans le dossier fait (DEC-086).
 - Modifier Trillion3D depuis ce dépôt.
 - Publier un chiffre non reproductible, ou présenter comme mesuré ce qui ne l'est pas.
+- Laisser sur la machine du code mort, une mesure périmée, un journal, un essai ou un
+  dossier de build qui ne sert plus (DEC-131).
 - Rendre une livraison de code sans sa relecture complète, ou relire soi-même le code
   qu'on a écrit (DEC-078).
 - Committer ailleurs que sur la branche de son lot, dans son arbre de travail (DEC-062).
