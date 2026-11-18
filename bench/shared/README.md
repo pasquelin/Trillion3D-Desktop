@@ -26,6 +26,9 @@ réglage et le passe par deux fonctions d'ici, la seule source de ce garde :
   qui est déjà résolu. Elle **refuse un `..` qui suit un dossier manquant** : créer le chemin
   créerait ce dossier en passant et l'y laisserait (`<dépôt>/nouveau/../../dehors` laisserait
   `nouveau` vide dans le dépôt ; `<dehors>/manquant/../../<dépôt>` arriverait dans le dépôt).
+  Un composant qui est là mais ne se résout pas (un lien qui ne mène nulle part, un fichier
+  traversé, un dossier illisible) est **refusé tout de suite, avec sa vraie erreur** : seul
+  un composant absent, sans rien à ce nom, est un dossier à créer.
   Les dossiers créés sont donc toujours les derniers composants du chemin rendu, que le banc
   garde comme son dossier. Elle rend une valeur `Resolved` : le dossier (`folder`) et le
   premier de ses dossiers qui n'existait pas encore (`first_missing`, absent quand le dossier

@@ -1181,7 +1181,28 @@ pub fn resolved(path: &Path) -> Result<Resolved, String> {
                 }
                 match out.canonicalize() {
                     Ok(canonical) => out = canonical,
-                    Err(_) => first_missing = Some(out.clone()),
+                    // Nothing there at all: a folder not made yet.
+                    Err(e)
+                        if e.kind() == std::io::ErrorKind::NotFound
+                            && fs::symlink_metadata(&out).is_err() =>
+                    {
+                        first_missing = Some(out.clone());
+                    }
+                    // Something there that does not resolve (a link to nothing, a file gone
+                    // through, a folder that cannot be read): its own error, not a folder to
+                    // make.
+                    Err(e) => {
+                        let what = if fs::symlink_metadata(&out).is_ok_and(|m| m.is_symlink()) {
+                            " (a link that leads nowhere)"
+                        } else {
+                            ""
+                        };
+                        return Err(format!(
+                            "{}: {} cannot be resolved{what}: {e}",
+                            path.display(),
+                            out.display()
+                        ));
+                    }
                 }
             }
         }
@@ -1326,6 +1347,31 @@ mod tests {
                 first_missing: Some(o.join("not-made")),
             })
         );
+    }
+
+    #[test]
+    fn what_is_there_but_does_not_resolve_is_refused_with_its_own_error() {
+        let base = env::temp_dir().join(format!("bench-runner-test-broken-{}", std::process::id()));
+        let made = fs::create_dir_all(&base)
+            .and_then(|()| std::os::unix::fs::symlink(base.join("nowhere"), base.join("dangling")))
+            .and_then(|()| fs::write(base.join("file"), ""));
+        let dangling = resolved(&base.join("dangling/x"));
+        let through_a_file = resolved(&base.join("file/x"));
+        let missing = resolved(&base.join("nowhere/x"));
+        let _ = fs::remove_dir_all(&base);
+        assert!(made.is_ok(), "{made:?}");
+        assert!(
+            dangling
+                .as_ref()
+                .is_err_and(|e| e.contains("dangling") && e.contains("a link that leads nowhere")),
+            "{dangling:?}"
+        );
+        assert!(
+            through_a_file.as_ref().is_err_and(|e| e.contains("file")),
+            "{through_a_file:?}"
+        );
+        // A folder that is not there at all is one to make.
+        assert!(missing.is_ok_and(|r| r.first_missing.is_some_and(|f| f.ends_with("nowhere"))),);
     }
 
     #[test]
