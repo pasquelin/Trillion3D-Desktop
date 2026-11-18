@@ -41,7 +41,7 @@
 //! | `T3DD_PREP_COMMANDES_TMPDIR` | `$TMPDIR` | folder of the sockets, outside the repository |
 //! | `T3DD_PREP_COMMANDES_SIM_RATE_HZ` | 120 | `frame.sim.rate_hz` (DEC-116): one step is the saturated threshold |
 
-use bench_runner::{Bench, Context, Stop, setting_text, whole_setting};
+use bench_runner::{Bench, Context, Stop, VariantOutput, setting_text, whole_setting};
 use prep_commandes_common::{
     self as common, Build, EmptyList, Scratch, choice_setting, joined, list_setting, metric,
     numbers_setting,
@@ -49,7 +49,6 @@ use prep_commandes_common::{
 use serde_json::{Map, Value, json};
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
-use std::sync::OnceLock;
 
 const TIMED: Build = Build {
     name: "timed",
@@ -92,33 +91,24 @@ const TRANSPORT_READ: &str = "the verdicts (a) and (c) read the socket of the Un
                               published beside, without a verdict (they inform on Windows, not \
                               measured here); the verdict (b) compares the two transports";
 
-/// The result file of a measure of every form: the published one.
-const PUBLISHED_OUTPUT: &str = "bench/resultats/P1/prep-commandes-socket.json";
-const OUTPUT_EXTENSION: &str = ".json";
-/// The result file of a measure, named from the forms once the settings are read
-/// ([`output_of`]): `bench-runner` asks for it after them.
-static OUTPUT: OnceLock<String> = OnceLock::new();
+/// The result file: `bench/resultats/P1/prep-commandes-socket.json` when every form runs;
+/// otherwise named after the forms run ([`variant_parts`]).
+static OUTPUT: VariantOutput = VariantOutput::new("bench/resultats/P1/prep-commandes-socket.json");
 
-/// The result file of a measure: the published name when every form runs; otherwise the forms
-/// run, in the order of [`FORMS`] (`-a` for form A alone), so that a measure again never takes
-/// the name of the published one.
-fn output_of(forms: &[String]) -> String {
+/// What the result file of a measure adds to the published name: nothing when every form runs;
+/// otherwise the forms run, in the order of [`FORMS`] (`a` for form A alone), so that a measure
+/// again never takes the name of the published one.
+fn variant_parts(forms: &[String]) -> Vec<String> {
     if FORMS.iter().all(|f| forms.iter().any(|g| g == f)) {
-        return PUBLISHED_OUTPUT.to_owned();
+        return Vec::new();
     }
-    let mut name = PUBLISHED_OUTPUT
-        .strip_suffix(OUTPUT_EXTENSION)
-        .unwrap_or(PUBLISHED_OUTPUT)
-        .to_owned();
-    name.push('-');
-    name.extend(
+    vec![
         FORMS
             .iter()
             .filter(|f| forms.iter().any(|g| g == *f))
-            .copied(),
-    );
-    name.push_str(OUTPUT_EXTENSION);
-    name
+            .copied()
+            .collect(),
+    ]
 }
 
 /// The settings of the bench, as read.
@@ -290,7 +280,7 @@ impl Bench for PrepCommandesSocket {
     }
 
     fn default_output(&self) -> &'static str {
-        OUTPUT.get().map_or(PUBLISHED_OUTPUT, String::as_str)
+        OUTPUT.get()
     }
 
     fn launch(&self) -> &'static str {
@@ -307,7 +297,7 @@ impl Bench for PrepCommandesSocket {
 
     fn settings(&mut self, root: &Path, trial: bool) -> Result<Value, Stop> {
         let p = read_params(root, trial)?;
-        OUTPUT.get_or_init(|| output_of(&p.forms));
+        OUTPUT.name(&variant_parts(&p.forms));
         let written = json!({
             "forms": p.forms,
             "transports": p.transports,
@@ -1004,16 +994,15 @@ mod tests {
 
     #[test]
     fn a_choice_of_forms_never_takes_the_published_name() {
-        let named =
-            |list: &[&str]| output_of(&list.iter().map(|f| (*f).to_owned()).collect::<Vec<_>>());
-        assert_eq!(named(&["c", "a", "b"]), PUBLISHED_OUTPUT);
+        let parts = |list: &[&str]| {
+            variant_parts(&list.iter().map(|f| (*f).to_owned()).collect::<Vec<_>>())
+        };
+        assert!(parts(&["c", "a", "b"]).is_empty());
+        assert_eq!(parts(&["a"]), ["a"]);
+        assert_eq!(parts(&["c", "a"]), ["ac"]);
         assert_eq!(
-            named(&["a"]),
+            bench_runner::variant_name(OUTPUT.get(), &parts(&["a"])),
             "bench/resultats/P1/prep-commandes-socket-a.json"
-        );
-        assert_eq!(
-            named(&["c", "a"]),
-            "bench/resultats/P1/prep-commandes-socket-ac.json"
         );
     }
 

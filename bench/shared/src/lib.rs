@@ -49,6 +49,12 @@
 //! Exit status: 0 measured; 1 the bench failed; 2 a command line or a setting not understood;
 //! 3 refused; 4 the load of the machine cannot be read.
 
+mod noise;
+mod variant;
+
+pub use noise::{Gap, NOISE_IQRS, noise_gap};
+pub use variant::{VariantOutput, variant_name};
+
 use serde_json::{Map, Value, json};
 use std::borrow::Cow;
 use std::collections::{HashMap, HashSet};
