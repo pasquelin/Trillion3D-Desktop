@@ -862,7 +862,23 @@ qu'indicatif, et la règle de la primitive le dit sans trancher. Un essai n'éta
 repos, Q-S9 y sort « non mesuré », sa lecture publiée à côté
 (`calm_machine.reading_on_this_machine`).
 
-Dernier essai à blanc, indicatif et pas une mesure : le 2026-11-18, sur le commit `af0400f`,
+Dernier essai à blanc, indicatif et pas une mesure : le 2026-11-18, sur le commit `2e4ec1f`
+(corrections de l'audit OR-1, OR-4, OR-5 et OR-6), toolchain 1.100.0, parties A à E sans F
+(`T3DD_PREP_ORDONNANCEUR_PARTS=A,A5,B,B4,C,D,E … -- --trial --output <hors de l'arbre>`) ;
+machine chargée par d'autres sessions (charge de 937 % avant les démarrages calmes de B4, de
+1 024 % après le lancement, des compilateurs en marche) ; 21 s de parties. Ce qu'il montre :
+le pas de l'horloge mesuré à 41,67 ns (9 945 changements d'un pas, de 41 ou 42 ns, et 55 plus
+grands) ; en C2 et C3, la médiane d'une opération seule est un multiple du pas (42, 82, 84,
+248, 328 ns), celle des paquets ne l'est plus (poussée de C3 à 1, 4 et 12 producteurs : 35,6,
+90,2 et 99,6 ns, soit 9,5, 66,3 et 77,8 ns sans la paire de lectures) ; à 12 producteurs, des
+retraits à vide au-delà de la place (13 909 paquets pour C3), comptés ; chaque démarrage de B4
+fait de deux processus, dans l'ordre 200 puis 400, puis 400 puis 200 ; aucune pose en échec
+(`pose_failures` à 0 partout), donc aucune règle rendue « non mesuré » par là ; Q-S2 lu sur les
+médianes des 2 threads de frame de l'essai : bruit de 0,21 M it/s contre 37 M it/s sur les
+tranches mises ensemble (deux fois leur écart interquartile), l'écart de 0,18 M it/s (0,04 %)
+dans le bruit, repli « utilitaire ».
+
+Essai à blanc précédent, indicatif et pas une mesure : le 2026-11-18, sur le commit `af0400f`,
 toolchain 1.100.0 ; machine chargée par d'autres sessions (385 % au départ, un compilateur
 d'une autre session en marche) ; 53 s de lancement, builds de la partie F compris. Q-S9 sort
 « non mesuré » (essai, compilateur), sa lecture publiée à côté. Les huit threads de C1 (le

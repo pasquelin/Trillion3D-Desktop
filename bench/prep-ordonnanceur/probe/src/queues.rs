@@ -13,14 +13,15 @@
 //! thread and for each outcome, over full packets of `packet-ops` operations (as C1 sums its
 //! steals), whose means give the time per operation: alone, an operation shorter than a step of
 //! the clock reads none or one. The cost of a pair of reads is measured in each of their threads
-//! too, and the step of the clock once for the part (`clock_step`). C1 takes its frames in full
-//! packets: its times
-//! per push, per pop and per steal are sums over a packet, divided by their count; the frames
-//! after the last full packet run and are not kept. Each steal is timed alone, by its own pair
-//! of reads of the clock; a frame's pushes share one pair, and its pops another. The cost of a
-//! pair is measured in each thread that times, at its class, by one function for all
-//! (`stats::clock_gaps`), before the start, and published beside: the bench's command subtracts
-//! its mean without the interruptions (`kept_mean`) before it draws the thresholds.
+//! too, and the step of the clock once for the part (`clock_step`).
+//!
+//! C1 takes its frames in full packets: its times per push, per pop and per steal are sums over
+//! a packet, divided by their count; the frames after the last full packet run and are not kept.
+//! Each steal is timed alone, by its own pair of reads of the clock; a frame's pushes share one
+//! pair, and its pops another. The cost of a pair is measured in each thread that times, at its
+//! class, by one function for all (`stats::clock_gaps`), before the start, and published beside:
+//! the bench's command subtracts its mean without the interruptions (`kept_mean`) before it draws
+//! the thresholds.
 //!
 //! The series (C1 at each size, C2 and C3 at each count of producers) run in an order drawn from
 //! the seed the bench's command gives.
