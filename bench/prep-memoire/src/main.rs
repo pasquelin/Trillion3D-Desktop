@@ -3112,8 +3112,8 @@ fn q_a3_bis(comparisons: &[Value], cases: &[&Merged], p: &Params) -> Value {
             }));
             if choice.is_none() {
                 choice = Some(format!(
-                    "not applied: whether {way} suits cannot be read, the nudge coming after \
-                     the instant the rule reads"
+                    "not applied: whether {way} suits cannot be read (the nudge comes after \
+                     the instant the rule reads), and no way before it suits"
                 ));
             }
             continue;
@@ -3195,7 +3195,7 @@ fn q_a3_bis(comparisons: &[Value], cases: &[&Merged], p: &Params) -> Value {
                 Some(true) => Some(format!("{way}: the first way of question 11 that suits")),
                 Some(false) => None,
                 None => Some(format!(
-                    "not applied: whether {way} suits cannot be read, and it comes first"
+                    "not applied: whether {way} suits cannot be read, and no way before it suits"
                 )),
             };
         }
@@ -4136,6 +4136,25 @@ mod tests {
             rule["choice"]
                 .as_str()
                 .is_some_and(|c| c.starts_with("purge-zero"))
+        );
+        // The delay at zero slows A3, and the reclaimable memory of the nudge could not be
+        // read: the nudge, second, cannot be judged, and no way before it suits.
+        let mut unread = way(MODE_NUDGE, 0.95);
+        unread
+            .samples
+            .remove("reclaimable_gain_share_of_kept_resident_at_5000ms");
+        let cases = [way(MODE_PURGE_ZERO, 0.95), unread];
+        let refs: Vec<&Merged> = cases.iter().collect();
+        let rule = q_a3_bis(&cost("a faster"), &refs, &p);
+        assert_eq!(rule["ways"][0]["suits"], json!(false));
+        assert_eq!(
+            rule["ways"][1]["reusable_does_not_hold_it_back"],
+            Value::Null
+        );
+        assert_eq!(rule["ways"][1]["suits"], Value::Null);
+        assert_eq!(
+            rule["choice"],
+            json!("not applied: whether nudge suits cannot be read, and no way before it suits")
         );
     }
 
