@@ -10,7 +10,7 @@ bibliothèques tierces ; aucune logique du moteur, aucune crate.
 | **Critères couverts** | aucun critère chiffré ; choix de `commandes.md` §3.1.1, §3.3.1, §10 et §12 : raison de l'écart « pas de `schemars` dans nos crates » (a) ; poids de build de la pile de l'outil `t3dd` (b) ; build et taille d'exécutable des formes A, B, C côté hôte, pour la règle commune (c) ; poids de build de chaque dépendance seule, pour D14 et DEC-102 (d) |
 | **Chantier d'introduction** | P1 |
 | **Commande** | depuis la racine du dépôt : `cargo run --manifest-path bench/prep-commandes-compilation/Cargo.toml --target-dir target/bench/prep-commandes-compilation --` ; sur une machine qui travaille à côté (DEC-103) : `T3DD_BENCH_ALLOW_COMPILERS=1 T3DD_BENCH_WAIT_LIMIT_SECONDS=0` devant (voir « Pièges connus » : ici, d'autres compilations faussent directement ce qu'on mesure) |
-| **Sortie** | `bench/resultats/P1/prep-commandes-compilation.json` ; les journaux de chaque build (`build-<feuille>-t<rang>.log` pour un essai mesuré, `build-<feuille>-w<rang>.log` pour un essai d'échauffement, le rang compté parmi les essais de même sorte à partir de 0, comme `trials[].trial` et `warmup_trials[].trial`, et chaque entrée le redit dans `logs` ; la commande et la sortie de Cargo) dans `bench/resultats/brut/prep-commandes-compilation/<date>/`, ignoré par git |
+| **Sortie** | `bench/resultats/P1/prep-commandes-compilation.json` ; les journaux de chaque build (`build-<feuille>-t<rang>.log` pour un essai mesuré, `build-<feuille>-w<rang>.log` pour un essai d'échauffement, le rang compté parmi les essais de même sorte à partir de 0, comme `trials[].trial` et `warmup_trials[].trial` ; chaque entrée donne dans `logs` le nom réel du journal de chacune de ses feuilles, dans l'ordre de `order` (`leaf-h-a` dans `order`, `build-h-a-t0.log` dans `logs`) ; la commande et la sortie de Cargo) dans `bench/resultats/brut/prep-commandes-compilation/<date>/`, ignoré par git |
 | **Durée** | estimée, pas mesurée : **18 à 30 min** de builds (un essai d'échauffement jeté, puis 5 essais mesurés, de 17 feuilles), précédés d'un `cargo fetch`, de la pause de 60 s et de l'attente réglée (voir « Durée ») |
 
 **Résultats : pas encore mesurés.** Aucun chiffre de ce banc n'est publié avant la mesure
@@ -211,7 +211,7 @@ lancé depuis une session d'agent, arbre propre : `T3DD_PREP_COMPILATION_LEAVES=
 T3DD_PREP_COMPILATION_TRIALS=2`, `--trial`, résultat hors du dépôt, journaux effacés ensuite.
 Ce n'est pas une mesure. Il a montré que les journaux s'appellent `w0` pour l'échauffement,
 `t0` et `t1` pour les essais mesurés, comme `warmup_trials[].logs` et `trials[].logs` le
-disent ; que les messages nomment « warm-up trial 1 of 1 », puis « trial 1 of 2 » et « trial 2
+disaient alors par un gabarit (depuis, ils donnent le nom réel du journal de chaque feuille) ; que les messages nomment « warm-up trial 1 of 1 », puis « trial 1 of 2 » et « trial 2
 of 2 » ; et que la taille des exécutables pesés, la même à l'échauffement et aux deux essais,
 est lue par la règle (c).
 

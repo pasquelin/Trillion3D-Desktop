@@ -719,7 +719,8 @@ fn run_trials(
         }
         log.push(json!({
             "trial": which.rank,
-            "logs": which.log_of("<leaf>"),
+            // The real name of each leaf's log, in the order of `order`.
+            "logs": order.iter().map(|&at| which.log_of(&leaves[at])).collect::<Vec<_>>(),
             "order": order.iter().map(|&at| format!("leaf-{}", leaves[at])).collect::<Vec<_>>(),
             "made_again_after_a_lock_wait": made_again,
             "seconds": started.elapsed().as_secs_f64(),
@@ -1227,6 +1228,24 @@ mod tests {
         assert_eq!(made.warmup_log.len(), 1);
         assert_eq!(made.log.len(), 3);
         assert_eq!(made.log[0]["trial"], 0);
+        // Each leaf of an entry has the real name of its log, in the order of `order`.
+        let warm = made.warmup_log.iter().map(|e| (e, "w0".to_owned()));
+        let measured = made
+            .log
+            .iter()
+            .enumerate()
+            .map(|(k, e)| (e, format!("t{k}")));
+        for (entry, tag) in warm.chain(measured) {
+            let named: Vec<String> = entry["order"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter_map(|l| l.as_str()?.strip_prefix("leaf-"))
+                .map(|l| format!("build-{l}-{tag}.log"))
+                .collect();
+            assert_eq!(named.len(), 2);
+            assert_eq!(entry["logs"], json!(named));
+        }
         for (leaf, trials) in &made.measured {
             assert_eq!(trials.len(), 3, "{leaf}");
             let json = leaf_json(leaf, trials, warm_of(&made.warm, leaf));
@@ -1359,9 +1378,10 @@ mod tests {
             ]
         );
         assert_eq!(made.warmup_log[0]["trial"], 0);
-        assert_eq!(made.warmup_log[0]["logs"], "build-<leaf>-w0.log");
+        assert_eq!(made.warmup_log[0]["logs"], json!(["build-witness-w0.log"]));
+        assert_eq!(made.warmup_log[0]["order"], json!(["leaf-witness"]));
         assert_eq!(made.log[1]["trial"], 1);
-        assert_eq!(made.log[1]["logs"], "build-<leaf>-t1.log");
+        assert_eq!(made.log[1]["logs"], json!(["build-witness-t1.log"]));
     }
 
     #[test]
