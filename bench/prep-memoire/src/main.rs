@@ -152,8 +152,7 @@ const RETURN_MODES: [&str; 2] = [MODE_PURGE_ZERO, MODE_NUDGE];
 /// Every mode of A5 a run may hold, for the names it writes.
 const ALL_A5_MODES: [&str; 4] = ["idle", "active", MODE_PURGE_ZERO, MODE_NUDGE];
 
-/// The result of the first measure, and of the complements, by default
-/// (`T3DD_PREP_MEMOIRE_OUTPUT`, or `--output`, writes elsewhere).
+/// The result of the first measure, and of the complements (`--output` writes elsewhere).
 const FIRST_OUTPUT: &str = "bench/resultats/P1/prep-memoire.json";
 const COMPLEMENTS_OUTPUT: &str = "bench/resultats/P1/prep-memoire-suite.json";
 
@@ -385,9 +384,8 @@ const LEAST_TRIAL_SAMPLES: u64 = 1;
 const OBJECT_SIZES: [u64; 6] = [16, 32, 64, 128, 256, 512];
 
 /// Every setting of the bench but the lists of names (`T3DD_PREP_MEMOIRE_COMPLEMENTS`,
-/// `T3DD_PREP_MEMOIRE_VARIANTS`, `T3DD_PREP_MEMOIRE_PARTS`, `T3DD_PREP_MEMOIRE_A5_MODES`) and the
-/// result file (`T3DD_PREP_MEMOIRE_OUTPUT`, whose default depends on the complements), each read
-/// apart by [`read_params`]. The whole numbers marked « over all runs » are split between the
+/// `T3DD_PREP_MEMOIRE_VARIANTS`, `T3DD_PREP_MEMOIRE_PARTS`, `T3DD_PREP_MEMOIRE_A5_MODES`), each
+/// read apart by [`read_params`]. The whole numbers marked « over all runs » are split between the
 /// launches of a build; the others hold in each launch.
 const SETTINGS: [Setting; 57] = [
     whole("T3DD_PREP_MEMOIRE_RUNS", "runs", 3, 1),
@@ -937,14 +935,10 @@ fn read_params(
             read_names(lookup, "T3DD_PREP_MEMOIRE_A5_MODES", &A5_MODES)?,
         )
     };
-    let output: &'static str = match lookup("T3DD_PREP_MEMOIRE_OUTPUT")? {
-        None if chose_complements => COMPLEMENTS_OUTPUT,
-        None => FIRST_OUTPUT,
-        Some(text) if text.trim().is_empty() => {
-            return Err(Stop::Usage("T3DD_PREP_MEMOIRE_OUTPUT is empty".into()));
-        }
-        // Read once per run: the bench side wants the path for the whole process.
-        Some(text) => text.trim().to_owned().leak(),
+    let output = if chose_complements {
+        COMPLEMENTS_OUTPUT
+    } else {
+        FIRST_OUTPUT
     };
     let p = Params {
         values,
@@ -3665,7 +3659,6 @@ mod tests {
             "T3DD_PREP_MEMOIRE_PARTS",
             "T3DD_PREP_MEMOIRE_A5_MODES",
             "T3DD_PREP_MEMOIRE_COMPLEMENTS",
-            "T3DD_PREP_MEMOIRE_OUTPUT",
         ] {
             assert!(sheet.contains(name), "{name}");
         }
@@ -3721,9 +3714,6 @@ mod tests {
         };
         assert_eq!(memory.variants.len(), 1);
         assert_eq!(memory.modes_of(&VARIANTS[1]), ["purge-zero", "nudge"]);
-        // Another output, given by its variable.
-        let p = complements(&[("T3DD_PREP_MEMOIRE_OUTPUT", "elsewhere/x.json")], false);
-        assert_eq!(p.ok().map(|p| p.output), Some("elsewhere/x.json"));
     }
 
     #[test]
@@ -3740,7 +3730,6 @@ mod tests {
             &[("T3DD_PREP_MEMOIRE_A5_NUDGE_DELAY_MS", "6000")],
             // Before the last reading, but after the instant Q-A3 bis reads.
             &[("T3DD_PREP_MEMOIRE_A5_NUDGE_DELAY_MS", "1501")],
-            &[("T3DD_PREP_MEMOIRE_OUTPUT", " ")],
         ] {
             assert!(complements(bad, false).is_err(), "{bad:?}");
         }

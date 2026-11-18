@@ -11,7 +11,7 @@ sûr et les bibliothèques éprouvées sous `t3dd_alloc`, `t3dd_base`, `t3dd_col
 | **Critères couverts** | aucun critère chiffré ; questions Q-A1 à Q-A4, Q-B1 à Q-B3, Q-C1, Q-C2, Q-D1, Q-D2, Q-E1, Q-E2, Q-F1, Q-G1 de `core.md` (`[à mesurer : banc préparatoire prep-memoire]`) ; avec les deux compléments (DEC-129), Q-A2 au calme et Q-A3 bis |
 | **Chantier d'introduction** | P1 |
 | **Commande** | depuis la racine du dépôt : `cargo run --manifest-path bench/prep-memoire/Cargo.toml --target-dir target/bench/prep-memoire --` (la première mesure, entière) ; les deux compléments : `T3DD_PREP_MEMOIRE_COMPLEMENTS=q-a2,q-a3-bis cargo run --manifest-path bench/prep-memoire/Cargo.toml --target-dir target/bench/prep-memoire --` (voir « Les deux compléments ») ; sur une machine qui travaille à côté (DEC-103), voir « Mesurer tout de suite sur une machine chargée » |
-| **Sortie** | `bench/resultats/P1/prep-memoire.json` ; les compléments, `bench/resultats/P1/prep-memoire-suite.json` (`T3DD_PREP_MEMOIRE_OUTPUT` ou `--output` pour un autre fichier ; aucun résultat n'en écrase un autre) ; sorties brutes (logs des builds, paramètres et JSON de chaque lancement, tous les échantillons) dans `bench/resultats/brut/prep-memoire/<date>/`, ignoré par git |
+| **Sortie** | `bench/resultats/P1/prep-memoire.json` ; les compléments, `bench/resultats/P1/prep-memoire-suite.json` (`--output` pour un autre fichier ; aucun résultat n'en écrase un autre) ; sorties brutes (logs des builds, paramètres et JSON de chaque lancement, tous les échantillons) dans `bench/resultats/brut/prep-memoire/<date>/`, ignoré par git |
 | **Durée** | estimée, pas encore mesurée : environ 4 min de builds, 1 min de pause, l'attente réglée (0 à 10 min), puis **50 à 65 min de mesure** (voir « Durée ») ; les compléments, estimés aussi, pas mesurés : environ 2 min de builds, 1 min de pause, l'attente, puis **20 à 30 min de mesure** |
 
 **Résultats.** La première mesure est faite (2026-11-18, commit `4979a19`, machine pas au
@@ -636,7 +636,6 @@ donne séparée par des virgules.
 | Réglage | Défaut | Rôle |
 |---------|--------|------|
 | `T3DD_PREP_MEMOIRE_COMPLEMENTS` | aucun : la première mesure, entière | compléments à mesurer, parmi `q-a2` et `q-a3-bis` (voir « Les deux compléments ») ; posé, `T3DD_PREP_MEMOIRE_VARIANTS`, `_PARTS` et `_A5_MODES` sont refusés |
-| `T3DD_PREP_MEMOIRE_OUTPUT` | `bench/resultats/P1/prep-memoire.json` ; avec des compléments, `bench/resultats/P1/prep-memoire-suite.json` | fichier du résultat d'une mesure, depuis la racine ; `--output` passe avant ; un essai sans `--output` écrit `trial.json` dans son dossier brut (`bench/shared/`) ; jamais par-dessus un fichier qui existe ; écrit `bench_settings.default_output` (le fichier d'une mesure sans `--output`, qui n'est pas celui d'un essai ni d'un `--output`) |
 | `T3DD_PREP_MEMOIRE_VARIANTS` | les huit | builds à construire et lancer |
 | `T3DD_PREP_MEMOIRE_PARTS` | toutes | parties (`A1`…`A6`, `B`, `C`, `D1`, `D2`, `E`, `F`, `G`) ; `A5` lance les processus neufs, qui relèvent A5 et A6 ; `A6` sans `A5`, des processus neufs qui ne relèvent que A6 ; une liste qu'aucun build choisi ne lance est refusée |
 | `T3DD_PREP_MEMOIRE_RUNS` | 3 | passes : chaque lancement de chaque build une fois par passe ; au plus `A5_PROCESSES` et `D1_MONOTONY_PROCESSES`, et `RUNS × ROUNDS` au plus `SAMPLES`, `A3_CYCLES`, `B_FRAMES` et `B_COUNT_FRAMES`, chacun seulement si une partie qui l'emploie tourne |
@@ -733,7 +732,10 @@ Les tailles allouées avant la table des zones `malloc` (`--describe`) ne sont p
 constantes : ce sont celles des réglages (A1, A3, A4, A5).
 
 Options de la commande : `--trial` (essai à blanc, voir `bench/shared/README.md`) et
-`--output <fichier>` (qui passe avant `T3DD_PREP_MEMOIRE_OUTPUT`). La commande compile et
+`--output <fichier>` : sans lui, une mesure écrit `bench/resultats/P1/prep-memoire.json`, ou,
+avec des compléments, `bench/resultats/P1/prep-memoire-suite.json` (`bench_settings.default_output`) ;
+un essai sans `--output` écrit `trial.json` dans son dossier brut (`bench/shared/`) ; jamais
+par-dessus un fichier qui existe. La commande compile et
 tourne **sous macOS seulement** (`vmmap`, `libproc`, `sysctl`, `footprint`, `pmset`,
 `notifyutil`).
 
