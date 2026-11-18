@@ -31,13 +31,13 @@ Dès lors, la relecture de conformité refuse tout design qui l'ignore.
 | 2 | `etude-matieres-eclairage.md` | `renderer-scene-et-culling.md`, `renderer-shading-et-eclairage.md` ; peau, cheveux, yeux, tissu, eau, nombreuses lumières | P3, P3c, P3d | écrite, décisions DEC-159 à DEC-162 ; brevets à lire |
 | 2 | `etude-ombres.md` | `ombres-virtuelles.md` | P3, P3c, P10 | écrite, décisions DEC-159 à DEC-162 ; brevets à lire |
 | 2 | `etude-image-temporelle.md` | `upscaling-temporel.md` ; anti-crénelage, génération d'images, flou, profondeur de champ, tonalité | P3, P3c | écrite, décision DEC-163 (entraînement ouvert) ; effets de caméra peu sourcés |
-| 2 | `etude-brevets-rendu.md` | brevets des études GPU, affichage, matières et ombres (génération d'images, reprojection, ombres à pages, peau, cheveux, transparence, tirage de lumières) | P2, P3, P3c, P10 | écrite, questions à trancher ; une partie « non tranché » faute de recherches |
-| 3 | `etude-assets-streaming.md` | `assets-registre-et-cook.md`, `assets-chargement-et-streaming.md`, `texturing-virtuel.md` ; compression des textures, entrées-sorties | P4 | écrite, questions à trancher ; recherches web coupées tôt, brevets non lus |
+| 2 | `etude-brevets-rendu.md` | brevets des études GPU, affichage, matières et ombres (génération d'images, reprojection, ombres à pages, peau, cheveux, transparence, tirage de lumières) | P2, P3, P3c, P10 | écrite, décisions DEC-166 et DEC-167 ; « non tranché » à finir |
+| 3 | `etude-assets-streaming.md` | `assets-registre-et-cook.md`, `assets-chargement-et-streaming.md`, `texturing-virtuel.md` ; compression des textures, entrées-sorties | P4 | écrite, décision DEC-167 ; brevets du texturage à lire |
 | 3 | `etude-physique.md` | `physique.md` ; personnage, véhicules, destruction, tissu, fluides | P5 | à lancer |
 | 3 | `etude-animation.md` | `animation.md` ; motion matching, cinématique inverse, visages | P6b | à lancer |
 | 3 | `etude-audio.md` | `audio.md` ; son spatial, propagation, mixage | P6b | à lancer |
 | 3 | `etude-interface-jeu.md` | `interface-en-jeu.md` ; texte, mise en page, accessibilité | P6b | à lancer |
-| 4 | `etude-pnj-navigation.md` | PNJ et IA de jeu, perception, navigation, foules (O-3) | à placer (O-3) | à lancer |
+| 4 | `etude-pnj-navigation.md` | PNJ et IA de jeu, perception, navigation, foules (O-3) | à placer (O-3) | en cours |
 | 4 | `etude-monde-ouvert.md` | `monde.md` ; grands mondes, streaming, génération procédurale, terrain, eau | P6, P6c | à lancer |
 | 4 | `etude-effets-visuels.md` | particules, effets, décalques, destruction visuelle | P6b, P10 | à lancer |
 | 4 | `etude-code-de-jeu.md` | `script-et-code-de-jeu.md` ; rechargement à chaud, mécaniques courantes (caméra, contrôleur, inventaire, sauvegarde, dialogues, quêtes) | P7 | à lancer |
