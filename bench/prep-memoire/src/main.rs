@@ -4577,14 +4577,16 @@ mod tests {
         assert_eq!(rule["at_ms"], json!(5000));
         assert_eq!(rule["rows"][0]["verdict"], json!("reusable stays"));
         assert_eq!(rule["rows"][0]["freed_mib"], json!(1024.0));
-        // The memory freed lives in the rows alone, a number in each.
+        // The memory freed lives in the rows alone: a number, or null when no process wrote it.
         assert!(rule.get("freed_mib").is_none());
         assert_eq!(rule["rows"][0]["ruled"], json!(true));
-        // No process wrote what it allocated: the rule is not applied.
+        // No process wrote what it allocated: null, and the rule is not applied.
         let mut unwritten = case("active", 850.0);
         unwritten.info.clear();
+        let unwritten_rule = reusable_rule(&[&unwritten], &p);
+        assert!(unwritten_rule["rows"][0]["freed_mib"].is_null());
         assert!(
-            reusable_rule(&[&unwritten], &p)["rows"][0]["verdict"]
+            unwritten_rule["rows"][0]["verdict"]
                 .as_str()
                 .is_some_and(|v| v.starts_with("not applied"))
         );
