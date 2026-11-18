@@ -248,7 +248,10 @@ mod tests {
         assert_eq!(whole_of(&V::U32(7)), Some(7));
         assert_eq!(whole_of(&V::Int(-1)), None);
         assert_eq!(whole_of(&V::String("1".into())), None);
-        // The pressure of D2 and the cache line, through the same reading.
+        // The pressure of D2 and the cache line, through the same reading. The name of the
+        // pressure is the default of the command's setting `T3DD_PREP_MEMOIRE_D2_SYSCTL_NAME`
+        // (`bench/prep-memoire/src/main.rs`, another project), which this program receives in
+        // its parameters and cannot read here.
         assert!(read_sysctl_whole("kern.memorystatus_vm_pressure_level").is_ok());
         assert!(read_sysctl_whole("hw.no-such-control").is_err());
     }
