@@ -455,15 +455,22 @@ impl Packets {
 
 /// The packets of one outcome from every thread that timed it: the statistics of their means,
 /// the operations of a packet at the end of the series (the first size, or a multiple of it after
-/// folds; the least and the most over the threads), and the median less `clock`, the mean cost
-/// of a pair of reads in those threads (`kept_mean`). Before the means are put together, every
-/// thread is folded up to the most operations a packet reached on any of them, so that each mean
-/// pooled weighs the same number of operations: exact, as every size is the first one times a
-/// power of two; a fold of an odd number of means leaves its last one out (`orphan_means_left_out`,
-/// at most one per fold of a thread).
+/// folds; the least and the most over the threads that kept a mean of it, null when none did),
+/// and the median less `clock`, the mean cost of a pair of reads in those threads (`kept_mean`).
+/// Before the means are put together, every thread is folded up to the most operations a packet
+/// reached on any of them, so that each mean pooled weighs the same number of operations: exact,
+/// as every size is the first one times a power of two; a fold of an odd number of means leaves
+/// its last one out (`orphan_means_left_out`, at most one per fold of a thread).
 fn per_operation(packets: &mut [Packets], clock: Option<f64>) -> Value {
-    let least = packets.iter().map(|p| p.size).min();
-    let most = packets.iter().map(|p| p.size).max();
+    // Over the threads that kept a mean of this outcome only: a thread that never met it says
+    // nothing of its packets (none: null).
+    let met = || {
+        packets
+            .iter()
+            .filter(|p| !p.means.is_empty())
+            .map(|p| p.size)
+    };
+    let (least, most) = (met().min(), met().max());
     let mut orphans = 0_usize;
     if let Some(most) = most {
         for thread in packets.iter_mut() {
@@ -879,11 +886,19 @@ mod tests {
         assert_eq!(packets.means.len(), 6);
         assert!((mean_of(&packets) - 47.5).abs() < 1e-12);
         assert_eq!(packets.means.capacity(), 10);
+        // A thread that never met the outcome says nothing of its packets.
         let v = per_operation(&mut [packets, Packets::new(1, 10)], None);
         assert_eq!(
             v["packet_operations_at_the_end"],
-            json!({ "least": 1, "most": 16 })
+            json!({ "least": 16, "most": 16 })
         );
+        let v = per_operation(&mut [Packets::new(1000, 10), Packets::new(1000, 10)], None);
+        assert_eq!(v["per_packet_ns"]["count"], 0);
+        assert_eq!(
+            v["packet_operations_at_the_end"],
+            json!({ "least": null, "most": null })
+        );
+        assert_eq!(v["pooled_packet_operations"], Value::Null);
         // The room of an outcome whose count is bounded: one per full packet, and one more.
         assert_eq!(room_for(1_000, 100), 11);
         assert_eq!(room_for(99, 100), 1);

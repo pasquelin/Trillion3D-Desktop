@@ -428,8 +428,8 @@ C1 est mesurée par paquets de frames ; C2 et C3 par paquets d'opérations (ci-d
   **replie** : les moyennes sont fondues deux à deux sur place, et les paquets suivants sont
   deux fois plus longs ; les moyennes couvrent ainsi toute la série, chaque opération avec le
   même poids, et non ses premiers paquets seulement. La taille des paquets à la fin, la plus
-  petite et la plus grande sur les threads, est publiée par issue
-  (`packet_operations_at_the_end`) : un thread replié plus souvent qu'un autre a des paquets
+  petite et la plus grande sur les threads qui ont gardé au moins une moyenne de l'issue
+  (`null` si aucun), est publiée par issue (`packet_operations_at_the_end`) : un thread replié plus souvent qu'un autre a des paquets
   plus longs. Avant de mettre en commun les moyennes des threads, chacun est donc replié
   jusqu'à la plus grande taille atteinte (`pooled_packet_operations`), pour que chaque moyenne
   mise en commun pèse le même nombre d'opérations ; c'est exact, toutes les tailles valant la
