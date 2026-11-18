@@ -1087,10 +1087,10 @@ fn queues(c: &Value) -> Value {
             // The median of the push plus the pop of each packet, less the two clock costs: the
             // centre of the series whose spread is the noise of the sum, for DEC-130's reading.
             // The demand's 10 % threshold stays on the sum of the two medians (`both_less_clock`).
-            let per_packet_less_clock = x["push_plus_pop_ns_per_item"]["p50"]
-                .as_f64()
-                .zip(push_clock.zip(pop_clock))
-                .map(|(sum, (k_push, k_pop))| sum - k_push - k_pop);
+            let per_packet_less_clock = less(
+                x["push_plus_pop_ns_per_item"]["p50"].as_f64(),
+                push_clock.zip(pop_clock).map(|(a, b)| a + b),
+            );
             json!({
                 "items_per_frame": x["items_per_frame"],
                 "posed": posed(x),
@@ -1290,10 +1290,9 @@ fn speed_bar(d: &Value) -> Value {
         "decided_by": "the agent conducting P1, to be confirmed by the architect of ordonnanceur.md",
     });
     // chili's heartbeat thread, beside its workers (comparable on its workers only), when a run of
-    // chili is there.
+    // chili is there: only chili's runs carry its class.
     if let Some(class) = runs
         .iter()
-        .filter(|r| r["candidate"] == "chili")
         .find_map(|r| r["posing_passes"]["heartbeat_thread_class"].as_str())
     {
         read["heartbeat_thread_class"] = json!(class);
