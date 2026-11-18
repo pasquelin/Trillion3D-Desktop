@@ -440,10 +440,13 @@ Sans objet : un banc préparatoire compare des bibliothèques tierces.
 
 ## Durée
 
-Estimée, pas mesurée : à partir de lectures faites à la main pendant l'écriture du banc, à
-10⁵ objets, sur une machine occupée par d'autres compilations, extrapolées linéairement
-(aucune n'est une mesure ni n'est publiée) ; la durée réelle de chaque partie sera écrite
-(`result.parts[].seconds`).
+**Mesurée** sur `6515a8d`, la machine au repos : `seconds.run` = 4 440 s (74 min) et
+`seconds.build_cooldown_and_wait` = 96 s ; la durée de chaque partie est dans
+`result.parts[].seconds`.
+
+L'estimation faite avant la mesure reste ci-dessous : à partir de lectures faites à la main
+pendant l'écriture du banc, à 10⁵ objets, sur une machine occupée par d'autres compilations,
+extrapolées linéairement (aucune n'est une mesure ni n'est publiée).
 
 La passe non chronométrée avant chaque échantillon double à peu près le temps des cas dont
 l'échantillon tient en une passe (la plupart à 10⁶ objets) ; les estimations ci-dessous l'ont
