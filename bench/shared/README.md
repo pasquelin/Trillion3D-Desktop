@@ -102,9 +102,9 @@ s'en servent.
    après, durées, et le résultat du banc. Le dossier temporaire du système (`$TMPDIR`) y
    est écrit `<temp>`, comme dans les messages du terminal (sous ses deux noms : tel que le
    système le donne et sous sa forme canonique, `/var/folders/…` et `/private/var/folders/…`
-   sur macOS, là où il est un dossier entier et non le début d'un nom plus long), le dossier
-   personnel `<home>`, le nom d'utilisateur `<user>`. Une ligne d'avertissement le dit sur la
-   sortie d'erreur quand la machine n'était pas au repos.
+   sur macOS, là où il est un dossier entier, ni le début ni la fin d'un nom plus long), le
+   dossier personnel `<home>`, le nom d'utilisateur `<user>`. Une ligne d'avertissement le
+   dit sur la sortie d'erreur quand la machine n'était pas au repos.
    Si le fichier ne peut pas être écrit, une copie est tentée dans le dossier brut
    (`unwritten.json`) ; le message d'erreur dit si elle a été écrite ou si le résultat est
    perdu.
