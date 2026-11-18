@@ -559,7 +559,9 @@ pools n'héritent pas de sa classe (à l'essai sur `dd6f5e5`, avant cette pose :
 
 La classe de chaque thread est relue par une passe non mesurée avant les frames mesurées et
 après (`pool_classes_read`, `pool_classes_read_at_end` ; une passe ne voit que les threads qui
-y ont travaillé), les poses en échec comptées (`pool_pose_failures`). Un thread relu dans une
+y ont travaillé ; `pool_threads_seen`, les threads distincts que les relectures et les passes
+de pose ont vus, sur toutes les passes), les poses en échec comptées (`pool_pose_failures`).
+Un thread relu dans une
 autre classe que celle du pilote, ou un thread de `chili` qu'aucune passe n'a atteint
 (`pool_threads_not_posed`), est compté, une fois quelles que soient les passes qui l'ont vu,
 au plus le nombre de threads (`pool_threads_in_another_class`) : la série (la

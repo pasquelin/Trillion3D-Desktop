@@ -217,12 +217,15 @@ fn note(watch: Watch) {
                 slot = NEXT_SLOT.fetch_add(1, Ordering::Relaxed);
                 SLOT.set((generation, slot));
             }
+            // Every thread a readback sees takes its index for the candidate, whatever its class,
+            // so that the threads seen over all the passes are counted.
+            let index = thread_index();
             let raw = platform::read_class_raw();
             if let Some(cell) = CLASS_OF_SLOT.get(slot) {
                 cell.store(raw as i64, Ordering::Relaxed);
             }
             if platform::class_name_raw(raw) != Class::Interactive.name()
-                && let Some(other) = IN_ANOTHER_CLASS.get(thread_index())
+                && let Some(other) = IN_ANOTHER_CLASS.get(index)
             {
                 other.store(true, Ordering::Relaxed);
             }
