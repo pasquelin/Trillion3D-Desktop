@@ -1337,3 +1337,12 @@ chiffre n'est une mesure, aucun n'est publié ; les JSON et les sorties brutes o
   libérés. Puis, hors essai, la commande refuse toujours un réglage du contrôle du repos avec les
   compléments (`T3DD_BENCH_POLL_SECONDS=5` : sortie 2, avant le verrou) ; et, essai compris, elle
   refuse un `A5_BYTES` plus petit qu'un bloc (`A5_BYTES=1000` : sortie 2, avant le verrou).
+- **G seule, après le premier tour de la relecture complète du lot**, sur le commit `54b4ed9`,
+  arbre propre, build `mimalloc3`, mêmes réglages réduits (1, 8 et 12 écrivains sur 50 ms),
+  machine pas au repos (911 % de charge au départ) : le lancement tourne, aucun problème
+  d'intégrité ; Q-G1 compare `made_write_ns`, `write_ns` sort sous « Q-G1 (information: every
+  packet, refused writes included) » ; la file partagée ne refuse aucune écriture (aucune dans
+  `refused_single_write_ns`, ses `made_write_ns` et `write_ns` égaux), ses écrasements restant
+  comptés dans `lost_share` ; `--describe` donne la pression de D2 en nombre et la ligne de
+  128 octets lue une fois. C'est le seul essai fait depuis ces corrections ; JSON et sorties
+  brutes effacés.
