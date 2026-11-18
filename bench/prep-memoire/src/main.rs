@@ -3637,6 +3637,11 @@ mod tests {
         let launches = plan_launches(&alone, 0);
         assert!(!launches.is_empty());
         assert!(launches.iter().all(|l| l.parts == ["A6"] && l.fresh));
+        // As many as this run's share of the processes of A5.
+        assert_eq!(
+            launches.len() as u64,
+            split(alone.whole("a5_processes"), alone.whole("runs"), 0)
+        );
     }
 
     #[test]
