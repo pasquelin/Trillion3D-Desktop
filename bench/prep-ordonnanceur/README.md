@@ -424,8 +424,10 @@ C1 est mesurée par paquets de frames ; C2 et C3 par paquets d'opérations (ci-d
   poussée refusée, un retrait à vide ou à refaire), une place fixe de 1 024 moyennes
   (`C_PACKET_ROOM`), qui ne dépend pas de `C_PACKET_OPS` (à un paquet d'une opération, une
   place tirée des éléments réserverait des centaines de mégaoctets). Pleine (des refus, des
-  retraits à vide ou à refaire bien plus nombreux que les éléments : 13 909 paquets de plus que
-  la place pour les retraits à vide de C3 à 12 producteurs à l'essai du 2026-11-18), elle se
+  retraits à vide ou à refaire bien plus nombreux que les éléments : à l'essai sur `2e4ec1f`,
+  13 909 paquets de retraits à vide de C3 à 12 producteurs au-delà de la place d'alors, tirée
+  des éléments, 121 moyennes par consommateur, sommés sur les 8 consommateurs, machine chargée
+  à 937 % ; à l'essai sur `27194b4`, à 233 %, aucune issue n'a rempli la place fixe), elle se
   **replie** : les moyennes sont fondues deux à deux sur place, et les paquets suivants sont
   deux fois plus longs ; les moyennes couvrent ainsi la série du début à la fin, chaque
   opération avec le même poids, et non ses premiers paquets seulement. Ce qui en est perdu : le
