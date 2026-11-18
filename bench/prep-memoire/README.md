@@ -122,9 +122,13 @@ paramètre `set` des cas de A (`allocators` ou `counting`) les distingue.
 A6 et l'initialisation de l'allocateur (corrigé après le constat ME-4 de l'audit du
 2026-11-18) : mimalloc (2 et 3) s'initialise dans un constructeur qui tourne avant `main` ;
 jemalloc et snmalloc s'initialisent à leur premier appel, et ce premier appel vient du
-démarrage de Rust, **avant `main`** : relevé sur la machine de référence le 2026-11-18, en
-Rust 1.100.0, par un programme d'essai hors du dépôt dont l'allocateur global est `cap` autour de
-celui du système, 612 octets sont déjà alloués à la première ligne de `main`. Les deux
+démarrage de Rust, **avant `main`**. Le banc le relève lui-même : dans le build `count-cap`
+(`cap` autour de mimalloc 3, qui compte les octets de tout le processus dès sa première
+allocation), A6 tourne dans des processus neufs à lui, et la première chose que fait `main` est de
+lire le compteur ; A6 publie les octets déjà alloués (`bytes_allocated_before_main`) et ceux
+encore vivants (`bytes_live_at_main`) à la première ligne de `main`. Une valeur non nulle dit que
+le démarrage de Rust a appelé l'allocateur avant `main` ; les builds qui ne comptent pas ne
+publient pas ces deux grandeurs. Les deux
 initialisations tombent donc dans `start_to_main_us` (du lancement du processus, lu par
 `proc_pidinfo` à la microseconde, à l'entrée de `main`, par l'horloge du système), aucune dans
 `first_small_allocation_us`, qui ne compte que la première allocation que fait `main`, sur un
@@ -581,7 +585,7 @@ relevé de A5 (il ne se ferait jamais).
   | `mimalloc2` | mimalloc 2 | A1 à A6 |
   | `snmalloc` | snmalloc | A1 à A6 |
   | `jemalloc` | jemalloc | A1 à A6 |
-  | `count-cap` | `cap` autour de mimalloc 3 | A1 (1 et 8 threads), B (comptes), D2 (comptes), E |
+  | `count-cap` | `cap` autour de mimalloc 3 | A1 (1 et 8 threads), A6 (octets alloués avant `main`, processus neufs), B (comptes), D2 (comptes), E |
   | `count-stats-alloc` | `stats_alloc` autour du système | idem |
   | `count-allocation-counter` | `allocation-counter` autour du système | idem |
 
@@ -640,7 +644,8 @@ relevé de A5 (il ne se ferait jamais).
 - **Lancements.** Chaque build a ses lancements : `allocators` (A1 à A4, les cinq
   allocateurs), `counting-a1` (A1 aux threads de comptage : système, mimalloc 3 et les trois
   compteurs), `parts` (B, C, D1, D2, F, G pour mimalloc 3 ; B, D2, E pour un compteur), et
-  des processus neufs : A5 (deux modes), A6 seul s'il est demandé seul, la monotonie de D1.
+  des processus neufs : A5 (deux modes), A6 seul s'il est demandé seul (et toujours dans
+  `count-cap`, qui n'a pas A5 : `T3DD_PREP_MEMOIRE_A5_PROCESSES` processus), la monotonie de D1.
   Ceux des compléments sont dans « Les deux compléments » : `allocators` (A1 et A2 seuls),
   `a3-a4`, `a3-a4-purge-zero` et les processus neufs de A5 de leurs modes ; ils suivent les
   mêmes passes, le même ordre tiré et les mêmes pauses.
@@ -904,6 +909,7 @@ repos »), car leurs règles ne se lisent que sur une machine au repos.
 | `release_ms` | ms | A5 : durée de la libération des blocs |
 | `nudge_at_ms`, `nudge_us` | ms, µs | A5, mode `nudge` : quand le coup de pouce est parti après la libération ; sa durée (allocation du bloc, une écriture, libération, et la purge que cette libération déclenche) |
 | `first_small_allocation_us`, `first_large_allocation_us` | µs | A6 : première allocation de 16 octets, puis de 1 Mio (allocation et une écriture), faites par `main` |
+| `bytes_allocated_before_main`, `bytes_live_at_main` | octets | A6, build `count-cap` : octets alloués par le démarrage de Rust avant `main`, libérés ou non, puis encore vivants, lus par le compteur à la première ligne de `main` |
 | `start_to_main_us` | µs | A6 : du lancement du processus (`proc_pidinfo`, à la µs) à l'entrée de `main` |
 | `footprint_at_main_mib`, `resident_at_main_mib`, `footprint_after_first_allocations_mib`, `resident_after_first_allocations_mib` | Mio | A6 |
 | `ns_per_object` | ns | B : durée des K allocations d'objets d'un thread dans une frame ÷ K (résolution : le pas ÷ K) |

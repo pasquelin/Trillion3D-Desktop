@@ -53,6 +53,10 @@ struct Variant {
 
 const ALLOCATOR_PARTS: &[&str] = &["A1", "A2", "A3", "A4", "A5", "A6"];
 const COUNTING_PARTS: &[&str] = &["A1", "B", "D2", "E"];
+/// `cap` counts the bytes of the whole process from its very first allocation: its build also
+/// reads A6 in fresh processes, where the loads publish what Rust's start-up allocated before
+/// `main` (`bytes_allocated_before_main`).
+const COUNT_CAP_PARTS: &[&str] = &["A1", "A6", "B", "D2", "E"];
 
 const VARIANTS: [Variant; 8] = [
     Variant {
@@ -100,7 +104,7 @@ const VARIANTS: [Variant; 8] = [
     Variant {
         name: "count-cap",
         feature: "count-cap",
-        parts: COUNTING_PARTS,
+        parts: COUNT_CAP_PARTS,
         counting: true,
         counting_a1: true,
         mimalloc_major: Some(3),
@@ -1527,6 +1531,11 @@ fn plan_first_measure(p: &Params, run: u64) -> Vec<Launch> {
                 } else {
                     out.push(launch(format!("a6-{i}"), vec!["A6"], SET_ALLOCATORS, true));
                 }
+            }
+        } else if p.runs(variant, "A6") {
+            // A build without A5 (`count-cap`): A6 alone, in fresh processes.
+            for i in 0..split(p.whole("a5_processes"), runs, run) {
+                out.push(launch(format!("a6-{i}"), vec!["A6"], SET_ALLOCATORS, true));
             }
         }
     }
@@ -3563,6 +3572,30 @@ mod tests {
         let launches = plan_launches(&p, 0);
         assert!(!launches.is_empty());
         assert!(launches.iter().all(|l| l.parts == ["A6"]));
+    }
+
+    #[test]
+    fn count_cap_reads_a6_in_fresh_processes_of_its_own() {
+        // Where the loads publish what Rust's start-up allocated before `main`.
+        let p = read_params(
+            &lookup(&[("T3DD_PREP_MEMOIRE_VARIANTS", "count-cap,count-stats-alloc")]),
+            false,
+        );
+        let Some(p) = p.ok() else {
+            panic!("refused");
+        };
+        let a6: Vec<&str> = plan_launches(&p, 0)
+            .iter()
+            .filter(|l| l.parts == ["A6"])
+            .map(|l| l.variant.name)
+            .collect();
+        assert!(!a6.is_empty());
+        assert!(a6.iter().all(|&v| v == "count-cap"));
+        assert!(
+            plan_launches(&p, 0)
+                .iter()
+                .all(|l| l.fresh || l.parts != ["A6"])
+        );
     }
 
     #[test]

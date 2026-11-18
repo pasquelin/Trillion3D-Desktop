@@ -105,8 +105,31 @@ pub struct Timing {
     pub clock_step_ns: f64,
 }
 
+/// What the counter of a counting build that counts the whole process (`cap`, `stats_alloc`)
+/// shows as `main` begins: what Rust's start-up allocated, before `main`; `None` elsewhere.
+#[derive(Clone, Copy)]
+struct BeforeMain {
+    /// Bytes allocated so far, freed or not.
+    bytes_allocated: Option<u64>,
+    /// Bytes allocated and not freed.
+    bytes_live: Option<i64>,
+}
+
+impl BeforeMain {
+    /// Its samples, in `record`, for the builds that count.
+    fn write(self, record: &mut Record) {
+        if let Some(bytes) = self.bytes_allocated {
+            record.samples("bytes_allocated_before_main", "bytes", &[bytes as f64]);
+        }
+        if let Some(bytes) = self.bytes_live {
+            record.samples("bytes_live_at_main", "bytes", &[bytes as f64]);
+        }
+    }
+}
+
 /// A6: the process as `main` finds it, and its first allocations.
 struct Startup {
+    before_main: BeforeMain,
     /// When `main` began, by the clock of the system (the one of the start time).
     main_entered: SystemTime,
     at_main: platform::Memory,
@@ -117,6 +140,12 @@ struct Startup {
 }
 
 fn startup() -> Startup {
+    // First of all, what the counter of a counting build saw before `main`: what Rust's
+    // start-up allocated. Neither reading allocates.
+    let before_main = BeforeMain {
+        bytes_allocated: global::process_count().and_then(|c| c.bytes),
+        bytes_live: global::live_bytes(),
+    };
     let main_entered = SystemTime::now();
     let at_main = platform::memory();
     let threads_at_main = platform::threads();
@@ -133,6 +162,7 @@ fn startup() -> Startup {
     drop(small);
     drop(large);
     Startup {
+        before_main,
         main_entered,
         at_main,
         threads_at_main,
@@ -158,8 +188,10 @@ impl Startup {
         let mib = harness::mib_or_nan;
         // From the start of the process to `main`: every allocator is set up there. One set up
         // by a constructor (mimalloc) before `main`; one set up at its first call (jemalloc,
-        // snmalloc) by the first allocation of Rust's start-up, which comes before `main` too
-        // (README.md, « Partie A »). The first allocation `main` makes finds it ready.
+        // snmalloc) by the first allocation of Rust's start-up, which comes before `main` too:
+        // the counting builds show it (`bytes_allocated_before_main`). The first allocation
+        // `main` makes finds it ready.
+        self.before_main.write(&mut r);
         let to_main = platform::process_start()
             .and_then(|start| self.main_entered.duration_since(start).ok())
             .map_or(f64::NAN, |d| d.as_secs_f64() * 1e6);
@@ -404,4 +436,37 @@ fn describe(sizes: &[usize], sysctl: &str) -> Value {
         Err(error) => json!({ "name": sysctl, "error": error }),
     };
     out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn what_was_allocated_before_main_is_published_where_the_build_counts_it() {
+        let samples = |before: BeforeMain| {
+            let mut r = Record::new("A6", "x", json!({}));
+            before.write(&mut r);
+            let metrics = r.to_json()["metrics"].clone();
+            (
+                metrics["bytes_allocated_before_main"]["samples"].clone(),
+                metrics["bytes_live_at_main"]["samples"].clone(),
+            )
+        };
+        let counted = BeforeMain {
+            bytes_allocated: Some(612),
+            bytes_live: Some(600),
+        };
+        assert_eq!(samples(counted), (json!([612.0]), json!([600.0])));
+        let uncounted = BeforeMain {
+            bytes_allocated: None,
+            bytes_live: None,
+        };
+        assert_eq!(samples(uncounted), (Value::Null, Value::Null));
+        // The builds that count the whole process read it; the others do not.
+        let read = startup().before_main;
+        let whole_process = matches!(global::COUNTER, Some("cap" | "stats_alloc"));
+        assert_eq!(read.bytes_allocated.is_some(), whole_process);
+        assert_eq!(read.bytes_live.is_some(), whole_process);
+    }
 }
