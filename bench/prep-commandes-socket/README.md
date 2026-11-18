@@ -150,9 +150,9 @@ sans verdict et qui manque porte `"measured": false`.
   measured` dès qu'une taille manque sur l'un des transports, sinon `tcp` ; à côté, `dec_130`
   (par forme : le verdict de bruit à chaque taille, `tcp faster`, `unix faster` ou `in the
   noise`, sur les médianes, avec les médianes et les écarts interquartiles sur lesquels il est
-  pris, et les 99e centiles des deux transports, à lire à côté, et le choix `tcp`, `unix`, `mixed` ou `not measured`),
-  `dec_130_rule` et `decided_by` (l'architecte, entre la règle de la demande et sa lecture par
-  DEC-130) ;
+  pris, et les 99e centiles des deux transports, à lire à côté, et le choix `tcp`, `unix`,
+  `mixed` ou `not measured`), `dec_130_rule` et `decided_by` (l'architecte, entre la règle de
+  la demande et sa lecture par DEC-130) ;
 - `c_relay` : pour chaque forme, sur le domaine Unix, le saut ajouté au p50 et au p99 à
   256 o et 64 Kio, quels que soient les réglages, avec la limite de la règle
   (`on_unix`), et le verdict `relay_kept_on_unix` (même lecture : une taille non mesurée
