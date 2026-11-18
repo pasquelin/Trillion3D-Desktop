@@ -13,8 +13,11 @@ bibliothèques tierces ; aucune logique du moteur, aucune crate.
 | **Sortie** | `bench/resultats/P1/prep-commandes-compilation.json` ; les journaux de chaque build (`build-<feuille>-t<rang>.log` pour un essai mesuré, `build-<feuille>-w<rang>.log` pour un essai d'échauffement, le rang compté parmi les essais de même sorte à partir de 0, comme `trials[].trial` et `warmup_trials[].trial` ; chaque entrée donne dans `logs` le nom réel du journal de chacune de ses feuilles, dans l'ordre de `order` (`leaf-h-a` dans `order`, `build-h-a-t0.log` dans `logs`) ; la commande et la sortie de Cargo) dans `bench/resultats/brut/prep-commandes-compilation/<date>/`, ignoré par git |
 | **Durée** | estimée, pas mesurée : **18 à 30 min** de builds (un essai d'échauffement jeté, puis 5 essais mesurés, de 17 feuilles), précédés d'un `cargo fetch`, de la pause de 60 s et de l'attente réglée (voir « Durée ») |
 
-**Résultats : pas encore mesurés.** Aucun chiffre de ce banc n'est publié avant la mesure
-réelle, lancée après la relecture complète du code (DEC-078).
+**Résultats : un résultat mesuré sur `4979a19` existe**
+(`bench/resultats/P1/prep-commandes-compilation.json`), **d'avant les corrections de l'audit**
+(CO-12 : l'essai à froid y entrait dans les médianes ; format ancien, sans échauffement). Il
+sera remplacé par la remesure de ce banc corrigé ; ses chiffres ne valent pas pour le banc
+tel qu'il est ici.
 
 ## Question tranchée (de la demande)
 

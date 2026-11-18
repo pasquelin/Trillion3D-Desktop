@@ -13,8 +13,10 @@ bibliothèques tierces ; aucune logique du moteur, aucune crate.
 | **Sortie** | `bench/resultats/P1/prep-commandes-mcp-liste.json` ; sorties brutes (logs des deux builds, un JSON et un log par lancement, les séries fusionnées avec leurs échantillons) dans `bench/resultats/brut/prep-commandes-mcp-liste/<date>/`, ignoré par git |
 | **Durée** | estimée, pas mesurée : 2 à 4 min de builds (deux builds `release` en LTO complète de `rmcp`), 1 min de pause, l'attente réglée, puis **environ 3 à 5 min** de mesure (voir « Durée ») |
 
-**Résultats : pas encore mesurés.** Aucun chiffre de ce banc n'est publié avant la mesure
-réelle, lancée après la relecture complète du code (DEC-078).
+**Résultats : un résultat mesuré sur `4979a19` existe**
+(`bench/resultats/P1/prep-commandes-mcp-liste.json`), **d'avant les corrections de l'audit**
+(CO-2 : les réallocations n'y sont ni comptées ni publiées ; format ancien). Il sera remplacé
+par la remesure de ce banc corrigé ; ses chiffres ne valent pas pour le banc tel qu'il est ici.
 
 ## Question tranchée (de la demande)
 
