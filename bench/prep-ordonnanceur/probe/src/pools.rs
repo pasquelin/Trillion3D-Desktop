@@ -98,6 +98,8 @@ static CLASS_OF_SLOT: [AtomicI64; SLOTS] = [const { AtomicI64::new(i64::MIN) }; 
 /// pose failed (an error or a degraded grant of `gdt-cpus`).
 static POSED_THREADS: AtomicUsize = AtomicUsize::new(0);
 static POOL_POSE_FAILURES: AtomicUsize = AtomicUsize::new(0);
+/// The threads of a rayon-core pool that have posed their class and are about to run.
+static RAYON_STARTED: AtomicUsize = AtomicUsize::new(0);
 
 thread_local! {
     static SEEN_FRAME: Cell<u64> = const { Cell::new(0) };
@@ -513,19 +515,31 @@ fn candidate(
                     "rayon-core" | "rayon-core-scope" => {
                         let scoped = name == "rayon-core-scope";
                         let mut made = Vec::new();
+                        RAYON_STARTED.store(0, Ordering::Relaxed);
                         let pool = rayon_core::ThreadPoolBuilder::new()
                             .num_threads(threads)
                             // Each thread of the pool poses the class of the engine's frame
-                            // workers before it runs.
+                            // workers before it runs, then says it has.
                             .spawn_handler(|thread| {
                                 made.push(std::thread::Builder::new().spawn(move || {
                                     pose_pool_thread();
+                                    RAYON_STARTED.fetch_add(1, Ordering::Release);
                                     thread.run();
                                 })?);
                                 Ok(())
                             })
                             .build()
                             .map_err(|e| e.to_string())?;
+                        // `build` does not wait for its threads (rayon-core 1.13 primes only the
+                        // global pool): a thread scheduled late would pose its class, and set
+                        // itself up as a worker, both allocating, inside kept frames, and those
+                        // frames would run with fewer threads. Wait until every thread has posed
+                        // its class, then until every one runs a task (a broadcast returns once
+                        // each thread of the pool has run it: each is in its loop).
+                        while RAYON_STARTED.load(Ordering::Acquire) < threads {
+                            std::thread::yield_now();
+                        }
+                        pool.broadcast(|_| ());
                         pool.install(|| {
                             classes = read_classes(|| {
                                 rayon_frame(Load::D1, &mut data, shape, Watch::Classes, false);
@@ -555,6 +569,9 @@ fn candidate(
                             thread_count: Some(count),
                             ..chili::Config::default()
                         };
+                        // `with_config` waits on a barrier until each of its workers runs; its
+                        // heartbeat thread is spawned before it returns. Nothing of chili's start
+                        // is left to fall in kept frames, past the posing passes below.
                         let pool = chili::ThreadPool::with_config(config);
                         let mut s = pool.scope();
                         // chili 0.2.1 has no hook on its own threads: frames of D1 run, outside
