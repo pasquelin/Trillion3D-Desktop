@@ -11,9 +11,10 @@ Un seul banc est demandé, en quatre parties. Il tranche les choix marqués
 
 ## `bench/prep-reglages-formats/`
 
-Projet Cargo autonome, hors du workspace, toolchain 1.99.1, édition 2024,
+Projet Cargo autonome, hors du workspace, toolchain 1.100.0 (DEC-118 ; la demande disait
+1.99.1 avant le passage de la toolchain), édition 2024,
 `unsafe_code = "forbid"`, profil `release` du dépôt (copié), machine de référence au
-repos, sur secteur. Chaque mesure : médiane et p95 de 30 essais après 5 d'échauffement,
+repos, sur secteur ; sinon mesuré quand même et dit (DEC-103). Chaque mesure : médiane et p95 de 30 essais après 5 d'échauffement,
 avec la machine, la commande et le commit, au format JSON des bancs du dépôt.
 
 ### Candidates et versions (résolues le 2026-11-17, licences contrôlées par `cargo deny` 0.21.0 avec le `deny.toml` du dépôt : `bans ok, licenses ok, sources ok`)
@@ -81,9 +82,29 @@ est mesurée et publiée à côté, **sans verdict** (aucune règle ne la lit). 
 4. Un écart dans le bruit du banc ne départage rien : on garde la candidate déjà la plus
    capable (critère 1 de DEC-102).
 
+**Décision du mainteneur sur la lecture de F6 (2026-11-17, DEC-126).** La règle 2 se lit **à la lettre** : l'octet ajouté par
+`toml_edit` se compte « par rapport à `serde_json` seul », sans la base commune de la
+bibliothèque standard que le banc ajoute à part (lecture et écriture d'un flottant en texte,
+table de hachage à graine aléatoire : `bench/prep-reglages-formats/README.md`, « F6 : la base
+commune »). Le chiffre sur la base commune est publié à côté, **sans verdict**, comme la
+variante sans `simd`. Le lire demanderait d'amender la règle 2.
+
 ### Ce que le banc ne mesure pas
 
 Notre lecteur de valeurs piloté par la réflexion (c'est du code du moteur, mesuré après
 l'implémentation), ni rien d'autre du moteur : la résolution des sources, l'écriture à la frontière de frame, la
 lecture dans un système et le coût d'une bascule de profil se mesurent sur le banc
 annoncé `bench/reglages`, après l'implémentation (design, §12).
+
+### Mesure et suite
+
+Mesuré le 2026-11-18 sur le commit `4979a19`, Rust 1.100.0, MacBook Pro M2 Max, macOS 27.0,
+sur secteur, **la machine pas au repos** (charge des autres programmes au-dessus de la limite
+de 400 % à la fin : 481 %), permis par DEC-103 :
+`bench/resultats/P1/prep-reglages-formats.json`. Les règles sont appliquées par l'auteur de la
+demande dans le design (`docs/design/reglages.md` §12, « Résultats de
+`prep-reglages-formats` ») : règle 1 tenue, **TOML par `toml_edit`** pour les fichiers de
+l'auteur ; règle 2 **non tenue** (F6 : `toml_edit` ajoute 165 680 octets, 161,8 Kio, au-delà
+de 150 Kio ; F3 tient), donc **JSON pour le fichier du joueur**, et l'analyseur qui garde les
+positions est à choisir (design, §13, questions 7 et 8) ; règle 3 publiée ; règle 4 sans
+emploi (aucune décision ne tient à un écart dans le bruit).
