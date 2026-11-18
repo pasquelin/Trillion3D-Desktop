@@ -11,13 +11,18 @@ design : c'est elle que le mainteneur lit pour savoir ce que la mesure tranchera
 
 | Fichier | Design | Bancs demandés |
 |---------|--------|----------------|
-| `core.md` | `docs/design/core.md` | `bench/prep-maths/`, `bench/prep-memoire/` |
-| `commandes.md` | `docs/design/commandes.md` | `bench/prep-commandes-reveil/`, `bench/prep-commandes-socket/`, `bench/prep-commandes-mcp-liste/`, `bench/prep-commandes-compilation/` |
-| `ecs.md` | `docs/design/ecs.md` | `bench/prep-ecs/` |
-| `frame.md` | `docs/design/frame.md` | `bench/prep-frame-attente/` |
-| `ordonnanceur.md` | `docs/design/ordonnanceur.md` | `bench/prep-ordonnanceur/` (parties A à F) |
-| `reglages.md` | `docs/design/reglages.md` | `bench/prep-reglages-formats/` |
-| `scene.md` | `docs/design/scene.md` | `bench/prep-scene-formats/` |
+| `core.md` | `docs/design/core.md` | `bench/prep-maths/` (et son complément B5), `bench/prep-memoire/` (et ses compléments 1, 2, B1, B3), `bench/prep-temps-rationnel/` (seconde passe) |
+| `commandes.md` | `docs/design/commandes.md` | `bench/prep-commandes-reveil/`, `bench/prep-commandes-socket/`, `bench/prep-commandes-mcp-liste/`, `bench/prep-commandes-compilation/`, `bench/prep-commandes-recherche/` (seconde passe) |
+| `ecs.md` | `docs/design/ecs.md` | `bench/prep-ecs/` (et son second tour) ; seconde passe : `bench/prep-ecs-contention/`, `prep-ecs-masse/`, `prep-ecs-photo-grain/`, `prep-ecs-groupes/`, `prep-ecs-xarch/` (test de CI), `prep-ecs-simd/` (constat du code machine), `prep-ecs-relations/`, `prep-ecs-positions/`, `prep-ecs-classique/`, `prep-grande-maquette/` (partagé avec `scene.md`) |
+| `frame.md` | `docs/design/frame.md` | `bench/prep-frame-attente/` (et sa partie « Windows et Linux », conçue, non mesurée), `bench/prep-image-par-image/` (seconde passe) ; lit `prep-temps-rationnel` (fiche dans `core.md`) |
+| `ordonnanceur.md` | `docs/design/ordonnanceur.md` | `bench/prep-ordonnanceur/` (parties A à F ; seconde passe : C4, C5 et deux candidates de plus en D) |
+| `reglages.md` | `docs/design/reglages.md` | `bench/prep-reglages-formats/`, `bench/prep-reglages-lecture/` (seconde passe) ; `prep-durable-plateforme` : fiche dans `scene.md` |
+| `scene.md` | `docs/design/scene.md` | `bench/prep-scene-formats/` ; seconde passe : `bench/prep-scene-fusion/`, `bench/prep-pistes/`, `bench/prep-durable-plateforme/` (conçu, non mesuré) ; lit `prep-grande-maquette` (fiche dans `ecs.md`) |
+
+Les contraintes communes de la seconde passe (2026-11-18) sont écrites une fois, dans `core.md`
+(« Contraintes communes de la seconde passe ») ; les autres fiches y renvoient. Un banc qui ne se
+mesure que sur une machine absente (Windows, Linux, x86-64, téléphone, beaucoup de cœurs) s'écrit
+maintenant et se marque « conçu, non mesuré » (DEC-142, DEC-148).
 
 Une demande n'est pas un résultat : aucun chiffre n'y est mesuré. Quand un banc est écrit, sa
 fiche (`bench/<banc>/README.md`) fait foi pour ce qu'il mesure vraiment, et ses résultats

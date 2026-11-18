@@ -172,3 +172,151 @@ Rien du moteur : la réflexion qui décode vers les vrais composants, la project
 monde, l'application sous budget, l'annulation, la mémoire du document se mesurent sur le
 banc annoncé `bench/scene-document` après l'implémentation (design, §12). Le temps de build
 et le poids des bibliothèques TOML : `prep-reglages-formats`, F5 et F6.
+
+---
+
+## Seconde passe (2026-11-18) : deux bancs neufs, un banc conçu, un banc partagé
+
+Ajouté le 2026-11-18 par un agent de mesures, à la demande de l'agent qui conduit le chantier
+(`docs/plan/P1-lots.md` §1.8), sur `docs/design/scene.md` §3.19 à §3.21, §12 et §14 (DEC-143,
+DEC-181, T-DOC-5, T-DOC-8), sur les études `etude-p1-commandes-reglages-scene.md` §6 et
+`etude-usages-hors-jeu.md` §12 (B3, B4). **`prep-scene-formats` ne change pas.** Aucun chiffre
+ci-dessous n'est une mesure, sauf ceux que la fiche cite de `bench/resultats/P1/prep-scene-formats.json`
+par le design. Le design se retouche peut-être en ce moment : la fiche suit le texte lu le
+2026-11-18. Contraintes : celles de la seconde passe de `docs/plan/P1-bancs-preparatoires/core.md`
+(« Contraintes communes de la seconde passe »).
+
+### Banc neuf — `bench/prep-scene-fusion/` (T-DOC-5, DEC-143)
+
+| | |
+|---|---|
+| **Demandé par** | `scene.md` §3.19 (« Juste, prouvé »), §8, §12 (ligne « pilote, mesuré »), §14 ; étude `etude-p1-commandes-reglages-scene.md` §6, banc 2 |
+| **Informe** | `scene-L10` (la fusion à trois voies `merge3` et le pilote `t3dd merge-driver`) : la barre qu'il doit passer |
+| **Sortie** | `bench/resultats/P1/prep-scene-fusion.json` (partie avant la porte) |
+
+**Question tranchée.** Sur les cas où la fusion de texte de git échoue — deux auteurs qui changent
+deux champs voisins d'un même bloc donnent un conflit 1 000 fois sur 1 000 (Q-SC5 de
+`prep-scene-formats`, cité par le design) — que font git et un pilote qui fusionne par arbre
+syntaxique (Mergiraf 0.20.0, l'étalon extérieur) ? C'est la barre que notre pilote devra passer, à
+**zéro conflit** sur les champs voisins et **zéro fusion fausse**.
+
+**Deux parties, deux moments** (design, §3.19) : la partie `git merge-file` et Mergiraf se mesure
+**avant la porte** ; la partie « notre pilote » après `scene-L10`, comme un banc annoncé (avec la
+fusion de 10⁶ objets de `bench/scene-document`, B12, `scene-L9`). Cette fiche écrit les deux, pour
+que les deux se comparent sur les mêmes données.
+
+**Jeu de données.** Le générateur de `prep-scene-formats` (même forme TOML, mêmes règles d'identité),
+une base de 10⁴ objets, deux auteurs à graines de session différentes ; ordre du fichier et ordre des
+frères tels que la règle 5 les a retenus (l'ordre de la hiérarchie, une clé d'ordre par enfant :
+`scene.md` §3.4, §12).
+
+**Scénarios** (1 000 essais chacun, graines écrites) :
+
+| Id | Ce que font les deux auteurs |
+|----|------------------------------|
+| S1 | deux champs **voisins** d'un même bloc, un chacun (Q-SC5 rejoué) |
+| S2 | des objets différents : chacun ajoute 20 objets et change un champ de 50 objets disjoints de ceux de l'autre (Q-SC5) |
+| S3 | l'un **déplace** un objet (parent ou rang changé), l'autre change un champ de ce même objet |
+| S4 | **témoin ajouté par la fiche** : le même champ changé des deux côtés, à deux valeurs différentes — un vrai conflit ; une fusion propre y serait fausse. Il ne change aucune règle : il rend la mesure « zéro fusion fausse » lisible |
+
+**Outils.** `git merge-file -p base ours theirs`, par le programme `git` du système (version écrite
+dans le résultat) ; Mergiraf 0.20.0 (GPL-3.0) en pilote **extérieur** : un programme installé hors
+du dépôt pour la mesure, appelé par son chemin (réglage du banc), **jamais une dépendance** ni une
+ligne de son code dans le dépôt (DEC-061) ; installé dans un dossier temporaire et effacé après
+(DEC-131). Notre pilote : après `scene-L10`.
+
+**Mesures.** Essais en conflit et blocs en conflit ; **fusions fausses** : une fusion propre dont le
+contenu (le TOML relu, tables comparées) diffère du résultat attendu, connu par construction (la base
+plus les deux ensembles de changements) ; sorties qui ne sont pas du TOML valide ; durée d'une fusion
+(p50, p99) à 10⁴ objets ; et une fusion d'un fichier de 10⁶ objets (un changement de chaque côté),
+pour information.
+
+**Règle de décision, écrite avant la mesure** (`scene.md` §3.19, §12) : **avant la porte**, rien ne se
+choisit : git et Mergiraf sont publiés comme étalons, Mergiraf « qu'il gagne ou non ». **Pour notre
+pilote** (après `scene-L10`) : **0** conflit sur S1, **0** fusion fausse sur S1 à S4 (S4 doit être
+listé en conflit dans le document, `[[merge_conflict]]`), et toujours un fichier valide. Un seul
+écart : défaut de `merge3`, revu avant de rendre le lot. Le temps d'une fusion de 10⁶ objets est
+publié `[à mesurer]` (design, §12), sans seuil.
+
+**Conçu, non mesurable ici.** Les fins de ligne et la casse des chemins de Windows (`scene.md` §3.21) ;
+git sous Windows et Linux.
+
+**Sorties et nettoyage.** Le JSON seul ; les dépôts git d'essai, les fichiers des trois versions et
+l'installation de Mergiraf s'effacent à la fin de la commande.
+
+### Banc neuf — `bench/prep-pistes/` (DEC-181 ; B4 de l'étude des usages hors jeu)
+
+| | |
+|---|---|
+| **Demandé par** | `scene.md` §3.20 (« le temps en entiers », « la piste », « les types de courbes »), §12 ; étude `etude-usages-hors-jeu.md` §9.4, §12 |
+| **Informe** | `scene-L1` (le schéma des pistes : ticks entiers et `Rate`) ; plus tard le séquenceur (P6e) |
+| **Sortie** | `bench/resultats/P1/prep-pistes.json` |
+
+**Question tranchée.** Évaluer 10⁵ courbes de 10 clés à chaque image coûte combien, avec le temps
+écrit en ticks entiers d'une cadence rationnelle, face au temps en secondes flottantes ? Et l'aller
+et retour par l'écriture du document garde-t-il chaque clé au bit près ?
+
+**Ce qui est mesuré.** Un évaluateur **écrit dans le banc**, sans code du moteur (design, §3.20) :
+courbes `step`, `linear`, `hermite`, `bezier` (les genres que P1 connaît), valeurs `f32`, 10 clés
+triées par courbe, 10⁵ courbes (valeurs de l'étude). Formes du temps : (a) ticks `i64` à une `Rate`
+(`24000/1001` et `120`), l'instant de l'image converti exactement aux ticks de la courbe (produit
+croisé en entiers, comme `RationalTime`), recherche de la clé par comparaison d'entiers ; (b)
+secondes `f32` ; (c) secondes `f64`. Deux lectures : à la suite (un curseur par courbe, comme une
+lecture) et par sauts tirés au hasard (recherche par dichotomie, comme un défilement à la main).
+
+**Mesures.** ns par courbe et par image (médiane, écart interquartile) ; le temps des 10⁵ courbes
+rapporté à la période de l'image, pour information ; aller-retour : courbes écrites dans la forme de
+§3.20 (`{ t = <ticks>, v = … }`), par le formateur retenu (`zmij`, règle 4), relues par `toml_parser` :
+clés égales au bit près ; pour (b) et (c), le nombre de clés dont le temps relu tombe sur une autre
+image de la séquence que celle d'origine.
+
+**Règle de décision.** Le temps en ticks entiers est **décidé** (design, §3.20 : « jamais de secondes
+flottantes, qui dérivent ») ; le banc ne le remet pas en cause. L'aller-retour des ticks doit être
+exact (**0** clé différente), sinon défaut, revu avant la porte. Pour le coût, le design ne donne pas
+de règle : **question ouverte n° 1**. Lecture proposée, à la façon de `prep-temps-rationnel` : si les
+ticks coûtent plus que les secondes flottantes au-delà du bruit, l'écart est publié et l'architecte en
+cherche la cause par amendement (par exemple une conversion de cadence préparée une fois par courbe),
+sans changer le format.
+
+**Conçu, non mesurable ici.** x86-64 ; WebAssembly (P8b) ; l'évaluation sur la carte graphique (P6b).
+
+### Banc conçu, non mesuré — `bench/prep-durable-plateforme/` (T-DOC-8)
+
+| | |
+|---|---|
+| **Demandé par** | `scene.md` §3.21 et §12 (ligne « durabilité par plateforme ») ; `commandes.md` §3.4.1 (le mécanisme commun) ; `reglages.md` §3.19 y renvoie ; étude `etude-p1-commandes-reglages-scene.md` §6, banc 5. `P1-lots.md` §1.8 le range sous `reglages.md` (« demande de l'autre architecte ») : sa fiche est ici, où le design le décrit |
+| **Informe** | aucun lot : **conçu, non mesuré** tant qu'aucune machine Linux ou Windows n'existe ; le jour où il tourne, le défaut de `persist.sync` sur ces systèmes |
+| **Sortie, le jour où il tourne** | `bench/resultats/P<n>/prep-durable-plateforme-<système>.json`, avec la machine, le système de fichiers et le type de disque |
+
+**Question tranchée.** Sous Linux et sous Windows, que coûte une écriture sans perte — fichiers
+rendus durables, renommés, dossier synchronisé là où le système le demande — et `persist.sync = full`
+tient-il **200 ms pour 16 fichiers de 1 Mio**, comme sur macOS (77 ms mesurées, cité par le design) ?
+
+**Variantes** (bibliothèque standard ; aucun `unsafe` dans le banc) : Linux, (i) `File::sync_all`
+(`fsync`) de chaque fichier puis du dossier ; (ii) `File::sync_data` de chaque fichier puis le dossier ;
+(iii) aucune synchronisation (témoin). Windows : `File::sync_all` (vidage des tampons du fichier) puis
+renommage avec remplacement par la bibliothèque standard, sans écriture directe sur le disque (design,
+§3.21) ; aucune synchronisation (témoin). Charges de Q-SC6 : N ∈ {1, 16, 256} fichiers de {64 Kio,
+1 Mio} ; durée totale, médiane et p95.
+
+**Règle de décision, écrite avant la mesure** (`scene.md` §3.21, étude) : `persist.sync = full`
+partout, sauf si une plateforme dépasse 200 ms pour 16 fichiers de 1 Mio ; le dépassement est publié.
+**Question ouverte n° 2** : sur une plateforme qui dépasse, quel défaut prend la place de `full` (sous
+macOS, la règle 6 avait `once` en réserve ; sous Linux et Windows, le design ne dit rien) ?
+
+**Conçu, non mesurable ici.** Tout le banc. Il s'écrit maintenant (DEC-142, DEC-148) et ne produit
+aucun chiffre sur la machine de mesure. Les téléphones (le dossier de l'application) et les consoles
+(l'interface de sauvegarde du constructeur, P7) ne sont pas dans ce banc.
+
+### Banc partagé avec `ecs.md` — `bench/prep-grande-maquette/`
+
+Sa fiche est dans `docs/plan/P1-bancs-preparatoires/ecs.md` (« `bench/prep-grande-maquette/` ») ; ce
+design en lit la projection partielle (`load = "deferred"`, §3.20) et la règle `[à mesurer]` de §12.
+
+### Questions ouvertes de la seconde passe (`scene.md`)
+
+1. **`prep-pistes`** : quelle règle pour le coût des ticks face aux secondes flottantes (lecture
+   proposée ci-dessus) ? Et les secondes flottantes du témoin : `f32`, `f64`, ou les deux (la fiche
+   mesure les deux) ?
+2. **`prep-durable-plateforme`** : quel défaut sur une plateforme qui dépasse 200 ms ?
+3. **`prep-scene-fusion`** : le témoin S4, ajouté par la fiche, convient-il à l'architecte ?

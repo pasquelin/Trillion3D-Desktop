@@ -125,3 +125,138 @@ l'amendement « colonnes à double tampon » de son §11 avec ce chiffre.
   (aucune bibliothèque sûre lue ne l'offre : `thread-priority` 3.1.1 n'a rien pour les
   classes de macOS, lu dans son source) ; c'est `ordonnanceur.md` qui en décide ;
 - la cadence d'affichage (synchronisation verticale, lien d'affichage du système) : P2.
+
+---
+
+## Seconde passe (2026-11-18) : un banc neuf, un banc partagé, un complément
+
+Ajouté le 2026-11-18 par un agent de mesures, à la demande de l'agent qui conduit le chantier
+(`docs/plan/P1-lots.md` §1.8), sur `docs/design/frame.md` §3.16 (points 1, 2, 4 et 7), §9, §10 et
+§12, et sur les études `etude-usages-hors-jeu.md` §12 (B2) et `etude-p1-ordonnanceur-frame.md` §6
+(B1). **Ce qui précède ne change pas** : `prep-frame-attente` parties A à D garde ses questions et
+ses règles. Aucun chiffre ci-dessous n'est une mesure. Contraintes : celles de la seconde passe de
+`docs/plan/P1-bancs-preparatoires/core.md` (« Contraintes communes de la seconde passe ») — Rust
+1.100.0 (DEC-118, qui remplace la 1.99.1 écrite plus haut), machine au repos demandée, un seul banc
+à la fois, aucun commit pendant la mesure (DEC-124), DEC-130, DEC-148, DEC-131.
+
+### Banc lu par ce design — `bench/prep-temps-rationnel/`
+
+La fiche est dans `docs/plan/P1-bancs-preparatoires/core.md` (« Banc neuf —
+`bench/prep-temps-rationnel/` ») : la cadence rationnelle est un type de `t3dd_base`. Ce design en
+lit le coût par pas et la dérive sur 24 h pour `frame.sim.rate_hz` et `frame.output.rate_hz` en
+`Rate` (§3.16, point 1) ; sa règle est celle de `core.md` §12, que `frame.md` §12 reprend.
+
+### Banc neuf — `bench/prep-image-par-image/`
+
+| | |
+|---|---|
+| **Demandé par** | `frame.md` §3.16, points 2 et 4, et §12 (DEC-181) ; étude `etude-usages-hors-jeu.md` §12, B2 |
+| **Informe** | `frame-L2` (le cycle `lockstep` : « réponses de `prep-image-par-image` ») |
+| **Sortie** | `bench/resultats/P1/prep-image-par-image.json` |
+
+**Question tranchée.** Un cycle « image par image » — N pas par image, puis l'image, puis l'attente
+de la fin de l'étage de sortie avant les pas suivants ; rien de sauté, rien de rattrapé, aucun temps
+abandonné — rend-il la **même sortie au bit près** à chaque lancement, quels que soient le nombre de
+workers et la durée de chaque image, sans image sautée sur 10⁵ images ? Et les instants d'un
+obturateur, pris aux fins des pas que couvre une image, trouvent-ils chacun leurs deux états voisins ?
+
+**Ce que le banc peut prouver, et ce qu'il ne prouve pas.** Il ne contient pas le conducteur du
+moteur : il écrit, en bibliothèque standard seule, la **maquette la plus courte** du cycle tel que
+§3.16 le décrit (une boucle, une simulation qui ne lit aucune horloge, un étage de sortie d'essai sur
+un thread, une attente par `park` et `unpark`). Il prouve que la méthode tient — une sortie qui ne
+dépend que du numéro d'image, une somme dont le résultat ne dépend pas du nombre de workers — et il
+chiffre ce qu'elle coûte. Le conducteur réel est prouvé par le test
+`lockstep_output_is_a_function_of_image_number` (`frame-L7`).
+
+**Charges et paramètres** (réglages du banc ; les défauts proposés sont marqués *) :
+
+| Paramètre | Valeurs |
+|-----------|---------|
+| simulation | E entités en colonnes (positions `f64`, vitesses `f32`, comme la partie D), intégrées à chaque pas ; la part parallèle découpée en plages fixes, sommée par paires alignées sur le rang de ligne (la forme (b) de la partie F de `prep-ecs`, dont le résultat ne dépend ni des blocs ni des workers) ; E ∈ {10³, 10⁵}* |
+| pas par image | N ∈ {1, 5}* (5 : l'exemple du design, une sortie à `24000/1001` pour un projet à 120 pas par seconde) ; et N = 1 024, la borne de `frame.lockstep.substeps`, sur 10³ images, pour information |
+| images | 10⁵ (valeur du design) |
+| workers | 1 puis 8 (valeurs du test du design) ; sur une autre machine : 1 puis le nombre de cœurs du niveau le plus rapide, lu |
+| durée d'une image | l'étage de sortie dort une durée tirée au hasard entre 0 et deux périodes de l'image ; la graine des durées **change** d'un lancement à l'autre, celle de la simulation ne change jamais |
+| obturateur | M instants par image, aux fins des pas qu'elle couvre, M ∈ {1, 4, N}* |
+| lancements | deux processus neufs par configuration, plus un à l'autre nombre de workers |
+| sortie d'essai | une empreinte de 64 bits par image, sur les bits des positions aux instants demandés, par une fonction de hachage écrite dans le banc (sa définition dans la fiche), jamais par un hachage dont les clés changent d'un processus à l'autre |
+
+**Mesures.** Empreintes égales d'un lancement à l'autre et d'un nombre de workers à l'autre (nombre
+d'images qui diffèrent) ; images sautées ; pas joués comparés à N × images (temps abandonné) ;
+instants demandés sans leurs deux états voisins ; délai entre la fin de l'étage de sortie et le
+premier pas suivant (p50, p99, maximum) et temps CPU du thread qui attend, par seconde ; mémoire des
+publications gardées par image (N × E × octets par entité).
+
+**Règle de décision, écrite avant la mesure** (`frame.md` §12) : empreintes **identiques au bit près**
+dans toutes les configurations, **0** image sautée, **0** temps abandonné, **0** instant d'obturateur
+sans ses deux états. Un seul écart : défaut de la forme du cycle, revu par l'architecte avant la
+porte (`frame-L2` attend). Le délai d'attente et la mémoire gardée sont publiés **sans seuil** (le
+mode sert au rendu hors temps réel ; question ouverte n° 1 ci-dessous).
+
+**Conçu, non mesurable ici.** L'identité de la sortie d'une architecture à l'autre (x86-64,
+WebAssembly : c'est le test de CI de `prep-ecs-xarch`) ; l'attente de la fin du travail de la carte
+graphique (P2) ; une horloge extérieure (`external`).
+
+**Sorties et nettoyage.** Le JSON (empreintes résumées : la première et la dernière, et le nombre
+d'images qui diffèrent ; jamais les 10⁵ empreintes) ; aucun fichier d'image n'est écrit.
+
+### Complément de `prep-frame-attente` — partie « Windows et Linux » (B1 de l'étude)
+
+| | |
+|---|---|
+| **Demandé par** | `frame.md` §3.16, point 7 (T-CPU-17, DEC-154), §9 (`frame.wait.method`, `frame.wait.timer_slack_ns`), §10 ; étude `etude-p1-ordonnanceur-frame.md` §6, B1 |
+| **Informe** | aucun lot : **conçue, non mesurée** tant qu'aucune machine Windows ou Linux n'existe ; le jour où elle tourne, les défauts de `frame.wait.method` et `frame.wait.timer_slack_ns` sur ces systèmes |
+| **Sortie, le jour où elle tourne** | `bench/resultats/P<n>/prep-frame-attente-windows.json` et `…-linux.json`, avec la machine ; jamais un chiffre de macOS présenté pour ces systèmes |
+
+**Question tranchée.** Sous Windows et sous Linux, l'attente seule (`park_timeout`) tient-elle une
+échéance à 120 et 480 Hz ? Sous Windows, que vaut le repli sûr `HelperSleepWaiter` (deux threads
+d'aide qui dorment par `std::thread::sleep`, minuteur à haute résolution depuis Windows 10 1803, puis
+réveillent par `unpark` le conducteur endormi par `park()`), et que coûte son réveil de plus ? Sous
+Linux, que change la marge de minuterie du thread qui attend ?
+
+**Candidates** (bibliothèque standard et interfaces sûres ; aucun `unsafe` dans le banc) :
+
+(* : valeur proposée par la fiche, réglage du banc.)
+
+| Système | Id | Attente |
+|---------|----|---------|
+| les deux | W1 | `park_timeout(échéance − maintenant)` (futex sous Linux ; sous Windows, `WaitOnAddress` avec un délai en millisecondes entières, d'après le source lu par le design) |
+| les deux | W2 | `std::thread::sleep` (témoin ; sous Windows, il prend le minuteur à haute résolution) |
+| les deux | W3 | W1 puis rotation courte, marges de la partie A |
+| Windows | W5 | maquette du repli `HelperSleepWaiter`, écrite d'après §3.16 (deux threads d'aide, une aide libre pour chaque échéance) |
+| Linux | W1 à W3 | chacun avec la marge de minuterie héritée (lue et écrite dans le résultat), puis posée sur le thread qui attend par l'interface sûre de `rustix` 1.1.6 que nomme `ordonnanceur.md` §10 ; valeurs : héritée, 1 ns, 50 µs* |
+
+**Hors banc, et pourquoi.** Le minuteur à haute résolution **réveillable** (un minuteur et un
+événement attendus ensemble) demande des appels `unsafe` : il est mesuré en P2, avec la crate-frontière
+de la plateforme dont le design prépare le dossier (§10).
+
+**Charges et mesures.** Celles de la partie A : repos ; charge (autant de threads de calcul que de
+cœurs du niveau le plus rapide, lus) ; charge pleine (tous les processeurs logiques) ; échéances
+relatives de la partie A et **grille absolue à 120 et 480 Hz** pendant 60 s (480 Hz : une image de
+2,08 ms) ; retard au réveil p50, p90, p99, p99,9, maximum ; réveils en avance ; dérive sur la grille ;
+CPU du thread qui attend par seconde ; pour W5, réveils de plus par échéance et CPU des aides. Le
+résultat écrit la version du système, du noyau sous Linux, et la marge effective.
+
+**Règle de décision, écrite avant la mesure** (`frame.md` §3.16, point 7 ; étude §6) : par système, si
+W1 garde un retard p99 **≤ 250 µs sans dérive** sur la grille à 120 et à 480 Hz, l'attente seule
+suffit (`frame.wait.method = park`) ; sinon l'attente propre à la plateforme est obligatoire. Sous
+Windows, W5 est jugé par la même règle : tenue, il reste le défaut tant que la crate-frontière de P2
+n'existe pas ; manquée, son chiffre est écrit comme limite du repli. Sous Linux, une marge posée qui
+réduit le retard p99 au-delà du bruit devient la donnée du défaut de `frame.wait.timer_slack_ns`,
+changé par amendement (lecture DEC-130 proposée, question ouverte n° 2).
+
+**Conçu, non mesurable ici.** Toute la partie : aucune machine Windows ni Linux. Elle s'écrit
+maintenant dans le banc ; sur la machine de mesure, elle ne produit aucun chiffre.
+
+### Questions ouvertes de la seconde passe (`frame.md`)
+
+1. **`prep-image-par-image`** : le délai entre la fin de l'étage de sortie et le pas suivant a-t-il
+   un budget, ou se publie-t-il seulement (lecture de la fiche : publié, le mode sert au rendu hors
+   temps réel) ?
+2. **Partie « Windows et Linux »** : la marge de minuterie se lit-elle avec DEC-130 (la valeur plus
+   rapide au-delà du bruit devient le défaut) ? Et, sous Linux, quelle est « l'attente propre à la
+   plateforme » si W1 manque la règle (le design ne la nomme que pour Windows) ?
+3. **Partie « Windows et Linux »** : qui vérifie, avant qu'une machine existe, que ces parties se
+   compilent (une vérification croisée sur la machine de mesure demande les cibles de Windows et de
+   Linux du compilateur, donc de la place sur le disque, DEC-131) ? Recommandé : une vérification
+   croisée sans édition de liens, cibles retirées ensuite.

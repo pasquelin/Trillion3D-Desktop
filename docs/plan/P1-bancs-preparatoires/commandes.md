@@ -272,3 +272,74 @@ chaque banc doit changer est dit ici ; le reste de la demande l'écrit déjà.
 | 2 | `prep-commandes-mcp-liste` : la règle lit une réponse de 2 000 outils, et la règle d'allocations mène au plan B quoi qu'il arrive | la règle est réécrite (banc 3) : elle lit **une page de 100 outils** et **le parcours par curseur** dans un catalogue de 2 000, temps serveur au p99 (2 ms et 20 ms), plan B seulement s'il fait mieux au-delà du bruit ; la règle d'allocations est retirée, les allocations publiées sans seuil ; un témoin « sérialisé à la requête » s'ajoute, publié | `rules.list_time` lit `page` et `cursor` à 2 000 outils (plus `full`) et la comparaison au plan B par la règle de bruit ; `rules.allocation_growth` devient une publication sans verdict ; `plan_b_pre_serialized_pages` ne dépend plus que du temps ; nouveau témoin `serialize` (`serde_json` à chaque requête, tampon neuf par réponse, mêmes types, mêmes transports), dont les réponses sont comparées comme celles du témoin `bytes` ; `T3DD_PREP_MCP_LISTE_PAGE_SIZE` reste à 100 (= `mcp.list_page_size` du design) |
 | 3 | classe `economy` du point d'entrée même sur cœurs libres, réveilleur en `critical` | **acceptées** : le design donne `economy` au point d'entrée en toute circonstance, et le réveil est appelé par la frontière, qui tourne sur un worker de frame (`critical`, `ordonnanceur.md`) ; la demande l'écrit (banc 1) | rien, sauf la série de contrôle en `standard` du point 1 ; la fiche retire « choix faits sans la demande » pour ces deux classes |
 | 4 | `prep-commandes-socket` : verdicts lus sur la socket de domaine Unix, TCP publié | **accepté**, pour (a) et (c) ; (b) compare les deux transports ; TCP renseigne sur Windows, non mesuré (banc 2) | rien ; la fiche cite la demande au lieu d'une lecture choisie |
+
+---
+
+## Seconde passe (2026-11-18) : banc 5, `prep-commandes-recherche` (T-PIL-6)
+
+Ajouté le 2026-11-18 par un agent de mesures, à la demande de l'agent qui conduit le chantier
+(`docs/plan/P1-lots.md` §1.8), sur `docs/design/commandes.md` §3.12.2 (« La qualité de la recherche
+d'outils se mesure »), §8 (T-PIL-6), §9 (`command.search.synonyms`), §12 et §14 (`commandes-L9`), et
+sur l'étude `etude-p1-commandes-reglages-scene.md` §6, banc 1. **Les bancs 1 à 4 ne changent pas.**
+Aucun chiffre ci-dessous n'est une mesure. Le design se retouche peut-être en ce moment : la fiche suit
+le texte lu le 2026-11-18. Contraintes : celles de la seconde passe de
+`docs/plan/P1-bancs-preparatoires/core.md` (« Contraintes communes de la seconde passe »).
+
+| | |
+|---|---|
+| **Demandé par** | `commandes.md` §3.12.2, §8, §12 |
+| **Informe** | `commandes-L9` (le banc de qualité de la recherche) et le classement de `command.search` (BM25, table livrée de `command.search.synonyms`) ; un échec amende **le classement**, jamais le mode `search` |
+| **Sortie** | `bench/resultats/P1/prep-commandes-recherche.json` |
+
+**Question tranchée.** Pour 50 intentions écrites en mots courants (« move the crate », « raise
+shadow quality »), la bonne commande sort-elle dans les **trois premiers** résultats de
+`command.search` — un score lexical BM25 sur le nom, `summary`, `details`, les exemples et une table de
+synonymes en anglais — dans au moins 95 % des cas, sur le catalogue réel de P1 et sur un catalogue
+synthétique de 2 000 commandes ?
+
+**Quand il se mesure : question ouverte n° 1.** Le design rattache ce banc à `commandes-L9`, donc après
+le code (il lit le vrai registre et notre classement) ; `P1-lots.md` §1.8 le range parmi les bancs
+préparatoires, mesurés avant la validation. Lecture proposée, en deux parties, sur les mêmes
+intentions :
+
+- **avant la porte** : le catalogue tiré des tables de commandes des sept designs (noms et résumés tels
+  qu'écrits), et le catalogue synthétique ; le classement par une **boucle de référence** BM25 (la
+  formule publique, ses deux paramètres réglables avec leurs valeurs usuelles, écrits dans le résultat),
+  ou par une bibliothèque BM25 publiée, licence contrôlée. Elle dit, avant d'écrire le code, si BM25 et
+  une table de synonymes peuvent tenir 95 % ;
+- **après `commandes-L9`** : le vrai `command.search` sur le vrai registre ; c'est son verdict qui
+  compte pour la règle.
+
+**Les intentions et la table de synonymes : le banc ne se règle pas pour passer.** Les 50 intentions,
+avec pour chacune la ou les commandes justes, sont écrites **et figées avant toute mesure**, par
+quelqu'un qui n'écrit pas la table de synonymes ; leur empreinte est dans le résultat. Une table
+réglée après avoir vu les résultats ne se juge que sur un **second jeu** de 50 intentions, écrit avant
+ce réglage (**question ouverte n° 2** : qui les écrit).
+
+**Charges.** Les 50 intentions ; le catalogue réel ; un catalogue synthétique de 2 000 commandes,
+généré par une grammaire de domaines, verbes et objets à graine écrite, qui contient le catalogue réel
+(proposé : pour juger l'effet de l'échelle sur les mêmes réponses justes ; **question ouverte n° 3**).
+
+**Mesures.** Rang de la bonne commande pour chaque intention (absente au-delà de dix) ; part dans les
+trois premiers, et, pour information, au premier rang et dans les cinq premiers ; par catalogue ; durée
+d'une recherche dans 2 000 commandes (p50, p99), pour information. Le classement est déterministe : un
+seul passage pour les rangs ; la durée, en médiane de plusieurs.
+
+**Règle de décision, écrite avant la mesure** (`commandes.md` §3.12.2, §12) : la bonne commande dans les
+trois premiers dans **au moins 95 %** des cas, soit au moins **48 intentions sur 50** (95 % de 50 font
+47,5), sur chacun des deux catalogues ; sinon le classement est amendé, jamais le mode `search`.
+
+**Conçu, non mesurable ici.** Rien qui dépende de la plateforme pour les rangs ; la durée d'une
+recherche n'est mesurée que sur la machine de mesure.
+
+**Sorties et nettoyage.** Le JSON (rangs par intention, catalogues résumés par leur empreinte) ; le
+catalogue synthétique se regénère par sa graine et n'est pas gardé.
+
+### Questions ouvertes de la seconde passe (`commandes.md`)
+
+1. **Quand** : une partie avant la porte (catalogue des designs, BM25 de référence) et le verdict après
+   `commandes-L9` (lecture proposée), ou seulement après `commandes-L9`, comme le design l'écrit ?
+2. **Qui écrit et fige les 50 intentions** (et le second jeu), pour que la table de synonymes ne soit
+   pas réglée sur elles ? Recommandé : un agent qui n'écrit ni la table ni le classement.
+3. **Le catalogue synthétique** contient-il le catalogue réel, ou est-il fait de commandes inventées
+   seulement ? Recommandé : il le contient.

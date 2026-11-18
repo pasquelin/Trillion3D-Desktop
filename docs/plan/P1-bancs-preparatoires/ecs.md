@@ -353,3 +353,316 @@ Le résultat et la fiche à jour ; l'architecte applique la règle ci-dessus et 
 la question 7, et toute forme corrigée qui serait retenue (par exemple les segments de blocs, qui
 deviendraient un réglage du design, avec son défaut et sa provenance) ; puis le design est
 représenté au mainteneur (DEC-107).
+
+---
+
+## Seconde passe (2026-11-18) : dix bancs neufs
+
+Ajouté le 2026-11-18 par un agent de mesures, à la demande de l'agent qui conduit le chantier
+(`docs/plan/P1-lots.md` §1.8), sur `docs/design/ecs.md` §3.6, §3.9, §3.12, §3.17.2, §3.18 à §3.21,
+§8, §9, §12 et §14 (seconde passe, DEC-151, T-ECS-1 à T-ECS-9, DEC-181), sur l'étude
+`docs/references/etude-p1-ecs.md` §7 (B1 à B9) et sur `etude-usages-hors-jeu.md` §3.2 et §12 (B3).
+**Ce qui précède ne change pas** : `prep-ecs` et son second tour gardent leurs questions et leurs
+règles. Aucun chiffre ci-dessous n'est une mesure. Le design se retouche peut-être en ce moment : la
+fiche suit le texte lu le 2026-11-18 ; un écart avec une version plus récente se signale à
+l'architecte, il ne se corrige pas ici.
+
+### Contraintes propres à ces bancs
+
+- **Celles de la seconde passe** de `docs/plan/P1-bancs-preparatoires/core.md` (« Contraintes
+  communes de la seconde passe »), et celles du premier tour de cette page : toolchain 1.100.0,
+  `apple-m2`, `criterion` ou `divan`, projet Cargo autonome hors du workspace, `#![forbid(unsafe_code)]`.
+- **Machine au repos** (`ecs.md` §14 : « un à la fois, machine au repos ») ; pour B8, **aucun chiffre
+  n'est retenu sans machine au repos** (étude, §7) : un lancement sous charge se publie comme
+  indicatif et se refait.
+- **Aucune logique du moteur.** Comme le témoin T1 du premier tour, chaque mécanisme du design que ces
+  bancs comparent (version de type, emprunt de magasin, magasin de paires, groupes, photo par bloc,
+  opérations en masse) s'écrit en **maquette la plus courte**, en Rust sûr, d'après les phrases du
+  design qui le décrivent ; jamais le code d'une crate. La maquette T1 corrigée du second tour de
+  `prep-ecs` peut servir de base (le partage de code passe par un dossier commun sous `bench/`, comme
+  `bench/shared`), sans que ces bancs deviennent une partie de `prep-ecs`.
+- **Un projet par nom** (les noms sont ceux du design et de l'étude), chacun sa commande et son JSON
+  dans `bench/resultats/P1/` ; ils se construisent et se mesurent l'un après l'autre, et chaque dossier
+  de build s'efface après sa mesure versée (DEC-131).
+- **Nombres de threads** : de 1 au nombre de processeurs logiques **lu** (DEC-148) ; le résultat écrit
+  le plus grand nombre atteint (12 sur la machine de mesure, « ce qui ne dit rien de 96 », étude, §7).
+
+### B1 — `bench/prep-ecs-contention/` (T-ECS-1)
+
+| | |
+|---|---|
+| **Demandé par** | `ecs.md` §3.6, §3.9 (« L'emprunt du magasin, une fois par nœud »), §9 (`ecs.borrow.per_task`), §12 ; étude B1 (R1) |
+| **Informe** | `ecs-L4` (version de type lue avant d'être écrite) ; `ecs-L6` (emprunt par nœud, option de build `borrow-per-task` en repli) |
+
+**Question tranchée.** Quand toutes les tâches d'un nœud écrivent le même type, que coûte la ligne de
+cache que chacune écrit, et les deux remèdes du design gagnent-ils : lire la version de type avant de
+l'écrire (l'écrire seulement si elle diffère), et prendre l'emprunt partagé du magasin **une fois par
+nœud** au lieu d'une fois par tâche ?
+
+**Formes.** Version de type : (a) écrite par chaque tâche ; (b) lue puis écrite seulement si elle
+diffère ; (c) une case par participant, fusionnée à la barrière. Emprunt du magasin : (d) pris et
+rendu par chaque tâche (deux écritures atomiques sur le compteur du magasin, la forme B du premier
+tour) ; (e) pris une fois au plan du nœud, rendu à sa fin, les tâches n'empruntant que leurs blocs.
+
+**Charges.** Un nœud de 64 tâches qui écrivent un même type (valeur du design, §12) ; tâches d'un bloc
+et de 64 blocs (étude) ; threads persistants (comme T1-B), de 1 à tous les processeurs logiques ; la
+taille de bloc par défaut du design (½ du cache L1 de données lu).
+
+**Mesures.** Temps d'un nœud (p50, p99) et d'une tâche ; part du temps passée hors du travail utile ;
+versions écrites par nœud et par type (compteur, attendu : une en (b) et en (e)).
+
+**Règle de décision, écrite avant la mesure** (étude, lue avec DEC-130) : une forme est retenue si elle
+est la plus rapide **au-delà du bruit à tous les nombres de threads** ; si aucune ne l'est partout,
+les formes en place du design restent ((b) et (e) : choisies pour les machines de beaucoup de cœurs,
+que celle-ci ne montre pas) et se remesurent ; si (d) bat (e) au-delà du bruit à certains nombres de
+threads seulement, l'architecte cherche la combinaison (DEC-130). Le résultat publie le nombre de
+threads atteint.
+
+**Conçu, non mesurable ici.** 64 cœurs et plus ; plusieurs domaines de cache ou nœuds mémoire ;
+x86-64 (ligne de cache et cohérence d'un autre fabricant).
+
+### B2 — `bench/prep-ecs-masse/` (T-ECS-3)
+
+| | |
+|---|---|
+| **Demandé par** | `ecs.md` §3.19 (« Opérations en masse, au niveau du bloc ») ; étude B2 (R3) |
+| **Informe** | `ecs-L5` (opérations en masse et leurs chemins par bloc) |
+
+**Question tranchée.** Détruire, ajouter ou retirer un marqueur ou un composant, créer N entités : la
+forme « en masse par requête », avec les chemins rapides du design (blocs d'un archétype entier
+rendus à la réserve sans échange ; colonne qui change d'archétype pour un marqueur quand l'archétype
+d'arrivée est vide ; création par tranches de bloc), bat-elle les mêmes opérations entité par entité ?
+
+**Charges.** 10⁵ et 10⁶ entités ; trois formes d'archétype (étude ; **question ouverte n° 1**) ; un
+marqueur (type sans taille) et un composant de 16 octets ; chaque opération en un seul pas.
+
+**Mesures.** ns par entité touchée ; **temps du pire pas** (toute la masse dans un pas, publié) ;
+allocations par passe en régime établi (attendu : 0, comme le test `bulk_allocates_nothing`) ;
+empreinte du monde obtenu, comparée à celle de la forme par entité (contrôle hors chronométrage).
+
+**Règle de décision, écrite avant la mesure** (étude, DEC-130) : la masse est retenue si elle est plus
+rapide au-delà du bruit ; dans le bruit, elle reste (c'est la forme du design) et se remesure ; si la
+forme par entité gagne au-delà du bruit sur un cas, l'architecte combine (le chemin par entité pour ce
+cas). Le temps du pire pas est publié sans seuil.
+
+### B3 — `bench/prep-ecs-photo-grain/` (T-ECS-5)
+
+| | |
+|---|---|
+| **Demandé par** | `ecs.md` §3.17.2 (« La ligne ou le bloc, choisi par une part étalonnée »), §9 (`ecs.rollback.block_copy_margin`), §12 ; étude B3 (R5) |
+| **Informe** | `ecs-L10` (photo par bloc ou par ligne, étalonnage, photo complète) ; le défaut 1 de `ecs.rollback.block_copy_margin` |
+
+**Question tranchée.** Pour la photo d'un pas, laquelle coûte le moins selon la part de lignes
+changées : ranger ligne par ligne, copier le bloc, choisir par bloc (l'hybride : une entrée de bloc si
+`part × c_ligne > marge × c_bloc`, `c_ligne` et `c_bloc` étalonnés au démarrage sur un bloc
+synthétique), ou copier tout ?
+
+**Charges.** Lignes changées à 0,1, 1, 10, 50 et 100 % (valeurs du design, §12), réparties dans tous
+les blocs ; blocs de 16, 64 et 256 Kio (valeurs du design ; ce sont, sur la machine de mesure, ⅛, ½ et
+2 fois le cache L1 de données lu — **question ouverte n° 2**) ; dix pas de suite à 100 % ; un nombre
+de lignes que le design ne donne pas (**question ouverte n° 2**, proposé : 10⁶, comme A6).
+
+**Mesures.** Temps de la photo et du retour (p50, p99) ; octets rangés par pas ; temps de
+l'étalonnage ; résultat du retour identique au bit près quelle que soit la forme (contrôle hors
+chronométrage, comme `photo_forms_agree`) ; pour information, l'hybride aux marges 0,25, 0,5, 2 et 4
+(bornes du réglage).
+
+**Règle de décision, écrite avant la mesure** (`ecs.md` §3.17.2, DEC-130) : l'hybride (marge 1) reste
+s'il n'est battu **nulle part** au-delà du bruit ; si une forme gagne partout, elle reste seule, par
+amendement ; si chacune gagne quelque part sans que l'hybride suive, l'architecte cherche la
+combinaison (une autre marge ne change de défaut que par amendement). Le cas à 100 % doit marcher
+(toutes les entrées sont des entrées de bloc).
+
+### B4 — `bench/prep-ecs-groupes/` (T-ECS-4)
+
+| | |
+|---|---|
+| **Demandé par** | `ecs.md` §3.19 (« Regrouper par clé, parcourir un seul groupe »), la phase d'une famille (« B4 dit laquelle coûte le moins »), §14 (L7) ; étude B4 (R4) |
+| **Informe** | `ecs-L3`, `ecs-L4` (groupes, `Query::groups`, `Query::group`) ; `ecs-L7` (la profondeur comme clé de groupe, **seulement si** ce banc le justifie) |
+
+**Question tranchée.** Parcourir un seul groupe d'une clé coûte-t-il moins que parcourir tout
+l'archétype en filtrant ? La profondeur dans la hiérarchie vaut-elle une clé de groupe pour la
+propagation ? La phase d'une famille (« un pas sur n ») se range-t-elle mieux par une clé de groupe
+ou par une colonne dense d'un octet comparée ligne par ligne ?
+
+**Charges.** 10⁶ entités en 1 000 cellules (la cellule est la clé) : un groupe, quelques groupes, tous
+les groupes un à un, face au parcours filtré ; une hiérarchie de profondeur 1 à 6, propagée niveau par
+niveau avec la profondeur en clé, face au parcours filtré par profondeur ; une phase « un pas sur n »
+(n : **question ouverte n° 3**) sous les deux formes.
+
+**Mesures.** ns par entité visitée et par passe ; coût d'un changement de groupe (une ligne déplacée) ;
+place perdue dans le dernier bloc de chaque groupe.
+
+**Règle de décision, écrite avant la mesure** (`ecs.md` §3.19, DEC-130) : `group_by` est gardé s'il
+gagne au-delà du bruit, sinon retiré par amendement ; la profondeur devient la clé de la propagation
+seulement si elle gagne au-delà du bruit (`ecs-L7`), sinon rien ne change ; pour la phase, les deux
+formes restent offertes au choix du module, et le banc dit laquelle coûte le moins (publié, pour la
+documentation).
+
+### B5 — `bench/prep-ecs-xarch/` (T-ECS-6) : un test de CI, pas un banc de vitesse
+
+| | |
+|---|---|
+| **Demandé par** | `ecs.md` §3.20, §3.21, §8, §12 (« identité entre architectures ») ; étude B5 (R6) |
+| **Informe** | tout type `predicted` ou `replicated` : un échec est **bloquant** |
+
+**Question tranchée.** Après 100 pas du script d'invariance, avec les seules fonctions de `t3dd_math`,
+les empreintes par composant sont-elles égales au bit près sur arm64, x86-64 et WebAssembly ?
+
+**Ce qui ne peut pas être préparatoire.** Le test demande `t3dd_math` et le script d'invariance du
+monde : du code du moteur, qui n'existe qu'après les lots (`core-L2`, lots de `ecs.md`). Il vit donc en
+CI, après eux (question ouverte n° 4). Ce qui peut se faire avant la porte, sans code du moteur : une
+**maquette** en bibliothèque standard qui intègre des positions `f64` avec les seules opérations que
+la norme IEEE 754 arrondit exactement (addition, soustraction, multiplication, division, racine carrée,
+sans multiplication-addition fusionnée), puis les mêmes avec les fonctions de la bibliothèque standard
+(`sin`, `cos`, `exp`, `ln`, `powf`, `mul_add`) ; empreintes comparées entre les trois cibles. Elle
+montre que la première famille est identique et dit lesquelles de la seconde diffèrent : c'est ce qui
+justifie la liste fermée que la dérivation refuse (§3.21).
+
+**Règle de décision, écrite avant la mesure** (étude, design) : un bit d'écart sur le test réel bloque
+tout type `predicted`. Maquette : la première famille doit être identique au bit près sur les trois
+cibles (sinon, défaut de la prémisse, revu avant la porte) ; les écarts de la seconde famille sont
+publiés.
+
+**Conçu, non mesurable ici.** x86-64 : seulement en CI ou sur une machine x86-64 (une traduction
+d'instructions sur la machine de mesure ne vaut pas preuve, DEC-148) ; WebAssembly : par un moteur
+d'exécution WebAssembly, en CI de préférence (question ouverte n° 4).
+
+### B6 — `bench/prep-ecs-simd/` (T-ECS-7) : un constat du code machine
+
+| | |
+|---|---|
+| **Demandé par** | `ecs.md` §3.21, §8 (« largeur des instructions vectorielles ») ; étude B6 (R7) |
+| **Informe** | la ligne T-ECS-7 du design (constat) ; aucune forme du code ne dépend de ce banc |
+
+**Question tranchée.** Les boucles de bloc — tranche brute, tranche suivie, pose de positions `f64`,
+somme par paires — se vectorisent-elles pour x86-64 au niveau de base (SSE2) et au niveau x86-64-v3
+(AVX2), sans `unsafe` ni `target_feature` dans le code ?
+
+**Méthode.** Les mêmes boucles en Rust sûr (celles du premier tour, B2 et F), compilées sans
+exécution pour une cible x86-64 aux deux niveaux (`-C target-cpu=x86-64` et `x86-64-v3`) et pour
+aarch64 (`apple-m2`), code machine émis (`--emit asm`) ; par boucle, le compte des instructions
+larges (registres de 128 et de 256 bits sur x86-64, NEON sur aarch64, addition de voisins par paires).
+La compilation croisée se fait sur la machine de mesure ; elle demande la cible x86-64 du compilateur
+(de la place sur le disque, retirée après, DEC-131).
+
+**Règle de décision** (étude) : un constat, publié par boucle et par niveau ; une boucle sans
+instruction large est signalée à l'architecte, avec le code machine en cause (extrait dans le
+résultat, le reste effacé). Aucune vitesse n'est publiée pour x86-64.
+
+**Conçu, non mesurable ici.** La vitesse sur un PC (aucune machine x86-64).
+
+### B7 — `bench/prep-ecs-relations/` (T-ECS-2)
+
+| | |
+|---|---|
+| **Demandé par** | `ecs.md` §3.18 (liens entre entités) ; étude B7 (R2) |
+| **Informe** | `ecs-L3` (magasin de paires et ses index), `ecs-L5` (`relate`, `unrelate`, nettoyage au nœud de plan) |
+
+**Question tranchée.** Le magasin de paires hors archétype, avec son index inverse et le nettoyage au
+point d'application, coûte-t-il moins qu'un lien qui fragmente (une paire, un archétype), pour poser
+les liens, trouver les sources d'une cible et nettoyer quand la cible meurt ?
+
+**Charges.** 10⁵ entités qui visent la même cible, puis la cible détruite (étude), sous les règles
+`remove` et `destroy_source` de `ecs.relation.on_target_destroyed` (§9 ; `keep_dangling` ne nettoie
+rien, publiée pour information).
+
+**Mesures.** Temps de pose des 10⁵ liens, de la liste des sources, du nettoyage ; nombre d'archétypes
+créés ; mémoire ; allocations par passe.
+
+**Règle de décision, écrite avant la mesure** (`ecs.md` §3.18, DEC-130) : le magasin de paires est
+gardé s'il gagne au-delà du bruit ; s'il perd sur un point, on combine ; dans le bruit, il reste (forme
+du design, qui ne fragmente pas les archétypes) et se remesure.
+
+### B8 — `bench/prep-ecs-positions/` (suite de Q-ECS7)
+
+| | |
+|---|---|
+| **Demandé par** | `ecs.md` §3.12, §8 (ligne « Cellules entières plus décalage `f32` »), §12 ; étude B8 |
+| **Informe** | `ecs-L2` (une disposition « champs séparés » offerte par la dérivation, ou non) ; `ecs-L7` (propagation) |
+
+**Question tranchée.** Les positions du monde en `f64` : une colonne (`[f64; 3]` par ligne, la forme
+en place), trois colonnes, ou une cellule entière (`i64` × 3) plus un décalage `f32` — laquelle est la
+plus rapide, boucle par boucle ?
+
+**Charges.** Intégration, distance à un point avec comptage sous un seuil, propagation (parent ×
+local), publication (positions `f32` relatives à la caméra écrites dans un tampon contigu, comme M9
+de `prep-maths` et C3 du premier tour) ; 65 536 et 1 048 576 positions ; un thread. Exactitude de la
+forme cellule face à `f64` (écart maximal, en mètres et en ULP), publiée.
+
+**Règle de décision, écrite avant la mesure** (étude, DEC-130 ; Q-ECS7 relue) : sur **chaque boucle**,
+la forme la plus rapide au-delà du bruit ; si elles se partagent les boucles, la dérivation offre deux
+formes au choix du composant, avec un défaut mesuré ; dans le bruit, une colonne. La forme cellule est
+**comparée, pas une forme du design** : **question ouverte n° 5**.
+
+### B9 — `bench/prep-ecs-classique/` (T-ECS-9)
+
+| | |
+|---|---|
+| **Demandé par** | `ecs.md` §8 (T-ECS-9), §12 ; étude B9 |
+| **Informe** | rien n'est décidé : un point de référence avec la littérature |
+
+**Question tranchée.** Où se placent nos mesures face aux charges classiques des bancs d'ECS publiés ?
+
+**Charges.** Les charges de `ecs_bench_suite` (l'étude en nomme six : insertion de 10 000 entités,
+parcours simple, parcours fragmenté, ordonnancement, calcul lourd, ajout et retrait ; la septième et
+les paramètres de chacune se relèvent dans son dépôt à l'écriture du banc, avec sa licence : on
+reprend ses charges, pas son code, sauf licence admise) ; candidates : `bevy_ecs` 0.20.1, `hecs`
+0.11.2, la maquette T1 corrigée du second tour de `prep-ecs`, et le témoin « `hecs` + nos marques »
+(T-ECS-9).
+
+**Règle** : **aucun seuil** ; le tableau est publié (étude, §7).
+
+### `bench/prep-grande-maquette/` (DEC-181 ; B3 de l'étude des usages hors jeu)
+
+| | |
+|---|---|
+| **Demandé par** | `ecs.md` §3.20 (« Un monde ne contient pas tout un document »), §12 ; `scene.md` §3.20 (charge différée), §12 ; étude `etude-usages-hors-jeu.md` §3.2, §12 |
+| **Informe** | `ecs.md` §14 : un levier décidé par amendement s'il le faut (ne pas garder de `GlobalPlacement` à part pour une racine immobile) ; la règle de projection partielle de `scene.md` |
+
+**Question tranchée.** Un monde tient-il 10⁶ et 10⁷ entités placées quand seule une part du document
+est projetée — quelle mémoire, quel temps de propagation ? Et quelle erreur fait une position `f32`
+relative à la caméra, loin de l'origine, face à `f64` ?
+
+**G1 — mémoire et propagation.** Maquette en colonnes, aux tailles du design : `Placement` (56
+octets) et `GlobalPlacement` (64 octets) par entité placée (§3.12) ; un document de D objets,
+D ∈ {10⁶, 10⁷} ; une part projetée et une forme de hiérarchie que le design ne donne pas (**question
+ouverte n° 6** ; proposé : 1, 10 et 100 % projetés ; des racines et trois niveaux). Mesures : octets
+résidents par entité et au total ; temps d'une passe de propagation quand 0, 1 et 100 % des entités
+bougent ; avec et sans le levier (racine immobile sans `GlobalPlacement` à part). **Garde-fou
+(DEC-148)** : le banc lit la mémoire physique et refuse une taille dont l'estimation passe une part
+d'elle (proposé : un quart), et le dit ; il ne suppose jamais la mémoire de la machine de mesure.
+
+**G2 — précision.** Positions à 10 km, 100 km et 6 400 km de l'origine (valeurs du design) ; caméra à
+1 m, 100 m et 10 km de l'objet (proposé) ; formes : (a) différence en `f64` puis conversion en `f32`
+(la forme du design) ; (b) différence de deux `f32` absolus (le témoin naïf). Erreur face à la
+différence exacte : maximum et p99, en mètres et en ULP de la distance relative. L'ordre de grandeur
+que l'étude calcule (environ 1 mm de pas à 10 km en `f32` absolu) est un calcul ; le banc le mesure.
+
+**Règle de décision.** Le design n'en donne aucune, au-delà de « un levier, décidé par amendement s'il
+le faut » : **question ouverte n° 6**. Lecture proposée, à confirmer par l'architecte avant la mesure :
+G1 publié ; le levier est proposé à l'amendement s'il réduit la mémoire par entité (un compte, pas une
+durée) sans ralentir la propagation au-delà du bruit. G2 : la forme (a) doit rester sous une ULP de la
+distance relative (sinon, défaut, revu avant la porte) ; la forme (b) est publiée.
+
+**Conçu, non mesurable ici.** Ce qui dépasse la mémoire de la machine (10⁸ entités) ; x86-64.
+
+**Sorties et nettoyage.** `bench/resultats/P1/prep-grande-maquette.json` ; aucun jeu de données gardé.
+
+### Questions ouvertes de la seconde passe (`ecs.md`)
+
+1. **B2** : quelles sont les « trois formes d'archétype » de l'étude ? Le design ne les nomme pas.
+   Lecture proposée : un archétype entier visé ; une part d'un archétype ; plusieurs archétypes.
+2. **B3** : les blocs de 16, 64 et 256 Kio sont-ils des tailles fixes, ou des fractions du cache lu
+   (⅛, ½, 2), comme le veut la règle de taille de bloc (DEC-105, DEC-148) ? Et combien de lignes ?
+3. **B4** : quelle valeur de n pour la phase « un pas sur n », et quelle forme de hiérarchie pour la
+   profondeur de 1 à 6 ?
+4. **B5** : le test réel est-il un test de CI après `core-L2` et les lots de `ecs.md` (seul possible :
+   il demande `t3dd_math`), et la maquette en bibliothèque standard part-elle avant la porte ?
+   Recommandé : les deux. Qui ajoute le travail de CI (x86-64 et WebAssembly), et sur quel moteur
+   d'exécution WebAssembly ?
+5. **B8** : si la cellule entière plus décalage gagne au-delà du bruit, la forme est-elle rouverte
+   (DEC-130), ou reste-t-elle « comparée, non retenue » (§8) ? Recommandé : rouverte par amendement,
+   jamais d'office.
+6. **`prep-grande-maquette`** : la règle de décision (lecture proposée ci-dessus), la part projetée, la
+   forme de la hiérarchie et les distances de la caméra.

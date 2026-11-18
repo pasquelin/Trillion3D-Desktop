@@ -111,3 +111,69 @@ l'auteur ; règle 2 **non tenue** (F6 : `toml_edit` ajoute 165 680 octets, 161,8
 de 150 Kio ; F3 tient), donc **JSON pour le fichier du joueur**, et l'analyseur qui garde les
 positions est à choisir (design, §13, questions 7 et 8) ; règle 3 publiée ; règle 4 sans
 emploi (aucune décision ne tient à un écart dans le bruit).
+
+---
+
+## Seconde passe (2026-11-18) : `bench/prep-reglages-lecture/` (T-REG-5)
+
+Ajouté le 2026-11-18 par un agent de mesures, à la demande de l'agent qui conduit le chantier
+(`docs/plan/P1-lots.md` §1.8), sur `docs/design/reglages.md` §3.9 (« Lire sans coût »), §3.19, §8
+(T-REG-5), §12 et §14, et sur l'étude `etude-p1-commandes-reglages-scene.md` §6, banc 3.
+**`prep-reglages-formats` ne change pas.** Aucun chiffre ci-dessous n'est une mesure. Le design se
+retouche peut-être en ce moment : la fiche suit le texte lu le 2026-11-18. Contraintes : celles de la
+seconde passe de `docs/plan/P1-bancs-preparatoires/core.md` (« Contraintes communes de la seconde
+passe »).
+
+| | |
+|---|---|
+| **Demandé par** | `reglages.md` §3.9, §3.19, §8, §12 |
+| **Informe** | les lots de `reglages.md` qui écrivent la copie publiée et sa lecture (§14) ; la preuve de T-REG-5 (MUST) |
+| **Sortie** | `bench/resultats/P1/prep-reglages-lecture.json` |
+
+**Question tranchée.** Lire un réglage dans une boucle chaude par un champ de la **copie publiée** (une
+structure de champs ordinaires, sans mutabilité intérieure, prise une fois par exécution du système)
+ne coûte-t-il qu'un chargement mémoire, face à ses rivales : la lecture atomique (`AtomicU64`), le
+verrou de lecture (`RwLock`) et `arc-swap` 1.9.5 ?
+
+**Formes** (la copie publiée est modélisée dans le banc : un champ ordinaire, aucun code du moteur,
+design §12) :
+
+| Id | Lecture | Écritures |
+|----|---------|-----------|
+| R0 | témoin : une valeur dans une variable locale, passée une fois par `std::hint::black_box` avant la boucle | aucune |
+| R1 | **copie publiée** : une `&Struct` prise une fois par passe, son champ lu dans la boucle (le compilateur peut le garder dans un registre : c'est ce que le design attend) | entre deux passes seulement, en exclusif, comme l'étape 1c (`reglages.md` §3.9) : jamais pendant une lecture |
+| R2 | `AtomicU64::load`, ordre `Relaxed`, et `Acquire` pour information, à chaque lecture | par un autre thread, pendant les lectures |
+| R3 | `RwLock::read` à chaque lecture | idem |
+| R4 | `arc-swap` 1.9.5 (MIT OR Apache-2.0, **dans le banc seulement**, jamais dans le workspace ; licence refaite par `cargo deny`), `load` à chaque lecture | idem |
+
+**Charges.** Une boucle chaude sur une colonne de 10⁶ valeurs `f32` (proposé) qui se sert du réglage à
+chaque élément ; 1, 4 et 8 threads lecteurs (valeurs du design ; sur une autre machine : 1, la moitié
+et la totalité du niveau de cœurs le plus rapide, lus, DEC-148) ; sans écriture, puis avec un écrivain
+qui écrit une fois par pas à la cadence par défaut (120 par seconde, DEC-116), puis sans arrêt (le pire
+cas des rivales).
+
+**Mesures.** ns par lecture (par élément) et par passe, médiane, écart interquartile, p99 ;
+allocations par passe (attendu : 0) ; pour R2 à R4, l'effet de l'écrivain sur les lecteurs.
+
+**Règle de décision, écrite avant la mesure** (`reglages.md` §12) : **publié sans seuil** ; la copie
+publiée ne doit coûter qu'un chargement : un écart **au-delà du bruit entre R1 et R0** se dit et se
+corrige avant la porte (l'architecte en cherche la cause, par exemple un champ que le compilateur ne
+peut plus garder dans un registre). R2 à R4 sont publiés : ils sont la preuve chiffrée que T-REG-5
+demande.
+
+**Conçu, non mesurable ici.** x86-64 (l'ordre de la mémoire y diffère ; la copie publiée ne dépend
+d'aucun ordre, design §3.19) ; plus de 12 processeurs logiques.
+
+**Sorties et nettoyage.** Le JSON seul.
+
+### Banc rangé ailleurs — `bench/prep-durable-plateforme/`
+
+`P1-lots.md` §1.8 le range sous ce design (« demande de l'autre architecte ») ; sa fiche est dans
+`docs/plan/P1-bancs-preparatoires/scene.md` (« Banc conçu, non mesuré »), là où le design le décrit
+(`scene.md` §3.21 ; `reglages.md` §3.19 y renvoie). Conçu, non mesuré : aucune machine Linux ni
+Windows.
+
+### Question ouverte de la seconde passe (`reglages.md`)
+
+1. Les nombres de threads 1, 4 et 8 viennent du design : se lisent-ils, sur une autre machine, comme
+   « 1, la moitié et la totalité du niveau le plus rapide » (lecture de la fiche, DEC-148) ?
