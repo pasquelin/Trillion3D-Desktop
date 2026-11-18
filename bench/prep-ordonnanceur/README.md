@@ -220,8 +220,8 @@ comparées sont ces 8 médianes, une par thread, dans le mélange et dans sa sé
 grand de leurs écarts interquartiles. Pas l'écart interquartile des tranches mises ensemble :
 la médiane comparée est celle de quelque 400 000 tranches, alors que leur écart interquartile
 dit la dispersion d'une tranche de 200 µs, assez large pour couvrir une vraie baisse et la
-faire passer « dans le bruit », dont le repli vaut le verdict passant (audit OR-6). La
-dispersion des médianes est publiée (`frame_thread_medians` : nombre, minimum, quartiles,
+faire passer « dans le bruit », dont le repli vaut le verdict passant (relecture du
+2026-11-17). La dispersion des médianes est publiée (`frame_thread_medians` : nombre, minimum, quartiles,
 médiane, maximum, écart interquartile, pour chaque série), avec l'écart et le seuil du bruit
 (`noise`) ; les tranches mises ensemble sont publiées à côté, sans être lues
 (`pooled_slices_not_read`). La baisse du mélange arrière-plan, publiée, se lit de la même
@@ -950,7 +950,7 @@ où l'issue a été vue, `null` où aucun thread ne l'a vue (`packet_operations_
 été relancées sur ce commit.
 
 Essai à blanc d'avant, indicatif et pas une mesure : le 2026-11-18, sur le commit `2e4ec1f`
-(corrections de l'audit OR-1, OR-4, OR-5 et OR-6), toolchain 1.100.0, parties A à E sans F
+(corrections de la relecture du 2026-11-17), toolchain 1.100.0, parties A à E sans F
 (`T3DD_PREP_ORDONNANCEUR_PARTS=A,A5,B,B4,C,D,E … -- --trial --output <hors de l'arbre>`) ;
 machine chargée par d'autres sessions (charge de 937 % avant les démarrages calmes de B4, de
 1 024 % après le lancement, des compilateurs en marche) ; 21 s de parties. Ce qu'il montre :
@@ -992,6 +992,6 @@ et les deux commandes autour du mode basse consommation : ce ne sont plus des é
 | `rayon-core`, frames | non précisé | la boucle des frames dans un seul `install` | le pilote est l'un des threads, comme avec `chili` |
 | E, lectures courtes (classe relue, état thermique, mode basse consommation, `activeProcessorCount`) | durée par appel, p50 et p99 | durée par paquet de `E_BATCH_READS` appels ÷ leur nombre : p50 et p99 de moyennes | elles durent un pas de l'horloge ou à peine plus : seules, leur durée ne se lit pas ; aucune règle ne lit leur queue |
 | C2 et C3, temps par opération | ns par opération, p99 | statistiques des moyennes de paquets pleins de `C_PACKET_OPS` opérations d'une issue sur un thread ; la queue (p99, p99,9) sur les opérations seules, le pas de l'horloge publié à côté | seule, une opération de 10 à 60 ns lit 0, 42 ou 83 ns : sa médiane ne se lit pas ; la queue de C3 (20 µs) est des centaines de pas au-dessus |
-| B4, un démarrage | 200 **et** 400 allers et retours à chaque démarrage (la règle se lit sans relancer le banc) | un démarrage est deux lancements du programme mesuré, un par nombre, dans le même lancement du banc ; l'ordre des deux tourne d'un démarrage au suivant | dans un seul processus, le second étalonnage tourne à chaud après le premier : ce n'est plus un démarrage (audit OR-4) |
+| B4, un démarrage | 200 **et** 400 allers et retours à chaque démarrage (la règle se lit sans relancer le banc) | un démarrage est deux lancements du programme mesuré, un par nombre, dans le même lancement du banc ; l'ordre des deux tourne d'un démarrage au suivant | dans un seul processus, le second étalonnage tourne à chaud après le premier : ce n'est plus un démarrage (relecture du 2026-11-17) |
 | E2, étalonnage du jour qui ne sépare pas | « si aucune ne sépare, la partie A s'arrête » | avec les références de la mesure principale, E2 publie son étalonnage comme non concluant et lance quand même ses séries ; sans elles, il s'arrête | le mode basse consommation peut empêcher la séparation alors que les références de la mesure principale, faites mode inactif, sont là pour classer les tranches |
 | Toolchain | 1.99.1 (l. 48) | 1.100.0, celle du dépôt | DEC-118 : la toolchain du dépôt est 1.100.0 (`rust-toolchain.toml`) ; manifestes en `rust-version = "1.100"` |
