@@ -1820,6 +1820,9 @@ mod tests {
     #[test]
     #[cfg(target_os = "macos")]
     fn the_replayed_temporary_folder_is_the_one_the_system_takes() {
+        let _alone = NO_SHELL_BESIDE
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         let expand = |tmpdir: Option<&str>| {
             let mut shell = Command::new("sh");
             shell.args(["-c", &format!("printf %s \"{TEMP_IN_A_SHELL}\"")]);
@@ -2141,8 +2144,16 @@ mod tests {
         let _cleaned = fs::remove_dir_all(&folder);
     }
 
+    /// Held by the tests that must not run beside a shell started by another test: a process
+    /// started while a lock file is open can keep that lock for a moment (seen: the take-over of
+    /// a dead holder refused about one run in four).
+    static NO_SHELL_BESIDE: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
     #[test]
     fn the_locks_are_taken_once_and_released() {
+        let _alone = NO_SHELL_BESIDE
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         let folder = scratch("lock");
         let (file, lock_folder) = (folder.join("bench.flock"), folder.join("build-time.lock"));
         let holder = lock_folder.join(BUILD_TIME_LOCK_HOLDER);
