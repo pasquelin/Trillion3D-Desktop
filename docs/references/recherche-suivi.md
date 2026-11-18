@@ -30,7 +30,7 @@ Dès lors, la relecture de conformité refuse tout design qui l'ignore.
 | 2 | `etude-affichage-latence.md` | `presentation-et-latence.md` ; HDR, fréquence variable, régularité | P2 | verrouillée (DEC-155 à DEC-158); brevets « non tranchés » à finir |
 | 2 | `etude-matieres-eclairage.md` | `renderer-scene-et-culling.md`, `renderer-shading-et-eclairage.md` ; peau, cheveux, yeux, tissu, eau, nombreuses lumières | P3, P3c, P3d, P4, P6b | verrouillée (DEC-159 à DEC-162); brevets « non tranchés » à finir |
 | 2 | `etude-ombres.md` | `ombres-virtuelles.md` | P3, P3c, P10 | verrouillée (DEC-159 à DEC-162); brevets « non tranchés » à finir |
-| 2 | `etude-image-temporelle.md` | `upscaling-temporel.md` ; anti-crénelage, génération d'images, flou, profondeur de champ, tonalité | P3, P3c | verrouillée (DEC-163, DEC-165) |
+| 2 | `etude-image-temporelle.md` | `upscaling-temporel.md` ; anti-crénelage, génération d'images, flou, profondeur de champ, tonalité | P3, P3c | verrouillée (DEC-163, DEC-165) ; brevets à faire relire (trois brevets NVIDIA cités par T-NON-5) |
 | 2 | `etude-brevets-rendu.md` | brevets des études GPU, affichage, matières et ombres (génération d'images, reprojection, ombres à pages, peau, cheveux, transparence, tirage de lumières) | P2, P3, P3c, P10 | verrouillée (DEC-166, DEC-167); brevets « non tranchés » à finir |
 | 3 | `etude-assets-streaming.md` | `assets-registre-et-cook.md`, `assets-chargement-et-streaming.md`, `texturing-virtuel.md` ; compression des textures, entrées-sorties | P4 | verrouillée (DEC-167); brevets « non tranchés » à finir |
 | 3 | `etude-physique.md` | `physique.md` ; personnage, véhicules, destruction, tissu, fluides | P5 | verrouillée (DEC-174 à DEC-176) ; brevets à faire relire |
@@ -44,4 +44,4 @@ Dès lors, la relecture de conformité refuse tout design qui l'ignore.
 | 4 | `etude-editeur.md` | `editeur.md` ; séquenceur et cinématiques | P3b, P8 | verrouillée (DEC-207 à DEC-210) ; brevets à faire relire |
 | 4 | `etude-usages-hors-jeu.md` | séquenceur et cinéma (rendu image par image, export vidéo, passes de composition), architecture et industrie (CAO, BIM, USD, configurateurs, jumeaux numériques), production virtuelle et télévision (murs LED, suivi de caméra, code temporel, incrustation, sorties vidéo), réalité virtuelle et augmentée (OpenXR) | P1 pour ce qu'il doit prévoir ; P6e, P9c, P11 (DEC-182) | verrouillée (DEC-181 à DEC-184) ; brevets à faire relire |
 | 5 | `etude-export-web.md` | WebGPU, WebAssembly, export vers Trillion3D | P8b | verrouillée (DEC-211 à DEC-215) ; brevets à faire relire |
-| 5 | `etat-de-l-art.md` | la carte complète : sujet par sujet, la meilleure technique, sa source, son chantier | tous | à la fin |
+| 5 | `etat-de-l-art.md` | la carte complète : sujet par sujet, la meilleure technique, sa source, son chantier | tous | écrite ; carte, pas de recommandation nouvelle |

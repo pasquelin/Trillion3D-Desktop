@@ -271,7 +271,7 @@ rendering », Disney Enterprises, inventeurs Burley et Selle, accordé le 2017-0
 13/840,814), « actif » dans la page Google Patents (lue par un résumé : la page a répondu 503
 au contrôle direct). Il vise un shader qui utilise **l'inverse de la fonction de répartition du
 profil normalisé pour choisir les points d'évaluation** ; l'implémentation d'Unity fait cela.
-**source** (résumé ; diapositives d'Unity). Une demande de 2013 expire vers 2033 : **inférence**.
+**source** (résumé ; diapositives d'Unity). Une demande de 2013 expire vers 2033 : **inférence**, corrigée par `etude-brevets-rendu.md` § 10 : **expiration 2035-03-24** (ajustement de durée), et US 8,064,726 s'ajoute à la liste.
 Le modèle de Burley, tel que publié, **ne s'écrit pas sans l'avis d'un conseil** (pas un avis
 juridique).
 
