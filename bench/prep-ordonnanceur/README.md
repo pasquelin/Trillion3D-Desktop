@@ -566,8 +566,9 @@ autre classe que celle du pilote, ou un thread de `chili` qu'aucune passe n'a at
 (`pool_threads_not_posed`), est compté, une fois quelles que soient les passes qui l'ont vu,
 au plus le nombre de threads (`pool_threads_in_another_class`) : la série (la
 candidate à ce nombre de threads) n'est pas comparable. Q-S6 lit ses barres et l'efficacité
-sur les seules séries comparables (`rayon-core` quand tous ses threads relisent la classe
-interactive, `chili` quand tous ses threads l'ont posée et la relisent, le témoin séquentiel
+sur les seules séries comparables (`rayon-core` quand chaque thread que les relectures ont vu
+relit la classe interactive, `chili` quand tous ses threads l'ont posée et que chaque thread
+relu la relit, le témoin séquentiel
 pour l'efficacité) ; les autres sont publiées à côté (`not_comparable`, marquées « default
 class, not comparable », avec la raison). Q-S6 rend « non mesuré » s'il ne reste aucune série
 comparable d'une bibliothèque de tâches (`rayon-core` ou `chili`, à quelque nombre de threads
