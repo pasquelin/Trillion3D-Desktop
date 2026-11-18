@@ -144,6 +144,12 @@ impl Outcome {
             record.samples(name, "ns", &[per_write(packets)]);
             record.resolution(name, step / window.packet as f64);
         }
+        // The share of the window's packets that Q-G1 keeps: those with no refusal.
+        record.samples(
+            "made_packet_share",
+            "share",
+            &[w.made_packets.total() as f64 / w.packets.total().max(1) as f64],
+        );
         record.histogram("made_single_write_ns", &w.made);
         record.resolution("made_single_write_ns", step);
         record.histogram("refused_single_write_ns", &w.refused);
@@ -465,15 +471,18 @@ mod tests {
         assert_eq!(written.made_packets.total(), written.packets.total());
         assert_eq!(written.lost, lost);
         assert!(written.lost > 0);
-        // The window's sample of Q-G1, beside every packet's and the single writes'.
+        // The ring's window: the sample of Q-G1, the share of packets it keeps, beside every
+        // packet's and the single writes'.
         let mut record = Record::new("G", "x", json!({}));
         Outcome {
-            written,
+            written: refused,
             read: 1,
             read_time: Duration::from_millis(1),
         }
         .write(&mut record, w, 41.0);
         let metrics = &record.to_json()["metrics"];
+        let kept = (all - with_a_loss) as f64 / all as f64;
+        assert_eq!(metrics["made_packet_share"]["samples"], json!([kept]));
         assert!(
             metrics[MADE_WRITE]["samples"][0]
                 .as_f64()

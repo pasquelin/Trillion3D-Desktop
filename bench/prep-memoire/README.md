@@ -930,6 +930,7 @@ repos »), car leurs règles ne se lisent que sur une machine au repos.
 | `us_per_read`, `allocations_per_read`, `bytes_per_read` | µs, nombre, octets | D2 |
 | `exact` | 0 ou 1 | E : le compteur avance de ce que sa bibliothèque documente (voir partie E) |
 | `made_write_ns` | ns | G, un échantillon par fenêtre : médiane des paquets de la fenêtre où aucune écriture n'est refusée (une écriture de la file pleine par-dessus son plus ancien est faite, et reste) ÷ écritures d'un paquet ; ce que lit Q-G1 |
+| `made_packet_share` | part | G, par fenêtre : paquets gardés par `made_write_ns` (aucun refus) ÷ tous les paquets chronométrés ensemble ; 1 pour la file partagée, qui ne refuse jamais (dans `result.readings`) |
 | `write_ns` | ns | G, un échantillon par fenêtre : médiane de tous les paquets de la fenêtre ÷ écritures d'un paquet, pour information |
 | `made_single_write_ns`, `refused_single_write_ns` | ns | G : histogrammes des écritures chronométrées seules (un paquet sur `G_SINGLE_EVERY`), faites (écrasement compris) ou refusées ; 99e centile |
 | `lost_share`, `reader_records_per_s` | part, enregistrements/s | G, par fenêtre : perdus ÷ écrits ; lus ÷ durée du lecteur |

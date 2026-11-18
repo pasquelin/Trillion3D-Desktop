@@ -2707,6 +2707,7 @@ const READINGS: &[Reading] = &[
         &[
             "made_single_write_ns",
             "refused_single_write_ns",
+            "made_packet_share",
             "lost_share",
             "reader_records_per_s",
         ],
