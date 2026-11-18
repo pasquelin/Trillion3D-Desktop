@@ -700,6 +700,7 @@ impl PrepOrdonnanceur {
                 ("chunks", "D_CHUNKS"),
                 ("frames", "D_FRAMES"),
                 ("warmup-frames", "D_WARMUP_FRAMES"),
+                ("pose-passes", "D_POSE_PASSES"),
                 ("pause-ms", "D_PAUSE_MS"),
             ],
         );

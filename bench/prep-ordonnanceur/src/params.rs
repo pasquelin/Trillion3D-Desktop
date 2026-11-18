@@ -74,7 +74,7 @@ pub const MOST_PACKET_ROOM: u64 = 1 << 20;
 /// n'est pas un réglage »).
 pub const LEAST_PACKET_ROOM: u64 = 16;
 
-const SETTINGS: [Setting; 61] = [
+const SETTINGS: [Setting; 62] = [
     s(
         "PARTS",
         "A,A5,B,B4,C,D,E,F",
@@ -196,6 +196,7 @@ const SETTINGS: [Setting; 61] = [
     s("D_SHAPE", "256,16,1,8,25", "256,16,1,8,25", Kind::Wholes(1)),
     s("D_FRAMES", "1000", "20", Kind::Whole(1)),
     s("D_WARMUP_FRAMES", "100", "3", Kind::Whole(0)),
+    s("D_POSE_PASSES", "100", "100", Kind::Whole(1)),
     s("D_PAUSE_MS", "8", "8", Kind::Whole(0)),
     // E and F
     s("E_READS", "1000,10", "20,2", Kind::Wholes(1)),
