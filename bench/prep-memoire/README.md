@@ -182,7 +182,7 @@ le bas, fois le bloc. C'est à elle, et non à `A5_BYTES`, que se rapportent le 
 de Q-A4 (10 % de la mémoire libérée), dans le programme comme dans la commande. Chaque processus de
 A5 écrit ce qu'il a alloué dans ses notes (`allocated_bytes`, `blocks`), et la commande le relit là,
 sans le recalculer : `result.q_a4.rows[].freed_mib`, et la règle de Q-A3 bis qui reprend ces
-lignes ; des processus qui ne l'écriraient pas, ou pas pareil, laissent la règle « not applied ».
+lignes ; quand aucun processus ne l'écrit, ou pas pareil, la règle est « not applied ».
 Choix du banc : rapporter à la mémoire réellement allouée plutôt que refuser un `A5_BYTES` qui n'est
 pas un multiple du bloc, pour qu'aucun réglage ne fausse la règle ; seul est refusé (sortie 2, avant
 le verrou, par un calcul fait sur les réglages ; et par le programme) un `A5_BYTES` plus petit qu'un
