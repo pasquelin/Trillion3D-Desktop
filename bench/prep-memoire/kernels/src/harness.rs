@@ -493,12 +493,13 @@ pub fn bucket_value(lower: u64, upper: u64) -> f64 {
 /// steps.
 #[derive(Clone, Copy, Debug)]
 pub struct ClockStep {
-    /// The median over [`CLOCK_PROBES`] probes of the mean gap between [`CLOCK_SPAN_STEPS`]
-    /// successive changes of the clock: the true step (41.67 ns on the reference machine, whose
-    /// clock ticks at 24 MHz and gives whole nanoseconds, so 41 or 42 between two changes).
-    /// The one every resolution reads.
+    /// The median over [`CLOCK_PROBES`] probes of the time [`CLOCK_SPAN_STEPS`] successive
+    /// changes of the clock span, over the ticks they hold: the true step (41.67 ns on the
+    /// reference machine, whose clock ticks at 24 MHz and gives whole nanoseconds, so 41 or 42
+    /// between two changes). The one every resolution reads.
     pub median_ns: f64,
-    /// The smallest gap seen between two successive changes (41 ns there): published beside it.
+    /// The smallest gap seen between two successive changes (41 ns there), the tick the probes
+    /// count in: published beside it.
     pub smallest_ns: f64,
 }
 
@@ -511,25 +512,42 @@ fn next_change(from: Instant) -> Instant {
     next
 }
 
-/// [`ClockStep`] of this machine. Each probe starts on a change of the clock and times the
-/// [`CLOCK_SPAN_STEPS`] changes that follow; nothing is allocated.
+/// [`ClockStep`] of this machine; nothing is allocated. First the smallest gap between two
+/// changes, over [`CLOCK_PROBES`] pairs: one tick, to the nanosecond below. Then each probe
+/// starts on a change and times the [`CLOCK_SPAN_STEPS`] changes that follow; a gap of several
+/// ticks (the probe held up by the system, or a reading of the clock slower than a tick) counts
+/// as many ([`ticks_in`]), so that a probe's mean is the step whether it saw every tick or not.
 pub fn clock_step() -> ClockStep {
     let mut smallest = Duration::MAX;
+    for _ in 0..CLOCK_PROBES {
+        let edge = next_change(Instant::now());
+        smallest = smallest.min(next_change(edge) - edge);
+    }
+    let tick = smallest.as_nanos() as f64;
     let mut means = [0.0f64; CLOCK_PROBES];
     for mean in &mut means {
         let first = next_change(Instant::now());
-        let mut edge = first;
+        let (mut edge, mut ticks) = (first, 0u64);
         for _ in 0..CLOCK_SPAN_STEPS {
             let next = next_change(edge);
-            smallest = smallest.min(next - edge);
+            ticks += ticks_in((next - edge).as_nanos() as f64, tick);
             edge = next;
         }
-        *mean = (edge - first).as_nanos() as f64 / CLOCK_SPAN_STEPS as f64;
+        *mean = (edge - first).as_nanos() as f64 / ticks.max(1) as f64;
     }
     ClockStep {
         median_ns: median(&mut means),
-        smallest_ns: smallest.as_nanos() as f64,
+        smallest_ns: tick,
     }
+}
+
+/// The ticks of `tick` ns a gap of `gap` ns between two changes holds: the nearest whole number,
+/// at least one. The smallest gap seen is the tick to the nanosecond below (41 for 41.67), which
+/// counts right up to some thirty ticks; a gap longer than that, an interruption, is rare enough
+/// that the median over the probes does not see it.
+fn ticks_in(gap: f64, tick: f64) -> u64 {
+    // A count of ticks, small and positive: it fits in u64.
+    (gap / tick.max(1.0)).round().max(1.0) as u64
 }
 
 /// The median of `values` (the mean of the two middle ones for an even count), sorted in place;
@@ -547,8 +565,8 @@ fn median(values: &mut [f64]) -> f64 {
 /// Probes that find the step of the clock, and the changes each one times: constants of the
 /// probe (README.md, « Restent des constantes »). A thousand probes give a median that a few
 /// interrupted ones do not move; thirty changes are a whole number of the three ticks in which a
-/// clock of 24 MHz counts a whole number of nanoseconds (125 ns), so that the mean of a probe is
-/// exactly the step there, and the whole probe lasts a few milliseconds.
+/// clock of 24 MHz counts a whole number of nanoseconds (125 ns), so that the mean of a probe
+/// that sees every tick is exactly the step there, and the whole probe lasts a few milliseconds.
 const CLOCK_PROBES: usize = 1000;
 const CLOCK_SPAN_STEPS: u32 = 30;
 
@@ -624,9 +642,9 @@ mod tests {
         assert!(step.median_ns >= step.smallest_ns, "{step:?}");
         // A clock of 24 MHz in whole nanoseconds (the Apple chips): 41 or 42 ns between two
         // changes, 41.67 ns its step, which the median finds and the smallest gap does not (ME-8
-        // of the audit).
+        // of the audit). Within 0.1 %, also in a build for tests, whose probes skip ticks.
         if [41.0, 42.0].contains(&step.smallest_ns) {
-            assert!((step.median_ns - 125.0 / 3.0).abs() < 0.01, "{step:?}");
+            assert!((step.median_ns - 125.0 / 3.0).abs() < 0.04, "{step:?}");
         }
     }
 
@@ -635,6 +653,26 @@ mod tests {
         assert_eq!(median(&mut [3.0, 1.0, 2.0]), 2.0);
         assert_eq!(median(&mut [4.0, 1.0, 3.0, 2.0]), 2.5);
         assert!(median(&mut []).is_nan());
+    }
+
+    #[test]
+    fn a_gap_of_several_ticks_counts_as_many() {
+        // The gaps of a 24 MHz clock in whole nanoseconds, counted in its smallest gap (41).
+        for (gap, ticks) in [
+            (41.0, 1),
+            (42.0, 1),
+            (83.0, 2),
+            (84.0, 2),
+            (125.0, 3),
+            (166.0, 4),
+            (167.0, 4),
+            (1250.0, 30),
+        ] {
+            assert_eq!(ticks_in(gap, 41.0), ticks, "{gap}");
+        }
+        // Never zero, whatever the gap.
+        assert_eq!(ticks_in(10.0, 41.0), 1);
+        assert_eq!(ticks_in(10.0, 0.0), 10);
     }
 
     #[test]

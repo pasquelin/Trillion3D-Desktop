@@ -671,8 +671,11 @@ relevé de A5 (il ne se ferait jamais).
   de 1,6 % (constat ME-8 de l'audit du 2026-11-18, sans effet sur ses verdicts). Le pas est
   maintenant la **médiane**, sur 1 000 sondes, de l'écart moyen entre 30 changements successifs
   (30 changements font un nombre entier de fois les 125 ns de trois battements : la moyenne d'une
-  sonde y vaut exactement le pas) ; le plus petit écart est publié à côté. C'est la médiane que
-  lisent toutes les résolutions. Chaque grandeur chronométrée porte sa résolution (`resolution` : le pas
+  sonde qui voit chaque battement y vaut exactement le pas) ; une sonde retardée (par le système,
+  ou par une lecture de l'horloge plus lente qu'un battement, comme dans un build de tests) saute
+  des battements : chaque écart y compte pour le nombre de battements qu'il tient (l'écart divisé
+  par le plus petit, arrondi), pour que sa moyenne reste le pas. Le plus petit écart est publié à
+  côté. C'est la médiane que lisent toutes les résolutions. Chaque grandeur chronométrée porte sa résolution (`resolution` : le pas
   divisé par les opérations que tient l'échantillon le plus grossier réellement fait : le
   moins d'opérations d'un échantillon borné par le temps, de séquences de C ou de F, de
   frames d'un groupe de B ; la plus grande sur les lancements). Le rapport `b/a` n'est écrit que si la
