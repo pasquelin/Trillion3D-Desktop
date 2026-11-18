@@ -643,8 +643,6 @@ struct Params {
     a5_modes: Vec<&'static str>,
     /// The complements chosen; none for the first measure.
     complements: Vec<&'static str>,
-    /// The result file, relative to the root, when `--output` is not given.
-    output: &'static str,
 }
 
 /// Whether complement 1 is among `complements` and `variant` is one of its builds: the one
@@ -707,6 +705,14 @@ impl Params {
     /// Whether this run is the complements (some chosen), not the first measure.
     fn complements(&self) -> bool {
         !self.complements.is_empty()
+    }
+    /// The result file, relative to the root, when `--output` is not given.
+    fn output(&self) -> &'static str {
+        if self.complements() {
+            COMPLEMENTS_OUTPUT
+        } else {
+            FIRST_OUTPUT
+        }
     }
     fn chose(&self, complement: &str) -> bool {
         self.complements.contains(&complement)
@@ -854,25 +860,21 @@ const ALLOW_COMPILERS_VARIABLE: &str = "T3DD_BENCH_ALLOW_COMPILERS";
 const WAIT_LIMIT_VARIABLE: &str = "T3DD_BENCH_WAIT_LIMIT_SECONDS";
 
 /// The complements are read only on a machine at rest (their rules say so, `read_only_if`): a
-/// measure of them (not a trial) refuses the settings that let it run on a busy machine. The
-/// first measure is not concerned.
+/// measure of them (not a trial, [`read_params`] asks) refuses the settings that let it run on a
+/// busy machine. The first measure is not concerned.
 fn refuse_a_busy_machine(
     lookup: &dyn Fn(&str) -> Result<Option<String>, Stop>,
-    trial: bool,
 ) -> Result<(), Stop> {
-    if trial {
-        return Ok(());
-    }
     let allows_compilers = lookup(ALLOW_COMPILERS_VARIABLE)?.as_deref() == Some("1");
     let waits_not = lookup(WAIT_LIMIT_VARIABLE)?.is_some_and(|t| t.parse::<u64>() == Ok(0));
-    for (busy, setting) in [
-        (allows_compilers, format!("{ALLOW_COMPILERS_VARIABLE}=1")),
-        (waits_not, format!("{WAIT_LIMIT_VARIABLE}=0")),
+    for (busy, name, value) in [
+        (allows_compilers, ALLOW_COMPILERS_VARIABLE, 1),
+        (waits_not, WAIT_LIMIT_VARIABLE, 0),
     ] {
         if busy {
             return Err(Stop::Usage(format!(
-                "{setting}: a measure of the complements runs only on a machine at rest, which \
-                 their rules ask for; leave it out, or try them with --trial"
+                "{name}={value}: a measure of the complements runs only on a machine at rest, \
+                 which their rules ask for; leave it out, or try them with --trial"
             )));
         }
     }
@@ -888,8 +890,8 @@ fn read_params(
         Some(_) => read_names(lookup, "T3DD_PREP_MEMOIRE_COMPLEMENTS", &COMPLEMENTS)?,
     };
     let chose_complements = !complements.is_empty();
-    if chose_complements {
-        refuse_a_busy_machine(lookup, trial)?;
+    if chose_complements && !trial {
+        refuse_a_busy_machine(lookup)?;
     }
     let mut values = Map::new();
     for s in &SETTINGS {
@@ -969,11 +971,6 @@ fn read_params(
             read_names(lookup, "T3DD_PREP_MEMOIRE_A5_MODES", &A5_MODES)?,
         )
     };
-    let output = if chose_complements {
-        COMPLEMENTS_OUTPUT
-    } else {
-        FIRST_OUTPUT
-    };
     let p = Params {
         values,
         variants: VARIANTS
@@ -983,7 +980,6 @@ fn read_params(
         parts,
         a5_modes,
         complements,
-        output,
     };
     check_complements(&p, trial)?;
     if plan_launches(&p, 0).is_empty() {
@@ -1547,7 +1543,7 @@ impl Bench for PrepMemoire {
 
     fn default_output(&self) -> &'static str {
         // Asked after the settings are read: the complements write a result of their own.
-        self.params.as_ref().map_or(FIRST_OUTPUT, |p| p.output)
+        self.params.as_ref().map_or(FIRST_OUTPUT, Params::output)
     }
 
     fn launch(&self) -> &'static str {
@@ -1583,7 +1579,7 @@ impl Bench for PrepMemoire {
         );
         written.insert("complements".into(), json!(p.complements));
         // The file of a measure without `--output`: a trial, or `--output`, writes elsewhere.
-        written.insert("default_output".into(), json!(p.output));
+        written.insert("default_output".into(), json!(p.output()));
         written.insert("cpu".into(), json!(CPU));
         written.insert("build_environment".into(), Value::Object(recorded));
         self.params = Some(p);
@@ -3718,7 +3714,7 @@ mod tests {
             ["mimalloc3", "mimalloc2"]
         );
         assert_eq!(p.parts, ["A1", "A2", "A3", "A4", "A5"]);
-        assert_eq!(p.output, COMPLEMENTS_OUTPUT);
+        assert_eq!(p.output(), COMPLEMENTS_OUTPUT);
         assert_eq!(p.values["a1_sizes"], json!([16, 64, 256, 512, 1024, 4096]));
         assert_eq!(p.values["a1_batches"], json!([100, 1000, 10_000]));
         assert_eq!(
@@ -3731,7 +3727,7 @@ mod tests {
             panic!("defaults refused");
         };
         assert!(!first.complements());
-        assert_eq!(first.output, FIRST_OUTPUT);
+        assert_eq!(first.output(), FIRST_OUTPUT);
         assert_eq!(first.values["a1_batches"], json!([1000]));
         assert_eq!(first.values["a1_sizes"], json!([16, 64, 256, 1024]));
         // One complement alone.
