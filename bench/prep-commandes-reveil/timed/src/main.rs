@@ -12,7 +12,8 @@
 //! receiver has not seen the previous wake, the waker waits until it has, counts this wake late
 //! and sleeps until the next boundary. Then it reads the clock and writes that time and the
 //! wake's number (the issue), reads the clock again, calls the candidate, and reads the clock a
-//! third time: the cost of the call alone, the issue left out. The receiver (the entry point,
+//! third time: the cost of the call alone, the issue left out. T has no call: for T, the issue
+//! itself is timed, between two reads of the clock, as its call. The receiver (the entry point,
 //! in its class), back from its wait, reads the wake's number, then the clock: the latency is
 //! the time since the waker issued the wake, just before its call. While the receiver wakes,
 //! the waker sleeps.
