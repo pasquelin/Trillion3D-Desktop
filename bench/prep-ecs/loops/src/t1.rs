@@ -32,7 +32,7 @@ pub const KEY_COUNT: Key = TAG_FIRST + TAGS;
 /// No column of a store for an archetype.
 pub(crate) const NO_COLUMN: u32 = u32::MAX;
 /// The shift of a column without chunks: every row below 2³² is in its single chunk.
-const CONTIGUOUS_SHIFT: u32 = 32;
+pub(crate) const CONTIGUOUS_SHIFT: u32 = 32;
 /// Past this many versions after its epoch, a chunk is rebased (the offsets are 32 bits).
 const REBASE_SPAN: u64 = 1 << 31;
 

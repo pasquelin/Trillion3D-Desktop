@@ -26,7 +26,10 @@ pub struct ChunkVersions {
 pub struct SegmentedColumn<T> {
     segments: Vec<Vec<T>>,
     /// The version of each row, an offset from its chunk's epoch, in segments of the same
-    /// shape as the rows; none when the store is not tracked.
+    /// shape as the rows; none when the store is not tracked. No traversal of this form reads
+    /// or writes them, as `t1/slices-raw`, its twin, leaves the marks of T1: they are kept so
+    /// that the column holds what T1's holds and what the design's keeps (the marks of a
+    /// tracked store), and the comparison measures the arrangement alone, not a lighter world.
     marks: Vec<Vec<u32>>,
     pub chunks: Vec<ChunkVersions>,
     /// The last version a row of the column changed at.
@@ -61,8 +64,9 @@ impl<T: Copy> SegmentedColumn<T> {
         1usize << (self.chunk_shift + self.segment_shift)
     }
 
-    /// Appends a row whose version is `version`: a new segment at its fixed capacity when the
-    /// last one is full, a new chunk when the row starts one.
+    /// Appends a row at `version`, the version of the conversion, the same for every row: a
+    /// new segment at its fixed capacity when the last one is full, a new chunk when the row
+    /// starts one.
     fn push(&mut self, value: T, version: u64) {
         let per_segment = self.rows_per_segment();
         if self.segments.last().is_none_or(|s| s.len() == per_segment) {
@@ -82,8 +86,11 @@ impl<T: Copy> SegmentedColumn<T> {
         }
         if let Some(chunk) = self.chunks.last_mut() {
             if let Some(marks) = self.marks.last_mut() {
-                // The versions of the bench stay far below 2³² past an epoch.
-                marks.push(u32::try_from(version.saturating_sub(chunk.epoch)).unwrap_or(u32::MAX));
+                // Every row of a converted world is pushed at the one version of the
+                // conversion, which is also the epoch of its chunk: its offset is 0 (checked
+                // in the builds of the tests; the measured builds have no debug assertion).
+                debug_assert_eq!(version, chunk.epoch);
+                marks.push(0);
             }
             chunk.changed = chunk.changed.max(version);
         }
@@ -295,9 +302,11 @@ impl<T: Copy> SegmentedStore<T> {
         let mut columns = Vec::with_capacity(store.columns.len());
         for column in &store.columns {
             let shift = column.shift();
-            // A column without chunks has nothing to arrange (its shift is half the bits of an
-            // index), and the rows of a segment stay far below the address space.
-            (shift + segment_shift < usize::BITS / 2).then_some(())?;
+            // A column without chunks is one `Vec` already: nothing to arrange.
+            (shift != t1::CONTIGUOUS_SHIFT).then_some(())?;
+            // The rows of a segment are counted by a row of 32 bits (`Slot::row`), and their
+            // count, `1 << (shift + segment_shift)`, stays inside a `usize` of any width.
+            (shift + segment_shift < u32::BITS).then_some(())?;
             let mut arranged = SegmentedColumn::new(shift, segment_shift, store.tracked);
             for chunk in &column.chunks {
                 for &row in &chunk.rows {
@@ -341,8 +350,8 @@ pub struct SegmentedWorld {
 
 impl SegmentedWorld {
     /// The world `world` converted, `segment_blocks` chunks to a segment (a power of two);
-    /// `None` when it has no chunks (one `Vec` per column already) or the count is not a power
-    /// of two.
+    /// `None` when it has no chunks (one `Vec` per column already), the count is not a power
+    /// of two, or the rows of a segment would not be counted on 32 bits.
     pub fn from_world(world: World, segment_blocks: usize) -> Option<SegmentedWorld> {
         segment_blocks.is_power_of_two().then_some(())?;
         let shift = segment_blocks.trailing_zeros();
@@ -481,6 +490,12 @@ mod tests {
         assert_eq!(column.rows_per_chunk(), 4);
         assert_eq!(column.segments.len(), 3);
         assert!(column.segments.iter().all(|seg| seg.capacity() == 16));
+        // A tracked store keeps a mark per row, in segments of the shape of the rows, as T1.
+        assert_eq!(
+            column.marks.iter().map(Vec::len).collect::<Vec<_>>(),
+            column.segments.iter().map(Vec::len).collect::<Vec<_>>()
+        );
+        assert!(column.marks.iter().flatten().all(|&m| m == 0));
         assert_eq!(column.chunks.len(), 10);
         assert_eq!(column.chunk(9).map(<[_]>::len), Some(1));
         assert_eq!(column.chunk(4).map(|c| c[0].x), Some(16.0));
