@@ -332,10 +332,9 @@ ramène le temps à 152 octets.
   premier lot ; sur une machine chargée, un thread préempté pendant un lot ; et, pour tous
   les derniers lots à la fois, une machine chargée tout l'échauffement ou un processeur qui
   monte encore en fréquence pendant celui-ci. Seule la troisième échappe au choix du plus
-  rapide (plus bas). Les lots
-  doublent : les trois derniers portent les sept huitièmes des passes de l'échauffement,
-  sans la passe froide dès qu'il y a quatre lots ; un lot ralenti par une préemption est
-  battu par les deux autres. Parmi les lots comparés, le plus rapide donne les échantillons
+  rapide (plus bas). Les lots doublent : les trois derniers portent les sept huitièmes des
+  passes de l'échauffement, sans la passe froide dès qu'il y a quatre lots ; un lot ralenti
+  par une préemption est battu par les deux autres. Parmi les lots comparés, le plus rapide donne les échantillons
   les plus longs ; il ne les raccourcit que si tous ont été ralentis, et un échantillon plus
   long ne fausse pas le temps par passe. Un lot n'est comparé que s'il a duré au moins
   `T3DD_PREP_FRAME_D_LEAST_BATCH_US` (10 µs). Cette durée tient à l'horloge, pas à
@@ -344,9 +343,8 @@ ramène le temps à 152 octets.
   µs, l'erreur due au pas vaut au plus `clock_tick_ns` ÷ 10 µs, sous 0,5 % sur la machine de
   référence : son compteur de temps bat à 24 MHz (`sysctl hw.tbfrequency` : 24 000 000),
   soit 41,67 ns par pas, et l'essai à blanc de `4223a60` (plus bas) a relevé `clock_tick_ns`
-  à 41 ns. Une
-  durée tirée de l'échauffement, elle, écarterait les lots normaux et garderait le seul lot
-  ralenti quand l'arrêt tombe dans l'un des derniers lots (par défaut, à 1 µs par passe, un
+  à 41 ns. Une durée tirée de l'échauffement, elle, écarterait les lots normaux et garderait
+  le seul lot ralenti quand l'arrêt tombe dans l'un des derniers lots (par défaut, à 1 µs par passe, un
   arrêt de 90 ms dans le lot de 4 096 passes : derniers lots de 2, 94 et 8 ms). Ici, où que
   tombe l'arrêt parmi les derniers lots, le plus rapide des autres l'emporte. Si aucun des
   derniers lots ne dure 10 µs, le rythme est le plus rapide de ceux qui ont duré plus que
@@ -357,8 +355,8 @@ ramène le temps à 152 octets.
   finit l'échauffement) : il y en a toujours un. Si une seule passe dure plus que
   l'échauffement, c'est le seul lot. La durée d'un échantillon se lit `passes_per_sample` ×
   `ns_per_pass`, publiés pour chaque série : elle reste plus courte que visé si les derniers
-  lots ont tous été ralentis (la troisième cause, plus haut). Rien n'est ajouté au code chronométré (aucune lecture
-  d'horloge par passe). L'ordre des (passe, threads) est mélangé à chaque tour. Médiane,
+  lots ont tous été ralentis (la troisième cause, plus haut). Rien n'est ajouté au code
+  chronométré (aucune lecture d'horloge par passe). L'ordre des (passe, threads) est mélangé à chaque tour. Médiane,
   quartiles, écart interquartile.
 - **Règle « dans le bruit »** (DEC-103) : un écart entre deux médianes ne se lit que s'il
   dépasse deux fois le plus grand des deux écarts interquartiles. Elle sert à la dérive d'une
@@ -636,9 +634,9 @@ donneront.
 - **C** : 6 périodes × (2 + 60 s + la lecture des conditions) : **environ 6,5 min**.
 - **D** : 2 passes × 12 nombres de threads × 4 tailles, soit 96 séries de 3 tours
   (`result.d.result.series` en porte 96, plus 8 entrées de synthèse, `fastest_threads`, une
-  par passe et par taille), soit 288 échauffements, chacun suivi de 7 échantillons visant 20 ms. À rythme régulier, entre 288 ×
-  (0,1 s + 7 × 20 ms), **environ 1,2 min**, et 288 × (0,2 s + 7 × 20 ms), **environ 1,6
-  min** : le dernier lot de l'échauffement dure à peu près autant que tous les précédents,
+  par passe et par taille), soit 288 échauffements, chacun suivi de 7 échantillons visant
+  20 ms. À rythme régulier, entre 288 × (0,1 s + 7 × 20 ms), **environ 1,2 min**, et 288 ×
+  (0,2 s + 7 × 20 ms), **environ 1,6 min** : le dernier lot de l'échauffement dure à peu près autant que tous les précédents,
   donc l'échauffement reste sous le double de `T3DD_PREP_FRAME_D_WARMUP_MS`. Plus le tirage
   des données. Sous charge, pas de borne haute : un échantillon dure plus que visé quand il
   tourne plus lentement que le plus rapide des lots comparés.

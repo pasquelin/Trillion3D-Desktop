@@ -220,8 +220,8 @@ struct Pace {
 /// the clock, and may read 0 ns, a pace of nothing and samples of hours. When none of the last
 /// batches lasted that long, the fastest of those that lasted more than zero. The last batch
 /// always lasted more than zero (it is the one that ended the warm-up), so there is always one;
-/// `None` only for a warm-up of zero, which runs no batch (`run` refuses it). The pace returned
-/// is never zero: the batch it comes from lasted 1 ns at least.
+/// `None` only for a warm-up of zero, which runs no batch (the part's `run` refuses it). The
+/// pace returned is never zero: the batch it comes from lasted 1 ns at least.
 fn warm_up(
     warmup: Duration,
     (compared, least_batch): (usize, Duration),
