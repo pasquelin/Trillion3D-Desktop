@@ -439,33 +439,47 @@ fn trial_once_again(
     context: &Context,
     scratch: &Path,
     leaf: &str,
-    number: u64,
+    which: &Which,
     release: bool,
 ) -> Result<(Trial, bool), Stop> {
     let mut again = false;
     loop {
-        match trial(context, scratch, leaf, number, release) {
+        match trial(context, scratch, leaf, which.number, release) {
             Ok(one) => return Ok((one, again)),
             Err(Refused::Stop(stop)) => return Err(stop),
             Err(Refused::LockWait(log)) if !again => {
                 eprintln!(
-                    "leaf-{leaf}, trial {}: a build waited for the lock of Cargo's package cache \
+                    "leaf-{leaf}, {which}: a build waited for the lock of Cargo's package cache \
                      (another Cargo ran), its time holds the wait: this trial of the leaf is \
                      made again, once, in a fresh copy; its log: {}",
-                    number + 1,
                     log.display()
                 );
                 again = true;
             }
             Err(Refused::LockWait(log)) => {
                 return Err(Stop::Failed(format!(
-                    "leaf-{leaf}, trial {}: a build waited again for the lock of Cargo's package \
+                    "leaf-{leaf}, {which}: a build waited again for the lock of Cargo's package \
                      cache: another Cargo keeps running, the bench stops; its log: {}",
-                    number + 1,
                     log.display()
                 )));
             }
         }
+    }
+}
+
+/// Which trial is made: its label and its rank among the trials of that label (the warm-up
+/// trials, or the measured ones), as the messages say it; and its number among all the trials,
+/// warm-up included, from which its order and its edit are drawn.
+struct Which {
+    label: &'static str,
+    rank: u64,
+    of: u64,
+    number: u64,
+}
+
+impl std::fmt::Display for Which {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{} {} of {}", self.label, self.rank + 1, self.of)
     }
 }
 
@@ -593,9 +607,9 @@ impl Bench for PrepCommandesCompilation {
             p.warmup_trials,
             p.trials,
             p.seed,
-            |leaf, number| {
+            |leaf, which| {
                 let release = p.release_leaves.iter().any(|l| l == leaf);
-                trial_once_again(context, scratch.path(), leaf, number, release)
+                trial_once_again(context, scratch.path(), leaf, which, release)
             },
             || context.machine.conditions(),
         )?;
@@ -637,7 +651,7 @@ fn run_trials(
     warmup: u64,
     trials: u64,
     seed: u64,
-    mut one: impl FnMut(&str, u64) -> Result<(Trial, bool), Stop>,
+    mut one: impl FnMut(&str, &Which) -> Result<(Trial, bool), Stop>,
     conditions: impl Fn() -> Value,
 ) -> Result<Made, Stop> {
     let empty = || -> Vec<(String, Vec<Trial>)> {
@@ -653,18 +667,30 @@ fn run_trials(
     for number in 0..warmup + trials {
         // A warm-up trial goes to the warm-up's leaves and log, ranked among the warm-up trials;
         // a measured one to the measured leaves and log, ranked among the measured trials.
-        let (label, rank, of, into, log) = if number < warmup {
-            ("warm-up trial", number, warmup, &mut made.warm, &mut made.warmup_log)
+        let (which, into, log) = if number < warmup {
+            let which = Which {
+                label: "warm-up trial",
+                rank: number,
+                of: warmup,
+                number,
+            };
+            (which, &mut made.warm, &mut made.warmup_log)
         } else {
-            ("trial", number - warmup, trials, &mut made.measured, &mut made.log)
+            let which = Which {
+                label: "trial",
+                rank: number - warmup,
+                of: trials,
+                number,
+            };
+            (which, &mut made.measured, &mut made.log)
         };
         let started = Instant::now();
         let order = drawn_order(leaves.len(), seed.wrapping_add(number));
         let mut made_again = Vec::new();
         for &at in &order {
             let leaf = &leaves[at];
-            eprintln!("{label} {} of {of}: leaf-{leaf}", rank + 1);
-            let (trial, again) = one(leaf, number)?;
+            eprintln!("{which}: leaf-{leaf}");
+            let (trial, again) = one(leaf, &which)?;
             if again {
                 made_again.push(format!("leaf-{leaf}"));
             }
@@ -676,7 +702,7 @@ fn run_trials(
             into[at].1.push(trial);
         }
         log.push(json!({
-            "trial": rank,
+            "trial": which.rank,
             "order": order.iter().map(|&at| format!("leaf-{}", leaves[at])).collect::<Vec<_>>(),
             "made_again_after_a_lock_wait": made_again,
             "seconds": started.elapsed().as_secs_f64(),
@@ -1159,8 +1185,8 @@ mod tests {
             1,
             3,
             7,
-            |_, number| {
-                let cold = if number == 0 { 100.0 } else { 10.0 };
+            |_, which| {
+                let cold = if which.number == 0 { 100.0 } else { 10.0 };
                 let one = trials(&[cold], &[1.0], Some(5));
                 Ok((
                     one.into_iter().next().ok_or(Stop::Failed("none".into()))?,
@@ -1187,10 +1213,10 @@ mod tests {
             1,
             1,
             7,
-            |_, number| {
+            |_, which| {
                 let mut one = trials(&[1.0], &[1.0], None);
                 if let Some(t) = one.first_mut() {
-                    t.cold.compiled = number + 1;
+                    t.cold.compiled = which.number + 1;
                 }
                 Ok((
                     one.into_iter().next().ok_or(Stop::Failed("none".into()))?,
@@ -1200,6 +1226,38 @@ mod tests {
             || json!({}),
         );
         assert!(moved.is_err());
+    }
+
+    /// A trial is named by its label and its rank among its kind (what the messages of a lock
+    /// wait say), never by its number among all the trials.
+    #[test]
+    fn a_trial_is_named_among_its_kind() {
+        let leaves = vec!["witness".to_owned()];
+        let mut names = Vec::new();
+        let made = run_trials(
+            &leaves,
+            1,
+            2,
+            7,
+            |_, which| {
+                names.push((which.to_string(), which.number));
+                let one = trials(&[1.0], &[1.0], None);
+                Ok((
+                    one.into_iter().next().ok_or(Stop::Failed("none".into()))?,
+                    false,
+                ))
+            },
+            || json!({}),
+        );
+        assert!(made.is_ok());
+        assert_eq!(
+            names,
+            [
+                ("warm-up trial 1 of 1".to_owned(), 0),
+                ("trial 1 of 2".to_owned(), 1),
+                ("trial 2 of 2".to_owned(), 2)
+            ]
+        );
     }
 
     #[test]
