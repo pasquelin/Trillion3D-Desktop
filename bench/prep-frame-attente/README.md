@@ -331,8 +331,9 @@ ramène le temps à 152 octets.
   premier lot, et, sur une machine chargée, un thread préempté pendant un lot. Les lots
   doublent : les trois derniers portent les sept huitièmes des passes de l'échauffement,
   sans la passe froide dès qu'il y a quatre lots ; un lot ralenti par une préemption est
-  battu par les deux autres. Le plus rapide ne raccourcit pas les échantillons ; il peut les
-  allonger, sans fausser le temps par passe. Un lot n'est comparé que s'il a duré au moins
+  battu par les deux autres. Parmi les lots comparés, le plus rapide donne les échantillons
+  les plus longs ; il ne les raccourcit que si tous ont été ralentis, et un échantillon plus
+  long ne fausse pas le temps par passe. Un lot n'est comparé que s'il a duré au moins
   `T3DD_PREP_FRAME_D_LEAST_BATCH_US` (10 µs). Cette durée tient à l'horloge, pas à
   l'échauffement : un lot plus court est chronométré au pas de l'horloge près, et peut se
   lire à 0 ns, un rythme nul qui donnerait des milliards de passes par échantillon ; à 10 µs,
