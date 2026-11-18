@@ -1178,7 +1178,7 @@ pub fn bench_folder(
     if in_repository(root, &own.folder) {
         return Err(Stop::Usage(format!(
             "{setting} must be outside the repository, not {}",
-            given.display()
+            own.folder.display()
         )));
     }
     Ok(own)
@@ -1521,12 +1521,22 @@ mod tests {
             .and_then(|()| fs::create_dir_all(&given))
             .and_then(|()| std::os::unix::fs::symlink(&repo, given.join("own")));
         // The folder given is outside, the bench's folder in it a link into the repository.
-        let through_a_link = bench_folder(&repo, "SETTING", &given, "own").err();
+        let through_a_link = match bench_folder(&repo, "SETTING", &given, "own") {
+            Err(Stop::Usage(message)) => Some(message),
+            _ => None,
+        };
+        let canonical_repo = repo.canonicalize();
         let elsewhere = bench_folder(&repo, "SETTING", &base.join("other"), "own");
         let canonical_base = base.canonicalize();
         let _ = fs::remove_dir_all(&base);
         assert!(made.is_ok(), "{made:?}");
-        assert!(matches!(through_a_link, Some(Stop::Usage(_))));
+        // The message names the folder compared, where the link leads, not the folder given.
+        assert!(
+            through_a_link.as_ref().is_some_and(|m| canonical_repo
+                .as_ref()
+                .is_ok_and(|r| m.ends_with(&r.display().to_string()))),
+            "{through_a_link:?}"
+        );
         assert_eq!(
             elsewhere.ok().map(|r| r.folder),
             canonical_base.ok().map(|b| b.join("other").join("own"))
