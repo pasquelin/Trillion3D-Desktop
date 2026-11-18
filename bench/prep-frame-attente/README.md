@@ -298,32 +298,32 @@ ramène le temps à 152 octets.
   latences, paires d'horloge) sont réservées pour toutes ses tranches avant la première :
   aucune ne grandit entre deux réveils.
 - **L'horloge.** `Instant` avance par pas ; le banc relève ce pas sur la machine
-  (`clock_tick_ns`, plus bas), et la note de Q-W4 le donne tel qu'il l'a mesuré, aucun chiffre
-  écrit d'avance. Un appel isolé plus court est donc chronométré au pas près : les médianes
-  du coût côté réveilleur avancent par pas entiers. La moyenne, elle, n'a pas ce biais (le
-  départ tombe au hasard dans un pas) : le banc publie la moyenne du coût, moins la moyenne
-  d'une paire vide de lectures d'horloge mesurée sur le même thread (`clock_pair_ns`,
-  `T3DD_PREP_FRAME_B_CLOCK_PAIRS` par tour, écrit `bench_settings.b.clock_pairs`). Q-W3
-  et Q-W4 lisent un seul coût corrigé par série : la moyenne des
-  `T3DD_PREP_FRAME_B_KEPT_PERCENT` (99) % d'appels les moins chers, moins la même moyenne des
-  paires vides (`waker_cost_lowest_mean_less_clock_ns`), la moyenne de tous les appels
-  publiée à côté (voir « Comment le banc lit chaque règle », Q-W3). Le pas de l'horloge est
-  relevé, le plus petit écart non nul des paires vides (`clock_tick_ns`). Ce coût corrigé
-  (`waker_cost_lowest_mean_less_clock_ns`) à zéro ou en dessous (un appel qui ne coûte pas
-  plus qu'une paire vide) est dit « sous la résolution de l'horloge ». Q-W3 le dit d'une
-  série (`below_the_clock_resolution`, par état de B1) ; Q-W4 le dit d'une comparaison entre
-  B1 et un autre réveil, quand les deux coûts sont à zéro ou en dessous, ou quand aucune
-  médiane ne bouge et qu'ils ne s'écartent que d'un pas au plus (plus bas). Conducteur endormi, la
-  fenêtre chronométrée ne contient que l'appel ; la latence part de l'heure écrite juste
-  avant l'écriture du numéro du réveil (deux écritures et une lecture d'horloge de plus,
-  moins de 0,1 µs).
+  (`clock_tick_ns`, plus bas), et la note de Q-W4 le donne tel qu'il l'a mesuré, aucun
+  chiffre écrit d'avance. Un appel isolé plus court est donc chronométré au pas près : les
+  médianes du coût côté réveilleur avancent par pas entiers. La moyenne, elle, n'a pas ce
+  biais (le départ tombe au hasard dans un pas) : le banc publie la moyenne du coût, moins
+  la moyenne d'une paire vide de lectures d'horloge mesurée sur le même thread
+  (`clock_pair_ns`, `T3DD_PREP_FRAME_B_CLOCK_PAIRS` par tour, écrit
+  `bench_settings.b.clock_pairs`). Q-W3 et Q-W4 lisent un seul coût corrigé par série : la
+  moyenne des `T3DD_PREP_FRAME_B_KEPT_PERCENT` (99) % d'appels les moins chers, moins la
+  même moyenne des paires vides (`waker_cost_lowest_mean_less_clock_ns`), la moyenne de tous
+  les appels publiée à côté (voir « Comment le banc lit chaque règle », Q-W3). Le pas de
+  l'horloge est relevé, le plus petit écart non nul des paires vides (`clock_tick_ns`). Ce
+  coût corrigé (`waker_cost_lowest_mean_less_clock_ns`) à zéro ou en dessous (un appel qui
+  ne coûte pas plus qu'une paire vide) est dit « sous la résolution de l'horloge ». Q-W3 le
+  dit d'une série (`below_the_clock_resolution`, par état de B1) ; Q-W4 le dit d'une
+  comparaison entre B1 et un autre réveil, quand les deux coûts sont à zéro ou en dessous,
+  ou quand aucune médiane ne bouge et qu'ils ne s'écartent que d'un pas au plus (plus bas).
+  Conducteur endormi, la fenêtre chronométrée ne contient que l'appel ; la latence part de
+  l'heure écrite juste avant l'écriture du numéro du réveil (deux écritures et une lecture
+  d'horloge de plus, moins de 0,1 µs).
 - **Statistique.** Retards et latences : p50, p90, p99, p99,9, maximum, moyenne, quartiles,
   sur tous les échantillons (rangs voisins interpolés, comme `prep-maths`) ; jamais le
   meilleur essai. Les échantillons bruts vont dans le dossier brut. Partie D :
-  `T3DD_PREP_FRAME_D_SAMPLES` (21) échantillons visant `T3DD_PREP_FRAME_D_SAMPLE_MS`
-  (20 ms) au rythme de l'échauffement, répartis en `T3DD_PREP_FRAME_D_RUNS` (3) tours ;
-  chaque tour reprend un échauffement de `T3DD_PREP_FRAME_D_WARMUP_MS` (100 ms), par lots
-  de passes qui doublent depuis une. Le rythme **le plus rapide des
+  `T3DD_PREP_FRAME_D_SAMPLES` (21) échantillons visant `T3DD_PREP_FRAME_D_SAMPLE_MS` (20 ms)
+  au rythme de l'échauffement, répartis en `T3DD_PREP_FRAME_D_RUNS` (3) tours ; chaque tour
+  reprend un échauffement de `T3DD_PREP_FRAME_D_WARMUP_MS` (100 ms), par lots de passes qui
+  doublent depuis une. Le rythme **le plus rapide des
   `T3DD_PREP_FRAME_D_WARMUP_BATCHES_COMPARED` (3) derniers lots** fixe le nombre de passes
   d'un échantillon. Un rythme lu plus lent que celui des échantillons donnerait moins de
   passes, donc des échantillons plus courts que leurs 20 ms ; deux choses le ralentissent :
@@ -336,22 +336,24 @@ ramène le temps à 152 octets.
   long ne fausse pas le temps par passe. Un lot n'est comparé que s'il a duré au moins
   `T3DD_PREP_FRAME_D_LEAST_BATCH_US` (10 µs). Cette durée tient à l'horloge, pas à
   l'échauffement : un lot plus court est chronométré au pas de l'horloge près, et peut se
-  lire à 0 ns, un rythme nul qui donnerait des milliards de passes par échantillon ; à 10 µs,
-  l'erreur due au pas vaut au plus `clock_tick_ns` ÷ 10 µs, sous 0,5 % pour un pas de l'ordre
-  de 41 ns (celui qu'un essai à blanc, qui n'est pas une mesure, a relevé). Une durée
-  tirée de l'échauffement, elle, écarterait les lots normaux et garderait le seul lot ralenti
-  quand l'arrêt tombe dans l'un des derniers lots (par défaut, à 1 µs par passe, un arrêt de
-  90 ms dans le lot de 4 096 passes : derniers lots de 2, 94 et 8 ms). Ici, où que tombe
-  l'arrêt parmi les derniers lots, le plus rapide des autres l'emporte. Si aucun des derniers
-  lots ne dure 10 µs, le rythme est le plus rapide de ceux qui ont duré plus que zéro, jamais
-  la moyenne de tout l'échauffement, qui contiendrait justement l'arrêt ou la passe froide ;
-  ce repli n'est pas silencieux : chaque série publie, un par tour, la durée du lot qui a fixé
-  le rythme (`pace_batch_ns`) et s'il venait du repli (`pace_under_least_batch`). Le dernier lot dure toujours plus que zéro (c'est lui qui finit l'échauffement) : il y en a
-  toujours un. Si une seule passe dure plus que l'échauffement, c'est le seul lot. La durée
-  d'un échantillon se lit `passes_per_sample` × `ns_per_pass`, publiés pour chaque série :
-  elle reste plus courte que visé si les derniers lots ont tous été ralentis. Rien n'est ajouté au code chronométré (aucune lecture d'horloge par passe).
-  L'ordre des (passe, threads) est mélangé à chaque tour. Médiane, quartiles,
-  écart interquartile.
+  lire à 0 ns, un rythme nul qui donnerait des milliards de passes par échantillon ; à 10
+  µs, l'erreur due au pas vaut au plus `clock_tick_ns` ÷ 10 µs, sous 0,5 % pour un pas de
+  l'ordre de 41 ns (celui qu'un essai à blanc, qui n'est pas une mesure, a relevé). Une
+  durée tirée de l'échauffement, elle, écarterait les lots normaux et garderait le seul lot
+  ralenti quand l'arrêt tombe dans l'un des derniers lots (par défaut, à 1 µs par passe, un
+  arrêt de 90 ms dans le lot de 4 096 passes : derniers lots de 2, 94 et 8 ms). Ici, où que
+  tombe l'arrêt parmi les derniers lots, le plus rapide des autres l'emporte. Si aucun des
+  derniers lots ne dure 10 µs, le rythme est le plus rapide de ceux qui ont duré plus que
+  zéro, jamais la moyenne de tout l'échauffement, qui contiendrait justement l'arrêt ou la
+  passe froide ; ce repli n'est pas silencieux : chaque série publie, un par tour, la durée
+  du lot qui a fixé le rythme (`pace_batch_ns`) et s'il venait du repli
+  (`pace_under_least_batch`). Le dernier lot dure toujours plus que zéro (c'est lui qui
+  finit l'échauffement) : il y en a toujours un. Si une seule passe dure plus que
+  l'échauffement, c'est le seul lot. La durée d'un échantillon se lit `passes_per_sample` ×
+  `ns_per_pass`, publiés pour chaque série : elle reste plus courte que visé si les derniers
+  lots ont tous été ralentis. Rien n'est ajouté au code chronométré (aucune lecture
+  d'horloge par passe). L'ordre des (passe, threads) est mélangé à chaque tour. Médiane,
+  quartiles, écart interquartile.
 - **Règle « dans le bruit »** (DEC-103) : un écart entre deux médianes ne se lit que s'il
   dépasse deux fois le plus grand des deux écarts interquartiles. Elle sert à la dérive d'une
   grille (premier dixième contre dernier dixième des échéances : `no accumulation` sinon
@@ -398,42 +400,43 @@ Comment le banc lit chaque règle :
   que si toutes les plus petites sont connues pour manquer la règle.
 - **Q-W3** : la latence p99 lue conducteur endormi, réveilleur inoccupé et occupé ; le coût,
   dans les quatre états, sur la moyenne des 99 % d'appels les moins chers
-  (`T3DD_PREP_FRAME_B_KEPT_PERCENT`), moins la moyenne des 99 % de paires d'horloge les moins
-  chères (`waker_cost_lowest_mean_less_clock_ns`). Pourquoi : la moyenne de tous les appels
-  prend en entier les rares appels qu'une préemption allonge ; cent appels de 50 µs sur 10⁵
-  lui ajoutent 50 ns, de quoi faire basculer à eux seuls la porte de 50 ns, conducteur
-  éveillé. La médiane, elle, ne convient pas : un appel de quelques dizaines de nanosecondes
-  est chronométré au pas de l'horloge près (« L'horloge », plus haut), sa médiane avance par
-  pas entiers et ne dit pas si l'appel coûte 30 ou 60 ns. La moyenne des 99 % les plus bas
-  garde ce que la moyenne a de bon (le départ tombe au hasard dans un pas : la moyenne de
-  beaucoup d'appels ne suit pas les pas entiers) et laisse le 1 % le plus long, où l'on
-  suppose que tombent les préemptions. C'est une hypothèse : aucun appel préempté n'est
-  compté ; sous charge, plus de 1 % des appels peuvent l'être ; et la coupe retire aussi la
-  vraie queue de l'appel (un `unpark` lent sans préemption). Le p99 de `waker_cost_ns`, publié
-  pour chaque série, montre où passe la coupe et ce qu'elle laisse de côté. Cette coupe n'est pas sans biais : sans aucune préemption, elle abaisse la
+  (`T3DD_PREP_FRAME_B_KEPT_PERCENT`), moins la moyenne des 99 % de paires d'horloge les
+  moins chères (`waker_cost_lowest_mean_less_clock_ns`). Pourquoi : la moyenne de tous les
+  appels prend en entier les rares appels qu'une préemption allonge ; cent appels de 50 µs
+  sur 10⁵ lui ajoutent 50 ns, de quoi faire basculer à eux seuls la porte de 50 ns,
+  conducteur éveillé. La médiane, elle, ne convient pas : un appel de quelques dizaines de
+  nanosecondes est chronométré au pas de l'horloge près (« L'horloge », plus haut), sa
+  médiane avance par pas entiers et ne dit pas si l'appel coûte 30 ou 60 ns. La moyenne des
+  99 % les plus bas garde ce que la moyenne a de bon (le départ tombe au hasard dans un pas
+  : la moyenne de beaucoup d'appels ne suit pas les pas entiers) et laisse le 1 % le plus
+  long, où l'on suppose que tombent les préemptions. C'est une hypothèse : aucun appel
+  préempté n'est compté ; sous charge, plus de 1 % des appels peuvent l'être ; et la coupe
+  retire aussi la vraie queue de l'appel (un `unpark` lent sans préemption). Le p99 de
+  `waker_cost_ns`, publié pour chaque série, montre où passe la coupe et ce qu'elle laisse
+  de côté. Cette coupe n'est pas sans biais : sans aucune préemption, elle abaisse la
   moyenne d'au plus la part coupée de l'étalement des appels (le plus long moins le plus
   court) ; c'est environ 1 % d'un pas quand ils se lisent tous à un pas près, comme l'appel
   du conducteur éveillé (de l'ordre de 0,4 ns pour un pas de l'ordre de 41 ns, celui qu'un
-  essai à blanc, qui n'est pas une mesure, a relevé), davantage
-  quand ils s'étalent plus, comme l'appel du conducteur endormi ; la paire d'horloge, coupée
-  de même, en rend une part. La moyenne de tous les
-  appels, moins l'horloge, est publiée à côté (`waker_cost_mean_less_clock_ns`) ; la porte de 1 µs,
-  conducteur endormi, se lit de la même façon. Le seuil, lui, reste celui de la demande ;
-  seule la part gardée est un réglage. Les états sont des réglages : s'il manque à B1 un des
-  quatre (listés dans `missing`), la réponse est « non mesurée » (`null`).
+  essai à blanc, qui n'est pas une mesure, a relevé), davantage quand ils s'étalent plus,
+  comme l'appel du conducteur endormi ; la paire d'horloge, coupée de même, en rend une
+  part. La moyenne de tous les appels, moins l'horloge, est publiée à côté
+  (`waker_cost_mean_less_clock_ns`) ; la porte de 1 µs, conducteur endormi, se lit de la
+  même façon. Le seuil, lui, reste celui de la demande ; seule la part gardée est un
+  réglage. Les états sont des réglages : s'il manque à B1 un des quatre (listés dans
+  `missing`), la réponse est « non mesurée » (`null`).
 - **Q-W4** : le verdict se lit sur le même coût que Q-W3, la moyenne des
   `T3DD_PREP_FRAME_B_KEPT_PERCENT` (99) % d'appels les moins chers moins celle des paires
-  d'horloge (`lowest_mean_less_clock_ns` dans chaque
-  comparaison, `verdict_on_the_lowest_means`) : une même série B1 ne se lit pas sur deux
-  statistiques, et quelques appels préemptés ne font pas basculer le verdict ; la moyenne de
-  tous les appels, moins l'horloge, est publiée à côté (`mean_less_clock_ns`). Ces moyennes
-  ne suivent pas les pas entiers (le biais de la coupe, plus haut, vaut au plus la part
-  coupée de l'étalement des appels non préemptés : environ 1 % d'un pas quand ils se lisent
-  tous à un pas près) : « sous la résolution de l'horloge » quand les deux sont à zéro ou en dessous,
+  d'horloge (`lowest_mean_less_clock_ns` dans chaque comparaison,
+  `verdict_on_the_lowest_means`) : une même série B1 ne se lit pas sur deux statistiques, et
+  quelques appels préemptés ne font pas basculer le verdict ; la moyenne de tous les appels,
+  moins l'horloge, est publiée à côté (`mean_less_clock_ns`). Ces moyennes ne suivent pas
+  les pas entiers (le biais de la coupe, plus haut, vaut au plus la part coupée de
+  l'étalement des appels non préemptés : environ 1 % d'un pas quand ils se lisent tous à un
+  pas près) : « sous la résolution de l'horloge » quand les deux sont à zéro ou en dessous,
   ou quand aucune médiane ne bouge (écarts interquartiles nuls) et que les moyennes ne
   s'écartent que d'un pas au plus ; sinon « dans le bruit » (DEC-103) quand les moyennes ne
-  s'écartent que de deux fois le plus grand des deux écarts interquartiles au plus ; sinon la
-  plus basse. Les médianes et leurs écarts interquartiles sont publiés à côté. Le banc ne
+  s'écartent que de deux fois le plus grand des deux écarts interquartiles au plus ; sinon
+  la plus basse. Les médianes et leurs écarts interquartiles sont publiés à côté. Le banc ne
   peut pas dire si B2 prend un verrou dans le cas mesuré : il donne son coût.
 - **Q-W5** : CPU du processus par seconde, réveils par seconde (`CSW`), et le coût d'un
   réveil, (CPU − CPU sans échéance) ÷ (réveils − réveils sans échéance), par période ; ce
