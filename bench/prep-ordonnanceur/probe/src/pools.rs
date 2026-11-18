@@ -856,15 +856,26 @@ mod tests {
                 result.as_ref().is_ok_and(|r| r["pose_failures"] == 0),
                 "{c}"
             );
-            // A count of threads: never more than the pool has.
+            // Counts of threads: never more than the pool has; and each of chili's threads is
+            // either posed by a pass or counted as not posed.
             assert!(
-                result
-                    .as_ref()
-                    .is_ok_and(|r| r["pool_threads_in_another_class"]
-                        .as_u64()
-                        .is_some_and(|n| n <= 2)),
+                result.as_ref().is_ok_and(|r| {
+                    let at_most = |key: &str| r[key].as_u64().is_some_and(|n| n <= 2);
+                    at_most("pool_threads_in_another_class") && at_most("pool_threads_not_posed")
+                }),
                 "{c}"
             );
+            if c == "chili" {
+                assert!(
+                    result.as_ref().is_ok_and(|r| {
+                        r["posing_passes"]["threads_posed"]
+                            .as_u64()
+                            .zip(r["pool_threads_not_posed"].as_u64())
+                            .is_some_and(|(posed, not_posed)| posed + not_posed == 2)
+                    }),
+                    "{c}"
+                );
+            }
             // rayon-core's threads pose the class from the spawn handler: all read it back.
             if c.starts_with("rayon-core") {
                 assert!(
