@@ -86,8 +86,9 @@ lues avec DEC-130 ») fait foi. Ce que le banc publie pour elle :
   `T3DD_PREP_ECS_Q_ECS1_STRUCTURE_MARGIN`, de 0 à 10), **0 par défaut**, et **en essai
   seulement** (`--trial`) : la consigne n'en demande pas, et avec une marge, un gain de `hecs`
   au-delà du bruit ne serait plus compté, contre DEC-130 : sur une ligne courante, dans le cas
-  de la règle ; sur une ligne de structure, comme gain à combiner ; une
-  mesure qui en pose une s'arrête avant tout build, sur un message (sortie 2). La marge ne joue que
+  de la règle ; sur une ligne de structure, un gain de `hecs` ou de `bevy_ecs`, comme gain à
+  combiner ; une mesure qui en pose une s'arrête avant tout build, sur un message (sortie 2).
+  La marge ne joue que
   du côté de `hecs` : T1 plus rapide se lit au bruit seul (`t1 faster beyond the noise`) ;
   `hecs` plus rapide au-delà du bruit l'est aussi au-delà de la marge (`hecs faster beyond the
   noise and the margin`, le seul qui compte pour la règle) ou en deçà (`hecs faster beyond the
