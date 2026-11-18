@@ -359,7 +359,9 @@ fn sequence<const W: usize, P: Pool<Obj<W>>>(
     spent[0] = start.elapsed();
 
     // Untimed: the handles in the order of the reads, so that the timed loop reads each in turn
-    // rather than through a random index, as the reads of stale handles do (ME-6 of the audit).
+    // rather than through a random index, as the reads of stale handles do: a random read of a
+    // key the stale reads would not pay, the same for every candidate, which drew the ratios
+    // together in the first measure.
     laid_out(keys, &orders.get, shuffled);
     let start = Instant::now();
     let mut sum = 0u64;
@@ -464,8 +466,8 @@ mod tests {
             shape, &orders, &mut lists,
         );
         assert!(run.is_ok_and(|(_, reused)| reused == 0));
-        // The reads took the handles in turn, laid out in their shuffled order (ME-6 of the
-        // audit); the stale ones likewise, in the order of the removals.
+        // The reads took the handles in turn, laid out in their shuffled order, not through a
+        // random index; the stale ones likewise, in the order of the removals.
         let expect = |order: &[usize]| order.iter().map(|&i| lists.keys[i]).collect::<Vec<_>>();
         assert_eq!(lists.shuffled, expect(&orders.get));
         assert_eq!(lists.stale, expect(&orders.remove[..n / 2]));

@@ -3850,8 +3850,9 @@ mod tests {
 
     #[test]
     fn the_rule_of_q_g1_reads_the_writes_made() {
-        // Its one pairing reads the cost of a write made, which the loads write under that name
-        // (ME-5 of the audit); every packet's cost is compared under another question.
+        // Its one pairing reads the cost of a write made, which the loads write under that name,
+        // not that of every packet, refusals of a full ring included, as the first measure did;
+        // every packet's cost is compared under another question.
         let q_g1: Vec<&Pairing> = PAIRINGS.iter().filter(|p| p.question == Q_G1).collect();
         assert_eq!(q_g1.len(), 1);
         assert_eq!(q_g1[0].metrics, [Q_G1_METRIC]);

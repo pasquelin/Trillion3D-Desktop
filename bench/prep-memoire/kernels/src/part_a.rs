@@ -730,7 +730,7 @@ mod tests {
 
     #[test]
     fn what_a5_gives_back_is_read_against_its_whole_blocks() {
-        // 100 000 bytes in blocks of 64 KiB: one block, 65 536 bytes (ME-3 of the audit).
+        // 100 000 bytes in blocks of 64 KiB: one block, 65 536 bytes, not the 100 000 asked.
         let r = release_of("active", false, 100_000, 65_536, 0.6);
         assert!(
             r.as_ref()

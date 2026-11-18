@@ -644,8 +644,9 @@ mod tests {
         assert!(step.smallest_ns > 0.0 && step.median_ns < 1e6, "{step:?}");
         assert!(step.median_ns >= step.smallest_ns, "{step:?}");
         // A clock of 24 MHz in whole nanoseconds (the Apple chips): 41 or 42 ns between two
-        // changes, 41.67 ns its step, which the median finds and the smallest gap does not (ME-8
-        // of the audit). Within 0.1 %, also in a build for tests, whose probes skip ticks.
+        // changes, 41.67 ns its step, which the median finds and the smallest gap, the step the
+        // first measure took, does not. Within 0.1 %, also in a build for tests, whose probes
+        // skip ticks.
         if [41.0, 42.0].contains(&step.smallest_ns) {
             assert!((step.median_ns - 125.0 / 3.0).abs() < 0.04, "{step:?}");
         }

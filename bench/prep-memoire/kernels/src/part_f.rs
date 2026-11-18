@@ -198,7 +198,8 @@ mod tests {
             v.sort_unstable();
             v
         };
-        // The same keys, in another order than their insertion's (ME-6 of the audit).
+        // The same keys, laid out in another order than their insertion's: the timed lookups
+        // read them in turn, not through a random index.
         assert_eq!(sorted(&keys.hits), sorted(&keys.present));
         assert_ne!(keys.hits, keys.present);
         assert!(keys.absent.iter().all(|k| !keys.present.contains(k)));

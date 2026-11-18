@@ -19,8 +19,9 @@ repos : `bench/resultats/P1/prep-memoire.json`, lue au §12 de `docs/design/core
 compléments ne sont **pas encore mesurés** : aucun chiffre n'en est publié avant la mesure
 réelle, lancée après la relecture complète de leur code (DEC-078), sur une machine au repos.
 
-**Corrigé depuis la première mesure** (audit du 2026-11-18, constats ME-1 à ME-6 et ME-8 ;
-chacun est dit à sa place plus bas). Des parties de `prep-memoire.json` en sont touchées et sont
+**Corrigé depuis la première mesure** (audit des bancs du 2026-11-17, dont la correction a été
+décidée le 2026-11-18 ; constats ME-1 à ME-6 et ME-8, numéros de cet audit, dont le document
+n'est pas versionné : chacun est décrit à sa place plus bas). Des parties de `prep-memoire.json` en sont touchées et sont
 **à remesurer** : G entière (ME-1 : des producteurs partageaient une ligne de cache ; ME-5 : Q-G1
 lisait un coût qui mêlait les refus aux écritures) ; B à 4 et 8 threads (ME-2 : des en-têtes de
 `Vec` des témoins partageaient une ligne ; l'alignement vaut maintenant pour toutes les
@@ -120,7 +121,7 @@ système, mimalloc 3 et les trois compteurs de la partie E : Q-E compare ces lan
 paramètre `set` des cas de A (`allocators` ou `counting`) les distingue.
 
 A6 et l'initialisation de l'allocateur (corrigé après le constat ME-4 de l'audit du
-2026-11-18) : mimalloc (2 et 3) s'initialise dans un constructeur qui tourne avant `main` ;
+2026-11-17) : mimalloc (2 et 3) s'initialise dans un constructeur qui tourne avant `main` ;
 jemalloc et snmalloc s'initialisent à leur premier appel, et ce premier appel vient du
 démarrage de Rust, **avant `main`**. Le banc le relève lui-même : dans le build `count-cap`
 (`cap` autour de mimalloc 3, qui compte les octets de tout le processus dès sa première
@@ -135,7 +136,7 @@ initialisations tombent donc dans `start_to_main_us` (du lancement du processus,
 allocateur déjà prêt. Les deux temps se lisent ensemble.
 
 La mémoire libérée de A5 est celle que ses blocs entiers ont allouée (constat ME-3 de l'audit du
-2026-11-18) : `T3DD_PREP_MEMOIRE_A5_BYTES` ÷ `T3DD_PREP_MEMOIRE_A5_BLOCK_BYTES` blocs, arrondi
+2026-11-17) : `T3DD_PREP_MEMOIRE_A5_BYTES` ÷ `T3DD_PREP_MEMOIRE_A5_BLOCK_BYTES` blocs, arrondi
 vers le bas, fois le bloc. C'est à elle, et non à `A5_BYTES`, que se rapportent le seuil « sans
 objet » de Q-A4 (10 % de la mémoire libérée), dans le programme comme dans la commande. Chaque
 processus de A5 écrit ce qu'il a alloué dans ses notes (`allocated_bytes`, `blocks`), et la
@@ -204,7 +205,7 @@ candidate fait ses tranches de la même façon, par une copie de la source :
 `Box::<[u8]>::from` (tas), `extend_from_slice` (capacité gardée).
 
 **Aucune ligne de cache partagée par le banc entre deux threads** (constat ME-2 de l'audit du
-2026-11-18). Les en-têtes des `Vec` des deux témoins (48 octets par thread) étaient rangés côte à
+2026-11-17). Les en-têtes des `Vec` des deux témoins (48 octets par thread) étaient rangés côte à
 côte, et chaque `push` écrit leur longueur : deux à trois threads écrivaient la même ligne, ce qui
 ralentissait les témoins « tas » et « capacité gardée » à 4 et 8 threads. Pour **toutes** les
 candidates, ce que possède chaque thread (son arène, ses `Vec`) et ce où il écrit ses temps sont
@@ -259,7 +260,7 @@ Le témoin par blocs prend la plus grande puissance de deux d'emplacements qui t
 64 Kio, et réserve sa table de blocs pour le plus grand N à la création.
 
 **Les handles d'une boucle chronométrée sont rangés avant son chrono** (constat ME-6 de l'audit
-du 2026-11-18). La lecture par handle valide allait chercher chaque handle par un indice
+du 2026-11-17). La lecture par handle valide allait chercher chaque handle par un indice
 aléatoire dans la liste des insertions : une lecture aléatoire de plus, la même pour toutes les
 candidates, que les lectures par handle périmé ne payaient pas, et qui rapprochait les rapports.
 Après les insertions et hors du chrono, les handles sont maintenant recopiés dans l'ordre mélangé
@@ -325,7 +326,7 @@ l'insertion), puis les N clés cherchées dans un ordre mélangé (réussites), 
 absentes (échecs) ; chaque séquence vérifie ses comptes. Un échantillon : des séquences
 pendant au moins 10 ms ; ns par opération. Les clés des réussites sont **rangées une fois, au
 tirage, dans leur ordre mélangé**, et la boucle chronométrée les lit à la suite, comme celles des
-échecs (constat ME-6 de l'audit du 2026-11-18 : chaque réussite lisait sa clé par un indice
+échecs (constat ME-6 de l'audit du 2026-11-17 : chaque réussite lisait sa clé par un indice
 aléatoire, un coût de plus que les échecs n'avaient pas, le même pour les trois tables). Le
 mélange est celui d'avant, tiré de la même graine. Les chiffres de F de `prep-memoire.json`
 (première mesure) viennent d'avant cette correction : `lookup_hit_ns_per_op` est à remesurer.
@@ -347,7 +348,7 @@ l'échauffement est lu et compté ensuite, au plus la capacité des files).
   capacité totale) ; pleine, `force_push` écrase le plus ancien (perdu).
 
 **Aucune ligne de cache partagée par le banc entre deux threads** (constat ME-1 de l'audit du
-2026-11-18). Un producteur `rtrb` fait 40 octets avec son verrou, et chaque écriture acceptée
+2026-11-17). Un producteur `rtrb` fait 40 octets avec son verrou, et chaque écriture acceptée
 écrit sa position en cache (`rtrb` 0.4.1) : rangés côte à côte, trois écrivains partageaient une
 ligne de 128 octets, et le banc ajoutait à l'anneau une dispute que la forme n'a pas. Chaque
 producteur est maintenant seul sur sa ligne (aligné sur 128 octets, la ligne des puces Apple :
@@ -376,7 +377,7 @@ lancements, comme `T3DD_PREP_MEMOIRE_SAMPLES`. La règle de bruit porte sur ces
 échantillons. Chaque fenêtre en donne deux : `write_ns`, la médiane de tous ses paquets, et
 **`made_write_ns`, la médiane de ses seuls paquets sans refus** (aucune écriture refusée par un
 anneau plein), divisée de même : le coût d'une écriture faite. **C'est elle que lit la règle de
-Q-G1** (constat ME-5 de l'audit du 2026-11-18) : un refus d'un anneau plein n'écrit rien et coûte
+Q-G1** (constat ME-5 de l'audit du 2026-11-17) : un refus d'un anneau plein n'écrit rien et coûte
 moins qu'une écriture, et `write_ns`, qui les mêle, aurait compté au crédit de l'anneau sa part
 de refus (à 12 écrivains, la première mesure perdait 53 % des écritures de l'anneau). Une
 écriture de la file pleine par-dessus son plus ancien enregistrement (`force_push`), elle, est
@@ -705,7 +706,7 @@ relevé de A5 (il ne se ferait jamais).
   `clock_step_median_ns`). L'horloge y bat à 24 MHz et se lit en nanosecondes entières : entre
   deux changements, l'écart vaut 41 ou 42 ns. Le plus petit écart vu (`clock_step_smallest_ns`,
   41 ns), seul publié par la première mesure sous le nom `clock_step_ns`, sous-estimait donc le pas
-  de 1,6 % (constat ME-8 de l'audit du 2026-11-18, sans effet sur ses verdicts). Le pas est
+  de 1,6 % (constat ME-8 de l'audit du 2026-11-17, sans effet sur ses verdicts). Le pas est
   maintenant la **médiane**, sur 1 000 sondes, de l'écart moyen entre 30 changements successifs
   (30 changements font un nombre entier de fois les 125 ns de trois battements : la moyenne d'une
   sonde qui voit chaque battement y vaut exactement le pas) ; une sonde retardée (par le système,
@@ -1188,7 +1189,7 @@ Estimée sur la construction du banc et l'essai à blanc, **pas mesurée** ; les
 - Pour l'abréger, réduire d'abord `T3DD_PREP_MEMOIRE_A3_TARGETS` ou
   `T3DD_PREP_MEMOIRE_A3_CYCLES` (au prix de s'écarter de la demande, ce que le résultat
   écrit).
-- **Les corrections de l'audit du 2026-11-18** ne changent pas ces estimations : l'alignement de
+- **Les corrections de l'audit du 2026-11-17** ne changent pas ces estimations : l'alignement de
   G et de B (ME-1, ME-2) ne change ni le nombre de cas ni leur durée, bornée par les réglages
   (fenêtres, frames), et ajoute une lecture `sysctl` par lancement ; A5 (ME-3) alloue ce qu'il
   allouait déjà ; A6 (ME-4) lit un compteur à l'entrée de `main` dans
