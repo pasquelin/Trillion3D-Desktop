@@ -33,13 +33,13 @@
 //! | `T3DD_PREP_REVEIL_ENDPOINT_CLASS` | `economy` | class of the entry point's threads (`link.thread_class`) |
 //! | `T3DD_PREP_REVEIL_CONTROL_CLASS` | `standard` | class of the receiver in the control series |
 //! | `T3DD_PREP_REVEIL_CONTROL_WHEN` | `missed` | `missed`: a control series where the latency does not hold; `always`: at every rate, for every candidate but T |
-//! | `T3DD_PREP_REVEIL_CONTENTION_THREADS` | 8 | wakers at once, in the contention series (timed and counting builds); 0 is refused while `contention` is in the series, and turns the counting build's contention off otherwise |
+//! | `T3DD_PREP_REVEIL_CONTENTION_THREADS` | 8 | wakers at once, in the contention series of the timed build and of the counting build; 0 is refused while `contention` or `counting` is in the series: the counting build counts the allocations under contention too |
 //! | `T3DD_PREP_REVEIL_CONTENTION_CALLS` | 100000 | calls of each of them, over all the runs |
 //! | `T3DD_PREP_REVEIL_CONTENTION_BLOCK` | 32 | calls timed together in the contention series |
 //! | `T3DD_PREP_REVEIL_POLL_INTERVAL_US` | 1000 | the interval of T, in µs |
 //! | `T3DD_PREP_REVEIL_CHANNEL_CAPACITY` | 1024 | the bound of C3's channel |
 //! | `T3DD_PREP_REVEIL_ACK_TIMEOUT_MS` | 1000 | longest wait of the waker for the receiver to see a wake |
-//! | `T3DD_PREP_REVEIL_RUNS` | 3 | runs of the timed build |
+//! | `T3DD_PREP_REVEIL_RUNS` | 3 | runs of the timed build; those of a control series and of its replay, one more when it is odd |
 //! | `T3DD_PREP_REVEIL_ALLOC_WAKES` | 10000 | wakes per candidate of the counting build |
 //! | `T3DD_PREP_REVEIL_ALLOC_RATE` | 1000 | their rate |
 //! | `T3DD_PREP_REVEIL_ALLOC_CONTENTION_CALLS` | 10000 | calls per waker of its contention series |
@@ -141,22 +141,32 @@ fn variant_parts(series: &[String]) -> Vec<String> {
     run.into_iter().map(str::to_owned).collect()
 }
 
-/// What the two settings that used to turn a series off now say: a series is taken out of
-/// `T3DD_PREP_REVEIL_SERIES` instead, one switch for every series. `needed_by`: the series of
-/// `T3DD_PREP_REVEIL_SERIES` that needs the setting, if one does.
-fn refuse_former_switch(
-    name: &str,
-    set_to: Option<&str>,
-    off: &str,
-    needed_by: Option<&str>,
-) -> Result<(), Stop> {
-    match needed_by {
-        Some(series) if set_to.map(str::trim) == Some(off) => Err(Stop::Usage(format!(
-            "{name}={off} no longer turns a series off, and '{series}' in \
-             T3DD_PREP_REVEIL_SERIES needs it: take '{series}' out of the series"
-        ))),
-        _ => Ok(()),
+/// `T3DD_PREP_REVEIL_CONTROL_CLASS=none`, which used to turn the control series off: refused,
+/// whatever the series; `T3DD_PREP_REVEIL_SERIES` chooses them.
+fn refuse_no_control_class(set_to: Option<&str>) -> Result<(), Stop> {
+    if set_to.map(str::trim) == Some("none") {
+        return Err(Stop::Usage(
+            "T3DD_PREP_REVEIL_CONTROL_CLASS: none is no longer read: the control series are \
+             chosen by T3DD_PREP_REVEIL_SERIES"
+                .into(),
+        ));
     }
+    Ok(())
+}
+
+/// `T3DD_PREP_REVEIL_CONTENTION_THREADS=0`, which used to turn the contention off: refused while
+/// a series of `needed_by` (those of `T3DD_PREP_REVEIL_SERIES` that run a contention) runs, all
+/// of them named.
+fn refuse_no_contention(set_to: Option<&str>, needed_by: &[&str]) -> Result<(), Stop> {
+    if set_to.map(str::trim) == Some("0") && !needed_by.is_empty() {
+        let named: Vec<String> = needed_by.iter().map(|s| format!("'{s}'")).collect();
+        return Err(Stop::Usage(format!(
+            "T3DD_PREP_REVEIL_CONTENTION_THREADS=0 gives no waker to the contention that {} in \
+             T3DD_PREP_REVEIL_SERIES run: take them out of the series, or give one waker at least",
+            named.join(" and ")
+        )));
+    }
+    Ok(())
 }
 
 /// Whether a candidate takes a lock on the waker's side, as read in the source of the pinned
@@ -306,21 +316,16 @@ fn read_params(root: &Path, trial: bool) -> Result<Params, Stop> {
     }
     let temporary = common::temporary_folder(root)?;
     common::socket_room(&temporary, SCRATCH_NAME, SOCKET_NAME_BYTES)?;
-    refuse_former_switch(
-        "T3DD_PREP_REVEIL_CONTROL_CLASS",
-        setting_text("T3DD_PREP_REVEIL_CONTROL_CLASS")?.as_deref(),
-        "none",
-        Some(CONTROL),
-    )?;
-    refuse_former_switch(
-        "T3DD_PREP_REVEIL_CONTENTION_THREADS",
+    refuse_no_control_class(setting_text("T3DD_PREP_REVEIL_CONTROL_CLASS")?.as_deref())?;
+    // The contention series, and the counting build, which counts the allocations under
+    // contention too.
+    let contended_by: Vec<&str> = [CONTENTION, COUNTING_SERIES]
+        .into_iter()
+        .filter(|series| runs_series(series))
+        .collect();
+    refuse_no_contention(
         setting_text("T3DD_PREP_REVEIL_CONTENTION_THREADS")?.as_deref(),
-        "0",
-        // The contention series, and the counting build, which counts the allocations under
-        // contention too.
-        [CONTENTION, COUNTING_SERIES]
-            .into_iter()
-            .find(|series| runs_series(series)),
+        &contended_by,
     )?;
     Ok(Params {
         candidates: list_setting(
@@ -733,10 +738,14 @@ impl Bench for PrepCommandesReveil {
             "noise_rule": common::NOISE_RULE,
             "runs": timed_runs,
             "control_runs": control_runs,
-            "control_runs_per_series": {
-                "runs": paired,
-                "asked": p.runs,
-                "why": "a control series and its replay take turns, each first as often as the other: an odd T3DD_PREP_REVEIL_RUNS gets one launch more; the wakes are split over them",
+            "control_runs_per_series": if control_runs.is_empty() {
+                json!("not run")
+            } else {
+                json!({
+                    "runs": paired,
+                    "asked": p.runs,
+                    "why": "a control series and its replay take turns, each first as often as the other: an odd T3DD_PREP_REVEIL_RUNS gets one launch more; the wakes are split over them",
+                })
             },
             "counting_runs": counting_runs,
             "rest_runs": rest_runs,
@@ -1642,18 +1651,23 @@ mod tests {
     #[test]
     fn the_former_switches_say_where_the_series_went() {
         assert!(matches!(
-            refuse_former_switch("X", Some("none"), "none", Some(CONTROL)),
-            Err(Stop::Usage(m)) if m.contains("T3DD_PREP_REVEIL_SERIES")
+            refuse_no_control_class(Some("none")),
+            Err(Stop::Usage(m)) if m.contains("chosen by T3DD_PREP_REVEIL_SERIES")
         ));
-        assert!(refuse_former_switch("X", Some("standard"), "none", Some(CONTROL)).is_ok());
-        assert!(refuse_former_switch("X", None, "0", Some(CONTENTION)).is_ok());
-        // The counting build counts under contention: 0 is refused while it runs.
+        assert!(refuse_no_control_class(Some("standard")).is_ok());
+        assert!(refuse_no_control_class(None).is_ok());
+        // Both series that run a contention are named.
         assert!(matches!(
-            refuse_former_switch("X", Some("0"), "0", Some(COUNTING_SERIES)),
+            refuse_no_contention(Some("0"), &[CONTENTION, COUNTING_SERIES]),
+            Err(Stop::Usage(m)) if m.contains("'contention' and 'counting'")
+        ));
+        assert!(matches!(
+            refuse_no_contention(Some("0"), &[COUNTING_SERIES]),
             Err(Stop::Usage(m)) if m.contains("'counting'")
         ));
+        assert!(refuse_no_contention(Some("8"), &[CONTENTION]).is_ok());
         // Neither runs: nothing reads the setting.
-        assert!(refuse_former_switch("X", Some("0"), "0", None).is_ok());
+        assert!(refuse_no_contention(Some("0"), &[]).is_ok());
     }
 
     #[test]
