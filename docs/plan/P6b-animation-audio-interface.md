@@ -19,7 +19,7 @@ Le brief ne donnait aucun chantier à ces trois sujets, alors qu'il en citait de
 
 | Design | Contenu | Crate |
 |--------|---------|-------|
-| `animation.md` | Squelettes, clips et leur compression, évaluation de pose en parallèle, mélange, machines d'état décrites en données, événements d'animation, cinématique inverse, reciblage entre squelettes, animation procédurale, ragdoll couplé à la physique, visages, skinning calculé sur GPU, vecteurs de mouvement | `t3dd_animation` |
+| `animation.md` | Squelettes, clips et leur compression, évaluation de pose en parallèle, mélange, machines d'état décrites en données, événements d'animation, cinématique inverse, reciblage entre squelettes, animation procédurale, ragdoll couplé à la physique, inerte et actif (DEC-133), visages, skinning calculé sur GPU, vecteurs de mouvement | `t3dd_animation` |
 | `audio.md` | Lecture de sons et de musiques, mixage par bus, spatialisation 3D, streaming des fichiers longs, thread dédié à faible latence, contrat entre le jeu et l'audio | `t3dd_audio` |
 | `interface-de-jeu.md` (validé en P3b) | Les lots propres aux jeux, que P3b a laissés : menus et HUD d'un jeu, liaison avec le code de jeu, interface placée dans le monde, modèle convertible vers le web à l'export. Si ces lots demandent de modifier le design, c'est par amendement validé. | `t3dd_ui` |
 
@@ -28,7 +28,7 @@ Le brief ne donnait aucun chantier à ces trois sujets, alors qu'il en citait de
 | Sujet | Périmètre | Décision |
 |-------|-----------|----------|
 | Audio | **Essentiel** : lecture, mixage par bus, son spatialisé en 3D, streaming, thread dédié à faible latence, en Rust (avec kira selon DEC-023 : ce choix est remis en jeu par DEC-064, voir plus bas). Pas d'acoustique calculée depuis la géométrie, pas de moteur audio propriétaire. | DEC-023 |
-| Animation | **Complet et avancé** : squelettes, skinning GPU, mélange, machines d'état en données, événements, cinématique inverse, reciblage, animation procédurale, ragdoll, visages. | DEC-024 |
+| Animation | **Complet et avancé** : squelettes, skinning GPU, mélange, machines d'état en données, événements, cinématique inverse, reciblage, animation procédurale, ragdoll inerte et actif (équilibre, réflexes, se relever, viser, s'accrocher, réaction aux chocs et aux balles), visages. | DEC-024, DEC-133 |
 | Interface en jeu | **Le plus performant et le moins gourmand sur un ordinateur.** Le web ne contraint pas ce choix : la conversion se fait à l'export. | DEC-025 |
 
 ### Audio : kira ou mixage maison (DEC-064, question O-17)
