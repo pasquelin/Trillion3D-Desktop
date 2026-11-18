@@ -75,6 +75,11 @@ const DEFAULT_D_WARMUP_MS: u64 = 100;
 /// first, cold pass once there are four batches or more; one of them slowed by a preemption is
 /// outrun by the two others.
 const DEFAULT_D_WARMUP_BATCHES_COMPARED: u64 = 3;
+/// The least time of a warm-up batch of part D whose pace is compared: tied to the clock, not
+/// to the warm-up, so that a batch slowed by a stop is never the only one kept. At 10 us, the
+/// error due to the tick of the clock stays under 0.5 % (a tick of 41 ns, as the dry trial read
+/// it).
+const DEFAULT_D_LEAST_BATCH_US: u64 = 10;
 /// The largest size of part D: its index is a u32.
 const LARGEST_D_SIZE: u64 = u32::MAX as u64;
 
@@ -345,6 +350,7 @@ pub fn read(trial: bool) -> Result<Settings, Stop> {
         "sample_ms": whole_setting("T3DD_PREP_FRAME_D_SAMPLE_MS", DEFAULT_D_SAMPLE_MS, 1)?,
         "warmup_ms": whole_setting("T3DD_PREP_FRAME_D_WARMUP_MS", DEFAULT_D_WARMUP_MS, 1)?,
         "warmup_batches_compared": whole_setting("T3DD_PREP_FRAME_D_WARMUP_BATCHES_COMPARED", DEFAULT_D_WARMUP_BATCHES_COMPARED, 1)?,
+        "least_batch_us": whole_setting("T3DD_PREP_FRAME_D_LEAST_BATCH_US", DEFAULT_D_LEAST_BATCH_US, 1)?,
         "seed": seed,
     });
 

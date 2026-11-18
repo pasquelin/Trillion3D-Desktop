@@ -332,22 +332,21 @@ ramène le temps à 152 octets.
   doublent : les trois derniers portent les sept huitièmes des passes de l'échauffement,
   sans la passe froide dès qu'il y a quatre lots ; un lot ralenti par une préemption est
   battu par les deux autres. Le plus rapide ne raccourcit pas les échantillons ; il peut les
-  allonger, sans fausser le temps par passe. Un lot n'est comparé que s'il a duré plus que
-  zéro et au moins l'échauffement divisé par 2 puissance le nombre de lots comparés (12,5 ms
-  par défaut ; arrondie à la nanoseconde, cette durée tombe à zéro dès 27 lots comparés pour
-  100 ms, et il ne reste que « plus que zéro ») : un lot court, chronométré au pas de l'horloge près, peut se lire à 0 ns, un
-  rythme nul qui donnerait des milliards de passes par échantillon ; à rythme régulier, les
-  derniers lots comparés atteignent tous cette durée (le dernier, environ la moitié de
-  l'échauffement ; celui d'avant, le quart ; et ainsi de suite). Si aucun des derniers lots
-  n'atteint cette durée (un arrêt ou la passe froide a pris l'essentiel de l'échauffement),
-  le rythme est le plus rapide de ceux qui ont duré plus que zéro, jamais la moyenne de tout
-  l'échauffement, qui contiendrait justement l'arrêt ou la passe froide : par défaut, à 1 µs
-  par passe, un arrêt de 90 ms dans le lot de 1 024 passes donnerait à la moyenne environ
-  6,5 µs par passe, des échantillons d'environ 3 ms. Le dernier lot dure toujours plus que
-  zéro (c'est lui qui finit l'échauffement) : il y en a toujours un. Si une seule passe dure
-  plus que l'échauffement, c'est le seul lot. La durée d'un échantillon se lit
-  `passes_per_sample` × `ns_per_pass`, publiés pour chaque série : elle reste plus courte que
-  visé si les derniers lots ont tous été ralentis. Rien n'est ajouté au code chronométré (aucune lecture d'horloge par passe).
+  allonger, sans fausser le temps par passe. Un lot n'est comparé que s'il a duré au moins
+  `T3DD_PREP_FRAME_D_LEAST_BATCH_US` (10 µs). Cette durée tient à l'horloge, pas à
+  l'échauffement : un lot plus court est chronométré au pas de l'horloge près, et peut se
+  lire à 0 ns, un rythme nul qui donnerait des milliards de passes par échantillon ; à 10 µs,
+  l'erreur due au pas reste sous 0,5 % (pour le pas de 41 ns relevé à l'essai). Une durée
+  tirée de l'échauffement, elle, écarterait les lots normaux et garderait le seul lot ralenti
+  quand l'arrêt tombe dans l'un des derniers lots (par défaut, à 1 µs par passe, un arrêt de
+  90 ms dans le lot de 4 096 passes : derniers lots de 2, 94 et 8 ms). Ici, où que tombe
+  l'arrêt parmi les derniers lots, le plus rapide des autres l'emporte. Si aucun des derniers
+  lots ne dure 10 µs, le rythme est le plus rapide de ceux qui ont duré plus que zéro, jamais
+  la moyenne de tout l'échauffement, qui contiendrait justement l'arrêt ou la passe froide.
+  Le dernier lot dure toujours plus que zéro (c'est lui qui finit l'échauffement) : il y en a
+  toujours un. Si une seule passe dure plus que l'échauffement, c'est le seul lot. La durée
+  d'un échantillon se lit `passes_per_sample` × `ns_per_pass`, publiés pour chaque série :
+  elle reste plus courte que visé si les derniers lots ont tous été ralentis. Rien n'est ajouté au code chronométré (aucune lecture d'horloge par passe).
   L'ordre des (passe, threads) est mélangé à chaque tour. Médiane, quartiles,
   écart interquartile.
 - **Règle « dans le bruit »** (DEC-103) : un écart entre deux médianes ne se lit que s'il
@@ -494,6 +493,7 @@ dans le résultat (`environment`), les valeurs effectives aussi (`bench_settings
 | `T3DD_PREP_FRAME_D_SAMPLE_MS` | `20` | durée visée d'un échantillon (au rythme de l'échauffement ; un échantillon peut rester plus court, voir « Statistique ») | défaut de l'auteur du banc |
 | `T3DD_PREP_FRAME_D_WARMUP_MS` | `100` | échauffement par tour | défaut de l'auteur du banc |
 | `T3DD_PREP_FRAME_D_WARMUP_BATCHES_COMPARED` | `3` | derniers lots de l'échauffement dont le rythme le plus rapide fixe les passes d'un échantillon ; 1 au moins | défaut de l'auteur du banc : les trois derniers lots portent 7/8 des passes de l'échauffement, sans la passe froide dès quatre lots, et un lot préempté y est battu par les deux autres (« Statistique ») |
+| `T3DD_PREP_FRAME_D_LEAST_BATCH_US` | `10` | durée la plus courte d'un lot d'échauffement dont le rythme est comparé ; 1 au moins | défaut de l'auteur du banc : à 10 µs, l'erreur due au pas de l'horloge reste sous 0,5 % (« Statistique ») |
 | `T3DD_BENCH_*` | voir `bench/shared/README.md` | verrou, refus, pause, attente, relevés | ceux de `bench/shared/` |
 
 **Ce qui n'est pas un réglage, et pourquoi** : les seuils des règles (ceux de la demande), et

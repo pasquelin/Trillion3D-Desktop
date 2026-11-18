@@ -187,6 +187,8 @@ struct Plan {
     warmup: Duration,
     /// The last batches of the warm-up whose fastest pace sets the passes of a sample.
     compared: usize,
+    /// The least time of a batch compared: shorter, the tick of the clock weighs on its pace.
+    least_batch: Duration,
 }
 
 /// What a series gives: ns per pass, one per sample, and the passes of a sample.
@@ -197,21 +199,22 @@ struct Timed {
 
 /// The warm-up of a series: batches of passes doubling from one, until they have lasted
 /// `warmup`. Returns the seconds of one pass at the fastest pace of the last `compared`
-/// batches. A pace read slower than the samples run gives fewer passes, so samples shorter than
-/// their time: the first batch holds the cold first pass (caches, pages, branch history), and a
-/// batch on a loaded machine may hold a preempted thread. The fastest of the last batches leaves
-/// both out unless every batch compared holds them.
+/// batches that lasted `least_batch` at least. A pace read slower than the samples run gives
+/// fewer passes, so samples shorter than their time: the first batch holds the cold first pass
+/// (caches, pages, branch history), and a batch on a loaded machine may hold a stop (a
+/// preempted thread). The fastest of the last batches leaves both out unless every batch
+/// compared holds them, wherever the stop falls among them.
 ///
-/// A batch is compared only if it lasted more than zero and at least `warmup / 2^compared`
-/// (`least_batch`): a short batch, read to the tick of the clock, may read 0 ns, a pace of
-/// nothing and samples of hours. At a steady pace the `compared` last batches all reach that
-/// time (the last one about half the warm-up, the one before a quarter, and so on). When none of
-/// the last batches reaches it (a stop or a cold pass that took most of the warm-up), the
-/// fastest of the last batches that lasted more than zero: the mean pace of the whole warm-up
-/// would hold the very stop or cold pass to leave out. The last batch always lasted more than
-/// zero (it is the one that ended the warm-up), so there is always one, unless the warm-up ran
-/// no batch: 0.
-fn warm_up(warmup: Duration, compared: usize, mut passes: impl FnMut(u64) -> Duration) -> f64 {
+/// `least_batch` is tied to the clock, not to the warm-up: a short batch is read to the tick of
+/// the clock, and may read 0 ns, a pace of nothing and samples of hours. When none of the last
+/// batches lasted that long, the fastest of those that lasted more than zero. The last batch
+/// always lasted more than zero (it is the one that ended the warm-up), so there is always one,
+/// unless the warm-up ran no batch: 0.
+fn warm_up(
+    warmup: Duration,
+    (compared, least_batch): (usize, Duration),
+    mut passes: impl FnMut(u64) -> Duration,
+) -> f64 {
     // The batches double: a u64 of passes holds at most `u64::BITS` of them.
     let mut batches: Vec<(Duration, u64)> = Vec::with_capacity(u64::BITS as usize);
     let (mut batch, mut spent) = (1u64, Duration::ZERO);
@@ -221,7 +224,6 @@ fn warm_up(warmup: Duration, compared: usize, mut passes: impl FnMut(u64) -> Dur
         batches.push((took, batch));
         batch *= 2;
     }
-    let least = least_batch(warmup, compared);
     // The fastest pace of the last batches that lasted at least `floor`, and more than zero.
     let fastest = |floor: Duration| {
         let floor = floor.max(Duration::from_nanos(1));
@@ -233,22 +235,11 @@ fn warm_up(warmup: Duration, compared: usize, mut passes: impl FnMut(u64) -> Dur
             .map(|&(took, count)| took.as_secs_f64() / count as f64)
             .reduce(f64::min)
     };
-    fastest(least)
-        // None reaches its share of the warm-up: the fastest that lasted more than zero, which the
-        // last batch did; none ran (a warm-up of zero): 0.
+    fastest(least_batch)
+        // None lasted `least_batch`: the fastest that lasted more than zero, which the last batch
+        // did; none ran (a warm-up of zero): 0.
         .or_else(|| fastest(Duration::ZERO))
         .unwrap_or(0.0)
-}
-
-/// The least time of a batch compared by [`warm_up`]: `warmup / 2^compared`, rounded down to
-/// the nanosecond. Zero when the power does not fit, and already once it exceeds the warm-up in
-/// nanoseconds (from 27 batches compared for 100 ms): the bound then adds nothing, and
-/// [`warm_up`] still asks a batch to last 1 ns at least.
-fn least_batch(warmup: Duration, compared: usize) -> Duration {
-    u32::try_from(compared)
-        .ok()
-        .and_then(|c| 2u32.checked_pow(c))
-        .map_or(Duration::ZERO, |d| warmup / d)
 }
 
 /// The passes of a sample at the pace of `per_pass` seconds: enough to last `sample`, one at
@@ -316,7 +307,7 @@ fn timed<C: Send>(
         // The fastest pace of the last batches of the warm-up sets the passes of a sample.
         let passes_per_sample = passes_to_last(
             plan.sample,
-            warm_up(plan.warmup, plan.compared, &mut passes),
+            warm_up(plan.warmup, (plan.compared, plan.least_batch), &mut passes),
         );
         let ns_per_pass = (0..plan.samples)
             .map(|_| nanos(passes(passes_per_sample)) as f64 / passes_per_sample as f64)
@@ -422,8 +413,12 @@ pub fn run(r: &Reader) -> Result<(Value, Value), String> {
     let warmup = Duration::from_millis(r.whole("warmup_ms")?);
     let to_usize = |v: u64| usize::try_from(v).map_err(|e| e.to_string());
     let compared = to_usize(r.whole("warmup_batches_compared")?)?;
-    if compared == 0 || warmup.is_zero() {
-        return Err("part D needs a warm-up and compares one of its batches at least".into());
+    let least_batch = Duration::from_micros(r.whole("least_batch_us")?);
+    if compared == 0 || warmup.is_zero() || least_batch.is_zero() {
+        return Err(
+            "part D needs a warm-up, compares one of its batches at least, and a least batch"
+                .into(),
+        );
     }
     let mut rng = Rng::new(r.whole("seed")?);
     let mut out = Vec::new();
@@ -445,6 +440,7 @@ pub fn run(r: &Reader) -> Result<(Value, Value), String> {
                     sample,
                     warmup,
                     compared,
+                    least_batch,
                 };
                 let timed = data.series(pass, to_usize(t)?, &plan);
                 gathered[k].0.extend(timed.ns_per_pass);
@@ -520,6 +516,9 @@ pub fn run(r: &Reader) -> Result<(Value, Value), String> {
 mod tests {
     use super::*;
 
+    /// The least batch of the defaults (`T3DD_PREP_FRAME_D_LEAST_BATCH_US`).
+    const LEAST: Duration = Duration::from_micros(10);
+
     #[test]
     fn a_record_is_64_bytes_aligned_on_16() {
         assert_eq!(std::mem::size_of::<Record>() as u64, RECORD_BYTES);
@@ -530,7 +529,7 @@ mod tests {
     fn the_pace_of_a_sample_leaves_out_the_cold_first_pass() {
         // A cold first pass of 1 s, then 1 ms a pass: the warm-up of 2 s ends on a batch of 512.
         let mut batches = Vec::new();
-        let per_pass = warm_up(Duration::from_secs(2), 3, |count| {
+        let per_pass = warm_up(Duration::from_secs(2), (3, LEAST), |count| {
             batches.push(count);
             let cold = if batches.len() == 1 { 999 } else { 0 };
             Duration::from_millis(count + cold)
@@ -544,7 +543,9 @@ mod tests {
         assert_eq!(passes_to_last(Duration::from_millis(20), whole), 11);
         // One pass longer than the warm-up: it is the only batch; a sample is one pass at least.
         assert_eq!(
-            warm_up(Duration::from_millis(1), 3, |_| Duration::from_secs(1)),
+            warm_up(Duration::from_millis(1), (3, LEAST), |_| {
+                Duration::from_secs(1)
+            }),
             1.0
         );
         assert_eq!(passes_to_last(Duration::from_millis(20), 1.0), 1);
@@ -556,16 +557,19 @@ mod tests {
         // preempted and runs at 10 ms a pass.
         let preempted = |count: u64| Duration::from_millis(if count == 64 { 640 } else { count });
         // On the last batch alone: 10 ms a pass, 2 passes, a sample of 2 ms where 20 were set.
-        let alone = warm_up(Duration::from_millis(100), 1, preempted);
+        let alone = warm_up(Duration::from_millis(100), (1, LEAST), preempted);
         assert_eq!(passes_to_last(Duration::from_millis(20), alone), 2);
         // The fastest of the last three: 1 ms a pass, 20 passes, a sample of its 20 ms.
-        let fastest = warm_up(Duration::from_millis(100), 3, preempted);
+        let fastest = warm_up(Duration::from_millis(100), (3, LEAST), preempted);
         assert_eq!(fastest, 0.001);
         assert_eq!(passes_to_last(Duration::from_millis(20), fastest), 20);
         // More batches compared than ran: all of them.
-        assert_eq!(warm_up(Duration::from_millis(100), 99, preempted), 0.001);
+        assert_eq!(
+            warm_up(Duration::from_millis(100), (99, LEAST), preempted),
+            0.001
+        );
         // No batch ran.
-        assert_eq!(warm_up(Duration::ZERO, 3, preempted), 0.0);
+        assert_eq!(warm_up(Duration::ZERO, (3, LEAST), preempted), 0.0);
     }
 
     #[test]
@@ -579,19 +583,12 @@ mod tests {
                 Duration::from_micros(count)
             }
         };
-        let per_pass = warm_up(Duration::from_millis(1), 99, read);
+        let per_pass = warm_up(Duration::from_millis(1), (99, LEAST), read);
         assert_eq!(per_pass, 1e-6);
         // About 20 000 passes, not the 2·10¹⁰ of a pace read at 0 ns.
         let passes = passes_to_last(Duration::from_millis(20), per_pass);
         assert!((20_000..=20_001).contains(&passes), "{passes}");
-        // A batch far shorter than its share of the warm-up is not compared either.
-        assert_eq!(
-            least_batch(Duration::from_millis(100), 3),
-            Duration::from_micros(12_500)
-        );
-        // Past 2^26 (67 ms in ns), the division of 100 ms rounds to zero.
-        assert_eq!(least_batch(Duration::from_millis(100), 27), Duration::ZERO);
-        assert_eq!(least_batch(Duration::from_millis(100), 99), Duration::ZERO);
+        // A batch read to a tick of the clock, under the least batch, is not compared either.
         let tick = |count: u64| {
             if count == 4 {
                 Duration::from_nanos(41)
@@ -600,31 +597,40 @@ mod tests {
             }
         };
         // 16 ms of warm-up: batches 1, 2, 4 (one tick), 8, 16; the last three compared.
-        assert_eq!(warm_up(Duration::from_millis(16), 3, tick), 0.001);
-        // The last batch (2 passes, 1 ms) under its share of the warm-up (100 ms / 2): its own
-        // pace, 0.5 ms a pass, since it lasted more than zero. The mean of the whole warm-up,
-        // 100 ms over 3 passes, would hold the cold first pass of 99 ms that the pace leaves out.
+        assert_eq!(warm_up(Duration::from_millis(16), (3, LEAST), tick), 0.001);
+        // No batch compared lasted the least batch: the fastest that lasted more than zero, here
+        // the only one, 5 ns.
+        let tiny = warm_up(Duration::from_nanos(5), (3, LEAST), |_| {
+            Duration::from_nanos(5)
+        });
+        assert_eq!(tiny, 5e-9);
+        // A cold first pass of 99 ms, then a batch of 2 passes in 1 ms: that batch's own pace,
+        // 0.5 ms a pass; the mean of the whole warm-up, 100 ms over 3 passes, would hold the cold
+        // pass the pace leaves out.
         let cold_then_short = |count: u64| Duration::from_millis(if count == 1 { 99 } else { 1 });
         assert_eq!(
-            warm_up(Duration::from_millis(100), 1, cold_then_short),
+            warm_up(Duration::from_millis(100), (1, LEAST), cold_then_short),
             0.0005
         );
     }
 
     #[test]
-    fn a_stop_that_takes_most_of_the_warm_up_does_not_set_the_pace() {
-        // The defaults (100 ms, the last 3 batches, 12.5 ms each at least), 1 µs a pass, a stop of
-        // 90 ms in the batch of 1024: the warm-up ends on the batch of 8192 (8 ms), and none of
-        // the last three (2, 4 and 8 ms) reaches 12.5 ms.
-        let stopped = |count: u64| {
-            Duration::from_micros(count) + Duration::from_millis(if count == 1024 { 90 } else { 0 })
-        };
-        let per_pass = warm_up(Duration::from_millis(100), 3, stopped);
-        // The fastest of them, 1 µs a pass, and samples of their 20 ms; the mean of the whole
-        // warm-up (about 6.5 µs a pass) would have made them about 3 ms.
-        assert_eq!(per_pass, 1e-6);
-        let passes = passes_to_last(Duration::from_millis(20), per_pass);
-        assert!((20_000..=20_001).contains(&passes), "{passes}");
+    fn a_stop_in_any_of_the_last_batches_does_not_set_the_pace() {
+        // The defaults (100 ms, the last 3 batches, 10 µs each at least), 1 µs a pass, a stop of
+        // 90 ms in one batch. In the batch of 1024, the warm-up ends on the batch of 8192 and the
+        // last three take 2, 4 and 8 ms; in the batch of 4096, 2, 94 and 8 ms; in the batch of
+        // 8192, 2, 4 and 98 ms. Each time, the fastest of the three: 1 µs a pass, and samples of
+        // their 20 ms.
+        for stop_in in [1024, 4096, 8192] {
+            let stopped = |count: u64| {
+                let stop = if count == stop_in { 90 } else { 0 };
+                Duration::from_micros(count) + Duration::from_millis(stop)
+            };
+            let per_pass = warm_up(Duration::from_millis(100), (3, LEAST), stopped);
+            assert_eq!(per_pass, 1e-6, "stop in {stop_in}");
+            let passes = passes_to_last(Duration::from_millis(20), per_pass);
+            assert!((20_000..=20_001).contains(&passes), "{stop_in}: {passes}");
+        }
     }
 
     #[test]
@@ -640,6 +646,7 @@ mod tests {
             sample: Duration::from_micros(10),
             warmup: Duration::from_micros(10),
             compared: 3,
+            least_batch: LEAST,
         };
         let mut data = Data::new(1001, &mut Rng::new(5));
         data.series("D1", 1, &plan);
