@@ -2863,6 +2863,8 @@ fn environment_seen_as_given(output: &Value, given: &Value) -> Result<(), String
 const Q_A2_RULE_THREADS: u64 = 8;
 const Q_A2_RULE_SIZES: [u64; 4] = [16, 64, 256, 1024];
 const Q_A2_RULE_A1_BATCH: u64 = 1000;
+/// The orders of release of A1, as `FreeOrder::name` of `kernels/src/part_a.rs` names them (a
+/// test reads that file).
 const Q_A2_RULE_A1_ORDERS: [&str; 2] = ["reverse", "same"];
 const Q_A2_RULE_A2_PAIRS: u64 = 4;
 
@@ -3985,6 +3987,31 @@ mod tests {
         ] {
             assert!(loads.contains(&written), "{written}");
         }
+    }
+
+    #[test]
+    fn the_orders_of_release_of_a1_follow_the_loads() {
+        let loads = include_str!("../kernels/src/part_a.rs");
+        let [reverse, same] = Q_A2_RULE_A1_ORDERS;
+        for written in [
+            format!("FreeOrder::Lifo => \"{reverse}\""),
+            format!("FreeOrder::Fifo => \"{same}\""),
+            "for order in [FreeOrder::Lifo, FreeOrder::Fifo]".to_owned(),
+        ] {
+            assert!(loads.contains(&written), "{written}");
+        }
+        // These two orders, and no other.
+        let orders: Vec<&str> = loads
+            .split_once("enum FreeOrder {")
+            .and_then(|(_, rest)| rest.split_once('}'))
+            .map(|(body, _)| {
+                body.lines()
+                    .map(str::trim)
+                    .filter(|l| !l.is_empty() && !l.starts_with("//"))
+                    .collect()
+            })
+            .unwrap_or_default();
+        assert_eq!(orders, ["Lifo,", "Fifo,"]);
     }
 
     #[test]
