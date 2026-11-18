@@ -403,8 +403,11 @@ Comment le banc lit chaque règle :
   garde ce que la moyenne a de bon (le départ tombe au hasard dans un pas : la moyenne de
   beaucoup d'appels ne suit pas les pas entiers) et laisse le 1 % le plus long, où tombent
   les préemptions. Cette coupe n'est pas sans biais : sans aucune préemption, elle abaisse la
-  moyenne d'au plus environ 1 % d'un pas (0,4 ns pour un pas de 41 ns, celui relevé à
-  l'essai), et la paire d'horloge, coupée de même, en rend une part. La moyenne de tous les
+  moyenne d'au plus la part coupée de l'étalement des appels (le plus long moins le plus
+  court) ; c'est environ 1 % d'un pas quand ils se lisent tous à un pas près, comme l'appel
+  du conducteur éveillé (0,4 ns pour un pas de 41 ns, celui relevé à l'essai), davantage
+  quand ils s'étalent plus, comme l'appel du conducteur endormi ; la paire d'horloge, coupée
+  de même, en rend une part. La moyenne de tous les
   appels, moins l'horloge, est publiée à côté (`waker_cost_mean_less_clock_ns`) ; la porte de 1 µs,
   conducteur endormi, se lit de la même façon. Le seuil, lui, reste celui de la demande ;
   seule la part gardée est un réglage. Les états sont des réglages : s'il manque à B1 un des
@@ -414,8 +417,9 @@ Comment le banc lit chaque règle :
   comparaison, `verdict_on_the_lowest_means`) : une même série B1 ne se lit pas sur deux
   statistiques, et quelques appels préemptés ne font pas basculer le verdict ; la moyenne de
   tous les appels, moins l'horloge, est publiée à côté (`mean_less_clock_ns`). Ces moyennes
-  ne suivent pas les pas entiers (le biais de la coupe, plus haut, est d'au plus environ 1 %
-  d'un pas) : « sous la résolution de l'horloge » quand les deux sont à zéro ou en dessous,
+  ne suivent pas les pas entiers (le biais de la coupe, plus haut, vaut au plus la part
+  coupée de l'étalement des appels non préemptés : environ 1 % d'un pas quand ils se lisent
+  tous à un pas près) : « sous la résolution de l'horloge » quand les deux sont à zéro ou en dessous,
   ou quand aucune médiane ne bouge (écarts interquartiles nuls) et que les moyennes ne
   s'écartent que d'un pas au plus ; sinon « dans le bruit » (DEC-103) quand les moyennes ne
   s'écartent que de deux fois le plus grand des deux écarts interquartiles au plus ; sinon la
