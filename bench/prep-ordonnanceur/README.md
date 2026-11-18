@@ -520,17 +520,40 @@ charges d'une candidate, dans l'ordre demandé.
 | `chili` 0.2.1 | `ThreadPool::with_config` (le fil appelant compte dans le nombre de threads ; `chili` ajoute un fil à lui pour son battement, intervalle publié) et `Scope::join` ; D3 en chaînes de `join` |
 | témoin séquentiel | un seul thread, mêmes calculs |
 
-**Équité.** Même nombre de threads qui calculent pour chaque candidate ; chaque candidate
-part d'un thread pilote neuf, posé interactif, dont ses threads sont créés (ou qu'il est) ; la
-classe de chacun est relue par une passe non mesurée et publiée (`pool_classes_read`). Un
-thread du pool relu dans une autre classe que celle du pilote est compté
-(`pool_threads_in_another_class`) : la série n'est pas celle qu'elle dit, et Q-S6 rend « non
-mesuré », comme pour une pose en échec (une série sans ce compte aussi), les barres publiées à
-côté sans en fixer aucune. Indicatif, à l'essai sur `dd6f5e5` : les threads que créent les
-pools de `rayon-core` et de `chili` relisent la classe par défaut, ils n'héritent pas de celle
-du pilote (seul le pilote, quand `chili` le compte parmi ses threads, relit la classe
-interactive) ; Q-S6 y sort donc « non mesuré » pour chaque série à pool. Le temps d'une frame
-est pris autour de la frame, par le pilote.
+**Équité.** Même nombre de threads qui calculent pour chaque candidate, et **la classe que
+prendront les workers de frame du moteur** (interactive (0), le repli de la partie A) pour
+chacun : D est la barre que l'ordonnanceur du moteur devra franchir « dans le même harnais »
+(décision de l'agent qui conduit P1, à confirmer par l'architecte de `ordonnanceur.md`).
+Chaque candidate part d'un thread pilote neuf, posé interactif. Les threads que créent les
+pools n'héritent pas de sa classe (à l'essai sur `dd6f5e5`, avant cette pose : ceux de
+`rayon-core` et de `chili` relisaient la classe par défaut) ; chacun la pose donc :
+
+- `rayon-core` : chaque thread du pool pose la classe dans le `spawn_handler`, que la demande
+  confie déjà au banc, avant de tourner ;
+- `chili` 0.2.1 n'offre aucune prise sur ses propres threads (lu dans
+  `~/.cargo/registry/src/…/chili-0.2.1/src/lib.rs` : `Config` ne tient que `thread_count` et
+  `heartbeat_interval`, `ThreadPool::with_config` crée ses workers par `thread::spawn`, sans
+  rappel au démarrage) ; et poser la classe sur le thread qui crée le pool ne passe pas à ses
+  workers (le pilote est posé avant le pool, ses workers relisaient la classe par défaut).
+  Avant les frames mesurées, des frames de D1 tournent donc hors mesure, chaque feuille posant
+  la classe une fois sur son thread, jusqu'à ce que chaque thread du pool l'ait posée, ou au
+  plus `D_POSE_PASSES` frames (`posing_passes`) : `chili` ne partage du travail qu'à ses
+  battements, un worker peut n'en recevoir aucun, et une passe ne l'atteint pas à coup sûr.
+
+La classe de chaque thread est relue par une passe non mesurée avant les frames mesurées et
+après (`pool_classes_read`, `pool_classes_read_at_end` ; une passe ne voit que les threads qui
+y ont travaillé), les poses en échec comptées (`pool_pose_failures`). Un thread relu dans une
+autre classe que celle du pilote, ou un thread de `chili` qu'aucune passe n'a atteint
+(`pool_threads_not_posed`), est compté (`pool_threads_in_another_class`) : la candidate n'est
+pas comparable. Q-S6 lit ses barres et l'efficacité sur les seules candidates comparables
+(`rayon-core`, le témoin séquentiel, et `chili` quand tous ses threads ont posé la classe) ;
+les autres sont publiées à côté (`not_comparable`, marquées « default class, not comparable »,
+avec la raison), et Q-S6 ne rend « non mesuré » que s'il ne reste aucune candidate comparable
+(ou si la pose d'un pilote a échoué). Indicatif, aux deux essais de la partie D à 1, 2, 4, 8 et
+12 threads : sur `fcd948e`, 100 passes n'ont atteint que 2 des 4 threads de `chili` à 4 threads
+et 11 des 12 à 12 ; sur `d34bc66`, toutes les ont atteints (1, 1, 3, 8 et 23 passes) ; tous les
+threads de `rayon-core` relus ont relu la classe interactive. Le temps d'une frame est pris
+autour de la frame, par le pilote.
 
 **Ce qui se mesure.** Temps de frame (ns : p50, p99 et le reste), allocations par frame en
 régime établi (tout le processus), efficacité à 8 threads (accélération sur le témoin
@@ -924,8 +947,9 @@ mesurées et publiées.
   paire de lectures.
 - Indicatif, essais à blanc (`79544ad`, `dd6f5e5`) : à n = 64, `crossbeam-deque` tient dans
   son tampon initial et alloue tantôt, tantôt non ; publié sans verdict (voir partie C).
-- Indicatif, essai à blanc sur `dd6f5e5` : les threads des pools de `rayon-core` et de `chili`
-  ne relisent pas la classe du pilote ; Q-S6 sort alors « non mesuré » (voir partie D).
+- Les threads de `chili` 0.2.1 ne se posent dans la classe que s'il leur arrive du travail
+  pendant les passes de pose : un worker qu'aucune passe n'atteint met `chili` à part de Q-S6
+  pour ce nombre de threads (voir partie D).
 - E2 lu sans le résultat principal : valeurs publiées sans comparaison.
 - Une classe refusée par le système (le tourniquet 47 demande un droit que le processus peut
   ne pas avoir) : la série est comptée en échec (`pose_failures`) et les règles qui la lisent
@@ -976,10 +1000,23 @@ après, des compilateurs en marche ; 22,5 s de parties. Ce qu'il montre :
   116,3 ns, soit 55,6, 504,9 et 97,7 ns sans la paire de lectures) ; aucune issue n'a rempli
   sa place, aucun repli ; seuils de Q-S5 avec la marge de 10 % et, à côté, sans (DEC-130) :
   vol réussi à n = 1 000 au plus 434,1 et 394,6 ns.
-- D : Q-S6 « non mesuré » : les threads des pools de `rayon-core` et de `chili` relisent la
-  classe par défaut (voir partie D).
+- D : avant la pose de la classe dans les pools (commits suivants), Q-S6 « non mesuré » : les
+  threads de `rayon-core` et de `chili` relisaient la classe par défaut. Depuis, la partie D
+  seule, à 1, 2, 4, 8 et 12 threads, sur `d34bc66` : tous les threads relus en classe
+  interactive, tous ceux de `chili` posés, aucune candidate mise à part (voir partie D).
 - E : relecture complète 2,75 µs au p50 ; Q-S7 « 2 000 ms ».
 - Aucune pose en échec (`pose_failures` à 0 partout).
+
+La partie D a été relancée seule après la pose de la classe dans les pools, sur le commit
+`d34bc66` (charge de 788 % avant, 301 % après, des compilateurs en marche ; 2,7 s), par :
+
+```sh
+T3DD_PREP_ORDONNANCEUR_PARTS=D T3DD_PREP_ORDONNANCEUR_D_THREADS=1,2,4,8,12 cargo run --manifest-path bench/prep-ordonnanceur/Cargo.toml --target-dir target/bench/prep-ordonnanceur -- --trial --output <fichier hors de l'arbre>
+```
+
+Q-S6 y publie ses barres sur toutes les candidates, aucune mise à part ; à 8 threads, la
+meilleure p50 est celle de `rayon-core` en D1, D2 et D4 (25,4, 70,4 et 162,7 µs) et celle de
+`chili` en D3 (0,75 µs), sur machine chargée.
 
 ## Écarts à la demande, en un coup d'œil
 
