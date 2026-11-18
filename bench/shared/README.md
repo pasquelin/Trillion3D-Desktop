@@ -100,8 +100,9 @@ s'en servent.
    changements de l'arbre, commande, variables `T3DD_*` posées, machine et OS, réglages,
    programmes mesurés, attente, conditions avant et après, compilateurs vus avant et
    après, durées, et le résultat du banc. Le dossier temporaire du système (`$TMPDIR`) y
-   est écrit `<temp>`, comme dans les messages du terminal (sous ses deux noms : tel que le système le donne et sous sa forme canonique,
-   `/var/folders/…` et `/private/var/folders/…` sur macOS), le dossier personnel `<home>`, le
+   est écrit `<temp>`, comme dans les messages du terminal (sous ses deux noms : tel que le
+   système le donne et sous sa forme canonique, `/var/folders/…` et `/private/var/folders/…`
+   sur macOS, là où il est un dossier entier et non le début d'un nom plus long), le dossier personnel `<home>`, le
    nom d'utilisateur `<user>`. Une ligne d'avertissement le dit sur la sortie d'erreur quand la
    machine n'était pas au repos. Si le fichier ne peut pas être écrit, une copie est
    tentée dans le dossier brut (`unwritten.json`) ; le message d'erreur dit si elle a été
@@ -110,7 +111,10 @@ s'en servent.
 La commande écrite dans le résultat (`command`) se lance depuis la racine du dépôt : le
 fichier de sortie y est écrit relatif à la racine quand il est dessous, à partir de
 `"$HOME"` quand il est sous le dossier personnel (masqué dans le résultat, la ligne reste
-exécutable), absolu sinon. Un chemin absolu qui contient le nom d'utilisateur reste
+exécutable), à partir de `"${TMPDIR:-…}"` quand il est sous le dossier temporaire du système
+(masqué `<temp>` dans le résultat ; quand `TMPDIR` n'est pas posé, la ligne prend le dossier
+que le système prend alors : `$(getconf DARWIN_USER_TEMP_DIR)` sur macOS, `/tmp` ailleurs),
+absolu sinon. Un chemin absolu qui contient le nom d'utilisateur reste
 masqué (`<user>`) : le masquage passe avant le rejeu. Rien n'est jamais écrasé : rejouée
 telle quelle après une mesure écrite, la commande est refusée (le résultat existe déjà,
 sortie 3). Pour la rejouer, donner un autre `--output`, ou déplacer d'abord le résultat
