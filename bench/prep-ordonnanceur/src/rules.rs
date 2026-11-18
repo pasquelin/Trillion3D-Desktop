@@ -212,13 +212,27 @@ fn frame_class(a: &Value) -> Value {
             return not_posed(&format!("the {name} run at {AT_THREADS} threads"));
         }
     }
+    // The series compared: the p10 speed of each thread, one per thread (the speed under which
+    // a tenth of its slices fall); the gap is between the medians of those p10s, the noise twice
+    // the larger of their interquartile ranges (DEC-103), as Q-S2 reads its medians. Not the
+    // slices pooled: their interquartile range is the spread of one slice of 200 µs, near the
+    // gain of 10 % the rule reads, which it would cover.
+    let p10s = |run: &Value| -> Value {
+        run["roles"]["thread"]["thread_p10_iterations_per_second"].clone()
+    };
     let figures = |run: &Value| {
         let role = &run["roles"]["thread"];
+        let of_threads = p10s(run);
         (
             role["classification"][0]["performance_share"].as_f64(),
-            role["pooled_iterations_per_second"]["p10"].as_f64(),
-            role["pooled_iterations_per_second"]["iqr"].as_f64(),
+            of_threads["p50"].as_f64(),
+            of_threads["iqr"].as_f64(),
         )
+    };
+    // The slices pooled, published beside, read by no rule.
+    let pooled = |run: &Value| {
+        let slices = &run["roles"]["thread"]["pooled_iterations_per_second"];
+        json!({ "p10": slices["p10"], "iqr": slices["iqr"] })
     };
     let (Some(share_i), Some(p10_i), Some(iqr_i)) = figures(interactive) else {
         return not_measured("the interactive run lacks its figures");
@@ -236,6 +250,14 @@ fn frame_class(a: &Value) -> Value {
         "performance_share": { "interactive": share_i, "round_robin_47": share_r },
         "p10_iterations_per_second": { "interactive": p10_i, "round_robin_47": p10_r },
         "p10_gain_of_round_robin": gain,
+        "noise": {
+            "thread_p10s_iqr": { "interactive": iqr_i, "round_robin_47": iqr_r },
+            "twice_the_larger_iqr": 2.0 * iqr_i.max(iqr_r),
+            "gap": (p10_r - p10_i).abs(),
+        },
+        "thread_p10s": { "interactive": p10s(interactive), "round_robin_47": p10s(round_robin) },
+        "pooled_slices_not_read": { "interactive": pooled(interactive), "round_robin_47": pooled(round_robin) },
+        "reading": "the p10 speed of each thread is the 10th centile of its slices; the series compared are those p10s, one per thread, in the interactive and the round-robin runs at the same thread count; the gap is between their medians, the noise twice the larger of their interquartile ranges (DEC-103); the slices pooled are published beside, read by no rule",
         "rule": format!(
             "round robin only if its performance share at {AT_THREADS} threads is at least the interactive one AND its p10 speed per thread is better by at least {} beyond the noise; even then the system's class stays the default",
             percent(ROUND_ROBIN_GAIN)
@@ -1268,8 +1290,43 @@ mod tests {
             "calibrations": [{ "operative": true, "figures": { "pose_failures": 0 } }] })
     }
 
+    #[test]
+    fn q_s1_reads_the_noise_on_the_p10s_of_the_threads() {
+        // A gain of 12 %: the slices pooled spread by 8 (twice that covers the gap of 12), the
+        // p10s of the 8 threads by 1: beyond the noise, the condition of the demand is met.
+        let spread = |mut run: Value, iqr: f64| {
+            run["roles"]["thread"]["pooled_iterations_per_second"]["iqr"] = json!(iqr);
+            run
+        };
+        let a = part_a(json!([
+            spread(mode("interactive", 8, 0.9, 100.0, 1.0), 8.0),
+            spread(mode("round-robin-47", 8, 0.95, 112.0, 1.0), 8.0),
+        ]));
+        let v = frame_class(&a);
+        assert_eq!(v["in_the_noise"], false);
+        assert_eq!(v["round_robin_meets_the_demand_condition"], true);
+        assert_eq!(v["noise"]["twice_the_larger_iqr"], 2.0);
+        assert_eq!(v["noise"]["gap"], 12.0);
+        assert_eq!(v["thread_p10s"]["round_robin_47"]["count"], 8);
+        assert_eq!(v["pooled_slices_not_read"]["interactive"]["iqr"], 8.0);
+        // The p10s of the threads spread by 7: twice that covers the gap, in the noise.
+        let a = part_a(json!([
+            mode("interactive", 8, 0.9, 100.0, 7.0),
+            mode("round-robin-47", 8, 0.95, 112.0, 1.0),
+        ]));
+        let v = frame_class(&a);
+        assert_eq!(v["in_the_noise"], true);
+        assert_eq!(v["round_robin_meets_the_demand_condition"], false);
+        // Without the p10s of its threads, a run has no figures.
+        let mut bare = mode("round-robin-47", 8, 0.95, 112.0, 1.0);
+        bare["roles"]["thread"]["thread_p10_iterations_per_second"] = json!({ "count": 0 });
+        let a = part_a(json!([mode("interactive", 8, 0.9, 100.0, 1.0), bare]));
+        assert_eq!(frame_class(&a)["verdict"], "not measured");
+    }
+
     fn mode(mode: &str, threads: u64, share: f64, p10: f64, iqr: f64) -> Value {
         json!({ "mode": mode, "threads": threads, "pose_failures": 0, "roles": { "thread": {
+            "thread_p10_iterations_per_second": { "count": threads, "p50": p10, "iqr": iqr },
             "classification": [{ "performance_share": share }],
             "pooled_iterations_per_second": { "p10": p10, "iqr": iqr },
         }}})

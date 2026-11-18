@@ -192,9 +192,16 @@ appliqué, et les poses en échec de chaque série et de chaque rôle (`pose_fai
   que l'utilisateur attend, utilitaire pour l'équilibre vitesse et énergie) ; pour le
   processus bridé, la relecture de classe seule.
 
-Lecture faite par la commande : la vitesse p10 comparée est le 10ᵉ centile de toutes les
-tranches des 8 threads mises ensemble, et le bruit, deux fois le plus grand de leurs écarts
-interquartiles. La baisse du mélange se lit sur **les médianes des threads de frame** : la
+Lecture faite par la commande : la vitesse p10 se lit sur **les p10 des threads** : le
+10ᵉ centile des tranches de chaque thread, et les deux séries comparées sont ces 8 p10, un par
+thread, en `interactive` et en `round-robin-47` à N = 8 ; le gain est l'écart de leurs
+médianes, et le bruit (DEC-103), deux fois le plus grand de leurs écarts interquartiles. Pas
+l'écart interquartile des tranches mises ensemble, qui dit la dispersion d'une tranche de
+200 µs : deux fois cet écart valait environ 8 % de la vitesse à un essai à blanc (relevé par la
+relecture complète, tour 1, indicatif), tout près du gain de 10 % que la règle lit, qu'il
+aurait pu couvrir. Les p10 des threads sont publiés (`thread_p10s`), avec
+l'écart et le seuil du bruit (`noise`) ; les tranches mises ensemble, à côté, sans être lues
+(`pooled_slices_not_read`). La baisse du mélange se lit sur **les médianes des threads de frame** : la
 vitesse de chaque thread est la médiane de ses tranches, et les deux séries comparées sont
 ces 8 médianes, une par thread, dans le mélange et dans sa série « seuls » (`beside`) ; la
 baisse est l'écart de leurs médianes, et le bruit (DEC-103), deux fois le plus grand de leurs
@@ -207,10 +214,10 @@ maximum, écart interquartile, pour chaque série), avec l'écart et le seuil du
 (`noise`) ; les tranches mises ensemble sont publiées à côté, sans être lues
 (`pooled_slices_not_read`). La baisse du mélange arrière-plan, publiée, se lit de la même
 façon. Si aucune des deux conditions de la règle de service ne tient, la règle ne répond pas :
-le résultat le dit et applique le repli. Une mesure refuse des réglages qui ôtent une série que la règle lit (N = 8
-et N = 4, les modes `interactive`, `round-robin-47` et `utility`, le mélange de 8 threads de
-frame et 4 de service : `A_MIX_FRAME_THREADS` = 8 et `A_MIX_SERVICE_THREADS` = 4, que lisent
-aussi A5 et la règle du processus bridé).
+le résultat le dit et applique le repli. Une mesure refuse des réglages qui ôtent une série
+que la règle lit (N = 8 et N = 4, les modes `interactive`, `round-robin-47` et `utility`, le
+mélange de 8 threads de frame et 4 de service : `A_MIX_FRAME_THREADS` = 8 et
+`A_MIX_SERVICE_THREADS` = 4, que lisent aussi A5 et la règle du processus bridé).
 
 **A5 — processus bridé.** Le mélange 8 interactifs + 4 utilitaires, relancé deux fois avec
 le programme mesuré sous un plafond posé par `taskpolicy` : `taskpolicy -b` (arrière-plan)
