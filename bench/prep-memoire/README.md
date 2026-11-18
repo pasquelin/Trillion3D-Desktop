@@ -1148,9 +1148,14 @@ aucune sans réponse ; `footprint` est lu dans chaque processus de A5, aucune le
 aucun problème d'intégrité ; la règle de Q-A4 s'applique de bout en bout (`result.q_a4`). Juste
 avant ce commit, sur l'arbre qui allait le devenir, `tools/check.sh bench`, `tools/check.sh` et
 le `clippy` de chacun des huit builds passent. La machine n'était pas au repos (un essai
-n'attend pas une machine calme) : aucun chiffre n'est une mesure, aucun n'est publié, et son
-résultat n'est pas committé. Les commits d'après n'ont pas été essayés : ils ne touchent que la
-fiche, un test et la liste des variables refusées.
+n'attend pas une machine calme) : aucun chiffre n'est une mesure, aucun n'est publié ; le JSON
+et les sorties brutes de l'essai ont été effacés (DEC-131). C'est le dernier essai de la première
+mesure entière. Le dernier essai de ce banc est celui des compléments, sur `e16bc84` (plus bas) :
+de la première mesure, il n'a fait tourner que les charges A1 à A6 (A1 et A2 dans un lancement
+`allocators`, A3 et A4, A5 et l'A6 de ses processus) dans les builds `mimalloc3` et `mimalloc2`,
+avec la commande, ses refus et ses relevés ; les parties B, C, D1, D2, E, F et G, les builds
+`system`, `snmalloc`, `jemalloc` et les trois de comptage, le plan des lancements de la première
+mesure et ses règles (dont Q-A4) n'ont pas tourné depuis `b1cc45c`.
 
 **Les deux compléments**, essayés le 2026-11-18 sur le commit `e16bc84` (les essais d'avant, sur
 `9b4a441` puis `ddd9722`, sont remplacés : les commits de leur relecture ont changé du code qui
