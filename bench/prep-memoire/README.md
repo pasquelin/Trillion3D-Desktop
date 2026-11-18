@@ -580,7 +580,10 @@ relevé de A5 (il ne se ferait jamais).
   son allocateur, la version majeure de mimalloc qu'il exécute (3 pour `mimalloc3` et
   `count-cap`, 2 pour `mimalloc2`, aucune ailleurs), les extensions d'`apple-m2` (`bf16`,
   `i8mm`), aucune assertion de débogage ; sinon le lancement s'arrête (sortie 1). Il dit
-  aussi le pas de son horloge (`clock_step_ns`), essaie la lecture de pression de D2 (un nom
+  aussi le pas de son horloge (`clock_step_median_ns`, celui que lisent les résolutions, et
+  `clock_step_smallest_ns` à côté : voir « Pas de l'horloge »), la ligne de cache de la machine
+  et l'alignement des parties B et G (`machine_cache_line_bytes`, `own_line_bytes`), essaie la
+  lecture de pression de D2 (un nom
   illisible arrête le banc, sortie 2) et relève la table des zones `malloc` après avoir
   alloué un bloc de chaque taille des réglages (A1, A3, A4, A5). La réponse est écrite dans
   le résultat (`result.builds[].described`).
@@ -662,7 +665,14 @@ relevé de A5 (il ne se ferait jamais).
   (`result.q_a4`, voir « Q-A4 : la règle de la demande »).
 - **Pas de l'horloge.** Une durée chronométrée seule est un nombre entier de pas de
   l'horloge (41,67 ns sur la machine de référence, relevé par chaque programme :
-  `clock_step_ns`). Chaque grandeur chronométrée porte sa résolution (`resolution` : le pas
+  `clock_step_median_ns`). L'horloge y bat à 24 MHz et se lit en nanosecondes entières : entre
+  deux changements, l'écart vaut 41 ou 42 ns. Le plus petit écart vu (`clock_step_smallest_ns`,
+  41 ns), seul publié par la première mesure sous le nom `clock_step_ns`, sous-estimait donc le pas
+  de 1,6 % (constat ME-8 de l'audit du 2026-11-18, sans effet sur ses verdicts). Le pas est
+  maintenant la **médiane**, sur 1 000 sondes, de l'écart moyen entre 30 changements successifs
+  (30 changements font un nombre entier de fois les 125 ns de trois battements : la moyenne d'une
+  sonde y vaut exactement le pas) ; le plus petit écart est publié à côté. C'est la médiane que
+  lisent toutes les résolutions. Chaque grandeur chronométrée porte sa résolution (`resolution` : le pas
   divisé par les opérations que tient l'échantillon le plus grossier réellement fait : le
   moins d'opérations d'un échantillon borné par le temps, de séquences de C ou de F, de
   frames d'un groupe de B ; la plus grande sur les lancements). Le rapport `b/a` n'est écrit que si la
@@ -791,8 +801,11 @@ Restent des constantes, et c'est voulu, chacune pour sa raison :
   puissance de deux, jusqu'à 2⁴¹ ns) : un pas relatif sous 1,6 % est plus fin que tout écart
   que lisent les questions (10 % au moins), et 2⁴¹ ns (environ 36 min) dépasse tout
   chronométrage du banc ;
-- les 1 000 paires de lectures qui trouvent le pas de l'horloge : assez pour que le plus
-  petit changement se montre au moins une fois ;
+- les 1 000 sondes qui trouvent le pas de l'horloge, et les 30 changements que chacune
+  chronomètre : le pas se mesure aussi dans `--describe`, qui ne reçoit pas de réglages, et
+  quelques sondes interrompues ne déplacent pas la médiane de mille ; trente changements font
+  un nombre entier de fois les trois battements (125 ns) en lesquels une horloge de 24 MHz compte
+  des nanosecondes entières, et toute la sonde dure quelques millisecondes ;
 - les deux seuils de Q-A4 (90 % de G couverts, 10 % de la mémoire libérée), le build
   (mimalloc 3) et le mode (`active`) qu'elle lit : ce sont ceux de la demande, tels quels ; les
   changer serait changer la question ;
@@ -1136,7 +1149,9 @@ Estimée sur la construction du banc et l'essai à blanc, **pas mesurée** ; les
   sans ajouter de chronométrage ; C et F (ME-6) rangent leurs clés hors du chrono : une copie de
   N handles par séquence de C (de l'ordre d'une insertion de plus, dans le temps non chronométré
   d'un échantillon, qui dure toujours au moins 10 ms : un peu moins de séquences par
-  échantillon, pas plus de durée), une seule fois par taille pour F.
+  échantillon, pas plus de durée), une seule fois par taille pour F ; la sonde de l'horloge
+  (ME-8) dure environ 1,3 ms par programme (1 000 × 31 battements de 41,67 ns) au lieu de
+  quelques dizaines de µs, au démarrage de chacun, hors de tout relevé.
 
 **Les deux compléments**, estimés de même, **pas mesurés** (aucun chiffre d'essai n'entre
 ici) :

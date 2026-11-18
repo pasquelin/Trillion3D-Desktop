@@ -100,7 +100,9 @@ pub struct Timing {
     pub sample: Duration,
     /// Warm-up of a case in each round.
     pub warmup: Duration,
-    /// The step of the clock, in ns: a duration timed alone is a whole number of steps.
+    /// The step of the clock, in ns: a duration timed alone is a whole number of steps. The
+    /// median of the gaps between its changes ([`harness::ClockStep::median_ns`]), not the
+    /// smallest gap.
     pub clock_step_ns: f64,
 }
 
@@ -283,7 +285,8 @@ fn run(started: Startup) -> Result<(), String> {
     }
     let parts = p.names("parts")?;
     let has = |name: &str| parts.iter().any(|x| x == name);
-    let clock_step_ns = harness::clock_step_ns();
+    let clock = harness::clock_step();
+    let clock_step_ns = clock.median_ns;
     let timing = Timing {
         samples: p.size("samples")?,
         rounds: p.size("rounds")?.max(1),
@@ -348,7 +351,7 @@ fn run(started: Startup) -> Result<(), String> {
         }
     }
     let result = json!({
-        "compiled": compiled(clock_step_ns),
+        "compiled": compiled(clock),
         "allocator_environment": global::allocator_environment(),
         "params": p.as_json(),
         "cases": records.iter().map(Record::to_json).collect::<Vec<_>>(),
@@ -358,11 +361,14 @@ fn run(started: Startup) -> Result<(), String> {
 }
 
 /// What this build was compiled for, the allocator it runs, and the step of its clock.
-fn compiled(clock_step_ns: f64) -> Value {
+fn compiled(clock: harness::ClockStep) -> Value {
     json!({
         "allocator": global::ALLOCATOR,
         "counter": global::COUNTER,
-        "clock_step_ns": clock_step_ns,
+        // The step every resolution reads, and the smallest gap beside it (the first measure
+        // wrote that one alone, as `clock_step_ns`).
+        "clock_step_median_ns": clock.median_ns,
+        "clock_step_smallest_ns": clock.smallest_ns,
         "mimalloc_version": global::mimalloc_version(),
         // What each thread of B and G writes is aligned to the first; the machine's line is
         // the second (`null` when unread; a launch of B or G then refuses to run).
@@ -383,7 +389,7 @@ fn compiled(clock_step_ns: f64) -> Value {
 fn describe(sizes: &[usize], sysctl: &str) -> Value {
     let blocks: Vec<Vec<u8>> = sizes.iter().map(|&n| vec![1u8; n]).collect();
     black_box(&blocks);
-    let mut out = compiled(harness::clock_step_ns());
+    let mut out = compiled(harness::clock_step());
     out["allocator_environment"] = Value::Object(global::allocator_environment());
     out["malloc_zones"] = platform::malloc_zones();
     out["pressure_reading"] = match part_d::read_pressure(sysctl) {

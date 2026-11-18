@@ -489,24 +489,68 @@ pub fn bucket_value(lower: u64, upper: u64) -> f64 {
     }
 }
 
-/// The step of `Instant` on this machine, in ns: the smallest change seen between two
-/// readings, over [`CLOCK_PROBES`] pairs. A duration timed alone is a whole number of steps.
-pub fn clock_step_ns() -> f64 {
-    let mut step = Duration::MAX;
-    for _ in 0..CLOCK_PROBES {
-        let first = Instant::now();
-        let mut next = Instant::now();
-        while next == first {
-            next = Instant::now();
-        }
-        step = step.min(next - first);
-    }
-    step.as_nanos() as f64
+/// The step of `Instant` on this machine, in ns. A duration timed alone is a whole number of
+/// steps.
+#[derive(Clone, Copy, Debug)]
+pub struct ClockStep {
+    /// The median over [`CLOCK_PROBES`] probes of the mean gap between [`CLOCK_SPAN_STEPS`]
+    /// successive changes of the clock: the true step (41.67 ns on the reference machine, whose
+    /// clock ticks at 24 MHz and gives whole nanoseconds, so 41 or 42 between two changes).
+    /// The one every resolution reads.
+    pub median_ns: f64,
+    /// The smallest gap seen between two successive changes (41 ns there): published beside it.
+    pub smallest_ns: f64,
 }
 
-/// Pairs of readings that find the step of the clock: a constant of the probe (README.md,
-/// « Restent des constantes »), enough for the smallest change to show at least once.
-const CLOCK_PROBES: u32 = 1000;
+/// The first reading of the clock that differs from `from`.
+fn next_change(from: Instant) -> Instant {
+    let mut next = Instant::now();
+    while next == from {
+        next = Instant::now();
+    }
+    next
+}
+
+/// [`ClockStep`] of this machine. Each probe starts on a change of the clock and times the
+/// [`CLOCK_SPAN_STEPS`] changes that follow; nothing is allocated.
+pub fn clock_step() -> ClockStep {
+    let mut smallest = Duration::MAX;
+    let mut means = [0.0f64; CLOCK_PROBES];
+    for mean in &mut means {
+        let first = next_change(Instant::now());
+        let mut edge = first;
+        for _ in 0..CLOCK_SPAN_STEPS {
+            let next = next_change(edge);
+            smallest = smallest.min(next - edge);
+            edge = next;
+        }
+        *mean = (edge - first).as_nanos() as f64 / CLOCK_SPAN_STEPS as f64;
+    }
+    ClockStep {
+        median_ns: median(&mut means),
+        smallest_ns: smallest.as_nanos() as f64,
+    }
+}
+
+/// The median of `values` (the mean of the two middle ones for an even count), sorted in place;
+/// NaN when empty.
+fn median(values: &mut [f64]) -> f64 {
+    values.sort_unstable_by(f64::total_cmp);
+    let n = values.len();
+    match n {
+        0 => f64::NAN,
+        _ if n % 2 == 1 => values[n / 2],
+        _ => (values[n / 2 - 1] + values[n / 2]) / 2.0,
+    }
+}
+
+/// Probes that find the step of the clock, and the changes each one times: constants of the
+/// probe (README.md, « Restent des constantes »). A thousand probes give a median that a few
+/// interrupted ones do not move; thirty changes are a whole number of the three ticks in which a
+/// clock of 24 MHz counts a whole number of nanoseconds (125 ns), so that the mean of a probe is
+/// exactly the step there, and the whole probe lasts a few milliseconds.
+const CLOCK_PROBES: usize = 1000;
+const CLOCK_SPAN_STEPS: u32 = 30;
 
 /// The low byte of `i` (`i` modulo 256), the value a load writes into a block it touches.
 pub fn low_byte(i: usize) -> u8 {
@@ -575,8 +619,22 @@ mod tests {
 
     #[test]
     fn the_clock_has_a_step() {
-        let step = clock_step_ns();
-        assert!(step > 0.0 && step < 1e6, "{step}");
+        let step = clock_step();
+        assert!(step.smallest_ns > 0.0 && step.median_ns < 1e6, "{step:?}");
+        assert!(step.median_ns >= step.smallest_ns, "{step:?}");
+        // A clock of 24 MHz in whole nanoseconds (the Apple chips): 41 or 42 ns between two
+        // changes, 41.67 ns its step, which the median finds and the smallest gap does not (ME-8
+        // of the audit).
+        if [41.0, 42.0].contains(&step.smallest_ns) {
+            assert!((step.median_ns - 125.0 / 3.0).abs() < 0.01, "{step:?}");
+        }
+    }
+
+    #[test]
+    fn a_median_is_the_middle_value() {
+        assert_eq!(median(&mut [3.0, 1.0, 2.0]), 2.0);
+        assert_eq!(median(&mut [4.0, 1.0, 3.0, 2.0]), 2.5);
+        assert!(median(&mut []).is_nan());
     }
 
     #[test]
