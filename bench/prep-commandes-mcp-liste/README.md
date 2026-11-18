@@ -227,8 +227,8 @@ arrête le banc.
 D'après la mesure de `4979a19` (`bench/resultats/P1/prep-commandes-mcp-liste.json`), faite
 sur une machine qui n'était pas au repos (charge de 476 % après la mesure, au-delà de la limite
 de 400 %) : **119 s de mesure** (trois lancements chronométrés de 29, 32 et 37 s, et le
-lancement du build qui compte, 21 s), précédées de 161 s de builds (deux builds `release` en
-LTO complète de `rmcp`), de la pause de 60 s et de l'attente ; environ 4 min 40 s en tout. Ce
+lancement du build qui compte, 21 s), précédées de 161 s pour les deux builds `release` en
+LTO complète de `rmcp`, la pause de 60 s et l'attente réunies ; environ 4 min 40 s en tout. Ce
 qui domine : `rmcp` et `serialize` à 2 000 outils, `full` et `cursor`. Sur une machine calme,
 ce peut être moins. La durée de la remesure sera dans `seconds` et `runs[].seconds`.
 
