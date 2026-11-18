@@ -3642,6 +3642,11 @@ mod tests {
             launches.len() as u64,
             split(alone.whole("a5_processes"), alone.whole("runs"), 0)
         );
+        // Over all runs, every process of A5 once.
+        let all: u64 = (0..alone.whole("runs"))
+            .map(|run| plan_launches(&alone, run).len() as u64)
+            .sum();
+        assert_eq!(all, alone.whole("a5_processes"));
     }
 
     #[test]
