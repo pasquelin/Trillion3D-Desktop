@@ -12,7 +12,7 @@ crate.
 | **Chantier d'introduction** | P1 |
 | **Commande** | depuis la racine du dépôt : `cargo run --manifest-path bench/prep-commandes-socket/Cargo.toml --target-dir target/bench/prep-commandes-socket --` ; sur une machine qui travaille à côté (DEC-103) : `T3DD_BENCH_ALLOW_COMPILERS=1 T3DD_BENCH_WAIT_LIMIT_SECONDS=0` devant |
 | **Sortie** | `bench/resultats/P1/prep-commandes-socket.json` ; sorties brutes (log du build, un JSON et un log par lancement, toutes les séries fusionnées avec leurs échantillons, `timed-merged.json`) dans `bench/resultats/brut/prep-commandes-socket/<date>/`, ignoré par git |
-| **Durée** | estimée, pas mesurée : environ 1 min de build, 1 min de pause, l'attente réglée, puis **45 à 60 min** de mesure (voir « Durée ») |
+| **Durée** | estimée, pas mesurée : environ 1 min de build, 1 min de pause, l'attente réglée, puis **environ 48 à 64 min** de mesure, les allers-retours de contrôle compris (voir « Durée ») |
 
 **Résultats : pas encore mesurés.** Aucun chiffre de ce banc n'est publié avant la mesure
 réelle, lancée après la relecture complète du code (DEC-078).
@@ -218,10 +218,10 @@ Ce qui domine : les messages de 4 Mio sur la socket de domaine Unix, les plus le
 l'essai (à un client, à deux sauts, à quatre clients), soit environ 10 min par forme pour
 10 000 allers-retours de chaque série de 4 Mio ; TCP, 2 min ; les autres tailles, moins
 d'une minute par forme. La variante saturée en TCP est la plus lente des autres (jusqu'à
-10 min en tout). **Total : 45 à 60 min**,
+10 min en tout). Sans les allers-retours de contrôle : 45 à 60 min de mesure,
 plus le build (environ 1 min), la pause de 60 s et l'attente réglée. Les allers-retours de
 contrôle (200 par client, série et lancement, soit 600 par client et par série contre 10 000
-chronométrés) y ajoutent environ 6 %. Le champ `seconds` du
+chronométrés) y ajoutent environ 6 % : **total, environ 48 à 64 min**. Le champ `seconds` du
 résultat et `result.runs[].seconds` donneront la durée réelle. Pour une mesure plus courte :
 `T3DD_PREP_SOCKET_SIZES=256,4096,65536` (le résultat dit alors que 4 Mio n'est pas mesuré).
 
