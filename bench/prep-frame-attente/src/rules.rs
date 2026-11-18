@@ -288,6 +288,12 @@ fn q_w2(a: &[Value]) -> Value {
     })
 }
 
+/// The one corrected cost of a series of part B, read by Q-W3 and Q-W4: the mean of its
+/// cheapest calls less the same mean of the empty clock pairs.
+fn corrected_cost(s: &Value) -> Option<f64> {
+    f(&s["waker_cost_lowest_mean_less_clock_ns"])
+}
+
 fn q_w3(b: &Value) -> Value {
     let b1: Vec<&Value> = launch_series(b)
         .into_iter()
@@ -299,14 +305,13 @@ fn q_w3(b: &Value) -> Value {
     // read the same way: a few calls a preemption stretches (a hundred of 50 us add 50 ns to a
     // mean of 10^5) would otherwise decide the 50 ns gate. The mean of every call is published
     // beside it.
-    let cost = |s: &Value| f(&s["waker_cost_lowest_mean_less_clock_ns"]);
     let kept_percent = &b["result"]["kept_percent"];
     let all_at_most = |list: &[&&Value], read: &dyn Fn(&Value) -> Option<f64>, limit: f64| {
         (!list.is_empty()).then(|| list.iter().all(|s| read(s).is_some_and(|v| v <= limit)))
     };
     let latency = all_at_most(&asleep, &|s| f(&s["latency_ns"]["p99"]), B1_LATENCY_P99_NS);
-    let cost_asleep = all_at_most(&asleep, &cost, B1_COST_ASLEEP_NS);
-    let cost_awake = all_at_most(&awake, &cost, B1_COST_AWAKE_NS);
+    let cost_asleep = all_at_most(&asleep, &corrected_cost, B1_COST_ASLEEP_NS);
+    let cost_awake = all_at_most(&awake, &corrected_cost, B1_COST_AWAKE_NS);
     // The states of the rule B1 did not run in: any one missing, and the rule is not measured.
     let lacks: Vec<Value> = WAKER_STATES
         .into_iter()
@@ -323,7 +328,7 @@ fn q_w3(b: &Value) -> Value {
                 "waker_cost_mean_less_clock_ns": s["waker_cost_mean_less_clock_ns"],
                 "waker_cost_lowest_mean_less_clock_ns": s["waker_cost_lowest_mean_less_clock_ns"],
                 // At or under zero, the call costs no more than an empty pair of clock reads.
-                "below_the_clock_resolution": cost(s).map(|c| c <= 0.0),
+                "below_the_clock_resolution": corrected_cost(s).map(|c| c <= 0.0),
             })
         })
         .collect();
@@ -376,12 +381,7 @@ fn q_w4(b: &Value) -> Value {
         };
         // The one corrected cost of a series, the one Q-W3 reads: a preemption does not turn the
         // verdict.
-        let read = |x: &Value| {
-            Some((
-                f(&x["waker_cost_lowest_mean_less_clock_ns"])?,
-                f(&x["waker_cost_ns"]["iqr"])?,
-            ))
-        };
+        let read = |x: &Value| Some((corrected_cost(x)?, f(&x["waker_cost_ns"]["iqr"])?));
         let verdict = match (read(b1), read(s)) {
             (Some(one), Some(other)) => json!(means_verdict(one, other, tick)),
             _ => Value::Null,

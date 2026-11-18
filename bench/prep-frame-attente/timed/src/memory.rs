@@ -210,14 +210,15 @@ struct Timed {
 fn warm_up(warmup: Duration, compared: usize, mut passes: impl FnMut(u64) -> Duration) -> f64 {
     // The batches double: a u64 of passes holds at most `u64::BITS` of them.
     let mut batches: Vec<(Duration, u64)> = Vec::with_capacity(u64::BITS as usize);
-    let (mut batch, mut spent, mut warmed) = (1u64, Duration::ZERO, 0u64);
+    let (mut batch, mut spent) = (1u64, Duration::ZERO);
     while spent < warmup {
         let took = passes(batch);
         spent += took;
-        warmed += batch;
         batches.push((took, batch));
         batch *= 2;
     }
+    // Every pass of the warm-up: 1 + 2 + 4 + … is the next batch less one.
+    let warmed = batch - 1;
     let least = least_batch(warmup, compared);
     batches
         .iter()
@@ -226,13 +227,8 @@ fn warm_up(warmup: Duration, compared: usize, mut passes: impl FnMut(u64) -> Dur
         .filter(|&&(took, _)| !took.is_zero() && took >= least)
         .map(|&(took, count)| took.as_secs_f64() / count as f64)
         .reduce(f64::min)
-        .unwrap_or_else(|| {
-            if warmed == 0 {
-                0.0
-            } else {
-                spent.as_secs_f64() / warmed as f64
-            }
-        })
+        // No batch ran: nothing was spent, 0.
+        .unwrap_or_else(|| spent.as_secs_f64() / warmed.max(1) as f64)
 }
 
 /// The least time of a batch compared by [`warm_up`]: `warmup / 2^compared`, zero when the

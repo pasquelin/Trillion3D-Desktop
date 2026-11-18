@@ -337,8 +337,8 @@ ramène le temps à 152 octets.
   derniers lots comparés atteignent tous cette durée (le dernier, environ la moitié de
   l'échauffement ; celui d'avant, le quart ; et ainsi de suite). Si aucun lot ne convient, le
   rythme est celui de tout l'échauffement (sa durée ÷ ses passes). Si une seule passe dure
-  plus que l'échauffement, c'est le seul lot. La durée d'un échantillon se lit `passes_per_sample` × `ns_per_pass`,
-  publiés pour chaque série : elle reste plus courte que visé si les trois lots ont tous été
+  plus que l'échauffement, c'est le seul lot. La durée d'un échantillon se lit
+  `passes_per_sample` × `ns_per_pass`, publiés pour chaque série : elle reste plus courte que visé si les trois lots ont tous été
   ralentis. Rien n'est ajouté au code chronométré (aucune lecture d'horloge par passe).
   L'ordre des (passe, threads) est mélangé à chaque tour. Médiane, quartiles,
   écart interquartile.
@@ -398,8 +398,8 @@ Comment le banc lit chaque règle :
   beaucoup d'appels ne suit pas les pas entiers) et laisse le 1 % le plus long, où tombent
   les préemptions. Cette coupe n'est pas sans biais : sans aucune préemption, elle abaisse la
   moyenne d'au plus environ 1 % d'un pas (0,4 ns pour un pas de 41 ns, celui relevé à
-  l'essai), et la paire d'horloge, coupée de même, en rend une part. La moyenne de tous les appels,
-  moins l'horloge, est publiée à côté (`waker_cost_mean_less_clock_ns`) ; la porte de 1 µs,
+  l'essai), et la paire d'horloge, coupée de même, en rend une part. La moyenne de tous les
+  appels, moins l'horloge, est publiée à côté (`waker_cost_mean_less_clock_ns`) ; la porte de 1 µs,
   conducteur endormi, se lit de la même façon. Le seuil, lui, reste celui de la demande ;
   seule la part gardée est un réglage. Les états sont des réglages : s'il manque à B1 un des
   quatre (listés dans `missing`), la réponse est « non mesurée » (`null`).
@@ -409,9 +409,8 @@ Comment le banc lit chaque règle :
   statistiques, et quelques appels préemptés ne font pas basculer le verdict ; la moyenne de
   tous les appels, moins l'horloge, est publiée à côté (`mean_less_clock_ns`). Ces moyennes
   ne suivent pas les pas entiers (le biais de la coupe, plus haut, est d'au plus environ 1 %
-  d'un pas) : « sous la résolution de l'horloge » quand les deux sont à zéro
-  ou en dessous, ou
-  quand aucune médiane ne bouge (écarts interquartiles nuls) et que les moyennes ne
+  d'un pas) : « sous la résolution de l'horloge » quand les deux sont à zéro ou en dessous,
+  ou quand aucune médiane ne bouge (écarts interquartiles nuls) et que les moyennes ne
   s'écartent que d'un pas au plus ; sinon « dans le bruit » (DEC-103) quand les moyennes ne
   s'écartent que de deux fois le plus grand des deux écarts interquartiles au plus ; sinon la
   plus basse. Les médianes et leurs écarts interquartiles sont publiés à côté. Le banc ne
