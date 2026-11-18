@@ -382,21 +382,6 @@ pub fn thread_count(pid: u32) -> Result<u64, String> {
     Ok(lines.saturating_sub(1) as u64)
 }
 
-/// The smallest step of `Instant` seen in `tries` consecutive readings, in ns: the resolution
-/// of the clock every timing here reads.
-pub fn clock_resolution_ns(tries: u32) -> u64 {
-    let mut smallest = u64::MAX;
-    for _ in 0..tries {
-        let a = Instant::now();
-        let mut b = Instant::now();
-        while b == a {
-            b = Instant::now();
-        }
-        smallest = smallest.min(nanos(b - a));
-    }
-    smallest
-}
-
 /// The cost of reading the clock twice around nothing, in ns: the floor of every timed call.
 pub fn clock_read_ns(tries: u32) -> u64 {
     let mut samples: Vec<u64> = (0..tries)
@@ -467,7 +452,7 @@ pub fn allocations() -> Option<Allocations> {
 
 /// Readings of the clock by which [`describe`] finds its resolution: enough steps to see the
 /// smallest. Not a setting: it describes the clock, no figure of a bench depends on it.
-const CLOCK_RESOLUTION_TRIES: u32 = 1000;
+const CLOCK_RESOLUTION_TRIES: u64 = 1000;
 /// Pairs of readings by which [`describe`] finds the cost of reading the clock, a median. Not a
 /// setting, for the same reason.
 const CLOCK_READ_TRIES: u32 = 10_000;
@@ -483,7 +468,7 @@ pub fn describe() -> Value {
             "bf16": cfg!(target_feature = "bf16"),
             "i8mm": cfg!(target_feature = "i8mm"),
         },
-        "clock_resolution_ns": clock_resolution_ns(CLOCK_RESOLUTION_TRIES),
+        "clock_resolution_ns": bench_runner::clock_step_ns(CLOCK_RESOLUTION_TRIES),
         "clock_read_ns": clock_read_ns(CLOCK_READ_TRIES),
         "logical_cores": logical_cores(),
         "pid": std::process::id(),

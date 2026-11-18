@@ -44,7 +44,7 @@ pub fn pose_at_birth(asked: &str) -> Result<Value, String> {
 
 /// The class of the calling thread, as the system reports it.
 #[cfg(target_os = "macos")]
-pub fn read_here() -> &'static str {
+fn read_here() -> &'static str {
     use objc2_foundation::{NSQualityOfService, NSThread};
     objc2::rc::autoreleasepool(|_| match NSThread::currentThread().qualityOfService() {
         NSQualityOfService::UserInteractive => "interactive",
@@ -58,7 +58,7 @@ pub fn read_here() -> &'static str {
 
 /// The class is not read outside macOS.
 #[cfg(not(target_os = "macos"))]
-pub fn read_here() -> &'static str {
+fn read_here() -> &'static str {
     "not read on this system"
 }
 

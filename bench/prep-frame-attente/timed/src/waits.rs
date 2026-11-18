@@ -270,7 +270,7 @@ impl<'a> Waiter<'a> {
 /// the relative deadlines, then the grids.
 pub fn run(r: &Reader) -> Result<(Value, Value), String> {
     let p = params(r)?;
-    let tick = stats::clock_tick_ns(p.tick_pairs);
+    let tick = bench_runner::clock_step_ns(p.tick_pairs);
     let woken = AtomicBool::new(false);
     let stop = AtomicBool::new(false);
     let mut rng = Rng::new(p.seed);
@@ -302,7 +302,7 @@ pub fn run(r: &Reader) -> Result<(Value, Value), String> {
             "load": p.load,
             "load_threads": p.load_threads,
             "conductor_classes": born,
-            "class_alternation": "relative deadlines: each form runs a round in each class in turn, the first class of the series drawn from the seed (first_class); grids: each form runs its grid in each class in turn, the first drawn from the seed",
+            "class_alternation": "relative deadlines: each form runs a round in each class in turn, the class that goes first turning at every round (A-B, B-A, A-B...), from a first class drawn from the seed for the series (first_class); grids: each form runs its whole grid in each class in turn, the class that goes first turning from one form to the next at a rate, from a first class drawn from the seed for the rate (first_class); a pair of grids not run under the same thermal pressure is given no verdict",
             "clock_tick_ns": tick,
             "load_rounds_per_look": load::ROUNDS_PER_LOOK,
             "settle_ms": p.settle_ms,
@@ -312,7 +312,8 @@ pub fn run(r: &Reader) -> Result<(Value, Value), String> {
     ))
 }
 
-/// The classes in the order a series takes them: from `first`, each in turn.
+/// The classes in the order a series takes them: from `first` (taken modulo `classes`), each in
+/// turn.
 fn class_order(first: usize, classes: usize) -> impl Iterator<Item = usize> {
     (0..classes).map(move |j| (first + j) % classes)
 }
@@ -409,10 +410,13 @@ fn measure<'a>(
         let round = usize::try_from(p.round_waits).map_err(|e| e.to_string())?;
         let kept =
             |all: &[Option<Series>], k: usize| all[k].as_ref().map_or(0, |s| s.lateness.len());
+        // The class that goes first turns at every round: A-B, then B-A, then A-B…, from the
+        // first class drawn for the series.
+        let mut turn = 0;
         while (0..all.len()).any(|k| kept(&all, k) < target) {
             for k in rng.order(p.forms.len()) {
                 let form = p.forms[k].1;
-                for c in class_order(firsts[k], classes) {
+                for c in class_order(firsts[k] + turn, classes) {
                     let slot = k * classes + c;
                     let chunk = round.min(target - kept(&all, slot));
                     if chunk == 0 {
@@ -424,6 +428,7 @@ fn measure<'a>(
                     all[slot] = Some(back);
                 }
             }
+            turn += 1;
         }
         for (k, (id, form)) in p.forms.iter().enumerate() {
             for (c, waiter) in waiters.iter().enumerate() {
@@ -450,9 +455,14 @@ fn measure<'a>(
     for &hz in &p.grid_hz {
         let steps = p.grid_seconds * hz;
         let step_ns = grid_offset_ns(1, hz);
+        // A grid runs in one piece: its classes follow one another, and the class that goes
+        // first turns from one form to the next at a rate (A-B, B-A, A-B…), from a first class
+        // drawn for the rate. The thermal pressure around each grid is published: a pair whose
+        // two grids did not run under the same pressure is given no verdict (`rules.rs`).
+        let first_at_this_rate = first_class(rng, classes);
         for (position, k) in rng.order(p.forms.len()).into_iter().enumerate() {
             let (id, form) = (&p.forms[k].0, p.forms[k].1);
-            let first = first_class(rng, classes);
+            let first = (first_at_this_rate + position) % classes;
             for c in class_order(first, classes) {
                 let waiter = &waiters[c];
                 eprintln!("{}: grid {hz} Hz, {id}, class {}", p.load, waiter.class);
@@ -574,6 +584,16 @@ mod tests {
         );
         assert!(form("W3-").is_err());
         assert!(form("W5").is_err());
+    }
+
+    /// The class that goes first turns at every round: A-B, B-A, A-B.
+    #[test]
+    fn the_order_of_the_classes_turns() {
+        let order = |turn: usize| class_order(1 + turn, 2).collect::<Vec<_>>();
+        assert_eq!(order(0), [1, 0]);
+        assert_eq!(order(1), [0, 1]);
+        assert_eq!(order(2), [1, 0]);
+        assert_eq!(class_order(0, 1).collect::<Vec<_>>(), [0]);
     }
 
     #[test]

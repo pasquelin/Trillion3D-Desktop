@@ -22,6 +22,8 @@ count-allocations = ["dep:stats_alloc"]
 
 [dependencies]
 serde_json = "=1.0.154"
+# The step of the clock, measured one way for every bench (bench/shared, `clock_step_ns`).
+bench-runner = { path = "../../shared" }
 # Thread classes, through a safe interface (the library chosen by `ordonnanceur.md`).
 gdt-cpus = { version = "=0.2606.1", default-features = false }
 # The resources of the process (`getrusage`: CPU time, context switches), safe interface.

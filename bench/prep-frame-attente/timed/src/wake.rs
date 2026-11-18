@@ -359,8 +359,8 @@ pub fn run(r: &Reader) -> Result<(Value, Value), String> {
     let p = params(r)?;
     let mut rng = Rng::new(p.seed);
     let (mut out, mut raw) = (Vec::new(), Vec::new());
-    // The smallest step of the clock seen in the empty pairs of clock reads.
-    let mut tick: Option<u64> = None;
+    // The step of the clock, measured as every bench measures it (bench/shared).
+    let tick = bench_runner::clock_step_ns(p.clock_pairs);
     for waker_state in &p.waker_states {
         for conductor_state in &p.conductor_states {
             let (computing, awake) = (waker_state == "computing", conductor_state == "awake");
@@ -386,10 +386,6 @@ pub fn run(r: &Reader) -> Result<(Value, Value), String> {
                 }));
                 let cost = stats::durations(&mut s.costs);
                 let clock_pairs_ns = stats::durations(&mut s.clock_pairs_ns);
-                // Sorted by `durations`: the first step above zero is one tick of the clock.
-                if let Some(&step) = s.clock_pairs_ns.iter().find(|&&t| t > 0) {
-                    tick = Some(tick.map_or(step, |t: u64| t.min(step)));
-                }
                 let corrected = cost["mean"].as_f64().unwrap_or(0.0)
                     - clock_pairs_ns["mean"].as_f64().unwrap_or(0.0);
                 // The same, on the lowest share of each (both lists sorted by `durations`): what

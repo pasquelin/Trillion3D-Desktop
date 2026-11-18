@@ -1,10 +1,8 @@
 //! Statistics over the samples of a series: quantiles interpolated between the two nearest
-//! ranks (the method of the other benches of P1), the mean, and the step of the clock that the
-//! noise rule of DEC-103 (`bench_runner::noise_gap`) reads.
+//! ranks (the method of the other benches of P1), and the mean. The noise rule of DEC-103 and the
+//! step of the clock it reads are bench/shared's (`noise_gap`, `clock_step_ns`).
 
-use crate::nanos;
 use serde_json::{Value, json};
-use std::time::Instant;
 
 /// The `q` quantile of sorted values, interpolated between the two nearest ranks; 0 when
 /// there is none.
@@ -77,20 +75,6 @@ pub fn lowest_mean(sorted: &[u64], kept_percent: usize) -> f64 {
     } else {
         sorted[..kept].iter().map(|&x| x as f64).sum::<f64>() / kept as f64
     }
-}
-
-/// The step of the clock, in ns: the smallest gap above zero between two readings of `Instant`
-/// taken one after the other, over `pairs` pairs; `None` when no pair moved. The noise rule
-/// reads it: two medians that never move and part by one step at most are not told apart.
-pub fn clock_tick_ns(pairs: u64) -> Option<f64> {
-    (0..pairs)
-        .filter_map(|_| {
-            let first = Instant::now();
-            let gap = nanos(Instant::now().saturating_duration_since(first));
-            (gap > 0).then_some(gap)
-        })
-        .min()
-        .map(|t| t as f64)
 }
 
 /// SplitMix64: the pseudo-random numbers of the bench (orders of the rounds, data of part D),
@@ -166,11 +150,6 @@ mod tests {
         assert_eq!(lowest_mean(&[10, 20, 30], 50), 15.0);
         assert_eq!(lowest_mean(&[7], 1), 7.0);
         assert_eq!(lowest_mean(&[], 99), 0.0);
-    }
-
-    #[test]
-    fn the_clock_has_a_step() {
-        assert!(clock_tick_ns(1000).is_some_and(|t| t > 0.0));
     }
 
     #[test]

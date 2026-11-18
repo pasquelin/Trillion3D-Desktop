@@ -455,7 +455,7 @@ pub fn run(r: &Reader) -> Result<(Value, Value), String> {
     }
     let mut rng = Rng::new(r.whole("seed")?);
     // The step of the clock that times the passes, read here: the noise rule needs it.
-    let tick = stats::clock_tick_ns(r.whole("tick_pairs")?);
+    let tick = bench_runner::clock_step_ns(r.whole("tick_pairs")?);
     let mut out = Vec::new();
     let mut raw = Vec::new();
     for &n in &sizes {
