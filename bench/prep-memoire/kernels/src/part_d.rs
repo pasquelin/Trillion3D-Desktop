@@ -174,3 +174,39 @@ pub fn pressure<'a>(
     });
     Ok(vec![(Record::new("D2", "sysctl", json!({})), job)])
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::Value;
+    use std::time::Duration;
+
+    /// D2's one case, for the control `name`, run once.
+    fn run_d2(name: &str) -> Result<Record, String> {
+        let Value::Object(map) = json!({ "d2_sysctl_name": name, "d2_count_reads": 4 }) else {
+            return Err("not an object".into());
+        };
+        let timing = Timing {
+            samples: 1,
+            rounds: 1,
+            sample: Duration::from_millis(1),
+            warmup: Duration::from_millis(1),
+            clock_step_ns: 41.0,
+        };
+        let mut cases = pressure(&Params::new(map), &timing, false)?;
+        let (mut record, mut job) = cases.pop().ok_or("no case")?;
+        job(&mut record, 0)?;
+        Ok(record)
+    }
+
+    #[test]
+    fn d2_reads_a_whole_number_or_refuses_like_the_check_before_the_measure() {
+        // The default of the command's setting `T3DD_PREP_MEMOIRE_D2_SYSCTL_NAME` (the command
+        // is another project, `bench/prep-memoire/src/main.rs`).
+        let record = run_d2("kern.memorystatus_vm_pressure_level");
+        assert!(record.is_ok(), "{:?}", record.err());
+        // A control that is text, which the check before the measure refuses too.
+        assert!(run_d2("kern.ostype").is_err());
+        assert!(platform::read_sysctl_whole("kern.ostype").is_err());
+    }
+}

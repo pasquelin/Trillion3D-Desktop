@@ -77,21 +77,25 @@ pub fn cache_line_bytes() -> Result<u64, String> {
     read_sysctl_whole(CACHE_LINE_SYSCTL)
 }
 
-/// The control `name` of `sysctl` (`Ctl::new`) and its first value (`value`); or why either
-/// failed. The one way the bench opens a control: the reading of the pressure (D2) and that of
-/// the cache line go through it.
-pub fn open_sysctl(name: &str) -> Result<(sysctl::Ctl, sysctl::CtlValue), String> {
+/// The control `name` of `sysctl` (`Ctl::new`) and its first value (`value`), a whole number at
+/// least zero; or why the control could not be opened or read, or why its value is not one. The
+/// one way the bench opens a control: the reading of the pressure (D2, before the measure and in
+/// it) and that of the cache line go through it, and refuse alike a control that is not a
+/// number.
+pub fn open_sysctl(name: &str) -> Result<(sysctl::Ctl, u64), String> {
     use sysctl::Sysctl as _;
     let fail = |e: sysctl::SysctlError| format!("sysctl {name}: {e}");
     let ctl = sysctl::Ctl::new(name).map_err(fail)?;
     let value = ctl.value().map_err(fail)?;
-    Ok((ctl, value))
+    let whole = whole_of(&value)
+        .ok_or_else(|| format!("sysctl {name}: {value:?} is not a whole number"))?;
+    Ok((ctl, whole))
 }
 
-/// One reading of the control `name` as a whole number at least zero, or why it is not one.
+/// One reading of the control `name` as a whole number at least zero ([`open_sysctl`]), or why
+/// it is not one.
 pub fn read_sysctl_whole(name: &str) -> Result<u64, String> {
-    let (_, value) = open_sysctl(name)?;
-    whole_of(&value).ok_or_else(|| format!("sysctl {name}: {value:?} is not a whole number"))
+    open_sysctl(name).map(|(_, whole)| whole)
 }
 
 /// A value of `sysctl` as a whole number at least zero, when it is one.

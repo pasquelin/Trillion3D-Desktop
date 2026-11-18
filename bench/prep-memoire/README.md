@@ -275,8 +275,10 @@ thread.
 D2 : `sysctl::Ctl::new("kern.memorystatus_vm_pressure_level")` une fois, puis `value()` ;
 µs par lecture dans le build chronométré, allocations et octets par lecture dans les
 builds de comptage (1 000 lectures, après autant d'échauffement). La lecture est essayée par
-chaque build au `--describe`, après son build : un nom que le système ne connaît pas arrête
-le banc là (sortie 2), avant toute mesure.
+chaque build au `--describe`, après son build : un nom que le système ne connaît pas, ou dont
+la valeur n'est pas un entier (`kern.ostype`, un texte), arrête le banc là (sortie 2), avant
+toute mesure. D2 elle-même ouvre le contrôle par la même lecture et refuse de même une valeur qui
+n'est pas un entier : le contrôle d'avant la mesure et la mesure jugent pareil.
 
 ### Partie E — allocateurs de comptage
 
