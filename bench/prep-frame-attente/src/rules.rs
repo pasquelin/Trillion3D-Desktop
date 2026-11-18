@@ -600,6 +600,15 @@ mod tests {
         Q_W1_LOADS.map(|l| load(l, series())).to_vec()
     }
 
+    /// A series of part B: its mean of every call and its mean of the lowest share, each less
+    /// the clock; the median is the lowest mean, the interquartile range 1 ns.
+    fn wake_series(wake: &str, waker: &str, conductor: &str, mean: f64, lowest: f64) -> Value {
+        json!({ "wake": wake, "waker": waker, "conductor": conductor,
+                "latency_ns": { "p99": 10_000.0 }, "waker_cost_mean_less_clock_ns": mean,
+                "waker_cost_lowest_mean_less_clock_ns": lowest,
+                "waker_cost_ns": { "p50": lowest, "iqr": 1.0 } })
+    }
+
     #[test]
     fn the_defaults_hold_every_deadline_of_the_rule() {
         let read =
@@ -737,9 +746,7 @@ mod tests {
     fn q_w3_reads_its_cost_gates_on_the_lowest_mean_not_the_mean() {
         // Awake, a mean of 90 ns that a few preemptions pull up, 30 ns without them.
         let s = |waker: &str, conductor: &str, mean: f64, lowest: f64| {
-            json!({ "wake": "B1", "waker": waker, "conductor": conductor,
-                    "latency_ns": { "p99": 10_000.0 }, "waker_cost_mean_less_clock_ns": mean,
-                    "waker_cost_lowest_mean_less_clock_ns": lowest })
+            wake_series("B1", waker, conductor, mean, lowest)
         };
         let b = |awake_lowest: f64| {
             json!({ "result": { "kept_percent": 99, "series": [
@@ -784,10 +791,7 @@ mod tests {
     #[test]
     fn q_w3_and_q_w4_read_part_b() {
         let s = |wake: &str, waker: &str, conductor: &str, cost: f64| {
-            json!({ "wake": wake, "waker": waker, "conductor": conductor,
-                    "latency_ns": { "p99": 10_000.0 }, "waker_cost_mean_less_clock_ns": cost,
-                    "waker_cost_lowest_mean_less_clock_ns": cost,
-                    "waker_cost_ns": { "p50": cost, "iqr": 1.0 } })
+            wake_series(wake, waker, conductor, cost, cost)
         };
         let b = |series: Vec<Value>| json!({ "result": { "clock_tick_ns": 41, "series": series }});
         let idle = vec![
@@ -807,15 +811,17 @@ mod tests {
         let read = q_w3(&b(idle.clone()));
         assert_eq!(read["holds"], Value::Null);
         assert_eq!(read["missing"].as_array().map(Vec::len), Some(2));
-        let w4 = q_w4(&b(idle.clone()));
+        let w4 = q_w4(&b(idle));
         assert_eq!(
             w4["comparisons"][0]["verdict_on_the_lowest_means"],
             json!("B1 cheaper")
         );
         // A few preempted calls pull B1's mean of every call above B2's: Q-W4 reads, as Q-W3
         // does, the mean of the lowest share, and B1 stays the cheaper.
-        let mut preempted = idle;
-        preempted[1]["waker_cost_mean_less_clock_ns"] = json!(900.0);
+        let preempted = vec![
+            wake_series("B1", "idle", "awake", 900.0, 40.0),
+            s("B2", "idle", "awake", 400.0),
+        ];
         let w4 = q_w4(&b(preempted));
         assert_eq!(
             w4["comparisons"][0]["verdict_on_the_lowest_means"],
