@@ -328,7 +328,7 @@ ce ne sont pas des réglages du banc. L'architecte lit ces chiffres avec la règ
   refusé s'il est dans le dépôt ou s'il y sera une fois ses dossiers manquants créés, et
   refusé s'il porte un `..` après un dossier qui n'existe pas encore, par le garde commun de
   `bench/shared` (`resolved`, `in_repository` : voir sa fiche, « Le dossier de travail hors du
-  dépôt ») ; le banc travaille dans le chemin résolu), marqué par un fichier `.prep-reglages-formats-run` : la copie
+  dépôt »). Le chemin contrôlé est celui du dossier du banc, `<dossier de travail>/t3dd-prep-reglages-formats`, celui qu'il crée : un lien de ce nom posé dans le dossier de travail ne mène pas dans le dépôt sans être vu ; le banc travaille dans ce chemin résolu, que le résultat écrit (`settings.scratch`)), marqué par un fichier `.prep-reglages-formats-run` : la copie
   du programme minimal, ses dossiers de build, et C3 dans les quatre formats. Elle l'efface à
   la fin, quelle que soit la fin du programme (en erreur comprise) ; un dossier `run-*` laissé
   par un lancement tué est effacé au lancement suivant (`removed_left_runs`), **seulement
@@ -388,7 +388,7 @@ donnés en second. Les valeurs effectives sont dans le résultat (`settings`, `b
 | `T3DD_PREP_REGLAGES_FORMATS_BUILD_SAMPLES` | 30 / 1 | builds gardés par ensemble de F5, à froid et en incrémental ; au moins 5 pour une mesure |
 | `T3DD_PREP_REGLAGES_FORMATS_BUILD_WARMUP` | 5 / 0 | tours de builds d'échauffement, non gardés |
 | `T3DD_PREP_REGLAGES_FORMATS_SEED` | 20261117 | graine des charges et des ordres |
-| `T3DD_PREP_REGLAGES_FORMATS_SCRATCH` | le dossier temporaire du système | dossier des builds de F5 et F6, dans son sous-dossier `t3dd-prep-reglages-formats` ; hors du dépôt |
+| `T3DD_PREP_REGLAGES_FORMATS_SCRATCH` | le dossier temporaire du système | dossier des builds de F5 et F6, dans son sous-dossier `t3dd-prep-reglages-formats` ; ce sous-dossier, résolu, hors du dépôt |
 | `T3DD_BENCH_*` | voir `bench/shared/README.md` | verrou, refus, pause, attente, relevés |
 
 Options de la commande : `--trial` (essai à blanc, voir `bench/shared/README.md` ; sans
