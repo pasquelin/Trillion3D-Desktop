@@ -374,7 +374,9 @@ retenues (question 11 (a)), dans l'ordre de la question :
 10 processus neufs par mode (`T3DD_PREP_MEMOIRE_A5_PROCESSES`), les relevés de A5 (empreinte,
 résident à 0, 10, 100 ms, 1 s, 1,5 s et 5 s ; `Reclaimable`, `Dirty`, `(Swapped)` avant
 l'allocation et au dernier instant), plus le coup de pouce : `nudge_at_ms` (quand il est parti,
-après la libération) et `nudge_us` (sa durée : allocation, écriture, libération).
+après la libération) et `nudge_us` (sa durée : allocation, écriture, libération ; elle compte aussi
+la purge que la libération du bloc déclenche, s'il y en a une : mimalloc purge pendant ses appels,
+il n'a pas de thread de fond).
 
 **A3 et A4 tournent aussi au délai à zéro**, face au délai par défaut : deux lancements par passe,
 les mêmes sauf la variable, `a3-a4` (défaut) et `a3-a4-purge-zero` (le processus reçoit
@@ -410,7 +412,7 @@ de A5 (`allocator_statistics`, dans les notes du cas).
 
 1. elle rend **au moins 90 %** de la mémoire libérée en empreinte **à 1,5 s**
    (`returned_share_footprint_at_1500ms`, médiane sur les processus) ;
-2. « réutilisable » se vérifie comme Q-A4, au dernier instant (5 s) : la hausse de `Reclaimable`
+2. « réutilisable » se vérifie comme Q-A4, au dernier instant (5 s par défaut) : la hausse de `Reclaimable`
    couvre au moins 90 % de G (ce qui a quitté l'empreinte en restant résident) ; **lecture du
    banc** : « sans objet » (G sous 10 % de la mémoire libérée : ce qui a quitté l'empreinte a
    quitté le résident aussi) ne retient pas la voie ; un relevé manquant laisse la règle
@@ -630,7 +632,7 @@ donne séparée par des virgules.
 
 | Réglage | Défaut | Rôle |
 |---------|--------|------|
-| `T3DD_PREP_MEMOIRE_COMPLEMENTS` | aucun : la première mesure, entière | compléments à mesurer, parmi `q-a2` et `q-a3-bis` (voir « Les deux compléments ») ; posé, les trois réglages suivants sont refusés |
+| `T3DD_PREP_MEMOIRE_COMPLEMENTS` | aucun : la première mesure, entière | compléments à mesurer, parmi `q-a2` et `q-a3-bis` (voir « Les deux compléments ») ; posé, `T3DD_PREP_MEMOIRE_VARIANTS`, `_PARTS` et `_A5_MODES` sont refusés |
 | `T3DD_PREP_MEMOIRE_OUTPUT` | `bench/resultats/P1/prep-memoire.json` ; avec des compléments, `bench/resultats/P1/prep-memoire-suite.json` | fichier du résultat d'une mesure, depuis la racine ; `--output` passe avant ; un essai sans `--output` écrit `trial.json` dans son dossier brut (`bench/shared/`) ; jamais par-dessus un fichier qui existe ; écrit `bench_settings.default_output` (le fichier d'une mesure sans `--output`, qui n'est pas celui d'un essai ni d'un `--output`) |
 | `T3DD_PREP_MEMOIRE_VARIANTS` | les huit | builds à construire et lancer |
 | `T3DD_PREP_MEMOIRE_PARTS` | toutes | parties (`A1`…`A6`, `B`, `C`, `D1`, `D2`, `E`, `F`, `G`) ; `A5` lance les processus neufs, qui relèvent A5 et A6 ; `A6` sans `A5`, des processus neufs qui ne relèvent que A6 ; une liste qu'aucun build choisi ne lance est refusée |
@@ -764,7 +766,7 @@ pression mémoire peut pousser le système à reprendre plus vite).
 | `reclaimable_gain_share_of_kept_resident_at_<t>ms` | part | A5 : (`Reclaimable` au dernier instant − avant l'allocation) ÷ G, G = empreinte rendue − résident rendu à cet instant ; `null` si G est sous 10 % de la mémoire libérée ou si un relevé a échoué, avec la raison dans les notes |
 | `q_a4.rows[].g_mib`, `reclaimable_rise_mib`, `covered_share_of_g`, `verdict` | Mio, Mio, part, — | Q-A4, mimalloc 3, par mode, statistiques sur les processus : G ; hausse de `Reclaimable` ; la part ci-dessus ; la règle de la demande appliquée aux médianes |
 | `release_ms` | ms | A5 : durée de la libération des blocs |
-| `nudge_at_ms`, `nudge_us` | ms, µs | A5, mode `nudge` : quand le coup de pouce est parti après la libération ; sa durée (allocation du bloc, une écriture, libération) |
+| `nudge_at_ms`, `nudge_us` | ms, µs | A5, mode `nudge` : quand le coup de pouce est parti après la libération ; sa durée (allocation du bloc, une écriture, libération, et la purge que cette libération déclenche) |
 | `first_small_allocation_us`, `first_large_allocation_us` | µs | A6 : première allocation de 16 octets, puis de 1 Mio (allocation et une écriture), faites par `main` |
 | `start_to_main_us` | µs | A6 : du lancement du processus (`proc_pidinfo`, à la µs) à l'entrée de `main` |
 | `footprint_at_main_mib`, `resident_at_main_mib`, `footprint_after_first_allocations_mib`, `resident_after_first_allocations_mib` | Mio | A6 |

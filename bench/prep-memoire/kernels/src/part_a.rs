@@ -463,7 +463,8 @@ impl Release {
 }
 
 /// The nudge of the mode `nudge`: one block of `bytes` allocated, written once (not filled),
-/// and freed. When it began after the release, and how long it took.
+/// and freed. When it began after the release, and how long it took: the purge its freeing sets
+/// off, if any, is in that time (mimalloc purges during its calls).
 fn nudge(bytes: usize, freed_at: Instant) -> (Duration, Duration) {
     let start = Instant::now();
     let mut block: Vec<u8> = Vec::with_capacity(bytes);
