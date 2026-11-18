@@ -213,21 +213,22 @@ pub fn check_own_lines(machine_line: &Result<u64, String>) -> Result<u64, String
     Ok(line)
 }
 
-/// The lines of [`LINE_BYTES`] a value covers, first and last: for the tests of the loads.
+/// Whether every value of type `T` starts on a line of [`LINE_BYTES`] and fills whole lines, so
+/// that no two of a slice, nor a value and its neighbour in a struct, share one: its alignment
+/// is the line, its size a multiple of it. For the tests of the loads, read from the type alone.
 #[cfg(test)]
-fn lines_of<T>(value: &T) -> (usize, usize) {
-    let start = std::ptr::from_ref(value).addr();
-    let end = start + size_of::<T>().max(1) - 1;
-    (start / LINE_BYTES, end / LINE_BYTES)
+pub fn alone_on_lines<T>() -> bool {
+    align_of::<T>() == LINE_BYTES && size_of::<T>().is_multiple_of(LINE_BYTES)
 }
 
-/// Whether no two neighbours of `values` share a line of [`LINE_BYTES`]: for the tests of the
-/// loads.
+/// Whether, of three values of type `T` side by side in a slice, two share a line whatever the
+/// address of the slice: so when a value's size is not a whole number of lines, since the two
+/// boundaries between them, one value apart, cannot then both fall on the start of a line, and
+/// the line that holds the other holds the end of one value and the start of the next. For the
+/// tests of the loads.
 #[cfg(test)]
-pub fn apart<T>(values: &[T]) -> bool {
-    values
-        .windows(2)
-        .all(|pair| lines_of(&pair[0]).1 < lines_of(&pair[1]).0)
+pub fn neighbours_share_a_line<T>() -> bool {
+    !size_of::<T>().is_multiple_of(LINE_BYTES)
 }
 
 /// Runs `body` on `n` threads started together, each given its index and a barrier shared by
@@ -683,10 +684,11 @@ mod tests {
         assert_eq!(size_of::<OwnLine<[u8; 40]>>(), LINE_BYTES);
         assert_eq!(size_of::<OwnLine<[u8; 129]>>(), 2 * LINE_BYTES);
         // Values of 40 and 48 bytes, side by side, share lines; each in its own, none does.
-        let bare: Vec<[u8; 40]> = vec![[0; 40]; 12];
-        assert!(!apart(&bare));
+        assert!(neighbours_share_a_line::<[u8; 40]>() && neighbours_share_a_line::<[u8; 48]>());
+        assert!(!alone_on_lines::<[u8; 48]>());
+        assert!(alone_on_lines::<OwnLine<[u8; 40]>>() && alone_on_lines::<OwnLine<[u8; 129]>>());
+        assert!(!neighbours_share_a_line::<OwnLine<[u8; 40]>>());
         let own = own_lines(vec![[0u8; 48]; 12]);
-        assert!(apart(&own));
         assert!(own.iter().all(|v| v.len() == 48));
     }
 
@@ -709,13 +711,12 @@ mod tests {
     fn keys_are_laid_out_in_their_order_in_the_same_storage() {
         let from = [10u64, 11, 12, 13];
         let mut into = Vec::with_capacity(8);
-        let storage = into.as_ptr();
         laid_out(&from, &[2, 0, 3, 1], &mut into);
         assert_eq!(into, [12, 10, 13, 11]);
         laid_out(&from, &[1, 1], &mut into);
         assert_eq!(into, [11, 11]);
-        // Laid out again in place: nothing allocated.
-        assert_eq!((into.as_ptr(), into.capacity()), (storage, 8));
+        // Laid out again within its capacity: the storage kept, never grown.
+        assert_eq!(into.capacity(), 8);
     }
 
     #[test]

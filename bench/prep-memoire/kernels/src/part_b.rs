@@ -628,7 +628,12 @@ impl ThreadOut {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::harness::{LINE_BYTES, apart};
+    use crate::harness::{alone_on_lines, neighbours_share_a_line};
+
+    /// Whether every value of `values`, by its type, sits alone on its lines.
+    fn alone<T>(_values: &[T]) -> bool {
+        alone_on_lines::<T>()
+    }
 
     const FRAMES: Frames = Frames {
         per_run: 4,
@@ -638,18 +643,20 @@ mod tests {
 
     #[test]
     fn no_two_threads_share_a_line() {
-        // The workers of the two witnesses, bare, share lines between threads (ME-2 of the
-        // audit); in their own lines, none does, nor what the threads write their timings in.
+        // The workers of the two witnesses, bare, share lines between threads (their `Vec`
+        // headers, 48 bytes a thread, side by side); in their own lines, none does, nor what
+        // the threads write their timings in.
         type Boxes = (Vec<Box<Obj<2>>>, Vec<Box<[u8]>>);
         type Kept = (Vec<Obj<2>>, Vec<u8>);
-        assert!(size_of::<Boxes>() < LINE_BYTES && size_of::<Kept>() < LINE_BYTES);
+        assert!(neighbours_share_a_line::<Boxes>() && neighbours_share_a_line::<Kept>());
+        assert!(neighbours_share_a_line::<ThreadOut>());
         let bare: Vec<Kept> = (0..8).map(|_| (Vec::new(), Vec::new())).collect();
-        assert!(!apart(&bare));
         let (workers, outs) = per_thread(bare, &FRAMES);
-        assert!(apart(&workers) && apart(&outs));
+        assert!(alone(&workers) && alone(&outs));
+        assert_eq!((workers.len(), outs.len()), (8, 8));
         let (workers, outs) =
             per_thread::<Boxes>((0..8).map(|_| Default::default()).collect(), &FRAMES);
-        assert!(apart(&workers) && apart(&outs));
+        assert!(alone(&workers) && alone(&outs));
     }
 
     #[test]

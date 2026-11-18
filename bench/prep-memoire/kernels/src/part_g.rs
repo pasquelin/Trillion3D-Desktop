@@ -413,7 +413,7 @@ fn gather(results: Vec<Side>) -> Outcome {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::harness::{LINE_BYTES, apart};
+    use crate::harness::{LINE_BYTES, alone_on_lines};
 
     fn window() -> Window {
         Window {
@@ -427,16 +427,25 @@ mod tests {
 
     #[test]
     fn no_two_writers_share_a_line() {
-        // Bare, three or more producers would share a line (ME-1 of the audit).
-        assert!(size_of::<Mutex<rtrb::Producer<Entry>>>() <= LINE_BYTES / 3);
+        // Bare, three producers with their locks fit in one line: side by side, they would share
+        // it, as every push writes the producer's cached position.
+        assert!(3 * size_of::<Mutex<rtrb::Producer<Entry>>>() <= LINE_BYTES);
         let (producers, consumers) = ring_ends(12, 8);
         assert_eq!((producers.len(), consumers.len()), (12, 12));
-        assert!(apart(&producers));
-        // The two counters the writers write, in both forms: each alone on its line.
-        let progress = Progress::default();
-        let line = |a: &AtomicUsize| std::ptr::from_ref(a).addr() / LINE_BYTES;
-        assert_ne!(line(&progress.done), line(&progress.warmed));
-        assert_eq!(size_of::<OwnLine<AtomicUsize>>(), LINE_BYTES);
+        // Each in its own lines, by its type: aligned to the line, a whole number of lines.
+        fn alone<T>(_values: &[T]) -> bool {
+            alone_on_lines::<T>()
+        }
+        assert!(alone(&producers));
+        // The two counters the writers write, in both forms: each alone on its line, one line
+        // apart in the struct that holds them.
+        assert!(alone_on_lines::<OwnLine<AtomicUsize>>() && alone_on_lines::<Progress>());
+        let (done, warmed) = (
+            std::mem::offset_of!(Progress, done),
+            std::mem::offset_of!(Progress, warmed),
+        );
+        assert!(done.abs_diff(warmed) >= LINE_BYTES);
+        assert_eq!(size_of::<Progress>(), 2 * LINE_BYTES);
     }
 
     #[test]
