@@ -305,7 +305,7 @@ impl<T: Copy> SegmentedStore<T> {
             // A column without chunks is one `Vec` already: nothing to arrange.
             (shift != t1::CONTIGUOUS_SHIFT).then_some(())?;
             // The rows of a segment are counted by a row of 32 bits (`Slot::row`), and their
-            // count, `1 << (shift + segment_shift)`, stays inside a `usize` of any width.
+            // count, `1 << (shift + segment_shift)`, stays inside a `usize` of 32 bits or more.
             (shift + segment_shift < u32::BITS).then_some(())?;
             let mut arranged = SegmentedColumn::new(shift, segment_shift, store.tracked);
             for chunk in &column.chunks {
