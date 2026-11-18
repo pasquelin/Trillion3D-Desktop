@@ -4,7 +4,7 @@
 |---|---|
 | **Chantier** | P1 |
 | **Statut** | SOUMIS |
-| **Date** | 2026-11-17 (seconde passe : DEC-105, contestations de l'agent qui conduit le chantier, accord avec `ecs.md`, `frame.md`, `reglages.md` ; reprise après la relecture de conformité de `13a337d` : classes ramenées à ce que `gdt-cpus` offre, affinité des threads critiques, installation d'un graphe sans verrou, débordement par poseur, réveils au repos, provenances, essais cités sans chiffre ; tour d'accord final : fin anticipée d'une exécution, enchaînement des nœuds exclusifs sur un même worker, deux graphes par piste, port de fin inscrit une fois, lot de service, forme des réglages, `prepare` et `install` ; les choix marqués `[à mesurer : …]` attendent le banc préparatoire `prep-ordonnanceur` ou le banc annoncé `bench/ordonnanceur` ; puis report des réponses du mainteneur du 2026-11-17 : questions 1 à 4 tranchées comme conseillé, DEC-108 ; 120 pas par seconde par défaut dans `frame.md`, DEC-116 ; ce qui a changé est listé au §13 ; le 2026-11-18, DEC-136 (tout est multijoueur par défaut) et sa précision par le mainteneur : rafales de resimulation, troisième graphe d'une piste qui prédit, beaucoup de pistes pour les canaux d'un serveur, travaux du réseau hors de la frame ; aucun mécanisme neuf, §3.22 nouvelle, table en tête du §13 ; puis, le même jour, la relecture de conformité de DEC-136 reprise : rôle `predicting`, file entre deux pistes nommée, état de l'art et techniques ; puis la quatrième relecture de conformité de DEC-136 reprise (marche liée réglée dans le conducteur, dans les deux sens) ; puis la cinquième relecture de conformité de DEC-136 reprise ; puis, le 2026-11-18, la **seconde passe d'amendement** : domaines de cache et de mémoire, cœurs inégaux sous Windows et Linux, conseil de performance, fin de nœud, minuteurs regroupés et travail de fond qui cède à l'énergie, fil « périphérique », classe temps réel du son, version GPU d'une tâche, table des chemins par plateforme (DEC-142, DEC-148, DEC-154, DEC-173, DEC-181, étude du son) ; §3.23 nouvelle, table en tête du §13) |
+| **Date** | 2026-11-17 (seconde passe : DEC-105, contestations de l'agent qui conduit le chantier, accord avec `ecs.md`, `frame.md`, `reglages.md` ; reprise après la relecture de conformité de `13a337d` : classes ramenées à ce que `gdt-cpus` offre, affinité des threads critiques, installation d'un graphe sans verrou, débordement par poseur, réveils au repos, provenances, essais cités sans chiffre ; tour d'accord final : fin anticipée d'une exécution, enchaînement des nœuds exclusifs sur un même worker, deux graphes par piste, port de fin inscrit une fois, lot de service, forme des réglages, `prepare` et `install` ; les choix marqués `[à mesurer : …]` attendent le banc préparatoire `prep-ordonnanceur` ou le banc annoncé `bench/ordonnanceur` ; puis report des réponses du mainteneur du 2026-11-17 : questions 1 à 4 tranchées comme conseillé, DEC-108 ; 120 pas par seconde par défaut dans `frame.md`, DEC-116 ; ce qui a changé est listé au §13 ; le 2026-11-18, DEC-136 (tout est multijoueur par défaut) et sa précision par le mainteneur : rafales de resimulation, troisième graphe d'une piste qui prédit, beaucoup de pistes pour les canaux d'un serveur, travaux du réseau hors de la frame ; aucun mécanisme neuf, §3.22 nouvelle, table en tête du §13 ; puis, le même jour, la relecture de conformité de DEC-136 reprise : rôle `predicting`, file entre deux pistes nommée, état de l'art et techniques ; puis la quatrième relecture de conformité de DEC-136 reprise (marche liée réglée dans le conducteur, dans les deux sens) ; puis la cinquième relecture de conformité de DEC-136 reprise ; puis, le 2026-11-18, la **seconde passe d'amendement** : domaines de cache et de mémoire, cœurs inégaux sous Windows et Linux, conseil de performance, fin de nœud, minuteurs regroupés et travail de fond qui cède à l'énergie, fil « périphérique », classe temps réel du son, version GPU d'une tâche, table des chemins par plateforme (DEC-142, DEC-148, DEC-154, DEC-173, DEC-181, étude du son) ; §3.23 nouvelle, table en tête du §13) ; 2026-11-18, troisième passe d'amendement : panique attrapée par système, cœur du son gardé, écriture de fond sans risque pour l'image, deux versions d'une tâche pour les effets (DEC-185, DEC-202, DEC-204) ; §3.24 nouvelle, table en tête du §13 |
 | **Specs d'entrée** | `docs/specs/core-taches-threads.md` (dont 6.9, topologie et classes de macOS, relue sur la machine) ; à connaître : `core-boucle-de-frame.md` (graphe d'une frame, pipelining), `core-memoire-conteneurs.md` (arènes de tâche) |
 | **Crates concernées** | `t3dd_topology` (couche 0), `t3dd_tasks` (couche 1) |
 | **Designs dont celui-ci dépend** | les six autres designs de P1, dans leur état aux commits suivants, avec les points qui touchent ce design : `core.md` `d740c20` (`prepare` et `install`, minuteur de la pression, journal réveillé par l'écrivain), `commandes.md` `1773564`, `ecs.md` `d26ac42` (§3.5, §3.8, §3.9, §3.12, §13 ; part de stockage, déplacements dans le plan, propagation étalonnée), `frame.md` `d740c20` (§3.4 à §3.10, §13 ; lot de service en six nœuds S1 à S6, port de fin), `reglages.md` `2b6b613` (§3.3, §3.6, §13 ; fait `cpu.occupied_units`, baisse de moyens appliquée tout de suite), `scene.md` `d26ac42` (§3.12, §13) ; les sept designs de P1 sont soumis ensemble, leur accord conduit par l'agent du chantier (tour de clôture) et vérifié par les relectures de conformité ; ce que ce design attend de chacun et ce qu'il leur répond : §13 |
@@ -1692,6 +1692,122 @@ textes d'exemple, et « conçu sans être mesuré ».
 | énergie et chaleur | **absent en P1** (mode d'alimentation effectif, P2) | kit, non vérifié | `sysfs` | **absent en P1** (P7) | `NSProcessInfo` | `NSProcessInfo` | kit, non vérifié | — | aucun arrêt du fond, dit | macOS mesuré |
 | attente d'un minuteur de service | millisecondes entières | non vérifié | futex | futex | sémaphore | sémaphore | kit, non vérifié | la page (P8b) | — | macOS mesuré |
 
+### 3.24 Troisième passe : panique attrapée par système, cœur du son, écriture de fond, effets (DEC-185, DEC-202, DEC-204)
+
+Sources : les études verrouillées de l'audio, des effets visuels et du code de jeu ; DEC-185, DEC-202,
+DEC-204 ; T-AUD-3, T-EFX-1, T-EFX-29, T-JEU-8, T-JEU-17, T-BUILD-1 amendé. P1 prévoit, il ne code pas
+les chantiers suivants.
+
+**1. Une panique dans un système est attrapée à la frontière du système (DEC-204, T-JEU-8).** Dans un
+jeu livré, un système fautif ne doit pas arrêter le jeu :
+- **où** : chaque exécution d'un lot d'un nœud de système (les nœuds que les modules déclarent par
+  `SystemDecl`, `ecs.md`) passe par `std::panic::catch_unwind`, en code sûr (`AssertUnwindSafe` autour
+  de l'appel : les données du monde ne sont touchées que par les emprunts du nœud, rendus par `Drop`
+  pendant le déroulement) ;
+- **ce qui se passe** : le lot rend « paniqué » au lieu de « fini » ; les lots du même nœud qui n'ont pas
+  commencé ne sont pas pris (plan nul), ceux qui tournent finissent ; le nœud est **fini** pour le
+  graphe, ses suivants tournent comme d'habitude. Ce que le système a déjà écrit au pas reste écrit
+  (rien n'est défait : le monde reste sûr, il peut être faux pour ce système). À partir du pas
+  suivant, le nœud est **suspendu** : son plan est nul, comme celui d'un module arrêté
+  (`stopped_module_node_plans_nothing`, §3.13). Le sujet `task.system_suspended` (système, module,
+  pas, message de la panique) est émis une fois, le journal l'écrit au niveau `error`, `task.status`
+  liste les systèmes suspendus, et `task.system.resume` en relance un (sur le poste ; sous la portée
+  `admin` dans un jeu livré). Le chemin de la panique peut allouer (le message en alloue déjà) : il
+  n'est pas le chemin chaud ;
+- **ce qui n'est pas suspendu** : les nœuds du gabarit du pas (`frame.md` §3.7 : nœuds 1, 2, 9, 10) et
+  les nœuds exclusifs du lot de service ne sont pas des systèmes du jeu ; une panique là arrête le
+  moteur dans l'ordre, avec son rapport (`engine.stopped_on_panic`) ;
+- **le réglage** `tasks.panic.on_system` (`suspend`, défaut ; `stop`, qui arrête le moteur dans l'ordre
+  à la première panique d'un système, pour un banc ou une intégration continue qui veut échouer net) ;
+- **le profil** : la récupération n'existe que si le binaire déroule. Le jeu livré est compilé avec le
+  profil `game-release` (`panic = "unwind"`, `workspace.md` §15.18) ; les outils et les bancs gardent
+  `panic = "abort"` (T-BUILD-1 amendé), où une panique arrête le processus, comme avant. La bibliothèque
+  de tests de Rust déroule toujours : les tests de ce point tournent dans tous les profils. Sous
+  WebAssembly, le profil `web-release` (`panic = "abort"`, `workspace.md` §15.18) ne déroule pas : la
+  panique arrête la page (chemin 2) ou le module de jeu (chemin 1), et c'est dit ; rien du moteur ne
+  dépend de la reprise, les erreurs restent des valeurs, la reprise n'est qu'un filet du jeu natif ;
+- **le multijoueur** : un système `predicted` ou d'autorité suspendu sur une seule machine fait
+  diverger ses mondes ; le contrôle d'empreintes de la paire le voit (`frame.md` §3.15) et le dit ; la
+  réponse du réseau (resynchroniser, quitter) est à P9 ;
+- **le coût** : aucun travail de plus sur le chemin heureux ; le prix est la taille de l'exécutable et
+  ce que le déroulement empêche d'optimiser. Le banc `prep-panne-systeme` mesure la taille, la vitesse
+  d'un graphe de systèmes et la durée de la récupération ; si le surcoût sort du bruit, le choix revient
+  au mainteneur avec la mesure (DEC-204, DEC-130).
+Tests : `panicking_system_is_suspended_others_run` (L3 : trois systèmes, l'un panique au pas 5 ; les
+deux autres tournent 100 pas, le sujet est émis une fois, les emprunts sont rendus),
+`panic_in_template_node_stops_in_order` (L3), `suspended_system_listed_and_resumed` (L5).
+
+**2. Le cœur du fil du son reste au son (T-AUD-3).** C'est déjà la règle du §3.23, point 7 : le fil
+`RealtimeAudio` occupe un cœur pendant la frame (`CoreOccupancy::DuringFrame`), et `plan_workers` ne
+prévoit aucun worker de frame sur ce cœur. Là où la plateforme laisse placer un thread (Linux,
+Windows : masque et affinité souple), le cœur gardé est retiré du masque des workers de frame ; là où
+elle ne le laisse pas (macOS, iOS, Android), seul le compte des workers de frame baisse d'un. Rien
+n'est gardé quand le module du son est absent : aucun fil de cette classe n'existe. Le dossier
+d'`unsafe` de la priorité temps réel est à P6b (`audio.md`, DEC-083) ; `audio_thread_priority` reste
+refusée (MPL-2.0, DEC-061). Test `audio_core_kept_free_of_frame_workers` (L1, sur topologies
+injectées : avec et sans placement).
+
+**3. L'écriture de fond ne touche jamais l'image (T-JEU-17, DEC-205).** Une écriture de sauvegarde
+(la photo de l'autorité, prise à la frontière du pas par `scene.md`, puis écrite par `persist`) est une
+**tâche déclarée bloquante** (`TaskFlags::BLOCKING`, §3.13) : seule la famille de service la prend, au
+plus `tasks.service.max_blocking` à la fois, jamais un worker de frame, et elle ne compte dans aucun
+budget de l'image. Rien de neuf : la règle existe ; la troisième passe la nomme pour la sauvegarde.
+**La bande de fond est `Deferred`** (§3.6) : elle sert les travaux de `JobPriority::Background` de
+`commandes.md` (import, cuisson, vignettes, indexation) et, par la famille de service, l'écriture des
+sauvegardes ; elle ne prend jamais une tranche d'une étape de frame. **Le lot qui la porte est
+`ordonnanceur-L2`** (les bandes et les files), qui porte aussi le cas « zéro fil de travail » (point 6) :
+`ecs-L5` en dépend, ainsi que `commandes-L8`, qui joue `background_job_on_real_band` sur la vraie
+bande (`commandes-L1` joue d'abord `background_job_never_takes_frame_time` avec une doublure de la bande).
+Test `blocking_write_never_runs_on_a_frame_worker` (L4).
+
+**4. L'éditeur et son interface : aucune classe de plus (étude `etude-editeur.md` §5, DEC-207).** L'étude
+demande une classe « éditeur / interface » à priorité propre, qui ne prenne jamais le temps de la frame
+du jeu. **Ce n'est pas la bande de fond** de la sauvegarde (point 3), et il n'y a pas besoin d'une
+bande de plus :
+- **le jeu ne tourne pas dans l'éditeur** : « Jouer » lance un processus enfant (DEC-207). L'éditeur et
+  le jeu ont chacun leur ordonnanceur ; aucun worker n'est partagé, donc aucune tâche de l'éditeur ne
+  peut prendre une tranche de la frame du jeu dans le même processus ;
+- **dans l'éditeur, son interface est sa frame** : elle passe par les bandes `Urgent` et `Frame` de
+  son propre graphe d'image (`frame.md` §3.17, point 8), et ses travaux longs (import, cuisson,
+  vignettes, indexation) par `Deferred`, annulables (§3.13) ;
+- **entre les deux processus**, c'est le système qui partage les cœurs : pendant que le jeu enfant
+  tourne au premier plan, l'éditeur pose sur ses propres workers de frame la classe
+  `tasks.editor.class_while_playing` (défaut `standard`, sous la classe `critical` du conducteur du jeu),
+  et la reprend à la fin du jeu. Le réglage n'a d'effet que dans l'hôte `editor`.
+Test `editor_lowers_its_class_while_child_plays` (L5, sur un hôte `editor` témoin qui reçoit le début
+et la fin d'un jeu enfant par commande). Coût dans un jeu : aucun, le réglage n'y est pas lu.
+
+**5. Les effets : deux versions d'une tâche et un budget à eux (T-EFX-1, T-EFX-29, DEC-173).** La
+simulation des effets est la tâche type de DEC-173 : son nœud déclare une version GPU (`gpu_variant`)
+et la version processeur à grille réduite, avec `Determinism::Free` (un effet est de la présentation,
+jamais de l'autorité, T-EFX-27). Son budget est celui d'une famille de la boucle,
+`frame.family.effects_sim.budget_permille` (`frame.md` §3.16, point 9), et son pas est l'horloge des
+effets (`frame.md` §3.17, point 3). Les effets de fond quand la carte graphique a du temps libre sont au
+répartiteur de P2. Rien ne s'ajoute à l'ordonnanceur ; rien ne coûte sans le module `effects`.
+
+**6. Les fils viennent d'un fournisseur ; zéro fil de travail est un cas normal (DEC-211, DEC-215,
+étude `etude-export-web.md` §6).** Pour le **chemin 2** de l'export web (notre moteur dans le
+navigateur, `export-web-webgpu.md`, P8b) et pour le module WebAssembly d'un jeu du **chemin 1** (par
+Trillion3D) s'il calcule, l'ordonnanceur ne crée plus ses threads lui-même : il les demande à un
+**fournisseur de fils** (`ThreadProvider`), choisi une fois au démarrage par la façade :
+- **natif** (`NativeThreads`) : `std::thread`, ce que fait le moteur aujourd'hui, inchangé ;
+- **aucun** (`NoThreads`) : **zéro fil de travail**. Le thread qui appelle (le conducteur, attaché en
+  `Participant`) est le seul participant : les graphes tournent sur lui, par tranches, et les tâches de
+  service passent entre deux images, sous le budget du lot de service. Une tâche déclarée bloquante y
+  est refusée (`task.blocking_without_worker`) : là où il n'y a pas de fil, il n'y a pas d'entrée-sortie
+  synchrone non plus (le stockage asynchrone de `reglages.md` et `scene.md`) ;
+- **réserve de Workers du navigateur** (P8b) : des fils qui partagent la mémoire quand la page est
+  isolée ; la variante à un seul fil de DEC-211 prend `NoThreads`.
+**Le fil principal du navigateur n'attend jamais** : `Atomics.wait` y est interdit. Le fournisseur dit
+si le fil appelant peut attendre (`caller_may_block`) ; s'il ne le peut pas, aucune attente bloquante
+n'y est faite : une attente coopérative exécute des tâches ou rend « pas encore » à l'hôte, et le
+conducteur n'y dort jamais (la boucle est conduite par l'hôte, `frame.md` §3.17, point 9). Les réglages
+`tasks.frame_workers` et `tasks.service_workers` admettent **0** (le seul appelant). Tests
+`zero_worker_threads_run_everything_on_caller` (L2 : les graphes de frame et de service, un double de
+l'attente qui compte les attentes bloquantes, toutes à zéro) et `caller_that_may_not_block_never_waits`
+(L2). **Coût pour un jeu natif** : aucun ; le fournisseur natif fait ce que faisait l'ordonnanceur, et il
+n'est appelé qu'à la création d'un fil, jamais sur le chemin d'une tâche.
+
 ## 4. API publique
 
 Esquisses. Les seuls génériques publics sont des conteneurs (`WorkerLocal<T>`,
@@ -1837,6 +1953,16 @@ pub trait RunInput: Send + 'static { fn as_any_mut(&mut self) -> &mut dyn core::
 pub trait CompletionPort: Send + Sync { fn finish(&self, input: Box<dyn RunInput>, report: &RunReport, outcome: RunOutcome); }
 pub struct RunReport { /* fixed size, reused: nodes run and skipped, steps, batches, overruns, version_base_end, per-node times if enabled */ }
 pub enum RunOutcome { Done, Ended { node: &'static str, steps_completed: u32 }, Failed { node: &'static str, code: ErrorCode } }
+// third pass (DEC-204, §3.24): a system lot that panics returns Panicked; its node is suspended from the next step
+pub enum LotOutcome { Done, Panicked }
+// third pass (DEC-211, DEC-215, §3.24 point 6): threads come from a provider chosen once by the facade
+pub trait ThreadProvider: Send + Sync {
+    fn spawn(&self, name: &str, body: Box<dyn FnOnce() + Send>) -> Result<(), TaskError>;   // NativeThreads: std::thread; NoThreads: refused
+    fn max_threads(&self) -> u32;  fn caller_may_block(&self) -> bool;  // false on the browser main thread: no blocking wait ever
+}
+pub struct NativeThreads;  pub struct NoThreads;
+pub enum PanicPolicy { Suspend, Stop }                                 // tasks.panic.on_system
+pub struct SuspendedSystem { pub node: NodeId, pub module: ModuleName, pub step: TickIndex }   // listed by task.status; task.system.resume
 pub struct TaskTraits { pub blocking: bool, pub family: Option<Family> }  // family: Some(Frame) = taken only by frame workers, between runs (§3.13)
 pub struct DedicatedSpec { pub name: &'static str, pub class: ThreadClass, pub stack_bytes: usize, pub occupancy: CoreOccupancy }
 // second pass (§3.23)
@@ -2024,6 +2150,13 @@ Défauts locaux relevés par la spec :
 | `T-ANI-15` tâche « lot de personnages » avec version GPU déclarée | MUST | oui (la déclaration) | `gpu_variant` et `Determinism` d'un nœud (DEC-173, §3.23, point 10) ; le budget de l'animation : `frame.md` §3.16, point 9 | test de forme ; `prep-anim-budget` (P6b) |
 | `T-FILM-1` source d'horloge extérieure | MUST | oui (son thread) | `DedicatedRole::Peripheral { clock }` (§3.23, point 6) ; la source et la boucle : `frame.md` §3.16, point 3 | test |
 | `T-CPU-24` minuteurs regroupés, fond qui cède à l'énergie | SHOULD | oui | tolérance par minuteur, marge de minuterie sous Linux, pause de `Deferred` (§3.23, point 5) | test ; banc « repos » |
+| `T-WEB-3` fils fournis, zéro fil de travail ; `T-WEB-7` rien ne bloque le fil principal du navigateur (troisième passe, chemins 1 et 2, DEC-211, DEC-215) | MUST | oui | `ThreadProvider` (`NativeThreads`, `NoThreads`, Workers en P8b) ; réglages à 0 (§3.24, point 6) | `zero_worker_threads_run_everything_on_caller`, `caller_that_may_not_block_never_waits` |
+| `T-NON-63` une attente bloquante sur le fil principal du navigateur (troisième passe) | à ne pas faire | tenu | `caller_may_block` faux : aucune attente bloquante, l'attente coopérative rend « pas encore » (§3.24, point 6) | `caller_that_may_not_block_never_waits` |
+| `T-JEU-8` panique attrapée par système, jeu qui continue (troisième passe, DEC-204) | MUST | oui | `catch_unwind` à la frontière de chaque lot de système, nœud suspendu, sujet et commande (§3.24, point 1) ; profil `game-release` : `workspace.md` §15.18 | `panicking_system_is_suspended_others_run` ; `prep-panne-systeme` |
+| `T-AUD-3` classe temps réel déclarée par le son, son cœur gardé (troisième passe) | MUST | oui (la place) | `RealtimeAudio` refusée visiblement en P1 (§3.23, point 7) ; aucun worker de frame sur son cœur (§3.24, point 2) ; le dossier d'`unsafe` : P6b | `audio_core_kept_free_of_frame_workers` |
+| `T-JEU-17` écriture de sauvegarde en fond, hors du chemin de l'image (troisième passe) | MUST | oui (la règle) | tâche déclarée bloquante, famille de service seulement (§3.24, point 3) ; la photo et le format : `scene.md` | `blocking_write_never_runs_on_a_frame_worker` ; `prep-sauvegarde-fond` |
+| `T-EFX-1`, `T-EFX-29` deux versions d'une tâche d'effets, budget à elles (troisième passe) | MUST, SHOULD | oui (la déclaration) | `gpu_variant` avec `Determinism::Free` ; budget de famille de `frame.md` (§3.24, point 5) ; le répartiteur : P2 | `gpu_variant_declared_never_chosen_in_p1` |
+| étude de l'éditeur (DEC-207) : interface de l'éditeur sans prendre la frame du jeu ; aucune ligne T-EDI ne vise l'ordonnanceur (troisième passe) | décision (DEC-207) | oui | processus à part, bandes de son propre graphe, `tasks.editor.class_while_playing` (§3.24, point 4) | `editor_lowers_its_class_while_child_plays` |
 | `T-NON-11` ne pas changer Chase–Lev, la plage coupée ; ni fibres, ni files à blocs, ni battement par thread ; aucune fonction absente parce qu'une machine ne la porte pas | à ne pas faire | tenu | les bancs `prep-ordonnanceur` C et D élargis (BWoS, `forte`, `bevy_tasks`) le confirment ou non (§12) | à mesurer |
 | DEC-173 : une tâche peut déclarer une version GPU | — | oui, déclarée | `gpu_variant` et `determinism`, refus sur un nœud au déterminisme exigé (§3.23, point 8) | test |
 
@@ -2060,12 +2193,13 @@ l'ordonnanceur natif n'a pas d'équivalent dans le moteur web à l'export (ci-de
 
 ### Export web
 
-| Fonction du système | À l'export web | Ce que fait l'export |
-|---------------------|:---:|----------------------|
-| Graphe de frame | réduite | les systèmes de la logique de jeu compilée en WebAssembly (DEC-041) s'exécutent dans l'ordre du graphe compilé, à la façon que `export-web.md` choisira (un seul fil, ou les workers du navigateur) ; l'ordre de déclaration garantit les mêmes résultats |
-| Topologie, classes de threads | perdue | le navigateur décide ; l'export ne porte rien de `t3dd_topology` |
-| Travaux de fond, minuteurs | réduite | portés par ce que l'export choisit côté page ; signalé dans le rapport d'export |
-| Rafales, plusieurs pistes pour des canaux (DEC-136) | perdue | la page n'a qu'une piste et pas de resimulation |
+| Fonction du système | Chemin 1 : par Trillion3D (DEC-215, principal) | Chemin 2 : notre moteur avec WebGPU (DEC-215, P8b) | Ce que fait l'export |
+|---------------------|:---:|:---:|----------------------|
+| Graphe de frame | réduite | gardée | chemin 1 : les systèmes de la logique de jeu compilée en WebAssembly (DEC-041) s'exécutent dans l'ordre du graphe compilé, sans fil à eux (`NoThreads`, T-WEB-3) ; chemin 2 : le même ordonnanceur, sur le fournisseur de fils de la page (§3.24 point 6) |
+| Fils de travail | aucun | zéro, ou une réserve de Workers | `ThreadProvider` : `NoThreads` au chemin 1 et dans la variante à un seul fil ; la réserve de Workers quand la page est isolée (DEC-211) ; le fil principal n'attend jamais (T-WEB-7) |
+| Topologie, classes de threads | perdue | réduite | chemin 1 : rien de `t3dd_topology` ; chemin 2 : le nombre de fils que donne la page (`navigator.hardwareConcurrency`, P8b), sans classes ni placement |
+| Travaux de fond, minuteurs | réduite | gardée, réduite | chemin 1 : portés par ce que l'export choisit côté page ; chemin 2 : la bande `Deferred` sur les Workers, ou entre deux images à zéro fil ; signalé dans le rapport d'export |
+| Rafales, plusieurs pistes pour des canaux (DEC-136) | perdue | réduite | chemin 1 : la page n'a qu'une piste et pas de resimulation ; chemin 2 : décidé par `export-web-webgpu.md` |
 
 ## 9. Surface de commande
 
@@ -2075,7 +2209,7 @@ proposée en §13). Toutes rendent l'enveloppe `t3dd.result.v1`.
 
 | Commande ou requête | Classe | Arguments | Résultat | Effet | Événements émis |
 |---------------------|:---:|-----------|----------|-------|-----------------|
-| `task.status` | `observe` | — | familles, participants actifs et endormis, tâches par bande, débordements, dépassements de budget, attentes bloquantes, réserve de tâches occupée ; si `tasks.node_timing` est coupé, le dit ; seconde passe : état de la session de conseil (absente, active, refusée), travail de fond en pause pour l'énergie et pourquoi | aucun ; lecture sans verrou | — |
+| `task.status` | `observe` | — | troisième passe : les systèmes suspendus après une panique (§3.24) ; familles, participants actifs et endormis, tâches par bande, débordements, dépassements de budget, attentes bloquantes, réserve de tâches occupée ; si `tasks.node_timing` est coupé, le dit ; seconde passe : état de la session de conseil (absente, active, refusée), travail de fond en pause pour l'énergie et pourquoi | aucun ; lecture sans verrou | — |
 | `task.topology.get` | `observe` | — | niveaux, capacités quand connues, unités permises et maximum par niveau, quota, masque, caches, ligne, page, état d'énergie, **source** (`read`, `given`) ; seconde passe : domaines de cache et nœuds mémoire, maillon de la chaîne de capacité qui a servi, faits absents et leur raison (unités allouées ailleurs, énergie) ; **la règle des nombres de workers, ses paramètres et les nombres qu'elle donne** (EX-12) | aucun : rend la topologie lue à la dernière relecture | — |
 | `task.topology.reread` | `control` | `dry_run` | ce qui a changé, et les nombres de workers que la règle en tirerait | relit le système tout de suite (tâche de service), pousse les faits changés au registre ; les nombres de workers peuvent changer | `task.topology.changed`, `task.workers.changed` |
 | `task.topology.plan` | `observe` | une description de topologie (`TopologyDescription`), `occupying` | ce que la règle donnerait sur cette machine (frame, service, bloquantes) : pour qu'un auteur ou un agent voie à l'avance le comportement sur une autre machine | aucun (fonction pure) | — |
@@ -2083,11 +2217,12 @@ proposée en §13). Toutes rendent l'enveloppe `t3dd.result.v1`.
 | `task.thread.list` | `observe` | — | tous les threads créés ou attachés par l'ordonnanceur : nom, rôle, classe demandée, classe relue, état (`ok`, `refused`), pile, occupation déclarée (§3.19) ; seconde passe : rôle (`Service`, `Peripheral`, horloge ou non), repli pris pour une classe refusée et sa raison (`RealtimeAudio`) | aucun | — |
 | `task.graph.list` | `observe` | — | emplacements de graphes : nom, version, nombre de nœuds, exécution en cours | aucun | — |
 | `task.graph.get` | `observe` | `slot` | nœuds (nom, module, sorte, bande, rang, accès, plan de la dernière exécution, durée et dépassements de budget si `tasks.node_timing`), arêtes, racines, barrières ; seconde passe : version GPU déclarée et déterminisme exigé de chaque nœud | aucun | — |
+| `task.system.resume` (troisième passe, DEC-204) | `control` | `system`, `dry_run` | le système relancé, ou `task.system_not_suspended` | relance un système suspendu après une panique au pas suivant ; portée `admin` dans un jeu livré | `task.system_resumed` |
 | `task.lane.list` | `observe` | — | voies : nom, places, éléments en attente, tête bloquée par un prérequis | aucun | — |
 | `task.timer.list` | `observe` | — | minuteurs armés : module, tâche, prochaine échéance | aucun | — |
 | `task.counter.clear` | `control` | `dry_run` | compteurs remis à zéro | remet les compteurs de base à zéro | — |
 | `task.probe.status` | `observe` | — | sonde d'allocation compilée ou non ; tâches fautives et nombre d'allocations (build de test) | aucun | — |
-| — sujets | — | `event.subscribe` | — | — | `task.thread.class_refused`, `task.topology.changed`, `task.workers.changed` (nombres appliqués, avec leur cause), `task.overflowed`, `task.batch_overran` et `task.step_overran` (nom du nœud ou du travail, durée, budget ; au plus un par nom et par `tasks.overflow_report_interval_ms`), `task.access_conflict` (deux noms), `task.run.failed` (nœud, code), `task.graph.installed` |
+| — sujets | — | `event.subscribe` | — | — | troisième passe : `task.system_suspended` (système, module, pas, message), `task.system_resumed` ; `task.thread.class_refused`, `task.topology.changed`, `task.workers.changed` (nombres appliqués, avec leur cause), `task.overflowed`, `task.batch_overran` et `task.step_overran` (nom du nœud ou du travail, durée, budget ; au plus un par nom et par `tasks.overflow_report_interval_ms`), `task.access_conflict` (deux noms), `task.run.failed` (nœud, code), `task.graph.installed` |
 
 Les réglages `tasks.*` se lisent et s'écrivent par `setting.get` et `setting.set`
 (`reglages.md`). Les travaux de fond se pilotent par `job.*` (`commandes.md`), les systèmes
@@ -2122,8 +2257,8 @@ mention.
 
 | Réglage | Type | Défaut | `machine = none` (raison) ou `derived(…)` | Bornes | Unité | Sources | Prise d'effet | Valeur par niveau de rendu |
 |---------|------|--------|-------------------------------------------|--------|-------|---------|:---:|----------------------------|
-| `tasks.frame_workers` | entier ou `auto` | `auto` | `derived(frame_workers_rule, reads = [cpu.levels, cpu.allowed_units, cpu.quota, cpu.occupied_units])` : `f` de §3.3, avec ses constantes de règle | 1 à `tasks.max_participants` − 1 | workers | P, Pl, U, S | immédiat (§3.15) | — |
-| `tasks.service_workers` | entier ou `auto` | `auto` | `derived(service_workers_rule, reads = [cpu.levels, cpu.allowed_units, cpu.quota, cpu.occupied_units])` : `s` de §3.3 | 1 à `tasks.max_participants` − 1 | workers | P, Pl, S | immédiat | — |
+| `tasks.frame_workers` | entier ou `auto` | `auto` | `derived(frame_workers_rule, reads = [cpu.levels, cpu.allowed_units, cpu.quota, cpu.occupied_units])` : `f` de §3.3, avec ses constantes de règle | 0 à `tasks.max_participants` − 1 (0 : le seul appelant, §3.24 point 6) | workers | P, Pl, U, S | immédiat (§3.15) | — |
+| `tasks.service_workers` | entier ou `auto` | `auto` | `derived(service_workers_rule, reads = [cpu.levels, cpu.allowed_units, cpu.quota, cpu.occupied_units])` : `s` de §3.3 | 0 à `tasks.max_participants` − 1 (0 : le service passe sur l'appelant entre deux images) | workers | P, Pl, S | immédiat | — |
 | `tasks.service.max_blocking` | entier ou `auto` | `auto` | `derived(blocking_rule, reads = [cpu.levels, cpu.allowed_units, cpu.quota, cpu.occupied_units])` : max(1, ⌊s × `BLOCKING_SHARE`⌋) (§3.3) | 1 à 4 096 | tâches | P, Pl | immédiat | — |
 | `tasks.max_participants` | entier ou `auto` | `auto` | `derived(participants_max_rule, reads = [cpu.levels])` : la somme des `max` des niveaux, en fils matériels (la borne haute des deux façons de compter), unités à vie du processus (§3.15) ; les places des threads attachés s'y ajoutent. Les tests à 64 et 256 participants donnent une machine de cette taille par `settings.facts_override` (§3.21) : ce défaut, et les nombres de workers, suivent | 2 à 4 096 | participants | P, Pl, S | démarrage | — |
 | `tasks.global_queue_slots` | entier ou `auto` | `auto` | `derived(global_queue_rule, reads = [cpu.levels])` : `GLOBAL_SLOTS_PER_PARTICIPANT` (16) par participant possible, au moins `GLOBAL_SLOTS_MIN` (1 024) ; constantes de règle (tableau « Constantes ») | 64 à 2²⁰ | emplacements | P | démarrage | — |
@@ -2181,6 +2316,8 @@ mention.
 | `tasks.background.pause_at_thermal` (seconde passe) | choix : `warm`, `hot`, `overheat` | `hot` | `machine = none` : notre échelle, où chaque plateforme range ses niveaux (§3.23, point 5 : table de correspondance) ; au niveau `hot`, le système bride déjà, et le fond cède avant que l'image n'en souffre | — | — | P, Pl | immédiat | — |
 | `tasks.dedicated_class.peripheral` (seconde passe) | choix | `prompt` | `machine = none` : un appareil qui attend une réponse (`core.md` §3.13) | — | — | P | création du thread | — |
 | `tasks.dedicated_class.peripheral_clock` (seconde passe) | choix | `critical` | `machine = none` : une horloge extérieure qui dirige la boucle ; son retard retarde chaque image (`frame.md` §3.16) | — | — | P | création du thread | — |
+| `tasks.editor.class_while_playing` (troisième passe, étude de l'éditeur) | choix : `prompt`, `standard`, `economy` | `standard` | `machine = none` : sous la classe `critical` du conducteur du jeu enfant, au-dessus du fond ; l'éditeur reste vif sans prendre de cœur au jeu ; lu dans l'hôte `editor` seulement ; `only_in = development` (absent d'un jeu préparé) | — | — | P, U | au début et à la fin d'un jeu enfant | — |
+| `tasks.panic.on_system` (troisième passe, DEC-204) | choix : `suspend`, `stop` | `suspend` | `machine = none` : DEC-204, le système fautif est suspendu et le jeu continue ; `stop` pour un banc ou une intégration qui veut échouer net ; sans effet dans un binaire compilé avec `panic = "abort"` (§3.24) | — | — | P, S | au pas suivant | — |
 | `tasks.realtime_audio_fallback_class` (seconde passe) | choix : `critical`, `fixed_realtime` | `critical` | `machine = none` : la classe la plus haute qui reste dans les classes du système (DEC-108) ; `fixed_realtime` seulement si l'auteur le choisit | — | — | P, Pl | création du thread | — |
 | `tasks.test.shuffle_seed` | entier ou vide | vide | `machine = none` : développement et tests seulement ; ordre des nœuds prêts et des lots mélangé à cette graine (§3.7) | 64 bits | — | S | immédiat | — |
 
@@ -2470,8 +2607,29 @@ le démarrage de l'ordonnanceur, l'attache du conducteur, l'exécution des graph
 | profils de cœurs (T-CPU-22) | `bench/ordonnanceur` réglé à 2, 4 et tous les cœurs | `ordonnanceur-L6` | publiés |
 | barre de D et files élargies (T-NON-11) | `forte` et `bevy_tasks` ajoutés à `rayon` et `chili` ; file à blocs contre Chase–Lev contre `crossbeam-deque`, sur peu de tâches et sur des millions | **B2 et B3, compléments de `prep-ordonnanceur` D et C** (fiche `docs/plan/P1-bancs-preparatoires/ordonnanceur.md`) ; **sans file à blocs publiée et admissible, C4 et C5 attendent `bench/ordonnanceur`** et le complément publie les autres formes (recommandation de la fiche, retenue) ; **`forte` épinglé à `=1.0.0-beta.2`**, la dernière publiée (2026-11-02, API de crates.io lue le 2026-11-18), la même que celle que ce design a lue ; l'auteur du banc signale une version plus récente | dans le bruit sur la charge réelle : Chase–Lev reste (DEC-130) |
 | domaines, mesurés | vol par domaine contre vol au hasard, deux complexes ou deux sockets | `bench/ordonnanceur`, partie « domaines » (B5) | conçue, non mesurée : aucune machine |
+| panique d'un système (troisième passe, DEC-204) | trois systèmes, l'un panique au pas 5 ; puis une panique dans un nœud du gabarit | `panicking_system_is_suspended_others_run`, `panic_in_template_node_stops_in_order` (`ordonnanceur-L3`) ; `suspended_system_listed_and_resumed` (`ordonnanceur-L5`) ; banc `prep-panne-systeme` (taille, vitesse d'un graphe, durée de la récupération) | les autres tournent 100 pas ; sujet émis une fois ; emprunts rendus ; arrêt dans l'ordre pour le gabarit ; surcoût dans le bruit, sinon au mainteneur |
+| cœur du son gardé (troisième passe) | topologies injectées avec et sans placement, un fil `RealtimeAudio` attaché | `audio_core_kept_free_of_frame_workers` (`ordonnanceur-L1`) | aucun worker de frame sur son cœur là où l'on place ; un worker de moins ailleurs |
+| écriture de fond (troisième passe) | une tâche bloquante soumise pendant 1 000 pas | `blocking_write_never_runs_on_a_frame_worker` (`ordonnanceur-L4`) | jamais prise par un worker de frame |
+| zéro fil de travail (troisième passe, DEC-211, DEC-215) | `NoThreads`, `tasks.frame_workers = 0`, `tasks.service_workers = 0` ; un graphe de frame et un lot de service ; puis un appelant qui ne peut pas attendre | `zero_worker_threads_run_everything_on_caller`, `caller_that_may_not_block_never_waits` (`ordonnanceur-L2`) | tout tourne sur l'appelant ; zéro attente bloquante ; une tâche bloquante refusée |
+| classe de l'éditeur pendant un jeu enfant (troisième passe) | hôte `editor` témoin, début puis fin d'un jeu enfant | `editor_lowers_its_class_while_child_plays` (`ordonnanceur-L5`) | classe posée puis reprise, relue ; aucun effet hors de l'hôte `editor` |
 
 ## 13. Écarts, risques, questions ouvertes
+
+### Troisième passe d'amendement (2026-11-18) : ce qui a changé, et où
+
+Sources : les études verrouillées de l'audio, des effets visuels et du code de jeu (DEC-185, DEC-202,
+DEC-204), et l'étude de l'éditeur (DEC-207) ; T-AUD-3, T-EFX-1, T-EFX-29, T-JEU-8, T-JEU-17, T-BUILD-1 amendé. Le design reste `SOUMIS`.
+
+| Écart ou décision | Où | Ce qui change | Test ou banc qui le tient |
+|-------------------|----|---------------|---------------------------|
+| DEC-204, T-JEU-8 : panique attrapée par système | §3.24 point 1, §4, §9 ; L3, L5 | `catch_unwind` par lot de système ; nœud suspendu au pas suivant ; `task.system_suspended`, `task.system.resume`, `tasks.panic.on_system` ; panique d'un nœud du gabarit : arrêt dans l'ordre | `panicking_system_is_suspended_others_run`, `panic_in_template_node_stops_in_order`, `suspended_system_listed_and_resumed` ; `prep-panne-systeme` |
+| T-BUILD-1 amendé : `unwind` pour le jeu livré, `abort` pour les outils et les bancs | §3.24 point 1 ; `workspace.md` §15.18 | profil `game-release` | `prep-panne-systeme` |
+| T-AUD-3 : cœur du fil du son gardé | §3.23 point 7, §3.24 point 2 ; L1 | le cœur retiré du masque des workers de frame là où l'on place | `audio_core_kept_free_of_frame_workers` |
+| T-JEU-17 : écriture de sauvegarde en fond ; la bande de fond `Deferred` sert `JobPriority::Background` (demande de `commandes.md`) | §3.24 point 3 ; L2, L4 | rien de neuf : la règle des tâches bloquantes, nommée ; le lot de la bande de fond et du « zéro fil » est `ordonnanceur-L2` | `blocking_write_never_runs_on_a_frame_worker` |
+| T-EFX-1, T-EFX-29 : deux versions d'une tâche d'effets, budget à elles | §3.24 point 5 | rien de neuf : `gpu_variant` et le budget de famille de `frame.md` | `gpu_variant_declared_never_chosen_in_p1` |
+| étude de l'éditeur (DEC-207) : une classe « éditeur / interface » | §3.24 point 4, §9 ; L5 | pas de bande de plus, ce n'est pas la bande de fond : processus à part ; `tasks.editor.class_while_playing` | `editor_lowers_its_class_while_child_plays` |
+| DEC-211, DEC-215 : fournisseur de fils, zéro fil de travail, fil principal du navigateur sans attente | §3.24 point 6, §4, §9 ; L2 | `ThreadProvider` ; `tasks.frame_workers` et `tasks.service_workers` à partir de 0 ; `task.blocking_without_worker` ; coût natif nul | `zero_worker_threads_run_everything_on_caller`, `caller_that_may_not_block_never_waits` |
+| remarque de la contre-relecture : `ordonnanceur-L6` attend les réponses de `prep-ordonnanceur` D | §14 | colonne « Dépend de » | — |
 
 ### Seconde passe d'amendement (2026-11-18) : ce qui a changé, et où
 
@@ -3006,12 +3164,12 @@ vidage des modules se fait dans un **nœud exclusif**, qui a l'entrée en `&mut`
 | Lot | Contenu | Fichiers possédés | Dépend de | Critère de fin |
 |-----|---------|-------------------|-----------|----------------|
 | `ordonnanceur-L0` manifestes | les manifestes des deux crates, avec toutes les dépendances de tous les lots, prises par `workspace = true` : `gdt-cpus` 0.2606.1, `objc2` 0.6.5, `objc2-foundation` 0.3.2, `atomic_refcell` 0.1.14 (qu'`ecs.md` reprend), avec les options de §10, et `loom`, `crossbeam-queue`, `sysctl`, `allocation-counter`. **Aucune écriture dans `[workspace.dependencies]`** : la section « Scheduler » tombe ; les quatre clés de ce design (aux versions et options de §10) sont écrites par la passe `core-L0b` de `core.md`, une seule fois chacune, après les sept validations ; `loom`, `crossbeam-queue`, `sysctl`, `allocation-counter` par `core-L0` (`docs/plan/P1-lots.md`, point 13) ; seconde passe : `rustix` (Linux, option `thread`), clé écrite par `core-L0b` | `crates/t3dd_topology/Cargo.toml` ; `crates/t3dd_tasks/Cargo.toml` | `ordonnanceur.md` validé ; `core-L0` ; `core-L0b` (clés déclarées) ; `core-L4`, `core-L5` (le manifeste de `t3dd_tasks` nomme `t3dd_collections` et `t3dd_journal`, et une crate naît entière dans son lot, manifeste compris, `docs/plan/P1-lots.md` point 26) ; fait par l'agent qui conduit le chantier ou un implémenteur | `tools/check.sh` passe ; `cargo deny` passe |
-| `ordonnanceur-L1` topologie | `read_topology` (unités permises, quota, masque, capacités, maximum), `from_description`, `plan_workers`, `read_energy_state`, `ThreadClass`, `apply_class_to_current_thread`, `current_thread_class` ; macOS mesuré, Linux et Windows compilés ; **seconde passe (§3.23)** : domaines de cache et nœuds mémoire, affectation des workers aux domaines, chaîne de capacité sous Linux, faits absents gardés dans la topologie (`absent_facts_are_recorded`), classe `RealtimeAudio` et son refus (`realtime_audio_class_refused_with_reason`) , Android sans affinité, 30 topologies injectées ; leurs tests par les commandes (`absent_facts_are_reported`, `realtime_audio_refusal_is_visible`) vont à L5 | `crates/t3dd_topology/src/**`, `crates/t3dd_topology/tests/**` | `ordonnanceur-L0` ; `core-L1` (`t3dd_base`) ; réponses de `prep-ordonnanceur` A et E | test de la règle sur la table de §3.3 et sur topologies tirées au hasard ; « classe relue » ; relevé de la machine identique à §3.3 ; seconde passe : `plan_workers_assigns_domains`, `domains_read_from_sample_sysfs`, `capacity_fallback_chain_on_sample_sysfs`, `absent_facts_are_recorded`, `realtime_audio_class_refused_with_reason` |
-| `ordonnanceur-L2` noyau d'exécution | file fixe, files globales, masques, participants, ordre de prise, vol, sommeil et réveil, étalonnage de la rotation, gardien du temps, tâches à charge fixe et en boîte, threads attachés et dédiés (occupation déclarée), arène de tâche, `WorkerLocal`, compteurs, familles qui suivent la topologie (§3.15), budgets de lot et de pas ; `lib.rs` déclare tous les modules de la crate, et crée vides les fichiers des lots `ordonnanceur-L3` à `L5`, qui leur appartiennent ensuite ; **seconde passe (§3.23)** : domaine par participant et vol « domaine d'abord », `PerfHintSink` (vide), règle de fin de nœud, `DedicatedRole::Peripheral`, `AttachedThread::set_timer_slack` (demandé par `frame.md` §3.16) | `crates/t3dd_tasks/src/lib.rs`, `src/queue/**`, `src/participant/**`, `src/sleep.rs`, `src/threads.rs`, `src/fixed.rs`, `src/local.rs`, `src/counters.rs`, `crates/t3dd_tasks/tests/l2_*.rs` | `ordonnanceur-L1` ; `core-L3`, `core-L4`, `core-L5` (`t3dd_alloc`, `t3dd_collections`, `t3dd_journal`) ; réponses de `prep-ordonnanceur` B et C | file fixe : chaque tâche exécutée une fois sous 8 voleurs, essais sous vérificateur de modèle ; aucun réveil perdu ; 0 allocation en régime établi ; seconde passe : `domain_first_steals_local_then_remote`, `perf_hint_receives_targets_and_actuals`, `perf_hint_empty_costs_nothing`, `peripheral_thread_declared_and_listed` |
-| `ordonnanceur-L3` graphe | compilation (barrières, rangs), liaison (`CompiledGraph::bind`, `BoundGraph`, `BindRefused`), `ModulePresence` et le saut des nœuds d'un module absent, arêtes depuis les accès, réduction, tableaux plats, plages coupées à la demande, nœuds exclusifs, entrée possédée, ports inscrits une fois, tâche de départ, plans par le worker qui libère et plage de nœuds à planifier, enchaînement par l'emplacement de suite, réarmement des pas, fin anticipée (`EndRun`), base de versions, `finish` des nœuds parallèles, imbrication, jalons, `run_graph_after`, table qui grandit par segments, installation au point de service, attente coopérative, `BlockOutput`, ordre mélangé ; **seconde passe** : `gpu_variant` et `determinism` des nœuds, refus à la compilation (DEC-173) | `crates/t3dd_tasks/src/graph/**`, `src/wait.rs`, `src/output.rs`, `crates/t3dd_tasks/tests/l3_*.rs` | `ordonnanceur-L2` | tests du graphe, des nœuds exclusifs, du réarmement, de la fin anticipée, de l'enchaînement, de la base de versions, de la table et du port, de la liaison, `absent_node_plans_nothing` et `refused_bind_keeps_absent_nodes_idle` (avec des faux), et « mêmes résultats » de §12 ; `module_change_waits_for_graphs` et `stopped_module_node_plans_nothing` ne sont **pas** ici : ils demandent S3, S6, le conducteur et l'hôte des modules, et vivent dans `t3dd_module`, au lot `core-L6` (point 5 de `docs/plan/P1-lots.md`) ; tests de compilation qui doivent échouer (E0597, E0382) ; suite jouée à 1, 2, 3, 64 et 256 participants ; `burst_rearms_and_never_overlaps` (DEC-136, §3.22) ; seconde passe : `gpu_variant_declared_never_chosen_in_p1`, `gpu_variant_refused_on_deterministic_node` |
-| `ordonnanceur-L4` voies, minuteurs, travaux de fond | voies (séquenceur, limiteur, prérequis), minuteurs, tâches de service, `JobRunner` (pas reprenables, `should_yield`, annulation, rangement à la famille de service après dépassements), tâches bloquantes plafonnées, `worker_counts` ; **seconde passe** : tolérance des minuteurs et leur regroupement, marge de minuterie des threads de service sous Linux, pause du fond quand l'énergie ou la chaleur le demandent | `crates/t3dd_tasks/src/lane.rs`, `src/timer.rs`, `src/job.rs`, `crates/t3dd_tasks/tests/l4_*.rs` | `ordonnanceur-L2` ; `commandes-L1` (`BackgroundRunner`) | tests de voies, de minuteurs (0 réveil sans minuteur), de travaux annulés ; seconde passe : `timers_coalesce_within_tolerance`, `background_yields_when_hot` |
-| `ordonnanceur-L5` commandes, diagnostics, sonde | commandes `task.*`, sujets, codes d'erreur, durée par nœud, zones de profilage, feature `allocation-probe` ; **seconde passe** : champs nouveaux de `task.status`, `task.topology.get`, `task.worker.list`, `task.thread.list`, `task.graph.get` et réglages de §9 ; tests `absent_facts_are_reported` et `realtime_audio_refusal_is_visible` (venus de L1 : ils demandent les threads attachés de L2 et les commandes de L5) | `crates/t3dd_tasks/src/commands.rs`, `src/diagnostics.rs`, `src/probe.rs`, `crates/t3dd_tasks/tests/l5_*.rs` | `ordonnanceur-L3`, `ordonnanceur-L4` ; `commandes-L1`, `commandes-L2` ; `reglages-L1`, `reglages-L2` (déclaration des réglages `tasks.*`) | commandes présentes dans la parité ; sonde : une allocation volontaire dans une tâche est nommée |
-| `ordonnanceur-L6` banc annoncé | `bench/ordonnanceur` : fiche, commande, résultats, dans le harnais de `prep-ordonnanceur` D ; avec, depuis DEC-136, la partie « canaux » (§3.22) ; **seconde passe** : parties « queue » (B4), « domaines » (B5, conçue sans être mesurée), « repos », profils à 2, 4 et beaucoup de cœurs ; la barre de D prend `forte` et `bevy_tasks` quand le complément de `prep-ordonnanceur` les a mesurés | `bench/ordonnanceur/**` | `ordonnanceur-L5` ; `bench/prep-ordonnanceur` mesuré ; un agent de mesures | budgets de §5 mesurés et publiés ; barre de D comparée ; partie « canaux » publiée ; seconde passe : parties « queue », « repos » et profils publiés ; « domaines » écrite, non mesurée |
+| `ordonnanceur-L1` topologie | `read_topology` (unités permises, quota, masque, capacités, maximum), `from_description`, `plan_workers`, `read_energy_state`, `ThreadClass`, `apply_class_to_current_thread`, `current_thread_class` ; macOS mesuré, Linux et Windows compilés ; **seconde passe (§3.23)** : domaines de cache et nœuds mémoire, affectation des workers aux domaines, chaîne de capacité sous Linux, faits absents gardés dans la topologie (`absent_facts_are_recorded`), classe `RealtimeAudio` et son refus (`realtime_audio_class_refused_with_reason`) , Android sans affinité, 30 topologies injectées ; leurs tests par les commandes (`absent_facts_are_reported`, `realtime_audio_refusal_is_visible`) vont à L5 | `crates/t3dd_topology/src/**`, `crates/t3dd_topology/tests/**` | `ordonnanceur-L0` ; `core-L1` (`t3dd_base`) ; réponses de `prep-ordonnanceur` A et E | test de la règle sur la table de §3.3 et sur topologies tirées au hasard ; « classe relue » ; relevé de la machine identique à §3.3 ; seconde passe : `plan_workers_assigns_domains`, `domains_read_from_sample_sysfs`, `capacity_fallback_chain_on_sample_sysfs`, `absent_facts_are_recorded`, `realtime_audio_class_refused_with_reason` ; troisième passe : `audio_core_kept_free_of_frame_workers` |
+| `ordonnanceur-L2` noyau d'exécution | file fixe, files globales, masques, participants, ordre de prise, vol, sommeil et réveil, étalonnage de la rotation, gardien du temps, tâches à charge fixe et en boîte, threads attachés et dédiés (occupation déclarée), arène de tâche, `WorkerLocal`, compteurs, familles qui suivent la topologie (§3.15), budgets de lot et de pas ; `lib.rs` déclare tous les modules de la crate, et crée vides les fichiers des lots `ordonnanceur-L3` à `L5`, qui leur appartiennent ensuite ; **seconde passe (§3.23)** : domaine par participant et vol « domaine d'abord », `PerfHintSink` (vide), règle de fin de nœud, `DedicatedRole::Peripheral`, `AttachedThread::set_timer_slack` (demandé par `frame.md` §3.16) | `crates/t3dd_tasks/src/lib.rs`, `src/queue/**`, `src/participant/**`, `src/sleep.rs`, `src/threads.rs`, `src/fixed.rs`, `src/local.rs`, `src/counters.rs`, `crates/t3dd_tasks/tests/l2_*.rs` | `ordonnanceur-L1` ; `core-L3`, `core-L4`, `core-L5` (`t3dd_alloc`, `t3dd_collections`, `t3dd_journal`) ; réponses de `prep-ordonnanceur` B et C | file fixe : chaque tâche exécutée une fois sous 8 voleurs, essais sous vérificateur de modèle ; aucun réveil perdu ; 0 allocation en régime établi ; seconde passe : `domain_first_steals_local_then_remote`, `perf_hint_receives_targets_and_actuals`, `perf_hint_empty_costs_nothing`, `peripheral_thread_declared_and_listed` ; **troisième passe** : `ThreadProvider` (`NativeThreads`, `NoThreads`), zéro fil de travail, appelant qui ne peut pas attendre ; `zero_worker_threads_run_everything_on_caller`, `caller_that_may_not_block_never_waits` |
+| `ordonnanceur-L3` graphe | compilation (barrières, rangs), liaison (`CompiledGraph::bind`, `BoundGraph`, `BindRefused`), `ModulePresence` et le saut des nœuds d'un module absent, arêtes depuis les accès, réduction, tableaux plats, plages coupées à la demande, nœuds exclusifs, entrée possédée, ports inscrits une fois, tâche de départ, plans par le worker qui libère et plage de nœuds à planifier, enchaînement par l'emplacement de suite, réarmement des pas, fin anticipée (`EndRun`), base de versions, `finish` des nœuds parallèles, imbrication, jalons, `run_graph_after`, table qui grandit par segments, installation au point de service, attente coopérative, `BlockOutput`, ordre mélangé ; **seconde passe** : `gpu_variant` et `determinism` des nœuds, refus à la compilation (DEC-173) | `crates/t3dd_tasks/src/graph/**`, `src/wait.rs`, `src/output.rs`, `crates/t3dd_tasks/tests/l3_*.rs` | `ordonnanceur-L2` | tests du graphe, des nœuds exclusifs, du réarmement, de la fin anticipée, de l'enchaînement, de la base de versions, de la table et du port, de la liaison, `absent_node_plans_nothing` et `refused_bind_keeps_absent_nodes_idle` (avec des faux), et « mêmes résultats » de §12 ; `module_change_waits_for_graphs` et `stopped_module_node_plans_nothing` ne sont **pas** ici : ils demandent S3, S6, le conducteur et l'hôte des modules, et vivent dans `t3dd_module`, au lot `core-L6` (point 5 de `docs/plan/P1-lots.md`) ; tests de compilation qui doivent échouer (E0597, E0382) ; suite jouée à 1, 2, 3, 64 et 256 participants ; `burst_rearms_and_never_overlaps` (DEC-136, §3.22) ; seconde passe : `gpu_variant_declared_never_chosen_in_p1`, `gpu_variant_refused_on_deterministic_node` ; troisième passe (DEC-204) : `catch_unwind` par lot de système, suspension du nœud, arrêt dans l'ordre pour le gabarit ; `panicking_system_is_suspended_others_run`, `panic_in_template_node_stops_in_order` |
+| `ordonnanceur-L4` voies, minuteurs, travaux de fond | voies (séquenceur, limiteur, prérequis), minuteurs, tâches de service, `JobRunner` (pas reprenables, `should_yield`, annulation, rangement à la famille de service après dépassements), tâches bloquantes plafonnées, `worker_counts` ; **seconde passe** : tolérance des minuteurs et leur regroupement, marge de minuterie des threads de service sous Linux, pause du fond quand l'énergie ou la chaleur le demandent | `crates/t3dd_tasks/src/lane.rs`, `src/timer.rs`, `src/job.rs`, `crates/t3dd_tasks/tests/l4_*.rs` | `ordonnanceur-L2` ; `commandes-L1` (`BackgroundRunner`) | tests de voies, de minuteurs (0 réveil sans minuteur), de travaux annulés ; seconde passe : `timers_coalesce_within_tolerance`, `background_yields_when_hot` ; troisième passe : `blocking_write_never_runs_on_a_frame_worker` |
+| `ordonnanceur-L5` commandes, diagnostics, sonde | commandes `task.*`, sujets, codes d'erreur, durée par nœud, zones de profilage, feature `allocation-probe` ; **seconde passe** : champs nouveaux de `task.status`, `task.topology.get`, `task.worker.list`, `task.thread.list`, `task.graph.get` et réglages de §9 ; tests `absent_facts_are_reported` et `realtime_audio_refusal_is_visible` (venus de L1 : ils demandent les threads attachés de L2 et les commandes de L5) | `crates/t3dd_tasks/src/commands.rs`, `src/diagnostics.rs`, `src/probe.rs`, `crates/t3dd_tasks/tests/l5_*.rs` | `ordonnanceur-L3`, `ordonnanceur-L4` ; `commandes-L1`, `commandes-L2` ; `reglages-L1`, `reglages-L2` (déclaration des réglages `tasks.*`) | commandes présentes dans la parité ; sonde : une allocation volontaire dans une tâche est nommée ; troisième passe : `task.system.resume`, sujets `task.system_suspended` et `task.system_resumed`, réglage `tasks.panic.on_system` ; `suspended_system_listed_and_resumed` ; `tasks.editor.class_while_playing`, `editor_lowers_its_class_while_child_plays` |
+| `ordonnanceur-L6` banc annoncé | `bench/ordonnanceur` : fiche, commande, résultats, dans le harnais de `prep-ordonnanceur` D ; avec, depuis DEC-136, la partie « canaux » (§3.22) ; **seconde passe** : parties « queue » (B4), « domaines » (B5, conçue sans être mesurée), « repos », profils à 2, 4 et beaucoup de cœurs ; la barre de D prend `forte` et `bevy_tasks` quand le complément de `prep-ordonnanceur` les a mesurés | `bench/ordonnanceur/**` | `ordonnanceur-L5` ; `bench/prep-ordonnanceur` mesuré, dont les réponses de `prep-ordonnanceur` D (la barre de D avec `forte` et `bevy_tasks`) ; un agent de mesures | budgets de §5 mesurés et publiés ; barre de D comparée ; partie « canaux » publiée ; seconde passe : parties « queue », « repos » et profils publiés ; « domaines » écrite, non mesurée |
 
 Identifiants des lots : ceux de la table du §1 de `docs/plan/P1-lots.md`. `ordonnanceur-L1`
 part dès `ordonnanceur-L0` ; `ordonnanceur-L2` attend `ordonnanceur-L1` et les crates de

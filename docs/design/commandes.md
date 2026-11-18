@@ -4,7 +4,7 @@
 |---|---|
 | **Chantier** | P1 |
 | **Statut** | SOUMIS |
-| **Date** | 2026-11-17 (quatrième passe : écarts de la relecture de conformité du commit `391a616`, derniers alignements ; DEC-101, DEC-102, DEC-105 ; puis report des réponses du mainteneur à la porte des designs, DEC-108, DEC-110, DEC-113, DEC-116 : §13, « Réponses du mainteneur ») ; le 2026-11-18, DEC-136 (tout est multijoueur par défaut) et sa précision par le mainteneur (« qui peut le plus peut le moins ») : chaque commande de jeu porte une estampille posée par la porte (pas visé, joueur, numéro, origine), une seule porte pour toutes les origines, quotas par joueur, enveloppe d'origine réseau réservée ; §3.16 nouvelle, table en tête du §13 ; puis, le même jour, la relecture de conformité de DEC-136 reprise : une place par contrôle, doublons par `(joueur, source, numéro)`, origine réseau par la porte et toutes ses étapes, copie appariée en raccourci typé, bornes du nœud 1, codes du domaine `play` ; puis, le même jour, la deuxième relecture de conformité de DEC-136 reprise (estampille copiée sans changement, numéros posés à l'acceptation, sources dérivées des rejeux, places des sources, capacités des files, bornes lues par piste ; puis la troisième relecture de conformité de DEC-136 reprise (file appariée dimensionnée sur deux lots, places rendues, partage du journal) ; puis la dixième relecture de conformité de DEC-136 reprise (`ModuleName` dans l'annuaire)) ; puis, le 2026-11-18, la **seconde passe d'amendement**, qui reporte ce qui a été tranché depuis la soumission (DEC-142 à DEC-184 ; études `etude-p1-commandes-reglages-scene.md`, `etude-debug.md`, `etude-equipe.md`, `etude-usages-hors-jeu.md`, `etude-animation.md`, `etude-pnj-navigation.md`, `etude-audio.md`) : `rmcp` épinglé derrière un trait à nous avec un serveur minimal en plan B, texte non fiable et accord pour un outil nouveau, recherche d'outils mesurée, catalogue en OpenAPI 3.1 et complétion du terminal, nombres de 64 bits, prise locale AF_UNIX sous Windows, verbes `merge` et `move`, domaines réservés, pilote de fusion de git, travaux reprenables, commandes datées en échantillons et sur le temps d'une séquence, sons par événements nommés, table des chemins par plateforme ; §3.9.4 et §3.17 nouvelles, table en tête du §13 ; puis l'alignement sur `core.md` fini : instant en échantillons en `RationalTime`, domaines `debug`, `inspect`, `trace`, `replay` au seul module `debug`, `project.validate` défini ici, DEC-188 ; puis la relecture de conformité de la seconde passe reprise : format des codes temporels, nom unique du budget d'une famille, techniques de DEC-150 au §8, tables par plateforme à une colonne par plateforme, réponses aux questions des fiches de bancs au §12) |
+| **Date** | 2026-11-17 (quatrième passe : écarts de la relecture de conformité du commit `391a616`, derniers alignements ; DEC-101, DEC-102, DEC-105 ; puis report des réponses du mainteneur à la porte des designs, DEC-108, DEC-110, DEC-113, DEC-116 : §13, « Réponses du mainteneur ») ; le 2026-11-18, DEC-136 (tout est multijoueur par défaut) et sa précision par le mainteneur (« qui peut le plus peut le moins ») : chaque commande de jeu porte une estampille posée par la porte (pas visé, joueur, numéro, origine), une seule porte pour toutes les origines, quotas par joueur, enveloppe d'origine réseau réservée ; §3.16 nouvelle, table en tête du §13 ; puis, le même jour, la relecture de conformité de DEC-136 reprise : une place par contrôle, doublons par `(joueur, source, numéro)`, origine réseau par la porte et toutes ses étapes, copie appariée en raccourci typé, bornes du nœud 1, codes du domaine `play` ; puis, le même jour, la deuxième relecture de conformité de DEC-136 reprise (estampille copiée sans changement, numéros posés à l'acceptation, sources dérivées des rejeux, places des sources, capacités des files, bornes lues par piste ; puis la troisième relecture de conformité de DEC-136 reprise (file appariée dimensionnée sur deux lots, places rendues, partage du journal) ; puis la dixième relecture de conformité de DEC-136 reprise (`ModuleName` dans l'annuaire)) ; puis, le 2026-11-18, la **seconde passe d'amendement**, qui reporte ce qui a été tranché depuis la soumission (DEC-142 à DEC-184 ; études `etude-p1-commandes-reglages-scene.md`, `etude-debug.md`, `etude-equipe.md`, `etude-usages-hors-jeu.md`, `etude-animation.md`, `etude-pnj-navigation.md`, `etude-audio.md`) : `rmcp` épinglé derrière un trait à nous avec un serveur minimal en plan B, texte non fiable et accord pour un outil nouveau, recherche d'outils mesurée, catalogue en OpenAPI 3.1 et complétion du terminal, nombres de 64 bits, prise locale AF_UNIX sous Windows, verbes `merge` et `move`, domaines réservés, pilote de fusion de git, travaux reprenables, commandes datées en échantillons et sur le temps d'une séquence, sons par événements nommés, table des chemins par plateforme ; §3.9.4 et §3.17 nouvelles, table en tête du §13 ; puis l'alignement sur `core.md` fini : instant en échantillons en `RationalTime`, domaines `debug`, `inspect`, `trace`, `replay` au seul module `debug`, `project.validate` défini ici, DEC-188 ; puis la relecture de conformité de la seconde passe reprise : format des codes temporels, nom unique du budget d'une famille, techniques de DEC-150 au §8, tables par plateforme à une colonne par plateforme, réponses aux questions des fiches de bancs au §12 ; puis, le 2026-11-18, la **troisième passe d'amendement** (DEC-185 à DEC-210 ; études de l'audio, de l'interface en jeu, des grands mondes, des effets visuels, du code de jeu et de l'éditeur ; familles T-AUD, T-UI, T-MON, T-EFX, T-JEU de la règle 03) : domaines `ui`, `effects`, `input`, `water`, `traffic`, `editor`, `world` au socle avec cinq sous-domaines cédés (DEC-218), verbes `load` et `unload`, interface pilotable, bloc audio rationnel, rechargement et intentions, points de contrôle des scripts, points d'accroche de l'éditeur (geste, tuiles, auteur, une seule échelle de droits, agent d'IA en lecture seule, priorité des travaux, hôte qui ordonne) ; §3.18 nouvelle ; table en tête du §13) |
 | **Specs d'entrée** | `docs/specs/pilotage-et-automatisation.md` (relue le 2026-11-17 ; en cours de reprise de forme, voir §2) ; `docs/references/trillion3d-actions-et-mcp.md` ; `docs/specs/core-boucle-de-frame.md` (Q-9, `FRM-F14`) ; `docs/design/workspace.md` (§9, surface provisoire de P0) |
 | **Crates concernées** | `t3dd_command`, `t3dd_command_macros` (couche 1) ; `t3dd_link` (couche 5, **ajoutée par ce design**), `t3dd_cli`, `t3dd_mcp`, `t3dd_utcp` (couche 5) |
 | **Designs dont celui-ci dépend** | `core.md` au commit `d740c20` (types de base, mémoire, façade, mécanisme des modules : DEC-101), `ecs.md` `d26ac42` (réflexion, accès au monde, `DeferredWriter`, `StorageShare`), `ordonnanceur.md` `d740c20` (thread dédié, tâches de fond, nœuds exclusifs), `frame.md` `d740c20` (graphe du pas, lot de service), `reglages.md` `2b6b613` (registre de réglages et ses commandes), `scene.md` `d26ac42` (pas d'annulation, identités stables, un écrivain par document) ; les sept designs de P1 sont soumis ensemble, leur accord conduit par l'agent du chantier (tour de clôture) et vérifié par les relectures de conformité ; ce que ce design attend de chacun est listé en §13 |
@@ -1005,10 +1005,10 @@ qui l'a ouvert se ferme, et le sujet `gesture.closed {gesture, reason}` le dit (
 Trillion3D règle en faisant attendre l'agent jusqu'à 3 s) : ici, aucune attente. Un geste
 n'appartient qu'à la connexion qui l'a ouvert ; l'appel de l'agent n'y entre pas, il fait son
 propre pas, appliqué à sa frontière dans l'ordre total, et le geste continue et reste un
-pas. Si l'agent touche les mêmes clés, le conflit se voit à l'annulation : défaire l'un
-quand l'autre a touché les mêmes clés après lui rend `history.step_conflict` (§3.8.2), le
-pas d'un geste étant daté de sa dernière absorption. Test
-`agent_call_during_gesture_is_own_step`.
+pas. L'annulation, elle, reste **linéaire** en P1 : on défait le dernier pas du document, puis le
+précédent ; défaire le pas de l'un sans défaire ceux de l'autre faits après lui (l'annulation
+sélective par clés) est **bloqué** jusqu'à la lecture des brevets par le conseil (T-NON-55,
+T-EDI-14 ; §3.8.2). Test `agent_call_during_gesture_is_own_step`.
 
 Le contexte d'une commande d'édition (esquisse) :
 
@@ -1079,7 +1079,8 @@ pub struct NoDocuments; // impl StepSink: records nothing; used when no module p
 |-------|---------------------------|
 | une pile par document | `HistoryStore` : une pile de pas par `DocumentId`, chacun avec son numéro (`StepNumber`, croissant dans le document, le même au rejeu), le nom de la commande la plus extérieure, la révision du document |
 | identité d'un pas | l'appel, le lot ou le geste (§3.8.1), jamais le contenu ; dans un geste, `absorb` remplace en place la nouvelle valeur d'un même champ (un glisser reste un pas de quelques dizaines d'octets) |
-| annuler un pas précis | `history.undo {document, step}` défait ce pas **si aucun pas plus récent n'a touché les mêmes clés** (`keys`) ; sinon `history.step_conflict` liste les pas en cause, et `cascade: true` les défait aussi, du plus récent au plus ancien. Un agent annule ainsi **son** pas (son numéro est dans l'enveloppe) sans défaire ce qu'une personne a fait entre-temps |
+| annuler, en P1 : linéaire | `history.undo {document}` défait le dernier pas ; `history.undo {document, step, cascade: true}` défait du plus récent jusqu'à ce pas compris, dans l'ordre : c'est l'annulation linéaire, écrite en P1 |
+| annuler un pas précis sans les suivants : **bloqué** (troisième passe, T-NON-55, T-EDI-14) | l'**annulation sélective par clés** (défaire un pas qui n'est pas le dernier, si aucun pas plus récent n'a touché les mêmes `keys`, ou défaire le dernier pas d'un auteur) reproduirait des procédés des brevets d'édition collaborative que le conseil n'a pas encore lus. Le **point d'accroche reste** dans l'API (`UndoEntry::keys`, les arguments `step` sans `cascade` et `author` de `history.undo`), mais ce chemin **n'est pas écrit** : il rend `history.selective_undo_blocked` avec sa raison (« lecture des brevets en attente, T-NON-55 ») et la commande qui fait l'annulation linéaire, comme une fonction bloquée de DEC-142. Le chantier qui le lève est **P8**, par amendement de ce design, après la lecture des brevets par le conseil (avant le design de P8, T-NON-55). Test `selective_undo_blocked_until_patent_reading` (L1) |
 | refaire | `history.redo {document}` refait le dernier pas défait ; une nouvelle édition vide ce qui pouvait être refait |
 | défaire une très grosse édition | `revert` ou `reapply` peut répondre `Continue` : l'historique continue le même pas par une suite interne à la frontière suivante (§3.7.1), tranche par tranche sous le budget ; le pas reste un pas ; le document est « en cours » jusqu'à la fin, et les commandes qui le nomment attendent dans la file, dans leur ordre |
 | bornes annoncées | `history.max_steps` et `history.max_bytes` par document, et `history.max_total_bytes` pour tous les historiques du processus, dérivée de `memory.allowed_bytes` (réglages, §9.4) ; au-dessus de la borne totale, le nœud S5 (vidage des caches) de chaque piste ramène les historiques des documents qu'elle tient sous leur part, les pas les plus anciens d'abord, la réserve de `history.clear` la première ; au-delà, les plus anciens pas partent, la commande qui l'a causé le dit dans ses avertissements (`history.trimmed`) et le sujet `history.trimmed` est émis ; un pas plus gros que la borne à lui seul est gardé seul, et c'est dit |
@@ -1242,7 +1243,8 @@ laisse passer une classe sous confirmation ; l'étape 5 la retient. Défauts (r�
 |-----------|-----------|-------------------|:---:|
 | appel interne (interface de l'éditeur) | toutes les classes, `admin` | `destroy`, `external` (boîte de dialogue, P3b) | oui : la personne devant l'éditeur |
 | programme `t3dd` dont l'entrée et la sortie sont un terminal (une personne au clavier, présumée) | `observe`, `control`, `edit`, `persist`, `admin` (`link.terminal_grants`) | `destroy`, `external` (question posée au terminal) | oui, pour `t3dd confirm` |
-| socket locale hors terminal, MCP, HTTP | `observe`, `control`, `edit`, `persist` (`link.grants`, `mcp.grants`, `http.grants`) | `destroy`, `external` (`*.confirm_classes`) | **jamais** |
+| socket locale hors terminal, HTTP | `observe`, `control`, `edit`, `persist` (`link.grants`, `http.grants`) | `destroy`, `external` (`*.confirm_classes`) | **jamais** |
+| MCP, un agent d'IA (troisième passe, DEC-210, DEC-216) | `observe` (`mcp.grants`) : lecture seule par défaut | `control`, `edit`, `persist`, `destroy`, `external` (`mcp.confirm_classes`) : chaque modification confirmée | **jamais** |
 | connexions d'un hôte lancé avec `--grant <portées>` (CI, sans personne) | celles données | les classes de confirmation qui ne sont pas données | **jamais** |
 
 - **`approve` ne s'accorde jamais** à MCP, à HTTP, à une connexion de socket hors terminal,
@@ -1829,11 +1831,181 @@ chemin (D12) : ils demandent un transport et des connexions, qui n'existent pas 
 
 | Capacité | Windows | Xbox | Linux | Android | macOS | iOS | PlayStation | Web | Repli | État |
 |----------|---------|------|-------|---------|-------|-----|-------------|-----|-------|------|
-| prise locale (`link`), dans le dossier privé | socket de domaine Unix depuis Windows 10 build 17063 (`uds_windows`) | pas de point d'entrée `link` dans un jeu livré ; en développement, la boucle locale TCP du kit, derrière le même fil `t3dd.link.v1` | socket de domaine Unix | pas dans un jeu livré ; en développement, la boucle locale TCP du téléphone relié | socket de domaine Unix | comme Android | comme Xbox | l'export n'a pas de pont MCP ; WebMCP du navigateur est hors de P1 | Windows : boucle locale TCP avec jeton ; un dossier trop long : `/tmp/t3dd-<uid>` (macOS, Linux) | macOS mesuré (`prep-commandes-socket`) ; Linux conçu ; Windows : `prep-commandes-socket-windows` (T-PIL-9 : domaine Unix si ≥ 20 % plus rapide au p99 ou si le contrôle du pair devient possible), « conçu sans être mesuré » tant qu'aucun Windows n'existe ; consoles sous l'accord du constructeur, dans un dépôt à part (DEC-148) |
+| prise locale (`link`), dans le dossier privé | socket de domaine Unix depuis Windows 10 build 17063 (`uds_windows`) | pas de point d'entrée `link` dans un jeu livré ; en développement, la boucle locale TCP du kit, derrière le même fil `t3dd.link.v1` | socket de domaine Unix | pas dans un jeu livré ; en développement, la boucle locale TCP du téléphone relié | socket de domaine Unix | comme Android | comme Xbox | chemin 1 (Trillion3D) : rien de ce module ; chemin 2 (notre moteur dans la page, DEC-215) : pas de socket d'écoute, MCP et UTCP par un pont de l'hôte sur le fil `t3dd.link.v1` (§3.18.8, P8b) ; WebMCP hors de P1 | Windows : boucle locale TCP avec jeton ; un dossier trop long : `/tmp/t3dd-<uid>` (macOS, Linux) | macOS mesuré (`prep-commandes-socket`) ; Linux conçu ; Windows : `prep-commandes-socket-windows` (T-PIL-9 : domaine Unix si ≥ 20 % plus rapide au p99 ou si le contrôle du pair devient possible), « conçu sans être mesuré » tant qu'aucun Windows n'existe ; consoles sous l'accord du constructeur, dans un dépôt à part (DEC-148) |
 | identité du pair | aucune (dossier de l'utilisateur et jeton) | — | `SO_PEERCRED` | — | `getpeereid` | — | — | — | le jeton | macOS mesuré ; le reste conçu |
 | dossier privé de l'utilisateur | `%LOCALAPPDATA%` | — | `$XDG_RUNTIME_DIR` | dossier de l'application | `$TMPDIR` | dossier de l'application | — | — | `/tmp/t3dd-<uid>` en 0700 ; Windows : refus (`link.no_private_dir`) | macOS relevé ; le reste conçu (§3.9.1) |
-| dossier de données (réserve de copies, points de reprise des travaux) | `%LOCALAPPDATA%` | l'interface du kit | `$XDG_DATA_HOME` | dossier de l'application | `~/Library/Application Support` | dossier de l'application | l'interface du kit | le stockage du navigateur (P8b) | — | §3.4.1 |
+| dossier de données (réserve de copies, points de reprise des travaux) | `%LOCALAPPDATA%` | l'interface du kit | `$XDG_DATA_HOME` | dossier de l'application | `~/Library/Application Support` | dossier de l'application | l'interface du kit | chemin 1 : le stockage de Trillion3D ; chemin 2 : `WebStorage`, OPFS et IndexedDB (P8b, §3.18.7) | — | §3.4.1 ; derrière `StorageBackend` partout |
 | entiers de 64 bits (§3.3.1) | même règle | même règle | même règle | même règle | même règle | même règle | même règle | même règle | — | indépendant de la plateforme : test `u64_roundtrip_on_all_surfaces` |
+
+### 3.18 Troisième passe : interface, grands mondes, son, effets, code de jeu, éditeur (DEC-185 à DEC-210)
+
+P1 réserve des noms, pose des champs et des règles ; les commandes elles-mêmes sont déclarées par
+les modules de P3b, P6, P6b, P7 et P8. Chaque ligne dit ce qu'elle coûte éteinte (DEC-101).
+
+#### 3.18.1 Domaines et sous-domaines réservés
+
+- **Domaines réservés, mot pour mot et dans l'ordre de `core.md` §3.2** (accord de la troisième passe) :
+  `anim`, `audio`, `npc`, `nav`, `crowd`, `debug` (avec `inspect`, `trace`, `replay`), `console`,
+  `render`, `net`, `ui`, `effects`, `input`, `water`, `traffic`, `editor`. Les six derniers sont neufs :
+  `ui` (module `ui`, P3b : l'arbre d'interface, la navigation, le focus ; ses voisins `ui_text`,
+  `ui_access`, `ui_debug`, `ui_vector` ont pour domaine leur nom, comme tout module), `effects`
+  (P6b), `input` (les entrées, P2), `water` (l'eau, P6c), `traffic` (la circulation, P6d), `editor`
+  (l'éditeur, hôte `editor` seulement). Les modules pris par défaut de P7 (`camera`, `save`) ont leur
+  domaine par la règle ordinaire (le domaine d'un module est son nom).
+- **`world` reste au socle, avec cinq sous-domaines cédés (DEC-218).** Le domaine `world` est celui du socle (§9.3 :
+  `world.status`, `world.rollback.*`, `world.get_fingerprint`, possédés par `t3dd_command` et
+  l'ECS). Le module `world` ne prend donc pas le domaine entier : le socle lui **cède** ses
+  sous-domaines `world.cell`, `world.source`, `world.layer`, `world.seed` et `world.delta`, par une
+  table publiée par `t3dd_command` à côté de `RESERVED_DOMAINS` (`CEDED_SUBDOMAINS`, couples
+  sous-domaine → module) ; au gel, une commande d'un sous-domaine cédé n'est admise que de son module
+  (`command.subdomain_ceded`, avec le module prévu), et aucune commande du socle ne la prend ; une
+  commande `world.<autre>` du module `world` est refusée (`command.domain_reserved`). C'est la seule
+  exception à « le domaine d'un module est son nom », écrite ici et dans `core.md`. Test
+  `reserved_subdomain_refused` (L1).
+- **Les commandes prévues** (déclarées en P6, citées ici pour que les noms tiennent la grammaire) :
+  `world.cell.load`, `world.cell.unload`, `world.cell.status` (l'étude écrivait `state`, qui n'est
+  pas un verbe de §9.3), `world.source.add`, `world.source.remove`, `world.source.list`,
+  `world.layer.enable`, `world.layer.disable`, `world.layer.list`, `world.seed.get`,
+  `world.seed.set`, `world.delta.save`, `world.delta.load`. **Deux verbes entrent dans la liste
+  fermée** : `load` (faire entrer dans la mémoire d'une piste une donnée qui a déjà une identité :
+  une cellule, un écart) et `unload` (l'en faire sortir sans la détruire ni l'écrire). `open` et
+  `close` restent pour un document qu'on édite.
+- **Effets** (`effects.*`, P6b, règle 3) : `effects.instance.create` (lancer), `effects.instance.stop`,
+  `effects.instance.set`, `effects.instance.list`, `effects.get_cost` (coût par effet et par niveau
+  de détail).
+- **Coût éteint** : des constantes dans deux tables ; un module absent rend « module absent »
+  (§3.2).
+
+#### 3.18.2 L'interface pilotable (T-UI-9)
+
+- **Chaque élément a un chemin stable** : la suite des identités stables de la racine de son écran à
+  lui (`<écran>/<id>/<id>`, `scene.md` §3.22.2), un argument de genre `ui_path` ; il ne change ni
+  quand on réordonne ni quand on traduit.
+- **Toute action d'interface est une commande `ui.*`**, aide technique comprise : activer, donner le
+  focus, poser une valeur, faire défiler, ouvrir un menu (`ui.element.activate`, `ui.element.focus`,
+  `ui.element.set`, `ui.element.scroll`, `ui.focus.next {player}`, `ui.tree.get`), déclarées par le
+  module `ui` (P3b). Une action d'une technologie d'assistance (AccessKit) se traduit en **la même**
+  commande, jamais un second chemin ; le test de parité vérifie qu'à chaque action d'assistance
+  correspond une commande et une seule (`ui_assistive_actions_are_commands`, P3b), et que chaque
+  bouton de l'éditeur est une `CommandRef` (§3.10, `parity_ui_bindings`, étendu à l'éditeur en P3b
+  et P8 : `editor_buttons_are_commands`).
+- **Focus par joueur** : `ui.focus.*` prend un `player` (`PlayerId`), si bien que deux joueurs sur un
+  même écran ont chacun le leur.
+- **Coût éteint** : rien sans module `ui`.
+
+#### 3.18.3 Le son daté et la durée d'un bloc (T-AUD-4, DEC-185)
+
+Les dates en échantillons et sur le temps d'une séquence sont posées (§3.16). La **durée d'un bloc**
+audio s'écrit aussi en `RationalTime` à la cadence de l'appareil (`128` à `48000/1`), et la
+correspondance entre pas et échantillons vient du produit croisé exact de `RationalTime` : à 30000/1001
+images par seconde et 48 kHz, les pas couvrent 1602, 1601, 1602, 1601, 1602 échantillons, sans
+dérive. Test `audio_span_sequence_at_30000_1001` (L1, avec une base de temps audio de test : les
+intervalles `[début, fin)` de cinq pas valent cette suite, et la somme sur 10⁵ pas est exacte).
+
+#### 3.18.4 Le code de jeu rechargé, et les intentions (T-JEU-6, T-JEU-11, DEC-203)
+
+- **Les commandes d'un module rechargé** sont **retirées** à son étape `stop` (avec ses abonnements,
+  §3.7.3) puis **reposées sous le même nom** à son `declare` rejoué ; le catalogue change de
+  génération (`command.catalog_changed`) ; aucune autre commande ne bouge. Pendant l'échange (entre
+  deux pas, `frame.md`), un appel à une commande retirée attend dans la file de sa piste et
+  s'applique après, ou rend `module_absent` si le module ne revient pas.
+- **Une `CommandRef` se résout par nom** au gel, à chaque génération : une référence à une commande
+  qui a disparu est dite (`command.ref_dangling`, avec son nom) et redevient valide quand la
+  commande revient. Test `command_ref_survives_reload` (L1 : un module de test retiré puis reposé ;
+  ses `CommandRef` gardées par l'interface sont de nouveau résolues, et leur appel passe).
+- **Une intention est une commande** : la carte d'entrées de P2, P6b et P7 change des valeurs de
+  matériel en **intentions nommées**, qui sont des commandes `play = input` des modules du jeu, datées
+  par pas et attribuées au joueur (§3.16) ; il n'y a pas d'autre chemin pour qu'une entrée change le
+  monde.
+- Test `reload_rereg_commands_same_names` (L2 : un module de test, trois rechargements ; même
+  catalogue, aucune commande ni abonnement de trop).
+- **Coût éteint** : sans rechargeur (le jeu livré n'en a pas, DEC-203), le gel n'a lieu qu'une fois.
+
+#### 3.18.5 Un seul format de test de jeu (T-JEU-25)
+
+Le script `t3dd.script.v1` (§3.8.3) est **le** format de test de jeu : des commandes datées, plus des
+**points de contrôle** (`{ "checkpoint": { "at": <pas>, "fingerprint": { "form": "content",
+"components": […], "value": "<empreinte>" } } }`, l'empreinte de `ecs.md` §3.16). Au rejeu, une
+empreinte qui diffère arrête le script et dit le pas, le composant et les deux empreintes
+(`script.checkpoint_mismatch`). Quatre usages, un format : non-régression d'une mécanique, preuve
+« solo = deux pistes reliées » (`frame.md`), rejeu d'un bogue venu du terrain, fichier d'or d'une
+sauvegarde. Test `script_checkpoint_mismatch_reported` (L1). Banc `prep-rejeu-jeu` (P7).
+
+#### 3.18.6 Ce que l'éditeur demande au registre (`etude-editeur.md` §5, DEC-207 à DEC-210)
+
+| Point d'accroche | Ce que P1 offre | Coût éteint | Test (lot) |
+|------------------|-----------------|-------------|------------|
+| **une commande « geste »** : début, mises à jour, fin, un seul pas | une commande `edit` peut se déclarer `gesture = "drag"` : son argument `phase` (`begin`, `update`, `end`) ouvre, nourrit et ferme le geste de §3.8.1 sans `gesture.open` à part ; les mises à jour se fondent par `absorb` ; `gesture.list {document?}` (`observe`) dit les gestes en cours, par piste et par connexion | un champ de déclaration | `gesture_command_is_one_step` (L1) |
+| **une entrée d'annulation par différences de tuiles** | `UndoEntry` peut porter un **tampon de différences par tuile** (données lourdes hors du texte, `scene.md` §3.22.7), compté dans `history.max_bytes` ; `revert` et `reapply` vont tuile par tuile, en suites internes sous le budget (`Continue`) ; le pas est **atomique sur toutes ses tuiles** : si une tuile échoue, celles déjà remises reviennent à l'état d'avant et le pas rend `history.step_failed` | rien | `tile_diff_entry_all_or_none` (L1, document de test à tuiles) |
+| **un auteur dans le contexte** | `StepScope` porte un **auteur** (`Author { kind: person \| agent \| extension, id: AuthorId }`, défini **ici**) : `AuthorId(u32)` est le rang dans la table des auteurs de la session, que la porte tient, chacun avec son **nom stable** (le profil de la personne, le nom du client MCP, le nom de l'extension) ; il est posé par la porte d'après la connexion (une connexion MCP est `agent`, une extension de P8 est `extension`), jamais par l'appelant ; le relevé et le journal écrivent le nom, jamais le rang ; l'argument `author` de `history.undo` (défaire ses propres pas, T-EDI-14) est un point d'accroche **bloqué** comme l'annulation sélective (§3.8.2 : `history.selective_undo_blocked`, levé en P8) | un champ de 8 octets dans la portée (sorte et rang) | `author_set_by_gate`, `selective_undo_blocked_until_patent_reading` (L1) |
+| **un niveau d'accès par classe d'effet, lisible** | les portées de §3.9.2 sont ce niveau, **la seule échelle de droits du moteur** : une session, un agent d'IA et une extension s'y rangent tous ; une extension `ExtensionTrust::IsolatedWasm` (`core.md` §3.16, point 6, avec `ExtensionApiVersion` et `ExtensionApiRange`) demande ses droits sur cette échelle et reçoit au plus le défaut d'un agent, une extension `TrustedRust` ceux de l'appel interne ; aucun troisième système de droits ; `session.info` et `command.describe` les rendent par classe (accordée, sous confirmation, refusée). **Défaut pour tout agent d'IA connecté par MCP (DEC-210, étendu à toute connexion MCP par DEC-216) : lecture seule, chaque modification confirmée** : `mcp.grants` vaut `observe` et `mcp.confirm_classes` vaut `control`, `edit`, `persist`, `destroy`, `external` (§9.4) ; une personne qui veut un agent autonome l'accorde par `--grant` ou par les réglages | rien | `mcp_default_is_read_only` (L4) |
+| **un rang de priorité et une file de fond pour les travaux longs** | la déclaration d'une commande `background` prend `priority` (`interactive`, `normal`, `background`) ; un travail `background` (import, cuisson, vignettes, indexation, rendu) va dans la **bande de fond** de l'ordonnanceur (`ordonnanceur.md`, DEC-173 ; demande à l'autre architecte), sans jamais prendre le temps d'une image ; un travail annulé laisse un état valide (§3.7.1) | un champ | `background_job_never_takes_frame_time` (L1, avec une **doublure de la bande de fond** : un exécuteur de test qui note dans quelle bande chaque travail est remis ; `commandes-L1` n'attend donc pas l'ordonnanceur) ; le même test sur la **vraie** bande, `background_job_on_real_band`, se joue à l'intégration, au lot `commandes-L8` (bout en bout sur l'exemple), qui attend déjà `commandes-L1` et, par `commandes-L3`, `ordonnanceur-L2` |
+| **un hôte distant qui ordonne et peut refuser** (DEC-208) | dans une session d'édition à plusieurs (P8), **un hôte ordonne** les commandes de tous : la frontière de sa piste d'édition reste le seul écrivain (§3.15) ; le dernier arrivé gagne champ par champ (pas de verrou ; `expect_revision` reste facultatif) ; l'hôte peut **refuser** une commande d'un pair avec sa raison (cycle de parenté, objet supprimé) : code `command.refused_by_host {reason}` ; l'origine `peer` est réservée dans `CallOrigin`, sans producteur en P1 ; la présence ne bloque personne ; la **reprise d'un pair après une coupure** se fait par le journal ordonné de l'hôte (le pair relit les commandes appliquées depuis son dernier numéro reçu, T-EDI-12), **renvoyée à P8** avec la session elle-même | une variante d'énumération | `refused_by_host_reaches_envelope` (L1, hôte de test) |
+| **l'annulation sélective par clés** | **bloquée** (T-NON-55, T-EDI-14) : le point d'accroche reste dans l'API (`UndoEntry::keys`, arguments `step` et `author` de `history.undo`), le chemin n'est pas écrit et rend `history.selective_undo_blocked` avec sa raison ; seule l'annulation linéaire est écrite en P1 ; levée en P8 après la lecture des brevets par le conseil (DEC-208, DEC-210, `etude-editeur.md` §8.1) | rien | `selective_undo_blocked_until_patent_reading` (L1) |
+| **la parité couvre chaque bouton** | chaque bouton, menu et raccourci de l'éditeur se déclare par une `CommandRef` (§3.10) ; `editor_buttons_are_commands` (P3b, P8) étend `parity_ui_bindings` | — | P3b |
+
+Les structures persistantes `rpds` et `imbl` (MPL-2.0) sont refusées (DEC-061) ; le registre n'en a
+pas besoin.
+
+#### 3.18.7 Une interface de stockage asynchrone (DEC-215, T-WEB-5, les deux chemins de l'export web ; `etude-export-web.md` §6, P1-5)
+
+L'export web a deux chemins (DEC-215) : le principal (**chemin 1**) passe par Trillion3D, où seule la
+logique de jeu est compilée en WebAssembly, et où ce qu'elle lit ou sauve passe par le stockage de
+Trillion3D ; le second (**chemin 2**, plus tard, P8b, `export-web-webgpu.md`) fait tourner **notre
+moteur** dans le navigateur. Dans les deux, il n'y a ni `std::fs` ni système de fichiers synchrone.
+P1 prépare les deux chemins ainsi :
+
+- **Le trait `StorageBackend`**, dans `t3dd_command` (à côté de `persist`), est le seul chemin d'un
+  fichier : lire, écrire de façon atomique, lister, mettre à la corbeille. Chaque opération
+  **commence** et rend un ticket ; sa fin arrive par un réveil (`WakeHandle`) et se relève comme une
+  **suite interne** dans la file de la piste (§3.7.1) ; aucune ne bloque un fil d'image. Un chemin y est
+  **logique** (`StoragePath { root, relative }`, racines `project`, `user`, `local`, `backup`,
+  `checkpoint`), jamais un chemin absolu du système.
+- **Les réalisations** :
+
+| Réalisation | Où | Ce qu'elle fait |
+|-------------|----|-----------------|
+| `NativeFiles` | toutes les plateformes natives, dès P1 | ce que fait P1 aujourd'hui : `std::fs` dans une tâche bloquante de la famille de service (`ordonnanceur.md`), la synchronisation de `persist.sync` telle que §3.4.1 la décrit, par plateforme (`scene.md` §3.21) |
+| `MemoryStorage` | les tests et l'hôte de test, dès P1 | des fichiers en mémoire, avec un point d'échec de test, pour prouver la promesse de `persist` sans disque |
+| le stockage de Trillion3D | chemin 1 du web (la logique de jeu dans le moteur web), demandé à l'export (`export-web.md`, P8b) | une réalisation que l'export fournit au module de jeu, sur les primitives de stockage de Trillion3D |
+| `WebStorage` | chemin 2 du web, **P8b** | OPFS dans un Worker (poignées d'accès synchrones dans le Worker seulement) pour les fichiers, IndexedDB pour les petits ; persistance demandée au navigateur au démarrage (`navigator.storage.persist()`), son refus dit ; non vérifié en P1 |
+
+- **La promesse de `persist` ne change pas** (§3.4.1) : après un échec, l'ancienne ou la nouvelle
+  version, jamais un fichier coupé. `PersistCtx::replace_files` la tient en appelant le backend
+  (temporaires, synchronisation, remplacement, fiche de reprise) ; chaque réalisation dit comment elle la
+  tient sur sa plateforme, et `persist.sync` (`full`, `once`, `none`) se traduit par réalisation (pour
+  le web : vidage des poignées OPFS puis déplacement, à vérifier en P8b).
+- **Qui s'en sert** : la scène (`scene.md` §3.22.8), les réglages (`reglages.md` §3.20), les points de
+  reprise des travaux (§3.7.1), la réserve de copies, le relevé et les scripts. Aucune de ces crates
+  n'appelle `std::fs` : c'est l'**analyse statique** de l'étape `web-target` qui le prouve (`core-LT1`,
+  clippy `disallowed_methods`, `workspace.md` §15) ; la compilation pour `wasm32-unknown-unknown`
+  l'accompagne seulement ; l'outil `t3dd` (qui ne part jamais dans un navigateur) garde ses entrées et sorties à lui.
+- **Ce que ça coûte à un jeu natif : rien** (DEC-101) : un appel par trait par opération de fichier,
+  hors de toute image ; `WebStorage` n'est pas compilé hors de la cible web.
+
+Tests (L1) : `memory_storage_matches_native` (les mêmes opérations sur les deux réalisations donnent les
+mêmes fichiers), `persist_promise_holds_on_every_backend` (le point d'échec de test sur `MemoryStorage`
+et `NativeFiles` : ancienne ou nouvelle version, jamais coupée), `storage_never_blocks_a_frame_thread`
+(une lecture lente du faux backend ne retarde aucun pas).
+
+#### 3.18.8 Le canal des commandes sur le web (DEC-215, T-WEB-7, les deux chemins ; `etude-export-web.md` §6, P1-8)
+
+- **Le canal est déjà asynchrone et sans verrou** : une surface dépose un appel dans la file datée
+  d'une piste et reçoit son enveloppe plus tard (§3.5, §3.15) ; c'est ce que le web demande. P1 le
+  garantit pour tout hôte dont le fil appelant **ne doit jamais attendre**, au chemin 1 (le module de
+  jeu appelé par la page de Trillion3D) comme au chemin 2 : le fait de l'hôte
+  `host.caller_may_wait` (faux sur le fil principal d'un navigateur ; publié par la façade, `core-L7`,
+  d'après le `ThreadProvider`), **injecté à la construction du registre** (`t3dd_command` ne dépend pas
+  de `t3dd_settings` : la façade lui passe la valeur, une doublure la donne dans les tests), fait de toute attente
+  bornée une attente nulle : `job.wait {wait_ms}` rend aussitôt `running` avec sa progression, et
+  aucune réponse n'est attendue par une attente de fil (`Atomics.wait` est interdit sur ce fil). Test
+  `no_wait_when_caller_may_not_wait` (L1).
+- **Pas de socket d'écoute dans une page** : le module `link` n'y est pas ; MCP et UTCP passent par un
+  **pont de l'hôte** (la page, ou le serveur de développement de l'outil d'export) qui porte le même fil
+  `t3dd.link.v1` (§3.9.4), indépendant du transport ; les appels entrent avec l'origine `link` et les
+  portées de leur surface (§3.9.2), comme en natif. **P8b écrit le pont** ; P1 garde le fil et
+  l'origine.
+- **Ce que ça coûte à un jeu natif : rien** : le chemin est celui d'aujourd'hui ; le fait vaut vrai.
 
 ## 4. API publique
 
@@ -1977,7 +2149,15 @@ Ajouts de DEC-136 (§3.16), esquisses :
 ```rust
 // t3dd_base (core.md): pub struct PlayerId(u32); PlayerId::WORLD (systems), PlayerId::FIRST_LOCAL (0)
 pub enum PlayKind { None, Input }                      // the `play` field of CommandDecl
-pub enum CallOrigin { Local, Link, Script, System, PairCopy, Network }   // Network: no producer in P1
+pub enum CallOrigin { Local, Link, Script, System, PairCopy, Network, Peer }   // Network, Peer: no producer in P1
+// third pass (§3.18.6): the author of a call, set by the gate from the connection, never by the caller
+pub struct Author { pub kind: AuthorKind, pub id: AuthorId }
+pub struct AuthorId(pub u32);   // rank in the session's author table (stable name kept there); journal and record write the name
+pub enum AuthorKind { Person, Agent, Extension }
+// StepScope gains `author: Author`; CommandDecl gains `gesture: Option<&'static str>` (arg `phase`: begin | update | end)
+// and `priority: JobPriority` for background commands
+pub enum JobPriority { Interactive, Normal, Background }              // Background: the scheduler's background band
+pub static CEDED_SUBDOMAINS: &[(&str, &str)];                         // ("world.cell", "world"), …
 pub struct PlayStamp { pub player: PlayerId, pub source: SourceId, pub seq: u32,   // (source, seq) unique
                        pub target: StampTarget, pub origin: CallOrigin, pub sub_step: u16 } // sub_step: 0 in P1; 48 bytes
 // SourceId: 8 bytes (run, number), so that SourceId::replay(run, recorded) stays ordered
@@ -2332,6 +2512,20 @@ Défauts locaux relevés par la spec :
 | `T-FILM-3` pistes d'événements et de commandes datées | MUST | **oui** (sa part) | la date `SequenceTime` et le trait `TimeBase` ; les lignes de script portent la même forme (§3.16) | `sequence_dated_command_applied_at_its_step` (L1) ; `prep-pistes` |
 | `T-PV-3` code temporel SMPTE, images sautées | MUST | **sa part seulement** | la date `Timecode` porte une valeur et sa source, le format vient de la source ; le décodage LTC est à P9c | `timecode_format_mismatch_refused` (L1) ; tests de `core.md` (`timecode_drop_frame_roundtrip`) |
 | `T-IO-3` identité d'asset indépendante du chemin | MUST | **oui** (sa part) | aucune commande de jeu ne prend un chemin : « jouer un son » passe par un événement nommé (`command.path_in_play_input`, §3.16) | `play_input_refuses_path_argument` (L2) |
+| `T-UI-9` toute action d'interface, aide technique comprise, est une commande `ui.*` | MUST | **sa part** | domaine `ui` réservé, chemin stable par élément, focus par joueur, parité des actions d'assistance (§3.18.2) ; les commandes sont à P3b | `ui_assistive_actions_are_commands` (P3b) |
+| `T-AUD-4` commande sonore datée, bloc en cadence rationnelle | MUST | **oui** (sa part) | dates en échantillons (§3.16), bloc en `RationalTime`, suite exacte (§3.18.3) | `audio_span_sequence_at_30000_1001` (L1) |
+| `T-JEU-6` commandes d'un module rechargé retirées puis reposées | MUST | **oui** (sa part) | même nom, `CommandRef` résolues par nom (§3.18.4) | `command_ref_survives_reload` (L1), `reload_rereg_commands_same_names` (L2) |
+| `T-JEU-25` un seul format de test de jeu | MUST | **oui** | `t3dd.script.v1` avec points de contrôle d'empreinte (§3.18.5) | `script_checkpoint_mismatch_reported` (L1) ; `prep-rejeu-jeu` (P7) |
+| `T-MON-5` cellule entrée par un événement daté | MUST | **sa part** | les commandes `world.cell.*` réservées au module de P6 ; l'événement daté est une entrée de simulation comme une commande (`frame.md`) | `reserved_subdomain_refused` (L1) |
+| `T-EDI-3` toute action de l'éditeur est une commande ; l'auteur dans le contexte ; parité par bouton | MUST | **oui** (sa part) | `Author` posé par la porte et écrit au journal ; `CommandRef` par bouton (§3.10, §3.18.6) | `author_set_by_gate` (L1) ; `editor_buttons_are_commands` (P3b) |
+| `T-EDI-4` historique par document, gestes fondus, lot atomique, entrées par tuiles | MUST | **oui** (sa part) | commande « geste » à phases, `absorb` ; entrée à tuiles tout ou rien (§3.18.6) ; pas de structure persistante tierce | `gesture_command_is_one_step`, `tile_diff_entry_all_or_none` (L1) ; `prep-editeur-historique` (P3b) |
+| `T-EDI-12` session à plusieurs : un hôte ordonne et peut refuser, dernier arrivé gagne, présence jamais écrite, reprise après coupure par le journal | MUST (P8, P1) | **sa part** | origine `peer` réservée, `command.refused_by_host` ; la reprise après coupure d'un pair se fait par le journal ordonné de l'hôte, renvoyée à P8 (§3.18.6) | `refused_by_host_reaches_envelope` (L1) ; `prep-editeur-session-commune` (P8) |
+| `T-EDI-14` défaire seulement ses propres pas ; la sélective par clés après lecture des brevets | MUST (P8, P1) | **bloqué en P1** | point d'accroche gardé, chemin non écrit, refus `history.selective_undo_blocked` (§3.8.2) ; levé en P8 | `selective_undo_blocked_until_patent_reading` (L1) |
+| `T-EDI-20` agent d'IA : niveaux d'accès par classe d'effet, lecture seule par défaut, chaque modification confirmée | MUST (P8, P8c, P1) | **oui** (sa part) | une seule échelle de droits (§3.9.2) ; `mcp.grants = observe`, `mcp.confirm_classes` (DEC-210, DEC-216) | `mcp_default_is_read_only` (L4) |
+| `T-WEB-5` interface de stockage asynchrone (les deux chemins de DEC-215) | MUST | **oui** | `StorageBackend` ; au chemin 1, le stockage de Trillion3D derrière lui ; au chemin 2, `WebStorage` (§3.18.7) | `memory_storage_matches_native`, `persist_promise_holds_on_every_backend` (L1) |
+| `T-WEB-7` rien ne bloque le fil principal du navigateur ; canal asynchrone (les deux chemins) | MUST | **oui** (sa part) | `host.caller_may_wait` faux : toute attente bornée devient nulle ; pas de socket d'écoute, pont de l'hôte (§3.18.8) | `no_wait_when_caller_may_not_wait` (L1) |
+| `T-NON-55` écrire les procédés des brevets d'édition collaborative, et l'annulation sélective par clés, avant leur lecture | NON (à ne pas faire) | **tenu** | l'annulation sélective est bloquée et refusée avec sa raison (§3.8.2) | `selective_undo_blocked_until_patent_reading` (L1) |
+| `T-NON-63` une attente bloquante sur le fil principal du navigateur | NON (à ne pas faire) | **tenu** | §3.18.8 | `no_wait_when_caller_may_not_wait` (L1) |
 
 ### État de l'art
 
@@ -2383,13 +2577,18 @@ par la frontière (§5).
 
 ### Export web
 
-| Fonction du système | À l'export web | Ce que fait l'export |
-|---------------------|:---:|----------------------|
-| Registre et commandes du jeu | réduite | `export-web.md` tient la table qui relie chaque commande exportable à son action dans Trillion3D ; une commande sans équivalent est listée avant l'export (T3D-8) |
-| Point d'entrée `link`, outil `t3dd`, MCP, UTCP | perdue | Trillion3D a son pont MCP et WebMCP ; l'export ne les remplace pas |
-| Scripts et journal | réduite | un script se rejoue sur le natif ; sa traduction vers le web n'est pas prévue |
-| Événements | perdue | — |
-| Actions de jeu estampillées (DEC-136) | réduite | le jeu exporté garde ses actions de jeu comme commandes ; l'estampille se réduit à ce que le moteur web sait porter (`export-web.md` tient la correspondance) ; ni origine distante ni copie appariée à l'export |
+DEC-215 : deux chemins. **Chemin 1**, le principal : le projet passe par Trillion3D, et seule la
+logique de jeu est compilée en WebAssembly. **Chemin 2**, plus tard (P8b, `export-web-webgpu.md`) :
+notre moteur entier tourne dans le navigateur avec WebGPU.
+
+| Fonction du système | Chemin 1 : Trillion3D, logique de jeu en WebAssembly | Chemin 2 : notre moteur avec WebGPU (P8b) |
+|---------------------|------------------------------------------------------|-------------------------------------------|
+| registre et commandes du jeu | réduits : `export-web.md` tient la table qui relie chaque commande exportable à son action dans Trillion3D ; une commande sans équivalent est listée avant l'export (T3D-8) | gardés : le registre tourne dans la page ; le canal est asynchrone, et toute attente devient nulle sur le fil principal (§3.18.8, T-WEB-7) |
+| point d'entrée `link`, outil `t3dd`, MCP, UTCP | perdus : Trillion3D a son pont MCP et WebMCP ; l'export ne les remplace pas | pas de socket d'écoute ; MCP et UTCP par un pont de l'hôte sur le fil `t3dd.link.v1` (§3.18.8, P8b) |
+| stockage et `persist` (T-WEB-5) | celui de Trillion3D, derrière `StorageBackend`, pour ce que le module de jeu lit ou écrit | `WebStorage`, OPFS et IndexedDB (§3.18.7) ; promesse de `persist` inchangée |
+| scripts et journal | réduits : un script se rejoue sur le natif ; sa traduction vers le web n'est pas prévue | gardés |
+| événements | perdus | gardés |
+| actions de jeu estampillées (DEC-136) | réduites : le jeu exporté garde ses actions comme commandes ; l'estampille se réduit à ce que le moteur web sait porter (`export-web.md`) ; ni origine distante ni copie appariée | gardées ; ce que le multijoueur en fait est à `export-web-webgpu.md` |
 
 ## 9. Surface de commande
 
@@ -2416,9 +2615,10 @@ par la frontière (§5).
 | `session.export_script` | `from?`, `to?`, `path?` | script, ou chemin écrit | `observe` sans `path`, `persist` avec | non | — |
 | `script.validate` | `path` ou `steps` | erreurs par ligne : nom, module absent, arguments | `observe` | non | — |
 | `script.run` | `path` ou `steps`, `stop_on_error?`, `timing: recorded\|asap`, `dry_run?` | rapport : résultats, écarts aux attendus, statut | la plus forte des classes du script | selon le script | ceux des appels, `job.*` |
+| `gesture.list` (troisième passe, §3.18.6) | `document?`, `track?` | gestes en cours : identifiant, document, connexion, auteur, commande de geste, âge | `observe`, `immediate` | non | — |
 | `gesture.open` / `gesture.close` | `label`, `document` / `id` | identifiant de geste ; au plus `gesture.max_open` par piste, fermé seul après `gesture.max_duration_ms` | `control` | non | `gesture.closed` |
 | `history.list` | `document`, `cursor?` | pas : numéro, commande, révision, objets touchés, appliqué ou défait ; bornes et pas retirés | `observe` | non | — |
-| `history.undo` | `document`, `step?` ou `group?`, `cascade?`, `dry_run?` | pas défaits (tous ceux du groupe, dans chaque document), révision | `edit` | non | `history.changed` |
+| `history.undo` | `document`, `step?` ou `group?`, `cascade?`, `author?`, `dry_run?` (troisième passe : `step` sans `cascade` sur un pas qui n'est pas le dernier, et `author`, rendent `history.selective_undo_blocked`, T-NON-55, §3.8.2) | pas défaits (tous ceux du groupe, dans chaque document), révision | `edit` | non | `history.changed` |
 | `history.redo` | `document`, `dry_run?` | pas refait, révision | `edit` | non | `history.changed` |
 | `history.clear` | `document`, `dry_run?` | nombre de pas mis en réserve, octets | `control`, annulation `recoverable` | non | `history.changed` |
 | `history.restore` | `document`, `dry_run?` | pas remis sous les pas faits depuis | `control` | non | `history.changed` |
@@ -2458,14 +2658,14 @@ Les commandes `link.*` appartiennent au module `link` (`link.status` se déclare
 `module.disable`) coupe ou ouvre le point d'entrée : `link` le déclare réservé à `admin`
 dans ses métadonnées (demande à `core.md`, §13), vérifié à l'étape 4 de la porte (§3.5.1).
 
-Codes du domaine `history` : `history.step_conflict`, `history.nothing_to_undo` (rendu en
+Codes du domaine `history` : `history.selective_undo_blocked` (troisième passe : annulation sélective par clés bloquée jusqu'à la lecture des brevets, T-NON-55), `history.step_conflict` (réservé au chemin sélectif, levé en P8), `history.nothing_to_undo` (rendu en
 `unchanged` avec ce code en avertissement, pas en échec), `history.unknown_step`,
 `history.nothing_to_restore`. Codes du domaine `persist` : `persist.write_interrupted` (avertissement), `persist.write_torn`, `persist.no_data_dir`. Codes du module `link` : `link.interrupted`,
 `link.unsafe_dir`, `link.no_private_dir`, `link.socket_path_too_long`. Code du domaine
 `backup` : `backup.unknown_copy`. Codes des commandes de jeu (§3.16), possédés par
 `t3dd_command`, au domaine `play` : `play.rate_limited`, `play.too_early`,
 `play.too_many_pending`, `play.duplicate` (avertissement d'un `unchanged`),
-`play.unknown_player`, `play.too_many_sources`, `play.too_many_players`, `play.pair_queue_full`, `play.not_an_input` ; et, à la porte, `command.not_from_remote`. Seconde passe : `command.no_time_base` (une date sur une base non inscrite, §3.16), `command.sample_rate_mismatch` (une date en échantillons à une autre cadence que celle de son horloge, §3.16), `command.timecode_format_mismatch` (un code temporel dont le format donné n'est pas celui de sa source, §3.16), `command.path_in_play_input` (refus à l'inscription, §3.16), `job.checkpoint_stale` (§3.7.1). Les commandes `play.*` sont du socle (`t3dd_command`) ; leurs
+`play.unknown_player`, `play.too_many_sources`, `play.too_many_players`, `play.pair_queue_full`, `play.not_an_input` ; et, à la porte, `command.not_from_remote`. Troisième passe : `command.subdomain_ceded`, `command.ref_dangling`, `command.refused_by_host` (§3.18), `script.checkpoint_mismatch` (§3.18.5), `history.step_failed` (une entrée à tuiles qui n'a pu tout remettre, §3.18.6). Seconde passe : `command.no_time_base` (une date sur une base non inscrite, §3.16), `command.sample_rate_mismatch` (une date en échantillons à une autre cadence que celle de son horloge, §3.16), `command.timecode_format_mismatch` (un code temporel dont le format donné n'est pas celui de sa source, §3.16), `command.path_in_play_input` (refus à l'inscription, §3.16), `job.checkpoint_stale` (§3.7.1). Les commandes `play.*` sont du socle (`t3dd_command`) ; leurs
 sujets : `play.player.added {track, player}`, `play.player.removed {track, player}`.
 
 Sujets d'événements de ce design : `history.changed {document, step, revision}`,
@@ -2538,7 +2738,9 @@ colonne de gauche remplacent ceux, provisoires, de `core.md` §9 (correspondance
   mémoire gardée), `clear` (vider), `simulate`, `suggest`, `subscribe`, `unsubscribe`,
   `approve`, `reject`, `status`, `info`. La liste ne s'allonge que par amendement de ce
   design. Une forme au pluriel n'existe pas : une commande prend un ou plusieurs éléments.
-  **Ajoutés par la seconde passe** : `merge` (fusionner trois versions d'un document en une :
+  **Ajoutés par la troisième passe** : `load` (faire entrer dans la mémoire d'une piste une donnée qui a
+  déjà une identité : une cellule, un écart de cellule) et `unload` (l'en faire sortir sans la détruire
+  ni l'écrire), §3.18.1. **Ajoutés par la seconde passe** : `merge` (fusionner trois versions d'un document en une :
   `scene.merge`, DEC-143) et `move` (faire passer des éléments d'un endroit à un autre : des
   entités d'un monde à un autre, `entity.move`, `ecs.md` §3.19 ; plus tard un asset d'un dossier à
   un autre, P4). `capture` et `dump`, que `etude-debug.md` §4 évoque, ne sont **pas** ajoutés :
@@ -2554,7 +2756,8 @@ colonne de gauche remplacent ceux, provisoires, de `core.md` §9 (correspondance
   `trace`, `replay` : les quatre au module `debug`, DEC-144, `core.md` §3.15, son domaine et trois
   `extra-domains` de son manifeste ; marque `test`, absent d'une sortie « production »), `console`
   (DEC-144), `render` (le rendu, P2 et P3, dont `render.job.*` de P6e), `net` (le réseau, pris par
-  défaut, DEC-147, P9). Chaque domaine appartient au module de même nom ; seuls `inspect`, `trace`
+  défaut, DEC-147, P9) ; depuis la troisième passe (§3.18.1), `ui`, `effects`, `input`, `water`, `traffic` et `editor` ; `world`
+  reste au socle, et ses cinq sous-domaines cédés au module `world` sont dans `CEDED_SUBDOMAINS` (DEC-218). Chaque domaine appartient au module de même nom ; seuls `inspect`, `trace`
   et `replay` sont des domaines en plus, tous trois au module `debug`. Un domaine qu'un module prend
   en plus du sien (`extra-domains`) doit être réservé à **ce** module, sinon le gel le refuse
   (`command.domain_reserved`). Un module qui veut un autre domaine le demande par amendement.
@@ -2652,8 +2855,10 @@ client elle vient du monde qui fait foi (`reglages.md` §3.17).
 | `http.port` | entier | 0 (choisi au lancement, écrit dans le fichier d'annonce), `machine = none` ; `reasoning` : le système donne un port libre, deux outils ne se gênent pas | 0 à 65 535 | — | `global` ; utilisateur, session ; `author` | `reload(host)` de l'outil | — |
 | `http.allowed_origins` | liste | vide, `machine = none` ; `reasoning` : une page web ne doit pas atteindre l'outil ; toute requête de navigateur est refusée | origines | — | `global` ; utilisateur ; `author` | `next_boundary` | — |
 | `http.max_requests_per_s` | entier | 200 par connexion, `machine = none` ; `reasoning` | 1 à 100 000 | requêtes/s | `global` ; utilisateur ; `author` | `next_boundary` | — |
-| `http.grants`, `mcp.grants` | ensemble de portées | `observe, control, edit, persist`, `machine = none` ; `reasoning` (§3.9.2) | les six classes et `admin`, **jamais** `approve` | — | `global` ; utilisateur, session ; `author` | `next_boundary` | — |
-| `http.confirm_classes`, `mcp.confirm_classes` | ensemble de classes | `destroy, external`, `machine = none` ; `reasoning` (§3.9.2 : ce qui ne s'annule pas ou sort de la machine attend une personne) | classes | — | `global` ; utilisateur, session ; `author` | `next_boundary` | — |
+| `http.grants` | ensemble de portées | `observe, control, edit, persist`, `machine = none` ; `reasoning` (§3.9.2) | les six classes et `admin`, **jamais** `approve` | — | `global` ; utilisateur, session ; `author` | `next_boundary` | — |
+| `mcp.grants` (troisième passe, DEC-210, DEC-216) | ensemble de portées | `observe`, `machine = none` ; `reasoning` : une connexion MCP est un agent d'IA, en lecture seule par défaut (DEC-210 ; DEC-216 l'étend à toute connexion MCP, pas seulement à l'assistant de l'éditeur) ; ce qui change quelque chose passe par `mcp.confirm_classes` | les six classes et `admin`, **jamais** `approve` | — | `global` ; utilisateur, session ; `author` | `next_boundary` | — |
+| `http.confirm_classes` | ensemble de classes | `destroy, external`, `machine = none` ; `reasoning` (§3.9.2 : ce qui ne s'annule pas ou sort de la machine attend une personne) | classes | — | `global` ; utilisateur, session ; `author` | `next_boundary` | — |
+| `mcp.confirm_classes` (troisième passe, DEC-210, DEC-216) | ensemble de classes | `control, edit, persist, destroy, external`, `machine = none` ; `reasoning` : chaque modification d'un agent d'IA est confirmée par une personne (DEC-210) ; une personne qui veut un agent autonome retire des classes ici ou lance l'hôte avec `--grant` | classes | — | `global` ; utilisateur, session ; `author` | `next_boundary` | — |
 | `mcp.exposure` | choix | `search`, `machine = none` ; `reasoning` (§3.12.2 : appel initial borné quel que soit le catalogue) | `search`, `domains`, `all` | — | `global` ; utilisateur, projet ; `author` | `next_boundary` (liste suivante) | — |
 | `mcp.pinned` | liste de noms | `session.info`, `command.list`, `command.search`, `command.describe`, `command.call`, `event.read`, `job.wait`, `machine = none` ; `reasoning` (§3.12.2 : les méta-outils du mode `search` et les lectures qui orientent un agent) | noms du catalogue | — | `global` ; utilisateur, projet ; `author` | `next_boundary` | — |
 | `mcp.domains` | liste | vide, `machine = none` ; `reasoning` : le mode par défaut, `search`, n'en a pas besoin | domaines du catalogue | — | `global` ; utilisateur, projet ; `author` | `next_boundary` | — |
@@ -2906,6 +3111,24 @@ L'exemple `examples/p1-simulation` se lance sans fenêtre, se pilote entièremen
 `t3dd` (terminal), par MCP (`t3dd mcp --launch`) et par UTCP (manuel `cli`), et un script
 de démonstration le rejoue deux fois avec les mêmes identifiants.
 
+### Tests de la troisième passe
+
+| Point | Cas | Test (lot) | Attendu |
+|-------|-----|-----------|---------|
+| sous-domaines cédés | un module de test autre que `world` déclare `world.cell.load` ; le module `world` déclare `world.status` | `reserved_subdomain_refused` (L1) | `command.subdomain_ceded`, avec le module prévu |
+| durée d'un bloc | base audio de test à 48 kHz, pas à 30000/1001 | `audio_span_sequence_at_30000_1001` (L1) | 1602, 1601, 1602, 1601, 1602 ; somme exacte sur 10⁵ pas |
+| rechargement | un module de test retiré puis reposé trois fois | `command_ref_survives_reload` (L1), `reload_rereg_commands_same_names` (L2) | `CommandRef` de nouveau résolues ; même catalogue, rien de trop |
+| test de jeu | un script dont une empreinte diffère au pas 30 | `script_checkpoint_mismatch_reported` (L1) | arrêt au pas 30, composant et empreintes dits |
+| geste | `begin`, 100 `update`, `end` d'une commande de geste | `gesture_command_is_one_step` (L1) | un pas, la dernière valeur |
+| tuiles | une entrée de 64 tuiles dont la 40ᵉ échoue à la remise | `tile_diff_entry_all_or_none` (L1) | les 39 premières reviennent ; `history.step_failed` |
+| auteur | une personne et un agent éditent le même document | `author_set_by_gate` (L1) | l'auteur vient de la connexion et figure au journal |
+| annulation sélective bloquée | `history.undo {document, step}` sur un pas qui n'est pas le dernier ; `history.undo {document, author}` | `selective_undo_blocked_until_patent_reading` (L1) | `history.selective_undo_blocked` et sa raison, rien de défait ; `history.undo {document}` et `cascade: true` défont linéairement |
+| agent d'IA | une connexion MCP aux réglages par défaut appelle une commande `edit` | `mcp_default_is_read_only` (L4) | `needs_confirmation`, jamais un effet |
+| bande de fond | un travail `background` pendant un pas | `background_job_never_takes_frame_time` (L1, doublure de la bande) ; `background_job_on_real_band` (L8, vraie bande de `ordonnanceur-L2`) | remis à la bande de fond ; aucun créneau de worker de frame pris |
+| stockage (§3.18.7) | les mêmes écritures sur `MemoryStorage` et `NativeFiles` ; un échec de test au milieu d'un remplacement ; un faux backend lent | `memory_storage_matches_native`, `persist_promise_holds_on_every_backend`, `storage_never_blocks_a_frame_thread` (L1) | mêmes fichiers ; ancienne ou nouvelle version ; aucun pas retardé |
+| fil qui n'attend pas (§3.18.8) | un hôte de test au fait `host.caller_may_wait = false` ; `job.wait {wait_ms: 500}` | `no_wait_when_caller_may_not_wait` (L1) | réponse immédiate `running`, aucune attente |
+| hôte qui refuse | une commande d'un pair refusée par l'hôte de test | `refused_by_host_reaches_envelope` (L1) | `command.refused_by_host` et sa raison dans l'enveloppe |
+
 ### Questions ouvertes des fiches de bancs : réponses (seconde passe)
 
 Les fiches de `docs/plan/P1-bancs-preparatoires/commandes.md` (commit `5ba746a`) posent trois
@@ -2918,6 +3141,55 @@ questions sur `prep-commandes-recherche` (T-PIL-6) :
 | 3. Le catalogue synthétique contient-il le vrai | **oui** (recommandation retenue) : le catalogue réel, plus des commandes inventées jusqu'à 2 000 | le vrai catalogue est le cas qui compte ; les inventées donnent la taille |
 
 ## 13. Écarts, risques, questions ouvertes
+
+### Troisième passe d'amendement (2026-11-18) : ce qui a changé, où, et ce qui le tient
+
+Ce qui a été tranché depuis la seconde passe : DEC-185 à DEC-210 ; les familles T-AUD, T-UI, T-MON,
+T-EFX, T-JEU, T-EDI et T-WEB de `docs/regles/03-techniques-de-pointe.md`, et les lignes T-NON qui
+les bordent (T-NON-55, T-NON-63) ; DEC-215 à DEC-218 ; les études de l'audio, de l'interface, des
+grands mondes, des effets, du code de jeu, de l'éditeur et de l'export web.
+
+| Écart ou décision | Où | Ce qui change | Test ou banc qui le tient |
+|-------------------|----|---------------|---------------------------|
+| DEC-192, T-UI-9 : interface pilotable | §3.18.1, §3.18.2, §9.3 | domaine `ui` ; chemin stable par élément ; toute action, aide technique comprise, est une commande `ui.*` ; focus par joueur | `ui_assistive_actions_are_commands`, `editor_buttons_are_commands` (P3b) |
+| DEC-195, T-MON-5 : commandes du monde ouvert | §3.18.1, §9.3 | domaines `ui`, `effects`, `input`, `water`, `traffic`, `editor` réservés ; `world` au socle, cinq sous-domaines cédés au module `world` (DEC-218) ; verbes `load` et `unload` ; `state` devient `status` | `reserved_subdomain_refused` (L1) |
+| DEC-185, T-AUD-4 : durée d'un bloc | §3.18.3 | bloc en `RationalTime` ; suite 1602, 1601, 1602, 1601, 1602 à 30000/1001 | `audio_span_sequence_at_30000_1001` (L1) |
+| T-EFX : commandes des effets | §3.18.1 | `effects.instance.*`, `effects.get_cost` réservées | P6b |
+| DEC-203, T-JEU-6, T-JEU-11 : rechargement et intentions | §3.18.4 | commandes retirées puis reposées sous le même nom ; `CommandRef` résolues par nom ; une intention est une commande | `command_ref_survives_reload` (L1), `reload_rereg_commands_same_names` (L2) |
+| T-JEU-25 : un format de test de jeu | §3.18.5 | points de contrôle d'empreinte dans `t3dd.script.v1` | `script_checkpoint_mismatch_reported` (L1) |
+| DEC-207 à DEC-210, `etude-editeur.md` §5 : éditeur | §3.9.2, §3.18.6, §9 | commande « geste » à phases ; entrée d'annulation à tuiles atomique ; auteur posé par la porte (`AuthorId`, défini ici) ; une seule échelle de droits pour les sessions, les agents et les extensions isolées (`ExtensionTrust::IsolatedWasm`) ; agent d'IA en lecture seule, chaque modification confirmée (défauts de `mcp.grants` et `mcp.confirm_classes`) ; priorité et bande de fond des travaux ; hôte qui ordonne et refuse ; annulation sélective « à faire lire » ; parité par bouton | `gesture_command_is_one_step`, `tile_diff_entry_all_or_none`, `author_set_by_gate`, `selective_undo_blocked_until_patent_reading`, `background_job_never_takes_frame_time`, `refused_by_host_reaches_envelope` (L1), `mcp_default_is_read_only` (L4) |
+| **limite déclarée pour le mainteneur** — T-NON-55, T-EDI-14 : annulation sélective par clés | §3.8.1, §3.8.2, §3.18.6, §9 | l'annulation est **linéaire** en P1 ; défaire un pas qui n'est pas le dernier, ou les pas d'un auteur, rend `history.selective_undo_blocked` avec sa raison (lecture des brevets d'édition collaborative en attente) ; le point d'accroche reste dans l'API (`keys`, arguments `step` et `author`) ; **P8 lève le blocage** par amendement de ce design, après la lecture par le conseil, avant son propre design | `selective_undo_blocked_until_patent_reading` (L1) |
+| DEC-215, T-WEB-5, T-WEB-7 : les deux chemins de l'export web (chemin 1 : Trillion3D ; chemin 2 : notre moteur dans le navigateur, P8b) | §3.17, §3.18.7, §3.18.8, Export web | `StorageBackend` asynchrone (`NativeFiles`, `MemoryStorage` dès P1 ; `WebStorage` OPFS et IndexedDB en P8b), promesse de `persist` inchangée ; aucune attente d'un fil qui ne doit pas attendre ; pas de socket d'écoute, pont de l'hôte sur `t3dd.link.v1` (P8b) ; rien de cela ne coûte à un jeu natif | `memory_storage_matches_native`, `persist_promise_holds_on_every_backend`, `storage_never_blocks_a_frame_thread`, `no_wait_when_caller_may_not_wait` (L1) |
+
+**Coût éteint, en un mot.** Des constantes de noms, trois champs de déclaration, un champ d'auteur de
+8 octets dans la portée d'un pas ; aucun module de P3b, P6, P6b, P7 ni P8 n'est présent dans un jeu
+solo livré qui ne les prend pas.
+
+**Questions ouvertes tirées des mesures** (commit `838186d`, fiche
+`docs/plan/P1-bancs-preparatoires/commandes.md`, « Dépouillement des bancs 1 et 2 »). Les chiffres
+valent **pour la machine de mesure seulement** (M2 Max, macOS ; DEC-148) ; le banc 1 a tourné sur une
+machine qui n'était pas au repos. Rien n'est tranché ici :
+
+1. **Le budget « réveil côté frame ≤ 5 µs au p99 »** (§6, §12) n'est tenu par **aucun moyen sûr
+   mesuré** : le coût de l'appel au p99 va de 6,7 à 29 µs selon le moyen et la cadence (`unpark`, A1 :
+   12,0 / 11,3 / 6,8 µs à 60 / 120 / 1 000 Hz ; `mio::Waker` : 12,8 / 11,8 / 6,9 ; octet sur socket :
+   29,1 / 25,0 / 10,4). Le budget **ne bouge pas** : c'est une question pour le mainteneur, après la
+   remesure au calme.
+2. **Le choix de forme** (§3.1.1) : la règle commune donne **A** (toutes les comparaisons dans le
+   bruit ; A ajoute 17 Kio à l'exécutable, B 68 Kio). Mais la queue de A (p99 de 216 µs à 256 octets,
+   433 µs à quatre clients) fait **échouer le relais** : +560 µs au p99 pour 200 µs permis ; B (+10 µs)
+   et C (+20 µs) le tiennent. **Le choix reste ouvert** jusqu'à la remesure de A au calme.
+3. **Domaine Unix ou TCP** (§3.9.1) : la règle écrite donne **Unix** ; mais à 64 Kio, TCP est 2,8 à 3,3
+   fois plus rapide au p50 (36,5, 32,0, 34,0 µs contre 96,0, 105,6, 99,8 µs), parce qu'Unix y change
+   de contexte 15 à 17 fois par aller-retour. Le design garde Unix pour la sécurité (pair vérifié) ;
+   l'écart est écrit ici.
+4. **Sous Windows, le défaut est la prise de domaine Unix par `uds_windows`, TCP en repli** (§3.9.1,
+   §3.17, T-PIL-9, DEC-189). Le repli TCP, mesuré ici, ne vaut pas mesure sous Windows : cœurs saturés,
+   TCP a sur cette machine un p99 de 14,4 à 24,0 ms à 256 octets, au-dessus d'un pas ; `uds_windows` et
+   TCP restent à mesurer **sous Windows** ; aucun verdict d'après cette machine.
+5. **`link.thread_class = economy`** (§9.4) : le défaut ne change pas avant la mesure en `standard`
+   sous cœurs saturés (la série de contrôle n'a été jouée que cœurs libres, et ne tranche pas).
+
 
 ### Seconde passe d'amendement (2026-11-18) : ce qui a changé, où, et ce qui le tient
 
@@ -3376,7 +3648,7 @@ fait par `core-L0`.
 | `commandes-L3` | `t3dd_link` : le module `link` (`declare`, `start`, `stop`) ; son manifeste porte `switch-scope = "admin"` et `default-only-in = "test"` (`core.md` §3.6, §3.2.3) ; ses réglages `link.*` déclarés par lui-même (§9.4) ; point d'entrée dans la forme retenue par les bancs (§3.1.1 : threads, socket locale, pair, jeton, fichier d'annonce, réveil), fil `t3dd.link.v1`, client | `crates/t3dd_link/**` (manifeste compris) | `commandes-L1`, `commandes-L2` ; `core-L6` (`t3dd_module`) ; `reglages-L1`, `reglages-L2` (déclaration de ses réglages) ; `ordonnanceur-L2` (threads dédiés, `spawn_dedicated`, §5) ; résultats des bancs `prep-commandes-*` | `no_link_thread_when_off`, `link_threads_match_form`, `link_rejects_*`, `malformed_wire_never_panics`, `retry_with_same_key_does_not_reapply` |
 | `commandes-L4` | `t3dd_mcp` : serveur sur `rmcp`, modes d'exposition, pages (`mcp.list_page_size`), schémas, résultats, progression, travaux, confirmation par saisie ; plan B si `prep-commandes-mcp-liste` le retient | `crates/t3dd_mcp/**` (manifeste compris) | `commandes-L1`, `commandes-L2` ; résultat de `prep-commandes-mcp-liste` | `parity_mcp_schemas`, `mcp_search_mode_under_8k`, test d'intégration en entrée-sortie standard |
 | `commandes-L5` | `t3dd_utcp` : manuel 1.1, notre schéma du manuel, gabarits `cli`, `http`, `sse` | `crates/t3dd_utcp/**` (manifeste compris) | `commandes-L1`, `commandes-L2` | `utcp_manual_conforms`, `parity_utcp` |
-| `commandes-L6` | `t3dd_cli` : terminal, programme `t3dd`, commandes `host.*` et `http.*`, serveur HTTP de l'outil, relais `--attach` et `--launch`, fédération des fournisseurs externes, `confirm`, liste des points d'entrée de processus, tests de parité dans les deux sens, réglages de l'outil (`http.*`, `mcp.*`, `utcp.*`, `cli.*`, §9.4), page de manuel `docs/manual/commands.md` ; **branchement des commandes `project.*` sur `t3dd_project`** (un appel par commande, la logique restant à `core-L8`) | `crates/t3dd_cli/**` (manifeste compris) sauf `crates/t3dd_cli/tests/dev_federation.rs` ; `docs/manual/commands.md` | `commandes-L3`, `commandes-L4`, `commandes-L5` ; `core-L8` ; `reglages-L1`, `reglages-L2` | C-8 sur trois compositions, `parity_terminal_to_catalog`, `http_rejects_*` ; les tests de parité marqués `#[ignore = "run by the command-parity step"]` (§12, D2) |
+| `commandes-L6` | `t3dd_cli` : terminal, programme `t3dd`, commandes `host.*` et `http.*`, serveur HTTP de l'outil, relais `--attach` et `--launch`, fédération des fournisseurs externes, `confirm`, liste des points d'entrée de processus, tests de parité dans les deux sens, réglages de l'outil (`http.*`, `mcp.*`, `utcp.*`, `cli.*`, §9.4), page de manuel `docs/manual/commands.md` ; **branchement des commandes `project.*` sur `t3dd_project`** (un appel par commande, la logique restant à `core-L8`) | `crates/t3dd_cli/**` (manifeste compris) sauf `crates/t3dd_cli/tests/dev_federation.rs` ; `docs/manual/commands.md` | `commandes-L3`, `commandes-L4`, `commandes-L5` ; `core-L8` ; `reglages-L1`, `reglages-L2` ; `scene-L10` (seconde passe : `t3dd merge-driver`) ; `reglages-L3` (seconde passe : `file::merge3`) | C-8 sur trois compositions, `parity_terminal_to_catalog`, `http_rejects_*` ; les tests de parité marqués `#[ignore = "run by the command-parity step"]` (§12, D2) |
 | `commandes-L7` | parité de l'outillage fédéré : le test qui lance `cargo xtask catalog`, fédère les commandes `dev.*` dans l'outil `t3dd` et vérifie qu'elles sont dans le terminal, MCP et UTCP, avec leurs classes | `crates/t3dd_cli/tests/dev_federation.rs` (fichier neuf, à lui seul) | `commandes-L6` ; `core-LT3`, la passe de LT qui livre les commandes `dev.*`, `cargo xtask catalog` et `call` (LT a sept passes, `workspace.md` §14 et, pour LT7, `core.md` §14) | commandes `dev.*` présentes dans les trois surfaces et dans la parité ; test marqué `#[ignore = "run by the command-parity step"]` (§12, D2) |
 | `commandes-L8` | intégration dans l'hôte : les commandes du socle de §9.2 sont déclarées par leurs propriétaires dans leurs lots (`t3dd_engine` : `core-L7` ; `t3dd_module` : `core-L6` ; `t3dd_project` : `core-L8`) ; ce lot ne fait que les tests de bout en bout sur `p1-simulation` : piloté par les trois surfaces, script de démonstration rejoué deux fois ; les deux sorties d'un jeu livré (DEC-113 : construit avec `t3dd-test` seule, puis sans option, §3.2.3) ; les gestes de la fenêtre des modules (DEC-110, §3.2.2) | `examples/p1-simulation/tests/commands_end_to_end.rs`, `examples/p1-simulation/tests/shipped_outputs.rs`, `examples/p1-simulation/scripts/commandes-demo.jsonl` (créés vides par `core-L7`, à lui seul ensuite) | `commandes-L1` à `commandes-L6` ; `core-L6`, `core-L7`, `core-L8` (marque à trois valeurs, options `t3dd-development` et `t3dd-test`, `project.module.list`, `describe`, `set`, l'exemple) | `p1-simulation` piloté entièrement par `t3dd`, MCP et UTCP ; `replay_twice_same_results_and_ids` de bout en bout ; `project.module.check_presence` sur `p1-simulation` ; `test_output_has_link_off_and_texts`, `production_output_has_no_link_no_texts`, `kept_link_without_texts_is_typed`, `module_window_gestures_are_commands` |
 | `commandes-L9` | banc `bench/commandes-latence` (fiche, commande), par un agent de mesures ; la mesure se lance après la relecture | `bench/commandes-latence/**` | `commandes-L6`, `commandes-L8` | budgets de §6 mesurés et publiés |
@@ -3398,6 +3670,21 @@ fait par `core-L0`.
 Réglages de `t3dd_command` ajoutés à `CommandCoreSettings`, donc au lot `core-L7` (§9.4) :
 `job.checkpoint_dir`, `job.checkpoint_kept`, `command.search.synonyms`. Bancs neufs :
 `prep-commandes-recherche` (L9), `prep-commandes-socket-windows` (quand un Windows existe).
+
+**Ce que la troisième passe ajoute à chaque lot** (aucun lot nouveau, aucun fichier partagé) :
+
+| Lot | Contenu ajouté | Tests et bancs ajoutés au critère de fin ; dépendances nouvelles |
+|-----|----------------|------------------------------------------------------------------|
+| `commandes-L1` | domaines réservés `ui`, `effects`, `input`, `water`, `traffic`, `editor` (liste de `core.md` §3.2, mot pour mot) et table `CEDED_SUBDOMAINS` (cinq sous-domaines de `world`, DEC-218) ; verbes `load` et `unload` ; durée d'un bloc en `RationalTime` ; résolution des `CommandRef` par nom à chaque génération ; points de contrôle de `t3dd.script.v1` ; commandes « geste » (`phase`), `gesture.list` ; entrée d'annulation à tuiles atomique ; auteur dans la portée ; arguments `step` (sans `cascade`) et `author` de `history.undo` bloqués (`history.selective_undo_blocked`, T-NON-55) ; priorité des travaux de fond ; origine `peer` et code `command.refused_by_host` ; codes neufs | `reserved_subdomain_refused`, `audio_span_sequence_at_30000_1001`, `command_ref_survives_reload`, `script_checkpoint_mismatch_reported`, `gesture_command_is_one_step`, `tile_diff_entry_all_or_none`, `author_set_by_gate`, `selective_undo_blocked_until_patent_reading`, `background_job_never_takes_frame_time`, `refused_by_host_reaches_envelope` ; dépend en plus de `core-L1` pour `ExtensionTrust` ; **aucune dépendance sur l'ordonnanceur** : le test de la bande de fond tourne sur une doublure |
+| `commandes-L1` (suite, DEC-215, les deux chemins du web) | trait `StorageBackend`, `StoragePath`, réalisations `NativeFiles` et `MemoryStorage` ; `PersistCtx::replace_files` et `persist.sync` derrière le trait ; valeur `caller_may_wait` injectée à la construction du registre et lue par les attentes bornées (la façade, `core-L7`, la passe d'après le fait `host.caller_may_wait` ; une doublure dans les tests) | `memory_storage_matches_native`, `persist_promise_holds_on_every_backend`, `storage_never_blocks_a_frame_thread`, `no_wait_when_caller_may_not_wait` ; aucune dépendance nouvelle |
+| `commandes-L2` | attributs `gesture = "…"` et `priority` de `#[command]` ; retrait et repose des commandes d'un module rechargé | `reload_rereg_commands_same_names` |
+| `commandes-L4` | défauts DEC-210 : `mcp.grants = observe`, `mcp.confirm_classes` = toutes les classes qui changent quelque chose | `mcp_default_is_read_only` ; `destroy_from_mcp_needs_confirmation` inchangé |
+| `commandes-L8` | intégration de la bande de fond : un travail `background` de l'exemple sur la vraie bande | `background_job_on_real_band` (aucune dépendance nouvelle : `commandes-L3` attend déjà `ordonnanceur-L2`) |
+
+Réglages de `t3dd_command` changés dans `CommandCoreSettings` (`core-L7`) : aucun neuf ; `mcp.grants`
+et `mcp.confirm_classes` changent de défaut (ils sont à `t3dd_mcp`, lot `commandes-L4`). Bancs : aucun
+neuf en P1 ; `prep-rejeu-jeu` (P7) et `prep-editeur-session-commune` (P8) sont nommés pour leurs
+chantiers.
 
 `commandes-L2` peut démarrer pendant la relecture de `commandes-L1` sur son interface
 publiée (DEC-082) ; `commandes-L4` et `commandes-L5` démarrent en parallèle après
