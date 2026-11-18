@@ -1314,6 +1314,13 @@ fn not_comparable(run: &Value) -> Value {
     };
     let mut others = classes("pool_classes_read");
     others.extend(classes("pool_classes_read_at_end"));
+    // A thread no posing pass reached stays in the class it was made in: the default one.
+    if run["pool_threads_not_posed"]
+        .as_u64()
+        .is_some_and(|n| n > 0)
+    {
+        others.push("default".to_owned());
+    }
     others.sort_unstable();
     others.dedup();
     let label = if !others.is_empty() && others.iter().all(|c| c == "default") {
@@ -1336,6 +1343,7 @@ fn not_comparable(run: &Value) -> Value {
         "label": label,
         "why": "a thread of its pool reads back another class than the driver's, the engine's for its frame workers (pool_threads_in_another_class): its frames do not run in the class the engine's will",
         "pool_threads_in_another_class": run["pool_threads_in_another_class"],
+        "pool_threads_not_posed": run["pool_threads_not_posed"],
         "pool_classes_read": run["pool_classes_read"],
         "pool_classes_read_at_end": run["pool_classes_read_at_end"],
         "frames": frames,
@@ -2257,6 +2265,16 @@ mod tests {
         );
         assert_eq!(v["not_comparable"].as_array().map(Vec::len), Some(2));
         assert_eq!(v["bars"].as_array().map(Vec::len), Some(0));
+        // A thread of chili's pool that no posing pass reached, its readback all interactive:
+        // still the default class.
+        let mut unreached = run("chili", 12, json!(1), 100.0);
+        unreached["pool_threads_not_posed"] = json!(1);
+        unreached["pool_classes_read"] = json!({ "classes": ["interactive"] });
+        unreached["pool_classes_read_at_end"] = json!({ "classes": ["interactive"] });
+        assert_eq!(
+            not_comparable(&unreached)["label"],
+            "default class, not comparable"
+        );
         // Every pool in the class: nothing set apart.
         let d = json!({ "runs": [run(SEQUENTIAL, 1, json!(0), 800.0), run("chili", 2, json!(0), 500.0)] });
         let v = speed_bar(&d);

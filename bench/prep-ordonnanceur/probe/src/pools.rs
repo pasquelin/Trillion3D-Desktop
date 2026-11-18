@@ -585,8 +585,14 @@ fn candidate(
                 // The threads of the pool read in a class other than the driver's, interactive,
                 // before the timed frames or after (none for the sequential witness, which has
                 // no pool).
+                // A thread of chili's pool that no posing pass reached is counted too: it was not
+                // put in the class, and its workers do not inherit the driver's.
+                let not_posed = posing["threads_posed"]
+                    .as_u64()
+                    .map_or(0, |posed| threads.saturating_sub(posed as usize));
                 let in_another_class = pool_threads_in_another_class(&classes)
-                    + pool_threads_in_another_class(&classes_at_end);
+                    + pool_threads_in_another_class(&classes_at_end)
+                    + not_posed;
                 Ok(json!({
                     "candidate": name,
                     "threads": threads,
@@ -598,6 +604,7 @@ fn candidate(
                     "pool_classes_read_at_end": classes_at_end,
                     "pool_pose_failures": POOL_POSE_FAILURES.load(Ordering::Relaxed),
                     "posing_passes": posing,
+                    "pool_threads_not_posed": not_posed,
                     "loads": results,
                 }))
             })
@@ -749,7 +756,8 @@ mod tests {
                         == Some(
                             (pool_threads_in_another_class(&r["pool_classes_read"])
                                 + pool_threads_in_another_class(&r["pool_classes_read_at_end"]))
-                                as u64,
+                                as u64
+                                + r["pool_threads_not_posed"].as_u64().unwrap_or(u64::MAX),
                         )
                 }),
                 "{c}"
