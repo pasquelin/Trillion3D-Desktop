@@ -426,11 +426,15 @@ C1 est mesurée par paquets de frames ; C2 et C3 par paquets d'opérations (ci-d
   retraits à vide ou à refaire bien plus nombreux que les éléments : 13 909 paquets de plus que
   la place pour les retraits à vide de C3 à 12 producteurs à l'essai du 2026-11-18), elle se
   **replie** : les moyennes sont fondues deux à deux sur place, et les paquets suivants sont
-  deux fois plus longs ; les moyennes couvrent ainsi toute la série, chaque opération avec le
-  même poids, et non ses premiers paquets seulement. La taille des paquets à la fin, la plus
-  petite et la plus grande sur les threads qui ont gardé au moins une moyenne de l'issue
-  (`null` si aucun), est publiée par issue (`packet_operations_at_the_end`) : un thread replié plus souvent qu'un autre a des paquets
-  plus longs. Avant de mettre en commun les moyennes des threads, chacun est donc replié
+  deux fois plus longs ; les moyennes couvrent ainsi la série du début à la fin, chaque
+  opération avec le même poids, et non ses premiers paquets seulement. Ce qui en est perdu : le
+  paquet de la fin, pas plein, moins d'une part 1/(place/2 + 1) d'une série qui a rempli sa
+  place (après un repli, il reste au moins place/2 moyennes, chacune d'un paquet aussi long
+  que lui) : moins de 0,2 % à 1 024, moins de 3,1 % à 64 (l'essai), moins d'un neuvième au
+  minimum de 16, que la lecture des réglages impose (à 2, près de la moitié). La taille des
+  paquets à la fin, la plus petite et la plus grande sur les threads qui ont gardé au moins une
+  moyenne de l'issue (`null` si aucun), est publiée par issue (`packet_operations_at_the_end`) :
+  un thread replié plus souvent qu'un autre a des paquets plus longs. Avant de mettre en commun les moyennes des threads, chacun est donc replié
   jusqu'à la plus grande taille atteinte (`pooled_packet_operations`), pour que chaque moyenne
   mise en commun pèse le même nombre d'opérations ; c'est exact, toutes les tailles valant la
   taille de départ fois une puissance de deux ; un repli d'un nombre impair de moyennes écarte
@@ -778,7 +782,7 @@ endroit) :
 | les limites d'une machine au repos pour les démarrages calmes de B4 (charge 400 %, pression thermique 0) | `src/main.rs` | ce ne sont pas des valeurs du banc : celles de `bench-runner`, lues par ses réglages `T3DD_BENCH_LOAD_LIMIT_PERCENT` et `T3DD_BENCH_THERMAL_PRESSURE_LIMIT` avec ses défauts ; un test compare ces défauts à ceux de `bench/shared/src/lib.rs` |
 | la résolution 1/32 des histogrammes | `probe/src/stats.rs` | définit l'outil de comptage ; publiée avec chaque histogramme |
 | 10 000 paires de lectures pour le coût de l'horloge | `probe/src/stats.rs` | assez pour en lire le p99 ; publié ; sa moyenne n'est retranchée que des vols, des poussées et des retraits de C1, mesurée dans les threads qui les chronomètrent (partie C) |
-| 2^20, la place la plus grande que `C_PACKET_ROOM` admet (`MOST_PACKET_ROOM`) | `src/params.rs` | borne du réglage : 8 Mo par thread et par issue, bien au-delà de ce qu'une médiane demande ; au-delà, la place faite avant chaque série serait absurde, et la refuser à la lecture évite de la faire |
+| 16 et 2^20, la place la plus petite et la plus grande que `C_PACKET_ROOM` admet (`LEAST_PACKET_ROOM`, `MOST_PACKET_ROOM`) | `src/params.rs` | bornes du réglage : sous 16, le paquet de la fin, perdu, pourrait peser plus d'un neuvième d'une série (près de la moitié à 2) ; au-dessus de 2^20 (8 Mo par thread et par issue, bien au-delà de ce qu'une médiane demande), la place faite avant chaque série serait absurde ; refusées à la lecture des réglages |
 | 10 000 changements de l'horloge pour en mesurer le pas (`CLOCK_STEP_CHANGES`), et 1,5, le facteur du plus petit changement au-delà duquel un changement n'est pas un pas (`ONE_STEP_FACTOR`) | `probe/src/stats.rs` | définissent la mesure du pas : assez de changements pour en lire la moyenne au centième de nanoseconde ; un pas lit 41 ou 42 ns, deux pas 83 : tout facteur entre les deux conviendrait ; publiés avec le pas (`clock_step`) |
 | 250 ns, l'écart d'une paire de lectures au-delà duquel c'est une interruption (`CLOCK_GAP_CUT_NS`) | `probe/src/stats.rs` | six pas de l'horloge de la machine (41,67 ns), quand une paire en coûte zéro ou un : ce qui est au-delà n'est pas le coût de l'horloge ; écarté de la moyenne retranchée, compté et publié (`cut_ns`, `left_out`) |
 | la constante qui dérive de la graine la suite des côtés des séries « seuls » de A (`SIDES_SEED`) | `probe/src/placement.rs` | sépare cette suite de celle qui mélange les modes ; toute valeur non nulle conviendrait |

@@ -68,6 +68,11 @@ pub const LOADS: [&str; 4] = ["D1", "D2", "D3", "D4"];
 /// needs; above, the room made before each series would be absurd. Part of what the setting is,
 /// not a setting (README.md, « Ce qui n'est pas un réglage »).
 pub const MOST_PACKET_ROOM: u64 = 1 << 20;
+/// The fewest: 16. A series that filled its room keeps at least half of it after a fold, and
+/// loses at most its last packet, not full: under 1/(room/2 + 1) of the series, under a ninth at
+/// 16 (at 2, near half of it). Part of what the setting is, not a setting (README.md, « Ce qui
+/// n'est pas un réglage »).
+pub const LEAST_PACKET_ROOM: u64 = 16;
 
 const SETTINGS: [Setting; 61] = [
     s(
@@ -176,7 +181,7 @@ const SETTINGS: [Setting; 61] = [
         "C_PACKET_ROOM",
         "1024",
         "64",
-        Kind::WholeIn(2, MOST_PACKET_ROOM),
+        Kind::WholeIn(LEAST_PACKET_ROOM, MOST_PACKET_ROOM),
     ),
     // D
     s("D_THREADS", "1,2,4,8,12", "1,2", Kind::Wholes(1)),
@@ -579,7 +584,10 @@ mod tests {
             false
         )));
         assert!(with(&[("A_SATURATION_THREADS", "0")], false).is_ok());
-        // The room of an outcome without bound: at most 2^20 means.
+        // The room of an outcome without bound: at least 16 means, at most 2^20.
+        assert!(usage(with(&[("C_PACKET_ROOM", "2")], false)));
+        assert!(usage(with(&[("C_PACKET_ROOM", "15")], true)));
+        assert!(with(&[("C_PACKET_ROOM", "16")], true).is_ok());
         assert!(usage(with(&[("C_PACKET_ROOM", "1048578")], false)));
         assert!(usage(with(
             &[("C_PACKET_ROOM", "18446744073709551615")],
