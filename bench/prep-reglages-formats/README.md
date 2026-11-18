@@ -17,8 +17,11 @@ aucune logique du moteur et n'entre dans aucune crate.
 **Résultats : mesurés le 2026-11-18 sur le commit `4979a19`**
 (`bench/resultats/P1/prep-reglages-formats.json`), **puis le banc a été corrigé** par l'audit
 (constats RF-1 à RF-5) : C4 a désormais des commentaires de fin de ligne et les contrôles de F4
-les affirment (RF-1). **F4 est à remesurer** : ses temps et ses contrôles publiés viennent du
-fichier C4 d'avant. Les autres parties ne changent pas de code mesuré. Hors ce résultat, les
+les affirment (RF-1), y compris sur une valeur sans commentaire de chaque genre. **Sont à
+remesurer F4 et la taille de C4** : les temps et les contrôles publiés de F4
+(`edit_checks`), et la taille de C4 dans chaque format (`loads`, entrée `edit`, octets par
+format), viennent du fichier C4 d'avant, sans commentaires de fin de ligne. Les autres parties
+ne changent pas de code mesuré. Hors ce résultat, les
 tailles d'essai de la base commune de F6 (voir « F6 : la base commune ») ne sont pas des
 mesures.
 
