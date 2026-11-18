@@ -538,6 +538,96 @@ fn q_w7(s: &Settings, d: &Value) -> Value {
     })
 }
 
+/// The reading of the class by DEC-130 (no threshold between two measured options).
+const CLASS_RULE: &str = "DEC-130: the class of the waiting thread wins a series of part A when its median delay is lower than the baseline's beyond the noise (DEC-103: medians apart by more than twice the larger interquartile range), whatever the gap; a gap in the noise keeps the class the baseline ran in. Read on the medians; the 99th and 99.9th percentiles, which Q-W1 and Q-W2 guard, are published beside. The baseline ran on its own commit and in its own conditions, written beside";
+
+/// A series of part A against the same series of the baseline, by the noise rule on the median
+/// delays.
+fn medians_verdict(ours: &Value, theirs: &Value) -> &'static str {
+    let read = |s: &Value| Some((f(&s["p50"])?, f(&s["iqr"])?));
+    match (read(ours), read(theirs)) {
+        (Some((m, iqr)), Some((m0, iqr0))) => {
+            if (m - m0).abs() <= NOISE_IQRS * iqr.max(iqr0) {
+                "in the noise"
+            } else if m < m0 {
+                "lower with the class"
+            } else {
+                "higher with the class"
+            }
+        }
+        _ => "not measured",
+    }
+}
+
+/// Adds one to the count of `verdict`.
+fn tally(counts: &mut serde_json::Map<String, Value>, verdict: &str) {
+    let n = counts.get(verdict).and_then(Value::as_u64).unwrap_or(0);
+    counts.insert(verdict.to_owned(), json!(n + 1));
+}
+
+/// The class of the waiting thread of part A: what each launch posed and read back; and, when a
+/// class was posed, every series against the same series of the baseline (same load, form, kind
+/// and deadline) by `CLASS_RULE`, with the count of each verdict, for every form and for W1
+/// alone (the conductor's method).
+pub fn conductor_class(s: &Settings, a: &[Value], baseline: &Value) -> Value {
+    let posed: Vec<Value> = a
+        .iter()
+        .map(|l| json!({ "load": l["result"]["load"], "class": l["result"]["conductor_class"] }))
+        .collect();
+    if !s.reads_a_baseline() {
+        return json!({
+            "asked": s.conductor_class,
+            "posed": posed,
+            "against_the_baseline": "not read: no class posed, or part A not run",
+        });
+    }
+    let theirs = a_series(baseline["a"].as_array().map_or(&[], Vec::as_slice));
+    let (mut counts, mut w1_counts) = (serde_json::Map::new(), serde_json::Map::new());
+    let mut series = Vec::new();
+    for (load, x) in a_series(a) {
+        let found = theirs.iter().find(|(l, y)| {
+            *l == load
+                && y["form"] == x["form"]
+                && y["kind"] == x["kind"]
+                && deadline_ns(y) == deadline_ns(x)
+        });
+        let (verdict, base) = match found {
+            Some((_, y)) => (
+                medians_verdict(&x["lateness_ns"], &y["lateness_ns"]),
+                &y["lateness_ns"],
+            ),
+            None => ("not in the baseline", &Value::Null),
+        };
+        tally(&mut counts, verdict);
+        if x["form"] == "W1" {
+            tally(&mut w1_counts, verdict);
+        }
+        series.push(json!({
+            "load": load, "form": x["form"], "kind": x["kind"], "deadline_ns": deadline_ns(x),
+            "p50_ns": x["lateness_ns"]["p50"], "iqr_ns": x["lateness_ns"]["iqr"],
+            "baseline_p50_ns": base["p50"], "baseline_iqr_ns": base["iqr"],
+            "p99_ns": x["lateness_ns"]["p99"], "baseline_p99_ns": base["p99"],
+            "p99_9_ns": x["lateness_ns"]["p99_9"], "baseline_p99_9_ns": base["p99_9"],
+            "verdict": verdict,
+        }));
+    }
+    json!({
+        "asked": s.conductor_class,
+        "posed": posed,
+        "against_the_baseline": {
+            "rule": CLASS_RULE,
+            "baseline": {
+                "path": baseline["path"], "commit": baseline["commit"],
+                "date_utc": baseline["date_utc"], "machine_at_rest": baseline["machine_at_rest"],
+                "conductor_class": baseline["conductor_class"],
+            },
+            "verdicts": counts,
+            "verdicts_of_w1": w1_counts,
+            "series": series,
+        },
+    })
+}
+
 /// Every question, from the parts that ran (a question whose part did not run reads nothing).
 pub fn read(s: &Settings, a: &[Value], b: &Value, c: &[Value], d: &Value) -> Value {
     json!({
@@ -559,6 +649,8 @@ mod tests {
     fn settings() -> Settings {
         Settings {
             parts: vec![],
+            conductor_class: "unset".into(),
+            baseline: String::new(),
             seed: 0,
             steps_per_second: 120,
             images_per_second: 120,
@@ -883,6 +975,62 @@ mod tests {
             rule.as_str()
                 .is_some_and(|r| r.contains("times 90 images per second"))
         );
+    }
+
+    /// A relative series of part A with its median and interquartile range.
+    fn delayed(form: &str, deadline: u64, p50: f64, iqr: f64) -> Value {
+        json!({ "form": form, "kind": "relative", "deadline_ns": deadline,
+                "lateness_ns": { "p50": p50, "iqr": iqr, "p99": p50 } })
+    }
+
+    #[test]
+    fn the_class_is_read_against_the_baseline_beyond_the_noise() {
+        let mut s = settings();
+        s.parts = vec!["A".into()];
+        s.conductor_class = "critical".into();
+        let ours = vec![load(
+            "A-repos",
+            vec![
+                // A quarter of 8.333 ms late without the class, 30 us with it: lower.
+                delayed("W1", 8_333_333, 30_000.0, 5_000.0),
+                // 1 us apart, interquartile ranges of 5 us: in the noise.
+                delayed("W2", 8_333_333, 2_001_000.0, 5_000.0),
+                delayed("W1", 4_000_000, 1_500_000.0, 1_000.0),
+                // Not in the baseline.
+                delayed("W1", 1_000_000, 10.0, 1.0),
+            ],
+        )];
+        let baseline = json!({ "path": "base.json", "commit": "abc", "a": [load(
+            "A-repos",
+            vec![
+                delayed("W1", 8_333_333, 2_092_000.0, 20_000.0),
+                delayed("W2", 8_333_333, 2_000_000.0, 5_000.0),
+                delayed("W1", 4_000_000, 1_009_000.0, 1_000.0),
+            ],
+        )] });
+        let read = conductor_class(&s, &ours, &baseline);
+        let against = &read["against_the_baseline"];
+        let verdicts: Vec<&Value> = against["series"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .map(|x| &x["verdict"])
+            .collect();
+        assert_eq!(
+            verdicts,
+            [
+                "lower with the class",
+                "in the noise",
+                "higher with the class",
+                "not in the baseline"
+            ]
+        );
+        assert_eq!(against["verdicts_of_w1"]["lower with the class"], 1);
+        assert_eq!(against["verdicts"]["in the noise"], 1);
+        assert_eq!(against["baseline"]["commit"], "abc");
+        // No class posed: nothing is read against the baseline.
+        let unset = conductor_class(&settings(), &ours, &baseline);
+        assert!(unset["against_the_baseline"].is_string());
     }
 
     #[test]

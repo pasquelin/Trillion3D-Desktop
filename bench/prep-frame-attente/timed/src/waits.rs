@@ -5,11 +5,13 @@
 //! the machine falls on all of them. On a grid, a form runs its whole series in one piece (the
 //! drift is read over all of it): the forms follow one another, in an order drawn once per
 //! rate, and the thermal pressure of the machine is read before and after each of them, so
-//! that a form that ran on a hotter machine shows it.
+//! that a form that ran on a hotter machine shows it. The waiting thread takes the class the
+//! settings ask for (`class.rs`) before the load threads start; they keep the class they are
+//! born with.
 
 use crate::params::Reader;
 use crate::stats::{self, Rng};
-use crate::{NS_PER_SECOND, load, nanos, thread_cpu};
+use crate::{NS_PER_SECOND, class, load, nanos, thread_cpu};
 use serde_json::{Value, json};
 use spin_sleep::{SpinSleeper, SpinStrategy};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -158,6 +160,8 @@ impl Series {
 struct Params {
     load: String,
     load_threads: u64,
+    /// The class of the waiting thread: `unset` (none posed) or `critical`.
+    conductor_class: String,
     forms: Vec<(String, Form)>,
     deadlines_ns: Vec<u64>,
     waits: u64,
@@ -181,6 +185,7 @@ fn params(r: &Reader) -> Result<Params, String> {
     let p = Params {
         load: r.text("load")?,
         load_threads: r.whole("load_threads")?,
+        conductor_class: r.text("conductor_class")?,
         forms,
         deadlines_ns: r.wholes("deadlines_ns")?,
         waits: r.whole("waits")?,
@@ -205,6 +210,8 @@ fn params(r: &Reader) -> Result<Params, String> {
 /// Part A under one load: the relative deadlines, then the grids.
 pub fn run(r: &Reader) -> Result<(Value, Value), String> {
     let p = params(r)?;
+    // On this thread, the one that waits, before the load threads are made.
+    let conductor_class = class::pose_here(&p.conductor_class)?;
     let woken = AtomicBool::new(false);
     let stop = AtomicBool::new(false);
     let mut rng = Rng::new(p.seed);
@@ -224,6 +231,7 @@ pub fn run(r: &Reader) -> Result<(Value, Value), String> {
         json!({
             "load": p.load,
             "load_threads": p.load_threads,
+            "conductor_class": conductor_class,
             "load_rounds_per_look": load::ROUNDS_PER_LOOK,
             "settle_ms": p.settle_ms,
             "series": series,

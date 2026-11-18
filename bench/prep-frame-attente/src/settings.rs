@@ -16,6 +16,15 @@ pub const WAKER_STATES: [&str; 2] = ["idle", "computing"];
 /// The states of the conductor of part B when the wake comes: in its wait, or spinning.
 pub const CONDUCTOR_STATES: [&str; 2] = ["asleep", "awake"];
 pub const PASSES: [&str; 2] = ["D1", "D2"];
+/// The classes of the waiting thread of part A: none posed, as in the published measure, or the
+/// highest of the platform (`frame.md` §3.5, Q-W2).
+pub const CONDUCTOR_CLASSES: [&str; 2] = ["unset", "critical"];
+/// The class by default: none posed, so that a run with the defaults stays comparable with the
+/// published result.
+pub const DEFAULT_CONDUCTOR_CLASS: &str = "unset";
+/// The result part A is read against when its waiting thread has a class: the published measure,
+/// none posed (commit `838186d`).
+const DEFAULT_BASELINE: &str = PUBLISHED_OUTPUT;
 /// "No deadline" in the list of periods of part C.
 pub const NO_DEADLINE: &str = "none";
 
@@ -80,11 +89,15 @@ const DEFAULT_D_WARMUP_BATCHES_COMPARED: u64 = 3;
 /// The least time of a warm-up batch of part D whose pace is compared: tied to the clock, not
 /// to the warm-up, so that a batch slowed by a stop is never the only one kept. At 10 us, the
 /// error due to the tick of the clock is at most `clock_tick_ns` / 10 us: under 0.5 % for the
-/// reference machine, whose time counter beats at 24 MHz (`sysctl hw.tbfrequency`: 24000000),
+/// measuring machine, whose time counter beats at 24 MHz (`sysctl hw.tbfrequency`: 24000000),
 /// 41.67 ns a tick; the dry trial of the fiche read `clock_tick_ns` at 41 ns.
 const DEFAULT_D_LEAST_BATCH_US: u64 = 10;
 /// The largest size of part D: its index is a u32.
 const LARGEST_D_SIZE: u64 = u32::MAX as u64;
+
+/// The result file of a measure with the defaults: the published one.
+pub const PUBLISHED_OUTPUT: &str = "bench/resultats/P1/prep-frame-attente.json";
+const OUTPUT_EXTENSION: &str = ".json";
 
 /// "auto": a count read on the machine (DEC-105).
 const AUTO: &str = "auto";
@@ -98,6 +111,11 @@ pub const NS_PER_MS: u64 = 1_000_000;
 /// The settings, as read.
 pub struct Settings {
     pub parts: Vec<String>,
+    /// The class of the waiting thread of part A.
+    pub conductor_class: String,
+    /// The result part A is read against, relative to the root, when the class is not the
+    /// default.
+    pub baseline: String,
     pub seed: u64,
     pub steps_per_second: u64,
     pub images_per_second: u64,
@@ -130,6 +148,19 @@ fn names(name: &str, default: &[&str], known: &[&str]) -> Result<Vec<String>, St
         }
     }
     Ok(out)
+}
+
+/// A setting that names one of `known`; the default when unset.
+fn one_of(name: &str, default: &str, known: &[&str]) -> Result<String, Stop> {
+    let text = setting_text(name)?.unwrap_or_else(|| default.to_owned());
+    if known.contains(&text.trim()) {
+        Ok(text.trim().to_owned())
+    } else {
+        Err(Stop::Usage(format!(
+            "{name}: unknown '{text}'; known: {}",
+            known.join(", ")
+        )))
+    }
 }
 
 /// The whole numbers of a list setting, each at least `least`, in the order given, none twice.
@@ -171,6 +202,26 @@ fn at_most_whole(kept_percent: u64) -> Result<u64, Stop> {
         )));
     }
     Ok(kept_percent)
+}
+
+/// The result file of a measure: the published name with the defaults; otherwise the parts run,
+/// when not all, and the class of the waiting thread, when one is posed, so that a measure again
+/// never takes the name of the published one.
+fn output_of(parts: &[String], conductor_class: &str) -> String {
+    let mut name = PUBLISHED_OUTPUT
+        .strip_suffix(OUTPUT_EXTENSION)
+        .unwrap_or(PUBLISHED_OUTPUT)
+        .to_owned();
+    if parts != PARTS {
+        name.push('-');
+        name.extend(parts.iter().map(|p| p.to_lowercase()));
+    }
+    if conductor_class != DEFAULT_CONDUCTOR_CLASS {
+        name.push('-');
+        name.push_str(conductor_class);
+    }
+    name.push_str(OUTPUT_EXTENSION);
+    name
 }
 
 /// The threads the machine runs at once.
@@ -232,7 +283,15 @@ pub fn read(trial: bool) -> Result<Settings, Stop> {
         })
         .collect();
     let least_waits = if trial { 1 } else { LEAST_WAITS };
+    let conductor_class = one_of(
+        "T3DD_PREP_FRAME_A_CONDUCTOR_CLASS",
+        DEFAULT_CONDUCTOR_CLASS,
+        &CONDUCTOR_CLASSES,
+    )?;
+    let baseline =
+        setting_text("T3DD_PREP_FRAME_A_BASELINE")?.unwrap_or_else(|| DEFAULT_BASELINE.to_owned());
     let a = json!({
+        "conductor_class": conductor_class,
         "forms": forms,
         "margins_us": margins,
         "deadlines_ns": wholes("T3DD_PREP_FRAME_A_DEADLINES_NS", DEFAULT_DEADLINES_NS, 1)?,
@@ -368,6 +427,8 @@ pub fn read(trial: bool) -> Result<Settings, Stop> {
 
     Ok(Settings {
         parts,
+        conductor_class,
+        baseline,
         seed,
         steps_per_second,
         images_per_second,
@@ -386,10 +447,22 @@ pub fn read(trial: bool) -> Result<Settings, Stop> {
 }
 
 impl Settings {
+    /// Whether part A runs with a class on its waiting thread, and is then read against the
+    /// baseline.
+    pub fn reads_a_baseline(&self) -> bool {
+        self.conductor_class != DEFAULT_CONDUCTOR_CLASS && self.parts.iter().any(|p| p == "A")
+    }
+
+    /// The result file of a measure ([`output_of`]).
+    pub fn output(&self) -> String {
+        output_of(&self.parts, &self.conductor_class)
+    }
+
     /// The settings as the result writes them.
     pub fn written(&self) -> Value {
         json!({
             "parts": self.parts,
+            "a_baseline": self.reads_a_baseline().then_some(&self.baseline),
             "seed": self.seed,
             "steps_per_second": self.steps_per_second,
             "images_per_second": self.images_per_second,
@@ -414,6 +487,25 @@ impl Settings {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_variant_never_takes_the_published_name() {
+        let parts =
+            |list: &[&str]| -> Vec<String> { list.iter().map(|p| (*p).to_owned()).collect() };
+        assert_eq!(output_of(&parts(&PARTS), "unset"), PUBLISHED_OUTPUT);
+        assert_eq!(
+            output_of(&parts(&["A"]), "critical"),
+            "bench/resultats/P1/prep-frame-attente-a-critical.json"
+        );
+        assert_eq!(
+            output_of(&parts(&PARTS), "critical"),
+            "bench/resultats/P1/prep-frame-attente-critical.json"
+        );
+        assert_eq!(
+            output_of(&parts(&["D"]), "unset"),
+            "bench/resultats/P1/prep-frame-attente-d.json"
+        );
+    }
 
     #[test]
     fn a_kept_share_past_the_whole_is_refused() {
