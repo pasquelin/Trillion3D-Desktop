@@ -623,8 +623,14 @@ donneront.
 - **B** : 4 états × 3 réveils × 10⁵ réveils, chacun les 200 µs de pause plus le réveil :
   **5 à 6 min**.
 - **C** : 6 périodes × (2 + 60 s + la lecture des conditions) : **environ 6,5 min**.
-- **D** : 2 passes × 12 nombres de threads × 4 tailles × 3 tours × (0,1 s d'échauffement +
-  7 échantillons de 20 ms) : **environ 1,2 min**, plus le tirage des données.
+- **D** : 2 passes × 12 nombres de threads × 4 tailles × 3 tours, soit 288 séries, chacune
+  un échauffement et 7 échantillons visant 20 ms. À rythme régulier, entre 288 × (0,1 s +
+  7 × 20 ms), **environ 1,2 min**, et 288 × (0,2 s + 7 × 20 ms), **environ 1,6 min** : le
+  dernier lot de l'échauffement dure à peu près autant que tous les précédents, donc
+  l'échauffement reste sous le double de `T3DD_PREP_FRAME_D_WARMUP_MS`. Plus le tirage des
+  données. Sous charge, pas de borne haute : un échantillon dure plus que visé quand il tourne
+  plus lentement que le plus rapide des lots comparés (à un essai à blanc à 913 % de charge,
+  une série avait des échantillons d'environ 2,4 s).
 - Avant : le build (quelques dizaines de secondes, LTO complète), la pause de 60 s et
   l'attente réglée.
 
