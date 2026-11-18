@@ -382,8 +382,11 @@ faite, et plus chère : ses paquets restent, pour ne pas retirer à la file ses 
 chers (relecture complète du lot, premier tour). L'enregistrement écrasé compte toujours comme
 perdu (`lost_share` compte refus et écrasements). Le nom est neuf : `accepted_write_ns` désignait
 une autre grandeur dans la première mesure. `write_ns` reste publié et comparé pour information
-(question « Q-G1 (information: every packet, refused writes included) »). Le tri se fait hors du
-chronomètre, après le paquet, par les mêmes pas pour les deux formes ; une fenêtre sans paquet
+(question « Q-G1 (information: every packet, refused writes included) »). Le paquet chronométré
+est la boucle de la première mesure, inchangée : un seul compteur, celui des enregistrements
+perdus. Chaque forme n'a qu'une façon de perdre un enregistrement (l'anneau refuse, la file
+écrase) : hors du chronomètre, après le paquet, ce compteur se lit selon la forme, et seul un
+paquet de l'anneau qui a perdu un enregistrement est écarté ; une fenêtre sans paquet
 sans refus donne un relevé échoué (`null`), jamais un zéro. Pour le 99e centile d'une écriture, un
 paquet sur `T3DD_PREP_MEMOIRE_G_SINGLE_EVERY` (16) est chronométré écriture par écriture, à part
 pour les écritures faites, écrasement compris (`made_single_write_ns`), et refusées
@@ -1182,8 +1185,10 @@ Estimée sur la construction du banc et l'essai à blanc, **pas mesurée** ; les
 - **Les corrections de l'audit du 2026-11-18** ne changent pas ces estimations : l'alignement de
   G et de B (ME-1, ME-2) ne change ni le nombre de cas ni leur durée, bornée par les réglages
   (fenêtres, frames), et ajoute une lecture `sysctl` par lancement ; A5 (ME-3) alloue ce qu'il
-  allouait déjà ; la lecture de A6 (ME-4) ne change que la fiche ; G (ME-5) trie ses paquets
-  sans ajouter de chronométrage ; C et F (ME-6) rangent leurs clés hors du chrono : une copie de
+  allouait déjà ; A6 (ME-4) lit un compteur à l'entrée de `main` dans
+  `count-cap`, qui lance pour cela quelques processus neufs de plus (une fraction de seconde
+  chacun) ; G (ME-5) chronomètre ses paquets par la boucle de la première mesure et ne les trie
+  qu'après ; C et F (ME-6) rangent leurs clés hors du chrono : une copie de
   N handles par séquence de C (de l'ordre d'une insertion de plus, dans le temps non chronométré
   d'un échantillon, qui dure toujours au moins 10 ms : un peu moins de séquences par
   échantillon, pas plus de durée), une seule fois par taille pour F ; la sonde de l'horloge

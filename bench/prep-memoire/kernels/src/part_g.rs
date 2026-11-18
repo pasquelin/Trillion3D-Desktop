@@ -41,15 +41,14 @@ const CANDIDATES: [&str; 2] = ["rtrb-ring-per-writer", "crossbeam-shared-queue"]
 /// write was made, none refused (the command's pairing reads this name).
 const MADE_WRITE: &str = "made_write_ns";
 
-/// What one push did with its record.
+/// What a lost record is in a form: each form has one way only to lose one, so a push says only
+/// whether it lost one, and this, known before the window, says how.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
-enum Push {
-    /// Written, nothing lost.
-    Made,
-    /// Not written: the ring was full (the record is lost).
-    Refused,
-    /// Written over the oldest record of the full queue (that one is lost).
-    Overwrote,
+enum Loss {
+    /// Not written: the ring was full (the record is lost, nothing is written).
+    Refusal,
+    /// Written over the oldest record of the full queue (that one is lost, the write is made).
+    Overwrite,
 }
 
 #[derive(Clone, Copy)]
@@ -169,14 +168,16 @@ impl Outcome {
     }
 }
 
-/// Writes for the warm-up, untimed, then for the window: `push` says what it did with the
-/// record ([`Push`]). The end of the warm-up is told to the reader by `warmed`. Both forms are
-/// counted by the same steps, in and out of the timings.
+/// Writes for the warm-up, untimed, then for the window: `push` returns whether a record was
+/// lost, and `loss` says what a loss is in this form ([`Loss`]). The end of the warm-up is told
+/// to the reader by `warmed`. Both forms are counted by the same steps; in a timed packet, one
+/// count of losses, as in the first measure, read by `loss` once the timing is over.
 fn write_for(
     window: Window,
     id: usize,
     warmed: &AtomicUsize,
-    mut push: impl FnMut(Entry) -> Push,
+    loss: Loss,
+    mut push: impl FnMut(Entry) -> bool,
 ) -> Written {
     let mut w = Written::default();
     let mut seq = 0u64;
@@ -199,30 +200,27 @@ fn write_for(
             for _ in 0..window.packet {
                 let record = entry(seq);
                 let start = Instant::now();
-                let done = push(record);
+                let lost = push(record);
                 let took = whole_nanos(start.elapsed());
-                if done == Push::Refused {
+                if lost && loss == Loss::Refusal {
                     w.refused.add(took);
                 } else {
                     w.made.add(took);
                 }
-                w.lost += u64::from(done != Push::Made);
+                w.lost += u64::from(lost);
                 seq += 1;
             }
         } else {
-            // Two counts that stay in registers, the same steps whatever the form.
-            let (mut refused, mut lost) = (0u64, 0u64);
+            let mut lost = 0u64;
             let start = Instant::now();
             for _ in 0..window.packet {
-                let done = push(entry(seq));
-                refused += u64::from(done == Push::Refused);
-                lost += u64::from(done != Push::Made);
+                lost += u64::from(push(entry(seq)));
                 seq += 1;
             }
             let took = whole_nanos(start.elapsed());
             w.packets.add(took);
             // Only a refusal leaves a packet out: a write over the oldest record is made.
-            if refused == 0 {
+            if lost == 0 || loss == Loss::Overwrite {
                 w.made_packets.add(took);
             }
             w.lost += lost;
@@ -333,9 +331,9 @@ fn rings(writers: usize, window: Window) -> Result<Outcome, String> {
             return reading.done();
         }
         let mut producer = producers[k].lock().unwrap_or_else(PoisonError::into_inner);
-        let written = write_for(window, k, warmed, |entry| match producer.push(entry) {
-            Ok(()) => Push::Made,
-            Err(_) => Push::Refused,
+        // Full, the ring refuses the record.
+        let written = write_for(window, k, warmed, Loss::Refusal, |entry| {
+            producer.push(entry).is_err()
         });
         done.fetch_add(1, Ordering::Release);
         Side::Writer(written)
@@ -374,9 +372,9 @@ fn shared_queue(writers: usize, window: Window) -> Result<Outcome, String> {
             black_box(sum);
             return reading.done();
         }
-        let written = write_for(window, k, warmed, |entry| match queue.force_push(entry) {
-            None => Push::Made,
-            Some(_) => Push::Overwrote,
+        // Full, the queue writes the record over its oldest.
+        let written = write_for(window, k, warmed, Loss::Overwrite, |entry| {
+            queue.force_push(entry).is_some()
         });
         done.fetch_add(1, Ordering::Release);
         Side::Writer(written)
@@ -437,35 +435,36 @@ mod tests {
 
     #[test]
     fn the_writes_made_are_timed_by_the_packets_that_refused_none() {
-        // Packets in turn: all made; one refusal (a full ring); all written over the oldest (a
-        // full queue). No warm-up, no packet timed write by write in the window.
+        // Every other packet with one lost record, in each form. No warm-up, no packet timed
+        // write by write in the window.
         let w = Window {
             warmup: Duration::ZERO,
             single_every: usize::MAX,
             ..window()
         };
-        let (mut calls, mut lost) = (0usize, 0u64);
-        let written = write_for(w, 0, &AtomicUsize::new(0), |_| {
-            let (packet, write) = (calls / w.packet, calls % w.packet);
-            calls += 1;
-            let done = match packet % 3 {
-                0 => Push::Made,
-                1 if write == 0 => Push::Refused,
-                1 => Push::Made,
-                _ => Push::Overwrote,
-            };
-            lost += u64::from(done != Push::Made);
-            done
-        });
-        let all = written.packets.total();
-        let with_a_refusal = (0..all).filter(|p| p % 3 == 1).count() as u64;
-        assert!(all >= 3, "{all}");
-        // Only the packets with a refusal are left out: those written over count (a write over
-        // the oldest record is made).
-        assert_eq!(written.made_packets.total(), all - with_a_refusal);
-        // Refusals and records written over are both lost.
+        let run = |loss: Loss| {
+            let (mut calls, mut lost) = (0usize, 0u64);
+            let written = write_for(w, 0, &AtomicUsize::new(0), loss, |_| {
+                let (packet, write) = (calls / w.packet, calls % w.packet);
+                calls += 1;
+                let dropped = packet % 2 == 1 && write == 0;
+                lost += u64::from(dropped);
+                dropped
+            });
+            (written, lost)
+        };
+        // A ring: a lost record is a refusal, its packet is left out.
+        let (refused, lost) = run(Loss::Refusal);
+        let all = refused.packets.total();
+        let with_a_loss = (0..all).filter(|p| p % 2 == 1).count() as u64;
+        assert!(all >= 2, "{all}");
+        assert_eq!(refused.made_packets.total(), all - with_a_loss);
+        assert_eq!(refused.lost, lost);
+        // A queue: a lost record was written over, the write is made, its packet stays.
+        let (written, lost) = run(Loss::Overwrite);
+        assert_eq!(written.made_packets.total(), written.packets.total());
         assert_eq!(written.lost, lost);
-        assert!(written.lost > with_a_refusal);
+        assert!(written.lost > 0);
         // The window's sample of Q-G1, beside every packet's and the single writes'.
         let mut record = Record::new("G", "x", json!({}));
         Outcome {
