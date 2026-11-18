@@ -1504,7 +1504,8 @@ impl Bench for PrepMemoire {
                 .into(),
         );
         written.insert("complements".into(), json!(p.complements));
-        written.insert("output".into(), json!(p.output));
+        // The file of a measure without `--output`: a trial, or `--output`, writes elsewhere.
+        written.insert("default_output".into(), json!(p.output));
         written.insert("cpu".into(), json!(CPU));
         written.insert("build_environment".into(), Value::Object(recorded));
         self.params = Some(p);

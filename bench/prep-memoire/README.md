@@ -628,7 +628,7 @@ donne séparée par des virgules.
 | Réglage | Défaut | Rôle |
 |---------|--------|------|
 | `T3DD_PREP_MEMOIRE_COMPLEMENTS` | aucun : la première mesure, entière | compléments à mesurer, parmi `q-a2` et `q-a3-bis` (voir « Les deux compléments ») ; posé, les trois réglages suivants sont refusés |
-| `T3DD_PREP_MEMOIRE_OUTPUT` | `bench/resultats/P1/prep-memoire.json` ; avec des compléments, `bench/resultats/P1/prep-memoire-suite.json` | fichier du résultat d'une mesure, depuis la racine ; `--output` passe avant ; un essai sans `--output` écrit `trial.json` dans son dossier brut (`bench/shared/`) ; jamais par-dessus un fichier qui existe |
+| `T3DD_PREP_MEMOIRE_OUTPUT` | `bench/resultats/P1/prep-memoire.json` ; avec des compléments, `bench/resultats/P1/prep-memoire-suite.json` | fichier du résultat d'une mesure, depuis la racine ; `--output` passe avant ; un essai sans `--output` écrit `trial.json` dans son dossier brut (`bench/shared/`) ; jamais par-dessus un fichier qui existe ; écrit `bench_settings.default_output` (le fichier d'une mesure sans `--output`, qui n'est pas celui d'un essai ni d'un `--output`) |
 | `T3DD_PREP_MEMOIRE_VARIANTS` | les huit | builds à construire et lancer |
 | `T3DD_PREP_MEMOIRE_PARTS` | toutes | parties (`A1`…`A6`, `B`, `C`, `D1`, `D2`, `E`, `F`, `G`) ; `A5` lance les processus neufs, qui relèvent A5 et A6 ; `A6` sans `A5`, des processus neufs qui ne relèvent que A6 ; une liste qu'aucun build choisi ne lance est refusée |
 | `T3DD_PREP_MEMOIRE_RUNS` | 3 | passes : chaque lancement de chaque build une fois par passe ; au plus `A5_PROCESSES` et `D1_MONOTONY_PROCESSES`, et `RUNS × ROUNDS` au plus `SAMPLES`, `A3_CYCLES`, `B_FRAMES` et `B_COUNT_FRAMES`, chacun seulement si une partie qui l'emploie tourne |
