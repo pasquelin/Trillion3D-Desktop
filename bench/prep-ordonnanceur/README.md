@@ -327,10 +327,13 @@ raisons, et ce que donnerait la lecture sur cette machine est publié à côté,
 
 ## Partie C — files de référence
 
-Tous les threads interactifs. Chaque opération de C2 et C3 est mesurée seule par deux
-lectures de l'horloge, rangées dans un histogramme fait avant la boucle (aucune allocation
-du banc dans une fenêtre comptée ; résolution 1/32, maximum exact). C1, dont les opérations
-durent moins d'un pas de l'horloge (41,67 ns), est mesurée **par paquets** de frames.
+Tous les threads interactifs. Les opérations des files durent de moins d'un pas de l'horloge à
+quelques pas : seule, une opération lit zéro, un ou quelques pas, jamais entre deux. Le pas est
+**mesuré** au début de la partie et publié (`clock_step` : l'horloge relue à la suite jusqu'à
+10 000 changements, le pas étant la moyenne des changements d'un pas, au plus 1,5 fois le plus
+petit vu ; 41,67 ns attendus sur la machine de référence, des changements de 41 ou 42 ns) ;
+chaque temps par opération de C se lit donc **par paquets**, jamais sur une opération seule.
+C1 est mesurée par paquets de frames ; C2 et C3 par paquets d'opérations (ci-dessous).
 
 - **C1** : `crossbeam_deque::Worker<u64>` (LIFO) et 7 `Stealer`s ; par « frame », le
   propriétaire pousse puis dépile n ∈ {32, 64, 200, 1 000} éléments pendant que les voleurs
@@ -369,6 +372,24 @@ durent moins d'un pas de l'horloge (41,67 ns), est mesurée **par paquets** de f
   est compté et chronométré à part (`push_refused_full`, `push_refused_full_ns`) ; l'attente
   d'une place, du premier essai d'un élément refusé à sa poussée acceptée, est publiée à part
   (`wait_for_room_ns`) et n'entre dans aucune règle ; p99 et p99,9.
+- **C2 et C3, de la même façon l'une et l'autre** : chaque opération (poussée acceptée, refusée,
+  retrait d'un élément, retrait à vide, à refaire) garde sa propre paire de lectures, rangée
+  dans un histogramme fait avant la boucle (aucune allocation du banc dans une fenêtre comptée ;
+  résolution 1/32, maximum exact) : ces histogrammes donnent la queue (`push_ns`,
+  `pop_item_ns`… : des multiples du pas, la règle du p99,9 de C3 les lit) ; les mêmes temps sont sommés, sur chaque thread et pour chaque issue, par
+  paquets **pleins** de 1 000 opérations (`C_PACKET_OPS`, comme C1 somme ses vols), et le temps
+  par opération est la moyenne de chaque paquet (`per_operation.<issue>.per_packet_ns` : les
+  statistiques portent sur ces moyennes). Pourquoi pas une paire de lectures autour de 1 000
+  opérations à la suite, comme les poussées de C1 : une poussée de C3 peut être refusée et un
+  retrait trouver la file vide, une suite d'opérations mêle donc les issues, et la queue de C3
+  se lit sur des opérations seules. Chaque moyenne porte une paire de lectures : son coût est
+  mesuré dans chaque producteur et chaque consommateur, à leur classe, avant la barrière
+  (`producer_clock_overhead_ns`, `consumer_clock_overhead_ns`), et la médiane est publiée aussi
+  sans sa moyenne (`p50_less_the_clock_ns`). Les opérations d'après le dernier paquet plein
+  d'un thread ne sont pas gardées. La place des moyennes est faite avant la fenêtre comptée :
+  autant de paquets par issue et par thread que les éléments en font ; un paquet au-delà (des
+  refus, des retraits à vide ou à refaire plus nombreux que les éléments) est compté
+  (`packets_beyond_room`), pas gardé.
 
 Les séries (C1 à chaque taille, C2 et C3 à chaque nombre de producteurs) tournent dans un
 ordre tiré de la graine `ORDER_SEED` : ni C2 toujours avant C3, ni les tailles de C1 toujours
@@ -394,8 +415,10 @@ verdict (`read_by_the_rule`). Indicatif, essai à blanc : n = 64 tient dans le t
 de la file et alloue tantôt, tantôt non. Les seuils sont publiés par n, lus sur les valeurs
 par paquet plein, sans le coût de l'horloge (publiés aussi avec). Le p99,9 de C3 est le pire de la
 poussée acceptée et du retrait, à 12 producteurs exactement, lisible au nombre d'éléments
-(sinon indicatif). Une mesure refuse des réglages sans n = 200 et 1 000 ou sans 12
-producteurs.
+(sinon indicatif). Le temps par opération de C2 et C3 (médiane des paquets, avec et sans
+l'horloge, et la médiane d'une opération seule à côté) est publié dans le verdict de Q-S5
+(`c2_c3_per_operation`), avec le pas de l'horloge (`clock_step_ns`) ; aucune règle ne le lit.
+Une mesure refuse des réglages sans n = 200 et 1 000 ou sans 12 producteurs.
 
 ## Partie D — bibliothèques de tâches
 
@@ -655,6 +678,7 @@ effectifs et ceux qui ont été posés (`bench_settings`). Ceux de `bench-runner
 | `C_ITEMS` | 1200000 | 12000 | éléments de chaque série de C2 et C3 |
 | `C_CAPACITY` | 1024 | 1024 | capacité de la file bornée |
 | `C_PACKET_ITEMS` | 1000 | 1000 | éléments, au moins, d'un paquet de frames de C1 (temps par élément et par vol sommés sur le paquet) |
+| `C_PACKET_OPS` | 1000 | 100 | opérations d'un paquet de C2 et C3, par thread et par issue (temps par opération : la moyenne du paquet) ; 1 000 : un pas de l'horloge y pèse 0,04 ns |
 | `D_THREADS` | `1,2,4,8,12` | `1,2` | threads des candidates |
 | `D_CANDIDATES` | `sequential,rayon-core,rayon-core-scope,chili` | idem | candidates |
 | `D_LOADS` | `D1,D2,D3,D4` | idem | charges |
@@ -684,6 +708,7 @@ endroit) :
 | les limites d'une machine au repos pour les démarrages calmes de B4 (charge 400 %, pression thermique 0) | `src/main.rs` | ce ne sont pas des valeurs du banc : celles de `bench-runner`, lues par ses réglages `T3DD_BENCH_LOAD_LIMIT_PERCENT` et `T3DD_BENCH_THERMAL_PRESSURE_LIMIT` avec ses défauts ; un test compare ces défauts à ceux de `bench/shared/src/lib.rs` |
 | la résolution 1/32 des histogrammes | `probe/src/stats.rs` | définit l'outil de comptage ; publiée avec chaque histogramme |
 | 10 000 paires de lectures pour le coût de l'horloge | `probe/src/stats.rs` | assez pour en lire le p99 ; publié ; sa moyenne n'est retranchée que des vols, des poussées et des retraits de C1, mesurée dans les threads qui les chronomètrent (partie C) |
+| 10 000 changements de l'horloge pour en mesurer le pas (`CLOCK_STEP_CHANGES`), et 1,5, le facteur du plus petit changement au-delà duquel un changement n'est pas un pas (`ONE_STEP_FACTOR`) | `probe/src/stats.rs` | définissent la mesure du pas : assez de changements pour en lire la moyenne au centième de nanoseconde ; un pas lit 41 ou 42 ns, deux pas 83 : tout facteur entre les deux conviendrait ; publiés avec le pas (`clock_step`) |
 | 250 ns, l'écart d'une paire de lectures au-delà duquel c'est une interruption (`CLOCK_GAP_CUT_NS`) | `probe/src/stats.rs` | six pas de l'horloge de la machine (41,67 ns), quand une paire en coûte zéro ou un : ce qui est au-delà n'est pas le coût de l'horloge ; écarté de la moyenne retranchée, compté et publié (`cut_ns`, `left_out`) |
 | la constante qui dérive de la graine la suite des côtés des séries « seuls » de A (`SIDES_SEED`) | `probe/src/placement.rs` | sépare cette suite de celle qui mélange les modes ; toute valeur non nulle conviendrait |
 | la suite pseudo-aléatoire de l'ordre (SplitMix64) | `probe/src/order.rs` | définit le tirage ; la graine, elle, est un réglage |
@@ -699,7 +724,8 @@ endroit) :
 | latence de réveil | ns | de la lecture avant l'appel à la première lecture du réveillé |
 | tous éveillés | ns | du premier appel au réveil du dernier dormeur |
 | poussée, retrait, vol de C1 | ns | somme des temps d'un paquet plein de frames ÷ leur nombre (par voleur pour les vols) ; pour les seuils, moins la part du coût de deux lectures de l'horloge que porte chacun (vol : la moyenne ; poussée : la moyenne ÷ n ; retrait : la moyenne ÷ les éléments retirés par frame qui en a retiré) |
-| poussée de C3 | ns | autour d'une poussée acceptée, seule ; refus et attente d'une place à part |
+| opération de C2 et C3 | ns | seule : autour d'une opération (histogramme, pour la queue) ; par opération : la moyenne des temps d'un paquet plein de `C_PACKET_OPS` opérations d'une même issue sur un thread (statistiques sur ces moyennes) ; poussée refusée et attente d'une place à part |
+| pas de l'horloge | ns | moyenne des changements d'un pas entre deux lectures distinctes de l'horloge à la suite |
 | allocations | nombre | allocations et réallocations de tout le processus (`stats_alloc`) |
 | temps de frame | ns | autour de la frame, par le pilote |
 | montée | ns | du début d'une frame de D4 au moment où min(8, threads) threads ont commencé une feuille |
@@ -736,7 +762,7 @@ Estimée à l'écriture, pas mesurée (un essai à blanc ne dure qu'environ une 
 | A5 | 30 s |
 | B | environ 11 min (27 cas d'environ 20 s et 9 de quelques secondes, à 50 µs ; rafales 45 s) |
 | B4 | quelques secondes |
-| C | environ 15 s |
+| C | environ 15 s (le pas de l'horloge et le coût de ses lectures dans chaque thread : moins d'une milliseconde chacun) |
 | D | environ 3 min (D4 : 1 100 frames avec 8 ms de pause par candidate et par nombre de threads) |
 | E | 1 s |
 | F | environ 2 à 3 min |
@@ -762,10 +788,17 @@ Estimée à l'écriture, pas mesurée (un essai à blanc ne dure qu'environ une 
   moteur.
 - Les durées sont prises par deux lectures de l'horloge, dont le coût est publié
   (`clock_overhead_ns` pour B ; `steal_clock_overhead_ns` et `owner_clock_overhead_ns` pour
-  C) : pour C, du même ordre que l'opération mesurée ; il est mesuré dans les threads de C1
-  et retranché de leurs vols, poussées et retraits avant d'en tirer les seuils (le retrait :
-  par la moyenne des éléments retirés par frame, pas paquet par paquet), sans les écarts
-  d'une interruption (au-delà de 250 ns, publiés à part).
+  C1, `producer_clock_overhead_ns` et `consumer_clock_overhead_ns` pour C2 et C3) : pour C, du
+  même ordre que l'opération mesurée ; il est mesuré dans les threads de C et retranché des
+  vols, poussées et retraits de C1 avant d'en tirer les seuils (le retrait : par la moyenne des
+  éléments retirés par frame, pas paquet par paquet), et de la médiane des paquets de C2 et C3,
+  sans les écarts d'une interruption (au-delà de 250 ns, publiés à part).
+- Le pas de l'horloge (41,67 ns, publié par `clock_step`) : une opération de C chronométrée
+  seule lit un multiple du pas ; le p50 d'un histogramme d'opérations seules (`push_ns`…) en
+  est un, et ne se lit pas comme un temps par opération : celui-ci est la médiane des paquets.
+  Les paquets supposent que le début d'une opération tombe n'importe où dans un pas (l'horloge
+  ne bat pas avec les opérations) : la moyenne d'un paquet lit alors le temps vrai, plus une
+  paire de lectures.
 - Indicatif, essai à blanc : à n = 64, `crossbeam-deque` tient dans son tampon initial et
   alloue tantôt, tantôt non ; publié sans verdict (voir partie C).
 - E2 lu sans le résultat principal : valeurs publiées sans comparaison.
@@ -807,5 +840,6 @@ et les deux commandes autour du mode basse consommation : ce ne sont plus des é
 |-------|---------|------|----------|
 | `rayon-core`, frames | non précisé | la boucle des frames dans un seul `install` | le pilote est l'un des threads, comme avec `chili` |
 | E, lectures courtes (classe relue, état thermique, mode basse consommation, `activeProcessorCount`) | durée par appel, p50 et p99 | durée par paquet de `E_BATCH_READS` appels ÷ leur nombre : p50 et p99 de moyennes | elles durent un pas de l'horloge ou à peine plus : seules, leur durée ne se lit pas ; aucune règle ne lit leur queue |
+| C2 et C3, temps par opération | ns par opération, p99 | statistiques des moyennes de paquets pleins de `C_PACKET_OPS` opérations d'une issue sur un thread ; la queue (p99, p99,9) sur les opérations seules, le pas de l'horloge publié à côté | seule, une opération de 10 à 60 ns lit 0, 42 ou 83 ns : sa médiane ne se lit pas ; la queue de C3 (20 µs) est des centaines de pas au-dessus |
 | E2, étalonnage du jour qui ne sépare pas | « si aucune ne sépare, la partie A s'arrête » | avec les références de la mesure principale, E2 publie son étalonnage comme non concluant et lance quand même ses séries ; sans elles, il s'arrête | le mode basse consommation peut empêcher la séparation alors que les références de la mesure principale, faites mode inactif, sont là pour classer les tranches |
 | Toolchain | 1.99.1 (l. 48) | 1.100.0, celle du dépôt | DEC-118 : la toolchain du dépôt est 1.100.0 (`rust-toolchain.toml`) ; manifestes en `rust-version = "1.100"` |

@@ -867,6 +867,31 @@ fn queues(c: &Value) -> Value {
             })
         })
         .collect();
+    // C2 and C3, per operation: the medians of the packets' means, with and without the clock;
+    // published beside the step of the clock, read by no rule.
+    let shared = |queue: &str, runs: Option<&Vec<Value>>| -> Vec<Value> {
+        runs.into_iter()
+            .flatten()
+            .map(|x| {
+                let per = &x["per_operation"];
+                let of = |outcome: &str| {
+                    json!({
+                        "p50_ns": per[outcome]["per_packet_ns"]["p50"],
+                        "p50_less_the_clock_ns": per[outcome]["p50_less_the_clock_ns"],
+                        "single_operation_p50_ns": x[format!("{outcome}_ns")]["p50"],
+                    })
+                };
+                json!({
+                    "queue": queue,
+                    "producers": x["producers"],
+                    "push": of("push"),
+                    "pop_item": of("pop_item"),
+                })
+            })
+            .collect()
+    };
+    let mut per_operation = shared("C2", c2);
+    per_operation.extend(shared("C3", c["c3_array_queue"]["runs"].as_array()));
     let verdict = if read.is_empty() {
         format!("not measured: C1 has no series at {sizes} items")
     } else if c1_allocates && c2_allocates {
@@ -882,6 +907,9 @@ fn queues(c: &Value) -> Value {
         "c1_steady_allocations": by_items,
         "c2_allocations": c2_by_producers,
         "thresholds_for_bench_ordonnanceur": thresholds,
+        "clock_step_ns": c["clock_step"]["step_ns"],
+        "c2_c3_per_operation": per_operation,
+        "c2_c3_reading": "the time per operation of C2 and C3 is the median of the means of full packets of operations of one outcome on one thread (published with and without the mean cost of a pair of reads of the clock); a single operation reads a multiple of the clock's step (clock_step_ns), its median published beside; the p99.9 of C3 is read on single operations",
         "c3": bounded_queue(c),
         "rule": format!(
             "C1 allocates if at least one allocation falls on the frames kept at {sizes} items (the other sizes published without a verdict); the design keeps its own queues if C1 allocates and C2 does for every producer count; the thresholds are {} of C1's, per item and per steal, each read per full packet of frames, less the mean cost of the reads of the clock each carries, measured in the threads that timed, its gaps above the probe's cut (cut_ns) left out as interruptions (the thresholds with that cost published beside)",
@@ -1412,7 +1440,9 @@ mod tests {
 
     #[test]
     fn q_s5_reads_200_and_1000_and_c3_at_12_producers() {
-        let c2 = json!([{ "producers": 1, "allocations_per_1000_items": 16.0 }]);
+        let c2 = json!([{ "producers": 1, "allocations_per_1000_items": 16.0,
+            "push_ns": { "p50": 42 },
+            "per_operation": { "push": { "per_packet_ns": { "p50": 30.5 }, "p50_less_the_clock_ns": 14.0 } } }]);
         let c3 = |producers: u64, p999: f64| {
             json!({ "producers": producers,
             "push_ns": { "count": 1_200_000, "p999": p999 }, "pop_item_ns": { "count": 1_200_000, "p999": 100.0 } })
@@ -1429,9 +1459,18 @@ mod tests {
         at_1000["pop_frames_kept"] = json!(10);
         at_1000["popped_kept"] = json!(5_000);
         let c = json!({ "c1_worker_and_stealers": [c1(32, 0), c1(64, 0), c1(200, 0), at_1000],
-            "c2_injector": c2, "c3_array_queue": { "runs": [c3(12, 30_000.0), c3(16, 100.0)] } });
+            "c2_injector": c2, "c3_array_queue": { "runs": [c3(12, 30_000.0), c3(16, 100.0)] },
+            "clock_step": { "step_ns": 41.67 } });
         let v = queues(&c);
         assert_eq!(v["c1_allocates_in_steady_state_where_it_must_grow"], true);
+        // C2 and C3 per operation, by packets, beside the step of the clock.
+        assert_eq!(v["clock_step_ns"], 41.67);
+        let first = &v["c2_c3_per_operation"][0];
+        assert_eq!(first["queue"], "C2");
+        assert_eq!(first["push"]["p50_ns"], 30.5);
+        assert_eq!(first["push"]["p50_less_the_clock_ns"], 14.0);
+        assert_eq!(first["push"]["single_operation_p50_ns"], 42);
+        assert_eq!(v["c2_c3_per_operation"][1]["queue"], "C3");
         let near = |value: &Value, expected: f64| {
             value.as_f64().is_some_and(|t| (t - expected).abs() < 1e-9)
         };

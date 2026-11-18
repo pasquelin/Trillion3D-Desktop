@@ -8,8 +8,13 @@
 //!
 //! Every thread is interactive. Each operation of C2 and C3 is timed alone by two reads of the
 //! clock around it, kept in a histogram made before the loop (no allocation of the bench's own
-//! in a counted window): a push refused by a full queue is counted apart, and so is the wait
-//! for room of an item that met a full queue. C1 takes its frames in full packets: its times
+//! in a counted window), for the tail: a push refused by a full queue is counted apart, and so is
+//! the wait for room of an item that met a full queue. The same timings are summed, on each
+//! thread and for each outcome, over full packets of `packet-ops` operations (as C1 sums its
+//! steals), whose means give the time per operation: alone, an operation shorter than a step of
+//! the clock reads none or one. The cost of a pair of reads is measured in each of their threads
+//! too, and the step of the clock once for the part (`clock_step`). C1 takes its frames in full
+//! packets: its times
 //! per push, per pop and per steal are sums over a packet, divided by their count; the frames
 //! after the last full packet run and are not kept. Each steal is timed alone, by its own pair
 //! of reads of the clock; a frame's pushes share one pair, and its pops another. The cost of a
@@ -24,8 +29,8 @@ use crate::args::Args;
 use crate::order;
 use crate::platform::{self, Class};
 use crate::stats::{
-    CLOCK_OVERHEAD_READS, Histogram, allocations, clock_gaps, clock_overhead, clock_summary,
-    summary, to_u64,
+    CLOCK_OVERHEAD_READS, Histogram, allocations, clock_gaps, clock_overhead, clock_step,
+    clock_summary, summary, to_u64,
 };
 use crossbeam_deque::{Injector, Steal, Worker};
 use crossbeam_queue::ArrayQueue;
@@ -45,13 +50,16 @@ pub fn run(args: &mut Args) -> Result<Value, String> {
     let items: u64 = args.value("items")?;
     let capacity: usize = args.value("capacity")?;
     let packet_items: u64 = args.value("packet-items")?;
+    let packet_ops: u64 = args.value("packet-ops")?;
     let seed: u64 = args.value("seed")?;
     if producers.contains(&0) || consumers == 0 || capacity == 0 || frames == 0 {
         return Err("producers, consumers, capacity and frames must be positive".into());
     }
-    if sizes.contains(&0) || packet_items == 0 {
-        return Err("sizes and packet-items must be positive".into());
+    if sizes.contains(&0) || packet_items == 0 || packet_ops == 0 {
+        return Err("sizes, packet-items and packet-ops must be positive".into());
     }
+    // The step of the clock, read once for the part, before any series.
+    let step = clock_step();
 
     // Every series, in the order drawn from the seed.
     let mut series: Vec<Series> = sizes.iter().map(|&n| Series::C1(n)).collect();
@@ -76,6 +84,7 @@ pub fn run(args: &mut Args) -> Result<Value, String> {
                     p,
                     consumers,
                     items,
+                    packet_ops,
                     &|v| {
                         injector.push(v);
                         true
@@ -93,6 +102,7 @@ pub fn run(args: &mut Args) -> Result<Value, String> {
                     p,
                     consumers,
                     items,
+                    packet_ops,
                     &|v| bounded.push(v).is_ok(),
                     &|| bounded.pop().map_or(Got::Empty, Got::Item),
                 ));
@@ -102,7 +112,9 @@ pub fn run(args: &mut Args) -> Result<Value, String> {
     Ok(json!({
         "order_seed": seed,
         "order": ran,
+        "clock_step": step,
         "c1_packet_items": packet_items,
+        "c2_c3_packet_operations": packet_ops,
         "c1_worker_and_stealers": c1,
         "c2_injector": c2,
         "c3_array_queue": { "capacity": capacity, "runs": c3 },
@@ -373,30 +385,116 @@ enum Got {
     Retry,
 }
 
-/// C2 or C3: `producers` push `items` in all, `consumers` take them all.
+/// The time per operation of one outcome on one thread, over full packets of `size` operations
+/// of that outcome: each operation is still timed alone, its timing added to the packet, and the
+/// packet's mean kept once it holds `size`; the operations after the last full packet are not
+/// kept. A timing alone of an operation shorter than a step of the clock reads none or one; their
+/// mean over a packet reads what a timing alone cannot (each carries one pair of reads of the
+/// clock, measured apart in the same thread). The room for the means is made before the counted
+/// window: a packet beyond it is counted (`beyond_room`), not kept, so that nothing allocates in
+/// the window.
+struct Packets {
+    size: u64,
+    sum: u64,
+    count: u64,
+    means: Vec<f64>,
+    beyond_room: u64,
+}
+
+impl Packets {
+    fn new(size: u64, room: usize) -> Packets {
+        Packets {
+            size,
+            sum: 0,
+            count: 0,
+            means: Vec::with_capacity(room),
+            beyond_room: 0,
+        }
+    }
+
+    fn add(&mut self, nanoseconds: u64) {
+        self.sum += nanoseconds;
+        self.count += 1;
+        if self.count == self.size {
+            if self.means.len() < self.means.capacity() {
+                self.means.push(self.sum as f64 / self.size as f64);
+            } else {
+                self.beyond_room += 1;
+            }
+            self.sum = 0;
+            self.count = 0;
+        }
+    }
+}
+
+/// The packets of one outcome from every thread that timed it: the statistics of their means,
+/// the packets beyond the room, and the median less `clock`, the mean cost of a pair of reads in
+/// those threads (`kept_mean`).
+fn per_operation(packets: &mut [Packets], clock: Option<f64>) -> Value {
+    let mut means: Vec<f64> = packets.iter_mut().flat_map(|p| p.means.drain(..)).collect();
+    let beyond_room: u64 = packets.iter().map(|p| p.beyond_room).sum();
+    let figures = summary(&mut means);
+    let less = figures["p50"].as_f64().zip(clock).map(|(m, k)| m - k);
+    json!({
+        "per_packet_ns": figures,
+        "p50_less_the_clock_ns": less,
+        "packets_beyond_room": beyond_room,
+    })
+}
+
+/// The packets of each thread, regrouped by outcome: the packets of every thread for each.
+fn by_outcome<const KINDS: usize>(threads: Vec<[Packets; KINDS]>) -> [Vec<Packets>; KINDS] {
+    let mut all: [Vec<Packets>; KINDS] = std::array::from_fn(|_| Vec::with_capacity(threads.len()));
+    for packets in threads {
+        for (outcome, one) in all.iter_mut().zip(packets) {
+            outcome.push(one);
+        }
+    }
+    all
+}
+
+/// What one producer of C2 or C3 measured: its histograms (accepted, refused, wait for room),
+/// its packets (accepted, refused), and the gaps of its pairs of reads of the clock.
+type Producer = ([Histogram; 3], [Packets; 2], Vec<f64>);
+/// What one consumer measured: its histograms and its packets (item, empty, retry), and the gaps
+/// of its pairs of reads.
+type Consumer = ([Histogram; 3], [Packets; 3], Vec<f64>);
+
+/// C2 or C3: `producers` push `items` in all, `consumers` take them all; the time per operation
+/// over full packets of `packet_ops` operations of one outcome on one thread.
 fn shared_queue(
     producers: usize,
     consumers: usize,
     items: u64,
+    packet_ops: u64,
     push: &(dyn Fn(u64) -> bool + Sync),
     pop: &(dyn Fn() -> Got + Sync),
 ) -> Value {
     let consumed = AtomicU64::new(0);
-    // Every thread makes its histograms and poses its class, then meets the others at
-    // `ready`; the allocations are read after `ready` and before `go`, a gate of one atomic
-    // value (a lock met for the first time there could allocate in the counted window).
+    // Every thread makes its histograms and its packets, measures the cost of a pair of reads of
+    // the clock and poses its class, then meets the others at `ready`; the allocations are read
+    // after `ready` and before `go`, a gate of one atomic value (a lock met for the first time
+    // there could allocate in the counted window).
     let ready = Barrier::new(producers + consumers + 1);
     let go = AtomicBool::new(false);
     let share = items / producers as u64;
+    // Room for the packets of any outcome on one thread: as many as the items make (no thread
+    // pushes or takes more items than that; a refusal, an empty or a retry beyond it is counted).
+    let room = usize::try_from(items / packet_ops + 1).unwrap_or(0);
     std::thread::scope(|scope| {
         let (consumed, ready, go) = (&consumed, &ready, &go);
         let makers: Vec<_> = (0..producers)
             .map(|k| {
                 let count = share + u64::from(k == 0) * (items % producers as u64);
-                scope.spawn(move || {
+                scope.spawn(move || -> Producer {
                     let _posed = platform::pose(Class::Interactive);
+                    let clock = clock_gaps();
                     let (mut pushes, mut refusals, mut waits) =
                         (Histogram::new(), Histogram::new(), Histogram::new());
+                    let (mut push_packets, mut refusal_packets) = (
+                        Packets::new(packet_ops, room),
+                        Packets::new(packet_ops, room),
+                    );
                     ready.wait();
                     wait_for(go);
                     for item in 0..count {
@@ -409,27 +507,36 @@ fn shared_queue(
                             let took = to_u64(end.duration_since(start).as_nanos());
                             if accepted {
                                 pushes.record(took);
+                                push_packets.add(took);
                                 if refused {
                                     waits.record(to_u64(end.duration_since(first).as_nanos()));
                                 }
                                 break;
                             }
                             refusals.record(took);
+                            refusal_packets.add(took);
                             refused = true;
                             spin_loop();
                             start = Instant::now();
                         }
                     }
-                    (pushes, refusals, waits)
+                    (
+                        [pushes, refusals, waits],
+                        [push_packets, refusal_packets],
+                        clock,
+                    )
                 })
             })
             .collect();
         let takers: Vec<_> = (0..consumers)
             .map(|_| {
-                scope.spawn(move || {
+                scope.spawn(move || -> Consumer {
                     let _posed = platform::pose(Class::Interactive);
+                    let clock = clock_gaps();
                     let (mut got, mut empty, mut retry) =
                         (Histogram::new(), Histogram::new(), Histogram::new());
+                    let mut packets: [Packets; 3] =
+                        std::array::from_fn(|_| Packets::new(packet_ops, room));
                     ready.wait();
                     wait_for(go);
                     while consumed.load(Ordering::Relaxed) < items {
@@ -440,43 +547,69 @@ fn shared_queue(
                             Got::Item(v) => {
                                 black_box(v);
                                 got.record(took);
+                                packets[0].add(took);
                                 consumed.fetch_add(1, Ordering::Relaxed);
                             }
-                            Got::Empty => empty.record(took),
-                            Got::Retry => retry.record(took),
+                            Got::Empty => {
+                                empty.record(took);
+                                packets[1].add(took);
+                            }
+                            Got::Retry => {
+                                retry.record(took);
+                                packets[2].add(took);
+                            }
                         }
                     }
-                    (got, empty, retry)
+                    ([got, empty, retry], packets, clock)
                 })
             })
             .collect();
-        // The histograms the results are merged into, made before the count starts.
+        // The histograms the results are merged into, and the room for what each thread gives
+        // back, made before the count starts.
         let (mut pushes, mut refusals, mut waits) =
             (Histogram::new(), Histogram::new(), Histogram::new());
         let (mut got, mut empty, mut retry) =
             (Histogram::new(), Histogram::new(), Histogram::new());
+        let mut producer_packets: Vec<[Packets; 2]> = Vec::with_capacity(producers);
+        let mut consumer_packets: Vec<[Packets; 3]> = Vec::with_capacity(consumers);
+        let mut producer_clock: Vec<Vec<f64>> = Vec::with_capacity(producers);
+        let mut consumer_clock: Vec<Vec<f64>> = Vec::with_capacity(consumers);
         ready.wait();
         let before = allocations();
         let started = Instant::now();
         go.store(true, Ordering::Release);
         for maker in makers {
-            if let Ok((p, r, w)) = maker.join() {
+            if let Ok(([p, r, w], packets, clock)) = maker.join() {
                 pushes.merge(&p);
                 refusals.merge(&r);
                 waits.merge(&w);
+                producer_packets.push(packets);
+                producer_clock.push(clock);
             }
         }
         for taker in takers {
-            if let Ok((g, e, r)) = taker.join() {
+            if let Ok(([g, e, r], packets, clock)) = taker.join() {
                 got.merge(&g);
                 empty.merge(&e);
                 retry.merge(&r);
+                consumer_packets.push(packets);
+                consumer_clock.push(clock);
             }
         }
         let seconds = started.elapsed().as_secs_f64();
-        // Every histogram was made before `ready`: none is counted. The joins and merges
-        // after allocate nothing.
+        // Every histogram and every room was made before `ready`: none is counted. The joins,
+        // the merges and the pushes into the rooms after allocate nothing.
         let allocated = allocations() - before;
+        let mut producer_clock: Vec<f64> = producer_clock.concat();
+        let mut consumer_clock: Vec<f64> = consumer_clock.concat();
+        let producer_clock = clock_summary(&mut producer_clock);
+        let consumer_clock = clock_summary(&mut consumer_clock);
+        let (push_clock, pop_clock) = (
+            producer_clock["kept_mean"].as_f64(),
+            consumer_clock["kept_mean"].as_f64(),
+        );
+        let [mut pushed, mut refused] = by_outcome(producer_packets);
+        let [mut items_got, mut empties, mut retries] = by_outcome(consumer_packets);
         json!({
             "producers": producers,
             "consumers": consumers,
@@ -490,6 +623,17 @@ fn shared_queue(
             "pop_item_ns": got.summary(),
             "pop_empty_ns": empty.summary(),
             "pop_retry_ns": retry.summary(),
+            "packet_operations": packet_ops,
+            "per_operation": {
+                "push": per_operation(&mut pushed, push_clock),
+                "push_refused_full": per_operation(&mut refused, push_clock),
+                "pop_item": per_operation(&mut items_got, pop_clock),
+                "pop_empty": per_operation(&mut empties, pop_clock),
+                "pop_retry": per_operation(&mut retries, pop_clock),
+            },
+            "producer_clock_overhead_ns": producer_clock,
+            "consumer_clock_overhead_ns": consumer_clock,
+            "timing": "each operation timed alone by its own pair of reads of the clock: the histograms (push_ns, pop_item_ns…) are of single operations, multiples of a step of the clock (the part's clock_step), and give the tail; per_operation sums the same timings, on each thread and for each outcome, over full packets of packet_operations operations, and gives the statistics of the packets' means, each carrying one pair of reads (producer_clock_overhead_ns, consumer_clock_overhead_ns, measured in every thread), the median also given less its mean (p50_less_the_clock_ns); the operations after the last full packet of a thread are not kept",
             "allocations_per_1000_items": allocated as f64 * 1000.0 / items as f64,
             "every_item_taken": got.count() == items,
         })
@@ -530,12 +674,13 @@ mod tests {
     }
 
     #[test]
-    fn c2_and_c3_take_every_item() {
+    fn c2_and_c3_take_every_item_and_time_them_in_packets() {
         let injector: Injector<u64> = Injector::new();
         let r = shared_queue(
             2,
             2,
             1000,
+            100,
             &|v| {
                 injector.push(v);
                 true
@@ -547,10 +692,58 @@ mod tests {
             },
         );
         assert_eq!(r["every_item_taken"], true);
+        // 500 pushes on each of the 2 producers: 5 full packets of 100 each, every push timed
+        // alone in the histogram beside.
+        assert_eq!(r["per_operation"]["push"]["per_packet_ns"]["count"], 10);
+        assert_eq!(r["push_ns"]["count"], 1000);
+        // 1 000 items taken by 2 consumers: at most 10 full packets, at least 9 (one consumer's
+        // last packet may not be full).
+        let taken = r["per_operation"]["pop_item"]["per_packet_ns"]["count"].as_u64();
+        assert!(taken.is_some_and(|t| (9..=10).contains(&t)), "{taken:?}");
+        // The cost of the clock, measured in every thread, taken off the median.
+        assert_eq!(
+            r["producer_clock_overhead_ns"]["count"],
+            2 * CLOCK_OVERHEAD_READS
+        );
+        assert_eq!(
+            r["consumer_clock_overhead_ns"]["count"],
+            2 * CLOCK_OVERHEAD_READS
+        );
+        let push = &r["per_operation"]["push"];
+        let less = push["p50_less_the_clock_ns"].as_f64().unwrap_or(f64::NAN);
+        let p50 = push["per_packet_ns"]["p50"].as_f64().unwrap_or(f64::NAN);
+        let clock = r["producer_clock_overhead_ns"]["kept_mean"]
+            .as_f64()
+            .unwrap_or(f64::NAN);
+        assert!((p50 - clock - less).abs() < 1e-9);
         let bounded: ArrayQueue<u64> = ArrayQueue::new(8);
-        let r = shared_queue(3, 2, 1000, &|v| bounded.push(v).is_ok(), &|| {
+        let r = shared_queue(3, 2, 1000, 100, &|v| bounded.push(v).is_ok(), &|| {
             bounded.pop().map_or(Got::Empty, Got::Item)
         });
         assert_eq!(r["every_item_taken"], true);
+        assert_eq!(r["packet_operations"], 100);
+    }
+
+    #[test]
+    fn a_packet_is_the_mean_of_its_operations_and_never_outgrows_its_room() {
+        // Timings of none or one step of 41.67 ns: one in four reads a step. Alone, the median
+        // reads 0; over packets of 100, each mean reads the quarter of a step.
+        let mut packets = Packets::new(100, 2);
+        for i in 0..250_u64 {
+            packets.add(if i % 4 == 0 { 42 } else { 0 });
+        }
+        assert_eq!(packets.means, vec![10.5, 10.5]);
+        // The third packet is not full: not kept; once full, it is beyond the room of two.
+        assert_eq!(packets.beyond_room, 0);
+        for _ in 0..50 {
+            packets.add(0);
+        }
+        assert_eq!(packets.means.len(), 2);
+        assert_eq!(packets.means.capacity(), 2);
+        assert_eq!(packets.beyond_room, 1);
+        let v = per_operation(&mut [packets], Some(0.5));
+        assert_eq!(v["per_packet_ns"]["p50"], 10.5);
+        assert_eq!(v["p50_less_the_clock_ns"], 10.0);
+        assert_eq!(v["packets_beyond_room"], 1);
     }
 }
