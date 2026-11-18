@@ -531,6 +531,8 @@ mod tests {
 
     #[test]
     fn a_timed_pass_allocates_no_more_than_its_witness() {
+        // The check that the counter is on reads the scope witness: it must be counted.
+        assert!(WITNESS_OF.iter().any(|(_, w)| *w == SCOPE_WITNESS));
         let exe = std::env::current_exe();
         assert!(exe.is_ok(), "{exe:?}");
         let Ok(exe) = exe else { return };

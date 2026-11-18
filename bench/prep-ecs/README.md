@@ -600,8 +600,9 @@ sans connaître les blocs.
   vérifie que chaque forme alloue exactement ce qu'alloue son témoin (`scope-empty` ou
   `workers-empty`), à 1 et à 3 threads. Chaque compte garde **chaque** fenêtre de 8 passes,
   5 fenêtres après 3 passes d'échauffement : toutes les fenêtres de la forme et de son témoin
-  doivent être égales. Le test échoue aussi si un compte manque, ou si `scope-empty` à 3
-  threads ne compte rien (le compteur serait éteint). Les files de la bibliothèque standard,
+  doivent être égales. Le test échoue aussi si un compte manque, ou si une fenêtre de
+  `scope-empty` à 3 threads ne compte aucune allocation (le compteur serait éteint). Les files
+  de la bibliothèque standard,
   qui portent l'envoi aux workers, allouent 2 ou 3 fois de temps en temps quand la machine
   est chargée (vu avec douze tests lancés ensemble, dans la forme comme dans son témoin) : une
   forme et son témoin sont alors recomptés, 5 fois au plus, jusqu'à un compte stable des
@@ -1007,7 +1008,8 @@ bench` le même jour, `bans ok, licenses ok, sources ok`.
 **Corrections de l'audit (taille réelle d'un bloc, allocations de A7, ordre de A8).** Le
 2026-11-18, en Rust 1.100.0, trois essais à tailles réduites, sortie hors du dépôt, effacée
 ensuite avec le dossier brut, sur les commits `bd54b25`, `b416d60` puis `7d8f541` (le code du
-commit final ; seul ce paragraphe a changé depuis), par la même commande, depuis la racine :
+commit final ; seuls ce paragraphe, des remises à la ligne et le code d'un test ont changé
+depuis), par la même commande, depuis la racine :
 
 ```
 T3DD_PREP_ECS_PARTS=A1,A3,A4,A5,A6,A7,A8,B1,E T3DD_PREP_ECS_SAMPLES=1 T3DD_PREP_ECS_RUNS=1 \
@@ -1025,7 +1027,9 @@ et de T1-B (2 048 lignes par bloc à la taille par défaut, de 512 à 8 192 aux 
 `Mass`), dans `memory[]` pour T1 et T1-B, et `hecs_rows_per_batch` en A7 ; `every_one_held`
 vrai. Machine pas au repos dans les trois (`machine_at_rest` faux : un essai n'attend pas une
 machine calme ; aux deux premiers, un compilateur ou Cargo a aussi été vu avant ou après le
-lancement) : aucun chiffre publié.
+lancement).
 
-La machine n'était pas au repos (d'autres sessions compilaient et faisaient leurs essais) :
-aucun chiffre de ces essais n'est une mesure, aucun n'est publié.
+La machine n'était au repos pendant aucun essai de cette section : pendant ceux d'avant les
+corrections de l'audit, d'autres sessions compilaient et faisaient leurs essais ; ceux des
+corrections sont décrits juste au-dessus. Aucun de ces essais n'est une mesure : aucun
+chiffre publié.

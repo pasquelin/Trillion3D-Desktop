@@ -1815,7 +1815,7 @@ mod tests {
                 *hecs.get::<&Health>(e).ok()?,
             ))
         };
-        // Every candidate holds the whole population, no more.
+        // Every candidate returns one handle per row.
         assert_eq!(t0.positions.len(), pop.len());
         assert_eq!(t1_handles.len(), pop.len());
         assert_eq!(t1b_handles.len(), pop.len());
