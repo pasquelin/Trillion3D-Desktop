@@ -805,25 +805,36 @@ mod tests {
     /// at one size gives mixed; in the noise keeps the Unix domain.
     #[test]
     fn rule_b_is_published_beside_its_reading_by_dec_130() {
-        // The test series have an interquartile range of 1 ns: beyond the noise past 2 ns.
+        // The test series have an interquartile range of 1 ns: beyond the noise past 2 ns. TCP's
+        // 99th percentile is its median: the demand's rule (b) reads the same gap at the 99th
+        // percentile as DEC-130 reads at the median.
         let rule = |tcp_256: f64, tcp_64k: f64| {
             let list = vec![
                 series("idle/a/unix/1hop/1c/256", 100.0, 100.0),
-                series("idle/a/tcp/1hop/1c/256", tcp_256, 100.0),
+                series("idle/a/tcp/1hop/1c/256", tcp_256, tcp_256),
                 series("idle/a/unix/1hop/1c/65536", 100.0, 100.0),
-                series("idle/a/tcp/1hop/1c/65536", tcp_64k, 100.0),
+                series("idle/a/tcp/1hop/1c/65536", tcp_64k, tcp_64k),
             ];
             unix_or_tcp(&list)["forms"][0].clone()
         };
-        // 3 % faster at both sizes: the demand keeps the Unix domain, DEC-130 takes TCP.
+        // 3 % faster at both sizes, at the median and at the 99th percentile: the demand keeps
+        // the Unix domain because 3 % is under its 20 %, DEC-130 takes TCP.
         let small_gain = rule(97.0, 97.0);
         assert_eq!(small_gain["choice"], "unix");
+        assert_eq!(small_gain["sizes"][0]["tcp_p99_ns"], 97.0);
+        assert!(
+            small_gain["sizes"][0]["tcp_faster_share"]
+                .as_f64()
+                .is_some_and(|share| (share - 0.03).abs() < 1e-9 && share < TCP_GAIN_SHARE)
+        );
+        // At 20 % faster, at both sizes, the demand takes TCP too.
+        assert_eq!(rule(80.0, 80.0)["choice"], "tcp");
         assert_eq!(small_gain["dec_130"]["choice"], "tcp");
         assert_eq!(small_gain["dec_130"]["sizes"][0]["verdict"], "tcp faster");
         // The verdict reads the medians; the 99th percentiles are published beside.
         assert_eq!(small_gain["dec_130"]["sizes"][0]["tcp_p50_ns"], 97.0);
         assert_eq!(small_gain["dec_130"]["sizes"][0]["unix_p99_ns"], 100.0);
-        assert!(small_gain["dec_130"]["sizes"][1]["tcp_p99_ns"].is_number());
+        assert_eq!(small_gain["dec_130"]["sizes"][1]["tcp_p99_ns"], 97.0);
         // The interquartile ranges the verdict is taken on.
         assert_eq!(small_gain["dec_130"]["sizes"][0]["tcp_iqr_ns"], 1.0);
         assert_eq!(small_gain["dec_130"]["sizes"][0]["unix_iqr_ns"], 1.0);
