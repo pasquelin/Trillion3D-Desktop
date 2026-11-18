@@ -1152,18 +1152,21 @@ n'attend pas une machine calme) : aucun chiffre n'est une mesure, aucun n'est pu
 résultat n'est pas committé. Les commits d'après n'ont pas été essayés : ils ne touchent que la
 fiche, un test et la liste des variables refusées.
 
-**Les deux compléments**, essayés le 2026-11-18 sur le commit `9b4a441`, arbre propre au début
-et à la fin, avec `T3DD_PREP_MEMOIRE_COMPLEMENTS=q-a2,q-a3-bis` et des réglages réduits (2 passes,
-1 tour, 2 échantillons, 1 ms par échantillon et d'échauffement, A1 et A3 à 1 et 8 threads, A3 et
-A4 à 256 Kio et 4 Mio sur 4 cycles, A5 sur 64 Mio à 0, 10, 100, 1 000 et 1 500 ms dans
-2 processus par mode, aucune pause entre lancements ; tailles et lots de A1 par défaut des
-compléments), sortie hors de l'arbre : les deux builds se construisent et leur `--describe` ne
-voit aucune variable de mimalloc ; les 20 lancements tournent, aucun n'échoue ; 96 comparaisons
-(84 pour le complément 1, 12 pour le 2), aucune sans réponse ; `MIMALLOC_PURGE_DELAY=0` est vu
-par les 4 processus des lancements `purge-zero` (A5 et A3-A4) et par aucun des 16 autres ; le
-coup de pouce est relevé dans chaque processus du mode `nudge` ; les deux règles se calculent de
-bout en bout (les douze cas de Q-A2, sa moyenne et sa condition sur la mémoire ; les deux voies
-de Q-A3 bis, leur coût sur A3 et A4, le choix). Puis la commande, lancée avec
-`MIMALLOC_PURGE_DELAY=0` dans son propre environnement, refuse (sortie 2). La machine n'était pas
-au repos (un essai n'attend pas, d'autres sessions travaillaient) : aucun chiffre n'est une
-mesure, aucun n'est publié, et son résultat n'est pas committé.
+**Les deux compléments**, essayés le 2026-11-18 sur le commit `e16bc84` (les essais d'avant, sur
+`9b4a441` puis `ddd9722`, sont remplacés : les commits de leur relecture ont changé du code qui
+tourne), arbre propre au début et à la fin, avec `T3DD_PREP_MEMOIRE_COMPLEMENTS=q-a2,q-a3-bis`
+et des réglages réduits (2 passes, 1 tour, 2 échantillons, 1 ms par échantillon et
+d'échauffement, A1 et A3 à 1 et 8 threads, A3 et A4 à 256 Kio et 4 Mio sur 4 cycles, A5 sur
+64 Mio à 0, 10, 100, 1 000 et 1 500 ms dans 2 processus par mode, aucune pause entre lancements ;
+tailles et lots de A1 par défaut des compléments), sortie hors de l'arbre : les deux builds se
+construisent ; les 20 lancements tournent, aucun n'échoue ; 96 comparaisons, aucune sans
+réponse ; aucun problème d'intégrité ; `MIMALLOC_PURGE_DELAY=0` est donné aux 4 processus des
+lancements `purge-zero` (A5 et A3-A4) et à aucun des 16 autres ; les cas A6 sortent par mode, sous
+le nom de l'allocateur ; les deux règles se calculent de bout en bout (la moyenne de Q-A2 et sa
+condition sur la mémoire ; les deux voies de Q-A3 bis, leur coût sur A3 et A4, le choix). Puis la
+commande, lancée hors essai avec les compléments et `MIMALLOC_PURGE_DELAY=0`, puis
+`T3DD_BENCH_ALLOW_COMPILERS=1`, puis `T3DD_BENCH_WAIT_LIMIT_SECONDS=0`, refuse chaque fois
+(sortie 2, avant le verrou). La machine n'était pas au repos (un essai n'attend pas, d'autres
+sessions travaillaient) : aucun chiffre n'est une mesure, aucun n'est publié ; le JSON et les
+sorties brutes de l'essai ont été effacés (DEC-131). Les commits d'après `e16bc84` n'ont pas été
+essayés : ils ne touchent que la fiche.
