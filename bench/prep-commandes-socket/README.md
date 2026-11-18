@@ -165,6 +165,7 @@ avant le verrou et le build, écrits dans le résultat (`bench_settings`, `envir
 | `T3DD_PREP_SOCKET_MAX_FRAME_BYTES` | `67108864` | plus grand message accepté |
 | `T3DD_PREP_SOCKET_READ_BUFFER_BYTES` | `65536` | premier tampon d'une connexion de la forme B |
 | `T3DD_PREP_SOCKET_CHECKED_ROUND_TRIPS` | `200` | allers-retours non chronométrés par client, après chaque série de chaque lancement, chaque réponse comparée octet par octet (celles de l'échauffement le sont aussi) ; au moins 1 |
+| `T3DD_PREP_SOCKET_CHECK_EVERY` | — | **retiré** (une réponse sur N comparée après son horloge) : posé, même vide, il arrête le banc par une erreur d'usage qui renvoie à `T3DD_PREP_SOCKET_CHECKED_ROUND_TRIPS`, plutôt que d'être ignoré sans un mot |
 | `T3DD_PREP_SOCKET_CONNECT_TRIES` | `1000` | essais de connexion, tant que le serveur compte encore une connexion fermée |
 | `T3DD_PREP_SOCKET_CONNECT_PAUSE_MS` | `2` | pause entre deux essais de connexion, en ms |
 | `T3DD_PREP_SOCKET_RUNS` | `3` | lancements du programme mesuré |

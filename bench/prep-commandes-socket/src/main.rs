@@ -128,7 +128,25 @@ fn main() -> ExitCode {
     bench_runner::main(&mut PrepCommandesSocket::default())
 }
 
+/// A setting the bench no longer reads, and the one that took its place: one answer in N
+/// compared after its clock, now the round trips compared outside the timed ones.
+const REMOVED_CHECK_SETTING: &str = "T3DD_PREP_SOCKET_CHECK_EVERY";
+const CHECKED_SETTING: &str = "T3DD_PREP_SOCKET_CHECKED_ROUND_TRIPS";
+
+/// Refuses the removed setting when it is set, even empty: a variable left in a shell would
+/// otherwise be ignored without a word, while the result records the environment.
+fn refuse_removed_setting(set: bool) -> Result<(), Stop> {
+    if set {
+        return Err(Stop::Usage(format!(
+            "{REMOVED_CHECK_SETTING} is no longer read: the timed answers are never compared; \
+             the answers are compared outside them, by {CHECKED_SETTING}; unset it"
+        )));
+    }
+    Ok(())
+}
+
 fn read_params(root: &Path, trial: bool) -> Result<Params, Stop> {
+    refuse_removed_setting(std::env::var_os(REMOVED_CHECK_SETTING).is_some())?;
     let least = if trial { 1 } else { 100 };
     let load_threads = match setting_text("T3DD_PREP_SOCKET_LOAD_THREADS")?.as_deref() {
         None | Some("auto") => None,
@@ -215,7 +233,7 @@ fn read_params(root: &Path, trial: bool) -> Result<Params, Stop> {
         max_connections,
         max_frame_bytes,
         read_buffer_bytes: whole_setting("T3DD_PREP_SOCKET_READ_BUFFER_BYTES", 64 << 10, 4)?,
-        checked_round_trips: whole_setting("T3DD_PREP_SOCKET_CHECKED_ROUND_TRIPS", 200, 1)?,
+        checked_round_trips: whole_setting(CHECKED_SETTING, 200, 1)?,
         connect_tries: whole_setting("T3DD_PREP_SOCKET_CONNECT_TRIES", 1000, 1)?,
         connect_pause_ms: whole_setting("T3DD_PREP_SOCKET_CONNECT_PAUSE_MS", 2, 0)?,
         runs,
@@ -830,6 +848,20 @@ mod tests {
         assert_eq!(per["poll_wakes"], Value::Null);
         assert_eq!(per["covers"], HOST_ONLY);
         assert!(read.get("server_per_round_trip").is_none());
+    }
+
+    /// The removed setting, when set, stops the bench with a usage error that names the
+    /// setting in its place; unset, nothing is said.
+    #[test]
+    fn the_removed_check_setting_is_refused() {
+        assert!(refuse_removed_setting(false).is_ok());
+        match refuse_removed_setting(true) {
+            Err(Stop::Usage(message)) => {
+                assert!(message.contains(REMOVED_CHECK_SETTING), "{message}");
+                assert!(message.contains(CHECKED_SETTING), "{message}");
+            }
+            _ => panic!("not refused as a usage error"),
+        }
     }
 
     /// A series that compared no answer, or whose answers differed, gives no result.
