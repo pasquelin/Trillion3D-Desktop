@@ -1,0 +1,45 @@
+# Suivi du tour de recherche (DEC-150)
+
+Le mainteneur veut savoir, pour chaque fonctionnalité, ce qui se fait de mieux. Il veut que
+l'étude reprenne chaque spec et chaque module, mécaniques de jeu comprises, avec pour but
+120 images par seconde et une image réaliste. La meilleure solution doit ensuite être
+inscrite et verrouillée.
+
+Chaque ligne donne une étude de `docs/references/`. Les specs couvertes se trouvent dans
+`docs/specs/`. Une étude est **verrouillée** quand trois conditions sont remplies :
+- chaque recommandation retenue est entrée dans `docs/regles/03-techniques-de-pointe.md`, avec son
+  chantier et sa mesure ;
+- l'étude est inscrite comme entrée obligatoire dans le brief du chantier ;
+- les questions qu'elle pose au mainteneur sont tranchées dans `docs/plan/decisions.md`.
+
+Dès lors, la relecture de conformité refuse tout design qui l'ignore.
+
+| Vague | Étude | Specs et modules couverts | Chantiers | État |
+|:---:|-------|---------------------------|:---:|------|
+| — | `etude-multijoueur.md` | `reseau.md` ; serveurs, canaux | P1, P9, P9b | écrite, décisions DEC-136, DEC-137 et DEC-147 |
+| — | `etude-debug.md` | outils de débogage dans l'éditeur et dans le jeu | P1, P8 | écrite, décision DEC-144 |
+| — | `etude-equipe.md` | travail en équipe par git | P1, P4, P8 | écrite, décisions DEC-143 et DEC-145 |
+| — | `etude-rendu.md` | `illumination-globale.md`, `geometrie-virtualisee.md` ; ciel, LOD, HLOD, végétation | P3, P3c, P4, P6c, P10 | écrite, décisions DEC-138, DEC-142 et DEC-146 |
+| — | `etude-brevets-lumiere.md` | brevets de la lumière indirecte | P3c, P10 | écrite, décision DEC-149 |
+| — | `etude-modeles-ia.md` | modèles d'IA | P8c | écrite |
+| 1 | `etude-p1-socle-memoire.md` | `core.md`, `core-memoire-conteneurs.md`, `modules-et-build.md` | P1 | en cours |
+| 1 | `etude-p1-ordonnanceur-frame.md` | `core-taches-threads.md`, `core-boucle-de-frame.md` | P1 | en cours |
+| 1 | `etude-p1-ecs.md` | `core-modele-objet.md` | P1 | en cours |
+| 1 | `etude-p1-commandes-reglages-scene.md` | `pilotage-et-automatisation.md` | P1 | en cours |
+| 2 | `etude-gpu-shaders.md` | `rhi.md`, `shaders-et-pipelines.md`, `render-graph.md` ; plusieurs GPU | P2, P3 | à lancer |
+| 2 | `etude-affichage-latence.md` | `presentation-et-latence.md` ; HDR, fréquence variable, régularité | P2 | à lancer |
+| 2 | `etude-matieres-eclairage.md` | `renderer-scene-et-culling.md`, `renderer-shading-et-eclairage.md` ; peau, cheveux, yeux, tissu, eau, nombreuses lumières | P3, P3c | à lancer |
+| 2 | `etude-ombres.md` | `ombres-virtuelles.md` | P3, P3c, P10 | à lancer |
+| 2 | `etude-image-temporelle.md` | `upscaling-temporel.md` ; anti-crénelage, génération d'images, flou, profondeur de champ, tonalité | P3, P3c | à lancer |
+| 3 | `etude-assets-streaming.md` | `assets-registre-et-cook.md`, `assets-chargement-et-streaming.md`, `texturing-virtuel.md` ; compression des textures, entrées-sorties | P4 | à lancer |
+| 3 | `etude-physique.md` | `physique.md` ; personnage, véhicules, destruction, tissu, fluides | P5 | à lancer |
+| 3 | `etude-animation.md` | `animation.md` ; motion matching, cinématique inverse, visages | P6b | à lancer |
+| 3 | `etude-audio.md` | `audio.md` ; son spatial, propagation, mixage | P6b | à lancer |
+| 3 | `etude-interface-jeu.md` | `interface-en-jeu.md` ; texte, mise en page, accessibilité | P6b | à lancer |
+| 4 | `etude-pnj-navigation.md` | PNJ et IA de jeu, perception, navigation, foules (O-3) | à placer (O-3) | à lancer |
+| 4 | `etude-monde-ouvert.md` | `monde.md` ; grands mondes, streaming, génération procédurale, terrain, eau | P6, P6c | à lancer |
+| 4 | `etude-effets-visuels.md` | particules, effets, décalques, destruction visuelle | P6b, P10 | à lancer |
+| 4 | `etude-code-de-jeu.md` | `script-et-code-de-jeu.md` ; rechargement à chaud, mécaniques courantes (caméra, contrôleur, inventaire, sauvegarde, dialogues, quêtes) | P7 | à lancer |
+| 4 | `etude-editeur.md` | `editeur.md` ; séquenceur et cinématiques | P3b, P8 | à lancer |
+| 5 | `etude-export-web.md` | WebGPU, WebAssembly, export vers Trillion3D | P8b | à lancer |
+| 5 | `etat-de-l-art.md` | la carte complète : sujet par sujet, la meilleure technique, sa source, son chantier | tous | à la fin |
