@@ -26,9 +26,9 @@ const DEFAULT_CONDUCTOR_CLASSES: [&str; 1] = ["unset"];
 pub const NO_DEADLINE: &str = "none";
 
 const DEFAULT_SEED: u64 = 20_261_117;
-/// The pairs of clock readings whose smallest gap gives the step of the clock, read at the start
-/// of parts A and D: the noise rule needs it (bench/shared, `noise_gap`).
-const DEFAULT_TICK_PAIRS: u64 = 1000;
+/// The changes of the clock whose mean step of one tick gives the step of the clock, read at the
+/// start of parts A, B and D: the noise rule needs it (bench/shared, `clock_step_ns`).
+const DEFAULT_TICK_CHANGES: u64 = 1000;
 /// The steps per second of a new game (DEC-116): the rate at which Q-W1 reads the CPU cost of
 /// W3.
 const DEFAULT_STEPS_PER_SECOND: u64 = 120;
@@ -275,10 +275,10 @@ pub fn read(trial: bool) -> Result<Settings, Stop> {
         &CONDUCTOR_CLASSES,
     )?;
     classes_need_part_a(&parts, &conductor_classes)?;
-    let tick_pairs = whole_setting("T3DD_PREP_FRAME_TICK_PAIRS", DEFAULT_TICK_PAIRS, 1)?;
+    let tick_changes = whole_setting("T3DD_PREP_FRAME_TICK_CHANGES", DEFAULT_TICK_CHANGES, 1)?;
     let a = json!({
         "conductor_classes": conductor_classes,
-        "tick_pairs": tick_pairs,
+        "tick_changes": tick_changes,
         "forms": forms,
         "margins_us": margins,
         "deadlines_ns": wholes("T3DD_PREP_FRAME_A_DEADLINES_NS", DEFAULT_DEADLINES_NS, 1)?,
@@ -313,6 +313,7 @@ pub fn read(trial: bool) -> Result<Settings, Stop> {
         "timeout_ms": whole_setting("T3DD_PREP_FRAME_B_TIMEOUT_MS", DEFAULT_B_TIMEOUT_MS, 1)?,
         "clock_pairs": whole_setting("T3DD_PREP_FRAME_B_CLOCK_PAIRS", DEFAULT_B_CLOCK_PAIRS, 1)?,
         "kept_percent": kept_percent,
+        "tick_changes": tick_changes,
         "seed": seed,
     });
 
@@ -409,7 +410,7 @@ pub fn read(trial: bool) -> Result<Settings, Stop> {
         "warmup_ms": whole_setting("T3DD_PREP_FRAME_D_WARMUP_MS", DEFAULT_D_WARMUP_MS, 1)?,
         "warmup_batches_compared": whole_setting("T3DD_PREP_FRAME_D_WARMUP_BATCHES_COMPARED", DEFAULT_D_WARMUP_BATCHES_COMPARED, 1)?,
         "least_batch_us": whole_setting("T3DD_PREP_FRAME_D_LEAST_BATCH_US", DEFAULT_D_LEAST_BATCH_US, 1)?,
-        "tick_pairs": tick_pairs,
+        "tick_changes": tick_changes,
         "seed": seed,
     });
 

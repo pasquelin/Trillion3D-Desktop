@@ -450,9 +450,10 @@ pub fn allocations() -> Option<Allocations> {
     counting::now()
 }
 
-/// Readings of the clock by which [`describe`] finds its resolution: enough steps to see the
-/// smallest. Not a setting: it describes the clock, no figure of a bench depends on it.
-const CLOCK_RESOLUTION_TRIES: u64 = 1000;
+/// Changes of the clock by which [`describe`] finds its step (`bench_runner::clock_step_ns`):
+/// enough to see both readings of a step that is not a whole number of nanoseconds. Not a
+/// setting: it describes the clock.
+const CLOCK_STEP_CHANGES: u64 = 1000;
 /// Pairs of readings by which [`describe`] finds the cost of reading the clock, a median. Not a
 /// setting, for the same reason.
 const CLOCK_READ_TRIES: u32 = 10_000;
@@ -468,7 +469,7 @@ pub fn describe() -> Value {
             "bf16": cfg!(target_feature = "bf16"),
             "i8mm": cfg!(target_feature = "i8mm"),
         },
-        "clock_resolution_ns": bench_runner::clock_step_ns(CLOCK_RESOLUTION_TRIES),
+        "clock_resolution_ns": bench_runner::clock_step_ns(CLOCK_STEP_CHANGES),
         "clock_read_ns": clock_read_ns(CLOCK_READ_TRIES),
         "logical_cores": logical_cores(),
         "pid": std::process::id(),

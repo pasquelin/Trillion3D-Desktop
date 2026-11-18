@@ -1,24 +1,41 @@
-//! The step of the clock every timing of a bench reads (`Instant`): the smallest gap it moves by.
-//! The noise rule (`noise.rs`) reads it: two values that never move and part by one step at most
-//! are not told apart. One function, for every bench that needs it.
+//! The step of the clock every timing of a bench reads (`Instant`): what it moves by. The noise
+//! rule (`noise.rs`) reads it: two values that never move and part by one step at most are not
+//! told apart. One function, for every bench that needs it.
 
 use std::time::Instant;
 
-/// The smallest step of `Instant`, in ns, over `tries` readings: each reads the clock, then reads
-/// it again until it moves; `None` when `tries` is zero.
-pub fn clock_step_ns(tries: u64) -> Option<f64> {
-    (0..tries)
-        .map(|_| {
-            let first = Instant::now();
-            let mut next = Instant::now();
-            while next == first {
-                next = Instant::now();
-            }
-            next.duration_since(first).as_nanos()
-        })
-        .min()
-        // A step of the clock is far under 2^53 ns: the conversion is exact.
-        .map(|step| step as f64)
+/// A change of the clock at most this many times the smallest change seen is one step; above,
+/// the reader missed a step (taken off its core, or a read longer than a step). A clock of
+/// 24 MHz read in nanoseconds changes by 41 or 42 ns, two steps by 83: any factor between the two
+/// would do. Part of what the step is, not a setting.
+const ONE_STEP_FACTOR: f64 = 1.5;
+
+/// The step of `Instant`, in ns: the clock read in a row until it has changed `changes` times,
+/// then the mean of the changes of one step ([`step_of`]). A clock whose step is not a whole
+/// number of nanoseconds (41.67 ns at 24 MHz) reads 41 or 42: their mean is its step, which a
+/// smallest change would understate. `None` when `changes` is zero.
+pub fn clock_step_ns(changes: u64) -> Option<f64> {
+    let mut seen = Vec::new();
+    let mut last = Instant::now();
+    for _ in 0..changes {
+        let mut now = Instant::now();
+        while now == last {
+            now = Instant::now();
+        }
+        // A change of the clock between two reads in a row is far under 2^53 ns: exact.
+        seen.push(now.duration_since(last).as_nanos() as f64);
+        last = now;
+    }
+    step_of(&mut seen)
+}
+
+/// The step of a clock from the `changes` (ns) seen between successive distinct reads: the mean
+/// of those of one step (at most [`ONE_STEP_FACTOR`] times the smallest); `None` without one.
+fn step_of(changes: &mut [f64]) -> Option<f64> {
+    changes.sort_by(f64::total_cmp);
+    let smallest = *changes.first()?;
+    let single = &changes[..changes.partition_point(|c| *c <= smallest * ONE_STEP_FACTOR)];
+    Some(single.iter().sum::<f64>() / single.len() as f64)
 }
 
 #[cfg(test)]
@@ -26,7 +43,14 @@ mod tests {
     use super::*;
 
     #[test]
-    fn the_clock_moves_by_a_step_above_zero() {
+    fn the_step_is_the_mean_of_the_changes_of_one_step() {
+        // A clock of 24 MHz read in ns: 41, 42, 42, and once two steps (83), left out.
+        let step = step_of(&mut [42.0, 41.0, 83.0, 42.0]);
+        assert!(
+            step.is_some_and(|s| (s - 125.0 / 3.0).abs() < 1e-9),
+            "{step:?}"
+        );
+        assert_eq!(step_of(&mut []), None);
         assert!(clock_step_ns(100).is_some_and(|step| step > 0.0));
         assert_eq!(clock_step_ns(0), None);
     }
