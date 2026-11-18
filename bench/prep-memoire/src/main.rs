@@ -4061,11 +4061,7 @@ mod tests {
             .collect();
         theirs.sort_unstable();
         theirs.dedup();
-        let mut ours: Vec<&str> = REST_CHECK_SETTINGS
-            .iter()
-            .chain(&FREE_SHARED_SETTINGS)
-            .copied()
-            .collect();
+        let mut ours = [&REST_CHECK_SETTINGS[..], &FREE_SHARED_SETTINGS[..]].concat();
         ours.sort_unstable();
         assert_eq!(theirs, ours);
     }

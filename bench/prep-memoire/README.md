@@ -319,9 +319,10 @@ T3DD_PREP_MEMOIRE_COMPLEMENTS=q-a2,q-a3-bis \
 (complément 2), ou les deux ; non posée, la commande refait la première mesure, entière, comme
 avant. Avec des compléments, la commande choisit elle-même les builds, les parties et les modes
 de A5 : `T3DD_PREP_MEMOIRE_VARIANTS`, `T3DD_PREP_MEMOIRE_PARTS` et `T3DD_PREP_MEMOIRE_A5_MODES`
-sont alors refusées (sortie 2) ; hors essai, les réglages de `bench/shared/` qui règlent l'attente
-d'une machine calme ou son contrôle le sont aussi (voir « Machine au repos »). Les autres réglages s'appliquent (échantillons, tours,
-lancements, tailles…), avec leurs défauts, sauf deux listes qui ont un défaut à elles dans les
+sont alors refusées (sortie 2) ; hors essai, les réglages de `bench/shared/` qui règlent
+l'attente d'une machine calme ou son contrôle le sont aussi (voir « Machine au repos »). Les
+autres réglages s'appliquent (échantillons, tours, lancements, tailles…), avec leurs défauts,
+sauf deux listes qui ont un défaut à elles dans les
 compléments (`T3DD_PREP_MEMOIRE_A1_SIZES`, `T3DD_PREP_MEMOIRE_A1_BATCH`, voir « Réglages »).
 Le résultat va dans `bench/resultats/P1/prep-memoire-suite.json` par défaut.
 
@@ -1168,13 +1169,14 @@ mesure et ses règles (dont Q-A4) n'ont pas tourné depuis `b1cc45c`.
 
 **Les deux compléments**, essayés le 2026-11-18 sur le commit `a2921f7` (les essais d'avant, sur
 `9b4a441`, `ddd9722` puis `e16bc84`, sont remplacés : les commits de leur relecture ont changé du
-code qui tourne), arbre propre au début et à la fin, avec `T3DD_PREP_MEMOIRE_COMPLEMENTS=q-a2,q-a3-bis`
-et des réglages réduits (2 passes, 1 tour, 2 échantillons, 1 ms par échantillon et
-d'échauffement, A1 et A3 à 1 et 8 threads, A3 et A4 à 256 Kio et 4 Mio sur 4 cycles, A5 sur
-64 Mio à 0, 10, 100, 1 000 et 1 500 ms dans 2 processus par mode, aucune pause entre lancements ;
-tailles et lots de A1 par défaut des compléments), sortie hors de l'arbre : les deux builds se
-construisent ; les 20 lancements tournent, aucun n'échoue ; 96 comparaisons, aucune sans
-réponse ; aucun problème d'intégrité ; `MIMALLOC_PURGE_DELAY=0` est donné aux 4 processus des
+code qui tourne), arbre propre au début et à la fin, avec
+`T3DD_PREP_MEMOIRE_COMPLEMENTS=q-a2,q-a3-bis` et des réglages réduits (2 passes, 1 tour,
+2 échantillons, 1 ms par échantillon et d'échauffement, A1 et A3 à 1 et 8 threads, A3 et A4 à
+256 Kio et 4 Mio sur 4 cycles, A5 sur 64 Mio à 0, 10, 100, 1 000 et 1 500 ms dans 2 processus
+par mode, aucune pause entre lancements ; tailles et lots de A1 par défaut des compléments),
+sortie hors de l'arbre : les deux builds se construisent ; les 20 lancements tournent, aucun
+n'échoue ; 96 comparaisons, aucune sans réponse ; aucun problème d'intégrité ;
+`MIMALLOC_PURGE_DELAY=0` est donné aux 4 processus des
 lancements `purge-zero` (A5 et A3-A4) et à aucun des 16 autres ; les cas A6 sortent par mode, sous
 le nom de l'allocateur ; les deux règles se calculent de bout en bout (la moyenne de Q-A2 et sa
 condition sur la mémoire ; les deux voies de Q-A3 bis, leur coût sur A3 et A4, le choix) ; le
