@@ -321,7 +321,7 @@ fn format_item() -> Item {
     Item::leaf(FORMAT_KEY, Val::Text(FORMAT_VALUE.into()))
 }
 
-/// C1 (and C4): a settings file of `keys` dotted keys under `[values]`, a comment every ten.
+/// C1: a settings file of `keys` dotted keys under `[values]`, a comment every ten.
 pub fn flat(seed: u64, keys: usize, name: &str) -> Load {
     let mut rng = Rng::new(seed, name);
     Load {
