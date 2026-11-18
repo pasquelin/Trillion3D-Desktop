@@ -272,9 +272,9 @@ Sans objet : un banc préparatoire compare des bibliothèques tierces.
 
 ## Essai à blanc
 
-Le 2026-11-18, sur le commit `940311b` de `lot/P1-audit-commandes` (le dernier du lot pour ce
-banc), machine occupée, lancé depuis une session d'agent, arbre propre, avec la même commande
-que l'essai ci-dessous (sans `T3DD_PREP_SOCKET_CHECK_EVERY`), résultat et sorties brutes effacés
+Le 2026-11-18, sur le commit `940311b` de `lot/P1-audit-commandes` (code du banc identique à
+`b1f8488`), machine occupée, lancé depuis une session d'agent, arbre propre, avec la première
+commande de l'essai ci-dessous (celle sans `T3DD_PREP_SOCKET_CHECK_EVERY`), résultat et sorties brutes effacés
 ensuite (DEC-131). Ce n'est pas une mesure. Il a montré que `dec_130.sizes` publie, pour chaque
 forme et chaque taille, à côté du verdict de bruit pris sur les médianes, les médianes, les
 écarts interquartiles sur lesquels il est pris et les 99e centiles des deux transports, et que
