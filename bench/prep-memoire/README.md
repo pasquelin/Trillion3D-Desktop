@@ -50,9 +50,10 @@ T3DD_PREP_MEMOIRE_VARIANTS=mimalloc3 T3DD_PREP_MEMOIRE_PARTS=B,C,F,G \
 
 (`--output` est nécessaire : la commande n'écrit jamais par-dessus `prep-memoire.json`.) Une fois
 versée, `bench/resultats/P1/prep-memoire.json` reste dans `bench/resultats/` : il est la seule
-source de A1 à A6 (sauf A6 de `count-cap`, dans `prep-memoire-a6.json` une fois versé), D, E et des comptes de B ; ses cas B, C, F et G du build `mimalloc3` sont
-remplacés par ceux de `prep-memoire-remesure.json` et ne se lisent plus. Il sort de
-`bench/resultats/` (git en garde l'histoire, DEC-131) quand une mesure entière le remplace.
+source de A1 à A6 (sauf A6 de `count-cap`, dans `prep-memoire-a6.json` une fois versé), D, E et des
+comptes de B ; ses cas B, C, F et G du build `mimalloc3` sont remplacés par ceux de
+`prep-memoire-remesure.json` et ne se lisent plus. Il sort de `bench/resultats/` (git en garde
+l'histoire, DEC-131) quand une mesure entière le remplace.
 
 **À mesurer aussi, en petit** : A6 du build `count-cap`, qui publie ce que le démarrage de Rust
 alloue avant `main` (`bytes_allocated_before_main`). Aucun résultat publié ne le contient encore,
@@ -158,36 +159,36 @@ tourne en plus, à 1 et 8 threads, dans un lancement à part (`counting-a1`), le
 système, mimalloc 3 et les trois compteurs de la partie E : Q-E compare ces lancements-là. Le
 paramètre `set` des cas de A (`allocators` ou `counting`) les distingue.
 
-A6 et l'initialisation de l'allocateur (corrigé après le constat ME-4 de l'audit du
-2026-11-17) : mimalloc (2 et 3) s'initialise dans un constructeur qui tourne avant `main` ;
-jemalloc et snmalloc s'initialisent à leur premier appel, et ce premier appel vient du
-démarrage de Rust, **avant `main`**. Le banc le relève lui-même : dans le build `count-cap`
-(`cap` autour de mimalloc 3, qui compte les octets de tout le processus dès sa première
-allocation), A6 tourne dans des processus neufs à lui, et la première chose que fait `main` est de
-lire le compteur ; A6 publie les octets déjà alloués (`bytes_allocated_before_main`) et ceux
-encore vivants (`bytes_live_at_main`) à la première ligne de `main`. Une valeur non nulle dit que
-le démarrage de Rust a appelé l'allocateur avant `main` ; les builds qui ne comptent pas ne
-publient pas ces deux grandeurs. **Cette lecture attend son chiffre** (« À mesurer aussi, en
-petit », en tête de la fiche) ; si la mesure le trouvait nul, les initialisations paresseuses tomberaient dans
-`first_small_allocation_us`, et cette phrase serait à reprendre. Les deux
-initialisations tomberaient donc dans `start_to_main_us` (du lancement du processus, lu par
-`proc_pidinfo` à la microseconde, à l'entrée de `main`, par l'horloge du système), aucune dans
-`first_small_allocation_us`, qui ne compte que la première allocation que fait `main`, sur un
-allocateur déjà prêt (à confirmer par la petite mesure de A6). Les deux temps se lisent ensemble.
+A6 et l'initialisation de l'allocateur (corrigé après le constat ME-4 de l'audit du 2026-11-17) :
+mimalloc (2 et 3) s'initialise dans un constructeur qui tourne avant `main` ; jemalloc et snmalloc
+s'initialisent à leur premier appel, et ce premier appel vient du démarrage de Rust, **avant
+`main`**. Le banc le relève lui-même : dans le build `count-cap` (`cap` autour de mimalloc 3, qui
+compte les octets de tout le processus dès sa première allocation), A6 tourne dans des processus
+neufs à lui, et la première chose que fait `main` est de lire le compteur ; A6 publie les octets
+déjà alloués (`bytes_allocated_before_main`) et ceux encore vivants (`bytes_live_at_main`) à la
+première ligne de `main`. Une valeur non nulle dit que le démarrage de Rust a appelé l'allocateur
+avant `main` ; les builds qui ne comptent pas ne publient pas ces deux grandeurs. **Cette lecture
+attend son chiffre** (« À mesurer aussi, en petit », en tête de la fiche) ; si la mesure le trouvait
+nul, les initialisations paresseuses tomberaient dans `first_small_allocation_us`, et cette phrase
+serait à reprendre. Les deux initialisations tomberaient donc dans `start_to_main_us` (du lancement
+du processus, lu par `proc_pidinfo` à la microseconde, à l'entrée de `main`, par l'horloge du
+système), aucune dans `first_small_allocation_us`, qui ne compte que la première allocation que fait
+`main`, sur un allocateur déjà prêt (à confirmer par la petite mesure de A6). Les deux temps se
+lisent ensemble.
 
 La mémoire libérée de A5 est celle que ses blocs entiers ont allouée (constat ME-3 de l'audit du
-2026-11-17) : `T3DD_PREP_MEMOIRE_A5_BYTES` ÷ `T3DD_PREP_MEMOIRE_A5_BLOCK_BYTES` blocs, arrondi
-vers le bas, fois le bloc. C'est à elle, et non à `A5_BYTES`, que se rapportent le seuil « sans
-objet » de Q-A4 (10 % de la mémoire libérée), dans le programme comme dans la commande. Chaque
-processus de A5 écrit ce qu'il a alloué dans ses notes (`allocated_bytes`, `blocks`), et la
-commande le relit là, sans le recalculer : `result.q_a4.rows[].freed_mib`, et la règle de Q-A3
-bis qui reprend ces lignes ; des processus qui ne l'écriraient pas, ou pas pareil, laissent la
-règle « not applied ». Choix du banc : rapporter à la mémoire réellement
-allouée plutôt que refuser un `A5_BYTES` qui n'est pas un multiple du bloc, pour qu'aucun réglage
-ne fausse la règle ; seul est refusé (sortie 2, avant le verrou, par un calcul fait sur les
-réglages ; et par le programme) un `A5_BYTES` plus petit qu'un bloc, qui n'allouerait rien. Avec les défauts (1 Gio en blocs de 64 Kio), les deux sont
-égaux : la première mesure n'en est pas touchée. Les parts rendues
-(`returned_share_*`) se rapportaient déjà à ce que le relevé a vu monter (pic − avant).
+2026-11-17) : `T3DD_PREP_MEMOIRE_A5_BYTES` ÷ `T3DD_PREP_MEMOIRE_A5_BLOCK_BYTES` blocs, arrondi vers
+le bas, fois le bloc. C'est à elle, et non à `A5_BYTES`, que se rapportent le seuil « sans objet »
+de Q-A4 (10 % de la mémoire libérée), dans le programme comme dans la commande. Chaque processus de
+A5 écrit ce qu'il a alloué dans ses notes (`allocated_bytes`, `blocks`), et la commande le relit là,
+sans le recalculer : `result.q_a4.rows[].freed_mib`, et la règle de Q-A3 bis qui reprend ces
+lignes ; des processus qui ne l'écriraient pas, ou pas pareil, laissent la règle « not applied ».
+Choix du banc : rapporter à la mémoire réellement allouée plutôt que refuser un `A5_BYTES` qui n'est
+pas un multiple du bloc, pour qu'aucun réglage ne fausse la règle ; seul est refusé (sortie 2, avant
+le verrou, par un calcul fait sur les réglages ; et par le programme) un `A5_BYTES` plus petit qu'un
+bloc, qui n'allouerait rien. Avec les défauts (1 Gio en blocs de 64 Kio), les deux sont égaux : la
+première mesure n'en est pas touchée. Les parts rendues (`returned_share_*`) se rapportaient déjà à
+ce que le relevé a vu monter (pic − avant).
 
 Pourquoi deux modes en A5 : mimalloc ne purge que lorsqu'il est appelé (il n'a pas de thread
 de fond) ; un processus qui dort après la libération ne rendrait rien, quel que soit le délai
@@ -391,59 +392,58 @@ l'échauffement est lu et compté ensuite, au plus la capacité des files).
   capacité totale) ; pleine, `force_push` écrase le plus ancien (perdu).
 
 **Aucune ligne de cache partagée par le banc entre deux threads** (constat ME-1 de l'audit du
-2026-11-17). Un producteur `rtrb` fait 40 octets avec son verrou, et chaque écriture acceptée
-écrit sa position en cache (`rtrb` 0.4.1) : rangés côte à côte, trois écrivains partageaient une
-ligne de 128 octets, et le banc ajoutait à l'anneau une dispute que la forme n'a pas. Chaque
-producteur est maintenant seul sur sa ligne (aligné sur 128 octets, la ligne des puces Apple :
-voir « Restent des constantes »), et, dans les deux formes, les deux compteurs que les écrivains
-écrivent (fin de l'échauffement, fin de la fenêtre) le sont aussi, chacun sur la sienne. La file
-partagée rembourre elle-même sa tête et sa queue (`crossbeam-queue`). Après le build, la commande
-lit ce que dit `--describe` : la ligne de la machine (`machine_cache_line_bytes`, lue par
+2026-11-17). Un producteur `rtrb` fait 40 octets avec son verrou, et chaque écriture acceptée écrit
+sa position en cache (`rtrb` 0.4.1) : rangés côte à côte, trois écrivains partageaient une ligne de
+128 octets, et le banc ajoutait à l'anneau une dispute que la forme n'a pas. Chaque producteur est
+maintenant seul sur sa ligne (aligné sur 128 octets, la ligne des puces Apple : voir « Restent des
+constantes »), et, dans les deux formes, les deux compteurs que les écrivains écrivent (fin de
+l'échauffement, fin de la fenêtre) le sont aussi, chacun sur la sienne. La file partagée rembourre
+elle-même sa tête et sa queue (`crossbeam-queue`). Après le build, la commande lit ce que dit
+`--describe` : la ligne de la machine (`machine_cache_line_bytes`, lue par
 `sysctl hw.cachelinesize`, 128 sur la machine de référence, par la même lecture que la pression de
 D2) et l'alignement du build (`own_line_bytes`). Pour un build qui lance B ou G, une ligne absente
-ou plus large que l'alignement **arrête le banc** (sortie 2), avant toute mesure, comme une
-pression illisible ; pour ces builds, une ligne illisible l'arrête en citant la cause que le build a écrite
-(`machine_cache_line_error`) ; ailleurs (par exemple `count-cap` avec A6 seul), la cause n'est que publiée dans `described` (`machine_cache_line_error`), sans arrêter le banc ; pour un build qui lance B ou G, c'est cette ligne, contrôlée, que publie
-`result.builds[].described`. En
-second filet, un lancement de B ou de G relit la ligne une fois, avant ses charges, et refuse de
-tourner si elle est plus large (le programme sort en 2 ; la commande compterait alors un lancement
-en échec, et une mesure échouerait). Les autres lancements ne la lisent pas. Les chiffres de G de
-`prep-memoire.json` (première mesure) viennent d'avant cette correction : toute la partie G est à
-remesurer (voir « Ce qui est à remesurer », en tête de la fiche).
+ou plus large que l'alignement **arrête le banc** (sortie 2), avant toute mesure, comme une pression
+illisible ; pour ces builds, une ligne illisible l'arrête en citant la cause que le build a écrite
+(`machine_cache_line_error`) ; ailleurs (par exemple `count-cap` avec A6 seul), la cause n'est que
+publiée dans `described` (`machine_cache_line_error`), sans arrêter le banc ; pour un build qui
+lance B ou G, c'est cette ligne, contrôlée, que publie `result.builds[].described`. En second filet,
+un lancement de B ou de G relit la ligne une fois, avant ses charges, et refuse de tourner si elle
+est plus large (le programme sort en 2 ; la commande compterait alors un lancement en échec, et une
+mesure échouerait). Les autres lancements ne la lisent pas. Les chiffres de G de `prep-memoire.json`
+(première mesure) viennent d'avant cette correction : toute la partie G est à remesurer (voir « Ce
+qui est à remesurer », en tête de la fiche).
 
-Une fenêtre : chaque écrivain écrit d'abord pendant l'échauffement
-(`T3DD_PREP_MEMOIRE_WARMUP_MS`, 100 ms), sans rien compter, puis pendant la fenêtre. Une
-écriture seule dure moins de quelques pas de l'horloge : les écritures sont chronométrées
-**par paquets** de `T3DD_PREP_MEMOIRE_G_PACKET_WRITES` (64), une paire de lectures de
-l'horloge par paquet. **Un échantillon est une fenêtre** : la médiane de ses paquets
-(histogramme exact sous 1 024 ns, puis 64 cases par puissance de deux : pas relatif sous
-1,6 % ; une case exacte se lit à sa valeur, une case plus large en son milieu), divisée par
-le paquet ; 21 fenêtres par cas sur tous les
-lancements, comme `T3DD_PREP_MEMOIRE_SAMPLES`. La règle de bruit porte sur ces
-échantillons. Chaque fenêtre en donne deux : `write_ns`, la médiane de tous ses paquets, et
-**`made_write_ns`, la médiane de ses seuls paquets sans refus** (aucune écriture refusée par un
-anneau plein), divisée de même : le coût d'une écriture faite. **C'est elle que lit la règle de
-Q-G1** (constat ME-5 de l'audit du 2026-11-17) : un refus d'un anneau plein n'écrit rien et coûte
-moins qu'une écriture, et `write_ns`, qui les mêle, aurait compté au crédit de l'anneau sa part
-de refus (à 12 écrivains, la première mesure perdait 53 % des écritures de l'anneau). Une
-écriture de la file pleine par-dessus son plus ancien enregistrement (`force_push`), elle, est
-faite, et plus chère : ses paquets restent, pour ne pas retirer à la file ses paquets les plus
-chers (relecture complète du lot, premier tour). L'enregistrement écrasé compte toujours comme
-perdu (`lost_share` compte refus et écrasements). Le nom est neuf : `accepted_write_ns` désignait
-une autre grandeur dans la première mesure. `write_ns` reste publié et comparé pour information
-(question « Q-G1 (information: every packet, refused writes included) »). Le paquet chronométré
-est la boucle de la première mesure, inchangée : un seul compteur, celui des enregistrements
-perdus. Chaque forme n'a qu'une façon de perdre un enregistrement (l'anneau refuse, la file
-écrase) : hors du chronomètre, après le paquet, ce compteur se lit selon la forme, et seul un
-paquet de l'anneau qui a perdu un enregistrement est écarté ; une fenêtre sans paquet
-sans refus donne un relevé échoué (`null`), jamais un zéro. Pour le 99e centile d'une écriture, un
-paquet sur `T3DD_PREP_MEMOIRE_G_SINGLE_EVERY` (16) est chronométré écriture par écriture, à part
-pour les écritures faites, écrasement compris (`made_single_write_ns`), et refusées
+Une fenêtre : chaque écrivain écrit d'abord pendant l'échauffement (`T3DD_PREP_MEMOIRE_WARMUP_MS`,
+100 ms), sans rien compter, puis pendant la fenêtre. Une écriture seule dure moins de quelques pas
+de l'horloge : les écritures sont chronométrées **par paquets** de
+`T3DD_PREP_MEMOIRE_G_PACKET_WRITES` (64), une paire de lectures de l'horloge par paquet. **Un
+échantillon est une fenêtre** : la médiane de ses paquets (histogramme exact sous 1 024 ns, puis 64
+cases par puissance de deux : pas relatif sous 1,6 % ; une case exacte se lit à sa valeur, une case
+plus large en son milieu), divisée par le paquet ; 21 fenêtres par cas sur tous les lancements,
+comme `T3DD_PREP_MEMOIRE_SAMPLES`. La règle de bruit porte sur ces échantillons. Chaque fenêtre en
+donne deux : `write_ns`, la médiane de tous ses paquets, et **`made_write_ns`, la médiane de ses
+seuls paquets sans refus** (aucune écriture refusée par un anneau plein), divisée de même : le coût
+d'une écriture faite. **C'est elle que lit la règle de Q-G1** (constat ME-5 de l'audit du
+2026-11-17) : un refus d'un anneau plein n'écrit rien et coûte moins qu'une écriture, et `write_ns`,
+qui les mêle, aurait compté au crédit de l'anneau sa part de refus (à 12 écrivains, la première
+mesure perdait 53 % des écritures de l'anneau). Une écriture de la file pleine par-dessus son plus
+ancien enregistrement (`force_push`), elle, est faite, et plus chère : ses paquets restent, pour ne
+pas retirer à la file ses paquets les plus chers (relecture complète du lot, premier tour).
+L'enregistrement écrasé compte toujours comme perdu (`lost_share` compte refus et écrasements). Le
+nom est neuf : `accepted_write_ns` désignait une autre grandeur dans la première mesure. `write_ns`
+reste publié et comparé pour information (question « Q-G1 (information: every packet, refused writes
+included) »). Le paquet chronométré est la boucle de la première mesure, inchangée : un seul
+compteur, celui des enregistrements perdus. Chaque forme n'a qu'une façon de perdre un
+enregistrement (l'anneau refuse, la file écrase) : hors du chronomètre, après le paquet, ce compteur
+se lit selon la forme, et seul un paquet de l'anneau qui a perdu un enregistrement est écarté ; une
+fenêtre sans paquet sans refus donne un relevé échoué (`null`), jamais un zéro. Pour le 99e centile
+d'une écriture, un paquet sur `T3DD_PREP_MEMOIRE_G_SINGLE_EVERY` (16) est chronométré écriture par
+écriture, à part pour les écritures faites, écrasement compris (`made_single_write_ns`), et refusées
 (`refused_single_write_ns`) ; la première mesure les rangeait en acceptées et perdues
-(`accepted_write_ns`, `lost_write_ns`), un écrasement de la file parmi les perdues : sous deux pas de
-l'horloge, c'est le plancher de l'horloge qui se lit ; le coût de deux lectures de l'horloge
-est mesuré à part (`G-clock`), pour être lu en regard. Mesures : ns par écriture faite, ns par
-écriture de tout paquet, part perdue, débit du lecteur.
+(`accepted_write_ns`, `lost_write_ns`), un écrasement de la file parmi les perdues : sous deux pas
+de l'horloge, c'est le plancher de l'horloge qui se lit ; le coût de deux lectures de l'horloge est
+mesuré à part (`G-clock`), pour être lu en regard. Mesures : ns par écriture faite, ns par écriture
+de tout paquet, part perdue, débit du lecteur.
 
 À 12 écrivains, le lecteur fait un treizième thread sur une machine à 12 cœurs (imposé par
 la demande) : les pertes et la queue des temps comptent aussi les préemptions de ces
@@ -748,29 +748,28 @@ relevé de A5 (il ne se ferait jamais).
   décision (10 %, 20 %, 90 %…) : c'est le design qui les lit. Seule exception, Q-A4, dont la
   demande veut que le résultat dise si la règle est sans objet : le banc l'applique
   (`result.q_a4`, voir « Q-A4 : la règle de la demande »).
-- **Pas de l'horloge.** Une durée chronométrée seule est un nombre entier de pas de
-  l'horloge (41,67 ns sur la machine de référence, relevé par chaque programme :
-  `clock_step_median_ns`). L'horloge y bat à 24 MHz et se lit en nanosecondes entières : entre
-  deux changements, l'écart vaut 41 ou 42 ns. Le plus petit écart vu (`clock_step_smallest_ns`,
-  41 ns), seul publié par la première mesure sous le nom `clock_step_ns`, sous-estimait donc le pas
-  de 1,6 % (constat ME-8 de l'audit du 2026-11-17, sans effet sur ses verdicts). Le pas est
-  maintenant la **médiane**, sur 1 000 sondes, de l'écart moyen entre 30 changements successifs
-  (30 changements font un nombre entier de fois les 125 ns de trois battements : la moyenne d'une
-  sonde qui voit chaque battement y vaut exactement le pas) ; une sonde retardée (par le système,
-  ou par une lecture de l'horloge plus lente qu'un battement, comme dans un build de tests) saute
-  des battements : chaque écart y compte pour le nombre de battements qu'il tient (l'écart divisé
-  par le plus petit, arrondi), pour que sa moyenne reste le pas. Le plus petit écart est publié à
-  côté. C'est la médiane que lisent toutes les résolutions. Chaque grandeur chronométrée porte sa résolution (`resolution` : le pas
-  divisé par les opérations que tient l'échantillon le plus grossier réellement fait : le
-  moins d'opérations d'un échantillon borné par le temps, de séquences de C ou de F, de
-  frames d'un groupe de B ; la plus grande sur les lancements). Le rapport `b/a` n'est écrit que si la
-  médiane de `a` dépasse sa résolution ; sinon il vaut `null` et la comparaison dit pourquoi
-  (`ratio_not_written_because`) ; deux médianes sous leur résolution donnent le verdict
-  `below the clock step`. Une comparaison qu'une question attend et qui n'a pu se faire (un
-  build ou une partie non lancés, ou une valeur absente des réglages, comme 8 threads pour
-  Q-A1 et Q-A2) est listée dans `result.unanswered_comparisons`. Ce qui n'est pas une comparaison de deux
-  médianes (A5, A6, comptes de B, exactitude de E, pertes de G…) est rassemblé par question
-  dans `result.readings`.
+- **Pas de l'horloge.** Une durée chronométrée seule est un nombre entier de pas de l'horloge (41,67
+  ns sur la machine de référence, relevé par chaque programme : `clock_step_median_ns`). L'horloge y
+  bat à 24 MHz et se lit en nanosecondes entières : entre deux changements, l'écart vaut 41 ou 42
+  ns. Le plus petit écart vu (`clock_step_smallest_ns`, 41 ns), seul publié par la première mesure
+  sous le nom `clock_step_ns`, sous-estimait donc le pas de 1,6 % (constat ME-8 de l'audit du
+  2026-11-17, sans effet sur ses verdicts). Le pas est maintenant la **médiane**, sur 1 000 sondes,
+  de l'écart moyen entre 30 changements successifs (30 changements font un nombre entier de fois les
+  125 ns de trois battements : la moyenne d'une sonde qui voit chaque battement y vaut exactement le
+  pas) ; une sonde retardée (par le système, ou par une lecture de l'horloge plus lente qu'un
+  battement, comme dans un build de tests) saute des battements : chaque écart y compte pour le
+  nombre de battements qu'il tient (l'écart divisé par le plus petit, arrondi), pour que sa moyenne
+  reste le pas. Le plus petit écart est publié à côté. C'est la médiane que lisent toutes les
+  résolutions. Chaque grandeur chronométrée porte sa résolution (`resolution` : le pas divisé par
+  les opérations que tient l'échantillon le plus grossier réellement fait : le moins d'opérations
+  d'un échantillon borné par le temps, de séquences de C ou de F, de frames d'un groupe de B ; la
+  plus grande sur les lancements). Le rapport `b/a` n'est écrit que si la médiane de `a` dépasse sa
+  résolution ; sinon il vaut `null` et la comparaison dit pourquoi (`ratio_not_written_because`) ;
+  deux médianes sous leur résolution donnent le verdict `below the clock step`. Une comparaison
+  qu'une question attend et qui n'a pu se faire (un build ou une partie non lancés, ou une valeur
+  absente des réglages, comme 8 threads pour Q-A1 et Q-A2) est listée dans
+  `result.unanswered_comparisons`. Ce qui n'est pas une comparaison de deux médianes (A5, A6,
+  comptes de B, exactitude de E, pertes de G…) est rassemblé par question dans `result.readings`.
 - **Un seul cœur performance, une classe de qualité de service : non demandés.** Comme
   `prep-maths` : il faudrait un appel au système (`pthread_set_qos_class_self_np`), donc
   du code `unsafe` ou une dépendance de plus. Les threads gardent la classe par défaut d'un
@@ -889,15 +888,14 @@ Restent des constantes, et c'est voulu, chacune pour sa raison :
   puissance de deux, jusqu'à 2⁴¹ ns) : un pas relatif sous 1,6 % est plus fin que tout écart
   que lisent les questions (10 % au moins), et 2⁴¹ ns (environ 36 min) dépasse tout
   chronométrage du banc ;
-- les 1 000 sondes qui trouvent le pas de l'horloge, et les 30 changements que chacune
-  chronomètre. Chaque écart compte pour les battements qu'il tient (`ticks_in`) ; quand le plus
-  petit écart est proche du pas, comme sur les puces Apple (41 ns pour 41,67 à 24 MHz), chaque
-  écart jusqu'à une trentaine de battements est bien compté (un plus long, une interruption, est
-  rare, et la médiane l'absorbe), et la moyenne d'une sonde, une durée en nanosecondes entières divisée par
-  au moins 30 battements, est juste à moins de 1/30 de nanoseconde près ; 30 la rend exacte à
-  24 MHz, où trois battements
-  font 125 ns entières ; quelques sondes interrompues ne déplacent pas la médiane de mille, et
-  toute la sonde dure quelques millisecondes ;
+- les 1 000 sondes qui trouvent le pas de l'horloge, et les 30 changements que chacune chronomètre.
+  Chaque écart compte pour les battements qu'il tient (`ticks_in`) ; quand le plus petit écart est
+  proche du pas, comme sur les puces Apple (41 ns pour 41,67 à 24 MHz), chaque écart jusqu'à une
+  trentaine de battements est bien compté (un plus long, une interruption, est rare, et la médiane
+  l'absorbe), et la moyenne d'une sonde, une durée en nanosecondes entières divisée par au moins 30
+  battements, est juste à moins de 1/30 de nanoseconde près ; 30 la rend exacte à 24 MHz, où trois
+  battements font 125 ns entières ; quelques sondes interrompues ne déplacent pas la médiane de
+  mille, et toute la sonde dure quelques millisecondes ;
 - les deux seuils de Q-A4 (90 % de G couverts, 10 % de la mémoire libérée), le build
   (mimalloc 3) et le mode (`active`) qu'elle lit : ce sont ceux de la demande, tels quels ; les
   changer serait changer la question ;
@@ -1178,15 +1176,15 @@ Un seul JSON, `bench/resultats/P1/prep-memoire.json` (les compléments :
   `T3DD_*` posés, machine et OS, réglages effectifs, programmes mesurés, attente,
   conditions avant et après, compilateurs vus, durées ;
 - `result.toolchain` (rustc, cargo, compilateur C, cmake), `result.resolved_versions` ;
-- `result.builds[]` : build, feature, parties, commande de build rejouable, et ce que le
-  programme dit de lui-même (`described`) : allocateur, compteur, version de mimalloc,
-  extensions, assertions de débogage, options de mimalloc reçues (`allocator_environment`), zones
-  `malloc` ; le pas de l'horloge (`clock_step_median_ns`, celui des résolutions) et le plus petit
-  écart (`clock_step_smallest_ns`), là où la première mesure n'écrivait que ce dernier
-  (`clock_step_ns`) ; l'alignement de B et G (`own_line_bytes`) et la ligne de la machine
-  (`machine_cache_line_bytes`, ou `machine_cache_line_error` quand sa lecture échoue), absents de la première mesure ; la lecture de la pression de D2
-  (`pressure_reading` : `name`, et `value`, un entier, ou `error`), dont `value` était un texte
-  dans la première mesure (`"Int(1)"`) ;
+- `result.builds[]` : build, feature, parties, commande de build rejouable, et ce que le programme
+  dit de lui-même (`described`) : allocateur, compteur, version de mimalloc, extensions, assertions
+  de débogage, options de mimalloc reçues (`allocator_environment`), zones `malloc` ; le pas de
+  l'horloge (`clock_step_median_ns`, celui des résolutions) et le plus petit écart
+  (`clock_step_smallest_ns`), là où la première mesure n'écrivait que ce dernier (`clock_step_ns`) ;
+  l'alignement de B et G (`own_line_bytes`) et la ligne de la machine (`machine_cache_line_bytes`,
+  ou `machine_cache_line_error` quand sa lecture échoue), absents de la première mesure ; la lecture
+  de la pression de D2 (`pressure_reading` : `name`, et `value`, un entier, ou `error`), dont
+  `value` était un texte dans la première mesure (`"Int(1)"`) ;
 - `result.launches[]` : chaque lancement réussi, son build, ses parties, les conditions
   après lui ; `result.failed_launches[]` : ceux qui ont échoué, pourquoi, leurs paramètres ;
 - `result.comparisons[]` : question, partie, paramètres, métrique, `a`, `b`, médianes,
@@ -1195,11 +1193,11 @@ Un seul JSON, `bench/resultats/P1/prep-memoire.json` (les compléments :
   qui n'ont pu se faire ;
 - `result.readings[]` : par question, les relevés qui ne se comparent pas deux à deux
   (médiane, 99e centile, extrêmes, nombre, relevés échoués) ;
-- `result.q_a4` : la règle de Q-A4, sa source et ses seuils, l'instant, et pour chaque mode de
-  A5 de mimalloc 3 la mémoire libérée qu'ont écrite ses processus (`rows[].freed_mib`, en Mio, ou `null` quand aucun processus ne l'a écrite, ou pas pareil),
-  les statistiques de G, de la hausse de `Reclaimable` et de la part couverte, et le verdict ; le
-  niveau du haut n'a plus de `freed_mib` (la première mesure l'y écrivait une fois, calculé sur
-  `A5_BYTES`) ;
+- `result.q_a4` : la règle de Q-A4, sa source et ses seuils, l'instant, et pour chaque mode de A5 de
+  mimalloc 3 la mémoire libérée qu'ont écrite ses processus (`rows[].freed_mib`, en Mio, ou `null`
+  quand aucun processus ne l'a écrite, ou pas pareil), les statistiques de G, de la hausse de
+  `Reclaimable` et de la part couverte, et le verdict ; le niveau du haut n'a plus de `freed_mib`
+  (la première mesure l'y écrivait une fois, calculé sur `A5_BYTES`) ;
 - `result.plan` (`first measure` ou `complements`), `result.complements` ; avec les
   compléments, `result.environment_set_by_the_bench` (l'exception de `MIMALLOC_PURGE_DELAY=0` et
   ses lancements) et `result.rules_of_the_complements` : `q_a2_combination` (les douze cas,
