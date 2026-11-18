@@ -1401,10 +1401,13 @@ ont été remplacés en `01ef71f` par `made_write_ns` (les paquets sans refus),
 `made_single_write_ns`, `refused_single_write_ns` et « Q-G1 (information: every packet, refused
 writes included) ».
 
-**Les deux derniers essais**, le 2026-11-18, sur le commit `48e1279`, qui porte le code tel qu'il
-tourne maintenant (son dernier changement est `fad4762` ; `75310c0` n'a changé que des
-commentaires ; les commits d'après `48e1279` ne changent que la fiche et des tests), arbre propre au début et à
-la fin, sorties hors de l'arbre. La machine n'était pas au repos (d'autres sessions compilaient et
+**Les deux essais d'ensemble**, le 2026-11-18, sur le commit `48e1279`, qui portait le code de
+toutes les parties tel qu'il tourne (son dernier changement était `fad4762` ; `75310c0` n'avait
+changé que des commentaires). Depuis, `6e6bc3e` a changé ce qui tourne en deux points, la cause
+d'une ligne de cache illisible publiée par `--describe` (`machine_cache_line_error`) et le refus
+de la commande qui la cite, essayés sur `ace956f` (dernier point ci-dessous) ; les autres commits
+ne changent que la fiche et des tests. Arbre propre au début et à la fin, sorties hors de
+l'arbre. La machine n'était pas au repos (d'autres sessions compilaient et
 lançaient leurs bancs : de 816 à 900 % de charge) : aucun chiffre n'est une mesure, aucun n'est
 publié ; les JSON et les sorties brutes ont été effacés (DEC-131).
 
@@ -1458,6 +1461,21 @@ publié ; les JSON et les sorties brutes ont été effacés (DEC-131).
   problème d'intégrité ; `MIMALLOC_PURGE_DELAY=0` est donné aux 4 processus des lancements
   `purge-zero` et à aucun des 16 autres ; les deux règles se calculent de bout en bout (la moyenne
   de Q-A2 ; les deux voies de Q-A3 bis et le choix), sur les 64 Mio que les processus ont écrits.
+- **A6 de `count-cap`**, après la relecture des corrections de conformité, sur le commit
+  `ace956f`, arbre propre au début et à la fin, machine pas au repos, depuis la racine :
+
+  ```
+  T3DD_PREP_MEMOIRE_VARIANTS=count-cap T3DD_PREP_MEMOIRE_PARTS=A6 T3DD_PREP_MEMOIRE_RUNS=1 \
+  T3DD_PREP_MEMOIRE_A5_PROCESSES=2 T3DD_PREP_MEMOIRE_LAUNCH_PAUSE_MS=0 \
+    cargo run --manifest-path bench/prep-memoire/Cargo.toml --target-dir target/bench/prep-memoire -- \
+    --trial --output <fichier hors de l'arbre>
+  ```
+
+  Ce qu'il vérifie : la commande accepte ce cas et ne lance que les 2 processus neufs de A6, aucun
+  n'échoue, aucun problème d'intégrité ; `--describe` donne le pas, la ligne de 128 octets
+  (`machine_cache_line_error` nul), l'alignement et la pression en nombre ; chaque processus publie
+  `bytes_allocated_before_main` et `bytes_live_at_main`. Ses chiffres ne sont pas une mesure : ils
+  ne se publient pas (voir « À mesurer aussi, en petit »). JSON et sorties brutes effacés.
 
 Faits plus tôt et toujours vrais pour ce code (la commande et ses refus n'ont pas changé depuis) :
 hors essai, la commande refuse un réglage du contrôle du repos avec les compléments
