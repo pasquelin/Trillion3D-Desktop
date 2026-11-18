@@ -12,7 +12,7 @@ crate.
 | **Chantier d'introduction** | P1 |
 | **Commande** | depuis la racine du dépôt : `cargo run --manifest-path bench/prep-commandes-socket/Cargo.toml --target-dir target/bench/prep-commandes-socket --` ; sur une machine qui travaille à côté (DEC-103) : `T3DD_BENCH_ALLOW_COMPILERS=1 T3DD_BENCH_WAIT_LIMIT_SECONDS=0` devant |
 | **Sortie** | `bench/resultats/P1/prep-commandes-socket.json` ; sorties brutes (log du build, un JSON et un log par lancement, toutes les séries fusionnées avec leurs échantillons, `timed-merged.json`) dans `bench/resultats/brut/prep-commandes-socket/<date>/`, ignoré par git |
-| **Durée** | estimée, pas mesurée : environ 1 min de build, 1 min de pause, l'attente réglée, puis **45 à 60 min** de mesure (voir « Durée ») |
+| **Durée** | estimée, pas mesurée : environ 1 min de build, 1 min de pause, l'attente réglée, puis **environ 48 à 64 min** de mesure, les allers-retours de contrôle compris (voir « Durée ») |
 
 **Résultats : pas encore mesurés.** Aucun chiffre de ce banc n'est publié avant la mesure
 réelle, lancée après la relecture complète du code (DEC-078).
@@ -37,7 +37,7 @@ règle commune, chaque forme A, B, C tient-elle le budget d'aller-retour du desi
 | un client, puis 4 clients simultanés | oui ; à 4 clients, les échantillons des 4 sont réunis (40 000 par série) |
 | écart « deux sauts » moins « un saut » | oui, au 50e et au 99e centile, pour chaque forme, transport et taille, un client (`rules.c_relay` : le verdict sur le domaine Unix, le reste publié) ; les séries à 4 clients à deux sauts sont publiées aussi |
 | variante « cœurs saturés », 256 o et 4 Kio, un client, chaque forme : p50, p99, max | oui, sur les deux transports ; les threads de charge (autant que de cœurs logiques lus sur la machine, classe par défaut, boucle de calcul sans mémoire partagée) tournent dans le processus du client, démarrés avant la série et arrêtés après |
-| changements de contexte du processus serveur par aller-retour | oui, pour **toutes** les séries : le premier client demande au serveur ses ressources (`getrusage` : temps CPU, changements de contexte volontaires et forcés) juste avant et juste après les allers-retours chronométrés (`server_per_round_trip`) ; à deux sauts, ce sont celles de l'hôte. En forme B, s'y ajoutent les réveils de son attente (`poll_wakes` : retours de `Poll::poll` entre les deux relevés, moins celui qui lit le second relevé ; à un près, quand ce réveil a aussi servi le dernier aller-retour : la forme B lit tout ce que sa socket tient avant d'attendre, et un réveil peut servir plusieurs allers-retours, voire tous sous cœurs saturés), qui montrent qu'elle ne se réveille pas pour rien ; `null` en A et C, qui ne les comptent pas |
+| changements de contexte du processus serveur par aller-retour | oui, pour **toutes** les séries : le premier client demande au serveur ses ressources (`getrusage` : temps CPU, changements de contexte volontaires et forcés) juste avant et juste après les allers-retours chronométrés (`host_per_round_trip`, compteurs `host_*`). **Ce sont toujours celles de l'hôte seul** : à deux sauts, la demande traverse le relais et l'hôte y répond, le processus du relais n'est pas compté ; les compteurs portent donc le nom de l'hôte, et `host_per_round_trip.covers` le redit dans chaque série. Comparer leurs valeurs à un et à deux sauts compare l'hôte à l'hôte, pas le coût du relais, qui se lit dans la latence que le saut ajoute (règle c). En forme B, s'y ajoutent les réveils de son attente (`poll_wakes` : retours de `Poll::poll` entre les deux relevés, moins celui qui lit le second relevé ; à un près, quand ce réveil a aussi servi le dernier aller-retour : la forme B lit tout ce que sa socket tient avant d'attendre, et un réveil peut servir plusieurs allers-retours, voire tous sous cœurs saturés), qui montrent qu'elle ne se réveille pas pour rien ; `null` en A et C, qui ne les comptent pas |
 
 **Ce qui n'est pas mesuré** : Windows (la demande l'écarte), le jeton de session et le
 fichier d'annonce (aucune logique du moteur), le chiffrement. Le relais n'est mesuré qu'avec
@@ -56,9 +56,24 @@ entrée-sortie standard ou HTTP, ce que mesure `prep-commandes-mcp-liste`.
 - **Un aller-retour** est chronométré de juste avant l'écriture du message à juste après la
   lecture de la réponse entière (`Instant`, résolution relevée : `describe.clock_resolution_ns` ;
   sur la machine de référence, le compteur de temps avance à 24 MHz, `sysctl hw.tbfrequency`
-  = 24 000 000, soit un pas de 41,67 ns). La réponse est comparée octet par octet **après** la
-  lecture de l'horloge (une sur `T3DD_PREP_SOCKET_CHECK_EVERY`) ; une seule réponse
-  différente fait échouer le banc.
+  = 24 000 000, soit un pas de 41,67 ns). La longueur de chaque réponse chronométrée est
+  vérifiée par l'aller-retour lui-même (une longueur fausse fait échouer le banc) ; **entre deux
+  allers-retours chronométrés, rien d'autre ne tourne** que la lecture de l'horloge.
+- **Contrôle des réponses, hors du temps mesuré** : chaque réponse est comparée octet par
+  octet à son message pendant l'échauffement, et pendant `T3DD_PREP_SOCKET_CHECKED_ROUND_TRIPS`
+  allers-retours (200) que chaque client fait après les allers-retours chronométrés et la
+  seconde lecture des ressources, sur la même connexion, tous les clients ensemble, sous la
+  même charge ; jamais pendant les allers-retours chronométrés. Une seule réponse différente,
+  ou une série sans réponse comparée, fait échouer le banc (`answers_compared`,
+  `answers_differing`). **Pourquoi hors du temps plutôt qu'un contrôle plus rare** : comparer
+  une réponse entre deux allers-retours chronométrés relit les tampons (le cache en sort
+  réchauffé) et retarde la requête suivante (le serveur dort plus longtemps, et se réveille
+  d'un sommeil plus profond) ; un contrôle une fois sur N toucherait encore une réponse sur N,
+  soit, à une sur cent, le 1 % le plus lent que lit justement le p99. Hors du temps, ce qui est
+  mesuré est le chemin réel de l'outil `t3dd` vers l'hôte, sans rien d'ajouté ; et le contrôle
+  reste sûr : chaque taille, chaque forme, chaque transport, chaque nombre de clients et chaque
+  charge sont contrôlés sur la même connexion, juste avant et juste après les allers-retours
+  chronométrés, par le même code d'aller-retour.
 - **Ordre** : un groupe = une forme sur un transport (son serveur, son relais) ; dans un
   groupe, les séries (taille, clients, sauts, puis la variante saturée). D'un lancement à
   l'autre, les formes tournent (A B C, puis B C A, puis C A B pour trois lancements : chaque
@@ -70,8 +85,8 @@ troisième) ; dans un
   sur toutes les formes et sur toutes les tailles. L'ordre suivi est écrit dans la sortie de
   chaque lancement (`groups`, dans le dossier brut).
 - **Échauffement** : `T3DD_PREP_SOCKET_WARMUP` allers-retours par client avant chaque série
-  de chaque lancement (200 par défaut), non chronométrés ; plus un aller-retour d'un octet à
-  la connexion.
+  de chaque lancement (200 par défaut), non chronométrés, leurs réponses comparées ; plus un
+  aller-retour d'un octet à la connexion.
 - **Répétitions** : `T3DD_PREP_SOCKET_RUNS` lancements (3), chacun un processus ; les
   échantillons d'une série sont réunis sur les lancements, puis résumés.
 - **Machine** : `bench/shared/` relève les conditions avant, après chaque lancement et
@@ -88,6 +103,20 @@ une forme qui ne le tient pas est écartée.
 256 octets et 64 Kio.** (c) **Le relais est gardé si le saut ajouté coûte ≤ 200 µs au p99
 pour 256 octets et ≤ 2 ms pour 64 Kio** ; au-delà, le design est amendé : MCP et HTTP
 tournent dans l'hôte.
+
+**Règle (b) et DEC-130.** DEC-130 supprime les seuils de part entre deux options mesurées, et
+dit que les règles des demandes encore à mesurer, dont `commandes.md`, se lisent avec elle. Le
+seuil de 20 % de la règle (b) est un tel seuil. Le banc garde la règle de la demande telle
+qu'elle est écrite (c'est à l'architecte de l'amender), et publie **à côté** sa lecture par
+DEC-130 : TCP est pris s'il est plus rapide que le domaine Unix **au-delà du bruit** (DEC-103,
+la règle de bruit du reste du banc : des médianes écartées de plus de deux fois le plus grand
+écart interquartile), sans seuil de part, à 256 octets et à 64 Kio, un client, un saut. Plus
+rapide à une taille et pas plus lent à l'autre : TCP ; plus rapide à l'une et plus lent à
+l'autre : `mixed` (chaque option gagne une taille : on cherche à combiner avant de choisir) ;
+sinon le domaine Unix reste (un écart dans le bruit le garde, et se remesure). **Cette lecture
+porte sur la médiane**, comme la règle de bruit ; la règle (b) de la demande, elle, protège le
+99e centile : les 99e centiles des deux transports sont publiés à côté de chaque verdict, pour
+être lus avec lui. Le résultat dit les deux ; **l'architecte tranche**, sur les deux.
 
 Transport lu par les verdicts, tel que la demande l'écrit (banc 2, « Transport lu par les
 verdicts », et « Réponses à l'auteur des bancs », point 4) : « Les verdicts (a) et (c) lisent
@@ -118,7 +147,12 @@ sans verdict et qui manque porte `"measured": false`.
   (`published_256_bytes`, `saturated_256_bytes_published`) ;
 - `b_unix_or_tcp` : pour chaque forme, la part dont TCP est plus rapide au p99 à 256 o et à
   64 Kio, et le choix : `unix` dès qu'une taille lue ne donne pas à TCP ses 20 %, sinon `not
-  measured` dès qu'une taille manque sur l'un des transports, sinon `tcp` ;
+  measured` dès qu'une taille manque sur l'un des transports, sinon `tcp` ; à côté, `dec_130`
+  (par forme : le verdict de bruit à chaque taille, `tcp faster`, `unix faster` ou `in the
+  noise`, sur les médianes, avec les médianes et les écarts interquartiles sur lesquels il est
+  pris, et les 99e centiles des deux transports, à lire à côté, et le choix `tcp`, `unix`,
+  `mixed` ou `not measured`), `dec_130_rule` et `decided_by` (l'architecte, entre la règle de
+  la demande et sa lecture par DEC-130) ;
 - `c_relay` : pour chaque forme, sur le domaine Unix, le saut ajouté au p50 et au p99 à
   256 o et 64 Kio, quels que soient les réglages, avec la limite de la règle
   (`on_unix`), et le verdict `relay_kept_on_unix` (même lecture : une taille non mesurée
@@ -149,7 +183,8 @@ avant le verrou et le build, écrits dans le résultat (`bench_settings`, `envir
 | `T3DD_PREP_SOCKET_MAX_CONNECTIONS` | `4` | `link.max_connections` du serveur |
 | `T3DD_PREP_SOCKET_MAX_FRAME_BYTES` | `67108864` | plus grand message accepté |
 | `T3DD_PREP_SOCKET_READ_BUFFER_BYTES` | `65536` | premier tampon d'une connexion de la forme B |
-| `T3DD_PREP_SOCKET_CHECK_EVERY` | `1` | une réponse sur N comparée octet par octet |
+| `T3DD_PREP_SOCKET_CHECKED_ROUND_TRIPS` | `200` | allers-retours non chronométrés par client, après chaque série de chaque lancement, chaque réponse comparée octet par octet (celles de l'échauffement le sont aussi) ; au moins 1 |
+| `T3DD_PREP_SOCKET_CHECK_EVERY` | — | **retiré** (une réponse sur N comparée après son horloge) : posé, même vide, il arrête le banc par une erreur d'usage qui renvoie à `T3DD_PREP_SOCKET_CHECKED_ROUND_TRIPS`, plutôt que d'être ignoré sans un mot |
 | `T3DD_PREP_SOCKET_CONNECT_TRIES` | `1000` | essais de connexion, tant que le serveur compte encore une connexion fermée |
 | `T3DD_PREP_SOCKET_CONNECT_PAUSE_MS` | `2` | pause entre deux essais de connexion, en ms |
 | `T3DD_PREP_SOCKET_RUNS` | `3` | lancements du programme mesuré |
@@ -165,8 +200,8 @@ Options de la commande : `--trial` (essai à blanc) et `--output <fichier>`.
 | Métrique | Unité | Définition |
 |----------|-------|------------|
 | `series[].metrics.round_trip_ns` | ns | `count`, `min`, `q1`, `p50`, `q3`, `iqr`, `p99`, `p999`, `max`, `mean` des allers-retours d'une série, tous clients et tous lancements réunis ; centiles interpolés entre les rangs voisins |
-| `series[].counters` | nombre, ns | allers-retours, réponses différentes (toujours 0 dans un résultat écrit), temps CPU et changements de contexte du serveur pendant les allers-retours chronométrés (sommés sur les lancements) |
-| `series[].server_per_round_trip` | nombre, ns | changements de contexte volontaires et forcés, temps CPU du serveur, et en forme B réveils de son attente (`poll_wakes`, `null` en A et C), divisés par les allers-retours |
+| `series[].counters` | nombre, ns | allers-retours chronométrés, réponses comparées hors du temps (`answers_compared` : échauffement et allers-retours de contrôle, jamais nul dans un résultat écrit), réponses différentes (toujours 0 dans un résultat écrit), temps CPU et changements de contexte de l'hôte seul pendant les allers-retours chronométrés (`host_*`, sommés sur les lancements ; à deux sauts, le relais n'y est pas) |
+| `series[].host_per_round_trip` | nombre, ns | changements de contexte volontaires et forcés, temps CPU de l'hôte, et en forme B réveils de son attente (`poll_wakes`, `null` en A et C), divisés par les allers-retours ; `covers` dit qu'ils sont de l'hôte seul |
 | `rules.*` | — | voir « Règles de décision » |
 
 ## Format du résultat
@@ -186,8 +221,10 @@ Ce qui domine : les messages de 4 Mio sur la socket de domaine Unix, les plus le
 l'essai (à un client, à deux sauts, à quatre clients), soit environ 10 min par forme pour
 10 000 allers-retours de chaque série de 4 Mio ; TCP, 2 min ; les autres tailles, moins
 d'une minute par forme. La variante saturée en TCP est la plus lente des autres (jusqu'à
-10 min en tout). **Total : 45 à 60 min**,
-plus le build (environ 1 min), la pause de 60 s et l'attente réglée. Le champ `seconds` du
+10 min en tout). Sans les allers-retours de contrôle : 45 à 60 min de mesure,
+plus le build (environ 1 min), la pause de 60 s et l'attente réglée. Les allers-retours de
+contrôle (200 par client, série et lancement, soit 600 par client et par série contre 10 000
+chronométrés) y ajoutent environ 6 % : **total, environ 48 à 64 min**. Le champ `seconds` du
 résultat et `result.runs[].seconds` donneront la durée réelle. Pour une mesure plus courte :
 `T3DD_PREP_SOCKET_SIZES=256,4096,65536` (le résultat dit alors que 4 Mio n'est pas mesuré).
 
@@ -197,8 +234,9 @@ résultat et `result.runs[].seconds` donneront la durée réelle. Pour une mesur
 - **Où tourne la charge saturée** : dans le processus du client, pas dans celui du serveur ;
   elle occupe tous les cœurs logiques de la machine, comme le demande la demande, et le
   serveur (classe `economy`) doit trouver sa place parmi eux.
-- **Lecture des ressources du serveur** : par un message de longueur 0 sur la connexion du
-  premier client, avant et après les allers-retours chronométrés, chaque fois entre deux
+- **Lecture des ressources de l'hôte** : par un message de longueur 0 sur la connexion du
+  premier client (à deux sauts, le relais le transmet à l'hôte comme un autre message : ses
+  propres ressources ne sont pas lues, ce que les noms `host_*` disent), avant et après les allers-retours chronométrés, chaque fois entre deux
   barrières que tous les clients passent (quatre en tout) ; cette lecture ne tombe dans aucun
   aller-retour chronométré, et aucun client ne ferme sa connexion avant la seconde (une
   fermeture réveille aussi le serveur). Elle ne rétrécit pas le tampon de la connexion.
@@ -234,8 +272,52 @@ Sans objet : un banc préparatoire compare des bibliothèques tierces.
 
 ## Essai à blanc
 
-Le 2026-11-18, sur la machine de référence occupée par d'autres travaux (compilateurs en
-marche), lancé depuis une session d'agent, sur le commit `3131ab5` de ce lot (les corrections
+Le 2026-11-18, sur le commit `940311b` de `lot/P1-audit-commandes` (code du banc identique à
+`b1f8488`), machine occupée, lancé depuis une session d'agent, arbre propre, avec la première
+commande de l'essai ci-dessous (celle sans `T3DD_PREP_SOCKET_CHECK_EVERY`), résultat et sorties brutes effacés
+ensuite (DEC-131). Ce n'est pas une mesure. Il a montré que `dec_130.sizes` publie, pour chaque
+forme et chaque taille, à côté du verdict de bruit pris sur les médianes, les médianes, les
+écarts interquartiles sur lesquels il est pris et les 99e centiles des deux transports, et que
+`dec_130_rule` dit que cette lecture porte sur la médiane.
+
+Le 2026-11-18, sur le commit `46fbee4` de `lot/P1-audit-commandes` (avant que `dec_130` ne
+publie les 99e centiles et les écarts interquartiles),
+machine occupée par d'autres travaux, lancé depuis une session d'agent, arbre propre, à la
+racine du dépôt : `T3DD_BENCH_COOLDOWN_SECONDS=0 T3DD_BENCH_ALLOW_COMPILERS=1
+T3DD_BENCH_WAIT_LIMIT_SECONDS=0 T3DD_PREP_SOCKET_ROUND_TRIPS=60
+T3DD_PREP_SOCKET_SATURATED_ROUND_TRIPS=30 T3DD_PREP_SOCKET_WARMUP=5
+T3DD_PREP_SOCKET_CHECKED_ROUND_TRIPS=5 T3DD_PREP_SOCKET_SIZES=256,65536
+T3DD_PREP_SOCKET_RUNS=3 cargo run --manifest-path bench/prep-commandes-socket/Cargo.toml
+--target-dir target/bench/prep-commandes-socket -- --trial --output <fichier hors du dépôt>`,
+résultat et sorties brutes effacés ensuite (DEC-131). Ce n'est pas une mesure. Il a montré que
+la règle (b) publie, pour chaque forme, la règle de la demande et à côté sa lecture par DEC-130
+(`dec_130` : un verdict de bruit par taille et un choix), avec `dec_130_rule` et
+`decided_by` ; que les réponses comparées hors du temps sont comptées (30 à un client, 120 à
+quatre), aucune différente ; et que `check_every` n'apparaît plus dans les réglages. Puis, avec
+les mêmes `T3DD_BENCH_*` et la même commande `cargo run`, mais
+`T3DD_PREP_SOCKET_CHECK_EVERY=1 T3DD_PREP_SOCKET_ROUND_TRIPS=60` pour seuls réglages du banc :
+le banc a refusé de partir, sortie 2 (erreur d'usage), avec le message
+« T3DD_PREP_SOCKET_CHECK_EVERY is no longer read: […] by T3DD_PREP_SOCKET_CHECKED_ROUND_TRIPS;
+unset it », sans résultat écrit.
+
+Le 2026-11-18, après les corrections de l'audit (CO-10, CO-11), sur la machine de référence
+occupée par d'autres travaux (compilateurs en marche), lancé depuis une session d'agent, sur
+le commit `b2ed962` de `lot/P1-audit-commandes`, en Rust 1.100.0, arbre propre :
+`T3DD_PREP_SOCKET_ROUND_TRIPS=60 T3DD_PREP_SOCKET_SATURATED_ROUND_TRIPS=30
+T3DD_PREP_SOCKET_WARMUP=5 T3DD_PREP_SOCKET_CHECKED_ROUND_TRIPS=5
+T3DD_PREP_SOCKET_SIZES=256,65536 T3DD_PREP_SOCKET_RUNS=3 T3DD_BENCH_COOLDOWN_SECONDS=0
+T3DD_BENCH_ALLOW_COMPILERS=1 T3DD_BENCH_WAIT_LIMIT_SECONDS=0`, `--trial`, résultat hors du
+dépôt, sorties brutes effacées ensuite (DEC-131). Ce n'est pas une mesure. Il a montré que les
+allers-retours chronométrés ne sont plus comparés : chaque série compte ses réponses comparées
+hors du temps, celles de l'échauffement et des allers-retours de contrôle (`answers_compared` :
+30 à un client, 3 lancements × (5 + 5) ; 120 à quatre clients), aucune différente ; que les
+compteurs des ressources s'appellent `host_*` et `host_per_round_trip`, avec `covers` dans
+chaque série, à un saut comme à deux (aucun nom `server_*` ne reste), les réveils de l'attente
+en forme B seulement ; et que les règles (a), (b), (c) sortent comme avant. La machine n'était
+pas au repos : aucun chiffre n'est une mesure, aucun n'est publié.
+
+Le 2026-11-18, avant ces corrections, sur la machine de référence occupée par d'autres travaux
+(compilateurs en marche), lancé depuis une session d'agent, sur le commit `3131ab5` de ce lot (les corrections
 de la conformité), en Rust 1.100.0 (DEC-118 ; `result.toolchain` le dit), arbre propre :
 `T3DD_PREP_SOCKET_ROUND_TRIPS=60`, `T3DD_PREP_SOCKET_SATURATED_ROUND_TRIPS=30`,
 `T3DD_PREP_SOCKET_WARMUP=5`, `T3DD_PREP_SOCKET_SIZES=256,65536`, `T3DD_PREP_SOCKET_RUNS=3`,
@@ -245,7 +327,8 @@ brutes restent dans le dossier brut, ignoré par git). Ce n'est pas une mesure. 
 le programme se construit au niveau demandé (`bf16` et `i8mm`, sans assertion de débogage) ;
 que les trois formes servent sur les deux transports, avec et sans relais, à un et quatre
 clients, et que toutes les réponses sont identiques au message (une seule différence aurait
-arrêté le banc) ; que les ressources du serveur se lisent pour chaque série, et les réveils de
+arrêté le banc ; chaque réponse chronométrée était alors comparée, ce que CO-11 a retiré) ; que
+les ressources du serveur se lisent pour chaque série, et les réveils de
 l'attente en forme B seulement (`null` en A et C) ; que les règles (a), (b), (c) et les
 comparaisons sortent pour A, B et C, les séries TCP sans verdict en (a) et (c) ; que l'ordre
 des groupes tourne d'un lancement à l'autre (A, B, puis C en tête ; Unix en tête aux deux

@@ -32,6 +32,16 @@ const READ_CHUNK_BYTES: usize = 64 * 1024;
 /// tools.
 const HEAD_LOOK_BYTES: usize = 256;
 
+/// The values of a server's record (`server::Records::take_json`) and the samples they become,
+/// summed over the requests of a sample: every value a record has is read.
+pub const RECORD_SAMPLES: [(&str, &str); 5] = [
+    ("server_ns", "server_ns"),
+    ("bytes_out", "server_bytes_out"),
+    ("allocations", "server_allocations"),
+    ("reallocations", "server_reallocations"),
+    ("bytes_allocated", "server_bytes_allocated"),
+];
+
 /// What a run measures.
 pub struct Plan {
     output: String,
@@ -194,12 +204,7 @@ impl Plan {
                 s = s
                     .samples("round_trip_ns", &measured.round_trips)
                     .samples("response_bytes", &measured.response_bytes);
-                for (key, name) in [
-                    ("server_ns", "server_ns"),
-                    ("bytes_out", "server_bytes_out"),
-                    ("allocations", "server_allocations"),
-                    ("bytes_allocated", "server_bytes_allocated"),
-                ] {
+                for (key, name) in RECORD_SAMPLES {
                     if let Some(values) = summed(key) {
                         s = s.samples(name, &values);
                     }

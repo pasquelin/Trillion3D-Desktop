@@ -11,10 +11,12 @@ bibliothèques tierces ; aucune logique du moteur, aucune crate.
 | **Chantier d'introduction** | P1 |
 | **Commande** | depuis la racine du dépôt : `cargo run --manifest-path bench/prep-commandes-mcp-liste/Cargo.toml --target-dir target/bench/prep-commandes-mcp-liste --` ; sur une machine qui travaille à côté (DEC-103) : `T3DD_BENCH_ALLOW_COMPILERS=1 T3DD_BENCH_WAIT_LIMIT_SECONDS=0` devant |
 | **Sortie** | `bench/resultats/P1/prep-commandes-mcp-liste.json` ; sorties brutes (logs des deux builds, un JSON et un log par lancement, les séries fusionnées avec leurs échantillons) dans `bench/resultats/brut/prep-commandes-mcp-liste/<date>/`, ignoré par git |
-| **Durée** | estimée, pas mesurée : 2 à 4 min de builds (deux builds `release` en LTO complète de `rmcp`), 1 min de pause, l'attente réglée, puis **environ 3 à 5 min** de mesure (voir « Durée ») |
+| **Durée** | d'après la mesure de `4979a19` (machine pas au repos) : 161 s de builds, de pause et d'attente, puis **environ 2 min** de mesure (119 s) (voir « Durée ») |
 
-**Résultats : pas encore mesurés.** Aucun chiffre de ce banc n'est publié avant la mesure
-réelle, lancée après la relecture complète du code (DEC-078).
+**Résultats : un résultat mesuré sur `4979a19` existe**
+(`bench/resultats/P1/prep-commandes-mcp-liste.json`), **d'avant les corrections de l'audit**
+(CO-2 : les réallocations n'y sont ni comptées ni publiées ; format ancien). Il sera remplacé
+par la remesure de ce banc corrigé ; ses chiffres ne valent pas pour le banc tel qu'il est ici.
 
 ## Question tranchée (de la demande)
 
@@ -108,7 +110,7 @@ le résultat écrit la moyenne, `info.mean_tool_bytes` ; un test la borne entre 
 | `tools/list`, tout le catalogue par curseur | `cursor` : page après page jusqu'à la fin ; un échantillon = la somme des allers-retours (et des temps serveur, des octets, des allocations) des pages d'un parcours |
 | la réponse unique de 2 000 outils, publiée sans seuil | `full` : un serveur dont la page tient tout le catalogue, une seule réponse |
 | temps serveur (p50, p99) | chaque requête est chronométrée **côté serveur** : en entrée-sortie standard, du premier octet lu au saut de ligne de la réponse remis à la sortie ; en HTTP, de l'appel du service à la remise du dernier morceau du corps à `hyper` ; le serveur garde ses relevés dans l'ordre des requêtes et les rend à la fin (fichier en entrée-sortie standard, `GET /stats` en HTTP) |
-| allocations par requête, publiées sans seuil, pour `rmcp` et les deux témoins | côté serveur, dans un **build à part** qui compte les allocations (`stats_alloc` 0.1.10) : nombre et octets alloués par le processus serveur pendant la requête, son seul thread de travail (`current_thread` ; en entrée-sortie standard, les threads de blocage de `tokio` qui lisent et écrivent compris, pour `rmcp` comme pour les témoins) |
+| allocations par requête, publiées sans seuil, pour `rmcp` et les deux témoins | côté serveur, dans un **build à part** qui compte les allocations (`stats_alloc` 0.1.10) : allocations, réallocations et octets alloués par le processus serveur pendant la requête (une réallocation, d'un bloc qu'on agrandit, comme une `Vec` ou une `String` qui grossit, ou qu'on rétrécit, est un appel à l'allocateur que `stats_alloc` compte à part, jamais comme une allocation : les deux sont publiées ; les octets alloués ne comptent que ce dont une réallocation agrandit un bloc, rien quand elle le rétrécit), son seul thread de travail (`current_thread` ; en entrée-sortie standard, les threads de blocage de `tokio` qui lisent et écrivent compris, pour `rmcp` comme pour les témoins) |
 | octets envoyés | octets du corps de la réponse côté serveur (`server_bytes_out`) et octets reçus par le client, en-têtes HTTP compris (`response_bytes`) |
 | `tools/call` d'un outil d'écho à 200 octets d'arguments : aller-retour (p50, p99) par transport, allocations côté serveur | `call` : arguments réalistes complétés à `T3DD_PREP_MCP_LISTE_ARGUMENTS_BYTES` (200) octets ; aller-retour, temps serveur, allocations, contre le même appel aux témoins |
 | surcoût de `tools/call` par rapport au banc 2 | publié sans seuil (`rules.call`) : quand `bench/resultats/P1/prep-commandes-socket.json` existe, l'aller-retour de 256 octets de sa forme C (TCP pour HTTP, domaine Unix pour l'entrée-sortie standard, le plus proche) et l'écart ; sinon « not measured » ; « not measured » aussi quand `call` n'est pas dans les requêtes |
@@ -175,11 +177,11 @@ Ce que le résultat en écrit (`result.rules`) :
   `takes_plan_b` de la règle : `true` dès qu'un cas le prend, sinon `not measured` dès qu'un
   cas l'est, sinon `false`. `full_published` : la réponse unique, sans seuil ;
 - `allocation_growth` : publication sans verdict : par transport, type de requête et
-  catalogue, le nombre et les octets alloués par requête de chaque serveur (moyenne et
-  médiane) ;
+  catalogue, le nombre d'allocations, de réallocations et les octets alloués par requête de
+  chaque serveur (moyenne et médiane) ;
 - `plan_b_pre_serialized_pages` : le `takes_plan_b` de `list_time`, le temps seul ;
 - `call` : par transport et catalogue, aller-retour et temps serveur de `rmcp`, ses
-  allocations moyennes, l'aller-retour de chaque témoin, et le banc 2 à côté s'il a un
+  allocations et réallocations moyennes, l'aller-retour de chaque témoin, et le banc 2 à côté s'il a un
   résultat.
 
 ## Réglages
@@ -208,7 +210,7 @@ Ce que le résultat en écrit (`result.rules`) :
 | `series[].metrics.round_trip_ns` | ns | aller-retour côté client (somme des pages pour `cursor`) : `count`, `min`, `q1`, `p50`, `q3`, `iqr`, `p99`, `p999`, `max`, `mean` |
 | `series[].metrics.server_ns` | ns | temps côté serveur, mêmes statistiques |
 | `series[].metrics.response_bytes`, `server_bytes_out` | octets | reçus par le client (en-têtes compris), envoyés par le serveur (corps) |
-| `counting_series[].metrics.server_allocations`, `server_bytes_allocated` | nombre, octets | allocations du processus serveur pendant une requête (somme des pages pour `cursor`) |
+| `counting_series[].metrics.server_allocations`, `server_reallocations`, `server_bytes_allocated` | nombre, octets | allocations, réallocations (toute réallocation d'un bloc, qu'elle l'agrandisse ou le rétrécisse) et octets alloués (ceux des allocations, et ce dont une réallocation agrandit un bloc), du processus serveur pendant une requête (somme des pages pour `cursor`) |
 
 ## Format du résultat
 
@@ -222,12 +224,13 @@ arrête le banc.
 
 ## Durée
 
-Estimée sur l'essai à blanc et un essai de mise au point (machine occupée), pas mesurée. Ce
-qui domine : `rmcp` et `serialize` à 2 000 outils, `full` et `cursor`, les plus lents à
-l'essai, soit environ 20 s par transport et par serveur pour 1 000 échantillons ; le
-reste, une dizaine de secondes par transport. **Mesure : environ 3 à 5 min** ; avant, deux
-builds (2 à 4 min), la pause de 60 s et l'attente réglée. La durée réelle sera dans `seconds`
-et `runs[].seconds`.
+D'après la mesure de `4979a19` (`bench/resultats/P1/prep-commandes-mcp-liste.json`), faite
+sur une machine qui n'était pas au repos (charge de 476 % après la mesure, au-delà de la limite
+de 400 %) : **119 s de mesure** (trois lancements chronométrés de 29, 32 et 37 s, et le
+lancement du build qui compte, 21 s), précédées de 161 s pour les deux builds `release` en
+LTO complète de `rmcp`, la pause de 60 s et l'attente réunies ; environ 4 min 40 s en tout. Ce
+qui domine : `rmcp` et `serialize` à 2 000 outils, `full` et `cursor`. Sur une machine calme,
+ce peut être moins. La durée de la remesure sera dans `seconds` et `runs[].seconds`.
 
 ## Limites et choix faits sans la demande
 
@@ -273,8 +276,19 @@ Sans objet : un banc préparatoire compare des bibliothèques tierces.
 
 ## Essai à blanc
 
-Le 2026-11-18, sur la machine de référence occupée par d'autres travaux (compilateurs en
-marche), lancé depuis une session d'agent, sur le commit `3131ab5` de ce lot (les corrections
+Le 2026-11-18, après la correction de l'audit (CO-2), sur la machine de référence occupée par
+d'autres travaux, lancé depuis une session d'agent, sur le commit `b2ed962` de
+`lot/P1-audit-commandes`, en Rust 1.100.0, arbre propre, avec les mêmes réglages que l'essai
+ci-dessous, `--trial`, résultat hors du dépôt, sorties brutes effacées ensuite (DEC-131). Ce
+n'est pas une mesure. Il a montré que chaque série du build qui compte a désormais
+`server_reallocations` à côté de `server_allocations`, et que `rules.allocation_growth` et
+`rules.call` les publient pour les trois serveurs : des réallocations que le compte n'avait
+pas vues jusqu'ici apparaissent, dans les réponses de `tools/call` des trois serveurs et dans
+les pages de `serialize` (et de `rmcp` en HTTP) ; et que les règles sortent comme avant. La
+machine n'était pas au repos : aucun chiffre n'est une mesure, aucun n'est publié.
+
+Le 2026-11-18, avant cette correction, sur la machine de référence occupée par d'autres travaux
+(compilateurs en marche), lancé depuis une session d'agent, sur le commit `3131ab5` de ce lot (les corrections
 de la conformité), en Rust 1.100.0 (DEC-118 ; `result.toolchain` le dit), arbre propre :
 `T3DD_PREP_MCP_LISTE_REQUESTS=40 T3DD_PREP_MCP_LISTE_WARMUP=3 T3DD_PREP_MCP_LISTE_RUNS=3
 T3DD_PREP_MCP_LISTE_ALLOC_REQUESTS=10 T3DD_BENCH_COOLDOWN_SECONDS=0

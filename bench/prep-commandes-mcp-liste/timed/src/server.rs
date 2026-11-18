@@ -104,6 +104,7 @@ impl Records {
                         "server_ns": r.server_ns,
                         "bytes_out": r.bytes_out,
                         "allocations": r.allocations.map(|a| a.allocations),
+                        "reallocations": r.allocations.map(|a| a.reallocations),
                         "bytes_allocated": r.allocations.map(|a| a.bytes),
                     })
                 })
@@ -942,6 +943,41 @@ mod tests {
             r#""_meta":{{"io.modelcontextprotocol/protocolVersion":"{}"}}"#,
             catalog::PROTOCOL
         )
+    }
+
+    /// A record exports its reallocations beside its allocations (a reallocation, growing or
+    /// shrinking a block, is never an allocation for the counting allocator), and the client
+    /// reads every value it exports.
+    #[test]
+    fn a_record_exports_its_reallocations_and_the_client_reads_them() {
+        let records = Records::default();
+        records
+            .done
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .push(Record {
+                server_ns: 1,
+                bytes_out: 2,
+                allocations: Some(Allocations {
+                    allocations: 0,
+                    reallocations: 3,
+                    bytes: 4,
+                }),
+            });
+        let json = records.take_json();
+        assert_eq!(json[0]["allocations"], 0);
+        assert_eq!(json[0]["reallocations"], 3);
+        let keys: Vec<&str> = json[0]
+            .as_object()
+            .map(|o| o.keys().map(String::as_str).collect())
+            .unwrap_or_default();
+        assert_eq!(keys.len(), crate::client::RECORD_SAMPLES.len());
+        for key in keys {
+            assert!(
+                crate::client::RECORD_SAMPLES.iter().any(|(k, _)| *k == key),
+                "{key} is not read"
+            );
+        }
     }
 
     #[test]

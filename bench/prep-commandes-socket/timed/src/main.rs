@@ -9,7 +9,9 @@
 //!   the round trips of the blocking client, and writes the series.
 //!
 //! A round trip is timed from just before the client writes the message to just after it has
-//! read the whole answer; the client checks the answer byte for byte after the clock is read.
+//! read the whole answer (its length checked); nothing else runs between two timed round trips.
+//! The answers are compared byte for byte outside them, on the same connection: those of the
+//! warm-up, and those of the round trips checked after the timed ones.
 
 mod relay;
 
@@ -115,7 +117,7 @@ struct Plan {
     max_connections: usize,
     max_frame_bytes: usize,
     read_buffer_bytes: usize,
-    check_every: u64,
+    checked_round_trips: u64,
     seed: u64,
     run: usize,
     runs: usize,
@@ -164,7 +166,7 @@ impl Plan {
             max_connections: args.number("max-connections")?,
             max_frame_bytes: args.number("max-frame-bytes")?,
             read_buffer_bytes: args.number("read-buffer-bytes")?,
-            check_every: args.number::<u64>("check-every")?.max(1),
+            checked_round_trips: args.number::<u64>("checked-round-trips")?.max(1),
             seed: args.number("seed")?,
             run: args.number("run")?,
             runs: args.number("runs")?,
@@ -347,7 +349,7 @@ impl Plan {
     }
 
     /// The round trips of one series, every client together; and the counters: round trips,
-    /// answers that differ, the server's resources over the timed round trips and the wakes of
+    /// answers that differ, the host's resources over the timed round trips and the wakes of
     /// its wait for events when its form counts them (read by the first client, through its own
     /// connection, between barriers that every client passes).
     fn series(&self, case: &Case, target: &Endpoint) -> Result<Measured, String> {
@@ -358,7 +360,7 @@ impl Plan {
             clients.push(client);
         }
         let barrier = Barrier::new(case.clients);
-        let (warmup, timed, check_every) = (self.warmup, case.round_trips, self.check_every);
+        let (warmup, timed, checked) = (self.warmup, case.round_trips, self.checked_round_trips);
         let outcomes: Vec<_> = thread::scope(|scope| {
             let workers: Vec<_> = clients
                 .into_iter()
@@ -369,11 +371,9 @@ impl Plan {
                         // Every client passes the four barriers, even after an error: none
                         // waits for a client that left.
                         let mut samples = Vec::with_capacity(timed as usize);
-                        let mut differ = 0u64;
-                        let mut failed = (0..warmup)
-                            .try_for_each(|_| client.round_trip())
-                            .err()
-                            .map(|e| e.to_string());
+                        let mut checks = Checks::default();
+                        let mut failed =
+                            compared_round_trips(&mut client, warmup, &mut checks).err();
                         barrier.wait();
                         let mut before = None;
                         if k == 0 && failed.is_none() {
@@ -383,68 +383,106 @@ impl Plan {
                             }
                         }
                         barrier.wait();
+                        // The timed round trips alone: nothing between two of them but the
+                        // clock, every answer's length still checked by the round trip.
                         if failed.is_none() {
-                            for n in 0..timed {
+                            for _ in 0..timed {
                                 let start = Instant::now();
                                 if let Err(e) = client.round_trip() {
                                     failed = Some(e.to_string());
                                     break;
                                 }
                                 samples.push(nanos(start.elapsed()));
-                                if n % check_every == 0 && !client.answer_matches() {
-                                    differ += 1;
-                                }
                             }
                         }
                         barrier.wait();
                         let mut used = None;
                         if let Some(before) = before.filter(|_| failed.is_none()) {
                             match client.report() {
-                                Ok(after) => used = Some(server_use(&before, &after)),
+                                Ok(after) => used = Some(host_use(&before, &after)),
                                 Err(e) => failed = Some(e.to_string()),
                             }
                         }
-                        // The server's resources are read before any client closes its
+                        // The host's resources are read before any client closes its
                         // connection: a closing wakes the server too.
                         barrier.wait();
+                        // After the second report, every client at once on the same
+                        // connection, under the same load: round trips each compared.
+                        if failed.is_none() {
+                            failed = compared_round_trips(&mut client, checked, &mut checks).err();
+                        }
                         if let Some(e) = failed {
                             return Err(e);
                         }
-                        Ok::<_, String>((samples, differ, used))
+                        Ok::<_, String>((samples, checks, used))
                     })
                 })
                 .collect();
             workers.into_iter().map(|w| w.join()).collect()
         });
         let mut samples = Vec::with_capacity(case.clients * timed as usize);
-        let mut differ = 0;
+        let mut checks = Checks::default();
         let (mut used, mut poll_wakes) = (Usage::default(), None);
         for outcome in outcomes {
-            let (s, d, u) = outcome.map_err(|_| "a client panicked")??;
+            let (s, c, u) = outcome.map_err(|_| "a client panicked")??;
             samples.extend(s);
-            differ += d;
+            checks.compared += c.compared;
+            checks.differing += c.differing;
             if let Some((u, wakes)) = u {
                 (used, poll_wakes) = (u, wakes);
             }
         }
         let mut counters = vec![
             ("round_trips", case.clients as u64 * timed),
-            ("answers_differing", differ),
-            ("server_user_ns", used.user_ns),
-            ("server_system_ns", used.system_ns),
-            ("server_voluntary_switches", used.voluntary_switches),
-            ("server_involuntary_switches", used.involuntary_switches),
+            ("answers_compared", checks.compared),
+            ("answers_differing", checks.differing),
         ];
-        if let Some(wakes) = poll_wakes {
-            counters.push(("server_poll_wakes", wakes));
-        }
+        counters.extend(host_counters(&used, poll_wakes));
         Ok((samples, counters))
     }
 }
 
-/// What the server used between two reports: its resources, and the wakes of its wait for
+/// The answers a client compared with its message, byte for byte, and those that differed.
+#[derive(Default)]
+struct Checks {
+    compared: u64,
+    differing: u64,
+}
+
+/// `count` round trips, untimed, each answer compared with the message: the warm-up before
+/// the timed round trips, and the round trips checked after them. The first error is given.
+fn compared_round_trips(
+    client: &mut Client,
+    count: u64,
+    checks: &mut Checks,
+) -> Result<(), String> {
+    for _ in 0..count {
+        client.round_trip().map_err(|e| e.to_string())?;
+        checks.compared += 1;
+        checks.differing += u64::from(!client.answer_matches());
+    }
+    Ok(())
+}
+
+/// The counters of the host's resources over the timed round trips: the host's process alone,
+/// at one hop as at two (a report through the relay reaches the host, the relay's process is
+/// not counted), hence their names.
+fn host_counters(used: &Usage, poll_wakes: Option<u64>) -> Vec<(&'static str, u64)> {
+    let mut counters = vec![
+        ("host_user_ns", used.user_ns),
+        ("host_system_ns", used.system_ns),
+        ("host_voluntary_switches", used.voluntary_switches),
+        ("host_involuntary_switches", used.involuntary_switches),
+    ];
+    if let Some(wakes) = poll_wakes {
+        counters.push(("host_poll_wakes", wakes));
+    }
+    counters
+}
+
+/// What the host used between two reports: its resources, and the wakes of its wait for
 /// events when its form counts them (form B).
-fn server_use(before: &[u64; REPORT_VALUES], after: &[u64; REPORT_VALUES]) -> (Usage, Option<u64>) {
+fn host_use(before: &[u64; REPORT_VALUES], after: &[u64; REPORT_VALUES]) -> (Usage, Option<u64>) {
     let usage = |r: &[u64; REPORT_VALUES]| {
         let values: [u64; REPORT_USAGE_VALUES] = std::array::from_fn(|k| r[k]);
         Usage::from_array(values)
@@ -475,58 +513,21 @@ mod tests {
         assert_eq!(case.id("a", "unix"), "saturated/a/unix/1hop/4c/256");
     }
 
+    /// A plan read from the command line of the tests, each `(option, value)` of `changed` in
+    /// place of the value written.
+    fn plan_with(changed: &[(&str, &str)]) -> Result<Plan, String> {
+        let mut words: Vec<String> = WORDS.iter().map(|w| (*w).to_owned()).collect();
+        for (option, value) in changed {
+            if let Some(at) = words.iter().position(|w| w == option) {
+                words[at + 1] = (*value).to_owned();
+            }
+        }
+        Args::parse(words).and_then(|a| Plan::read(&a))
+    }
+
     #[test]
     fn a_plan_lists_its_cases() {
-        let words = [
-            "run",
-            "--output",
-            "o",
-            "--scratch",
-            "/tmp",
-            "--forms",
-            "a",
-            "--transports",
-            "unix",
-            "--sizes",
-            "256,4096",
-            "--round-trips",
-            "10",
-            "--warmup",
-            "1",
-            "--clients",
-            "1,4",
-            "--hops",
-            "1,2",
-            "--saturated-sizes",
-            "256",
-            "--saturated-round-trips",
-            "5",
-            "--load-threads",
-            "2",
-            "--server-class",
-            "economy",
-            "--relay-class",
-            "unset",
-            "--max-connections",
-            "4",
-            "--max-frame-bytes",
-            "100",
-            "--read-buffer-bytes",
-            "16",
-            "--check-every",
-            "1",
-            "--seed",
-            "1",
-            "--run",
-            "0",
-            "--runs",
-            "3",
-            "--connect-tries",
-            "3",
-            "--connect-pause-ms",
-            "2",
-        ];
-        let plan = Args::parse(words.iter().map(|w| (*w).to_owned())).and_then(|a| Plan::read(&a));
+        let plan = plan_with(&[]);
         assert!(plan.is_ok());
         let Ok(plan) = plan else { return };
         let cases = plan.cases();
@@ -537,6 +538,102 @@ mod tests {
                 .is_some_and(|c| c.saturated && c.round_trips == 5)
         );
     }
+
+    /// The timed round trips are never compared: the answers compared are those of the
+    /// warm-up and of the round trips checked after the timed ones, for every client.
+    #[test]
+    fn the_answers_are_compared_outside_the_timed_round_trips() {
+        let plan = plan_with(&[
+            ("--warmup", "3"),
+            ("--checked-round-trips", "4"),
+            ("--connect-tries", "500"),
+        ]);
+        assert!(plan.is_ok());
+        let Ok(plan) = plan else { return };
+        let path =
+            std::env::temp_dir().join(format!("t3dd-socket-test-{}.sock", std::process::id()));
+        let _ = std::fs::remove_file(&path);
+        let endpoint = Endpoint::Unix(path.clone());
+        let config = Config {
+            form: Form::A,
+            endpoint: endpoint.clone(),
+            max_connections: 4,
+            max_frame_bytes: 1 << 20,
+            read_buffer_bytes: 16,
+            on_thread_start: |_| {},
+            on_ready: |_| {},
+        };
+        thread::spawn(move || serve(&config));
+        let case = Case {
+            saturated: false,
+            hops: 1,
+            clients: 2,
+            size: 256,
+            round_trips: 5,
+        };
+        let measured = plan.series(&case, &endpoint);
+        let _ = std::fs::remove_file(&path);
+        assert!(measured.is_ok(), "{:?}", measured.err());
+        let Ok((samples, counters)) = measured else {
+            return;
+        };
+        let counter = |name: &str| counters.iter().find(|(n, _)| *n == name).map(|(_, v)| *v);
+        assert_eq!(samples.len(), 2 * 5);
+        assert_eq!(counter("round_trips"), Some(2 * 5));
+        assert_eq!(counter("answers_compared"), Some(2 * (3 + 4)));
+        assert_eq!(counter("answers_differing"), Some(0));
+    }
+
+    /// The command line of the tests.
+    const WORDS: &[&str] = &[
+        "run",
+        "--output",
+        "o",
+        "--scratch",
+        "/tmp",
+        "--forms",
+        "a",
+        "--transports",
+        "unix",
+        "--sizes",
+        "256,4096",
+        "--round-trips",
+        "10",
+        "--warmup",
+        "1",
+        "--clients",
+        "1,4",
+        "--hops",
+        "1,2",
+        "--saturated-sizes",
+        "256",
+        "--saturated-round-trips",
+        "5",
+        "--load-threads",
+        "2",
+        "--server-class",
+        "economy",
+        "--relay-class",
+        "unset",
+        "--max-connections",
+        "4",
+        "--max-frame-bytes",
+        "100",
+        "--read-buffer-bytes",
+        "16",
+        "--checked-round-trips",
+        "1",
+        "--seed",
+        "1",
+        "--run",
+        "0",
+        "--runs",
+        "3",
+        "--connect-tries",
+        "3",
+        "--connect-pause-ms",
+        "2",
+    ];
 
     /// Each form opens one run in three, and the series start at places spread over the list.
     #[test]
@@ -560,12 +657,31 @@ mod tests {
     fn the_wakes_are_read_only_where_counted() {
         let before = [1, 1, 1, 1, 10];
         let after = [3, 4, 5, 6, 25];
-        let (used, wakes) = server_use(&before, &after);
+        let (used, wakes) = host_use(&before, &after);
         assert_eq!(used, Usage::from_array([2, 3, 4, 5]));
         // 15 between the two reports, the wake of the second among them.
         assert_eq!(wakes, Some(14));
-        assert_eq!(server_use(&before, &[0, 0, 0, 0, 10]).1, Some(0));
-        let (_, none) = server_use(&[0, 0, 0, 0, u64::MAX], &[1, 1, 1, 1, u64::MAX]);
+        assert_eq!(host_use(&before, &[0, 0, 0, 0, 10]).1, Some(0));
+        let (_, none) = host_use(&[0, 0, 0, 0, u64::MAX], &[1, 1, 1, 1, u64::MAX]);
         assert_eq!(none, None);
+    }
+
+    /// The resources read are the host's alone, at one hop as at two: their counters say so,
+    /// and none is named for a server that would hold the relay.
+    #[test]
+    fn the_resources_are_named_for_the_host() {
+        let counters = host_counters(&Usage::from_array([1, 2, 3, 4]), Some(5));
+        let names: Vec<&str> = counters.iter().map(|(name, _)| *name).collect();
+        assert_eq!(
+            names,
+            [
+                "host_user_ns",
+                "host_system_ns",
+                "host_voluntary_switches",
+                "host_involuntary_switches",
+                "host_poll_wakes"
+            ]
+        );
+        assert_eq!(host_counters(&Usage::default(), None).len(), 4);
     }
 }

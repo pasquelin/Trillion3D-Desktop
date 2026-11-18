@@ -446,8 +446,10 @@ fn allocations_published(counted: &[Value], p: &Params) -> Value {
                     .map(|mode| {
                         let series = id(transport, mode, tools, kind);
                         let count = metric(counted, &series, "server_allocations");
+                        let grown = metric(counted, &series, "server_reallocations");
                         let bytes = metric(counted, &series, "server_bytes_allocated");
                         (mode.clone(), json!({ "allocations_mean": count["mean"], "allocations_p50": count["p50"],
+                                               "reallocations_mean": grown["mean"], "reallocations_p50": grown["p50"],
                                                "bytes_mean": bytes["mean"], "bytes_p50": bytes["p50"] }))
                     })
                     .collect();
@@ -456,7 +458,7 @@ fn allocations_published(counted: &[Value], p: &Params) -> Value {
         }
     }
     json!({
-        "rule": "published without a threshold (the demand): number and bytes allocated per request on the server's side, for rmcp and for the witnesses (a walk by the cursor: the sum over its pages)",
+        "rule": "published without a threshold (the demand): allocations, reallocations (every reallocation of a block, growing or shrinking it, which the counting allocator never counts as an allocation) and bytes allocated (those of the allocations, and what a reallocation grows a block by) per request on the server's side, for rmcp and for the witnesses (a walk by the cursor: the sum over its pages)",
         "series": out,
     })
 }
@@ -496,6 +498,7 @@ fn call_costs(series: &[Value], counted: &[Value], p: &Params, socket: Option<&V
                 })
                 .collect();
             let allocations = metric(counted, &id("rmcp"), "server_allocations");
+            let reallocations = metric(counted, &id("rmcp"), "server_reallocations");
             let socket_series = if transport == "http" {
                 "idle/c/tcp/1hop/1c/256"
             } else {
@@ -516,6 +519,7 @@ fn call_costs(series: &[Value], counted: &[Value], p: &Params, socket: Option<&V
                 "round_trip_ns": { "p50": rt["p50"], "p99": rt["p99"] },
                 "server_ns": { "p50": server["p50"], "p99": server["p99"] },
                 "server_allocations_mean": allocations["mean"],
+                "server_reallocations_mean": reallocations["mean"],
                 "witnesses_round_trip_ns": witnesses,
                 "socket_bench": beside,
             }));
@@ -694,12 +698,13 @@ mod tests {
     fn the_allocations_are_published_for_every_server() {
         let p = params(&["page"]);
         let counted = vec![json!({ "id": "http/serialize/50/page",
-            "metrics": { "server_allocations": { "mean": 3.0 } } })];
+            "metrics": { "server_allocations": { "mean": 3.0 },
+                         "server_reallocations": { "mean": 2.0 } } })];
         let published = allocations_published(&counted, &p);
-        assert_eq!(
-            published["series"][0]["per_request"]["serialize"]["allocations_mean"],
-            3.0
-        );
+        let serialize = &published["series"][0]["per_request"]["serialize"];
+        assert_eq!(serialize["allocations_mean"], 3.0);
+        // The reallocations are published beside the allocations.
+        assert_eq!(serialize["reallocations_mean"], 2.0);
         assert_eq!(published["series"].as_array().map(Vec::len), Some(3));
     }
 }

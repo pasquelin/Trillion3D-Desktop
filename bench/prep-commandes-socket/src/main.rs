@@ -33,7 +33,7 @@
 //! | `T3DD_PREP_SOCKET_MAX_CONNECTIONS` | 4 | `link.max_connections` of the server |
 //! | `T3DD_PREP_SOCKET_MAX_FRAME_BYTES` | 67108864 | largest message the server takes |
 //! | `T3DD_PREP_SOCKET_READ_BUFFER_BYTES` | 65536 | first buffer of a connection of form B |
-//! | `T3DD_PREP_SOCKET_CHECK_EVERY` | 1 | one answer in N compared byte for byte, after its clock |
+//! | `T3DD_PREP_SOCKET_CHECKED_ROUND_TRIPS` | 200 | round trips per client after each series of each run, untimed, each answer compared byte for byte (the warm-up's answers are compared too); at least 1 |
 //! | `T3DD_PREP_SOCKET_CONNECT_TRIES` | 1000 | tries to connect, while a closed connection is still counted |
 //! | `T3DD_PREP_SOCKET_CONNECT_PAUSE_MS` | 2 | pause between two tries to connect, in ms |
 //! | `T3DD_PREP_SOCKET_RUNS` | 3 | runs of the measured program |
@@ -63,7 +63,9 @@ const MEASURED_PROGRAMS: &[&str] = &[TIMED.program];
 /// The demand's budget of an `immediate` round trip, 256 bytes (`commandes.md` §6).
 const BUDGET_P50_NS: f64 = 100_000.0;
 const BUDGET_P99_NS: f64 = 500_000.0;
-/// (b): TCP is taken only if faster by this share or more at the 99th percentile.
+/// (b), as the demand writes it: TCP is taken only if faster by this share or more at the 99th
+/// percentile. DEC-130 removes such thresholds: its reading is published beside
+/// ([`unix_or_tcp_beyond_noise`]), and the architect decides.
 const TCP_GAIN_SHARE: f64 = 0.20;
 /// (c): the relay is kept if its hop costs at most this at the 99th percentile.
 const RELAY_HOP_256_NS: f64 = 200_000.0;
@@ -106,7 +108,7 @@ struct Params {
     max_connections: u64,
     max_frame_bytes: u64,
     read_buffer_bytes: u64,
-    check_every: u64,
+    checked_round_trips: u64,
     connect_tries: u64,
     connect_pause_ms: u64,
     runs: u64,
@@ -128,7 +130,25 @@ fn main() -> ExitCode {
     bench_runner::main(&mut PrepCommandesSocket::default())
 }
 
+/// A setting the bench no longer reads, and the one that took its place: one answer in N
+/// compared after its clock, now the round trips compared outside the timed ones.
+const REMOVED_CHECK_SETTING: &str = "T3DD_PREP_SOCKET_CHECK_EVERY";
+const CHECKED_SETTING: &str = "T3DD_PREP_SOCKET_CHECKED_ROUND_TRIPS";
+
+/// Refuses the removed setting when it is set, even empty: a variable left in a shell would
+/// otherwise be ignored without a word, while the result records the environment.
+fn refuse_removed_setting(set: bool) -> Result<(), Stop> {
+    if set {
+        return Err(Stop::Usage(format!(
+            "{REMOVED_CHECK_SETTING} is no longer read: the timed answers are never compared; \
+             the answers are compared outside them, by {CHECKED_SETTING}; unset it"
+        )));
+    }
+    Ok(())
+}
+
 fn read_params(root: &Path, trial: bool) -> Result<Params, Stop> {
+    refuse_removed_setting(std::env::var_os(REMOVED_CHECK_SETTING).is_some())?;
     let least = if trial { 1 } else { 100 };
     let load_threads = match setting_text("T3DD_PREP_SOCKET_LOAD_THREADS")?.as_deref() {
         None | Some("auto") => None,
@@ -215,7 +235,7 @@ fn read_params(root: &Path, trial: bool) -> Result<Params, Stop> {
         max_connections,
         max_frame_bytes,
         read_buffer_bytes: whole_setting("T3DD_PREP_SOCKET_READ_BUFFER_BYTES", 64 << 10, 4)?,
-        check_every: whole_setting("T3DD_PREP_SOCKET_CHECK_EVERY", 1, 1)?,
+        checked_round_trips: whole_setting(CHECKED_SETTING, 200, 1)?,
         connect_tries: whole_setting("T3DD_PREP_SOCKET_CONNECT_TRIES", 1000, 1)?,
         connect_pause_ms: whole_setting("T3DD_PREP_SOCKET_CONNECT_PAUSE_MS", 2, 0)?,
         runs,
@@ -273,7 +293,7 @@ impl Bench for PrepCommandesSocket {
             "max_connections": p.max_connections,
             "max_frame_bytes": p.max_frame_bytes,
             "read_buffer_bytes": p.read_buffer_bytes,
-            "check_every": p.check_every,
+            "checked_round_trips": p.checked_round_trips,
             "connect_tries": p.connect_tries,
             "connect_pause_ms": p.connect_pause_ms,
             "runs": p.runs,
@@ -341,7 +361,7 @@ impl Bench for PrepCommandesSocket {
             pair("max-connections", p.max_connections.to_string());
             pair("max-frame-bytes", p.max_frame_bytes.to_string());
             pair("read-buffer-bytes", p.read_buffer_bytes.to_string());
-            pair("check-every", p.check_every.to_string());
+            pair("checked-round-trips", p.checked_round_trips.to_string());
             pair("seed", p.seed.to_string());
             pair("run", run.to_string());
             pair("runs", p.runs.to_string());
@@ -352,15 +372,7 @@ impl Bench for PrepCommandesSocket {
         let runs = common::run_and_merge(context, "timed", &program, p.runs, &args_of)?;
         drop(scratch);
         let series = runs.summarised();
-        let differing: u64 = series
-            .iter()
-            .filter_map(|s| s["counters"]["answers_differing"].as_u64())
-            .sum();
-        if differing > 0 {
-            return Err(Stop::Failed(format!(
-                "{differing} answers differed from their message"
-            )));
-        }
+        answers_checked(&series).map_err(Stop::Failed)?;
         let step = common::step_ns(p.rate_hz);
         Ok(json!({
             "toolchain": self.toolchain,
@@ -376,25 +388,49 @@ impl Bench for PrepCommandesSocket {
                 "c_relay": relay_rule(&series, p),
                 "form_comparisons": form_comparisons(&series, p),
             },
-            "series": series.into_iter().map(with_switches_per_round_trip).collect::<Vec<_>>(),
+            "series": series.into_iter().map(with_host_per_round_trip).collect::<Vec<_>>(),
             "raw_samples": context.raw.join("timed-merged.json").display().to_string(),
         }))
     }
 }
 
-/// A series with the server's context switches per round trip, when they were read.
-fn with_switches_per_round_trip(mut series: Value) -> Value {
+/// Every series compared answers with their message (its warm-up and the round trips checked
+/// after the timed ones; the timed ones are never compared), and none differed: otherwise an
+/// error, and no result.
+fn answers_checked(series: &[Value]) -> Result<(), String> {
+    let mut differing = 0;
+    for s in series {
+        let counters = &s["counters"];
+        if counters["answers_compared"].as_u64().is_none_or(|n| n == 0) {
+            return Err(format!("{}: no answer was compared", s["id"]));
+        }
+        differing += counters["answers_differing"]
+            .as_u64()
+            .ok_or_else(|| format!("{}: no count of the answers that differed", s["id"]))?;
+    }
+    if differing > 0 {
+        return Err(format!("{differing} answers differed from their message"));
+    }
+    Ok(())
+}
+
+/// What the host's resources cover, in every series: at two hops, the relay is not among them.
+const HOST_ONLY: &str = "the host's process alone: at two hops, the relay's process is not counted (its cost is the latency the hop adds, rule c)";
+
+/// A series with the host's context switches and CPU time per round trip, when they were read.
+fn with_host_per_round_trip(mut series: Value) -> Value {
     let counters = &series["counters"];
     if let Some(trips) = counters["round_trips"].as_u64().filter(|t| *t > 0) {
         let per = |name: &str| counters[name].as_u64().map(|v| v as f64 / trips as f64);
         let per_round_trip = json!({
-            "voluntary_switches": per("server_voluntary_switches"),
-            "involuntary_switches": per("server_involuntary_switches"),
-            "cpu_ns": per("server_user_ns").zip(per("server_system_ns")).map(|(u, s)| u + s),
+            "covers": HOST_ONLY,
+            "voluntary_switches": per("host_voluntary_switches"),
+            "involuntary_switches": per("host_involuntary_switches"),
+            "cpu_ns": per("host_user_ns").zip(per("host_system_ns")).map(|(u, s)| u + s),
             // Counted by form B only (`null` in A and C): the wakes of its wait for events.
-            "poll_wakes": per("server_poll_wakes"),
+            "poll_wakes": per("host_poll_wakes"),
         });
-        series["server_per_round_trip"] = per_round_trip;
+        series["host_per_round_trip"] = per_round_trip;
     }
     series
 }
@@ -558,12 +594,63 @@ fn unix_or_tcp(series: &[Value]) -> Value {
             "form": form,
             "sizes": sizes,
             "choice": choice,
+            "dec_130": unix_or_tcp_beyond_noise(series, form),
         }));
     }
     json!({
         "rule": "Unix domain, unless TCP is faster by 20 % or more at the 99th percentile for 256 bytes and for 64 KiB (one client, one hop); a size not measured on either transport gives `not measured`, unless the other already gives the Unix domain",
+        "dec_130_rule": DEC_130_RULE,
+        "decided_by": "the architect of commandes.md: the demand's rule (b) as written, or its reading by DEC-130 published beside it (dec_130)",
         "forms": out,
     })
+}
+
+/// The reading of rule (b) by DEC-130, published beside the demand's rule, which it does not
+/// replace: the architect decides between them.
+const DEC_130_RULE: &str = "DEC-130: no threshold between two measured options; TCP is taken if it is faster than the Unix domain beyond the noise (DEC-103, the noise rule of this bench: medians apart by more than twice the larger interquartile range; this reading is on the medians, the 99th percentiles that the demand's rule guards are published beside it, and the architect decides on both), one client, one hop, at 256 bytes and at 64 KiB: faster at one size and not slower at the other gives tcp; faster at one size and slower at the other gives mixed (each option wins a size: combine before choosing); otherwise the Unix domain stays (a gap in the noise keeps it, and is measured again); a size not measured on either transport gives `not measured`";
+
+/// Rule (b) read by DEC-130 for `form`: at 256 bytes and 64 KiB, TCP against the Unix domain by
+/// the noise rule of the bench, without a threshold; the choice by [`DEC_130_RULE`].
+fn unix_or_tcp_beyond_noise(series: &[Value], form: &str) -> Value {
+    let mut sizes = Vec::new();
+    let (mut tcp_faster, mut unix_faster, mut missing) = (false, false, false);
+    for size in [SMALL, MEDIUM] {
+        let tcp = metric(
+            series,
+            &id("idle", form, "tcp", 1, 1, size),
+            "round_trip_ns",
+        );
+        let unix = metric(
+            series,
+            &id("idle", form, "unix", 1, 1, size),
+            "round_trip_ns",
+        );
+        let verdict = match common::noise_verdict(tcp, unix) {
+            "a faster" => "tcp faster",
+            "b faster" => "unix faster",
+            other => other,
+        };
+        tcp_faster |= verdict == "tcp faster";
+        unix_faster |= verdict == "unix faster";
+        missing |= verdict == "not measured";
+        // The verdict reads the medians; the 99th percentiles, which the demand's rule (b)
+        // guards, are published beside for the architect.
+        sizes.push(json!({ "bytes": size,
+            "tcp_p50_ns": tcp["p50"], "unix_p50_ns": unix["p50"],
+            "tcp_iqr_ns": tcp["iqr"], "unix_iqr_ns": unix["iqr"],
+            "tcp_p99_ns": tcp["p99"], "unix_p99_ns": unix["p99"],
+            "verdict": verdict }));
+    }
+    let choice = if missing {
+        "not measured"
+    } else if tcp_faster && unix_faster {
+        "mixed"
+    } else if tcp_faster {
+        "tcp"
+    } else {
+        "unix"
+    };
+    json!({ "sizes": sizes, "choice": choice })
 }
 
 /// The hop the relay adds for `form` on `transport` at `size`, one client: the 50th and 99th
@@ -653,8 +740,8 @@ fn form_comparisons(series: &[Value], p: &Params) -> Value {
 mod tests {
     use super::*;
 
-    fn series(id: &str, p50: f64, p99: f64) -> Value {
-        json!({ "id": id, "metrics": { "round_trip_ns": { "p50": p50, "p99": p99, "iqr": 1.0 } } })
+    fn series(id: &str, p50: f64, p99: f64, iqr: f64) -> Value {
+        json!({ "id": id, "metrics": { "round_trip_ns": { "p50": p50, "p99": p99, "iqr": iqr } } })
     }
 
     fn params() -> Params {
@@ -674,7 +761,7 @@ mod tests {
             max_connections: 4,
             max_frame_bytes: 1 << 20,
             read_buffer_bytes: 16,
-            check_every: 1,
+            checked_round_trips: 1,
             connect_tries: 1,
             connect_pause_ms: 2,
             runs: 1,
@@ -688,14 +775,14 @@ mod tests {
     #[test]
     fn tcp_needs_a_fifth_less_at_both_sizes() {
         let list = vec![
-            series("idle/a/unix/1hop/1c/256", 1.0, 100.0),
-            series("idle/a/tcp/1hop/1c/256", 1.0, 79.0),
-            series("idle/a/unix/1hop/1c/65536", 1.0, 100.0),
-            series("idle/a/tcp/1hop/1c/65536", 1.0, 81.0),
+            series("idle/a/unix/1hop/1c/256", 1.0, 100.0, 1.0),
+            series("idle/a/tcp/1hop/1c/256", 1.0, 79.0, 1.0),
+            series("idle/a/unix/1hop/1c/65536", 1.0, 100.0, 1.0),
+            series("idle/a/tcp/1hop/1c/65536", 1.0, 81.0, 1.0),
         ];
         assert_eq!(unix_or_tcp(&list)["forms"][0]["choice"], "unix");
         let mut faster = list.clone();
-        faster[3] = series("idle/a/tcp/1hop/1c/65536", 1.0, 80.0);
+        faster[3] = series("idle/a/tcp/1hop/1c/65536", 1.0, 80.0, 1.0);
         assert_eq!(unix_or_tcp(&faster)["forms"][0]["choice"], "tcp");
         assert_eq!(
             unix_or_tcp(&faster[..3])["forms"][0]["choice"],
@@ -707,20 +794,88 @@ mod tests {
             "not measured"
         );
         let slower = vec![
-            series("idle/a/unix/1hop/1c/256", 1.0, 100.0),
-            series("idle/a/tcp/1hop/1c/256", 1.0, 90.0),
+            series("idle/a/unix/1hop/1c/256", 1.0, 100.0, 1.0),
+            series("idle/a/tcp/1hop/1c/256", 1.0, 90.0, 1.0),
         ];
         assert_eq!(unix_or_tcp(&slower)["forms"][0]["choice"], "unix");
+    }
+
+    /// Beside the demand's rule (b), its reading by DEC-130: TCP taken as soon as it is faster
+    /// beyond the noise, whatever the share, without being slower at the other size; each faster
+    /// at one size gives mixed; in the noise keeps the Unix domain.
+    #[test]
+    fn rule_b_is_published_beside_its_reading_by_dec_130() {
+        // Unix: median 100, 99th percentile 200, interquartile range 1; TCP: median x, 99th
+        // percentile 2x, interquartile range 0.5. The noise rule reads the larger range: the
+        // medians are apart beyond the noise past 2 ns.
+        let at = |unix: (f64, f64), tcp_256: (f64, f64), tcp_64k: (f64, f64)| {
+            let list = vec![
+                series("idle/a/unix/1hop/1c/256", unix.0, unix.1, 1.0),
+                series("idle/a/tcp/1hop/1c/256", tcp_256.0, tcp_256.1, 0.5),
+                series("idle/a/unix/1hop/1c/65536", unix.0, unix.1, 1.0),
+                series("idle/a/tcp/1hop/1c/65536", tcp_64k.0, tcp_64k.1, 0.5),
+            ];
+            unix_or_tcp(&list)["forms"][0].clone()
+        };
+        let rule = |x: f64, y: f64| at((100.0, 200.0), (x, 2.0 * x), (y, 2.0 * y));
+        // 3 % faster at both sizes, at the median and at the 99th percentile: the demand keeps
+        // the Unix domain because 3 % is under its 20 %, DEC-130 takes TCP.
+        let small_gain = rule(97.0, 97.0);
+        assert_eq!(small_gain["choice"], "unix");
+        assert_eq!(small_gain["sizes"][0]["tcp_p99_ns"], 194.0);
+        assert!(
+            small_gain["sizes"][0]["tcp_faster_share"]
+                .as_f64()
+                .is_some_and(|share| (share - 0.03).abs() < 1e-9 && share < TCP_GAIN_SHARE)
+        );
+        assert_eq!(small_gain["dec_130"]["choice"], "tcp");
+        // Each key published beside the verdict is the right one.
+        for size in 0..2 {
+            let published = &small_gain["dec_130"]["sizes"][size];
+            assert_eq!(published["verdict"], "tcp faster");
+            assert_eq!(published["tcp_p50_ns"], 97.0);
+            assert_eq!(published["tcp_p99_ns"], 194.0);
+            assert_eq!(published["tcp_iqr_ns"], 0.5);
+            assert_eq!(published["unix_p50_ns"], 100.0);
+            assert_eq!(published["unix_p99_ns"], 200.0);
+            assert_eq!(published["unix_iqr_ns"], 1.0);
+        }
+        // At 20 % faster, at both sizes, the demand takes TCP too.
+        assert_eq!(rule(80.0, 80.0)["choice"], "tcp");
+        // The DEC-130 verdict reads the medians: equal medians, a 99th percentile of TCP 40 %
+        // lower, the demand takes TCP and DEC-130 says in the noise, keeping the Unix domain.
+        let tail_only = at((100.0, 200.0), (100.0, 120.0), (100.0, 120.0));
+        assert_eq!(tail_only["choice"], "tcp");
+        assert_eq!(tail_only["dec_130"]["sizes"][0]["verdict"], "in the noise");
+        assert_eq!(tail_only["dec_130"]["sizes"][1]["verdict"], "in the noise");
+        assert_eq!(tail_only["dec_130"]["choice"], "unix");
+        // Within the larger interquartile range (2 ns), in the noise; past it, a verdict.
+        assert_eq!(rule(97.0, 99.0)["dec_130"]["choice"], "tcp");
+        assert_eq!(rule(97.0, 103.0)["dec_130"]["choice"], "mixed");
+        assert_eq!(rule(99.0, 101.0)["dec_130"]["choice"], "unix");
+        assert_eq!(rule(105.0, 105.0)["dec_130"]["choice"], "unix");
+        let missing = unix_or_tcp(&[]);
+        assert_eq!(missing["forms"][0]["dec_130"]["choice"], "not measured");
+        assert!(
+            missing["dec_130_rule"]
+                .as_str()
+                .is_some_and(|r| r.contains("DEC-103"))
+        );
+        assert!(
+            missing["decided_by"]
+                .as_str()
+                .is_some_and(|r| r.contains("architect"))
+        );
     }
 
     #[test]
     fn the_relay_is_read_on_the_added_99th_percentile_on_unix() {
         let p = params();
         let list = vec![
-            series("idle/a/unix/1hop/1c/256", 1.0, 10_000.0),
-            series("idle/a/unix/2hop/1c/256", 1.0, 210_000.0),
-            series("idle/a/unix/1hop/1c/65536", 1.0, 0.0),
-            series("idle/a/unix/2hop/1c/65536", 1.0, 2_000_000.0),
+            series("idle/a/unix/1hop/1c/256", 1.0, 10_000.0, 1.0),
+            series("idle/a/unix/2hop/1c/256", 1.0, 210_000.0, 1.0),
+            series("idle/a/unix/1hop/1c/65536", 1.0, 0.0, 1.0),
+            series("idle/a/unix/2hop/1c/65536", 1.0, 2_000_000.0, 1.0),
         ];
         let rule = relay_rule(&list, &p);
         let form = &rule["forms"][0];
@@ -731,7 +886,7 @@ mod tests {
         assert!(form["published"][0].get("verdict").is_none());
         assert!(form["published"][0].get("within_limit").is_none());
         let mut slow = list.clone();
-        slow[1] = series("idle/a/unix/2hop/1c/256", 1.0, 210_001.0);
+        slow[1] = series("idle/a/unix/2hop/1c/256", 1.0, 210_001.0, 1.0);
         assert_eq!(
             relay_rule(&slow, &p)["forms"][0]["relay_kept_on_unix"],
             false
@@ -748,12 +903,12 @@ mod tests {
         let mut p = params();
         p.clients = vec![1, 4];
         let list = vec![
-            series("idle/a/unix/1hop/1c/256", 100_000.0, 500_000.0),
-            series("idle/a/unix/1hop/4c/256", 90_000.0, 400_000.0),
-            series("idle/a/tcp/1hop/1c/256", 200_000.0, 900_000.0),
-            series("saturated/a/unix/1hop/1c/256", 1.0, 8_000_000.0),
+            series("idle/a/unix/1hop/1c/256", 100_000.0, 500_000.0, 1.0),
+            series("idle/a/unix/1hop/4c/256", 90_000.0, 400_000.0, 1.0),
+            series("idle/a/tcp/1hop/1c/256", 200_000.0, 900_000.0, 1.0),
+            series("saturated/a/unix/1hop/1c/256", 1.0, 8_000_000.0, 1.0),
             // TCP over one step: published, not read by the rule.
-            series("saturated/a/tcp/1hop/1c/256", 1.0, 9_000_000.0),
+            series("saturated/a/tcp/1hop/1c/256", 1.0, 9_000_000.0, 1.0),
         ];
         let rule = forms_rule(&list, &p, common::step_ns(120));
         let form = &rule["forms"][0];
@@ -786,7 +941,7 @@ mod tests {
     #[test]
     fn a_series_of_the_demand_missing_is_not_measured() {
         let p = params();
-        let unix_one = series("idle/a/unix/1hop/1c/256", 1.0, 1.0);
+        let unix_one = series("idle/a/unix/1hop/1c/256", 1.0, 1.0, 1.0);
         let rule = forms_rule(std::slice::from_ref(&unix_one), &p, common::step_ns(120));
         let form = &rule["forms"][0];
         assert_eq!(form["holds_the_budget_on_unix"], "not measured");
@@ -795,9 +950,52 @@ mod tests {
             "not measured"
         );
         assert_eq!(form["kept_under_saturated_cores_on_unix"], "not measured");
-        let over = series("idle/a/unix/1hop/1c/256", 1.0, 600_000.0);
+        let over = series("idle/a/unix/1hop/1c/256", 1.0, 600_000.0, 1.0);
         let rule = forms_rule(&[over], &p, common::step_ns(120));
         assert_eq!(rule["forms"][0]["holds_the_budget_on_unix"], false);
+    }
+
+    /// The resources per round trip are the host's, named so, and say that at two hops the
+    /// relay is not among them.
+    #[test]
+    fn the_resources_per_round_trip_are_the_host_s() {
+        let two_hops = json!({ "id": "idle/a/unix/2hop/1c/256", "counters": {
+            "round_trips": 10, "host_user_ns": 30, "host_system_ns": 10,
+            "host_voluntary_switches": 20, "host_involuntary_switches": 0 } });
+        let read = with_host_per_round_trip(two_hops);
+        let per = &read["host_per_round_trip"];
+        assert_eq!(per["cpu_ns"], 4.0);
+        assert_eq!(per["voluntary_switches"], 2.0);
+        assert_eq!(per["poll_wakes"], Value::Null);
+        assert_eq!(per["covers"], HOST_ONLY);
+        assert!(read.get("server_per_round_trip").is_none());
+    }
+
+    /// The removed setting, when set, stops the bench with a usage error that names the
+    /// setting in its place; unset, nothing is said.
+    #[test]
+    fn the_removed_check_setting_is_refused() {
+        assert!(refuse_removed_setting(false).is_ok());
+        match refuse_removed_setting(true) {
+            Err(Stop::Usage(message)) => {
+                assert!(message.contains(REMOVED_CHECK_SETTING), "{message}");
+                assert!(message.contains(CHECKED_SETTING), "{message}");
+            }
+            _ => panic!("not refused as a usage error"),
+        }
+    }
+
+    /// A series that compared no answer, or whose answers differed, gives no result.
+    #[test]
+    fn every_series_compares_answers_and_none_differs() {
+        let with = |compared: u64, differing: u64| {
+            json!({ "id": "idle/a/unix/1hop/1c/256", "counters": {
+                "answers_compared": compared, "answers_differing": differing } })
+        };
+        assert!(answers_checked(&[with(14, 0)]).is_ok());
+        assert!(answers_checked(&[with(14, 0), with(0, 0)]).is_err());
+        assert!(answers_checked(&[with(14, 1)]).is_err());
+        assert!(answers_checked(&[json!({ "id": "x", "counters": {} })]).is_err());
     }
 
     /// The rules read A, B and C whatever forms are set: a form left out is not measured.

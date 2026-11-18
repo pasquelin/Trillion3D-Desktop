@@ -1,6 +1,6 @@
 //! The candidates: how the frame thread (the waker) tells the thread of the entry point (the
 //! receiver) that a result waits. Each receiver runs in its own thread, in the class of the
-//! entry point; it notes, at each wake, the time since the waker began its call.
+//! entry point; it notes, at each wake, the time since the waker issued it, just before its call.
 //!
 //! - A1: `Thread::unpark`, the receiver in `park`;
 //! - B1: `mio::Waker::wake`, the receiver in `Poll::poll`;
@@ -12,7 +12,7 @@
 //! - T: no wake; the receiver looks at a counter every poll interval.
 //!
 //! Back from its wait, a receiver first looks whether it is told to end (the wake that ends it
-//! is no wake of the series); then reads the clock and the wake's number (its latency), empties
+//! is no wake of the series); then reads the wake's number and the clock (its latency), empties
 //! what its candidate queues (C1, C3), and only then says it saw the wake: the waker sends the
 //! next one after that, so that no wake is emptied unseen.
 
@@ -49,7 +49,7 @@ struct Line(AtomicU64);
 pub struct Shared {
     /// Number of the last wake the waker issued.
     issued: Line,
-    /// When the waker began the call of that wake, in ns from `base`.
+    /// When the waker issued that wake, just before its call, in ns from `base`.
     sent_at: Line,
     /// Number of the last wake the receiver saw.
     seen: Line,
@@ -75,7 +75,7 @@ impl Shared {
         nanos(self.base.elapsed())
     }
 
-    /// The waker's side, before its call: when the call begins, and the number of the wake.
+    /// The waker's side, before its call: when the wake is issued, and its number.
     pub fn issue(&self, number: u64, at: Instant) {
         self.sent_at.0.store(
             nanos(at.saturating_duration_since(self.base)),
@@ -147,11 +147,19 @@ impl Seen {
         }
     }
 
-    /// The receiver's side, at each return from its wait: the clock first, then the wake, and
-    /// its latency when it is new.
+    /// The receiver's side, at each return from its wait: the wake's number first, then the
+    /// clock, and the wake's latency when it is new.
     fn take(&mut self, shared: &Shared) {
-        let now = shared.now();
+        self.take_with(shared, || shared.now());
+    }
+
+    /// [`Self::take`], the clock given. The number is read before the clock: a wake issued
+    /// between the two reads is left for the next return, never timed by a clock read before
+    /// it was issued (a latency below zero, read as none).
+    #[inline]
+    fn take_with(&mut self, shared: &Shared, clock: impl FnOnce() -> u64) {
         let issued = shared.issued.0.load(Ordering::Acquire);
+        let now = clock();
         if issued > self.last {
             let sent = shared.sent_at.0.load(Ordering::Relaxed);
             if issued > self.warmup && self.latencies.len() < self.latencies.capacity() {
@@ -199,6 +207,12 @@ impl Waker {
             Self::Channel(sender) => sender.try_send(()).is_ok(),
             Self::Poll => true,
         }
+    }
+
+    /// Whether the waker has no call of its own (T): the issue of a wake is then all it does,
+    /// and what is timed as its call.
+    pub fn is_issue_alone(&self) -> bool {
+        matches!(self, Self::Poll)
     }
 }
 
@@ -410,4 +424,29 @@ pub fn finish(started: Started, shared: &Shared) -> Result<Seen, String> {
         .thread
         .join()
         .map_err(|_| "a receiver panicked".to_owned())?
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A wake issued while the receiver reads the clock (between its two reads) is not timed
+    /// by that clock: it is left for the next return, which gives it its latency.
+    #[test]
+    fn a_wake_issued_during_the_reads_is_timed_at_the_next_return() {
+        let shared = Shared::new();
+        let mut seen = Seen::with(4, 0);
+        seen.take_with(&shared, || {
+            shared.issue(1, Instant::now());
+            shared.now()
+        });
+        assert!(seen.latencies.is_empty());
+        assert_eq!(seen.empty, 1);
+        assert_eq!(seen.last, 0);
+        thread::sleep(Duration::from_millis(1));
+        seen.take(&shared);
+        assert_eq!(seen.last, 1);
+        assert_eq!(seen.latencies.len(), 1);
+        assert!(seen.latencies.first().is_some_and(|ns| *ns >= 1_000_000));
+    }
 }
