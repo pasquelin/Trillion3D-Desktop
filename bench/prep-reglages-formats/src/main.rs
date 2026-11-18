@@ -1169,8 +1169,17 @@ mod tests {
                 .find(|v| v.name == name)
                 .map_or_else(Vec::new, |v| options(v.features))
         };
-        // The same sources, dependencies, options and lints as the measured program.
+        // The same sources, edition, toolchain, dependencies, options and lints as the
+        // measured program.
         assert!(span.contains("\npath = \"../work/src/main.rs\"\n"));
+        let package = |manifest: &str| -> Vec<String> {
+            table(manifest, "[package]")
+                .into_iter()
+                .filter(|l| l.starts_with("edition = ") || l.starts_with("rust-version = "))
+                .collect()
+        };
+        assert_eq!(package(&work).len(), 2);
+        assert_eq!(package(&span), package(&work));
         for header in [
             "[dependencies]",
             "[lints.rust]",
@@ -1193,17 +1202,23 @@ mod tests {
         assert_eq!(defaults(&table(&span, "[features]")), variant("kdl-span"));
         assert_eq!(VARIANTS.len(), 3);
         // The build `no-simd` compiles no item the build `base` does not: no source of the
-        // measured program puts an item under the parser's option.
-        let sources = std::fs::read_dir(Path::new(env!("CARGO_MANIFEST_DIR")).join("work/src"))
-            .into_iter()
-            .flatten()
-            .flatten()
-            .map(|e| std::fs::read_to_string(e.path()).unwrap_or_default());
+        // measured program, in any of its folders, names the parser's option but through
+        // `cfg!(…)`, a value both builds compile.
+        let mut folders = vec![Path::new(env!("CARGO_MANIFEST_DIR")).join("work/src")];
         let mut read_sources = 0;
-        for source in sources {
-            read_sources += 1;
-            assert!(!source.contains("cfg(feature = \"simd\")"));
-            assert!(!source.contains("cfg(not(feature = \"simd\"))"));
+        while let Some(folder) = folders.pop() {
+            for entry in std::fs::read_dir(&folder).into_iter().flatten().flatten() {
+                let path = entry.path();
+                if path.is_dir() {
+                    folders.push(path);
+                    continue;
+                }
+                let source = std::fs::read_to_string(&path).unwrap_or_default();
+                read_sources += 1;
+                let named = source.matches("feature = \"simd\"").count();
+                let as_a_value = source.matches("cfg!(feature = \"simd\")").count();
+                assert_eq!(named, as_a_value, "{}", path.display());
+            }
         }
         assert!(read_sources > 0);
         assert!(variant("no-simd").is_empty());
