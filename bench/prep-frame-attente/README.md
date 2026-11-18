@@ -316,7 +316,7 @@ ramène le temps à 152 octets.
 - **Statistique.** Retards et latences : p50, p90, p99, p99,9, maximum, moyenne, quartiles,
   sur tous les échantillons (rangs voisins interpolés, comme `prep-maths`) ; jamais le
   meilleur essai. Les échantillons bruts vont dans le dossier brut. Partie D :
-  `T3DD_PREP_FRAME_D_SAMPLES` (21) échantillons d'au moins `T3DD_PREP_FRAME_D_SAMPLE_MS`
+  `T3DD_PREP_FRAME_D_SAMPLES` (21) échantillons visés à `T3DD_PREP_FRAME_D_SAMPLE_MS`
   (20 ms), répartis en `T3DD_PREP_FRAME_D_RUNS` (3) tours ; chaque tour reprend un
   échauffement de `T3DD_PREP_FRAME_D_WARMUP_MS` (100 ms), par lots de passes qui doublent
   depuis une. Le rythme du **dernier lot** de l'échauffement fixe le nombre de passes d'un
@@ -324,8 +324,11 @@ ramène le temps à 152 octets.
   des branchements), qui ferait croire à un rythme plus lent que celui des échantillons, donc
   à moins de passes, et à des échantillons plus courts que leurs 20 ms. Le dernier lot est le
   plus grand (au moins la moitié des passes de l'échauffement) ; si une seule passe dure plus
-  que l'échauffement, c'est elle. L'ordre des (passe, threads) est mélangé à chaque tour.
-  Médiane, quartiles, écart interquartile.
+  que l'échauffement, c'est elle. Ce rythme reste celui d'un seul lot : si ce lot a été
+  ralenti (un thread préempté sur une machine chargée), les échantillons de la série sont
+  plus courts que visé ; leur durée se lit `passes_per_sample` × `ns_per_pass`, publiés pour
+  chaque série. L'ordre des (passe, threads) est mélangé à chaque tour. Médiane, quartiles,
+  écart interquartile.
 - **Règle « dans le bruit »** (DEC-103) : un écart entre deux médianes ne se lit que s'il
   dépasse deux fois le plus grand des deux écarts interquartiles. Elle sert à la dérive d'une
   grille (premier dixième contre dernier dixième des échéances : `no accumulation` sinon
@@ -662,3 +665,22 @@ mesuré (ni dans les bancs en cours, ni dans les processus les plus occupés) ; 
 ses huit comparaisons « dans le bruit ») ; et que le JSON a tous ses champs. La machine
 n'était pas au repos (d'autres sessions travaillaient) : aucun de ses chiffres n'est une
 mesure, aucun n'est publié.
+
+Le 2026-11-18, après les deux corrections de l'audit (la porte de coût de Q-W3 lue sur la
+moyenne des 99 % d'appels les moins chers ; le rythme de la partie D pris sur le dernier lot
+de l'échauffement), sur le commit `3615b33`, en Rust 1.100.0, même commande avec `--trial`,
+une sortie hors de l'arbre et des réglages réduits (deux échéances relatives, 1 ms et
+8,333 ms, 20 attentes, 200 ms de repos ; une grille de 1 s à 120 Hz ; 200 réveils en tours
+de 100 ; deux périodes de 2 s, « aucune » et 16,667 ms, sans repos ; deux tailles, 10³ et
+10⁶, sur 1 et 4 threads plus les 8 workers de frame, 3 échantillons en un tour), environ
+50 s de lancement. Ce n'est pas une mesure. Il a montré que le réglage
+`T3DD_PREP_FRAME_B_KEPT_PERCENT` arrive au programme (`bench_settings.b.kept_percent`,
+`result.b.result.kept_percent` : 99) ; que chacune des douze séries de B publie
+`waker_cost_lowest_mean_less_clock_ns` à côté de `waker_cost_mean_less_clock_ns` ; que
+Q-W3 lit ses portes de coût sur la première, le dit (`cost_read_on`) et publie les deux par
+état, sans état manquant ; que la partie D tourne jusqu'au bout et publie
+`passes_per_sample` par série. Il a montré aussi la limite écrite plus haut : la machine
+chargée (438 % au départ, pression thermique 1), plusieurs séries de D ont des échantillons
+plus courts que les 20 ms visés (jusqu'à environ 2 ms à 10³ entités sur 8 threads), leur
+dernier lot d'échauffement ayant tourné bien plus lentement que les échantillons. La
+machine n'était pas au repos : aucun chiffre n'est une mesure, aucun n'est publié.
