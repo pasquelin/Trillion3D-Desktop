@@ -651,17 +651,19 @@ fn run_trials(
     };
     let mut first: Vec<Option<(u64, Option<u64>)>> = vec![None; leaves.len()];
     for number in 0..warmup + trials {
-        let warming = number < warmup;
+        // A warm-up trial goes to the warm-up's leaves and log, ranked among the warm-up trials;
+        // a measured one to the measured leaves and log, ranked among the measured trials.
+        let (label, rank, of, into, log) = if number < warmup {
+            ("warm-up trial", number, warmup, &mut made.warm, &mut made.warmup_log)
+        } else {
+            ("trial", number - warmup, trials, &mut made.measured, &mut made.log)
+        };
         let started = Instant::now();
         let order = drawn_order(leaves.len(), seed.wrapping_add(number));
         let mut made_again = Vec::new();
         for &at in &order {
             let leaf = &leaves[at];
-            if warming {
-                eprintln!("warm-up trial {} of {warmup}: leaf-{leaf}", number + 1);
-            } else {
-                eprintln!("trial {} of {trials}: leaf-{leaf}", number - warmup + 1);
-            }
+            eprintln!("{label} {} of {of}: leaf-{leaf}", rank + 1);
             let (trial, again) = one(leaf, number)?;
             if again {
                 made_again.push(format!("leaf-{leaf}"));
@@ -671,25 +673,15 @@ fn run_trials(
                 Some(seen) => same_packages_cold(leaf, seen, packages)?,
                 None => first[at] = Some(packages),
             }
-            let into = if warming {
-                &mut made.warm
-            } else {
-                &mut made.measured
-            };
             into[at].1.push(trial);
         }
-        let entry = json!({
-            "trial": if warming { number } else { number - warmup },
+        log.push(json!({
+            "trial": rank,
             "order": order.iter().map(|&at| format!("leaf-{}", leaves[at])).collect::<Vec<_>>(),
             "made_again_after_a_lock_wait": made_again,
             "seconds": started.elapsed().as_secs_f64(),
             "conditions_after": conditions(),
-        });
-        if warming {
-            made.warmup_log.push(entry);
-        } else {
-            made.log.push(entry);
-        }
+        }));
     }
     Ok(made)
 }

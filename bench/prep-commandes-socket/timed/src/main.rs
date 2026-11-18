@@ -516,7 +516,7 @@ mod tests {
     /// A plan read from the command line of the tests, each `(option, value)` of `changed` in
     /// place of the value written.
     fn plan_with(changed: &[(&str, &str)]) -> Result<Plan, String> {
-        let mut words = WORDS.map(str::to_owned);
+        let mut words: Vec<String> = WORDS.iter().map(|w| (*w).to_owned()).collect();
         for (option, value) in changed {
             if let Some(at) = words.iter().position(|w| w == option) {
                 words[at + 1] = (*value).to_owned();
@@ -585,7 +585,7 @@ mod tests {
     }
 
     /// The command line of the tests.
-    const WORDS: [&str; 47] = [
+    const WORDS: &[&str] = &[
         "run",
         "--output",
         "o",
