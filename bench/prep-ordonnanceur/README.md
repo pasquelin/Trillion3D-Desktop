@@ -194,6 +194,16 @@ appliqué, et les poses en échec de chaque série et de chaque rôle (`pose_fai
   que l'utilisateur attend, utilitaire pour l'équilibre vitesse et énergie) ; pour le
   processus bridé, la relecture de classe seule.
 
+**Avec DEC-130** (plus de seuil entre deux options mesurées ; les règles de cette demande se
+lisent avec lui) : la commande garde la règle de la classe de frame telle que la demande
+l'écrit (10 %), que l'architecte amendera, et publie à côté sa lecture par DEC-130 (`dec_130` :
+le tourniquet remplit la condition si sa part sur cœur performance est au moins l'interactive
+et sa vitesse p10 par thread meilleure au-delà du bruit, quel que soit le gain ; sinon, et dans
+le bruit, l'interactive reste), avec sa règle (`dec_130_rule`) et qui tranche (`decided_by` :
+l'architecte). Pour la classe de service, l'architecte dira si les 3 % sont un budget (une
+limite fixée, que DEC-130 ne change pas) ou un seuil relatif entre deux options : la commande
+les lit tels quels.
+
 Lecture faite par la commande : la vitesse p10 se lit sur **les p10 des threads** : le
 10ᵉ centile des tranches de chaque thread, et les deux séries comparées sont ces 8 p10, un par
 thread, en `interactive` et en `round-robin-47` à N = 8 ; le gain est l'écart de leurs
@@ -287,6 +297,11 @@ Le coût de deux lectures de l'horloge à la suite (10 000 paires) est publié �
   nombre de tâches poussées.
 - **Repli si dans le bruit** : B1, étalonnage gardé pour la frame et 0 pour le service,
   réveil en chaîne.
+
+**Avec DEC-130** : la politique de réveil garde la règle de la demande (la chaîne jusqu'à 20 %
+plus lente), que l'architecte amendera ; sa lecture par DEC-130 est publiée à côté (`dec_130` :
+des deux, celle dont les 7 workers tournent tous plus tôt au-delà du bruit est prise, quel que
+soit l'écart ; dans le bruit, le repli, la chaîne), avec `dec_130_rule` et `decided_by`.
 
 Lectures faites par la commande : la primitive lit le pire p99 de l'appel de B1 sur les
 trois paires à 50 µs, 1 ms et 16 ms, chacun lisible à son nombre de réveils ; s'il en manque
@@ -463,6 +478,12 @@ croissantes. L'ordre est publié (`order_seed`, `order`).
 - Si C3 a un p99.9 au-dessus de 20 µs à 12 producteurs, le design ajoute une file globale
   par famille de workers (déjà prévue) et réduit le nombre de producteurs qui partagent la
   même file ; **repli** : C3 gardée.
+
+**Avec DEC-130** : les seuils de la file du moteur gardent la marge de 10 % de la demande, que
+l'architecte amendera ; leur lecture par DEC-130 est publiée à côté, taille par taille
+(`dec_130` : sans marge, la file du moteur est gardée si elle n'est pas plus lente que C1
+au-delà du bruit, par élément et par vol ; les écarts interquartiles de C1 sont publiés pour ce
+bruit), avec `dec_130_rule` et `decided_by`.
 
 Lecture : la règle de C1 lit `c1_steady_allocations` à n = 200 et n = 1 000 seulement
 (« alloue » dès une allocation sur les frames gardées) ; n = 32 et 64 y sont publiés sans
@@ -777,7 +798,7 @@ endroit) :
 
 | Valeur | Où | Pourquoi |
 |--------|----|----------|
-| les seuils des règles, chacun avec sa règle : 10 % (gain de vitesse p10 du tourniquet, classe de frame, Q-S1) ; 3 % (baisse des threads de frame à côté du service, classe de service, Q-S2) ; 1 tranche par seconde (avance des threads arrière-plan, Q-S2) ; 90 % (part des tranches sur cœur efficacité de l'utilitaire à N = 4, Q-S2) ; 5 µs (p99 de l'appel de B1, primitive, Q-S3) ; 1 ms (p50 du réveil d'un worker de service, rotation du service, Q-S3) ; 20 % (chaîne contre rafale, politique de réveil, Q-S4) ; ± 30 % (écart à la médiane de B1, étalonnage, Q-S9) ; 90 % (part des démarrages calmes dans l'écart et sous la durée, et, dans le bruit, sous la durée, étalonnage, Q-S9) ; 20 ms (durée de l'étalonnage, Q-S9) ; 20 µs (p99,9 de C3, file bornée, Q-S5) ; 10 % (marge des seuils de la file du moteur au-dessus de C1, Q-S5) ; 50 µs (p99 de la relecture, Q-S7) ; 3 s (build à froid ajouté, Q-S8) ; 1/128 (plafond de repli de la rotation, Q-S3) ; 2 000 et 10 000 ms (intervalles de relecture, Q-S7) | `src/rules.rs` | valeurs de la demande : les changer changerait la question, pas la mesure |
+| les seuils des règles, chacun avec sa règle : 10 % (gain de vitesse p10 du tourniquet, classe de frame, Q-S1) ; 3 % (baisse des threads de frame à côté du service, classe de service, Q-S2) ; 1 tranche par seconde (avance des threads arrière-plan, Q-S2) ; 90 % (part des tranches sur cœur efficacité de l'utilitaire à N = 4, Q-S2) ; 5 µs (p99 de l'appel de B1, primitive, Q-S3) ; 1 ms (p50 du réveil d'un worker de service, rotation du service, Q-S3) ; 20 % (chaîne contre rafale, politique de réveil, Q-S4) ; ± 30 % (écart à la médiane de B1, étalonnage, Q-S9) ; 90 % (part des démarrages calmes dans l'écart et sous la durée, et, dans le bruit, sous la durée, étalonnage, Q-S9) ; 20 ms (durée de l'étalonnage, Q-S9) ; 20 µs (p99,9 de C3, file bornée, Q-S5) ; 10 % (marge des seuils de la file du moteur au-dessus de C1, Q-S5) ; 50 µs (p99 de la relecture, Q-S7) ; 3 s (build à froid ajouté, Q-S8) ; 1/128 (plafond de repli de la rotation, Q-S3) ; 2 000 et 10 000 ms (intervalles de relecture, Q-S7) | `src/rules.rs` | valeurs de la demande : les changer changerait la question, pas la mesure ; trois sont des seuils relatifs entre deux options (10 % de Q-S1, 20 % de Q-S4, la marge de 10 % de Q-S5) : gardés tels que la demande les écrit, leur lecture par DEC-130 publiée à côté (`dec_130`), l'architecte tranche ; les 3 % de Q-S2 : l'architecte dira si c'est un budget ou un seuil relatif |
 | les séries que lisent les règles : N = 8 (`AT_THREADS`, aussi l'efficacité de D et la montée de D4), N = 4 de l'utilitaire, le mélange de 8 threads de frame et 4 de service (`MIX_FRAME_THREADS`, `MIX_SERVICE_THREADS`), B1, 50 µs, 1 ms et 16 ms pour la primitive, 1 ms pour le plafond, 50 µs (et 1 ms à côté) pour B4, 200 et 400 allers et retours, 7 dormeurs, n = 200 et 1 000, 12 producteurs | `src/rules.rs` | valeurs de la demande ; une mesure refuse des réglages qui les ôtent |
 | un centile se lit s'il a au moins 10 échantillons au-delà | `src/rules.rs` | tiré des exemples de la demande (p99 de 100 réveils, p99,9 de moins de 10 000 : indicatifs) |
 | les 64 voies du noyau de débit (seize vecteurs en registres) | `probe/src/placement.rs` | définissent ce noyau ; publiées dans le résultat |
