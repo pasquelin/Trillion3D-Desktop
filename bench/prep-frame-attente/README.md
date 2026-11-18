@@ -318,9 +318,14 @@ ramène le temps à 152 octets.
   meilleur essai. Les échantillons bruts vont dans le dossier brut. Partie D :
   `T3DD_PREP_FRAME_D_SAMPLES` (21) échantillons d'au moins `T3DD_PREP_FRAME_D_SAMPLE_MS`
   (20 ms), répartis en `T3DD_PREP_FRAME_D_RUNS` (3) tours ; chaque tour reprend un
-  échauffement de `T3DD_PREP_FRAME_D_WARMUP_MS` (100 ms) dont le rythme fixe le nombre de
-  passes d'un échantillon ; l'ordre des (passe, threads) est mélangé à chaque tour. Médiane,
-  quartiles, écart interquartile.
+  échauffement de `T3DD_PREP_FRAME_D_WARMUP_MS` (100 ms), par lots de passes qui doublent
+  depuis une. Le rythme du **dernier lot** de l'échauffement fixe le nombre de passes d'un
+  échantillon : les lots d'avant portent la première passe, froide (caches, pages, prédiction
+  des branchements), qui ferait croire à un rythme plus lent que celui des échantillons, donc
+  à moins de passes, et à des échantillons plus courts que leurs 20 ms. Le dernier lot est le
+  plus grand (au moins la moitié des passes de l'échauffement) ; si une seule passe dure plus
+  que l'échauffement, c'est elle. L'ordre des (passe, threads) est mélangé à chaque tour.
+  Médiane, quartiles, écart interquartile.
 - **Règle « dans le bruit »** (DEC-103) : un écart entre deux médianes ne se lit que s'il
   dépasse deux fois le plus grand des deux écarts interquartiles. Elle sert à la dérive d'une
   grille (premier dixième contre dernier dixième des échéances : `no accumulation` sinon
@@ -449,7 +454,7 @@ dans le résultat (`environment`), les valeurs effectives aussi (`bench_settings
 | `T3DD_PREP_FRAME_D_RUNS` | `3` | tours ; au plus les échantillons | défaut de l'auteur du banc |
 | `T3DD_PREP_FRAME_D_SAMPLES` | `21` | échantillons par passe, taille et threads ; au moins 10 hors essai | défaut de l'auteur du banc |
 | `T3DD_PREP_FRAME_D_SAMPLE_MS` | `20` | durée au moins d'un échantillon | défaut de l'auteur du banc |
-| `T3DD_PREP_FRAME_D_WARMUP_MS` | `100` | échauffement par tour | défaut de l'auteur du banc |
+| `T3DD_PREP_FRAME_D_WARMUP_MS` | `100` | échauffement par tour ; son dernier lot fixe les passes d'un échantillon | défaut de l'auteur du banc |
 | `T3DD_BENCH_*` | voir `bench/shared/README.md` | verrou, refus, pause, attente, relevés | ceux de `bench/shared/` |
 
 **Ce qui n'est pas un réglage, et pourquoi** : les seuils des règles (ceux de la demande), et

@@ -193,6 +193,29 @@ struct Timed {
     passes_per_sample: u64,
 }
 
+/// The warm-up of a series: batches of passes doubling from one, until they have lasted
+/// `warmup`. Returns the seconds of one pass in the last batch: the earlier ones hold the cold
+/// first pass (caches, pages, branch history), which would make the pace look slower than the
+/// samples run and a sample shorter than its time. When a single pass outlasts the warm-up,
+/// that pass is the last batch.
+fn warm_up(warmup: Duration, mut passes: impl FnMut(u64) -> Duration) -> f64 {
+    let (mut batch, mut spent, mut last) = (1u64, Duration::ZERO, (Duration::ZERO, 1u64));
+    while spent < warmup {
+        let took = passes(batch);
+        spent += took;
+        last = (took, batch);
+        batch *= 2;
+    }
+    last.0.as_secs_f64() / last.1 as f64
+}
+
+/// The passes of a sample at the pace of `per_pass` seconds: enough to last `sample`, one at
+/// least.
+fn passes_to_last(sample: Duration, per_pass: f64) -> u64 {
+    // The quotient of two finite positive numbers, rounded up.
+    (sample.as_secs_f64() / per_pass.max(1e-12)).ceil().max(1.0) as u64
+}
+
 /// Times `kernel` over the chunks, one thread per chunk, the main thread on the first.
 fn timed<C: Send>(
     chunks: Vec<(usize, C)>,
@@ -248,19 +271,8 @@ fn timed<C: Send>(
             }
             start.elapsed()
         };
-        // Warm-up by doubling batches, until it has lasted its time; its pace sets the passes of
-        // a sample.
-        let (mut batch, mut spent, mut warmed) = (1u64, Duration::ZERO, 0u64);
-        while spent < plan.warmup {
-            spent += passes(batch);
-            warmed += batch;
-            batch *= 2;
-        }
-        let per_pass = spent.as_secs_f64() / warmed.max(1) as f64;
-        // At least one pass; the quotient of two finite positive numbers, rounded up.
-        let passes_per_sample = (plan.sample.as_secs_f64() / per_pass.max(1e-12))
-            .ceil()
-            .max(1.0) as u64;
+        // The pace of the last batch of the warm-up sets the passes of a sample.
+        let passes_per_sample = passes_to_last(plan.sample, warm_up(plan.warmup, &mut passes));
         let ns_per_pass = (0..plan.samples)
             .map(|_| nanos(passes(passes_per_sample)) as f64 / passes_per_sample as f64)
             .collect();
@@ -462,6 +474,30 @@ mod tests {
     fn a_record_is_64_bytes_aligned_on_16() {
         assert_eq!(std::mem::size_of::<Record>() as u64, RECORD_BYTES);
         assert_eq!(std::mem::align_of::<Record>(), 16);
+    }
+
+    #[test]
+    fn the_pace_of_a_sample_leaves_out_the_cold_first_pass() {
+        // A cold first pass of 1 s, then 1 ms a pass: the warm-up of 2 s ends on a batch of 512.
+        let mut batches = Vec::new();
+        let per_pass = warm_up(Duration::from_secs(2), |count| {
+            batches.push(count);
+            let cold = if batches.len() == 1 { 999 } else { 0 };
+            Duration::from_millis(count + cold)
+        });
+        assert_eq!(batches.last(), Some(&512));
+        assert_eq!(per_pass, 0.001);
+        // A sample of 20 ms takes 20 passes, so lasts its 20 ms. Over the whole warm-up, the
+        // cold pass would have set about 2 ms a pass, 11 passes, an 11 ms sample.
+        assert_eq!(passes_to_last(Duration::from_millis(20), per_pass), 20);
+        let whole = (1000.0 + 1022.0) / 1000.0 / 1023.0;
+        assert_eq!(passes_to_last(Duration::from_millis(20), whole), 11);
+        // One pass longer than the warm-up: it is the last batch; a sample is one pass at least.
+        assert_eq!(
+            warm_up(Duration::from_millis(1), |_| Duration::from_secs(1)),
+            1.0
+        );
+        assert_eq!(passes_to_last(Duration::from_millis(20), 1.0), 1);
     }
 
     #[test]
