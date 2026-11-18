@@ -310,8 +310,10 @@ ramène le temps à 152 octets.
   publiée à côté (voir « Comment le banc lit chaque règle », Q-W3). Le pas de l'horloge est
   relevé, le plus petit écart non nul des paires vides (`clock_tick_ns`). Ce coût corrigé
   (`waker_cost_lowest_mean_less_clock_ns`) à zéro ou en dessous (un appel qui ne coûte pas
-  plus qu'une paire vide) est dit « sous la résolution de l'horloge »
-  (`below_the_clock_resolution` dans Q-W3, le même verdict dans Q-W4). Conducteur endormi, la
+  plus qu'une paire vide) est dit « sous la résolution de l'horloge ». Q-W3 le dit d'une
+  série (`below_the_clock_resolution`, par état de B1) ; Q-W4 le dit d'une comparaison entre
+  B1 et un autre réveil, quand les deux coûts sont à zéro ou en dessous, ou quand aucune
+  médiane ne bouge et qu'ils ne s'écartent que d'un pas au plus (plus bas). Conducteur endormi, la
   fenêtre chronométrée ne contient que l'appel ; la latence part de l'heure écrite juste
   avant l'écriture du numéro du réveil (deux écritures et une lecture d'horloge de plus,
   moins de 0,1 µs).
