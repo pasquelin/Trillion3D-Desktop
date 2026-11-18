@@ -645,6 +645,47 @@ struct Params {
     output: &'static str,
 }
 
+/// Whether complement 1 is among `complements` and `variant` is one of its builds: the one
+/// source of its builds, parts and modes, for the settings ([`read_params`]) and the launches.
+fn runs_versions(complements: &[&str], variant: &str) -> bool {
+    complements.contains(&COMPLEMENT_VERSIONS) && VERSIONS_VARIANTS.contains(&variant)
+}
+
+/// Whether complement 2 is among `complements` and `variant` is its build: the one source of its
+/// builds, parts and modes.
+fn runs_return(complements: &[&str], variant: &str) -> bool {
+    complements.contains(&COMPLEMENT_RETURN) && variant == RETURN_VARIANT
+}
+
+/// What `complements` run in `variant`: for complement 1, `of_versions`; for complement 2,
+/// `of_return`; both when both run there.
+fn complement_lists(
+    complements: &[&str],
+    variant: &str,
+    of_versions: &[&'static str],
+    of_return: &[&'static str],
+) -> Vec<&'static str> {
+    let mut out = Vec::new();
+    if runs_versions(complements, variant) {
+        out.extend(of_versions);
+    }
+    if runs_return(complements, variant) {
+        out.extend(of_return);
+    }
+    out
+}
+
+/// The parts `complements` run in `variant` (A6 is read in every process of A5).
+fn complement_parts(complements: &[&str], variant: &str) -> Vec<&'static str> {
+    complement_lists(complements, variant, &VERSIONS_PARTS, &RETURN_PARTS)
+}
+
+/// The modes of A5 `complements` run in `variant`: `idle` and `active` in the builds of
+/// complement 1, `purge-zero` and `nudge` in the build of complement 2.
+fn complement_modes(complements: &[&str], variant: &str) -> Vec<&'static str> {
+    complement_lists(complements, variant, &A5_MODES, &RETURN_MODES)
+}
+
 /// The whole number `key` of the settings read, 0 when it is not one.
 fn whole_in(values: &Map<String, Value>, key: &str) -> u64 {
     values.get(key).and_then(Value::as_u64).unwrap_or(0)
@@ -675,22 +716,15 @@ impl Params {
         if !self.complements() {
             return self.a5_modes.clone();
         }
-        let mut modes = Vec::new();
-        if self.versions_in(variant) {
-            modes.extend(A5_MODES);
-        }
-        if self.return_in(variant) {
-            modes.extend(RETURN_MODES);
-        }
-        modes
+        complement_modes(&self.complements, variant.name)
     }
     /// Whether complement 1 is chosen and `variant` is one of its builds.
     fn versions_in(&self, variant: &Variant) -> bool {
-        self.chose(COMPLEMENT_VERSIONS) && VERSIONS_VARIANTS.contains(&variant.name)
+        runs_versions(&self.complements, variant.name)
     }
     /// Whether complement 2 is chosen and `variant` is its build.
     fn return_in(&self, variant: &Variant) -> bool {
-        self.chose(COMPLEMENT_RETURN) && variant.name == RETURN_VARIANT
+        runs_return(&self.complements, variant.name)
     }
     /// The whole numbers of the list `key`.
     fn wholes(&self, key: &str) -> Vec<u64> {
@@ -865,30 +899,27 @@ fn read_params(
                 )));
             }
         }
-        let (mut variants, mut parts, mut modes) = (Vec::new(), Vec::new(), Vec::new());
-        if complements.contains(&COMPLEMENT_VERSIONS) {
-            variants.extend(VERSIONS_VARIANTS);
-            parts.extend(VERSIONS_PARTS);
-            modes.extend(A5_MODES);
-        }
-        if complements.contains(&COMPLEMENT_RETURN) {
-            variants.push(RETURN_VARIANT);
-            parts.extend(RETURN_PARTS);
-            modes.extend(RETURN_MODES);
-        }
-        (
-            variants,
-            ALL_PARTS
-                .iter()
-                .copied()
-                .filter(|x| parts.contains(x))
-                .collect(),
-            ALL_A5_MODES
-                .iter()
-                .copied()
-                .filter(|x| modes.contains(x))
-                .collect(),
-        )
+        // The builds a complement runs, and what it runs in them: each read once, by
+        // `runs_versions` and `runs_return`, which the launches read too.
+        let variants: Vec<&'static str> = VARIANTS
+            .iter()
+            .map(|v| v.name)
+            .filter(|&v| runs_versions(&complements, v) || runs_return(&complements, v))
+            .collect();
+        let in_some = |list: fn(&[&str], &str) -> Vec<&'static str>, x: &str| {
+            variants.iter().any(|v| list(&complements, v).contains(&x))
+        };
+        let parts = ALL_PARTS
+            .iter()
+            .copied()
+            .filter(|x| in_some(complement_parts, x))
+            .collect();
+        let modes = ALL_A5_MODES
+            .iter()
+            .copied()
+            .filter(|x| in_some(complement_modes, x))
+            .collect();
+        (variants, parts, modes)
     } else {
         let variant_names: Vec<&'static str> = VARIANTS.iter().map(|v| v.name).collect();
         (
