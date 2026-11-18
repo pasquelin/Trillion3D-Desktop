@@ -776,8 +776,10 @@ fn sizes(trials: &[Trial]) -> Vec<u64> {
 /// trials `warm` among them (as the packages compiled are compared over them); `None`
 /// otherwise, or with no measured trial.
 fn one_size(trials: &[Trial], warm: &[Trial]) -> Option<u64> {
-    // A guard only: every caller passes measured trials (`trials_of` gives none empty); a size
-    // read from the warm-up alone is never the size of the measured trials.
+    // A guard only: the lists of measured trials are never empty, since `trials_of` gives none
+    // empty (`host_forms`) and every leaf has at least one measured trial
+    // (T3DD_PREP_COMPILATION_TRIALS ≥ 1; `leaf_json`, which reads `Made::measured`); a size read
+    // from the warm-up alone is never the size of the measured trials.
     if trials.is_empty() {
         return None;
     }
