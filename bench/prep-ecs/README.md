@@ -885,5 +885,22 @@ nombre de passes par échantillon de `scope-empty` est du même ordre que celui 
 les textes des règles et de la règle du bruit sont identiques, mot pour mot, à ceux du
 commit précédent.
 
+**Second tour.** Le 2026-11-18, en Rust 1.100.0, sur le commit `a1fa51e` (arbre propre, sortie
+dans le dossier brut, supprimée ensuite), deux essais à tailles réduites (un échantillon, un
+tour, 1 ms par échantillon et d'échauffement). Le premier, sur les parties de la commande du
+second tour (`A1,A2,A3,A4,A5,A6,A7,B1,B2,C,E`, petites tailles), a montré que chaque forme
+nouvelle se construit et tourne : `t1/get-prepared` et `t1b/get-prepared` (A3, B1 A3),
+`t1/slices-raw-segmented` (A1, A2, et B1 A1 et A2 à chaque fraction, pas sans blocs),
+`t1/scope-segmented` à chaque nombre de threads de A7, `t1/deferred-kept-blocks` (A4, B1 A4),
+`t1/batch` (A5), `hecs/insert-remove` (A4), et E à trois tailles de bloc ; que chaque cas passe
+son contrôle (égalité au bit près des intégrations rejouées, sommes des lectures, présence de
+`Mass`, population et handles de A5) ; que chaque thread de A7 a relu la classe demandée ; que
+le résultat porte, pour chaque question, sa lecture DEC-130 et ses champs du premier tour
+marqués comme tels. Le second, A4 et A5 seuls, au brassage réel de A5 et à deux des tailles
+réelles, a montré que les deux formes corrigées n'allouent ni ne réallouent rien par passe en
+régime établi (`every_one_held` vrai), là où les formes du premier tour allouent encore, et
+compté `hecs/insert-remove`, `hecs/one-by-one` et `hecs/batch`. Licences : `tools/check.sh
+bench` le même jour, `bans ok, licenses ok, sources ok`.
+
 La machine n'était pas au repos (d'autres sessions compilaient et faisaient leurs essais) :
 aucun chiffre de ces essais n'est une mesure, aucun n'est publié.
