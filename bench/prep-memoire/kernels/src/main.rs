@@ -142,8 +142,8 @@ fn startup() -> Startup {
 }
 
 impl Startup {
-    /// A6 of this process, under the name of its allocator, as A5 of the same process names it;
-    /// in a process of A5, with its mode, so that each mode's A6 is read apart (the mode
+    /// A6 of this process, under the name of its allocator (the name A5 gives its cases too); in
+    /// a process of A5, with its mode, so that each mode's A6 is read apart (the mode
     /// `purge-zero` among them).
     fn record(&self, clock_step_ns: f64, p: &Params, in_a5: bool) -> Result<Record, String> {
         let mut params = json!({
