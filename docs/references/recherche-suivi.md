@@ -22,10 +22,10 @@ Dès lors, la relecture de conformité refuse tout design qui l'ignore.
 | — | `etude-rendu.md` | `illumination-globale.md`, `geometrie-virtualisee.md` ; ciel, LOD, HLOD, végétation | P3, P3c, P4, P6c, P10 | écrite, décisions DEC-138, DEC-142 et DEC-146 |
 | — | `etude-brevets-lumiere.md` | brevets de la lumière indirecte | P3c, P10 | écrite, décision DEC-149 |
 | — | `etude-modeles-ia.md` | modèles d'IA | P8c | écrite |
-| 1 | `etude-p1-socle-memoire.md` | `core.md`, `core-memoire-conteneurs.md`, `modules-et-build.md` | P1 | en cours |
+| 1 | `etude-p1-socle-memoire.md` | `core.md`, `core-memoire-conteneurs.md`, `modules-et-build.md` | P1 | écrite, questions à trancher |
 | 1 | `etude-p1-ordonnanceur-frame.md` | `core-taches-threads.md`, `core-boucle-de-frame.md` | P1 | en cours |
-| 1 | `etude-p1-ecs.md` | `core-modele-objet.md` | P1 | en cours |
-| 1 | `etude-p1-commandes-reglages-scene.md` | `pilotage-et-automatisation.md` | P1 | en cours |
+| 1 | `etude-p1-ecs.md` | `core-modele-objet.md` | P1 | écrite, questions à trancher |
+| 1 | `etude-p1-commandes-reglages-scene.md` | `pilotage-et-automatisation.md` | P1 | écrite, questions à trancher |
 | 2 | `etude-gpu-shaders.md` | `rhi.md`, `shaders-et-pipelines.md`, `render-graph.md` ; plusieurs GPU | P2, P3 | à lancer |
 | 2 | `etude-affichage-latence.md` | `presentation-et-latence.md` ; HDR, fréquence variable, régularité | P2 | à lancer |
 | 2 | `etude-matieres-eclairage.md` | `renderer-scene-et-culling.md`, `renderer-shading-et-eclairage.md` ; peau, cheveux, yeux, tissu, eau, nombreuses lumières | P3, P3c | à lancer |
