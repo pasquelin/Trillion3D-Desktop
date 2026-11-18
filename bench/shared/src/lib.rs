@@ -1406,11 +1406,13 @@ mod tests {
 
     /// Where a scratch setting `path` lands against the repository at `repo`: `None` refused,
     /// `Some(true)` inside, `Some(false)` outside.
+    #[cfg(unix)]
     fn placed(repo: &Path, path: &Path) -> Option<bool> {
         resolved(path).ok().map(|r| in_repository(repo, &r.folder))
     }
 
     #[test]
+    #[cfg(unix)]
     fn a_scratch_folder_is_compared_with_the_repository_as_the_system_resolves_it() {
         let base =
             env::temp_dir().join(format!("bench-runner-test-resolve-{}", std::process::id()));
@@ -1460,6 +1462,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg(unix)]
     fn what_is_there_but_does_not_resolve_is_refused_with_its_own_error() {
         let base = env::temp_dir().join(format!("bench-runner-test-broken-{}", std::process::id()));
         let made = fs::create_dir_all(&base)
@@ -1532,6 +1535,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg(unix)]
     fn the_folder_of_the_bench_is_the_one_compared_with_the_repository() {
         let base = env::temp_dir().join(format!("bench-runner-test-own-{}", std::process::id()));
         let (repo, given) = (base.join("repo"), base.join("given"));
@@ -1592,6 +1596,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg(unix)]
     fn a_bench_folder_that_was_there_stays() {
         let base = env::temp_dir().join(format!("bench-runner-test-there-{}", std::process::id()));
         let (plain, target, link) = (base.join("plain"), base.join("target"), base.join("link"));
