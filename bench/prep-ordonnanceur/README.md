@@ -539,6 +539,10 @@ pools n'héritent pas de sa classe (à l'essai sur `dd6f5e5`, avant cette pose :
   la classe une fois sur son thread, jusqu'à ce que chaque thread du pool l'ait posée, ou au
   plus `D_POSE_PASSES` frames (`posing_passes`) : `chili` ne partage du travail qu'à ses
   battements, un worker peut n'en recevoir aucun, et une passe ne l'atteint pas à coup sûr.
+  Le thread de battement de `chili` ne fait tourner aucune feuille et `chili` 0.2.1 n'y donne
+  aucune prise : il n'est ni posé ni relu, et reste dans la classe par défaut où
+  `thread::spawn` le crée ; le résultat de Q-S6 le dit (`heartbeat_thread_class` : « default,
+  not posed »). `chili` reste comparable sur ses workers ; le point est remis à l'architecte.
 
 La classe de chaque thread est relue par une passe non mesurée avant les frames mesurées et
 après (`pool_classes_read`, `pool_classes_read_at_end` ; une passe ne voit que les threads qui

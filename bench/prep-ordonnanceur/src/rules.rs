@@ -1275,6 +1275,11 @@ fn speed_bar(d: &Value) -> Value {
         "bars": bars,
         "efficiency": efficiency,
         "not_comparable": not_comparable,
+        // chili's heartbeat thread, beside its workers: comparable on its workers only.
+        "heartbeat_thread_class": runs
+            .iter()
+            .find_map(|r| r["posing_passes"]["heartbeat_thread_class"].as_str()),
+        "heartbeat_thread": "chili's heartbeat thread runs no leaf and chili 0.2.1 gives no hook on it: it is neither posed nor read back, and stays in the default class; chili is comparable on its workers",
         "comparable": "a candidate is comparable when every thread of its pool reads back the class of the engine's frame workers, interactive (0), before the timed frames and after; the bars and the efficiency read the comparable ones only",
         "decided_by": "the agent conducting P1, to be confirmed by the architect of ordonnanceur.md",
     })
@@ -2272,5 +2277,13 @@ mod tests {
                 .is_some_and(|t| t.starts_with("published") && !t.contains("set apart"))
         );
         assert_eq!(v["not_comparable"].as_array().map(Vec::len), Some(0));
+        // chili's heartbeat thread, neither posed nor read back, is published beside: chili
+        // stays comparable on its workers.
+        let mut chili = run("chili", 2, json!(0), 500.0);
+        chili["posing_passes"] = json!({ "heartbeat_thread_class": "default, not posed" });
+        let d = json!({ "runs": [run(SEQUENTIAL, 1, json!(0), 800.0), chili] });
+        let v = speed_bar(&d);
+        assert_eq!(v["heartbeat_thread_class"], "default, not posed");
+        assert_eq!(v["bars"][0]["best_p50"]["candidate"], "chili");
     }
 }

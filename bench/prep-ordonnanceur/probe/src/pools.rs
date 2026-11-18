@@ -98,6 +98,10 @@ static CLASS_OF_SLOT: [AtomicI64; SLOTS] = [const { AtomicI64::new(i64::MIN) }; 
 /// pose failed (an error or a degraded grant of `gdt-cpus`).
 static POSED_THREADS: AtomicUsize = AtomicUsize::new(0);
 static POOL_POSE_FAILURES: AtomicUsize = AtomicUsize::new(0);
+/// The class of chili's heartbeat thread, which the bench can neither pose nor read back: it
+/// runs no leaf, and chili 0.2.1 gives no hook on it (it is made by `thread::spawn`, in the
+/// default class).
+const CHILI_HEARTBEAT_CLASS: &str = "default, not posed";
 /// The threads of a rayon-core pool that have posed their class and are about to run.
 static RAYON_STARTED: AtomicUsize = AtomicUsize::new(0);
 
@@ -593,6 +597,9 @@ fn candidate(
                             "passes": passes,
                             "most_passes": shape.pose_passes,
                             "threads_posed": threads_posed,
+                            // chili's heartbeat thread runs no leaf and gives no hook: neither
+                            // posed nor read back, it stays in the class it was made in.
+                            "heartbeat_thread_class": CHILI_HEARTBEAT_CLASS,
                         });
                         classes = read_classes(|| {
                             chili_frame(&mut s, Load::D1, &mut data, shape, Watch::Classes);
