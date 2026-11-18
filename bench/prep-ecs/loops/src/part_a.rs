@@ -1763,11 +1763,11 @@ mod tests {
         let t1b = CellWorld::from_world(t1b);
         let (bevy, bevy_entities) = worlds::bevy_batch(&pop);
         let (hecs, hecs_entities) = worlds::hecs_batch(&pop);
+        let t1_health = |h: Handle| {
+            let (a, row) = t1.locate(h)?;
+            Some(t1.store::<Health>()?.get(a, row)?.0)
+        };
         for i in 0..pop.len() {
-            let t1_health = |h: Handle| {
-                let (a, row) = t1.locate(h)?;
-                Some(t1.store::<Health>()?.get(a, row)?.0)
-            };
             let got = [
                 t0.positions
                     .get(i)

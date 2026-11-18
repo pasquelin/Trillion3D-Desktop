@@ -582,7 +582,7 @@ mod tests {
         names.sort_unstable();
         names.dedup();
         for threads in [1, 3] {
-            let mut counted: Vec<(String, u64, u64)> = Vec::new();
+            let mut counted: Vec<(&str, u64, u64)> = Vec::new();
             for &name in &names {
                 // Each form counted alone: the cases are made again and every other one dropped
                 // (with its threads) before it runs. Making a thread allocates more when other
@@ -614,7 +614,7 @@ mod tests {
                 }
                 let checked = case.kernel.check();
                 assert!(checked.is_ok(), "{}: {checked:?}", case.id());
-                counted.push((name.to_owned(), least.0, least.1));
+                counted.push((name, least.0, least.1));
             }
             eprintln!(
                 "{threads} threads, allocations and reallocations in {PASSES} passes: {counted:?}"
