@@ -1194,8 +1194,9 @@ fn speed_bar(d: &Value) -> Value {
     let (sequential, all_parallel): (Vec<&Value>, Vec<&Value>) =
         runs.iter().partition(|r| r["candidate"] == SEQUENTIAL);
     let sequential = sequential.first().copied();
-    // The candidates whose pool's threads all read back the driver's class, the engine's for its
-    // frame workers, are comparable; the others are set apart, their figures published beside (a
+    // The candidates each of whose pool's threads that a readback saw reads back the driver's
+    // class, the engine's for its frame workers (for chili, each thread posed too), are
+    // comparable; the others are set apart, their figures published beside (a
     // run without the count is set apart too).
     let (parallel, set_apart): (Vec<&Value>, Vec<&Value>) = all_parallel
         .into_iter()
@@ -1263,7 +1264,7 @@ fn speed_bar(d: &Value) -> Value {
             not_posed_said(&format!("the runs {}", unposed.join(", ")))
         )
     } else if parallel.is_empty() {
-        "not measured: no candidate run of a task library whose pool's threads all read back the class of the engine's frame workers remains (pool_threads_in_another_class), the sequential witness being no bar alone; the figures of those set apart are published beside (not_comparable), no bar is set".to_owned()
+        "not measured: no candidate run of a task library remains in which every thread of its pool that a readback saw reads back the class of the engine's frame workers, and, for chili, every thread posed too (pool_threads_in_another_class), the sequential witness being no bar alone; the figures of those set apart are published beside (not_comparable), no bar is set".to_owned()
     } else {
         let apart = if set_apart.is_empty() {
             String::new()
@@ -1286,7 +1287,7 @@ fn speed_bar(d: &Value) -> Value {
         "bars": bars,
         "efficiency": efficiency,
         "not_comparable": not_comparable,
-        "comparable": "a candidate is comparable when every thread of its pool reads back the class of the engine's frame workers, interactive (0), before the timed frames and after; the bars and the efficiency read the comparable ones only",
+        "comparable": "a candidate is comparable when every thread of its pool that a readback saw reads back the class of the engine's frame workers, interactive (0), before the timed frames and after; for chili, every thread posed too; the bars and the efficiency read the comparable ones only",
         "decided_by": "the agent conducting P1, to be confirmed by the architect of ordonnanceur.md",
     });
     // chili's heartbeat thread, beside its workers (comparable on its workers only), when a run of
