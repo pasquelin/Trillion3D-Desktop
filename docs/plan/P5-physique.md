@@ -17,6 +17,15 @@
 Le choix des bindings (crate existante ou bindings maison) se fait dans le design, avec
 la version de Jolt visée et sa licence.
 
+## Banc de préparation (DEC-134)
+
+Avant le design, un banc met Jolt, PhysX 5 et Rapier, dans leur dernière version, sur les
+mêmes scènes : empilements, milliers de corps actifs, grand monde figé, ragdolls, requêtes de
+scène, détection continue, scaling de 1 au nombre de cœurs de la machine. Jolt part favori :
+il donne le même comportement que le moteur web avec les mêmes valeurs. Un autre n'est pris
+que s'il gagne au-delà du bruit (DEC-103, DEC-130), et le banc dit ce que coûterait la perte
+de ce même comportement.
+
 ## Frontière non Rust (DEC-042)
 
 Jolt est écrit en C++. `physique.md` cherche d'abord une bibliothèque qui en offre déjà
