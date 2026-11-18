@@ -1179,31 +1179,31 @@ pub fn resolved(path: &Path) -> Result<Resolved, String> {
                 if first_missing.is_some() {
                     continue;
                 }
-                match out.canonicalize() {
-                    Ok(canonical) => out = canonical,
-                    // Nothing there at all: a folder not made yet.
-                    Err(e)
-                        if e.kind() == std::io::ErrorKind::NotFound
-                            && fs::symlink_metadata(&out).is_err() =>
-                    {
-                        first_missing = Some(out.clone());
+                let e = match out.canonicalize() {
+                    Ok(canonical) => {
+                        out = canonical;
+                        continue;
                     }
-                    // Something there that does not resolve (a link to nothing, a file gone
-                    // through, a folder that cannot be read): its own error, not a folder to
-                    // make.
-                    Err(e) => {
-                        let what = if fs::symlink_metadata(&out).is_ok_and(|m| m.is_symlink()) {
-                            " (a link that leads nowhere)"
-                        } else {
-                            ""
-                        };
-                        return Err(format!(
-                            "{}: {} cannot be resolved{what}: {e}",
-                            path.display(),
-                            out.display()
-                        ));
-                    }
+                    Err(e) => e,
+                };
+                let there = fs::symlink_metadata(&out);
+                // Nothing there at all: a folder not made yet.
+                if e.kind() == std::io::ErrorKind::NotFound && there.is_err() {
+                    first_missing = Some(out.clone());
+                    continue;
                 }
+                // Something there that does not resolve (a link to nothing, a file gone through,
+                // a folder that cannot be read): its own error, not a folder to make.
+                let what = if there.is_ok_and(|m| m.is_symlink()) {
+                    " (a link that leads nowhere)"
+                } else {
+                    ""
+                };
+                return Err(format!(
+                    "{}: {} cannot be resolved{what}: {e}",
+                    path.display(),
+                    out.display()
+                ));
             }
         }
     }
