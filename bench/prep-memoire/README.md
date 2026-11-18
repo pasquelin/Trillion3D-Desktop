@@ -1376,9 +1376,10 @@ ont été remplacés en `01ef71f` par `made_write_ns` (les paquets sans refus),
 `made_single_write_ns`, `refused_single_write_ns` et « Q-G1 (information: every packet, refused
 writes included) ».
 
-**Les deux derniers essais**, le 2026-11-18, sur le commit `48e1279` (le dernier commit qui change
-du code qui tourne ; les commits d'après ne changent que la fiche), arbre propre au début et à la
-fin, sorties hors de l'arbre. La machine n'était pas au repos (d'autres sessions compilaient et
+**Les deux derniers essais**, le 2026-11-18, sur le commit `48e1279`, qui porte le code tel qu'il
+tourne maintenant (son dernier changement est `fad4762` ; `75310c0` n'a changé que des
+commentaires ; les commits d'après `48e1279` ne changent que la fiche), arbre propre au début et à
+la fin, sorties hors de l'arbre. La machine n'était pas au repos (d'autres sessions compilaient et
 lançaient leurs bancs : de 816 à 900 % de charge) : aucun chiffre n'est une mesure, aucun n'est
 publié ; les JSON et les sorties brutes ont été effacés (DEC-131).
 
