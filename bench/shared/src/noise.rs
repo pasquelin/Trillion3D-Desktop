@@ -21,13 +21,14 @@ pub enum Gap {
 }
 
 impl Gap {
-    /// The words of the two verdicts that say nothing; `None` for a lower value, which the
-    /// caller names.
-    pub fn undecided(self) -> Option<&'static str> {
+    /// The verdict in words: the two that say nothing are the rule's; a lower value is named by
+    /// the caller (`first_lower`, `second_lower`).
+    pub fn words(self, first_lower: &'static str, second_lower: &'static str) -> &'static str {
         match self {
-            Gap::BelowTheClock => Some("below the clock's resolution"),
-            Gap::InTheNoise => Some("in the noise"),
-            Gap::FirstLower | Gap::SecondLower => None,
+            Gap::BelowTheClock => "below the clock's resolution",
+            Gap::InTheNoise => "in the noise",
+            Gap::FirstLower => first_lower,
+            Gap::SecondLower => second_lower,
         }
     }
 }
@@ -72,6 +73,10 @@ mod tests {
             Gap::FirstLower
         );
         assert_eq!(noise_gap((10.0, 0.0), (10.0, 0.0), None), Gap::InTheNoise);
-        assert_eq!(Gap::FirstLower.undecided(), None);
+        assert_eq!(Gap::FirstLower.words("a", "b"), "a");
+        assert_eq!(
+            Gap::BelowTheClock.words("a", "b"),
+            "below the clock's resolution"
+        );
     }
 }

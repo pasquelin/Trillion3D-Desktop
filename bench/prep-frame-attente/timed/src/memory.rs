@@ -16,6 +16,7 @@
 use crate::params::Reader;
 use crate::stats::{self, Rng};
 use crate::{Line, NS_PER_SECOND, nanos};
+use bench_runner::Gap;
 use serde_json::{Value, json};
 use std::hint::black_box;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
@@ -521,8 +522,8 @@ pub fn run(r: &Reader) -> Result<(Value, Value), String> {
             let flat = by_threads.iter().find(|&&k| {
                 // Below the clock's resolution is not told apart either.
                 matches!(
-                    stats::noise_verdict(medians[k], medians[best], tick),
-                    "in the noise" | "below the clock's resolution"
+                    bench_runner::noise_gap(medians[k], medians[best], tick),
+                    Gap::InTheNoise | Gap::BelowTheClock
                 )
             });
             out.push(json!({

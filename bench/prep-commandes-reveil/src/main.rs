@@ -52,7 +52,7 @@
 //! | `T3DD_PREP_COMMANDES_TMPDIR` | `$TMPDIR` | folder of the sockets, outside the repository |
 //! | `T3DD_PREP_COMMANDES_SIM_RATE_HZ` | 120 | `frame.sim.rate_hz` (DEC-116): one step is the saturated threshold |
 
-use bench_runner::{Bench, Context, Gap, Stop, VariantOutput, setting_text, whole_setting};
+use bench_runner::{Bench, Context, Stop, VariantOutput, setting_text, whole_setting};
 use prep_commandes_common::{
     self as common, Build, EmptyList, Scratch, choice_setting, joined, list_setting,
     numbers_setting, series_of,
@@ -972,14 +972,9 @@ fn class_beyond_noise(replay: &Paced, control: &Paced, clock_ns: Option<f64>) ->
     let read = |m: &Value| Some((m["p50"].as_f64()?, m["iqr"].as_f64()?));
     let verdict = match (unseen, read(ours), read(theirs)) {
         (Some(why), _, _) => why,
-        (None, Some(a), Some(b)) => {
-            let gap = bench_runner::noise_gap(a, b, clock_ns);
-            match gap {
-                Gap::FirstLower => "control class faster".to_owned(),
-                Gap::SecondLower => "entry point's class faster".to_owned(),
-                _ => gap.undecided().unwrap_or("in the noise").to_owned(),
-            }
-        }
+        (None, Some(a), Some(b)) => bench_runner::noise_gap(a, b, clock_ns)
+            .words("control class faster", "entry point's class faster")
+            .to_owned(),
         _ => "not measured".to_owned(),
     };
     json!({

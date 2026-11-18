@@ -639,8 +639,9 @@ fn quantile(sorted: &[f64], q: f64) -> f64 {
 pub const NOISE_RULE: &str = "a gap between two medians is read only past twice the larger \
                               interquartile range of the two; otherwise: in the noise";
 
-/// `a faster`, `b faster` or `in the noise`, by [`NOISE_RULE`]; `not measured` when a median or
-/// an interquartile range is missing.
+/// `a faster`, `b faster` or `in the noise`, by [`NOISE_RULE`] (`bench_runner::noise_gap`, the
+/// one rule of the benches, without the step of the clock); `not measured` when a median or an
+/// interquartile range is missing.
 pub fn noise_verdict(a: &Value, b: &Value) -> &'static str {
     let (Some(ma), Some(mb), Some(ia), Some(ib)) = (
         a["p50"].as_f64(),
@@ -650,13 +651,7 @@ pub fn noise_verdict(a: &Value, b: &Value) -> &'static str {
     ) else {
         return "not measured";
     };
-    if (ma - mb).abs() <= 2.0 * ia.max(ib) {
-        "in the noise"
-    } else if ma < mb {
-        "a faster"
-    } else {
-        "b faster"
-    }
+    bench_runner::noise_gap((ma, ia), (mb, ib), None).words("a faster", "b faster")
 }
 
 /// The setting of the default rate of the simulation (`frame.sim.rate_hz`, DEC-116): the length

@@ -4,7 +4,7 @@
 //! and says whether each threshold is met; the architect of `frame.md` decides.
 
 use crate::settings::{CONDUCTOR_STATES, NS_PER_MS, NS_PER_SECOND, Settings, WAKER_STATES};
-use bench_runner::{Gap, NOISE_IQRS};
+use bench_runner::NOISE_IQRS;
 use serde_json::{Value, json};
 
 /// Q-W1: the deadlines the rule reads, 1 to 33 ms (33.333 ms written in whole nanoseconds).
@@ -362,11 +362,7 @@ fn means_verdict(b1: (f64, f64), other: (f64, f64), tick: Option<f64>) -> &'stat
     if b1.0 <= 0.0 && other.0 <= 0.0 {
         return "below the clock's resolution";
     }
-    match bench_runner::noise_gap(b1, other, tick) {
-        Gap::FirstLower => "B1 cheaper",
-        Gap::SecondLower => "B1 dearer",
-        gap => gap.undecided().unwrap_or("in the noise"),
-    }
+    bench_runner::noise_gap(b1, other, tick).words("B1 cheaper", "B1 dearer")
 }
 
 fn q_w4(b: &Value) -> Value {
@@ -551,13 +547,21 @@ fn of_class(a: &[Value], class: &str) -> Vec<Value> {
         .collect()
 }
 
-/// A question of part A read for each class of its waiting threads.
-fn by_class(s: &Settings, a: &[Value], question: impl Fn(&[Value]) -> Value) -> Value {
-    s.conductor_classes
-        .iter()
-        .map(|class| (class.clone(), question(&of_class(a, class))))
-        .collect::<serde_json::Map<_, _>>()
-        .into()
+/// Q-W1, Q-W2 and Q-W6, each read for each class of the waiting threads of part A, on the series
+/// of that class only (the launches cut once per class).
+fn part_a_by_class(s: &Settings, a: &[Value]) -> [Value; 3] {
+    let (mut w1, mut w2, mut w6) = (
+        serde_json::Map::new(),
+        serde_json::Map::new(),
+        serde_json::Map::new(),
+    );
+    for class in &s.conductor_classes {
+        let launches = of_class(a, class);
+        w1.insert(class.clone(), q_w1(s, &launches));
+        w2.insert(class.clone(), q_w2(&launches));
+        w6.insert(class.clone(), q_w6(&launches));
+    }
+    [w1.into(), w2.into(), w6.into()]
 }
 
 /// Adds one to the count of `verdict`.
@@ -571,11 +575,9 @@ fn tally(counts: &mut serde_json::Map<String, Value>, verdict: &str) {
 fn class_verdict(posed: &Value, unposed: &Value, tick: Option<f64>) -> &'static str {
     let read = |s: &Value| Some((f(&s["p50"])?, f(&s["iqr"])?));
     match (read(posed), read(unposed)) {
-        (Some(a), Some(b)) => match bench_runner::noise_gap(a, b, tick) {
-            Gap::FirstLower => "lower in critical",
-            Gap::SecondLower => "higher in critical",
-            gap => gap.undecided().unwrap_or("in the noise"),
-        },
+        (Some(a), Some(b)) => {
+            bench_runner::noise_gap(a, b, tick).words("lower in critical", "higher in critical")
+        }
         _ => "not measured",
     }
 }
@@ -651,13 +653,14 @@ pub fn conductor_class(s: &Settings, a: &[Value]) -> Value {
 /// Every question, from the parts that ran (a question whose part did not run reads nothing).
 /// The questions of part A are read for each class of its waiting threads.
 pub fn read(s: &Settings, a: &[Value], b: &Value, c: &[Value], d: &Value) -> Value {
+    let [w1, w2, w6] = part_a_by_class(s, a);
     json!({
-        "Q-W1": by_class(s, a, |a| q_w1(s, a)),
-        "Q-W2": by_class(s, a, q_w2),
+        "Q-W1": w1,
+        "Q-W2": w2,
         "Q-W3": q_w3(b),
         "Q-W4": q_w4(b),
         "Q-W5": q_w5(s, c),
-        "Q-W6": by_class(s, a, q_w6),
+        "Q-W6": w6,
         "Q-W7": q_w7(s, d),
     })
 }
@@ -1053,12 +1056,8 @@ mod tests {
         let alone = conductor_class(&settings(), &[launch_in(series.clone(), false)]);
         assert!(alone["critical_against_unset"].is_string());
         // The questions of part A are read for each class, on its series only.
-        let q = read_by_class_of_q_w2(&s, &[launch_in(series, false)]);
+        let [_, q, _] = part_a_by_class(&s, &[launch_in(series, false)]);
         assert!(q.get("unset").is_some() && q.get("critical").is_some());
-    }
-
-    fn read_by_class_of_q_w2(s: &Settings, a: &[Value]) -> Value {
-        by_class(s, a, q_w2)
     }
 
     #[test]

@@ -31,7 +31,9 @@ Deux aides, dont un banc se sert s'il en a besoin ; elles ne changent rien aux a
   d'un pas de l'horloge au plus (« below the clock's resolution »), le pas donné par le banc.
   Une seule fonction pour tous les verdicts d'un banc qui s'en sert, sa commande et son
   programme mesuré : `prep-frame-attente` (et son programme `timed/`), `prep-commandes-reveil`
-  (ses séries de contrôle).
+  (ses séries de contrôle), et `noise_verdict` de `bench/prep-commandes-common/`, sans le pas de
+  l'horloge. `Gap::words` écrit le verdict : les deux cas qui ne départagent rien ont les mots de
+  la règle, le banc nomme la valeur plus basse.
 
 ## Le dossier de travail hors du dépôt
 

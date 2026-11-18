@@ -13,6 +13,7 @@
 use crate::params::Reader;
 use crate::stats::{self, Rng};
 use crate::{NS_PER_SECOND, class, load, nanos, thread_cpu};
+use bench_runner::Gap;
 use serde_json::{Value, json};
 use spin_sleep::{SpinSleeper, SpinStrategy};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -448,17 +449,16 @@ fn measure<'a>(
     let mut pressure = thermal_pressure();
     for &hz in &p.grid_hz {
         let steps = p.grid_seconds * hz;
+        let step_ns = grid_offset_ns(1, hz);
         for (position, k) in rng.order(p.forms.len()).into_iter().enumerate() {
             let (id, form) = (&p.forms[k].0, p.forms[k].1);
             let first = first_class(rng, classes);
             for c in class_order(first, classes) {
                 let waiter = &waiters[c];
                 eprintln!("{}: grid {hz} Hz, {id}, class {}", p.load, waiter.class);
-                let warmup_waits = p.warmup_waits;
                 let s = waiter.run(Box::new(move || {
-                    grid_series(form, hz, steps, warmup_waits, woken)
+                    grid_series(form, hz, steps, p.warmup_waits, woken)
                 }))?;
-                let step_ns = grid_offset_ns(1, hz);
                 let missed = s.lateness.iter().filter(|&&l| l >= step_ns).count();
                 let drift = drift(&s.lateness, hz, tick);
                 // Read once the series is over, outside the timed waits.
@@ -548,11 +548,10 @@ fn drift(lateness: &[u64], hz: u64, tick: Option<f64>) -> Value {
         "first_tenth_iqr_ns": first_iqr,
         "last_tenth_median_ns": last,
         "last_tenth_iqr_ns": last_iqr,
-        "verdict": match stats::noise_verdict((first, first_iqr), (last, last_iqr), tick) {
-            "a lower" => "delays grow",
-            "b lower" => "delays shrink",
-            // In the noise, or below the clock's resolution.
-            _ => "no accumulation",
+        "verdict": match bench_runner::noise_gap((first, first_iqr), (last, last_iqr), tick) {
+            Gap::FirstLower => "delays grow",
+            Gap::SecondLower => "delays shrink",
+            Gap::InTheNoise | Gap::BelowTheClock => "no accumulation",
         },
         "slope_ns_per_second": if den > 0.0 { num / den } else { 0.0 },
     })

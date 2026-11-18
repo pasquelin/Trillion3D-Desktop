@@ -1,8 +1,8 @@
 //! Statistics over the samples of a series: quantiles interpolated between the two nearest
-//! ranks (the method of the other benches of P1), the mean, and the noise rule of DEC-103.
+//! ranks (the method of the other benches of P1), the mean, and the step of the clock that the
+//! noise rule of DEC-103 (`bench_runner::noise_gap`) reads.
 
 use crate::nanos;
-use bench_runner::Gap;
 use serde_json::{Value, json};
 use std::time::Instant;
 
@@ -93,17 +93,6 @@ pub fn clock_tick_ns(pairs: u64) -> Option<f64> {
         .map(|t| t as f64)
 }
 
-/// The noise rule between two medians, each with its interquartile range, and the step of the
-/// clock (`bench_runner::noise_gap`, the one rule of the bench and of its command): in which
-/// words the result writes it.
-pub fn noise_verdict(a: (f64, f64), b: (f64, f64), tick: Option<f64>) -> &'static str {
-    match bench_runner::noise_gap(a, b, tick) {
-        Gap::FirstLower => "a lower",
-        Gap::SecondLower => "b lower",
-        undecided => undecided.undecided().unwrap_or("in the noise"),
-    }
-}
-
 /// SplitMix64: the pseudo-random numbers of the bench (orders of the rounds, data of part D),
 /// from a seed.
 pub struct Rng(u64);
@@ -180,17 +169,7 @@ mod tests {
     }
 
     #[test]
-    fn the_noise_rule_is_twice_the_larger_interquartile_range_and_never_under_one_tick() {
-        assert_eq!(
-            noise_verdict((10.0, 1.0), (12.0, 0.5), None),
-            "in the noise"
-        );
-        assert_eq!(noise_verdict((10.0, 1.0), (12.5, 0.5), None), "a lower");
-        assert_eq!(noise_verdict((12.5, 0.5), (10.0, 1.0), None), "b lower");
-        assert_eq!(
-            noise_verdict((41.0, 0.0), (82.0, 0.0), Some(41.0)),
-            "below the clock's resolution"
-        );
+    fn the_clock_has_a_step() {
         assert!(clock_tick_ns(1000).is_some_and(|t| t > 0.0));
     }
 
