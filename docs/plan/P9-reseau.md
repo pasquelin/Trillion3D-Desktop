@@ -10,10 +10,11 @@
 
 ## Multijoueur par défaut (DEC-136)
 
-Une partie solo est une partie en réseau dont le réseau est éteint : un serveur qui fait foi
-et un client dans le même processus, sans transport entre eux. La logique de jeu est la même
+Une partie solo est une partie en réseau dont le réseau est éteint : un seul monde qui fait
+foi. Quand un joueur héberge, ou pour tester le multijoueur en local, un serveur qui fait foi
+et un client tournent dans le même processus, sans transport entre eux. La logique de jeu est la même
 en solo, sur un serveur et chez un client ; un jeu qui ne choisit pas le module réseau ne
-l'embarque pas, sans changer sa logique. P1 pose avant P9 le serveur et le client locaux, les
+l'embarque pas, sans changer sa logique. P1 pose avant P9 le monde solo qui fait foi, le serveur et le client locaux, les
 commandes datées du pas et attribuées à un joueur, la photo du monde par pas et le retour en
 arrière, l'application d'un pas tout entière ou pas du tout, et le refus d'une écriture hors
 de l'autorité. Ce chantier y branche le transport, la pertinence, la priorité, la compression
