@@ -207,9 +207,16 @@ mod tests {
         assert!(record.is_ok(), "{:?}", record.err());
         // Its first value written as a number, as `--describe` writes it.
         let first = record.map(|r| r.to_json()["info"][0]["first_value"].clone());
-        assert!(first.is_ok_and(|v| v.is_u64()));
-        // A control that is text, which the check before the measure refuses too.
-        assert!(run_d2("kern.ostype").is_err());
-        assert!(platform::read_sysctl_whole("kern.ostype").is_err());
+        assert!(first.as_ref().is_ok_and(|v| v.is_u64()), "{first:?}");
+        // A control that is text, which the check before the measure refuses too, and why.
+        let refused = |e: &Result<_, String>| {
+            e.as_ref()
+                .err()
+                .is_some_and(|m| m.contains("is not a whole number"))
+        };
+        let d2 = run_d2("kern.ostype").map(|_| ());
+        assert!(refused(&d2), "{d2:?}");
+        let check = platform::read_sysctl_whole("kern.ostype").map(|_| ());
+        assert!(refused(&check), "{check:?}");
     }
 }
