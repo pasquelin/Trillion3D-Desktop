@@ -4595,6 +4595,19 @@ mod tests {
                 .as_str()
                 .is_some_and(|v| v.starts_with("not applied"))
         );
+        // Processes that wrote different figures: null too, and the rule is not applied.
+        let mut differing = case("active", 850.0);
+        differing.info = vec![
+            json!({ "allocated_bytes": 1u64 << 30 }),
+            json!({ "allocated_bytes": 1u64 << 29 }),
+        ];
+        let differing_rule = reusable_rule(&[&differing], &p);
+        assert!(differing_rule["rows"][0]["freed_mib"].is_null());
+        assert!(
+            differing_rule["rows"][0]["verdict"]
+                .as_str()
+                .is_some_and(|v| v.starts_with("not applied"))
+        );
         assert!(rule["why_no_ruling"].is_null());
         // The mode the rule reads did not run: said.
         let rule_idle = reusable_rule(&refs[1..], &p);
