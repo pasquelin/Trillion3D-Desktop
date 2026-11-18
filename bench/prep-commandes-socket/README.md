@@ -37,7 +37,7 @@ règle commune, chaque forme A, B, C tient-elle le budget d'aller-retour du desi
 | un client, puis 4 clients simultanés | oui ; à 4 clients, les échantillons des 4 sont réunis (40 000 par série) |
 | écart « deux sauts » moins « un saut » | oui, au 50e et au 99e centile, pour chaque forme, transport et taille, un client (`rules.c_relay` : le verdict sur le domaine Unix, le reste publié) ; les séries à 4 clients à deux sauts sont publiées aussi |
 | variante « cœurs saturés », 256 o et 4 Kio, un client, chaque forme : p50, p99, max | oui, sur les deux transports ; les threads de charge (autant que de cœurs logiques lus sur la machine, classe par défaut, boucle de calcul sans mémoire partagée) tournent dans le processus du client, démarrés avant la série et arrêtés après |
-| changements de contexte du processus serveur par aller-retour | oui, pour **toutes** les séries : le premier client demande au serveur ses ressources (`getrusage` : temps CPU, changements de contexte volontaires et forcés) juste avant et juste après les allers-retours chronométrés (`server_per_round_trip`) ; à deux sauts, ce sont celles de l'hôte. En forme B, s'y ajoutent les réveils de son attente (`poll_wakes` : retours de `Poll::poll` entre les deux relevés, moins celui qui lit le second relevé ; à un près, quand ce réveil a aussi servi le dernier aller-retour : la forme B lit tout ce que sa socket tient avant d'attendre, et un réveil peut servir plusieurs allers-retours, voire tous sous cœurs saturés), qui montrent qu'elle ne se réveille pas pour rien ; `null` en A et C, qui ne les comptent pas |
+| changements de contexte du processus serveur par aller-retour | oui, pour **toutes** les séries : le premier client demande au serveur ses ressources (`getrusage` : temps CPU, changements de contexte volontaires et forcés) juste avant et juste après les allers-retours chronométrés (`host_per_round_trip`, compteurs `host_*`). **Ce sont toujours celles de l'hôte seul** : à deux sauts, la demande traverse le relais et l'hôte y répond, le processus du relais n'est pas compté ; les compteurs portent donc le nom de l'hôte, et `host_per_round_trip.covers` le redit dans chaque série. Comparer leurs valeurs à un et à deux sauts compare l'hôte à l'hôte, pas le coût du relais, qui se lit dans la latence que le saut ajoute (règle c). En forme B, s'y ajoutent les réveils de son attente (`poll_wakes` : retours de `Poll::poll` entre les deux relevés, moins celui qui lit le second relevé ; à un près, quand ce réveil a aussi servi le dernier aller-retour : la forme B lit tout ce que sa socket tient avant d'attendre, et un réveil peut servir plusieurs allers-retours, voire tous sous cœurs saturés), qui montrent qu'elle ne se réveille pas pour rien ; `null` en A et C, qui ne les comptent pas |
 
 **Ce qui n'est pas mesuré** : Windows (la demande l'écarte), le jeton de session et le
 fichier d'annonce (aucune logique du moteur), le chiffrement. Le relais n'est mesuré qu'avec
@@ -165,8 +165,8 @@ Options de la commande : `--trial` (essai à blanc) et `--output <fichier>`.
 | Métrique | Unité | Définition |
 |----------|-------|------------|
 | `series[].metrics.round_trip_ns` | ns | `count`, `min`, `q1`, `p50`, `q3`, `iqr`, `p99`, `p999`, `max`, `mean` des allers-retours d'une série, tous clients et tous lancements réunis ; centiles interpolés entre les rangs voisins |
-| `series[].counters` | nombre, ns | allers-retours, réponses différentes (toujours 0 dans un résultat écrit), temps CPU et changements de contexte du serveur pendant les allers-retours chronométrés (sommés sur les lancements) |
-| `series[].server_per_round_trip` | nombre, ns | changements de contexte volontaires et forcés, temps CPU du serveur, et en forme B réveils de son attente (`poll_wakes`, `null` en A et C), divisés par les allers-retours |
+| `series[].counters` | nombre, ns | allers-retours, réponses différentes (toujours 0 dans un résultat écrit), temps CPU et changements de contexte de l'hôte seul pendant les allers-retours chronométrés (`host_*`, sommés sur les lancements ; à deux sauts, le relais n'y est pas) |
+| `series[].host_per_round_trip` | nombre, ns | changements de contexte volontaires et forcés, temps CPU de l'hôte, et en forme B réveils de son attente (`poll_wakes`, `null` en A et C), divisés par les allers-retours ; `covers` dit qu'ils sont de l'hôte seul |
 | `rules.*` | — | voir « Règles de décision » |
 
 ## Format du résultat
@@ -197,8 +197,9 @@ résultat et `result.runs[].seconds` donneront la durée réelle. Pour une mesur
 - **Où tourne la charge saturée** : dans le processus du client, pas dans celui du serveur ;
   elle occupe tous les cœurs logiques de la machine, comme le demande la demande, et le
   serveur (classe `economy`) doit trouver sa place parmi eux.
-- **Lecture des ressources du serveur** : par un message de longueur 0 sur la connexion du
-  premier client, avant et après les allers-retours chronométrés, chaque fois entre deux
+- **Lecture des ressources de l'hôte** : par un message de longueur 0 sur la connexion du
+  premier client (à deux sauts, le relais le transmet à l'hôte comme un autre message : ses
+  propres ressources ne sont pas lues, ce que les noms `host_*` disent), avant et après les allers-retours chronométrés, chaque fois entre deux
   barrières que tous les clients passent (quatre en tout) ; cette lecture ne tombe dans aucun
   aller-retour chronométré, et aucun client ne ferme sa connexion avant la seconde (une
   fermeture réveille aussi le serveur). Elle ne rétrécit pas le tampon de la connexion.

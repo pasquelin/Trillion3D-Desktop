@@ -376,25 +376,29 @@ impl Bench for PrepCommandesSocket {
                 "c_relay": relay_rule(&series, p),
                 "form_comparisons": form_comparisons(&series, p),
             },
-            "series": series.into_iter().map(with_switches_per_round_trip).collect::<Vec<_>>(),
+            "series": series.into_iter().map(with_host_per_round_trip).collect::<Vec<_>>(),
             "raw_samples": context.raw.join("timed-merged.json").display().to_string(),
         }))
     }
 }
 
-/// A series with the server's context switches per round trip, when they were read.
-fn with_switches_per_round_trip(mut series: Value) -> Value {
+/// What the host's resources cover, in every series: at two hops, the relay is not among them.
+const HOST_ONLY: &str = "the host's process alone: at two hops, the relay's process is not counted (its cost is the latency the hop adds, rule c)";
+
+/// A series with the host's context switches and CPU time per round trip, when they were read.
+fn with_host_per_round_trip(mut series: Value) -> Value {
     let counters = &series["counters"];
     if let Some(trips) = counters["round_trips"].as_u64().filter(|t| *t > 0) {
         let per = |name: &str| counters[name].as_u64().map(|v| v as f64 / trips as f64);
         let per_round_trip = json!({
-            "voluntary_switches": per("server_voluntary_switches"),
-            "involuntary_switches": per("server_involuntary_switches"),
-            "cpu_ns": per("server_user_ns").zip(per("server_system_ns")).map(|(u, s)| u + s),
+            "covers": HOST_ONLY,
+            "voluntary_switches": per("host_voluntary_switches"),
+            "involuntary_switches": per("host_involuntary_switches"),
+            "cpu_ns": per("host_user_ns").zip(per("host_system_ns")).map(|(u, s)| u + s),
             // Counted by form B only (`null` in A and C): the wakes of its wait for events.
-            "poll_wakes": per("server_poll_wakes"),
+            "poll_wakes": per("host_poll_wakes"),
         });
-        series["server_per_round_trip"] = per_round_trip;
+        series["host_per_round_trip"] = per_round_trip;
     }
     series
 }
@@ -798,6 +802,22 @@ mod tests {
         let over = series("idle/a/unix/1hop/1c/256", 1.0, 600_000.0);
         let rule = forms_rule(&[over], &p, common::step_ns(120));
         assert_eq!(rule["forms"][0]["holds_the_budget_on_unix"], false);
+    }
+
+    /// The resources per round trip are the host's, named so, and say that at two hops the
+    /// relay is not among them.
+    #[test]
+    fn the_resources_per_round_trip_are_the_host_s() {
+        let two_hops = json!({ "id": "idle/a/unix/2hop/1c/256", "counters": {
+            "round_trips": 10, "host_user_ns": 30, "host_system_ns": 10,
+            "host_voluntary_switches": 20, "host_involuntary_switches": 0 } });
+        let read = with_host_per_round_trip(two_hops);
+        let per = &read["host_per_round_trip"];
+        assert_eq!(per["cpu_ns"], 4.0);
+        assert_eq!(per["voluntary_switches"], 2.0);
+        assert_eq!(per["poll_wakes"], Value::Null);
+        assert_eq!(per["covers"], HOST_ONLY);
+        assert!(read.get("server_per_round_trip").is_none());
     }
 
     /// The rules read A, B and C whatever forms are set: a form left out is not measured.

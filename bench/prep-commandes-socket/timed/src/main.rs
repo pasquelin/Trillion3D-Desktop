@@ -347,7 +347,7 @@ impl Plan {
     }
 
     /// The round trips of one series, every client together; and the counters: round trips,
-    /// answers that differ, the server's resources over the timed round trips and the wakes of
+    /// answers that differ, the host's resources over the timed round trips and the wakes of
     /// its wait for events when its form counts them (read by the first client, through its own
     /// connection, between barriers that every client passes).
     fn series(&self, case: &Case, target: &Endpoint) -> Result<Measured, String> {
@@ -400,11 +400,11 @@ impl Plan {
                         let mut used = None;
                         if let Some(before) = before.filter(|_| failed.is_none()) {
                             match client.report() {
-                                Ok(after) => used = Some(server_use(&before, &after)),
+                                Ok(after) => used = Some(host_use(&before, &after)),
                                 Err(e) => failed = Some(e.to_string()),
                             }
                         }
-                        // The server's resources are read before any client closes its
+                        // The host's resources are read before any client closes its
                         // connection: a closing wakes the server too.
                         barrier.wait();
                         if let Some(e) = failed {
@@ -430,21 +430,31 @@ impl Plan {
         let mut counters = vec![
             ("round_trips", case.clients as u64 * timed),
             ("answers_differing", differ),
-            ("server_user_ns", used.user_ns),
-            ("server_system_ns", used.system_ns),
-            ("server_voluntary_switches", used.voluntary_switches),
-            ("server_involuntary_switches", used.involuntary_switches),
         ];
-        if let Some(wakes) = poll_wakes {
-            counters.push(("server_poll_wakes", wakes));
-        }
+        counters.extend(host_counters(&used, poll_wakes));
         Ok((samples, counters))
     }
 }
 
-/// What the server used between two reports: its resources, and the wakes of its wait for
+/// The counters of the host's resources over the timed round trips: the host's process alone,
+/// at one hop as at two (a report through the relay reaches the host, the relay's process is
+/// not counted), hence their names.
+fn host_counters(used: &Usage, poll_wakes: Option<u64>) -> Vec<(&'static str, u64)> {
+    let mut counters = vec![
+        ("host_user_ns", used.user_ns),
+        ("host_system_ns", used.system_ns),
+        ("host_voluntary_switches", used.voluntary_switches),
+        ("host_involuntary_switches", used.involuntary_switches),
+    ];
+    if let Some(wakes) = poll_wakes {
+        counters.push(("host_poll_wakes", wakes));
+    }
+    counters
+}
+
+/// What the host used between two reports: its resources, and the wakes of its wait for
 /// events when its form counts them (form B).
-fn server_use(before: &[u64; REPORT_VALUES], after: &[u64; REPORT_VALUES]) -> (Usage, Option<u64>) {
+fn host_use(before: &[u64; REPORT_VALUES], after: &[u64; REPORT_VALUES]) -> (Usage, Option<u64>) {
     let usage = |r: &[u64; REPORT_VALUES]| {
         let values: [u64; REPORT_USAGE_VALUES] = std::array::from_fn(|k| r[k]);
         Usage::from_array(values)
@@ -560,12 +570,31 @@ mod tests {
     fn the_wakes_are_read_only_where_counted() {
         let before = [1, 1, 1, 1, 10];
         let after = [3, 4, 5, 6, 25];
-        let (used, wakes) = server_use(&before, &after);
+        let (used, wakes) = host_use(&before, &after);
         assert_eq!(used, Usage::from_array([2, 3, 4, 5]));
         // 15 between the two reports, the wake of the second among them.
         assert_eq!(wakes, Some(14));
-        assert_eq!(server_use(&before, &[0, 0, 0, 0, 10]).1, Some(0));
-        let (_, none) = server_use(&[0, 0, 0, 0, u64::MAX], &[1, 1, 1, 1, u64::MAX]);
+        assert_eq!(host_use(&before, &[0, 0, 0, 0, 10]).1, Some(0));
+        let (_, none) = host_use(&[0, 0, 0, 0, u64::MAX], &[1, 1, 1, 1, u64::MAX]);
         assert_eq!(none, None);
+    }
+
+    /// The resources read are the host's alone, at one hop as at two: their counters say so,
+    /// and none is named for a server that would hold the relay.
+    #[test]
+    fn the_resources_are_named_for_the_host() {
+        let counters = host_counters(&Usage::from_array([1, 2, 3, 4]), Some(5));
+        let names: Vec<&str> = counters.iter().map(|(name, _)| *name).collect();
+        assert_eq!(
+            names,
+            [
+                "host_user_ns",
+                "host_system_ns",
+                "host_voluntary_switches",
+                "host_involuntary_switches",
+                "host_poll_wakes"
+            ]
+        );
+        assert_eq!(host_counters(&Usage::default(), None).len(), 4);
     }
 }
