@@ -530,10 +530,8 @@ mod tests {
             let mut next = 0;
             for part in column.cut(per) {
                 let (runs, versions) = part.split();
-                let first = next;
                 let chunks = versions.len();
                 assert!(chunks <= per);
-                next += chunks;
                 let mut rows = 0;
                 let mut this_part = Vec::new();
                 for run in runs {
@@ -542,7 +540,8 @@ mod tests {
                     rows += run.len();
                     this_part.extend(run.iter().map(|p| p.x as usize));
                 }
-                assert_eq!(rows, (chunks * 4).min(n - first * 4), "n={n} per={per}");
+                assert_eq!(rows, (chunks * 4).min(n - next * 4), "n={n} per={per}");
+                next += chunks;
                 seen.extend_from_slice(&this_part);
                 written.push(this_part);
             }

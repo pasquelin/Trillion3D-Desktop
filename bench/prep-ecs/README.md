@@ -106,15 +106,22 @@ lues avec DEC-130 ») fait foi. Ce que le banc publie pour elle :
 Les constantes de seuil relatif (« Seuils ») ne décident plus rien : les champs qui les lisent
 (`within…`, `meets_the_rule`, `reaches_90_percent`…) restent publiés **pour comparaison avec
 le premier tour**, et chaque question le dit (`thresholds`, `first_round_rule`). Une
-exception, que le seul Q-ECS1 nomme (`run_margin_fields`) : dans le Q-ECS1, `margin`,
-`within_margin`, `noise_against_the_margin` et `library_faster_beyond_the_noise_and_the_margin` suivent la marge
-réglée pour le lancement (0 par défaut), pas celle du premier tour (`margin: 0.1` dans
-`bench/resultats/P1/prep-ecs.json`) : ils ne se comparent pas à lui. `noise_against_the_margin`
-(contre `library_best`) garde le sens d'un seuil : `a faster` y dit T1 sous la meilleure
-bibliothèque augmentée de la marge, ce qui, avec une marge non nulle, peut contredire `gap` ;
-seul `t1_against_hecs.verdict` lit la marge du côté de `hecs` seulement. Ce qui se compare au
-premier tour, ce sont `first_round_margin` (10 % sur une ligne courante, 25 % sur une ligne de
-structure), `within_the_first_round_margin` et `noise_against_the_first_round_margin`.
+exception, que le Q-ECS1 seul nomme (`run_margin_fields`, auquel son `thresholds` renvoie) :
+ses champs `margin`, `within_margin`, `noise_against_the_margin`,
+`library_faster_beyond_the_noise_and_the_margin`, `t1_against_hecs.margin` et
+`t1_against_hecs.verdict`, ceux des comptes de ce verdict dans `hot_rows_against_hecs` et
+`structural_rows_against_hecs` qui lisent la marge (`hecs_faster_beyond_the_noise_and_the_margin`,
+`hecs_faster_beyond_the_noise_within_the_margin`) et le `case_of_the_rule` qui s'en déduit
+suivent la marge réglée pour le lancement (0 par défaut), pas celle du premier tour
+(`margin: 0.1` dans `bench/resultats/P1/prep-ecs.json`) : ils ne se comparent pas à lui.
+`library_faster_beyond_the_noise_and_the_margin` (contre `library_best`) et
+`t1_against_hecs.verdict` lisent la marge du seul côté de la bibliothèque : elle n'épargne que
+T1. `noise_against_the_margin` (contre `library_best`) garde seul le sens d'un seuil :
+`a faster` y dit T1 sous la meilleure bibliothèque augmentée de la marge, ce qui, avec une
+marge non nulle, peut contredire `noise`, et `gap` quand l'écart est dans le bruit. Ce qui se
+compare au premier tour, ce sont `first_round_margin` (10 % sur une ligne courante, 25 % sur
+une ligne de structure), `within_the_first_round_margin` et
+`noise_against_the_first_round_margin`.
 
 ## Candidates
 
@@ -805,7 +812,7 @@ la règle du bruit :
 | Constante | Valeur | Question | Ce que dit la demande |
 |-----------|--------|----------|-----------------------|
 | `NOISE_IQR_FACTOR` | 2 | toutes | un écart lisible seulement au-delà de deux fois le plus grand écart interquartile (DEC-103) |
-| (réglages) `T3DD_PREP_ECS_Q_ECS1_HOT_MARGIN`, `…_STRUCTURE_MARGIN` | 0, 0 | Q-ECS1 | DEC-130 : plus de seuil de 10 % (DEC-114) ni de 25 % (DEC-128) ; tout gain au-delà du bruit compte ; une marge ne se pose que par réglage, et ne joue que du côté de `hecs` |
+| (réglages) `T3DD_PREP_ECS_Q_ECS1_HOT_MARGIN`, `…_STRUCTURE_MARGIN` | 0, 0 | Q-ECS1 | DEC-130 : plus de seuil de 10 % (DEC-114) ni de 25 % (DEC-128) ; tout gain au-delà du bruit compte ; une marge ne se pose que par réglage, et ne joue, dans la décision, que du côté de `hecs` (`noise_against_the_margin`, publié à part, garde le sens d'un seuil) |
 | `Q_ECS1_FIRST_ROUND_MARGINS` | 0,10 ; 0,25 | Q-ECS1 | le premier tour : T1 à 10 % de la meilleure bibliothèque sur chaque opération courante (DEC-114), 25 % sur la structure (lecture de l'architecte) ; ne décide plus (`first_round_margin`) |
 | `Q_ECS2_TRAVERSAL_FACTOR` | 1,05 | Q-ECS2 | A1 et A2 à 5 % du meilleur temps |
 | `Q_ECS2_CHANGES_FACTOR` | 1,10 | Q-ECS2 | A4 pas plus de 10 % au-dessus du meilleur |
