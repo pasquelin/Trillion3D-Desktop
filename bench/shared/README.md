@@ -27,7 +27,16 @@ réglage et le passe par deux fonctions d'ici, la seule source de ce garde :
   créerait ce dossier en passant et l'y laisserait (`<dépôt>/nouveau/../../dehors` laisserait
   `nouveau` vide dans le dépôt ; `<dehors>/manquant/../../<dépôt>` arriverait dans le dépôt).
   Les dossiers créés sont donc toujours les derniers composants du chemin rendu, que le banc
-  garde comme son dossier.
+  garde comme son dossier. Elle rend une valeur `Resolved` : le dossier (`folder`) et le
+  premier de ses dossiers qui n'existait pas encore (`first_missing`, absent quand le dossier
+  existait), c'est-à-dire celui à partir duquel la création du dossier crée tout ce qui est
+  dessous.
+- `Resolved::remove_made()`, à la fin du lancement, efface ces dossiers créés, du plus profond
+  à `first_missing`, **tant qu'ils sont vides** (un dossier qui contient quelque chose reste,
+  et ceux du dessus avec lui), **jamais un dossier qui existait avant** ; un dossier déjà
+  effacé est passé. `prep-reglages-formats` et `prep-scene-formats` l'appellent après avoir
+  effacé leur dossier de lancement et leur dossier propre : un dossier de travail donné qui
+  n'existait pas ne reste pas vide sur la machine (DEC-131).
 - `in_repository(racine, résolu)` dit si ce chemin est dans le dépôt : sa forme canonique
   commence par celle de la racine, **ou** l'un des dossiers existants qu'il traverse est le
   dossier de la racine, comparé par son identité (périphérique et numéro d'inode, sans

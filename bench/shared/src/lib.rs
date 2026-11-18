@@ -1114,20 +1114,56 @@ pub fn hide_personal(text: &str) -> String {
     hidden
 }
 
+/// A folder given by a setting, as [`resolved`] gives it: the folder, and the first of its
+/// folders that did not exist then, which making it will make (`None` when it existed).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Resolved {
+    /// The folder, as the system will resolve it.
+    pub folder: PathBuf,
+    /// The first of its folders not made yet: it and the folders under it, down to `folder`, are
+    /// the ones making it makes.
+    pub first_missing: Option<PathBuf>,
+}
+
+impl Resolved {
+    /// Removes, from the deepest to [`Resolved::first_missing`], the folders of `folder` that did
+    /// not exist when it was resolved, while they are empty: never a folder that existed before,
+    /// never one that holds something (`fs::remove_dir` removes an empty folder only). A folder
+    /// already gone is passed over. Gives the folders removed.
+    pub fn remove_made(&self) -> Vec<PathBuf> {
+        let mut removed = Vec::new();
+        let Some(first) = &self.first_missing else {
+            return removed;
+        };
+        for folder in self.folder.ancestors() {
+            if !folder.starts_with(first) {
+                break;
+            }
+            match fs::remove_dir(folder) {
+                Ok(()) => removed.push(folder.to_path_buf()),
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+                Err(_) => break,
+            }
+        }
+        removed
+    }
+}
+
 /// The folder `path`, an absolute path, names once its missing folders are made, as the system
 /// will resolve it: component by component from the root, an existing folder in its canonical
 /// form (its links followed), a missing one appended as it is, `..` the parent of what is
 /// resolved so far, `.` nothing. Refused: a `..` after a missing folder, since making the path
 /// would make that folder on the way and leave it behind (`<a>/new/../b` makes `<a>/new`); so
-/// the folders made are always the last components of what this gives.
-pub fn resolved(path: &Path) -> Result<PathBuf, String> {
+/// the folders made are always the last components of what this gives, from
+/// [`Resolved::first_missing`] down.
+pub fn resolved(path: &Path) -> Result<Resolved, String> {
     let mut out = PathBuf::new();
-    let mut missing = false;
+    let mut first_missing: Option<PathBuf> = None;
     for component in path.components() {
         match component {
             Component::Prefix(_) | Component::RootDir => out.push(component),
             Component::CurDir => {}
-            Component::ParentDir if missing => {
+            Component::ParentDir if first_missing.is_some() => {
                 return Err(format!(
                     "{}: `..` after a folder not made yet, {}",
                     path.display(),
@@ -1140,17 +1176,20 @@ pub fn resolved(path: &Path) -> Result<PathBuf, String> {
             }
             Component::Normal(name) => {
                 out.push(name);
-                if missing {
+                if first_missing.is_some() {
                     continue;
                 }
                 match out.canonicalize() {
                     Ok(canonical) => out = canonical,
-                    Err(_) => missing = true,
+                    Err(_) => first_missing = Some(out.clone()),
                 }
             }
         }
     }
-    Ok(out)
+    Ok(Resolved {
+        folder: out,
+        first_missing,
+    })
 }
 
 /// Whether `resolved`, given by [`resolved`], is in the repository at `root` or will be once its
@@ -1237,7 +1276,7 @@ mod tests {
     /// Where a scratch setting `path` lands against the repository at `repo`: `None` refused,
     /// `Some(true)` inside, `Some(false)` outside.
     fn placed(repo: &Path, path: &Path) -> Option<bool> {
-        resolved(path).ok().map(|r| in_repository(repo, &r))
+        resolved(path).ok().map(|r| in_repository(repo, &r.folder))
     }
 
     #[test]
@@ -1279,11 +1318,53 @@ mod tests {
         let _ = fs::remove_dir_all(&base);
         assert!(made.is_ok(), "{made:?}");
         assert_eq!(found, cases);
-        assert_eq!(back.ok(), canonical_base.ok());
+        assert_eq!(back.map(|r| r.folder).ok(), canonical_base.ok());
         assert_eq!(
             deep.ok(),
-            canonical_outside.ok().map(|o| o.join("not-made/yet"))
+            canonical_outside.ok().map(|o| Resolved {
+                folder: o.join("not-made/yet"),
+                first_missing: Some(o.join("not-made")),
+            })
         );
+    }
+
+    #[test]
+    fn the_folders_made_are_removed_when_empty_and_never_one_that_existed() {
+        let base = env::temp_dir().join(format!("bench-runner-test-made-{}", std::process::id()));
+        let made = fs::create_dir_all(base.join("kept"));
+        let given = resolved(&base.join("kept/new/deeper/bench"));
+        let folder = given.as_ref().map(|r| r.folder.clone()).unwrap_or_default();
+        let made_too = fs::create_dir_all(&folder);
+        let first = given.as_ref().ok().and_then(|r| r.first_missing.clone());
+        let removed = given
+            .as_ref()
+            .map(Resolved::remove_made)
+            .unwrap_or_default();
+        let kept_stays = base.join("kept").is_dir();
+        let new_gone = !base.join("kept/new").exists();
+        // A folder made that holds something stays, and the folders above it.
+        let again = resolved(&base.join("kept/new/deeper/bench"));
+        let again_folder = again.as_ref().map(|r| r.folder.clone()).unwrap_or_default();
+        let held = fs::create_dir_all(&again_folder)
+            .and_then(|()| fs::write(again_folder.join("left"), ""));
+        let none = again
+            .as_ref()
+            .map(Resolved::remove_made)
+            .unwrap_or_default();
+        let holding_stays = again_folder.join("left").is_file();
+        // A folder that existed: nothing is made, nothing removed.
+        let existing =
+            resolved(&base.join("kept")).map(|r| (r.first_missing.is_none(), r.remove_made()));
+        let _ = fs::remove_dir_all(&base);
+        assert!(
+            made.is_ok() && made_too.is_ok() && held.is_ok(),
+            "{made:?} {made_too:?} {held:?}"
+        );
+        assert!(first.is_some_and(|f| f.ends_with("kept/new")));
+        assert_eq!(removed.len(), 3, "{removed:?}");
+        assert!(kept_stays && new_gone);
+        assert!(none.is_empty() && holding_stays);
+        assert_eq!(existing, Ok((true, Vec::new())));
     }
 
     #[test]
@@ -1308,11 +1389,13 @@ mod tests {
         }
         let inside = resolved(&second.join("not-made-yet"));
         assert!(
-            inside.as_ref().is_ok_and(|p| !p.starts_with(&root)),
+            inside.as_ref().is_ok_and(|r| !r.folder.starts_with(&root)),
             "{inside:?}"
         );
-        assert!(inside.is_ok_and(|p| in_repository(&root, &p)));
-        assert!(resolved(&data.join("not-made-yet")).is_ok_and(|p| !in_repository(&root, &p)));
+        assert!(inside.is_ok_and(|r| in_repository(&root, &r.folder)));
+        assert!(
+            resolved(&data.join("not-made-yet")).is_ok_and(|r| !in_repository(&root, &r.folder))
+        );
     }
 
     #[test]

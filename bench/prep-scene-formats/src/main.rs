@@ -60,8 +60,8 @@
 mod summary;
 
 use bench_runner::{
-    Bench, Context, Stop, command_line, in_repository, output_of, resolved, setting_text, text_in,
-    whole_setting,
+    Bench, Context, Resolved, Stop, command_line, in_repository, output_of, resolved, setting_text,
+    text_in, whole_setting,
 };
 use serde_json::{Map, Value, json};
 use std::path::{Path, PathBuf};
@@ -208,8 +208,8 @@ struct Params {
     durable_samples: u64,
     durable_warmup_rounds: u64,
     /// The bench's own folders under the folders given: the files, and the saves of Q-SC6.
-    scratch: PathBuf,
-    durable_dir: PathBuf,
+    scratch: Resolved,
+    durable_dir: Resolved,
     time: String,
     git: String,
     recorded: Map<String, Value>,
@@ -415,7 +415,7 @@ fn read_params(root: &Path, trial: bool) -> Result<Params, Stop> {
 /// The bench's own folder under the folder the setting `name` gives (by default, the system's
 /// temporary folder), placed as the system will resolve it (bench/shared, [`resolved`]);
 /// refused inside the repository, or with a `..` after a folder not made yet.
-fn bench_folder(root: &Path, name: &str) -> Result<PathBuf, Stop> {
+fn bench_folder(root: &Path, name: &str) -> Result<Resolved, Stop> {
     let given = match setting_text(name)? {
         Some(path) => PathBuf::from(path),
         None => std::env::temp_dir(),
@@ -429,7 +429,7 @@ fn bench_folder(root: &Path, name: &str) -> Result<PathBuf, Stop> {
     };
     let placed =
         resolved(&absolute.join(BENCH_FOLDER)).map_err(|e| Stop::Usage(format!("{name}: {e}")))?;
-    if in_repository(root, &placed) {
+    if in_repository(root, &placed.folder) {
         return Err(Stop::Usage(format!(
             "{name} must be outside the repository, not {}",
             absolute.display()
@@ -539,39 +539,46 @@ fn samples_of_run(total: u64, runs: u64, run: u64) -> u64 {
 }
 
 /// A run folder in the bench's own folder: made by the run, removed when dropped whatever the
-/// end of the run, and the bench's folder with it when nothing else is left there.
+/// end of the run, and the bench's folder with it when nothing else is left there, then the
+/// folders that making the bench's folder made, while they are empty.
 struct RunFolder {
     run: PathBuf,
-    bench: PathBuf,
+    bench: Resolved,
 }
 
 impl RunFolder {
-    /// Removes the run folders an interrupted run left in `bench`, then makes this run's:
-    /// returns it and the names removed.
-    fn make(bench: &Path) -> Result<(Self, Vec<String>), Stop> {
-        std::fs::create_dir_all(bench)
-            .map_err(|e| Stop::Failed(format!("{}: {e}", bench.display())))?;
-        let left = remove_left_runs(bench)?;
-        let run = bench.join(format!("run-{}", std::process::id()));
-        std::fs::create_dir(&run).map_err(|e| Stop::Failed(format!("{}: {e}", run.display())))?;
+    /// Removes the run folders an interrupted run left in the bench's folder, then makes this
+    /// run's: returns it and the names removed.
+    fn make(bench: &Resolved) -> Result<(Self, Vec<String>), Stop> {
+        let own = &bench.folder;
+        // Kept from here, so that the folders made are removed at the end even if a step below
+        // fails.
         let folder = RunFolder {
-            run,
-            bench: bench.to_path_buf(),
+            run: own.join(format!("run-{}", std::process::id())),
+            bench: bench.clone(),
         };
+        std::fs::create_dir_all(own)
+            .map_err(|e| Stop::Failed(format!("{}: {e}", own.display())))?;
+        let left = remove_left_runs(own)?;
+        std::fs::create_dir(&folder.run)
+            .map_err(|e| Stop::Failed(format!("{}: {e}", folder.run.display())))?;
         Ok((folder, left))
     }
 }
 
 impl Drop for RunFolder {
     fn drop(&mut self) {
-        if let Err(e) = std::fs::remove_dir_all(&self.run) {
+        if let Err(e) = std::fs::remove_dir_all(&self.run)
+            && e.kind() != std::io::ErrorKind::NotFound
+        {
             eprintln!(
                 "prep-scene-formats: could not remove {}: {e}",
                 bench_runner::hide_personal(&self.run.display().to_string())
             );
         }
         // The bench's own folder, when nothing else is left in it.
-        let _ = std::fs::remove_dir(&self.bench);
+        let _ = std::fs::remove_dir(&self.bench.folder);
+        self.bench.remove_made();
     }
 }
 
@@ -738,8 +745,8 @@ impl Bench for PrepSceneFormats {
             "durable_bytes": p.durable_bytes,
             "durable_samples": p.durable_samples,
             "durable_warmup_rounds": p.durable_warmup_rounds,
-            "scratch": p.scratch.display().to_string(),
-            "durable_dir": p.durable_dir.display().to_string(),
+            "scratch": p.scratch.folder.display().to_string(),
+            "durable_dir": p.durable_dir.folder.display().to_string(),
             "time": p.time,
             "git": p.git,
             "cpu": CPU,
@@ -941,19 +948,20 @@ impl PrepSceneFormats {
         let p = self.params()?;
         let (scratch_run, left) = RunFolder::make(&p.scratch)?;
         // Q-SC6's own run folder, unless its folder is the scratch's.
-        let (durable_run, durable_left) = if p.runs_part("durable") && p.durable_dir != p.scratch {
-            let (folder, left) = RunFolder::make(&p.durable_dir)?;
-            (Some(folder), left)
-        } else {
-            (None, Vec::new())
-        };
+        let (durable_run, durable_left) =
+            if p.runs_part("durable") && p.durable_dir.folder != p.scratch.folder {
+                let (folder, left) = RunFolder::make(&p.durable_dir)?;
+                (Some(folder), left)
+            } else {
+                (None, Vec::new())
+            };
         let runner = Runner {
             context,
             run_folder: scratch_run.run.clone(),
             sample_ms: p.sample_ms,
             warmup_ms: p.warmup_ms,
         };
-        let filesystem = filesystem_of(&p.scratch);
+        let filesystem = filesystem_of(&p.scratch.folder);
         let base = &VARIANTS[0];
         progress.clock = Instant::now();
 
@@ -1192,7 +1200,7 @@ impl PrepSceneFormats {
                 "--order-seed".into(),
                 p.seed.to_string(),
             ];
-            let filesystem = filesystem_of(&p.durable_dir);
+            let filesystem = filesystem_of(&p.durable_dir.folder);
             let value = runner.part(base, "durable", &args, "durable")?;
             progress.out.insert("q_sc6_raw".into(), value);
             progress.done(context, json!({ "part": "durable" }))?;
@@ -1209,13 +1217,13 @@ impl PrepSceneFormats {
             "toolchain": self.toolchain,
             "resolved_versions": self.versions,
             "scratch": {
-                "folder": p.scratch.display().to_string(),
+                "folder": p.scratch.folder.display().to_string(),
                 "filesystem": filesystem,
                 "left_by_an_interrupted_run_and_removed": left,
                 "removed_at_the_end": true,
             },
             "durable": {
-                "folder": p.durable_dir.display().to_string(),
+                "folder": p.durable_dir.folder.display().to_string(),
                 "filesystem": durable_filesystem,
                 "left_by_an_interrupted_run_and_removed": durable_left,
             },

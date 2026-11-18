@@ -46,8 +46,8 @@
 mod summary;
 
 use bench_runner::{
-    Bench, Context, Stop, command_line, in_repository, output_of, resolved, setting_text, text_in,
-    whole_setting,
+    Bench, Context, Resolved, Stop, command_line, in_repository, output_of, resolved, setting_text,
+    text_in, whole_setting,
 };
 use serde_json::{Map, Value, json};
 use std::path::{Path, PathBuf};
@@ -211,7 +211,8 @@ struct Params {
     build_samples: u64,
     build_warmup: u64,
     seed: u64,
-    scratch: PathBuf,
+    /// The bench's own folder in the scratch folder, and the folders making it makes.
+    scratch: Resolved,
     recorded: Map<String, Value>,
 }
 
@@ -234,17 +235,27 @@ impl Params {
     }
 }
 
-/// The run folder in the scratch folder, removed when dropped, whatever the end of the run.
-struct RunFolder(PathBuf);
+/// The run folder in the bench's folder, removed when dropped, whatever the end of the run;
+/// then the bench's folder when nothing else is left there, and the folders that making it
+/// made, while they are empty.
+struct RunFolder {
+    run: PathBuf,
+    bench: Resolved,
+}
 
 impl Drop for RunFolder {
     fn drop(&mut self) {
-        if let Err(e) = std::fs::remove_dir_all(&self.0) {
+        if let Err(e) = std::fs::remove_dir_all(&self.run)
+            && e.kind() != std::io::ErrorKind::NotFound
+        {
             eprintln!(
                 "prep-reglages-formats: could not remove {}: {e}",
-                bench_runner::hide_personal(&self.0.display().to_string())
+                bench_runner::hide_personal(&self.run.display().to_string())
             );
         }
+        // The bench's own folder, when nothing else is left in it.
+        let _ = std::fs::remove_dir(&self.bench.folder);
+        self.bench.remove_made();
     }
 }
 
@@ -288,10 +299,10 @@ const SCRATCH_SETTING: &str = "T3DD_PREP_REGLAGES_FORMATS_SCRATCH";
 /// it (bench/shared, `resolved`): refused with a `..` after a folder not made yet, or inside the
 /// repository. The bench's folder is the one compared, the one the bench makes and works in:
 /// a link of that name in the scratch folder could lead into the repository.
-fn bench_folder(root: &Path, given: &Path) -> Result<PathBuf, Stop> {
+fn bench_folder(root: &Path, given: &Path) -> Result<Resolved, Stop> {
     let own = resolved(&given.join(SCRATCH_FOLDER))
         .map_err(|e| Stop::Usage(format!("{SCRATCH_SETTING}: {e}")))?;
-    if in_repository(root, &own) {
+    if in_repository(root, &own.folder) {
         return Err(Stop::Usage(format!(
             "{SCRATCH_SETTING} must be outside the repository, not {}",
             given.display()
@@ -643,7 +654,7 @@ impl PrepReglagesFormats {
     fn run_folder(&self) -> Result<&Path, Stop> {
         self.run_folder
             .as_ref()
-            .map(|f| f.0.as_path())
+            .map(|f| f.run.as_path())
             .ok_or_else(|| Stop::Failed("no run folder".into()))
     }
 
@@ -878,7 +889,7 @@ impl Bench for PrepReglagesFormats {
             "build_samples": p.build_samples,
             "build_warmup": p.build_warmup,
             "seed": p.seed,
-            "scratch": bench_runner::hide_personal(&p.scratch.display().to_string()),
+            "scratch": bench_runner::hide_personal(&p.scratch.folder.display().to_string()),
             "build_environment": p.recorded,
         });
         self.params = Some(p);
@@ -890,14 +901,19 @@ impl Bench for PrepReglagesFormats {
         let p = self.params()?;
         // The bench's folder in the scratch folder: its run folder, marked, removed at the end
         // whatever happens; the run folders an interrupted run left, removed first.
-        let own = p.scratch.clone();
-        std::fs::create_dir_all(&own).map_err(failed_at(&own))?;
-        let removed = remove_left_runs(&own)?;
+        let bench = p.scratch.clone();
+        let own = bench.folder.clone();
         let folder = own.join(format!("{RUN_PREFIX}{}", std::process::id()));
+        // Kept before anything is made, so that the folders made are removed at the end even if
+        // a step below fails.
+        self.run_folder = Some(RunFolder {
+            run: folder.clone(),
+            bench,
+        });
+        std::fs::create_dir_all(&own).map_err(failed_at(&own))?;
+        self.removed_left_runs = remove_left_runs(&own)?;
         std::fs::create_dir_all(&folder).map_err(failed_at(&folder))?;
-        self.removed_left_runs = removed;
         let marker = folder.join(RUN_MARKER);
-        self.run_folder = Some(RunFolder(folder));
         std::fs::write(&marker, "").map_err(failed_at(&marker))?;
 
         let work = root.join(WORK);
@@ -1267,7 +1283,7 @@ mod tests {
         assert!(made.is_ok(), "{made:?}");
         assert!(through_a_link);
         assert_eq!(
-            elsewhere.ok(),
+            elsewhere.ok().map(|r| r.folder),
             canonical_base
                 .ok()
                 .map(|b| b.join("other").join(SCRATCH_FOLDER))
