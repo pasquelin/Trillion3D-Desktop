@@ -60,7 +60,8 @@
 mod summary;
 
 use bench_runner::{
-    Bench, Context, Stop, command_line, output_of, setting_text, text_in, whole_setting,
+    Bench, Context, Stop, command_line, in_repository, output_of, resolved, setting_text, text_in,
+    whole_setting,
 };
 use serde_json::{Map, Value, json};
 use std::path::{Path, PathBuf};
@@ -412,7 +413,8 @@ fn read_params(root: &Path, trial: bool) -> Result<Params, Stop> {
 }
 
 /// The bench's own folder under the folder the setting `name` gives (by default, the system's
-/// temporary folder), placed by [`nearest_existing`]; refused inside the repository.
+/// temporary folder), placed as the system will resolve it (bench/shared, [`resolved`]); refused inside the
+/// repository, or with a `..` after a folder not made yet.
 fn bench_folder(root: &Path, name: &str) -> Result<PathBuf, Stop> {
     let given = match setting_text(name)? {
         Some(path) => PathBuf::from(path),
@@ -425,37 +427,15 @@ fn bench_folder(root: &Path, name: &str) -> Result<PathBuf, Stop> {
             .map_err(|e| Stop::Failed(e.to_string()))?
             .join(given)
     };
-    let placed = nearest_existing(&absolute.join(BENCH_FOLDER));
-    let canonical_root = root.canonicalize().unwrap_or_else(|_| root.to_path_buf());
-    if placed.starts_with(&canonical_root) {
+    let placed =
+        resolved(&absolute.join(BENCH_FOLDER)).map_err(|e| Stop::Usage(format!("{name}: {e}")))?;
+    if in_repository(root, &placed) {
         return Err(Stop::Usage(format!(
             "{name} must be outside the repository, not {}",
             absolute.display()
         )));
     }
     Ok(placed)
-}
-
-/// The canonical form of the deepest existing folder of `path`, with the rest appended: a
-/// folder not made yet is compared with the repository as it will be.
-fn nearest_existing(path: &Path) -> PathBuf {
-    let mut existing = path.to_path_buf();
-    let mut rest = Vec::new();
-    while !existing.exists() {
-        match (
-            existing.file_name().map(ToOwned::to_owned),
-            existing.parent(),
-        ) {
-            (Some(name), Some(parent)) => {
-                rest.push(name);
-                existing = parent.to_path_buf();
-            }
-            _ => break,
-        }
-    }
-    let mut out = existing.canonicalize().unwrap_or(existing);
-    out.extend(rest.iter().rev());
-    out
 }
 
 /// The environment of the builds: refused when it would change a build, recorded otherwise.
@@ -1515,7 +1495,20 @@ mod tests {
     #[test]
     fn a_folder_not_made_yet_is_placed() {
         let here = std::env::temp_dir().canonicalize().unwrap_or_default();
-        let deep = nearest_existing(&std::env::temp_dir().join("not-made/yet"));
-        assert_eq!(deep, here.join("not-made/yet"));
+        let deep = resolved(&std::env::temp_dir().join("not-made/yet"));
+        assert_eq!(deep, Ok(here.join("not-made/yet")));
+        // The way round the repository's guard through a folder not made yet is refused.
+        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+        let round = std::env::temp_dir()
+            .join("not-made")
+            .join("../".repeat(std::env::temp_dir().components().count()))
+            .join(
+                root.canonicalize()
+                    .unwrap_or_default()
+                    .strip_prefix("/")
+                    .unwrap_or(Path::new("")),
+            )
+            .join("x");
+        assert!(resolved(&round).is_err(), "{}", round.display());
     }
 }

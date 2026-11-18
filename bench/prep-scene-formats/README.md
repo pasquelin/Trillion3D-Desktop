@@ -357,8 +357,8 @@ Variables d'environnement, lues avant tout build ; un réglage incompris arrête
 | `T3DD_PREP_SCENE_FORMATS_DURABLE_BYTES` | `65536,1048576` | tailles de fichier de Q-SC6 |
 | `T3DD_PREP_SCENE_FORMATS_DURABLE_SAMPLES` | 11 / 2 | échantillons par configuration de Q-SC6 ; au moins 10 pour une mesure |
 | `T3DD_PREP_SCENE_FORMATS_DURABLE_WARMUP_ROUNDS` | 1 | tours non chronométrés de Q-SC6 |
-| `T3DD_PREP_SCENE_FORMATS_SCRATCH` | le dossier temporaire du système | dossier sous lequel le banc écrit, dans un dossier à lui (`t3dd-prep-scene-formats/`) ; hors du dépôt ; peut être un disque en mémoire |
-| `T3DD_PREP_SCENE_FORMATS_DURABLE_DIR` | le dossier temporaire du système | la même chose pour les enregistrements de Q-SC6, qui chronomètrent le disque : à garder sur le volume de la machine ; hors du dépôt |
+| `T3DD_PREP_SCENE_FORMATS_SCRATCH` | le dossier temporaire du système | dossier sous lequel le banc écrit, dans un dossier à lui (`t3dd-prep-scene-formats/`) ; hors du dépôt, refusé s'il porte un `..` après un dossier qui n'existe pas encore (garde commun de `bench/shared`, `resolved` et `in_repository` : voir sa fiche) ; le banc travaille dans le chemin résolu ; peut être un disque en mémoire |
+| `T3DD_PREP_SCENE_FORMATS_DURABLE_DIR` | le dossier temporaire du système | la même chose pour les enregistrements de Q-SC6, qui chronomètrent le disque : à garder sur le volume de la machine ; hors du dépôt, avec le même garde |
 | `T3DD_PREP_SCENE_FORMATS_TIME` | `/usr/bin/time` | programme qui relève la mémoire de pointe (`-l`) |
 | `T3DD_PREP_SCENE_FORMATS_GIT` | `git` | le git de Q-SC5 |
 

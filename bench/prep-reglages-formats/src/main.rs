@@ -46,7 +46,8 @@
 mod summary;
 
 use bench_runner::{
-    Bench, Context, Stop, command_line, output_of, setting_text, text_in, whole_setting,
+    Bench, Context, Stop, command_line, in_repository, output_of, resolved, setting_text, text_in,
+    whole_setting,
 };
 use serde_json::{Map, Value, json};
 use std::path::{Path, PathBuf};
@@ -275,42 +276,6 @@ fn mode_setting(
     whole_setting(name, if trial { in_trial } else { measure }, least)
 }
 
-/// The folder `path` names once its missing folders are made, as the system will resolve it:
-/// component by component from the root, an existing one canonical (its links followed), a
-/// missing one appended as it is, `..` the parent of what is resolved so far, `.` nothing. What
-/// is resolved so far is canonical or ends in folders not made yet, none of them a link: its
-/// parent is the one the system takes, also after a missing folder (`missing/..`, where the
-/// lexical form alone would leave the repository's guard behind).
-fn resolved(path: &Path) -> PathBuf {
-    use std::path::Component;
-    let mut out = PathBuf::new();
-    for component in path.components() {
-        match component {
-            Component::Prefix(_) | Component::RootDir => out.push(component),
-            Component::CurDir => {}
-            Component::ParentDir => {
-                out.pop();
-            }
-            Component::Normal(name) => {
-                out.push(name);
-                if out.exists()
-                    && let Ok(canonical) = out.canonicalize()
-                {
-                    out = canonical;
-                }
-            }
-        }
-    }
-    out
-}
-
-/// Whether `scratch`, an absolute path, is in the repository at `root`, or will be once its
-/// missing folders are made.
-fn in_repository(root: &Path, scratch: &Path) -> bool {
-    let canonical_root = root.canonicalize().unwrap_or_else(|_| resolved(root));
-    resolved(scratch).starts_with(canonical_root)
-}
-
 fn read_params(root: &Path, trial: bool) -> Result<Params, Stop> {
     let name = "T3DD_PREP_REGLAGES_FORMATS_FLAT_SIZES";
     let text = setting_text(name)?.unwrap_or_else(|| "100,1000,10000".into());
@@ -354,7 +319,11 @@ fn read_params(root: &Path, trial: bool) -> Result<Params, Stop> {
             .map_err(|e| Stop::Failed(e.to_string()))?
             .join(scratch)
     };
-    if in_repository(root, &absolute) {
+    // Compared with the repository as the system will resolve it, and kept so (bench/shared,
+    // `resolved`): `..` after a folder not made yet is refused.
+    let placed = resolved(&absolute)
+        .map_err(|e| Stop::Usage(format!("T3DD_PREP_REGLAGES_FORMATS_SCRATCH: {e}")))?;
+    if in_repository(root, &placed) {
         return Err(Stop::Usage(format!(
             "T3DD_PREP_REGLAGES_FORMATS_SCRATCH must be outside the repository, not {}",
             absolute.display()
@@ -380,7 +349,7 @@ fn read_params(root: &Path, trial: bool) -> Result<Params, Stop> {
         )?,
         build_warmup: mode_setting("T3DD_PREP_REGLAGES_FORMATS_BUILD_WARMUP", trial, 5, 0, 0)?,
         seed: whole_setting("T3DD_PREP_REGLAGES_FORMATS_SEED", 20_261_117, 0)?,
-        scratch: absolute,
+        scratch: placed,
         recorded: build_environment()?,
     })
 }
@@ -1239,40 +1208,6 @@ mod tests {
         };
         assert!(!lock("work/Cargo.lock").is_empty());
         assert_eq!(lock("work-kdl-span/Cargo.lock"), lock("work/Cargo.lock"));
-    }
-
-    #[test]
-    fn a_scratch_folder_is_compared_with_the_repository_as_the_system_resolves_it() {
-        let base = std::env::temp_dir().join(format!(
-            "{SCRATCH_FOLDER}-test-resolve-{}",
-            std::process::id()
-        ));
-        let (repo, outside) = (base.join("repo"), base.join("outside"));
-        let link = base.join("link");
-        let made = std::fs::create_dir_all(&repo)
-            .and_then(|()| std::fs::create_dir_all(&outside))
-            .and_then(|()| std::os::unix::fs::symlink(&repo, &link));
-        let cases: Vec<(PathBuf, bool)> = vec![
-            // `..` after a missing folder: the system goes back up through it.
-            (outside.join("missing/../../repo/x"), true),
-            (outside.join("missing/more/../../../repo"), true),
-            (outside.join("missing/../x"), false),
-            (repo.join("../outside/x"), false),
-            (repo.join("./a/missing/../b"), true),
-            (repo.clone(), true),
-            // A link is followed before its `..`, as the system does.
-            (link.join("x"), true),
-            (link.join("../outside/x"), false),
-            (link.join("missing/../../outside"), false),
-        ];
-        let found: Vec<(PathBuf, bool)> = cases
-            .iter()
-            .map(|(path, _)| (path.clone(), in_repository(&repo, path)))
-            .collect();
-        let _ = std::fs::remove_dir_all(&base);
-        assert!(made.is_ok(), "{made:?}");
-        assert_eq!(found, cases);
-        assert_eq!(resolved(Path::new("/../a/./b/..")), PathBuf::from("/a"));
     }
 
     #[test]

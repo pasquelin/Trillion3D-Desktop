@@ -1114,6 +1114,79 @@ pub fn hide_personal(text: &str) -> String {
     hidden
 }
 
+/// The folder `path`, an absolute path, names once its missing folders are made, as the system
+/// will resolve it: component by component from the root, an existing folder in its canonical
+/// form (its links followed), a missing one appended as it is, `..` the parent of what is
+/// resolved so far, `.` nothing. Refused: a `..` after a missing folder, since making the path
+/// would make that folder on the way and leave it behind (`<a>/new/../b` makes `<a>/new`); so
+/// the folders made are always the last components of what this gives.
+pub fn resolved(path: &Path) -> Result<PathBuf, String> {
+    let mut out = PathBuf::new();
+    let mut missing = false;
+    for component in path.components() {
+        match component {
+            Component::Prefix(_) | Component::RootDir => out.push(component),
+            Component::CurDir => {}
+            Component::ParentDir if missing => {
+                return Err(format!(
+                    "{}: `..` after a folder not made yet, {}",
+                    path.display(),
+                    out.display()
+                ));
+            }
+            // What is resolved so far is canonical: its parent is the system's.
+            Component::ParentDir => {
+                out.pop();
+            }
+            Component::Normal(name) => {
+                out.push(name);
+                if missing {
+                    continue;
+                }
+                match out.canonicalize() {
+                    Ok(canonical) => out = canonical,
+                    Err(_) => missing = true,
+                }
+            }
+        }
+    }
+    Ok(out)
+}
+
+/// Whether `resolved`, given by [`resolved`], is in the repository at `root` or will be once its
+/// missing folders are made: its canonical form starts with the root's, or one of the existing
+/// folders it goes through is the root's own folder, compared by identity (device and inode), so
+/// that two names of one folder count as one (on macOS, `/System/Volumes/Data/Users` is the
+/// folder `/Users`, and a canonical form keeps either name).
+pub fn in_repository(root: &Path, resolved: &Path) -> bool {
+    let canonical_root = root.canonicalize().unwrap_or_else(|_| root.to_path_buf());
+    if resolved.starts_with(&canonical_root) {
+        return true;
+    }
+    let Some(of_root) = identity(root) else {
+        return false;
+    };
+    // The folders made are the last components (`resolved` refuses `..` after a missing one):
+    // every existing ancestor is a folder the path goes through.
+    resolved
+        .ancestors()
+        .filter_map(identity)
+        .any(|of| of == of_root)
+}
+
+/// The device and inode of an existing folder.
+#[cfg(unix)]
+fn identity(path: &Path) -> Option<(u64, u64)> {
+    use std::os::unix::fs::MetadataExt as _;
+    fs::metadata(path).ok().map(|m| (m.dev(), m.ino()))
+}
+
+/// No identity outside Unix: the canonical form alone is compared.
+#[cfg(not(unix))]
+fn identity(_path: &Path) -> Option<(u64, u64)> {
+    None
+}
+
 /// The list `name` as a Rust source declares it (`const NAME: [&str; N] = ["A", OTHER];`), each
 /// item a string or the name of a `const OTHER: &str` of the same source; `None` when it is not
 /// found so. For the tests that keep a list of a bench together with its twin elsewhere in the
@@ -1154,6 +1227,79 @@ fn declared<'a>(source: &'a str, name: &str) -> Option<&'a str> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Where a scratch setting `path` lands against the repository at `repo`: `None` refused,
+    /// `Some(true)` inside, `Some(false)` outside.
+    fn placed(repo: &Path, path: &Path) -> Option<bool> {
+        resolved(path).ok().map(|r| in_repository(repo, &r))
+    }
+
+    #[test]
+    fn a_scratch_folder_is_compared_with_the_repository_as_the_system_resolves_it() {
+        let base =
+            env::temp_dir().join(format!("bench-runner-test-resolve-{}", std::process::id()));
+        let (repo, outside) = (base.join("repo"), base.join("outside"));
+        let link = base.join("link");
+        let made = fs::create_dir_all(&repo)
+            .and_then(|()| fs::create_dir_all(&outside))
+            .and_then(|()| std::os::unix::fs::symlink(&repo, &link));
+        let cases: Vec<(PathBuf, Option<bool>)> = vec![
+            // `..` after a folder not made yet: refused, whether it would land in the
+            // repository, outside it, or leave a folder made on the way in it.
+            (outside.join("missing/../../repo/x"), None),
+            (outside.join("missing/more/../../../repo"), None),
+            (outside.join("missing/../x"), None),
+            (repo.join("new/../../outside"), None),
+            (link.join("missing/../../outside"), None),
+            // `..` after existing folders only.
+            (repo.join("../outside/x"), Some(false)),
+            (repo.join("./a/b"), Some(true)),
+            (outside.join("../repo/x"), Some(true)),
+            (repo.clone(), Some(true)),
+            (outside.join("x/y"), Some(false)),
+            // A link is followed before its `..`, as the system does.
+            (link.join("x"), Some(true)),
+            (link.join("../outside/x"), Some(false)),
+        ];
+        let found: Vec<(PathBuf, Option<bool>)> = cases
+            .iter()
+            .map(|(path, _)| (path.clone(), placed(&repo, path)))
+            .collect();
+        let back = resolved(&base.join("./repo/.."));
+        let canonical_base = base.canonicalize();
+        let _ = fs::remove_dir_all(&base);
+        assert!(made.is_ok(), "{made:?}");
+        assert_eq!(found, cases);
+        assert_eq!(back.ok(), canonical_base.ok());
+    }
+
+    #[test]
+    fn a_second_name_of_the_repository_is_the_repository() {
+        // On macOS, `/System/Volumes/Data` holds the folders of the data volume under a second
+        // name, which a canonical form keeps; read on this machine, never written here.
+        let Ok(root) = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../..")
+            .canonicalize()
+        else {
+            return;
+        };
+        let data = Path::new("/System/Volumes/Data");
+        let Ok(relative) = root.strip_prefix("/") else {
+            return;
+        };
+        let second = data.join(relative);
+        if identity(&second).is_none() || identity(&second) != identity(&root) {
+            // Not on a machine with that second name.
+            return;
+        }
+        let inside = resolved(&second.join("not-made-yet"));
+        assert!(
+            inside.as_ref().is_ok_and(|p| !p.starts_with(&root)),
+            "{inside:?}"
+        );
+        assert!(inside.is_ok_and(|p| in_repository(&root, &p)));
+        assert!(resolved(&data.join("not-made-yet")).is_ok_and(|p| !in_repository(&root, &p)));
+    }
 
     #[test]
     fn lists_are_read_from_a_source() {

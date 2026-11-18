@@ -15,6 +15,31 @@ sont admis jusqu'à leur portage). Une bibliothèque, pas un banc : elle ne mesu
 
 Exemple complet : `bench/prep-maths/src/main.rs`.
 
+## Le dossier de travail hors du dépôt
+
+Un banc qui écrit hors du dépôt (des builds, des fichiers de mesure) prend son dossier d'un
+réglage et le passe par deux fonctions d'ici, la seule source de ce garde :
+
+- `resolved(chemin)` donne le dossier tel que le système le résoudra une fois ses dossiers
+  manquants créés : composant par composant depuis la racine, un dossier existant sous sa
+  forme canonique (liens suivis), un dossier manquant ajouté tel quel, `..` le parent de ce
+  qui est déjà résolu. Elle **refuse un `..` qui suit un dossier manquant** : créer le chemin
+  créerait ce dossier en passant et l'y laisserait (`<dépôt>/nouveau/../../dehors` laisserait
+  `nouveau` vide dans le dépôt ; `<dehors>/manquant/../../<dépôt>` arriverait dans le dépôt).
+  Les dossiers créés sont donc toujours les derniers composants du chemin rendu, que le banc
+  garde comme son dossier.
+- `in_repository(racine, résolu)` dit si ce chemin est dans le dépôt : sa forme canonique
+  commence par celle de la racine, **ou** l'un des dossiers existants qu'il traverse est le
+  dossier de la racine, comparé par son identité (périphérique et numéro d'inode, sans
+  `unsafe`). Une forme canonique ne ramène pas les deux noms d'un même dossier que macOS
+  donne au volume des données (`/System/Volumes/Data/Users/…` est `/Users/…`) ; l'identité,
+  si. Hors Unix, seule la forme canonique est comparée.
+
+Les tests tiennent les cas d'un dossier manquant suivi de `..`, d'un lien, et, sur une
+machine qui a ce second nom, le dépôt atteint par `/System/Volumes/Data` (lu à l'exécution,
+aucun chemin de machine écrit dans le dépôt). `prep-reglages-formats` et `prep-scene-formats`
+s'en servent.
+
 ## Ce qu'elle fait, dans l'ordre
 
 1. Lit la ligne de commande (`--trial`, `--output <fichier>` ; `--output` sans fichier est

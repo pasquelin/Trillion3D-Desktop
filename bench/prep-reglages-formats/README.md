@@ -321,10 +321,10 @@ ce ne sont pas des réglages du banc. L'architecte lit ces chiffres avec la règ
   fiche de `prep-maths`).
 - **Fichiers.** La commande crée `t3dd-prep-reglages-formats/run-<pid>` dans le dossier de
   travail (`T3DD_PREP_REGLAGES_FORMATS_SCRATCH`, par défaut le dossier temporaire du système ;
-  refusé s'il est dans le dépôt, ou s'il y sera une fois ses dossiers manquants créés : le
-  chemin est résolu comme le système le résoudra, composant par composant, un dossier
-  existant sous sa forme canonique (liens suivis), un `..` qui suit un dossier manquant
-  remontant par lui — `<dehors>/manquant/../../<dépôt>` est refusé ; un test le tient), marqué par un fichier `.prep-reglages-formats-run` : la copie
+  refusé s'il est dans le dépôt ou s'il y sera une fois ses dossiers manquants créés, et
+  refusé s'il porte un `..` après un dossier qui n'existe pas encore, par le garde commun de
+  `bench/shared` (`resolved`, `in_repository` : voir sa fiche, « Le dossier de travail hors du
+  dépôt ») ; le banc travaille dans le chemin résolu), marqué par un fichier `.prep-reglages-formats-run` : la copie
   du programme minimal, ses dossiers de build, et C3 dans les quatre formats. Elle l'efface à
   la fin, quelle que soit la fin du programme (en erreur comprise) ; un dossier `run-*` laissé
   par un lancement tué est effacé au lancement suivant (`removed_left_runs`), **seulement
