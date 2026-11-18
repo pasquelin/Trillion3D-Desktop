@@ -1,12 +1,13 @@
 # Demande de bancs préparatoires — design `ecs.md` (P1)
 
-Auteur : l'architecte de `docs/design/ecs.md`, le 2026-11-17 ; version à jour de la relecture de conformité du design (quatrième version : DEC-105, tranches suivies, découpage laissé à l'ordonnanceur, somme de flottants par arbre aligné, Q-ECS11). Ce fichier se lit seul ; il sera versé à `docs/plan/P1-bancs-preparatoires/ecs.md`. Pour l'agent de mesures
+Auteur : l'architecte de `docs/design/ecs.md`, le 2026-11-17 ; version à jour de la relecture de conformité du design (quatrième version : DEC-105, tranches suivies, découpage laissé à l'ordonnanceur, somme de flottants par arbre aligné, Q-ECS11) ; puis, le 2026-11-18, la toolchain 1.100.0 (DEC-118) et la mesure avec les réponses de l'auteur (dernière section). Ce fichier se lit seul ; il est versé ici, dans `docs/plan/P1-bancs-preparatoires/ecs.md`. Pour l'agent de mesures
 (rôle `mesures`, modèle `opus` pour écrire le banc). Règles : `docs/regles/03-techniques-de-pointe.md`
 (« Mesurer avant la porte »), `docs/regles/05-criteres-chiffres.md`, `bench/README.md`,
 `docs/gabarits/banc.md`. Les contraintes communes sont **celles de la demande de `core.md`**
 (`docs/plan/P1-bancs-preparatoires/core.md`, section « Contraintes communes ») : aucune logique du moteur,
 aucun `unsafe` dans le code du banc, aucun nom venu du moteur de référence ; profil `release` du workspace,
-sans instrumentation, niveau de CPU `apple-m2` ; mesure lancée dès que le banc est prêt,
+sans instrumentation, niveau de CPU `apple-m2`, toolchain Rust 1.100.0 (DEC-118, celle du
+dépôt) ; mesure lancée dès que le banc est prêt,
 même si la machine travaille à côté (DEC-103), avec les conditions de la machine relevées
 avant et après et dites dans la fiche ; médiane d'au moins 10
 échantillons, écart interquartile publié, écart lisible seulement au-delà de deux fois le
@@ -32,7 +33,7 @@ Un banc : `bench/prep-ecs/`, six parties.
 |-----------|---------|---------|----------|
 | `bevy_ecs` | 0.20.1 | `default-features = false`, `features = ["std"]` ; `+ "multi_threaded"` pour A7 seulement | tables par archétype, colonnes qui grandissent par réallocation (`storage/blob_array.rs`) ; versions de changement par ligne sur 32 bits et, depuis 0.20, un résumé par colonne (`#[component(summary_tick)]`) ; son parcours parallèle passe par son propre réservoir de threads (`ComputeTaskPool`) : le banc le dit dans la fiche |
 | `hecs` | 0.11.2 | `default-features = false`, `features = ["std"]` | tables par archétype, colonnes contiguës qui grandissent par copie (`archetype.rs`, `grow_exact`) ; requêtes concurrentes sur `&World` par emprunts atomiques ; pas de détection de changement intégrée (`ChangeTracker` compare des copies et exige `&mut World`) ; parcours par lots (`iter_batched`) |
-| témoin T1 « colonnes par type, en blocs, Rust sûr » | écrit dans le banc, `#![forbid(unsafe_code)]` | — | **boucle de référence** au sens de la demande de `core.md` : un magasin par type de composant (`Vec` de colonnes, une par archétype), chaque colonne faite de blocs `Vec<T>` de capacité fixe ; déplacement d'une ligne entre deux colonnes par `<[T]>::get_disjoint_mut` ; accès typé par `dyn Any` (conversion d'un objet de trait vers `dyn Any`, stable depuis Rust 1.86) ; une colonne de marques de version par ligne (`u32`, décalage depuis une époque par bloc) activable ; parallélisme par `std::thread::scope` sur des plages de blocs. L'architecte a compilé et testé cette forme dans un essai hors du dépôt (8 tests, toolchain 1.99.1, édition 2024, `unsafe_code = "forbid"`) ; l'agent l'écrit à neuf, au plus court |
+| témoin T1 « colonnes par type, en blocs, Rust sûr » | écrit dans le banc, `#![forbid(unsafe_code)]` | — | **boucle de référence** au sens de la demande de `core.md` : un magasin par type de composant (`Vec` de colonnes, une par archétype), chaque colonne faite de blocs `Vec<T>` de capacité fixe ; déplacement d'une ligne entre deux colonnes par `<[T]>::get_disjoint_mut` ; accès typé par `dyn Any` (conversion d'un objet de trait vers `dyn Any`, stable depuis Rust 1.86) ; une colonne de marques de version par ligne (`u32`, décalage depuis une époque par bloc) activable ; parallélisme par `std::thread::scope` sur des plages de blocs. L'architecte a compilé et testé cette forme dans un essai hors du dépôt (8 tests, toolchain 1.99.1 à la date de l'essai, avant DEC-118, édition 2024, `unsafe_code = "forbid"`) ; l'agent l'écrit à neuf, au plus court, et le banc se construit en Rust 1.100.0 (DEC-118) |
 | témoin T1-B « le même, blocs derrière des emprunts vérifiés à l'exécution » | écrit dans le banc ; `atomic_refcell` 0.1.14 (Apache-2.0 OR MIT, aucune dépendance) | — | la forme retenue par le design (§3.9, forme B, alignée sur `ordonnanceur.md`) : magasins derrière `AtomicRefCell`, pris en partagé par chaque tâche ; chaque bloc derrière son `AtomicRefCell`, pris en exclusif (écrit) ou en partagé (lu) ; tâches `'static` sur des threads **persistants** (créés une fois, nourris par une file), monde partagé par un seul `Arc` ; l'architecte a compilé et testé cette forme (essai B, 3 tests) |
 | témoin T0 « un `Vec<T>` par type, un seul archétype » | écrit dans le banc | — | borne haute du parcours : aucune table, aucun bloc |
 | `flecs_ecs` | 0.2.2 | défaut | **pour information seulement**, et seulement si sa construction ne demande rien hors de Cargo (bibliothèque C compilée par son script de build) ; sinon l'écarter et le dire |
@@ -160,3 +161,35 @@ Pour chaque question `Q-ECS…`, la réponse que donne la règle, avec les chiff
 écart interquartile, N, threads, archétypes) et le chemin du résultat JSON. Le design
 `docs/design/ecs.md` porte chaque choix marqué `[à mesurer : banc préparatoire prep-ecs,
 Q-ECS…]` et dit, en une phrase, la règle de chaque question (son §12, « Choix décidés par un banc préparatoire ») ; il y reporte les réponses, par amendement, avant la porte.
+
+## Mesure et réponses de l'auteur de la demande (2026-11-18)
+
+**Mesuré** : `bench/resultats/P1/prep-ecs.json` (fiche `bench/prep-ecs/README.md`), commit
+`4979a19`, Rust 1.100.0, MacBook Pro M2 Max, le 2026-11-18, **machine pas au repos** (charge des
+autres programmes de 629 % à la lecture qui a lancé la mesure, 549 % au relevé d'avant, 376 à 1 127 % après les 69 premiers lancements, 166 % après la partie D, 167 % à la fin ; lancé
+avec `T3DD_BENCH_ALLOW_COMPILERS=1 T3DD_BENCH_WAIT_LIMIT_SECONDS=0`, DEC-103). Les réponses des
+règles, avec leurs chiffres, sont dans `docs/design/ecs.md` §12, « Résultats de `prep-ecs` ».
+
+**Les deux questions que la fiche pose à l'auteur de la demande**, tranchées avec les chiffres :
+
+1. **Le verdict de Q-ECS1 en A7 garde-t-il le coût de la pose de la classe dans les threads de
+   scope ?** Oui, il la garde, comme la règle le veut (« chaque thread qui calcule »). La question
+   ne change aucun verdict : la pose seule (`scope-empty` moins `scope-empty-unposed`) est dans le
+   bruit aux dix points (−1,5 à +15 µs par passe, EIQ de 19 à 81 µs là où des threads sont créés),
+   et la seule ligne A7 hors des 10 % au-delà du bruit est à un thread, où aucun thread n'est créé.
+   Le coût de **création** des threads (31 à 115 µs par passe), que l'ordonnanceur du design ne
+   paie pas, reste publié à côté de chaque ligne, avec la forme B sur workers persistants.
+2. **Q-ECS5, une référence commune** (le même ordonnanceur sur un worker au plus grand lot
+   minimal) plutôt qu'une référence par lot : **retenue**, c'est la lecture voulue : avec une
+   référence par lot, le coût propre des petits lots se retrouve des deux côtés du rapport et
+   s'efface, alors que c'est lui que la règle doit voir. L'autre lecture, publiée à côté, donne ici
+   les mêmes nombres (8 blocs à 16 Kio, 1 bloc à 256 Kio).
+
+**Lectures de règle restées au mainteneur** (questions 6 et 7 de `ecs.md` §13) : le tour
+d'optimisation du témoin et la seconde mesure avant la bascule de DEC-114 (lecture (c) de
+Q-ECS1) ; et, pour Q-ECS2, Q-ECS3 (1), Q-ECS4 (à 1 %) et Q-ECS10, toutes dans le bruit, la
+lecture « le défaut écrit reste, et se remesure ». **Second tour, si la question 6 le retient** :
+le témoin T1 optimisé sur les pistes que nomme `ecs.md` §12 (lecture par handle par une table
+préparée, blocs plus grands ou rangés côte à côte, création par lots et blocs vidés gardés
+jusqu'à `trim`), puis A1 à A5, A7 et B1 remesurés (B2, E et Q-ECS10 aussi si la fraction change),
+sur une machine aussi calme que possible ; mêmes règles, mêmes seuils.

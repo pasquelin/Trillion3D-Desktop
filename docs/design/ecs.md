@@ -4,7 +4,7 @@
 |---|---|
 | **Chantier** | P1 |
 | **Statut** | SOUMIS |
-| **Date** | 2026-11-17 (seconde passe : relecture de l'agent qui conduit le chantier, DEC-105, accord avec les brouillons de `ordonnanceur.md`, `frame.md` et `reglages.md` ; puis tour d'accord final entre les sept designs de P1 ; puis corrections de la relecture de conformité (commandes des événements, part de stockage, lots, journal par segments, réglages sans valeur supposée, noms à nous). Les choix marqués `[à mesurer : banc préparatoire prep-ecs, Q-ECS…]` attendent le banc demandé (règles au §12 et dans `docs/plan/P1-bancs-preparatoires/ecs.md`) ; il ne reste aucun point à accorder avec un autre design ; puis les réponses du mainteneur du 2026-11-17 reportées, DEC-108, DEC-114 à DEC-116, §13) |
+| **Date** | 2026-11-17 (seconde passe : relecture de l'agent qui conduit le chantier, DEC-105, accord avec les brouillons de `ordonnanceur.md`, `frame.md` et `reglages.md` ; puis tour d'accord final entre les sept designs de P1 ; puis corrections de la relecture de conformité (commandes des événements, part de stockage, lots, journal par segments, réglages sans valeur supposée, noms à nous). Les choix qui portaient `[à mesurer : banc préparatoire prep-ecs, Q-ECS…]` sont tranchés depuis la mesure du 2026-11-18 (`bench/resultats/P1/prep-ecs.json`, commit `4979a19`, Rust 1.100.0, **machine pas au repos** ; règles au §12 et dans `docs/plan/P1-bancs-preparatoires/ecs.md`, décisions et chiffres au §12, « Résultats de `prep-ecs` ») ; restent marqués le second tour de Q-ECS1, si la question 6 le retient, et les quatre points que le bruit n'a pas permis de trancher (question 7) ; il ne reste aucun point à accorder avec un autre design ; puis les réponses du mainteneur du 2026-11-17 reportées, DEC-108, DEC-114 à DEC-116, §13) |
 | **Specs d'entrée** | `docs/specs/core-modele-objet.md` ; pour D12 : `docs/specs/reseau.md` (flux 6, EX-21 à EX-28), `docs/specs/monde.md` (4.4, EX-19 à EX-26) ; à connaître : `core-boucle-de-frame.md`, `core-taches-threads.md` (6.9, machine de référence) |
 | **Crates concernées** | `t3dd_ecs`, `t3dd_ecs_macros`, `t3dd_reflect`, `t3dd_reflect_macros` |
 | **Designs dont celui-ci dépend** | les six autres designs de P1, dans leur état aux commits : `core.md` `d740c20`, `commandes.md` `1773564`, `frame.md` `d740c20`, `ordonnanceur.md` `d740c20`, `reglages.md` `2b6b613`, `scene.md` `d26ac42` (qui s'appuie sur celui-ci, §3.15) ; les sept designs de P1 sont soumis ensemble, leur accord conduit par l'agent du chantier (tour de clôture) et vérifié par les relectures de conformité |
@@ -74,12 +74,12 @@ l'image : C-11 est sans objet. En P1, ses gains se montrent par les mesures ci-d
 | Ce que le système fait mieux | Par rapport à quel constat de spec | Mesure qui le montrera |
 |------------------------------|-------------------------------------|------------------------|
 | Créer des milliers d'entités par frame sans allocation individuelle, sans verrou et sans recherche de nom : une entité en attente, locale au tampon de la tâche, qui reçoit son handle à l'application, toujours dans le même ordre | `OBJ-F4`, `OBJ-F5`, `OBJ-F6` : verrou global de la table d'objets, ajout sous verrou à trois à cinq index, une allocation de tas par objet | `bench/ecs-structure` (banc annoncé) : 100 000 créations et destructions par pas, 0 allocation du tas en régime établi (C-2), temps publié ; test : création depuis 8 tâches en même temps, aucun verrou |
-| Une population immobile ne coûte rien à ceux qui la lisent : un système dont aucune entrée n'a changé ne tourne pas, pour une lecture par type lu, quel que soit le nombre d'archétypes ; un système qui tourne saute les colonnes, puis les blocs, qui n'ont pas changé ; une boucle vectorisée ne marque que les lignes qu'elle change vraiment | `OBJ-F19` : Mass reparcourt tous les blocs qui correspondent à chaque passage ; `OBJ-F2` : le ramasse-miettes refait tout | `bench/ecs-changement` (banc annoncé) : lecteur de 1 000 000 d'entités, 0 % modifiées, **moins d'1 µs** `[à mesurer : banc préparatoire prep-ecs, Q-ECS4]` ; C-5 côté CPU (`frame.md`) |
+| Une population immobile ne coûte rien à ceux qui la lisent : un système dont aucune entrée n'a changé ne tourne pas, pour une lecture par type lu, quel que soit le nombre d'archétypes ; un système qui tourne saute les colonnes, puis les blocs, qui n'ont pas changé ; une boucle vectorisée ne marque que ce qu'elle change vraiment (la ligne pour les types suivis ligne par ligne, le bloc pour les autres, §3.6) | `OBJ-F19` : Mass reparcourt tous les blocs qui correspondent à chaque passage ; `OBJ-F2` : le ramasse-miettes refait tout | `bench/ecs-changement` (banc annoncé) : lecteur de 1 000 000 d'entités, 0 % modifiées, **moins d'1 µs** ; tenu par le témoin du banc préparatoire (Q-ECS4, §12) : **0,77 ns** par passe pour 1 000 000 d'entités (EIQ 0,49 ns), contre 617 µs pour les lecteurs `Changed<Health>` de `bevy_ecs` et `ChangeTracker` de `hecs`, machine pas au repos ; C-5 côté CPU (`frame.md`) |
 | Les changements de structure différés s'appliquent dans un ordre fixé **sans clé fournie par l'auteur** ; le monde est le même quels que soient le nombre de workers, la taille des blocs et le découpage, trois valeurs qui suivent la machine (DEC-105) ; et leur application se fait **en parallèle par type de composant**, sans allocation | `OBJ-F22` : application en série sur le thread de jeu, une commande allouée par type, en fin de phase. Hors Unreal, la référence la plus récente (Unity Entities) rend l'ordre déterministe seulement si l'auteur fournit une clé de tri, et rejoue sur un seul thread (§8, état de l'art) | test d'invariance : même empreinte avec deux tailles de bloc et à 1, 2, 3, 8, 64 participants ; `bench/ecs-structure` : application de 100 000 changements, temps de 1 à N workers |
 | Aucune pause liée à la taille du monde : ni ramasse-miettes, ni compactage, ni passe périodique sur les marques de changement (`bevy_ecs`, qui marque par ligne, repasse sur toutes ses marques à intervalle, pour leur rebouclage) | `OBJ-F1`, `OBJ-F3` : marquage complet environ une fois par minute ; `OBJ-F21`, CL-19 : compactage budgété à chaque frame | test : sur 10⁷ versions simulées, aucune opération ne touche un bloc qui n'a pas été écrit ; C-6 à partir de P2 |
 | Le parallélisme se déduit des accès déclarés : deux systèmes en conflit ne tournent jamais ensemble (refusé à la construction du graphe, avant toute frame), et un accès non déclaré est refusé à l'exécution sans attendre, au lieu de corrompre une donnée ; aucun contrôle par ligne pendant le parcours (§3.9) | `FRM` (`core-boucle-de-frame`) : frame séquentielle sur le thread de jeu, parallélisme optionnel par fonction ; Mass : graphe d'accès, mais exécution liée au modèle objet (`OBJ-F20`) | C-4 : `bench/ecs-scaling`, efficacité ≥ 80 % à 8 cœurs performance ; essais compilés A et B (§10) |
 | Positions du monde en `f64` partout, sans déplacement d'origine : une position a le même sens sur toutes les machines, sans conversion | `WLD-F9` : déplacement d'origine sur 32 bits qui réécrit toutes les positions visibles, sur le thread de jeu ; flux 6 de `reseau.md` : conversion vers l'origine commune à chaque envoi | test d'exactitude à 2⁴² unités de l'origine ; `prep-maths` M9 pour la conversion relative à la caméra |
-| Une réflexion **statique** : aucune inscription au démarrage, aucun appel virtuel par champ sur le chemin de copie, une seule description pour les commandes, les réglages, la scène, l'éditeur et le réseau | `OBJ-F9`, `OBJ-F10` : chaque propriété est un objet à une trentaine de méthodes virtuelles ; enregistrement de toutes les classes et création de tous les objets par défaut au démarrage | test : aucune allocation ni écriture d'état global avant `main` ; banc annoncé `bench/reflect` ; banc annoncé `bench/macros-expansion` (budget : celui de `serde`, `[à mesurer : banc préparatoire prep-ecs, Q-ECS8]`) |
+| Une réflexion **statique** : aucune inscription au démarrage, aucun appel virtuel par champ sur le chemin de copie, une seule description pour les commandes, les réglages, la scène, l'éditeur et le réseau | `OBJ-F9`, `OBJ-F10` : chaque propriété est un objet à une trentaine de méthodes virtuelles ; enregistrement de toutes les classes et création de tous les objets par défaut au démarrage | test : aucune allocation ni écriture d'état global avant `main` ; banc annoncé `bench/reflect` ; banc annoncé `bench/macros-expansion` (budget : celui de `serde`, mesuré par Q-ECS8, §12 : 11,1 ms par type en build incrémental, profil dev, machine chargée ; `bevy_reflect` en coûte 58,0) |
 
 ## 2. Exigences reprises des specs
 
@@ -122,7 +122,7 @@ l'image : C-11 est sans objet. En P1, ses gains se montrent par les mesures ci-d
 | `Q-9` référence à un asset sans possession | une poignée générationnelle d'asset, `Copy`, dans un champ de composant ; la vie de l'asset est à `assets.md` |
 | `Q-10` données partagées par un groupe, données par bloc | pas de regroupement des blocs par valeur (il fragmente : CL-19). Une valeur partagée est une ressource (une table), désignée par un handle dans un composant. Les données par bloc ne sont pas retenues : ce qu'elles servent (bornes d'un bloc pour l'élimination) se calcule dans la structure du système qui en a besoin (P3) |
 | `Q-11` données éparses ou archétypes plus nombreux | les deux mécanismes, au choix du composant : stockage dense par archétype (défaut) ou magasin par clé, hors archétype, pour ce qui s'ajoute et se retire souvent ou n'existe que sur quelques entités (§3.5) |
-| `Q-12` taille de bloc | une règle, pas un nombre (DEC-105) : `ecs.chunk.target_bytes` = `auto`, une fraction du cache de données de premier niveau des cœurs de frame, lu sur la machine (§3.5) ; 64 Kio sur la machine de référence, 16 Kio sur une machine à cache de 32 Kio ; la fraction se mesure `[à mesurer : banc préparatoire prep-ecs, Q-ECS2]` |
+| `Q-12` taille de bloc | une règle, pas un nombre (DEC-105) : `ecs.chunk.target_bytes` = `auto`, une fraction du cache de données de premier niveau des cœurs de frame, lu sur la machine (§3.5) ; 64 Kio sur la machine de référence, 16 Kio sur une machine à cache de 32 Kio ; la fraction ½ reste, par repli : le banc préparatoire n'a lu aucun écart hors du bruit entre les fractions (Q-ECS2, §12 ; question 7), et la remesure avec le second tour de Q-ECS1 `[à mesurer : second tour de prep-ecs, B1]` |
 | `Q-13` niveaux de détail et cadence variable | au-dessus du socle : `frame.md` (cadence par système) et P6 ; le socle fournit les commutateurs, qui retirent une entité d'un parcours sans la déplacer |
 | `Q-14` hiérarchie de transformations pour des entités légères | dans le socle (§3.12) : table de hiérarchie en ordre de parcours, propagation par arbres sales ou par niveaux selon la part qui bouge |
 | `Q-15` plus petit élément qui porte une identité stable | l'entité (`StableId`) ; un composant se désigne par (identité de l'entité, nom stable du type) ; un champ par (type, nom du champ). Le reste : `scene.md` |
@@ -138,7 +138,7 @@ Défauts de Mass que la spec relève et qui pèsent ici : §7, défauts locaux.
 | `EX-21` réseau dans l'ECS dès le départ ; détection de changement service du monde | §3.13 : la réplication lit les marques de ligne et le journal de structure du monde ; aucun second mécanisme |
 | `EX-22` identité réseau jamais réutilisée dans une session, indépendante de l'emplacement en mémoire ; même identité des deux côtés pour une entité du niveau, sans échange | §3.13 : `NetIdentity` (composant, posé par P9) ; pour une entité venue d'un document, elle dérive de son `StableId`, donc identique sur toutes les machines sans échange |
 | `EX-23` autorité connue par machine, entité et composant | §3.13 : composant `Authority` (propriétaire de l'entité) et dérogations par type de composant, en données |
-| `EX-24` membres répliqués connus du moteur ; aucun changement perdu par oubli | §3.14 : drapeau `replicated` par champ dans la réflexion ; §3.6 : la marque de ligne est posée par l'accès en écriture lui-même, pas par le code de jeu |
+| `EX-24` membres répliqués connus du moteur ; aucun changement perdu par oubli | §3.14 : drapeau `replicated` par champ dans la réflexion ; §3.6 : la marque de ligne est posée par l'accès en écriture lui-même, pas par le code de jeu ; un type `replicated` est suivi ligne par ligne d'office, quel que soit `ecs.change.default_tracking` |
 | `EX-25` chaque destinataire reçoit ce qui a changé depuis ce qu'il a reçu | §3.13 : une version acquittée par destinataire, comparée aux marques de ligne ; le journal de structure garde les créations, destructions, ajouts et retraits sur une fenêtre réglable |
 | `EX-26` ce qui s'applique d'un bloc chez le client | §3.13 : au minimum une entité (ses composants s'appliquent au même point d'application) ; un groupe déclaré d'entités s'applique au même point |
 | `EX-27` précision d'une position répliquée indépendante de la distance à l'origine ; quantification réglable | §3.12 : positions `f64` sans origine mobile ; la quantification est un réglage nommé par champ (§3.14), appliqué par P9 |
@@ -150,7 +150,7 @@ Défauts de Mass que la spec relève et qui pèsent ici : §7, défauts locaux.
 | `Q-2` partage avec la détection de changement de D16 | c'est la même (§3.6) |
 | `Q-4` granularité d'envoi | le composant (une marque de ligne par composant) ; le masque par champ se calcule à l'envoi par P9, seulement sur les lignes marquées |
 | `Q-13` rôles local et distant | données de connexion chez P9 ; le monde ne garde que `Authority` |
-| `Q-16` marquage produit par le stockage contre sondage membre par membre | marquage par le stockage : aucune ligne non marquée n'est comparée ; son coût d'écriture se mesure `[à mesurer : banc préparatoire prep-ecs, Q-ECS3]`, son gain sur le banc annoncé `bench/ecs-changement` |
+| `Q-16` marquage produit par le stockage contre sondage membre par membre | marquage par le stockage : aucune ligne non marquée n'est comparée ; son coût d'écriture est mesuré (Q-ECS3, §12) : la marque par ligne coûte plus de 10 % à l'écriture (au-delà du bruit à 10 % de lignes changées), elle n'est donc pas le défaut de tout type, mais elle l'est **d'office pour tout composant répliqué** (§3.6) ; son gain se mesure sur le banc annoncé `bench/ecs-changement` |
 | `Q-17` historique de versions par connexion ou un seul repère | un seul repère (la dernière version acquittée) suffit pour l'état courant ; l'historique des valeurs pour la compression par écart est à P9 |
 
 Les autres questions de `reseau.md` (transport, pertinence, prédiction, temps, sécurité)
@@ -217,7 +217,11 @@ réseau ont besoin.
 La vitesse du Rust sûr se mesure avant la porte (`prep-ecs`, Q-ECS1), avec une règle écrite.
 Si notre stockage reste plus lent de plus de 10 % sur une opération chaude, le **seul
 rangement des données** est pris à une bibliothèque éprouvée, enfermée derrière nos types ;
-tout le reste de `t3dd_ecs` reste le nôtre (DEC-114, §10).
+tout le reste de `t3dd_ecs` reste le nôtre (DEC-114, §10). **Mesuré** (§12) : notre témoin est
+hors du seuil, au-delà du bruit (lecture par handle, parcours de très grands archétypes) ; la
+bibliothèque serait `hecs`, après un tour d'optimisation du témoin et une seconde mesure si le
+mainteneur le retient (question 6). Les crates et leur graphe ne changent pas : `hecs` n'entrerait
+que dans `t3dd_ecs`.
 
 ### 3.2 Module au choix ou socle (DEC-101)
 
@@ -343,7 +347,7 @@ pub static COMPONENTS: ComponentSet = component_set!(physics: RigidBody, BodyHan
 |--------------------------------------|------|
 | `desc: &'static TypeDesc` | la réflexion du type (§3.14) : nom stable `module.type` (`physics.rigid_body`), version, alias, champs |
 | `storage` | `dense` (défaut : colonne de l'archétype) ou `keyed` (magasin par clé, hors archétype) |
-| `tracking` | `rows` (marque par ligne) ou `chunks` (marque par bloc seulement) ; défaut du réglage `ecs.change.default_tracking` |
+| `tracking` | `rows` (marque par ligne) ou `chunks` (marque par bloc seulement) ; défaut du réglage `ecs.change.default_tracking` (`chunks`, mesuré : Q-ECS3, §3.6) ; `rows` d'office pour un type `replicated` ou `authored` et pour les types spatiaux du monde (§3.12), et `tracking = "chunks"` y est refusé par la dérivation |
 | `toggle` | vrai si le composant a un commutateur (un bit par ligne, §3.5) |
 | `role` | `authored`, `runtime` ou `derived` (§3.2) |
 | `replicated` | voir §3.13 |
@@ -415,7 +419,10 @@ Pourquoi un magasin par type plutôt qu'une table par archétype :
 Ce qu'il coûte : une lecture par handle fait un accès de plus (la table archétype → colonne
 du magasin) ; un déplacement d'entité appelle une méthode par magasin concerné (au lieu
 d'une copie par colonne dans une même table), regroupée par lot au point d'application.
-Les deux se mesurent (`prep-ecs`, A3 à A5).
+Mesuré (`prep-ecs`, A3 à A5, §12, machine pas au repos) : la lecture par handle du témoin coûte
+**2,37 fois** celle de `hecs` à 1 000 000 d'entités (10,26 contre 4,33 ns), au-delà du bruit ; ses
+créations et destructions une par une, 1,7 à 3,3 fois les meilleures des bibliothèques. C'est ce qui
+fait jouer DEC-114 (§10, question 6).
 
 **Les blocs.** `rows_per_chunk` est la plus grande puissance de deux telle que la somme des
 tailles des composants `dense` de l'archétype, fois le nombre de lignes, ne dépasse pas la
@@ -433,8 +440,13 @@ manque (un système qui ne le dit pas), la règle prend la constante nommée `L1
 (32 Kio, table des constantes du §9), le dit au journal et le montre dans `world.status`. Ce
 repli ne change aucun résultat, seulement la vitesse : un cache réel plus petit donne des blocs
 qui débordent un peu du cache, un cache réel plus grand des blocs plus petits que possible. Ce que la
-mesure tranche, c'est la **fraction** (défaut proposé : un demi, `[à mesurer : banc préparatoire
-prep-ecs, Q-ECS2]`), pas un nombre d'octets. Ce que la règle donne :
+mesure tranche, c'est la **fraction**, pas un nombre d'octets. Défaut : **un demi, par repli**. Le
+banc préparatoire (Q-ECS2, §12) a mesuré les fractions 1/8 à 2 du cache lu (128 Kio, donc 16 à
+256 Kio) sur 1 000 000 d'entités : **aucun écart n'y sort du bruit**, sur une machine qui n'était pas
+au repos ; lue sur les médianes, la règle aurait pris 2 (256 Kio), et le parcours sur 64 archétypes
+(A2) baisse à chaque fraction plus grande (0,935 ns par entité à 1/8, 0,696 à ½, 0,555 à 2). Le
+défaut écrit reste donc, et la fraction se remesure avec le second tour de Q-ECS1
+`[à mesurer : second tour de prep-ecs, B1 ; question 7]`. Ce que la règle donne :
 
 | Machine | Cache L1 de données (niveau des workers de frame) | Taille visée (fraction ½) |
 |---------|--------------------------------------------------:|--------------------------:|
@@ -470,8 +482,9 @@ d'archétype ; une requête qui demande le composant **allumé** ignore les lign
 saute en une comparaison les blocs où aucune ne l'est. C'est la forme d'un état qui change
 souvent (« au repos », « visible », « actif »). Basculer un commutateur depuis un système est
 une écriture déclarée sur ce composant (le bit appartient à son magasin) : elle se fait
-pendant le parcours, sans changement différé. **Basculer marque la ligne** (confirmé à
-`frame.md` §3.9, §3.12) : la marque de ligne du composant commutateur passe à la version du
+pendant le parcours, sans changement différé. **Basculer marque la ligne** pour un type suivi par
+ligne, sinon le bloc (confirmé à `frame.md` §3.9, §3.12, pour la ligne) : la marque de ligne du
+composant commutateur (ou, pour un type suivi par bloc, la marque du bloc) passe à la version du
 nœud, avec les versions de son bloc, de sa colonne et de son type, comme toute écriture ; un
 basculement qui ne change rien (allumer une ligne allumée) ne marque rien. Par commande
 (`component.enable`, `component.disable`), c'est la version du nœud de frontière. Un lecteur qui
@@ -497,9 +510,16 @@ détection de changement sont les mêmes que pour un magasin dense.
   dans un composant, les champs restent ensemble (`Position { x, y, z }`). La boucle chaude
   sur les tranches d'un bloc se compile **sans contrôle de bornes et en instructions
   vectorielles NEON** (`fmul.4s`, `fadd.4s`, chargements par paires de registres de 128
-  bits : constaté dans le code machine de l'essai, §10, toolchain 1.99.1, niveau `apple-m1`).
-  Une disposition « champs séparés » pour les positions `f64` se décide par la mesure
-  `[à mesurer : banc préparatoire prep-ecs, Q-ECS7]`.
+  bits : constaté dans le code machine de l'essai, §10, toolchain 1.99.1, niveau `apple-m1` ; et
+  dans celui du banc préparatoire, tranche brute et tranche suivie, relevé sur `c07be57` en Rust
+  1.99.1 à `apple-m2`, pas refait sur le commit mesuré, `bench/prep-ecs/README.md`).
+  **Les positions `f64` restent en une colonne** (`[f64; 3]` par ligne), décidé par la mesure
+  (Q-ECS7, §12) : à 1 048 576 positions, trois colonnes séparées ne gagnent que 1,10 fois sur
+  l'intégration, 1,16 fois sur la distance à un point et rien sur la copie (0,98), loin du seuil de
+  1,3 fois sur deux boucles ; la dérivation de composant n'offre donc pas de disposition « champs
+  séparés ». À 65 536 positions, qui tiennent dans les caches, trois colonnes vont 1,47 et 1,31
+  fois plus vite sur l'intégration et la distance, dans le bruit ; la règle se lit à la grande
+  taille, celle d'un monde peuplé.
 - Le parcours parallèle donne aux workers des **plages contiguës de blocs** : le nœud d'un
   système rend `k` blocs, l'ordonnanceur en fait une seule plage qu'il coupe en deux à la
   demande (`ordonnanceur.md` §3.7). **C'est lui seul qui découpe** ; ce design ne fixe ni
@@ -537,7 +557,7 @@ décision ne doit pas coûter en proportion du nombre d'archétypes quand rien n
 | **type** | version du dernier changement d'un type de composant ou d'une ressource, dans tout le monde (une valeur atomique de 64 bits par magasin, **sur la ligne de cache de son compteur d'emprunt**, que toute tâche qui touche ce type prend déjà) | toute écriture d'une colonne de ce type **qui a vraiment changé au moins une ligne**, au rendu de l'emprunt du magasin (une écriture par tâche et par type, pas par ligne ; une tranche suivie qui n'a rien changé n'écrit rien) | l'étape « plan » d'un système, **en premier** : si aucun type lu n'a bougé depuis sa dernière exécution, il ne tourne pas, sans lire une seule colonne |
 | colonne | version du dernier changement d'une colonne (un archétype, un type) | idem | la même étape, **seulement** pour les types qui ont bougé ; une requête, pour sauter la colonne |
 | bloc | `changed` (dernier changement d'une ligne du bloc), `bulk_changed` (toutes les lignes écrites d'un coup) | la première écriture d'une ligne dans le bloc ; l'écriture d'une tranche entière | une requête filtrée par changement, pour sauter le bloc ; l'extraction, pour sauter un bloc où rien n'a bougé |
-| ligne | décalage de 32 bits depuis l'**époque** du bloc (`u64`) | l'écriture d'une ligne, **quand elle la change vraiment** (ci-dessous) | une requête filtrée par changement ; la réplication ; la scène ; l'extraction |
+| ligne (types suivis par ligne : répliqués, spatiaux, `authored`, déclarés `rows`, ci-dessous) | décalage de 32 bits depuis l'**époque** du bloc (`u64`) | l'écriture d'une ligne, **quand elle la change vraiment** (ci-dessous) | une requête filtrée par changement ; la réplication ; la scène ; l'extraction |
 
 Une ligne a changé depuis `v` si `bulk_changed > v` ou si `époque + décalage > v`. Une **ligne
 ajoutée** reçoit une marque d'ajout dans une seconde colonne de décalages, seulement pour les
@@ -560,8 +580,8 @@ réplication et à la scène. Trois formes d'écriture, et la règle qui choisit
 
 | Forme | Ce qu'elle marque | Coût à l'écriture | Quand |
 |-------|-------------------|-------------------|-------|
-| **tranche suivie** (`write_tracked`, la forme par défaut des tranches) | chaque ligne **dont la valeur a changé** : la boucle compare l'ancienne et la nouvelle valeur et pose la marque par une sélection sans branche (`marque = si différent { version } sinon { marque }`), qui se vectorise | une comparaison et une sélection par ligne, 4 octets de marques lus et écrits ; une écriture du compteur du bloc | toute boucle par tranches, sauf déclaration contraire |
-| **suites allumées** (sous un filtre de commutateur, `Enabled<T>`) | seulement les lignes des suites allumées, chacune en tranche suivie | idem, sur les seules suites ; le parcours des bits saute les mots à zéro | une population où mobiles et immobiles partagent un bloc (le cas ordinaire) |
+| **tranche suivie** (`write_tracked`, la forme par défaut des tranches) | pour un type suivi ligne par ligne, chaque ligne **dont la valeur a changé** : la boucle compare l'ancienne et la nouvelle valeur et pose la marque par une sélection sans branche (`marque = si différent { version } sinon { marque }`), qui se vectorise (constaté dans le code machine du banc préparatoire pour `Position` et pour une pose `f64` avec quaternion, à condition de comparer les champs sans court-circuit et les motifs de bits) ; pour un type suivi par bloc, le bloc, et seulement si une ligne a changé | une comparaison et une sélection par ligne, 4 octets de marques lus et écrits (type suivi par ligne) ; une écriture du compteur du bloc. Mesuré (Q-ECS3, 1 000 000 de lignes, blocs de 64 Kio) : 0,89 à 0,93 ns par ligne, 1,16 à 1,27 fois la tranche brute, dans le bruit | toute boucle par tranches, sauf déclaration contraire |
+| **suites allumées** (sous un filtre de commutateur, `Enabled<T>`) | seulement les lignes des suites allumées, chacune en tranche suivie | idem, sur les seules suites ; le parcours des bits saute les mots à zéro. Mesuré (Q-ECS3, dans son meilleur cas : bits allumés exactement sur les lignes mobiles) : à 1 % de lignes mobiles, 0,157 ns par ligne du monde, 0,17 fois la tranche suivie, au-delà du bruit | une population où mobiles et immobiles partagent un bloc (le cas ordinaire) |
 | tranche brute (`write_all`, déclarée) | tout le bloc, en une écriture (`bulk_changed`) | une écriture par bloc | quand l'auteur sait que toutes les lignes changent (un compteur qui s'incrémente partout) ; jamais par défaut |
 
 **Ce que rend `slices_mut` sous `Enabled<T>`.** Une tranche est contiguë ; des lignes éteintes ne
@@ -576,14 +596,61 @@ lignes éteintes sont sautées.
 la tranche suivie marque 1 % des lignes ; la propagation, l'extraction et la réplication ne
 voient que celles-là (leur coût est en `O(blocs changés + lignes marquées)`). Un corps au repos
 dont la boucle récrit la même valeur n'est pas marqué. Ce que coûte la comparaison à l'écriture
-et ce qu'elle fait gagner en aval, à 1 %, 10 % et 100 % de lignes modifiées, se mesure
-`[à mesurer : banc préparatoire prep-ecs, Q-ECS3]` : la tranche suivie est la forme par défaut si son écrivain coûte au plus 10 % de plus que la tranche brute, ou si écrivain et lecteur aval coûtent moins ensemble (règle complète : `docs/plan/P1-bancs-preparatoires/ecs.md`, résumé au §12).
+et ce qu'elle fait gagner en aval, à 1 %, 10 % et 100 % de lignes modifiées, est **mesuré**
+(Q-ECS3, §12, machine pas au repos). La règle de la demande dit : la tranche suivie est la forme
+par défaut si son écrivain coûte au plus 10 % de plus que la tranche brute, ou si écrivain et
+lecteur aval coûtent moins ensemble à 1 % et à 10 % ; **« sinon, la tranche brute reste la forme
+par défaut »**. Mesuré : son écrivain coûte 1,16 et 1,21 fois la tranche brute, la somme 1,21 et
+1,66 fois ; les médianes manquent les deux conditions, mais **tout est dans le bruit**. Lue à la
+lettre, sur les médianes, la règle donnerait donc la tranche brute par défaut. **Ce design la
+renverse** et garde la tranche suivie par défaut, lecture de l'architecte soumise au mainteneur
+(question 7) : DEC-103 interdit de trancher sur un écart dans le bruit, et la tranche brute par
+défaut marquerait tout bloc touché comme changé, ce qui ferait payer les objets immobiles à tous
+les lecteurs en aval (§11, alternative rejetée) ; or le lecteur aval du banc copiait les lignes
+dans un tampon, ce qui coûte moins que de lire les marques (à 1 %, 0,38 ns par ligne pour la
+tranche brute qui copie tout, 0,48 pour la tranche suivie) : le banc ne mesurait pas ce que la
+tranche suivie fait gagner ; la propagation, l'extraction et la
+réplication font bien plus par ligne qu'une copie, et c'est leur coût que la tranche suivie évite :
+`bench/ecs-changement` le mesurera. À 100 % de lignes changées, la tranche suivie coûte 0,195 ns
+de plus par ligne à l'écriture (1,27 fois, dans le bruit), et écrivain plus lecteur 2,69 fois la
+tranche brute, au-delà du bruit : c'est le cas où l'auteur déclare `write_all`.
+
+**Ce qui est suivi ligne par ligne, et ce qui l'est par bloc** (Q-ECS3, partie 2, et question 3
+du mainteneur, DEC-108). La marque par ligne n'est le défaut que si elle coûte au plus 10 % de plus
+que l'écriture sans marques. Mesuré : l'écriture ligne par ligne coûte 1,74, **3,11** et 2,04 fois
+l'écriture sans marques à 1 %, 10 % et 100 % de lignes changées (au-delà du bruit à 10 % : une
+branche par ligne, imprévisible quand une ligne sur dix change), et la tranche suivie, qui pose
+aussi les marques de ligne, 1,20 à 1,25 fois (dans le bruit). La condition du mainteneur n'est pas
+tenue : **`ecs.change.default_tracking` vaut `chunks`** (réponse (b) de sa question 3). Sont suivis
+**ligne par ligne d'office** :
+
+- tout type déclaré `replicated` (§3.13 : la réplication compare chaque ligne à la version
+  acquittée) ;
+- les types spatiaux du monde (`Placement`, `GlobalPlacement`, `ParentLink`, §3.12), que la
+  propagation et l'extraction suivent ligne par ligne ;
+- tout type de rôle `authored` (§3.2) : ce que la scène écrit dans ses documents (§3.15). Ainsi
+  la sauvegarde et la mise à jour du document en jeu dans l'éditeur ne s'occupent toujours que de
+  l'objet qui a changé, comme la question 3 l'a promis au mainteneur. Ce que cela coûte : 4 octets
+  par ligne et par composant `authored` (pour 1 000 000 d'objets à quatre composants `authored`,
+  16 Mo) ; à l'écriture, rien de plus pour une commande ou l'éditeur, qui écrivent ligne par ligne
+  et peu ; pour un système qui écrit un type `authored` par tranche, le prix de la tranche suivie,
+  1,20 à 1,25 fois l'écriture sans marques (Q-ECS3, dans le bruit). Les données que les systèmes
+  récrivent à chaque pas sont d'ordinaire `runtime` ou `derived`, suivies par bloc ;
+- tout type déclaré `tracking = rows` par son auteur ; c'est ce que `frame.md` doit déclarer pour
+  les types qu'il filtre par `AnyRowsChanged` (§13, « Demandes nées de `prep-ecs` »).
+
+La dérivation **refuse** `tracking = "chunks"` sur un type `replicated`, spatial ou `authored`,
+avec un message qui dit pourquoi (test de compilation refusée, L6). Les autres types n'ont que des
+marques de bloc : 4 octets de moins par ligne, et une écriture qui ne paie aucune marque de ligne ;
+un lecteur filtré voit le bloc changé en entier, ce qui ne coûte qu'à un lecteur qui aurait voulu la
+ligne, et celui-là la déclare.
 
 **Ligne par ligne** (`TrackedMut<T>`), la marque n'est posée que si l'accès en écriture est
 réellement pris (déréférencement mutable) ; `set_if_changed(value)` compare avant d'écrire. Un
-type déclaré `tracking = chunks` n'a pas de colonne de marques (4 octets de moins par ligne) :
-ses lecteurs filtrés voient tout le bloc comme changé, ce qui ne convient qu'à des données que
-personne ne suit en aval.
+type déclaré `tracking = chunks` (le défaut) n'a pas de colonne de marques (4 octets de moins par
+ligne) : l'accès ligne par ligne ne pose que la marque du bloc, ses lecteurs filtrés voient tout
+le bloc comme changé, ce qui ne convient qu'à des données que personne ne suit ligne par ligne en
+aval.
 
 **Pas de passe périodique (D15, D16).** Quand une écriture tombe à plus de 2³² versions de
 l'époque de son bloc, le bloc **se rebase**, une fois, au moment de cette écriture : la nouvelle
@@ -686,8 +753,9 @@ construit.
   §3.7), et l'étape « run » reçoit une plage de blocs. Le monde n'a plus de réglage de
   découpage : `ecs.parallel.min_rows_per_task` et `ecs.parallel.max_tasks_per_worker` de la
   première passe sont retirés. Un bloc de petit archétype compte comme un bloc même s'il est
-  partiel ; le plan peut dire, en plus, le nombre de lignes occupées (§3.9), et la mesure dit
-  si ce poids inégal pèse (`prep-ecs`, partie E, transmise à `ordonnanceur.md`).
+  partiel ; le plan peut dire, en plus, le nombre de lignes occupées (§3.9). La partie E de
+  `prep-ecs` (transmise à `ordonnanceur.md`, §12) n'a lu aucun écart hors du bruit entre lots
+  de 1 à 16 blocs ni entre plages contiguës et blocs entrelacés : rien ne change ici.
 - **Lecture par handle** (`get(entity)`, `get_mut(entity)`) : la table des entités, la table
   archétype → colonne du magasin, le bloc, la ligne (§3.11). Une écriture par handle exige
   un accès en écriture déclaré au type ; elle emprunte le bloc de la ligne, sans attente.
@@ -798,8 +866,21 @@ suivent la machine (DEC-105) — **ne changent pas le monde**. Deux limites, éc
    blocs et finit l'arbre au-dessus, puis additionne les archétypes dans leur ordre. Le résultat
    est le même au bit près pour toute taille de bloc, tout nombre de workers, tout découpage.
    Deux gains de plus : l'erreur d'arrondi croît comme log₂ n au lieu de n (somme par paires) ;
-   et l'addition de voisins se vectorise (instruction d'addition par paires, `faddp`, sur
-   NEON) `[à mesurer : banc préparatoire prep-ecs, Q-ECS11 — coût contre une somme en suite]`.
+   et l'addition de voisins se vectorise. **Mesuré** (Q-ECS11, §12) : le résultat est le même au
+   bit près aux deux tailles de bloc extrêmes (16 et 256 Kio), à 1 et à 8 threads, sur 1 000 000
+   et 4 000 000 de lignes ; écrit **niveau par niveau** (l'addition des voisins de chaque niveau,
+   que le compilateur vectorise par un chargement désentrelacé et une addition verticale, `ld2.4s`
+   puis `fadd.4s` ; l'addition par paires `faddp` n'apparaît pas, pour le même résultat ; code
+   machine relu sur `c07be57` en Rust 1.99.1, pas sur le commit mesuré), il coûte
+   0,115 à 0,137 ns par ligne sur un thread, **0,13 à 0,15 fois** la somme en suite (0,90 à 0,94 ns,
+   qui ne se vectorise pas), au-delà du bruit ; écrit par moitiés récursives, 5,0 ns par ligne, et
+   cette écriture est écartée. Erreur relative à la somme exacte : à 1 000 000 de lignes,
+   2,3·10⁻⁷ pour les paires, contre 2,9·10⁻⁸ et 1,7·10⁻⁷ pour la somme en suite (selon la taille
+   des blocs) : les paires n'y sont **pas** plus justes ; à 4 000 000, 7,5·10⁻⁷ contre 9,0·10⁻⁶
+   et 1,0·10⁻⁵, douze fois mieux, sur une seule série de données. La somme en suite, elle, change
+   avec la taille des blocs. `ReduceInOrder` est donc la somme par paires niveau par niveau : la
+   seule des trois qui ne dépende pas des blocs, et la plus rapide ; pour la justesse, la mesure
+   ne permet de dire que « du même ordre ou mieux », selon la taille.
    Il n'y a plus de taille de paquet à fixer (l'ancienne constante `REDUCTION_ROWS` disparaît).
    Une réduction de flottants écrite à la main dans un `WorkerLocal` de `ordonnanceur.md`
    n'a pas cette garantie et ne doit pas écrire dans le monde : le test d'invariance la trouve.
@@ -1018,7 +1099,7 @@ l'application des changements différés sont **les mêmes** dans les deux :
 | ce que la tâche reçoit | un rang de plage ; elle atteint le monde par la part de stockage (`StorageShare`, ci-dessous) que **son nœud** a prise une fois, à la liaison du graphe — de l'infrastructure, une par monde, pas une donnée de jeu : aucune entité, aucun composant, aucune ressource ne tient un `Arc` (D1) | une vue `&mut` ou `&` de ses magasins, découpée au début de l'étape, dans une portée |
 | ce qui est vérifié, et quand | à la **construction du graphe** : deux systèmes en conflit ne tournent jamais ensemble ; à l'**exécution**, chaque emprunt est contrôlé (un compteur atomique par magasin, un par bloc) et **n'attend jamais** : un emprunt en conflit — qui ne peut venir que d'un défaut de déclaration — rend `task.access_conflict` avec les deux noms. C'est aussi la vérification des accès non déclarés que demande `core-boucle-de-frame.md` (EX-13), dans tous les builds | à la **compilation** (E0499, E0597) |
 | granularité | magasin en lecture partagée pendant les systèmes ; **bloc** en écriture exclusive ou en lecture partagée ; les nœuds de magasin prennent leur magasin en exclusif, puis ses blocs par `get_mut`, sans opération atomique | magasin |
-| coût | deux opérations atomiques par magasin et par tâche, deux par bloc et par colonne touchés ; la ligne du compteur d'un magasin est partagée par les tâches qui touchent ce type : un échange de ligne de cache par tâche, pas par ligne. Moins de 1 % du temps d'un système visé `[à mesurer : banc préparatoire prep-ecs, Q-ECS10]`, puis sur le banc « emprunts » de `ordonnanceur.md` | aucune opération atomique |
+| coût | deux opérations atomiques par magasin et par tâche, deux par bloc et par colonne touchés ; la ligne du compteur d'un magasin est partagée par les tâches qui touchent ce type : un échange de ligne de cache par tâche, pas par ligne. Moins de 1 % du temps d'un système visé ; mesuré par le banc préparatoire (Q-ECS10, §12), **dans le bruit partout**, sur une machine dont le bruit (10 à 50 % du temps de la boucle) est bien plus grand que le seuil : à la taille de bloc retenue (64 Kio), la forme B coûte 1,025 fois le témoin sans cellules sur un thread ; sur 4 000 000 d'entités, les emprunts seuls pèsent au plus 0,6 % de la boucle, de 1 à 8 threads ; sur 1 000 000, de −2,3 à +2,1 %, dans le bruit ; à 16 Kio, 5 à 10 % (médianes). La forme B reste, par repli (question 7), et le seuil se vérifie sur le banc « emprunts » de `ordonnanceur.md` `[à mesurer : bench/ordonnanceur, emprunts]` | aucune opération atomique |
 | ce qu'il faut à l'ordonnanceur | des tâches `'static` (son modèle) et un nœud exclusif : **fournis** (`ordonnanceur.md` §3.7, §3.8) | une portée qui laisse emprunter, sans allocation par tâche : **non offerte en P1** |
 | bibliothèque | `atomic_refcell` 0.1.14 (Apache-2.0 OR MIT, aucune dépendance, dépôt de Mozilla), dont la clé de `[workspace.dependencies]` est écrite par la passe `core-L0b`, une seule fois (`core.md` §14, `P1-lots.md`) | aucune |
 
@@ -1181,13 +1262,13 @@ rien ajouter.
 
 | Opération | Coût, en régime établi | Mémoire touchée | Allocations |
 |-----------|------------------------|-----------------|:---:|
-| parcourir N lignes d'une requête, par tranches suivies | O(N) en séquence + une comparaison et une sélection sans branche par ligne écrite + une comparaison par bloc + un test par archétype créé depuis le dernier parcours | les colonnes demandées et la colonne de marques des colonnes écrites | 0 |
+| parcourir N lignes d'une requête, par tranches suivies | O(N) en séquence + une comparaison et une sélection sans branche par ligne écrite + une comparaison par bloc + un test par archétype créé depuis le dernier parcours | les colonnes demandées et, pour un type suivi par ligne, la colonne de marques des colonnes écrites | 0 |
 | même chose sous `Enabled<T>` | + la lecture des bits du bloc, 64 lignes à la fois ; les blocs éteints ne sont pas lus | + un mot de bits par 64 lignes | 0 |
-| ligne par ligne | une écriture de 4 octets par ligne **réellement** écrite | + la colonne de marques des lignes écrites | 0 |
+| ligne par ligne | une écriture de 4 octets par ligne **réellement** écrite (type suivi par ligne), sinon la seule marque du bloc ; une branche par ligne (mesuré, Q-ECS3 : 1,3 à 2,3 ns par ligne, scalaire) | + la colonne de marques des lignes écrites | 0 |
 | ne parcourir que ce qui a changé | une comparaison par type lu, puis par colonne d'un type qui a bougé, puis par bloc changé, puis par ligne dans les blocs changés | rien dans les blocs inchangés | 0 |
 | décider qu'un système ne tourne pas | **une lecture atomique par type lu**, indépendante du nombre d'archétypes | la ligne de version de chaque type | 0 |
-| lire un composant par handle | table des entités (génération, archétype, ligne) → table archétype → colonne du magasin → bloc → ligne : quatre accès dépendants, dont deux dans des tables petites et chaudes `[à mesurer : banc préparatoire prep-ecs, A3]` | 12 + 4 octets d'en-têtes, puis la donnée | 0 |
-| basculer un commutateur | un bit, le compteur du bloc et la marque de ligne (4 octets), seulement si l'état change | le bloc | 0 |
+| lire un composant par handle | table des entités (génération, archétype, ligne) → table archétype → colonne du magasin → bloc → ligne : quatre accès dépendants, dont deux dans des tables petites et chaudes. Mesuré sur le témoin (A3, §12, ordre mélangé, 64 archétypes, machine pas au repos) : 3,0 ns à 100 000 entités, 10,3 à 1 000 000, 29,8 à 4 000 000, **1,85 à 2,37 fois `hecs`**, au-delà du bruit ; à reprendre au second tour de Q-ECS1 `[à mesurer : second tour de prep-ecs, A3 ; question 6]` | 12 + 4 octets d'en-têtes, puis la donnée | 0 |
+| basculer un commutateur | un bit, le compteur du bloc et, pour un type suivi par ligne, la marque de ligne (4 octets), sinon la seule marque du bloc ; seulement si l'état change | le bloc | 0 |
 | ajouter ou retirer un composant `keyed` | O(1) : une entrée du tableau dense, une entrée de page | la page et la fin du tableau | 0 dans la capacité |
 | enregistrer un changement de structure | un enregistrement de taille fixe (et la valeur dans sa file typée) dans la voie de la tâche | la voie | 0 sous le plus haut niveau |
 | créer une entité | un numéro d'entité en attente, local à la voie + l'enregistrement ; à l'application : un handle pris dans l'ordre, une ligne poussée par colonne de l'archétype | une ligne par colonne | 0 tant qu'un bloc a de la place ou qu'un bloc de réserve existe |
@@ -1207,7 +1288,10 @@ raisons, dans l'ordre de DEC-102 :
    machines, flux 6 de `reseau.md`), aucune dépendance du streaming de cellules (P6) à un
    recentrage (EX-22, EX-25).
 2. **Rapide** : le coût est en mémoire et en bande passante (24 octets au lieu de 12 par
-   position) ; il se publie `[à mesurer : banc préparatoire prep-ecs, Q-ECS7]`. Les boucles
+   position) ; mesuré (Q-ECS7, §12, un thread, 1 048 576 positions en une colonne, machine pas
+   au repos) : 1,67 fois le `f32` pour l'intégration `p += v * dt`, 1,53 fois pour la distance à
+   un point, 1,30 fois pour la copie vers un tampon contigu (à 65 536 positions : 2,38, 1,42 et
+   1,15 fois). Les boucles
    qui veulent du `f32` vectorisé (élimination, rendu) travaillent sur des copies **relatives
    à la caméra**, calculées à l'extraction (`WorldPosition::relative_to` de `core.md`,
    `prep-maths` M9), jamais écrites dans le monde (EX-24).
@@ -1486,7 +1570,7 @@ le nom lu est inconnu, comme pour les champs et les types (EX-25).
 | un nom lisible séparé de l'identité (Q-22) | composant `Name` | §3.3 |
 | la hiérarchie et le placement | `ParentLink`, `HierarchyLinks`, `Placement`, `GlobalPlacement` | §3.12 |
 | charger beaucoup d'entités sans bloquer la frame (EX-31 ; attente 2) | `CreationBatch` : sections par archétype en colonnes détachées, handles réservés en bloc, **groupes jamais coupés** ; appliqué dans un nœud exclusif (frontière ou lot de service) sous un budget en fraction du pas ; un groupe trop gros est appliqué entier et compté | §3.8 |
-| savoir ce qui a changé dans le monde pour mettre le document à jour (jeu dans l'éditeur, enregistrement incrémental) | marques de ligne par composant et journal de structure, par version | §3.6 |
+| savoir ce qui a changé dans le monde pour mettre le document à jour (jeu dans l'éditeur, enregistrement incrémental) | marques de ligne par composant et journal de structure, par version ; un composant de rôle `authored` — tout ce que la scène écrit — est suivi par ligne d'office, quel que soit `ecs.change.default_tracking` (§3.6, Q-ECS3) | §3.6 |
 | savoir ce qui s'enregistre | le rôle de chaque type (`authored` seulement) et le drapeau `saved` de chaque champ | §3.2, §3.14 |
 | remapper les références entre entités à l'enregistrement et au chargement | champs de genre `entity_ref` décrits par la réflexion | §3.14 |
 | vérifier qu'un monde rechargé est le même | empreinte de **contenu** (§3.16) : entités rangées par `StableIdentity`, composants par nom stable, références d'entité remplacées par l'identité stable de leur cible ; la même d'une construction et d'une machine à l'autre | §3.16 |
@@ -1768,7 +1852,8 @@ pub struct StableIdentity(pub StableId);  pub struct Name(pub NameId);
 pub struct Authority { pub owner: MachineId }  pub struct ReplicationGroup(pub u32);
 
 // t3dd_ecs_macros
-// #[derive(Component)] #[component(storage = "keyed", tracking = "chunks", toggle, role = "runtime", replicated)]
+// #[derive(Component)] #[component(storage = "keyed", tracking = "chunks", toggle, role = "runtime")]
+// #[derive(Component)] #[component(role = "authored", replicated)]  // tracked by row; tracking = "chunks" here is refused
 // #[derive(Resource)] #[resource(changes_every_step)], #[derive(Event)], #[derive(SystemNeeds)],
 // component_set!(module: A, B, C), #[system(module = "physics", after = "physics.collide")]
 ```
@@ -1860,7 +1945,7 @@ dépendances du graphe, qui viennent des accès déclarés.
 |--------|-------------|--------|
 | table des entités | blocs de `ecs.entity.block_entries` entrées ; table des blocs réservée au démarrage | 12 octets par entité |
 | colonne d'un composant | blocs `Vec<T>` de `rows_per_chunk` lignes, contigus, un tableau par type (SoA au grain du composant) | `size_of::<T>()` par ligne |
-| marques de ligne | une colonne de `u32` par composant `tracking = rows` (et une de plus pour les types dont on filtre les ajouts) | 4 octets par ligne et par composant |
+| marques de ligne | une colonne de `u32` par composant `tracking = rows` — répliqué, spatial ou déclaré tel ; le défaut est `chunks` (Q-ECS3, §3.6) — (et une de plus pour les types dont on filtre les ajouts) | 4 octets par ligne et par composant suivi par ligne |
 | commutateurs | un bit par ligne et un compteur par bloc | 1 bit par ligne |
 | en-tête de bloc | époque (8), `changed` (8), `bulk_changed` (8), compteur d'emprunt (8, forme B), longueur (4) | 36 octets, 40 avec l'alignement, par bloc et par colonne |
 | versions de type | une valeur atomique de 64 bits par magasin, sur sa ligne de cache | une ligne de cache par type |
@@ -1873,11 +1958,19 @@ dépendances du graphe, qui viennent des accès déclarés.
 **Ce que pèse une entité.** `Position`, `Velocity`, `Health` avec marques par ligne :
 12 (table des entités) + 8 (colonne des handles de l'archétype) + 12 + 12 + 4 (données) +
 3 × 4 (marques) = **60 octets**, plus les en-têtes de bloc divisés par le nombre de lignes.
-Sans marques par ligne : 48. La spec relève qu'une entité du cadre orienté données d'Unreal
+Sans marques par ligne : 48 — c'est désormais le cas par défaut de ces trois types, qui ne sont
+ni répliqués ni spatiaux (§3.6). La spec relève qu'une entité du cadre orienté données d'Unreal
 pèse la somme de ses données plus 8 octets d'identifiant, et qu'un objet de jeu de
 l'éditeur pèse au moins 1 128 octets avant ses composants (relevé en build d'éditeur ; un jeu
 cuit est plus petit d'une quantité non relevée, `[à vérifier]` dans la spec : aucun choix n'en
-dépend). Mesure : `[à mesurer : banc préparatoire prep-ecs, Q-ECS9]`.
+dépend). **Mesuré** (Q-ECS9, A8, 1 000 000 d'entités `Position`, `Velocity`, `Health`, mémoire
+résidente avant et après, dix processus neufs par forme, EIQ sous 0,05 octet ; ces comptes ne
+dépendent pas de la charge de la machine) : témoin T1, avec marques par ligne, **66,1 octets**
+par entité, dont 8 pour la liste des handles que garde le banc, soit environ 58 pour le monde ;
+le témoin ne suit par ligne que `Position` et `Health` (`Velocity` lue seulement,
+`bench/prep-ecs/loops/src/worlds.rs`), donc la prévision comparable est 56 octets (60 moins une
+colonne de marques), plus les en-têtes de bloc et la réserve ; T1-B 66,3 ; `hecs` 52,2 ; `bevy_ecs` 111,3 ; un simple `Vec` par type (T0,
+sans handles) 28,1, la donnée seule.
 
 ### 6.2 Allocateurs et durées de vie
 
@@ -1962,10 +2055,18 @@ l'ordonnanceur est dans son propre budget. Un pas immobile n'est d'ailleurs souv
    (un regroupement passe par `#[derive(SystemNeeds)]`). `bevy_ecs` 0.20.1 en génère jusqu'à
    16 éléments, sur 18 sites (`all_tuples!`, lu dans son source).
 4. Les macros vivent dans leurs crates `*_macros` ; `t3dd_reflect` n'a qu'une dépendance
-   optionnelle (`serde`, sans dérivation), `t3dd_ecs` une seule (`atomic_refcell`).
-5. Budget : celui de `serde` par type `[à mesurer : banc préparatoire prep-ecs, Q-ECS8]`,
-   vérifié par le banc annoncé `bench/macros-expansion` ; une crate feuille de 200 types et
-   50 systèmes doit rester sous C-1 (5 s en incrémental).
+   optionnelle (`serde`, sans dérivation), `t3dd_ecs` une seule (`atomic_refcell`), deux si la
+   bascule de DEC-114 fait entrer `hecs` (question 6), avec la seule option `std`, donc sans son
+   option `macros` (sa dérivation, `hecs-macros`) ni macro procédurale.
+5. Budget : celui de `serde` par type, **mesuré** (Q-ECS8, §12 ; crate de 200 types, profil dev
+   du moteur, médiane de 5 builds) : **11,1 ms par type en build incrémental** (2,31 s, EIQ
+   0,22 s, contre 0,093 s sans dérivation) et 41,6 ms par type à froid, dépendances comprises.
+   Pour comparaison : `facet` 12,2 ms par type en incrémental, `bevy_reflect` 58,0 (5,2 fois
+   `serde`, et une seconde version de `syn`, la 2, plus `unsynn`, dans l'arbre). La machine était
+   très chargée juste avant la partie D (882 %, 166 % juste après) : un temps de compilation y est
+   très sensible, et **le budget se lit donc en rapport à `serde` mesuré dans le même lancement**,
+   pas en millisecondes. Il est vérifié par le banc annoncé `bench/macros-expansion` ; une crate
+   feuille de 200 types et 50 systèmes doit rester sous C-1 (5 s en incrémental).
 
 ## 7. Défauts évités
 
@@ -1984,9 +2085,9 @@ l'ordonnanceur est dans son propre budget. Un pas immobile n'est d'ailleurs souv
 | D11 | non | Sans objet : pas d'éditeur en P1 (P8 sépare le processus de jeu). | — |
 | D12 | oui | Positions `f64` absolues sans origine mobile ; détection de changement unique, lisible par la réplication ; identité réseau dérivée de l'identité stable ; autorité en données ; ordre déterministe (§3.12, §3.13). | test d'exactitude à 2⁴² unités ; test d'invariance (même empreinte `layout` avec deux tailles de bloc et à 1, 2, 3, 8, 64 participants) ; revue de `reseau.md` (P9) contre §3.13 |
 | D13 | oui | Aucune I/O dans le monde ; le chargement en masse s'applique sous budget à la frontière, sans couper une entité. | revue ; test de `CreationBatch` : budget respecté par frontière, monde jamais à moitié rempli |
-| D14 | oui | Quatre petites crates ; `t3dd_reflect` sans dépendance tierce, `t3dd_ecs` avec une seule (`atomic_refcell`, sans dépendance) ; macros linéaires, une seule version de `syn` ; génériques limités (§4). | mesure « socle » de `core.md` ; `bench/macros-expansion` ; C-1 |
+| D14 | oui | Quatre petites crates ; `t3dd_reflect` sans dépendance tierce, `t3dd_ecs` avec une seule (`atomic_refcell`, sans dépendance), deux si la bascule de DEC-114 fait entrer `hecs` (sa chaîne au §10) ; macros linéaires, une seule version de `syn` ; génériques limités (§4). | mesure « socle » de `core.md` ; `bench/macros-expansion` ; C-1 |
 | D15 | oui | Aucune réallocation de colonne entière (croissance par bloc), aucun compactage, aucune passe périodique sur les marques ; application en parallèle ; rien ne bloque. | `bench/ecs-structure` publie le pire temps d'une application qui fait grandir une colonne ; test du rebasage (aucune opération sur un bloc non écrit) |
-| D16 | oui | Systèmes sur changement (une lecture par type lu, quel que soit le nombre d'archétypes), types, colonnes et blocs sautés, écritures suivies qui ne marquent que ce qui change, propagation des seuls arbres modifiés, aucun travail quand rien ne change (§6.5) ; un module éteint n'a ni système ni donnée de travail (§3.2). | `bench/ecs-changement` (0 % modifié : < 1 µs pour 10⁶ entités) ; C-5 côté CPU ; test « module éteint » de `core.md` §12 |
+| D16 | oui | Systèmes sur changement (une lecture par type lu, quel que soit le nombre d'archétypes), types, colonnes et blocs sautés, écritures suivies qui ne marquent que ce qui change (la ligne pour les types suivis par ligne, le bloc pour les autres), propagation des seuls arbres modifiés, aucun travail quand rien ne change (§6.5) ; un module éteint n'a ni système ni donnée de travail (§3.2). | `bench/ecs-changement` (0 % modifié : < 1 µs pour 10⁶ entités ; tenu par le témoin du banc préparatoire, 0,77 ns, Q-ECS4) ; C-5 côté CPU ; test « module éteint » de `core.md` §12 |
 
 Défauts locaux relevés par les specs :
 
@@ -2005,7 +2106,7 @@ Défauts locaux relevés par les specs :
 | `OBJ-F11` références non déclarées invisibles | sans objet : aucune durée de vie ne dépend des références ; une référence périmée se voit à la lecture | test `Stale` |
 | `OBJ-F12` destruction conditionnée aux ressources externes | le monde ne retarde rien ; le propriétaire d'une ressource la rend après les frames en vol (Q-3) | revue de `frame.md` et `gpu.md` |
 | `OBJ-F13` tick par composant | systèmes par requête, réactifs | C-5 |
-| `OBJ-F14` taille d'objet et d'entrée non maîtrisée | 12 octets de table plus les données ; tout le reste est payé par qui le porte | `prep-ecs` Q-ECS9 |
+| `OBJ-F14` taille d'objet et d'entrée non maîtrisée | 12 octets de table plus les données ; tout le reste est payé par qui le porte | `prep-ecs` Q-ECS9 : 66,1 octets par entité de trois composants pour le témoin, liste des handles du banc comprise (§6.1) |
 | `OBJ-F15` délégués à liste dynamique | événements en files, lecteurs par curseur, aucun appel indirect par abonné | test « événements sans allocation » |
 | `OBJ-F16` parallélisme du marquage plafonné | sans objet : aucun marquage | — |
 | `OBJ-F17` étapes séquentielles dans la pause | sans objet | — |
@@ -2018,7 +2119,7 @@ Défauts locaux relevés par les specs :
 | `OBJ-F24` Mass : pas de hiérarchie, de nom, de défauts | `ParentLink`, `HierarchyLinks`, `Name`, défauts par la réflexion, dans le socle | tests de §3.12 |
 | `OBJ-F25` à `OBJ-F37` (document, compositions, identités, annulation, mise en place d'un niveau) | `scene.md` ; ce que le monde fournit pour y répondre : §3.15 | revue de `scene.md` |
 | `NET-F1` réseau posé sur le modèle objet | modèle de données de la réplication dans le monde dès P1 (§3.13) | revue de P9 |
-| `NET-F6` travail refait quand rien ne change | marques de ligne : une ligne non marquée n'est jamais comparée | `bench/ecs-changement` |
+| `NET-F6` travail refait quand rien ne change | marques de ligne, d'office sur tout type répliqué : une ligne non marquée n'est jamais comparée | `bench/ecs-changement` |
 | `NET-F13` références d'objets dépendantes de noms | identité réseau dérivée du `StableId` ou attribuée ; aucun chemin de noms | revue de P9 |
 | `NET-F15` deux identités à garder synchrones, marquage par propriété | une identité réseau par entité et son index, tenus au point d'application ; marquage par ligne posé par l'accès, pas par le code de jeu | revue de P9 |
 | `WLD-F9` recentrage d'origine non intégré | aucune origine mobile | test d'exactitude à 2⁴² |
@@ -2028,7 +2129,7 @@ Défauts locaux relevés par les specs :
 | Technique | Niveau | Appliquée ici ? | Comment | Statut sur la machine de référence |
 |-----------|:---:|:---:|---------|------------------------------------|
 | `T-CPU-1` SoA, alignement, pas de faux partage | MUST | oui | un tableau par type de composant, en blocs ; blocs alloués séparément ; curseurs partagés en `CacheAligned` (128 octets) ; aucun compteur partagé pendant un parcours | mesurable |
-| `T-CPU-2` SIMD sur les boucles chaudes | MUST | oui | les tranches d'un bloc se vectorisent sans contrôle de bornes (constaté sur l'essai, NEON) ; les lots de `t3dd_math` s'appliquent aux tranches ; disposition « champs séparés » selon Q-ECS7 | mesurable (NEON) ; spécifiée seulement (AVX2) |
+| `T-CPU-2` SIMD sur les boucles chaudes | MUST | oui | les tranches d'un bloc se vectorisent sans contrôle de bornes (constaté sur l'essai et dans le code machine du banc préparatoire, NEON : tranche brute, tranche suivie, pose `f64`, somme par paires niveau par niveau ; relu sur `c07be57` en Rust 1.99.1, pas sur le commit mesuré) ; les lots de `t3dd_math` s'appliquent aux tranches ; positions `f64` en une colonne, les trois colonnes ne gagnant pas 1,3 fois (Q-ECS7) ; `ReduceInOrder` vectorisée, 7 fois plus rapide qu'une somme en suite (Q-ECS11) | mesurable (NEON) ; spécifiée seulement (AVX2) |
 | `T-CPU-3` mimalloc, arènas, pools | MUST | oui | blocs de colonnes sur le tas global (mimalloc), vues et tables de travail dans l'arène de tâche, tampons à capacité gardée (`core.md`) | mesurable |
 | `T-CPU-4` ordonnanceur conscient de la topologie | MUST | non ici | `ordonnanceur.md` ; ce design lui donne des plages contiguës de blocs, stables tant que la population ne change pas ; qu'une plage revienne au même worker n'est pas promis sous macOS (§3.5) | adaptée |
 | `T-CPU-5` pas de mutex sur le chemin d'une frame | MUST | oui | aucun verrou dans le monde ; emprunts vérifiés sans attente ; aucune opération partagée pour créer une entité | mesurable |
@@ -2051,7 +2152,7 @@ Recherches du 2026-11-17.
 
 | Technique récente | Source et date | Gain attendu ici | Retenue ? | Mesure qui le justifie ou banc qui le montrera |
 |-------------------|----------------|------------------|:---:|---------------------------------------------------|
-| Marque de changement par colonne en plus de la marque par ligne (« summary tick », `bevy_ecs` 0.20, octobre 2026 : 132 fois plus rapide sur une extraction de maillages selon l'annonce) | https://bevy.org/news/bevy-0-20/ ; source `bevy_ecs` 0.20.1 (`change_detection/params.rs`) | sauter une colonne entière inchangée | **oui, et au-delà** : trois niveaux (colonne, bloc, ligne), sans passe périodique de rebouclage (`bevy_ecs` en garde une, `check_change_ticks`) | `prep-ecs` Q-ECS4 ; `bench/ecs-changement` |
+| Marque de changement par colonne en plus de la marque par ligne (« summary tick », `bevy_ecs` 0.20, octobre 2026 : 132 fois plus rapide sur une extraction de maillages selon l'annonce) | https://bevy.org/news/bevy-0-20/ ; source `bevy_ecs` 0.20.1 (`change_detection/params.rs`) | sauter une colonne entière inchangée | **oui, et au-delà** : trois niveaux (colonne, bloc, ligne), sans passe périodique de rebouclage (`bevy_ecs` en garde une, `check_change_ticks`) | `prep-ecs` Q-ECS4, mesuré : à 0 % de lignes changées, 0,77 ns par passe pour 10⁶ entités, net de l'écrivain vide (bloc chronométré, écrivain vide compris : 4,5 ns pour nous, 6,3 pour le résumé de `bevy_ecs`) ; à 1 %, 1,11 fois le résumé de `bevy_ecs`, dans le bruit ; `bench/ecs-changement` |
 | Composants qui ne fragmentent pas les archétypes, stockage épars au choix du composant, enfants ordonnés (Flecs 4.1 et 4.2, novembre 2026) | https://github.com/SanderMertens/flecs/releases/latest ; https://sourceforge.net/projects/flecs.mirror/files/v4.1.0 | ajouts et retraits fréquents sans déplacement | **oui** : magasin par clé au choix du composant (§3.5) ; ordre des enfants par liens chaînés | `bench/ecs-structure` |
 | Composants activables (un bit par entité, pas de changement de structure ; Unity Entities 1.x) | https://docs.unity3d.com/Packages/com.unity.entities@1.3/manual/components-enableable-intro.html | EX-16 : un état fréquent coûte un bit | **oui** : commutateurs, avec en plus le saut des blocs où aucune ligne n'est allumée | `bench/ecs-structure` |
 | Marque de changement par bloc posée à toute prise en écriture (Unity Entities : « la version change même si la donnée ne change pas ») | https://docs.unity3d.com/Packages/com.unity.entities@1.0/api/Unity.Entities.ArchetypeChunk.DidChange.html | — | **dépassée** : la marque par tranche ne se pose que si l'on choisit l'écriture par tranche ; l'écriture ligne par ligne ne marque que ce qui est écrit | test « lecture à travers `TrackedMut` ne marque rien » |
@@ -2059,7 +2160,7 @@ Recherches du 2026-11-17.
 | Ordre faible entre systèmes, mélange aléatoire de l'ordre des systèmes en conflit pour trouver les dépendances cachées (`bevy_ecs` 0.20) | https://bevy.org/news/bevy-0-20/ | trouver un ordre implicite | **oui** : `tasks.test.shuffle_seed` de `ordonnanceur.md` mélange l'ordre des nœuds prêts et des lots ; le test d'invariance le joue sur dix graines (§12) | — |
 | Conversion d'un objet de trait vers `dyn Any` (« trait upcasting ») et emprunts mutables disjoints dans une tranche (`get_disjoint_mut`), stables depuis Rust 1.86 | https://blog.rust-lang.org/2025/04/03/Rust-1.86.0/ | stockage typé et déplacements entre colonnes **sans `unsafe`** | **oui** : c'est ce qui rend le magasin par type écrivable en Rust sûr | essai compilé (§10) |
 | ECS sans `unsafe` publiés (`secs` 0.1.0 : ensembles épars et cellules à emprunt dynamique, un seul thread) | https://github.com/wick3dr0se/secs ; source `secs` 0.1.0 | — | **non** : ni archétypes, ni parallélisme ; ce design obtient les deux par le partage statique par étape | §10 |
-| Réflexion par descripteurs constants (`facet` 0.46, dérivation sur `unsynn`) | https://github.com/facet-rs/facet | description statique, nombreux formats | **non** comme dépendance (accès par pointeurs typés effacés, version 0.x qui change souvent, « buyer beware » sur sa page) ; **retenue comme idée** : nos descripteurs sont statiques aussi | `prep-ecs` Q-ECS8 (coût de sa dérivation, pour référence) |
+| Réflexion par descripteurs constants (`facet` 0.46, dérivation sur `unsynn`) | https://github.com/facet-rs/facet | description statique, nombreux formats | **non** comme dépendance (accès par pointeurs typés effacés, version 0.x qui change souvent, « buyer beware » sur sa page) ; **retenue comme idée** : nos descripteurs sont statiques aussi | `prep-ecs` Q-ECS8, mesuré : 12,2 ms par type en incrémental, 1,1 fois `serde`, sans `syn` (§6.6) |
 | Entités créées par un tampon différé : provisoires, remplacées par leur vrai handle à l'application (Unity Entities) | https://docs.unity3d.com/Packages/com.unity.entities@1.3/manual/systems-entity-command-buffer-playback.html | handles indépendants des threads | **oui** : `PendingEntity`, remplacée dans l'ordre d'application, références remappées par la réflexion (§3.3) | test d'invariance |
 | Propagation des transformations qui saute les arbres immobiles, désactivée au-delà d'une part d'entités en mouvement (30 %, `bevy_transform` 0.18 ; réglable, activée par défaut en 0.19) | https://docs.rs/crate/bevy_transform/latest/source/src/systems.rs | ne pas payer les arbres immobiles, ni le suivi quand tout bouge | **oui, en deux formes** : arbres sales en ordre de parcours, ou niveaux en parcours des lignes, au seuil mesuré (§3.12) | `bench/ecs-hierarchie` |
 | Transformation globale affine (cisaillement gardé) : `GlobalTransform` sur `Affine3A` (Bevy 0.20.1) ; matrice 4 × 4 et `PostTransformMatrix` pour l'échelle non uniforme (Unity Entities) | https://docs.rs/bevy_transform/latest/bevy_transform/components/struct.GlobalTransform.html ; https://docs.unity3d.com/Packages/com.unity.entities@1.3/manual/transforms-concepts.html | une image juste sous un parent étiré | **oui** : `GlobalPlacement` affine, position en `f64` (§3.12) | test : enfant tourné sous un parent d'échelle (2, 1, 1), comparé au produit des matrices |
@@ -2152,11 +2253,11 @@ une autre machine.
 | Réglage | Type | Défaut, et d'où il vient | Machine | Bornes | Unité | Portée | Prise d'effet | Valeur par niveau de rendu |
 |---------|------|--------------------------|---------|--------|-------|--------|:---:|----------------------------|
 | `ecs.chunk.target_bytes` | entier | la règle de §3.5 : plus grande puissance de deux sous `l1_fraction` × le plus petit cache L1 de données des niveaux qui portent des workers de frame, bornée entre une page et 1 Mio ; 64 Kio sur la machine de référence, 16 Kio avec un cache de 32 Kio | `derived(chunk_target_bytes, reads = ["cpu.levels", "memory.page_bytes"])` | 1 page à 1 Mio | octets | moteur, projet | archétypes créés ensuite | — |
-| `ecs.chunk.l1_fraction` | réel | 0,5, à mesurer (`prep-ecs` Q-ECS2 tranche la fraction, pas un nombre d'octets) | `none` : une part du cache, pas une taille ; elle laisse la place aux autres colonnes et à la pile du système dans **ce** cache, quelle que soit sa taille | 0,125 à 4 | fraction du cache L1 | moteur | archétypes créés ensuite | — |
+| `ecs.chunk.l1_fraction` | réel | 0,5, par repli : `prep-ecs` Q-ECS2 (`bench/resultats/P1/prep-ecs.json`, B1) n'a lu aucun écart hors du bruit entre 1/8 et 2, machine pas au repos ; `to_measure` (second tour de `prep-ecs`, B1 ; question 7) | `none` : une part du cache, pas une taille ; elle laisse la place aux autres colonnes et à la pile du système dans **ce** cache, quelle que soit sa taille | 0,125 à 4 | fraction du cache L1 | moteur | archétypes créés ensuite | — |
 | `ecs.chunk.min_rows` | entier | 64 : un bloc contient au moins un mot entier de 64 bits de commutateurs, que le parcours des suites allumées lit d'un coup (§3.6) ; et l'en-tête de 40 octets y pèse environ 2 % pour des lignes de 32 octets (40 / 2 048), moins de 1 % dès 128 lignes | `none` : un rapport de tailles de format | 1 à 65 536 | lignes | moteur | archétypes créés ensuite | — |
 | `ecs.chunk.max_rows` | entier | 16 384 : au-delà, un bloc d'un archétype aux composants minuscules devient une unité de travail trop grosse pour se partager | `none` : une borne en lignes, que la règle d'octets ci-dessus atteint rarement | 64 à 1 048 576 | lignes | moteur | archétypes créés ensuite | — |
-| `ecs.chunk.spare_per_column` | entier | 1 : une population qui oscille autour d'une frontière de bloc n'alloue rien | `none` : un compte de blocs | 0 à 64 | blocs | moteur, projet | immédiat | — |
-| `ecs.change.default_tracking` | choix : `rows`, `chunks` | `rows`, à mesurer (`prep-ecs` Q-ECS3) | `none` : ce que voient les lecteurs en aval ne dépend pas de la machine | — | — | projet | build (la déclaration d'un type) | — |
+| `ecs.chunk.spare_per_column` | entier | 1 : une population qui oscille autour d'une frontière de bloc n'alloue rien ; les blocs vidés au-delà ne sont rendus qu'à l'étape `trim` (§3.5, §6.2). Le témoin du banc préparatoire, qui les rendait tout de suite, allouait en régime établi (A5 : 235 à 240 allocations par passe de 100 000 créations et destructions ; A4 : 0 à 2 340 par passe selon la taille ; comptes exacts, indépendants de la charge) : c'est ce que la règle de `trim` évite, et ce que vérifie C-2 | `none` : un compte de blocs | 0 à 64 | blocs | moteur, projet | immédiat | — |
+| `ecs.change.default_tracking` | choix : `rows`, `chunks` | `chunks`, `measure: bench/resultats/P1/prep-ecs.json` (Q-ECS3, partie 2 : l'écriture ligne par ligne coûte 3,11 fois l'écriture sans marques à 10 % de lignes changées, au-delà du bruit, pour un seuil de 1,10 ; réponse (b) de la question 3, DEC-108) ; sans effet sur un type `replicated` ou `authored` ni sur les types spatiaux, suivis par ligne d'office (§3.6) | `none` : ce que voient les lecteurs en aval ne dépend pas de la machine | — | — | projet | build (la déclaration d'un type) | — |
 | `ecs.apply.batch_budget_fraction` | réel | 0,125 de la durée nominale du pas que donne `frame.md` (à 120 pas par seconde, le défaut d'un nouveau jeu (DEC-116), environ 1 ms ; à 60, environ 2 ms ; à 240, environ 0,5 ms), à mesurer avec `scene.md` | `none` : une fraction du pas | 0,01 à 1 | fraction du pas | projet, scène | immédiat | — |
 | `ecs.log.max_bytes` | entier | règle : 1/1 024 de la mémoire permise au processus, bornée entre 1 Mio et 256 Mio (16 Mio pour 16 Gio permis, soit un million d'enregistrements) ; la part qu'un historique peut prendre sans peser sur le jeu, et assez pour garder cinq pas du banc `bench/ecs-structure` (200 000 enregistrements, 3,2 Mio par pas) sur une machine de 16 Gio ; le pas en cours n'est jamais coupé (§3.6) | `derived(log_max_bytes, reads = ["memory.allowed_bytes"])` | 1 Mio à 4 Gio | octets | moteur, projet | immédiat | — |
 | `ecs.log.retained_ticks` | entier ou `auto` | `auto` = 2 × `frame.sim.max_backlog_ticks` : un lecteur hors du pas (la scène au lot de service, `world.change.list`) passe au moins une fois par lot, un lot ne joue jamais plus de `max_backlog_ticks` pas, et la marge double couvre un lot en retard ; P9 y ajoutera sa fenêtre d'acquittement. Borné par `ecs.log.max_bytes`. **À 120 pas par seconde** (défaut d'un nouveau jeu, DEC-116), `max_backlog_ticks` = `auto` vaut 16 pas (`frame.md` §9), donc **32 pas retenus** (16 à 60) : la même durée qu'avant, environ 267 ms, en deux fois plus de segments. Effet sur le plafond `ecs.log.max_bytes` : pour un jeu dont les changements de structure suivent le temps (tant de créations par seconde), chaque pas en porte deux fois moins, les octets retenus ne changent pas, et le plafond n'est **pas** atteint plus souvent ; pour un jeu qui en fait autant à chaque pas, les octets retenus doublent et le plafond est atteint **deux fois plus tôt** — c'est le cas de `bench/ecs-structure` (3,2 Mio par pas : 102 Mio pour 32 pas, 51 Mio pour 16, au-dessus des 16 Mio d'une machine de 16 Gio dans les deux cas) ; le plafond retire alors les plus vieux segments, jamais celui du pas en cours (§3.6) | `none` : un nombre de pas, tiré d'un réglage de `frame.md`, pas de la machine | 2 à 65 536 | pas | projet | immédiat | — |
@@ -2242,14 +2343,30 @@ lue ici seulement par sa page de publication.
 **Aucune ne gagne sur la capacité** : la règle de DEC-102 retient la nôtre, sous réserve de
 la vitesse.
 
-**Rapide.** `[à mesurer : banc préparatoire prep-ecs, Q-ECS1]` : notre forme de stockage (un
-témoin en Rust sûr, écrit dans le banc) face à `bevy_ecs` et `hecs`.
+**Rapide.** Notre forme de stockage (le témoin T1, en Rust sûr, écrit dans le banc) face à
+`bevy_ecs` et `hecs` : **mesuré** (Q-ECS1, `bench/resultats/P1/prep-ecs.json`, commit `4979a19`,
+machine pas au repos ; table complète au §12). **T1 ne tient pas le seuil de DEC-114** : il est
+plus lent de plus de 10 % que `hecs`, **au-delà du bruit**, sur 6 des 22 lignes chaudes — la
+lecture par handle (A3) à 100 000, 1 000 000 et 4 000 000 d'entités (1,85, 2,37 et 2,30 fois), le
+parcours d'un et de 64 archétypes (A1, A2) à 4 000 000 (1,64 et 1,78 fois), et le parcours de
+A7 à 4 000 000 sur un thread (1,65 fois) ; 8 autres lignes sont au-delà de 10 % dans le bruit, 8
+à 10 % près. Sur les changements de structure, l'ajout et le retrait (A4) sont à 25 % près
+partout, plus rapides que les bibliothèques à 1 000 000 d'entités ; la création et la destruction
+(A5) sont 1,7 à 3,3 fois plus lentes que les meilleures, au-delà du bruit à deux tailles. Ce que
+le banc dit de la cause, sans le prouver : un simple `Vec` par type (T0) parcourt aussi vite que
+`hecs` à 4 000 000 (0,503 contre 0,490 ns par entité), donc l'écart des parcours tient aux blocs
+du témoin ; la lecture par handle du témoin fait plus d'accès dépendants que la vue préparée de
+`hecs` ; et ses créations et destructions ne suivent pas le design (une par une, blocs vidés rendus
+tout de suite, §12).
 
 - **Décidé (DEC-114)** : notre stockage est retenu s'il est à 10 % près de la meilleure sur
   chaque opération chaude (parcours, lecture par handle, parcours parallèle). Au-delà, **le
   seul stockage est pris à une bibliothèque éprouvée** (ci-dessous). Aucun `unsafe` chez nous
   pour combler l'écart (DEC-086). L'écart ne remonte plus au mainteneur pour ce cas : il a
-  tranché (§13, question 4).
+  tranché (§13, question 4). **C'est le cas mesuré** : DEC-114 s'applique, et la candidate
+  admissible est `hecs` (ci-dessous). Ce qui reste au mainteneur, c'est la lecture (c) : un tour
+  d'optimisation du témoin et une seconde mesure avant la bascule, ou la bascule tout de suite
+  (§13, question 6) `[à mesurer : second tour de prep-ecs, Q-ECS1, si la question 6 le retient]`.
 - **Lecture de l'architecte, à confirmer par le mainteneur** (DEC-114 ne le dit pas) :
   (a) les changements de structure gardent leur seuil de 25 %, et au-delà, la même bascule
   s'applique, parce que le stockage est un seul choix qui ne se coupe pas en deux ;
@@ -2271,10 +2388,18 @@ la réplication et les commandes restent les nôtres, écrits au-dessus de nos t
 
 **Lecture de l'architecte, à confirmer par le mainteneur** (c) : la bascule prend la candidate
 admissible la plus rapide sur l'opération en cause, d'après `prep-ecs`, si elle n'est pas plus
-lente de plus de 10 % que notre témoin sur les autres opérations chaudes. **Lecture de
-l'architecte, à confirmer par le mainteneur** (b) : si aucune candidate admissible ne fait mieux
-que notre témoin optimisé, notre stockage reste ; l'écart est publié au rapport de P1 et
-remesuré à chaque chantier.
+lente de plus de 10 % que notre témoin sur les autres opérations chaudes. **Appliquée à la
+mesure** : `hecs` est la plus rapide des bibliothèques sur chacune des six lignes en cause, dans
+la forme de la bascule (`&World` partagé : `rows-shared`, `view-shared`, `iter-batched-pool`) ou
+sur `&mut World` (`rows`, `view`) ; dans sa seule forme partagée, ses médianes gardent l'avance sur
+chacune, mais pas toujours hors du bruit (A1 à 4 000 000 : 0,518 ns par entité en tranches
+partagées, EIQ 0,311, et 0,573 par lignes partagées, EIQ 0,296, contre 0,805 pour T1, **dans le
+bruit** ; A3 à 1 000 000 : 4,49 contre 10,26, au-delà) ; sur les autres lignes chaudes, sa forme
+partagée est **au plus 5 % plus lente** que T1 (A2 à 10 000 : 0,516 contre 0,492, dans le bruit ;
+A2 à 100 000 : 3 %). La conclusion ne change pas : c'est elle que prendrait la bascule. **Lecture de l'architecte, à confirmer par le mainteneur** (b) : si aucune
+candidate admissible ne fait mieux que notre témoin optimisé, notre stockage reste ; l'écart est
+publié au rapport de P1 et remesuré à chaque chantier. Mesuré : `hecs` fait mieux que le témoin
+tel qu'il est ; (b) ne se lira qu'après le second tour.
 Comme les bancs passent avant la porte (DEC-107), une bascule s'écrit dans ce design avant
 qu'il soit représenté (§10, §12, §14 et la table des réglages : `ecs.chunk.*` ne réglerait
 plus que nos marques) ; ce n'est pas un amendement après validation.
@@ -2302,14 +2427,14 @@ après le changement.
 | drapeaux de réplication, réglage de quantification (P9) | attributs libres possibles, non lus par rien | idem | absent | offert |
 | genres « référence d'entité », « position du monde » pour remapper et vérifier les repères (P1, P6) | absent | absent | absent | offert |
 | aucun `unsafe` chez nous | offert | offert | offert | offert, et aucun chez elle : accès par `match` généré |
-| coût de compilation (D14, C-1) | `syn` 2 en plus de `syn` 3 ; à mesurer | dérivation légère annoncée ; à mesurer | à mesurer | linéaire ; budget = `serde` (§6.6) |
+| coût de compilation (D14, C-1), mesuré (Q-ECS8 : 200 types, profil dev, incrémental par type ; machine chargée) | 58,0 ms ; `syn` 2 en plus de `syn` 3, et `unsynn` ; 39 crates | 12,2 ms ; `unsynn`, aucun `syn` ; 16 crates | `serde` : 11,1 ms ; `syn` 3 ; 8 crates | linéaire ; budget = `serde`, en rapport dans le même lancement (§6.6) |
 | stabilité (réversibilité) | suit les versions du moteur Bevy | 0.x, version candidate 0.50 en cours | stable | à nous |
 
 **Lecture.** Aucune ne porte les versions de type, la réplication, ni les genres dont la scène
 et le monde ont besoin ; `facet` est la plus proche par ses descripteurs constants, mais
 change souvent et accède aux valeurs par pointeurs effacés. **Retenue : la nôtre.** Mesure :
-le coût de compilation des trois, pour fixer le budget de la nôtre `[à mesurer : banc
-préparatoire prep-ecs, Q-ECS8]`. Réversible : les descripteurs sont nos types ; aucune autre
+le coût de compilation des trois, qui fixe le budget de la nôtre (Q-ECS8, §6.6 et §12) : celui de
+`serde`, 11,1 ms par type en incrémental. Réversible : les descripteurs sont nos types ; aucune autre
 crate ne dépend d'une bibliothèque de réflexion.
 
 ### Les trois critères pour l'analyse des macros
@@ -2332,11 +2457,12 @@ Résolu le 2026-11-17 dans un projet d'essai hors du dépôt (toolchain 1.99.1),
 | `quote` | 1.0.47 | défaut | MIT OR Apache-2.0 | `proc-macro2` | admise |
 | `proc-macro2` | 1.0.107 | défaut | MIT OR Apache-2.0 | `unicode-ident` | admise |
 | `atomic_refcell` (`t3dd_ecs`, forme B) | 0.1.14 | défaut | Apache-2.0 OR MIT | aucune | admise ; proposée par `ordonnanceur.md`, qui la pèse sur les trois critères de DEC-102 (son §10) |
+| `hecs` (`t3dd_ecs`, `src/storage/**` seulement, **si la bascule de DEC-114 a lieu**, question 6) | 0.11.2 | `default-features = false`, `std` | MIT OR Apache-2.0 | `hashbrown` 0.17.1 (MIT OR Apache-2.0), `foldhash` 0.2.0 (Zlib), `spin` 0.12.3 (MIT), lus dans le `Cargo.lock` du banc et leurs manifestes ; chaîne contrôlée avec ces options par le banc `prep-ecs` (`cargo-deny` 0.21.0, `deny.toml` du dépôt, `--all-features`, 2026-11-18) : `bans ok, licenses ok, sources ok` | admise ; `unsafe` interne (237 occurrences dans son source, §10, « Frontières non Rust ») : bibliothèque éprouvée, aucun `unsafe` chez nous |
 | `serde` (`t3dd_reflect`, feature `serde`, sans dérivation) | 1.0.229 | `default-features = false`, `std` | MIT OR Apache-2.0 | `serde_core` 1.0.229 (idem) | admise ; déjà dans la stack (`04-stack-imposee.md`) |
 
 Ces dépendances, résolues ensemble le 2026-11-17 (`syn`, `quote`, `proc-macro2`, `serde` sans
 dérivation, `atomic_refcell`) : **licenses ok**. `t3dd_reflect` n'a qu'une dépendance tierce,
-optionnelle (`serde`) ; `t3dd_ecs` n'en a qu'une, `atomic_refcell` (forme B du §3.9) : tout le reste vient du socle (`core.md`) et de la bibliothèque standard. Les candidates du banc
+optionnelle (`serde`) ; `t3dd_ecs` n'en a qu'une, `atomic_refcell` (forme B du §3.9), et deux si la bascule de DEC-114 a lieu (`hecs`, ligne ci-dessus) : tout le reste vient du socle (`core.md`) et de la bibliothèque standard. Les candidates du banc
 (`bevy_ecs` 0.20.1 avec `std` et `multi_threaded`, `hecs` 0.11.2, `glam` 0.34) ont été résolues
 ensemble et contrôlées de même : licenses ok ; elles n'entrent que dans le projet du banc,
 exclu du workspace.
@@ -2402,10 +2528,14 @@ et un monde partagé par une possession partagée — le prix de tâches `'stati
 workers persistants ; dans la forme A, aucune, mais il faudrait une portée que l'ordonnanceur
 n'offre pas ; (f) un conflit d'accès se règle par le graphe avant l'étape, ce qui est de
 toute façon la règle (`07-conventions-rust.md`, « Concurrence ») ; le contrôle à l'exécution
-n'est qu'un filet. La mesure dira si (a) à (c) et (e) pèsent
-`[à mesurer : banc préparatoire prep-ecs, Q-ECS1]` ; si oui, l'issue est celle de DEC-114 :
-le seul stockage pris à une bibliothèque éprouvée, enfermée derrière nos types (ci-dessus,
-« Rapide »), jamais un `unsafe` glissé dans `t3dd_ecs`.
+n'est qu'un filet. La mesure (Q-ECS1, Q-ECS10, §12) dit ce qui pèse : (e), les emprunts de la
+forme B, ne se distinguent pas du bruit (1,025 fois le témoin sans cellules, à 64 Kio) ; (b), la
+lecture par handle, pèse (2,37 fois `hecs` à 1 000 000 d'entités) ; (c), le déplacement par
+magasin, ne pèse pas sur l'ajout et le retrait (A4 à 25 % près, plus rapide à 1 000 000) mais la
+création et la destruction du témoin sont lentes ; et le parcours de très grands archétypes pèse
+aussi, par les blocs. L'issue est celle de DEC-114 : le seul stockage pris à une bibliothèque
+éprouvée, enfermée derrière nos types (ci-dessus, « Rapide »), après le tour d'optimisation si la
+question 6 le retient ; jamais un `unsafe` glissé dans `t3dd_ecs`.
 
 Bibliothèques tierces à `unsafe` interne : à l'exécution, `atomic_refcell` 0.1.14 (15
 occurrences du mot `unsafe` dans son source, une cellule à emprunt dynamique dont le compteur
@@ -2425,13 +2555,17 @@ derniers jours selon le registre, lu le 2026-11-17).
 | Alternative | Pourquoi elle était envisageable | Pourquoi elle est rejetée |
 |-------------|----------------------------------|---------------------------|
 | `bevy_ecs` comme stockage, derrière nos types | la plus complète des bibliothèques Rust ; marques par ligne et par colonne | son parallélisme passe par ses propres threads ou par `UnsafeWorldCell` chez nous ; colonnes réallouées ; passe périodique de rebouclage ; interface qui change à chaque version 0.x ; implémentations sur n-uplets coûteuses à compiler (§10) ; même pour le seul stockage (DEC-114), son accès concurrent demanderait `unsafe` chez nous |
-| `hecs` comme stockage | petit, stable, requêtes concurrentes sur `&World` | conflits détectés à l'exécution (panique en jeu) ; pas de blocs, pas de détection de changement, pas d'ordre fixé des changements différés ; ce qui manque est le cœur de ce design (§10). **Rejetée tant que notre stockage tient le seuil** ; c'est la première candidate pour le seul stockage si DEC-114 le fait basculer (§10) |
+| `hecs` comme stockage | petit, stable, requêtes concurrentes sur `&World` | conflits détectés à l'exécution (panique en jeu) ; pas de blocs, pas de détection de changement, pas d'ordre fixé des changements différés ; ce qui manque est le cœur de ce design (§10). **Rejetée comme ECS entier.** Pour le seul stockage, elle n'est plus rejetée : la mesure (Q-ECS1) met notre témoin hors du seuil de DEC-114, et `hecs` est la candidate que prend la bascule, après le tour d'optimisation si la question 6 le retient (§10, §13) |
 | Flecs par sa liaison Rust | le plus riche (relations, stockage épars, enfants ordonnés) | bibliothèque C (script de build, chaîne C pour WebAssembly), liaison Rust jeune (0.2.2, dernière publication en 2025) ; écart à « tout en Rust » sans chiffre qui le justifie |
 | Tables par archétype (une table, toutes ses colonnes) écrites chez nous | la forme la plus répandue ; un accès de moins par handle | deux systèmes qui écrivent deux colonnes d'une même table demandent des emprunts dynamiques par colonne : `unsafe` ou verrou (§3.5) |
 | Emprunts dynamiques par colonne avec verrous de la bibliothèque standard (`RwLock` par colonne) | Rust sûr, forme connue | un verrou par colonne et par système sur le chemin d'une frame (interdit, `07-conventions-rust.md`) ; conflit découvert pendant le jeu au lieu de la construction du graphe |
 | Ensembles épars seulement (pas d'archétypes) | ajouts et retraits en O(1) | parcours d'une requête à plusieurs types par recherche dans chaque ensemble : pas linéaire en mémoire (EX-5) ; gardés comme option par composant (§3.5) |
 | `shipyard` 0.11.5 (2026-07-10, MIT OR Apache-2.0 : https://docs.rs/crate/shipyard/latest), la bibliothèque publiée la plus proche de la forme retenue : stockage par type de composant, emprunts vérifiés à l'exécution, « workloads » parallèles (option `parallel`) | un stockage par type et un ordonnancement de systèmes déjà écrits | ses magasins sont des **ensembles épars** (la structure d'EnTT) et non des blocs d'archétypes : une requête à plusieurs types parcourt un ensemble et cherche dans les autres (ou demande des groupes déclarés d'avance), pas un parcours linéaire en mémoire (EX-5) ; son parallélisme passe par son propre ordonnanceur de « workloads », pas par celui de `ordonnanceur.md` ; et elle n'a ni versions de type, ni ordre fixé des changements différés indépendant de la machine, ni réflexion unique. Écartée sur le premier critère de DEC-102 (ce qu'elle sait faire), sans banc : l'écart de forme (ensembles épars contre blocs d'archétypes) se lit dans sa documentation |
-| Marques de changement par bloc seulement, posées à toute prise en écriture | une écriture par bloc | la réplication et la scène ont besoin de la ligne ; une lecture qui ne change rien ne doit rien marquer (§8, Unity) |
+| Marques de changement par bloc seulement, posées à toute prise en écriture | une écriture par bloc | la réplication et la scène ont besoin de la ligne : les types répliqués, spatiaux et `authored` la gardent d'office (§3.6) ; une lecture qui ne change rien ne doit rien marquer (§8, Unity). Le suivi par bloc **sans** cette dernière règle — marque posée seulement si une ligne change — est, lui, le défaut des autres types depuis Q-ECS3 |
+| Marques de ligne pour tout type, par défaut (`ecs.change.default_tracking = rows`, le défaut des passes précédentes) | chaque lecteur aval voit la ligne, sans rien déclarer | mesuré (Q-ECS3, partie 2) : l'écriture ligne par ligne coûte 3,11 fois l'écriture sans marques à 10 % de lignes changées, au-delà du bruit, et la tranche suivie 1,20 à 1,25 fois ; la condition de la question 3 du mainteneur (sous 10 %) n'est pas tenue. Retenu : marques de bloc par défaut, marques de ligne d'office sur les types répliqués, spatiaux et `authored`, et sur déclaration (§3.6) |
+| Positions `f64` en trois colonnes séparées (disposition « champs séparés ») | une boucle par coordonnée, vectorisée en entier | mesuré (Q-ECS7) : à 1 048 576 positions, 1,10, 1,16 et 0,98 fois la colonne unique sur les trois boucles, sous le seuil de 1,3 fois ; une disposition de plus dans la dérivation pour rien |
+| Somme par paires écrite par moitiés récursives | l'écriture directe de l'arbre | mesuré (Q-ECS11) : 5,0 ns par ligne, 5,4 à 5,6 fois la somme en suite, quand l'écriture niveau par niveau, au même résultat au bit près, en coûte 0,13 à 0,15 fois |
+| Blocs distribués un à un aux workers (tourniquet) | voisins du cache répartis | mesuré (Q-ECS6) : 0,87 à 1,15 fois les plages contiguës, dans le bruit partout ; les plages contiguës de `ordonnanceur.md` restent |
 | Marques de ligne sur 32 bits et passe périodique de rebouclage | forme simple | coût proportionnel au monde, à intervalle (D15, D16) ; le rebasage par bloc le supprime (§3.6) |
 | Marques de ligne sur 64 bits | aucun rebouclage | 4 octets de plus par ligne et par composant marqué, pour un cas que le rebasage traite sans perte |
 | Versions tirées d'un compteur atomique ou de l'horloge | aucune coordination avec le graphe | dépend de l'ordre des threads : rejeu et réseau non reproductibles |
@@ -2444,7 +2578,7 @@ derniers jours selon le registre, lu le 2026-11-17).
 | Placement précédent gardé dans le monde pour l'interpolation | interpolation sans état chez l'extraction | 56 octets par entité, pour toutes ; l'extraction, qui ne lit que ce qui bouge, le garde mieux (§3.12) |
 | Réserver le handle d'une entité créée par une opération atomique | utilisable tout de suite, comme un vrai handle | l'index obtenu suit l'ordre des threads : le monde change avec le nombre de workers (§3.3, §3.8) ; remplacée par les entités en attente |
 | Clé d'ordre des changements différés par rang de lot ou de worker | plus simple à poser | le découpage en lots et qui prend quel lot suivent la machine et le hasard du vol (§3.8). Le rang de **bloc**, lui, est retenu : l'ordre qu'il donne est celui des archétypes et des lignes, quelle que soit la taille des blocs |
-| Une somme de flottants « bloc par bloc, puis les blocs dans l'ordre » | la forme directe de la sortie rangée par bloc | son résultat change avec la taille des blocs, qui suit la machine (DEC-105) ; l'arbre par paires alignées sur les rangs de ligne donne le même résultat à toute taille (§3.8) |
+| Une somme de flottants « bloc par bloc, puis les blocs dans l'ordre » | la forme directe de la sortie rangée par bloc | son résultat change avec la taille des blocs, qui suit la machine (DEC-105) ; l'arbre par paires alignées sur les rangs de ligne donne le même résultat à toute taille (§3.8). Mesuré (Q-ECS11) : la somme en suite change bien entre 16 et 256 Kio (écart relatif de 2,0·10⁻⁷ à 1 000 000 de lignes, 1,1·10⁻⁶ à 4 000 000), et elle est 7 fois plus lente que l'arbre écrit niveau par niveau, qu'aucun calcul ne gagne à garder |
 | Des paquets de taille fixe pour les réductions (`REDUCTION_ROWS`, première écriture de la seconde passe) | indépendants du bloc | un paquet peut chevaucher deux blocs traités par deux lots ; il faudrait une passe de raccord, et une constante de format de plus ; l'arbre aligné n'a ni l'un ni l'autre |
 | Écriture par tranche qui marque tout le bloc, par défaut | une écriture par bloc | rend « changé » tout bloc où une ligne bouge : la propagation, l'extraction et la réplication paieraient pour les immobiles (§3.6) |
 | Décider qu'un système tourne en lisant une version par colonne | un niveau de moins | coût proportionnel au nombre d'archétypes à chaque pas, même immobile (§3.6) |
@@ -2501,7 +2635,8 @@ derniers jours selon le registre, lu le 2026-11-17).
 Q-ECS1 à Q-ECS11 et règles de décision — est dans `docs/plan/P1-bancs-preparatoires/ecs.md`.
 
 **Choix décidés par un banc préparatoire** (chaque `[à mesurer : banc préparatoire prep-ecs,
-Q-ECS…]` du design renvoie ici ; la règle complète, avec ses charges, est dans la demande) :
+Q-ECS…]` du design renvoyait ici ; la règle complète, avec ses charges, est dans la demande ; ce
+que la mesure a donné est sous la table, « Résultats de `prep-ecs` ») :
 
 | Question | Choix | Règle de décision, en une phrase | Où |
 |----------|-------|----------------------------------|----|
@@ -2516,6 +2651,91 @@ Q-ECS…]` du design renvoie ici ; la règle complète, avec ses charges, est da
 | Q-ECS9 | la mémoire par entité | information : publiée pour les quatre formes, sans seuil | §6.1 |
 | Q-ECS10 | le coût des emprunts vérifiés (forme B) | la forme B reste si elle coûte au plus 1 % du temps de la boucle ; sinon la prise du magasin passe au nœud, une fois par exécution (`FrameTask::finish` de `ordonnanceur.md` rend la part), par amendement | §3.9 |
 | Q-ECS11 | la somme de flottants par paires alignées (`ReduceInOrder`) | elle doit être identique au bit près à toute taille de bloc et à 1 et 8 threads, et reste la forme de `ReduceInOrder` si elle coûte au plus 1,5 fois une somme en suite | §3.8 |
+
+### Résultats de `prep-ecs`, et les décisions qu'ils donnent
+
+**La mesure.** `bench/resultats/P1/prep-ecs.json` (fiche : `bench/prep-ecs/README.md`), partie le
+2026-11-18 à 01 h 56 UTC, commit mesuré `4979a19`, Rust 1.100.0 (DEC-118 ; `rustc` du 2026-11-09,
+LLVM 23.1.5), MacBook Pro M2 Max (8 cœurs performance, 4 efficacité, 96 Gio), macOS 27.0, sur
+secteur, sans alerte thermique (pression thermique nulle à chaque relevé). Profil `release` redit,
+niveau `apple-m2`. 21 échantillons par cas sur trois tours (dix processus neufs par forme en A8,
+cinq builds par option en D) ; médiane et écart interquartile (EIQ) ; le verdict de bruit de
+chaque comparaison est celui que publie le banc (DEC-103 : un écart ne compte que s'il dépasse
+deux fois le plus grand EIQ des deux séries). 18 min 12 s de mesure, plus 3 min 23 s de builds et
+de pause. Cache L1 de données lu : 128 Kio ; page : 16 Kio ; 8 cœurs rapides.
+
+**La machine n'était pas au repos** (`machine_at_rest: false`), et de beaucoup : la charge des
+autres programmes était de 629 % à la lecture qui a lancé la mesure (la raison publiée,
+`not_at_rest_because` ; limite du banc : 400 %) et de 549 % au relevé des conditions d'avant
+(`conditions.before`), entre 376 % et 1 127 % aux relevés faits après chacun des 69 premiers
+lancements, de 882 % juste avant la partie D, de 166 % juste après elle (le 70ᵉ relevé), de 167 % à
+la fin ; la moyenne de charge sur une minute est montée à 41,8 pour 12 cœurs (après le lancement A7
+à 4 threads du deuxième tour). La mesure a été lancée avec
+`T3DD_BENCH_ALLOW_COMPILERS=1 T3DD_BENCH_WAIT_LIMIT_SECONDS=0`, comme DEC-103 le permet ; selon
+l'agent qui l'a lancée, la compilation d'un autre projet tournait au départ (le relevé du banc n'y
+nomme aucun compilateur Rust, mais trois processus `node` et un `tar` entre 95 et 130 % chacun).
+Ce que cela change, dit à côté de chaque chiffre de ce design : les EIQ sont grands (souvent 10 à
+50 % de la médiane dès 1 000 000 d'entités), beaucoup de comparaisons sont « dans le bruit », et ce
+qui se lit sur plusieurs cœurs (A7, E, F à 8 threads) est le plus touché : **l'efficacité à
+8 threads ne dépasse 0,39 pour aucune candidate** (T1 : 0,17 à 1 000 000 d'entités, 0,32 à
+4 000 000), ce qui ne dit rien de C-4. Ne dépendent pas de la charge : les comptes d'allocations,
+la mémoire résidente, l'égalité au bit près, et le code machine.
+
+| Question | Chiffres lus (médiane, EIQ entre parenthèses ; ns par entité sauf mention) | Décision |
+|----------|-----------------------------------------------------------------------------|----------|
+| Q-ECS1, opérations chaudes | 22 lignes (A1, A2, A3 à quatre tailles, A7 à deux tailles et cinq nombres de threads) ; la meilleure bibliothèque est `hecs` sur chacune. **Hors des 10 % au-delà du bruit, 6 lignes** : A3 à 100 000, T1 3,04 (0,28) contre `hecs` 1,65 (0,22), 1,85 fois ; A3 à 1 000 000, 10,26 (2,05) contre 4,33 (1,54), 2,37 fois ; A3 à 4 000 000, 29,8 (6,0) contre 12,9 (3,9), 2,30 fois ; A1 à 4 000 000, 0,805 (0,094) contre 0,490 (0,080), 1,64 fois ; A2 à 4 000 000, 0,893 (0,067) contre 0,503 (0,105), 1,78 fois ; A7 à 4 000 000 sur un thread, 0,811 (0,025) contre 0,491 (0,021), 1,65 fois. Hors des 10 % dans le bruit, 8 lignes (A1 à 100 000 et 1 000 000, A2 à 1 000 000, A3 à 10 000, A7 à 1 000 000 sur 1, 4 et 8 threads, à 4 000 000 sur 2) ; à 10 % près, 8 lignes (A1 et A2 à 10 000, A2 à 100 000, A7 à 1 000 000 sur 2 et 6, à 4 000 000 sur 4, 6 et 8). Pour comparaison : T0, un simple `Vec` par type, 0,503 (0,125) sur A1 à 4 000 000 ; la forme B du design (T1-B, workers persistants) 0,448 (0,372) contre 0,384 (0,108) pour `hecs` à 1 000 000 sur 8 threads, 0,297 contre 0,296 à 4 000 000 | **DEC-114 s'applique** : T1, tel qu'il est, est plus lent de plus de 10 % sur une opération chaude. La candidate admissible est `hecs` (§10, lecture (c) appliquée). L'issue attend la **question 6** (§13) : un tour d'optimisation du témoin et une seconde mesure d'abord (lecture (c)), ou la bascule tout de suite |
+| Q-ECS1, changements de structure (lecture (a), 25 %) | A4, ajouter puis retirer `Mass` à 10 % des entités : à 25 % près aux quatre tailles (57,3 (4,9) ns par changement contre 48,5 (24,2) pour la meilleure, `bevy_ecs` par lot, à 10 000 ; T1 plus rapide à 1 000 000, 83,5 (35,9) contre 130,1 (29,5), au-delà du bruit). A5, créer puis détruire 100 000 entités : hors des 25 % aux quatre tailles ; au-delà du bruit pour la création à 4 000 000 (33,6 (3,6) contre 20,0 (1,7) pour la création par lot de `bevy_ecs`, 1,68 fois) et la destruction à 10 000 (64,2 (13,3) contre 24,5 (2,6) pour `hecs`, 2,62 fois). Le témoin crée une entité à la fois (le design crée par lots, §3.8) et rend tout bloc vidé au-delà du premier (le design les garde jusqu'à `trim`, §3.5) : 235 à 240 allocations par passe en A5, 0 à 2 340 en A4, contre 0 pour `hecs` en A5. En A4, à l'inverse, le tampon de commandes de `hecs` alloue en régime établi : 4 000, 40 000, 400 000 et 1 600 000 allocations par passe aux quatre tailles, plus 1 000 à 400 000 réallocations, soit **4 allocations et 1 réallocation par entité changée** ; `bevy_ecs`, aucune allocation et une réallocation tous les trois passages | si la lecture (a) est confirmée (question 6), la même bascule vaut aussi pour la structure ; le second tour mesure un témoin qui suit le design sur ces deux points |
+| Q-ECS1, A7 : la pose de la classe dans les threads de scope (question de la fiche à l'auteur de la demande) | les formes `scope` créent k − 1 threads et y posent la classe « interactive » à chaque passe ; les formes à réservoir, une fois. La pose seule (`scope-empty` moins `scope-empty-unposed`) est **dans le bruit aux dix points** : aux huit où des threads sont créés (k de 2 à 8), −1,5 à +15 µs par passe, pour des EIQ de 19 à 81 µs ; à k = 1, aucun thread n'est créé. La création des k − 1 threads, elle, coûte 31 à 115 µs par passe | **le verdict garde la pose**, comme le veut la demande (« chaque thread qui calcule ») ; tranché par l'auteur de la demande : la retirer ne change aucune ligne, puisque la seule ligne A7 hors des 10 % au-delà du bruit est à un thread, où aucun thread n'est créé ni posé, et que les autres restent dans le bruit. Le coût de création, que l'ordonnanceur du design ne paie pas (workers créés une fois), est publié à côté (`scope_threads_per_pass`) ; la forme B mesurée sur workers persistants l'est aussi (ligne ci-dessus) |
+| Q-ECS2 | B1, 1 000 000 d'entités, blocs de 1/8, 1/4, 1/2, 1 et 2 fois le cache lu (16 à 256 Kio), puis sans blocs. A1 : 0,495 ; 0,585 ; 0,647 ; 0,570 ; 0,501 ; 0,488. A2 : 0,935 ; 0,841 ; 0,696 ; 0,623 ; 0,555 ; 0,527. A3 : 9,7 ; 10,1 ; 9,8 ; 8,2 ; 8,1 ; 8,6. A4 (ns par changement) : 71,0 ; 70,6 ; 71,1 ; 69,1 ; 73,2 ; 91,5. Lue sur les médianes, la règle donnerait la fraction 2 ; **toutes ses comparaisons sont dans le bruit** | **repli : 0,5** (64 Kio sur la machine de référence), le défaut écrit (lecture de l'architecte, question 7) ; à remesurer avec le second tour de Q-ECS1. B2 a été mesuré à cette taille : rien à refaire |
+| Q-ECS3 | B2, 1 000 000 de lignes, blocs de 64 Kio, à 1 %, 10 % et 100 % de lignes réellement changées, écrivain en ns par ligne : sans marques 0,736 ; 0,742 ; 0,753 ; tranche brute 0,798 ; 0,733 ; 0,733 ; tranche suivie 0,922 ; 0,889 ; 0,928 ; ligne par ligne 1,285 ; 2,306 ; 1,535. (1) tranche suivie ÷ tranche brute, écrivain : 1,16 ; 1,21 (dans le bruit) ; écrivain + lecteur : 1,21 ; 1,66 (dans le bruit). (2) ligne par ligne ÷ sans marques : 1,74 (bruit) ; **3,11 (au-delà du bruit)** ; 2,04 (bruit). (3) à 100 % : la tranche suivie coûte 0,195 ns de plus par ligne (1,27 fois, bruit) ; écrivain + lecteur 2,69 fois la tranche brute, au-delà du bruit. Pose `f64` avec quaternion : tranche suivie 1,04 à 1,12 fois la tranche brute (bruit) ; suites allumées à 1 % : 0,157 ns, 0,17 fois la tranche suivie | (1) la lettre de la règle (« sinon, la tranche brute reste la forme par défaut ») donnerait, sur les médianes, la tranche brute ; tout étant dans le bruit, **le design la renverse et garde la tranche suivie par défaut** (question 7, raison au §3.6) ; (2) **`ecs.change.default_tracking = chunks`**, au-delà du bruit, comme la question 3 du mainteneur le prévoyait (DEC-108) ; marques de ligne d'office pour les composants répliqués, spatiaux et `authored` (§3.6 ; 4 octets par ligne et par composant `authored`) ; (3) publié ici et au §3.6 |
+| Q-ECS4 | A6, 1 000 000 d'entités. À 0 % : lecteur de T1 net de l'écrivain vide **0,77 ns par passe** (EIQ 0,49), au-delà du bruit sous 1 µs (bloc avec l'écrivain vide : 4,5 ns ; résumé par colonne de `bevy_ecs` : 6,3 ns ; `Changed<Health>` et `ChangeTracker` : 617 µs). À 1 % : T1 0,525 (0,282) contre le résumé de `bevy_ecs` 0,472 (0,055), 1,11 fois, **dans le bruit** ; `Changed<Health>` 0,733, `ChangeTracker` 0,754 | 0 % : tenu. 1 % : « au moins aussi bien » n'est pas démenti hors du bruit : **repli, la forme des marques reste** (question 7) |
+| Q-ECS5 (information pour `ordonnanceur.md`) | E, 1 000 000 d'entités, 8 workers persistants, plages contiguës, référence commune (le même ordonnanceur sur un worker au plus grand lot minimal) : à 16 Kio, 8 blocs atteignent 95 % de l'efficacité de 16 blocs (1 : 84 %, 2 : 81 %, 4 : 86 %) ; à 256 Kio, 1 bloc dépasse déjà le plus grand (122 %) ; **tout dans le bruit** | la règle donne 8 blocs à 16 Kio et 1 bloc à 256 Kio, sans écart lisible : `tasks.min_blocks_per_batch` garde son défaut (1). **Référence commune** (question de la fiche à l'auteur de la demande) : retenue, c'est la lecture voulue (le coût propre des petits lots doit compter) ; l'autre lecture, une référence par lot, donne les mêmes nombres (8 et 1) |
+| Q-ECS6 (information pour `ordonnanceur.md`) | blocs entrelacés ÷ plages contiguës : 0,87 à 1,15 selon le lot et la taille de bloc, dans le bruit partout | **plages contiguës** (la règle : sauf entrelacement plus rapide de 5 % hors du bruit) |
+| Q-ECS7 | C, un thread, à 1 048 576 positions, trois colonnes ÷ une colonne `DVec3` : intégration 1,10 fois plus rapide, distance 1,16, copie 0,98 ; aucune boucle à 1,3 fois. Surcoût `f64` ÷ `f32` (une colonne) : 1,67 ; 1,53 ; 1,30 (à 65 536 : 2,38 ; 1,42 ; 1,15) | **une colonne** (`[f64; 3]` par ligne), pas de disposition « champs séparés » (§3.5) ; surcoût publié (§3.12) |
+| Q-ECS8 | D, 200 types, profil dev, médiane de 5 builds. Incrémental : sans dérivation 0,093 s ; `serde` 2,31 s (0,22) ; `facet` 2,54 s (0,19) ; `bevy_reflect` 11,68 s (2,43). À froid : 0,218 ; 8,54 ; 9,53 ; 30,2 s. Par type au-dessus du témoin, incrémental : **11,1 ms** (`serde`), 12,2 (`facet`), 58,0 (`bevy_reflect`). `syn` : une version (3) avec `serde`, deux (2 et 3) et `unsynn` avec `bevy_reflect`, aucune et `unsynn` avec `facet`. Charge : 882 % juste avant la partie D, 166 % juste après | **budget : celui de `serde`**, 11,1 ms par type en incrémental sur cette machine ce jour-là ; vérifié par `bench/macros-expansion` en rapport à `serde` mesuré dans le même lancement (§6.6) |
+| Q-ECS9 | A8, octets résidents par entité de `Position`, `Velocity`, `Health`, 1 000 000 d'entités, liste des handles du banc comprise (8 octets) sauf T0 : T0 28,1 ; T1 66,1 ; T1-B 66,3 ; `hecs` 52,2 ; `bevy_ecs` 111,3 (EIQ sous 0,05) | publié (§6.1) |
+| Q-ECS10 | forme B ÷ T1 sans cellules, A1 sur un thread : 1,04 ; 1,02 ; 0,97 ; 1,03 (10 000 à 4 000 000) ; B1 à 64 Kio : 1,025 ; emprunts seuls ÷ boucle, nets de l'envoi, A7 : au plus 0,6 % à 4 000 000 (1 à 8 threads), −2,3 à +2,1 % à 1 000 000 ; E, nets de l'ordonnancement : 5,0 à 9,8 % à 16 Kio, −7,1 à +3,3 % à 256 Kio. **Tout dans le bruit**, et le bruit dépasse de loin le seuil de 1 % | **repli : la forme B reste** (question 7) ; le seuil de 1 % se vérifie sur le banc « emprunts » de `ordonnanceur.md`, sur une machine calme |
+| Q-ECS11 | F, 1 000 000 et 4 000 000 de lignes : (b) **identique au bit près** dans les quatre configurations et les deux écritures ; un thread, ns par ligne : (a) en suite 0,90 à 0,94 ; (b) niveau par niveau 0,115 à 0,137, **0,13 à 0,15 fois (a)**, au-delà du bruit ; (b) par moitiés récursives 5,0, 5,4 à 5,6 fois (a). Erreur relative à la somme exacte : (a) 2,9·10⁻⁸ et 1,7·10⁻⁷ (1 000 000, deux tailles de bloc), 9,0·10⁻⁶ et 1,0·10⁻⁵ (4 000 000) ; (b) 2,3·10⁻⁷ et 7,5·10⁻⁷. `faddp` n'apparaît pas : `ld2.4s` puis `fadd.4s` (code machine relevé sur `c07be57` en Rust 1.99.1) | **`ReduceInOrder` = (b) niveau par niveau** ; l'écriture par moitiés récursives est écartée (§11) ; erreurs publiées |
+
+**Où une règle ne s'applique pas proprement** (lectures de l'architecte, écrites, au mainteneur
+de les confirmer ; §13, questions 6 et 7) :
+
+- **« Dans le bruit ».** Les règles de Q-ECS2, Q-ECS4 (à 1 %) et Q-ECS10 n'ont pas de repli écrit
+  pour des comparaisons toutes dans le bruit ; celle de Q-ECS3 (1) en a un, « sinon, la tranche
+  brute reste la forme par défaut », qui, appliqué aux médianes, donnerait la tranche brute. DEC-103
+  demande d'appliquer une règle de repli au lieu de trancher sur le chiffre ; ce design lit : **le
+  défaut qu'il écrit déjà reste**, faute d'écart lisible (½ du cache, tranche suivie par défaut,
+  forme des marques, forme B), et chacun de ces points se remesure au second tour. Pour Q-ECS3 (1),
+  c'est **prendre le contre-pied de la lettre** de la règle : le design le fait parce que la tranche
+  brute par défaut ferait payer les objets immobiles en aval (§3.6), et le soumet tel quel au
+  mainteneur (question 7). Lus sur les seules médianes, les quatre basculeraient (fraction 2,
+  tranche brute par défaut, forme des marques revue, prise du magasin au nœud).
+- **Q-ECS1, lecture (c).** DEC-114 ne dit pas si le témoin s'optimise avant la bascule ; ce design
+  le propose, une fois (question 6). Le banc donne une raison de le faire : trois des causes
+  probables tiennent au témoin plutôt qu'au design (ci-dessous).
+- **Q-ECS3 (2)** compare l'écriture ligne par ligne, scalaire, avec une branche par ligne, à
+  l'écriture sans marques, vectorisée : une part de l'écart tient à la branche, pas à la marque.
+  La conclusion ne change pas si on la lit sur la tranche suivie, qui pose aussi les marques de
+  ligne et se vectorise : 1,20 à 1,25 fois l'écriture sans marques, au-dessus de 10 % (dans le
+  bruit). Elle est donc appliquée.
+- **Q-ECS10, « à la taille retenue »** : E n'a mesuré que 16 et 256 Kio ; la règle se lit sur B1 à
+  64 Kio et sur A7, à la taille par défaut.
+
+**Le second tour de Q-ECS1, si la question 6 le retient.** Un agent de mesures optimise le témoin
+T1 dans `bench/prep-ecs/` (code du banc, aucun `unsafe`), sur les pistes que la mesure désigne, qui
+sont des hypothèses : (1) **lecture par handle** : préparer une fois par exécution, pour la requête,
+la table archétype → blocs de la colonne, comme la vue préparée de `hecs`, pour retirer des accès
+dépendants ; (2) **parcours de très grands archétypes** : des blocs plus grands (B1 le suggère, dans
+le bruit), ou les blocs d'une colonne rangés côte à côte dans des allocations de plusieurs blocs,
+découpées en tranches par la bibliothèque standard, pour que la lecture anticipée du processeur ne
+reparte pas à chaque bloc ; (3) **création et destruction** : créer par lots comme le design
+(`CreationBatch`, application groupée par magasin, §3.8) et garder les blocs vidés jusqu'à `trim`
+(§3.5). Puis il remesure A1 à A5, A7 et B1 (et B2, E, Q-ECS10 si la fraction change), et compte
+les allocations de `hecs` appliqué par ses `insert` et `remove` directs, la forme qu'aurait la
+bascule (A4, A5), sur une
+machine aussi calme que possible. Ce qui en sort s'applique sans revenir au mainteneur : au-delà de
+10 % sur une opération chaude (et de 25 % sur un changement de structure, si la lecture (a) est
+confirmée), le seul stockage est `hecs` ; sinon, le nôtre reste.
 
 Tests unitaires : table des entités (entités en attente, blocs, générations),
 archétypes et arêtes, colonnes par blocs (croissance sans déplacement, retrait par échange à
@@ -2555,7 +2775,8 @@ destructions), et les commandes `entity.*`, `component.*`, `world.*`, `system.*`
 ### Réponses du mainteneur (2026-11-17) : ce qui a changé, et où
 
 Réponses aux cinq questions ci-dessous (« Questions pour le mainteneur »), et DEC-116 (cadence
-d'un nouveau jeu). Aucune mesure n'est faite : les `[à mesurer]` attendent toujours `prep-ecs`.
+d'un nouveau jeu). Les résultats de `prep-ecs`, mesurés ensuite (2026-11-18), sont la dernière
+ligne de la table.
 
 | Réponse | Ce qui a changé | Sections touchées |
 |---------|-----------------|-------------------|
@@ -2568,6 +2789,14 @@ d'un nouveau jeu). Aucune mesure n'est faite : les `[à mesurer]` attendent touj
 | `docs/plan/P1-lots.md` §4 (points 2, 7, 9, 13, 18, 19), décisions de l'agent qui conduit le chantier | dépendances nommées par lot (`core-L*`, `ordonnanceur-L3`, `reglages-L1`, `reglages-L4`, `commandes-L1`, `L2`, `core-L7`) ; `ecs-L5` dépend de `commandes-L1` ; `ecs-L8` de `reglages-L4` et de `core-L7`, propriétaire de l'exemple, qui crée la coquille `world_demo/` ; `ecs-L3` déclare dans le manifeste toutes les dépendances de L4 à L8 et dépend de `core-L5` ; clés de `[workspace.dependencies]` écrites par `core-L0` et `core-L0b` seulement (l'inscription I1 par l'agent qui conduit tombe), L2 et L3 attendent `core-L0b` ; renvoi faux aux « `lib.rs` vides du lot L0 de `core.md` » retiré | §14, §3.9 (forme B, bibliothèque), §13 (réponses à `ordonnanceur.md`, point 8) |
 | Lecture de conformité courte, point 9 (crates neuves de P1) | la ligne d'`ecs-L3` dit que les six crates neuves de P1 sont attendues par leur lot ; vérifié : le manifeste n'en nomme que deux, `t3dd_collections` (`core-L4`, par L1) et `t3dd_journal` (`core-L5`, déjà dépendance de L3) | §14 (L3) |
 | DEC-116 : un nouveau jeu avance 120 fois par seconde | exemple du budget de chargement recalculé à 120 ; `ecs.log.retained_ticks` (`auto`) vaut 32 pas à 120 au lieu de 16 à 60, la même durée (environ 267 ms) ; le plafond `ecs.log.max_bytes` n'est pas atteint plus souvent si les changements suivent le temps, deux fois plus tôt s'ils sont les mêmes à chaque pas (`bench/ecs-structure` le dépassait déjà à 60) ; aucune règle ne change (budgets en fraction du pas, rétention en pas) | §9 (`ecs.apply.batch_budget_fraction`, `ecs.log.retained_ticks`, réglages retirés) |
+| **Résultats de `prep-ecs`** (`bench/resultats/P1/prep-ecs.json`, commit `4979a19`, Rust 1.100.0, 2026-11-18, machine pas au repos ; règles de la demande appliquées) | **Q-ECS1** : notre témoin est hors du seuil de DEC-114, au-delà du bruit (lecture par handle 1,85 à 2,37 fois `hecs`, parcours à 4 000 000 d'entités 1,6 à 1,8 fois) : DEC-114 s'applique, `hecs` est la candidate ; le tour d'optimisation et la seconde mesure avant la bascule attendent la question 6 ; la pose de la classe en A7 est gardée dans le verdict (dans le bruit, sans effet) ; **Q-ECS3** : `ecs.change.default_tracking = chunks`, marques de ligne d'office pour les types répliqués, spatiaux et `authored` ; **Q-ECS7** : positions `f64` en une colonne ; **Q-ECS8** : budget de dérivation = `serde`, 11,1 ms par type ; **Q-ECS11** : `ReduceInOrder` par paires, niveau par niveau, identique au bit près et 7 fois plus rapide qu'une somme en suite ; **Q-ECS5, Q-ECS6** : rien ne change pour `ordonnanceur.md` ; **Q-ECS4** à 0 % : 0,77 ns pour 10⁶ entités ; **Q-ECS9** publié ; **dans le bruit, défaut écrit gardé** (question 7) : fraction ½ (Q-ECS2), tranche suivie (Q-ECS3 (1)), forme des marques à 1 % (Q-ECS4), forme B (Q-ECS10) ; deux questions nouvelles au mainteneur (6 et 7) ; demandes à `frame.md` et `ordonnanceur.md` ci-dessous | en-tête, §1, §2 (Q-12, EX-24, Q-16), §3.4, §3.5, §3.6, §3.8, §3.9, §3.11, §3.12, §6.1, §6.6, §7, §8, §9, §10, §11, §12 (« Résultats »), §13, §14 ; `docs/plan/P1-bancs-preparatoires/ecs.md` |
+
+### Demandes nées de `prep-ecs` aux autres designs
+
+| À | Demande | Pourquoi |
+|---|---------|----------|
+| `frame.md` (§3.9, extraction) | déclarer `tracking = rows` sur les types qu'il filtre ligne par ligne par `AnyRowsChanged` et qui ne sont ni répliqués, ni spatiaux, ni `authored` au sens du §3.6 (`LatePresented`, `CpuInterpolated`) ; `GlobalPlacement` est suivi par ligne d'office | `ecs.change.default_tracking` vaut `chunks` (Q-ECS3, partie 2) : sans déclaration, son filtre verrait tout le bloc changé |
+| `ordonnanceur.md` (§3.7, §9, §12) | information, rien à changer : `tasks.min_blocks_per_batch` garde 1 (Q-ECS5 : 8 blocs à 16 Kio, 1 à 256 Kio, dans le bruit) ; plages contiguës (Q-ECS6 : entrelacement 0,87 à 1,15 fois, dans le bruit) ; emprunts de la forme B dans le bruit, seuil de 1 % à vérifier sur son banc « emprunts » sur une machine calme (Q-ECS10) | les questions Q-ECS5, Q-ECS6 et Q-ECS10 sont des informations pour lui |
 
 ### Seconde passe (2026-11-17) : ce qui a changé, et où
 
@@ -2664,7 +2893,7 @@ crée son monde. L'identité se réserve donc avant lui (`WorldId::reserve`, `Re
 
 | Écart | Coût | Raison |
 |-------|------|--------|
-| Le stockage n'est pas une table par archétype qui porte toutes ses colonnes : les entités sont groupées par archétype, chaque type de composant a son magasin (§3.5) | un accès de plus par lecture par handle ; une méthode par magasin pour déplacer une entité ; mesurés par `prep-ecs` | emprunts au grain du type déclaré, application parallèle par magasin, et la forme A laissée ouverte |
+| Le stockage n'est pas une table par archétype qui porte toutes ses colonnes : les entités sont groupées par archétype, chaque type de composant a son magasin (§3.5) | un accès de plus par lecture par handle ; une méthode par magasin pour déplacer une entité ; mesurés par `prep-ecs` (§12) : la lecture par handle du témoin coûte 1,85 à 2,37 fois celle de `hecs`, ce qui fait jouer DEC-114 (question 6) ; l'ajout et le retrait restent à 25 % près | emprunts au grain du type déclaré, application parallèle par magasin, et la forme A laissée ouverte |
 | La hiérarchie et le placement vivent dans `t3dd_ecs` (module `spatial`) | une crate du socle un peu plus grande | tout le moteur les lit ; une crate de plus ne servirait pas D14 |
 | `t3dd_ecs` dépend de `t3dd_tasks`, `t3dd_command` et `t3dd_settings` (couche 1) | ordre de compilation | nœuds et contexte de tâche, commandes, réglages ; aucun cycle (§3.1) |
 | Dépendances tierces : `atomic_refcell` (exécution), `serde` sans dérivation (optionnelle, `t3dd_reflect`), `syn` 3, `quote`, `proc-macro2` (compilation, déjà dans l'arbre) | deux bibliothèques sans dépendance propre | tâches `'static` de l'ordonnanceur ; formats éprouvés sans seconde dérivation |
@@ -2672,26 +2901,44 @@ crée son monde. L'identité se réserve donc avant lui (`WorldId::reserve`, `Re
 
 ### Risques
 
-- **Le Rust sûr trop lent** sur une opération chaude (Q-ECS1). Moyen de le lever : le banc
-  avant la porte ; l'issue est tranchée (DEC-114) : au-delà de 10 %, le seul stockage est pris
-  à une bibliothèque éprouvée (§10) ; le tour d'optimisation qui la précède est une lecture de
-  l'architecte, à confirmer par le mainteneur.
-- **La bascule du stockage elle-même** (si elle a lieu). Avec `hecs`, une colonne qui grandit
+- **Le Rust sûr trop lent** sur une opération chaude (Q-ECS1) : **le risque s'est réalisé** pour
+  le témoin tel qu'il est (§12) : lecture par handle 1,85 à 2,37 fois `hecs`, parcours de très
+  grands archétypes 1,6 à 1,8 fois, au-delà du bruit, sur une machine chargée. L'issue est
+  tranchée (DEC-114) : le seul stockage serait pris à `hecs` (§10) ; le tour d'optimisation qui la
+  précède est une lecture de l'architecte, à confirmer par le mainteneur (question 6). Ce qui
+  reste à craindre : que le second tour, sur une machine aussi chargée, ne sorte pas mieux du
+  bruit que le premier ; le moyen est de le lancer à un moment calme.
+- **La bascule du stockage elle-même**, désormais probable. Avec `hecs`, une colonne qui grandit
   est recopiée entière : un pic au moment où un archétype dépasse sa capacité (D15). Moyen :
   capacité réservée au chargement, pire temps publié par `bench/ecs-structure`. Et les marques
   de changement, tenues par nous à côté de colonnes qui ne sont pas à nous, doivent suivre
-  chaque déplacement de ligne : le modèle naïf de L5 et `same_world_any_machine` le vérifient.
-  Si aucune candidate admissible ne comble l'écart, notre stockage reste et l'écart est publié
-  (lecture de l'architecte, à confirmer par le mainteneur, §10).
+  chaque déplacement de ligne : le modèle naïf de L5 et `same_world_any_machine` le vérifient ;
+  avec le suivi par bloc par défaut (Q-ECS3), ces colonnes parallèles sont plus rares (types
+  répliqués, spatiaux, `authored`, déclarés `rows`), mais les blocs de marques n'ont plus de blocs de données
+  en face : ils se rangent par plages de lignes de la colonne de `hecs`, de la taille de la règle
+  du §3.5. **Zéro allocation non prouvé** : le banc a compté le tampon de commandes de `hecs`
+  (4 allocations et 1 réallocation par entité changée en A4, en régime établi), que la bascule
+  n'emploierait pas, mais pas ses `insert` et `remove` directs, par lesquels nos voies
+  appliqueraient les changements ; s'ils allouent (un ensemble de colonnes ou une arête
+  d'archétype construits à chaque déplacement), C-2 tombe. Moyen : ce compte est demandé au second
+  tour (`insert`/`remove` directs de `hecs`, compteur d'allocations, A4 et A5), et, si la bascule a
+  lieu sans second tour, un test d'allocation à L5 (`apply_plan_allocates_nothing` sur le stockage
+  de `hecs`) avant tout autre lot. Si aucune candidate admissible ne comble l'écart, notre stockage
+  reste et l'écart est publié (lecture de l'architecte, à confirmer par le mainteneur, §10).
+- **Le suivi par bloc par défaut** (Q-ECS3) : un lecteur aval qui voulait la ligne et ne l'a pas
+  déclarée voit tout le bloc changé et travaille plus, sans faute de résultat. Moyen : marques de
+  ligne d'office pour les types répliqués, spatiaux et `authored` ; demande à `frame.md` pour ses deux
+  ensembles (§13) ; `component.list` montre le marquage de chaque type.
 - **Le nœud exclusif** est maintenant fourni par `ordonnanceur.md` (§3.7, §3.8) et essayé
   (`r1-essai`) ; le risque qui reste est son coût par pas (quatre barrières au moins), mesuré
   par le banc « un pas » de `ordonnanceur.md` et par `bench/ecs-structure`.
 - **La ligne du compteur d'emprunt d'un magasin** est partagée par toutes les tâches qui
   touchent ce type ; sur une très grosse machine, des centaines de lots la font passer d'un
-  cœur à l'autre. Moyen : `tasks.min_blocks_per_batch` assez grand, `prep-ecs` Q-ECS10 et le
-  banc « emprunts » de `ordonnanceur.md` ; au-delà de 1 % du temps d'un système, la prise du
-  magasin passe au nœud (une fois par exécution, comptée par un compteur que le dernier lot
-  rend), par amendement.
+  cœur à l'autre. Moyen : `tasks.min_blocks_per_batch` assez grand, et le banc « emprunts » de
+  `ordonnanceur.md` ; `prep-ecs` Q-ECS10 n'a rien pu lire hors du bruit (§12 : au plus 0,6 % à
+  4 000 000 d'entités, 5 à 10 % en médiane à 16 Kio par bloc) ; au-delà de 1 % du temps d'un
+  système, la prise du magasin passe au nœud (une fois par exécution, comptée par un compteur que
+  le dernier lot rend), par amendement.
 - **Le nombre de voies différées** suit le nombre de participants, donc la machine : une voie
   de plus quand la règle des workers en ajoute un (une allocation, comptée, une fois, au point
   de service). La sortie rangée par bloc grandit avec le nombre de blocs d'un plan, sans
@@ -2882,6 +3129,17 @@ Recommandation en premier ; pour chacune, ce que le choix change pour l'auteur d
 
    **Réponse du mainteneur (2026-11-17, DEC-108)** : conseil suivi, (a). Le suivi objet par
    objet est le défaut si son coût mesuré reste sous 10 % à l'écriture (`prep-ecs` Q-ECS3).
+
+   **Après la mesure (2026-11-18, §12)** : la condition n'est pas tenue. Écrire objet par objet en
+   suivant chaque objet coûte 3,1 fois plus qu'écrire sans suivi quand un objet sur dix change
+   (au-delà du bruit), et même la façon rapide, qui suit aussi chaque objet, coûte 20 à 25 % de
+   plus. C'est donc (b) qui s'applique, comme la réponse le prévoyait : par défaut, le suivi se
+   fait par paquets d'objets ; il reste objet par objet, sans que l'auteur ait rien à faire, pour
+   tout ce qui part sur le réseau, pour les positions et la hiérarchie, et pour tout ce que la
+   scène enregistre (rôle `authored`) : la sauvegarde ne s'occupe donc toujours que de l'objet qui
+   a changé, comme promis ci-dessus. Ce que cela coûte : 4 octets par objet et par donnée
+   enregistrée. L'auteur l'ajoute sur tout autre type d'un mot (`tracking = rows`). Aucune question de plus : la règle et la réponse
+   tranchent ensemble.
 4. **À ne poser que si le banc montre que le Rust sûr est plus lent de plus de 10 % sur une
    opération chaude, après optimisation** (DEC-086).
    (a) **recommandé** — accepter l'écart s'il reste sous 25 %, et le remesurer à chaque
@@ -2927,11 +3185,81 @@ Recommandation en premier ; pour chacune, ce que le choix change pour l'auteur d
    d'une infrastructure est admise à trois conditions : une par monde, prise hors d'une image,
    visible par commande ; `07-conventions-rust.md` (« Données et mémoire ») le dit déjà (§3.9).
 
+**Après la mesure de `prep-ecs`** (§12, « Résultats » ; `bench/resultats/P1/prep-ecs.json`,
+commit `4979a19`, 2026-11-18, machine très chargée). Deux points que les règles ne tranchent pas
+seules ; ce design applique la recommandation en attendant.
+
+6. **Notre façon de ranger les données des objets est trop lente par endroits : on l'améliore
+   une fois, ou on prend tout de suite celle de `hecs` ?** Le banc compare notre rangement (une
+   maquette écrite dans le banc) à deux bibliothèques. Il est nettement plus lent que `hecs` sur
+   deux choses : retrouver les données d'un objet précis à partir de son numéro (1,85 à 2,37 fois
+   plus lent) et passer sur 4 millions d'objets d'un coup (1,6 à 1,8 fois). Ces écarts sortent du
+   désordre de la mesure. Créer et détruire des objets est aussi 1,7 à 3,3 fois plus lent, mais
+   seulement 2 de ces 8 mesures sortent du désordre de la machine occupée ; ajouter ou retirer une
+   donnée à un objet ne l'est pas. Votre réponse à la question 4 (DEC-114) dit : au-delà de 10 %,
+   on prend le rangement d'une bibliothèque éprouvée ; la question vous était posée « après
+   optimisation », mais la décision ne dit pas s'il faut d'abord essayer d'améliorer le nôtre.
+   Trois raisons de le faire une fois : un rangement tout simple, sans paquets, va aussi vite que
+   `hecs` sur le parcours, donc le retard tient probablement à la façon dont notre maquette range
+   ses paquets ; la maquette crée et détruit les objets un par un et rend sa mémoire trop tôt,
+   alors que le design fait autrement ; et la machine était très occupée pendant la mesure.
+   (a) **recommandé** — une seule tentative : un agent de mesures corrige ces trois points dans
+   la maquette, on remesure, à un moment calme si possible ; si l'écart dépasse encore 10 % sur
+   une opération courante (ou 25 % sur les créations, destructions, ajouts et retraits), on prend
+   `hecs` sans revenir vers vous ; sinon on garde le nôtre ;
+   (b) prendre `hecs` tout de suite, sans seconde mesure : **c'est la voie la plus rapide** ;
+   (c) comme (a), mais seules les opérations courantes comptent : un retard sur les créations et
+   destructions ne fait pas changer de rangement ;
+   (d) garder le nôtre quel que soit l'écart, et publier l'écart (cela revient sur DEC-114).
+   *Ce que (a) et (c) vous coûtent :* un second banc, à lancer quand la machine est calme ; d'ici
+   là, ce design ne peut pas être validé et son premier lot de stockage (L3) attend (DEC-107) ; et
+   la seconde mesure peut, elle aussi, ne pas sortir du désordre si la machine est occupée (§13,
+   risques), auquel cas on n'en saura guère plus. (b) n'a aucun de ces coûts.
+   *Pour l'auteur d'un jeu :* son code ne change dans aucun cas, seul l'intérieur du moteur
+   change. Avec (a) ou (c), si l'écart se comble, il garde un rangement qui ne fait jamais
+   d'à-coup quand un groupe d'objets grandit ; sinon il a la vitesse de `hecs`, après la seconde
+   mesure. Avec (b), il a tout de suite la vitesse de `hecs`, et un groupe d'objets qui dépasse la
+   place prévue est recopié d'un coup (un à-coup possible, évité en réservant la place au
+   chargement). Avec (d), les scènes très peuplées tournent moins vite.
+7. **Quand la mesure ne permet pas de trancher, garder ce que le design prévoyait.** Pour quatre
+   choix, les différences mesurées sont plus petites que le désordre causé par la machine
+   occupée : la taille des paquets d'objets (la moitié du cache du processeur) ; la façon par
+   défaut d'écrire beaucoup d'objets d'un coup, en ne marquant « changé » que ce qui change
+   vraiment ; la façon de ranger les marques de changement, jugée sur le cas où un objet sur cent
+   change ; et la façon de vérifier que deux parties du jeu qui tournent en même temps ne touchent
+   pas les mêmes données. Pour trois d'entre eux, les règles du banc ne disent pas quoi faire dans
+   ce cas. Pour le deuxième, la règle écrite dit : si l'écriture qui ne marque que ce qui change
+   n'est pas assez rapide, on prend par défaut l'écriture qui marque tout le paquet ; sur les
+   chiffres du milieu, elle donnerait donc celle-là. Le design fait le contraire, parce que le
+   chiffre ne sort pas du désordre et que marquer tout le paquet ferait retravailler, à chaque
+   image, l'affichage, la hiérarchie et le réseau pour des objets qui n'ont pas bougé.
+   (a) **recommandé** — garder ce que le design prévoyait pour les quatre, et les remesurer en même
+   temps que la seconde mesure de la question 6 (ou seuls, si la question 6 prend (b)) ;
+   (b) suivre les chiffres du milieu même s'ils ne sortent pas du désordre : des paquets quatre
+   fois plus gros, l'écriture qui marque tout le paquet par défaut (ce que dit la règle écrite),
+   les marques de changement rangées autrement, la vérification faite une fois par partie du jeu
+   au lieu d'une fois par morceau de travail ;
+   (c) garder ce que le design prévoyait, sans remesurer.
+   *Pour l'auteur d'un jeu :* rien ne change dans son code. Avec (a), les quatre choix restent
+   ceux du design, et une mesure propre les confirme ou les change avant le premier lot. Avec (b),
+   des objets immobiles peuvent coûter du travail à chaque image (deuxième choix), et les trois
+   autres changent sur des chiffres qui peuvent s'inverser à la mesure suivante. Avec (c), les
+   quatre restent sans jamais avoir été vérifiés sur une machine calme : s'ils sont mauvais, on le
+   découvrira par les bancs du moteur, après le code.
+
 ### Ce qui n'a pas pu être vérifié
 
-- **La vitesse** : aucune mesure n'est publiée ici ; les quatre essais ont été compilés et
-  testés, et le code machine de la boucle chaude lu, sans chronométrage. Tout chiffre de ce
-  design est une proposition ou un seuil.
+- **La vitesse** : les seuls chiffres mesurés de ce design sont ceux du banc préparatoire
+  `prep-ecs` (§12), sur des **témoins** écrits dans le banc et non sur le code du moteur, et sur
+  une machine **qui n'était pas au repos** (charge des autres programmes de 166 à 1 127 % selon
+  les relevés) : les écarts dans le bruit n'ont rien tranché, et ce qui se lit sur plusieurs cœurs
+  (efficacité à 8 threads au plus 0,39 pour toutes les candidates) ne dit rien de C-4. Tout autre
+  chiffre de vitesse est une proposition ou un seuil.
+- **Le code machine** des boucles du banc (tranche suivie, pose `f64`, somme par niveaux, `hecs`
+  en A7) a été lu sur le commit `c07be57` en Rust 1.99.1, pas sur le commit mesuré `4979a19` en
+  Rust 1.100.0 : il peut avoir changé (`bench/prep-ecs/README.md`, « Code généré »).
+- **Les causes du retard du témoin** (§12, second tour) sont des hypothèses tirées des chiffres
+  (T0 aussi rapide que `hecs`, accès dépendants, écarts du témoin au design), pas des mesures.
 - **La forme R1 entière** a été essayée par `ordonnanceur.md` (`r1-essai`), pas par ce
   design : ses chiffres sont les siens, indicatifs, sur une machine chargée.
 - **Le tour d'accord final n'a pas d'essai compilé** : `ReflectReader` nourri par `toml_parser`
@@ -2940,13 +3268,16 @@ Recommandation en premier ; pour chacune, ce que le choix change pour l'auteur d
   bloc `const` dans une fonction générique (erreur levée à l'instanciation : son message exact
   n'est pas vérifié) ; l'accès aux ressources par fermeture derrière `WorldAccess`. Chacun est
   repris en test au lot qui le porte (§12, §14).
-- **La somme par paires alignées** (§3.8) : son invariance découle de l'alignement des blocs en
-  puissances de deux, raisonnement écrit mais pas encore essayé ; que le compilateur en fasse
-  des additions par paires vectorielles (`faddp`) n'est pas vérifié ; `prep-ecs` partie F,
-  Q-ECS11.
-- **La tranche suivie** (comparaison et sélection sans branche) : le code machine n'en a pas été
-  lu ; qu'elle se vectorise sur des composants à plusieurs champs (position `f64`, quaternion)
-  est à vérifier au premier lot, avant la mesure Q-ECS3.
+- **La somme par paires alignées** (§3.8) : son invariance est **essayée** par le banc
+  préparatoire (Q-ECS11 : même résultat au bit près à 16 et 256 Kio, à 1 et 8 threads, sur
+  1 000 000 et 4 000 000 de lignes), sur une colonne nue, pas sur plusieurs archétypes ni avec
+  des lignes filtrées ; le test d'invariance de L5 le reprend dans le monde.
+- **La tranche suivie** (comparaison et sélection sans branche) : son code machine est lu dans le
+  banc (vectorisée pour `Position` et pour une pose `f64` avec quaternion, à condition de
+  comparer les champs sans court-circuit et les motifs de bits, voir ci-dessus pour le commit) ;
+  la tranche suivie d'un type suivi **par bloc** (§3.6) n'a pas été mesurée : son coût est attendu
+  au plus celui de la tranche suivie mesurée, puisqu'elle n'écrit pas de marque de ligne,
+  `bench/ecs-changement` le dira.
 - **Flecs** n'a été lu que par sa page de publication (version 4.2.0) et par le registre ; ses
   cases « non vérifié » du §10 le restent.
 - **`bevy_ecs`** : l'ordre de ses files de commandes parallèles a été lu en partie
@@ -2954,7 +3285,9 @@ Recommandation en premier ; pour chacune, ce que le choix change pour l'auteur d
   le seuil de 30 % et l'option de 0.19 viennent de sa documentation et de son source publiés,
   pas d'une mesure.
 - **Unity Entities** : lu dans sa documentation publique seulement.
-- **Le coût réel des emprunts de la forme B** : essai B sans chronométrage ; `prep-ecs` Q-ECS10.
+- **Le coût réel des emprunts de la forme B** : mesuré par `prep-ecs` Q-ECS10, dans le bruit
+  partout, sur une machine dont le bruit dépasse de loin le seuil de 1 % : le seuil n'est ni tenu
+  ni démenti ; le banc « emprunts » de `ordonnanceur.md` le vérifiera.
 - **La taille d'un objet de jeu dans un jeu Unreal cuit** : `[à vérifier]` dans la spec ;
   aucun choix n'en dépend.
 
@@ -2971,7 +3304,12 @@ s'il n'y est pas déjà sous cette forme). Tout lot qui emploie une de ces clés
 ce design ne font que s'y référer (`workspace = true`). `Cargo.lock` se raccorde à
 la fusion (DEC-082).
 
-**Si `prep-ecs` fait basculer le seul stockage (DEC-114, §10).** Les lots et leurs fichiers ne
+**Si `prep-ecs` fait basculer le seul stockage (DEC-114, §10).** La première mesure met notre
+témoin hors du seuil (§12) ; la bascule vers `hecs` se fait tout de suite ou après le second tour,
+selon la question 6, et **avant tout lot** : L3 ne part qu'avec un stockage tranché, écrit dans ce
+design avant sa représentation (DEC-107). Si `hecs` est retenue, sa clé (`hecs` 0.11.2,
+`default-features = false`, `std` ; MIT OR Apache-2.0, chaîne contrôlée par le banc avec ces
+options, `bans ok, licenses ok, sources ok`) est écrite par `core-L0b`. Les lots et leurs fichiers ne
 changent pas : la bibliothèque n'entre que dans `src/storage/**` (L3), derrière nos types. Ce qui
 change, écrit dans ce design avant sa représentation (DEC-107) : la bibliothèque retenue entre
 dans `[workspace.dependencies]` par `core-L0b`, seul auteur de ces clés, chaîne de licences
@@ -2987,8 +3325,8 @@ ceux d'`atomic_refcell`, si elle a les siens. Critères de fin inchangés, plus 
 | L1 réflexion | `TypeDesc`, `FieldDesc`, `VariantDesc` et alias, `Reflect`, visiteur, chemins, bornes, types fournis (std, socle, maths), niveau « textes » (feature), `ReflectReader` (lecteur à événements), `ValueToSerde` et `ReflectSeed` (option `serde`) | `crates/t3dd_reflect/**` | `core-L0` (clé `serde`), `core-L1` (base), `core-L2` (maths), `core-L4` (collections) fusionnés ; design validé | tests de §12 propres à la crate ; aller-retour JSON par la réflexion (essai D repris en test) |
 | L2 dérivation | `#[derive(Reflect)]`, attributs, empreinte de forme, diagnostics | `crates/t3dd_reflect_macros/**` | L1 ; `core-L0b` (clés `syn`, `quote`, `proc-macro2`) | tests de compilation réussie et refusée ; un type de chaque genre |
 | L3 monde : entités et stockage | `lib.rs` du monde (il déclare tous les modules de la crate, vides sauf les siens), table des entités, entités en attente, réservation en bloc, `EntityHandle::DANGLING`, registre et gel (préfixe de module vérifié), archétypes et arêtes, magasins par type en blocs (taille par la règle `auto`), magasin par clé, commutateurs, colonnes détachées, `WorldCells`, `StorageShare` et ses emprunts, `StorageBinding` et `World::storage_binding`, `WorldId`, `WorldId::reserve`, `ReservedWorldId` et `World::with_reserved_id`, `insert_reflected`, `read_reflected`, `type_by_name`, `trim` ; **identités** : `StableIdentity` et son index qui refuse, `ObjectLink`, `Name`, `Authority`, `ReplicationGroup` ; **empreintes** `layout` et `content` ; le point d'extension « observateur de structure » (ci-dessous) | `crates/t3dd_ecs/Cargo.toml` — où L3 déclare **d'emblée toutes** les dépendances de la crate, celles de L4 à L8 comprises : `t3dd_base`, `t3dd_alloc`, `t3dd_collections`, `t3dd_journal`, `t3dd_math`, `t3dd_reflect`, `t3dd_tasks`, `t3dd_command`, `t3dd_settings`, `t3dd_ecs_macros`, `atomic_refcell` (les crates du squelette existent depuis P0 ; une dépendance vers une crate pas encore écrite compile donc, **sauf les six crates neuves de P1, attendues par leur lot** : ici `t3dd_collections`, par `core-L4` à travers L1, et `t3dd_journal`, par `core-L5` ; aucune autre crate neuve n'est nommée, `t3dd_settings_macros` passant par la réexportation de `t3dd_settings`) ; s'il en manque une, elle s'ajoute par un correctif de L3, jamais par un lot suivant —, `crates/t3dd_ecs/src/lib.rs`, `src/entity/**`, `src/registry/**`, `src/storage/**`, `src/identity/**`, `src/fingerprint/**`, `crates/t3dd_ecs/tests/l3_*.rs` | L1 ; `core-L3` (mémoire) ; `core-L5` (`t3dd_journal` doit exister pour le manifeste) ; `core-L0b` (clé `atomic_refcell`) | tests de §12 (handles, blocs, échange, réserve, identités, empreintes, part de stockage) ; essai du §10 repris en tests ; le manifeste déclare toutes les dépendances de la crate |
-| L4 changements | versions par type, colonne, bloc, ligne ; tranches suivies, suites allumées ; rebasage ; activations ; `written_in` ; journal de structure ; requêtes (`Query`, `RowAccess` jusqu'à 8), correspondance incrémentale, parcours | `crates/t3dd_ecs/src/change/**`, `src/query/**`, `crates/t3dd_ecs/tests/l4_*.rs` | L3 ; `ordonnanceur-L3` (nœuds, contexte de tâche) | tests de rebasage, de marquage, de requêtes, `written_in_cases`, `written_in_allocates_nothing`, `storage_binding_refused_in_step` et `step_refused_while_binding_open` (le banc `bench/ecs-changement` est à L9) |
-| L5 différé | `DeferredWriter`, voies par participant dans le monde et sortie rangée par bloc, clé par rang de bloc, remplacement des entités en attente, nœuds plan / magasins / entités et journal, `apply_nodes` par point d'application, `write_queued_now`, `CreationBatch` (sections, handles réservés, groupes), `ReduceInOrder`, ressources et `SettingsPublisher`, événements, arguments de commandes et `drain_sent_commands` | `crates/t3dd_ecs/src/deferred/**`, `src/resource/**`, `src/event/**`, `crates/t3dd_ecs/tests/l5_*.rs` | L4 (le journal, les versions) ; `ordonnanceur-L3` (nœud exclusif, `BlockOutput`) ; `reglages-L1` (trait `SettingsPublisher`) ; `commandes-L1` (types `SentCommandSink` et `SystemSendable`) | `same_world_any_machine` (deux tailles de bloc ; 1, 2, 3, 8, 64 participants ; dix graines de mélange ; empreinte `layout` de L3) ; modèle naïf comparé sur une suite aléatoire ; `apply_plan_allocates_nothing`, `store_replay_allocates_nothing`, `drain_sent_commands_allocates_nothing` ; `log_overflow_keeps_step_readers_exact` |
+| L4 changements | versions par type, colonne, bloc, ligne ; suivi par bloc par défaut et par ligne d'office pour les types `replicated`, `authored` et spatiaux (Q-ECS3, §3.6) ; tranches suivies (comparaison des champs sans court-circuit, sur les motifs de bits, pour qu'elles se vectorisent), suites allumées ; rebasage ; activations ; `written_in` ; journal de structure ; requêtes (`Query`, `RowAccess` jusqu'à 8), correspondance incrémentale, parcours | `crates/t3dd_ecs/src/change/**`, `src/query/**`, `crates/t3dd_ecs/tests/l4_*.rs` | L3 ; `ordonnanceur-L3` (nœuds, contexte de tâche) | tests de rebasage, de marquage, de requêtes, `written_in_cases`, `written_in_allocates_nothing`, `storage_binding_refused_in_step` et `step_refused_while_binding_open` (le banc `bench/ecs-changement` est à L9) |
+| L5 différé | `DeferredWriter`, voies par participant dans le monde et sortie rangée par bloc, clé par rang de bloc, remplacement des entités en attente, nœuds plan / magasins / entités et journal, `apply_nodes` par point d'application, `write_queued_now`, `CreationBatch` (sections, handles réservés, groupes), `ReduceInOrder` (somme par paires écrite niveau par niveau, Q-ECS11), ressources et `SettingsPublisher`, événements, arguments de commandes et `drain_sent_commands` | `crates/t3dd_ecs/src/deferred/**`, `src/resource/**`, `src/event/**`, `crates/t3dd_ecs/tests/l5_*.rs` | L4 (le journal, les versions) ; `ordonnanceur-L3` (nœud exclusif, `BlockOutput`) ; `reglages-L1` (trait `SettingsPublisher`) ; `commandes-L1` (types `SentCommandSink` et `SystemSendable`) | `same_world_any_machine` (deux tailles de bloc ; 1, 2, 3, 8, 64 participants ; dix graines de mélange ; empreinte `layout` de L3) ; modèle naïf comparé sur une suite aléatoire ; `apply_plan_allocates_nothing`, `store_replay_allocates_nothing`, `drain_sent_commands_allocates_nothing` ; `log_overflow_keeps_step_readers_exact` |
 | L6 systèmes et macros | `SystemDecl`, `SystemNeed`, accès, `conflicts`, nœuds de graphe (`FrameTask`) des systèmes, `run_system_alone`, `TestWorld` ; `#[derive(Component)]`, `#[derive(Resource)]`, `#[derive(Event)]`, `#[derive(SystemNeeds)]`, `component_set!`, `#[system]`, diagnostics | `crates/t3dd_ecs/src/stage/**`, `crates/t3dd_ecs_macros/**`, `crates/t3dd_ecs/tests/l6_*.rs` | L5 ; L2 ; `ordonnanceur-L3` | tests d'accès contrôlés (§12) ; alias, fonction auxiliaire, regroupement ; messages d'erreur vérifiés ; un système de chaque activation ; `one_share_per_bound_node`, `bind_wrong_value_refuses_graph`, `storage_shares_released_with_graph`, `newborn_track_graphs_bind_to_reserved_world`, `graph_for_other_world_refused` |
 | L7 placement | `Placement`, `GlobalPlacement` affine, `ParentLink`, `HierarchyLinks`, table de hiérarchie (tenue par un observateur de structure inscrit à la création du monde), propagation par arbres sales et par niveaux et son étalonnage, téléportation | `crates/t3dd_ecs/src/spatial/**`, `crates/t3dd_ecs/tests/l7_*.rs` | L6 ; `core-L2` (`Mat3`, `WorldPosition::offset_linear`) | propagation comparée au calcul récursif dans les deux formes, résultats identiques au bit près ; cisaillement ; exactitude à 2⁴² ; `propagation_allocates_nothing` |
 | L8 commandes et intégration | commandes de §9, `WorldRead` et `WorldAccess`, déclaration des réglages, branchement dans `p1-simulation` (composants et systèmes témoins) | `crates/t3dd_ecs/src/commands/**`, `src/settings/**`, `crates/t3dd_ecs/tests/l8_*.rs` ; dans l'exemple, seulement `examples/p1-simulation/src/world_demo/**`, dont `core-L7`, propriétaire de l'exemple, crée la coquille (`world_demo/mod.rs` vide, avec sa fonction d'entrée) ; L8 ne touche ni le manifeste ni `main.rs` de l'exemple | L7 ; `commandes-L1`, `commandes-L2` ; `reglages-L4` ; `core-L7` (l'exemple et sa coquille) | parité (C-8), couverture (C-9), C-2 sur `p1-simulation` |
