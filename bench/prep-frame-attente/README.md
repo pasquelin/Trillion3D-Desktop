@@ -212,12 +212,13 @@ Tailles : 10³, 10⁴, 10⁵, 10⁶ entités (`T3DD_PREP_FRAME_D_SIZES`). Thread
 `available_parallelism` (`T3DD_PREP_FRAME_D_THREADS`, `auto`) ; le nombre de workers de
 frame (`T3DD_PREP_FRAME_D_FRAME_WORKERS`, `auto` = les cœurs performance,
 `hw.perflevel0.logicalcpu`, DEC-108 Q4) est toujours mesuré. Les entités sont coupées en
-plages disjointes, une par thread, dans `std::thread::scope` ; les threads vivent toute une
-série et tournent sur un compteur entre deux passes, sans verrou ; le fil principal prend la
-première plage, lance chaque passe et attend la fin de toutes. Un échantillon est le temps de
-ses passes divisé par leur nombre. Les plages sont égales, comme la demande le veut : au-delà
-de 8 threads (les cœurs performance de la machine de référence), une plage tombe sur un cœur
-efficacité, plus lent, et la passe entière va à son pas.
+plages disjointes, une par thread, dans `std::thread::scope` ; les threads vivent tout un
+tour d'une série et tournent sur un compteur entre deux passes, sans verrou ; le fil
+principal prend la première plage, lance chaque passe et attend la fin de toutes. Un
+échantillon est le temps de ses passes divisé par leur nombre. Les plages sont égales, comme
+la demande le veut : au-delà de 8 threads (les cœurs performance de la machine de
+référence), une plage tombe sur un cœur efficacité, plus lent, et la passe entière va à son
+pas.
 
 **La demande compte 52 + 52 + 40 = 144 octets par entité pour D1 ; le §3.9 du design compte
 ≈ 152 octets** (l'index de l'état et le pas du dernier état en plus). Le banc suit la
@@ -628,14 +629,13 @@ donneront.
 - **B** : 4 états × 3 réveils × 10⁵ réveils, chacun les 200 µs de pause plus le réveil :
   **5 à 6 min**.
 - **C** : 6 périodes × (2 + 60 s + la lecture des conditions) : **environ 6,5 min**.
-- **D** : 2 passes × 12 nombres de threads × 4 tailles × 3 tours, soit 288 séries, chacune
-  un échauffement et 7 échantillons visant 20 ms. À rythme régulier, entre 288 × (0,1 s +
-  7 × 20 ms), **environ 1,2 min**, et 288 × (0,2 s + 7 × 20 ms), **environ 1,6 min** : le
-  dernier lot de l'échauffement dure à peu près autant que tous les précédents, donc
-  l'échauffement reste sous le double de `T3DD_PREP_FRAME_D_WARMUP_MS`. Plus le tirage des
-  données. Sous charge, pas de borne haute : un échantillon dure plus que visé quand il tourne
-  plus lentement que le plus rapide des lots comparés (à un essai à blanc à 913 % de charge,
-  une série avait des échantillons d'environ 2,4 s).
+- **D** : 2 passes × 12 nombres de threads × 4 tailles, soit 96 séries de 3 tours, soit 288
+  échauffements, chacun suivi de 7 échantillons visant 20 ms. À rythme régulier, entre 288 ×
+  (0,1 s + 7 × 20 ms), **environ 1,2 min**, et 288 × (0,2 s + 7 × 20 ms), **environ 1,6
+  min** : le dernier lot de l'échauffement dure à peu près autant que tous les précédents,
+  donc l'échauffement reste sous le double de `T3DD_PREP_FRAME_D_WARMUP_MS`. Plus le tirage
+  des données. Sous charge, pas de borne haute : un échantillon dure plus que visé quand il
+  tourne plus lentement que le plus rapide des lots comparés.
 - Avant : le build (quelques dizaines de secondes, LTO complète), la pause de 60 s et
   l'attente réglée.
 
@@ -660,7 +660,7 @@ fiche de la demande fixe 60 s.
 - La machine qui travaille à côté (DEC-103), plus sensible ici qu'ailleurs (voir plus haut).
 - La limitation thermique : trois heures, dont plus d'une heure sous 8 à 12 threads de calcul ;
   la pression thermique est relevée avant, après chaque lancement et après.
-- Partie D à autant de threads que de cœurs : les threads d'une série tournent en attendant la
+- Partie D à autant de threads que de cœurs : les threads d'un tour tournent en attendant la
   passe suivante ; si le système en endort un, les autres l'attendent. Le chiffre est alors
   mauvais, et c'est le vrai coût d'un tel partage sur une machine qui a autre chose à faire.
 - Partie D aux petites tailles : la passe tient dans les caches, et l'aller-retour entre threads
@@ -699,44 +699,24 @@ chez nous).
 
 ## Essai à blanc
 
-Le 2026-11-17, sur la machine de référence, sur le commit `880f6f5` (les corrections de la
-conformité), en Rust 1.100.0 (DEC-118 ; `result.toolchain` le dit), par la commande du banc
-avec `--trial`, une sortie hors de `bench/resultats/` et des réglages réduits (deux
-échéances relatives, 1 ms et 8,333 ms, 20 attentes ; une grille de 1 s à 120 Hz ; 200
-réveils en tours de 100 ; deux périodes de 2 s, « aucune » et 16,667 ms ; deux tailles, 10³
-et 10⁶, sur 1 et 4 threads, plus les 8 workers de frame), environ 66 s de lancement, 73 s en
-tout. Ce n'est pas une mesure. Il a montré que le programme se construit au niveau
-`apple-m1` (la commande de build le dit ; `result.compiled` lit `neon` sans `bf16` ni
-`i8mm`, que le niveau de la M2 ajouterait), sans assertion de débogage
-(`debug_assertions: false`) ; que les trois charges, les neuf formes, les trois réveils dans
-les quatre états, le processus qui dort sous `top` et les deux passes tournent jusqu'au bout,
-sans réveil refusé ni perdu, sans retour sans réveil, sans réveil trouvé émis avant
-l'attente ; que chaque série de 20 attentes se dit sous-échantillonnée et publie son p99,9 à
-`null` ; que le pas de l'horloge est relevé, et que la note de Q-W4 écrit ce pas relevé ; que le nombre de paires d'horloge est écrit `bench_settings.b.clock_pairs` ; que
-les conditions relevées après chaque période de la partie C ne voient plus le programme
-mesuré (ni dans les bancs en cours, ni dans les processus les plus occupés) ; que
-`result.noise_rule` dit ce que lit Q-W4 et que sa note écrit le facteur de la règle ; que
-`result.questions` sort pour chaque question (Q-W3 ne liste aucun état manquant ; Q-W4 lit
-ses huit comparaisons « dans le bruit ») ; et que le JSON a tous ses champs. La machine
-n'était pas au repos (d'autres sessions travaillaient) : aucun de ses chiffres n'est une
-mesure.
+Un premier essai à blanc, le 2026-11-17 sur le commit `880f6f5`, et ceux faits pendant les
+corrections de l'audit portaient sur un code remplacé depuis ; leurs observations ne valent
+plus.
 
-Le 2026-11-18 à 12 h 29 (UTC), sur le commit `f3de655`, le dernier du code de l'audit (les
-commits suivants ne touchent que cette fiche), en Rust 1.100.0, même commande avec
+Le 2026-11-18 à 12 h 36 (UTC), sur le commit `a825d41`, le dernier du code de ce lot (les
+commits suivants ne touchent que cette fiche), en Rust 1.100.0, par la commande du banc avec
 `--trial`, une sortie hors de l'arbre et des réglages réduits : parties B et D seulement ;
 200 réveils en tours de 100 ; trois tailles, 1, 10³ et 10⁶ entités, sur 1 et 4 threads plus
-les 8 workers de frame, 3 échantillons en un tour ; environ 6 s de lancement. Ce n'est pas
-une mesure : la machine n'était pas au repos (charge de 572 % au départ, de 490 % après,
-d'autres sessions compilaient). Il a montré que les réglages arrivent au programme
-(`bench_settings.b.kept_percent` : 99, `bench_settings.d.least_batch_us` : 10) ; que les
-douze séries de B tournent jusqu'au bout, sans réveil refusé, sans retour sans réveil, sans
-réveil trouvé émis avant l'attente ; que Q-W3 ne liste aucun état manquant et dit sur quoi
-il lit ses portes (`cost_read_on`) ; que les huit comparaisons de Q-W4 se lisent sur
+les 8 workers de frame, 3 échantillons en un tour ; environ 5 s de lancement. Ce n'est pas
+une mesure : la machine n'était pas au repos (charge de 202 % avant le lancement, de 147 %
+après, pression thermique nominale avant et après ; un compilateur tournait avant ou après).
+Il a montré que les réglages arrivent au programme (`bench_settings.b.kept_percent` : 99,
+`bench_settings.d.least_batch_us` : 10) ; que les douze séries de B tournent jusqu'au bout,
+sans réveil refusé, sans retour sans réveil, sans réveil trouvé émis avant l'attente ; que
+Q-W3 ne liste aucun état manquant ; que les huit comparaisons de Q-W4 se lisent sur
 `verdict_on_the_lowest_means` (toutes « dans le bruit » à 200 réveils) ; que les dix-huit
 séries de D tournent jusqu'au bout, y compris la taille 1, et publient `pace_batch_ns` (de
-3,9 à 86 ms) et `pace_under_least_batch` (jamais le repli). Les échantillons de D ont duré,
-à la médiane, de 19,7 à 64 ms selon la série, la plupart entre 20 et 26 ms ; les plus longs
-(31, 32 et 64 ms, sur 4 et 8 threads) ont tourné plus lentement que le plus rapide des lots
-comparés, sur une machine chargée. L'essai du paragraphe précédent (commit `880f6f5`) et
-ceux faits pendant les corrections de l'audit portaient sur un code remplacé depuis : leurs
-observations ne valent plus pour celui-ci. Aucun chiffre n'est une mesure.
+12,7 à 86 ms) et `pace_under_least_batch` (jamais le repli). Les échantillons de D ont
+duré, à la médiane, de 16,7 à 24,5 ms selon la série : les plus courts (16,7 à 17,3 ms) ont
+tourné un peu plus vite que le plus rapide des lots comparés. Aucun chiffre n'est une
+mesure.
