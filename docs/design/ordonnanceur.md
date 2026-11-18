@@ -4,7 +4,7 @@
 |---|---|
 | **Chantier** | P1 |
 | **Statut** | SOUMIS |
-| **Date** | 2026-11-17 (seconde passe : DEC-105, contestations de l'agent qui conduit le chantier, accord avec `ecs.md`, `frame.md`, `reglages.md` ; reprise après la relecture de conformité de `13a337d` : classes ramenées à ce que `gdt-cpus` offre, affinité des threads critiques, installation d'un graphe sans verrou, débordement par poseur, réveils au repos, provenances, essais cités sans chiffre ; tour d'accord final : fin anticipée d'une exécution, enchaînement des nœuds exclusifs sur un même worker, deux graphes par piste, port de fin inscrit une fois, lot de service, forme des réglages, `prepare` et `install` ; les choix marqués `[à mesurer : …]` attendent le banc préparatoire `prep-ordonnanceur` ou le banc annoncé `bench/ordonnanceur` ; puis report des réponses du mainteneur du 2026-11-17 : questions 1 à 4 tranchées comme conseillé, DEC-108 ; 120 pas par seconde par défaut dans `frame.md`, DEC-116 ; ce qui a changé est listé au §13) |
+| **Date** | 2026-11-17 (seconde passe : DEC-105, contestations de l'agent qui conduit le chantier, accord avec `ecs.md`, `frame.md`, `reglages.md` ; reprise après la relecture de conformité de `13a337d` : classes ramenées à ce que `gdt-cpus` offre, affinité des threads critiques, installation d'un graphe sans verrou, débordement par poseur, réveils au repos, provenances, essais cités sans chiffre ; tour d'accord final : fin anticipée d'une exécution, enchaînement des nœuds exclusifs sur un même worker, deux graphes par piste, port de fin inscrit une fois, lot de service, forme des réglages, `prepare` et `install` ; les choix marqués `[à mesurer : …]` attendent le banc préparatoire `prep-ordonnanceur` ou le banc annoncé `bench/ordonnanceur` ; puis report des réponses du mainteneur du 2026-11-17 : questions 1 à 4 tranchées comme conseillé, DEC-108 ; 120 pas par seconde par défaut dans `frame.md`, DEC-116 ; ce qui a changé est listé au §13 ; le 2026-11-18, DEC-136 (tout est multijoueur par défaut) et sa précision par le mainteneur : rafales de resimulation, troisième graphe d'une piste qui prédit, beaucoup de pistes pour les canaux d'un serveur, travaux du réseau hors de la frame ; aucun mécanisme neuf, §3.22 nouvelle, table en tête du §13 ; puis, le même jour, la relecture de conformité de DEC-136 reprise : rôle `predicting`, file entre deux pistes nommée, état de l'art et techniques ; puis la quatrième relecture de conformité de DEC-136 reprise (marche liée réglée dans le conducteur, dans les deux sens) ; puis la cinquième relecture de conformité de DEC-136 reprise) |
 | **Specs d'entrée** | `docs/specs/core-taches-threads.md` (dont 6.9, topologie et classes de macOS, relue sur la machine) ; à connaître : `core-boucle-de-frame.md` (graphe d'une frame, pipelining), `core-memoire-conteneurs.md` (arènes de tâche) |
 | **Crates concernées** | `t3dd_topology` (couche 0), `t3dd_tasks` (couche 1) |
 | **Designs dont celui-ci dépend** | les six autres designs de P1, dans leur état aux commits suivants, avec les points qui touchent ce design : `core.md` `d740c20` (`prepare` et `install`, minuteur de la pression, journal réveillé par l'écrivain), `commandes.md` `1773564`, `ecs.md` `d26ac42` (§3.5, §3.8, §3.9, §3.12, §13 ; part de stockage, déplacements dans le plan, propagation étalonnée), `frame.md` `d740c20` (§3.4 à §3.10, §13 ; lot de service en six nœuds S1 à S6, port de fin), `reglages.md` `2b6b613` (§3.3, §3.6, §13 ; fait `cpu.occupied_units`, baisse de moyens appliquée tout de suite), `scene.md` `d26ac42` (§3.12, §13) ; les sept designs de P1 sont soumis ensemble, leur accord conduit par l'agent du chantier (tour de clôture) et vérifié par les relectures de conformité ; ce que ce design attend de chacun et ce qu'il leur répond : §13 |
@@ -1429,6 +1429,65 @@ seul à découper, qui décide).
   suite de tests jouée à 1, 2, 3, 64 et 256 participants (exactitude, pas vitesse : sur une
   machine de 12 cœurs, 256 participants s'y partagent le temps).
 
+### 3.22 Le multijoueur par défaut : rafales, troisième graphe, pistes des canaux (DEC-136)
+
+Tout est pensé pour le multijoueur dès P1 ; un jeu solo peut retirer les modules du réseau et du
+serveur et ne paie rien pour eux (DEC-136 et sa précision du 2026-11-18). Ce que cela demande à
+l'ordonnanceur se fait **avec ce qu'il a déjà** ; cette section le dit, et ce qu'il faut tester.
+
+**Une rafale de resimulation est une exécution ordinaire** (`frame.md` §3.15). Le lot de rafale
+d'une piste qui prédit part par `run_graph_owned` sur son **graphe de resimulation**, en bande
+`Urgent` (l'image suivante attend l'état corrigé, §3.6) ; son premier nœud exclusif ramène le
+monde au pas visé ; le nœud final réarme le graphe n fois (`RepeatStep`, §3.7), sans repasser par
+le conducteur, sur le même worker quand les pas rejoués ont peu à faire (l'enchaînement de §3.7).
+Une rafale étalée sur deux lots s'arrête par `Finish` avec ses pas joués, et la suivante repart
+de là. **La base de versions continue de croître** à travers une rafale, alors même que le
+monde revient en arrière : les lignes remises sont marquées à des versions neuves (`ecs.md`
+§3.17), jamais à d'anciennes, et aucune marque ne recule.
+
+**Un troisième graphe par piste qui prédit.** Une piste qui prédit (rôle `predicting`, `frame.md` §3.15) a son graphe de pas, son graphe
+de service et son graphe de resimulation (« deux graphes par piste », §3.7, devient « deux, et
+un troisième pour une piste qui prédit »). Les trois ne tournent jamais en même temps : le monde
+de la piste est dans l'entrée de l'un d'eux. Le troisième est compilé, lié et installé comme les
+autres (trois temps, §3.7), hors de la frame ; la table des graphes grandit par segments, rien de
+neuf. Une piste qui ne prédit pas n'en a pas : un jeu solo, un serveur et une piste d'autorité
+n'en paient rien.
+
+**La marche liée de pistes appariées** (`frame.md` §3.15) se règle **dans le conducteur, dans les
+deux sens**, pas dans l'ordonnanceur : avant chaque lot de pas de l'une ou l'autre piste, le
+crochet de la paire dit combien de pas lancer, ou « pas encore ». L'autorité ne joue que des pas
+que le miroir a finis ; le miroir ne prend jamais plus de 2 × `frame.sim.max_ticks_per_job` pas
+d'avance ; une piste qui attend est redemandée à la fin de chaque lot de pas de l'autre, et
+`frame.md` §3.15 montre que les deux ne peuvent pas attendre ensemble. L'ordonnanceur ne voit
+que des lots ordinaires, lancés par `run_graph_owned` quand le conducteur les décide ; il n'a
+ni attente entre lots à tenir ni `run_graph_after` à armer pour cela. Les actions copiées d'un
+miroir vers son autorité passent par la `PairQueue` de `commandes.md` §3.16 : une voie
+`SpscRing` (`core.md`) par commande de jeu, un seul producteur (le nœud 1 du miroir) et un seul
+consommateur (le nœud 1 de l'autorité), sans verrou, sur des workers qui peuvent être
+différents ; la règle (a) garantit que le consommateur ne lit un pas qu'après que le producteur
+l'a fini. Rien à tenir pour l'ordonnanceur, et c'est voulu : la règle tient en un seul endroit.
+
+**Beaucoup de pistes : les canaux d'un serveur** (P9b, plusieurs mondes par processus). Chaque
+piste a au plus un lot en vol ; le conducteur lance les lots dans l'ordre de leurs échéances
+(`frame.md` §3.5) ; dans une bande, leurs tâches se volent comme les autres. Aucune piste n'en
+affame une autre : un lot est borné (`frame.sim.max_ticks_per_job` pas), et un worker libre prend
+la plus ancienne moitié de plage disponible, d'où qu'elle vienne (§3.6). Ce que ce design donne
+de plus à P9b : la durée par nœud (§3.17) se lit par graphe, donc **par piste et par canal**
+(`task.graph.get`). Cible, à mesurer : 64 pistes d'un petit monde à 120 pas par seconde, retard
+p99 de chaque piste sur son échéance au plus un pas nominal tant que la charge totale reste sous
+80 % des workers `[à mesurer : bench/ordonnanceur, partie « canaux »]`.
+
+**Les travaux du réseau hors de la frame** (P9). Le transport tourne sur des **threads dédiés**
+(`spawn_dedicated`, §3.11), classe `Economy` ou `Normal` selon sa mesure, reliés à la frontière
+de chaque piste par des files bornées sans verrou (`BoundedQueue` de `core.md`), réveillés comme
+le point d'entrée de `commandes.md` (`OutboundWaker`) : la même forme que `t3dd_link`, rien à
+ajouter ici. Le travail « que dire à qui » est un nœud parallèle par destinataire, qui lit le
+monde sans l'écrire et range ses sorties dans un `BlockOutput` (§3.18). Le simulateur de
+conditions réseau de P9 est un décorateur du transport, sur le même thread.
+
+**L'ordre reste indépendant des workers** pour tout ce qui entre dans le monde (§3.18) : il vaut
+dans le graphe de resimulation comme dans le graphe du pas.
+
 ## 4. API publique
 
 Esquisses. Les seuls génériques publics sont des conteneurs (`WorkerLocal<T>`,
@@ -1689,7 +1748,7 @@ l'algorithme, borné à la ligne de l'emplacement volé.
 | D9 | non | Sans objet : aucune logique interprétée ; une `TaskKind` est une fonction compilée. | — |
 | D10 | non | Sans objet pour l'itération ; le poids des deux dépendances nouvelles sur le build se mesure (D14). | — |
 | D11 | non | Sans objet : pas d'éditeur en P1. | — |
-| D12 | non | Sans objet : ni position ni réseau ; les systèmes de réplication seront des nœuds ordinaires. | — |
+| D12 | oui (DEC-136) | Ni position ni transport ici ; les systèmes de réplication seront des nœuds ordinaires ; une rafale de resimulation est une exécution ordinaire, une piste qui prédit a un troisième graphe, les canaux d'un serveur sont des pistes, et les travaux du réseau ont leurs formes (§3.22) : rien n'est greffé après coup | `burst_rearms_and_never_overlaps` ; `bench/ordonnanceur`, partie « canaux » |
 | D13 | oui | Aucune I/O sur un worker de frame : une tâche déclarée bloquante est refusée dans les bandes `Urgent` et `Frame` (`task.blocking_in_frame_band`) et ne tourne que sur la famille de service, plafonnée. | test : poser une tâche bloquante en bande `Frame` rend l'erreur ; revue |
 | D14 | oui | Deux petites crates, la topologie en couche 0 sans dépendance du moteur hors `t3dd_base` ; aucune API générique entre crates hors `WorkerLocal<T>` ; frontière par objet-trait (`FrameTask`). Le poids de `gdt-cpus` et `objc2-foundation` se mesure. | `prep-ordonnanceur` F ; mesure « socle » de `core.md` |
 | D15 | oui | Aucune attente bloquante dans une frame ; inversion de priorité bornée par le budget de lot, chaque dépassement nommé (§3.20) ; pas de fond bornés de même (§3.13) ; réveil d'avance ; rotation étalonnée sur le coût d'un réveil de la machine ; aucune création de thread ni compilation de graphe dans une frame. | `bench/ordonnanceur` : retard d'une tâche urgente, temps de démarrage d'une étape après repos ; C-6 en P2 |
@@ -1738,6 +1797,7 @@ Défauts locaux relevés par la spec :
 | `T-PIL-3` test de parité | MUST | oui (ses commandes) | ses commandes entrent dans le test de `commandes.md` | mesurable |
 | `T-REG-1` registre de réglages unique | MUST | oui (ses réglages) | §9 ; mécanisme : `reglages.md` | mesurable |
 | `T-REG-3` test de couverture des réglages | MUST | oui (ses réglages) | ses réglages entrent dans le test de `reglages.md` | mesurable |
+| `T-NET-1` réseau : rafales de resimulation, plusieurs canaux par processus | SHOULD (P9) | préparé (DEC-136) | §3.22 : rafales comme exécutions ordinaires d'un troisième graphe, une piste par canal | mesurable (partie « canaux » de `bench/ordonnanceur`) |
 
 Aucune technique MUST du chantier n'est en écart du fait de ce design ; T-CPU-2, T-CPU-6
 et T-CPU-8 sont portées par leurs designs.
@@ -1759,6 +1819,7 @@ Recherches du 2026-11-17.
 | Linux : bornes d'utilisation par tâche (`uclamp`) pour orienter vers les gros ou les petits cœurs | https://docs.kernel.org/scheduler/sched-util-clamp.html (lu le 2026-11-17) | **non appliquée** : aucune interface sûre (§10, « Frontières non Rust ») ; sous Linux, l'affinité au niveau rapide (`tasks.pin_workers = level`, §3.4) oriente le placement à sa place | non appliquée ; à rouvrir avec une machine Linux à deux niveaux | — |
 | Windows : niveaux de qualité de service, « Eco » par `SetThreadInformation` (`ThreadPowerThrottling`) | https://learn.microsoft.com/en-us/windows/win32/procthread/quality-of-service (mise à jour 2025) | **non appliquée** : `gdt-cpus` ne l'offre pas ; candidate écrite en §10 (`win32-ecoqos`), à peser quand une machine Windows le permettra ; sous Windows, `Economy` et `Idle` sont des priorités de thread | non appliquée | — |
 | Fibres (piles commutées à la main) pour attendre dans une tâche | pratique connue des moteurs | attendre sans bloquer | **non** : commuter une pile demande `unsafe` ou de l'assembleur, et casse l'arène et le journal liés au thread ; l'interdiction d'attendre dans une tâche rend les fibres inutiles (§11) | — |
+| Une correction de prédiction rejouée en rafale, dans la boucle du jeu, au moment où la session la demande (GGRS : la session rend une liste de demandes — charger un état, puis avancer d'un pas plusieurs fois — que le jeu exécute aussitôt) ; DEC-136 | https://docs.rs/ggrs/0.13.0/ggrs/enum.GgrsRequest.html (lu le 2026-11-18) ; étude `docs/references/etude-multijoueur.md`, « Coût d'une mauvaise prédiction » | une correction qui tient dans une image | **oui, et au-delà** : une rafale est une exécution ordinaire d'un troisième graphe, dans la bande `Urgent`, sous un budget en fraction du pas, étalée sur plusieurs lots si elle le dépasse ; elle n'arrête jamais l'image ni les autres pistes (§3.22) | test `burst_rearms_and_never_overlaps` ; `bench/resimulation` (`frame.md`) |
 
 ### Notions tirées de Trillion3D
 
@@ -1772,6 +1833,7 @@ l'ordonnanceur natif n'a pas d'équivalent dans le moteur web à l'export (ci-de
 | Graphe de frame | réduite | les systèmes de la logique de jeu compilée en WebAssembly (DEC-041) s'exécutent dans l'ordre du graphe compilé, à la façon que `export-web.md` choisira (un seul fil, ou les workers du navigateur) ; l'ordre de déclaration garantit les mêmes résultats |
 | Topologie, classes de threads | perdue | le navigateur décide ; l'export ne porte rien de `t3dd_topology` |
 | Travaux de fond, minuteurs | réduite | portés par ce que l'export choisit côté page ; signalé dans le rapport d'export |
+| Rafales, plusieurs pistes pour des canaux (DEC-136) | perdue | la page n'a qu'une piste et pas de resimulation |
 
 ## 9. Surface de commande
 
@@ -2064,6 +2126,8 @@ Bibliothèques retenues qui contiennent du `unsafe` :
 | nœuds exclusifs et réarmement | `&mut` obtenu à chaque barrière ; n pas joués par réarmement ; deux nœuds exclusifs non ordonnés refusés à la compilation ; entrée prise par erreur : faute nommée et entrée rendue ; la règle « décompter avant de libérer » (course trouvée par `r1-essai`) tenue sous 10⁵ lots | tests (`r1-essai` en est le premier jet) | exact ; 0 allocation |
 | fin anticipée | `EndRun` à la frontière au pas k d'un lot de n : k − 1 pas joués, horloge avancée de k − 1, aucun nœud suivant joué, entrée rendue avec `Ended`, lot suivant normal ; à 1, 2, 8, 64 participants | test (`chain-essai` en est le premier jet) | exact |
 | enchaînement | lot de n pas où rien ne change : un dépôt en file et au plus un réveil par lot, aucun par pas ; tous les nœuds exclusifs d'un pas exécutés par le même participant ; des systèmes qui travaillent : la plage est répartie (au moins deux participants l'exécutent à 8) | test (`chain-essai`), compteurs de §3.17 | exact |
+| rafales et troisième graphe (DEC-136, §3.22) | une piste à trois graphes : 1 000 rafales de 1 à 24 pas, entre des pas ordinaires et des services ; une rafale coupée par `Finish` puis reprise | test `burst_rearms_and_never_overlaps` (lot `ordonnanceur-L3`) | jamais deux des trois graphes en vol ; pas joués exacts ; base de versions strictement croissante à travers les rafales ; 0 allocation |
+| pistes des canaux | 1, 16, 64 pistes d'un petit monde à 120 pas par seconde ; charge de 50 % et 80 % | `bench/ordonnanceur`, partie « canaux » (lot `ordonnanceur-L6`) | retard p99 de chaque piste ≤ un pas nominal sous 80 % de charge `[à mesurer]` ; écart entre pistes publié |
 | base de versions | versions croissantes sur 1 000 pas, à travers les réarmements, les lots, et un graphe recompilé avec un autre nombre de nœuds | test | strictement croissantes |
 | table des graphes et port | 20 000 pistes créées et retirées (deux graphes chacune) : la table grandit par segments hors exécution, reprend les emplacements, refuse au-delà de `tasks.graphs.limit` ; le compte de l'`Arc` du port inchangé pendant 1 000 frames | test | exact ; 0 allocation pendant les frames |
 | débordements | files globales réduites à 4 emplacements par un réglage de test : une tâche de frame posée par un participant s'exécute sur place ; une tâche de fond posée par un worker de frame est refusée à l'appelant, jamais exécutée sur place ; le conducteur reçoit `RunRefused` avec son entrée ; un nœud lié ne perd aucun lot sur 10⁵ exécutions, boîte à la taille juste ; l'installation refuse une boîte trop petite | tests `frame_overflow_runs_inline`, `background_never_runs_on_frame_worker`, `overflow_never_runs_on_conductor`, `bound_batch_never_lost` | exact |
@@ -2133,6 +2197,24 @@ le démarrage de l'ordonnanceur, l'attache du conducteur, l'exécution des graph
 `task.*`.
 
 ## 13. Écarts, risques, questions ouvertes
+
+### Multijoueur par défaut (DEC-136, 2026-11-18) : ce qui a changé, et où
+
+Décision du mainteneur (DEC-136, DEC-137) et sa précision du 2026-11-18 : tout est pensé pour
+le multijoueur dès P1 ; un jeu solo peut retirer les modules du réseau et du serveur et ne
+paie rien pour eux. Sources : `docs/plan/P9-reseau.md`, `docs/plan/P9b-serveurs.md`, l'étude
+`docs/references/etude-multijoueur.md`. Le design reste `SOUMIS`.
+
+| Point | Ce qui a changé | Sections touchées |
+|-------|-----------------|-------------------|
+| rafales | une rafale est une exécution ordinaire, `Urgent`, réarmée n fois ; base de versions croissante à travers elle | §3.22 (nouvelle) |
+| troisième graphe | une piste qui prédit a trois graphes, jamais deux en vol | §3.22 |
+| canaux | beaucoup de pistes, au plus un lot en vol chacune, durées lues par piste ; cible à mesurer | §3.22, §12 |
+| réseau | threads dédiés, files bornées, nœuds par destinataire : les formes existantes | §3.22 |
+| preuves | un test (`burst_rearms_and_never_overlaps`) et une partie « canaux » de `bench/ordonnanceur` | §12 |
+| file entre deux pistes | la copie appariée passe par des voies `SpscRing` à un producteur et un consommateur, ordonnées par la marche liée ; la marche liée se règle dans le conducteur, dans les deux sens, sans `run_graph_after` (quatrième relecture) | §3.22 |
+| état de l'art, techniques, export | une ligne d'état de l'art (rafales de correction) ; `T-NET-1` ; l'export | §8 |
+| lots | aucun lot nouveau : un test de plus à `ordonnanceur-L3`, une partie de plus à `ordonnanceur-L6` | §14 ; `docs/plan/P1-lots.md` |
 
 ### Réponses du mainteneur (2026-11-17) : ce qui a changé, et où
 
@@ -2627,10 +2709,10 @@ vidage des modules se fait dans un **nœud exclusif**, qui a l'entrée en `&mut`
 | `ordonnanceur-L0` manifestes | les manifestes des deux crates, avec toutes les dépendances de tous les lots, prises par `workspace = true` : `gdt-cpus` 0.2606.1, `objc2` 0.6.5, `objc2-foundation` 0.3.2, `atomic_refcell` 0.1.14 (qu'`ecs.md` reprend), avec les options de §10, et `loom`, `crossbeam-queue`, `sysctl`, `allocation-counter`. **Aucune écriture dans `[workspace.dependencies]`** : la section « Scheduler » tombe ; les quatre clés de ce design (aux versions et options de §10) sont écrites par la passe `core-L0b` de `core.md`, une seule fois chacune, après les sept validations ; `loom`, `crossbeam-queue`, `sysctl`, `allocation-counter` par `core-L0` (`docs/plan/P1-lots.md`, point 13) | `crates/t3dd_topology/Cargo.toml` ; `crates/t3dd_tasks/Cargo.toml` | `ordonnanceur.md` validé ; `core-L0` ; `core-L0b` (clés déclarées) ; `core-L4`, `core-L5` (le manifeste de `t3dd_tasks` nomme `t3dd_collections` et `t3dd_journal`, et une crate naît entière dans son lot, manifeste compris, `docs/plan/P1-lots.md` point 26) ; fait par l'agent qui conduit le chantier ou un implémenteur | `tools/check.sh` passe ; `cargo deny` passe |
 | `ordonnanceur-L1` topologie | `read_topology` (unités permises, quota, masque, capacités, maximum), `from_description`, `plan_workers`, `read_energy_state`, `ThreadClass`, `apply_class_to_current_thread`, `current_thread_class` ; macOS mesuré, Linux et Windows compilés | `crates/t3dd_topology/src/**`, `crates/t3dd_topology/tests/**` | `ordonnanceur-L0` ; `core-L1` (`t3dd_base`) ; réponses de `prep-ordonnanceur` A et E | test de la règle sur la table de §3.3 et sur topologies tirées au hasard ; « classe relue » ; relevé de la machine identique à §3.3 |
 | `ordonnanceur-L2` noyau d'exécution | file fixe, files globales, masques, participants, ordre de prise, vol, sommeil et réveil, étalonnage de la rotation, gardien du temps, tâches à charge fixe et en boîte, threads attachés et dédiés (occupation déclarée), arène de tâche, `WorkerLocal`, compteurs, familles qui suivent la topologie (§3.15), budgets de lot et de pas ; `lib.rs` déclare tous les modules de la crate, et crée vides les fichiers des lots `ordonnanceur-L3` à `L5`, qui leur appartiennent ensuite | `crates/t3dd_tasks/src/lib.rs`, `src/queue/**`, `src/participant/**`, `src/sleep.rs`, `src/threads.rs`, `src/fixed.rs`, `src/local.rs`, `src/counters.rs`, `crates/t3dd_tasks/tests/l2_*.rs` | `ordonnanceur-L1` ; `core-L3`, `core-L4`, `core-L5` (`t3dd_alloc`, `t3dd_collections`, `t3dd_journal`) ; réponses de `prep-ordonnanceur` B et C | file fixe : chaque tâche exécutée une fois sous 8 voleurs, essais sous vérificateur de modèle ; aucun réveil perdu ; 0 allocation en régime établi |
-| `ordonnanceur-L3` graphe | compilation (barrières, rangs), liaison (`CompiledGraph::bind`, `BoundGraph`, `BindRefused`), `ModulePresence` et le saut des nœuds d'un module absent, arêtes depuis les accès, réduction, tableaux plats, plages coupées à la demande, nœuds exclusifs, entrée possédée, ports inscrits une fois, tâche de départ, plans par le worker qui libère et plage de nœuds à planifier, enchaînement par l'emplacement de suite, réarmement des pas, fin anticipée (`EndRun`), base de versions, `finish` des nœuds parallèles, imbrication, jalons, `run_graph_after`, table qui grandit par segments, installation au point de service, attente coopérative, `BlockOutput`, ordre mélangé | `crates/t3dd_tasks/src/graph/**`, `src/wait.rs`, `src/output.rs`, `crates/t3dd_tasks/tests/l3_*.rs` | `ordonnanceur-L2` | tests du graphe, des nœuds exclusifs, du réarmement, de la fin anticipée, de l'enchaînement, de la base de versions, de la table et du port, de la liaison, `absent_node_plans_nothing` et `refused_bind_keeps_absent_nodes_idle` (avec des faux), et « mêmes résultats » de §12 ; `module_change_waits_for_graphs` et `stopped_module_node_plans_nothing` ne sont **pas** ici : ils demandent S3, S6, le conducteur et l'hôte des modules, et vivent dans `t3dd_module`, au lot `core-L6` (point 5 de `docs/plan/P1-lots.md`) ; tests de compilation qui doivent échouer (E0597, E0382) ; suite jouée à 1, 2, 3, 64 et 256 participants |
+| `ordonnanceur-L3` graphe | compilation (barrières, rangs), liaison (`CompiledGraph::bind`, `BoundGraph`, `BindRefused`), `ModulePresence` et le saut des nœuds d'un module absent, arêtes depuis les accès, réduction, tableaux plats, plages coupées à la demande, nœuds exclusifs, entrée possédée, ports inscrits une fois, tâche de départ, plans par le worker qui libère et plage de nœuds à planifier, enchaînement par l'emplacement de suite, réarmement des pas, fin anticipée (`EndRun`), base de versions, `finish` des nœuds parallèles, imbrication, jalons, `run_graph_after`, table qui grandit par segments, installation au point de service, attente coopérative, `BlockOutput`, ordre mélangé | `crates/t3dd_tasks/src/graph/**`, `src/wait.rs`, `src/output.rs`, `crates/t3dd_tasks/tests/l3_*.rs` | `ordonnanceur-L2` | tests du graphe, des nœuds exclusifs, du réarmement, de la fin anticipée, de l'enchaînement, de la base de versions, de la table et du port, de la liaison, `absent_node_plans_nothing` et `refused_bind_keeps_absent_nodes_idle` (avec des faux), et « mêmes résultats » de §12 ; `module_change_waits_for_graphs` et `stopped_module_node_plans_nothing` ne sont **pas** ici : ils demandent S3, S6, le conducteur et l'hôte des modules, et vivent dans `t3dd_module`, au lot `core-L6` (point 5 de `docs/plan/P1-lots.md`) ; tests de compilation qui doivent échouer (E0597, E0382) ; suite jouée à 1, 2, 3, 64 et 256 participants ; `burst_rearms_and_never_overlaps` (DEC-136, §3.22) |
 | `ordonnanceur-L4` voies, minuteurs, travaux de fond | voies (séquenceur, limiteur, prérequis), minuteurs, tâches de service, `JobRunner` (pas reprenables, `should_yield`, annulation, rangement à la famille de service après dépassements), tâches bloquantes plafonnées, `worker_counts` | `crates/t3dd_tasks/src/lane.rs`, `src/timer.rs`, `src/job.rs`, `crates/t3dd_tasks/tests/l4_*.rs` | `ordonnanceur-L2` ; `commandes-L1` (`BackgroundRunner`) | tests de voies, de minuteurs (0 réveil sans minuteur), de travaux annulés |
 | `ordonnanceur-L5` commandes, diagnostics, sonde | commandes `task.*`, sujets, codes d'erreur, durée par nœud, zones de profilage, feature `allocation-probe` | `crates/t3dd_tasks/src/commands.rs`, `src/diagnostics.rs`, `src/probe.rs`, `crates/t3dd_tasks/tests/l5_*.rs` | `ordonnanceur-L3`, `ordonnanceur-L4` ; `commandes-L1`, `commandes-L2` ; `reglages-L1`, `reglages-L2` (déclaration des réglages `tasks.*`) | commandes présentes dans la parité ; sonde : une allocation volontaire dans une tâche est nommée |
-| `ordonnanceur-L6` banc annoncé | `bench/ordonnanceur` : fiche, commande, résultats, dans le harnais de `prep-ordonnanceur` D | `bench/ordonnanceur/**` | `ordonnanceur-L5` ; `bench/prep-ordonnanceur` mesuré ; un agent de mesures | budgets de §5 mesurés et publiés ; barre de D comparée |
+| `ordonnanceur-L6` banc annoncé | `bench/ordonnanceur` : fiche, commande, résultats, dans le harnais de `prep-ordonnanceur` D ; avec, depuis DEC-136, la partie « canaux » (§3.22) | `bench/ordonnanceur/**` | `ordonnanceur-L5` ; `bench/prep-ordonnanceur` mesuré ; un agent de mesures | budgets de §5 mesurés et publiés ; barre de D comparée ; partie « canaux » publiée |
 
 Identifiants des lots : ceux de la table du §1 de `docs/plan/P1-lots.md`. `ordonnanceur-L1`
 part dès `ordonnanceur-L0` ; `ordonnanceur-L2` attend `ordonnanceur-L1` et les crates de

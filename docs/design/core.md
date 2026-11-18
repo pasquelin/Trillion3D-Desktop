@@ -4,7 +4,7 @@
 |---|---|
 | **Chantier** | P1 |
 | **Statut** | SOUMIS |
-| **Date** | 2026-11-17 (quatrième passe : relecture de conformité, alignement final avec les six autres designs ; cinquième passe, le même jour : les réponses du mainteneur aux questions du §13 sont reportées, DEC-108 à DEC-113, DEC-116 à DEC-118, table en tête du §13 ; les choix marqués `[à mesurer : banc préparatoire …]` attendent les résultats des bancs, dont la demande est versée à `docs/plan/P1-bancs-preparatoires/core.md` ; le design est représenté au mainteneur avec ses mesures, DEC-107 ; le 2026-11-18, ses réponses aux questions 10 à 12 (DEC-129) et la règle DEC-130 sont reportées, table en tête du §13 ; puis, le 2026-11-18, les résultats de `prep-memoire` sont reportés : chaque `[à mesurer : banc préparatoire prep-memoire …]` est tranché par la règle de la demande ou renvoyé à une question, décisions et chiffres au §12, « Résultats de `prep-memoire` », trois questions nées de la mesure au §13, questions 10 à 12 ; les résultats de `prep-maths` l'étaient déjà, §3.11.3) |
+| **Date** | 2026-11-17 (quatrième passe : relecture de conformité, alignement final avec les six autres designs ; cinquième passe, le même jour : les réponses du mainteneur aux questions du §13 sont reportées, DEC-108 à DEC-113, DEC-116 à DEC-118, table en tête du §13 ; les choix marqués `[à mesurer : banc préparatoire …]` attendent les résultats des bancs, dont la demande est versée à `docs/plan/P1-bancs-preparatoires/core.md` ; le design est représenté au mainteneur avec ses mesures, DEC-107 ; le 2026-11-18, ses réponses aux questions 10 à 12 (DEC-129) et la règle DEC-130 sont reportées, table en tête du §13 ; puis, le 2026-11-18, les résultats de `prep-memoire` sont reportés : chaque `[à mesurer : banc préparatoire prep-memoire …]` est tranché par la règle de la demande ou renvoyé à une question, décisions et chiffres au §12, « Résultats de `prep-memoire` », trois questions nées de la mesure au §13, questions 10 à 12 ; les résultats de `prep-maths` l'étaient déjà, §3.11.3 ; le 2026-11-18, DEC-136 (tout est multijoueur par défaut) et sa précision par le mainteneur : compositions solo, réseau et serveur dédié, rôles d'un même programme, place de `math.deterministic`, `PlayerId` au socle, options du multijoueur dans la marque de construction ; §3.12 nouvelle, question 13, table en tête du §13 ; puis, le même jour, la relecture de conformité de DEC-136 reprise : rôles renommés (`local_pair`, `host`, `join`, `server`, `scripted_player`), DEC-147 (`net` pris par défaut, question 13 close), preuve du calcul identique par valeurs figées, passe LT7 neuve ; puis, le même jour, la deuxième relecture de conformité de DEC-136 reprise (démarrage de `local_pair`, refus de l'hôte) ; puis la troisième relecture de conformité de DEC-136 reprise (DEC-168) ; puis la dixième relecture de conformité de DEC-136 reprise (`ModuleName` au socle)) |
 | **Specs d'entrée** | `docs/specs/core.md` (chapeau), `docs/specs/core-memoire-conteneurs.md` ; pour ce que P0 lègue : `docs/specs/modules-et-build.md` ; à connaître : `core-taches-threads.md` (6.9, machine de référence), `core-modele-objet.md` (identités), `pilotage-et-automatisation.md` (journal, codes d'erreur) |
 | **Crates concernées** | `t3dd_base`, `t3dd_math`, `t3dd_alloc`, `t3dd_engine` ; nouvelles, demandées ici et acceptées par le mainteneur (§3.1, DEC-108) : `t3dd_collections`, `t3dd_journal` (couche 0), `t3dd_module` (couche 1), `t3dd_project` (outil, couche 5) |
 | **Designs dont celui-ci dépend** | `docs/design/workspace.md` (P0, BROUILLON, livré et accepté : DEC-091) ; les six autres designs de P1, dans leur état aux commits : `commandes.md` `1773564`, `ecs.md` `d26ac42`, `frame.md` `d740c20`, `ordonnanceur.md` `d740c20`, `reglages.md` `2b6b613`, `scene.md` `d26ac42` ; les sept designs de P1 sont soumis ensemble, leur accord conduit par l'agent du chantier (tour de clôture) et vérifié par les relectures de conformité. Ils dépendent aussi de celui-ci (§3.9). |
@@ -37,7 +37,9 @@ Ce design pose ce sur quoi tout le moteur s'appuie, à un seul endroit (DEC-072)
   contrôle qui prouve qu'un module non choisi n'est pas dans l'exécutable ;
 - **la façade du moteur** (`t3dd_engine`) ;
 - la place de chaque besoin commun (§3.8) et ce que ce design fournit aux six autres
-  designs de P1 (§3.9).
+  designs de P1 (§3.9) ;
+- **le multijoueur par défaut** (DEC-136) : les compositions de modules (solo, en réseau,
+  serveur dédié), les rôles d'un même programme, la place de `math.deterministic` (§3.12).
 
 Non-objectifs, et où ils sont traités :
 
@@ -299,6 +301,7 @@ défaut, sauf amendement de ce design.
 | son | `audio.md` | P6b |
 | code de jeu | `code-de-jeu.md` | P7 |
 | **lumière indirecte** (module de `t3dd_gi`) | `illumination-globale.md` | P10 |
+| **réseau** (`net`) (DEC-136, DEC-147, §3.12) ; `server` (P9b) n'y est pas ; `project.module.suggest` conseille de retirer `net` à un jeu qui ne s'en sert pas | `reseau.md` | P9 |
 
 Ce qu'un module de la table requiert (`requires`, le render graph par exemple) vient avec
 lui : `project.create` prend les modules requis comme `project.module.add`. Laissés hors du
@@ -645,7 +648,8 @@ dépend des modules qu'il choisit, et qui les passe à la façade.**
    porte un texte constant, préfixé d'une marque de format (`t3dd.build_mark.v1`), qui dit :
    les noms des modules présents, l'état des options `t3dd-development` et `t3dd-test`
    (donc la sortie, développement, « test » ou « production », et la présence des textes
-   des commandes, §3.2), le système et
+   des commandes, §3.2), l'état des options du multijoueur des crates du socle
+   (`rollback`, `paired-tracks`, `replication` : DEC-136, §3.12 ; absentes d'un jeu solo), le système et
    l'architecture visés, et l'empreinte (`ContentHash`) du graphe résolu que
    `project.module.generate` a lu pour ces options. Les entrées propres à une option sont
    écrites sous leur `#[cfg(feature = …)]`, si bien que le texte compilé est celui des
@@ -687,13 +691,13 @@ pas le voir : il ne connaît que ce qu'on lui passe.
 
 **L'annuaire des modules du moteur** (`commandes.md` §3.2 et §13). Pour répondre « module
 absent » sans lier le module, tout exécutable porte l'annuaire de **tous** les modules du
-moteur : `&'static [KnownModule { name, extra_domains }]`. C'est une **donnée**, pas une
+moteur : `&'static [KnownModule { name, extra_domains, hosts }]` (les hôtes depuis DEC-136 : une scène chargée sur un serveur sait qu'un module de rendu y manque par construction, `scene.md` §3.18). C'est une **donnée**, pas une
 dépendance : `project.module.export_catalog` la tire des métadonnées de toutes les crates
 `kind = "module"` du dépôt du moteur dans un **catalogue des modules** versionné
 (`t3dd.modules.v1`, qui porte aussi, pour les outils et la fenêtre des modules de
 l'éditeur, la description du module — le champ `description` de son manifeste —,
 `requires`, hôtes, plateformes, `provides`, `active-by-default` et son chantier), livré
-avec l'outil ; `project.module.generate` en écrit la partie nécessaire (noms et domaines) dans
+avec l'outil ; `project.module.generate` en écrit la partie nécessaire (noms, domaines et hôtes) dans
 la liste du jeu. Le socle ne dépend ainsi d'aucun module. Poids : moins de 4 Kio de données
 constantes (de l'ordre de 60 modules × une cinquantaine d'octets) ; la taille réelle se
 relève par un test du lot L7 (somme des octets de l'annuaire de `p1-simulation`), publiée au
@@ -721,6 +725,7 @@ d'outillage de P1, §14) :
 | hôtes | une crate `kind = "tool"`, ou un module d'hôte « éditeur », dans le graphe d'un jeu |
 | marques `only_in` | dans un jeu du workspace (`p1-simulation`), un module marqué `development` requis par un module marqué `test` ou `all`, ou un module marqué `test` requis par un module marqué `all` (§3.2) ; hors du workspace, `project.module.check` fait le même contrôle |
 | `default-only-in` | une valeur autre que `all`, `test` ou `development` |
+| programme serveur (DEC-136, §3.12) | dans le graphe d'un programme construit pour l'hôte `server`, un module dont `hosts` ne nomme pas `server` (fenêtre, carte graphique, son, interface) |
 | features propres à une plateforme (DEC-117) | une marque « propre à une plateforme » (`[package.metadata.t3dd.platform-features] <feature> = { platforms = ["macos"], design = "<design>#<section>" }`) qui nomme une feature inexistante, ou qui ne renvoie pas à la section du design qui la justifie (comme la clé `build-script`) ; la CI et `tools/check.sh` lisent cette marque pour n'activer la feature que sur ses plateformes, et construisent toute autre feature sur les trois systèmes. Aucune feature de ce design n'est propre à une plateforme (§10) |
 
 Alternatives pesées : §11 (une feature Cargo par module sur la façade, l'inscription au
@@ -1363,6 +1368,120 @@ disposition par paquets reste à l'intérieur de `t3dd_math`.
 `std::simd` n'est toujours pas stable en 2026 (suivi https://github.com/rust-lang/rust/issues/86656,
 lu le 2026-11-17) : la voie SIMD portable reste `wide` sur le canal stable (DEC-097).
 
+### 3.12 Le multijoueur par défaut : compositions, rôles d'un même programme, calcul identique (DEC-136)
+
+**La règle.** Tout est pensé pour le multijoueur dès P1 ; un jeu solo peut retirer les modules
+du réseau et du serveur, et ne paie alors rien pour eux (DEC-136 et sa précision du
+2026-11-18 : « qui peut le plus peut le moins »). Le socle porte trois choses pour cela : les
+**compositions** de modules qu'un projet produit, les **rôles** qu'un même programme sait
+prendre, et la place exacte de **`math.deterministic`**.
+
+**Trois compositions, un seul code de jeu** (DEC-101 : un programme est un choix de modules, pas
+une autre base de code).
+
+| Composition | Hôte (`HostKind`) | Modules | Ce qui n'y est pas |
+|-------------|-------------------|---------|--------------------|
+| **jeu solo** | `Game` | les modules choisis par le projet, **sans** `net` (P9) ni `server` (P9b) | rien du multijoueur : ni les options `rollback`, `paired-tracks`, `replication` des crates du socle (`commandes.md` §3.16, `ecs.md` §3.17, `frame.md` §3.15), ni transport ; un seul monde, qui fait foi |
+| **jeu en réseau** (rejoindre une partie, en héberger une) | `Game` | les mêmes, plus `net`, qui active ces trois options | — |
+| **serveur dédié** (P9b) | `Server` | les seuls modules dont les métadonnées nomment l'hôte `server` (`hosts`, §3.6), plus `net` et `server` | fenêtre, entrées, carte graphique, rendu, son, interface du jeu : leurs modules ne nomment pas `server` |
+
+Ce que P1 en pose : l'hôte `Server` existe déjà (§4) ; chaque design de module dit, dans ses
+métadonnées, s'il vit sur un serveur (`hosts`), et l'annuaire porte ces hôtes
+(`KnownModule::hosts`, §3.6) ; le contrôle `dev.crate_graph.check` refuse, dans le graphe d'un
+programme construit pour l'hôte `server`, un module qui ne le nomme pas (§3.6, ligne ajoutée,
+passe LT1, test `server_graph_refuses_client_module`) ; la **marque de construction** (§3.6) dit
+en plus si les options `rollback`, `paired-tracks` et `replication` sont là, et
+`project.module.check_presence` le rend : c'est la preuve, sur le binaire livré, qu'un jeu solo
+n'embarque rien du multijoueur. La commande qui produit le programme serveur d'un projet est à
+P9b.
+
+**Le réseau, pris par défaut** (DEC-147, qui ferme la question 13 du §13). Un nouveau projet
+prend `net` (P9), pas `server` (P9b), qui ne sert qu'aux projets qui livrent un serveur dédié ;
+`project.module.suggest` dit à l'auteur d'un jeu qui n'emploie aucune commande ni aucun type du
+réseau qu'il peut retirer `net`. D'ici P9, le module n'existe pas ; la table du §3.2 le nomme,
+comme la lumière indirecte d'ici P10.
+
+**Les rôles d'un même programme** (`engine.role`, réglage de la façade, lu au démarrage, posé par
+le projet ou par la ligne de commande `--role`). Le rôle décide des pistes que la façade crée ;
+il ne change pas le code du jeu. Les noms disent ce que fait la machine du joueur ; ils
+remplacent ceux du métier (« listen », « dedicated », « bot »), moins clairs pour l'auteur, et ne
+reprennent ni les rôles des pistes (`frame.md` §3.15) ni les origines d'une action
+(`commandes.md` §3.16) :
+
+| Rôle | Pistes au démarrage | Il faut | Sans ce qu'il faut |
+|------|---------------------|---------|--------------------|
+| `solo` (défaut) | une piste `authority` | rien | — |
+| `local_pair` | une `authority` et un `mirror`, appariés (`frame.md` §3.15) : le test local à plusieurs, la preuve de l'accord | l'option `paired-tracks` | démarrage refusé : `engine.role_needs_option {option}` |
+| `host` (le joueur héberge) | une paire, plus un transport ouvert aux autres joueurs ; DEC-168 : deux ordinateurs jouent ainsi ensemble sans serveur externe, en réseau local ou en connexion directe | le module `net` (P9), qui prend `paired-tracks` : l'option sert donc aussi un jeu livré qui héberge, pas seulement le test | `engine.role_needs_module {module: "net"}`, avec la commande qui l'ajoute |
+| `join` (le joueur rejoint une partie distante) | une piste `predicting`, son autorité est distante | `net` (P9) | idem |
+| `server` | une piste `authority` par canal, aucun étage de sortie | un programme construit pour l'hôte `Server`, avec `net` et `server` (P9b) | `engine.role_needs_host {host: "server"}` dans un autre programme |
+| `scripted_player` | un joueur sans fenêtre qui joue par commandes (DEC-132), branché par `join` | `net` (P9) ; P9b pour en lancer beaucoup | idem |
+
+**Hôte, profil de lancement, rôle.** `HostKind` dit **pour quoi le programme est construit**
+(`Game`, `Editor`, `Tool`, `Server`) ; `HostProfile` dit **comment il est lancé** (`Development`,
+`ShippedGame`, `Headless`) ; le rôle dit **ce qu'il joue**. Un programme `Server` se lance
+toujours en `Headless` et n'admet que le rôle `server` ; un programme `Game` lancé en `Headless`
+(la CI, un banc) admet `solo`, `local_pair` et `scripted_player`.
+
+**Comment la façade crée les pistes d'un rôle, sans dépendre des options.** Pour tout rôle qui
+joue sur la machine (`solo`, `local_pair`, `host`), la façade crée d'abord la piste principale
+**comme en solo** : la première piste créée, donc la même `WorldSeed` (tirée de la graine de
+session et du rang de création, `ecs.md` §3.17) qu'un monde solo de la même session — l'égalité de
+`solo_matches_paired` (`frame.md` §12) en dépend. Pour `local_pair`, la piste est créée en pause ;
+la façade envoie alors, avant de lancer le conducteur, la commande `frame.pairing.create` (par son
+nom, au registre), qui s'exécute au nœud S2 de la première frontière de cette piste : elle lui
+adjoint un miroir neuf (rang 1, qui reçoit la graine de l'autorité) et fait du miroir la piste
+principale ; aucune piste n'est créée puis retirée. Puis la façade reprend la paire. Si l'option
+manque, la commande n'existe pas, et le démarrage est refusé avec `engine.role_needs_option`. La
+façade ne nomme ainsi aucun type de l'option, et aucun lot n'attend un lot qui naît après lui (le
+test du rôle `local_pair` avec l'option est à `frame-L9`, dans un fichier de test de l'exemple ;
+celui des refus à `core-L7`). Les autres rôles passent de même par les commandes de leurs modules
+(P9, P9b).
+
+**`math.deterministic` : où il est exigé, ce qu'il garantit, ce qu'il ne garantit pas.** DEC-136
+garde le calcul identique d'une machine à l'autre comme **option du projet**, pas comme défaut :
+le monde qui fait foi corrige les clients, qui n'ont donc pas à calculer au bit près comme lui.
+
+| Usage | `math.deterministic` exigé ? | Pourquoi |
+|-------|:---:|----------|
+| jeu solo, serveur qui fait foi et ses clients (le défaut) | non | la correction rattrape les écarts (`frame.md` §3.15) |
+| rejeu, tests, accord solo contre pistes appariées, sur **le même binaire et la même plateforme** | non | la même suite d'opérations donne le même résultat sur la même cible (`frame.md` §3.11) |
+| rejouer sur une autre architecture une partie enregistrée ailleurs (un rapport de bug d'un joueur, x86-64, rejoué sur un Mac) | **oui** | sinon les fonctions transcendantes et la fusion multiplication-addition diffèrent au dernier bit |
+| jeu entre pairs sans serveur qui fait foi (marche liée ou retour en arrière entre pairs : combat, stratégie), si un projet le choisit (P9) | **oui** | chacun calcule la vérité ; un bit d'écart est une partie différente |
+| comparer au bit près, entre deux architectures, les empreintes d'un client et du serveur (`ecs.md` §3.17) | **oui** | sans l'option, P9 compare avec une tolérance, ou seulement sur la même famille de machines |
+
+Ce que l'option **garantit**, pour tout ce qui passe par `t3dd_math` : les fonctions
+transcendantes (sinus, cosinus, exponentielle, puissance…) par notre implémentation portable
+(la voie `libm` de §3.11.1, ligne « mêmes résultats d'une machine à l'autre »), jamais celle du
+système ; aucune fusion multiplication-addition implicite (une seule opération arrondie deux
+fois, partout) ; un ordre fixe dans les réductions des séries (`lanes`), indépendant de la
+largeur des registres. **Ce qui le prouve** : un test (`deterministic_values_match_fixture`) compare
+à des valeurs figées dans le dépôt les résultats d'un jeu d'entrées choisies (bornes,
+sous-normaux, grands arguments des fonctions trigonométriques), au bit près ; la CI le joue sur les
+trois systèmes, donc en x86-64 et en aarch64. wasm32 est conçu sans être prouvé en P1 : le même
+test entre dans la sortie web à P8b (`export-web.md`). Ce qu'elle **ne garantit pas** : l'ordre
+d'une réduction écrite par le jeu (une somme sur des lignes passe par `ReduceInOrder` d'`ecs.md`
+§3.8, qui la fixe) ; le parcours d'une table de hachage (aucune donnée du monde ne se calcule en
+parcourant une `FastMap`, ce que la relecture vérifie) ; les bibliothèques tierces (la physique,
+P5, dit ce que Jolt garantit) ; la carte graphique. Les empreintes ramènent toujours les NaN à un
+seul motif (`ecs.md` §3.17), avec ou sans l'option. Son coût se mesure par `bench/maths-enveloppe`
+avec l'option allumée `[à mesurer : bench/maths-enveloppe, option deterministic]`.
+
+**Des joueurs, et plusieurs mondes, dès le socle.** `PlayerId` (32 bits) vit dans `t3dd_base`,
+avec deux valeurs réservées, `PlayerId::WORLD` (une commande envoyée par un système) et
+`PlayerId::FIRST_LOCAL` (0, le joueur d'un jeu solo) ; les commandes de jeu en portent un
+(`commandes.md` §3.16). Rien dans le socle ne suppose un seul monde ni un seul joueur : les
+compteurs du processus (`WorldId`, sources d'identifiants) sont des identifiants, jamais un état
+de jeu ; la graine d'un monde se tire de la graine de session et de son rang de création
+(`ecs.md` §3.17), donc la même au rejeu. La fonction à compteur que `Random` emploie (`ecs.md`
+§3.17) est une des « suites à graine » de `t3dd_math` (§3.8).
+
+**Le serveur sans fenêtre, dès P1.** Un hôte `Headless` tourne déjà sans fenêtre (`T-PIL-2`),
+son journal se lit par commande (`journal.read`, §3.5) et il s'arrête dans l'ordre par
+`engine.stop` (§9). Ce que P9b ajoute, et pourquoi pas ici : le programme serveur et sa
+commande de construction, la sortie de son journal dans un format que lit un orchestrateur, et
+l'arrêt avec délai sur un signal du système — ils n'ont de sens qu'avec un programme déployé.
+
 ## 4. API publique
 
 Esquisses. Les génériques des API publiques se limitent aux **conteneurs** (`Pool<T>`,
@@ -1510,10 +1629,10 @@ pub fn read_after(sequence: u64, filter: &JournalFilter, out: &mut dyn JournalSi
 
 // t3dd_module
 pub struct PresentModule {                                              // one per module linked into this game
-    pub name: &'static str, pub extra_domains: &'static [&'static str], pub requires: &'static [&'static str],
+    pub name: ModuleName, pub extra_domains: &'static [&'static str], pub requires: &'static [&'static str],
     pub hosts: HostSet, pub switch_needs_admin: bool, pub module: &'static dyn ModuleDefinition,
 }
-pub struct KnownModule { pub name: &'static str, pub extra_domains: &'static [&'static str] }   // the directory: every engine module
+pub struct KnownModule { pub name: ModuleName, pub extra_domains: &'static [&'static str], pub hosts: HostSet }   // the directory: every engine module
 pub struct BuildMark(pub &'static str);                                // `t3dd.build_mark.v1`: modules, options, target, graph hash
 pub trait ModuleDefinition: Send + Sync {
     fn declare(&self) -> Result<ModuleDeclarations, EngineError>;      // pure: returns a private value
@@ -1543,6 +1662,10 @@ pub trait RunningModule: Send {
 }
 pub enum ModuleState { Absent, Off, On, Starting, Stopping }
 pub enum HostProfile { Development, ShippedGame, Headless }               // the launch profile; picks each module's initial state
+pub enum EngineRole { Solo, LocalPair, Host, Join, Server, ScriptedPlayer }   // engine.role: which tracks the facade creates (§3.12)
+// t3dd_base: pub struct PlayerId(u32); impl PlayerId { pub const WORLD: Self; pub const FIRST_LOCAL: Self; }  (§3.12)
+// t3dd_base: pub struct ModuleName(pub &'static str);  the name of a module, as in the directory and the descriptors;
+//            lets a lower crate (t3dd_ecs: BatchOrigin::Service) name a module without depending on t3dd_module
 
 // t3dd_engine
 pub enum HostKind { Game, Editor, Tool, Server }
@@ -1989,11 +2112,11 @@ processus que 0,1 fois par seconde (la lecture de la pression, §6.4) (D16).
 | D9 | non | Sans objet : aucune logique de jeu interprétée. | — |
 | D10 | oui | Ajouter ou retirer un module ne recompile pas le moteur ; seul le jeu se relie. | mesure « socle » et C-1 au rapport de P1 ; `dev.build_time.measure` sur `p1-simulation` avec et sans un module |
 | D11 | non | Sans objet : pas d'éditeur en P1. | — |
-| D12 | oui | `WorldPosition` en `f64` et `relative_to` pour le rendu relatif à la caméra ; `StableId` unique entre machines ; handles sur 64 bits prêts à être transposés par la réplication. | tests d'exactitude de `relative_to` loin de l'origine ; `prep-maths` M9 |
+| D12 | oui | `WorldPosition` en `f64` et `relative_to` pour le rendu relatif à la caméra ; `StableId` unique entre machines ; handles sur 64 bits prêts à être transposés par la réplication ; depuis DEC-136, `PlayerId` au socle, les compositions et les rôles d'un même programme, la place de `math.deterministic` (§3.12) | tests d'exactitude de `relative_to` loin de l'origine ; `prep-maths` M9 ; `engine_role_needs_what_it_needs`, `build_mark_reports_multiplayer_options` |
 | D13 | oui | Aucune I/O dans une frame : le fichier du journal s'écrit dans une tâche de service ; la lecture de la pression aussi. | test : le service du journal n'est jamais une tâche du graphe de frame ; revue |
 | D14 | oui | Quatre petites crates de plus (dont un outil) plutôt qu'un socle gros ; `t3dd_base` sans dépendance du moteur et avec une seule dépendance tierce (`quanta`, Q-D1) ; génériques limités aux conteneurs ; la façade ne dépend d'aucun module ; les maths enveloppées n'exposent que ce qui sert. | mesure « socle » publiée ; `crate-graph` (socle → module refusé) |
 | D15 | oui | Aucune attente bloquante ni appel au système dans une frame depuis ce socle ; le vidage des caches et l'allumage d'un module passent au point de service ; un pool grandit d'un bloc, sans déplacer ses objets (§6.2). | C-2 ; revue ; `bench/alloc-frame` publie la régularité des frames avec un `memory.trim` par seconde |
-| D16 | oui | Rien ne bouge quand rien ne change (§6.6) ; un module éteint ne coûte rien : aucun système, aucune mémoire. | test « module éteint » (§12) ; C-5 (`frame.md`) |
+| D16 | oui | Rien ne bouge quand rien ne change (§6.6) ; un module éteint ne coûte rien : aucun système, aucune mémoire ; un jeu solo qui ne prend pas le réseau n'embarque aucune des options du multijoueur, et la marque de construction le prouve (§3.12) | test « module éteint » (§12) ; C-5 (`frame.md`) ; `build_mark_reports_multiplayer_options` ; `bench/session-solo` (`frame.md`) |
 
 Défauts locaux relevés par les specs :
 
@@ -2040,6 +2163,7 @@ Défauts locaux relevés par les specs :
 | `T-PIL-3` test de parité | MUST | oui (ses commandes) | ses commandes entrent dans le test de `commandes.md` | mesurable |
 | `T-REG-1` registre de réglages unique | MUST | oui (ses réglages) | §9 ; registre : `reglages.md` | mesurable |
 | `T-REG-3` test de couverture des réglages | MUST | oui (ses réglages) | ses réglages entrent dans le test de `reglages.md` | mesurable |
+| `T-NET-1` réseau : serveur dédié sans fenêtre, plusieurs programmes d'un même jeu | SHOULD (P9) | préparé (DEC-136) | compositions, hôte `Server`, rôles, `PlayerId`, marque de construction des options (§3.12) | spécifiée seulement en P1 ; mesurable avec P9 et P9b |
 | `T-BUILD-2` niveaux de CPU | MUST (P0) | information | `prep-maths` Q-M6 mesure `apple-m1` face à `apple-m2` pour P7 (DEC-096) | mesurable |
 
 Aucune technique MUST du chantier n'est en écart du fait de ce design ; T-CPU-4, T-CPU-6
@@ -2063,6 +2187,7 @@ Recherches du 2026-11-17.
 | intrinsèques sûres de `core::arch` dans une fonction à `target_feature` (Rust 1.87 et suivantes) | notes de version de Rust 1.87, https://blog.rust-lang.org/2025/05/15/Rust-1.87.0/ (lues le 2026-11-17) | NEON à la main sans `unsafe` | plus tard : seulement si `wide` manque une opération, mesure à l'appui | `prep-maths` Q-M3 |
 | dépendances publiques et privées dans Cargo | https://rust-lang.github.io/rust-project-goals/2026/pub-priv.html | contrôle d'EX-2 par le compilateur | plus tard : instable ; métadonnées d'ici là | — |
 | pression mémoire exploitée par les navigateurs | Chromium et Firefox, §6.4 | caches vidés avant l'alerte du système | oui | test de pression simulée |
+| Un même projet donne plusieurs programmes selon le rôle (client, serveur, les deux), le contenu choisi par rôle (Unity 6, « Multiplayer roles » du paquet Dedicated Server : rôles Client, Server, Client/Server, ce dernier par défaut) ; DEC-136 | https://docs.unity3d.com/Packages/com.unity.dedicated-server@1.0/manual/multiplayer-roles.html (lu le 2026-11-18) ; étude `docs/references/etude-multijoueur.md`, « Le serveur : le créer » | un seul code de jeu, un serveur sans rendu | **oui, et au-delà** : le choix se fait par modules (DEC-101), vérifié sur le graphe du programme serveur (`server_graph_refuses_client_module`) et sur le binaire par la marque de construction ; un jeu solo n'a pas même le code des options du multijoueur, et le rôle est un réglage pilotable (`engine.role`) | `server_graph_refuses_client_module` ; `bench/session-solo`, partie « binaire » |
 
 ### Notions tirées de Trillion3D
 
@@ -2097,6 +2222,7 @@ n'entre (DEC-071). Ses fonctions de fdlibm n'entrent pas.
 | Pression mémoire, retour au système | perdue | le navigateur gère ; l'export coupe le service |
 | Journal | réduite | vers la console du navigateur, formaté côté page |
 | Compteurs par étiquette | gardée | lus par le SDK de Trillion3D si l'export les branche ; sinon perdus, signalés |
+| Rôles, compositions, `math.deterministic` (DEC-136) | réduite | la page joue le rôle `solo` ou rejoint une partie selon ce que le moteur web sait faire ; le programme serveur n'est pas une sortie web ; `math.deterministic` y est prouvé à P8b (§3.12) |
 
 ## 9. Surface de commande
 
@@ -2124,7 +2250,7 @@ déclare** : la façade pour `journal.*`, `memory.*`, `error.*`, `name.*`, `engi
 | `name.status` | `observe` | — | nombre de noms internés, octets, fragments | aucun | — |
 | `name.get` | `observe` | `ids` (identifiants) ou `texts` (textes), l'un des deux | pour chaque identifiant, son texte ; pour chaque texte, son identifiant ou `interned: false` | aucun : ne fait **jamais** entrer un nom (PIL-4) | — |
 | `profiling.status` | `observe` | — | instrumentation compilée ou non ; `mode` (`off`, `full`, `on_demand`), lu dans `t3dd_profiling::INSTRUMENTATION_MODE` (`workspace.md`, demande D3) ; profileur connecté, port, version du protocole (reçu de P0) | aucun | — |
-| `engine.info` | `observe` | — | version, hôte, profil de lancement, capacités, plateforme, build (instrumenté ou non), allocateur, modules présents, graine de session | aucun | — |
+| `engine.info` | `observe` | — | version, hôte, profil de lancement, capacités, plateforme, build (instrumenté ou non), allocateur, modules présents, graine de session ; depuis DEC-136 : rôle (`engine.role`), options du multijoueur présentes (`rollback`, `paired-tracks`, `replication`), composition (solo, en réseau, serveur) | aucun | — |
 | `engine.stop` | `control` | `dry_run` | rapport d'arrêt | arrêt dans l'ordre inverse du tri | `engine.stopping`, `module.stopped` |
 | `module.list` | `observe` | — | chaque module de l'annuaire : absent, éteint, allumé ; domaines ; `requires` | aucun ; lecture sans verrou | — |
 | `module.describe` | `observe` | `name` | état, cause du dernier changement, étiquettes et leur mémoire, systèmes, commandes, réglages | aucun | — |
@@ -2228,7 +2354,8 @@ cadence.
 | `module.install_budget_fraction` | nombre | 0,25 du pas visé de la piste, `machine = none` (une fraction, pas une durée) ; `reasoning:` les trois autres quarts restent aux autres nœuds du lot de service ; au-delà, `install`, `settings_changed` ou `stop` sont signalés comme lents ; `to_measure:` `bench/demarrage` | 0,01 à 4 | pas | projet, session | immédiat | — |
 | `module.history_records` | entier | 1 024, `machine = none` ; `reasoning:` un changement d'état n'arrive qu'à un démarrage, une commande ou une scène : 1 024 en tient bien plus qu'une session | 64 à 2²⁰ | enregistrements | projet, session | `reload(host)` | — |
 | `engine.module_prepare_warn_ms` | entier | 100, `machine = none` ; **un seuil d'avertissement, pas un budget** (comme `settings.freeze_warn_ms` de `reglages.md`) : au-delà, le journal nomme le module et la durée de son `prepare` ; rien n'est arrêté ; `reasoning:` une attente plus longue que ce qu'une personne perçoit comme immédiat mérite d'être expliquée ; sur une petite machine il peut sonner, rien ne casse. Les 20 ms de `modules-et-build` Q-7 sont un critère du banc `bench/demarrage` sur la machine de référence, pas ce défaut | 1 à 60 000 | ms | projet, session | `reload(host)` | — |
-| `math.deterministic` | booléen | faux, `machine = none` ; `reasoning:` vitesse ; vrai : mêmes résultats d'une machine à l'autre (rejeu, réseau) | — | — | projet | build : option `deterministic` de `t3dd_math` | — |
+| `math.deterministic` | booléen | faux, `machine = none` ; `reasoning:` vitesse ; vrai : mêmes résultats d'une machine à l'autre ; **où il est exigé, ce qu'il garantit et ce qu'il ne garantit pas : §3.12** (DEC-136 le garde en option du projet) | — | — | projet | build : option `deterministic` de `t3dd_math` | — |
+| `engine.role` | choix : `solo`, `local_pair`, `host`, `join`, `server`, `scripted_player` | `solo`, `machine = none` ; `reasoning:` un jeu démarre seul, le réseau s'ouvre par commande (P9) ; un rôle dont l'option ou le module manque est refusé au démarrage, avec la commande qui débloque (§3.12) | — | — | projet, plateforme, session (ligne de commande `--role`) | `reload(host)` : les pistes naissent avec le rôle | — |
 
 Retiré à la quatrième passe : `memory.cache_line_check` (un contrôle qui ne coûte qu'une
 comparaison au démarrage n'a pas à s'éteindre ; l'avertissement se tait, au besoin, par le
@@ -2574,6 +2701,16 @@ bruit aux quatre tailles ; `ultraviolet` écarté ; Q-M2 gardée comme informati
 voie NEON de glam gagnante sur certaines boucles et perdante sur d'autres ; `apple-m2` dans le
 bruit face à `apple-m1`. Rotation en série, mesurée à part (`bench/resultats/P1/prep-maths-rotation.json`) : `wide` (`f32x4`, `f64x2`).
 
+**Tests et mesures de DEC-136** (§3.12) :
+
+| Critère | Comment il est mesuré | Banc ou test | Seuil |
+|---------|-----------------------|--------------|-------|
+| rôles | démarrer `p1-simulation` (programme `Game`, construit sans les options) en `solo`, puis en `local_pair`, puis en `host`, `join`, `scripted_player`, puis en `server` | `engine_role_needs_what_it_needs` (lot L7) | `solo` : une seule piste ; `local_pair` : `engine.role_needs_option {option: "paired-tracks"}` ; `host`, `join`, `scripted_player` : `engine.role_needs_module`, avec la commande qui débloque ; `server` : `engine.role_needs_host {host: "server"}`, puisqu'un programme `Game` n'admet pas ce rôle ; tous au démarrage. Le démarrage en `local_pair` **avec** l'option est le test `local_pair_role_starts_a_pair` de `frame-L9` |
+| un jeu solo n'embarque rien du multijoueur | un jeu d'essai de la crate `t3dd_project` (deux petits paquets du dossier de ses tests, l'un qui active une option du multijoueur d'une crate factice, l'autre non) ; puis `p1-simulation` construit sans les options | `build_mark_reports_multiplayer_options` (lot L8, sur le jeu d'essai) ; l'étape `module-presence` sur `p1-simulation` (passe LT6, quand l'exemple existe) ; `bench/session-solo`, partie « binaire » (`frame.md` §12) | la marque dit l'état exact des options dans les deux cas ; sur `p1-simulation`, `rollback`, `paired-tracks`, `replication` absentes, et le graphe résolu le confirme |
+| programme serveur | un jeu d'essai qui construit pour l'hôte `server` avec un module qui ne nomme pas `server` | `server_graph_refuses_client_module` (passe LT1, test du contrôle `dev.crate_graph.check`) | refusé, avec le module et la raison |
+| calcul identique d'une architecture à l'autre | sous l'option `deterministic`, un jeu d'entrées choisies (bornes, sous-normaux, grands arguments trigonométriques, sommes de séries) ; et la fonction aléatoire à compteur sur 10⁴ clés | `deterministic_values_match_fixture`, `counter_random_matches_fixture` (lot L2), joués par la CI sur macOS (aarch64), Linux et Windows (x86-64) | chaque résultat égal au bit près aux valeurs figées dans le dépôt ; wasm32 entre à P8b |
+| coût de `math.deterministic` | les séries de `bench/maths-enveloppe` avec l'option allumée | `bench/maths-enveloppe` (L9) | publié `[à mesurer]` ; mêmes résultats au bit près entre deux exécutions |
+
 ### Résultats de `prep-memoire`
 
 **La mesure.** `bench/resultats/P1/prep-memoire.json` (fiche : `bench/prep-memoire/README.md`),
@@ -2690,6 +2827,26 @@ l'installation de l'allocateur, la liste générée des modules, `memory.*`, `jo
 `module.*`. Les bancs de ce §12 sont au lot L9.
 
 ## 13. Écarts, risques, questions ouvertes
+
+### Multijoueur par défaut (DEC-136, 2026-11-18) : ce qui a changé, et où
+
+Décision du mainteneur (DEC-136, DEC-137) et sa précision du 2026-11-18 : tout est pensé pour
+le multijoueur dès P1 ; un jeu solo peut retirer les modules du réseau et du serveur et ne
+paie rien pour eux. Sources : `docs/plan/P9-reseau.md`, `docs/plan/P9b-serveurs.md` (« Un seul
+serveur, trois tailles »), l'étude `docs/references/etude-multijoueur.md`. Le design reste
+`SOUMIS`.
+
+| Point | Ce qui a changé | Sections touchées |
+|-------|-----------------|-------------------|
+| compositions | jeu solo, jeu en réseau, serveur dédié : un seul code de jeu, des choix de modules ; un module dit s'il vit sur un serveur (`hosts`) ; contrôle du graphe d'un programme serveur | §3.6 (contrôles), §3.12 (nouvelle) |
+| preuve du solo léger | la marque de construction dit l'état des options `rollback`, `paired-tracks`, `replication` ; `project.module.check_presence` le rend | §3.6, §3.12, §12 |
+| rôles | `engine.role` : `solo` (défaut), `local_pair`, `host`, `join`, `server`, `scripted_player` — nos noms, qui disent ce que fait la machine, distincts des rôles des pistes ; relation écrite entre hôte, profil de lancement et rôle ; la façade crée les pistes d'un rôle par commande, sans nommer les types d'une option ; refus au démarrage quand l'option, le module ou l'hôte manque (`engine.role_needs_host` pour `server` dans un programme `Game`) ; démarrage de `local_pair` décrit : piste principale créée comme en solo (même graine de rang), puis miroir adjoint avant le pas 0 | §3.12, §4, §9 (réglage, `engine.info`) |
+| `math.deterministic` | où il est exigé (rejeu sur une autre architecture, jeu entre pairs, comparaison au bit près entre architectures), où il ne l'est pas (le défaut), ce qu'il garantit et ce qu'il ne garantit pas ; preuve : valeurs figées comparées en CI en x86-64 et aarch64 (`deterministic_values_match_fixture`), wasm32 à P8b | §3.12, §9, §12 |
+| socle | `PlayerId` dans `t3dd_base` ; fonction aléatoire à compteur dans les « suites à graine » de `t3dd_math` | §3.12, §4 ; lots L1, L2 |
+| module réseau par défaut | `net` pris par défaut, `server` non (DEC-147, question 13 close) ; `project.module.suggest` conseille de retirer un `net` qui ne sert pas | §3.2 (table), §3.12, §13 |
+| serveur pilotable | le module `link` nomme l'hôte `server` (PIL-5) | §3.2 (`commandes.md` §3.16) |
+| état de l'art, techniques, export | une ligne d'état de l'art (compositions d'un même code, rôles d'un même programme) ; `T-NET-1` ; les rôles à l'export | §8 |
+| lots | L1, L2, L6, L7, L8, LT1, LT6 complétés ; **une passe nouvelle, LT7** : l'étape de `tools/check.sh` et de la CI qui construit et teste `t3dd_command`, `t3dd_ecs` et `t3dd_frame` avec et sans leurs options, après les lots qui écrivent ces options (elle était à LT1, trop tôt) | §14 ; `docs/plan/P1-lots.md` |
 
 ### Réponses du mainteneur (2026-11-17) : ce qui a changé, et où
 
@@ -3087,20 +3244,39 @@ notre pool à plat gardé et corrigé là où `slotmap` est plus rapide (questio
     `bench/pool` (L9) les compare : il ne doit rester aucune opération plus lente que `slotmap`
     au-delà du bruit (§6.2, §12). `slotmap` n'entre pas dans le moteur (§10).
 
+**Née de DEC-136** (le 2026-11-18, en reportant la décision dans les sept designs) :
+
+13. **Le module réseau est-il pris par défaut dans un nouveau projet ?** (§3.12). DEC-136 dit
+    « tout est multijoueur par défaut, et on peut le désactiver » ; la liste des modules d'un
+    nouveau projet (DEC-112) ne le nomme pas encore, puisque le module n'existe qu'en P9.
+    *Pour l'auteur d'un jeu* : avec (a), un nouveau projet sait déjà jouer à plusieurs, et
+    l'auteur d'un jeu solo retire le module d'un clic (le moteur le lui conseille s'il ne
+    s'en sert pas) ; avec (b), il l'ajoute quand il veut du multijoueur ; dans les deux cas,
+    la logique du jeu est la même et un jeu solo livré ne contient rien du réseau.
+    (a) **recommandé** — `net` pris par défaut, `server` (le serveur dédié, P9b) non pris ;
+    `project.module.suggest` signale un `net` qui ne sert pas ;
+    (b) ni `net` ni `server` pris par défaut ; `project.module.suggest` propose `net` dès
+    qu'une commande ou un type du réseau apparaît dans le projet ;
+    (c) les deux pris par défaut.
+
+    *Réponse du mainteneur, 2026-11-18 (DEC-147)* : (a). Un nouveau projet prend `net`, pas
+    `server` ; le moteur conseille de retirer `net` à un jeu qui ne s'en sert pas. Reporté au
+    §3.2 (table des modules par défaut) et au §3.12.
+
 ## 14. Découpage en lots
 
 | Lot | Contenu | Fichiers possédés | Dépend de | Critère de fin |
 |-----|---------|-------------------|-----------|----------------|
 | L0 inscription | les quatre crates nouvelles de ce design, `t3dd_link` (demande de `commandes.md` `1a9ad54`) et `t3dd_settings_macros` (`reglages.md`), inscrites au découpage : ce sont les six crates de P1 absentes de `tools/crates.tsv` (relevé du 2026-11-17 : `t3dd_collections`, `t3dd_journal`, `t3dd_module`, `t3dd_project`, `t3dd_link`, `t3dd_settings_macros`) ; dans `[workspace.dependencies]`, les clés de ce design et de `commandes.md` (versions de leurs §10), `serde` comprise, en **remplaçant** celles déjà présentes (`serde`, `clap`, `rmcp`, `schemars`) | `tools/crates.tsv` (les six lignes), `docs/architecture/crates.md` (régénéré par `tools/gen-carte-crates.sh`), les sections « Foundation » et « Commands » de `[workspace.dependencies]` du `Cargo.toml` racine | `core.md` **et** `commandes.md` validés ; le lot `lot/P1-toolchain-1-100` fusionné (DEC-118) ; fait par un implémenteur, avant les autres | résolution et `cargo-deny` refaits avec Rust 1.100, versions de §10 corrigées si la résolution change ; ni `slotmap` (question 12, DEC-129) ni aucune dépendance pour le retour au système (question 11 (a) : voies sans dépendance nouvelle) ; `stats_alloc` n'y entre pas (Q-E1) ; `tools/check.sh` passe |
 | L0b dépendances de P1 | **seul auteur, pour P1, de ce qui reste de `[workspace.dependencies]`** : les clés de `ordonnanceur.md`, `ecs.md`, `frame.md`, `reglages.md` et `scene.md` (leurs §10), une seule fois chacune — `syn`, `quote`, `proc-macro2`, `toml_edit`, `atomic_refcell`… comprises, et les épinglages que `scene.md` demande (`toml_parser`, `toml_writer` sur les versions que tire `toml_edit`) ; aucun autre lot, ni l'agent qui conduit, n'écrit dans cette table pendant P1 | une section par design de `[workspace.dependencies]` du `Cargo.toml` racine (« Scheduler », « ECS », « Frame », « Settings », « Scene ») | L0 ; **les sept designs de P1 validés** | résolution et `cargo-deny` refaits ; aucune clé écrite deux fois ; `tools/check.sh` passe |
-| L1 base | handles et leur forme textuelle, `StableId`, `IdSource`, temps, `MonotonicClock` sur `quanta` (Q-D1) et `UtcClock`, `TickIndex`, `TrackId`, erreurs, `EncodedArgs` et `ErrorMessage` | `crates/t3dd_base/**` | L0 | tests de §12 propres à la crate ; **aucune dépendance du moteur, une seule dépendance tierce : `quanta`** ; test : l'horloge ne recule jamais sur plusieurs threads |
-| L2 maths | nos types (stockés et enveloppes sur glam), projections, volumes et intersections, couleurs, suites, séries (`wide` pour M1 `f32` et `f64`, M5 `f32`, M6 `f32`, M7 `f32`, M8 `f32` et `f64`, M9, DEC-123 ; glam AoS ailleurs ; et la rotation M4-rotate en série, `f32x4` et `f64x2`, mesurée par `prep-maths-rotation.json`) ; **les quatre méthodes réécrites** (DEC-122, §3.11.4, « Les méthodes réécrites ») : rotation par un quaternion (`f32`, `f64`), test rayon contre boîte, marge sphère contre frustum et normalisation en `f32`, écrites chez nous sous nos noms, sur nos types, sans code de Trillion3D ; slerp et interpolation sur glam ; ni voie exacte ni valeurs de référence du web ; rien d'`ultraviolet` | `crates/t3dd_math/**` | L0 ; réponses de `prep-maths` (reçues, §3.11.3) | règles de §3.11 ; tests d'exactitude propres à nos fonctions ; `bench/maths-enveloppe` dans le bruit pour les enveloppes, et chaque méthode réécrite gardée seulement si `bench/maths-enveloppe` (L9) la mesure plus rapide que glam hors du bruit (DEC-103), sinon glam (DEC-122 ; §12) ; la relecture de conformité vérifie qu'aucune méthode réécrite ne reprend un code, un nom ou un commentaire de Trillion3D, ni rien qu'elle tiendrait d'Unreal (DEC-071) ; aucune dépendance vers `trillion3d-math` |
+| L1 base | handles et leur forme textuelle, `StableId`, `IdSource`, temps, `MonotonicClock` sur `quanta` (Q-D1) et `UtcClock`, `TickIndex`, `TrackId`, `ModuleName` (DEC-136 : le nom d'un module, celui de l'annuaire), `PlayerId` et ses deux valeurs réservées (DEC-136, §3.12), erreurs, `EncodedArgs` et `ErrorMessage` | `crates/t3dd_base/**` | L0 | tests de §12 propres à la crate ; **aucune dépendance du moteur, une seule dépendance tierce : `quanta`** ; test : l'horloge ne recule jamais sur plusieurs threads |
+| L2 maths | nos types (stockés et enveloppes sur glam), projections, volumes et intersections, couleurs, suites, séries (`wide` pour M1 `f32` et `f64`, M5 `f32`, M6 `f32`, M7 `f32`, M8 `f32` et `f64`, M9, DEC-123 ; glam AoS ailleurs ; et la rotation M4-rotate en série, `f32x4` et `f64x2`, mesurée par `prep-maths-rotation.json`) ; **les quatre méthodes réécrites** (DEC-122, §3.11.4, « Les méthodes réécrites ») : rotation par un quaternion (`f32`, `f64`), test rayon contre boîte, marge sphère contre frustum et normalisation en `f32`, écrites chez nous sous nos noms, sur nos types, sans code de Trillion3D ; slerp et interpolation sur glam ; ni voie exacte ni valeurs de référence du web ; rien d'`ultraviolet` ; DEC-136 : la fonction aléatoire à compteur des « suites à graine » (`ecs.md` §3.17) et, sous l'option `deterministic`, ce que §3.12 lui fait garantir (transcendantes portables, aucune fusion implicite, ordre fixe des réductions des séries) | `crates/t3dd_math/**` | L0 ; réponses de `prep-maths` (reçues, §3.11.3) | règles de §3.11 ; tests d'exactitude propres à nos fonctions ; `bench/maths-enveloppe` dans le bruit pour les enveloppes, et chaque méthode réécrite gardée seulement si `bench/maths-enveloppe` (L9) la mesure plus rapide que glam hors du bruit (DEC-103), sinon glam (DEC-122 ; §12) ; la relecture de conformité vérifie qu'aucune méthode réécrite ne reprend un code, un nom ou un commentaire de Trillion3D, ni rien qu'elle tiendrait d'Unreal (DEC-071) ; aucune dépendance vers `trillion3d-math` ; DEC-136 : `deterministic_values_match_fixture` (valeurs figées dans `crates/t3dd_math/tests/fixtures/`, jouées par la CI sur les trois systèmes, donc en x86-64 et en aarch64) et `counter_random_matches_fixture` |
 | L3 mémoire | allocateur global (mimalloc 3, Q-A2 et DEC-129 ; le retour au système par la voie que le complément 2 retient, question 11 (a)), `WorkerArena` et `TaskScratch` (bumpalo, Q-B1), `FrameBuffer`, `Pool` par blocs et sa forme à plat au choix (`PoolLayout`, Q-C2 ; les deux à nous, DEC-129 ; les retards lisibles de lecture face à `slotmap` corrigés en reprenant au besoin son idée de génération qui dit l'occupation, §6.2), étiquettes, lectures de la machine (§6.3), pression et sa simulation, option `counting` (`cap`, Q-E1) | `crates/t3dd_alloc/**` | L1 ; réponses de `prep-memoire` (reçues, §12) ; réponses aux questions 10 à 12 (reçues, DEC-129) ; pour le retour au système, le résultat du complément 2 de la demande | tests de §12 propres à la crate ; test de compilation qui doit échouer (E0521) ; test du vidage qui lit l'empreinte par `/usr/bin/footprint` sous macOS ; test : la forme à plat refuse toute croissance (`Refuse` imposé) ; lectures testées sur la CI des trois systèmes |
 | L4 collections | la crate entière, manifeste compris : `FastMap` (`rustc-hash`, Q-F1), `SeededMap` (`foldhash` à graine, §3.4 ; la table d'internement des noms en est une), noms internés et `find_name`, `BoundedQueue`, `SpscRing`, `SequencedRing`, `InlineVec`, `BitSet`, `ContentHash` | `crates/t3dd_collections/**` | L0, L1, L3 | tests ; lecteurs concurrents et test `loom` de `SequencedRing` ; zéro allocation des files |
 | L5 journal | la crate entière, manifeste compris : `journal!`, anneaux par thread, service, historique numéroté, lecture, réveil armé (§3.5) | `crates/t3dd_journal/**` | L4 | test « journal sans allocation » ; le banc `bench/journal` est à L9 |
-| L6 modules | la crate entière, manifeste compris : `PresentModule`, `KnownModule`, `ModuleDefinition`, déclarations, tri, démarrage en parallèle à sorties privées, allumage, état et historique ; les tests `module_change_waits_for_graphs` et `stopped_module_node_plans_nothing` (repris d'`ordonnanceur.md` et de `frame-L3` : `t3dd_module` dépend de `t3dd_frame`, pas l'inverse) ; ce que `reglages.md` §14 demande à ce lot : `settings_changed` des modules au nœud S3, seulement pour les ensembles changés, et au `start` avec tous les champs marqués ; copies publiées insérées au `start` d'un module et retirées à son `stop` ; annuaire des modules pour `command.module_absent` | `crates/t3dd_module/**` | L1, L4 ; `reglages-L1` ; `ordonnanceur-L4`, `ecs-L6`, `frame-L3`, `commandes-L2`, `reglages-L2` | tests d'ordre (100 lancements), d'échec, de module éteint ; `module_change_waits_for_graphs`, `stopped_module_node_plans_nothing` |
-| L7 façade | `t3dd_engine`, graine de session, faits de la machine poussés au registre (dont les quatre dossiers de l'utilisateur, absents quand le système n'en donne pas), ce que `reglages.md` §14 demande à ce lot : lecture des faits du socle et de la topologie, ligne de commande (`--set`, `--settings-file`, `--fact`), les deux ensembles de la façade `EngineCoreSettings` et `CommandCoreSettings` (§9 ; `CommandSettingsValues` à la construction, `Registry::apply_settings` depuis `settings_changed`), lecture des fichiers et gel avant les services du socle, registre passé au conducteur, profil de lancement ; **création de l'ordonnanceur et attache du conducteur** (`ordonnanceur.md` §14), commandes de ce design (dont `profiling.status` et son champ `mode`, §9) ; **l'exemple `examples/p1-simulation`** : il le crée, le branche sur l'allocateur, la liste des modules et la marque, et crée vides les fichiers des autres lots (table ci-dessous) ; la partie « test bloquant » de C-2 | `crates/t3dd_engine/**` ; `examples/p1-simulation/Cargo.toml` (toutes les dépendances de l'exemple déclarées d'emblée ; une dépendance qui manque s'ajoute par un correctif de L7, jamais par un autre lot), `src/main.rs`, `README.md`, `src/engine_modules.rs` (généré), `tests/alloc_frame.rs`, `tests/alloc_per_task.rs` ; l'entrée de l'exemple dans la ligne `members` du `Cargo.toml` racine ; les coquilles des autres lots jusqu'à sa fusion | L5, L6, L8 ; `commandes-L3` (le manifeste de l'exemple nomme `t3dd_link`) ; `ordonnanceur-L5` (sonde d'allocation, pour C-2 par tâche) ; `frame-L3` | C-2, les deux tests (`tests/alloc_frame.rs`, `tests/alloc_per_task.rs`), sur `p1-simulation` ; `project.module.check_presence` ; taille de l'annuaire relevée |
-| L8 projet | la crate entière, manifeste compris : logique des commandes `project.*` de l'outil `t3dd` (liste et description des modules pour la fenêtre de l'éditeur, ajout, retrait avec `cascade`, marque `only_in` à trois valeurs et marque par défaut d'un module, options `t3dd-development` et `t3dd-test`, génération et vérification de la liste, marque de construction, catalogue enrichi, preuve de présence, suggestions dont les modules par défaut absents) | `crates/t3dd_project/**` | L0, L1, L4 (pas l'outil `t3dd` : c'est lui qui se branche sur cette crate, `commandes-L6`) | tests sur un jeu d'essai avec et sans un module, dans les trois sorties (développement, « test », « production ») ; chaque action de la fenêtre des modules (§9 « Dans l'éditeur ») jouée par sa commande |
+| L6 modules | la crate entière, manifeste compris : `PresentModule`, `KnownModule` (avec ses hôtes, DEC-136), `ModuleDefinition`, déclarations, tri, démarrage en parallèle à sorties privées, allumage, état et historique ; les tests `module_change_waits_for_graphs` et `stopped_module_node_plans_nothing` (repris d'`ordonnanceur.md` et de `frame-L3` : `t3dd_module` dépend de `t3dd_frame`, pas l'inverse) ; ce que `reglages.md` §14 demande à ce lot : `settings_changed` des modules au nœud S3, seulement pour les ensembles changés, et au `start` avec tous les champs marqués ; copies publiées insérées au `start` d'un module et retirées à son `stop` ; annuaire des modules pour `command.module_absent` | `crates/t3dd_module/**` | L1, L4 ; `reglages-L1` ; `ordonnanceur-L4`, `ecs-L6`, `frame-L3`, `commandes-L2`, `reglages-L2` | tests d'ordre (100 lancements), d'échec, de module éteint ; `module_change_waits_for_graphs`, `stopped_module_node_plans_nothing` |
+| L7 façade | `t3dd_engine`, graine de session, faits de la machine poussés au registre (dont les quatre dossiers de l'utilisateur, absents quand le système n'en donne pas), ce que `reglages.md` §14 demande à ce lot : lecture des faits du socle et de la topologie, ligne de commande (`--set`, `--settings-file`, `--fact`), les deux ensembles de la façade `EngineCoreSettings` et `CommandCoreSettings` (§9 ; `CommandSettingsValues` à la construction, `Registry::apply_settings` depuis `settings_changed`), lecture des fichiers et gel avant les services du socle, registre passé au conducteur, profil de lancement ; **création de l'ordonnanceur et attache du conducteur** (`ordonnanceur.md` §14), commandes de ce design (dont `profiling.status` et son champ `mode`, §9) ; **l'exemple `examples/p1-simulation`** : il le crée, le branche sur l'allocateur, la liste des modules et la marque, et crée vides les fichiers des autres lots (table ci-dessous) ; la partie « test bloquant » de C-2 ; DEC-136 : `EngineRole` et le réglage `engine.role` (refus au démarrage, création des pistes selon le rôle), les réglages `command.play.*` dans `CommandCoreSettings` (`commandes.md` §9.4), les champs de `engine.info` ; dans le manifeste de l'exemple, une option `multiplayer-test` qui active `paired-tracks` et `rollback` de `t3dd_frame` (pour `frame-L9` et `frame-L10`) ; la création des pistes d'un rôle par commande (`frame.pairing.create` par son nom, §3.12), sans aucun type d'une option | `crates/t3dd_engine/**` ; `examples/p1-simulation/Cargo.toml` (toutes les dépendances de l'exemple déclarées d'emblée ; une dépendance qui manque s'ajoute par un correctif de L7, jamais par un autre lot), `src/main.rs`, `README.md`, `src/engine_modules.rs` (généré), `tests/alloc_frame.rs`, `tests/alloc_per_task.rs` ; l'entrée de l'exemple dans la ligne `members` du `Cargo.toml` racine ; les coquilles des autres lots jusqu'à sa fusion | L5, L6, L8 ; `commandes-L3` (le manifeste de l'exemple nomme `t3dd_link`) ; `ordonnanceur-L5` (sonde d'allocation, pour C-2 par tâche) ; `frame-L3` | C-2, les deux tests (`tests/alloc_frame.rs`, `tests/alloc_per_task.rs`), sur `p1-simulation` ; `engine_role_needs_what_it_needs` ; `project.module.check_presence` ; taille de l'annuaire relevée |
+| L8 projet | la crate entière, manifeste compris : logique des commandes `project.*` de l'outil `t3dd` (liste et description des modules pour la fenêtre de l'éditeur, ajout, retrait avec `cascade`, marque `only_in` à trois valeurs et marque par défaut d'un module, options `t3dd-development` et `t3dd-test`, génération et vérification de la liste, marque de construction (avec, DEC-136, l'état des options `rollback`, `paired-tracks`, `replication`), catalogue enrichi, preuve de présence, suggestions dont les modules par défaut absents et un `net` qui ne sert pas) | `crates/t3dd_project/**` | L0, L1, L4 (pas l'outil `t3dd` : c'est lui qui se branche sur cette crate, `commandes-L6`) | tests sur un jeu d'essai avec et sans un module, dans les trois sorties (développement, « test », « production ») ; `build_mark_reports_multiplayer_options` ; chaque action de la fenêtre des modules (§9 « Dans l'éditeur ») jouée par sa commande |
 | L9 bancs | les cinq bancs de ce design, par un agent de mesures : `bench/alloc-frame` (C-2 publié, en plus des tests bloquants de L7 ; et le facteur de `memory.pool.default_block_bytes`, blocs de 1, 4 et 16 pages), `bench/journal`, `bench/maths-enveloppe` (enveloppes et méthodes réécrites, §3.11.4), `bench/demarrage` (dont l'étalonnage de `quanta`) ; et un cinquième, `bench/pool` (question 12, DEC-129 : nos deux formes du pool face à `SlotMap` et `DenseSlotMap`, opérations de la partie C de `prep-memoire` ; règle de DEC-130 : aucune opération plus lente que `slotmap` au-delà du bruit, et notre avance au parcours gardée) | `bench/alloc-frame/**`, `bench/journal/**`, `bench/maths-enveloppe/**`, `bench/demarrage/**`, `bench/pool/**` | L7 ; `frame-L7` (régime établi de l'exemple) | chiffres et seuils de §12 publiés, avec la machine, la commande et le commit |
 | LT outillage | **le seul lot qui écrit `xtask/**` et `tools/check.sh`** (tranché avec `commandes.md`) ; il reçoit des autres designs des **demandes**, qu'il implémente : de ce design, les contrôles de §3.6 dans `dev.crate_graph.check` (dont les marques `only_in` et la dépendance refusée vers `trillion3d-math`), le **contrôle des features propres à une plateforme** (DEC-117 : la marque du manifeste lue, la feature activée seulement sur ses plateformes dans `tools/check.sh` et la CI, toute autre feature construite sur les trois systèmes), `dev.math_api.check`, `dev.math_usage.measure`, la feature `instrumentation-on-demand` de `t3dd_profiling`, et l'étape qui lance `t3dd project.module.check` et `check_presence` sur `p1-simulation` ; de `commandes.md` (`1a9ad54`, §13) : les commandes `dev.*` déclarées avec sa macro, `cargo xtask catalog` et `cargo xtask call`, le portage de `bench/temps-de-build/measure.sh` (DEC-100) en `dev.build_time.run_series`, l'étape `command-parity`, la page `docs/manual/workspace-tools.md` mise à jour ; de `reglages.md` (son L5) : `dev.hardcoded.check` et les étapes `hardcoded` et `settings-coverage` ; les reports inscrits pour le contrôle de conformité dans `docs/plan/ETAT.md` (lots `P1-conformity-script-fixes` et `P1-conformity-quoted-names`) ; de tout autre design, ce qu'il y inscrit de la même façon | `xtask/**`, `tools/check.sh`, tout `tools/check-conformite.sh`, section « Licences » comprise (sous réserve de la question A2 de `workspace.md`), `tools/conformity/**`, `tools/gen-carte-crates.sh`, `tools/gen-index-specs.sh`, `tools/gen-squelette.sh`, `tools/normaliser-etudes.sh` (retirés par LT), `crates/t3dd_profiling/**`, `bench/temps-de-build/**`, `docs/manual/workspace-tools.md`, `.github/workflows/ci.yml`, `bench/shared/**`, la ligne `members` du `Cargo.toml` racine (raccordée à la fusion par l'agent qui conduit le chantier, DEC-082), et, dans les projets de `bench/` qui recopient les listes de variables, les copies, `LEFT_OUT_OF_XTASK`, les tests de listes (`the_lists_shared_with_xtask_are_the_same`, `the_variable_lists_follow_xtask` et leurs pareils, dans `bench/*/src/main.rs`) et leur `Cargo.lock`, retirés ou raccordés par LT (`workspace.md` §15.5, demande D5) | amendement validé de `docs/design/workspace.md` ; L0 ; pour chaque demande, le lot qui fournit ce qu'elle appelle (L7 et L8 pour l'étape `project.module.*`, L1 et L2 de `commandes.md` pour les commandes `dev.*`) ; passe par passe, les attentes de `workspace.md` §14 (ci-dessous) | contrôles de §12 ; chaque étape demandée présente dans `tools/check.sh --help` et dans la CI ; ceux de chaque passe (`workspace.md` §14) |
 
@@ -3129,19 +3305,20 @@ de l'exemple est à `reglages-L6`). `ecs-L8`, `frame-L7`,
 L0b ne bloque pas L1 : L1 à L4 et L8 ne prennent que des clés de L0 ; tout lot qui emploie
 une clé de L0b l'attend (les lots des cinq autres designs, `commandes-L2` pour `syn`, `quote`,
 `proc-macro2`, et LT4 pour `toml_parser` et `syn`). L1 et L2 partent en parallèle ; L3 attend L1 ; L4 attend L3 ; L5 attend L4 ; L8 attend L4.
-L6 et L7 attendent les autres designs de P1. **LT se livre en six passes, LT1 à LT6, jamais en
-parallèle avec lui-même** (détail, fichiers et critères : `docs/design/workspace.md` §14),
+L6 et L7 attendent les autres designs de P1. **LT se livre en sept passes, LT1 à LT7, jamais en
+parallèle avec lui-même** (détail, fichiers et critères : `docs/design/workspace.md` §14 ; LT7, née de DEC-136, est décrite ici tant que `workspace.md` ne l'a pas reprise),
 chacune partie de `develop` après la fusion de la précédente, sur sa propre branche, relue,
 contrôlée et fusionnée avant que la suivante parte :
 
 | Passe | Contenu | Attend |
 |-------|---------|--------|
-| LT1 graphe et features | contrôles de §3.6, features propres à une plateforme (DEC-117), `instrumentation-on-demand` | ce design et `workspace.md` validés ; L0 |
+| LT1 graphe et features | contrôles de §3.6 (dont, DEC-136, le refus d'un module sans l'hôte `server` dans un programme serveur, test `server_graph_refuses_client_module`), features propres à une plateforme (DEC-117), `instrumentation-on-demand` | ce design et `workspace.md` validés ; L0 |
 | LT2 série et bancs | `bench-runner` (`bench/shared`) membre du workspace, listes de variables uniques, `dev.build_time.run_series` (fin de `measure.sh`), étape `bench` en Rust ; la ligne `members` et les tests de listes des bancs | LT1 ; `serde_json` déclaré par L0 (section « Commands ») |
 | LT3 commandes `dev.*` | macro de `commandes.md`, `catalog`, `call`, `dev.math_api.check`, `dev.math_usage.measure`, étapes `command-parity` et `math-api` | LT2 ; `commandes-L1`, `commandes-L2` |
 | LT4 conformité en Rust | `dev.conformity.check` (paquet `tools/conformity`, et son entrée dans la ligne `members` du `Cargo.toml` racine), ses reports (`ETAT.md`), corpus de cas | LT3 ; `toml_parser` et `syn` déclarés (L0b) ; réponses A1, A2, A6 de `workspace.md` |
 | LT5 réglages | `dev.hardcoded.check`, étapes `hardcoded` et `settings-coverage` | LT4 ; L1 à L4 de `reglages.md` |
-| LT6 modules | étape `module-presence` (`project.module.check`, `check_presence` sur `p1-simulation`) | LT5 ; L7 et L8 de ce design ; `commandes-L6` (`t3dd_cli`) |
+| LT6 modules | étape `module-presence` (`project.module.check`, `check_presence` sur `p1-simulation` ; DEC-136 : la marque de l'exemple construit sans options dit `rollback`, `paired-tracks`, `replication` absentes) | LT5 ; L7 et L8 de ce design ; `commandes-L6` (`t3dd_cli`) |
+| LT7 options du multijoueur (DEC-136) | une étape `multiplayer-options` de `tools/check.sh` et de la CI : `t3dd_command`, `t3dd_ecs` et `t3dd_frame` construits et testés sans option, puis avec chacune de leurs options (`rollback`, `paired-tracks`, `replication`), puis avec toutes ; `p1-simulation` avec et sans `multiplayer-test` | LT6 ; `commandes-L1`, `ecs-L10`, `frame-L9` (les lots qui écrivent le code des options) |
 
 **`bench/shared/**` et les copies des listes dans les bancs** (règle de `workspace.md`
 §15.5) : jusqu'à LT2, seuls les lots des bancs préparatoires de P1 y écrivent ; LT2 attend la

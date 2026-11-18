@@ -4,7 +4,7 @@
 |---|---|
 | **Chantier** | P1 |
 | **Statut** | SOUMIS |
-| **Date** | 2026-11-17 (relecture de conformité de `13e9e7f` reprise ; seconde passe : DEC-105, plusieurs mondes et la frontière comme nœud du graphe du pas, un seul lecteur de texte, réponses aux « Attendu de `reglages.md` » des autres designs ; puis les réponses du mainteneur du 2026-11-17 reportées, DEC-108 et DEC-116, et le fait `os.user_data_dir` demandé par `commandes.md`, §13 ; puis, le 2026-11-18, les choix qui attendaient le banc préparatoire `prep-reglages-formats` tranchés depuis sa mesure (`bench/resultats/P1/prep-reglages-formats.json`, commit `4979a19`, machine pas au repos ; décisions et chiffres au §12, « Résultats de `prep-reglages-formats` ») : TOML par `toml_edit` pour les fichiers de l'auteur, JSON pour le fichier du joueur ; puis les réponses du mainteneur du 2026-11-18 aux questions 7 et 8 reportées, DEC-127, §13) |
+| **Date** | 2026-11-17 (relecture de conformité de `13e9e7f` reprise ; seconde passe : DEC-105, plusieurs mondes et la frontière comme nœud du graphe du pas, un seul lecteur de texte, réponses aux « Attendu de `reglages.md` » des autres designs ; puis les réponses du mainteneur du 2026-11-17 reportées, DEC-108 et DEC-116, et le fait `os.user_data_dir` demandé par `commandes.md`, §13 ; puis, le 2026-11-18, les choix qui attendaient le banc préparatoire `prep-reglages-formats` tranchés depuis sa mesure (`bench/resultats/P1/prep-reglages-formats.json`, commit `4979a19`, machine pas au repos ; décisions et chiffres au §12, « Résultats de `prep-reglages-formats` ») : TOML par `toml_edit` pour les fichiers de l'auteur, JSON pour le fichier du joueur ; puis les réponses du mainteneur du 2026-11-18 aux questions 7 et 8 reportées, DEC-127, §13 ; le 2026-11-18, DEC-136 (tout est multijoueur par défaut) et sa précision par le mainteneur : un réglage `simulation` est par monde et imposé à un client par le monde qui fait foi, empreinte des réglages de simulation, réglages secrets, liste des réglages du multijoueur posés en P1 et règle de leurs défauts ; §3.17 nouvelle, table en tête du §13 ; puis, le même jour, la relecture de conformité de DEC-136 reprise : secrets renvoyés à P9b, une seule profondeur de retour, nouveaux réglages de capacité, état de l'art ; puis, le même jour, la deuxième relecture de conformité de DEC-136 reprise (imposition par le crochet du nœud S1, réglages de capacité) ; puis la sixième relecture de conformité de DEC-136 reprise (horloge du miroir imposée à l'autorité, `frame.rewind.from_start`) ; puis la dixième relecture de conformité de DEC-136 reprise (`ecs.apply.world_batch_rows_per_step`) ; puis la onzième relecture de conformité de DEC-136 reprise (`ecs.apply.world_batch_bytes_per_step`)) |
 | **Specs d'entrée** | `docs/specs/pilotage-et-automatisation.md` (flux 5 et 6, INV-11 à INV-15, CL-21 à CL-34, EX-16 à EX-25, Q-13 à Q-18 ; relue et corrigée deux fois) ; `docs/regles/10-tout-reglable.md` (REG-1 à REG-14) ; étude `docs/references/trillion3d-niveaux-de-rendu.md` (§1.4, §3.5, §4, §8, §10) ; DEC-105 (`docs/plan/decisions.md`) |
 | **Crates concernées** | `t3dd_settings` (couche 1) ; **demandée par ce design** : `t3dd_settings_macros` (couche 1, macros) |
 | **Designs dont celui-ci dépend** | `core.md` (`d740c20`), `commandes.md` (`1773564`), `ecs.md` (`d26ac42`), `frame.md` (`d740c20`), `ordonnanceur.md` (`d740c20`), `scene.md` (`d26ac42`) ; les sept designs de P1 sont soumis ensemble, leur accord conduit par l'agent du chantier (tour de clôture) et vérifié par les relectures de conformité. Ce que ce design attend de chacun et ce qu'il répond à leurs attentes sont en §13 ; après le tour d'accord final, il ne reste de marque `[à accorder]` que ce qui attend une mesure ou le mainteneur |
@@ -282,7 +282,7 @@ pub struct TaskSettings {
 | `default` | une valeur en Rust dans l'attribut ; ou `by_host(development = …, shipped = …)` (selon le profil de lancement de `core.md`, `HostProfile`) ; ou **`derived(fonction, reads = [faits ou réglages])`** : une fonction pure des faits de la machine (§3.6) **et d'autres réglages** (par exemple `frame.sim.max_ticks_per_job = auto` = `catchup_span_ms` × `rate_hz`, `frame.md` §9), qui déclare ce qu'elle lit ; un défaut qui ne lit que des réglages, aucun fait, se déclare `machine = none` ; les dépendances entre réglages ne forment jamais de cycle (refusé au gel, avec le cycle nommé) ; son suivi et sa prise d'effet sont au §3.10. Le défaut s'écrit **une seule fois**, ici : la macro en tire le `Default` de la structure, et la réflexion le reprend par `#[reflect(default)]` au lieu d'en recevoir un second (accordé : `ecs.md` remplit `TypeDesc::default_value` à partir du `Default` du type) | la macro ; C-9 : le défaut tient dans les bornes pour chaque profil d'hôte et **pour chaque machine synthétique** de §3.6 |
 | `machine` | **DEC-105.** Un défaut fixe (`default = 2048`) n'est admis qu'avec `machine = none` : l'auteur déclare que la bonne valeur ne dépend pas de la machine (une taille de format, un délai d'interface, un choix de qualité que le joueur règle). Un réglage qui dépend du matériel (nombre de threads, taille d'une réserve proportionnelle à la mémoire ou aux cœurs, alignement, taille d'un bloc liée au cache) a un défaut `derived(…)`, jamais un nombre. Un réglage à défaut dérivé accepte, dans toute source, la valeur réservée `auto`, qui veut dire « la règle » à cette position (`tasks.frame_workers = "auto"` dans un fichier de plateforme qui voudrait revenir à la règle au-dessus du projet) | la macro : un défaut fixe sans `machine = none` ne compile pas ; C-9 liste à part, pour la relecture de conformité, chaque `machine = none` dont l'origine est une mesure sur la machine de référence (la preuve que la valeur ne dépend pas d'elle est alors à écrire) |
 | `scope` | `global` (défaut) : une valeur pour tout l'hôte ; `track` : une valeur **par monde** (piste de `frame.md`), qui peut différer d'un monde à l'autre et qui seule admet la source « scène » (§3.4) | la macro : la source `scene` sans `scope = track` ne compile pas |
-| `simulation` | drapeau facultatif : la valeur change le résultat de la simulation (cadence des pas, constantes de physique). Au rejeu, sa valeur vient du relevé, jamais de la machine qui rejoue (§3.10) ; un tel réglage ne peut avoir un défaut dérivé que si son relevé l'impose ; en P9, sa valeur viendra du serveur | la macro ; le test de rejeu de `frame.md` |
+| `simulation` | drapeau facultatif : la valeur change le résultat de la simulation (cadence des pas, constantes de physique, quotas des actions de jeu). Au rejeu, sa valeur vient du relevé, jamais de la machine qui rejoue (§3.10) ; un tel réglage ne peut avoir un défaut dérivé que si son relevé l'impose ; **depuis DEC-136**, il est forcément `scope = track` (deux canaux d'un même serveur peuvent avoir leurs règles) et, dans un monde client, sa valeur est **imposée** par le monde qui fait foi (§3.17) | la macro (`simulation` sans `scope = track` ne compile pas) ; le test de rejeu de `frame.md` ; `mirror_track_simulation_settings_imposed` |
 | `origin` | d'où vient le défaut : `measure: <banc et fichier de résultat>`, `trillion3d: <étude, section>` (indice permis, T3D-9, jamais une valeur établie venir d'Unreal), `standard: <norme ou API>`, `fact: <fait>`, `reasoning: <phrase>`, ou `to_measure: <banc>` | la macro (forme) ; C-9 (présence) ; le rapport de chaque chantier liste les `to_measure` restants |
 | bornes | `#[reflect(range(..))]` pour un nombre (bornes incluses, toujours deux), les variantes pour un choix, `#[reflect(length(..))]` pour un texte ou une liste, `#[reflect(pattern = "…")]` pour un texte : ce sont les **attributs de la réflexion** (`ecs.md` §3.14), les mêmes que pour les arguments des commandes : une seule syntaxe, une seule source pour la validation et le schéma ; `t3dd_settings` n'en a pas de second | la dérivation `Settings` refuse un nombre sans `range` dans la réflexion |
 | `unit` | `#[reflect(unit = "…")]`, dans la liste fermée d'unités de la réflexion ; `"none"` explicite pour une grandeur sans unité | idem, pour un nombre sans unité |
@@ -1263,12 +1263,96 @@ une mesure sur la machine de référence (à relire, DEC-105).
 | `core.md` | l'ensemble de réglages de la façade pour les crates de couche 0 (`EngineCoreSettings`), et `CommandCoreSettings` pour `t3dd_command` (§3.3) ; l'appel `settings_changed` (nœud S3) ; la tâche de réglages (nœud S1) et la file des réglages ; les faits du socle, dont la mémoire permise et la pression | voir §13 |
 | `frame.md` | les versions de réglages à appliquer à l'étape 1c ; l'adresse `nom@piste` ; le relevé des pas d'application | la file datée de chaque piste, l'étape 1c, le rejeu |
 | `ordonnanceur.md` | les défauts dérivés de `tasks.*`, recalculés quand la topologie change | `Scheduler::apply`, la relecture de la topologie |
+| `frame.md` (pistes appariées, DEC-136) | les valeurs imposées d'une piste `mirror`, posées au même pas que chez son autorité ; l'empreinte des réglages `simulation` (§3.17) | l'appariement, la marche liée |
 | `ecs.md` | des ensembles publiés comme ressources, mis à jour à l'étape 1c | les ressources, leur marque de version, la réflexion et son lecteur de valeurs |
 | `commandes.md` | les commandes `setting.*` et le sujet `setting.changed` dans la forme de son §3.11 | voir §13 |
 | `niveaux-de-rendu.md` (P3) | sélecteurs, profils, groupes, faits, limites, schéma des écritures par profil | le contenu des niveaux, la mesure de la machine, l'adaptation en cours de jeu |
 | `scene.md` | le sens de la source « scène » et la validation des valeurs | leur stockage dans le document, les commandes `scene.setting.*` |
 | `editeur.md` (P3b) | le schéma, les commandes, la provenance | les formulaires |
 | `export-web.md` (P8b) | `setting.export` et le schéma | la table de correspondance avec Trillion3D (§8, « Export web ») |
+
+### 3.17 Le multijoueur par défaut : réglages imposés, empreinte, secrets (DEC-136)
+
+Tout est pensé pour le multijoueur dès P1 ; un jeu solo peut retirer les modules du réseau et du
+serveur et ne paie rien pour eux (DEC-136 et sa précision du 2026-11-18). Pour les réglages, cela
+donne quatre règles, toutes du socle, qui ne coûtent rien à un jeu solo (il n'a qu'un monde, qui
+fait foi, et rien à imposer).
+
+**1. Un réglage de simulation est par monde.** `simulation` exige `scope = track` (§3.3) : un
+serveur qui tient plusieurs canaux (P9b) peut leur donner des règles différentes, et rien de
+global ne les mêle. Les réglages `simulation` de P1 le sont déjà : `frame.sim.rate_hz`,
+`frame.sim.step_mode`, `frame.sim.variable.*` (`frame.md` §9), `command.play.*`
+(`commandes.md` §9.4).
+
+**2. Dans un monde qui ne fait pas foi, son autorité impose ses valeurs.** Les réglages
+`simulation` d'une piste `mirror` ou `predicting` (`frame.md` §3.15) ne se résolvent pas sur ses
+sources : ils prennent la valeur de son autorité. Ce n'est pas une septième source (l'ordre des
+six est une constante, §3.4) : c'est le **même mécanisme que le rejeu**, qui impose déjà au monde
+la valeur relevée (§3.10). Une **valeur imposée** se pose par piste, avec le pas où elle vaut :
+
+- pistes appariées (P1, option `paired-tracks`) : au nœud S2 qui fait naître le miroir, puis, à
+  chaque version qui change un réglage `simulation` de l'autorité, la même valeur dans la file
+  datée des deux pistes, **au même numéro de pas** — le premier qu'aucune n'a commencé. C'est le
+  crochet de réglages du nœud S1 (`SettingsFanout`, `frame.md` §3.15, lot `frame-L3`) qui
+  l'appelle : `frame-L9` y branche l'imposition, sans toucher S1. Dans l'autre sens, et pour
+  les seuls réglages d'horloge (`frame.time_scale`, `frame.clock_mode`) : une paire n'a qu'une
+  horloge, celle du miroir ; ses valeurs sont imposées à l'autorité par la même fonction
+  (`frame.md` §3.15), et les écrire sur l'autorité rend `setting.imposed_by_authority`, avec le
+  miroir pour piste qui impose ;
+- client distant (P9) : posée par la connexion, à son ouverture puis à chaque changement venu du
+  serveur, par la même fonction (`impose`, §4).
+
+Écrire une valeur imposée (`setting.set nom@piste`) rend `setting.imposed_by_authority`, avec la
+piste qui fait foi ; `setting.source.list` montre l'imposition comme ce qui gagne, et d'où elle
+vient. `impose` et `release_imposed` sont du socle (lot L1) : la mécanique de l'option ne fait que
+les appeler (`frame-L9`).
+
+**3. L'empreinte des réglages de simulation.** `setting.get_fingerprint {track}` rend
+l'empreinte (`ContentHash`) des réglages `simulation` de la piste, rangés par nom, valeurs sous
+leur forme canonique : deux mondes qui la partagent jouent la même partie. P9 la compare à
+l'ouverture d'une connexion et refuse un client qui ne l'a pas (l'idée « doit correspondre » de
+l'étude, `docs/references/etude-multijoueur.md`, « Ce que les designs de P1 doivent prévoir ») ;
+en P1, `frame.pairing.status` la compare entre les pistes d'une paire, et le test
+`mirror_track_simulation_settings_imposed` aussi.
+
+**4. Les secrets : à P9b.** Un jeu en ligne gardera sur la machine du joueur des valeurs qui ne
+doivent jamais sortir du processus en clair (un jeton de connexion). Aucun réglage de P1 n'en a
+l'usage : le drapeau n'est donc pas écrit en P1 (un code sans usage n'entre pas). P9b l'ajoutera
+par amendement de ce design, avec cette règle : une valeur secrète n'a que la source de session
+(posée par la connexion ou la ligne de commande, jamais écrite sur le disque par le registre), et
+elle est masquée dans le journal, le relevé, l'export, les sujets et `setting.get`.
+
+**Les réglages du multijoueur posés en P1, et la règle de leurs défauts.** Chacun est déclaré par
+la crate qui s'en sert, dans son domaine — sauf les `command.play.*`, que la façade déclare dans
+`CommandCoreSettings` (`core.md` §9, lot `core-L7`), comme les autres réglages de `t3dd_command`,
+qui ne dépend pas du registre des réglages ; aucun n'est un nombre de la machine (DEC-105) : ce
+sont des durées, des fractions du pas, des capacités de format, ou des règles sur d'autres
+réglages.
+
+| Réglage | Design | Défaut et sa règle | Option qui le fait exister |
+|---------|--------|--------------------|----------------------------|
+| `engine.role` | `core.md` §3.12 | `solo` | toujours |
+| `command.play.max_per_second`, `max_per_tick`, `max_lead_ms`, `late_policy` | `commandes.md` §9.4 | 600 par seconde ; `auto` = ⌈par seconde ÷ cadence⌉ ; 250 ms ; `apply_now` | toujours |
+| `command.play.max_players`, `pending_capacity`, `seq_sources_per_player` | `commandes.md` §9.4 | 64 joueurs ; `auto` = actions par pas × joueurs × pas d'avance permis ; 4 sources | toujours |
+| `ecs.authority.check` | `ecs.md` §9 | `off` | toujours |
+| `ecs.apply.world_batch_rows_per_step`, `ecs.apply.world_batch_bytes_per_step` | `ecs.md` §9 | 16 384 lignes et 2 Mio par pas, la plus petite des deux s'applique ; **`simulation`**, donc imposés au miroir d'une paire ; une propriété du jeu, jamais une valeur de la machine (DEC-148) | toujours |
+| `ecs.rollback.window_ticks` | `ecs.md` §9 | `auto` = 0 pour un monde qui ne prédit pas, ⌈`command.play.max_lead_ms` × `frame.sim.rate_hz` ÷ 1 000⌉ pour un monde qui prédit (30 pas à 120 pas par seconde), au plus 4 096 — le plus grand `auto` possible vaut 2 000 | `rollback` |
+| `ecs.rollback.max_bytes` | `ecs.md` §9 | 1/256 de la mémoire permise, **pour tout le processus**, partagé à parts égales entre les mondes qui prédisent, parts recalculées au lot de service quand l'un arrive ou part (`ecs.md` §9) | `rollback` |
+| `frame.resim.budget_permille`, `frame.effects.late_max_ms` | `frame.md` §9 | 500 ‰ du pas ; 100 ms | `rollback` |
+| `frame.pairing.compare` | `frame.md` §9 | faux (une paire a un seul miroir en P1 : aucun réglage du nombre) | `paired-tracks` |
+| `command.play.pair_queue_capacity` | `commandes.md` §9.4 | `auto` = 2 pas d'actions au plus | `paired-tracks` |
+| `command.play.log_capacity` | `commandes.md` §9.4 | `auto` = actions de la fenêtre | `rollback` |
+| `frame.effects.max_per_step`, `frame.effects.ledger_capacity` | `frame.md` §9 | 4 096 effets par pas ; `auto` = effets de la fenêtre | `rollback` |
+| `frame.rewind.from_start` | `frame.md` §9 | faux (vrai : la piste principale naît `predicting`, portée `all`) | `rollback` |
+
+L'avance permise d'une action et la profondeur de retour d'un monde qui prédit sont **un seul
+réglage**, `command.play.max_lead_ms` : deux réglages auraient permis une combinaison incohérente
+(une action admise plus loin que le monde ne peut revenir), ce que REG-6 interdit.
+
+Un réglage d'une option absente du build **n'existe pas** (comme celui d'un module absent, §3.2) :
+`setting.describe` rend `command.module_absent` avec l'option et le module qui l'apporte. Les
+réglages du réseau lui-même (`net.*` : cadence d'envoi, budget d'octets, quantification,
+simulateur de conditions) appartiennent au module `net` (P9) et n'existent qu'avec lui.
 
 ## 4. API publique
 
@@ -1373,6 +1457,20 @@ n'existe pas d'autre chemin d'écriture (REG-4), et un système de simulation n'
 (§3.10). `t3dd_settings` ne dépend pas de `t3dd_ecs` : la publication passe par le trait
 `SettingsPublisher`, que le monde implémente.
 
+Ajouts de DEC-136 (§3.17), esquisses :
+
+```rust
+// `simulation` implies `scope = track` (checked by the macro)
+impl SettingsRegistry {
+    /// Impose on a client track the values of its authority, valid from `tick` (S1 or S2 only).
+    pub fn impose(&mut self, track: TrackId, values: &ImposedValues, tick: TickIndex) -> Result<(), SettingsError>;
+    pub fn release_imposed(&mut self, track: TrackId);                 // the track leaves its pair
+    pub fn simulation_fingerprint(&self, track: TrackId) -> ContentHash;   // by name, canonical values
+}
+pub struct ImposedValues { /* (SettingRef, value) of the `simulation` settings of the authority */ }
+// SettingsError gains: ImposedByAuthority { authority: TrackId }
+```
+
 ## 5. Modèle d'exécution
 
 | Travail | Où | Quand | Synchronisation |
@@ -1445,7 +1543,7 @@ copie, aucun événement ; le test `no_work_when_nothing_changes` le compte.
 | D9 | oui | Profils, conditions de plateforme, limites : des données, sans langage ni expression évaluée (conditions d'égalité, d'appartenance et de bornes sur des faits typés) | relecture du format `t3dd.settings.v1` ; tests de chargement |
 | D10 | oui | Un réglage change à chaud par défaut, sans redémarrage ; ajouter un réglage = un champ, recompilé par l'incrémental ; les fichiers se relisent par commande sans relancer | C-1 mesuré avec les crates des réglages (rapport de P1) ; test `file_reload_applies_without_restart` |
 | D11 | oui, pour sa part | Un fichier ou une valeur fautifs ne font jamais tomber l'hôte : l'analyse rend des erreurs, jamais une panique ; un fichier utilisateur illisible est mis de côté et signalé | test `parse_never_panics` (entrées aléatoires) ; test `broken_user_file_starts_on_defaults` |
-| D12 | non | Sans objet en P1 : les réglages sont locaux. Prévu : un réglage qui change la simulation partagée est `writer = author` et sa valeur viendra du serveur en P9 (`reseau.md`) ; un réglage de position utilise les types de `t3dd_math` | P9 |
+| D12 | oui (DEC-136) | Un réglage `simulation` est par monde et, dans un monde client, imposé par le monde qui fait foi, par le mécanisme du rejeu ; empreinte des réglages de simulation pour refuser un client qui joue une autre partie ; P9 n'ajoute ni source ni chemin (§3.17) ; un réglage de position utilise les types de `t3dd_math` | `mirror_track_simulation_settings_imposed` ; revue de `reseau.md` (P9) contre §3.17 |
 | D13 | oui | Aucune entrée-sortie dans une frame : fichiers lus, comparés et écrits en tâche de fond, échangés par la tâche de réglages ; le jeu livré lit une table déjà validée | relecture ; banc `bench/reglages` : aucun pas au-delà de son budget pendant une relecture de fichier de 10 000 clés |
 | D14 | oui | Pas de générique dans l'API du registre ; macros dans une crate à part ; ce que la macro produit tient en une table et deux `match` par ensemble ; la bibliothèque des fichiers de l'auteur est celle qui se construit le plus vite parmi celles qui gardent la forme : F5 de `prep-reglages-formats`, build à froid d'un programme minimal, `toml_edit` 2,04 s, `kdl` 3,82 s, `toml` 2,63 s, `ron` 6,27 s, `serde_json` 2,32 s (dans le bruit de `toml_edit`) ; machine chargée, §12 | C-1 (rapport de P1) ; temps de build de la crate de macros publié |
 | D15 | oui | Aucune attente bloquante ; l'étape 1c ne fait que des écritures de champs, bornées par la taille de la version ; la résolution, les bascules de profil et les sources relues se font dans la tâche de réglages, hors du graphe du pas | banc `bench/reglages` : durée de l'étape 1c au p99 sous une rafale de 1 000 écritures et pendant une bascule de profil de 200 réglages |
@@ -1476,6 +1574,7 @@ Défauts locaux relevés par la spec :
 |-----------|:---:|:---:|---------|------------------------------------|
 | `T-REG-1` registre unique, déclaration unique, lecture sans coût | MUST | oui | §3.3, §3.9 | mesurable (`bench/reglages`) |
 | `T-REG-3` test de couverture des réglages en CI | MUST | oui | §3.15, §12 | mesurable |
+| `T-NET-1` réseau : réglages qui font la partie, imposés par l'autorité | SHOULD (P9) | préparé (DEC-136) | `simulation` par monde, valeurs imposées, empreinte (§3.17) | spécifiée seulement en P1 ; mesurable avec P9 |
 | `T-REG-2` niveaux de rendu | MUST (P3) | préparée | sélecteurs, profils, faits, limites (§3.5, §3.6) ; le contenu est à `niveaux-de-rendu.md` | — |
 | `T-PIL-1`, `T-PIL-2`, `T-PIL-3` | MUST | oui (par `commandes.md`) | commandes génériques `setting.*` dans le registre de commandes ; elles marchent sans fenêtre ; elles entrent au test de parité | mesurable |
 | `T-CPU-1` alignement, pas de faux partage | MUST | oui (ce qui le concerne) | le registre n'a qu'un propriétaire à la fois ; chaque monde a ses copies publiées, aucune ligne de cache partagée entre deux mondes | mesurable |
@@ -1502,6 +1601,7 @@ coût de la lecture et la prévisibilité, pas des images par seconde de plus.
 | Détection de changement des ressources de l'ECS (`is_changed`, écriture qui marque le tic) | Bevy, `DetectChanges` : https://docs.rs/bevy/latest/bevy/prelude/trait.DetectChanges.html | systèmes qui ne tournent que si leurs réglages changent | oui, par celle de notre ECS (accordé, `ecs.md` §3.6) ; dépassée par les bits par champ | `only_changed_fields_flagged` |
 | Réflexion à une seule dérivation qui sert la sérialisation, l'affichage et l'analyse d'arguments | `facet` 0.50 (préversion) : https://crates.io/crates/facet | une dérivation pour le schéma et les fichiers | renvoyée à `ecs.md`, qui conçoit la réflexion : ce design en consomme les descripteurs | — |
 | Schémas JSON 2020-12 d'où une interface tire ses formulaires | spécification JSON Schema 2020-12 ; pratique des générateurs de formulaires | formulaires de l'éditeur sans code écrit à la main | oui, par le rédacteur de schémas de `commandes.md` | `schema_matches_validation` (le schéma ne ment pas sur la validation) |
+| Une empreinte des réglages et des listes de contenu qui doivent correspondre, comparée quand un client se connecte (Netcode for GameObjects : `NetworkConfig.GetConfig` rend un hachage SHA-256 d'une partie de la configuration, `CompareConfig` le compare ; DEC-136) | https://docs.unity3d.com/Packages/com.unity.netcode.gameobjects@2.3/api/Unity.Netcode.NetworkConfig.html (lu le 2026-11-18) ; étude `docs/references/etude-multijoueur.md` | un client aux règles différentes refusé avant de jouer | **oui, et au-delà** : l'empreinte ne couvre que ce qui change la partie (les réglages `simulation`, par monde) ; ces réglages sont **imposés** au monde qui ne fait pas foi par le mécanisme du rejeu, si bien qu'un écart ne peut pas apparaître en cours de partie ; une commande la rend (`setting.get_fingerprint`) | `mirror_track_simulation_settings_imposed` |
 
 ### Notions tirées de Trillion3D
 
@@ -1536,6 +1636,7 @@ ne se reprennent pas et ne servent pas ici.
 | Source utilisateur, fichier du joueur | perdue | Trillion3D ne garde pas de préférence du joueur (étude §4.4) : listé comme perdu |
 | Réglages de build | réduite | la valeur compilée devient une valeur du projet, ou est listée si le web n'a pas l'équivalent |
 | Provenance, commandes `setting.*`, événements | perdue | outils du natif |
+| Réglages `simulation`, valeurs imposées, empreinte (DEC-136) | réduite | les réglages `simulation` se reportent comme des valeurs du projet ; l'imposition et l'empreinte ne passent pas (ni paire ni client à l'export) |
 
 ## 9. Surface de commande
 
@@ -1589,6 +1690,7 @@ après la pose par la tâche de réglages. Toutes rendent l'enveloppe
 | `setting.file.reload` | `path?` (tous si absent) | sources relues ; réglages changés | `control` | non | `setting.file.changed`, `setting.changed` |
 | `setting.file.migrate` | `path`, `dry_run?` | fichier réécrit : noms renommés, format monté ; rapport gardé, renommé, abandonné, **avec la valeur de chaque ligne abandonnée** | `persist` | non (récupérable : copie gardée par `replace_file`, toujours) ; les lignes abandonnées restent aussi dans le rapport | `setting.file.changed` |
 | `setting.coverage.check` | — | rapport C-9 : réglages incomplets, `to_measure` restants | `observe` | non | — |
+| `setting.get_fingerprint` | `track?` | empreinte des réglages `simulation` de la piste, et la liste de leurs noms (DEC-136, §3.17) | `observe` | non | — |
 | `project.build_setting.set` (outil `t3dd`, domaine `project`) | `name`, `value`, `project` | configuration du build du projet écrite (option ou `[env]`, §3.13) ; un nouveau build est nécessaire | `persist` | non | — |
 | `project.build_setting.list` (outil `t3dd`) | `project` | réglages de build, valeur configurée, valeur du dernier build | `observe` | non | — |
 
@@ -1816,6 +1918,8 @@ chaque système, faits du socle par les interfaces que fournissent `core.md` et
 |---------|-----------------------|--------------|-------|
 | C-9 couverture des réglages | toutes les déclarations des crates du moteur, pour les trois compositions de modules du test de parité de `commandes.md` : défaut dans les bornes et son origine, bornes, unité, description, source admise, `writer`, moment et raison, groupe, `machine = none` ou défaut dérivé ; aller-retour `setting.set` puis `setting.get` par le terminal, MCP et UTCP ; `setting.describe` rend le schéma | test `settings_coverage` (`#[ignore]`, lancé par l'étape `settings-coverage` de `tools/check.sh`, `dev.settings_coverage.check`) ; `setting.coverage.check` | 100 % |
 | Valeurs en dur | `dev.hardcoded.check` sur le code des crates du moteur | étape `hardcoded` de `tools/check.sh` | 0 littéral hors des cas admis |
+| réglages imposés (DEC-136, §3.17) | deux pistes appariées ; `frame.sim.rate_hz` et `command.play.max_per_second` changés sur l'autorité ; une écriture directe sur le client | `mirror_track_simulation_settings_imposed` (lot L1, avec un faux de `frame.md`) | mêmes valeurs au même pas dans les deux mondes ; empreintes égales ; écriture refusée (`setting.imposed_by_authority`) |
+| `simulation` par monde | un réglage `simulation` déclaré `global` | test de compilation refusée (lot L2) | ne compile pas, message qui nomme la règle |
 | C-2 zéro allocation | application d'une version à l'étape 1c (écritures scalaires, bascule de profil de 200 réglages) ; 1 000 lectures d'un champ publié dans un système ; tâche de réglages en régime établi, comptée à part ; fenêtre par thread de `core.md` | `step_1c_allocates_nothing`, `hot_read_allocates_nothing`, `settings_task_allocates_nothing_in_steady_state` ; `bench/alloc-frame` | 0 sur les threads du graphe de frame ; 0 dans la tâche de réglages pour des écritures scalaires |
 | DEC-105 : aucune machine supposée | résolution de tous les réglages, trois compositions de modules, deux profils d'hôte, sur chaque machine synthétique de §3.6 ; passage en marche d'une machine à une autre | `every_setting_states_machine_dependence` (toutes les crates, `EngineCoreSettings` de la façade compris), `resolves_on_synthetic_machines`, `fact_change_equals_direct_start` | 0 réglage sans `machine = none` ni défaut dérivé ; 100 % des résolutions réussies, dans les bornes et les limites |
 | C-5 scène immobile (contribution) | `p1-simulation` en pause, sans écriture ni fichier qui change : compteur de résolutions, de publications et d'événements | `no_work_when_nothing_changes` ; `bench/scene-immobile-cpu` | 0 ; écart dans le bruit du banc |
@@ -1964,6 +2068,25 @@ la part de la base commune qu'un vrai jeu contient déjà ; F5 sur une machine c
 Windows (non exécutables ici).
 
 ## 13. Écarts, risques, questions ouvertes
+
+### Multijoueur par défaut (DEC-136, 2026-11-18) : ce qui a changé, et où
+
+Décision du mainteneur (DEC-136, DEC-137) et sa précision du 2026-11-18 : tout est pensé pour
+le multijoueur dès P1 ; un jeu solo peut retirer les modules du réseau et du serveur et ne
+paie rien pour eux. Sources : `docs/plan/P9-reseau.md`, `docs/plan/P9b-serveurs.md`, l'étude
+`docs/references/etude-multijoueur.md`. Le design reste `SOUMIS`.
+
+| Point | Ce qui a changé | Sections touchées |
+|-------|-----------------|-------------------|
+| `simulation` par monde | exige `scope = track` | §3.3, §3.17 (nouvelle) |
+| valeurs imposées | un monde client prend les réglages `simulation` de son autorité, par le mécanisme du rejeu, au même pas ; écriture refusée | §3.16 (ce que ce design fournit), §3.17, §4 |
+| empreinte | `setting.get_fingerprint` sur les réglages `simulation` d'une piste | §3.17, §9 |
+| réglages du multijoueur | la liste de ceux que P1 pose, leur design, leur règle, l'option qui les fait exister ; `net.*` reste au module de P9 | §3.17 |
+| D12 | passe à « oui » | §7 |
+| preuves | trois tests | §12 |
+| secrets | **retirés de P1** (relecture de conformité) : aucun réglage de P1 n'en a l'usage, et un code sans usage n'entre pas ; la place est réservée à P9b, avec la règle qu'il devra tenir (source de session seulement) | §3.3 (ligne retirée), §3.17, §4, §12, §14 |
+| état de l'art, techniques, export | une ligne d'état de l'art (valeurs qui doivent correspondre entre serveur et client) ; `T-NET-1` ; les réglages imposés à l'export | §8 |
+| lots | aucun lot nouveau : L1 (imposition, empreinte), L2 (refus de compilation), L4 (`setting.get_fingerprint`, code `setting.imposed_by_authority`) | §14 ; `docs/plan/P1-lots.md` |
 
 ### Réponses du mainteneur (2026-11-17) : ce qui a changé, et où
 
@@ -2444,10 +2567,10 @@ L2 (tableau ci-dessous). Le manifeste de `t3dd_settings_macros` est à L2.
 
 | Lot | Contenu | Fichiers possédés | Dépend de | Critère de fin |
 |-----|---------|-------------------|-----------|----------------|
-| L1 | `t3dd_settings` : déclarations, valeurs, sources (dont l'adresse `nom@piste`), profils et sélecteurs, faits, défauts dérivés et leur recalcul, limites, résolution globale et par piste, provenance, validation, réponses d'écriture, versions et tampons par piste, `SettingsPublisher`, gel ; table des machines synthétiques | `crates/t3dd_settings/**` sauf `src/file/**`, `src/commands/**`, `tests/files_*` et `tests/commands_*` ; **le manifeste `crates/t3dd_settings/Cargo.toml`**, où L1 déclare toutes les dépendances de la crate, celles dont L3 et L4 se servent comprises : `toml_edit` (par `workspace = true`, **optionnelle**, tirée par l'option `author-files`, que L1 déclare et met dans les options par défaut, avec le réglage de build `settings.author_files` qui la décrit ; §3.11, §3.13), `zmij` (par `workspace = true`), `t3dd_base`, `t3dd_collections`, `t3dd_journal`, `t3dd_reflect`, `t3dd_command` (les crates du squelette existent depuis P0, une dépendance vers une crate pas encore écrite compile donc, **sauf les six crates neuves de P1, attendues par leur lot** : ici `t3dd_collections` par `core-L4` et `t3dd_journal` par `core-L5`). Il ne nomme **pas** `t3dd_settings_macros`, qui naît à L2 : c'est L2 qui ajoute cette seule ligne au manifeste, avec la réexportation des dérivations dans `src/lib.rs` (une ligne), exception écrite à « L1 seul propriétaire du manifeste et de `lib.rs` » (même design, lots successifs, jamais en même temps) ; ainsi une crate qui déclare des réglages ne nomme que `t3dd_settings` | les six autres designs validés ; `core-L1`, `core-L4`, `core-L5` (`t3dd_journal`) ; `ecs-L1` ; `core-L0b` (clés `toml_edit`, `zmij`) | tests de résolution, de provenance, de profils et de limites ; `same_inputs_same_result` ; `resolves_on_synthetic_machines` ; `settings_task_allocates_nothing_in_steady_state` avec des pistes factices |
-| L2 | `t3dd_settings_macros` : `Settings`, `SettingChoice`, réglages à clé, défauts dérivés, `machine`, `scope`, `simulation`, diagnostics | `crates/t3dd_settings_macros/**`, manifeste compris ; et, par exception écrite (ligne L1), la seule ligne `t3dd_settings_macros` du manifeste de `t3dd_settings` et la ligne de réexportation de `crates/t3dd_settings/src/lib.rs` | L1 (interface publiée, DEC-082) ; `ecs-L2` (`t3dd_reflect_macros`) ; `core-L0` (ligne de `tools/crates.tsv`) ; `core-L0b` (clés `syn`, `quote`, `proc-macro2`) | tests de compilation réussie et refusée (dont un défaut fixe sans `machine = none`, une source scène sans `scope = track`, un type à mutabilité intérieure) ; `default_exists_once` |
+| L1 | `t3dd_settings` : déclarations, valeurs, sources (dont l'adresse `nom@piste`), profils et sélecteurs, faits, défauts dérivés et leur recalcul, limites, résolution globale et par piste, provenance, validation, réponses d'écriture, versions et tampons par piste, `SettingsPublisher`, gel ; table des machines synthétiques ; DEC-136 : valeurs imposées par piste (`impose`, `release_imposed`), empreinte des réglages `simulation` | `crates/t3dd_settings/**` sauf `src/file/**`, `src/commands/**`, `tests/files_*` et `tests/commands_*` ; **le manifeste `crates/t3dd_settings/Cargo.toml`**, où L1 déclare toutes les dépendances de la crate, celles dont L3 et L4 se servent comprises : `toml_edit` (par `workspace = true`, **optionnelle**, tirée par l'option `author-files`, que L1 déclare et met dans les options par défaut, avec le réglage de build `settings.author_files` qui la décrit ; §3.11, §3.13), `zmij` (par `workspace = true`), `t3dd_base`, `t3dd_collections`, `t3dd_journal`, `t3dd_reflect`, `t3dd_command` (les crates du squelette existent depuis P0, une dépendance vers une crate pas encore écrite compile donc, **sauf les six crates neuves de P1, attendues par leur lot** : ici `t3dd_collections` par `core-L4` et `t3dd_journal` par `core-L5`). Il ne nomme **pas** `t3dd_settings_macros`, qui naît à L2 : c'est L2 qui ajoute cette seule ligne au manifeste, avec la réexportation des dérivations dans `src/lib.rs` (une ligne), exception écrite à « L1 seul propriétaire du manifeste et de `lib.rs` » (même design, lots successifs, jamais en même temps) ; ainsi une crate qui déclare des réglages ne nomme que `t3dd_settings` | les six autres designs validés ; `core-L1`, `core-L4`, `core-L5` (`t3dd_journal`) ; `ecs-L1` ; `core-L0b` (clés `toml_edit`, `zmij`) | tests de résolution, de provenance, de profils et de limites ; `same_inputs_same_result` ; `resolves_on_synthetic_machines` ; `settings_task_allocates_nothing_in_steady_state` avec des pistes factices ; `mirror_track_simulation_settings_imposed` |
+| L2 | `t3dd_settings_macros` : `Settings`, `SettingChoice`, réglages à clé, défauts dérivés, `machine`, `scope`, `simulation` (qui exige `scope = track`, DEC-136), diagnostics | `crates/t3dd_settings_macros/**`, manifeste compris ; et, par exception écrite (ligne L1), la seule ligne `t3dd_settings_macros` du manifeste de `t3dd_settings` et la ligne de réexportation de `crates/t3dd_settings/src/lib.rs` | L1 (interface publiée, DEC-082) ; `ecs-L2` (`t3dd_reflect_macros`) ; `core-L0` (ligne de `tools/crates.tsv`) ; `core-L0b` (clés `syn`, `quote`, `proc-macro2`) | tests de compilation réussie et refusée (dont un défaut fixe sans `machine = none`, une source scène sans `scope = track`, un type à mutabilité intérieure) ; `default_exists_once` |
 | L3 | fichiers : syntaxe par `toml_edit` (fichiers de l'auteur, derrière l'option `author-files`) et par notre lecteur JSON (fichier du joueur), sens par le lecteur de valeurs de la réflexion, écriture (notre écrivain JSON, flottants par `zmij`), édition qui garde la forme, fichier utilisateur, migration, ligne de commande (`--set`, `nom@piste`, `--fact`, `--settings-file` d'après l'extension), table du jeu livré (forme d'échange) | `crates/t3dd_settings/src/file/**`, `crates/t3dd_settings/tests/files_*` | L1 ; `ecs-L1` (lecteur de valeurs de `t3dd_reflect`) ; le banc préparatoire `prep-reglages-formats` est mesuré et ses règles appliquées (§12) ; réponses aux questions 7 et 8 : DEC-127 (§13) | `parse_never_panics` (TOML et JSON), `reader_error_has_line_and_column`, `edit_keeps_comments_and_order`, `unknown_name_in_file_reported_with_line`, `user_file_migration_reports_kept_renamed_dropped`, `player_file_error_has_line_and_column`, `player_file_duplicate_key_refused`, `player_file_keeps_unapplied_entries`, `player_file_depth_within_schema`, `player_file_unknown_extension_refused`, `shipped_build_links_no_toml` |
-| L4 | commandes `setting.*` (`scope = global`), `setting.machine.check`, sujets, codes, schéma, test `settings_coverage`, marqué `#[ignore = "run by the settings-coverage step"]` (l'étape `settings-coverage` de `tools/check.sh` le lance par `dev.settings_coverage.check` ; il ne tourne pas une seconde fois avec l'étape `test`, `workspace.md` §15.16, D1), page de manuel générée `docs/manual/settings.md` | `crates/t3dd_settings/src/commands/**`, `crates/t3dd_settings/tests/commands_*`, `docs/manual/settings.md` | L1, L2 ; `commandes-L1`, `commandes-L2` (avec la phase « service ») | C-9 sur les déclarations présentes (celles de `t3dd_settings` et des crates déjà fusionnées ; C-9 sur `p1-simulation` est à L6) ; `schema_matches_validation` ; `system_cannot_send_setting_command`, `untyped_setting_command_from_system_refused` |
+| L4 | commandes `setting.*` (`scope = global`), `setting.machine.check`, `setting.get_fingerprint` et le code `setting.imposed_by_authority` (DEC-136), sujets, codes, schéma, test `settings_coverage`, marqué `#[ignore = "run by the settings-coverage step"]` (l'étape `settings-coverage` de `tools/check.sh` le lance par `dev.settings_coverage.check` ; il ne tourne pas une seconde fois avec l'étape `test`, `workspace.md` §15.16, D1), page de manuel générée `docs/manual/settings.md` | `crates/t3dd_settings/src/commands/**`, `crates/t3dd_settings/tests/commands_*`, `docs/manual/settings.md` | L1, L2 ; `commandes-L1`, `commandes-L2` (avec la phase « service ») | C-9 sur les déclarations présentes (celles de `t3dd_settings` et des crates déjà fusionnées ; C-9 sur `p1-simulation` est à L6) ; `schema_matches_validation` ; `system_cannot_send_setting_command`, `untyped_setting_command_from_system_refused` |
 | L5 | **pas un lot de ce design : une demande au lot d'outillage LT de `core.md`** (`ee9006c` §14), seul propriétaire de `xtask/**` et de `tools/check.sh`, qui l'a inscrite : `dev.hardcoded.check` (contrôle des valeurs en dur, §3.15, déclarée avec la macro des commandes), et les étapes `hardcoded` et `settings-coverage` de `tools/check.sh` | aucun fichier : ce design n'écrit ni dans `xtask/**` ni dans `tools/check.sh` ; il fournit la spécification du contrôle (§3.15) et les échantillons positifs et négatifs à tester | L4 (pour `settings-coverage`) ; amendement validé de `workspace.md` | ceux que LT tient pour cette demande : l'étape `hardcoded` **bloquante** (DEC-108, question 5), dès son entrée (choix de l'architecte, conforme à l'option (a)) : un littéral refusé fait échouer `tools/check.sh` et la CI ; taux de fausses alertes publié sur le code de P1 ; échantillons positifs et négatifs testés ; les deux étapes présentes dans `tools/check.sh --help` et dans la CI |
 | L6 | intégration sur l'exemple : les réglages de projet de `p1-simulation`, dont ceux que `frame-L7` demande (`frame.output.rate_hz` à 120, et les autres réglages du projet que nomme `frame.md`) ; le test d'intégration de bout en bout ; C-9 sur `p1-simulation`. Le branchement du registre dans la façade, le module et la frame n'est **pas** à ce lot : il est demandé aux lots qui possèdent ces fichiers (ci-dessous) | `examples/p1-simulation/settings/project.toml` (créé vide par `core-L7`, propriétaire de l'exemple, puis à ce lot seul) ; `examples/p1-simulation/settings/platforms/*.toml`, `examples/p1-simulation/scripts/reglages-demo.jsonl` (le script de démonstration, §12) et `examples/p1-simulation/tests/settings_integration.rs`, créés par ce lot, aucun autre lot n'y écrit ; aucun fichier de `t3dd_engine`, `t3dd_module` ni `t3dd_frame` | L1 à L4 ; `ecs-L8`, `core-L7`, `frame-L7` | C-9 sur `p1-simulation` ; dans `settings_integration.rs` : `declared_default_is_running_value`, `tracks_apply_version_concurrently`, `version_applied_at_recorded_tick_on_replay`, `render_slot_keeps_its_settings`, `no_work_when_nothing_changes` |
 | L7 | banc `bench/reglages` (fiche, commande, résultats), par un agent de mesures ; dont le scénario « fichier du joueur » (poids de notre lecteur et de notre écrivain JSON dans un jeu livré, par rapport à `serde_json` seul, et leur vitesse sur 200 clés) | `bench/reglages/**` | L6 | budgets de §6 et §12 mesurés et publiés |

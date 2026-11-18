@@ -4,7 +4,7 @@
 |---|---|
 | **Chantier** | P1 |
 | **Statut** | SOUMIS |
-| **Date** | 2026-11-17 (quatrième passe : écarts de la relecture de conformité du commit `391a616`, derniers alignements ; DEC-101, DEC-102, DEC-105 ; puis report des réponses du mainteneur à la porte des designs, DEC-108, DEC-110, DEC-113, DEC-116 : §13, « Réponses du mainteneur ») |
+| **Date** | 2026-11-17 (quatrième passe : écarts de la relecture de conformité du commit `391a616`, derniers alignements ; DEC-101, DEC-102, DEC-105 ; puis report des réponses du mainteneur à la porte des designs, DEC-108, DEC-110, DEC-113, DEC-116 : §13, « Réponses du mainteneur ») ; le 2026-11-18, DEC-136 (tout est multijoueur par défaut) et sa précision par le mainteneur (« qui peut le plus peut le moins ») : chaque commande de jeu porte une estampille posée par la porte (pas visé, joueur, numéro, origine), une seule porte pour toutes les origines, quotas par joueur, enveloppe d'origine réseau réservée ; §3.16 nouvelle, table en tête du §13 ; puis, le même jour, la relecture de conformité de DEC-136 reprise : une place par contrôle, doublons par `(joueur, source, numéro)`, origine réseau par la porte et toutes ses étapes, copie appariée en raccourci typé, bornes du nœud 1, codes du domaine `play` ; puis, le même jour, la deuxième relecture de conformité de DEC-136 reprise (estampille copiée sans changement, numéros posés à l'acceptation, sources dérivées des rejeux, places des sources, capacités des files, bornes lues par piste ; puis la troisième relecture de conformité de DEC-136 reprise (file appariée dimensionnée sur deux lots, places rendues, partage du journal) ; puis la dixième relecture de conformité de DEC-136 reprise (`ModuleName` dans l'annuaire)) |
 | **Specs d'entrée** | `docs/specs/pilotage-et-automatisation.md` (relue le 2026-11-17 ; en cours de reprise de forme, voir §2) ; `docs/references/trillion3d-actions-et-mcp.md` ; `docs/specs/core-boucle-de-frame.md` (Q-9, `FRM-F14`) ; `docs/design/workspace.md` (§9, surface provisoire de P0) |
 | **Crates concernées** | `t3dd_command`, `t3dd_command_macros` (couche 1) ; `t3dd_link` (couche 5, **ajoutée par ce design**), `t3dd_cli`, `t3dd_mcp`, `t3dd_utcp` (couche 5) |
 | **Designs dont celui-ci dépend** | `core.md` au commit `d740c20` (types de base, mémoire, façade, mécanisme des modules : DEC-101), `ecs.md` `d26ac42` (réflexion, accès au monde, `DeferredWriter`, `StorageShare`), `ordonnanceur.md` `d740c20` (thread dédié, tâches de fond, nœuds exclusifs), `frame.md` `d740c20` (graphe du pas, lot de service), `reglages.md` `2b6b613` (registre de réglages et ses commandes), `scene.md` `d26ac42` (pas d'annulation, identités stables, un écrivain par document) ; les sept designs de P1 sont soumis ensemble, leur accord conduit par l'agent du chantier (tour de clôture) et vérifié par les relectures de conformité ; ce que ce design attend de chacun est listé en §13 |
@@ -359,8 +359,8 @@ l'interface se résolvent alors par nom.
 
 Pour dire `module_absent` sans lier le module, chaque exécutable porte l'annuaire de
 **tous** les modules du moteur : pour chacun, son nom et les domaines qu'il possède en plus
-de son nom. Forme minimale : `&'static [KnownModule { name: &'static str, extra_domains:
-&'static [&'static str] }]`, environ soixante entrées ; quelques dizaines d'octets par
+de son nom. Forme minimale : `&'static [KnownModule { name: ModuleName, extra_domains:
+&'static [&'static str], hosts: HostSet }]` (les hôtes depuis DEC-136, `core.md` §3.6), environ soixante entrées ; quelques dizaines d'octets par
 entrée, moins de 4 Kio en tout. Il est tiré du catalogue des modules de `core.md`
 (`t3dd.modules.v1`, qui voyage avec l'outil `t3dd`) et écrit, comme donnée constante, dans
 le fichier que `project.module.generate` produit pour le jeu ; la façade le passe au
@@ -486,6 +486,7 @@ réflexion à l'exécution, appel par appel.
 | `admin` | vrai si la commande touche le pilotage lui-même (allumer ou éteindre un transport, changer les portées d'une connexion en cours) : la portée `admin` est exigée en plus de la classe | §3.9.2 ; test de parité |
 | `idempotent` | vrai si rappeler avec les mêmes arguments ne change rien de plus | test : appel double dans l'hôte de test |
 | `alloc_free` | vrai si le gestionnaire et son résultat n'allouent rien sur la frame | test `boundary_allocates_nothing` (§6) |
+| `play` | `none` (défaut : une commande d'outil, d'éditeur ou du moteur) ou `input` : une **action de jeu** (DEC-132, DEC-136), estampillée par la porte, rejouable, et la seule sorte qu'une origine distante pourra envoyer (§3.16). Une commande `input` est `scope = track`, `control`, `frame_boundary`, `alloc_free`, `undo = none`, ses arguments sont `Copy` et tiennent dans `PLAY_ARGS_MAX_BYTES` (§9.4, constantes) ; elle peut déclarer son quota (`rate = <n> per second`), sinon le quota par joueur de §9.4 vaut | la macro (chaque contrainte, avec un message qui nomme la règle) ; test `play_inputs_follow_their_rules` |
 | `since`, `deprecated` | niveau d'API d'apparition ; remplaçant et échéance | §3.5.3 |
 
 Esquisse d'usage (signatures seulement) :
@@ -766,17 +767,27 @@ toujours une enveloppe. Ordre des contrôles :
    (avec les `command.suggestions` noms les plus proches) ;
 2. portée : la classe d'effet est-elle **accordée** à cette session, ou **sous
    confirmation** pour elle (§3.9.2) ? Ni l'un ni l'autre : `permission_denied`. Une
-   commande déclarée `admin` exige aussi la portée `admin` ;
+   commande déclarée `admin` exige aussi la portée `admin`. Une origine `network` (réservée à
+   P9, §3.16) n'est admise que pour une commande `play = input` : toute autre rend
+   `command.not_from_remote` ;
 3. disponibilité : module éteint (`module_off`), capacité de l'hôte (`unsupported_in_mode`),
    condition dynamique déclarée (`unavailable`, avec la raison et la commande qui
    débloque) ;
 4. désérialisation et validation des arguments (`invalid_arguments`, chemin du champ,
    plage admise) ; seule portée qui dépend d'un argument : allumer ou éteindre un module
    qui le déclare réservé à `admin` (`link`, §9.1), vérifié ici (`permission_denied`) ;
+   puis, **pour une commande `play = input`** (§3.16), l'estampille est posée, par la porte et
+   jamais par l'appelant (joueur lié à la source, source, origine, pas visé par défaut) ; les
+   contrôles de l'estampille (joueur connu, doublon, quota, pas visé) ont lieu au nœud 1 du
+   pas, et seulement là (§3.16) ;
 5. la classe est-elle sous confirmation pour cette session ? (`needs_confirmation`,
    §3.9.2) ;
 6. clé de requête déjà vue ? rend le résultat gardé (§3.9.3) ;
 7. mise en file selon la phase, exécution, résultat.
+
+La copie appariée d'une action (`pair_copy`, option `paired-tracks`) n'entre pas par cette
+porte : c'est un raccourci à l'intérieur du processus, pour une valeur déjà passée par elle
+dans ce même processus (§3.16).
 
 L'appel d'origine n'est **pas** visible du gestionnaire : le contexte ne porte ni la
 surface ni le client. Une commande ne peut donc pas se comporter autrement pour une
@@ -794,6 +805,7 @@ Format `t3dd.result.v1`, identique sur toutes les surfaces :
 | `error` | `{code, message, hint?, field?, hint_command?, retryable, details}` |
 | `invocation` | numéro d'appel de la session ; `request_key` rendue si fournie |
 | `track`, `applied_at_tick` | la piste et le **numéro de pas** (`TickIndex`) avant lequel la commande a été appliquée (`frame.md` §3.7) ; jamais un indice d'image, qui dépend de l'écran |
+| `stamp` | pour une commande `play = input` seulement (§3.16) : `{player, source, seq, target_tick, origin, late_by, state}` (`seq` : celui de l'émetteur, ou celui que le nœud 1 a posé) ; `late_by` dit de combien de pas l'application a suivi le pas visé (0 en solo) ; `state` vaut `authoritative` (appliquée par le monde qui fait foi : toujours le cas en P1) ou, en P9, `predicted` puis `confirmed` ; `null` pour toute autre commande |
 | `undo` | `{document, step}` si un pas a été poussé ; `null` sinon, et `undoable: false` |
 | `job` | identifiant du travail de fond si `pending` |
 | `dry_run` | vrai pour un essai à blanc ; `result` est alors un `Plan` |
@@ -1481,6 +1493,163 @@ conducteur ne fait que décider de lancer le lot ; il n'exécute aucune commande
 part après l'exécution. Ainsi aucune frontière ne touche une donnée partagée entre
 pistes.
 
+### 3.16 Les commandes de jeu : une estampille, une porte, toutes les origines (DEC-136)
+
+**Ce que le mainteneur a décidé.** Tout est multijoueur par défaut : une partie solo est une
+partie en réseau dont le réseau est éteint, avec un monde qui fait foi (DEC-136). Il l'a
+précisé le 2026-11-18 : « qui peut le plus peut le moins » — tout est pensé pour le
+multijoueur dès P1, et un jeu solo peut retirer les modules du réseau et du serveur
+(DEC-101) sans rien payer pour eux. Pour ce registre, cela veut dire une chose : **toute
+action de jeu est une commande** (DEC-132, déjà) **et elle porte, dès P1, ce qu'il faudra au
+réseau** — pour qui, pour quel pas, dans quel ordre, d'où. En solo, c'est le même chemin et
+le même code ; seule l'origine change.
+
+**Ce que porte une commande de jeu** (`play = input`, §3.3). L'estampille (`PlayStamp`) :
+
+| Champ | Sens | Qui le pose | En solo |
+|-------|------|-------------|---------|
+| `player` | le joueur pour qui l'action est faite (`PlayerId`, 32 bits, `t3dd_base`, `core.md` §3.12 ; un numéro de joueur n'est jamais réutilisé dans un monde) | **la porte**, d'après la liaison de la source (ci-dessous) ; **jamais l'appelant** : ni le fil `t3dd.link.v1` ni l'appel interne n'ont de champ « joueur ». Un argument peut nommer un autre joueur comme **cible** (donner un objet au joueur 3) ; l'auteur de l'action reste celui de l'estampille | le joueur local 0 |
+| `source` | d'où vient la suite des numéros : la source de l'appel (`InvocationId::source`, §3.15 : une connexion, l'interface), la connexion pour une origine `network`, et pour un rejeu une source **dérivée** `(rejeu, source relevée)` (ci-dessous). **Une copie appariée garde la source d'origine** : le couple `(source, seq)` est le même de bout en bout | la porte | la source de l'appel |
+| `seq` | numéro de l'action **dans sa source**, croissant, toujours présent : avec `source`, il rend chaque action unique, donc l'ordre total et le doublon sûr | à l'**acceptation**, par le thread qui possède la source (un compteur par source, un seul écrivain) pour une source locale ou `link` ; l'émetteur pour une source qui peut renvoyer (un client distant, P9 ; une ligne de script, qui porte le numéro relevé) ; pour un système, son rang dans l'ordre de la clé d'`ecs.md`. Une copie appariée le garde tel quel | posé à l'acceptation |
+| `target_tick` | le pas que l'action vise | l'émetteur s'il le donne (un client qui prédit ou qui retarde ses entrées, P9 ; une ligne de script) ; sinon le premier pas que la piste n'a pas commencé | le pas suivant |
+| `origin` | `local` (interface, appel interne), `link` (outil `t3dd`, agent), `script` (rejeu), `system` (envoyée par un système), `pair_copy` (copie d'une piste appariée du même processus, option `paired-tracks`, `frame.md` §3.15), `network` (**réservée** à P9 : aucune source ne la produit en P1). Un joueur factice de P9b arrive par `network` ou par `link` : il n'a pas d'origine à lui | la porte, d'après le transport | `local`, `link` ou `script` |
+| `sub_step` | fraction du pas, sur 16 bits, pour ordonner deux actions d'un même pas à l'instant près (une option que relève l'étude, `docs/references/etude-multijoueur.md`) | **réservé** : 0 en P1 ; P9 dira s'il le remplit | 0 |
+
+**Chaque contrôle a une place, et une seule** (§3.5.1) :
+
+| Où | Quoi | Sur quel thread |
+|----|------|-----------------|
+| porte, étape 2 (portée) | une origine `network` n'est admise que pour une commande `input` : toute autre rend `command.not_from_remote` (ce qu'une origine distante pourra lire est à P9, qui le filtre par pertinence) | celui qui lit l'appel, hors de la frame |
+| porte, fin de l'étape 4 (après la validation des arguments) | l'estampille : `player` lu dans la table des liaisons, `source`, `seq` (le compteur de la source, s'il ne vient pas de l'émetteur), `origin`, `target_tick` par défaut ; rien d'autre | idem |
+| nœud 1 du pas, étape (a′) (`frame.md` §3.7, §3.15), après les commandes des systèmes et avant celles des surfaces, **hors du budget** de la frontière (différer une action de jeu selon l'heure ferait dépendre la partie de l'heure, comme pour les commandes des systèmes, §5) | dans l'ordre `(target_tick, player, source, seq)`, **total** (le couple `(source, seq)` est unique) et qui ne dépend que des estampilles, donc le même dans le monde qui fait foi et dans ses copies : joueur connu (`play.unknown_player`), doublon pour une origine qui peut renvoyer — `network`, `script` — (`unchanged`, avertissement `play.duplicate`), quota du joueur pour ce pas (`play.rate_limited`, compté) ; puis l'exécution | le worker du nœud 1, monde en exclusif |
+
+Une action dont le `target_tick` est futur n'entre pas dans le pas : elle attend dans la **table
+des actions datées** de la piste, réservée à la création de la piste
+(`command.play.pending_capacity`), au plus `command.play.max_lead_ms` en avance
+(`play.too_early` au-delà) ; table pleine, `play.too_many_pending` (`retryable`). Une action
+dont le pas est passé suit `command.play.late_policy` (en P1 : appliquée au pas courant,
+`late_by` dans l'enveloppe).
+
+**Ce que coûte le nœud 1, borné.** Au plus `command.play.max_per_tick` actions par joueur et par
+pas, et au plus `command.play.max_players` joueurs par monde : le travail de l'étape (a′) est
+borné par leur produit, quel que soit ce que les sources envoient (au-delà, refus comptés). Les
+actions d'un pas sont rangées dans un tampon du monde de la piste, à capacité gardée
+(`FrameBuffer`, réservé pour ce produit à la création de la piste), puis triées **sur place**
+par la clé de l'ordre (`sort_unstable_by_key`, qui n'alloue pas ; la clé étant unique, un tri
+instable donne le même ordre qu'un tri stable) : test `play_order_allocates_nothing`. Les bornes
+du nœud 1 (`command.play.*`, de portée `track`) sont celles **de sa piste** : le nœud 1 de
+`frame.md` les lit dans la version de réglages appliquée au monde, comme le budget de la
+frontière, et les passe dans `BoundaryInput::play_limits` (`frame-L3`) ; `Registry::apply_settings`
+ne porte que les réglages globaux (test `play_limits_follow_track_settings`, deux pistes à quotas
+différents).
+
+**La fenêtre des doublons**, pour les seules origines qui peuvent renvoyer : un mot de 64 bits par
+couple (joueur, source), dans une table de `command.play.seq_sources_per_player` places par
+joueur. Un numéro déjà vu, ou plus ancien que la fenêtre, est un doublon : refusé, compté à part
+quand il est plus ancien (`stale` dans `play.player.list`) ; P9 ne renvoie qu'à l'intérieur de la
+fenêtre. **Une place se libère quand sa source finit** — une connexion fermée, un rejeu terminé :
+le propriétaire de la source dépose une marque de fin dans la file de la piste, et le nœud 1 rend
+la place au pas où il la lit. Une place de plus que la table n'en a, sources vivantes toutes,
+rend `play.too_many_sources`.
+
+**Les joueurs, et qui écrit quoi, sans verrou.**
+
+| Donnée | Un seul écrivain | Ce qu'il en fait |
+|--------|------------------|------------------|
+| la table des joueurs d'un monde (`PlayerTable`, dans la ressource `PlayersResource` du monde, `ecs.md` §3.17) | le **nœud 1** de la piste (commandes `play.player.add`, `play.player.remove`, et l'étape (a′)) | ajoute un joueur (le numéro suivant, jamais réutilisé dans ce monde, donc le même au rejeu), en retire un, tient fenêtres et compteurs ; publie la liste des joueurs dans un `SequencedRing` (`core.md`) à chaque changement |
+| la table des liaisons (source, piste) → joueur | le **thread qui possède la source** (point d'entrée, interface, lecteur de script), par `play.binding.set` | pose la liaison ; il lit la liste publiée pour refuser tout de suite un joueur inconnu ou retiré (elle peut dater d'un pas : c'est un premier tri, pas la vérité) |
+
+Les liaisons ne sont pas dans le monde : l'autorité d'une paire ne les lit pas, elle prend le
+joueur de l'estampille copiée. Ce qui change les joueurs d'un monde apparié (`play.player.add`,
+`play.player.remove`) s'applique **au même pas dans tous les mondes de la paire** (`frame.md`
+§3.15). Un joueur retiré ne touche pas aux liaisons (elles ont un autre écrivain) : une liaison
+vers lui devient inerte, et chaque action qu'elle porte est refusée au nœud 1 (`play.unknown_player`) ;
+`play.binding.get` le dit (« joueur retiré »). Par défaut, chaque source est liée au joueur
+local 0 de la piste visée. **Qui crée le joueur 0** : le nœud S2 qui fait naître un monde où
+l'on joue sur cette machine (rôles `solo`, `host`, `local_pair`, `core.md` §3.12) l'insère dans
+sa table avant le pas 0 ; un monde du rôle `server` naît sans joueur.
+
+**Une porte, toutes les origines.** Une action venue d'une autre machine (`network`, P9) passe
+par `Registry::call` et **toutes** ses étapes : ses octets sont lus et validés comme ceux d'une
+source non sûre, ses droits et ses quotas contrôlés, comme pour un agent par `link` ; il n'y a
+pas de seconde entrée pour le réseau (D12). La **copie appariée** (option `paired-tracks`,
+`frame.md` §3.15) est autre chose : un **raccourci à l'intérieur du processus**, jamais une
+porte d'entrée. Le nœud 1 du miroir **réserve** d'abord une place dans la **file appariée** de
+son autorité (`PairQueue` : une voie `SpscRing` de `core.md` par commande `input`, un seul
+producteur — le nœud 1 du miroir — et un seul consommateur — le nœud 1 de l'autorité —, plus un
+anneau de l'ordre, capacités `command.play.pair_queue_capacity`) ; s'il n'y en a pas, l'action
+est refusée **avant** d'être appliquée (`play.pair_queue_full`, `retryable`, comptée) : elle
+n'est appliquée nulle part, et les deux mondes restent égaux. Sinon il l'applique, puis écrit
+dans la place ses arguments, déjà validés dans ce processus par ce binaire, et **son estampille
+entière, sans rien y changer** (même `player`, même `source`, même `seq`, même `target_tick` ;
+seule l'origine devient `pair_copy`) ; rien n'y est désérialisé ni revalidé, puisque rien n'a
+quitté le processus. L'autorité refait les contrôles de l'étape (a′) (joueur, quota, retard) et
+applique dans le même ordre `(target_tick, player, source, seq)`. Le miroir ne réserve
+qu'après ses propres contrôles de l'étape (a′) (joueur, quota, retard) ; si le gestionnaire échoue
+ensuite (une commande s'applique entière ou pas du tout, l'enveloppe dit `failed`), la place est
+**rendue** : `PairQueue::cancel`, au même nœud, avant la place suivante ; une place n'est jamais
+écrite à moitié (test `pair_slot_returned_on_failure`). Ainsi : un joueur nourri à la fois par
+un script et par l'interface arrive à l'autorité sous ses deux sources, sans numéro qui se heurte
+(test `script_and_ui_same_player_in_pair`). Seules les commandes `input` ont une voie (les voies
+sont bâties à l'inscription, à partir des déclarations `play = input`) ; `PairQueue::push`
+cherche la voie de la commande et refuse une commande qui n'en a pas (`play.not_an_input`, test
+`pair_queue_refuses_non_input`). Le trait `PlayInput` ne peut pas être scellé : la macro écrit
+son implémentation dans la crate du jeu ; c'est donc la table des voies, tirée des déclarations,
+qui garde le raccourci. Aucune donnée venue de l'extérieur du processus n'emprunte ce
+raccourci.
+
+**Les commandes des systèmes.** Une commande `input` envoyée par un système
+(`DeferredWriter::send`, `ecs.md` §3.8) porte le joueur réservé `PlayerId::WORLD`, l'origine
+`system`, la source réservée `SourceId::SYSTEM`, pour `seq` son rang dans l'ordre de la clé, le
+pas k+1 (celui où elle s'applique) ; elle n'est pas soumise au quota, et son ordre
+reste celui de la clé d'`ecs.md`. Elle n'est **ni copiée vers l'autorité, ni gardée dans le
+journal des actions** (`PlayLog`) : chaque monde la recalcule, puisque ses systèmes la renvoient ;
+dans une resimulation, elle revient par l'étape (a) du nœud 1, que la rafale rejoue
+(`frame.md` §3.15).
+
+**Le relevé et les scripts.** L'enregistrement fixe du relevé (§3.8.3) garde l'estampille entière
+d'une commande `input`, `source` et `seq` compris ; une ligne de `t3dd.script.v1` porte `player`,
+`source`, `seq` et `target_tick` ; `script.run` les **réimpose** (origine `script`) : c'est la
+porte qui rejoue ce qu'elle a posé, pas un appelant qui choisit un joueur. La source d'une ligne
+rejouée est **dérivée** : `(rejeu, source relevée)`, où le rejeu est un identifiant tiré de la
+source d'identifiants de la session (`IdSource`, donc le même au rejeu) ; un relevé à plusieurs
+sources garde ainsi ses sources distinctes et leur ordre relatif, et deux rejeux du même script
+ne se prennent jamais pour des doublons l'un de l'autre. Un script peut ainsi jouer une partie à
+plusieurs joueurs, en solo, et la rejouer à l'identique, dans un monde seul comme dans une paire.
+
+**Défaire une action prédite n'est pas `history.undo`.** `history.undo` défait une édition de
+document (§3.8.2). Une action prédite chez un client, puis corrigée par le monde qui fait foi,
+est défaite par le **retour en arrière du monde** (`ecs.md` §3.17) suivi d'une resimulation qui
+rejoue les actions gardées (`frame.md` §3.15). Les deux mécanismes ne se mêlent pas : une
+commande `input` est `undo = none`.
+
+**Le gestionnaire** d'une commande `input` reçoit un `PlayCtx` : le monde de la piste (comme
+`ControlCtx`) et l'estampille, en lecture. Il ne reçoit ni l'horloge réelle, ni la source
+d'identifiants de la session, ni la surface : ce qu'il fait ne dépend que du monde, des
+arguments et de l'estampille, donc il se rejoue et se resimule tel quel.
+
+**Un serveur reste pilotable.** Le module `link` nomme l'hôte `server` (§3.2) : un serveur dédié
+se pilote par commande, sans fenêtre (PIL-5). Son exploitation à distance (une console en ligne,
+des droits d'exploitation) reste à P9b et au module `console` (DEC-144).
+
+**Ce que le solo paie, et rien de plus.** Dans un jeu sans module réseau ni serveur, une
+commande de jeu fait le chemin d'aujourd'hui (porte, file de la piste, nœud 1), plus
+l'estampille : six champs écrits à l'acceptation (dont un compteur par source), puis, au nœud 1, une comparaison de pas, un
+compteur de quota, une place dans le tampon trié. Ni sérialisation, ni copie vers une autre
+piste, ni doublon cherché (une source locale ne renvoie jamais), ni journal de
+resimulation (ce journal et la file appariée n'existent qu'avec leurs options). Que cela ne se
+mesure pas est vérifié par `bench/session-solo` (`frame.md` §12) : `[à mesurer :
+bench/session-solo, partie « porte »]`.
+
+**Ce qui reste à P9 et P9b** (et pourquoi pas ici) : produire l'origine `network` (le
+transport, l'authentification de la connexion, d'où vient la liaison joueur → connexion) ;
+l'accusé de réception des `seq` et l'envoi redondant des dernières actions ; la politique
+« trop tard » `drop` ; le délai d'entrée qu'un client choisit (un `target_tick` en avance,
+que la table des actions datées sert déjà) ; le remplissage de `sub_step` ; l'état `predicted`
+puis `confirmed` de l'enveloppe ; les quotas par connexion contre la saturation et les jetons de
+connexion (P9b). Tous se branchent sur l'estampille et la porte de cette section, sans second
+chemin (D12) : ils demandent un transport et des connexions, qui n'existent pas en P1.
+
 ## 4. API publique
 
 Esquisses de signatures. Les génériques n'apparaissent que dans de minces fonctions en
@@ -1617,6 +1786,53 @@ lui pour déclarer leurs commandes : il offre des traits (`WorldRead`, `WorldAcc
 `StepSink`, `SentCommandSink`) et des fonctions qui prennent le monde par eux ; les deux
 nœuds de la frontière sont des types de `t3dd_frame` (§5). `dev.crate_graph.check` le
 vérifie.
+
+Ajouts de DEC-136 (§3.16), esquisses :
+
+```rust
+// t3dd_base (core.md): pub struct PlayerId(u32); PlayerId::WORLD (systems), PlayerId::FIRST_LOCAL (0)
+pub enum PlayKind { None, Input }                      // the `play` field of CommandDecl
+pub enum CallOrigin { Local, Link, Script, System, PairCopy, Network }   // Network: no producer in P1
+pub struct PlayStamp { pub player: PlayerId, pub source: SourceId, pub seq: u32,   // (source, seq) unique
+                       pub target_tick: TickIndex, pub origin: CallOrigin, pub sub_step: u16 } // sub_step: 0 in P1
+/// What an `input` handler receives: the track world and the stamp; no wall clock, no id source.
+pub struct PlayCtx<'a> { /* world: &mut dyn WorldAccess, stamp: &PlayStamp */ }
+impl PlayCtx<'_> {
+    pub fn world(&mut self) -> &mut dyn WorldAccess;
+    pub fn stamp(&self) -> &PlayStamp;
+}
+/// Players of one world: fixed capacity (command.play.max_players), duplicate windows per
+/// (player, source), per-step counters. Reserved at track creation; copied without allocation.
+pub struct PlayerTable { /* rows reserved once; ids never reused in a world */ }
+impl PlayerTable { pub fn copy_into(&self, dst: &mut PlayerTable); }   // same capacity: no allocation
+/// One writer per source: the thread that owns the source (entry point, UI, script runner).
+pub struct PlayBindings { /* (source, track) -> PlayerId */ }
+// SourceId gains: SourceId::SYSTEM, SourceId::replay(run, recorded) — ordered (run, recorded)
+/// Typed lanes of applied inputs, one per `input` command, plus a fixed-size order index:
+/// what a resimulation or a rewind replays (feature "rollback" only); held by frame-L9 for every
+/// track whose rollback window is not zero; capacity command.play.log_capacity.
+#[cfg(feature = "rollback")] pub struct PlayLog { /* FrameBuffer<C::Args> per input command, index ring */ }
+#[cfg(feature = "rollback")]
+pub fn replay_logged_inputs(registry: &Registry, log: &PlayLog, tick: TickIndex,
+                            world: &mut dyn WorldAccess) -> ReplayReport;   // no envelope, no topic
+/// The in-process shortcut of paired tracks (feature "paired-tracks" only): one SpscRing lane per
+/// input command (one producer: the mirror's node 1; one consumer: the authority's), and an
+/// order ring; capacity command.play.pair_queue_capacity. The stamp is copied unchanged.
+#[cfg(feature = "paired-tracks")] pub struct PairQueue { /* lanes built from the input declarations */ }
+#[cfg(feature = "paired-tracks")]
+impl PairQueue {
+    pub fn reserve(&mut self, command: CommandId) -> Result<PairSlot, CommandError>;   // full: play.pair_queue_full; no lane: play.not_an_input
+    pub fn commit<C: PlayInput>(&mut self, slot: PairSlot, stamp: &PlayStamp, args: &C::Args);
+    pub fn cancel(&mut self, slot: PairSlot);                                // the mirror refused the action after reserving
+}
+/// Not sealable (the macro writes the impl in the game's crate): the lane table, built from the
+/// `play = input` declarations, is the guard.
+pub trait PlayInput: TypedCommand {}
+/// The arguments of an applied input, as node 1 hands them to a hook: the lane of the command
+/// recovers its own type by one type-id comparison (no allocation, no copy until the lane writes).
+pub trait PlayArgs: Send { fn command(&self) -> CommandId; fn as_any(&self) -> &dyn core::any::Any; }
+pub enum PlayerChange { Add, Remove(PlayerId) }        // what play.player.add / remove ask of a world
+```
 
 ## 5. Modèle d'exécution
 
@@ -1855,11 +2071,11 @@ reconstruit à une demande : un compteur `catalog_builds` le prouve (test).
 | D9 | oui | Les scripts et les lots sont des données (suites d'appels avec références), sans boucle ni condition : rien n'est interprété ; les commandes sont du Rust compilé. | Relecture du format `t3dd.script.v1` |
 | D10 | oui | Ajouter une commande = une fonction annotée, recompilée par l'incrémental, sans génération de code séparée ; le catalogue sait se reconstruire au rechargement à chaud (P7) et l'annonce (`command.catalog_changed`, `notifications/tools/list_changed`). | C-1 mesuré avec les crates de commandes ; test de regel du registre |
 | D11 | oui | Les protocoles publics vivent dans l'outil `t3dd`, hors de l'hôte ; un message malformé rend une erreur, jamais un arrêt de l'hôte. | Test `malformed_wire_never_panics` (entrées aléatoires) ; test de coupure du relais pendant un appel |
-| D12 | non | Sans objet pour le registre : les commandes sont locales à une machine ; la réplication n'est pas une commande (`reseau.md`). Les arguments de position utilisent les positions `f64` de `t3dd_math`. | — |
+| D12 | oui (DEC-136) | La réplication n'est pas une commande (`reseau.md`) ; mais toute action de jeu porte dès P1 l'estampille dont le réseau aura besoin (joueur posé par la porte, source, numéro, pas visé, origine), une origine distante passe par la même porte et toutes ses étapes, et la liste blanche des commandes admises d'elle est la déclaration `play` (§3.16) : P9 n'ajoute ni second chemin ni second format d'entrée. Les arguments de position utilisent les positions `f64` de `t3dd_math`. | `play_stamp_set_by_gate`, `two_sources_one_player_keep_all_actions`, `remote_origin_only_inputs`, `play_inputs_follow_their_rules` (§12) ; `solo_matches_paired` (`frame.md` §12) ; revue de `reseau.md` (P9) contre §3.16 |
 | D13 | oui | Aucune entrée-sortie dans la frame : le journal sur fichier, les écritures et les lectures de fichiers passent en tâche de fond ou sur le thread du point d'entrée. | Relecture ; banc `bench/commandes-latence` (aucune frontière au-delà du budget) |
 | D14 | oui | Les crates du moteur ne dépendent que de `t3dd_command` (léger : `serde`, `serde_json`, réflexion), qui ne nomme aucun type de `t3dd_tasks`, `t3dd_ecs` ni `t3dd_frame` : aucune boucle (§4) ; `rmcp`, `hyper`, `clap` ne compilent que pour l'outil `t3dd` ; le jeu qui prend `link` ne lie que la forme retenue en §3.1.1 (la bibliothèque standard et `nix`, `mio`, ou `tokio`) ; génériques limités à des fonctions en ligne qui délèguent. | C-1 avec du vrai code ; `[à mesurer : banc préparatoire prep-commandes-compilation]` |
 | D15 | oui | Budget par frontière ; une commande lente est signalée et doit passer en tâche de fond ; aucune attente bloquante. | Banc `bench/commandes-latence` : temps de frontière p99 sous rafale de 1 000 appels |
-| D16 | oui | Sans client : aucun thread, aucune socket, une lecture atomique par frontière ; sans abonné : aucun événement construit ; catalogue jamais reconstruit à la demande ; boucle en pause endormie jusqu'à un appel. | Test `no_link_thread_when_off` ; banc, scénario « au repos » ; C-5 de `p1-simulation` avec et sans module `link` |
+| D16 | oui | Sans client : aucun thread, aucune socket, une lecture atomique par frontière ; sans abonné : aucun événement construit ; catalogue jamais reconstruit à la demande ; boucle en pause endormie jusqu'à un appel. | Test `no_link_thread_when_off` ; banc, scénario « au repos » ; C-5 de `p1-simulation` avec et sans module `link` ; DEC-136 : en solo, une commande de jeu ne paie que son estampille — ni doublon cherché, ni copie, ni journal (§3.16) : `bench/session-solo`, partie « porte » (`frame.md`) |
 
 Défauts locaux relevés par la spec :
 
@@ -1912,6 +2128,7 @@ Défauts locaux relevés par la spec :
 | `T-CPU-4` ordonnanceur conscient de la topologie | MUST | oui (usage) | les threads `t3dd-link-*` dans la classe `economy` d'`ordonnanceur.md` (`link.thread_class`), pour qu'ils ne prennent pas un cœur performance et laissent passer le thread du jeu | adaptée |
 | `T-REG-1`, `T-REG-3` registre et couverture des réglages | MUST | fournis à `reglages.md` | §3.11 | mesurable |
 | `T-CPU-2`, `T-CPU-6`, `T-CPU-7` | — | sans objet | aucune boucle de calcul, aucun pas de simulation, aucun gros tas | — |
+| `T-NET-1` réseau : transport, réplication, prédiction et réconciliation | SHOULD (P9) | préparé (DEC-136) | l'estampille des actions de jeu, la porte unique, la liste blanche des origines distantes, le journal des actions qu'une resimulation rejoue (§3.16) : P9 y branche son transport | spécifiée seulement en P1 ; mesurable avec P9 |
 
 ### État de l'art
 
@@ -1930,6 +2147,7 @@ par la frontière (§5).
 | « Mode code » : l'agent écrit un programme qui appelle une API typée au lieu d'enchaîner les outils | https://blog.cloudflare.com/code-mode/ (2025-09) ; https://infoq.com/news/2026/04/cloudflare-code-mode-mcp-server (2026-04) | moins d'allers-retours et de résultats intermédiaires dans le contexte | en partie : lots avec références de pas (§3.7.2), sans interpréteur ni bac à sable (D9) | test `batch_returns_only_requested` |
 | UTCP 1.1 : protocoles autorisés par manuel ; bibliothèque de référence 1.2 : HTTP en clair seulement vers une boucle locale littérale, arguments CLI passés par variables d'environnement | dépôt de la spécification (2026-09-16) ; `utcp` 1.2.0 (PyPI, 2026-09-16) et son source (commit du 2026-10-25) | manuel accepté par les clients de référence, sans injection par le gabarit CLI | oui | `utcp_manual_conforms` |
 | Tiers de conformité des SDK MCP (SEP-1730) | feuille de route de `rmcp` | choisir un SDK suivi | oui : `rmcp`, Tier 1 | — |
+| Entrées de jeu datées du pas et attribuées à un joueur, seules choses qu'un pair ou un client envoie ; le moteur rend à chaque pas les entrées et leur état (confirmée, prédite) (GGRS 0.13 : `AdvanceFrame` porte `(entrée, InputStatus)` par joueur ; DEC-136) | https://docs.rs/ggrs/0.13.0/ggrs/enum.GgrsRequest.html (lu le 2026-11-18) ; étude `docs/references/etude-multijoueur.md`, « Temps, alignement des pas » | une seule entrée pour le solo, le serveur et le client | **oui, et au-delà** : l'estampille est posée par la porte, jamais par l'émetteur ; les entrées passent par le registre de commandes, donc par le terminal, MCP et UTCP aussi (DEC-132) | `play_stamp_set_by_gate` ; `bench/session-solo` |
 
 ### Notions tirées de Trillion3D
 
@@ -1968,6 +2186,7 @@ par la frontière (§5).
 | Point d'entrée `link`, outil `t3dd`, MCP, UTCP | perdue | Trillion3D a son pont MCP et WebMCP ; l'export ne les remplace pas |
 | Scripts et journal | réduite | un script se rejoue sur le natif ; sa traduction vers le web n'est pas prévue |
 | Événements | perdue | — |
+| Actions de jeu estampillées (DEC-136) | réduite | le jeu exporté garde ses actions de jeu comme commandes ; l'estampille se réduit à ce que le moteur web sait porter (`export-web.md` tient la correspondance) ; ni origine distante ni copie appariée à l'export |
 
 ## 9. Surface de commande
 
@@ -2017,6 +2236,11 @@ par la frontière (§5).
 | `utcp.get_manual` | `templates?` | manuel UTCP 1.1 | `observe` | non | — |
 | `utcp.export_manual` | `path`, `templates?` | chemin écrit | `persist` | non | — |
 | `mcp.get_client_config` | `client?` | ligne de configuration à donner à un client MCP (commande `t3dd mcp --attach` ou `--launch`) | `observe` | non | — |
+| `play.player.list` | `track?` | joueurs du monde de la piste : identifiant, local ou non, sources liées, dernier `seq`, actions acceptées, doublons, refus par quota, retards | `observe` | non | — |
+| `play.player.add` | `track?`, `dry_run?` | identifiant du joueur ajouté (le suivant de la table du monde, donc le même au rejeu) ; dans une paire, la réponse reste `pending` jusqu'au pas où le joueur entre dans les deux mondes, puis rend l'identifiant (les deux tables, égales, donnent le même) ; un joueur local de plus (écran partagé, joueur factice d'un test) ; refusé d'une origine distante ; table pleine (`command.play.max_players`) : `play.too_many_players` | `control`, `frame_boundary` | non | `play.player.added` |
+| `play.player.remove` | `player`, `track?`, `dry_run?` | joueur retiré ; ses liaisons tombent ; ses actions encore datées dans la file sont refusées (`play.unknown_player`) | `control`, `frame_boundary` | non | `play.player.removed` |
+| `play.binding.set` | `player`, `track?`, `dry_run?` | liaison de la source appelante (cette connexion, l'interface, ce script) au joueur, pour les commandes `input` qu'elle enverra ensuite ; refusée tout de suite si la liste publiée des joueurs ne le connaît pas (§3.16) ; un agent qui teste un jeu à deux joueurs ouvre deux connexions et lie chacune à un joueur (DEC-132) | `control`, `immediate` | non | — |
+| `play.binding.get` | `track?` | joueur lié à la source appelante, et « joueur retiré » si la liste publiée ne le connaît plus | `observe`, `immediate` | non | — |
 
 Les commandes `link.*` appartiennent au module `link` (`link.status` se déclare
 `when_module_off = allow` : un point d'entrée éteint se lit par l'appel interne) ;
@@ -2030,7 +2254,11 @@ Codes du domaine `history` : `history.step_conflict`, `history.nothing_to_undo` 
 `unchanged` avec ce code en avertissement, pas en échec), `history.unknown_step`,
 `history.nothing_to_restore`. Codes du domaine `persist` : `persist.write_interrupted` (avertissement), `persist.write_torn`, `persist.no_data_dir`. Codes du module `link` : `link.interrupted`,
 `link.unsafe_dir`, `link.no_private_dir`, `link.socket_path_too_long`. Code du domaine
-`backup` : `backup.unknown_copy`.
+`backup` : `backup.unknown_copy`. Codes des commandes de jeu (§3.16), possédés par
+`t3dd_command`, au domaine `play` : `play.rate_limited`, `play.too_early`,
+`play.too_many_pending`, `play.duplicate` (avertissement d'un `unchanged`),
+`play.unknown_player`, `play.too_many_sources`, `play.too_many_players`, `play.pair_queue_full`, `play.not_an_input` ; et, à la porte, `command.not_from_remote`. Les commandes `play.*` sont du socle (`t3dd_command`) ; leurs
+sujets : `play.player.added {track, player}`, `play.player.removed {track, player}`.
 
 Sujets d'événements de ce design : `history.changed {document, step, revision}`,
 `history.trimmed {document, removed_steps, bytes}`, `command.catalog_changed {fingerprint}`,
@@ -2070,7 +2298,8 @@ colonne de gauche remplacent ceux, provisoires, de `core.md` §9 (correspondance
   domaine d'un module est son nom. Domaines du socle : `command`, `job`, `event`,
   `session`, `script`, `gesture`, `confirmation`, `module`, `journal`, `memory`, `error`,
   `name`, `engine`, `profiling`, `task` (possédé par `t3dd_tasks`), `entity`, `component`,
-  `world`, `system`, `history`, `backup` et `persist` (possédés par `t3dd_command`), `frame`,
+  `world`, `system`, `history`, `backup`, `persist` et `play` (possédés par `t3dd_command` ;
+  `play` porte les joueurs et les liaisons des commandes de jeu, §3.16), `frame`,
   `setting` (possédé par `t3dd_settings`), `id` (au singulier : le réglage de `core.md`
   est `id.session_seed`). Le domaine `scene`
   appartient au module `scene` (DEC-108, ci-dessus).
@@ -2136,8 +2365,10 @@ dépend du matériel** ni de la cadence des pas : le budget de la frontière et 
 conseillé de `busy` sont des fractions du pas, qui suivent `frame.sim.rate_hz` (120 pas par
 seconde par défaut dans un nouveau jeu, DEC-116), les trois dossiers par défaut sont des faits du système d'exploitation,
 pas du matériel ; les durées en millisecondes sont des durées de personne ou de client
-(une confirmation, un geste, un client qui ne lit plus), pas des budgets de calcul ; aucun
-n'est `simulation` (aucun ne change le résultat d'une simulation).
+(une confirmation, un geste, un client qui ne lit plus), pas des budgets de calcul ; seuls
+les quatre réglages `command.play.*` (DEC-136, §3.16) sont `simulation` : refuser ou retarder
+une action de jeu change la partie, donc au rejeu leur valeur vient du relevé, et chez un
+client elle vient du monde qui fait foi (`reglages.md` §3.17).
 
 | Réglage | Type | Défaut, et d'où il vient | Bornes | Unité | Portée | Prise d'effet | Valeur par niveau de rendu |
 |---------|------|--------------------------|--------|-------|--------|:---:|----------------------------|
@@ -2145,6 +2376,15 @@ n'est `simulation` (aucun ne change le résultat d'une simulation).
 | `command.inbound_capacity` | entier | 1 024, `machine = none` ; `reasoning` (une rafale d'agent de quelques centaines d'appels tient) ; `to_measure` | 16 à 65 536 | appels par piste | `global` ; projet, plateforme ; `author` | `reload(resource("track_command_queue"))` : la file d'une piste est allouée à sa création | — |
 | `command.outbound_capacity` | entier | 1 024, `machine = none` ; `reasoning` : elle ne règle que la fréquence de la retenue (§5), jamais la correction, puisque chaque piste a sa table d'attente ; `to_measure: bench/commandes-latence` (rafale) | 16 à 65 536 | enveloppes | `global` ; projet, plateforme ; `author` | `reload(module)` de `link` : la file est allouée à son démarrage | — |
 | `command.busy_retry_permille` | entier | 1 000, `machine = none` ; `reasoning` : une place se libère au plus tard à la frontière suivante, soit un pas | 1 à 100 000 | ‰ du pas de la piste | `track` ; projet, session ; `author` | `next_boundary` | — |
+| `command.play.max_per_second` | entier | 600, `machine = none` ; `reasoning` (hypothèses, non mesurées) : une personne rapide donnerait une dizaine à une vingtaine d'actions par seconde et par appareil, et une commande continue (un manche analogique) en donne une par pas, 120 par seconde au défaut d'un nouveau jeu (DEC-116) ; 600 couvrirait plusieurs appareils et cinq commandes continues sans couper un joueur honnête, et borne un client qui accélère son horloge (étude, `docs/references/etude-multijoueur.md`, « Temps, alignement des pas ») ; `to_measure: bench/session-solo` (coût) et P9 (`bench/reseau-serveur`) ; **`simulation`** : un refus change la partie | 1 à 100 000 | actions par seconde et par joueur | `track` ; projet, plateforme, scène, session ; `author` | `next_boundary` | — |
+| `command.play.max_per_tick` | entier ou `auto` | `auto` = ⌈`command.play.max_per_second` ÷ `frame.sim.rate_hz`⌉, au moins 1 (5 à 120 pas par seconde, 10 à 60) ; `machine = none` (dérivé de deux réglages) ; `reasoning` : le quota se contrôle à chaque pas par un compteur ; **`simulation`** | 1 à 4 096 | actions par pas et par joueur | `track` ; projet, plateforme, scène, session ; `author` | `next_boundary` ; suit `frame.sim.rate_hz` au rechargement de l'horloge de la piste (`reglages.md` §3.10) | — |
+| `command.play.max_lead_ms` | entier | 250, `machine = none` ; `reasoning` : une action datée plus loin n'est pas une prédiction, c'est une erreur ou un abus ; 250 ms couvrent un aller-retour de 200 ms et sa marge, le pire cas que l'étude retient (`docs/references/etude-multijoueur.md`, « Coût d'une mauvaise prédiction ») ; **c'est aussi la profondeur de retour d'un monde qui prédit** : `ecs.rollback.window_ticks` en dérive (`ecs.md` §9), un seul réglage pour les deux (REG-6 : aucune combinaison incohérente possible) ; en solo, une action vise toujours le pas suivant ; `to_measure` : P9 ; **`simulation`** | 0 à 2 000 | ms | `track` ; projet, plateforme, session ; `author` | `next_boundary` ; un monde qui prédit recharge sa fenêtre (`reload(resource("rollback_ring"))`, `ecs.md` §9) | — |
+| `command.play.late_policy` | choix | `apply_now`, `machine = none` ; `reasoning` : en P1 aucune action n'arrive en retard dans le monde qui fait foi (solo, pistes appariées en marche liée, `frame.md` §3.15) ; ne rien perdre est la règle sûre ; P9 peut choisir `drop` avec l'envoi redondant ; **`simulation`** | `apply_now`, `drop` | — | `track` ; projet, session ; `author` | `next_boundary` | — |
+| `command.play.max_players` | entier | 64, `machine = none` ; `reasoning` : la table des joueurs d'un monde est réservée à sa naissance ; 64 tient l'écran partagé, le test local à plusieurs (P9b) et un canal de jeu de tir ; un canal plus grand le monte, par la scène ou la plateforme ; une capacité de format, pas de la machine | 1 à 65 536 | joueurs par monde | `track` ; projet, plateforme, scène, session ; `author` | `reload(resource("player_table"), reason = "the table is reserved when the world is born")` | — |
+| `command.play.pending_capacity` | entier ou `auto` | `auto` = `command.play.max_per_tick` × `command.play.max_players` × ⌈`command.play.max_lead_ms` × `frame.sim.rate_hz` ÷ 1 000⌉ (5 × 64 × 30 = 9 600 à 120 pas par seconde), au plus 1 048 576 ; `machine = none` (dérivé de réglages) ; `reasoning` : tout ce que les joueurs ont le droit de dater en avance tient dans la table | 16 à 1 048 576 | actions datées par piste | `track` ; projet, session ; `author` | `reload(resource("play_pending"), reason = "the table is reserved when the track is born")` | — |
+| `command.play.seq_sources_per_player` | entier | 4, `machine = none` ; `reasoning` : les sources vivantes qui peuvent renvoyer des actions pour un même joueur sont peu nombreuses — sa connexion (P9), un rejeu de script en cours — et deux de réserve ; une place se rend quand sa source finit (§3.16) ; au-delà, une source de plus est refusée (`play.too_many_sources`) ; un relevé qui a eu plus de sources vivantes à la fois pour un joueur ne se rejoue pas tel quel : `script.run` le dit avant de commencer (`play.too_many_sources`, avec le nombre qu'il lui faut), et le réglage se monte en session pour le rejouer | 1 à 64 | sources par joueur | `track` ; projet, session ; `author` | `reload(resource("player_table"), reason = "windows are reserved with the table")` | — |
+| `command.play.pair_queue_capacity` (option `paired-tracks`) | entier ou `auto` | `auto` = (2 × `frame.sim.max_ticks_per_job` + 1) × `command.play.max_per_tick` × `command.play.max_players` par voie (17 × 5 × 64 = 5 440 à 120 pas par seconde), au plus 1 048 576 ; `machine = none` (dérivé) ; `reasoning` : le miroir pousse toutes les copies d'un lot avant que l'autorité en lise une, et la marche liée ne lui laisse jamais plus de 2 × `frame.sim.max_ticks_per_job` pas d'avance, lot en cours et rattrapage compris (règle (b) de `frame.md` §3.15) ; un pas de marge ; sous ces bornes la file ne peut pas se remplir ; si elle l'est (bornes changées en cours de partie), l'action est refusée avant d'être appliquée (`play.pair_queue_full`) | 16 à 1 048 576 | actions par voie | `track` ; projet, session ; `author` | `reload(resource("pair_queue"), reason = "lanes are reserved when the pair is born")` | — |
+| `command.play.log_capacity` (option `rollback`) | entier ou `auto` | `auto` = `command.play.max_per_tick` × `command.play.max_players` × `ecs.rollback.window_ticks` (5 × 64 × 30 = 9 600), au plus 1 048 576 ; `machine = none` (dérivé) ; `reasoning` : le journal tient toutes les actions de la fenêtre ; c'est un total par piste, partagé entre les voies : chaque voie (une par commande `input`) a la même capacité, ce total, puisque toutes les actions d'un pas peuvent être d'une seule commande, et l'index de l'ordre aussi ; la mémoire réservée est donc ce total fois la somme des tailles d'arguments des commandes `input` (au plus 64 octets chacune), ce que `frame.resim.status` publie ; plein, ses pas les plus anciens partent et le plancher de la piste monte à eux (`frame.resim.status`) : on ne revient jamais à un pas dont les actions manquent | 0 à 1 048 576 | actions par piste | `track` ; projet, session ; `author` | `reload(resource("play_log"), reason = "the log is reserved with the rollback window")` | — |
 | `command.suggestions` | entier | 3, `machine = none` ; `reasoning` : assez pour une faute de frappe, peu pour le contexte d'un agent | 0 à 16 | noms | `global` ; projet, utilisateur ; `author` | `next_boundary` | — |
 | `command.batch_max_steps` | entier | 1 000, `machine = none` ; `reasoning` : un lot s'applique à une seule frontière ; plus long, c'est un script daté | 1 à 100 000 | pas | `global` ; projet, session ; `author` | `next_boundary` | — |
 | `command.list_limit` | entier | 100, `machine = none` ; `reasoning` : une page de l'index tient sous 10 Kio (≤ 96 octets par commande) | 1 à `command.list_limit_max` | entrées | `global` ; utilisateur, session ; `author` | `next_boundary` | — |
@@ -2218,6 +2458,8 @@ Constantes gardées en dur, et pourquoi chacune ne peut pas être un réglage :
 | longueur de `summary` | 100 caractères au plus | contrat du catalogue : l'index compact (≤ 96 octets par commande en moyenne) et l'appel initial du mode `search` (≤ 8 Kio) en dépendent ; un réglage ferait varier ce contrat d'un projet à l'autre pour le même moteur |
 | droits du dossier privé ; de la socket et du fichier du jeton | 0700 ; 0600 | sécurité : réservés à l'utilisateur ; un réglage permettrait de les ouvrir |
 | nom de la socket | `h<pid>.sock` | court, pour tenir dans `sun_path` (104 octets sous macOS) |
+| `PLAY_ARGS_MAX_BYTES` : taille au plus des arguments d'une commande `input` (§3.3, §3.16) | 64 octets | une borne de format, vérifiée à la compilation. Le compte : une entrée riche — manche analogique (2 × `f32`, 8 octets), boutons (4), visée en position du monde (3 × `f64`, 24) — tient en 36 octets ; 64 est la puissance de deux au-dessus, qui laisse la place à un champ de plus ; une puissance de deux garde aussi les places des voies typées alignées sur toute taille de ligne de cache, 64 octets (x86-64, la plupart des ARM) comme 128 (Apple), sans rien supposer de la machine (DEC-148). Au quota par défaut (600 actions par seconde), 64 octets bornent un joueur à 38,4 Ko/s avant toute compression de P9. Une action plus grosse est une donnée du monde, pas une entrée |
+| fenêtre des doublons d'un couple (joueur, source) (§3.16) | 64 numéros | le format : un mot de 64 bits par couple, une seule lecture et une seule écriture au nœud 1 ; un numéro plus ancien que la fenêtre est un doublon par construction |
 | threads de blocage de `tokio` dans l'outil (`max_blocking_threads`) | 2 | un pour l'entrée standard, un pour la sortie : `tokio` les lit et les écrit par un thread de blocage sur tous les systèmes ; l'outil ne fait aucune autre opération bloquante sous `tokio` (ses fichiers s'écrivent dans le travail qui les produit) |
 | grammaire des noms, longueur maximale 64, liste des verbes | — | contrat de nommage, vérifié par test ; la changer est un amendement |
 | liste des codes d'erreur généraux | §3.5.3 | contrat stable ; un code ne change jamais de sens |
@@ -2304,6 +2546,11 @@ suites de conformité en CI), `getrandom` (éprouvée, interface sûre). Un tube
 
 | Alternative | Pourquoi elle était envisageable | Pourquoi elle est rejetée |
 |-------------|----------------------------------|---------------------------|
+| Une estampille écrite par l'appelant (le client dit pour qui il joue) (DEC-136) | rien à tenir côté porte | un client pourrait jouer pour un autre : le joueur se lit de la liaison de la source, posée par la porte (§3.16) |
+| Le numéro d'une source locale posé au nœud 1 plutôt qu'à l'acceptation | une écriture de moins sur le thread de la source | l'ordre de deux actions d'une même source dans un pas dépendrait du tri, et une copie appariée réécrirait ses numéros : la clé `(source, seq)` doit être la même de bout en bout |
+| Le doublon cherché sur `(player, seq)`, `seq` compté par la porte pour chaque source | une clé de moins | deux sources liées au même joueur (l'interface et un agent) se perdraient leurs actions ; la clé est `(player, source, seq)`, et une source locale, qui ne renvoie jamais, n'est pas contrôlée |
+| Une seconde entrée pour le réseau, à côté de la porte | plus courte | deux chemins de contrôle qui divergeraient (D12) ; l'origine `network` passe par `Registry::call` et toutes ses étapes ; seule la copie appariée, intérieure au processus, prend un raccourci |
+| Des contrôles de doublon et de quota à l'acceptation, sur le thread de l'appelant | plus tôt | plusieurs threads écriraient les mêmes compteurs d'un joueur ; au nœud 1, un seul écrivain, et l'ordre est celui des estampilles, le même partout |
 | MCP et HTTP dans l'hôte (un seul processus) | un saut de moins | `rmcp`, `hyper` et leurs threads dans chaque hôte, jeu livré compris ; un défaut d'un protocole public touche la frame ; poids et surface d'attaque ; le saut ajouté est petit `[à mesurer : banc préparatoire prep-commandes-socket]`. Repris par amendement si le banc dépasse son seuil |
 | `schemars` pour les schémas | imposée « à confirmer » ; mature | seconde dérivation par type, à côté de la réflexion du moteur ; bornes et unités en double (§10) |
 | Collecte automatique des commandes par sections de l'éditeur de liens ou code avant `main` (`inventory`, `linkme`) | aucune liste à tenir | ordre d'inscription non déterministe ou propre à la plateforme ; code avant `main` ; une commande d'un module absent pourrait réapparaître ; l'inscription explicite par module suit DEC-101 |
@@ -2348,6 +2595,20 @@ suites de conformité en CI), `getrandom` (éprouvée, interface sûre). Un tube
 | Sécurité | destruction par MCP ; `--grant` et `set_grants` avec `approve` ; dossier privé d'un autre utilisateur ou en 0755 ; chemin trop long | `destroy_from_mcp_needs_confirmation`, `grant_never_gives_approve`, `socket_dir_checked`, `socket_path_too_long_falls_back` | exact |
 | Lecture des arguments par la réflexion | arguments de 5 champs et de 1 Kio, contre le témoin `serde` dérivé | `bench/commandes-latence`, partie « lecture » | ≤ 20 µs pour 1 Kio ; ≤ 2 µs d'écart pour 5 champs |
 | Forme du point d'entrée | bancs préparatoires (réveil, socket, compilation et taille) sur les trois formes | `prep-commandes-reveil`, `prep-commandes-socket`, `prep-commandes-compilation` | la plus légère qui tient les budgets de §6 |
+| Estampille posée par la porte (DEC-136, §3.16) | une commande `input` envoyée par l'interface, par deux connexions `link` liées à deux joueurs, par un script qui porte `player` et `seq`, par un système ; un appel qui tente de nommer l'auteur | `play_stamp_set_by_gate` | joueur de la liaison, jamais celui de l'appelant ; `PlayerId::WORLD` pour un système ; le script réimpose son estampille ; même monde au rejeu |
+| Deux sources pour un joueur | l'interface et une connexion `link`, liées toutes deux au joueur 0, envoient chacune 100 actions dans les mêmes pas (numéros posés à l'acceptation par chaque source) ; puis un script rejoué deux fois avec ses `seq` | `two_sources_one_player_keep_all_actions` | les 200 actions appliquées, aucune perdue comme doublon, ordre total et le même à chaque lancement ; les deux rejeux du script, de sources dérivées distinctes, s'appliquent tous deux |
+| Doublons, quotas, pas visé | 2 fois le même `(player, source, seq)` d'une origine `script` ; un `seq` plus ancien que la fenêtre ; 1 000 actions dans un pas ; un pas visé à `max_lead_ms` + 1 pas ; un pas visé passé ; une table des actions datées pleine | `play_duplicates_apply_once`, `play_rate_limited_per_player`, `play_too_early_refused`, `play_late_applied_now`, `play_pending_full_refused` | une seule application ; le trop ancien refusé et compté `stale` ; refus au-delà du quota, comptés, l'autre joueur pas touché ; `too_early` ; `late_by` exact ; `too_many_pending` |
+| Joueur retiré, joueur inconnu | une liaison vers un joueur retiré par `play.player.remove`, puis une action ; `play.binding.set` vers un numéro inconnu | `play_unknown_player_refused` | `play.unknown_player` au nœud 1 ; `play.binding.get` dit « joueur retiré » ; refus immédiat du numéro inconnu |
+| Ordre et allocations du nœud 1 | 64 joueurs, `max_per_tick` actions chacun, arrivées dans le désordre de cinq sources | `play_order_allocates_nothing` | ordre `(target_tick, player, source, seq)` identique quel que soit l'ordre d'arrivée ; 0 allocation en régime établi |
+| Origine distante | par `Registry::call` avec l'origine `network` (un test : en P1, aucune source ne la produit) : une commande d'outil (`component.set`), puis une commande `input` aux arguments hors bornes, puis une valide | `remote_origin_only_inputs` | `command.not_from_remote` à l'étape 2 ; `invalid_arguments` à l'étape 4 ; la valide passe par toutes les étapes, puis par l'étape (a′) |
+| Raccourci apparié | une commande d'outil présentée à la `PairQueue` ; une file pleine | `pair_queue_refuses_non_input`, `pair_queue_full_applies_nowhere`, `pair_slot_returned_on_failure` (`commandes-L1`) ; `pair_queue_holds_a_catchup_lot` (`frame-L9` : un lot de rattrapage du miroir de `frame.sim.max_backlog_ticks` pas, au quota plein de deux joueurs) | `play.not_an_input` ; `play.pair_queue_full` avant toute application, le monde du miroir inchangé ; une place rendue après l'échec d'un gestionnaire ; aucun refus pendant le rattrapage |
+| Script et interface pour un même joueur, dans une paire | le joueur 0 du miroir nourri dans les mêmes pas par l'interface (numéros posés à l'acceptation) et par un script (numéros relevés), puis le relevé rejoué par `script.run` dans une paire neuve, deux fois | `script_and_ui_same_player_in_pair` (`frame-L9`, fichier de l'exemple) | toutes les actions appliquées dans l'autorité, dans le même ordre que dans le miroir ; empreintes égales ; au rejeu, mêmes empreintes, et les deux rejeux ne se voient pas comme doublons |
+| Bornes de la piste | deux pistes, l'une à `command.play.max_per_tick = 2`, l'autre à 8 ; 10 actions par pas sur chacune | `play_limits_follow_track_settings` (`frame-L3`) | 2 et 8 appliquées par pas ; refus comptés sur la première seulement |
+| Ordre d'une même source | 1 000 actions d'une même source locale dans un pas | `play_order_allocates_nothing` | appliquées dans leur ordre d'acceptation (numéros posés à l'acceptation) |
+| Places des sources | quatre rejeux de script successifs pour un même joueur, puis un cinquième ; puis quatre rejeux vivants et un cinquième | `play_source_places_freed_at_end` | les places des rejeux finis sont rendues : le cinquième passe ; avec quatre vivants, `play.too_many_sources` |
+| Règles d'une commande de jeu | une commande `input` qui n'est pas `scope = track`, qui alloue, dont les arguments dépassent `PLAY_ARGS_MAX_BYTES` ou ne sont pas `Copy` | `play_inputs_follow_their_rules` (tests de compilation refusée, `commandes-L2`) | ne compile pas, message qui nomme la règle |
+| Rien des options sans elles | la crate construite sans `rollback` ni `paired-tracks` | `play_log_absent_without_rollback`, `pair_queue_absent_without_option` (exemples de documentation `compile_fail`) | `PlayLog` et `PairQueue` n'existent pas |
+| Coût en solo | la porte et le nœud 1 avec et sans estampille, sur `p1-simulation` en solo à un seul monde | `bench/session-solo`, partie « porte » (`frame.md` §12) | aucun écart au-delà du bruit (DEC-103) `[à mesurer : bench/session-solo]` |
 
 **Où tournent les tests de parité.** `parity_terminal`, `parity_mcp_schemas`, `parity_utcp`,
 `parity_absent_modules`, `parity_ui_bindings` (tous les `parity_*`),
@@ -2399,6 +2660,41 @@ de démonstration le rejoue deux fois avec les mêmes identifiants.
 
 ## 13. Écarts, risques, questions ouvertes
 
+### Multijoueur par défaut (DEC-136, 2026-11-18) : ce qui a changé, et où
+
+Décision du mainteneur (DEC-136, DEC-137) et sa précision du 2026-11-18 : tout est pensé pour
+le multijoueur dès P1 ; un jeu solo peut retirer les modules du réseau et du serveur et ne
+paie rien pour eux ; la marche à deux pistes appariées sert l'hébergement par un joueur, le
+test local à plusieurs et les tests qui prouvent que solo et multijoueur s'accordent, pas le
+jeu solo livré. Sources : `docs/plan/P9-reseau.md`, `docs/plan/P9b-serveurs.md` (« Un seul
+serveur, trois tailles »), l'étude `docs/references/etude-multijoueur.md` (techniques, et
+bibliothèques Rust). Le design reste `SOUMIS`.
+
+| Point | Ce qui a changé | Sections touchées |
+|-------|-----------------|-------------------|
+| commande de jeu | champ de déclaration `play` (`none`, `input`) et ses contraintes (`track`, `control`, `alloc_free`, arguments `Copy` de 64 octets au plus, compte écrit) | §3.3 (table) ; §9.4 (constantes) |
+| estampille | `player` posé par la porte d'après la liaison de la source, jamais par l'appelant ; `source` (gardée telle quelle dans une copie appariée ; dérivée `(rejeu, source relevée)` dans un rejeu) ; `seq` toujours présent, posé à l'acceptation par le propriétaire de la source ou donné par l'émetteur ; `target_tick`, `origin` ; `sub_step` réservé ; le couple `(source, seq)` unique de bout en bout | §3.5.1 (fin de l'étape 4), §3.5.2 (`stamp`), §3.16, §4 |
+| une place par contrôle | l'origine `network` à l'étape 2 ; l'estampille à la fin de l'étape 4 ; joueur, doublon `(player, source, seq)`, quota, pas visé au nœud 1 seulement | §3.5.1, §3.16 |
+| une porte | l'origine `network` passe par `Registry::call` et toutes ses étapes ; la copie appariée est un raccourci intérieur au processus (`PairQueue`, voies `SpscRing`, place réservée avant d'appliquer, estampille copiée sans changement, option `paired-tracks`), dont l'autorité refait les contrôles du nœud 1 ; `PlayInput` n'est pas scellable, la table des voies garde le raccourci | §3.5.1, §3.16, §4, §7 (D12) |
+| joueurs | `PlayerId` du socle, jamais réutilisé dans un monde ; table des joueurs par monde (un écrivain : le nœud 1) ; liaisons par source (un écrivain : le thread de la source) ; joueur 0 créé à la naissance d'un monde où l'on joue sur la machine ; domaine `play` du socle et cinq commandes | §3.16, §9.1, §9.3, codes et sujets |
+| bornes | `command.play.max_players`, `pending_capacity`, `seq_sources_per_player` (places rendues quand la source finit), `pair_queue_capacity`, `log_capacity` ; travail du nœud 1 borné ; tri sur place sans allocation, sur une clé unique ; bornes lues dans les réglages de la piste (`BoundaryInput::play_limits`) ; doublon plus ancien que la fenêtre refusé | §3.16, §9.4 |
+| quotas | `command.play.max_per_second` (hypothèses écrites), `max_per_tick` (`auto`), `max_lead_ms` (qui donne aussi la profondeur de retour, REG-6), `late_policy` ; `simulation` | §9.4 |
+| systèmes | une commande `input` d'un système n'est ni copiée ni journalisée ; la rafale la rejoue par l'étape (a) | §3.16 |
+| file appariée | capacité dérivée de deux lots du miroir (`frame.sim.max_ticks_per_job`), rattrapage compris ; réservation après les contrôles du miroir, place rendue si le gestionnaire échoue (`cancel`) ; partage de `command.play.log_capacity` entre les voies écrit ; relevé à trop de sources dit avant le rejeu ; `play.player.add` en attente dans une paire jusqu'à l'application | §3.16, §4, §9.1, §9.4, §12 |
+| rejeu et resimulation | le relevé et les scripts portent l'estampille entière, `source` et `seq` compris ; un rejeu prend des sources dérivées `(rejeu, source relevée)` ; journal des actions (`PlayLog`, option `rollback`, tenu par `frame-L9`) ; distinction avec `history.undo` | §3.16, §4 |
+| codes | domaine `play` : `play.rate_limited`, `play.too_early`, `play.too_many_pending`, `play.duplicate`, `play.unknown_player`, `play.too_many_sources`, `play.too_many_players`, `play.pair_queue_full`, `play.not_an_input` ; `command.not_from_remote` | §9.1 |
+| serveur pilotable | `link` nomme l'hôte `server` (PIL-5) ; l'exploitation à distance à P9b et au module `console` (DEC-144) | §3.16 |
+| preuves | vingt tests, et la partie « porte » de `bench/session-solo` (`frame.md`) pour le coût nul en solo | §12 |
+| techniques, état de l'art, export, alternatives | `T-NET-1` (préparé) ; une ligne d'état de l'art ; les actions de jeu à l'export ; quatre alternatives rejetées | §8, §11 |
+| lots | aucun lot nouveau : `commandes-L1` (tout le code des options `rollback` et `paired-tracks` de la crate y est) et `commandes-L2` ; les réglages `command.play.*` sont déclarés par la façade (`core-L7`, `CommandCoreSettings`) | §14 |
+
+**Demande à P9 (`reseau.md`), écrite ici pour qu'elle ne se perde pas.** Le brief de P9 nomme
+une surface « session : héberger, rejoindre, quitter ». Le domaine `session` est déjà au socle
+(la session de pilotage : `session.info`, `session.export_script`) : P9 prendra le domaine de
+son module (`net.*`) et les verbes de la liste fermée de §9.3 (par exemple
+`net.session.open` pour héberger, `net.connection.open` pour rejoindre, `net.session.close`
+pour quitter), ou demandera un verbe de plus par amendement de ce design.
+
 ### Réponses du mainteneur (2026-11-17) : ce qui a changé, et où
 
 Les réponses sont écrites sous chaque question (« Questions pour le mainteneur », plus bas).
@@ -2415,7 +2711,7 @@ aucun `[à mesurer]` n'est levé ici.
 | `docs/plan/P1-lots.md` (§3.3, §4 points 5, 6, 10, 11, 13, 18, 20) et décisions de l'agent qui conduit le chantier | §14 réécrit avec les identifiants de lots (`commandes-L1`…, `core-L6`, `ecs-L1`, `ordonnanceur-L2`, `reglages-L1`…) ; chaîne sans boucle `commandes-L2` → `core-L6` → `commandes-L3` ; `core-L8` sans dépendance vers l'outil, branchement des `project.*` à `commandes-L6` ; `core-L0` (et `core-L0b`) seuls auteurs de `[workspace.dependencies]` ; l'exemple à `core-L7`, qui crée vides les trois fichiers de `commandes-L8` (dont le script `commandes-demo.jsonl`) ; les réglages de `t3dd_command` déclarés par la façade (`CommandCoreSettings`) et passés en valeurs (`CommandSettingsValues`, `apply_settings`), ceux de `link` et de l'outil par leur crate | §4 (`RegistryBuilder::new`, `apply_settings`), §9.4 (qui déclare), §13 (demandes à `core.md`, `reglages.md`, `frame.md`), §14 |
 | Décision de l'agent qui conduit, après `frame.md` : au nœud 1, l'étape 1c (nouvelle version de réglages appliquée au monde) vient après `apply_surface_writes` | une version appliquée au pas k règle `BoundaryInput::budget` à la frontière du pas k+1, comme le dit `settings_applied_next_boundary` | §9.4 (qui déclare), §13 (demande à `frame.md`) |
 | Demandes D2 et D4 de `workspace.md` §15.16 (amendement du lot d'outillage LT) | tests de parité et `dev_federation` marqués `#[ignore = "run by the command-parity step"]`, lancés par l'étape `command-parity` ; domaines du socle, de l'outil et `dev` publiés comme constantes de `t3dd_command`, lues par `dev.crate_graph.check` | §9.3, §12, §14 (`commandes-L1`, `L6`, `L7`) |
-| `docs/plan/P1-lots.md` §4, points 27 et 33 | `commandes-L7` attend `core-LT3` (LT en six passes) ; `commandes-L2` attend `core-L0b` (`syn`) ; le nom `CommandCoreSettings`, ses deux points d'entrée et les trois fichiers de `commandes-L8` sont écrits dans `core.md` : demandes passées à « fait » | §13 (demandes à `core.md`), §14 |
+| `docs/plan/P1-lots.md` §4, points 27 et 33 | `commandes-L7` attend `core-LT3` (LT en six passes à cette date ; sept depuis DEC-136) ; `commandes-L2` attend `core-L0b` (`syn`) ; le nom `CommandCoreSettings`, ses deux points d'entrée et les trois fichiers de `commandes-L8` sont écrits dans `core.md` : demandes passées à « fait » | §13 (demandes à `core.md`), §14 |
 | Lecture de conformité courte (trois mineurs) | `core-L0` et `core-L0b` nommés seuls auteurs de `[workspace.dependencies]` ; la capacité de l'anneau des deux réglages chemins devient la constante `PATH_SETTING_SLOTS` (4, la dernière valeur l'emporte) ; une parenthèse fermée | §4 (`apply_settings`), §9.4 (constantes), §13 |
 | Résultats de `prep-scene-formats` (`bench/resultats/P1/prep-scene-formats.json`, `6515a8d`, DEC-124), demande de `scene.md` §13 | `persist.sync` : défaut `full`, origine la mesure (16 fichiers de 1 Mio en 77,2 ms, EIQ 6,6, sous 200 ms), plus `[à mesurer]` ; `rustix` sort des dépendances, et `once` du réglage ; coût de la synchronisation des dossiers publié (dans le bruit à 16 et 256 fichiers, +4,9 ms pour un fichier) | §3.4.1, §9.4, §10, §11, §12, §13 (ce qui n'a pas pu être vérifié) |
 | `scene.md` Q1 et `reglages.md` Q6, conseil suivi (DEC-108) | le module `scene` et le refus d'une écriture de réglage par un système ne sont plus « sous réserve » | §9.2, §9.3, §13 (ce qui reste à accorder, réponses à `scene.md`) |
@@ -2782,13 +3078,13 @@ fait par `core-L0`.
 
 | Lot | Contenu | Fichiers possédés | Dépend de | Critère de fin |
 |-----|---------|-------------------|-----------|----------------|
-| `commandes-L1` | `t3dd_command` : déclarations, registre et gel, annuaire de modules, constantes des domaines du socle et de l'outil (`CORE_DOMAINS`, `TOOL_DOMAINS`, `DEV_DOMAIN`, §9.3, demande D4), catalogue et cache (avec le niveau des textes et la sortie de la préparation, lus de la marque de construction, §3.2.3), porte, enveloppe et codes, rédacteur de schémas, lecteur et écrivain JSON pilotés par la réflexion, travail des deux nœuds de la frontière (`apply_surface_writes`, `boundary_read_count`, `play_boundary_reads`), files par piste et table d'attente des enveloppes, travaux par piste, demandes en attente, événements et rangeur, relevé des appels (enregistrements fixes, journal des arguments) et scripts, lots, essai à blanc, contextes par classe, `PersistCtx::replace_files` (temporaires, `persist.sync`, fiche de reprise, reprise, orphelins) et réserve de copies, commandes `persist.pending.*`, historique générique, `WorldRead`, `WorldAccess`, `SystemSendable`, `SentCommandSink`, `BackgroundRunner` ; `CommandSettingsValues` et `Registry::apply_settings` (§4, §9.4), sans dépendance vers `t3dd_settings` | `crates/t3dd_command/**` (manifeste compris) | les six autres designs validés ; `core-L0` ; `core-L1` (`t3dd_base`, avec `TrackId` et `TickIndex`) ; `core-L3` (`t3dd_alloc`) ; `core-L4` (`t3dd_collections`) ; `ecs-L1` (`t3dd_reflect`) | tests du registre, C-2 sur la frontière, `call_never_panics`, `replay_twice_same_results_and_ids`, `outbound_full_keeps_envelopes` et `tracks_boundaries_share_nothing` avec deux mondes factices ; `apply_settings` sans allocation et pris à la frontière suivante (`settings_applied_next_boundary`) |
-| `commandes-L2` | `t3dd_command_macros` : `#[command_set]`, `#[command]`, `#[plan]`, `#[command_args]` et `#[command_result]` (qui ne posent que la dérivation de la réflexion), `#[event_topic]` ; diagnostics de compilation (plan manquant, nom hors grammaire) | `crates/t3dd_command_macros/**` (manifeste compris) | `commandes-L1` (peut partir sur son interface publiée pendant sa relecture, DEC-082) ; `core-L0b` (`syn`, `quote`, `proc-macro2` dans `[workspace.dependencies]`) | tests de compilation réussie et refusée ; `names_follow_grammar` |
+| `commandes-L1` | `t3dd_command` : déclarations, registre et gel, annuaire de modules, constantes des domaines du socle et de l'outil (`CORE_DOMAINS`, `TOOL_DOMAINS`, `DEV_DOMAIN`, §9.3, demande D4), catalogue et cache (avec le niveau des textes et la sortie de la préparation, lus de la marque de construction, §3.2.3), porte, enveloppe et codes, rédacteur de schémas, lecteur et écrivain JSON pilotés par la réflexion, travail des deux nœuds de la frontière (`apply_surface_writes`, `boundary_read_count`, `play_boundary_reads`), files par piste et table d'attente des enveloppes, travaux par piste, demandes en attente, événements et rangeur, relevé des appels (enregistrements fixes, journal des arguments) et scripts, lots, essai à blanc, contextes par classe, `PersistCtx::replace_files` (temporaires, `persist.sync`, fiche de reprise, reprise, orphelins) et réserve de copies, commandes `persist.pending.*`, historique générique, `WorldRead`, `WorldAccess`, `SystemSendable`, `SentCommandSink`, `BackgroundRunner` ; `CommandSettingsValues` et `Registry::apply_settings` (§4, §9.4), sans dépendance vers `t3dd_settings` ; **DEC-136 (§3.16)** : `PlayKind`, `PlayStamp`, `CallOrigin`, `PlayCtx`, `PlayerTable` (et `copy_into`), `PlayBindings` et la liste publiée des joueurs, estampille à la fin de l'étape 4, liste blanche de l'origine `network` à l'étape 2, contrôles de l'étape (a′) du nœud 1 (table des actions datées, tri sur place, doublons par `(player, source, seq)`, quotas), commandes `play.*` et leurs codes, estampille au relevé et dans `t3dd.script.v1` ; sous l'option `rollback` de la crate : `PlayLog` et `replay_logged_inputs` ; sous l'option `paired-tracks` : `PairQueue` ; les deux options déclarées au manifeste, éteintes par défaut, chacune avec son marqueur (`t3dd-option:t3dd_command:<option>`, lu par son code, `frame.md` §12) | `crates/t3dd_command/**` (manifeste compris) | les six autres designs validés ; `core-L0` ; `core-L1` (`t3dd_base`, avec `TrackId`, `TickIndex` et `PlayerId`) ; `core-L3` (`t3dd_alloc`) ; `core-L4` (`t3dd_collections`) ; `ecs-L1` (`t3dd_reflect`) | tests du registre, C-2 sur la frontière, `call_never_panics`, `replay_twice_same_results_and_ids`, `outbound_full_keeps_envelopes` et `tracks_boundaries_share_nothing` avec deux mondes factices ; `apply_settings` sans allocation et pris à la frontière suivante (`settings_applied_next_boundary`) ; `play_stamp_set_by_gate`, `two_sources_one_player_keep_all_actions`, `play_duplicates_apply_once`, `play_rate_limited_per_player`, `play_too_early_refused`, `play_late_applied_now`, `play_pending_full_refused`, `play_unknown_player_refused`, `play_order_allocates_nothing`, `play_source_places_freed_at_end`, `remote_origin_only_inputs`, `pair_queue_refuses_non_input`, `pair_queue_full_applies_nowhere`, `pair_slot_returned_on_failure`, `play_log_absent_without_rollback`, `pair_queue_absent_without_option` ; tests de la crate avec et sans chacune des deux options (`play_limits_follow_track_settings` est à `frame-L3`, `script_and_ui_same_player_in_pair` à `frame-L9`) |
+| `commandes-L2` | `t3dd_command_macros` : `#[command_set]`, `#[command]`, `#[plan]`, `#[command_args]` et `#[command_result]` (qui ne posent que la dérivation de la réflexion), `#[event_topic]` ; diagnostics de compilation (plan manquant, nom hors grammaire) ; l'attribut `play = input` et ses contraintes vérifiées à la compilation (§3.3, DEC-136) | `crates/t3dd_command_macros/**` (manifeste compris) | `commandes-L1` (peut partir sur son interface publiée pendant sa relecture, DEC-082) ; `core-L0b` (`syn`, `quote`, `proc-macro2` dans `[workspace.dependencies]`) | tests de compilation réussie et refusée ; `names_follow_grammar` ; `play_inputs_follow_their_rules` |
 | `commandes-L3` | `t3dd_link` : le module `link` (`declare`, `start`, `stop`) ; son manifeste porte `switch-scope = "admin"` et `default-only-in = "test"` (`core.md` §3.6, §3.2.3) ; ses réglages `link.*` déclarés par lui-même (§9.4) ; point d'entrée dans la forme retenue par les bancs (§3.1.1 : threads, socket locale, pair, jeton, fichier d'annonce, réveil), fil `t3dd.link.v1`, client | `crates/t3dd_link/**` (manifeste compris) | `commandes-L1`, `commandes-L2` ; `core-L6` (`t3dd_module`) ; `reglages-L1`, `reglages-L2` (déclaration de ses réglages) ; `ordonnanceur-L2` (threads dédiés, `spawn_dedicated`, §5) ; résultats des bancs `prep-commandes-*` | `no_link_thread_when_off`, `link_threads_match_form`, `link_rejects_*`, `malformed_wire_never_panics`, `retry_with_same_key_does_not_reapply` |
 | `commandes-L4` | `t3dd_mcp` : serveur sur `rmcp`, modes d'exposition, pages (`mcp.list_page_size`), schémas, résultats, progression, travaux, confirmation par saisie ; plan B si `prep-commandes-mcp-liste` le retient | `crates/t3dd_mcp/**` (manifeste compris) | `commandes-L1`, `commandes-L2` ; résultat de `prep-commandes-mcp-liste` | `parity_mcp_schemas`, `mcp_search_mode_under_8k`, test d'intégration en entrée-sortie standard |
 | `commandes-L5` | `t3dd_utcp` : manuel 1.1, notre schéma du manuel, gabarits `cli`, `http`, `sse` | `crates/t3dd_utcp/**` (manifeste compris) | `commandes-L1`, `commandes-L2` | `utcp_manual_conforms`, `parity_utcp` |
 | `commandes-L6` | `t3dd_cli` : terminal, programme `t3dd`, commandes `host.*` et `http.*`, serveur HTTP de l'outil, relais `--attach` et `--launch`, fédération des fournisseurs externes, `confirm`, liste des points d'entrée de processus, tests de parité dans les deux sens, réglages de l'outil (`http.*`, `mcp.*`, `utcp.*`, `cli.*`, §9.4), page de manuel `docs/manual/commands.md` ; **branchement des commandes `project.*` sur `t3dd_project`** (un appel par commande, la logique restant à `core-L8`) | `crates/t3dd_cli/**` (manifeste compris) sauf `crates/t3dd_cli/tests/dev_federation.rs` ; `docs/manual/commands.md` | `commandes-L3`, `commandes-L4`, `commandes-L5` ; `core-L8` ; `reglages-L1`, `reglages-L2` | C-8 sur trois compositions, `parity_terminal_to_catalog`, `http_rejects_*` ; les tests de parité marqués `#[ignore = "run by the command-parity step"]` (§12, D2) |
-| `commandes-L7` | parité de l'outillage fédéré : le test qui lance `cargo xtask catalog`, fédère les commandes `dev.*` dans l'outil `t3dd` et vérifie qu'elles sont dans le terminal, MCP et UTCP, avec leurs classes | `crates/t3dd_cli/tests/dev_federation.rs` (fichier neuf, à lui seul) | `commandes-L6` ; `core-LT3`, la passe de LT qui livre les commandes `dev.*`, `cargo xtask catalog` et `call` (LT a six passes, `workspace.md` §14) | commandes `dev.*` présentes dans les trois surfaces et dans la parité ; test marqué `#[ignore = "run by the command-parity step"]` (§12, D2) |
+| `commandes-L7` | parité de l'outillage fédéré : le test qui lance `cargo xtask catalog`, fédère les commandes `dev.*` dans l'outil `t3dd` et vérifie qu'elles sont dans le terminal, MCP et UTCP, avec leurs classes | `crates/t3dd_cli/tests/dev_federation.rs` (fichier neuf, à lui seul) | `commandes-L6` ; `core-LT3`, la passe de LT qui livre les commandes `dev.*`, `cargo xtask catalog` et `call` (LT a sept passes, `workspace.md` §14 et, pour LT7, `core.md` §14) | commandes `dev.*` présentes dans les trois surfaces et dans la parité ; test marqué `#[ignore = "run by the command-parity step"]` (§12, D2) |
 | `commandes-L8` | intégration dans l'hôte : les commandes du socle de §9.2 sont déclarées par leurs propriétaires dans leurs lots (`t3dd_engine` : `core-L7` ; `t3dd_module` : `core-L6` ; `t3dd_project` : `core-L8`) ; ce lot ne fait que les tests de bout en bout sur `p1-simulation` : piloté par les trois surfaces, script de démonstration rejoué deux fois ; les deux sorties d'un jeu livré (DEC-113 : construit avec `t3dd-test` seule, puis sans option, §3.2.3) ; les gestes de la fenêtre des modules (DEC-110, §3.2.2) | `examples/p1-simulation/tests/commands_end_to_end.rs`, `examples/p1-simulation/tests/shipped_outputs.rs`, `examples/p1-simulation/scripts/commandes-demo.jsonl` (créés vides par `core-L7`, à lui seul ensuite) | `commandes-L1` à `commandes-L6` ; `core-L6`, `core-L7`, `core-L8` (marque à trois valeurs, options `t3dd-development` et `t3dd-test`, `project.module.list`, `describe`, `set`, l'exemple) | `p1-simulation` piloté entièrement par `t3dd`, MCP et UTCP ; `replay_twice_same_results_and_ids` de bout en bout ; `project.module.check_presence` sur `p1-simulation` ; `test_output_has_link_off_and_texts`, `production_output_has_no_link_no_texts`, `kept_link_without_texts_is_typed`, `module_window_gestures_are_commands` |
 | `commandes-L9` | banc `bench/commandes-latence` (fiche, commande), par un agent de mesures ; la mesure se lance après la relecture | `bench/commandes-latence/**` | `commandes-L6`, `commandes-L8` | budgets de §6 mesurés et publiés |
 

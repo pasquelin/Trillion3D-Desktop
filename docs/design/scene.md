@@ -4,7 +4,7 @@
 |---|---|
 | **Chantier** | P1 |
 | **Statut** | SOUMIS |
-| **Date** | 2026-11-17 (troisième passe, après la relecture de conformité du commit `35b7bf8` ; ce qui a changé à chaque passe est listé en §13 ; les choix qui portaient `[à mesurer : banc préparatoire, Q-SC…]` sont tranchés depuis la mesure du banc préparatoire `prep-scene-formats` (`bench/resultats/P1/prep-scene-formats.json`, commit `6515a8d`, DEC-124 ; décisions et chiffres au §12, « Résultats de `prep-scene-formats` ») ; la table et les règles sont en §12, ceux marqués `[à mesurer : bench/…]` les bancs annoncés ; aucun point ne reste à accorder avec un autre design, §13 ; puis les réponses du mainteneur du 2026-11-17 reportées, DEC-108 et DEC-116, §13 ; puis deux chiffres corrigés après l'audit des bancs préparatoires de P1, points SC-1 et SC-2, sans décision changée, §13) |
+| **Date** | 2026-11-17 (troisième passe, après la relecture de conformité du commit `35b7bf8` ; ce qui a changé à chaque passe est listé en §13 ; les choix qui portaient `[à mesurer : banc préparatoire, Q-SC…]` sont tranchés depuis la mesure du banc préparatoire `prep-scene-formats` (`bench/resultats/P1/prep-scene-formats.json`, commit `6515a8d`, DEC-124 ; décisions et chiffres au §12, « Résultats de `prep-scene-formats` ») ; la table et les règles sont en §12, ceux marqués `[à mesurer : bench/…]` les bancs annoncés ; aucun point ne reste à accorder avec un autre design, §13 ; puis les réponses du mainteneur du 2026-11-17 reportées, DEC-108 et DEC-116, §13 ; puis deux chiffres corrigés après l'audit des bancs préparatoires de P1, points SC-1 et SC-2, sans décision changée, §13 ; le 2026-11-18, DEC-136 (tout est multijoueur par défaut) et sa précision par le mainteneur : mêmes identités sur un serveur et chez un client, empreinte d'un document pour la connexion, chargement sur un serveur sans fenêtre ; §3.18 nouvelle, table en tête du §13 ; puis, le même jour, la relecture de conformité de DEC-136 reprise : liste des modules que l'hôte n'accueille pas reçue par le chargement, sans dépendance à `t3dd_module`, état de l'art ; puis, le même jour, la deuxième relecture de conformité de DEC-136 reprise (chargement d'une paire en pause, `scene.pair_running`) ; puis la troisième relecture de conformité de DEC-136 reprise (DEC-169) ; puis la neuvième relecture de conformité de DEC-136 reprise (lots du nœud S4 d'origine service) ; puis la onzième relecture de conformité de DEC-136 reprise (éditions et projections vers une paire en marche refusées)) |
 | **Specs d'entrée** | `docs/specs/core-modele-objet.md` (4.7 à 4.10, S12 à S16, §7, CL-21 à CL-35, `OBJ-F25` à `OBJ-F37`, EX-21 à EX-31, Q-15 à Q-22) ; `docs/specs/pilotage-et-automatisation.md` (EX-8, EX-10, EX-11, Q-3, Q-5, Q-10, Q-12) ; à connaître : `assets-registre-et-cook.md`, `assets-chargement-et-streaming.md`, `monde.md` ; étude `docs/references/trillion3d-actions-et-mcp.md` (§3.4, §4, §5) |
 | **Crates concernées** | `t3dd_scene` |
 | **Designs dont celui-ci dépend** | `ecs.md` (sa base : §3.15 ; `d26ac42`), `frame.md` (`d740c20`), `reglages.md` (`2b6b613`), `ordonnanceur.md` (`d740c20`), `core.md` (`d740c20`) et `commandes.md` (`1773564`) ; les sept designs de P1 sont soumis ensemble, leur accord conduit par l'agent du chantier (tour de clôture) et vérifié par les relectures de conformité, avec les treize points tranchés au tour d'accord final ; ce que ce design attend de chacun et lui fournit est en §13 |
@@ -221,7 +221,7 @@ annulation et ses commandes d'édition ne servent qu'à qui **édite** ou lit de
 | | |
 |---|---|
 | Identifiant du module | `scene` ; domaine possédé : `scene`. Le domaine `history` est au socle (`t3dd_command`, point 10 du tour d'accord) ; sans le module, il n'a simplement aucun document de scène à servir |
-| Hôtes | `editor`, `tool`, `game` |
+| Hôtes | `editor`, `tool`, `game`, et depuis DEC-136 `server` : un serveur de simulation (P9b) charge les mêmes niveaux que ses clients (§3.18) |
 | Actif par défaut dans un nouveau projet | **oui** : chaque projet édite et charge ses scènes en développement ; l'exemple `p1-simulation` en dépend |
 | État initial | allumé en développement ; dans un jeu livré, voir ci-dessous |
 | Dépend de | le socle seul |
@@ -1404,6 +1404,91 @@ les compositions très instanciées sous forme « cuite + surcharges ».
 | ses dépendances | documents inclus et instanciés ; types et modules utilisés ; table des réglages de scène |
 | par objet | une empreinte de contenu (`ContentHash`) par objet résolu, pour un cook incrémental qui ne refait que ce qui a changé (`monde` Q-15) |
 
+### 3.18 Le multijoueur par défaut : mêmes identités partout, un serveur sans fenêtre (DEC-136)
+
+Tout est pensé pour le multijoueur dès P1 ; un jeu solo peut retirer les modules du réseau et du
+serveur et ne paie rien pour eux (DEC-136 et sa précision du 2026-11-18). Ce que la scène porte
+pour cela est déjà presque tout là ; cette section le dit, et ajoute trois choses.
+
+**Les mêmes identités, sans échange, quelle que soit la composition** (déjà là, §3.8 : l'identité
+tirée est écrite dans le fichier, l'identité dérivée se calcule de la chaîne des instances).
+Ce qui le rend vrai aussi entre un serveur et un client, qui n'ont pas les mêmes modules : ni
+l'une ni l'autre ne dépend des composants présents, de l'ordre de chargement, des handles ni
+de la machine. Un serveur sans module de rendu et un client avec donnent donc aux mêmes objets
+les mêmes `StableIdentity`, d'où `ecs.md` dérive la même `NetIdentity` (§3.8, `ecs.md` §3.13).
+Ce que ce design ajoute : le test qui le prouve (`same_identities_any_composition`, §12).
+
+**L'empreinte d'un document, pour la connexion.** La forme résolue est déterministe (§3.17 :
+même document et mêmes types, mêmes octets). `scene.get_fingerprint {document}` rend son
+empreinte (`ContentHash` de la forme résolue, documents inclus et instanciés compris, versions
+et empreintes de forme des types utilisés) : un client et un serveur qui ont la même chargent le
+même niveau. P9 la compare à l'ouverture d'une connexion et refuse un client qui ne l'a pas,
+avec un message clair ; en P1, l'accord des pistes appariées la vérifie. Calculée en travail de
+fond, à la demande, jamais dans un pas.
+
+**Charger sur un serveur sans fenêtre.** Un serveur (hôte `HostKind::Server`, `core.md` §3.12) n'a
+ni rendu ni son : les composants de ces modules sont, pour lui, ceux d'un module absent, gardés
+dans le document et jamais dans le monde (§3.6, déjà). Ce qui change : leur absence y est
+**attendue**. Le chargement (lot L4) reçoit, à la création du service de scène, la **liste des
+modules que cet hôte n'accueille pas** (`ModulesNotHosted`, une liste de noms, vide par défaut) ;
+le descripteur du module (lot L7, qui seul dépend de `t3dd_module`) la remplit à son démarrage
+d'après l'annuaire (`KnownModule::hosts`, `core.md` §3.6). Ainsi L4 ne nomme pas `t3dd_module`.
+Quand le module manquant est dans cette liste, la scène ne lève pas `scene.module_missing` : elle
+compte ces blocs (`skipped_for_host` dans le résultat de `scene.open` et dans `scene.status`),
+sans avertissement. Un module qui devrait être là (il nomme
+`server`) et qui manque reste signalé comme avant. Le chargement lui-même ne change pas : mêmes
+travaux de fond, même nœud S4, aucune entrée-sortie dans un pas.
+
+**Ouvrir un niveau dans deux pistes appariées** (option `paired-tracks` de `frame.md`). La règle
+d'une paire est que tout ce qui change ses mondes y entre **au même pas** (`frame.md` §3.15). Un
+chargement est un travail de fond qui finit quand il finit : il ne peut donc pas entrer au même
+pas dans deux pistes qui jouent. D'où deux règles :
+
+- **on charge une paire en pause** : `scene.open {into: <piste>}` dans chacune ; même document,
+  même suite de changements : mêmes identités, mêmes handles, mêmes mondes. L'ordre dans lequel
+  les deux chargements finissent n'importe pas, parce qu'aucun pas ne joue : `frame.resume` ne
+  reprend la paire que si les empreintes par composant des deux mondes sont égales
+  (`frame.pairing_out_of_step` sinon, `frame.md` §9), si bien que le niveau entre au pas 0 des
+  deux mondes ;
+- **sur une paire en marche, les éditions et les projections vers elle sont refusées aussi** :
+  chaque piste applique un paquet de projection à son propre pas, et le miroir est en avance ;
+  une édition projetée dans une paire en marche entrerait à des pas différents dans les deux
+  mondes. Une commande d'édition (`scene.*` qui change un document) dont le document est projeté
+  vers une piste d'un groupe en marche est refusée par la même condition, avec le même code
+  (`scene.pair_running`, et `frame.pause` pour débloquer) ; en pause, l'édition entre dans les
+  deux mondes, et la reprise l'accepte (empreintes égales). L'édition datée viendra avec le
+  chargement daté de P9 (DEC-169). Test `pair_edit_refused_while_running` (lot L7) ;
+- **sur une paire en marche, `scene.open` est refusé** : une condition de disponibilité de la
+  commande (étape 3 de la porte, `commandes.md` §3.5.1), posée par le lot L7, lit le rôle et le
+  groupe de la piste visée (`TrackRole`, `TrackGroup`, `frame.md`, lot `frame-L1`, sans l'option)
+  et rend `scene.pair_running` si la piste appartient à un groupe de plus d'une piste qui n'est
+  pas en pause, avec la commande qui débloque (`frame.pause`). Un chargement daté, qui entrerait
+  au même pas dans les deux mondes, est à P9 (l'arrivée d'un client en cours de partie en a
+  besoin) : DEC-169, choix du mainteneur du 2026-11-18 sur la question posée par ce design —
+  en P1, un niveau se charge dans une paire en pause ; le chargement daté vient ensuite.
+
+**Une partie éditée en direct ne se rembobine pas avant sa dernière édition** (limite de P1) :
+chaque paquet de projection ou édition appliqué au nœud 1 (e) est un lot d'origine
+`Service { owner: scene }`, qui fait monter le plancher du retour (`ecs.md` §3.17.2) ; un retour
+plus ancien rend `ecs.rollback_before_load`, qui nomme `scene`.
+
+Tests : `pair_load_refused_while_running` (lot L7 : une piste de rôle `mirror` dans un groupe de
+deux, créée sans l'option par le test, en marche puis en pause) ; `pair_edit_refused_while_running`
+(lot L7 : une édition d'un document projeté vers ce groupe, en marche, rend `scene.pair_running` ;
+en pause, elle entre dans les deux mondes, dont les empreintes par composant sont égales) ; l'accord d'un niveau chargé dans
+une paire est prouvé par `pair_resumes_only_when_worlds_match` (`frame.md`, `frame-L9`) et par
+`bench/session-solo`, partie « accord » (`frame.md` §12), qui charge la scène de l'exemple dans les
+deux pistes.
+
+**Ce qui n'entre jamais dans un document** : l'état de prédiction (commutateur `Predicted`,
+colonnes d'ombre, segments), les identités provisoires de P9, la table des joueurs : tous de rôle
+`runtime` (`ecs.md` §3.2), donc jamais enregistrés.
+
+**Ce qui reste à P9 et P9b**, et pourquoi : l'état complet d'un monde envoyé à un client qui
+arrive en cours de partie, et la sauvegarde d'un serveur (P9b) — le même écrivain servira les
+deux, à partir d'une copie figée du monde, sans bloquer un pas ; c'est un format d'état de partie,
+qui dépend de ce que P9 réplique, pas du document de l'auteur.
+
 ## 4. API publique
 
 Esquisses. Aucune API publique générique : les valeurs passent par `&dyn Reflect` et par les
@@ -1615,7 +1700,7 @@ document et monde, pas de minuterie ; l'index des documents ne se relit que sur 
 | D9 | oui | Migrations, surcharges et variantes sont des données ou des fonctions Rust compilées ; aucun langage interprété ; un lot de commandes n'est pas un langage (`commandes.md` §3.7.2) | relecture ; aucun interpréteur dans les dépendances |
 | D10 | oui | Itération rapide : une scène s'ouvre sans être réécrite ; un enregistrement ne réécrit que les tranches modifiées ; renommer un type ne demande pas de réécrire les documents (alias) ; une édition se projette en O(changement) | `bench/scene-document` B5, B7 ; test `rename_type_reads_old_documents` |
 | D11 | non | relève de P8 (mode Play en processus enfant) ; ce design le prépare : le document est séparé de tout monde qui simule, et une partie tourne sur son propre monde (§3.11) | test `simulation_changes_not_saved` |
-| D12 | oui | Positions `f64` écrites sans perte ; identités stables d'où dérive l'identité réseau, les mêmes sur toutes les machines ; tranches par identifiant et lecture sélective pour le monde partitionné | test d'aller-retour à 2⁴² unités de l'origine ; test `derived_ids_same_on_all_machines` (valeurs figées dans le test) |
+| D12 | oui | Positions `f64` écrites sans perte ; identités stables d'où dérive l'identité réseau, les mêmes sur toutes les machines ; tranches par identifiant et lecture sélective pour le monde partitionné | test d'aller-retour à 2⁴² unités de l'origine ; test `derived_ids_same_on_all_machines` (valeurs figées dans le test) ; depuis DEC-136 : `same_identities_any_composition`, `server_skips_client_only_modules_silently`, `document_fingerprint_is_stable` (§3.18) |
 | D13 | oui | Chargement en tâches de service, lu en flux sans arbre, application par tranches ; le format cuit sans désérialisation vient en P4 depuis la forme résolue (§3.17) | `bench/scene-document` B1, B2 ; banc préparatoire `prep-scene-formats` Q-SC1 à Q-SC3, mesuré (§12) : lecture en flux bloc par bloc à 1,04 fois la taille du fichier en mémoire |
 | D14 | oui | Une crate, sans macro procédurale, sans script de build ; quatre dépendances directes : `toml_parser`, `toml_writer`, déjà dans la chaîne de `toml_edit` que lie `t3dd_settings`, et, retenues par la mesure (§12), `zmij` et `memchr`, déjà dans `Cargo.lock` ; `rustix` n'entre pas (règle 6) ; aucune API publique générique | C-1 ; `cargo xtask crate-graph` |
 | D15 | oui | Tranches d'application bornées en **durée**, un groupe entier ou rien ; le mode `at_once` ne fait sa frame longue que quand on le demande ; aucune collecte globale au retrait | `bench/scene-document` B2 : p99 de la tranche ≤ budget + un groupe |
@@ -1664,6 +1749,7 @@ Défauts locaux relevés par les specs (ceux du modèle objet en mémoire, `OBJ-
 | `T-PIL-3` parité des surfaces | MUST | oui | test de parité de `commandes.md` | mesurable |
 | `T-REG-1` registre de réglages | MUST | oui | réglages de §9 déclarés par `reglages.md` | mesurable |
 | `T-REG-3` couverture des réglages | MUST | oui | test de couverture de `reglages.md` | mesurable |
+| `T-NET-1` réseau : mêmes identités sur le serveur et le client | SHOULD (P9) | préparé (DEC-136) | §3.18 : identités du document, modules sautés sur un hôte serveur, empreinte de la forme résolue | mesurable (le test d'identités) |
 | `T-IO-1` E/S du système (P4) | MUST en P4 | plus tard (P4) | en P1, une tâche de service bloquante ; l'interface de lecture (`DocumentResolver`, tampons possédés) est celle que P4 branchera sur Metal IO | spécifiée en P1 |
 | `T-IO-2` formats lisibles sans désérialisation, adressés par contenu (P4) | MUST en P4 | préparée | forme résolue canonique et empreintes par objet (§3.17) | spécifiée en P1 |
 
@@ -1691,6 +1777,7 @@ colonne « gain » dit ce qu'il apporte à l'édition et au chargement.
 | TOML 1.1 (décembre 2025) et l'analyseur à événements de `toml_parser` 1.1.5 (octobre 2026), qui garde la forme et n'exige aucun `unsafe` | https://toml.io/en/v1.1.0 ; https://docs.rs/toml_parser/latest/toml_parser/parser/trait.EventReceiver.html | lecture en flux d'un format standard, avec commentaires | **retenu**, mesuré (règle 1) : 163 Mo/s sur un thread dans la forme du moteur, avec son option `simd` | banc préparatoire Q-SC1 à Q-SC3 (§12) ; essai compilé (§1) |
 | Requêtes conditionnelles (`If-Match`, étiquette d'entité) pour éviter les mises à jour perdues | RFC 9110, §13.1.1, https://www.rfc-editor.org/rfc/rfc9110 | refuser une écriture faite sur un état périmé | **retenu** (`expect_revision`, `expect_objects`, §3.15) | test `stale_edit_is_refused` |
 | Pilotes de fusion de git par attributs de fichier | https://git-scm.com/docs/gitattributes | fusion champ par champ dans git | **plus tard (P8)** : le format est conçu pour que la fusion ligne à ligne suffise d'ici là | Q-SC5 |
+| L'identité d'un objet placé dans une scène, la même sur le serveur et le client, tirée d'un hachage de son identité dans l'éditeur (Netcode for GameObjects : `GlobalObjectIdHash` ; les rapports d'anomalie montrent des hachages qui diffèrent entre l'éditeur, la scène et un serveur dédié) ; DEC-136 | https://docs.unity3d.com/Packages/com.unity.netcode.gameobjects@2.11/manual/components/core/networkobject.html (lu le 2026-11-18) ; https://issuetracker.unity3d.com/issues/the-globalobjectidhash-on-the-networkobject-component-is-different-from-its-prefab-when-the-prefab-is-put-into-the-hierarchy | un niveau chargé de la même façon partout | **oui, et au-delà** : l'identité est celle du document (`StableIdentity`), jamais tirée de la construction ni de l'hôte ; un module absent d'un hôte serveur est sauté sans changer une seule identité, et l'empreinte de la forme résolue le prouve (§3.18) | `same_identities_any_composition`, `scene.get_fingerprint` |
 
 **C-10 et C-11.** Le module n'ajoute aucun système au graphe de frame et ne travaille pas quand rien
 ne change : sa contribution à C-10 est nulle, ce que montre C-5 (`bench/scene-immobile-cpu` de
@@ -1721,6 +1808,7 @@ ne change : sa contribution à C-10 est nulle, ce que montre C-5 (`bench/scene-i
 | composants sans équivalent web, blocs gardés (modules absents) | perdue | listés avant l'export, jamais perdus en silence |
 | réglages de scène | gardée si la table de `export-web.md` a l'équivalent | sinon listés |
 | historique, commentaires | perdue | sans objet côté web (le source reste le document natif) |
+| Mêmes identités dans toute composition, modules sautés sur un serveur (DEC-136) | gardée | la page charge la scène comme un jeu ; aucun hôte serveur à l'export |
 
 ## 9. Surface de commande
 
@@ -1745,7 +1833,7 @@ identifiants créés et les avertissements.
 | Commande ou requête | Arguments | Résultat | Effet | Destructrice ? | Événements émis |
 |---------------------|-----------|----------|-------|:---:|-----------------|
 | `scene.create` | `path?`, `layout?` | document neuf, vide, non enregistré : poignée, identité | `control` | non | `scene.opened` |
-| `scene.open` | `path` ou `document_key`, `mode` (`edit`, `play`), `into` (`new_track`, une piste, ou rien), `read_only?`, `types?` (lecture sélective), `wait_ms?` | travail de fond ; à la fin : poignée, identité, révision, nombre d'objets et d'entités, erreurs et blocs gardés | `control` | non | `job.progress`, `scene.opened` (édition) ou `scene.loaded` (jeu), `scene.load_failed`, `scene.module_missing` |
+| `scene.open` | `path` ou `document_key`, `mode` (`edit`, `play`), `into` (`new_track`, une piste, ou rien), `read_only?`, `types?` (lecture sélective), `wait_ms?` | refusé sur une piste d'une paire en marche (`scene.pair_running`, §3.18, avec `frame.pause` pour débloquer) ; travail de fond ; à la fin : poignée, identité, révision, nombre d'objets et d'entités, erreurs et blocs gardés | `control` | non | `job.progress`, `scene.opened` (édition) ou `scene.loaded` (jeu), `scene.load_failed`, `scene.module_missing` |
 | `scene.close` | `document`, `remove_entities?` | document fermé ; entités retirées ou laissées | `control` ; refusé si des changements ne sont pas enregistrés (`scene.unsaved_changes`, avec la commande qui enregistre) | non | `scene.closed` |
 | `scene.changes.clear` | `document` | document relu depuis son fichier (travail de fond, remplacement au nœud S4), historique vidé | `destroy` | **oui** | `scene.changed`, `history.changed` |
 | `scene.reload` | `document`, `backup?` (rang d'une copie dans la réserve commune de `commandes.md` §3.4.1) | document relu depuis son fichier, ou depuis la copie `backup` ; refusé si des changements ne sont pas enregistrés (`scene.unsaved_changes`, avec `scene.changes.clear` dans `hint_command`) ; historique vidé ; projection mise à jour par différence (§3.13) | `control` | non | `scene.reloaded`, `history.changed`, `scene.projected` |
@@ -1753,7 +1841,8 @@ identifiants créés et les avertissements.
 | `scene.save_as` | `document`, `path`, `switch?` (vrai par défaut) | chemin, identité neuve ; le fichier d'origine n'est pas touché | `persist` | non | `scene.saved` |
 | `scene.list` | `mode?`, `track?` | documents ouverts et scènes chargées : poignée, identité, chemin, mode, révision, propre ou non, cibles, piste d'édition, édition longue en cours, enregistrement interrompu ou mélangé | `observe` | non | — |
 | `scene.describe` | `document` ou `path` | en-tête, format, disposition, types utilisés (versions lues, version du code, pas en attente), modules absents, blocs gardés, inclusions, compositions, réglages, erreurs, tailles | `observe` | non | — |
-| `scene.status` | — | chargements et enregistrements en cours (progression, budgets consommés), mémoire par document, taille des historiques | `observe` | non | — |
+| `scene.status` | — | chargements et enregistrements en cours (progression, budgets consommés), mémoire par document, taille des historiques ; blocs non chargés pour l'hôte (`skipped_for_host`, DEC-136) | `observe` | non | — |
+| `scene.get_fingerprint` | `document` | empreinte de la forme résolue (documents inclus et instanciés, versions et formes des types) ; un travail de fond si le document est gros (DEC-136, §3.18) | `observe` | non | — |
 | `scene.validate` | `path` ou `document`, `deny?` (sortes de remarques qui font échouer : `filled`, `unknown`, `orphaned`…) | erreurs et avertissements par fichier, ligne, colonne ; rien n'est projeté | `observe` | non | — |
 | `scene.migrate` | `paths` ou `documents`, `grave_filled?`, `drop_retired?`, `drop_unknown_fields?` | par document : pas appliqués, blocs gardés, fichiers écrits | `persist` | non | `scene.saved` |
 | `scene.migration.list` | `type?`, `module?` | pas déclarés : type, versions, résumé, forme | `observe` | non | — |
@@ -1808,7 +1897,7 @@ l'avoir ouvert. Une **erreur** fait échouer la commande.
 
 | Code | Canal | Quand | Ce qu'il porte |
 |------|-------|-------|----------------|
-| `scene.module_missing` | avertissement et événement | ouverture : un composant d'un module que le projet ne prend pas | document, module, types, nombre de blocs |
+| `scene.module_missing` | avertissement et événement | ouverture : un composant d'un module que le projet ne prend pas ; **pas** pour un module que l'hôte n'accueille pas (`ModulesNotHosted` ; sur un serveur, un module qui ne nomme pas l'hôte `server`) : ces blocs sont comptés (`skipped_for_host`), sans avertissement (§3.18) | document, module, types, nombre de blocs |
 | `scene.type_unknown` | avertissement et événement | ouverture : un type d'un module inconnu de l'annuaire | type, fichier, lignes |
 | `scene.type_retired` | avertissement et événement | ouverture : un type retiré par son module | type, raison déclarée, fichier, lignes |
 | `scene.field_filled` | avertissement et événement | ouverture : un champ absent rempli par son défaut (§3.5) | type, champ, valeur prise, nombre de blocs |
@@ -1832,6 +1921,7 @@ l'avoir ouvert. Une **erreur** fait échouer la commande.
 | `history.trimmed` | avertissement et événement (de `t3dd_command`) | une borne de l'historique a retiré des pas | document, pas retirés |
 | `scene.format_too_new` | erreur | ouverture d'un format plus récent que le moteur | version lue, version du moteur |
 | `scene.parse_failed` | erreur pour un document **en jeu** (`scene.load.on_error = fail`) ; avertissement et événement en édition, où le bloc fautif est gardé | un texte qui n'est pas du TOML valide, un marqueur de conflit | fichier, ligne, colonne |
+| `scene.pair_running` | erreur de la porte (condition de disponibilité, DEC-136) | `scene.open` vers une piste d'un groupe de plus d'une piste qui n'est pas en pause, ou une édition d'un document projeté vers une telle piste (§3.18) | piste, groupe, commande qui débloque (`frame.pause`) |
 | `scene.composition_cycle`, `scene.depth_exceeded`, `scene.too_many_documents` | erreur | une composition qui se contient, trop profonde, ou trop de documents | la chaîne en cause |
 | `scene.ambiguous_path`, `scene.document_required`, `scene.read_only`, `scene.unsaved_changes`, `scene.wrong_track` (la bonne piste dans `hint_command`), `scene.memory_insufficient` | erreur | une commande qui ne peut pas s'appliquer | ce qui manque, et la commande qui le règle |
 | `history.step_conflict` | erreur (de `t3dd_command`) | annuler un pas que des pas plus récents ont retouché | pas en cause |
@@ -2115,6 +2205,16 @@ n'a d'interface sûre nulle part (§3.13) : elle n'est pas retenue, plutôt que 
   un document arrivée à une autre piste rend `scene.wrong_track`, sans rien écrire) ;
   `at_once_stops_only_its_track` (une autre piste avance pendant le lot long) ;
   `decode_steps_yield_between_blocks` ;
+- multijoueur par défaut (DEC-136, §3.18) : `same_identities_any_composition` (le même document
+  ouvert par une composition « serveur », sans les modules de rendu témoins, et par une
+  composition « client », avec eux : mêmes `StableIdentity`, même empreinte par composant sur
+  les composants communs, `ecs.md` §3.17) ; `server_skips_client_only_modules_silently` (lot L4 :
+  une liste `ModulesNotHosted` fournie par le test, aucun `scene.module_missing` pour un module
+  de la liste, blocs comptés ; un module hors de la liste qui manque reste signalé ; lot L7 : la
+  liste tirée de l'annuaire pour l'hôte `Server`) ; `document_fingerprint_is_stable`
+  (deux ouvertures, deux machines de test, mêmes octets, même empreinte ; un objet changé la
+  change) ; `pair_load_refused_while_running` (lot L7 : `scene.pair_running` sur une piste d'un
+  groupe de deux en marche, accepté le groupe en pause) ;
 - un test de propriété : une suite aléatoire de commandes d'édition, puis toutes défaites, redonne
   le document de départ octet pour octet ; refaites, le document d'arrivée ;
 - conformité : `unknown_field_round_trips` (un champ inconnu gardé, réécrit à sa place) ;
@@ -2277,6 +2377,28 @@ de les confirmer ; §13) :
   (1,04 et 0,036) tiennent le seuil de 1,5.
 
 ## 13. Écarts, risques, questions ouvertes
+
+### Multijoueur par défaut (DEC-136, 2026-11-18) : ce qui a changé, et où
+
+Décision du mainteneur (DEC-136, DEC-137) et sa précision du 2026-11-18 : tout est pensé pour
+le multijoueur dès P1 ; un jeu solo peut retirer les modules du réseau et du serveur et ne
+paie rien pour eux. Sources : `docs/plan/P9-reseau.md`, `docs/plan/P9b-serveurs.md`, l'étude
+`docs/references/etude-multijoueur.md`. Le design reste `SOUMIS`.
+
+| Point | Ce qui a changé | Sections touchées |
+|-------|-----------------|-------------------|
+| hôte `server` | le module nomme l'hôte `server` | §3.2 |
+| identités | déjà les mêmes sur toutes les machines ; écrit aussi pour deux compositions différentes, et testé | §3.18 (nouvelle), §12 |
+| empreinte d'un document | `scene.get_fingerprint`, sur la forme résolue, pour la connexion (P9) et l'accord des pistes appariées | §3.18, §9 |
+| serveur sans fenêtre | l'absence d'un module que l'hôte n'accueille pas est attendue : blocs comptés, pas d'avertissement ; le chargement (L4) reçoit la liste `ModulesNotHosted`, que le descripteur du module (L7) tire de l'annuaire (`KnownModule::hosts`, `core.md`) : L4 ne dépend pas de `t3dd_module` | §3.18, §9 (`scene.module_missing`, `scene.status`), §14 |
+| état de l'art, techniques, export | une ligne d'état de l'art (identités des objets placés, entre serveur et client) ; `T-NET-1` ; l'export | §8 |
+| pistes appariées | on charge une paire en pause, chaque piste par `scene.open` ; la reprise vérifie l'égalité des mondes (`frame.md`) ; `scene.open` refusé sur une paire en marche (`scene.pair_running`, lot L7, test `pair_load_refused_while_running`) ; l'accord est prouvé par `bench/session-solo` | §3.18, §9 |
+| hors du document | état de prédiction, identités provisoires, table des joueurs : `runtime`, jamais enregistrés | §3.18 |
+| preuves | trois tests | §12 |
+| question tranchée par le mainteneur | chargement dans une paire en pause en P1 ; chargement daté en P9 (DEC-169) | §3.18 |
+| origine des lots | le nœud S4 applique ses lots avec l'origine `Service { owner: "scene" }` : un retour ne revient pas avant un chargement (`ecs.md` §3.17.2) | §14 (L4) |
+| éditions et paires ; limite du rembobinage | éditions et projections vers une paire en marche refusées (`scene.pair_running`), acceptées en pause ; une partie éditée en direct ne se rembobine pas avant sa dernière édition (`ecs.rollback_before_load` nomme `scene`) | §3.18, §9, §12, §14 (L7) |
+| lots | aucun lot nouveau : L0 (hôte `server` au manifeste), L4 (chargement selon la liste `ModulesNotHosted`), L7 (`scene.get_fingerprint`, la liste tirée de l'annuaire) | §14 ; `docs/plan/P1-lots.md` |
 
 ### Réponses du mainteneur (2026-11-17) : ce qui a changé, et où
 
@@ -2712,14 +2834,14 @@ attendues par L0 (`core-L4`, `core-L5`) ; il n'en nomme aucune autre (ni `t3dd_p
 
 | Lot | Contenu | Fichiers possédés | Dépend de | Critère de fin |
 |-----|---------|-------------------|-----------|----------------|
-| L0 squelette | manifeste, modules déclarés, états du module et types de champ vides | `crates/t3dd_scene/Cargo.toml`, `crates/t3dd_scene/src/lib.rs`, `crates/t3dd_scene/src/state.rs` | design validé ; `core-L1`, `core-L4`, `core-L5` (`t3dd_journal`), `ecs-L1`, `ecs-L3` ; `core-L0b` (clés `toml_parser`, `toml_writer`…) | `tools/check.sh` passe |
+| L0 squelette | manifeste (dont les hôtes du module, `server` compris, DEC-136), modules déclarés, états du module et types de champ vides | `crates/t3dd_scene/Cargo.toml`, `crates/t3dd_scene/src/lib.rs`, `crates/t3dd_scene/src/state.rs` | design validé ; `core-L1`, `core-L4`, `core-L5` (`t3dd_journal`), `ecs-L1`, `ecs-L3` ; `core-L0b` (clés `toml_parser`, `toml_writer`…) | `tools/check.sh` passe |
 | L1 format et migration | lecteur (événements, traduction en événements de valeur, découpage en blocs par `memchr::memmem`, lecture bloc par bloc et jamais du document entier, commentaires, erreurs situées), écrivain canonique (objets dans l'ordre de la hiérarchie), nombres par `zmij` (`nan` écrit par l'écrivain), `RecordSink`, `BlockValue`, pas de migration et leur registre, exemples, `scan_types` | `src/format/**`, `src/migrate/**`, `tests/format.rs`, `tests/migrate.rs` | L0 ; `ecs-L1`, `ecs-L2` (réflexion, `ReflectReader`) ; banc préparatoire `prep-scene-formats` mesuré | tests « format » et « migration » de §12 |
 | L2 document, identités, index | `ObjectRecord` (nombre de descendants compris), colonnes typées, blocs gardés, commentaires, révisions ; identités tirées et dérivées, `ObjectRef`, noms et chemins, clés d'ordre ; index des documents | `src/document/**`, `src/identity/**`, `src/index/**`, `tests/identity.rs` | L1 ; `ecs-L3` (colonnes détachées, `insert_reflected`) | tests « identités », « inconnues », `unknown_field_round_trips`, `returning_module_reads_kept_blocks`, `far_position_round_trips` |
 | L3 compositions | instances, surcharges, variantes, inclusions, cycles, résolution, forme résolue, croissance du catalogue | `src/compose/**`, `tests/compose.rs` | L2 | tests « compositions », `catalog_grows_past_capacity` |
-| L4 projection et chargement | cibles, cartes, projection initiale et incrémentale, réservation par tranches, groupes, travaux de fond en pas, nœud S4 (`apply_pending`), paquets vers les autres pistes par suite interne et leurs tampons recyclés, catalogue, création et relance d'une piste, annulation d'un chargement, mode jeu, retrait, estimation de la pointe | `src/project/**`, `src/load/**`, `tests/project.rs` | L2 (L3 pour les instances) ; `ecs-L5` (`CreationBatch` ; `reserve_entities` est à `ecs-L3`, fusionné avant) ; `ordonnanceur-L4` (travaux de fond) ; `frame-L3` (lot de service, nœud S4) ; `commandes-L1` (suites internes) | tests « projection », `replay_two_tracks_same_documents_and_worlds`, `reserve_in_slices_under_budget` ; C-2 au repos |
+| L4 projection et chargement | cibles, cartes, projection initiale et incrémentale, réservation par tranches, groupes, travaux de fond en pas, nœud S4 (`apply_pending`), paquets vers les autres pistes par suite interne et leurs tampons recyclés, catalogue, création et relance d'une piste, annulation d'un chargement, mode jeu, retrait, estimation de la pointe ; DEC-136 : le nœud S4 applique ses lots avec l'origine `BatchOrigin::Service { owner: "scene" }` (`ecs.md` §3.8 : un retour en arrière ne revient jamais avant un chargement) ; chargement selon l'hôte (blocs d'un module de la liste `ModulesNotHosted` comptés, sans avertissement ; la liste reçue à la création du service, remplie par L7 : L4 ne dépend pas de `t3dd_module`) | `src/project/**`, `src/load/**`, `tests/project.rs` | L2 (L3 pour les instances) ; `ecs-L5` (`CreationBatch` ; `reserve_entities` est à `ecs-L3`, fusionné avant) ; `ordonnanceur-L4` (travaux de fond) ; `frame-L3` (lot de service, nœud S4) ; `commandes-L1` (suites internes) | tests « projection », `replay_two_tracks_same_documents_and_worlds`, `reserve_in_slices_under_budget`, `same_identities_any_composition`, `server_skips_client_only_modules_silently` ; C-2 au repos |
 | L5 éditions et pas d'annulation | `Edit`, `plan`, `ChangeSet`, inverses, `UndoEntry` de scène, `DocumentAccess` de scène, révisions et attentes, gestes, annulation précise d'un pas de scène, éditions longues découpées, arène des pas ; la pile générique est livrée par `commandes.md` (point 10), pas par ce lot | `src/edit/**`, `tests/edit.rs` | L2, L4 (projection) ; `commandes-L1` (historique générique : `UndoEntry`, `StepSink`, `HistoryStore`) | tests « annulation et clients », `long_edit_is_sliced`, `gesture_edit_allocates_nothing`, `field_edit_allocates_one_step_box`, test de propriété |
 | L6 enregistrement | instantanés par page, sérialisation en tâches, écriture des tranches par un seul `replace_files` (`commandes.md` §3.4.1), lecture de `persist::pending_write` à l'ouverture, tranches, `save_as`, relecture (`reload`, `changes.clear`), fichier changé sur le disque | `src/save/**`, `tests/save.rs` | L1, L2, L4 (remplacement au nœud S4) ; `commandes-L1` (`replace_files`, `pending_write`, point d'échec de test) | B7 ; tests d'aller-retour ; les quatre tests `scene_*` de §3.13 ; `reload_refuses_unsaved_and_clears_history`, `save_as_leaves_original_untouched` |
-| L7 commandes, réglages, module, exemple | commandes de §9, sujets, signalements et leurs canaux, réglages déclarés, descripteur de module, scène de l'exemple et son script, test de fin | `src/commands/**`, `src/settings/**`, `src/module.rs`, `tests/end_to_end.rs`, `docs/manual/scene-format.md` (référence du format, en anglais) ; la seule ligne `t3dd_module` du manifeste `crates/t3dd_scene/Cargo.toml` (exception écrite ci-dessus) ; dans l'exemple, seulement `examples/p1-simulation/src/scene_demo/**` et `examples/p1-simulation/scenes/**`, dont `core-L7`, propriétaire de l'exemple, crée les coquilles (`src/scene_demo/mod.rs` vide, avec sa fonction d'entrée, et `scenes/.gitkeep`) ; le manifeste et le `main.rs` de l'exemple sont à `core-L7`, qui y déclare d'emblée la dépendance à `t3dd_scene` et l'appel de `scene_demo` : L7 n'y touche pas | L3, L4, L5, L6 ; `reglages-L4`, `commandes-L2` ; `core-L6` (descripteur de module) ; `core-L7` (l'exemple et ses coquilles) | parité (C-8), couverture (C-9), `signals_have_a_channel`, `document_required_when_ambiguous`, **`save_reload_gives_same_world`** (critère de fin de P1, §12) |
+| L7 commandes, réglages, module, exemple | commandes de §9 (dont `scene.get_fingerprint`, DEC-136, et son test `document_fingerprint_is_stable`), sujets, signalements et leurs canaux, réglages déclarés, descripteur de module (dont, DEC-136, la liste `ModulesNotHosted` tirée de l'annuaire), condition de disponibilité de `scene.open` et des éditions sur une paire en marche (`scene.pair_running`, DEC-136), scène de l'exemple et son script, test de fin | `src/commands/**`, `src/settings/**`, `src/module.rs`, `tests/end_to_end.rs`, `docs/manual/scene-format.md` (référence du format, en anglais) ; la seule ligne `t3dd_module` du manifeste `crates/t3dd_scene/Cargo.toml` (exception écrite ci-dessus) ; dans l'exemple, seulement `examples/p1-simulation/src/scene_demo/**` et `examples/p1-simulation/scenes/**`, dont `core-L7`, propriétaire de l'exemple, crée les coquilles (`src/scene_demo/mod.rs` vide, avec sa fonction d'entrée, et `scenes/.gitkeep`) ; le manifeste et le `main.rs` de l'exemple sont à `core-L7`, qui y déclare d'emblée la dépendance à `t3dd_scene` et l'appel de `scene_demo` : L7 n'y touche pas | L3, L4, L5, L6 ; `reglages-L4`, `commandes-L2` ; `core-L6` (descripteur de module) ; `core-L7` (l'exemple et ses coquilles) | parité (C-8), couverture (C-9), `signals_have_a_channel`, `document_required_when_ambiguous`, `pair_load_refused_while_running`, `pair_edit_refused_while_running` (DEC-136), **`save_reload_gives_same_world`** (critère de fin de P1, §12) |
 | L8 comparaison | `scene.diff`, `scene.projection.diff`, `scene.validate` | `src/diff/**`, `tests/diff.rs` | L2, L3 | tests de diff |
 | L9 bancs annoncés | `bench/scene-document` (fiche, commande, résultats), par un agent de mesures ; `bench/cmp-scene-files` dès que les scènes de comparaison de P3 existent (sinon au chantier P3, et le rapport de P1 le dit) | `bench/scene-document/**`, `bench/cmp-scene-files/**` | L7 | B1 à B8 et B10 publiés ; B9 et B11 publiés ou reportés, dit |
 
