@@ -114,6 +114,18 @@ le temps de la première allocation. `start_to_main_us` (du lancement du process
 `proc_pidinfo` à la microseconde, à l'entrée de `main`, par l'horloge du système) contient le
 premier ; `first_small_allocation_us` contient le second. Les deux se lisent ensemble.
 
+La mémoire libérée de A5 est celle que ses blocs entiers ont allouée (constat ME-3 de l'audit du
+2026-11-18) : `T3DD_PREP_MEMOIRE_A5_BYTES` ÷ `T3DD_PREP_MEMOIRE_A5_BLOCK_BYTES` blocs, arrondi
+vers le bas, fois le bloc. C'est à elle, et non à `A5_BYTES`, que se rapportent le seuil « sans
+objet » de Q-A4 (10 % de la mémoire libérée), dans le programme comme dans la commande
+(`result.q_a4.freed_mib`, et la règle de Q-A3 bis qui le reprend) ; chaque cas A5 l'écrit dans
+ses notes (`allocated_bytes`, `blocks`). Choix du banc : rapporter à la mémoire réellement
+allouée plutôt que refuser un `A5_BYTES` qui n'est pas un multiple du bloc, pour qu'aucun réglage
+ne fausse la règle ; seul est refusé (sortie 2, et par le programme) un `A5_BYTES` plus petit
+qu'un bloc, qui n'allouerait rien. Avec les défauts (1 Gio en blocs de 64 Kio), les deux sont
+égaux : la première mesure n'en est pas touchée. Les parts rendues
+(`returned_share_*`) se rapportaient déjà à ce que le relevé a vu monter (pic − avant).
+
 Pourquoi deux modes en A5 : mimalloc ne purge que lorsqu'il est appelé (il n'a pas de thread
 de fond) ; un processus qui dort après la libération ne rendrait rien, quel que soit le délai
 de purge. Le moteur, lui, alloue à chaque frame : le mode `active` en est l'image, le mode
@@ -692,7 +704,7 @@ donne séparée par des virgules.
 | `T3DD_PREP_MEMOIRE_A3_CYCLES` | 1000 | cycles par thread sur tous les lancements |
 | `T3DD_PREP_MEMOIRE_A3_WARMUP_CYCLES` | 3 | cycles d'échauffement à chaque tour |
 | `T3DD_PREP_MEMOIRE_A3_PUSH_BYTES` | 4096 | octets d'un ajout |
-| `T3DD_PREP_MEMOIRE_A5_BYTES` | 1073741824 | mémoire allouée puis rendue (A5) |
+| `T3DD_PREP_MEMOIRE_A5_BYTES` | 1073741824 | mémoire allouée puis rendue (A5), en blocs entiers : ramenée au multiple de `A5_BLOCK_BYTES` qui la précède (voir « Partie A ») ; au moins un bloc |
 | `T3DD_PREP_MEMOIRE_A5_BLOCK_BYTES` | 65536 | taille d'un bloc de A5 |
 | `T3DD_PREP_MEMOIRE_A5_TIMES_MS` | `0,10,100,1000,1500,5000` | instants des relevés après la libération (1 500 ms : au-delà du délai de purge de mimalloc 3, voir Q-A3) |
 | `T3DD_PREP_MEMOIRE_A5_PROCESSES` | 10 | processus neufs par mode et par build, sur tous les lancements ; au moins 10 hors essai |
@@ -913,7 +925,8 @@ le processus, qu'il reprend sans l'écrire ni la compresser.
   G, la hausse de `Reclaimable` entre les deux relevés, et la part de G qu'elle couvre (la
   grandeur ci-dessus).
   « Réutilisable » reste si cette part vaut **au moins 90 %** ; sinon la question remonte au
-  mainteneur ; si G est sous **10 %** de la mémoire libérée (`T3DD_PREP_MEMOIRE_A5_BYTES`),
+  mainteneur ; si G est sous **10 %** de la mémoire libérée (celle des blocs entiers de A5,
+  `T3DD_PREP_MEMOIRE_A5_BYTES` ramenée au multiple du bloc),
   la règle est **sans objet** et le résultat le dit (ce qui n'a pas quitté l'empreinte relève
   de Q-A3). Les deux seuils sont ceux de la demande, tels quels (constantes citées de la
   commande, écrites dans le résultat : `cover_share`, `moot_share` ; la commande donne le
@@ -1085,7 +1098,8 @@ Estimée sur la construction du banc et l'essai à blanc, **pas mesurée** ; les
   écrit).
 - **Les corrections de l'audit du 2026-11-18** ne changent pas ces estimations : l'alignement de
   G et de B (ME-1, ME-2) ne change ni le nombre de cas ni leur durée, bornée par les réglages
-  (fenêtres, frames), et ajoute une lecture `sysctl` par lancement.
+  (fenêtres, frames), et ajoute une lecture `sysctl` par lancement ; A5 (ME-3) alloue ce qu'il
+  allouait déjà.
 
 **Les deux compléments**, estimés de même, **pas mesurés** (aucun chiffre d'essai n'entre
 ici) :

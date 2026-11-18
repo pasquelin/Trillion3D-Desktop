@@ -429,9 +429,16 @@ impl Release {
                  alone, runs with the purge delay at zero"
             ));
         }
+        let (bytes, block) = (p.size("a5_bytes")?, p.size("a5_block_bytes")?.max(1));
+        if bytes < block {
+            return Err(format!(
+                "a5_bytes {bytes} is below a5_block_bytes {block}: A5 allocates whole blocks, \
+                 and would allocate nothing"
+            ));
+        }
         Ok(Self {
-            bytes: p.size("a5_bytes")?,
-            block: p.size("a5_block_bytes")?.max(1),
+            bytes,
+            block,
             times_ms: p.sizes("a5_times_ms")?,
             mode,
             activity: p.millis("a5_activity_ms")?,
@@ -440,6 +447,18 @@ impl Release {
             output: output.to_owned(),
             clock_step_ns,
         })
+    }
+
+    /// The whole blocks A5 allocates.
+    fn blocks(&self) -> usize {
+        self.bytes / self.block
+    }
+
+    /// The bytes A5 allocates, then frees: whole blocks only, `bytes` cut down to a multiple of
+    /// `block` (the command computes the same, `a5_allocated_bytes`). What is given back is
+    /// read against this, never against `bytes`.
+    fn allocated(&self) -> usize {
+        self.blocks() * self.block
     }
 
     /// The parameters of the case: its mode, and the nudge's size and delay in the mode
@@ -493,7 +512,7 @@ pub fn a5(r: &Release) -> Record {
     // Before `before`: what running `footprint` leaves in this process is in every reading.
     let kinds_before = r.kinds("before-allocation");
     let before = memory();
-    let count = r.bytes / r.block;
+    let count = r.blocks();
     let mut blocks: Vec<Vec<u8>> = Vec::with_capacity(count);
     for _ in 0..count {
         blocks.push(vec![1u8; r.block]);
@@ -627,6 +646,8 @@ pub fn a5(r: &Release) -> Record {
     }
     let why = |reading: &Result<Kinds, String>| reading.as_ref().err().cloned();
     record.note(json!({
+        "allocated_bytes": r.allocated(),
+        "blocks": count,
         "before": before.to_json(),
         "peak": peak.to_json(),
         "footprint_tool": {
@@ -659,7 +680,7 @@ fn reusable_share(
     };
     let g =
         difference_mib(peak.footprint, now.footprint) - difference_mib(peak.resident, now.resident);
-    let freed = mib(r.bytes as u64);
+    let freed = mib(r.allocated() as u64);
     let (Ok(before), Ok(after)) = (before, after) else {
         return (f64::NAN, Some("a reading of footprint failed".into()));
     };
@@ -686,15 +707,61 @@ mod tests {
     use super::*;
 
     fn release(mode: &str, zero: bool) -> Result<Release, String> {
+        release_of(mode, zero, 1024, 64, 0.1)
+    }
+
+    fn release_of(
+        mode: &str,
+        zero: bool,
+        bytes: u64,
+        block: u64,
+        moot: f64,
+    ) -> Result<Release, String> {
         let values = json!({
-            "a5_mode": mode, "purge_delay_zero": zero, "a5_bytes": 1024, "a5_block_bytes": 64,
+            "a5_mode": mode, "purge_delay_zero": zero, "a5_bytes": bytes, "a5_block_bytes": block,
             "a5_times_ms": [0, 10], "a5_activity_ms": 1, "a5_activity_bytes": 64,
-            "a5_nudge_bytes": 4096, "a5_nudge_delay_ms": 5, "q_a4_moot_share": 0.1,
+            "a5_nudge_bytes": 4096, "a5_nudge_delay_ms": 5, "q_a4_moot_share": moot,
         });
         let Value::Object(map) = values else {
             return Err("not an object".into());
         };
         Release::read(&Params::new(map), Path::new("out.json"), 41.0)
+    }
+
+    #[test]
+    fn what_a5_gives_back_is_read_against_its_whole_blocks() {
+        // 100 000 bytes in blocks of 64 KiB: one block, 65 536 bytes (ME-3 of the audit).
+        let r = release_of("active", false, 100_000, 65_536, 0.6);
+        assert!(
+            r.as_ref()
+                .is_ok_and(|r| r.blocks() == 1 && r.allocated() == 65_536)
+        );
+        assert!(release_of("active", false, 65_535, 65_536, 0.6).is_err());
+        let Ok(r) = r else { return };
+        // G of 45 000 bytes: above 0.6 of what was allocated (39 322 bytes), below 0.6 of the
+        // 100 000 bytes asked (60 000). Read against the blocks, the share is computed.
+        let peak = Memory {
+            footprint: Some(10 << 20),
+            resident: Some(10 << 20),
+            lifetime_peak_footprint: None,
+        };
+        let now = Memory {
+            footprint: Some((10 << 20) - 45_000),
+            ..peak
+        };
+        let kinds = |reclaimable| {
+            Ok(Kinds {
+                reclaimable,
+                dirty: 0,
+                swapped: 0,
+                footprint: 0,
+                phys_footprint: None,
+            })
+        };
+        let last = (10, Duration::ZERO, now);
+        let (share, moot) = reusable_share(&r, &peak, Some(&last), &kinds(0), &kinds(45_000));
+        assert_eq!(moot, None);
+        assert!((share - 1.0).abs() < 1e-9, "{share}");
     }
 
     #[test]

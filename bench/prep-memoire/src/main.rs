@@ -930,6 +930,14 @@ fn read_params(
             "T3DD_PREP_MEMOIRE_A3_ALTERNATE: two sizes".into(),
         ));
     }
+    // A5 allocates whole blocks: fewer bytes than one block would allocate nothing.
+    if a5_allocated_bytes(&values) == 0 {
+        return Err(Stop::Usage(
+            "T3DD_PREP_MEMOIRE_A5_BYTES is below T3DD_PREP_MEMOIRE_A5_BLOCK_BYTES: A5 allocates \
+             whole blocks, and would allocate nothing"
+                .into(),
+        ));
+    }
     if whole_in(&values, "b_small_slice_min") > whole_in(&values, "b_small_slice_max") {
         return Err(Stop::Usage(
             "T3DD_PREP_MEMOIRE_B_SMALL_SLICE_MIN is above T3DD_PREP_MEMOIRE_B_SMALL_SLICE_MAX"
@@ -2784,10 +2792,19 @@ enum Reusable {
     NotApplied,
 }
 
-/// The last instant of the readings of A5 (the one Q-A4 reads), and the memory it frees in MiB.
+/// The bytes A5 allocates, then frees: whole blocks only, as the loads allocate them
+/// (`a5_bytes` cut down to a multiple of `a5_block_bytes`, `kernels/src/part_a.rs`,
+/// `Release::allocated`), not `a5_bytes` itself.
+fn a5_allocated_bytes(values: &Map<String, Value>) -> u64 {
+    let block = whole_in(values, "a5_block_bytes").max(1);
+    whole_in(values, "a5_bytes") / block * block
+}
+
+/// The last instant of the readings of A5 (the one Q-A4 reads), and the memory it frees in MiB:
+/// what it really allocated ([`a5_allocated_bytes`]).
 fn a5_last_and_freed(p: &Params) -> (u64, f64) {
     let last = p.wholes("a5_times_ms").last().copied().unwrap_or(0);
-    (last, p.whole("a5_bytes") as f64 / MIB)
+    (last, a5_allocated_bytes(&p.values) as f64 / MIB)
 }
 
 /// The rule of Q-A4 on one case of A5, at the instant `last`: per process, G, the rise of the
@@ -3350,6 +3367,11 @@ mod tests {
             &[("T3DD_PREP_MEMOIRE_D1_MONOTONY_PROCESSES", "9")],
             &[("T3DD_PREP_MEMOIRE_A3_CYCLES", "5")],
             &[("T3DD_PREP_MEMOIRE_B_FRAMES", "5")],
+            // A5 would allocate no whole block.
+            &[
+                ("T3DD_PREP_MEMOIRE_A5_BYTES", "65535"),
+                ("T3DD_PREP_MEMOIRE_A5_BLOCK_BYTES", "65536"),
+            ],
             // Nothing to run: the system's build runs no part B.
             &[
                 ("T3DD_PREP_MEMOIRE_VARIANTS", "system"),
@@ -3709,6 +3731,31 @@ mod tests {
         for name in COMPLEMENTS.iter().chain(&ALL_A5_MODES) {
             assert!(sheet.contains(&format!("`{name}`")), "{name}");
         }
+    }
+
+    #[test]
+    fn the_memory_freed_by_a5_is_what_its_whole_blocks_allocated() {
+        let freed = |bytes: &str, block: &str| {
+            read_params(
+                &lookup(&[
+                    ("T3DD_PREP_MEMOIRE_A5_BYTES", bytes),
+                    ("T3DD_PREP_MEMOIRE_A5_BLOCK_BYTES", block),
+                ]),
+                true,
+            )
+            .ok()
+            .map(|p| a5_last_and_freed(&p).1)
+        };
+        // One block of 64 KiB, not the 100 000 bytes asked (ME-3 of the audit).
+        assert_eq!(freed("100000", "65536"), Some(0.0625));
+        // The defaults: 1 GiB in blocks of 64 KiB, exact.
+        assert_eq!(
+            read_params(&lookup(&[]), false)
+                .ok()
+                .map(|p| a5_last_and_freed(&p).1),
+            Some(1024.0)
+        );
+        assert_eq!(freed("65535", "65536"), None);
     }
 
     /// Both complements, with `extra` settings.
