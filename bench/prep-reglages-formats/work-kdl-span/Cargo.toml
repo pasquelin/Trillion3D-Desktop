@@ -8,6 +8,10 @@
 # Its dependencies and its Cargo.lock are those of ../work, and its default options those of
 # the build `kdl-span`: the command's tests hold them so (src/main.rs).
 #
+# No [profile.release]: the bench never builds this manifest, in release or otherwise; the
+# checks build it in the dev and test profiles only. The release profile of the measured build
+# is that of ../work.
+#
 # A project of its own, outside the engine's workspace (its own `[workspace]` table).
 
 [package]
