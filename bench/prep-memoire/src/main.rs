@@ -2209,7 +2209,10 @@ const fn pairing(
     }
 }
 
-const A_TIME: &[&str] = &["ns_per_pair"];
+/// The time metric of A1 (per allocation and its release) and A2 (per block received and
+/// freed), as the loads name it.
+const NS_PER_PAIR: &str = "ns_per_pair";
+const A_TIME: &[&str] = &[NS_PER_PAIR];
 const A_CYCLE: &[&str] = &["us_per_cycle"];
 const B_TIME: &[&str] = &["ns_per_object", "slices_us_per_frame", "reset_us_per_frame"];
 const C_OPS: &[&str] = &[
@@ -2936,7 +2939,7 @@ fn in_q_a2_rule(c: &Value) -> bool {
     let params = &c["params"];
     let at = |key: &str, n: u64| params[key].as_u64() == Some(n);
     if c["question"] != Q_A2_COMPLEMENT
-        || c["metric"] != A_TIME[0]
+        || c["metric"] != NS_PER_PAIR
         || !at("threads", Q_A2_RULE_THREADS)
         || !Q_A2_RULE_SIZES.iter().any(|&s| at("bytes", s))
     {
@@ -3912,7 +3915,7 @@ mod tests {
             "b faster"
         };
         json!({
-            "question": Q_A2_COMPLEMENT, "part": part, "params": params, "metric": "ns_per_pair",
+            "question": Q_A2_COMPLEMENT, "part": part, "params": params, "metric": NS_PER_PAIR,
             "median_a": v2, "median_b": v3, "iqr_a": iqr, "iqr_b": iqr, "resolution_b": 0.01,
             "noise_threshold": noise, "verdict": verdict,
         })
@@ -4267,8 +4270,8 @@ mod tests {
                     "params": { "bytes": 16, "set": "allocators", "threads": threads },
                 }),
             );
-            m.samples.insert("ns_per_pair".into(), vec![median; 5]);
-            m.resolutions.insert("ns_per_pair".into(), 6.0);
+            m.samples.insert(NS_PER_PAIR.into(), vec![median; 5]);
+            m.resolutions.insert(NS_PER_PAIR.into(), 6.0);
             m.finish();
             m
         };
