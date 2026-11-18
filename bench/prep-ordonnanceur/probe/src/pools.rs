@@ -423,6 +423,17 @@ fn classes_seen() -> Value {
     json!({ "threads_seen": seen, "classes": names })
 }
 
+/// The threads of `seen` (what [`classes_seen`] gives; null: no pool) read in a class other than
+/// the interactive class the driver posed: the run is not the one it says, as with a failed pose.
+fn pool_threads_in_another_class(seen: &Value) -> usize {
+    seen["classes"].as_array().map_or(0, |classes| {
+        classes
+            .iter()
+            .filter(|c| c.as_str() != Some(Class::Interactive.name()))
+            .count()
+    })
+}
+
 fn reset_classes() {
     GENERATION.fetch_add(1, Ordering::Relaxed);
     NEXT_SLOT.store(0, Ordering::Relaxed);
@@ -511,10 +522,14 @@ fn candidate(
                 black_box(&data.first);
                 black_box(&data.second);
                 black_box(&data.third);
+                // The threads of the pool read in a class other than the driver's, interactive
+                // (none for the sequential witness, which has no pool).
+                let in_another_class = pool_threads_in_another_class(&classes);
                 Ok(json!({
                     "candidate": name,
                     "threads": threads,
                     "pose_failures": usize::from(platform::pose_failed(&posed)),
+                    "pool_threads_in_another_class": in_another_class,
                     "driver_posed": posed,
                     "driver_class_read": driver_class,
                     "pool_classes_read": classes,
@@ -639,15 +654,34 @@ mod tests {
     }
 
     #[test]
+    fn a_pool_thread_read_in_another_class_is_counted() {
+        let seen = json!({ "threads_seen": 3, "classes": ["interactive", "default", "utility"] });
+        assert_eq!(pool_threads_in_another_class(&seen), 2);
+        let all = json!({ "threads_seen": 2, "classes": ["interactive", "interactive"] });
+        assert_eq!(pool_threads_in_another_class(&all), 0);
+        // The sequential witness has no pool.
+        assert_eq!(pool_threads_in_another_class(&Value::Null), 0);
+    }
+
+    #[test]
     fn each_candidate_runs_every_load() {
         let shape = small();
         let loads = LOADS.to_vec();
         for c in CANDIDATES {
             let result = candidate(c, 2, &loads, &shape, 8);
             assert!(result.is_ok(), "{c}");
-            // The driver posed its class.
+            // The driver posed its class; the threads of the pool read in another class are
+            // counted against the classes read (on this machine, those of rayon-core's pool
+            // read the default class: they do not inherit the driver's).
             assert!(
                 result.as_ref().is_ok_and(|r| r["pose_failures"] == 0),
+                "{c}"
+            );
+            assert!(
+                result.as_ref().is_ok_and(|r| {
+                    r["pool_threads_in_another_class"].as_u64()
+                        == Some(pool_threads_in_another_class(&r["pool_classes_read"]) as u64)
+                }),
                 "{c}"
             );
             let d4 = result.ok().and_then(|r| {

@@ -1249,13 +1249,31 @@ fn speed_bar(d: &Value) -> Value {
             })
         })
         .collect();
-    let verdict = if unposed.is_empty() {
-        "published: the engine's scheduler must do at least as well as the best candidate on D1 to D4 (p50 and p99), with zero allocation per frame, in the announced bench".to_owned()
-    } else {
+    // The runs where a thread of the pool read back another class than the driver's: not the
+    // run they say either (a run without the count counts as one).
+    let other_class: Vec<String> = runs
+        .iter()
+        .filter(|r| r["pool_threads_in_another_class"].as_u64() != Some(0))
+        .map(|r| {
+            format!(
+                "{} at {} threads",
+                r["candidate"].as_str().unwrap_or("?"),
+                r["threads"]
+            )
+        })
+        .collect();
+    let verdict = if !unposed.is_empty() {
         format!(
             "{}; the bars are published beside, no bar is set",
             not_posed_said(&format!("the runs {}", unposed.join(", ")))
         )
+    } else if !other_class.is_empty() {
+        format!(
+            "not measured: a thread of the pool read back a class other than the driver's in the runs {} (pool_threads_in_another_class): the run is not the one it says; the bars are published beside, no bar is set",
+            other_class.join(", ")
+        )
+    } else {
+        "published: the engine's scheduler must do at least as well as the best candidate on D1 to D4 (p50 and p99), with zero allocation per frame, in the announced bench".to_owned()
     };
     json!({
         "verdict": verdict,
@@ -2119,7 +2137,36 @@ mod tests {
             t.starts_with("not measured: a class was not posed as asked")
                 && t.contains("chili at 8")
         }));
-        let d = json!({ "runs": [{ "candidate": SEQUENTIAL, "threads": 1, "pose_failures": 0, "loads": [] }] });
+        let d = json!({ "runs": [{ "candidate": SEQUENTIAL, "threads": 1, "pose_failures": 0,
+            "pool_threads_in_another_class": 0, "loads": [] }] });
+        assert!(
+            speed_bar(&d)["verdict"]
+                .as_str()
+                .is_some_and(|t| t.starts_with("published"))
+        );
+    }
+
+    #[test]
+    fn q_s6_is_not_measured_when_a_pool_thread_reads_another_class() {
+        let run = |candidate: &str, threads: u64, other: Value| {
+            json!({ "candidate": candidate, "threads": threads, "pose_failures": 0,
+                "pool_threads_in_another_class": other, "loads": [] })
+        };
+        let d = json!({ "runs": [run(SEQUENTIAL, 1, json!(0)), run("rayon-core", 8, json!(2))] });
+        let v = speed_bar(&d);
+        assert!(v["verdict"].as_str().is_some_and(|t| {
+            t.starts_with(
+                "not measured: a thread of the pool read back a class other than the driver's",
+            ) && t.contains("rayon-core at 8")
+        }));
+        // A run without the count counts as one.
+        let d = json!({ "runs": [run(SEQUENTIAL, 1, json!(0)), run("chili", 2, Value::Null)] });
+        assert!(
+            speed_bar(&d)["verdict"]
+                .as_str()
+                .is_some_and(|t| t.starts_with("not measured") && t.contains("chili at 2"))
+        );
+        let d = json!({ "runs": [run(SEQUENTIAL, 1, json!(0)), run("chili", 2, json!(0))] });
         assert!(
             speed_bar(&d)["verdict"]
                 .as_str()

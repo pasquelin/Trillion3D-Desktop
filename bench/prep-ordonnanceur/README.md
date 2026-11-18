@@ -518,10 +518,14 @@ charges d'une candidate, dans l'ordre demandé.
 | témoin séquentiel | un seul thread, mêmes calculs |
 
 **Équité.** Même nombre de threads qui calculent pour chaque candidate ; chaque candidate
-part d'un thread pilote neuf, posé interactif, dont ses threads sont créés (ou qu'il est) :
-ils héritent de sa classe de la même façon ; la classe de chacun est relue par une passe non
-mesurée et publiée (`pool_classes_read`). Le temps d'une frame est pris autour de la frame,
-par le pilote.
+part d'un thread pilote neuf, posé interactif, dont ses threads sont créés (ou qu'il est) ; la
+classe de chacun est relue par une passe non mesurée et publiée (`pool_classes_read`). Un
+thread du pool relu dans une autre classe que celle du pilote est compté
+(`pool_threads_in_another_class`) : la série n'est pas celle qu'elle dit, et Q-S6 rend « non
+mesuré », comme pour une pose en échec (une série sans ce compte aussi), les barres publiées à
+côté sans en fixer aucune. Indicatif, aux tests du programme mesuré sur cette machine : les
+threads du pool de `rayon-core` relisent la classe par défaut, ils n'héritent pas de celle du
+pilote. Le temps d'une frame est pris autour de la frame, par le pilote.
 
 **Ce qui se mesure.** Temps de frame (ns : p50, p99 et le reste), allocations par frame en
 régime établi (tout le processus), efficacité à 8 threads (accélération sur le témoin
