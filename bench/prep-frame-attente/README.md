@@ -318,7 +318,7 @@ ramène le temps à 152 octets.
 - **Statistique.** Retards et latences : p50, p90, p99, p99,9, maximum, moyenne, quartiles,
   sur tous les échantillons (rangs voisins interpolés, comme `prep-maths`) ; jamais le
   meilleur essai. Les échantillons bruts vont dans le dossier brut. Partie D :
-  `T3DD_PREP_FRAME_D_SAMPLES` (21) échantillons d'au moins `T3DD_PREP_FRAME_D_SAMPLE_MS`
+  `T3DD_PREP_FRAME_D_SAMPLES` (21) échantillons visant `T3DD_PREP_FRAME_D_SAMPLE_MS`
   (20 ms) au rythme de l'échauffement, répartis en `T3DD_PREP_FRAME_D_RUNS` (3) tours ;
   chaque tour reprend un échauffement de `T3DD_PREP_FRAME_D_WARMUP_MS` (100 ms), par lots
   de passes qui doublent depuis une. Le rythme **le plus rapide des
@@ -478,7 +478,7 @@ dans le résultat (`environment`), les valeurs effectives aussi (`bench_settings
 | `T3DD_PREP_FRAME_D_FRAME_WORKERS` | `auto` (`hw.perflevel0.logicalcpu`, sinon `available_parallelism`) | workers de frame, lus par Q-W7 | les cœurs performance (DEC-108 Q4), lus sur la machine (DEC-105) |
 | `T3DD_PREP_FRAME_D_RUNS` | `3` | tours ; au plus les échantillons | défaut de l'auteur du banc |
 | `T3DD_PREP_FRAME_D_SAMPLES` | `21` | échantillons par passe, taille et threads ; au moins 10 hors essai | défaut de l'auteur du banc |
-| `T3DD_PREP_FRAME_D_SAMPLE_MS` | `20` | durée au moins d'un échantillon | défaut de l'auteur du banc |
+| `T3DD_PREP_FRAME_D_SAMPLE_MS` | `20` | durée visée d'un échantillon (au rythme de l'échauffement ; un échantillon peut rester plus court, voir « Statistique ») | défaut de l'auteur du banc |
 | `T3DD_PREP_FRAME_D_WARMUP_MS` | `100` | échauffement par tour | défaut de l'auteur du banc |
 | `T3DD_PREP_FRAME_D_WARMUP_BATCHES_COMPARED` | `3` | derniers lots de l'échauffement dont le rythme le plus rapide fixe les passes d'un échantillon ; 1 au moins | défaut de l'auteur du banc : les trois derniers lots portent 7/8 des passes de l'échauffement, sans la passe froide dès quatre lots, et un lot préempté y est battu par les deux autres (« Statistique ») |
 | `T3DD_BENCH_*` | voir `bench/shared/README.md` | verrou, refus, pause, attente, relevés | ceux de `bench/shared/` |
