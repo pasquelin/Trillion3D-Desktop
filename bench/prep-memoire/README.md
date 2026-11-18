@@ -170,10 +170,10 @@ le démarrage de Rust a appelé l'allocateur avant `main` ; les builds qui ne co
 publient pas ces deux grandeurs. **Cette lecture attend son chiffre** (« À mesurer aussi, en
 petit », en tête de la fiche) ; si la mesure le trouvait nul, les initialisations paresseuses tomberaient dans
 `first_small_allocation_us`, et cette phrase serait à reprendre. Les deux
-initialisations tombent donc dans `start_to_main_us` (du lancement du processus, lu par
+initialisations tomberaient donc dans `start_to_main_us` (du lancement du processus, lu par
 `proc_pidinfo` à la microseconde, à l'entrée de `main`, par l'horloge du système), aucune dans
 `first_small_allocation_us`, qui ne compte que la première allocation que fait `main`, sur un
-allocateur déjà prêt. Les deux temps se lisent ensemble.
+allocateur déjà prêt (à confirmer par la petite mesure de A6). Les deux temps se lisent ensemble.
 
 La mémoire libérée de A5 est celle que ses blocs entiers ont allouée (constat ME-3 de l'audit du
 2026-11-17) : `T3DD_PREP_MEMOIRE_A5_BYTES` ÷ `T3DD_PREP_MEMOIRE_A5_BLOCK_BYTES` blocs, arrondi
