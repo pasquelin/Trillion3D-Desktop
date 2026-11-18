@@ -100,20 +100,30 @@ pub(crate) fn pass_kernel<S: 'static>(
     })
 }
 
-/// The position of an entity of the witness T1.
-pub fn t1_position(w: &t1::World, h: Handle) -> Option<Position> {
+/// A component of an entity of the witness T1.
+fn t1_component<T: t1::Stored>(w: &t1::World, h: Handle) -> Option<T> {
     let (a, row) = w.locate(h)?;
-    w.store::<Position>()?.get(a, row).copied()
+    w.store::<T>()?.get(a, row).copied()
 }
 
-/// The position of an entity of the witness T1-B.
-pub fn t1b_position(w: &CellWorld, h: Handle) -> Option<Position> {
+/// A component of an entity of the witness T1-B, its chunk taken shared.
+fn t1b_component<T: t1::Stored>(w: &CellWorld, h: Handle) -> Option<T> {
     let (a, row) = w.locate(h)?;
-    let store = w.store::<Position>().ok()?;
+    let store = w.store::<T>().ok()?;
     let column = store.column(a)?;
     let (c, r) = column.locate(row);
     let chunk = column.chunks.get(c)?.try_borrow().ok()?;
     chunk.rows.get(r).copied()
+}
+
+/// The position of an entity of the witness T1.
+pub fn t1_position(w: &t1::World, h: Handle) -> Option<Position> {
+    t1_component(w, h)
+}
+
+/// The position of an entity of the witness T1-B.
+pub fn t1b_position(w: &CellWorld, h: Handle) -> Option<Position> {
+    t1b_component(w, h)
 }
 
 /// Which forms of each candidate an integration group builds.
@@ -1753,20 +1763,6 @@ mod tests {
     /// T1 it sits at the row of its rank. No order of filling favours one of them.
     #[test]
     fn a8_fills_every_candidate_with_the_same_rows_in_the_same_order() {
-        /// A component of an entity of T1.
-        fn of_t1<T: t1::Stored + Copy>(w: &t1::World, h: Handle) -> Option<T> {
-            let (a, row) = w.locate(h)?;
-            w.store::<T>()?.get(a, row).copied()
-        }
-        /// A component of an entity of T1-B, its chunk taken shared.
-        fn of_t1b<T: t1::Stored + Copy>(w: &CellWorld, h: Handle) -> Option<T> {
-            let (a, row) = w.locate(h)?;
-            let store = w.store::<T>().ok()?;
-            let column = store.column(a)?;
-            let (c, r) = column.locate(row);
-            let chunk = column.chunks.get(c)?.try_borrow().ok()?;
-            chunk.rows.get(r).copied()
-        }
         let pop = Population::draw(1000, 1, "A8");
         let want = |i: usize| Some((pop.positions[i], pop.velocities[i], pop.healths[i]));
         let t0 = worlds::t0(&pop, Shape::Living);
@@ -1789,11 +1785,19 @@ mod tests {
         };
         let in_t1 = |i: usize| {
             let h = *t1_handles.get(i)?;
-            Some((of_t1(&t1, h)?, of_t1(&t1, h)?, of_t1(&t1, h)?))
+            Some((
+                t1_component(&t1, h)?,
+                t1_component(&t1, h)?,
+                t1_component(&t1, h)?,
+            ))
         };
         let in_t1b = |i: usize| {
             let h = *t1b_handles.get(i)?;
-            Some((of_t1b(&t1b, h)?, of_t1b(&t1b, h)?, of_t1b(&t1b, h)?))
+            Some((
+                t1b_component(&t1b, h)?,
+                t1b_component(&t1b, h)?,
+                t1b_component(&t1b, h)?,
+            ))
         };
         let in_bevy = |i: usize| {
             let e = *bevy_entities.get(i)?;
