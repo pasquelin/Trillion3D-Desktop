@@ -534,23 +534,28 @@ fn ping_pong(round_trips: u64, asleep: Option<(Duration, Duration)>) -> (Vec<u64
 /// definition, not a setting (README.md, « Ce qui n'est pas un réglage »).
 const BURN_STEPS: u64 = 1024;
 
-/// The load of B4 on a busy machine: threads that run the chain kernel of part A, of no class
-/// asked, for `seconds` (the bench's command stops it sooner).
-pub fn burn(args: &mut Args) -> Result<Value, String> {
-    let threads: usize = args.value("threads")?;
-    let seconds: u64 = args.value("seconds")?;
-    let until = Duration::from_secs(seconds);
+/// A load on the machine: `threads` threads of no class asked that run the chain kernel of part
+/// A, `BURN_STEPS` steps at a time, while `going` says so. The load of B4 and of the speed probe.
+pub fn load(threads: usize, going: &(dyn Fn() -> bool + Sync)) {
     std::thread::scope(|scope| {
         for _ in 0..threads {
             scope.spawn(move || {
-                let start = Instant::now();
                 let mut x = std::hint::black_box(CHAIN_START);
-                while start.elapsed() < until {
+                while going() {
                     x = std::hint::black_box(chain(x, CHAIN_MULTIPLIER, CHAIN_ADDEND, BURN_STEPS));
                 }
             });
         }
     });
+}
+
+/// The load of B4 on a busy machine, for `seconds` (the bench's command stops it sooner).
+pub fn burn(args: &mut Args) -> Result<Value, String> {
+    let threads: usize = args.value("threads")?;
+    let seconds: u64 = args.value("seconds")?;
+    let until = Duration::from_secs(seconds);
+    let start = Instant::now();
+    load(threads, &|| start.elapsed() < until);
     Ok(json!({ "threads": threads, "seconds": seconds, "steps_between_clock_reads": BURN_STEPS }))
 }
 

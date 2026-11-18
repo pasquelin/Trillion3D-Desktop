@@ -31,19 +31,13 @@ use crate::order;
 use crate::participants::Machine;
 use crate::platform::{self, Class};
 use crate::pools;
+use crate::queues::Got;
 use crate::stats::{allocations, clock_gaps, clock_summary, summary, to_u64};
 use serde_json::{Value, json};
 use std::hint::{black_box, spin_loop};
 use std::sync::Barrier;
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::time::Instant;
-
-/// What a steal got.
-enum Stolen {
-    Item(u64),
-    Empty,
-    Retry,
-}
 
 /// A form of work-stealing queue, by the library that holds it.
 trait Form {
@@ -61,7 +55,10 @@ trait Form {
     fn pop(owner: &Self::Owner) -> Option<u64>;
     /// One item stolen from `thief`'s queue; `own` is the thief's own queue, where a form that
     /// steals into a queue would move the items it takes past the one it returns (none here).
-    fn steal(thief: &Self::Thief, own: &Self::Owner) -> Stolen;
+    fn steal(thief: &Self::Thief, own: &Self::Owner) -> Got;
+    /// What a participant does once on its thread before the first frame, so that a frame never
+    /// pays the form's first use on a thread (nothing for most forms).
+    fn prime(_own_thief: &Self::Thief) {}
 }
 
 /// The deque of Chase and Lev, `crossbeam-deque` 0.8.8: its buffer grows when full and shrinks
@@ -90,12 +87,19 @@ impl Form for ChaseLev {
         owner.pop()
     }
 
-    fn steal(thief: &Self::Thief, _own: &Self::Owner) -> Stolen {
+    fn steal(thief: &Self::Thief, _own: &Self::Owner) -> Got {
         match thief.steal() {
-            crossbeam_deque::Steal::Success(item) => Stolen::Item(item),
-            crossbeam_deque::Steal::Empty => Stolen::Empty,
-            crossbeam_deque::Steal::Retry => Stolen::Retry,
+            crossbeam_deque::Steal::Success(item) => Got::Item(item),
+            crossbeam_deque::Steal::Empty => Got::Empty,
+            crossbeam_deque::Steal::Retry => Got::Retry,
         }
+    }
+
+    /// A steal from its own queue, empty: the thread registers with the collector of
+    /// `crossbeam-epoch` there, an allocation that a frame kept would otherwise carry when the
+    /// warm-up frames are set to 0.
+    fn prime(own_thief: &Self::Thief) {
+        black_box(own_thief.steal().is_empty());
     }
 }
 
@@ -125,17 +129,21 @@ impl Form for FixedCapacity {
         owner.pop()
     }
 
-    fn steal(thief: &Self::Thief, own: &Self::Owner) -> Stolen {
+    fn steal(thief: &Self::Thief, own: &Self::Owner) -> Got {
         match thief.steal_and_pop(own, |_| 1) {
-            Ok((item, _)) => Stolen::Item(item),
-            Err(st3::StealError::Empty) => Stolen::Empty,
-            Err(st3::StealError::Busy) => Stolen::Retry,
+            Ok((item, _)) => Got::Item(item),
+            Err(st3::StealError::Empty) => Got::Empty,
+            Err(st3::StealError::Busy) => Got::Retry,
         }
     }
 }
 
 /// The forms, by name.
 const FORMS: [&str; 2] = [ChaseLev::NAME, FixedCapacity::NAME];
+
+/// The most tasks of a frame of C5: the capacity of a queue of fixed capacity is a power of two
+/// at most 2^31 in `st3` (read in its source), which panics past it; the bench's command declares the same most.
+const MOST_TASKS: u64 = 1 << 31;
 
 /// The ways C5 runs.
 const ONE_OWNER: &str = "one-owner";
@@ -169,6 +177,17 @@ enum Load {
     EveryOwner(u64),
 }
 
+impl Load {
+    /// The way C5 runs, none for C4.
+    fn way(self) -> Option<&'static str> {
+        match self {
+            Load::FewTasks(_) => None,
+            Load::OneOwner(_) => Some(ONE_OWNER),
+            Load::EveryOwner(_) => Some(EVERY_OWNER),
+        }
+    }
+}
+
 /// One series: a form, a load, a participant count.
 #[derive(Clone, Copy)]
 struct Series {
@@ -179,12 +198,14 @@ struct Series {
 
 impl Series {
     fn name(&self) -> String {
-        match self.load {
-            Load::FewTasks(b) => format!("C4 {} B={b} p={}", self.form, self.participants),
-            Load::OneOwner(_) => format!("C5 {} {ONE_OWNER} p={}", self.form, self.participants),
-            Load::EveryOwner(_) => {
-                format!("C5 {} {EVERY_OWNER} p={}", self.form, self.participants)
-            }
+        match (self.load, self.load.way()) {
+            (Load::FewTasks(b), _) => format!("C4 {} B={b} p={}", self.form, self.participants),
+            (_, way) => format!(
+                "C5 {} {} p={}",
+                self.form,
+                way.unwrap_or_default(),
+                self.participants
+            ),
         }
     }
 }
@@ -318,27 +339,37 @@ fn unpack(item: u64) -> (u32, u32) {
     ((item >> 32) as u32, item as u32)
 }
 
-/// One item stolen from another participant, each tried once from the next one on.
+/// A round of steals: every other participant tried once, from the next one on; `take` gets each
+/// item stolen and says whether the round stops there. Whether every queue was empty in the round
+/// (no item, no retry).
 fn steal_round<F: Form>(
     me: usize,
     thieves: &[F::Thief],
     own: &F::Owner,
     tally: &mut Tally,
-) -> Option<u64> {
+    take: &mut impl FnMut(u64) -> bool,
+) -> bool {
     let p = thieves.len();
+    let mut all_empty = true;
     for k in 1..p {
         let victim = &thieves[(me + k) % p];
         let start = tally.start();
         match F::steal(victim, own) {
-            Stolen::Item(item) => {
+            Got::Item(item) => {
                 tally.record(STEAL_SUCCESS, 1, start);
-                return Some(item);
+                all_empty = false;
+                if take(item) {
+                    return false;
+                }
             }
-            Stolen::Empty => tally.record(STEAL_EMPTY, 1, start),
-            Stolen::Retry => tally.record(STEAL_RETRY, 1, start),
+            Got::Empty => tally.record(STEAL_EMPTY, 1, start),
+            Got::Retry => {
+                tally.record(STEAL_RETRY, 1, start);
+                all_empty = false;
+            }
         }
     }
-    None
+    all_empty
 }
 
 /// What C4 needs to work a block.
@@ -412,7 +443,13 @@ fn few_tasks<F: Form>(
         if shared.done.load(Ordering::Acquire) >= total {
             return worked;
         }
-        current = steal_round::<F>(me, thieves, owner, tally);
+        // The first item stolen ends the round.
+        let mut stolen = None;
+        steal_round::<F>(me, thieves, owner, tally, &mut |item| {
+            stolen = Some(item);
+            true
+        });
+        current = stolen;
     }
 }
 
@@ -469,18 +506,18 @@ fn one_owner<F: Form>(
         let all_pushed = shared.pushers_done.load(Ordering::Acquire) == 1;
         let start = tally.start();
         match F::steal(victim, owner) {
-            Stolen::Item(task) => {
+            Got::Item(task) => {
                 tally.record(STEAL_SUCCESS, 1, start);
                 black_box(task);
                 taken += 1;
             }
-            Stolen::Empty => {
+            Got::Empty => {
                 tally.record(STEAL_EMPTY, 1, start);
                 if all_pushed {
                     return taken;
                 }
             }
-            Stolen::Retry => tally.record(STEAL_RETRY, 1, start),
+            Got::Retry => tally.record(STEAL_RETRY, 1, start),
         }
     }
 }
@@ -507,23 +544,12 @@ fn every_owner<F: Form>(
         // Read before the round: every share pushed then, and every queue empty in the round, is
         // every queue empty for good (no item moves from a queue to another here).
         let all_pushed = shared.pushers_done.load(Ordering::Acquire) == p;
-        let mut all_empty = true;
-        for k in 1..p {
-            let start = tally.start();
-            match F::steal(&thieves[(me + k) % p], owner) {
-                Stolen::Item(task) => {
-                    tally.record(STEAL_SUCCESS, 1, start);
-                    black_box(task);
-                    taken += 1;
-                    all_empty = false;
-                }
-                Stolen::Empty => tally.record(STEAL_EMPTY, 1, start),
-                Stolen::Retry => {
-                    tally.record(STEAL_RETRY, 1, start);
-                    all_empty = false;
-                }
-            }
-        }
+        // Every item stolen is taken, and the round goes on.
+        let all_empty = steal_round::<F>(me, thieves, owner, tally, &mut |task| {
+            black_box(task);
+            taken += 1;
+            false
+        });
         if all_pushed && all_empty {
             return taken;
         }
@@ -585,6 +611,7 @@ fn participant<F: Form>(me: usize, owner: F::Owner, common: &Common<'_, F>) -> D
         shared.finished.fetch_add(1, Ordering::AcqRel);
         took
     };
+    F::prime(&thieves[me]);
     ready.wait();
     if me == 0 {
         for index in 0..shape.warmup + shape.frames {
@@ -682,7 +709,8 @@ fn series<F: Form>(load: Load, p: usize, shape: Shape, input: &[f32]) -> Value {
         handles.into_iter().map(|h| h.join().ok()).collect()
     });
     let seconds = started.elapsed().as_secs_f64();
-    // A participant lost gave no pose back: `null`, a failure.
+    // A participant lost gave no pose back: `null`, a failure (in the probe's release build, which
+    // aborts on a panic, the whole process stops before: a test build can see one).
     let poses: Vec<Value> = finished
         .iter_mut()
         .map(|d| d.as_mut().map_or(Value::Null, |d| d.posed.take()))
@@ -747,14 +775,9 @@ fn series<F: Form>(load: Load, p: usize, shape: Shape, input: &[f32]) -> Value {
             described["load"] = json!("C4");
             described["blocks_per_participant"] = json!(blocks);
         }
-        Load::OneOwner(tasks) => {
+        Load::OneOwner(tasks) | Load::EveryOwner(tasks) => {
             described["load"] = json!("C5");
-            described["way"] = json!(ONE_OWNER);
-            described["tasks_per_frame"] = json!(tasks);
-        }
-        Load::EveryOwner(tasks) => {
-            described["load"] = json!("C5");
-            described["way"] = json!(EVERY_OWNER);
+            described["way"] = json!(load.way());
             described["tasks_per_frame"] = json!(tasks);
         }
     }
@@ -813,8 +836,8 @@ pub fn run(args: &mut Args) -> Result<Value, String> {
         }
         "C5" => {
             let tasks: u64 = args.value("tasks")?;
-            if tasks == 0 {
-                return Err("tasks must be positive".into());
+            if tasks == 0 || tasks > MOST_TASKS {
+                return Err(format!("tasks: from 1 to {MOST_TASKS}"));
             }
             vec![Load::OneOwner(tasks), Load::EveryOwner(tasks)]
         }
@@ -853,7 +876,7 @@ pub fn run(args: &mut Args) -> Result<Value, String> {
         "multiply_adds_per_element": shape.fmas,
         "order_seed": seed,
         "order": ran,
-        "timing": "the frames kept alternate: the first timed whole by participant 0 (frame_ns), the next timing its operations (C4: each push, pop and steal alone; C5: the run of the pushes and the run of the pops of each participant by one pair of reads, each steal alone); per operation, for each participant and each frame that timed it, the sum of its timings divided by its count (per_frame_mean_ns), and the same less the mean cost of the pairs of reads it carries (per_frame_mean_less_the_clock_ns, the mean measured in each thread before the start, interruptions left out); the counts of every frame kept",
+        "timing": "the frames kept alternate: the first timed whole by participant 0 (frame_ns), the next timing its operations (C4: each push, pop and steal alone; C5: the run of the pushes and the run of the pops of each participant by one pair of reads, each steal alone; a thief's run ends with the round that found every queue empty, which it counts); per operation, for each participant and each frame that timed it, the sum of its timings divided by its count (per_frame_mean_ns), and the same less the mean cost of the pairs of reads it carries (per_frame_mean_less_the_clock_ns, the mean measured in each thread before the start, interruptions left out); the counts of every frame kept",
         "series": results,
     }))
 }

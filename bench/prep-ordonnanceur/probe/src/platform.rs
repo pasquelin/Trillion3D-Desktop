@@ -89,6 +89,19 @@ pub fn pose(class: Class) -> Value {
     }
 }
 
+/// Poses `class` on the calling thread, the call to the system alone timed: its nanoseconds, and
+/// whether it failed as [`pose_failed`] says (an error, or less granted than asked). Nothing is
+/// built around the call while it is timed.
+pub fn pose_timed(class: Class) -> (u64, bool) {
+    let Some(level) = class.level() else {
+        return (0, false);
+    };
+    let start = std::time::Instant::now();
+    let posed = gdt_cpus::set_thread_priority(level);
+    let took = crate::stats::to_u64(start.elapsed().as_nanos());
+    (took, posed.map_or(true, |applied| applied.degraded()))
+}
+
 /// Whether a pose of [`pose`] failed: `gdt-cpus` gave an error, or granted less than the class
 /// asked (`degraded`). A pose that never came back (`null`, a thread that panicked, which only a
 /// build that unwinds lets the others see: the probe's release build aborts the whole process)

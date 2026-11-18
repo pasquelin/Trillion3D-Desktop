@@ -134,11 +134,11 @@ pub fn run(args: &mut Args) -> Result<Value, String> {
             }
             Series::C3(p) => c3.push(array_queue(p, consumers)),
             Series::C3Fitting(p, c) => {
+                // Its producers and consumers are those of its run.
                 c3_fitting = json!({
                     "processors": processors,
-                    "producers": p,
-                    "consumers": c,
-                    "reading": "producers and consumers together no more than the processors given to the process, in the proportion of the most producers and the consumers asked",
+                    "fits": p + c <= processors,
+                    "reading": "producers and consumers together no more than the processors given to the process, in the proportion of the most producers and the consumers asked (rounded to the nearest), at least one of each: on one processor the series does not fit (fits false) and no rule reads it",
                     "run": array_queue(p, c),
                 });
             }
@@ -180,13 +180,15 @@ impl Series {
     }
 }
 
-/// The producers and consumers of the fitting series of C3 on `processors`: together no more
-/// than the processors, at least one each, the consumers in the proportion of `consumers` to
-/// `producers` plus `consumers` (rounded down), the producers the rest.
+/// The producers and consumers of the fitting series of C3 on `processors`: together the
+/// processors, the consumers in the proportion of `consumers` to `producers` plus `consumers`
+/// (rounded to the nearest), the producers the rest, at least one of each (on one processor, one
+/// of each: more than the processors, which the result says).
 fn fitting_threads(processors: usize, producers: usize, consumers: usize) -> (usize, usize) {
     let total = processors.max(2);
-    let fitting_consumers =
-        (total * consumers / (producers + consumers).max(1)).clamp(1, total - 1);
+    let asked = (producers + consumers).max(1);
+    let nearest = (total * consumers + asked / 2) / asked;
+    let fitting_consumers = nearest.clamp(1, total - 1);
     (total - fitting_consumers, fitting_consumers)
 }
 
@@ -445,8 +447,8 @@ fn wait_for(gate: &AtomicBool) {
     }
 }
 
-/// What a consumer got from a shared queue.
-enum Got {
+/// What a consumer got from a shared queue, or a thief from a work-stealing one (C4, C5).
+pub enum Got {
     Item(u64),
     Empty,
     Retry,
@@ -778,11 +780,15 @@ mod tests {
 
     #[test]
     fn the_fitting_series_of_c3_holds_in_the_processors() {
-        // 12 processors, 12 producers and 8 consumers asked: 4 consumers, 8 producers.
-        assert_eq!(fitting_threads(12, 12, 8), (8, 4));
-        assert_eq!(fitting_threads(4, 12, 8), (3, 1));
-        assert_eq!(fitting_threads(64, 12, 8), (39, 25));
-        // One processor: one of each, the least a queue shared needs.
+        // 12 processors, 12 producers and 8 consumers asked: 4.8 consumers, 5 to the nearest.
+        assert_eq!(fitting_threads(12, 12, 8), (7, 5));
+        assert_eq!(fitting_threads(4, 12, 8), (2, 2));
+        assert_eq!(fitting_threads(64, 12, 8), (38, 26));
+        for processors in 2..=256 {
+            let (p, c) = fitting_threads(processors, 12, 8);
+            assert!(p >= 1 && c >= 1 && p + c == processors, "{processors}");
+        }
+        // One processor: one of each, the least a queue shared needs, more than the processors.
         assert_eq!(fitting_threads(1, 12, 8), (1, 1));
     }
 

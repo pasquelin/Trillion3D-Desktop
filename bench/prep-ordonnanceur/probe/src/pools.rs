@@ -896,7 +896,7 @@ fn candidate(
                         classes = read_classes(|| {
                             bevy_frame(&pool, Load::D1, &mut data, shape, Watch::Classes);
                         });
-                        for &load in loads {
+                        for load in loads.iter().copied().filter(runs) {
                             results.push(frames(load, shape, ramp_target, &mut |watch| {
                                 bevy_frame(&pool, load, &mut data, shape, watch);
                             }));
@@ -943,7 +943,7 @@ fn candidate(
                         classes = read_classes(|| {
                             chili_frame(&mut s, Load::D1, &mut data, shape, Watch::Classes);
                         });
-                        for &load in loads {
+                        for load in loads.iter().copied().filter(runs) {
                             results.push(frames(load, shape, ramp_target, &mut |watch| {
                                 chili_frame(&mut s, load, &mut data, shape, watch);
                             }));
@@ -1047,7 +1047,7 @@ pub fn run(args: &mut Args) -> Result<Value, String> {
         "pause_between_frames_ms_d4": to_u64(shape.pause.as_millis()),
         "frames": shape.frames,
         "warmup_frames": shape.warmup,
-        "settle_ms_rayon_core": to_u64(shape.settle.as_millis()),
+        "settle_ms": to_u64(shape.settle.as_millis()),
         "settled_candidates": SETTLED,
         "chili_heartbeat_interval_us": to_u64(heartbeat.as_micros()),
         "forte_most_members": FORTE_MOST_MEMBERS,

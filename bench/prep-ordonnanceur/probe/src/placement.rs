@@ -30,7 +30,7 @@
 use crate::args::Args;
 use crate::order;
 use crate::platform::{self, Class};
-use crate::stats::{quantile, summary, to_u64};
+use crate::stats::{clock_step, quantile, summary, to_u64};
 use crate::throttle;
 use serde_json::{Value, json};
 use std::hint::black_box;
@@ -225,11 +225,14 @@ pub fn run(args: &mut Args) -> Result<Value, String> {
     let pause = Duration::from_millis(args.value("pause-ms")?);
     let service_series = ServiceSeries::read(args)?;
     let probe_settings = throttle::Settings::read(args)?;
+    let probe_given = throttle::given(args)?;
     let calibrate = args.flag("calibrate")?;
     let calibration_ms: u64 = args.value("calibration-ms")?;
     let least_separation: f64 = args.value("least-separation")?;
     let saturation_threads: usize = args.value("saturation-threads")?;
     let seed: u64 = args.value("seed")?;
+    // The step of the clock, read once: a gap of speed under what it lets one read is no gap.
+    let clock_step = clock_step();
     let given = match args.optional_list::<f64>("references")?.as_deref() {
         None => None,
         Some(&[performance, efficiency]) => Some(References {
@@ -393,7 +396,7 @@ pub fn run(args: &mut Args) -> Result<Value, String> {
                 ),
             ];
             std::thread::sleep(pause);
-            let group = run_paced(&groups, Some(series.imaging), shape);
+            let (group, conductor_failures) = run_paced(&groups, Some(series.imaging), shape);
             let mut run = describe(
                 &format!("service-{name}"),
                 frame_threads + service_threads,
@@ -402,6 +405,9 @@ pub fn run(args: &mut Args) -> Result<Value, String> {
                 &shape,
             );
             run["service_series"] = json!(name);
+            run["conductor_pose_failures"] = json!(conductor_failures);
+            run["pose_failures"] =
+                json!(run["pose_failures"].as_u64().unwrap_or(0) + conductor_failures as u64);
             service_order.push(name);
             runs.push(run);
         }
@@ -410,6 +416,8 @@ pub fn run(args: &mut Args) -> Result<Value, String> {
         throttle::play(
             &s,
             references.first().map(|r| (r.performance, r.efficiency)),
+            probe_given.as_ref(),
+            &[throttle::Phase::AsIs],
         )
     });
     Ok(json!({
@@ -421,6 +429,7 @@ pub fn run(args: &mut Args) -> Result<Value, String> {
             "reading": "a conductor thread raises the atomic flag « an image computes » at the start of each period and lowers it after imaging_us; the frame threads compute while it is up and sleep until the next image otherwise; the service threads spin all the time, each slice a task taken: economy in the utility class, idle in the background class, idle-while-imaging posing at each take the background class if an image computes and the utility class otherwise, only when its class must change (each switch timed, class_switch_cost_ns, and counted, class_switches_per_second; a failed one a failed pose)",
         })),
         "speed_probe": speed_probe,
+        "clock_step": clock_step,
         "calibrations": calibrations,
         "calibration": calibration,
         "kernel_used": shape.kernel.name(),
@@ -576,13 +585,18 @@ fn run_group(groups: &[(&'static str, Class, usize)], shape: Shape) -> Vec<Threa
         .iter()
         .map(|&(role, class, n)| (role, class, n, Pace::Free))
         .collect();
-    run_paced(&free, None, shape)
+    run_paced(&free, None, shape).0
 }
 
 /// [`run_group`], each part at its pace; with `imaging`, a conductor thread raises the flag « an
 /// image computes » at the start of each period and lowers it after its busy part, until every
-/// thread of the group is done.
-fn run_paced(groups: Groups<'_>, imaging: Option<Imaging>, shape: Shape) -> Vec<ThreadRun> {
+/// thread of the group is done. Every thread, and the conductor's failed pose (0 or 1; a
+/// conductor lost counts as one).
+fn run_paced(
+    groups: Groups<'_>,
+    imaging: Option<Imaging>,
+    shape: Shape,
+) -> (Vec<ThreadRun>, usize) {
     let total: usize = groups.iter().map(|(_, _, n, _)| n).sum();
     let barrier = Barrier::new(total);
     let image_in_flight = AtomicBool::new(false);
@@ -593,13 +607,21 @@ fn run_paced(groups: Groups<'_>, imaging: Option<Imaging>, shape: Shape) -> Vec<
         image_in_flight: &image_in_flight,
     };
     std::thread::scope(|scope| {
-        if let Some(pace) = imaging {
+        let conductor = imaging.map(|pace| {
             let (flag, stop) = (&image_in_flight, &stop);
             scope.spawn(move || {
-                let _posed = platform::pose(Class::Interactive);
+                let posed = platform::pose(Class::Interactive);
                 let mut start = paced.origin;
                 while !stop.load(Ordering::Acquire) {
                     std::thread::sleep(start.saturating_duration_since(Instant::now()));
+                    // Late by a period or more (taken off its core): the images missed are
+                    // skipped, none of them of no length.
+                    let late = Instant::now().saturating_duration_since(start);
+                    if late >= pace.period {
+                        let missed = late.as_nanos() / pace.period.as_nanos().max(1);
+                        start += pace.period * u32::try_from(missed).unwrap_or(u32::MAX);
+                        continue;
+                    }
                     flag.store(true, Ordering::Release);
                     std::thread::sleep(
                         (start + pace.busy).saturating_duration_since(Instant::now()),
@@ -607,8 +629,9 @@ fn run_paced(groups: Groups<'_>, imaging: Option<Imaging>, shape: Shape) -> Vec<
                     flag.store(false, Ordering::Release);
                     start += pace.period;
                 }
-            });
-        }
+                platform::pose_failed(&posed)
+            })
+        });
         let handles: Vec<_> = groups
             .iter()
             .flat_map(|&(role, class, n, pace)| std::iter::repeat_n((role, class, pace), n))
@@ -619,7 +642,8 @@ fn run_paced(groups: Groups<'_>, imaging: Option<Imaging>, shape: Shape) -> Vec<
             .collect();
         let threads = handles.into_iter().filter_map(|h| h.join().ok()).collect();
         stop.store(true, Ordering::Release);
-        threads
+        let conductor_failed = conductor.is_some_and(|c| c.join().unwrap_or(true));
+        (threads, usize::from(conductor_failed))
     })
 }
 
@@ -662,14 +686,13 @@ fn before_slice(pace: Pace, paced: Paced<'_>, switching: &mut Switching, timing:
                 Class::Utility
             };
             if wanted != switching.current {
-                let start = Instant::now();
-                let posed = platform::pose(wanted);
-                let took = to_u64(start.elapsed().as_nanos()) as f64;
-                switching.failures += usize::from(platform::pose_failed(&posed));
+                // The call to the system alone is timed; nothing is built around it.
+                let (took, failed) = platform::pose_timed(wanted);
+                switching.failures += usize::from(failed);
                 switching.current = wanted;
                 if timing {
                     switching.switches += 1;
-                    switching.costs_ns.push(took);
+                    switching.costs_ns.push(took as f64);
                 }
             }
             true
@@ -691,10 +714,14 @@ fn spin_thread(
     let capacity = (shape.measure.as_nanos() / shape.slice.as_nanos()) as usize + 2;
     let mut slices = Vec::with_capacity(capacity);
     let mut work = Work::new();
-    // At most two switches a period of the measure, and two more.
-    let switch_room = paced.imaging.map_or(0, |i| {
-        (shape.measure.as_nanos() / i.period.as_nanos().max(1)) as usize * 2 + 2
-    });
+    // A switching service thread: at most two switches a period of the measure, and two more;
+    // no other thread switches.
+    let switch_room = match (pace, paced.imaging) {
+        (Pace::Service { switching: true }, Some(i)) => {
+            (shape.measure.as_nanos() / i.period.as_nanos().max(1)) as usize * 2 + 2
+        }
+        _ => 0,
+    };
     let mut switching = Switching {
         current: class,
         switches: 0,
@@ -748,33 +775,28 @@ impl Work {
     }
 }
 
-/// `iterations` iterations of `kernel`, carried in `work`.
-fn compute(kernel: Kernel, work: &mut Work, iterations: u64) {
-    match kernel {
-        Kernel::Chain => {
-            let value = chain(work.chain, work.multiplier, work.addend, iterations);
-            work.chain = black_box(value);
-        }
-        Kernel::Throughput => {
-            // Single precision, as the vector units take four at a time.
-            let (m, a) = (work.multiplier as f32, work.addend as f32);
-            let mut lanes = work.lanes;
-            for _ in 0..iterations {
-                for lane in &mut lanes {
-                    *lane = lane.mul_add(m, a);
-                }
-            }
-            work.lanes = black_box(lanes);
-        }
-    }
-}
-
 /// One slice: iterations of the kernel, and the wall nanoseconds it took.
 fn slice(shape: &Shape, work: &mut Work) -> (u64, u64) {
     let start = Instant::now();
     let mut iterations = 0;
     loop {
-        compute(shape.kernel, work, shape.chunk);
+        match shape.kernel {
+            Kernel::Chain => {
+                let value = chain(work.chain, work.multiplier, work.addend, shape.chunk);
+                work.chain = black_box(value);
+            }
+            Kernel::Throughput => {
+                // Single precision, as the vector units take four at a time.
+                let (m, a) = (work.multiplier as f32, work.addend as f32);
+                let mut lanes = work.lanes;
+                for _ in 0..shape.chunk {
+                    for lane in &mut lanes {
+                        *lane = lane.mul_add(m, a);
+                    }
+                }
+                work.lanes = black_box(lanes);
+            }
+        }
         iterations += shape.chunk;
         let elapsed = start.elapsed();
         if elapsed >= shape.slice {
