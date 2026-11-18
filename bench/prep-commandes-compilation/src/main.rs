@@ -786,7 +786,8 @@ fn warm_of<'a>(warm: &'a [(String, Vec<Trial>)], leaf: &str) -> &'a [Trial] {
 }
 
 /// A leaf's trials: each build's seconds and packages, and their statistics; the executable's
-/// size at each trial, and whether it was the same at every one.
+/// size at each measured trial and at each warm-up trial, and whether it was the same at every
+/// one, the warm-up included.
 fn leaf_json(leaf: &str, trials: &[Trial], warm: &[Trial]) -> Value {
     let (c, i, n, r) = (
         seconds(trials, cold),
@@ -794,7 +795,7 @@ fn leaf_json(leaf: &str, trials: &[Trial], warm: &[Trial]) -> Value {
         seconds(trials, no_change),
         seconds(trials, release_cold),
     );
-    let sizes = sizes(trials);
+    let measured_sizes = sizes(trials);
     json!({
         "leaf": leaf,
         "dev": {
@@ -811,7 +812,8 @@ fn leaf_json(leaf: &str, trials: &[Trial], warm: &[Trial]) -> Value {
             "cold_seconds": r,
             "cold": stats(&r),
             "packages_compiled_cold": trials.iter().filter_map(|t| t.release.map(|r| r.0.compiled)).collect::<Vec<_>>(),
-            "executable_bytes": sizes,
+            "executable_bytes": measured_sizes,
+            "warmup_executable_bytes": sizes(warm),
             "executable_bytes_same_every_trial": one_size(trials, warm).is_some(),
         })},
     })
@@ -934,7 +936,8 @@ fn schemars_rule(measured: &[(String, Vec<Trial>)], min_trials: u64) -> Value {
     })
 }
 
-/// (c) The host-side forms: executable size (read only when every trial weighed it the same),
+/// (c) The host-side forms: executable size (read only when every trial weighed it the same,
+/// the warm-up included; the sizes of the measured trials and of the warm-up beside it),
 /// its gap to the witness, release and dev cold builds, side by side; the lightest first by
 /// size, then by cold build, as the common rule reads them.
 fn host_forms(measured: &[(String, Vec<Trial>)], warm: &[(String, Vec<Trial>)]) -> Value {
@@ -953,6 +956,7 @@ fn host_forms(measured: &[(String, Vec<Trial>)], warm: &[(String, Vec<Trial>)]) 
                 "leaf": format!("leaf-{leaf}"),
                 "executable_bytes": size,
                 "executable_bytes_by_trial": sizes(trials),
+                "warmup_executable_bytes_by_trial": sizes(warm_of(warm, leaf)),
                 "over_witness_bytes": size.zip(witness).map(|(s, w)| s as i64 - w as i64),
                 "release_cold_seconds_p50": median(trials, release_cold),
                 "dev_cold_seconds_p50": median(trials, cold),
@@ -971,7 +975,7 @@ fn host_forms(measured: &[(String, Vec<Trial>)], warm: &[(String, Vec<Trial>)]) 
         ka.0.cmp(&kb.0).then(ka.1.total_cmp(&kb.1))
     });
     json!({
-        "rule": "published; the common rule reads them to part two forms that both hold the latency budgets: the lighter in executable size, then in cold build; a size that differs from one trial to another is null",
+        "rule": "published; the common rule reads them to part two forms that both hold the latency budgets: the lighter in executable size, then in cold build; a size that differs from one trial to another, the warm-up included, is null (the sizes of the measured trials and of the warm-up are published beside it)",
         "witness_executable_bytes": witness,
         "lightest_first": forms,
     })
@@ -1336,6 +1340,21 @@ mod tests {
         assert_eq!(read(&same)["executable_bytes"], 300);
         assert_eq!(read(&same)["over_witness_bytes"], 200);
         assert_eq!(read(&moved)["executable_bytes"], Value::Null);
+        // The sizes that made it null are published beside it, the warm-up's apart.
+        assert_eq!(read(&moved)["executable_bytes_by_trial"], json!([300, 300]));
+        assert_eq!(
+            read(&moved)["warmup_executable_bytes_by_trial"],
+            json!([301])
+        );
+        assert!(
+            host_forms(&measured, &moved)["rule"]
+                .as_str()
+                .is_some_and(|r| r.contains("the warm-up included"))
+        );
+        assert_eq!(
+            leaf_json("h-a", &measured[1].1, warm_of(&moved, "h-a"))["release"]["warmup_executable_bytes"],
+            json!([301])
+        );
         let h_a = &measured[1].1;
         assert_eq!(
             leaf_json("h-a", h_a, warm_of(&moved, "h-a"))["release"]["executable_bytes_same_every_trial"],

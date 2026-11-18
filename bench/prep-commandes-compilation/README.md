@@ -107,7 +107,7 @@ Ce que le résultat en écrit (`result.rules`) :
   confirmer par l'auteur de la demande** : la demande compare B − A au seuil ; le banc lit
   DEC-103 comme s'appliquant aussi à ce seuil (un écart dans le bruit ne justifie rien) ;
 - `c_host_forms` : la taille du témoin, et pour A, B, C la taille (lue seulement si elle est la
-  même à chaque essai, l'échauffement compris ; les tailles de chaque essai mesuré à côté), l'écart au témoin, les médianes des
+  même à chaque essai, l'échauffement compris ; à côté, les tailles de chaque essai mesuré, `executable_bytes_by_trial`, et de l'échauffement, `warmup_executable_bytes_by_trial`), l'écart au témoin, les médianes des
   builds `release` et `dev` à froid et de l'incrémental, rangées de la plus légère à la plus
   lourde (taille, puis build à froid) ;
 - (b) et (d) : les feuilles `leaf-c` et `leaf-d-*` dans `result.leaves`.
@@ -136,7 +136,7 @@ comme un build du moteur. Les variables qui changeraient un build (`RUSTFLAGS`,
 | `leaves[].dev.cold`, `incremental`, `no_change` | s | durée murale de `cargo build`, statistiques sur les essais (`p50` : médiane) ; les valeurs de chaque essai à côté (`*_seconds`) |
 | `leaves[].dev.packages_compiled_*` | nombre | paquets que Cargo dit compiler, par essai |
 | `leaves[].release.cold` | s | build `release` à froid, mêmes statistiques |
-| `leaves[].release.executable_bytes` | octets | taille de l'exécutable, par essai mesuré ; `executable_bytes_same_every_trial` : la même à chaque essai, l'échauffement compris |
+| `leaves[].release.executable_bytes` | octets | taille de l'exécutable, par essai mesuré ; `warmup_executable_bytes` : par essai d'échauffement ; `executable_bytes_same_every_trial` : la même à chaque essai, l'échauffement compris |
 | `warmup_leaves[]` | s, octets | l'échauffement, à part : les secondes de chaque build (`dev.cold_seconds`, `incremental_seconds`, `no_change_seconds`, `release.cold_seconds`) et la taille de l'exécutable, par essai d'échauffement, sans statistique ; aucune règle ne les lit |
 
 ## Format du résultat
