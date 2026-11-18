@@ -363,10 +363,10 @@ pub enum Mode {
     /// `Active`, in a process started with the purge delay of mimalloc at zero (the command
     /// gives the variable to this process alone): nothing more is done in it.
     PurgeZero,
-    /// `Active`, and `after` the release, one block of `bytes` is allocated, written once, and
-    /// freed: far above the size classes of mimalloc, it takes and gives back pages of its own,
-    /// so that a purge whose delay has passed can start.
-    Nudge { bytes: usize, after: Duration },
+    /// `Active`, and `after_ms` after the release, one block of `bytes` is allocated, written
+    /// once, and freed: far above the size classes of mimalloc, it takes and gives back pages of
+    /// its own, so that a purge whose delay has passed can start.
+    Nudge { bytes: usize, after_ms: u64 },
 }
 
 /// The names of the modes of A5, as the command gives them.
@@ -417,7 +417,7 @@ impl Release {
             PURGE_ZERO => Mode::PurgeZero,
             NUDGE => Mode::Nudge {
                 bytes: p.size("a5_nudge_bytes")?.max(1),
-                after: p.millis("a5_nudge_delay_ms")?,
+                after_ms: p.whole("a5_nudge_delay_ms")?,
             },
             other => return Err(format!("a5_mode: unknown '{other}'")),
         };
@@ -446,11 +446,10 @@ impl Release {
     /// `nudge`.
     fn params(&self) -> Value {
         match self.mode {
-            Mode::Nudge { bytes, after } => json!({
+            Mode::Nudge { bytes, after_ms } => json!({
                 "mode": NUDGE,
                 "nudge_bytes": bytes,
-                // Read as a whole number of ms (`Release::read`): it fits, without a cast.
-                "nudge_delay_ms": u64::try_from(after.as_millis()).ok(),
+                "nudge_delay_ms": after_ms,
             }),
             mode => json!({ "mode": mode.name() }),
         }
@@ -507,7 +506,9 @@ pub fn a5(r: &Release) -> Record {
     let freed_at = Instant::now();
     // The nudge still to make: its size and when it is due.
     let mut pending = match r.mode {
-        Mode::Nudge { bytes, after } => Some((bytes, freed_at + after)),
+        Mode::Nudge { bytes, after_ms } => {
+            Some((bytes, freed_at + Duration::from_millis(after_ms)))
+        }
         Mode::Idle | Mode::Active | Mode::PurgeZero => None,
     };
     let mut nudged: Option<(Duration, Duration)> = None;
