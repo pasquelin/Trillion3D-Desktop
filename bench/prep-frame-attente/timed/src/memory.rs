@@ -214,7 +214,9 @@ struct Pace {
 /// fewer passes, so samples shorter than their time: the first batch holds the cold first pass
 /// (caches, pages, branch history), and a batch on a loaded machine may hold a stop (a
 /// preempted thread). The fastest of the last batches leaves both out unless every batch
-/// compared holds them, wherever the stop falls among them.
+/// compared holds them, wherever the stop falls among them. A third cause, a load through the
+/// whole warm-up, or a CPU still ramping its frequency, slows every batch compared and is not
+/// left out.
 ///
 /// `least_batch` is tied to the clock, not to the warm-up: a short batch is read to the tick of
 /// the clock, and may read 0 ns, a pace of nothing and samples of hours. When none of the last

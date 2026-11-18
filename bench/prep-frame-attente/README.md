@@ -331,12 +331,13 @@ ramène le temps à 152 octets.
   la première passe, froide (caches, pages, prédiction des branchements), qui est dans le
   premier lot ; sur une machine chargée, un thread préempté pendant un lot ; et, pour tous
   les derniers lots à la fois, une machine chargée tout l'échauffement ou un processeur qui
-  monte encore en fréquence pendant celui-ci. Seule la troisième échappe au choix du plus
-  rapide (plus bas). Les lots doublent : les trois derniers portent les sept huitièmes des
-  passes de l'échauffement, sans la passe froide dès qu'il y a quatre lots ; un lot ralenti
-  par une préemption est battu par les deux autres. Parmi les lots comparés, le plus rapide donne les échantillons
-  les plus longs ; il ne les raccourcit que si tous ont été ralentis, et un échantillon plus
-  long ne fausse pas le temps par passe. Un lot n'est comparé que s'il a duré au moins
+  monte encore en fréquence pendant celui-ci. La troisième échappe toujours au choix du plus
+  rapide ; les deux autres seulement dans les cas dits plus bas. Les lots doublent : les
+  trois derniers portent les sept huitièmes des passes de l'échauffement, sans la passe
+  froide dès qu'il y a quatre lots ; un lot ralenti par une préemption est battu par les
+  deux autres. Parmi les lots comparés, le plus rapide donne les échantillons les plus longs
+  ; il ne les raccourcit que si tous ont été ralentis, et un échantillon plus long ne fausse
+  pas le temps par passe. Un lot n'est comparé que s'il a duré au moins
   `T3DD_PREP_FRAME_D_LEAST_BATCH_US` (10 µs). Cette durée tient à l'horloge, pas à
   l'échauffement : un lot plus court est chronométré au pas de l'horloge près, et peut se
   lire à 0 ns, un rythme nul qui donnerait des milliards de passes par échantillon ; à 10
@@ -344,20 +345,21 @@ ramène le temps à 152 octets.
   référence : son compteur de temps bat à 24 MHz (`sysctl hw.tbfrequency` : 24 000 000),
   soit 41,67 ns par pas, et l'essai à blanc de `4223a60` (plus bas) a relevé `clock_tick_ns`
   à 41 ns. Une durée tirée de l'échauffement, elle, écarterait les lots normaux et garderait
-  le seul lot ralenti quand l'arrêt tombe dans l'un des derniers lots (par défaut, à 1 µs par passe, un
-  arrêt de 90 ms dans le lot de 4 096 passes : derniers lots de 2, 94 et 8 ms). Ici, où que
-  tombe l'arrêt parmi les derniers lots, le plus rapide des autres l'emporte. Si aucun des
-  derniers lots ne dure 10 µs, le rythme est le plus rapide de ceux qui ont duré plus que
-  zéro, jamais la moyenne de tout l'échauffement, qui contiendrait justement l'arrêt ou la
-  passe froide ; ce repli n'est pas silencieux : chaque série publie, un par tour, la durée
-  du lot qui a fixé le rythme (`pace_batch_ns`) et s'il venait du repli
-  (`pace_under_least_batch`). Le dernier lot dure toujours plus que zéro (c'est lui qui
-  finit l'échauffement) : il y en a toujours un. Si une seule passe dure plus que
-  l'échauffement, c'est le seul lot. La durée d'un échantillon se lit `passes_per_sample` ×
-  `ns_per_pass`, publiés pour chaque série : elle reste plus courte que visé si les derniers
-  lots ont tous été ralentis (la troisième cause, plus haut). Rien n'est ajouté au code
-  chronométré (aucune lecture d'horloge par passe). L'ordre des (passe, threads) est mélangé à chaque tour. Médiane,
-  quartiles, écart interquartile.
+  le seul lot ralenti quand l'arrêt tombe dans l'un des derniers lots (par défaut, à 1 µs
+  par passe, un arrêt de 90 ms dans le lot de 4 096 passes : derniers lots de 2, 94 et 8
+  ms). Ici, où que tombe l'arrêt parmi les derniers lots, le plus rapide des autres
+  l'emporte. Si aucun des derniers lots ne dure 10 µs, le rythme est le plus rapide de ceux
+  qui ont duré plus que zéro, jamais la moyenne de tout l'échauffement, qui contiendrait
+  justement l'arrêt ou la passe froide ; ce repli n'est pas silencieux : chaque série
+  publie, un par tour, la durée du lot qui a fixé le rythme (`pace_batch_ns`) et s'il venait
+  du repli (`pace_under_least_batch`). Le dernier lot dure toujours plus que zéro (c'est lui
+  qui finit l'échauffement) : il y en a toujours un. Si une seule passe dure plus que
+  l'échauffement, c'est le seul lot. La durée d'un échantillon se lit `passes_per_sample`,
+  publié un par tour dans la série, × le `ns_per_pass` de chaque échantillon, dans le
+  dossier brut (la série n'en publie que le résumé) : elle reste plus courte que visé si les
+  derniers lots ont tous été ralentis (la troisième cause, plus haut). Rien n'est ajouté au
+  code chronométré (aucune lecture d'horloge par passe). L'ordre des (passe, threads) est
+  mélangé à chaque tour. Médiane, quartiles, écart interquartile.
 - **Règle « dans le bruit »** (DEC-103) : un écart entre deux médianes ne se lit que s'il
   dépasse deux fois le plus grand des deux écarts interquartiles. Elle sert à la dérive d'une
   grille (premier dixième contre dernier dixième des échéances : `no accumulation` sinon
@@ -634,12 +636,13 @@ donneront.
 - **C** : 6 périodes × (2 + 60 s + la lecture des conditions) : **environ 6,5 min**.
 - **D** : 2 passes × 12 nombres de threads × 4 tailles, soit 96 séries de 3 tours
   (`result.d.result.series` en porte 96, plus 8 entrées de synthèse, `fastest_threads`, une
-  par passe et par taille), soit 288 échauffements, chacun suivi de 7 échantillons visant
-  20 ms. À rythme régulier, entre 288 × (0,1 s + 7 × 20 ms), **environ 1,2 min**, et 288 ×
-  (0,2 s + 7 × 20 ms), **environ 1,6 min** : le dernier lot de l'échauffement dure à peu près autant que tous les précédents,
-  donc l'échauffement reste sous le double de `T3DD_PREP_FRAME_D_WARMUP_MS`. Plus le tirage
-  des données. Sous charge, pas de borne haute : un échantillon dure plus que visé quand il
-  tourne plus lentement que le plus rapide des lots comparés.
+  par passe et par taille), soit 288 échauffements, chacun suivi de 7 échantillons visant 20
+  ms. À rythme régulier, entre 288 × (0,1 s + 7 × 20 ms), **environ 1,2 min**, et 288 × (0,2
+  s + 7 × 20 ms), **environ 1,6 min** : le dernier lot de l'échauffement dure à peu près
+  autant que tous les précédents, donc l'échauffement reste sous le double de
+  `T3DD_PREP_FRAME_D_WARMUP_MS`. Plus le tirage des données. Sous charge, pas de borne haute
+  : un échantillon dure plus que visé quand il tourne plus lentement que le plus rapide des
+  lots comparés.
 - Avant : le build (quelques dizaines de secondes, LTO complète), la pause de 60 s et
   l'attente réglée.
 
@@ -650,19 +653,20 @@ fiche de la demande fixe 60 s.
 ## Pièges connus
 
 - **La latitude des minuteries.** Ces observations viennent d'essais à blanc sur un code
-  antérieur à celui-ci ; elles tiennent au système (les minuteries de macOS), pas au code du
-  banc. À chaque essai à blanc, lancé depuis la session d'un agent sur une machine occupée
-  (pas des mesures, aucun chiffre publié), le retard au réveil de W1
-  et celui de W2 a semblé, au repos, suivre l'échéance en médiane, comme une part à peu près
-  fixe de celle-ci. Un plafond aussi régulier, le même pour `park_timeout` (W1) et
-  `nanosleep` (W2), ressemblerait à une latitude que le système laisse aux minuteries d'un
-  processus selon sa classe (regroupement des réveils) : c'est **une hypothèse**, non
-  vérifiée, et non un défaut de `park_timeout`. W3 n'y changerait rien tant que sa marge est
-  plus petite que cette latitude. Cela dirait que **la façon de lancer le banc compte** :
-  depuis le Terminal, au premier plan. Le banc ne pose aucune classe (la demande l'exclut ;
-  voir « Protocole ») ; Q-W2 dit déjà quoi faire si le retard reste trop grand.
-  `taskpolicy -l 0 -t 0` (niveaux de latence et de débit) n'a rien changé à un premier essai
-  (commit non relevé ; aucun de ses chiffres n'est gardé).
+  antérieur à celui-ci ; elles semblent tenir au système (les minuteries de macOS) plutôt
+  qu'au code du banc (hypothèse non vérifiée, plus bas). L'essai à blanc de `4223a60`, à 20
+  attentes par série, ne permet pas de les revoir. À chaque essai à blanc, lancé depuis la
+  session d'un agent sur une machine occupée (pas des mesures, aucun chiffre publié), le
+  retard au réveil de W1 et celui de W2 a semblé, au repos, suivre l'échéance en médiane,
+  comme une part à peu près fixe de celle-ci. Un plafond aussi régulier, le même pour
+  `park_timeout` (W1) et `nanosleep` (W2), ressemblerait à une latitude que le système
+  laisse aux minuteries d'un processus selon sa classe (regroupement des réveils) : c'est
+  **une hypothèse**, non vérifiée, et non un défaut de `park_timeout`. W3 n'y changerait
+  rien tant que sa marge est plus petite que cette latitude. Cela dirait que **la façon de
+  lancer le banc compte** : depuis le Terminal, au premier plan. Le banc ne pose aucune
+  classe (la demande l'exclut ; voir « Protocole ») ; Q-W2 dit déjà quoi faire si le retard
+  reste trop grand. `taskpolicy -l 0 -t 0` (niveaux de latence et de débit) n'a rien changé
+  à un premier essai (commit non relevé ; aucun de ses chiffres n'est gardé).
 - La machine qui travaille à côté (DEC-103), plus sensible ici qu'ailleurs (voir plus haut).
 - La limitation thermique : trois heures, dont plus d'une heure sous 8 à 12 threads de calcul ;
   la pression thermique est relevée avant, après chaque lancement et après.
@@ -710,8 +714,8 @@ corrections de l'audit portaient sur un code remplacé depuis ; leurs observatio
 plus.
 
 Le 2026-11-18 à 12 h 44 (UTC), sur le commit `4223a60` : l'essai porte sur ce commit ; les
-commits suivants ne changent que cette fiche, des commentaires et des noms, sans effet sur
-ce qui tourne. En Rust 1.100.0, depuis la racine, avec une sortie hors de l'arbre :
+commits suivants ne changent que cette fiche et des commentaires, sans effet sur ce qui
+tourne. En Rust 1.100.0, depuis la racine, avec une sortie hors de l'arbre :
 
 ```text
 T3DD_PREP_FRAME_A_DEADLINES_NS=1000000,8333333 T3DD_PREP_FRAME_A_WAITS=20 \
@@ -725,6 +729,10 @@ T3DD_PREP_FRAME_D_SAMPLES=3 T3DD_PREP_FRAME_D_RUNS=1 \
 cargo run --release --manifest-path bench/prep-frame-attente/Cargo.toml \
   --target-dir target/bench/prep-frame-attente -- --trial --output <fichier hors de l'arbre>
 ```
+
+`--release` n'y vaut que pour le lanceur : le programme mesuré, lui, est toujours compilé en
+release par le lanceur. Les prochains essais prendront la commande du banc, sans
+`--release`.
 
 Les quatre parties, environ 51 s de lancement. La machine n'était pas au repos : charge de
 123 % avant le lancement, de 402 % après ; pression thermique nominale avant et après ; aucun
