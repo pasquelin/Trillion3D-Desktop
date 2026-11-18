@@ -104,8 +104,8 @@ s'en servent.
    système le donne et sous sa forme canonique, `/var/folders/…` et `/private/var/folders/…`
    sur macOS, là où il est un dossier entier et non le début d'un nom plus long), le dossier
    personnel `<home>`, le nom d'utilisateur `<user>`. Une ligne d'avertissement le dit sur la
-   sortie d'erreur quand la machine n'était pas au repos. Si le fichier ne peut pas être écrit, une copie est
-   tentée dans le dossier brut (`unwritten.json`) ; le message d'erreur dit si elle a été
+   sortie d'erreur quand la machine n'était pas au repos.
+   Si le fichier ne peut pas être écrit, une copie est tentée dans le dossier brut (`unwritten.json`) ; le message d'erreur dit si elle a été
    écrite ou si le résultat est perdu.
 
 La commande écrite dans le résultat (`command`) se lance depuis la racine du dépôt : le
