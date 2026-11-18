@@ -1,6 +1,13 @@
 # Machine de référence
 
 > Résout `<MACHINE_REF>` du brief. Décision du mainteneur du 2026-11-16 (DEC-001).
+>
+> **Règle d'or (DEC-148, 2026-11-18) : cette machine n'est pas une référence.** Elle est la
+> machine de mesure du moment : les bancs y tournent, rien d'autre. Le moteur vise toutes
+> les plateformes et tous les matériels à égalité ; aucun design ne prend ses traits
+> (Apple, Metal, mémoire unifiée, pages de 16 Kio, 8 + 4 cœurs, un seul GPU) pour cas
+> général. Les tables ci-dessous disent ce qui se **mesure** ici, pas ce que le moteur
+> **vise**. Chaque nouvelle machine du mainteneur devient une machine de mesure de plus.
 
 ## Fiche
 

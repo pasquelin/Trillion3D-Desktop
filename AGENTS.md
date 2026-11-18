@@ -183,11 +183,21 @@ Détail : `docs/regles/07-conventions-rust.md`.
 - Code, identifiants et commentaires en anglais. Documentation de développement en
   français, provisoire ; documentation d'utilisation en anglais, dans `docs/manual/`.
 
-## Machine de référence
+## Machine de mesure
 
-MacBook Pro M2 Max, macOS, Metal. Seule la famille Apple est exécutable : Vulkan, D3D12,
-DLSS, Reflex, DirectStorage et io_uring sont conçus sans être mesurés. Tout chiffre publié
-vient d'un banc de `bench/`, avec la machine, la commande et le commit.
+**Règle d'or (DEC-148) : la machine du mainteneur n'est pas une référence.** Le moteur vise
+toutes les plateformes à égalité — Windows, Xbox, Linux, Android, macOS, iOS, PlayStation —
+et tous les matériels : GPU séparé ou intégré, plusieurs GPU, ARM ou x86-64, peu ou
+beaucoup de cœurs. Aucun design ne prend Apple pour cas général ni ne suppose un trait de
+la machine (mémoire unifiée, taille de page, nombre de cœurs…) : tout se lit au démarrage.
+Aucune fonction n'est absente parce qu'une machine ne la porte pas : elle est écrite, et
+bloquée seulement là où le matériel manque (DEC-142).
+
+La machine de mesure du moment est un MacBook Pro M2 Max (macOS, Metal) : c'est là que
+tournent les bancs. Ce qu'elle n'exécute pas (Vulkan, D3D12, DLSS, Reflex,
+DirectStorage, io_uring…) est conçu sans être mesuré, jusqu'à une machine qui le mesure.
+Tout chiffre publié vient d'un banc de `bench/`, avec la machine, la commande et le
+commit ; un chiffre d'une plateforme ne vaut pas pour une autre.
 
 ## Ne jamais
 

@@ -9,6 +9,11 @@
 >
 > **Amendements du mainteneur, postérieurs à ce texte et qui l'emportent sur lui :**
 >
+> - **DEC-141, DEC-142, DEC-148** — Règle d'or : la machine du mainteneur n'est pas une
+>   référence, seulement la machine de mesure du moment. Le moteur vise toutes les
+>   plateformes et tous les matériels à égalité (PC, Linux, consoles, mobiles, plusieurs
+>   GPU) ; aucune fonction n'est absente parce qu'une machine ne la porte pas.
+>
 > - **DEC-005** — Règle n°3 : toute action du moteur est jouable depuis un terminal, par
 >   MCP et par UTCP (`docs/regles/09-tout-pilotable.md`).
 > - **DEC-010** — Ni Blueprint, ni script visuel, ni C++ : tout s'écrit en Rust, y compris
