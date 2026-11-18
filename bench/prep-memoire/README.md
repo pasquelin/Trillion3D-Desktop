@@ -438,8 +438,8 @@ les tailles 16, 64, 256 et 1 024 (`T3DD_PREP_MEMOIRE_A1_SIZES`), sans les lots d
 (`T3DD_PREP_MEMOIRE_A1_BATCH`) ou sans 4 paires (`T3DD_PREP_MEMOIRE_A2_PAIRS`) ; complément 2 sans
 l'instant de 1 500 ms (`T3DD_PREP_MEMOIRE_A5_TIMES_MS`), ou avec un coup de pouce dû après cet
 instant (`T3DD_PREP_MEMOIRE_A5_NUDGE_DELAY_MS` au-delà de 1 500 : la voie `nudge` serait jugée
-avant son coup de pouce). Toujours : un coup de pouce dû après le dernier relevé de A5 (il ne se
-ferait jamais).
+avant son coup de pouce). Toujours, avec le complément 2 : un coup de pouce dû après le dernier
+relevé de A5 (il ne se ferait jamais).
 
 ## Protocole
 
@@ -667,7 +667,7 @@ donne séparée par des virgules.
 | `T3DD_PREP_MEMOIRE_A5_ACTIVITY_MS` | 1 | pas de l'activité des modes `active`, `purge-zero` et `nudge` |
 | `T3DD_PREP_MEMOIRE_A5_ACTIVITY_BYTES` | 64 | bloc alloué à chaque pas de ces modes |
 | `T3DD_PREP_MEMOIRE_A5_NUDGE_BYTES` | 67108864 | bloc du coup de pouce du mode `nudge` (64 Mio) |
-| `T3DD_PREP_MEMOIRE_A5_NUDGE_DELAY_MS` | 1100 | délai du coup de pouce après la libération, en ms ; au plus le dernier instant de `T3DD_PREP_MEMOIRE_A5_TIMES_MS`, et, pour une mesure du complément 2, au plus 1 500 (l'instant que lit Q-A3 bis) |
+| `T3DD_PREP_MEMOIRE_A5_NUDGE_DELAY_MS` | 1100 | délai du coup de pouce après la libération, en ms ; avec le complément 2, au plus le dernier instant de `T3DD_PREP_MEMOIRE_A5_TIMES_MS`, et, pour une mesure de ce complément, au plus 1 500 (l'instant que lit Q-A3 bis) |
 | `T3DD_PREP_MEMOIRE_B_COUNTS` | `1000,100000` | objets par frame (K) |
 | `T3DD_PREP_MEMOIRE_B_SIZES` | `16,64,256` | octets d'un objet (S), parmi 16, 32, 64, 128, 256, 512 |
 | `T3DD_PREP_MEMOIRE_B_THREADS` | `1,4,8` | threads de B |
