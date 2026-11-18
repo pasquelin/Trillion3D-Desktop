@@ -443,6 +443,41 @@ fn seed(p: &Params) -> (&'static str, String) {
     ("seed", p.text("ORDER_SEED").to_owned())
 }
 
+/// The counts of round trips of B4's start `start`, in the order of their launches: one launch
+/// each, a fresh process, so that no count runs warm after another in the same process (the
+/// design calibrates once, at its start); the list turned by one place from a start to the next,
+/// so that no count always runs right after the launch of another.
+fn b4_launch_order(round_trips: &[u64], start: u64) -> Vec<u64> {
+    let mut order = round_trips.to_vec();
+    if let Some(turn) = u64::try_from(order.len())
+        .ok()
+        .filter(|n| *n > 0)
+        .and_then(|n| usize::try_from(start % n).ok())
+    {
+        order.rotate_left(turn);
+    }
+    order
+}
+
+/// One start of B4 from its `launches`, one per count of `order`: the first launch's settings,
+/// the calibrations of every launch, each found by its count of round trips, and the process of
+/// each.
+fn b4_start(order: &[u64], launches: Vec<Value>) -> Value {
+    let processes: Vec<Value> = launches.iter().map(|l| l["process"].clone()).collect();
+    let calibrations: Vec<Value> = launches
+        .iter()
+        .flat_map(|l| l["calibrations"].as_array().cloned().unwrap_or_default())
+        .collect();
+    let mut start = launches.into_iter().next().unwrap_or_else(|| json!({}));
+    if let Some(fields) = start.as_object_mut() {
+        fields.remove("process");
+    }
+    start["launch_order"] = json!(order);
+    start["processes"] = json!(processes);
+    start["calibrations"] = json!(calibrations);
+    start
+}
+
 /// What a load of B4 still running is; ended, the run fails: its starts would not be loaded.
 fn still_running(load: &mut Child) -> Result<(), Stop> {
     match load.try_wait() {
@@ -546,23 +581,34 @@ impl PrepOrdonnanceur {
         let args = forwarded(
             p,
             &[
-                ("round-trips", "B4_ROUND_TRIPS"),
                 ("spread-factor", "B4_SPREAD_FACTOR"),
                 ("fallback-percentile", "B4_FALLBACK_PERCENTILE"),
                 ("frame-rate", "FRAME_RATE"),
                 ("spin-fraction-denominator", "SPIN_FRACTION_DENOMINATOR"),
             ],
         );
+        let round_trips = p.wholes("B4_ROUND_TRIPS");
+        // One start: one launch of the probe per count of round trips, each in a fresh process.
+        let one_start = |state: &str, start: u64| -> Result<Value, Stop> {
+            let order = b4_launch_order(&round_trips, start);
+            let mut launches = Vec::with_capacity(order.len());
+            for &trips in &order {
+                let mut asked = args.clone();
+                asked.push(("round-trips", trips.to_string()));
+                launches.push(probe(
+                    context,
+                    &format!("b4-{state}-{start}-{trips}"),
+                    "calibrate",
+                    &asked,
+                    &[],
+                )?);
+            }
+            Ok(b4_start(&order, launches))
+        };
         let starts = p.whole("B4_STARTS");
         let mut calm = Vec::new();
         for start in 0..starts {
-            calm.push(probe(
-                context,
-                &format!("b4-calm-{start}"),
-                "calibrate",
-                &args,
-                &[],
-            )?);
+            calm.push(one_start("calm", start)?);
         }
         let conditions_before_load = context.machine.conditions();
         // The calm starts are calm only on a machine at rest around them (Q-S9 reads them so).
@@ -592,13 +638,7 @@ impl PrepOrdonnanceur {
         let mut run_loaded_starts = || -> Result<(), Stop> {
             still_running(&mut load)?;
             for start in 0..starts {
-                loaded.push(probe(
-                    context,
-                    &format!("b4-loaded-{start}"),
-                    "calibrate",
-                    &args,
-                    &[],
-                )?);
+                loaded.push(one_start("loaded", start)?);
                 still_running(&mut load)?;
             }
             Ok(())
@@ -610,6 +650,7 @@ impl PrepOrdonnanceur {
         stopped.map_err(|e| Stop::Failed(format!("the load of B4 could not be stopped: {e}")))?;
         Ok(json!({
             "starts_per_machine_state": starts,
+            "launches": "one launch of the probe, a fresh process, per count of round trips of a start (each start's launch_order); the order turned by one place from a start to the next",
             "calm_machine": {
                 "at_rest": calm_not_at_rest.is_empty(),
                 "not_at_rest_because": calm_not_at_rest,
@@ -1064,6 +1105,35 @@ mod tests {
         assert!(!built_as_asked(&compiled(false, false)));
         assert!(!built_as_asked(&compiled(true, true)));
         assert!(!built_as_asked(&json!({})));
+    }
+
+    #[test]
+    fn b4_launches_each_count_of_round_trips_alone_in_turn() {
+        // One launch per count, the order turned from one start to the next.
+        assert_eq!(b4_launch_order(&[200, 400], 0), [200, 400]);
+        assert_eq!(b4_launch_order(&[200, 400], 1), [400, 200]);
+        assert_eq!(b4_launch_order(&[200, 400], 2), [200, 400]);
+        assert_eq!(b4_launch_order(&[100, 200, 400], 4), [200, 400, 100]);
+        assert!(b4_launch_order(&[], 3).is_empty());
+        // A start put together from its launches, each a process of its own: the rule finds
+        // each calibration by its count.
+        let launch = |process: u64, trips: u64| {
+            json!({ "process": process, "spread_factor": 4.0,
+                "calibrations": [{ "round_trips": trips, "value_ns": trips as f64 }] })
+        };
+        let start = b4_start(&[400, 200], vec![launch(11, 400), launch(12, 200)]);
+        assert_eq!(start["launch_order"], json!([400, 200]));
+        assert_eq!(start["processes"], json!([11, 12]));
+        assert_eq!(start["spread_factor"], 4.0);
+        assert_eq!(start.get("process"), None);
+        let found = |trips: u64| {
+            start["calibrations"]
+                .as_array()
+                .and_then(|c| c.iter().find(|x| x["round_trips"] == trips))
+                .map(|x| x["value_ns"].clone())
+        };
+        assert_eq!(found(200), Some(json!(200.0)));
+        assert_eq!(found(400), Some(json!(400.0)));
     }
 
     #[test]

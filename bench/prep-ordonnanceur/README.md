@@ -286,10 +286,19 @@ les médianes à 7 dormeurs, bruit compris. Une mesure refuse des réglages qui 
 que ces lectures prennent (B1, les trois paires, les durées de 50 µs, 1 ms et 16 ms, 7
 dormeurs).
 
-**B4 — l'étalonnage au démarrage.** Un lancement du programme mesuré par démarrage : deux
-threads fraîchement créés, de classe interactive, se réveillent l'un l'autre par
-`park`/`unpark`, 200 puis 400 allers et retours à chaque démarrage (`B4_ROUND_TRIPS` ; une
-mesure refuse une liste sans 200 et 400). Chaque réveil est mesuré de l'envoi au réveillé
+**B4 — l'étalonnage au démarrage.** Deux threads fraîchement créés, de classe interactive, se
+réveillent l'un l'autre par `park`/`unpark`, 200 et 400 allers et retours à chaque démarrage
+(`B4_ROUND_TRIPS` ; une mesure refuse une liste sans 200 et 400). **Un lancement du programme
+mesuré par nombre d'allers et retours** : chaque étalonnage d'un démarrage tourne dans un
+processus neuf (le programme mesuré refuse plus d'un nombre par lancement), et non le second
+juste après le premier dans le même processus, où il tournerait à chaud (bibliothèque déjà
+chargée, mécanique de sommeil déjà servie, cœurs déjà réveillés) : le design étalonne une fois,
+au démarrage de son processus, c'est ce que la règle lit. Un ordre alterné dans un même
+processus ne ferait que partager ce biais entre les deux nombres, sans l'ôter. L'ordre des deux
+lancements d'un démarrage tourne d'un cran d'un démarrage au suivant (200 puis 400, puis 400
+puis 200…), pour qu'aucun nombre ne passe toujours juste après le lancement de l'autre ; chaque
+démarrage publie cet ordre (`launch_order`) et le numéro de processus de chaque lancement
+(`processes`). Chaque réveil est mesuré de l'envoi au réveillé
 sur l'horloge commune. Valeur étalonnée : la médiane, ou le 10ᵉ centile si le p90 dépasse 4
 fois la médiane ; plafonnée par 1/256 de la période d'image à 120 par seconde (la valeur
 plafonnée est publiée, la comparaison se fait **avant** le plafond). Durée : de la création
@@ -661,7 +670,7 @@ effectifs et ceux qui ont été posés (`bench_settings`). Ceux de `bench-runner
 | `B_BURST_WARMUP_ROUNDS` | 100 | 5 | rondes d'échauffement |
 | `B_BURST_SLEEP_US` | 1000 | 1000 | sommeil avant chaque ronde |
 | `B4_STARTS` | 30 | 2 | démarrages par état de la machine |
-| `B4_ROUND_TRIPS` | `200,400` | idem | allers et retours étalonnés à chaque démarrage |
+| `B4_ROUND_TRIPS` | `200,400` | idem | allers et retours étalonnés à chaque démarrage, un lancement du programme mesuré par nombre |
 | `B4_SPREAD_FACTOR` | 4 | 4 | p90 au-delà duquel le centile de repli remplace la médiane |
 | `B4_FALLBACK_PERCENTILE` | 10 | 10 | centile de repli |
 | `B4_LOAD_THREADS` | `auto` | `auto` | threads de la charge ajoutée ; `auto` = processeurs logiques |
@@ -761,7 +770,7 @@ Estimée à l'écriture, pas mesurée (un essai à blanc ne dure qu'environ une 
 | A | environ 10 min (étalonnages jusqu'à 40 s ; 40 séries de 13 s ; 4 mélanges) |
 | A5 | 30 s |
 | B | environ 11 min (27 cas d'environ 20 s et 9 de quelques secondes, à 50 µs ; rafales 45 s) |
-| B4 | quelques secondes |
+| B4 | quelques secondes (120 lancements du programme mesuré : 30 démarrages × 2 nombres d'allers et retours × 2 états de la machine, et la charge) |
 | C | environ 15 s (le pas de l'horloge et le coût de ses lectures dans chaque thread : moins d'une milliseconde chacun) |
 | D | environ 3 min (D4 : 1 100 frames avec 8 ms de pause par candidate et par nombre de threads) |
 | E | 1 s |
@@ -841,5 +850,6 @@ et les deux commandes autour du mode basse consommation : ce ne sont plus des é
 | `rayon-core`, frames | non précisé | la boucle des frames dans un seul `install` | le pilote est l'un des threads, comme avec `chili` |
 | E, lectures courtes (classe relue, état thermique, mode basse consommation, `activeProcessorCount`) | durée par appel, p50 et p99 | durée par paquet de `E_BATCH_READS` appels ÷ leur nombre : p50 et p99 de moyennes | elles durent un pas de l'horloge ou à peine plus : seules, leur durée ne se lit pas ; aucune règle ne lit leur queue |
 | C2 et C3, temps par opération | ns par opération, p99 | statistiques des moyennes de paquets pleins de `C_PACKET_OPS` opérations d'une issue sur un thread ; la queue (p99, p99,9) sur les opérations seules, le pas de l'horloge publié à côté | seule, une opération de 10 à 60 ns lit 0, 42 ou 83 ns : sa médiane ne se lit pas ; la queue de C3 (20 µs) est des centaines de pas au-dessus |
+| B4, un démarrage | 200 **et** 400 allers et retours à chaque démarrage (la règle se lit sans relancer le banc) | un démarrage est deux lancements du programme mesuré, un par nombre, dans le même lancement du banc ; l'ordre des deux tourne d'un démarrage au suivant | dans un seul processus, le second étalonnage tourne à chaud après le premier : ce n'est plus un démarrage (audit OR-4) |
 | E2, étalonnage du jour qui ne sépare pas | « si aucune ne sépare, la partie A s'arrête » | avec les références de la mesure principale, E2 publie son étalonnage comme non concluant et lance quand même ses séries ; sans elles, il s'arrête | le mode basse consommation peut empêcher la séparation alors que les références de la mesure principale, faites mode inactif, sont là pour classer les tranches |
 | Toolchain | 1.99.1 (l. 48) | 1.100.0, celle du dépôt | DEC-118 : la toolchain du dépôt est 1.100.0 (`rust-toolchain.toml`) ; manifestes en `rust-version = "1.100"` |

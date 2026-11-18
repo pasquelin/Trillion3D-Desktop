@@ -402,29 +402,36 @@ fn burst(
 }
 
 /// B4, one start of the process: two fresh interactive threads wake each other by
-/// `park`/`unpark`, for each count of round trips asked; the value the design would keep.
+/// `park`/`unpark`, for one count of round trips; the value the design would keep. One count per
+/// launch: the design calibrates once, at its start, in a fresh process; a second count in the
+/// same process would run warm, after the first. The bench's command launches one process per
+/// count of round trips of a start.
 pub fn calibrate(args: &mut Args) -> Result<Value, String> {
-    let round_trips: Vec<u64> = args.list("round-trips")?;
+    let round_trips: u64 = args.value("round-trips")?;
     let spread_factor: f64 = args.value("spread-factor")?;
     let fallback_percentile: f64 = args.value("fallback-percentile")?;
     let frame_rate: f64 = args.value("frame-rate")?;
     let denominator: f64 = args.value("spin-fraction-denominator")?;
     let cap_ns = 1e9 / frame_rate / denominator;
-    let mut results = Vec::new();
-    for &r in &round_trips {
-        let started = Instant::now();
-        let wakes = ping_pong(r);
-        let duration_ms = started.elapsed().as_secs_f64() * 1e3;
-        let mut as_real: Vec<f64> = wakes.iter().map(|w| *w as f64).collect();
-        // Sorts `as_real`, which the quantiles below read.
-        let figures = summary(&mut as_real);
-        let median = quantile(&as_real, 0.5);
-        let p90 = quantile(&as_real, 0.9);
-        let fallback = quantile(&as_real, fallback_percentile / 100.0);
-        let used_fallback = p90 > spread_factor * median;
-        let value = if used_fallback { fallback } else { median };
-        results.push(json!({
-            "round_trips": r,
+    let started = Instant::now();
+    let wakes = ping_pong(round_trips);
+    let duration_ms = started.elapsed().as_secs_f64() * 1e3;
+    let mut as_real: Vec<f64> = wakes.iter().map(|w| *w as f64).collect();
+    // Sorts `as_real`, which the quantiles below read.
+    let figures = summary(&mut as_real);
+    let median = quantile(&as_real, 0.5);
+    let p90 = quantile(&as_real, 0.9);
+    let fallback = quantile(&as_real, fallback_percentile / 100.0);
+    let used_fallback = p90 > spread_factor * median;
+    let value = if used_fallback { fallback } else { median };
+    Ok(json!({
+        "process": std::process::id(),
+        "spread_factor": spread_factor,
+        "fallback_percentile": fallback_percentile,
+        "frame_rate": frame_rate,
+        "spin_fraction_denominator": denominator,
+        "calibrations": [{
+            "round_trips": round_trips,
             "duration_ms": duration_ms,
             "wake_latency_ns": figures,
             "median_ns": median,
@@ -434,14 +441,7 @@ pub fn calibrate(args: &mut Args) -> Result<Value, String> {
             "value_ns": value,
             "cap_ns": cap_ns,
             "capped_value_ns": value.min(cap_ns),
-        }));
-    }
-    Ok(json!({
-        "spread_factor": spread_factor,
-        "fallback_percentile": fallback_percentile,
-        "frame_rate": frame_rate,
-        "spin_fraction_denominator": denominator,
-        "calibrations": results,
+        }],
     }))
 }
 
@@ -557,5 +557,55 @@ mod tests {
     #[test]
     fn a_ping_pong_records_every_wake() {
         assert_eq!(ping_pong(50).len(), 100);
+    }
+
+    /// The arguments of a launch of B4 with `round_trips`.
+    fn calibrate_with(round_trips: &str) -> Result<Value, String> {
+        let words: Vec<String> = [
+            "calibrate",
+            "--round-trips",
+            round_trips,
+            "--spread-factor",
+            "4",
+            "--fallback-percentile",
+            "10",
+            "--frame-rate",
+            "120",
+            "--spin-fraction-denominator",
+            "256",
+        ]
+        .map(str::to_owned)
+        .to_vec();
+        let (_, mut args) = Args::parse(&words)?;
+        let result = calibrate(&mut args)?;
+        args.finish()?;
+        Ok(result)
+    }
+
+    #[test]
+    fn a_launch_of_b4_calibrates_one_count_of_round_trips() {
+        // Two counts in one launch would run the second warm, after the first: refused.
+        assert!(calibrate_with("200,400").is_err());
+        let one = calibrate_with("20");
+        let calibrations = one.as_ref().map(|r| r["calibrations"].clone());
+        assert_eq!(
+            calibrations
+                .as_ref()
+                .ok()
+                .and_then(Value::as_array)
+                .map(Vec::len),
+            Some(1)
+        );
+        assert_eq!(
+            calibrations
+                .as_ref()
+                .ok()
+                .map(|c| c[0]["round_trips"].clone()),
+            Some(json!(20))
+        );
+        assert_eq!(
+            one.ok().map(|r| r["process"].clone()),
+            Some(json!(std::process::id()))
+        );
     }
 }
