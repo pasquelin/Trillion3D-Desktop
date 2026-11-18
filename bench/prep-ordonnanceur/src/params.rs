@@ -17,6 +17,8 @@ pub enum Kind {
     Whole(u64),
     /// An even whole number, at least the first, at most the second.
     EvenIn(u64, u64),
+    /// A whole number, at least the first, at most the second.
+    WholeIn(u64, u64),
     /// Whole numbers separated by commas, each at least this; at least one.
     Wholes(u64),
     /// A real number, at least the first, at most the second.
@@ -113,8 +115,12 @@ pub const SERVICE_SERIES: [&str; 3] = ["economy", "idle", "idle-while-imaging"];
 /// part D again with the candidates of the second pass. Run alone, they write a result of their
 /// own beside the main one; a measure runs the three together.
 pub const SECOND_PASS: [&str; 3] = ["C4", "C5", "D2nd"];
+/// The deque of Chase and Lev, the form C4 and C5 read the others against (T-NON-11).
+pub const CHASE_LEV: &str = "crossbeam-deque";
+/// The fixed-capacity stealing queue C4 reads against Chase and Lev.
+pub const FIXED_CAPACITY: &str = "st3";
 /// The queues of C4 and C5 (the probe's `stealing.rs`).
-pub const QUEUES: [&str; 2] = ["crossbeam-deque", "st3"];
+pub const QUEUES: [&str; 2] = [CHASE_LEV, FIXED_CAPACITY];
 /// The candidates of part D2nd: those of D, and those of the second pass.
 pub const SECOND_PASS_CANDIDATES: [&str; 7] = [
     "sequential",
@@ -149,13 +155,16 @@ pub const LOADS: [&str; 4] = ["D1", "D2", "D3", "D4"];
 /// needs; above, the room made before each series would be absurd. Part of what the setting is,
 /// not a setting (README.md, « Ce qui n'est pas un réglage »).
 pub const MOST_PACKET_ROOM: u64 = 1 << 20;
+/// The most tasks of a frame of C5 (`C5_TASKS`): 2^31, the most capacity of a queue of `st3`,
+/// which panics past it (read in its source). Part of what the setting is, not a setting.
+const MOST_C5_TASKS: u64 = 1 << 31;
 /// The fewest: 16. A series that filled its room keeps at least half of it after a fold, and
 /// loses at most its last packet, not full: under 1/(room/2 + 1) of the series, under a ninth at
 /// 16 (at 2, near half of it). Part of what the setting is, not a setting (README.md, « Ce qui
 /// n'est pas un réglage »).
 pub const LEAST_PACKET_ROOM: u64 = 16;
 
-const SETTINGS: [Setting; 86] = [
+const SETTINGS: [Setting; 89] = [
     s("RUN", "auto", "auto", Kind::Names(&RUN_NAMES)),
     s(
         "PARTS",
@@ -208,6 +217,12 @@ const SETTINGS: [Setting; 86] = [
     // The speed probe against a bridled process (Aprobe, A5, A5start, E2)
     s("PROBE_ITERATIONS", "4096", "4096", Kind::Whole(1)),
     s(
+        "PROBE_MOST_ITERATIONS",
+        "67108864",
+        "67108864",
+        Kind::Whole(1),
+    ),
+    s(
         "PROBE_RESOLUTION_MULTIPLE",
         "100",
         "100",
@@ -216,6 +231,7 @@ const SETTINGS: [Setting; 86] = [
     s("PROBE_CALIBRATION_RUNS", "16", "5", Kind::Whole(1)),
     s("PROBE_COUNT", "1000", "30", Kind::Whole(1)),
     s("PROBE_INTERVAL_MS", "2", "1", Kind::Whole(0)),
+    s("PROBE_WARM_US", "1000", "1000", Kind::Whole(0)),
     s("PROBE_CONFIRMATIONS", "3", "3", Kind::Whole(1)),
     s("PROBE_LEVELS_MARGIN", "0.25", "0.25", Kind::Real(1e-6, 1e6)),
     s(
@@ -225,6 +241,12 @@ const SETTINGS: [Setting; 86] = [
         Kind::Real(1.000_001, 1e6),
     ),
     s("PROBE_LOAD_THREADS", "auto", "auto", Kind::WholeOrAuto(1)),
+    s(
+        "PROBE_REFERENCE_RESULT",
+        "bench/resultats/P1/prep-ordonnanceur-calme.json",
+        "bench/resultats/P1/prep-ordonnanceur-calme.json",
+        Kind::Path,
+    ),
     // B
     s(
         "B_PRIMITIVES",
@@ -310,7 +332,12 @@ const SETTINGS: [Setting; 86] = [
     s("C4_BLOCKS", "64,1024", "64,1024", Kind::Wholes(1)),
     s("C4_FRAMES", "1000", "20", Kind::Whole(2)),
     s("C4_WARMUP_FRAMES", "100", "3", Kind::Whole(0)),
-    s("C5_TASKS", "1048576", "16384", Kind::Whole(1)),
+    s(
+        "C5_TASKS",
+        "1048576",
+        "16384",
+        Kind::WholeIn(1, MOST_C5_TASKS),
+    ),
     s("C5_FRAMES", "100", "4", Kind::Whole(2)),
     s("C5_WARMUP_FRAMES", "10", "1", Kind::Whole(0)),
     // D
@@ -488,11 +515,12 @@ fn parts_of(run: Run) -> &'static str {
         .map_or("", |(_, _, parts)| parts)
 }
 
-/// A measure of a run other than the main one runs its parts, all of them and no other: its
-/// result and the command it writes are those of its parts (a trial may run fewer).
+/// A measure of a run named, or of a run other than the main one, runs its parts, all of them and
+/// no other: its result and the command it writes are those of its parts (a trial may run fewer).
+/// The main run left to `auto` keeps the parts asked.
 fn run_whole(p: &Params) -> Result<(), Stop> {
     let run = p.run();
-    if run == Run::Main {
+    if run == Run::Main && p.text("RUN") == "auto" {
         return Ok(());
     }
     let parts = p.names("PARTS");
@@ -544,6 +572,15 @@ fn check(variable: &str, kind: Kind, text: &str) -> Result<String, Stop> {
                 "an even number from {least} to {most} is expected"
             ))),
         },
+        Kind::WholeIn(least, most) => {
+            let value = whole(text, least)?;
+            if value > most {
+                return Err(bad(format!(
+                    "a whole number from {least} to {most} is expected"
+                )));
+            }
+            Ok(value.to_string())
+        }
         Kind::Wholes(least) => {
             let list = text
                 .split(',')
@@ -607,6 +644,9 @@ fn check(variable: &str, kind: Kind, text: &str) -> Result<String, Stop> {
 
 /// What a setting alone cannot check.
 fn coherent(p: &Params) -> Result<(), Stop> {
+    if p.names("RUN").len() != 1 {
+        return Err(Stop::Usage(format!("{PREFIX}RUN: one name is expected")));
+    }
     let parts = p.names("PARTS");
     let places: Vec<Option<usize>> = parts
         .iter()
@@ -752,6 +792,12 @@ fn read_by_the_rules() -> Vec<(&'static str, &'static str, Vec<String>)> {
             "B4",
             numbers(&rules::CALIBRATION_ROUND_TRIPS),
         ),
+        // The short sleep of B4 is read against B1 asleep as long.
+        (
+            "B4_ASLEEP_US",
+            "B4",
+            numbers(&[rules::CALIBRATION_SLEEP_US]),
+        ),
         ("C_SIZES", "C", numbers(&rules::C1_RULE_SIZES)),
         ("C_PRODUCERS", "C", numbers(&[rules::C3_PRODUCERS])),
         ("D_THREADS", "D", numbers(&[rules::AT_THREADS])),
@@ -769,8 +815,8 @@ fn read_by_the_rules() -> Vec<(&'static str, &'static str, Vec<String>)> {
             numbers(&[rules::MIX_SERVICE_THREADS]),
         ),
         ("C4_BLOCKS", "C4", numbers(&rules::C4_RULE_BLOCKS)),
-        ("C45_QUEUES", "C4", names(&[rules::CHASE_LEV])),
-        ("C45_QUEUES", "C5", names(&[rules::CHASE_LEV])),
+        ("C45_QUEUES", "C4", names(&[CHASE_LEV])),
+        ("C45_QUEUES", "C5", names(&[CHASE_LEV])),
         (
             "D2ND_CANDIDATES",
             "D2nd",
@@ -1007,6 +1053,12 @@ mod tests {
         assert!(usage(with(&[("PARTS", "Aservice")], true)));
         assert!(usage(with(&[("RUN", "calm"), ("PARTS", "E2")], true)));
         assert!(usage(with(&[("RUN", "everything")], true)));
+        // One run at a time; the main run, named, runs its parts too.
+        assert!(usage(with(&[("RUN", "calm,main")], true)));
+        assert!(usage(with(&[("RUN", "main"), ("PARTS", "A,B")], false)));
+        assert!(with(&[("PARTS", "A,B")], false).is_ok());
+        // C5 within what a queue of fixed capacity holds.
+        assert!(usage(with(&[("C5_TASKS", "4294967296")], true)));
     }
 
     #[test]

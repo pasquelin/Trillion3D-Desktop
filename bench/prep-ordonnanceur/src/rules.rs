@@ -5,7 +5,7 @@
 //! "not measured". A centile that the number of its samples does not let one read is
 //! "indicative": no rule reads it.
 
-use crate::params::{LOADS, PAIRS, Params};
+use crate::params::{CHASE_LEV, FIXED_CAPACITY, LOADS, PAIRS, Params, SERVICE_SERIES};
 use serde_json::{Map, Value, json};
 
 /// DEC-103, written in every result.
@@ -90,18 +90,13 @@ pub const SEQUENTIAL: &str = "sequential";
 const BACK_TO_BACK: &str = "back-to-back";
 const AFTER_A_SHORT_SLEEP: &str = "after-a-short-sleep";
 const DEC_130_CALIBRATION_RULE: &str = "DEC-130 (ordonnanceur.md §3.25 point 5): no threshold between the two methods; the one nearer B1's median (frame to frame, asleep 50 µs) wins if the two are apart beyond the noise (DEC-103: twice the larger interquartile range of their calm values), whatever the lead; in the noise, the back-to-back method stays (the fallback); the 20 ms of a calibration stays an absolute budget: a method that does not last under it in 90 % of the calm starts is out";
-/// The service series of Aservice, by their names in the result (`service-<kind>`).
-const SERVICE_SERIES: [&str; 3] = ["economy", "idle", "idle-while-imaging"];
-const DEC_130_SERVICE_SERIES_RULE: &str = "DEC-130 (ordonnanceur.md §3.25 point 1): no threshold between the three series; on each criterion, the frame speed (the median of the frame threads' medians while an image computes) and the progress of the service (the median of the service threads' iterations per second over the whole measure), a series wins if it beats each of the two others beyond the noise (DEC-103), whatever the gap; the series that wins on one criterion without the other having a winner, or on both, is taken; in the noise on both, economy (the fallback); each winning on a different criterion: published, not decided";
-const DEC_130_PROBE_RULE: &str = "the speed probe of ordonnanceur.md §3.25 point 3, played as written: an integer loop calibrated to at least resolution_multiple times the clock's resolution, its reference the best duration seen, a threshold strictly above the ratio of the levels of cores, confirmations probes in a row; its flag rate is a false alarm rate where nothing bridles the process (unloaded, loaded, the low power mode on) and a detection rate where something does (-c utility, -b, a launch already bridled); a budget is not the bench's to set: the rates are published, the architect reads them";
+/// The reading of the service series of Aservice by DEC-130.
+const DEC_130_SERVICE_SERIES_RULE: &str = "DEC-130 (ordonnanceur.md §3.25 point 1): no threshold between the three series; on each criterion, the frame speed (the median of the frame threads' medians while an image computes) and the progress of the service (the median of the service threads' iterations per second over the whole measure), a series wins if it beats each of the two others beyond the noise (DEC-103), whatever the gap; the series that wins on both is taken, and the series that wins on one if, on the other, there is no winner and no series beats it beyond the noise (otherwise published, not decided); in the noise on both, economy (the fallback); each winning on a different criterion: published, not decided";
+const DEC_130_PROBE_RULE: &str = "the speed probe of ordonnanceur.md §3.25 point 3, played as written: an integer loop calibrated to at least resolution_multiple times the clock's resolution (blocked past a declared most), its reference the best duration seen, a threshold strictly above the ratio of the levels of cores, confirmations probes in a row, each on a warm core; its rates are false alarm rates where nothing bridles the process (unloaded, loaded, the low power mode on) and detection rates where a bridle comes after its reference (-c utility, -b, the reference taken unbridled); launched already bridled, it is a limit of the design, never a rate; a budget is not the bench's to set: the rates are published, the architect reads them";
 
 /// The second pass of the demand (« Seconde passe (2026-11-18) »).
 /// The blocks per participant of C4 the rules read (the demand's B).
 pub const C4_RULE_BLOCKS: [u64; 2] = [64, 1_024];
-/// The deque of Chase and Lev, the form C4 and C5 read the others against (T-NON-11).
-pub const CHASE_LEV: &str = "crossbeam-deque";
-/// The fixed-capacity stealing queue C4 reads against Chase and Lev.
-const FIXED_CAPACITY: &str = "st3";
 /// The candidates of D2nd the rules read: the witness and the four libraries.
 pub const SECOND_PASS_BAR_CANDIDATES: [&str; 5] =
     [SEQUENTIAL, "rayon-core", "chili", "forte", "bevy-tasks"];
@@ -326,6 +321,7 @@ fn frame_class(a: &Value) -> Value {
         "dec_130_rule": DEC_130_FRAME_RULE,
         "decided_by": DECIDED_BY,
         "in_the_noise": !beyond,
+        "clock_step": a["clock_step"],
         "performance_share": { "interactive": share_i, "round_robin_47": share_r },
         "p10_iterations_per_second": { "interactive": p10_i, "round_robin_47": p10_r },
         "p10_gain_of_round_robin": gain,
@@ -471,6 +467,7 @@ fn service_class(a: &Value) -> Value {
         "frame_p50_iterations_per_second": { "alone": m_alone, "with_utility_service": m_with },
         "frame_slowdown_with_utility_service": slowdown,
         "in_the_noise": !beyond,
+        "clock_step": a["clock_step"],
         "noise": noise,
         "frame_thread_medians": {
             "alone": medians(alone),
@@ -502,6 +499,17 @@ fn winner<'a>(series: &[(&'a str, f64, f64)]) -> Option<&'a str> {
                 .all(|(_, om, oi)| m > om && past_noise(*m, *om, *i, *oi))
         })
         .map(|(name, _, _)| *name)
+}
+
+/// Whether a series of `series` (name, median, interquartile range), higher being better, is above
+/// `name`'s beyond the noise (DEC-103).
+fn beaten(series: &[(&str, f64, f64)], name: &str) -> bool {
+    let Some(&(_, m, i)) = series.iter().find(|(n, _, _)| *n == name) else {
+        return false;
+    };
+    series
+        .iter()
+        .any(|&(other, om, oi)| other != name && om > m && past_noise(om, m, oi, i))
 }
 
 /// Q-S2 of the calm remeasure: the three service series of Aservice (`ordonnanceur.md` §3.25
@@ -554,9 +562,15 @@ fn service_series(s: &Value) -> Value {
     let (on_frame, on_service) = (winner(&frame), winner(&service));
     let dec_130 = match (on_frame, on_service) {
         (None, None) => "in the noise on both criteria: fallback, economy".to_owned(),
-        (Some(w), None) | (None, Some(w)) => {
-            format!("{w}: it wins on one criterion beyond the noise, the other has no winner")
-        }
+        (Some(w), None) if beaten(&service, w) => format!(
+            "{w} wins on the frame speed, but another series progresses faster beyond the noise: published, not decided"
+        ),
+        (None, Some(w)) if beaten(&frame, w) => format!(
+            "{w} wins on the progress of the service, but another series computes the frames faster beyond the noise: published, not decided"
+        ),
+        (Some(w), None) | (None, Some(w)) => format!(
+            "{w}: it wins on one criterion beyond the noise, the other has no winner and no series beats it there beyond the noise"
+        ),
         (Some(a), Some(b)) if a == b => format!("{a}: it wins on both criteria beyond the noise"),
         (Some(a), Some(b)) => format!(
             "each wins on a different criterion: {a} on the frame speed, {b} on the progress of the service; published, not decided"
@@ -569,94 +583,194 @@ fn service_series(s: &Value) -> Value {
         "winner_on_the_service_progress": on_service,
         "series": read,
         "pace": s["service_series"],
+        "clock_step": s["clock_step"],
         "dec_130_rule": DEC_130_SERVICE_SERIES_RULE,
         "decided_by": DECIDED_BY,
         "rule": "ordonnanceur.md §3.25 point 1: the calm remeasure compares economy, idle and the combination; the derived rule takes the winner beyond the noise, economy in the noise; with the cost of a switch of class and the switches per second at the images' rate, for the combination",
     })
 }
 
-/// One case of the speed probe: where it was played, whether something bridled the process, and
-/// what it flagged.
-fn probe_case(case: &str, bridled: bool, probe: &Value, main_thread_class: &Value) -> Value {
-    json!({
+/// How a case of the speed probe reads: a false alarm rate where nothing bridles the process, a
+/// detection rate where something does after the probe took its reference, and a limit of the
+/// design where the probe's own reference was taken already bridled.
+#[derive(Clone, Copy)]
+enum ProbeReading {
+    FalseAlarm,
+    Detection,
+    DesignLimit,
+}
+
+/// One case of the speed probe: where it was played, how it reads, and what it flagged in its
+/// phase `phase` of the play `play`; a play that was not made, or blocked, says why.
+fn probe_case(
+    case: &str,
+    reading: ProbeReading,
+    play: &Value,
+    phase: usize,
+    main_thread_class: &Value,
+) -> Value {
+    let mut read = json!({
         "case": case,
-        "bridled": bridled,
-        "rate_reads_as": if bridled { "detection rate" } else { "false alarm rate" },
-        "flag_rate": probe["flag_rate"],
-        "probes_that_flag": probe["probes_that_flag"],
-        "probes_that_can_flag": probe["probes_that_can_flag"],
-        "first_flag_at_probe": probe["first_flag_at_probe"],
-        "threshold": probe["threshold"],
-        "iterations": probe["iterations"],
-        "median_over_the_resolution": probe["median_over_the_resolution"],
-        "pose_failures": probe["pose_failures"],
         "class_read_by_the_main_thread": main_thread_class,
-    })
+        "rate_reads_as": match reading {
+            ProbeReading::FalseAlarm => "false alarm rate: nothing bridles the process",
+            ProbeReading::Detection => "detection rate: the process is bridled, the reference taken unbridled (a bridle posed after the probe's start)",
+            ProbeReading::DesignLimit => "a limit of the design, not a rate: launched already bridled, the probe takes its reference bridled and has no faster duration to compare with",
+        },
+    });
+    if let Some(why) = play.as_str() {
+        read["not_played"] = json!(why);
+        return read;
+    }
+    if let Some(why) = play.get("blocked") {
+        read["blocked"] = why.clone();
+        return read;
+    }
+    let figures = &play["phases"][phase];
+    let rate_fields = [
+        "rate_per_probe",
+        "flag_rate",
+        "probes_that_flag",
+        "probes_that_can_flag",
+        "first_flag_at_probe",
+    ];
+    for field in rate_fields {
+        let key = match reading {
+            ProbeReading::DesignLimit => format!("{field}_not_a_rate"),
+            _ => field.to_owned(),
+        };
+        read[key] = figures[field].clone();
+    }
+    read["phase"] = figures["phase"].clone();
+    read["ratio_to_the_reference"] = figures["ratio_to_the_reference"].clone();
+    read["interval_ms"] = play["settings"]["interval_ms"].clone();
+    read["threshold"] = play["threshold"].clone();
+    read["reference"] = play["reference"].clone();
+    read["iterations"] = play["iterations"].clone();
+    read["pose_failures"] = play["pose_failures"].clone();
+    read
 }
 
 /// Q-S10 of the remeasures: the speed probe in each case this result holds (`ordonnanceur.md`
-/// §3.25 point 3): unloaded and loaded (Aprobe), under each bridle of A5, the low power mode on
-/// (E2), a launch already bridled (A5start).
+/// §3.25 point 3): on the machine as it is and beside a load (Aprobe, one play, one reference),
+/// under each bridle of A5 and the low power mode on (E2), against Aprobe's reference; a launch
+/// already bridled (A5start), against that reference and against its own, a limit of the design.
 fn speed_probe(parts: &Value) -> Value {
     let mut cases = Vec::new();
     let aprobe = &parts["Aprobe"]["result"];
-    for (key, case) in [("unloaded", "unloaded"), ("loaded", "loaded")] {
-        if !aprobe[key].is_null() {
-            cases.push(probe_case(case, false, &aprobe[key], &Value::Null));
-        }
+    if !aprobe.is_null() {
+        cases.push(probe_case(
+            "unloaded",
+            ProbeReading::FalseAlarm,
+            aprobe,
+            0,
+            &Value::Null,
+        ));
+        cases.push(probe_case(
+            "loaded",
+            ProbeReading::FalseAlarm,
+            aprobe,
+            1,
+            &Value::Null,
+        ));
     }
-    for run in parts["A5"]["result"]["runs"]
-        .as_array()
-        .into_iter()
-        .flatten()
-    {
+    let a5 = &parts["A5"]["result"];
+    if let Some(why) = a5.get("speed_probe_not_played").filter(|w| !w.is_null()) {
+        cases.push(probe_case(
+            "A5",
+            ProbeReading::Detection,
+            why,
+            0,
+            &Value::Null,
+        ));
+    }
+    for run in a5["runs"].as_array().into_iter().flatten() {
         let probe = &run["result"]["speed_probe"];
         if !probe.is_null() {
-            let case = format!("A5, {}", run["command_prefix"].as_str().unwrap_or("?"));
-            cases.push(probe_case(
-                &case,
-                true,
+            let prefix = run["command_prefix"].as_str().unwrap_or("?");
+            let main_thread = &run["result"]["process_class_of_main_thread"];
+            let mut case = probe_case(
+                &format!("A5, {prefix}"),
+                ProbeReading::Detection,
                 probe,
-                &run["result"]["process_class_of_main_thread"],
-            ));
+                0,
+                main_thread,
+            );
+            case["bridle_verified"] = json!(bridle_verified(prefix, main_thread));
+            cases.push(case);
         }
     }
-    let e2 = &parts["E2"]["result"]["placement"];
-    if !e2["speed_probe"].is_null() {
+    let e2 = &parts["E2"]["result"];
+    let e2_play = match e2.get("speed_probe_not_played").filter(|w| !w.is_null()) {
+        Some(why) => why,
+        None => &e2["placement"]["speed_probe"],
+    };
+    if !e2_play.is_null() {
         cases.push(probe_case(
             "E2, low power mode on",
-            false,
-            &e2["speed_probe"],
-            &e2["process_class_of_main_thread"],
+            ProbeReading::FalseAlarm,
+            e2_play,
+            0,
+            &e2["placement"]["process_class_of_main_thread"],
         ));
     }
     let start = &parts["A5start"]["result"];
-    if !start["placement"]["speed_probe"].is_null() {
-        let case = format!(
-            "A5start, launched bridled ({})",
-            start["bridle_asked"].as_str().unwrap_or("?")
-        );
-        cases.push(probe_case(
-            &case,
-            true,
-            &start["placement"]["speed_probe"],
-            &start["placement"]["process_class_of_main_thread"],
-        ));
+    if !start.is_null() {
+        let bridle = start["bridle_asked"].as_str().unwrap_or("?");
+        let main_thread = &start["placement"]["process_class_of_main_thread"];
+        for (key, reading, how) in [
+            (
+                "speed_probe_against_the_unbridled_reference",
+                ProbeReading::Detection,
+                "against the unbridled reference",
+            ),
+            (
+                "speed_probe_launched_bridled",
+                ProbeReading::DesignLimit,
+                "against its own reference",
+            ),
+        ] {
+            let mut case = probe_case(
+                &format!("A5start, launched bridled ({bridle}), {how}"),
+                reading,
+                &start[key],
+                0,
+                main_thread,
+            );
+            case["bridle_verified"] = start["bridle_verified"].clone();
+            cases.push(case);
+        }
     }
     if cases.is_empty() {
         return not_measured("no part of this result played the speed probe");
     }
-    let unposed = cases.iter().any(|c| c["pose_failures"].as_u64() != Some(0));
+    let unposed = cases.iter().any(|c| {
+        c.get("pose_failures")
+            .is_some_and(|f| f.as_u64() != Some(0))
+    });
     json!({
         "verdict": if unposed {
             not_posed_said("a thread of the speed probe")
         } else {
-            format!("published: the probe's flag rate in {} cases (false alarms where nothing bridles, detections where something does), with the class the main thread read; the architect reads them", cases.len())
+            format!("published: the probe in {} cases, its rate per probe (for any interval) and its rate of runs in a row (for the interval played, interval_ms; the design probes every 2 000 ms), false alarms where nothing bridles, detections where a bridle comes after its reference, the launch already bridled a limit of the design; the architect reads them", cases.len())
         },
         "cases": cases,
         "rule": DEC_130_PROBE_RULE,
         "decided_by": DECIDED_BY,
     })
+}
+
+/// Whether the bridle of a launch prefixed by `prefix` is verified by the class its main thread
+/// read: `-c utility` reads utility; `-b` reads interactive, and nothing read tells.
+fn bridle_verified(prefix: &str, main_thread: &Value) -> String {
+    if prefix.contains("-b") {
+        return "bridle typed, not verified: under taskpolicy -b the main thread reads interactive, nothing read tells".to_owned();
+    }
+    if *main_thread == json!(UTILITY) {
+        "verified: the main thread reads the utility class".to_owned()
+    } else {
+        format!("not verified: the main thread reads {main_thread}, not the utility class")
+    }
 }
 
 /// Whether every class of `list` reads interactive (an empty list does not).
@@ -1007,7 +1121,6 @@ fn calibration(b4: &Value, b: &Value) -> Value {
     let b1_posed = park_frame_case(b, CALIBRATION_SLEEP_US).is_none_or(|c| posed(&c["result"]));
     // The starts where a class was not posed as asked (a start without its count, one of them).
     let unposed_starts = |starts: &[Value]| starts.iter().filter(|s| !posed(s)).count();
-    let calm_unposed = unposed_starts(calm);
     let b1 = latency(CALIBRATION_SLEEP_US);
     let b1_median = b1.and_then(|l| l["p50"].as_f64());
     let b1_iqr = b1.and_then(|l| l["iqr"].as_f64());
@@ -1018,16 +1131,27 @@ fn calibration(b4: &Value, b: &Value) -> Value {
     ];
     // The calibrations of `trips` round trips of each start, found by their count.
     let per_round_trips = |starts: &[Value], trips: u64, method: &str| {
-        let values: Vec<&Value> = starts
+        let found: Vec<(&Value, &Value)> = starts
             .iter()
             .filter_map(|s| {
-                s["calibrations"]
+                let c = s["calibrations"]
                     .as_array()?
                     .iter()
-                    .find(|c| c["round_trips"].as_u64() == Some(trips) && method_of(c) == method)
+                    .find(|c| c["round_trips"].as_u64() == Some(trips) && method_of(c) == method)?;
+                Some((s, c))
             })
             .collect();
+        let values: Vec<&Value> = found.iter().map(|(_, c)| *c).collect();
         let total = values.len();
+        // The calibrations whose launch failed a pose: each calibration carries its launch's
+        // failures; a result before that, the failures of its whole start.
+        let failed_poses = found
+            .iter()
+            .filter(|(s, c)| match c.get("launch_pose_failures") {
+                Some(failures) => failures.as_u64() != Some(0),
+                None => !posed(s),
+            })
+            .count();
         let fallback = values
             .iter()
             .filter(|v| v["used_fallback"] == json!(true))
@@ -1068,6 +1192,7 @@ fn calibration(b4: &Value, b: &Value) -> Value {
             "round_trips": trips,
             "method": method,
             "starts": total,
+            "starts_with_a_failed_pose": failed_poses,
             "share_within_the_gap_of_b1_and_under_the_duration": within.map(|w| w as f64 / total.max(1) as f64),
             "share_under_the_duration": under_the_duration as f64 / total.max(1) as f64,
             "share_using_the_fallback_percentile": fallback as f64 / total.max(1) as f64,
@@ -1091,13 +1216,22 @@ fn calibration(b4: &Value, b: &Value) -> Value {
             per_round_trips(l, second, BACK_TO_BACK)
         ])
     });
+    // The short sleep at the other count and under load: measured, read by no rule, published.
+    let short_beside = json!({
+        "calm_at_the_other_count": per_round_trips(calm, second, AFTER_A_SHORT_SLEEP),
+        "loaded": b4["loaded"].as_array().map(|l| json!([
+            per_round_trips(l, first, AFTER_A_SHORT_SLEEP),
+            per_round_trips(l, second, AFTER_A_SHORT_SLEEP)
+        ])),
+        "reading": "published beside, read by no rule: the rule of the methods reads the calm starts at the design's count",
+    });
     let share_at_least =
         |x: &Value, key: &str| x[key].as_f64().is_some_and(|s| s >= CALIBRATION_SHARE);
     let holds = |x: &Value| share_at_least(x, "share_within_the_gap_of_b1_and_under_the_duration");
     // The two methods (`ordonnanceur.md` §3.25 point 5), on the calm starts, at the design's count.
     let calm_short = per_round_trips(calm, first, AFTER_A_SHORT_SLEEP);
     let under_the_duration = |x: &Value| share_at_least(x, "share_under_the_duration");
-    let methods = methods_read(
+    let mut methods = methods_read(
         &calm_first,
         &calm_short,
         b1_median,
@@ -1140,34 +1274,51 @@ fn calibration(b4: &Value, b: &Value) -> Value {
     // no verdict, and what that machine gives is published beside.
     let calm_machine = &b4["calm_machine"];
     let at_rest = calm_machine["at_rest"] == json!(true);
-    let verdict = if b1_median.is_none() {
-        format!(
-            "not measured: part B gave no {B1} frame-frame median asleep {CALIBRATION_SLEEP_US} µs to compare with"
-        )
-    } else if !readable_starts {
-        format!("not measured: no calibration of {first} round trips")
-    } else if !b1_posed {
-        not_posed_said(&format!(
-            "the case of {B1} frame-frame asleep {CALIBRATION_SLEEP_US} µs"
-        ))
-    } else if calm_unposed > 0 {
-        not_posed_said(&format!("{calm_unposed} of the calm starts"))
-    } else if !at_rest {
-        let because = calm_machine["not_at_rest_because"].as_array().map_or(
-            "its state was not read".to_owned(),
-            |list| {
-                list.iter()
-                    .filter_map(Value::as_str)
-                    .collect::<Vec<_>>()
-                    .join("; ")
-            },
-        );
-        format!(
-            "not measured: the machine was not at rest around the calm starts ({because}); what it gives is published beside, no verdict (calm_machine.reading_on_this_machine); read again on a calm machine"
-        )
-    } else {
-        reading.clone()
+    let failed = |x: &Value| x["starts_with_a_failed_pose"].as_u64().unwrap_or(0);
+    // The guards of a reading of the calm starts, the main one and that of the methods alike:
+    // B1 read and posed, the calibrations read posed, the machine at rest; why not, if not.
+    let guard = |unposed: u64| -> Option<String> {
+        if b1_median.is_none() {
+            Some(format!(
+                "not measured: part B gave no {B1} frame-frame median asleep {CALIBRATION_SLEEP_US} µs to compare with"
+            ))
+        } else if !b1_posed {
+            Some(not_posed_said(&format!(
+                "the case of {B1} frame-frame asleep {CALIBRATION_SLEEP_US} µs"
+            )))
+        } else if unposed > 0 {
+            Some(not_posed_said(&format!(
+                "{unposed} of the calm calibrations read"
+            )))
+        } else if !at_rest {
+            let because = calm_machine["not_at_rest_because"].as_array().map_or(
+                "its state was not read".to_owned(),
+                |list| {
+                    list.iter()
+                        .filter_map(Value::as_str)
+                        .collect::<Vec<_>>()
+                        .join("; ")
+                },
+            );
+            Some(format!(
+                "not measured: the machine was not at rest around the calm starts ({because}); what it gives is published beside, no verdict (reading_on_this_machine); read again on a calm machine"
+            ))
+        } else {
+            None
+        }
     };
+    let verdict = if !readable_starts && b1_median.is_some() {
+        format!("not measured: no calibration of {first} round trips")
+    } else {
+        guard(failed(&calm_first) + failed(&calm_second)).unwrap_or_else(|| reading.clone())
+    };
+    // The methods, under the same guards: a reading that does not pass them is published under
+    // reading_on_this_machine, its verdict not measured.
+    if let Some(why) = guard(failed(&calm_first) + failed(&calm_short)) {
+        methods["reading_on_this_machine"] = methods["dec_130"].clone();
+        methods["dec_130"] = json!(why);
+    }
+    methods["short_sleep_beside"] = short_beside;
     json!({
         "verdict": verdict,
         "calm_machine": {
@@ -1194,7 +1345,7 @@ fn calibration(b4: &Value, b: &Value) -> Value {
         "methods": methods,
         "loaded": loaded,
         "starts_with_a_failed_pose": {
-            "calm": calm_unposed,
+            "calm": unposed_starts(calm),
             "loaded": b4["loaded"].as_array().map(|l| unposed_starts(l)),
         },
         "reading": format!(
@@ -1263,7 +1414,10 @@ fn methods_read(
     })
 }
 
-/// The C3 series at [`C3_PRODUCERS`] producers: the worst p99.9 of a push and of a pop.
+/// The C3 series: the worst p99.9 of a push and of a pop. The verdict comes from the series whose
+/// producers and consumers fit the processors (`ordonnanceur.md` §3.25 point 6), the rule applied
+/// only if the series at [`C3_PRODUCERS`] producers misses the budget too; without that series
+/// (a result before the remeasure), from the series at [`C3_PRODUCERS`] producers.
 fn bounded_queue(c: &Value) -> Value {
     let Some(x) = c["c3_array_queue"]["runs"].as_array().and_then(|runs| {
         runs.iter()
@@ -1274,46 +1428,19 @@ fn bounded_queue(c: &Value) -> Value {
     if !posed(x) {
         return not_posed(&format!("the C3 series at {C3_PRODUCERS} producers"));
     }
-    let (push, pop) = (&x["push_ns"], &x["pop_item_ns"]);
-    let (Some(push_p999), Some(pop_p999)) = (push["p999"].as_f64(), pop["p999"].as_f64()) else {
-        return not_measured("the C3 series lacks its figures");
-    };
-    let worst = push_p999.max(pop_p999);
-    let limit_us = QUEUE_P999_NS / 1e3;
-    // The fitting series: producers and consumers together within the processors (§3.25 point
-    // 6); the rule applies only if it misses the budget too.
-    let fitting = &c["c3_fitting"];
-    let fitting_read = (!fitting.is_null()).then(|| {
-        let run = &fitting["run"];
-        let worst_fitting = run["push_ns"]["p999"]
+    let worst_of = |run: &Value| {
+        run["push_ns"]["p999"]
             .as_f64()
             .zip(run["pop_item_ns"]["p999"].as_f64())
-            .map(|(a, b)| a.max(b));
-        let readable_fitting = readable(&run["push_ns"], 0.999) && readable(&run["pop_item_ns"], 0.999);
-        let reading = match worst_fitting {
-            _ if !posed(run) => not_posed_said("the fitting series of C3"),
-            Some(_) if !readable_fitting => "indicative: the p99.9 of this number of items cannot be read; no verdict".to_owned(),
-            Some(w) if w > QUEUE_P999_NS && worst > QUEUE_P999_NS => format!(
-                "the fitting series misses {limit_us} µs too: the rule applies, the design adds a global queue per family of workers and cuts the producers sharing one"
-            ),
-            Some(w) if w > QUEUE_P999_NS => format!(
-                "the fitting series misses {limit_us} µs, the series of {C3_PRODUCERS} producers does not: published"
-            ),
-            Some(_) if worst > QUEUE_P999_NS => format!(
-                "the fitting series holds {limit_us} µs: the miss came with more threads than processors; the rule stays a candidate, not applied"
-            ),
-            Some(_) => "both series hold the budget: the bounded queue is kept".to_owned(),
-            None => "not measured: the fitting series lacks its figures".to_owned(),
-        };
-        json!({
-            "processors": fitting["processors"],
-            "producers": fitting["producers"],
-            "consumers": fitting["consumers"],
-            "worst_p999_ns_of_push_and_pop": worst_fitting,
-            "verdict": reading,
-        })
-    });
-    let verdict = if !readable(push, 0.999) || !readable(pop, 0.999) {
+            .map(|(a, b)| a.max(b))
+    };
+    let readable_run =
+        |run: &Value| readable(&run["push_ns"], 0.999) && readable(&run["pop_item_ns"], 0.999);
+    let Some(worst) = worst_of(x) else {
+        return not_measured("the C3 series lacks its figures");
+    };
+    let limit_us = QUEUE_P999_NS / 1e3;
+    let many_verdict = if !readable_run(x) {
         "indicative: the p99.9 of this number of items cannot be read; no verdict".to_owned()
     } else if worst > QUEUE_P999_NS {
         format!(
@@ -1322,11 +1449,47 @@ fn bounded_queue(c: &Value) -> Value {
     } else {
         "the bounded queue is kept".to_owned()
     };
+    let fitting = &c["c3_fitting"];
+    let run = &fitting["run"];
+    let worst_fitting = worst_of(run);
+    let verdict = if fitting.is_null() {
+        many_verdict.clone()
+    } else if fitting["fits"] != json!(true) {
+        format!(
+            "not readable: on {} processors, one producer and one consumer do not fit; the series at {C3_PRODUCERS} producers says: {many_verdict}",
+            fitting["processors"]
+        )
+    } else if !posed(run) {
+        not_posed_said("the fitting series of C3")
+    } else if !readable_run(run) {
+        "indicative: the p99.9 of the fitting series cannot be read; no verdict".to_owned()
+    } else {
+        match worst_fitting {
+            Some(w) if w > QUEUE_P999_NS && worst > QUEUE_P999_NS => format!(
+                "the fitting series misses {limit_us} µs, and the series at {C3_PRODUCERS} producers too: the rule applies, the design adds a global queue per family of workers and cuts the producers sharing one"
+            ),
+            Some(w) if w > QUEUE_P999_NS => format!(
+                "the fitting series misses {limit_us} µs, the series at {C3_PRODUCERS} producers does not: published, the rule not applied, the bounded queue is kept"
+            ),
+            Some(_) if worst > QUEUE_P999_NS => format!(
+                "the fitting series holds {limit_us} µs: the miss came with more threads than processors; the rule stays a candidate, not applied, the bounded queue is kept"
+            ),
+            Some(_) => "both series hold the budget: the bounded queue is kept".to_owned(),
+            None => "not measured: the fitting series lacks its figures".to_owned(),
+        }
+    };
     json!({
         "producers": C3_PRODUCERS,
         "worst_p999_ns_of_push_and_pop": worst,
         "verdict": verdict,
-        "fitting_series": fitting_read,
+        "verdict_at_the_producers": many_verdict,
+        "fitting_series": (!fitting.is_null()).then(|| json!({
+            "processors": fitting["processors"],
+            "fits": fitting["fits"],
+            "producers": run["producers"],
+            "consumers": run["consumers"],
+            "worst_p999_ns_of_push_and_pop": worst_fitting,
+        })),
         "reading": "a push is timed alone; the refusals of a full queue and the wait for room are published apart, read by no rule",
     })
 }
@@ -1537,10 +1700,20 @@ fn thread_counts(runs: &[&Value]) -> Vec<u64> {
     counts
 }
 
-/// The bars of part D, or of D2nd, its efficiency read at `efficiency_threads` threads.
+/// The bars of part D, its efficiency read at `efficiency_threads` threads.
 fn speed_bar(d: &Value, efficiency_threads: Option<u64>) -> Value {
+    speed_bar_of(d, efficiency_threads, false).0
+}
+
+/// What makes a run of a task library comparable, as the readings write it.
+const COMPARABLE: &str = "a candidate is comparable when every thread of its pool that a readback saw reads back the class of the engine's frame workers, interactive (0), before the timed frames and after; for chili, forte and bevy_tasks, every thread its posing pass, its broadcast or its hook was to reach posed too; the bars and the efficiency read the comparable ones only";
+
+/// The bars of part D, or of D2nd (`second`), the efficiency read at `efficiency_threads`
+/// threads; and the comparable runs of the task libraries, which the bars read.
+fn speed_bar_of(d: &Value, efficiency_threads: Option<u64>, second: bool) -> (Value, Vec<&Value>) {
+    let part = if second { "D2nd" } else { "part D" };
     let Some((runs, not_run)) = made_runs(d) else {
-        return not_measured("part D did not run");
+        return (not_measured(&format!("{part} gave no runs")), Vec::new());
     };
     let (sequential, all_parallel): (Vec<&Value>, Vec<&Value>) = runs
         .iter()
@@ -1616,7 +1789,9 @@ fn speed_bar(d: &Value, efficiency_threads: Option<u64>) -> Value {
             not_posed_said(&format!("the runs {}", unposed.join(", ")))
         )
     } else if parallel.is_empty() {
-        "not measured: no candidate run of a task library remains in which every thread of its pool that a readback saw reads back the class of the engine's frame workers, and, for chili, every thread posed too (pool_threads_in_another_class), the sequential witness being no bar alone; the figures of those set apart are published beside (not_comparable), no bar is set".to_owned()
+        format!(
+            "not measured: no comparable candidate run of a task library remains in {part} (pool_threads_in_another_class; {COMPARABLE}), the sequential witness being no bar alone; the figures of those set apart are published beside (not_comparable), no bar is set"
+        )
     } else {
         let apart = if set_apart.is_empty() {
             String::new()
@@ -1641,8 +1816,8 @@ fn speed_bar(d: &Value, efficiency_threads: Option<u64>) -> Value {
         "efficiency_threads": efficiency_threads,
         "not_comparable": not_comparable,
         "not_run": not_run.iter().map(|r| json!({ "candidate": r["candidate"], "threads": r["threads"], "why": r["not_run"] })).collect::<Vec<_>>(),
-        "comparable": "a candidate is comparable when every thread of its pool that a readback saw reads back the class of the engine's frame workers, interactive (0), before the timed frames and after; for chili, every thread posed too; the bars and the efficiency read the comparable ones only",
-        "decided_by": "the agent conducting P1, to be confirmed by the architect of ordonnanceur.md",
+        "comparable": COMPARABLE,
+        "decided_by": if second { DECIDED_BY } else { "the agent conducting P1, to be confirmed by the architect of ordonnanceur.md" },
     });
     // chili's heartbeat thread, beside its workers (comparable on its workers only), when a run of
     // chili is there: only chili's runs carry its class.
@@ -1655,7 +1830,7 @@ fn speed_bar(d: &Value, efficiency_threads: Option<u64>) -> Value {
             "chili's heartbeat thread runs no leaf and chili 0.2.1 gives no hook on it: it is neither posed nor read back, and stays in the default class; chili is comparable on its workers"
         );
     }
-    read
+    (read, parallel)
 }
 
 /// The best frame p50 of a group of libraries, among the comparable runs at `threads` threads,
@@ -1690,14 +1865,11 @@ fn speed_bar_second_pass(d: &Value) -> Value {
         return not_measured("D2nd did not run");
     }
     let fast = d["threads_resolved"]["fastest_level_cores"].as_u64();
-    let mut read = speed_bar(d, fast);
-    let Some((runs, _)) = made_runs(d) else {
-        return read;
-    };
-    let comparable: Vec<&Value> = runs
-        .into_iter()
-        .filter(|r| r["candidate"] != SEQUENTIAL && is_comparable(r) && posed(r))
-        .collect();
+    let (mut read, comparable) = speed_bar_of(d, fast, true);
+    // The bars are published only when every run posed its class: otherwise no reading.
+    let published = read["verdict"]
+        .as_str()
+        .is_some_and(|v| v.starts_with("published"));
     let counts = thread_counts(&comparable);
     let mut compared = Vec::new();
     let mut raised = Vec::new();
@@ -1729,7 +1901,9 @@ fn speed_bar_second_pass(d: &Value) -> Value {
             }));
         }
     }
-    let dec_130 = if compared.is_empty() {
+    let dec_130 = if !published {
+        "not read: the bars of D2nd are not published (verdict)".to_owned()
+    } else if compared.is_empty() {
         "not read: no load and thread count with a comparable run of each pass".to_owned()
     } else if raised.is_empty() {
         "the libraries of the second pass raise the bar beyond the noise nowhere: the p50 bar stays that of rayon-core and chili".to_owned()
@@ -1784,29 +1958,37 @@ fn stealing(c4: &Value, c5: &Value) -> Value {
         part["series"].as_array().map_or(&[][..], Vec::as_slice)
     }
     let (c4_series, c5_series) = (series(c4), series(c5));
+    // A series where a class was not posed, or an item was not taken once, is not the series it
+    // says: published, marked, read by no rule.
+    let is_broken = |s: &Value| !posed(s) || s["every_item_taken_once"] != json!(true);
     let rows: Vec<Value> = c4_series
         .iter()
-        .map(|s| stealing_row("C4", s))
-        .chain(c5_series.iter().map(|s| stealing_row("C5", s)))
+        .map(|s| ("C4", s))
+        .chain(c5_series.iter().map(|s| ("C5", s)))
+        .map(|(part, s)| {
+            let mut row = stealing_row(part, s);
+            row["set_apart"] = json!(is_broken(s));
+            row
+        })
         .collect();
-    // A series where a class was not posed, or an item was not taken once, is not the series it
-    // says.
     let broken: Vec<String> = c4_series
         .iter()
         .chain(c5_series)
-        .filter(|s| !posed(s) || s["every_item_taken_once"] != json!(true))
+        .filter(|s| is_broken(s))
         .map(|s| {
             format!(
-                "{} {} p={}",
+                "{} {}{} p={}",
                 s["load"].as_str().unwrap_or("?"),
                 s["queue"].as_str().unwrap_or("?"),
+                s["way"].as_str().map_or(String::new(), |w| format!(" {w}")),
                 s["participants"]
             )
         })
         .collect();
-    // Admissibility, by part (and way) and queue: one allocation on the frames kept is enough.
+    // Admissibility, by part (and way) and queue, on the series not set apart: one allocation on
+    // the frames kept is enough.
     let mut admissibility: Vec<(Value, bool)> = Vec::new();
-    for row in &rows {
+    for row in rows.iter().filter(|r| r["set_apart"] != json!(true)) {
         let key = json!({ "part": row["part"], "way": row["way"], "queue": row["queue"] });
         let allocates = row["allocates_in_steady_state"] == json!(true);
         match admissibility.iter_mut().find(|(k, _)| *k == key) {
@@ -1822,11 +2004,15 @@ fn stealing(c4: &Value, c5: &Value) -> Value {
             key
         })
         .collect();
-    // DEC-130 on C4, for information: one form against the other, at each B and each count.
-    // A size the rule reads without a series of Chase and Lev is missing.
+    // DEC-130 on C4, for information: one form against the other, at each B and each count, the
+    // series set apart left out. A size the rule reads without a series of Chase and Lev is
+    // missing.
     let mut compared = Vec::new();
     let mut missing = Vec::new();
     let figures = |s: &Value| {
+        if is_broken(s) {
+            return None;
+        }
         let frame = &s["frame_ns"];
         Some((frame["p50"].as_f64()?, frame["iqr"].as_f64()?))
     };
@@ -1895,6 +2081,7 @@ fn stealing(c4: &Value, c5: &Value) -> Value {
         "dec_130_rule": DEC_130_STEALING_RULE,
         "decided_by": DECIDED_BY,
         "series": rows,
+        "series_set_apart": broken,
         "rule": "1. a form that allocates in steady state (one allocation on the frames kept) cannot be the engine's local queue: its speed is published, it does not enter the rule; 2. on C4, in the noise, Chase and Lev stays (T-NON-11); a block queue admissible and faster beyond the noise reopens T-NON-11; 3. C5 is published: a gain on C5 alone does not change the engine's queue; 4. the times of C4 and C5 join the bar of C: the engine's fixed queue, in bench/ordonnanceur, must match them",
     })
 }
@@ -2370,6 +2557,17 @@ mod tests {
             ])),
             "in the noise on both criteria: fallback, economy"
         );
+        // The combination wins on the frame, no series wins the service, but economy progresses
+        // faster than it beyond the noise: published, not decided.
+        assert!(
+            read(json!([
+                service_run("economy", 100.0, 50.0),
+                service_run("idle", 100.5, 49.0),
+                service_run("idle-while-imaging", 110.0, 44.0),
+            ]))
+            .as_str()
+            .is_some_and(|d| d.ends_with("published, not decided"))
+        );
         assert_eq!(service_series(&Value::Null)["verdict"], "not measured");
         assert_eq!(
             service_series(&json!({ "runs": [service_run("economy", 1.0, 1.0)] }))["verdict"],
@@ -2379,19 +2577,181 @@ mod tests {
 
     #[test]
     fn the_speed_probe_publishes_each_case_it_holds() {
-        let probe = |rate: f64| json!({ "flag_rate": rate, "pose_failures": 0 });
+        // A play: its phases, each its rates.
+        let play = |rates: &[f64]| {
+            let phases: Vec<Value> = rates
+                .iter()
+                .map(|r| json!({ "flag_rate": r, "rate_per_probe": r }))
+                .collect();
+            json!({ "phases": phases, "pose_failures": 0, "settings": { "interval_ms": 2 } })
+        };
         let parts = json!({
-            "Aprobe": { "result": { "unloaded": probe(0.0), "loaded": probe(0.01) } },
-            "A5": { "result": { "runs": [{ "command_prefix": "taskpolicy -b",
-                "result": { "speed_probe": probe(0.0), "process_class_of_main_thread": "interactive" } }] } },
+            "Aprobe": { "result": play(&[0.0, 0.01]) },
+            "A5": { "result": { "runs": [
+                { "command_prefix": "taskpolicy -b",
+                  "result": { "speed_probe": play(&[0.9]), "process_class_of_main_thread": "interactive" } },
+                { "command_prefix": "taskpolicy -c utility",
+                  "result": { "speed_probe": play(&[0.95]), "process_class_of_main_thread": "utility" } },
+            ] } },
+            "A5start": { "result": {
+                "bridle_asked": "taskpolicy -c utility, typed by the maintainer",
+                "bridle_verified": "verified",
+                "speed_probe_against_the_unbridled_reference": "not played: no unbridled reference",
+                "speed_probe_launched_bridled": play(&[0.0]),
+            } },
         });
         let v = speed_probe(&parts);
         let cases = v["cases"].as_array().cloned().unwrap_or_default();
-        assert_eq!(cases.len(), 3);
-        assert_eq!(cases[0]["rate_reads_as"], "false alarm rate");
-        assert_eq!(cases[2]["rate_reads_as"], "detection rate");
-        assert_eq!(cases[2]["class_read_by_the_main_thread"], "interactive");
+        assert_eq!(cases.len(), 6);
+        // One play, two phases: the second read in the loaded case, the same reference.
+        assert_eq!(cases[1]["case"], "loaded");
+        assert_eq!(cases[1]["flag_rate"], 0.01);
+        assert!(
+            cases[0]["rate_reads_as"]
+                .as_str()
+                .is_some_and(|r| r.starts_with("false alarm rate"))
+        );
+        assert!(
+            cases[2]["rate_reads_as"]
+                .as_str()
+                .is_some_and(|r| r.starts_with("detection rate"))
+        );
+        assert!(
+            cases[2]["bridle_verified"]
+                .as_str()
+                .is_some_and(|b| b.starts_with("bridle typed, not verified"))
+        );
+        assert!(
+            cases[3]["bridle_verified"]
+                .as_str()
+                .is_some_and(|b| b.starts_with("verified"))
+        );
+        // The launch already bridled: not played without the reference; against its own, a
+        // limit of the design, never a rate.
+        assert!(cases[4].get("not_played").is_some());
+        assert!(cases[5].get("flag_rate").is_none());
+        assert_eq!(cases[5]["flag_rate_not_a_rate"], 0.0);
+        assert!(
+            cases[5]["rate_reads_as"]
+                .as_str()
+                .is_some_and(|r| r.starts_with("a limit of the design"))
+        );
         assert_eq!(speed_probe(&json!({}))["verdict"], "not measured");
+    }
+
+    #[test]
+    fn the_methods_of_b4_keep_the_guards_of_the_verdict() {
+        // Both methods at 200 round trips in each calm start, each launch posed.
+        let calibration_of = |method: &str, value: f64, failures: u64| {
+            json!({ "round_trips": 200, "method": method, "value_ns": value, "duration_ms": 5.0,
+                "launch_pose_failures": failures })
+        };
+        let starts = |short_failures: u64| -> Vec<Value> {
+            (0..4)
+                .map(|i| {
+                    json!({ "pose_failures": short_failures, "calibrations": [
+                        calibration_of(BACK_TO_BACK, 1_200.0 + f64::from(i), 0),
+                        calibration_of(AFTER_A_SHORT_SLEEP, 1_000.0 + f64::from(i), short_failures),
+                    ] })
+                })
+                .collect()
+        };
+        // At rest, every launch posed: a reading.
+        let v = calibration(&at_rest(starts(0)), &b1_at_1000_ns());
+        assert!(
+            v["methods"]["dec_130"]
+                .as_str()
+                .is_some_and(|d| d.starts_with(AFTER_A_SHORT_SLEEP))
+        );
+        // Not at rest: not measured, the reading kept beside.
+        let mut busy = at_rest(starts(0));
+        busy["calm_machine"] = json!({ "at_rest": false, "not_at_rest_because": ["load 80 %"] });
+        let v = calibration(&busy, &b1_at_1000_ns());
+        assert!(
+            v["methods"]["dec_130"]
+                .as_str()
+                .is_some_and(|d| d.starts_with("not measured: the machine was not at rest"))
+        );
+        assert!(
+            v["methods"]["reading_on_this_machine"]
+                .as_str()
+                .is_some_and(|d| d.starts_with(AFTER_A_SHORT_SLEEP))
+        );
+        // A launch of the short sleep not posed: the methods not measured; the verdict, which
+        // reads the back-to-back launches, still read.
+        let v = calibration(&at_rest(starts(1)), &b1_at_1000_ns());
+        assert!(
+            v["methods"]["dec_130"]
+                .as_str()
+                .is_some_and(|d| d.contains("4 of the calm calibrations read"))
+        );
+        assert!(
+            v["verdict"]
+                .as_str()
+                .is_some_and(|d| !d.contains("not posed as asked"))
+        );
+    }
+
+    #[test]
+    fn c3_is_decided_by_the_series_that_fits_the_processors() {
+        let run = |producers: u64, p999: f64| {
+            let figures = json!({ "p999": p999, "p99": p999, "p90": p999, "p50": p999,
+                "count": 1_000_000 });
+            json!({ "producers": producers, "consumers": 8, "pose_failures": 0,
+                "push_ns": figures, "pop_item_ns": figures })
+        };
+        let c = |many: f64, fitting: Value| json!({ "c3_array_queue": { "runs": [run(12, many)] }, "c3_fitting": fitting });
+        let fitting =
+            |fits: bool, p999: f64| json!({ "processors": 12, "fits": fits, "run": run(7, p999) });
+        let verdict = |c: Value| bounded_queue(&c)["verdict"].as_str().map(str::to_owned);
+        // The series of 12 misses, the fitting one holds: the queue is kept.
+        assert!(
+            verdict(c(40_000.0, fitting(true, 5_000.0)))
+                .is_some_and(|v| v.contains("the bounded queue is kept"))
+        );
+        // Both miss: the rule applies.
+        assert!(
+            verdict(c(40_000.0, fitting(true, 30_000.0)))
+                .is_some_and(|v| v.contains("the rule applies"))
+        );
+        // The fitting one alone misses: published, not applied.
+        assert!(
+            verdict(c(5_000.0, fitting(true, 30_000.0)))
+                .is_some_and(|v| v.contains("the rule not applied"))
+        );
+        // It does not fit: not readable, the series of 12 says.
+        assert!(
+            verdict(c(40_000.0, fitting(false, 5_000.0)))
+                .is_some_and(|v| v.starts_with("not readable"))
+        );
+        // No fitting series (a result before the remeasure): the series of 12 decides.
+        assert!(verdict(c(40_000.0, Value::Null)).is_some_and(|v| v.starts_with("above")));
+    }
+
+    #[test]
+    fn a_broken_series_of_c4_or_c5_enters_no_rule() {
+        let series = |queue: &str, p: u64, failures: u64, allocating: u64| {
+            json!({ "load": "C4", "queue": queue, "participants": p, "blocks_per_participant": 64,
+                "pose_failures": failures, "every_item_taken_once": true,
+                "frame_ns": { "p50": 1_000.0, "p99": 1_100.0, "iqr": 10.0 },
+                "allocations_steady": { "frames_with_allocations": allocating } })
+        };
+        let c4 = json!({ "series": [
+            series(CHASE_LEV, 2, 0, 0),
+            series(FIXED_CAPACITY, 2, 0, 0),
+            series(CHASE_LEV, 4, 1, 3),
+            series(FIXED_CAPACITY, 4, 0, 0),
+        ] });
+        let v = stealing(&c4, &Value::Null);
+        // The broken series of Chase and Lev at 4 does not make the form allocate.
+        let chase_lev = v["admissibility"]
+            .as_array()
+            .and_then(|a| a.iter().find(|k| k["queue"] == CHASE_LEV))
+            .map(|k| k["allocates_in_steady_state"].clone());
+        assert_eq!(chase_lev, Some(json!(false)));
+        // Nor is it compared: one comparison, at 2 participants.
+        assert_eq!(v["c4_compared"].as_array().map(Vec::len), Some(1));
+        assert_eq!(v["series_set_apart"].as_array().map(Vec::len), Some(1));
     }
 
     #[test]
@@ -3076,7 +3436,7 @@ mod tests {
         assert!(
             v["verdict"]
                 .as_str()
-                .is_some_and(|t| t.contains("1 of the calm starts"))
+                .is_some_and(|t| t.contains("2 of the calm calibrations read"))
         );
         // Q-S4: a burst not posed.
         let burst = |policy: &str, failures: u64| json!({ "policy": policy, "sleepers": 7, "result": { "pose_failures": failures, "all_running_ns": { "p50": 100.0, "iqr": 1.0 } } });
@@ -3166,7 +3526,7 @@ mod tests {
         assert!(
             v["verdict"]
                 .as_str()
-                .is_some_and(|t| t.starts_with("not measured: no candidate"))
+                .is_some_and(|t| t.starts_with("not measured: no comparable candidate"))
         );
         assert_eq!(v["not_comparable"].as_array().map(Vec::len), Some(2));
         assert_eq!(v["bars"].as_array().map(Vec::len), Some(0));
@@ -3187,13 +3547,13 @@ mod tests {
         assert!(
             v["verdict"]
                 .as_str()
-                .is_some_and(|t| t.starts_with("not measured: no candidate"))
+                .is_some_and(|t| t.starts_with("not measured: no comparable candidate"))
         );
         let d = json!({ "runs": [run(SEQUENTIAL, 1, json!(0), 800.0)] });
         assert!(
             speed_bar(&d, Some(AT_THREADS))["verdict"]
                 .as_str()
-                .is_some_and(|t| t.starts_with("not measured: no candidate"))
+                .is_some_and(|t| t.starts_with("not measured: no comparable candidate"))
         );
         // Every pool in the class: nothing set apart.
         let d = json!({ "runs": [run(SEQUENTIAL, 1, json!(0), 800.0), run("chili", 2, json!(0), 500.0)] });
