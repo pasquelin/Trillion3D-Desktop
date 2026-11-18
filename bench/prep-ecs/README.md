@@ -1003,5 +1003,27 @@ régime établi (`every_one_held` vrai), là où les formes du premier tour allo
 compté `hecs/insert-remove`, `hecs/one-by-one` et `hecs/batch`. Licences : `tools/check.sh
 bench` le même jour, `bans ok, licenses ok, sources ok`.
 
+**Corrections de l'audit (taille réelle d'un bloc, allocations de A7, ordre de A8).** Le
+2026-11-18, en Rust 1.100.0, deux essais à tailles réduites, sortie hors du dépôt, effacée
+ensuite avec le dossier brut, sur le commit `bd54b25` puis sur `b416d60` (le code du commit
+final ; seul ce paragraphe a changé depuis), par la même commande, depuis la racine :
+
+```
+T3DD_PREP_ECS_PARTS=A1,A3,A4,A5,A6,A7,A8,B1,E T3DD_PREP_ECS_SAMPLES=1 T3DD_PREP_ECS_RUNS=1 \
+  T3DD_PREP_ECS_SIZES=10000 T3DD_PREP_ECS_B_ENTITIES=20000 T3DD_PREP_ECS_A6_ENTITIES=20000 \
+  T3DD_PREP_ECS_A7_SIZES=20000 T3DD_PREP_ECS_A8_ENTITIES=20000 T3DD_PREP_ECS_A8_SAMPLES=1 \
+  T3DD_PREP_ECS_SAMPLE_MS=1 T3DD_PREP_ECS_WARMUP_MS=1 T3DD_PREP_ECS_A5_CHURN=1000 \
+  T3DD_PREP_ECS_A7_THREADS=1,3 T3DD_PREP_ECS_E_BATCHES=1,2 \
+  cargo run --manifest-path bench/prep-ecs/Cargo.toml --target-dir target/bench/prep-ecs -- \
+  --trial --output <fichier hors du dépôt>
+```
+
+Chacun a montré 148 cas qui passent tous leur contrôle ; `chunk_layout` dans chaque cas de T1
+et de T1-B (2 048 lignes par bloc à la taille par défaut, de 512 à 8 192 aux fractions de B1,
+`null` sans blocs ; 24 octets par ligne pour A1, 28 pour les entités vivantes, 32 avec
+`Mass`), dans `memory[]` pour T1 et T1-B, et `hecs_rows_per_batch` en A7 ; `every_one_held`
+vrai. Machine pas au repos (un essai n'attend pas, d'autres sessions travaillaient) : aucun
+chiffre publié.
+
 La machine n'était pas au repos (d'autres sessions compilaient et faisaient leurs essais) :
 aucun chiffre de ces essais n'est une mesure, aucun n'est publié.
