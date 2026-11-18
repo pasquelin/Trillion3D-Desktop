@@ -169,6 +169,7 @@ pub fn cases(
         case.config["threads"] = json!(1);
     }
     let bits = t1::bit(t1::POSITION) | t1::bit(t1::VELOCITY);
+    let layout = worlds::chunk_layout(rule, Shape::Moving, false)?.json();
     // On one worker, the scheduler's own baseline (its dispatch and its borrows paid as on k):
     // made only when k is more than one, the k cases being their own baseline otherwise.
     let one_worker = (threads > 1).then_some((1, Spread::Contiguous, Probe::Loop));
@@ -242,6 +243,7 @@ pub fn cases(
                     "least_chunks_per_batch": m,
                     "chunks": chunks,
                     "chunk": label,
+                    "chunk_layout": layout,
                     "probe": probe.name(),
                 }),
                 kernel,

@@ -126,12 +126,24 @@ pub fn cases(
     bevy_classes: &Arc<Tally>,
 ) -> Result<Vec<Case>, String> {
     let n = pop.len();
+    // The rows of a T1 chunk (the batch of the scheduler), and of one part per thread made of
+    // whole such batches: the batches `hecs` is given, so that it walks the same parts. Read
+    // from a built world of T1 (one column without chunks: one batch of every row).
+    let layout = worlds::chunk_layout(rule, Shape::Moving, false)?;
+    let rows_per_batch = layout.rows_per_chunk.unwrap_or(n).min(n).max(1);
+    let rows_per_thread = n.div_ceil(rows_per_batch).div_ceil(threads).max(1) * rows_per_batch;
     let group = GroupFields {
         part: "A",
         op: "A7",
         n,
-        config: json!({ "shape": Shape::Moving.name(), "threads": threads }),
+        config: json!({
+            "shape": Shape::Moving.name(),
+            "threads": threads,
+            "chunk_layout": layout.json(),
+            "hecs_rows_per_batch": rows_per_thread,
+        }),
     };
+    let rows_per_thread = u32::try_from(rows_per_thread).map_err(|e| format!("hecs: {e}"))?;
     let mut cases = Vec::new();
     let mut case = |candidate: &'static str,
                     form: &str,
@@ -318,12 +330,6 @@ pub fn cases(
         );
     }
 
-    // The rows of a T1 chunk (the batch of the scheduler), and of one part per thread made of
-    // whole such batches.
-    let rows_per_batch =
-        (1usize << rule.shift(size_of::<Position>() + size_of::<Velocity>())).min(n.max(1));
-    let rows_per_thread = n.div_ceil(rows_per_batch).div_ceil(threads).max(1) * rows_per_batch;
-    let rows_per_thread = u32::try_from(rows_per_thread).map_err(|e| format!("hecs: {e}"))?;
     {
         let (w, entities) = worlds::hecs(pop, Shape::Moving)?;
         let classes = scope_classes();
@@ -498,6 +504,161 @@ mod tests {
                 case.kernel.run(3, &mut times);
                 let checked = case.kernel.check();
                 assert!(checked.is_ok(), "{}: {checked:?}", case.id());
+            }
+        }
+    }
+
+    /// Set in the process that [`a_timed_pass_allocates_no_more_than_its_witness`] launches for
+    /// [`passes_counted_alone`]: the count of the allocations is global to the process, so it
+    /// runs alone there, no other test beside it.
+    const COUNTING_ALONE: &str = "PREP_ECS_LOOPS_COUNTING_ALONE";
+
+    /// The witness of the scope forms: its pass makes the threads of a `std::thread::scope`,
+    /// and allocates in every window at more than one thread while the counter is on.
+    const SCOPE_WITNESS: &str = "overhead/scope-empty";
+
+    /// The witness of overhead whose pass makes the same threads, or dispatches to the same
+    /// workers, as each parallel form of ours or of `hecs` on our threads: what the form
+    /// allocates beyond it would be its own allocation in the timed pass.
+    const WITNESS_OF: [(&str, &str); 6] = [
+        ("t0/scope", SCOPE_WITNESS),
+        ("t1/scope", SCOPE_WITNESS),
+        ("t1/scope-segmented", SCOPE_WITNESS),
+        ("hecs/iter-batched-scope", SCOPE_WITNESS),
+        ("t1b/workers", "overhead/workers-empty"),
+        ("t1b/workers-borrows-only", "overhead/workers-empty"),
+    ];
+
+    #[test]
+    fn a_timed_pass_allocates_no_more_than_its_witness() {
+        // The check that the counter is on reads the scope witness: it must be counted.
+        assert!(WITNESS_OF.iter().any(|(_, w)| *w == SCOPE_WITNESS));
+        let exe = std::env::current_exe();
+        assert!(exe.is_ok(), "{exe:?}");
+        let Ok(exe) = exe else { return };
+        let out = std::process::Command::new(exe)
+            .args([
+                "--exact",
+                "part_a7::tests::passes_counted_alone",
+                "--ignored",
+                "--test-threads=1",
+                "--nocapture",
+            ])
+            .env(COUNTING_ALONE, "1")
+            .output();
+        assert!(out.is_ok(), "{out:?}");
+        let Ok(out) = out else { return };
+        let said = format!(
+            "{}{}",
+            String::from_utf8_lossy(&out.stdout),
+            String::from_utf8_lossy(&out.stderr)
+        );
+        assert!(out.status.success(), "{said}");
+        // The test ran there, not filtered out.
+        assert!(said.contains("1 passed"), "{said}");
+    }
+
+    /// Run only in the process launched for it (see [`COUNTING_ALONE`]; ignored in a plain
+    /// `cargo test`, where it would count beside other tests): in every A7 form of ours, and in
+    /// `hecs` on threads of a scope, the allocations of the timed passes, after a warm-up, are
+    /// those of the witness that makes the same threads or the same dispatch (std's scope and
+    /// its threads, which every scoped form pays alike); the loops, the borrows, the cuts and
+    /// the query of `hecs` add none. `bevy_ecs` is left out (its pool is set once per process
+    /// by the launch of A7, its parallel query is serial without the variant
+    /// `bevy-multi-threaded`), and so is the pool of `hecs`: what they allocate is inside the
+    /// call to their library.
+    #[test]
+    #[ignore = "launched alone by a_timed_pass_allocates_no_more_than_its_witness"]
+    fn passes_counted_alone() {
+        assert!(
+            std::env::var_os(COUNTING_ALONE).is_some(),
+            "to be launched alone, by a_timed_pass_allocates_no_more_than_its_witness"
+        );
+        const WARMUP: u64 = 3;
+        const PASSES: u64 = 8;
+        const WINDOWS: usize = 5;
+        const ATTEMPTS: usize = 5;
+        // 96 chunks of 32 rows: three whole parts at three threads, in every form.
+        let pop = Population::draw(3072, 5, "t");
+        let rule = ChunkRule {
+            target_bytes: Some(1024),
+            min_rows: 8,
+            max_rows: 1024,
+            spare_per_column: 1,
+            segment_blocks: 4,
+        };
+        let name_of = |c: &Case| {
+            let form = c.form.split('@').next().unwrap_or_default();
+            format!("{}/{form}", c.candidate)
+        };
+        // The (allocations, reallocations) of each window of PASSES passes of the form `name`
+        // on `threads` threads, after a warm-up. Each form is counted alone: the cases are
+        // made again and every other one dropped (with its threads) before it runs. Making a
+        // thread allocates more when other threads are alive in the process (seen: the scope
+        // witness at three threads, 7 allocations a pass alone, 9 to 11 beside nine idle
+        // threads, whatever the form), so every count is made in the same state, one case
+        // alive. Every window is kept: an allocation that comes back only now and then is seen.
+        let count = |name: &str, threads: usize| -> Vec<(u64, u64)> {
+            let made = cases(&pop, threads, rule, &Arc::new(Tally::new("test")));
+            assert!(made.is_ok(), "{:?}", made.as_ref().err());
+            let case = made
+                .unwrap_or_default()
+                .into_iter()
+                .find(|c| name_of(c) == name);
+            assert!(case.is_some(), "{name} not made");
+            let Some(mut case) = case else {
+                return Vec::new();
+            };
+            let mut times = vec![Duration::ZERO; case.kernel.metrics().len()];
+            case.kernel.run(WARMUP, &mut times);
+            let mut windows = Vec::with_capacity(WINDOWS);
+            for _ in 0..WINDOWS {
+                let c =
+                    crate::alloc_count::per_pass(PASSES, || case.kernel.run(PASSES, &mut times));
+                assert!(c.is_some(), "the tests count allocations");
+                let c = c.unwrap_or_default();
+                let total = |key: &str| {
+                    let read = c[key].as_u64();
+                    assert!(read.is_some(), "{name}: no count '{key}' in {c}");
+                    read.unwrap_or_default()
+                };
+                windows.push((total("allocations"), total("reallocations")));
+            }
+            let checked = case.kernel.check();
+            assert!(checked.is_ok(), "{}: {checked:?}", case.id());
+            windows
+        };
+        for threads in [1, 3] {
+            for (form, witness) in WITNESS_OF {
+                // Every window of the form is every window of its witness. Std's channels,
+                // which carry the dispatch of the workers, allocate a few times now and then
+                // when the machine is loaded (seen beside other tests: 2 or 3 in one window, in
+                // the form and in its witness alike): a form and its witness are counted again,
+                // up to ATTEMPTS times, until one count of both is steady. An allocation of the
+                // form itself, back at least once every WINDOWS × PASSES passes, would be in
+                // every count, and fail it.
+                let mut seen = Vec::new();
+                let held = (0..ATTEMPTS).any(|_| {
+                    let (got, expected) = (count(form, threads), count(witness, threads));
+                    // The counter is on: the threads a scope makes, at more than one thread,
+                    // allocate in every window.
+                    if threads > 1 && witness == SCOPE_WITNESS {
+                        assert!(
+                            !expected.is_empty() && expected.iter().all(|w| w.0 > 0),
+                            "no allocation counted where std's scope allocates: {expected:?}"
+                        );
+                    }
+                    let first = expected.first().copied();
+                    let steady =
+                        first.is_some() && got.iter().chain(&expected).all(|w| Some(*w) == first);
+                    seen.push((got, expected));
+                    steady
+                });
+                eprintln!("{form} against {witness}, at {threads} threads: {seen:?}");
+                assert!(
+                    held,
+                    "{form} against {witness}, at {threads} threads, never steady: {seen:?}"
+                );
             }
         }
     }

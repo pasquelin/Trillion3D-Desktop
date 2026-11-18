@@ -148,8 +148,8 @@ compilateur C du système et tire `bindgen` et `clang-sys` dans ses dépendances
 elle demande donc quelque chose hors de Cargo. Le résultat le dit (`result.absent`).
 
 Outils du banc : `glam` 0.34.3 (partie C, `features = ["std", "f64"]`), `memory-stats`
-1.2.0 (A8), `stats_alloc` 0.1.10 (compte des allocations, build `count-allocations`
-seulement), `serde_json` 1.0.154 ; `atomic_refcell` sert aussi aux tampons par worker de
+1.2.0 (A8), `stats_alloc` 0.1.10 (compte des allocations : build `count-allocations`, et
+les tests, où il est une dépendance de test), `serde_json` 1.0.154 ; `atomic_refcell` sert aussi aux tampons par worker de
 la partie F ; `bevy_tasks` sert aussi au réservoir à part de la forme `iter-batched-pool` de
 `hecs` en A7. Partie D : `serde` 1.0.229 (`derive`), `bevy_reflect` 0.20.1
 (`default-features = false`, `std`), `facet` 0.46.5 (`default-features = false`, `std`,
@@ -182,7 +182,8 @@ pour tout le banc.
   retrouvé par conversion vers `dyn Any` puis vers le type concret), une colonne par
   archétype dans chaque magasin, chaque colonne faite de blocs `Vec<T>` de capacité fixe
   (une puissance de deux de lignes, règle de `ecs.md` §3.5 : la plus grande puissance de
-  deux dont les lignes tiennent dans la taille visée, bornée par `min_rows`, `max_rows`) ;
+  deux dont les lignes tiennent dans la taille visée, bornée par `min_rows`, `max_rows` ; la
+  taille réelle, qui peut différer des réglages, est publiée dans chaque cas, `chunk_layout`) ;
   déplacement d'une ligne entre deux colonnes par `<[T]>::get_disjoint_mut`, retrait par
   échange avec la dernière ligne ; un bloc vidé gardé en réserve (`spare_per_column`) ;
   colonne de marques de version par ligne (`u32`, décalage depuis l'époque du bloc, avec
@@ -331,7 +332,10 @@ réglage), la taille en octets étant la plus grande puissance de deux sous frac
 bornée entre la page (lue : `hw.pagesize`) et 1 Mio ; et T1 sans blocs. Charges : A1 (T1 et
 T1-B, pour Q-ECS10), A2, A3, A4. Le résultat publie le cache lu et chaque taille
 (`result.machine_facts_for_the_rules`) ; sur la machine de référence, 128 Kio, donc 16 à
-256 Kio. Aucune seconde machine n'est mesurée.
+256 Kio. Cette taille, celle de l'étiquette du cas (`0.5xL1=65536B`), est la taille **visée** :
+un bloc tient la plus grande puissance de deux de lignes qui y tient, soit, pour les entités
+de A1 (24 octets par ligne) à 64 Kio, 2 048 lignes, 48 Kio ; ce qu'il tient vraiment est publié
+dans chaque cas (`chunk_layout`). Aucune seconde machine n'est mesurée.
 
 **B2**, T1 à la taille par défaut (`T3DD_PREP_ECS_CHUNK_FRACTION`, ½ comme le défaut proposé
 du design ; si B1 en retient une autre, relancer B2 avec ce réglage : voir « Pièges
@@ -560,6 +564,59 @@ sans connaître les blocs.
   `hecs` ; la barrière `black_box` par passe ; aucune génération dans une passe. Les
   boucles des témoins par bloc sont des fonctions `#[inline(never)]` (un appel par bloc de
   64 lignes au moins), pour se lire par leur nom dans le code machine.
+- **A8 : l'ordre de remplissage, vérifié (2026-11-18).** Rien n'avantage une candidate.
+  (1) Chaque candidate reçoit la même population, tirée de la même graine et du même flux,
+  et crée ses entités dans le même ordre, celui du tirage ; le test
+  `part_a::tests::a8_fills_every_candidate_with_the_same_rows_in_the_same_order` vérifie, rang
+  par rang, que l'entité de chaque rang porte la même position, la même vitesse et la même
+  santé dans les cinq, et qu'elle est à la ligne de son rang dans T0 et T1. (2) Les façons de
+  remplir diffèrent (copie pour T0, réserve puis création une par une pour T1 et T1-B,
+  `spawn_batch` pour `bevy_ecs` et `hecs`, chacune la meilleure qu'elle offre, toutes
+  réservées une fois, exactement) : c'est la méthode, pas l'ordre. (3) La mémoire d'avant est
+  lue après le tirage et avant tout remplissage, dans un processus neuf par candidate ; après
+  le remplissage, seule la mémoire résidente est lue, aucune ligne : il n'y a pas de « lignes
+  lues ensuite » que l'ordre pourrait favoriser. (4) L'ordre des lancements est tiré par la
+  graine, par manches de toutes les candidates (voir « Lancements »), pas décalé d'un cran :
+  il ne garantit pas que chaque candidate occupe chaque place autant de fois, mais une place
+  ne compte pas ici (un processus neuf ne garde rien du précédent). Au premier tour, les 10
+  processus de chaque candidate donnent des valeurs à 0,05 octet par entité près au plus
+  (écart interquartile ; trois pages de 16 Kio sur 1 000 000 d'entités), quelle que soit leur
+  place, quand les candidates diffèrent d'au moins 0,17 octet par entité. Rien n'est changé.
+- **A7 : ce qui alloue dans la passe chronométrée.** Rien dans notre code : ni les boucles, ni
+  les emprunts de T1-B, ni le découpage en plages (rangement par segments compris), ni la
+  requête de `hecs` sur `&World` et son `iter_batched` (son cache de requête est fait à la
+  première passe, puis réutilisé). Ce qui alloue, c'est la bibliothèque standard quand elle
+  crée les threads d'un `std::thread::scope` : 1 allocation par passe pour le scope lui-même,
+  et 3 par thread créé (vu au test, 7 par passe à 3 threads). Toutes les formes `scope` et
+  `scope-empty` la paient de la même façon, et `scope-empty` la mesure à part ; elle fait
+  partie de la forme que la demande impose (des threads créés à chaque passe), elle ne
+  peut pas sortir du chronomètre sans changer la forme. Les workers de T1-B n'allouent rien
+  par passe (0, comme `workers-empty`). Le réservoir de `bevy_tasks` (forme
+  `iter-batched-pool` de `hecs`) et celui de `bevy_ecs` allouent dans leur propre appel :
+  c'est leur coût, mesuré comme tel. **Preuve** : le test
+  `part_a7::tests::a_timed_pass_allocates_no_more_than_its_witness` relance le programme de
+  test sur lui-même, seul, avec un compteur d'allocations (le test compté,
+  `passes_counted_alone`, est marqué « ignoré » et ne tourne que dans ce processus), et
+  vérifie que chaque forme alloue exactement ce qu'alloue son témoin (`scope-empty` ou
+  `workers-empty`), à 1 et à 3 threads. Chaque compte garde **chaque** fenêtre de 8 passes,
+  5 fenêtres après 3 passes d'échauffement : toutes les fenêtres de la forme et de son témoin
+  doivent être égales. Le test échoue aussi si un compte manque, ou si une fenêtre de
+  `scope-empty` à 3 threads ne compte aucune allocation (le compteur serait éteint). Les files
+  de la bibliothèque standard,
+  qui portent l'envoi aux workers, allouent 2 ou 3 fois de temps en temps quand la machine
+  est chargée (vu avec douze tests lancés ensemble, dans la forme comme dans son témoin) : une
+  forme et son témoin sont alors recomptés, 5 fois au plus, jusqu'à un compte stable des
+  deux. **Ce que le test attrape** : une allocation régulière de la forme, qui revient au
+  moins une fois toutes les 40 passes après l'échauffement, est dans chacune des cinq
+  tentatives et fait échouer le test (vérifié : une allocation ajoutée exprès toutes les 20
+  passes de `t1/scope` le fait échouer). Une allocation de la forme qui dépend du moment
+  (de l'ordre où les threads tournent) pourrait passer, si une seule des cinq tentatives
+  tombe stable : un cas rare, noté, et le test reste tel quel. Chaque forme est comptée seule
+  dans le processus. Pourquoi seule : créer un thread alloue un peu plus quand d'autres
+  threads vivent dans le processus (vu : 9 à 11 allocations par passe au lieu de 7 avec neuf
+  threads au repos à côté, quelle que soit la forme) ; dans un lancement, toutes les formes
+  d'un groupe vivent ensemble et paient ce surplus de la même façon. Cause probable, non lue
+  dans le source de la bibliothèque standard : ce qu'elle garde sur chaque thread vivant.
 - **Un alias de type pour la conformité.** Les requêtes gardées d'un cas nomment le type
   `&'static mut Position` ; écrit tel quel, la recherche textuelle de la section 7 de
   `tools/check-conformite.sh` le prend pour un élément `static mut`, ce qu'il n'est pas. Il
@@ -706,8 +763,8 @@ le point de C2, lu dans son ordre ; un réglage d'un seul nombre refuse une list
 | `T3DD_PREP_ECS_FAST_CORES` | lu sur la machine | cœurs du niveau le plus rapide |
 | `T3DD_PREP_ECS_CHUNK_FRACTION` | 0.5 | fraction du cache visée par un bloc hors de B1 (défaut proposé du design) |
 | `T3DD_PREP_ECS_CHUNK_CEILING_BYTES` | 1048576 | taille visée au plus par un bloc, une puissance de deux, pas sous la page (la borne basse ; règle du design) |
-| `T3DD_PREP_ECS_MIN_ROWS` | 64 | lignes au moins par bloc (`ecs.chunk.min_rows`), portée à la puissance de deux supérieure, qui ne doit pas dépasser `MAX_ROWS` |
-| `T3DD_PREP_ECS_MAX_ROWS` | 16384 | lignes au plus par bloc (`ecs.chunk.max_rows`) |
+| `T3DD_PREP_ECS_MIN_ROWS` | 64 | lignes au moins par bloc (`ecs.chunk.min_rows`), portée à la puissance de deux supérieure (100 donne 128), qui ne doit pas dépasser `MAX_ROWS` ; la taille réelle est publiée (`chunk_layout`, voir « Métriques ») |
+| `T3DD_PREP_ECS_MAX_ROWS` | 16384 | lignes au plus par bloc (`ecs.chunk.max_rows`) ; une valeur qui n'est pas une puissance de deux est ramenée à celle du dessous (100 donne 64) |
 | `T3DD_PREP_ECS_SPARE_PER_COLUMN` | 1 | blocs vides gardés par colonne (`ecs.chunk.spare_per_column`), hors des formes corrigées de A4 et A5, qui les gardent tous |
 | `T3DD_PREP_ECS_SEGMENT_BLOCKS` | 16 | blocs côte à côte dans un segment des formes rangées par segments (second tour), une puissance de deux, au plus 1024 |
 | `T3DD_PREP_ECS_Q_ECS1_HOT_MARGIN` | 0 | part dont T1 peut perdre sur une opération courante avant que le Q-ECS1 le compte (DEC-130 : aucune), de 0 à 10 ; autre que 0 en essai seulement (`--trial`), refusée dans une mesure |
@@ -765,6 +822,7 @@ programme `prep-ecs-loops` laissé par un lancement interrompu, fait toujours re
 | `cases[].metrics[].ns_per_unit.median`, `q1`, `q3`, `iqr`, `samples` | ns | sur tous les échantillons d'un cas, tous lancements ; l'unité (`unit`) est l'entité, la lecture, le changement, la création, la destruction, la ligne ou la position, selon la charge |
 | `cases[].metrics[].samples_ns_per_unit` | ns | chaque échantillon |
 | `cases[].passes_per_sample` | nombre | par lancement |
+| `cases[].config.chunk_layout.rows_per_chunk`, `row_bytes` | lignes, octets | les lignes qu'un bloc de T1 tient **vraiment** pour l'archétype de la charge (T1-B et la forme rangée par segments, convertis de T1, ont les mêmes), et les octets d'une de ses lignes ; `null` sans blocs. Les réglages ne font que les borner : une puissance de deux, la taille visée et `MAX_ROWS` arrondis vers le bas, `MIN_ROWS` vers le haut. Ces nombres sont lus dans un monde de T1 construit avec la même règle (`worlds::chunk_layout`), pas recalculés à part ; un test les compare à la règle et aux colonnes d'un monde entier. En A4, `chunk_layout_with_mass` pour l'archétype où passent les entités changées ; en A7, `hecs_rows_per_batch`, les lignes d'un paquet de `hecs` (des blocs entiers de T1, pour qu'il parcoure les mêmes parts) ; en A8, `memory[].chunk_layout` pour T1 et T1-B. B2 et F publient déjà `rows_per_chunk` |
 | `allocations[].allocations.allocations_per_pass`, `reallocations_per_pass`, `bytes_allocated_per_pass` | nombre, octets | A4 et A5, après `T3DD_PREP_ECS_ALLOCATION_WARMUP` passes, sur `T3DD_PREP_ECS_ALLOCATION_PASSES` passes |
 | `allocations[].allocations_as_expected`, `allocations_expected.every_one_held` | oui ou non | les formes corrigées de T1 en A4 et A5 : 0 allocation et 0 réallocation par passe |
 | `questions.Q-ECS1.rows[].t1_over_library`, `t1_iqr`, `library_iqr`, `gap` | rapport ; ns ; `beyond the noise` ou `in the noise` | DEC-130 : chaque ligne, sans seuil ; `margin`, `within_margin`, `noise_against_the_margin` et `library_faster_beyond_the_noise_and_the_margin` lisent les réglages de marge (0 par défaut) et ne se comparent pas au premier tour ; `first_round_margin`, `within_the_first_round_margin` et `noise_against_the_first_round_margin` lisent ses 10 % et 25 % |
@@ -947,5 +1005,31 @@ régime établi (`every_one_held` vrai), là où les formes du premier tour allo
 compté `hecs/insert-remove`, `hecs/one-by-one` et `hecs/batch`. Licences : `tools/check.sh
 bench` le même jour, `bans ok, licenses ok, sources ok`.
 
-La machine n'était pas au repos (d'autres sessions compilaient et faisaient leurs essais) :
-aucun chiffre de ces essais n'est une mesure, aucun n'est publié.
+**Corrections de l'audit (taille réelle d'un bloc, allocations de A7, ordre de A8).** Le
+2026-11-18, en Rust 1.100.0, trois essais à tailles réduites, sortie hors du dépôt, effacée
+ensuite avec le dossier brut, sur les commits `bd54b25`, `b416d60` puis `7d8f541` (le code du
+commit final ; seuls ce paragraphe, des remises à la ligne et le code d'un test ont changé
+depuis), par la même commande, depuis la racine :
+
+```
+T3DD_PREP_ECS_PARTS=A1,A3,A4,A5,A6,A7,A8,B1,E T3DD_PREP_ECS_SAMPLES=1 T3DD_PREP_ECS_RUNS=1 \
+  T3DD_PREP_ECS_SIZES=10000 T3DD_PREP_ECS_B_ENTITIES=20000 T3DD_PREP_ECS_A6_ENTITIES=20000 \
+  T3DD_PREP_ECS_A7_SIZES=20000 T3DD_PREP_ECS_A8_ENTITIES=20000 T3DD_PREP_ECS_A8_SAMPLES=1 \
+  T3DD_PREP_ECS_SAMPLE_MS=1 T3DD_PREP_ECS_WARMUP_MS=1 T3DD_PREP_ECS_A5_CHURN=1000 \
+  T3DD_PREP_ECS_A7_THREADS=1,3 T3DD_PREP_ECS_E_BATCHES=1,2 \
+  cargo run --manifest-path bench/prep-ecs/Cargo.toml --target-dir target/bench/prep-ecs -- \
+  --trial --output <fichier hors du dépôt>
+```
+
+Chacun a montré 148 cas qui passent tous leur contrôle ; `chunk_layout` dans chaque cas de T1
+et de T1-B (2 048 lignes par bloc à la taille par défaut, de 512 à 8 192 aux fractions de B1,
+`null` sans blocs ; 24 octets par ligne pour A1, 28 pour les entités vivantes, 32 avec
+`Mass`), dans `memory[]` pour T1 et T1-B, et `hecs_rows_per_batch` en A7 ; `every_one_held`
+vrai. Machine pas au repos dans les trois (`machine_at_rest` faux : un essai n'attend pas une
+machine calme ; aux deux premiers, un compilateur ou Cargo a aussi été vu avant ou après le
+lancement).
+
+La machine n'était au repos pendant aucun essai de cette section : pendant ceux d'avant les
+corrections de l'audit, d'autres sessions compilaient et faisaient leurs essais ; ceux des
+corrections sont décrits juste au-dessus. Aucun de ces essais n'est une mesure : aucun
+chiffre publié.

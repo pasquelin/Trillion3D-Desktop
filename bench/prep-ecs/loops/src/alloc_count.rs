@@ -1,10 +1,11 @@
-//! The count of heap allocations, in the build that has it (feature `count-allocations`): a
-//! counting allocator (`stats_alloc`) in front of the system's. Its counters are atomics that
-//! every allocation of every thread touches: the timed builds do not have it.
+//! The count of heap allocations, in the build that has it (feature `count-allocations`) and in
+//! the tests (a test counts the passes of A7 in a process of its own, alone): a counting
+//! allocator (`stats_alloc`) in front of the system's. Its counters are atomics that every
+//! allocation of every thread touches: the timed builds do not have it.
 
 use serde_json::{Value, json};
 
-#[cfg(feature = "count-allocations")]
+#[cfg(any(test, feature = "count-allocations"))]
 mod counting {
     use stats_alloc::{INSTRUMENTED_SYSTEM, Region, StatsAlloc};
     use std::alloc::System;
@@ -26,7 +27,7 @@ mod counting {
     }
 }
 
-#[cfg(not(feature = "count-allocations"))]
+#[cfg(not(any(test, feature = "count-allocations")))]
 mod counting {
     pub fn during(f: impl FnOnce()) -> Option<[u64; 4]> {
         f();
@@ -34,11 +35,12 @@ mod counting {
     }
 }
 
-/// Whether this build counts allocations.
+/// Whether this build counts allocations: the build `count-allocations` only. It stays false in
+/// the tests, which count too but are no build of the bench.
 pub const COUNTS: bool = cfg!(feature = "count-allocations");
 
-/// The allocations made while `f` runs `passes` passes, per pass; `None` in a build that does
-/// not count.
+/// The allocations made while `f` runs `passes` passes, per pass, in the build
+/// `count-allocations` and in the tests; `None` anywhere else (`f` still runs).
 pub fn per_pass(passes: u64, f: impl FnOnce()) -> Option<Value> {
     let [allocations, reallocations, deallocations, bytes] = counting::during(f)?;
     let per = |x: u64| x as f64 / passes.max(1) as f64;

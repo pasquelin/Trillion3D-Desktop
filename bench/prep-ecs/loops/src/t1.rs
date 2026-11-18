@@ -101,6 +101,15 @@ impl ChunkRule {
         // The largest power of two not above `rows`.
         usize::BITS - 1 - rows.leading_zeros()
     }
+
+    /// The rows the rule gives a chunk for a row of `row_bytes`: the settings only bound them
+    /// (a power of two, the least rounded up to one, the target and the most rounded down);
+    /// `None` without chunks. The tests check against it the rows the result publishes, which
+    /// are read from a built world (`worlds::chunk_layout`).
+    #[cfg(test)]
+    pub fn rows(&self, row_bytes: usize) -> Option<usize> {
+        self.target_bytes.map(|_| 1usize << self.shift(row_bytes))
+    }
 }
 
 /// The handle of an entity: its index and the generation of that index.
@@ -714,6 +723,16 @@ impl World {
         }
     }
 
+    /// The bytes of a row of the types `keys`: one column each.
+    fn bytes_of_row(&self, keys: &[Key]) -> usize {
+        keys.iter().map(|&k| self.sizes[k]).sum()
+    }
+
+    /// The bytes of a row of `archetype`, on which its chunks were sized.
+    pub fn row_bytes(&self, archetype: usize) -> Option<usize> {
+        Some(self.bytes_of_row(&self.archetypes.get(archetype)?.data_keys))
+    }
+
     fn archetype_of(&mut self, bits: u128) -> usize {
         if let Some(&a) = self.by_bits.get(&bits) {
             return a;
@@ -722,8 +741,7 @@ impl World {
         let data_keys: Vec<Key> = (0..KEY_COUNT)
             .filter(|&k| bits & bit(k) != 0 && self.stores[k].is_some())
             .collect();
-        let row_bytes = data_keys.iter().map(|&k| self.sizes[k]).sum();
-        let shift = self.rule.shift(row_bytes);
+        let shift = self.rule.shift(self.bytes_of_row(&data_keys));
         for &k in &data_keys {
             if let Some(store) = self.stores[k].as_mut() {
                 store.add_column(id, shift);
@@ -1336,6 +1354,14 @@ mod tests {
             ..rule(Some(64))
         };
         assert_eq!(1 << at_least_100.shift(24), 128);
+        assert_eq!(at_least_100.rows(24), Some(128));
+        // At most 100 rows: brought down to 64.
+        let at_most_100 = ChunkRule {
+            max_rows: 100,
+            ..rule(Some(1 << 30))
+        };
+        assert_eq!(at_most_100.rows(4), Some(64));
+        assert_eq!(rule(None).rows(24), None);
     }
 
     #[test]
