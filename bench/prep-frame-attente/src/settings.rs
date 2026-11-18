@@ -160,6 +160,16 @@ fn count(name: &str, auto: u64) -> Result<(u64, String), Stop> {
     }
 }
 
+/// `T3DD_PREP_FRAME_B_KEPT_PERCENT` as read, refused past the whole.
+fn at_most_whole(kept_percent: u64) -> Result<u64, Stop> {
+    if kept_percent > WHOLE_PERCENT {
+        return Err(Stop::Usage(format!(
+            "T3DD_PREP_FRAME_B_KEPT_PERCENT must be at most {WHOLE_PERCENT}, not {kept_percent}"
+        )));
+    }
+    Ok(kept_percent)
+}
+
 /// The threads the machine runs at once.
 pub fn available_parallelism() -> u64 {
     std::thread::available_parallelism()
@@ -237,12 +247,11 @@ pub fn read(trial: bool) -> Result<Settings, Stop> {
 
     // Part B.
     let least_wakes = if trial { 1 } else { LEAST_B_WAKES };
-    let kept_percent = whole_setting("T3DD_PREP_FRAME_B_KEPT_PERCENT", DEFAULT_B_KEPT_PERCENT, 1)?;
-    if kept_percent > WHOLE_PERCENT {
-        return Err(Stop::Usage(format!(
-            "T3DD_PREP_FRAME_B_KEPT_PERCENT must be at most {WHOLE_PERCENT}, not {kept_percent}"
-        )));
-    }
+    let kept_percent = at_most_whole(whole_setting(
+        "T3DD_PREP_FRAME_B_KEPT_PERCENT",
+        DEFAULT_B_KEPT_PERCENT,
+        1,
+    )?)?;
     let b = json!({
         "mechanisms": names("T3DD_PREP_FRAME_B_WAKES_COMPARED", &WAKES, &WAKES)?,
         "waker_states": names("T3DD_PREP_FRAME_B_WAKER_STATES", &WAKER_STATES, &WAKER_STATES)?,
@@ -396,5 +405,20 @@ impl Settings {
             "d_frame_workers_from": self.frame_workers_from,
             "available_parallelism": available_parallelism(),
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_kept_share_past_the_whole_is_refused() {
+        assert!(matches!(at_most_whole(DEFAULT_B_KEPT_PERCENT), Ok(99)));
+        assert!(matches!(at_most_whole(WHOLE_PERCENT), Ok(100)));
+        assert!(matches!(
+            at_most_whole(WHOLE_PERCENT + 1),
+            Err(Stop::Usage(_))
+        ));
     }
 }
