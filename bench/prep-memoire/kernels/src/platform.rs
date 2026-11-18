@@ -67,6 +67,23 @@ impl Memory {
     }
 }
 
+/// The name the system gives its cache line size under `sysctl`: a name of macOS, like the
+/// paths of `footprint` and `vmmap`, not a setting.
+const CACHE_LINE_SYSCTL: &str = "hw.cachelinesize";
+
+/// The cache line of this machine, in bytes (`sysctl hw.cachelinesize`), or why it could not be
+/// read.
+pub fn cache_line_bytes() -> Result<u64, String> {
+    use sysctl::Sysctl as _;
+    let fail = |e: sysctl::SysctlError| format!("sysctl {CACHE_LINE_SYSCTL}: {e}");
+    let text = sysctl::Ctl::new(CACHE_LINE_SYSCTL)
+        .and_then(|ctl| ctl.value_string())
+        .map_err(fail)?;
+    text.trim()
+        .parse()
+        .map_err(|_| format!("sysctl {CACHE_LINE_SYSCTL}: '{text}' is not a whole number"))
+}
+
 /// The number of threads of the process now.
 pub fn threads() -> Option<u64> {
     pidinfo::<TaskAllInfo>(pid(), 0)
@@ -181,6 +198,17 @@ pub fn malloc_zones() -> Value {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_cache_line_is_read_and_held_by_an_own_line() {
+        let line = cache_line_bytes();
+        assert!(
+            line.as_ref().is_ok_and(|&l| l > 0 && l.is_power_of_two()),
+            "{line:?}"
+        );
+        // On every Mac this bench builds for (Apple chips: 128 bytes; Intel: 64).
+        assert!(crate::harness::check_own_lines(line).is_ok());
+    }
 
     #[test]
     fn the_totals_of_a_process_are_read_from_the_json_of_footprint() {

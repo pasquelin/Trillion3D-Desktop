@@ -16,7 +16,9 @@
 //! measured apart (`clock_pair`), to be read beside the writes timed alone.
 
 use crate::Timing;
-use crate::harness::{Histogram, Job, Params, Record, on_threads, split, whole_nanos};
+use crate::harness::{
+    Histogram, Job, OwnLine, Params, Record, on_threads, own_lines, split, whole_nanos,
+};
 use crossbeam_queue::ArrayQueue;
 use serde_json::json;
 use std::hint::{black_box, spin_loop};
@@ -240,18 +242,46 @@ impl<'a> Reading<'a> {
     }
 }
 
-fn rings(writers: usize, window: Window) -> Result<Outcome, String> {
+/// The writers that are done, and those whose warm-up is: each on lines of its own, in both
+/// forms, so that neither shares a line with the queue, the consumers or the other.
+struct Progress {
+    done: OwnLine<AtomicUsize>,
+    warmed: OwnLine<AtomicUsize>,
+}
+
+impl Progress {
+    fn new() -> Self {
+        Self {
+            done: OwnLine(AtomicUsize::new(0)),
+            warmed: OwnLine(AtomicUsize::new(0)),
+        }
+    }
+}
+
+/// The ends of one ring per writer: the producers each on lines of their own (a push writes
+/// the producer's cached position, `rtrb` 0.4.1), the consumers together, the reader's alone.
+type RingEnds = (
+    Vec<OwnLine<Mutex<rtrb::Producer<Entry>>>>,
+    Vec<rtrb::Consumer<Entry>>,
+);
+
+fn ring_ends(writers: usize, per_writer: usize) -> RingEnds {
     let (producers, consumers): (Vec<_>, Vec<_>) = (0..writers)
-        .map(|_| rtrb::RingBuffer::<Entry>::new(window.per_writer))
+        .map(|_| rtrb::RingBuffer::<Entry>::new(per_writer))
         .unzip();
-    let producers: Vec<_> = producers.into_iter().map(Mutex::new).collect();
+    (own_lines(producers.into_iter().map(Mutex::new)), consumers)
+}
+
+fn rings(writers: usize, window: Window) -> Result<Outcome, String> {
+    let (producers, consumers) = ring_ends(writers, window.per_writer);
     let consumers = Mutex::new(consumers);
-    let (done, warmed) = (AtomicUsize::new(0), AtomicUsize::new(0));
+    let progress = Progress::new();
+    let (done, warmed) = (&*progress.done, &*progress.warmed);
     let results = on_threads(writers + 1, |k, barrier| {
         barrier.wait();
         if k == writers {
             let mut consumers = consumers.lock().unwrap_or_else(PoisonError::into_inner);
-            let mut reading = Reading::new(&warmed, writers);
+            let mut reading = Reading::new(warmed, writers);
             let mut sum = 0u64;
             loop {
                 reading.at_visit();
@@ -277,7 +307,7 @@ fn rings(writers: usize, window: Window) -> Result<Outcome, String> {
             return reading.done();
         }
         let mut producer = producers[k].lock().unwrap_or_else(PoisonError::into_inner);
-        let written = write_for(window, k, &warmed, |entry| producer.push(entry).is_err());
+        let written = write_for(window, k, warmed, |entry| producer.push(entry).is_err());
         done.fetch_add(1, Ordering::Release);
         Side::Writer(written)
     })?;
@@ -285,12 +315,14 @@ fn rings(writers: usize, window: Window) -> Result<Outcome, String> {
 }
 
 fn shared_queue(writers: usize, window: Window) -> Result<Outcome, String> {
+    // Its head and its tail are padded by `crossbeam-queue` itself.
     let queue = ArrayQueue::<Entry>::new(window.per_writer * writers);
-    let (done, warmed) = (AtomicUsize::new(0), AtomicUsize::new(0));
+    let progress = Progress::new();
+    let (done, warmed) = (&*progress.done, &*progress.warmed);
     let results = on_threads(writers + 1, |k, barrier| {
         barrier.wait();
         if k == writers {
-            let mut reading = Reading::new(&warmed, writers);
+            let mut reading = Reading::new(warmed, writers);
             let mut sum = 0u64;
             loop {
                 reading.at_visit();
@@ -313,9 +345,7 @@ fn shared_queue(writers: usize, window: Window) -> Result<Outcome, String> {
             black_box(sum);
             return reading.done();
         }
-        let written = write_for(window, k, &warmed, |entry| {
-            queue.force_push(entry).is_some()
-        });
+        let written = write_for(window, k, warmed, |entry| queue.force_push(entry).is_some());
         done.fetch_add(1, Ordering::Release);
         Side::Writer(written)
     })?;
@@ -341,4 +371,50 @@ fn gather(results: Vec<Side>) -> Outcome {
         }
     }
     outcome
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::harness::{LINE_BYTES, apart};
+
+    fn window() -> Window {
+        Window {
+            duration: Duration::from_millis(2),
+            warmup: Duration::from_millis(1),
+            per_writer: 64,
+            packet: 4,
+            single_every: 2,
+        }
+    }
+
+    #[test]
+    fn no_two_writers_share_a_line() {
+        // Bare, three or more producers would share a line (ME-1 of the audit).
+        assert!(size_of::<Mutex<rtrb::Producer<Entry>>>() <= LINE_BYTES / 3);
+        let (producers, consumers) = ring_ends(12, 8);
+        assert_eq!((producers.len(), consumers.len()), (12, 12));
+        assert!(apart(&producers));
+        // The two counters the writers write, in both forms: each alone on its line.
+        let progress = Progress::new();
+        let line = |a: &AtomicUsize| std::ptr::from_ref(a).addr() / LINE_BYTES;
+        assert_ne!(line(&progress.done), line(&progress.warmed));
+        assert_eq!(size_of::<OwnLine<AtomicUsize>>(), LINE_BYTES);
+    }
+
+    #[test]
+    fn both_forms_write_and_read_a_window() {
+        for shared in [false, true] {
+            let outcome = if shared {
+                shared_queue(2, window())
+            } else {
+                rings(2, window())
+            };
+            let w = outcome.as_ref().map(|o| (o.written.pushes, o.read));
+            assert!(
+                w.is_ok_and(|(pushes, read)| pushes > 0 && read > 0),
+                "shared: {shared}"
+            );
+        }
+    }
 }

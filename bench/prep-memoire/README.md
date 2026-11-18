@@ -281,6 +281,19 @@ l'échauffement est lu et compté ensuite, au plus la capacité des files).
 - `crossbeam-shared-queue` : **une** `ArrayQueue` de 4 096 × écrivains places (la même
   capacité totale) ; pleine, `force_push` écrase le plus ancien (perdu).
 
+**Aucune ligne de cache partagée par le banc entre deux threads** (constat ME-1 de l'audit du
+2026-11-18). Un producteur `rtrb` fait 40 octets avec son verrou, et chaque écriture acceptée
+écrit sa position en cache (`rtrb` 0.4.1) : rangés côte à côte, trois écrivains partageaient une
+ligne de 128 octets, et le banc ajoutait à l'anneau une dispute que la forme n'a pas. Chaque
+producteur est maintenant seul sur sa ligne (aligné sur 128 octets, la ligne des puces Apple :
+voir « Restent des constantes »), et, dans les deux formes, les deux compteurs que les écrivains
+écrivent (fin de l'échauffement, fin de la fenêtre) le sont aussi, chacun sur la sienne. La file
+partagée rembourre elle-même sa tête et sa queue (`crossbeam-queue`). Un lancement de B ou de G
+lit la ligne de sa machine (`sysctl hw.cachelinesize`, 128 sur la machine de référence) et refuse
+de tourner (sortie 2) si elle est plus large que cet alignement ; `--describe` et chaque sortie
+écrivent les deux (`own_line_bytes`, `machine_cache_line_bytes`). Les chiffres de G de
+`prep-memoire.json` (première mesure) viennent d'avant cette correction : ils sont à remesurer.
+
 Une fenêtre : chaque écrivain écrit d'abord pendant l'échauffement
 (`T3DD_PREP_MEMOIRE_WARMUP_MS`, 100 ms), sans rien compter, puis pendant la fenêtre. Une
 écriture seule dure moins de quelques pas de l'horloge : les écritures sont chronométrées
@@ -737,7 +750,13 @@ Restent des constantes, et c'est voulu, chacune pour sa raison :
   builds et les modes de chaque complément : ceux de la demande, tels quels (écrits dans le
   résultat avec chaque règle) ; les changer serait changer la question ;
 - la variable que pose le mode `purge-zero` et sa valeur (`MIMALLOC_PURGE_DELAY=0`) : c'est ce
-  mode, pas un réglage.
+  mode, pas un réglage ;
+- l'alignement sur 128 octets de ce que chaque thread de B et de G écrit (`LINE_BYTES` et
+  `OwnLine` de `kernels/src/harness.rs`) : un alignement se fixe à la compilation
+  (`repr(align)` ne prend qu'un littéral, qu'un test relie à la constante) ; 128 octets est la
+  ligne des puces Apple, lue sur la machine de référence (`hw.cachelinesize`), et un lancement de
+  B ou de G refuse une machine dont la ligne serait plus large ; le nom `hw.cachelinesize` est
+  celui que macOS donne à cette lecture, comme les chemins de `footprint` et `vmmap`.
 
 Les tailles allouées avant la table des zones `malloc` (`--describe`) ne sont plus des
 constantes : ce sont celles des réglages (A1, A3, A4, A5).
@@ -1054,6 +1073,9 @@ Estimée sur la construction du banc et l'essai à blanc, **pas mesurée** ; les
 - Pour l'abréger, réduire d'abord `T3DD_PREP_MEMOIRE_A3_TARGETS` ou
   `T3DD_PREP_MEMOIRE_A3_CYCLES` (au prix de s'écarter de la demande, ce que le résultat
   écrit).
+- **Les corrections de l'audit du 2026-11-18** ne changent pas ces estimations : l'alignement de
+  G (ME-1) ne change ni le nombre de cas ni leur durée, bornée par les réglages (fenêtres), et
+  ajoute une lecture `sysctl` par lancement.
 
 **Les deux compléments**, estimés de même, **pas mesurés** (aucun chiffre d'essai n'entre
 ici) :

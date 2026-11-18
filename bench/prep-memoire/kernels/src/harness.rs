@@ -158,6 +158,69 @@ pub fn sample(duration: Duration, mut step: impl FnMut() -> u64) -> (f64, u64) {
     }
 }
 
+/// The bytes [`OwnLine`] aligns to: the cache line of the Apple chips of the reference machine
+/// (`hw.cachelinesize` reads 128 on the M2 Max). A constant of the type, not a setting: an
+/// alignment is fixed at compile time (`repr(align)` takes a literal, which a test ties to this
+/// value). A launch that runs the loads which rely on it reads the line of its machine and
+/// refuses one wider than this ([`check_own_lines`]).
+pub const LINE_BYTES: usize = 128;
+
+/// A value on cache lines of its own: aligned to [`LINE_BYTES`], so its size is a multiple of
+/// it and no other value of a slice of them shares one of its lines. What one thread writes in a
+/// load timed beside other threads lives in one (the producers of G, the workers of B), so that
+/// no write of a thread invalidates a line another reads.
+#[repr(align(128))]
+pub struct OwnLine<T>(pub T);
+
+impl<T> std::ops::Deref for OwnLine<T> {
+    type Target = T;
+    fn deref(&self) -> &T {
+        &self.0
+    }
+}
+
+impl<T> std::ops::DerefMut for OwnLine<T> {
+    fn deref_mut(&mut self) -> &mut T {
+        &mut self.0
+    }
+}
+
+/// Each of `values` in an [`OwnLine`].
+pub fn own_lines<T>(values: impl IntoIterator<Item = T>) -> Vec<OwnLine<T>> {
+    values.into_iter().map(OwnLine).collect()
+}
+
+/// The cache line of this machine, in bytes, when it is not wider than [`LINE_BYTES`]; an error
+/// otherwise, or when it cannot be read: the loads that put what each thread writes in an
+/// [`OwnLine`] would then share lines between threads.
+pub fn check_own_lines(machine_line: Result<u64, String>) -> Result<u64, String> {
+    let line = machine_line?;
+    if line > LINE_BYTES as u64 {
+        return Err(format!(
+            "the cache line of this machine is {line} bytes, wider than the {LINE_BYTES} the \
+             loads of B and G align what each thread writes to: their threads would share lines"
+        ));
+    }
+    Ok(line)
+}
+
+/// The lines of [`LINE_BYTES`] a value covers, first and last: for the tests of the loads.
+#[cfg(test)]
+fn lines_of<T>(value: &T) -> (usize, usize) {
+    let start = std::ptr::from_ref(value).addr();
+    let end = start + size_of::<T>().max(1) - 1;
+    (start / LINE_BYTES, end / LINE_BYTES)
+}
+
+/// Whether no two neighbours of `values` share a line of [`LINE_BYTES`]: for the tests of the
+/// loads.
+#[cfg(test)]
+pub fn apart<T>(values: &[T]) -> bool {
+    values
+        .windows(2)
+        .all(|pair| lines_of(&pair[0]).1 < lines_of(&pair[1]).0)
+}
+
 /// Runs `body` on `n` threads started together, each given its index and a barrier shared by
 /// all; the results in the order of the indices.
 pub fn on_threads<T: Send>(
@@ -506,6 +569,28 @@ mod tests {
     fn the_clock_has_a_step() {
         let step = clock_step_ns();
         assert!(step > 0.0 && step < 1e6, "{step}");
+    }
+
+    #[test]
+    fn an_own_line_holds_its_value_alone() {
+        // The literal of `repr(align)` is the constant the loads and the README name.
+        assert_eq!(align_of::<OwnLine<u8>>(), LINE_BYTES);
+        assert_eq!(size_of::<OwnLine<[u8; 40]>>(), LINE_BYTES);
+        assert_eq!(size_of::<OwnLine<[u8; 129]>>(), 2 * LINE_BYTES);
+        // Values of 40 and 48 bytes, side by side, share lines; each in its own, none does.
+        let bare: Vec<[u8; 40]> = vec![[0; 40]; 12];
+        assert!(!apart(&bare));
+        let own = own_lines(vec![[0u8; 48]; 12]);
+        assert!(apart(&own));
+        assert!(own.iter().all(|v| v.len() == 48));
+    }
+
+    #[test]
+    fn a_machine_line_wider_than_the_alignment_is_refused() {
+        assert_eq!(check_own_lines(Ok(128)), Ok(128));
+        assert_eq!(check_own_lines(Ok(64)), Ok(64));
+        assert!(check_own_lines(Ok(256)).is_err());
+        assert!(check_own_lines(Err("unread".into())).is_err());
     }
 
     #[test]

@@ -308,6 +308,11 @@ fn run(started: Startup) -> Result<(), String> {
         // A process of its own, before any other thread is made: whether `quanta` starts one.
         records.extend(part_d::monotony(&p)?);
     } else {
+        if has("B") || has("G") {
+            // What each of their threads writes sits on lines of its own: refused on a machine
+            // whose line is wider.
+            harness::check_own_lines(platform::cache_line_bytes())?;
+        }
         // Any lifetime of the cases: what one group borrows is not held through the next.
         let mut group = |label: &str, cases: Vec<(Record, Job<'_>)>| -> Result<(), String> {
             records.extend(interleave(timing.rounds, order_seed, label, cases)?);
@@ -358,6 +363,10 @@ fn compiled(clock_step_ns: f64) -> Value {
         "counter": global::COUNTER,
         "clock_step_ns": clock_step_ns,
         "mimalloc_version": global::mimalloc_version(),
+        // What each thread of B and G writes is aligned to the first; the machine's line is
+        // the second (`null` when unread; a launch of B or G then refuses to run).
+        "own_line_bytes": harness::LINE_BYTES,
+        "machine_cache_line_bytes": platform::cache_line_bytes().ok(),
         "target_features": {
             "neon": cfg!(target_feature = "neon"),
             "bf16": cfg!(target_feature = "bf16"),
