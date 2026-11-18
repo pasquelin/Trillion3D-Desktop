@@ -113,7 +113,9 @@ const MEASURED_PROGRAMS: &[&str] = &["prep-ecs-loops"];
 /// The parts and loads the bench knows.
 const ALL_PARTS: &str = "A1,A2,A3,A4,A5,A6,A7,A8,B1,B2,C,D,E,F";
 /// The parts run by default: those of the second round (DEC-128), whose result is the default
-/// output; A8, D and F are not measured again (the demand, « Ce qui ne se remesure pas »).
+/// output. A8, D and F are not measured again (the demand, « Ce qui ne se remesure pas »);
+/// C, which that section leaves out too, is measured again because DEC-130 reopens Q-ECS7
+/// (the demand, « Ce qui se remesure »).
 const SECOND_ROUND_PARTS: &str = "A1,A2,A3,A4,A5,A6,A7,B1,B2,C,E";
 /// The loads run by the main build, in this order.
 const MAIN_PARTS: [&str; 11] = [
@@ -1244,12 +1246,12 @@ mod tests {
 
     #[test]
     fn the_default_parts_are_those_of_the_second_round() {
-        for p in SECOND_ROUND_PARTS.split(',') {
-            assert!(ALL_PARTS.split(',').any(|k| k == p), "{p}");
-        }
-        for left in ["A8", "D", "F"] {
-            assert!(!SECOND_ROUND_PARTS.split(',').any(|p| p == left), "{left}");
-        }
+        // Every known part but A8, D and F, in the order of the known parts.
+        let expected: Vec<&str> = ALL_PARTS
+            .split(',')
+            .filter(|p| !["A8", "D", "F"].contains(p))
+            .collect();
+        assert_eq!(SECOND_ROUND_PARTS.split(',').collect::<Vec<_>>(), expected);
     }
 
     #[test]
