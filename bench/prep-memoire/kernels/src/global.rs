@@ -78,6 +78,47 @@ pub const ALLOCATOR: &str = if cfg!(feature = "mimalloc3") {
     "system"
 };
 
+/// The variable of mimalloc that sets its purge delay, in ms; the bench's command gives it, at
+/// 0, to the launches of the mode `purge-zero` only (README.md, « Complément 2 »), and refuses
+/// any variable of mimalloc from its own caller.
+pub const PURGE_DELAY_VARIABLE: &str = "MIMALLOC_PURGE_DELAY";
+/// Its value in those launches: purge at once, at each page freed.
+pub const PURGE_DELAY_ZERO: &str = "0";
+/// What the name of a candidate of part A takes in a launch of the mode `purge-zero`.
+pub const PURGE_ZERO_SUFFIX: &str = "-purge-zero";
+/// The prefix of the options mimalloc reads from the environment as it starts. mimalloc reads
+/// their names whatever their case (`_mi_strnicmp` in `prim.c`): `mimalloc_purge_delay` is its
+/// purge delay too.
+const MIMALLOC_PREFIX: &str = "MIMALLOC_";
+
+/// Whether mimalloc reads `name` as one of its options: [`MIMALLOC_PREFIX`], whatever the case.
+fn is_mimalloc_option(name: &str) -> bool {
+    name.get(..MIMALLOC_PREFIX.len())
+        .is_some_and(|head| head.eq_ignore_ascii_case(MIMALLOC_PREFIX))
+}
+
+/// The options of mimalloc this process received from its environment (`MIMALLOC_*`, whatever
+/// the case), by name as seen: what the command proves each launch saw, the purge delay in the
+/// mode `purge-zero` and nothing elsewhere; a name in another case than the one the command gives
+/// differs from it, and the launch fails. Read whatever the allocator, since a variable is seen
+/// by the process either way.
+pub fn allocator_environment() -> serde_json::Map<String, Value> {
+    std::env::vars_os()
+        .filter_map(|(name, value)| {
+            let name = name.into_string().ok()?;
+            is_mimalloc_option(&name).then(|| (name, json!(value.to_string_lossy())))
+        })
+        .collect()
+}
+
+/// Whether this process received the purge delay at zero, and nothing else of mimalloc: what a
+/// launch of the mode `purge-zero` must see.
+pub fn sees_purge_delay_zero() -> bool {
+    let seen = allocator_environment();
+    seen.len() == 1
+        && seen.get(PURGE_DELAY_VARIABLE).and_then(Value::as_str) == Some(PURGE_DELAY_ZERO)
+}
+
 /// The version of mimalloc this build runs (`major × 10 000 + minor × 100 + patch`), when it
 /// runs mimalloc.
 pub fn mimalloc_version() -> Option<u32> {
@@ -228,5 +269,24 @@ pub fn thread_count<R>(work: impl FnOnce() -> R) -> (R, Option<Count>) {
     #[cfg(not(feature = "count-allocation-counter"))]
     {
         (work(), None)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_options_of_mimalloc_are_seen_whatever_their_case() {
+        for name in [
+            "MIMALLOC_PURGE_DELAY",
+            "mimalloc_purge_delay",
+            "Mimalloc_Verbose",
+        ] {
+            assert!(is_mimalloc_option(name), "{name}");
+        }
+        for name in ["MIMALLOC", "mimalloc", "SNMALLOC_X", "XMIMALLOC_Y", "é"] {
+            assert!(!is_mimalloc_option(name), "{name}");
+        }
     }
 }

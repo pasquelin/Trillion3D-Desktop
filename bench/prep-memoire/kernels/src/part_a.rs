@@ -12,6 +12,17 @@ use std::hint::{black_box, spin_loop};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
+/// The candidate of part A in this launch: the allocator of the build. In a launch of the mode
+/// `purge-zero` (mimalloc told to purge at once), the same allocator is another candidate: its
+/// cases pair with those of the default delay, same parameters.
+fn candidate(p: &Params) -> Result<String, String> {
+    Ok(if p.flag("purge_delay_zero")? {
+        format!("{}{}", global::ALLOCATOR, global::PURGE_ZERO_SUFFIX)
+    } else {
+        global::ALLOCATOR.to_owned()
+    })
+}
+
 /// The cases of A1 to A4 that `parts` names, as one group.
 pub fn cases<'a>(
     p: &Params,
@@ -19,22 +30,27 @@ pub fn cases<'a>(
     timing: &'a Timing,
 ) -> Result<Vec<(Record, Job<'a>)>, String> {
     let has = |name: &str| parts.iter().any(|x| x == name);
-    let candidate = global::ALLOCATOR;
+    let candidate = candidate(p)?;
+    let candidate = candidate.as_str();
     let mut out: Vec<(Record, Job<'a>)> = Vec::new();
     let threads = p.sizes("a_threads")?;
     // Which launch: the loads of every allocator (`allocators`), or A1 at the threads of the
     // counting builds (`counting`), the same launch in each build Q-E compares.
     let set = p.text("a_set")?.to_owned();
     if has("A1") {
-        let batch = p.size("a1_batch")?;
-        for &size in &p.sizes("a1_sizes")? {
-            for order in [FreeOrder::Lifo, FreeOrder::Fifo] {
-                for &n in &threads {
-                    let params = json!({ "bytes": size, "free_order": order.name(), "set": set, "threads": n });
-                    out.push((
-                        Record::new("A1", candidate, params),
-                        a1(size, batch, order, n, timing),
-                    ));
+        for &batch in &p.sizes("a1_batches")? {
+            for &size in &p.sizes("a1_sizes")? {
+                for order in [FreeOrder::Lifo, FreeOrder::Fifo] {
+                    for &n in &threads {
+                        let params = json!({
+                            "batch": batch, "bytes": size, "free_order": order.name(),
+                            "set": set, "threads": n,
+                        });
+                        out.push((
+                            Record::new("A1", candidate, params),
+                            a1(size, batch, order, n, timing),
+                        ));
+                    }
                 }
             }
         }
@@ -336,12 +352,51 @@ fn a3<'a>(target: Target, keep: bool, threads: usize, c: Cycles, t: &'a Timing) 
     })
 }
 
+/// The modes of A5: what the thread does between the readings, and what it does to have the
+/// memory given back besides freeing it (Q-A3 bis).
+#[derive(Clone, Copy)]
+pub enum Mode {
+    /// Sleeps between the readings.
+    Idle,
+    /// Allocates and frees a small block every `activity`, as a running program would.
+    Active,
+    /// `Active`, in a process started with the purge delay of mimalloc at zero (the command
+    /// gives the variable to this process alone): nothing more is done in it.
+    PurgeZero,
+    /// `Active`, and `after_ms` after the release, one block of `bytes` is allocated, written
+    /// once, and freed: far above the size classes of mimalloc, it takes and gives back pages of
+    /// its own, so that a purge whose delay has passed can start.
+    Nudge { bytes: usize, after_ms: u64 },
+}
+
+/// The names of the modes of A5, as the command gives them.
+const IDLE: &str = "idle";
+const ACTIVE: &str = "active";
+const PURGE_ZERO: &str = "purge-zero";
+const NUDGE: &str = "nudge";
+
+impl Mode {
+    fn name(self) -> &'static str {
+        match self {
+            Mode::Idle => IDLE,
+            Mode::Active => ACTIVE,
+            Mode::PurgeZero => PURGE_ZERO,
+            Mode::Nudge { .. } => NUDGE,
+        }
+    }
+
+    /// Whether the thread keeps allocating a little between the readings.
+    fn active(self) -> bool {
+        !matches!(self, Mode::Idle)
+    }
+}
+
 /// A5's settings.
 pub struct Release {
     pub bytes: usize,
     pub block: usize,
     pub times_ms: Vec<usize>,
-    pub active: bool,
+    pub mode: Mode,
     pub activity: Duration,
     pub activity_bytes: usize,
     /// Below this share of the memory freed, what left the footprint while staying resident (G)
@@ -349,29 +404,55 @@ pub struct Release {
     pub moot_share: f64,
     /// The output of the launch: the JSON files of `footprint` are written beside it.
     pub output: PathBuf,
+    /// The step of the clock, in ns: the resolution of the nudge's timing.
+    pub clock_step_ns: f64,
 }
 
 impl Release {
-    pub fn read(p: &Params, output: &Path) -> Result<Self, String> {
-        let mode = p.text("a5_mode")?;
+    pub fn read(p: &Params, output: &Path, clock_step_ns: f64) -> Result<Self, String> {
+        let name = p.text("a5_mode")?;
+        let mode = match name {
+            IDLE => Mode::Idle,
+            ACTIVE => Mode::Active,
+            PURGE_ZERO => Mode::PurgeZero,
+            NUDGE => Mode::Nudge {
+                bytes: p.size("a5_nudge_bytes")?.max(1),
+                after_ms: p.whole("a5_nudge_delay_ms")?,
+            },
+            other => return Err(format!("a5_mode: unknown '{other}'")),
+        };
+        // The delay at zero is the mode `purge-zero`, and that mode is the delay at zero.
+        let zero = p.flag("purge_delay_zero")?;
+        if matches!(mode, Mode::PurgeZero) != zero {
+            return Err(format!(
+                "a5_mode {name} with purge_delay_zero {zero}: the mode purge-zero, and it \
+                 alone, runs with the purge delay at zero"
+            ));
+        }
         Ok(Self {
             bytes: p.size("a5_bytes")?,
             block: p.size("a5_block_bytes")?.max(1),
             times_ms: p.sizes("a5_times_ms")?,
-            active: match mode {
-                "active" => true,
-                "idle" => false,
-                other => return Err(format!("a5_mode: unknown '{other}'")),
-            },
+            mode,
             activity: p.millis("a5_activity_ms")?,
             activity_bytes: p.size("a5_activity_bytes")?,
             moot_share: p.number("q_a4_moot_share")?,
             output: output.to_owned(),
+            clock_step_ns,
         })
     }
 
-    fn mode(&self) -> &'static str {
-        if self.active { "active" } else { "idle" }
+    /// The parameters of the case: its mode, and the nudge's size and delay in the mode
+    /// `nudge`.
+    fn params(&self) -> Value {
+        match self.mode {
+            Mode::Nudge { bytes, after_ms } => json!({
+                "mode": NUDGE,
+                "nudge_bytes": bytes,
+                "nudge_delay_ms": after_ms,
+            }),
+            mode => json!({ "mode": mode.name() }),
+        }
     }
 
     /// The totals of the process by kind (`footprint`), its JSON kept beside the output under
@@ -381,14 +462,34 @@ impl Release {
     }
 }
 
+/// The nudge of the mode `nudge`: one block of `bytes` allocated, written once (not filled),
+/// and freed. When it began after the release, and how long it took: the purge its freeing sets
+/// off, if any, is in that time (mimalloc purges during its calls).
+fn nudge(bytes: usize, freed_at: Instant) -> (Duration, Duration) {
+    let start = Instant::now();
+    let mut block: Vec<u8> = Vec::with_capacity(bytes);
+    block.push(1);
+    drop(black_box(block));
+    (start.duration_since(freed_at), start.elapsed())
+}
+
+/// Whether the nudge due `when` goes `now`, before the reading due `due`: once its hour has
+/// passed, unless that reading was due before it. Late (the thread held up past that reading),
+/// the reading due first is still taken first, as on time; at the same instant, the nudge first.
+fn nudge_goes(when: Instant, now: Instant, due: Instant) -> bool {
+    now >= when && when <= due
+}
+
 /// A5: allocates `bytes` in blocks of `block` bytes, each filled, frees them all, then reads the
 /// footprint and the resident size at each of `times_ms` after the release. Idle, the thread
 /// sleeps between the readings; active, it allocates and frees a small block every `activity`,
-/// as a running program would. The totals of the process by kind (Q-A4: what the system holds
-/// reclaimable) are read by `footprint` before the allocation, and at the last instant once its
-/// readings are made: neither falls in a timing nor between two readings.
+/// as a running program would. In the mode `nudge`, the nudge is made once its delay after the
+/// release has passed, before the reading due then if one is. The totals of the process by kind
+/// (Q-A4: what the system holds reclaimable) are read by `footprint` before the allocation, and
+/// at the last instant once its readings are made: neither falls in a timing nor between two
+/// readings.
 pub fn a5(r: &Release) -> Record {
-    let mut record = Record::new("A5", global::ALLOCATOR, json!({ "mode": r.mode() }));
+    let mut record = Record::new("A5", global::ALLOCATOR, r.params());
     // Before `before`: what running `footprint` leaves in this process is in every reading.
     let kinds_before = r.kinds("before-allocation");
     let before = memory();
@@ -403,25 +504,55 @@ pub fn a5(r: &Release) -> Record {
     blocks.clear();
     let freed_in = start.elapsed();
     let freed_at = Instant::now();
+    // The nudge still to make: its size and when it is due.
+    let mut pending = match r.mode {
+        Mode::Nudge { bytes, after_ms } => {
+            Some((bytes, freed_at + Duration::from_millis(after_ms)))
+        }
+        Mode::Idle | Mode::Active | Mode::PurgeZero => None,
+    };
+    let mut nudged: Option<(Duration, Duration)> = None;
     let mut series = Vec::with_capacity(r.times_ms.len());
     for &ms in &r.times_ms {
         let due = freed_at + Duration::from_millis(ms as u64);
-        while Instant::now() < due {
-            if r.active {
+        loop {
+            let now = Instant::now();
+            if let Some((bytes, when)) = pending
+                && nudge_goes(when, now, due)
+            {
+                nudged = Some(nudge(bytes, freed_at));
+                pending = None;
+                continue;
+            }
+            if now >= due {
+                break;
+            }
+            // Wake for the reading, or for the nudge if it comes first.
+            let until = pending.map_or(due, |(_, when)| when.min(due));
+            if r.mode.active() {
                 let mut small = Vec::with_capacity(r.activity_bytes.max(1));
                 small.push(1u8);
                 drop(black_box(small));
                 std::thread::sleep(
                     r.activity
-                        .min(due.saturating_duration_since(Instant::now())),
+                        .min(until.saturating_duration_since(Instant::now())),
                 );
             } else {
-                std::thread::sleep(due.saturating_duration_since(Instant::now()));
+                std::thread::sleep(until.saturating_duration_since(Instant::now()));
             }
         }
         let read_at = freed_at.elapsed();
         let now = memory();
         series.push((ms, read_at, now));
+    }
+    if let Mode::Nudge { .. } = r.mode {
+        // NaN when the nudge was due after the last reading (the command refuses that).
+        let (at, took) = nudged.map_or((f64::NAN, f64::NAN), |(at, took)| {
+            (at.as_secs_f64() * 1e3, took.as_secs_f64() * 1e6)
+        });
+        record.samples("nudge_at_ms", "ms", &[at]);
+        record.samples("nudge_us", "us", &[took]);
+        record.resolution("nudge_us", r.clock_step_ns / 1e3);
     }
     // The last instant: the one Q-A4 reads.
     let last = r.times_ms.last().copied().unwrap_or(0);
@@ -548,4 +679,66 @@ fn reusable_share(
         );
     }
     ((mib(after.reclaimable) - mib(before.reclaimable)) / g, None)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn release(mode: &str, zero: bool) -> Result<Release, String> {
+        let values = json!({
+            "a5_mode": mode, "purge_delay_zero": zero, "a5_bytes": 1024, "a5_block_bytes": 64,
+            "a5_times_ms": [0, 10], "a5_activity_ms": 1, "a5_activity_bytes": 64,
+            "a5_nudge_bytes": 4096, "a5_nudge_delay_ms": 5, "q_a4_moot_share": 0.1,
+        });
+        let Value::Object(map) = values else {
+            return Err("not an object".into());
+        };
+        Release::read(&Params::new(map), Path::new("out.json"), 41.0)
+    }
+
+    #[test]
+    fn the_modes_of_a5_and_the_purge_delay_go_together() {
+        for (mode, zero, active) in [
+            ("idle", false, false),
+            ("active", false, true),
+            ("purge-zero", true, true),
+            ("nudge", false, true),
+        ] {
+            let r = release(mode, zero);
+            assert!(r.as_ref().is_ok_and(|r| r.mode.name() == mode), "{mode}");
+            assert!(r.is_ok_and(|r| r.mode.active() == active), "{mode}");
+        }
+        // The delay at zero is the mode purge-zero, and that mode is the delay at zero.
+        assert!(release("purge-zero", false).is_err());
+        assert!(release("active", true).is_err());
+        assert!(release("collect", false).is_err());
+        let nudge = release("nudge", false).ok().map(|r| r.params());
+        assert_eq!(
+            nudge,
+            Some(json!({ "mode": "nudge", "nudge_bytes": 4096, "nudge_delay_ms": 5 }))
+        );
+    }
+
+    #[test]
+    fn the_nudge_never_goes_before_a_reading_due_before_it() {
+        let base = Instant::now();
+        let ms = |n: u64| base + Duration::from_millis(n);
+        // Due at 1 100 ms; the reading of 1 000 ms first, even when the thread wakes late.
+        assert!(!nudge_goes(ms(1100), ms(1200), ms(1000)));
+        // Its hour passed, before the reading of 1 500 ms.
+        assert!(nudge_goes(ms(1100), ms(1200), ms(1500)));
+        // Its hour not come.
+        assert!(!nudge_goes(ms(1100), ms(1050), ms(1500)));
+        // Due with a reading: the nudge first.
+        assert!(nudge_goes(ms(1000), ms(1000), ms(1000)));
+    }
+
+    #[test]
+    fn a_nudge_says_when_it_began_and_how_long_it_took() {
+        let freed_at = Instant::now();
+        let (at, took) = nudge(1 << 20, freed_at);
+        assert!(at <= freed_at.elapsed());
+        assert!(took < Duration::from_secs(1));
+    }
 }

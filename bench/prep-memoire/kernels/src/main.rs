@@ -22,6 +22,11 @@
 //!
 //! The parts that need a process of their own run alone in theirs: `A5` (which also writes
 //! A6), `A6` alone, and `D1-monotony` (whether `quanta` starts a thread: before any other).
+//!
+//! Every output, and `--describe`, says which options of mimalloc the process received from its
+//! environment (`allocator_environment`): the command gives the purge delay at zero to the
+//! launches of the mode `purge-zero` alone (`purge_delay_zero` in their parameters), and a
+//! launch so marked refuses to run without it.
 
 mod global;
 mod harness;
@@ -137,12 +142,18 @@ fn startup() -> Startup {
 }
 
 impl Startup {
-    fn record(&self, clock_step_ns: f64) -> Record {
-        let mut r = Record::new(
-            "A6",
-            global::ALLOCATOR,
-            json!({ "first_small_bytes": FIRST_SMALL_BYTES, "first_large_bytes": FIRST_LARGE_BYTES }),
-        );
+    /// A6 of this process, under the name of its allocator (the name A5 gives its cases too); in
+    /// a process of A5, with its mode, so that each mode's A6 is read apart (the mode
+    /// `purge-zero` among them).
+    fn record(&self, clock_step_ns: f64, p: &Params, in_a5: bool) -> Result<Record, String> {
+        let mut params = json!({
+            "first_small_bytes": FIRST_SMALL_BYTES,
+            "first_large_bytes": FIRST_LARGE_BYTES,
+        });
+        if in_a5 {
+            params["mode"] = json!(p.text("a5_mode")?);
+        }
+        let mut r = Record::new("A6", global::ALLOCATOR, params);
         let mib = harness::mib_or_nan;
         // From the start of the process to `main`: an allocator set up by a constructor
         // (mimalloc) is set up there; one set up at its first call (jemalloc, snmalloc) is set up
@@ -176,7 +187,7 @@ impl Startup {
             &[mib(self.after.resident)],
         );
         r.note(json!({ "threads_at_main": self.threads_at_main }));
-        r
+        Ok(r)
     }
 }
 
@@ -257,6 +268,18 @@ fn run(started: Startup) -> Result<(), String> {
             global::ALLOCATOR
         ));
     }
+    // A launch of the mode `purge-zero` is one only if its process received the delay at zero
+    // (the command gives it to that process alone); the others are checked by the command, from
+    // what the output says this process saw.
+    if p.flag("purge_delay_zero")? && !global::sees_purge_delay_zero() {
+        return Err(format!(
+            "a launch of the mode purge-zero must receive {}={} and no other variable of \
+             mimalloc; it received {}",
+            global::PURGE_DELAY_VARIABLE,
+            global::PURGE_DELAY_ZERO,
+            Value::Object(global::allocator_environment())
+        ));
+    }
     let parts = p.names("parts")?;
     let has = |name: &str| parts.iter().any(|x| x == name);
     let clock_step_ns = harness::clock_step_ns();
@@ -273,10 +296,14 @@ fn run(started: Startup) -> Result<(), String> {
 
     if has("A5") {
         // A process of its own: nothing else ran before its allocations.
-        records.push(started.record(clock_step_ns));
-        records.push(part_a::a5(&part_a::Release::read(&p, &output)?));
+        records.push(started.record(clock_step_ns, &p, true)?);
+        records.push(part_a::a5(&part_a::Release::read(
+            &p,
+            &output,
+            clock_step_ns,
+        )?));
     } else if has("A6") {
-        records.push(started.record(clock_step_ns));
+        records.push(started.record(clock_step_ns, &p, false)?);
     } else if has("D1-monotony") {
         // A process of its own, before any other thread is made: whether `quanta` starts one.
         records.extend(part_d::monotony(&p)?);
@@ -316,6 +343,7 @@ fn run(started: Startup) -> Result<(), String> {
     }
     let result = json!({
         "compiled": compiled(clock_step_ns),
+        "allocator_environment": global::allocator_environment(),
         "params": p.as_json(),
         "cases": records.iter().map(Record::to_json).collect::<Vec<_>>(),
     });
@@ -346,6 +374,7 @@ fn describe(sizes: &[usize], sysctl: &str) -> Value {
     let blocks: Vec<Vec<u8>> = sizes.iter().map(|&n| vec![1u8; n]).collect();
     black_box(&blocks);
     let mut out = compiled(harness::clock_step_ns());
+    out["allocator_environment"] = Value::Object(global::allocator_environment());
     out["malloc_zones"] = platform::malloc_zones();
     out["pressure_reading"] = match part_d::read_pressure(sysctl) {
         Ok(value) => json!({ "name": sysctl, "value": value }),
