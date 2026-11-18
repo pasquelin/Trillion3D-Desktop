@@ -213,7 +213,7 @@ Ce que le résultat en écrit (`result.rules`), sans trancher à la place du des
 | Métrique | Unité | Définition |
 |----------|-------|------------|
 | `series[].metrics.call_ns` | ns | durée de l'appel côté réveilleur, l'émission laissée dehors ; pour T, qui n'a pas d'appel, durée de l'émission elle-même : `count`, `min`, `q1`, `p50`, `q3`, `iqr`, `p99`, `p999`, `max`, `mean`, tous lancements réunis |
-| `series[].metrics.latency_ns` | ns | de l'émission du réveil, juste avant l'appel, au retour du réveillé de son attente ; mêmes statistiques |
+| `series[].metrics.latency_ns` | ns | de l'émission du réveil, juste avant l'appel (pour T, au début de l'émission), au retour du réveillé de son attente ; mêmes statistiques |
 | `series[].counters` | nombre | réveils chronométrés, réveils en retard sur leur frontière (`late_wakes` : frontière passée avant que le réveilleur ne s'endorme pour elle, ou atteinte avant que le réveil précédent ne soit vu ; envoyés à la suivante), réveils non vus à temps (`unseen_wakes`), refusés (canal ou socket pleins), retours à vide ; l'échauffement exclu |
 | `series[].metrics.block_ns`, `refused_block_ns` | ns | contention : durée d'un bloc de `info.calls_per_block` appels, tous donnés ou avec un refus |
 | `counting_series[].counters.allocations_all_threads`, `reallocations_all_threads` | nombre | allocations et réallocations (toute réallocation d'un bloc, qu'elle l'agrandisse ou le rétrécisse) du processus entier pendant les réveils chronométrés du build qui compte, toutes deux lues par la règle (et `bytes_allocated_all_threads` : les octets des allocations, et ce dont une réallocation agrandit un bloc, rien quand elle le rétrécit) |

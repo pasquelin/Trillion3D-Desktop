@@ -15,8 +15,8 @@
 //! third time: the cost of the call alone, the issue left out. T has no call: for T, the issue
 //! itself is timed, between two reads of the clock, as its call. The receiver (the entry point,
 //! in its class), back from its wait, reads the wake's number, then the clock: the latency is
-//! the time since the waker issued the wake, just before its call. While the receiver wakes,
-//! the waker sleeps.
+//! the time since the waker issued the wake, just before its call (for T, from the start of
+//! the issue). While the receiver wakes, the waker sleeps.
 
 mod idle;
 mod wake;
