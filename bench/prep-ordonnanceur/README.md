@@ -414,7 +414,10 @@ C1 est mesurée par paquets de frames ; C2 et C3 par paquets d'opérations (ci-d
   poussée est chronométrée seule (`push_ns`) ; un essai refusé parce que la file est pleine
   est compté et chronométré à part (`push_refused_full`, `push_refused_full_ns`) ; l'attente
   d'une place, du premier essai d'un élément refusé à sa poussée acceptée, est publiée à part
-  (`wait_for_room_ns`) et n'entre dans aucune règle ; p99 et p99,9.
+  (`wait_for_room_ns`) et n'entre dans aucune règle ; elle compte aussi ce que le banc fait
+  entre deux essais (ranger chaque refus dans son histogramme et son paquet, et un repli
+  éventuel de la place des paquets de refus), de la même façon en C2 et en C3 (C2 ne refuse
+  jamais une poussée : sa série est vide) ; p99 et p99,9.
 - **C2 et C3, de la même façon l'une et l'autre** : chaque opération (poussée acceptée,
   refusée, retrait d'un élément, retrait à vide, à refaire) garde sa propre paire de lectures,
   rangée dans un histogramme fait avant la boucle (aucune allocation du banc dans une fenêtre

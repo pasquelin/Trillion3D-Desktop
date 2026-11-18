@@ -704,7 +704,7 @@ fn shared_queue(
             "push_refused_full": refusals.count(),
             "push_refused_full_ns": refusals.summary(),
             "wait_for_room_ns": waits.summary(),
-            "wait_for_room": "from the first try of an item that met a full queue to its accepted push; published, read by no rule",
+            "wait_for_room": "from the first try of an item that met a full queue to its accepted push, the bench's own work between two tries included (each refusal recorded in its histogram and its packet, and a fold of the room of the refusals' packets), the same for C2 and C3; published, read by no rule",
             "pop_item_ns": got.summary(),
             "pop_empty_ns": empty.summary(),
             "pop_retry_ns": retry.summary(),
