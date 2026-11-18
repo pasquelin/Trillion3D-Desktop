@@ -587,6 +587,14 @@ fn replay_command(
             && let Ok(inside) = path.strip_prefix(home)
         {
             format!("\"$HOME\"/{}", quote(&inside.to_string_lossy()))
+        } else if let Some(inside) = temp_names()
+            .iter()
+            .find_map(|temp| path.strip_prefix(temp).ok())
+        {
+            // Under the temporary folder: written through its variable, so that the line
+            // replays where `hide_personal` would write `<temp>`, which a shell reads as a
+            // redirection; `/tmp` when it is not set, as the system's temporary folder is then.
+            format!("\"${{TMPDIR:-/tmp}}\"/{}", quote(&inside.to_string_lossy()))
         } else {
             quote(&path.to_string_lossy())
         };
@@ -1760,6 +1768,9 @@ mod tests {
             "/r/target/tmp/x and <temp>/y"
         );
         assert_eq!(mask_folder("/tmp/x", "", "<temp>"), "/tmp/x");
+        // The fallback of a replayed line stays as it is.
+        let replay = "--output \"${TMPDIR:-/tmp}\"/r.json";
+        assert_eq!(mask(replay), replay);
     }
 
     #[test]
@@ -2203,6 +2214,13 @@ mod tests {
             replay("/elsewhere/x.json"),
             "cargo run -- --trial --output /elsewhere/x.json"
         );
+        for temp in temp_names() {
+            assert_eq!(
+                replay(&format!("{temp}/r.json")),
+                "cargo run -- --trial --output \"${TMPDIR:-/tmp}\"/r.json",
+                "{temp}"
+            );
+        }
         assert_eq!(replay_command(launch, false, None, root, home), launch);
     }
 }
