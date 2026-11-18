@@ -1193,6 +1193,8 @@ pub type LeftRuns = fn(&Path) -> Result<Vec<String>, Stop>;
 /// they are empty ([`Resolved::remove_made`]): never a bench's folder that was there before.
 pub struct RunFolder {
     run: PathBuf,
+    /// Whether the run folder was made: a folder never made is not one to remove.
+    run_made: bool,
     bench: Resolved,
     who: &'static str,
 }
@@ -1209,8 +1211,9 @@ impl RunFolder {
         left_runs: LeftRuns,
     ) -> Result<(RunFolder, Vec<String>), Stop> {
         let own = &bench.folder;
-        let folder = RunFolder {
+        let mut folder = RunFolder {
             run: own.join(run_name),
+            run_made: false,
             bench: bench.clone(),
             who,
         };
@@ -1218,7 +1221,28 @@ impl RunFolder {
         let left = left_runs(own)?;
         fs::create_dir(&folder.run)
             .map_err(|e| Stop::Failed(format!("{}: {e}", folder.run.display())))?;
+        folder.run_made = true;
         Ok((folder, left))
+    }
+
+    /// Removes the run folder if it was made, then the folders that making the bench's folder
+    /// made; gives what to say when the run folder could not be removed.
+    fn remove(&self) -> Option<String> {
+        let failed = if self.run_made {
+            fs::remove_dir_all(&self.run).err().map(|e| {
+                format!(
+                    "{}: could not remove {}: {e}",
+                    self.who,
+                    hide_personal(&self.run.display().to_string())
+                )
+            })
+        } else {
+            None
+        };
+        // The bench's folder with the folders made above it, only if the run made it: a folder
+        // that was there (a link of that name to a folder, say) stays.
+        self.bench.remove_made();
+        failed
     }
 
     /// The run folder.
@@ -1229,18 +1253,9 @@ impl RunFolder {
 
 impl Drop for RunFolder {
     fn drop(&mut self) {
-        if let Err(e) = fs::remove_dir_all(&self.run)
-            && e.kind() != std::io::ErrorKind::NotFound
-        {
-            eprintln!(
-                "{}: could not remove {}: {e}",
-                self.who,
-                hide_personal(&self.run.display().to_string())
-            );
+        if let Some(message) = self.remove() {
+            eprintln!("{message}");
         }
-        // The bench's folder with the folders made above it, only if the run made it: a folder
-        // that was there (a link of that name to a folder, say) stays.
-        self.bench.remove_made();
     }
 }
 
@@ -1591,6 +1606,40 @@ mod tests {
         assert!(made.is_ok(), "{made:?}");
         assert_eq!(stayed, [true, true]);
         assert!(resolves);
+    }
+
+    #[test]
+    fn a_run_folder_never_made_is_not_reported() {
+        let base = env::temp_dir().join(format!("bench-runner-test-file-{}", std::process::id()));
+        let made = fs::create_dir_all(&base).and_then(|()| fs::write(base.join("own"), ""));
+        // The bench's folder is a file: the run folder in it is never made.
+        let bench = resolved(&base.join("own"));
+        let failed = bench
+            .as_ref()
+            .map_err(|e| Stop::Failed(e.clone()))
+            .and_then(|b| RunFolder::make(b, "run-1", "test", none_left))
+            .is_err();
+        let folder = |run_made| RunFolder {
+            run: base.join("own/run-1"),
+            run_made,
+            bench: Resolved {
+                folder: base.join("own"),
+                first_missing: None,
+            },
+            who: "test",
+        };
+        let never_made = folder(false);
+        let silent = never_made.remove();
+        let mut made_once = folder(true);
+        let said = made_once.remove();
+        // Said once: not again when it is dropped.
+        made_once.run_made = false;
+        let file_stays = base.join("own").is_file();
+        let _ = fs::remove_dir_all(&base);
+        assert!(made.is_ok(), "{made:?}");
+        assert!(failed && file_stays);
+        assert_eq!(silent, None);
+        assert!(said.is_some_and(|m| m.contains("could not remove")));
     }
 
     #[test]
