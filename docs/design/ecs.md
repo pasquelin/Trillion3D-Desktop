@@ -2449,6 +2449,17 @@ cases emboîtées : **(niveau, x, y, z)**, entiers signés, rangés dans un seul
   rangé par `CellKey`, sans traduction. Les groupes se rangent dans l'ordre total de la clé : le mot
   rangé, niveau d'abord, puis x, y, z ; un ordre en courbe de Morton n'entre que par amendement, si
   `prep-monde-cle` le justifie.
+- **Les coordonnées signées sont rangées décalées** (réponse à la question 1 de la fiche de
+  `prep-monde-cle`) : chaque champ range sa valeur plus la moitié de sa plage (pour x sur 20 bits,
+  x + 2¹⁹ ; x va de −2¹⁹ à 2¹⁹ − 1), jamais en complément à deux. L'ordre du mot est alors **celui des
+  coordonnées**, champ par champ (niveau, puis x, y, z) : x = −1 et x = 0 sont voisins dans la table,
+  comme dans le monde, et un parcours par plage de voisins reste une suite. Le niveau, non signé, se
+  range tel quel. Test `cell_key_orders_same_any_machine` (L3) : l'ordre des clés est celui des
+  quadruplets comparés champ par champ, coordonnées négatives comprises.
+- **Ce que l'index range avec la clé** (question 2 de la fiche) : pour chaque groupe d'un archétype,
+  la **plage de ses blocs**, deux `u32` (premier bloc, nombre de blocs), soit 8 octets, dans la petite
+  table triée par archétype de §3.19 ; un groupe commence toujours à un bloc entier, donc la plage
+  suffit pour le parcourir sans autre lecture.
 - **Genre de réflexion `cell_key`** (L1) et forme textuelle `L<niveau>:<x>,<y>,<z>` (`L3:12,-4,0`),
   la même dans un document, une commande et un journal ; tests `cell_key_text_roundtrip`,
   `cell_key_orders_same_any_machine` (L3).
@@ -2456,9 +2467,9 @@ cases emboîtées : **(niveau, x, y, z)**, entiers signés, rangés dans un seul
   (§3.12) ; la seule réduction vers `f32` relative à la caméra est celle de `t3dd_math` (`core.md`,
   T-MON-2) ; la clé ne sert qu'à ranger, chercher et nommer.
 - **Coût éteint** : un type de 8 octets ; sans composant de case, aucun groupe, aucun index (test
-  `groups_cost_nothing_when_unused`, inchangé). Banc `prep-monde-cle` (64 contre 128 bits, tableau
-  contre table de hachage, 10⁶ cellules : recherches par seconde, mémoire, tri) : banc neuf de la troisième passe, dont la
-  fiche reste à écrire dans `docs/plan/P1-bancs-preparatoires/ecs.md` (demande au §12).
+  `groups_cost_nothing_when_unused`, inchangé). Banc `prep-monde-cle` (64 contre 128 bits, table
+  triée de §3.19 contre table de hachage, 10⁶ cellules : recherches par seconde, mémoire, tri) : banc neuf de la troisième passe, dont la
+  fiche est dans `docs/plan/P1-bancs-preparatoires/ecs.md`, section `bench/prep-monde-cle/`.
 
 #### 3.22.2 L'origine de lot « cellule déterministe » (T-MON-5, DEC-195, DEC-169)
 
@@ -4135,6 +4146,20 @@ design. Les réponses, à reporter dans les fiches par l'agent qui conduit le ch
 | 4. B5 `prep-ecs-xarch` : test de CI et maquette ; qui ajoute le travail de CI ; quel moteur WebAssembly | **les deux, comme recommandé** : la maquette en bibliothèque standard part avant la porte ; le test réel est un test de CI, écrit à `ecs-L5` (maths de `t3dd_math`, `core-L2`) et complété à `ecs-L10` (empreintes après retour). Le travail de CI (arm64, x86-64, `wasm32-wasip1`) est ajouté par le lot qui tient la CI, `core-LT` (demande à l'autre architecte) ; moteur d'exécution **`wasmtime`**, lancé comme exécuteur de la cible par Cargo (`CARGO_TARGET_WASM32_WASIP1_RUNNER`), outil de CI, jamais lié au moteur | le test demande `t3dd_math` et le monde ; `wasmtime` est le moteur de référence de la Bytecode Alliance, sous Apache-2.0 avec l'exception LLVM, dans la liste blanche |
 | 5. B8 `prep-ecs-positions` : si la cellule entière plus décalage gagne | **rouverte par amendement, jamais d'office** (recommandation retenue) : le gain au-delà du bruit (DEC-130) ouvre un amendement de ce design, qui pèse aussi l'exactitude et la forme du document | changer la forme canonique des positions touche la scène, le réseau et la physique : une décision, pas un effet de banc |
 | 6. `prep-grande-maquette` : règle, part projetée, hiérarchie, distances | **la lecture de la fiche est retenue** : part projetée 1, 10 et 100 % ; des racines et trois niveaux ; caméra à 1 m, 100 m et 10 km de l'objet ; règle : G1 publié, le levier (« pas de `GlobalPlacement` à part pour une racine immobile ») proposé à l'amendement s'il réduit la mémoire par entité sans ralentir la propagation au-delà du bruit ; G2 : la forme (a), différence en `f64` puis `f32`, sous une ULP de la distance relative, sinon défaut revu avant la porte ; garde-fou : une taille dont l'estimation passe le quart de la mémoire physique lue est refusée et dite | la règle compte des octets, pas une durée ; aucune mémoire de machine supposée (DEC-148) |
+
+### Questions ouvertes de la fiche de `prep-monde-cle` : réponses (troisième passe)
+
+La fiche (`docs/plan/P1-bancs-preparatoires/ecs.md`, section `bench/prep-monde-cle/`) pose six
+questions à ce design :
+
+| Question de la fiche | Réponse | Pourquoi |
+|----------------------|---------|----------|
+| 1. Rangement des coordonnées signées | **décalé**, comme la maquette (§3.22.1) : chaque champ range sa valeur plus la moitié de sa plage ; jamais le complément à deux | l'ordre du mot devient celui des coordonnées, si bien que des cellules voisines dans le monde le sont dans la table ; le parcours par plage de voisins en dépend |
+| 2. La valeur rangée avec la clé | **une plage de blocs, deux `u32` (premier bloc, nombre de blocs), 8 octets**, pas un seul `u32` (§3.22.1) | l'index de §3.19 sert à parcourir un groupe : une plage suffit, sans seconde lecture ; la fiche mesure K1 et K2 avec cette case de 8 octets |
+| 3. Jeux de clés et forme d'accès | **la proposition de la fiche est retenue** : jeux S (surface), V (volume), H (hiérarchie), rayon r = 8 cellules, vitesses 0,1 et 2 cellules par pas | à 64 m de côté, r = 8 couvre environ 500 m autour du joueur, la portée de la simulation d'un monde ouvert ; les deux vitesses encadrent la marche et un véhicule rapide |
+| 4. K5, les cellules qui entrent et qui sortent | **mesurée et publiée**, comme la fiche le propose ; si la table de hachage gagne sur K5 seul, ce design cherche une combinaison (par exemple une fusion par lot de pas), il ne change pas de structure pour K5 seul | la mise à jour se fait hors du pas (le service des cellules de P6), et l'index se lit bien plus souvent qu'il ne change |
+| 5. La mémoire décide-t-elle de Q-MC2 ? | **non** : K2 est publiée ; DEC-130 tranche sur la vitesse ; si la table de hachage gagne la vitesse au prix de plusieurs fois la mémoire, l'amendement le dit et la question va au mainteneur | l'index n'a pas de budget à lui ; ses octets comptent dans `memory.budget_bytes` comme toute réserve du monde (§3.22.8) |
+| 6. « Tableau » | **la table triée de §3.19** ; la grille dense reste un **témoin pour information**, pas une candidate | l'index sert tout le monde chargé, creux et sur plusieurs niveaux ; une fenêtre dense qui suit le joueur est une affaire du streaming de P6, qui la bâtira au-dessus de l'index si son propre banc le justifie |
 
 ## 13. Écarts, risques, questions ouvertes
 
