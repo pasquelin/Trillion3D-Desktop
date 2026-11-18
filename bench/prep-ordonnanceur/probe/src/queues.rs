@@ -10,10 +10,14 @@
 //! clock around it, kept in a histogram made before the loop (no allocation of the bench's own
 //! in a counted window), for the tail: a push refused by a full queue is counted apart, and so is
 //! the wait for room of an item that met a full queue. The same timings are summed, on each
-//! thread and for each outcome, over full packets of `packet-ops` operations (as C1 sums its
-//! steals), whose means give the time per operation: alone, an operation shorter than a step of
-//! the clock reads none or one. The cost of a pair of reads is measured in each of their threads
-//! too, and the step of the clock once for the part (`clock_step`).
+//! thread and for each outcome, over full packets of `packet-ops` operations at first (as C1 sums
+//! its steals), whose means give the time per operation: alone, an operation shorter than a step
+//! of the clock reads none or one. The packets of an outcome whose room fills (one that no count
+//! bounds: a refusal, an empty, a retry) double at each fold of the room; the operations of a
+//! packet at the end, and the size the threads are pooled at, are published
+//! (`packet_operations_at_the_end`, `pooled_packet_operations`). The cost of a pair of reads is
+//! measured in each of their threads too, and the step of the clock once for the part
+//! (`clock_step`).
 //!
 //! C1 takes its frames in full packets: its times per push, per pop and per steal are sums over
 //! a packet, divided by their count; the frames after the last full packet run and are not kept.
@@ -697,7 +701,7 @@ fn shared_queue(
             },
             "producer_clock_overhead_ns": producer_clock,
             "consumer_clock_overhead_ns": consumer_clock,
-            "timing": "each operation timed alone by its own pair of reads of the clock: the histograms (push_ns, pop_item_ns…) are of single operations, multiples of a step of the clock (the part's clock_step), and give the tail; per_operation sums the same timings, on each thread and for each outcome, over full packets of packet_operations operations, and gives the statistics of the packets' means, each carrying one pair of reads (producer_clock_overhead_ns, consumer_clock_overhead_ns, measured in every thread), the median also given less its mean (p50_less_the_clock_ns); the operations after the last full packet of a thread are not kept",
+            "timing": "each operation timed alone by its own pair of reads of the clock: the histograms (push_ns, pop_item_ns…) are of single operations, multiples of a step of the clock (the part's clock_step), and give the tail; per_operation sums the same timings, on each thread and for each outcome, over full packets of packet_operations operations at first, the packets of an outcome whose room fills (refusals, empties, retries) doubling at each fold of the room (per_operation.<outcome>.packet_operations_at_the_end), every thread folded to the largest size before the means are pooled (pooled_packet_operations), and gives the statistics of the packets' means, each carrying one pair of reads (producer_clock_overhead_ns, consumer_clock_overhead_ns, measured in every thread), the median also given less its mean (p50_less_the_clock_ns); the operations after the last full packet of a thread are not kept",
             "allocations_per_1000_items": allocated as f64 * 1000.0 / items as f64,
             "every_item_taken": got.count() == items,
         })

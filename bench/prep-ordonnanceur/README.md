@@ -406,7 +406,8 @@ C1 est mesurée par paquets de frames ; C2 et C3 par paquets d'opérations (ci-d
   comptée ; résolution 1/32, maximum exact) : ces histogrammes donnent la queue (`push_ns`,
   `pop_item_ns`… : des multiples du pas, la règle du p99,9 de C3 les lit) ; les mêmes temps
   sont sommés, sur chaque thread et pour chaque issue, par paquets **pleins** de 1 000
-  opérations (`C_PACKET_OPS`, comme C1 somme ses vols), et le temps par opération est la
+  opérations au départ (`C_PACKET_OPS`, comme C1 somme ses vols ; plus longs après un repli,
+  voir plus bas), et le temps par opération est la
   moyenne de chaque paquet (`per_operation.<issue>.per_packet_ns` : les statistiques portent
   sur ces moyennes). Pourquoi pas une paire de lectures autour de 1 000 opérations à la suite,
   comme les poussées de C1 : une poussée de C3 peut être refusée et un retrait trouver la file
