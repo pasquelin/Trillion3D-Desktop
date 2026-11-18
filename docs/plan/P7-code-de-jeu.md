@@ -22,6 +22,7 @@ Ces études de `docs/references/` sont **verrouillées** : leurs techniques rete
 | `etude-interface-jeu.md` | liaisons typées de l'interface au code de jeu, sans script (T-UI-1) |
 | `etude-code-de-jeu.md` | chantier principal de l'étude : trois couches d'itération (données partout, code natif sur poste par correctif binaire avec bibliothèque dynamique en secours, mods en WebAssembly seulement), jeu livré statique sans rechargeur, dossier d'`unsafe` seulement après `prep-recharge-code`, noms stables et pas de migration de `scene.md` au rechargement, panique attrapée par système, couche d'intentions et accessibilité XAG 107, caméra à ressort amorti sans zone double, sauvegarde atomique en fond, capacités et événements sans clés de prédiction, dialogues et quêtes en données sans script, test par rejeu ; brevets lus par le conseil avant les designs ; troisième design `mecaniques-de-jeu.md` (T-JEU-1 à T-JEU-27, T-NON-42 à T-NON-51 ; DEC-203 à DEC-206) |
 | `etude-editeur.md` | interface WebAssembly des extensions de l'éditeur alignée sur celle des mods (T-EDI-18 ; DEC-209, DEC-203) |
+| `etude-export-web.md` | les deux chemins : le jeu est un `.wasm` séparé chargeable à la demande, sans fil nécessaire, sous le profil web `panic = "abort"`, frontière d'API en descripteurs, mêmes interfaces de mods ; chemin 1 : liste des demandes à Trillion3D (chargeur de module, appels au moteur) (T-WEB-1 à T-WEB-4, T-WEB-11, T-WEB-21 ; DEC-212, DEC-215) |
 
 ## Ce que DEC-010 change
 

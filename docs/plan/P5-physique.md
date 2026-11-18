@@ -22,6 +22,7 @@ Ces études de `docs/references/` sont **verrouillées** : leurs techniques rete
 | `etude-monde-ouvert.md` | arbres statiques et origine locale par cellule, flottaison sur le champ de hauteur d'eau unique (T-MON-5, T-MON-12 ; T-PHY-3, T-PHY-14) |
 | `etude-effets-visuels.md` | liste d'éclats écrite une fois par la physique et consommée par l'effet sans retour, champ de vent et d'explosions lu par les effets, petits débris jamais en corps rigides (T-EFX-19, T-EFX-3 ; DEC-174, DEC-202) |
 | `etude-code-de-jeu.md` | requêtes en lots pour la caméra (un lancer de forme par caméra et par pas sur la photo du pas précédent), contrôleur cinématique piloté par la couche de jeu (T-JEU-14, T-JEU-16 ; DEC-206, DEC-205) |
+| `etude-export-web.md` | chemin 1 surtout : Jolt existe côté Trillion3D, dans un worker ; l'export vérifie les réglages et limite les corps ; chemin 2 : la physique tourne dans le module sans fil de travail (T-WEB-3, T-WEB-6 ; DEC-215) |
 
 ## Design et crates
 

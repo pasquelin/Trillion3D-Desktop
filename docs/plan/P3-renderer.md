@@ -27,6 +27,7 @@ Ces études de `docs/references/` sont **verrouillées** : leurs techniques rete
 | `etude-audio.md` | scène de rayons partagée avec l'acoustique (T-AUD-8) |
 | `etude-monde-ouvert.md` | matrices en double et rendu relatif à la caméra, ombres lointaines par décalage de cellule (T-MON-2 ; DEC-154) |
 | `etude-effets-visuels.md` | volume de froxels unique et grille de lumières lisible par les effets, décalques à grappes sur un seul niveau de grille (jamais de subdivision hiérarchique), passes de distorsion et de translucidité où les effets écrivent (T-EFX-5, T-EFX-9, T-EFX-16 ; DEC-199, DEC-202) |
+| `etude-export-web.md` | chemin 2 : peu de commandes d'API, passes fusionnées, dessin indirect de niveau 1 qui suffit à tout le rendu à l'export ; chemin 1 : rien (T-WEB-14 ; DEC-215) |
 
 ## Designs et crates
 

@@ -28,6 +28,7 @@ Ces études de `docs/references/` sont **verrouillées** : leurs techniques rete
 | `etude-effets-visuels.md` | dessin indirect et lancement indirect portés partout, arguments écrits par le GPU, horodatages GPU par effet, tri stable par indice de naissance, calcul de fond à basse priorité, table des chemins par effet (T-EFX-1, T-EFX-24, T-EFX-28, T-EFX-29 ; DEC-201, DEC-202) |
 | `etude-code-de-jeu.md` | interfaces d'entrée par plateforme derrière la couche d'intentions, échantillon d'entrée lu au dernier instant, licences des bibliothèques de manettes lues contre `deny.toml` (T-JEU-11, T-JEU-13, T-NON-47, T-NON-51 ; DEC-206) |
 | `etude-editeur.md` | surface de présentation par fenêtre à rythme propre, export et import de surfaces partagées entre processus sur Metal, D3D12 et Vulkan, lecture du tampon d'identifiants, recompilation de shaders en fond (T-EDI-1, T-EDI-6, T-EDI-7, T-EDI-11 ; DEC-207) |
+| `etude-export-web.md` | chemin 2 : réalisation WebGPU de la couche d'accès, limites demandées à l'ouverture, liaison bornée, une seule file, familles de pipelines par capacité, Slang vers WGSL validé par deux validateurs, refus nommé d'un shader à rayons, à mesh ou à tessellation ; chemin 1 : rien à écrire, Trillion3D fait le rendu (T-WEB-12 à T-WEB-14, T-NON-65 ; DEC-215) |
 
 ## Designs et crates
 

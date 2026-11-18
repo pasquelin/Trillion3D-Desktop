@@ -29,6 +29,7 @@ Ces études de `docs/references/` sont **verrouillées** : leurs techniques rete
 | `etude-effets-visuels.md` | cuisson des flipbooks à textures de mouvement et cartes de lumière, des explosions héros précalculées et des décalques cuits dans la texture virtuelle (T-EFX-11, T-EFX-13, T-EFX-16 ; DEC-202) |
 | `etude-code-de-jeu.md` | rechargement par poignées des données de jeu (cartes d'entrées, définitions d'objets, graphes de dialogue et de quêtes), interface de stockage de sauvegarde par plateforme derrière un format d'octets unique (T-JEU-1, T-JEU-19 ; DEC-203, DEC-205) |
 | `etude-editeur.md` | index persistant incrémental lu sur instantané, cache d'import partagé par empreinte, vignettes en fond, projet utilisable avant la fin de l'indexation (T-EDI-10 ; DEC-210) |
+| `etude-export-web.md` | les deux chemins : cuisson d'un jeu de textures universel (Basis) en plus du natif, manifeste lisible sans système de fichiers ; chemin 2 : unités adressées par contenu, cache reconstruisible ; brevets de chargement en flux lus par le conseil avant le design (T-WEB-5, T-WEB-15, T-WEB-16, T-NON-69, T-NON-71 ; DEC-214, DEC-215) |
 
 ## Designs et crates
 

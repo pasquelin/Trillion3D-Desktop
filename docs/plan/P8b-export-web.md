@@ -24,6 +24,7 @@ Ces études de `docs/references/` sont **verrouillées** : leurs techniques rete
 | `etude-interface-jeu.md` | l'arbre d'interface devient éléments de page avec ARIA ; polices, emoji, texte tracé (T-UI-12) |
 | `etude-code-de-jeu.md` | frontière d'API entre le jeu et le moteur en descripteurs de données, rechargement d'un module WebAssembly, même interface de mods des deux côtés (T-JEU-3, T-JEU-10 ; DEC-203) |
 | `etude-editeur.md` | l'éditeur dans le navigateur n'est pas prévu avant P8b : la question y est rouverte ; interface d'extension WebAssembly commune à l'export (T-NON-61, T-EDI-18 ; DEC-210, DEC-209) |
+| `etude-export-web.md` | deux chemins (DEC-215) : chemin 1, `export-web.md`, liste des demandes à Trillion3D (T-WEB-21), table de correspondance, rapport (T-WEB-19) ; chemin 2, `export-web-webgpu.md`, tout le reste : deux binaires, compilateur de nuit isolé, serveur d'en-têtes, WebGPU par capacités, Slang vers WGSL, textures universelles, cache, navigateurs garantis ; analyse statique et profil web (T-WEB-1 à T-WEB-21, T-NON-62 à T-NON-73 ; DEC-211 à DEC-215) |
 
 ## Ce que le mainteneur a décidé
 

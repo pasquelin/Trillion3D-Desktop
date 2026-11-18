@@ -25,6 +25,7 @@ Ces études de `docs/references/` sont **verrouillées** : leurs techniques rete
 | `etude-interface-jeu.md` | lots propres aux jeux : panneaux du monde à trois modes, liaison HUD par abonnements, lecteur d'écran intégré console, sous-titres, contrôles XAG (T-UI-7, T-UI-8, T-UI-11 ; DEC-192) |
 | `etude-effets-visuels.md` | chantier principal de l'étude pour les effets : la future spec `particules.md` (DEC-139) et son design partent de cette étude (moteur de particules GPU et processeur, événements, contrat de collision, éclairage par la grille partagée, fumée en grille 3D creuse allouée par le GPU, décalques UV sur personnages, rubans, météo, outil d'auteur, budget en ms, brevets évités jusqu'à l'avis du conseil) et les bancs `prep-particules-*`, `prep-fumee-grille`, `prep-decalques` avant le design (T-EFX-1 à T-EFX-29 ; DEC-199 à DEC-202) |
 | `etude-code-de-jeu.md` | intentions et cartes d'entrées, accessibilité des entrées (plancher XAG 107), événements de présentation à clé stable, aucune dépendance de dialogue à un langage embarqué (T-JEU-11, T-JEU-12, T-JEU-23 ; DEC-205, DEC-206) |
+| `etude-export-web.md` | chemin 2 : audio sur AudioWorklet de 128, tampon circulaire, manette par interrogation avant la simulation, vibration détectée ; chemin 1 : demandes à Trillion3D, arbre d'interface converti en éléments de page (T-WEB-17, T-UI-12 ; DEC-215) |
 
 ## Pourquoi ce chantier
 

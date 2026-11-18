@@ -23,6 +23,7 @@ Ces études sont **verrouillées** : leurs techniques retenues sont dans `docs/r
 | `etude-audio.md` | graphe de zones partagé avec l'audio, événements de bruit, délai de réaction (T-AUD-8, T-AUD-14) |
 | `etude-monde-ouvert.md` | graphe de routes par cellule, quatre niveaux de circulation, population semée (T-MON-14) |
 | `etude-code-de-jeu.md` | les points d'accroche de l'IA vers le code de jeu : objets intelligents appuyés sur l'inventaire et les capacités, dialogues comme source de répliques, dialogue à modèle de langage hors chemin livré (T-JEU-20, T-JEU-21, T-JEU-24, T-NON-48 ; DEC-205, DEC-206) |
+| `etude-export-web.md` | les deux chemins : un plafond de PNJ et d'évitement lié aux budgets de l'export, qui ne limitent jamais le natif (T-WEB-6, T-WEB-19 ; DEC-215) |
 
 ## Pourquoi ce chantier
 
