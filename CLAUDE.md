@@ -40,7 +40,7 @@ Définies dans `.claude/commands/`.
 | Commande | Effet |
 |----------|-------|
 | `/etat` | résume l'état du projet et la prochaine action possible |
-| `/chantier P#` | déroule l'étape suivante du chantier (P0 à P10, P3b, P3c, P6b, P8b), jusqu'à la prochaine porte |
+| `/chantier P#` | déroule l'étape suivante du chantier (P0 à P10, P3b, P3c, P6b, P8b, P8c), jusqu'à la prochaine porte |
 | `/spec <systeme>` | relit ou complète une spec |
 | `/design <systeme>` | rédige un design |
 | `/implementer <design> <lot>` | implémente un lot d'un design validé |

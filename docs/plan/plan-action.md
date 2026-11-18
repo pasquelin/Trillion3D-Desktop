@@ -39,8 +39,8 @@ Douze principes. Ils tranchent quand un cas n'est pas prévu.
 
 ## Les chantiers
 
-Quinze chantiers. Les numéros P0 à P10 sont ceux du brief ; P3b, P3c, P6b et P8b ont été
-ajoutés par le mainteneur (DEC-063, DEC-065, DEC-022, DEC-020).
+Seize chantiers. Les numéros P0 à P10 sont ceux du brief ; P3b, P3c, P6b, P8b et P8c ont été
+ajoutés par le mainteneur (DEC-063, DEC-065, DEC-022, DEC-020, DEC-135).
 
 | # | Chantier | Specs d'entrée | Designs à valider | Critères propres | Brief |
 |:---:|----------|:---:|:---:|------------------|-------|
@@ -57,10 +57,11 @@ ajoutés par le mainteneur (DEC-063, DEC-065, DEC-022, DEC-020).
 | P7 | Code de jeu en Rust, application native | 1 | 2 | délai d'itération, durée de build, démarrage | `P7-code-de-jeu.md` |
 | P8 | Éditeur complet et mode Play | 1, plus celle du pilotage | 2 | C-5 (éditeur), survie au crash | `P8-editeur.md` |
 | P8b | Export web par Trillion3D | référence Trillion3D | 1 | le jeu exporté démarre, couverture de l'export | `P8b-export-web.md` |
+| P8c | Modèles d'IA de l'éditeur | étude d'une application tierce (aucune spec d'Unreal) | 1 | banc de préparation du moteur d'inférence, impact sur la vue 3D | `P8c-modeles-ia.md` |
 | P9 | Réseau | 1 | 1 | coût serveur, bande passante | `P9-reseau.md` |
 | P10 | Rendu avancé | 4 | 4 | CMP-2, C-5, C-10, C-11 | `P10-rendu-avance.md` |
 
-Trente-sept designs en tout. Chacun a sa porte STOP, sauf `workspace.md`, écrit pendant
+Trente-huit designs en tout. Chacun a sa porte STOP, sauf `workspace.md`, écrit pendant
 P0, qui n'a pas de design à valider avant le code (DEC-013).
 
 **L'éditeur grandit avec le moteur (DEC-063).** P3b livre un premier éditeur dès que le
@@ -71,7 +72,7 @@ l'éditeur : son panneau, ses outils, ses lignes d'inspecteur. P8 achève l'édi
 ## Dépendances
 
 ```
-P0 ─► P1 ─► P2 ─► P3 ─► P3b ─► P3c ─► P4 ─► P5 ─► P6 ─► P6b ─► P7 ─► P8 ─► P8b ─► P9 ─► P10
+P0 ─► P1 ─► P2 ─► P3 ─► P3b ─► P3c ─► P4 ─► P5 ─► P6 ─► P6b ─► P7 ─► P8 ─► P8b ─► P8c ─► P9 ─► P10
 ```
 
 | Chantier | S'appuie en plus sur |
@@ -86,6 +87,7 @@ P0 ─► P1 ─► P2 ─► P3 ─► P3b ─► P3c ─► P4 ─► P5 ─�
 | P7 | P0 (itération), P1, P4 (cook) |
 | P8 | P3b (premier éditeur), P7 (code de jeu, application) |
 | P8b | P4, P6, P6b, P7 |
+| P8c | P1 (commandes, réglages), P3b (panneau), P4 (entrées/sorties), P6b (animation) |
 | P10 | P3 (meshlets, visibility buffer), P3c (ombres, ciel), P4 |
 
 L'ordre est séquentiel : jamais deux chantiers enchaînés sans validation. À l'intérieur

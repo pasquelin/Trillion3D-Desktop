@@ -1,6 +1,6 @@
 ---
 description: Déroule l'étape suivante d'un chantier, jusqu'à la prochaine porte STOP
-argument-hint: P0 | P1 | P2 | P3 | P3b | P3c | P4 | P5 | P6 | P6b | P7 | P8 | P8b | P9 | P10
+argument-hint: P0 | P1 | P2 | P3 | P3b | P3c | P4 | P5 | P6 | P6b | P7 | P8 | P8b | P8c | P9 | P10
 ---
 
 Chantier demandé : $ARGUMENTS
