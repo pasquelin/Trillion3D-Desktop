@@ -449,7 +449,8 @@ impl Release {
             Mode::Nudge { bytes, after } => json!({
                 "mode": NUDGE,
                 "nudge_bytes": bytes,
-                "nudge_delay_ms": after.as_millis() as u64,
+                // Read as a whole number of ms (`Release::read`): it fits, without a cast.
+                "nudge_delay_ms": u64::try_from(after.as_millis()).ok(),
             }),
             mode => json!({ "mode": mode.name() }),
         }
