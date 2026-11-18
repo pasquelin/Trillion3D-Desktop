@@ -660,9 +660,8 @@ struct Made {
 /// Makes `warmup` trials of every leaf, then `trials` more, each trial in an order drawn from
 /// `seed` and its number: the warm-up trials come first, as a precaution against what may be
 /// cold in the machine then (the page cache of the sources and of the registry, the first
-/// `rustc`). `one` makes
-/// one trial of a leaf (and says whether it was made again after a lock wait); `conditions`
-/// reads the machine after each trial. A cold build compiles as many packages at every trial,
+/// `rustc`). `one` makes one trial of a leaf (and says whether it was made again after a lock
+/// wait); `conditions` reads the machine after each trial. A cold build compiles as many packages at every trial,
 /// warm-up included, as at the first.
 fn run_trials(
     leaves: &[String],

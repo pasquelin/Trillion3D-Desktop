@@ -308,9 +308,9 @@ T3DD_PREP_REVEIL_REST_FORMS=t T3DD_PREP_REVEIL_REST_CONNECTIONS=0
 T3DD_PREP_REVEIL_REST_SECONDS=2 T3DD_PREP_REVEIL_REST_SETTLE_SECONDS=1
 T3DD_PREP_REVEIL_REST_RUNS=1 cargo run --manifest-path bench/prep-commandes-reveil/Cargo.toml
 --target-dir target/bench/prep-commandes-reveil -- --trial --output <fichier hors du dépôt>`,
-sorties brutes effacées ensuite. Ce n'est pas une mesure. Il a montré que l'appel de T chronomètre désormais son
-émission (de l'ordre d'un pas de l'horloge), quand celui de A1 laisse l'émission dehors, et que
-chaque réveil est vu avec sa latence.
+sorties brutes effacées ensuite. Ce n'est pas une mesure. Il a montré que l'appel de T
+chronomètre désormais son émission (de l'ordre d'un pas de l'horloge), quand celui de A1 laisse
+l'émission dehors, et que chaque réveil est vu avec sa latence.
 
 Le 2026-11-18, après les corrections de l'audit (CO-2, CO-8), sur la machine de référence
 occupée par d'autres travaux, lancé depuis une session d'agent, sur le commit `b2ed962` de
