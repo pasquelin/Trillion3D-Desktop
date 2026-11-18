@@ -840,6 +840,16 @@ mod tests {
         assert_eq!(v["per_packet_ns"]["p50"], 10.5);
         assert_eq!(v["p50_less_the_clock_ns"], 10.0);
         assert_eq!(v["packet_operations_at_the_end"]["most"], 100);
+        // Twelve packets and a half, three times the room of 4: it folds, it never grows, and
+        // its means still read the quarter of a step.
+        let mut packets = Packets::new(100, 4);
+        for i in 0..1_250_u64 {
+            packets.add(if i % 4 == 0 { 42 } else { 0 });
+            assert!(packets.means.len() < packets.room);
+            assert_eq!(packets.means.capacity(), 4);
+        }
+        assert_eq!(packets.size, 400);
+        assert_eq!(packets.means, vec![10.5, 10.5, 10.5]);
     }
 
     #[test]
