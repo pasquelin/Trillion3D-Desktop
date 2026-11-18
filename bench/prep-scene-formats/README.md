@@ -536,3 +536,15 @@ témoin réécrit avant chaque `sync_all` et efface ses fichiers. Un essai rédu
 le git est introuvable, échoue sans écrire `measured-before-the-failure.json` (rien n'a été
 mesuré) ; un essai `floats,merge` qui échoue de même l'écrit et le nomme, avec `floats` et
 son résultat.
+
+Les essais du lot de la relecture de `prep-reglages-formats` (2026-11-18), sur le commit
+`d1fb68d` et l'arbre propre, en Rust 1.100.0 : deux essais à blanc (`--trial`, ses défauts),
+réduits par `T3DD_PREP_SCENE_FORMATS_SIZES=1000,2000`, `SCRATCH` et `DURABLE_DIR` sur le même
+dossier, la machine pas au repos (charge des autres programmes de 347 % et 221 % au départ,
+d'autres agents compilant à côté), une dizaine de secondes de mesure chacun. Le premier avec
+un dossier de travail qui n'existait pas encore (`$TMPDIR/aec77-new-s/a/b`), le second avec le
+dossier du banc déjà là. Ils ont montré, de bout en bout, toutes les parties sur le garde du
+dossier de travail et `RunFolder` de `bench/shared` : le banc a travaillé dans le dossier
+résolu, écrit `<temp>/…` dans le résultat ; le dossier neuf et ceux créés au-dessus de lui
+effacés à la fin, rien laissé dans `$TMPDIR` ; le dossier du banc déjà là gardé, vide. Aucun
+chiffre de ces essais n'est une mesure, aucun n'est publié ; leurs sorties sont effacées.

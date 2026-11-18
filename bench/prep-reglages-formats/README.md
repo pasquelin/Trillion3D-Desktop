@@ -575,3 +575,19 @@ et sans la base commune au niveau `apple-m1`, le verdict de la règle 2 rendu su
 sans la base commune et l'autre publié sans verdict, aucun problème d'intégrité ni aucun
 fichier du dépôt changé. Les tailles de ces essais ne sont pas publiées ici, hors celles de
 la base commune (voir « F6 : la base commune ») : ce ne sont pas des mesures.
+
+Les essais du lot de la relecture (2026-11-18), sur le commit `d1fb68d` et l'arbre propre, en
+Rust 1.100.0 : deux essais à blanc (`--trial`, ses défauts : 3 échantillons, 1 tour
+d'échauffement, 1 lancement, 2 ms, un tour de F5), réduits par
+`T3DD_PREP_REGLAGES_FORMATS_FLAT_SIZES=100,1000`, `…_PROFILES=10` et `…_PROFILE_KEYS=50`, la
+machine pas au repos (charge des autres programmes de 285 % et 556 % au départ, d'autres agents
+compilant à côté), environ 2 min chacun. Le premier avec un dossier de travail qui n'existait
+pas encore (`$TMPDIR/aec77-new-r/a/b`), le second avec le dossier du banc déjà là. Ils ont
+montré, de bout en bout : C4 avec ses commentaires de fin de ligne ; les 32 contrôles de F4 par
+build, et pour `toml_edit` comme pour `kdl` avec positions, la forme gardée qui change une
+ligne, écrit la valeur en place, garde le commentaire et relit la valeur, pour chaque genre,
+sur une valeur commentée et sur une sans (`trailing_comment_kept_for_every_kind` vrai) ; le
+garde du dossier de travail et `RunFolder` de `bench/shared` : le banc a travaillé dans le
+dossier résolu, écrit `<temp>/…` dans le résultat ; le dossier neuf et ceux créés au-dessus
+de lui effacés à la fin, rien laissé dans `$TMPDIR` ; le dossier du banc déjà là gardé, vide.
+Aucun chiffre de ces essais n'est une mesure, aucun n'est publié ; leurs sorties sont effacées.
