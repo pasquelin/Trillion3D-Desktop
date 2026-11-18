@@ -1346,5 +1346,12 @@ chiffre n'est une mesure, aucun n'est publié ; les JSON et les sorties brutes o
   packet, refused writes included) » ; la file partagée ne refuse aucune écriture (aucune dans
   `refused_single_write_ns`, ses `made_write_ns` et `write_ns` égaux), ses écrasements restant
   comptés dans `lost_share` ; `--describe` donne la pression de D2 en nombre et la ligne de
-  128 octets lue une fois. C'est le seul essai fait depuis ces corrections ; JSON et sorties
-  brutes effacés.
+  128 octets lue une fois. JSON et sorties brutes effacés.
+- **G et D2, après le deuxième tour de la relecture complète**, sur le commit `6cc191c`, arbre
+  propre, builds `mimalloc3` et `count-cap`, mêmes réglages réduits, machine pas au repos (503 %
+  de charge au départ) : les deux lancements tournent, aucun problème d'intégrité ; Q-G1 compare
+  `made_write_ns` à 1, 8 et 12 écrivains ; la file partagée ne refuse toujours aucune écriture ;
+  D2 se lit dans les deux builds et écrit sa première valeur en nombre (`first_value`), comme
+  `--describe`. Puis, essai compris, `T3DD_PREP_MEMOIRE_D2_SYSCTL_NAME=kern.ostype` (un texte) fait
+  arrêter le banc au `--describe` (sortie 2), avant toute mesure. C'est le dernier essai fait ; JSON
+  et sorties brutes effacés.
