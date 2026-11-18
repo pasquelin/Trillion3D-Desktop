@@ -252,8 +252,24 @@ Sans objet : un banc préparatoire compare des bibliothèques tierces.
 
 ## Essai à blanc
 
-Le 2026-11-18, sur la machine de référence occupée par d'autres travaux (compilateurs en
-marche), lancé depuis une session d'agent, sur le commit `3131ab5` de ce lot (les corrections
+Le 2026-11-18, après les corrections de l'audit (CO-10, CO-11), sur la machine de référence
+occupée par d'autres travaux (compilateurs en marche), lancé depuis une session d'agent, sur
+le commit `b2ed962` de `lot/P1-audit-commandes`, en Rust 1.100.0, arbre propre :
+`T3DD_PREP_SOCKET_ROUND_TRIPS=60 T3DD_PREP_SOCKET_SATURATED_ROUND_TRIPS=30
+T3DD_PREP_SOCKET_WARMUP=5 T3DD_PREP_SOCKET_CHECKED_ROUND_TRIPS=5
+T3DD_PREP_SOCKET_SIZES=256,65536 T3DD_PREP_SOCKET_RUNS=3 T3DD_BENCH_COOLDOWN_SECONDS=0
+T3DD_BENCH_ALLOW_COMPILERS=1 T3DD_BENCH_WAIT_LIMIT_SECONDS=0`, `--trial`, résultat hors du
+dépôt, sorties brutes effacées ensuite (DEC-131). Ce n'est pas une mesure. Il a montré que les
+allers-retours chronométrés ne sont plus comparés : chaque série compte ses réponses comparées
+hors du temps, celles de l'échauffement et des allers-retours de contrôle (`answers_compared` :
+30 à un client, 3 lancements × (5 + 5) ; 120 à quatre clients), aucune différente ; que les
+compteurs des ressources s'appellent `host_*` et `host_per_round_trip`, avec `covers` dans
+chaque série, à un saut comme à deux (aucun nom `server_*` ne reste), les réveils de l'attente
+en forme B seulement ; et que les règles (a), (b), (c) sortent comme avant. La machine n'était
+pas au repos : aucun chiffre n'est une mesure, aucun n'est publié.
+
+Le 2026-11-18, avant ces corrections, sur la machine de référence occupée par d'autres travaux
+(compilateurs en marche), lancé depuis une session d'agent, sur le commit `3131ab5` de ce lot (les corrections
 de la conformité), en Rust 1.100.0 (DEC-118 ; `result.toolchain` le dit), arbre propre :
 `T3DD_PREP_SOCKET_ROUND_TRIPS=60`, `T3DD_PREP_SOCKET_SATURATED_ROUND_TRIPS=30`,
 `T3DD_PREP_SOCKET_WARMUP=5`, `T3DD_PREP_SOCKET_SIZES=256,65536`, `T3DD_PREP_SOCKET_RUNS=3`,
@@ -263,7 +279,8 @@ brutes restent dans le dossier brut, ignoré par git). Ce n'est pas une mesure. 
 le programme se construit au niveau demandé (`bf16` et `i8mm`, sans assertion de débogage) ;
 que les trois formes servent sur les deux transports, avec et sans relais, à un et quatre
 clients, et que toutes les réponses sont identiques au message (une seule différence aurait
-arrêté le banc) ; que les ressources du serveur se lisent pour chaque série, et les réveils de
+arrêté le banc ; chaque réponse chronométrée était alors comparée, ce que CO-11 a retiré) ; que
+les ressources du serveur se lisent pour chaque série, et les réveils de
 l'attente en forme B seulement (`null` en A et C) ; que les règles (a), (b), (c) et les
 comparaisons sortent pour A, B et C, les séries TCP sans verdict en (a) et (c) ; que l'ordre
 des groupes tourne d'un lancement à l'autre (A, B, puis C en tête ; Unix en tête aux deux

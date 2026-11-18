@@ -283,8 +283,19 @@ Sans objet : un banc préparatoire compare des bibliothèques tierces.
 
 ## Essai à blanc
 
-Le 2026-11-18, sur la machine de référence occupée par d'autres travaux (compilateurs en
-marche), lancé depuis une session d'agent, sur le commit `3131ab5` de ce lot (les corrections
+Le 2026-11-18, après les corrections de l'audit (CO-2, CO-8), sur la machine de référence
+occupée par d'autres travaux, lancé depuis une session d'agent, sur le commit `b2ed962` de
+`lot/P1-audit-commandes`, en Rust 1.100.0, arbre propre, avec les mêmes réglages que l'essai
+ci-dessous, `--trial`, résultat hors du dépôt, sorties brutes effacées ensuite (DEC-131). Ce
+n'est pas une mesure. Il a montré que le build qui compte publie, pour chaque série comptée, les
+réallocations à côté des allocations, et que la règle les lit (`allocates`) : aucune candidate
+n'en fait, seule C3 alloue (comme avant) ; que l'appel chronométré, l'émission laissée dehors,
+et la latence sortent pour chaque candidate, chaque réveil chronométré vu avec sa latence ; et
+que les règles sortent. La machine n'était pas au repos et le banc n'était pas au premier
+plan : aucun chiffre n'est une mesure, aucun n'est publié.
+
+Le 2026-11-18, avant ces corrections, sur la machine de référence occupée par d'autres travaux
+(compilateurs en marche), lancé depuis une session d'agent, sur le commit `3131ab5` de ce lot (les corrections
 de la conformité), en Rust 1.100.0 (DEC-118 ; `result.toolchain` le dit), arbre propre :
 `T3DD_PREP_REVEIL_WAKES=200 T3DD_PREP_REVEIL_RATES=120,1000 T3DD_PREP_REVEIL_WARMUP=5
 T3DD_PREP_REVEIL_CONTENTION_CALLS=2000 T3DD_PREP_REVEIL_RUNS=2

@@ -206,8 +206,24 @@ Sans objet : un banc préparatoire compare des bibliothèques tierces.
 
 ## Essai à blanc
 
-Le 2026-11-18, sur la machine de référence occupée par d'autres travaux (compilateurs en
-marche), lancé depuis une session d'agent, sur le commit `3131ab5` de ce lot (les corrections
+Le 2026-11-18, après la correction de l'audit (CO-12), sur la machine de référence occupée par
+d'autres travaux, lancé depuis une session d'agent, sur le commit `b2ed962` de
+`lot/P1-audit-commandes`, en Rust 1.100.0, arbre propre :
+`T3DD_PREP_COMPILATION_LEAVES=a-empty,a-types,h-a,witness T3DD_PREP_COMPILATION_TRIALS=2
+T3DD_BENCH_COOLDOWN_SECONDS=0 T3DD_BENCH_ALLOW_COMPILERS=1 T3DD_BENCH_WAIT_LIMIT_SECONDS=0`,
+`T3DD_PREP_COMPILATION_WARMUP_TRIALS` à son défaut (1), `--trial`, résultat hors du dépôt,
+journaux effacés ensuite (DEC-131). Ce n'est pas une mesure. Il a montré que l'essai
+d'échauffement est fait d'abord, pour chaque feuille, dans un ordre tiré comme les autres
+(`warmup_trials`), qu'il n'entre dans aucune statistique (les médianes de `leaves` ne lisent
+que les deux essais mesurés) et qu'il est publié à part, sans statistique (`warmup_leaves`,
+builds `dev` et `release`) ; que les journaux de l'échauffement portent le rang `t0`, ceux des
+essais mesurés `t1` et `t2` ; que les builds à froid compilent le même nombre de paquets à
+l'échauffement et aux essais mesurés ; que l'avertissement des essais trop peu nombreux pour la
+règle (a) sort toujours ; et que les règles (a) et (c) sortent. La machine n'était pas au
+repos : aucun chiffre n'est une mesure, aucun n'est publié.
+
+Le 2026-11-18, avant cette correction, sur la machine de référence occupée par d'autres travaux
+(compilateurs en marche), lancé depuis une session d'agent, sur le commit `3131ab5` de ce lot (les corrections
 de la conformité : la table `[workspace.lints.cargo]` des feuilles, et les feuilles vides qui
 nomment leurs dépendances), en Rust 1.100.0 (DEC-118 ; `result.toolchain` le dit), arbre
 propre : `T3DD_PREP_COMPILATION_LEAVES=a-empty,a-types,b-types,h-a,witness,d-nix

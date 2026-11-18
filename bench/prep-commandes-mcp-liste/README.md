@@ -273,8 +273,19 @@ Sans objet : un banc préparatoire compare des bibliothèques tierces.
 
 ## Essai à blanc
 
-Le 2026-11-18, sur la machine de référence occupée par d'autres travaux (compilateurs en
-marche), lancé depuis une session d'agent, sur le commit `3131ab5` de ce lot (les corrections
+Le 2026-11-18, après la correction de l'audit (CO-2), sur la machine de référence occupée par
+d'autres travaux, lancé depuis une session d'agent, sur le commit `b2ed962` de
+`lot/P1-audit-commandes`, en Rust 1.100.0, arbre propre, avec les mêmes réglages que l'essai
+ci-dessous, `--trial`, résultat hors du dépôt, sorties brutes effacées ensuite (DEC-131). Ce
+n'est pas une mesure. Il a montré que chaque série du build qui compte a désormais
+`server_reallocations` à côté de `server_allocations`, et que `rules.allocation_growth` et
+`rules.call` les publient pour les trois serveurs : des réallocations que le compte n'avait
+pas vues jusqu'ici apparaissent, dans les réponses de `tools/call` des trois serveurs et dans
+les pages de `serialize` (et de `rmcp` en HTTP) ; et que les règles sortent comme avant. La
+machine n'était pas au repos : aucun chiffre n'est une mesure, aucun n'est publié.
+
+Le 2026-11-18, avant cette correction, sur la machine de référence occupée par d'autres travaux
+(compilateurs en marche), lancé depuis une session d'agent, sur le commit `3131ab5` de ce lot (les corrections
 de la conformité), en Rust 1.100.0 (DEC-118 ; `result.toolchain` le dit), arbre propre :
 `T3DD_PREP_MCP_LISTE_REQUESTS=40 T3DD_PREP_MCP_LISTE_WARMUP=3 T3DD_PREP_MCP_LISTE_RUNS=3
 T3DD_PREP_MCP_LISTE_ALLOC_REQUESTS=10 T3DD_BENCH_COOLDOWN_SECONDS=0
