@@ -11,13 +11,15 @@ nous), aucun `unsafe` écrit dans le banc. Il n'entre dans aucune crate.
 |---|---|
 | **Critères couverts** | aucun critère chiffré ; questions Q-S1 à Q-S10 de `ordonnanceur.md` (`[à mesurer : prep-ordonnanceur …]`) |
 | **Chantier d'introduction** | P1 |
-| **Commandes** | deux, depuis la racine du dépôt, dans un Terminal au premier plan (voir « Commandes de la mesure ») : la mesure principale (parties A, A5, B, B4, C, D, E, F), puis, **le mode basse consommation basculé par le mainteneur**, la seconde moitié de la partie E (E2) |
-| **Sorties** | `bench/resultats/P1/prep-ordonnanceur.json` (mesure principale) et `bench/resultats/P1/prep-ordonnanceur-basse-consommation.json` (E2) ; sorties brutes (un JSON par lancement du programme mesuré, journaux de build, rapports `--timings`) dans `bench/resultats/brut/prep-ordonnanceur/<date>/`, ignoré par git |
-| **Durée** | estimée, pas mesurée : mesure principale 30 à 45 min (build, pause d'une minute, attente réglée, environ 29 min de mesure) ; E2 environ 4 min (voir « Durée ») |
+| **Commandes** | depuis la racine du dépôt, dans un Terminal au premier plan (voir « Commandes de la mesure ») : la mesure principale (parties A, A5, B, B4, C, D, E, F), puis, **le mode basse consommation basculé par le mainteneur**, la seconde moitié de la partie E (E2) ; depuis le 2026-11-18, la seconde passe de la demande (C4, C5, D2nd) et les remesures d'avant la porte (au calme, lancements bridés, E2 sur secteur), chacune sa commande (« Seconde passe » et « Remesures ») |
+| **Sorties** | `bench/resultats/P1/prep-ordonnanceur.json` (mesure principale) et `bench/resultats/P1/prep-ordonnanceur-basse-consommation.json` (E2), mesurés le 2026-11-18 sur `51bdf39` ; `prep-ordonnanceur-tour2.json` (seconde passe), `prep-ordonnanceur-calme.json`, `prep-ordonnanceur-bride-au-lancement-utility.json`, `prep-ordonnanceur-bride-au-lancement-background.json`, `prep-ordonnanceur-basse-consommation-secteur.json` (remesures), pas encore mesurés ; sorties brutes (un JSON par lancement du programme mesuré, journaux de build, rapports `--timings`) dans `bench/resultats/brut/prep-ordonnanceur/<date>/`, ignoré par git |
+| **Durée** | estimée, pas mesurée : mesure principale 30 à 45 min (build, pause d'une minute, attente réglée, environ 29 min de mesure) ; E2 environ 4 min ; seconde passe et remesures : voir « Durée » |
 
-**Résultats : pas encore mesurés.** Aucun chiffre de ce banc n'est publié avant la mesure
-réelle, lancée après la relecture complète du code (DEC-078) et la conformité. Les essais à
-blanc faits à l'écriture ne sont pas des mesures et ne sont pas versés.
+**Résultats.** La mesure principale et E2 sont mesurés (commit `51bdf39`, versés en `6312072`) ;
+leur dépouillement est dans la demande. La seconde passe et les remesures ne sont pas encore
+mesurées : aucun de leurs chiffres n'est publié avant la mesure réelle, lancée après la
+relecture complète du code (DEC-078) et la conformité. Les essais à blanc faits à l'écriture ne
+sont pas des mesures et ne sont pas versés.
 
 ## Ce que le banc mesure
 
@@ -64,6 +66,23 @@ encore 1.99.1, voir « Écarts à la demande ») :
 | `crossbeam-utils` | 0.8.23 | défaut | MIT OR Apache-2.0 |
 | `stats_alloc` | 0.1.10 | défaut | MIT |
 | `serde_json` | 1.0.154 | défaut | MIT OR Apache-2.0 (écriture des résultats) |
+| `forte` | 1.0.0-beta.2 | défaut | MIT OR Apache-2.0 (seconde passe, D2nd ; la dernière publiée sur crates.io le 2026-11-18, la même que le design a lue) |
+| `bevy_tasks` | 0.20.1 | `default-features = false`, `multi_threaded` | MIT OR Apache-2.0 (seconde passe, D2nd ; l'option qui lui donne ses threads) |
+| `st3` | 0.4.1 | défaut | MIT OR Apache-2.0 (seconde passe, C4 et C5 : la file de vol à capacité fixe) |
+
+Seconde passe : ce que les trois paquets tirent sous macOS (`cargo metadata`, plateforme
+`aarch64-apple-darwin`, relevé le 2026-11-18) : `async-channel`, `async-executor`, `async-task`,
+`atomic-waker`, `concurrent-queue`, `event-listener`, `event-listener-strategy`, `fastrand`,
+`futures-core`, `futures-io`, `futures-lite`, `parking`, `pin-project-lite`, `equivalent`
+(Apache-2.0 OR MIT) ; `bevy_platform`, `critical-section`, `hashbrown`, `lazy_static`,
+`portable-atomic`, `proc-macro2`, `quote`, `syn`, `rustc_version`, `semver`, `serde`,
+`serde_core` (MIT OR Apache-2.0) ; `derive_more`, `derive_more-impl`, `slab`, `spin` (MIT) ;
+`foldhash` (Zlib) ; `atomic-wait` (BSD-2-Clause) ; `unicode-ident` ((MIT OR Apache-2.0) AND
+Unicode-3.0) : toutes dans la liste blanche. `cargo deny check bans licenses sources`
+(cargo-deny 0.21.0, `deny.toml` du dépôt) sur un projet d'essai qui tire les trois, toutes
+plateformes et toutes options : **bans ok, licenses ok, sources ok** ; puis sur le programme mesuré
+par `tools/check.sh bench` (résultat dans le message du lot). `forte` et `st3` ont du code
+`unsafe` chez eux ; aucun dans le banc (`unsafe_code = "forbid"`).
 
 `cargo deny check bans licenses sources` (cargo-deny 0.21.0) avec le `deny.toml` du dépôt,
 refait par `tools/check.sh bench` sur les trois projets le 2026-11-17, avec Cargo 1.100.0 :

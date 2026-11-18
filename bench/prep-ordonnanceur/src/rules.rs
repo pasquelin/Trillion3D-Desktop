@@ -85,6 +85,16 @@ pub const C3_PRODUCERS: u64 = 12;
 /// The sequential witness of part D, against which the speed-ups are read.
 pub const SEQUENTIAL: &str = "sequential";
 
+/// The remeasures of `ordonnanceur.md` §3.25.
+/// The two methods of B4: back to back, and each wake after a short sleep.
+const BACK_TO_BACK: &str = "back-to-back";
+const AFTER_A_SHORT_SLEEP: &str = "after-a-short-sleep";
+const DEC_130_CALIBRATION_RULE: &str = "DEC-130 (ordonnanceur.md §3.25 point 5): no threshold between the two methods; the one nearer B1's median (frame to frame, asleep 50 µs) wins if the two are apart beyond the noise (DEC-103: twice the larger interquartile range of their calm values), whatever the lead; in the noise, the back-to-back method stays (the fallback); the 20 ms of a calibration stays an absolute budget: a method that does not last under it in 90 % of the calm starts is out";
+/// The service series of Aservice, by their names in the result (`service-<kind>`).
+const SERVICE_SERIES: [&str; 3] = ["economy", "idle", "idle-while-imaging"];
+const DEC_130_SERVICE_SERIES_RULE: &str = "DEC-130 (ordonnanceur.md §3.25 point 1): no threshold between the three series; on each criterion, the frame speed (the median of the frame threads' medians while an image computes) and the progress of the service (the median of the service threads' iterations per second over the whole measure), a series wins if it beats each of the two others beyond the noise (DEC-103), whatever the gap; the series that wins on one criterion without the other having a winner, or on both, is taken; in the noise on both, economy (the fallback); each winning on a different criterion: published, not decided";
+const DEC_130_PROBE_RULE: &str = "the speed probe of ordonnanceur.md §3.25 point 3, played as written: an integer loop calibrated to at least resolution_multiple times the clock's resolution, its reference the best duration seen, a threshold strictly above the ratio of the levels of cores, confirmations probes in a row; its flag rate is a false alarm rate where nothing bridles the process (unloaded, loaded, the low power mode on) and a detection rate where something does (-c utility, -b, a launch already bridled); a budget is not the bench's to set: the rates are published, the architect reads them";
+
 /// The second pass of the demand (« Seconde passe (2026-11-18) »).
 /// The blocks per participant of C4 the rules read (the demand's B).
 pub const C4_RULE_BLOCKS: [u64; 2] = [64, 1_024];
@@ -204,7 +214,9 @@ pub fn decide(parts: &Value, p: &Params) -> Value {
     json!({
         "Q-S1_frame_class": frame_class(a),
         "Q-S2_service_class": service_class(a),
+        "Q-S2_service_series": service_series(&parts["Aservice"]["result"]),
         "Q-S10_bridled_process": bridled(&parts["A5"]["result"], a),
+        "Q-S10_speed_probe": speed_probe(parts),
         "Q-S3_spin_before_sleep": spin(b, p),
         "Q-S4_wake_policy": wake_policy(b),
         "Q-S9_calibration": calibration(&parts["B4"]["result"], b),
@@ -473,6 +485,175 @@ fn service_class(a: &Value) -> Value {
             "utility if, in the mix of {MIX_FRAME_THREADS} frame threads and {MIX_SERVICE_THREADS} service threads, the frame threads slow by at most {} beside the service threads (against their run alone beside the mix); otherwise background, if background threads progress (at least {BACKGROUND_PROGRESS_PER_SECOND} slice a second); the number of service workers is not decided here",
             percent(FRAME_SLOWDOWN)
         ),
+    })
+}
+
+/// The winner of one criterion among `series` (name, median, interquartile range), higher being
+/// better: the one above each other beyond the noise (DEC-103), if any.
+fn winner<'a>(series: &[(&'a str, f64, f64)]) -> Option<&'a str> {
+    series
+        .iter()
+        .find(|(name, m, i)| {
+            series
+                .iter()
+                .filter(|(other, _, _)| other != name)
+                .all(|(_, om, oi)| m > om && past_noise(*m, *om, *i, *oi))
+        })
+        .map(|(name, _, _)| *name)
+}
+
+/// Q-S2 of the calm remeasure: the three service series of Aservice (`ordonnanceur.md` §3.25
+/// point 1), read by DEC-130 on the frame speed and on the progress of the service.
+fn service_series(s: &Value) -> Value {
+    if s.is_null() {
+        return not_measured("Aservice did not run");
+    }
+    if let Some(why) = s.get("method_inoperative") {
+        return json!({ "verdict": "method inoperative: fallback, economy", "why": why });
+    }
+    let Some(runs) = s["runs"].as_array() else {
+        return not_measured("Aservice has no runs");
+    };
+    let mut frame = Vec::new();
+    let mut service = Vec::new();
+    let mut read = Vec::new();
+    let mut unposed = Vec::new();
+    for kind in SERVICE_SERIES {
+        let Some(run) = runs.iter().find(|r| r["service_series"] == kind) else {
+            return not_measured(&format!("Aservice has no series {kind}"));
+        };
+        if !posed(run) {
+            unposed.push(kind);
+        }
+        let roles = &run["roles"];
+        let of = |v: &Value| (v["p50"].as_f64(), v["iqr"].as_f64());
+        let (Some(fm), Some(fi)) = of(&roles["frame"]["thread_p50_iterations_per_second"]) else {
+            return not_measured(&format!("the series {kind} lacks its frame figures"));
+        };
+        let (Some(sm), Some(si)) =
+            of(&roles["service"]["thread_iterations_per_second_of_the_measure"])
+        else {
+            return not_measured(&format!("the series {kind} lacks its service figures"));
+        };
+        frame.push((kind, fm, fi));
+        service.push((kind, sm, si));
+        read.push(json!({
+            "series": kind,
+            "frame_thread_medians_iterations_per_second": { "p50": fm, "iqr": fi },
+            "service_thread_iterations_per_second_of_the_measure": { "p50": sm, "iqr": si },
+            "service_slices_classed": roles["service"]["classification"],
+            "class_switches_per_second": roles["service"]["class_switches_per_second"],
+            "class_switch_cost_ns": roles["service"]["class_switch_cost_ns"],
+        }));
+    }
+    if !unposed.is_empty() {
+        return not_posed(&format!("the service series {}", unposed.join(", ")));
+    }
+    let (on_frame, on_service) = (winner(&frame), winner(&service));
+    let dec_130 = match (on_frame, on_service) {
+        (None, None) => "in the noise on both criteria: fallback, economy".to_owned(),
+        (Some(w), None) | (None, Some(w)) => {
+            format!("{w}: it wins on one criterion beyond the noise, the other has no winner")
+        }
+        (Some(a), Some(b)) if a == b => format!("{a}: it wins on both criteria beyond the noise"),
+        (Some(a), Some(b)) => format!(
+            "each wins on a different criterion: {a} on the frame speed, {b} on the progress of the service; published, not decided"
+        ),
+    };
+    json!({
+        "verdict": dec_130,
+        "dec_130": dec_130,
+        "winner_on_the_frame_speed": on_frame,
+        "winner_on_the_service_progress": on_service,
+        "series": read,
+        "pace": s["service_series"],
+        "dec_130_rule": DEC_130_SERVICE_SERIES_RULE,
+        "decided_by": DECIDED_BY,
+        "rule": "ordonnanceur.md §3.25 point 1: the calm remeasure compares economy, idle and the combination; the derived rule takes the winner beyond the noise, economy in the noise; with the cost of a switch of class and the switches per second at the images' rate, for the combination",
+    })
+}
+
+/// One case of the speed probe: where it was played, whether something bridled the process, and
+/// what it flagged.
+fn probe_case(case: &str, bridled: bool, probe: &Value, main_thread_class: &Value) -> Value {
+    json!({
+        "case": case,
+        "bridled": bridled,
+        "rate_reads_as": if bridled { "detection rate" } else { "false alarm rate" },
+        "flag_rate": probe["flag_rate"],
+        "probes_that_flag": probe["probes_that_flag"],
+        "probes_that_can_flag": probe["probes_that_can_flag"],
+        "first_flag_at_probe": probe["first_flag_at_probe"],
+        "threshold": probe["threshold"],
+        "iterations": probe["iterations"],
+        "median_over_the_resolution": probe["median_over_the_resolution"],
+        "pose_failures": probe["pose_failures"],
+        "class_read_by_the_main_thread": main_thread_class,
+    })
+}
+
+/// Q-S10 of the remeasures: the speed probe in each case this result holds (`ordonnanceur.md`
+/// §3.25 point 3): unloaded and loaded (Aprobe), under each bridle of A5, the low power mode on
+/// (E2), a launch already bridled (A5start).
+fn speed_probe(parts: &Value) -> Value {
+    let mut cases = Vec::new();
+    let aprobe = &parts["Aprobe"]["result"];
+    for (key, case) in [("unloaded", "unloaded"), ("loaded", "loaded")] {
+        if !aprobe[key].is_null() {
+            cases.push(probe_case(case, false, &aprobe[key], &Value::Null));
+        }
+    }
+    for run in parts["A5"]["result"]["runs"]
+        .as_array()
+        .into_iter()
+        .flatten()
+    {
+        let probe = &run["result"]["speed_probe"];
+        if !probe.is_null() {
+            let case = format!("A5, {}", run["command_prefix"].as_str().unwrap_or("?"));
+            cases.push(probe_case(
+                &case,
+                true,
+                probe,
+                &run["result"]["process_class_of_main_thread"],
+            ));
+        }
+    }
+    let e2 = &parts["E2"]["result"]["placement"];
+    if !e2["speed_probe"].is_null() {
+        cases.push(probe_case(
+            "E2, low power mode on",
+            false,
+            &e2["speed_probe"],
+            &e2["process_class_of_main_thread"],
+        ));
+    }
+    let start = &parts["A5start"]["result"];
+    if !start["placement"]["speed_probe"].is_null() {
+        let case = format!(
+            "A5start, launched bridled ({})",
+            start["bridle_asked"].as_str().unwrap_or("?")
+        );
+        cases.push(probe_case(
+            &case,
+            true,
+            &start["placement"]["speed_probe"],
+            &start["placement"]["process_class_of_main_thread"],
+        ));
+    }
+    if cases.is_empty() {
+        return not_measured("no part of this result played the speed probe");
+    }
+    let unposed = cases.iter().any(|c| c["pose_failures"].as_u64() != Some(0));
+    json!({
+        "verdict": if unposed {
+            not_posed_said("a thread of the speed probe")
+        } else {
+            format!("published: the probe's flag rate in {} cases (false alarms where nothing bridles, detections where something does), with the class the main thread read; the architect reads them", cases.len())
+        },
+        "cases": cases,
+        "rule": DEC_130_PROBE_RULE,
+        "decided_by": DECIDED_BY,
     })
 }
 
@@ -834,14 +1015,14 @@ fn calibration(b4: &Value, b: &Value) -> Value {
         (CALIBRATION_SIDE_SLEEP_US, side_median),
     ];
     // The calibrations of `trips` round trips of each start, found by their count.
-    let per_round_trips = |starts: &[Value], trips: u64| {
+    let per_round_trips = |starts: &[Value], trips: u64, method: &str| {
         let values: Vec<&Value> = starts
             .iter()
             .filter_map(|s| {
                 s["calibrations"]
                     .as_array()?
                     .iter()
-                    .find(|c| c["round_trips"].as_u64() == Some(trips))
+                    .find(|c| c["round_trips"].as_u64() == Some(trips) && method_of(c) == method)
             })
             .collect();
         let total = values.len();
@@ -883,6 +1064,7 @@ fn calibration(b4: &Value, b: &Value) -> Value {
         });
         json!({
             "round_trips": trips,
+            "method": method,
             "starts": total,
             "share_within_the_gap_of_b1_and_under_the_duration": within.map(|w| w as f64 / total.max(1) as f64),
             "share_under_the_duration": under_the_duration as f64 / total.max(1) as f64,
@@ -899,14 +1081,22 @@ fn calibration(b4: &Value, b: &Value) -> Value {
         })
     };
     let [first, second] = CALIBRATION_ROUND_TRIPS;
-    let calm_first = per_round_trips(calm, first);
-    let calm_second = per_round_trips(calm, second);
-    let loaded = b4["loaded"]
-        .as_array()
-        .map(|l| json!([per_round_trips(l, first), per_round_trips(l, second)]));
+    let calm_first = per_round_trips(calm, first, BACK_TO_BACK);
+    let calm_second = per_round_trips(calm, second, BACK_TO_BACK);
+    let loaded = b4["loaded"].as_array().map(|l| {
+        json!([
+            per_round_trips(l, first, BACK_TO_BACK),
+            per_round_trips(l, second, BACK_TO_BACK)
+        ])
+    });
     let share_at_least =
         |x: &Value, key: &str| x[key].as_f64().is_some_and(|s| s >= CALIBRATION_SHARE);
     let holds = |x: &Value| share_at_least(x, "share_within_the_gap_of_b1_and_under_the_duration");
+    // The two methods (`ordonnanceur.md` §3.25 point 5), on the calm starts, at the design's count.
+    let calm_short = per_round_trips(calm, first, AFTER_A_SHORT_SLEEP);
+    let methods = methods_read(&calm_first, &calm_short, b1_median, b1_iqr, &|x| {
+        share_at_least(x, "share_under_the_duration")
+    });
     // The noise rule first: the median of the calm calibrations against B1's median.
     let calm_median = calm_first["value_ns"]["p50"].as_f64();
     let calm_iqr = calm_first["value_ns"]["iqr"].as_f64();
@@ -993,6 +1183,7 @@ fn calibration(b4: &Value, b: &Value) -> Value {
             ),
         },
         "calm": [calm_first, calm_second],
+        "methods": methods,
         "loaded": loaded,
         "starts_with_a_failed_pose": {
             "calm": calm_unposed,
@@ -1006,6 +1197,62 @@ fn calibration(b4: &Value, b: &Value) -> Value {
             percent(CALIBRATION_GAP),
             share = percent(CALIBRATION_SHARE)
         ),
+    })
+}
+
+/// The method of a calibration of B4: a result before the methods counts as back to back.
+fn method_of(calibration: &Value) -> &str {
+    calibration["method"].as_str().unwrap_or(BACK_TO_BACK)
+}
+
+/// The two methods of B4 read by DEC-130 (`ordonnanceur.md` §3.25 point 5): the method nearer
+/// B1's median (frame to frame, asleep 50 µs) beyond the noise wins, whatever its lead; in the
+/// noise, the back-to-back method stays; a method that does not last under 20 ms in 90 % of the
+/// calm starts is out (a budget, absolute). `back` and `short`: the calm figures of each, at the
+/// design's count; `under_the_duration`, that budget read on them.
+fn methods_read(
+    back: &Value,
+    short: &Value,
+    b1_median: Option<f64>,
+    b1_iqr: Option<f64>,
+    under_the_duration: &dyn Fn(&Value) -> bool,
+) -> Value {
+    let figures = |x: &Value| (x["value_ns"]["p50"].as_f64(), x["value_ns"]["iqr"].as_f64());
+    let ((Some(b), Some(bi)), (Some(s), Some(si)), Some(m)) =
+        (figures(back), figures(short), b1_median)
+    else {
+        return json!({
+            "dec_130": "not read: a method, or B1's median, is missing",
+            "dec_130_rule": DEC_130_CALIBRATION_RULE,
+        });
+    };
+    let (beyond, noise) = noise_read(
+        (b, bi),
+        (s, si),
+        [BACK_TO_BACK, AFTER_A_SHORT_SLEEP],
+        "value_iqr_ns",
+    );
+    let (back_ok, short_ok) = (under_the_duration(back), under_the_duration(short));
+    let short_nearer = (s - m).abs() < (b - m).abs();
+    let dec_130 = match (back_ok, short_ok) {
+        (false, false) => "neither method lasts under the duration in enough of the calm starts: the design says so by amendment".to_owned(),
+        (true, false) => format!("{BACK_TO_BACK}: the other does not last under the duration in enough of the calm starts"),
+        (false, true) => format!("{AFTER_A_SHORT_SLEEP}: the other does not last under the duration in enough of the calm starts"),
+        (true, true) if !beyond => format!("in the noise: fallback, {BACK_TO_BACK} stays"),
+        (true, true) if short_nearer => format!("{AFTER_A_SHORT_SLEEP}: nearer B1 beyond the noise"),
+        (true, true) => format!("{BACK_TO_BACK}: nearer B1 beyond the noise"),
+    };
+    json!({
+        "b1_frame_frame_median_ns": m,
+        "b1_iqr_ns": b1_iqr,
+        "median_value_ns": { BACK_TO_BACK: b, AFTER_A_SHORT_SLEEP: s },
+        "gap_to_b1_ns": { BACK_TO_BACK: b - m, AFTER_A_SHORT_SLEEP: s - m },
+        "noise_between_the_methods": noise,
+        "under_the_duration_in_enough_calm_starts": { BACK_TO_BACK: back_ok, AFTER_A_SHORT_SLEEP: short_ok },
+        "after_a_short_sleep": short,
+        "dec_130": dec_130,
+        "dec_130_rule": DEC_130_CALIBRATION_RULE,
+        "decided_by": DECIDED_BY,
     })
 }
 
@@ -1026,6 +1273,39 @@ fn bounded_queue(c: &Value) -> Value {
     };
     let worst = push_p999.max(pop_p999);
     let limit_us = QUEUE_P999_NS / 1e3;
+    // The fitting series: producers and consumers together within the processors (§3.25 point
+    // 6); the rule applies only if it misses the budget too.
+    let fitting = &c["c3_fitting"];
+    let fitting_read = (!fitting.is_null()).then(|| {
+        let run = &fitting["run"];
+        let worst_fitting = run["push_ns"]["p999"]
+            .as_f64()
+            .zip(run["pop_item_ns"]["p999"].as_f64())
+            .map(|(a, b)| a.max(b));
+        let readable_fitting = readable(&run["push_ns"], 0.999) && readable(&run["pop_item_ns"], 0.999);
+        let reading = match worst_fitting {
+            _ if !posed(run) => not_posed_said("the fitting series of C3"),
+            Some(_) if !readable_fitting => "indicative: the p99.9 of this number of items cannot be read; no verdict".to_owned(),
+            Some(w) if w > QUEUE_P999_NS && worst > QUEUE_P999_NS => format!(
+                "the fitting series misses {limit_us} µs too: the rule applies, the design adds a global queue per family of workers and cuts the producers sharing one"
+            ),
+            Some(w) if w > QUEUE_P999_NS => format!(
+                "the fitting series misses {limit_us} µs, the series of {C3_PRODUCERS} producers does not: published"
+            ),
+            Some(_) if worst > QUEUE_P999_NS => format!(
+                "the fitting series holds {limit_us} µs: the miss came with more threads than processors; the rule stays a candidate, not applied"
+            ),
+            Some(_) => "both series hold the budget: the bounded queue is kept".to_owned(),
+            None => "not measured: the fitting series lacks its figures".to_owned(),
+        };
+        json!({
+            "processors": fitting["processors"],
+            "producers": fitting["producers"],
+            "consumers": fitting["consumers"],
+            "worst_p999_ns_of_push_and_pop": worst_fitting,
+            "verdict": reading,
+        })
+    });
     let verdict = if !readable(push, 0.999) || !readable(pop, 0.999) {
         "indicative: the p99.9 of this number of items cannot be read; no verdict".to_owned()
     } else if worst > QUEUE_P999_NS {
@@ -1039,6 +1319,7 @@ fn bounded_queue(c: &Value) -> Value {
         "producers": C3_PRODUCERS,
         "worst_p999_ns_of_push_and_pop": worst,
         "verdict": verdict,
+        "fitting_series": fitting_read,
         "reading": "a push is timed alone; the refusals of a full queue and the wait for room are published apart, read by no rule",
     })
 }
@@ -2047,6 +2328,127 @@ mod tests {
         assert_eq!(
             stealing(&Value::Null, &Value::Null)["verdict"],
             "not measured"
+        );
+    }
+
+    /// A service series of Aservice: its frame and service medians.
+    fn service_run(kind: &str, frame: f64, service: f64) -> Value {
+        json!({ "service_series": kind, "pose_failures": 0, "roles": {
+            "frame": { "thread_p50_iterations_per_second": { "p50": frame, "iqr": 1.0 } },
+            "service": { "thread_iterations_per_second_of_the_measure": { "p50": service, "iqr": 1.0 },
+                "class_switches_per_second": 240.0 },
+        }})
+    }
+
+    #[test]
+    fn the_service_series_are_read_on_two_criteria() {
+        let read = |runs: Value| service_series(&json!({ "runs": runs }))["dec_130"].clone();
+        // idle wins the frame, economy the service: published, not decided.
+        assert!(
+            read(json!([
+                service_run("economy", 100.0, 50.0),
+                service_run("idle", 110.0, 10.0),
+                service_run("idle-while-imaging", 105.0, 30.0),
+            ]))
+            .as_str()
+            .is_some_and(|d| d.starts_with("each wins on a different criterion"))
+        );
+        // The combination wins on the frame, the service in the noise: the combination.
+        assert!(
+            read(json!([
+                service_run("economy", 100.0, 50.0),
+                service_run("idle", 100.5, 50.5),
+                service_run("idle-while-imaging", 110.0, 50.2),
+            ]))
+            .as_str()
+            .is_some_and(|d| d.starts_with("idle-while-imaging"))
+        );
+        assert_eq!(
+            read(json!([
+                service_run("economy", 100.0, 50.0),
+                service_run("idle", 100.5, 50.5),
+                service_run("idle-while-imaging", 100.2, 50.2),
+            ])),
+            "in the noise on both criteria: fallback, economy"
+        );
+        assert_eq!(service_series(&Value::Null)["verdict"], "not measured");
+        assert_eq!(
+            service_series(&json!({ "runs": [service_run("economy", 1.0, 1.0)] }))["verdict"],
+            "not measured"
+        );
+    }
+
+    #[test]
+    fn the_speed_probe_publishes_each_case_it_holds() {
+        let probe = |rate: f64| json!({ "flag_rate": rate, "pose_failures": 0 });
+        let parts = json!({
+            "Aprobe": { "result": { "unloaded": probe(0.0), "loaded": probe(0.01) } },
+            "A5": { "result": { "runs": [{ "command_prefix": "taskpolicy -b",
+                "result": { "speed_probe": probe(0.0), "process_class_of_main_thread": "interactive" } }] } },
+        });
+        let v = speed_probe(&parts);
+        let cases = v["cases"].as_array().cloned().unwrap_or_default();
+        assert_eq!(cases.len(), 3);
+        assert_eq!(cases[0]["rate_reads_as"], "false alarm rate");
+        assert_eq!(cases[2]["rate_reads_as"], "detection rate");
+        assert_eq!(cases[2]["class_read_by_the_main_thread"], "interactive");
+        assert_eq!(speed_probe(&json!({}))["verdict"], "not measured");
+    }
+
+    #[test]
+    fn the_two_methods_of_b4_are_read_by_their_gap_to_b1() {
+        let figures = |p50: f64, iqr: f64| json!({ "value_ns": { "p50": p50, "iqr": iqr } });
+        let under = |_: &Value| true;
+        // B1 at 7 500 ns: the short sleep nearer, beyond the noise.
+        let v = methods_read(
+            &figures(1_200.0, 50.0),
+            &figures(7_000.0, 300.0),
+            Some(7_500.0),
+            Some(3_000.0),
+            &under,
+        );
+        assert!(
+            v["dec_130"]
+                .as_str()
+                .is_some_and(|d| d.starts_with(AFTER_A_SHORT_SLEEP))
+        );
+        let v = methods_read(
+            &figures(1_200.0, 500.0),
+            &figures(1_300.0, 500.0),
+            Some(7_500.0),
+            Some(3_000.0),
+            &under,
+        );
+        assert!(
+            v["dec_130"]
+                .as_str()
+                .is_some_and(|d| d.starts_with("in the noise"))
+        );
+        // Past the duration in too many starts: out, whatever its gap.
+        let late = |x: &Value| x["value_ns"]["p50"] != json!(7_000.0);
+        let v = methods_read(
+            &figures(1_200.0, 50.0),
+            &figures(7_000.0, 300.0),
+            Some(7_500.0),
+            Some(3_000.0),
+            &|x| !late(x),
+        );
+        assert!(
+            v["dec_130"]
+                .as_str()
+                .is_some_and(|d| d.starts_with(AFTER_A_SHORT_SLEEP))
+        );
+        let v = methods_read(
+            &figures(1_200.0, 50.0),
+            &figures(7_000.0, 300.0),
+            Some(7_500.0),
+            Some(3_000.0),
+            &late,
+        );
+        assert!(
+            v["dec_130"]
+                .as_str()
+                .is_some_and(|d| d.starts_with(BACK_TO_BACK))
         );
     }
 

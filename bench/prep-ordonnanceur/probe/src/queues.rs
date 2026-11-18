@@ -75,8 +75,19 @@ pub fn run(args: &mut Args) -> Result<Value, String> {
     let mut series: Vec<Series> = sizes.iter().map(|&n| Series::C1(n)).collect();
     series.extend(producers.iter().map(|&p| Series::C2(p)));
     series.extend(producers.iter().map(|&p| Series::C3(p)));
+    // C3 once more, its producers and consumers together no more than the processors given to the
+    // process (read here, DEC-148), in the proportion of the most producers and the consumers
+    // asked (`ordonnanceur.md` §3.25 point 6).
+    let processors = std::thread::available_parallelism().map_or(1, |n| n.get());
+    let fitting = fitting_threads(
+        processors,
+        producers.iter().copied().max().unwrap_or(1),
+        consumers,
+    );
+    series.push(Series::C3Fitting(fitting.0, fitting.1));
     order::shuffle(&mut series, seed);
     let (mut c1, mut c2, mut c3) = (Vec::new(), Vec::new(), Vec::new());
+    let mut c3_fitting = Value::Null;
     let mut ran = Vec::with_capacity(series.len());
     for one in series {
         ran.push(one.name());
@@ -119,9 +130,29 @@ pub fn run(args: &mut Args) -> Result<Value, String> {
                     &|| bounded.pop().map_or(Got::Empty, Got::Item),
                 ));
             }
+            Series::C3Fitting(p, c) => {
+                let bounded: ArrayQueue<u64> = ArrayQueue::new(capacity);
+                let run = shared_queue(
+                    p,
+                    c,
+                    items,
+                    packet_ops,
+                    packet_room,
+                    &|v| bounded.push(v).is_ok(),
+                    &|| bounded.pop().map_or(Got::Empty, Got::Item),
+                );
+                c3_fitting = json!({
+                    "processors": processors,
+                    "producers": p,
+                    "consumers": c,
+                    "reading": "producers and consumers together no more than the processors given to the process, in the proportion of the most producers and the consumers asked",
+                    "run": run,
+                });
+            }
         }
     }
     Ok(json!({
+        "c3_fitting": c3_fitting,
         "order_seed": seed,
         "order": ran,
         "clock_step": step,
@@ -140,6 +171,8 @@ enum Series {
     C1(u64),
     C2(usize),
     C3(usize),
+    /// C3 at producers and consumers that fit the processors.
+    C3Fitting(usize, usize),
 }
 
 impl Series {
@@ -149,8 +182,19 @@ impl Series {
             Series::C1(n) => format!("C1 n={n}"),
             Series::C2(p) => format!("C2 p={p}"),
             Series::C3(p) => format!("C3 p={p}"),
+            Series::C3Fitting(p, c) => format!("C3 fitting p={p} c={c}"),
         }
     }
+}
+
+/// The producers and consumers of the fitting series of C3 on `processors`: together no more
+/// than the processors, at least one each, the consumers in the proportion of `consumers` to
+/// `producers` plus `consumers` (rounded down), the producers the rest.
+fn fitting_threads(processors: usize, producers: usize, consumers: usize) -> (usize, usize) {
+    let total = processors.max(2);
+    let fitting_consumers =
+        (total * consumers / (producers + consumers).max(1)).clamp(1, total - 1);
+    (total - fitting_consumers, fitting_consumers)
 }
 
 /// The packet of a frame not kept (warm-up, or after the last full packet): nothing it times is
@@ -738,6 +782,16 @@ fn shared_queue(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_fitting_series_of_c3_holds_in_the_processors() {
+        // 12 processors, 12 producers and 8 consumers asked: 4 consumers, 8 producers.
+        assert_eq!(fitting_threads(12, 12, 8), (8, 4));
+        assert_eq!(fitting_threads(4, 12, 8), (3, 1));
+        assert_eq!(fitting_threads(64, 12, 8), (39, 25));
+        // One processor: one of each, the least a queue shared needs.
+        assert_eq!(fitting_threads(1, 12, 8), (1, 1));
+    }
 
     #[test]
     fn c1_takes_every_item_once() {

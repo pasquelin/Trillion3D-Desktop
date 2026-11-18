@@ -425,8 +425,18 @@ pub fn calibrate(args: &mut Args) -> Result<Value, String> {
     let frame_rate: f64 = args.value("frame-rate")?;
     let denominator: f64 = args.value("spin-fraction-denominator")?;
     let cap_ns = 1e9 / frame_rate / denominator;
+    // The method: back to back (the design's today), or each wake after the sleeper has slept a
+    // short time (`asleep-us`, the waker spinning its last `waker-spin-us` as in part B).
+    let asleep_us: u64 = args.value("asleep-us")?;
+    let spin_tail = Duration::from_micros(args.value("waker-spin-us")?);
+    let asleep = (asleep_us > 0).then(|| (Duration::from_micros(asleep_us), spin_tail));
+    let method = if asleep.is_some() {
+        "after-a-short-sleep"
+    } else {
+        "back-to-back"
+    };
     let started = Instant::now();
-    let (wakes, pose_failures) = ping_pong(round_trips);
+    let (wakes, pose_failures) = ping_pong(round_trips, asleep);
     let duration_ms = started.elapsed().as_secs_f64() * 1e3;
     let mut as_real: Vec<f64> = wakes.iter().map(|w| *w as f64).collect();
     // Sorts `as_real`, which the quantiles below read.
@@ -444,6 +454,8 @@ pub fn calibrate(args: &mut Args) -> Result<Value, String> {
         "frame_rate": frame_rate,
         "spin_fraction_denominator": denominator,
         "calibrations": [{
+            "method": method,
+            "asleep_us": asleep_us,
             "round_trips": round_trips,
             "duration_ms": duration_ms,
             "wake_latency_ns": figures,
@@ -459,8 +471,10 @@ pub fn calibrate(args: &mut Args) -> Result<Value, String> {
 }
 
 /// Two fresh interactive threads, `round_trips` round trips: the latency of each wake, and the
-/// threads whose pose failed (a thread lost counts as one).
-fn ping_pong(round_trips: u64) -> (Vec<u64>, usize) {
+/// threads whose pose failed (a thread lost counts as one). With `asleep` (a time and the
+/// waker's spinning tail), the first thread waits that time before each of its sends, the other
+/// asleep meanwhile, and only the wakes of the other count: each after a short sleep.
+fn ping_pong(round_trips: u64, asleep: Option<(Duration, Duration)>) -> (Vec<u64>, usize) {
     let sequence = AtomicU64::new(0);
     let sent = AtomicU64::new(0);
     let players: [OnceLock<Thread>; 2] = [OnceLock::new(), OnceLock::new()];
@@ -490,9 +504,16 @@ fn ping_pong(round_trips: u64) -> (Vec<u64>, usize) {
                             receive(2 * step + 1, &mut latencies);
                             send(2 * step + 2);
                         } else {
+                            if let Some((time, tail)) = asleep {
+                                wait_from(Instant::now(), time, tail);
+                            }
                             send(2 * step + 1);
                             receive(2 * step + 2, &mut latencies);
                         }
+                    }
+                    // After a short sleep, only the other thread's wakes count.
+                    if asleep.is_some() && me == 0 {
+                        latencies.clear();
                     }
                     (latencies, posed)
                 })
@@ -576,13 +597,18 @@ mod tests {
 
     #[test]
     fn a_ping_pong_records_every_wake() {
-        let (wakes, pose_failures) = ping_pong(50);
+        let (wakes, pose_failures) = ping_pong(50, None);
         assert_eq!(wakes.len(), 100);
         assert_eq!(pose_failures, 0);
     }
 
     /// The arguments of a launch of B4 with `round_trips`.
     fn calibrate_with(round_trips: &str) -> Result<Value, String> {
+        calibrate_asleep(round_trips, "0")
+    }
+
+    /// The same, each wake after `asleep_us` of sleep (0: back to back).
+    fn calibrate_asleep(round_trips: &str, asleep_us: &str) -> Result<Value, String> {
         let words: Vec<String> = [
             "calibrate",
             "--round-trips",
@@ -595,6 +621,10 @@ mod tests {
             "120",
             "--spin-fraction-denominator",
             "256",
+            "--asleep-us",
+            asleep_us,
+            "--waker-spin-us",
+            "1000",
         ]
         .map(str::to_owned)
         .to_vec();
@@ -602,6 +632,28 @@ mod tests {
         let result = calibrate(&mut args)?;
         args.finish()?;
         Ok(result)
+    }
+
+    #[test]
+    fn a_calibration_after_a_short_sleep_counts_the_wakes_of_the_sleeper() {
+        let (wakes, pose_failures) = ping_pong(
+            20,
+            Some((Duration::from_micros(50), Duration::from_micros(1000))),
+        );
+        assert_eq!(wakes.len(), 20);
+        assert_eq!(pose_failures, 0);
+        // Each of those wakes after the sleeper slept 50 µs: the round trip lasts at least that.
+        let one = calibrate_asleep("20", "50");
+        let calibration = one
+            .map(|r| r["calibrations"][0].clone())
+            .unwrap_or_default();
+        assert_eq!(calibration["method"], "after-a-short-sleep");
+        assert_eq!(calibration["wake_latency_ns"]["count"], 20);
+        assert!(
+            calibration["duration_ms"]
+                .as_f64()
+                .is_some_and(|d| d >= 20.0 * 0.05)
+        );
     }
 
     #[test]

@@ -51,9 +51,58 @@ pub struct Setting {
 }
 
 /// The parts, in the order a run takes them.
-pub const PARTS: [&str; 12] = [
-    "A", "A5", "B", "B4", "C", "C4", "C5", "D", "D2nd", "E", "F", "E2",
+pub const PARTS: [&str; 15] = [
+    "A", "Aservice", "Aprobe", "A5", "A5start", "B", "B4", "C", "C4", "C5", "D", "D2nd", "E", "F",
+    "E2",
 ];
+
+/// The runs of the bench, each its parts, its result and its command (`RUN`): the main measure,
+/// and the measures that follow it, each with a result of its own so that none overwrites
+/// another (`ordonnanceur.md` §3.25 and §12, « Avant la porte »).
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Run {
+    /// The main measure (parts A to F).
+    Main,
+    /// E2, the low power mode on (the maintainer switches it).
+    LowPower,
+    /// The second pass of the demand: C4, C5, D2nd.
+    SecondPass,
+    /// The remeasure on a calm machine: A with its three service series and the probe, A5, B, B4
+    /// with its two methods, C with its fitting series, D.
+    Calm,
+    /// A launch already bridled, typed by the maintainer under `taskpolicy -c utility`.
+    BridledUtility,
+    /// A launch already bridled, typed by the maintainer under `taskpolicy -b`.
+    BridledBackground,
+    /// E2 again, on mains power, the low power mode on.
+    LowPowerOnMains,
+}
+
+/// Each run: its name in `RUN`, its parts.
+pub const RUNS: [(Run, &str, &str); 7] = [
+    (Run::Main, "main", "A,A5,B,B4,C,D,E,F"),
+    (Run::LowPower, "low-power", "E2"),
+    (Run::SecondPass, "second-pass", "C4,C5,D2nd"),
+    (Run::Calm, "calm", "A,Aservice,Aprobe,A5,B,B4,C,D"),
+    (Run::BridledUtility, "bridled-utility", "A5start"),
+    (Run::BridledBackground, "bridled-background", "A5start"),
+    (Run::LowPowerOnMains, "low-power-on-mains", "E2"),
+];
+
+/// The names `RUN` takes: `auto`, then those of [`RUNS`].
+const RUN_NAMES: [&str; 8] = [
+    "auto",
+    "main",
+    "low-power",
+    "second-pass",
+    "calm",
+    "bridled-utility",
+    "bridled-background",
+    "low-power-on-mains",
+];
+
+/// The service series of part Aservice (the probe's `placement.rs`).
+pub const SERVICE_SERIES: [&str; 3] = ["economy", "idle", "idle-while-imaging"];
 /// The parts of the second pass of the demand (« Seconde passe (2026-11-18) »): C4 and C5, and
 /// part D again with the candidates of the second pass. Run alone, they write a result of their
 /// own beside the main one; a measure runs the three together.
@@ -100,7 +149,8 @@ pub const MOST_PACKET_ROOM: u64 = 1 << 20;
 /// n'est pas un réglage »).
 pub const LEAST_PACKET_ROOM: u64 = 16;
 
-const SETTINGS: [Setting; 73] = [
+const SETTINGS: [Setting; 86] = [
+    s("RUN", "auto", "auto", Kind::Names(&RUN_NAMES)),
     s(
         "PARTS",
         "A,A5,B,B4,C,D,E,F",
@@ -141,6 +191,34 @@ const SETTINGS: [Setting; 73] = [
         Kind::Names(&BRIDLES),
     ),
     s("E2_A_THREADS", "8", "2", Kind::Whole(1)),
+    // Aservice: the frame threads compute images at FRAME_RATE, this share of each period
+    s(
+        "A_SERVICE_SERIES",
+        "economy,idle,idle-while-imaging",
+        "economy,idle,idle-while-imaging",
+        Kind::Names(&SERVICE_SERIES),
+    ),
+    s("A_IMAGING_SHARE", "0.5", "0.5", Kind::Real(0.01, 0.99)),
+    // The speed probe against a bridled process (Aprobe, A5, A5start, E2)
+    s("PROBE_ITERATIONS", "4096", "4096", Kind::Whole(1)),
+    s(
+        "PROBE_RESOLUTION_MULTIPLE",
+        "100",
+        "100",
+        Kind::Real(1.0, 1e9),
+    ),
+    s("PROBE_CALIBRATION_RUNS", "16", "5", Kind::Whole(1)),
+    s("PROBE_COUNT", "1000", "30", Kind::Whole(1)),
+    s("PROBE_INTERVAL_MS", "2", "1", Kind::Whole(0)),
+    s("PROBE_CONFIRMATIONS", "3", "3", Kind::Whole(1)),
+    s("PROBE_LEVELS_MARGIN", "0.25", "0.25", Kind::Real(1e-6, 1e6)),
+    s(
+        "PROBE_FALLBACK_FACTOR",
+        "2",
+        "2",
+        Kind::Real(1.000_001, 1e6),
+    ),
+    s("PROBE_LOAD_THREADS", "auto", "auto", Kind::WholeOrAuto(1)),
     // B
     s(
         "B_PRIMITIVES",
@@ -177,6 +255,7 @@ const SETTINGS: [Setting; 73] = [
     s("B4_ROUND_TRIPS", "200,400", "200,400", Kind::Wholes(1)),
     s("B4_SPREAD_FACTOR", "4", "4", Kind::Real(1.0, 1e6)),
     s("B4_FALLBACK_PERCENTILE", "10", "10", Kind::Real(0.0, 100.0)),
+    s("B4_ASLEEP_US", "50", "50", Kind::Whole(1)),
     s("B4_LOAD_THREADS", "auto", "auto", Kind::WholeOrAuto(1)),
     s("B4_LOAD_SETTLE_MS", "1000", "100", Kind::Whole(0)),
     s("B4_LOAD_LIMIT_S", "600", "60", Kind::Whole(1)),
@@ -318,6 +397,22 @@ impl Params {
         self.names("PARTS").contains(&part)
     }
 
+    /// The run: the one named by `RUN`; `auto`, the one the parts say (E2 alone, the low power
+    /// mode; the parts of the second pass alone, the second pass; otherwise the main measure).
+    pub fn run(&self) -> Run {
+        if let Some(&(run, _, _)) = RUNS.iter().find(|(_, name, _)| *name == self.text("RUN")) {
+            return run;
+        }
+        let parts = self.names("PARTS");
+        if parts == ["E2"] {
+            Run::LowPower
+        } else if only_second_pass(&parts) {
+            Run::SecondPass
+        } else {
+            Run::Main
+        }
+    }
+
     /// Every setting as the result writes it.
     pub fn to_json(&self) -> Value {
         let values: Map<String, Value> = self
@@ -359,11 +454,20 @@ pub fn read_in(
         let text = check(&variable, setting.kind, text.trim())?;
         values.insert(setting.name, text);
     }
+    // A run named takes its own parts when none are given.
+    let parts_given = given.contains_key(&format!("{PREFIX}PARTS"));
+    if let Some(&(_, _, parts)) = RUNS
+        .iter()
+        .find(|(_, name, _)| values.get("RUN").is_some_and(|r| r == name))
+        && !parts_given
+    {
+        values.insert("PARTS", parts.to_owned());
+    }
     let params = Params { values, given };
     coherent(&params)?;
     if !trial {
         holds_what_the_rules_read(&params)?;
-        second_pass_whole(&params)?;
+        run_whole(&params)?;
     }
     Ok(params)
 }
@@ -373,14 +477,26 @@ pub fn only_second_pass(parts: &[&str]) -> bool {
     !parts.is_empty() && parts.iter().all(|p| SECOND_PASS.contains(p))
 }
 
-/// A measure of the second pass alone runs its three parts together: its result and the command
-/// it writes are those of the three (a trial may run fewer).
-fn second_pass_whole(p: &Params) -> Result<(), Stop> {
+/// The parts of `run`.
+pub fn parts_of(run: Run) -> &'static str {
+    RUNS.iter()
+        .find(|(r, _, _)| *r == run)
+        .map_or("", |(_, _, parts)| parts)
+}
+
+/// A measure of a run other than the main one runs its parts, all of them and no other: its
+/// result and the command it writes are those of its parts (a trial may run fewer).
+fn run_whole(p: &Params) -> Result<(), Stop> {
+    let run = p.run();
+    if run == Run::Main {
+        return Ok(());
+    }
     let parts = p.names("PARTS");
-    if only_second_pass(&parts) && parts.len() != SECOND_PASS.len() {
+    let own: Vec<&str> = split_names(parts_of(run)).collect();
+    if parts != own {
         return Err(Stop::Usage(format!(
-            "{PREFIX}PARTS: a measure of the second pass alone runs {} together (a trial may run fewer)",
-            SECOND_PASS.join(",")
+            "{PREFIX}PARTS: a measure of this run ({PREFIX}RUN) runs {} (a trial may run fewer)",
+            own.join(",")
         )));
     }
     Ok(())
@@ -503,9 +619,27 @@ fn coherent(p: &Params) -> Result<(), Stop> {
             "{PREFIX}PARTS: E2 runs alone, the low power mode on (README.md, « Partie E »)"
         )));
     }
-    if parts.contains(&"A5") && !parts.contains(&"A") {
+    for needs_a in ["A5", "Aservice"] {
+        if parts.contains(&needs_a) && !parts.contains(&"A") {
+            return Err(Stop::Usage(format!(
+                "{PREFIX}PARTS: {needs_a} needs A in the same run (its reference speeds)"
+            )));
+        }
+    }
+    if parts.contains(&"A5start") && parts.len() > 1 {
         return Err(Stop::Usage(format!(
-            "{PREFIX}PARTS: A5 needs A in the same run (its reference speeds)"
+            "{PREFIX}PARTS: A5start runs alone, in a launch the maintainer bridles (README.md, « Remesures »)"
+        )));
+    }
+    let bridled = matches!(p.run(), Run::BridledUtility | Run::BridledBackground);
+    if bridled != parts.contains(&"A5start") {
+        return Err(Stop::Usage(format!(
+            "{PREFIX}PARTS: A5start runs in a bridled run, and a bridled run runs A5start ({PREFIX}RUN=bridled-utility or bridled-background)"
+        )));
+    }
+    if matches!(p.run(), Run::LowPower | Run::LowPowerOnMains) != parts.contains(&"E2") {
+        return Err(Stop::Usage(format!(
+            "{PREFIX}PARTS: E2 runs in a run of the low power mode, and such a run runs E2"
         )));
     }
     if p.real("A_INTERRUPT_FACTOR") <= 1.0 {
@@ -618,6 +752,17 @@ fn read_by_the_rules() -> Vec<(&'static str, &'static str, Vec<String>)> {
         ("D_THREADS", "D", numbers(&[rules::AT_THREADS])),
         ("D_CANDIDATES", "D", names(&[rules::SEQUENTIAL])),
         ("D_LOADS", "D", names(&LOADS)),
+        ("A_SERVICE_SERIES", "Aservice", names(&SERVICE_SERIES)),
+        (
+            "A_MIX_FRAME_THREADS",
+            "Aservice",
+            numbers(&[rules::MIX_FRAME_THREADS]),
+        ),
+        (
+            "A_MIX_SERVICE_THREADS",
+            "Aservice",
+            numbers(&[rules::MIX_SERVICE_THREADS]),
+        ),
         ("C4_BLOCKS", "C4", numbers(&rules::C4_RULE_BLOCKS)),
         ("C45_QUEUES", "C4", names(&[rules::CHASE_LEV])),
         ("C45_QUEUES", "C5", names(&[rules::CHASE_LEV])),
@@ -825,6 +970,38 @@ mod tests {
             )])
             .is_ok()
         );
+    }
+
+    #[test]
+    fn a_run_takes_its_parts_and_a_measure_runs_them_all() {
+        let usage = |r: Result<Params, Stop>| matches!(r, Err(Stop::Usage(_)));
+        // Named, a run takes its parts when none are given.
+        let calm = with(&[("RUN", "calm")], false);
+        assert!(calm.as_ref().is_ok_and(
+            |p| p.run() == Run::Calm && p.text("PARTS") == "A,Aservice,Aprobe,A5,B,B4,C,D"
+        ));
+        assert!(
+            with(&[("RUN", "bridled-utility")], false).is_ok_and(|p| p.text("PARTS") == "A5start")
+        );
+        assert!(
+            with(&[("RUN", "low-power-on-mains")], false)
+                .is_ok_and(|p| p.run() == Run::LowPowerOnMains && p.text("PARTS") == "E2")
+        );
+        // A measure runs all of them and no other; a trial may run fewer.
+        assert!(usage(with(&[("RUN", "calm"), ("PARTS", "A,B")], false)));
+        assert!(with(&[("RUN", "calm"), ("PARTS", "A,Aservice")], true).is_ok());
+        // `auto`: the run the parts say.
+        assert!(with(&[], false).is_ok_and(|p| p.run() == Run::Main));
+        assert!(with(&[("PARTS", "E2")], false).is_ok_and(|p| p.run() == Run::LowPower));
+        // A5start only in a bridled run, alone; Aservice needs A; E2 only in a low power run.
+        assert!(usage(with(&[("PARTS", "A5start")], true)));
+        assert!(usage(with(
+            &[("RUN", "bridled-background"), ("PARTS", "A,A5start")],
+            true
+        )));
+        assert!(usage(with(&[("PARTS", "Aservice")], true)));
+        assert!(usage(with(&[("RUN", "calm"), ("PARTS", "E2")], true)));
+        assert!(usage(with(&[("RUN", "everything")], true)));
     }
 
     #[test]

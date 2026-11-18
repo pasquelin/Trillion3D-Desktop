@@ -26,6 +26,7 @@ mod pools;
 mod queues;
 mod stats;
 mod stealing;
+mod throttle;
 mod topology;
 mod wake;
 
@@ -63,6 +64,7 @@ fn run(words: &[String]) -> Result<(), String> {
         "burn" => wake::burn(&mut args)?,
         "queues" => queues::run(&mut args)?,
         "stealing" => stealing::run(&mut args)?,
+        "throttle" => throttle::run(&mut args)?,
         "pools" => pools::run(&mut args)?,
         "topology" => topology::run(&mut args)?,
         "energy" => platform::energy(),
