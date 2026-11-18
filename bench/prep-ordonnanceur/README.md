@@ -537,7 +537,9 @@ pools n'héritent pas de sa classe (à l'essai sur `dd6f5e5`, avant cette pose :
 `rayon-core` et de `chili` relisaient la classe par défaut) ; chacun la pose donc :
 
 - `rayon-core` : chaque thread du pool pose la classe dans le `spawn_handler`, que la demande
-  confie déjà au banc, avant de tourner ;
+  confie déjà au banc, avant de tourner ; puis, hors mesure, le pilote laisse le pool sans
+  travail `D_SETTLE_MS` (100 ms), le temps que chaque thread s'endorme une fois (voir
+  « Pièges connus », allocations de `rayon-core` dans les frames gardées) ;
 - `chili` 0.2.1 n'offre aucune prise sur ses propres threads (lu dans
   `~/.cargo/registry/src/…/chili-0.2.1/src/lib.rs` : `Config` ne tient que `thread_count` et
   `heartbeat_interval`, `ThreadPool::with_config` crée ses workers par `thread::spawn`, sans
@@ -838,6 +840,7 @@ effectifs et ceux qui ont été posés (`bench_settings`). Ceux de `bench-runner
 | `D_SHAPE` | `256,16,1,8,25` | idem | éléments par morceau, multiplications-additions par élément, morceaux par feuille, chaînes, tâches par chaîne |
 | `D_FRAMES` | 1000 | 20 | frames gardées |
 | `D_WARMUP_FRAMES` | 100 | 3 | frames d'échauffement (celui de `chili` compte en plus jusqu'à `D_POSE_PASSES` frames de D1 non chronométrées, ses passes de pose) |
+| `D_SETTLE_MS` | 100 | 100 | ms d'attente, hors mesure, après le démarrage d'un pool de `rayon-core` et avant ses frames, pool sans travail, pour que chaque thread s'endorme une fois et fasse son verrou et sa condition (voir « Pièges connus ») ; 0 : pas d'attente |
 | `D_POSE_PASSES` | 100 | 100 | frames de D1 au plus, hors mesure, pour que chaque thread du pool de `chili` pose la classe interactive (une feuille la pose une fois sur son thread) ; elles s'arrêtent dès que tous l'ont posée |
 | `D_PAUSE_MS` | 8 | 8 | pause entre deux frames de D4 |
 | `E_READS` | `1000,10` | `20,2` | lectures gardées, lectures d'échauffement |
@@ -917,7 +920,7 @@ Estimée à l'écriture, pas mesurée (un essai à blanc ne dure qu'environ une 
 | B | environ 11 min (27 cas d'environ 20 s et 9 de quelques secondes, à 50 µs ; rafales 45 s) |
 | B4 | quelques secondes (120 lancements du programme mesuré : 30 démarrages × 2 nombres d'allers et retours × 2 états de la machine, et la charge) |
 | C | environ 15 s (le pas de l'horloge et le coût de ses lectures dans chaque thread : moins d'une milliseconde chacun) |
-| D | environ 3 min (D4 : 1 100 frames avec 8 ms de pause par candidate et par nombre de threads ; les passes de pose de `chili`, jusqu'à 100 frames de D1 par nombre de threads, et les relectures de classe, quelques millisecondes chacune) |
+| D | environ 3 min (D4 : 1 100 frames avec 8 ms de pause par candidate et par nombre de threads ; les passes de pose de `chili`, jusqu'à 100 frames de D1 par nombre de threads, et les relectures de classe, quelques millisecondes chacune ; l'attente `D_SETTLE_MS` de chaque pool de `rayon-core`, 100 ms, dix pools) |
 | E | 1 s |
 | F | environ 2 à 3 min |
 | pauses entre parties | 70 s |
@@ -930,6 +933,20 @@ mesurées et publiées.
 
 ## Pièges connus
 
+- Allocations de `rayon-core` dans les frames gardées : l'essai de la partie D sur `2d01a7a`
+  (machine chargée) a vu 1 ou 2 frames gardées sur 20 allouer (2 à 10 allocations) à 4, 8 et
+  12 threads, rien entre les deux lectures d'horloge n'allouant côté banc. Cause probable, la
+  source de la bibliothèque standard n'étant pas sur la machine (les symboles de la toolchain
+  1.100 nomment `pthread_mutex_lock` et `pthread_cond_wait`) : sans travail, un thread de
+  `rayon-core` 1.13 cède la main 33 fois (`sleep/mod.rs`), puis prend son verrou et attend sur
+  sa condition ; sur macOS, la bibliothèque standard les bâtit sur pthread et les alloue
+  paresseusement, une fois chacun, au premier usage : deux allocations par thread, une seule
+  fois. Sur une machine chargée, un thread qui ne s'est jamais endormi pendant l'échauffement
+  s'endort pour la première fois dans une frame gardée. C'est un reste d'échauffement, pas un
+  coût établi : le banc l'absorbe par une attente non chronométrée de `D_SETTLE_MS` après le
+  démarrage du pool. `rayon-core` n'expose pas l'état de sommeil de ses threads ; la preuve est
+  que ses frames gardées n'allouent plus (Essai à blanc). Les threads de `chili` s'endorment
+  dès leur démarrage : ils ne sont pas concernés.
 - Placement sous charge étrangère : la partie A mesure le placement sous la charge du
   moment, pas le comportement à vide (demande) ; elle se relance sur une machine calme au
   rapport de P1 (DEC-103).

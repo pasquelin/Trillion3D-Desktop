@@ -82,6 +82,9 @@ struct Shape {
     /// The posing passes at most, outside the measure, until every thread of a pool without a
     /// hook on its threads (`chili`) has posed the class.
     pose_passes: usize,
+    /// The untimed wait, once a rayon-core pool runs, in which each of its threads, out of work,
+    /// goes to sleep a first time.
+    settle: Duration,
 }
 
 /// What the leaves record, when asked: the threads that work in a frame (D4), the class of
@@ -612,6 +615,12 @@ fn candidate(
                             std::thread::yield_now();
                         }
                         pool.broadcast(|_| ());
+                        // Then leave the pool without work, untimed, long enough for each thread
+                        // to go to sleep once (rayon-core 1.13 yields 33 times, then waits on its
+                        // own lock and condition): the lock and the condition of a thread are
+                        // made on their first use, allocating, and a thread that never slept in
+                        // the warm-up would make them inside a kept frame.
+                        std::thread::sleep(shape.settle);
                         pool.install(|| {
                             classes = read_classes(|| {
                                 rayon_frame(Load::D1, &mut data, shape, Watch::Classes, false);
@@ -732,6 +741,7 @@ pub fn run(args: &mut Args) -> Result<Value, String> {
         frames: args.value("frames")?,
         warmup: args.value("warmup-frames")?,
         pose_passes: args.value("pose-passes")?,
+        settle: Duration::from_millis(args.value("settle-ms")?),
     };
     if shape.chunk_len == 0 || shape.chunks == 0 || shape.leaf_chunks == 0 || shape.chains == 0 {
         return Err("chunk-len, chunks, leaf-chunks and chains must be positive".into());
@@ -789,6 +799,7 @@ mod tests {
             frames: 3,
             warmup: 1,
             pose_passes: 50,
+            settle: Duration::from_millis(1),
         }
     }
 

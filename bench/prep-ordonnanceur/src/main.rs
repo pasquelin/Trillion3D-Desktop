@@ -701,6 +701,7 @@ impl PrepOrdonnanceur {
                 ("frames", "D_FRAMES"),
                 ("warmup-frames", "D_WARMUP_FRAMES"),
                 ("pose-passes", "D_POSE_PASSES"),
+                ("settle-ms", "D_SETTLE_MS"),
                 ("pause-ms", "D_PAUSE_MS"),
             ],
         );
