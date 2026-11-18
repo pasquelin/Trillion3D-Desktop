@@ -36,9 +36,9 @@ Dès lors, la relecture de conformité refuse tout design qui l'ignore.
 | 3 | `etude-physique.md` | `physique.md` ; personnage, véhicules, destruction, tissu, fluides | P5 | verrouillée (DEC-174 à DEC-176) ; brevets à faire relire |
 | 3 | `etude-animation.md` | `animation.md` ; motion matching, cinématique inverse, visages | P6b | verrouillée (DEC-178 à DEC-180) ; brevets à faire relire |
 | 3 | `etude-audio.md` | `audio.md` ; son spatial, propagation, mixage | P6b | écrite, décisions DEC-185 à DEC-187 ; à verrouiller ; brevets à faire relire |
-| 3 | `etude-interface-jeu.md` | `interface-en-jeu.md` ; texte, mise en page, accessibilité | P6b | en cours |
+| 3 | `etude-interface-jeu.md` | `interface-en-jeu.md` ; texte, mise en page, accessibilité | P6b | écrite, questions à trancher |
 | 4 | `etude-pnj-navigation.md` | PNJ et IA de jeu, perception, navigation, foules (O-3) | P6d | verrouillée (DEC-170 à DEC-172) ; brevets à lire |
-| 4 | `etude-monde-ouvert.md` | `monde.md` ; grands mondes, streaming, génération procédurale, terrain, eau | P6, P6c | à lancer |
+| 4 | `etude-monde-ouvert.md` | `monde.md` ; grands mondes, streaming, génération procédurale, terrain, eau | P6, P6c | en cours |
 | 4 | `etude-effets-visuels.md` | particules, effets, décalques, destruction visuelle | P6b, P10 | à lancer |
 | 4 | `etude-code-de-jeu.md` | `script-et-code-de-jeu.md` ; rechargement à chaud, mécaniques courantes (caméra, contrôleur, inventaire, sauvegarde, dialogues, quêtes) | P7 | à lancer |
 | 4 | `etude-editeur.md` | `editeur.md` ; séquenceur et cinématiques | P3b, P8 | à lancer |
