@@ -19,6 +19,17 @@ repos : `bench/resultats/P1/prep-memoire.json`, lue au §12 de `docs/design/core
 compléments ne sont **pas encore mesurés** : aucun chiffre n'en est publié avant la mesure
 réelle, lancée après la relecture complète de leur code (DEC-078), sur une machine au repos.
 
+**Corrigé depuis la première mesure** (audit du 2026-11-18, constats ME-1 à ME-6 et ME-8 ;
+chacun est dit à sa place plus bas). Des parties de `prep-memoire.json` en sont touchées et sont
+**à remesurer** : G entière (ME-1 : des producteurs partageaient une ligne de cache ; ME-5 : Q-G1
+lisait un coût qui mêlait les refus aux écritures) ; B à 4 et 8 threads (ME-2 : des en-têtes de
+`Vec` des témoins partageaient une ligne ; l'alignement vaut maintenant pour toutes les
+candidates) ; la lecture par handle valide de C (`get_valid_random`, Q-C1 et Q-C2) et la recherche
+réussie de F (`lookup_hit`, Q-F1) (ME-6). Ne le sont pas : A1 à A6, D, E et les comptes de B des
+builds de comptage (A5 tournait aux défauts, que ME-3 ne change pas ; ME-4 ne change que le texte
+de A6) ; les résolutions publiées (ME-8) étaient 1,6 % trop fines, sans qu'aucune comparaison de
+la première mesure n'en change (aucune médiane entre l'ancienne et la nouvelle résolution).
+
 ## Ce que le banc mesure
 
 Sept parties, celles de la demande :
