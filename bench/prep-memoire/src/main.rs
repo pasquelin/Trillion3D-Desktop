@@ -2898,7 +2898,7 @@ fn in_q_a2_rule(c: &Value) -> bool {
     let params = &c["params"];
     let at = |key: &str, n: u64| params[key].as_u64() == Some(n);
     if c["question"] != Q_A2_COMPLEMENT
-        || c["metric"] != "ns_per_pair"
+        || c["metric"] != A_TIME[0]
         || !at("threads", Q_A2_RULE_THREADS)
         || !Q_A2_RULE_SIZES.iter().any(|&s| at("bytes", s))
     {
