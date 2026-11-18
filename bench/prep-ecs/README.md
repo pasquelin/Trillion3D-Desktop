@@ -149,8 +149,8 @@ elle demande donc quelque chose hors de Cargo. Le résultat le dit (`result.abse
 
 Outils du banc : `glam` 0.34.3 (partie C, `features = ["std", "f64"]`), `memory-stats`
 1.2.0 (A8), `stats_alloc` 0.1.10 (compte des allocations : build `count-allocations`, et
-les tests, où il est une dépendance de test), `serde_json` 1.0.154 ; `atomic_refcell` sert aussi aux tampons par worker de
-la partie F ; `bevy_tasks` sert aussi au réservoir à part de la forme `iter-batched-pool` de
+les tests, où il est une dépendance de test), `serde_json` 1.0.154 ; `atomic_refcell` sert
+aussi aux tampons par worker de la partie F ; `bevy_tasks` sert aussi au réservoir à part de la forme `iter-batched-pool` de
 `hecs` en A7. Partie D : `serde` 1.0.229 (`derive`), `bevy_reflect` 0.20.1
 (`default-features = false`, `std`), `facet` 0.46.5 (`default-features = false`, `std`,
 comme `bevy_reflect` : sans `helpful-derive` ni `doc`, qui garderait dans sa description
@@ -331,7 +331,7 @@ le plus rapide ; à défaut `hw.l1dcachesize`, ou sous Linux `/sys/…/cache/ind
 réglage), la taille en octets étant la plus grande puissance de deux sous fraction × cache,
 bornée entre la page (lue : `hw.pagesize`) et 1 Mio ; et T1 sans blocs. Charges : A1 (T1 et
 T1-B, pour Q-ECS10), A2, A3, A4. Le résultat publie le cache lu et chaque taille
-(`result.machine_facts_for_the_rules`) ; sur la machine de référence, 128 Kio, donc 16 à
+(`result.machine_facts_for_the_rules`) ; sur la machine de mesure, 128 Kio, donc 16 à
 256 Kio. Cette taille, celle de l'étiquette du cas (`0.5xL1=65536B`), est la taille **visée** :
 un bloc tient la plus grande puissance de deux de lignes qui y tient, soit, pour les entités
 de A1 (24 octets par ligne) à 64 Kio, 2 048 lignes, 48 Kio ; ce qu'il tient vraiment est publié
@@ -579,15 +579,16 @@ sans connaître les blocs.
   graine, par manches de toutes les candidates (voir « Lancements »), pas décalé d'un cran :
   il ne garantit pas que chaque candidate occupe chaque place autant de fois, mais une place
   ne compte pas ici (un processus neuf ne garde rien du précédent). Au premier tour, les 10
-  processus de chaque candidate donnent des valeurs à 0,05 octet par entité près au plus
-  (écart interquartile ; trois pages de 16 Kio sur 1 000 000 d'entités), quelle que soit leur
-  place, quand les candidates diffèrent d'au moins 0,17 octet par entité. Rien n'est changé.
+  processus de chaque candidate donnent un écart interquartile d'au plus 0,05 octet par entité
+  (trois pages de 16 Kio sur 1 000 000 d'entités ; `bench/resultats/P1/prep-ecs.json`,
+  commit 4979a19), quelle que soit leur place, quand les candidates diffèrent d'au moins 0,17 octet par entité. Rien n'est changé.
 - **A7 : ce qui alloue dans la passe chronométrée.** Rien dans notre code : ni les boucles, ni
   les emprunts de T1-B, ni le découpage en plages (rangement par segments compris), ni la
   requête de `hecs` sur `&World` et son `iter_batched` (son cache de requête est fait à la
   première passe, puis réutilisé). Ce qui alloue, c'est la bibliothèque standard quand elle
   crée les threads d'un `std::thread::scope` : 1 allocation par passe pour le scope lui-même,
-  et 3 par thread créé (vu au test, 7 par passe à 3 threads). Toutes les formes `scope` et
+  et 3 par thread créé (vu au test sur la machine de mesure, Rust 1.100.0 : 7 par passe à
+  3 threads ; le test ne suppose pas ce nombre). Toutes les formes `scope` et
   `scope-empty` la paient de la même façon, et `scope-empty` la mesure à part ; elle fait
   partie de la forme que la demande impose (des threads créés à chaque passe), elle ne
   peut pas sortir du chronomètre sans changer la forme. Les workers de T1-B n'allouent rien
@@ -602,8 +603,7 @@ sans connaître les blocs.
   5 fenêtres après 3 passes d'échauffement : toutes les fenêtres de la forme et de son témoin
   doivent être égales. Le test échoue aussi si un compte manque, ou si une fenêtre de
   `scope-empty` à 3 threads ne compte aucune allocation (le compteur serait éteint). Les files
-  de la bibliothèque standard,
-  qui portent l'envoi aux workers, allouent 2 ou 3 fois de temps en temps quand la machine
+  de la bibliothèque standard, qui portent l'envoi aux workers, allouent 2 ou 3 fois de temps en temps quand la machine
   est chargée (vu avec douze tests lancés ensemble, dans la forme comme dans son témoin) : une
   forme et son témoin sont alors recomptés, 5 fois au plus, jusqu'à un compte stable des
   deux. **Ce que le test attrape** : une allocation régulière de la forme, qui revient au
