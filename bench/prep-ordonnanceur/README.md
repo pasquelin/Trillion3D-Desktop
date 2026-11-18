@@ -752,7 +752,7 @@ effectifs et ceux qui ont été posés (`bench_settings`). Ceux de `bench-runner
 | `C_ITEMS` | 1200000 | 12000 | éléments de chaque série de C2 et C3 |
 | `C_CAPACITY` | 1024 | 1024 | capacité de la file bornée |
 | `C_PACKET_ITEMS` | 1000 | 1000 | éléments, au moins, d'un paquet de frames de C1 (temps par élément et par vol sommés sur le paquet) |
-| `C_PACKET_OPS` | 1000 | 100 | opérations d'un paquet de C2 et C3, par thread et par issue (temps par opération : la moyenne du paquet) ; 1 000 : un pas de l'horloge y pèse 0,04 ns |
+| `C_PACKET_OPS` | 1000 | 100 | opérations d'un paquet de C2 et C3, par thread et par issue (temps par opération : la moyenne du paquet) ; 1 000 : un pas de l'horloge y pèse 0,04 ns ; chaque consommateur réserve, avant chaque série, la place des moyennes de tous les éléments (éléments ÷ `C_PACKET_OPS` + 1, 8 octets chacune) : aux défauts, environ 9,6 Ko par consommateur, négligeable ; à 1, environ 9,6 Mo par consommateur, 77 Mo pour les 8 |
 | `C_PACKET_ROOM` | 1024 | 64 | place, en moyennes de paquets, d'une issue sans borne de C2 et C3 sur un thread (poussée refusée, retrait à vide ou à refaire) ; pleine, elle se replie (moyennes fondues deux à deux, paquets suivants deux fois plus longs) ; pair, au moins 16, au plus 2^20 (une autre valeur est refusée à la lecture des réglages : la place écrite dans le résultat, `c2_c3_unbounded_packet_room`, est celle qui sert) |
 | `D_THREADS` | `1,2,4,8,12` | `1,2` | threads des candidates |
 | `D_CANDIDATES` | `sequential,rayon-core,rayon-core-scope,chili` | idem | candidates |
