@@ -155,6 +155,11 @@ Les questions portent le préfixe `Q-ECS` pour ne pas se confondre avec celles d
 | Q-ECS10 : que coûtent les emprunts vérifiés à l'exécution (forme B) ? | T1-B face à T1, A1 et A7, et parties B1 et E (taille de bloc, blocs par lot) | la forme B reste si elle coûte **au plus 1 %** du temps de la boucle à la taille de bloc et de tâche retenue ; sinon, la prise du magasin passe au nœud (une fois par exécution) par amendement, et l'écart est publié |
 | Q-ECS11 : que coûte une somme de flottants qui ne dépend pas de la taille des blocs ? | partie F | (b) doit être identique au bit près dans les quatre configurations (sinon, défaut de conception, revu avant la porte) ; (b) reste la forme de `ReduceInOrder` si elle coûte au plus **1,5 fois** (a) par ligne sur un thread ; au-delà, le design garde (b) pour ce qui entre dans le monde, et la somme en suite reste offerte pour ce qui n'y entre pas (statistiques, affichage), le choix étant écrit dans la documentation ; l'erreur relative de (a) et de (b) est publiée |
 
+**Depuis DEC-130 (2026-11-18)**, les seuils relatifs de cette table (10 %, 25 %, 5 %, 90 %, 1,3 fois,
+1 %, 1,5 fois) ne protègent plus l'option en place : l'option plus rapide au-delà du bruit est prise,
+quelle que soit la taille du gain. Chaque règle relue est dans « Second tour (DEC-128) », plus bas ;
+les budgets absolus (1 µs à 0 % en Q-ECS4, budget de `serde` en Q-ECS8) restent.
+
 ## Ce que l'architecte attend en retour
 
 Pour chaque question `Q-ECS…`, la réponse que donne la règle, avec les chiffres (médiane,
@@ -258,31 +263,70 @@ elle entre dans la règle de structure comme meilleure forme possible de `hecs`.
 | Q-ECS3 (1) | B2, à la fraction que donne Q-ECS2 au second tour (½ si rien ne sort du bruit) | aucune |
 | Q-ECS4 à 1 % | A6 | aucune (les chiffres à 0 % sortent avec, et sont republiés) |
 | Q-ECS10 | A1 sur un thread (T1-B contre T1), B1 (T1-B), A7 (`workers-borrows-only`), E | E mesuré aussi **à la taille par défaut** (½, 64 Kio sur la machine de référence) en plus des deux tailles extrêmes, pour que la règle se lise à la taille retenue |
+| Q-ECS7 (rouvert par DEC-130) | C, aux deux tailles | aucune ; au premier tour, trois colonnes gagnaient la distance à 65 536 au-delà du bruit (1,31 fois), tout le reste dans le bruit : sans le seuil de 1,3 fois, la question n'est plus tranchée |
 
 Les chiffres de Q-ECS5 et Q-ECS6 sortent de E avec Q-ECS10 : publiés comme information, ils ne
 changent rien à `ordonnanceur.md` sauf écart au-delà du bruit, que la fiche signale.
 
 ### Ce qui ne se remesure pas
 
-A8 (Q-ECS9 : des comptes de mémoire, que la charge ne change pas), C (Q-ECS7, tranché au premier
-tour), D (Q-ECS8, budget fixé en rapport à `serde`), F (Q-ECS11, tranché au-delà du bruit),
+A8 (Q-ECS9 : des comptes de mémoire, que la charge ne change pas), D (Q-ECS8, budget fixé en
+rapport à `serde`), F (Q-ECS11, tranché au-delà du bruit),
 Q-ECS3 (2) (tranché au-delà du bruit : `ecs.change.default_tracking = chunks`) et Q-ECS4 à 0 %
-(tenu au-delà du bruit). Commande : `T3DD_PREP_ECS_PARTS=A1,A2,A3,A4,A5,A6,A7,B1,B2,E`. La partie
+(tenu au-delà du bruit). Commande : `T3DD_PREP_ECS_PARTS=A1,A2,A3,A4,A5,A6,A7,B1,B2,C,E`. La partie
 B2 se lance après B1 si Q-ECS2 change de fraction (`T3DD_PREP_ECS_CHUNK_FRACTION`, « Pièges
 connus » de la fiche).
 
-### La règle de décision (DEC-128, telle quelle)
+### La règle de décision (DEC-128, lue avec DEC-130)
 
-« Si l'écart dépasse encore 10 % sur une opération courante (25 % sur les créations,
-destructions, ajouts et retraits), le stockage est pris à `hecs` sans revenir au mainteneur
-(DEC-114), sinon le nôtre reste. » Lecture, avec DEC-103 : une ligne compte si T1 (sa meilleure
-forme, corrigée ou non) est plus lent que la meilleure bibliothèque de plus du seuil **au-delà du
-bruit** (l'écart dépasse deux fois le plus grand écart interquartile, contre le seuil, comme le
-banc le calcule déjà) ; une seule ligne qui compte, courante (A1, A2, A3, A7) au-delà de 10 % ou de
-structure (A4, A5) au-delà de 25 %, fait prendre `hecs` ; si toutes les lignes au-delà du seuil
-sont dans le bruit, aucun écart n'est lisible et notre stockage reste. Q-ECS2, Q-ECS3 (1), Q-ECS4 à
-1 % et Q-ECS10 gardent leurs règles et leurs seuils ; un écart dans le bruit garde le défaut écrit
-(DEC-128, question 7).
+DEC-128 disait : « si l'écart dépasse encore 10 % sur une opération courante (25 % sur les
+créations, destructions, ajouts et retraits), le stockage est pris à `hecs` sans revenir au
+mainteneur (DEC-114), sinon le nôtre reste ». **DEC-130 retire ces seuils** ; la règle du second
+tour est donc :
+
+1. **Opérations courantes** (A1, A2, A3 aux quatre tailles ; A7 aux deux tailles et cinq nombres de
+   threads). Pour chaque ligne, la meilleure forme de T1 (corrigée ou non) contre la meilleure
+   bibliothèque admissible (`hecs`, toutes formes) : le banc publie le rapport des médianes, les
+   deux écarts interquartiles et le verdict « au-delà du bruit » ou non (DEC-103 : l'écart dépasse
+   deux fois le plus grand des deux), **sans seuil relatif**.
+2. Si `hecs` est plus rapide au-delà du bruit sur **au moins une** ligne courante, quelle que soit
+   la taille du gain, et que T1 ne l'est sur **aucune** : le stockage est pris à `hecs`, sans
+   revenir au mainteneur.
+3. Si chacun gagne au-delà du bruit sur des lignes différentes : **combinaison d'abord**
+   (DEC-130) ; l'agent de mesures le signale, l'architecte conçoit dans `ecs.md` la combinaison qui
+   garde les deux gains (notre stockage reprenant l'idée de `hecs`, ou `hecs` sous nos couches),
+   et elle est représentée au mainteneur avec le design (DEC-107).
+4. Si aucune ligne n'est lisible au-delà du bruit en faveur de `hecs` : notre stockage reste.
+5. **Structure** (A4, A5) : publiée de même, ligne par ligne, sans seuil ; un gain lisible de
+   `hecs` (ou de `bevy_ecs`) se traite par combinaison (reprendre son idée dans notre application
+   des changements, ou, en cas de bascule, appliquer nos changements par `hecs/insert-remove`) ; il
+   ne fait pas basculer le stockage à lui seul (DEC-130 fait trancher le stockage par les
+   opérations courantes).
+
+### Les autres règles de cette demande, lues avec DEC-130
+
+Partout, l'option plus rapide au-delà du bruit est prise, quelle que soit la taille du gain ; un
+écart dans le bruit garde l'option en place (le défaut écrit du design, DEC-128 question 7) et se
+remesure ; quand chacune gagne sur un point différent, on cherche à combiner avant de choisir ; les
+budgets absolus restent. Le banc publie pour chaque comparaison le rapport, les deux écarts
+interquartiles et le verdict de bruit ; ses constantes de seuil relatif (`Q_ECS1_HOT_MARGIN`,
+`Q_ECS1_STRUCTURE_MARGIN`, `Q_ECS2_TRAVERSAL_FACTOR`, `Q_ECS2_CHANGES_FACTOR`,
+`Q_ECS3_WRITER_FACTOR`, `Q_ECS5_SHARE_OF_THE_LARGEST`, `Q_ECS6_INTERLEAVED_FACTOR`,
+`Q_ECS7_THREE_COLUMNS_SPEEDUP`, `Q_ECS10_BORROWS_SHARE`, `Q_ECS11_PAIRWISE_FACTOR`) ne décident
+plus rien : le verdict se lit sans elles (elles peuvent rester publiées, pour comparaison avec le
+premier tour, marquées comme telles).
+
+| Question | Seuil retiré | Lecture |
+|----------|--------------|---------|
+| Q-ECS2 | 5 % sur A1 et A2, 10 % sur A4 | la fraction qu'aucune autre ne bat au-delà du bruit sur A1, A2, A3 et A4 ; dans le bruit, ½ ; si une fraction gagne le parcours et une autre A4, combinaison cherchée, sinon le parcours l'emporte (lecture de l'architecte) |
+| Q-ECS3 (1) | 10 % sur l'écrivain | la forme dont écrivain plus lecteur aval coûte le moins au-delà du bruit à 1 % et à 10 % devient le défaut ; dans le bruit, la tranche suivie |
+| Q-ECS3 (2) | 10 % | non remesuré (tranché au-delà du bruit, même conclusion sans seuil) |
+| Q-ECS4 | aucun ; 1 µs à 0 % est un budget absolu, gardé | à 1 %, si le résumé par colonne de `bevy_ecs` gagne au-delà du bruit, son idée est reprise dans nos marques |
+| Q-ECS5 | 90 % de l'efficacité du plus grand lot | le plus petit lot minimal qu'aucun autre ne bat au-delà du bruit, à chaque taille de bloc ; dans le bruit, 1 (le défaut de `ordonnanceur.md`) |
+| Q-ECS6 | 5 % | l'entrelacement est pris s'il gagne au-delà du bruit, quel que soit le gain |
+| Q-ECS7 | 1,3 fois sur deux boucles | trois colonnes si elles gagnent au-delà du bruit ; si chaque disposition gagne une boucle différente, la dérivation offre les deux (combinaison), avec un défaut mesuré ; dans le bruit, une colonne |
+| Q-ECS10 | 1 % du temps de la boucle | la forme B reste si son coût (T1-B contre T1 ; emprunts nets de l'envoi en A7 et de l'ordonnancement en E) n'est pas lisible au-delà du bruit ; dès qu'il l'est, la prise du magasin passe au nœud |
+| Q-ECS11 | 1,5 fois | non remesuré : (b) est déjà la plus rapide au-delà du bruit |
 
 ### Conditions et durée
 
@@ -295,8 +339,8 @@ Un seul banc à la fois ; aucun commit pendant la mesure (DEC-124). Sortie dans 
 le premier résultat restant tel quel : `--output bench/resultats/P1/prep-ecs-tour2.json`.
 
 **Durée, estimée, pas mesurée** : le premier tour a pris 18 min 12 s de mesure (toutes les
-parties) et 3 min 23 s de builds et de pause. Sans A8, C, D et F (dont D, à elle seule, environ
-5 minutes de builds), avec environ 70 cas de plus (formes corrigées, `hecs/insert-remove`, et les 26 cas de
+parties) et 3 min 23 s de builds et de pause. Sans A8, D et F (dont D, à elle seule, environ
+5 minutes de builds), avec C (18 cas, rouvert par DEC-130), avec environ 70 cas de plus (formes corrigées, `hecs/insert-remove`, et les 26 cas de
 E à une troisième taille), soit à peu près autant de cas qu'au premier tour dans le lancement
 principal, le second tour devrait prendre **environ 12 à 16 minutes de mesure,
 plus 3 à 4 minutes de builds et de pause, soit 15 à 20 minutes**, plus l'attente d'une machine
