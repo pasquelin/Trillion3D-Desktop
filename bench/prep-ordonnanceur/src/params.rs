@@ -89,17 +89,23 @@ pub const RUNS: [(Run, &str, &str); 7] = [
     (Run::LowPowerOnMains, "low-power-on-mains", "E2"),
 ];
 
-/// The names `RUN` takes: `auto`, then those of [`RUNS`].
-const RUN_NAMES: [&str; 8] = [
-    "auto",
-    "main",
-    "low-power",
-    "second-pass",
-    "calm",
-    "bridled-utility",
-    "bridled-background",
-    "low-power-on-mains",
-];
+/// The names `RUN` takes: `auto`, then those of [`RUNS`], taken from it.
+const RUN_NAMES: [&str; RUNS.len() + 1] = {
+    let mut names = ["auto"; RUNS.len() + 1];
+    let mut index = 0;
+    while index < RUNS.len() {
+        names[index + 1] = RUNS[index].1;
+        index += 1;
+    }
+    names
+};
+
+/// The run named `name` in `RUN`, and its parts; none for `auto`.
+fn named_run(name: &str) -> Option<(Run, &'static str)> {
+    RUNS.iter()
+        .find(|(_, n, _)| *n == name)
+        .map(|&(run, _, parts)| (run, parts))
+}
 
 /// The service series of part Aservice (the probe's `placement.rs`).
 pub const SERVICE_SERIES: [&str; 3] = ["economy", "idle", "idle-while-imaging"];
@@ -400,7 +406,7 @@ impl Params {
     /// The run: the one named by `RUN`; `auto`, the one the parts say (E2 alone, the low power
     /// mode; the parts of the second pass alone, the second pass; otherwise the main measure).
     pub fn run(&self) -> Run {
-        if let Some(&(run, _, _)) = RUNS.iter().find(|(_, name, _)| *name == self.text("RUN")) {
+        if let Some((run, _)) = named_run(self.text("RUN")) {
             return run;
         }
         let parts = self.names("PARTS");
@@ -456,9 +462,7 @@ pub fn read_in(
     }
     // A run named takes its own parts when none are given.
     let parts_given = given.contains_key(&format!("{PREFIX}PARTS"));
-    if let Some(&(_, _, parts)) = RUNS
-        .iter()
-        .find(|(_, name, _)| values.get("RUN").is_some_and(|r| r == name))
+    if let Some((_, parts)) = values.get("RUN").and_then(|r| named_run(r.as_str()))
         && !parts_given
     {
         values.insert("PARTS", parts.to_owned());
@@ -473,12 +477,12 @@ pub fn read_in(
 }
 
 /// Whether every part asked is one of the second pass: such a run writes a result of its own.
-pub fn only_second_pass(parts: &[&str]) -> bool {
+fn only_second_pass(parts: &[&str]) -> bool {
     !parts.is_empty() && parts.iter().all(|p| SECOND_PASS.contains(p))
 }
 
 /// The parts of `run`.
-pub fn parts_of(run: Run) -> &'static str {
+fn parts_of(run: Run) -> &'static str {
     RUNS.iter()
         .find(|(r, _, _)| *r == run)
         .map_or("", |(_, _, parts)| parts)
@@ -631,13 +635,14 @@ fn coherent(p: &Params) -> Result<(), Stop> {
             "{PREFIX}PARTS: A5start runs alone, in a launch the maintainer bridles (README.md, « Remesures »)"
         )));
     }
-    let bridled = matches!(p.run(), Run::BridledUtility | Run::BridledBackground);
+    let run = p.run();
+    let bridled = matches!(run, Run::BridledUtility | Run::BridledBackground);
     if bridled != parts.contains(&"A5start") {
         return Err(Stop::Usage(format!(
             "{PREFIX}PARTS: A5start runs in a bridled run, and a bridled run runs A5start ({PREFIX}RUN=bridled-utility or bridled-background)"
         )));
     }
-    if matches!(p.run(), Run::LowPower | Run::LowPowerOnMains) != parts.contains(&"E2") {
+    if matches!(run, Run::LowPower | Run::LowPowerOnMains) != parts.contains(&"E2") {
         return Err(Stop::Usage(format!(
             "{PREFIX}PARTS: E2 runs in a run of the low power mode, and such a run runs E2"
         )));

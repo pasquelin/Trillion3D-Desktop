@@ -60,8 +60,7 @@ const SERVICE_KINDS: [(&str, Class, bool); 3] = [
 /// The service series asked: which, and the pace of the images.
 struct ServiceSeries {
     kinds: Vec<String>,
-    period: Duration,
-    busy: Duration,
+    imaging: Imaging,
 }
 
 impl ServiceSeries {
@@ -83,8 +82,10 @@ impl ServiceSeries {
         }
         Ok(Some(ServiceSeries {
             kinds,
-            period,
-            busy: period.mul_f64(share),
+            imaging: Imaging {
+                period,
+                busy: period.mul_f64(share),
+            },
         }))
     }
 }
@@ -392,11 +393,7 @@ pub fn run(args: &mut Args) -> Result<Value, String> {
                 ),
             ];
             std::thread::sleep(pause);
-            let imaging = Imaging {
-                period: series.period,
-                busy: series.busy,
-            };
-            let group = run_paced(&groups, Some(imaging), shape);
+            let group = run_paced(&groups, Some(series.imaging), shape);
             let mut run = describe(
                 &format!("service-{name}"),
                 frame_threads + service_threads,
@@ -419,8 +416,8 @@ pub fn run(args: &mut Args) -> Result<Value, String> {
         "service_series": service_series.as_ref().map(|s| json!({
             "kinds": s.kinds,
             "order": service_order,
-            "period_us": to_u64(s.period.as_micros()),
-            "imaging_us": to_u64(s.busy.as_micros()),
+            "period_us": to_u64(s.imaging.period.as_micros()),
+            "imaging_us": to_u64(s.imaging.busy.as_micros()),
             "reading": "a conductor thread raises the atomic flag « an image computes » at the start of each period and lowers it after imaging_us; the frame threads compute while it is up and sleep until the next image otherwise; the service threads spin all the time, each slice a task taken: economy in the utility class, idle in the background class, idle-while-imaging posing at each take the background class if an image computes and the utility class otherwise, only when its class must change (each switch timed, class_switch_cost_ns, and counted, class_switches_per_second; a failed one a failed pose)",
         })),
         "speed_probe": speed_probe,
@@ -639,11 +636,12 @@ struct Switching {
 /// of an image sleeps until the next one (or, the conductor late, waits for its flag); a
 /// switching service thread poses the class the flag says, when it must change.
 fn before_slice(pace: Pace, paced: Paced<'_>, switching: &mut Switching, timing: bool) -> bool {
-    let in_flight = paced.image_in_flight.load(Ordering::Acquire);
+    // Only a paced thread reads the conductor's flag: a free one adds nothing to its slices.
+    let in_flight = || paced.image_in_flight.load(Ordering::Acquire);
     match pace {
         Pace::Free | Pace::Service { switching: false } => true,
         Pace::Frame => {
-            if in_flight {
+            if in_flight() {
                 return true;
             }
             if let Some(imaging) = paced.imaging {
@@ -658,7 +656,7 @@ fn before_slice(pace: Pace, paced: Paced<'_>, switching: &mut Switching, timing:
             false
         }
         Pace::Service { switching: true } => {
-            let wanted = if in_flight {
+            let wanted = if in_flight() {
                 Class::Background
             } else {
                 Class::Utility
@@ -873,9 +871,9 @@ fn thread_figures(
 
 /// The failed poses of `threads`: at their start, and of a switching service thread's later
 /// classes.
-fn pose_failures(threads: &[&ThreadRun]) -> usize {
-    platform::pose_failures(threads.iter().map(|t| &t.posed))
-        + threads.iter().map(|t| t.switch_failures).sum::<usize>()
+fn pose_failures<'a>(threads: impl Iterator<Item = &'a ThreadRun> + Clone) -> usize {
+    platform::pose_failures(threads.clone().map(|t| &t.posed))
+        + threads.map(|t| t.switch_failures).sum::<usize>()
 }
 
 /// A run of one mode at one thread count, or of a mix: every thread, then each role together.
@@ -933,10 +931,12 @@ fn describe(
         let classes_at_end: Vec<&str> = members.iter().map(|t| t.class_at_end).collect();
         // How far each thread went over the whole measure, pauses included: the progress of a
         // service thread beside paced frame threads.
+        let measure_s = shape.measure.as_secs_f64();
         let mut progress: Vec<f64> = members
             .iter()
-            .map(|t| t.slices.iter().map(|s| s.0 as f64).sum::<f64>() / shape.measure.as_secs_f64())
+            .map(|t| t.slices.iter().map(|s| s.0 as f64).sum::<f64>() / measure_s)
             .collect();
+        let class_switches: u64 = members.iter().map(|t| t.class_switches).sum();
         roles.insert(
             role.to_owned(),
             json!({
@@ -946,13 +946,12 @@ fn describe(
                 "thread_p50_iterations_per_second": summary(&mut thread_p50),
                 "thread_iterations_per_second_of_the_measure": summary(&mut progress),
                 "least_slices_per_second": least_progress,
-                "class_switches": members.iter().map(|t| t.class_switches).sum::<u64>(),
-                "class_switches_per_second": members.iter().map(|t| t.class_switches).sum::<u64>() as f64
-                    / shape.measure.as_secs_f64(),
+                "class_switches": class_switches,
+                "class_switches_per_second": class_switches as f64 / measure_s,
                 "class_switch_cost_ns": summary(
                     &mut members.iter().flat_map(|t| t.switch_costs_ns.iter().copied()).collect::<Vec<_>>()
                 ),
-                "pose_failures": pose_failures(&members),
+                "pose_failures": pose_failures(members.iter().copied()),
                 "classes_read_at_start": classes_at_start,
                 "classes_read_at_end": classes_at_end,
                 "classification": shares,
@@ -960,11 +959,10 @@ fn describe(
         );
     }
     let per_thread: Vec<Value> = figures.into_iter().map(|f| f.0).collect();
-    let all: Vec<&ThreadRun> = group.iter().collect();
     json!({
         "mode": mode,
         "threads": n,
-        "pose_failures": pose_failures(&all),
+        "pose_failures": pose_failures(group.iter()),
         "roles": roles,
         "per_thread": per_thread,
     })

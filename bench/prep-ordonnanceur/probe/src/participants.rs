@@ -10,6 +10,11 @@ pub const FAST: &str = "fast";
 /// The word of every logical processor given to the process.
 pub const ALL: &str = "all";
 
+/// The logical processors given to the process (`available_parallelism`), 1 when it cannot say.
+pub fn logical_processors() -> usize {
+    std::thread::available_parallelism().map_or(1, |n| n.get())
+}
+
 /// What the machine has, read once.
 #[derive(Clone, Copy, Debug)]
 pub struct Machine {
@@ -26,7 +31,7 @@ impl Machine {
                 .ok()
                 .map(|info| info.num_performance_cores())
                 .filter(|cores| *cores > 0),
-            logical_processors: std::thread::available_parallelism().map_or(1, |n| n.get()),
+            logical_processors: logical_processors(),
         }
     }
 

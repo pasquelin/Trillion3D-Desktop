@@ -158,7 +158,7 @@ const KIND_NAMES: [&str; KINDS] = [
     "steal_retry",
 ];
 
-/// One series: a form, a load, a participant count.
+/// The load of a series.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Load {
     /// C4 at a number of blocks per participant.
@@ -169,6 +169,7 @@ enum Load {
     EveryOwner(u64),
 }
 
+/// One series: a form, a load, a participant count.
 #[derive(Clone, Copy)]
 struct Series {
     form: &'static str,
@@ -200,6 +201,7 @@ struct Shape {
 /// The state the participants of a series share. Participant 0 sets the frame's flags and
 /// resets the counters before it moves `generation`; the others read them after they see it
 /// move, and touch nothing once they have counted themselves `finished`.
+#[derive(Default)]
 struct Shared {
     generation: AtomicU64,
     stop: AtomicBool,
@@ -414,6 +416,39 @@ fn few_tasks<F: Form>(
     }
 }
 
+/// C5, an owner's part of a frame: it pushes `tasks` tasks (the run timed by one pair of reads),
+/// counts itself among `pushers_done`, then takes back what is left (one pair of reads). The tasks
+/// it took: those a full queue refused, taken at once, and those it popped.
+fn push_and_take_back<F: Form>(
+    tasks: u64,
+    owner: &F::Owner,
+    shared: &Shared,
+    tally: &mut Tally,
+) -> u64 {
+    let (mut pushed, mut refused) = (0_u64, 0_u64);
+    let start = tally.start();
+    for task in 0..tasks {
+        if F::push(owner, task) {
+            pushed += 1;
+        } else {
+            // A full queue: the task is taken here.
+            black_box(task);
+            refused += 1;
+        }
+    }
+    tally.record(PUSH, pushed, start);
+    tally.record(PUSH_REFUSED, refused, None);
+    shared.pushers_done.fetch_add(1, Ordering::AcqRel);
+    let start = tally.start();
+    let mut popped = 0_u64;
+    while let Some(task) = F::pop(owner) {
+        black_box(task);
+        popped += 1;
+    }
+    tally.record(POP, popped, start);
+    refused + popped
+}
+
 /// One frame of C5, one owner: participant 0 pushes `tasks` tasks, then takes back what is left;
 /// the others steal from it until it has pushed them all and its queue is empty. The tasks taken.
 fn one_owner<F: Form>(
@@ -424,32 +459,10 @@ fn one_owner<F: Form>(
     shared: &Shared,
     tally: &mut Tally,
 ) -> u64 {
-    let mut taken = 0_u64;
     if me == 0 {
-        let (mut pushed, mut refused) = (0_u64, 0_u64);
-        let start = tally.start();
-        for task in 0..tasks {
-            if F::push(owner, task) {
-                pushed += 1;
-            } else {
-                // A full queue: the task is taken here.
-                black_box(task);
-                refused += 1;
-            }
-        }
-        tally.record(PUSH, pushed, start);
-        tally.record(PUSH_REFUSED, refused, None);
-        taken += refused;
-        shared.pushers_done.store(1, Ordering::Release);
-        let start = tally.start();
-        let mut popped = 0_u64;
-        while let Some(task) = F::pop(owner) {
-            black_box(task);
-            popped += 1;
-        }
-        tally.record(POP, popped, start);
-        return taken + popped;
+        return push_and_take_back::<F>(tasks, owner, shared, tally);
     }
+    let mut taken = 0_u64;
     let victim = &thieves[0];
     loop {
         // Read before the steal: all pushed then, and empty now, is empty for good.
@@ -489,28 +502,7 @@ fn every_owner<F: Form>(
     tally: &mut Tally,
 ) -> u64 {
     let p = thieves.len();
-    let mine = share(tasks, me, p);
-    let (mut pushed, mut taken) = (0_u64, 0_u64);
-    let start = tally.start();
-    for task in 0..mine {
-        if F::push(owner, task) {
-            pushed += 1;
-        } else {
-            black_box(task);
-            taken += 1;
-        }
-    }
-    tally.record(PUSH, pushed, start);
-    tally.record(PUSH_REFUSED, taken, None);
-    shared.pushers_done.fetch_add(1, Ordering::AcqRel);
-    let start = tally.start();
-    let mut popped = 0_u64;
-    while let Some(task) = F::pop(owner) {
-        black_box(task);
-        popped += 1;
-    }
-    tally.record(POP, popped, start);
-    taken += popped;
+    let mut taken = push_and_take_back::<F>(share(tasks, me, p), owner, shared, tally);
     loop {
         // Read before the round: every share pushed then, and every queue empty in the round, is
         // every queue empty for good (no item moves from a queue to another here).
@@ -669,15 +661,7 @@ fn capacity(load: Load, me: usize, p: usize) -> usize {
 fn series<F: Form>(load: Load, p: usize, shape: Shape, input: &[f32]) -> Value {
     let owners: Vec<F::Owner> = (0..p).map(|me| F::owner(capacity(load, me, p))).collect();
     let thieves: Vec<F::Thief> = owners.iter().map(F::thief).collect();
-    let shared = Shared {
-        generation: AtomicU64::new(0),
-        stop: AtomicBool::new(false),
-        kept: AtomicBool::new(false),
-        timed: AtomicBool::new(false),
-        finished: AtomicUsize::new(0),
-        done: AtomicU64::new(0),
-        pushers_done: AtomicUsize::new(0),
-    };
+    let shared = Shared::default();
     let ready = Barrier::new(p);
     let common = Common::<F> {
         thieves: &thieves,
@@ -688,7 +672,7 @@ fn series<F: Form>(load: Load, p: usize, shape: Shape, input: &[f32]) -> Value {
         input,
     };
     let started = Instant::now();
-    let finished: Vec<Option<Done>> = std::thread::scope(|scope| {
+    let mut finished: Vec<Option<Done>> = std::thread::scope(|scope| {
         let common = &common;
         let handles: Vec<_> = owners
             .into_iter()
@@ -700,10 +684,10 @@ fn series<F: Form>(load: Load, p: usize, shape: Shape, input: &[f32]) -> Value {
     let seconds = started.elapsed().as_secs_f64();
     // A participant lost gave no pose back: `null`, a failure.
     let poses: Vec<Value> = finished
-        .iter()
-        .map(|d| d.as_ref().map_or(Value::Null, |d| d.posed.clone()))
+        .iter_mut()
+        .map(|d| d.as_mut().map_or(Value::Null, |d| d.posed.take()))
         .collect();
-    let done: Vec<Done> = finished.into_iter().flatten().collect();
+    let mut done: Vec<Done> = finished.into_iter().flatten().collect();
     let frames_total = shape.warmup + shape.frames;
     let expected = match load {
         Load::FewTasks(blocks) => p as u64 * u64::from(blocks) * frames_total,
@@ -712,10 +696,16 @@ fn series<F: Form>(load: Load, p: usize, shape: Shape, input: &[f32]) -> Value {
     let taken: u64 = done.iter().map(|d| d.taken).sum();
     let mut clock: Vec<f64> = done.iter().flat_map(|d| d.clock.iter().copied()).collect();
     let (mut frame_ns, mut allocated) = done
-        .first()
-        .map(|d| (d.frame_ns.clone(), d.allocated.clone()))
+        .first_mut()
+        .map(|d| {
+            (
+                std::mem::take(&mut d.frame_ns),
+                std::mem::take(&mut d.allocated),
+            )
+        })
         .unwrap_or_default();
     let frames_allocating = allocated.iter().filter(|a| **a > 0.0).count();
+    let attempts = |kind: usize| -> u64 { done.iter().map(|d| d.tally.attempts[kind]).sum() };
     let operations: serde_json::Map<String, Value> = (0..KINDS)
         .map(|kind| {
             let mut with: Vec<f64> = done
@@ -726,18 +716,16 @@ fn series<F: Form>(load: Load, p: usize, shape: Shape, input: &[f32]) -> Value {
                 .iter()
                 .flat_map(|d| d.tally.less_clock[kind].iter().copied())
                 .collect();
-            let attempts: u64 = done.iter().map(|d| d.tally.attempts[kind]).sum();
             (
                 KIND_NAMES[kind].to_owned(),
                 json!({
-                    "count_in_the_frames_kept": attempts,
+                    "count_in_the_frames_kept": attempts(kind),
                     "per_frame_mean_ns": summary(&mut with),
                     "per_frame_mean_less_the_clock_ns": summary(&mut less),
                 }),
             )
         })
         .collect();
-    let attempts = |kind: usize| -> u64 { done.iter().map(|d| d.tally.attempts[kind]).sum() };
     let steals = attempts(STEAL_SUCCESS) + attempts(STEAL_EMPTY) + attempts(STEAL_RETRY);
     let mut described = json!({
         "participants": p,

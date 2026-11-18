@@ -767,7 +767,7 @@ fn candidate(
     // The loads this candidate runs.
     let d3_only = D3_ONLY.contains(&name);
     let runs = |load: &Load| !d3_only || *load == Load::D3;
-    let settle = |shape: &Shape| {
+    let settle = || {
         if SETTLED.contains(&name) {
             std::thread::sleep(shape.settle);
         }
@@ -822,7 +822,7 @@ fn candidate(
                         // own lock and condition): the lock and the condition of a thread are
                         // made on their first use, allocating, and a thread that never slept in
                         // the warm-up would make them inside a kept frame.
-                        settle(shape);
+                        settle();
                         pool.install(|| {
                             classes = read_classes(|| {
                                 rayon_frame(Load::D1, &mut data, shape, Watch::Classes, false);
@@ -853,9 +853,10 @@ fn candidate(
                             // the class there, outside the measure.
                             begin_posing();
                             let _each = worker.broadcast(|_| note(Watch::Pose));
-                            not_posed = threads.saturating_sub(POSED_THREADS.load(Ordering::Relaxed));
-                            posing = json!({ "by": "a broadcast of forte, once on each member", "threads_posed": POSED_THREADS.load(Ordering::Relaxed) });
-                            settle(shape);
+                            let threads_posed = POSED_THREADS.load(Ordering::Relaxed);
+                            not_posed = threads.saturating_sub(threads_posed);
+                            posing = json!({ "by": "a broadcast of forte, once on each member", "threads_posed": threads_posed });
+                            settle();
                             classes = read_classes(|| {
                                 forte_frame(worker, Load::D1, &mut data, shape, Watch::Classes, false);
                             });
@@ -888,9 +889,10 @@ fn candidate(
                             std::thread::yield_now();
                         }
                         // The driver posed its class already: no pass reaches the others.
-                        not_posed = pool_threads.saturating_sub(POSED_THREADS.load(Ordering::Relaxed));
-                        posing = json!({ "by": "the hook on_thread_spawn of bevy_tasks, on each thread of the pool", "threads_posed": POSED_THREADS.load(Ordering::Relaxed) });
-                        settle(shape);
+                        let threads_posed = POSED_THREADS.load(Ordering::Relaxed);
+                        not_posed = pool_threads.saturating_sub(threads_posed);
+                        posing = json!({ "by": "the hook on_thread_spawn of bevy_tasks, on each thread of the pool", "threads_posed": threads_posed });
+                        settle();
                         classes = read_classes(|| {
                             bevy_frame(&pool, Load::D1, &mut data, shape, Watch::Classes);
                         });

@@ -214,44 +214,55 @@ fn main() -> ExitCode {
     bench_runner::main(&mut PrepOrdonnanceur::default())
 }
 
-/// The command of a measure, from the root of the repository.
-const LAUNCH: &str = "cargo run --manifest-path bench/prep-ordonnanceur/Cargo.toml --target-dir target/bench/prep-ordonnanceur --";
+/// A command of the bench, from the root of the repository: what `before` sets or types, then
+/// the command of a measure, written once.
+macro_rules! launch {
+    ($before:literal) => {
+        concat!(
+            $before,
+            "cargo run --manifest-path bench/prep-ordonnanceur/Cargo.toml --target-dir target/bench/prep-ordonnanceur --"
+        )
+    };
+}
+
+/// The command of a measure.
+const LAUNCH: &str = launch!("");
+const MAIN_OUTPUT: &str = "bench/resultats/P1/prep-ordonnanceur.json";
 /// The command of the second half of part E, the low power mode on: E2 alone, and its own
 /// result beside the main one.
-const LOW_POWER_LAUNCH: &str = "T3DD_PREP_ORDONNANCEUR_PARTS=E2 cargo run --manifest-path bench/prep-ordonnanceur/Cargo.toml --target-dir target/bench/prep-ordonnanceur --";
+const LOW_POWER_LAUNCH: &str = launch!("T3DD_PREP_ORDONNANCEUR_PARTS=E2 ");
 const LOW_POWER_OUTPUT: &str = "bench/resultats/P1/prep-ordonnanceur-basse-consommation.json";
 /// The command of the second pass alone (C4, C5 and D2nd), and its own result beside the main
 /// one: the main result was measured before it (the demand, « Seconde passe (2026-11-18) »).
-const SECOND_PASS_LAUNCH: &str = "T3DD_PREP_ORDONNANCEUR_PARTS=C4,C5,D2nd cargo run --manifest-path bench/prep-ordonnanceur/Cargo.toml --target-dir target/bench/prep-ordonnanceur --";
+const SECOND_PASS_LAUNCH: &str = launch!("T3DD_PREP_ORDONNANCEUR_PARTS=C4,C5,D2nd ");
 const SECOND_PASS_OUTPUT: &str = "bench/resultats/P1/prep-ordonnanceur-tour2.json";
-const MAIN_OUTPUT: &str = "bench/resultats/P1/prep-ordonnanceur.json";
-/// The remeasures before the gate of `ordonnanceur.md` (§3.25, §12), each its command and its
-/// result. On a calm machine: A with its service series and the speed probe, A5, B, B4 with its
-/// two methods, C with its fitting series, D.
-const CALM_LAUNCH: &str = "T3DD_PREP_ORDONNANCEUR_RUN=calm cargo run --manifest-path bench/prep-ordonnanceur/Cargo.toml --target-dir target/bench/prep-ordonnanceur --";
-const CALM_OUTPUT: &str = "bench/resultats/P1/prep-ordonnanceur-calme.json";
-/// A launch already bridled: the maintainer types `taskpolicy` before `cargo`, never the bench.
-const BRIDLED_UTILITY_LAUNCH: &str = "T3DD_PREP_ORDONNANCEUR_RUN=bridled-utility taskpolicy -c utility cargo run --manifest-path bench/prep-ordonnanceur/Cargo.toml --target-dir target/bench/prep-ordonnanceur --";
-const BRIDLED_UTILITY_OUTPUT: &str =
-    "bench/resultats/P1/prep-ordonnanceur-bride-au-lancement-utility.json";
-const BRIDLED_BACKGROUND_LAUNCH: &str = "T3DD_PREP_ORDONNANCEUR_RUN=bridled-background taskpolicy -b cargo run --manifest-path bench/prep-ordonnanceur/Cargo.toml --target-dir target/bench/prep-ordonnanceur --";
-const BRIDLED_BACKGROUND_OUTPUT: &str =
-    "bench/resultats/P1/prep-ordonnanceur-bride-au-lancement-background.json";
-/// E2 again, on mains power.
-const LOW_POWER_ON_MAINS_LAUNCH: &str = "T3DD_PREP_ORDONNANCEUR_RUN=low-power-on-mains cargo run --manifest-path bench/prep-ordonnanceur/Cargo.toml --target-dir target/bench/prep-ordonnanceur --";
-const LOW_POWER_ON_MAINS_OUTPUT: &str =
-    "bench/resultats/P1/prep-ordonnanceur-basse-consommation-secteur.json";
 
-/// The command and the result of `run`.
+/// The command and the result of `run`. The remeasures before the gate of `ordonnanceur.md`
+/// (§3.25, §12) each have theirs: on a calm machine (A with its service series and the speed
+/// probe, A5, B, B4 with its two methods, C with its fitting series, D); a launch already
+/// bridled, the maintainer typing `taskpolicy` before `cargo`, never the bench; E2 again, on
+/// mains power.
 fn run_command(run: Run) -> (&'static str, &'static str) {
     match run {
         Run::Main => (LAUNCH, MAIN_OUTPUT),
         Run::LowPower => (LOW_POWER_LAUNCH, LOW_POWER_OUTPUT),
         Run::SecondPass => (SECOND_PASS_LAUNCH, SECOND_PASS_OUTPUT),
-        Run::Calm => (CALM_LAUNCH, CALM_OUTPUT),
-        Run::BridledUtility => (BRIDLED_UTILITY_LAUNCH, BRIDLED_UTILITY_OUTPUT),
-        Run::BridledBackground => (BRIDLED_BACKGROUND_LAUNCH, BRIDLED_BACKGROUND_OUTPUT),
-        Run::LowPowerOnMains => (LOW_POWER_ON_MAINS_LAUNCH, LOW_POWER_ON_MAINS_OUTPUT),
+        Run::Calm => (
+            launch!("T3DD_PREP_ORDONNANCEUR_RUN=calm "),
+            "bench/resultats/P1/prep-ordonnanceur-calme.json",
+        ),
+        Run::BridledUtility => (
+            launch!("T3DD_PREP_ORDONNANCEUR_RUN=bridled-utility taskpolicy -c utility "),
+            "bench/resultats/P1/prep-ordonnanceur-bride-au-lancement-utility.json",
+        ),
+        Run::BridledBackground => (
+            launch!("T3DD_PREP_ORDONNANCEUR_RUN=bridled-background taskpolicy -b "),
+            "bench/resultats/P1/prep-ordonnanceur-bride-au-lancement-background.json",
+        ),
+        Run::LowPowerOnMains => (
+            launch!("T3DD_PREP_ORDONNANCEUR_RUN=low-power-on-mains "),
+            "bench/resultats/P1/prep-ordonnanceur-basse-consommation-secteur.json",
+        ),
     }
 }
 
@@ -268,7 +279,8 @@ impl PrepOrdonnanceur {
     /// nothing read tells (the main thread reads interactive, A5): not checked, the result says
     /// what the main thread read. The bench never bridles anything itself.
     fn bridle_as_wanted(&self, state: &Value, trial: bool) -> Result<(), Stop> {
-        if self.run() != Run::BridledUtility || state["class_of_the_main_thread"] == "utility" {
+        if self.run_asked() != Run::BridledUtility || state["class_of_the_main_thread"] == "utility"
+        {
             return Ok(());
         }
         let message = format!(
@@ -283,7 +295,7 @@ impl PrepOrdonnanceur {
     }
 
     /// The run asked; the main one before the settings are read.
-    fn run(&self) -> Run {
+    fn run_asked(&self) -> Run {
         self.params.as_ref().map_or(Run::Main, Params::run)
     }
 
@@ -501,6 +513,11 @@ fn main_result(context: &Context, p: &Params) -> Option<Value> {
         .and_then(|t| serde_json::from_str(&t).ok())
 }
 
+/// The kernel and the reference speeds of the main result's part A, when it has them.
+fn main_references(main: Option<&Value>) -> Option<(String, String)> {
+    main.and_then(|m| references_of(&m["result"]["parts"]["A"]["result"]))
+}
+
 /// The mixes of part A, each run next to its frame threads alone (the probe draws the side from
 /// the seed), so that each mix is read against the run beside it.
 const MIXES: &str = "mix-utility,mix-background";
@@ -676,11 +693,9 @@ impl PrepOrdonnanceur {
     /// result's.
     fn part_aprobe(&self, context: &Context, p: &Params, a: &Value) -> Result<Value, Stop> {
         let mut args = probe_args(p);
-        let main = main_result(context, p);
-        let references = references_of(a).or_else(|| {
-            main.as_ref()
-                .and_then(|m| references_of(&m["result"]["parts"]["A"]["result"]))
-        });
+        // The main result is read only when A gave nothing.
+        let references =
+            references_of(a).or_else(|| main_references(main_result(context, p).as_ref()));
         if let Some((_, references)) = references {
             args.push(("references", references));
         }
@@ -692,9 +707,7 @@ impl PrepOrdonnanceur {
     /// the main result's references (a calibration taken bridled would not tell the cores apart).
     fn part_a5start(&self, context: &Context, p: &Params) -> Result<Value, Stop> {
         let main = main_result(context, p);
-        let main_references = main
-            .as_ref()
-            .and_then(|m| references_of(&m["result"]["parts"]["A"]["result"]));
+        let main_references = main_references(main.as_ref());
         let mut args = placement_args(p);
         args.extend([
             ("modes", String::new()),
@@ -721,7 +734,7 @@ impl PrepOrdonnanceur {
         args.extend(probe_args(p));
         let placement = probe(context, "a5start", "placement", &args, &[])?;
         Ok(json!({
-            "bridle_asked": match self.run() {
+            "bridle_asked": match self.run_asked() {
                 Run::BridledUtility => "taskpolicy -c utility, typed by the maintainer",
                 _ => "taskpolicy -b, typed by the maintainer",
             },
@@ -767,6 +780,7 @@ impl PrepOrdonnanceur {
                 ("fallback-percentile", "B4_FALLBACK_PERCENTILE"),
                 ("frame-rate", "FRAME_RATE"),
                 ("spin-fraction-denominator", "SPIN_FRACTION_DENOMINATOR"),
+                ("waker-spin-us", "B_WAKER_SPIN_US"),
             ],
         );
         let round_trips = p.wholes("B4_ROUND_TRIPS");
@@ -785,7 +799,6 @@ impl PrepOrdonnanceur {
                     asked.extend([
                         ("round-trips", trips.to_string()),
                         ("asleep-us", asleep.to_string()),
-                        ("waker-spin-us", p.text("B_WAKER_SPIN_US").to_owned()),
                     ]);
                     launches.push(probe(
                         context,
@@ -884,9 +897,9 @@ impl PrepOrdonnanceur {
 
     /// Part C4 or C5 (`load`): one launch of the probe.
     fn part_stealing(&self, context: &Context, p: &Params, load: &str) -> Result<Value, Stop> {
-        let (frames, warmup) = match load {
-            "C4" => ("C4_FRAMES", "C4_WARMUP_FRAMES"),
-            _ => ("C5_FRAMES", "C5_WARMUP_FRAMES"),
+        let (frames, warmup, size) = match load {
+            "C4" => ("C4_FRAMES", "C4_WARMUP_FRAMES", ("blocks", "C4_BLOCKS")),
+            _ => ("C5_FRAMES", "C5_WARMUP_FRAMES", ("tasks", "C5_TASKS")),
         };
         let mut args = forwarded(
             p,
@@ -895,12 +908,9 @@ impl PrepOrdonnanceur {
                 ("participants", "C45_PARTICIPANTS"),
                 ("frames", frames),
                 ("warmup-frames", warmup),
+                size,
             ],
         );
-        args.push(match load {
-            "C4" => ("blocks", p.text("C4_BLOCKS").to_owned()),
-            _ => ("tasks", p.text("C5_TASKS").to_owned()),
-        });
         // A block of C4 costs the work of one chunk of D1: the first two numbers of its shape.
         let shape = p.wholes("D_SHAPE");
         args.extend([
@@ -921,10 +931,22 @@ impl PrepOrdonnanceur {
     /// Part D, or D2nd (`second`: its candidates, its thread counts, the efficiency and the ramp
     /// read at the cores of the fastest level, DEC-148).
     fn part_d(&self, context: &Context, p: &Params, second: bool) -> Result<Value, Stop> {
-        let (threads, candidates) = if second {
-            ("D2ND_THREADS", "D2ND_CANDIDATES")
+        // The demand's ramp: until 8 threads work (or all, when fewer); in the second pass, until
+        // the cores of the fastest level work, the count its efficiency is read at.
+        let (threads, candidates, ramp, label) = if second {
+            (
+                "D2ND_THREADS",
+                "D2ND_CANDIDATES",
+                rules::SECOND_PASS_EFFICIENCY_THREADS.to_owned(),
+                "d2nd-pools",
+            )
         } else {
-            ("D_THREADS", "D_CANDIDATES")
+            (
+                "D_THREADS",
+                "D_CANDIDATES",
+                rules::AT_THREADS.to_string(),
+                "d-pools",
+            )
         };
         let mut args = forwarded(
             p,
@@ -948,15 +970,7 @@ impl PrepOrdonnanceur {
                 .zip(p.wholes("D_SHAPE"))
                 .map(|(option, value)| (option, value.to_string())),
         );
-        // The demand's ramp: until 8 threads work (or all, when fewer); in the second pass, until
-        // the cores of the fastest level work, the count its efficiency is read at.
-        let ramp = if second {
-            rules::SECOND_PASS_EFFICIENCY_THREADS.to_owned()
-        } else {
-            rules::AT_THREADS.to_string()
-        };
         args.extend([("ramp-threads", ramp), seed(p)]);
-        let label = if second { "d2nd-pools" } else { "d-pools" };
         probe(context, label, "pools", &args, &[])
     }
 
@@ -981,9 +995,7 @@ impl PrepOrdonnanceur {
     fn part_e2(&self, context: &Context, p: &Params) -> Result<Value, Stop> {
         let topology = self.part_e(context, p, false)?;
         let main = main_result(context, p);
-        let main_references = main
-            .as_ref()
-            .and_then(|m| references_of(&m["result"]["parts"]["A"]["result"]));
+        let main_references = main_references(main.as_ref());
         let mut args = placement_args(p);
         args.extend(forwarded(
             p,
@@ -1035,11 +1047,11 @@ impl Bench for PrepOrdonnanceur {
     }
 
     fn default_output(&self) -> &'static str {
-        run_command(self.run()).1
+        run_command(self.run_asked()).1
     }
 
     fn launch(&self) -> &'static str {
-        run_command(self.run()).0
+        run_command(self.run_asked()).0
     }
 
     fn manifest_dir(&self) -> &'static str {
@@ -1109,7 +1121,7 @@ impl Bench for PrepOrdonnanceur {
         let p = self.params()?;
         let pause = Duration::from_secs(p.whole("PAUSE_BETWEEN_PARTS_S"));
         let mut parts = Map::new();
-        // What A5 reads when part A gave nothing.
+        // What the parts that read part A read when it gave nothing.
         let no_result = Value::Null;
         for (index, part) in p.names("PARTS").into_iter().enumerate() {
             if index > 0 {
@@ -1118,20 +1130,13 @@ impl Bench for PrepOrdonnanceur {
             eprintln!("prep-ordonnanceur: part {part}");
             let conditions_before = context.machine.conditions();
             let started = Instant::now();
+            // What part A gave, read by Aservice, Aprobe and A5.
+            let a = parts.get("A").map_or(&no_result, |v| &v["result"]);
             let result = match part {
                 "A" => self.part_a(context, p)?,
-                "Aservice" => {
-                    let a = parts.get("A").map_or(&no_result, |v| &v["result"]);
-                    self.part_aservice(context, p, a)?
-                }
-                "Aprobe" => {
-                    let a = parts.get("A").map_or(&no_result, |v| &v["result"]);
-                    self.part_aprobe(context, p, a)?
-                }
-                "A5" => {
-                    let a = parts.get("A").map_or(&no_result, |v| &v["result"]);
-                    self.part_a5(context, p, a)?
-                }
+                "Aservice" => self.part_aservice(context, p, a)?,
+                "Aprobe" => self.part_aprobe(context, p, a)?,
+                "A5" => self.part_a5(context, p, a)?,
                 "A5start" => self.part_a5start(context, p)?,
                 "B" => self.part_b(context, p)?,
                 "B4" => self.part_b4(context, p, &conditions_before)?,

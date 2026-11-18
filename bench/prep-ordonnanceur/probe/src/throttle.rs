@@ -196,10 +196,11 @@ pub fn play(settings: &Settings, references: Option<(f64, f64)>) -> Value {
     let ratios = ratios_to_the_best(&durations);
     let flagged = flags(&ratios, factor, settings.confirmations);
     let flagged_count = flagged.iter().filter(|f| **f).count();
-    let mut sorted = durations.clone();
+    // The durations and the ratios have given the flags: sorted in place by their summaries.
+    let mut sorted = durations;
     let figures = summary(&mut sorted);
     let median = quantile(&sorted, 0.5);
-    let mut ratio_figures = ratios.clone();
+    let mut ratio_figures = ratios;
     json!({
         "settings": settings.described(),
         "clock_resolution_ns": resolution,

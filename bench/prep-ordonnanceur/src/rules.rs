@@ -100,6 +100,8 @@ const DEC_130_PROBE_RULE: &str = "the speed probe of ordonnanceur.md §3.25 poin
 pub const C4_RULE_BLOCKS: [u64; 2] = [64, 1_024];
 /// The deque of Chase and Lev, the form C4 and C5 read the others against (T-NON-11).
 pub const CHASE_LEV: &str = "crossbeam-deque";
+/// The fixed-capacity stealing queue C4 reads against Chase and Lev.
+const FIXED_CAPACITY: &str = "st3";
 /// The candidates of D2nd the rules read: the witness and the four libraries.
 pub const SECOND_PASS_BAR_CANDIDATES: [&str; 5] =
     [SEQUENTIAL, "rayon-core", "chili", "forte", "bevy-tasks"];
@@ -518,6 +520,7 @@ fn service_series(s: &Value) -> Value {
     let mut service = Vec::new();
     let mut read = Vec::new();
     let mut unposed = Vec::new();
+    let of = |v: &Value| (v["p50"].as_f64(), v["iqr"].as_f64());
     for kind in SERVICE_SERIES {
         let Some(run) = runs.iter().find(|r| r["service_series"] == kind) else {
             return not_measured(&format!("Aservice has no series {kind}"));
@@ -526,7 +529,6 @@ fn service_series(s: &Value) -> Value {
             unposed.push(kind);
         }
         let roles = &run["roles"];
-        let of = |v: &Value| (v["p50"].as_f64(), v["iqr"].as_f64());
         let (Some(fm), Some(fi)) = of(&roles["frame"]["thread_p50_iterations_per_second"]) else {
             return not_measured(&format!("the series {kind} lacks its frame figures"));
         };
@@ -1094,9 +1096,17 @@ fn calibration(b4: &Value, b: &Value) -> Value {
     let holds = |x: &Value| share_at_least(x, "share_within_the_gap_of_b1_and_under_the_duration");
     // The two methods (`ordonnanceur.md` §3.25 point 5), on the calm starts, at the design's count.
     let calm_short = per_round_trips(calm, first, AFTER_A_SHORT_SLEEP);
-    let methods = methods_read(&calm_first, &calm_short, b1_median, b1_iqr, &|x| {
-        share_at_least(x, "share_under_the_duration")
-    });
+    let under_the_duration = |x: &Value| share_at_least(x, "share_under_the_duration");
+    let methods = methods_read(
+        &calm_first,
+        &calm_short,
+        b1_median,
+        b1_iqr,
+        [
+            under_the_duration(&calm_first),
+            under_the_duration(&calm_short),
+        ],
+    );
     // The noise rule first: the median of the calm calibrations against B1's median.
     let calm_median = calm_first["value_ns"]["p50"].as_f64();
     let calm_iqr = calm_first["value_ns"]["iqr"].as_f64();
@@ -1118,9 +1128,7 @@ fn calibration(b4: &Value, b: &Value) -> Value {
     let readable_starts = b1_median.is_some() && calm_first["starts"] != json!(0);
     // The noise rule does not cover the duration: in the noise, the calibration is kept only if
     // it lasts under the duration in 90 % of the calm starts; otherwise the other cases.
-    let reading = if in_the_noise == Some(true)
-        && share_at_least(&calm_first, "share_under_the_duration")
-    {
+    let reading = if in_the_noise == Some(true) && under_the_duration(&calm_first) {
         format!(
             "in the noise: fallback, the calibration is kept ({first} round trips; it lasts under {CALIBRATION_MS} ms in at least {} of the calm starts)",
             percent(CALIBRATION_SHARE)
@@ -1209,13 +1217,13 @@ fn method_of(calibration: &Value) -> &str {
 /// B1's median (frame to frame, asleep 50 µs) beyond the noise wins, whatever its lead; in the
 /// noise, the back-to-back method stays; a method that does not last under 20 ms in 90 % of the
 /// calm starts is out (a budget, absolute). `back` and `short`: the calm figures of each, at the
-/// design's count; `under_the_duration`, that budget read on them.
+/// design's count; `[back_ok, short_ok]`, whether each holds that budget.
 fn methods_read(
     back: &Value,
     short: &Value,
     b1_median: Option<f64>,
     b1_iqr: Option<f64>,
-    under_the_duration: &dyn Fn(&Value) -> bool,
+    [back_ok, short_ok]: [bool; 2],
 ) -> Value {
     let figures = |x: &Value| (x["value_ns"]["p50"].as_f64(), x["value_ns"]["iqr"].as_f64());
     let ((Some(b), Some(bi)), (Some(s), Some(si)), Some(m)) =
@@ -1232,7 +1240,6 @@ fn methods_read(
         [BACK_TO_BACK, AFTER_A_SHORT_SLEEP],
         "value_iqr_ns",
     );
-    let (back_ok, short_ok) = (under_the_duration(back), under_the_duration(short));
     let short_nearer = (s - m).abs() < (b - m).abs();
     let dec_130 = match (back_ok, short_ok) {
         (false, false) => "neither method lasts under the duration in enough of the calm starts: the design says so by amendment".to_owned(),
@@ -1522,6 +1529,14 @@ fn is_comparable(run: &Value) -> bool {
     run["pool_threads_in_another_class"].as_u64() == Some(0)
 }
 
+/// The thread counts of `runs`, sorted, each once.
+fn thread_counts(runs: &[&Value]) -> Vec<u64> {
+    let mut counts: Vec<u64> = runs.iter().filter_map(|r| r["threads"].as_u64()).collect();
+    counts.sort_unstable();
+    counts.dedup();
+    counts
+}
+
 /// The bars of part D, or of D2nd, its efficiency read at `efficiency_threads` threads.
 fn speed_bar(d: &Value, efficiency_threads: Option<u64>) -> Value {
     let Some((runs, not_run)) = made_runs(d) else {
@@ -1542,12 +1557,7 @@ fn speed_bar(d: &Value, efficiency_threads: Option<u64>) -> Value {
         .filter(|r| !posed(r))
         .map(|r| run_name(r))
         .collect();
-    let mut counts: Vec<u64> = parallel
-        .iter()
-        .filter_map(|r| r["threads"].as_u64())
-        .collect();
-    counts.sort_unstable();
-    counts.dedup();
+    let counts = thread_counts(&parallel);
     let mut bars = Vec::new();
     for load in LOADS {
         for &t in &counts {
@@ -1688,12 +1698,7 @@ fn speed_bar_second_pass(d: &Value) -> Value {
         .into_iter()
         .filter(|r| r["candidate"] != SEQUENTIAL && is_comparable(r) && posed(r))
         .collect();
-    let mut counts: Vec<u64> = comparable
-        .iter()
-        .filter_map(|r| r["threads"].as_u64())
-        .collect();
-    counts.sort_unstable();
-    counts.dedup();
+    let counts = thread_counts(&comparable);
     let mut compared = Vec::new();
     let mut raised = Vec::new();
     for load in LOADS {
@@ -1775,7 +1780,9 @@ fn stealing(c4: &Value, c5: &Value) -> Value {
     if c4.is_null() && c5.is_null() {
         return not_measured("C4 and C5 did not run");
     }
-    let series = |part: &Value| part["series"].as_array().cloned().unwrap_or_default();
+    fn series(part: &Value) -> &[Value] {
+        part["series"].as_array().map_or(&[][..], Vec::as_slice)
+    }
     let (c4_series, c5_series) = (series(c4), series(c5));
     let rows: Vec<Value> = c4_series
         .iter()
@@ -1786,7 +1793,7 @@ fn stealing(c4: &Value, c5: &Value) -> Value {
     // says.
     let broken: Vec<String> = c4_series
         .iter()
-        .chain(&c5_series)
+        .chain(c5_series)
         .filter(|s| !posed(s) || s["every_item_taken_once"] != json!(true))
         .map(|s| {
             format!(
@@ -1798,17 +1805,13 @@ fn stealing(c4: &Value, c5: &Value) -> Value {
         })
         .collect();
     // Admissibility, by part (and way) and queue: one allocation on the frames kept is enough.
-    let mut admissibility = Vec::new();
+    let mut admissibility: Vec<(Value, bool)> = Vec::new();
     for row in &rows {
         let key = json!({ "part": row["part"], "way": row["way"], "queue": row["queue"] });
-        if !admissibility.iter().any(|(k, _): &(Value, bool)| *k == key) {
-            let allocates = rows.iter().any(|r| {
-                r["part"] == key["part"]
-                    && r["way"] == key["way"]
-                    && r["queue"] == key["queue"]
-                    && r["allocates_in_steady_state"] == json!(true)
-            });
-            admissibility.push((key, allocates));
+        let allocates = row["allocates_in_steady_state"] == json!(true);
+        match admissibility.iter_mut().find(|(k, _)| *k == key) {
+            Some((_, any)) => *any |= allocates,
+            None => admissibility.push((key, allocates)),
         }
     }
     let admissibility: Vec<Value> = admissibility
@@ -1820,57 +1823,53 @@ fn stealing(c4: &Value, c5: &Value) -> Value {
         })
         .collect();
     // DEC-130 on C4, for information: one form against the other, at each B and each count.
+    // A size the rule reads without a series of Chase and Lev is missing.
     let mut compared = Vec::new();
+    let mut missing = Vec::new();
+    let figures = |s: &Value| {
+        let frame = &s["frame_ns"];
+        Some((frame["p50"].as_f64()?, frame["iqr"].as_f64()?))
+    };
     for b in C4_RULE_BLOCKS {
-        let at = |queue: &str, p: &Value| {
-            c4_series.iter().find(|s| {
-                s["queue"] == queue
-                    && s["blocks_per_participant"].as_u64() == Some(b)
-                    && s["participants"] == *p
-            })
+        let of_size = |s: &&Value, queue: &str| {
+            s["queue"] == queue && s["blocks_per_participant"].as_u64() == Some(b)
         };
-        let participants: Vec<Value> = c4_series
-            .iter()
-            .filter(|s| s["queue"] == CHASE_LEV && s["blocks_per_participant"].as_u64() == Some(b))
-            .map(|s| s["participants"].clone())
-            .collect();
-        for p in &participants {
-            let figures = |s: Option<&Value>| {
-                let s = s?;
-                Some((
-                    s["frame_ns"]["p50"].as_f64()?,
-                    s["frame_ns"]["iqr"].as_f64()?,
-                ))
-            };
-            let (Some(chase_lev), Some(fixed)) = (figures(at(CHASE_LEV, p)), figures(at("st3", p)))
-            else {
+        let chase_lev_series: Vec<&Value> =
+            c4_series.iter().filter(|s| of_size(s, CHASE_LEV)).collect();
+        if chase_lev_series.is_empty() {
+            missing.push(b);
+        }
+        for series in chase_lev_series {
+            let p = &series["participants"];
+            let fixed = c4_series
+                .iter()
+                .find(|s| of_size(s, FIXED_CAPACITY) && s["participants"] == *p)
+                .and_then(figures);
+            let (Some(chase_lev), Some(fixed)) = (figures(series), fixed) else {
                 continue;
             };
-            let (beyond, noise) = noise_read(chase_lev, fixed, [CHASE_LEV, "st3"], "frame_ns_iqr");
+            let (beyond, noise) = noise_read(
+                chase_lev,
+                fixed,
+                [CHASE_LEV, FIXED_CAPACITY],
+                "frame_ns_iqr",
+            );
             let reading = if !beyond {
-                "in the noise"
+                "in the noise".to_owned()
             } else if fixed.0 < chase_lev.0 {
-                "st3 faster beyond the noise"
+                format!("{FIXED_CAPACITY} faster beyond the noise")
             } else {
-                "crossbeam-deque faster beyond the noise"
+                format!("{CHASE_LEV} faster beyond the noise")
             };
             compared.push(json!({
                 "blocks_per_participant": b,
                 "participants": p,
-                "frame_ns_p50": { CHASE_LEV: chase_lev.0, "st3": fixed.0 },
+                "frame_ns_p50": { CHASE_LEV: chase_lev.0, FIXED_CAPACITY: fixed.0 },
                 "noise": noise,
                 "dec_130": reading,
             }));
         }
     }
-    let missing: Vec<u64> = C4_RULE_BLOCKS
-        .into_iter()
-        .filter(|b| {
-            !c4_series.iter().any(|s| {
-                s["queue"] == CHASE_LEV && s["blocks_per_participant"].as_u64() == Some(*b)
-            })
-        })
-        .collect();
     let verdict = if c4.is_null() {
         "not measured: C4 did not run".to_owned()
     } else if !missing.is_empty() {
@@ -1885,7 +1884,7 @@ fn stealing(c4: &Value, c5: &Value) -> Value {
         )
     } else {
         format!(
-            "no block-based work-stealing queue is published in Rust (search_for_a_block_queue): C4 and C5 publish the other forms, {CHASE_LEV} (Chase and Lev) and st3 (fixed capacity); rule 2 has no block queue to read, the comparison waits for bench/ordonnanceur (ordonnanceur.md §12) and T-NON-11 is neither confirmed nor reopened here; admissibility by part and queue in admissibility; the times of C4 and C5 join the bar of C (series)"
+            "no block-based work-stealing queue is published in Rust (search_for_a_block_queue): C4 and C5 publish the other forms, {CHASE_LEV} (Chase and Lev) and {FIXED_CAPACITY} (fixed capacity); rule 2 has no block queue to read, the comparison waits for bench/ordonnanceur (ordonnanceur.md §12) and T-NON-11 is neither confirmed nor reopened here; admissibility by part and queue in admissibility; the times of C4 and C5 join the bar of C (series)"
         )
     };
     json!({
@@ -2398,14 +2397,14 @@ mod tests {
     #[test]
     fn the_two_methods_of_b4_are_read_by_their_gap_to_b1() {
         let figures = |p50: f64, iqr: f64| json!({ "value_ns": { "p50": p50, "iqr": iqr } });
-        let under = |_: &Value| true;
+        let under = [true, true];
         // B1 at 7 500 ns: the short sleep nearer, beyond the noise.
         let v = methods_read(
             &figures(1_200.0, 50.0),
             &figures(7_000.0, 300.0),
             Some(7_500.0),
             Some(3_000.0),
-            &under,
+            under,
         );
         assert!(
             v["dec_130"]
@@ -2417,7 +2416,7 @@ mod tests {
             &figures(1_300.0, 500.0),
             Some(7_500.0),
             Some(3_000.0),
-            &under,
+            under,
         );
         assert!(
             v["dec_130"]
@@ -2425,13 +2424,12 @@ mod tests {
                 .is_some_and(|d| d.starts_with("in the noise"))
         );
         // Past the duration in too many starts: out, whatever its gap.
-        let late = |x: &Value| x["value_ns"]["p50"] != json!(7_000.0);
         let v = methods_read(
             &figures(1_200.0, 50.0),
             &figures(7_000.0, 300.0),
             Some(7_500.0),
             Some(3_000.0),
-            &|x| !late(x),
+            [false, true],
         );
         assert!(
             v["dec_130"]
@@ -2443,7 +2441,7 @@ mod tests {
             &figures(7_000.0, 300.0),
             Some(7_500.0),
             Some(3_000.0),
-            &late,
+            [true, false],
         );
         assert!(
             v["dec_130"]

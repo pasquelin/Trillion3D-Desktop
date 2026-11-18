@@ -32,6 +32,7 @@
 
 use crate::args::Args;
 use crate::order;
+use crate::participants;
 use crate::platform::{self, Class};
 use crate::stats::{
     CLOCK_OVERHEAD_READS, Histogram, allocations, clock_gaps, clock_overhead, clock_step,
@@ -78,13 +79,26 @@ pub fn run(args: &mut Args) -> Result<Value, String> {
     // C3 once more, its producers and consumers together no more than the processors given to the
     // process (read here, DEC-148), in the proportion of the most producers and the consumers
     // asked (`ordonnanceur.md` §3.25 point 6).
-    let processors = std::thread::available_parallelism().map_or(1, |n| n.get());
-    let fitting = fitting_threads(
+    let processors = participants::logical_processors();
+    let (fitting_producers, fitting_consumers) = fitting_threads(
         processors,
         producers.iter().copied().max().unwrap_or(1),
         consumers,
     );
-    series.push(Series::C3Fitting(fitting.0, fitting.1));
+    series.push(Series::C3Fitting(fitting_producers, fitting_consumers));
+    // One run of C3 on a bounded queue made for it, at `p` producers and `c` consumers.
+    let array_queue = |p: usize, c: usize| {
+        let bounded: ArrayQueue<u64> = ArrayQueue::new(capacity);
+        shared_queue(
+            p,
+            c,
+            items,
+            packet_ops,
+            packet_room,
+            &|v| bounded.push(v).is_ok(),
+            &|| bounded.pop().map_or(Got::Empty, Got::Item),
+        )
+    };
     order::shuffle(&mut series, seed);
     let (mut c1, mut c2, mut c3) = (Vec::new(), Vec::new(), Vec::new());
     let mut c3_fitting = Value::Null;
@@ -118,35 +132,14 @@ pub fn run(args: &mut Args) -> Result<Value, String> {
                     },
                 ));
             }
-            Series::C3(p) => {
-                let bounded: ArrayQueue<u64> = ArrayQueue::new(capacity);
-                c3.push(shared_queue(
-                    p,
-                    consumers,
-                    items,
-                    packet_ops,
-                    packet_room,
-                    &|v| bounded.push(v).is_ok(),
-                    &|| bounded.pop().map_or(Got::Empty, Got::Item),
-                ));
-            }
+            Series::C3(p) => c3.push(array_queue(p, consumers)),
             Series::C3Fitting(p, c) => {
-                let bounded: ArrayQueue<u64> = ArrayQueue::new(capacity);
-                let run = shared_queue(
-                    p,
-                    c,
-                    items,
-                    packet_ops,
-                    packet_room,
-                    &|v| bounded.push(v).is_ok(),
-                    &|| bounded.pop().map_or(Got::Empty, Got::Item),
-                );
                 c3_fitting = json!({
                     "processors": processors,
                     "producers": p,
                     "consumers": c,
                     "reading": "producers and consumers together no more than the processors given to the process, in the proportion of the most producers and the consumers asked",
-                    "run": run,
+                    "run": array_queue(p, c),
                 });
             }
         }
