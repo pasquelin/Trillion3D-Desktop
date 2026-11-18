@@ -4,7 +4,7 @@
 |---|---|
 | **Chantier** | P1 |
 | **Statut** | SOUMIS |
-| **Date** | 2026-11-17 (quatrième passe : relecture de conformité, alignement final avec les six autres designs ; cinquième passe, le même jour : les réponses du mainteneur aux questions du §13 sont reportées, DEC-108 à DEC-113, DEC-116 à DEC-118, table en tête du §13 ; les choix marqués `[à mesurer : banc préparatoire …]` attendent les résultats des bancs, dont la demande est versée à `docs/plan/P1-bancs-preparatoires/core.md` ; le design est représenté au mainteneur avec ses mesures, DEC-107) |
+| **Date** | 2026-11-17 (quatrième passe : relecture de conformité, alignement final avec les six autres designs ; cinquième passe, le même jour : les réponses du mainteneur aux questions du §13 sont reportées, DEC-108 à DEC-113, DEC-116 à DEC-118, table en tête du §13 ; les choix marqués `[à mesurer : banc préparatoire …]` attendent les résultats des bancs, dont la demande est versée à `docs/plan/P1-bancs-preparatoires/core.md` ; le design est représenté au mainteneur avec ses mesures, DEC-107 ; puis, le 2026-11-18, les résultats de `prep-memoire` sont reportés : chaque `[à mesurer : banc préparatoire prep-memoire …]` est tranché par la règle de la demande ou renvoyé à une question, décisions et chiffres au §12, « Résultats de `prep-memoire` », trois questions nées de la mesure au §13, questions 10 à 12 ; les résultats de `prep-maths` l'étaient déjà, §3.11.3) |
 | **Specs d'entrée** | `docs/specs/core.md` (chapeau), `docs/specs/core-memoire-conteneurs.md` ; pour ce que P0 lègue : `docs/specs/modules-et-build.md` ; à connaître : `core-taches-threads.md` (6.9, machine de référence), `core-modele-objet.md` (identités), `pilotage-et-automatisation.md` (journal, codes d'erreur) |
 | **Crates concernées** | `t3dd_base`, `t3dd_math`, `t3dd_alloc`, `t3dd_engine` ; nouvelles, demandées ici et acceptées par le mainteneur (§3.1, DEC-108) : `t3dd_collections`, `t3dd_journal` (couche 0), `t3dd_module` (couche 1), `t3dd_project` (outil, couche 5) |
 | **Designs dont celui-ci dépend** | `docs/design/workspace.md` (P0, BROUILLON, livré et accepté : DEC-091) ; les six autres designs de P1, dans leur état aux commits : `commandes.md` `1773564`, `ecs.md` `d26ac42`, `frame.md` `d740c20`, `ordonnanceur.md` `d740c20`, `reglages.md` `2b6b613`, `scene.md` `d26ac42` ; les sept designs de P1 sont soumis ensemble, leur accord conduit par l'agent du chantier (tour de clôture) et vérifié par les relectures de conformité. Ils dépendent aussi de celui-ci (§3.9). |
@@ -75,8 +75,8 @@ sur les bancs `cmp-*` à partir de P3 ; en P1 il se montre par les critères ci-
 |----------|-----------------|
 | `EX-1` aucune allocation sur le chemin chaud ; durée de vie exprimée par le type ou l'API | §6.1 : quatre durées de vie, quatre types ; C-2 (§12) |
 | `EX-2` l'appelant déclare la durée de vie et le thread propriétaire | §6.1 : `TaskScratch` (une tâche, dans l'arène du worker qui l'exécute), `FrameBuffer<T>` (frame en vol, ou jusqu'à la frontière), `Pool<T>` (objet), tas (durable, chargement seulement) |
-| `EX-3` libération depuis un autre thread correcte, sans verrou global | allocateur global mimalloc (listes libres par page, libération distante sans verrou global) ; vérifié par `prep-memoire` A2 `[à mesurer : banc préparatoire prep-memoire]` ; les arènas ne se libèrent jamais objet par objet |
-| `EX-4` grandes allocations sans verrou partagé avec les petites | mimalloc ne prend pas de verrou global pour les grandes allocations (segments et arènas par thread) ; mesuré par A2 et A3 |
+| `EX-3` libération depuis un autre thread correcte, sans verrou global | allocateur global mimalloc (listes libres par page, libération distante sans verrou global) ; les arènas ne se libèrent jamais objet par objet. **Mesuré** (`prep-memoire` A2, §12 « Résultats de `prep-memoire` ») : la libération par un autre thread est correcte (aucun lancement en échec, 10 000 blocs par échantillon) ; sa vitesse ne se lit pas sur la machine chargée de la mesure (toutes les comparaisons à 4 paires dans le bruit, écarts interquartiles jusqu'à 303 ns pour des médianes de 47 à 228 ns, système et mimalloc 3 et 2) `[à mesurer : machine calme, prep-memoire A2]` : par le complément 1 de la demande si le mainteneur retient la question 10 (a) ; sinon, au rapport de P1, par la mesure sur machine calme que DEC-103 garde possible. D'ici là, `EX-3` repose sur la correction mesurée et sur la conception de mimalloc, pas sur une vitesse |
+| `EX-4` grandes allocations sans verrou partagé avec les petites | mimalloc ne prend pas de verrou global pour les grandes allocations (segments et arènas par thread) ; **mesuré** par A3 à 8 threads (§12) : mimalloc 3 dans le bruit face au système et à mimalloc 2 sur les quatre charges ; face à snmalloc et à jemalloc, dans le bruit sur trois charges et **plus rapide hors du bruit** sur la croissance jusqu'à 64 Mio (9 448 µs par cycle contre 23 516 pour snmalloc, seuil du bruit 5 696 ; contre 22 122 pour jemalloc, seuil 7 423) |
 | `EX-5` page réelle de 16 Kio, sans perte | §6.3 : tailles de blocs d'arène et de pool en multiples de la page lue au démarrage ; vérifié sur la machine (`hw.pagesize` = 16 384, relu le 2026-11-17) |
 | `EX-6` rétrécissement explicite uniquement | §6.2 : `FrameBuffer<T>` et `RetainedVec<T>` n'offrent **aucune** opération qui libère, sauf `release_capacity`, appelée par l'étape `trim` de leur propriétaire (§6.4) |
 | `EX-7` suivi par étiquette en version finale, coût borné et mesuré | §6.5 : compteurs tenus par nos conteneurs, mis à jour sur les seuls événements de bloc (froids) ; coût sur le chemin chaud : nul, prouvé par test |
@@ -88,7 +88,7 @@ sur les bancs `cmp-*` à partir de P3 ; en P1 il se montre par les critères ci-
 | `EX-13` grandes allocations de frame sans appel système chacune | §6.2 : arène de worker gardée à sa taille de régime ; pool qui grandit d'un bloc ; tampons de frame à capacité gardée ; A3 mesure l'allocateur global |
 | `EX-14` messages entre threads sans nœud par message | `BoundedQueue<T>` (`crossbeam-queue`), `SpscRing<T>` (`rtrb`), `SequencedRing<R>` (chez nous) : capacité fixée à la création (§3.4) ; le journal et les commandes s'en servent |
 | `EX-15` conteneur de recherche par défaut contigu, contrat d'indices documenté | `FastMap` : indices non stables ; `Pool<T>` : handles stables. Les deux contrats sont écrits dans leur rustdoc (§4) |
-| `EX-16` réservation d'adresses documentée, échec défini | nous ne réservons rien ; ce que mimalloc 3 réserve se mesure (`prep-memoire` A6) et se lit par `memory.info` ; un échec d'allocation est fatal par défaut (comme `std`), la variante faillible est `try_reserve` |
+| `EX-16` réservation d'adresses documentée, échec défini | nous ne réservons rien ; ce que mimalloc 3 réserve se lit par `memory.info`. **Mesuré** (`prep-memoire` A6 et A5, §12) : à l'entrée de `main`, une empreinte de 1,61 Mio et un résident de 2,31 Mio ; première allocation de 16 octets 1,56 µs, de 1 Mio 2,13 µs (médianes sur 20 processus) ; après 1 Gio alloué puis libéré, son rapport compte 2 052 Mio réservés et 1 033 Mio engagés. Un échec d'allocation est fatal par défaut (comme `std`), la variante faillible est `try_reserve` |
 
 | Question | Réponse |
 |----------|---------|
@@ -97,7 +97,7 @@ sur les bancs `cmp-*` à partir de P3 ; en P1 il se montre par les critères ci-
 | `Q-3` suivi par étiquette en finale : granularité, coût ? | Par étiquette déclarée par un module, au grain du bloc (arène, pool, tampon), pas de l'objet ; coût nul sur le chemin chaud (§6.5). |
 | `Q-4` indépendance des conteneurs vis-à-vis de l'allocateur global ? | Les conteneurs durables utilisent l'allocateur global ; les données de tâche, une arène. Les collections de `t3dd_collections` acceptent une arène (`allocator-api2`, déjà pris par hashbrown et bumpalo). |
 | `Q-5` format des noms internés, casse ? | `NameId` sur 32 bits ; une seule table, **sensible à la casse** ; aucun double exemplaire. Là où une insensibilité à la casse sert (saisie au terminal), la surface normalise avant d'interner (`commandes.md`). |
-| `Q-6` decommit « réutilisable » ou ferme sur Apple ? | « Réutilisable » (le défaut de mimalloc), si macOS tient pour **reprenable** ce qu'il retire de l'empreinte. Sur macOS, « réutilisable » (`madvise(MADV_FREE_REUSABLE)`, source de mimalloc 3) doit faire baisser l'empreinte (`phys_footprint` : ce que le système compte au processus) sans faire baisser le résident — attendu, à confirmer par A5 ; la règle se lit donc sur ce qui a quitté l'empreinte en restant résident (G = empreinte rendue − résident rendu, 5 s après une libération, mimalloc 3 en activité) : « réutilisable » reste si la hausse de la mémoire reprenable du processus (colonne `Reclaimable` de `/usr/bin/footprint`) en couvre au moins 90 % ; sinon la question d'une crate-frontière qui règle mimalloc remonte au mainteneur ; G sous 10 % de la mémoire libérée : sans objet `[à mesurer : banc préparatoire prep-memoire, Q-A4]`. Conséquence pour `memory.status` (§6.4) : sous macOS, la mesure qui compte est l'empreinte, le résident n'est qu'une information. |
+| `Q-6` decommit « réutilisable » ou ferme sur Apple ? | **« Réutilisable »** (le défaut de mimalloc) : **lecture de l'architecte sur la mesure de snmalloc, à confirmer par Q-A3 bis** (complément 2 de la demande, qui relève `Reclaimable` après une purge de mimalloc lui-même ; Q-A4, §12 « Résultats de `prep-memoire` »). Pour mimalloc 3, la règle de la demande est **sans objet** : rien n'a quitté l'empreinte en 5 s (G = 0 Mio dans les 10 processus du mode actif, sous le seuil de 10 % de la mémoire libérée) ; ce qui n'a pas été rendu relève de Q-A3 (question 11 du §13). Le même appel du système a été mesuré sur la même machine par snmalloc, qui rend par `madvise(MADV_FREE_REUSABLE)` comme mimalloc (lu dans leurs deux sources : la couche Apple de snmalloc, `pal_apple`, snmalloc 0.7.6 ; la fonction `_mi_prim_decommit` de mimalloc 3.3.2) : 1 020 Mio sortis de l'empreinte dès la libération, résident inchangé, et **1 020 Mio de plus comptés reprenables** par macOS (colonne `Reclaimable` de `/usr/bin/footprint`) : 100 % de G, au-delà des 90 % de la règle. Lecture de l'architecte, écrite : ce que fait cet appel ne devrait pas dépendre de l'allocateur qui le fait, donc « réutilisable » devrait suffire, sans crate-frontière qui rende la mémoire « fermement » ; Q-A3 bis le vérifie sur mimalloc. Conséquence pour `memory.status` (§6.4) : sous macOS, la mesure qui compte est l'empreinte ; le résident ne montre rien de ce qui est rendu ainsi (snmalloc : 0 Mio de résident rendu pour 1 020 Mio d'empreinte rendue). |
 | `Q-7` plafond des index de conteneurs ? | `u32` pour un handle (4 milliards d'emplacements par pool) ; `usize` partout ailleurs, conversions vérifiées (`try_from`). |
 | `Q-8` durée de vie des données de frame partagées entre threads ? | Ni marque LIFO à la main, ni comptage de références. Une donnée de travail est une référence de l'arène de tâche : le compilateur refuse qu'elle survive à la tâche (§6.1, essai compilé). Le partage entre tâches d'une même étape n'est exprimable en Rust sûr que par une portée de l'ordonnanceur ; sinon, ce qui passe d'une tâche à une autre, ou d'un étage de la frame en vol à un autre, vit dans un `FrameBuffer<T>` possédé par son producteur ou par l'emplacement de frame. |
 | `Q-9` indices stables ou contiguïté pour la table par défaut ? | La contiguïté (`FastMap`) ; quand il faut des indices stables, `Pool<T>`. |
@@ -140,7 +140,7 @@ sur les bancs `cmp-*` à partir de P3 ; en P1 il se montre par les critères ci-
 ### 3.1 Les crates du socle
 
 ```text
-couche 0  t3dd_base         handles, identifiants, temps, erreurs        (std seul, aucune dépendance tierce)
+couche 0  t3dd_base         handles, identifiants, temps, erreurs        (std ; une seule dépendance tierce : quanta, Q-D1)
           t3dd_math         maths communes                                (glam, wide)
           t3dd_alloc        allocateur global, arènas, tampons, pools,    (base ; mimalloc, bumpalo, memory-stats ;
                             étiquettes, pression, retour au système        lecture de la machine : §6.3)
@@ -160,7 +160,7 @@ chiffrable ; le mainteneur les a acceptées (DEC-108, question 4 du §13) :
 
 | Crate demandée | Couche | Pourquoi une crate à part |
 |----------------|:---:|---------------------------|
-| `t3dd_collections` | 0 | le brief demande de placer « hachage, adressage par contenu, noms internés, conteneurs propres au moteur » (§3.8) ; ils ont des dépendances (hashbrown, crossbeam-queue) que `t3dd_base` ne doit pas porter : `t3dd_base` reste sans dépendance tierce, donc sa recompilation, qui touche tout le moteur (mesure « socle », `BLD-F1`), reste la plus courte possible |
+| `t3dd_collections` | 0 | le brief demande de placer « hachage, adressage par contenu, noms internés, conteneurs propres au moteur » (§3.8) ; ils ont des dépendances (hashbrown, crossbeam-queue) que `t3dd_base` ne doit pas porter : `t3dd_base` ne garde qu'une dépendance tierce, `quanta` (Q-D1, §3.3), donc sa recompilation, qui touche tout le moteur (mesure « socle », `BLD-F1`), reste la plus courte possible |
 | `t3dd_journal` | 0 | le journal du moteur dépend des anneaux de `t3dd_collections` ; le mettre dans `t3dd_base` créerait un cycle. Une crate à part permet aussi un lot à part (§14) |
 | `t3dd_module` | 1 | les modules vivent de la couche 1 (`scene`) à la couche 5 (`link`, à côté de la façade) et aucun ne peut dépendre de la façade ; le contrat qu'ils implémentent doit vivre plus bas, à la plus basse couche où vit un module, là où il peut nommer le monde, l'ordonnanceur, les commandes et les réglages qu'un module reçoit au démarrage |
 | `t3dd_project` | 5 (outil) | les commandes `project.module.*` servent un jeu hors du dépôt du moteur : leur logique (lecture de `cargo metadata`, génération, preuve de présence) ne doit entrer dans aucun hôte ; l'outil `t3dd` la lie (`commandes.md` §3.1) |
@@ -316,8 +316,13 @@ commande, ou d'un clic dans la fenêtre des modules (DEC-110). Il en va de même
 modules de la table tant que leur chantier n'est pas livré.
 ### 3.3 `t3dd_base` : handles, identifiants, temps, erreurs
 
-`t3dd_base` n'a **aucune dépendance**, ni du moteur ni tierce : la bibliothèque standard
-seule.
+`t3dd_base` n'a **aucune dépendance du moteur**, et **une seule dépendance tierce** :
+`quanta`, la source du temps monotone, retenue par la mesure (Q-D1, ci-dessous et §12). La
+demande du banc la plaçait là (« quelle source de temps sous `t3dd_base` ? ») ; jusqu'à la
+mesure, `t3dd_base` n'avait que la bibliothèque standard. Ce que cela coûte : `quanta` 0.13.0
+et ce qu'il tire sur la cible (`libc`, `portable-atomic` ; `raw-cpuid` sur x86, `windows-sys`
+sous Windows), compilés une fois ; ils ne changent jamais avec le code du moteur, donc
+n'ajoutent rien à une recompilation incrémentale ; la mesure « socle » de §12 le dira.
 
 - **Handle générationnel.** `RawHandle { index: u32, generation: NonZeroU32 }`, 8 octets,
   `Option<RawHandle>` aussi (niche). Un emplacement dont la génération atteindrait
@@ -338,7 +343,7 @@ seule.
   script, `commandes.md` §3.8.3), donc rejouer depuis le même document redonne les mêmes
   identifiants. La graine de la session est fixée par le réglage `id.session_seed` ; à
   défaut, **la façade** la tire de l'entropie du système au démarrage (`getrandom` est une
-  dépendance de `t3dd_engine`, jamais de `t3dd_base`, qui reste sans aucune dépendance).
+  dépendance de `t3dd_engine`, jamais de `t3dd_base`, qui n'a que `quanta`).
   **Forme textuelle** (tour d'accord final, point 13) : 16 chiffres hexadécimaux minuscules,
   un tiret, 16 chiffres (`<part de session>-<rang>`, par exemple
   `3f2a9c0d81e4b7a2-0000000000000017`), stable d'une version à l'autre, lue et écrite sans
@@ -362,8 +367,19 @@ seule.
   `commandes.md` `1a9ad54` : `t3dd_command` le nomme sans dépendre de `t3dd_frame`) ; son sens
   et son allocation restent à `frame.md`. Aucun temps n'est accumulé en flottant : un rejeu à pas fixe reste exact
   (EX-11 de `core-boucle-de-frame`). L'horloge monotone, `MonotonicClock::now()`, lit
-  `std::time::Instant`, sauf si `quanta` est au moins deux fois moins cher par appel, monotone
-  et sans thread de fond `[à mesurer : banc préparatoire prep-memoire, Q-D1]`.
+  **`quanta`** (`quanta::Instant::now()`, `default-features = false`), retenue par la règle de
+  Q-D1 (§12) : **1,29 ns** par appel (écart interquartile 0,05 ns) contre **17,28 ns** pour
+  `std::time::Instant` (0,14 ns), 13,4 fois moins cher, hors du bruit ; **aucune** lecture
+  inférieure à la précédente sur 10⁸ appels répartis sur 8 threads, pour l'une comme pour
+  l'autre ; **aucun thread de fond** (le processus compte 1 thread avant et après le premier
+  appel, dans les 10 processus) ; machine chargée pendant la mesure (§12), mais l'écart vaut
+  plus de 50 fois le seuil du bruit (16,0 ns pour 0,28 ns). Sur la machine de référence, `quanta` lit le compteur système du
+  processeur (registre `cntvct_el0`, lu dans sa source `src/clocks/counter.rs`), étalonné une
+  fois contre l'horloge du système ; sur une cible sans compteur, il retombe de lui-même sur
+  l'horloge du système. **L'étalonnage se fait au premier appel, une fois par processus** : au
+  moins 500 tours d'une microseconde, au plus 200 ms (constantes de `src/lib.rs`) ; la façade
+  fait donc ce premier appel à la première étape du démarrage (§3.7), jamais dans une frame,
+  et `bench/demarrage` en publie la durée.
   **L'heure du monde**, pour l'audit et les fichiers (`commandes.md`), est un autre type,
   `UtcTime(i64)` (nanosecondes depuis l'époque Unix, en temps universel), lue par
   `UtcClock::now()` (`std::time::SystemTime`), forme textuelle RFC 3339. Elle ne sert jamais
@@ -385,9 +401,38 @@ seule.
 
 ### 3.4 `t3dd_collections` : tables, noms, files, anneaux, petits conteneurs
 
-- **`FastMap<K, V>`, `FastSet<K>`** : hashbrown 0.17, hachage `foldhash` par défaut
-  (le plus rapide hors du bruit en recherche l'emporte ; à égalité, `foldhash`)
-  `[à mesurer : banc préparatoire prep-memoire, Q-F1]` ; acceptent une arène.
+- **`FastMap<K, V>`, `FastSet<K>`** : hashbrown 0.17, hachage **`rustc-hash`**
+  (`FxBuildHasher`, version 2.1.3) par défaut, retenu par la règle de Q-F1 (§12) : le plus
+  rapide hors du bruit en recherche. Face à `foldhash` (le hachage par défaut de hashbrown), il
+  est plus rapide hors du bruit sur 5 des 8 recherches mesurées (clés de 32 octets, réussies et
+  ratées, à 1 024 et à 1 048 576 clés : 1,30 à 1,75 fois ; clés `u64` ratées à 1 024 : 1,55
+  fois), dans le bruit sur les 3 autres, jamais plus lent ; les deux battent la table de la
+  bibliothèque standard (SipHash) de 1,7 à 6,9 fois. Machine chargée (§12), un seul thread.
+  Acceptent une arène.
+- **`SeededMap<K, V>`, `SeededSet<K>`** : la même table avec une graine, pour les seules tables
+  dont les clés viennent **de l'extérieur du processus** (textes d'une requête MCP ou UTCP, noms
+  lus dans un fichier de projet ou de scène, et la table d'internement des noms). `rustc-hash`
+  n'a pas de graine : des clés choisies pour se heurter peuvent ralentir une table jusqu'à la
+  rendre linéaire. **Ce qu'une graine protège, et ce qu'elle ne protège pas.** `foldhash` se dit
+  lui-même « minimalement résistant » et écrit qu'il « ne prétend pas résister à un attaquant
+  interactif » (README de `foldhash` 0.2.0, « HashDoS resistance ») ; et par hashbrown
+  (`default-hasher`, sans l'option `std` de `foldhash`) sa graine ne vient que des adresses du
+  processus (`foldhash` 0.2.0, `src/seed.rs`, `generate_global_seed`). D'où deux degrés :
+  - `SeededHash` : `foldhash` (`fast::SeedableRandomState::with_seed`, `SharedSeed::from_u64`)
+    avec une graine **tirée de l'entropie du système** par la façade au démarrage (`getrandom`,
+    déjà dépendance de `t3dd_engine`, §3.3) et passée à `t3dd_collections` ; pour les fichiers
+    et les requêtes d'outils locaux ;
+  - **SipHash** de la bibliothèque standard (`std::collections::hash_map::RandomState`, graine
+    tirée du système à chaque table) pour une table exposée à un attaquant qui peut essayer
+    et mesurer : les requêtes reçues du réseau quand `link` écoute au-delà de la machine
+    (`commandes.md`). Son coût est mesuré : 1,7 à 6,9 fois celui des deux autres (Q-F1, §12) ;
+    ces tables sont hors de toute frame.
+  Le coût de `foldhash` avec une graine explicite n'est pas mesuré à part : seule la source de
+  la graine change, le calcul est celui que Q-F1 a mesuré ; c'est une supposition, dite. La
+  graine s'installe une fois, à l'étape 1 du démarrage (`install_hash_seed`, §3.7, §4), avant
+  tout `declare` ; aucune table à graine n'est créée avant dans cet ordre. DEC-102 : chacune sert là où elle est la meilleure — la plus rapide partout
+  où le moteur choisit ses clés (handles, `NameId`, identifiants), une graine là où un autre les
+  choisit. `foldhash` est déjà tiré par hashbrown (option `default-hasher`) : aucun paquet de plus.
 - **Noms internés.** `NameId(u32)`. Le texte d'un nom se lit **sans verrou** : un tableau en
   ajout seul (`boxcar`, sans `unsafe` de notre côté), dans une table de processus. L'internement
   (texte → identifiant) passe par une table fragmentée sous verrou lecteur-écrivain : il ne
@@ -471,10 +516,24 @@ https://quillcpp.readthedocs.io/en/latest/index.html ; lus le 2026-11-17). Le th
   workers qui écrivent dans la même frame, c'est un point de dispute sur le chemin chaud.
   L'anneau par thread n'en a aucun ; il coûte une donnée locale au thread et une fusion par
   instant à la lecture. Le banc préparatoire `prep-memoire`, partie G (pure bibliothèque :
-  `rtrb` face à `crossbeam-queue`), le confirme
-  `[à mesurer : banc préparatoire prep-memoire, Q-G1]` : la file unique ne serait retenue
-  que si elle était **à 10 % près** de l'anneau par thread, par écriture, à 8 et 12
-  écrivains simultanés (elle est plus simple).
+  `rtrb` face à `crossbeam-queue`), a été mesuré (Q-G1, §12) : la file unique n'aurait été
+  retenue que si elle était à 10 % près de l'anneau par thread, par écriture, à 8 et 12
+  écrivains simultanés. **Verdict : dans le bruit au sens de DEC-103** (seuils du bruit de 926
+  et 662 ns : la file partagée disperse énormément, écarts interquartiles de 463 et 331 ns,
+  sur une machine chargée) ; **repli de la règle : l'anneau par thread**. Le chiffre ne
+  tranche donc rien ; le repli, si. Pour information seulement, enregistrements de 128 octets,
+  écrivains à pleine vitesse : médianes de 43,8 ns par écriture pour l'anneau contre 458 ns
+  pour la file à 8 écrivains, 15,6 contre 378 ns à 12 (21 fenêtres d'une seconde), et les
+  quartiles ne se recouvrent pas (le premier quartile de la file, 237 et 201 ns, reste
+  au-dessus du troisième de l'anneau, 45,8 et 16,9 ns) ; au 99e centile d'une écriture seule,
+  0,33 contre 20,9 µs à 8, 0,29 contre 45,8 µs à 12. Mais les deux ne font pas le même
+  travail : l'anneau **perd** une part médiane de 16 % des enregistrements à 8 écrivains et de
+  53 % à 12 (des écrivains qui ne font qu'écrire dépassent un lecteur seul, qui lit 101 et
+  113 millions d'enregistrements par seconde), la file partagée 0,05 % et 0 %, parce que ses
+  écrivains, ralentis par la dispute, ne vont pas plus vite que son lecteur (7 et 8 millions
+  par seconde). Le rapport des médianes surestime donc l'avantage de l'anneau à charge égale.
+  Le journal le sait : un anneau plein perd l'enregistrement nouveau et compte la perte ; le
+  banc annoncé `bench/journal` mesurera les écritures à un débit que le lecteur suit (§12).
 - **Inscription d'un thread, sans plafond fixe** (DEC-105). L'ordonnanceur inscrit chaque
   worker et chaque thread dédié à sa création (`register_current_thread`, hors de toute
   frame) : son anneau est créé là, jamais pendant une frame. Un autre thread (outil, thread
@@ -734,7 +793,10 @@ aussi un travail du lot de service.
 
 **L'ordre de démarrage du moteur entier** (accords avec `reglages.md` et `ordonnanceur.md`) :
 
-1. `t3dd_alloc` lit **une fois** la page, la ligne de cache, la mémoire physique et la mémoire
+1. La façade lit l'horloge monotone une première fois (`MonotonicClock::start`, §4) : `quanta`
+   s'y étalonne, une seule fois pour tout le processus (§3.3), avant tout thread du moteur ; elle
+   tire aussi de l'entropie du système la graine des tables à graine (`install_hash_seed`, §3.4).
+   `t3dd_alloc` lit **une fois** la page, la ligne de cache, la mémoire physique et la mémoire
    que le processus a le droit d'utiliser (`read_machine_memory_facts`, §6.3) ; la mémoire
    permise et la pression sont ensuite relues à l'intervalle de la pression (§6.4) ; `t3dd_topology` lit la topologie avec elles
    (`read_topology(line, page)`). Des faits fournis au lieu d'être lus
@@ -1301,13 +1363,13 @@ lu le 2026-11-17) : la voie SIMD portable reste `wide` sur le canal stable (DEC-
 ## 4. API publique
 
 Esquisses. Les génériques des API publiques se limitent aux **conteneurs** (`Pool<T>`,
-`FrameBuffer<T>`, `RetainedVec<T>`, `FastMap<K, V>`, `BoundedQueue<T>`, `SpscRing<T>`,
+`FrameBuffer<T>`, `RetainedVec<T>`, `FastMap<K, V>`, `SeededMap<K, V>`, `BoundedQueue<T>`, `SpscRing<T>`,
 `SequencedRing<R>`, `InlineVec<T, N>`) et à l'allocation typée dans une arène : un conteneur
 est générique par nature ; ils sont petits et leur coût de compilation se lit dans la
 mesure « socle » (§12). C'est la justification que demande D14.
 
 ```rust
-// t3dd_base (std only)
+// t3dd_base (std, and quanta for the monotonic clock: Q-D1)
 pub struct RawHandle { /* index: u32, generation: NonZeroU32 */ }
 impl RawHandle { pub fn write_text(self, out: &mut [u8; 21]) -> usize; pub fn parse(text: &str) -> Result<Self, BaseError>; }
 #[macro_export] macro_rules! define_handle { ($vis:vis struct $name:ident;) => { /* newtype over RawHandle */ } }
@@ -1327,7 +1389,8 @@ pub struct FrameIndex(pub u64);  pub struct TickIndex(pub u64);
 pub struct TrackId(u16);                                               // meaning and allocation: frame.md
 pub struct UtcTime(pub i64);                                           // audit only, never for ordering, never in a frame
 pub struct UtcClock;  impl UtcClock { pub fn now() -> UtcTime; }
-pub struct MonotonicClock;  impl MonotonicClock { pub fn now(&self) -> Nanos; }
+pub struct MonotonicClock { origin: quanta::Instant }                  // private field: only `start` builds one, so calibration never lands in a first `now()`
+impl MonotonicClock { pub fn start() -> Self; pub fn now(&self) -> Nanos; }   // reads quanta's counter; `start` calibrates once, at the facade's first step; Nanos since `origin`
 pub struct ErrorCode(&'static str);                                    // snake_case, domain-prefixed
 #[macro_export] macro_rules! error_code { ($name:ident = $text:literal) => { /* static ErrorCode */ } }
 pub struct EncodedArgs { /* fixed-size buffer + one type tag per value; formatting lives here too */ }
@@ -1385,10 +1448,11 @@ impl<T> FrameBuffer<T> {
     pub fn release_capacity(&mut self, keep: usize) -> usize;         // called by a module's `trim` step only
 }
 pub type RetainedVec<T> = FrameBuffer<T>;                              // same contract, durable owner
-pub struct Pool<T> { /* fixed-size blocks of slots; a small table of blocks that only grows */ }
-pub struct PoolLimits { pub slots_per_block: u32, pub initial_blocks: u32, pub max_blocks: u32, pub overflow: PoolOverflow }   // from the owner's settings
+pub struct Pool<T> { /* Blocks: fixed-size blocks of slots, a small table of blocks that only grows; Flat: one array, capacity fixed at creation */ }
+pub struct PoolLimits { pub layout: PoolLayout, pub slots_per_block: u32, pub initial_blocks: u32, pub max_blocks: u32, pub overflow: PoolOverflow }   // from the owner's settings
+pub enum PoolLayout { Blocks, Flat }                                   // Flat: capacity = initial_blocks × slots_per_block, reserved at creation, Refuse only (Q-C2)
 impl<T> Pool<T> {
-    pub fn new(account: MemoryAccount, limits: PoolLimits) -> Self;
+    pub fn new(account: MemoryAccount, limits: PoolLimits) -> Result<Self, PoolLimitsError>;   // Flat with GrowAndReport: `memory.pool_layout_needs_refuse`, never corrected silently
     pub fn set_limits(&mut self, max_blocks: u32, overflow: PoolOverflow);   // at `settings_changed`; never shrinks below live blocks
     pub fn insert(&mut self, value: T) -> Result<RawHandle, PoolFull>;
     pub fn get(&self, handle: RawHandle) -> Option<&T>;
@@ -1400,11 +1464,11 @@ impl<T> Pool<T> {
 pub enum PoolOverflow { Refuse, GrowAndReport }                        // Refuse: never grows after creation; GrowAndReport: grows up to max_blocks
 pub struct CacheAligned<T>(pub T);                                     // #[repr(align(128))]
 pub enum MemoryPressure { Normal, Warning, Critical }
-pub enum TrimScope { Arenas, Pools, Buffers, All }
+pub enum TrimScope { Arenas, Pools, Buffers, All, Allocator }          // Allocator: only if question 11 keeps a requested purge; else refused (`memory.release_unavailable`)
 pub fn pressure() -> MemoryPressure;                                   // one relaxed atomic load: simulated if set, else read
 pub fn simulate_pressure(level: Option<MemoryPressure>);              // the single override; both commands of §9 land here
 pub fn trim_requested_epoch() -> u64;                                  // read once per stage by each worker
-pub struct MemoryStatus { /* resident, allocator report, per tag, arenas, pools; footprint: unavailable */ }
+pub struct MemoryStatus { /* resident, allocator report, per tag, arenas, pools; footprint: unavailable (§6.4) */ }
 pub struct MachineMemoryFacts {
     pub page_bytes: u32, pub cache_line_bytes: u32, pub total_bytes: u64, pub allowed_bytes: u64,
     pub how_read: FactOrigins,                                          // read, fallback (and why) or given, per fact
@@ -1414,7 +1478,10 @@ pub fn read_memory_allowance() -> u64;                                // re-read
 #[cfg(feature = "counting")] pub mod counting { /* install_counting_allocator!, AllocationWindow */ }
 
 // t3dd_collections
-pub type FastMap<K, V> = hashbrown::HashMap<K, V, FastHash>;
+pub type FastMap<K, V> = hashbrown::HashMap<K, V, FastHash>;           // FastHash = rustc_hash::FxBuildHasher (Q-F1)
+pub type SeededMap<K, V> = hashbrown::HashMap<K, V, SeededHash>;       // SeededHash = foldhash with an explicit seed: keys chosen outside the process
+pub fn install_hash_seed(seed: u64);                                   // once, by the facade at start, from system entropy (getrandom)
+// tables facing an attacker on the network: std's SipHash RandomState (§3.4)
 pub struct NameId(u32);
 pub fn intern(text: &str) -> Result<NameId, NameError>;                // never in a frame
 pub fn name_text(id: NameId) -> &'static str;                         // lock-free read
@@ -1608,7 +1675,7 @@ n'est pas une valeur de comportement, c'est une donnée de son contenu.
 
 | Forme | Grandir | Rendre au système | Lire |
 |-------|---------|-------------------|------|
-| à plat (`Vec` unique) | réallouer et **déplacer tous les objets** : un pic au milieu d'une frame (D15) | impossible par morceau | un accès |
+| à plat (`Vec` unique ; **choix par pool**, `Refuse` seulement, depuis Q-C2) | réallouer et **déplacer tous les objets** : un pic au milieu d'une frame (D15), d'où la capacité fixée à la création | impossible par morceau | un accès |
 | **par blocs (retenue)** | **une allocation d'un bloc**, aucun déplacement | un bloc entièrement libre se rend ; les générations de ses emplacements sont gardées à part (4 octets par emplacement), pour qu'aucun handle périmé ne redevienne valide | un accès de plus (la table des blocs, petite, reste dans le cache) |
 
 Les deux politiques, une fois le pool plein :
@@ -1620,13 +1687,50 @@ Les deux politiques, une fois le pool plein :
 
 Le défaut est un réglage par module (`memory.pool.default_overflow`).
 
-Ce que l'indirection coûte en lecture et en parcours, face à la forme à plat, se mesure
-`[à mesurer : banc préparatoire prep-memoire, Q-C1 et Q-C2]` : les blocs restent si leur
-lecture et leur parcours sont **à 10 % près** de la forme à plat ; au-delà, la forme à plat
-devient un choix par pool, avec `Refuse` et une capacité réservée au chargement (aucune
-croissance possible pendant le jeu). Le pool s'écrit chez nous en Rust sûr, ou enveloppe
-`slotmap`, selon la même partie du banc — chez nous si le témoin sûr est à 10 % près de
-`slotmap`.
+**Ce que la mesure a tranché** (`prep-memoire` partie C, §12 « Résultats de `prep-memoire` » ;
+machine chargée ; éléments de 16, 64 et 256 octets, pools de 1 024, 65 536 et 1 048 576
+emplacements).
+
+- **Q-C2, blocs ou à plat.** Les blocs coûtent à la lecture quand le pool tient dans le cache :
+  à 1 024 emplacements, une lecture par handle valide prend 33 à 41 % de plus que la forme à
+  plat (1,21 contre 0,86 ns à 16 octets ; 2,01 contre 1,51 ns à 256), et le parcours 12 à 65 %
+  de plus, hors du bruit ; au-delà du cache (65 536 et 1 048 576), la lecture est dans le
+  bruit, et le parcours aussi sauf trois cas hors du bruit : 55 % plus lent à 16 octets et
+  1 048 576 emplacements, 7 et 5 % à 65 536 emplacements (16 et 64 octets, sous 10 %). En
+  échange, **la pire insertion qui fait grandir** reste de l'ordre de la dizaine de
+  microsecondes par blocs (9,5 à 11,0 µs pour 1 048 576 emplacements, selon la taille des
+  objets) quand la forme à plat déplace tout : **0,44 ms, 1,12 ms et 3,24 ms** (16, 64 et 256
+  octets ; à 64 octets l'écart est dans le bruit, la forme à plat dispersant de 1,6 ms).
+  Les blocs ne sont donc pas à 10 % près de la forme à plat : **la règle donne les deux**. Les
+  blocs restent la forme par défaut (seuls à grandir sans pic, D15, et à rendre un bloc), et
+  **la forme à plat devient un choix par pool** (`PoolLayout::Flat`, réglage
+  `memory.pool.layout`, §9), seulement avec `Refuse` et une capacité réservée au chargement :
+  aucune croissance possible pendant le jeu. Elle sert un pool petit et chaud dont le
+  propriétaire connaît la taille. **Une forme à plat demandée avec `GrowAndReport`** (le défaut
+  de `memory.pool.default_overflow`) n'est jamais corrigée en silence (REG-14) : `Pool::new`
+  la refuse avec le code `memory.pool_layout_needs_refuse`, qui nomme le pool, les deux
+  réglages et la valeur à poser (`refuse`), et l'écriture de `memory.pool.layout = flat` pour un
+  pool dont le débordement effectif est `grow_and_report` est refusée par le registre avec le
+  même message (combinaison invalide détectée et expliquée, REG-6). Une seule taille de bloc a été mesurée (64 Kio) : le facteur
+  de `memory.pool.default_block_bytes` reste à mesurer.
+- **Q-C1, chez nous ou `slotmap`.** Face à `SlotMap`, le témoin à plat écrit en Rust sûr lit
+  aussi vite partout, sauf sur trois cas où il est **33 à 34 % plus lent**, hors du bruit (64 et
+  256 octets à 1 048 576 emplacements : 14,85 contre 11,06 ns et 15,88 contre 11,95 ns ; 256
+  octets à 1 024 : 1,51 contre 1,12 ns, un petit pool). Par un **handle périmé** dont
+  l'emplacement a resservi, `SlotMap` répond plus vite, hors du bruit, dans 8 cas sur 9, de 1,2
+  à 2,1 fois (64 octets à 65 536 emplacements : 0,73 contre 1,49 ns ; 256 octets à 1 048 576 :
+  4,75 contre 8,15 ns) ; par un handle périmé sur un emplacement libre, le témoin est plus
+  rapide à 1 024 emplacements et dans le bruit ailleurs. Le témoin **parcourt 1,2 à 7,7 fois
+  plus vite** partout. Face à `DenseSlotMap`, il lit aussi vite par un handle valide (plus vite
+  à 16 octets et 1 048 576), moins vite par un handle périmé, parcourt jusqu'à 3,7 fois moins
+  vite, et `DenseSlotMap` retire 2 à 9 fois moins vite. Le témoin n'est
+  donc pas « à 10 % près de `slotmap` en lecture et en parcours » : **la lettre de la règle met
+  `slotmap` dessous**. Ce que cela veut dire ici : `slotmap` n'a pas de blocs, il ne peut porter
+  que la forme à plat. **En attendant la réponse à la question 12 du §13**, ce design applique
+  la lettre : la forme à plat enveloppe `SlotMap` (la variante qui ressemble au témoin et qui
+  retire vite), derrière nos handles ; la forme par blocs reste écrite chez nous en Rust sûr,
+  puisqu'aucune bibliothèque mesurée ne l'offre (DEC-102 : ce qui manque s'écrit chez nous).
+  La question 12 propose de garder aussi chez nous la forme à plat, qui parcourt bien plus vite.
 
 ### 6.3 La machine : ce qui se lit, ce qui se fixe à la compilation (DEC-105)
 
@@ -1705,8 +1809,14 @@ threads, ni message aux abonnés).
     récent (`WorkerArena::end_stage`) ;
   - les **`FrameBuffer`** des emplacements de frame appartiennent à `frame.md`, qui les
     traite à son étape `trim`.
-  L'allocateur global rend ensuite au système ce qui est libre, après son délai de purge
-  (1 s par défaut dans mimalloc 3, lu dans `options.c` de la version embarquée). Les
+  Ce qui est ainsi libéré retourne à l'allocateur global. **Qu'il le rende au système n'est
+  pas acquis** : mesuré (`prep-memoire` A5, §12), mimalloc 3 n'a rendu **rien** d'un Gio
+  libéré, ni à son délai de purge (1 s par défaut, `options.c` de la version embarquée), ni
+  5 s après, que le processus dorme ou qu'il alloue toutes les millisecondes (20 processus sur
+  20). Le source de la version embarquée le dit : une purge n'est tentée qu'à la libération
+  d'une page entière, une fois le délai passé (`_mi_arenas_collect`, appelé seulement depuis
+  `page.c` et `theap.c`) ; un programme qui ne libère plus de page ne rend rien. Que faire :
+  question 11 du §13. Les
   `trim` des modules passent dans le nœud exclusif de S5, module après module (§3.7) ; ce
   qu'un module garde **dans le monde** est vidé par `World::trim` (`ecs.md`), dans les nœuds
   parallèles de S5, un par magasin.
@@ -1772,9 +1882,17 @@ threads, ni message aux abonnés).
   sans crate-frontière :
   - la **mémoire résidente** du processus (`memory-stats`, qui lit `resident_size`) ;
   - le **rapport de l'allocateur global** (`MiMalloc::stats_json`, option `extended`,
-    version 3 : interface sûre, qui alloue, donc seulement dans une commande) ; quels
-    champs il remplit dans un build sans statistiques de mimalloc
-    `[à mesurer : banc préparatoire prep-memoire, charge A5 ; information, aucun choix]` ;
+    version 3 : interface sûre, qui alloue, donc seulement dans une commande). **Relevé**
+    (`prep-memoire` A5, build sans statistiques détaillées de mimalloc) : il remplit la
+    mémoire réservée et engagée, les purges (appels et octets), les appels au système, les
+    pages et les arènes, les threads et les tas, et un bloc `process` (résident, engagé, temps
+    écoulé, temps utilisateur et système, défauts de page) ; il laisse à zéro ce qui demande
+    les statistiques détaillées (`malloc_requested`, `malloc_normal`, les classes de taille
+    `malloc_bins`). Son compteur `purged` dit ce que mimalloc a demandé au système, pas ce
+    que l'empreinte a perdu : à la fin des processus de A5, il comptait 255 purges et
+    1 017 Mio alors que l'empreinte relevée à 5 s n'avait pas bougé, et le même rapport, lu
+    à 5 108 ms, gardait 1 033 Mio engagés (`committed`) et 1 083 Mo engagés au processus
+    (`process.commit_current`) : **non expliqué** ;
   - les totaux **par étiquette**, les arènes, les pools ;
   - l'**empreinte** (la grandeur du Moniteur d'activité) : **non disponible**, et la
     réponse le dit avec sa raison. La lire demande `task_info` du noyau (un appel C, donc une
@@ -1782,12 +1900,31 @@ threads, ni message aux abonnés).
     résident quand la mémoire est rendue en « réutilisable » (CL-3). Ce qui lèverait la
     limite : la crate-frontière des appels au système de macOS, si `ordonnanceur.md` en
     demande une (la lecture s'y ajouterait par amendement), ou une bibliothèque sûre sans
-    `bindgen`. Le banc `prep-memoire` A5 dit combien l'écart pèse.
+    `bindgen`. **Ce que l'écart pèse, mesuré** (`prep-memoire` A5) : tout ce qui est rendu.
+    Une mémoire rendue en « réutilisable » quitte l'empreinte et reste résidente : snmalloc a
+    rendu 1 020 Mio d'empreinte et 0 Mio de résident. Le résident ne montre donc jamais ce
+    que l'allocateur rend sous macOS. Le test du vidage (§12) lit l'empreinte par la commande
+    du système `/usr/bin/footprint`, comme le banc, sans `unsafe` ; `memory.status`, lui, la
+    dit non disponible jusqu'à la réponse à la question 11.
   Ce qu'aucune étiquette ne couvre s'écrit « non étiqueté » (résident moins étiqueté).
-- **Forcer l'allocateur global** à rendre tout de suite (`mi_collect`) demanderait un appel
-  à une fonction C, donc une crate-frontière. Ce design n'en demande pas : la question ne se
-  pose que si mimalloc 3 ne rend pas assez dans son délai de purge
-  `[à mesurer : banc préparatoire prep-memoire, Q-A3]` (§13).
+- **Forcer l'allocateur global** à rendre tout de suite. La règle de Q-A3 voulait 90 % rendus
+  dans le délai de purge ; mimalloc 3 en a rendu **0 %** à 1 s comme à 1,5 s (§12) : la
+  question remonte au mainteneur (question 11 du §13). **Recherche faite** (DEC-083,
+  2026-11-18 ; sources de la version embarquée lues dans le registre local, `libmimalloc-sys`
+  0.1.49 et `mimalloc` 0.1.52). Quatre voies, de la plus sûre à la moins sûre :
+
+  | Voie | Ce qu'elle fait | Sans `unsafe` chez nous ? | Ce qui manque pour la prendre |
+  |------|-----------------|:---:|-------------------------------|
+  | **délai de purge à zéro** (`purge_delay = 0`, option documentée de mimalloc : https://microsoft.github.io/mimalloc/environment.html) | mimalloc purge à chaque libération d'une page au lieu d'attendre (« purge directly », `mi_arena_schedule_purge` dans `arena.c`) | **oui**, si la variable `MIMALLOC_PURGE_DELAY=0` est posée **avant** le lancement du processus : mimalloc lit ses options au chargement (`_mi_options_init`, appelé par `init.c`) ; le moteur ne peut pas la poser lui-même (`std::env::set_var` est `unsafe` en édition 2024, et arriverait trop tard) ; pas de défaut changeable à la compilation (dans `options.c`, la valeur 1 000 est écrite telle quelle, sans macro `MI_DEFAULT_…`, et le script de build de `libmimalloc-sys` ne transmet pas de définition) ; `mi_option_set` existe, mais seulement dans un bloc `extern "C"` de `libmimalloc-sys` (`src/extended.rs`), donc `unsafe`, et la crate `mimalloc` ne l'offre pas. Qui la pose : l'outil `t3dd` qui lance le jeu et l'éditeur ; dans un jeu livré pour macOS, la clé `LSEnvironment` de l'`Info.plist` (documentation d'Apple archivée : seulement pour une application lancée par les services de lancement, https://developer.apple.com/library/watchos/documentation/General/Reference/InfoPlistKeyReference/Articles/LaunchServicesKeys.html ; `[à vérifier]` sur macOS 27) ; à défaut, le programme se relance lui-même avec la variable (`std::process::Command::env`, sûr ; un lancement de plus, 2,65 ms mesurés par A6) | son **coût** : rendre à chaque page libérée est ce que snmalloc paie sur A3 (2,3 à 2,8 fois plus lent sur un tampon de 64 Mio) ; probable pour mimalloc, **non mesuré** ; et elle vaut tout le temps, pas seulement au moment choisi |
+  | **coup de pouce** | le service mémoire prend puis rend un grand bloc une fois le délai passé, pour qu'une page se libère et que la purge parte | **oui**, sans dépendance | repose sur un fonctionnement interne de mimalloc (§6.4 plus haut), qu'une version suivante peut changer ; **non mesuré** |
+  | **`mi_collect(true)` par une crate-frontière à nous** | demande à mimalloc de tout rendre, au moment choisi ; la voie que donnent sa documentation et son mainteneur (https://github.com/microsoft/mimalloc/issues/351) | non : un appel C, sans argument pointeur ni précondition, dans une crate-frontière d'une ligne | n'est admise (DEC-083) que si les deux voies sûres échouent à la mesure ; ce que l'appel rend sous macOS n'est **pas mesuré** |
+  | **`brk_alloc`** 0.13.0 (`collect()`, une fonction sûre qui appelle `mi_collect(true)` ; https://docs.rs/brk_alloc/latest/src/brk_alloc/lib.rs.html) | la même chose, l'`unsafe` restant dans la bibliothèque | oui | **à vérifier** : licence lue sur docs.rs seulement (MIT), chaîne et options de `mimalloc` qu'elle active non contrôlées, absente du registre local, `cargo deny` non passé ; publiée le 2026-10-30, petite, peu employée, liée à un autre projet : la règle 07 veut une bibliothèque éprouvée, elle ne l'est pas |
+
+  **En attendant la réponse, rien n'est forcé** : aucune dépendance ni crate-frontière de
+  plus, et la limite est dite par `memory.status`. Ce que chaque voie demanderait à la surface
+  de commande et aux réglages est déclaré dès maintenant, sous condition (§9) : la portée
+  `allocator` de `memory.trim`, `memory.release.on`, `memory.allocator.purge_delay_ms`,
+  `memory.release.nudge_bytes` et `memory.release.nudge_delay_ms`.
 
 ### 6.5 Des compteurs par étiquette, livrés, sans coût sur le chemin chaud
 
@@ -1814,7 +1951,7 @@ l'attribution par bloc suffit (§11).
 | Chemin | Allocations du tas global par frame, régime établi | Opérations sur les compteurs par frame |
 |--------|:---:|:---:|
 | systèmes chauds, données de tâche, écriture du journal, pools dans leur capacité | 0 | 0 |
-| service : pression et mémoire permise | aucune dans le graphe de frame ; la lecture par `sysctl` (et, sous Linux et Windows, par `sysinfo` ou `std::fs`) alloue quelques octets par lecture, une fois par intervalle, sur le thread de service (§12 : mesurée et publiée sur macOS) | 0 |
+| service : pression et mémoire permise | aucune dans le graphe de frame ; la lecture par `sysctl` (et, sous Linux et Windows, par `sysinfo` ou `std::fs`) alloue, une fois par intervalle, sur le thread de service. **Mesuré sur macOS** (`prep-memoire` Q-D2, §12) : 4 allocations et 1 réallocation par lecture, 29 à 37 octets selon le compteur, pour 1,66 µs | 0 |
 | service : vidage du journal | 0 (historique borné, alloué au démarrage) | 0 |
 | commande `memory.trim` | hors frame, au point de service | quelques-unes par bloc rendu |
 
@@ -1840,7 +1977,7 @@ processus que 0,1 fois par seconde (la lecture de la pression, §6.4) (D16).
 | D11 | non | Sans objet : pas d'éditeur en P1. | — |
 | D12 | oui | `WorldPosition` en `f64` et `relative_to` pour le rendu relatif à la caméra ; `StableId` unique entre machines ; handles sur 64 bits prêts à être transposés par la réplication. | tests d'exactitude de `relative_to` loin de l'origine ; `prep-maths` M9 |
 | D13 | oui | Aucune I/O dans une frame : le fichier du journal s'écrit dans une tâche de service ; la lecture de la pression aussi. | test : le service du journal n'est jamais une tâche du graphe de frame ; revue |
-| D14 | oui | Quatre petites crates de plus (dont un outil) plutôt qu'un socle gros ; `t3dd_base` sans aucune dépendance ; génériques limités aux conteneurs ; la façade ne dépend d'aucun module ; les maths enveloppées n'exposent que ce qui sert. | mesure « socle » publiée ; `crate-graph` (socle → module refusé) |
+| D14 | oui | Quatre petites crates de plus (dont un outil) plutôt qu'un socle gros ; `t3dd_base` sans dépendance du moteur et avec une seule dépendance tierce (`quanta`, Q-D1) ; génériques limités aux conteneurs ; la façade ne dépend d'aucun module ; les maths enveloppées n'exposent que ce qui sert. | mesure « socle » publiée ; `crate-graph` (socle → module refusé) |
 | D15 | oui | Aucune attente bloquante ni appel au système dans une frame depuis ce socle ; le vidage des caches et l'allumage d'un module passent au point de service ; un pool grandit d'un bloc, sans déplacer ses objets (§6.2). | C-2 ; revue ; `bench/alloc-frame` publie la régularité des frames avec un `memory.trim` par seconde |
 | D16 | oui | Rien ne bouge quand rien ne change (§6.6) ; un module éteint ne coûte rien : aucun système, aucune mémoire. | test « module éteint » (§12) ; C-5 (`frame.md`) |
 
@@ -1850,19 +1987,19 @@ Défauts locaux relevés par les specs :
 |----------------|-------------------|--------------|
 | `MEM-F1` allocateur général par défaut, frame hors rendu comprise | durée de vie exprimée par le type, partout (§6.1) | C-2 |
 | `MEM-F2` le sort d'un tableau dépend de l'opération | une seule opération pour vider, qui garde la capacité (§6.2) | test : aucune opération publique des conteneurs gardés ne libère, sauf `release_capacity` |
-| `MEM-F3` libération croisée en rafale sous verrou de classe | allocateur global mimalloc (libération distante par listes de page) ; les arènas ne libèrent pas objet par objet | `prep-memoire` A2 |
-| `MEM-F4` plusieurs générations d'allocateur, choix par option de build | un seul allocateur global, version fixée par la mesure (Q-A2), aucun repli silencieux ; celle qui tourne se lit par `memory.status` | `prep-memoire` A1, A2 ; commande |
+| `MEM-F3` libération croisée en rafale sous verrou de classe | allocateur global mimalloc (libération distante par listes de page) ; les arènas ne libèrent pas objet par objet | `prep-memoire` A2 : correcte ; vitesse dans le bruit sur la machine chargée (§12), à relire sur machine calme |
+| `MEM-F4` plusieurs générations d'allocateur, choix par option de build | un seul allocateur global, version fixée par le **repli** de la règle de Q-A2, A2 étant illisible sur la machine chargée : **la 3** (§12 ; question 10 du §13), aucun repli silencieux à l'exécution ; celle qui tourne se lit par `memory.status` | `prep-memoire` A1, A2 ; commande |
 | `MEM-F5` suivi par étiquette hors finale, coûteux | §6.5 | test « zéro opération de comptage par frame » ; présent dans le build livré |
 | `MEM-F6` pile mémoire sans protection hors portée | la durée de vie est vérifiée par le compilateur (§6.1, essai compilé) | un test de compilation qui doit échouer (référence qui survit à la tâche) |
 | `MEM-F7` allocation en ligne massive sans budget | `InlineVec<T, N>` seulement là où N est une borne du domaine, jamais pour « éviter une allocation » ; revue | revue de conformité |
-| `MEM-F8` ensemble par défaut à chaînage | `FastMap` : adressage ouvert | `prep-memoire` F |
+| `MEM-F8` ensemble par défaut à chaînage | `FastMap` : adressage ouvert, hachage `rustc-hash` (Q-F1) | `prep-memoire` F : 1,7 à 6,9 fois la table de la bibliothèque standard (§12) |
 | `MEM-F9` noms internés sous verrous, créés à la volée | internement hors frame, lecture sans verrou (§3.4) | test C-2 : aucun internement dans la fenêtre |
 | `MEM-F10` index de 32 bits signés | `u32` pour les handles, `usize` ailleurs, conversions vérifiées | revue |
-| `MEM-F11` grandes allocations sans cache sur Mac | les données de frame ne demandent plus rien au tas en régime établi (§6.2) ; l'allocateur global garde ses segments | `bench/alloc-frame`, `prep-memoire` A3 |
+| `MEM-F11` grandes allocations sans cache sur Mac | les données de frame ne demandent plus rien au tas en régime établi (§6.2) ; l'allocateur global garde ses segments | `bench/alloc-frame` ; `prep-memoire` A3 et B : bumpalo **0** allocation du tas global par frame une fois chaude, à toutes les charges de B (§12) ; A3 autour du seuil de 128 Kio, mimalloc 3 dans le bruit face au système (5,3 contre 7,6 µs par cycle à 8 threads) |
 | `MEM-F12` un nœud par message dans les files | `BoundedQueue` à tableau fixe | test : 10⁶ messages, zéro allocation |
-| `MEM-F13` table à chaînage, surcoût par élément | `FastMap` | `prep-memoire` F |
+| `MEM-F13` table à chaînage, surcoût par élément | `FastMap` | `prep-memoire` F (§12) |
 | `MEM-F14` pression lue mais inexploitée | §6.4 | test : pression simulée par `memory.pressure.simulate`, étape `trim` de chaque module en marche appelée |
-| `BLD-F1` en-têtes publics larges : un changement du socle recompile presque tout | `t3dd_base` sans aucune dépendance, API stable et sans générique lourd ; dépendances publiques déclarées et contrôlées (`public-deps`) ; la mesure « socle » est léguée à ce design | mesure « socle » de `dev.build_time.measure` (§12), publiée au rapport de P1 ; aucun seuil promis avant cette mesure, le rapport en propose un au mainteneur (DEC-111) |
+| `BLD-F1` en-têtes publics larges : un changement du socle recompile presque tout | `t3dd_base` sans dépendance du moteur, une seule dépendance tierce (`quanta`, Q-D1), API stable et sans générique lourd ; dépendances publiques déclarées et contrôlées (`public-deps`) ; la mesure « socle » est léguée à ce design | mesure « socle » de `dev.build_time.measure` (§12), publiée au rapport de P1 ; aucun seuil promis avant cette mesure, le rapport en propose un au mainteneur (DEC-111) |
 | `BLD-F2` génération de code de réflexion, étape séparée et bloquante | aucune étape avant compilation : la réflexion par macros dérivées (`ecs.md`) ; la liste des modules générée par une commande, versionnée, jamais pendant le build (EX-7) | `crate-graph` : aucun script de build sans justification ; `project.module.check` |
 | `BLD-F4` cycles tolérés | aucun, y compris entre modules (`requires` sans cycle) | `crate-graph` |
 | `BLD-F9` règles de build en code | métadonnées de module en données, lues sans rien exécuter | `project.module.check` |
@@ -1900,10 +2037,13 @@ Recherches du 2026-11-17.
 
 | Technique récente | Source et date | Gain attendu ici | Retenue ? | Mesure qui le justifie ou banc qui le montrera |
 |-------------------|----------------|------------------|:---:|---------------------------------------------------|
-| mimalloc version 3 (défaut de la crate `mimalloc` 0.1.52 ; 3.3.2 embarquée ; amont en 3.5 et plus en 2026) | https://raw.githubusercontent.com/microsoft/mimalloc/main/readme.md ; version lue dans `libmimalloc-sys` 0.1.49 | moins de mémoire gardée, purge différée | oui, si la mesure ne préfère pas la 2 | `prep-memoire` Q-A2 |
-| allocateur « xzone » du système (isolation par type, étiquettes mémoire matérielles sur les puces qui en ont) | https://cs.iossec.tech/libmalloc/latest/source/doc/xzone_malloc.md | sécurité ; vitesse inconnue ; pas d'étiquetage matériel sur le M2 | non comme défaut ; mesuré comme « allocateur du système » | `prep-memoire` Q-A1 |
-| arènes à portées vérifiées par le compilateur (`bump-scope` 2.4) | https://docs.rs/bump-scope/latest/bump_scope/ | marques sûres | non : la portée vient déjà de l'emprunt de l'étape (§6.1) ; mesurée comme témoin | `prep-memoire` partie B |
-| formatage différé du journal (`defmt`, Quill) ; un anneau par thread écrivain (Quill aussi tient une file par thread) | §3.5 | aucune mise en forme, allocation ni dispute chez l'écrivain | oui | test « journal sans allocation » ; `prep-memoire` Q-G1 ; `bench/journal` |
+| mimalloc version 3 (défaut de la crate `mimalloc` 0.1.52 ; 3.3.2 embarquée ; amont en 3.5 et plus en 2026) | https://raw.githubusercontent.com/microsoft/mimalloc/main/readme.md ; version lue dans `libmimalloc-sys` 0.1.49 | moins de mémoire gardée, purge différée | **oui, par le repli de la règle de Q-A2** (A2 illisible) ; mesurée : plus rapide que la 2 sur les petits blocs (16 et 64 octets), de 22 à 25 % à 1 thread et de 19 à 24 % à 4 threads (dans le bruit à 64 octets libérés dans l'ordre à 4 threads), mais 1,3 fois plus lente à 1 Kio sur un thread et 5 fois à 8 threads ; ne rend rien en 5 s (questions 10 et 11 du §13) | `prep-memoire` Q-A2, Q-A3 (§12) |
+| allocateur « xzone » du système (isolation par type, étiquettes mémoire matérielles sur les puces qui en ont) | https://cs.iossec.tech/libmalloc/latest/source/doc/xzone_malloc.md | sécurité ; vitesse inconnue ; pas d'étiquetage matériel sur le M2 | non : mesuré comme « allocateur du système » (la table des zones de `vmmap` ne montre que `DefaultMallocZone`, sans dire laquelle sert), 4,6 à 6,8 fois plus lent que mimalloc 3 de 64 octets à 1 Kio à 8 threads (hors du bruit, sauf à 256 octets libérés dans l'ordre), ne rend rien non plus | `prep-memoire` Q-A1 (§12) |
+| snmalloc (Microsoft Research ; crate `snmalloc-rs` 0.7.6) | https://github.com/microsoft/snmalloc ; source lue dans `snmalloc-sys` 0.7.6, sa couche Apple (`pal_apple`) | rend la mémoire dès la libération ; libération distante par messages | **non retenu en P1** (hors de la stack imposée, bibliothèque C++ construite par `cmake`, temps de build non mesuré) ; mesuré comme référence : aussi rapide que mimalloc 3 sur les petits blocs, 6 fois plus rapide à 1 Kio à 8 threads, 99,4 % du Gio libéré rendu à l'empreinte dès la libération ; mais **2,3 à 2,8 fois plus lent** sur un tampon qui croît jusqu'à 64 Mio (A3, hors du bruit de 1 à 12 threads) : il rend à chaque libération et redemande ensuite (question 10 du §13) | `prep-memoire` A1 à A6 (§12) |
+| lecture du compteur système du processeur pour l'horloge monotone (`quanta` 0.13) | https://docs.rs/quanta/0.13.0/quanta/ ; source lue, `src/clocks/counter.rs` | une lecture d'horloge 13 fois moins chère | **oui** (Q-D1) | `prep-memoire` D1 : 1,29 contre 17,28 ns (§12) |
+| hachage rapide sans graine (`rustc-hash` 2, le hachage du compilateur Rust) | https://docs.rs/rustc-hash/2.1.3/rustc_hash/ | recherches 1,3 à 1,75 fois plus rapides que `foldhash` sur les clés de 32 octets | **oui** pour les clés choisies par le moteur (Q-F1) ; pour les clés venues de l'extérieur, `foldhash` à graine tirée de l'entropie, ou SipHash face à un attaquant du réseau (§3.4) | `prep-memoire` F (§12) |
+| arènes à portées vérifiées par le compilateur (`bump-scope` 2.4) | https://docs.rs/bump-scope/latest/bump_scope/ | marques sûres | non : la portée vient déjà de l'emprunt de l'étape (§6.1) ; mesurée comme témoin : 14 à 17 % plus lente que bumpalo par objet de 16 octets, hors du bruit, dans le bruit ailleurs | `prep-memoire` partie B (§12) |
+| formatage différé du journal (`defmt`, Quill) ; un anneau par thread écrivain (Quill aussi tient une file par thread) | §3.5 | aucune mise en forme, allocation ni dispute chez l'écrivain | oui ; Q-G1 mesuré **dans le bruit au sens de DEC-103**, repli de la règle : l'anneau ; ses quartiles ne recouvrent pas ceux de la file partagée, mais il perd 16 et 53 % des enregistrements à 8 et 12 écrivains à pleine vitesse (§3.5) | test « journal sans allocation » ; `prep-memoire` Q-G1 (§12) ; `bench/journal` |
 | glam 0.34 et sa voie NEON | source de glam 0.34.3, `src/f32/neon/` | SIMD sans code à nous | oui pour `f32`, par la mesure | `prep-maths` |
 | SIMD portable de la bibliothèque standard | https://github.com/rust-lang/rust/issues/86656 | — | non : toujours instable en 2026 | — |
 | intrinsèques sûres de `core::arch` dans une fonction à `target_feature` (Rust 1.87 et suivantes) | notes de version de Rust 1.87, https://blog.rust-lang.org/2025/05/15/Rust-1.87.0/ (lues le 2026-11-17) | NEON à la main sans `unsafe` | plus tard : seulement si `wide` manque une opération, mesure à l'appui | `prep-maths` Q-M3 |
@@ -1959,7 +2099,7 @@ déclare** : la façade pour `journal.*`, `memory.*`, `error.*`, `name.*`, `engi
 | `memory.tag.list` | `observe` | `module` (option) | par étiquette : octets réservés, utilisés, plus haut niveau, blocs | aucun | — |
 | `memory.arena.list` | `observe` | — | par worker : taille, plus haut niveau, remises à zéro | aucun | — |
 | `memory.pool.list` | `observe` | `tag` (option) | capacité, blocs, vivants, croissances, générations retirées | aucun | — |
-| `memory.trim` | `control` | `scope` (`arenas`, `pools`, `buffers`, `all`), `dry_run` | octets rendus, par propriétaire | vide les caches au point de service (§6.4) ; aucune donnée perdue | `memory.trimmed` |
+| `memory.trim` | `control` | `scope` (`arenas`, `pools`, `buffers`, `all` ; et `allocator`, seulement si la question 11 retient une purge demandée : rendre au système ce que l'allocateur global garde, après les autres portées ; refusée sinon, avec le code `memory.release_unavailable` qui dit pourquoi), `dry_run` | octets rendus, par propriétaire ; pour `allocator`, l'empreinte avant et après quand elle se lit | vide les caches au point de service (§6.4) ; aucune donnée perdue | `memory.trimmed` |
 | `memory.pressure.get` | `observe` | — | niveau courant, lu ou simulé, source de la lecture (§6.3), historique récent | aucun | — |
 | `memory.pressure.simulate` | `control` | `level` (ou `none` pour rendre la lecture réelle) | niveau appliqué | **alias** de `setting.fact.simulate` sur le fait `memory.pressure` (§6.4) : une seule valeur simulée, que voient le vidage des caches et les réglages ; développement seulement | `memory.pressure.changed`, `setting.fact.changed` |
 | `journal.read` | `observe` | `after` (numéro), `level`, `channel`, `limit` | enregistrements formatés, numéros, trous (pertes) par niveau | aucun ; lecture sans verrou partagé avec la frame | — |
@@ -2043,12 +2183,17 @@ cadence.
 | `memory.arena.retention` | choix : `keep`, `high_water` | `keep`, `machine = none` ; `reasoning:` EX-6, rien ne rétrécit sans demande | — | — | projet, session | immédiat | — |
 | `memory.arena.high_water_window_s` | durée | 10 s, `machine = none` (une durée de jeu, pas un budget) ; `reasoning:` assez long pour couvrir les pics d'une scène qui alterne ; `to_measure:` `bench/alloc-frame` (mémoire gardée et régularité des frames avec un `memory.trim` par seconde) | 0,1 à 3 600 | s | projet, session | immédiat | — |
 | `memory.pool.default_overflow` | choix : `refuse`, `grow_and_report` | `grow_and_report`, `machine = none` ; `reasoning:` un dépassement se voit (C-2, journal) sans casser le jeu, et ne déplace rien (§6.2) | — | — | projet, session ; à clé par module | immédiat | — |
-| `memory.pool.default_block_bytes` | entier | `derived(pool_block_rule, reads = [memory.page_bytes])` : **4 × la page lue** (64 Kio ici) ; `to_measure:` le facteur, `prep-memoire` Q-C2 | 1 page à 16 Mio, arrondi à la page | octets | projet ; à clé par pool | `reload(resource("<pool>"))` : à la création du pool | — |
+| `memory.pool.layout` (à clé par pool) | choix : `blocks`, `flat` | `blocks`, `machine = none` ; `measure:` `bench/resultats/P1/prep-memoire.json` (Q-C2, §12 : les blocs grandissent sans pic, 9,5 à 11,0 µs pour la pire insertion qui fait grandir à 1 048 576 emplacements, contre 0,44 à 3,24 ms à plat) ; `flat` : 33 à 41 % de lecture en moins pour un pool qui tient dans le cache, capacité fixée au chargement ; `flat` exige `memory.pool.default_overflow = refuse` pour son module : avec `grow_and_report` (le défaut), l'écriture est refusée par le registre et `Pool::new` refuse le pool, code `memory.pool_layout_needs_refuse` avec les deux réglages et la valeur à poser (REG-6) ; jamais corrigé en silence (REG-14) | — | — | projet ; à clé par pool | `reload(resource("<pool>"))` : à la création du pool | — |
+| `memory.pool.default_block_bytes` | entier | `derived(pool_block_rule, reads = [memory.page_bytes])` : **4 × la page lue** (64 Kio ici) ; `to_measure:` le facteur — `prep-memoire` Q-C2 n'a mesuré qu'une taille de bloc, 64 Kio ; à mesurer sur `p1-simulation` par `bench/alloc-frame` (L9 : tailles de bloc de 1, 4 et 16 pages, régularité des frames et mémoire gardée) | 1 page à 16 Mio, arrondi à la page | octets | projet ; à clé par pool | `reload(resource("<pool>"))` : à la création du pool | — |
 | `memory.pool.min_slots_per_block` | entier | 16, `machine = none` ; `reasoning:` en dessous, un bloc ne sert que quelques insertions et la table des blocs grandit presque aussi vite que le pool | 1 à 65 536 | emplacements | projet, session | `reload(resource("<pool>"))` | — |
 | `memory.pool.max_bytes` (à clé par pool) | entier | `derived(pool_max_rule, reads = [memory.allowed_bytes])` : **la mémoire permise** ; `reasoning:` aucun plafond en dur ; au-delà, le processus serait de toute façon hors de ce qu'il a le droit d'utiliser | 1 bloc à 2⁴⁸ | octets | projet, session | immédiat : le propriétaire appelle `Pool::set_limits` à son `settings_changed` ; jamais en dessous des blocs vivants | — |
 | `memory.trim.on_pressure` | choix : `never`, `warning`, `critical` | `warning`, `machine = none` ; `reasoning:` rendre avant l'alerte critique du système (MEM-F14) | — | — | projet, utilisateur, session | immédiat | — |
 | `memory.trim.scope_on_pressure` | choix : `arenas`, `pools`, `buffers`, `all` | `all`, `machine = none` ; `reasoning:` sous pression, ce que le moteur garde au-delà de son plus haut niveau récent est ce qui coûte le moins à rendre ; aucune donnée n'est perdue, au pire une croissance plus tard | — | — | projet, session | immédiat | — |
-| `memory.pressure.poll_interval_ms` | entier | 1 000, `machine = none` (un délai de réaction, pas un budget de frame) ; `reasoning:` égal au délai de purge de mimalloc 3 (§6.4) — réagir plus vite attendrait de toute façon la purge — et à l'intervalle de Chromium sous Windows (§6.4) ; `to_measure:` `prep-memoire` Q-D2 (coût d'une lecture) ; 0 coupe le service | 0 ; 50 à 60 000 | ms | projet, session | immédiat | — |
+| `memory.release.on` (selon la question 11) | choix : `never`, `trim`, `trim_and_rest` | `never`, `machine = none` ; `reasoning:` rien n'est forcé tant que la question 11 n'est pas tranchée (§6.4) ; `trim` : la portée `allocator` s'ajoute à chaque vidage, commandé ou déclenché par la pression (`memory.trim.on_pressure`) ; `trim_and_rest` : aussi quand la boucle passe au repos (le jeu « s'endort quand rien ne bouge », `frame.md`, DEC-108) ; refusé avec `memory.release_unavailable` si aucune voie n'est retenue | — | — | projet, session | immédiat | — |
+| `memory.allocator.purge_delay_ms` (selon la question 11, voie « délai à zéro ») | entier | 1 000, `machine = none` ; `reasoning:` le défaut de mimalloc 3 (`options.c`) ; 0 : purge à chaque page libérée ; **posé avant le lancement** par ce qui lance le processus (variable `MIMALLOC_PURGE_DELAY`, §6.4) ; le moteur lit la valeur en marche et `memory.info` la dit | 0 à 60 000 | ms | projet | `reload(process)` : au lancement suivant | — |
+| `memory.release.nudge_bytes` (selon la question 11, voie « coup de pouce ») | entier | 64 Mio, `machine = none` ; `reasoning:` bien au-delà des classes de taille de mimalloc, pour que le bloc prenne et rende ses propres pages ; `to_measure:` complément 2 de `prep-memoire` | 1 Mio à 1 Gio | octets | projet, session | immédiat | — |
+| `memory.release.nudge_delay_ms` (idem) | entier | `derived(nudge_delay_rule, reads = [memory.allocator.purge_delay_ms])` : **le délai de purge plus 100 ms** (1 100 ms par défaut) ; `reasoning:` la purge ne part que le délai passé ; `to_measure:` complément 2 | 0 à 60 000 | ms | projet, session | immédiat | — |
+| `memory.pressure.poll_interval_ms` | entier | 1 000, `machine = none` (un délai de réaction, pas un budget de frame) ; `measure:` `bench/resultats/P1/prep-memoire.json` (Q-D2, §12) : une lecture coûte **1,66 µs** (médiane de 21 échantillons, 99e centile 2,44 µs), sous le seuil de 100 µs de la règle, donc 1 s reste ; une lecture par seconde prend 0,0002 % d'un cœur ; `reasoning:` l'intervalle de Chromium sous Windows (§6.4) ; 0 coupe le service | 0 ; 50 à 60 000 | ms | projet, session | immédiat | — |
 | `memory.pressure.idle_poll_max_ms` | entier | 10 000, `machine = none` ; `reasoning:` au repos le moteur n'alloue rien, ses caches ne grossissent pas : 10 s ne retardent que le vidage de caches stables, pour 0,1 réveil par seconde (§6.4) | `poll_interval_ms` à 600 000 | ms | projet, session | immédiat | — |
 | `memory.pressure.idle_backoff_factor` | nombre | 2, `machine = none` ; `reasoning:` de 1 s à 10 s en quatre lectures sans changement ; 1 garde l'intervalle constant | 1 à 16 | — | projet, session | immédiat | — |
 | `memory.pressure.psi_warning_percent` (Linux) | nombre | 7, `machine = none` (une part du temps, pas une capacité) ; `reasoning:` le seuil de blocage partiel par défaut du démon qui libère la mémoire sous Android, 70 ms par seconde (§6.4) ; conçu, non mesuré | 0,1 à 100 | % | projet, session | immédiat | — |
@@ -2129,18 +2274,29 @@ options ci-dessous ; contrôlé par `cargo-deny` 0.21.0 avec le `deny.toml` du d
 d'essai de plus, contrôlés de la même façon le 2026-11-17 : les lectures de la machine sous
 Linux et Windows (`page_size`, `sysinfo`, `raw-cpuid` : **licenses ok**, 31 paquets) et les
 candidates conditionnelles des maths et des tests (`ultraviolet`, `half`, `loom` :
-**licenses ok**, 48 paquets).
+**licenses ok**, 48 paquets). Après la mesure de `prep-memoire` (2026-11-18), deux dépendances
+entrent, `quanta` (Q-D1) et `rustc-hash` (Q-F1) : leurs licences et celles de leur chaîne
+ont été contrôlées par `cargo deny` avec le `deny.toml` du dépôt dans le projet du banc,
+toutes options comprises (fiche `bench/prep-memoire/README.md`, « Candidates » : licences,
+interdits et sources ok) ; `foldhash` y est déjà, par hashbrown. `brk_alloc` n'est **pas** dans
+la table : c'est une piste de la question 11, à vérifier (licences de toute la chaîne, options
+de `mimalloc` qu'elle active, `cargo deny`, ancienneté) avant d'être seulement proposée (§6.4).
+Le lot L0 refait de toute façon la résolution et le contrôle de toute la table en Rust 1.100
+(DEC-118).
 
 | Dépendance | Version | Options activées | Licence | Licences tirées par sa chaîne | Verdict |
 |------------|---------|------------------|---------|-------------------------------|---------|
 | `glam` (imposée) | 0.34.3 | `default-features = false`, `std`, `f64`, `i32`, `u32` | MIT OR Apache-2.0 | aucune autre dépendance | admise ; **retenue par `prep-maths`** sous tous les calculs sauf les quatre méthodes réécrites et les séries `wide` (§3.11.2, §3.11.3, DEC-122, DEC-123) |
 | `wide` (imposée) | 1.7.1 | `default-features = false`, `std` | Zlib OR Apache-2.0 OR MIT | `safe_arch`, `bytemuck` : liste blanche | admise ; **retenue par Q-M3 et DEC-123** pour les séries SoA de M1 (`f32`, `f64`), M5 `f32`, M6 `f32`, M7 `f32`, M8 (`f32`, `f64`), M9 et la rotation M4-rotate (`f32`, `f64`) |
-| `mimalloc` (imposée) | 0.1.52 (mimalloc 3.3.2) | `default-features = false`, `extended` | MIT | `libmimalloc-sys` (MIT, script de build : C compilé par `cc`), `cty` : liste blanche | admise ; version 2 ou 3 selon Q-A2 |
+| `mimalloc` (imposée) | 0.1.52 (mimalloc 3.3.2) | `default-features = false`, `extended` | MIT | `libmimalloc-sys` (MIT, script de build : C compilé par `cc`), `cty` : liste blanche | admise ; **version 3, par le repli de la règle de Q-A2** (§12) ; la version 2 (option `v2`) reste une ligne à changer si la question 10 le demande |
+| `quanta` | 0.13.0 | `default-features = false` | MIT | `libc` ; `portable-atomic` ; `raw-cpuid` (x86), `windows-sys` (Windows), `wasip1`, `wasip2`, `web-sys` (WebAssembly) : liste blanche (contrôlé dans le banc) | admise ; **retenue par Q-D1** (§3.3) ; seule dépendance de `t3dd_base` |
 | `bumpalo` (imposée) | 3.20.4 | `default-features = false`, `collections`, `allocator-api2` | MIT OR Apache-2.0 | `allocator-api2` 0.2.21 | admise |
-| `slotmap` | 1.1.1 | défaut | Zlib | `version_check` (script de build) | conditionnelle : seulement si Q-C1 la retient |
+| `slotmap` | 1.1.1 | défaut | Zlib | `version_check` (script de build) | **admise par la lettre de Q-C1** (§6.2), sous la forme à plat des pools seulement (`SlotMap`) ; elle sort si la question 12 retient notre forme à plat |
 | `hashbrown` | 0.17.1 | `default-features = false`, `default-hasher`, `inline-more`, `allocator-api2`, `equivalent` | MIT OR Apache-2.0 | `foldhash` (Zlib), `equivalent` | admise |
+| `foldhash` | 0.2.0 | `default-features = false` | Zlib | aucune | admise ; déjà tirée par hashbrown, nommée en direct par `t3dd_collections` pour la graine explicite de `SeededMap` (`fast::SeedableRandomState`, §3.4) : aucun paquet de plus |
+| `rustc-hash` | 2.1.3 | défaut | Apache-2.0 OR MIT | aucune | admise ; **retenue par Q-F1** : le hachage de `FastMap` (§3.4) |
 | `crossbeam-queue` | 0.3.14 | défaut | MIT OR Apache-2.0 | `crossbeam-utils` | admise |
-| `rtrb` | 0.4.1 | défaut | MIT OR Apache-2.0 | aucune | admise ; selon Q-G1 |
+| `rtrb` | 0.4.1 | défaut | MIT OR Apache-2.0 | aucune | admise ; **retenue par Q-G1** (§3.5) |
 | `boxcar` | 0.2.14 | défaut | MIT | aucune | admise |
 | `arrayvec` | 0.7.8 | défaut | MIT OR Apache-2.0 | aucune | admise |
 | `sysctl` | 0.7.1 | défaut ; seulement sous `cfg(target_os = "macos")` | MIT | `libc`, `thiserror`, `bitflags`, `byteorder`, `enum-as-inner` (macro) : liste blanche | admise |
@@ -2153,11 +2309,15 @@ candidates conditionnelles des maths et des tests (`ultraviolet`, `half`, `loom`
 | `memory-stats` | 1.2.0 | défaut | MIT OR Apache-2.0 | `libc`, `windows-sys` : liste blanche | admise |
 | `getrandom` (dans `t3dd_engine` seulement) | 0.4.3 | défaut | MIT OR Apache-2.0 | `libc`, `cfg-if`, `r-efi` (licence au choix, une branche admise) | admise |
 | `blake3` | 1.8.7 | `default-features = false`, `std` | CC0-1.0 OR Apache-2.0 OR Apache-2.0 WITH LLVM-exception | `arrayvec`, `constant_time_eq`, `cfg-if` ; `cc` au build | admise ; entre avec son premier utilisateur |
-| `stats_alloc` (tests seulement, option `counting`) | 0.1.10 | défaut | MIT | aucune | admise ; ou `cap`, selon Q-E1 |
-| `allocation-counter` (tests seulement, binaire de test à part) | 0.8.1 | aucune option | MIT/Apache-2.0 | aucune | admise ; comptage par thread |
-| `cap` (tests seulement, option `counting`) | 0.1.2 | `stats` | MIT OR Apache-2.0 | aucune | admise ; ou `stats_alloc`, selon Q-E1 |
+| `allocation-counter` (tests seulement, binaire de test à part) | 0.8.1 | aucune option | MIT/Apache-2.0 | aucune | admise ; **retenue par Q-E2** : comptage par thread, juste quand 7 autres threads allouent (§12) |
+| `cap` (tests seulement, option `counting`) | 0.1.2 | `stats` | MIT OR Apache-2.0 | aucune | admise ; **retenue par Q-E1** : compte juste, et enveloppe mimalloc 3 (§12) |
 
-Écartées pendant le contrôle : `libproc` 0.15.0 (MIT, aurait lu l'empreinte) lance
+Écartées par la mesure de `prep-memoire` (§12) : `stats_alloc` 0.1.10 (Q-E1 : aussi juste que
+`cap`, mais seulement autour de l'allocateur du système en Rust stable, alors que `cap`
+enveloppe mimalloc 3) ; `bumpalo-herd`, `bump-scope`, `blink-alloc` (Q-B1 : aucune plus rapide
+que bumpalo) ; `thunderdome`, `slab` (références de vitesse de la partie C, aucune question ne
+les retenait) ; `snmalloc-rs` et `tikv-jemallocator` (références de la partie A ; snmalloc
+revient à la question 10). Écartées pendant le contrôle : `libproc` 0.15.0 (MIT, aurait lu l'empreinte) lance
 `bindgen` et demande la bibliothèque de Clang au build : trop lourd pour C-1, gardée pour le
 banc seulement ; `tracking-allocator` (MPL-2.0, refusée par DEC-061) ; `assert_no_alloc`
 (BSD-1-Clause, absente de la liste blanche) ; `ustr` (BSD-2-Clause-Patent, absente) ;
@@ -2168,8 +2328,11 @@ notification de ressource mémoire (appels `unsafe`, §6.3 et §6.4).
 
 Aucun écart à la stack imposée : mimalloc, bumpalo, glam et wide sont retenus ; pour les
 maths, `prep-maths` le confirme (§3.11.3) : glam en général, `wide` pour les séries où il gagne hors du bruit (DEC-123), et
-quatre méthodes réécrites chez nous, sans dépendance (DEC-122). Un écart ne viendrait plus que de `prep-memoire` Q-A1, chiffres à
-l'appui.
+quatre méthodes réécrites chez nous, sans dépendance (DEC-122). Pour la mémoire,
+`prep-memoire` le confirme aussi (§12) : mimalloc reste (Q-A1 : l'allocateur du système est
+4,6 à 6,8 fois plus lent hors du bruit de 64 octets à 1 Kio à 8 threads), en version 3 (Q-A2),
+et bumpalo reste (Q-B1). Un écart ne viendrait que d'une réponse du mainteneur à la question 10
+(snmalloc), chiffres à l'appui.
 
 **La bibliothèque de maths de Trillion3D n'est pas dans cette table** (DEC-122) : ce n'est ni
 une dépendance ni une source de code. Seules quatre de ses méthodes, plus rapides hors du
@@ -2199,10 +2362,10 @@ ci-dessus avec 1.100, et corrige une version si la résolution change ; les essa
 
 | Choix | Ce qu'il sait faire | Ce qui lui manque, et qui le complète | Ce que changer toucherait |
 |-------|---------------------|----------------------------------------|---------------------------|
-| allocateur global : mimalloc | toutes tailles, libération depuis un autre thread sans verrou global, purge différée, statistiques (`stats_json`), grandes pages sur Linux et Windows | forcer le retour au système et régler ses options à chaud : des appels C (§6.4, question conditionnelle) ; lire l'empreinte : rien chez lui | **une ligne** : le type que nomme `install_engine_allocator!` ; aucune autre crate ne voit l'allocateur |
+| allocateur global : mimalloc 3 | toutes tailles, libération depuis un autre thread sans verrou global, purge différée, statistiques (`stats_json`), grandes pages sur Linux et Windows | **rendre la mémoire de lui-même** : mesuré, rien en 5 s tant qu'aucune page ne se libère (§6.4) ; le forcer : son option `purge_delay` posée avant le lancement, ou un appel C (`mi_collect`) que la crate n'offre pas sans `unsafe` (question 11, §6.4) ; régler ses options à chaud : des appels C ; lire l'empreinte : rien chez lui | **une ligne** : le type que nomme `install_engine_allocator!` (et l'option `v2` pour la version 2) ; aucune autre crate ne voit l'allocateur |
 | arène de tâche : bumpalo | allocation par avancée, remise à zéro qui garde le plus grand bloc, collections dans l'arène (`allocator-api2`) | partage entre threads : absent, voulu (§6.1) ; portées vérifiées : par notre emprunt de tâche | l'intérieur de `WorkerArena` et `TaskScratch` (`t3dd_alloc`) ; leurs signatures ne nomment pas bumpalo |
-| pool : chez nous, ou `slotmap` dessous (Q-C1) | `slotmap` : générations, clés de 64 bits, variante dense | blocs sans déplacement et rendus par bloc : absents de `slotmap`, d'où un pool à nous par défaut | l'intérieur de `Pool<T>` ; les handles sont les nôtres (`RawHandle`) |
-| tables : hashbrown | adressage ouvert, recherche par groupes, allocateur au choix, hachage au choix | — | l'alias `FastMap` et ce qui appelle une méthode propre à hashbrown (son API est celle de la bibliothèque standard, presque à l'identique) ; une enveloppe n'est pas retenue : les méthodes sont les mêmes que celles de la bibliothèque standard, le changement resterait local |
+| pool : par blocs chez nous ; à plat sur `SlotMap` (lettre de Q-C1, question 12) | `slotmap` : générations, clés de 64 bits, variante dense ; lecture par handle 33 % plus rapide que notre témoin sur les gros objets d'un gros pool | blocs sans déplacement et rendus par bloc : absents de `slotmap`, d'où la forme par blocs à nous ; parcours 1,2 à 7,7 fois plus lent que notre témoin (§6.2) | l'intérieur de `Pool<T>` ; les handles sont les nôtres (`RawHandle`) |
+| tables : hashbrown, hachage `rustc-hash` (Q-F1) ; `foldhash` à graine pour les clés venues de l'extérieur | adressage ouvert, recherche par groupes, allocateur au choix, hachage au choix | une graine contre les clés choisies pour se heurter : absente de `rustc-hash`, d'où `SeededMap` (§3.4) | les alias `FastMap`, `SeededMap` et ce qui appelle une méthode propre à hashbrown (son API est celle de la bibliothèque standard, presque à l'identique) ; changer de hachage est une ligne (`FastHash`) ; une enveloppe n'est pas retenue : les méthodes sont les mêmes que celles de la bibliothèque standard, le changement resterait local |
 | file à plusieurs producteurs : `crossbeam-queue` | file bornée sans verrou, sans nœud par message | écraser le plus ancien sans boucle : absent (d'où les anneaux par thread du journal) | l'intérieur de `BoundedQueue<T>` |
 | anneau à un producteur : `rtrb` | sans attente, sans verrou, sans allocation après création | — | l'intérieur de `SpscRing<T>` |
 | anneau à lecteurs sans verrou : chez nous | — (aucune bibliothèque retenue) | écrit en Rust sûr (§3.4) | — |
@@ -2210,11 +2373,18 @@ ci-dessus avec 1.100, et corrige une version si la résolution change ; les essa
 | petits conteneurs : `arrayvec` | capacité fixe, jamais d'allocation | — | l'intérieur de `InlineVec` |
 | lecture du système : `sysctl` (macOS), `page_size`, `sysinfo`, `raw-cpuid` (Linux, Windows), `memory-stats` | clés du noyau, page, mémoire physique, disponible et limite de groupe de contrôle, ligne de cache sur x86, mémoire résidente | lecture sans allocation, empreinte, limite d'objet de tâche sous Windows, ligne de cache sous Windows sur ARM : absentes (§6.3, §6.4, §13) | les fonctions de lecture de `t3dd_alloc` (`read_machine_memory_facts`, `read_memory_allowance`, la lecture de la pression) |
 | empreinte de contenu : `blake3` | empreinte de 256 bits, rapide, stable | — | l'intérieur de `ContentHash` ; **pas** la valeur des empreintes déjà écrites : un changement d'algorithme change le format (version de format) |
-| allocateurs de comptage : `stats_alloc` ou `cap` (tout le processus, Q-E1) ; `allocation-counter` (par thread et par portée) | compter les allocations, globalement ou par thread | l'attribution par tâche : la sonde de l'ordonnanceur (§12) | la macro `install_counting_allocator!` |
+| allocateurs de comptage : `cap` (tout le processus, Q-E1) ; `allocation-counter` (par thread et par portée, Q-E2) | compter les allocations, globalement ou par thread | l'attribution par tâche : la sonde de l'ordonnanceur (§12) ; un coût bas à plusieurs threads (`cap` : 1,6 à 1,8 µs la paire à 8 threads, contre 6 à 78 ns pour mimalloc 3 seul : test seulement) | la macro `install_counting_allocator!` |
+| horloge monotone : `quanta` (Q-D1) | lecture du compteur du processeur, monotone, sans thread de fond ; retombe sur l'horloge du système sans compteur | un étalonnage au premier appel (au plus 200 ms) : fait au démarrage (§3.7) | l'intérieur de `MonotonicClock::now` ; `Nanos` ne change pas |
 
 ### Frontières non Rust
 
-**Aucune crate-frontière demandée par ce design.**
+**Aucune crate-frontière demandée par ce design.** La mesure en a fait naître une
+possible, sans la demander : forcer mimalloc à rendre la mémoire (question 11 du §13). La
+recherche d'une voie sûre est faite (§6.4, DEC-083, 2026-11-18) et en a trouvé deux, sans
+`unsafe` ni dépendance nouvelle : le délai de purge à zéro, posé avant le lancement, et le
+« coup de pouce » ; aucune n'est mesurée. Une crate-frontière d'une ligne (`mi_collect`) ne
+viendrait, dossier DEC-083 à l'appui, que si les deux échouent à la mesure (question 11 (b)) ;
+`brk_alloc`, qui l'enveloppe, reste à vérifier avant d'être proposée.
 
 **Les lectures de la machine sous Linux et Windows (DEC-083).** Recherche du 2026-11-17 : pour
 chaque grandeur, une bibliothèque à interface sûre ou un fichier du noyau lu par la
@@ -2232,9 +2402,9 @@ crate-frontière des appels de Windows y ajoutera ces lectures, après sa propre
 
 | Piste | Source | Ce qu'elle fait | Verdict |
 |-------|--------|-----------------|---------|
-| `stats_alloc` 0.1.10 (MIT, 2022) | https://crates.io/crates/stats_alloc ; source lue | compte allocations, libérations, réallocations et octets, sur tous les threads ; constructeur `const` seulement autour de l'allocateur du système en stable | **convient** |
-| `cap` 0.1.2 (MIT OR Apache-2.0, 2023) | https://crates.io/crates/cap ; source lue | enveloppe n'importe quel allocateur global, constructeur `const` ; avec `stats`, compte les octets alloués au total (donc toute allocation non vide) | **convient** ; enveloppe mimalloc |
-| `allocation-counter` 0.8.1 (MIT/Apache-2.0) | https://docs.rs/crate/allocation-counter/latest ; source lue | compte **par thread et par portée** (`measure(|| …)`, `opt_out`) ; déclare lui-même l'allocateur global du programme (autour de l'allocateur du système) | **convient pour compter par thread** : dans un binaire de test à lui seul, où l'ordonnanceur enveloppe chaque tâche de la frame dans une portée (les threads hors de la frame, comme le point d'entrée de `commandes.md`, ne sont pas comptés). Essai du 2026-11-17, `unsafe_code = "forbid"` : une allocation comptée, mille d'un autre thread ignorées ; licences contrôlées : ok |
+| `stats_alloc` 0.1.10 (MIT, 2022) | https://crates.io/crates/stats_alloc ; source lue | compte allocations, libérations, réallocations et octets, sur tous les threads ; constructeur `const` seulement autour de l'allocateur du système en stable | convient ; **écartée par Q-E1** : exacte comme `cap` (`prep-memoire` E), mais n'enveloppe pas mimalloc |
+| `cap` 0.1.2 (MIT OR Apache-2.0, 2023) | https://crates.io/crates/cap ; source lue | enveloppe n'importe quel allocateur global, constructeur `const` ; avec `stats`, compte les octets alloués au total (donc toute allocation non vide) | **retenue par Q-E1** : exacte sur un travail connu (allocations et réallocations, trois relevés sur trois), enveloppe mimalloc 3 ; elle compte tout le processus, donc pas un thread seul quand d'autres allouent, comme attendu |
+| `allocation-counter` 0.8.1 (MIT/Apache-2.0) | https://docs.rs/crate/allocation-counter/latest ; source lue | compte **par thread et par portée** (`measure(|| …)`, `opt_out`) ; déclare lui-même l'allocateur global du programme (autour de l'allocateur du système) | **convient pour compter par thread** : dans un binaire de test à lui seul, où l'ordonnanceur enveloppe chaque tâche de la frame dans une portée (les threads hors de la frame, comme le point d'entrée de `commandes.md`, ne sont pas comptés). Essai du 2026-11-17, `unsafe_code = "forbid"` : une allocation comptée, mille d'un autre thread ignorées ; licences contrôlées : ok. **Retenue par Q-E2** : exacte aussi quand 7 autres threads allouent sans pause (`prep-memoire` E, trois relevés sur trois) ; coût, sans seuil : 1,1 à 1,5 fois l'allocateur du système sur un thread, dans le bruit à 8 threads sauf à 16 octets (1,45 fois) |
 | `assert_no_alloc` 1.1.2 | https://crates.io/crates/assert_no_alloc | interdit l'allocation dans une portée, par thread | licence BSD-1-Clause absente de la liste blanche ; par thread |
 | `tracking-allocator` 0.4.0 | https://crates.io/crates/tracking-allocator | groupes d'allocation | MPL-2.0, refusée |
 | `dhat` 0.3.3 | https://crates.io/crates/dhat | profilage du tas, mode test | lourd ; outil de diagnostic, pas de garde |
@@ -2259,9 +2429,9 @@ Bibliothèques retenues qui contiennent du `unsafe` :
 | `bumpalo` | arène la plus utilisée de l'écosystème (206 millions de téléchargements récents), testée sous Miri par ses auteurs |
 | `hashbrown` | la table de la bibliothèque standard |
 | `crossbeam-queue`, `crossbeam-utils` | projet crossbeam, base de la concurrence de l'écosystème |
-| `boxcar`, `arrayvec`, `rtrb`, `slotmap`, `memory-stats`, `sysctl`, `page_size`, `sysinfo`, `raw-cpuid`, `getrandom`, `blake3` | crates largement employées, interfaces sûres ; leur `unsafe` enveloppe des appels au système, une instruction du processeur ou de la mémoire non initialisée |
+| `boxcar`, `arrayvec`, `rtrb`, `slotmap`, `memory-stats`, `sysctl`, `page_size`, `sysinfo`, `raw-cpuid`, `getrandom`, `blake3`, `quanta` | crates largement employées, interfaces sûres ; leur `unsafe` enveloppe des appels au système, une instruction du processeur (pour `quanta`, la lecture du registre du compteur, `src/clocks/counter.rs`) ou de la mémoire non initialisée |
 | `loom` | tests seulement ; l'outil de référence de l'écosystème pour explorer les entrelacements (projet tokio) |
-| `stats_alloc`, `cap`, `allocation-counter` | tests seulement ; petites, lisibles en entier (lues le 2026-11-17) |
+| `cap`, `allocation-counter` | tests seulement ; petites, lisibles en entier (lues le 2026-11-17) |
 
 ## 11. Alternatives rejetées
 
@@ -2275,12 +2445,17 @@ Bibliothèques retenues qui contiennent du `unsafe` :
 | **Des phases de démarrage nommées** | éprouvées | c'est la forme qu'on dépasse (CL-10) : le graphe suffit et donne un ordre total |
 | **Un allocateur de frame partagé avec verrou par arène** (`bumpalo-herd`, réserve de `bump-scope`) | durée de vie partagée toute faite | un verrou de la bibliothèque standard à chaque prise d'arène, même non disputé ; l'arène possédée par la boucle du worker et prêtée à la tâche s'en passe (§6.1, essai A). Gardées comme témoins de mesure |
 | **Prêter à un worker persistant l'arène pour toute une étape** | partage des données d'une étape entre tâches | refusé par le compilateur sans `unsafe` (essai du §6.1) ; le partage passe par un `FrameBuffer`, ou par une portée si l'ordonnanceur en offre une |
-| **Une seule file partagée pour le journal** | une seule structure, ordre d'arrivée direct | une opération atomique sur la même ligne de cache à chaque écriture, par 8 à 12 workers ; écraser le plus ancien y est une boucle (§3.5) ; confirmée ou non par Q-G1 |
+| **Une seule file partagée pour le journal** | une seule structure, ordre d'arrivée direct | une opération atomique sur la même ligne de cache à chaque écriture, par 8 à 12 workers ; écraser le plus ancien y est une boucle (§3.5) ; Q-G1 mesuré **dans le bruit au sens de DEC-103** (la file disperse : écarts interquartiles de 463 et 331 ns) : la règle prend son repli, l'anneau par thread. Pour information : 99e centile d'une écriture de 21 et 46 µs à 8 et 12 écrivains, mais des écrivains ralentis qui perdent moins (§3.5) |
 | **Un minuteur de vidage du journal qui s'allonge au repos** (proposé par `frame.md`) | ramène les réveils au repos de 10 à environ 2 par seconde | le réveil par l'écrivain qui remplit un anneau vide, seulement quand la boucle est au repos (« réveil armé »), en fait 0 et ne coûte qu'une lecture atomique pendant le jeu (§3.5) |
 | **Un plafond fixe du nombre d'écrivains du journal** (seconde passe) | une table de taille fixe | contraire à DEC-105 : au-delà, un thread perdait tout ce qu'il écrivait ; liste en ajout seul, sans plafond (§3.5) |
 | **Le filtre mémoire de `kqueue` pour être prévenu de la pression** | une interface sûre (`nix`), aucun réveil | essayé : refusé par le noyau pour un programme ordinaire (§6.4) |
 | **Arrêt dans l'ordre inverse des fins de démarrage** (première passe) | un module s'arrête après ceux qui ont fini avant lui | dépend de l'horloge dès que des modules démarrent en parallèle : pas reproductible (EX-4, CL-10) ; remplacé par l'inverse du tri (§3.7) |
-| **Un pool à plat** | une indirection de moins à la lecture | grandir déplace tous les objets au milieu d'une frame (D15), rien ne se rend par bloc ; gardé comme choix par pool si Q-C2 le justifie (§6.2) |
+| **Un pool à plat par défaut** | une indirection de moins à la lecture : mesuré, 33 à 41 % de lecture en moins quand le pool tient dans le cache (Q-C2) | grandir déplace tous les objets au milieu d'une frame (D15) : mesuré, jusqu'à 3,24 ms pour une insertion à 1 048 576 emplacements de 256 octets ; rien ne se rend par bloc. **Gardé comme choix par pool**, capacité fixée au chargement (§6.2, `memory.pool.layout`) |
+| **mimalloc 2 par défaut** | 5 fois plus rapide que la 3 à 1 Kio à 8 threads, hors du bruit (Q-A2) | la règle de Q-A2 demande 10 % de mieux sur A1 **et** A2 : A2 est dans le bruit partout sur la machine chargée, et la 3 est 22 à 25 % plus rapide sur les petits blocs à 1 et 4 threads ; la question 10 du §13 propose de remesurer sur machine calme |
+| **snmalloc comme allocateur global** | rend la mémoire dès la libération, aussi rapide que mimalloc 3 sur les petits blocs et 6 fois plus à 1 Kio à 8 threads (A1, A5) | 2,3 à 2,8 fois plus lent que mimalloc 3 sur les grands tampons qui croissent jusqu'à 64 Mio (A3, hors du bruit) : rendre à chaque libération se paie à chaque nouvelle demande ; hors de la stack imposée ; bibliothèque C++ construite par `cmake`, dont le temps de build (C-1) n'est pas mesuré. Proposé au mainteneur, question 10 (c), sans recommandation |
+| **L'horloge de la bibliothèque standard** (`std::time::Instant`) | aucune dépendance dans `t3dd_base` | 13,4 fois plus chère que `quanta` par lecture, hors du bruit (Q-D1) ; le moteur lit l'horloge à chaque enregistrement retenu du journal et à chaque tâche mesurée |
+| **`foldhash` pour toutes les tables** | le défaut de hashbrown, aucune dépendance de plus | plus lent que `rustc-hash` hors du bruit sur 5 des 8 recherches mesurées, jamais plus rapide (Q-F1) ; gardé là où sa graine sert (`SeededMap`, §3.4) |
+| **`rustc-hash` pour toutes les tables** | une seule table, la plus rapide | sans graine : des clés venues de l'extérieur (requêtes, fichiers) peuvent être choisies pour se heurter ; `SeededMap` les protège, dans la limite que `foldhash` dit lui-même, et SipHash face au réseau (§3.4) |
 | **Inscrire chaque conteneur gardé comme cible de vidage partagée** (première passe) | un vidage central | un conteneur possédé par un module n'est pas `'static` : il faudrait un verrou ou un compteur de références ; l'étape `trim` passe par son propriétaire (§6.4) |
 | **Une pile à marques** | familière | la libération dépend de l'ordre des marques ; en Rust, l'emprunt l'exprime mieux |
 | **Comptage de références par bloc pour les données de frame** | durées qui se chevauchent entre threads | un atomique par allocation et par libération ; l'emplacement de frame (`FrameBuffer`) couvre le chevauchement entre étages sans compteur |
@@ -2289,7 +2464,9 @@ Bibliothèques retenues qui contiennent du `unsafe` :
 | **Recopier toute l'API de glam dans nos enveloppes** | aucune méthode ne manquerait | des centaines de méthodes jamais appelées, du temps de build pour rien ; l'API grandit à la demande |
 | **Une crate-frontière dédiée à l'allocateur de test** (DEC-076) | prévue par le brief | deux bibliothèques éprouvées le font sans `unsafe` de notre côté (§10) |
 | **Source d'événements du système pour la pression** (`dispatch2`) | réaction immédiate | constructeur `unsafe` dans la version 0.3.1, gestionnaire sur un thread du système hors de l'ordonnanceur ; la lecture périodique, une fois par seconde, suffit à réagir avant l'alerte critique |
-| **Forcer mimalloc à rendre (`mi_collect`) par une crate-frontière dès P1** | rendre tout de suite | appel C donc `unsafe` ; sa nécessité n'est pas établie (Q-A3) |
+| **Forcer mimalloc à rendre (`mi_collect`) par une crate-frontière à nous** | rendre tout de suite | sa nécessité est **établie** par la mesure (Q-A3 : 0 % rendu en 5 s, §12) ; mais deux voies sans `unsafe` restent à mesurer (délai de purge à zéro, coup de pouce, §6.4) : DEC-083 les fait passer d'abord ; la crate-frontière n'est que l'option (b) de la question 11, pas une demande de ce design |
+| **Prendre `brk_alloc` pour appeler `mi_collect`** (proposé à la première passe de cette mesure) | une fonction sûre, aucun `unsafe` chez nous | non vérifiée : licence lue sur docs.rs seulement, chaîne et options de `mimalloc` non contrôlées, `cargo deny` non passé ; publiée le 2026-10-30, petite, liée à un autre projet : pas une bibliothèque éprouvée au sens de la règle 07 ; reste une piste à vérifier (§6.4) |
+| **Rendre la mémoire « fermement »** (crate-frontière qui appellerait le système au lieu de « réutilisable ») | le résident baisserait aussi | lecture de l'architecte sur la mesure de snmalloc, à confirmer par Q-A3 bis (Q-A4, `Q-6`) : ce que « réutilisable » retire de l'empreinte, macOS l'a compté reprenable en entier (1 020 Mio sur 1 020 avec snmalloc, même appel du système) ; rendre « fermement » ne gagnerait rien |
 | **`tracing` comme journal du moteur** | standard de l'écosystème | formatage et allocations chez les abonnés courants, génériques lourds à la compilation ; un raccord froid suffit pour les bibliothèques tierces |
 | **Noms internés insensibles à la casse, en double table** | comme chez Unreal | double mémoire et double recherche (`core-memoire-conteneurs.md` §12) ; normaliser à la surface suffit |
 | **Publier la bibliothèque de maths de Trillion3D sous une licence permissive et la prendre en dépendance** (conseil de la quatrième passe, question 1 du §13) | une version fixée, une seule crate qui en dépend | ni dépendance ni code repris (DEC-122) : seules quatre méthodes plus rapides hors du bruit sont réécrites sous nos noms (§3.11.4) |
@@ -2304,7 +2481,7 @@ Bibliothèques retenues qui contiennent du `unsafe` :
 
 | Critère | Comment il est mesuré | Banc ou test | Seuil |
 |---------|-----------------------|--------------|-------|
-| `C-2`, garde globale | allocateur de comptage de tout le processus (`stats_alloc` ou `cap`, Q-E1) installé dans le binaire de test (`counting`), fenêtre ouverte du début à la fin d'une frame de `p1-simulation` après échauffement (`AllocationWindow`), services de fond coupés par réglage pour ce test seulement | test bloquant dans le workspace : `examples/p1-simulation/tests/alloc_frame.rs` (L7), passé par `tools/check.sh` ; banc `bench/alloc-frame` (L9) pour la publication | 0 allocation |
+| `C-2`, garde globale | allocateur de comptage de tout le processus (`cap` autour de mimalloc 3, retenu par Q-E1) installé dans le binaire de test (`counting`), fenêtre ouverte du début à la fin d'une frame de `p1-simulation` après échauffement (`AllocationWindow`), services de fond coupés par réglage pour ce test seulement | test bloquant dans le workspace : `examples/p1-simulation/tests/alloc_frame.rs` (L7), passé par `tools/check.sh` ; banc `bench/alloc-frame` (L9) pour la publication | 0 allocation |
 | `C-2`, par thread | binaire de test à part avec `allocation-counter` : l'ordonnanceur enveloppe chaque tâche de la frame dans une portée de comptage (sonde du mode de test) ; les threads hors de la frame (point d'entrée de `commandes.md`, services) ne sont pas comptés. Il nomme la tâche fautive et sert le test `boundary_allocates_nothing` de `commandes.md` | test bloquant : `examples/p1-simulation/tests/alloc_per_task.rs` (L7) | 0 allocation par tâche de la frame |
 | allocations des services, rien de caché | services **allumés** (pression, vidage du journal, minuteurs), 60 s de `p1-simulation` : allocations par seconde hors du graphe de frame, **par service** (la file de service, en mode diagnostic sur un seul thread, relève le compteur avant et après chaque tâche de service) et **par thread** (nom du thread de service sur lequel elles tombent) | `bench/alloc-frame`, publié à chaque rapport | publié ; aucune n'est sur un worker du graphe de frame |
 | coût nul des compteurs | le même test compte les opérations sur les compteurs d'étiquette pendant la frame | test | 0 |
@@ -2317,7 +2494,7 @@ Bibliothèques retenues qui contiennent du `unsafe` :
 | pression simulée, un seul moyen | `memory.pressure.simulate warning`, puis `setting.fact.get`, puis `setting.fact.simulate` sur `memory.pressure` à `critical`, puis `memory.pressure.get` | test | les deux commandes voient la même valeur ; une seule valeur simulée ; `setting.fact.clear` rend la lecture réelle |
 | ordres mémoire de `SequencedRing` | un écrivain et deux lecteurs sur un anneau de deux emplacements, sous `loom` ; puis lecteurs concurrents sur la machine (aarch64) et sur la CI (x86-64) | test | aucun enregistrement lu à moitié écrit dans aucun entrelacement exploré |
 | `MEM-F6` à la compilation | une référence d'une arène de tâche qui survit à la tâche | test de compilation qui doit échouer (essai du §6.1, E0521) | refusé |
-| vidage des caches | allouer, libérer, `memory.trim`, puis `memory.status` | test | le résident baisse de ce que les propriétaires disent avoir rendu, à la purge de l'allocateur près |
+| vidage des caches | allouer, libérer, `memory.trim`, puis `memory.status` ; l'empreinte du processus lue avant et après par `/usr/bin/footprint` (macOS, comme `prep-memoire` A5 : le résident ne montre pas ce qui est rendu en « réutilisable », §6.4) | test | le `TrimReport` égale ce que les propriétaires ont rendu à l'allocateur global ; ce que l'empreinte perd ensuite dépend de la réponse à la question 11 (aujourd'hui, mesuré : rien en 5 s) et devient un seuil de ce test quand elle est donnée |
 | pression | `memory.pressure.simulate warning` | test | étape `trim` de chaque module en marche appelée ; arènes ramenées à leur plus haut niveau ; événement émis |
 | module éteint (DEC-101) | `module.disable` d'un module témoin, puis `memory.tag.list`, liste des systèmes | test | ses étiquettes à zéro, aucun système ordonnancé |
 | module non choisi (DEC-101) : **preuve première** | `p1-simulation` construit avec et sans un module, et dans les trois sorties (développement : `t3dd-development` ; « test » : `t3dd-test` seule ; « production » : aucune des deux, §3.2, DEC-113) ; `project.module.check_presence` lit dans **chaque binaire construit** sa marque de construction (§3.6 : modules, options, cible, empreinte du graphe), puis recalcule le graphe résolu par `cargo metadata` pour ces options (`--features`, `--no-default-features`) et cette cible (`--filter-platform`) — `cargo metadata` ne prend pas de profil, et n'en a pas besoin : un profil ne choisit aucune dépendance (§3.2). Une crate absente de ce graphe n'est pas compilée pour ce build, donc pas dans l'exécutable | contrôle de `tools/check.sh` (lot LT) | marque présente et empreinte égale ; le module non choisi est absent de la marque et du graphe ; chaque module choisi est présent ; un module marqué `test` est absent de la sortie « production », un module marqué `development` des sorties « test » et « production » ; textes des commandes présents avec `t3dd-test`, absents sans ; un binaire dont la marque ne correspond pas est refusé |
@@ -2329,7 +2506,7 @@ Bibliothèques retenues qui contiennent du `unsafe` :
 | méthodes réécrites pour la vitesse (Q-M1, DEC-122) | M4-rotate (`f32`, `f64`), M6, M7 et M8 en `f32` : notre fonction, sur nos types, face à glam directement et face à la forme que `prep-maths` a mesurée ; M6 avec sa branche de l'inverse infini (§3.11.3, « Ce que la mesure ne tranche pas proprement », point 1) | `bench/maths-enveloppe` (L9) | chaque méthode réécrite n'est gardée que si ce banc la mesure **plus rapide que glam hors du bruit** (DEC-103) ; sinon, glam (DEC-122, « sinon, glam ») : la règle de Q-M1, pas un seuil nouveau |
 | EX-10 | `dev.build_time.measure` : froid, incrémental (`t3dd_engine`), socle (`t3dd_base`, dépendants permis), sans changement ; plus une charge qui relie `p1-simulation` ; toolchain 1.100 (DEC-118) | outillage de P0, rapport de P1 | **aucun seuil promis avant la mesure** (DEC-111) : objectif, le plus rapide possible ; C-1 (5 s en incrémental) reste le critère du brief ; les autres seuils (socle, sans changement, froid) sont proposés au mainteneur par le rapport de P1, après la première mesure sur du vrai code |
 | maths | banc préparatoire, **mesuré** : `bench/resultats/P1/prep-maths.json`, commit `0d8b7af`, toolchain 1.99.1, 2026-11-17 ; rotation `wide` (DEC-123) : `bench/resultats/P1/prep-maths-rotation.json`, commit `7cc865a`, Rust 1.100.0 | `bench/prep-maths` | règles de §3.11 ; réponses de Q-M1 à Q-M6 en §3.11.3 |
-| mémoire | banc préparatoire | `bench/prep-memoire` | règles de §6, §3.5 et §10 |
+| mémoire | banc préparatoire, **mesuré** : `bench/resultats/P1/prep-memoire.json`, commit `4979a19`, Rust 1.100.0, 2026-11-18, **machine pas au repos** | `bench/prep-memoire` | règles de §6, §3.5 et §10 ; réponses de Q-A1 à Q-G1 ci-dessous, « Résultats de `prep-memoire` » |
 
 **Bancs préparatoires demandés** (écrits par un agent de mesures, aucune logique du moteur,
 aucun `unsafe`) : `bench/prep-maths/` et `bench/prep-memoire/`. La demande détaillée — boucles,
@@ -2369,6 +2546,103 @@ nous, hors du bruit, pour M4-rotate (`f32`, `f64`) et pour M6, M7 et M8 en `f32`
 bruit aux quatre tailles ; `ultraviolet` écarté ; Q-M2 gardée comme information pour l'export ;
 voie NEON de glam gagnante sur certaines boucles et perdante sur d'autres ; `apple-m2` dans le
 bruit face à `apple-m1`. Rotation en série, mesurée à part (`bench/resultats/P1/prep-maths-rotation.json`) : `wide` (`f32x4`, `f64x2`).
+
+### Résultats de `prep-memoire`
+
+**La mesure.** `bench/resultats/P1/prep-memoire.json` (fiche : `bench/prep-memoire/README.md`),
+départ le 2026-11-18 à 01 h 17 UTC, commit mesuré `4979a19`
+(`4979a193b10434d0bd92bda7422836d9fe1f1f4f`, arbre propre au départ et à la fin), Rust 1.100.0
+(`rustc 1.100.0 (0ef1bc386 2026-11-09)`, `cargo 1.100.0`), Apple clang 21.0.0 et cmake 4.4.3
+pour les bibliothèques C ; machine de référence (MacBook Pro `Mac14,6`, Apple M2 Max, 8 cœurs
+performance et 4 efficacité, 96 Gio, macOS 27.0 `26A428`), sur secteur, mode haute
+performance, sans alerte thermique avant ni après ; profil `release` redit, niveau `apple-m2`.
+35 min de mesure (2 087 s), 152 lancements, aucun en échec, 921 comparaisons, aucune sans
+réponse. 21 échantillons par cas et par thread ; 10 processus neufs par mode et par allocateur
+pour A5, 20 pour A6, 10 pour la monotonie de D1. Médiane et écart interquartile (EIQ) ; le
+verdict de bruit est celui que publie le banc (DEC-103 : un écart ne compte que s'il dépasse
+deux fois le plus grand EIQ des deux séries). ns = nanoseconde ; « paire » = une allocation et
+sa libération.
+
+**La machine n'était pas au repos** (permis par DEC-103 ; le résultat écrit
+`machine_at_rest: false`, « a compiler or Cargo ran before or after the run »). Charge des
+autres programmes, en pourcentage d'un cœur : 374 % au départ (le banc part sous 400 %), de 35
+à 1 015 % après chaque lancement (médiane 244 %), 277 % à la fin ; moyenne de charge sur une
+minute de 3,8 à 35,1. Des programmes Node.js, une machine virtuelle, Docker et l'indexation de
+Spotlight ont tourné tout du long ; **la compilation Rust d'un autre projet** (`rustc`, `cargo`)
+est vue après 77 des 152 lancements, du milieu de la deuxième passe à la fin. La colonne
+« Charge » dit, ligne par ligne, ce qui en dépend : les comparaisons à 8 et 12 threads (A1,
+A2, A3, G) en sont les plus touchées, leurs EIQ le montrent ; celles d'un seul thread ont des
+EIQ fins ; les relevés de mémoire de A5 n'en dépendent pas (même valeur dans chaque processus
+d'un mode).
+
+| Question | Chiffres lus | Charge | Décision |
+|----------|--------------|--------|----------|
+| Q-A1 système ou mimalloc | A1 à 8 threads : mimalloc 3 plus rapide hors du bruit à 64 octets (6,8 contre 31,1 ns la paire), à 256 octets libérés en ordre inverse (18,3 contre 97,8), à 1 Kio (68,6 contre 463,5 et 71,1 contre 484,4) ; dans le bruit à 16 octets et à 256 octets libérés dans l'ordre. A2 (4 paires producteur → consommateur) et A3 (croissance jusqu'à 256 Kio, 4 Mio, 64 Mio ; alternance 120 et 136 Kio) dans le bruit. A5 : ni l'un ni l'autre ne rend quoi que ce soit en 5 s | touchée (EIQ jusqu'à 96 ns pour le système) ; l'écart à 1 Kio vaut 3,3 fois le seuil du bruit | **mimalloc reste** : la première condition de la règle (« le système dans le bruit ou plus rapide sur A1 à A3 ») n'est pas remplie ; rien ne remonte |
+| Q-A2 mimalloc 3 ou 2 | A1 à 8 threads : la 2 plus rapide hors du bruit à 1 Kio (13,6 contre 68,6 ns ; 13,8 contre 71,1 : 5,0 et 5,2 fois) ; dans le bruit à 256 octets (9,4 contre 18,3 ; 9,1 contre 18,9 : environ 2 fois, l'EIQ de la 3 étant de 7 ns) et à 16 et 64 octets (la 3 y est devant de 7 à 20 %). A2 dans le bruit aux quatre tailles (EIQ de 108 à 171 ns). A5 : les deux ne rendent rien. Hors de la règle, pour information : sur 1 thread, la 3 est 22 à 25 % plus rapide à 16 et 64 octets (5,1 à 5,3 contre 6,8 ns, EIQ sous 0,3 ns), hors du bruit ; sur 4 threads, 19 à 24 % plus rapide, hors du bruit, sauf à 64 octets libérés dans l'ordre (5,35 contre 6,82 ns, EIQ 1,26 : dans le bruit) ; la 2 est 1,3 fois plus rapide à 1 Kio sur 1 thread (12,4 à 12,7 contre 15,9 à 16,5 ns) ; à 1 Kio, l'écart grandit avec les threads : 1,3 fois à 1 thread, 3,1 à 3,4 à 4, 5,0 à 5,2 à 8, 6,6 à 8,0 à 12 | A2 illisible ; les chiffres d'un thread sont nets | **version 3**, par la règle : la 2 n'est pas lisiblement « au moins 10 % plus rapide sur A1 et A2 » (A2 dans le bruit : repli de DEC-103, la 3). Lecture au mainteneur : question 10 |
+| Q-A3 forcer le retour au système | A5, mimalloc 3, 1 Gio en blocs de 64 Kio, puis libéré : empreinte rendue **0 %** à 0, 10 et 100 ms, 1 s, 1,5 s et 5 s, processus au repos comme en activité (10 processus sur 10 par mode, minimum et maximum à 0) ; résident rendu 0 %. Pour comparaison : mimalloc 2 0,05 %, système 0 %, jemalloc 0 %, **snmalloc 99,4 % dès la libération** | aucun effet lisible : chaque processus d'un mode donne la même valeur | **la règle échoue** (0 % pour 90 %) : la question remonte au mainteneur, question 11 ; en attendant, rien n'est forcé (§6.4) |
+| Q-A4 « réutilisable » ou ferme | mimalloc 3, mode actif, 5 s : G = 0 Mio, hausse de `Reclaimable` 0 Mio ; le banc applique la règle : « sans objet ». snmalloc, même appel du système : G = 1 020 Mio, hausse de `Reclaimable` 1 020 Mio, soit 100 % | aucun effet lisible | **sans objet** pour mimalloc ; `Q-6` de la spec : **« réutilisable »**, lecture de l'architecte sur la mesure de snmalloc, à confirmer par Q-A3 bis (§2) |
+| Q-B1 l'arène de tâche | ns par objet : aucune autre arène n'est 20 % plus rapide que bumpalo, nulle part ; bumpalo est plus rapide hors du bruit à 16 octets sur 1 thread (et 4 threads à 100 000 objets) que `bump-scope` (qui y est 14 à 17 % plus lente), que la réserve de `bump-scope` (15 à 19 %) et que `blink-alloc` (11 à 12 %) ; dans le bruit partout ailleurs. bumpalo : **0** allocation du tas global par frame une fois chaude, à toutes les charges (maximum 0 sur 100 frames comptées) ; le témoin « tas » en fait de 1 017 à 800 136 | 4 et 8 threads touchés ; 1 thread net | **bumpalo** |
+| Q-B2 arènes partagées (information) | prise et rendu d'un membre, par frame : `blink-alloc` 0,04 à 0,17 µs ; `bumpalo-herd` 0,07 à 0,13 µs sur 1 thread, 0,8 à 8,1 µs sur 4 et 8 ; réserve de `bump-scope` 0,2 à 0,26 µs sur 1, 1,6 à 9,4 µs sur 4 et 8 ; toutes trois allouent par moments dans le tas global (jusqu'à 7 allocations dans une frame) | touchée | rien à choisir : confirme que le partage n'est pas offert (§6.1) |
+| Q-B3 capacité gardée (information) | face à bumpalo : plus rapide hors du bruit à 16 octets sur 1 thread (1,26 et 1,39 fois), dans le bruit ailleurs ; 0 allocation par frame | 1 thread net | rien à choisir : les deux formes restent |
+| Q-C1 pool chez nous ou `slotmap` | §6.2 : par un handle valide, le témoin sûr lit 33 à 34 % moins vite que `SlotMap` sur trois cas hors du bruit (dont un pool de 1 024 emplacements), aussi vite ailleurs ; par un handle périmé dont l'emplacement a resservi, `SlotMap` est plus rapide hors du bruit sur 8 cas sur 9 (1,2 à 2,1 fois) ; par un handle périmé sur un emplacement libre, le témoin est plus rapide à 1 024 emplacements, dans le bruit ailleurs ; il parcourt 1,2 à 7,7 fois plus vite partout ; face à `DenseSlotMap`, il lit aussi vite par un handle valide, moins vite par un handle périmé, parcourt jusqu'à 3,7 fois moins vite et retire 2 à 9 fois plus vite | un thread ; EIQ fins à 1 024, plus larges à 1 048 576 | **lettre de la règle : `slotmap` dessous**, donc sous la forme à plat (§6.2) ; question 12 |
+| Q-C2 pool par blocs ou à plat | §6.2 : blocs 33 à 41 % plus lents en lecture et 12 à 65 % en parcours à 1 024 emplacements, hors du bruit ; au-delà du cache, la lecture est dans le bruit et le parcours aussi, sauf à 16 octets et 1 048 576 emplacements (55 %) et à 65 536 emplacements (16 et 64 octets : 7 et 5 %, hors du bruit mais sous 10 %) ; pire insertion qui fait grandir : 9,5 à 11,0 µs par blocs, 0,44 à 3,24 ms à plat, à 1 048 576 emplacements | un thread | **les deux** : blocs par défaut ; la forme à plat devient un choix par pool, `Refuse` imposé (`memory.pool.layout`, §9) |
+| Q-D1 l'horloge | `quanta` 1,29 ns par appel (EIQ 0,05) contre `std` 17,28 ns (EIQ 0,14), 13,4 fois ; 0 lecture à rebours sur 10⁸ appels, 8 threads, 10 processus, pour l'une et l'autre ; 1 thread dans le processus avant et après le premier appel de `quanta` | un thread ; écart 56 fois le seuil | **`quanta`** (§3.3) |
+| Q-D2 coût d'une lecture de la pression | 1,66 µs par lecture (99e centile 2,44 µs) ; 4 allocations et 1 réallocation, 29 à 37 octets selon le compteur | faible | **1 s reste** (`memory.pressure.poll_interval_ms`, §9) ; allocations publiées (§6.6) |
+| Q-E1 compteur de tout le processus | `cap` et `stats_alloc` exacts seuls (3 relevés sur 3) ; parmi 7 threads qui allouent, aucun des deux (ils comptent tout le processus : attendu) ; coût de `cap` : 1,2 à 2,5 fois mimalloc 3 sur 1 thread, 1,6 à 1,8 µs la paire à 8 threads | coût touché à 8 threads | **`cap`** : à exactitude égale, celui qui enveloppe mimalloc |
+| Q-E2 compteur par thread | `allocation-counter` exact seul et parmi 7 threads (3 sur 3) ; coût 1,1 à 1,5 fois l'allocateur du système sur 1 thread, dans le bruit à 8 sauf à 16 octets (1,45 fois) | coût touché à 8 threads | **retenu** : tests par thread de C-2 et `boundary_allocates_nothing` de `commandes.md` |
+| Q-F1 le hachage | §3.4 : `rustc-hash` plus rapide que `foldhash` hors du bruit sur 5 des 8 recherches (1,30 à 1,75 fois), dans le bruit sur 3, jamais plus lent ; les deux, 1,7 à 6,9 fois la table de la bibliothèque standard | un thread : faible | **`rustc-hash`** pour `FastMap` ; pour les clés venues de l'extérieur, `SeededMap` (ajout de l'architecte, §3.4 : `foldhash` à graine tirée de l'entropie, ou SipHash pour les tables exposées à un attaquant ; ce coût-là n'est pas mesuré en dehors de SipHash) |
+| Q-G1 le journal | §3.5 : **dans le bruit au sens de DEC-103** (seuils 926 et 662 ns ; écarts interquartiles de la file : 463 et 331 ns). Pour information : médianes de 43,8 et 15,6 ns par écriture pour l'anneau contre 458 et 378 ns pour la file, à 8 et 12 écrivains ; quartiles sans recouvrement (237 contre 45,8 ns à 8, 201 contre 16,9 ns à 12) ; l'anneau perd 16 et 53 % des enregistrements, la file 0,05 et 0 % | très touchée : 12 écrivains et un lecteur sur 12 cœurs, plus la charge | **l'anneau par thread**, par le repli de la règle ; le chiffre ne tranche rien |
+| Références de la partie A (information) | snmalloc face à mimalloc 3 : dans le bruit sur les petits blocs, 6 fois plus rapide à 1 Kio à 8 threads (11,3 contre 68,6 ns), mais **2,3 à 2,8 fois plus lent** sur un tampon qui croît jusqu'à 64 Mio (de 6,7 à 32,8 ms par cycle contre 2,9 à 11,7 ms, hors du bruit de 1 à 12 threads) et sur 4 Mio à 1 thread ; il rend 99,4 % du Gio libéré dès la libération. jemalloc : 2,3 à 3,6 fois plus lent que mimalloc 3 sur 1 thread de 16 à 256 octets, hors du bruit ; médianes meilleures à 1 Kio à plusieurs threads, dans le bruit ; 2,3 fois plus lent hors du bruit sur la croissance jusqu'à 64 Mio à 8 threads ; ne rend rien en 5 s | 8 et 12 threads touchés ; 1 thread net | rien à choisir par une règle ; snmalloc revient à la question 10 (c) |
+| A6 démarrage (information) | mimalloc 3 : empreinte à l'entrée de `main` 1,61 Mio, résident 2,31 Mio ; première allocation de 16 octets 1,56 µs, de 1 Mio 2,13 µs ; du lancement à `main` 2,65 ms | touchée (temps de lancement) | `EX-16` (§2) |
+
+**Où une règle ne s'applique pas proprement** (lectures de l'architecte, écrites ; au mainteneur
+de les confirmer, §13) :
+
+- **Q-A2.** La règle lit A1 et A2 ensemble ; A2 est illisible sur cette machine chargée, et A1
+  se contredit selon la taille : la 3 gagne nettement sur les petits blocs à peu de threads, la
+  2 gagne de 5 fois à 1 Kio à 8 threads, un écart qui grandit avec les threads. La fiche du banc
+  avance une explication, que le source confirme sans la prouver : dans la version 3, une page
+  libérée retourne à l'arène commune et la libération lit l'horloge et une valeur partagée par
+  tous les threads (`_mi_arenas_collect`, `page.c`, `arena.c` de la version embarquée).
+  Appliqué : la 3 (repli). Question 10. **Règle de combinaison pour la mesure suivante**,
+  écrite avant elle (complément 1 de la demande) : à 8 threads, pour chacun des huit cas de A1
+  (16, 64, 256 et 1 024 octets, deux ordres de libération) et des quatre cas de A2 (4→4), on
+  prend le rapport des médianes, temps de la 2 sur temps de la 3, s'il est **hors du bruit**,
+  et 1 s'il est dans le bruit (DEC-103 : aucun écart lisible). La 2 remplace la 3 si la
+  moyenne géométrique de ces rapports vaut **au plus 0,9 sur A1 et au plus 0,9 sur A2**,
+  chacune, sans rendre la mémoire moins vite (A5) ; sinon la 3 reste. Les tailles comptent à
+  égalité, faute de savoir lesquelles le moteur demande le plus : c'est une supposition, dite.
+  Appliquée aux chiffres d'aujourd'hui, elle donnerait 0,67 sur A1 (seuls les deux cas de
+  1 Kio sont hors du bruit) et 1 sur A2 : la 3, comme le repli.
+- **Q-A3.** La règle ne prévoyait pas un retour nul : elle remonte au mainteneur, avec les
+  voies trouvées depuis (§6.4). Question 11.
+- **Q-A4.** La règle est sans objet pour mimalloc ; la réponse à `Q-6` se lit sur un autre
+  allocateur qui fait le même appel du système. Lecture écrite au §2, à confirmer par
+  Q-A3 bis sur mimalloc lui-même.
+- **Q-C1.** La règle supposait `slotmap` au moins aussi bon que le témoin partout ; il lit plus
+  vite par un handle valide sur trois cas (gros objets, dont un petit pool) et par un handle
+  périmé sur un emplacement resservi dans 8 cas sur 9, mais parcourt bien moins vite, et n'a
+  pas de blocs.
+  Appliqué : la lettre, `SlotMap` sous la seule forme à plat. Question 12.
+- **Q-F1.** La règle choisit un hachage par défaut ; elle ne dit rien des clés qu'un autre que
+  le moteur choisit. Ajouté par l'architecte : `SeededMap` pour celles-là (§3.4), sans question
+  (aucune dépendance de plus, et la règle reste appliquée là où le moteur choisit ses clés).
+
+**Ce qui reste non mesuré, ou que cette machine ne tranche pas.**
+
+- La vitesse de la libération depuis un autre thread (A2) : dans le bruit partout ; elle se
+  relira sur une machine calme (`EX-3`, question 10).
+- Ce que rendent, et ce que coûtent, les voies de la question 11 : le délai de purge à zéro
+  (rendu, et ralentissement de A3), le coup de pouce, et `mi_collect` : non mesurés ; c'est le
+  complément 2 de la demande (Q-A3 bis), qui vérifie aussi « réutilisable » (`Q-6`) sur
+  mimalloc lui-même.
+- Le facteur de `memory.pool.default_block_bytes` : une seule taille de bloc mesurée (64 Kio).
+- La cause de l'écart de lecture entre le témoin et `SlotMap` sur les gros objets : non
+  expliquée par la taille des emplacements (80 contre 72 octets à 64 octets d'objet).
+- Le temps de build de snmalloc (bibliothèque C++ construite par `cmake`) : hors du banc.
+- La purge que mimalloc compte à la fin des processus de A5 (255 purges, 1 017 Mio), alors
+  que l'empreinte et la mémoire engagée n'ont pas bougé : non expliquée.
+- Linux et Windows : la demande les écarte ; rien n'en est mesuré.
 
 Tests unitaires : handles (génération retirée au bout du compteur, forme textuelle
 aller-retour), pools par blocs (aucun déplacement à la croissance, générations gardées à la
@@ -2420,6 +2694,7 @@ résultats de ses bancs préparatoires (DEC-107), et ses `[à mesurer]` restent 
 | Points restants du plan des lots (`docs/plan/P1-lots.md` §4, n° 25, 31, 35) | L7 attend `commandes-L3` (le manifeste de l'exemple nomme `t3dd_link`) ; L6 dépend de `reglages-L1` et reprend les demandes de `reglages.md` §14 (`settings_changed` au nœud S3, copies publiées, annuaire des modules) ; L7 reprend les siennes (faits, ligne de commande, les deux ensembles de la façade, gel, registre au conducteur, profil de lancement) ; fichiers neufs de l'exemple complétés : `tests/frame_transitions.rs` (`frame-L7`), `tests/settings_integration.rs`, `settings/platforms/*.toml` et le script de démonstration des réglages (`reglages-L6`) | §14 (L6, L7, fichiers de l'exemple) |
 | Lecture de conformité (diff `7616056..db22750`, « à reprendre ») | `bench/shared` et « Licences » : règle de `workspace.md` §15.5 et question A2 ; méthodes réécrites gardées seulement si `bench/maths-enveloppe` les mesure plus rapides que glam hors du bruit, sinon glam ; Q-M2 : « identique à la bibliothèque du moteur web compilée en natif sur la machine de référence », la cible WebAssembly à vérifier à l'export ; « cinq familles, quatre méthodes » ; séries sans forme `wide` mesurées à `bench/maths-enveloppe` ; lots de `commandes.md` nommés ; LT4 ajoute `tools/conformity` à `members` ; `prep-maths-rotation.json` cité au §12 ; règle de Q-M1 au §12 alignée sur DEC-122 | §3.11.2, §3.11.3, §12, §13, §14 (L2, LT) ; demande du banc (`docs/plan/P1-bancs-preparatoires/core.md`, Q-M1, Q-A4) |
 | demandes de `commandes.md` à la même date (DEC-110, DEC-113, son §13) | `project.module.list`, `describe`, `set` ; clé `default-only-in` ; les explications des commandes rattachées à `t3dd-test`, et dites par `check_presence` ; classes de `suggest`, `check`, `check_presence` : `control`, puisqu'elles lancent `cargo`, un processus qui écrit sur le disque (décision de l'agent qui conduit) | §3.2, §3.6, §9 |
+| **Résultats de `prep-memoire`** (`bench/resultats/P1/prep-memoire.json`, commit `4979a19`, Rust 1.100.0, 2026-11-18 ; machine pas au repos, DEC-103 ; règles de la demande appliquées) | mimalloc reste (Q-A1), en version 3 (Q-A2, repli : A2 dans le bruit) ; mimalloc 3 ne rend rien en 5 s (Q-A3 : question 11) ; « réutilisable » retenu en lecture (Q-A4 sans objet pour mimalloc, `Q-6` lu sur snmalloc, à confirmer par Q-A3 bis) ; bumpalo (Q-B1) ; pools : blocs par défaut et forme à plat au choix par pool, `Refuse` imposé (Q-C2, réglage `memory.pool.layout`), forme à plat sur `SlotMap` par la lettre de Q-C1 (question 12) ; `quanta` sous `t3dd_base`, qui en prend sa seule dépendance (Q-D1) ; 1 s pour la pression (Q-D2) ; `cap` et `allocation-counter` (Q-E1, Q-E2), `stats_alloc` sort ; `rustc-hash` pour `FastMap` et `SeededMap` à graine pour les clés venues de l'extérieur (Q-F1) ; anneau par thread pour le journal (Q-G1) ; le test du vidage lit l'empreinte ; tous les `[à mesurer : banc préparatoire prep-memoire …]` remplacés, sauf la vitesse de A2, à relire sur machine calme ; trois questions au mainteneur (10 à 12) ; complément de banc proposé (demande, « Suite de la mesure du 2026-11-18 ») | en-tête, §2 (`EX-3`, `EX-4`, `EX-16`, `Q-6`), §3.1, §3.3, §3.4, §3.5, §3.7, §4, §6.2, §6.4, §6.6, §7, §8, §9, §10, §11, §12 (« Résultats de `prep-memoire` »), §13, §14 (L0, L1, L3, L4, L9) |
 
 **Écarts au brief.**
 
@@ -2428,6 +2703,9 @@ résultats de ses bancs préparatoires (DEC-107), et ses `[à mesurer]` restent 
   `tools/crates.tsv`, rien à l'exécution.
 - Le brief admet une crate-frontière pour l'allocateur de test : ce design n'en demande pas
   (§10).
+- `t3dd_base` prend une dépendance tierce, `quanta`, que la mesure retient (Q-D1, §3.3) ; elle
+  était jusqu'ici sans aucune dépendance. Coût : trois petits paquets compilés une fois ; gain :
+  une lecture d'horloge 13,4 fois moins chère.
 - `t3dd_engine` ne « rassemble » pas les crates du moteur : elle n'assemble que le socle et
   les modules que le jeu lui passe (DEC-101).
 - L'arène « de frame » du brief devient une **arène de tâche** : le partage entre tâches
@@ -2513,9 +2791,9 @@ que le cook (P4) en attend se dit dans `export-web.md`, pas ici.
 
 **Risques.**
 
-- La lecture de la pression par `sysctl` alloue quelques octets par lecture (lu dans la
-  source de `sysctl` 0.7.1) : c'est un service hors du graphe de frame, mesuré et publié
-  (§12). La lecture sans allocation et l'empreinte resteront ouvertes tant qu'aucune
+- La lecture de la pression par `sysctl` alloue à chaque lecture (lu dans la source de
+  `sysctl` 0.7.1 ; **mesuré** : 4 allocations et 1 réallocation, 29 à 37 octets, 1,66 µs,
+  `prep-memoire` Q-D2) : c'est un service hors du graphe de frame, publié (§12). La lecture sans allocation et l'empreinte resteront ouvertes tant qu'aucune
   crate-frontière des appels du système n'existe.
 - La mise en ligne des enveloppes des maths : si `bench/maths-enveloppe` montre un coût, la
   méthode fautive est corrigée (forme, attribut) ; un amendement ne repasse à des types
@@ -2528,6 +2806,28 @@ que le cook (P4) en attend se dit dans `export-web.md`, pas ici.
 - Les chiffres par défaut marqués « à mesurer » (§9) se fixent sur `p1-simulation` ; ils
   changeront avec les vrais systèmes. Ceux qui dépendent du matériel sont des règles
   (DEC-105) ; seuls leurs facteurs se mesurent.
+- **Les choix de `prep-memoire` ont été mesurés sur une machine chargée** (§12). Ceux qui
+  tiennent à un écart d'un seul thread (horloge, hachage, arène, pools) ont des écarts
+  interquartiles fins et des marges larges ; ceux qui tiennent à plusieurs threads (version de
+  mimalloc, journal) reposent sur un repli de la règle, faute d'écart lisible. Une mesure sur
+  machine calme, au rapport de P1, peut les déplacer : chacun se change en une ligne
+  (§10, DEC-102).
+- **La mémoire libérée ne retourne pas au système** tant que la question 11 n'est pas tranchée :
+  mesuré, mimalloc 3 garde le Gio libéré au moins 5 s, et rien ne dit qu'il le rendra tant
+  qu'aucune page ne se libère. Après une grosse scène déchargée, le jeu garde aux yeux du
+  système la mémoire de son pic ; il la réutilise lui-même sans rien redemander au système.
+- **L'étalonnage de `quanta`** au premier appel prend de 0,5 à 200 ms (constantes de sa
+  source) : il tombe dans le démarrage, avant tout thread du moteur (§3.7), et `bench/demarrage`
+  le publie ; s'il dépassait le budget de démarrage, la façade le lancerait en tâche de fond
+  avant le premier usage de l'horloge, par amendement.
+- **`rustc-hash` n'a pas de graine** : une table de `FastMap` dont les clés viendraient, par
+  erreur, de l'extérieur pourrait être ralentie par des clés choisies. La revue de conformité
+  vérifie que les tables dont les clés viennent d'une requête ou d'un fichier sont des
+  `SeededMap`, et celles qui reçoivent des requêtes du réseau des tables à SipHash (§3.4).
+  `foldhash` lui-même ne prétend pas résister à un attaquant interactif : sa graine rend
+  l'attaque plus difficile, pas impossible.
+- **`cap` coûte 1,6 à 1,8 µs par allocation à 8 threads** (Q-E1) : la garde globale de C-2 se
+  lit sur le nombre d'allocations, jamais sur le temps des frames du binaire de comptage.
 
 **Questions pour le mainteneur** (recommandation en premier ; pour chacune, ce que le choix
 change pour l'auteur d'un jeu) :
@@ -2642,25 +2942,107 @@ change pour l'auteur d'un jeu) :
    « ajuster module par module » (changer la marque dans le projet) est celle des
    architectes, à confirmer par le mainteneur.
 
-À poser seulement selon les bancs : si mimalloc 3 ne rend pas 90 % de la mémoire libérée
-dans son délai de purge (Q-A3), une crate-frontière pour forcer le retour ; si l'allocateur
-du système égale mimalloc (Q-A1), garder ou non la dépendance imposée.
+**Après la mesure de `prep-memoire`** (§12, « Résultats de `prep-memoire` »). La question
+conditionnelle sur l'allocateur du système (Q-A1) ne se pose pas : mimalloc est nettement plus
+rapide. Trois questions naissent de la mesure ; en attendant les réponses, ce design applique
+la lettre des règles : mimalloc 3, par le repli (question 10), rien de forcé (question 11),
+`SlotMap` sous la forme à plat des pools (question 12).
+
+10. **Quelle version de l'allocateur de mémoire** (Q-A2). L'allocateur est la partie qui donne
+    de la mémoire au moteur et la reprend. Mesuré, sur un ordinateur occupé par d'autres
+    programmes : sa version 3 est de 19 à 25 % plus rapide pour les toutes petites demandes
+    (quelques dizaines d'octets, la taille d'un petit objet) quand un ou quatre cœurs du
+    processeur travaillent ; sa version 2 est 5 fois plus rapide pour des demandes d'environ
+    mille octets faites par huit cœurs à la fois, et cet écart grandit avec le nombre de cœurs.
+    Une autre mesure que la règle demandait (un morceau de mémoire pris par un cœur et rendu
+    par un autre) n'a rien pu dire, à cause de l'ordinateur occupé ; la règle dit donc « la
+    3 ». Pour comparaison, un autre allocateur, snmalloc, fait aussi bien que la meilleure des
+    deux pour les demandes jusqu'à mille octets et rend la mémoire tout de suite, mais il est
+    2,3 à 2,8 fois plus lent pour les grandes zones de mémoire qui grossissent (jusqu'à 64
+    millions d'octets), justement parce qu'il rend et redemande sans cesse ; et il n'est pas
+    dans la liste des outils imposés.
+    (a) **recommandé** — garder la 3 pour l'instant, et refaire la mesure des deux versions
+    sur un ordinateur au calme, avec les essais qui disent d'où vient l'écart. Pour que les
+    résultats mêlés ne laissent pas de doute, la façon de conclure est écrite avant : on fait
+    la moyenne des écarts lisibles sur toutes les tailles mesurées, chaque taille comptant
+    pareil (un écart trop petit pour se lire compte pour zéro) ; la 2 remplace la 3 si elle
+    gagne au moins 10 % en moyenne, à la fois quand un seul cœur prend et rend, et quand un
+    cœur prend et un autre rend. Changer de version est une ligne ;
+    (b) passer à la 2 tout de suite, sur la mesure d'aujourd'hui ;
+    (c) étudier snmalloc comme allocateur du moteur : une mesure de plus (le temps qu'il
+    ajoute à la compilation, une mesure au calme), puis un changement de la liste imposée, que
+    vous accepteriez ou non.
+    *Pour l'auteur d'un jeu :* avec (a), rien ne change aujourd'hui ; si la 2 gagne, le moteur
+    passe moins de temps à demander de la mémoire quand plusieurs cœurs en demandent à la fois
+    (lors d'un chargement, par exemple : c'est une supposition, pas encore mesurée sur un vrai
+    chargement).
+11. **Rendre à l'ordinateur la mémoire que le jeu n'utilise plus** (Q-A3). Mesuré : quand le
+    moteur libère environ un milliard d'octets, l'allocateur n'en rend rien à l'ordinateur,
+    même 5 secondes plus tard. Il garde cette mémoire pour la redonner au jeu, et ne la rend
+    que lorsqu'une grande zone se libère encore plus tard, ce qui peut ne jamais arriver dans
+    un jeu qui, en pleine partie, ne demande plus de mémoire. Le retour peut se provoquer de
+    plusieurs façons ; aucune n'est encore mesurée. Le moment où il se fait est un réglage :
+    après un vidage des réserves du moteur (`memory.trim`), quand l'ordinateur manque de
+    mémoire, et, si vous le voulez, quand le jeu se met au repos parce que rien ne bouge.
+    (a) **recommandé** — mesurer d'abord les deux façons qui n'ajoutent ni bibliothèque
+    nouvelle ni code que Rust ne sait pas vérifier, et prendre celle qui rend au moins 90 % de
+    la mémoire libérée en une seconde et demie sans ralentir le reste : soit demander à
+    l'allocateur, dès le lancement du jeu, de rendre sans attendre (un réglage de
+    l'allocateur, posé par le programme qui lance le jeu ; le risque mesuré ailleurs est qu'il
+    ralentisse les grandes demandes de mémoire, comme snmalloc), soit un « coup de pouce »
+    (prendre puis rendre une grande zone une seconde après, pour réveiller l'allocateur). C'est
+    la voie la plus sûre : rien n'est pris sans mesure, et rien n'échappe aux vérifications de
+    Rust. En attendant, rien n'est forcé ;
+    (b) si les deux échouent : appeler directement la fonction de l'allocateur qui rend la
+    mémoire, au moment choisi. Elle n'existe qu'en langage C : il faut une toute petite partie
+    du code, écrite chez nous, que Rust ne peut pas vérifier (une ligne, justifiée par écrit,
+    comme le veulent nos règles) ;
+    (c) prendre une petite bibliothèque, `brk_alloc`, qui fait ce même appel pour nous ; elle
+    est récente (octobre 2026), peu utilisée, faite pour un autre projet, et pas encore
+    vérifiée (ses licences, ce qu'elle tire avec elle) : seulement après cette vérification ;
+    (d) ne rien forcer : le jeu garde la mémoire de son plus haut niveau et la réutilise ;
+    seuls les autres programmes la voient prise.
+    *Pour l'auteur d'un jeu :* avec (a), (b) ou (c), après le déchargement d'un gros niveau, la
+    mémoire du jeu redescend dans le Moniteur d'activité et les autres programmes la
+    récupèrent (la mesure dira en combien de temps) ; avec (d), elle reste comptée au jeu
+    jusqu'à sa fermeture.
+12. **Comment ranger les objets d'un pool « à plat »** (Q-C1). Un pool range des objets du
+    moteur et les retrouve par un numéro. Par défaut, il les range par blocs, ce qui le laisse
+    grandir sans à-coup. La mesure fait d'une forme « à plat », plus rapide à lire quand le
+    pool est petit, un choix possible par pool (Q-C2). Pour cette forme, la règle disait : la
+    nôtre si elle est aussi rapide que la bibliothèque `slotmap` à lire et à parcourir, sinon
+    `slotmap`. Résultat : retrouver un objet par son numéro va aussi vite avec la nôtre, sauf
+    dans trois cas sur neuf, pour de gros objets, où elle est un tiers plus lente (dont un
+    petit pool) ; quand le numéro est périmé (l'objet a été retiré et sa place reprise),
+    `slotmap` répond plus vite dans 8 cas sur 9, de 1,2 à 2 fois ; mais la nôtre passe sur
+    tous les objets d'un pool 1,2 à 7,7 fois plus vite, partout.
+    (a) **recommandé** — garder la nôtre, en Rust sûr, et chercher, dans la partie du travail
+    consacrée à la mémoire, d'où vient l'écart quand on retrouve un objet ; une mesure dédiée
+    la compare ensuite à `slotmap` : si l'écart reste au-delà de 10 % et lisible, `slotmap`
+    revient par une modification écrite du plan ;
+    (b) la lettre de la règle : `slotmap` sous la forme à plat (ce que ce design écrit en
+    attendant) ;
+    (c) la variante « dense » de `slotmap` : la plus rapide pour passer sur tous les objets,
+    mais 2 à 9 fois plus lente pour en retirer un.
+    *Pour l'auteur d'un jeu :* rien à faire dans aucun cas ; avec (a), ce qui passe sur tous
+    les objets d'un pool (par exemple mettre à jour toutes les entités d'un type) va plus vite ;
+    avec (b), retrouver un objet par son numéro va un peu plus vite dans les cas mesurés.
 
 ## 14. Découpage en lots
 
 | Lot | Contenu | Fichiers possédés | Dépend de | Critère de fin |
 |-----|---------|-------------------|-----------|----------------|
-| L0 inscription | les quatre crates nouvelles de ce design, `t3dd_link` (demande de `commandes.md` `1a9ad54`) et `t3dd_settings_macros` (`reglages.md`), inscrites au découpage : ce sont les six crates de P1 absentes de `tools/crates.tsv` (relevé du 2026-11-17 : `t3dd_collections`, `t3dd_journal`, `t3dd_module`, `t3dd_project`, `t3dd_link`, `t3dd_settings_macros`) ; dans `[workspace.dependencies]`, les clés de ce design et de `commandes.md` (versions de leurs §10), `serde` comprise, en **remplaçant** celles déjà présentes (`serde`, `clap`, `rmcp`, `schemars`) | `tools/crates.tsv` (les six lignes), `docs/architecture/crates.md` (régénéré par `tools/gen-carte-crates.sh`), les sections « Foundation » et « Commands » de `[workspace.dependencies]` du `Cargo.toml` racine | `core.md` **et** `commandes.md` validés ; le lot `lot/P1-toolchain-1-100` fusionné (DEC-118) ; fait par un implémenteur, avant les autres | résolution et `cargo-deny` refaits avec Rust 1.100, versions de §10 corrigées si la résolution change ; `tools/check.sh` passe |
+| L0 inscription | les quatre crates nouvelles de ce design, `t3dd_link` (demande de `commandes.md` `1a9ad54`) et `t3dd_settings_macros` (`reglages.md`), inscrites au découpage : ce sont les six crates de P1 absentes de `tools/crates.tsv` (relevé du 2026-11-17 : `t3dd_collections`, `t3dd_journal`, `t3dd_module`, `t3dd_project`, `t3dd_link`, `t3dd_settings_macros`) ; dans `[workspace.dependencies]`, les clés de ce design et de `commandes.md` (versions de leurs §10), `serde` comprise, en **remplaçant** celles déjà présentes (`serde`, `clap`, `rmcp`, `schemars`) | `tools/crates.tsv` (les six lignes), `docs/architecture/crates.md` (régénéré par `tools/gen-carte-crates.sh`), les sections « Foundation » et « Commands » de `[workspace.dependencies]` du `Cargo.toml` racine | `core.md` **et** `commandes.md` validés ; le lot `lot/P1-toolchain-1-100` fusionné (DEC-118) ; fait par un implémenteur, avant les autres | résolution et `cargo-deny` refaits avec Rust 1.100, versions de §10 corrigées si la résolution change ; la clé conditionnelle de §10 (`slotmap`) écrite selon la réponse à la question 12, et une dépendance de plus seulement si la question 11 en retient une, vérifiée d'abord ; `stats_alloc` n'y entre pas (Q-E1) ; `tools/check.sh` passe |
 | L0b dépendances de P1 | **seul auteur, pour P1, de ce qui reste de `[workspace.dependencies]`** : les clés de `ordonnanceur.md`, `ecs.md`, `frame.md`, `reglages.md` et `scene.md` (leurs §10), une seule fois chacune — `syn`, `quote`, `proc-macro2`, `toml_edit`, `atomic_refcell`… comprises, et les épinglages que `scene.md` demande (`toml_parser`, `toml_writer` sur les versions que tire `toml_edit`) ; aucun autre lot, ni l'agent qui conduit, n'écrit dans cette table pendant P1 | une section par design de `[workspace.dependencies]` du `Cargo.toml` racine (« Scheduler », « ECS », « Frame », « Settings », « Scene ») | L0 ; **les sept designs de P1 validés** | résolution et `cargo-deny` refaits ; aucune clé écrite deux fois ; `tools/check.sh` passe |
-| L1 base | handles et leur forme textuelle, `StableId`, `IdSource`, temps et `UtcClock`, `TickIndex`, `TrackId`, erreurs, `EncodedArgs` et `ErrorMessage` | `crates/t3dd_base/**` | L0 | tests de §12 propres à la crate ; **aucune dépendance** |
+| L1 base | handles et leur forme textuelle, `StableId`, `IdSource`, temps, `MonotonicClock` sur `quanta` (Q-D1) et `UtcClock`, `TickIndex`, `TrackId`, erreurs, `EncodedArgs` et `ErrorMessage` | `crates/t3dd_base/**` | L0 | tests de §12 propres à la crate ; **aucune dépendance du moteur, une seule dépendance tierce : `quanta`** ; test : l'horloge ne recule jamais sur plusieurs threads |
 | L2 maths | nos types (stockés et enveloppes sur glam), projections, volumes et intersections, couleurs, suites, séries (`wide` pour M1 `f32` et `f64`, M5 `f32`, M6 `f32`, M7 `f32`, M8 `f32` et `f64`, M9, DEC-123 ; glam AoS ailleurs ; et la rotation M4-rotate en série, `f32x4` et `f64x2`, mesurée par `prep-maths-rotation.json`) ; **les quatre méthodes réécrites** (DEC-122, §3.11.4, « Les méthodes réécrites ») : rotation par un quaternion (`f32`, `f64`), test rayon contre boîte, marge sphère contre frustum et normalisation en `f32`, écrites chez nous sous nos noms, sur nos types, sans code de Trillion3D ; slerp et interpolation sur glam ; ni voie exacte ni valeurs de référence du web ; rien d'`ultraviolet` | `crates/t3dd_math/**` | L0 ; réponses de `prep-maths` (reçues, §3.11.3) | règles de §3.11 ; tests d'exactitude propres à nos fonctions ; `bench/maths-enveloppe` dans le bruit pour les enveloppes, et chaque méthode réécrite gardée seulement si `bench/maths-enveloppe` (L9) la mesure plus rapide que glam hors du bruit (DEC-103), sinon glam (DEC-122 ; §12) ; la relecture de conformité vérifie qu'aucune méthode réécrite ne reprend un code, un nom ou un commentaire de Trillion3D, ni rien qu'elle tiendrait d'Unreal (DEC-071) ; aucune dépendance vers `trillion3d-math` |
-| L3 mémoire | allocateur global, `WorkerArena` et `TaskScratch`, `FrameBuffer`, `Pool` par blocs, étiquettes, lectures de la machine (§6.3), pression et sa simulation, option `counting` | `crates/t3dd_alloc/**` | L1 ; réponses de `prep-memoire` | tests de §12 propres à la crate ; test de compilation qui doit échouer (E0521) ; lectures testées sur la CI des trois systèmes |
-| L4 collections | la crate entière, manifeste compris : `FastMap`, noms internés et `find_name`, `BoundedQueue`, `SpscRing`, `SequencedRing`, `InlineVec`, `BitSet`, `ContentHash` | `crates/t3dd_collections/**` | L0, L1, L3 | tests ; lecteurs concurrents et test `loom` de `SequencedRing` ; zéro allocation des files |
+| L3 mémoire | allocateur global (mimalloc 3, Q-A2 ; la purge forcée selon la question 11), `WorkerArena` et `TaskScratch` (bumpalo, Q-B1), `FrameBuffer`, `Pool` par blocs et sa forme à plat au choix (`PoolLayout`, Q-C2 ; sur `SlotMap` en attendant la question 12), étiquettes, lectures de la machine (§6.3), pression et sa simulation, option `counting` (`cap`, Q-E1) | `crates/t3dd_alloc/**` | L1 ; réponses de `prep-memoire` (reçues, §12) ; réponses aux questions 10 à 12 | tests de §12 propres à la crate ; test de compilation qui doit échouer (E0521) ; test du vidage qui lit l'empreinte par `/usr/bin/footprint` sous macOS ; test : la forme à plat refuse toute croissance (`Refuse` imposé) ; lectures testées sur la CI des trois systèmes |
+| L4 collections | la crate entière, manifeste compris : `FastMap` (`rustc-hash`, Q-F1), `SeededMap` (`foldhash` à graine, §3.4 ; la table d'internement des noms en est une), noms internés et `find_name`, `BoundedQueue`, `SpscRing`, `SequencedRing`, `InlineVec`, `BitSet`, `ContentHash` | `crates/t3dd_collections/**` | L0, L1, L3 | tests ; lecteurs concurrents et test `loom` de `SequencedRing` ; zéro allocation des files |
 | L5 journal | la crate entière, manifeste compris : `journal!`, anneaux par thread, service, historique numéroté, lecture, réveil armé (§3.5) | `crates/t3dd_journal/**` | L4 | test « journal sans allocation » ; le banc `bench/journal` est à L9 |
 | L6 modules | la crate entière, manifeste compris : `PresentModule`, `KnownModule`, `ModuleDefinition`, déclarations, tri, démarrage en parallèle à sorties privées, allumage, état et historique ; les tests `module_change_waits_for_graphs` et `stopped_module_node_plans_nothing` (repris d'`ordonnanceur.md` et de `frame-L3` : `t3dd_module` dépend de `t3dd_frame`, pas l'inverse) ; ce que `reglages.md` §14 demande à ce lot : `settings_changed` des modules au nœud S3, seulement pour les ensembles changés, et au `start` avec tous les champs marqués ; copies publiées insérées au `start` d'un module et retirées à son `stop` ; annuaire des modules pour `command.module_absent` | `crates/t3dd_module/**` | L1, L4 ; `reglages-L1` ; `ordonnanceur-L4`, `ecs-L6`, `frame-L3`, `commandes-L2`, `reglages-L2` | tests d'ordre (100 lancements), d'échec, de module éteint ; `module_change_waits_for_graphs`, `stopped_module_node_plans_nothing` |
 | L7 façade | `t3dd_engine`, graine de session, faits de la machine poussés au registre (dont les quatre dossiers de l'utilisateur, absents quand le système n'en donne pas), ce que `reglages.md` §14 demande à ce lot : lecture des faits du socle et de la topologie, ligne de commande (`--set`, `--settings-file`, `--fact`), les deux ensembles de la façade `EngineCoreSettings` et `CommandCoreSettings` (§9 ; `CommandSettingsValues` à la construction, `Registry::apply_settings` depuis `settings_changed`), lecture des fichiers et gel avant les services du socle, registre passé au conducteur, profil de lancement ; **création de l'ordonnanceur et attache du conducteur** (`ordonnanceur.md` §14), commandes de ce design (dont `profiling.status` et son champ `mode`, §9) ; **l'exemple `examples/p1-simulation`** : il le crée, le branche sur l'allocateur, la liste des modules et la marque, et crée vides les fichiers des autres lots (table ci-dessous) ; la partie « test bloquant » de C-2 | `crates/t3dd_engine/**` ; `examples/p1-simulation/Cargo.toml` (toutes les dépendances de l'exemple déclarées d'emblée ; une dépendance qui manque s'ajoute par un correctif de L7, jamais par un autre lot), `src/main.rs`, `README.md`, `src/engine_modules.rs` (généré), `tests/alloc_frame.rs`, `tests/alloc_per_task.rs` ; l'entrée de l'exemple dans la ligne `members` du `Cargo.toml` racine ; les coquilles des autres lots jusqu'à sa fusion | L5, L6, L8 ; `commandes-L3` (le manifeste de l'exemple nomme `t3dd_link`) ; `ordonnanceur-L5` (sonde d'allocation, pour C-2 par tâche) ; `frame-L3` | C-2, les deux tests (`tests/alloc_frame.rs`, `tests/alloc_per_task.rs`), sur `p1-simulation` ; `project.module.check_presence` ; taille de l'annuaire relevée |
 | L8 projet | la crate entière, manifeste compris : logique des commandes `project.*` de l'outil `t3dd` (liste et description des modules pour la fenêtre de l'éditeur, ajout, retrait avec `cascade`, marque `only_in` à trois valeurs et marque par défaut d'un module, options `t3dd-development` et `t3dd-test`, génération et vérification de la liste, marque de construction, catalogue enrichi, preuve de présence, suggestions dont les modules par défaut absents) | `crates/t3dd_project/**` | L0, L1, L4 (pas l'outil `t3dd` : c'est lui qui se branche sur cette crate, `commandes-L6`) | tests sur un jeu d'essai avec et sans un module, dans les trois sorties (développement, « test », « production ») ; chaque action de la fenêtre des modules (§9 « Dans l'éditeur ») jouée par sa commande |
-| L9 bancs | les quatre bancs de ce design, par un agent de mesures : `bench/alloc-frame` (C-2 publié, en plus des tests bloquants de L7), `bench/journal`, `bench/maths-enveloppe` (enveloppes et méthodes réécrites, §3.11.4), `bench/demarrage` | `bench/alloc-frame/**`, `bench/journal/**`, `bench/maths-enveloppe/**`, `bench/demarrage/**` | L7 ; `frame-L7` (régime établi de l'exemple) | chiffres et seuils de §12 publiés, avec la machine, la commande et le commit |
+| L9 bancs | les quatre bancs de ce design, par un agent de mesures : `bench/alloc-frame` (C-2 publié, en plus des tests bloquants de L7 ; et le facteur de `memory.pool.default_block_bytes`, blocs de 1, 4 et 16 pages), `bench/journal`, `bench/maths-enveloppe` (enveloppes et méthodes réécrites, §3.11.4), `bench/demarrage` (dont l'étalonnage de `quanta`) ; un cinquième, `bench/pool` (notre forme à plat face à `SlotMap`, opérations de la partie C de `prep-memoire`), seulement si la question 12 retient l'option (a) | `bench/alloc-frame/**`, `bench/journal/**`, `bench/maths-enveloppe/**`, `bench/demarrage/**`, et `bench/pool/**` s'il est retenu | L7 ; `frame-L7` (régime établi de l'exemple) | chiffres et seuils de §12 publiés, avec la machine, la commande et le commit |
 | LT outillage | **le seul lot qui écrit `xtask/**` et `tools/check.sh`** (tranché avec `commandes.md`) ; il reçoit des autres designs des **demandes**, qu'il implémente : de ce design, les contrôles de §3.6 dans `dev.crate_graph.check` (dont les marques `only_in` et la dépendance refusée vers `trillion3d-math`), le **contrôle des features propres à une plateforme** (DEC-117 : la marque du manifeste lue, la feature activée seulement sur ses plateformes dans `tools/check.sh` et la CI, toute autre feature construite sur les trois systèmes), `dev.math_api.check`, `dev.math_usage.measure`, la feature `instrumentation-on-demand` de `t3dd_profiling`, et l'étape qui lance `t3dd project.module.check` et `check_presence` sur `p1-simulation` ; de `commandes.md` (`1a9ad54`, §13) : les commandes `dev.*` déclarées avec sa macro, `cargo xtask catalog` et `cargo xtask call`, le portage de `bench/temps-de-build/measure.sh` (DEC-100) en `dev.build_time.run_series`, l'étape `command-parity`, la page `docs/manual/workspace-tools.md` mise à jour ; de `reglages.md` (son L5) : `dev.hardcoded.check` et les étapes `hardcoded` et `settings-coverage` ; les reports inscrits pour le contrôle de conformité dans `docs/plan/ETAT.md` (lots `P1-conformity-script-fixes` et `P1-conformity-quoted-names`) ; de tout autre design, ce qu'il y inscrit de la même façon | `xtask/**`, `tools/check.sh`, tout `tools/check-conformite.sh`, section « Licences » comprise (sous réserve de la question A2 de `workspace.md`), `tools/conformity/**`, `tools/gen-carte-crates.sh`, `tools/gen-index-specs.sh`, `tools/gen-squelette.sh`, `tools/normaliser-etudes.sh` (retirés par LT), `crates/t3dd_profiling/**`, `bench/temps-de-build/**`, `docs/manual/workspace-tools.md`, `.github/workflows/ci.yml`, `bench/shared/**`, la ligne `members` du `Cargo.toml` racine (raccordée à la fusion par l'agent qui conduit le chantier, DEC-082), et, dans les projets de `bench/` qui recopient les listes de variables, les copies, `LEFT_OUT_OF_XTASK`, les tests de listes (`the_lists_shared_with_xtask_are_the_same`, `the_variable_lists_follow_xtask` et leurs pareils, dans `bench/*/src/main.rs`) et leur `Cargo.lock`, retirés ou raccordés par LT (`workspace.md` §15.5, demande D5) | amendement validé de `docs/design/workspace.md` ; L0 ; pour chaque demande, le lot qui fournit ce qu'elle appelle (L7 et L8 pour l'étape `project.module.*`, L1 et L2 de `commandes.md` pour les commandes `dev.*`) ; passe par passe, les attentes de `workspace.md` §14 (ci-dessous) | contrôles de §12 ; chaque étape demandée présente dans `tools/check.sh --help` et dans la CI ; ceux de chaque passe (`workspace.md` §14) |
 
 **Les fichiers de l'exemple que L7 crée vides** (une fonction d'entrée vide et un commentaire

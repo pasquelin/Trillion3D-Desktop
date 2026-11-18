@@ -1,7 +1,8 @@
 # Demande de bancs préparatoires — design `core.md` (P1)
 
 Auteur : l'architecte de `docs/design/core.md`, le 2026-11-17 (mise à jour à la quatrième
-passe du design). Versée à `docs/plan/P1-bancs-preparatoires/core.md`. Pour l'agent de
+passe du design ; le 2026-11-18, après la mesure de `prep-memoire` : version de Rust fixée par
+DEC-118 et suite demandée, en fin de page). Versée à `docs/plan/P1-bancs-preparatoires/core.md`. Pour l'agent de
 mesures (rôle `mesures`, modèle `opus` pour écrire le banc). Chaque question ci-dessous
 tranche un choix du design, qui reprend sa règle en une phrase (§12 de `core.md`, table
 « Chaque choix qu'un banc tranche »). Règles : `docs/regles/03-techniques-de-pointe.md`
@@ -26,6 +27,10 @@ Windows que le design conçoit ne sont pas dans ces bancs.
   de la candidate (une dizaine de lignes, nommée `reference_*`), la même pour toutes les
   candidates ; les **témoins** en Rust sûr demandés plus bas sont dans ce cas. Si l'agent
   juge qu'un témoin dépasse « boucle de référence », il le retire et le dit.
+- **Compilateur : Rust 1.100.0**, celui que fixe `rust-toolchain.toml` (DEC-118, qui remplace
+  1.99.1) ; la version lue est écrite dans le résultat. `prep-maths` a été mesuré en 1.99.1,
+  avant DEC-118 (`bench/resultats/P1/prep-maths.json`) ; sa rotation et `prep-memoire`, en
+  1.100.0.
 - **Profil `release` du workspace** (`lto = "fat"`, `codegen-units = 1`, `panic = "abort"`,
   `opt-level = 3`), **sans instrumentation** (DEC-094). Niveau de CPU : `apple-m2` pour
   toutes les mesures ; le banc maths refait ses mesures f32 à `apple-m1` (plancher,
@@ -134,7 +139,7 @@ Charges (chacune à 1, 4, 8 et 12 threads indépendants, sauf mention) :
 | Q-A1 : mimalloc (imposé) reste-t-il le défaut ? | mimalloc reste, sauf si l'allocateur du système est **dans le bruit ou plus rapide** sur A1 à A3 à 8 threads **et** rend la mémoire au moins aussi vite (A5) : la question remonte alors au mainteneur (écart à la stack, chiffres à l'appui ; on gagnerait un script de build C en moins) |
 | Q-A2 : version 3 ou version 2 de mimalloc ? | la 3 (défaut de la crate), sauf si la 2 est **au moins 10 % plus rapide** sur A1 et A2 à 8 threads sans rendre la mémoire moins vite |
 | Q-A3 : faut-il forcer le retour au système par un appel à mimalloc (donc une crate-frontière) ? | non si mimalloc 3 rend **au moins 90 %** de la mémoire libérée dans son délai de purge par défaut (1 s, lu dans `options.c` de la version embarquée) ; sinon la demande remonte au mainteneur |
-| Q-A4 : la mémoire rendue en « réutilisable » (défaut de mimalloc) suffit-elle, ou faut-il la rendre fermement (`Q-6` de la spec) ? Mesure : A5, mimalloc 3, mode `active`, 5 s après la libération : l'empreinte rendue F et le résident rendu R (déjà relevés), et la mémoire que macOS tient pour **reprenable** dans le processus (total de la colonne `Reclaimable` de `/usr/bin/footprint`), relevée avant l'allocation et 5 s après la libération | Sur macOS, mimalloc rend la mémoire par `madvise(MADV_FREE_REUSABLE)` (source de mimalloc 3, `src/prim/unix/prim.c`, `_mi_prim_decommit`, commentaire « immediate rss accounting », option `purge_decommits` à 1 par défaut, `src/options.c` ; lue dans `libmimalloc-sys` 0.1.49, la 0.1.52 du banc est à relire) ; que cela sorte la mémoire de l'empreinte (ce que le système compte au processus : limites, Moniteur d'activité, pression) sans la sortir du résident est **attendu, à confirmer par A5** : R proche de zéro n'est alors pas un défaut. Soit G = F − R, ce qui a quitté l'empreinte en restant résident. « Réutilisable » reste si la hausse de `Reclaimable` entre les deux relevés couvre **au moins 90 %** de G : le système reprend cette mémoire sans l'écrire ni la compresser. Sinon, la question d'une crate-frontière (ou de l'option de mimalloc) qui rend fermement remonte au mainteneur. Si G est sous 10 % de la mémoire libérée, il n'y a rien de « réutilisable » à juger : la règle est sans objet et le résultat le dit (ce qui n'a pas quitté l'empreinte relève de Q-A3). Le mode `idle` est publié pour information |
+| Q-A4 : la mémoire rendue en « réutilisable » (défaut de mimalloc) suffit-elle, ou faut-il la rendre fermement (`Q-6` de la spec) ? Mesure : A5, mimalloc 3, mode `active`, 5 s après la libération : l'empreinte rendue F et le résident rendu R (déjà relevés), et la mémoire que macOS tient pour **reprenable** dans le processus (total de la colonne `Reclaimable` de `/usr/bin/footprint`), relevée avant l'allocation et 5 s après la libération | Sur macOS, mimalloc rend la mémoire par `madvise(MADV_FREE_REUSABLE)` (source de mimalloc 3, `src/prim/unix/prim.c`, `_mi_prim_decommit`, commentaire « immediate rss accounting », option `purge_decommits` à 1 par défaut, `src/options.c` ; lue dans `libmimalloc-sys` 0.1.49, la version que `mimalloc` 0.1.52 résout, d'après le verrou du banc) ; que cela sorte la mémoire de l'empreinte (ce que le système compte au processus : limites, Moniteur d'activité, pression) sans la sortir du résident est **attendu, à confirmer par A5** : R proche de zéro n'est alors pas un défaut. Soit G = F − R, ce qui a quitté l'empreinte en restant résident. « Réutilisable » reste si la hausse de `Reclaimable` entre les deux relevés couvre **au moins 90 %** de G : le système reprend cette mémoire sans l'écrire ni la compresser. Sinon, la question d'une crate-frontière (ou de l'option de mimalloc) qui rend fermement remonte au mainteneur. Si G est sous 10 % de la mémoire libérée, il n'y a rien de « réutilisable » à juger : la règle est sans objet et le résultat le dit (ce qui n'a pas quitté l'empreinte relève de Q-A3). Le mode `idle` est publié pour information |
 
 ### Partie B — arènes de tâche (priorité 1)
 
@@ -239,3 +244,63 @@ Pour chaque question Q-…, la réponse que donne la règle, avec les chiffres (
 `docs/design/core.md` porte chaque question marquée `[à mesurer : banc préparatoire
 prep-maths, Q-…]` ou `[à mesurer : banc préparatoire prep-memoire, Q-…]` ; un amendement
 du design, ou la passe qui suit la mesure avant la porte, y reporte les réponses.
+
+Reporté : `prep-maths` (`core.md` §3.11.3) ; `prep-memoire` le 2026-11-18 (`core.md` §12,
+« Résultats de `prep-memoire` »).
+
+## Suite de la mesure du 2026-11-18
+
+Résultat mesuré : `bench/resultats/P1/prep-memoire.json`, commit `4979a19`, Rust 1.100.0,
+machine de référence **pas au repos** (DEC-103). Deux constats demandent une suite :
+mimalloc 3 n'a rien rendu du Gio libéré en 5 s (Q-A3 : 0 % pour 90 %), et la comparaison des
+deux versions de mimalloc (Q-A2) n'a pas pu se lire sur A2 (dans le bruit partout). Les deux
+compléments ci-dessous ne partent **que si le mainteneur retient l'option qui les demande**
+(questions 10 et 11 de `core.md` §13). Même banc (`bench/prep-memoire`), mêmes contraintes
+communes, et cette fois une machine au repos (`machine_at_rest: true`) ; un seul banc à la fois.
+
+### Complément 1 — Q-A2 sur machine calme (question 10, option (a))
+
+| Charge | Paramètres |
+|--------|------------|
+| A1 | mimalloc 3 et mimalloc 2 seuls ; tailles 16, 64, 256, 512, 1 024 et 4 096 octets ; lots de 100, 1 000 et 10 000 allocations (`T3DD_PREP_MEMOIRE_A1_BATCH`) ; 1, 4, 8 et 12 threads |
+| A2 | mimalloc 3 et mimalloc 2 ; 1→1 et 4→4 ; mêmes tailles |
+
+Règle : celle de Q-A2 (« la 3, sauf si la 2 est au moins 10 % plus rapide sur A1 et A2 à 8
+threads sans rendre la mémoire moins vite »), lue sur cette seule mesure, avec **la façon de
+combiner des résultats mêlés, écrite avant la mesure** (la première mesure a montré la 2
+cinq fois plus rapide à 1 Kio et la 3 devant à 16 et 64 octets) : à 8 threads, pour chacun
+des huit cas de A1 de la question (16, 64, 256 et 1 024 octets, deux ordres de libération)
+et des quatre cas de A2 (4→4), le rapport des médianes, temps de la 2 sur temps de la 3,
+s'il est hors du bruit, et 1 s'il est dans le bruit (DEC-103). La 2 est « au moins 10 % plus
+rapide » si la moyenne géométrique de ces rapports vaut **au plus 0,9 sur A1 et au plus 0,9
+sur A2**, chacune ; les tailles comptent à égalité (supposition : la répartition des tailles
+que le moteur demande n'est pas connue). Les tailles 512 et 4 096 octets, les autres
+nombres de threads et la taille des lots sont publiés pour information : ils disent si
+l'écart de la version 3 suit le passage d'une page, comme la fiche du banc le suppose.
+
+### Complément 2 — Q-A3 bis : ce que rend une purge provoquée, et ce qu'elle coûte (question 11)
+
+A5, mimalloc 3, des modes de plus que `idle` et `active`, 10 processus neufs chacun. D'abord
+les deux voies sans `unsafe` ni dépendance nouvelle (option (a) de la question 11) :
+
+| Mode | Ce qui change |
+|------|---------------|
+| `purge-zero` | le processus est lancé par la commande du banc avec `MIMALLOC_PURGE_DELAY=0` (mimalloc purge alors à chaque page libérée : « purge directly », `mi_arena_schedule_purge` dans `arena.c` de la version embarquée). C'est une exception voulue à la liste des variables refusées : la commande la pose elle-même pour ce seul mode et l'écrit dans le résultat ; elle refuse toujours une variable `MIMALLOC_*` venue de l'environnement de l'appelant. **A3 et A4 tournent aussi dans ce mode**, face au délai par défaut : c'est le coût de la voie (snmalloc, qui rend à chaque libération, est 2,3 à 2,8 fois plus lent sur A3 à 64 Mio) |
+| `nudge` | le processus en activité comme `active` ; à 1 100 ms après la libération (au-delà du délai de purge de 1 s), il alloue puis libère un bloc de 64 Mio, bien au-delà des classes de taille de mimalloc, pour qu'il prenne et rende ses propres pages ; puis les relevés habituels. Les deux valeurs sont des réglages du banc, avec ces défauts |
+
+Puis, seulement si la question 11 retient (b) ou (c) et après vérification de `brk_alloc`
+(licences de toute sa chaîne, options de `mimalloc` qu'elle active, `cargo deny check licenses
+bans sources` avec le `deny.toml` du dépôt, ancienneté ; aujourd'hui elle n'est lue que sur
+docs.rs, déclarée MIT, publiée le 2026-10-30) :
+
+| Mode | Ce qui change |
+|------|---------------|
+| `collect` | un appel à `brk_alloc::collect()` (qui appelle `mi_collect(true)` ; l'`unsafe` reste dans la bibliothèque, comme pour `mimalloc`) après la libération, puis les relevés habituels |
+
+Relevés : ceux de A5 (empreinte, résident, à 0, 10, 100 ms, 1 s, 1,5 s et 5 s ; `Reclaimable`,
+`Dirty` et `(Swapped)` avant l'allocation et au dernier instant), plus la durée du coup de
+pouce et de l'appel `collect()`.
+
+| Question | Règle |
+|----------|-------|
+| Q-A3 bis : la purge provoquée rend-elle la mémoire ? | une voie convient si elle rend **au moins 90 %** de la mémoire libérée en empreinte **à 1,5 s** ; et « réutilisable » se vérifie comme Q-A4 : la hausse de `Reclaimable` couvre au moins 90 % de ce qui a quitté l'empreinte en restant résident (ce qui confirme ou non la lecture de `Q-6` faite sur snmalloc) ; pour `purge-zero`, en plus, A3 et A4 ne sont pas plus lents hors du bruit qu'avec le délai par défaut. Parmi les voies qui conviennent, la première dans l'ordre de la question 11 ; si aucune ne convient, la question 11 revient au mainteneur avec ces chiffres |
