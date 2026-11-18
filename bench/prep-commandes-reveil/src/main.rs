@@ -12,9 +12,11 @@
 //! The machine side is `bench-runner`'s. This command builds the measured program twice (timed;
 //! with the counting allocator), runs the timed build several times (candidates and loads in
 //! turn); runs again, receiver in the control class, the series of a candidate whose latency
-//! does not hold (idle cores; saturated cores when asked); runs the counting build once, then
-//! each form at rest; merges, and reads the demand's rules. `T3DD_PREP_REVEIL_SERIES` chooses
-//! which of these series run; a choice other than the default names the result after it.
+//! does not hold (idle cores; saturated cores when asked; every series when asked), each in
+//! turn with a replay of the same series in the entry point's class, launch by launch; runs the
+//! counting build once, then each form at rest; merges, and reads the demand's rules.
+//! `T3DD_PREP_REVEIL_SERIES` chooses which of these series run; a choice other than the default
+//! names the result after it.
 //!
 //! Settings, besides those of `bench-runner`:
 //!
@@ -30,7 +32,8 @@
 //! | `T3DD_PREP_REVEIL_WAKER_CLASS` | `critical` | class of the waker (the frame thread, `ordonnanceur.md`) |
 //! | `T3DD_PREP_REVEIL_ENDPOINT_CLASS` | `economy` | class of the entry point's threads (`link.thread_class`) |
 //! | `T3DD_PREP_REVEIL_CONTROL_CLASS` | `standard` | class of the receiver in the control series |
-//! | `T3DD_PREP_REVEIL_CONTENTION_THREADS` | 8 | wakers at once, in the contention series |
+//! | `T3DD_PREP_REVEIL_CONTROL_WHEN` | `missed` | `missed`: a control series where the latency does not hold; `always`: at every rate, for every candidate but T |
+//! | `T3DD_PREP_REVEIL_CONTENTION_THREADS` | 8 | wakers at once, in the contention series (timed and counting builds); 0 is refused while `contention` is in the series, and turns the counting build's contention off otherwise |
 //! | `T3DD_PREP_REVEIL_CONTENTION_CALLS` | 100000 | calls of each of them, over all the runs |
 //! | `T3DD_PREP_REVEIL_CONTENTION_BLOCK` | 32 | calls timed together in the contention series |
 //! | `T3DD_PREP_REVEIL_POLL_INTERVAL_US` | 1000 | the interval of T, in µs |
@@ -49,7 +52,7 @@
 //! | `T3DD_PREP_COMMANDES_TMPDIR` | `$TMPDIR` | folder of the sockets, outside the repository |
 //! | `T3DD_PREP_COMMANDES_SIM_RATE_HZ` | 120 | `frame.sim.rate_hz` (DEC-116): one step is the saturated threshold |
 
-use bench_runner::{Bench, Context, Stop, setting_text, whole_setting};
+use bench_runner::{Bench, Context, Gap, Stop, VariantOutput, setting_text, whole_setting};
 use prep_commandes_common::{
     self as common, Build, EmptyList, Scratch, choice_setting, joined, list_setting,
     numbers_setting, series_of,
@@ -57,7 +60,6 @@ use prep_commandes_common::{
 use serde_json::{Map, Value, json};
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
-use std::sync::OnceLock;
 
 const TIMED: Build = Build {
     name: "timed",
@@ -116,39 +118,39 @@ const DEFAULT_SERIES: [&str; 5] = [PACED, CONTENTION, CONTROL, COUNTING_SERIES, 
 const IDLE: &str = "idle";
 const SATURATED: &str = "saturated";
 
-/// The result file of a measure with the default series: the published one.
-const PUBLISHED_OUTPUT: &str = "bench/resultats/P1/prep-commandes-reveil.json";
-const OUTPUT_EXTENSION: &str = ".json";
-/// The result file of a measure, named from the series once the settings are read
-/// ([`output_of`]): `bench-runner` asks for it after them.
-static OUTPUT: OnceLock<String> = OnceLock::new();
+/// When a candidate gets its control series (`T3DD_PREP_REVEIL_CONTROL_WHEN`): at the rates where
+/// its latency does not hold, as the demand asks; or at every rate, whatever its latency.
+const CONTROL_WHEN_MISSED: &str = "missed";
+const CONTROL_WHEN_ALWAYS: &str = "always";
 
-/// The result file of a measure: the published name with the default series; otherwise the
-/// series run, in the order of [`SERIES`], so that a measure again never takes the name of the
-/// published one.
-fn output_of(series: &[String]) -> String {
+/// The result file: `bench/resultats/P1/prep-commandes-reveil.json` with the default series;
+/// otherwise named after the series run ([`variant_parts`]).
+static OUTPUT: VariantOutput = VariantOutput::new("bench/resultats/P1/prep-commandes-reveil.json");
+
+/// What the result file of a measure adds to the published name: nothing with the default series
+/// (in any order); otherwise the series run, in the order of [`SERIES`], so that a measure again
+/// never takes the name of the published one.
+fn variant_parts(series: &[String]) -> Vec<String> {
     let run: Vec<&str> = SERIES
         .into_iter()
         .filter(|known| series.iter().any(|s| s == *known))
         .collect();
     if run == DEFAULT_SERIES {
-        return PUBLISHED_OUTPUT.to_owned();
+        return Vec::new();
     }
-    let stem = PUBLISHED_OUTPUT
-        .strip_suffix(OUTPUT_EXTENSION)
-        .unwrap_or(PUBLISHED_OUTPUT);
-    format!("{stem}-{}{OUTPUT_EXTENSION}", run.join("-"))
+    run.into_iter().map(str::to_owned).collect()
 }
 
 /// What the two settings that used to turn a series off now say: the series is taken out of
-/// `T3DD_PREP_REVEIL_SERIES` instead, one switch for every series.
+/// `T3DD_PREP_REVEIL_SERIES` instead, one switch for every series. `applies`: whether the
+/// series is still in it.
 fn refuse_former_switch(
     name: &str,
     set_to: Option<&str>,
     off: &str,
-    series: &str,
+    (series, applies): (&str, bool),
 ) -> Result<(), Stop> {
-    if set_to.map(str::trim) == Some(off) {
+    if applies && set_to.map(str::trim) == Some(off) {
         return Err(Stop::Usage(format!(
             "{name}={off} no longer turns its series off: take '{series}' out of \
              T3DD_PREP_REVEIL_SERIES"
@@ -214,6 +216,8 @@ struct Params {
     contention_calls: u64,
     contention_block: u64,
     control_class: String,
+    /// `missed` or `always` ([`CONTROL_WHEN_MISSED`], [`CONTROL_WHEN_ALWAYS`]).
+    control_when: String,
     poll_interval_us: u64,
     channel_capacity: u64,
     ack_timeout_ms: u64,
@@ -271,10 +275,19 @@ fn read_params(root: &Path, trial: bool) -> Result<Params, Stop> {
                 })?,
         ),
     };
+    let series = list_setting(
+        "T3DD_PREP_REVEIL_SERIES",
+        &DEFAULT_SERIES.join(","),
+        &SERIES,
+        EmptyList::Refused,
+    )?;
+    let runs_series = |name: &str| series.iter().any(|s| s == name);
     let runs = whole_setting("T3DD_PREP_REVEIL_RUNS", 3, 1)?;
     let wakes = whole_setting("T3DD_PREP_REVEIL_WAKES", 10_000, least)?;
     let contention_calls = whole_setting("T3DD_PREP_REVEIL_CONTENTION_CALLS", 100_000, least)?;
-    if runs > wakes.min(contention_calls) {
+    // The calls are split over the runs only where a contention series runs.
+    let contended = runs_series(CONTENTION) || runs_series(COUNTING_SERIES);
+    if runs > wakes || (contended && runs > contention_calls) {
         return Err(Stop::Usage(
             "T3DD_PREP_REVEIL_RUNS must not exceed the wakes and the calls".into(),
         ));
@@ -297,21 +310,15 @@ fn read_params(root: &Path, trial: bool) -> Result<Params, Stop> {
         "T3DD_PREP_REVEIL_CONTROL_CLASS",
         setting_text("T3DD_PREP_REVEIL_CONTROL_CLASS")?.as_deref(),
         "none",
-        CONTROL,
+        (CONTROL, true),
     )?;
     refuse_former_switch(
         "T3DD_PREP_REVEIL_CONTENTION_THREADS",
         setting_text("T3DD_PREP_REVEIL_CONTENTION_THREADS")?.as_deref(),
         "0",
-        CONTENTION,
+        (CONTENTION, runs_series(CONTENTION)),
     )?;
     Ok(Params {
-        series: list_setting(
-            "T3DD_PREP_REVEIL_SERIES",
-            &DEFAULT_SERIES.join(","),
-            &SERIES,
-            EmptyList::Refused,
-        )?,
         candidates: list_setting(
             "T3DD_PREP_REVEIL_CANDIDATES",
             &CANDIDATES.join(","),
@@ -339,13 +346,18 @@ fn read_params(root: &Path, trial: bool) -> Result<Params, Stop> {
             "economy",
             &common::CLASSES,
         )?,
-        contention_threads: whole_setting("T3DD_PREP_REVEIL_CONTENTION_THREADS", 8, 1)?,
+        contention_threads: whole_setting("T3DD_PREP_REVEIL_CONTENTION_THREADS", 8, 0)?,
         contention_calls,
         contention_block: whole_setting("T3DD_PREP_REVEIL_CONTENTION_BLOCK", 32, 1)?,
         control_class: choice_setting(
             "T3DD_PREP_REVEIL_CONTROL_CLASS",
             "standard",
             &common::CLASSES,
+        )?,
+        control_when: choice_setting(
+            "T3DD_PREP_REVEIL_CONTROL_WHEN",
+            CONTROL_WHEN_MISSED,
+            &[CONTROL_WHEN_MISSED, CONTROL_WHEN_ALWAYS],
         )?,
         poll_interval_us: whole_setting("T3DD_PREP_REVEIL_POLL_INTERVAL_US", 1000, 1)?,
         channel_capacity: whole_setting("T3DD_PREP_REVEIL_CHANNEL_CAPACITY", 1024, 1)?,
@@ -372,6 +384,7 @@ fn read_params(root: &Path, trial: bool) -> Result<Params, Stop> {
         rate_hz: whole_setting(common::SIM_RATE_SETTING, common::DEFAULT_SIM_RATE_HZ, 1)?,
         temporary,
         recorded: common::build_environment()?,
+        series,
     })
 }
 
@@ -461,7 +474,7 @@ impl Bench for PrepCommandesReveil {
     }
 
     fn default_output(&self) -> &'static str {
-        OUTPUT.get().map_or(PUBLISHED_OUTPUT, String::as_str)
+        OUTPUT.get()
     }
 
     fn launch(&self) -> &'static str {
@@ -478,7 +491,7 @@ impl Bench for PrepCommandesReveil {
 
     fn settings(&mut self, root: &Path, trial: bool) -> Result<Value, Stop> {
         let p = read_params(root, trial)?;
-        OUTPUT.get_or_init(|| output_of(&p.series));
+        OUTPUT.name(&variant_parts(&p.series));
         let written = json!({
             "series": p.series,
             "candidates": p.candidates,
@@ -493,6 +506,7 @@ impl Bench for PrepCommandesReveil {
             "contention_calls": p.contention_calls,
             "contention_block": p.contention_block,
             "control_class": p.control_class,
+            "control_when": p.control_when,
             "poll_interval_us": p.poll_interval_us,
             "channel_capacity": p.channel_capacity,
             "ack_timeout_ms": p.ack_timeout_ms,
@@ -582,34 +596,55 @@ impl Bench for PrepCommandesReveil {
             (Vec::new(), Value::Null, Map::new(), json!("not run"))
         };
         // The control series, right after the timed ones: the same series, the receiver in the
-        // control class; published beside, the verdict unchanged.
-        let (mut control, mut control_runs) = (Vec::new(), Vec::new());
+        // control class, each run in turn with a replay of the series in the entry point's class
+        // (A-B, B-A... launch by launch), which its reading by DEC-130 compares it with; published
+        // beside, the verdict unchanged.
+        let (mut control, mut replays, mut control_runs) = (Vec::new(), Vec::new(), Vec::new());
         let class = p.control_class.as_str();
         for (load, candidate, rates) in control_needed(&series, p, step) {
             let loads = [load.to_owned()];
             let one = [candidate];
-            let args = RunArgs {
+            let args_in = |endpoint_class| RunArgs {
                 p,
                 candidates: &one,
                 rates: &rates,
                 loads: &loads,
-                endpoint_class: class,
+                endpoint_class,
                 wakes: p.wakes,
                 contention_threads: 0,
                 contention_calls: 0,
                 runs: p.runs,
                 load_threads,
             };
-            let label = format!("control-{load}-{}", one[0]);
-            let runs = common::run_and_merge(context, &label, &program, p.runs, &|run, output| {
-                args.words(run, output)
-            })?;
-            control.extend(runs.summarised().into_iter().map(|mut s| {
-                let id = format!("control/{class}/{}", s["id"].as_str().unwrap_or(""));
-                s["id"] = json!(id);
-                s
+            let (replay_args, control_args) = (args_in(&p.endpoint_class), args_in(class));
+            let labels = [
+                format!("replay-{load}-{}", one[0]),
+                format!("control-{load}-{}", one[0]),
+            ];
+            let [replayed, controlled] = common::run_and_merge_paired(
+                context,
+                [&labels[0], &labels[1]],
+                &program,
+                p.runs,
+                [
+                    &|run, output| replay_args.words(run, output),
+                    &|run, output| control_args.words(run, output),
+                ],
+            )?;
+            replays.extend(renamed(&replayed, &format!("replay/{}", p.endpoint_class)));
+            control.extend(renamed(&controlled, &format!("control/{class}")));
+            control_runs.push(json!({
+                "load": load,
+                "candidate": one[0],
+                "rates": rates,
+                "order": "run r: the replay first when r is even, the control series first when r is odd",
+                "thermal_pressure_level_after_each_run": {
+                    "replay": thermal_after(&replayed.log),
+                    "control": thermal_after(&controlled.log),
+                },
+                "replay": replayed.log,
+                "control": controlled.log,
             }));
-            control_runs.push(runs.log);
         }
         let (counted_series, counting_runs) = if p.runs(COUNTING_SERIES) {
             let idle_only = [IDLE.to_owned()];
@@ -620,7 +655,8 @@ impl Bench for PrepCommandesReveil {
                 loads: &idle_only,
                 endpoint_class: &p.endpoint_class,
                 wakes: p.alloc_wakes,
-                contention_threads,
+                // Counted whether the contention series of the timed build runs or not.
+                contention_threads: p.contention_threads,
                 contention_calls: p.alloc_contention_calls,
                 runs: 1,
                 load_threads,
@@ -674,7 +710,9 @@ impl Bench for PrepCommandesReveil {
             series: &series,
             counted: &counted_series,
             control: &control,
+            replays: &replays,
             under_one_step: &under_one_step,
+            clock_ns: describe["clock_resolution_ns"].as_f64(),
         };
         let verdicts = candidates_rule(&read, p, step);
         let forms = forms_rule(&verdicts, &rest, p);
@@ -699,11 +737,30 @@ impl Bench for PrepCommandesReveil {
             },
             "series": series,
             "control_series": control,
+            "replay_series": replays,
             "counting_series": counted_series,
             "rest": rest,
             "raw_samples": raw_samples,
         }))
     }
+}
+
+/// The series of `runs` summarised, each identifier after `prefix`.
+fn renamed(runs: &common::Runs, prefix: &str) -> Vec<Value> {
+    runs.summarised()
+        .into_iter()
+        .map(|mut s| {
+            s["id"] = json!(format!("{prefix}/{}", s["id"].as_str().unwrap_or("")));
+            s
+        })
+        .collect()
+}
+
+/// The thermal pressure level of the machine after each run of `log` (0: nominal).
+fn thermal_after(log: &[Value]) -> Vec<Value> {
+    log.iter()
+        .map(|line| line["conditions_after"]["thermal_pressure_level"].clone())
+        .collect()
 }
 
 /// The values of `metric` in a merged series (its samples, one per run for a form at rest).
@@ -845,9 +902,11 @@ fn control_of_load(load: &str, step: f64) -> (&'static str, f64, &'static str) {
     }
 }
 
-/// For each load whose control series runs, the candidates whose latency does not hold there in
-/// the entry point's class, with the rates where it does not: their control series, when the
-/// control class is not the entry point's and the load is measured. T is a witness: none for it.
+/// For each load whose control series runs, the candidates to run again in the control class,
+/// with their rates: by default (`missed`) those whose latency does not hold there in the entry
+/// point's class, at the rates where it does not; with `always`, every candidate at every rate.
+/// None when the control class is the entry point's or the load is not measured. T is a
+/// witness: none for it.
 fn control_needed(
     series: &[Value],
     p: &Params,
@@ -856,6 +915,7 @@ fn control_needed(
     if p.control_class == p.endpoint_class {
         return Vec::new();
     }
+    let always = p.control_when == CONTROL_WHEN_ALWAYS;
     let mut needed = Vec::new();
     for load in [IDLE, SATURATED] {
         let (switch, limit, _) = control_of_load(load, step);
@@ -868,7 +928,9 @@ fn control_needed(
                 .iter()
                 .copied()
                 .filter(|rate| {
-                    !paced(series, &format!("{load}/{candidate}/{rate}hz")).latency_within(limit)
+                    always
+                        || !paced(series, &format!("{load}/{candidate}/{rate}hz"))
+                            .latency_within(limit)
                 })
                 .collect();
             if !rates.is_empty() {
@@ -880,36 +942,56 @@ fn control_needed(
 }
 
 /// What the rules read: the merged series of the timed build, of the counting build, the
-/// control series, and the share of each contention series under one step of the clock.
+/// control series and their replays in the entry point's class, the share of each contention
+/// series under one step of the clock, and that step (`describe.clock_resolution_ns`).
 struct Read<'a> {
     series: &'a [Value],
     counted: &'a [Value],
     control: &'a [Value],
+    replays: &'a [Value],
     under_one_step: &'a Map<String, Value>,
+    clock_ns: Option<f64>,
 }
 
 /// The reading of a control series by DEC-130, published beside the demand's rule, which it does
 /// not replace: no threshold between the two classes of the receiver.
-const CONTROL_DEC_130_RULE: &str = "DEC-130: no threshold between two measured classes of the receiver; the control class wins a series (same load, candidate and rate) when its median latency is lower than in the entry point's class beyond the noise (DEC-103, the noise rule of this bench: medians apart by more than twice the larger interquartile range), whatever the gap; a gap in the noise keeps the entry point's class (link.thread_class), and is measured again. Read on the medians, within one run of the bench; the 99th percentiles, which the demand's rule reads, are published beside it; no verdict of the demand changes";
+const CONTROL_DEC_130_RULE: &str = "DEC-130: no threshold between two measured classes of the receiver; each control series runs in turn with a replay of the same series (same load, candidate and rate) in the entry point's class, launch by launch (the replay first in even runs, the control series first in odd ones); the control class wins when its median latency is lower than the replay's beyond the noise (DEC-103, the noise rule of bench/shared: medians apart by more than twice the larger interquartile range; never when both ranges are zero and the medians one step of the clock apart at most), whatever the gap; a gap in the noise keeps the entry point's class (link.thread_class), and is measured again; a series with a wake unseen gives no verdict. Read on the medians; the 99th percentiles, which the demand's rule reads, and the thermal pressure after each run of both (control_runs) are published beside it; no verdict of the demand changes";
 
-/// A control series against the series of the entry point's class it repeats, by
-/// [`CONTROL_DEC_130_RULE`].
-fn class_beyond_noise(endpoint: &Paced, control: &Paced) -> Value {
-    let (ours, theirs) = (control.metric("latency_ns"), endpoint.metric("latency_ns"));
-    let verdict = match common::noise_verdict(ours, theirs) {
-        "a faster" => "control class faster",
-        "b faster" => "entry point's class faster",
-        other => other,
+/// A control series against its replay in the entry point's class, by
+/// [`CONTROL_DEC_130_RULE`]: no verdict when either has a wake unseen.
+fn class_beyond_noise(replay: &Paced, control: &Paced, clock_ns: Option<f64>) -> Value {
+    let (ours, theirs) = (control.metric("latency_ns"), replay.metric("latency_ns"));
+    let unseen =
+        [replay, control]
+            .into_iter()
+            .find(|s| !s.complete())
+            .map(|s| match s.series["id"].as_str() {
+                Some(id) => format!("not measured: a wake unseen in {id}"),
+                None => "not measured: its replay is missing".to_owned(),
+            });
+    let read = |m: &Value| Some((m["p50"].as_f64()?, m["iqr"].as_f64()?));
+    let verdict = match (unseen, read(ours), read(theirs)) {
+        (Some(why), _, _) => why,
+        (None, Some(a), Some(b)) => {
+            let gap = bench_runner::noise_gap(a, b, clock_ns);
+            match gap {
+                Gap::FirstLower => "control class faster".to_owned(),
+                Gap::SecondLower => "entry point's class faster".to_owned(),
+                _ => gap.undecided().unwrap_or("in the noise").to_owned(),
+            }
+        }
+        _ => "not measured".to_owned(),
     };
     json!({
         "control_p50_ns": ours["p50"], "control_iqr_ns": ours["iqr"], "control_p99_ns": ours["p99"],
-        "endpoint_p50_ns": theirs["p50"], "endpoint_iqr_ns": theirs["iqr"], "endpoint_p99_ns": theirs["p99"],
+        "replay_p50_ns": theirs["p50"], "replay_iqr_ns": theirs["iqr"], "replay_p99_ns": theirs["p99"],
+        "clock_step_ns": clock_ns,
         "verdict": verdict,
     })
 }
 
 /// The control series of `candidate` on `load`, published beside its verdict with its reading by
-/// DEC-130; or why there is none.
+/// DEC-130 against its replay; or why there is none.
 fn control_on(read: &Read, p: &Params, candidate: &str, load: &str, step: f64) -> Value {
     let (switch, limit, holds_name) = control_of_load(load, step);
     if !p.runs(switch) {
@@ -925,12 +1007,15 @@ fn control_on(read: &Read, p: &Params, candidate: &str, load: &str, step: f64) -
             let id = format!("control/{class}/{load}/{candidate}/{rate}hz");
             let s = paced(read.control, &id);
             (!s.series.is_null()).then(|| {
-                let endpoint = paced(read.series, &format!("{load}/{candidate}/{rate}hz"));
+                let replay_id = format!("replay/{}/{load}/{candidate}/{rate}hz", p.endpoint_class);
+                let replay = paced(read.replays, &replay_id);
                 let mut entry = json!({
                     "rate_hz": rate,
                     "series": id,
                     "reading": s.json(),
-                    "dec_130": class_beyond_noise(&endpoint, &s),
+                    "replay": replay_id,
+                    "replay_reading": replay.json(),
+                    "dec_130": class_beyond_noise(&replay, &s, read.clock_ns),
                 });
                 entry[holds_name] = json!(s.latency_within(limit));
                 entry
@@ -953,6 +1038,7 @@ fn control_on(read: &Read, p: &Params, candidate: &str, load: &str, step: f64) -
 fn control_of(read: &Read, p: &Params, candidate: &str, step: f64) -> Value {
     json!({
         "receiver_class": p.control_class,
+        "when": p.control_when,
         "idle": control_on(read, p, candidate, IDLE, step),
         "saturated": control_on(read, p, candidate, SATURATED, step),
     })
@@ -962,6 +1048,11 @@ fn control_of(read: &Read, p: &Params, candidate: &str, step: f64) -> Value {
 /// from those with a refusal, each by its blocks (median, 99th and 99.9th percentiles, largest)
 /// and by the mean cost of a call; the share of blocks under one step of the clock.
 fn contention_of(read: &Read, p: &Params, candidate: &str) -> Value {
+    if !p.runs(CONTENTION) {
+        return json!(format!(
+            "not run: '{CONTENTION}' is not in T3DD_PREP_REVEIL_SERIES"
+        ));
+    }
     let id = format!("contention/{candidate}/{}threads", p.contention_threads);
     let s = series_of(read.series, &id);
     if s.is_null() {
@@ -1099,18 +1190,18 @@ fn forms_rule(candidates: &[Value], rest: &[Value], p: &Params) -> Value {
             .iter()
             .any(|c| c["form"] == form && c["holds"].is_null());
         let at_rest: Vec<&Value> = rest.iter().filter(|r| r["info"]["form"] == name).collect();
-        let (that_hold, has_one) = if !idle_measured {
-            (json!("not measured"), json!("not measured"))
-        } else if holding.is_empty() && undecided {
-            (json!(holding), json!("not measured"))
-        } else {
+        // No candidate holds and one is undecided (its allocations not counted): no list either.
+        let decided = idle_measured && !(holding.is_empty() && undecided);
+        let (that_hold, has_one) = if decided {
             (json!(holding), json!(!holding.is_empty()))
+        } else {
+            (json!("not measured"), json!("not measured"))
         };
         forms.push(json!({
             "form": form,
             "candidates_that_hold": that_hold,
             "has_a_candidate_that_holds": has_one,
-            "candidates_that_hold_under_saturated_cores": if idle_measured && saturated_measured { json!(saturated) } else { json!("not measured") },
+            "candidates_that_hold_under_saturated_cores": if decided && saturated_measured { json!(saturated) } else { json!("not measured") },
             "at_rest": at_rest,
         }));
     }
@@ -1165,6 +1256,7 @@ mod tests {
             contention_calls: 1,
             contention_block: 1,
             control_class: "standard".into(),
+            control_when: CONTROL_WHEN_MISSED.into(),
             poll_interval_us: 1000,
             channel_capacity: 1,
             ack_timeout_ms: 1,
@@ -1203,11 +1295,22 @@ mod tests {
     }
 
     fn rule(series: &[Value], control: &[Value], p: &Params) -> Vec<Value> {
+        rule_with_replays(series, control, &[], p)
+    }
+
+    fn rule_with_replays(
+        series: &[Value],
+        control: &[Value],
+        replays: &[Value],
+        p: &Params,
+    ) -> Vec<Value> {
         let read = Read {
             series,
             counted: &counted(),
             control,
+            replays,
             under_one_step: &Map::new(),
+            clock_ns: None,
         };
         candidates_rule(&read, p, common::step_ns(120))
     }
@@ -1343,20 +1446,102 @@ mod tests {
             5_000.0,
             90_000.0,
         )];
-        let v = rule(&series, &control, &p);
+        // The verdict reads the replay of the same launches, not the paced series.
+        let replays = vec![spread_series(
+            "replay/economy/saturated/A1/60hz",
+            35_000_000.0,
+            4_000_000.0,
+            50_000_000.0,
+        )];
+        let v = rule_with_replays(&series, &control, &replays, &p);
         let saturated = &v[0]["control"]["saturated"]["rates"][0];
         assert_eq!(saturated["latency_p99_under_one_step"], true);
         assert_eq!(saturated["dec_130"]["verdict"], "control class faster");
+        assert_eq!(saturated["dec_130"]["replay_p50_ns"], 35_000_000.0);
         assert_eq!(
             v[1]["control"]["saturated"],
             "not run: the latency holds on saturated cores at every rate"
         );
+        // Without its replay, no verdict.
+        let alone = rule(&series, &control, &p);
+        assert_eq!(
+            alone[0]["control"]["saturated"]["rates"][0]["dec_130"]["verdict"],
+            "not measured: its replay is missing"
+        );
         assert_eq!(
             class_beyond_noise(
                 &paced(&series, "idle/A1/60hz"),
-                &paced(&series, "idle/C2/60hz")
+                &paced(&series, "idle/C2/60hz"),
+                None
             )["verdict"],
             "in the noise"
+        );
+    }
+
+    /// A wake unseen in the replay or in the control series: no verdict, the series named.
+    #[test]
+    fn a_wake_unseen_gives_no_class_verdict() {
+        let seen = spread_series("replay/economy/idle/A1/60hz", 10_000.0, 1_000.0, 20_000.0);
+        let unseen = s("control/standard/idle/A1/60hz", 1.0, 1.0, 1);
+        assert_eq!(
+            class_beyond_noise(&Paced { series: &seen }, &Paced { series: &unseen }, None)["verdict"],
+            "not measured: a wake unseen in control/standard/idle/A1/60hz"
+        );
+        assert_eq!(
+            class_beyond_noise(&Paced { series: &unseen }, &Paced { series: &seen }, None)["verdict"],
+            "not measured: a wake unseen in control/standard/idle/A1/60hz"
+        );
+        // Neither median moves, one step of the clock apart: below its resolution.
+        let mut flat = spread_series("replay/economy/idle/A1/60hz", 41.0, 0.0, 41.0);
+        let other = spread_series("control/standard/idle/A1/60hz", 82.0, 0.0, 82.0);
+        assert_eq!(
+            class_beyond_noise(
+                &Paced { series: &flat },
+                &Paced { series: &other },
+                Some(41.0)
+            )["verdict"],
+            "below the clock's resolution"
+        );
+        flat["metrics"]["latency_ns"]["p50"] = json!(0.0);
+        assert_eq!(
+            class_beyond_noise(
+                &Paced { series: &flat },
+                &Paced { series: &other },
+                Some(41.0)
+            )["verdict"],
+            "entry point's class faster"
+        );
+    }
+
+    /// `always`: every candidate but T at every rate, whatever its latency (remeasure 2).
+    #[test]
+    fn a_control_series_can_be_asked_at_every_rate() {
+        let p = Params {
+            control_when: CONTROL_WHEN_ALWAYS.into(),
+            rates: vec![120, 1000],
+            ..params(&["idle"])
+        };
+        let series = vec![s("idle/A1/120hz", 1.0, 1.0, 0)];
+        assert_eq!(
+            control_needed(&series, &p, common::step_ns(120)),
+            vec![
+                (IDLE, "A1".to_owned(), vec![120, 1000]),
+                (IDLE, "C2".to_owned(), vec![120, 1000])
+            ]
+        );
+    }
+
+    /// Contention out of the series: said so, as the other series.
+    #[test]
+    fn a_contention_not_run_says_so() {
+        let p = Params {
+            series: vec![PACED.into()],
+            ..params(&["idle"])
+        };
+        let v = rule(&[s("idle/A1/60hz", 1.0, 1.0, 0)], &[], &p);
+        assert_eq!(
+            v[0]["contention"],
+            "not run: 'contention' is not in T3DD_PREP_REVEIL_SERIES"
         );
     }
 
@@ -1375,7 +1560,9 @@ mod tests {
             series: &series,
             counted: &[],
             control: &[],
+            replays: &[],
             under_one_step: &Map::new(),
+            clock_ns: None,
         };
         let v = candidates_rule(&read, &p, common::step_ns(120));
         assert_eq!(v[0]["allocates"], Value::Null);
@@ -1387,20 +1574,25 @@ mod tests {
             forms["forms"][0]["has_a_candidate_that_holds"],
             "not measured"
         );
+        assert_eq!(forms["forms"][0]["candidates_that_hold"], "not measured");
+        assert_eq!(
+            forms["forms"][0]["candidates_that_hold_under_saturated_cores"],
+            "not measured"
+        );
+        // Form C: C2 is set aside by its lock, decided: an empty list.
+        assert_eq!(forms["forms"][2]["candidates_that_hold"], json!([]));
         assert_eq!(forms["poll_witness"]["never_kept"], "not measured");
     }
 
     #[test]
     fn a_choice_of_series_never_takes_the_published_name() {
-        let named =
-            |list: &[&str]| output_of(&list.iter().map(|s| (*s).to_owned()).collect::<Vec<_>>());
-        assert_eq!(named(&DEFAULT_SERIES), PUBLISHED_OUTPUT);
+        let parts = |list: &[&str]| {
+            variant_parts(&list.iter().map(|s| (*s).to_owned()).collect::<Vec<_>>())
+        };
+        assert!(parts(&DEFAULT_SERIES).is_empty());
+        assert!(parts(&[REST, COUNTING_SERIES, CONTROL, CONTENTION, PACED]).is_empty());
         assert_eq!(
-            named(&[REST, COUNTING_SERIES, CONTROL, CONTENTION, PACED]),
-            PUBLISHED_OUTPUT
-        );
-        assert_eq!(
-            named(&[CONTROL_SATURATED, PACED, CONTROL]),
+            bench_runner::variant_name(OUTPUT.get(), &parts(&[CONTROL_SATURATED, PACED, CONTROL])),
             "bench/resultats/P1/prep-commandes-reveil-paced-control-control-saturated.json"
         );
     }
@@ -1408,11 +1600,13 @@ mod tests {
     #[test]
     fn the_former_switches_say_where_the_series_went() {
         assert!(matches!(
-            refuse_former_switch("X", Some("none"), "none", CONTROL),
+            refuse_former_switch("X", Some("none"), "none", (CONTROL, true)),
             Err(Stop::Usage(m)) if m.contains("T3DD_PREP_REVEIL_SERIES")
         ));
-        assert!(refuse_former_switch("X", Some("standard"), "none", CONTROL).is_ok());
-        assert!(refuse_former_switch("X", None, "0", CONTENTION).is_ok());
+        assert!(refuse_former_switch("X", Some("standard"), "none", (CONTROL, true)).is_ok());
+        assert!(refuse_former_switch("X", None, "0", (CONTENTION, true)).is_ok());
+        // Contention out of the series: 0 only turns the counting build's contention off.
+        assert!(refuse_former_switch("X", Some("0"), "0", (CONTENTION, false)).is_ok());
     }
 
     #[test]
@@ -1455,7 +1649,9 @@ mod tests {
             series: &series,
             counted: &[],
             control: &[],
+            replays: &[],
             under_one_step: &Map::new(),
+            clock_ns: None,
         };
         let c = contention_of(&read, &p, "A1");
         assert_eq!(c["block_ns_all_given"]["p99"], 320.0);
@@ -1477,7 +1673,9 @@ mod tests {
             series: &series,
             counted: &grown,
             control: &[],
+            replays: &[],
             under_one_step: &Map::new(),
+            clock_ns: None,
         };
         let v = candidates_rule(&read, &p, common::step_ns(120));
         assert_eq!(v[0]["allocates"], true);

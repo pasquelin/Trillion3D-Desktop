@@ -394,6 +394,9 @@ impl Runs {
     }
 }
 
+/// The arguments of one run of the measured program: `args_of(run, output)`.
+pub type ArgsOf<'a> = &'a dyn Fn(u64, &Path) -> Vec<String>;
+
 /// Runs `program` `runs` times, the arguments of each run given by `args_of(run, output)`, its
 /// output and log in the raw folder under `label`; reads the conditions of the machine after
 /// each run; merges the series, and keeps them whole in the raw folder (`<label>-merged.json`).
@@ -402,28 +405,78 @@ pub fn run_and_merge(
     label: &str,
     program: &Path,
     runs: u64,
-    args_of: &dyn Fn(u64, &Path) -> Vec<String>,
+    args_of: ArgsOf,
 ) -> Result<Runs, Stop> {
     let mut outputs = Vec::new();
     let mut log = Vec::new();
     for run in 0..runs {
-        let output = context.raw.join(format!("{label}-run{run}.json"));
-        let log_file = context.raw.join(format!("{label}-run{run}.log"));
-        eprintln!("{label}: run {} of {runs}", run + 1);
-        let started = std::time::Instant::now();
-        outputs.push(run_program(
-            program,
-            &args_of(run, &output),
-            &output,
-            &log_file,
-        )?);
-        log.push(json!({
+        let (output, line) = launch(context, label, program, (run, runs), args_of)?;
+        outputs.push(output);
+        log.push(line);
+    }
+    merged(context, label, outputs, log)
+}
+
+/// Two settings of `program`, each run `runs` times as [`run_and_merge`] runs one, in turn:
+/// run `r` puts the first before the second when `r` is even, after it when `r` is odd (A-B,
+/// B-A, A-B…), so that a drift of the machine falls on both. Each keeps its label, outputs and
+/// logs, and is merged apart.
+pub fn run_and_merge_paired(
+    context: &Context,
+    labels: [&str; 2],
+    program: &Path,
+    runs: u64,
+    args_of: [ArgsOf; 2],
+) -> Result<[Runs; 2], Stop> {
+    let (mut outputs, mut logs) = ([Vec::new(), Vec::new()], [Vec::new(), Vec::new()]);
+    for run in 0..runs {
+        let order: [usize; 2] = if run % 2 == 0 { [0, 1] } else { [1, 0] };
+        for k in order {
+            let (output, line) = launch(context, labels[k], program, (run, runs), args_of[k])?;
+            outputs[k].push(output);
+            logs[k].push(line);
+        }
+    }
+    let [first_outputs, second_outputs] = outputs;
+    let [first_log, second_log] = logs;
+    Ok([
+        merged(context, labels[0], first_outputs, first_log)?,
+        merged(context, labels[1], second_outputs, second_log)?,
+    ])
+}
+
+/// Run `run` of `runs` of `program` under `label`: its output, and its line of the log (its
+/// duration, the conditions of the machine after it).
+fn launch(
+    context: &Context,
+    label: &str,
+    program: &Path,
+    (run, runs): (u64, u64),
+    args_of: ArgsOf,
+) -> Result<(Value, Value), Stop> {
+    let output = context.raw.join(format!("{label}-run{run}.json"));
+    let log_file = context.raw.join(format!("{label}-run{run}.log"));
+    eprintln!("{label}: run {} of {runs}", run + 1);
+    let started = std::time::Instant::now();
+    let read = run_program(program, &args_of(run, &output), &output, &log_file)?;
+    Ok((
+        read,
+        json!({
             "label": label,
             "run": run,
             "seconds": started.elapsed().as_secs_f64(),
             "conditions_after": context.machine.conditions(),
-        }));
-    }
+        }),
+    ))
+}
+
+/// The runs of `label` merged, kept whole in the raw folder (`<label>-merged.json`).
+fn merged(
+    context: &Context,
+    label: &str,
+    mut outputs: Vec<Value>,
+    log: Vec<Value>,
+) -> Result<Runs, Stop> {
     let describe = outputs
         .first_mut()
         .and_then(|o| o.get_mut("describe"))
