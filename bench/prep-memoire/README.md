@@ -168,13 +168,13 @@ neufs à lui, et la première chose que fait `main` est de lire le compteur ; A6
 déjà alloués (`bytes_allocated_before_main`) et ceux encore vivants (`bytes_live_at_main`) à la
 première ligne de `main`. Une valeur non nulle dit que le démarrage de Rust a appelé l'allocateur
 avant `main` ; les builds qui ne comptent pas ne publient pas ces deux grandeurs. **Cette lecture
-attend son chiffre** (« À mesurer aussi, en petit », en tête de la fiche) ; si la mesure le trouvait
-nul, les initialisations paresseuses tomberaient dans `first_small_allocation_us`, et cette phrase
-serait à reprendre. Les deux initialisations tomberaient donc dans `start_to_main_us` (du lancement
-du processus, lu par `proc_pidinfo` à la microseconde, à l'entrée de `main`, par l'horloge du
-système), aucune dans `first_small_allocation_us`, qui ne compte que la première allocation que fait
-`main`, sur un allocateur déjà prêt (à confirmer par la petite mesure de A6). Les deux temps se
-lisent ensemble.
+attend son chiffre** (« À mesurer aussi, en petit », en tête de la fiche). Si la valeur est non
+nulle, comme la lecture l'attend, les deux initialisations tombent dans `start_to_main_us` (du
+lancement du processus, lu par `proc_pidinfo` à la microseconde, à l'entrée de `main`, par l'horloge
+du système), aucune dans `first_small_allocation_us` (qui ne compte que la première allocation que
+fait `main`, sur un allocateur déjà prêt). Si la mesure la trouvait nulle, elles tomberaient dans
+`first_small_allocation_us`, et ce paragraphe serait à reprendre. Les deux temps se lisent
+ensemble.
 
 La mémoire libérée de A5 est celle que ses blocs entiers ont allouée (constat ME-3 de l'audit du
 2026-11-17) : `T3DD_PREP_MEMOIRE_A5_BYTES` ÷ `T3DD_PREP_MEMOIRE_A5_BLOCK_BYTES` blocs, arrondi vers
