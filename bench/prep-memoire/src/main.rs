@@ -382,9 +382,11 @@ const LEAST_TRIAL_SAMPLES: u64 = 1;
 /// The object sizes the loads build (`with_words!` in `kernels/src/main.rs`).
 const OBJECT_SIZES: [u64; 6] = [16, 32, 64, 128, 256, 512];
 
-/// Every setting of the bench but the lists of names (`T3DD_PREP_MEMOIRE_VARIANTS`,
-/// `T3DD_PREP_MEMOIRE_PARTS`, `T3DD_PREP_MEMOIRE_A5_MODES`). The whole numbers marked « over
-/// all runs » are split between the launches of a build; the others hold in each launch.
+/// Every setting of the bench but the lists of names (`T3DD_PREP_MEMOIRE_COMPLEMENTS`,
+/// `T3DD_PREP_MEMOIRE_VARIANTS`, `T3DD_PREP_MEMOIRE_PARTS`, `T3DD_PREP_MEMOIRE_A5_MODES`) and the
+/// result file (`T3DD_PREP_MEMOIRE_OUTPUT`, whose default depends on the complements), each read
+/// apart by [`read_params`]. The whole numbers marked « over all runs » are split between the
+/// launches of a build; the others hold in each launch.
 const SETTINGS: [Setting; 57] = [
     whole("T3DD_PREP_MEMOIRE_RUNS", "runs", 3, 1),
     whole(
