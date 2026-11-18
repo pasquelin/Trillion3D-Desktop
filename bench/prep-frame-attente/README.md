@@ -304,7 +304,10 @@ ramène le temps à 152 octets.
   départ tombe au hasard dans un pas) : le banc publie la moyenne du coût, moins la moyenne
   d'une paire vide de lectures d'horloge mesurée sur le même thread (`clock_pair_ns`,
   `T3DD_PREP_FRAME_B_CLOCK_PAIRS` par tour, écrit `bench_settings.b.clock_pairs`), et c'est
-  elle que lisent Q-W3 et Q-W4. Le pas de l'horloge est relevé, le plus petit écart non nul
+  elle que lit Q-W4. Les portes de coût de Q-W3 lisent la moyenne des
+  `T3DD_PREP_FRAME_B_KEPT_PERCENT` (99) % d'appels les moins chers, moins la même moyenne des
+  paires vides (`waker_cost_lowest_mean_less_clock_ns`), la moyenne de tous les appels
+  publiée à côté (voir « Comment le banc lit chaque règle », Q-W3). Le pas de l'horloge est relevé, le plus petit écart non nul
   des paires vides (`clock_tick_ns`). Une moyenne moins l'horloge à zéro ou en dessous (un
   appel qui ne coûte pas plus qu'une paire vide) est dite « sous la résolution de
   l'horloge ». Conducteur endormi, la fenêtre chronométrée ne contient que l'appel ; la
@@ -362,9 +365,20 @@ Comment le banc lit chaque règle :
   sans cette grille, le coût de W3 est « non mesuré », et la plus petite marge n'est nommée
   que si toutes les plus petites sont connues pour manquer la règle.
 - **Q-W3** : la latence p99 lue conducteur endormi, réveilleur inoccupé et occupé ; le coût,
-  la moyenne moins la paire d'horloge, dans les quatre états. Les états sont des réglages :
-  s'il manque à B1 un des quatre (listés dans `missing`), la réponse est « non mesurée »
-  (`null`).
+  dans les quatre états, sur la moyenne des 99 % d'appels les moins chers
+  (`T3DD_PREP_FRAME_B_KEPT_PERCENT`), moins la moyenne des 99 % de paires d'horloge les moins
+  chères (`waker_cost_lowest_mean_less_clock_ns`). Pourquoi : la moyenne de tous les appels
+  prend en entier les rares appels qu'une préemption allonge ; cent appels de 50 µs sur 10⁵
+  lui ajoutent 50 ns, de quoi faire basculer à eux seuls la porte de 50 ns, conducteur
+  éveillé. La médiane, elle, ne convient pas : un appel de quelques dizaines de nanosecondes
+  est chronométré au pas de l'horloge près (« L'horloge », plus haut), sa médiane avance par
+  pas entiers et ne dit pas si l'appel coûte 30 ou 60 ns. La moyenne des 99 % les plus bas
+  garde ce que la moyenne a de bon (le départ tombe au hasard dans un pas, pas de biais) et
+  laisse le 1 % le plus long, où tombent les préemptions. La moyenne de tous les appels,
+  moins l'horloge, est publiée à côté (`waker_cost_mean_less_clock_ns`) ; la porte de 1 µs,
+  conducteur endormi, se lit de la même façon. Le seuil, lui, reste celui de la demande ;
+  seule la part gardée est un réglage. Les états sont des réglages : s'il manque à B1 un des
+  quatre (listés dans `missing`), la réponse est « non mesurée » (`null`).
 - **Q-W4** : le verdict se lit sur les moyennes moins l'horloge, qui n'ont pas le biais du
   pas : « sous la résolution de l'horloge » quand les deux sont à zéro ou en dessous, ou
   quand aucune médiane ne bouge (écarts interquartiles nuls) et que les moyennes ne
@@ -422,6 +436,7 @@ dans le résultat (`environment`), les valeurs effectives aussi (`bench_settings
 | `T3DD_PREP_FRAME_B_CHANNEL_CAPACITY` | `1` | n de `sync_channel(n)` | défaut de l'auteur du banc (la demande laisse n ouvert) |
 | `T3DD_PREP_FRAME_B_TIMEOUT_MS` | `1000` | délai de garde de B2 (B1 et B3 attendent sans échéance) | défaut de l'auteur du banc ; ne sert qu'à ne jamais rester bloqué (« Réveils ») |
 | `T3DD_PREP_FRAME_B_CLOCK_PAIRS` | `1000` | paires de lectures d'horloge mesurées par tour | défaut de l'auteur du banc |
+| `T3DD_PREP_FRAME_B_KEPT_PERCENT` | `99` | part, en %, des appels les moins chers (et des paires d'horloge) dont la moyenne lit les portes de coût de Q-W3 ; de 1 à 100 (100 : la moyenne de tous) | défaut de l'auteur du banc : le 1 % laissé prend les préemptions (« Comment le banc lit chaque règle », Q-W3) |
 | `T3DD_PREP_FRAME_C_PERIODS_NS` | `none,10000000000,1000000000,100000000,16666667,8333333` | périodes de C, en ns | la demande |
 | `T3DD_PREP_FRAME_C_SECONDS` | `60` | durée relevée par période | la demande (60 s) |
 | `T3DD_PREP_FRAME_C_TOP_INTERVAL_S` | `1` | intervalle des échantillons de `top` ; doit diviser `T3DD_PREP_FRAME_C_SECONDS` | défaut de l'auteur du banc |
@@ -505,6 +520,7 @@ prouve.
 | `position_at_this_rate`, `thermal_pressure_level_before`, `_after` (A, grille) | rang, niveau | place de la forme dans l'ordre de sa cadence ; pression thermique avant et après sa grille (0 : nominale) |
 | `latency_ns` (B, endormi) | ns | reprise du conducteur − heure écrite par le réveilleur avant l'appel |
 | `waker_cost_ns`, `clock_pair_ns`, `waker_cost_mean_less_clock_ns` (B) | ns | durée de l'appel de réveil vue par le réveilleur ; paire vide de lectures d'horloge ; moyenne de l'un moins moyenne de l'autre (à zéro ou en dessous : sous la résolution de l'horloge) |
+| `waker_cost_lowest_mean_less_clock_ns`, `kept_percent` (B) | ns, % | moyenne des `kept_percent` % d'appels les moins chers moins celle des `kept_percent` % de paires vides les moins chères : ce que lisent les portes de coût de Q-W3 |
 | `clock_tick_ns` (B) | ns | plus petit écart non nul d'une paire vide : le pas de l'horloge |
 | `wakes_refused`, `spurious_returns`, `issued_before_waiting` (B) | nombre | `try_send` refusés ; retours d'attente sans réveil ; réveils émis avant que le conducteur attende, hors échauffement |
 | `process_cpu_ns_per_second` (C) | ns/s | temps CPU du processus entre `start` et `stop` ÷ durée |

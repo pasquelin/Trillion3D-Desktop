@@ -49,6 +49,11 @@ const DEFAULT_B_SETTLE_US: u64 = 200;
 const DEFAULT_B_CHANNEL_CAPACITY: u64 = 1;
 const DEFAULT_B_TIMEOUT_MS: u64 = 1000;
 const DEFAULT_B_CLOCK_PAIRS: u64 = 1000;
+/// The share of the cheapest wake calls, in percent, whose mean the cost gates of Q-W3 read:
+/// the 1 % left out takes the calls a preemption stretches (`rules.rs`, Q-W3).
+const DEFAULT_B_KEPT_PERCENT: u64 = 99;
+/// A share in percent is at most the whole.
+const WHOLE_PERCENT: u64 = 100;
 
 const DEFAULT_C_PERIODS_NS: &str = "none,10000000000,1000000000,100000000,16666667,8333333";
 const DEFAULT_C_SECONDS: u64 = 60;
@@ -222,6 +227,12 @@ pub fn read(trial: bool) -> Result<Settings, Stop> {
 
     // Part B.
     let least_wakes = if trial { 1 } else { LEAST_B_WAKES };
+    let kept_percent = whole_setting("T3DD_PREP_FRAME_B_KEPT_PERCENT", DEFAULT_B_KEPT_PERCENT, 1)?;
+    if kept_percent > WHOLE_PERCENT {
+        return Err(Stop::Usage(format!(
+            "T3DD_PREP_FRAME_B_KEPT_PERCENT must be at most {WHOLE_PERCENT}, not {kept_percent}"
+        )));
+    }
     let b = json!({
         "mechanisms": names("T3DD_PREP_FRAME_B_WAKES_COMPARED", &WAKES, &WAKES)?,
         "waker_states": names("T3DD_PREP_FRAME_B_WAKER_STATES", &WAKER_STATES, &WAKER_STATES)?,
@@ -233,6 +244,7 @@ pub fn read(trial: bool) -> Result<Settings, Stop> {
         "channel_capacity": whole_setting("T3DD_PREP_FRAME_B_CHANNEL_CAPACITY", DEFAULT_B_CHANNEL_CAPACITY, 1)?,
         "timeout_ms": whole_setting("T3DD_PREP_FRAME_B_TIMEOUT_MS", DEFAULT_B_TIMEOUT_MS, 1)?,
         "clock_pairs": whole_setting("T3DD_PREP_FRAME_B_CLOCK_PAIRS", DEFAULT_B_CLOCK_PAIRS, 1)?,
+        "kept_percent": kept_percent,
         "seed": seed,
     });
 

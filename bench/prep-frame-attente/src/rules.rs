@@ -294,7 +294,12 @@ fn q_w3(b: &Value) -> Value {
         .collect();
     let asleep: Vec<&&Value> = b1.iter().filter(|s| s["conductor"] == "asleep").collect();
     let awake: Vec<&&Value> = b1.iter().filter(|s| s["conductor"] == "awake").collect();
-    let cost = |s: &Value| f(&s["waker_cost_mean_less_clock_ns"]);
+    // The cost gates read the mean of the cheapest calls (`kept_percent`), less the clock pair
+    // read the same way: a few calls a preemption stretches (a hundred of 50 us add 50 ns to a
+    // mean of 10^5) would otherwise decide the 50 ns gate. The mean of every call is published
+    // beside it.
+    let cost = |s: &Value| f(&s["waker_cost_lowest_mean_less_clock_ns"]);
+    let kept_percent = &b["result"]["kept_percent"];
     let all_at_most = |list: &[&&Value], read: &dyn Fn(&Value) -> Option<f64>, limit: f64| {
         (!list.is_empty()).then(|| list.iter().all(|s| read(s).is_some_and(|v| v <= limit)))
     };
@@ -315,6 +320,7 @@ fn q_w3(b: &Value) -> Value {
                 "waker": s["waker"], "conductor": s["conductor"],
                 "latency_p99_ns": s["latency_ns"]["p99"],
                 "waker_cost_mean_less_clock_ns": s["waker_cost_mean_less_clock_ns"],
+                "waker_cost_lowest_mean_less_clock_ns": s["waker_cost_lowest_mean_less_clock_ns"],
                 // At or under zero, the call costs no more than an empty pair of clock reads.
                 "below_the_clock_resolution": cost(s).map(|c| c <= 0.0),
             })
@@ -322,6 +328,8 @@ fn q_w3(b: &Value) -> Value {
         .collect();
     json!({
         "rule": "B1 kept if its latency p99 <= 50 us and its cost on the waker's side <= 1 us conductor asleep, <= 50 ns awake; beyond, the design wakes less and publishes the figure",
+        "cost_read_on": format!("the mean of the lowest {kept_percent} % of the calls, less the mean of the lowest {kept_percent} % of the empty clock pairs (waker_cost_lowest_mean_less_clock_ns); the mean of every call, less the clock, is published beside it (waker_cost_mean_less_clock_ns)"),
+        "kept_percent": kept_percent,
         "figures": figures,
         "missing": lacks,
         "latency_p99_at_most_50_us": latency,
@@ -719,10 +727,49 @@ mod tests {
     }
 
     #[test]
+    fn q_w3_reads_its_cost_gates_on_the_lowest_mean_not_the_mean() {
+        // Awake, a mean of 90 ns that a few preemptions pull up, 30 ns without them.
+        let s = |waker: &str, conductor: &str, mean: f64, lowest: f64| {
+            json!({ "wake": "B1", "waker": waker, "conductor": conductor,
+                    "latency_ns": { "p99": 10_000.0 }, "waker_cost_mean_less_clock_ns": mean,
+                    "waker_cost_lowest_mean_less_clock_ns": lowest })
+        };
+        let b = |awake_lowest: f64| {
+            json!({ "result": { "kept_percent": 99, "series": [
+                s("idle", "asleep", 1_500.0, 900.0),
+                s("idle", "awake", 90.0, awake_lowest),
+                s("computing", "asleep", 1_500.0, 900.0),
+                s("computing", "awake", 90.0, awake_lowest),
+            ]}})
+        };
+        let read = q_w3(&b(30.0));
+        assert_eq!(read["cost_awake_at_most_50_ns"], json!(true));
+        assert_eq!(read["cost_asleep_at_most_1_us"], json!(true));
+        assert_eq!(read["holds"], json!(true));
+        // The mean of every call is published beside it.
+        assert_eq!(
+            read["figures"][1]["waker_cost_mean_less_clock_ns"],
+            json!(90.0)
+        );
+        assert_eq!(
+            read["figures"][1]["waker_cost_lowest_mean_less_clock_ns"],
+            json!(30.0)
+        );
+        assert!(
+            read["cost_read_on"]
+                .as_str()
+                .is_some_and(|r| r.contains("lowest 99 %"))
+        );
+        // Over 50 ns on the lowest share, the gate is missed.
+        assert_eq!(q_w3(&b(60.0))["cost_awake_at_most_50_ns"], json!(false));
+    }
+
+    #[test]
     fn q_w3_and_q_w4_read_part_b() {
         let s = |wake: &str, waker: &str, conductor: &str, cost: f64| {
             json!({ "wake": wake, "waker": waker, "conductor": conductor,
                     "latency_ns": { "p99": 10_000.0 }, "waker_cost_mean_less_clock_ns": cost,
+                    "waker_cost_lowest_mean_less_clock_ns": cost,
                     "waker_cost_ns": { "p50": cost, "iqr": 1.0 } })
         };
         let b = |series: Vec<Value>| json!({ "result": { "clock_tick_ns": 41, "series": series }});

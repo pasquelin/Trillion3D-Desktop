@@ -195,6 +195,8 @@ struct Params {
     channel_capacity: usize,
     timeout: Duration,
     clock_pairs: u64,
+    /// The share of the cheapest calls, in percent, whose mean Q-W3 reads (`lowest_mean`).
+    kept_percent: usize,
     seed: u64,
 }
 
@@ -223,12 +225,19 @@ fn params(r: &Reader) -> Result<Params, String> {
             .map_err(|e| e.to_string())?,
         timeout: Duration::from_millis(r.whole("timeout_ms")?),
         clock_pairs: r.whole("clock_pairs")?,
+        kept_percent: usize::try_from(r.whole("kept_percent")?).map_err(|e| e.to_string())?,
         seed: r.whole("seed")?,
     };
     if p.mechanisms.is_empty() || p.wakes == 0 || p.round_wakes == 0 || p.channel_capacity == 0 {
         return Err(
             "part B needs mechanisms, wakes, round wakes and a channel of one at least".into(),
         );
+    }
+    if !(1..=100).contains(&p.kept_percent) {
+        return Err(format!(
+            "part B: kept_percent is {}, not a share of 1 to 100 %",
+            p.kept_percent
+        ));
     }
     Ok(p)
 }
@@ -382,6 +391,10 @@ pub fn run(r: &Reader) -> Result<(Value, Value), String> {
                 }
                 let corrected = cost["mean"].as_f64().unwrap_or(0.0)
                     - clock_pairs_ns["mean"].as_f64().unwrap_or(0.0);
+                // The same, on the lowest share of each (both lists sorted by `durations`): what
+                // a few preempted calls add to the mean is left out on both sides.
+                let lowest_corrected = stats::lowest_mean(&s.costs, p.kept_percent)
+                    - stats::lowest_mean(&s.clock_pairs_ns, p.kept_percent);
                 out.push(json!({
                     "wake": id,
                     "waker": waker_state,
@@ -392,6 +405,7 @@ pub fn run(r: &Reader) -> Result<(Value, Value), String> {
                     "waker_cost_ns": cost,
                     "clock_pair_ns": clock_pairs_ns,
                     "waker_cost_mean_less_clock_ns": corrected,
+                    "waker_cost_lowest_mean_less_clock_ns": lowest_corrected,
                     "wakes_refused": s.refused,
                     "spurious_returns": s.seen.spurious,
                     "issued_before_waiting": s.seen.issued_before_waiting,
@@ -404,6 +418,7 @@ pub fn run(r: &Reader) -> Result<(Value, Value), String> {
             "settle_us": nanos(p.settle) / NS_PER_US,
             "channel_capacity": p.channel_capacity,
             "clock_tick_ns": tick,
+            "kept_percent": p.kept_percent,
             "load_rounds_per_look": load::ROUNDS_PER_LOOK,
             "series": out,
         }),
@@ -430,6 +445,7 @@ mod tests {
             channel_capacity: 1,
             timeout: Duration::from_millis(100),
             clock_pairs: 4,
+            kept_percent: 99,
             seed: 1,
         }
     }
@@ -534,6 +550,20 @@ mod tests {
         assert!(done.is_ok(), "{done:?}");
         assert_eq!(seen.issued_before_waiting, 1);
         assert!(seen.latencies.is_empty());
+    }
+
+    #[test]
+    fn a_kept_share_outside_1_to_100_percent_is_refused() {
+        let with = |kept: u64| {
+            json!({ "mechanisms": ["B1"], "waker_states": ["idle"], "conductor_states": ["asleep"],
+                    "wakes": 10, "round_wakes": 10, "warmup_wakes": 0, "settle_us": 1,
+                    "channel_capacity": 1, "timeout_ms": 1, "clock_pairs": 1,
+                    "kept_percent": kept, "seed": 0 })
+        };
+        assert!(params(&Reader(&with(99))).is_ok());
+        assert!(params(&Reader(&with(100))).is_ok());
+        assert!(params(&Reader(&with(0))).is_err());
+        assert!(params(&Reader(&with(101))).is_err());
     }
 
     #[test]
