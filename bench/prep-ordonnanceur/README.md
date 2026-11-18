@@ -553,7 +553,8 @@ La classe de chaque thread est relue par une passe non mesurée avant les frames
 après (`pool_classes_read`, `pool_classes_read_at_end` ; une passe ne voit que les threads qui
 y ont travaillé), les poses en échec comptées (`pool_pose_failures`). Un thread relu dans une
 autre classe que celle du pilote, ou un thread de `chili` qu'aucune passe n'a atteint
-(`pool_threads_not_posed`), est compté (`pool_threads_in_another_class`) : la série (la
+(`pool_threads_not_posed`), est compté, une fois quelles que soient les passes qui l'ont vu,
+au plus le nombre de threads (`pool_threads_in_another_class`) : la série (la
 candidate à ce nombre de threads) n'est pas comparable. Q-S6 lit ses barres et l'efficacité
 sur les seules séries comparables (`rayon-core` quand tous ses threads relisent la classe
 interactive, `chili` quand tous ses threads l'ont posée et la relisent, le témoin séquentiel

@@ -25,7 +25,7 @@ use serde_json::{Value, json};
 use std::cell::Cell;
 use std::hint::black_box;
 use std::num::NonZero;
-use std::sync::atomic::{AtomicI64, AtomicU64, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicI64, AtomicU64, AtomicUsize, Ordering};
 use std::time::Duration;
 
 /// A load of the part, read once from its name.
@@ -104,12 +104,76 @@ static POOL_POSE_FAILURES: AtomicUsize = AtomicUsize::new(0);
 const CHILI_HEARTBEAT_CLASS: &str = "default, not posed";
 /// The threads of a rayon-core pool that have posed their class and are about to run.
 static RAYON_STARTED: AtomicUsize = AtomicUsize::new(0);
+/// Each thread of a candidate's pool by an index of its own, kept across the passes (a slot of
+/// `CLASS_OF_SLOT` lasts one pass): whether it was ever read back in another class than
+/// interactive, and whether it posed the class in a posing pass. They let the threads out of
+/// the class be counted once each, whichever passes saw them.
+static CANDIDATE: AtomicU64 = AtomicU64::new(0);
+static NEXT_THREAD: AtomicUsize = AtomicUsize::new(0);
+static IN_ANOTHER_CLASS: [AtomicBool; SLOTS] = [const { AtomicBool::new(false) }; SLOTS];
+static POSED_BY_A_PASS: [AtomicBool; SLOTS] = [const { AtomicBool::new(false) }; SLOTS];
 
 thread_local! {
     static SEEN_FRAME: Cell<u64> = const { Cell::new(0) };
     static SLOT: Cell<(u64, usize)> = const { Cell::new((0, usize::MAX)) };
     /// The generation in which this thread posed the class, in a posing pass.
     static POSED_IN: Cell<u64> = const { Cell::new(0) };
+    /// This thread's index in the candidate's pool, and the candidate it was given in.
+    static THREAD: Cell<(u64, usize)> = const { Cell::new((0, usize::MAX)) };
+}
+
+/// The calling thread's index in the current candidate's pool, given at its first leaf.
+fn thread_index() -> usize {
+    let candidate = CANDIDATE.load(Ordering::Relaxed);
+    let (given_in, mut index) = THREAD.get();
+    if given_in != candidate {
+        index = NEXT_THREAD.fetch_add(1, Ordering::Relaxed);
+        THREAD.set((candidate, index));
+    }
+    index
+}
+
+/// A new candidate: no thread has an index, none is marked.
+fn begin_candidate() {
+    CANDIDATE.fetch_add(1, Ordering::Relaxed);
+    NEXT_THREAD.store(0, Ordering::Relaxed);
+    for (other, posed) in IN_ANOTHER_CLASS.iter().zip(&POSED_BY_A_PASS) {
+        other.store(false, Ordering::Relaxed);
+        posed.store(false, Ordering::Relaxed);
+    }
+    POSED_THREADS.store(0, Ordering::Relaxed);
+    POOL_POSE_FAILURES.store(0, Ordering::Relaxed);
+}
+
+/// The threads of the candidate's pool out of the class, each once: those read back in another
+/// class by any pass, and those of `not_posed` (no posing pass reached them) that no pass read
+/// back; at most `threads`.
+fn threads_out_of_the_class(not_posed: usize, threads: usize) -> usize {
+    let seen = NEXT_THREAD.load(Ordering::Relaxed).min(SLOTS);
+    let marks = IN_ANOTHER_CLASS[..seen]
+        .iter()
+        .zip(&POSED_BY_A_PASS[..seen])
+        .map(|(o, p)| (o.load(Ordering::Relaxed), p.load(Ordering::Relaxed)));
+    count_out_of_the_class(marks, not_posed, threads)
+}
+
+/// [`threads_out_of_the_class`] from the marks of each thread seen (read in another class,
+/// posed by a pass): those read in another class, and those of `not_posed` not among them (a
+/// thread read in another class that no pass posed is one of `not_posed` already); at most
+/// `threads`.
+fn count_out_of_the_class(
+    marks: impl Iterator<Item = (bool, bool)>,
+    not_posed: usize,
+    threads: usize,
+) -> usize {
+    let (mut other, mut other_not_posed) = (0, 0);
+    for (in_another_class, posed) in marks {
+        if in_another_class {
+            other += 1;
+            other_not_posed += usize::from(!posed);
+        }
+    }
+    (other + not_posed.saturating_sub(other_not_posed)).min(threads)
 }
 
 /// What a leaf does besides its work.
@@ -152,8 +216,14 @@ fn note(watch: Watch) {
                 slot = NEXT_SLOT.fetch_add(1, Ordering::Relaxed);
                 SLOT.set((generation, slot));
             }
+            let raw = platform::read_class_raw();
             if let Some(cell) = CLASS_OF_SLOT.get(slot) {
-                cell.store(platform::read_class_raw() as i64, Ordering::Relaxed);
+                cell.store(raw as i64, Ordering::Relaxed);
+            }
+            if platform::class_name_raw(raw) != Class::Interactive.name()
+                && let Some(other) = IN_ANOTHER_CLASS.get(thread_index())
+            {
+                other.store(true, Ordering::Relaxed);
             }
         }
         Watch::Pose => {
@@ -162,6 +232,9 @@ fn note(watch: Watch) {
                 POSED_IN.set(generation);
                 pose_pool_thread();
                 POSED_THREADS.fetch_add(1, Ordering::Relaxed);
+                if let Some(posed) = POSED_BY_A_PASS.get(thread_index()) {
+                    posed.store(true, Ordering::Relaxed);
+                }
             }
         }
     }
@@ -457,17 +530,6 @@ fn classes_seen() -> Value {
     json!({ "threads_seen": seen, "classes": names })
 }
 
-/// The threads of `seen` (what [`classes_seen`] gives; null: no pool) read in a class other than
-/// the interactive class the driver posed: the run is not the one it says, as with a failed pose.
-fn pool_threads_in_another_class(seen: &Value) -> usize {
-    seen["classes"].as_array().map_or(0, |classes| {
-        classes
-            .iter()
-            .filter(|c| c.as_str() != Some(Class::Interactive.name()))
-            .count()
-    })
-}
-
 fn reset_classes() {
     GENERATION.fetch_add(1, Ordering::Relaxed);
     NEXT_SLOT.store(0, Ordering::Relaxed);
@@ -506,8 +568,7 @@ fn candidate(
                 let (mut classes, mut classes_at_end) = (Value::Null, Value::Null);
                 let mut posing = Value::Null;
                 let mut not_posed = 0;
-                POSED_THREADS.store(0, Ordering::Relaxed);
-                POOL_POSE_FAILURES.store(0, Ordering::Relaxed);
+                begin_candidate();
                 match name {
                     "sequential" => {
                         for &load in loads {
@@ -622,9 +683,7 @@ fn candidate(
                 // The threads of the pool read in a class other than the driver's, interactive,
                 // before the timed frames or after (none for the sequential witness, which has
                 // no pool), and those of chili's pool that no posing pass reached.
-                let in_another_class = pool_threads_in_another_class(&classes)
-                    + pool_threads_in_another_class(&classes_at_end)
-                    + not_posed;
+                let in_another_class = threads_out_of_the_class(not_posed, threads);
                 Ok(json!({
                     "candidate": name,
                     "threads": threads,
@@ -760,13 +819,21 @@ mod tests {
     }
 
     #[test]
-    fn a_pool_thread_read_in_another_class_is_counted() {
-        let seen = json!({ "threads_seen": 3, "classes": ["interactive", "default", "utility"] });
-        assert_eq!(pool_threads_in_another_class(&seen), 2);
-        let all = json!({ "threads_seen": 2, "classes": ["interactive", "interactive"] });
-        assert_eq!(pool_threads_in_another_class(&all), 0);
-        // The sequential witness has no pool.
-        assert_eq!(pool_threads_in_another_class(&Value::Null), 0);
+    fn a_pool_thread_out_of_the_class_is_counted_once() {
+        // Marks of each thread seen: (read in another class, posed by a pass).
+        let count = |marks: &[(bool, bool)], not_posed, threads| {
+            count_out_of_the_class(marks.iter().copied(), not_posed, threads)
+        };
+        // Two threads read in another class, whatever the passes that saw them: two.
+        assert_eq!(count(&[(true, true), (false, true), (true, true)], 0, 4), 2);
+        // A thread no pass posed, read in another class: once, not twice.
+        assert_eq!(count(&[(true, false), (false, true)], 1, 4), 1);
+        // A thread no pass posed and no pass read back: counted too.
+        assert_eq!(count(&[(false, true), (false, true)], 2, 4), 2);
+        // Never more than the threads of the pool.
+        assert_eq!(count(&[(true, false), (true, true), (true, true)], 3, 3), 3);
+        // The sequential witness: no pool, nothing seen.
+        assert_eq!(count(&[], 0, 1), 0);
     }
 
     #[test]
@@ -782,16 +849,13 @@ mod tests {
                 result.as_ref().is_ok_and(|r| r["pose_failures"] == 0),
                 "{c}"
             );
+            // A count of threads: never more than the pool has.
             assert!(
-                result.as_ref().is_ok_and(|r| {
-                    r["pool_threads_in_another_class"].as_u64()
-                        == Some(
-                            (pool_threads_in_another_class(&r["pool_classes_read"])
-                                + pool_threads_in_another_class(&r["pool_classes_read_at_end"]))
-                                as u64
-                                + r["pool_threads_not_posed"].as_u64().unwrap_or(u64::MAX),
-                        )
-                }),
+                result
+                    .as_ref()
+                    .is_ok_and(|r| r["pool_threads_in_another_class"]
+                        .as_u64()
+                        .is_some_and(|n| n <= 2)),
                 "{c}"
             );
             // rayon-core's threads pose the class from the spawn handler: all read it back.
