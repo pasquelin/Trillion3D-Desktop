@@ -13,11 +13,13 @@ P11 est le dernier chantier : l'ordre est P10, P11 (DEC-182).
 
 ## Études d'entrée obligatoires (DEC-150)
 
-Cette étude est **verrouillée** : ses techniques retenues sont dans `docs/regles/03-techniques-de-pointe.md` (T-CAO-1 à T-CAO-9, T-XR-1 à T-XR-9), et un design de ce chantier qui l'ignore est refusé par la relecture de conformité.
+Ces études sont **verrouillées** : leurs techniques retenues sont dans `docs/regles/03-techniques-de-pointe.md` (T-CAO-1 à T-CAO-9, T-XR-1 à T-XR-9), et un design de ce chantier qui les ignore est refusé par la relecture de conformité.
 
 | Étude | Ce qu'elle impose à ce chantier |
 |-------|--------------------------------|
 | `etude-usages-hors-jeu.md` | variantes comme commandes et export de l'état choisi ; liaisons de données (OPC UA, MQTT) qui écrivent une propriété adressable ; métadonnées de BIM hors de la boucle chaude ; maquettes de 10⁷ pièces en projection partielle ; revue en réalité virtuelle par le module `xr` et par le réseau ; regard et mains jamais journalisés ni répliqués sans accord (DEC-182, DEC-184) |
+| `etude-monde-ouvert.md` | module `geo` : lecteur de 3D Tiles 1.1 écrit par nous, sources de données avec licence et mention montrées, tuiles Google jamais cuites (T-MON-18, T-MON-19 ; DEC-198) |
+| `etude-audio.md` | audio minimal des configurateurs (T-AUD-1) |
 
 ## Pourquoi ce chantier
 

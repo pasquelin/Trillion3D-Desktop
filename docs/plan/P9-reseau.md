@@ -20,6 +20,8 @@ Ces études de `docs/references/` sont **verrouillées** : leurs techniques rete
 | `etude-physique.md` | retour en arrière limité aux îlots touchés, réplication des événements de destruction (T-PHY-6, T-PHY-13) |
 | `etude-animation.md` | réplication de la classe A d'état d'animation, foule par graine (T-ANI-14) |
 | `etude-usages-hors-jeu.md` | regard et mains jamais répliqués sans accord explicite (T-XR-6 ; DEC-184) |
+| `etude-audio.md` | événements de présentation à clé stable, aucun effet du son sur l'état de jeu, module audio absent du serveur dédié (T-AUD-14) |
+| `etude-monde-ouvert.md` | pertinence par clé de cellule, chargement daté, sauvegarde par écart côté serveur, « un serveur, des cellules » (T-MON-5, T-MON-15, T-MON-16 ; DEC-195, DEC-198) |
 
 ## Multijoueur par défaut (DEC-136)
 

@@ -18,6 +18,8 @@ Ces études de `docs/references/` sont **verrouillées** : leurs techniques rete
 | `etude-p1-ecs.md` | déterminisme entre architectures et photo du monde (T-ECS-5, T-ECS-6) |
 | `etude-physique.md` | chantier principal de l'étude : moteur choisi par banc (Rapier, Box3D, Jolt, PhysX), pas à 120 Hz, budget en ms, arbres statiques par cellule, sommeil à coût nul, requêtes en lots, contrôleur léger, véhicules et destruction en modules, photo complète et hash d'état ; brevets de la physique relus par le conseil avant le design (T-PHY-1 à T-PHY-16, T-NON-14, T-NON-15 ; DEC-174 à DEC-176) |
 | `etude-animation.md` | boîtes de combat animées déterministes, requêtes de sol en lots, interface de pose cible pour le ragdoll actif (T-ANI-6, T-ANI-7, T-PHY-15) |
+| `etude-audio.md` | rayons groupés pour l'audio, événements de contact (force, matériau, vitesse), matériaux acoustiques liés aux matériaux physiques (T-AUD-8) |
+| `etude-monde-ouvert.md` | arbres statiques et origine locale par cellule, flottaison sur le champ de hauteur d'eau unique (T-MON-5, T-MON-12 ; T-PHY-3, T-PHY-14) |
 
 ## Design et crates
 

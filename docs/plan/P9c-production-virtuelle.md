@@ -13,11 +13,13 @@ P10 dépend de P9c : l'ordre est P9, P9b, P9c, P10 (DEC-182).
 
 ## Études d'entrée obligatoires (DEC-150)
 
-Cette étude est **verrouillée** : ses techniques retenues sont dans `docs/regles/03-techniques-de-pointe.md` (T-PV-1 à T-PV-10, T-NON-20, T-NON-21), et un design de ce chantier qui l'ignore est refusé par la relecture de conformité.
+Ces études sont **verrouillées** : leurs techniques retenues sont dans `docs/regles/03-techniques-de-pointe.md` (T-PV-1 à T-PV-10, T-NON-20, T-NON-21), et un design de ce chantier qui les ignore est refusé par la relecture de conformité.
 
 | Étude | Ce qu'elle impose à ce chantier |
 |-------|--------------------------------|
 | `etude-usages-hors-jeu.md` | projection hors axe et frustum intérieur ; OpenTrackIO et code temporel écrits en Rust sûr ; synchronisation en trois couches (horloge commune, pas daté, barrière de présentation) ; kits NDI et SDI chargés à l'exécution, jamais liés, éteints par défaut ; ST 2110 ; incrustation ; chaque module bloqué et visible sans le matériel (DEC-142, DEC-148, DEC-184) |
+| `etude-audio.md` | LTC, horloge de studio, audio sur IP en module éteint (T-AUD-4, T-AUD-15) |
+| `etude-interface-jeu.md` | graphismes de diffusion par l'interface en jeu, sortis avec alpha (T-UI-5) |
 
 ## Pourquoi ce chantier
 

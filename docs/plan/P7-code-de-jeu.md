@@ -18,6 +18,8 @@ Ces études de `docs/references/` sont **verrouillées** : leurs techniques rete
 | `etude-assets-streaming.md` | rechargement à chaud par poignées et permutation à la frontière d'image (T-IO-11) |
 | `etude-physique.md` | interface de code de jeu pour la physique : événements, requêtes en lots, commandes de corps (T-PHY-10) |
 | `etude-usages-hors-jeu.md` | réalité augmentée sur téléphone : module `ar` par plateforme derrière une interface commune (T-XR-8 ; DEC-182) |
+| `etude-audio.md` | jouer par événement nommé, jamais par fichier (T-AUD-12) |
+| `etude-interface-jeu.md` | liaisons typées de l'interface au code de jeu, sans script (T-UI-1) |
 
 ## Ce que DEC-010 change
 

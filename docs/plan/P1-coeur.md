@@ -21,6 +21,9 @@ Ces études de `docs/references/` sont **verrouillées** : leurs techniques rete
 | `etude-p1-commandes-reglages-scene.md` | texte « non fiable », serveur MCP derrière un trait, fusion de scènes, fichiers d'or, lecture des réglages sans coût (T-PIL-4 à T-PIL-9, T-REG-4, T-REG-5, T-DOC-5 à T-DOC-8, DEC-152) |
 | `etude-assets-streaming.md` | l'identité d'asset indépendante du chemin, à trancher avec P4 (T-IO-3, DEC-145) |
 | `etude-affichage-latence.md` | les crochets de l'horloge de présentation et des marqueurs de latence (T-LAT-8, T-LAT-13) |
+| `etude-audio.md` | file sans attente un-à-un au socle, classe de fil temps réel déclarée, commande datée en échantillons, horloge audio comme source extérieure, réglages audio par plateforme (T-AUD-2 à T-AUD-4 ; DEC-185) |
+| `etude-interface-jeu.md` | arbre d'interface en relation de première classe, suivi de changement par composant, étape « interface » à budget et hors de la photo, espace `ui.*`, portée de réglages « utilisateur », modules `ui*` (T-UI-1, T-UI-2, T-UI-7, T-UI-9 ; DEC-192) |
+| `etude-monde-ouvert.md` | clé de cellule entière, origine de lot « cellule déterministe » qui ne monte pas le plancher, générateur aléatoire à compteur identique entre architectures, conversion `f64` vers relatif caméra unique dans `t3dd_math`, identités d'objets générés (T-MON-1, T-MON-5, T-MON-7 ; DEC-195, DEC-196) |
 
 ## Designs et crates
 

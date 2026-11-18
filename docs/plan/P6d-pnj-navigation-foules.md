@@ -13,13 +13,15 @@ P6e suit P6d, et P7 dépend de P6e : l'ordre est P6b, P6d, P6e, P7. Ce chantier 
 
 ## Études d'entrée obligatoires (DEC-150)
 
-Cette étude est **verrouillée** : ses techniques retenues sont dans `docs/regles/03-techniques-de-pointe.md` (T-IA-1 à T-IA-10, T-NON-13), et un design de ce chantier qui l'ignore est refusé par la relecture de conformité.
+Ces études sont **verrouillées** : leurs techniques retenues sont dans `docs/regles/03-techniques-de-pointe.md` (T-IA-1 à T-IA-10, T-NON-13), et un design de ce chantier qui les ignore est refusé par la relecture de conformité.
 
 | Étude | Ce qu'elle impose à ce chantier |
 |-------|--------------------------------|
 | `etude-pnj-navigation.md` | budget de temps d'IA par pas et marché de niveaux de détail (DEC-171) ; décision étalée à 5-20 Hz ; navigation en tuiles du monde ; évitement ORCA à nous ; perception en lots ; l'IA comme système d'autorité (DEC-136) ; PNJ à modèle de langage en module facultatif ; brevets relevés à relire avant le design (DEC-172) |
 | `etude-physique.md` | perception par lots de rayons, contrôleur léger groupable pour les foules, déterminisme de la foule (T-PHY-10, T-PHY-11) |
 | `etude-animation.md` | quatre niveaux d'animation liés à T-IA-1, phase par graine, foule évaluée sur GPU (T-ANI-3, T-ANI-12) |
+| `etude-audio.md` | graphe de zones partagé avec l'audio, événements de bruit, délai de réaction (T-AUD-8, T-AUD-14) |
+| `etude-monde-ouvert.md` | graphe de routes par cellule, quatre niveaux de circulation, population semée (T-MON-14) |
 
 ## Pourquoi ce chantier
 

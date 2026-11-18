@@ -18,6 +18,7 @@ Ces études de `docs/references/` sont **verrouillées** : leurs techniques rete
 | `etude-matieres-eclairage.md` | aperçu de matière et import OpenPBR (T-RND-21) |
 | `etude-ombres.md` | visualisations des pages, cases et cascades d'ombre (T-RND-29) |
 | `etude-physique.md` | affichage de débogage physique (formes, contacts, îlots, « endormi ») dans la vue 3D, pause et pas à pas (T-PHY-16) |
+| `etude-interface-jeu.md` | chantier principal de l'étude : design `interface-de-jeu.md` d'après sa §3, texte à deux chemins, Taffy, Parley, accessibilité d'origine, et les bancs `prep-ui-*` avant la porte (T-UI-1 à T-UI-7, T-UI-9 à T-UI-11 ; DEC-191, DEC-192) |
 
 ## Pourquoi ce chantier
 

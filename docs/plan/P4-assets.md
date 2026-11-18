@@ -23,6 +23,9 @@ Ces études de `docs/references/` sont **verrouillées** : leurs techniques rete
 | `etude-physique.md` | cuisson des formes (enveloppes convexes, maillages à arbre précalculé), des graphes de support de destruction et des carreaux de collision du terrain (T-PHY-3, T-PHY-13) |
 | `etude-animation.md` | cuisson du codec de clips, des os correctifs, des visèmes et des contacts de pied ; reciblage au cook (T-ANI-1, T-ANI-6, T-ANI-8, T-ANI-13) |
 | `etude-usages-hors-jeu.md` | import glTF, USD, STEP et IFC, tessellation NURBS depuis la source exacte conservée, métadonnées de BIM, 3D Tiles ; licences contre `deny.toml` (T-CAO-1 à T-CAO-6, T-NON-20 ; DEC-182, DEC-183) |
+| `etude-audio.md` | transcodage Opus au cook, segments audio dans le conteneur, sondes acoustiques cuites, paramètres modaux, matériaux acoustiques (T-AUD-5, T-AUD-8) |
+| `etude-interface-jeu.md` | polices, icônes, courbes de glyphes cuites, tables de messages de localisation (T-UI-3, T-UI-10) |
+| `etude-monde-ouvert.md` | paquet par cellule, descripteurs légers en mémoire projetée, clé de contenu des règles de génération, cuisson des tuiles de hauteur et de navigation, format des écarts de sauvegarde, décodeur 3D Tiles (T-MON-6, T-MON-7, T-MON-15, T-MON-18) |
 
 ## Designs et crates
 

@@ -20,6 +20,8 @@ Ces études de `docs/references/` sont **verrouillées** : leurs techniques rete
 | `etude-ombres.md` | palier d'export : atlas et cascades, pas de rayons |
 | `etude-pnj-navigation.md` | plafond propre à l'export du nombre de PNJ et de l'évitement sur CPU |
 | `etude-usages-hors-jeu.md` | réalité augmentée sur téléphone : ce que l'export peut offrir sur le web et ce qu'il bloque (T-XR-8 ; DEC-182) |
+| `etude-audio.md` | `AudioWorklet` (bloc de 128), spatial Web, limites des fils partagés (T-AUD-3) |
+| `etude-interface-jeu.md` | l'arbre d'interface devient éléments de page avec ARIA ; polices, emoji, texte tracé (T-UI-12) |
 
 ## Ce que le mainteneur a décidé
 

@@ -23,6 +23,8 @@ Ces études de `docs/references/` sont **verrouillées** : leurs techniques rete
 | `etude-physique.md` | détection des capacités de calcul GPU avec les deux chemins par effet, et module de tâches de calcul partagé avec la physique d'effets (T-PHY-9 ; DEC-174) |
 | `etude-animation.md` | file de calcul de fond à priorité et tampons persistants par plages pour le skinning et les foules (T-ANI-11) |
 | `etude-usages-hors-jeu.md` | module `xr` (OpenXR et chemin visionOS, « vues » au pluriel, boucle de pose pilotée par l'horloge extérieure), entrées de suivi de caméra, reprojection de rotation seule, regard et mains jamais journalisés ; brevets du rendu fovéal relus avant le design (T-XR-1 à T-XR-7, T-NON-21 ; DEC-182, DEC-184) |
+| `etude-audio.md` | répartiteur : travaux audio à version GPU déclarée en fond, chemins à mémoire unifiée et séparée (T-AUD-9 ; DEC-173) |
+| `etude-interface-jeu.md` | lecture des réglages système d'accessibilité, manette, tactile, saisie de texte, HDR et blanc de papier pour l'interface (T-UI-7, T-UI-9) |
 
 ## Designs et crates
 

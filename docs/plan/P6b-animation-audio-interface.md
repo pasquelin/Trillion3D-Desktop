@@ -21,6 +21,8 @@ Ces études de `docs/references/` sont **verrouillées** : leurs techniques rete
 | `etude-assets-streaming.md` | décodeur audio sous licence admise, sans exception à DEC-061 (T-NON-9) |
 | `etude-animation.md` | chantier principal de l'étude : `animation.md` à trois étages (autorité, héros, foule), codec de clips, évaluation par lots, motion matching, cinématique inverse, visages, déformation, skinning GPU, classes A et B ; bases de mouvement libres seulement ; brevets de l'animation relus avant le design (T-ANI-1 à T-ANI-16, T-NON-16 à T-NON-18 ; DEC-178 à DEC-180) |
 | `etude-physique.md` | ragdoll actif, tissu, cheveux, débris et fluides d'effet sur GPU (T-PHY-9, T-PHY-15) |
+| `etude-audio.md` | chantier principal de l'étude : `audio.md` complet (mélangeur sur `cpal`, rappel et fond, commandes datées, Opus, spatial hybride, propagation, voix et niveaux de détail, mixage en données), bancs B-AUD, dossier d'`unsafe` de la priorité temps réel (T-AUD-1 à T-AUD-18, T-NON-22 à T-NON-24 ; DEC-185 à DEC-187) |
+| `etude-interface-jeu.md` | lots propres aux jeux : panneaux du monde à trois modes, liaison HUD par abonnements, lecteur d'écran intégré console, sous-titres, contrôles XAG (T-UI-7, T-UI-8, T-UI-11 ; DEC-192) |
 
 ## Pourquoi ce chantier
 

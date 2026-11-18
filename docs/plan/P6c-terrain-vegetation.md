@@ -20,6 +20,8 @@ Ces études de `docs/references/` sont **verrouillées** : leurs techniques rete
 | `etude-matieres-eclairage.md` | eau, rivières, surfaces mouillées (T-RND-26) |
 | `etude-pnj-navigation.md` | géométrie de marche exportée vers le générateur de maillage de navigation |
 | `etude-physique.md` | flottaison par hauteur d'eau, collision de terrain à carreaux (T-PHY-14) |
+| `etude-monde-ouvert.md` | terrain en carte de hauteurs par tuile de cellule et maillage piloté par le GPU, eau en champ de hauteur unique, océan FFT avec repli de Gerstner après lecture du brevet par le conseil, module `planete`, génération en deux étages (T-MON-7 à T-MON-12 ; DEC-196, DEC-197) |
+| `etude-audio.md` | zones sonores d'ambiance, vent, eau (T-AUD-8, T-MON-13) |
 
 ## Pourquoi ce chantier
 

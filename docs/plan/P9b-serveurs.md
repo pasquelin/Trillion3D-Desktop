@@ -19,6 +19,8 @@ Ces études de `docs/references/` sont **verrouillées** : leurs techniques rete
 | `etude-physique.md` | plusieurs mondes par processus de serveur, mondes physiques en parallèle (T-PHY-5) |
 | `etude-animation.md` | classe A d'état d'animation sur le serveur sans fenêtre (T-ANI-14) |
 | `etude-usages-hors-jeu.md` | ferme de calcul : travaux de rendu reprenables sur les serveurs (T-FILM-11 ; DEC-182) |
+| `etude-audio.md` | voix Opus et suppression de bruit, module `voice` éteint par défaut (T-AUD-17) |
+| `etude-monde-ouvert.md` | zones de serveur = ensembles de cellules, migration par extraction ; brevets de partition lus avant le design (T-MON-17, T-NON-27 ; DEC-197) |
 
 ## Ce que le mainteneur a décidé (DEC-136, DEC-137)
 

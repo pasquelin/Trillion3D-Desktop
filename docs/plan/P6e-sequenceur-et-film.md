@@ -16,11 +16,12 @@ séquence ; les points d'accroche du séquenceur sont donc prêts avant le code 
 
 ## Études d'entrée obligatoires (DEC-150)
 
-Cette étude est **verrouillée** : ses techniques retenues sont dans `docs/regles/03-techniques-de-pointe.md` (T-FILM-1 à T-FILM-12, T-NON-19, T-NON-21), et un design de ce chantier qui l'ignore est refusé par la relecture de conformité.
+Ces études sont **verrouillées** : leurs techniques retenues sont dans `docs/regles/03-techniques-de-pointe.md` (T-FILM-1 à T-FILM-12, T-NON-19, T-NON-21), et un design de ce chantier qui les ignore est refusé par la relecture de conformité.
 
 | Étude | Ce qu'elle impose à ce chantier |
 |-------|--------------------------------|
 | `etude-usages-hors-jeu.md` | temps rationnel et code temporel (posés en P1) ; mode « image par image » sans saut ni interpolation devinée ; séquenceur à pistes visant une propriété par identité, temps en entiers ; rendu par accumulation (obturateur, ouverture) ; sorties EXR, suites d'images, AV1 et codecs du système, ProRes seulement par le système ; passes de composition et Cryptomatte ; gestion des couleurs ; file de rendu reprenable et ferme (DEC-181, DEC-182, DEC-184) |
+| `etude-audio.md` | rendu audio hors temps réel déterministe, suite de longueurs de bloc à cadence rationnelle, export multipiste, LTC, IAMF (T-AUD-4, T-AUD-15) |
 
 ## Pourquoi ce chantier
 

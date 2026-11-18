@@ -23,6 +23,9 @@ Ces études de `docs/references/` sont **verrouillées** : leurs techniques rete
 | `etude-brevets-rendu.md` | listes de lumières déterministes puis un tirage par pixel, aucune règle de rejet d'historique par moyenne et écart-type (T-NON-2, T-NON-5) |
 | `etude-animation.md` | une passe de skinning pour toutes les passes, vecteurs de mouvement par os (T-ANI-11) |
 | `etude-usages-hors-jeu.md` | passes d'identifiants et AOV écrites depuis le visibility buffer, stéréo multivue et fovéation, caméra physique, projection hors axe (T-FILM-9, T-FILM-12, T-XR-3, T-XR-4, T-PV-1 ; DEC-182) |
+| `etude-interface-jeu.md` | passe d'interface instanciée après la mise à l'échelle, shader de courbes de glyphes réservé (T-UI-4, T-UI-5 ; DEC-191) |
+| `etude-audio.md` | scène de rayons partagée avec l'acoustique (T-AUD-8) |
+| `etude-monde-ouvert.md` | matrices en double et rendu relatif à la caméra, ombres lointaines par décalage de cellule (T-MON-2 ; DEC-154) |
 
 ## Designs et crates
 
