@@ -10,7 +10,7 @@ bibliothèques tierces ; aucune logique du moteur, aucune crate.
 | **Critères couverts** | aucun critère chiffré ; choix de `commandes.md` §3.1.1, §3.3.1, §10 et §12 : raison de l'écart « pas de `schemars` dans nos crates » (a) ; poids de build de la pile de l'outil `t3dd` (b) ; build et taille d'exécutable des formes A, B, C côté hôte, pour la règle commune (c) ; poids de build de chaque dépendance seule, pour D14 et DEC-102 (d) |
 | **Chantier d'introduction** | P1 |
 | **Commande** | depuis la racine du dépôt : `cargo run --manifest-path bench/prep-commandes-compilation/Cargo.toml --target-dir target/bench/prep-commandes-compilation --` ; sur une machine qui travaille à côté (DEC-103) : `T3DD_BENCH_ALLOW_COMPILERS=1 T3DD_BENCH_WAIT_LIMIT_SECONDS=0` devant (voir « Pièges connus » : ici, d'autres compilations faussent directement ce qu'on mesure) |
-| **Sortie** | `bench/resultats/P1/prep-commandes-compilation.json` ; les journaux de chaque build (`build-<feuille>-t<rang>.log`, la commande et la sortie de Cargo ; le rang compte l'échauffement : `t0` est l'essai d'échauffement) dans `bench/resultats/brut/prep-commandes-compilation/<date>/`, ignoré par git |
+| **Sortie** | `bench/resultats/P1/prep-commandes-compilation.json` ; les journaux de chaque build (`build-<feuille>-t<rang>.log` pour un essai mesuré, `build-<feuille>-w<rang>.log` pour un essai d'échauffement, le rang compté parmi les essais de même sorte à partir de 0, comme `trials[].trial` et `warmup_trials[].trial`, et chaque entrée le redit dans `logs` ; la commande et la sortie de Cargo) dans `bench/resultats/brut/prep-commandes-compilation/<date>/`, ignoré par git |
 | **Durée** | estimée, pas mesurée : **18 à 30 min** de builds (un essai d'échauffement jeté, puis 5 essais mesurés, de 17 feuilles), précédés d'un `cargo fetch`, de la pause de 60 s et de l'attente réglée (voir « Durée ») |
 
 **Résultats : pas encore mesurés.** Aucun chiffre de ce banc n'est publié avant la mesure
@@ -216,8 +216,9 @@ journaux effacés ensuite (DEC-131). Ce n'est pas une mesure. Il a montré que l
 d'échauffement est fait d'abord, pour chaque feuille, dans un ordre tiré comme les autres
 (`warmup_trials`), qu'il n'entre dans aucune statistique (les médianes de `leaves` ne lisent
 que les deux essais mesurés) et qu'il est publié à part, sans statistique (`warmup_leaves`,
-builds `dev` et `release`) ; que les journaux de l'échauffement portent le rang `t0`, ceux des
-essais mesurés `t1` et `t2` ; que les builds à froid compilent le même nombre de paquets à
+builds `dev` et `release`) ; que les journaux de l'échauffement portaient alors le rang `t0`, ceux des
+essais mesurés `t1` et `t2` (depuis, l'échauffement a les siens, `w0`, et les essais mesurés
+repartent de `t0`, comme leurs entrées dans le résultat) ; que les builds à froid compilent le même nombre de paquets à
 l'échauffement et aux essais mesurés ; que l'avertissement des essais trop peu nombreux pour la
 règle (a) sort toujours ; et que les règles (a) et (c) sortent. La machine n'était pas au
 repos : aucun chiffre n'est une mesure, aucun n'est publié.

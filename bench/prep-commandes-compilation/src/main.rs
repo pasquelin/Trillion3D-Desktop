@@ -366,7 +366,7 @@ fn trial(
     context: &Context,
     scratch: &Path,
     leaf: &str,
-    number: u64,
+    which: &Which,
     release: bool,
 ) -> Result<Trial, Refused> {
     let copy = scratch.join(COPY_FOLDER);
@@ -379,7 +379,7 @@ fn trial(
     let toolchain = context.root.join(TOOLCHAIN_FILE);
     std::fs::copy(&toolchain, copy.join(TOOLCHAIN_FILE))
         .map_err(|e| Stop::Failed(format!("{}: {e}", toolchain.display())))?;
-    let log = context.raw.join(format!("build-{leaf}-t{number}.log"));
+    let log = context.raw.join(which.log_of(leaf));
     let args = build_args(&copy, &copy.join("target-dev"), leaf, false);
     let cold = timed_build(&copy, &args, &log)?;
     if cold.compiled == 0 {
@@ -399,7 +399,11 @@ fn trial(
     if !text.contains(EDITED_LINE) {
         return Err(Stop::Failed(format!("leaf-{leaf}: no line `{EDITED_LINE}` to edit")).into());
     }
-    let edited = text.replacen(EDITED_LINE, &format!("REVISION: u32 = {};", number + 1), 1);
+    let edited = text.replacen(
+        EDITED_LINE,
+        &format!("REVISION: u32 = {};", which.number + 1),
+        1,
+    );
     std::fs::write(&source, edited)
         .map_err(|e| Stop::Failed(format!("{}: {e}", source.display())))?;
     let incremental = timed_build(&copy, &args, &log)?;
@@ -444,7 +448,7 @@ fn trial_once_again(
 ) -> Result<(Trial, bool), Stop> {
     let mut again = false;
     loop {
-        match trial(context, scratch, leaf, which.number, release) {
+        match trial(context, scratch, leaf, which, release) {
             Ok(one) => return Ok((one, again)),
             Err(Refused::Stop(stop)) => return Err(stop),
             Err(Refused::LockWait(log)) if !again => {
@@ -468,13 +472,23 @@ fn trial_once_again(
 }
 
 /// Which trial is made: its label and its rank among the trials of that label (the warm-up
-/// trials, or the measured ones), as the messages say it; and its number among all the trials,
-/// warm-up included, from which its order and its edit are drawn.
+/// trials, or the measured ones), as the messages and the logs say it; and its number among all
+/// the trials, warm-up included, from which its order and its edit are drawn.
 struct Which {
     label: &'static str,
+    /// What its logs carry before its rank: `w` for a warm-up trial, `t` for a measured one.
+    log_tag: &'static str,
     rank: u64,
     of: u64,
     number: u64,
+}
+
+impl Which {
+    /// The name of the log of this trial of `leaf`, in the raw folder: `build-<leaf>-w<rank>.log`
+    /// for a warm-up trial, `build-<leaf>-t<rank>.log` for a measured one.
+    fn log_of(&self, leaf: &str) -> String {
+        format!("build-{leaf}-{}{}.log", self.log_tag, self.rank)
+    }
 }
 
 impl std::fmt::Display for Which {
@@ -670,6 +684,7 @@ fn run_trials(
         let (which, into, log) = if number < warmup {
             let which = Which {
                 label: "warm-up trial",
+                log_tag: "w",
                 rank: number,
                 of: warmup,
                 number,
@@ -678,6 +693,7 @@ fn run_trials(
         } else {
             let which = Which {
                 label: "trial",
+                log_tag: "t",
                 rank: number - warmup,
                 of: trials,
                 number,
@@ -703,6 +719,7 @@ fn run_trials(
         }
         log.push(json!({
             "trial": which.rank,
+            "logs": which.log_of("<leaf>"),
             "order": order.iter().map(|&at| format!("leaf-{}", leaves[at])).collect::<Vec<_>>(),
             "made_again_after_a_lock_wait": made_again,
             "seconds": started.elapsed().as_secs_f64(),
@@ -1258,6 +1275,42 @@ mod tests {
                 ("trial 2 of 2".to_owned(), 2)
             ]
         );
+    }
+
+    /// Each entry of the trials names its logs, ranked as the entry is: the warm-up's apart.
+    #[test]
+    fn each_trial_entry_names_its_logs() {
+        let leaves = vec!["witness".to_owned()];
+        let mut logs = Vec::new();
+        let made = run_trials(
+            &leaves,
+            1,
+            2,
+            7,
+            |leaf, which| {
+                logs.push(which.log_of(leaf));
+                let one = trials(&[1.0], &[1.0], None);
+                Ok((
+                    one.into_iter().next().ok_or(Stop::Failed("none".into()))?,
+                    false,
+                ))
+            },
+            || json!({}),
+        );
+        assert!(made.is_ok());
+        let Ok(made) = made else { return };
+        assert_eq!(
+            logs,
+            [
+                "build-witness-w0.log",
+                "build-witness-t0.log",
+                "build-witness-t1.log"
+            ]
+        );
+        assert_eq!(made.warmup_log[0]["trial"], 0);
+        assert_eq!(made.warmup_log[0]["logs"], "build-<leaf>-w0.log");
+        assert_eq!(made.log[1]["trial"], 1);
+        assert_eq!(made.log[1]["logs"], "build-<leaf>-t1.log");
     }
 
     #[test]
