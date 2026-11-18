@@ -15,7 +15,7 @@ use std::time::{Duration, Instant};
 /// The candidate of part A in this launch: the allocator of the build. In a launch of the mode
 /// `purge-zero` (mimalloc told to purge at once), the same allocator is another candidate: its
 /// cases pair with those of the default delay, same parameters.
-pub fn candidate(p: &Params) -> Result<String, String> {
+fn candidate(p: &Params) -> Result<String, String> {
     Ok(if p.flag("purge_delay_zero")? {
         format!("{}{}", global::ALLOCATOR, global::PURGE_ZERO_SUFFIX)
     } else {

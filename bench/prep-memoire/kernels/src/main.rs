@@ -142,9 +142,9 @@ fn startup() -> Startup {
 }
 
 impl Startup {
-    /// A6 of this process, under the name of the candidate of A1 to A4 in it (the allocator, and
-    /// the suffix of the purge delay at zero when it was given, as [`part_a::cases`] names it);
-    /// in a process of A5, with its mode, so that each mode's A6 is read apart.
+    /// A6 of this process, under the name of its allocator, as A5 of the same process names it;
+    /// in a process of A5, with its mode, so that each mode's A6 is read apart (the mode
+    /// `purge-zero` among them).
     fn record(&self, clock_step_ns: f64, p: &Params, in_a5: bool) -> Result<Record, String> {
         let mut params = json!({
             "first_small_bytes": FIRST_SMALL_BYTES,
@@ -153,7 +153,7 @@ impl Startup {
         if in_a5 {
             params["mode"] = json!(p.text("a5_mode")?);
         }
-        let mut r = Record::new("A6", &part_a::candidate(p)?, params);
+        let mut r = Record::new("A6", global::ALLOCATOR, params);
         let mib = harness::mib_or_nan;
         // From the start of the process to `main`: an allocator set up by a constructor
         // (mimalloc) is set up there; one set up at its first call (jemalloc, snmalloc) is set up
