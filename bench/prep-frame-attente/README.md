@@ -338,8 +338,10 @@ ramène le temps à 152 octets.
   `T3DD_PREP_FRAME_D_LEAST_BATCH_US` (10 µs). Cette durée tient à l'horloge, pas à
   l'échauffement : un lot plus court est chronométré au pas de l'horloge près, et peut se
   lire à 0 ns, un rythme nul qui donnerait des milliards de passes par échantillon ; à 10
-  µs, l'erreur due au pas vaut au plus `clock_tick_ns` ÷ 10 µs, sous 0,5 % pour un pas de
-  l'ordre de 41 ns (celui qu'un essai à blanc, qui n'est pas une mesure, a relevé). Une
+  µs, l'erreur due au pas vaut au plus `clock_tick_ns` ÷ 10 µs, sous 0,5 % sur la machine de
+  référence : son compteur de temps bat à 24 MHz (`sysctl hw.tbfrequency` : 24 000 000),
+  soit 41,67 ns par pas, et l'essai à blanc de `4223a60` (plus bas) a relevé `clock_tick_ns`
+  à 41 ns. Une
   durée tirée de l'échauffement, elle, écarterait les lots normaux et garderait le seul lot
   ralenti quand l'arrêt tombe dans l'un des derniers lots (par défaut, à 1 µs par passe, un
   arrêt de 90 ms dans le lot de 4 096 passes : derniers lots de 2, 94 et 8 ms). Ici, où que
@@ -417,8 +419,8 @@ Comment le banc lit chaque règle :
   de côté. Cette coupe n'est pas sans biais : sans aucune préemption, elle abaisse la
   moyenne d'au plus la part coupée de l'étalement des appels (le plus long moins le plus
   court) ; c'est environ 1 % d'un pas quand ils se lisent tous à un pas près, comme l'appel
-  du conducteur éveillé (de l'ordre de 0,4 ns pour un pas de l'ordre de 41 ns, celui qu'un
-  essai à blanc, qui n'est pas une mesure, a relevé), davantage quand ils s'étalent plus,
+  du conducteur éveillé (environ 0,4 ns pour le pas de 41,67 ns du compteur à 24 MHz de la
+  machine de référence, « Statistique »), davantage quand ils s'étalent plus,
   comme l'appel du conducteur endormi ; la paire d'horloge, coupée de même, en rend une
   part. La moyenne de tous les appels, moins l'horloge, est publiée à côté
   (`waker_cost_mean_less_clock_ns`) ; la porte de 1 µs, conducteur endormi, se lit de la
@@ -504,7 +506,7 @@ dans le résultat (`environment`), les valeurs effectives aussi (`bench_settings
 | `T3DD_PREP_FRAME_D_SAMPLE_MS` | `20` | durée visée d'un échantillon (au rythme de l'échauffement ; un échantillon peut rester plus court, voir « Statistique ») | défaut de l'auteur du banc |
 | `T3DD_PREP_FRAME_D_WARMUP_MS` | `100` | échauffement par tour | défaut de l'auteur du banc |
 | `T3DD_PREP_FRAME_D_WARMUP_BATCHES_COMPARED` | `3` | derniers lots de l'échauffement dont le rythme le plus rapide fixe les passes d'un échantillon ; 1 au moins | défaut de l'auteur du banc : les trois derniers lots portent 7/8 des passes de l'échauffement, sans la passe froide dès quatre lots, et un lot préempté y est battu par les deux autres (« Statistique ») |
-| `T3DD_PREP_FRAME_D_LEAST_BATCH_US` | `10` | durée la plus courte d'un lot d'échauffement dont le rythme est comparé ; 1 au moins | défaut de l'auteur du banc : l'erreur due au pas de l'horloge vaut au plus `clock_tick_ns` ÷ 10 µs, sous 0,5 % pour un pas de l'ordre de 41 ns (relevé par un essai à blanc, qui n'est pas une mesure ; « Statistique ») |
+| `T3DD_PREP_FRAME_D_LEAST_BATCH_US` | `10` | durée la plus courte d'un lot d'échauffement dont le rythme est comparé ; 1 au moins | défaut de l'auteur du banc : l'erreur due au pas de l'horloge vaut au plus `clock_tick_ns` ÷ 10 µs, sous 0,5 % pour le pas de 41,67 ns du compteur de temps à 24 MHz de la machine de référence (« Statistique ») |
 | `T3DD_BENCH_*` | voir `bench/shared/README.md` | verrou, refus, pause, attente, relevés | ceux de `bench/shared/` |
 
 **Ce qui n'est pas un réglage, et pourquoi** : les seuils des règles (ceux de la demande), et

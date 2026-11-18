@@ -79,8 +79,9 @@ const DEFAULT_D_WARMUP_MS: u64 = 100;
 const DEFAULT_D_WARMUP_BATCHES_COMPARED: u64 = 3;
 /// The least time of a warm-up batch of part D whose pace is compared: tied to the clock, not
 /// to the warm-up, so that a batch slowed by a stop is never the only one kept. At 10 us, the
-/// error due to the tick of the clock is at most `clock_tick_ns` / 10 us: under 0.5 % for a tick
-/// of the order of 41 ns, the one a dry trial, not a measure, read.
+/// error due to the tick of the clock is at most `clock_tick_ns` / 10 us: under 0.5 % for the
+/// reference machine, whose time counter beats at 24 MHz (`sysctl hw.tbfrequency`: 24000000),
+/// 41.67 ns a tick; the dry trial of the fiche read `clock_tick_ns` at 41 ns.
 const DEFAULT_D_LEAST_BATCH_US: u64 = 10;
 /// The largest size of part D: its index is a u32.
 const LARGEST_D_SIZE: u64 = u32::MAX as u64;
