@@ -260,3 +260,158 @@ maintenant dans le banc ; sur la machine de mesure, elle ne produit aucun chiffr
    compilent (une vérification croisée sur la machine de mesure demande les cibles de Windows et de
    Linux du compilateur, donc de la place sur le disque, DEC-131) ? Recommandé : une vérification
    croisée sans édition de liens, cibles retirées ensuite.
+
+---
+
+## Dépouillement de `prep-frame-attente`, parties A à D (2026-11-18)
+
+Dépouillé par l'agent de mesures, sans relancer le banc. **Les chiffres valent pour cette machine
+seulement** : MacBook Pro `Mac14,6`, Apple M2 Max (8 cœurs performance, 4 d'efficacité), 96 Go,
+macOS 27.0 build 26A428, secteur branché, mode d'énergie 2, pression thermique 0. Elle n'est pas une
+machine de référence (DEC-148). Windows, Linux, Android et les consoles ne sont pas mesurés : la partie
+« Windows et Linux » reste **conçue, non mesurée** ; sous macOS seul, `park_timeout` est mesuré.
+
+| | |
+|---|---|
+| Résultat versé | `bench/resultats/P1/prep-frame-attente.json` |
+| Commit | `51bdf39` (arbre détaché `mesures-p1`, propre au début et à la fin, aucun commit pendant la mesure, DEC-124) |
+| Chaîne | Rust 1.100.0 (`0ef1bc386`), LLVM 23.1.5 ; programme mesuré en `release`, `opt-level=3`, LTO complète, `codegen-units=1`, `panic=abort`, `target-cpu=apple-m1` (niveau du dépôt) |
+| Commande | `T3DD_BENCH_ALLOW_COMPILERS=1 cargo run --manifest-path bench/prep-frame-attente/Cargo.toml --target-dir target/bench/prep-frame-attente --` |
+| Date, durée | 2026-11-18 ; 10 525 s de mesure (175 min) |
+| Exécutions | A : 1 000 attentes par échéance relative (20 tours de 50), grilles à 60, 120, 144 et 240 Hz pendant 60 s ; B : 100 000 réveils par série ; C : 60 s par période ; D : 3 lancements de 21 échantillons ; médiane et dispersion publiées |
+| Repos de la machine | **oui pour le banc** (`machine_at_rest: true`) : charge 344 % au début après 70 s d'attente, 369 % à la fin (limite 400 %). **Mais** les relevés de chaque partie montrent d'autres programmes (jusqu'à six processus `node`, une machine virtuelle) : charge de 1 118 % après la partie A au repos, 409 % et 179 % après les deux autres charges, de 100 à 607 % pendant la partie C, 368 % après D. À lire comme « machine qui travaille à côté » (DEC-103), pas comme une machine calme. |
+| Contrôles du banc | aucun problème d'intégrité ; aucun compilateur en route ; 0 retour en avance sur toutes les séries |
+
+**Verdict de publication.** Publiable tel quel, avec la mention ci-dessus. Les parties A, B et C ne
+changent pas de verdict avec un peu moins de bruit : les retards de la partie A sont **réguliers**
+(médiane et p99 presque égaux sur les échéances de 8 à 33 ms), donc un effet du système, pas du
+bruit. La **partie D** (débit mémoire) est la plus sensible à des cœurs pris par d'autres programmes
+(écarts interquartile de 0,25 à 13 ms aux grands nombres de threads) : elle se remesure au calme
+avant d'amender le design.
+
+### Partie A — précision d'une attente (Q-W1, Q-W2, Q-W6)
+
+Retard au réveil de `park_timeout` (W1), échéances relatives, machine au repos (A-repos), en µs :
+
+| échéance | 0,5 ms | 1 ms | 4 ms | 8,33 ms | 16,67 ms | 33,3 ms | 100 ms |
+|---|---|---|---|---|---|---|---|
+| p50 | 132 | 257 | 1 009 | 2 092 | 4 173 | 5 005 | 4 156 |
+| p99 | 148 | 311 | 2 058 | 2 298 | 4 190 | 5 032 | 5 782 |
+
+**Le retard vaut environ un quart de la durée attendue, jusqu'à environ 5 ms** (26 % à 0,5 et 1 ms,
+25 % à 4, 8,33 et 16,67 ms), à chaque attente, hors du bruit. W2 (`sleep`) et W4 (`spin_sleep`, les
+deux stratégies) font pareil ; aucun retour en avance. Cela ressemble à la marge de regroupement des
+minuteries du système pour un thread sans classe de qualité de service : **c'est une lecture, pas
+une mesure** (le banc n'a posé aucune classe sur le thread qui attend). Sur la grille absolue de
+120 Hz (A-repos), W1 donne un retard de 1,68 ms au p50, 4,0 ms au p99 et 4,2 ms au p99,9 ; à 60 Hz
+4,17 ms au p99 ; à 144 Hz 1,75 ms ; à 240 Hz 0,84 ms au p50 et 1,05 ms au p99. **Aucune dérive** sur
+aucune des 12 grilles de W1 (« no accumulation », pente de 20 µs par seconde à 120 Hz, 0 grille à
+retards croissants) : l'échéance n+1 se calcule bien en nombres entiers depuis `t0`.
+
+**Q-W1 — manquée.** Règle : W1 si, sur A-repos et A-charge, p99 ≤ 250 µs et p99,9 ≤ 1 ms de 1 à 33 ms et
+sans dérive. W1 : pire p99 de 11,3 ms (grille à 60 Hz sous A-charge), pire p99,9 de 17,6 ms. Repli
+W3 (marge active, plus petite marge à p99 ≤ 50 µs avec ≤ 2 % d'un cœur à 120 Hz) : **aucune marge de
+25 à 500 µs ne tient** (pire p99 de 9,1 ms à 24,3 ms selon la marge). Le coût de W3 reste bas (de
+0,10 % d'un cœur pour 25 µs à 0,65 % pour 500 µs à 120 Hz), mais ce n'est pas lui qui limite : une
+marge de 500 µs ne ramène le retard à presque rien (p50 0 µs, p99 55 µs) qu'à l'échéance de
+1 ms, et au prix de 36 % d'un cœur ; à 4 ms, W3-500 est encore en retard de 384 µs au p50 et de 4,5
+ms au p99. Une marge qui suffit demande d'être au moins égale au retard (jusqu'à 5 ms) : trop cher.
+La règle donne donc : **W1 quand même, sa précision écrite comme limite** — ici une limite
+de l'ordre de 25 % de l'attente jusqu'à environ 5 ms de retard, pas de 250 µs. W4 ne bat W3 nulle
+part et ne peut pas être interrompue : elle reste un témoin.
+
+**Q-W2 — publiée.** Sous charge pleine (A-charge-12, tous les cœurs) le p99 de W1 est de 2,6 à 13,2
+ms ; toutes les séries dépassent 1 ms, y compris au repos. La règle dit alors : le design note que
+le conducteur demande la classe de qualité de service la plus haute, et la mesure est refaite avec
+elle. Le banc ne l'a pas posée ; `bench/prep-commandes-reveil` pose pourtant des classes par une
+bibliothèque sûre (réveilleur en `critical`), donc le moyen existe déjà dans le dépôt : **c'est la
+première remesure à faire**.
+
+**Q-W6 — ni confirmée ni infirmée nettement.** Stratégie « céder le cœur » contre « indication de
+boucle » de `spin_sleep` : p99 plus bas pour l'indication dans 5 séries sur 11 au repos, 9 sur 11
+sous A-charge, 10 sur 11 sous A-charge-12 ; les coûts CPU sont presque égaux. Sous charge l'indication
+est un peu meilleure, ce qui va dans le sens du conseil d'Apple, mais les retards sont de l'ordre de
+la milliseconde dans les deux cas, donc la différence est petite devant la cause principale.
+
+### Partie B — réveil par un autre thread (Q-W3, Q-W4)
+
+100 000 réveils par série ; coût côté réveilleur en ns (moyenne des 99 % plus rapides, moins
+l'horloge, 41 ns le pas), latence du réveil en µs :
+
+| | conducteur endormi, réveilleur au repos | endormi, réveilleur qui calcule | éveillé, au repos | éveillé, calcule |
+|---|---|---|---|---|
+| B1 `unpark` : coût | 1 187 | 1 582 | 119 | 68 |
+| B1 : latence p50 / p99 / p99,9 | 5,8 / **43,4** / 726 | 7,3 / **53,4** / 765 | — | — |
+| B2 canal : coût | 1 574 | 1 976 | 191 | 77 |
+| B3 verrou et condition : coût | 1 396 | 1 880 | 188 | 157 |
+| B3 : latence p99 | 94,1 | 48,5 | — | — |
+
+**Q-W3 — manquée sur les deux coûts.** La règle (latence p99 ≤ 50 µs, coût ≤ 1 µs endormi, ≤ 50 ns
+éveillé) : latence 43,4 µs réveilleur au repos mais 53,4 µs réveilleur occupé ; coût 1,19 à 1,58 µs
+endormi (seuil 1 µs), 119 et 68 ns éveillé (seuil 50 ns). La règle prévoit : le design réduit les
+réveils et publie le chiffre (le réveil « seulement sur demande » y est déjà). **Q-W4 — B1 reste.**
+B2 et B3 ne sont pas plus rapides que B1 : les huit comparaisons sont dans le bruit, avec B1 le
+plus bas en valeur dans chacune ; B2 prend un verrou d'après le source, B3 a une queue plus longue
+(p99 de 94 µs endormi, au repos). B2 n'est donc pas à reconsidérer.
+
+### Partie C — le coût d'un processus qui dort (Q-W5)
+
+| période d'attente | CPU du processus par seconde | changements de contexte par s | CPU par réveil |
+|---|---|---|---|
+| aucune (sans fin) | 0,27 µs | 0 | — |
+| 10 s | 1,25 µs | 0,09 | non lu (6 réveils sur 60 s) |
+| 1 s | 12,1 µs | 1,05 | 11,3 µs |
+| 100 ms | 108,6 µs | 10,1 | 10,8 µs |
+| 16,67 ms | 419,5 µs | 62,5 | 6,7 µs |
+| 8,33 ms | 714,6 µs | 122,3 | 5,8 µs |
+
+**Q-W5 — le seuil de C-5 est tenable** : à un réveil par seconde, le processus consomme 12,1 µs de
+CPU par seconde, 1,2 % du seuil de 1 ms par seconde ; un réveil coûte de 5,8 à 11,3 µs de CPU. Les
+seuils en comptes ne bougent pas, le seuil en temps non plus. Pour mémoire : un conducteur qui se
+réveille à chaque pas de 120 Hz consomme 0,71 ms de CPU par seconde (0,07 % d'un cœur) rien qu'en
+attendant.
+
+### Partie D — débit mémoire du processeur (Q-W7), 10⁶ entités
+
+| threads | D1 relire deux états, écrire le troisième : temps par passe | D2 publier 64 octets par entité : temps |
+|---|---|---|
+| 1 | 2,69 ms (54 Go/s) | 3,15 ms (38 Go/s) |
+| 3 | 1,70 ms | 1,44 ms |
+| 5 | 1,23 ms | **1,22 ms** (le plus rapide, 99 Go/s) |
+| 6 | **1,21 ms** (le plus rapide, 119 Go/s) | 1,33 ms |
+| 8 (workers de frame, cœurs performance) | 1,98 ms (écart interquartile 0,67 ms) | **1,68 ms** (écart 0,25 ms) |
+| 12 | 10,1 ms | 11,8 ms |
+
+**Q-W7 — manquée, avec réserve.** Voie « processeur à chaque image » à 10⁶ entités : 2,69 ms sur un
+thread, 1,98 ms sur les 8 workers de frame ; à 120 images par seconde, cela fait 237 ms par
+seconde de temps réel (23,7 % de chaque seconde, sur 8 threads), 145 ms par seconde au mieux
+(6 threads). La publication à 10⁶ entités : **1,68 ms sur les 8 workers, au-dessus du seuil de
+1,5 ms** (+12 %), soit 20 % d'un pas à 120 par seconde (le design écrit 18 %). Le débit ne monte
+plus au-delà de 5 à 7 threads et **s'effondre à 11 et 12** (D1 : 20 puis 14 Go/s) : tous les cœurs
+pris, les threads se gênent. Avec 3 threads, D2 tient déjà (1,44 ms), avec 5 aussi (1,22 ms). La
+réserve : d'autres programmes prenaient des cœurs pendant D (charge de 368 % après), ce qui
+pénalise le plus les nombres de threads proches du nombre de cœurs ; le chiffre à 8 threads se
+remesure au calme.
+
+### Ce que ces mesures n'ont pas dit
+
+- l'effet d'une classe de qualité de service sur la partie A (non posée, la règle de Q-W2 la demande) ;
+- Windows, Linux, Android et les consoles : la partie « Windows et Linux » reste conçue, non
+  mesurée ; le retard d'un quart de l'attente est celui de macOS, aucun chiffre d'un autre système ;
+- la cadence d'affichage (P2) ;
+- Q-W7 sur une autre machine : le point de saturation à 5–7 threads est celui d'un M2 Max.
+
+### Ce que ces mesures obligent à changer dans les designs
+
+Voir le message de remise : amendements proposés pour `frame.md` (§3.5, §3.9, §9) et pour
+`commandes.md` (le seuil de réveil, qui lit le même appel). `ordonnanceur.md` : la partie D de sa
+demande (bibliothèques de tâches) n'a aucun rapport avec ces chiffres ; seul le choix d'une classe
+pour le conducteur (partie A du banc `prep-ordonnanceur`, non versé) peut les expliquer.
+
+### Ce qui reste à mesurer
+
+1. **Partie A avec le conducteur en classe de qualité de service la plus haute** (le moyen sûr existe
+   dans `bench/shared`) : dit si le retard d'un quart de l'attente disparaît. À faire en premier : tous
+   les autres choix du conducteur en dépendent.
+2. **Partie D au calme** (quelques minutes), pour fixer le nombre de threads de la publication.
+3. **Parties « Windows et Linux »** : une machine qui les exécute.

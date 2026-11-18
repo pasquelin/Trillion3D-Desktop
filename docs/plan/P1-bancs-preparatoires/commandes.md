@@ -343,3 +343,157 @@ catalogue synthétique se regénère par sa graine et n'est pas gardé.
    pas réglée sur elles ? Recommandé : un agent qui n'écrit ni la table ni le classement.
 3. **Le catalogue synthétique** contient-il le catalogue réel, ou est-il fait de commandes inventées
    seulement ? Recommandé : il le contient.
+
+---
+
+## Dépouillement des bancs 1 et 2 (2026-11-18)
+
+Dépouillé par l'agent de mesures, sans relancer aucun banc. **Les chiffres valent pour cette
+machine seulement** (MacBook Pro `Mac14,6`, Apple M2 Max, 8 cœurs performance et 4 d'efficacité,
+96 Go, macOS 27.0 build 26A428, secteur branché, mode d'énergie 2, pression thermique 0) : ce n'est
+pas une machine de référence (DEC-148). Windows, Linux, Android et les consoles ne sont pas
+mesurés ; tout ce qui les concerne reste « conçu sans être mesuré ». Un chiffre de macOS ne vaut
+pas pour une autre plateforme.
+
+| | Banc 2 — `prep-commandes-socket` | Banc 1 — `prep-commandes-reveil` |
+|---|---|---|
+| Résultat versé | `bench/resultats/P1/prep-commandes-socket.json` | `bench/resultats/P1/prep-commandes-reveil.json` |
+| Commit | `51bdf39` (arbre détaché `mesures-p1`, propre au début et à la fin, aucun commit pendant la mesure, DEC-124) | idem |
+| Chaîne | Rust 1.100.0 (`0ef1bc386`), LLVM 23.1.5 ; programme mesuré en `release`, `opt-level=3`, LTO complète, `codegen-units=1`, `panic=abort`, `target-cpu=apple-m2` | idem |
+| Commande | `T3DD_BENCH_ALLOW_COMPILERS=1 cargo run --manifest-path bench/prep-commandes-socket/Cargo.toml --target-dir target/bench/prep-commandes-socket --` | la même, pour `prep-commandes-reveil` |
+| Date, durée | 2026-11-18 ; 4 183 s de mesure (70 min) | 2026-11-18 ; 7 095 s de mesure (118 min) |
+| Exécutions | 3 lancements, séries fusionnées ; verdicts lus sur les séries fusionnées | 3 lancements de 10 000 réveils par série ; séries de contrôle et de repos : 3 lancements |
+| Repos de la machine | **oui** (`machine_at_rest: true`) : charge 157 % au début après 290 s d'attente, 267 % à la fin (limite 400 %) ; d'autres programmes tournaient (machine virtuelle, `node`, `esbuild`) ; la charge relevée après chaque lancement va de 144 à 822 % | **non** (`machine_at_rest: false`) : « la charge après la mesure était 401 %, la limite 400 % » ; charge 190 % au début, sans attente ; après chaque lancement ou série, de 78 à 1 070 % (les deux plus hautes sur les séries de contrôle de C3) |
+| Contrôles du banc | aucun problème d'intégrité ; 1 200 réponses comparées, 0 différente ; aucun compilateur en route avant ni après | aucun problème d'intégrité ; aucun compilateur en route avant ni après ; aucune allocation comptée sauf C3 |
+
+**Lecture de la charge de 401 % (DEC-103).** La règle écrite n'interdit pas une mesure sur une
+machine qui travaille : elle la publie avec la mention « pas au repos », la charge avant et après,
+et lit chaque écart avec la règle du bruit (deux fois le plus grand écart interquartile). Le
+dépassement de 1 point sur 400 n'est pas une cause de remesure : la charge allait de 78 à 1 070 %
+pendant la mesure elle-même, et le relevé final n'est qu'un de ces points. **Le résultat se publie
+tel quel, avec cette mention.** Ce qu'il faut en retenir est autre : une mesure de latence de
+queue (p99) sur une machine qui travaille à côté est plus sensible que les médianes. Les verdicts
+qui tiennent à un p99 de moins de 1 ms (ci-dessous, marqués « à confirmer au calme ») se remesurent
+sur une machine calme avant d'amender un design. Ceux qui sont de l'ordre de plusieurs fois le
+seuil (le coût du réveil, les cœurs saturés) ne changent pas avec un peu moins de bruit.
+
+### Banc 2 — `prep-commandes-socket` : réponses
+
+Toutes les valeurs ci-dessous sont en µs, médiane (p50) et 99e centile (p99) des allers-retours,
+socket de domaine Unix, un saut, sauf mention contraire. Les séries TCP sont publiées sans verdict
+(elles renseignent sur Windows, non mesuré).
+
+| 256 octets | A (std) p50 / p99 | B (`mio`) p50 / p99 | C (`tokio`) p50 / p99 |
+|---|---|---|---|
+| un client | 8,3 / 215,9 | 6,3 / 71,6 | 5,9 / 16,6 |
+| 4 clients | 25,6 / 433,0 | 15,1 / 32,8 | 17,8 / 46,4 |
+| cœurs saturés, un client | 6,0 / **2 274** (max 152 ms) | 3,8 / **2 070** (max 80 ms) | 4,2 / **1 258** (max 173 ms) |
+
+**Q2(a) — quelle forme tient les budgets ?** Les trois tiennent : p50 ≤ 100 µs et p99 ≤ 500 µs à
+256 octets, pour un client puis quatre, en domaine Unix ; et, cœurs saturés, un p99 sous la durée
+d'un pas (8,33 ms à 120 pas par seconde) pour 256 octets et 4 Kio. La forme A tient avec la
+marge la plus mince (p99 de 433 µs à quatre clients, pour 500 µs). Les 48 comparaisons deux à deux
+entre formes (taille, nombre de clients, transport) sont **toutes dans le bruit** : la règle commune
+retient donc la plus légère, **A**. Les p99 de A restent de 3 à 13 fois ceux de B et C à 256 octets
+(un client : 216 contre 72 et 17 µs) : c'est visible, mais la règle de bruit, lue sur les médianes
+et leurs écarts interquartile, ne le tranche pas (DEC-130 : un écart dans le bruit garde l'option en
+place et se remesure). La taille de l'exécutable départage déjà : A +17 Kio, B +68 Kio, C +101 Kio
+sur le témoin de 302 Kio (`bench/resultats/P1/prep-commandes-compilation.json`, mesuré avant).
+**Ouvert, à confirmer au calme : les queues de A.** Elles viennent de l'écrivain réveillé par
+`unpark` (voir le banc 1) et c'est là que le relais échoue (ci-dessous).
+
+**Q2(b) — domaine Unix ou TCP ?** Règle telle qu'écrite (TCP si 20 % plus rapide au p99 à 256
+octets **et** à 64 Kio) : **domaine Unix** pour les trois formes (à 256 octets, le p99 TCP est plus
+mauvais de 12 % pour B, de 3,6 fois pour A et de 33 fois pour C). Lecture DEC-130 publiée à côté
+(médianes, bruit) : A et C restent sur Unix (dans le bruit aux deux tailles) ; **B donnerait TCP**
+(à 64 Kio, 32,0 µs en TCP contre 105,6 en Unix, hors du bruit, et à 256 octets dans le bruit). À
+64 Kio le TCP est de fait 2,8 à 3,3 fois plus rapide au p50 pour les trois formes (36,5, 32,0 et
+34,0 µs contre 96,0, 105,6 et 99,8 µs) ; Unix y change de contexte 15 à 17 fois par aller-retour.
+L'architecte tranche entre la règle écrite (Unix) et sa lecture par DEC-130 ; le design garde de
+toute façon Unix pour la sécurité (§3.9.1). **Cœurs saturés, TCP** (sans verdict, c'est le chemin de
+Windows) : p99 de 24,0 ms (A), 14,4 ms (B) et 17,7 ms (C) à 256 octets, **au-dessus de la durée
+d'un pas** ; en Unix ils sont de 1,3 à 2,3 ms. Cela se mesure sous Windows, pas ici.
+
+**Q2(c) — le relais est-il négligeable ?** Saut ajouté au p99 (deux sauts moins un), Unix, un
+client :
+
+| | 256 octets (limite 200 µs) | 64 Kio (limite 2 ms) | verdict |
+|---|---|---|---|
+| A | **560 µs** (p50 : +11 µs) | 1 038 µs (p50 : +127 µs) | **manqué** pour A |
+| B | 10 µs (p50 : +12 µs) | 213 µs (p50 : +117 µs) | tenu |
+| C | 20 µs (p50 : +9 µs) | 319 µs (p50 : +128 µs) | tenu |
+
+Publié sans seuil : à 4 Kio le saut est de 11 à 13 µs au p50 ; à 4 Mio de 8,0 à 8,6 ms au p50 en
+Unix (0,7 à 1,0 ms en TCP). Le saut au p50 est le même pour les trois formes (9 à 12 µs à 256
+octets) : **l'échec de A tient entièrement à la queue de son serveur** (p99 de 216 µs à un saut,
+776 µs à deux), pas au relais lui-même. À confirmer au calme avant d'amender : la charge après le
+troisième lancement était de 822 %.
+
+**Ce qu'on ne sait pas.** Windows (TCP seul, avec `uds_windows`) ; Linux ; la même mesure avec le
+client dans la classe `economy` ; quatre clients cœurs saturés (non demandé).
+
+### Banc 1 — `prep-commandes-reveil` : réponses
+
+Latence du réveil jusqu'à l'exécution de la tâche (p99, µs), cœurs libres, réveillé en `economy`,
+réveilleur en `critical` ; coût de l'appel côté réveilleur (p50 / p99, µs) à 120 par seconde, la
+cadence par défaut :
+
+| | coût p50 / p99 (120 Hz) | latence p99 à 60 / 120 / 1 000 Hz | verrou | allocation | tient ? |
+|---|---|---|---|---|---|
+| A1 `unpark` | 1,9 / 11,3 | 9 074 / **86,9** / **37,9** | non | non | **non** : appel > 5 µs ; 60 Hz |
+| B1 `mio::Waker` | 2,4 / 11,8 | 214 / 311 / 123 | non | non | **non** : appel, latence |
+| C1 octet sur socket | 4,3 / 25,0 | 230 / 104 / 43 | non | non | **non** : appel, latence |
+| C2 `Notify` | 2,7 / 13,1 | 226 / 120 / 77 | **oui** (lu dans le source) | non | écarté |
+| C3 `mpsc` | 2,6 / 11,5 | 2 721 / 4 819 / 43 | **oui** | **oui** (32 en contention) | écarté |
+| T sondage 1 ms | 0,1 / 0,5 | 5 012 / 13 160 / 8 950 | non | non | écarté : repos 0,21 % d'un cœur (limite 0,1 %) |
+
+**Q1 — quel moyen par forme ?** **Aucune candidate ne tient aucune forme** (`has_a_candidate_that_holds:
+false` pour A, B et C). Trois causes, par ordre de poids :
+
+1. **Le coût de l'appel dépasse 5 µs au p99, pour toutes** : de 6,7 à 29 µs (A1 : 12,0 / 11,3 /
+   6,8 µs à 60 / 120 / 1 000 Hz ; B1 : 12,8 / 11,8 / 6,9 ; C1 : 29,1 / 25,0 / 10,4). Plus le
+   récepteur dort longtemps, plus l'appel coûte (le p50 de A1 va de 1,2 µs à 1 000 Hz à 2,7 µs à
+   60 Hz) : c'est l'appel système qui signale le sémaphore. La partie B de `prep-frame-attente`
+   retrouve la même chose : p99 de 5,0 µs pour `unpark` sur un conducteur endormi (5,7 µs si le
+   réveilleur calcule), mais 0,7 µs si le conducteur est éveillé. Le seuil de 5 µs n'est tenu par
+   aucun moyen sûr mesuré dans le cas du réveil d'un thread endormi.
+2. **Cœurs saturés : tous échouent**, à 45–82 ms de p99 (limite : un pas, 8,33 ms), témoin compris.
+   Le réveillé en `economy` est affamé par 12 threads de charge à priorité normale. Le banc ne dit
+   pas ce que donnerait `standard` sur cœurs saturés (la série de contrôle n'a été jouée que sur cœurs
+   libres).
+3. **Latence p99 > 100 µs sur cœurs libres** sauf A1 à 120 et 1 000 Hz (86,9 et 37,9 µs) ; B1, C1 et
+   C2 la manquent à 120 Hz, de 4 % (C1 : 104 µs) à 3 fois (B1 : 311 µs). A1 est la seule à tenir ses deux
+   cadences hautes ; à 60 Hz elle a une queue de 9 ms en `economy`.
+
+**Série de contrôle (réveillé en `standard`, publiée sans changer le verdict).** Elle ne tranche
+pas en faveur de la classe : A1 à 60 Hz passe de 9 074 à 63,5 µs (la classe en est la cause pour
+cette série) ; mais B1 est **moins bonne** en `standard` (681 / 1 772 / 777 µs contre 214 / 311 /
+123), C1 passe de 104 à 659 µs à 120 Hz, C3 reste à 1,9 ms et 2,7 ms. Pas de conclusion générale
+sur `link.thread_class`. **À confirmer au calme** : les p99 de 60 Hz et de B1 en `standard`, la
+charge était de 78 à 1 070 % pendant ces séries.
+
+**Contention à huit threads réveilleurs** (100 000 appels chacun) : A1 0,43 µs par appel en
+moyenne (bloc de 32 appels : p99 31 µs) ; C2 0,51 µs ; C3 0,42 µs mais 713 795 appels refusés
+(file pleine) ; C1 20,6 µs et 5 364 refus ; **B1 14,2 µs par appel, 33 fois A1** (p99 d'un bloc de
+32 : 8,1 ms). Le design n'a qu'un réveilleur par frontière, donc ce point ne pèse pas sur lui ;
+il compte si plusieurs workers de frame réveillent en même temps.
+
+**Coût au repos (60 s).** A : 267 ns de CPU par seconde sans connexion, 200 ns avec deux, 3 puis 5
+threads ; B : 217 et 200 ns, 2 threads ; C : 250 ns, 2 threads ; aucun changement de contexte
+volontaire. Le témoin T coûte 2,14 ms par seconde, soit 0,21 % d'un cœur : jamais retenu.
+**Les trois formes ont le même coût au repos, négligeable.** Allocation : 0 pour A1, B1, C1, C2 ;
+C3 alloue.
+
+### Ce que ces deux bancs obligent à changer dans le design
+
+Voir le message de remise : amendements proposés pour `commandes.md` (§3.1.1, §5, §6, §9.4, §12).
+Le design lui-même n'est pas touché ici.
+
+### Ce qui reste à mesurer
+
+- **Au calme, sur cette machine** : la queue de A (banc 2, 256 octets, un client, et le relais) et
+  les p99 de 60 Hz du banc 1 ; le reste est de l'ordre de plusieurs fois le seuil.
+- **Une série « cœurs saturés » avec le réveillé en `standard`** (banc 1), pour dire si la classe
+  `economy` est seule en cause des 45 à 82 ms.
+- **Ailleurs** : Windows (`prep-commandes-socket-windows`, TCP contre `uds_windows`), Linux (futex,
+  `epoll`), Android, iOS, consoles : conçu sans être mesuré.
