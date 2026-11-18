@@ -848,6 +848,37 @@ const FIXED_BY_THE_COMPLEMENTS: [&str; 3] = [
     "T3DD_PREP_MEMOIRE_A5_MODES",
 ];
 
+/// The settings of `bench/shared` that let a measure run on a busy machine (DEC-103): a
+/// compiler allowed to run, and no wait for a quiet machine.
+const ALLOW_COMPILERS_VARIABLE: &str = "T3DD_BENCH_ALLOW_COMPILERS";
+const WAIT_LIMIT_VARIABLE: &str = "T3DD_BENCH_WAIT_LIMIT_SECONDS";
+
+/// The complements are read only on a machine at rest (their rules say so, `read_only_if`): a
+/// measure of them (not a trial) refuses the settings that let it run on a busy machine. The
+/// first measure is not concerned.
+fn refuse_a_busy_machine(
+    lookup: &dyn Fn(&str) -> Result<Option<String>, Stop>,
+    trial: bool,
+) -> Result<(), Stop> {
+    if trial {
+        return Ok(());
+    }
+    let allows_compilers = lookup(ALLOW_COMPILERS_VARIABLE)?.as_deref() == Some("1");
+    let waits_not = lookup(WAIT_LIMIT_VARIABLE)?.is_some_and(|t| t.parse::<u64>() == Ok(0));
+    for (busy, setting) in [
+        (allows_compilers, format!("{ALLOW_COMPILERS_VARIABLE}=1")),
+        (waits_not, format!("{WAIT_LIMIT_VARIABLE}=0")),
+    ] {
+        if busy {
+            return Err(Stop::Usage(format!(
+                "{setting}: a measure of the complements runs only on a machine at rest, which \
+                 their rules ask for; leave it out, or try them with --trial"
+            )));
+        }
+    }
+    Ok(())
+}
+
 fn read_params(
     lookup: &dyn Fn(&str) -> Result<Option<String>, Stop>,
     trial: bool,
@@ -857,6 +888,9 @@ fn read_params(
         Some(_) => read_names(lookup, "T3DD_PREP_MEMOIRE_COMPLEMENTS", &COMPLEMENTS)?,
     };
     let chose_complements = !complements.is_empty();
+    if chose_complements {
+        refuse_a_busy_machine(lookup, trial)?;
+    }
     let mut values = Map::new();
     for s in &SETTINGS {
         values.insert(
@@ -3734,6 +3768,15 @@ mod tests {
             assert!(complements(bad, false).is_err(), "{bad:?}");
         }
         assert!(read_params(&lookup(&[("T3DD_PREP_MEMOIRE_COMPLEMENTS", "q-a4")]), false).is_err());
+        // A measure of the complements runs only on a machine at rest; a trial, or the first
+        // measure, may run on a busy one.
+        for busy in [(ALLOW_COMPILERS_VARIABLE, "1"), (WAIT_LIMIT_VARIABLE, "0")] {
+            assert!(complements(&[busy], false).is_err(), "{busy:?}");
+            assert!(complements(&[busy], true).is_ok(), "{busy:?}");
+            assert!(read_params(&lookup(&[busy]), false).is_ok(), "{busy:?}");
+        }
+        assert!(complements(&[(ALLOW_COMPILERS_VARIABLE, "0")], false).is_ok());
+        assert!(complements(&[(WAIT_LIMIT_VARIABLE, "600")], false).is_ok());
         // A trial may leave out what the rules read (they then say « not applied »), not the
         // nudge.
         assert!(complements(&[("T3DD_PREP_MEMOIRE_A_THREADS", "1")], true).is_ok());

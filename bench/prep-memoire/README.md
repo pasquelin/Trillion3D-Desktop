@@ -756,6 +756,11 @@ et les relevés de mémoire de A5 sont tous touchés par ce qui tourne à côté
 qu'un autre programme prend ou rend ne change pas l'empreinte de ce processus, mais la
 pression mémoire peut pousser le système à reprendre plus vite).
 
+Cela ne vaut que pour la première mesure : une mesure des compléments
+(`T3DD_PREP_MEMOIRE_COMPLEMENTS` non vide, hors `--trial`) refuse
+`T3DD_BENCH_ALLOW_COMPILERS=1` et `T3DD_BENCH_WAIT_LIMIT_SECONDS=0` (sortie 2, avant le verrou),
+car leurs règles ne se lisent que sur une machine au repos.
+
 ## Métriques
 
 | Métrique | Unité | Définition exacte |
