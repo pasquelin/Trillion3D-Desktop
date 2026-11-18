@@ -1106,7 +1106,7 @@ Estimée sur la construction du banc et l'essai à blanc, **pas mesurée** ; les
 - **Les corrections de l'audit du 2026-11-18** ne changent pas ces estimations : l'alignement de
   G et de B (ME-1, ME-2) ne change ni le nombre de cas ni leur durée, bornée par les réglages
   (fenêtres, frames), et ajoute une lecture `sysctl` par lancement ; A5 (ME-3) alloue ce qu'il
-  allouait déjà.
+  allouait déjà ; la lecture de A6 (ME-4) ne change que la fiche.
 
 **Les deux compléments**, estimés de même, **pas mesurés** (aucun chiffre d'essai n'entre
 ici) :
