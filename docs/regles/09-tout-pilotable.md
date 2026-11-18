@@ -17,7 +17,7 @@ que chacun se lise et s'écrive par commande, donc par les trois surfaces.
 
 ## Exigences
 
-Identifiants stables `PIL-1` à `PIL-12`, à citer dans les designs et les rapports.
+Identifiants stables `PIL-1` à `PIL-13`, à citer dans les designs et les rapports.
 
 | Id | Exigence |
 |----|----------|
@@ -33,6 +33,7 @@ Identifiants stables `PIL-1` à `PIL-12`, à citer dans les designs et les rappo
 | **PIL-10** | **Sans coût sur le chemin chaud.** Les commandes sont appliquées aux frontières de frame, par les mêmes mécanismes différés que le reste du moteur. Aucun client connecté = aucun coût (D16). Aucune allocation ajoutée dans les systèmes chauds (D4). |
 | **PIL-11** | **Parité vérifiée.** Un test de CI échoue si une commande manque dans l'une des trois surfaces, ou si une action de l'interface n'est reliée à aucune commande. |
 | **PIL-12** | **Événements.** Un client peut s'abonner aux événements du moteur (changement de scène, fin de cook, erreur, fin de frame de banc) au lieu d'interroger en boucle. |
+| **PIL-13** | **Une IA joue aussi.** Pendant une partie (mode Play de l'éditeur, jeu livré en sortie « test »), chaque action d'un joueur s'injecte par commande, par le même chemin que l'entrée réelle ; l'état de la partie se lit par commande ; le temps se met en pause, avance d'un pas, ralentit ou accélère ; une partie s'enregistre et se rejoue à l'identique. Une IA crée, joue pour tester, ajuste, corrige et rejoue (DEC-132). Une sortie « production » n'en embarque rien (DEC-113). |
 
 ## Ce que cela impose à chaque livrable
 

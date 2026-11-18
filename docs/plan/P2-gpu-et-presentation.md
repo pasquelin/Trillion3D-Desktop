@@ -113,7 +113,8 @@ Un agent de mesures écrit les fiches des bancs `cmp-objets-dynamiques` et
 - render graph : lire le graphe compilé, les passes, les ressources, les durées de vie ;
 - mesure : lire les temps CPU et GPU par passe, les marqueurs de latence ;
 - capture : enregistrer l'image d'une frame dans un fichier ;
-- entrées : injecter un événement d'entrée, pour les tests et les agents.
+- entrées : injecter un événement d'entrée (touche, souris, manette, toucher) par le même chemin
+  que l'entrée réelle, pour les tests et les agents ; une IA doit pouvoir jouer (PIL-13, DEC-132).
 
 ## Machine de référence
 

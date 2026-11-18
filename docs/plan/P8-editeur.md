@@ -82,7 +82,9 @@ annuler, lancer un Play, récupérer une capture, le tout par commandes, sans fe
 Tout ce que l'interface permet existe comme commande. P3b a livré les scènes, les
 entités, les propriétés, les transactions, les vues et la disposition. P8 ajoute :
 
-- Play : lancer, arrêter, mettre en pause, avancer d'un pas, lire l'état du process ;
+- Play : lancer, arrêter, mettre en pause, avancer d'un pas, ralentir ou accélérer, lire l'état
+  du process ; jouer par commande (entrées et actions de jeu injectées, état de la partie lu,
+  partie enregistrée et rejouée) pour qu'une IA teste, ajuste et corrige (PIL-13, DEC-132) ;
 - graphe de matière : créer, relier, modifier, supprimer un nœud ; compiler ; lire les
   erreurs ;
 - éditeurs spécialisés : ouvrir un asset dans son éditeur, lire et écrire ce qu'il édite ;
