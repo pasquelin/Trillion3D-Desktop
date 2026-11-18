@@ -11,7 +11,7 @@ bibliothèques tierces ; aucune logique du moteur, aucune crate.
 | **Chantier d'introduction** | P1 |
 | **Commande** | depuis la racine du dépôt : `cargo run --manifest-path bench/prep-commandes-mcp-liste/Cargo.toml --target-dir target/bench/prep-commandes-mcp-liste --` ; sur une machine qui travaille à côté (DEC-103) : `T3DD_BENCH_ALLOW_COMPILERS=1 T3DD_BENCH_WAIT_LIMIT_SECONDS=0` devant |
 | **Sortie** | `bench/resultats/P1/prep-commandes-mcp-liste.json` ; sorties brutes (logs des deux builds, un JSON et un log par lancement, les séries fusionnées avec leurs échantillons) dans `bench/resultats/brut/prep-commandes-mcp-liste/<date>/`, ignoré par git |
-| **Durée** | estimée, pas mesurée : 2 à 4 min de builds (deux builds `release` en LTO complète de `rmcp`), 1 min de pause, l'attente réglée, puis **environ 3 à 5 min** de mesure (voir « Durée ») |
+| **Durée** | d'après la mesure de `4979a19` (machine pas au repos) : 161 s de builds, de pause et d'attente, puis **environ 2 min** de mesure (119 s) (voir « Durée ») |
 
 **Résultats : un résultat mesuré sur `4979a19` existe**
 (`bench/resultats/P1/prep-commandes-mcp-liste.json`), **d'avant les corrections de l'audit**
@@ -224,12 +224,13 @@ arrête le banc.
 
 ## Durée
 
-Estimée sur l'essai à blanc et un essai de mise au point (machine occupée), pas mesurée. Ce
-qui domine : `rmcp` et `serialize` à 2 000 outils, `full` et `cursor`, les plus lents à
-l'essai, soit environ 20 s par transport et par serveur pour 1 000 échantillons ; le
-reste, une dizaine de secondes par transport. **Mesure : environ 3 à 5 min** ; avant, deux
-builds (2 à 4 min), la pause de 60 s et l'attente réglée. La durée réelle sera dans `seconds`
-et `runs[].seconds`.
+D'après la mesure de `4979a19` (`bench/resultats/P1/prep-commandes-mcp-liste.json`), faite
+sur une machine qui n'était pas au repos (charge de 476 % après la mesure, au-delà de la limite
+de 400 %) : **119 s de mesure** (trois lancements chronométrés de 29, 32 et 37 s, et le
+lancement du build qui compte, 21 s), précédées de 161 s de builds (deux builds `release` en
+LTO complète de `rmcp`), de la pause de 60 s et de l'attente ; environ 4 min 40 s en tout. Ce
+qui domine : `rmcp` et `serialize` à 2 000 outils, `full` et `cursor`. Sur une machine calme,
+ce peut être moins. La durée de la remesure sera dans `seconds` et `runs[].seconds`.
 
 ## Limites et choix faits sans la demande
 

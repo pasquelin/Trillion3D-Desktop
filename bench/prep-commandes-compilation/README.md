@@ -11,7 +11,7 @@ bibliothèques tierces ; aucune logique du moteur, aucune crate.
 | **Chantier d'introduction** | P1 |
 | **Commande** | depuis la racine du dépôt : `cargo run --manifest-path bench/prep-commandes-compilation/Cargo.toml --target-dir target/bench/prep-commandes-compilation --` ; sur une machine qui travaille à côté (DEC-103) : `T3DD_BENCH_ALLOW_COMPILERS=1 T3DD_BENCH_WAIT_LIMIT_SECONDS=0` devant (voir « Pièges connus » : ici, d'autres compilations faussent directement ce qu'on mesure) |
 | **Sortie** | `bench/resultats/P1/prep-commandes-compilation.json` ; les journaux de chaque build (`build-<feuille>-t<rang>.log` pour un essai mesuré, `build-<feuille>-w<rang>.log` pour un essai d'échauffement, le rang compté parmi les essais de même sorte à partir de 0, comme `trials[].trial` et `warmup_trials[].trial` ; chaque entrée donne dans `logs` le nom réel du journal de chacune de ses feuilles, dans l'ordre de `order` (`leaf-h-a` dans `order`, `build-h-a-t0.log` dans `logs`) ; la commande et la sortie de Cargo) dans `bench/resultats/brut/prep-commandes-compilation/<date>/`, ignoré par git |
-| **Durée** | estimée, pas mesurée : **18 à 30 min** de builds (un essai d'échauffement jeté, puis 5 essais mesurés, de 17 feuilles), précédés d'un `cargo fetch`, de la pause de 60 s et de l'attente réglée (voir « Durée ») |
+| **Durée** | d'après la mesure de `4979a19` (machine pas au repos) : 737 s pour 5 essais des 17 feuilles, soit **environ 15 min** de builds avec l'essai d'échauffement en plus, précédés d'un `cargo fetch`, de la pause de 60 s et de l'attente réglée (voir « Durée ») |
 
 **Résultats : un résultat mesuré sur `4979a19` existe**
 (`bench/resultats/P1/prep-commandes-compilation.json`), **d'avant les corrections de l'audit**
@@ -151,11 +151,13 @@ après chaque essai, l'échauffement à part), `rules`, `leaves`, `warmup_leaves
 
 ## Durée
 
-Estimée, pas mesurée, sur les essais à blanc et le poids connu des autres feuilles (`leaf-c`
-et `leaf-d-rmcp` sont les plus lourdes) : environ 3 min par essai des 17 feuilles, soit
-**18 à 30 min** pour l'essai d'échauffement et les 5 essais mesurés (l'échauffement dure à
-peu près un essai). Le champ `seconds` du résultat, `warmup_trials[].seconds`
-et `trials[].seconds` donneront la durée réelle.
+D'après la mesure de `4979a19` (`bench/resultats/P1/prep-commandes-compilation.json`), faite
+sur une machine qui n'était pas au repos (charge de 516 % après la mesure, au-delà de la limite
+de 400 %) : 737 s pour les 5 essais des 17 feuilles (133, 149, 161, 151 et 143 s), soit environ
+2,5 min par essai, et 70 s de build, de pause et d'attente avant. Avec l'essai d'échauffement,
+qui fait les mêmes builds, **environ 15 min** de builds, plus le `cargo fetch`, la pause et
+l'attente. Sur une machine calme, ce peut être moins. Le champ `seconds` du résultat,
+`warmup_trials[].seconds` et `trials[].seconds` donneront la durée de la remesure.
 
 ## Limites et choix faits sans la demande
 
@@ -200,7 +202,7 @@ Sans objet : un banc préparatoire compare des bibliothèques tierces.
   l'essai de la feuille une fois, dans une copie neuve ; une seconde attente arrête le banc (le
   build l'attendait, dans son temps) : `T3DD_BENCH_ALLOW_COMPILERS=1` laisse lancer le banc à
   côté d'autres compilations, pas mesurer à travers leur verrou.
-- La limitation thermique : 18 à 30 min de builds sur tous les cœurs ; la pression thermique
+- La limitation thermique : environ 15 min de builds sur tous les cœurs ; la pression thermique
   est relevée après chaque essai, et l'ordre des feuilles est tiré à nouveau à chaque essai.
 - Le cache de fichiers du système : les sources des paquets sont lues depuis le cache de Cargo,
   qui pourrait être froid au premier essai. Par précaution (CO-12), le premier essai est un
