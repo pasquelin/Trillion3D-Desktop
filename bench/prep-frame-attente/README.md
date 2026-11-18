@@ -935,3 +935,22 @@ message nommant les deux réglages) ; que la partie D se lance seule, lit son pa
 (41 ns) et le nombre de threads dans le bruit du plus rapide. Le nom du résultat d'une variante
 est vérifié par un test (`a_variant_never_takes_the_published_name`) : un essai écrit là où
 `--output` le dit. Aucun chiffre de ces essais n'est une mesure.
+
+Le 2026-11-19, sur le commit `9f92e48` (l'ordre des classes qui tourne, les paires de grilles sous
+une autre pression, la mesure commune du pas de l'horloge), même façon de lancer, sorties
+effacées ensuite :
+`T3DD_BENCH_COOLDOWN_SECONDS=0 T3DD_BENCH_WAIT_LIMIT_SECONDS=0 T3DD_PREP_FRAME_PARTS=A,B
+T3DD_PREP_FRAME_A_CONDUCTOR_CLASSES=unset,critical T3DD_PREP_FRAME_A_FORMS=W1,W3
+T3DD_PREP_FRAME_A_MARGINS_US=50 T3DD_PREP_FRAME_A_DEADLINES_NS=1000000,8333333
+T3DD_PREP_FRAME_A_WAITS=60 T3DD_PREP_FRAME_A_GRID_HZ=120,240 T3DD_PREP_FRAME_A_GRID_SECONDS=1
+T3DD_PREP_FRAME_A_SETTLE_MS=200 T3DD_PREP_FRAME_A_LOADS=A-repos T3DD_PREP_FRAME_B_WAKES=200
+T3DD_PREP_FRAME_B_ROUND_WAKES=100 cargo run --manifest-path bench/prep-frame-attente/Cargo.toml
+--target-dir target/bench/prep-frame-attente -- --trial --output <fichier hors de l'arbre>`.
+26 s en tout, dont 13 s de lancement. Il a montré que, sur les grilles, la classe qui passe la
+première change d'une forme à la suivante à une cadence ; que chaque paire de grilles publie la
+pression thermique de ses deux grilles ; que les parties A et B relèvent le même pas d'horloge
+(41 ns) par la fonction commune ; et que Q-W2 sort pour chaque classe. Le changement de la
+première classe à chaque tour, aux échéances relatives, est vérifié par un test
+(`the_order_of_the_classes_turns`), comme le refus des questions d'une classe dégradée et d'une
+paire de grilles sous une autre pression (`critical_is_read_against_unset_in_the_same_launch`).
+Aucun chiffre de cet essai n'est une mesure.

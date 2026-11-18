@@ -424,6 +424,23 @@ Sans objet : un banc préparatoire compare des bibliothèques tierces.
 
 ## Essai à blanc
 
+Le 2026-11-19, sur le commit `9f92e48` (les lancements appariés en nombre pair, la forme sans
+candidate demandée, la contention exigée par le comptage), depuis la session d'un agent, sur une
+machine occupée, sorties effacées ensuite. D'abord
+`T3DD_PREP_REVEIL_SERIES=paced,counting T3DD_PREP_REVEIL_CONTENTION_THREADS=0 cargo run
+--manifest-path bench/prep-commandes-reveil/Cargo.toml --target-dir
+target/bench/prep-commandes-reveil -- --trial --output <fichier hors de l'arbre>` : refus avant
+tout build (sortie 2), « 'counting' in T3DD_PREP_REVEIL_SERIES needs it ». Puis
+`T3DD_BENCH_COOLDOWN_SECONDS=0 T3DD_BENCH_WAIT_LIMIT_SECONDS=0 T3DD_PREP_REVEIL_SERIES=paced,control
+T3DD_PREP_REVEIL_CONTROL_WHEN=always T3DD_PREP_REVEIL_CANDIDATES=B1 T3DD_PREP_REVEIL_RATES=1000
+T3DD_PREP_REVEIL_LOADS=idle T3DD_PREP_REVEIL_WAKES=200 T3DD_PREP_REVEIL_WARMUP=5
+T3DD_PREP_REVEIL_RUNS=3`, même commande : 10 s, dont 1 s de lancement. Il a montré que trois
+lancements demandés en donnent quatre à la série de contrôle et à sa reprise
+(`control_runs_per_series`), chacune la première deux fois (reprise, contrôle ; contrôle,
+reprise ; …), la pression thermique publiée après chacun ; et que les formes A et C, sans
+candidate demandée, le disent dans leurs trois champs. Aucun chiffre de cet essai n'est une
+mesure.
+
 Le 2026-11-18 vers 22 h 35 (UTC), sur le commit `f727f3f` (les reprises en `economy`, le contrôle
 forcé, la règle du bruit commune), en Rust 1.100.0, depuis la session d'un agent, sur une machine
 occupée, arbre propre, sortie hors de l'arbre, sorties brutes effacées ensuite (DEC-131) :
