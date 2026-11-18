@@ -104,10 +104,15 @@ résultat écrit ce tableau ; la règle de décision le lit.
   part de l'heure émise : elle compte en plus, côté réveilleur, l'émission et la lecture de
   l'horloge qui ouvre l'appel ; côté réveillé, la lecture du numéro, faite avant l'horloge, sur
   une ligne de cache qu'un autre cœur vient d'écrire et qui doit donc venir de ce cœur. Ce
-  biais n'est pas mesuré à part ; il est **de l'ordre de 100 ns** : deux écritures atomiques,
-  une lecture de l'horloge (qui avance par pas de 41,67 ns) et un passage de ligne de cache
-  d'un cœur à l'autre, chacun de quelques dizaines de ns. C'est environ mille fois moins que
-  le seuil de 100 µs.
+  biais est **estimé, non mesuré** : deux écritures atomiques, une lecture de l'horloge (qui
+  avance par pas de 41,67 ns) et un passage de ligne de cache d'un cœur à l'autre. Le
+  réveilleur (`critical`) et le réveillé (`economy`) sont dans deux classes, donc
+  probablement sur deux groupes de cœurs (performance et efficacité) : le passage de la ligne
+  peut alors coûter plus qu'entre deux cœurs d'un même groupe, et le réveillé, sur un cœur
+  plus lent, lit aussi plus lentement. Aucun chiffre de la machine n'est connu pour ces
+  passages ; la borne prudente retenue est **moins de 1 µs** (quelques accès mémoire et une
+  lecture d'horloge, même lents, restent loin d'une microseconde). Même à cette borne, le biais
+  pèse au plus 1 % du seuil de 100 µs : la conclusion tient.
   Le réveillé, de retour de son attente, regarde d'abord s'il doit s'arrêter (le réveil qui
   l'arrête n'est pas un réveil de la série), lit le numéro, puis l'horloge : un numéro nouveau
   donne une latence, sinon c'est un retour à vide (`empty_returns`). Dans cet ordre, un réveil
