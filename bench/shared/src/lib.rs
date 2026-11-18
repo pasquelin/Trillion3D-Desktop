@@ -1801,13 +1801,12 @@ mod tests {
         );
         assert_eq!(mask(r#"["/tmp\n"]"#), r#"["<temp>\n"]"#);
         assert_eq!(mask("/r/target/tmp/tmp/x"), "/r/target/tmp/tmp/x");
-        // The fallback of a replayed line stays as it is.
-        for replay in [
-            "--output \"${TMPDIR:-/tmp}\"/r.json".to_owned(),
-            format!("--output \"{TEMP_IN_A_SHELL}\"/r.json"),
-        ] {
-            assert_eq!(mask(&replay), replay);
-        }
+        // The fallback of a replayed line stays as it is: `/tmp` inside it is not masked, and
+        // the line as this system writes it goes through the mask of its real temp names.
+        let replay = "--output \"${TMPDIR:-/tmp}\"/r.json";
+        assert_eq!(mask(replay), replay);
+        let replay = format!("--output \"{TEMP_IN_A_SHELL}\"/r.json");
+        assert_eq!(hide_personal(&replay), replay);
     }
 
     #[test]
