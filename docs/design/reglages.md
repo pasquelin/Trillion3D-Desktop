@@ -4,7 +4,7 @@
 |---|---|
 | **Chantier** | P1 |
 | **Statut** | SOUMIS |
-| **Date** | 2026-11-17 (relecture de conformité de `13e9e7f` reprise ; seconde passe : DEC-105, plusieurs mondes et la frontière comme nœud du graphe du pas, un seul lecteur de texte, réponses aux « Attendu de `reglages.md` » des autres designs ; puis les réponses du mainteneur du 2026-11-17 reportées, DEC-108 et DEC-116, et le fait `os.user_data_dir` demandé par `commandes.md`, §13 ; puis, le 2026-11-18, les choix qui attendaient le banc préparatoire `prep-reglages-formats` tranchés depuis sa mesure (`bench/resultats/P1/prep-reglages-formats.json`, commit `4979a19`, machine pas au repos ; décisions et chiffres au §12, « Résultats de `prep-reglages-formats` ») : TOML par `toml_edit` pour les fichiers de l'auteur, JSON pour le fichier du joueur ; deux questions au mainteneur, §13, questions 7 et 8) |
+| **Date** | 2026-11-17 (relecture de conformité de `13e9e7f` reprise ; seconde passe : DEC-105, plusieurs mondes et la frontière comme nœud du graphe du pas, un seul lecteur de texte, réponses aux « Attendu de `reglages.md` » des autres designs ; puis les réponses du mainteneur du 2026-11-17 reportées, DEC-108 et DEC-116, et le fait `os.user_data_dir` demandé par `commandes.md`, §13 ; puis, le 2026-11-18, les choix qui attendaient le banc préparatoire `prep-reglages-formats` tranchés depuis sa mesure (`bench/resultats/P1/prep-reglages-formats.json`, commit `4979a19`, machine pas au repos ; décisions et chiffres au §12, « Résultats de `prep-reglages-formats` ») : TOML par `toml_edit` pour les fichiers de l'auteur, JSON pour le fichier du joueur ; puis les réponses du mainteneur du 2026-11-18 aux questions 7 et 8 reportées, DEC-127, §13) |
 | **Specs d'entrée** | `docs/specs/pilotage-et-automatisation.md` (flux 5 et 6, INV-11 à INV-15, CL-21 à CL-34, EX-16 à EX-25, Q-13 à Q-18 ; relue et corrigée deux fois) ; `docs/regles/10-tout-reglable.md` (REG-1 à REG-14) ; étude `docs/references/trillion3d-niveaux-de-rendu.md` (§1.4, §3.5, §4, §8, §10) ; DEC-105 (`docs/plan/decisions.md`) |
 | **Crates concernées** | `t3dd_settings` (couche 1) ; **demandée par ce design** : `t3dd_settings_macros` (couche 1, macros) |
 | **Designs dont celui-ci dépend** | `core.md` (`d740c20`), `commandes.md` (`1773564`), `ecs.md` (`d26ac42`), `frame.md` (`d740c20`), `ordonnanceur.md` (`d740c20`), `scene.md` (`d26ac42`) ; les sept designs de P1 sont soumis ensemble, leur accord conduit par l'agent du chantier (tour de clôture) et vérifié par les relectures de conformité. Ce que ce design attend de chacun et ce qu'il répond à leurs attentes sont en §13 ; après le tour d'accord final, il ne reste de marque `[à accorder]` que ce qui attend une mesure ou le mainteneur |
@@ -755,7 +755,9 @@ affaire, avec sa propre structure de données.
 
 L'essai compilé (§3.11) a fait tourner, en Rust sûr, une écriture sur un stockage dense et
 une boucle de 1 000 lectures d'un champ : **0 allocation** sous un allocateur de comptage
-(`stats_alloc` 0.1.10, essai seulement), valeur résolue et notification correctes dans les
+(`stats_alloc` 0.1.10, dans le seul projet d'essai ; les tests des lots comptent avec les
+allocateurs que `core.md` retient par `prep-memoire` : `cap` 0.1.2 pour tout le processus, Q-E1,
+et `allocation-counter` 0.8.1 par thread, Q-E2, `core.md` §10 et §12), valeur résolue et notification correctes dans les
 cas « changé », « inchangé », « masqué », « hors bornes ».
 
 ### 3.10 Changer : un écrivain, des versions, chaque monde à son pas
@@ -931,7 +933,7 @@ par `toml_edit` pour ce fichier si `toml_edit` ajoutait au plus 150 Kio au jeu l
 sections, §12), lus à la lettre de la demande, comme le mainteneur l'a décidé (2026-11-17,
 DEC-126). La règle donne alors JSON, « lu par un analyseur qui garde les
 positions (à choisir alors), avec le même lecteur de valeurs et les mêmes contrôles ». Ce
-design choisit, en attendant la réponse du mainteneur (§13, questions 7 et 8) :
+design prend, par la décision du mainteneur du 2026-11-18 (§13, questions 7 et 8, DEC-127) :
 
 1. **la syntaxe** : un **petit lecteur JSON à nous**, dans le module `file` de `t3dd_settings`
    (JSON de la RFC 8259, rien de plus : ni commentaire, ni virgule finale), qui produit
@@ -1791,8 +1793,8 @@ chaque système, faits du socle par les interfaces que fournissent `core.md` et
 | JSON pour les fichiers de l'auteur | déjà lié | pas de commentaires ; fusions plus difficiles ; retenu pour le seul fichier du joueur, que le moteur écrit (règle 2, §3.11) |
 | RON | proche de Rust | aucune édition qui garde la forme ; peu d'outils hors de Rust ; aucune position de valeur et une clé en double gardée en silence (F7) ; 1,5 fois plus lent que `toml_edit` à 1 000 clés (F1 : 0,497 contre 0,336 ms) ; build à froid 6,27 s contre 2,04 s (F5) |
 | KDL (`kdl` 6.7.1) pour les fichiers de l'auteur | garde la forme et les positions (option `span`), commentaires | règle 1 : `toml_edit` la tient, donc pas de repli ; et `kdl` ne tiendrait pas le budget de lecture : 11,6 ms à 1 000 clés pour 2 ms, 34 à 40 fois plus lent que `toml_edit` à toutes les tailles, avec ou sans `span` (F1, au-delà du bruit) ; 210,0 Kio ajoutés au jeu livré (F6) ; garder la forme demande de réécrire nous-mêmes le texte de la valeur (F4) |
-| TOML par `toml_edit` pour le fichier du joueur aussi | un seul format, un seul lecteur de syntaxe | règle 2 : 161,8 Kio ajoutés au jeu livré, au-delà de 150 Kio (F6, lu à la lettre, décision du mainteneur) ; sur la base commune de la bibliothèque standard, 129,4 Kio, publié sans verdict : le reprendre demanderait d'amender la règle (§13, question 7) |
-| `serde_json` seul pour lire le fichier du joueur, par l'adaptateur `ReflectSeed` de `t3dd_reflect` (`ecs.md` §4 : option `serde`, qui traduit les appels du visiteur `serde` en événements de `ReflectReader` ; c'est la voie des commandes) | déjà lié, rien à écrire, rien de plus dans le jeu | il ne garde pas la position des valeurs (F7), que la règle 2 demande ; une erreur nommerait le réglage, pas sa ligne, sauf une faute de syntaxe ; lu dans une table, il garde en silence une clé en double (F7) ; et cette voie remettrait `serde` dans la chaîne des réglages, que §3.11 exclut (« aucun type de réglage ne dérive `serde` », lecture sans `serde`) (§13, question 8) |
+| TOML par `toml_edit` pour le fichier du joueur aussi | un seul format, un seul lecteur de syntaxe | règle 2 : 161,8 Kio ajoutés au jeu livré, au-delà de 150 Kio (F6, lu à la lettre, décision du mainteneur) ; sur la base commune de la bibliothèque standard, 129,4 Kio, publié sans verdict : le reprendre demanderait d'amender la règle ; non retenu par le mainteneur (§13, question 7, DEC-127) |
+| `serde_json` seul pour lire le fichier du joueur, par l'adaptateur `ReflectSeed` de `t3dd_reflect` (`ecs.md` §4 : option `serde`, qui traduit les appels du visiteur `serde` en événements de `ReflectReader` ; c'est la voie des commandes) | déjà lié, rien à écrire, rien de plus dans le jeu | il ne garde pas la position des valeurs (F7), que la règle 2 demande ; une erreur nommerait le réglage, pas sa ligne, sauf une faute de syntaxe ; lu dans une table, il garde en silence une clé en double (F7) ; et cette voie remettrait `serde` dans la chaîne des réglages, que §3.11 exclut (« aucun type de réglage ne dérive `serde` », lecture sans `serde`) ; non retenu par le mainteneur (§13, question 8, DEC-127) |
 | Une bibliothèque JSON existante qui garde les positions (une recherche du 2026-11-18 en a trouvé une, `struson`, lecteur en flux dont la documentation montre une position courante : https://docs.rs/struson/latest/struson/reader/struct.JsonReaderPosition.html) | les positions sans code à nous | **pas proposée** : la licence de chaque paquet de sa chaîne, ses options, son `unsafe` et son poids ne sont pas vérifiés (`cargo deny` ne peut pas tourner pendant les bancs) ; à vérifier sur toute la chaîne avant d'être proposée, et seulement si notre lecteur dépasse son budget (§12) |
 | `figment` ou `config` comme registre | provenance, fusion de sources | extraction par désérialisation et recherche par nom ; ni profils, ni limites, ni lecture par champ (§10) |
 | Des lectures `setting.get` immédiates sur une copie publiée sans verrou | réponse sans attendre la tâche de réglages | une seconde copie de tout l'état et un protocole de publication pour une latence d'au plus un lot de la piste principale, sans usage qui la demande en P1 ; à reprendre par amendement si le banc montre qu'un agent en souffre |
@@ -1898,7 +1900,7 @@ le relevé de F7 ne dépendent pas de la charge. **Rien ne reste à trancher fau
 | Règle | Chiffres lus | Décision |
 |-------|--------------|----------|
 | 1. Fichiers de l'auteur | F1, `toml_edit` (build `base`) : 1 000 clés **0,336 ms** (EIQ 0,004 ; p95 0,340) pour un budget de 2 ms ; 10 000 clés **3,50 ms** (EIQ 0,065 ; p95 3,58) pour 20 ms. F4 : pour un entier, un flottant, un booléen et un texte, une seule ligne changée, la nouvelle valeur écrite à la place de l'ancienne, le texte relu redonne le fichier. F7 : les trois fautes de syntaxe (clé en double, `abc` sans guillemets, guillemet non fermé) rendues sur leur ligne ; les trois valeurs fautives lues (`"abc"` et `2.7` pour un entier, `"On"` pour un booléen) avec leur genre (texte, flottant, texte) et leur position, sur la ligne de la faute ; aucune clé en double gardée | **TOML par `toml_edit`** : aucune des trois conditions de repli n'est remplie. `kdl`, le repli, n'aurait pas tenu F1 : 11,6 ms à 1 000 clés, 120,9 ms à 10 000 (build `kdl-span`) |
-| 2. Fichier du joueur | F3, `toml_edit` : 206 clés écrites (les 200 de `[values]`, plus `[meta]`, `[select]` et `format`) en **80,5 µs** (EIQ 1,9 ; p95 81,9), sous 1 ms. F6 à la lettre, sans la base commune : programme avec `serde_json` seul 352 320 octets, avec `serde_json` et `toml_edit` 518 000 : **+165 680 octets, 161,8 Kio, pour un budget de 150 Kio (153 600 octets)** ; en taille des sections, exacte à l'octet, +172 138 octets (168,1 Kio). La taille du fichier avance par pages de 16 Kio et l'écart au seuil (11,8 Kio) est sous une page, mais la taille des sections confirme le dépassement. Sans verdict : sur la base commune, +132 480 octets (129,4 Kio ; sections +135 005, 131,8 Kio) | **JSON pour le fichier du joueur** : F3 tient, F6 non. L'analyseur qui garde les positions, « à choisir alors » : notre lecteur (§3.11), en attendant la question 8 ; `toml_edit` hors du jeu livré (option `author-files`). La lecture à la lettre est la décision du mainteneur du 2026-11-17, DEC-126 ; la lecture sur la base commune est la question 7 |
+| 2. Fichier du joueur | F3, `toml_edit` : 206 clés écrites (les 200 de `[values]`, plus `[meta]`, `[select]` et `format`) en **80,5 µs** (EIQ 1,9 ; p95 81,9), sous 1 ms. F6 à la lettre, sans la base commune : programme avec `serde_json` seul 352 320 octets, avec `serde_json` et `toml_edit` 518 000 : **+165 680 octets, 161,8 Kio, pour un budget de 150 Kio (153 600 octets)** ; en taille des sections, exacte à l'octet, +172 138 octets (168,1 Kio). La taille du fichier avance par pages de 16 Kio et l'écart au seuil (11,8 Kio) est sous une page, mais la taille des sections confirme le dépassement. Sans verdict : sur la base commune, +132 480 octets (129,4 Kio ; sections +135 005, 131,8 Kio) | **JSON pour le fichier du joueur** : F3 tient, F6 non. L'analyseur qui garde les positions, « à choisir alors » : notre lecteur (§3.11), choisi par le mainteneur (question 8, DEC-127) ; `toml_edit` hors du jeu livré (option `author-files`). La lecture à la lettre est la décision du mainteneur du 2026-11-17, DEC-126 ; la lecture sur la base commune (question 7) n'est pas retenue : DEC-127 |
 | 3. Arbre à positions contre `serde` | F1, `toml_edit` contre le témoin `toml` (lecture par `serde` dans une table, sans positions) : 100 clés 30,2 contre 29,5 µs, **dans le bruit** ; 1 000 clés 0,336 contre 0,421 ms (`toml` 1,25 fois plus lent, au-delà du bruit, seuil 10,5 µs) ; 10 000 clés 3,50 contre 5,12 ms (1,46 fois, seuil 0,21 ms) | publié : lire par l'arbre à positions **ne coûte rien**, c'est même plus rapide dès 1 000 clés ; le choix ne change pas |
 | 4. Bruit | aucune décision ne tient à un écart dans le bruit | sans emploi |
 
@@ -1927,17 +1929,18 @@ Autres chiffres publiés, qui ne tranchent rien ici (médianes ; build `base` sa
   nombre de pages), sections +169 333 (2 805 octets de moins qu'avec `simd`) ; sur la base commune
   +115 968 octets (une page de moins), sections +132 208. `simd` ne change aucune décision.
 
-**Où une règle ne s'applique pas proprement** (lectures de l'architecte, écrites, au mainteneur de
-les confirmer ; §13) :
+**Où une règle ne s'applique pas proprement** (lectures de l'architecte, écrites, confirmées par le
+mainteneur : DEC-126 et DEC-127 ; §13) :
 
 - **Règle 2, « un analyseur qui garde les positions (à choisir alors) »** : la règle ne dit pas
   lequel. Lecture : notre petit lecteur, qui donne exactement les événements de `ReflectReader` et
   n'ajoute aucune bibliothèque (§3.11) ; `serde_json` seul ne garde pas les positions (F7) et
   s'écarterait de la lettre de la règle ; une bibliothèque JSON à positions n'est pas proposée
-  tant que les licences de toute sa chaîne ne sont pas vérifiées (§11). Question 8.
+  tant que les licences de toute sa chaîne ne sont pas vérifiées (§11). Question 8 : notre lecteur, DEC-127.
 - **Règle 2, ce que compte « par rapport à `serde_json` seul »** : tranché par le mainteneur, à la
   lettre. Le chiffre sur la base commune (129,4 Kio) tiendrait le seuil ; il est publié sans
-  verdict, et le reprendre demanderait d'amender la règle. Question 7.
+  verdict, et le reprendre demanderait d'amender la règle. Question 7 : la règle s'applique, JSON
+  pour le fichier du joueur, DEC-127.
 - **Règle 1, budget de F1** lu sur la médiane, comme le banc ; le p95 tient aussi (0,340 et
   3,58 ms).
 
@@ -1950,13 +1953,15 @@ Windows (non exécutables ici).
 
 ### Réponses du mainteneur (2026-11-17) : ce qui a changé, et où
 
-Les six premières questions ci-dessous (« Questions pour le mainteneur ») sont tranchées : le conseil
-est suivi partout (DEC-108). Ces réponses ne faisaient aucune mesure ; les choix qui attendaient
+Les huit questions ci-dessous (« Questions pour le mainteneur ») sont tranchées, le conseil suivi
+partout : les six premières le 2026-11-17 (DEC-108), les questions 7 et 8 le 2026-11-18, après la
+mesure de `prep-reglages-formats` (DEC-127). Les six premières réponses ne faisaient aucune mesure ; les choix qui attendaient
 le banc préparatoire `prep-reglages-formats` sont tranchés depuis sa mesure (dernières lignes de
 la table) ; les `[à mesurer : bench/…]` attendent les bancs annoncés.
 
 | Réponse | Ce qui a changé | Sections touchées |
 |---------|-----------------|-------------------|
+| Q7 et Q8 (2026-11-18, DEC-127) : JSON pour le fichier du joueur ; un petit lecteur JSON écrit pour le moteur | conseil suivi : ce que le design appliquait « en attendant » devient le choix ; rien d'autre ne change dans le corps ; le poids et la vitesse du lecteur et de l'écrivain JSON restent à mesurer (`bench/reglages`, scénario « fichier du joueur ») | en-tête, §3.11, §11, §12 (« Résultats »), §13 (écarts, risques, questions 7 et 8), §14 (L3) |
 | Q1 : le joueur l'emporte, sauf ce qui est réservé à l'auteur | « question au mainteneur » devient « décidé » | §3.4 (conséquences), §13 (risques) |
 | Q2 : tout choix du joueur est gardé, même égal au défaut | idem | §2 (Q-16) |
 | Q3 : fichier du joueur en texte lisible | rien : c'était le conseil | — |
@@ -1971,8 +1976,8 @@ la table) ; les `[à mesurer : bench/…]` attendent les bancs annoncés.
 | `P1-lots.md` §4, points 34 et 36 | `settings/platforms/*.toml` et `scripts/reglages-demo.jsonl` de l'exemple donnés à `reglages-L6`, qui les crée ; `TrackId` (avec `TickIndex`) repris de `t3dd_base` (`core-L1`) dans l'esquisse d'API, plus déclaré ici | §4, §12, §14 (L6) |
 | `workspace.md` §15.16, demande D1 (amendement du lot LT) | le test `settings_coverage` est marqué `#[ignore = "run by the settings-coverage step"]` : seule l'étape `settings-coverage` de `tools/check.sh` le lance, par `dev.settings_coverage.check` | §12 (C-9), §14 (L4) |
 | Lecture de conformité : prise d'effet de `frame.sim.rate_hz` | `reload(resource("track_clock"))` confirmé par l'agent qui conduit le chantier ; un défaut `auto` peut lire d'autres réglages, et ceux dérivés de la cadence suivent son rechargement | §3.3 (`default`), §3.10, §13 (réponse « `frame.md` 2 ») |
-| **Décision du mainteneur sur F6** (2026-11-17, DEC-126) | la règle 2 se lit **à la lettre de la demande** : les octets ajoutés par `toml_edit` se comptent par rapport à `serde_json` seul, sans la base commune de la bibliothèque standard ; le chiffre sur la base commune est publié sans verdict ; le lire demanderait d'amender la règle 2. Écrite ici et dans la demande | §3.11, §12 (« Résultats »), §13 (question 7) ; `docs/plan/P1-bancs-preparatoires/reglages.md` |
-| **Résultats de `prep-reglages-formats`** (`bench/resultats/P1/prep-reglages-formats.json`, commit `4979a19`, Rust 1.100.0, machine pas au repos ; règles 1 à 4 appliquées) | **TOML par `toml_edit`** pour les fichiers de l'auteur (règle 1 : 0,336 ms pour 1 000 clés, une ligne changée, positions rendues) ; **JSON pour le fichier du joueur** (règle 2 : F6 +161,8 Kio au-delà de 150 Kio, F3 tient), lu par notre lecteur à positions et écrit par notre écrivain, flottants par `zmij` ; `toml_edit` hors du jeu livré, derrière l'option `author-files`, déclarée comme réglage de build `settings.author_files` ; les entrées non appliquées du fichier du joueur recopiées à l'identique ; `settings.user_file` en `settings.json` ; `--settings-file` d'après l'extension ; règle 3 publiée (l'arbre à positions est plus rapide que `toml` dès 1 000 clés) ; KDL écarté ; toutes les marques « à mesurer » de ce banc préparatoire remplacées ; deux questions au mainteneur (7 et 8) ; demande de banc mise à jour (toolchain 1.100.0, décision sur F6, renvoi aux résultats) | en-tête, §2, §3.2, §3.11, §3.12, §3.13 (`settings.author_files`), §4, §7 (D14), §8, §9 (`settings.user_file`, `settings.author_files`, codes `author_files_absent` et `file_format_unknown`), §10, §11, §12 (« Résultats », scénario « fichier du joueur », tests `player_file_*`), §13, §14 (L1, L3, L7) |
+| **Décision du mainteneur sur F6** (2026-11-17, DEC-126) | la règle 2 se lit **à la lettre de la demande** : les octets ajoutés par `toml_edit` se comptent par rapport à `serde_json` seul, sans la base commune de la bibliothèque standard ; le chiffre sur la base commune est publié sans verdict ; le lire demanderait d'amender la règle 2. Écrite ici et dans la demande | §3.11, §12 (« Résultats »), §13 (question 7, tranchée : DEC-127) ; `docs/plan/P1-bancs-preparatoires/reglages.md` |
+| **Résultats de `prep-reglages-formats`** (`bench/resultats/P1/prep-reglages-formats.json`, commit `4979a19`, Rust 1.100.0, machine pas au repos ; règles 1 à 4 appliquées) | **TOML par `toml_edit`** pour les fichiers de l'auteur (règle 1 : 0,336 ms pour 1 000 clés, une ligne changée, positions rendues) ; **JSON pour le fichier du joueur** (règle 2 : F6 +161,8 Kio au-delà de 150 Kio, F3 tient), lu par notre lecteur à positions et écrit par notre écrivain, flottants par `zmij` ; `toml_edit` hors du jeu livré, derrière l'option `author-files`, déclarée comme réglage de build `settings.author_files` ; les entrées non appliquées du fichier du joueur recopiées à l'identique ; `settings.user_file` en `settings.json` ; `--settings-file` d'après l'extension ; règle 3 publiée (l'arbre à positions est plus rapide que `toml` dès 1 000 clés) ; KDL écarté ; toutes les marques « à mesurer » de ce banc préparatoire remplacées ; deux questions au mainteneur (7 et 8), tranchées par DEC-127 ; demande de banc mise à jour (toolchain 1.100.0, décision sur F6, renvoi aux résultats) | en-tête, §2, §3.2, §3.11, §3.12, §3.13 (`settings.author_files`), §4, §7 (D14), §8, §9 (`settings.user_file`, `settings.author_files`, codes `author_files_absent` et `file_format_unknown`), §10, §11, §12 (« Résultats », scénario « fichier du joueur », tests `player_file_*`), §13, §14 (L1, L3, L7) |
 
 ### Écarts
 
@@ -1985,7 +1990,7 @@ la table) ; les `[à mesurer : bench/…]` attendent les bancs annoncés.
 | Les lectures d'état `setting.get`, `setting.source.list` et `setting.pending.list` passent par la tâche de réglages | une latence jusqu'au lot de service suivant de la piste principale, plus le lien | un état cohérent sans seconde copie ni verrou (§11) |
 | Un attribut de plus sur chaque réglage à défaut fixe (`machine = none`) | un mot par réglage | DEC-105 tenue par la compilation et par C-9 (§3.3) |
 | `xtask` prend `syn` pour le contrôle des valeurs en dur | build de l'outillage ; amendement de `workspace.md` | aucun contrôle des littéraux sans analyse du code ; les lints du compilateur stable ne le font pas |
-| Deux formats de fichier : TOML pour l'auteur, JSON pour le joueur ; un lecteur et un écrivain JSON à nous ; une option `author-files` dans `t3dd_settings` | deux syntaxes à tenir et à tester (`parse_never_panics` sur les deux) ; quelques centaines de lignes de plus dans le module `file` ; le fichier du joueur n'a pas de commentaires | règle 2 de `prep-reglages-formats` : TOML pèse 161,8 Kio dans le jeu livré, au-delà de 150 (§12) ; le sens passe toujours par le seul `ReflectReader` ; question 7 au mainteneur |
+| Deux formats de fichier : TOML pour l'auteur, JSON pour le joueur ; un lecteur et un écrivain JSON à nous ; une option `author-files` dans `t3dd_settings` | deux syntaxes à tenir et à tester (`parse_never_panics` sur les deux) ; quelques centaines de lignes de plus dans le module `file` ; le fichier du joueur n'a pas de commentaires | règle 2 de `prep-reglages-formats` : TOML pèse 161,8 Kio dans le jeu livré, au-delà de 150 (§12) ; le sens passe toujours par le seul `ReflectReader` ; décidé par le mainteneur (questions 7 et 8, DEC-127) |
 
 ### Risques
 
@@ -2007,14 +2012,16 @@ la table) ; les `[à mesurer : bench/…]` attendent les bancs annoncés.
   explicite, bornée par la profondeur du schéma, invariant `player_file_depth_within_schema`,
   §3.11). S'il pèse plus que son budget (§12), le repli est `serde_json` seul, avec des erreurs qui
   nomment le réglage sans sa ligne et une clé en double à refuser par notre lecteur de valeurs
-  (question 8, b) ; une bibliothèque JSON à positions ne serait proposée qu'après la vérification
+  (l'option b de la question 8, non retenue par DEC-127 : un repli qui demanderait de rouvrir la
+  question) ; une bibliothèque JSON à positions ne serait proposée qu'après la vérification
   des licences de toute sa chaîne (`cargo deny`, §11).
-- Si le mainteneur prend TOML pour le fichier du joueur (question 7, b), le lecteur et l'écrivain
+- Revenir à TOML pour le fichier du joueur (l'option b de la question 7, non retenue par DEC-127)
+  serait un amendement : le lecteur et l'écrivain
   JSON disparaissent, le réglage de build `settings.author_files` et l'option `author-files`
   aussi, les codes `setting.author_files_absent` et `setting.file_format_unknown` avec eux, et
   `settings.user_file` revient à `settings.toml` : seuls §3.2, §3.11, §3.12, §3.13, §4, §9 (table
   « Réglages » et codes), §10, §11, §12 (scénario « fichier du joueur », tests `player_file_*`,
-  `shipped_build_links_no_toml`), L1, L3 et L7 changent, aucun consommateur.
+  `shipped_build_links_no_toml`), L1, L3 et L7 changeraient, aucun consommateur.
 - Le contrôle des valeurs en dur peut donner des fausses alertes, et il bloque (question 5) ;
   qu'il bloque dès son entrée, sans période d'avertissement, est un choix de l'architecte,
   conforme à l'option (a) retenue : une fausse alerte arrête une fusion jusqu'à ce qu'une constante
@@ -2328,8 +2335,8 @@ l'auteur d'un jeu.
    change pas un réglage en pleine partie ; ce qui doit varier sous son contrôle est une donnée
    du jeu. Ce que le design appliquait en attendant est donc la règle (§3.10).
 
-**Après la mesure de `prep-reglages-formats`** (§12, « Résultats »). Deux questions, que ce design
-applique en attendant par la recommandation (a) ; aucune ne change un chiffre.
+**Après la mesure de `prep-reglages-formats`** (§12, « Résultats »). Deux questions, tranchées par le
+mainteneur le 2026-11-18 (DEC-127) : conseil suivi, (a) aux deux ; aucune ne change un chiffre.
 
 7. **Le fichier de réglages du joueur, dans un jeu livré : quel format ?** Mesuré : la
    bibliothèque qui lit les fichiers de l'auteur (TOML) ajouterait 161,8 Kio dans un programme
@@ -2347,6 +2354,11 @@ applique en attendant par la recommandation (a) ; aucune ne change un chiffre.
    lisible et modifiable à la main, mais sans commentaires ; les fichiers qu'il écrit lui-même ne
    changent pas. Avec (b), un seul format à connaître, même pour le joueur, et des commentaires
    possibles dans son fichier ; le jeu pèse un peu plus.
+
+   **Réponse du mainteneur (2026-11-18, DEC-127)** : conseil suivi, (a). Le fichier du joueur est en
+   JSON ; les fichiers de l'auteur restent en TOML par `toml_edit` ; le jeu livré n'embarque pas la
+   bibliothèque TOML (`settings.author_files` éteint). Ce que le jeu y gagne, lecteur JSON compris,
+   reste à mesurer (`bench/reglages`, scénario « fichier du joueur », §12).
 8. **Si le fichier du joueur est en JSON : qui le lit ?** La règle demande un lecteur qui sache dire
    à quelle ligne est une erreur.
    (a) **recommandé** — un petit lecteur écrit pour le moteur : il donne la ligne et la colonne de
@@ -2362,6 +2374,12 @@ applique en attendant par la recommandation (a) ; aucune ne change un chiffre.
    réglage fautif, sans la ligne, et une ligne recopiée deux fois par erreur passe sans message.
    Une bibliothèque existante qui donne aussi les lignes n'est pas proposée ici : la licence de
    tous les paquets qu'elle tire n'a pas encore pu être vérifiée (§11).
+
+   **Réponse du mainteneur (2026-11-18, DEC-127)** : conseil suivi, (a). Le fichier du joueur est lu
+   par un petit lecteur JSON écrit pour le moteur (§3.11) : ligne et colonne de chaque faute, toutes
+   signalées d'un coup, réglage écrit deux fois refusé, aucune bibliothèque de plus. Son poids et sa
+   vitesse restent à mesurer (`bench/reglages`, scénario « fichier du joueur » : au plus 150 Kio
+   ajoutés, écriture de 200 clés en 1 ms au plus, lecture publiée, §12).
 
 ### Ce qui n'a pas pu être vérifié
 
@@ -2413,7 +2431,7 @@ L2 (tableau ci-dessous). Le manifeste de `t3dd_settings_macros` est à L2.
 |-----|---------|-------------------|-----------|----------------|
 | L1 | `t3dd_settings` : déclarations, valeurs, sources (dont l'adresse `nom@piste`), profils et sélecteurs, faits, défauts dérivés et leur recalcul, limites, résolution globale et par piste, provenance, validation, réponses d'écriture, versions et tampons par piste, `SettingsPublisher`, gel ; table des machines synthétiques | `crates/t3dd_settings/**` sauf `src/file/**`, `src/commands/**`, `tests/files_*` et `tests/commands_*` ; **le manifeste `crates/t3dd_settings/Cargo.toml`**, où L1 déclare toutes les dépendances de la crate, celles dont L3 et L4 se servent comprises : `toml_edit` (par `workspace = true`, **optionnelle**, tirée par l'option `author-files`, que L1 déclare et met dans les options par défaut, avec le réglage de build `settings.author_files` qui la décrit ; §3.11, §3.13), `zmij` (par `workspace = true`), `t3dd_base`, `t3dd_collections`, `t3dd_journal`, `t3dd_reflect`, `t3dd_command` (les crates du squelette existent depuis P0, une dépendance vers une crate pas encore écrite compile donc, **sauf les six crates neuves de P1, attendues par leur lot** : ici `t3dd_collections` par `core-L4` et `t3dd_journal` par `core-L5`). Il ne nomme **pas** `t3dd_settings_macros`, qui naît à L2 : c'est L2 qui ajoute cette seule ligne au manifeste, avec la réexportation des dérivations dans `src/lib.rs` (une ligne), exception écrite à « L1 seul propriétaire du manifeste et de `lib.rs` » (même design, lots successifs, jamais en même temps) ; ainsi une crate qui déclare des réglages ne nomme que `t3dd_settings` | les six autres designs validés ; `core-L1`, `core-L4`, `core-L5` (`t3dd_journal`) ; `ecs-L1` ; `core-L0b` (clés `toml_edit`, `zmij`) | tests de résolution, de provenance, de profils et de limites ; `same_inputs_same_result` ; `resolves_on_synthetic_machines` ; `settings_task_allocates_nothing_in_steady_state` avec des pistes factices |
 | L2 | `t3dd_settings_macros` : `Settings`, `SettingChoice`, réglages à clé, défauts dérivés, `machine`, `scope`, `simulation`, diagnostics | `crates/t3dd_settings_macros/**`, manifeste compris ; et, par exception écrite (ligne L1), la seule ligne `t3dd_settings_macros` du manifeste de `t3dd_settings` et la ligne de réexportation de `crates/t3dd_settings/src/lib.rs` | L1 (interface publiée, DEC-082) ; `ecs-L2` (`t3dd_reflect_macros`) ; `core-L0` (ligne de `tools/crates.tsv`) ; `core-L0b` (clés `syn`, `quote`, `proc-macro2`) | tests de compilation réussie et refusée (dont un défaut fixe sans `machine = none`, une source scène sans `scope = track`, un type à mutabilité intérieure) ; `default_exists_once` |
-| L3 | fichiers : syntaxe par `toml_edit` (fichiers de l'auteur, derrière l'option `author-files`) et par notre lecteur JSON (fichier du joueur), sens par le lecteur de valeurs de la réflexion, écriture (notre écrivain JSON, flottants par `zmij`), édition qui garde la forme, fichier utilisateur, migration, ligne de commande (`--set`, `nom@piste`, `--fact`, `--settings-file` d'après l'extension), table du jeu livré (forme d'échange) | `crates/t3dd_settings/src/file/**`, `crates/t3dd_settings/tests/files_*` | L1 ; `ecs-L1` (lecteur de valeurs de `t3dd_reflect`) ; le banc préparatoire `prep-reglages-formats` est mesuré et ses règles appliquées (§12) ; réponses aux questions 7 et 8 (§13) | `parse_never_panics` (TOML et JSON), `reader_error_has_line_and_column`, `edit_keeps_comments_and_order`, `unknown_name_in_file_reported_with_line`, `user_file_migration_reports_kept_renamed_dropped`, `player_file_error_has_line_and_column`, `player_file_duplicate_key_refused`, `player_file_keeps_unapplied_entries`, `player_file_depth_within_schema`, `player_file_unknown_extension_refused`, `shipped_build_links_no_toml` |
+| L3 | fichiers : syntaxe par `toml_edit` (fichiers de l'auteur, derrière l'option `author-files`) et par notre lecteur JSON (fichier du joueur), sens par le lecteur de valeurs de la réflexion, écriture (notre écrivain JSON, flottants par `zmij`), édition qui garde la forme, fichier utilisateur, migration, ligne de commande (`--set`, `nom@piste`, `--fact`, `--settings-file` d'après l'extension), table du jeu livré (forme d'échange) | `crates/t3dd_settings/src/file/**`, `crates/t3dd_settings/tests/files_*` | L1 ; `ecs-L1` (lecteur de valeurs de `t3dd_reflect`) ; le banc préparatoire `prep-reglages-formats` est mesuré et ses règles appliquées (§12) ; réponses aux questions 7 et 8 : DEC-127 (§13) | `parse_never_panics` (TOML et JSON), `reader_error_has_line_and_column`, `edit_keeps_comments_and_order`, `unknown_name_in_file_reported_with_line`, `user_file_migration_reports_kept_renamed_dropped`, `player_file_error_has_line_and_column`, `player_file_duplicate_key_refused`, `player_file_keeps_unapplied_entries`, `player_file_depth_within_schema`, `player_file_unknown_extension_refused`, `shipped_build_links_no_toml` |
 | L4 | commandes `setting.*` (`scope = global`), `setting.machine.check`, sujets, codes, schéma, test `settings_coverage`, marqué `#[ignore = "run by the settings-coverage step"]` (l'étape `settings-coverage` de `tools/check.sh` le lance par `dev.settings_coverage.check` ; il ne tourne pas une seconde fois avec l'étape `test`, `workspace.md` §15.16, D1), page de manuel générée `docs/manual/settings.md` | `crates/t3dd_settings/src/commands/**`, `crates/t3dd_settings/tests/commands_*`, `docs/manual/settings.md` | L1, L2 ; `commandes-L1`, `commandes-L2` (avec la phase « service ») | C-9 sur les déclarations présentes (celles de `t3dd_settings` et des crates déjà fusionnées ; C-9 sur `p1-simulation` est à L6) ; `schema_matches_validation` ; `system_cannot_send_setting_command`, `untyped_setting_command_from_system_refused` |
 | L5 | **pas un lot de ce design : une demande au lot d'outillage LT de `core.md`** (`ee9006c` §14), seul propriétaire de `xtask/**` et de `tools/check.sh`, qui l'a inscrite : `dev.hardcoded.check` (contrôle des valeurs en dur, §3.15, déclarée avec la macro des commandes), et les étapes `hardcoded` et `settings-coverage` de `tools/check.sh` | aucun fichier : ce design n'écrit ni dans `xtask/**` ni dans `tools/check.sh` ; il fournit la spécification du contrôle (§3.15) et les échantillons positifs et négatifs à tester | L4 (pour `settings-coverage`) ; amendement validé de `workspace.md` | ceux que LT tient pour cette demande : l'étape `hardcoded` **bloquante** (DEC-108, question 5), dès son entrée (choix de l'architecte, conforme à l'option (a)) : un littéral refusé fait échouer `tools/check.sh` et la CI ; taux de fausses alertes publié sur le code de P1 ; échantillons positifs et négatifs testés ; les deux étapes présentes dans `tools/check.sh --help` et dans la CI |
 | L6 | intégration sur l'exemple : les réglages de projet de `p1-simulation`, dont ceux que `frame-L7` demande (`frame.output.rate_hz` à 120, et les autres réglages du projet que nomme `frame.md`) ; le test d'intégration de bout en bout ; C-9 sur `p1-simulation`. Le branchement du registre dans la façade, le module et la frame n'est **pas** à ce lot : il est demandé aux lots qui possèdent ces fichiers (ci-dessous) | `examples/p1-simulation/settings/project.toml` (créé vide par `core-L7`, propriétaire de l'exemple, puis à ce lot seul) ; `examples/p1-simulation/settings/platforms/*.toml`, `examples/p1-simulation/scripts/reglages-demo.jsonl` (le script de démonstration, §12) et `examples/p1-simulation/tests/settings_integration.rs`, créés par ce lot, aucun autre lot n'y écrit ; aucun fichier de `t3dd_engine`, `t3dd_module` ni `t3dd_frame` | L1 à L4 ; `ecs-L8`, `core-L7`, `frame-L7` | C-9 sur `p1-simulation` ; dans `settings_integration.rs` : `declared_default_is_running_value`, `tracks_apply_version_concurrently`, `version_applied_at_recorded_tick_on_replay`, `render_slot_keeps_its_settings`, `no_work_when_nothing_changes` |
