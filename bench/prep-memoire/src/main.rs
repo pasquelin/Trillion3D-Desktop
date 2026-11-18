@@ -854,27 +854,35 @@ const FIXED_BY_THE_COMPLEMENTS: [&str; 3] = [
     "T3DD_PREP_MEMOIRE_A5_MODES",
 ];
 
-/// The settings of `bench/shared` that let a measure run on a busy machine (DEC-103): a
-/// compiler allowed to run, and no wait for a quiet machine.
-const ALLOW_COMPILERS_VARIABLE: &str = "T3DD_BENCH_ALLOW_COMPILERS";
-const WAIT_LIMIT_VARIABLE: &str = "T3DD_BENCH_WAIT_LIMIT_SECONDS";
+/// The settings of `bench/shared` that set the wait for a machine at rest or its check
+/// (`Settings::read` in `bench/shared/src/lib.rs`, which does not export their names; a test
+/// reads that file): the load under which a run starts, the longest wait and the pause between
+/// two looks, the compilers allowed or watched, the programs that stop a run, and the thermal
+/// pressure allowed. The two others stay free: the pause after the build, and how many programs
+/// the conditions list (the test that reads that file names them).
+const REST_CHECK_SETTINGS: [&str; 7] = [
+    "T3DD_BENCH_LOAD_LIMIT_PERCENT",
+    "T3DD_BENCH_WAIT_LIMIT_SECONDS",
+    "T3DD_BENCH_POLL_SECONDS",
+    "T3DD_BENCH_ALLOW_COMPILERS",
+    "T3DD_BENCH_COMPILERS",
+    "T3DD_BENCH_TOOLS",
+    "T3DD_BENCH_THERMAL_PRESSURE_LIMIT",
+];
 
 /// The complements are read only on a machine at rest (their rules say so, `read_only_if`): a
-/// measure of them (not a trial, [`read_params`] asks) refuses the settings that let it run on a
-/// busy machine. The first measure is not concerned.
+/// measure of them (not a trial, [`read_params`] asks) runs with the wait for a machine at rest
+/// and its check at their defaults, so it refuses each of [`REST_CHECK_SETTINGS`] once set,
+/// whatever its value. The first measure is not concerned.
 fn refuse_a_busy_machine(
     lookup: &dyn Fn(&str) -> Result<Option<String>, Stop>,
 ) -> Result<(), Stop> {
-    let allows_compilers = lookup(ALLOW_COMPILERS_VARIABLE)?.as_deref() == Some("1");
-    let waits_not = lookup(WAIT_LIMIT_VARIABLE)?.is_some_and(|t| t.parse::<u64>() == Ok(0));
-    for (busy, name, value) in [
-        (allows_compilers, ALLOW_COMPILERS_VARIABLE, 1),
-        (waits_not, WAIT_LIMIT_VARIABLE, 0),
-    ] {
-        if busy {
+    for name in REST_CHECK_SETTINGS {
+        if let Some(value) = lookup(name)? {
             return Err(Stop::Usage(format!(
-                "{name}={value}: a measure of the complements runs only on a machine at rest, \
-                 which their rules ask for; leave it out, or try them with --trial"
+                "{name}={value}: a measure of the complements runs with the check of a machine \
+                 at rest at its defaults, since their rules are read only at rest; leave it \
+                 unset, or try them with --trial"
             )));
         }
     }
@@ -3766,13 +3774,24 @@ mod tests {
         assert!(read_params(&lookup(&[("T3DD_PREP_MEMOIRE_COMPLEMENTS", "q-a4")]), false).is_err());
         // A measure of the complements runs only on a machine at rest; a trial, or the first
         // measure, may run on a busy one.
-        for busy in [(ALLOW_COMPILERS_VARIABLE, "1"), (WAIT_LIMIT_VARIABLE, "0")] {
-            assert!(complements(&[busy], false).is_err(), "{busy:?}");
-            assert!(complements(&[busy], true).is_ok(), "{busy:?}");
-            assert!(read_params(&lookup(&[busy]), false).is_ok(), "{busy:?}");
+        // Each setting of the check of a machine at rest is refused once set, whatever its
+        // value (here the default of `bench/shared`, or one that lets a busy machine pass),
+        // and the message names the value set.
+        for name in REST_CHECK_SETTINGS {
+            for value in ["0", "5000", "rustc"] {
+                let busy = (name, value);
+                let refused = complements(&[busy], false);
+                assert!(
+                    matches!(&refused, Err(Stop::Usage(m)) if m.starts_with(&format!("{name}={value}:"))),
+                    "{busy:?}"
+                );
+                assert!(complements(&[busy], true).is_ok(), "{busy:?}");
+                assert!(read_params(&lookup(&[busy]), false).is_ok(), "{busy:?}");
+            }
         }
-        assert!(complements(&[(ALLOW_COMPILERS_VARIABLE, "0")], false).is_ok());
-        assert!(complements(&[(WAIT_LIMIT_VARIABLE, "600")], false).is_ok());
+        for name in FREE_SHARED_SETTINGS {
+            assert!(complements(&[(name, "0")], false).is_ok(), "{name}");
+        }
         // A trial may leave out what the rules read (they then say « not applied »), not the
         // nudge.
         assert!(complements(&[("T3DD_PREP_MEMOIRE_A_THREADS", "1")], true).is_ok());
@@ -4017,6 +4036,35 @@ mod tests {
         ] {
             assert!(loads.contains(&written), "{written}");
         }
+    }
+
+    /// The other settings of `bench/shared`, left free with the complements: the pause after the
+    /// build loads nothing, and the load is checked after it all the same; how many programs the
+    /// conditions list changes no check.
+    const FREE_SHARED_SETTINGS: [&str; 2] =
+        ["T3DD_BENCH_COOLDOWN_SECONDS", "T3DD_BENCH_LISTED_PROCESSES"];
+
+    #[test]
+    fn the_settings_of_the_rest_check_follow_the_shared_side() {
+        let shared = include_str!("../../shared/src/lib.rs");
+        // Every setting `Settings::read` reads, and no other, is refused or left free.
+        let read = shared
+            .split_once("fn read(lookup: Lookup) -> Result<Self, Stop> {")
+            .and_then(|(_, rest)| rest.split_once("fn to_json"))
+            .map_or("", |(body, _)| body);
+        let mut theirs: Vec<&str> = read
+            .split('"')
+            .filter(|w| w.starts_with("T3DD_BENCH_") && !w.contains(' '))
+            .collect();
+        theirs.sort_unstable();
+        theirs.dedup();
+        let mut ours: Vec<&str> = REST_CHECK_SETTINGS
+            .iter()
+            .chain(&FREE_SHARED_SETTINGS)
+            .copied()
+            .collect();
+        ours.sort_unstable();
+        assert_eq!(theirs, ours);
     }
 
     #[test]
