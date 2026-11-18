@@ -12,7 +12,10 @@
 //! writers, it counts from the end of the warm-up: its count and its time start again once
 //! every writer has ended its warm-up.
 //!
-//! A sample is one window: the median of its packets, per write. The cost of a clock pair is
+//! A sample is one window: the median of its packets, per write (`write_ns`), and the median of
+//! its packets in which no write was lost, per write (`accepted_write_ns`, the cost of a write
+//! that is made, which Q-G1 reads: a refusal of a full ring costs less than a write, and the
+//! share of refusals would otherwise weigh on the comparison). The cost of a clock pair is
 //! measured apart (`clock_pair`), to be read beside the writes timed alone.
 
 use crate::Timing;
@@ -32,6 +35,10 @@ use std::time::{Duration, Instant};
 struct Entry([u64; 16]);
 
 const CANDIDATES: [&str; 2] = ["rtrb-ring-per-writer", "crossbeam-shared-queue"];
+
+/// The metric Q-G1 compares: per write, the median of the packets of a window in which every
+/// write was made (the command's pairing reads this name).
+const ACCEPTED_WRITE: &str = "accepted_write_ns";
 
 #[derive(Clone, Copy)]
 struct Window {
@@ -95,6 +102,8 @@ pub fn cases<'a>(p: &Params, t: &'a Timing) -> Result<Vec<(Record, Job<'a>)>, St
 struct Written {
     /// Durations of the packets timed together.
     packets: Histogram,
+    /// Durations of the packets timed together in which no write was lost.
+    lossless: Histogram,
     /// Writes timed alone, accepted or lost.
     accepted: Histogram,
     lost_writes: Histogram,
@@ -113,16 +122,20 @@ struct Outcome {
 impl Outcome {
     fn write(self, record: &mut Record, window: Window, step: f64) {
         let w = &self.written;
-        let per_write = w
-            .packets
-            .quantile(0.5)
-            .map_or(f64::NAN, |ns| ns / window.packet as f64);
-        record.samples("write_ns", "ns", &[per_write]);
-        record.resolution("write_ns", step / window.packet as f64);
-        record.histogram("accepted_write_ns", &w.accepted);
-        record.resolution("accepted_write_ns", step);
-        record.histogram("lost_write_ns", &w.lost_writes);
-        record.resolution("lost_write_ns", step);
+        // NaN when the window holds no such packet: a failed reading, never a zero.
+        let per_write = |packets: &Histogram| {
+            packets
+                .quantile(0.5)
+                .map_or(f64::NAN, |ns| ns / window.packet as f64)
+        };
+        for (name, packets) in [("write_ns", &w.packets), (ACCEPTED_WRITE, &w.lossless)] {
+            record.samples(name, "ns", &[per_write(packets)]);
+            record.resolution(name, step / window.packet as f64);
+        }
+        record.histogram("accepted_single_write_ns", &w.accepted);
+        record.resolution("accepted_single_write_ns", step);
+        record.histogram("lost_single_write_ns", &w.lost_writes);
+        record.resolution("lost_single_write_ns", step);
         record.samples(
             "lost_share",
             "share",
@@ -190,7 +203,11 @@ fn write_for(
                 dropped += u64::from(push(entry(seq)));
                 seq += 1;
             }
-            w.packets.add(whole_nanos(start.elapsed()));
+            let took = whole_nanos(start.elapsed());
+            w.packets.add(took);
+            if dropped == 0 {
+                w.lossless.add(took);
+            }
             w.lost += dropped;
         }
         w.pushes += window.packet as u64;
@@ -359,6 +376,7 @@ fn gather(results: Vec<Side>) -> Outcome {
             Side::Writer(w) => {
                 let all = &mut outcome.written;
                 all.packets.merge(&w.packets);
+                all.lossless.merge(&w.lossless);
                 all.accepted.merge(&w.accepted);
                 all.lost_writes.merge(&w.lost_writes);
                 all.pushes += w.pushes;
@@ -400,6 +418,48 @@ mod tests {
         let line = |a: &AtomicUsize| std::ptr::from_ref(a).addr() / LINE_BYTES;
         assert_ne!(line(&progress.done), line(&progress.warmed));
         assert_eq!(size_of::<OwnLine<AtomicUsize>>(), LINE_BYTES);
+    }
+
+    #[test]
+    fn the_accepted_writes_are_timed_by_the_packets_that_lost_none() {
+        // Every other packet entirely lost; no packet timed write by write in the window.
+        let w = Window {
+            single_every: usize::MAX,
+            ..window()
+        };
+        let mut calls = 0usize;
+        let written = write_for(w, 0, &AtomicUsize::new(0), |_| {
+            calls += 1;
+            ((calls - 1) / w.packet) % 2 == 1
+        });
+        let (all, lossless) = (written.packets.total(), written.lossless.total());
+        assert!(lossless > 0 && lossless < all, "{lossless} of {all}");
+        assert!(
+            lossless.abs_diff(all - lossless) <= 1,
+            "{lossless} of {all}"
+        );
+        // The window's sample of Q-G1, beside every packet's and the single writes'.
+        let mut record = Record::new("G", "x", json!({}));
+        Outcome {
+            written,
+            read: 1,
+            read_time: Duration::from_millis(1),
+        }
+        .write(&mut record, w, 41.0);
+        let metrics = &record.to_json()["metrics"];
+        assert!(
+            metrics[ACCEPTED_WRITE]["samples"][0]
+                .as_f64()
+                .is_some_and(f64::is_finite)
+        );
+        assert_eq!(metrics[ACCEPTED_WRITE]["resolution"], json!(41.0 / 4.0));
+        for name in [
+            "write_ns",
+            "accepted_single_write_ns",
+            "lost_single_write_ns",
+        ] {
+            assert!(metrics.get(name).is_some(), "{name}");
+        }
     }
 
     #[test]

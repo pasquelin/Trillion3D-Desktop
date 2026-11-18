@@ -330,12 +330,22 @@ l'horloge par paquet. **Un échantillon est une fenêtre** : la médiane de ses 
 1,6 % ; une case exacte se lit à sa valeur, une case plus large en son milieu), divisée par
 le paquet ; 21 fenêtres par cas sur tous les
 lancements, comme `T3DD_PREP_MEMOIRE_SAMPLES`. La règle de bruit porte sur ces
-échantillons. Pour le 99e centile d'une écriture, un paquet sur
-`T3DD_PREP_MEMOIRE_G_SINGLE_EVERY` (16) est chronométré écriture par écriture, à part pour
-les écritures acceptées (`accepted_write_ns`) et perdues (`lost_write_ns`) : sous deux pas de
+échantillons. Chaque fenêtre en donne deux : `write_ns`, la médiane de tous ses paquets, et
+**`accepted_write_ns`, la médiane de ses seuls paquets sans perte** (aucune écriture refusée par
+un anneau plein, aucun écrasement dans la file pleine), divisée de même : le coût d'une écriture
+faite. **C'est elle que lit la règle de Q-G1** (constat ME-5 de l'audit du 2026-11-18) : un refus
+d'un anneau plein coûte moins qu'une écriture, et `write_ns`, qui les mêle, aurait comparé une
+part de refus à une part d'écrasements plutôt que le coût d'une écriture (à 12 écrivains, la
+première mesure perdait 53 % des écritures de l'anneau). `write_ns` reste publié et comparé pour
+information (question « Q-G1 (information: every packet, lost writes included) »). Le tri se fait
+hors du chronomètre, après le paquet, de même pour les deux formes ; une fenêtre sans paquet sans
+perte donne un relevé échoué (`null`), jamais un zéro. Pour le 99e centile d'une écriture, un
+paquet sur `T3DD_PREP_MEMOIRE_G_SINGLE_EVERY` (16) est chronométré écriture par écriture, à part
+pour les écritures acceptées (`accepted_single_write_ns`) et perdues (`lost_single_write_ns`,
+appelées `accepted_write_ns` et `lost_write_ns` dans la première mesure) : sous deux pas de
 l'horloge, c'est le plancher de l'horloge qui se lit ; le coût de deux lectures de l'horloge
-est mesuré à part (`G-clock`), pour être lu en regard. Mesures : ns par écriture, part
-perdue, débit du lecteur.
+est mesuré à part (`G-clock`), pour être lu en regard. Mesures : ns par écriture faite, ns par
+écriture de tout paquet, part perdue, débit du lecteur.
 
 À 12 écrivains, le lecteur fait un treizième thread sur une machine à 12 cœurs (imposé par
 la demande) : les pertes et la queue des temps comptent aussi les préemptions de ces
@@ -851,8 +861,9 @@ repos »), car leurs règles ne se lisent que sur une machine au repos.
 | `backward_readings`, `ns_per_call_all_threads` | nombre, ns | D1, monotonie, un par processus : lectures inférieures à la précédente du même thread ; durée × threads ÷ appels |
 | `us_per_read`, `allocations_per_read`, `bytes_per_read` | µs, nombre, octets | D2 |
 | `exact` | 0 ou 1 | E : le compteur avance de ce que sa bibliothèque documente (voir partie E) |
-| `write_ns` | ns | G, un échantillon par fenêtre : médiane des paquets de la fenêtre ÷ écritures d'un paquet |
-| `accepted_write_ns`, `lost_write_ns` | ns | G : histogrammes des écritures chronométrées seules (un paquet sur `G_SINGLE_EVERY`), acceptées ou perdues ; 99e centile |
+| `accepted_write_ns` | ns | G, un échantillon par fenêtre : médiane des paquets de la fenêtre où aucune écriture n'est perdue ÷ écritures d'un paquet ; ce que lit Q-G1 (dans la première mesure, ce nom était celui de l'histogramme des écritures acceptées chronométrées seules) |
+| `write_ns` | ns | G, un échantillon par fenêtre : médiane de tous les paquets de la fenêtre ÷ écritures d'un paquet, pour information |
+| `accepted_single_write_ns`, `lost_single_write_ns` | ns | G : histogrammes des écritures chronométrées seules (un paquet sur `G_SINGLE_EVERY`), acceptées ou perdues ; 99e centile |
 | `lost_share`, `reader_records_per_s` | part, enregistrements/s | G, par fenêtre : perdus ÷ écrits ; lus ÷ durée du lecteur |
 | `clock_pair_ns` | ns | G : deux lectures de l'horloge l'une après l'autre |
 | `comparisons[].ratio_b_over_a`, `verdict` | — | rapport des médianes (`null` si la médiane de `a` est sous sa résolution, avec la raison) ; `a faster`, `b faster`, `in the noise` selon la règle de bruit, ou `below the clock step` |
@@ -879,7 +890,7 @@ Recopiées de la demande ; le banc donne les chiffres, le design applique la rè
 | Q-E1 : quel compteur pour tout le processus ? | `readings` E (`exact`, seul) ; « Q-E1 » (surcoût) | celle qui compte juste ; à exactitude égale, celle qui enveloppe mimalloc |
 | Q-E2 : `allocation-counter` par thread | `readings` E (`exact`, parmi 7 threads) ; « Q-E2 » | il sert les tests par thread s'il compte juste ; son coût est publié, sans seuil |
 | Q-F1 : quel hachage par défaut ? | « Q-F1 » | le plus rapide hors du bruit sur la recherche ; à égalité, `foldhash` |
-| Q-G1 : anneau par thread ou file partagée ? | « Q-G1 » (`write_ns`, un échantillon par fenêtre) ; `readings` G (99e centile d'une écriture seule, acceptée ou perdue ; pertes ; lecteur) | l'anneau par thread, sauf si la file partagée est **à 10 % près** par écriture à 8 et à 12 écrivains. (DEC-130 : sauf si la file partagée est plus rapide au-delà du bruit ; mesuré dans le bruit, l'anneau reste et `bench/journal` remesure) |
+| Q-G1 : anneau par thread ou file partagée ? | « Q-G1 » (`accepted_write_ns`, un échantillon par fenêtre : le coût d'une écriture faite) ; pour information, `write_ns` (tous les paquets) ; `readings` G (99e centile d'une écriture seule, acceptée ou perdue ; pertes ; lecteur) | l'anneau par thread, sauf si la file partagée est **à 10 % près** par écriture à 8 et à 12 écrivains. (DEC-130 : sauf si la file partagée est plus rapide au-delà du bruit ; mesuré dans le bruit, l'anneau reste et `bench/journal` remesure) |
 
 **Q-A4 : la règle de la demande, appliquée par le banc.** Sur macOS, mimalloc rendrait la
 mémoire en « réutilisable » (`MADV_FREE_REUSABLE`) : l'empreinte baisserait, la mémoire
@@ -1106,7 +1117,8 @@ Estimée sur la construction du banc et l'essai à blanc, **pas mesurée** ; les
 - **Les corrections de l'audit du 2026-11-18** ne changent pas ces estimations : l'alignement de
   G et de B (ME-1, ME-2) ne change ni le nombre de cas ni leur durée, bornée par les réglages
   (fenêtres, frames), et ajoute une lecture `sysctl` par lancement ; A5 (ME-3) alloue ce qu'il
-  allouait déjà ; la lecture de A6 (ME-4) ne change que la fiche.
+  allouait déjà ; la lecture de A6 (ME-4) ne change que la fiche ; G (ME-5) trie ses paquets
+  sans ajouter de chronométrage.
 
 **Les deux compléments**, estimés de même, **pas mesurés** (aucun chiffre d'essai n'entre
 ici) :

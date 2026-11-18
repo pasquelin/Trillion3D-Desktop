@@ -2497,9 +2497,19 @@ const PAIRINGS: &[Pairing] = &[
         F_OPS,
         &[],
     ),
-    // Q-G1: the shared queue against one ring per writer.
+    // Q-G1: the shared queue against one ring per writer, per write made (the packets of a
+    // window that lost no write: a refusal of a full ring costs less than a write)...
     pairing(
-        "Q-G1",
+        Q_G1,
+        "G",
+        ("mimalloc3", "crossbeam-shared-queue"),
+        ("mimalloc3", "rtrb-ring-per-writer"),
+        &[Q_G1_METRIC],
+        &[],
+    ),
+    // ...and, for information, per write of every packet, refusals and overwrites included.
+    pairing(
+        "Q-G1 (information: every packet, lost writes included)",
         "G",
         ("mimalloc3", "crossbeam-shared-queue"),
         ("mimalloc3", "rtrb-ring-per-writer"),
@@ -2507,6 +2517,11 @@ const PAIRINGS: &[Pairing] = &[
         &[],
     ),
 ];
+
+/// Q-G1, and the metric its rule reads: per write made, never a refused one (`kernels/src/
+/// part_g.rs`, `ACCEPTED_WRITE`).
+const Q_G1: &str = "Q-G1";
+const Q_G1_METRIC: &str = "accepted_write_ns";
 
 /// The question of complement 1's comparisons, and of complement 2's on A3 and A4.
 const Q_A2_COMPLEMENT: &str = "Q-A2 (complement 1)";
@@ -2648,8 +2663,8 @@ const READINGS: &[Reading] = &[
         "Q-G1: one write timed alone (99th centile; under two steps of the clock is its floor), records lost, reader throughput",
         "G",
         &[
-            "accepted_write_ns",
-            "lost_write_ns",
+            "accepted_single_write_ns",
+            "lost_single_write_ns",
             "lost_share",
             "reader_records_per_s",
         ],
@@ -3731,6 +3746,22 @@ mod tests {
         for name in COMPLEMENTS.iter().chain(&ALL_A5_MODES) {
             assert!(sheet.contains(&format!("`{name}`")), "{name}");
         }
+    }
+
+    #[test]
+    fn the_rule_of_q_g1_reads_the_writes_made() {
+        // Its one pairing reads the cost of a write made, which the loads write under that name
+        // (ME-5 of the audit); every packet's cost is compared under another question.
+        let q_g1: Vec<&Pairing> = PAIRINGS.iter().filter(|p| p.question == Q_G1).collect();
+        assert_eq!(q_g1.len(), 1);
+        assert_eq!(q_g1[0].metrics, [Q_G1_METRIC]);
+        let loads = include_str!("../kernels/src/part_g.rs");
+        assert!(loads.contains(&format!("const ACCEPTED_WRITE: &str = \"{Q_G1_METRIC}\";")));
+        assert!(
+            PAIRINGS
+                .iter()
+                .any(|p| p.part == "G" && p.question != Q_G1 && p.metrics == ["write_ns"])
+        );
     }
 
     #[test]
