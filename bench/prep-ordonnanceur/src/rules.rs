@@ -96,15 +96,12 @@ fn noise_bar(iqr_a: f64, iqr_b: f64) -> f64 {
 /// rule publishes (`iqrs`: the two ranges by name; the bar; the gap), from one computation.
 fn noise_read(a: (f64, f64), b: (f64, f64), names: [&str; 2], iqrs: &str) -> (bool, Value) {
     let (gap, bar) = ((a.0 - b.0).abs(), noise_bar(a.1, b.1));
-    let ranges: Map<String, Value> = [(names[0], a.1), (names[1], b.1)]
-        .into_iter()
-        .map(|(name, iqr)| (name.to_owned(), json!(iqr)))
-        .collect();
-    let mut block = Map::new();
-    block.insert(iqrs.to_owned(), Value::Object(ranges));
-    block.insert("twice_the_larger_iqr".to_owned(), json!(bar));
-    block.insert("gap".to_owned(), json!(gap));
-    (gap > bar, Value::Object(block))
+    let block = json!({
+        iqrs: { names[0]: a.1, names[1]: b.1 },
+        "twice_the_larger_iqr": bar,
+        "gap": gap,
+    });
+    (gap > bar, block)
 }
 
 /// Whether `a` and `b` are apart by more than the noise of their series ([`noise_bar`]).
