@@ -144,8 +144,9 @@ fait la somme de contrôle, appelé par `&mut dyn`. Il publie l'écart avec la l
    la meilleure lecture TOML **et** que la lecture TOML dépasse 3 s pour 10⁶ objets sur
    8 threads (Q-SC2) : le design serait alors amendé. Sinon TOML est gardé (commentaires,
    même famille que les réglages, critère « capable » de DEC-102).
-3. **Taille de tranche** : la plus petite valeur de `chunk` dont l'accélération à 8 threads
-   est à moins de 10 % de la meilleure (Q-SC2) ; à défaut d'écart lisible, 1 Mio.
+3. **Taille de tranche** : la valeur de `chunk` dont l'accélération à 8 threads n'est battue par
+   aucune autre au-delà du bruit (Q-SC2, lue avec DEC-130 : plus de seuil de 10 %) ; si plusieurs
+   sont dans le bruit l'une de l'autre, le repli, 1 Mio.
 4. **Formateur des nombres** : `zmij` si Q-SC4 le donne plus rapide que la bibliothèque
    standard au-delà du bruit et que l'exactitude est totale ; sinon la bibliothèque
    standard. `ryu` n'est retenu que s'il bat les deux. Une valeur qui ne se relit pas au bit

@@ -9,6 +9,11 @@ encore le 2026-11-17 sur les écarts signalés par l'auteur du banc (étalonnage
 de réveils de B, référence de B4, règle de C, un JSON par commande). Statut du design :
 SOUMIS. Chaque règle de décision ci-dessous est reprise en une phrase dans le
 design (§12, tableau « Bancs préparatoires demandés »).
+**Lecture selon DEC-130 (2026-11-18).** Entre deux options mesurées, aucun seuil relatif : celle qui gagne
+au-delà du bruit de DEC-103 l'emporte, quelle que soit la taille du gain ; dans le bruit, le repli
+s'applique. Les règles relatives de cette page (Q-S1, Q-S2, Q-S4, Q-S5) sont réécrites ainsi ; le banc
+publie cette lecture à côté de chaque règle écrite (champ `dec_130` de son résultat), et **c'est elle qui
+décide**. Les budgets absolus ne changent pas (5 µs, 50 µs, 20 µs, 90 %, 1 ms, ± 30 % de B4).
 Règle : `docs/regles/03-techniques-de-pointe.md`, « Mesurer avant la porte ». Ce banc ne
 porte que sur des **bibliothèques tierces** et des **appels de la plateforme passés par
 elles** : il ne contient aucune logique du moteur (ni graphe de frame, ni file de
@@ -149,12 +154,12 @@ Pour chaque thread, la classe relue par `objc2-foundation` au début et à la fi
 **Règle de décision.**
 - Classe des workers de frame : la classe interactive (0), sauf si le tourniquet 47 donne
   **à la fois** une part sur cœur performance au moins égale à N = 8 **et** une vitesse
-  p10 par thread meilleure d'au moins 10 % hors du bruit ; même alors, la classe du système
+  p10 par thread meilleure au-delà du bruit, quel que soit le gain (DEC-130) ; même alors, la classe du système
   reste le défaut (réponse du mainteneur à la question 2, DEC-108) : le tourniquet reste un
   réglage de `tasks.frame_class`, et son chiffre est publié.
 - Classe des workers de service : `utilitaire` si, dans le mélange « moteur », la vitesse
-  des 8 threads de frame ne baisse pas de plus de 3 % avec les 4 threads de service à
-  côté ; sinon `arrière-plan`, à condition que les threads arrière-plan avancent (au moins
+  des 8 threads de frame ne baisse pas au-delà du bruit avec les 4 threads de service à
+  côté (DEC-130) ; sinon `arrière-plan`, à condition que les threads arrière-plan avancent (au moins
   une tranche par seconde : l'exposé d'Apple prévient qu'ils peuvent ne pas tourner du
   tout pendant longtemps).
 - Ce que la classe dit au système : si, en mode `utilitaire` à N = 4, au moins 90 % des
@@ -232,7 +237,7 @@ tournent.
   machine à cœurs lents : 0 (aucune rotation) sauf si leur latence de réveil dépasse 1 ms
   au p50.
 - Politique de réveil (`tasks.wake_policy`) : « en chaîne » si le temps pour que 7
-  workers tournent n'est pas plus de 20 % au-dessus de « d'un coup » ; sinon « d'un coup »
+  workers tournent n'est pas plus long que « d'un coup » au-delà du bruit (DEC-130) ; sinon « d'un coup »
   jusqu'au nombre de tâches poussées.
 - **Repli si dans le bruit** : B1, étalonnage gardé pour la frame et 0 pour le service,
   réveil en chaîne (la politique la plus économe : l'exposé d'Apple demande de ne réveiller
@@ -297,7 +302,8 @@ retenue sous contention.
   tantôt non (indicatif, essai à blanc non publié (branche `lot/P1-prep-ordonnanceur`, commit `79544ad`)) ; la question est de savoir si la file alloue **quand elle doit grandir**, ce
   que seules les tailles au-delà de son tampon initial montrent.
 - Seuil pour la file fixe du moteur (banc annoncé `bench/ordonnanceur`) : poussée +
-  retrait local au plus 10 % au-dessus de C1 ; vol au plus 10 % au-dessus de C1.
+  retrait local pas plus lent que C1 au-delà du bruit, par élément ; vol pas plus lent que C1 au-delà du
+  bruit, par vol (DEC-130).
 - Si C3 a un p99.9 au-dessus de 20 µs à 12 producteurs, le design ajoute une file globale
   par famille de workers (déjà prévue) et réduit le nombre de producteurs qui partagent
   la même file ; **repli** : C3 gardée.

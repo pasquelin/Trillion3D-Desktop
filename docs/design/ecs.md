@@ -618,7 +618,8 @@ la tranche suivie marque 1 % des lignes ; la propagation, l'extraction et la ré
 voient que celles-là (leur coût est en `O(blocs changés + lignes marquées)`). Un corps au repos
 dont la boucle récrit la même valeur n'est pas marqué. Ce que coûte la comparaison à l'écriture
 et ce qu'elle fait gagner en aval, à 1 %, 10 % et 100 % de lignes modifiées, est **mesuré**
-(Q-ECS3, §12, machine pas au repos). La règle de la demande dit : la tranche suivie est la forme
+(Q-ECS3, §12, machine pas au repos). La règle d'origine de la demande (écrite avant DEC-130, qui la
+remplace : voir la fin de ce paragraphe) disait : la tranche suivie est la forme
 par défaut si son écrivain coûte au plus 10 % de plus que la tranche brute, ou si écrivain et
 lecteur aval coûtent moins ensemble à 1 % et à 10 % ; **« sinon, la tranche brute reste la forme
 par défaut »**. Mesuré : son écrivain coûte 1,16 et 1,21 fois la tranche brute, la somme 1,21 et
@@ -627,7 +628,7 @@ lettre, sur les médianes, la règle donnerait donc la tranche brute par défaut
 renverse** et garde la tranche suivie par défaut, lecture de l'architecte soumise au mainteneur
 (question 7 ; DEC-128 l'a retenu, et DEC-130 donne la même lecture : un écart dans le bruit garde
 l'option en place et se remesure ; au second tour, la forme dont écrivain plus lecteur aval coûte
-le moins au-delà du bruit sera le défaut, sans le seuil de 10 %) : DEC-103 interdit de trancher sur un écart dans le bruit, et la tranche brute par
+le moins au-delà du bruit sera le défaut, sans le seuil de 10 % : **c'est la règle qui décide**) : DEC-103 interdit de trancher sur un écart dans le bruit, et la tranche brute par
 défaut marquerait tout bloc touché comme changé, ce qui ferait payer les objets immobiles à tous
 les lecteurs en aval (§11, alternative rejetée) ; or le lecteur aval du banc copiait les lignes
 dans un tampon, ce qui coûte moins que de lire les marques (à 1 %, 0,38 ns par ligne pour la
@@ -3958,7 +3959,7 @@ Q-ECS1 à Q-ECS11 et règles de décision — est dans `docs/plan/P1-bancs-prepa
 Q-ECS…]` du design renvoyait ici ; la règle complète, avec ses charges, est dans la demande ; ce
 que la mesure a donné est sous la table, « Résultats de `prep-ecs` ») :
 
-| Question | Choix | Règle de décision, en une phrase | Où |
+| Question | Choix | Règle d'origine, en une phrase (écrite avant DEC-130 ; **la règle qui décide aujourd'hui est celle de la table suivante**, « Ces règles, lues avec DEC-130 ») | Où |
 |----------|-------|----------------------------------|----|
 | Q-ECS1 | écrire notre stockage en Rust sûr, ou partir d'une bibliothèque | notre forme est retenue si elle est à 10 % près de la meilleure de `bevy_ecs` et `hecs` sur chaque opération chaude ; au-delà, le seul stockage est pris à une bibliothèque éprouvée, derrière nos types (DEC-114). Lectures de l'architecte, à confirmer par le mainteneur : la même bascule au-delà de 25 % sur les changements de structure ; un tour d'optimisation et une seconde mesure avant elle ; la candidate admissible la plus rapide ; aucune ne fait mieux, notre stockage reste (§10) | §3.1, §10 |
 | Q-ECS2 | la fraction du cache L1 que vise un bloc (`ecs.chunk.l1_fraction`) | la plus petite fraction dont le parcours (un et 64 archétypes) est à 5 % du meilleur temps, si l'ajout et le retrait n'y sont pas plus de 10 % au-dessus du meilleur | §3.5, §9 |
@@ -4629,7 +4630,9 @@ Recommandation en premier ; pour chacune, ce que le choix change pour l'auteur d
    objet qui bouge fait retravailler tout son paquet.
 
    **Réponse du mainteneur (2026-11-17, DEC-108)** : conseil suivi, (a). Le suivi objet par
-   objet est le défaut si son coût mesuré reste sous 10 % à l'écriture (`prep-ecs` Q-ECS3).
+   objet est le défaut si son coût mesuré reste sous 10 % à l'écriture (`prep-ecs` Q-ECS3). *Relue avec
+   DEC-130 :* le suivi objet par objet est le défaut si l'écriture sans suivi ne le bat pas au-delà du
+   bruit ; la conclusion ci-dessous est la même.
 
    **Après la mesure (2026-11-18, §12)** : la condition n'est pas tenue. Écrire objet par objet en
    suivant chaque objet coûte 3,1 fois plus qu'écrire sans suivi quand un objet sur dix change

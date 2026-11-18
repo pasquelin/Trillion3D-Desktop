@@ -275,9 +275,10 @@ réveil (§5). Sous Windows, **les trois formes** passent par la boucle locale T
 jeton : conforme à EX-9 (jeton toujours exigé), sans contrôle du pair. Un tube nommé ne
 ferait pas mieux sans `unsafe` : sa sécurité par défaut ouvre la lecture à tous (§3.9.1).
 Que la socket de l'hôte soit, sous macOS et Linux, de domaine Unix plutôt que TCP en boucle
-locale est aussi tranché par `prep-commandes-socket` : règle, la socket de domaine Unix sauf
-si TCP est plus rapide de 20 % ou plus au p99 pour 256 octets et 64 Kio — et même alors, le
-design garde la socket de domaine Unix si la sécurité le demande (§11), en le disant.
+locale est aussi tranché par `prep-commandes-socket` : règle, lue avec DEC-130, la socket de
+domaine Unix sauf si TCP est plus rapide **au-delà du bruit** au p99 pour 256 octets et 64 Kio
+(le seuil d'origine de 20 % est retiré) — et même alors, le design garde la socket de domaine Unix
+si la sécurité le demande (§11), en le disant.
 
 **Ce que chaque forme coûte pour les besoins à venir (DEC-102).** Une bibliothèque se choisit
 aussi sur ce qu'il faudra lui ajouter plus tard :
@@ -587,9 +588,10 @@ l'éditeur, les réglages et les commandes (D5) ; un type d'argument porte une s
 dérivation de description ; les bornes et les unités des réglages et des commandes ont la
 même source. `schemars` reste dans l'arbre par `rmcp`, dans l'outil `t3dd` seulement. C'est
 un écart à la stack (§10, §13) ; son coût de build évité est `[à mesurer : banc préparatoire
-prep-commandes-compilation]`. Règle : si `schemars` ajoute au moins 1,0 s au build à froid ou
-10 % à l'incrémental d'une crate de 50 types, l'écart est justifié aussi par la compilation ;
-sinon, par l'unicité de la réflexion seule, et ce design le dira.
+prep-commandes-compilation]`. Règle, lue avec DEC-130 : **tout surcoût de compilation au-delà du bruit** (DEC-103), au build à
+froid ou à l'incrémental d'une crate de 50 types, justifie aussi l'écart par la compilation ; dans le
+bruit, l'écart n'est justifié que par l'unicité de la réflexion, et ce design le dira. (La première
+écriture demandait au moins 1,0 s à froid ou 10 % à l'incrémental ; DEC-130 retire ces seuils.)
 
 ### 3.4 Classes d'effet : le risque se déduit de ce que la commande peut toucher
 
@@ -1831,7 +1833,7 @@ chemin (D12) : ils demandent un transport et des connexions, qui n'existent pas 
 
 | Capacité | Windows | Xbox | Linux | Android | macOS | iOS | PlayStation | Web | Repli | État |
 |----------|---------|------|-------|---------|-------|-----|-------------|-----|-------|------|
-| prise locale (`link`), dans le dossier privé | socket de domaine Unix depuis Windows 10 build 17063 (`uds_windows`) | pas de point d'entrée `link` dans un jeu livré ; en développement, la boucle locale TCP du kit, derrière le même fil `t3dd.link.v1` | socket de domaine Unix | pas dans un jeu livré ; en développement, la boucle locale TCP du téléphone relié | socket de domaine Unix | comme Android | comme Xbox | chemin 1 (Trillion3D) : rien de ce module ; chemin 2 (notre moteur dans la page, DEC-215) : pas de socket d'écoute, MCP et UTCP par un pont de l'hôte sur le fil `t3dd.link.v1` (§3.18.8, P8b) ; WebMCP hors de P1 | Windows : boucle locale TCP avec jeton ; un dossier trop long : `/tmp/t3dd-<uid>` (macOS, Linux) | macOS mesuré (`prep-commandes-socket`) ; Linux conçu ; Windows : `prep-commandes-socket-windows` (T-PIL-9 : domaine Unix si ≥ 20 % plus rapide au p99 ou si le contrôle du pair devient possible), « conçu sans être mesuré » tant qu'aucun Windows n'existe ; consoles sous l'accord du constructeur, dans un dépôt à part (DEC-148) |
+| prise locale (`link`), dans le dossier privé | socket de domaine Unix depuis Windows 10 build 17063 (`uds_windows`) | pas de point d'entrée `link` dans un jeu livré ; en développement, la boucle locale TCP du kit, derrière le même fil `t3dd.link.v1` | socket de domaine Unix | pas dans un jeu livré ; en développement, la boucle locale TCP du téléphone relié | socket de domaine Unix | comme Android | comme Xbox | chemin 1 (Trillion3D) : rien de ce module ; chemin 2 (notre moteur dans la page, DEC-215) : pas de socket d'écoute, MCP et UTCP par un pont de l'hôte sur le fil `t3dd.link.v1` (§3.18.8, P8b) ; WebMCP hors de P1 | Windows : boucle locale TCP avec jeton ; un dossier trop long : `/tmp/t3dd-<uid>` (macOS, Linux) | macOS mesuré (`prep-commandes-socket`) ; Linux conçu ; Windows : `prep-commandes-socket-windows` (T-PIL-9 : le défaut est le domaine Unix, DEC-189 ; TCP ne le remplace que s'il est plus rapide au-delà du bruit au p99 et que le contrôle du pair reste impossible, DEC-130), « conçu sans être mesuré » tant qu'aucun Windows n'existe ; consoles sous l'accord du constructeur, dans un dépôt à part (DEC-148) |
 | identité du pair | aucune (dossier de l'utilisateur et jeton) | — | `SO_PEERCRED` | — | `getpeereid` | — | — | — | le jeton | macOS mesuré ; le reste conçu |
 | dossier privé de l'utilisateur | `%LOCALAPPDATA%` | — | `$XDG_RUNTIME_DIR` | dossier de l'application | `$TMPDIR` | dossier de l'application | — | — | `/tmp/t3dd-<uid>` en 0700 ; Windows : refus (`link.no_private_dir`) | macOS relevé ; le reste conçu (§3.9.1) |
 | dossier de données (réserve de copies, points de reprise des travaux) | `%LOCALAPPDATA%` | l'interface du kit | `$XDG_DATA_HOME` | dossier de l'application | `~/Library/Application Support` | dossier de l'application | l'interface du kit | chemin 1 : le stockage de Trillion3D ; chemin 2 : `WebStorage`, OPFS et IndexedDB (P8b, §3.18.7) | — | §3.4.1 ; derrière `StorageBackend` partout |
@@ -3101,11 +3103,11 @@ demande complète (candidates, conditions, seuils) est versée à
 | forme du point d'entrée (§3.1.1) | `prep-commandes-reveil`, `prep-commandes-socket`, `prep-commandes-compilation` : quelle forme tient les budgets ? | la plus légère — A, puis B, puis C — qui tient un aller-retour `immediate` ≤ 100 µs au p50 et ≤ 500 µs au p99 et un réveil côté frame ≤ 5 µs au p99 sans verrou ni allocation ; la taille de l'exécutable puis le build à froid départagent ce qui est dans le bruit |
 | moyen de réveil (§5) | `prep-commandes-reveil` : quel réveil, pour chaque forme ? | tient s'il coûte ≤ 5 µs au p99 côté frame, sans allocation ni verrou, et réveille en ≤ 100 µs au p99 ; un moyen qui prend un verrou est écarté |
 | tenue sur cœurs occupés (§5) | variante « cœurs saturés » des bancs 1 et 2 | une forme dont le p99 dépasse la durée d'un pas à la cadence par défaut d'un nouveau jeu, `1 / frame.sim.rate_hz`, soit 8,3 ms à 120 pas par seconde (DEC-116), quand tous les cœurs sont occupés est écartée |
-| socket de domaine Unix ou TCP en boucle locale (macOS, Linux) | `prep-commandes-socket` (b) | domaine Unix, sauf si TCP est plus rapide de 20 % ou plus au p99 pour 256 octets et 64 Kio |
+| socket de domaine Unix ou TCP en boucle locale (macOS, Linux) | `prep-commandes-socket` (b) | domaine Unix, sauf si TCP est plus rapide **au-delà du bruit** au p99 pour 256 octets et 64 Kio (DEC-130 : le seuil de 20 % est retiré) ; même alors, Unix si la sécurité le demande (§11) |
 | relais dans un processus à part (§3.1) | `prep-commandes-socket` (c) | gardé si le saut ajouté coûte ≤ 200 µs au p99 pour 256 octets et ≤ 2 ms pour 64 Kio ; sinon amendement : MCP et HTTP dans l'hôte |
 | liste MCP servie par `rmcp` ou pré-sérialisée (§3.12.2) | `prep-commandes-mcp-liste` | pré-sérialisée si, dans un catalogue de 2 000 outils, `rmcp` dépasse au p99 (temps serveur, l'un des transports) 2 ms pour une page de 100 outils ou 20 ms pour le parcours par curseur, et si le plan B fait mieux au-delà du bruit ; allocations publiées sans seuil |
 | `persist.sync` (§3.4.1) | `prep-scene-formats`, Q-SC6 (`docs/plan/P1-bancs-preparatoires/scene.md`) | **tranché** (`bench/resultats/P1/prep-scene-formats.json`, `6515a8d`, DEC-124) : `full`, 16 fichiers de 1 Mio en 77,2 ms (EIQ 6,6), sous 200 ms ; `rustix` n'entre pas ; synchronisation des dossiers dans le bruit à 16 et 256 fichiers, +4,9 ms pour un fichier |
-| raison de l'écart `schemars` (§3.3.1, §10) | `prep-commandes-compilation` (a) | justifié aussi par la compilation si `schemars` ajoute ≥ 1,0 s au build à froid ou ≥ 10 % à l'incrémental d'une crate de 50 types ; sinon par l'unicité de la réflexion seule |
+| raison de l'écart `schemars` (§3.3.1, §10) | `prep-commandes-compilation` (a) | justifié aussi par la compilation si `schemars` ajoute un surcoût de compilation **au-delà du bruit**, à froid ou à l'incrémental d'une crate de 50 types (DEC-130 : plus de seuil de 1,0 s ni de 10 %) ; dans le bruit, par l'unicité de la réflexion seule |
 
 L'exemple `examples/p1-simulation` se lance sans fenêtre, se pilote entièrement par
 `t3dd` (terminal), par MCP (`t3dd mcp --launch`) et par UTCP (manuel `cli`), et un script
@@ -3179,8 +3181,9 @@ machine qui n'était pas au repos. Rien n'est tranché ici :
    bruit ; A ajoute 17 Kio à l'exécutable, B 68 Kio). Mais la queue de A (p99 de 216 µs à 256 octets,
    433 µs à quatre clients) fait **échouer le relais** : +560 µs au p99 pour 200 µs permis ; B (+10 µs)
    et C (+20 µs) le tiennent. **Le choix reste ouvert** jusqu'à la remesure de A au calme.
-3. **Domaine Unix ou TCP** (§3.9.1) : la règle écrite donne **Unix** ; mais à 64 Kio, TCP est 2,8 à 3,3
-   fois plus rapide au p50 (36,5, 32,0, 34,0 µs contre 96,0, 105,6, 99,8 µs), parce qu'Unix y change
+3. **Domaine Unix ou TCP** (§3.9.1) : la règle donne **Unix** pour A et C (dans le bruit aux deux
+   tailles, lecture DEC-130) ; pour B, la lecture DEC-130 donnerait TCP (à 64 Kio, au-delà du bruit) ; à 64 Kio, TCP est 2,8 à 3,3
+   fois plus rapide au p50 pour les trois formes (36,5, 32,0, 34,0 µs contre 96,0, 105,6, 99,8 µs), parce qu'Unix y change
    de contexte 15 à 17 fois par aller-retour. Le design garde Unix pour la sécurité (pair vérifié) ;
    l'écart est écrit ici.
 4. **Sous Windows, le défaut est la prise de domaine Unix par `uds_windows`, TCP en repli** (§3.9.1,

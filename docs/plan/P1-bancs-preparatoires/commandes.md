@@ -13,10 +13,10 @@ du design, table « Choix tranchés par un banc préparatoire ») :
 | forme du point d'entrée de l'hôte : A (bibliothèque standard seule), B (`mio` seul), C (`tokio` `current_thread`) | 1, 2, 4 | **la plus légère — A, puis B, puis C — qui tient les budgets de latence du design** : aller-retour d'un appel immédiat ≤ 100 µs au p50 et ≤ 500 µs au p99, réveil côté frame ≤ 5 µs au p99 sans verrou ni allocation ; la taille de l'exécutable, puis le build à froid, départagent ce qui est dans le bruit |
 | moyen de réveil, pour chaque forme | 1 | tient s'il coûte ≤ 5 µs au p99 côté frame, sans allocation ni verrou, et réveille en ≤ 100 µs au p99 |
 | tenue quand les cœurs sont occupés | 1, 2 (variante « cœurs saturés ») | une forme dont le p99 dépasse la durée d'un pas à la cadence par défaut (`1 / frame.sim.rate_hz`, 8,3 ms à 120 pas par seconde, DEC-116) est écartée |
-| socket de domaine Unix ou TCP en boucle locale (macOS, Linux) | 2 (b) | domaine Unix, sauf si TCP est plus rapide de 20 % ou plus au p99 pour 256 octets et 64 Kio |
+| socket de domaine Unix ou TCP en boucle locale (macOS, Linux) | 2 (b) | domaine Unix, sauf si TCP est plus rapide **au-delà du bruit** au p99 pour 256 octets et 64 Kio (DEC-130 : le seuil d'origine de 20 % est retiré) |
 | relais MCP/HTTP dans un processus à part | 2 (c) | gardé si le saut ajouté coûte ≤ 200 µs au p99 pour 256 octets et ≤ 2 ms pour 64 Kio ; sinon le design est amendé |
 | liste MCP servie par `rmcp` ou pré-sérialisée | 3 | pré-sérialisée si, dans un catalogue de 2 000 outils, `rmcp` sert une page de 100 outils en plus de 2 ms au p99, ou le parcours complet par curseur en plus de 20 ms au p99, sur l'un des transports, **et** si les pages pré-sérialisées font mieux au-delà du bruit ; les allocations sont publiées, sans seuil |
-| raison de l'écart « pas de `schemars` dans nos crates » | 4 (a) | justifié aussi par la compilation si `schemars` ajoute ≥ 1,0 s au build à froid ou ≥ 10 % à l'incrémental d'une crate de 50 types ; sinon par l'unicité de la réflexion seule |
+| raison de l'écart « pas de `schemars` dans nos crates » | 4 (a) | justifié aussi par la compilation si `schemars` ajoute un surcoût de compilation **au-delà du bruit**, à froid ou à l'incrémental d'une crate de 50 types (DEC-130 : plus de seuil de 1,0 s ni de 10 %) ; dans le bruit, par l'unicité de la réflexion seule |
 
 Sous Windows, les trois formes passent par la boucle locale TCP avec le jeton (le design,
 §3.9.1, explique pourquoi pas un tube nommé) ; Windows n'est pas mesuré ici.
@@ -161,8 +161,8 @@ p99 pour 256 octets, un client puis 4 ? La forme se choisit ensuite par la règl
 Variante « cœurs saturés » : chaque forme doit garder un p99 inférieur à la durée d'un
 pas à la cadence par défaut (`1 / frame.sim.rate_hz`, 8,3 ms à 120 pas par seconde, DEC-116)
 pour 256 octets ; une forme qui ne le tient pas est écartée.
-(b) Socket de domaine Unix, sauf si TCP est plus rapide de 20 % ou plus au p99 sur
-256 octets et 64 Kio. (c) Le relais est gardé si le saut ajouté coûte
+(b) Socket de domaine Unix, sauf si TCP est plus rapide au-delà du bruit au p99 sur 256 octets
+et 64 Kio (lue avec DEC-130 ; le seuil d'origine de 20 % est retiré). (c) Le relais est gardé si le saut ajouté coûte
 ≤ 200 µs au p99 pour 256 octets et ≤ 2 ms pour 64 Kio : c'est petit devant la frontière de
 frame (jusqu'à un pas, 8,3 ms à 120 pas par seconde) que toute commande d'écriture attend de toute façon.
 Au-delà, le design est amendé : MCP et HTTP tournent dans l'hôte.
@@ -251,10 +251,11 @@ build `release` à froid, et **taille de l'exécutable `release`** (octets, symb
 retirés comme le profil du dépôt le fait), et la différence avec un exécutable témoin
 qui ne fait rien.
 
-**Seuil de décision.** Si B − A ≥ 1,0 s à froid ou ≥ 10 % sur l'incrémental de la crate de
-50 types, l'écart à la stack (pas de `schemars` dans le cœur) est justifié aussi par la
-compilation ; sinon il ne l'est que par l'unicité de la réflexion (D5), et le design le
-dira. C et D sont publiés pour D14 et DEC-102, sans seuil : cette pile ne compile que pour le programme
+**Règle de décision, lue avec DEC-130.** Si B − A est **au-delà du bruit** (DEC-103), à froid ou
+sur l'incrémental de la crate de 50 types, l'écart à la stack (pas de `schemars` dans le cœur) est
+justifié aussi par la compilation ; dans le bruit, il ne l'est que par l'unicité de la réflexion
+(D5), et le design le dira. (Seuils d'origine, retirés par DEC-130 : 1,0 s à froid, 10 % à
+l'incrémental.) C et D sont publiés pour D14 et DEC-102, sans seuil : cette pile ne compile que pour le programme
 `t3dd`, jamais pour un jeu. H-A, H-B, H-C : publiés, et utilisés par la règle commune pour
 départager deux formes qui tiennent toutes deux les budgets de latence (la plus légère
 en taille d'exécutable, puis en build à froid).
