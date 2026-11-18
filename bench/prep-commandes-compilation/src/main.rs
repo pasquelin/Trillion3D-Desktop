@@ -771,15 +771,12 @@ fn sizes(trials: &[Trial]) -> Vec<u64> {
 /// trials `warm` among them (as the packages compiled are compared over them); `None`
 /// otherwise, or with no measured trial.
 fn one_size(trials: &[Trial], warm: &[Trial]) -> Option<u64> {
-    let all: Vec<u64> = warm
-        .iter()
-        .chain(trials)
-        .filter_map(|t| t.release.map(|r| r.1))
-        .collect();
-    let every = all.len() == warm.len() + trials.len() && !trials.is_empty();
-    all.first()
-        .copied()
-        .filter(|&first| every && all.iter().all(|&s| s == first))
+    if trials.is_empty() {
+        return None;
+    }
+    let mut all = warm.iter().chain(trials).map(|t| t.release.map(|r| r.1));
+    let first = all.next().flatten()?;
+    all.all(|s| s == Some(first)).then_some(first)
 }
 
 /// The warm-up trials of `leaf`; none when it has none.
