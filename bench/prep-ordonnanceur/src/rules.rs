@@ -1254,7 +1254,7 @@ fn speed_bar(d: &Value) -> Value {
             not_posed_said(&format!("the runs {}", unposed.join(", ")))
         )
     } else if parallel.is_empty() {
-        "not measured: no candidate whose pool's threads all read back the class of the engine's frame workers remains (pool_threads_in_another_class); the figures of those set apart are published beside (not_comparable), no bar is set".to_owned()
+        "not measured: no candidate run of a task library whose pool's threads all read back the class of the engine's frame workers remains (pool_threads_in_another_class), the sequential witness being no bar alone; the figures of those set apart are published beside (not_comparable), no bar is set".to_owned()
     } else {
         let apart = if set_apart.is_empty() {
             String::new()
@@ -2275,6 +2275,21 @@ mod tests {
         assert_eq!(
             not_comparable(&unreached)["label"],
             "default class, not comparable"
+        );
+        // The sequential witness alone, every pool set apart: no comparable library left, not
+        // measured.
+        let d = json!({ "runs": [run(SEQUENTIAL, 1, json!(0), 800.0), run("chili", 2, json!(1), 500.0)] });
+        let v = speed_bar(&d);
+        assert!(
+            v["verdict"]
+                .as_str()
+                .is_some_and(|t| t.starts_with("not measured: no candidate"))
+        );
+        let d = json!({ "runs": [run(SEQUENTIAL, 1, json!(0), 800.0)] });
+        assert!(
+            speed_bar(&d)["verdict"]
+                .as_str()
+                .is_some_and(|t| t.starts_with("not measured: no candidate"))
         );
         // Every pool in the class: nothing set apart.
         let d = json!({ "runs": [run(SEQUENTIAL, 1, json!(0), 800.0), run("chili", 2, json!(0), 500.0)] });

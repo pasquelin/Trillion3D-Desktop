@@ -553,12 +553,15 @@ La classe de chaque thread est relue par une passe non mesurée avant les frames
 après (`pool_classes_read`, `pool_classes_read_at_end` ; une passe ne voit que les threads qui
 y ont travaillé), les poses en échec comptées (`pool_pose_failures`). Un thread relu dans une
 autre classe que celle du pilote, ou un thread de `chili` qu'aucune passe n'a atteint
-(`pool_threads_not_posed`), est compté (`pool_threads_in_another_class`) : la candidate n'est
-pas comparable. Q-S6 lit ses barres et l'efficacité sur les seules candidates comparables
-(`rayon-core`, le témoin séquentiel, et `chili` quand tous ses threads ont posé la classe) ;
-les autres sont publiées à côté (`not_comparable`, marquées « default class, not comparable »,
-avec la raison), et Q-S6 ne rend « non mesuré » que s'il ne reste aucune candidate comparable
-(ou si la pose d'un pilote a échoué). Indicatif, aux deux essais de la partie D à 1, 2, 4, 8 et
+(`pool_threads_not_posed`), est compté (`pool_threads_in_another_class`) : la série (la
+candidate à ce nombre de threads) n'est pas comparable. Q-S6 lit ses barres et l'efficacité
+sur les seules séries comparables (`rayon-core` quand tous ses threads relisent la classe
+interactive, `chili` quand tous ses threads l'ont posée et la relisent, le témoin séquentiel
+pour l'efficacité) ; les autres sont publiées à côté (`not_comparable`, marquées « default
+class, not comparable », avec la raison). Q-S6 rend « non mesuré » s'il ne reste aucune série
+comparable d'une bibliothèque de tâches (`rayon-core` ou `chili`, à quelque nombre de threads
+que ce soit), même avec le témoin séquentiel, qui n'est pas une barre à lui seul (ou si la
+pose d'un pilote a échoué). Indicatif, aux deux essais de la partie D à 1, 2, 4, 8 et
 12 threads : sur `fcd948e`, 100 passes n'ont atteint que 2 des 4 threads de `chili` à 4 threads
 et 11 des 12 à 12 ; sur `d34bc66`, toutes les ont atteints (1, 1, 3, 8 et 23 passes) ; tous les
 threads de `rayon-core` relus ont relu la classe interactive. Le temps d'une frame est pris
