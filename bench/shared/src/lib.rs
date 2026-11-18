@@ -50,6 +50,7 @@
 //! 3 refused; 4 the load of the machine cannot be read.
 
 use serde_json::{Map, Value, json};
+use std::borrow::Cow;
 use std::collections::{HashMap, HashSet};
 use std::fs::{self, File, OpenOptions, TryLockError};
 use std::io::Write as _;
@@ -1123,7 +1124,9 @@ fn quote(word: &str) -> String {
 pub fn hide_personal(text: &str) -> String {
     let mut hidden = text.to_owned();
     for temp in temp_names() {
-        hidden = mask_folder(&hidden, temp, "<temp>");
+        if let Cow::Owned(masked) = mask_folder(&hidden, temp, "<temp>") {
+            hidden = masked;
+        }
     }
     if let Ok(home) = env::var("HOME")
         && !home.is_empty()
@@ -1142,9 +1145,10 @@ pub fn hide_personal(text: &str) -> String {
 /// longer name (`…/target/tmp/…` holds `/tmp` without being it, nor is `/tmp` in `/tmpfiles` or
 /// `/tmp.d`), so not after a character of a path, and not before a character of a name. A JSON
 /// escape before it (`\n`, `\t`, `\r`) is not a character of a path.
-fn mask_folder(text: &str, name: &str, mask: &str) -> String {
-    if name.is_empty() {
-        return text.to_owned();
+/// A text without the name is given back as it is, not copied.
+fn mask_folder<'a>(text: &'a str, name: &str, mask: &str) -> Cow<'a, str> {
+    if name.is_empty() || !text.contains(name) {
+        return Cow::Borrowed(text);
     }
     let part_of_a_name = |c: char| c.is_alphanumeric() || "_-.~".contains(c);
     let part_of_a_path = |c: char| part_of_a_name(c) || std::path::is_separator(c);
@@ -1171,7 +1175,7 @@ fn mask_folder(text: &str, name: &str, mask: &str) -> String {
         from = end;
     }
     out.push_str(&text[from..]);
-    out
+    Cow::Owned(out)
 }
 
 /// The names of the system's temporary folder, without a final separator (`/`, or `\` on
@@ -1772,7 +1776,11 @@ mod tests {
 
     #[test]
     fn a_folder_is_masked_only_where_it_is_a_whole_folder() {
-        let mask = |text: &str| mask_folder(text, "/tmp", "<temp>");
+        fn mask(text: &str) -> Cow<'_, str> {
+            mask_folder(text, "/tmp", "<temp>")
+        }
+        // Without the name: the text itself, not a copy.
+        assert!(matches!(mask("/var/x"), Cow::Borrowed("/var/x")));
         assert_eq!(mask("/tmp/x"), "<temp>/x");
         assert_eq!(mask("/tmp"), "<temp>");
         assert_eq!(mask("\"/tmp\""), "\"<temp>\"");
