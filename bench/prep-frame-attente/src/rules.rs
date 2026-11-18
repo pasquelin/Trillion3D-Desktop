@@ -343,7 +343,7 @@ fn q_w3(b: &Value) -> Value {
         .collect();
     json!({
         "rule": "B1 kept if its latency p99 <= 50 us and its cost on the waker's side <= 1 us conductor asleep, <= 50 ns awake; beyond, the design wakes less and publishes the figure",
-        "cost_read_on": format!("the mean of the lowest {share} of the calls, less the mean of the lowest {share} of the empty clock pairs (waker_cost_lowest_mean_less_clock_ns); the mean of every call, less the clock, is published beside it (waker_cost_mean_less_clock_ns)"),
+        "cost_read_on": format!("the mean of the lowest {share} of the calls, less the same mean of the empty clock pairs (waker_cost_lowest_mean_less_clock_ns); the mean of every call, less the clock, is published beside it (waker_cost_mean_less_clock_ns)"),
         "kept_percent": kept_percent,
         "figures": figures,
         "missing": lacks,
@@ -915,9 +915,13 @@ mod tests {
         );
         let note = q_w4(&json!({ "result": { "series": [] } }))["note"].clone();
         // Part B did not run: the share is not measured, like the tick, never "null %".
+        // Said once, never "null".
         let unmeasured = |text: &Value| {
             text.as_str().is_some_and(|n| {
-                n.contains("lowest share (kept_percent: not measured) of") && !n.contains("null")
+                n.matches("lowest share (kept_percent: not measured) of")
+                    .count()
+                    == 1
+                    && !n.contains("null")
             })
         };
         assert!(unmeasured(&note));
