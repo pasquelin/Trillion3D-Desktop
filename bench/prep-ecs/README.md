@@ -84,12 +84,12 @@ lues avec DEC-130 ») fait foi. Ce que le banc publie pour elle :
   pour comparaison avec le premier tour (`Q_ECS1_FIRST_ROUND_MARGINS`, voir « Seuils ») ; une
   marge ne se pose que par réglage (`T3DD_PREP_ECS_Q_ECS1_HOT_MARGIN`,
   `T3DD_PREP_ECS_Q_ECS1_STRUCTURE_MARGIN`, de 0 à 10), **0 par défaut**, et **en essai
-  seulement** (`--trial`) : la consigne n'en demande pas, et avec une marge, un gain de `hecs`
-  au-delà du bruit ne serait plus compté, contre DEC-130 : sur une ligne courante, dans le cas
-  de la règle ; sur une ligne de structure, un gain de `hecs` ou de `bevy_ecs`, comme gain à
-  combiner ; une mesure qui en pose une s'arrête avant tout build, sur un message (sortie 2).
-  La marge ne joue que
-  du côté de `hecs` : T1 plus rapide se lit au bruit seul (`t1 faster beyond the noise`) ;
+  seulement** (`--trial`) : la consigne n'en demande pas, et avec une marge, un gain au-delà
+  du bruit ne serait plus compté, contre DEC-130 : sur une ligne courante, un gain de `hecs`,
+  dans le cas de la règle ; sur une ligne de structure, un gain de `hecs` ou de `bevy_ecs`,
+  comme gain à combiner ; une mesure qui en pose une s'arrête avant tout build, sur un message
+  (sortie 2). La marge ne joue que du côté de la bibliothèque (elle n'épargne que T1) : T1
+  plus rapide se lit au bruit seul (`t1 faster beyond the noise`) ;
   `hecs` plus rapide au-delà du bruit l'est aussi au-delà de la marge (`hecs faster beyond the
   noise and the margin`, le seul qui compte pour la règle) ou en deçà (`hecs faster beyond the
   noise, within the margin`, jamais sans marge) ; `in the noise` sinon, et `gap` (le bruit
