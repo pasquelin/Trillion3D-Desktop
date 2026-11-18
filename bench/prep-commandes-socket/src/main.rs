@@ -607,7 +607,7 @@ fn unix_or_tcp(series: &[Value]) -> Value {
 
 /// The reading of rule (b) by DEC-130, published beside the demand's rule, which it does not
 /// replace: the architect decides between them.
-const DEC_130_RULE: &str = "DEC-130: no threshold between two measured options; TCP is taken if it is faster than the Unix domain beyond the noise (DEC-103, the noise rule of this bench: medians apart by more than twice the larger interquartile range), one client, one hop, at 256 bytes and at 64 KiB: faster at one size and not slower at the other gives tcp; faster at one size and slower at the other gives mixed (each option wins a size: combine before choosing); otherwise the Unix domain stays (a gap in the noise keeps it, and is measured again); a size not measured on either transport gives `not measured`";
+const DEC_130_RULE: &str = "DEC-130: no threshold between two measured options; TCP is taken if it is faster than the Unix domain beyond the noise (DEC-103, the noise rule of this bench: medians apart by more than twice the larger interquartile range; this reading is on the medians, the 99th percentiles that the demand's rule guards are published beside it, and the architect decides on both), one client, one hop, at 256 bytes and at 64 KiB: faster at one size and not slower at the other gives tcp; faster at one size and slower at the other gives mixed (each option wins a size: combine before choosing); otherwise the Unix domain stays (a gap in the noise keeps it, and is measured again); a size not measured on either transport gives `not measured`";
 
 /// Rule (b) read by DEC-130 for `form`: at 256 bytes and 64 KiB, TCP against the Unix domain by
 /// the noise rule of the bench, without a threshold; the choice by [`DEC_130_RULE`].
@@ -633,10 +633,12 @@ fn unix_or_tcp_beyond_noise(series: &[Value], form: &str) -> Value {
         tcp_faster |= verdict == "tcp faster";
         unix_faster |= verdict == "unix faster";
         missing |= verdict == "not measured";
-        sizes.push(
-            json!({ "bytes": size, "tcp_p50_ns": tcp["p50"], "unix_p50_ns": unix["p50"],
-                           "verdict": verdict }),
-        );
+        // The verdict reads the medians; the 99th percentiles, which the demand's rule (b)
+        // guards, are published beside for the architect.
+        sizes.push(json!({ "bytes": size,
+            "tcp_p50_ns": tcp["p50"], "unix_p50_ns": unix["p50"],
+            "tcp_p99_ns": tcp["p99"], "unix_p99_ns": unix["p99"],
+            "verdict": verdict }));
     }
     let choice = if missing {
         "not measured"
@@ -817,6 +819,10 @@ mod tests {
         assert_eq!(small_gain["choice"], "unix");
         assert_eq!(small_gain["dec_130"]["choice"], "tcp");
         assert_eq!(small_gain["dec_130"]["sizes"][0]["verdict"], "tcp faster");
+        // The verdict reads the medians; the 99th percentiles are published beside.
+        assert_eq!(small_gain["dec_130"]["sizes"][0]["tcp_p50_ns"], 97.0);
+        assert_eq!(small_gain["dec_130"]["sizes"][0]["unix_p99_ns"], 100.0);
+        assert!(small_gain["dec_130"]["sizes"][1]["tcp_p99_ns"].is_number());
         assert_eq!(rule(97.0, 99.0)["dec_130"]["choice"], "tcp");
         assert_eq!(rule(97.0, 103.0)["dec_130"]["choice"], "mixed");
         assert_eq!(rule(99.0, 101.0)["dec_130"]["choice"], "unix");

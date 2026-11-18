@@ -113,8 +113,10 @@ la règle de bruit du reste du banc : des médianes écartées de plus de deux f
 écart interquartile), sans seuil de part, à 256 octets et à 64 Kio, un client, un saut. Plus
 rapide à une taille et pas plus lent à l'autre : TCP ; plus rapide à l'une et plus lent à
 l'autre : `mixed` (chaque option gagne une taille : on cherche à combiner avant de choisir) ;
-sinon le domaine Unix reste (un écart dans le bruit le garde, et se remesure). Le résultat dit
-les deux ; **l'architecte tranche**.
+sinon le domaine Unix reste (un écart dans le bruit le garde, et se remesure). **Cette lecture
+porte sur la médiane**, comme la règle de bruit ; la règle (b) de la demande, elle, protège le
+99e centile : les 99e centiles des deux transports sont publiés à côté de chaque verdict, pour
+être lus avec lui. Le résultat dit les deux ; **l'architecte tranche**, sur les deux.
 
 Transport lu par les verdicts, tel que la demande l'écrit (banc 2, « Transport lu par les
 verdicts », et « Réponses à l'auteur des bancs », point 4) : « Les verdicts (a) et (c) lisent
@@ -147,7 +149,8 @@ sans verdict et qui manque porte `"measured": false`.
   64 Kio, et le choix : `unix` dès qu'une taille lue ne donne pas à TCP ses 20 %, sinon `not
   measured` dès qu'une taille manque sur l'un des transports, sinon `tcp` ; à côté, `dec_130`
   (par forme : le verdict de bruit à chaque taille, `tcp faster`, `unix faster` ou `in the
-  noise`, sur les médianes, et le choix `tcp`, `unix`, `mixed` ou `not measured`),
+  noise`, sur les médianes, avec les médianes et les 99e centiles des deux transports, à lire
+  à côté, et le choix `tcp`, `unix`, `mixed` ou `not measured`),
   `dec_130_rule` et `decided_by` (l'architecte, entre la règle de la demande et sa lecture par
   DEC-130) ;
 - `c_relay` : pour chaque forme, sur le domaine Unix, le saut ajouté au p50 et au p99 à
