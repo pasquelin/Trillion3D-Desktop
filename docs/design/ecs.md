@@ -4,7 +4,7 @@
 |---|---|
 | **Chantier** | P1 |
 | **Statut** | SOUMIS |
-| **Date** | 2026-11-17 (seconde passe : relecture de l'agent qui conduit le chantier, DEC-105, accord avec les brouillons de `ordonnanceur.md`, `frame.md` et `reglages.md` ; puis tour d'accord final entre les sept designs de P1 ; puis corrections de la relecture de conformité (commandes des événements, part de stockage, lots, journal par segments, réglages sans valeur supposée, noms à nous). Les choix qui portaient `[à mesurer : banc préparatoire prep-ecs, Q-ECS…]` sont tranchés depuis la mesure du 2026-11-18 (`bench/resultats/P1/prep-ecs.json`, commit `4979a19`, Rust 1.100.0, **machine pas au repos** ; règles au §12 et dans `docs/plan/P1-bancs-preparatoires/ecs.md`, décisions et chiffres au §12, « Résultats de `prep-ecs` ») ; restent marqués le second tour de Q-ECS1, si la question 6 le retient, et les quatre points que le bruit n'a pas permis de trancher (question 7) ; il ne reste aucun point à accorder avec un autre design ; puis les réponses du mainteneur du 2026-11-17 reportées, DEC-108, DEC-114 à DEC-116, §13) |
+| **Date** | 2026-11-17 (seconde passe : relecture de l'agent qui conduit le chantier, DEC-105, accord avec les brouillons de `ordonnanceur.md`, `frame.md` et `reglages.md` ; puis tour d'accord final entre les sept designs de P1 ; puis corrections de la relecture de conformité (commandes des événements, part de stockage, lots, journal par segments, réglages sans valeur supposée, noms à nous). Les choix qui portaient `[à mesurer : banc préparatoire prep-ecs, Q-ECS…]` sont tranchés depuis la mesure du 2026-11-18 (`bench/resultats/P1/prep-ecs.json`, commit `4979a19`, Rust 1.100.0, **machine pas au repos** ; règles au §12 et dans `docs/plan/P1-bancs-preparatoires/ecs.md`, décisions et chiffres au §12, « Résultats de `prep-ecs` ») ; restent marqués le second tour de Q-ECS1 et les quatre points que le bruit n'a pas permis de trancher, que le mainteneur a fait remesurer (questions 6 et 7, réponses (a), DEC-128) : le design sera représenté après ce second tour (DEC-107) ; il ne reste aucun point à accorder avec un autre design ; puis les réponses du mainteneur du 2026-11-17 reportées, DEC-108, DEC-114 à DEC-116, §13) |
 | **Specs d'entrée** | `docs/specs/core-modele-objet.md` ; pour D12 : `docs/specs/reseau.md` (flux 6, EX-21 à EX-28), `docs/specs/monde.md` (4.4, EX-19 à EX-26) ; à connaître : `core-boucle-de-frame.md`, `core-taches-threads.md` (6.9, machine de référence) |
 | **Crates concernées** | `t3dd_ecs`, `t3dd_ecs_macros`, `t3dd_reflect`, `t3dd_reflect_macros` |
 | **Designs dont celui-ci dépend** | les six autres designs de P1, dans leur état aux commits : `core.md` `d740c20`, `commandes.md` `1773564`, `frame.md` `d740c20`, `ordonnanceur.md` `d740c20`, `reglages.md` `2b6b613`, `scene.md` `d26ac42` (qui s'appuie sur celui-ci, §3.15) ; les sept designs de P1 sont soumis ensemble, leur accord conduit par l'agent du chantier (tour de clôture) et vérifié par les relectures de conformité |
@@ -219,8 +219,8 @@ Si notre stockage reste plus lent de plus de 10 % sur une opération chaude, le 
 rangement des données** est pris à une bibliothèque éprouvée, enfermée derrière nos types ;
 tout le reste de `t3dd_ecs` reste le nôtre (DEC-114, §10). **Mesuré** (§12) : notre témoin est
 hors du seuil, au-delà du bruit (lecture par handle, parcours de très grands archétypes) ; la
-bibliothèque serait `hecs`, après un tour d'optimisation du témoin et une seconde mesure si le
-mainteneur le retient (question 6). Les crates et leur graphe ne changent pas : `hecs` n'entrerait
+bibliothèque serait `hecs`, si le témoin reste hors du seuil après un tour d'optimisation et une
+seconde mesure, comme le mainteneur l'a décidé (question 6, DEC-128). Les crates et leur graphe ne changent pas : `hecs` n'entrerait
 que dans `t3dd_ecs`.
 
 ### 3.2 Module au choix ou socle (DEC-101)
@@ -422,7 +422,7 @@ d'une copie par colonne dans une même table), regroupée par lot au point d'app
 Mesuré (`prep-ecs`, A3 à A5, §12, machine pas au repos) : la lecture par handle du témoin coûte
 **2,37 fois** celle de `hecs` à 1 000 000 d'entités (10,26 contre 4,33 ns), au-delà du bruit ; ses
 créations et destructions une par une, 1,7 à 3,3 fois les meilleures des bibliothèques. C'est ce qui
-fait jouer DEC-114 (§10, question 6).
+fait jouer DEC-114 (§10, question 6 : un second tour d'abord, DEC-128).
 
 **Les blocs.** `rows_per_chunk` est la plus grande puissance de deux telle que la somme des
 tailles des composants `dense` de l'archétype, fois le nombre de lignes, ne dépasse pas la
@@ -446,7 +446,7 @@ banc préparatoire (Q-ECS2, §12) a mesuré les fractions 1/8 à 2 du cache lu (
 au repos ; lue sur les médianes, la règle aurait pris 2 (256 Kio), et le parcours sur 64 archétypes
 (A2) baisse à chaque fraction plus grande (0,935 ns par entité à 1/8, 0,696 à ½, 0,555 à 2). Le
 défaut écrit reste donc, et la fraction se remesure avec le second tour de Q-ECS1
-`[à mesurer : second tour de prep-ecs, B1 ; question 7]`. Ce que la règle donne :
+`[à mesurer : second tour de prep-ecs, B1 ; question 7, DEC-128]`. Ce que la règle donne :
 
 | Machine | Cache L1 de données (niveau des workers de frame) | Taille visée (fraction ½) |
 |---------|--------------------------------------------------:|--------------------------:|
@@ -2364,10 +2364,11 @@ tout de suite, §12).
   seul stockage est pris à une bibliothèque éprouvée** (ci-dessous). Aucun `unsafe` chez nous
   pour combler l'écart (DEC-086). L'écart ne remonte plus au mainteneur pour ce cas : il a
   tranché (§13, question 4). **C'est le cas mesuré** : DEC-114 s'applique, et la candidate
-  admissible est `hecs` (ci-dessous). Ce qui reste au mainteneur, c'est la lecture (c) : un tour
-  d'optimisation du témoin et une seconde mesure avant la bascule, ou la bascule tout de suite
-  (§13, question 6) `[à mesurer : second tour de prep-ecs, Q-ECS1, si la question 6 le retient]`.
-- **Lecture de l'architecte, à confirmer par le mainteneur** (DEC-114 ne le dit pas) :
+  admissible est `hecs` (ci-dessous). **Décidé ensuite (DEC-128, question 6 (a))** : un tour
+  d'optimisation du témoin et une seconde mesure d'abord ; si l'écart reste au-delà des seuils,
+  le stockage est pris à `hecs` sans revenir au mainteneur, sinon le nôtre reste
+  `[à mesurer : second tour de prep-ecs, Q-ECS1, DEC-128]`.
+- **Lecture de l'architecte, confirmée par le mainteneur (DEC-128)** (DEC-114 ne le disait pas) :
   (a) les changements de structure gardent leur seuil de 25 %, et au-delà, la même bascule
   s'applique, parce que le stockage est un seul choix qui ne se coupe pas en deux ;
   (c) avant la bascule, le témoin est optimisé et remesuré une fois. La règle de choix de la
@@ -2386,7 +2387,7 @@ la réplication et les commandes restent les nôtres, écrits au-dessus de nos t
 | le stockage de `bevy_ecs` 0.20.1 | colonnes et tables les plus complètes ; marques par ligne et par colonne | son accès concurrent sur nos workers passe par `UnsafeWorldCell`, donc par `unsafe` chez nous (table ci-dessus) : **non admissible** tant que cela tient ; par sa seule interface sûre, les systèmes d'un monde tourneraient l'un après l'autre (C-4 perdu) |
 | `shipyard` 0.11.5 | stockage par type, emprunts vérifiés | ensembles épars, pas de parcours linéaire en mémoire (EX-5, §11) : **écartée** |
 
-**Lecture de l'architecte, à confirmer par le mainteneur** (c) : la bascule prend la candidate
+**Lecture de l'architecte, confirmée par DEC-128** (c) : la bascule prend la candidate
 admissible la plus rapide sur l'opération en cause, d'après `prep-ecs`, si elle n'est pas plus
 lente de plus de 10 % que notre témoin sur les autres opérations chaudes. **Appliquée à la
 mesure** : `hecs` est la plus rapide des bibliothèques sur chacune des six lignes en cause, dans
@@ -2396,7 +2397,7 @@ chacune, mais pas toujours hors du bruit (A1 à 4 000 000 : 0,518 ns par entité
 partagées, EIQ 0,311, et 0,573 par lignes partagées, EIQ 0,296, contre 0,805 pour T1, **dans le
 bruit** ; A3 à 1 000 000 : 4,49 contre 10,26, au-delà) ; sur les autres lignes chaudes, sa forme
 partagée est **au plus 5 % plus lente** que T1 (A2 à 10 000 : 0,516 contre 0,492, dans le bruit ;
-A2 à 100 000 : 3 %). La conclusion ne change pas : c'est elle que prendrait la bascule. **Lecture de l'architecte, à confirmer par le mainteneur** (b) : si aucune
+A2 à 100 000 : 3 %). La conclusion ne change pas : c'est elle que prendrait la bascule, et DEC-128 la nomme. **Lecture de l'architecte, confirmée par DEC-128** (b) : si aucune
 candidate admissible ne fait mieux que notre témoin optimisé, notre stockage reste ; l'écart est
 publié au rapport de P1 et remesuré à chaque chantier. Mesuré : `hecs` fait mieux que le témoin
 tel qu'il est ; (b) ne se lira qu'après le second tour.
@@ -2535,7 +2536,7 @@ magasin, ne pèse pas sur l'ajout et le retrait (A4 à 25 % près, plus rapide �
 création et la destruction du témoin sont lentes ; et le parcours de très grands archétypes pèse
 aussi, par les blocs. L'issue est celle de DEC-114 : le seul stockage pris à une bibliothèque
 éprouvée, enfermée derrière nos types (ci-dessus, « Rapide »), après le tour d'optimisation si la
-question 6 le retient ; jamais un `unsafe` glissé dans `t3dd_ecs`.
+question 6 l'a décidé (DEC-128) ; jamais un `unsafe` glissé dans `t3dd_ecs`.
 
 Bibliothèques tierces à `unsafe` interne : à l'exécution, `atomic_refcell` 0.1.14 (15
 occurrences du mot `unsafe` dans son source, une cellule à emprunt dynamique dont le compteur
@@ -2555,7 +2556,7 @@ derniers jours selon le registre, lu le 2026-11-17).
 | Alternative | Pourquoi elle était envisageable | Pourquoi elle est rejetée |
 |-------------|----------------------------------|---------------------------|
 | `bevy_ecs` comme stockage, derrière nos types | la plus complète des bibliothèques Rust ; marques par ligne et par colonne | son parallélisme passe par ses propres threads ou par `UnsafeWorldCell` chez nous ; colonnes réallouées ; passe périodique de rebouclage ; interface qui change à chaque version 0.x ; implémentations sur n-uplets coûteuses à compiler (§10) ; même pour le seul stockage (DEC-114), son accès concurrent demanderait `unsafe` chez nous |
-| `hecs` comme stockage | petit, stable, requêtes concurrentes sur `&World` | conflits détectés à l'exécution (panique en jeu) ; pas de blocs, pas de détection de changement, pas d'ordre fixé des changements différés ; ce qui manque est le cœur de ce design (§10). **Rejetée comme ECS entier.** Pour le seul stockage, elle n'est plus rejetée : la mesure (Q-ECS1) met notre témoin hors du seuil de DEC-114, et `hecs` est la candidate que prend la bascule, après le tour d'optimisation si la question 6 le retient (§10, §13) |
+| `hecs` comme stockage | petit, stable, requêtes concurrentes sur `&World` | conflits détectés à l'exécution (panique en jeu) ; pas de blocs, pas de détection de changement, pas d'ordre fixé des changements différés ; ce qui manque est le cœur de ce design (§10). **Rejetée comme ECS entier.** Pour le seul stockage, elle n'est plus rejetée : la mesure (Q-ECS1) met notre témoin hors du seuil de DEC-114, et `hecs` est la candidate que prend la bascule, si notre témoin reste hors du seuil après le tour d'optimisation et la seconde mesure décidés par le mainteneur (question 6, DEC-128 ; §10, §13) |
 | Flecs par sa liaison Rust | le plus riche (relations, stockage épars, enfants ordonnés) | bibliothèque C (script de build, chaîne C pour WebAssembly), liaison Rust jeune (0.2.2, dernière publication en 2025) ; écart à « tout en Rust » sans chiffre qui le justifie |
 | Tables par archétype (une table, toutes ses colonnes) écrites chez nous | la forme la plus répandue ; un accès de moins par handle | deux systèmes qui écrivent deux colonnes d'une même table demandent des emprunts dynamiques par colonne : `unsafe` ou verrou (§3.5) |
 | Emprunts dynamiques par colonne avec verrous de la bibliothèque standard (`RwLock` par colonne) | Rust sûr, forme connue | un verrou par colonne et par système sur le chemin d'une frame (interdit, `07-conventions-rust.md`) ; conflit découvert pendant le jeu au lieu de la construction du graphe |
@@ -2698,7 +2699,7 @@ la mémoire résidente, l'égalité au bit près, et le code machine.
 | Q-ECS11 | F, 1 000 000 et 4 000 000 de lignes : (b) **identique au bit près** dans les quatre configurations et les deux écritures ; un thread, ns par ligne : (a) en suite 0,90 à 0,94 ; (b) niveau par niveau 0,115 à 0,137, **0,13 à 0,15 fois (a)**, au-delà du bruit ; (b) par moitiés récursives 5,0, 5,4 à 5,6 fois (a). Erreur relative à la somme exacte : (a) 2,9·10⁻⁸ et 1,7·10⁻⁷ (1 000 000, deux tailles de bloc), 9,0·10⁻⁶ et 1,0·10⁻⁵ (4 000 000) ; (b) 2,3·10⁻⁷ et 7,5·10⁻⁷. `faddp` n'apparaît pas : `ld2.4s` puis `fadd.4s` (code machine relevé sur `c07be57` en Rust 1.99.1) | **`ReduceInOrder` = (b) niveau par niveau** ; l'écriture par moitiés récursives est écartée (§11) ; erreurs publiées |
 
 **Où une règle ne s'applique pas proprement** (lectures de l'architecte, écrites, au mainteneur
-de les confirmer ; §13, questions 6 et 7) :
+de les confirmer ; §13, questions 6 et 7, confirmées par le mainteneur, DEC-128) :
 
 - **« Dans le bruit ».** Les règles de Q-ECS2, Q-ECS4 (à 1 %) et Q-ECS10 n'ont pas de repli écrit
   pour des comparaisons toutes dans le bruit ; celle de Q-ECS3 (1) en a un, « sinon, la tranche
@@ -2708,10 +2709,10 @@ de les confirmer ; §13, questions 6 et 7) :
   forme des marques, forme B), et chacun de ces points se remesure au second tour. Pour Q-ECS3 (1),
   c'est **prendre le contre-pied de la lettre** de la règle : le design le fait parce que la tranche
   brute par défaut ferait payer les objets immobiles en aval (§3.6), et le soumet tel quel au
-  mainteneur (question 7). Lus sur les seules médianes, les quatre basculeraient (fraction 2,
+  mainteneur (question 7 ; réponse (a), DEC-128 : défauts gardés, remesurés au second tour). Lus sur les seules médianes, les quatre basculeraient (fraction 2,
   tranche brute par défaut, forme des marques revue, prise du magasin au nœud).
 - **Q-ECS1, lecture (c).** DEC-114 ne dit pas si le témoin s'optimise avant la bascule ; ce design
-  le propose, une fois (question 6). Le banc donne une raison de le faire : trois des causes
+  le proposait, une fois (question 6) ; le mainteneur l'a retenu (DEC-128). Le banc donne une raison de le faire : trois des causes
   probables tiennent au témoin plutôt qu'au design (ci-dessous).
 - **Q-ECS3 (2)** compare l'écriture ligne par ligne, scalaire, avec une branche par ligne, à
   l'écriture sans marques, vectorisée : une part de l'écart tient à la branche, pas à la marque.
@@ -2721,7 +2722,7 @@ de les confirmer ; §13, questions 6 et 7) :
 - **Q-ECS10, « à la taille retenue »** : E n'a mesuré que 16 et 256 Kio ; la règle se lit sur B1 à
   64 Kio et sur A7, à la taille par défaut.
 
-**Le second tour de Q-ECS1, si la question 6 le retient.** Un agent de mesures optimise le témoin
+**Le second tour de `prep-ecs` (DEC-128).** Consigne détaillée pour l'agent de mesures : `docs/plan/P1-bancs-preparatoires/ecs.md`, « Second tour (DEC-128) ». Un agent de mesures optimise le témoin
 T1 dans `bench/prep-ecs/` (code du banc, aucun `unsafe`), sur les pistes que la mesure désigne, qui
 sont des hypothèses : (1) **lecture par handle** : préparer une fois par exécution, pour la requête,
 la table archétype → blocs de la colonne, comme la vue préparée de `hecs`, pour retirer des accès
@@ -2733,9 +2734,12 @@ reparte pas à chaque bloc ; (3) **création et destruction** : créer par lots 
 (§3.5). Puis il remesure A1 à A5, A7 et B1 (et B2, E, Q-ECS10 si la fraction change), et compte
 les allocations de `hecs` appliqué par ses `insert` et `remove` directs, la forme qu'aurait la
 bascule (A4, A5), sur une
-machine aussi calme que possible. Ce qui en sort s'applique sans revenir au mainteneur : au-delà de
-10 % sur une opération chaude (et de 25 % sur un changement de structure, si la lecture (a) est
-confirmée), le seul stockage est `hecs` ; sinon, le nôtre reste.
+machine aussi calme que possible ; il remesure aussi Q-ECS2, Q-ECS3 (1), Q-ECS4 à 1 % et Q-ECS10
+(question 7, DEC-128). Ce qui en sort s'applique sans revenir au mainteneur (DEC-128) : au-delà de
+10 % sur une opération courante, ou de 25 % sur les créations, destructions, ajouts et retraits,
+au-delà du bruit (DEC-103), le seul stockage est `hecs` ; sinon, le nôtre reste. **Ce design attend
+ce second tour** : ses résultats y sont reportés, puis il est représenté au mainteneur (DEC-107) ;
+aucun lot de code ne part avant.
 
 Tests unitaires : table des entités (entités en attente, blocs, générations),
 archétypes et arêtes, colonnes par blocs (croissance sans déplacement, retrait par échange à
@@ -2784,12 +2788,13 @@ ligne de la table.
 | Q2 (DEC-108) : positions en double précision partout | rien : c'était le conseil | — |
 | Q3 (DEC-108) : suivi objet par objet par défaut, si son coût reste sous 10 % à l'écriture | rien : c'était le conseil (Q-ECS3) | — |
 | Q4 (DEC-114) : au-delà de 10 % sur une opération chaude, le seul stockage est pris à une bibliothèque éprouvée | règle de décision du banc ; candidates pour le seul stockage, ce que la bascule toucherait ; alternatives ; risques ; lots | §3.1, §10 (« Rapide », « Si le seul stockage bascule », « Réversible », « Frontières non Rust »), §11, §12 (Q-ECS1), §13 (risques), §14 |
-| Q4, **lectures de l'architecte, à confirmer par le mainteneur** (DEC-114 ne les dit pas) | (a) la même bascule au-delà de 25 % sur un changement de structure ; (b) si aucune candidate admissible ne fait mieux que notre témoin optimisé, notre stockage reste et l'écart est publié ; (c) un tour d'optimisation et une seconde mesure avant la bascule, puis la candidate admissible la plus rapide sur l'opération en cause, si elle n'est pas plus lente de plus de 10 % sur les autres | §10 (« Rapide », « Si le seul stockage bascule »), §12 (Q-ECS1), §13 (risques) ; `docs/plan/P1-bancs-preparatoires/ecs.md` (Q-ECS1) |
+| Q4, **lectures de l'architecte, confirmées par le mainteneur le 2026-11-18 (DEC-128)** (DEC-114 ne les disait pas) | (a) la même bascule au-delà de 25 % sur un changement de structure ; (b) si aucune candidate admissible ne fait mieux que notre témoin optimisé, notre stockage reste et l'écart est publié ; (c) un tour d'optimisation et une seconde mesure avant la bascule, puis la candidate admissible la plus rapide sur l'opération en cause, si elle n'est pas plus lente de plus de 10 % sur les autres | §10 (« Rapide », « Si le seul stockage bascule »), §12 (Q-ECS1), §13 (risques) ; `docs/plan/P1-bancs-preparatoires/ecs.md` (Q-ECS1) |
 | Q5 (DEC-115) : possession partagée d'infrastructure admise à trois conditions ; règle amendée | plus d'écart à la règle ; la part de stockage cite la règle | §3.9 (« La part de stockage »), §7 (D1) |
 | `docs/plan/P1-lots.md` §4 (points 2, 7, 9, 13, 18, 19), décisions de l'agent qui conduit le chantier | dépendances nommées par lot (`core-L*`, `ordonnanceur-L3`, `reglages-L1`, `reglages-L4`, `commandes-L1`, `L2`, `core-L7`) ; `ecs-L5` dépend de `commandes-L1` ; `ecs-L8` de `reglages-L4` et de `core-L7`, propriétaire de l'exemple, qui crée la coquille `world_demo/` ; `ecs-L3` déclare dans le manifeste toutes les dépendances de L4 à L8 et dépend de `core-L5` ; clés de `[workspace.dependencies]` écrites par `core-L0` et `core-L0b` seulement (l'inscription I1 par l'agent qui conduit tombe), L2 et L3 attendent `core-L0b` ; renvoi faux aux « `lib.rs` vides du lot L0 de `core.md` » retiré | §14, §3.9 (forme B, bibliothèque), §13 (réponses à `ordonnanceur.md`, point 8) |
 | Lecture de conformité courte, point 9 (crates neuves de P1) | la ligne d'`ecs-L3` dit que les six crates neuves de P1 sont attendues par leur lot ; vérifié : le manifeste n'en nomme que deux, `t3dd_collections` (`core-L4`, par L1) et `t3dd_journal` (`core-L5`, déjà dépendance de L3) | §14 (L3) |
 | DEC-116 : un nouveau jeu avance 120 fois par seconde | exemple du budget de chargement recalculé à 120 ; `ecs.log.retained_ticks` (`auto`) vaut 32 pas à 120 au lieu de 16 à 60, la même durée (environ 267 ms) ; le plafond `ecs.log.max_bytes` n'est pas atteint plus souvent si les changements suivent le temps, deux fois plus tôt s'ils sont les mêmes à chaque pas (`bench/ecs-structure` le dépassait déjà à 60) ; aucune règle ne change (budgets en fraction du pas, rétention en pas) | §9 (`ecs.apply.batch_budget_fraction`, `ecs.log.retained_ticks`, réglages retirés) |
-| **Résultats de `prep-ecs`** (`bench/resultats/P1/prep-ecs.json`, commit `4979a19`, Rust 1.100.0, 2026-11-18, machine pas au repos ; règles de la demande appliquées) | **Q-ECS1** : notre témoin est hors du seuil de DEC-114, au-delà du bruit (lecture par handle 1,85 à 2,37 fois `hecs`, parcours à 4 000 000 d'entités 1,6 à 1,8 fois) : DEC-114 s'applique, `hecs` est la candidate ; le tour d'optimisation et la seconde mesure avant la bascule attendent la question 6 ; la pose de la classe en A7 est gardée dans le verdict (dans le bruit, sans effet) ; **Q-ECS3** : `ecs.change.default_tracking = chunks`, marques de ligne d'office pour les types répliqués, spatiaux et `authored` ; **Q-ECS7** : positions `f64` en une colonne ; **Q-ECS8** : budget de dérivation = `serde`, 11,1 ms par type ; **Q-ECS11** : `ReduceInOrder` par paires, niveau par niveau, identique au bit près et 7 fois plus rapide qu'une somme en suite ; **Q-ECS5, Q-ECS6** : rien ne change pour `ordonnanceur.md` ; **Q-ECS4** à 0 % : 0,77 ns pour 10⁶ entités ; **Q-ECS9** publié ; **dans le bruit, défaut écrit gardé** (question 7) : fraction ½ (Q-ECS2), tranche suivie (Q-ECS3 (1)), forme des marques à 1 % (Q-ECS4), forme B (Q-ECS10) ; deux questions nouvelles au mainteneur (6 et 7) ; demandes à `frame.md` et `ordonnanceur.md` ci-dessous | en-tête, §1, §2 (Q-12, EX-24, Q-16), §3.4, §3.5, §3.6, §3.8, §3.9, §3.11, §3.12, §6.1, §6.6, §7, §8, §9, §10, §11, §12 (« Résultats »), §13, §14 ; `docs/plan/P1-bancs-preparatoires/ecs.md` |
+| **Résultats de `prep-ecs`** (`bench/resultats/P1/prep-ecs.json`, commit `4979a19`, Rust 1.100.0, 2026-11-18, machine pas au repos ; règles de la demande appliquées) | **Q-ECS1** : notre témoin est hors du seuil de DEC-114, au-delà du bruit (lecture par handle 1,85 à 2,37 fois `hecs`, parcours à 4 000 000 d'entités 1,6 à 1,8 fois) : DEC-114 s'applique, `hecs` est la candidate ; le tour d'optimisation et la seconde mesure avant la bascule, décidés ensuite (question 6 (a), DEC-128) ; la pose de la classe en A7 est gardée dans le verdict (dans le bruit, sans effet) ; **Q-ECS3** : `ecs.change.default_tracking = chunks`, marques de ligne d'office pour les types répliqués, spatiaux et `authored` ; **Q-ECS7** : positions `f64` en une colonne ; **Q-ECS8** : budget de dérivation = `serde`, 11,1 ms par type ; **Q-ECS11** : `ReduceInOrder` par paires, niveau par niveau, identique au bit près et 7 fois plus rapide qu'une somme en suite ; **Q-ECS5, Q-ECS6** : rien ne change pour `ordonnanceur.md` ; **Q-ECS4** à 0 % : 0,77 ns pour 10⁶ entités ; **Q-ECS9** publié ; **dans le bruit, défaut écrit gardé** (question 7) : fraction ½ (Q-ECS2), tranche suivie (Q-ECS3 (1)), forme des marques à 1 % (Q-ECS4), forme B (Q-ECS10) ; deux questions nouvelles au mainteneur (6 et 7), répondues (a) le 2026-11-18 (DEC-128, ligne suivante) ; demandes à `frame.md` et `ordonnanceur.md` ci-dessous | en-tête, §1, §2 (Q-12, EX-24, Q-16), §3.4, §3.5, §3.6, §3.8, §3.9, §3.11, §3.12, §6.1, §6.6, §7, §8, §9, §10, §11, §12 (« Résultats »), §13, §14 ; `docs/plan/P1-bancs-preparatoires/ecs.md` |
+| **Réponses du mainteneur aux questions 6 et 7 (2026-11-18, DEC-128)** | conseil suivi, (a) et (a) : un second tour de `prep-ecs` après correction de la maquette, puis `hecs` si l'écart reste au-delà de 10 % sur une opération courante ou de 25 % sur un changement de structure, sinon le nôtre ; les quatre points dans le bruit gardés et remesurés ; lectures (a), (b), (c) de Q-ECS1 confirmées ; consigne du second tour écrite dans la demande ; le design attend ce second tour pour être représenté (DEC-107) | en-tête, §3.1, §3.5, §10 (« Rapide »), §11, §12 (« Résultats », second tour), §13 (questions 6 et 7, risques, ce qui attend), §14 ; `docs/plan/P1-bancs-preparatoires/ecs.md` (« Second tour (DEC-128) ») |
 
 ### Demandes nées de `prep-ecs` aux autres designs
 
@@ -2905,7 +2910,7 @@ crée son monde. L'identité se réserve donc avant lui (`WorldId::reserve`, `Re
   le témoin tel qu'il est (§12) : lecture par handle 1,85 à 2,37 fois `hecs`, parcours de très
   grands archétypes 1,6 à 1,8 fois, au-delà du bruit, sur une machine chargée. L'issue est
   tranchée (DEC-114) : le seul stockage serait pris à `hecs` (§10) ; le tour d'optimisation qui la
-  précède est une lecture de l'architecte, à confirmer par le mainteneur (question 6). Ce qui
+  précède est décidé par le mainteneur (question 6 (a), DEC-128). Ce qui
   reste à craindre : que le second tour, sur une machine aussi chargée, ne sorte pas mieux du
   bruit que le premier ; le moyen est de le lancer à un moment calme.
 - **La bascule du stockage elle-même**, désormais probable. Avec `hecs`, une colonne qui grandit
@@ -2924,7 +2929,7 @@ crée son monde. L'identité se réserve donc avant lui (`WorldId::reserve`, `Re
   tour (`insert`/`remove` directs de `hecs`, compteur d'allocations, A4 et A5), et, si la bascule a
   lieu sans second tour, un test d'allocation à L5 (`apply_plan_allocates_nothing` sur le stockage
   de `hecs`) avant tout autre lot. Si aucune candidate admissible ne comble l'écart, notre stockage
-  reste et l'écart est publié (lecture de l'architecte, à confirmer par le mainteneur, §10).
+  reste et l'écart est publié (lecture de l'architecte, confirmée par DEC-128, §10).
 - **Le suivi par bloc par défaut** (Q-ECS3) : un lecteur aval qui voulait la ligne et ne l'a pas
   déclarée voit tout le bloc changé et travaille plus, sans faute de résultat. Moyen : marques de
   ligne d'office pour les types répliqués, spatiaux et `authored` ; demande à `frame.md` pour ses deux
@@ -3221,6 +3226,13 @@ seules ; ce design applique la recommandation en attendant.
    mesure. Avec (b), il a tout de suite la vitesse de `hecs`, et un groupe d'objets qui dépasse la
    place prévue est recopié d'un coup (un à-coup possible, évité en réservant la place au
    chargement). Avec (d), les scènes très peuplées tournent moins vite.
+
+   **Réponse du mainteneur (2026-11-18, DEC-128)** : (a), conseil suivi. Une seule tentative : la
+   maquette corrige ses trois points, un second tour de `prep-ecs` est mesuré, à un moment calme si
+   possible (consigne : `docs/plan/P1-bancs-preparatoires/ecs.md`, « Second tour (DEC-128) ») ; si
+   l'écart dépasse encore 10 % sur une opération courante, ou 25 % sur les créations, destructions,
+   ajouts et retraits, au-delà du bruit, le stockage est pris à `hecs` sans revenir au mainteneur
+   (DEC-114) ; sinon le nôtre reste. Les lectures (a), (b) et (c) de Q-ECS1 sont confirmées.
 7. **Quand la mesure ne permet pas de trancher, garder ce que le design prévoyait.** Pour quatre
    choix, les différences mesurées sont plus petites que le désordre causé par la machine
    occupée : la taille des paquets d'objets (la moitié du cache du processeur) ; la façon par
@@ -3234,7 +3246,7 @@ seules ; ce design applique la recommandation en attendant.
    chiffre ne sort pas du désordre et que marquer tout le paquet ferait retravailler, à chaque
    image, l'affichage, la hiérarchie et le réseau pour des objets qui n'ont pas bougé.
    (a) **recommandé** — garder ce que le design prévoyait pour les quatre, et les remesurer en même
-   temps que la seconde mesure de la question 6 (ou seuls, si la question 6 prend (b)) ;
+   temps que la seconde mesure de la question 6 (ou seuls, si la question 6 prenait (b)) ;
    (b) suivre les chiffres du milieu même s'ils ne sortent pas du désordre : des paquets quatre
    fois plus gros, l'écriture qui marque tout le paquet par défaut (ce que dit la règle écrite),
    les marques de changement rangées autrement, la vérification faite une fois par partie du jeu
@@ -3246,6 +3258,21 @@ seules ; ce design applique la recommandation en attendant.
    autres changent sur des chiffres qui peuvent s'inverser à la mesure suivante. Avec (c), les
    quatre restent sans jamais avoir été vérifiés sur une machine calme : s'ils sont mauvais, on le
    découvrira par les bancs du moteur, après le code.
+
+   **Réponse du mainteneur (2026-11-18, DEC-128)** : (a), conseil suivi. La taille des paquets (½ du
+   cache), la tranche suivie par défaut, la forme des marques et la forme B des vérifications d'accès
+   restent celles du design, et se remesurent au second tour (Q-ECS2, Q-ECS3 (1), Q-ECS4 à 1 %,
+   Q-ECS10).
+
+**Ce qui attend le second tour (DEC-128), et après lui.** Le second tour de `prep-ecs` tranche,
+sans nouvelle question au mainteneur, le stockage (le nôtre, ou `hecs` dans `src/storage/**`) et
+les quatre points tombés dans le bruit (fraction du cache, tranche suivie par
+défaut, forme des marques, forme B), dont le défaut écrit reste tant qu'aucun écart n'est lu au-delà
+du bruit. Ses résultats seront reportés ici (§10, §12, §14, réglages) ; puis le design sera
+**représenté** au mainteneur (DEC-107), et aucun lot de code ne part avant sa validation. Tout ce
+qui ne dépend pas du stockage (réflexion, détection de changement, changements différés, systèmes,
+placement, commandes) est tranché et ne change pas au second tour, sauf la place des marques si
+`hecs` est pris (§13, risques).
 
 ### Ce qui n'a pas pu être vérifié
 
@@ -3305,8 +3332,8 @@ ce design ne font que s'y référer (`workspace = true`). `Cargo.lock` se raccor
 la fusion (DEC-082).
 
 **Si `prep-ecs` fait basculer le seul stockage (DEC-114, §10).** La première mesure met notre
-témoin hors du seuil (§12) ; la bascule vers `hecs` se fait tout de suite ou après le second tour,
-selon la question 6, et **avant tout lot** : L3 ne part qu'avec un stockage tranché, écrit dans ce
+témoin hors du seuil (§12) ; la bascule vers `hecs` se fait, ou non, après le second tour (question
+6 (a), DEC-128), et **avant tout lot** : L3 ne part qu'avec un stockage tranché, écrit dans ce
 design avant sa représentation (DEC-107). Si `hecs` est retenue, sa clé (`hecs` 0.11.2,
 `default-features = false`, `std` ; MIT OR Apache-2.0, chaîne contrôlée par le banc avec ces
 options, `bans ok, licenses ok, sources ok`) est écrite par `core-L0b`. Les lots et leurs fichiers ne
