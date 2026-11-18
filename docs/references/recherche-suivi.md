@@ -30,9 +30,9 @@ Dès lors, la relecture de conformité refuse tout design qui l'ignore.
 | 2 | `etude-affichage-latence.md` | `presentation-et-latence.md` ; HDR, fréquence variable, régularité | P2 | écrite, décisions DEC-155 à DEC-158 ; brevets à lire |
 | 2 | `etude-matieres-eclairage.md` | `renderer-scene-et-culling.md`, `renderer-shading-et-eclairage.md` ; peau, cheveux, yeux, tissu, eau, nombreuses lumières | P3, P3c, P3d | écrite, décisions DEC-159 à DEC-162 ; brevets à lire |
 | 2 | `etude-ombres.md` | `ombres-virtuelles.md` | P3, P3c, P10 | écrite, décisions DEC-159 à DEC-162 ; brevets à lire |
-| 2 | `etude-image-temporelle.md` | `upscaling-temporel.md` ; anti-crénelage, génération d'images, flou, profondeur de champ, tonalité | P3, P3c | écrite, questions à trancher ; recherches web coupées tôt, effets de caméra peu sourcés |
-| 2 | `etude-brevets-rendu.md` | brevets des études GPU, affichage, matières et ombres (génération d'images, reprojection, ombres à pages, peau, cheveux, transparence, tirage de lumières) | P2, P3, P3c, P10 | en cours |
-| 3 | `etude-assets-streaming.md` | `assets-registre-et-cook.md`, `assets-chargement-et-streaming.md`, `texturing-virtuel.md` ; compression des textures, entrées-sorties | P4 | en cours |
+| 2 | `etude-image-temporelle.md` | `upscaling-temporel.md` ; anti-crénelage, génération d'images, flou, profondeur de champ, tonalité | P3, P3c | écrite, décision DEC-163 (entraînement ouvert) ; effets de caméra peu sourcés |
+| 2 | `etude-brevets-rendu.md` | brevets des études GPU, affichage, matières et ombres (génération d'images, reprojection, ombres à pages, peau, cheveux, transparence, tirage de lumières) | P2, P3, P3c, P10 | écrite, questions à trancher ; une partie « non tranché » faute de recherches |
+| 3 | `etude-assets-streaming.md` | `assets-registre-et-cook.md`, `assets-chargement-et-streaming.md`, `texturing-virtuel.md` ; compression des textures, entrées-sorties | P4 | écrite, questions à trancher ; recherches web coupées tôt, brevets non lus |
 | 3 | `etude-physique.md` | `physique.md` ; personnage, véhicules, destruction, tissu, fluides | P5 | à lancer |
 | 3 | `etude-animation.md` | `animation.md` ; motion matching, cinématique inverse, visages | P6b | à lancer |
 | 3 | `etude-audio.md` | `audio.md` ; son spatial, propagation, mixage | P6b | à lancer |
