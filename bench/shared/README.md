@@ -15,7 +15,7 @@ sont admis jusqu'à leur portage). Une bibliothèque, pas un banc : elle ne mesu
 
 Exemple complet : `bench/prep-maths/src/main.rs`.
 
-Deux aides, dont un banc se sert s'il en a besoin ; elles ne changent rien aux autres :
+Trois aides, dont un banc se sert s'il en a besoin ; elles ne changent rien aux autres :
 
 - **Le nom du résultat d'une variante** (`VariantOutput`, `src/variant.rs`). `main` demande le
   fichier de résultat après les réglages, sous une durée de vie `'static`. Un banc dont le nom
@@ -34,6 +34,11 @@ Deux aides, dont un banc se sert s'il en a besoin ; elles ne changent rien aux a
   (ses séries de contrôle), et `noise_verdict` de `bench/prep-commandes-common/`, sans le pas de
   l'horloge. `Gap::words` écrit le verdict : les deux cas qui ne départagent rien ont les mots de
   la règle, le banc nomme la valeur plus basse.
+- **Le pas de l'horloge** (`clock_step_ns`, `src/clock.rs`) : l'horloge (`Instant`) lue, puis
+  relue jusqu'à ce qu'elle avance, autant de fois que le banc le demande ; le plus petit pas. La
+  règle du bruit le lit. Une seule façon de le mesurer : `prep-frame-attente` (parties A, B et
+  D) et le programme mesuré commun des bancs de `commandes.md` (`prep-commandes-common/probe`,
+  `describe.clock_resolution_ns`).
 
 ## Le dossier de travail hors du dépôt
 

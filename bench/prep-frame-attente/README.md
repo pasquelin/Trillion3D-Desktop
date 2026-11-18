@@ -101,7 +101,7 @@ annulée n'entre dans leur latence. B2 garde `recv_timeout`, que la demande impo
 | `serde_json` | 1.0.154 | les deux projets | MIT OR Apache-2.0 (et ses dépendances, déjà admises) |
 | `gdt-cpus` | 0.2606.1 | `timed/` (la classe du thread qui attend, partie A, quand un réglage la demande) | MIT OR Apache-2.0 ; `raw-cpuid` 11.6.0 (MIT), `bitflags` 2.13.2 (MIT OR Apache-2.0) ; sous Windows seulement : `windows` 0.62.2 et ses paquets (MIT OR Apache-2.0) |
 | `objc2-foundation`, `objc2` | 0.3.2, 0.6.5 | `timed/`, sous macOS seulement (la classe relue, `NSThread`) | MIT ; `objc2-encode` 4.1.0 (MIT) |
-| `bench-runner` | `bench/shared/` | la commande ; `timed/`, pour sa seule règle du bruit (`noise_gap`) | celle du dépôt |
+| `bench-runner` | `bench/shared/` | la commande ; `timed/`, pour la règle du bruit et le pas de l'horloge (`noise_gap`, `clock_step_ns`) | celle du dépôt |
 
 Les paquets du registre sont épinglés (`=`), aux versions de `bench/prep-ecs/loops/`, et toute la chaîne figée par les deux
 `Cargo.lock` ; `cargo deny check bans licenses sources` passe sur les deux projets
@@ -290,14 +290,23 @@ ramène le temps à 152 octets.
   conducteur ; toutes les formes tournent sur chacun, avec le même code de mesure, sous la même
   charge. Aux échéances relatives, elles prennent leur tour **par tranches** de
   `T3DD_PREP_FRAME_A_ROUND_WAITS` attentes (20), dans un ordre mélangé à chaque tour à partir
-  de la graine : une dérive de la machine tombe sur toutes ; avec deux classes, chaque forme
-  joue sa tranche dans une classe puis dans l'autre, la première tirée de la graine pour la
-  série et publiée (`first_class`) : A-B-A-B. Le temps CPU (`CLOCK_THREAD_CPUTIME_ID`) et le temps écoulé se lisent autour de
-  chaque tranche. Avant chaque série, `T3DD_PREP_FRAME_A_WARMUP_WAITS` (10) attentes de chaque
+  de la graine : une dérive de la machine tombe sur toutes les formes. Avec deux classes,
+  chaque forme joue sa tranche dans une classe puis dans l'autre, et la classe qui passe la
+  première change à chaque tour (A-B, B-A, A-B…), à partir d'une première classe tirée de la
+  graine pour la série et publiée (`first_class`) : chaque classe passe la première aussi souvent
+  que l'autre, à un tour près. Le temps CPU (`CLOCK_THREAD_CPUTIME_ID`) et le temps écoulé se
+  lisent autour de chaque tranche. Avant chaque série, `T3DD_PREP_FRAME_A_WARMUP_WAITS` (10) attentes de chaque
   forme dans chaque classe, non comptées. Sur la grille, une série doit durer 60 s d'un seul
   tenant (la dérive se lit sur toute la durée) : les formes s'y suivent, dans un ordre mélangé
-  pour chaque cadence, et chaque forme joue sa grille dans une classe puis dans l'autre, la
-  première tirée de la graine (A-B) ; c'est la seule partie où elles ne s'entrelacent pas. Une forme passée tard dans
+  pour chaque cadence, et chaque forme joue sa grille entière dans une classe puis dans l'autre ;
+  la classe qui passe la première change d'une forme à la suivante (A-B, B-A, A-B…), à partir
+  d'une première classe tirée de la graine pour la cadence (`first_class`). Une grille de 60 s ne
+  se coupe pas : les deux grilles d'une paire ne tournent pas au même moment, et une dérive de
+  la machine entre les deux ne tombe que sur la seconde. La pression thermique avant et après
+  chaque grille le dit : une paire dont les deux grilles n'ont pas tourné sous la même pression,
+  avant et après, ne reçoit aucun verdict de classe (« Lecture des classes ») ; ce que la
+  pression ne voit pas (la charge des autres programmes, un réglage de fréquence) reste une
+  limite de la lecture des grilles. C'est la seule partie où les formes ne s'entrelacent pas. Une forme passée tard dans
   une cadence (jusqu'à 36 min après le début des grilles sous une charge) pourrait tourner
   sur une machine plus chaude : chaque grille publie sa place dans sa cadence
   (`position_at_this_rate`) et la pression thermique avant et après elle
@@ -323,7 +332,9 @@ ramène le temps à 152 octets.
   moyenne des `T3DD_PREP_FRAME_B_KEPT_PERCENT` (99) % d'appels les moins chers, moins la
   même moyenne des paires vides (`waker_cost_lowest_mean_less_clock_ns`), la moyenne de tous
   les appels publiée à côté (voir « Comment le banc lit chaque règle », Q-W3). Le pas de
-  l'horloge est relevé, le plus petit écart non nul des paires vides (`clock_tick_ns`). Ce
+  l'horloge est relevé par la fonction commune de `bench/shared` (`clock_step_ns` :
+  l'horloge lue, puis relue jusqu'à ce qu'elle avance, `T3DD_PREP_FRAME_B_CLOCK_PAIRS` fois,
+  le plus petit pas ; `clock_tick_ns`). Ce
   coût corrigé (`waker_cost_lowest_mean_less_clock_ns`) à zéro ou en dessous (un appel qui
   ne coûte pas plus qu'une paire vide) est dit « sous la résolution de l'horloge ». Q-W3 le
   dit d'une série (`below_the_clock_resolution`, par état de B1) ; Q-W4 le dit d'une
@@ -657,8 +668,8 @@ réglage du système n'est à changer.
 | `latency_ns` (B, endormi) | ns | reprise du conducteur − heure écrite par le réveilleur avant l'appel |
 | `waker_cost_ns`, `clock_pair_ns`, `waker_cost_mean_less_clock_ns` (B) | ns | durée de l'appel de réveil vue par le réveilleur ; paire vide de lectures d'horloge ; moyenne de tous les appels moins celle de toutes les paires, publiée à côté, lue par aucune règle |
 | `waker_cost_lowest_mean_less_clock_ns`, `kept_percent` (B) | ns, % | moyenne des `kept_percent` % d'appels les moins chers moins celle des `kept_percent` % de paires vides les moins chères : le coût corrigé que lisent Q-W3 et Q-W4 (à zéro ou en dessous : sous la résolution de l'horloge, `below_the_clock_resolution` dans Q-W3) |
-| `clock_tick_ns` (A, B, D) | ns | plus petit écart non nul d'une paire vide de lectures d'horloge : le pas de l'horloge, lu dans le lancement (A et D : `T3DD_PREP_FRAME_TICK_PAIRS` paires au début de la partie ; B : ses paires vides) |
-| `class`, `first_class` (A) | nom | classe du thread qui a joué la série ; classe qui a commencé la série de cette forme (tirée de la graine) |
+| `clock_tick_ns` (A, B, D) | ns | le pas de l'horloge, lu dans le lancement par la fonction commune de `bench/shared` (`clock_step_ns` : l'horloge lue, puis relue jusqu'à ce qu'elle avance, le plus petit pas sur `T3DD_PREP_FRAME_TICK_PAIRS` lectures pour A et D, `T3DD_PREP_FRAME_B_CLOCK_PAIRS` pour B) |
+| `class`, `first_class` (A) | nom | classe du thread qui a joué la série ; classe passée la première au premier tour (échéances relatives) ou pour la forme (grilles) |
 | `wakes_refused`, `spurious_returns`, `issued_before_waiting` (B) | nombre | `try_send` refusés ; retours d'attente sans réveil ; réveils émis avant que le conducteur attende, hors échauffement |
 | `process_cpu_ns_per_second` (C) | ns/s | temps CPU du processus entre `start` et `stop` ÷ durée |
 | `thread_returns_per_second` (C) | 1/s | retours du thread qui attend, vus de l'intérieur |
@@ -712,16 +723,23 @@ Avec `T3DD_PREP_FRAME_A_CONDUCTOR_CLASSES=unset,critical`, chaque série de la p
 dans les deux classes, dans le même lancement, en alternance (« Équité dans A ») : la comparaison
 ne mêle ni deux commits, ni deux machines, ni deux moments. Chaque série en `critical` est lue
 contre la même série (même charge, même forme, même genre, relative ou grille, même échéance) en
-`unset`. Lecture DEC-130, sans seuil entre les deux options : **la classe `critical` gagne une
+`unset`. Aux échéances relatives, les tranches des deux classes alternent et chacune passe la
+première aussi souvent que l'autre : une dérive de la machine tombe sur les deux. Les grilles,
+elles, tournent l'une après l'autre : une paire de grilles dont la pression thermique, avant ou
+après, diffère d'une classe à l'autre ne reçoit aucun verdict (« not read: the thermal pressure
+differed between the two grids »), et les pressions des deux grilles sont publiées avec la paire.
+Lecture DEC-130, sans seuil entre les deux options : **la classe `critical` gagne une
 série quand elle y abaisse le retard médian au-delà du bruit**, quel que soit l'écart (la règle
 du bruit, avec son cas « below the clock's resolution », et le pas de l'horloge lu dans le
 lancement) ; un écart dans le bruit garde la classe `unset`. Le verdict de chaque paire est
 « lower in critical », « higher in critical », « in the noise » ou « below the clock's
 resolution » ; `verdicts` les compte pour toutes les formes, `verdicts_of_w1` pour W1 seule, la
 méthode du conducteur. Les p99 et p99,9, que gardent Q-W1 et Q-W2, sont publiés à côté, et
-`first_class` dit quelle classe a commencé la série. Une pose de `critical` que le système a
-dégradée (`degraded`) ne donne aucun verdict : la lecture dit pourquoi. Q-W1 et Q-W2 se jugent
-pour chaque classe, sur ses seules séries ; c'est sur `critical` que `frame.md` §3.5 les juge.
+`first_class` dit quelle classe est passée la première. Une pose de `critical` que le système a
+dégradée (`degraded`) dans un lancement ne donne aucun verdict : la lecture dit pourquoi. Q-W1,
+Q-W2 et Q-W6 se jugent pour chaque classe, sur ses seules séries ; une classe dont la pose a été
+dégradée dans un lancement y dit « not measured: the pose of <classe> was degraded ». C'est sur
+`critical` que `frame.md` §3.5 juge Q-W1 et Q-W2.
 
 ## Seuils
 

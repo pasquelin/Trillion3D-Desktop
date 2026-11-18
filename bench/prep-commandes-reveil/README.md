@@ -167,12 +167,17 @@ forme dont le p99 dépasse la durée d'un pas à la cadence par défaut** (`1 / 
 ne remplace pas : aucun seuil entre les deux classes du réveillé. Chaque série de contrôle
 tourne en alternance, lancement par lancement, avec une reprise de la même série (même charge,
 même candidate, même cadence) dans la classe du point d'entrée : la reprise d'abord aux
-lancements pairs, la série de contrôle d'abord aux impairs (A-B, B-A, A-B). La comparaison ne
-lit donc ni la série cadencée du début du banc, ni un autre moment de la machine. La classe de
+lancements pairs, la série de contrôle d'abord aux impairs (A-B, B-A, A-B). Le nombre de ces
+lancements est pair, pour que chacune passe la première aussi souvent que l'autre :
+`T3DD_PREP_REVEIL_RUNS`, un de plus quand il est impair (3 donne 4) ; les réveils d'une série
+sont répartis sur eux, seuls des lancements s'ajoutent, et le résultat le dit
+(`control_runs_per_series`). La comparaison ne lit donc ni la série cadencée du début du banc,
+ni un autre moment de la machine. La classe de
 contrôle gagne quand sa latence médiane est plus basse que celle de la reprise au-delà du bruit
 (DEC-103, la règle de `bench/shared/`, `noise_gap` : deux médianes ne se lisent que si leur
 écart passe deux fois le plus grand des deux écarts interquartiles, et jamais quand les deux
-écarts sont nuls et les médianes à un pas de l'horloge au plus, `describe.clock_resolution_ns`),
+écarts sont nuls et les médianes à un pas de l'horloge au plus, `describe.clock_resolution_ns`,
+mesuré par la fonction commune de `bench/shared/`, `clock_step_ns`),
 quel que soit l'écart ; un écart dans le bruit garde la classe du point d'entrée
 (`link.thread_class`) et se remesure. Une série, reprise ou contrôle, où un réveil n'a pas été
 vu ne donne aucun verdict (« not measured: a wake unseen in … », la série nommée). Les p99, que
@@ -210,7 +215,9 @@ Ce que le résultat en écrit (`result.rules`), sans trancher à la place du des
   médiane, temps utilisateur et système et changements de contexte forcés par lancement et
   leur médiane, threads par lancement, réveils volontaires par seconde) ;
   `candidates_that_hold`, `candidates_that_hold_under_saturated_cores` et
-  `has_a_candidate_that_holds` disent `not measured` quand aucune ne tient et qu'une n'est pas
+  `has_a_candidate_that_holds` disent « not measured: no candidate of the form in
+  T3DD_PREP_REVEIL_CANDIDATES » quand aucune candidate de la forme n'est demandée, et
+  `not measured` quand aucune ne tient et qu'une n'est pas
   décidée (allocations pas comptées) ; une contention retirée des séries dit `not run: 'contention'
   is not in T3DD_PREP_REVEIL_SERIES` ; `poll_witness` : la médiane de la part d'un cœur que
   prend T au repos, et « jamais retenu » (`not measured` sans les repos).
@@ -230,13 +237,13 @@ Ce que le résultat en écrit (`result.rules`), sans trancher à la place du des
 | `T3DD_PREP_REVEIL_ENDPOINT_CLASS` | `economy` | classe du réveillé et des threads des formes au repos (`link.thread_class`) |
 | `T3DD_PREP_REVEIL_CONTROL_CLASS` | `standard` | classe du réveillé dans les séries de contrôle ; égale à `T3DD_PREP_REVEIL_ENDPOINT_CLASS`, aucune ne tourne. `none` n'est plus lu (refusé, sortie 2) : une série de contrôle se retire de `T3DD_PREP_REVEIL_SERIES` |
 | `T3DD_PREP_REVEIL_CONTROL_WHEN` | `missed` | `missed` : une série de contrôle aux cadences où la latence ne tient pas, comme la demande le dit ; `always` : à chaque cadence, pour chaque candidate hors T, qu'elle tienne ou non (la remesure 2) |
-| `T3DD_PREP_REVEIL_CONTENTION_THREADS` | `8` | réveilleurs simultanés de la série de contention, dans le build chronométré et dans le build qui compte. `0` est refusé (sortie 2) tant que `contention` est dans `T3DD_PREP_REVEIL_SERIES` : la contention se retire de la liste ; hors de la liste, `0` retire aussi la contention du build qui compte |
+| `T3DD_PREP_REVEIL_CONTENTION_THREADS` | `8` | réveilleurs simultanés de la série de contention, dans le build chronométré et dans le build qui compte. `0` est refusé (sortie 2) tant que `contention` ou `counting` est dans `T3DD_PREP_REVEIL_SERIES` : le build qui compte compte aussi les allocations sous contention ; une série se retire de la liste |
 | `T3DD_PREP_REVEIL_CONTENTION_CALLS` | `100000` | appels de chacun, sur tous les lancements ; `T3DD_PREP_REVEIL_RUNS` ne doit pas les dépasser quand `contention` ou `counting` tourne |
 | `T3DD_PREP_REVEIL_CONTENTION_BLOCK` | `32` | appels chronométrés ensemble dans la série de contention (32 appels d'environ un pas de 41,67 ns : le pas pèse au plus 3 % d'un bloc) ; 1 : chaque appel seul |
 | `T3DD_PREP_REVEIL_POLL_INTERVAL_US` | `1000` | intervalle de T, en µs |
 | `T3DD_PREP_REVEIL_CHANNEL_CAPACITY` | `1024` | borne du canal de C3 (assez grande pour que `try_send` passe par le chemin complet, sauf sous contention) |
 | `T3DD_PREP_REVEIL_ACK_TIMEOUT_MS` | `1000` | attente la plus longue du réveilleur pour que le réveillé ait vu un réveil |
-| `T3DD_PREP_REVEIL_RUNS` | `3` | lancements du build chronométré |
+| `T3DD_PREP_REVEIL_RUNS` | `3` | lancements du build chronométré ; ceux d'une série de contrôle et de sa reprise, un de plus quand il est impair |
 | `T3DD_PREP_REVEIL_ALLOC_WAKES` | `10000` | réveils par candidate du build qui compte |
 | `T3DD_PREP_REVEIL_ALLOC_RATE` | `1000` | leur cadence |
 | `T3DD_PREP_REVEIL_ALLOC_CONTENTION_CALLS` | `10000` | appels par réveilleur de sa série de contention |
@@ -272,10 +279,12 @@ Ni contention, ni comptage, ni repos : la mesure publiée les a donnés, loin de
    Résultat : `bench/resultats/P1/prep-commandes-reveil-paced-control-control-saturated.json`.
    Les six candidates, 10 000 réveils par série en 3 lancements ; les séries de contrôle suivent
    pour chaque candidate qui ne tient pas, sur chaque charge, chacune avec sa reprise en
-   `economy`, lancement par lancement (lecture DEC-130). Durée : 167 s de réveils par série ; 12
-   séries cadencées (33 min), au plus 10 séries de contrôle et 10 reprises (56 min), soit au
-   plus 89 min de réveils, environ **2 h 05 au plus** avec le rapport de 1,4 mesuré (« Durée »),
-   plus les builds, la pause et l'attente d'une machine calme.
+   `economy`, en alternance sur 4 lancements (3 arrondi au nombre pair au-dessus ; les 10 000
+   réveils répartis sur eux) (lecture DEC-130). Durée : 167 s de réveils par série ; 12 séries
+   cadencées (33 min), au plus 10 séries de contrôle et 10 reprises (56 min), soit au plus
+   89 min de réveils, environ **2 h 05 au plus** avec le rapport de 1,4 mesuré (« Durée ») ;
+   le lancement de plus de chaque série de contrôle et de sa reprise ajoute son échauffement,
+   quelques secondes ; plus les builds, la pause et l'attente d'une machine calme.
 
 2. **B1 en `standard` aux deux autres cadences** (la fiche : « les p99 de 60 Hz et de B1 en
    `standard` ») :
@@ -288,16 +297,27 @@ Ni contention, ni comptage, ni repos : la mesure publiée les a donnés, loin de
 
    Résultat : `bench/resultats/P1/prep-commandes-reveil-paced-control.json`. B1 sur cœurs libres
    en `economy` à 120 et 1 000 Hz ; puis, forcée par `always`, sa série en `standard` aux deux
-   cadences, qu'elle tienne ou non en `economy`, chacune avec sa reprise. Durée : 93 s de
-   réveils par passage (série cadencée, reprise, contrôle), soit environ **6 min 30** avec le
-   rapport de 1,4, plus les builds, la pause et l'attente.
+   cadences, qu'elle tienne ou non en `economy`, chacune avec sa reprise, en alternance sur 4
+   lancements. Les formes A et C, sans candidate demandée, disent « not measured: no candidate
+   of the form in T3DD_PREP_REVEIL_CANDIDATES ». Durée : 93 s de réveils par passage (série
+   cadencée, reprise, contrôle), soit environ **6 min 30** avec le rapport de 1,4, plus les
+   builds, la pause et l'attente.
 
-Les deux en une fois, à toutes les cadences et pour toutes les candidates :
-`T3DD_PREP_REVEIL_SERIES=paced,control,control-saturated`, sans autre réglage. Les réveils
-cadencés ont duré 74 min à la mesure publiée (contention comprise, moins d'une minute) ; chaque
-charge ajoute au plus 5 séries de contrôle de 260 s, soit environ 30 min avec le rapport de
-1,4, et autant pour leurs reprises : au plus 60 min par charge. En tout, environ **3 h 15 au
-plus**.
+Les deux en une fois, à toutes les cadences et pour toutes les candidates, le contrôle forcé
+pour avoir les p99 en `standard` de chacune, qu'elle tienne ou non :
+
+```
+T3DD_PREP_REVEIL_SERIES=paced,control,control-saturated T3DD_PREP_REVEIL_CONTROL_WHEN=always \
+  cargo run --manifest-path bench/prep-commandes-reveil/Cargo.toml --target-dir target/bench/prep-commandes-reveil --
+```
+
+Résultat : `bench/resultats/P1/prep-commandes-reveil-paced-control-control-saturated.json`,
+comme la remesure 1 : elles ne se lancent pas toutes deux sans `--output`. Durée : les réveils
+cadencés ont duré 74 min à la mesure publiée (contention comprise, moins d'une minute) ; avec
+`always`, chaque charge ajoute 5 séries de contrôle de 260 s (les cinq candidates hors T, aux
+trois cadences), soit environ 30 min avec le rapport de 1,4, et autant pour leurs reprises :
+60 min par charge, 2 h pour les deux. En tout, environ **3 h 15**, plus les builds, la pause et
+l'attente.
 
 ## Métriques
 
