@@ -568,7 +568,8 @@ fn verdicts(seen: &Observed) -> (Vec<String>, Vec<String>) {
 /// The command that runs the bench again from the root of the repository: the launch, then the
 /// arguments as read. The result file is written relative to the root when it is under it,
 /// from `"$HOME"` when it is under the home directory (the home is hidden in the result, the
-/// line still runs), from `"${TMPDIR:-/tmp}"` when it is under the system's temporary folder
+/// line still runs), from `"${TMPDIR:-…}"` ([`TEMP_IN_A_SHELL`]) when it is under the system's
+/// temporary folder
 /// (hidden as well), absolute otherwise.
 fn replay_command(
     launch: &str,
@@ -594,8 +595,8 @@ fn replay_command(
         {
             // Under the temporary folder: written through its variable, so that the line
             // replays where `hide_personal` would write `<temp>`, which a shell reads as a
-            // redirection; `/tmp` when it is not set, as the system's temporary folder is then.
-            format!("\"${{TMPDIR:-/tmp}}\"/{}", quote(&inside.to_string_lossy()))
+            // redirection.
+            format!("\"{TEMP_IN_A_SHELL}\"/{}", quote(&inside.to_string_lossy()))
         } else {
             quote(&path.to_string_lossy())
         };
@@ -604,6 +605,16 @@ fn replay_command(
     }
     line
 }
+
+/// The system's temporary folder as a shell writes it in a replayed command: `TMPDIR`, or,
+/// when it is not set, the folder the system takes then. On macOS that is still the user's own
+/// folder (`/var/folders/…/T/`, which `getconf DARWIN_USER_TEMP_DIR` gives), not `/tmp`.
+#[cfg(target_os = "macos")]
+const TEMP_IN_A_SHELL: &str = "${TMPDIR:-$(getconf DARWIN_USER_TEMP_DIR)}";
+/// The system's temporary folder as a shell writes it in a replayed command: `TMPDIR`, or `/tmp`
+/// when it is not set.
+#[cfg(not(target_os = "macos"))]
+const TEMP_IN_A_SHELL: &str = "${TMPDIR:-/tmp}";
 
 /// `text` into a file that does not exist yet: never over a file that appeared meanwhile.
 fn write_new(target: &Path, text: &str) -> Result<(), String> {
@@ -1792,8 +1803,12 @@ mod tests {
         assert_eq!(mask(r#"["/tmp\n"]"#), r#"["<temp>\n"]"#);
         assert_eq!(mask("/r/target/tmp/tmp/x"), "/r/target/tmp/tmp/x");
         // The fallback of a replayed line stays as it is.
-        let replay = "--output \"${TMPDIR:-/tmp}\"/r.json";
-        assert_eq!(mask(replay), replay);
+        for replay in [
+            "--output \"${TMPDIR:-/tmp}\"/r.json".to_owned(),
+            format!("--output \"{TEMP_IN_A_SHELL}\"/r.json"),
+        ] {
+            assert_eq!(mask(&replay), replay);
+        }
     }
 
     #[test]
@@ -2240,7 +2255,7 @@ mod tests {
         for temp in temp_names() {
             assert_eq!(
                 replay(&format!("{temp}/r.json")),
-                "cargo run -- --trial --output \"${TMPDIR:-/tmp}\"/r.json",
+                format!("cargo run -- --trial --output \"{TEMP_IN_A_SHELL}\"/r.json"),
                 "{temp}"
             );
         }
