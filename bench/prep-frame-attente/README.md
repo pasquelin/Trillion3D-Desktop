@@ -711,20 +711,37 @@ Un premier essai à blanc, le 2026-11-17 sur le commit `880f6f5`, et ceux faits 
 corrections de l'audit portaient sur un code remplacé depuis ; leurs observations ne valent
 plus.
 
-Le 2026-11-18 à 12 h 36 (UTC), sur le commit `a825d41`, le dernier du code de ce lot (les
-commits suivants ne touchent que cette fiche), en Rust 1.100.0, par la commande du banc avec
-`--trial`, une sortie hors de l'arbre et des réglages réduits : parties B et D seulement ;
-200 réveils en tours de 100 ; trois tailles, 1, 10³ et 10⁶ entités, sur 1 et 4 threads plus
-les 8 workers de frame, 3 échantillons en un tour ; environ 5 s de lancement. Ce n'est pas
-une mesure : la machine n'était pas au repos (charge de 202 % avant le lancement, de 147 %
-après, pression thermique nominale avant et après ; un compilateur tournait avant ou après).
-Il a montré que les réglages arrivent au programme (`bench_settings.b.kept_percent` : 99,
-`bench_settings.d.least_batch_us` : 10) ; que les douze séries de B tournent jusqu'au bout,
-sans réveil refusé, sans retour sans réveil, sans réveil trouvé émis avant l'attente ; que
-Q-W3 ne liste aucun état manquant ; que les huit comparaisons de Q-W4 se lisent sur
-`verdict_on_the_lowest_means` (toutes « dans le bruit » à 200 réveils) ; que les dix-huit
-séries de D tournent jusqu'au bout, y compris la taille 1, et publient `pace_batch_ns` (de
-12,7 à 86 ms) et `pace_under_least_batch` (jamais le repli). Les échantillons de D ont
-duré, à la médiane, de 16,7 à 24,5 ms selon la série : les plus courts (16,7 à 17,3 ms) ont
-tourné un peu plus vite que le plus rapide des lots comparés. Aucun chiffre n'est une
-mesure.
+Le 2026-11-18 à 12 h 44 (UTC), sur le commit `4223a60` : l'essai porte sur ce commit ; les
+commits suivants ne changent que cette fiche, des commentaires et des noms, sans effet sur
+ce qui tourne. En Rust 1.100.0, depuis la racine, avec une sortie hors de l'arbre :
+
+```text
+T3DD_PREP_FRAME_A_DEADLINES_NS=1000000,8333333 T3DD_PREP_FRAME_A_WAITS=20 \
+T3DD_PREP_FRAME_A_GRID_HZ=120 T3DD_PREP_FRAME_A_GRID_SECONDS=1 \
+T3DD_PREP_FRAME_A_SETTLE_MS=200 \
+T3DD_PREP_FRAME_B_WAKES=200 T3DD_PREP_FRAME_B_ROUND_WAKES=100 \
+T3DD_PREP_FRAME_C_PERIODS_NS=none,16666667 T3DD_PREP_FRAME_C_SECONDS=2 \
+T3DD_PREP_FRAME_C_SETTLE_S=0 \
+T3DD_PREP_FRAME_D_SIZES=1,1000,1000000 T3DD_PREP_FRAME_D_THREADS=1,4 \
+T3DD_PREP_FRAME_D_SAMPLES=3 T3DD_PREP_FRAME_D_RUNS=1 \
+cargo run --release --manifest-path bench/prep-frame-attente/Cargo.toml \
+  --target-dir target/bench/prep-frame-attente -- --trial --output <fichier hors de l'arbre>
+```
+
+Les quatre parties, environ 51 s de lancement. La machine n'était pas au repos : charge de
+123 % avant le lancement, de 402 % après ; pression thermique nominale avant et après ; aucun
+compilateur ni Cargo ne tournait, ni avant ni après. Il a montré que le programme se
+construit au niveau `apple-m1` (`result.compiled` : `neon`, ni `bf16` ni `i8mm`) sans
+assertion de débogage ; que les trois charges de A tournent jusqu'au bout avec leurs neuf
+formes, chaque série de 20 attentes se disant sous-échantillonnée (p99,9 à `null`) ; que les
+douze séries de B tournent jusqu'au bout, sans réveil refusé, sans retour sans réveil, sans
+réveil trouvé émis avant l'attente, et relèvent `clock_tick_ns` à 41 ns ; que les deux
+périodes de C tournent sous `top` jusqu'au bout ; que les dix-huit séries de D (et leurs six
+entrées de synthèse) tournent jusqu'au bout, y compris la taille 1 ; que les réglages
+arrivent au programme (`bench_settings.b.kept_percent` : 99,
+`bench_settings.d.least_batch_us` : 10) ; que `result.questions` sort pour Q-W1 à Q-W7, Q-W3
+sans état manquant, les huit comparaisons de Q-W4 sur `verdict_on_the_lowest_means` ; que
+`result.noise_rule` dit ce que lit Q-W4 ; et que chaque champ de la table « Métriques » est
+dans le JSON. En D, `pace_batch_ns` va de 9,7 à 81 ms, `pace_under_least_batch` ne marque
+jamais le repli, et les échantillons ont duré, à la médiane, de 18,8 à 23,3 ms selon la
+série. Aucun chiffre de cet essai n'est une mesure.
